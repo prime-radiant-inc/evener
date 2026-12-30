@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -21,12 +22,12 @@ func installCallerCommunicateWatch(t *testing.T) (*Session, *jobManager, watchKe
 	t.Helper()
 	s := newTestSession(t)
 	jm := s.jobManager
-	installWatchBelowValidation(t, jm, watchArgs{
-		Target: runtimeMessageAliasCaller,
+	installWatchBelowValidation(t, jm, watch.Request{
+		Target: watch.Caller,
 		Events: []string{"communicate"},
-		Send:   &watchSendArgs{To: runtimeMessageAliasCaller},
+		Send:   &watch.Send{To: watch.Caller},
 	})
-	key := watchKey{VisibleSessionID: jm.sessionID, Target: runtimeMessageAliasCaller, SendTo: runtimeMessageAliasCaller}
+	key := watchKey{VisibleSessionID: jm.sessionID, Target: watch.Caller, SendTo: watch.Caller}
 	return s, jm, key
 }
 
@@ -110,7 +111,7 @@ func TestNoSendSelfWatchLoopStopsAtTheRunawayDepth(t *testing.T) {
 	jm := newTestJM(t)
 	var queued []delivery.JobNotification
 	jm.enqueue = func(n delivery.JobNotification) { queued = append(queued, n) }
-	installWatchBelowValidation(t, jm, watchArgs{Target: runtimeMessageAliasCaller, Events: []string{"communicate"}})
+	installWatchBelowValidation(t, jm, watch.Request{Target: watch.Caller, Events: []string{"communicate"}})
 	communicate := func(p *provenance.Causal) {
 		jm.onSessionEvent(events.SessionEvent{Kind: events.EventCommunicate, SessionID: jm.sessionID, Data: events.CommunicateData{Message: "reply"}, Provenance: p})
 	}
@@ -118,7 +119,7 @@ func TestNoSendSelfWatchLoopStopsAtTheRunawayDepth(t *testing.T) {
 		jm.mu.Lock()
 		defer jm.mu.Unlock()
 		for _, cfg := range jm.watches {
-			return cfg.deliveries
+			return cfg.accounting.Deliveries()
 		}
 		t.Fatal("the watch is no longer armed")
 		return 0
@@ -202,7 +203,7 @@ func TestReplacedTranscribedFrameStillCountsAsDelivered(t *testing.T) {
 		drainAndAccept(t, s)
 	}
 	jm.mu.Lock()
-	_, stranded := jm.transcribedWatchSends[first]
+	stranded := jm.watchSends.Transcribed(first)
 	delivered := jm.watchSendDeliveredLocked(first)
 	jm.mu.Unlock()
 	// Both halves matter and neither stands in for the other: clearing the
@@ -222,7 +223,7 @@ func noSendCommunicateWatch(t *testing.T, jm *jobManager) (*watchConfig, *[]deli
 	t.Helper()
 	queued := &[]delivery.JobNotification{}
 	jm.enqueue = func(n delivery.JobNotification) { *queued = append(*queued, n) }
-	installWatchBelowValidation(t, jm, watchArgs{Target: runtimeMessageAliasCaller, Events: []string{"communicate"}})
+	installWatchBelowValidation(t, jm, watch.Request{Target: watch.Caller, Events: []string{"communicate"}})
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	for _, cfg := range jm.watches {
@@ -239,7 +240,7 @@ func communicateWith(jm *jobManager, p *provenance.Causal) {
 func watchDeliveries(jm *jobManager, cfg *watchConfig) int {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	return cfg.deliveries
+	return cfg.accounting.Deliveries()
 }
 
 // The runaway notice is not a fire of the watch: it adds nothing to the
@@ -293,7 +294,7 @@ func TestNoSendRunawayNoticeIsNotAFireAfterLineageTruncation(t *testing.T) {
 	}
 }
 
-// After watchBackstopFires deliveries within watchBackstopWindow, the next
+// After 60 deliveries within an hour, the next
 // delivery still goes out and carries a notice with the count; the notice is
 // not repeated within the window, and comes back once the window has passed.
 func TestWatchBackstopNoticeRidesTheDeliveryPastTheHourlyThreshold(t *testing.T) {
@@ -313,30 +314,29 @@ func TestWatchBackstopNoticeRidesTheDeliveryPastTheHourlyThreshold(t *testing.T)
 		return (*queued)[before]
 	}
 
-	for i := range watchBackstopFires {
+	for i := range 60 {
 		if n := fire(); n.BackstopFires != 0 {
 			t.Fatalf("delivery %d carried the backstop notice, want none before the threshold", i+1)
 		}
 	}
+	nextNotice := now.Add(time.Hour)
 	crossing := fire()
-	if crossing.BackstopFires != watchBackstopFires+1 {
-		t.Fatalf("delivery %d carried backstop count %d, want %d", watchBackstopFires+1, crossing.BackstopFires, watchBackstopFires+1)
+	if crossing.BackstopFires != 61 {
+		t.Fatalf("delivery 61 carried backstop count %d, want 61", crossing.BackstopFires)
 	}
 	if block := formatJobNotificationBlock(crossing, notificationExcerpt{}, transcriptReaderAbsent); !strings.Contains(block, llm.SystemNotificationOpenTag) {
 		t.Fatal("the rendered delivery does not carry a system notification")
 	}
-	for i := range 20 {
+	for i := range 60 {
 		if n := fire(); n.BackstopFires != 0 {
 			t.Fatalf("delivery %d after the notice repeated it within the hour", i+1)
 		}
 	}
 
-	now = now.Add(watchBackstopWindow)
-	for range watchBackstopFires {
-		fire()
-	}
-	if again := fire(); again.BackstopFires != watchBackstopFires+1 {
-		t.Fatalf("an hour later, the delivery past the threshold carried count %d, want %d", again.BackstopFires, watchBackstopFires+1)
+	// Exactly the first notice ages out. The 60 deliveries since it still count.
+	now = nextNotice
+	if again := fire(); again.BackstopFires != 61 {
+		t.Fatalf("an hour later, the delivery past the threshold carried count %d, want 61", again.BackstopFires)
 	}
 }
 
@@ -346,10 +346,10 @@ func TestSendWatchBackstopNoticeRidesTheFrame(t *testing.T) {
 	jm := newTestJM(t)
 	now := frozenTestTime
 	jm.now = func() time.Time { return now }
-	installWatchBelowValidation(t, jm, watchArgs{
-		Target: runtimeMessageAliasCaller,
+	installWatchBelowValidation(t, jm, watch.Request{
+		Target: watch.Caller,
 		Events: []string{"communicate"},
-		Send:   &watchSendArgs{To: runtimeMessageAliasCaller},
+		Send:   &watch.Send{To: watch.Caller},
 	})
 	frameOfFire := func() string {
 		t.Helper()
@@ -365,7 +365,7 @@ func TestSendWatchBackstopNoticeRidesTheFrame(t *testing.T) {
 		}
 		return rendered
 	}
-	for i := range watchBackstopFires {
+	for i := range 60 {
 		if strings.Contains(frameOfFire(), llm.SystemNotificationOpenTag) {
 			t.Fatalf("frame %d carried a system notification before the threshold", i+1)
 		}
@@ -386,10 +386,10 @@ func TestSendWatchBackstopExpiresDeliveriesOutsideTheWindow(t *testing.T) {
 	jm := newTestJM(t)
 	now := frozenTestTime
 	jm.now = func() time.Time { return now }
-	installWatchBelowValidation(t, jm, watchArgs{
-		Target: runtimeMessageAliasCaller,
+	installWatchBelowValidation(t, jm, watch.Request{
+		Target: watch.Caller,
 		Events: []string{"communicate"},
-		Send:   &watchSendArgs{To: runtimeMessageAliasCaller},
+		Send:   &watch.Send{To: watch.Caller},
 	})
 	deliverFrame := func() string {
 		t.Helper()
@@ -440,10 +440,10 @@ func TestSendRunawayDiagnosticCarriesTheLineageAndTheChainStaysStopped(t *testin
 	jm := newTestJM(t)
 	var diagnostics []delivery.JobNotification
 	jm.enqueue = func(n delivery.JobNotification) { diagnostics = append(diagnostics, n) }
-	installWatchBelowValidation(t, jm, watchArgs{
-		Target: runtimeMessageAliasCaller,
+	installWatchBelowValidation(t, jm, watch.Request{
+		Target: watch.Caller,
 		Events: []string{"communicate"},
-		Send:   &watchSendArgs{To: "dlg_observer"},
+		Send:   &watch.Send{To: "dlg_observer"},
 	})
 	cfg := onlyWatchConfigForTest(t, jm)
 	ownFires := func(p *provenance.Causal) int {
@@ -453,7 +453,7 @@ func TestSendRunawayDiagnosticCarriesTheLineageAndTheChainStaysStopped(t *testin
 	jm.mu.Lock()
 	for range runawaySelfInfluenceDepth {
 		id := jobstore.NewWatchSendDeliveryID()
-		jm.deliveredWatchSendIDs[id] = struct{}{}
+		jm.watchSends.MarkDelivered(id)
 		chain = provenance.WithWatch(chain, cfg.watchID, cfg.generation, id, jm.sessionID, "")
 	}
 	jm.mu.Unlock()
@@ -492,10 +492,10 @@ func TestSendWatchBackstopCountsDeliveredFramesAcrossCoalescing(t *testing.T) {
 	jm := newTestJM(t)
 	now := frozenTestTime
 	jm.now = func() time.Time { return now }
-	installWatchBelowValidation(t, jm, watchArgs{
-		Target: runtimeMessageAliasCaller,
+	installWatchBelowValidation(t, jm, watch.Request{
+		Target: watch.Caller,
 		Events: []string{"communicate"},
-		Send:   &watchSendArgs{To: runtimeMessageAliasCaller},
+		Send:   &watch.Send{To: watch.Caller},
 	})
 	deliverPending := func() string {
 		t.Helper()
@@ -511,7 +511,7 @@ func TestSendWatchBackstopCountsDeliveredFramesAcrossCoalescing(t *testing.T) {
 	}
 	// Two matches coalesce into each delivered frame, so the matches pass the
 	// threshold long before the deliveries do.
-	for i := range watchBackstopFires {
+	for i := range 60 {
 		communicateWith(jm, nil)
 		communicateWith(jm, nil)
 		now = now.Add(10 * time.Second)
@@ -519,40 +519,21 @@ func TestSendWatchBackstopCountsDeliveredFramesAcrossCoalescing(t *testing.T) {
 			t.Fatalf("delivered frame %d carried the notice, want none before the threshold", i+1)
 		}
 	}
-	communicateWith(jm, nil) // the frame that will be delivery 61...
-	communicateWith(jm, nil) // ...replaced before the receiver takes it
+	communicateWith(jm, nil)
+	pending := jm.pendingWatchSendDeliveries()
+	if len(pending) != 1 || jm.watchSendBackstopFires(pending[0].cfg, pending[0].state) != 61 {
+		t.Fatal("the pending frame did not reserve the notice")
+	}
+	// The busy receiver settles nothing, so every match replaces the frame.
+	for range 10 {
+		communicateWith(jm, nil)
+	}
 	if !strings.Contains(deliverPending(), llm.SystemNotificationOpenTag) {
 		t.Fatal("the delivered frame past the threshold does not carry the notice")
 	}
 	communicateWith(jm, nil)
 	if strings.Contains(deliverPending(), llm.SystemNotificationOpenTag) {
 		t.Fatal("the next delivered frame repeated the notice within the hour")
-	}
-}
-
-// A send watch's condition markers name deliveries that can still settle.
-// While a busy receiver settles nothing, every match coalesces over the one
-// pending frame, and the superseded frames' markers must not accumulate.
-func TestSendWatchConditionMarkersNameDeliveriesThatCanStillSettle(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	installWatchBelowValidation(t, jm, watchArgs{
-		Target: runtimeMessageAliasCaller,
-		Events: []string{"communicate"},
-		Send:   &watchSendArgs{To: runtimeMessageAliasCaller},
-	})
-	// No drain: the receiver settles nothing, so each match supersedes the
-	// pending frame and no delivery ever settles.
-	for range 10 {
-		communicateWith(jm, nil)
-	}
-	cfg := onlyWatchConfigForTest(t, jm)
-	jm.mu.Lock()
-	markers := len(cfg.conditionFrames)
-	pending := len(cfg.pending)
-	jm.mu.Unlock()
-	if markers != pending {
-		t.Fatalf("condition markers = %d, want %d for the pending deliveries alone", markers, pending)
 	}
 }
 
@@ -565,17 +546,17 @@ func TestSendWatchBackstopNoticeRidesOnePendingFramePerBatch(t *testing.T) {
 	jm := newTestJM(t)
 	now := frozenTestTime
 	jm.now = func() time.Time { return now }
-	installWatchBelowValidation(t, jm, watchArgs{
+	installWatchBelowValidation(t, jm, watch.Request{
 		Target: "caller",
 		Events: []string{"assistant.message"},
-		Send:   &watchSendArgs{To: "dlg_obs"},
+		Send:   &watch.Send{To: "dlg_obs"},
 	})
 	cfg := onlyWatchConfigForTest(t, jm)
 	// The watch has already delivered past the threshold this hour, so its
 	// next frame is due the notice.
 	jm.mu.Lock()
-	for range watchBackstopFires {
-		jm.noteConditionDeliveryLocked(cfg)
+	for range 60 {
+		cfg.accounting.Notify(now, now)
 	}
 	jm.mu.Unlock()
 

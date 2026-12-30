@@ -13,7 +13,9 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
@@ -1561,7 +1563,7 @@ func TestSession_TerminalBoundaryReachesNoJobWatch(t *testing.T) {
 	if jm == nil {
 		t.Fatal("session has no job manager; this test would prove nothing")
 	}
-	if _, err := jm.configureWatch(watchArgs{Target: "*", Events: []string{"*"}}); err != nil {
+	if _, err := jm.configureWatch(watch.Request{Target: "*", Events: []string{"*"}}); err != nil {
 		t.Fatalf("configureWatch: %v", err)
 	}
 	jm.mu.Lock()
@@ -1571,7 +1573,7 @@ func TestSession_TerminalBoundaryReachesNoJobWatch(t *testing.T) {
 	}
 	firesBefore := 0
 	if watched != nil {
-		firesBefore = watched.conditionFires
+		firesBefore = watched.accounting.Matches()
 	}
 	jm.mu.Unlock()
 	if watched == nil {
@@ -1609,56 +1611,8 @@ func TestSession_TerminalBoundaryReachesNoJobWatch(t *testing.T) {
 	if len(jm.watches) != 0 {
 		t.Fatalf("job manager still holds %d watch(es) after close; the terminal boundary's fan-out would have had a registry to reach", len(jm.watches))
 	}
-	if watched.conditionFires != firesBefore {
-		t.Fatalf("watch fires = %d, want %d unchanged: the terminal boundary reached job-tree projection after all", watched.conditionFires, firesBefore)
-	}
-}
-
-// TestSelectDrainNextAction pins the drain ladder. A queued entry runs whether
-// it carries text, images, skill selections, a command, or only the steering
-// carrier: popQueueHead has already claimed it durably, so a ladder that read
-// it as "nothing queued" would fall through to the goal gate or idle and strand
-// an entry no wake will ever run again. Queued work outranks a pending
-// notification and a deferred continuation, runs while awaiting, and still
-// runs behind parked steering. Without queued work, a notification runs unless
-// the turn that just ran was one, parked steering or an await goes idle, and
-// the goal gate arms only when nothing autonomous is skipped.
-func TestSelectDrainNextAction(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name string
-		in   drainInputs
-		want drainAction
-		skip bool
-	}{
-		{"text entry while awaiting runs", drainInputs{Awaiting: true, QueuedText: "reply"}, runQueued, true},
-		{"carrier while awaiting runs", drainInputs{Awaiting: true, QueuedCarrier: true}, runQueued, true},
-		{"nothing queued while awaiting goes idle", drainInputs{Awaiting: true}, goIdle, true},
-		{"notification does not run while awaiting", drainInputs{Awaiting: true, NotificationsPending: true}, goIdle, true},
-		{"image-only entry runs", drainInputs{QueuedImages: 1}, runQueued, false},
-		{"skill-only entry runs", drainInputs{QueuedSkills: 1}, runQueued, false},
-		{"skill-only entry runs while awaiting", drainInputs{Awaiting: true, QueuedSkills: 1}, runQueued, true},
-		{"skill-only entry outranks a notification", drainInputs{NotificationsPending: true, QueuedSkills: 2}, runQueued, false},
-		{"command-only entry runs", drainInputs{QueuedCommands: 1}, runQueued, false},
-		{"command-only entry runs while awaiting", drainInputs{Awaiting: true, QueuedCommands: 1}, runQueued, true},
-		{"command-only entry outranks a notification", drainInputs{NotificationsPending: true, QueuedCommands: 2}, runQueued, false},
-		{"command-only entry outranks a deferred continuation", drainInputs{HaveDeferredCont: true, QueuedCommands: 1}, runQueued, true},
-		{"carrier outranks a notification", drainInputs{NotificationsPending: true, QueuedCarrier: true}, runQueued, false},
-		{"parked steering with a notification goes idle", drainInputs{NotificationsPending: true, SteeringParked: true}, goIdle, true},
-		{"queued text runs behind parked steering", drainInputs{QueuedText: "queued", SteeringParked: true}, runQueued, true},
-		{"notification runs", drainInputs{NotificationsPending: true}, runNotification, false},
-		{"nothing pending arms the goal gate", drainInputs{}, armGoalGate, false},
-		{"deferred continuation runs after a notification turn", drainInputs{RanKind: EntryNotification, HaveDeferredCont: true}, runDeferredContInline, true},
-		{"notification turn with nothing deferred goes idle", drainInputs{RanKind: EntryNotification}, goIdle, true},
-		{"notification turn does not run another notification", drainInputs{RanKind: EntryNotification, NotificationsPending: true}, goIdle, true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, skip := selectDrainNextAction(tc.in)
-			if got != tc.want || skip != tc.skip {
-				t.Fatalf("selectDrainNextAction(%+v) = (%v,%v), want (%v,%v)", tc.in, got, skip, tc.want, tc.skip)
-			}
-		})
+	if watched.accounting.Matches() != firesBefore {
+		t.Fatalf("watch fires = %d, want %d unchanged: the terminal boundary reached job-tree projection after all", watched.accounting.Matches(), firesBefore)
 	}
 }
 
@@ -1782,7 +1736,7 @@ func TestProcessInputKindContinuationWakeWaitsForAPendingQuestion(t *testing.T) 
 	adapter := &agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("done") }}
 	s := newSession(t, withAdapter(adapter))
 	s.mu.Lock()
-	s.questions.replace([]askQuestion{{Header: "question", Question: "pending"}})
+	s.questions.Replace([]admission.AskQuestion{{Header: "question", Question: "pending"}})
 	s.syncIdleBlockedLocked()
 	s.mu.Unlock()
 	out, err := s.ProcessInputKind(context.Background(), "wake", nil, EntryContinuation)

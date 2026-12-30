@@ -10,6 +10,12 @@ import (
 	"primeradiant.com/evener/agent/schema"
 )
 
+// An exit of one is a negative answer to merge-base, unlike an execution error.
+type scriptedGitExitError string
+
+func (e scriptedGitExitError) Error() string { return string(e) }
+func (scriptedGitExitError) ExitCode() int   { return 1 }
+
 // These tests cover porcelain-listing failure branches that are reached only
 // after an earlier listing succeeded. A `git` shim cannot express that: the
 // runner memoizes `worktree list --porcelain` (worktree.CachePorcelain), so
@@ -26,7 +32,7 @@ import (
 // against the real repository exactly as before.
 func scriptedGitRunner(s *Session, script func(args []string) (string, error, bool)) {
 	s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		delegate := gitRunner(ctx, env)
+		delegate := worktree.NewGitRunner(ctx, env)
 		return func(args ...string) (string, error) {
 			if out, err, handled := script(args); handled {
 				return out, err
@@ -46,7 +52,7 @@ func withWorktreeGitRunner(t *testing.T, s *Session, intercept func(ctx context.
 	base := s.cfg.testOnly.worktreeGitRunner
 	t.Cleanup(func() { s.cfg.testOnly.worktreeGitRunner = base })
 	s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		inner := gitRunner(ctx, env)
+		inner := worktree.NewGitRunner(ctx, env)
 		if base != nil {
 			inner = base(ctx, env)
 		}
@@ -79,7 +85,7 @@ func failNthPorcelainRead(n int, stderr string) func(args []string) (string, err
 		}
 		seen++
 		if seen == n {
-			return "", &gitCmdError{code: 1, args: args, stderr: stderr}, true
+			return "", scriptedGitExitError(stderr), true
 		}
 		return "", nil, false
 	}
@@ -160,7 +166,7 @@ func failGitArgsFrom(n int, argv ...string) func([]string) (string, error, bool)
 		if seen < n {
 			return "", nil, false
 		}
-		return "", &gitCmdError{code: 1, args: args, stderr: "forced read failure"}, true
+		return "", scriptedGitExitError("forced read failure"), true
 	}
 }
 

@@ -25,16 +25,17 @@ Use this boundary when adding or fixing tests:
   live requests.
 - Default tests reach only this machine, whatever provider settings the
   environment holds. `internal/loopbackguard` holds these packages to it:
-  `./agent`, `./cmd/evener`, `./cmd/evener/internal/launchcheck`, and
+  `./agent`, `./agent/internal/turn`, `./agent/internal/conversation`,
+  `./cmd/evener`, `./cmd/evener/internal/launchcheck`, and
   `./cmd/evener-hub` with its `internal/hubcore` and `internal/fspaths`. Their
   run exits non-zero, although every test passed, when a request made through
   `http.DefaultTransport` or a clone of it goes anywhere but loopback. The guard
   does not see what a started process asks for; the end-to-end hub stack sends
   that to a proxy that refuses it, and fails the test. In any other package
   nothing checks, so give a test there a local server or a scripted provider.
-- The guarded packages but `./agent` also clear Evener's configuration and the
+- The guarded packages outside `./agent/...` also clear Evener's configuration and the
   provider variables (`loopbackguard.HostConfigEnvVars`), and so does
-  `TestInstallTarget` for the binary it installs. A test in `./agent` that
+  `TestInstallTarget` for the binary it installs. A test under `./agent` that
   depends on such a variable sets it. The hub packages and `TestInstallTarget`
   run what they start with `EVENER_OFFLINE=1`.
 - The live opt-ins above keep the provider settings, and lift the guard and the
@@ -839,6 +840,14 @@ tests run sessions routes its TestMain through `agent/sandbox/sandboxtest`:
 `TMPDIR` and the temp bases into one root and remove it when the run ends.
 Self-exec helper children inherit that `TMPDIR`, so what they leave when they are
 killed on purpose goes with it.
+
+The external session suites in `agent/internal/turn` and
+`agent/internal/conversation` run in separate binaries. Their `TestMain` calls
+`agent/internal/agenttest/sessiontest.Main` to pin Go paths before moving HOME,
+redirect host temp, isolate XDG, Git, skills and credentials, disable Go telemetry
+and enforce the loopback guard. The `agent` binary uses the same phases around
+its own fixtures. Only that binary reads the agent shard run file, captures
+memory evaluation sources and pins the snapshot and host probe environments.
 
 The temp bases travel as `EVENER_HOST_TEMP_BASES`, so every `evener` and
 `evener serve` a test starts inherits them too. That matters beyond leftovers:
@@ -1845,7 +1854,8 @@ real repository calls `gittest.IsolateProcess` from `TestMain`: it points
 process spawns is isolated the same way. A detached maintenance writer would
 otherwise outlive the command and race the test's cleanup. Pin the wiring with
 `gittest.RequireIsolated`, passing the runner the code under test uses. The
-`agent`, `agent/execenv`, `internal/plugins`, `cmd/evener-hub` and
+`agent`, `agent/internal/turn`, `agent/internal/conversation`, `agent/execenv`,
+`internal/plugins`, `cmd/evener-hub` and
 `tools/tool-fluency/cmd/evener-fluency` test binaries do this.
 
 ### Adding a worktree test
@@ -2010,6 +2020,16 @@ holds the target bodies that fork HOME to the number they carry today.
 
 ## Test File Layout
 
+In every suite, start a test edit by finding the tests for the same behavior.
+Remove duplicated setup in the cases you touch and fold related single-case
+files into the suite. If no compatible suite exists, start one named for the
+behavior, never for an individual case. Don't invent cases or group unrelated
+tests to hit a count. One table can cover many cases.
+
+Keep files separate when combining them would change which tests run or how
+they run, for example across build tags, runner targets, or incompatible
+file-scoped setup and teardown. Explain any required isolation in the PR.
+
 Keep Go tests beside the package they exercise. Put repository-wide tests
 for the installer, build scripts, hooks and CI in [`test/repo`](../../test/repo/).
 Keep the repository root free of `*_test.go` files. Run the suite with
@@ -2029,11 +2049,9 @@ that is already far past it.
 - Topical files import the helpers file. Helpers never import topical files,
   and topical files never import each other; a helper two of them need moves
   to the helpers file.
-- A split moves tests whole. It never merges, deletes or rewrites one, so the
-  test names are the same before and after. Where a file has `describe`
-  blocks, a block moves whole. Where it has none, group by the first noun in
-  the test names, and add a `describe` in the new file only when the group
-  already shares a `beforeEach`.
+- When splitting or combining files, move tests and `describe` blocks whole.
+  Preserve names, cases and assertions. Group by behavior and add a `describe`
+  only when the group already shares a `beforeEach`.
 - Mocks that vitest hoists (`vi.mock`) move with the tests that need them.
 
 Before removing a helper from a shared helpers file because your change left
@@ -2054,9 +2072,11 @@ assertions directly and record their verdicts. A helper typed against a
 larger interface than it calls hides which reports it uses and locks out
 every caller that is not a `*testing.T`.
 
-Prove a split lost nothing with `scripts/ops/test-inventory.sh`: list the
-test names before, list them after, and diff. The diff must be empty, and the
-PR description carries it.
+Prove a file move lost nothing. Compare discovery before and after the move
+with `scripts/ops/test-inventory.sh` where supported or the suite's own runner.
+Check each affected target and build tag, run the affected tests, and include
+the empty name diff for the move in the PR. For changes to the cases themselves,
+see [Deleting and Consolidating Tests](#deleting-and-consolidating-tests).
 
 ```sh
 scripts/ops/test-inventory.sh go cmd/evener-hub > before.txt
@@ -2068,7 +2088,7 @@ scripts/ops/test-inventory.sh diff before.txt after.txt
 ## Deleting and Consolidating Tests
 
 Deleting a test, or merging tests into one test or table, is its own kind of
-change, separate from a file split. Three kinds of test are candidates:
+change, separate from moving tests between files. Three kinds of test are candidates:
 
 - a test that executes lines and asserts nothing meaningful about them,
 - a test that repeats another test's scenario, and

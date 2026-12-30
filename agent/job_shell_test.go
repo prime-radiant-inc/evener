@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -17,7 +16,8 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/provenance"
+	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -216,7 +216,7 @@ func TestRunShellForegroundEphemeral(t *testing.T) {
 	if res.Status != string(jobstore.StatusCompleted) || res.RunningInBackground {
 		t.Errorf("res = %+v, want completed/foreground", res)
 	}
-	if len(jm.list(listFilter{})) != 0 {
+	if len(jm.list(jobview.Filter{})) != 0 {
 		t.Errorf("ephemeral job must not appear in job_list")
 	}
 	assertNoShellJobArtifacts(t, jm)
@@ -238,7 +238,7 @@ func TestRunShellForegroundEphemeralReturnsFullOutput(t *testing.T) {
 	if res.Truncated {
 		t.Fatalf("truncated = true, want false for full foreground output")
 	}
-	if len(jm.list(listFilter{})) != 0 {
+	if len(jm.list(jobview.Filter{})) != 0 {
 		t.Errorf("ephemeral job must not appear in job_list")
 	}
 }
@@ -318,97 +318,6 @@ func TestRunShellBackgroundSignalKilledPersistsSignalOutcome(t *testing.T) {
 	}
 	if rec.ExitCode == nil || *rec.ExitCode != -1 {
 		t.Fatalf("record exit code = %v, want -1 for a signal-killed process", rec.ExitCode)
-	}
-}
-
-// The terminal decision splits the command's outcome from the job system's:
-// a reaped process that exited nonzero is a COMMAND failure (the job ran it
-// fine — the three-way split of tool-call-failed / job-failed / job-ran-a-
-// command-that-failed), a signalled process is a COMMAND kill, and only
-// supervision failures remain job failures.
-func TestShellTerminalDecisionSplitsCommandOutcomeFromJobFailure(t *testing.T) {
-	t.Parallel()
-	waitErr := errors.New("wait failed")
-	tests := []struct {
-		name       string
-		exitCode   int
-		signalName string
-		timedOut   bool
-		waitErr    error
-		wantStatus jobstore.Status
-		wantReason string
-	}{
-		{
-			name:       "clean exit",
-			exitCode:   0,
-			wantStatus: jobstore.StatusCompleted,
-			wantReason: "exit_zero",
-		},
-		{
-			name:       "command exited nonzero",
-			exitCode:   7,
-			wantStatus: jobstore.StatusCommandExitedNonzero,
-			wantReason: "exit_nonzero",
-		},
-		{
-			name:       "command killed by named signal",
-			exitCode:   -9,
-			signalName: "SIGKILL",
-			wantStatus: jobstore.StatusCommandKilled,
-			wantReason: "killed_by_signal: SIGKILL",
-		},
-		{
-			name:       "command killed by unnamed signal",
-			exitCode:   -9,
-			wantStatus: jobstore.StatusCommandKilled,
-			wantReason: "killed_by_signal",
-		},
-		{
-			name:       "runtime timeout",
-			timedOut:   true,
-			wantStatus: jobstore.StatusStopped,
-			wantReason: "run_timeout",
-		},
-		{
-			name:       "supervision wait failed",
-			waitErr:    waitErr,
-			wantStatus: jobstore.StatusFailed,
-			wantReason: "wait_failed",
-		},
-		{
-			// The executor reports a non-exit wait failure beside exit code 127.
-			name:       "supervision wait failed beside the executor's exit code",
-			exitCode:   127,
-			waitErr:    waitErr,
-			wantStatus: jobstore.StatusFailed,
-			wantReason: "wait_failed",
-		},
-		{
-			name:       "runtime timeout beats a wait error",
-			exitCode:   127,
-			timedOut:   true,
-			waitErr:    waitErr,
-			wantStatus: jobstore.StatusStopped,
-			wantReason: "run_timeout",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			status, reason := shellTerminalDecisionWithSignal("", "", tt.exitCode, tt.signalName, tt.timedOut, tt.waitErr)
-			if status != tt.wantStatus || reason != tt.wantReason {
-				t.Fatalf("decision = (%q, %q), want (%q, %q)", status, reason, tt.wantStatus, tt.wantReason)
-			}
-			if !status.IsTerminal() {
-				t.Fatalf("status %q must be terminal", status)
-			}
-		})
-	}
-	// An explicit stop still dominates every signal below it and passes
-	// through verbatim.
-	status, reason := shellTerminalDecisionWithSignal(jobstore.StatusStopped, "stopped_by_parent", 7, "SIGKILL", true, waitErr)
-	if status != jobstore.StatusStopped || reason != "stopped_by_parent" {
-		t.Fatalf("stop must win: got (%q, %q)", status, reason)
 	}
 }
 
@@ -774,7 +683,7 @@ func TestRunShellPromotesOnTimeout(t *testing.T) {
 	if res.Reason != "foreground_timeout" || !res.RunningInBackground || !res.TimedOut {
 		t.Errorf("res = %+v, want foreground_timeout/background/timed_out", res)
 	}
-	if len(jm.list(listFilter{})) != 1 {
+	if len(jm.list(jobview.Filter{})) != 1 {
 		t.Errorf("promoted job must appear in job_list")
 	}
 	_, _ = jm.stop(res.JobID)
@@ -815,7 +724,7 @@ func TestRunShellForegroundMaxRuntimeCreatesDurableStoppedJob(t *testing.T) {
 		t.Errorf("res = %+v, want stopped/run_timeout/not_timed_out/foreground", res)
 	}
 
-	jobs := jm.list(listFilter{})
+	jobs := jm.list(jobview.Filter{})
 	if len(jobs) != 1 {
 		t.Fatalf("max runtime job must appear in job_list, got %+v", jobs)
 	}
@@ -847,7 +756,7 @@ func TestRunShellForegroundMaxRuntimeFinalizerFailureConvergesDetached(t *testin
 	appendErr := errors.New("temporary append failure")
 	var finishAttempts atomic.Int32
 	var pendingAttempts atomic.Int32
-	failuresBeforeSuccess := int32(shellFinalizeAttempts + 2)
+	failuresBeforeSuccess := int32(job.FinalizeAttempts + 2)
 	origAppend := jm.appendEvent
 	jm.appendEvent = func(e jobstore.Event) error {
 		switch e.Kind {
@@ -883,7 +792,7 @@ func TestRunShellForegroundMaxRuntimeFinalizerFailureConvergesDetached(t *testin
 	if res.Status != string(jobstore.StatusFailed) || res.Reason != "finalize_failed" || res.TimedOut || !res.RunningInBackground {
 		t.Fatalf("res = %+v, want failed/finalize_failed/not_timed_out/background", res)
 	}
-	if finishAttempts.Load() < shellFinalizeAttempts {
+	if finishAttempts.Load() < job.FinalizeAttempts {
 		t.Fatalf("finish attempts = %d, want bounded attempts exhausted", finishAttempts.Load())
 	}
 
@@ -1056,49 +965,10 @@ func TestRunShellForegroundCancelsBeforePromotion(t *testing.T) {
 	if se.signals.Load() == 0 {
 		t.Fatal("foreground cancellation did not signal the shell")
 	}
-	if jobs := jm.list(listFilter{}); len(jobs) != 0 {
+	if jobs := jm.list(jobview.Filter{}); len(jobs) != 0 {
 		t.Fatalf("cancelled foreground job must not be durable, got %+v", jobs)
 	}
 	assertNoShellJobArtifacts(t, jm)
-}
-
-func TestStartOnlyContextSeesPreCanceledParent(t *testing.T) {
-	t.Parallel()
-	parent, cancel := context.WithCancel(context.Background())
-	cancel()
-	startCtx, detach := newStartOnlyContext(parent)
-	detach()
-
-	select {
-	case <-startCtx.Done():
-	case <-time.After(30 * time.Second):
-		t.Fatal("start-only context did not observe pre-canceled parent")
-	}
-	if startCtx.Err() == nil {
-		t.Fatal("start-only context Err() = nil, want cancellation")
-	}
-}
-
-func TestStartOnlyContextIgnoresCancellationAfterDetach(t *testing.T) {
-	t.Parallel()
-	parent, cancel := context.WithCancel(context.Background())
-	startCtx, detach := newStartOnlyContext(parent)
-	detach()
-	cancel()
-
-	select {
-	case <-startCtx.Done():
-		t.Fatal("start-only context cancelled after detach")
-	// Negative wait: asserts detach severed propagation, so Done()
-	// must NOT fire in this window. There is no completion signal to await
-	// instead; kept short by design since lengthening it only slows the suite
-	// without proving more (the assertion above already catches a late fire
-	// were the window longer).
-	case <-time.After(100 * time.Millisecond):
-	}
-	if startCtx.Err() != nil {
-		t.Fatalf("start-only context Err() = %v, want nil", startCtx.Err())
-	}
 }
 
 func TestRunShellDetachedFinalizerRetriesUntilDurable(t *testing.T) {
@@ -1107,7 +977,7 @@ func TestRunShellDetachedFinalizerRetriesUntilDurable(t *testing.T) {
 	appendErr := errors.New("temporary append failure")
 	var finishAttempts atomic.Int32
 	var pendingAttempts atomic.Int32
-	failuresBeforeSuccess := int32(shellFinalizeAttempts + 2)
+	failuresBeforeSuccess := int32(job.FinalizeAttempts + 2)
 	origAppend := jm.appendEvent
 	jm.appendEvent = func(e jobstore.Event) error {
 		switch e.Kind {
@@ -1134,40 +1004,5 @@ func TestRunShellDetachedFinalizerRetriesUntilDurable(t *testing.T) {
 	}
 	if finishAttempts.Load() <= failuresBeforeSuccess || pendingAttempts.Load() <= failuresBeforeSuccess {
 		t.Fatalf("attempts finish=%d pending=%d, want retries past %d", finishAttempts.Load(), pendingAttempts.Load(), failuresBeforeSuccess)
-	}
-}
-
-// The test-only createShell helper and the production commit path both persist
-// jobStartedEvent, so folding it must reproduce every start field of the record.
-func TestJobStartedEventFoldsBackToRecord(t *testing.T) {
-	t.Parallel()
-	startedAt := time.Unix(1_700_000_000, 0).UTC()
-	prov := &provenance.Causal{ChainTruncated: true}
-	tests := []struct {
-		name string
-		rec  jobstore.JobRecord
-	}{
-		{"minimal", jobstore.JobRecord{JobID: "job_1", Type: jobstore.JobShell, Command: "true", StartedAt: startedAt}},
-		{"full", jobstore.JobRecord{
-			JobID: "job_2", Type: jobstore.JobShell, Command: "make", Background: true,
-			Intent: "build", Description: "build it", OwnerSessionID: "own", VisibleToSession: "vis",
-			ParentJobID: "job_1", ParentDelegateID: "del_1", StartedAt: startedAt,
-			OutputPath: "/tmp/out", WorkingDir: "/work", Provenance: prov,
-		}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rec := tc.rec
-			got := jobstore.Fold([]jobstore.Event{jobStartedEvent(&rec)})[rec.JobID]
-			if got == nil {
-				t.Fatal("event did not fold to a record")
-			}
-			want := rec
-			want.Status, want.NotifyState = got.Status, got.NotifyState
-			if !reflect.DeepEqual(*got, want) {
-				t.Fatalf("folded record = %+v, want %+v", *got, want)
-			}
-		})
 	}
 }

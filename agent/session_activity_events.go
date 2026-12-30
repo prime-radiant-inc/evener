@@ -5,6 +5,7 @@ import (
 	"maps"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
 )
@@ -106,7 +107,7 @@ func (c *delegateTreeController) sessionAncestryLocked(sessionID string) []strin
 		if row == nil {
 			break
 		}
-		current = sessionActivityDelegateOwner(c.durable, row)
+		current = activityquery.DelegateOwner(c.durable, row)
 		if current == "" || seen[current] {
 			break
 		}

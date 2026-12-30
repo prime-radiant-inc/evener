@@ -3,7 +3,18 @@
 // write it the same way.
 package sysmsg
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
+
+// PluralizedUnit formats a count for a model notice, adding an s unless n is 1.
+func PluralizedUnit(n int, unit string) string {
+	if n == 1 {
+		return "1 " + unit
+	}
+	return fmt.Sprintf("%d %ss", n, unit)
+}
 
 // ReminderBlock wraps inner content in a multi-line <SYSTEM-REMINDER>
 // faux-XML block, for direction the model treats as coming from the system

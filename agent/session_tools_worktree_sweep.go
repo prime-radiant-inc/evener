@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -14,7 +13,6 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/worktree"
-	"primeradiant.com/evener/identifier"
 )
 
 // worktreeSweep performs the sweep operation (spec §5 sweep, all three
@@ -340,10 +338,10 @@ func (s *Session) collectRegisteredLanes(ctx context.Context, run worktree.GitRu
 			// protected as it was, rather than left open to another session's
 			// sweep (whose live-work view cannot see this session's work under it).
 			if staleOwnMarker {
-				s.restoreStrandedOwnMarker(control, e.Path)
+				worktree.RestoreLockMarker(control, e.Path, worktree.FormatSessionMarker(s.id), "stranded own", s.warnWorktreeLock)
 			}
 			if orphanReleased {
-				s.restoreOrphanedDelegateMarker(control, e.Path, e.LockReason)
+				worktree.RestoreLockMarker(control, e.Path, e.LockReason, "orphaned delegate", s.warnWorktreeLock)
 			}
 			skipped = append(skipped, WorktreeSweepEntry{Name: e.Name, Path: e.Path, Reason: "not collected: " + cErr.Error()})
 			continue
@@ -361,199 +359,19 @@ func (s *Session) collectRegisteredLanes(ctx context.Context, run worktree.GitRu
 	return removed, skipped, unlocked
 }
 
-// releaseClaimedLock releases a lane's lock iff the lock file still carries
-// the marker matches() accepts, reporting whether it did. It is false, with
-// nothing released, when the lane is now unlocked or carries some other
-// marker. matches sees the raw lock-file bytes. recheck, when non-nil, is a
-// final eligibility check run after the claim has verified the marker — the
-// claim holds the lock at that point, so it can re-derive a premise that can
-// go stale between the plan and the release. A false verdict puts the lock
-// back and reports nothing released.
-//
-// Confirming the marker and unlocking cannot be two steps: between a check and
-// `git worktree unlock` the marker can be released (the documented manual
-// recovery, or a second process on the same session id) and the lane taken by
-// another session, whose lock the unlock would then remove. Git has no
-// owner-checked unlock, so the lock file itself is claimed with a rename, which
-// moves exactly the file that was there at that instant. The claimed content
-// is then read: the expected marker is deleted (the lane is unlocked), anything
-// else is put back without displacing a lock taken since. The lock file is
-// read first, so a foreign lock is taken away only when it replaced the
-// expected marker between that read and the claim, and then only until the
-// restore.
-//
-// That instant is the floor, not an oversight: a filesystem has no
-// compare-and-delete, so no protocol can keep git's lock effective across
-// inspecting a file it is about to remove. Reaching it takes the expected
-// marker being removed and another session's lock appearing between the read
-// and the rename, and costs a foreign lane its lock only if a third process
-// then collects it in those microseconds (or this process dies before the
-// restore). Every other ordering leaves the foreign lock in place.
-//
-// The control policy's write authority applies exactly as it does to the
-// sandboxed `git worktree remove` that follows: a session whose policy withholds
-// registry writes is refused before the lock is touched (requireWritableDir).
-func (s *Session) releaseClaimedLock(files execenv.FileMutator, lanePath string, matches func([]byte) bool, claimPrefix string, recheck func() bool) (released bool, err error) {
-	entry, err := laneRegistryEntry(files, lanePath)
-	if err != nil {
-		return false, err
-	}
-	defer entry.Close()
-	// Look before claiming: the claim briefly takes the lock away, so a lock
-	// that is plainly not the expected one is never touched.
-	reason, readErr := entry.read("locked")
-	if os.IsNotExist(readErr) {
-		return false, nil
-	}
-	if readErr != nil {
-		return false, readErr
-	}
-	if !matches(reason) {
-		return false, nil
-	}
-	if err := requireWritableDir(files, entry.path); err != nil {
-		return false, err
-	}
-	if s.worktreeBeforeStrandedMarkerRelease != nil {
-		s.worktreeBeforeStrandedMarkerRelease(lanePath)
-	}
-	claimed := claimPrefix + "-" + rand.Text()
-	if err := entry.create(claimed, nil); err != nil {
-		return false, err
-	}
-	if err := entry.rename("locked", claimed); err != nil {
-		_ = entry.remove(claimed)
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
-	}
-	claimedReason, claimedErr := entry.read(claimed)
-	if claimedErr == nil && matches(claimedReason) {
-		if recheck != nil && !recheck() {
-			// The premise the release was planned on no longer holds, and the
-			// claim is holding the lock: put it back. A lock re-taken in the
-			// meantime wins, as in the mismatch restore below.
-			if linkErr := entry.link(claimed, "locked"); linkErr != nil && !os.IsExist(linkErr) {
-				return false, fmt.Errorf("restoring the lock claimed from %s: %w", lanePath, linkErr)
-			}
-			_ = entry.remove(claimed)
-			return false, nil
-		}
-		// The lane is already unlocked; a leftover claim file is harmless to git.
-		if rmErr := entry.remove(claimed); rmErr != nil {
-			s.emit(events.WarningData{Message: fmt.Sprintf("removing the released lock claim %s failed: %v", entry.file(claimed), rmErr)})
-		}
-		return true, nil
-	}
-	// Not the expected marker, or unreadable: restore it. Link fails when a
-	// lock was taken in the meantime, and that newer lock stays.
-	if linkErr := entry.link(claimed, "locked"); linkErr != nil && !os.IsExist(linkErr) {
-		return false, fmt.Errorf("restoring the lock claimed from %s: %w", lanePath, linkErr)
-	}
-	_ = entry.remove(claimed)
-	if claimedErr != nil {
-		return false, fmt.Errorf("reading the claimed lock from %s: %w", lanePath, claimedErr)
-	}
-	return false, nil
-}
-
 // releaseStrandedOwnMarker releases the lock on a lane iff it still carries this
 // session's own marker and the session does not occupy the lane, reporting
 // whether it did. It is false, with nothing released, when the lane is now
 // unlocked, carries a foreign or delegate marker, or is occupied after all.
-// The claim protocol is the shared releaseClaimedLock's.
 func (s *Session) releaseStrandedOwnMarker(files execenv.FileMutator, lanePath string) (released bool, err error) {
 	if s.occupiesManagedLane(lanePath) {
 		return false, nil
 	}
-	return s.releaseClaimedLock(files, lanePath, s.isOwnMarker, "locked.release", nil)
+	return worktree.ReleaseClaimedLock(files, lanePath, worktree.Marker{SessionID: s.id}, s.worktreeBeforeStrandedMarkerRelease, nil, s.warnWorktreeLock)
 }
 
-// requireWritableDir proves, through the control environment's policy-checked
-// file layer, that dir is writable under the control policy: it writes and
-// removes a probe file there. For a worktree registry entry, the lock file
-// itself is then edited through the entry's no-symlink descriptor
-// (registryEntry), which has the exclusive-create and hard-link semantics the
-// claim and restore depend on and the file layer does not offer.
-func requireWritableDir(files execenv.FileMutator, dir string) error {
-	probe := filepath.Join(dir, ".evener-write-probe")
-	if err := files.WriteFileRaw(probe, nil, 0o644); err != nil {
-		return err
-	}
-	return files.RemovePath(probe)
-}
-
-// isOwnMarker reports whether the contents of a lock file are this session's
-// own occupancy marker.
-func (s *Session) isOwnMarker(lockFileContents []byte) bool {
-	return worktree.ClassifyReason(strings.TrimSpace(string(lockFileContents)), s.id, "") == worktree.OwnSession
-}
-
-// laneGitDir is a lane's registry entry as its `.git` pointer file names it.
-func laneGitDir(lanePath string) (string, error) {
-	pointer, err := identifier.ReadGitPointerFile(filepath.Join(lanePath, ".git"))
-	if err != nil {
-		return "", err
-	}
-	gitdir, ok := identifier.PointerTarget(string(pointer), lanePath)
-	if !ok {
-		return "", fmt.Errorf("%s/.git is not a worktree pointer", lanePath)
-	}
-	return gitdir, nil
-}
-
-// laneRegistryEntry opens the registry entry that holds lanePath's lock. The
-// common git dir above the registry is resolved once; the registry and the
-// entry are then opened with no symlink, so either replaced by a link is
-// refused. Under a control policy the common dir must be the policy's own.
-func laneRegistryEntry(files execenv.FileMutator, lanePath string) (*registryEntry, error) {
-	gitdir, err := laneGitDir(lanePath)
-	if err != nil {
-		return nil, err
-	}
-	registry := filepath.Dir(gitdir)
-	if filepath.Base(registry) != "worktrees" {
-		return nil, fmt.Errorf("%s/.git does not name a worktree registry entry", lanePath)
-	}
-	commonDir := identifier.ResolveClean(filepath.Dir(registry))
-	if local, ok := files.(*execenv.LocalExecutionEnvironment); ok && local.Sandbox != nil &&
-		local.Sandbox.Git.CommonDir != "" && commonDir != local.Sandbox.Git.CommonDir {
-		return nil, fmt.Errorf("%s is not a worktree of %s", lanePath, local.Sandbox.Git.CommonDir)
-	}
-	return openRegistryEntry(filepath.Join(commonDir, "worktrees"), filepath.Base(gitdir))
-}
-
-// restoreLockMarker writes a lock file carrying reason back onto a lane whose
-// release was made for a collection that then failed, so a lane this pass
-// could not collect keeps the protection it had. It writes the lock file
-// directly, exactly as the release removed it: the failure may be the sweep
-// request's own cancellation, and every git query on that request's runner
-// would then fail the same way and leave the lane unlocked. Creating the file
-// exclusively makes it a no-op when the lane is gone (a remove that succeeded
-// before a later step failed has nothing left to lock) and when the lane was
-// locked since — a newer lock is never displaced. what names the marker kind
-// in warnings. Best-effort: a failure warns, and the lane is left as the
-// failure found it.
-func (s *Session) restoreLockMarker(files execenv.FileMutator, lanePath, reason, what string) {
-	entry, err := laneRegistryEntry(files, lanePath)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			s.emit(events.WarningData{Message: fmt.Sprintf("re-locking %s worktree marker at %s after a failed collection failed: %v", what, lanePath, err)})
-		}
-		return
-	}
-	defer entry.Close()
-	if err := entry.create("locked", []byte(reason+"\n")); err != nil && !os.IsExist(err) {
-		s.emit(events.WarningData{Message: fmt.Sprintf("re-locking %s worktree marker at %s after a failed collection failed: %v", what, lanePath, err)})
-	}
-}
-
-// restoreStrandedOwnMarker puts this session's own marker back on a lane
-// whose collection failed after its release, through the shared
-// restoreLockMarker.
-func (s *Session) restoreStrandedOwnMarker(files execenv.FileMutator, lanePath string) {
-	s.restoreLockMarker(files, lanePath, worktree.FormatSessionMarker(s.id), "stranded own")
+func (s *Session) warnWorktreeLock(message string) {
+	s.emit(events.WarningData{Message: message})
 }
 
 // collectLane runs the collection mechanics for one lane (spec §5 sweep 1 /

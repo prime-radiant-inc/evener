@@ -11,10 +11,12 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/foldcache"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -454,20 +456,20 @@ func loadHistoricalStableActivity(cache *historicalActivityCache, stateDir, root
 // at all, so the epoch scanRootDelegateState returns is simply discarded
 // here.
 //
-// It lists sessionID's subtree (sessionSubtreeDelegateIDs), as the live
+// It lists sessionID's subtree (activityquery.SubtreeDelegateIDs), as the live
 // DetailedStatus does.
 func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, rootSessionID, sessionID string) (map[string]delegateSnapshot, []string, error) {
 	state, _, diagnostics, err := scanRootDelegateState(ctx, stateDir, rootSessionID)
 	if err != nil {
 		return nil, nil, err
 	}
-	ids := sessionSubtreeDelegateIDs(state, sessionID)
+	ids := activityquery.SubtreeDelegateIDs(state, sessionID)
 	rows := make(map[string]delegateSnapshot, len(ids))
 	for _, id := range ids {
 		// The delegate journal scan above is itself ctx-aware, but a root
 		// can have many stable delegates, and an eligible one costs a
 		// transcript file read (delegateTranscriptPathFromRef +
-		// readPendingDelegateAttention) — checking ctx only before the
+		// attentionReader.Pending) — checking ctx only before the
 		// scan started would let this loop keep doing that work well after
 		// a caller has given up.
 		if err := ctx.Err(); err != nil {
@@ -497,7 +499,7 @@ func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, ro
 				if err != nil {
 					return nil, nil, fmt.Errorf("delegate %s attention transcript: %w", id, err)
 				}
-				attentionIDs, err := readPendingDelegateAttention(transcriptPath, childSessionID)
+				attentionIDs, err := attentionReader.Pending(transcriptPath, childSessionID)
 				if err != nil {
 					return nil, nil, fmt.Errorf("delegate %s attention transcript: %w", id, err)
 				}
@@ -546,7 +548,7 @@ func validateActivityRootRef(ref, expectedSessionID string) error {
 	if ref == "" {
 		return nil
 	}
-	projectID, sessionID, err := decodeRef(ref)
+	projectID, sessionID, err := transcriptsearch.DecodeRef(ref)
 	if err != nil {
 		return err
 	}

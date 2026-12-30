@@ -1,8 +1,12 @@
 package appwire
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
+	"log/slog"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -91,17 +95,24 @@ func TestRunClientKeepaliveReturnsWhenContextIsCanceled(t *testing.T) {
 	testwait.Receive(t, "the keepalive loop to return", done)
 }
 
-// TestClientKeepaliveTearsDownOnPingFailureOrPongTimeout pins the two keepalive
-// teardown causes: a ping returning an error, and a ping that exceeds the pong
-// timeout.
+func runKeepaliveTearDown(t *testing.T, client *Client, pongTimeout time.Duration) {
+	t.Helper()
+	client.startWithKeepalive(t.Context(), time.Millisecond, pongTimeout)
+	select {
+	case _, ok := <-client.Notifications():
+		if ok {
+			t.Fatal("expected notifications channel to close, got a value")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("keepalive did not tear down the client")
+	}
+}
+
 func TestClientKeepaliveTearsDownOnPingFailureOrPongTimeout(t *testing.T) {
 	cases := []struct {
 		name        string
 		transport   func() (Transport, *pingingTransport)
-		interval    time.Duration
 		pongTimeout time.Duration
-		fatalWait   string
-		fatalClosed string
 	}{
 		{
 			name: "ping failure",
@@ -110,10 +121,7 @@ func TestClientKeepaliveTearsDownOnPingFailureOrPongTimeout(t *testing.T) {
 				base.pingFails.Store(true)
 				return base, base
 			},
-			interval:    time.Millisecond,
 			pongTimeout: 50 * time.Millisecond,
-			fatalWait:   "keepalive did not tear down the client after a failed ping",
-			fatalClosed: "keepalive did not close the transport after a failed ping",
 		},
 		{
 			name: "pong timeout",
@@ -121,29 +129,59 @@ func TestClientKeepaliveTearsDownOnPingFailureOrPongTimeout(t *testing.T) {
 				base := newPingingTransport()
 				return &blockingPingerTransport{base}, base
 			},
-			interval:    time.Millisecond,
 			pongTimeout: 5 * time.Millisecond,
-			fatalWait:   "keepalive did not tear down the client after pong timeout",
-			fatalClosed: "keepalive did not close the transport after pong timeout",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			transport, base := tc.transport()
-			client := NewClient(transport)
-			client.startWithKeepalive(t.Context(), tc.interval, tc.pongTimeout)
-
-			select {
-			case _, ok := <-client.Notifications():
-				if ok {
-					t.Fatal("expected notifications channel to close, got a value")
-				}
-			case <-time.After(time.Second):
-				t.Fatal(tc.fatalWait)
-			}
+			runKeepaliveTearDown(t, NewClient(transport), tc.pongTimeout)
 			if !base.closed.Load() {
-				t.Fatal(tc.fatalClosed)
+				t.Fatalf("keepalive did not close the transport after %s", tc.name)
 			}
 		})
+	}
+}
+
+// These tests run serially because the standard log writer is process-wide.
+// A nil logger leaves the client's default sink untouched.
+func captureKeepaliveLog(t *testing.T, logger *slog.Logger) *bytes.Buffer {
+	t.Helper()
+	var globalLog bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&globalLog)
+	t.Cleanup(func() { log.SetOutput(prev) })
+
+	client := NewClient(&blockingPingerTransport{newPingingTransport()})
+	if logger != nil {
+		client.SetLogger(logger)
+	}
+	runKeepaliveTearDown(t, client, 5*time.Millisecond)
+	return &globalLog
+}
+
+// A pong timeout must identify the keepalive failure in the installed sink.
+// The standard logger would write into the live TUI on stderr.
+func TestClientKeepaliveLogsTearDown(t *testing.T) {
+	var sink bytes.Buffer
+	globalLog := captureKeepaliveLog(t, slog.New(slog.NewTextHandler(&sink, nil)))
+
+	// The log line is written before closeFn runs, and the teardown the helper
+	// waited for is what closeFn caused, so the line is already in the buffer.
+	logged := sink.String()
+	for _, want := range []string{"keepalive", "ping_interval", "pong_timeout", "err="} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("keepalive teardown sink lacks %q; got:\n%s", want, logged)
+		}
+	}
+	if globalLog.Len() != 0 {
+		t.Fatalf("keepalive teardown wrote to the standard log package's writer (would corrupt a live TUI render, issue #783); got:\n%s", globalLog.String())
+	}
+}
+
+func TestClientKeepaliveDefaultLoggerDiscards(t *testing.T) {
+	globalLog := captureKeepaliveLog(t, nil)
+	if globalLog.Len() != 0 {
+		t.Fatalf("keepalive teardown wrote to the standard log package's writer with no sink configured; got:\n%s", globalLog.String())
 	}
 }

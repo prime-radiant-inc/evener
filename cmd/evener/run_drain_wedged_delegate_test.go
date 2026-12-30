@@ -325,7 +325,7 @@ func (obs *closeStopJoinObservations) assertHalfReserved(t *testing.T, drainAt t
 //
 // The design this pins: in a one-shot run the drain begins at the instant the
 // root issued its terminal communicate, and from that instant the delegate
-// subtree is treated as stop-requested. See delegateFirstGraceWindowComplete.
+// subtree is treated as stop-requested. See children.DrainRow.firstWindowComplete.
 func TestRunExitsWithALiveDelegateItNeverStopped(t *testing.T) {
 	const (
 		rootPrompt = "ROOT-NEVER-STOPS-PROMPT"

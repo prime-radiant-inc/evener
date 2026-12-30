@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // TestConditionWatchNote_AcceptedAndSummarised proves a note is the watch's own
@@ -16,7 +17,7 @@ func TestConditionWatchNote_AcceptedAndSummarised(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	res, err := jm.configureWatch(watchArgs{Operation: "create", Target: rec.JobID, OutputMatch: "ready", Note: "why I care"})
+	res, err := jm.configureWatch(watch.Request{Operation: "create", Target: rec.JobID, OutputMatch: "ready", Note: "why I care"})
 	if err != nil {
 		t.Fatalf("configure: %v", err)
 	}
@@ -43,7 +44,7 @@ func TestConditionWatchNote_RidesTheFiredNotification(t *testing.T) {
 	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	if _, err := jm.configureWatch(watchArgs{Operation: "create", Target: rec.JobID, OutputMatch: "ready", Note: "deploy gate"}); err != nil {
+	if _, err := jm.configureWatch(watch.Request{Operation: "create", Target: rec.JobID, OutputMatch: "ready", Note: "deploy gate"}); err != nil {
 		t.Fatalf("configure: %v", err)
 	}
 	jm.feedJobOutputWithProvenance(rec.JobID, []byte("server ready\n"), 13, nil)
@@ -73,7 +74,7 @@ func TestConditionWatchNote_LiteralEntityTextSurvivesTheBodyCodec(t *testing.T) 
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	const note = `watch for &lt;tag&gt; &amp; &quot;q&quot;`
-	if _, err := jm.configureWatch(watchArgs{Operation: "create", Target: rec.JobID, OutputMatch: "ready", Note: note}); err != nil {
+	if _, err := jm.configureWatch(watch.Request{Operation: "create", Target: rec.JobID, OutputMatch: "ready", Note: note}); err != nil {
 		t.Fatalf("configure: %v", err)
 	}
 	jm.feedJobOutputWithProvenance(rec.JobID, []byte("server ready\n"), 13, nil)
@@ -99,7 +100,7 @@ func TestSessionConditionWatchNote_RidesTheFiredNotification(t *testing.T) {
 	var notified []delivery.JobNotification
 	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
-	installWatchBelowValidation(t, jm, watchArgs{Target: "caller", Events: []string{"communicate"}, Note: "tool audit"})
+	installWatchBelowValidation(t, jm, watch.Request{Target: "caller", Events: []string{"communicate"}, Note: "tool audit"})
 	onSessionEventKD(jm, events.EventCommunicate, nil)
 
 	if len(notified) != 1 {

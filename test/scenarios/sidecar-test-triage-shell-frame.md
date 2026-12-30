@@ -67,7 +67,7 @@ in old metadata cannot establish delivery.
 
 ## Sharp edges
 
-- `agent/watch_frame.go#writeAssistantToolWatchEvent` limits each output or
+- `agent/internal/supervision/watch/frame.go#writeAssistantToolWatchEvent` limits each output or
   error excerpt to 1,000 runes including any truncation marker. Keep the
   fixture short. A background call may return only a handle.
 - With an exact local shell ref, the observer can use `read_transcript`

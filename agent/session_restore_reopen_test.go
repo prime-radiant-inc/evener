@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
@@ -248,7 +249,7 @@ func TestAReopenedTurnRecordsTheResultsItsCrashCutOff(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s, adapter := newExecutionSession(t)
 			image := crashImageAt(t, s, tc.cut)
-			adapter.script(toolRound(tc.round...))
+			adapter.Script(toolRound(tc.round...))
 			acceptStart(t, s, "cm-cut-off")
 			if err := runAcceptedInput(s); err != nil {
 				t.Fatal(err)
@@ -320,7 +321,7 @@ func requireOneAnswerPerCall(t *testing.T, messages []llm.Message) int {
 	t.Helper()
 	calls, answers := []string{}, map[string]int{}
 	for _, message := range messages {
-		for _, call := range assistantToolCalls(message) {
+		for _, call := range conversation.AssistantToolCalls(message) {
 			calls = append(calls, call.ID)
 		}
 		for _, part := range message.Content {

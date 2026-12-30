@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
@@ -80,29 +79,6 @@ func TestCovUpdateWorktreeSidecar(t *testing.T) {
 	}
 }
 
-// TestCovProjectIsGitCheckout covers projectIsGitCheckout.
-func TestCovProjectIsGitCheckout(t *testing.T) {
-	t.Parallel()
-	// Empty canonical path — false.
-	if projectIsGitCheckout(identifier.Project{}) {
-		t.Fatal("empty project should return false")
-	}
-
-	// Non-git directory — false.
-	dir := t.TempDir()
-	if projectIsGitCheckout(identifier.Project{CanonicalPath: dir}) {
-		t.Fatal("non-git dir should return false")
-	}
-
-	// Git directory — true.
-	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if !projectIsGitCheckout(identifier.Project{CanonicalPath: dir}) {
-		t.Fatal("git dir should return true")
-	}
-}
-
 // TestCovWorktreeRootForProject covers worktreeRecordsRootForProject.
 func TestCovWorktreeRootForProject(t *testing.T) {
 	s := &Session{}
@@ -140,118 +116,7 @@ func TestCovWorktreeRootForProject(t *testing.T) {
 	}
 }
 
-// TestCovBranchExists covers branchExists: using a scripted git runner.
-func TestCovBranchExists(t *testing.T) {
-	t.Parallel()
-	// Scripted runner that simulates branch not found (error).
-	run := func(args ...string) (string, error) {
-		want := []string{"show-ref", "--verify", "--quiet", "refs/heads/nonexistent"}
-		if !reflect.DeepEqual(args, want) {
-			t.Fatalf("git args = %v, want %v", args, want)
-		}
-		return "", &os.PathError{Op: "git", Path: ".", Err: os.ErrNotExist}
-	}
-	if worktree.BranchExists(run, "nonexistent") {
-		t.Fatal("nonexistent branch should return false")
-	}
-
-	// Scripted runner that simulates branch found (no error).
-	runOK := func(args ...string) (string, error) {
-		want := []string{"show-ref", "--verify", "--quiet", "refs/heads/test-branch"}
-		if !reflect.DeepEqual(args, want) {
-			t.Fatalf("git args = %v, want %v", args, want)
-		}
-		return "refs/heads/test-branch", nil
-	}
-	if !worktree.BranchExists(runOK, "test-branch") {
-		t.Fatal("existing branch should return true")
-	}
-}
-
 // ---- jobs_nested.go ----
-
-// TestCovShouldRecoverForwardedTerminalRecord covers
-// shouldRecoverForwardedTerminalRecord.
-func TestCovShouldRecoverForwardedTerminalRecord(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-
-	// nil rec — false.
-	if jm.shouldRecoverForwardedTerminalRecord(nil, "parent_1", "") {
-		t.Fatal("nil rec should return false")
-	}
-
-	// Wrong parent — false.
-	rec := &jobstore.JobRecord{
-		ParentJobID:    "other_parent",
-		OwnerSessionID: jm.sessionID,
-		Status:         jobstore.StatusCompleted,
-		TerminalGen:    "gen_1",
-	}
-	if jm.shouldRecoverForwardedTerminalRecord(rec, "parent_1", "") {
-		t.Fatal("wrong parent should return false")
-	}
-
-	// Wrong owner — false.
-	rec.ParentJobID = "parent_1"
-	rec.OwnerSessionID = "other_session"
-	if jm.shouldRecoverForwardedTerminalRecord(rec, "parent_1", "") {
-		t.Fatal("wrong owner should return false")
-	}
-
-	// Non-terminal — false.
-	rec.OwnerSessionID = jm.sessionID
-	rec.Status = jobstore.StatusRunning
-	if jm.shouldRecoverForwardedTerminalRecord(rec, "parent_1", "") {
-		t.Fatal("non-terminal should return false")
-	}
-
-	// No TerminalGen — false.
-	rec.Status = jobstore.StatusCompleted
-	rec.TerminalGen = ""
-	if jm.shouldRecoverForwardedTerminalRecord(rec, "parent_1", "") {
-		t.Fatal("no gen should return false")
-	}
-
-	// Valid terminal — true.
-	rec.TerminalGen = "gen_1"
-	if !jm.shouldRecoverForwardedTerminalRecord(rec, "parent_1", "") {
-		t.Fatal("valid terminal should return true")
-	}
-
-	// forward_failed status — false.
-	rec.Status = jobstore.StatusFailed
-	rec.Reason = "forward_failed"
-	if jm.shouldRecoverForwardedTerminalRecord(rec, "parent_1", "") {
-		t.Fatal("forward_failed should return false")
-	}
-
-	// Other failed status — true.
-	rec.Reason = "other_reason"
-	if !jm.shouldRecoverForwardedTerminalRecord(rec, "parent_1", "") {
-		t.Fatal("other failed should return true")
-	}
-}
-
-// TestCovRecoveredEventTime covers recoveredEventTime.
-func TestCovRecoveredEventTime(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-
-	// With EndedAt — returns EndedAt.
-	endedAt := frozenTestTime.Add(5 * time.Second)
-	rec := &jobstore.JobRecord{EndedAt: &endedAt}
-	if got := jm.recoveredEventTime(rec); !got.Equal(endedAt) {
-		t.Fatalf("got %v, want %v", got, endedAt)
-	}
-
-	// Without EndedAt — returns jm.now().
-	rec.EndedAt = nil
-	got := jm.recoveredEventTime(rec)
-	if !got.Equal(frozenTestTime) {
-		t.Fatalf("got %v, want %v", got, frozenTestTime)
-	}
-}
 
 // TestCovLiveSubagentSession covers liveSubagentSession.
 func TestCovLiveSubagentSession(t *testing.T) {
@@ -262,7 +127,7 @@ func TestCovLiveSubagentSession(t *testing.T) {
 	}
 
 	// Non-existent child — nil.
-	mgr := newSubagentManager(10, nil)
+	mgr := newSubagentManager(nil)
 	if liveSubagentSession(mgr, "nonexistent") != nil {
 		t.Fatal("non-existent child should return nil")
 	}

@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/internal/workspace"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -924,7 +925,7 @@ func TestEnvironmentBlockStatesRuntimeFactsOnce(t *testing.T) {
 	}
 	fresh := launchFactSession(t, t.TempDir(), "")
 	fresh.mu.Lock()
-	fresh.toolAdvert = fresh.toolAdvert.rebuilt(append(fresh.toolAdvert.definitions(), llm.ToolDefinition{Name: "update_goal"}), fresh.toolAdvert.deferredFull)
+	fresh.toolAdvert = fresh.toolAdvert.Rebuilt(append(fresh.toolAdvert.Definitions(), llm.ToolDefinition{Name: "update_goal"}), fresh.toolAdvert.DeferredFull)
 	fresh.mu.Unlock()
 	fresh.acceptContinuationInput(context.Background(), "keep going", "")
 	if b, n := lastTurnOfKind(t, fresh, schema.TurnEnvironment).Message.Text(), len(fresh.history); !strings.Contains(b, "added tools: update_goal") ||
@@ -1054,7 +1055,7 @@ func TestCompactedGitSessionResumedOutsideGitReportsNoRepo(t *testing.T) {
 			client.Register(newFakeAdapter("openai", repeatFinalResponse(4, "ok")...))
 			gitEnv := execenv.NewLocalExecutionEnvironment(gitDir)
 			gitProbes := fixedEnvProbes()
-			gitProbes.GitBranch = func(cwd string) string { return snapshotGitBranch(gitEnv, cwd) }
+			gitProbes.GitBranch = func(cwd string) string { return workspace.SnapshotGitBranch(gitEnv, cwd, gitExecTimeout) }
 			s, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), gitEnv, SessionConfig{
 				StateDir: stateDir,
 				testOnly: testConfig{noSyncJobStore: true, envProbes: gitProbes},
@@ -1084,7 +1085,7 @@ func TestCompactedGitSessionResumedOutsideGitReportsNoRepo(t *testing.T) {
 			rClient.Register(newFakeAdapter("openai", repeatFinalResponse(16, "resumed")...))
 			nonGitEnv := execenv.NewLocalExecutionEnvironment(nonGitDir)
 			nonGitProbes := fixedEnvProbes()
-			nonGitProbes.GitBranch = func(cwd string) string { return snapshotGitBranch(nonGitEnv, cwd) }
+			nonGitProbes.GitBranch = func(cwd string) string { return workspace.SnapshotGitBranch(nonGitEnv, cwd, gitExecTimeout) }
 			r, err := RestoreSessionFromMetaWithConfig(rClient, NewOpenAIProfile("gpt-5.2"), nonGitEnv, meta, RestoreSessionConfig{
 				StateDir: stateDir,
 				testOnly: testConfig{noSyncJobStore: true, envProbes: nonGitProbes},
@@ -1123,5 +1124,82 @@ func TestCompactedGitSessionResumedOutsideGitReportsNoRepo(t *testing.T) {
 				t.Fatalf("unchanged turn after post-resume compact re-emitted environment block: got %d, want %d", countEnvironmentTurns(r), afterCompact)
 			}
 		})
+	}
+}
+
+type snapshotCountingEnv struct {
+	root             string
+	gitSnapshotCalls int
+	commands         []string
+}
+
+func (e *snapshotCountingEnv) Initialize() error        { return nil }
+func (e *snapshotCountingEnv) Cleanup()                 {}
+func (e *snapshotCountingEnv) WorkingDirectory() string { return e.root }
+func (e *snapshotCountingEnv) Platform() string         { return "linux" }
+func (e *snapshotCountingEnv) OSVersion() string        { return "test" }
+func (e *snapshotCountingEnv) ReadFile(string, *int, *int) (string, error) {
+	return "", nil
+}
+func (e *snapshotCountingEnv) WriteFile(string, string) (string, error) {
+	return "", nil
+}
+func (e *snapshotCountingEnv) EditFile(string, string, string, bool) (string, error) {
+	return "", nil
+}
+func (e *snapshotCountingEnv) FileExists(string) bool { return false }
+func (e *snapshotCountingEnv) Glob(context.Context, string, string, ...bool) ([]string, error) {
+	return nil, nil
+}
+func (e *snapshotCountingEnv) Grep(_ context.Context, _ string, _ string, _ string, _ bool, _ int, _ string, _ ...int) (string, error) {
+	return "", nil
+}
+func (e *snapshotCountingEnv) ListDirectory(string, int) ([]execenv.DirEntry, error) {
+	return nil, nil
+}
+func (e *snapshotCountingEnv) ExecCommand(_ context.Context, command string, _ int, _ string, _ map[string]string) (execenv.ExecResult, error) {
+	e.commands = append(e.commands, command)
+	if isGitSnapshotCommand(command) {
+		e.gitSnapshotCalls++
+	}
+	return execenv.ExecResult{ExitCode: 1}, nil
+}
+
+func isGitSnapshotCommand(command string) bool {
+	switch command {
+	case "git rev-parse --is-inside-work-tree",
+		"git rev-parse --abbrev-ref HEAD",
+		"git -c core.fsmonitor=false status --porcelain",
+		"git log -n 5 --pretty=format:%h%x20%s",
+		"git remote get-url origin":
+		return true
+	default:
+		return false
+	}
+}
+
+func TestNewSession_TestConfigCanSkipGitSnapshot(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
+	}
+	env := &snapshotCountingEnv{root: dir}
+	client := llm.NewClient()
+	client.Register(&fakeAdapter{name: "openai"})
+
+	sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), env, SessionConfig{
+		testOnly: testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(func() { sess.Close() })
+
+	if env.gitSnapshotCalls != 0 {
+		t.Fatalf("git snapshot calls = %d, want 0 when git snapshot is skipped; commands=%v", env.gitSnapshotCalls, env.commands)
+	}
+	if sess.envInfo.IsGitRepo {
+		t.Fatal("envInfo.IsGitRepo = true, want false when git snapshot is skipped")
 	}
 }

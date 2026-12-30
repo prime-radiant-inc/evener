@@ -1028,7 +1028,7 @@ func TestInlineDelegate_UnavailableSandboxControlReportsCapabilityError(t *testi
 
 // TestInlineDelegate_MutatingChildSetsRecordMutated proves that a child that
 // executes a mutating tool populates CodeAgentCallRecord.Mutated=true so
-// codeCallMadeProgress credits it, while a read-only child leaves Mutated=false.
+// goal progress credits it, while a read-only child leaves Mutated=false.
 func TestInlineDelegate_MutatingChildSetsRecordMutated(t *testing.T) {
 	t.Parallel()
 	ctxAdapter := &inlineBlockingAdapter{
@@ -1058,8 +1058,8 @@ func TestInlineDelegate_MutatingChildSetsRecordMutated(t *testing.T) {
 	if resMut.Record == nil || !resMut.Record.Mutated {
 		t.Fatalf("mutating child Record = %+v, want Mutated=true", resMut.Record)
 	}
-	if !root.codeCallMadeProgress(tool.ExecResult{CodeCallEvidence: &schema.CodeCallEvidence{AgentCalls: []schema.CodeAgentCallRecord{*resMut.Record}}}, root.resultToolName()) {
-		t.Fatal("codeCallMadeProgress = false for mutating child, want true")
+	if !root.toolResultsMadeProgress([]tool.ExecResult{{ToolName: "run_code", CodeCallEvidence: &schema.CodeCallEvidence{AgentCalls: []schema.CodeAgentCallRecord{*resMut.Record}}}}) {
+		t.Fatal("mutating child must count as goal progress")
 	}
 
 	resRO, err := root.codeAgents.Run(context.Background(), context.Background(), "outer-mut-2", "cell-mut-2", codemode.BridgeAgentRunRequest{

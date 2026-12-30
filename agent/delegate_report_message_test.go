@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
@@ -126,20 +127,20 @@ func TestDelegateReportMessageSurvivesDeliveryRecovery(t *testing.T) {
 			if len(entries) != wantEntries {
 				t.Fatalf("owner transcript entries = %d, want %d", len(entries), wantEntries)
 			}
-			fold, err := readDelegateAttentionFold(ownerPath, "root-session")
+			fold, err := attentionfold.Read(ownerPath, "root-session")
 			if err != nil {
 				t.Fatal(err)
 			}
 			if inline {
-				if len(fold.content) != 0 {
-					t.Fatalf("inline delivery also notified owner: %#v", fold.content)
+				if len(fold.Content) != 0 {
+					t.Fatalf("inline delivery also notified owner: %#v", fold.Content)
 				}
 				return
 			}
-			if len(fold.content) != 1 {
-				t.Fatalf("owner report count = %d", len(fold.content))
+			if len(fold.Content) != 1 {
+				t.Fatalf("owner report count = %d", len(fold.Content))
 			}
-			content := fold.content[delegateAttentionID("dlg_target/delivery/1")].Text()
+			content := fold.Content[delegateAttentionID("dlg_target/delivery/1")].Text()
 			_, body, ok := strings.Cut(content, ">")
 			if !ok {
 				t.Fatal("notification has no body")
@@ -234,7 +235,7 @@ func TestDelegateReportMessageShapes(t *testing.T) {
 				}
 				reason := ""
 				if !tc.valid {
-					reason = structuredResultReasonSchemaValidationFailed
+					reason = "schema_validation_failed"
 				}
 				if packet.StructuredResultReason != reason {
 					t.Fatalf("reason = %q, want %q", packet.StructuredResultReason, reason)

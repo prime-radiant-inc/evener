@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -169,7 +171,7 @@ func (s *Session) emitDelegateUpdate(plan delegateUpdatePlan) {
 	for _, row := range rows {
 		ownerID := row.descriptor.OwnerSessionID
 		s.delegateController.mu.Lock()
-		logicalOwner := sessionActivityDelegateOwner(s.delegateController.durable, s.delegateController.durable[row.id])
+		logicalOwner := activityquery.DelegateOwner(s.delegateController.durable, s.delegateController.durable[row.id])
 		var ancestry []string
 		if logicalOwner != "" {
 			ancestry = s.delegateController.sessionAncestryLocked(logicalOwner)
@@ -346,7 +348,7 @@ func missingDelegateRestoreInputReason(
 	if childID == "" || strings.TrimSpace(descriptor.Task) == "" || strings.TrimSpace(descriptor.AgentType) == "" || strings.TrimSpace(descriptor.ResolvedProfileID) == "" || strings.TrimSpace(descriptor.ResolvedModel) == "" {
 		return notResumableMissingDelegateResumeMetadata, nil
 	}
-	_, transcriptChildID, err := decodeRef(descriptor.TranscriptRef)
+	_, transcriptChildID, err := transcriptsearch.DecodeRef(descriptor.TranscriptRef)
 	if err != nil || transcriptChildID != childID {
 		return notResumableParentLinkageUnavailable, nil //nolint:nilerr // malformed durable linkage is a classified non-resumable state, not an operational failure
 	}
@@ -459,6 +461,6 @@ func childTranscriptFolds(path, root, childID string) bool {
 		return false
 	}
 	_ = f.Close()
-	_, err = readExistingDelegateAttentionFold(path, childID)
+	_, err = attentionReader.Existing(path, childID)
 	return err == nil
 }

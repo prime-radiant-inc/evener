@@ -6,6 +6,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/workspace"
 )
 
 // errSwapWhileClosing is what an environment swap returns when the session
@@ -132,7 +133,7 @@ func (s *Session) swapEnvAndRefresh(next *execenv.LocalExecutionEnvironment, rec
 	newWD := next.WorkingDirectory()
 	ei := s.snapshotEnvironmentInfo(next)
 	if !s.cfg.testOnly.skipGitSnapshot {
-		inRepo, branch, mod, untracked, commits, statusKnown, probeFailed := snapshotGit(refreshCtx, next, newWD)
+		inRepo, branch, mod, untracked, commits, statusKnown, probeFailed := workspace.SnapshotGit(refreshCtx, next, newWD, gitExecTimeout)
 		ei.GitSnapshotFailed = probeFailed
 		if inRepo {
 			ei.IsGitRepo = true
@@ -141,7 +142,7 @@ func (s *Session) swapEnvAndRefresh(next *execenv.LocalExecutionEnvironment, rec
 			ei.GitUntrackedFiles = untracked
 			ei.GitStatusUnknown = !statusKnown
 			ei.GitRecentCommitTitles = commits
-			ei.GitOriginURL = gitOriginURL(refreshCtx, next, newWD)
+			ei.GitOriginURL = workspace.GitOriginURL(refreshCtx, next, newWD, gitExecTimeout)
 		}
 	}
 	// Step 2 — under s.mu: atomically install env+envInfo (so the two are

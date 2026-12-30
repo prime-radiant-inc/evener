@@ -3,88 +3,196 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"math"
-	"reflect"
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm"
 )
 
-const parkedMarker = "evener did not execute this call"
+func newDependentTaskHarness(t *testing.T) *taskToolHarness {
+	t.Helper()
+	return newTaskToolHarness(t, []taskpkg.TaskInput{
+		{Description: "first", Prompt: "p1"},
+		{Description: "second", Prompt: "p2", DependsOn: []int{1}},
+	})
+}
 
-// thirdCallParked runs a, b, then a again through reg, each expected to fail
-// in its executor with wantFailure. The breaker parks the third call only when
+func taskByID(t *testing.T, store *taskpkg.TaskStore, id int) taskpkg.Task {
+	t.Helper()
+	for _, task := range store.View() {
+		if task.ID == id {
+			return task
+		}
+	}
+	t.Fatalf("task %d not found", id)
+	return taskpkg.Task{}
+}
+
+func TestTaskTool_UpdateNullDependsOnPassesPreparation(t *testing.T) {
+	t.Parallel()
+	h := newDependentTaskHarness(t)
+	registered := h.reg.Get("task_list")
+	if registered == nil {
+		t.Fatal("task_list not registered")
+	}
+	raw := json.RawMessage(`{"update":[{"id":2,"status":"cancelled","depends_on":null}]}`)
+	prepared := toolexec.PrepareToolCall(llm.ToolCallData{ID: "c", Name: "task_list", Arguments: raw}, registered, []string{"task_list"}, "task_list", "communicate", "")
+	if prepared.PrevalErr != "" {
+		t.Fatalf("null depends_on rejected in preparation: %s", prepared.PrevalErr)
+	}
+}
+
+// updatePlaceholderCases lists, per optional update field, values whose
+// effect is identical to omitting the field.
+var updatePlaceholderCases = []struct {
+	field string
+	value any
+}{
+	{"status", ""},
+	{"status", nil},
+	{"notes", ""},
+	{"notes", "null"},
+	{"notes", " NULL "},
+	{"notes", nil},
+	{"depends_on", []any{}},
+	{"depends_on", nil},
+	{"reasoning_effort", ""},
+	{"reasoning_effort", "  "},
+	{"reasoning_effort", "inherit"},
+	{"reasoning_effort", " Inherit "},
+	{"reasoning_effort", nil},
+}
+
+// fingerprintsAsOmitted reports whether an update setting field to value
+// shares a failure fingerprint with the same update leaving field out. The
+// base entry fails in the store (unknown task) and does not use field, so
+// value is the only difference.
+func fingerprintsAsOmitted(t *testing.T, reg *tool.Registry, field string, value any) bool {
+	t.Helper()
+	omitted := map[string]any{"id": 99, "notes": "real note"}
+	if field == "notes" {
+		omitted = map[string]any{"id": 99, "status": "done"}
+	}
+	with := maps.Clone(omitted)
+	with[field] = value
+	call := func(entry map[string]any) string { return mustJSON(t, map[string]any{"update": []any{entry}}) }
+	return thirdCallParked(t, reg, "task_list", call(with), call(omitted))
+}
+
+func TestTaskTool_EveryUpdatePlaceholderFingerprintsAsOmitted(t *testing.T) {
+	t.Parallel()
+	for _, tc := range updatePlaceholderCases {
+		t.Run(fmt.Sprintf("%s=%#v", tc.field, tc.value), func(t *testing.T) {
+			t.Parallel()
+			if !fingerprintsAsOmitted(t, newDependentTaskHarness(t).reg, tc.field, tc.value) {
+				t.Errorf("%s: %#v should fingerprint as the omitted field", tc.field, tc.value)
+			}
+		})
+	}
+}
+
+func TestTaskTool_EveryPlaceholderOnlyEntryLetsSiblingApply(t *testing.T) {
+	t.Parallel()
+	for _, tc := range updatePlaceholderCases {
+		t.Run(fmt.Sprintf("%s=%#v", tc.field, tc.value), func(t *testing.T) {
+			t.Parallel()
+			h := newDependentTaskHarness(t)
+			res := h.update(t,
+				map[string]any{"id": 2, tc.field: tc.value},
+				map[string]any{"id": 1, "status": "in_progress"},
+			)
+			if res.IsError {
+				t.Fatalf("the sibling update should apply: %s", res.FullOutput)
+			}
+			if got := taskByID(t, h.store, 1).Status; got != taskpkg.TaskInProgress {
+				t.Fatalf("task 1 status = %q, want in_progress", got)
+			}
+		})
+	}
+}
+
+// A live session prepares a call (schema gate, argument repair) before
+// dispatch. Placeholders the schema rejects, or that enum repair strips to a
+// bare id, must still be skipped there, so the real sibling applies.
+func TestTaskTool_PreparedPlaceholderOnlyEntriesLetSiblingApply(t *testing.T) {
+	t.Parallel()
+	for name, placeholders := range map[string][]any{
+		"notes null":        {map[string]any{"id": 2, "notes": nil}},
+		"status empty":      {map[string]any{"id": 2, "status": ""}},
+		"status null":       {map[string]any{"id": 2, "status": nil}},
+		"effort null":       {map[string]any{"id": 2, "reasoning_effort": nil}},
+		"notes and status":  {map[string]any{"id": 2, "notes": nil, "status": ""}},
+		"two placeholders":  {map[string]any{"id": 2, "notes": nil}, map[string]any{"id": 2, "status": ""}},
+		"depends_on null":   {map[string]any{"id": 2, "depends_on": nil}},
+		"effort whitespace": {map[string]any{"id": 2, "reasoning_effort": "  "}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newDependentTaskHarness(t)
+			updates := append(slices.Clone(placeholders), map[string]any{"id": 1, "status": "in_progress"})
+			registered := h.reg.Get("task_list")
+			prepared := toolexec.PrepareToolCall(llm.ToolCallData{ID: "c", Name: "task_list", Arguments: json.RawMessage(mustJSON(t, map[string]any{"update": updates}))},
+				registered, []string{"task_list"}, "task_list", "communicate", "")
+			if prepared.PrevalErr != "" {
+				t.Fatalf("preparation rejected the call: %s", prepared.PrevalErr)
+			}
+			res := h.reg.ExecutePreparedCall(context.Background(), nil, prepared.Call)
+			if res.IsError {
+				t.Fatalf("the sibling update should apply: %s", res.FullOutput)
+			}
+			if got := taskByID(t, h.store, 1).Status; got != taskpkg.TaskInProgress {
+				t.Fatalf("task 1 status = %q, want in_progress", got)
+			}
+		})
+	}
+}
+
+// Values that change something keep their own fingerprint and apply:
+// reasoning_effort "none" and "null" both turn thinking off.
+func TestTaskTool_MeaningfulEffortIsNotAPlaceholder(t *testing.T) {
+	t.Parallel()
+	for _, effort := range []string{"none", "null", "high"} {
+		t.Run(effort, func(t *testing.T) {
+			t.Parallel()
+			h := newDependentTaskHarness(t)
+			if fingerprintsAsOmitted(t, h.reg, "reasoning_effort", effort) {
+				t.Errorf("reasoning_effort %q must keep its own fingerprint", effort)
+			}
+			if res := h.update(t, map[string]any{"id": 1, "reasoning_effort": effort}); res.IsError {
+				t.Fatalf("update: %s", res.FullOutput)
+			}
+			want := effort
+			if effort == "null" {
+				want = "none"
+			}
+			if got := taskByID(t, h.store, 1).ReasoningEffort; got != want {
+				t.Fatalf("reasoning_effort = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// thirdCallParked runs a, b, then a again through reg against missing task 99.
+// The breaker parks the third call only when
 // a and b share a failure fingerprint, so the result says whether they do.
-func thirdCallParked(t *testing.T, reg *tool.Registry, name, a, b, wantFailure string) bool {
+func thirdCallParked(t *testing.T, reg *tool.Registry, name, a, b string) bool {
 	t.Helper()
 	exec := func(args string) tool.ExecResult {
 		return reg.ExecuteCall(context.Background(), nil, llm.ToolCallData{ID: "c", Name: name, Arguments: json.RawMessage(args)})
 	}
 	for i, args := range []string{a, b} {
 		res := exec(args)
-		if !res.IsError || !strings.Contains(res.FullOutput, wantFailure) {
-			t.Fatalf("call %d (%s) should fail with %q: %s", i+1, args, wantFailure, res.FullOutput)
+		if !res.IsError || res.Rejected || !strings.Contains(res.FullOutput, "99") {
+			t.Fatalf("call %d (%s) should fail in the executor for task 99: %s", i+1, args, res.FullOutput)
 		}
 	}
-	return strings.HasPrefix(exec(a).FullOutput, parkedMarker)
-}
-
-func alwaysFails(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
-	return nil, errors.New("boom")
-}
-
-// An update entry made only of placeholders changes nothing, so it is skipped
-// and the rest of the call still applies.
-func TestTaskTool_PlaceholderOnlyEntrySkipped(t *testing.T) {
-	t.Parallel()
-	h := newDependentTaskHarness(t)
-	res := h.call(t, map[string]any{
-		"update": []any{
-			map[string]any{"id": 2, "depends_on": []any{}},
-			map[string]any{"id": 1, "status": "in_progress"},
-		},
-		"add": []any{map[string]any{"type": "verify", "description": "third", "prompt": "p3"}},
-	})
-	if res.IsError {
-		t.Fatalf("siblings of a placeholder-only entry must apply: %s", res.FullOutput)
-	}
-	if got := taskByID(t, h.store, 1).Status; got != taskpkg.TaskInProgress {
-		t.Fatalf("task 1 status = %q, want in_progress", got)
-	}
-	if got := taskByID(t, h.store, 2).DependsOn; !slices.Equal(got, []int{1}) {
-		t.Fatalf("task 2 depends_on = %v, want [1] kept", got)
-	}
-	if len(h.store.View()) != 3 {
-		t.Fatalf("the add should apply: %+v", h.store.View())
-	}
-}
-
-// A call whose every entry is placeholders still fails, saying the
-// placeholders were ignored and how to clear dependencies.
-func TestTaskTool_AllPlaceholderUpdateRejectedWithExplanation(t *testing.T) {
-	t.Parallel()
-	h := newDependentTaskHarness(t)
-	res := h.update(t,
-		map[string]any{"id": 2, "depends_on": []any{}},
-		map[string]any{"id": 1, "notes": "null"},
-	)
-	if !res.IsError {
-		t.Fatalf("an update of only placeholders must be rejected: %s", res.FullOutput)
-	}
-	for _, want := range []string{"ignored", "[0]"} {
-		if !strings.Contains(res.FullOutput, want) {
-			t.Fatalf("error should mention %q: %s", want, res.FullOutput)
-		}
-	}
-	if got := taskByID(t, h.store, 2).DependsOn; !slices.Equal(got, []int{1}) {
-		t.Fatalf("rejected call changed depends_on: %v", got)
-	}
+	return exec(a).BreakerParked
 }
 
 // An update made only of placeholders fails in the tool, so the breaker
@@ -98,11 +206,11 @@ func TestTaskTool_RepeatedPlaceholderOnlyUpdateIsParked(t *testing.T) {
 		{"id": 2, "depends_on": nil},
 	} {
 		res := h.update(t, entry)
-		if !res.IsError || strings.HasPrefix(res.FullOutput, parkedMarker) || !strings.Contains(res.FullOutput, "[0]") {
+		if !res.IsError || res.BreakerParked || !strings.Contains(res.FullOutput, "[0]") {
 			t.Fatalf("call %d should fail in the tool and explain [0]: %s", i+1, res.FullOutput)
 		}
 	}
-	if res := h.update(t, map[string]any{"id": 2, "notes": ""}); !strings.HasPrefix(res.FullOutput, parkedMarker) {
+	if res := h.update(t, map[string]any{"id": 2, "notes": ""}); !res.BreakerParked {
 		t.Fatalf("third placeholder-only update should be parked: %s", res.FullOutput)
 	}
 }
@@ -128,160 +236,23 @@ func TestTaskTool_NonPlaceholderFieldsKeepTheirFingerprint(t *testing.T) {
 	h := newDependentTaskHarness(t)
 	if thirdCallParked(t, h.reg, "task_list",
 		`{"update":[{"id":99,"status":"done","depends_on":[0]}]}`,
-		`{"update":[{"id":99,"status":"done"}]}`,
-		"unknown task ID 99") {
+		`{"update":[{"id":99,"status":"done"}]}`) {
 		t.Error("depends_on: [0] must not fingerprint as omitted")
 	}
 	if thirdCallParked(t, h.reg, "task_list",
 		`{"add":[{"type":"fix","description":"a","prompt":"p","depends_on":[99]},{"type":"fix","description":"b","prompt":"p","depends_on":[]}]}`,
-		`{"add":[{"type":"fix","description":"a","prompt":"p","depends_on":[99]},{"type":"fix","description":"b","prompt":"p"}]}`,
-		"unknown task 99") {
+		`{"add":[{"type":"fix","description":"a","prompt":"p","depends_on":[99]},{"type":"fix","description":"b","prompt":"p"}]}`) {
 		t.Error("an add entry's depends_on: [] must keep its own fingerprint")
 	}
-	other := tool.RegisteredTool{
-		Definition: llm.ToolDefinition{Name: "other_tool", Description: "test tool", Parameters: map[string]any{"type": "object"}},
-		Exec:       alwaysFails,
-	}
+	other := *h.reg.Get("task_list")
+	other.Definition.Name = "other_tool"
+	other.NormalizeArgs = nil
 	if err := h.reg.Register(other); err != nil {
 		t.Fatalf("register: %v", err)
 	}
 	if thirdCallParked(t, h.reg, "other_tool",
 		`{"update":[{"id":99,"depends_on":[]}]}`,
-		`{"update":[{"id":99}]}`,
-		"boom") {
+		`{"update":[{"id":99}]}`) {
 		t.Error("another tool's depends_on: [] must not fold")
-	}
-}
-
-// A placeholder-only entry is dropped only when its id is a real integer;
-// otherwise it stays, so validation rejects the whole call and no sibling
-// add commits.
-func TestTaskTool_PlaceholderEntryWithBadIDRejectsTheCall(t *testing.T) {
-	t.Parallel()
-	for name, id := range map[string]any{"string": "bad", "zero": 0, "negative": -1, "beyond int": 1e20, "fraction": 1.5, "max int64": int64(math.MaxInt64)} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			h := newDependentTaskHarness(t)
-			res := h.call(t, map[string]any{
-				"add":    []any{map[string]any{"type": "verify", "description": "third", "prompt": "p3"}},
-				"update": []any{map[string]any{"id": id, "notes": ""}},
-			})
-			if !res.IsError {
-				t.Fatalf("an update with id %v must fail the call: %s", id, res.FullOutput)
-			}
-			if n := len(h.store.View()); n != 2 {
-				t.Fatalf("the sibling add committed: %d tasks", n)
-			}
-		})
-	}
-}
-
-func TestTaskIDValue(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		in   any
-		want int
-		ok   bool
-	}{
-		{float64(3), 3, true},
-		{int64(3), 3, true},
-		{json.Number("3"), 3, true},
-		{float64(0), 0, false},
-		{float64(-1), 0, false},
-		{float64(1.5), 0, false},
-		{float64(1e20), 0, false},
-		{int64(0), 0, false},
-		// One bound on every path: ids below 2^53. JSON 2^53+1 decodes to
-		// float64 2^53, so accepting 2^53 would let dispatch take an id the
-		// fingerprint's int64 view rejects.
-		{float64(1<<53 - 1), 1<<53 - 1, true},
-		{int64(1<<53 - 1), 1<<53 - 1, true},
-		{json.Number("9007199254740991"), 1<<53 - 1, true},
-		{float64(1 << 53), 0, false},
-		{int64(1 << 53), 0, false},
-		{float64(1<<53 + 2), 0, false},
-		{int64(1<<53 + 1), 0, false},
-		{int64(math.MaxInt64), 0, false},
-		{json.Number("100000000000000000000"), 0, false},
-		{json.Number("1.5"), 0, false},
-		{"3", 0, false},
-		{nil, 0, false},
-	} {
-		got, ok := taskIDValue(tc.in)
-		if got != tc.want || ok != tc.ok {
-			t.Errorf("taskIDValue(%#v) = %d, %v; want %d, %v", tc.in, got, ok, tc.want, tc.ok)
-		}
-	}
-}
-
-// decodeTaskArgs applies the placeholder rule itself, so a direct caller gets
-// the same reading as dispatch.
-func TestDecodeTaskArgs_NormalizesPlaceholders(t *testing.T) {
-	t.Parallel()
-	_, updates, err := decodeTaskArgs(map[string]any{"update": []any{
-		map[string]any{"id": float64(2), "status": "done", "depends_on": []any{}, "notes": "null"},
-	}})
-	if err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if len(updates) != 1 || updates[0].DependsOn != nil || updates[0].Notes != "" {
-		t.Fatalf("placeholders should be no change, got %+v", updates)
-	}
-}
-
-// When every update entry is dropped beside real adds, the update key goes
-// too, so the call is the add-only call.
-func TestNormalizeTaskListArgs_DropsEmptiedUpdateKey(t *testing.T) {
-	t.Parallel()
-	add := []any{map[string]any{"type": "verify", "description": "third", "prompt": "p3"}}
-	normalized, err := normalizeTaskListArgs(map[string]any{
-		"add":    add,
-		"update": []any{map[string]any{"id": float64(2), "depends_on": []any{}}},
-	})
-	if err != nil {
-		t.Fatalf("normalize: %v", err)
-	}
-	if _, has := normalized["update"]; has {
-		t.Fatalf("emptied update should be removed: %#v", normalized)
-	}
-}
-
-// read_transcript's NormalizeArgs folds exactly the neutral fields it removes
-// for job refs; other present values keep their own fingerprint. The breaker
-// hashes this normalizer's output, so comparing normalized maps pins the
-// folding without depending on parking (read-only tools are never parked).
-func TestReadTranscriptFingerprintFoldsOnlyNeutralJobDefaults(t *testing.T) {
-	t.Parallel()
-	readTranscript := readTranscriptTool(&toolDeps{})
-	normalize := func(t *testing.T, raw string) map[string]any {
-		t.Helper()
-		var args map[string]any
-		if err := json.Unmarshal([]byte(raw), &args); err != nil {
-			t.Fatalf("decode %s: %v", raw, err)
-		}
-		normalized, err := readTranscript.NormalizeArgs(args)
-		if err != nil {
-			t.Fatalf("normalize %s: %v", raw, err)
-		}
-		return normalized
-	}
-	job := normalize(t, `{"transcript_ref":"job:j1"}`)
-	for _, folded := range []string{
-		`{"transcript_ref":"job:j1","range":""}`,
-		`{"transcript_ref":"job:j1","format":null}`,
-		`{"transcript_ref":"job:j1","context_lines":0}`,
-	} {
-		if got := normalize(t, folded); !reflect.DeepEqual(got, job) {
-			t.Errorf("%s should normalize to %s, got %v", folded, job, got)
-		}
-	}
-	for _, distinct := range [][2]string{
-		{`{"transcript_ref":"job:j1","offset_bytes":0}`, `{"transcript_ref":"job:j1"}`},
-		{`{"transcript_ref":"current","range":""}`, `{"transcript_ref":"current"}`},
-	} {
-		want := normalize(t, distinct[1])
-		if got := normalize(t, distinct[0]); reflect.DeepEqual(got, want) {
-			t.Errorf("%s must keep its own fingerprint, normalized to %v", distinct[0], got)
-		}
 	}
 }

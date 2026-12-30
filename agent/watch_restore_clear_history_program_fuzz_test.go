@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // FuzzWatchRestoreClearHistoryProgram exercises the durable watch-send restore
@@ -76,17 +77,17 @@ func wrcConfig(id, source, target, sendTo, receiverSessionID, receiverDelegateID
 		receiverDelegateID: receiverDelegateID,
 		target:             target,
 		outputMatch:        "ready",
-		progressIntervalMS: minWatchProgressIntervalMS,
+		progressIntervalMS: watch.MinProgressIntervalMS,
 		events:             []string{"assistant.tool"},
 		eventKinds:         map[events.EventKind]bool{events.EventToolCallEnd: true},
-		eventFilter:        &watchEventFilter{ToolName: "read_file", Status: "ok"},
+		eventFilter:        &watch.EventFilter{ToolName: "read_file", Status: "ok"},
 		generation:         "gen-" + id,
 		pending:            make(map[jobstore.WatchSendKey]*jobstore.WatchSendState),
 		settledUpdateSeq:   make(map[jobstore.WatchSendKey]uint64),
 		createdAt:          frozenTestTime,
 	}
 	if sendTo != "" {
-		cfg.send = &watchSendArgs{To: sendTo}
+		cfg.send = &watch.Send{To: sendTo}
 	}
 	cfg.stableReceiver = receiverSessionID != "" && receiverDelegateID != ""
 	return cfg
@@ -158,8 +159,8 @@ func wrcExerciseRestore(t *testing.T, r *wrcReader) {
 			Key: jobstore.WatchSendKey{
 				VisibleSessionID:        "S1",
 				WatchID:                 "watch-parent",
-				WatchTarget:             runtimeMessageAliasCaller,
-				ResolvedWatchedIdentity: runtimeMessageAliasCaller,
+				WatchTarget:             watch.Caller,
+				ResolvedWatchedIdentity: watch.Caller,
 				ResolvedSendTo:          "dlg_observer",
 				WatchGeneration:         "gen-parent",
 			},
@@ -338,7 +339,7 @@ func wrcExerciseClearAndDurability(t *testing.T, r *wrcReader) {
 
 	// The durable fall-back handles a runtime-lost watch without making the
 	// clear operation falsely succeed while the persisted watch remains active.
-	durable, err := jm.configureWatch(watchArgs{Target: "*", Events: []string{"communicate"}})
+	durable, err := jm.configureWatch(watch.Request{Target: "*", Events: []string{"communicate"}})
 	if err != nil {
 		t.Fatalf("configure durable watch: %v", err)
 	}
@@ -369,7 +370,7 @@ func wrcExerciseClearAndDurability(t *testing.T, r *wrcReader) {
 
 	// A failed durable append must leave the folded registry active for the
 	// subsequent retry instead of dropping runtime state that is already gone.
-	durableFailure, err := jm.configureWatch(watchArgs{Target: "*", Events: []string{"job.notification"}})
+	durableFailure, err := jm.configureWatch(watch.Request{Target: "*", Events: []string{"job.notification"}})
 	if err != nil {
 		t.Fatalf("configure durable failure watch: %v", err)
 	}
@@ -515,7 +516,7 @@ func wrcExerciseClearHelpers(t *testing.T, r *wrcReader) {
 	}
 
 	registered := watchRegisteredEvent(jm, progressCfg)
-	cleared := watchClearedEvent(jm, progressCfg, "cleared", progressCfg.deliveries)
+	cleared := watchClearedEvent(jm, progressCfg, "cleared", progressCfg.accounting.Deliveries())
 	if registered.Kind != jobstore.EventWatchRegistered || registered.Watch == nil || cleared.Kind != jobstore.EventWatchCleared || cleared.Watch == nil {
 		t.Fatalf("watch registry events are malformed: registered=%+v cleared=%+v", registered, cleared)
 	}
@@ -558,19 +559,19 @@ func wrcExerciseHistoryAndProjections(t *testing.T, r *wrcReader) {
 	// de-duplication and source/id sort tie-breaker are observable.
 	plainA := wrcConfig("live-a", "same", "job_a", "", "", "")
 	plainB := wrcConfig("live-b", "same", "job_b", "", "", "")
-	owned := wrcConfig("owned", "parent", runtimeMessageAliasCaller, "dlg_owned", "S1", "dlg_owned")
-	ownedTie := wrcConfig("owned-tie", "parent", runtimeMessageAliasCaller, "dlg_owned", "S1", "dlg_owned")
-	ownedEarlier := wrcConfig("owned-earlier", "aaa", runtimeMessageAliasCaller, "dlg_owned", "S1", "dlg_owned")
+	owned := wrcConfig("owned", "parent", watch.Caller, "dlg_owned", "S1", "dlg_owned")
+	ownedTie := wrcConfig("owned-tie", "parent", watch.Caller, "dlg_owned", "S1", "dlg_owned")
+	ownedEarlier := wrcConfig("owned-earlier", "aaa", watch.Caller, "dlg_owned", "S1", "dlg_owned")
 	hidden := wrcConfig("hidden", "hidden", "job_hidden", "", "OTHER", "dlg_hidden")
 	detached := wrcConfig("detached", "zzz", "job_detached", "", "", "")
 	duplicate := wrcConfig("live-a", "same", "job_a", "", "", "")
 	hiddenDetached := wrcConfig("hidden-detached", "hidden", "job_hidden_detached", "", "OTHER", "dlg_hidden")
 	blankDetached := wrcConfig("", "blank", "job_blank", "", "", "")
-	receiverDetached := wrcConfig("receiver-detached", "parent", runtimeMessageAliasCaller, "dlg_owned", "S1", "dlg_owned")
+	receiverDetached := wrcConfig("receiver-detached", "parent", watch.Caller, "dlg_owned", "S1", "dlg_owned")
 	jm.mu.Lock()
 	jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: "job_a"}] = plainA
 	jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: "job_b"}] = plainB
-	jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: runtimeMessageAliasCaller, ReceiverSessionID: "S1", ReceiverDelegateID: "dlg_owned"}] = owned
+	jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: watch.Caller, ReceiverSessionID: "S1", ReceiverDelegateID: "dlg_owned"}] = owned
 	jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: "job_owned_tie", ReceiverSessionID: "S1", ReceiverDelegateID: "dlg_owned"}] = ownedTie
 	jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: "job_owned_earlier", ReceiverSessionID: "S1", ReceiverDelegateID: "dlg_owned"}] = ownedEarlier
 	jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: "job_hidden", ReceiverSessionID: "OTHER", ReceiverDelegateID: "dlg_hidden"}] = hidden
@@ -586,7 +587,7 @@ func wrcExerciseHistoryAndProjections(t *testing.T, r *wrcReader) {
 			cfg.receiverDelegateID = "dlg_hidden"
 		}
 		key := watchKey{VisibleSessionID: jm.sessionID, Target: cfg.target, SendTo: "dlg_history", ReceiverSessionID: cfg.receiverSessionID, ReceiverDelegateID: cfg.receiverDelegateID}
-		cfg.deliveries = i
+		cfg.accounting = watchAccounting(i)
 		jm.recordWatchEndedLocked(key, cfg, r.pick([]string{"cleared", "finished", "budget_exhausted"}))
 	}
 	jm.mu.Unlock()
@@ -668,10 +669,10 @@ func wrcExerciseHistoryAndProjections(t *testing.T, r *wrcReader) {
 
 	condition := watchConditionSummary(&watchConfig{
 		outputMatch:        "ready",
-		progressIntervalMS: minWatchProgressIntervalMS,
+		progressIntervalMS: watch.MinProgressIntervalMS,
 		events:             []string{"assistant.tool"},
 		triggerEvery:       2,
-		eventFilter:        &watchEventFilter{ToolName: "read_file", Status: "ok"},
+		eventFilter:        &watch.EventFilter{ToolName: "read_file", Status: "ok"},
 	})
 	if !strings.Contains(condition, "output_match") || !strings.Contains(condition, "every 2") || !strings.Contains(condition, "tool_name=read_file") {
 		t.Fatalf("condition summary = %q", condition)
@@ -682,7 +683,7 @@ func wrcExerciseHistoryAndProjections(t *testing.T, r *wrcReader) {
 	if got := watchConditionSummary(&watchConfig{}); got != "" {
 		t.Fatalf("empty condition summary = %q", got)
 	}
-	if got := watchEventFilterSummary(&watchEventFilter{}); got != "" {
+	if got := watch.EventFilterSummary(&watch.EventFilter{}); got != "" {
 		t.Fatalf("empty filter summary = %q", got)
 	}
 	if !watchConfigMatchesReceiver(owned, "S1", "dlg_owned") || watchConfigMatchesReceiver(nil, "S1", "dlg_owned") || !watchConfigVisibleToSession(plainA, "S1") || watchConfigVisibleToSession(hidden, "S1") || watchConfigVisibleToSession(nil, "S1") {
@@ -693,7 +694,7 @@ func wrcExerciseHistoryAndProjections(t *testing.T, r *wrcReader) {
 	}
 }
 
-func wrcHasWatch(watches []jobWatchInspectToolResult, id string) bool {
+func wrcHasWatch(watches []watch.InspectResult, id string) bool {
 	for _, watch := range watches {
 		if watch.WatchID == id {
 			return true
@@ -711,7 +712,7 @@ func wrcHasLiveWatch(watches []watchListEntry, id string) bool {
 	return false
 }
 
-func wrcAssertInspectSorted(t *testing.T, watches []jobWatchInspectToolResult) {
+func wrcAssertInspectSorted(t *testing.T, watches []watch.InspectResult) {
 	t.Helper()
 	for i := 1; i < len(watches); i++ {
 		left, right := watches[i-1], watches[i]

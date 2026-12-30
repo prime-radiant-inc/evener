@@ -1,8 +1,6 @@
 package agent
 
 import (
-	"strings"
-
 	"cmp"
 	"errors"
 	"fmt"
@@ -10,12 +8,17 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
+
+	watchpkg "primeradiant.com/evener/agent/internal/supervision/watch"
 
 	agentevent "primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/transcript"
 )
@@ -149,18 +152,18 @@ func stableShellNotificationExcerptWithReadTranscript(storePath string, record *
 		path = filepath.Join(filepath.Dir(storePath), "jobs", record.JobID+".log")
 	}
 	if record.Type == jobstore.JobShell {
-		parts, err := readJobOutputHeadTail(closedJobOutputEdgeReader(path, record), terminalShellInlineMaxBytes, terminalShellHeadBytes, terminalShellTailBytes)
+		parts, err := jobview.ReadClosedExcerpt(path, record, terminalShellInlineMaxBytes, terminalShellHeadBytes, terminalShellTailBytes)
 		if err != nil {
 			return notificationExcerpt{}
 		}
 		n := delivery.FromRecord(record)
 		return formatShellNotificationExcerpt(parts, notificationTranscriptRef(n), reader)
 	}
-	excerpt, _, truncated, err := readClosedJobOutput(path, record, terminalExcerptBytes, true)
-	if err != nil || excerpt == "" {
+	excerpt, err := jobview.ReadClosedOutput(path, record, terminalExcerptBytes, true)
+	if err != nil || len(excerpt.Content) == 0 {
 		return notificationExcerpt{}
 	}
-	return formatTruncatedHeadExcerpt(excerpt, truncated)
+	return formatTruncatedHeadExcerpt(string(excerpt.Content), excerpt.Truncated)
 }
 
 func collectDelegateReconcileEvidence(stateDir string, requirements delegateReconcileRequirements) (delegateReconcileEvidence, error) {
@@ -198,7 +201,7 @@ func collectDelegateReconcileEvidence(stateDir string, requirements delegateReco
 			if err != nil {
 				return delegateReconcileEvidence{}, err
 			}
-			pending, err := readPendingDelegateAttention(path, expectedSessionID)
+			pending, err := attentionReader.Pending(path, expectedSessionID)
 			if err != nil {
 				return delegateReconcileEvidence{}, err
 			}
@@ -344,7 +347,7 @@ func repairDelegateShells(store *jobstore.Store, plan delegateShellRepairPlan, n
 			copies[jobID] = record
 		}
 	}
-	ownerEnds, err := endsRecordedByOwners(filepath.Dir(plan.storePath), copies, now)
+	ownerEnds, err := job.EndsRecordedByOwners(filepath.Dir(plan.storePath), copies, now)
 	if err != nil {
 		return err
 	}
@@ -509,11 +512,11 @@ func watchEndNoticeEvents(watches map[string]*jobstore.WatchRecord, record *jobs
 		if !spoke[watchFrameOrigin{watchID: watch.WatchID, generation: watch.Generation}] {
 			cfg := &watchConfig{
 				watchID:            watch.WatchID,
-				sourcePublic:       watchPublicSource(watch.Source, watch.Target),
+				sourcePublic:       watchpkg.PublicSource(watch.Source, watch.Target),
 				receiverSessionID:  watch.ReceiverSessionID,
 				receiverDelegateID: watch.ReceiverDelegateID,
 				target:             watch.Target,
-				send:               &watchSendArgs{To: watch.SendTo},
+				send:               &watchpkg.Send{To: watch.SendTo},
 				generation:         watch.Generation,
 				pending:            make(map[jobstore.WatchSendKey]*jobstore.WatchSendState),
 				sourceDelegateID:   watch.SourceDelegateID,

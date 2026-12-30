@@ -256,11 +256,11 @@ func communicateArgumentKeys[V any](object map[string]V) bool {
 
 // NormalizeCommunicateArguments replays the communicate-specific
 // normalization the live path applies (repairDefaultCommunicateEnvelope in
-// agent/session_tool_repair.go) on read-only healed bytes: promote a
+// agent/internal/toolexec/guards.go) on read-only healed bytes: promote a
 // JSON-object-string output to an object, then copy output.message into
 // content when no top-level message field is present. CommunicateMessageFromArguments alone
 // only decodes output as an object, so a string-valued output — the shape
-// prepareToolCall's decodeDefaultCommunicateOutputString promotes live —
+// decodeDefaultCommunicateOutputString promotes live —
 // yields "" without this promotion. This is a thin read-only adapter (the
 // agent/argrepair pattern); it does not modify the repair machinery itself.
 func NormalizeCommunicateArguments(raw json.RawMessage) json.RawMessage {

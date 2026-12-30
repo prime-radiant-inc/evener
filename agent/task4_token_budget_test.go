@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -89,7 +90,7 @@ func TestBudgetModelDispatchUsesEffectiveContextWindowOverride(t *testing.T) {
 		InputTokensEstimate: 1_000,
 		MaxTokens:           new(1),
 	}
-	if _, _, err := sess.priceRoundRoute(profile, req).admit(req); err == nil {
+	if _, _, err := sess.priceRoundRoute(profile, req).Admit(req); err == nil {
 		t.Fatal("dispatch admission ignored the effective 2000-token context-window override")
 	}
 }
@@ -164,25 +165,6 @@ func TestSessionContinuationTokenBudgetPreClientCarriesAdmittedShadow(t *testing
 	}
 	if got.MaxTokens == nil || *got.MaxTokens <= 0 || *got.MaxTokens >= 131_072 {
 		t.Fatalf("continuation admitted MaxTokens = %v, want positive reduction below primary cap", got.MaxTokens)
-	}
-}
-
-func TestSessionAnchorTokenBudgetRecoveryClearsPrimaryAllocation(t *testing.T) {
-	t.Parallel()
-	primary := new(131_072)
-	req := llm.Request{
-		Provider:           "budget-gw",
-		Model:              "test",
-		Messages:           []llm.Message{llm.User("delta")},
-		MaxTokens:          primary,
-		HistoryMode:        llm.HistoryModeResponsesDelta,
-		PreviousResponseID: "resp-anchor",
-	}
-	fullHistory := []llm.Message{llm.User(strings.Repeat("history ", 100))}
-	fallback := responsesContinuationFullHistoryFallbackRequest(
-		routeForRow(registry.Resolved{Instance: "budget-gw", ModelID: "test"}, req, false), req, fullHistory)
-	if fallback.MaxTokens != nil {
-		t.Fatalf("anchor recovery MaxTokens = %d, want cleared before re-budgeting", *fallback.MaxTokens)
 	}
 }
 
@@ -417,7 +399,7 @@ func TestForceCompactForModelRecoveryAdjustsTurnHistoryBaseline(t *testing.T) {
 			sess := compactSession(t)
 			defer sess.Close()
 			before := len(sess.history)
-			sess.turnBoundaries.inFlight = tc.baseline
+			sess.turnBoundaries.InFlight = tc.baseline
 
 			sess.forceCompactForModelRecovery(context.Background())
 
@@ -427,8 +409,8 @@ func TestForceCompactForModelRecoveryAdjustsTurnHistoryBaseline(t *testing.T) {
 				t.Fatalf("recovery compaction did not shrink history: %d -> %d", before, after)
 			}
 			want := max(0, tc.baseline-shrink)
-			if got := sess.turnBoundaries.inFlight; got != want {
-				t.Fatalf("turnBoundaries.inFlight = %d after history shrank %d -> %d, want %d", got, before, after, want)
+			if got := sess.turnBoundaries.InFlight; got != want {
+				t.Fatalf("replay.Boundaries.InFlight = %d after history shrank %d -> %d, want %d", got, before, after, want)
 			}
 		})
 	}
@@ -761,7 +743,7 @@ func TestSessionStreamTokenBudgetAdmissionMatchesComplete(t *testing.T) {
 	sess := newSession(t, withClient(client), withProfile(profile), withDir(t.TempDir()), withConfig(SessionConfig{}))
 	defer sess.Close()
 	req := llm.Request{Provider: profile.ID(), Model: profile.Model(), Messages: []llm.Message{llm.User("task")}, InputTokensEstimate: 100, MaxTokens: new(8)}
-	if _, err := sess.callModel(context.Background(), llm.DefaultRetryPolicy(), sess.priceRoundRoute(profile, req), req, &groupRecord{}); err == nil {
+	if _, err := sess.callModel(context.Background(), llm.DefaultRetryPolicy(), sess.priceRoundRoute(profile, req), req, &model.Group{}); err == nil {
 		t.Fatal("Stream succeeded despite local token-budget overflow")
 	}
 	if complete, stream := adapter.Counts(); complete != 0 || stream != 0 {

@@ -21,6 +21,9 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
@@ -366,7 +369,7 @@ func TestPrepareModelRequest_PairsBoundaryWithItsHistoryCopy(t *testing.T) {
 	inFlight.Message.Content[0].Thinking.Text = "in-flight turn's reasoning"
 	s.mu.Lock()
 	s.history = []schema.Turn{finished, inFlight}
-	s.turnBoundaries.inFlight = 1
+	s.turnBoundaries.InFlight = 1
 	s.mu.Unlock()
 	folded := false
 	updateSessionTestConfig(s, func(cfg *testConfig) {
@@ -374,7 +377,7 @@ func TestPrepareModelRequest_PairsBoundaryWithItsHistoryCopy(t *testing.T) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			if _, folded = s.publishFoldedHistory(len(s.history), s.historyRevision, []schema.Turn{inFlight}); folded {
-				s.turnBoundaries.shrink(2, 1, turnBoundaries{})
+				s.turnBoundaries.Shrink(2, 1, replay.Boundaries{})
 			}
 		}
 	})
@@ -453,7 +456,7 @@ func TestPrepareModelRequest_BaselineAppliedAtomicallyWithPublication(t *testing
 	snapRevision := s.historyRevision
 	_, publishedCompeting := s.publishFoldedHistory(snapLen, snapRevision, competingResult)
 	if publishedCompeting {
-		s.turnBoundaries.shrink(snapLen, len(competingResult), turnBoundaries{})
+		s.turnBoundaries.Shrink(snapLen, len(competingResult), replay.Boundaries{})
 	}
 	s.mu.Unlock()
 	if !publishedCompeting {
@@ -467,14 +470,14 @@ func TestPrepareModelRequest_BaselineAppliedAtomicallyWithPublication(t *testing
 
 	live := currentHistory(t, s)
 	s.mu.Lock()
-	gotBaseline := s.turnBoundaries.inFlight
+	gotBaseline := s.turnBoundaries.InFlight
 	s.mu.Unlock()
 	// Round 0's baseline points at the first turn of the in-flight turn --
 	// nothing has been appended for it yet, so after the competitor's fold
 	// (and its shrink translating the boundary) it must sit exactly at the
 	// end of the live history, never past it.
 	if gotBaseline != len(live) {
-		t.Fatalf("turnBoundaries.inFlight = %d with live history of %d turns; the inline path's late baseline write clobbered the competing fold's atomically-corrected boundary", gotBaseline, len(live))
+		t.Fatalf("replay.Boundaries.InFlight = %d with live history of %d turns; the inline path's late baseline write clobbered the competing fold's atomically-corrected boundary", gotBaseline, len(live))
 	}
 }
 
@@ -696,8 +699,8 @@ func assertBoundariesTrackMarkedTurn(t *testing.T, s *Session, markerText string
 	s.mu.Lock()
 	got := s.turnBoundaries
 	s.mu.Unlock()
-	if got.inFlight != want || got.image != want {
-		t.Fatalf("boundaries = (in-flight %d, image %d), want %d (the marked in-flight turn's actual position) — the mid-history mutation shifted indexes without moving both boundaries", got.inFlight, got.image, want)
+	if got.InFlight != want || got.Image != want {
+		t.Fatalf("boundaries = (in-flight %d, image %d), want %d (the marked in-flight turn's actual position) — the mid-history mutation shifted indexes without moving both boundaries", got.InFlight, got.Image, want)
 	}
 }
 
@@ -727,7 +730,7 @@ func TestHistoryRepair_InsertionBeforeBaselineShiftsBaseline(t *testing.T) {
 			schema.NewTurn(schema.TurnUserInput, llm.User(marker)),
 			schema.NewTurn(schema.TurnUserInput, llm.User("in-flight tail")),
 		}
-		s.turnBoundaries = turnBoundaries{inFlight: 2, image: 2} // the marked turn opens the in-flight region
+		s.turnBoundaries = replay.Boundaries{InFlight: 2, Image: 2} // the marked turn opens the in-flight region
 		s.mu.Unlock()
 
 		if repairs := s.repairOrphanedToolResults(context.Background(), "baseline shift test"); repairs != 1 {
@@ -747,7 +750,7 @@ func TestHistoryRepair_InsertionBeforeBaselineShiftsBaseline(t *testing.T) {
 			orphanTurn(),
 			schema.NewTurn(schema.TurnUserInput, llm.User(marker)),
 		}
-		s.turnBoundaries = turnBoundaries{inFlight: 1, image: 1}
+		s.turnBoundaries = replay.Boundaries{InFlight: 1, Image: 1}
 		s.mu.Unlock()
 
 		if repairs := s.repairOrphanedToolResults(context.Background(), "baseline shift test"); repairs != 1 {
@@ -767,7 +770,7 @@ func TestHistoryRepair_InsertionBeforeBaselineShiftsBaseline(t *testing.T) {
 		}
 		// Opening sits at index 0, so image stays one past it (index 1); the
 		// synthetic result lands at index 2, before the in-flight marker.
-		s.turnBoundaries = turnBoundaries{inFlight: 2, image: 1}
+		s.turnBoundaries = replay.Boundaries{InFlight: 2, Image: 1}
 		s.mu.Unlock()
 
 		if repairs := s.repairOrphanedToolResults(context.Background(), "baseline shift test"); repairs != 1 {
@@ -781,8 +784,8 @@ func TestHistoryRepair_InsertionBeforeBaselineShiftsBaseline(t *testing.T) {
 		s.mu.Lock()
 		got := s.turnBoundaries
 		s.mu.Unlock()
-		if got.inFlight != wantInFlight || got.image != 1 {
-			t.Fatalf("boundaries after repair = (in-flight %d, image %d), want (%d, 1)", got.inFlight, got.image, wantInFlight)
+		if got.InFlight != wantInFlight || got.Image != 1 {
+			t.Fatalf("boundaries after repair = (in-flight %d, image %d), want (%d, 1)", got.InFlight, got.Image, wantInFlight)
 		}
 	})
 }
@@ -817,7 +820,7 @@ func TestAttentionTurnBoundaryShifts(t *testing.T) {
 			schema.NewTurn(schema.TurnUserInput, llm.User(marker)),
 		}
 		// Opening sits at index 2; both boundaries start one past it (index 3).
-		s.turnBoundaries = turnBoundaries{inFlight: 3, image: 3}
+		s.turnBoundaries = replay.Boundaries{InFlight: 3, Image: 3}
 		s.mu.Unlock()
 
 		if err := s.retainDelegateAttentionTurn(incoming, resident); err != nil {
@@ -842,7 +845,7 @@ func TestAttentionTurnBoundaryShifts(t *testing.T) {
 		}
 		// The image boundary sits one past opening (index 1); the in-flight
 		// boundary opens past resident at the marked turn (index 2).
-		s.turnBoundaries = turnBoundaries{inFlight: 2, image: 1}
+		s.turnBoundaries = replay.Boundaries{InFlight: 2, Image: 1}
 		s.mu.Unlock()
 
 		if err := s.retainDelegateAttentionTurn(incoming, resident); err != nil {
@@ -854,8 +857,8 @@ func TestAttentionTurnBoundaryShifts(t *testing.T) {
 		s.mu.Lock()
 		got := s.turnBoundaries
 		s.mu.Unlock()
-		if got.inFlight != wantInFlight || got.image != wantImage {
-			t.Fatalf("boundaries after insertion = (in-flight %d, image %d), want (%d, %d)", got.inFlight, got.image, wantInFlight, wantImage)
+		if got.InFlight != wantInFlight || got.Image != wantImage {
+			t.Fatalf("boundaries after insertion = (in-flight %d, image %d), want (%d, %d)", got.InFlight, got.Image, wantInFlight, wantImage)
 		}
 	})
 
@@ -869,7 +872,7 @@ func TestAttentionTurnBoundaryShifts(t *testing.T) {
 			unverified,
 			schema.NewTurn(schema.TurnUserInput, llm.User(marker)),
 		}
-		s.turnBoundaries = turnBoundaries{inFlight: 2, image: 2}
+		s.turnBoundaries = replay.Boundaries{InFlight: 2, Image: 2}
 		s.mu.Unlock()
 
 		s.removeUnverifiedDelegateAttentionTurn(unverified)
@@ -886,15 +889,15 @@ func TestAttentionTurnBoundaryShifts(t *testing.T) {
 			schema.NewTurn(schema.TurnUserInput, llm.User("pre-boundary tail")),
 			unverified, // the first in-flight turn
 		}
-		s.turnBoundaries = turnBoundaries{inFlight: 2, image: 2}
+		s.turnBoundaries = replay.Boundaries{InFlight: 2, Image: 2}
 		s.mu.Unlock()
 
 		s.removeUnverifiedDelegateAttentionTurn(unverified)
 		s.mu.Lock()
 		got := s.turnBoundaries
 		s.mu.Unlock()
-		if got.inFlight != 2 || got.image != 2 {
-			t.Fatalf("boundaries = (in-flight %d, image %d) after deleting the first in-flight turn, want (2, 2) (unchanged)", got.inFlight, got.image)
+		if got.InFlight != 2 || got.Image != 2 {
+			t.Fatalf("boundaries = (in-flight %d, image %d) after deleting the first in-flight turn, want (2, 2) (unchanged)", got.InFlight, got.Image)
 		}
 	})
 }
@@ -1236,7 +1239,7 @@ func TestFoldPublication_NamerCompletingAfterNewerFoldFlushDoesNotOverride(t *te
 	s.sendersWG.Wait()
 
 	s.mu.Lock()
-	finalName := s.naming.value
+	finalName := s.naming.Status().Name
 	s.mu.Unlock()
 	if finalName != "name-B" {
 		t.Fatalf("final session name = %q after fold A's namer completed post-B; fold B published later, so its name must survive", finalName)
@@ -1245,7 +1248,7 @@ func TestFoldPublication_NamerCompletingAfterNewerFoldFlushDoesNotOverride(t *te
 
 // TestPrepareModelRequest_PublishedHistoryNotAliasedToLiveHistory pins the
 // invariant that the request expands a SNAPSHOT of the published history,
-// never the live array: expandHistory iterates a message source with no lock
+// never the live array: replay.Expand iterates a message source with no lock
 // held, while delegate-attention delivery rewrites s.history IN PLACE under
 // s.mu (retainDelegateAttentionTurn's s.history[index] = turn;
 // removeUnverifiedDelegateAttentionTurn's element shift), so an aliased
@@ -1253,7 +1256,7 @@ func TestFoldPublication_NamerCompletingAfterNewerFoldFlushDoesNotOverride(t *te
 // schema.Turn corrupts model input.
 //
 // The oracle is a structural probe, not the race detector: whether a
-// concurrent write happens to land inside expandHistory's few-microsecond
+// concurrent write happens to land inside replay.Expand's few-microsecond
 // iteration is scheduler luck, so a race window cannot assert this
 // invariant. The probe replaces one element of the live array at a
 // deterministic point — after the round has taken its snapshot and before
@@ -1749,7 +1752,7 @@ func restoreAttentionCompactionFixture(t *testing.T, withMarker bool) (restored 
 	resolution := schema.NewTurn(schema.TurnAttentionResolution, llm.User(""))
 	resolution.AttentionResolution = &schema.AttentionResolutionInfo{
 		AttentionID: consumedID,
-		Disposition: string(delegateAttentionConsumed),
+		Disposition: string(attentionfold.Consumed),
 	}
 	turns := []schema.Turn{pending, consumed, resolution}
 	if withMarker {

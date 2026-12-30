@@ -9,11 +9,6 @@ import (
 
 func TestBackoffDelayCallersKeepTheirSchedules(t *testing.T) {
 	ms := time.Millisecond
-	for attempt, want := range []time.Duration{20 * ms, 40 * ms, 50 * ms, 50 * ms} {
-		if got := shellFinalizeBackoff(attempt); got != want {
-			t.Fatalf("shellFinalizeBackoff(%d) = %v, want %v", attempt, got, want)
-		}
-	}
 	for attempt, want := range []time.Duration{20 * ms, 40 * ms, 80 * ms, 160 * ms, 200 * ms, 200 * ms} {
 		if got := durabilityRetryBackoff(attempt); got != want {
 			t.Fatalf("durabilityRetryBackoff(%d) = %v, want %v", attempt, got, want)

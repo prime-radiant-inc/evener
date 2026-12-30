@@ -1,12 +1,16 @@
 package agent
 
 import (
+	"context"
 	"strings"
+	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 )
+
+func noNamerSleep(context.Context, time.Duration) error { return nil }
 
 const testSessionNamerProvider = "test-session-namer"
 
@@ -61,4 +65,13 @@ func updateSessionTestConfig(session *Session, update func(*testConfig)) {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	update(&session.cfg.testOnly)
+}
+
+func messagesText(messages []llm.Message) string {
+	var b strings.Builder
+	for _, m := range messages {
+		b.WriteString(m.Text())
+		b.WriteByte('\n')
+	}
+	return b.String()
 }

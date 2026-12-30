@@ -13,7 +13,11 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/transcripttool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
 )
@@ -181,7 +185,7 @@ func TestSessionActivityLegacyForegroundDataRemainReadable(t *testing.T) {
 	savePastActivityMeta(t, stateDir, id, "Root")
 	outputPath := filepath.Join(jobsDir(stateDir, id), "jobs", jobID+".log")
 	const output = "retained foreground evidence\nline two\n"
-	seedLocalJob(t, stateDir, id, jobID, outputPath, output, true)
+	jobtest.Seed(t, stateDir, id, jobID, outputPath, output, true)
 	journalPath := filepath.Join(jobsDir(stateDir, id), "jobs.jsonl")
 	before := make(map[string][]byte)
 	for _, path := range []string{journalPath, outputPath} {
@@ -207,19 +211,10 @@ func TestSessionActivityLegacyForegroundDataRemainReadable(t *testing.T) {
 	if err != nil || !found || tail.Data != output {
 		t.Fatalf("direct output = %+v, found %v, error %v", tail, found, err)
 	}
-	transcript, err := readJobTranscript(&toolDeps{stateDir: stateDir}, "job:"+jobID, "", "markdown")
-	if err != nil {
-		t.Fatal(err)
-	}
-	encoded, err := json.Marshal(transcript)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var envelope struct {
-		Content string `json:"content"`
-	}
-	if err := json.Unmarshal(encoded, &envelope); err != nil || !strings.Contains(envelope.Content, "```text\n"+output+"```") {
-		t.Fatalf("transcript lost exact output bytes: %q, error %v", envelope.Content, err)
+	var envelope transcriptview.MarkdownEnvelope
+	readBoundTranscript(t, &transcripttool.Sources{StateDir: stateDir, JobOutputBytes: maxJobOutputRetentionBytes}, map[string]any{"transcript_ref": "job:" + jobID, "format": "markdown"}, &envelope)
+	if !strings.Contains(envelope.Content, "```text\n"+output+"```") {
+		t.Fatalf("transcript lost exact output bytes: %q", envelope.Content)
 	}
 	for path, original := range before {
 		current, err := os.ReadFile(path)
@@ -275,7 +270,7 @@ func TestSessionActivityRealForegroundProducersStayDiagnosticOnly(t *testing.T) 
 			if err != nil || !summary.Jobs.Known || summary.Jobs.Total != 0 {
 				t.Errorf("actual foreground leaked into counts: %+v, error %v", summary.Jobs, err)
 			}
-			if records := jm.list(listFilter{}); len(records) != 1 || records[0].JobID != result.JobID {
+			if records := jm.list(jobview.Filter{}); len(records) != 1 || records[0].JobID != result.JobID {
 				t.Fatalf("diagnostics lost foreground handle: %+v", records)
 			}
 			tail, found, err := s.JobOutputPage(result.JobID, nil, 1024)

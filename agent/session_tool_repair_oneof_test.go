@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/llm"
 )
@@ -43,7 +44,7 @@ func TestPrepareToolCall_DelegateLegacySandboxNetRefused(t *testing.T) {
 		Arguments: json.RawMessage(`{"prompt":"ping","agent_type":"subagent","isolation":"worktree",` +
 			`"sandbox":"off","sandbox_net":true,"reasoning_effort":"low","delegation_allowance":0}`),
 	}
-	res := prepareToolCall(call, rt, []string{"delegate"}, "delegate", "communicate", "")
+	res := toolexec.PrepareToolCall(call, rt, []string{"delegate"}, "delegate", "communicate", "")
 	// sandbox_net is not a parameter on this surface: it must be refused with
 	// enum guidance, not silently dropped by repair.
 	if res.PrevalErr == "" {

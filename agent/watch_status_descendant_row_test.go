@@ -293,11 +293,11 @@ func newDescendantWatchSession(t *testing.T) *Session {
 func registerDescendantSession(t *testing.T, root, child *Session) {
 	t.Helper()
 	root.subagents.mu.Lock()
-	root.subagents.subs[child.ID()] = &subagent{id: child.ID(), sess: child, running: true}
+	root.subagents.children.Track(child.ID(), &subagent{id: child.ID(), sess: child, running: true})
 	root.subagents.mu.Unlock()
 	t.Cleanup(func() {
 		root.subagents.mu.Lock()
-		delete(root.subagents.subs, child.ID())
+		root.subagents.children.Remove(child.ID())
 		root.subagents.mu.Unlock()
 	})
 }

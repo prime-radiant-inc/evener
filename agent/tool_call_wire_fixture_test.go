@@ -50,6 +50,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/internal/testfs"
@@ -163,14 +164,14 @@ func toolWireWorkspace(t *testing.T) (string, *Session) {
 		"---\nname: systematic-debugging\ndescription: Find the root cause first\n---\n# Systematic debugging\n\nFind the root cause first.\n")
 	// The project's state bucket holds one earlier session, which the
 	// transcript tools read and search.
-	stateDir := newBucket(t)
-	writeFindSession(t, stateDir, findMetaSpec{
-		id:         toolWireEarlierSession,
-		name:       "Settle race in the tree",
-		model:      "gpt-5.2",
-		workingDir: toolWireCwd,
-		turnCount:  1,
-		updated:    wireFixtureStart.Add(-24 * time.Hour),
+	stateDir := transcripttest.NewBucket(t)
+	transcripttest.SeedSessionSpec(t, stateDir, transcripttest.SessionSpec{
+		ID:         toolWireEarlierSession,
+		Name:       "Settle race in the tree",
+		Model:      "gpt-5.2",
+		WorkingDir: toolWireCwd,
+		TurnCount:  1,
+		UpdatedAt:  wireFixtureStart.Add(-24 * time.Hour),
 	}, "The settle race comes from the drain running after settle reads the tree.")
 	// Every shell call's foreground wait is the ceiling; only a call that
 	// names its own wait (call_shell_timeout) waits less.

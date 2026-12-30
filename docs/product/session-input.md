@@ -79,8 +79,10 @@ continue opening cleanly.
 
 The [live inbox](../../agent/internal/admission/inbox.go) tracks queued messages and steering,
 including steers a turn has taken but has yet to record. The session decides
-when a turn can take that work. The mutation journal keeps accepted client
-input recoverable across restarts.
+when a turn can take that work. Native and headless sessions use the same
+[queue and steering commands](../../agent/internal/admission/commands.go)
+and [claims](../../agent/internal/admission/claims.go). The mutation journal
+keeps accepted client input recoverable across restarts.
 
 A steer that reaches a session whose daemon has died wakes it, as a sent or
 queued message does: a client may still show a turn whose daemon has just died,

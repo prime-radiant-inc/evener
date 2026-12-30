@@ -8,63 +8,6 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
-// TestFormatJobWatchInspect covers all branches of formatJobWatchInspect.
-func TestFormatJobWatchInspect(t *testing.T) {
-	t.Parallel()
-	// Watching with condition.
-	got := formatJobWatchInspect(jobWatchInspectToolResult{
-		Watching:  true,
-		WatchID:   "w1",
-		Source:    "self",
-		Condition: "output_match: ready",
-	})
-	if got != "w1  watching self  output_match: ready" {
-		t.Fatalf("watching+condition: %q", got)
-	}
-	// Watching without condition.
-	got = formatJobWatchInspect(jobWatchInspectToolResult{
-		Watching: true,
-		WatchID:  "w1",
-		Source:   "self",
-	})
-	if got != "w1  watching self" {
-		t.Fatalf("watching no condition: %q", got)
-	}
-	// End reason set.
-	got = formatJobWatchInspect(jobWatchInspectToolResult{
-		WatchID:   "w1",
-		EndReason: "cleared",
-		Source:    "self",
-	})
-	if got != "w1  cleared  self" {
-		t.Fatalf("end reason: %q", got)
-	}
-	// Pending with source and condition.
-	got = formatJobWatchInspect(jobWatchInspectToolResult{
-		WatchID:   "w1",
-		Source:    "parent",
-		Condition: "events: communicate",
-	})
-	if got != "w1  pending  parent  events: communicate" {
-		t.Fatalf("pending+condition: %q", got)
-	}
-	// Pending with source only.
-	got = formatJobWatchInspect(jobWatchInspectToolResult{
-		WatchID: "w1",
-		Source:  "parent",
-	})
-	if got != "w1  pending  parent" {
-		t.Fatalf("pending no condition: %q", got)
-	}
-	// Not found.
-	got = formatJobWatchInspect(jobWatchInspectToolResult{
-		WatchID: "w1",
-	})
-	if got != "w1  not found" {
-		t.Fatalf("not found: %q", got)
-	}
-}
-
 // TestMarshalBoundedJSON covers marshalBoundedJSON including the error and bounds-exceeded paths.
 func TestMarshalBoundedJSON(t *testing.T) {
 	t.Parallel()

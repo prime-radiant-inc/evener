@@ -143,20 +143,9 @@ func delegateJournalOwner(stateDir, sid string) string {
 	return sid
 }
 
-// isExpectedDelegateMarker reports whether a lock file's contents are the
-// same delegate marker the sweep planned around. The comparison is
-// semantic (parsed delegate and session ids), not byte equality: git writes
-// the lock file with a trailing newline the porcelain listing strips.
-func isExpectedDelegateMarker(lockFileContents []byte, expectedDlg, expectedSID string) bool {
-	m, ok := worktree.ParseMarker(strings.TrimSpace(string(lockFileContents)))
-	return ok && m.DelegateID != "" && m.DelegateID == expectedDlg && m.SessionID == expectedSID
-}
-
 // releaseOrphanedDelegateMarker releases the lock on a lane iff it still
 // carries exactly the delegate marker the sweep planned around, reporting
-// whether it did. The claim-rename-verify-restore protocol is the shared
-// releaseClaimedLock's, for the same reason git's own unlock is not usable
-// here: see releaseStrandedOwnMarker. An inactivity-based verdict is
+// whether it did. An inactivity-based verdict is
 // re-derived at release time (parentStillInactive) — the parent can be live
 // or wake between the plan and the release, and its revival adopts the
 // marker in place, so the marker comparison alone cannot tell a dead parent
@@ -170,9 +159,7 @@ func (s *Session) releaseOrphanedDelegateMarker(files execenv.FileMutator, laneP
 	if basis == orphanedByInactivity {
 		recheck = func() bool { return s.parentStillInactive(expected, minInactivity) }
 	}
-	return s.releaseClaimedLock(files, lanePath, func(contents []byte) bool {
-		return isExpectedDelegateMarker(contents, expected.DelegateID, expected.SessionID)
-	}, "locked.orphan-release", recheck)
+	return worktree.ReleaseClaimedLock(files, lanePath, expected, s.worktreeBeforeStrandedMarkerRelease, recheck, s.warnWorktreeLock)
 }
 
 // parentStillInactive re-verifies, at release time, the inactivity the plan
@@ -224,12 +211,4 @@ func (s *Session) parentProvenLive(m worktree.Marker) bool {
 	}
 	verdict, liveDoubt := s.delegateLaneOwnerLivenessDetail(m)
 	return verdict == ownerLive || liveDoubt
-}
-
-// restoreOrphanedDelegateMarker puts the marker back after a release whose
-// removal did not happen, so a lane this pass could not collect is exactly as
-// protected as it was rather than open to another session's sweep. The shared
-// restoreLockMarker never displaces a lock taken in the meantime.
-func (s *Session) restoreOrphanedDelegateMarker(files execenv.FileMutator, lanePath, expectedReason string) {
-	s.restoreLockMarker(files, lanePath, expectedReason, "orphaned delegate")
 }

@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/provider"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -19,8 +20,7 @@ import (
 func TestSessionToolsRealConnectionBinding(t *testing.T) {
 	t.Parallel()
 	session := newNotesTestSession(t)
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", session.ID())
+	srv := newIdentifiedTestServer(t, "local", session.ID())
 	srv.SetSessionTools(func() *agent.Session { return session })
 	client := dialServerAppWire(t, srv)
 	binding := appwire.SessionBinding{Ref: "local:" + session.ID(), InstanceID: session.ID(), HubID: "hub-test", BindingID: "connection-test"}
@@ -48,8 +48,7 @@ func TestSessionToolsRealConnectionBinding(t *testing.T) {
 func TestSessionToolsPublishesRegistryWithFirstBinding(t *testing.T) {
 	t.Parallel()
 	session := newNotesTestSession(t)
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", session.ID())
+	srv := newIdentifiedTestServer(t, "local", session.ID())
 	srv.SetSessionTools(func() *agent.Session { return session })
 	published := make(chan int, 1)
 	srv.SetTestOnlySessionToolsPublished(func(registry *runtimeHubClients) {
@@ -202,19 +201,29 @@ func (*authorityState) Watch(ctx context.Context, _ appwire.SessionWatchRequest)
 	return out, nil
 }
 
-func TestSessionToolsAuthoritySelection(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
+func newSessionAuthorities(t *testing.T) (*agent.Session, *runtimeHubClients) {
+	t.Helper()
 	session := newNotesTestSession(t)
 	clients := &runtimeHubClients{clients: map[string]*runtimeHubClient{}}
-	states := map[string]*authorityState{}
 	for _, hub := range []string{"hub-a", "hub-b"} {
 		life, cancel := context.WithCancel(t.Context())
 		t.Cleanup(cancel)
-		state := &authorityState{}
-		states[hub] = state
-		clients.clients[hub] = &runtimeHubClient{current: func() *agent.Session { return session }, session: session, binding: appwire.SessionBinding{InstanceID: session.ID(), HubID: hub}, client: state, ctx: life, cancel: cancel}
+		clients.clients[hub] = &runtimeHubClient{
+			current: func() *agent.Session { return session },
+			session: session,
+			binding: appwire.SessionBinding{InstanceID: session.ID(), HubID: hub},
+			client:  &authorityState{},
+			ctx:     life,
+			cancel:  cancel,
+		}
 	}
+	return session, clients
+}
+
+func TestSessionToolsAuthoritySelection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, clients := newSessionAuthorities(t)
 	// Two simultaneous live bindings fail closed: nothing picks an order.
 	if _, err := clients.admitted(t.Context()); err == nil {
 		t.Fatal("simultaneous live bindings selected by connection order")
@@ -242,17 +251,9 @@ func TestSessionToolsAuthoritySelection(t *testing.T) {
 }
 
 func TestSessionToolsConflictingEnabledHubAfterSelection(t *testing.T) {
-	session := newNotesTestSession(t)
-	clients := &runtimeHubClients{clients: map[string]*runtimeHubClient{}}
-	states := map[string]*authorityState{}
-	for _, hub := range []string{"hub-a", "hub-b"} {
-		life, cancel := context.WithCancel(t.Context())
-		t.Cleanup(cancel)
-		state := &authorityState{}
-		states[hub] = state
-		clients.clients[hub] = &runtimeHubClient{current: func() *agent.Session { return session }, session: session, binding: appwire.SessionBinding{InstanceID: session.ID(), HubID: hub}, client: state, ctx: life, cancel: cancel}
-	}
+	session, clients := newSessionAuthorities(t)
 	// One live binding selects.
+	stateB := clients.clients["hub-b"].client
 	clients.clients["hub-b"].cancel()
 	if _, err := clients.admitted(t.Context()); err != nil {
 		t.Fatalf("first selection: %v", err)
@@ -261,7 +262,7 @@ func TestSessionToolsConflictingEnabledHubAfterSelection(t *testing.T) {
 	// operation rather than displacing or reordering the selection.
 	lifeB, cancelB := context.WithCancel(t.Context())
 	defer cancelB()
-	clients.clients["hub-b"] = &runtimeHubClient{current: func() *agent.Session { return session }, session: session, binding: appwire.SessionBinding{InstanceID: session.ID(), HubID: "hub-b"}, client: states["hub-b"], ctx: lifeB, cancel: cancelB}
+	clients.clients["hub-b"] = &runtimeHubClient{current: func() *agent.Session { return session }, session: session, binding: appwire.SessionBinding{InstanceID: session.ID(), HubID: "hub-b"}, client: stateB, ctx: lifeB, cancel: cancelB}
 	assertConflict := func(operation string, err error) {
 		t.Helper()
 		var wire appwire.WireError
@@ -271,4 +272,154 @@ func TestSessionToolsConflictingEnabledHubAfterSelection(t *testing.T) {
 	}
 	_, err := clients.Invoke(t.Context(), appwire.SessionOperationRequest{Discover: &appwire.ThreadListParams{}})
 	assertConflict("Invoke", err)
+}
+
+func TestSessionToolsActorResolverStaysWithRuntimeRegistry(t *testing.T) {
+	first := newNotesTestSession(t)
+	current := first
+	s := NewServer(ServerConfig{})
+	defer s.Close()
+	ref := "local:" + first.ID()
+	prepareIdentity := func(session *agent.Session) {
+		t.Helper()
+		prepared, err := PrepareAppIdentityForRef("local", session.ID(), ref, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.ReplaceAppIdentity(prepared, nil)
+	}
+	prepareIdentity(first)
+	s.SetSessionTools(func() *agent.Session { return current })
+	client := dialServerAppWire(t, s)
+
+	bind := func(session *agent.Session, hubID, bindingID string) {
+		t.Helper()
+		binding := appwire.SessionBinding{
+			Ref:        ref,
+			InstanceID: session.ID(),
+			HubID:      hubID,
+			BindingID:  bindingID,
+		}
+		var bound appwire.SessionBinding
+		if err := client.Request(t.Context(), appwire.MethodRuntimeSessionBind, binding, &bound); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resolver := func() func(appwire.SessionActorProof) (schema.SessionActor, error) {
+		t.Helper()
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		return s.resolveManagerActor
+	}
+	proof := func(bindingID string) appwire.SessionActorProof {
+		return appwire.SessionActorProof{BindingID: bindingID, CallerRef: "local:manager-origin", Actor: appwire.SessionActor{Kind: "manager"}}
+	}
+	bind(first, "first-hub", "first-binding")
+	oldResolver := resolver()
+	if _, err := oldResolver(proof("first-binding")); err != nil {
+		t.Fatalf("first resolver rejected its binding: %v", err)
+	}
+
+	second := newNotesTestSession(t)
+	current = second
+	prepareIdentity(second)
+	client = dialServerAppWire(t, s)
+	bind(second, "second-hub", "second-binding")
+	currentResolver := resolver()
+	if _, err := oldResolver(proof("second-binding")); err == nil {
+		t.Fatal("old resolver accepted replacement runtime binding")
+	}
+	if _, err := currentResolver(proof("second-binding")); err != nil {
+		t.Fatalf("current resolver rejected replacement binding: %v", err)
+	}
+	if _, err := currentResolver(proof("first-binding")); err == nil {
+		t.Fatal("current resolver accepted stale binding proof")
+	}
+}
+
+func TestSessionToolsSelectedHubDoesNotFallBackAfterDisconnect(t *testing.T) {
+	t.Parallel()
+	session := newNotesTestSession(t)
+	clients := &runtimeHubClients{clients: make(map[string]*runtimeHubClient)}
+	owners := map[string]*selectionProbeOwner{"hub-a": {}, "hub-b": {}}
+	install := func(hub string) context.CancelFunc {
+		life, cancel := context.WithCancel(t.Context())
+		clients.clients[hub] = &runtimeHubClient{
+			current: func() *agent.Session { return session },
+			session: session,
+			binding: appwire.SessionBinding{Ref: "local:" + session.ID(), InstanceID: session.ID(), HubID: hub},
+			client:  owners[hub],
+			ctx:     life,
+			cancel:  cancel,
+		}
+		return cancel
+	}
+
+	cancelA := install("hub-a")
+	cancelB := install("hub-b")
+	cancelB()
+	request := appwire.SessionOperationRequest{Discover: &appwire.ThreadListParams{}}
+	if _, err := clients.Invoke(t.Context(), request); err != nil {
+		t.Fatalf("initial invocation through A: %v", err)
+	}
+	if owners["hub-a"].invokes != 1 || owners["hub-b"].invokes != 0 {
+		t.Fatalf("initial invocation counts A/B = %d/%d", owners["hub-a"].invokes, owners["hub-b"].invokes)
+	}
+
+	cancelB = install("hub-b")
+	defer cancelB()
+	cancelA()
+	if _, err := clients.Invoke(t.Context(), request); err == nil {
+		t.Fatal("invocation succeeded after selected A disconnected")
+	}
+	if _, err := clients.State(t.Context()); err == nil {
+		t.Fatal("state read succeeded after selected A disconnected")
+	}
+	if _, err := clients.Watch(t.Context(), appwire.SessionWatchRequest{}); err == nil {
+		t.Fatal("watch succeeded after selected A disconnected")
+	}
+	if b := owners["hub-b"]; b.states != 0 || b.invokes != 0 || b.watches != 0 {
+		t.Fatalf("disconnected selected A fell back to B, B calls state/invoke/watch = %d/%d/%d", b.states, b.invokes, b.watches)
+	}
+
+	// Rebinding A restores service even when B is no longer live.
+	cancelB()
+	install("hub-a")
+	if _, err := clients.Invoke(t.Context(), request); err != nil {
+		t.Fatalf("invocation after A reconnected: %v", err)
+	}
+	if owners["hub-a"].invokes != 2 || owners["hub-b"].invokes != 0 {
+		t.Fatalf("post-reconnect invocation counts A/B = %d/%d", owners["hub-a"].invokes, owners["hub-b"].invokes)
+	}
+
+	// Two live owners remain a conflict, including after A has been selected.
+	cancelB = install("hub-b")
+	defer cancelB()
+	if _, err := clients.admitted(t.Context()); err == nil {
+		t.Fatal("simultaneous live A and B bindings were admitted")
+	} else {
+		var wire appwire.WireError
+		if !errors.As(err, &wire) || wire.Code != appwire.CodeConflict {
+			t.Fatalf("simultaneous live bindings error = %v, want conflict", err)
+		}
+	}
+}
+
+type selectionProbeOwner struct {
+	states  int
+	invokes int
+	watches int
+}
+
+func (o *selectionProbeOwner) State(context.Context) (appwire.ManagerView, error) {
+	o.states++
+	return appwire.ManagerView{Manager: true}, nil
+}
+func (o *selectionProbeOwner) Invoke(context.Context, appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+	o.invokes++
+	return appwire.SessionOperationResponse{Discover: &appwire.SessionDiscovery{}}, nil
+}
+func (o *selectionProbeOwner) Watch(context.Context, appwire.SessionWatchRequest) (<-chan appwire.SessionWatchUpdate, error) {
+	o.watches++
+	return nil, nil
 }

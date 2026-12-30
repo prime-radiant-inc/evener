@@ -1,13 +1,13 @@
 package agent
 
 import (
-	"cmp"
 	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -93,10 +93,7 @@ func (jm *jobManager) completeWatchSendSettle(cfg *watchConfig, delivered jobsto
 	jm.removePendingWatchSend(cfg, delivered.Key, delivered.UpdateSeq)
 	jm.releaseStableWatchReceipt(delivered.DeliveryID)
 	jm.mu.Lock()
-	if delivered.DeliveryID != "" {
-		jm.deliveredWatchSendIDs[delivered.DeliveryID] = struct{}{}
-		delete(jm.transcribedWatchSends, delivered.DeliveryID)
-	}
+	jm.watchSends.MarkDelivered(delivered.DeliveryID)
 	jm.countWatchDeliveryLocked(cfg)
 	jm.settleConditionFrameLocked(cfg, delivered.DeliveryID)
 	jm.mu.Unlock()
@@ -120,9 +117,9 @@ func (jm *jobManager) settleTranscribedWatchSend(cfg *watchConfig, state jobstor
 		return nil
 	}
 	jm.mu.Lock()
-	jm.transcribedWatchSends[state.DeliveryID]++
-	exhausted := jm.transcribedWatchSends[state.DeliveryID] >= transcribedWatchSendSettleRetries
+	failures := jm.watchSends.NoteTranscribedSettleFailure(state.DeliveryID)
 	jm.mu.Unlock()
+	exhausted := failures >= transcribedWatchSendSettleRetries
 	if exhausted {
 		jm.completeWatchSendSettle(cfg, state)
 	}
@@ -138,12 +135,7 @@ func (jm *jobManager) noteWatchSendTranscribed(deliveryID string) {
 	}
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	if jm.transcribedWatchSends == nil {
-		jm.transcribedWatchSends = make(map[string]int)
-	}
-	if _, ok := jm.transcribedWatchSends[deliveryID]; !ok {
-		jm.transcribedWatchSends[deliveryID] = 0
-	}
+	jm.watchSends.NoteTranscribed(deliveryID)
 }
 
 // watchSendTranscribed reports whether the caller frame deliveryID is already
@@ -151,15 +143,13 @@ func (jm *jobManager) noteWatchSendTranscribed(deliveryID string) {
 func (jm *jobManager) watchSendTranscribed(deliveryID string) bool {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	_, ok := jm.transcribedWatchSends[deliveryID]
-	return ok
+	return jm.watchSends.Transcribed(deliveryID)
 }
 
 // watchSendDeliveredLocked reports whether a watch-send with deliveryID has
 // settled delivered. Caller holds jm.mu.
 func (jm *jobManager) watchSendDeliveredLocked(deliveryID string) bool {
-	_, ok := jm.deliveredWatchSendIDs[deliveryID]
-	return ok
+	return jm.watchSends.Delivered(deliveryID)
 }
 
 // watchSendDelivered reports whether a watch-send with deliveryID has settled
@@ -172,33 +162,17 @@ func (jm *jobManager) watchSendDelivered(deliveryID string) bool {
 
 // claimWatchSendDelivery takes process-local ownership of one watch-send
 // delivery id. It returns false when another executor already owns it, so the
-// second caller stands down instead of racing the same store write. Mirrors
-// claimStableWatchSettlementRetries. Guarded by jm.mu.
+// second caller stands down instead of racing the same store write. A
+// coalescing plan takes the same ledger claim on a frame whose fire it is
+// about to prune, so no drain can deliver that frame before its replacement is
+// published; the persist path releases it.
 func (jm *jobManager) claimWatchSendDelivery(deliveryID string) bool {
 	if deliveryID == "" {
 		return true
 	}
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	return jm.claimWatchSendDeliveryLocked(deliveryID)
-}
-
-// claimWatchSendDeliveryLocked is claimWatchSendDelivery under a held jm.mu. A
-// coalescing plan takes the claim on a frame whose fire it is about to prune,
-// so no drain can deliver that frame before its replacement is published; the
-// persist path releases it. The caller must hold jm.mu.
-func (jm *jobManager) claimWatchSendDeliveryLocked(deliveryID string) bool {
-	if deliveryID == "" {
-		return true
-	}
-	if _, held := jm.deliveringWatchSends[deliveryID]; held {
-		return false
-	}
-	if jm.deliveringWatchSends == nil {
-		jm.deliveringWatchSends = make(map[string]struct{})
-	}
-	jm.deliveringWatchSends[deliveryID] = struct{}{}
-	return true
+	return jm.watchSends.Claim(deliveryID)
 }
 
 // releaseWatchSendDeliveryClaim releases a claim taken by
@@ -209,32 +183,14 @@ func (jm *jobManager) releaseWatchSendDeliveryClaim(deliveryID string) {
 		return
 	}
 	jm.mu.Lock()
-	delete(jm.deliveringWatchSends, deliveryID)
-	_, superseded := jm.supersededWatchSends[deliveryID]
-	delete(jm.supersededWatchSends, deliveryID)
-	handOff := superseded && jm.retryUnsettledWatchSendLocked(deliveryID)
-	_, retrying := jm.stableWatchSettlementRetries[deliveryID]
+	kickRetry, releaseReceipt := jm.watchSends.ReleaseClaim(deliveryID)
 	jm.mu.Unlock()
-	if handOff {
+	if kickRetry {
 		jm.kick()
 	}
-	if superseded && !retrying {
+	if releaseReceipt {
 		jm.releaseStableWatchReceipt(deliveryID)
 	}
-}
-
-// retryUnsettledWatchSendLocked hands a replaced frame the receiver took but
-// never acknowledged to the settlement retry, which keeps its receipt until it
-// acknowledges. It reports false when the frame has no failed acknowledgement
-// noted. Caller holds jm.mu.
-func (jm *jobManager) retryUnsettledWatchSendLocked(deliveryID string) bool {
-	unsettled, accepted := jm.unsettledWatchSends[deliveryID]
-	if !accepted {
-		return false
-	}
-	delete(jm.unsettledWatchSends, deliveryID)
-	jm.rememberStableWatchSettlementRetryLocked(unsettled)
-	return true
 }
 
 // watchSendSuperseded reports whether a coalesced frame replaced the claimed
@@ -242,8 +198,7 @@ func (jm *jobManager) retryUnsettledWatchSendLocked(deliveryID string) bool {
 func (jm *jobManager) watchSendSuperseded(deliveryID string) bool {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	_, superseded := jm.supersededWatchSends[deliveryID]
-	return superseded
+	return jm.watchSends.SupersededClaim(deliveryID)
 }
 
 func (jm *jobManager) watchSendSnapshot(cfg *watchConfig, jobID, trigger string, root events.SessionEvent) watchSendDelivery {
@@ -258,7 +213,7 @@ func (jm *jobManager) watchSendSnapshot(cfg *watchConfig, jobID, trigger string,
 		key:               watchKey{VisibleSessionID: jm.sessionID, Target: cfg.target, SendTo: sendTo, ReceiverSessionID: cfg.receiverSessionID, ReceiverDelegateID: cfg.receiverDelegateID},
 		generation:        cfg.generation,
 		updateSeq:         cfg.nextUpdateSeq,
-		send:              cloneWatchSendArgs(cfg.send),
+		send:              watch.CloneSend(cfg.send),
 		deliveryID:        deliveryID,
 		visibleSessionID:  jm.sessionID,
 		watchTarget:       cfg.target,
@@ -279,7 +234,7 @@ func (jm *jobManager) watchSendSnapshot(cfg *watchConfig, jobID, trigger string,
 // jm.mu. A session-target jobID (or an unknown job) has no job provenance and
 // returns nil.
 func jobProvenanceForWatch(jm *jobManager, jobID string) *provenance.Causal {
-	if jm == nil || jobID == "" || isWatchSessionTarget(jobID) {
+	if jm == nil || jobID == "" || watch.IsSessionTarget(jobID) {
 		return nil
 	}
 	jm.mu.Lock()
@@ -321,7 +276,7 @@ func (jm *jobManager) restoreWatchSendPending() error {
 		copied := *state
 		states = append(states, &copied)
 	}
-	slices.SortStableFunc(states, compareWatchSendState)
+	slices.SortStableFunc(states, watch.CompareState)
 
 	cfgs := make(map[restoredWatchConfigKey]*watchConfig)
 	for _, state := range states {
@@ -340,8 +295,8 @@ func (jm *jobManager) restoreWatchSendPending() error {
 		}
 		cfg := cfgs[cfgKey]
 		if cfg == nil {
-			sourcePublic := watchPublicSource(state.SourceDelegateID, key.WatchTarget)
-			if cfgKey.sourceDelegateID == "" && cfgKey.receiverSessionID != "" && key.WatchTarget == runtimeMessageAliasCaller {
+			sourcePublic := watch.PublicSource(state.SourceDelegateID, key.WatchTarget)
+			if cfgKey.sourceDelegateID == "" && cfgKey.receiverSessionID != "" && key.WatchTarget == watch.Caller {
 				sourcePublic = "parent"
 			}
 			cfg = &watchConfig{
@@ -350,7 +305,7 @@ func (jm *jobManager) restoreWatchSendPending() error {
 				receiverSessionID:  cfgKey.receiverSessionID,
 				receiverDelegateID: cfgKey.receiverDelegateID,
 				target:             key.WatchTarget,
-				send:               &watchSendArgs{To: key.ResolvedSendTo},
+				send:               &watch.Send{To: key.ResolvedSendTo},
 				generation:         key.WatchGeneration,
 				pending:            make(map[jobstore.WatchSendKey]*jobstore.WatchSendState),
 				sourceDelegateID:   cfgKey.sourceDelegateID,
@@ -375,36 +330,4 @@ func (jm *jobManager) restoreWatchSendPending() error {
 		}
 	}
 	return nil
-}
-
-func compareWatchSendState(a, b *jobstore.WatchSendState) int {
-	if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
-		return c
-	}
-	if c := a.UpdatedAt.Compare(b.UpdatedAt); c != 0 {
-		return c
-	}
-	if c := cmp.Compare(a.UpdateSeq, b.UpdateSeq); c != 0 {
-		return c
-	}
-	return compareWatchSendKey(a.Key, b.Key)
-}
-
-func compareWatchSendKey(a, b jobstore.WatchSendKey) int {
-	if c := cmp.Compare(a.VisibleSessionID, b.VisibleSessionID); c != 0 {
-		return c
-	}
-	if c := cmp.Compare(a.WatchTarget, b.WatchTarget); c != 0 {
-		return c
-	}
-	if c := cmp.Compare(a.ResolvedWatchedIdentity, b.ResolvedWatchedIdentity); c != 0 {
-		return c
-	}
-	if c := cmp.Compare(a.ResolvedSendTo, b.ResolvedSendTo); c != 0 {
-		return c
-	}
-	if c := cmp.Compare(a.WatchID, b.WatchID); c != 0 {
-		return c
-	}
-	return cmp.Compare(a.WatchGeneration, b.WatchGeneration)
 }

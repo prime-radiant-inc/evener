@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -20,7 +21,7 @@ func benchResumeEntries(reopenMarkers int) []transcript.Entry {
 	entries = append(entries, transcript.Entry{Turn: schema.NewTurn(schema.TurnUserInput, llm.User("first"))})
 	for i := range reopenMarkers {
 		source := fmt.Sprintf("delegate:dlg_bench/delivery/%d", i+1)
-		reopened := delegateAttentionReopenID(source, 2)
+		reopened := conversation.ReopenID(source, 2)
 		row := func(id string) transcript.Entry {
 			turn := schema.NewTurn(schema.TurnSteering, llm.User("the report content"))
 			turn.AttentionID = id
@@ -54,10 +55,9 @@ func benchResumeEntries(reopenMarkers int) []transcript.Entry {
 // reads the same superseded-attention facts, so the transcript folds once
 // for all three, not once per position mapped.
 func benchResumeCoordinates(entries []transcript.Entry) {
-	superseded := supersededDelegateAttentionIDs(transcript.EntriesOf(entries))
-	history, insertions := resumeHistoryIndexedWithSuperseded(transcript.EntriesOf(entries), superseded)
-	_ = resumedDivergence(transcript.EntriesOf(entries), len(entries), insertions, superseded)
-	_ = history
+	all := transcript.EntriesOf(entries)
+	resumed := conversation.Resume(all, verifiedAttention(all))
+	_ = resumed.Divergence(len(entries))
 }
 
 func benchResumeCoordinatesOverMarkers(b *testing.B, reopenMarkers int) {

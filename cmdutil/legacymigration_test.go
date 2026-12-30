@@ -162,3 +162,19 @@ func TestEnsureUserConfigDirsIgnoresStateDirOverride(t *testing.T) {
 		t.Fatal("EVENER_STATE_DIR must not bypass the home-root guard")
 	}
 }
+
+func TestCheckLegacyDataDirsAlreadyMigrated(t *testing.T) {
+	_, configHome, stateHome := setEveneryTestEnv(t)
+
+	for _, home := range []string{configHome, stateHome} {
+		for _, name := range []string{"serf", "evener"} {
+			if err := os.MkdirAll(filepath.Join(home, name), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	if err := CheckLegacyDataDirs(); err != nil {
+		t.Fatalf("CheckLegacyDataDirs after migration: %v", err)
+	}
+}

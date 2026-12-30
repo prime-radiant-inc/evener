@@ -232,7 +232,7 @@ func TestLanesDeletedWithTheirDirectoryInTheCheckoutCanGo(t *testing.T) {
 	r.ageBeyondGrace(t, "pruned")
 	disposed, _, _ := r.seedStableIsolationLane(t)
 	wtGit(t, r.mainRoot, "clean", "-ffdx")
-	if directoryExists(filepath.Join(r.mainRoot, ".evener")) {
+	if worktree.DirectoryExists(filepath.Join(r.mainRoot, ".evener")) {
 		t.Fatal("git clean left the directory of the worktrees")
 	}
 

@@ -62,7 +62,7 @@ reference card `job-watch-observer-snide-thread.md`.
   `status: ok`, the `arguments_json` naming `memory.md`, and the
   `output:` containing `PROJECT_RULE: no-force-push` — everything the
   observer needs without an audit tool
-  (`agent/watch_frame.go#writeAssistantToolWatchEvent`).
+  (`agent/internal/supervision/watch/frame.go#writeAssistantToolWatchEvent`).
 - The observer emits `MEMORY_REMINDER` as its terminal
   `communicate(end_turn=true)`, which reaches the parent as an
   `<delegate-notification>` block.
@@ -91,8 +91,9 @@ go run ./cmd/evener doctor transcript "$OBSERVER_REF" --count delegate_send  # e
   watch predates the parent's `read_file`. If the parent reads
   `memory.md` before that result comes back, the frame can be missed —
   re-run rather than reinterpreting.
-- `watch_parent:true` is what puts `job_watch` in an explicit
-  `agent_type:"subagent"` tool set (`agent/subagents.go:534-540`).
+- An explicit `agent_type:"subagent"` tool set includes `job_watch`
+  (`agent/subagents.go#baseSubagentToolPolicy`). `watch_parent:true` grants
+  access to the parent (`agent/delegate_tree_watch.go#ResolveParentWatchSource`).
   Without it the observer's first call fails `source_not_watchable:
   source parent requires delegate(watch_parent=true)`. `delegate_send`
   is not needed at all — the callback is the observer's own terminal

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -88,9 +89,9 @@ func TestSubagentSeesFailingInputExcerpt(t *testing.T) {
 	if res.Err != nil {
 		t.Fatalf("createDelegate: %v (status=%s reason=%s)", res.Err, res.Status, res.Reason)
 	}
-	_, childID, err := decodeRef(res.TranscriptRef)
+	_, childID, err := transcriptsearch.DecodeRef(res.TranscriptRef)
 	if err != nil {
-		t.Fatalf("decodeRef(%q): %v", res.TranscriptRef, err)
+		t.Fatalf("transcriptsearch.DecodeRef(%q): %v", res.TranscriptRef, err)
 	}
 	child := sess.subagents.get(childID)
 	if child == nil {
@@ -233,9 +234,9 @@ func TestSubagentUnquotedKeyToolCallRecoversAndExecutes(t *testing.T) {
 	if res.Err != nil {
 		t.Fatalf("createDelegate: %v (status=%s reason=%s)", res.Err, res.Status, res.Reason)
 	}
-	_, childID, err := decodeRef(res.TranscriptRef)
+	_, childID, err := transcriptsearch.DecodeRef(res.TranscriptRef)
 	if err != nil {
-		t.Fatalf("decodeRef(%q): %v", res.TranscriptRef, err)
+		t.Fatalf("transcriptsearch.DecodeRef(%q): %v", res.TranscriptRef, err)
 	}
 	child := sess.subagents.get(childID)
 	if child == nil {

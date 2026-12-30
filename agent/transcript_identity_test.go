@@ -2,16 +2,17 @@ package agent
 
 import (
 	"context"
-	"os"
-	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -100,44 +101,6 @@ func TestColdAttentionIsADeliveryTurn(t *testing.T) {
 	}
 }
 
-func TestForkCopiesKeepTheParentsIdentity(t *testing.T) {
-	s := newIdentitySession(t)
-	if _, err := s.ProcessInput(context.Background(), "first", nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.ProcessInput(context.Background(), "second", nil); err != nil {
-		t.Fatal(err)
-	}
-	parent := transcriptEntries(t, s)
-	divergence := 0
-	for i, entry := range parent {
-		if entry.Turn.Kind == schema.TurnUserInput && entry.Turn.Message.Text() == "second" {
-			divergence = i + 1
-		}
-	}
-	stateDir := filepath.Dir(filepath.Dir(s.TranscriptPath()))
-	childID, err := ForkSession(stateDir, s.ID(), divergence, "edited second", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, child, _, err := transcriptview.ReadTranscript(context.Background(), schema.SessionTranscriptPath(stateDir, childID), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range divergence - 1 {
-		if child[i].Turn.TurnID != parent[i].Turn.TurnID || child[i].Turn.TurnKind != parent[i].Turn.TurnKind || child[i].Turn.Format != parent[i].Turn.Format {
-			t.Fatalf("copied entry %d identity = (%q, %q), parent (%q, %q)", i, child[i].Turn.TurnID, child[i].Turn.TurnKind, parent[i].Turn.TurnID, parent[i].Turn.TurnKind)
-		}
-	}
-	edited := child[len(child)-1].Turn
-	if edited.Message.Text() != "edited second" || edited.TurnKind != schema.TurnSpanDelivery {
-		t.Fatalf("edited entry = %+v", edited)
-	}
-	if _, err := os.Stat(s.TranscriptPath()); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // withoutRecordedIdentity is turn as a session appended it, before the writer
 // stamped the identity and model it records every entry with.
 func withoutRecordedIdentity(turn schema.Turn) schema.Turn {
@@ -152,12 +115,33 @@ func TestResidentAttentionResolutionCarriesTheModel(t *testing.T) {
 	if _, err := s.appendDelegateNotificationDurably("delegate:d1", "the delegate reported"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.resolveAttentionDurably([]string{"delegate:d1"}, delegateAttentionConsumed); err != nil {
+	if err := s.resolveAttentionDurably([]string{"delegate:d1"}, attentionfold.Consumed); err != nil {
 		t.Fatal(err)
 	}
 	entries := transcriptEntries(t, s)
 	last := entries[len(entries)-1].Turn
 	if last.Kind != schema.TurnAttentionResolution || last.Model == "" {
 		t.Fatalf("resolution = %s with model %q", last.Kind, last.Model)
+	}
+}
+
+// A client mutation ID can survive a copy in any of the transcript's identity fields.
+func TestHighestClientMutationTurnSequence(t *testing.T) {
+	turns := []schema.Turn{
+		{TurnID: "turn_m2"}, {StableTurnID: "turn_m5"}, {OwningTurnID: "turn_m3"},
+		{TurnID: "t_abc"}, {StableTurnID: "turn_11"}, {StableTurnID: "q_1"},
+	}
+	for _, tc := range []struct {
+		copy schema.Turn
+		want uint64
+	}{
+		{schema.Turn{}, 5},
+		{schema.Turn{TurnID: "turn_m8"}, 8},
+		{schema.Turn{OwningTurnID: "turn_m9"}, 9},
+	} {
+		entries := transcripttest.Entries(append(turns, tc.copy))
+		if got := highestClientMutationTurnSequence(slices.All(entries)); got != tc.want {
+			t.Errorf("highest = %d, want %d", got, tc.want)
+		}
 	}
 }

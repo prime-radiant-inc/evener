@@ -20,7 +20,7 @@ import (
 const MaxToolArgumentBytes = tool.MaxToolArgumentBytes
 
 // RepairJSON heals malformed JSON tool-argument bytes using the same
-// machinery the live path used (agent/session_tool_repair.go calls
+// machinery the live path uses (agent/internal/toolexec/prepare.go calls
 // repair.RepairJSON). Read-only: the repair package is unchanged. Returns
 // the repaired bytes (which may equal raw when no repair was possible).
 func RepairJSON(raw []byte) []byte {

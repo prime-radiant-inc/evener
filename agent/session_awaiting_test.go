@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -156,7 +157,7 @@ func TestAutonomyInFlight_CountsChildInFinalizeTail(t *testing.T) {
 		t.Fatal("a warm idle child with no finalization counted as work")
 	}
 	c.mu.Lock()
-	c.live["dlg_tail"] = &delegateLiveState{runtime: child, finalizing: &delegateFinalization{delegateID: "dlg_tail", runtime: child, released: make(chan struct{})}}
+	c.live["dlg_tail"] = &delegateLiveState{runtime: child, finalizing: children.NewFinalization(delegateLease{delegateID: "dlg_tail"}, child)}
 	c.mu.Unlock()
 	if !parent.autonomyInFlight() {
 		t.Fatal("a child in its finalize tail must count as work")
@@ -268,7 +269,7 @@ func TestAwaitingWithLiveChild(t *testing.T) {
 	defer sess.Close()
 	child := newTestSessionForState(t)
 	sess.subagents.mu.Lock()
-	sess.subagents.subs[child.ID()] = &subagent{id: child.ID(), sess: child, running: true}
+	sess.subagents.children.Track(child.ID(), &subagent{id: child.ID(), sess: child, running: true})
 	sess.subagents.mu.Unlock()
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
@@ -393,7 +394,7 @@ func TestAwaitingAtSettleWithPendingDelegateReport(t *testing.T) {
 }
 
 func askAwaitingResponse(llm.Request) llm.Response {
-	return agenttest.ToolCallResponse(askUserCall("ask-awaiting", askUserArgsValid()))
+	return agenttest.ToolCallResponse(agenttest.AskUserCall("ask-awaiting", agenttest.AskUserArgsValid()))
 }
 
 func TestPendingQuestionRestsAwaitingWithInputQueued(t *testing.T) {

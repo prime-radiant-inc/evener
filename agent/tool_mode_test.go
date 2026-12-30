@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
@@ -658,7 +659,7 @@ func TestCompactionAndRestore_RecoversWorkspaceGenIDFromRawTranscript(t *testing
 			ToolCall: &llm.ToolCallData{ID: "call-interrupted", Name: "run_code", Type: "function", Arguments: json.RawMessage(`{"code":"x=999"}`)},
 		}},
 	})
-	repairTurn := syntheticToolResultsTurn([]llm.ToolCallData{{ID: "call-interrupted", Name: "run_code"}})
+	repairTurn := conversation.SyntheticToolResultsTurn([]llm.ToolCallData{{ID: "call-interrupted", Name: "run_code"}})
 	sess.recordTurn(repairTurn, repairTurn)
 
 	sessID := sess.ID()
@@ -749,6 +750,38 @@ func TestAutoDisclosure_UsingCodeModeTriggersOnLargeArtifactAnd15MCPTools(t *tes
 			t.Fatal(">100 KiB artifact must still disclose reading-transcripts")
 		}
 	})
+}
+
+// The code_mode_only direct surface is served only by a code_mode_only session
+// that registered run_code; other modes never serve it even with run_code
+// registered, and a code_mode_only session without run_code falls back.
+func TestIsCodeModeOnlySurfaceDependsOnModeAndRunCodeRegistration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, mode string
+		codeMode   bool
+		want       bool
+	}{
+		{name: "hybrid", mode: ToolModeHybrid, codeMode: true},
+		{name: "direct", mode: ToolModeDirect, codeMode: true},
+		{name: "code_mode_only_without_run_code", mode: ToolModeCodeModeOnly},
+		{name: "code_mode_only_with_run_code", mode: ToolModeCodeModeOnly, codeMode: true, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sess := newSession(t, withConfig(SessionConfig{
+				ToolMode:       tc.mode,
+				CodeMode:       tc.codeMode,
+				codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+			}))
+			sess.mu.Lock()
+			got := sess.isCodeModeOnlySurfaceLocked()
+			sess.mu.Unlock()
+			if got != tc.want {
+				t.Fatalf("isCodeModeOnlySurfaceLocked() = %v in %s, want %v", got, tc.mode, tc.want)
+			}
+		})
+	}
 }
 
 func TestToolMode_CodeModeOnlyOverridesGooglePinnedNativeSearchOnWire(t *testing.T) {

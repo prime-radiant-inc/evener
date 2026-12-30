@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -166,9 +168,9 @@ func TestReadFile_RealPDF_DetectedByItsBytes(t *testing.T) {
 
 	tracked := ""
 	reg := tool.NewRegistry()
-	if err := registerFileTools(reg, &toolDeps{readGuard: readGuard{
-		trackRead:              func(path string) { tracked = path },
-		readBeforeWriteWarning: func(string) string { return "" },
+	if err := registerFileTools(reg, &toolDeps{readGuard: filetool.Tracker{
+		TrackRead:              func(path string) { tracked = path },
+		ReadBeforeWriteWarning: func(string) string { return "" },
 	}}); err != nil {
 		t.Fatalf("registerFileTools: %v", err)
 	}
@@ -185,7 +187,7 @@ func TestReadFile_RealPDF_DetectedByItsBytes(t *testing.T) {
 		return reg.ExecuteCall(context.Background(), env, llm.ToolCallData{ID: "read", Name: "read_file", Arguments: args})
 	}
 
-	pdf := validPDFFixture(t)
+	pdf := agenttest.PDF(t)
 	res := readFile("mystery.dat", pdf)
 	if res.IsError {
 		t.Fatalf("read_file rejected a real PDF: %#v", res)

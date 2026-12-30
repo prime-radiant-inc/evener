@@ -196,11 +196,7 @@ func gitFailOnArgsRepoShim(t *testing.T, repoRoot string, failArgs ...string) {
 	if err != nil {
 		t.Skip("git not available")
 	}
-	located, err := worktreeGitArgs(repoRoot, failArgs)
-	if err != nil {
-		t.Fatalf("spelling %q as the runner does: %v", failArgs, err)
-	}
-	match := strings.Join(located, " ")
+	match := strings.Join(failArgs, " ")
 	safeMatch := strings.Join(safeWorktreeGitArgs, " ") + " " + match
 	script := "#!/bin/sh\n" +
 		"if [ \"$*\" = '" + match + "' ] || [ \"$*\" = '" + safeMatch + "' ]; then echo 'shim: forced failure' >&2; exit 1; fi\n" +

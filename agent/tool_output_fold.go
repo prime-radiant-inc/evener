@@ -5,58 +5,21 @@ import (
 	"slices"
 	"strings"
 
-	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/model"
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
 
 const (
-	oneTurnPreviewItemMaxBytes  = 32 << 10
 	oneTurnPreviewBatchMaxBytes = 48 << 10
 	oneTurnGrepFoldMinBytes     = 6 * 1024
 )
-
-func boundOneTurnPreview(raw string, total, dropped int64, transcriptRef string, maxBytes int) string {
-	if len(raw) <= maxBytes {
-		return raw
-	}
-	effTotal := max(total, int64(len(raw)))
-	markerSlack := 320
-	for range 3 {
-		avail := max(maxBytes-markerSlack, 512)
-		headBudget := (avail * 3) / 10
-		tailBudget := max(avail-headBudget, 256)
-		head, _, tail, _ := shellInlineDigestSlices(raw, headBudget, tailBudget, 1000, 1500)
-		assembled := assembleOutputDigestWithRef(head, tail, effTotal, dropped, transcriptRef)
-		if len(assembled) <= maxBytes {
-			return assembled
-		}
-		markerSlack += (len(assembled) - maxBytes) + 64
-	}
-	return runetrim.Cut(raw, maxBytes)
-}
-
-func formatOneTurnPreview(raw string, total, dropped int64, transcriptRef, footer string) string {
-	footerBytes := 0
-	if footer != "" {
-		footerBytes = len(footer) + 1
-	}
-	budget := max(oneTurnPreviewItemMaxBytes-footerBytes, 512)
-	body := strings.TrimRight(boundOneTurnPreview(raw, total, dropped, transcriptRef, budget), "\n")
-	if footer != "" {
-		out := body + "\n" + footer
-		if len(out) <= oneTurnPreviewItemMaxBytes {
-			return out
-		}
-		trimBudget := max(oneTurnPreviewItemMaxBytes-footerBytes, 0)
-		return strings.TrimRight(runetrim.Cut(body, trimBudget), "\n") + "\n" + footer
-	}
-	return body
-}
 
 func hasExplicitToolOutputLimitInMap(limits map[string]schema.ToolOutputLimit, toolName string) bool {
 	if len(limits) == 0 {
@@ -104,8 +67,8 @@ func (s *Session) stageToolOutputFold(call llm.ToolCallData, res *tool.ExecResul
 					interventionSuffix = res.FullOutput[len(res.RecoverableOutput):]
 				}
 				footer := artifactTranscriptFooter(navRef) + interventionSuffix
-				res.EphemeralPostFold = shellInlineDigestWithinWithRef(raw, int64(len(raw)), 0, 0, shellToolResultDefaultMaxChars, navRef) + "\n" + footer
-				res.UncachedTurnOutput = formatOneTurnPreview(raw, int64(len(raw)), 0, navRef, footer)
+				res.EphemeralPostFold = jobview.InlineDigest(raw, int64(len(raw)), 0, 0, shellToolResultDefaultMaxChars, navRef) + "\n" + footer
+				res.UncachedTurnOutput = jobview.OneTurnPreview(raw, int64(len(raw)), 0, navRef, footer)
 			}
 		}
 	}
@@ -254,7 +217,7 @@ func overlayPendingToolPreviewsMessages(messages []llm.Message, turns []schema.T
 			if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) > 0 {
 				continue
 			}
-			if s, ok := p.ToolResult.Content.(string); ok && s == omittedWebSearchToolOutputText {
+			if s, ok := p.ToolResult.Content.(string); ok && s == replay.OmittedWebSearchToolOutputText {
 				continue
 			}
 			if _, ok := eligible[p.ToolResult.ToolCallID]; ok {
@@ -293,7 +256,7 @@ func overlayPendingToolPreviewsMessages(messages []llm.Message, turns []schema.T
 // route's input/context limits or leaves too little output room for Anthropic
 // budget thinking, it declines without clearing pendingToolPreviews so a larger
 // fallback route can still evaluate the preview.
-func (s *Session) tryOverlayPendingToolPreviews(profile *provider.Profile, route roundRoute, baseReq llm.Request, turns []schema.Turn, previews map[string]string) (llm.Request, llm.TokenBudget, bool) {
+func (s *Session) tryOverlayPendingToolPreviews(profile *provider.Profile, route model.Route, baseReq llm.Request, turns []schema.Turn, previews map[string]string) (llm.Request, llm.TokenBudget, bool) {
 	overlaidMsgs, uncachedTail := overlayPendingToolPreviewsMessages(baseReq.Messages, turns, previews)
 	if uncachedTail <= 0 {
 		return llm.Request{}, llm.TokenBudget{}, false
@@ -305,17 +268,17 @@ func (s *Session) tryOverlayPendingToolPreviews(profile *provider.Profile, route
 	cand.PreviousResponseID = ""
 	cand.ConversationID = ""
 	cand.Continuation = nil
-	cand = route.withInputEstimate(cand)
+	cand = route.WithInputEstimate(cand)
 	if baseReq.FullHistoryInputTokensEstimate > 0 {
 		if baseReq.InputTokensEstimate == 0 {
-			baseReq = route.withInputEstimate(baseReq)
+			baseReq = route.WithInputEstimate(baseReq)
 		}
 		previewDelta := max(0, cand.InputTokensEstimate-baseReq.InputTokensEstimate)
 		cand.FullHistoryInputTokensEstimate = max(baseReq.FullHistoryInputTokensEstimate+previewDelta, cand.InputTokensEstimate)
 	} else {
 		cand.FullHistoryInputTokensEstimate = cand.InputTokensEstimate
 	}
-	admitted, ovBudget, err := route.admit(cand)
+	admitted, ovBudget, err := route.Admit(cand)
 	if err != nil || previewStarvesThinkingBudget(profile, admitted, ovBudget) {
 		return llm.Request{}, llm.TokenBudget{}, false
 	}
@@ -355,15 +318,13 @@ func extractLiveArtifactRef(raw string, store artifactStore) (body, ref string, 
 // live artifact:<id> references when still readable (e.g. fork_context) and
 // otherwise using read_transcript(transcript_ref="current", expand_turn=N).
 func foldTranscriptGrepResults(
-	turns []schema.Turn,
-	entries *transcript.Entries,
-	superseded map[string]bool,
-	repairInsertions []int,
+	recovered conversation.Recovery,
 	foldAll bool,
 	limits map[string]schema.ToolOutputLimit,
 	store artifactStore,
 ) []schema.Turn {
-	if len(turns) == 0 || entries.Len() == 0 || hasExplicitToolOutputLimitInMap(limits, "grep") {
+	turns := recovered.Turns
+	if len(turns) == 0 || hasExplicitToolOutputLimitInMap(limits, "grep") {
 		return turns
 	}
 	lastConsuming := len(turns)
@@ -373,52 +334,10 @@ func foldTranscriptGrepResults(
 			return turns
 		}
 	}
-	entryPubSeq := make([]int, entries.Len())
-	pubCount := 0
-	for i, entry := range entries.All() {
-		if entry.Turn.InPublicTranscript() {
-			entryPubSeq[i] = pubCount
-			pubCount++
-		} else {
-			entryPubSeq[i] = -1
-		}
-	}
-	for i, entry := range entries.All() {
-		if entry.Turn.OriginalOrdinal != nil {
-			orig := int(*entry.Turn.OriginalOrdinal)
-			if orig >= 0 && orig < entries.Len() {
-				entryPubSeq[i] = entryPubSeq[orig]
-			}
-		}
-	}
-
-	start := retainedFrom(entries)
-	preRepair := make([]int, 0, entries.Len()-start)
-	for i, entry := range entries.From(start) {
-		if entry.Turn.Kind.TranscriptOnly() {
-			continue
-		}
-		if len(superseded) > 0 && superseded[entry.Turn.AttentionID] {
-			continue
-		}
-		preRepair = append(preRepair, entryPubSeq[i])
-	}
-	if len(preRepair)+len(repairInsertions) != len(turns) {
+	turnPubSeq := recovered.PublicOrdinals()
+	if len(turnPubSeq) != len(turns) {
 		return turns
 	}
-	turnPubSeq := make([]int, len(turns))
-	insPos := 0
-	prePos := 0
-	for i := range turns {
-		if insPos < len(repairInsertions) && repairInsertions[insPos] == i {
-			turnPubSeq[i] = -1
-			insPos++
-			continue
-		}
-		turnPubSeq[i] = preRepair[prePos]
-		prePos++
-	}
-
 	var out []schema.Turn
 	firstColdDigestRewrite := -1
 	for i := range lastConsuming {
@@ -440,9 +359,9 @@ func foldTranscriptGrepResults(
 			}
 			var digest string
 			if cleanBody, artRef, artSize, live := extractLiveArtifactRef(raw, store); live {
-				digest = shellInlineDigestWithinWithRef(cleanBody, artSize, 0, 0, shellToolResultDefaultMaxChars, artRef) + "\n" + artifactTranscriptFooter(artRef)
+				digest = jobview.InlineDigest(cleanBody, artSize, 0, 0, shellToolResultDefaultMaxChars, artRef) + "\n" + artifactTranscriptFooter(artRef)
 			} else {
-				digest = shellInlineDigestForTranscriptTurn(raw, pubSeq, shellToolResultDefaultMaxChars)
+				digest = jobview.TranscriptTurnDigest(raw, pubSeq, shellToolResultDefaultMaxChars)
 				if firstColdDigestRewrite < 0 {
 					firstColdDigestRewrite = i
 				}
@@ -498,7 +417,7 @@ func isConsumingHistoryTurn(t schema.Turn) bool {
 	if t.AcceptedReply || t.QuietYield {
 		return true
 	}
-	return len(assistantToolCalls(t.Message)) > 0
+	return len(conversation.AssistantToolCalls(t.Message)) > 0
 }
 
 func lastConsumingTurnIndex(turns []schema.Turn) int {

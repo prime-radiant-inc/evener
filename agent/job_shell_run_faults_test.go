@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
 func loadStoredJobs(t *testing.T, jm *jobManager) map[string]*jobstore.JobRecord {
@@ -53,73 +54,6 @@ func TestRunShellRefusedBeforeLaunchLeavesNoJob(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestClampShellBlockTimeoutMS(t *testing.T) {
-	t.Parallel()
-	cases := []struct{ in, want int }{
-		{0, defaultShellBlockTimeoutMS},
-		{-1, minShellBlockTimeoutMS},
-		{minShellBlockTimeoutMS - 1, minShellBlockTimeoutMS},
-		{minShellBlockTimeoutMS, minShellBlockTimeoutMS},
-		{minShellBlockTimeoutMS + 1, minShellBlockTimeoutMS + 1},
-		{maxShellBlockTimeoutMS, maxShellBlockTimeoutMS},
-		{maxShellBlockTimeoutMS + 1, maxShellBlockTimeoutMS},
-	}
-	for _, tc := range cases {
-		if got := clampShellBlockTimeoutMS(tc.in); got != tc.want {
-			t.Errorf("clampShellBlockTimeoutMS(%d) = %d, want %d", tc.in, got, tc.want)
-		}
-	}
-}
-
-// The start-only context reports no deadline and no values, and once detached
-// it ignores a cancellation of its own.
-func TestStartOnlyContextHasNoDeadlineOrValuesAndIgnoresCancelAfterDetach(t *testing.T) {
-	t.Parallel()
-	ctx, detach := newStartOnlyContext(context.Background())
-	if deadline, ok := ctx.Deadline(); ok {
-		t.Fatalf("Deadline = %v, want none", deadline)
-	}
-	if got := ctx.Value(struct{}{}); got != nil {
-		t.Fatalf("Value = %v, want nil", got)
-	}
-	detach()
-	ctx.cancel(context.Canceled)
-	if err := ctx.Err(); err != nil {
-		t.Fatalf("Err = %v after cancel following detach, want nil", err)
-	}
-}
-
-// fullOutput reads everything a job wrote, reports an empty store as empty,
-// and reports a store whose backing file is gone as an error.
-func TestFullOutputReadsEmptyAndUnreadableStores(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-
-	empty, err := jm.newDelayedShell(shellArgs{Command: "empty-output"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, total, truncated, err := fullOutput(empty.output); err != nil || got != "" || total != 0 || truncated {
-		t.Fatalf("empty fullOutput = %q/%d/%v/%v, want empty", got, total, truncated, err)
-	}
-	jm.discardDelayedShell(empty)
-
-	gone, err := jm.newDelayedShell(shellArgs{Command: "removed-output"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := gone.output.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := jobstore.RemoveOutputArtifacts(gone.rec.OutputPath); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, err := fullOutput(gone.output); err == nil {
-		t.Fatal("fullOutput on a removed store succeeded")
-	}
-	jm.discardDelayedShell(gone)
 }
 
 // Committing a delayed shell twice journals its start once, and a run that was
@@ -307,7 +241,7 @@ func TestFinalizeKeptSyncUntilDurableRetriesAndStopsOnClosedStore(t *testing.T) 
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			jm.finalizeKeptSyncUntilDurable(run, jobstore.StatusFailed, "retry", nil)
+			jm.keptSyncFinalization(run, jobstore.StatusFailed, "retry", nil).UntilDurable(jm.clock)
 		}()
 		// The first failed write must leave the retry waiting on the backoff;
 		// finishing first means it gave up.
@@ -321,7 +255,7 @@ func TestFinalizeKeptSyncUntilDurableRetriesAndStopsOnClosedStore(t *testing.T) 
 		case <-done:
 			t.Fatal("finalizeKeptSyncUntilDurable returned instead of retrying after a failed write")
 		}
-		clk.Advance(shellFinalizeBackoff(0))
+		clk.Advance(job.FinalizeBackoff(0))
 		waitForTestSignal(t, done, "the retried finish to be recorded")
 		if rec := loadShellRecord(t, jm, run.rec.JobID); rec.Status != jobstore.StatusFailed || rec.Reason != "retry" {
 			t.Fatalf("record = %+v, want failed/retry", rec)
@@ -340,28 +274,9 @@ func TestFinalizeKeptSyncUntilDurableRetriesAndStopsOnClosedStore(t *testing.T) 
 		returned := make(chan struct{})
 		go func() {
 			defer close(returned)
-			jm.finalizeKeptSyncUntilDurable(run, jobstore.StatusFailed, "closed", nil)
+			jm.keptSyncFinalization(run, jobstore.StatusFailed, "closed", nil).UntilDurable(jm.clock)
 		}()
 		waitForTestSignal(t, returned, "the retry to stop on a closed store")
 		jm.discardDelayedShell(run)
 	})
-}
-
-// A command started from an already-canceled context is canceled from the
-// start, and canceling without a cause reads as plain cancellation.
-func TestStartOnlyContextFromACanceledParentIsCanceled(t *testing.T) {
-	t.Parallel()
-	parent, cancel := context.WithCancel(context.Background())
-	cancel()
-	ctx, _ := newStartOnlyContext(parent)
-	if err := ctx.Err(); err == nil {
-		t.Fatal("a context started from a canceled parent must report canceled")
-	}
-
-	fresh, detach := newStartOnlyContext(context.Background())
-	defer detach()
-	fresh.cancel(nil)
-	if err := fresh.Err(); !errors.Is(err, context.Canceled) {
-		t.Fatalf("Err after cancel(nil) = %v, want context.Canceled", err)
-	}
 }

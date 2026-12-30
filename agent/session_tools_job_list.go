@@ -11,7 +11,9 @@ import (
 
 	"primeradiant.com/evener/agent/activitybound"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -33,23 +35,13 @@ func jobListTool(s *Session, args map[string]any, maxChars int) (any, error) {
 		return "", err
 	}
 	slices.SortFunc(items, func(a, b jobListEntry) int {
-		left := jobListItemActivity(a)
-		right := jobListItemActivity(b)
-		if c := right.Compare(left); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.ID, b.ID)
+		return jobview.CompareActivity(jobListItemActivity(a), a.ID, jobListItemActivity(b), b.ID)
 	})
 	total := len(items)
-	if filter.Offset > 0 {
-		if filter.Offset >= len(items) {
-			items = nil
-		} else {
-			items = items[filter.Offset:]
-		}
-	}
-	if filter.Limit > 0 && len(items) > filter.Limit {
-		items = items[:filter.Limit]
+	start, end := filter.Bounds(total)
+	items = items[start:end]
+	if filter.Offset > 0 && len(items) == 0 {
+		items = nil
 	}
 	s.mu.Lock()
 	allowance := s.delegationAllowance
@@ -71,7 +63,7 @@ func jobListTool(s *Session, args map[string]any, maxChars int) (any, error) {
 	return tool.StateResult{Output: formatJobList(result, maxChars), State: result}, nil
 }
 
-func stableJobListCandidates(s *Session, jm *jobManager, filter listFilter, now time.Time) ([]jobListEntry, error) {
+func stableJobListCandidates(s *Session, jm *jobManager, filter jobview.Filter, now time.Time) ([]jobListEntry, error) {
 	shellFilter := filter
 	if shellFilter.Type == "" {
 		shellFilter.Type = jobstore.JobShell
@@ -115,7 +107,7 @@ func stableJobListCandidates(s *Session, jm *jobManager, filter listFilter, now 
 
 	items := make([]jobListEntry, 0, len(shellItems))
 	for _, item := range shellItems {
-		if stableJobListItemMatches(item, filter) {
+		if filter.Matches(jobstore.Status(item.Status), jobstore.JobType(item.Type)) {
 			items = append(items, item)
 		}
 	}
@@ -123,7 +115,7 @@ func stableJobListCandidates(s *Session, jm *jobManager, filter listFilter, now 
 	nameMap := s.currentToolNameMap()
 	for _, visible := range delegateRowsForSession(s, includeStableDescendants) {
 		item := projectDelegateListItem(now, visible, nameMap)
-		if stableJobListItemMatches(item, filter) {
+		if filter.Matches(jobstore.Status(item.Status), jobstore.JobType(item.Type)) {
 			items = append(items, item)
 		}
 	}
@@ -207,7 +199,7 @@ func projectDelegateListItem(now time.Time, visible delegateVisibleRow, nameMap 
 	resumable := snapshot.resumable
 	tools := append([]string(nil), snapshot.descriptor.ToolNameCeiling...)
 	if len(nameMap) > 0 && nameMap[0] != nil {
-		tools = providerVisibleToolNames(tools, nameMap[0])
+		tools = toolcatalog.ProviderVisibleNames(tools, nameMap[0])
 	}
 	item := jobListEntry{
 		ID:                   snapshot.id,
@@ -244,24 +236,6 @@ func projectDelegateListItem(now time.Time, visible delegateVisibleRow, nameMap 
 		item.EndedAt = timePtrOrNil(&endedAt)
 	}
 	return item
-}
-
-func stableJobListItemMatches(item jobListEntry, filter listFilter) bool {
-	status := jobstore.Status(item.Status)
-	jobType := jobstore.JobType(item.Type)
-	if filter.Status != "" && status != filter.Status {
-		return false
-	}
-	if len(filter.Statuses) > 0 && !statusAllowed(status, filter.Statuses) {
-		return false
-	}
-	if filter.Type != "" && jobType != filter.Type {
-		return false
-	}
-	if len(filter.Types) > 0 && !typeAllowed(jobType, filter.Types) {
-		return false
-	}
-	return true
 }
 
 func jobListItemActivity(item jobListEntry) time.Time {
@@ -548,13 +522,13 @@ type jobListEntry struct {
 	LatestActivitySortAt time.Time `json:"-"`
 }
 
-func jobListFilterFromArgs(args map[string]any) (listFilter, error) {
+func jobListFilterFromArgs(args map[string]any) (jobview.Filter, error) {
 	limit := defaultJobListLimit
 	if n, ok := tool.IntArg(args, "limit"); ok {
 		limit = n
 	}
 	if limit <= 0 {
-		return listFilter{}, errors.New("limit must be greater than 0")
+		return jobview.Filter{}, errors.New("limit must be greater than 0")
 	}
 	if limit > maxJobListLimit {
 		limit = maxJobListLimit
@@ -564,18 +538,18 @@ func jobListFilterFromArgs(args map[string]any) (listFilter, error) {
 		offset = n
 	}
 	if offset < 0 {
-		return listFilter{}, errors.New("offset must be non-negative")
+		return jobview.Filter{}, errors.New("offset must be non-negative")
 	}
 
 	statuses, err := jobStatusArrayArg(args, "status")
 	if err != nil {
-		return listFilter{}, err
+		return jobview.Filter{}, err
 	}
 	types, err := jobTypeArrayArg(args, "type")
 	if err != nil {
-		return listFilter{}, err
+		return jobview.Filter{}, err
 	}
-	return listFilter{
+	return jobview.Filter{
 		Statuses:           statuses,
 		Types:              types,
 		Limit:              limit,

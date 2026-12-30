@@ -6,6 +6,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/locktrace"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 )
 
 // These tests enforce the rule stated on EnvelopeSampling
@@ -139,9 +143,9 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		s.outputReductionMu.Lock()
 		return s.outputReductionMu.Unlock
 	}},
-	{owner: "delegateDrainPolicy", field: "mu", hold: func(s *Session) func() {
-		s.delegateDrain.mu.Lock()
-		return s.delegateDrain.mu.Unlock
+	{owner: "children.Drain", field: "Mutex", hold: func(s *Session) func() {
+		s.delegateDrain.Lock()
+		return s.delegateDrain.Unlock
 	}},
 	{owner: "Session", field: "laneEvidenceMu", hold: func(s *Session) func() {
 		s.laneEvidenceMu.Lock()
@@ -158,7 +162,7 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		return func() {
 			sub.mu.Unlock()
 			s.subagents.mu.Lock()
-			delete(s.subagents.subs, sub.id)
+			s.subagents.children.Remove(sub.id)
 			s.subagents.mu.Unlock()
 		}
 	}},
@@ -257,9 +261,9 @@ func TestEverySamplingRelevantMutexIsClassified(t *testing.T) {
 	}{
 		{"Session", reflect.TypeFor[Session]()},
 		{"closeDeadline", reflect.TypeFor[closeDeadline]()},
-		{"delegateDrainPolicy", reflect.TypeFor[delegateDrainPolicy]()},
+		{"children.Drain", reflect.TypeFor[children.Drain]()},
 		{"eventStream", reflect.TypeFor[eventStream]()},
-		{"executionAnnouncements", reflect.TypeFor[executionAnnouncements]()},
+		{"executionAnnouncements", reflect.TypeFor[conversation.ExecutionAnnouncements]()},
 		{"subagent", reflect.TypeFor[subagent]()},
 	}
 
@@ -359,7 +363,7 @@ func mutexFieldNames(typ reflect.Type) []string {
 	mutex := reflect.TypeFor[sync.Mutex]()
 	rwMutex := reflect.TypeFor[sync.RWMutex]()
 	// Blocking on a traced lock is blocking on the mutex it wraps.
-	traced := reflect.TypeFor[tracedMutex]()
+	traced := reflect.TypeFor[locktrace.Mutex]()
 	tracedRW := reflect.TypeFor[tracedRWMutex]()
 	var names []string
 	for field := range typ.Fields() {

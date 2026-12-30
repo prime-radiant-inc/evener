@@ -37,6 +37,17 @@ func toolResultEntry(results ...*llm.ToolResultData) transcript.Entry {
 	return makeEntry(schema.Turn{Kind: schema.TurnToolResults, Message: msg})
 }
 
+func findToolResultInEntries(entries []transcript.Entry, callID string) (llm.ToolResultData, bool) {
+	for _, entry := range entries {
+		for _, part := range entry.Turn.Message.Content {
+			if part.Kind == llm.ContentToolResult && part.ToolResult != nil && part.ToolResult.ToolCallID == callID {
+				return *part.ToolResult, true
+			}
+		}
+	}
+	return llm.ToolResultData{}, false
+}
+
 func call(id, name, args string) *llm.ToolCallData {
 	return &llm.ToolCallData{ID: id, Name: name, Arguments: []byte(args)}
 }

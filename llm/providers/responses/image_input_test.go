@@ -13,6 +13,7 @@ import (
 	"golang.org/x/image/bmp"
 
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
 )
 
 // bitmapFixture encodes a 2x2 BMP — a raster OpenAI's image input does not
@@ -155,6 +156,9 @@ func TestBuildBody_SupportedRasterKeepsItsMediaType(t *testing.T) {
 	if err != nil || !bytes.Equal(payload, png) {
 		t.Fatalf("png bytes changed (err=%v, got %d want %d)", err, len(payload), len(png))
 	}
+	if n := llm.ImageWireBytes(registry.ProtocolOpenAIResponses, png, "image/png"); n != len(payload) {
+		t.Fatalf("PNG estimate %d, wire bytes %d", n, len(payload))
+	}
 }
 
 // normalizeImageInput is the one rule both this builder and the Anthropic
@@ -162,9 +166,13 @@ func TestBuildBody_SupportedRasterKeepsItsMediaType(t *testing.T) {
 // through, and undecodable bytes are an error.
 func TestNormalizeImageInput(t *testing.T) {
 	t.Parallel()
-	data, mediaType, err := normalizeImageInput(bitmapFixture(t), "image/bmp")
+	bitmap := bitmapFixture(t)
+	data, mediaType, err := normalizeImageInput(bitmap, "image/bmp")
 	if err != nil {
 		t.Fatalf("normalizeImageInput(bmp): %v", err)
+	}
+	if n := llm.ImageWireBytes(registry.ProtocolOpenAIResponses, bitmap, "image/bmp"); n != len(data) {
+		t.Fatalf("BMP estimate %d, wire bytes %d", n, len(data))
 	}
 	if mediaType != "image/png" {
 		t.Fatalf("media type = %q, want image/png", mediaType)
@@ -195,6 +203,13 @@ func TestNormalizeImageInput_FlattensAnimatedGIF(t *testing.T) {
 	}
 	if _, format, err := image.Decode(bytes.NewReader(data)); err != nil || format != "png" {
 		t.Fatalf("flattened bytes decode as (%q, %v), want png", format, err)
+	}
+	wireBytes := llm.ImageWireBytes(registry.ProtocolOpenAIResponses, frames, "image/gif")
+	if wireBytes != len(data) {
+		t.Fatalf("llm.ImageWireBytes(animated gif) = %d, want the Responses encoder's %d bytes", wireBytes, len(data))
+	}
+	if wireBytes == len(frames) {
+		t.Fatalf("fixture no longer changes size through the Responses encoder: source %d bytes, wire %d bytes", len(frames), wireBytes)
 	}
 }
 

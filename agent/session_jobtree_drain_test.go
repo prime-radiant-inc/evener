@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -320,7 +322,7 @@ func TestKickDriveTreeDoesNotFlushBusyChildsPendingDelegateDeliveries(t *testing
 	child := newSession(t)
 	sub := &subagent{id: child.ID(), sess: child, running: true}
 	root.subagents.mu.Lock()
-	root.subagents.subs[child.ID()] = sub
+	root.subagents.children.Track(child.ID(), sub)
 	root.subagents.mu.Unlock()
 
 	child.delegateDeliveryMu.Lock()
@@ -352,39 +354,6 @@ func TestKickDriveTreeDoesNotFlushBusyChildsPendingDelegateDeliveries(t *testing
 	}
 	if child.hasPendingDelegateDeliveries() {
 		t.Fatal("kickDriveTree did not flush the child's pending delegate delivery once it stopped running")
-	}
-}
-
-// TestOutstandingDrainJobCountIncludesRunningManagedJobs verifies every owned
-// managed job keeps the drain open while it remains in the running map. Shell
-// execution mode is not part of that durable drain contract.
-func TestOutstandingDrainJobCountIncludesRunningManagedJobs(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name string
-		rec  *jobstore.JobRecord
-	}{
-		{name: "explicit background shell", rec: &jobstore.JobRecord{JobID: "sh-bg", Type: jobstore.JobShell, Status: jobstore.StatusRunning, Background: true}},
-		{name: "foreground-promoted shell", rec: &jobstore.JobRecord{JobID: "sh-promoted", Type: jobstore.JobShell, Status: jobstore.StatusRunning, Background: false}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			sess := newSession(t)
-			jm := sess.jobManager
-			tt.rec.OwnerSessionID = sess.ID()
-			jm.mu.Lock()
-			jm.running[tt.rec.JobID] = &runningJob{rec: tt.rec}
-			jm.mu.Unlock()
-			defer func() {
-				jm.mu.Lock()
-				delete(jm.running, tt.rec.JobID)
-				jm.mu.Unlock()
-			}()
-
-			if n, err := jm.outstandingDrainJobCount(); err != nil || n != 1 {
-				t.Fatalf("owned running managed job count = %d (err %v), want 1", n, err)
-			}
-		})
 	}
 }
 
@@ -536,72 +505,6 @@ func TestCancelledManagedShellDrainStopsOnSessionClose(t *testing.T) {
 	}
 }
 
-// TestOutstandingJobCountCoversPendingNotifyWindow verifies a terminal shell
-// remains outstanding between its durable pending marker and in-memory enqueue.
-func TestOutstandingJobCountCoversPendingNotifyWindow(t *testing.T) {
-	t.Parallel()
-	sess := newSession(t)
-	jm := sess.jobManager
-
-	// Reproduce the post-delete/pre-enqueue state durably: the shell finished
-	// and its notification-pending event is recorded, but it is not in the running
-	// map and not yet in the in-memory notification queue.
-	started := frozenTestTime.Add(-time.Second)
-	ended := frozenTestTime
-	code := 0
-	for _, ev := range []jobstore.Event{
-		{Kind: jobstore.EventJobStarted, TS: started, JobID: "shell-window", Type: jobstore.JobShell, OwnerSessionID: sess.ID(), VisibleToSession: sess.ID(), StartedAt: &started},
-		{Kind: jobstore.EventJobFinished, TS: ended, JobID: "shell-window", Status: jobstore.StatusCompleted, Reason: "exit_zero", ExitCode: &code, EndedAt: &ended, TerminalGen: "gen-window"},
-		{Kind: jobstore.EventJobNotificationPending, TS: ended, JobID: "shell-window", TerminalGen: "gen-window"},
-	} {
-		if err := jm.appendEvent(ev); err != nil {
-			t.Fatalf("append %s: %v", ev.Kind, err)
-		}
-	}
-
-	if p := sess.peekNotifications(); p != 0 {
-		t.Fatalf("precondition: expected empty in-memory queue, got %d", p)
-	}
-	if n, err := jm.outstandingDrainJobCount(); err != nil || n != 1 {
-		t.Fatalf("a pending shell absent from the running map must still count as outstanding, got %d (err %v)", n, err)
-	}
-}
-
-// TestOutstandingDrainJobCountIgnoresForwardedDescendantPending verifies the
-// count only holds the drain open for THIS session's own managed-job notifications.
-// A forwarded descendant pending copy (a drive signal owned by a child session)
-// must not count here — the descendant is covered by the recursive tree walk,
-// and counting the forwarded copy would hang the drain when that child is
-// stop-gated and nothing settles the copy.
-func TestOutstandingDrainJobCountIgnoresForwardedDescendantPending(t *testing.T) {
-	t.Parallel()
-	for _, tt := range []struct {
-		name string
-		typ  jobstore.JobType
-	}{
-		{name: "shell", typ: jobstore.JobShell},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			sess := newSession(t)
-			jm := sess.jobManager
-			started := frozenTestTime.Add(-time.Second)
-			ended := frozenTestTime
-			for _, ev := range []jobstore.Event{
-				{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_fwd", Type: tt.typ, OwnerSessionID: "CHILD-SESSION", VisibleToSession: sess.ID(), StartedAt: &started},
-				{Kind: jobstore.EventJobFinished, TS: ended, JobID: "job_fwd", Status: jobstore.StatusCompleted, Reason: "communicated", EndedAt: &ended, TerminalGen: "gen_fwd"},
-				{Kind: jobstore.EventJobNotificationPending, TS: ended, JobID: "job_fwd", TerminalGen: "gen_fwd"},
-			} {
-				if err := jm.appendEvent(ev); err != nil {
-					t.Fatalf("append %s: %v", ev.Kind, err)
-				}
-			}
-			if n, err := jm.outstandingDrainJobCount(); err != nil || n != 0 {
-				t.Fatalf("a forwarded descendant pending copy must not count as this session's own outstanding managed job, got %d (err %v)", n, err)
-			}
-		})
-	}
-}
-
 // TestRematerializeOwnedDrainJobPendings verifies the queue reconstruction uses
 // the same ownership and managed-job eligibility as durable drain accounting.
 // Reverting rematerialization to its former delegate-only filter would strand
@@ -624,6 +527,9 @@ func TestRematerializeOwnedDrainJobPendings(t *testing.T) {
 		}
 	}
 
+	if n, err := jm.outstandingDrainJobCount(); err != nil || n != 1 {
+		t.Fatalf("drain count with an owned and a forwarded shell = %d (err %v), want 1", n, err)
+	}
 	if err := sess.rematerializeDurablePendings(); err != nil {
 		t.Fatalf("rematerializeDurablePendings: %v", err)
 	}
@@ -670,6 +576,9 @@ func TestDrainSettlesRootDurableOnlyPending(t *testing.T) {
 			seedOwnedDurablePending(t, jm, tt.jobID, tt.typ)
 			if p := sess.peekNotifications(); p != 0 {
 				t.Fatalf("precondition: expected empty in-memory queue, got %d", p)
+			}
+			if n, err := jm.outstandingDrainJobCount(); err != nil || n != 1 {
+				t.Fatalf("drain count before enqueue = %d (err %v), want 1", n, err)
 			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -787,11 +696,11 @@ func TestDrainSettlesChildDurableOnlyPending(t *testing.T) {
 			childID := child.ID()
 
 			root.subagents.mu.Lock()
-			root.subagents.subs[childID] = &subagent{id: childID, sess: child}
+			root.subagents.children.Track(childID, &subagent{id: childID, sess: child})
 			root.subagents.mu.Unlock()
 			defer func() {
 				root.subagents.mu.Lock()
-				delete(root.subagents.subs, childID)
+				root.subagents.children.Remove(childID)
 				root.subagents.mu.Unlock()
 			}()
 
@@ -870,11 +779,11 @@ func TestDrainJobTreeConsumesRootDelegateAttentionBeforeCompletion(t *testing.T)
 	if !requestSawAttention {
 		t.Fatal("DrainJobTree completed without delivering durable root attention")
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(stateDir, root.ID()), root.ID())
+	fold, err := attentionfold.Read(transcriptPath(stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("read root attention fold: %v", err)
 	}
-	if pending := fold.pendingIDs(); len(pending) != 0 {
+	if pending := fold.PendingIDs(); len(pending) != 0 {
 		t.Fatalf("DrainJobTree left root attention pending: %#v", pending)
 	}
 	if outstanding, err := root.treeHasOutstandingWork(); err != nil || outstanding {
@@ -956,7 +865,7 @@ func TestDrainJobTreeWaitsForForegroundPromotedShell(t *testing.T) {
 		})
 	}()
 	clk.BlockUntil(1)
-	clk.Advance(time.Duration(clampShellBlockTimeoutMS(1)+1) * time.Millisecond)
+	clk.Advance(time.Duration(job.ClampBlockTimeoutMS(1)+1) * time.Millisecond)
 
 	var shell shellResult
 	select {
@@ -1045,7 +954,7 @@ func TestDrainDoesNotExcuseFiredReadinessWatch(t *testing.T) {
 	for key, cfg := range sess.jobManager.watches {
 		if key.Target == started.JobID {
 			live = true
-			fired = cfg.deliveries > 0 && cfg.conditionFires > 0
+			fired = cfg.accounting.Deliveries() > 0 && cfg.accounting.Matches() > 0
 		}
 	}
 	sess.jobManager.mu.Unlock()

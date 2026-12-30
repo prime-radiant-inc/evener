@@ -19,7 +19,7 @@ func TestAsyncAttentionJoinsTheRunningTurnAndNeverACompletedOne(t *testing.T) {
 	s, adapter := newExecutionSession(t)
 	inCall := make(chan struct{})
 	release := make(chan struct{})
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		close(inCall)
 		<-release
 		return agenttest.CommunicateResponse(true, "done"), nil

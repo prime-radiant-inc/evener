@@ -65,7 +65,7 @@ func drainToolCallStartEvents(sess *Session) <-chan []events.ToolCallStartData {
 }
 
 // TestExecTool_RepairableMalformedArgsPreserveOriginalInEvents proves that when
-// prepareToolCall repairs malformed (but repairable) tool arguments, the live
+// toolexec.PrepareToolCall repairs malformed (but repairable) tool arguments, the live
 // tool-call events carry the model's ORIGINAL argument bytes, not the repaired
 // form -- so live display matches reload (SentArguments). The Description (intent)
 // must also be empty for invalid-JSON originals, matching reload which skips
@@ -384,7 +384,7 @@ func TestSession_RepairedThenDeniedCallStillEmitsRepairedEvent(t *testing.T) {
 func TestExecTool_RejectedCommunicateLiveVsReload(t *testing.T) {
 	t.Parallel()
 	// Trailing comma is unrepairable by RepairJSON (it deliberately does not fix
-	// trailing commas), so prepareToolCall sets PrevalErr → execTool returns a
+	// trailing commas), so toolexec.PrepareToolCall sets PrevalErr → execTool returns a
 	// PrevalOnly error result without calling the communicate Exec function.
 	const malformedArgs = `{"content":"hi","next":"send_and_end_turn",}`
 	rejectedCall := llm.ToolCallData{

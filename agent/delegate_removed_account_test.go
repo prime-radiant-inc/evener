@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -63,11 +64,11 @@ func TestAttentionOfAHelperWithoutItsAccountReachesTheRootAtOnce(t *testing.T) {
 
 	root.drivePendingDelegateAttention()
 
-	rootFold, err := readDelegateAttentionFold(transcriptPath(fixture.stateDir, fixture.meta.ID), fixture.meta.ID)
+	rootFold, err := attentionfold.Read(transcriptPath(fixture.stateDir, fixture.meta.ID), fixture.meta.ID)
 	if err != nil {
 		t.Fatalf("read root attention fold: %v", err)
 	}
-	if got := rootFold.content[fenced.attentionID].Text(); got != "undelivered grandchild message" {
+	if got := rootFold.Content[fenced.attentionID].Text(); got != "undelivered grandchild message" {
 		t.Fatalf("root attention content = %q, want the grandchild's original message handed over", got)
 	}
 }

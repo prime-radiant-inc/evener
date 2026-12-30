@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
@@ -78,9 +80,8 @@ func TestInjectPostToolSteering_PersistsTaskReminderKind(t *testing.T) {
 	s.totalRounds = 25
 	s.mu.Unlock()
 
-	var toolSigs []string
-	var toolSigFailed []bool
-	if _, err := s.injectPostToolSteering(context.Background(), nil, nil, &toolSigs, &toolSigFailed); err != nil {
+	var loops turn.ToolLoops
+	if _, err := s.injectPostToolSteering(context.Background(), nil, nil, &loops); err != nil {
 		t.Fatalf("injectPostToolSteering: %v", err)
 	}
 
@@ -112,11 +113,10 @@ func TestInjectPostToolSteering_LoopDetectionKeepsVisionCleanupOwnedUntilDrainCo
 		{Name: "read_file", Arguments: json.RawMessage(`{"file_path":"same"}`)},
 	}
 	results := []tool.ExecResult{{}, {}}
-	var toolSigs []string
-	var toolSigFailed []bool
+	var loops turn.ToolLoops
 	drainErr := errors.New("watch drain failed")
 	ctx := context.WithValue(context.Background(), sessionToolRoundHooksKey{}, sessionToolRoundHooks{drainErr: drainErr})
-	if _, err := s.injectPostToolSteering(ctx, calls, results, &toolSigs, &toolSigFailed); !errors.Is(err, drainErr) {
+	if _, err := s.injectPostToolSteering(ctx, calls, results, &loops); !errors.Is(err, drainErr) {
 		t.Fatalf("injectPostToolSteering error = %v, want %v", err, drainErr)
 	}
 
@@ -284,7 +284,7 @@ func TestDelegateAttention_DeliveryCommitsPreserveExactToolCallPairsAndStayProvi
 	// The live history turn carries the same pairs as the persisted one: inline
 	// cause adoption reads them off the history a later request presents, and
 	// s.history is that history (#6068 finding 2). Privacy is the next check:
-	// expandHistory projects Message alone, so the IDs never reach the wire.
+	// replay.Expand projects Message alone, so the IDs never reach the wire.
 	if len(live.DelegateDeliveryCommits) != len(persisted.DelegateDeliveryCommits) {
 		t.Fatalf("live turn delivery pairs = %#v, want the persisted %#v", live.DelegateDeliveryCommits, persisted.DelegateDeliveryCommits)
 	}
@@ -293,7 +293,7 @@ func TestDelegateAttention_DeliveryCommitsPreserveExactToolCallPairsAndStayProvi
 			t.Fatalf("live delivery pair %d = %#v, want %#v", i, commit, persisted.DelegateDeliveryCommits[i])
 		}
 	}
-	providerJSON, err := json.Marshal(expandHistory([]schema.Turn{live}, replayScope{}))
+	providerJSON, err := json.Marshal(replay.Expand([]schema.Turn{live}, replay.Scope{}))
 	if err != nil {
 		t.Fatalf("marshal provider history: %v", err)
 	}

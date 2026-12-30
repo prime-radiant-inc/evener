@@ -11,31 +11,34 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
+
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 )
 
-const expectedDelegateWatchSourceKind watchSourceKind = 3
+const expectedDelegateWatchSourceKind watch.SourceKind = 3
 
 func TestDelegateWatch_TypedSessionShellAndDelegateSources(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		source string
-		kind   watchSourceKind
+		kind   watch.SourceKind
 	}{
-		{source: "self", kind: watchSourceSelfSession},
-		{source: "job_shell", kind: watchSourceConcreteJob},
+		{source: "self", kind: watch.SelfSession},
+		{source: "job_shell", kind: watch.ConcreteJob},
 		{source: "dlg_source", kind: expectedDelegateWatchSourceKind},
 	}
 	for _, test := range tests {
 		t.Run(test.source, func(t *testing.T) {
-			a, err := watchArgsFromToolArgs(map[string]any{
+			a, err := watch.Parse(map[string]any{
 				"operation": "create",
 				"source":    test.source,
 				"events":    []any{"communicate"},
@@ -43,7 +46,7 @@ func TestDelegateWatch_TypedSessionShellAndDelegateSources(t *testing.T) {
 			if err != nil {
 				t.Fatalf("decode typed source %q: %v", test.source, err)
 			}
-			got, err := normalizeWatchSource(a.Source)
+			got, err := watch.NormalizeSource(a.Source)
 			if err != nil {
 				t.Fatalf("normalize typed source %q: %v", test.source, err)
 			}
@@ -69,7 +72,7 @@ func TestDelegateWatch_DelegateReceiverIsImplicit(t *testing.T) {
 		if forbidden != "send" {
 			args[forbidden] = "dlg_other"
 		}
-		if _, err := watchArgsFromToolArgs(args); err == nil {
+		if _, err := watch.Parse(args); err == nil {
 			t.Fatalf("public watch accepted explicit %s", forbidden)
 		}
 	}
@@ -164,8 +167,7 @@ func TestDelegateWatch_ParentGrantIsNonTransitive(t *testing.T) {
 	parent := &Session{id: "child-dlg_parent"}
 	c.mu.Lock()
 	c.durable["dlg_parent"].Descriptor.ParentWatchGranted = true
-	c.live["dlg_parent"].runtime = parent
-	c.live["dlg_parent"].binding.runtime = parent
+	c.live["dlg_parent"].bindFixtureRuntime(parent)
 	c.mu.Unlock()
 	childLease := delegateLease{delegateID: "dlg_child", generation: 1}
 	if _, err := c.ResolveParentWatchSource(delegateActor{lease: &childLease}); err == nil {
@@ -181,16 +183,16 @@ func TestDelegateWatch_ParentGrantIsNonTransitive(t *testing.T) {
 
 func TestDelegateWatch_PreservesFiltersEveryAndCoalescing(t *testing.T) {
 	jm := newStableWatchTestJobManager(t)
-	installWatchBelowValidation(t, jm, watchArgs{
+	installWatchBelowValidation(t, jm, watch.Request{
 		Source: "dlg_source",
-		Target: runtimeMessageAliasCaller,
+		Target: watch.Caller,
 		Events: []string{"assistant.tool"},
 		Every:  2,
-		EventFilter: &watchEventFilter{
+		EventFilter: &watch.EventFilter{
 			ToolName: "read_file",
 			Status:   "ok",
 		},
-		Send: &watchSendArgs{To: "dlg_receiver"},
+		Send: &watch.Send{To: "dlg_receiver"},
 	})
 	for range 4 {
 		onSessionEventKD(jm, events.EventToolCallEnd, events.ToolCallEndData{ToolName: "read_file", Output: "ok"})
@@ -207,9 +209,9 @@ func TestDelegateWatch_PreservesFiltersEveryAndCoalescing(t *testing.T) {
 
 func TestDelegateWatch_PreservesListInspectAndClear(t *testing.T) {
 	jm := newStableWatchTestJobManager(t)
-	result, err := jm.configureWatch(watchArgs{
+	result, err := jm.configureWatch(watch.Request{
 		Source:            "dlg_source",
-		Target:            runtimeMessageAliasCaller,
+		Target:            watch.Caller,
 		Events:            []string{"communicate"},
 		ReceiverSessionID: "receiver-session",
 	})
@@ -229,9 +231,9 @@ func TestDelegateWatch_PreservesListInspectAndClear(t *testing.T) {
 		t.Fatalf("stable watch clear = %#v err=%v", cleared, err)
 	}
 	fixture := newStableWatchRuntimeBase(t, nil)
-	result, err = fixture.sourceJM.configureWatch(watchArgs{
+	result, err = fixture.sourceJM.configureWatch(watch.Request{
 		Source:               "dlg_source",
-		Target:               runtimeMessageAliasCaller,
+		Target:               watch.Caller,
 		Events:               []string{"communicate"},
 		ReceiverSessionID:    "receiver-session",
 		ReceiverDelegateID:   "dlg_receiver",
@@ -250,7 +252,7 @@ func TestDelegateWatch_PreservesListInspectAndClear(t *testing.T) {
 		delegateRootSessionID: fixture.root.ID(),
 		jobManager:            fixture.rootJM,
 	}
-	listed = watcher.watchListToolResultWithDescendantReceivers(jobWatchListToolResult{})
+	listed = watcher.watchListToolResultWithDescendantReceivers(watch.ListResult{})
 	if listed.Count != 1 || listed.Watches[0].WatchID != result.WatchID {
 		t.Fatalf("delegate-owned stable watch list = %#v", listed)
 	}
@@ -354,11 +356,11 @@ func TestDelegateWatch_ReceiverFsyncPrecedesDeliveredAck(t *testing.T) {
 			t.Fatal("source acknowledgement preceded receiver durability barrier")
 		}
 	}
-	if fold, err := readDelegateAttentionFold(fixture.rootTranscriptPath, fixture.root.ID()); err != nil {
+	if fold, err := attentionfold.Read(fixture.rootTranscriptPath, fixture.root.ID()); err != nil {
 		fs.release()
 		<-done
 		t.Fatalf("fold receiver transcript at fsync barrier: %v", err)
-	} else if _, ok := fold.content[stableWatchAttentionID(pending.state)]; !ok {
+	} else if _, ok := fold.Content[stableWatchAttentionID(pending.state)]; !ok {
 		fs.release()
 		<-done
 		t.Fatal("receiver attention was not present at its durability barrier")
@@ -600,7 +602,7 @@ func TestDelegateWatch_ConcurrentRedrainsClaimSupersededAckOnce(t *testing.T) {
 	old, newer, originalAppend := seedSupersededStableWatchAckFailure(t, fixture, fs)
 	cfg := fixture.onlyWatchConfig(t)
 	fixture.sourceJM.mu.Lock()
-	deliveriesBefore := cfg.deliveries
+	deliveriesBefore := cfg.accounting.Deliveries()
 	fixture.sourceJM.mu.Unlock()
 
 	oldAckEntered := make(chan struct{}, 2)
@@ -655,7 +657,7 @@ func TestDelegateWatch_ConcurrentRedrainsClaimSupersededAckOnce(t *testing.T) {
 		t.Fatalf("concurrent old source acknowledgements = %d, want exactly 1", got)
 	}
 	fixture.sourceJM.mu.Lock()
-	deliveriesAfter := cfg.deliveries
+	deliveriesAfter := cfg.accounting.Deliveries()
 	fixture.sourceJM.mu.Unlock()
 	if deliveriesAfter != deliveriesBefore+1 {
 		t.Fatalf("concurrent old delivery budget = %d, want %d", deliveriesAfter, deliveriesBefore+1)
@@ -822,9 +824,9 @@ func TestDelegateWatch_RestartRepairsReceiverDurableSourceUnacked(t *testing.T) 
 		seedDelegateControllerIdle(t, fixture.controller, "dlg_receiver", "dlg_source")
 		receiverID := fixture.controller.durable["dlg_receiver"].Descriptor.ChildSessionID
 		transcripttest.SeedTranscript(t, fixture.controller.stateDir, schema.SessionMeta{ID: receiverID})
-		if _, err := fixture.sourceJM.configureWatch(watchArgs{
+		if _, err := fixture.sourceJM.configureWatch(watch.Request{
 			Source:               "dlg_source",
-			Target:               runtimeMessageAliasCaller,
+			Target:               watch.Caller,
 			Events:               []string{"communicate"},
 			ReceiverSessionID:    receiverID,
 			ReceiverDelegateID:   "dlg_receiver",
@@ -1005,12 +1007,11 @@ func TestDelegateWatch_StopFencesAndDrainsBothReceiptClasses(t *testing.T) {
 		}
 		receiver.attachTranscript(receiverWriter, nil)
 		fixture.controller.mu.Lock()
-		fixture.controller.live["dlg_receiver"].runtime = receiver
-		fixture.controller.live["dlg_receiver"].binding.runtime = receiver
+		fixture.controller.live["dlg_receiver"].bindFixtureRuntime(receiver)
 		fixture.controller.mu.Unlock()
-		if _, err := fixture.sourceJM.configureWatch(watchArgs{
+		if _, err := fixture.sourceJM.configureWatch(watch.Request{
 			Source:               "dlg_source",
-			Target:               runtimeMessageAliasCaller,
+			Target:               watch.Caller,
 			Events:               []string{"communicate"},
 			ReceiverSessionID:    receiverID,
 			ReceiverDelegateID:   "dlg_receiver",
@@ -1103,11 +1104,11 @@ func TestDelegateWatch_StopFencesAndDrainsBothReceiptClasses(t *testing.T) {
 
 func TestDelegateWatch_TerminalFrameIsDurableAsPendingSend(t *testing.T) {
 	jm := newStableWatchTestJobManager(t)
-	installWatchBelowValidation(t, jm, watchArgs{
+	installWatchBelowValidation(t, jm, watch.Request{
 		Source: "dlg_source",
-		Target: runtimeMessageAliasCaller,
+		Target: watch.Caller,
 		Events: []string{"communicate"},
-		Send:   &watchSendArgs{To: "dlg_receiver"},
+		Send:   &watch.Send{To: "dlg_receiver"},
 	})
 	onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: "terminal frame", EndTurn: true})
 	deliveries := jm.pendingWatchSendDeliveries()
@@ -1129,9 +1130,9 @@ func TestDelegateWatch_RestartCancellationEmitsEndNotice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new source job manager: %v", err)
 	}
-	result, err := jm.configureWatch(watchArgs{
+	result, err := jm.configureWatch(watch.Request{
 		Source:               "dlg_source",
-		Target:               runtimeMessageAliasCaller,
+		Target:               watch.Caller,
 		Events:               []string{"communicate"},
 		ReceiverSessionID:    "receiver-session",
 		ReceiverDelegateID:   "dlg_receiver",
@@ -1203,8 +1204,9 @@ func TestDelegateWatch_RestartReplaysANoticeBearingFrameUnchanged(t *testing.T) 
 	// so the frame this test delivers carries the notice.
 	fixture.sourceJM.mu.Lock()
 	seeded := time.Now().UTC()
-	for i := range watchBackstopFires {
-		cfg.recentDeliveries = append(cfg.recentDeliveries, seeded.Add(-time.Duration(i+1)*time.Second))
+	for i := range 60 {
+		at := seeded.Add(-time.Duration(i+1) * time.Second)
+		cfg.accounting.Notify(at, at)
 	}
 	fixture.sourceJM.mu.Unlock()
 
@@ -1223,11 +1225,11 @@ func TestDelegateWatch_RestartReplaysANoticeBearingFrameUnchanged(t *testing.T) 
 	if _, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, ""); !errors.Is(err, sourceAckFailure) {
 		t.Fatalf("notice-bearing delivery error = %v, want %v", err, sourceAckFailure)
 	}
-	fold, err := readDelegateAttentionFold(fixture.rootTranscriptPath, fixture.root.ID())
+	fold, err := attentionfold.Read(fixture.rootTranscriptPath, fixture.root.ID())
 	if err != nil {
 		t.Fatalf("read receiver fold: %v", err)
 	}
-	row, reached := fold.content[attentionID]
+	row, reached := fold.Content[attentionID]
 	if !reached {
 		t.Fatal("the notice-bearing frame never reached the receiver transcript")
 	}
@@ -1294,9 +1296,9 @@ func TestDelegateWatch_RestartReplaysANoticeBearingFrameUnchanged(t *testing.T) 
 	}
 }
 
-func requireDelegateWatchArgs(t *testing.T) watchArgs {
+func requireDelegateWatchArgs(t *testing.T) watch.Request {
 	t.Helper()
-	a, err := watchArgsFromToolArgs(map[string]any{
+	a, err := watch.Parse(map[string]any{
 		"operation": "create",
 		"source":    "dlg_source",
 		"events":    []any{"communicate"},
@@ -1398,8 +1400,7 @@ func newStableWatchRuntimeBase(t *testing.T, rootFS afero.Fs) *stableWatchRuntim
 	root.attachTranscript(writer, nil)
 	controller.mu.Lock()
 	controller.rootRuntime = root
-	controller.live["dlg_source"].runtime = source
-	controller.live["dlg_source"].binding.runtime = source
+	controller.live["dlg_source"].bindFixtureRuntime(source)
 	controller.mu.Unlock()
 	fixture := &stableWatchRuntimeFixture{
 		controller: controller, root: root, source: source,
@@ -1563,7 +1564,7 @@ func TestStableWatchBoundarySettleWakesOwnerForEnvelopeRefresh(t *testing.T) {
 	cfg := fixture.onlyWatchConfig(t)
 
 	fixture.sourceJM.mu.Lock()
-	before := cfg.deliveries
+	before := cfg.accounting.Deliveries()
 	fixture.sourceJM.mu.Unlock()
 
 	if _, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, ""); err != nil {
@@ -1571,7 +1572,7 @@ func TestStableWatchBoundarySettleWakesOwnerForEnvelopeRefresh(t *testing.T) {
 	}
 
 	fixture.sourceJM.mu.Lock()
-	after := cfg.deliveries
+	after := cfg.accounting.Deliveries()
 	fixture.sourceJM.mu.Unlock()
 	if after != before+1 {
 		t.Fatalf("watch deliveries = %d, want %d after the boundary drain settled the frame", after, before+1)

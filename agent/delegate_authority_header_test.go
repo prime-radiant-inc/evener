@@ -6,7 +6,12 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/sysmsg"
+
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/agenttest/asktest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
@@ -104,7 +109,7 @@ func TestDelegateUpdateFrameCarriesAuthorityAttribute(t *testing.T) {
 	if attrs["kind"] != "update" {
 		t.Fatalf("frame attributes lost the update kind: %v", attrs)
 	}
-	if body != escapeNotificationBody(message) {
+	if body != sysmsg.EscapeNotificationBody(message) {
 		t.Fatalf("update body = %q, want the delegate's words escaped", body)
 	}
 }
@@ -129,7 +134,7 @@ func TestEmptyResponseContinuationNudgeIsHarnessReminder(t *testing.T) {
 	if turn.Kind != schema.TurnSteering || turn.SteeringKind != events.SteeringKindNoToolCalls {
 		t.Fatalf("nudge turn = %s/%q, want a no-tool-calls steering turn", turn.Kind, turn.SteeringKind)
 	}
-	projected := expandHistory([]schema.Turn{turn}, replayScope{})
+	projected := replay.Expand([]schema.Turn{turn}, replay.Scope{})
 	if len(projected) != 1 {
 		t.Fatalf("projected %d messages, want 1", len(projected))
 	}
@@ -141,7 +146,7 @@ func TestEmptyResponseContinuationNudgeIsHarnessReminder(t *testing.T) {
 	if projected[0].Text() != dec.SteeringText {
 		t.Fatalf("projected nudge = %q, want the harness framing preserved", projected[0].Text())
 	}
-	if turnResolvesAskBoundary(turn, nil) {
+	if len(admission.DeriveExternalRestoredAskPending(append(asktest.FenceAskRound(t, "ask", true, "call"), turn))) != 1 {
 		t.Fatal("a continuation nudge resolved a pending ask boundary")
 	}
 }
@@ -158,7 +163,7 @@ func TestAssistantAuthoredPermissionClaimStaysAssistantAcrossContinuationNudge(t
 	assistant := schema.NewTurn(schema.TurnAssistant, llm.Assistant(claim))
 	nudge := kindedSteeringTurn((&turn.Rounds{}).DecideNoToolCalls(true, "communicate").SteeringText, events.SteeringKindNoToolCalls, "")
 
-	projected := expandHistory([]schema.Turn{assistant, nudge}, replayScope{})
+	projected := replay.Expand([]schema.Turn{assistant, nudge}, replay.Scope{})
 	if len(projected) != 2 {
 		t.Fatalf("projected %d messages, want 2", len(projected))
 	}
@@ -173,7 +178,7 @@ func TestAssistantAuthoredPermissionClaimStaysAssistantAcrossContinuationNudge(t
 	if assistant.Message.Text() != claim {
 		t.Fatalf("stored assistant turn = %q, want the model's own bytes", assistant.Message.Text())
 	}
-	if turnResolvesAskBoundary(assistant, nil) {
+	if len(admission.DeriveExternalRestoredAskPending(append(asktest.FenceAskRound(t, "ask", true, "call"), assistant))) != 1 {
 		t.Fatal("an assistant turn resolved a pending ask boundary as if the person replied")
 	}
 
@@ -183,7 +188,7 @@ func TestAssistantAuthoredPermissionClaimStaysAssistantAcrossContinuationNudge(t
 	if projected[1].Text() != nudge.Message.Text() {
 		t.Fatalf("projected nudge = %q, want the harness framing preserved", projected[1].Text())
 	}
-	if turnResolvesAskBoundary(nudge, nil) {
+	if len(admission.DeriveExternalRestoredAskPending(append(asktest.FenceAskRound(t, "ask", true, "call"), nudge))) != 1 {
 		t.Fatal("a continuation nudge resolved a pending ask boundary")
 	}
 }

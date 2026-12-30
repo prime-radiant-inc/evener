@@ -9,6 +9,8 @@ import (
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/internal/toolname"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/plugin"
@@ -115,7 +117,7 @@ func (s *Session) batchToolInput(call llm.ToolCallData) map[string]any {
 func (s *Session) batchToolCalls(calls []llm.ToolCallData, results []tool.ExecResult) []hooks.BatchToolCall {
 	out := make([]hooks.BatchToolCall, len(calls))
 	for i, call := range calls {
-		// prepareToolCall synthesizes an ID for a provider call that had none,
+		// toolexec.PrepareToolCall synthesizes an ID for a provider call that had none,
 		// and dispatch records the arguments under it. Resolve it first, so the
 		// lookup below finds them and the batch names the call that ran.
 		callID := call.ID
@@ -169,7 +171,7 @@ func (s *Session) execToolBatch(ctx context.Context, calls []llm.ToolCallData, p
 	return s.execToolBatchWithAdmitted(ctx, calls, profile, finishReason, nil)
 }
 
-func (s *Session) execToolBatchWithAdmitted(ctx context.Context, calls []llm.ToolCallData, profile *provider.Profile, finishReason string, admitted *admittedDirectTools) ([]tool.ExecResult, error) {
+func (s *Session) execToolBatchWithAdmitted(ctx context.Context, calls []llm.ToolCallData, profile *provider.Profile, finishReason string, admitted *toolcatalog.Admitted) ([]tool.ExecResult, error) {
 	results := make([]tool.ExecResult, len(calls))
 	if len(calls) > 1 {
 		// Ordered-group algorithm: batch consecutive read-only calls for
@@ -217,7 +219,7 @@ func (s *Session) execToolBatchWithAdmitted(ctx context.Context, calls []llm.Too
 		var readBatch []int
 		for i, call := range calls {
 			t := s.reg.Get(call.Name)
-			if admitted != nil && !admitted.allowsCanonical(call.Name) {
+			if admitted != nil && !admitted.AllowsCanonical(call.Name) {
 				t = nil
 			}
 			if t != nil && t.ReadOnly {
@@ -470,51 +472,33 @@ func (s *Session) notifyStrategyAfterAction(ctx context.Context) error {
 }
 
 // injectPostToolSteering runs the post-tool-round bookkeeping that may inject
-// steering before the next model call: it appends the round's tool-call signatures
-// to toolSigs and whether each call failed to toolSigFailed, runs loop detection,
+// steering before the next model call: it checks for repeated tool calls,
 // drains queued steering messages, and injects any task reminder. The bool return
 // asks the turn loop to yield after a watch frame is handed to an observer and no
 // callback steering is ready yet.
-func (s *Session) injectPostToolSteering(ctx context.Context, calls []llm.ToolCallData, results []tool.ExecResult, toolSigs *[]string, toolSigFailed *[]bool) (bool, error) {
-	// Loop detection: track per-call signatures and check for repeating patterns.
-	// Results match calls positionally, as persistToolResults does. A length
-	// mismatch means the round was aborted before every call produced a result,
-	// so nothing in it is judged a failure rather than guessing which call is which.
-	haveResults := len(results) == len(calls)
-	lastFailure := ""
-	for i, call := range calls {
-		// RawArguments is always empty here: calls come from resp.ToolCalls()
-		// (value copies), before conversation.AssistantHistoryMessage sets RawArguments.
-		*toolSigs = append(*toolSigs, loopToolSignature(call.Name, call.Arguments))
-		failed := haveResults && results[i].IsError
-		*toolSigFailed = append(*toolSigFailed, failed)
-		if failed {
-			lastFailure = results[i].Output
-		}
-	}
-	if len(calls) > 0 && s.cfg.EnableLoopDetection != nil && *s.cfg.EnableLoopDetection {
-		if detectLoop(*toolSigs, s.cfg.LoopDetectionWindow) {
-			s.mu.Lock()
-			s.loopDetectionCount++
-			count := s.loopDetectionCount
-			s.mu.Unlock()
+func (s *Session) injectPostToolSteering(ctx context.Context, calls []llm.ToolCallData, results []tool.ExecResult, loops *turn.ToolLoops) (bool, error) {
+	enabled := s.cfg.EnableLoopDetection != nil && *s.cfg.EnableLoopDetection
+	loop := loops.Observe(calls, results, enabled, s.cfg.LoopDetectionWindow)
+	if loop.Detected {
+		// The count spans inputs and advances even when an all-failed loop
+		// calls for a structural intervention instead of the next tier.
+		s.mu.Lock()
+		s.loopDetectionCount++
+		count := s.loopDetectionCount
+		s.mu.Unlock()
 
-			// A window with no successes in it needs a structural intervention, not
-			// more reasoning effort. The count still advances so a later mixed loop
-			// escalates from the right tier.
-			var warning string
-			if allFailed(*toolSigFailed, s.cfg.LoopDetectionWindow) {
-				warning = failureLoopIntervention(*toolSigs, s.cfg.LoopDetectionWindow, lastFailure)
-			} else {
-				warning = s.stuckEscalation(count)
-			}
-			if abortErr := s.withResponseSideEffects(ctx, func() {
-				s.emit(events.LoopDetectionData{Message: warning})
-				s.appendSteeringTurn(warning, events.SteeringKindLoopDetected)
-			}); abortErr != nil {
-				s.removeAllTurnOwnedSteering()
-				return false, abortErr
-			}
+		var warning string
+		if loop.Failure != nil {
+			warning = failureLoopIntervention(*loop.Failure)
+		} else {
+			warning = s.stuckEscalation(count)
+		}
+		if abortErr := s.withResponseSideEffects(ctx, func() {
+			s.emit(events.LoopDetectionData{Message: warning})
+			s.appendSteeringTurn(warning, events.SteeringKindLoopDetected)
+		}); abortErr != nil {
+			s.removeAllTurnOwnedSteering()
+			return false, abortErr
 		}
 	}
 
@@ -681,7 +665,7 @@ func (s *Session) finishReplyBoundaryAwait(ctx context.Context, state SessionSta
 		// it, so a boundary observer never sees SessionAwaiting without the
 		// marker (or the reverse).
 		s.mu.Lock()
-		s.questions.setAwaitingAnswer(awaitAnswer, s.execution.turnID)
+		s.questions.SetAwaitingAnswer(awaitAnswer, s.execution.turnID)
 		s.syncIdleBlockedLocked()
 		s.mu.Unlock()
 	}
@@ -714,7 +698,7 @@ func (s *Session) finishReplyBoundaryAwait(ctx context.Context, state SessionSta
 
 func (s *Session) usesDefaultCommunicateOutputEnvelope() bool {
 	name := s.resultToolName()
-	_, ok := communicateEnvelopeFor(s.reg.Get(name), name)
+	_, ok := toolexec.CommunicateEnvelopeFor(s.reg.Get(name), name)
 	return ok
 }
 

@@ -381,10 +381,8 @@ func (c *delegateTreeController) runtimeReclamationIntersectsProcessWorkLocked(m
 			return true
 		}
 	}
-	for _, lease := range c.inputClaims {
-		if delegateIDInSet(lease.delegateID, members) {
-			return true
-		}
+	if c.inputClaims.Intersects(members) {
+		return true
 	}
 	for _, claim := range c.steeringClaims {
 		if claim != nil && delegateIDInSet(claim.delegateID, members) {
@@ -1127,7 +1125,7 @@ func (s *Session) idleReleasePregatesClear() bool {
 	}
 	if s.subagents != nil {
 		s.subagents.mu.Lock()
-		closing := s.subagents.closing
+		closing := s.subagents.children.Closing()
 		s.subagents.mu.Unlock()
 		if closing {
 			return false

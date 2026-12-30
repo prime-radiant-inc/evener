@@ -15,8 +15,11 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 )
 
@@ -129,7 +132,7 @@ type jrrpContextKey struct{}
 func jrrpAssertStartOnlyContextContract(t *testing.T) {
 	t.Helper()
 	parent, cancel := context.WithCancel(context.WithValue(context.Background(), jrrpContextKey{}, "start-value"))
-	start, detach := newStartOnlyContext(parent)
+	start, detach := job.NewStartOnlyContext(parent)
 	if _, ok := start.Deadline(); ok {
 		t.Fatal("start-only context unexpectedly invented a deadline")
 	}
@@ -153,7 +156,7 @@ func jrrpAssertStartOnlyContextContract(t *testing.T) {
 	}
 
 	preStart, preCancel := context.WithCancel(context.Background())
-	pre, _ := newStartOnlyContext(preStart)
+	pre, _ := job.NewStartOnlyContext(preStart)
 	preCancel()
 	<-pre.Done()
 	if pre.Err() != context.Canceled {
@@ -172,7 +175,7 @@ type jrrpRuntimeExecutor struct {
 	startOnce sync.Once
 	signals   atomic.Int32
 	start     context.Context
-	startOnly *startOnlyContext
+	startOnly interface{ DetachAfterStart() }
 	started   chan struct{}
 	accepted  chan struct{}
 	startErr  error
@@ -180,7 +183,7 @@ type jrrpRuntimeExecutor struct {
 
 func (e *jrrpRuntimeExecutor) StreamCommand(ctx context.Context, _ string, _ string, _ map[string]string, out io.Writer) (*execenv.StreamHandle, error) {
 	e.start = ctx
-	e.startOnly, _ = ctx.(*startOnlyContext)
+	e.startOnly, _ = ctx.(interface{ DetachAfterStart() })
 	if e.started != nil {
 		e.startOnce.Do(func() { close(e.started) })
 	}
@@ -406,7 +409,7 @@ func jrrpAssertFinalizationRetries(t *testing.T, p jrrpProgram) {
 	var notifications []delivery.JobNotification
 	jm.enqueue = func(n delivery.JobNotification) { notifications = append(notifications, n) }
 	origAppend := jm.appendEvent
-	const retryFailures = shellFinalizeAttempts - 1
+	const retryFailures = job.FinalizeAttempts - 1
 	installFinishedFailures := func(n int) *int {
 		attempts := 0
 		jm.appendEvent = func(e jobstore.Event) error {
@@ -433,7 +436,7 @@ func jrrpAssertFinalizationRetries(t *testing.T, p jrrpProgram) {
 	code := p.exitCode
 	firstDone := make(chan error, 1)
 	go func() {
-		firstDone <- jm.finalizeShellWithRetry(first.JobID, jobstore.StatusCompleted, "exit_zero", &code)
+		firstDone <- jm.shellFinalization(first.JobID, jobstore.StatusCompleted, "exit_zero", &code).WithRetry(jm.clock)
 	}()
 	advanceRetries(retryFailures)
 	if err := <-firstDone; err != nil {
@@ -450,7 +453,7 @@ func jrrpAssertFinalizationRetries(t *testing.T, p jrrpProgram) {
 	secondAttempts := installFinishedFailures(2)
 	secondDone := make(chan struct{})
 	go func() {
-		jm.finalizeShellUntilDurable(second.JobID, jobstore.StatusCompleted, "exit_zero", &code)
+		jm.shellFinalization(second.JobID, jobstore.StatusCompleted, "exit_zero", &code).UntilDurable(jm.clock)
 		close(secondDone)
 	}()
 	advanceRetries(2)
@@ -474,7 +477,7 @@ func jrrpAssertFinalizationRetries(t *testing.T, p jrrpProgram) {
 	keptAttempts := installFinishedFailures(2)
 	keptDone := make(chan struct{})
 	go func() {
-		jm.finalizeKeptSyncUntilDurable(kept, jobstore.StatusCompleted, "exit_zero", &code)
+		jm.keptSyncFinalization(kept, jobstore.StatusCompleted, "exit_zero", &code).UntilDurable(jm.clock)
 		close(keptDone)
 	}()
 	advanceRetries(2)
@@ -520,7 +523,7 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 		if res.Status != string(jobstore.StatusFailed) || res.Reason != "start_failed" || res.JobID != "" || res.RunningInBackground {
 			t.Fatalf("start error result = %+v", res)
 		}
-		if jobs := jm.list(listFilter{}); len(jobs) != 0 {
+		if jobs := jm.list(jobview.Filter{}); len(jobs) != 0 {
 			t.Fatalf("start error left durable jobs: %+v", jobs)
 		}
 	})
@@ -557,7 +560,7 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 		if got := exec.signals.Load(); got != 1 {
 			t.Fatalf("foreground cancellation signal count = %d, want 1", got)
 		}
-		if jobs := jm.list(listFilter{}); len(jobs) != 0 {
+		if jobs := jm.list(jobview.Filter{}); len(jobs) != 0 {
 			t.Fatalf("foreground cancellation left durable jobs: %+v", jobs)
 		}
 	})
@@ -584,7 +587,7 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 		if got := exec.signals.Load(); got != 1 {
 			t.Fatalf("background start persistence signal count = %d, want 1", got)
 		}
-		if jobs := jm.list(listFilter{}); len(jobs) != 0 {
+		if jobs := jm.list(jobview.Filter{}); len(jobs) != 0 {
 			t.Fatalf("background start persistence left durable jobs: %+v", jobs)
 		}
 	})
@@ -602,7 +605,7 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 		origAppend := jm.appendEvent
 		finishFailures := 0
 		jm.appendEvent = func(e jobstore.Event) error {
-			if e.Kind == jobstore.EventJobFinished && finishFailures < shellFinalizeAttempts {
+			if e.Kind == jobstore.EventJobFinished && finishFailures < job.FinalizeAttempts {
 				finishFailures++
 				return errors.New("scripted terminal persistence error")
 			}
@@ -623,7 +626,7 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 		}()
 		clk.BlockUntil(2)
 		clk.Advance(100 * time.Millisecond)
-		for i := 0; i < shellFinalizeAttempts-1; i++ {
+		for i := 0; i < job.FinalizeAttempts-1; i++ {
 			// The foreground block timer remains armed until runShell returns;
 			// wait for it plus the retry sleep before advancing virtual time.
 			clk.BlockUntil(2)
@@ -633,8 +636,8 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 		if res.JobID == "" || res.Status != string(jobstore.StatusFailed) || res.Reason != "finalize_failed" || !res.RunningInBackground || res.TimedOut {
 			t.Fatalf("runtime finalizer exhaustion result = %+v", res)
 		}
-		if finishFailures != shellFinalizeAttempts {
-			t.Fatalf("runtime finalizer failures = %d, want %d", finishFailures, shellFinalizeAttempts)
+		if finishFailures != job.FinalizeAttempts {
+			t.Fatalf("runtime finalizer failures = %d, want %d", finishFailures, job.FinalizeAttempts)
 		}
 		if done, ok := jobDone(jm, res.JobID); ok {
 			<-done
@@ -787,38 +790,34 @@ func jrrpAssertPrunedOutputLifecycle(t *testing.T, p jrrpProgram) {
 		t.Fatalf("pruned terminal head = %q, %d, %v, %v", head, headTotal, headTruncated, err)
 	}
 	parts, err := jm.readOutputHeadTail(rec.JobID, shellInlineOutputBytes, shellInlineOutputBytes, shellInlineOutputBytes)
-	if err != nil || parts.retainedStart <= 0 {
-		t.Fatalf("pruned output dropped bytes = %d, %v", parts.retainedStart, err)
+	if err != nil || parts.RetainedStart <= 0 {
+		t.Fatalf("pruned output dropped bytes = %d, %v", parts.RetainedStart, err)
 	}
 }
 
-// jrrpAssertStructuredValidation verifies validateStructuredResult against the
-// fuzzed marker value and invalid value/schema edge cases.
 func jrrpAssertStructuredValidation(t *testing.T, p jrrpProgram) {
 	t.Helper()
-	schema := map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"value": map[string]any{"type": "string"},
-		},
-		"required": []any{"value"},
-	}
+	const schema = `{"type":"object","properties":{"value":{"type":"string"}},"required":["value"]}`
 	value := map[string]any{"value": p.marker}
-	if err := validateStructuredResult(value, schema); err != nil {
-		t.Fatalf("valid structured result failed validation: %v", err)
-	}
-
 	for _, tc := range []struct {
-		name         string
-		value        any
-		resultSchema any
+		name, resultSchema string
+		value              any
+		reason             string
 	}{
-		{name: "invalid value", value: map[string]any{"value": 7}, resultSchema: schema},
-		{name: "invalid schema", value: value, resultSchema: map[string]any{"type": "not-a-json-schema-type"}},
+		{name: "valid marker", value: value, resultSchema: schema},
+		{name: "invalid value", value: map[string]any{"value": 7}, resultSchema: schema, reason: "schema_validation_failed"},
+		{name: "invalid schema", value: value, resultSchema: `{"type":"not-a-json-schema-type"}`, reason: "schema_validation_failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := validateStructuredResult(tc.value, tc.resultSchema); err == nil {
-				t.Fatalf("validateStructuredResult(%#v, %#v) = nil, want error", tc.value, tc.resultSchema)
+			finish := delegateFinishFromRun(delegateTerminalRunInputs{
+				communicated:            true,
+				structuredResult:        tc.value,
+				structuredResultPresent: true,
+				descriptor:              delegatestore.Descriptor{ResultSchema: json.RawMessage(tc.resultSchema)},
+			})
+			packet := finish.packet
+			if packet.StructuredResultSource != "schema" || packet.StructuredResultValid == nil || *packet.StructuredResultValid != (tc.reason == "") || packet.StructuredResultReason != tc.reason {
+				t.Fatalf("structured result = %#v, want reason %q", packet, tc.reason)
 			}
 		})
 	}

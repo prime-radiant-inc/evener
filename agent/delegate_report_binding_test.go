@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/model"
 )
 
 // A parent may bind a child to its next run while a turn of the child's last run
@@ -16,7 +17,7 @@ func TestDelegateReportBindingMayChangeDuringAChildTurn(t *testing.T) {
 		"activity report":    func(s *Session) { s.noteParentJobActivity(jobPhaseToolRunning) },
 		"intent report":      func(s *Session) { s.noteParentJobIntent("reading files") },
 		"human partner test": func(s *Session) { s.isInteractiveRoot(); s.hasHumanPartnerToAsk() },
-		"continuation plan":  func(s *Session) { selectResponsesContinuationAnchorCandidate(s.cfg, nil) },
+		"continuation plan":  func(s *Session) { model.SelectContinuationAnchor(s.configSnapshot().SystemPromptAsUser, nil) },
 		"config snapshot":    func(s *Session) { _ = s.cfg.toSnapshot() },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -49,7 +50,7 @@ func TestDelegateReportFromAnEarlierBindingLeavesTheNewRunAlone(t *testing.T) {
 	next := delegateLease{delegateID: f.delegateID, generation: f.lease.generation + 1}
 	aggregate, live := c.durable[f.delegateID], c.live[f.delegateID]
 	aggregate.Generation, aggregate.Phase = next.generation, delegatestore.PhaseRunning
-	live.binding = &delegateRuntimeBinding{lease: next, runtime: f.child, cancel: func() {}, ready: true}
+	live.binding = readyDelegateBinding(next, f.child)
 	c.mu.Unlock()
 
 	f.child.noteParentJobIntent("late from the first run")

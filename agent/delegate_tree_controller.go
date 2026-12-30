@@ -10,7 +10,10 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/locktrace"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
 )
@@ -30,7 +33,7 @@ const (
 
 type delegateTreeControllerConfig struct {
 	store               *delegatestore.Store
-	tracer              *lockTracer
+	tracer              *locktrace.Tracer
 	rootRuntime         *Session
 	rootSessionID       string
 	stateDir            string
@@ -69,7 +72,7 @@ type delegateHoldEntry struct {
 }
 
 type delegateTreeController struct {
-	mu tracedMutex
+	mu locktrace.Mutex
 
 	store   *delegatestore.Store
 	durable delegatestore.State
@@ -86,7 +89,7 @@ type delegateTreeController struct {
 	// state and no open run. Guarded by mu; see sessionSubtreeStatuses.
 	settledStatuses map[string]settledDelegateStatus
 	shellEvidence   shellEvidenceMemo
-	activityKeys    []sessionActivityKey
+	activityKeys    []activityquery.Key
 	// Accepted journal sequences fence activity membership independently of the creation clock.
 	activityAdmissions map[string]uint64
 	activityAdmission  uint64
@@ -113,7 +116,7 @@ type delegateTreeController struct {
 	drivesInUse         int
 	nextToken           uint64
 	reservations        map[uint64]*delegateStartRecord
-	inputClaims         map[uint64]delegateLease
+	inputClaims         children.InputClaims[delegateLease]
 	steeringClaims      map[uint64]*delegateSteeringClaim
 	modelClaims         map[uint64]*delegateModelRequestClaim
 	settlementClaims    map[uint64]*delegateSettlementClaim
@@ -190,45 +193,12 @@ type delegateLease struct {
 	generation uint64
 }
 
-type delegateCompletionRequirement uint8
-
-const (
-	delegateCompletionAttentionOnly delegateCompletionRequirement = iota
-	delegateCompletionReportRequired
-)
-
-type delegateCompletionOutcome uint8
-
-const (
-	delegateCompletionOutcomeNone delegateCompletionOutcome = iota
-	delegateCompletionOutcomeAttentionNoAction
-)
-
-type delegateGenerationEvidence struct {
-	requirement  delegateCompletionRequirement
-	outcome      delegateCompletionOutcome
-	terminalSeen bool
-	fallback     *delegateFinish
-}
+func (l delegateLease) DelegateRun() (string, uint64) { return l.delegateID, l.generation }
 
 type delegateRuntimeBinding struct {
-	lease      delegateLease
-	runtime    *Session
-	cancel     context.CancelFunc
-	ready      bool
-	inputClaim uint64
-	evidence   *delegateGenerationEvidence
-}
-
-// delegateFinalization is a finished generation whose runtime has not yet
-// reported its finalize tail done.
-type delegateFinalization struct {
-	delegateID string
-	runtime    *Session
-	generation uint64
-	// released closes when the finalization is released, so a send refused
-	// in the meantime can wait for it.
-	released chan struct{}
+	children.Generation[delegateLease, *Session]
+	cancel   context.CancelFunc
+	evidence *children.Evidence[delegateFinish]
 }
 
 // delegateFinalizingError refuses a start because the delegate's finished
@@ -398,7 +368,7 @@ type delegateLiveState struct {
 	// tail reports quiescence (ReportFinalizationQuiesced) for that
 	// generation. ReserveStart refuses while the runtime is still resident,
 	// so idle means ready for a send.
-	finalizing *delegateFinalization
+	finalizing *children.Finalization[delegateLease, *Session]
 }
 
 type delegateSnapshot struct {
@@ -511,7 +481,7 @@ func openDelegateTreeController(cfg delegateTreeControllerConfig) (*delegateTree
 		store:               cfg.store,
 		durable:             durable,
 		delegateChildren:    deriveDelegateChildrenIndex(durable),
-		activityKeys:        deriveSessionActivityDelegateKeys(durable),
+		activityKeys:        activityquery.DelegateKeys(durable),
 		activityAdmissions:  make(map[string]uint64),
 		live:                make(map[string]*delegateLiveState),
 		rootRuntime:         cfg.rootRuntime,
@@ -525,7 +495,6 @@ func openDelegateTreeController(cfg delegateTreeControllerConfig) (*delegateTree
 		newDelegateID:       cfg.newDelegateID,
 		attentionOpen:       cfg.attentionOpen,
 		reservations:        make(map[uint64]*delegateStartRecord),
-		inputClaims:         make(map[uint64]delegateLease),
 		steeringClaims:      make(map[uint64]*delegateSteeringClaim),
 		modelClaims:         make(map[uint64]*delegateModelRequestClaim),
 		settlementClaims:    make(map[uint64]*delegateSettlementClaim),
@@ -544,7 +513,7 @@ func openDelegateTreeController(cfg delegateTreeControllerConfig) (*delegateTree
 		runStarts:           runStarts,
 		owedAdmission:       true,
 	}
-	c.mu.name("delegateTreeController.mu", cfg.tracer)
+	c.mu.Name("delegateTreeController.mu", cfg.tracer)
 	for _, event := range events {
 		if event.Created != nil {
 			c.noteActivityAdmissionLocked(event)
@@ -593,7 +562,7 @@ func (c *delegateTreeController) appendLocked(events ...delegatestore.Event) ([]
 			// function of durable.
 			if aggregate := c.durable[event.DelegateID]; aggregate != nil {
 				c.addChildEdgeLocked(event.DelegateID, aggregate.Descriptor.ParentDelegateID)
-				c.activityKeys = insertSessionActivityKey(c.activityKeys, sessionActivityCreationKey(aggregate.CreatedAt, event.DelegateID))
+				c.activityKeys = activityquery.InsertKey(c.activityKeys, activityquery.CreationKey(aggregate.CreatedAt, event.DelegateID))
 			}
 		}
 	}
@@ -906,6 +875,13 @@ func (c *delegateTreeController) delegateOwnerOfSessionLocked(sessionID string) 
 	return ""
 }
 
+func (c *delegateTreeController) liveRuntimeLocked(delegateID string) *Session {
+	if live := c.live[delegateID]; live != nil {
+		return live.runtime
+	}
+	return nil
+}
+
 // sampleDrainHoldLocked reads what the delegate's run is held open on, without
 // advancing the sequence. It is the pure half of the join so that callers which
 // only need to compare a sample — changedDrainHoldAncestorsLocked — cannot
@@ -915,8 +891,7 @@ func (c *delegateTreeController) delegateOwnerOfSessionLocked(sessionID string) 
 // must be inside its finalization drain (Session.drainHeld). Only then do the
 // two things it can wait on count:
 //
-//   - its own managed shells (runningOwnedShellJobs, filtered by the drain's
-//     isOwnedDrainJob), and
+//   - its own managed shells (runningOwnedShellJobs, filtered by job.OwnedShell), and
 //   - the descendant delegates still open below it, from this delegate's own
 //     subtree minus any run that is terminal and minus any branch the drain
 //     abandoned at its current generation.
@@ -932,13 +907,6 @@ func (c *delegateTreeController) delegateOwnerOfSessionLocked(sessionID string) 
 //
 // An unstated start time counts as neither the oldest nor zero: a job whose
 // record has no start cannot claim to be the oldest wait.
-func (c *delegateTreeController) liveRuntimeLocked(delegateID string) *Session {
-	if live := c.live[delegateID]; live != nil {
-		return live.runtime
-	}
-	return nil
-}
-
 func (c *delegateTreeController) sampleDrainHoldLocked(delegateID string) delegateHoldSample {
 	if c == nil || delegateID == "" {
 		return delegateHoldSample{}
@@ -984,8 +952,9 @@ func (c *delegateTreeController) childDrainAbandonedLocked(parentID string, aggr
 	if parent == nil {
 		return false
 	}
-	_, abandoned := parent.delegateDrain.abandonedAtGeneration(aggregate.Descriptor.ChildSessionID, aggregate.Generation)
-	return abandoned
+	parent.delegateDrain.Lock()
+	defer parent.delegateDrain.Unlock()
+	return parent.delegateDrain.AbandonedAtGenerationLocked(aggregate.Descriptor.ChildSessionID, aggregate.Generation)
 }
 
 // drainHoldForDelegateLocked samples the delegate's hold and returns the
@@ -1260,7 +1229,7 @@ func (c *delegateTreeController) delegateOwnerCanInstructTool(reporter *Session,
 	if live := c.live[desc.ParentDelegateID]; live != nil {
 		ownerRuntime = live.runtime
 		if ownerRuntime == nil && live.binding != nil {
-			ownerRuntime = live.binding.runtime
+			ownerRuntime = live.binding.Runtime()
 		}
 	}
 	c.mu.Unlock()
@@ -1465,22 +1434,26 @@ func (c *delegateTreeController) closeSharedDelegateResumability(owner *Session,
 
 func (c *delegateTreeController) exactLeaseLocked(lease delegateLease) (*delegatestore.Aggregate, *delegateLiveState, error) {
 	aggregate := c.durable[lease.delegateID]
-	if aggregate == nil || aggregate.Generation != lease.generation || !aggregate.CurrentRunOpen {
-		return nil, nil, fmt.Errorf("%w: %s generation %d", errDelegateStaleLease, lease.delegateID, lease.generation)
-	}
 	live := c.live[lease.delegateID]
-	if live == nil || live.binding == nil || live.binding.lease != lease {
+	var binding *children.Generation[delegateLease, *Session]
+	if live != nil && live.binding != nil {
+		binding = &live.binding.Generation
+	}
+	switch binding.Check(lease, aggregate) {
+	case children.Expired:
+		return nil, nil, fmt.Errorf("%w: %s generation %d", errDelegateStaleLease, lease.delegateID, lease.generation)
+	case children.Unbound:
 		return nil, nil, fmt.Errorf("%w: %s generation %d has no exact binding", errDelegateStaleLease, lease.delegateID, lease.generation)
 	}
 	return aggregate, live, nil
 }
 
-func (c *delegateTreeController) completionEvidenceLocked(lease delegateLease) (*delegateGenerationEvidence, error) {
+func (c *delegateTreeController) completionEvidenceLocked(lease delegateLease) (*children.Evidence[delegateFinish], error) {
 	_, live, err := c.exactLeaseLocked(lease)
 	if err != nil {
 		return nil, err
 	}
-	if live.binding == nil || live.binding.lease != lease || live.binding.evidence == nil {
+	if live.binding.evidence == nil {
 		return nil, fmt.Errorf("%w: %s generation %d has no exact evidence", errDelegateStaleLease, lease.delegateID, lease.generation)
 	}
 	return live.binding.evidence, nil
@@ -1529,7 +1502,7 @@ func (c *delegateTreeController) admitLeaseLocked(lease delegateLease, phases ..
 	if err != nil {
 		return nil, nil, err
 	}
-	if live.recoveryRequired || aggregate.PendingStopSeq != 0 || !aggregate.Resumable || live.binding == nil || !live.binding.ready {
+	if live.recoveryRequired || aggregate.PendingStopSeq != 0 || !aggregate.Resumable || live.binding == nil || !live.binding.Ready() {
 		return nil, nil, errDelegateTargetBusy
 	}
 	if blocked, _ := c.ancestorFenceLocked(aggregate.Descriptor.ParentDelegateID); blocked {
@@ -1588,7 +1561,7 @@ type settledDelegateStatus struct {
 }
 
 // sessionSubtreeStatuses projects, in id order, the delegates in sessionID's
-// subtree (sessionSubtreeDelegateIDs): a session's own delegate roster. The
+// subtree (activityquery.SubtreeDelegateIDs): a session's own delegate roster. The
 // status of a delegate that is not running is a function of its aggregate
 // alone, and the store replaces an aggregate whenever it changes, so that
 // status is projected once per aggregate. Rows share what they point at with
@@ -1596,7 +1569,7 @@ type settledDelegateStatus struct {
 func (c *delegateTreeController) sessionSubtreeStatuses(now time.Time, sessionID string) []DelegateStatusInfo {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	ids := sessionSubtreeDelegateIDs(c.durable, sessionID)
+	ids := activityquery.SubtreeDelegateIDs(c.durable, sessionID)
 	if len(ids) == 0 {
 		return nil
 	}
@@ -1800,21 +1773,10 @@ func (c *delegateTreeController) captureDelegateSnapshotLocked(id string) delega
 		// would resurrect the settled run's intent in that terminal frame
 		// while the read after release shows it cleared.
 		if snapshot.currentRunOpen {
-			snapshot.latestIntent = delegateDisplayIntent(live.intent, snapshot.latestIntent)
+			snapshot.latestIntent = activityquery.DelegateDisplayIntent(live.intent, snapshot.latestIntent)
 		}
 	}
 	return snapshot
-}
-
-// delegateDisplayIntent is the one join a row's displayed intent reads: the
-// controller's live value when non-empty, else the folded value. The frame
-// builder and the read capture both apply it, so a pushed frame and a read
-// agree for every row state — the restored window included.
-func delegateDisplayIntent(live, folded string) string {
-	if live != "" {
-		return live
-	}
-	return folded
 }
 
 // captureDelegateSnapshot projects one aggregate. The store replaces an

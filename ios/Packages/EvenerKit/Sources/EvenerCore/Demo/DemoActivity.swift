@@ -78,7 +78,7 @@ extension DemoWorld {
 
     /// Every row fits one page, so the first page is complete. A cursor is
     /// never minted, so any cursor a client sends is stale
-    /// (agent/session_activity_cursor.go:191-234).
+    /// (agent/internal/activityquery/cursor.go).
     private func firstPage(_ params: SessionActivityListParams) throws -> (DemoSession, SessionActivityScope) {
         guard params.cursor.isEmpty else { throw DemoWireError.activityCursorStale }
         return try activityListScope(params)

@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -20,9 +21,8 @@ import (
 // that a delegate or a job finishing cannot silently resolve a question the
 // user is still reading. Queued input is not that: it is the user speaking, and
 // a user who types instead of answering has moved past the question. The drain
-// loop already agrees -- selectDrainNextAction runs queued input ahead of
-// everything else while awaiting -- so the only thing in the way is the kind
-// the wake arrives as.
+// loop already runs queued input ahead of everything else while awaiting,
+// so the only thing in the way is the kind the wake arrives as.
 
 func TestQueuedInputRunsWhileAQuestionIsPending(t *testing.T) {
 	t.Parallel()
@@ -31,7 +31,7 @@ func TestQueuedInputRunsWhileAQuestionIsPending(t *testing.T) {
 	queueOneMutation(t, s, "cm-queued-under-ask", "never mind that, do this instead")
 
 	s.mu.Lock()
-	s.questions.replace([]askQuestion{{Header: "pick", Question: "which one?"}})
+	s.questions.Replace([]admission.AskQuestion{{Header: "pick", Question: "which one?"}})
 	s.syncIdleBlockedLocked()
 	s.mu.Unlock()
 
@@ -45,7 +45,7 @@ func TestQueuedInputRunsWhileAQuestionIsPending(t *testing.T) {
 	// Jesse's ruling: the user's message supersedes the question. Leaving the
 	// ask pending would show a question the daemon has already moved past.
 	s.mu.Lock()
-	pending := len(s.questions.pending)
+	pending := len(s.questions.Questions())
 	s.mu.Unlock()
 	if pending != 0 {
 		t.Fatalf("askPending = %d after the queued message ran, want it cleared", pending)
@@ -128,7 +128,7 @@ func TestSteeringIsDeliveredWhileAQuestionIsPending(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	s.questions.replace([]askQuestion{{Header: "pick", Question: "which one?"}})
+	s.questions.Replace([]admission.AskQuestion{{Header: "pick", Question: "which one?"}})
 	s.syncIdleBlockedLocked()
 	s.mu.Unlock()
 

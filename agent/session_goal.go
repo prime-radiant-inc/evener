@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -65,13 +65,13 @@ func (s *Session) SetGoal(ctx context.Context, objective string) (started bool, 
 	store.Set(objective, s.sclock().Now())
 	inTurn := s.goalInTurn
 	kick := s.kickFunc
-	pendingAsk := s.questions.hasQuestions()
+	pendingAsk := s.questions.HasQuestions()
 	// An explicit objective is the partner's direction: it answers a
 	// send_and_await_answer pause, so clear that marker and the state it
 	// published. A pending ask_user question (including an unparseable
 	// restored ask round resting SessionAwaiting without awaitingAnswer)
 	// stays untouched.
-	if s.questions.clearAwaitingAnswerIfNoQuestions() {
+	if s.questions.ClearAwaitingAnswerIfNoQuestions() {
 		s.syncIdleBlockedLocked()
 		if s.state == SessionAwaiting {
 			s.setStateIfOpenLocked(SessionIdle)
@@ -147,116 +147,12 @@ func (s *Session) GoalStatus() (status string, iterations int, ok bool) {
 	return string(snap.Status), snap.Iterations, true
 }
 
-// goalCompactionSteering returns the active goal's rendered objective as a
-// single steering message, or nil when no goal is set or the goal is not
-// active. It is appended after any plugin PreCompact output on every compaction
-// path so the objective survives mid-turn compaction (spec §2b): re-injecting it
-// as the trailing TurnSteering turn restores it at the strongest recency
-// position, which safeCutoff then protects from the same compaction.
-func (s *Session) goalCompactionSteering() []string {
-	snap, ok := s.getOrCreateGoalStore().Snapshot()
-	if !ok || snap.Status != goal.StatusActive {
-		return nil
-	}
-	return []string{goal.Render(snap.Objective)}
-}
-
-// currentGoalContinuation returns a fresh render of the CURRENT active objective,
-// or ("", false) when no goal is set or the goal is not active. It is the read-only
-// re-validation used at the drain loop's inline-continuation site: a continuation
-// decided at the gate is deferred across an interleaved notification turn, during
-// which the user may clear (/goal clear) or retarget (/goal <new>) the goal, making
-// the gate-time render stale. Re-reading here drops a continuation for a goal that is
-// no longer active and runs the new objective after a retarget. It does NOT fold the
-// turn (no RecordContinuation) — the fold already happened at the gate — so it never
-// advances iteration/no-progress accounting; it only re-reads and re-renders.
-func (s *Session) currentGoalContinuation() (string, bool) {
-	snap, ok := s.getOrCreateGoalStore().Snapshot()
-	if !ok || snap.Status != goal.StatusActive {
-		return "", false
-	}
-	return goal.Render(snap.Objective), true
-}
-
-// toolResultsMadeProgress reports whether any executed tool result in a round is
-// a real mutating action for the goal no-progress signal: a result whose tool is
-// !ReadOnly, is neither the result/communicate tool nor task_list, and whose
-// execution actually succeeded. Read-only tools, the result tool, and plan
-// updates all register ReadOnly==false or are otherwise excluded, so the
-// ReadOnly flag alone is insufficient (spec §2). An unknown tool name (Get==nil)
-// never counts, and neither does a failed call — including a prevalidation-only
-// rejection or an invalid-argument failure — because it did no work. Crediting
-// only executed successes keeps the breaker a signal of progress rather than of
-// attempted mutation (CORE-04). The result carries its tool name, so the
-// executed batch alone is the input.
 func (s *Session) toolResultsMadeProgress(results []tool.ExecResult) bool {
-	resultName := s.resultToolName()
-	for _, r := range results {
-		if r.ToolName == "run_code" {
-			if s.codeCallMadeProgress(r, resultName) {
-				return true
-			}
-			continue
-		}
-		if r.ToolName == resultName || r.ToolName == "task_list" {
-			continue
-		}
-		t := s.reg.Get(r.ToolName)
-		if t == nil || t.ReadOnly {
-			continue
-		}
-		if r.IsError {
-			continue
-		}
-		return true
-	}
-	return false
-}
-
-// codeCallMadeProgress reports whether a run_code cell completed at least one
-// real mutating nested action (a succeeded !ReadOnly nested tool other than the
-// result tool and task_list, or a mutating nested child agent, even if outer JS
-// later threw) OR successfully persisted a changed workspace checkpoint
-// relative to the committed head.
-func (s *Session) codeCallMadeProgress(r tool.ExecResult, resultName string) bool {
-	ev := r.CodeCallEvidence
-	if ev == nil || s.reg == nil {
-		return false
-	}
-	for _, tc := range ev.ToolCalls {
-		if !tc.OK || tc.Tool == resultName || tc.Tool == "task_list" || tc.Tool == "run_code" {
-			continue
-		}
-		if t := s.reg.Get(tc.Tool); t != nil && !t.ReadOnly {
-			return true
-		}
-	}
-	for _, ac := range ev.AgentCalls {
-		if ac.Mutated {
-			return true
-		}
-	}
-	if r.IsError || ev.WorkspaceGenID == "" {
-		return false
-	}
-	s.mu.Lock()
-	ws := s.codeWorkspace
-	prevGen := s.lastCodeWorkspaceGenID
-	s.mu.Unlock()
-	if ws != nil {
-		if headGen, _, err := ws.LoadHead(); err == nil && headGen != "" {
-			prevGen = headGen
-		}
-	}
-	if prevGen != "" {
-		return ev.WorkspaceGenID != prevGen
-	}
-	if ws != nil {
-		if hasBindings, ok := ws.GenerationHasBindings(ev.WorkspaceGenID); ok {
-			return hasBindings
-		}
-	}
-	return ev.WorkspaceManifest != ""
+	return goal.ToolResultsMadeProgress(results, s.resultToolName(), s.reg, func() (*codemode.WorkspaceStore, string) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.codeWorkspace, s.lastCodeWorkspaceGenID
+	})
 }
 
 // hasWakePendingDependents reports whether the session owns work that is
@@ -307,49 +203,16 @@ func (s *Session) hasWakePendingDependents() bool {
 	return s.delegateController.hasWakePendingDelegateFor(s)
 }
 
-type goalIdentity struct {
-	objective  string
-	createdAt  time.Time
-	generation uint64
-	valid      bool
-}
-
-func (id goalIdentity) matches(eval goal.EvalState) bool {
-	return !id.valid || (id.generation == eval.Generation &&
-		id.objective == eval.Objective && id.createdAt.Equal(eval.CreatedAt))
-}
-
-// goalBoundary labels how the worker's last turn ended, carried to the next admission.
-type goalBoundary int
-
-const (
-	// noDecision leaves whatever the prior exit decided.
-	noDecision goalBoundary = iota
-	// moreWork names a scheduling cut while the worker was still doing tools.
-	moreWork
-	// wouldStop names an exit the worker chose.
-	wouldStop
-)
-
-// goalHandoff is the drain-local decision the inline resumption consumes; it
-// expires with the drain, so a fresh external drive takes the full prompt.
-type goalHandoff struct {
-	boundary  goalBoundary
-	delivered uint64
-	inline    bool
-	goalDrive bool
-}
-
 func (s *Session) resetGoalHandoff() {
 	s.mu.Lock()
-	s.goalHandoff = goalHandoff{}
+	s.goalHandoff = goal.Handoff{}
 	s.mu.Unlock()
 }
 
 // noteGoalBoundary records the labeled exit the worker just took.
-func (s *Session) noteGoalBoundary(b goalBoundary) {
+func (s *Session) noteGoalBoundary(b goal.Boundary) {
 	s.mu.Lock()
-	s.goalHandoff.boundary = b
+	s.goalHandoff.Boundary = b
 	s.mu.Unlock()
 }
 
@@ -357,27 +220,23 @@ func (s *Session) noteGoalBoundary(b goalBoundary) {
 // its admission may resume silently; external drives never carry it.
 func (s *Session) armInlineGoalContinuation() {
 	s.mu.Lock()
-	s.goalHandoff.inline = true
+	s.goalHandoff.Inline = true
 	s.mu.Unlock()
 }
 
 // takeGoalHandoff consumes the boundary label and inline marker; the
 // delivered generation stays for the next inline admission.
-func (s *Session) takeGoalHandoff() goalHandoff {
+func (s *Session) takeGoalHandoff() goal.Handoff {
 	s.mu.Lock()
-	h := s.goalHandoff
-	s.goalHandoff.inline = false
-	s.goalHandoff.goalDrive = false
-	s.goalHandoff.boundary = noDecision
-	s.mu.Unlock()
-	return h
+	defer s.mu.Unlock()
+	return s.goalHandoff.Take()
 }
 
-func (s *Session) takeContinuationGoalIdentity() goalIdentity {
+func (s *Session) takeContinuationGoalIdentity() goal.Identity {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	id := s.contGoalIdentity
-	s.contGoalIdentity = goalIdentity{}
+	s.contGoalIdentity = goal.Identity{}
 	return id
 }
 
@@ -449,10 +308,8 @@ func (s *Session) hasInlineDrainableTerminalCompletion() bool {
 func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context, fallbackInput string, goalOrigin bool) (string, bool, error) {
 	store := s.getOrCreateGoalStore()
 	evalState, due := store.DueEvaluation()
-	// A goal-origin wake resolves the live goal at admission; other input is
-	// only recognized as a drive when it is the current full render.
 	s.mu.Lock()
-	s.goalHandoff.goalDrive = goalOrigin || (due && fallbackInput == goal.Render(evalState.Objective))
+	s.goalHandoff.MarkDrive(goalOrigin, due, fallbackInput, evalState)
 	s.mu.Unlock()
 	if !due {
 		return fallbackInput, true, nil
@@ -535,14 +392,14 @@ func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context
 		}
 		s.goalUpdateMu.Lock()
 		if pubEval, pubOK := store.EvaluationSnapshot(); pubOK && pubEval.Generation == evalState.Generation {
-			s.appendTurn(schema.TurnSteering, llm.User(formatGoalStallIntervention(verdict)))
+			s.appendTurn(schema.TurnSteering, llm.User(goal.RenderStallIntervention(verdict)))
 		}
 		s.goalUpdateMu.Unlock()
 		s.maybeAutoSave()
 	case goal.OutcomeBlocked:
 		// Persistent impediment after the recovery opportunity: record the block
 		// durably in the transcript, emit EventGoalEnded once, and persist.
-		s.appendTurn(schema.TurnSteering, llm.User(formatGoalBlockedSteering(snap.StopReason)))
+		s.appendTurn(schema.TurnSteering, llm.User(goal.RenderBlockedSteering(snap.StopReason)))
 		s.reportGoalEnded()
 		s.maybeAutoSave()
 		return "", false, nil
@@ -574,14 +431,16 @@ func (s *Session) armGoalContinuation(progressed, wasContinuation bool) (string,
 	// Only an active goal on a wired session ending with a non-progressed
 	// continuation or an explicit quiet yield can hold, so sessions without an
 	// active goal (or unwired one-shot runs) skip the dependent scan entirely.
-	var quietYield, wired, wakePending bool
+	var hold goal.WakeHold
 	if preSnap, ok := s.getOrCreateGoalStore().Snapshot(); ok && preSnap.Status == goal.StatusActive {
 		s.mu.Lock()
-		quietYield = s.quietBoundaryLocked()
-		wired = s.kickFunc != nil && s.notifyFunc != nil
+		quietYield := s.quietBoundaryLocked()
+		wired := s.kickFunc != nil && s.notifyFunc != nil
 		s.mu.Unlock()
-		if wired && ((wasContinuation && !progressed) || quietYield) {
-			wakePending = s.hasWakePendingDependents()
+		if wired {
+			if when := goal.HoldOnWake(wasContinuation, progressed, quietYield); when != goal.NoHold && s.hasWakePendingDependents() {
+				hold = when
+			}
 		}
 	}
 	admittedGoalID := s.takeContinuationGoalIdentity()
@@ -616,7 +475,7 @@ func (s *Session) armGoalContinuation(progressed, wasContinuation bool) (string,
 		s.goalUpdateMu.Unlock()
 		return goal.Render(snap.Objective), true
 	}
-	if wakePending && ((!wasContinuation && quietYield) || (wasContinuation && !progressed)) {
+	if hold == goal.HoldBeforeFold {
 		// Wake-pending hold without folding: either a non-continuation turn
 		// explicitly yielded quietly while wake-pending work runs, or a
 		// continuation made no mutating call while owned work is guaranteed to
@@ -635,7 +494,7 @@ func (s *Session) armGoalContinuation(progressed, wasContinuation bool) (string,
 		// count toward those (/par #4).
 		return goal.Render(snap.Objective), true
 	}
-	if curBeforeFold, okBeforeFold := store.EvaluationSnapshot(); okBeforeFold && !admittedGoalID.matches(curBeforeFold) {
+	if curBeforeFold, okBeforeFold := store.EvaluationSnapshot(); okBeforeFold && !admittedGoalID.Matches(curBeforeFold) {
 		// The goal was replaced while this continuation was running: do not fold
 		// the old goal's turn or loop signal into the new goal — let the drain
 		// start the new objective with fresh counters.
@@ -649,7 +508,7 @@ func (s *Session) armGoalContinuation(progressed, wasContinuation bool) (string,
 		s.reportGoalEnded()
 		return "", false
 	}
-	if quietYield && wakePending {
+	if hold == goal.HoldAfterFold {
 		// Progressed continuation that explicitly yielded quietly while wake-pending
 		// work runs: fold and persist the turn's progress above, then park the goal
 		// until a dependent wakes the session instead of immediately re-kicking.
@@ -788,7 +647,7 @@ func (s *Session) settleGoalOnIdle() bool {
 	// The same pause that suppresses an autonomous continuation for a pending
 	// question suppresses it for a send_and_await_answer reply: the model must
 	// not be driven past the partner it is waiting on.
-	waitingOnHuman := s.questions.hasPendingAskOrAnswer()
+	waitingOnHuman := s.questions.HasPendingAskOrAnswer()
 	// Consume a pending per-turn hold while keeping goalParkedOnDependents live
 	// whenever wake-pending dependents still sustain the hold (so a redundant
 	// empty notification wake that admits no turn cannot undo the park).
@@ -800,7 +659,7 @@ func (s *Session) settleGoalOnIdle() bool {
 	// (inbox.steeringParked): the continuation would drain the parked steer
 	// under its own turn id. The goal stays active; the settle after the
 	// carrier the next external wake runs kicks it.
-	parked := s.inbox.SteeringParkedNow(s.questions.hasQuestions())
+	parked := s.inbox.SteeringParkedNow(s.questions.HasQuestions())
 	var prompt string
 	var stayParked bool
 	if kick != nil && !waitingOnHuman && !parked {

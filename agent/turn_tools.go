@@ -6,7 +6,10 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
 )
@@ -18,14 +21,14 @@ func (r *turnRun) dispatchProfile() *provider.Profile {
 	return r.accepted.profile
 }
 
-func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out string, returnNow bool, retErr error) {
+func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) turn.RoundResult {
 	run.rounds.NoteToolCalls()
 
 	if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
 		if ctx.Err() != nil && !s.isClosingOrClosed() {
 			s.appendCanceledToolResults(run.calls, nil, abortErr)
 		}
-		return "", true, abortErr
+		return turn.End("", abortErr)
 	}
 	s.beginCommunicateRound()
 
@@ -40,14 +43,14 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 	if dispatchProfile != nil {
 		dispatchNameMap = dispatchProfile.ToolNameMap()
 	}
-	var admitted *admittedDirectTools
+	var admitted *toolcatalog.Admitted
 	if s.isCodeModeOnlySurface() || (s.cfg.CodeMode && s.effectiveToolMode() == ToolModeDirect) {
-		admitted = snapshotAdmittedDirectTools(run.accepted.request.Tools, dispatchNameMap)
+		admitted = toolcatalog.SnapshotAdmitted(run.accepted.request.Tools, dispatchNameMap)
 	}
 	results, execErr := s.execToolBatchWithAdmitted(run.roundCtx, run.calls, dispatchProfile, run.accepted.reply.Finish.Reason, admitted)
 	execErr = errors.Join(execErr, sessionLifecycleFault(ctx, "exec_tools"))
 	if execErr != nil {
-		return "", true, execErr
+		return turn.End("", execErr)
 	}
 
 	// Progress signal for the goal engine: a turn "progressed" iff it
@@ -68,7 +71,7 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 	tPhaseStart = s.sclock().Now()
 
 	if persistErr := s.persistToolResults(ctx, run.calls, results); persistErr != nil {
-		return "", true, persistErr
+		return turn.End("", persistErr)
 	}
 
 	run.timings.Persistence = s.since(tPhaseStart)
@@ -103,7 +106,7 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 		batchRes := s.hookRunner.RunPostToolBatch(s.apiLogContext(ctx), hi)
 		for _, m := range batchRes.ModelContext {
 			if err := s.deliverHookContext(m); err != nil {
-				return "", true, err
+				return turn.End("", err)
 			}
 		}
 		for _, m := range batchRes.UserMessages {
@@ -122,7 +125,7 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 
 	// Notify the context strategy that a tool round completed.
 	if afterErr := s.notifyStrategyAfterAction(ctx); afterErr != nil {
-		return "", true, afterErr
+		return turn.End("", afterErr)
 	}
 
 	run.timings.AfterAction = s.since(tPhaseStart)
@@ -137,9 +140,9 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 		taskSeam:   taskResultsCompletedWithRemaining(results),
 	})
 
-	yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, run.calls, results, &run.toolSigs, &run.toolSigFailed)
+	yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, run.calls, results, &run.loops)
 	if steerErr != nil {
-		return "", true, steerErr
+		return turn.End("", steerErr)
 	}
 
 	// Agent-requested self-compaction runs here: after AfterAction/steering (so a
@@ -170,12 +173,12 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 	}
 	done, text, deliverErr := s.deliverIfCommunicated(run.roundCtx, askedThisRound)
 	if deliverErr != nil {
-		return "", true, deliverErr
+		return turn.End("", deliverErr)
 	}
 	if done {
 		// The worker delivered a reply or asked — it stopped on purpose.
-		s.noteGoalBoundary(wouldStop)
-		return text, true, nil
+		s.noteGoalBoundary(goal.WouldStop)
+		return turn.End(text, nil)
 	}
 	// The round did not produce a reply or a question, so the recorded stop
 	// owns the turn: a PostToolUse/PostToolUseFailure continue:false, or
@@ -199,7 +202,7 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 		s.deliverHookUserMessage(batchStop)
 		s.appendSteeringTurn(batchStop, events.SteeringKindHookContext)
 		s.finishProcessingAtFailureBoundary(ctx)
-		return "", true, nil
+		return turn.End("", nil)
 	}
 	if s.communicated() {
 		// A captured reply held steering queued until Stop decided. Stop
@@ -212,14 +215,14 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 			}
 			s.injectDrainedSteering()
 		}); abortErr != nil {
-			return "", true, abortErr
+			return turn.End("", abortErr)
 		}
 	}
 	if yieldToObserverCallback || sessionLifecycleFault(ctx, "yield_observer") != nil {
 		// A scheduling cut: the worker was still doing tools.
-		s.noteGoalBoundary(moreWork)
+		s.noteGoalBoundary(goal.MoreWork)
 		s.finishProcessingAtFailureBoundary(ctx)
-		return "", true, nil //nolint:nilerr // an observer yield is a scheduling cut, not an error
+		return turn.End("", nil)
 	}
 	// A managed job can finish while this tool batch is running. An ordinary
 	// turn yields before another model round so the outer drain delivers that
@@ -227,9 +230,9 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 	// delivery already: it folds the arrival in at the start of its next
 	// round, once that round is certain to make a model request.
 	if run.kind != EntryNotification && s.peekNotifications() > 0 {
-		s.noteGoalBoundary(moreWork)
+		s.noteGoalBoundary(goal.MoreWork)
 		s.finishProcessingAtFailureBoundary(ctx)
-		return "", true, nil
+		return turn.End("", nil)
 	}
-	return "", false, nil
+	return turn.NextRound()
 }

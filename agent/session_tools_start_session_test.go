@@ -77,7 +77,9 @@ func TestStartSessionOffersTaskOnlyAndReturnsCanonicalLink(t *testing.T) {
 		t.Fatal("start_session unavailable")
 	}
 	props, _ := def.Parameters["properties"].(map[string]any)
-	requireExactKeys(t, props, "task")
+	if _, ok := props["task"]; !ok || len(props) != 1 {
+		t.Fatalf("start_session properties = %v", props)
+	}
 
 	call := func(id, args string) tool.ExecResult {
 		t.Helper()
@@ -331,32 +333,35 @@ func TestStartSessionPromptSectionGatedByRootGrant(t *testing.T) {
 
 func TestSpawningGrantClearedForForkAsideAndPromptInheritance(t *testing.T) {
 	t.Parallel()
-	stateDir, parentID := buildParentSession(t)
+	stateDir := t.TempDir()
+	parent := newStartSessionTestSession(t, func(cfg *SessionConfig) {
+		cfg.StateDir = stateDir
+		cfg.ForceRealIO = true
+		cfg.testOnly.minimalSystemPrompt = false
+	})
+	parent.appendTurn(schema.TurnUserInput, llm.User("fork me"))
+	parentID := parent.ID()
+	parent.Close()
 	parentMeta := mustSessionMetaForTest(t, stateDir, parentID)
-	parentMeta.Config.SessionSpawning = true
-	if err := schema.SaveSessionMeta(stateDir, parentMeta); err != nil {
-		t.Fatal(err)
+	if !parentMeta.Config.SessionSpawning || sessionHeader(t, stateDir, parentID).SystemPrompt == "" {
+		t.Fatal("expected a saved spawning parent with a launch prompt")
 	}
 
 	forkID, err := ForkSession(stateDir, parentID, 1, "edited", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	forkMeta := mustSessionMetaForTest(t, stateDir, forkID)
-	if forkMeta.Config.SessionSpawning {
-		t.Fatal("fork inherited the spawning grant")
-	}
-	if forkInheritsParentPrompt(parentMeta, forkMeta.Config, "") {
-		t.Fatal("fork inherits a spawning parent's prompt")
-	}
-
 	asideID, err := AsideSessionWithConfig(stateDir, parentID, parentMeta.Config.Clone())
 	if err != nil {
 		t.Fatal(err)
 	}
-	asideMeta := mustSessionMetaForTest(t, stateDir, asideID)
-	if asideMeta.Config.SessionSpawning {
-		t.Fatal("aside inherited the spawning grant")
+	for kind, id := range map[string]string{"fork": forkID, "aside": asideID} {
+		if mustSessionMetaForTest(t, stateDir, id).Config.SessionSpawning {
+			t.Errorf("%s inherited the spawning grant", kind)
+		}
+		if sessionHeader(t, stateDir, id).SystemPrompt != "" {
+			t.Errorf("%s inherited the spawning parent's prompt", kind)
+		}
 	}
 }
 

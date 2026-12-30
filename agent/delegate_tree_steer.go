@@ -6,8 +6,11 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -15,15 +18,7 @@ import (
 
 var errDelegateTranscriptUnavailable = errors.New("delegate transcript is unavailable")
 
-type delegateCompletionDecision uint8
-
-const (
-	delegateCompletionUseExistingTerminal delegateCompletionDecision = iota
-	delegateCompletionFinishNoAction
-	delegateCompletionNeedsNudge
-)
-
-func (c *delegateTreeController) completionDecision(lease delegateLease) (delegateCompletionDecision, error) {
+func (c *delegateTreeController) completionDecision(lease delegateLease) (children.CompletionDecision, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	decision := c.reduceCompletionDecisionIntent(finishIntent{lease: lease})
@@ -92,21 +87,21 @@ func (c *delegateTreeController) BeginSteerPersistence(actor delegateActor, dele
 		return nil, err
 	}
 	live := c.live[delegateID]
-	if live == nil || live.binding == nil || live.binding.runtime == nil {
+	if live == nil || live.binding == nil || live.binding.Runtime() == nil {
 		return nil, errDelegateTargetBusy
 	}
-	if _, _, err := c.admitLeaseLocked(live.binding.lease, delegatestore.PhaseRunning); err != nil {
+	if _, _, err := c.admitLeaseLocked(live.binding.Lease(), delegatestore.PhaseRunning); err != nil {
 		return nil, err
 	}
-	if c.hasSettlementClaimLocked(live.binding.lease) {
+	if c.hasSettlementClaimLocked(live.binding.Lease()) {
 		return nil, errDelegateTargetBusy
 	}
 	c.nextToken++
 	claim := &delegateSteeringClaim{
 		token:      c.nextToken,
 		delegateID: delegateID,
-		lease:      live.binding.lease,
-		runtime:    live.binding.runtime,
+		lease:      live.binding.Lease(),
+		runtime:    live.binding.Runtime(),
 		entryID:    newQueueEntryID(),
 		author:     c.transcriptActorAuthorLocked(actor),
 	}
@@ -160,7 +155,7 @@ func (c *delegateTreeController) CompleteSteerPersistence(claim *delegateSteerin
 		c.evidenceVersion++
 		return delegateMutationPlans{}, err
 	}
-	if live.binding.runtime != claim.runtime || claim.delegateID != claim.lease.delegateID {
+	if live.binding.Runtime() != claim.runtime || claim.delegateID != claim.lease.delegateID {
 		c.evidenceVersion++
 		return delegateMutationPlans{}, errDelegateStaleLease
 	}
@@ -217,7 +212,7 @@ func (c *delegateTreeController) BeginModelRequest(lease delegateLease) (*delega
 	if err != nil {
 		return nil, err
 	}
-	if live.binding.runtime == nil {
+	if live.binding.Runtime() == nil {
 		return nil, errDelegateTargetBusy
 	}
 	if c.hasSettlementClaimLocked(lease) {
@@ -232,7 +227,7 @@ func (c *delegateTreeController) BeginModelRequest(lease delegateLease) (*delega
 	claim := &delegateModelRequestClaim{
 		token:   c.nextToken,
 		lease:   lease,
-		runtime: live.binding.runtime,
+		runtime: live.binding.Runtime(),
 	}
 	for _, pending := range live.pendingSteers {
 		claim.steeringIDs = append(claim.steeringIDs, pending.entryID)
@@ -246,7 +241,7 @@ func (c *delegateTreeController) BeginModelRequest(lease delegateLease) (*delega
 // landed after it, and returns the filtered turns with both boundaries moved
 // into that projection's coordinates. The caller expands these turns and
 // records the same scope as the round's fallback source.
-func (c *delegateTreeController) CompleteModelRequest(claim *delegateModelRequestClaim, history []schema.Turn, scope replayScope) ([]schema.Turn, replayScope, error) {
+func (c *delegateTreeController) CompleteModelRequest(claim *delegateModelRequestClaim, history []schema.Turn, scope replay.Scope) ([]schema.Turn, replay.Scope, error) {
 	defer c.retirementChanged()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -254,7 +249,7 @@ func (c *delegateTreeController) CompleteModelRequest(claim *delegateModelReques
 		return nil, scope, errDelegateStaleLease
 	}
 	_, live, err := c.admitLeaseLocked(claim.lease, delegatestore.PhaseRunning)
-	if err != nil || live.binding.runtime != claim.runtime {
+	if err != nil || live.binding.Runtime() != claim.runtime {
 		c.releaseModelClaimLocked(claim.token)
 		c.evidenceVersion++
 		if err != nil {
@@ -285,7 +280,7 @@ func (c *delegateTreeController) CompleteModelRequest(claim *delegateModelReques
 	// The boundaries index the returned projection: each removed row before
 	// either shifts, whether the controller dropped a late steer or lifted a
 	// bound one.
-	scope.boundaries.shiftForDrops(removedAt)
+	scope.Boundaries.ShiftForDrops(removedAt)
 	if len(bound) != 0 {
 		if err := c.escalateCompletionRequirementLocked(claim.lease); err != nil {
 			c.releaseModelClaimLocked(claim.token)
@@ -478,7 +473,7 @@ func (s *Session) delegateModelHistorySnapshot() []schema.Turn {
 type delegateModelProjection struct {
 	turns      []schema.Turn
 	coverage   map[string][]string
-	boundaries turnBoundaries
+	boundaries replay.Boundaries
 }
 
 // delegateModelHistorySnapshotWithCoverage copies the transcript a leased

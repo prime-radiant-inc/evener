@@ -2,11 +2,11 @@ package agent
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 )
 
 // TestNoteJobActivityTerminalJobGuard covers the terminal-job early-return in
@@ -149,7 +149,7 @@ func TestReadOutputHeadTailReportsBytesDroppedByTheRetentionCap(t *testing.T) {
 	if _, err := jm.appendJobOutput(unpruned.JobID, jm.running[unpruned.JobID].output, []byte("short\n")); err != nil {
 		t.Fatalf("append unpruned payload: %v", err)
 	}
-	read := func(jobID string) jobOutputExcerptParts {
+	read := func(jobID string) jobview.OutputExcerpt {
 		t.Helper()
 		parts, err := jm.readOutputHeadTail(jobID, retentionCap, retentionCap, retentionCap)
 		if err != nil {
@@ -159,7 +159,7 @@ func TestReadOutputHeadTailReportsBytesDroppedByTheRetentionCap(t *testing.T) {
 	}
 
 	live := read(pruned.JobID)
-	if live.retainedStart <= 0 || live.retainedStart >= int64(len(payload)) || live.totalBytes != int64(len(payload)) {
+	if live.RetainedStart <= 0 || live.RetainedStart >= int64(len(payload)) || live.TotalBytes != int64(len(payload)) {
 		t.Fatalf("live parts = %+v, want a positive dropped count inside %d total bytes", live, len(payload))
 	}
 	code := 0
@@ -168,10 +168,10 @@ func TestReadOutputHeadTailReportsBytesDroppedByTheRetentionCap(t *testing.T) {
 			t.Fatalf("finalize %s: %v", id, err)
 		}
 	}
-	if closed := read(pruned.JobID); closed.retainedStart != live.retainedStart || closed.totalBytes != live.totalBytes {
-		t.Fatalf("closed parts = %+v, want the live retainedStart %d and total %d", closed, live.retainedStart, live.totalBytes)
+	if closed := read(pruned.JobID); closed.RetainedStart != live.RetainedStart || closed.TotalBytes != live.TotalBytes {
+		t.Fatalf("closed parts = %+v, want the live retainedStart %d and total %d", closed, live.RetainedStart, live.TotalBytes)
 	}
-	if closed := read(unpruned.JobID); closed.retainedStart != 0 {
+	if closed := read(unpruned.JobID); closed.RetainedStart != 0 {
 		t.Fatalf("unpruned closed parts = %+v, want no dropped bytes", closed)
 	}
 }
@@ -232,47 +232,5 @@ func TestReadOutputWindowNotFound(t *testing.T) {
 	_, _, found, err := jm.readOutputPage("job_missing", nil, 100)
 	if err != nil || found {
 		t.Fatalf("missing job found=%v err=%v, want false nil", found, err)
-	}
-}
-
-// TestValidateStructuredResultSchemaValidation covers validateStructuredResult
-// with a conforming value and a value missing a required field.
-func TestValidateStructuredResultSchemaValidation(t *testing.T) {
-	t.Parallel()
-	schema := map[string]any{
-		"type":       "object",
-		"properties": map[string]any{"required_field": map[string]any{"type": "string"}},
-		"required":   []string{"required_field"},
-	}
-	if err := validateStructuredResult(map[string]any{"required_field": "ok"}, schema); err != nil {
-		t.Fatalf("conforming value failed validation: %v", err)
-	}
-	if err := validateStructuredResult(map[string]any{"wrong": "value"}, schema); err == nil {
-		t.Fatal("non-conforming value should fail validation")
-	}
-}
-
-// TestReadClosedJobOutputChecksTheRecordTotal covers the record-total check: a
-// terminal record that disagrees is refused, a matching one reads, and a
-// running record skips the check.
-func TestReadClosedJobOutputChecksTheRecordTotal(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	logPath := filepath.Join(dir, "test.log")
-	if err := os.WriteFile(logPath, []byte("hello world\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	rec := &jobstore.JobRecord{Status: jobstore.StatusCompleted, OutputBytes: 999}
-	_, _, _, err := readClosedJobOutput(logPath, rec, 1024, false)
-	if err == nil || !strings.Contains(err.Error(), "does not match") {
-		t.Fatalf("mismatched OutputBytes: err = %v, want mismatch message", err)
-	}
-	rec.OutputBytes = int64(len("hello world\n"))
-	if _, total, _, err := readClosedJobOutput(logPath, rec, 1024, false); err != nil || total != rec.OutputBytes {
-		t.Fatalf("matching record: total %d, %v", total, err)
-	}
-	running := &jobstore.JobRecord{Status: jobstore.StatusRunning, OutputBytes: 999}
-	if _, _, _, err := readClosedJobOutput(logPath, running, 1024, false); err != nil {
-		t.Fatalf("non-terminal record should skip the total check: %v", err)
 	}
 }

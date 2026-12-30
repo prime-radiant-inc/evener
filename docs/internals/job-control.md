@@ -141,13 +141,16 @@ An accepted answer records the question execution it resolves. Completion also
 follows those recorded links across successive questions, whether the answer
 comes from a human or a Manager. It never follows unrelated later work or
 infers a link from an older record that lacks one. For a different terminal
-execution, the watch asks the existing history reader for a single-cut verdict;
-it keeps no continuation graph or terminal backlog. The existing subscription
-consumer retains the original candidate while retrying a transient read-call
-failure; if the retry finds the held cut stale after a rebuild, it reads the
-fresh cut and re-asks the same candidate against it. That answer-continuation
-retry reads with a two-second budget per call, two seconds between retries,
-and at most five consecutive failed calls. An operation timeout while the watch remains alive, transport
+execution, the watch asks the history reader for a single-cut verdict;
+it keeps no continuation graph or terminal backlog. Each subscription's
+[`watch.HubHistory`](../../agent/internal/supervision/watch/continuation.go)
+keeps the last observed snapshot across rebinds. A `watch.Continuation`
+retries the same candidate against a private copy. If the cut goes stale,
+it refreshes that copy and immediately asks again without advancing the
+subscription past queued snapshots. Each read has a two-second budget. The
+[hub watch coordinator](../../agent/job_watch_hub.go) suspends the watch for
+two seconds before each transient retry, with at most five consecutive failed
+calls. An operation timeout while the watch remains alive, transport
 unavailability, index contention or rebuilding, and an unclassified internal
 read error can recover without re-registration. The watch keeps its ID and
 pending-send identities and emits one interruption notice for that episode.
@@ -565,7 +568,7 @@ it also says that what the command did stands. The next background command tries
 the journal again.
 
 The direct shell schema offers no per-command timeout. [Argument
-repair](../../agent/session_tool_repair.go) can drop an undeclared
+repair](../../agent/internal/toolexec/prepare.go) can drop an undeclared
 `max_runtime_ms`. Use `tools.shell({command: "go test ./...", timeout_ms: 900000})`
 inside `run_code` if the session offers that route and you need a
 15-minute process limit. Check the cell deadline too.
@@ -607,7 +610,11 @@ The following bounds apply at that layer.
 
 #### Shell results
 
-A direct managed shell renders text with a footer. The JSON below
+A direct managed shell renders text with a footer. For retained output,
+[jobview](../../agent/internal/jobview/output_digest.go) builds the compact
+digest and the bounded one-turn preview. The
+[shell handler](../../agent/session_tools_shell.go) supplies the transcript
+reference and footer. The JSON below
 shows [`TOOL_CALL_END` state](../../agent/events/payloads.go)
 for a streaming shell. The first example finishes in the foreground.
 
@@ -671,7 +678,7 @@ deadline. Check whether the status is still `running`.
 
 A positive nested `timeout_ms` sets a process deadline. With this
 override a streaming foreground command can wait past 600 seconds.
-The [runner](../../agent/job_shell.go) skips the promotion timer.
+The [runner](../../agent/internal/supervision/job/process.go) skips the promotion timer.
 [Nested dispatch](../../agent/session_codemode_nested.go) accepts
 integer limits through 1,800,000 ms and uses the smaller positive
 limit if a compatibility `max_runtime_ms` also reaches it. The
@@ -754,13 +761,16 @@ with `TestPromptDataDetachCapability` and process survival with
 
 After successful input, the [CLI](../../cmd/evener/run.go) asks
 [`DrainJobTree`](../../agent/session_jobtree_drain.go) to finish
-work before closing. A completion may already be pending when its
-process leaves the running map. Check queued and durable owner
-notices, pending watch sends, delegate attention, and active children
-throughout the live tree. A forwarded record alone cannot keep an
+work before closing. Under the job manager lock,
+[`job.Drain`](../../agent/internal/supervision/job/drain.go) counts live shells
+and durable owner notices together so a completion cannot slip through when
+its process leaves the running map. The manager releases its lock before
+checking whether delegate attention covers that exact terminal generation.
+Check queued notices, pending watch sends, delegate attention and active
+children throughout the live tree. A forwarded record alone cannot keep an
 ancestor waiting. Skip stopped or abandoned branches.
 
-[`delegateDrainPolicy`](../../agent/session_jobtree_drain.go) waits two
+[`children.Drain`](../../agent/internal/supervision/children/drain.go) waits two
 grace windows before giving up on a stalled delegate run. The first starts
 at the recorded Stop request. Without a Stop, it starts when the parent
 drains after a final answer, and productive work restarts it. A quiet yield
@@ -1128,8 +1138,8 @@ Sources:
 | `job_...` | A shell job's output or progress | Allowed when the job is owned by this session or a live descendant session |
 
 A background shell normally notifies its owner when it finishes.
-[Forwarding events](../../agent/jobs_nested.go) can make a job visible
-to an ancestor without waking that ancestor. Reading a transcript
+The [live job manager](../../agent/jobs_nested.go) can forward events to
+make a job visible to an ancestor without waking it. Reading a transcript
 creates no watch.
 
 Ask the owner to relay results. For an ACP child, use its report
@@ -1144,7 +1154,7 @@ The watch skips earlier events and [keys pending frames by
 session](../../agent/watch_fire.go). A later completion can
 replace one you haven't received yet.
 
-A [concrete shell source](../../agent/watch_config.go) rejects
+A [concrete shell source](../../agent/internal/supervision/watch/request.go) rejects
 `events`. Use `output_match` or `progress_interval_ms` for that
 job. A [Manager hub watch](#manager-observation-evidence)
 observes the session's replies and state changes. A direct
@@ -1197,7 +1207,7 @@ Clear an existing watch:
 Trigger fields:
 
 - `output_match` is level-triggered: it fires once at attach if the shell job's already-retained output contains a match, then again as appended output matches the regex. It requires a concrete `job_...` source; `output_match` on a session/delegate source fails `invalid_request`.
-- `progress_interval_ms` fires periodically with bounded progress/excerpt metadata even if no match occurred. A tick that carries no new output and no state change since the previous delivered tick is coalesced: the watch keeps its cadence and stays armed, but that tick delivers nothing, because waking the model with nothing new costs a turn and reports nothing it did not already know. The first tick always delivers, and so does any tick after the target produced new output, when the target stops or finalizes, and always on a timer's `repeat_seconds` cadence, which is time rather than output. It is a separate progress trigger, not an event-frame modifier. On a session source `progress_interval_ms` is refused; a timer uses `repeat_seconds`.
+- `progress_interval_ms` fires periodically with bounded progress/excerpt metadata even if no match occurred. The first tick fires, as do ticks with new output or a stopping or finalizing target. A quiet tick advances the cadence without waking the model. The output baseline advances when a tick fires, even if its send still awaits delivery. This is a separate progress trigger, not an event-frame modifier. On a session source `progress_interval_ms` is refused; a timer uses `repeat_seconds` and fires regardless of output.
 - `events` selects session event kinds to include in the watch frame. `events: ["*"]` means all visible event kinds allowed by caller permissions and filtering. The shipped vocabulary is `assistant.tool`, `communicate`, and `job.notification`. Plain assistant prose is an internal transcript/UI event and is not watchable through `job_watch`.
 - `event_filter` narrows event watches before any delivery is recorded. In v1 it applies only to `events: ["assistant.tool"]` and supports exact `tool_name` plus `status` (`"ok"` or `"error"`). Non-matching events do not create a delivery, pending row, notification, or observer wake. Assistant-tool frames include the resulting `status` plus the original tool `arguments_json`, so an observer can usually decide from the delivered frame before using audit tools.
 - `every` gates event delivery: `every: N` fires on each Nth occurrence of the watched event kind, for example `events: ["communicate"], every: 3` for every third result-tool message. `every: 1` is the semantic default and reads as unset, whatever `events` contains. `every > 1` is valid only when `events` names exactly one concrete kind; supplying it with zero, multiple, or wildcard (`"*"`) kinds fails `invalid_request`.
@@ -1231,7 +1241,7 @@ observer's final report with `next="send_and_end_turn"`.
 A wait on a running job uses
 `log_quietly_and_end_turn`. That note stays in the observer's history.
 
-A [communicate frame](../../agent/watch_frame.go) carries the message
+A [communicate frame](../../agent/internal/supervision/watch/frame.go) carries the message
 excerpt, `end_turn`, and the truncation flag. Treat `end_turn` as the
 sender's request. Only the Manager observation can tell you whether
 the terminal message won. A successful quiet yield produces no
@@ -1251,7 +1261,7 @@ Practical observer guidance for agents:
 - Send an update with `communicate` (`next="send_and_continue"`) only when the parent needs to know something or act: it reaches the parent and may wake it.
 - Report the observer result with `communicate` (`next="send_and_end_turn"`). That terminal communicate is the callback to the parent. The parent receives it as that observer delegate's ordinary terminal frame — a `<delegate-notification delegate_id="dlg_..." kind="report">` block carrying the result packet — which arms delegate attention and wakes the parent.
 - Name the event, the fields to read, the action to take, and when
-  to stop. A [tool frame](../../agent/watch_frame.go) can include
+  to stop. A [tool frame](../../agent/internal/supervision/watch/frame.go) can include
   `call_id`, arguments, status, and an output or error excerpt.
   [Stable delivery](../../agent/watch_send_rail.go) strips
   `delivery_id` lines. Look up delivery IDs with `evener doctor watches`
@@ -1301,6 +1311,12 @@ identity replaces the existing watch and reports `replaced_existing=true`.
 
 **Timers are additive:** every timer create adds an independent watch, even with
 identical arguments. To replace a timer, clear its `watch_id` and create another.
+
+The [job manager](../../agent/watch_timers.go) guards each registration's
+[`watch.Clock`](../../agent/internal/supervision/watch/clock.go) under its lock.
+Condition deliveries never shift the cadence. If recording a one-shot's end
+fails after it fires, the manager retries only the end. The timer cannot fire
+again or keep the runtime resident.
 
 A timer that a delegate armed for itself fires while the delegate rests, as often
 as it would while the delegate runs. Until it has fired for the last time, was
@@ -1391,36 +1407,37 @@ watch another session receives does not hold the delegate it observes.
   send frame is replaced by a newer frame for the same watched identity (latest
   frame wins), and an undelivered repeat-timer tick absorbs later ticks of the
   same timer. A no-send watch's condition notifications and job progress ticks
-  are not folded; each queues one. A progress tick that carries no new output
-  and no state change since the previous delivered tick is coalesced instead:
-  it keeps the cadence and the armed watch but delivers no notification, so it
-  counts no delivery. Owned background shell jobs hold an active goal as waiting
+  are not folded; each queues one. A quiet progress tick coalesces before
+  queuing and counts no delivery. Owned background shell jobs hold an active goal as waiting
   on a future wake while their automatic reminder budget remains (or
   while stopping or finalizing). While a goal is parked on a background shell,
   the job timer also delivers bounded check-ins on the same 55-minute cadence
   even when ongoing output keeps resetting the silence clock, while non-goal
   sessions keep silence-only reminders. Once a shell exhausts its automatic
-  reminder budget, a coalesced progress watch that has already delivered over
+  reminder budget, a coalesced progress watch that has already fired over
   a quiet target does not hold the goal; the goal's continuation and its
   no-progress breaker run, and the next tick that carries output (or job exit)
-  still wakes the session. A watch that has not delivered its first tick, one
-  whose target has output it has not reported, and a target that is stopping or
-  finalizing all still hold. As a backstop, the condition delivery that
-  takes a watch past 60 within the last hour (for a send watch, delivered frames,
-  so matches folded into one frame count once, and the notice rides whichever
-  frame survives to delivery) carries a
-  `<system-notification>` giving its count in that hour and how to throttle the watch
-  (`every`) or clear it; deliveries continue unchanged, and the notice comes at
-  most once an hour per watch. Periodic ticks count in the `deliveries` count
-  `job_list` reports.
+  still wakes the session. A watch that has not fired its first tick, one
+  whose target has new output since the last fire, and a target that is stopping or
+  finalizing all still hold.
+- Under the job manager lock, each watch's
+  [`watch.Accounting`](../../agent/internal/supervision/watch/accounting.go)
+  counts matches separately from deliveries. Only delivered conditions count
+  toward the hourly backstop. A send frame counts once at settlement, even
+  when it combines several matches. Past 60 condition deliveries in an hour, a
+  `<system-notification>` gives the count and explains how to throttle the
+  watch (`every`) or clear it. One frame reserves the notice and reuses its
+  count on retry. Deliveries continue unchanged, with at most one notice per
+  watch per hour. Periodic ticks count in `job_list`'s `deliveries`, but not
+  toward the backstop.
 - A caller-send frame is delivered to the model at most once. When the frame has
   reached the transcript but recording it delivered fails, the rail retries only
   the recording on its next pass; it does not render the frame again. A frame
   that never reached the transcript stays pending and is retried
   (at-least-once). A transcribed frame whose delivered record still fails after
   three retries is settled in memory only, so a journal that keeps refusing the
-  record cannot keep the notification rail busy. The record of frames already
-  transcribed is in memory, so a restart after the transcript write and before
+  record cannot keep the notification rail busy. The [watch ledger](../../agent/internal/supervision/watch/ledger.go)
+  tracks transcribed frames in memory, so a restart after the transcript write and before
   a persisted delivered record can show that frame once more.
 - Terminal notification ordering: flush any queued watch notification/frame for a
   concrete job, then deliver the terminal notification. Both are facts about the same
@@ -1602,7 +1619,7 @@ the parent's jobs. An ordinary local ref cannot address a remote store.
    abbreviating jobs from one session. Use the complete ID for lookup.
    The parser rejects older shapes. It never searches for a replacement
    ID or migrates stored jobs.
-2. [Find the owner's journal](../../agent/job_transcript_read.go) at
+2. [Find the owner's journal](../../agent/internal/jobview/local_lookup.go) at
    `<state-dir>/sessions/<owner>/jobs.jsonl`. Fold the journal and
    verify the exact ID and owner. A match in the current project wins.
    A forwarded event elsewhere cannot stand in for the owner's record.
@@ -1620,9 +1637,11 @@ the parent's jobs. An ordinary local ref cannot address a remote store.
    identity. Keep the state root trusted. The file checks do not isolate
    processes running under the same account.
 
-The [reader](../../agent/session_tools_transcript.go) flushes pending
-output metadata for a live owner in the same process tree. For another
-process it can see only the published window. The journal reader
+Before resolving the [retained log](../../agent/internal/jobview/retained.go),
+the [transcript tool](../../agent/internal/transcripttool/job.go) asks the
+[live owner](../../agent/session_tools_transcript.go) to flush pending output
+metadata. For a job in another process, the reader sees only the published
+window. The journal reader
 tolerates an incomplete last line without repairing it. For terminal
 jobs, the published total must agree with `output_bytes`. A snapshot
 read that reports a concurrent change reopens once. A second change can
@@ -1639,7 +1658,11 @@ independent of the number of sessions in each project.
 ### `job_list`
 
 `job_list` returns one unified `items` view over shell JobRecords and stable
-delegate aggregates, optionally filtered by status/type.
+delegate aggregates, optionally filtered by status/type. For each job ID,
+[jobview](../../agent/internal/jobview/selection.go) prefers the live record
+before filtering. If the live record no longer matches, its stored copy stays
+hidden. The tool applies the offset and limit once, after combining and
+sorting shell and delegate rows.
 
 Target shape:
 
@@ -1656,7 +1679,7 @@ Rules:
 
 - Default `include_nested=false`.
 - Default `limit=50`; maximum `limit=100`. Omitted uses the default. Values above the maximum are clamped downward. Values `<=0` fail `invalid_request`.
-- Results are sorted by latest activity descending, tie-broken by typed `id`.
+- Results are sorted by latest activity descending, then by typed `id` ascending.
 - Use `job_list` to recover known `job_...` / `dlg_...` identities and inspect
   durable state. Do not call it repeatedly to wait for completion.
 - The owning session can list its own jobs.
@@ -2065,7 +2088,7 @@ overlays in-memory state for currently running work.
 
 ## Output storage
 
-[Job creation](../../agent/jobs.go) checks the journal for an existing
+[Job creation](../../agent/internal/supervision/job/output.go) checks the journal for an existing
 ID and creates the output file exclusively. An existing record, log,
 or output sidecar forces another draw. After eight collisions creation
 fails. Preserve old bytes and records in tests for these cases.
@@ -2120,10 +2143,10 @@ decode exactly `&lt;` and `&amp;` once, preserving literal sender text such as
 `&lt;`; job output excerpts use the same body contract. Accepted breakage:
 pre-`6adc500868` frames render `&quot;`/`&gt;` literally and their entity-escaped
 JSON-envelope extraction fails. No migration or legacy fallback is applied.
-Attribute values are a separate codec — `escapeNotificationText` paired with
-the client's `decodeNotificationAttributeEntities` — and keep the full entity
-set; only bodies use the two-entity pair. A notification producer escapes body
-text with `escapeNotificationBody`, never the attribute encoder.
+The [notification codecs](../../agent/internal/sysmsg/notification.go) keep
+the full entity set for attributes. `sysmsg.NotificationAttr` pairs with
+the client's `decodeNotificationAttributeEntities`. Only bodies use the
+two-entity pair, encoded by `sysmsg.EscapeNotificationBody`.
 The `name` attribute appears
 only for a named delegate. The quiet watchdog's frame carries neither `name` nor `kind`. A
 delegate frame never carries `job_id` or `job_type="delegate"`. The full
@@ -2339,8 +2362,10 @@ restart. Reconciliation is provider-free:
    `failed/runtime_lost`, leaving the resource idle and resumable when its
    durable descriptor and transcript still permit restore.
 3. Finalize shell records still marked running as `stopped/runtime_lost` once, in
-   the journal of the session that ran them, deepest delegate first. A forwarded
-   copy takes the end its owner's journal records. When the root holds copies of
+   the journal of the session that ran them, deepest delegate first.
+   [`job.EndsRecordedByOwners`](../../agent/internal/supervision/job/recovery.go)
+   recovers ends for forwarded copies from readable owner journals even if
+   another owner journal is unreadable. When the root holds copies of
    a delegate that the delegate journal does not name, and that one's shell
    journal cannot be read, they stay as they are and the root warns once. The
    established terminal notification contract holds, except that a delegate whose
@@ -2426,11 +2451,14 @@ Rules:
   `job:<job_id>` use the same shell ID. Stable delegate status, watch, stop, and
   `delegate_send` use `delegate_id`; its conversation uses `transcript_ref`.
 - Shell jobs created by subagents are visible to the parent through forwarded durable job events.
-- Restoring a child re-forwards every terminal record it owns, so a forward
-  interrupted before the parent appended it is repaired. Forwarding is
-  idempotent: the parent journal keeps one `job_started` per job and one
-  `job_finished` or `job_notification_pending` per `(job_id, terminal_generation)`,
-  however many times the child restores. The forwarded `job_started` carries
+- On restore, [`job.ChildJournal`](../../agent/internal/supervision/job/recovery.go)
+  selects terminal generations the child owns for that parent, excluding
+  `forward_failed` starts. The [job manager](../../agent/jobs_nested.go) forwards
+  each start before its end outside the store lock and repairs pending notices
+  separately. `job.AlreadyForwarded` checks the parent journal for `job_started`
+  by job ID and for `job_finished` and `job_notification_pending` by job ID and
+  terminal generation, so repeated restores never duplicate those events.
+  The forwarded `job_started` carries
   the original `background` and `working_dir`, but not the job's process group
   identity: that stays in the owner's journal, so a crash reap or another
   branch's repair cannot signal a job whose owner is still live.

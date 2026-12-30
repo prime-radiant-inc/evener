@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -195,11 +196,11 @@ func TestCanceledAfterTakingInlineCommitAbortsBeforeDurableToolResult(t *testing
 	if pending != 1 {
 		t.Errorf("durable pending deliveries = %d, want delivery retained", pending)
 	}
-	fold, err := readDelegateAttentionFold(path, root.ID())
+	fold, err := attentionfold.Read(path, root.ID())
 	if err != nil {
 		t.Fatalf("read root transcript fold: %v", err)
 	}
-	if callID := fold.deliveryCommits[plan.deliveryID]; callID != "" {
+	if callID := fold.DeliveryCommits[plan.deliveryID]; callID != "" {
 		t.Errorf("persisted delivery commit = %q for %q, want none", callID, plan.deliveryID)
 	}
 	replay := controller.ReplayDeliveries()

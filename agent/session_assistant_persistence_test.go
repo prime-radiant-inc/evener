@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
@@ -30,11 +32,11 @@ func TestDelegateAttention_AppendIsIdempotentByIdentityAndContent(t *testing.T) 
 	if appended, err := sess.appendDelegateNotificationDurably("attention-1", "first"); err != nil || appended {
 		t.Fatalf("duplicate append = %t, %v", appended, err)
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(sess.stateDir, sess.id), sess.id)
+	fold, err := attentionfold.Read(transcriptPath(sess.stateDir, sess.id), sess.id)
 	if err != nil {
 		t.Fatalf("read attention fold: %v", err)
 	}
-	if len(fold.order) != 1 || fold.order[0] != "attention-1" || fold.content["attention-1"].Text() != "first" {
+	if len(fold.Order) != 1 || fold.Order[0] != "attention-1" || fold.Content["attention-1"].Text() != "first" {
 		t.Fatalf("attention fold = %#v", fold)
 	}
 }
@@ -52,21 +54,21 @@ func TestDelegateAttention_ConflictingIdentityIsCorruption(t *testing.T) {
 func TestDelegateAttention_FsyncReadbackAmbiguityRetainsAndRepairsExactResidentTurn(t *testing.T) {
 	sess := newDelegateAttentionTestSession(t)
 	reads := 0
-	sess.cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (delegateAttentionFold, error) {
+	sess.cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (attentionfold.Fold, error) {
 		reads++
 		if reads == 2 {
-			return delegateAttentionFold{}, errInjectedAttentionReadback
+			return attentionfold.Fold{}, errInjectedAttentionReadback
 		}
-		return readDelegateAttentionFold(path, sessionID)
+		return attentionfold.Read(path, sessionID)
 	}
 	if appended, err := sess.appendDelegateNotificationDurably("attention-ambiguous", "durable attention"); appended || !errors.Is(err, errInjectedAttentionReadback) {
 		t.Fatalf("ambiguous attention append = appended:%t err:%v", appended, err)
 	}
-	durable, err := readDelegateAttentionFold(transcriptPath(sess.stateDir, sess.id), sess.id)
+	durable, err := attentionfold.Read(transcriptPath(sess.stateDir, sess.id), sess.id)
 	if err != nil {
 		t.Fatalf("read durable attention: %v", err)
 	}
-	want := durable.turns["attention-ambiguous"]
+	want := durable.Turns["attention-ambiguous"]
 	if want.AttentionID == "" {
 		t.Fatal("fsynced attention turn is absent from durable fold")
 	}
@@ -103,11 +105,11 @@ func TestDelegateAttention_ClosedWriterNoOpDoesNotPublishResidentTurn(t *testing
 	if appended, err := sess.appendDelegateNotificationDurably("attention-not-written", "must stay invisible"); appended || err == nil {
 		t.Fatalf("closed-writer attention append = appended:%t err:%v", appended, err)
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(sess.stateDir, sess.id), sess.id)
+	fold, err := attentionfold.Read(transcriptPath(sess.stateDir, sess.id), sess.id)
 	if err != nil {
 		t.Fatalf("read closed-writer attention fold: %v", err)
 	}
-	if _, exists := fold.content["attention-not-written"]; exists {
+	if _, exists := fold.Content["attention-not-written"]; exists {
 		t.Fatal("closed writer durably appended attention")
 	}
 	sess.mu.Lock()

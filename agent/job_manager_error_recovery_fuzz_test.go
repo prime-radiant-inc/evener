@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -153,7 +154,7 @@ func assertJobManagerCreateFailures(t *testing.T, p jobManagerErrorProgram) {
 		if rec, err := jm.createShell(createShellOpts{Command: p.command}); rec != nil || !errors.Is(err, want) {
 			t.Fatalf("create with output failure = (%+v, %v)", rec, err)
 		}
-		if len(jm.running) != 0 || len(jm.list(listFilter{})) != 0 {
+		if len(jm.running) != 0 || len(jm.list(jobview.Filter{})) != 0 {
 			t.Fatal("output-open failure left a job behind")
 		}
 	})
@@ -184,7 +185,7 @@ func assertJobManagerCreateFailures(t *testing.T, p jobManagerErrorProgram) {
 		if rec, err := jm.createShell(createShellOpts{Command: p.command}); rec != nil || !errors.Is(err, want) {
 			t.Fatalf("create with append failure = (%+v, %v)", rec, err)
 		}
-		if len(jm.running) != 0 || len(jm.list(listFilter{})) != 0 {
+		if len(jm.running) != 0 || len(jm.list(jobview.Filter{})) != 0 {
 			t.Fatal("start-append failure left a durable or running job")
 		}
 	})

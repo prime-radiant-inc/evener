@@ -13,8 +13,10 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -282,8 +284,8 @@ func (s *Session) SyncExternalNotes(humanNote, agentNote string, urls []schema.S
 	s.notesUpdateMu.Lock()
 	defer s.notesUpdateMu.Unlock()
 	s.mu.Lock()
-	s.notes.agent = agentNote
-	s.notes.urls = append([]schema.SessionURL(nil), urls...)
+	s.notes.RestoreAgentNote(agentNote)
+	s.notes.RestoreURLs(urls)
 	s.mu.Unlock()
 	s.commitNotesLocked(&humanNote)
 }
@@ -456,7 +458,7 @@ func (s *Session) RebindExternalPendingAskCallID(oldCallID, newCallID string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.questions.rebindCallID(oldCallID, newCallID)
+	s.questions.RebindCallID(oldCallID, newCallID)
 }
 
 // RestoreExternalPendingAskFromTranscript scans a resumed full-mode ACP
@@ -490,60 +492,14 @@ func (s *Session) RestoreExternalPendingAskFromTranscript(path string) {
 		}
 		turns = append(turns, entry.Turn)
 	}
-	pending := deriveExternalRestoredAskPending(turns)
+	pending := admission.DeriveExternalRestoredAskPending(turns)
 	if len(pending) == 0 {
 		return
 	}
 	s.mu.Lock()
-	s.questions.replace(pending)
+	s.questions.Replace(pending)
 	s.syncIdleBlockedLocked()
 	s.mu.Unlock()
-}
-
-// deriveExternalRestoredAskPending collects unanswered ask_user questions from
-// a full-mode ACP transcript. Unlike native Evener sessions (where ask_user
-// ends the turn immediately), an ACP harness may emit trailing assistant text
-// or additional tool calls after calling ask_user before ending its turn, so
-// this scans forward from the last resolving boundary and keeps every
-// non-error ask_user result unless that turn settled as interrupted (Stop).
-func deriveExternalRestoredAskPending(turns []schema.Turn) []askQuestion {
-	start := 0
-	for i, turn := range slices.Backward(turns) {
-		if turnResolvesAskBoundary(turn, nil) {
-			start = i + 1
-			break
-		}
-	}
-	interruptedTurns := map[string]bool{}
-	for i := start; i < len(turns); i++ {
-		if turns[i].Kind == schema.TurnCompletion && turns[i].Completion != nil && turns[i].Completion.Status == schema.TurnInterrupted {
-			if turns[i].TurnID == "" {
-				return nil
-			}
-			interruptedTurns[turns[i].TurnID] = true
-		}
-	}
-	var pending []askQuestion
-	for i := start; i < len(turns); i++ {
-		turn := turns[i]
-		if turn.Kind != schema.TurnToolResults {
-			continue
-		}
-		if turn.TurnID != "" && interruptedTurns[turn.TurnID] {
-			continue
-		}
-		wantIDs := map[string]bool{}
-		for _, part := range turn.Message.Content {
-			if res := part.ToolResult; res != nil && res.Name == askUserToolName && !res.IsError && res.ToolCallID != "" {
-				wantIDs[res.ToolCallID] = true
-			}
-		}
-		if len(wantIDs) == 0 {
-			continue
-		}
-		pending = append(pending, questionsFromAskCalls(turns, i, wantIDs)...)
-	}
-	return pending
 }
 
 // IsJobStoreClosed reports whether err failed because a closing or retired
@@ -574,13 +530,13 @@ func (s *Session) RenderExternalPostCompactionHandoff(ctx context.Context, noteT
 				continue
 			}
 			source := entry.Ordinary.Identity
-			inv := skillInvocation{
+			inv := skillstate.Invocation{
 				Name:         name,
 				Route:        "compaction_reload",
 				InvocationID: "acp-compact:" + name,
 				Source:       &source,
 			}
-			prepared, err := s.prepareSkillActivations(ctx, []skillInvocation{inv})
+			prepared, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{inv})
 			if err != nil {
 				parts = append(parts, fmt.Sprintf("Skill %q could not be reloaded after compaction: %v", name, err))
 				continue

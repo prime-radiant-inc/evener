@@ -60,7 +60,7 @@ outside the rendered range, and two panes with the same session.
 Interrupt a pending restore with a real scroll input or a jump.
 Deliver another measurement and check that the newer choice wins.
 
-For [older pages](../../cmd/evener-hub/frontend/src/widgets/virtuallist/virtuallist.prepend.test.tsx),
+For [older pages](../../cmd/evener-hub/frontend/src/widgets/virtuallist/virtuallist.measurementLifetime.test.tsx),
 keep the 600-row stress case, including its zero-height rows.
 All 380px of content fit in the 500px viewport. Check that the
 same DOM node moves down 180px, `scrollTop` stays at zero, and
@@ -95,7 +95,7 @@ make web-preflight
 (
 cd cmd/evener-hub/frontend || exit 1
 npx vitest run src/panes/session/transcript/transcriptReadingGeometryTestUtils.test.ts
-npx vitest run src/panes/session/transcript/transcriptAnchors.test.tsx src/widgets/virtuallist/virtuallist.prepend.test.tsx
+npx vitest run src/panes/session/transcript/transcriptAnchors.test.tsx src/widgets/virtuallist/virtuallist.measurementLifetime.test.tsx
 npm run typecheck
 npm run lint
 )

@@ -8,6 +8,8 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
@@ -57,7 +59,7 @@ func (s *Session) State() SessionState {
 func (s *Session) awaitingDrainGates() (askAwaiting, awaitingAnswer bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.questions.drainGates(s.state)
+	return s.questions.DrainGates(s.state == SessionAwaiting)
 }
 
 // hasPendingAskOrAnswer reports whether either human-wait boundary (an
@@ -66,7 +68,7 @@ func (s *Session) awaitingDrainGates() (askAwaiting, awaitingAnswer bool) {
 func (s *Session) hasPendingAskOrAnswer() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.questions.hasPendingAskOrAnswer()
+	return s.questions.HasPendingAskOrAnswer()
 }
 
 // WireState is the externally-reported session state: restingWireState, with
@@ -157,7 +159,7 @@ func (s *Session) RestingFailure() *appwire.ThreadFailure {
 // failure (historyTurnFailure). The caller holds s.mu.
 func (s *Session) restingFailureLocked() (schema.Turn, bool) {
 	resting := s.state == SessionIdle || s.state == SessionAwaiting
-	if !resting || s.questions.hasQuestions() {
+	if !resting || s.questions.HasQuestions() {
 		return schema.Turn{}, false
 	}
 	return historyTurnFailure(s.history)
@@ -491,6 +493,7 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 	if lastInputTokens > 0 {
 		lastInputLenPtr = &lastInputMeasuredLen
 	}
+	title := s.naming.Status()
 	return schema.SessionMeta{
 		ID:                       s.id,
 		ProfileID:                s.profile.ID(),
@@ -511,9 +514,9 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 		LastInputTarget:          lastInputTarget,
 		ContextWindow:            contextWindow,
 		ContextWindowSource:      contextWindowSource,
-		Name:                     s.naming.value,
-		NameSource:               s.naming.source,
-		NameUpdatedAt:            s.naming.updated,
+		Name:                     title.Name,
+		NameSource:               title.Source,
+		NameUpdatedAt:            title.UpdatedAt,
 		OriginalPrompt:           originalPrompt,
 		ParentSessionID:          parentID,
 		DivergenceTurn:           divergence,
@@ -682,15 +685,10 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 	// parse duration. The path is rare (only a rejected interrupt marker)
 	// and matches the existing convention (snapshotDelegateContext reads
 	// under the same door); if it ever matters in practice, derive the
-	// decisive tail from the last compaction anchor (retainedFrom already
+	// decisive tail from the last compaction anchor (conversation.RetainedFrom already
 	// identifies it) instead of the full file.
-	var restoredHistory []schema.Turn
-	var restoredRepairInsertions []int
+	var recovered conversation.Recovery
 	var restoredEntries *transcript.Entries
-	// The superseded attention identities the history build and the
-	// coordinate mappers below share: the transcript folds for them once,
-	// not once per reopen marker and boundary they map.
-	var restoredSuperseded map[string]bool
 	path := s.TranscriptPath()
 	s.attentionMu.Lock()
 	if path != "" {
@@ -699,8 +697,7 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		_, entries, _, err := transcriptview.ReadTranscript(context.Background(), path, s.stateDir)
 		if err == nil {
 			restoredEntries = transcript.EntriesOf(entries)
-			restoredSuperseded = supersededDelegateAttentionIDs(restoredEntries)
-			restoredHistory, restoredRepairInsertions = resumeHistoryIndexedWithSuperseded(restoredEntries, restoredSuperseded)
+			recovered = conversation.Resume(restoredEntries, verifiedAttention(restoredEntries))
 		}
 	}
 	release := func(transitioned bool, turnMS int64) {
@@ -714,26 +711,26 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 
 	s.mu.Lock()
 	divergence := s.fork.divergence
-	if restoredHistory != nil {
+	if recovered.Turns != nil {
 		// Map the immutable full-transcript divergence into the resumed
 		// history's coordinates (retained window, skipped transcript-only
 		// entries and repair insertions) before consulting journal provenance.
-		divergence = resumedDivergence(restoredEntries, divergence, restoredRepairInsertions, restoredSuperseded)
+		divergence = recovered.Divergence(divergence)
 	}
 	origins := clientMutationSteeringOrigins(s.clientMutations)
-	if restoredHistory == nil {
+	if recovered.Turns == nil {
 		// Without a readable transcript there is no confirmed replacement for
 		// the live history. Preserve the existing pending-aware failure rule.
 		state := SessionIdle
-		if s.questions.hasPendingAskOrAnswer() {
+		if s.questions.HasPendingAskOrAnswer() {
 			state = SessionAwaiting
 		}
 		transitioned, turnMS := s.transitionProcessingAtBoundaryLocked(state)
 		release(transitioned, turnMS)
 		return
 	}
-	state, pending, isAskRound := deriveRestoredState(restoredHistory, divergence, origins)
-	awaitingAnswer, awaitingAnswerTurnID := deriveRestoredAwaitingAnswer(restoredEntries, s.resultToolName(), s.fork.divergence, origins)
+	state, pending, isAskRound := admission.DeriveRestoredState(recovered.Turns, divergence, origins)
+	awaitingAnswer, awaitingAnswerTurnID := admission.DeriveRestoredAwaitingAnswer(restoredEntries, communicateToolMatcher(s.resultToolName()), s.fork.divergence, origins)
 	if awaitingAnswer {
 		state = SessionAwaiting
 	}
@@ -745,8 +742,8 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		// state. replace also clears the live call arguments: pending
 		// is a re-derivation from the transcript, carrying no raw call
 		// arguments of its own to keep in step with it.
-		s.questions.replace(pending)
-		s.questions.setAwaitingAnswer(awaitingAnswer, awaitingAnswerTurnID)
+		s.questions.Replace(pending)
+		s.questions.SetAwaitingAnswer(awaitingAnswer, awaitingAnswerTurnID)
 		s.syncIdleBlockedLocked()
 	}
 	release(transitioned, turnMS)
@@ -846,7 +843,7 @@ func (s *Session) isClosingOrClosed() bool {
 func (s *Session) armAwaitingAtSettle() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.questions.hasPendingAskOrAnswer() && s.state == SessionIdle && !s.closingOrClosedLocked() {
+	if s.questions.HasPendingAskOrAnswer() && s.state == SessionIdle && !s.closingOrClosedLocked() {
 		s.state = SessionAwaiting
 	}
 }

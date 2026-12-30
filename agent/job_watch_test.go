@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -55,7 +56,7 @@ func drainAndAccept(t *testing.T, s *Session) {
 // validation. The install sequence mirrors configureWatch: build cfg, lock,
 // initProgressStop, assign, unlock, startProgressTimer (the timer no-ops for
 // events-only configs where progressIntervalMS == 0).
-func installWatchBelowValidation(t *testing.T, jm *jobManager, a watchArgs) {
+func installWatchBelowValidation(t *testing.T, jm *jobManager, a watch.Request) {
 	t.Helper()
 	if a.Send != nil {
 		a.Send.To = strings.TrimSpace(a.Send.To)
@@ -213,16 +214,16 @@ func installCallerSendWatchWithPending(t *testing.T, jm *jobManager) *watchConfi
 	// send.to=caller) that configureWatch now rejects (TestValidateWatchDeliveryLoop
 	// asserts the rejection). Install below validation to exercise the caller-send
 	// pending/busy-delivery mechanics this helper's callers depend on.
-	installWatchBelowValidation(t, jm, watchArgs{
-		Target: runtimeMessageAliasCaller,
+	installWatchBelowValidation(t, jm, watch.Request{
+		Target: watch.Caller,
 		Events: []string{"communicate"},
-		Send:   &watchSendArgs{To: runtimeMessageAliasCaller},
+		Send:   &watch.Send{To: watch.Caller},
 	})
 	onSessionEventKD(jm, events.EventCommunicate, nil)
 	key := watchKey{
 		VisibleSessionID: jm.sessionID,
-		Target:           runtimeMessageAliasCaller,
-		SendTo:           runtimeMessageAliasCaller,
+		Target:           watch.Caller,
+		SendTo:           watch.Caller,
 	}
 	cfg := jm.watches[key]
 	if cfg == nil {

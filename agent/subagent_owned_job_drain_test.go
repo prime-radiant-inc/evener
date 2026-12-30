@@ -17,9 +17,11 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/execsupport/shellquote"
 	"primeradiant.com/evener/llm"
 )
@@ -199,9 +201,9 @@ func newOwnedJobDrainFixtureWithParkedHook(t *testing.T, parked func(*Session, <
 	if result.Err != nil {
 		t.Fatalf("createDelegate: %v", result.Err)
 	}
-	_, childID, err := decodeRef(result.TranscriptRef)
+	_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 	if err != nil {
-		t.Fatalf("decodeRef(%q): %v", result.TranscriptRef, err)
+		t.Fatalf("transcriptsearch.DecodeRef(%q): %v", result.TranscriptRef, err)
 	}
 	child := parent.subagents.get(childID)
 	if child == nil {
@@ -580,9 +582,9 @@ func TestSubagentRunPreservesStructuredResultAcrossLateNotification(t *testing.T
 	if result.Err != nil {
 		t.Fatalf("createDelegate: %v", result.Err)
 	}
-	_, childID, err := decodeRef(result.TranscriptRef)
+	_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 	if err != nil {
-		t.Fatalf("decodeRef(%q): %v", result.TranscriptRef, err)
+		t.Fatalf("transcriptsearch.DecodeRef(%q): %v", result.TranscriptRef, err)
 	}
 	child = parent.subagents.get(childID)
 	if child == nil {
@@ -773,9 +775,9 @@ func TestSubagentFatalRunStopsOwnedShellAndGatesNotificationDrive(t *testing.T) 
 		if result.Err != nil {
 			t.Fatalf("createDelegate: %v", result.Err)
 		}
-		_, childID, err := decodeRef(result.TranscriptRef)
+		_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 		if err != nil {
-			t.Fatalf("decodeRef(%q): %v", result.TranscriptRef, err)
+			t.Fatalf("transcriptsearch.DecodeRef(%q): %v", result.TranscriptRef, err)
 		}
 		child := parent.subagents.get(childID)
 		if child == nil {
@@ -914,9 +916,9 @@ func TestIdleFatalGatedWatchSendDropsAndDoesNotPinDrain(t *testing.T) {
 	if result.Err != nil {
 		t.Fatalf("createDelegate: %v", result.Err)
 	}
-	_, childID, err := decodeRef(result.TranscriptRef)
+	_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 	if err != nil {
-		t.Fatalf("decodeRef(%q): %v", result.TranscriptRef, err)
+		t.Fatalf("transcriptsearch.DecodeRef(%q): %v", result.TranscriptRef, err)
 	}
 	child := parent.subagents.get(childID)
 	if child == nil {
@@ -1073,9 +1075,9 @@ func TestSubagentFatalDriveTurnStopsOwnedShellAndSuppressesRedrive(t *testing.T)
 	if result.Err != nil {
 		t.Fatalf("createDelegate: %v", result.Err)
 	}
-	_, childID, err := decodeRef(result.TranscriptRef)
+	_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 	if err != nil {
-		t.Fatalf("decodeRef(%q): %v", result.TranscriptRef, err)
+		t.Fatalf("transcriptsearch.DecodeRef(%q): %v", result.TranscriptRef, err)
 	}
 	child := parent.subagents.get(childID)
 	if child == nil || child.sess == nil {
@@ -1271,11 +1273,11 @@ func requireChildAttentionSettled(t *testing.T, child *subagent, requests func()
 	t.Helper()
 	requireChildQuiescent(t, child)
 	// A fresh read: the session's fold cursor belongs to attentionMu.
-	fold, err := readDelegateAttentionFold(child.sess.TranscriptPath(), child.sess.id)
+	fold, err := attentionfold.Read(child.sess.TranscriptPath(), child.sess.id)
 	if err != nil {
 		t.Fatalf("fold child attention: %v", err)
 	}
-	if len(fold.order) == 0 {
+	if len(fold.Order) == 0 {
 		t.Fatal("child transcript holds no attention")
 	}
 	// The store queue is the authority: every presented item must leave it.
@@ -1330,7 +1332,7 @@ func (f *ownedJobDrainFixture) requireHandledResult(t *testing.T, wantRequests i
 	if packet.Kind != delegatestore.PacketReported || strings.TrimSpace(message) != wantResult {
 		t.Fatalf("canonical terminal packet = kind %s message %q, want reported result %q", packet.Kind, message, wantResult)
 	}
-	pending, err := readPendingDelegateAttention(transcriptPath(f.parent.stateDir, f.parent.id), f.parent.id)
+	pending, err := attentionReader.Pending(transcriptPath(f.parent.stateDir, f.parent.id), f.parent.id)
 	if err != nil {
 		t.Fatalf("read parent stable attention: %v", err)
 	}
@@ -1371,29 +1373,55 @@ func TestRetentionDoesNotReclaimSubagentDrainingOwnedWork(t *testing.T) {
 	t.Parallel()
 	fixture := newOwnedJobDrainFixture(t)
 
-	terminalSession := newSession(t, withConfig(SessionConfig{}))
-	endedAt := time.Unix(1, 0).UTC()
-	terminalDone := make(chan struct{})
-	close(terminalDone)
-	terminal := &subagent{
-		id:             terminalSession.ID(),
-		sess:           terminalSession,
-		status:         SubagentCompleted,
-		done:           terminalDone,
-		resultConsumed: true,
-		endedAt:        &endedAt,
+	parent := fixture.parent
+	c := parent.delegateController
+	terminal := func(id string, endedAt time.Time, acknowledged bool) *subagent {
+		t.Helper()
+		runtime := newSession(t, withConfig(SessionConfig{}))
+		created := delegateControllerCreatedEvent(id, "")
+		created.Created.Descriptor.OwnerSessionID = parent.ID()
+		created.Created.Descriptor.ChildSessionID = runtime.ID()
+		created.Created.Descriptor.TranscriptRef = "local:" + runtime.ID()
+		c.mu.Lock()
+		_, err := c.appendLocked(created)
+		c.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease := startHarnessDelegateGeneration(t, c, rootDelegateActor(parent.ID()), id, runtime)
+		packet := delegateControllerReportedPacket(id)
+		finishDelegateReclaimRuntime(t, c, lease, delegateFinish{
+			outcome: delegatestore.OutcomeCompleted, packet: &packet, endedAt: endedAt,
+		}, acknowledged, false)
+		sub := &subagent{
+			id:             runtime.ID(),
+			sess:           runtime,
+			status:         SubagentCompleted,
+			done:           make(chan struct{}),
+			resultConsumed: acknowledged,
+			endedAt:        &endedAt,
+		}
+		close(sub.done)
+		parent.subagents.track(sub)
+		return sub
 	}
-	fixture.parent.subagents.track(terminal)
-	fixture.parent.subagents.mu.Lock()
-	fixture.parent.subagents.maxRetainedTerminal = 1
-	fixture.parent.subagents.mu.Unlock()
+	ack := terminal("dlg_ack", time.Unix(2, 0).UTC(), true)
+	pending := terminal("dlg_pending", time.Unix(1, 0).UTC(), false)
+	c.mu.Lock()
+	c.maxRetainedTerminal = 2
+	c.mu.Unlock()
 
-	evicted, err := fixture.parent.subagents.reserveSlot()
-	if err != nil {
-		t.Fatalf("reserveSlot: %v", err)
+	if err := parent.reclaimDelegateRuntimeCapacity(1); err != nil {
+		t.Fatal(err)
 	}
-	if len(evicted) != 1 || evicted[0] != terminal {
-		t.Fatalf("evicted = %+v, want only consumed terminal child %s", evicted, terminal.id)
+	if c.residentDelegateRuntime("dlg_ack") != nil || parent.subagents.get(ack.id) != nil {
+		t.Fatal("acknowledged sibling still resident under retention pressure")
+	}
+	if c.residentDelegateRuntime("dlg_pending") != pending.sess || parent.subagents.get(pending.id) != pending {
+		t.Fatal("older pending sibling reclaimed before acknowledged sibling")
+	}
+	if c.residentDelegateRuntime(fixture.result.DelegateID) != fixture.child.sess {
+		t.Fatal("draining child's runtime was detached")
 	}
 	if got := fixture.parent.subagents.get(fixture.child.id); got != fixture.child {
 		t.Fatalf("draining child %s was reclaimed under retention pressure", fixture.child.id)
@@ -1407,8 +1435,19 @@ func TestRetentionDoesNotReclaimSubagentDrainingOwnedWork(t *testing.T) {
 		t.Fatalf("draining child = running %v, status %s, closed %v; want true/running/false", childRunning, childStatus, childClosed)
 	}
 
-	for _, sub := range evicted {
-		sub.sess.Close()
+	// The shell's attention turn replays pending deliveries for the whole
+	// tree. Settle the competing sibling first so only the shell's two
+	// generations reach the parent's transcript.
+	plans := c.ReplayDeliveries()
+	if len(plans) != 1 || plans[0].delegateID != "dlg_pending" {
+		t.Fatalf("pending sibling delivery = %+v", plans)
+	}
+	token, admitted, err := c.BeginDelivery(plans[0])
+	if err != nil || !admitted {
+		t.Fatalf("pending sibling delivery: admitted=%v err=%v", admitted, err)
+	}
+	if _, err := c.CompleteDelivery(token, true); err != nil {
+		t.Fatal(err)
 	}
 	fixture.releaseAndWait(t)
 	fixture.requireHandledResult(t, 3, "owned shell handled")
@@ -1705,7 +1744,7 @@ func TestDelegateAttentionSuccessorFollowsItsPredecessorsResult(t *testing.T) {
 	if wakeEligible[0] {
 		t.Fatal("an attention successor was eligible to start before the original generation announced its result")
 	}
-	pending, err := readPendingDelegateAttention(transcriptPath(fixture.parent.stateDir, fixture.parent.id), fixture.parent.id)
+	pending, err := attentionReader.Pending(transcriptPath(fixture.parent.stateDir, fixture.parent.id), fixture.parent.id)
 	if err != nil {
 		t.Fatalf("read parent stable attention: %v", err)
 	}
@@ -1777,7 +1816,7 @@ func TestSubagentOwnedJobDrainQuietYield(t *testing.T) {
 			if result.Err != nil {
 				t.Fatal(result.Err)
 			}
-			_, childID, err := decodeRef(result.TranscriptRef)
+			_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1876,7 +1915,7 @@ func TestSubagentOwnedJobDrainStandingWatchDoesNotAllowQuietYield(t *testing.T) 
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}
-	_, childID, err := decodeRef(result.TranscriptRef)
+	_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1942,7 +1981,7 @@ func TestSubagentOwnedJobDrainQuietYieldAwakesForNestedDelegate(t *testing.T) {
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}
-	_, id, err := decodeRef(result.TranscriptRef)
+	_, id, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2587,7 +2626,7 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 			if result.Err != nil {
 				t.Fatal(result.Err)
 			}
-			_, childID, err := decodeRef(result.TranscriptRef)
+			_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -11,149 +11,15 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/tool/repair"
+	"primeradiant.com/evener/agent/internal/transcripttool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
-
-// withStrictOff marks a composed Manager definition non-strict: its schema
-// carries optional and mutually exclusive ordinary/Manager branches, which
-// strictification would turn into required-everything.
-func withStrictOff(def llm.ToolDefinition) llm.ToolDefinition {
-	strictFalse := false
-	def.Strict = &strictFalse
-	return def
-}
-
-func managerReadDefinition(def llm.ToolDefinition, ordinary bool) llm.ToolDefinition {
-	var params map[string]any
-	if ordinary {
-		params = tool.CloneSchemaMap(def.Parameters)
-	} else {
-		params = map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}
-	}
-	props, _ := params["properties"].(map[string]any)
-	if props == nil {
-		props = map[string]any{}
-		params["properties"] = props
-	}
-	hub := map[string]any{"type": "object", "additionalProperties": false}
-	switch def.Name {
-	case "job_list":
-		hub = map[string]any{"type": "object", "anyOf": []any{
-			map[string]any{"type": "object", "additionalProperties": false, "required": []string{"mode"}, "properties": map[string]any{
-				"mode":             map[string]any{"type": "string", "enum": []string{"discovery"}},
-				"cursor":           map[string]any{"type": "string"},
-				"limit":            map[string]any{"type": "integer", "minimum": 0},
-				"searchTerm":       map[string]any{"type": "string"},
-				"statuses":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"sourceIds":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"includeSubagents": map[string]any{"type": "boolean"},
-				"statusOnly":       map[string]any{"type": "boolean"},
-			}},
-			map[string]any{"type": "object", "additionalProperties": false, "required": []string{"mode", "ref"}, "properties": map[string]any{
-				"mode":     map[string]any{"type": "string", "enum": []string{"tasks"}},
-				"ref":      map[string]any{"type": "string"},
-				"offset":   map[string]any{"type": "integer", "minimum": 0},
-				"limit":    map[string]any{"type": "integer", "minimum": 0},
-				"snapshot": map[string]any{"type": "string"},
-			}},
-			map[string]any{"type": "object", "additionalProperties": false, "required": []string{"mode", "ref", "resource"}, "properties": map[string]any{
-				"mode":     map[string]any{"type": "string", "enum": []string{"activity"}},
-				"ref":      map[string]any{"type": "string"},
-				"resource": map[string]any{"type": "string", "enum": []string{"summary", "delegates", "jobs", "watches"}},
-				"scope":    map[string]any{"type": "string"},
-				"cursor":   map[string]any{"type": "string"},
-				"limit":    map[string]any{"type": "integer", "minimum": 0},
-			}},
-		}}
-		def.Description += " Manager hub discovery returns source-qualified sessions and every configured source, including empty hosts, at one builtAt moment. Local roster rows may carry activeTurnId, activeTurnStartedAt, quietForMs, and probeState (fresh or retained); crashed rows remain listed with status.type systemError and crashed true but cannot route live work. Sources reports answered, attempted-failed, skipped-unattached, or not-selected. Disk-index, alias, and remote rows omit local probe facts. Set hub.mode to discovery. Do not combine hub with ordinary job filters. Discovery rows are ordered by creation time, newest first, then by source-qualified ref, so successive reads are diffable; pass the returned nextCursor to continue after the last row of a page. statusOnly trims each row to its identity and lifecycle state, dropping preview, name, and per-job detail."
-	case "model_list":
-		hub["properties"] = map[string]any{"host": map[string]any{"type": "string"}, "cwd": map[string]any{"type": "string"}, "refresh": map[string]any{"type": "boolean"}}
-		hub["required"] = []string{"host"}
-		def.Description += " Manager hub models lists the selected host's available models and diagnostics. refresh waits for a fresh catalog."
-	case "read_transcript":
-		// The decoder treats these explicit zero values like omitted fields.
-		// Keep those calls valid without allowing nonzero cross-branch bounds.
-		turnWindow := map[string]any{"type": "object", "oneOf": []any{
-			map[string]any{"type": "object", "additionalProperties": false, "required": []string{"latest"}, "properties": map[string]any{
-				"latest": map[string]any{"type": "integer", "minimum": 1},
-			}},
-			map[string]any{"type": "object", "additionalProperties": false, "required": []string{"turn"}, "properties": map[string]any{
-				"turn": map[string]any{"type": "string", "minLength": 1},
-			}},
-			map[string]any{"type": "object", "additionalProperties": false, "required": []string{"since", "limit"}, "properties": map[string]any{
-				"since": map[string]any{"type": "string", "minLength": 1}, "limit": map[string]any{"type": "integer", "minimum": 1},
-			}},
-			map[string]any{"type": "object", "additionalProperties": false, "required": []string{"before"}, "properties": map[string]any{
-				"before": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"turnId", "limit"}, "properties": map[string]any{
-					"turnId": map[string]any{"type": "string", "minLength": 1}, "limit": map[string]any{"type": "integer", "minimum": 1},
-				}},
-			}},
-		}}
-		hub = map[string]any{"type": "object", "anyOf": []any{
-			map[string]any{"type": "object", "additionalProperties": false, "required": []string{"ref"}, "properties": map[string]any{
-				"ref":               map[string]any{"type": "string"},
-				"jobId":             map[string]any{"type": "string", "enum": []string{""}},
-				"cursor":            map[string]any{"type": "string"},
-				"itemLimit":         map[string]any{"type": "integer"},
-				"maxBytes":          map[string]any{"type": "integer", "enum": []int{0}},
-				"turnWindow":        turnWindow,
-				"itemTypes":         map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"messages", "agentMessage", "userMessage", "steering", "reasoning", "systemMessage", "commandExecution"}}},
-				"previewBytes":      map[string]any{"type": "integer", "minimum": 0},
-				"messageBytes":      map[string]any{"type": "integer", "minimum": 0},
-				"windowBudgetBytes": map[string]any{"type": "integer", "minimum": 0},
-			}},
-			map[string]any{"type": "object", "additionalProperties": false, "required": []string{"ref", "fetchCursor"}, "properties": map[string]any{
-				"ref":         map[string]any{"type": "string"},
-				"fetchCursor": map[string]any{"type": "string", "minLength": 1},
-			}},
-			map[string]any{"type": "object", "additionalProperties": false, "required": []string{"ref", "jobId"}, "properties": map[string]any{
-				"ref":         map[string]any{"type": "string"},
-				"jobId":       map[string]any{"type": "string", "minLength": 1},
-				"maxBytes":    map[string]any{"type": "integer"},
-				"beforeBytes": map[string]any{"type": "integer"},
-				"cursor":      map[string]any{"type": "string", "enum": []string{""}},
-				"itemLimit":   map[string]any{"type": "integer", "enum": []int{0}},
-			}},
-		}}
-		def.Description += " Manager hub reads a canonical owner ref. jobId selects job metadata in job_status, or bounded job output in read_transcript. read_transcript without jobId pages session history with cursor. Local JSONL, expansion, artifacts, and range arguments do not apply."
-	default:
-		hub = map[string]any{"type": "object", "anyOf": []any{
-			map[string]any{"type": "object", "additionalProperties": false, "required": []string{"ref"}, "properties": map[string]any{
-				"ref": map[string]any{"type": "string"}, "jobId": map[string]any{"type": "string"},
-			}},
-			map[string]any{"type": "object", "additionalProperties": false, "required": []string{"ref", "expected_ask_revision", "expected_ask_boot_generation"}, "properties": map[string]any{
-				"ref":                          map[string]any{"type": "string"},
-				"expected_ask_revision":        map[string]any{"type": "integer", "minimum": 0, "maximum": ^uint64(0)},
-				"expected_ask_boot_generation": map[string]any{"type": "string", "pattern": `\S`},
-				"offset":                       map[string]any{"type": "integer", "minimum": -int(^uint(0)>>1) - 1, "maximum": int(^uint(0) >> 1)},
-				"limit":                        map[string]any{"type": "integer", "minimum": -int(^uint(0)>>1) - 1, "maximum": int(^uint(0) >> 1)},
-			}},
-		}}
-		def.Description += " Manager hub reads a canonical owner ref. jobId selects job metadata. Any of expected_ask_revision, expected_ask_boot_generation, offset or limit selects a pending-ask page: supply ref and both observed ask identity fields, never jobId or job-output bounds. The read returns pendingAskPage with composites, total, nextOffset and calllessCount; nextOffset absent ends composite paging."
-	}
-	props["hub"] = hub
-	required := params["required"]
-	delete(params, "required")
-	if ordinary {
-		ordinaryBranch := map[string]any{"type": "object", "not": map[string]any{"type": "object", "required": []string{"hub"}}}
-		if required != nil {
-			ordinaryBranch["required"] = required
-		}
-		managerBranch := map[string]any{"type": "object", "required": []string{"hub"}, "properties": map[string]any{"hub": hub, "intent": map[string]any{"type": "string"}}, "additionalProperties": false}
-		params["anyOf"] = []any{managerBranch, ordinaryBranch}
-	} else {
-		params["required"] = []string{"hub"}
-	}
-	// Strictification requires every property, breaking optional arguments and
-	// mutually exclusive ordinary/Manager branches. Keep the validated schema.
-	def.Parameters = params
-	return withStrictOff(def)
-}
 
 // composeHubRegistry runs under s.mu. Rebuild from the original registrations
 // so repeated composition never grants an ordinary branch to a synthetic tool.
@@ -204,17 +70,17 @@ func (s *Session) composeHubRegistry() {
 			continue
 		}
 		ordinary := s.hubOrdinaryAvailable(name)
-		registered.Definition = managerReadDefinition(registered.Definition, ordinary)
+		registered.Definition = hubtool.ReadDefinition(registered.Definition, ordinary)
 		registered.Schema = nil
-		registered.Limit = schema.ToolOutputLimit{MaxChars: transcriptToolMaxChars}
+		registered.Limit = schema.ToolOutputLimit{MaxChars: transcripttool.MaxChars}
 		registered.ReadOnly = true
 		registered.Execute = nil
 		if name == "job_status" {
-			registered.UnmarshalArgs = unmarshalManagerQuestionArguments
-			registered.PreValidate = managerQuestionPrevalidator(registered.PreValidate)
+			registered.UnmarshalArgs = hubtool.UnmarshalQuestionArguments
+			registered.PreValidate = hubtool.QuestionPrevalidator(registered.PreValidate)
 		}
 		if name == "job_list" {
-			registered.PreValidate = managerListHubPrevalidator(registered.Definition.Parameters, registered.PreValidate)
+			registered.PreValidate = hubtool.ListPrevalidator(registered.Definition.Parameters, registered.PreValidate)
 		}
 		registered.Exec = func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			if _, ok := args["hub"]; ok {
@@ -314,7 +180,7 @@ func managerDelegateDefinition(def llm.ToolDefinition, ordinary bool) llm.ToolDe
 	}
 	def.Description += " In a Manager session, hub={cwd,model,watch} creates an independent top-level session, attaches the requested watch and reads its initial state before sending prompt; reasoning_effort sets the created session's reasoning effort, and the other owned-delegate arguments do not apply to hub creation and are refused. hub.host names any host the hub can reach; absent means this hub. Creation, watch and input are reported separately. A failed watch leaves the created session empty; an unknown launch is never retried, and an unknown or unreachable host is refused by the hub. Hub results are not owned delegate reports."
 	def.Parameters = params
-	return withStrictOff(def)
+	return hubtool.WithStrictOff(def)
 }
 
 func hubWatchSelectorSchema(extraProperties map[string]any, required []string) map[string]any {
@@ -450,260 +316,6 @@ func hubBranchArgumentNames(params map[string]any) map[string]any {
 	}
 	props, _ := params["properties"].(map[string]any)
 	return props
-}
-
-// managerListHubPrevalidator refuses a job_list hub call by naming the
-// argument that is wrong and showing a call the advertised schema accepts.
-// The generic schema explanation collapses the hub anyOf onto "hub" as a
-// whole, with an empty example, so a caller learns neither what to fix nor
-// what a valid call looks like. Arms and their declared arguments come from
-// the composed definition, so a new hub argument or mode reaches both the
-// refusal and its example without a second hand-maintained list.
-func managerListHubPrevalidator(params map[string]any, previous func(map[string]any) error) func(map[string]any) error {
-	hubSchema, _ := params["properties"].(map[string]any)["hub"].(map[string]any)
-	arms := hubListArms(hubSchema)
-	if len(arms) == 0 {
-		return previous
-	}
-	modes := make([]string, 0, len(arms))
-	for _, arm := range arms {
-		modes = append(modes, arm.mode)
-	}
-	allowed := strings.Join(modes, ", ")
-	return func(args map[string]any) error {
-		if previous != nil {
-			if err := previous(args); err != nil {
-				return err
-			}
-		}
-		raw, present := args["hub"]
-		if !present || raw == nil {
-			return nil
-		}
-		hub, ok := raw.(map[string]any)
-		if !ok {
-			return nil
-		}
-		mode, _ := hub["mode"].(string)
-		arm, found := hubListArmForMode(arms, mode)
-		if !found {
-			if mode == "" {
-				return hubListRefusal(arms[0], hub, "hub is missing required argument hub.mode; set hub.mode to one of %s", allowed)
-			}
-			return hubListRefusal(arms[0], hub, "hub.mode %q is not one of %s", mode, allowed)
-		}
-		var extras []string
-		for field, value := range hub {
-			if field == "mode" || value == nil {
-				continue
-			}
-			declared, ok := arm.props[field]
-			if !ok {
-				extras = append(extras, field)
-				continue
-			}
-			if problem := hubValueProblem(declared, value); problem != "" {
-				return hubListRefusal(arm, hub, "hub.%s %s", field, problem)
-			}
-		}
-		if len(extras) > 0 {
-			slices.Sort(extras)
-			accepted := slices.Sorted(maps.Keys(arm.props))
-			return hubListRefusal(arm, hub, "hub does not accept %s for mode %s; hub.%s accepts %s",
-				strings.Join(extras, ", "), mode, mode, strings.Join(accepted, ", "))
-		}
-		for _, field := range arm.required {
-			if field == "mode" {
-				continue
-			}
-			if value, ok := hub[field]; ok && value != nil {
-				continue
-			}
-			return hubListRefusal(arm, hub, "hub is missing required argument hub.%s for mode %s", field, mode)
-		}
-		return nil
-	}
-}
-
-type hubListProp struct {
-	typ   string
-	items string
-	enum  []string
-}
-
-type hubListArm struct {
-	mode     string
-	required []string
-	props    map[string]hubListProp
-	schema   map[string]any
-}
-
-func hubListArms(hubSchema map[string]any) []hubListArm {
-	rawArms, _ := hubSchema["anyOf"].([]any)
-	arms := make([]hubListArm, 0, len(rawArms))
-	for _, raw := range rawArms {
-		armSchema, _ := raw.(map[string]any)
-		props, _ := armSchema["properties"].(map[string]any)
-		arm := hubListArm{required: hubListStrings(armSchema["required"]), props: make(map[string]hubListProp, len(props)), schema: armSchema}
-		for field, rawProp := range props {
-			propSchema, _ := rawProp.(map[string]any)
-			prop := hubListProp{enum: hubListStrings(propSchema["enum"])}
-			prop.typ, _ = propSchema["type"].(string)
-			if items, ok := propSchema["items"].(map[string]any); ok {
-				prop.items, _ = items["type"].(string)
-			}
-			arm.props[field] = prop
-			if field == "mode" && len(prop.enum) > 0 {
-				arm.mode = prop.enum[0]
-			}
-		}
-		arms = append(arms, arm)
-	}
-	return arms
-}
-
-func hubListArmForMode(arms []hubListArm, mode string) (hubListArm, bool) {
-	for _, arm := range arms {
-		if arm.mode == mode {
-			return arm, true
-		}
-	}
-	return hubListArm{}, false
-}
-
-func hubListStrings(value any) []string {
-	switch typed := value.(type) {
-	case []string:
-		return typed
-	case []any:
-		out := make([]string, 0, len(typed))
-		for _, item := range typed {
-			if text, ok := item.(string); ok {
-				out = append(out, text)
-			}
-		}
-		return out
-	}
-	return nil
-}
-
-func hubListValueMatchesType(value any, want string) bool {
-	switch want {
-	case "string":
-		_, ok := value.(string)
-		return ok
-	case "integer":
-		number, ok := value.(float64)
-		return ok && number == float64(int64(number))
-	case "boolean":
-		_, ok := value.(bool)
-		return ok
-	case "array":
-		_, ok := value.([]any)
-		return ok
-	}
-	return true
-}
-
-// hubListExample renders the smallest call the arm's own schema accepts, with
-// the repair package's renderer supplying every field the caller omitted or
-// got wrong. A value the caller supplied and the arm accepts — a listed enum
-// member, the right JSON type, a qualified ref — survives into the example,
-// so resending it asks for what the caller meant rather than a default.
-func hubListExample(arm hubListArm, hub map[string]any) string {
-	rendered := repair.MinimalExample(arm.schema)
-	var example map[string]any
-	if err := json.Unmarshal([]byte(rendered), &example); err != nil {
-		return `{"hub":` + rendered + `}`
-	}
-	for field, value := range hub {
-		if field == "mode" || value == nil {
-			continue
-		}
-		declared, ok := arm.props[field]
-		if !ok {
-			continue
-		}
-		if field == "ref" {
-			example[field] = usableHubRef(value)
-			continue
-		}
-		if hubValueProblem(declared, value) != "" {
-			continue
-		}
-		example[field] = value
-	}
-	// A schema placeholder for a ref passes validation but fails ref parsing
-	// before dispatch, so an arm that needs one always shows a resolvable ref.
-	if _, needsRef := arm.props["ref"]; needsRef {
-		if text, _ := example["ref"].(string); !usableHubRefIsRef(text) {
-			example["ref"] = usableHubRef(hub["ref"])
-		}
-	}
-	data, err := json.Marshal(map[string]any{"hub": example})
-	if err != nil {
-		return `{"hub":` + rendered + `}`
-	}
-	return string(data)
-}
-
-// hubValueProblem reports why value is not an accepted value for a declared
-// hub property, or "" when the arm accepts it. The refusal naming and the
-// example carry-over both ask this one predicate, so the example can only
-// keep values the arm accepts.
-func hubValueProblem(declared hubListProp, value any) string {
-	if !hubListValueMatchesType(value, declared.typ) {
-		if declared.typ == "array" && declared.items != "" {
-			return "must be an array of " + declared.items + "s"
-		}
-		return "must be a " + declared.typ
-	}
-	if items, isArray := value.([]any); isArray && declared.items != "" {
-		for _, item := range items {
-			if !hubListValueMatchesType(item, declared.items) {
-				return "must be an array of " + declared.items + "s"
-			}
-		}
-	}
-	// Every integer hub argument is a count or an offset; a negative one
-	// would read as "unset" to the page cut and silently return the whole
-	// roster.
-	if number, isNumber := value.(float64); isNumber && declared.typ == "integer" && number < 0 {
-		return "must be zero or greater"
-	}
-	if text, isText := value.(string); isText && len(declared.enum) > 0 && !slices.Contains(declared.enum, text) {
-		return fmt.Sprintf("%q is not one of %s", text, strings.Join(declared.enum, ", "))
-	}
-	return ""
-}
-
-// hubListRefusal names the offending hub argument and shows an accepted call.
-// A ref-taking arm the caller left without a usable ref says where one comes
-// from, since no self-made ref names a real session.
-func hubListRefusal(arm hubListArm, hub map[string]any, format string, args ...any) error {
-	message := fmt.Sprintf(format, args...)
-	if _, needsRef := arm.props["ref"]; needsRef {
-		supplied, _ := hub["ref"].(string)
-		if !usableHubRefIsRef(supplied) {
-			message += "; ref must be a qualified session ref returned by hub discovery"
-		}
-	}
-	return fmt.Errorf("job_list: %s\nExample: %s", message, hubListExample(arm, hub))
-}
-
-func usableHubRefIsRef(text string) bool {
-	_, err := appwire.ParseRef(text)
-	return err == nil
-}
-
-// usableHubRef returns value when it is a qualified source:thread ref, else a
-// placeholder every source can resolve.
-func usableHubRef(value any) string {
-	text, _ := value.(string)
-	if _, err := appwire.ParseRef(text); err != nil {
-		return "local:session"
-	}
-	return text
 }
 
 type managerCreateStage struct {
@@ -889,56 +501,6 @@ func (s *Session) composeHubWatchTool() {
 	_ = s.reg.Register(registered)
 }
 
-func managerSendDefinition(def llm.ToolDefinition, ordinary bool) llm.ToolDefinition {
-	manager := map[string]any{
-		"type": "object", "additionalProperties": false,
-		"properties": map[string]any{
-			"to":         map[string]any{"type": "string", "description": "Canonical source-qualified session ref, not an owned delegate id."},
-			"input_mode": map[string]any{"type": "string", "enum": []string{"start", "queue", "steer"}, "description": "Prefer steer for updates to work in progress. Use queue only when the message should wait until the current turn ends."},
-			"content":    map[string]any{"type": "string"},
-			"input": map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
-				"type": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"}, "url": map[string]any{"type": "string"},
-				"mediaType": map[string]any{"type": "string"}, "data": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"},
-				"path": map[string]any{"type": "string"}, "metadata": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
-				"mentions": map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"kind": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "offset": map[string]any{"type": "integer"}}, "required": []string{"kind", "name", "offset"}}},
-			}, "required": []string{"type"}}},
-			"client_mutation_id":           map[string]any{"type": "string"},
-			"expected_instance_id":         map[string]any{"type": "string"},
-			"expected_ask_revision":        map[string]any{"type": "integer", "minimum": 0, "maximum": ^uint64(0)},
-			"expected_ask_boot_generation": map[string]any{"type": "string", "pattern": `\S`},
-		},
-		"required": []string{"to", "input_mode", "client_mutation_id", "expected_instance_id"},
-		"oneOf":    []any{map[string]any{"type": "object", "required": []string{"content"}}, map[string]any{"type": "object", "required": []string{"input"}}},
-		"anyOf": []any{
-			map[string]any{"type": "object", "required": []string{"expected_ask_revision", "expected_ask_boot_generation"}},
-			map[string]any{"type": "object", "not": map[string]any{"type": "object", "anyOf": []any{
-				map[string]any{"type": "object", "required": []string{"expected_ask_revision"}},
-				map[string]any{"type": "object", "required": []string{"expected_ask_boot_generation"}},
-			}}},
-		},
-	}
-	def.Description += " To send to a session on your Manager hub, set to to its canonical source-qualified ref and supply input_mode, client_mutation_id, expected_instance_id, and exactly one of content or typed input. Optionally supply both expected_ask_revision (zero is valid) and expected_ask_boot_generation to fence an answer against the observed pending set; omission keeps unfenced input behavior. These ask fields are not accepted on owned-delegate messages. The result is a human input receipt, not an owned delegate report. A notification does not answer a pending question."
-	if ordinary {
-		ordinarySchema := tool.CloneSchemaMap(def.Parameters)
-		properties := ordinarySchema["properties"].(map[string]any)
-		for key, value := range manager["properties"].(map[string]any) {
-			if _, present := properties[key]; !present {
-				properties[key] = value
-			}
-		}
-		properties["to"] = map[string]any{"type": "string", "description": "An owned delegate_id (`dlg_...`) for ordinary messages, or a canonical source-qualified session ref with input_mode for Manager input."}
-		ordinarySchema["required"] = []string{"to"}
-		ordinarySchema["anyOf"] = []any{
-			map[string]any{"type": "object", "required": []string{"content"}, "not": map[string]any{"type": "object", "anyOf": []any{map[string]any{"type": "object", "required": []string{"input_mode"}}, map[string]any{"type": "object", "required": []string{"input"}}, map[string]any{"type": "object", "required": []string{"client_mutation_id"}}, map[string]any{"type": "object", "required": []string{"expected_instance_id"}}, map[string]any{"type": "object", "required": []string{"expected_ask_revision"}}, map[string]any{"type": "object", "required": []string{"expected_ask_boot_generation"}}}}},
-			map[string]any{"type": "object", "required": manager["required"], "oneOf": manager["oneOf"], "anyOf": manager["anyOf"], "not": map[string]any{"type": "object", "required": []string{"max_wait_ms"}}},
-		}
-		def.Parameters = ordinarySchema
-	} else {
-		def.Parameters = manager
-	}
-	return withStrictOff(def)
-}
-
 // composeHubSendTool composes delegate_send's Manager branch beside its
 // ordinary one. A definition that cannot be composed is not registered: the
 // tool keeps its ordinary registration rather than a Manager branch built
@@ -957,11 +519,11 @@ func (s *Session) composeHubSendTool() {
 		registered.Definition = tool.DefDelegateSendNamed(s.resultToolName())
 	}
 	ordinary := s.hubOrdinaryAvailable(send)
-	registered.Definition = managerSendDefinition(registered.Definition, ordinary)
+	registered.Definition = hubtool.SendDefinition(registered.Definition, ordinary)
 	registered.Schema = nil
 	registered.Execute = nil
-	registered.UnmarshalArgs = unmarshalManagerQuestionArguments
-	registered.PreValidate = managerQuestionPrevalidator(registered.PreValidate)
+	registered.UnmarshalArgs = hubtool.UnmarshalQuestionArguments
+	registered.PreValidate = hubtool.QuestionPrevalidator(registered.PreValidate)
 	registered.Exec = func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 		to, _ := args["to"].(string)
 		if _, err := appwire.ParseRef(to); err == nil {
@@ -987,24 +549,9 @@ func (s *Session) composeHubInputTools() {
 	if s.hubToolDenied(control) {
 		return
 	}
-	registered := tool.RegisteredTool{}
-	strictFalse := false
-	registered.Definition = llm.ToolDefinition{
-		Name: control, Description: "Apply one typed human session control on the Manager hub. Returns the existing owner's result and authenticated Manager attribution.",
-		Parameters: managerControlSchema(),
-		Strict:     &strictFalse,
-	}
+	registered := tool.RegisteredTool{Definition: hubtool.ControlDefinition(control)}
 	registered.Exec = func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-		for key := range args {
-			if key != "action" && key != "arguments" && key != "intent" {
-				return nil, appwire.InvalidParams("unsupported session_control argument")
-			}
-		}
-		raw, err := json.Marshal(args["arguments"])
-		if err != nil {
-			return nil, err
-		}
-		request, err := decodeManagerControl(args["action"], raw)
+		request, err := hubtool.DecodeControl(args)
 		if err != nil {
 			return nil, err
 		}
@@ -1032,66 +579,9 @@ func invokeHubResult(response appwire.SessionOperationResponse, err error) (any,
 }
 
 func (s *Session) invokeHubInput(ctx context.Context, args map[string]any) (any, error) {
-	for key := range args {
-		switch key {
-		case "to", "input_mode", "content", "input", "client_mutation_id", "expected_instance_id", "expected_ask_revision", "expected_ask_boot_generation", "intent":
-		default:
-			return nil, appwire.InvalidParams("ordinary delegate arguments cannot be combined with Manager input")
-		}
-	}
-	to, _ := args["to"].(string)
-	if _, err := appwire.ParseRef(to); err != nil {
-		return nil, appwire.InvalidParams(err.Error())
-	}
-	_, hasText := args["content"]
-	_, hasInput := args["input"]
-	if hasText == hasInput {
-		return nil, appwire.InvalidParams("provide exactly one of content or typed input")
-	}
-	var fence struct {
-		Revision       *uint64 `json:"expected_ask_revision"`
-		BootGeneration string  `json:"expected_ask_boot_generation"`
-	}
-	raw, err := json.Marshal(map[string]any{"expected_ask_revision": args["expected_ask_revision"], "expected_ask_boot_generation": args["expected_ask_boot_generation"]})
+	request, err := hubtool.DecodeInput(args)
 	if err != nil {
-		return nil, appwire.InvalidParams(err.Error())
-	}
-	if err := json.Unmarshal(raw, &fence); err != nil {
-		return nil, appwire.InvalidParams(err.Error())
-	}
-	if err := validateManagerAskFence(args, fence.Revision, fence.BootGeneration); err != nil {
 		return nil, err
-	}
-	var input []appwire.InputItem
-	if hasText {
-		text, ok := args["content"].(string)
-		if !ok {
-			return nil, appwire.InvalidParams("content must be text")
-		}
-		input = []appwire.InputItem{{Type: "text", Text: text}}
-	} else {
-		raw, err := json.Marshal(args["input"])
-		if err != nil {
-			return nil, err
-		}
-		decoded, err := decodeManagerArguments[[]appwire.InputItem](raw)
-		if err != nil {
-			return nil, err
-		}
-		input = *decoded
-	}
-	id, _ := args["client_mutation_id"].(string)
-	instance, _ := args["expected_instance_id"].(string)
-	var request appwire.SessionOperationRequest
-	switch args["input_mode"] {
-	case "start":
-		request.Start = &appwire.TurnStartParams{Ref: to, Input: input, ClientMutationID: id, ExpectedInstanceID: instance, ExpectedAskRevision: fence.Revision, ExpectedAskBootGeneration: fence.BootGeneration}
-	case "queue":
-		request.Queue = &appwire.TurnQueueParams{Ref: to, Input: input, ClientMutationID: id, ExpectedInstanceID: instance, ExpectedAskRevision: fence.Revision, ExpectedAskBootGeneration: fence.BootGeneration}
-	case "steer":
-		request.Steer = &appwire.TurnSteerParams{Ref: to, Input: input, ClientMutationID: id, ExpectedInstanceID: instance, ExpectedAskRevision: fence.Revision, ExpectedAskBootGeneration: fence.BootGeneration}
-	default:
-		return nil, appwire.InvalidParams("input_mode must be start, queue or steer")
 	}
 	s.mu.Lock()
 	client, enabled := s.hubClient, s.hubEnabled
@@ -1103,15 +593,6 @@ func (s *Session) invokeHubInput(ctx context.Context, args map[string]any) (any,
 		return nil, appwire.InvalidRequest("Manager tool unavailable")
 	}
 	return invokeHubResult(client.Invoke(ctx, request))
-}
-
-func validateManagerAskFence(fields map[string]any, revision *uint64, bootGeneration string) error {
-	_, hasRevision := fields["expected_ask_revision"]
-	_, hasBootGeneration := fields["expected_ask_boot_generation"]
-	if hasRevision != hasBootGeneration || (hasRevision && revision == nil) {
-		return appwire.InvalidParams("provide both observed ask identity fields")
-	}
-	return appwire.ValidateAskFence(revision, bootGeneration)
 }
 
 func (s *Session) hubOrdinaryAvailable(name string) bool {
@@ -1137,157 +618,8 @@ func (s *Session) invokeHubRead(ctx context.Context, name string, args map[strin
 	if denied || client == nil {
 		return nil, appwire.InvalidRequest("Manager tool unavailable")
 	}
-	for key := range args {
-		if key != "hub" && key != "intent" {
-			return nil, appwire.InvalidParams("hub arguments cannot be combined with ordinary arguments")
-		}
-	}
-	raw, err := json.Marshal(args["hub"])
+	request, err := hubtool.DecodeRead(name, args)
 	if err != nil {
-		return nil, err
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	var request appwire.SessionOperationRequest
-	switch name {
-	case "job_list":
-		var mode struct {
-			Mode string `json:"mode"`
-		}
-		if err := json.Unmarshal(raw, &mode); err != nil {
-			return nil, appwire.InvalidParams(err.Error())
-		}
-		switch mode.Mode {
-		case "discovery":
-			var p struct {
-				Mode string `json:"mode"`
-				appwire.ThreadListParams
-			}
-			if err := decoder.Decode(&p); err != nil {
-				return nil, appwire.InvalidParams(err.Error())
-			}
-			request.Discover = &p.ThreadListParams
-		case "tasks":
-			var page struct {
-				Mode string `json:"mode"`
-				appwire.SessionTasksRequest
-			}
-			if err := decoder.Decode(&page); err != nil {
-				return nil, appwire.InvalidParams(err.Error())
-			}
-			if _, err := appwire.ParseRef(page.Ref); err != nil {
-				return nil, appwire.InvalidParams(err.Error())
-			}
-			request.Tasks = &page.SessionTasksRequest
-		case "activity":
-			var page struct {
-				Mode string `json:"mode"`
-				appwire.SessionActivityRequest
-			}
-			if err := decoder.Decode(&page); err != nil {
-				return nil, appwire.InvalidParams(err.Error())
-			}
-			if _, err := appwire.ParseRef(page.Ref); err != nil {
-				return nil, appwire.InvalidParams(err.Error())
-			}
-			request.Activity = &page.SessionActivityRequest
-		default:
-			return nil, appwire.InvalidParams("unknown Manager list mode")
-		}
-	case "model_list":
-		var p struct {
-			Host    string `json:"host"`
-			CWD     string `json:"cwd"`
-			Refresh bool   `json:"refresh"`
-		}
-		if err := decoder.Decode(&p); err != nil {
-			return nil, appwire.InvalidParams(err.Error())
-		}
-		if p.Host == "" {
-			return nil, appwire.InvalidParams("selected host is required")
-		}
-		request.Models = &appwire.ModelListParams{Harness: p.Host, CWD: p.CWD, Refresh: p.Refresh}
-	case "read_transcript":
-		var p struct {
-			appwire.SessionFetchRequest
-			JobID       string `json:"jobId"`
-			Cursor      string `json:"cursor"`
-			ItemLimit   int    `json:"itemLimit"`
-			MaxBytes    int64  `json:"maxBytes"`
-			BeforeBytes *int64 `json:"beforeBytes"`
-			appwire.ThreadWindowParams
-		}
-		if err := decoder.Decode(&p); err != nil {
-			return nil, appwire.InvalidParams(err.Error())
-		}
-		if _, err := appwire.ParseRef(p.Ref); err != nil {
-			return nil, appwire.InvalidParams(err.Error())
-		}
-		if p.FetchCursor != "" {
-			if p.JobID != "" || p.Cursor != "" || p.ItemLimit != 0 || p.MaxBytes != 0 || p.BeforeBytes != nil || p.TurnWindow != nil || len(p.ItemTypes) != 0 || p.PreviewBytes != 0 || p.MessageBytes != 0 || p.WindowBudgetBytes != 0 {
-				return nil, appwire.InvalidParams("fetch cannot combine transcript read bounds")
-			}
-			request.Fetch = &appwire.SessionFetchRequest{Ref: p.Ref, FetchCursor: p.FetchCursor}
-		} else if p.JobID != "" {
-			if p.Cursor != "" || p.ItemLimit != 0 || p.TurnWindow != nil || len(p.ItemTypes) != 0 || p.PreviewBytes != 0 || p.MessageBytes != 0 || p.WindowBudgetBytes != 0 {
-				return nil, appwire.InvalidParams("job output cannot combine history cursors")
-			}
-			request.JobOutput = &appwire.JobsOutputParams{Ref: p.Ref, JobID: p.JobID, MaxBytes: p.MaxBytes, BeforeBytes: p.BeforeBytes}
-		} else {
-			if p.MaxBytes != 0 || p.BeforeBytes != nil {
-				return nil, appwire.InvalidParams("history cannot combine job output bounds")
-			}
-			request.Turns = &appwire.ThreadTurnsListParams{
-				Ref: p.Ref, Cursor: p.Cursor, ItemLimit: p.ItemLimit,
-				ThreadWindowParams: p.ThreadWindowParams,
-			}
-		}
-	default:
-		var p struct {
-			Ref                       string  `json:"ref"`
-			JobID                     string  `json:"jobId"`
-			ExpectedAskRevision       *uint64 `json:"expected_ask_revision"`
-			ExpectedAskBootGeneration string  `json:"expected_ask_boot_generation"`
-			Offset                    *int    `json:"offset"`
-			Limit                     *int    `json:"limit"`
-		}
-		if err := decoder.Decode(&p); err != nil {
-			return nil, appwire.InvalidParams(err.Error())
-		}
-		if _, err := appwire.ParseRef(p.Ref); err != nil {
-			return nil, appwire.InvalidParams(err.Error())
-		}
-		var fields map[string]any
-		if err := json.Unmarshal(raw, &fields); err != nil {
-			return nil, appwire.InvalidParams(err.Error())
-		}
-		page := false
-		for _, key := range []string{"expected_ask_revision", "expected_ask_boot_generation", "offset", "limit"} {
-			if value, present := fields[key]; present {
-				page = true
-				if value == nil {
-					return nil, appwire.InvalidParams("pending ask page fields cannot be null")
-				}
-			}
-		}
-		if page {
-			if _, present := fields["jobId"]; present {
-				return nil, appwire.InvalidParams("pending ask pages cannot combine job arguments")
-			}
-			if p.ExpectedAskRevision == nil {
-				return nil, appwire.InvalidParams("pending ask pages require the observed ask pair")
-			}
-			if err := validateManagerAskFence(fields, p.ExpectedAskRevision, p.ExpectedAskBootGeneration); err != nil {
-				return nil, err
-			}
-			request.Read = &appwire.ThreadReadParams{Ref: p.Ref, ExpectedAskRevision: p.ExpectedAskRevision, ExpectedAskBootGeneration: p.ExpectedAskBootGeneration, Offset: p.Offset, Limit: p.Limit}
-		} else if p.JobID != "" {
-			request.Job = &appwire.JobsGetParams{Ref: p.Ref, JobID: p.JobID}
-		} else {
-			request.Read = &appwire.ThreadReadParams{Ref: p.Ref}
-		}
-	}
-	if err := request.Validate(); err != nil {
 		return nil, err
 	}
 	return invokeHubResult(client.Invoke(ctx, request))

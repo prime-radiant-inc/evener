@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 func watchConfigSnapshot(cfg *watchConfig) *jobstore.WatchConfigSnapshot {
@@ -11,7 +12,7 @@ func watchConfigSnapshot(cfg *watchConfig) *jobstore.WatchConfigSnapshot {
 		return nil
 	}
 	target := cfg.target
-	if target == runtimeMessageAliasCaller {
+	if target == watch.Caller {
 		target = "self"
 	}
 	snapshot := &jobstore.WatchConfigSnapshot{
@@ -20,7 +21,7 @@ func watchConfigSnapshot(cfg *watchConfig) *jobstore.WatchConfigSnapshot {
 		ProgressIntervalMS:       cfg.progressIntervalMS,
 		Events:                   append([]string(nil), cfg.events...),
 		Every:                    cfg.triggerEvery,
-		EventFilter:              watchEventFilterSnapshot(cfg.eventFilter),
+		EventFilter:              watch.EventFilterSnapshot(cfg.eventFilter),
 		ReceiverSessionID:        cfg.receiverSessionID,
 		ReceiverDelegateID:       cfg.receiverDelegateID,
 		Source:                   cfg.sourcePublic,
@@ -57,7 +58,7 @@ func (jm *jobManager) appendWatchRegisteredEvent(cfg *watchConfig) error {
 
 func watchRegisteredEvent(jm *jobManager, cfg *watchConfig) jobstore.Event {
 	target := cfg.target
-	if target == runtimeMessageAliasCaller {
+	if target == watch.Caller {
 		target = "self"
 	}
 	return jobstore.Event{
@@ -73,7 +74,7 @@ func watchRegisteredEvent(jm *jobManager, cfg *watchConfig) jobstore.Event {
 			ConfigHash:       cfg.configHash,
 			Condition:        watchConditionSummary(cfg),
 			Config:           watchConfigSnapshot(cfg),
-			Deliveries:       cfg.deliveries,
+			Deliveries:       cfg.accounting.Deliveries(),
 		},
 	}
 }
@@ -171,7 +172,7 @@ func (jm *jobManager) recordWatchEndedLocked(key watchKey, cfg *watchConfig, rea
 		sendTo = ""
 	}
 	target := cfg.target
-	if target == runtimeMessageAliasCaller {
+	if target == watch.Caller {
 		target = "self"
 	}
 	jm.watchHistory = append(jm.watchHistory, watchHistoryEntry{
@@ -183,7 +184,7 @@ func (jm *jobManager) recordWatchEndedLocked(key watchKey, cfg *watchConfig, rea
 		sendTo:             sendTo,
 		receiverSessionID:  cfg.receiverSessionID,
 		receiverDelegateID: cfg.receiverDelegateID,
-		deliveries:         cfg.deliveries,
+		deliveries:         cfg.accounting.Deliveries(),
 		endReason:          reason,
 		endedAt:            jm.now(),
 	})

@@ -1,5 +1,6 @@
-// Package conversation owns the ordered live history a session shows the
-// model and the recorder that pairs each turn with its transcript entry.
+// Package conversation owns the ordered history a session shows the model,
+// the recorder that pairs each turn with its transcript entry, and recovery
+// of that history and its fork boundaries from durable entries.
 // The live history and the persisted transcript are two projections of one
 // conversation: a live turn may carry private evidence the persisted form
 // replaces, so only a write that recorded the very message the model saw may
@@ -8,15 +9,35 @@ package conversation
 
 import (
 	"encoding/json"
+	"iter"
 	"slices"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 )
 
 // History holds the model-visible turns. Their messages may include private
 // evidence the persisted projection deliberately omits.
 type History []schema.Turn
+
+// LatestCommittedWorkspace scans ALL raw decoded transcript entries
+// (including pre-compaction entries that ResumeHistory discards) to recover
+// the latest committed code_workspace generation ID and its compact L2
+// variable manifest from Turn.CodeCalls.
+func LatestCommittedWorkspace(entries iter.Seq2[int, transcript.Entry]) (genID, manifest string) {
+	for _, entry := range entries {
+		for _, cc := range entry.Turn.CodeCalls.Slice() {
+			if cc.WorkspaceGenID != "" {
+				genID = cc.WorkspaceGenID
+				if cc.WorkspaceManifest != "" {
+					manifest = cc.WorkspaceManifest
+				}
+			}
+		}
+	}
+	return genID, manifest
+}
 
 func isTrailingSteeringTurn(turn schema.Turn) bool {
 	return turn.Kind == schema.TurnSteering
@@ -65,4 +86,28 @@ func AssistantHistoryMessage(message llm.Message) llm.Message {
 		message.Content = content
 	}
 	return message
+}
+
+// AssistantToolCalls returns the tool calls an assistant message carries, by their IDs.
+func AssistantToolCalls(msg llm.Message) []llm.ToolCallData {
+	var calls []llm.ToolCallData
+	for _, part := range msg.Content {
+		if part.Kind == llm.ContentToolCall && part.ToolCall != nil && part.ToolCall.ID != "" {
+			calls = append(calls, *part.ToolCall)
+		}
+	}
+	return calls
+}
+
+// IsAgentAuthoredInput reports whether turn is an input recorded as written by
+// an agent rather than by the person: a delegate's first assignment, a fork's
+// carried input, an input relayed from an agent session. Absent authorship
+// means the author is unknown, not an agent, and a fork copies an unstamped
+// turn as unknown and inherited ("Original transcript authors",
+// docs/product/history-content.md), so neither counts. A nil authorship and an
+// unknown one are therefore the person's input on both surfaces that read
+// this: replay keeps the bytes as written, and an ask boundary settles on the
+// turn as a reply.
+func IsAgentAuthoredInput(turn schema.Turn) bool {
+	return turn.Authorship != nil && turn.Authorship.Author.Kind == schema.TranscriptAuthorAgent
 }

@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -299,5 +300,117 @@ func TestNewTurnStampsTheKindMessageAndCurrentUTCTime(t *testing.T) {
 	}
 	if turn.Timestamp.Before(before) || turn.Timestamp.After(after) {
 		t.Fatalf("timestamp = %v, want within [%v, %v]", turn.Timestamp, before, after)
+	}
+}
+
+func TestOnlySummariesAndCheckpointsAreCompactions(t *testing.T) {
+	t.Parallel()
+	for kind, want := range map[TurnKind]bool{
+		TurnSummary:     true,
+		TurnCheckpoint:  true,
+		TurnUserInput:   false,
+		TurnAssistant:   false,
+		TurnToolResults: false,
+		TurnSteering:    false,
+	} {
+		if got := kind.IsCompaction(); got != want {
+			t.Errorf("%s.IsCompaction() = %v, want %v", kind, got, want)
+		}
+	}
+}
+
+// TestTurnFieldsStayDeclaredInProjectionOrder enforces the declaration
+// invariant documented on Turn: publicTranscriptLine re-marshals the turn
+// through string-keyed maps, which sort keys alphabetically, so the
+// struct's fields must stay declared in sorted JSON-key order for a
+// projected line to remain byte-identical to the persisted one. The
+// byte-identity fixture pins every key the projection keeps, but the
+// projection-deleted keys (attention_id, attention_resolution,
+// delegate_delivery_commits) are invisible to it, so their order is
+// enforced here, against the declaration itself.
+func TestTurnFieldsStayDeclaredInProjectionOrder(t *testing.T) {
+	src, err := os.ReadFile("turn.go")
+	if err != nil {
+		t.Fatalf("read turn.go: %v", err)
+	}
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "turn.go", src, 0)
+	if err != nil {
+		t.Fatalf("parse turn.go: %v", err)
+	}
+	var keys []string
+	for _, decl := range file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			ts, ok := spec.(*ast.TypeSpec)
+			if !ok || ts.Name.Name != "Turn" {
+				continue
+			}
+			st, ok := ts.Type.(*ast.StructType)
+			if !ok {
+				t.Fatal("Turn declaration is not a struct")
+			}
+			for _, field := range st.Fields.List {
+				if field.Tag == nil || len(field.Names) == 0 {
+					t.Fatalf("Turn field %v lacks a name or json tag", field.Names)
+				}
+				tag, err := strconv.Unquote(field.Tag.Value)
+				if err != nil {
+					t.Fatalf("unquote tag %s: %v", field.Tag.Value, err)
+				}
+				name, _, _ := strings.Cut(reflect.StructTag(tag).Get("json"), ",")
+				if name == "" || name == "-" {
+					continue
+				}
+				keys = append(keys, name)
+			}
+		}
+	}
+	if len(keys) == 0 {
+		t.Fatal("Turn struct not found in turn.go")
+	}
+	if !slices.IsSorted(keys) {
+		sorted := append([]string(nil), keys...)
+		slices.Sort(sorted)
+		t.Fatalf("Turn fields must stay declared in sorted JSON-key order (publicTranscriptLine re-marshals through sorted maps); got %v, want %v", keys, sorted)
+	}
+}
+
+func TestTurnAskResolutionLegacyAndCapturedEvidence(t *testing.T) {
+	t.Parallel()
+	var legacy Turn
+	if err := json.Unmarshal([]byte(`{"kind":"USER_INPUT","answer_to_turn_ids":["ask-turn"]}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy.AskResolution != nil {
+		t.Fatal("legacy turn acquired scoped evidence")
+	}
+	var captured Turn
+	if err := json.Unmarshal([]byte(`{"kind":"STEERING","ask_resolution":{"calls":[{"turnId":"ask-turn","callId":"ask-call"}],"legacy_count":2},"answer_to_turn_ids":[]}`), &captured); err != nil {
+		t.Fatal(err)
+	}
+	if captured.AskResolution == nil || len(captured.AskResolution.Calls) != 1 || captured.AskResolution.Calls[0].TurnID != "ask-turn" || captured.AskResolution.Calls[0].CallID != "ask-call" || captured.AskResolution.LegacyCount != 2 || len(captured.AnswerToTurnIDs) != 0 {
+		t.Fatalf("captured turn=%+v", captured)
+	}
+	data, err := json.Marshal(captured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	var evidence struct {
+		Calls       []map[string]string `json:"calls"`
+		LegacyCount int                 `json:"legacy_count"`
+	}
+	if err := json.Unmarshal(raw["ask_resolution"], &evidence); err != nil {
+		t.Fatal(err)
+	}
+	if len(evidence.Calls) != 1 || evidence.Calls[0]["turnId"] != "ask-turn" || evidence.Calls[0]["callId"] != "ask-call" || evidence.LegacyCount != 2 {
+		t.Fatalf("serialized evidence=%s", raw["ask_resolution"])
 	}
 }

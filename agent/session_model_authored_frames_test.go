@@ -6,8 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -29,7 +32,7 @@ func agentAuthoredUserInput(text string) schema.Turn {
 // humanUserInput is a turn the person typed.
 func humanUserInput(text string) schema.Turn {
 	turn := schema.NewTurn(schema.TurnUserInput, llm.User(text))
-	turn.Authorship = humanTranscriptAuthorship()
+	turn.Authorship = conversation.HumanTranscriptAuthorship()
 	return turn
 }
 
@@ -37,7 +40,7 @@ func humanUserInput(text string) schema.Turn {
 // authorship was stamped: inheritance is proven, the author is not.
 func inheritedUnknownUserInput(text string) schema.Turn {
 	turn := schema.NewTurn(schema.TurnUserInput, llm.User(text))
-	turn.Authorship = inheritedTranscriptAuthorship(nil)
+	turn.Authorship = conversation.InheritedTranscriptAuthorship(nil)
 	return turn
 }
 
@@ -105,7 +108,7 @@ func TestExpandHistoryEscapesModelAuthoredAnswerFrames(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			stored := tc.turn.Message.Text()
-			projected := expandHistory([]schema.Turn{tc.turn}, replayScope{})
+			projected := replay.Expand([]schema.Turn{tc.turn}, replay.Scope{})
 			if len(projected) != 1 {
 				t.Fatalf("expanded %d messages, want 1: %+v", len(projected), projected)
 			}
@@ -181,7 +184,7 @@ func TestExpandHistoryEscapesModelAuthoredNotificationFrames(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			projected := expandHistory([]schema.Turn{tc.turn}, replayScope{})
+			projected := replay.Expand([]schema.Turn{tc.turn}, replay.Scope{})
 			if len(projected) != 1 {
 				t.Fatalf("expanded %d messages, want 1: %+v", len(projected), projected)
 			}
@@ -213,7 +216,7 @@ func TestExpandHistoryFramesAgentSessionTask(t *testing.T) {
 	turn := agentAuthoredUserInput(task)
 	turn.Actor = &actor
 
-	projected := expandHistory([]schema.Turn{turn}, replayScope{})
+	projected := replay.Expand([]schema.Turn{turn}, replay.Scope{})
 	if len(projected) != 1 {
 		t.Fatalf("expanded %d messages, want 1: %+v", len(projected), projected)
 	}
@@ -237,7 +240,7 @@ func TestExpandHistoryFramesAgentSessionTask(t *testing.T) {
 	if after := turn.Message.Text(); after != task {
 		t.Fatalf("stored turn = %q, want the assigning agent's task %q verbatim", after, task)
 	}
-	replay := expandHistory([]schema.Turn{turn}, replayScope{})
+	replay := replay.Expand([]schema.Turn{turn}, replay.Scope{})
 	if len(replay) != 1 || replay[0].Text() != got || len(replay[0].Content) != 1 || replay[0].Content[0].Machinery != projected[0].Content[0].Machinery {
 		t.Fatalf("replayed %+v, want the same message as the first projection", replay)
 	}
@@ -263,7 +266,7 @@ func TestExpandHistoryFramesAgentSessionTaskOnlyForAgentActor(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			projected := expandHistory([]schema.Turn{tc.turn}, replayScope{})
+			projected := replay.Expand([]schema.Turn{tc.turn}, replay.Scope{})
 			if len(projected) != 1 {
 				t.Fatalf("expanded %d messages, want 1: %+v", len(projected), projected)
 			}
@@ -291,7 +294,7 @@ func TestExpandHistoryKeepsHumanAnswerFramesVerbatim(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			provenance := turn.Message.Text()
-			got := expandHistory([]schema.Turn{turn}, replayScope{})
+			got := replay.Expand([]schema.Turn{turn}, replay.Scope{})
 			if len(got) != 1 {
 				t.Fatalf("expanded %d messages, want 1: %+v", len(got), got)
 			}
@@ -314,7 +317,7 @@ func TestExpandHistoryEscapesNoteHandoffOpeners(t *testing.T) {
 	handoff := schema.NewTurn(schema.TurnSteering, llm.User(stored))
 	handoff.SteeringKind = events.SteeringKindNoteHandoff
 
-	projected := expandHistory([]schema.Turn{handoff}, replayScope{})
+	projected := replay.Expand([]schema.Turn{handoff}, replay.Scope{})
 	if len(projected) != 1 {
 		t.Fatalf("expanded %d messages, want 1: %+v", len(projected), projected)
 	}
@@ -406,7 +409,7 @@ func TestExpandHistoryEscapesModelAuthoredBodiesInsideCompactionArtifact(t *test
 		if want == provenance {
 			t.Fatalf("%s fixture exercises no escape: the projection equals the stored bytes", artifact.name)
 		}
-		projected := expandHistory([]schema.Turn{artifact.store}, replayScope{})
+		projected := replay.Expand([]schema.Turn{artifact.store}, replay.Scope{})
 		if len(projected) != 1 {
 			t.Fatalf("expanded %d messages, want 1: %+v", len(projected), projected)
 		}
@@ -434,31 +437,6 @@ func withBodyEscaped(t *testing.T, text, body, escaped string) string {
 		t.Fatalf("fixture's escaped body equals its raw form: %q", body)
 	}
 	return strings.Replace(text, body, escaped, 1)
-}
-
-// TestTurnResolvesAskBoundaryRejectsAgentAuthoredInput covers which turns count
-// as the person answering a pending question: an input an agent session
-// recorded is not a reply, so it cannot settle the ask.
-func TestTurnResolvesAskBoundaryRejectsAgentAuthoredInput(t *testing.T) {
-	t.Parallel()
-	for name, tc := range map[string]struct {
-		turn schema.Turn
-		want bool
-	}{
-		"agent authorship": {turn: agentAuthoredUserInput("delegated assignment"), want: false},
-		"human authorship": {turn: humanUserInput("yes, ship it"), want: true},
-		"nil authorship":   {turn: schema.NewTurn(schema.TurnUserInput, llm.User("yes, ship it")), want: true},
-		// The fork's inherited copy of an unstamped reply is still the reply
-		// that settles the ask, on the same predicate replay keeps it by.
-		"inherited unknown authorship": {turn: inheritedUnknownUserInput("yes, ship it"), want: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if got := turnResolvesAskBoundary(tc.turn, nil); got != tc.want {
-				t.Fatalf("turnResolvesAskBoundary(%s) = %t, want %t", tc.turn.Kind, got, tc.want)
-			}
-		})
-	}
 }
 
 // TestExpandHistoryEscapesSummarizerProseAfterACheckpointFoldsIt replays what
@@ -535,7 +513,7 @@ func TestExpandHistoryEscapesSummarizerProseAfterACheckpointFoldsIt(t *testing.T
 	}
 
 	want := withBodyEscaped(t, stored, reply, escapedReply)
-	projected := expandHistory([]schema.Turn{foldedCheckpoint}, replayScope{})
+	projected := replay.Expand([]schema.Turn{foldedCheckpoint}, replay.Scope{})
 	if len(projected) != 1 {
 		t.Fatalf("expanded %d messages, want 1: %+v", len(projected), projected)
 	}
@@ -578,7 +556,7 @@ func TestExpandHistoryEscapesSummarizerProseAfterACheckpointFoldsIt(t *testing.T
 		t.Fatalf("the second checkpoint does not carry the person's message:\n%s", refolded)
 	}
 	wantRefolded := withBodyEscaped(t, refolded, reply, escapedReply)
-	projected = expandHistory([]schema.Turn{refoldedCheckpoint}, replayScope{})
+	projected = replay.Expand([]schema.Turn{refoldedCheckpoint}, replay.Scope{})
 	if len(projected) != 1 {
 		t.Fatalf("expanded %d messages, want 1: %+v", len(projected), projected)
 	}

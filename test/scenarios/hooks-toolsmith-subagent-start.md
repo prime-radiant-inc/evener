@@ -26,10 +26,10 @@ command, stdin, and the `hookSpecificOutput` return — end to end.
 ### Loading mechanism (how a hooks.json reaches a live session)
 
 `evener` (the CLI) takes a repeatable `--plugin-dir <dir>` flag
-(`cmd/evener/main.go:367`). Each `<dir>` is a plugin ROOT: it must contain
+(`cmd/evener/launch_flags.go#registerLaunchFlags`). Each `<dir>` is a plugin ROOT: it must contain
 `.claude-plugin/plugin.json` (or `.codex-plugin/plugin.json`), and hooks are
-read from `<dir>/hooks/hooks.json` by default (`agent/plugin/plugin.go`
-`Load` → `agent/plugin/hooks.go` `discoverPluginHooksDiag`). The hooks.json
+read from `<dir>/hooks/hooks.json` by default (`agent/plugin/plugin.go#Load`
+→ `agent/plugin/hooks.go#discoverPluginHooksDiag`). The hooks.json
 uses the Claude wrapper shape
 `{"hooks": {"SubagentStart": [ {"matcher": ..., "hooks": [...]} ]}}`.
 
@@ -40,8 +40,8 @@ The real toolsmith plugin declares two hooks in its `hooks/hooks.json`:
 
 Both run `"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd" inject <Event>` with
 `"shell": "bash"`. `${CLAUDE_PLUGIN_ROOT}` expands to the plugin root
-(`agent/plugin/hooks.go:324`), and a command with no `args` is shell-form
-(`agent/internal/hooks/command_runtime.go:209`). `hooks/run-hook.cmd` execs
+(`agent/plugin/hooks.go#parsePluginHooksDiagWithSource`), and a command with no `args` is shell-form
+(`agent/internal/hooks/command_runtime.go#prepareCommandHookInvocation`). `hooks/run-hook.cmd` execs
 `hooks/inject` with the event name; `inject` reads the hook's JSON input
 from stdin, skips the toolsmith agent itself, and prints
 
@@ -50,10 +50,10 @@ from stdin, skips the toolsmith agent itself, and prints
 ```
 
 on stdout with exit 0. evener parses `additionalContext` as model context
-(`agent/internal/hooks/hooks.go:437`), and the `SubagentStart` dispatch site
+(`agent/internal/hooks/hooks.go#parseHookOutput`), and the `SubagentStart` dispatch site
 delivers it to the CHILD as a `hook-context` steering turn
-(`agent/subagents.go:1783-1803` `runSubagentStartHook` → `deliverHookContext`,
-`agent/session_queue.go:383`), wrapped in `<SYSTEM-REMINDER>…</SYSTEM-REMINDER>`.
+(`agent/subagents.go#runSubagentStartHook` → `agent/session_queue.go#deliverHookContext`),
+wrapped in `<SYSTEM-REMINDER>…</SYSTEM-REMINDER>`.
 So the child's first conversation request carries the text. The plugin's
 `SessionStart` hook prints the same text, so with the unmodified plugin you
 cannot tell which event delivered it; step 6 is the control that isolates
@@ -267,7 +267,7 @@ turn kind `HOOK_COMPLETED`); the child's transcript has the delivered
     `plugin "toolsmith" declares a hook for the reserved event "SubagentStart", which evener does not yet fire; this hook will not run`.
   - `grep -c '"event":"SubagentStart"'` is 0 → the warning is gone but nothing
     fires: the `runSubagentStartHook` call site
-    (`agent/subagents.go:1739` `launchSubagentRun`) is gone, or the matcher
+    (`agent/subagents.go#launchSubagentRun`) is gone, or the matcher
     stopped matching `subagent`/`default` (the unnamed delegate reports
     `subagent`; matcher `.*` covers it).
   - `HOOK_START` present with a non-zero `exit_code` or a spawn error → the
@@ -275,8 +275,8 @@ turn kind `HOOK_COMPLETED`); the child's transcript has the delivered
     itself always exits 0, so a non-zero exit is evener's spawn failing.
   - The child's first POST does NOT contain `don't write your own helper
     tools` → the hook ran but its `hookSpecificOutput.additionalContext`
-    was dropped before delivery: check `agent/internal/hooks/hooks.go:437`
-    (parse) and `agent/subagents.go:1794-1803` (deliver).
+    was dropped before delivery: check `agent/internal/hooks/hooks.go#parseHookOutput`
+    and `agent/subagents.go#runSubagentStartHook`.
   - No child session at all (`grep -l '"is_subagent":true'` finds nothing) →
     the delegate never spawned; the run was not in a git repo (see Sharp
     edges), so the assertion is untested rather than failed.
@@ -305,7 +305,7 @@ because `--state-dir` points into `$WORK`.
 - **Say nothing about `agent_type`.** A plugin agent is matched by its
   catalog key (`toolsmith:toolsmith`). This card uses an unnamed delegate,
   whose `SubagentStart` matcher target is `subagent`
-  (`subagentHookAgentType`, `agent/subagents.go:731`), which the plugin's
+  (`agent/subagents.go#subagentHookAgentType`), which the plugin's
   `.*` matcher covers. Naming `agent_type` in the prompt invites a model to
   send `"default"`, which is accepted and resolves to `subagent`; leaving it
   out is simpler and gives the same matcher target.
@@ -337,8 +337,8 @@ because `--state-dir` points into `$WORK`.
   `additionalContext`, so the child carries two identical
   `<SYSTEM-REMINDER>` steering turns. That is expected, and step 6 isolates
   `SubagentStart` as the one that delivers on a delegate launch. The dedup in
-  `runSubagentStartHook` (`hookContextAlreadyPresent`,
-  `agent/subagents.go:1845`) compares against the child's history at launch
+  `runSubagentStartHook` (`agent/subagents.go#hookContextAlreadyPresent`)
+  compares against the child's history at launch
   time; both deliveries here happen on the launch path itself, so both land.
 - **`--verbose` is required for the `HOOK_START`/`HOOK_END` evidence.** The
   hook events are not emitted without it. The warning, by contrast, also

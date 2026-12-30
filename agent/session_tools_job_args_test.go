@@ -1,50 +1,13 @@
 package agent
 
 import (
-	"math"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
-// The job tools build their list and integer arguments on the shared tool
-// decoders; these tables pin the wrapper behavior each tool relies on.
-
-func TestWatchIntArg(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name    string
-		args    map[string]any
-		want    int
-		present bool
-		wantErr bool
-	}{
-		{name: "absent", args: map[string]any{}},
-		{name: "null", args: map[string]any{"k": nil}},
-		{name: "float whole", args: map[string]any{"k": 4.0}, want: 4, present: true},
-		{name: "native int", args: map[string]any{"k": 4}, want: 4, present: true},
-		{name: "negative", args: map[string]any{"k": -2.0}, want: -2, present: true},
-		{name: "fractional", args: map[string]any{"k": 1.5}, wantErr: true},
-		{name: "nan", args: map[string]any{"k": math.NaN()}, wantErr: true},
-		{name: "string", args: map[string]any{"k": "3"}, wantErr: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, present, err := watchIntArg(tt.args, "k")
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
-			}
-			if got != tt.want || present != tt.present {
-				t.Fatalf("got (%d, %v), want (%d, %v)", got, present, tt.want, tt.present)
-			}
-		})
-	}
-}
-
-// The three list helpers differ in one detail a consolidation must keep:
-// stringArrayArg reads null as absent, while the status and type helpers
-// reject it.
+// Watch events treat null as absent. Job status and type lists reject it.
 func TestStringListArgs(t *testing.T) {
 	t.Parallel()
 
@@ -68,12 +31,16 @@ func TestStringListArgs(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			strs, err := stringArrayArg(tt.args, "k")
-			if (err != nil) != tt.wantStrErr {
-				t.Fatalf("stringArrayArg err = %v, wantErr %v", err, tt.wantStrErr)
+			args := map[string]any{"operation": "create", "source": "parent"}
+			if events, ok := tt.args["k"]; ok {
+				args["events"] = events
 			}
-			if err == nil && len(strs) != tt.wantLen {
-				t.Fatalf("stringArrayArg len = %d, want %d", len(strs), tt.wantLen)
+			request, err := watch.Parse(args)
+			if (err != nil) != tt.wantStrErr {
+				t.Fatalf("watch.Parse err = %v, wantErr %v", err, tt.wantStrErr)
+			}
+			if err == nil && len(request.Events) != tt.wantLen {
+				t.Fatalf("watch events len = %d, want %d", len(request.Events), tt.wantLen)
 			}
 			statuses, err := jobStatusArrayArg(tt.args, "k")
 			if (err != nil) != tt.wantStatErr {

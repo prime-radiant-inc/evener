@@ -129,6 +129,8 @@ If the session's model can't read an image a tool returns, Evener can ask a mode
 
 If a provider rejects a JPEG's color format, Evener retries with a converted copy and warns you if colors may be off. Your original is unchanged.
 
+If the provider says the images together exceed its byte limit, Evener retries without older tool images, oldest first. It keeps your attachments, the newest tool image and the tool text. Evener tells you when it recovers and marks omitted images for the model. The transcript keeps the originals. If the images still don't fit, you see the provider's byte counts.
+
 If a model refuses images altogether, Evener won't silently drop one you just sent. Switch to a model that reads images.
 
 <a id="responses-function-call-identity"></a>

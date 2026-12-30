@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // TestDelegateShellRepairProducesWatchEndNoticeForFinishOnlyPrefix covers the
@@ -204,7 +205,7 @@ func TestDelegateShellRepairPreservesPendingOutputMatchFrameFromFinishOnlyPrefix
 		WatchID:                 "watch-shell",
 		WatchTarget:             "job-shell",
 		ResolvedWatchedIdentity: "job-shell",
-		ResolvedSendTo:          runtimeMessageAliasCaller,
+		ResolvedSendTo:          watch.Caller,
 		WatchGeneration:         "watch-generation",
 	}
 	appendDelegateShellEventsAt(t, path,
@@ -225,7 +226,7 @@ func TestDelegateShellRepairPreservesPendingOutputMatchFrameFromFinishOnlyPrefix
 				OwnerSessionID:   "child-dlg_target",
 				VisibleSessionID: "child-dlg_target",
 				Target:           "job-shell",
-				SendTo:           runtimeMessageAliasCaller,
+				SendTo:           watch.Caller,
 				ConfigHash:       "hash",
 				Condition:        "output_match",
 			},

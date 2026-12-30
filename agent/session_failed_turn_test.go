@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -144,14 +146,14 @@ func TestExpandHistoryDropsFailedTurns(t *testing.T) {
 		schema.NewTurn(schema.TurnUserInput, llm.User("still there?")),
 	}
 
-	msgs := expandHistory(history, replayScope{})
+	msgs := replay.Expand(history, replay.Scope{})
 
 	if len(msgs) != 2 {
-		t.Fatalf("expandHistory produced %d messages, want 2 (the failure marker must be dropped)", len(msgs))
+		t.Fatalf("replay.Expand produced %d messages, want 2 (the failure marker must be dropped)", len(msgs))
 	}
 	for _, m := range msgs {
 		if m.Text() == "provider error: access denied" {
-			t.Fatal("expandHistory sent the failure marker to the model")
+			t.Fatal("replay.Expand sent the failure marker to the model")
 		}
 	}
 }

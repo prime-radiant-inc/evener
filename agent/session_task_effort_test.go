@@ -97,27 +97,6 @@ func requireTaskHandlerError(t *testing.T, req llm.Request, callID string) {
 	t.Fatalf("request has no task_list result for %s", callID)
 }
 
-func TestValidateTaskEffortNormalizesCanonicalValues(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, input, want string
-	}{
-		{name: "canonical", input: " HIGH ", want: "high"},
-		{name: "inherit", input: " InHerIt ", want: ""},
-		{name: "explicit off", input: " none ", want: "none"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := validateTaskEffort(tc.input)
-			if err != nil {
-				t.Fatalf("validateTaskEffort(%q): %v", tc.input, err)
-			}
-			if got != tc.want {
-				t.Fatalf("validateTaskEffort(%q) = %q, want %q", tc.input, got, tc.want)
-			}
-		})
-	}
-}
-
 func requestEfforts(t *testing.T, reqs []llm.Request) []string {
 	t.Helper()
 	out := make([]string, len(reqs))

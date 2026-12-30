@@ -21,9 +21,9 @@ import (
 
 	"github.com/pdfcpu/pdfcpu/pkg/api"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
-	"golang.org/x/image/bmp"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
@@ -144,50 +144,6 @@ func TestReadFileFlattensOverCapAnimatedGIF(t *testing.T) {
 	}
 }
 
-// A small BMP is re-encoded to PNG at the same pixel dimensions, so read_file
-// must not claim coordinates moved: it emits no "multiply coordinates by 1.00"
-// note for an image that was only format-converted.
-func TestReadFileSmallBMPReencodeHasNoCoordinateNote(t *testing.T) {
-	t.Parallel()
-	var bitmap bytes.Buffer
-	if err := bmp.Encode(&bitmap, readFileMediaImage(100, 100)); err != nil {
-		t.Fatalf("encode BMP fixture: %v", err)
-	}
-	payload := "[image: small.bmp]\n" + base64.StdEncoding.EncodeToString(bitmap.Bytes())
-	tracked := 0
-	guard := readGuard{
-		trackRead:              func(string) { tracked++ },
-		readBeforeWriteWarning: func(string) string { return "" },
-	}
-	v, err := execFileReadWith(context.Background(), map[string]any{"file_path": "small.bmp"}, guard,
-		func(string, *int, *int) (string, execenv.ReadFileMeta, error) {
-			return payload, execenv.ReadFileMeta{}, nil
-		})
-	if err != nil {
-		t.Fatalf("read_file(small.bmp): %v", err)
-	}
-	if tracked != 1 {
-		t.Fatalf("read_file tracked %d reads, want 1", tracked)
-	}
-	img, ok := v.(tool.ImageResult)
-	if !ok {
-		t.Fatalf("read_file(small.bmp) returned %T, want tool.ImageResult", v)
-	}
-	if img.MediaType != "image/png" {
-		t.Fatalf("prepared media type = %q, want image/png", img.MediaType)
-	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(img.Data))
-	if err != nil {
-		t.Fatalf("returned image bytes do not decode: %v", err)
-	}
-	if cfg.Width != 100 || cfg.Height != 100 {
-		t.Fatalf("returned image decodes to %dx%d, want 100x100 (dimensions unchanged)", cfg.Width, cfg.Height)
-	}
-	if strings.Contains(img.Text, "multiply coordinates") || strings.Contains(img.Text, "1.00") {
-		t.Fatalf("small BMP re-encode emitted a coordinate note: %q", img.Text)
-	}
-}
-
 // readFileMediaPDF builds a valid PDF with pageCount empty pages in memory and
 // returns its bytes plus the [document: ...] envelope execenv produces for a
 // PDF read, so PDF tests need no external binary fixture.
@@ -247,11 +203,11 @@ func readFilePDFPages(t *testing.T, raw []byte, pages string) (tool.ExecResult, 
 	payload := fmt.Sprintf("[document: pdf, %d bytes, base64 data follows]\n%s",
 		len(raw), base64.StdEncoding.EncodeToString(raw))
 	tracked := 0
-	guard := readGuard{
-		trackRead:              func(string) { tracked++ },
-		readBeforeWriteWarning: func(string) string { return "" },
+	guard := filetool.Tracker{
+		TrackRead:              func(string) { tracked++ },
+		ReadBeforeWriteWarning: func(string) string { return "" },
 	}
-	v, err := execFileReadWith(context.Background(), map[string]any{
+	v, err := filetool.ReadWith(context.Background(), map[string]any{
 		"file_path":     "manual.pdf",
 		"pages":         pages,
 		"vision_prompt": "inspect",
@@ -365,45 +321,6 @@ func TestReadFilePDFPagesAndRepeatTracking(t *testing.T) {
 		}
 	})
 
-	t.Run("pages on non-PDF files is refused before tracking", func(t *testing.T) {
-		pngPayload := "[image: pic.png]\n" + base64.StdEncoding.EncodeToString(validPNGFixture(t))
-		for _, tc := range []struct{ name, path, payload string }{
-			{name: "text", path: "notes.txt", payload: "1\tplain text\n"},
-			{name: "image", path: "pic.png", payload: pngPayload},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				tracked := 0
-				guard := readGuard{
-					trackRead:              func(string) { tracked++ },
-					readBeforeWriteWarning: func(string) string { return "" },
-				}
-				read := func(string, *int, *int) (string, execenv.ReadFileMeta, error) {
-					return tc.payload, execenv.ReadFileMeta{}, nil
-				}
-				v, err := execFileReadWith(context.Background(), map[string]any{
-					"file_path": tc.path,
-					"pages":     "1-2",
-				}, guard, read)
-				if err == nil {
-					t.Fatalf("read_file(pages 1-2 on %s) succeeded with %T; want an error", tc.path, v)
-				}
-				if tracked != 0 {
-					t.Fatalf("rejected pages call on %s tracked the read %d times; want 0 (read-before-write must not be satisfied)", tc.path, tracked)
-				}
-
-				// Control: the same payload without pages succeeds and tracks,
-				// so the zero above is the rejection and not a dead guard.
-				if _, err := execFileReadWith(context.Background(), map[string]any{
-					"file_path": tc.path,
-				}, guard, read); err != nil {
-					t.Fatalf("read_file(%s) without pages: %v", tc.path, err)
-				}
-				if tracked != 1 {
-					t.Fatalf("control read of %s tracked %d times, want 1", tc.path, tracked)
-				}
-			})
-		}
-	})
 }
 
 // TestReadFilePDFPagesViaSessionExecTool proves the advertised read_file schema

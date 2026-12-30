@@ -20,10 +20,9 @@ import (
 
 // FuzzStatefulSessionToolsProgram drives the real root-session registry for
 // communicate, ask_user, update_goal, and compact_context, plus restore,
-// round-persistence, runtime-registry, and vision-request contracts. It keeps
-// the LLM boundary scripted, uses a fake clock, and supplies a DenyEnv, so
-// handlers run through the same Session-owned state as production without
-// filesystem, process, provider, or network effects.
+// round persistence, job transcript reads, runtime registry, and vision
+// requests. It uses a scripted provider, a fake clock, and a DenyEnv. Job
+// journal and output fixtures live under the test's temporary directory.
 func FuzzStatefulSessionToolsProgram(f *testing.F) {
 	for _, seed := range [][]byte{
 		nil,
@@ -33,6 +32,9 @@ func FuzzStatefulSessionToolsProgram(f *testing.F) {
 		{5, 8, 13, 21, 34},
 		{255, 0, 255, 0, 255, 0},
 		{255, 1, 0, 255, 2, 3},
+		{1, 2, 3},
+		{5, 8, 13, 21},
+		{255, 0, 255, 0},
 	} {
 		f.Add(seed)
 	}
@@ -40,6 +42,7 @@ func FuzzStatefulSessionToolsProgram(f *testing.F) {
 	f.Fuzz(func(t *testing.T, program []byte) {
 		stmRunRestoreContracts(t, program)
 		stmRunRoundContracts(t, program)
+		stmRunJobTranscriptContracts(t, program)
 		first := stpRun(t, program)
 		second := stpRun(t, program)
 		if first != second {

@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/tool/repair"
-	taskpkg "primeradiant.com/evener/agent/task"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/llm"
 )
 
@@ -31,15 +31,9 @@ func TestDecodeMemoryEditsRejectsANonBooleanReplaceAll(t *testing.T) {
 	}
 }
 
-func TestFormatTaskUpdatesNamesTheIDOfAnUpdateWithoutAStatus(t *testing.T) {
-	if got := formatTaskUpdates([]taskpkg.TaskUpdate{{ID: 7}}); got != "7" {
-		t.Fatalf("statusless update = %q, want its id", got)
-	}
-}
-
 func TestPrepareToolCallForAnUnknownToolSynthesizesAnIDAndReportsTheError(t *testing.T) {
 	call := llm.ToolCallData{Arguments: []byte(`{"x":1}`)}
-	got := prepareToolCall(call, nil, []string{"known"}, "missing", "communicate", "")
+	got := toolexec.PrepareToolCall(call, nil, []string{"known"}, "missing", "communicate", "")
 	if got.Call.ID == "" {
 		t.Fatal("a call without an id was left without one")
 	}
@@ -49,8 +43,8 @@ func TestPrepareToolCallForAnUnknownToolSynthesizesAnIDAndReportsTheError(t *tes
 }
 
 func TestChangeStringsEncodeKindFieldAndDetail(t *testing.T) {
-	got := changeStrings([]repair.Change{{Kind: repair.ChangeKind("fixture"), Field: "x", Detail: "y"}})
+	got := toolexec.ChangeStrings([]repair.Change{{Kind: repair.ChangeKind("fixture"), Field: "x", Detail: "y"}})
 	if len(got) != 1 || got[0] != "fixture:x:y" {
-		t.Fatalf("changeStrings = %q, want kind:field:detail", got)
+		t.Fatalf("toolexec.ChangeStrings = %q, want kind:field:detail", got)
 	}
 }

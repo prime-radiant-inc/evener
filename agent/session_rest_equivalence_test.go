@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/llm"
 )
 
@@ -25,7 +26,7 @@ func TestRestingStateLiveMatchesRestore(t *testing.T) {
 			return quietYieldResponse("rest-wait", `{"content":"waiting on timer","next":"log_quietly_and_end_turn"}`)
 		}},
 		{name: "ask_user", step: func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid()))
+			return agenttest.ToolCallResponse(agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid()))
 		}},
 	}
 	// Each prelude is a first input that leaves the session resting somewhere,
@@ -50,7 +51,7 @@ func TestRestingStateLiveMatchesRestore(t *testing.T) {
 					// something can wake the session; arm a timer so every scripted
 					// ending is admitted. The watch does not affect the settle state
 					// this test compares.
-					if _, err := sess.jobManager.configureWatch(watchArgs{Target: runtimeMessageAliasCaller, Source: "self", AfterSeconds: 3600}); err != nil {
+					if _, err := sess.jobManager.configureWatch(watch.Request{Target: watch.Caller, Source: "self", AfterSeconds: 3600}); err != nil {
 						t.Fatal(err)
 					}
 					inputs := []string{"final input"}

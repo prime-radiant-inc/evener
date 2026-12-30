@@ -1,9 +1,15 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, act as hookAct, render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { act, useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { Chevron } from "../chevron";
-import { beginDisclosureBaseline, resetDisclosureStoreForTests, setDisclosureOpen } from "./disclosureStore";
+import {
+  beginDisclosureBaseline,
+  isDisclosureOpen,
+  resetDisclosureStoreForTests,
+  setDisclosureOpen,
+  toggleDisclosure,
+} from "./disclosureStore";
 import { Disclosure } from "./index";
 
 // jsdom runs no animations, so A6's motion can only be asserted at the
@@ -36,6 +42,23 @@ test("starts collapsed by default; clicking the summary expands", () => {
   expect(screen.queryByText("Body")).toBeNull();
   fireEvent.click(screen.getByText("Head"));
   expect(screen.getByText("Body")).toBeTruthy();
+});
+
+// The package tests createDisclosureStore directly. The web adapter must
+// also re-render subscribers when the store changes.
+test("the hook re-renders when the store changes", async () => {
+  const { result } = renderHook(() => isDisclosureOpen("a", false));
+  expect(result.current).toBe(false);
+
+  await hookAct(async () => {
+    setDisclosureOpen("a", true);
+  });
+  expect(result.current).toBe(true);
+
+  await hookAct(async () => {
+    toggleDisclosure("a", false);
+  });
+  expect(result.current).toBe(false);
 });
 
 test("open state survives remount because it lives in the store", () => {

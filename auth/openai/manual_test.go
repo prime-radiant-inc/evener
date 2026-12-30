@@ -19,24 +19,28 @@ func TestParseRedirectURLExtractsCodeAndState(t *testing.T) {
 	}
 }
 
-func TestParseRedirectURLRejectsMissingCode(t *testing.T) {
-	_, _, err := ParseRedirectURL("http://127.0.0.1:1455/callback?state=expected-state")
+func requireRedirectError(t *testing.T, rawURL string, want error) {
+	t.Helper()
+	_, _, err := ParseRedirectURL(rawURL)
 	if err == nil {
-		t.Fatal("ParseRedirectURL() error = nil, want missing code error")
+		t.Fatalf("ParseRedirectURL(%q) error = nil, want %v", rawURL, want)
 	}
-	if !errors.Is(err, ErrMissingCode) {
-		t.Fatalf("ParseRedirectURL() error = %v, want ErrMissingCode", err)
+	if !errors.Is(err, want) {
+		t.Fatalf("ParseRedirectURL(%q) error = %v, want %v", rawURL, err, want)
 	}
 }
 
+func TestParseRedirectURLRejectsMissingCode(t *testing.T) {
+	requireRedirectError(t, "http://127.0.0.1:1455/callback?state=expected-state", ErrMissingCode)
+}
+
 func TestParseRedirectURLRejectsInvalidURLShape(t *testing.T) {
-	_, _, err := ParseRedirectURL("http://%")
-	if err == nil {
-		t.Fatal("ParseRedirectURL() error = nil, want invalid URL error")
-	}
-	if !errors.Is(err, ErrInvalidRedirectURL) {
-		t.Fatalf("ParseRedirectURL() error = %v, want ErrInvalidRedirectURL", err)
-	}
+	requireRedirectError(t, "http://%", ErrInvalidRedirectURL)
+}
+
+func TestParseRedirectURLRejectsUnparseableInput(t *testing.T) {
+	// A raw control character makes url.Parse fail before the scheme/host checks.
+	requireRedirectError(t, "http://example.com/\x7f?code=c", ErrInvalidRedirectURL)
 }
 
 func TestValidateStateAcceptsMatchingState(t *testing.T) {
@@ -52,5 +56,14 @@ func TestValidateStateRejectsMismatchedState(t *testing.T) {
 	}
 	if !errors.Is(err, ErrStateMismatch) {
 		t.Fatalf("ValidateState() error = %v, want ErrStateMismatch", err)
+	}
+}
+
+func TestValidateStateRejectsEmptyReturnedState(t *testing.T) {
+	if err := ValidateState("expected", ""); !errors.Is(err, ErrStateMismatch) {
+		t.Fatalf("ValidateState(expected, \"\") = %v, want ErrStateMismatch", err)
+	}
+	if err := ValidateState("", "returned"); !errors.Is(err, ErrStateMismatch) {
+		t.Fatalf("ValidateState(\"\", returned) = %v, want ErrStateMismatch", err)
 	}
 }

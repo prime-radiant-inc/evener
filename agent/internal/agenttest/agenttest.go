@@ -40,6 +40,15 @@ type FakeAdapter struct {
 	requests []llm.Request
 }
 
+// OpenAIClient registers the scripted adapter for sessions using an OpenAI profile.
+func OpenAIClient(steps ...func(llm.Request) llm.Response) (*llm.Client, *FakeAdapter) {
+	model := &FakeAdapter{Provider: "openai"}
+	model.SetSteps(steps)
+	client := llm.NewClient()
+	client.Register(model)
+	return client, model
+}
+
 // Name reports the provider name the adapter answers to.
 func (a *FakeAdapter) Name() string { return a.Provider }
 
@@ -102,6 +111,16 @@ func (a *FakeAdapter) Requests() []llm.Request {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return append([]llm.Request{}, a.requests...)
+}
+
+// RequestContainsUserMarker checks only user messages, excluding assistant and tool echoes.
+func RequestContainsUserMarker(req llm.Request, marker string) bool {
+	for _, msg := range req.Messages {
+		if msg.Role == llm.RoleUser && strings.Contains(msg.Text(), marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // ModelTrackingAdapter is a non-streaming adapter that records the model and

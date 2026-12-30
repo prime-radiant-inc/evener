@@ -185,6 +185,6 @@ current reference.
   `cmd/evener-hub/internal/hubcore` for identity, connection reuse,
   and partial data. Check `TestRosterCarriesRunningJobsDefensively`
   when changing job projection.
-- In the installed frontend run `npm run test:unit -- /notifications/ /notifications.test.tsx /prefs.test.ts /Rail.statusJourney.test.tsx`
+- In the installed frontend run `npm run test:unit -- /notifications/ /notifications.test.tsx /prefs.test.ts /Rail.liveBands.test.tsx`
   to check permissions, focus, reconnects, and parent status after
   a child fails.

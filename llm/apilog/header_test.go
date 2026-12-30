@@ -82,3 +82,46 @@ func TestEncodedHeaderRejectsAnUndecodableValue(t *testing.T) {
 		t.Fatalf("decoded header = %v, want the round-tripped value", ok)
 	}
 }
+
+func requireInvalidHeaderValue(t *testing.T, value EncodedHeaderValue) {
+	t.Helper()
+	if _, err := DecodeHeaderValue(value); err == nil {
+		t.Fatalf("DecodeHeaderValue accepted %+v", value)
+	}
+}
+
+func TestDecodeHeaderValueInvalidUTF8(t *testing.T) {
+	t.Parallel()
+	requireInvalidHeaderValue(t, EncodedHeaderValue{Encoding: BodyUTF8, Data: "\xff\xfe", ByteCount: 2})
+}
+
+func TestDecodeHeaderValueBase64Error(t *testing.T) {
+	t.Parallel()
+	requireInvalidHeaderValue(t, EncodedHeaderValue{Encoding: BodyBase64, Data: "not-valid-base64!!!", ByteCount: 14})
+}
+
+func TestDecodeHeaderValueUnknownEncoding(t *testing.T) {
+	t.Parallel()
+	requireInvalidHeaderValue(t, EncodedHeaderValue{Encoding: "unknown"})
+}
+
+func TestEncodedHeaderUnmarshalJSONNil(t *testing.T) {
+	t.Parallel()
+	var h EncodedHeader
+	if err := h.UnmarshalJSON([]byte("null")); err != nil {
+		t.Fatalf("UnmarshalJSON(null): %v", err)
+	}
+	if h != nil {
+		t.Fatal("null should produce nil header")
+	}
+}
+
+func TestEncodedHeaderUnmarshalJSONDecodeError(t *testing.T) {
+	t.Parallel()
+	var h EncodedHeader
+	// A valid JSON map with an invalid header value (wrong encoding).
+	data := []byte(`{"X-Bad":[{"encoding":"bogus","data":"","byte_count":0}]}`)
+	if err := h.UnmarshalJSON(data); err == nil {
+		t.Fatal("invalid header value should error on UnmarshalJSON")
+	}
+}

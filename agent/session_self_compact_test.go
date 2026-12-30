@@ -12,10 +12,12 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -371,7 +373,7 @@ func TestApplyPendingForceCompact_NoRequest_NoOp(t *testing.T) {
 // compact_context tool, run at every round tail (session_lifecycle.go) — runs
 // the identical ForceCompact fold as the content-filter retry path
 // (handleModelError's modelErrorContentFilterRetry, already fixed) but was
-// never wired to the paired boundary shrink, so turnBoundaries.inFlight silently
+// never wired to the paired boundary shrink, so replay.Boundaries.InFlight silently
 // drifted right every time an agent self-compacted mid-turn via
 // compact_context — the exact symptom issue #634 was filed to eliminate,
 // reachable through a third path. Ground-truthed the same way as the
@@ -396,7 +398,7 @@ func testApplyPendingForceCompactAdjustsBaseline(t *testing.T, withGoalSteering 
 	baselineIdx := len(preHistory) - 3 // last 3 turns simulate the in-flight turn
 	baselineText := preHistory[baselineIdx].Message.Text()
 	s.mu.Lock()
-	s.turnBoundaries.inFlight = baselineIdx
+	s.turnBoundaries.InFlight = baselineIdx
 	s.mu.Unlock()
 
 	if err := s.requestForceCompact("drop the file dumps"); err != nil {
@@ -414,11 +416,11 @@ func testApplyPendingForceCompactAdjustsBaseline(t *testing.T, withGoalSteering 
 	}
 
 	s.mu.Lock()
-	gotBaseline := s.turnBoundaries.inFlight
+	gotBaseline := s.turnBoundaries.InFlight
 	s.mu.Unlock()
 
 	if gotBaseline != wantBaseline {
-		t.Errorf("turnBoundaries.inFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
+		t.Errorf("replay.Boundaries.InFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
 			gotBaseline, len(preHistory)-len(postHistory), len(preHistory), len(postHistory), wantBaseline)
 	}
 }
@@ -508,7 +510,7 @@ func TestSessionCompact_AdjustsTurnHistoryBaselineOnFold(t *testing.T) {
 	baselineIdx := len(preHistory) - 3 // last 3 turns simulate the in-flight turn (mid-turn Compact())
 	baselineText := preHistory[baselineIdx].Message.Text()
 	s.mu.Lock()
-	s.turnBoundaries.inFlight = baselineIdx
+	s.turnBoundaries.InFlight = baselineIdx
 	s.mu.Unlock()
 
 	if err := s.Compact(context.Background()); err != nil {
@@ -525,11 +527,11 @@ func TestSessionCompact_AdjustsTurnHistoryBaselineOnFold(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	gotBaseline := s.turnBoundaries.inFlight
+	gotBaseline := s.turnBoundaries.InFlight
 	s.mu.Unlock()
 
 	if gotBaseline != wantBaseline {
-		t.Errorf("turnBoundaries.inFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
+		t.Errorf("replay.Boundaries.InFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
 			gotBaseline, len(preHistory)-len(postHistory), len(preHistory), len(postHistory), wantBaseline)
 	}
 }
@@ -805,7 +807,7 @@ func TestFoldConflict_LosingAttemptDoesNotConsumeSideEffects(t *testing.T) {
 
 	recordedHandoffs := func() int {
 		n := 0
-		for _, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+		for _, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 			n += countSteering([]schema.Turn{entry.Turn}, noteHandoffPrefix)
 		}
 		return n
@@ -1067,7 +1069,7 @@ func TestMaybeElicitNoteBeforeCompaction_AttentionResolutionDoesNotCreateFoldabl
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent answer")),
 	}
 	for i := range 6 {
-		marker := delegateAttentionResolutionTurn(fmt.Sprintf("private-%d", i), delegateAttentionConsumed)
+		marker := delegateAttentionResolutionTurn(fmt.Sprintf("private-%d", i), attentionfold.Consumed)
 		history = append(history, marker)
 	}
 	history = append(history, schema.NewTurn(schema.TurnUserInput, llm.User("latest")))

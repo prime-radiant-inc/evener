@@ -148,7 +148,7 @@ func TestNewsOwedToADelegateGoesOutBehindTheAnsweredQuestion(t *testing.T) {
 			r := restoreOwedNewsRoot(t, newOwedNewsFixture(t), func(call int) (llm.Response, error) {
 				switch {
 				case call == 0:
-					return agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid())), nil
+					return agenttest.ToolCallResponse(agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())), nil
 				case call == 1 && tc.fails:
 					return llm.Response{}, refusedByProvider()
 				}

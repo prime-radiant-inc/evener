@@ -9,6 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/naming"
+	"primeradiant.com/evener/agent/internal/skillstate"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -716,7 +720,7 @@ func (s *Session) foldWithForceCompact(ctx context.Context, instructions string,
 		injected, _ := foldInjected()
 
 		ok, refused := s.publishFoldTransaction(snapLen, snapRevision, snapAppends, histCopy, commit, func(_ []schema.Turn, restoredAt []int) {
-			s.turnBoundaries.rebaseAfterFilteredFold(droppedAt, filteredPreLen, postLen, injected, restoredAt)
+			s.turnBoundaries.RebaseAfterFilteredFold(droppedAt, filteredPreLen, postLen, injected, restoredAt)
 		})
 		if ok {
 			return true, nil
@@ -728,12 +732,12 @@ func (s *Session) foldWithForceCompact(ctx context.Context, instructions string,
 		// deliberately NOT run — this attempt's side effects must not take
 		// effect for a fold that never published.
 	}
-	if captured != nil && captured.Origin == skillCompactionOriginForced {
+	if captured != nil && captured.Origin == skillstate.OriginForced {
 		// Retry exhaustion cancels ONLY the forced owner's generation.
 		// cancelSkillCompaction is generation-matched, emits the visible
 		// terminal loss notice, records the cancelled receipt, and warns on
 		// its own if the retirement cannot be persisted.
-		_ = s.cancelSkillCompaction(ctx, captured.Generation, skillCompactionCancelForcedNotPublished)
+		_ = s.cancelSkillCompaction(ctx, captured.Generation, skillstate.CancelForcedNotPublished)
 	}
 	return false, nil
 }
@@ -766,7 +770,7 @@ type preCompactMessage struct {
 // steerCompactionTranscriptReminder queues the post-compaction transcript
 // recipe unconditionally, for callers outside a fold publication.
 func (s *Session) steerCompactionTranscriptReminder() {
-	s.steerCompactionTranscriptReminderForFold(ungatedFoldRevision)
+	s.steerCompactionTranscriptReminderForFold(naming.UngatedFoldRevision)
 }
 
 // steerCompactionTranscriptReminderForFold queues the recipe for the fold
@@ -868,18 +872,6 @@ type foldCommit struct {
 	frontier *schema.ConversationFrontier
 }
 
-// foldPublicationID renders the winning publication's identity from the
-// PERSISTED lifecycle revision stamped at its claim: that revision is saved
-// in every lifecycle snapshot and receipt, and each recorded publication
-// bumps it exactly once, so the identity is unique per winning publication
-// and stable across restarts. The memory-only historyRevision is never
-// seeded on restore — minting the identity from it would re-mint fold-1,
-// fold-2… onto a restored session's publications and collide with its
-// restored handoffs.
-func foldPublicationID(lifecycleRevision uint64) string {
-	return fmt.Sprintf("fold-%d", lifecycleRevision)
-}
-
 func environmentTurnIDs(history []schema.Turn) map[string]int {
 	ids := make(map[string]int)
 	for _, turn := range history {
@@ -940,9 +932,9 @@ func registerNoteClaim(ctx context.Context, claim pinnedNoteClaim) bool {
 }
 
 // foldInjection is the per-boundary injected-turn correction reported after a
-// fold; it uses the same paired shape as turnBoundaries so a quota-wait
+// fold; it uses the same paired shape as replay.Boundaries so a quota-wait
 // divergence is carried through compaction (#7719).
-type foldInjection = turnBoundaries
+type foldInjection = replay.Boundaries
 
 func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.Turn, trigger compactionTrigger, instructions string) (context.Context, func(events.EventKind, events.EventData), *foldCommit, func() (foldInjection, bool)) {
 	preCompactRan := false
@@ -1004,8 +996,8 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	// boundaries can diverge after a quota-wait model switch (#7719). See
 	// contextmgr.WithPostFoldInjectionCallback.
 	ctx = contextmgr.WithPostFoldInjectionCallback(ctx, func(injected contextmgr.TurnBoundaries) {
-		strategyInjected.inFlight += injected.InFlight
-		strategyInjected.image += injected.Image
+		strategyInjected.InFlight += injected.InFlight
+		strategyInjected.Image += injected.Image
 		strategyReported = true
 	})
 	// liveBoundaries lets a self-injecting Strategy tell whether the marker
@@ -1015,7 +1007,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	// boundary's CURRENT position, translated for every fold layer this
 	// compaction has already run. See contextmgr.WithBaselineQuery.
 	ctx = contextmgr.WithBaselineQuery(ctx, func() (contextmgr.TurnBoundaries, bool) {
-		return contextmgr.TurnBoundaries{InFlight: liveBoundaries.inFlight, Image: liveBoundaries.image}, true
+		return contextmgr.TurnBoundaries{InFlight: liveBoundaries.InFlight, Image: liveBoundaries.Image}, true
 	})
 	// noteCommit performs runPreCompactHook's deferred side effects (plugin
 	// hook user-message delivery; the note claim itself is registered above
@@ -1037,7 +1029,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	emitFn := func(kind events.EventKind, data events.EventData) {
 		if kind == events.EventContextCompaction {
 			if ccd, ok := data.(events.ContextCompactionData); ok {
-				liveBoundaries.shrink(ccd.TurnsBefore, ccd.TurnsAfter, turnBoundaries{})
+				liveBoundaries.Shrink(ccd.TurnsBefore, ccd.TurnsAfter, replay.Boundaries{})
 				pendingCompactionEvents = append(pendingCompactionEvents, ccd)
 			}
 			if !preCompactRan {
@@ -1254,12 +1246,14 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	foldInjected := func() (foldInjection, bool) {
 		hookInjected := len(pendingSteering)
 		return foldInjection{
-			inFlight: hookInjected + strategyInjected.inFlight,
-			image:    hookInjected + strategyInjected.image,
+			InFlight: hookInjected + strategyInjected.InFlight,
+			Image:    hookInjected + strategyInjected.Image,
 		}, strategyReported
 	}
 	commit.stagedCompactionCount = func() int { return len(pendingCompactionEvents) }
-	commit.claimCompactionLocked = func() { s.claimCompactionLocked(commit) }
+	commit.claimCompactionLocked = func() {
+		commit.receipt = skillstate.Claim(&s.skillLifecycle, s.id, commit.captured, commit.actualCompaction)
+	}
 	commit.claimNoteLocked = func() {
 		if noteClaim.claim != nil {
 			noteClaim.claim()
@@ -1272,55 +1266,6 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	}
 	commit.flush = flush
 	return ctx, emitFn, commit, foldInjected
-}
-
-// claimCompactionLocked is the generation-matched publication claim, run by
-// the winning publish inside its s.mu critical section (see foldCommit).
-// actualCompaction is decided by the publisher from the staged
-// EventContextCompaction payloads; the claim itself matches the captured
-// operation's generation AND note generation against the live pending
-// operation, so a fold whose intent was superseded or cleared mid-flight
-// claims nothing. The publication identity is minted from the lifecycle
-// revision the claim stamps — persisted in every snapshot and receipt, and
-// bumped exactly once per recorded publication, so a restored session's
-// publications can never re-mint a prior publication's identity. A real
-// compaction that captured no operation still records the absent-selection
-// reminder handoff. Callers must hold s.mu.
-func (s *Session) claimCompactionLocked(commit *foldCommit) {
-	captured := commit.captured
-	pending := s.skillLifecycle.PendingCompaction
-	claim := commit.actualCompaction && pending != nil && captured != nil &&
-		pending.Generation == captured.Generation && pending.NoteGeneration == captured.NoteGeneration
-	var receipt *schema.SkillCompactionReceipt
-	if claim {
-		pending.Phase = skillCompactionPhasePublished
-		s.skillLifecycle.Revision++
-		pending.PublicationID = foldPublicationID(s.skillLifecycle.Revision)
-		claimed := *pending
-		claimed.Selection.Names = slices.Clone(pending.Selection.Names)
-		receipt = &schema.SkillCompactionReceipt{
-			Revision:  s.skillLifecycle.Revision,
-			SessionID: s.id,
-			Operation: claimed,
-			Phase:     skillCompactionReceiptPublished,
-		}
-	} else if commit.actualCompaction {
-		// The reminder handoff is itself a lifecycle mutation: it bumps
-		// the revision like any other receipt, so a restart reconciles
-		// it from the transcript even if the post-flush save never ran.
-		s.skillLifecycle.Revision++
-		receipt = &schema.SkillCompactionReceipt{
-			Revision:  s.skillLifecycle.Revision,
-			SessionID: s.id,
-			Operation: schema.SkillCompactionOperation{PublicationID: foldPublicationID(s.skillLifecycle.Revision)},
-			Phase:     skillCompactionReceiptPublished,
-			Reason:    skillCompactionReminderNoOperation,
-		}
-	}
-	if receipt != nil {
-		skillReceipts(&s.skillLifecycle).record(*receipt)
-		commit.receipt = receipt
-	}
 }
 
 func consumeMatchingCompactionArtifact(existing *[]schema.Turn, turn schema.Turn) bool {
@@ -1458,7 +1403,7 @@ func (s *Session) runPreCompactHook(ctx context.Context, history *[]schema.Turn,
 			})
 		}
 	}
-	for _, m := range s.goalCompactionSteering() {
+	for _, m := range s.getOrCreateGoalStore().CompactionSteering() {
 		messages = append(messages, preCompactMessage{text: m, kind: events.SteeringKindGoalObjective})
 	}
 	records = appendSteeringMessagesToHistory(history, messages)

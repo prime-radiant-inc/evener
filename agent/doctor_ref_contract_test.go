@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/doctor"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -20,7 +22,7 @@ import (
 // or explicit proj: ref.
 func TestDoctorEmittedRefsParseWithAgentRefGrammar(t *testing.T) {
 	t.Parallel()
-	stateHome := newStateHome(t)
+	stateHome := transcripttest.NewStateHome(t)
 	// "a\b", kept in a variable so no string literal containing a path
 	// separator is handed to filepath.Join (gocritic filepathJoin).
 	backslashBucket := `a\b`
@@ -30,7 +32,7 @@ func TestDoctorEmittedRefsParseWithAgentRefGrammar(t *testing.T) {
 		wantRef bool
 	}{
 		// A well-formed Project.ID — the class every agent ref consumer admits.
-		{name: "normal", bucket: newBucketUnder(t, stateHome), wantRef: true},
+		{name: "normal", bucket: transcripttest.NewBucketUnder(t, stateHome), wantRef: true},
 		// Legacy pure-hash bucket dir: fails ValidateProjectID, so no ref.
 		{name: "legacy-hex", bucket: filepath.Join(stateHome, "evener", "projects", "0123456789abcdef")},
 		// Colons parse nowhere in the shared grammar (validIDToken rejects them).
@@ -53,7 +55,7 @@ func TestDoctorEmittedRefsParseWithAgentRefGrammar(t *testing.T) {
 			}
 			continue
 		}
-		projectID, sessionID, err := decodeRef(paths.TranscriptRef)
+		projectID, sessionID, err := transcriptsearch.DecodeRef(paths.TranscriptRef)
 		if err != nil {
 			t.Fatalf("%s: emitted ref %q does not parse with the agent ref grammar: %v", tc.name, paths.TranscriptRef, err)
 		}

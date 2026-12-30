@@ -504,8 +504,10 @@ keeps the raw target. Naming never adds collection demand or network reads.
 
 The [typed contracts](../../appwire/session_activity.go) and
 [generated API catalog](../appwire-protocol.md) define the fields. The
-[domain reader](../../agent/session_activity.go) resolves ownership using the
-existing delegate controller and journals. The
+[domain reader](../../agent/session_activity.go) reads the delegate controller
+or journals. For both sources, [delegate queries](../../agent/internal/activityquery/delegate_context.go)
+use the recorded delegation chain to establish ancestry, select the subtree
+and count delegates in scope. The
 [daemon handlers](../../server/appwire_session_activity.go),
 [hub handlers](../../cmd/evener-hub/app_session_activity.go) and
 [source adapters](../../cmd/evener-hub/internal/appsource/session_activity.go)
@@ -814,10 +816,14 @@ has its header but cannot be read fails the read: its attention is unknown, not
 absent. The next daemon start closes a delegate that has no transcript or header
 as not resumable and keeps the session.
 
-The [delegate projection](../../agent/session_activity_delegates.go) and
+The [live and stored readers](../../agent/session_activity_delegates.go) share
+one [delegate projection](../../agent/internal/activityquery/delegates.go).
+Only the live reader samples current activity time, intent and drain holds
+under the controller lock. It releases the lock before decoding reports and
+checking which rows fit the response. The
 [recorded producer outcomes](../../agent/testdata/subagentwire/outcomes.json)
-define this boundary. The recordings include real done, failed, stopped and
-resumed runs; regenerate them with `make fuzz-goldens` when the producer changes.
+include real done, failed, stopped and resumed runs; regenerate them with
+`make fuzz-goldens` when the producer changes.
 
 ## Pagination and recovery
 
@@ -1042,7 +1048,7 @@ meaning. A failed read preserves the last accepted journal cursor and fingerprin
 so recovery can continue without accepting changed source data as cached history.
 Confirmed absence, source replacement and corrupt terminated records retain
 their distinct missing, stale or unavailable results. The
-[source-incarnation checks](../../agent/session_activity_cursor.go) and
+[source-incarnation checks](../../agent/internal/activityquery/source.go) and
 [public recovery tests](../../agent/session_activity_test.go) pin this boundary.
 
 A workspace alias can resolve to a replacement session. Resync fences pending

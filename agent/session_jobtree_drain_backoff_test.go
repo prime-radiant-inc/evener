@@ -286,7 +286,7 @@ func testDrainBackoffFinalKickDeliversUnreachableChildPending(t *testing.T) {
 		}
 	}
 	jm.mu.Lock()
-	jm.stableWatchSettlementRetrying = false
+	jm.watchSends.FinishRetry()
 	jm.mu.Unlock()
 	// The parked drain cannot change the fixture. Clearing the residue is
 	// synchronous, and the scan excludes the forwarded copy by design.

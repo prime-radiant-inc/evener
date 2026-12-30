@@ -19,6 +19,8 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/plugin"
@@ -587,9 +589,9 @@ func TestDelegateResourceCreate_UsesFrozenDescriptorAfterCommit(t *testing.T) {
 	if !reflect.DeepEqual(child.cfg.spawn.communicateOutputSchema, frozenResultSchema) || child.delegationAllowance != descriptor.DelegationAllowance {
 		t.Fatalf("child result/allowance = %#v/%d, want %#v/%d", child.cfg.spawn.communicateOutputSchema, child.delegationAllowance, frozenResultSchema, descriptor.DelegationAllowance)
 	}
-	childSandbox := sandboxSnapshotFromEnv(child.currentEnv())
+	childSandbox := delegatebox.SnapshotFromEnv(child.currentEnv())
 	if child.currentEnv().WorkingDirectory() != descriptor.WorkingDir || descriptor.WorkingDir != originalWorkDir || localEnvPolicyName(child.currentEnv()) != descriptor.LocalEnvPolicy || child.cfg.spawn.isolation != descriptor.Isolation || childSandbox == nil || childSandbox.Mode != "read-only" || descriptor.Sandbox == nil || descriptor.Sandbox.Mode != "read-only" {
-		t.Fatalf("child environment diverged from descriptor: cwd=%q policy=%q isolation=%q sandbox=%#v descriptor=%#v", child.currentEnv().WorkingDirectory(), localEnvPolicyName(child.currentEnv()), child.cfg.spawn.isolation, sandboxSnapshotFromEnv(child.currentEnv()), descriptor)
+		t.Fatalf("child environment diverged from descriptor: cwd=%q policy=%q isolation=%q sandbox=%#v descriptor=%#v", child.currentEnv().WorkingDirectory(), localEnvPolicyName(child.currentEnv()), child.cfg.spawn.isolation, delegatebox.SnapshotFromEnv(child.currentEnv()), descriptor)
 	}
 	if !reflect.DeepEqual(descriptor.Provenance, originalProvenance) || !reflect.DeepEqual(child.activeCausalProvenance(), originalProvenance) {
 		t.Fatalf("child provenance = %#v descriptor=%#v, want frozen %#v", child.activeCausalProvenance(), descriptor.Provenance, originalProvenance)
@@ -1317,7 +1319,7 @@ func delegateActorForTest(owner *Session) (delegateActor, error) {
 	if live == nil || live.binding == nil {
 		return delegateActor{}, fmt.Errorf("delegate %q has no live generation binding to act as", owner.owningDelegateID)
 	}
-	lease := live.binding.lease
+	lease := live.binding.Lease()
 	return delegateActor{lease: &lease}, nil
 }
 
@@ -1700,7 +1702,7 @@ func TestDelegateResourceCreate_RegisteredToolUsesRootController(t *testing.T) {
 	if aggregate.Descriptor.OwnerSessionID != root.ID() {
 		t.Fatalf("registered owner session = %q, want root %q", aggregate.Descriptor.OwnerSessionID, root.ID())
 	}
-	for _, record := range root.jobManager.list(listFilter{IncludeNested: true}) {
+	for _, record := range root.jobManager.list(jobview.Filter{IncludeNested: true}) {
 		if string(record.Type) == delegateResourceType {
 			t.Fatalf("registered stable create wrote delegate JobRecord %#v", record)
 		}
@@ -1740,7 +1742,7 @@ func TestDelegateResourceCreate_RegisteredNestedCreateUsesCurrentLease(t *testin
 		root.delegateController.mu.Unlock()
 		t.Fatalf("registered parent %q has no live generation binding", parentID)
 	}
-	parentLease := parentLive.binding.lease
+	parentLease := parentLive.binding.Lease()
 	root.delegateController.mu.Unlock()
 	leaseContext := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, parentLease)
 	childResult := executeTask6RegisteredDelegate(leaseContext, t, parent.sess, "registered nested child", 0)

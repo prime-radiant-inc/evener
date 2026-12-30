@@ -16,6 +16,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/agenttest/sessiontest"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/mutationstore"
@@ -84,7 +85,7 @@ func countKind(evs []events.SessionEvent, kind events.EventKind) int {
 	return count
 }
 
-func newFailClosedSession(t *testing.T, fault func(string) error) (*Session, *executionAdapter) {
+func newFailClosedSession(t *testing.T, fault func(string) error) (*Session, *agenttest.ExecutionAdapter) {
 	t.Helper()
 	return newFailClosedSessionWithClock(t, fault, nil)
 }
@@ -95,9 +96,9 @@ func newFailClosedSession(t *testing.T, fault func(string) error) (*Session, *ex
 // captured clock.Real() before a later `s.clock = clk` swap would park on the
 // wrong clock and desync a test's BlockUntil/Advance driving. A nil clk keeps
 // the ordinary real-clock default.
-func newFailClosedSessionWithClock(t *testing.T, fault func(string) error, clk clock.Clock) (*Session, *executionAdapter) {
+func newFailClosedSessionWithClock(t *testing.T, fault func(string) error, clk clock.Clock) (*Session, *agenttest.ExecutionAdapter) {
 	t.Helper()
-	adapter := &executionAdapter{}
+	adapter := &agenttest.ExecutionAdapter{}
 	client := llm.NewClient()
 	client.Register(adapter)
 	cfg := SessionConfig{
@@ -213,7 +214,7 @@ func TestAPoisonedWriterFailsAServedSessionClosed(t *testing.T) {
 	s, adapter := newFailClosedSessionWithClock(t, nil, agenttest.NewFakeClock())
 	served := serveFailClosedSession(s)
 	w := tearToolResults(t, s)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		return agenttest.CommunicateResponse(false, "working"), nil
 	})
 	if _, err := s.ProcessInput(context.Background(), "tear", nil); err == nil {
@@ -296,7 +297,7 @@ func TestAnUnrecordedCommunicateFailsAServedSessionClosed(t *testing.T) {
 	s, adapter := newFailClosedSessionWithClock(t, nil, agenttest.NewFakeClock())
 	served := serveFailClosedSession(s)
 	refuseCommunicateEntries(t, s)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		return agenttest.CommunicateResponse(true, "never delivered"), nil
 	})
 	if _, err := s.ProcessInput(context.Background(), "talk", nil); err == nil {
@@ -319,7 +320,7 @@ func TestFailingClosedInterruptsTheRunningExecution(t *testing.T) {
 	s, adapter := newFailClosedSession(t, nil)
 	served := serveFailClosedSession(s)
 	inCall := make(chan struct{})
-	adapter.script(func(ctx context.Context) (llm.Response, error) {
+	adapter.Script(func(ctx context.Context) (llm.Response, error) {
 		close(inCall)
 		<-ctx.Done()
 		return llm.Response{}, ctx.Err()
@@ -347,7 +348,7 @@ func TestFailingClosedInterruptsTheRunningExecution(t *testing.T) {
 func TestACommunicateAfterTheTranscriptClosedDoesNotFailClosed(t *testing.T) {
 	s, adapter := newFailClosedSession(t, nil)
 	served := serveFailClosedSession(s)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		if err := s.attachedTranscript().Close(); err != nil {
 			t.Error(err)
 		}
@@ -440,7 +441,7 @@ func TestAnUnservedSessionDeliversAnUnrecordedCommunicate(t *testing.T) {
 	s, adapter := newFailClosedSession(t, nil)
 	evs := drainEvents(s)
 	refuseCommunicateEntries(t, s)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		return agenttest.CommunicateResponse(true, "delivered anyway"), nil
 	})
 	_, _ = s.ProcessInput(context.Background(), "talk", nil)
@@ -457,7 +458,7 @@ func TestAnUnrecordedCompletionFailsAServedSessionClosed(t *testing.T) {
 	s, adapter := newFailClosedSessionWithClock(t, nil, agenttest.NewFakeClock())
 	served := serveFailClosedSession(s)
 	refuseEntries(t, s, schema.TurnCompletion)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		return agenttest.CommunicateResponse(true, "done"), nil
 	})
 	_, _ = s.ProcessInput(context.Background(), "finish", nil)
@@ -501,7 +502,7 @@ func TestAStoppedSessionResumesOnceItsCompletionIsRecorded(t *testing.T) {
 	s.SetClientMutationStartWakeFunc(func() { wakes.Add(1) })
 	var healed atomic.Bool
 	refuseEntriesUntil(t, s, schema.TurnCompletion, &healed)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
 			ClientMutationID: "queued", ExpectedInstanceID: s.ID(),
 			Input: []appwire.InputItem{{Type: "text", Text: "queued"}},
@@ -550,11 +551,11 @@ func TestAStoppedSessionResumesOnceItsCompletionIsRecorded(t *testing.T) {
 			break
 		}
 	}
-	order, spans := entriesByTurn(transcriptTurnsOf(t, s))
+	order, spans := sessiontest.EntriesByTurn(transcriptTurnsOf(t, s))
 	var executions []string
 	for _, turnID := range order {
 		if span := spans[turnID]; span[0].TurnKind == schema.TurnSpanExecution {
-			requireExecution(t, span, schema.TurnCompleted)
+			sessiontest.RequireExecution(t, span, schema.TurnCompleted)
 			executions = append(executions, turnID)
 		}
 	}
@@ -588,14 +589,14 @@ func TestMessagesAcceptedDuringAStopRunOnceBehindItsTurn(t *testing.T) {
 			}
 			s.clientMutations = store
 			calls := 0
-			adapter.script(func(context.Context) (llm.Response, error) {
+			adapter.Script(func(context.Context) (llm.Response, error) {
 				calls++
 				acceptQueued(t, s, "before the stop")
 				storeFull.Store(true)
 				return agenttest.CommunicateResponse(true, "answered"), nil
 			})
 			for range 4 {
-				adapter.script(func(context.Context) (llm.Response, error) {
+				adapter.Script(func(context.Context) (llm.Response, error) {
 					calls++
 					return agenttest.CommunicateResponse(true, "answered"), nil
 				})
@@ -628,14 +629,14 @@ func TestMessagesAcceptedDuringAStopRunOnceBehindItsTurn(t *testing.T) {
 				t.Fatalf("a message sent after the stop did not run: %v", err)
 			}
 			served.settle(t, s)
-			order, spans := entriesByTurn(transcriptTurnsOf(t, s))
+			order, spans := sessiontest.EntriesByTurn(transcriptTurnsOf(t, s))
 			var ran []string
 			for _, turnID := range order {
 				span := spans[turnID]
 				if span[0].TurnKind != schema.TurnSpanExecution {
 					continue
 				}
-				requireExecution(t, span, schema.TurnCompleted)
+				sessiontest.RequireExecution(t, span, schema.TurnCompleted)
 				for _, entry := range span {
 					switch entry.Kind {
 					case schema.TurnUserInput:
@@ -665,7 +666,7 @@ func TestADeliveryParkedInAStoppedTurnWakesTheSession(t *testing.T) {
 	refuseEntriesUntil(t, s, schema.TurnCommunicate, &healed)
 	var notified atomic.Int32
 	s.SetNotifyFunc(func() { notified.Add(1) })
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		s.enqueueDelegateDelivery(delegateDeliveryPlan{inlineOnly: true})
 		return agenttest.CommunicateResponse(true, "answered"), nil
 	})
@@ -776,13 +777,13 @@ func TestAnAnsweredTurnIsOverWhateverTheDiskRefusesNext(t *testing.T) {
 				}
 			})
 			calls := 0
-			adapter.script(func(ctx context.Context) (llm.Response, error) {
+			adapter.Script(func(ctx context.Context) (llm.Response, error) {
 				calls++
 				acceptQueued(t, s, "waiting")
 				return tc.round(ctx)
 			})
 			for range 3 {
-				adapter.script(func(context.Context) (llm.Response, error) {
+				adapter.Script(func(context.Context) (llm.Response, error) {
 					calls++
 					return agenttest.CommunicateResponse(true, "the next answer"), nil
 				})
@@ -818,7 +819,7 @@ func TestAnAnsweredTurnIsOverWhateverTheDiskRefusesNext(t *testing.T) {
 				t.Errorf("%d model calls, want one for each message", calls)
 			}
 			served.settle(t, s)
-			order, spans := entriesByTurn(transcriptTurnsOf(t, s))
+			order, spans := sessiontest.EntriesByTurn(transcriptTurnsOf(t, s))
 			executions := 0
 			for _, turnID := range order {
 				span := spans[turnID]
@@ -826,7 +827,7 @@ func TestAnAnsweredTurnIsOverWhateverTheDiskRefusesNext(t *testing.T) {
 					continue
 				}
 				executions++
-				requireExecution(t, span, schema.TurnCompleted)
+				sessiontest.RequireExecution(t, span, schema.TurnCompleted)
 				if slices.ContainsFunc(span, recordedKind(schema.TurnReopen)) {
 					t.Errorf("turn %s was reopened", turnID)
 				}
@@ -841,7 +842,7 @@ func TestAnAnsweredTurnIsOverWhateverTheDiskRefusesNext(t *testing.T) {
 // stopOnAFullDisk runs an accepted message whose turn stops s before it could
 // record an answer: the disk of the transcript and that of the store are full
 // from then on, and another message waits. It returns the two disks' states.
-func stopOnAFullDisk(t *testing.T, s *Session, adapter *executionAdapter) (transcriptFull, storeFull *atomic.Bool) {
+func stopOnAFullDisk(t *testing.T, s *Session, adapter *agenttest.ExecutionAdapter) (transcriptFull, storeFull *atomic.Bool) {
 	t.Helper()
 	transcriptFull, storeFull = &atomic.Bool{}, &atomic.Bool{}
 	if err := s.ensureClientMutationStore(); err != nil {
@@ -853,7 +854,7 @@ func stopOnAFullDisk(t *testing.T, s *Session, adapter *executionAdapter) (trans
 	}
 	s.clientMutations = store
 	useTranscriptDisk(t, s, fullDiskFs{Fs: afero.NewOsFs(), full: transcriptFull})
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		acceptQueued(t, s, "waiting")
 		transcriptFull.Store(true)
 		storeFull.Store(true)
@@ -904,7 +905,7 @@ func TestAStoppedTurnGoesOnWhicheverFileRecoversFirst(t *testing.T) {
 			transcriptFull, storeFull := stopOnAFullDisk(t, s, adapter)
 			calls := 0
 			for range 3 {
-				adapter.script(func(context.Context) (llm.Response, error) {
+				adapter.Script(func(context.Context) (llm.Response, error) {
 					calls++
 					return agenttest.CommunicateResponse(true, "answered"), nil
 				})
@@ -955,9 +956,9 @@ func TestAStoppedTurnGoesOnAfterARestart(t *testing.T) {
 			served.settle(t, s)
 
 			calls := 0
-			restarted := &executionAdapter{}
+			restarted := &agenttest.ExecutionAdapter{}
 			for range 3 {
-				restarted.script(func(context.Context) (llm.Response, error) {
+				restarted.Script(func(context.Context) (llm.Response, error) {
 					calls++
 					return agenttest.CommunicateResponse(true, "answered"), nil
 				})
@@ -987,7 +988,7 @@ func TestClosingSavesTheSettlementTheDiskRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.clientMutations = store
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		full.Store(true)
 		return agenttest.CommunicateResponse(true, "the answer"), nil
 	})
@@ -1027,7 +1028,7 @@ func TestAStoppedSessionResumesAfterEveryTranscriptFailure(t *testing.T) {
 			served := serveFailClosedSession(s)
 			var healed atomic.Bool
 			tc.breakTranscript(t, s, &healed)
-			adapter.script(func(context.Context) (llm.Response, error) {
+			adapter.Script(func(context.Context) (llm.Response, error) {
 				return agenttest.CommunicateResponse(tc.endTurn, "before the stop"), nil
 			})
 			if _, err := s.ProcessInput(context.Background(), "stopped", nil); err == nil {
@@ -1044,7 +1045,7 @@ func TestAStoppedSessionResumesAfterEveryTranscriptFailure(t *testing.T) {
 			}
 			evs := served.settle(t, s)
 			turns := transcriptTurnsOf(t, s)
-			order, spans := entriesByTurn(turns)
+			order, spans := sessiontest.EntriesByTurn(turns)
 			var statuses []schema.TurnCompletionStatus
 			for _, turnID := range order {
 				if spans[turnID][0].TurnKind == schema.TurnSpanExecution {
@@ -1119,7 +1120,7 @@ func TestAStoppedSessionContinuesItsGoal(t *testing.T) {
 			s.SetKickFunc(func(string) { kicks.Add(1) })
 			var healed, unsyncable atomic.Bool
 			useTranscriptDisk(t, s, entryRefusingFs{Fs: unsyncableFs{Fs: afero.NewOsFs(), broken: &unsyncable}, kind: schema.TurnCompletion, healed: &healed})
-			adapter.script(func(ctx context.Context) (llm.Response, error) {
+			adapter.Script(func(ctx context.Context) (llm.Response, error) {
 				if _, err := s.SetGoal(ctx, "finish the task"); err != nil {
 					t.Error(err)
 				}
@@ -1157,7 +1158,7 @@ func TestClosingAStoppedSessionRecordsTheCompletionItOwes(t *testing.T) {
 	_, _ = s.ProcessInput(context.Background(), "finish", nil)
 	healed.Store(true)
 	served.settle(t, s)
-	_, spans := entriesByTurn(transcriptTurnsOf(t, s))
+	_, spans := sessiontest.EntriesByTurn(transcriptTurnsOf(t, s))
 	for turnID, span := range spans {
 		if span[0].TurnKind != schema.TurnSpanExecution {
 			continue
@@ -1252,7 +1253,7 @@ func TestCommunicateAndCompletionEntriesAreSynced(t *testing.T) {
 	s.transcript = w
 	s.mu.Unlock()
 	t.Cleanup(func() { _ = previous.Close() })
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		return agenttest.CommunicateResponse(true, "synced"), nil
 	})
 	if _, err := s.ProcessInput(context.Background(), "talk", nil); err != nil {
@@ -1387,7 +1388,7 @@ func TestRetainedCompletionSettlesAfterRetryingTheBarrier(t *testing.T) {
 	s, adapter := newFailClosedSessionWithClock(t, nil, clk)
 	served := serveFailClosedSession(s)
 	attachRetainedBarrierWrite(t, s, schema.TurnCompletion, 2)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		return agenttest.CommunicateResponse(true, "settles"), nil
 	})
 	baseline := clk.BlockedCount()
@@ -1432,7 +1433,7 @@ func TestRetainedCompletionFailsAServedSessionClosedAfterExhaustingRetries(t *te
 	s, adapter := newFailClosedSessionWithClock(t, nil, clk)
 	served := serveFailClosedSession(s)
 	attachRetainedBarrierWrite(t, s, schema.TurnCompletion, durabilityRetryAttempts+1)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		return agenttest.CommunicateResponse(true, "never settles"), nil
 	})
 	baseline := clk.BlockedCount()
@@ -1463,7 +1464,7 @@ func TestRetainedCompletionOnAnUnservedSessionKeepsRunningAfterExhaustingRetries
 	s, adapter := newFailClosedSessionWithClock(t, nil, clk)
 	evs := drainEvents(s)
 	attachRetainedBarrierWrite(t, s, schema.TurnCompletion, durabilityRetryAttempts+1)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		return agenttest.CommunicateResponse(true, "delivered anyway"), nil
 	})
 	baseline := clk.BlockedCount()
@@ -1500,7 +1501,7 @@ func TestRetainedCompletionSettlesAfterTheWriterIsReopenedMidRetry(t *testing.T)
 	served := serveFailClosedSession(s)
 	// The original writer never settles on its own.
 	attachRetainedBarrierWrite(t, s, schema.TurnCompletion, durabilityRetryAttempts+1)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		return agenttest.CommunicateResponse(true, "settles after reopen"), nil
 	})
 	baseline := clk.BlockedCount()
@@ -1577,7 +1578,7 @@ func TestAServedSessionCreatesItsTranscriptOnceTheDiskTakesIt(t *testing.T) {
 			wakes := countWakes(s)
 			calls := 0
 			for range 3 {
-				adapter.script(func(context.Context) (llm.Response, error) {
+				adapter.Script(func(context.Context) (llm.Response, error) {
 					calls++
 					return agenttest.CommunicateResponse(true, "the answer"), nil
 				})

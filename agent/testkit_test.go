@@ -109,6 +109,13 @@ func withEnvironmentSnapshot() sessionOpt {
 	return func(o *sessionOpts) { o.environmentSnapshot = true }
 }
 
+// newTestSession creates a minimal *Session backed by a no-op fakeAdapter.
+// Close is registered via t.Cleanup.
+func newTestSession(t *testing.T) *Session {
+	t.Helper()
+	return newSession(t, withConfig(minimalTestSessionConfig(t)))
+}
+
 // newSession builds a *Session for tests. The zero-option form yields the
 // canonical default: scripted "openai" and dedicated session-namer adapters, a
 // gpt-5.2 profile explicitly routed to the latter for fast-cheap calls, a fresh
@@ -382,24 +389,6 @@ func requireRequestContainsInOrder(t *testing.T, req llm.Request, needles ...str
 func requestContainsText(req llm.Request, want string) bool {
 	for _, message := range req.Messages {
 		if strings.Contains(message.Text(), want) {
-			return true
-		}
-	}
-	return false
-}
-
-func requestContainsUserMarker(req llm.Request, marker string) bool {
-	for _, msg := range req.Messages {
-		if msg.Role == llm.RoleUser && strings.Contains(msg.Text(), marker) {
-			return true
-		}
-	}
-	return false
-}
-
-func conversationRequestContains(req llm.Request, sentinel string) bool {
-	for _, message := range req.Messages {
-		if message.Role == llm.RoleUser && strings.Contains(message.Text(), sentinel) {
 			return true
 		}
 	}

@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/llm"
 )
@@ -62,14 +63,14 @@ func TestDelegateWorktree_DisposeGateCatchesReceiverRoutedWatch(t *testing.T) {
 	key := watchKey{
 		VisibleSessionID:   r.s.id,
 		Target:             "job_source",
-		SendTo:             stableWatchReceiverTarget,
+		SendTo:             watch.StableReceiverTarget,
 		ReceiverSessionID:  childSessionID,
 		ReceiverDelegateID: id,
 	}
 	cfg := &watchConfig{
 		watchID:            "w1",
 		target:             "job_source",
-		send:               &watchSendArgs{To: stableWatchReceiverTarget},
+		send:               &watch.Send{To: watch.StableReceiverTarget},
 		receiverSessionID:  childSessionID,
 		receiverDelegateID: id,
 		stableReceiver:     true,
@@ -504,11 +505,7 @@ func (r *wtRepo) seedStableIsolationLaneOpts(t *testing.T, branch string) (deleg
 		delegateControllerRunStartedEvent(delegateID, 1, delegatestore.TriggerInitial, time.Unix(10, 0).UTC()),
 	)
 	if err == nil {
-		r.s.delegateController.live[delegateID] = &delegateLiveState{binding: &delegateRuntimeBinding{
-			lease:  lease,
-			cancel: func() {},
-			ready:  true,
-		}}
+		r.s.delegateController.live[delegateID] = &delegateLiveState{binding: readyDelegateBinding(lease, nil)}
 		r.s.delegateController.turnsInUse++
 	}
 	r.s.delegateController.mu.Unlock()

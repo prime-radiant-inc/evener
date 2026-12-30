@@ -402,3 +402,42 @@ func TestClientMutationFilePath(t *testing.T) {
 		t.Fatalf("clientMutationFilePath = %q, want %q", got, want)
 	}
 }
+
+func TestCloneClientMutationInput(t *testing.T) {
+	t.Parallel()
+	t.Run("empty", func(t *testing.T) {
+		dst := CloneInput(nil)
+		if len(dst) != 0 {
+			t.Fatalf("expected 0 items")
+		}
+	})
+	t.Run("deep copy", func(t *testing.T) {
+		src := []appwire.InputItem{
+			{Type: "image", Data: []byte("original"), Metadata: map[string]string{"k": "v"}},
+		}
+		dst := CloneInput(src)
+		if len(dst) != 1 {
+			t.Fatalf("expected 1 item")
+		}
+		// Verify data is copied
+		dst[0].Data[0] = 'X'
+		if src[0].Data[0] == 'X' {
+			t.Fatalf("expected data to be deep-copied")
+		}
+		// Verify metadata is copied
+		dst[0].Metadata["k"] = "modified"
+		if src[0].Metadata["k"] == "modified" {
+			t.Fatalf("expected metadata to be deep-copied")
+		}
+	})
+	t.Run("nil metadata", func(t *testing.T) {
+		src := []appwire.InputItem{{Type: "text", Text: "hello"}}
+		dst := CloneInput(src)
+		if dst[0].Text != "hello" {
+			t.Fatalf("text = %q", dst[0].Text)
+		}
+		if dst[0].Metadata != nil {
+			t.Fatalf("expected nil metadata preserved")
+		}
+	})
+}

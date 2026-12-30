@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/retirement"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -96,15 +97,17 @@ func (c *delegateTreeController) retirementEvidence() ([]RetirementBlocker, []*S
 			// The store queue no longer proves the transcript readable, and a
 			// present-but-corrupt transcript cannot be restored: block here
 			// rather than fail the next restore.
-			if _, foldErr := readExistingDelegateAttentionFold(path, d.ChildSessionID); foldErr != nil {
+			if _, foldErr := attentionReader.Existing(path, d.ChildSessionID); foldErr != nil {
 				blockers = append(blockers, RetirementBlocker{Category: "delegate", SessionID: c.rootSessionID, DelegateID: id})
 				continue
 			}
 			if meta.Goal != nil && meta.Goal.Status == "active" {
 				blockers = append(blockers, RetirementBlocker{Category: "autonomous", SessionID: d.ChildSessionID, DelegateID: id})
 			}
-			local, err := retirementColdEvidence(c.stateDir, d.ChildSessionID, id)
-			blockers = append(blockers, local...)
+			local, err := retirement.ColdEvidence(c.stateDir, d.ChildSessionID, id)
+			for _, blocker := range local {
+				blockers = append(blockers, RetirementBlocker(blocker))
+			}
 			if err != nil {
 				return blockers, nil, err
 			}
@@ -155,7 +158,7 @@ func (c *delegateTreeController) retirementOwnerScanLocked(members map[string]st
 		blockers = append(blockers, RetirementBlocker{Category: "delegate", SessionID: c.rootSessionID, DelegateID: id})
 	}
 	// Root-owned and not-yet-durable registrations must also block an empty tree.
-	if c.closing || c.stop != nil || len(c.reclamations) != 0 || len(c.reclaiming) != 0 || len(c.reservations) != 0 || len(c.inputClaims) != 0 || len(c.steeringClaims) != 0 || len(c.modelClaims) != 0 || len(c.settlementClaims) != 0 || len(c.work) != 0 || len(c.deliveries) != 0 || len(c.deliveryClaims) != 0 || len(c.quietClaims) != 0 || len(c.watchEnqueues) != 0 || len(c.watchDeliveries) != 0 || len(c.reconcileOrder) != 0 || c.owedAdmission || c.turnsInUse != 0 || c.drivesInUse != 0 || c.runtimeReclamationIntersectsProcessWorkLocked(members) {
+	if c.closing || c.stop != nil || len(c.reclamations) != 0 || len(c.reclaiming) != 0 || len(c.reservations) != 0 || c.inputClaims.Len() != 0 || len(c.steeringClaims) != 0 || len(c.modelClaims) != 0 || len(c.settlementClaims) != 0 || len(c.work) != 0 || len(c.deliveries) != 0 || len(c.deliveryClaims) != 0 || len(c.quietClaims) != 0 || len(c.watchEnqueues) != 0 || len(c.watchDeliveries) != 0 || len(c.reconcileOrder) != 0 || c.owedAdmission || c.turnsInUse != 0 || c.drivesInUse != 0 || c.runtimeReclamationIntersectsProcessWorkLocked(members) {
 		block("")
 	}
 	if c.stopDriver != nil {
@@ -258,8 +261,8 @@ func (c *delegateTreeController) retirementWakeBlockersLocked() []RetirementBloc
 // retirementNonBlockingEvidenceRead reads the shared tree's in-memory owner state and
 // every live member's non-blocking Session obligations. It deliberately skips the
 // durable-only member validation the full read performs after dropping mu:
-// schema.LoadSessionMeta, os.Stat, readExistingDelegateAttentionFold and
-// retirementColdEvidence (including its background-context jobs.jsonl scan) all do
+// schema.LoadSessionMeta, os.Stat, attentionReader.Existing and
+// retirement.ColdEvidence (including its background-context jobs.jsonl scan) all do
 // unbounded filesystem I/O, which an attempt may not wait on while work is
 // admitted. The in-memory owner state is kept because it carries obligations that
 // are not lease-backed (reconciliation, stop, owed admission, in-use turns and

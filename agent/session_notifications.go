@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -30,7 +31,7 @@ type deliverableJobNotification = delivery.Deliverable[watchSendSettlement]
 // acceptNotificationInput records a job-completion notification turn at the
 // start of an input turn. It mirrors acceptContinuationInput's framing — the
 // drained queue is delivered to the model as a schema.TurnSteering reminder (a
-// user-role message that expandHistory passes through without rendering a user
+// user-role message that replay.Expand passes through without rendering a user
 // bubble), so prepareModelRequestWithError rebuilds the request from s.history and the
 // reminder reaches the model THIS turn. Unlike acceptUserInput it skips the
 // namer, the UserPromptSubmit hooks, the MaxTurns check, and the s.turns++
@@ -382,7 +383,7 @@ func (s *Session) timerWatchIsLive(watchID string) bool {
 		return true
 	}
 	keySelf := watchKey{VisibleSessionID: jm.sessionID, Target: "self", Slot: watchID}
-	keyCaller := watchKey{VisibleSessionID: jm.sessionID, Target: runtimeMessageAliasCaller, Slot: watchID}
+	keyCaller := watchKey{VisibleSessionID: jm.sessionID, Target: watch.Caller, Slot: watchID}
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	return jm.watches[keySelf] != nil || jm.watches[keyCaller] != nil

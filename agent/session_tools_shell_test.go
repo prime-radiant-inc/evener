@@ -21,132 +21,16 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
-
-func TestPaginateDirEntries(t *testing.T) {
-	t.Parallel()
-	entries := []execenv.DirEntry{
-		{Name: "a"}, {Name: "b"}, {Name: "c"}, {Name: "d"}, {Name: "e"},
-	}
-
-	// First page of 2 of 5: truncated, total reported so the agent knows more exists.
-	r := paginateDirEntries("/x", entries, 0, 2)
-	if r.Path != "/x" || r.Total != 5 || r.Returned != 2 || len(r.Entries) != 2 || !r.Truncated || r.Offset != 0 {
-		t.Fatalf("first page = %+v", r)
-	}
-	if r.Entries[0].Name != "a" || r.Entries[1].Name != "b" {
-		t.Fatalf("first page entries = %+v", r.Entries)
-	}
-
-	// Middle page via offset.
-	r = paginateDirEntries("/x", entries, 2, 2)
-	if r.Returned != 2 || r.Entries[0].Name != "c" || !r.Truncated {
-		t.Fatalf("offset page = %+v", r)
-	}
-
-	// Last page: exactly reaches the end, not truncated.
-	r = paginateDirEntries("/x", entries, 4, 2)
-	if r.Returned != 1 || r.Entries[0].Name != "e" || r.Truncated {
-		t.Fatalf("last page = %+v", r)
-	}
-
-	// Offset past the end: empty page, not truncated.
-	r = paginateDirEntries("/x", entries, 10, 2)
-	if r.Returned != 0 || r.Truncated {
-		t.Fatalf("past-end page = %+v", r)
-	}
-
-	// Unset limit (0, as strict-schema providers send) applies the default cap;
-	// a small dir is returned whole and untruncated.
-	r = paginateDirEntries("/x", entries, 0, 0)
-	if r.Returned != 5 || r.Truncated {
-		t.Fatalf("default-limit page = %+v", r)
-	}
-}
-
-func TestFormatDirListing(t *testing.T) {
-	t.Parallel()
-	entries := []execenv.DirEntry{
-		{Name: "alpha", Size: 10},
-		{Name: "sub", IsDir: true},
-		{Name: "link", IsSymlink: true, Size: 7},
-		{Name: "run", IsExec: true, Size: 99},
-		{Name: "zeta", Size: 2048},
-	}
-
-	// A whole small directory renders like ls -F: one entry per line, with a type
-	// sigil — '/' for directories, '@' for symlinks, '*' for executables — files
-	// show their size, and there is no JSON scaffolding.
-	out := formatDirListing(paginateDirEntries("/d", entries, 0, 0))
-	if strings.Contains(out, "{") || strings.Contains(out, `"name"`) || strings.Contains(out, "is_dir") {
-		t.Fatalf("listing must be plain text, not JSON:\n%s", out)
-	}
-	if !strings.Contains(out, "sub/") {
-		t.Fatalf("directory entry must end with a slash:\n%s", out)
-	}
-	if !strings.Contains(out, "link@\t7") {
-		t.Fatalf("symlink entry must carry an @ sigil:\n%s", out)
-	}
-	if !strings.Contains(out, "run*\t99") {
-		t.Fatalf("executable entry must carry a * sigil:\n%s", out)
-	}
-	if !strings.Contains(out, "alpha\t10") || !strings.Contains(out, "zeta\t2048") {
-		t.Fatalf("plain file entry must show name and size with no sigil:\n%s", out)
-	}
-	if !strings.Contains(out, "5 entries") {
-		t.Fatalf("a complete listing reports the total count:\n%s", out)
-	}
-
-	// A truncated page reports the count and how to fetch the next page.
-	many := make([]execenv.DirEntry, 50)
-	for i := range many {
-		many[i] = execenv.DirEntry{Name: fmt.Sprintf("f%02d", i)}
-	}
-	out = formatDirListing(paginateDirEntries("/d", many, 0, 10))
-	if !strings.Contains(out, "10 of 50 entries") || !strings.Contains(out, "offset=10") {
-		t.Fatalf("truncated listing must report count and next offset:\n%s", out)
-	}
-}
-
-func TestPaginateDirEntriesStaysUnderToolCap(t *testing.T) {
-	t.Parallel()
-	// list_dir's tool-output cap (registry defaultToolLimit) — the marshalled page
-	// must stay under it so the generic char truncator never guts the entries array.
-	const toolCap = 20_000
-
-	// A large directory of realistically-named entries whose full listing would
-	// blow past the cap many times over.
-	var entries []execenv.DirEntry
-	for range 5000 {
-		entries = append(entries, execenv.DirEntry{Name: "some-package-binary-name-" + strings.Repeat("x", 12), Size: 12345})
-	}
-
-	// Even with no caller limit (the strict-zero default), the page is bounded by a
-	// record budget: returned < total, truncated true, and at least one entry.
-	r := paginateDirEntries("/usr/bin", entries, 0, 0)
-	if r.Total != 5000 {
-		t.Fatalf("total = %d, want 5000", r.Total)
-	}
-	if !r.Truncated || r.Returned >= r.Total || r.Returned == 0 {
-		t.Fatalf("budget-bounded page = {returned:%d total:%d truncated:%v}, want a bounded non-empty prefix", r.Returned, r.Total, r.Truncated)
-	}
-	out := formatDirListing(r)
-	if len(out) > toolCap {
-		t.Fatalf("rendered page is %d chars, exceeds the %d tool cap — would be middle-truncated", len(out), toolCap)
-	}
-
-	// Paging from the returned offset advances through the directory.
-	next := paginateDirEntries("/usr/bin", entries, r.Returned, 0)
-	if next.Offset != r.Returned || next.Returned == 0 || next.Entries[0].Name == "" {
-		t.Fatalf("second page = {offset:%d returned:%d}, want continuation", next.Offset, next.Returned)
-	}
-}
 
 type bufferedShellEnv struct {
 	agenttest.FakeEnv
@@ -277,7 +161,7 @@ func TestShellDetachedBypassesJobManager(t *testing.T) {
 	if env.calls != 1 || env.command != "serve" || env.workingDir != workDir {
 		t.Fatalf("DetachCommand calls = %d command = %q cwd = %q, want 1, serve, %q", env.calls, env.command, env.workingDir, workDir)
 	}
-	if jobs := s.jobManager.list(listFilter{}); len(jobs) != 0 {
+	if jobs := s.jobManager.list(jobview.Filter{}); len(jobs) != 0 {
 		t.Fatalf("detached shell created jobs: %+v", jobs)
 	}
 	events, err := s.jobManager.store.LoadEvents()
@@ -369,7 +253,7 @@ func TestShellToolIntentLandsOnJobRecord(t *testing.T) {
 		waitForShellDone(t, s.jobManager, out.JobID)
 	})
 
-	jobs := s.jobManager.list(listFilter{})
+	jobs := s.jobManager.list(jobview.Filter{})
 	if len(jobs) != 1 {
 		t.Fatalf("jobs = %d, want 1", len(jobs))
 	}
@@ -419,7 +303,7 @@ func TestShellToolBackgroundReturnsJobID(t *testing.T) {
 		waitForShellDone(t, s.jobManager, out.JobID)
 	})
 
-	jobs := s.jobManager.list(listFilter{})
+	jobs := s.jobManager.list(jobview.Filter{})
 	if len(jobs) != 1 || jobs[0].JobID != out.JobID || jobs[0].Status != jobstore.StatusRunning {
 		t.Fatalf("jobs = %+v, want one running shell job %q", jobs, out.JobID)
 	}
@@ -2572,7 +2456,7 @@ func TestShellToolConfinedCwdRefusalPreservesWorkViaCd(t *testing.T) {
 // than assuming the canonical name.
 func advertisedShellMode(t *testing.T, s *Session) map[string]any {
 	t.Helper()
-	name := providerToolName("shell", s.profile.ToolNameMap())
+	name := toolcatalog.ProviderName("shell", s.profile.ToolNameMap())
 	for _, def := range s.ToolDefinitions() {
 		if def.Name != name {
 			continue
@@ -2773,21 +2657,21 @@ func TestShellTimeoutPolicyOneShotDefaults(t *testing.T) {
 
 	t.Run("policy helper", func(t *testing.T) {
 		t.Parallel()
-		interactive := &toolDeps{cmdTimeouts: func() (int, int) { return defaultShellBlockTimeoutMS, maxShellBlockTimeoutMS }}
-		oneShot := &toolDeps{turnEndsProcess: true, cmdTimeouts: func() (int, int) { return defaultShellBlockTimeoutMS, maxShellBlockTimeoutMS }}
-		oneShotCustomDef := &toolDeps{turnEndsProcess: true, cmdTimeouts: func() (int, int) { return 30_000, maxShellBlockTimeoutMS }}
+		interactive := &toolDeps{cmdTimeouts: func() (int, int) { return job.DefaultBlockTimeoutMS, job.MaxBlockTimeoutMS }}
+		oneShot := &toolDeps{turnEndsProcess: true, cmdTimeouts: func() (int, int) { return job.DefaultBlockTimeoutMS, job.MaxBlockTimeoutMS }}
+		oneShotCustomDef := &toolDeps{turnEndsProcess: true, cmdTimeouts: func() (int, int) { return 30_000, job.MaxBlockTimeoutMS }}
 
-		if got := applyShellTimeoutPolicy(interactive, shellArgs{Mode: shellModeForeground}); got.BlockTimeoutMS != defaultShellBlockTimeoutMS {
-			t.Fatalf("interactive foreground BlockTimeoutMS = %d, want %d", got.BlockTimeoutMS, defaultShellBlockTimeoutMS)
+		if got := applyShellTimeoutPolicy(interactive, shellArgs{Mode: shellModeForeground}); got.BlockTimeoutMS != job.DefaultBlockTimeoutMS {
+			t.Fatalf("interactive foreground BlockTimeoutMS = %d, want %d", got.BlockTimeoutMS, job.DefaultBlockTimeoutMS)
 		}
-		if got := applyShellTimeoutPolicy(oneShot, shellArgs{Mode: shellModeForeground}); got.BlockTimeoutMS != defaultShellBlockTimeoutMS {
-			t.Fatalf("one-shot foreground BlockTimeoutMS = %d, want %d", got.BlockTimeoutMS, defaultShellBlockTimeoutMS)
+		if got := applyShellTimeoutPolicy(oneShot, shellArgs{Mode: shellModeForeground}); got.BlockTimeoutMS != job.DefaultBlockTimeoutMS {
+			t.Fatalf("one-shot foreground BlockTimeoutMS = %d, want %d", got.BlockTimeoutMS, job.DefaultBlockTimeoutMS)
 		}
 		if got := applyShellTimeoutPolicy(oneShot, shellArgs{Mode: shellModeForeground, BlockTimeoutMS: 45_000}); got.BlockTimeoutMS != 45_000 {
 			t.Fatalf("one-shot explicit BlockTimeoutMS = %d, want 45000", got.BlockTimeoutMS)
 		}
-		if got := applyShellTimeoutPolicy(oneShot, shellArgs{Mode: shellModeBackground}); got.BlockTimeoutMS != defaultShellBlockTimeoutMS {
-			t.Fatalf("one-shot background BlockTimeoutMS = %d, want %d", got.BlockTimeoutMS, defaultShellBlockTimeoutMS)
+		if got := applyShellTimeoutPolicy(oneShot, shellArgs{Mode: shellModeBackground}); got.BlockTimeoutMS != job.DefaultBlockTimeoutMS {
+			t.Fatalf("one-shot background BlockTimeoutMS = %d, want %d", got.BlockTimeoutMS, job.DefaultBlockTimeoutMS)
 		}
 		if got := applyShellTimeoutPolicy(oneShotCustomDef, shellArgs{Mode: shellModeForeground}); got.BlockTimeoutMS != 30_000 {
 			t.Fatalf("one-shot custom default BlockTimeoutMS = %d, want 30000", got.BlockTimeoutMS)
@@ -2801,8 +2685,8 @@ func TestShellTimeoutPolicyOneShotDefaults(t *testing.T) {
 			turnEndsProcess bool
 			want            int
 		}{
-			{name: "interactive", turnEndsProcess: false, want: defaultShellBlockTimeoutMS},
-			{name: "one-shot", turnEndsProcess: true, want: defaultShellBlockTimeoutMS},
+			{name: "interactive", turnEndsProcess: false, want: job.DefaultBlockTimeoutMS},
+			{name: "one-shot", turnEndsProcess: true, want: job.DefaultBlockTimeoutMS},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()

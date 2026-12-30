@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/sysmsg"
+
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/appwire"
@@ -99,9 +102,9 @@ func acceptPeerMessage(store *mutationstore.Store, m PeerMessage, receiver peerR
 		if err != nil {
 			return err
 		}
-		reserveClientMutationTurnID(snapshot, record)
+		admission.ReserveTurnID(snapshot, record)
 		record.SteeringKind = events.SteeringKindSessionMessage
-		addPendingSteering(snapshot, record, []appwire.InputItem{{Type: "text", Text: peerMessageFrame(m)}})
+		admission.AddPendingSteering(snapshot, record, []appwire.InputItem{{Type: "text", Text: peerMessageFrame(m)}})
 		mutationstore.ApplyRecord(record, result, mutationstore.AcceptedProjection(record.Method))
 		return nil
 	}, nil)
@@ -153,10 +156,10 @@ func peerMessageProvenance(record mutationstore.Record) *provenance.Causal {
 }
 
 func peerMessageFrame(m PeerMessage) string {
-	attrs := []string{notificationAttr("from", m.FromRef), notificationAttr("name", m.FromName)}
+	attrs := []string{sysmsg.NotificationAttr("from", m.FromRef), sysmsg.NotificationAttr("name", m.FromName)}
 	if m.FromProject != "" {
-		attrs = append(attrs, notificationAttr("project", m.FromProject))
+		attrs = append(attrs, sysmsg.NotificationAttr("project", m.FromProject))
 	}
-	attrs = append(attrs, notificationAttr("message_id", m.ID), notificationAttr("authority", peerMessageAuthority))
-	return "<agent-peer-message " + strings.Join(attrs, " ") + ">\n" + escapeNotificationBody(m.Text) + "\n</agent-peer-message>"
+	attrs = append(attrs, sysmsg.NotificationAttr("message_id", m.ID), sysmsg.NotificationAttr("authority", peerMessageAuthority))
+	return "<agent-peer-message " + strings.Join(attrs, " ") + ">\n" + sysmsg.EscapeNotificationBody(m.Text) + "\n</agent-peer-message>"
 }

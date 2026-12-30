@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -278,7 +279,7 @@ func tfpSeedContinuationHistory(sess *Session) {
 		ResponseEndpoint:                "https://offline.invalid/v1/responses",
 		ResponseStorageScopeFingerprint: "tfp-storage-scope",
 		ResponseRequestFingerprint:      "tfp-request-fingerprint",
-		ResponseContextMarker:           responseContextMarkerV2,
+		ResponseContextMarker:           "cont-ctx-v2",
 	}
 	sess.mu.Lock()
 	sess.history = []schema.Turn{
@@ -682,6 +683,14 @@ func FuzzSessionLoopRecoveryProgram(f *testing.F) {
 			t.Fatalf("stuck escalation %d changed effort from %q to %q", count, before, got)
 		}
 
+		detectLoop := func(names []string, window int) bool {
+			calls := make([]llm.ToolCallData, len(names))
+			for i, name := range names {
+				calls[i].Name = name
+			}
+			var loops turn.ToolLoops
+			return loops.Observe(calls, nil, true, window).Detected
+		}
 		patLen := r.intn(3) + 1
 		repeats := r.intn(4) + 1
 		pattern := make([]string, patLen)

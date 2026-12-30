@@ -7,7 +7,10 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -68,7 +71,7 @@ func registerDelegateTool(reg *tool.Registry, s *Session) error {
 func delegateSandboxPrevalidator(reg *tool.Registry) func(args map[string]any) error {
 	return func(args map[string]any) error {
 		if t := reg.Get("delegate"); t != nil {
-			return rejectUnavailableDelegateSandboxControls("delegate", t.Definition.Parameters, args)
+			return delegatebox.RejectUnavailableControls("delegate", t.Definition.Parameters, args)
 		}
 		return nil
 	}
@@ -76,7 +79,7 @@ func delegateSandboxPrevalidator(reg *tool.Registry) func(args map[string]any) e
 
 func delegateSendTool(ctx context.Context, s *Session, args map[string]any, maxChars int) (any, error) {
 	target := strings.TrimSpace(tool.StringArg(args, "to"))
-	if target == runtimeMessageAliasCaller {
+	if target == watch.Caller {
 		return nil, errors.New(`invalid_request: delegate_send reaches only your own delegates; to message your parent, call communicate with next="send_and_continue"`)
 	}
 	message := strings.TrimSpace(tool.StringArg(args, "content"))
@@ -133,7 +136,7 @@ func delegateSendTool(ctx context.Context, s *Session, args map[string]any, maxC
 		}
 	}
 	if len(outcome.result.Tools) > 0 {
-		outcome.result.Tools = providerVisibleToolNames(outcome.result.Tools, s.currentToolNameMap())
+		outcome.result.Tools = toolcatalog.ProviderVisibleNames(outcome.result.Tools, s.currentToolNameMap())
 	}
 	return marshalDelegateSendResult(outcome.result, maxChars, s.currentToolNameMap())
 }
@@ -169,7 +172,7 @@ func delegateCreateTool(ctx context.Context, s *Session, args map[string]any, ma
 		Status:         string(result.Status),
 		Name:           result.Name,
 		AgentType:      result.AgentType,
-		Tools:          providerVisibleToolNames(result.Tools, s.currentToolNameMap()),
+		Tools:          toolcatalog.ProviderVisibleNames(result.Tools, s.currentToolNameMap()),
 		Reason:         result.Reason,
 		Resumable:      result.Resumable,
 		TranscriptRef:  result.TranscriptRef,

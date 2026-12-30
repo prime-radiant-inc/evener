@@ -8,7 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
-	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/llm"
 )
 
@@ -20,15 +20,6 @@ func regTool(def llm.ToolDefinition) tool.RegisteredTool {
 			return "ok", nil
 		},
 	}
-}
-
-func editTool(t *testing.T) *tool.RegisteredTool {
-	t.Helper()
-	reg := tool.NewRegistry()
-	if err := reg.Register(regTool(tool.DefEditFile())); err != nil {
-		t.Fatalf("register: %v", err)
-	}
-	return reg.Get("edit_file")
 }
 
 func TestExecTool_DelegateRejectsUnsupportedWaitWithoutStarting(t *testing.T) {
@@ -65,31 +56,6 @@ func TestExecTool_DelegateRejectsUnsupportedWaitWithoutStarting(t *testing.T) {
 	}
 }
 
-func TestPrepareToolCall_AliasesArgs(t *testing.T) {
-	t.Parallel()
-	et := editTool(t)
-	call := llm.ToolCallData{ID: "c1", Name: "edit_file",
-		Arguments: json.RawMessage(`{"file_path":"/x","old_str":"a","new_string":"b"}`)}
-	res := prepareToolCall(call, et, []string{"edit_file"}, "edit_file", "communicate", "")
-	if res.PrevalErr != "" {
-		t.Fatalf("unexpected prevalErr: %s", res.PrevalErr)
-	}
-	var got map[string]any
-	if err := json.Unmarshal(res.Call.Arguments, &got); err != nil {
-		t.Fatalf("unmarshal healed: %v", err)
-	}
-	edits, ok := got["edits"].([]any)
-	if !ok || len(edits) != 1 {
-		t.Fatalf("not aliased: %v", got)
-	}
-	if first, _ := edits[0].(map[string]any); first["old_string"] != "a" {
-		t.Fatalf("not aliased: %v", got)
-	}
-	if len(res.Changes) == 0 {
-		t.Fatal("expected changes recorded")
-	}
-}
-
 func TestPrepareToolCall_OrdinaryRosterWatch(t *testing.T) {
 	t.Parallel()
 	ordinary := newTestSession(t)
@@ -109,7 +75,7 @@ func TestPrepareToolCall_OrdinaryRosterWatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			call := llm.ToolCallData{ID: "roster-" + tc.name, Name: "job_watch", Arguments: json.RawMessage(tc.args)}
-			prepared := prepareToolCall(call, registered, []string{"job_watch"}, "job_watch", "communicate", "")
+			prepared := toolexec.PrepareToolCall(call, registered, []string{"job_watch"}, "job_watch", "communicate", "")
 			if prepared.PrevalErr == "" {
 				t.Fatalf("hub selector %s was accepted", tc.args)
 			}
@@ -145,212 +111,8 @@ func TestPrepareToolCall_OrdinaryRosterWatch(t *testing.T) {
 		ID: "manager-roster", Name: "job_watch",
 		Arguments: json.RawMessage(`{"operation":"create","hub":{"scope":"top_level"},"intent":"checking roster"}`),
 	}
-	preparedManager := prepareToolCall(managerCall, composed, []string{"job_watch"}, "job_watch", "communicate", "")
+	preparedManager := toolexec.PrepareToolCall(managerCall, composed, []string{"job_watch"}, "job_watch", "communicate", "")
 	if preparedManager.PrevalErr != "" {
 		t.Fatalf("Manager roster preparation failed: %+v", preparedManager)
-	}
-}
-
-func TestPrepareToolCall_UnknownTool(t *testing.T) {
-	t.Parallel()
-	call := llm.ToolCallData{ID: "c1", Name: "reed_file", Arguments: json.RawMessage(`{}`)}
-	res := prepareToolCall(call, nil, []string{"read_file", "edit_file"}, "reed_file", "communicate", "")
-	if res.PrevalErr == "" {
-		t.Fatal("expected prevalErr for unknown tool")
-	}
-}
-
-func TestPrepareToolCall_EmptyArgsValidForNoRequiredTool(t *testing.T) {
-	t.Parallel()
-	reg := tool.NewRegistry()
-	def := tool.DefListDir()
-	_ = reg.Register(regTool(def)) // regTool: helper building a RegisteredTool with a no-op Exec (see below)
-	res := prepareToolCall(
-		llm.ToolCallData{ID: "c1", Name: "list_dir", Arguments: json.RawMessage(``)},
-		reg.Get("list_dir"), []string{"list_dir"}, "list_dir", "communicate", "")
-	if res.PrevalErr != "" {
-		t.Fatalf("empty args rejected: %s", res.PrevalErr)
-	}
-}
-
-func TestPrepareToolCall_SynthesizesStableIDWhenEmpty(t *testing.T) {
-	t.Parallel()
-	et := editTool(t)
-	call := llm.ToolCallData{Name: "edit_file",
-		Arguments: json.RawMessage(`{"file_path":"/x","edits":[{"old_string":"a","new_string":"b"}]}`)}
-	res := prepareToolCall(call, et, []string{"edit_file"}, "edit_file", "communicate", "")
-	if res.Call.ID == "" {
-		t.Fatal("expected synthesized ID")
-	}
-}
-
-// A provider may omit the tool-call id (Gemini does). Two id-less calls with
-// identical arguments must still get distinct ids: a synthesized id is what the
-// live overlay, the recorded item and the list key all identify the call by, so
-// a hash-only id would collapse two calls into one row (and one key). The id is
-// a UUIDv7 payload (identifier.NewSyntheticCallID), so it is unique across
-// process restarts too, not only within one process.
-func TestPrepareToolCall_SynthesizedIDsAreUniqueWhenEmpty(t *testing.T) {
-	t.Parallel()
-	et := editTool(t)
-	args := json.RawMessage(`{"file_path":"/x","edits":[{"old_string":"a","new_string":"b"}]}`)
-	first := prepareToolCall(llm.ToolCallData{Name: "edit_file", Arguments: args},
-		et, []string{"edit_file"}, "edit_file", "communicate", "")
-	second := prepareToolCall(llm.ToolCallData{Name: "edit_file", Arguments: args},
-		et, []string{"edit_file"}, "edit_file", "communicate", "")
-	if first.Call.ID == "" || second.Call.ID == "" {
-		t.Fatalf("synthesized ids missing: first=%q second=%q", first.Call.ID, second.Call.ID)
-	}
-	if first.Call.ID == second.Call.ID {
-		t.Fatalf("two id-less calls with identical arguments shared the id %q", first.Call.ID)
-	}
-	for _, id := range []string{first.Call.ID, second.Call.ID} {
-		if err := identifier.ValidateSyntheticCallID(id); err != nil {
-			t.Fatalf("synthesized id %q is not a valid synthetic call id: %v", id, err)
-		}
-	}
-}
-
-// A length-stopped turn with unparseable args is truncation, not a JSON
-// syntax problem: the error must say so, and no repair may run (a "healed"
-// truncated write would silently write a truncated file).
-func TestPrepareToolCall_TruncatedByLength(t *testing.T) {
-	t.Parallel()
-	et := editTool(t)
-	truncated := json.RawMessage(`{"file_path":"/x","old_string":"a","new_string":"unterminat`)
-	res := prepareToolCall(llm.ToolCallData{ID: "c1", Name: "edit_file", Arguments: truncated},
-		et, []string{"edit_file"}, "edit_file", "communicate", llm.FinishReasonLength)
-	if res.PrevalErr == "" || !strings.Contains(res.PrevalErr, "truncated") {
-		t.Fatalf("want truncation error, got: %q", res.PrevalErr)
-	}
-	if len(res.Changes) != 0 {
-		t.Fatalf("no repair may run on truncated args, got changes: %v", res.Changes)
-	}
-}
-
-// A length cut can land before any argument byte streams. Empty args on a
-// tool with required parameters would otherwise fail schema validation with
-// "missing required field" — the same misdiagnosis the truncation message
-// exists to prevent.
-func TestPrepareToolCall_TruncatedBeforeAnyArgs(t *testing.T) {
-	t.Parallel()
-	et := editTool(t)
-	res := prepareToolCall(llm.ToolCallData{ID: "c1", Name: "edit_file",
-		Arguments: json.RawMessage(``)},
-		et, []string{"edit_file"}, "edit_file", "communicate", llm.FinishReasonLength)
-	if res.PrevalErr == "" || !strings.Contains(res.PrevalErr, "truncated") {
-		t.Fatalf("want truncation error, got: %q", res.PrevalErr)
-	}
-}
-
-// Empty args on a length-stopped turn still execute when the tool requires
-// nothing — an intentionally argument-free call is not evidence of truncation.
-func TestPrepareToolCall_LengthStopEmptyArgsNoRequired(t *testing.T) {
-	t.Parallel()
-	reg := tool.NewRegistry()
-	_ = reg.Register(regTool(tool.DefListDir()))
-	res := prepareToolCall(
-		llm.ToolCallData{ID: "c1", Name: "list_dir", Arguments: json.RawMessage(``)},
-		reg.Get("list_dir"), []string{"list_dir"}, "list_dir", "communicate", llm.FinishReasonLength)
-	if res.PrevalErr != "" {
-		t.Fatalf("empty args rejected: %s", res.PrevalErr)
-	}
-}
-
-// Valid JSON on a length-stopped turn executes normally — the truncation may
-// have landed after this tool call closed.
-func TestPrepareToolCall_LengthStopWithValidArgs(t *testing.T) {
-	t.Parallel()
-	et := editTool(t)
-	res := prepareToolCall(llm.ToolCallData{ID: "c1", Name: "edit_file",
-		Arguments: json.RawMessage(`{"file_path":"/x","edits":[{"old_string":"a","new_string":"b"}]}`)},
-		et, []string{"edit_file"}, "edit_file", "communicate", llm.FinishReasonLength)
-	if res.PrevalErr != "" {
-		t.Fatalf("valid args must execute: %q", res.PrevalErr)
-	}
-}
-
-func TestPrepareToolCall_TaskListInheritEffortIsValid(t *testing.T) {
-	t.Parallel()
-	reg := tool.NewRegistry()
-	if err := reg.Register(regTool(tool.DefTaskList([]string{"low", "medium", "high"}))); err != nil {
-		t.Fatalf("register task_list: %v", err)
-	}
-	call := llm.ToolCallData{ID: "inherit", Name: "task_list",
-		Arguments: json.RawMessage(`{"add":[{"type":"implement","description":"step","prompt":"do it","reasoning_effort":"inherit"}]}`)}
-	res := prepareToolCall(call, reg.Get("task_list"), []string{"task_list"}, "task_list", "communicate", "")
-	if res.PrevalErr != "" {
-		t.Fatalf("inherit effort rejected: %s", res.PrevalErr)
-	}
-	if len(res.Changes) != 0 {
-		t.Fatalf("inherit effort unexpectedly repaired: %+v", res.Changes)
-	}
-}
-
-// Regression guard: drives the REAL DefTaskList/DefAskUser definitions
-// end-to-end through prepareToolCall so a future schema edit that drifts the
-// repair package's hand-built fixtures out of sync fails loudly here, not
-// silently in the leaf package's tests.
-func TestPrepareToolCall_NestedSchemaErrors_NameRealFieldAndContainer(t *testing.T) {
-	t.Parallel()
-	reg := tool.NewRegistry()
-	if err := reg.Register(regTool(tool.DefTaskList(nil))); err != nil {
-		t.Fatalf("register task_list: %v", err)
-	}
-	if err := reg.Register(regTool(tool.DefAskUser())); err != nil {
-		t.Fatalf("register ask_user: %v", err)
-	}
-
-	t.Run("task_list update missing id", func(t *testing.T) {
-		call := llm.ToolCallData{ID: "c1", Name: "task_list",
-			Arguments: json.RawMessage(`{"update":[{"status":"done","notes":"x"}]}`)}
-		res := prepareToolCall(call, reg.Get("task_list"), []string{"task_list"}, "task_list", "communicate", "")
-		// Same-branch case (issue #626 round 2, finding 3): a correctly-shaped
-		// update call missing the required id names the update[0] container and
-		// shows the update-array template.
-		want := "task_list: missing required argument \"id\" in update[0].\n" +
-			"Required arguments in update[0]: id (integer).\n" +
-			"Example: {\"update\": [{\"id\": 0}]}"
-		if res.PrevalErr != want {
-			t.Fatalf("PrevalErr =\n%s\nwant:\n%s", res.PrevalErr, want)
-		}
-	})
-
-	t.Run("ask_user accepts a long question header", func(t *testing.T) {
-		call := llm.ToolCallData{ID: "c2", Name: "ask_user",
-			Arguments: json.RawMessage(`{"questions":[{"header":"way too long for a chip label","question":"q","options":[{"label":"a","description":"a"},{"label":"b","description":"b"}]}]}`)}
-		res := prepareToolCall(call, reg.Get("ask_user"), []string{"ask_user"}, "ask_user", "communicate", "")
-		if res.PrevalErr != "" {
-			t.Fatalf("long header was rejected: %s", res.PrevalErr)
-		}
-	})
-
-	// A bogus status value inside a correctly-shaped update entry is the
-	// enum-constraint case (issue #193's RCA class): the error names the
-	// enum and the offending value, never a misleading required-arguments
-	// line. Verified through the real DefTaskList schema.
-	t.Run("task_list update bogus status enum value", func(t *testing.T) {
-		call := llm.ToolCallData{ID: "c4", Name: "task_list",
-			Arguments: json.RawMessage(`{"update":[{"id":1,"status":"bogus"}]}`)}
-		res := prepareToolCall(call, reg.Get("task_list"), []string{"task_list"}, "task_list", "communicate", "")
-		want := "task_list: argument \"update[0].status\" is not one of the allowed values: \"open\", \"in_progress\", \"done\", \"cancelled\". Value is \"bogus\"."
-		if res.PrevalErr != want {
-			t.Fatalf("PrevalErr =\n%s\nwant:\n%s", res.PrevalErr, want)
-		}
-		if strings.Contains(res.PrevalErr, "Required arguments") {
-			t.Fatalf("message must not include the generic required-arguments line: %q", res.PrevalErr)
-		}
-	})
-}
-
-// A non-length stop keeps the existing invalid-JSON coaching path.
-func TestPrepareToolCall_BrokenJSONNonLengthStop(t *testing.T) {
-	t.Parallel()
-	et := editTool(t)
-	res := prepareToolCall(llm.ToolCallData{ID: "c1", Name: "edit_file",
-		Arguments: json.RawMessage(`{"file_path": nope}`)},
-		et, []string{"edit_file"}, "edit_file", "communicate", llm.FinishReasonStop)
-	if res.PrevalErr == "" || !strings.Contains(res.PrevalErr, "not valid JSON") {
-		t.Fatalf("want invalid-JSON error, got: %q", res.PrevalErr)
 	}
 }

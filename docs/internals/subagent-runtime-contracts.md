@@ -39,6 +39,21 @@ reservation and generation across a failed delegate-journal commit; retry does
 not create a second marker or generation. Parents continue to drive the child's
 attention, and fresh owner work remains admissible after the attention settles.
 
+The [manager](../../agent/subagent_manager.go) holds its traced lock while
+the [child registry](../../agent/internal/supervision/children/registry.go)
+selects and binds the winning runtime before publishing it. Callers release
+the lock before [waiting for reconstruction](../../agent/internal/supervision/children/reconstruction.go)
+or closing a child.
+
+Under the [controller lock](../../agent/delegate_tree_start.go),
+[`children.Generation`](../../agent/internal/supervision/children/generation.go)
+checks the lease against the open run and consumes the exact input claim even
+when a Stop prevents the runtime from becoming ready.
+[Completion evidence](../../agent/internal/supervision/children/completion.go)
+is independent of delivery. An existing terminal result takes precedence. In
+its absence, an attention-only run can finish with a recorded no-action
+decision; other runs need a prompt to report.
+
 ## Delegate report preservation
 
 A successfully reported generation's terminal packet `message` is the accepted
@@ -102,6 +117,17 @@ also loses `delegate`, `model_list`, and `manage_worktree`. It can
 still watch its own jobs if `job_watch` is available. A positive
 allowance permits delegation only within the role's tool policy.
 See [delegation allowance](job-control.md#delegation-allowance-recursive-delegation).
+
+[Tool preparation](../../agent/internal/toolexec/prepare.go) and the
+[delegate registry check](../../agent/session_tools_delegate.go) share the
+[sandbox guard](../../agent/internal/supervision/delegatebox/request.go).
+Preparation rejects unavailable controls before argument repair can drop them.
+The [delegate sandbox policy](../../agent/internal/supervision/delegatebox/role.go)
+checks each request against the parent's limits and the child's tool ceiling.
+[Restore](../../agent/internal/supervision/delegatebox/restore.go) checks the
+saved policy and derives any missing [read-only boundary](../sandboxing.md#delegates)
+on the current host. The [session](../../agent/sandbox_delegate.go) owns the
+execution environment, sandbox wrapper and scratch directory.
 
 Once a session or subtree starts closing or stopping,
 [`delegateTreeController`](../../agent/delegate_tree_controller.go)
@@ -397,8 +423,8 @@ store, run tools, or appear as a delegate item in `job_list`. Verified call
 sites:
 
 - `web_fetch` cheap-model summarization (`agent/internal/webfetch/fetch.go` `fetch`),
-- session auto-naming (`agent/session_namer.go` `nameSession`, advisory — failure does
-  not fail the session),
+- session auto-naming ([`naming.Infer`](../../agent/internal/naming/inference.go),
+  an advisory call whose failure leaves the session usable),
 - image description (`describeImage`, `agent/session_tools_vision.go` — side-channel call, no
   `Tools` set),
 - prompt hooks (`agent/internal/hooks/hooks.go` `clientAdapter`/`executePromptHook`),
@@ -420,28 +446,28 @@ tool-freeness simply by never populating `Tools`.
 
 Fork and subagent are **distinct relations** sharing lineage fields, kept explicit:
 
-- **Fork copies history; delegates start fresh by default.** `ForkSession`
-  (`agent/fork.go`) replays the parent's first `divergenceTurn-1` entries into the
+- **Fork copies history; delegates start fresh by default.** [ForkSession](../../agent/fork.go)
+  asks [branch](../../agent/internal/conversation/branch/fork.go) to replay the parent's first `divergenceTurn-1` entries into the
   child transcript. A delegate starts with a fresh conversation unless the caller
   sets `fork_context: true`, which copies the parent's recorded conversation,
   excluding the unfinished tool round. The delegate keeps its own role and
   permissions. See [forked context](job-control.md#delegate).
-- **A fork may defer the diverging input.** `ForkSessionAtUserTurn` (`agent/fork.go`)
+- **A fork may defer the diverging input.** [ForkSessionAtUserTurn](../../agent/fork.go)
   writes only the prefix (no replacement user turn) and returns the original message
   text, so the web UI's fork-from-message flow can stage it in the composer for
   editing before explicit submission — the forked session never auto-runs it. The
   divergence turn must still be a `USER_INPUT` entry; both variants record the same
   `ParentSessionID`/`DivergenceTurn` lineage.
-  `AsideSession` (`agent/aside.go`) is the degenerate fork at the tip: it copies the
+  [AsideSession](../../agent/aside.go) forks at the tip: it copies the
   parent's full transcript with no divergent edit, records `DivergenceTurn` one past
   the tip, and inherits the parent's config — the machinery behind the `/aside`
-  side-thread command. Both are built on the shared `writeForkChild` helper; the nil
-  replacement-turn variant covers both the deferred-input fork and the aside.
+  side-thread command. Both the deferred-input fork and the aside pass a nil
+  replacement to [writeChildWithConfig](../../agent/internal/conversation/branch/fork.go).
 - **Lineage lives in metadata and headers, discoverable without reading transcript
   bodies.** `SessionMeta` (`agent/schema/snapshot.go`) carries `ParentSessionID`,
   `DivergenceTurn`, `ForkLabel`, and `IsSubagent`; the transcript `Header`
   (`agent/transcript/transcript.go`) carries `ParentSessionID` (and `ParentToolCallID`).
-  `ForkSession` (`agent/fork.go`) writes the child header and meta inline from the same
+  `writeChildWithConfig` writes the child header and meta from the same
   values; subagent spawn sets `ParentSessionID` at init (`agent/session_init.go`).
   `IsSubagent` is true when spawned with a parent and false for a fork.
 - **Parent lineage is immutable and preserved** across meta rewrite and resume
@@ -452,7 +478,7 @@ Fork and subagent are **distinct relations** sharing lineage fields, kept explic
 - **The `ForkLabel` lives on the parent**, not the child (the child's is empty), so the
   label marks which branch diverged.
 - **`children_of` is a metadata-derived view, not a stored index.**
-  `find_session_transcripts(children_of=…)` (`agent/session_tools_find.go`) scans
+  `find_session_transcripts(children_of=…)` (`agent/internal/transcriptsearch/find.go`) scans
   `*.meta.json` at query time, returns both forks and subagents, and tags each with a
   `kind` discriminator; results are scoped to the parent's project and gated on a
   readable transcript. A missing parent reference is a diagnostic, not a crash.

@@ -5,16 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 
 	"primeradiant.com/evener/agent/doctor"
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/mutationstore"
-	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/llm"
 )
 
 func TestNewSessionMutationSnapshotUsesSnakeCaseStorageKeys(t *testing.T) {
@@ -139,61 +135,14 @@ func assertSnakeCaseStorageKeys(t *testing.T, scope string, object map[string]an
 	}
 }
 
-func TestClientMutationPersist_RestoreRejectsMalformedSnapshot(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
-	client := llm.NewClient()
-	client.Register(&fakeAdapter{name: "openai"})
-
-	sess, err := NewSession(
-		client,
-		NewOpenAIProfile("gpt-5.2"),
-		execenv.NewLocalExecutionEnvironment(stateDir),
-		SessionConfig{StateDir: stateDir},
-	)
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	sessionID := sess.ID()
-	sess.Close()
-
-	path := filepath.Join(stateDir, "mutations", sessionID+".json")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatalf("MkdirAll: %v", err)
-	}
-	if err := os.WriteFile(path, []byte(`{"journal":`), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-
-	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
-	if err != nil {
-		t.Fatalf("LoadSessionMeta: %v", err)
-	}
-	restored, err := RestoreSessionFromMetaWithConfig(
-		client,
-		NewOpenAIProfile("gpt-5.2"),
-		execenv.NewLocalExecutionEnvironment(stateDir),
-		meta,
-		RestoreSessionConfig{StateDir: stateDir},
-	)
-	if restored != nil {
-		restored.Close()
-		t.Fatal("RestoreSessionFromMetaWithConfig returned a session for a malformed mutation snapshot")
-	}
-	if err == nil {
-		t.Fatal("RestoreSessionFromMetaWithConfig accepted a malformed mutation snapshot")
-	}
-}
-
 // TestClientMutationFileJournalKeepsCanonicalPayloadOnly pins the durability
 // contract for file attachments: the journal describes the bytes by hash and
 // never stores them, an identical retry replays, a retry with different bytes
 // is a conflict, and evener-doctor reads the same document.
 func TestClientMutationFileJournalKeepsCanonicalPayloadOnly(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
+	s := newServedMutationSession(t)
 	defer s.Close()
-	serveSessionWithMutationStore(t, s)
 
 	data := bytes.Repeat([]byte("a"), 1<<20)
 	params := appwire.TurnStartParams{

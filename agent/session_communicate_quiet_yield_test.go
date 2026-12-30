@@ -17,6 +17,8 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/supervision/children"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -146,7 +148,7 @@ func TestCommunicateQuietYieldRoot(t *testing.T) {
 			var stops atomic.Int32
 			installCommunicateStopHook(s, func() string { stops.Add(1); return `{}` })
 			if tc.watch {
-				if _, err := s.jobManager.configureWatch(watchArgs{Target: runtimeMessageAliasCaller, Source: "self", AfterSeconds: 3600}); err != nil {
+				if _, err := s.jobManager.configureWatch(watch.Request{Target: watch.Caller, Source: "self", AfterSeconds: 3600}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -312,7 +314,7 @@ func TestCommunicateQuietYieldOneShotBoundOutputSchemaFinalReport(t *testing.T) 
 func TestCommunicateQuietYieldKeepsPendingQuestionAndGatesNotifications(t *testing.T) {
 	t.Parallel()
 	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(askUserCall("ask", askUserArgsValid()), rawCommunicateCall("quiet", `{"content":"waiting for user answer","next":"log_quietly_and_end_turn"}`))
+		return agenttest.ToolCallResponse(agenttest.AskUserCall("ask", agenttest.AskUserArgsValid()), rawCommunicateCall("quiet", `{"content":"waiting for user answer","next":"log_quietly_and_end_turn"}`))
 	}, func(llm.Request) llm.Response {
 		return agenttest.FinalResponse("unexpected extra request")
 	})
@@ -1157,15 +1159,15 @@ func TestQuietYieldAttentionNoActionNotLatchedWhenRoundStoppedByHook(t *testing.
 			if err != nil {
 				t.Fatalf("completionDecision: %v", err)
 			}
-			if decision == delegateCompletionFinishNoAction {
-				t.Fatalf("completionDecision = %v, want not delegateCompletionFinishNoAction after %s stop", decision, tc.event)
+			if decision == children.FinishNoAction {
+				t.Fatalf("completionDecision = %v, want not children.FinishNoAction after %s stop", decision, tc.event)
 			}
 			snap, err := c.completionSnapshot(lease)
 			if err != nil {
 				t.Fatalf("completionSnapshot: %v", err)
 			}
-			if snap.outcome != delegateCompletionOutcomeNone {
-				t.Fatalf("evidence.outcome = %v, want delegateCompletionOutcomeNone", snap.outcome)
+			if snap.outcome != children.NoOutcome {
+				t.Fatalf("evidence.outcome = %v, want children.NoOutcome", snap.outcome)
 			}
 		})
 	}
@@ -1234,25 +1236,25 @@ func TestQuietYieldAttentionNoActionNotLatchedAlongsideVisibleCommunicate(t *tes
 			if reply != "real reply" {
 				t.Fatalf("reply = %q, want %q", reply, "real reply")
 			}
-			if stopHookSnap.outcome != delegateCompletionOutcomeNone {
-				t.Fatalf("during Stop hook: evidence.outcome = %v, want delegateCompletionOutcomeNone", stopHookSnap.outcome)
+			if stopHookSnap.outcome != children.NoOutcome {
+				t.Fatalf("during Stop hook: evidence.outcome = %v, want children.NoOutcome", stopHookSnap.outcome)
 			}
-			if secondRoundSnap.outcome != delegateCompletionOutcomeNone {
-				t.Fatalf("between Stop block and settlement: evidence.outcome = %v, want delegateCompletionOutcomeNone", secondRoundSnap.outcome)
+			if secondRoundSnap.outcome != children.NoOutcome {
+				t.Fatalf("between Stop block and settlement: evidence.outcome = %v, want children.NoOutcome", secondRoundSnap.outcome)
 			}
 			finalSnap, err := c.completionSnapshot(lease)
 			if err != nil {
 				t.Fatalf("final completionSnapshot: %v", err)
 			}
-			if finalSnap.outcome != delegateCompletionOutcomeNone || !finalSnap.terminalSeen {
+			if finalSnap.outcome != children.NoOutcome || !finalSnap.terminalSeen {
 				t.Fatalf("final evidence = %+v, want outcome=None and terminalSeen=true", finalSnap)
 			}
 			decision, err := c.completionDecision(lease)
 			if err != nil {
 				t.Fatalf("completionDecision: %v", err)
 			}
-			if decision != delegateCompletionUseExistingTerminal {
-				t.Fatalf("completionDecision = %v, want delegateCompletionUseExistingTerminal", decision)
+			if decision != children.UseExistingTerminal {
+				t.Fatalf("completionDecision = %v, want children.UseExistingTerminal", decision)
 			}
 		})
 	}
@@ -1384,7 +1386,7 @@ func TestCommunicateBoundaryStateMachine(t *testing.T) {
 				c.mu.Lock()
 				versionAfter := c.evidenceVersion
 				c.mu.Unlock()
-				if snap.outcome != delegateCompletionOutcomeNone || versionAfter != versionBefore {
+				if snap.outcome != children.NoOutcome || versionAfter != versionBefore {
 					t.Fatalf("read-only probe mutated state: outcome=%v version=%d->%d", snap.outcome, versionBefore, versionAfter)
 				}
 
@@ -1407,7 +1409,7 @@ func TestCommunicateBoundaryStateMachine(t *testing.T) {
 					t.Fatalf("reportRequired quiet finishReplyBoundary = done:%t err:%v state:%v; want done, nil, idle", done, err, s.State())
 				}
 				snap, err = c.completionSnapshot(lease)
-				if err != nil || snap.outcome != delegateCompletionOutcomeNone {
+				if err != nil || snap.outcome != children.NoOutcome {
 					t.Fatalf("reportRequired snapshot = %+v, err=%v; want outcome=None", snap, err)
 				}
 

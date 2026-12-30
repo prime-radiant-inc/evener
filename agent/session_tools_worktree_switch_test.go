@@ -503,7 +503,7 @@ func TestWorktreeSwitch_CurrentLockInspectionErrorsWhenGitUnavailable(t *testing
 // worktree is already in place.
 //
 // REAL git: the missing binary IS the fixture, and the runner under test is the
-// production gitRunner rather than the session's injectable seam.
+// production worktree.NewGitRunner rather than the session's injectable seam.
 func TestLeaveCurrentWorktree_LockStateErrorPropagates(t *testing.T) {
 	r := newWorktreeRepo(t)
 	if _, err := r.create(t, map[string]any{"name": "A"}); err != nil {
@@ -511,7 +511,7 @@ func TestLeaveCurrentWorktree_LockStateErrorPropagates(t *testing.T) {
 	}
 	mainRoot := r.canonicalMain(t)
 	controlEnv := r.s.currentEnv().(*execenv.LocalExecutionEnvironment).WithWorkingDirectory(mainRoot)
-	run := gitRunner(context.Background(), controlEnv)
+	run := worktree.NewGitRunner(context.Background(), controlEnv)
 
 	t.Setenv("PATH", t.TempDir())
 	if _, lookErr := exec.LookPath("git"); lookErr == nil {

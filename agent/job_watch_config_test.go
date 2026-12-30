@@ -8,12 +8,13 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 func TestConfigureWatchRequiresCondition(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	_, err := jm.configureWatch(watchArgs{Target: "caller"})
+	_, err := jm.configureWatch(watch.Request{Target: "caller"})
 	if err == nil {
 		t.Fatal("a watch with no condition and clear=false must error")
 	}
@@ -22,7 +23,7 @@ func TestConfigureWatchRequiresCondition(t *testing.T) {
 func TestConfigureWatchRejectsNegativeProgressInterval(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	_, err := jm.configureWatch(watchArgs{Target: "caller", ProgressIntervalMS: -1})
+	_, err := jm.configureWatch(watch.Request{Target: "caller", ProgressIntervalMS: -1})
 	if err == nil {
 		t.Fatal("negative progress interval must error")
 	}
@@ -35,19 +36,19 @@ func TestConfigureWatchClampsProgressInterval(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	t.Cleanup(func() { _ = jm.close() })
-	res, err := jm.configureWatch(watchArgs{Target: "caller", ProgressIntervalMS: 10})
+	res, err := jm.configureWatch(watch.Request{Target: "caller", ProgressIntervalMS: 10})
 	if err != nil {
 		t.Fatalf("configure: %v", err)
 	}
-	if res.ProgressIntervalMS != minWatchProgressIntervalMS {
-		t.Fatalf("progress interval = %d, want %d", res.ProgressIntervalMS, minWatchProgressIntervalMS)
+	if res.ProgressIntervalMS != watch.MinProgressIntervalMS {
+		t.Fatalf("progress interval = %d, want %d", res.ProgressIntervalMS, watch.MinProgressIntervalMS)
 	}
 }
 
 func TestConfigureWatchTargetNotFound(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	_, err := jm.configureWatch(watchArgs{Target: "job_does_not_exist", OutputMatch: "ready"})
+	_, err := jm.configureWatch(watch.Request{Target: "job_does_not_exist", OutputMatch: "ready"})
 	if err == nil {
 		t.Fatal("an unknown concrete job target must error (target_not_found)")
 	}
@@ -71,7 +72,7 @@ func TestConfigureWatchRejectsForwardedNestedTarget(t *testing.T) {
 		t.Fatalf("append nested start: %v", err)
 	}
 
-	_, err := jm.configureWatch(watchArgs{Target: "job_nested", OutputMatch: "ready"})
+	_, err := jm.configureWatch(watch.Request{Target: "job_nested", OutputMatch: "ready"})
 	if err == nil || !strings.Contains(err.Error(), "target_not_watchable") {
 		t.Fatalf("error = %v, want target_not_watchable", err)
 	}
@@ -123,7 +124,7 @@ func TestTerminalCatchupRejectsForwardedNestedTarget(t *testing.T) {
 
 	var notified []delivery.JobNotification
 	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
-	res, err := jm.configureWatch(watchArgs{Target: "job_nested", OutputMatch: "ready"})
+	res, err := jm.configureWatch(watch.Request{Target: "job_nested", OutputMatch: "ready"})
 	if err == nil {
 		t.Fatalf("nested-owned terminal output_match must error, got result %+v", res)
 	}
@@ -134,7 +135,7 @@ func TestTerminalCatchupRejectsForwardedNestedTarget(t *testing.T) {
 		t.Fatalf("nested-owned terminal target must enqueue nothing; got %+v", notified)
 	}
 
-	progRes, progErr := jm.configureWatch(watchArgs{Target: "job_nested", ProgressIntervalMS: 5000})
+	progRes, progErr := jm.configureWatch(watch.Request{Target: "job_nested", ProgressIntervalMS: 5000})
 	if progErr == nil || !strings.HasPrefix(progErr.Error(), "target_terminal:") {
 		t.Fatalf("nested-owned terminal progress watch = (%+v, %v), want target_terminal", progRes, progErr)
 	}
@@ -150,10 +151,10 @@ func TestConfigureWatchSendToMissingDelegateFailsTargetNotFound(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 
-	_, err := jm.configureWatch(watchArgs{
+	_, err := jm.configureWatch(watch.Request{
 		Target: "caller",
 		Events: []string{"job.notification"},
-		Send:   &watchSendArgs{To: "dlg_missing_delegate"},
+		Send:   &watch.Send{To: "dlg_missing_delegate"},
 	})
 
 	if err == nil || !strings.Contains(err.Error(), "target_not_found") {
@@ -168,7 +169,7 @@ func TestConfigureWatchRejectsUnknownEventKinds(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 
-	_, err := jm.configureWatch(watchArgs{Target: "caller", Events: []string{"assistant.mesage"}})
+	_, err := jm.configureWatch(watch.Request{Target: "caller", Events: []string{"assistant.mesage"}})
 
 	if err == nil || !strings.Contains(err.Error(), "unknown event kind") {
 		t.Fatalf("error = %v, want unknown event kind", err)
@@ -185,11 +186,11 @@ func TestConfigureWatchRejectsUnknownEventKinds(t *testing.T) {
 // unbounded argument here is an unbounded payload everywhere.
 func TestConfigureWatchRejectsOversizedArguments(t *testing.T) {
 	t.Parallel()
-	tooManyEvents := make([]string, maxWatchEvents+1)
+	tooManyEvents := make([]string, watch.MaxEvents+1)
 	for i := range tooManyEvents {
 		tooManyEvents[i] = "communicate"
 	}
-	oversized := strings.Repeat("x", maxWatchConditionChars+1)
+	oversized := strings.Repeat("x", watch.MaxConditionChars+1)
 
 	jm := newTestJM(t)
 	rec, err := jm.createShell(createShellOpts{Command: "oversized-args"})
@@ -200,25 +201,25 @@ func TestConfigureWatchRejectsOversizedArguments(t *testing.T) {
 
 	for _, tc := range []struct {
 		name string
-		args watchArgs
+		args watch.Request
 		want string
 	}{
 		{
 			name: "too many events",
-			args: watchArgs{Target: "caller", Events: tooManyEvents},
+			args: watch.Request{Target: "caller", Events: tooManyEvents},
 			want: "events names at most",
 		},
 		{
 			name: "oversized output_match",
-			args: watchArgs{Target: rec.JobID, OutputMatch: oversized},
+			args: watch.Request{Target: rec.JobID, OutputMatch: oversized},
 			want: "output_match must be at most",
 		},
 		{
 			name: "oversized event_filter tool name",
-			args: watchArgs{
+			args: watch.Request{
 				Target:      "caller",
 				Events:      []string{"assistant.tool"},
-				EventFilter: &watchEventFilter{ToolName: oversized},
+				EventFilter: &watch.EventFilter{ToolName: oversized},
 			},
 			want: "tool_name must be at most",
 		},
@@ -226,11 +227,11 @@ func TestConfigureWatchRejectsOversizedArguments(t *testing.T) {
 			// The name alone is inside the bound, but the hub renders the filter as
 			// ONE label with the status beside it, and that label is what it bounds.
 			name: "event_filter whose rendered label exceeds the bound",
-			args: watchArgs{
+			args: watch.Request{
 				Target: "caller",
 				Events: []string{"assistant.tool"},
-				EventFilter: &watchEventFilter{
-					ToolName: strings.Repeat("x", maxWatchConditionChars-2),
+				EventFilter: &watch.EventFilter{
+					ToolName: strings.Repeat("x", watch.MaxConditionChars-2),
 					Status:   "error",
 				},
 			},
@@ -250,12 +251,12 @@ func TestConfigureWatchRejectsOversizedArguments(t *testing.T) {
 	// The bound counts runes, like every other "...Chars" bound here, so a
 	// multibyte condition longer in bytes than the bound but shorter in runes is
 	// legal and must be accepted.
-	multibyte := strings.Repeat("é", maxWatchConditionChars-1)
-	if len(multibyte) <= maxWatchConditionChars {
-		t.Fatalf("test setup: multibyte condition is %d bytes, want more than %d", len(multibyte), maxWatchConditionChars)
+	multibyte := strings.Repeat("é", watch.MaxConditionChars-1)
+	if len(multibyte) <= watch.MaxConditionChars {
+		t.Fatalf("test setup: multibyte condition is %d bytes, want more than %d", len(multibyte), watch.MaxConditionChars)
 	}
-	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: multibyte}); err != nil {
-		t.Fatalf("a %d-rune output_match inside the bound was refused: %v", maxWatchConditionChars-1, err)
+	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: multibyte}); err != nil {
+		t.Fatalf("a %d-rune output_match inside the bound was refused: %v", watch.MaxConditionChars-1, err)
 	}
 	if jm.watchCount() != 1 {
 		t.Fatalf("watch count = %d, want the multibyte condition to arm one watch", jm.watchCount())
@@ -265,15 +266,15 @@ func TestConfigureWatchRejectsOversizedArguments(t *testing.T) {
 	// inside it, and it is measured with the same function that renders the wire
 	// label, so the two cannot drift apart.
 	const decoration = len("tool_name=, status=ok")
-	fits := &watchEventFilter{ToolName: strings.Repeat("x", maxWatchConditionChars-decoration), Status: "ok"}
-	if rendered := len([]rune(watchEventFilterSummary(fits))); rendered != maxWatchConditionChars {
-		t.Fatalf("test setup: rendered filter is %d runes, want exactly %d", rendered, maxWatchConditionChars)
+	fits := &watch.EventFilter{ToolName: strings.Repeat("x", watch.MaxConditionChars-decoration), Status: "ok"}
+	if rendered := len([]rune(watch.EventFilterSummary(fits))); rendered != watch.MaxConditionChars {
+		t.Fatalf("test setup: rendered filter is %d runes, want exactly %d", rendered, watch.MaxConditionChars)
 	}
-	if _, err := jm.configureWatch(watchArgs{Target: "caller", Events: []string{"assistant.tool"}, EventFilter: fits}); err != nil {
-		t.Fatalf("a filter rendering to exactly %d runes was refused: %v", maxWatchConditionChars, err)
+	if _, err := jm.configureWatch(watch.Request{Target: "caller", Events: []string{"assistant.tool"}, EventFilter: fits}); err != nil {
+		t.Fatalf("a filter rendering to exactly %d runes was refused: %v", watch.MaxConditionChars, err)
 	}
-	over := &watchEventFilter{ToolName: strings.Repeat("x", maxWatchConditionChars-decoration+1), Status: "ok"}
-	if _, err := jm.configureWatch(watchArgs{Target: "caller", Events: []string{"assistant.tool"}, EventFilter: over}); err == nil || !strings.Contains(err.Error(), "event_filter must render to at most") {
+	over := &watch.EventFilter{ToolName: strings.Repeat("x", watch.MaxConditionChars-decoration+1), Status: "ok"}
+	if _, err := jm.configureWatch(watch.Request{Target: "caller", Events: []string{"assistant.tool"}, EventFilter: over}); err == nil || !strings.Contains(err.Error(), "event_filter must render to at most") {
 		t.Fatalf("one rune past the rendered bound: error = %v, want event_filter must render to at most", err)
 	}
 	if jm.watchCount() != 2 {
@@ -287,7 +288,7 @@ func TestConfigureWatchCollapsesDuplicateEventNames(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 
-	if _, err := jm.configureWatch(watchArgs{
+	if _, err := jm.configureWatch(watch.Request{
 		Target: "caller",
 		Events: []string{"communicate", "assistant.tool", "communicate"},
 	}); err != nil {
@@ -306,7 +307,7 @@ func TestConfigureWatchRejectsAssistantMessageEvent(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 
-	_, err := jm.configureWatch(watchArgs{Target: "caller", Events: []string{"assistant.message"}})
+	_, err := jm.configureWatch(watch.Request{Target: "caller", Events: []string{"assistant.message"}})
 
 	if err == nil || !strings.Contains(err.Error(), "assistant.message is not watchable") {
 		t.Fatalf("error = %v, want assistant.message guidance", err)
@@ -331,17 +332,17 @@ func TestConfigureWatchRejectsImpossibleConcreteJobEventWatches(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		events []string
-		filter *watchEventFilter
+		filter *watch.EventFilter
 		wants  []string
 	}{
 		{"assistant tool", []string{"assistant.tool"}, nil, []string{"assistant.tool", "concrete shell job"}},
 		{"communicate", []string{"communicate"}, nil, []string{"communicate", "concrete shell job"}},
-		{"assistant tool filter", []string{"assistant.tool"}, &watchEventFilter{ToolName: "read_file"}, []string{"assistant.tool", "concrete shell job"}},
+		{"assistant tool filter", []string{"assistant.tool"}, &watch.EventFilter{ToolName: "read_file"}, []string{"assistant.tool", "concrete shell job"}},
 		{"terminal notification", []string{"job.notification"}, nil, []string{"automatic", "end its turn"}},
 		{"wildcard", []string{"*"}, nil, []string{"*", "automatic", "output_match"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := jm.configureWatch(watchArgs{Operation: "create", Source: rec.JobID, Target: rec.JobID, Events: tc.events, EventFilter: tc.filter})
+			_, err := jm.configureWatch(watch.Request{Operation: "create", Source: rec.JobID, Target: rec.JobID, Events: tc.events, EventFilter: tc.filter})
 			if err == nil {
 				t.Fatal("configureWatch succeeded, want impossible concrete-job event rejection")
 			}
@@ -367,7 +368,7 @@ func TestJobWatchAliasTargetWithoutContextFailsTargetNotFound(t *testing.T) {
 			t.Parallel()
 			jm := newTestJM(t)
 
-			_, err := jm.configureWatch(watchArgs{Target: tc.target})
+			_, err := jm.configureWatch(watch.Request{Target: tc.target})
 
 			if err == nil || !strings.Contains(err.Error(), "target_not_found") {
 				t.Fatalf("error = %v, want target_not_found", err)
@@ -384,7 +385,7 @@ func TestConfigureWatchRejectsOutputMatchOnSessionTargets(t *testing.T) {
 	jm := newTestJM(t)
 	for _, target := range []string{"caller", "*"} {
 		t.Run(target, func(t *testing.T) {
-			_, err := jm.configureWatch(watchArgs{Target: target, OutputMatch: "ready"})
+			_, err := jm.configureWatch(watch.Request{Target: target, OutputMatch: "ready"})
 			if err == nil {
 				t.Fatal("session target output_match watch must error")
 			}
@@ -399,7 +400,7 @@ func TestConfigureWatchOutputMatchOnCallerCommunicateGivesRepairShape(t *testing
 	t.Parallel()
 	jm := newTestJM(t)
 
-	_, err := jm.configureWatch(watchArgs{Target: "caller", OutputMatch: "APPROVAL_REQUEST", Events: []string{"communicate"}})
+	_, err := jm.configureWatch(watch.Request{Target: "caller", OutputMatch: "APPROVAL_REQUEST", Events: []string{"communicate"}})
 
 	if err == nil {
 		t.Fatal("caller communicate output_match watch must error")
@@ -416,10 +417,10 @@ func TestJobWatchSendToMainAliasFailsTargetNotFound(t *testing.T) {
 	jm := newTestJM(t)
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 
-	_, err := jm.configureWatch(watchArgs{
+	_, err := jm.configureWatch(watch.Request{
 		Target:      rec.JobID,
 		OutputMatch: "ready",
-		Send:        &watchSendArgs{To: "main"},
+		Send:        &watch.Send{To: "main"},
 	})
 
 	if err == nil || !strings.Contains(err.Error(), "target_not_found") {
@@ -436,10 +437,10 @@ func TestJobWatchSendToKnownShellJobFailsJobIDGuidance(t *testing.T) {
 	watched, _ := jm.createShell(createShellOpts{Command: "watched"})
 	observer, _ := jm.createShell(createShellOpts{Command: "observer"})
 
-	_, err := jm.configureWatch(watchArgs{
+	_, err := jm.configureWatch(watch.Request{
 		Target:      watched.JobID,
 		OutputMatch: "ready",
-		Send:        &watchSendArgs{To: observer.JobID},
+		Send:        &watch.Send{To: observer.JobID},
 	})
 
 	if err == nil || !strings.Contains(err.Error(), "job_id is a job/turn handle") {
@@ -455,10 +456,10 @@ func TestJobWatchSendToWatchedFailsV1TargetValidation(t *testing.T) {
 	jm := newTestJM(t)
 	watched, _ := jm.createShell(createShellOpts{Command: "watched"})
 
-	_, err := jm.configureWatch(watchArgs{
+	_, err := jm.configureWatch(watch.Request{
 		Target:      watched.JobID,
 		OutputMatch: "ready",
-		Send:        &watchSendArgs{To: "watched"},
+		Send:        &watch.Send{To: "watched"},
 	})
 
 	if err == nil || !strings.Contains(err.Error(), "watched is not a v1 delivery target") {
@@ -478,7 +479,7 @@ func TestConfigureWatchRejectsTerminalizingConcreteJob(t *testing.T) {
 	jm.running[rec.JobID].finalize = &finalizeAttempt{done: make(chan struct{})}
 	jm.mu.Unlock()
 
-	_, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"})
+	_, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"})
 	if err == nil {
 		t.Fatal("a terminalizing concrete job must not accept new watches")
 	}
@@ -499,7 +500,7 @@ func TestJobWatchRejectsConcreteJobWithoutRunningRuntime(t *testing.T) {
 	delete(jm.running, rec.JobID)
 	jm.mu.Unlock()
 
-	_, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"})
+	_, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"})
 	if err == nil {
 		t.Fatal("a concrete job without a running runtime must not accept new watches")
 	}
@@ -515,7 +516,7 @@ func TestConfigureWatchIdempotentAndReplace(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	first, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"})
+	first, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"})
 	if err != nil {
 		t.Fatalf("configure: %v", err)
 	}
@@ -523,12 +524,12 @@ func TestConfigureWatchIdempotentAndReplace(t *testing.T) {
 		t.Error("first watch must not report replaced_existing")
 	}
 
-	same, _ := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"})
+	same, _ := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"})
 	if same.ReplacedExisting {
 		t.Error("identical re-config must be idempotent, not a replacement")
 	}
 
-	diff, _ := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "blocked"})
+	diff, _ := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "blocked"})
 	if !diff.ReplacedExisting {
 		t.Error("changed config on the same key must report replaced_existing")
 	}
@@ -538,7 +539,7 @@ func TestClearWatchRemovesIt(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	res, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"})
+	res, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"})
 	if err != nil {
 		t.Fatalf("configure: %v", err)
 	}
@@ -554,27 +555,27 @@ func TestConfigureWatchRejectsUnsupportedEventFilterShapes(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name string
-		args watchArgs
+		args watch.Request
 		want string
 	}{
 		{
 			name: "without_events",
-			args: watchArgs{Target: runtimeMessageAliasCaller, EventFilter: &watchEventFilter{ToolName: "read_file"}},
+			args: watch.Request{Target: watch.Caller, EventFilter: &watch.EventFilter{ToolName: "read_file"}},
 			want: "event_filter requires events naming assistant.tool",
 		},
 		{
 			name: "wrong_event",
-			args: watchArgs{Target: runtimeMessageAliasCaller, Events: []string{"communicate"}, EventFilter: &watchEventFilter{ToolName: "read_file"}},
+			args: watch.Request{Target: watch.Caller, Events: []string{"communicate"}, EventFilter: &watch.EventFilter{ToolName: "read_file"}},
 			want: `source="parent"`,
 		},
 		{
 			name: "wildcard_event",
-			args: watchArgs{Target: runtimeMessageAliasCaller, Events: []string{"*"}, EventFilter: &watchEventFilter{Status: "ok"}},
+			args: watch.Request{Target: watch.Caller, Events: []string{"*"}, EventFilter: &watch.EventFilter{Status: "ok"}},
 			want: `event_filter matches assistant.tool events`,
 		},
 		{
 			name: "bad_status",
-			args: watchArgs{Target: runtimeMessageAliasCaller, Events: []string{"assistant.tool"}, EventFilter: &watchEventFilter{Status: "pending"}},
+			args: watch.Request{Target: watch.Caller, Events: []string{"assistant.tool"}, EventFilter: &watch.EventFilter{Status: "pending"}},
 			want: `event_filter.status must be "ok" or "error"`,
 		},
 	}
@@ -597,11 +598,11 @@ func TestConfigureWatchRejectsSessionEventWatchWithProgress(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 
-	_, err := jm.configureWatch(watchArgs{
-		Target:             runtimeMessageAliasCaller,
-		ProgressIntervalMS: minWatchProgressIntervalMS,
+	_, err := jm.configureWatch(watch.Request{
+		Target:             watch.Caller,
+		ProgressIntervalMS: watch.MinProgressIntervalMS,
 		Events:             []string{"assistant.tool"},
-		EventFilter: &watchEventFilter{
+		EventFilter: &watch.EventFilter{
 			ToolName: "read_file",
 			Status:   "ok",
 		},
@@ -620,7 +621,7 @@ func TestConfigureWatchRejectsEveryWithMultipleEvents(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 
-	_, err := jm.configureWatch(watchArgs{
+	_, err := jm.configureWatch(watch.Request{
 		Target: "caller",
 		Events: []string{"communicate", "job.notification"},
 		Every:  2,
@@ -633,13 +634,13 @@ func TestConfigureWatchRejectsEveryWithMultipleEvents(t *testing.T) {
 	}
 
 	// every>1 with zero events should also fail (no event to throttle).
-	_, err = jm.configureWatch(watchArgs{Target: "caller", Every: 2})
+	_, err = jm.configureWatch(watch.Request{Target: "caller", Every: 2})
 	if err == nil || !strings.Contains(err.Error(), "every with no events has nothing to fire on") {
 		t.Fatalf("bare every with no events: error = %v, want every with no events has nothing to fire on", err)
 	}
 
 	// every:1 reads as unset, so bare every:1 is a watch with no condition.
-	_, err = jm.configureWatch(watchArgs{Target: "caller", Every: 1})
+	_, err = jm.configureWatch(watch.Request{Target: "caller", Every: 1})
 	if err == nil || !strings.Contains(err.Error(), "nothing to watch") {
 		t.Fatalf("bare every:1: error = %v, want nothing to watch", err)
 	}
@@ -655,7 +656,7 @@ func TestConfigureWatchRejectsNegativeEvery(t *testing.T) {
 	jm := newTestJM(t)
 
 	for _, events := range [][]string{{"communicate"}, {"communicate", "job.notification"}, {"*"}} {
-		_, err := jm.configureWatch(watchArgs{Target: "caller", Events: events, Every: -3})
+		_, err := jm.configureWatch(watch.Request{Target: "caller", Events: events, Every: -3})
 		if err == nil || !strings.Contains(err.Error(), "every must be a positive count") {
 			t.Fatalf("events %v with every:-3: error = %v, want every must be a positive count", events, err)
 		}
@@ -676,11 +677,11 @@ func TestConfigureWatchEveryOneReadsAsUnset(t *testing.T) {
 		t.Fatalf("create shell: %v", err)
 	}
 	t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
-	res, err := jm.configureWatch(watchArgs{
+	res, err := jm.configureWatch(watch.Request{
 		Target: rec.JobID,
 		Events: []string{"communicate", "job.notification"},
 		Every:  1,
-		Send:   &watchSendArgs{To: runtimeMessageAliasCaller},
+		Send:   &watch.Send{To: watch.Caller},
 	})
 	if err != nil {
 		t.Fatalf("every:1 with multiple event kinds must be accepted as the default gate: %v", err)
@@ -689,7 +690,7 @@ func TestConfigureWatchEveryOneReadsAsUnset(t *testing.T) {
 		t.Fatalf("result = %+v, want watching", res)
 	}
 
-	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: runtimeMessageAliasCaller}
+	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: watch.Caller}
 	jm.mu.Lock()
 	cfg := jm.watches[key]
 	jm.mu.Unlock()
@@ -709,11 +710,11 @@ func TestConfigureWatchEveryOneAllowsWildcardEvents(t *testing.T) {
 		t.Fatalf("create shell: %v", err)
 	}
 	t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
-	_, err = jm.configureWatch(watchArgs{
+	_, err = jm.configureWatch(watch.Request{
 		Target: rec.JobID,
 		Events: []string{"*"},
 		Every:  1,
-		Send:   &watchSendArgs{To: runtimeMessageAliasCaller},
+		Send:   &watch.Send{To: watch.Caller},
 	})
 	if err != nil {
 		t.Fatalf("every:1 with wildcard events must be accepted as the default gate: %v", err)
@@ -727,7 +728,7 @@ func TestConfigureWatchRejectsEveryWithWildcardEvent(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 
-	_, err := jm.configureWatch(watchArgs{
+	_, err := jm.configureWatch(watch.Request{
 		Target: "caller",
 		Events: []string{"*"},
 		Every:  3,
@@ -743,7 +744,7 @@ func TestConfigureWatchRejectsEveryWithWildcardEvent(t *testing.T) {
 func TestJobManagerCloseDurablyClearsActiveWatches(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	res, err := jm.configureWatch(watchArgs{Target: "caller", ProgressIntervalMS: minWatchProgressIntervalMS})
+	res, err := jm.configureWatch(watch.Request{Target: "caller", ProgressIntervalMS: watch.MinProgressIntervalMS})
 	if err != nil {
 		t.Fatalf("configure: %v", err)
 	}
@@ -774,7 +775,7 @@ func TestClearWatchOnTerminalTargetIsIdempotent(t *testing.T) {
 	jm := newTestJM(t)
 	jm.enqueue = func(delivery.JobNotification) {}
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	watchRes, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"})
+	watchRes, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"})
 	if err != nil {
 		t.Fatalf("install watch: %v", err)
 	}
@@ -807,7 +808,7 @@ func TestWatchHistoryRecordsReplacement(t *testing.T) {
 	rec, _ := jm.createShell(createShellOpts{Command: "sleep 30"})
 	t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
 
-	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
+	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 	active := jm.liveWatchSummaries()
@@ -816,14 +817,14 @@ func TestWatchHistoryRecordsReplacement(t *testing.T) {
 	}
 	firstID := active[0].ID
 
-	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
+	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
 		t.Fatalf("idempotent reconfigure: %v", err)
 	}
 	if again := jm.liveWatchSummaries(); again[0].ID != firstID {
 		t.Fatalf("idempotent re-configure changed id: %s -> %s", firstID, again[0].ID)
 	}
 
-	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "done"}); err != nil {
+	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "done"}); err != nil {
 		t.Fatalf("replace: %v", err)
 	}
 	if active = jm.liveWatchSummaries(); active[0].ID == firstID {
@@ -853,10 +854,10 @@ func TestWatchIdempotentReconfigureWithDetachedPendingDoesNotRegisterNewWatch(t 
 	rec, _ := jm.createShell(createShellOpts{Command: "sleep 30"})
 	t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
 
-	args := watchArgs{
+	args := watch.Request{
 		Target:      rec.JobID,
 		OutputMatch: "ready",
-		Send:        &watchSendArgs{To: runtimeMessageAliasCaller},
+		Send:        &watch.Send{To: watch.Caller},
 	}
 	res, err := jm.configureWatch(args)
 	if err != nil {
@@ -864,7 +865,7 @@ func TestWatchIdempotentReconfigureWithDetachedPendingDoesNotRegisterNewWatch(t 
 	}
 	firstID := res.WatchID
 
-	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: runtimeMessageAliasCaller}
+	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: watch.Caller}
 	jm.mu.Lock()
 	existing := jm.watches[key]
 	if existing == nil {
@@ -875,12 +876,12 @@ func TestWatchIdempotentReconfigureWithDetachedPendingDoesNotRegisterNewWatch(t 
 		VisibleSessionID:        jm.sessionID,
 		WatchTarget:             rec.JobID,
 		ResolvedWatchedIdentity: rec.JobID,
-		ResolvedSendTo:          runtimeMessageAliasCaller,
+		ResolvedSendTo:          watch.Caller,
 		WatchGeneration:         jobstore.NewWatchGeneration(),
 	}
 	detached := &watchConfig{
 		target:     rec.JobID,
-		send:       &watchSendArgs{To: runtimeMessageAliasCaller},
+		send:       &watch.Send{To: watch.Caller},
 		generation: pendingKey.WatchGeneration,
 		pending: map[jobstore.WatchSendKey]*jobstore.WatchSendState{
 			pendingKey: {
@@ -923,7 +924,7 @@ func TestWatchHistoryRecordsTerminalAutoRemoval(t *testing.T) {
 	jm := newTestJM(t)
 	jm.enqueue = func(delivery.JobNotification) {}
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	res, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"})
+	res, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"})
 	if err != nil {
 		t.Fatalf("install: %v", err)
 	}
@@ -952,7 +953,7 @@ func TestTerminalWatchAutoRemovalAppendFailureKeepsWatchReachable(t *testing.T) 
 	jm := newTestJM(t)
 	jm.enqueue = func(delivery.JobNotification) {}
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	res, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"})
+	res, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"})
 	if err != nil {
 		t.Fatalf("install: %v", err)
 	}
@@ -1021,7 +1022,7 @@ func TestKeptSyncTerminalWatchAppendFailureKeepsRetryState(t *testing.T) {
 	jm := newTestJM(t)
 	jm.enqueue = func(delivery.JobNotification) {}
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
+	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 	jm.mu.Lock()
@@ -1097,7 +1098,7 @@ func TestKeptSyncRetryDoesNotArmOwnerNotification(t *testing.T) {
 	var notified []delivery.JobNotification
 	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
+	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 	jm.mu.Lock()
@@ -1121,7 +1122,7 @@ func TestKeptSyncRetryDoesNotArmOwnerNotification(t *testing.T) {
 	}
 
 	code := 0
-	jm.finalizeKeptSyncUntilDurable(run, jobstore.StatusCompleted, "exit_zero", &code)
+	jm.keptSyncFinalization(run, jobstore.StatusCompleted, "exit_zero", &code).UntilDurable(jm.clock)
 	if !failed {
 		t.Fatal("test did not exercise the kept-sync retry path")
 	}
@@ -1159,7 +1160,7 @@ func TestKeptSyncTerminalWatchAppendFailureDefersNotification(t *testing.T) {
 	var notified []delivery.JobNotification
 	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
+	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 	jm.mu.Lock()
@@ -1210,7 +1211,7 @@ func TestWatchHistoryRecordsClear(t *testing.T) {
 	jm.enqueue = func(delivery.JobNotification) {}
 	rec, _ := jm.createShell(createShellOpts{Command: "sleep 30"})
 	t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
-	res, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"})
+	res, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"})
 	if err != nil {
 		t.Fatalf("install: %v", err)
 	}
@@ -1228,7 +1229,7 @@ func TestWatchHistoryCountsTerminalFlushDeliveries(t *testing.T) {
 	jm := newTestJM(t)
 	jm.enqueue = func(delivery.JobNotification) {}
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
+	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 	// An unterminated final line matches as its bytes arrive — the byte-window
@@ -1265,11 +1266,11 @@ func TestWatchRepairErrorsNameTheResultTool(t *testing.T) {
 			t.Parallel()
 			jm := newTestJM(t)
 
-			_, outputMatchErr := jm.configureWatch(watchArgs{Target: "caller", OutputMatch: "APPROVAL_REQUEST", Events: []string{"communicate"}, ResultTool: tc.resultTool})
+			_, outputMatchErr := jm.configureWatch(watch.Request{Target: "caller", OutputMatch: "APPROVAL_REQUEST", Events: []string{"communicate"}, ResultTool: tc.resultTool})
 			if outputMatchErr == nil {
 				t.Fatal("an output_match on a parent observer watch was accepted")
 			}
-			eventFilterErr := validateWatchEventArgs(watchArgs{Events: []string{"communicate"}, EventFilter: &watchEventFilter{}, ResultTool: tc.resultTool})
+			eventFilterErr := watch.ValidateEvents(watch.Request{Events: []string{"communicate"}, EventFilter: &watch.EventFilter{}, ResultTool: tc.resultTool})
 			if eventFilterErr == nil {
 				t.Fatal("an event_filter on a parent observer watch was accepted")
 			}

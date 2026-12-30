@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -33,12 +34,12 @@ func TestReconcileEvidenceDecodesAnUnchangedChildTranscriptOnce(t *testing.T) {
 	}
 	owe("attention_1")
 
-	compute, reads := readExistingDelegateAttentionFoldCompute, 0
-	readExistingDelegateAttentionFoldCompute = func(path, sessionID string) (delegateAttentionFold, int64, error) {
+	compute, reads := attentionReader, 0
+	attentionReader = func(path, sessionID string) (attentionfold.Fold, int64, error) {
 		reads++
 		return compute(path, sessionID)
 	}
-	t.Cleanup(func() { readExistingDelegateAttentionFoldCompute = compute })
+	t.Cleanup(func() { attentionReader = compute })
 	collect := func() map[string][]string {
 		t.Helper()
 		evidence, err := collectDelegateReconcileEvidence(stateDir, delegateReconcileRequirements{attentionTranscripts: map[string]string{

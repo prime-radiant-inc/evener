@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // TestAppendWatchSendEventsBatchesMultiEventGroups pins the AppendBatch seam
@@ -86,10 +87,10 @@ func TestAppendWatchSendEventsBatchesMultiEventGroups(t *testing.T) {
 func TestPersistPendingWatchSendBatchesCapOverflowEvictions(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	installWatchBelowValidation(t, jm, watchArgs{
+	installWatchBelowValidation(t, jm, watch.Request{
 		Target: "caller",
 		Events: []string{"assistant.message"},
-		Send:   &watchSendArgs{To: "dlg_obs"},
+		Send:   &watch.Send{To: "dlg_obs"},
 	})
 	cfg := onlyWatchConfigForTest(t, jm)
 
@@ -309,10 +310,10 @@ func TestPersistPendingWatchSendEvictsBeforeStableVerification(t *testing.T) {
 func TestPersistPendingWatchSendPersistsEachEvictionOnce(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	installWatchBelowValidation(t, jm, watchArgs{
+	installWatchBelowValidation(t, jm, watch.Request{
 		Target: "caller",
 		Events: []string{"assistant.message"},
-		Send:   &watchSendArgs{To: "dlg_obs"},
+		Send:   &watch.Send{To: "dlg_obs"},
 	})
 	cfg := onlyWatchConfigForTest(t, jm)
 	build := func(target string) watchSendDelivery {

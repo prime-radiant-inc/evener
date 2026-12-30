@@ -9,12 +9,12 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/retainedoutput"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/identifier"
 )
 
 type liveJobTranscriptFixture struct {
-	deps  *toolDeps
 	sess  *Session
 	store *jobstore.OutputStore
 	jobID string
@@ -60,13 +60,8 @@ func newLiveJobTranscriptFixture(t *testing.T) liveJobTranscriptFixture {
 			output: store,
 		},
 	}}
-	sess := &Session{id: owner, jobManager: jm}
+	sess := &Session{id: owner, stateDir: stateDir, jobManager: jm}
 	return liveJobTranscriptFixture{
-		deps: &toolDeps{
-			stateDir:           stateDir,
-			sessionID:          owner,
-			flushLiveJobOutput: sess.flushLiveJobOutput,
-		},
 		sess:  sess,
 		store: store,
 		jobID: jobID,
@@ -104,14 +99,8 @@ func TestReadJobTranscriptFlushesARunningJobsPendingOutput(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fixture := newLiveJobTranscriptFixture(t)
 
-		result, err := readJobTranscript(fixture.deps, "job:"+fixture.jobID, "", "")
-		if err != nil {
-			t.Fatalf("read job transcript: %v", err)
-		}
-		envelope, ok := result.(transcriptview.MarkdownEnvelope)
-		if !ok {
-			t.Fatalf("read job transcript result = %T, want transcriptview.MarkdownEnvelope", result)
-		}
+		var envelope transcriptview.MarkdownEnvelope
+		readBoundTranscript(t, fixture.sess.transcriptSources(), map[string]any{"transcript_ref": "job:" + fixture.jobID}, &envelope)
 		if !strings.Contains(envelope.Content, "live line") {
 			t.Fatalf("job transcript content %q does not contain the appended line", envelope.Content)
 		}
@@ -123,14 +112,8 @@ func TestPageJobTranscriptFlushesARunningJobsPendingOutput(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fixture := newLiveJobTranscriptFixture(t)
 
-		result, err := pageJobTranscript(fixture.deps, retainedReadArgs{Ref: "job:" + fixture.jobID})
-		if err != nil {
-			t.Fatalf("page job transcript: %v", err)
-		}
-		envelope, ok := result.(retainedPageEnvelope)
-		if !ok {
-			t.Fatalf("page job transcript result = %T, want retainedPageEnvelope", result)
-		}
+		var envelope liveRetainedPage
+		readBoundTranscript(t, fixture.sess.transcriptSources(), map[string]any{"transcript_ref": "job:" + fixture.jobID, "offset_bytes": 0}, &envelope)
 		if envelope.Page.Data != "live line\n" || envelope.Page.TotalBytes != fixture.store.Len() {
 			t.Fatalf("page = %+v, want %q at total %d", envelope.Page, "live line\n", fixture.store.Len())
 		}
@@ -142,17 +125,8 @@ func TestSearchJobTranscriptFlushesARunningJobsPendingOutput(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fixture := newLiveJobTranscriptFixture(t)
 
-		result, err := searchJobTranscript(fixture.deps, retainedReadArgs{
-			Ref:         "job:" + fixture.jobID,
-			OutputMatch: "live line",
-		})
-		if err != nil {
-			t.Fatalf("search job transcript: %v", err)
-		}
-		search, ok := result.(retainedSearchResult)
-		if !ok {
-			t.Fatalf("search job transcript result = %T, want retainedSearchResult", result)
-		}
+		var search retainedoutput.SearchEnvelope
+		readBoundTranscript(t, fixture.sess.transcriptSources(), map[string]any{"transcript_ref": "job:" + fixture.jobID, "output_match": "live line"}, &search)
 		if len(search.Matches) != 1 || search.Matches[0].Line != "live line" {
 			t.Fatalf("search matches = %+v, want one match for the appended line", search.Matches)
 		}
@@ -164,7 +138,7 @@ func TestOpenJobRetainedTargetFlushesARunningJobsPendingOutput(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fixture := newLiveJobTranscriptFixture(t)
 
-		_, _, meta, err := fixture.sess.openJobRetainedTarget(fixture.deps, "job:"+fixture.jobID)
+		_, _, meta, err := fixture.sess.openJobRetainedTarget(fixture.sess.transcriptSources(), "job:"+fixture.jobID)
 		if err != nil {
 			t.Fatalf("open job retained target: %v", err)
 		}
@@ -196,8 +170,8 @@ func newLiveJobTreeFixture(t *testing.T) liveJobTreeFixture {
 	rootID := identifier.MustNewSessionID()
 	coordinatorID := identifier.MustNewSessionID()
 	workerID := identifier.MustNewSessionID()
-	root := &Session{id: rootID, jobManager: &jobManager{}, subagents: newSubagentManager(0, nil)}
-	coordinator := &Session{id: coordinatorID, jobManager: &jobManager{}, subagents: newSubagentManager(0, nil)}
+	root := &Session{id: rootID, jobManager: &jobManager{}, subagents: newSubagentManager(nil)}
+	coordinator := &Session{id: coordinatorID, jobManager: &jobManager{}, subagents: newSubagentManager(nil)}
 	worker := &Session{id: workerID, jobManager: &jobManager{}}
 	controller := &delegateTreeController{
 		rootRuntime: root,

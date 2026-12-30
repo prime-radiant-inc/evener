@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/provider"
@@ -534,21 +535,18 @@ func TestRootBareTextFallbackNotifiesCommunicateWatches(t *testing.T) {
 				return quietYieldResponse("ack-self-watch", `{"content":"noted","next":"log_quietly_and_end_turn"}`)
 			},
 		))
-		installWatchBelowValidation(t, s.jobManager, watchArgs{
-			Target: runtimeMessageAliasCaller,
+		installWatchBelowValidation(t, s.jobManager, watch.Request{
+			Target: watch.Caller,
 			Events: []string{"communicate"},
-			Send:   &watchSendArgs{To: runtimeMessageAliasCaller},
+			Send:   &watch.Send{To: watch.Caller},
 		})
 		cfg := onlyWatchConfigForTest(t, s.jobManager)
 		const priorDeliveryID = "wd_prior_1"
 		s.jobManager.mu.Lock()
-		if s.jobManager.deliveredWatchSendIDs == nil {
-			s.jobManager.deliveredWatchSendIDs = make(map[string]struct{})
-		}
-		s.jobManager.deliveredWatchSendIDs[priorDeliveryID] = struct{}{}
+		s.jobManager.watchSends.MarkDelivered(priorDeliveryID)
 		s.jobManager.mu.Unlock()
 
-		inputProv := provenance.WithWatch(nil, cfg.watchID, cfg.generation, priorDeliveryID, s.ID(), runtimeMessageAliasCaller)
+		inputProv := provenance.WithWatch(nil, cfg.watchID, cfg.generation, priorDeliveryID, s.ID(), watch.Caller)
 		evs, evMu, evDone := collectEvents(s)
 		got, err := s.processInputKindWithProvenance(tripwireCtx(t), "Watch follow-up", nil, EntryUserInput, inputProv)
 		if err != nil || got != "Root bare answer" {
@@ -918,7 +916,7 @@ func TestRootBareTextFallbackArmedWatchSteers(t *testing.T) {
 			return agenttest.FinalResponse("Done")
 		},
 	))
-	if _, err := s.jobManager.configureWatch(watchArgs{Target: runtimeMessageAliasCaller, Source: "self", AfterSeconds: 3600}); err != nil {
+	if _, err := s.jobManager.configureWatch(watch.Request{Target: watch.Caller, Source: "self", AfterSeconds: 3600}); err != nil {
 		t.Fatal(err)
 	}
 	enqueueCompletedJobNotification(t, s, "watch-wake-job")
@@ -1388,7 +1386,7 @@ func TestQuietYieldRenamedResultToolHasNoProjectedToolCard(t *testing.T) {
 		call.Name = name
 		return agenttest.ToolCallResponse(call)
 	}), withStateDir(t.TempDir()))
-	if _, err := s.jobManager.configureWatch(watchArgs{Target: runtimeMessageAliasCaller, Source: "self", AfterSeconds: 3600}); err != nil {
+	if _, err := s.jobManager.configureWatch(watch.Request{Target: watch.Caller, Source: "self", AfterSeconds: 3600}); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := s.ProcessInput(tripwireCtx(t), "Wait for work", nil); err != nil || out != "" || !s.quietlyYielded() {

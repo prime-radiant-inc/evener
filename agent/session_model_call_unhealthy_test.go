@@ -266,10 +266,8 @@ func TestFallbackChain_NoResetWhenNoGroupProducedOutput(t *testing.T) {
 	}
 }
 
-// continuationRecoveryRequest is a Responses-continuation delta request shaped
-// so that shouldRetryResponsesContinuationAsFullHistory's own preconditions
-// (delta mode, an anchor) all hold — leaving the terminal error as the only
-// thing that decides whether the recovery re-call fires.
+// continuationRecoveryRequest supplies an anchored delta, leaving only the
+// terminal error to decide whether the full-history retry fires.
 func continuationRecoveryRequest() llm.Request {
 	return llm.Request{
 		Provider:           "openai",
@@ -325,51 +323,6 @@ func TestContinuationRecovery_SkippedOnProviderUnhealthyVerdict(t *testing.T) {
 	}
 }
 
-// TestShouldRetryResponsesContinuationAsFullHistory_UnhealthyVerdict pins the
-// unwrap leak at the predicate's own errors.As site: ProviderUnhealthyError
-// unwraps to its last attempt error, so an anchor-missing attempt error stays
-// visible through the verdict. The verdict is a decision about the provider's
-// transport, not about the anchor, and must not be read as one.
-func TestShouldRetryResponsesContinuationAsFullHistory_UnhealthyVerdict(t *testing.T) {
-	t.Parallel()
-	anchorMissing := llm.ErrorFromHTTPStatus("openai", 404, "previous_response resp_anchor not found", nil, nil)
-	req := continuationRecoveryRequest()
-
-	if !shouldRetryResponsesContinuationAsFullHistory(req, anchorMissing) {
-		t.Fatalf("bare anchor-missing error must still trigger continuation recovery")
-	}
-	verdict := &llm.ProviderUnhealthyError{Shape: "stall", Attempts: 4, Elapsed: 2 * time.Minute, LastErr: anchorMissing}
-	if shouldRetryResponsesContinuationAsFullHistory(req, verdict) {
-		t.Fatalf("unhealthy verdict wrapping %v must not trigger continuation recovery", anchorMissing)
-	}
-}
-
-// A request that is not a delta from an anchor has no continuation to recover,
-// and an error that is not a provider error names no missing anchor, so none of
-// them earns the full-history retry.
-func TestContinuationRecovery_SkippedWhenThePreconditionsDoNotHold(t *testing.T) {
-	t.Parallel()
-	anchorMissing := llm.ErrorFromHTTPStatus("openai", 404, "previous_response resp_anchor not found", nil, nil)
-	notADelta := continuationRecoveryRequest()
-	notADelta.HistoryMode = llm.HistoryModeFullHistory
-	noAnchor := continuationRecoveryRequest()
-	noAnchor.PreviousResponseID = "  "
-	for _, tc := range []struct {
-		name string
-		req  llm.Request
-		err  error
-	}{
-		{"full-history request", notADelta, anchorMissing},
-		{"delta without an anchor", noAnchor, anchorMissing},
-		{"non-provider error", continuationRecoveryRequest(), errors.New("plain")},
-		{"nil error", continuationRecoveryRequest(), nil},
-	} {
-		if shouldRetryResponsesContinuationAsFullHistory(tc.req, tc.err) {
-			t.Errorf("%s: continuation recovery fired", tc.name)
-		}
-	}
-}
-
 // TestContinuationRecovery_SkippedWithoutRetainedHistory pins the retry's own
 // precondition: the rebuilt request sends the history the round retained, so a
 // delta paired with none must decline rather than dispatch a message-less
@@ -398,41 +351,5 @@ func TestContinuationRecovery_SkippedWithoutRetainedHistory(t *testing.T) {
 		if req.HistoryMode == llm.HistoryModeFullHistoryFallback {
 			t.Fatalf("recovery re-call issued with no retained history: %+v", req)
 		}
-	}
-}
-
-// TestModelFallbackEligible_ResponsesEmptyStream pins that a Responses
-// endpoint answering 200 OK with no events routes the round to the configured
-// model fallbacks. The model does not speak the protocol, so no amount of
-// retrying the same request helps; the next model is the only way forward.
-func TestModelFallbackEligible_ResponsesEmptyStream(t *testing.T) {
-	t.Parallel()
-	err := llm.NewUnsupportedEndpointError("openai", "responses stream closed with no events", nil)
-	if !modelFallbackEligible(err, llm.DefaultRetryPolicy()) {
-		t.Fatalf("modelFallbackEligible(%v) = false, want true", err)
-	}
-}
-
-// TestModelFallbackEligible_ProviderUnhealthy pins the dedicated
-// non-eligibility arm. The verdict wraps its last attempt error, so deriving
-// the class through llm.Classify would walk into that wrapped error: a
-// permanent-class one reports the chain eligible (the case that fails without
-// the arm), and a retryable-class one only happens to report non-eligible.
-func TestModelFallbackEligible_ProviderUnhealthy(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name    string
-		lastErr error
-	}{
-		{"WrappedPermanent", llm.ErrorFromHTTPStatus("openai", 403, "denied", nil, nil)},
-		{"WrappedRetryable", llm.ErrorFromHTTPStatus("openai", 503, "upstream stream died", nil, nil)},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			err := &llm.ProviderUnhealthyError{Shape: "stall", Attempts: 4, Elapsed: 2 * time.Minute, LastErr: tc.lastErr}
-			if modelFallbackEligible(err, llm.DefaultRetryPolicy()) {
-				t.Fatalf("modelFallbackEligible(%v) = true, want false", err)
-			}
-		})
 	}
 }

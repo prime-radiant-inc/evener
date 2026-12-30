@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 )
 
 // journalFinishedJob records a finished shell job whose output lives at path
@@ -39,7 +40,7 @@ func TestReadJobOutputRefusesUnreadableOrUnvouchedOutput(t *testing.T) {
 		},
 		"head_and_tail": func(jm *jobManager, id string) (string, error) {
 			parts, err := jm.readOutputHeadTail(id, 10, 5, 5)
-			return parts.head, err
+			return parts.Head, err
 		},
 	}
 	for name, read := range readers {
@@ -59,10 +60,10 @@ func TestReadJobOutputRefusesUnreadableOrUnvouchedOutput(t *testing.T) {
 			if got, err := read(jm, "vouched"); err != nil || got != written {
 				t.Fatalf("read of a vouched job = (%q, %v), want (%q, nil)", got, err, written)
 			}
-			if got, err := read(jm, "unvouched"); err == nil || isJobNotFoundErr(err) || got != "" {
+			if got, err := read(jm, "unvouched"); err == nil || errors.Is(err, jobview.ErrNotFound) || got != "" {
 				t.Fatalf("read of output the record does not vouch for = (%q, %v), want an error and no content", got, err)
 			}
-			if _, err := read(jm, "missing"); !isJobNotFoundErr(err) {
+			if _, err := read(jm, "missing"); !errors.Is(err, jobview.ErrNotFound) {
 				t.Fatalf("read of an unknown job = %v, want job not found", err)
 			}
 			if err := jm.store.Close(); err != nil {
@@ -96,13 +97,13 @@ func TestJobListAppliesOffsetAndLimitNewestFirst(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name   string
-		filter listFilter
+		filter jobview.Filter
 		want   []string
 	}{
-		{name: "limit", filter: listFilter{Limit: 1}, want: []string{"job_newest"}},
-		{name: "offset_and_limit", filter: listFilter{Offset: 1, Limit: 1}, want: []string{"job_middle"}},
-		{name: "same_start_time_in_id_order", filter: listFilter{Offset: 2}, want: []string{"job_tied_a", "job_tied_b"}},
-		{name: "offset_past_end", filter: listFilter{Offset: 5}, want: nil},
+		{name: "limit", filter: jobview.Filter{Limit: 1}, want: []string{"job_newest"}},
+		{name: "offset_and_limit", filter: jobview.Filter{Offset: 1, Limit: 1}, want: []string{"job_middle"}},
+		{name: "same_start_time_in_id_order", filter: jobview.Filter{Offset: 2}, want: []string{"job_tied_a", "job_tied_b"}},
+		{name: "offset_past_end", filter: jobview.Filter{Offset: 5}, want: nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			jobs, total, err := jm.listWithError(tc.filter)
@@ -126,7 +127,7 @@ func TestJobListAppliesOffsetAndLimitNewestFirst(t *testing.T) {
 	if err := jm.store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := jm.listWithError(listFilter{}); !errors.Is(err, jobstore.ErrStoreClosed) {
+	if _, _, err := jm.listWithError(jobview.Filter{}); !errors.Is(err, jobstore.ErrStoreClosed) {
 		t.Fatalf("listWithError on a closed store = %v, want ErrStoreClosed", err)
 	}
 }

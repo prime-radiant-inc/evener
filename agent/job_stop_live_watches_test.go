@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
+
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
 )
 
@@ -29,8 +31,7 @@ func seedObserverDelegate(t *testing.T, f *stableWatchRuntimeFixture) *Session {
 		state:                 SessionIdle,
 	}
 	f.controller.mu.Lock()
-	f.controller.live["dlg_observer"].runtime = observer
-	f.controller.live["dlg_observer"].binding.runtime = observer
+	f.controller.live["dlg_observer"].bindFixtureRuntime(observer)
 	f.controller.mu.Unlock()
 	return observer
 }
@@ -41,9 +42,9 @@ func seedObserverDelegate(t *testing.T, f *stableWatchRuntimeFixture) *Session {
 // the child session and delegate, StableReceiver with internal send.
 func installParentWatchOnObserver(t *testing.T, f *stableWatchRuntimeFixture) string {
 	t.Helper()
-	result, err := f.rootJM.configureWatch(watchArgs{
+	result, err := f.rootJM.configureWatch(watch.Request{
 		Source:               "parent",
-		Target:               runtimeMessageAliasCaller,
+		Target:               watch.Caller,
 		Events:               []string{"communicate"},
 		ReceiverSessionID:    "child-dlg_observer",
 		ReceiverDelegateID:   "dlg_observer",
@@ -156,9 +157,9 @@ func TestJobStopNoLiveWatches(t *testing.T) {
 	f := newStableWatchRuntimeBase(t, nil)
 	seedObserverDelegate(t, f)
 	// A watch delivering to another delegate must not leak into the inventory.
-	if _, err := f.rootJM.configureWatch(watchArgs{
+	if _, err := f.rootJM.configureWatch(watch.Request{
 		Source:               "parent",
-		Target:               runtimeMessageAliasCaller,
+		Target:               watch.Caller,
 		Events:               []string{"communicate"},
 		ReceiverSessionID:    "child-dlg_source",
 		ReceiverDelegateID:   "dlg_source",
@@ -343,9 +344,9 @@ func TestJobWatchClearParentSideReceiverWatch(t *testing.T) {
 // into the supplied manager, keyed to receiverSessionID.
 func installSessionKeyedWatch(t *testing.T, jm *jobManager, receiverSessionID string) string {
 	t.Helper()
-	result, err := jm.configureWatch(watchArgs{
+	result, err := jm.configureWatch(watch.Request{
 		Source:               "parent",
-		Target:               runtimeMessageAliasCaller,
+		Target:               watch.Caller,
 		Events:               []string{"communicate"},
 		ReceiverSessionID:    receiverSessionID,
 		ReceiverDelegateID:   "",
@@ -548,14 +549,14 @@ func attachNestedWatchHolder(t *testing.T, f *stableWatchRuntimeFixture, parent 
 		state:                 SessionIdle,
 	}
 	if parent.subagents == nil {
-		parent.subagents = newSubagentManager(4, nil)
+		parent.subagents = newSubagentManager(nil)
 	}
 	parent.subagents.mu.Lock()
-	parent.subagents.subs[sessionID] = &subagent{id: sessionID, sess: nested, running: true}
+	parent.subagents.children.Track(sessionID, &subagent{id: sessionID, sess: nested, running: true})
 	parent.subagents.mu.Unlock()
 	t.Cleanup(func() {
 		parent.subagents.mu.Lock()
-		delete(parent.subagents.subs, sessionID)
+		parent.subagents.children.Remove(sessionID)
 		parent.subagents.mu.Unlock()
 		_ = jm.closeStoreOnly()
 	})
@@ -841,9 +842,9 @@ func TestWatchListToolResultWithDescendantReceiversDoesNotDuplicateLocal(t *test
 	}
 	t.Cleanup(func() { _ = observerJM.closeStoreOnly() })
 	observer.jobManager = observerJM
-	if _, err := observerJM.configureWatch(watchArgs{
+	if _, err := observerJM.configureWatch(watch.Request{
 		Source:               "parent",
-		Target:               runtimeMessageAliasCaller,
+		Target:               watch.Caller,
 		Events:               []string{"communicate"},
 		ReceiverSessionID:    observer.ID(),
 		ReceiverDelegateID:   "dlg_observer",

@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,7 +15,12 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/locktrace"
+	"primeradiant.com/evener/agent/internal/skillstate"
+	"primeradiant.com/evener/agent/internal/supervision/children"
+	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
@@ -91,7 +95,7 @@ type subagent struct {
 	id   string
 	sess *Session
 
-	mu                    tracedMutex
+	mu                    locktrace.Mutex
 	running               bool
 	status                SubagentStatus
 	turnsUsed             int
@@ -468,25 +472,6 @@ func baseSubagentToolPolicy(agent *plugin.Agent, canDelegate bool) (allTools boo
 	}
 }
 
-// subagentToolScopeIsReadOnly reports whether an explicitly tool-scoped agent
-// has any direct workspace mutation capability. Shell is intentionally not in
-// this list: the bundled explorer/reviewer/verifier roles need shell for
-// inspection, but a shell is still a write-capable process unless the child's
-// execution environment supplies a kernel boundary. The boundary is therefore
-// derived from the structured tool scope, never from role prose.
-func subagentToolScopeIsReadOnly(allTools bool, allowed []string) bool {
-	if allTools || len(allowed) == 0 {
-		return false
-	}
-	for _, name := range allowed {
-		switch name {
-		case "write_file", "edit_file", "apply_patch", "manage_worktree":
-			return false
-		}
-	}
-	return true
-}
-
 func frozenSubagentToolNames(allTools bool, allowed, denied []string) []string {
 	switch {
 	case allTools:
@@ -529,7 +514,7 @@ func (g subagentToolGrant) ceiling(requested []string, nameMap map[string]string
 		if trimmed == "" {
 			continue
 		}
-		canonical := canonicalToolName(trimmed, nameMap)
+		canonical := toolcatalog.CanonicalName(trimmed, nameMap)
 		if g.allowed[canonical] {
 			selected[canonical] = true
 		} else if g.allowed[trimmed] {
@@ -1153,7 +1138,7 @@ func (s *Session) cliMCPOtherNamespacesSnapshot() []string {
 }
 
 func frozenDelegateSandboxMatches(env execenv.ExecutionEnvironment, want *delegatestore.SandboxSnapshot) bool {
-	got := sandboxSnapshotFromEnv(env)
+	got := delegatebox.SnapshotFromEnv(env)
 	if got == nil || want == nil {
 		return got == nil && want == nil
 	}
@@ -1294,7 +1279,7 @@ func delegateDescriptorIsReadOnly(desc *delegatestore.Descriptor) bool {
 			return true
 		}
 	}
-	if len(desc.ToolNameCeiling) > 0 && subagentToolScopeIsReadOnly(false, desc.ToolNameCeiling) {
+	if len(desc.ToolNameCeiling) > 0 && delegatebox.ReadOnlyScope(false, desc.ToolNameCeiling) {
 		return true
 	}
 	return false
@@ -1720,7 +1705,7 @@ func (s *Session) prepareSubagentRunFromSelection(
 		frozenSkillBodies:  append([]string(nil), subCfg.spawn.activatedSkillBodies...),
 		workingDir:         subEnv.WorkingDirectory(),
 		localEnvPolicy:     localEnvPolicyName(subEnv),
-		sandboxSnapshot:    sandboxSnapshotFromEnv(subEnv),
+		sandboxSnapshot:    delegatebox.SnapshotFromEnv(subEnv),
 		isolation:          subCfg.spawn.isolation,
 		resultSchema:       cloneMap(subCfg.spawn.communicateOutputSchema),
 		explicitToolGrants: append([]string(nil), canonicalGrantTools...),
@@ -1851,7 +1836,7 @@ func (s *Session) applyChildSkillPreloads(ctx context.Context, subCfg *SessionCo
 				// configured role preloads, silently, so the parent must see it.
 				return fmt.Errorf("persisting the skill operation identity for role preload %q: %w", skillName, err)
 			}
-			batch, err := s.prepareSkillActivations(ctx, []skillInvocation{{
+			batch, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{{
 				Name: skillName, Route: "role_preload",
 				InvocationID: invocationID, AtomicGroupID: invocationID,
 			}})
@@ -1865,7 +1850,7 @@ func (s *Session) applyChildSkillPreloads(ctx context.Context, subCfg *SessionCo
 			if strings.TrimSpace(item.Rendered.Content) != "" {
 				subCfg.spawn.activatedSkillNames = append(subCfg.spawn.activatedSkillNames, item.Loaded.Descriptor.CatalogName)
 				subCfg.spawn.activatedSkillBodies = append(subCfg.spawn.activatedSkillBodies, item.Rendered.Content)
-				subCfg.spawn.frozenSkillMetadata = append(subCfg.spawn.frozenSkillMetadata, frozenPreloadRecord(item))
+				subCfg.spawn.frozenSkillMetadata = append(subCfg.spawn.frozenSkillMetadata, skillstate.FrozenPreload(item))
 			}
 		}
 	}
@@ -1959,7 +1944,7 @@ func (s *Session) prepareChildEnvironment(ctx context.Context, workingDir, sessi
 	if v, ok := ctx.Value(ctxDelegateSandboxPolicy).(*sandbox.SandboxPolicy); ok {
 		reqSandbox = v
 	}
-	if reqSandbox == nil && subagentToolScopeIsReadOnly(allTools, allowedTools) {
+	if reqSandbox == nil && delegatebox.ReadOnlyScope(allTools, allowedTools) {
 		var sandboxErr error
 		reqSandbox, sandboxErr = s.readOnlyDelegateSandbox()
 		if sandboxErr != nil {
@@ -2686,7 +2671,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 				err = errors.Join(err, decisionErr)
 				needsNudge = false
 			} else {
-				needsNudge = decision == delegateCompletionNeedsNudge
+				needsNudge = decision == children.NeedsNudge
 			}
 		} else {
 			needsNudge = !a.sess.communicatedUnblocked()
@@ -2744,7 +2729,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 			decision, decisionErr := a.sess.delegateController.completionDecision(lease)
 			if decisionErr != nil {
 				err = errors.Join(err, decisionErr)
-			} else if decision == delegateCompletionNeedsNudge {
+			} else if decision == children.NeedsNudge {
 				nudgeAvailable = false
 				if restoreParentDriveNotify != nil {
 					a.sess.SetNotifyFunc(restoreParentDriveNotify)
@@ -2893,7 +2878,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 		decision, decisionErr := a.sess.delegateController.completionDecision(lease)
 		if decisionErr != nil {
 			err = errors.Join(err, decisionErr)
-		} else if err == nil && decision == delegateCompletionFinishNoAction {
+		} else if err == nil && decision == children.FinishNoAction {
 			prepared, prepareErr := a.sess.delegateController.prepareNoAction(settlementClaim, finish)
 			if prepareErr != nil {
 				err = errors.Join(err, prepareErr)
@@ -3567,7 +3552,7 @@ func delegateFinishFromRun(inputs delegateTerminalRunInputs) delegateFinish {
 		finish.disposition = delegatestore.DispositionReported
 		finish.reason = ""
 		if inputs.communicated {
-			captureDelegateStructuredResult(&packet, inputs)
+			children.CaptureStructuredResult(&packet, inputs.descriptor.ResultSchema, inputs.structuredResult, inputs.structuredResultPresent)
 		}
 	} else if exhaustion, exhausted := budgetExhaustionFromError(inputs.runErr); exhausted {
 		finish.outcome = delegatestore.OutcomeExhausted
@@ -3597,56 +3582,6 @@ func delegateFinishFromRun(inputs delegateTerminalRunInputs) delegateFinish {
 		packet.Metadata = raw
 	}
 	return finish
-}
-
-func captureDelegateStructuredResult(packet *delegatestore.TerminalPacket, inputs delegateTerminalRunInputs) {
-	if packet == nil {
-		return
-	}
-	if !inputs.structuredResultPresent {
-		if len(inputs.descriptor.ResultSchema) != 0 {
-			valid := false
-			packet.StructuredResultValid = &valid
-			packet.StructuredResultReason = structuredResultReasonSchemaResultMissing
-		}
-		return
-	}
-	raw, err := json.Marshal(inputs.structuredResult)
-	if err != nil {
-		valid := false
-		packet.StructuredResultValid = &valid
-		packet.StructuredResultReason = structuredResultReasonSchemaCaptureFailed
-		return
-	}
-	if len(raw) > delegatestore.MaxTerminalStructuredResultBytes {
-		valid := false
-		packet.StructuredResultValid = &valid
-		packet.StructuredResultReason = structuredResultReasonSchemaResultTooLarge
-		return
-	}
-	packet.StructuredResult = append(json.RawMessage(nil), raw...)
-	valid := true
-	packet.StructuredResultValid = &valid
-	// Name the capture source so a client can stop shape-matching (#3548).
-	if len(inputs.descriptor.ResultSchema) == 0 {
-		packet.StructuredResultSource = delegatestore.StructuredResultSourceDefaultEnvelope
-		return
-	}
-	packet.StructuredResultSource = delegatestore.StructuredResultSourceSchema
-	decodeExactJSON := func(data []byte, into any) error {
-		decoder := json.NewDecoder(bytes.NewReader(data))
-		decoder.UseNumber()
-		return decoder.Decode(into)
-	}
-	var schemaValue any
-	var structuredValue any
-	if err := decodeExactJSON(inputs.descriptor.ResultSchema, &schemaValue); err != nil ||
-		decodeExactJSON(raw, &structuredValue) != nil ||
-		validateStructuredResult(structuredValue, schemaValue) != nil {
-		valid = false
-		packet.StructuredResultValid = &valid
-		packet.StructuredResultReason = structuredResultReasonSchemaValidationFailed
-	}
 }
 
 func delegateTerminalMetadataFromRun(inputs delegateTerminalRunInputs) delegateTerminalPacketMetadata {
@@ -3710,7 +3645,7 @@ func (a *subagent) stopHookOwed(ctx context.Context, attentionRow string, report
 	}
 	// A report of this generation is the lease's own terminal evidence.
 	if lease, ok := ctx.Value(delegateRunLeaseContextKey{}).(delegateLease); ok && a.sess.delegateController != nil {
-		if decision, decisionErr := a.sess.delegateController.completionDecision(lease); decisionErr == nil && decision == delegateCompletionUseExistingTerminal {
+		if decision, decisionErr := a.sess.delegateController.completionDecision(lease); decisionErr == nil && decision == children.UseExistingTerminal {
 			return true
 		}
 	}

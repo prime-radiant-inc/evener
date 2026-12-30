@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -32,7 +33,7 @@ func (s *Session) snapshotDelegateContextWithWorkspace() (delegateForkSnapshot, 
 		return delegateForkSnapshot{}, fmt.Errorf("fork delegate context: %w", err)
 	}
 	completed := completedDelegateContext(data.Entries)
-	activeGen, _ := latestCommittedWorkspaceFromTranscript(slices.All(completed))
+	activeGen, _ := conversation.LatestCommittedWorkspace(slices.All(completed))
 	return delegateForkSnapshot{
 		entries:            delegateConversationEntries(completed),
 		activeWorkspaceGen: activeGen,
@@ -99,7 +100,7 @@ func delegateConversationEntries(entries []transcript.Entry) []transcript.Entry 
 		// continuation handles. Those belong to its execution, not the child.
 		entry.Turn = schema.Turn{
 			Kind:                 t.Kind,
-			Authorship:           inheritedTranscriptAuthorship(t.Authorship),
+			Authorship:           conversation.InheritedTranscriptAuthorship(t.Authorship),
 			Message:              t.Message,
 			QuietYield:           t.QuietYield,
 			QuietCompanion:       t.QuietCompanion,
@@ -145,7 +146,7 @@ func completedDelegateContext(entries []transcript.Entry) []transcript.Entry {
 		case schema.TurnAssistant:
 			clear(pending)
 			roundStart = i
-			for _, call := range assistantToolCalls(t.Message) {
+			for _, call := range conversation.AssistantToolCalls(t.Message) {
 				pending[call.ID] = true
 			}
 		case schema.TurnTool, schema.TurnToolResults:

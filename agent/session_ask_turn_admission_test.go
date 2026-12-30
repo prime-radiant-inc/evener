@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
@@ -22,7 +23,7 @@ func TestAskAnswerStartAdmittedWhileAskTurnUnwinds(t *testing.T) {
 	dir := t.TempDir()
 	c := llm.NewClient()
 	c.Register(newFakeAdapter("openai", func(llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid()))
+		return agenttest.ToolCallResponse(agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid()))
 	}))
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{StateDir: dir}))
 	t.Cleanup(sess.Close)
@@ -96,7 +97,7 @@ func TestAskAnswerStartAdmittedWhileAskTurnUnwinds(t *testing.T) {
 // boundary while the minted turn holds the durable active slot.
 func TestAskAnswerStartAdmittedDuringMintedContinuationUnwind(t *testing.T) {
 	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	f := newFakeAdapter("openai", func(llm.Request) llm.Response {
 		return agenttest.ToolCallResponse(ask)
 	})
@@ -179,7 +180,7 @@ func TestAskAnswerStartKeepsItsSlotFromAFollowUpWhileItClearsTheOldAsk(t *testin
 	}
 	sess.beginExecution(answer.Turn.ID)
 	sess.mu.Lock()
-	sess.questions.replace([]askQuestion{{TurnID: "turn_old", CallID: "ask-old", Question: "Old question?"}})
+	sess.questions.Replace([]admission.AskQuestion{{TurnID: "turn_old", CallID: "ask-old", Question: "Old question?"}})
 	sess.syncIdleBlockedLocked()
 	sess.mu.Unlock()
 
@@ -294,7 +295,7 @@ func TestAskAnswerStartKeepsItsSlotFromAFollowUpWithCalllessRestoredAsk(t *testi
 	}
 	sess.beginExecution(answer.Turn.ID)
 	sess.mu.Lock()
-	sess.questions.replace([]askQuestion{{CallID: "legacy-ask", Question: "Old question?"}})
+	sess.questions.Replace([]admission.AskQuestion{{CallID: "legacy-ask", Question: "Old question?"}})
 	sess.syncIdleBlockedLocked()
 	sess.mu.Unlock()
 
@@ -329,7 +330,7 @@ func TestAskAnswerStartKeepsQueuedTurnSlotUntilSettled(t *testing.T) {
 	}
 	sess.beginExecution(queued.StableTurnID)
 	sess.mu.Lock()
-	sess.questions.replace([]askQuestion{{TurnID: queued.StableTurnID, CallID: "queue-ask", Question: "Continue?"}})
+	sess.questions.Replace([]admission.AskQuestion{{TurnID: queued.StableTurnID, CallID: "queue-ask", Question: "Continue?"}})
 	sess.syncIdleBlockedLocked()
 	sess.mu.Unlock()
 
@@ -407,7 +408,7 @@ func TestAskAnswerStartRestoresQueuedTurnBeforeAcceptedAnswer(t *testing.T) {
 	}
 	sess.beginExecution(queued.StableTurnID)
 	sess.mu.Lock()
-	sess.questions.replace([]askQuestion{{TurnID: queued.StableTurnID, CallID: "queue-ask", Question: "Continue?"}})
+	sess.questions.Replace([]admission.AskQuestion{{TurnID: queued.StableTurnID, CallID: "queue-ask", Question: "Continue?"}})
 	sess.syncIdleBlockedLocked()
 	sess.mu.Unlock()
 	answer, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{

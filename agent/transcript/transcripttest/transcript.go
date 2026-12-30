@@ -39,3 +39,25 @@ func RecordTurns(t *testing.T, tw *transcript.Writer, turns []schema.Turn) {
 		t.Fatalf("close transcript writer: %v", err)
 	}
 }
+
+// ReadPersistedEntries reopens the session transcript through the restore path.
+func ReadPersistedEntries(t *testing.T, stateDir, sessionID string) []transcript.Entry {
+	t.Helper()
+	tw, entries, err := transcript.OpenWriterForSession(schema.SessionTranscriptPath(stateDir, sessionID), sessionID)
+	if err != nil {
+		t.Fatalf("open transcript: %v", err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("close transcript: %v", err)
+	}
+	return entries
+}
+
+// Entries wraps turns in transcript entries at consecutive sequence numbers.
+func Entries(turns []schema.Turn) []transcript.Entry {
+	entries := make([]transcript.Entry, len(turns))
+	for i, turn := range turns {
+		entries[i] = transcript.Entry{Kind: "entry", Seq: i, Turn: turn}
+	}
+	return entries
+}

@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
@@ -25,18 +26,13 @@ const (
 	toolResultSentinel   = "\x00vtr-91c2\x00"
 )
 
-// The vision side-channel builds its request manually, so its fixed low cap must
-// still clamp to the model's supported levels rather than sending an unsupported
-// value.
-func TestDescribeImage_ClampsEffortToProfileLevels(t *testing.T) {
-	t.Parallel()
+func newVisionEffortSession(t *testing.T, levels ...string) (*Session, *fakeAdapter) {
+	t.Helper()
 	dir := t.TempDir()
 	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response { return llm.Response{Message: llm.Assistant(visionOutputSentinel)} })
 	c := llm.NewClient()
 	c.Register(adapter)
-
-	// Model tops out at "high" (no xhigh/max), but the session requests "max".
-	profile := withEffortLevels(NewOpenAIProfile("o3-mini"), "low", "medium", "high")
+	profile := withEffortLevels(NewOpenAIProfile("o3-mini"), levels...)
 	sess, err := NewSession(c, profile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
 		StateDir:        dir,
 		ReasoningEffort: "max",
@@ -44,8 +40,15 @@ func TestDescribeImage_ClampsEffortToProfileLevels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	defer sess.Close()
+	t.Cleanup(func() { sess.Close() })
 	drainSessionEvents(sess)
+	return sess, adapter
+}
+
+// The model tops out at high, but the session requests max.
+func TestDescribeImage_ClampsEffortToProfileLevels(t *testing.T) {
+	t.Parallel()
+	sess, adapter := newVisionEffortSession(t, "low", "medium", "high")
 
 	desc := sess.describeImage(context.Background(), tool.ExecResult{
 		ImageData:      []byte("fake-png-bytes"),
@@ -56,27 +59,14 @@ func TestDescribeImage_ClampsEffortToProfileLevels(t *testing.T) {
 		t.Fatalf("describeImage output sentinel = %q", desc)
 	}
 	requests := adapter.Requests()
-	if len(requests) != 1 || requests[0].ReasoningEffort == nil || *requests[0].ReasoningEffort != visionReasoningEffort {
-		t.Fatalf("vision request effort = %#v, want %q", requests, visionReasoningEffort)
+	if len(requests) != 1 || requests[0].ReasoningEffort == nil || *requests[0].ReasoningEffort != "low" {
+		t.Fatalf("vision request effort = %#v, want low", requests)
 	}
 }
 
 func TestDescribeImage_UsesLowEffortIndependentOfSession(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response { return llm.Response{Message: llm.Assistant(visionOutputSentinel)} })
-	c := llm.NewClient()
-	c.Register(adapter)
-	profile := withEffortLevels(NewOpenAIProfile("o3-mini"), llm.ReasoningEffortVocabulary()...)
-	sess, err := NewSession(c, profile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir:        dir,
-		ReasoningEffort: "max",
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	t.Cleanup(func() { sess.Close() })
-	drainSessionEvents(sess)
+	sess, adapter := newVisionEffortSession(t, llm.ReasoningEffortVocabulary()...)
 
 	if err := sess.persistToolResults(context.Background(), []llm.ToolCallData{{ID: "c1", Name: "read_file"}}, []tool.ExecResult{{
 		CallID: "c1", ToolName: "read_file", ImageData: []byte("png"), ImageMediaType: "image/png",
@@ -87,8 +77,8 @@ func TestDescribeImage_UsesLowEffortIndependentOfSession(t *testing.T) {
 	if len(requests) != 1 {
 		t.Fatalf("vision requests = %d, want 1", len(requests))
 	}
-	if requests[0].ReasoningEffort == nil || *requests[0].ReasoningEffort != visionReasoningEffort {
-		t.Fatalf("vision request effort = %v, want %q independent of session max", requests[0].ReasoningEffort, visionReasoningEffort)
+	if requests[0].ReasoningEffort == nil || *requests[0].ReasoningEffort != "low" {
+		t.Fatalf("vision request effort = %v, want low independent of session max", requests[0].ReasoningEffort)
 	}
 	if len(requests[0].Tools) != 0 {
 		t.Fatalf("vision request tools = %d, want 0", len(requests[0].Tools))
@@ -138,7 +128,7 @@ func TestPersistToolResults_VisionSteeringIncludesLatencyAndUsage(t *testing.T) 
 	drainSessionEvents(sess)
 
 	imagePath := filepath.Join(dir, "image.png")
-	if err := os.WriteFile(imagePath, validPNGFixture(t), 0o600); err != nil {
+	if err := os.WriteFile(imagePath, agenttest.PNG(t), 0o600); err != nil {
 		t.Fatalf("write image fixture: %v", err)
 	}
 	ctx := tripwireCtx(t)
@@ -198,7 +188,7 @@ func TestPersistToolResults_VisionSteeringOmitsAbsentUsage(t *testing.T) {
 	drainSessionEvents(sess)
 
 	imagePath := filepath.Join(dir, "image.png")
-	if err := os.WriteFile(imagePath, validPNGFixture(t), 0o600); err != nil {
+	if err := os.WriteFile(imagePath, agenttest.PNG(t), 0o600); err != nil {
 		t.Fatalf("write image fixture: %v", err)
 	}
 	ctx := tripwireCtx(t)
@@ -502,11 +492,10 @@ func TestPersistToolResults_VisionFailureCanceledBeforeInjectionRemovesOnlyOwned
 		close(hookEntered)
 		<-releaseHook
 	}})
-	var sigs []string
-	var failed []bool
+	var loops turn.ToolLoops
 	done := make(chan error, 1)
 	go func() {
-		_, err := sess.injectPostToolSteering(ctx, nil, nil, &sigs, &failed)
+		_, err := sess.injectPostToolSteering(ctx, nil, nil, &loops)
 		done <- err
 	}()
 	<-hookEntered
@@ -537,13 +526,12 @@ func TestPersistToolResults_VisionFailureInjectsOnceAndDoesNotReappearNextBounda
 	if err := sess.persistToolResults(context.Background(), []llm.ToolCallData{{ID: "c1", Name: "read_file"}}, []tool.ExecResult{{CallID: "c1", ToolName: "read_file", ImageData: []byte("png"), ImageMediaType: "image/png"}}); err != nil {
 		t.Fatalf("persistToolResults: %v", err)
 	}
-	var sigs []string
-	var failed []bool
-	if _, err := sess.injectPostToolSteering(context.Background(), nil, nil, &sigs, &failed); err != nil {
+	var loops turn.ToolLoops
+	if _, err := sess.injectPostToolSteering(context.Background(), nil, nil, &loops); err != nil {
 		t.Fatalf("injectPostToolSteering: %v", err)
 	}
 	// A later full boundary must not resurrect the consumed entry.
-	if _, err := sess.injectPostToolSteering(context.Background(), nil, nil, &sigs, &failed); err != nil {
+	if _, err := sess.injectPostToolSteering(context.Background(), nil, nil, &loops); err != nil {
 		t.Fatalf("subsequent injectPostToolSteering: %v", err)
 	}
 	sess.mu.Lock()
@@ -644,7 +632,7 @@ func TestDescribeImage_PinnedRouteEffortFollowsTheRegistry(t *testing.T) {
 			name:       "a toggle-only row still asks the route to reason",
 			model:      "toggle-only",
 			row:        &registry.Model{Caps: registry.Caps{Reasoning: new(true), ReasoningControls: []string{"toggle"}}},
-			wantEffort: visionReasoningEffort,
+			wantEffort: "low",
 		},
 		{
 			// A no-effort verdict suppresses the level name, not reasoning
@@ -653,12 +641,12 @@ func TestDescribeImage_PinnedRouteEffortFollowsTheRegistry(t *testing.T) {
 			name:       "a budget row stating the no-effort verdict keeps the cap",
 			model:      "budget-no-effort",
 			row:        &registry.Model{Caps: registry.Caps{Reasoning: new(true), ReasoningControls: []string{"budget_tokens"}, EffortParameterUnsupported: new(true)}},
-			wantEffort: visionReasoningEffort,
+			wantEffort: "low",
 		},
 		{
 			name:       "an unknown model on the instance passes the cap through",
 			model:      "brand-new-model",
-			wantEffort: visionReasoningEffort,
+			wantEffort: "low",
 		},
 		{
 			name:       "a ladder that carries the cap keeps it",

@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -183,7 +184,7 @@ func TestTranscriptAuthorshipNestedParent(t *testing.T) {
 	middleSub := root.getSub(middleResult.ChildSessionID)
 	middle := middleSub.sess
 	human := schema.NewTurn(schema.TurnUserInput, llm.User("nested-original-human"))
-	human.Authorship = humanTranscriptAuthorship()
+	human.Authorship = conversation.HumanTranscriptAuthorship()
 	middle.recordTurn(human, human)
 	answer := schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "nested-original-answer"}, {Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "nested-original-thought"}}}})
 	answer.Authorship = &schema.TranscriptAuthorship{Author: middle.transcriptAuthor()}
@@ -209,7 +210,7 @@ func TestTranscriptAuthorshipNestedParent(t *testing.T) {
 	middle.mu.Unlock()
 	c := root.delegateController
 	c.mu.Lock()
-	lease := c.live[middleResult.DelegateID].binding.lease
+	lease := c.live[middleResult.DelegateID].binding.Lease()
 	c.mu.Unlock()
 	ctx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease)
 	result := middle.createDelegate(ctx, delegateArgs{Task: "nested-input", Name: "Leaf", ForkContext: true, DelegationAllowance: new(0)})
@@ -359,7 +360,7 @@ func TestTranscriptAuthorshipNestedParent(t *testing.T) {
 	middleStreamClosed := middle.stream.closed
 	middle.stream.mu.RUnlock()
 	middle.mu.Lock()
-	pendingAfterClose := middle.naming.pending
+	pendingAfterClose := middle.naming.Status().Pending
 	middle.mu.Unlock()
 	if !settledBeforeClose {
 		t.Fatal("the middle delegate's run had not settled when the expired close began, so the close would have had to abandon it")
@@ -376,7 +377,7 @@ func TestTranscriptAuthorshipNestedParent(t *testing.T) {
 	// the cleanup's second run is a no-op on an already-drained group.
 	joinNamers()
 	middle.mu.Lock()
-	stillNaming := middle.naming.pending
+	stillNaming := middle.naming.Status().Pending
 	middle.mu.Unlock()
 	if stillNaming != 0 {
 		t.Fatalf("the namer join returned with %d naming attempt(s) still pending", stillNaming)
@@ -387,10 +388,10 @@ func TestTranscriptAuthorshipForkCopiesKnown(t *testing.T) {
 	t.Parallel()
 	root, client, _ := newDelegateResourceBootstrapSession(t)
 	human := schema.NewTurn(schema.TurnUserInput, llm.User("original-human"))
-	human.Authorship = humanTranscriptAuthorship()
+	human.Authorship = conversation.HumanTranscriptAuthorship()
 	root.recordTurn(human, human)
 	note := schema.NewTurn(schema.TurnSteering, llm.User("fork-note-7f21"))
-	note.Authorship = humanTranscriptAuthorship()
+	note.Authorship = conversation.HumanTranscriptAuthorship()
 	note.SteeringSource, note.SteeringKind = "user", "human-note"
 	root.recordTurn(note, note)
 	assertNotes := func(entries []transcript.Entry, want int) {

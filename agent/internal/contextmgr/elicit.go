@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/schema"
@@ -147,7 +148,7 @@ func elicitEntry(t schema.Turn) (label, body string) {
 	}
 	switch t.Kind {
 	case schema.TurnUserInput:
-		label = inputEntryLabel(isAgentAuthoredByRecord(t))
+		label = inputEntryLabel(conversation.IsAgentAuthoredInput(t))
 	case schema.TurnAssistant:
 		label = "Assistant"
 	case schema.TurnTool, schema.TurnToolResults:

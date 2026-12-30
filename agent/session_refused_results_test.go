@@ -50,8 +50,8 @@ func TestRefusedResultsAreRecordedOnceBehindTheirCalls(t *testing.T) {
 					full.Store(true)
 				}
 			})
-			adapter.script(toolRound(sayCall("c1", "working", schema.CommunicateNextSendAndContinue)))
-			adapter.script(func(context.Context) (llm.Response, error) {
+			adapter.Script(toolRound(sayCall("c1", "working", schema.CommunicateNextSendAndContinue)))
+			adapter.Script(func(context.Context) (llm.Response, error) {
 				if tc.backForNextRound {
 					full.Store(false)
 				}

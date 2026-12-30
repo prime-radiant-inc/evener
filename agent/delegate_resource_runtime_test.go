@@ -15,6 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
@@ -773,12 +776,12 @@ func TestDelegateResourceRuntime_CallerCannotWriteIntoUnfinishedRootToolRound(t 
 	if err := receiver.executeDelegateMutationPlans(plans); err != nil {
 		t.Fatalf("execute delivery plan: %v", err)
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(receiver.stateDir, receiver.id), receiver.id)
+	fold, err := attentionfold.Read(transcriptPath(receiver.stateDir, receiver.id), receiver.id)
 	if err != nil {
 		t.Fatalf("read attention fold: %v", err)
 	}
-	if len(fold.order) != 0 {
-		t.Fatalf("delegate delivery appended into unfinished caller tool round: %#v", fold.order)
+	if len(fold.Order) != 0 {
+		t.Fatalf("delegate delivery appended into unfinished caller tool round: %#v", fold.Order)
 	}
 	if got := len(c.durable["dlg_target"].PendingDeliveries); got != 1 {
 		t.Fatalf("pending deliveries = %d, want 1 until caller boundary fsync", got)
@@ -853,7 +856,7 @@ func TestDelegateResourceRuntime_ModelHistorySnapshotRunsAfterControllerUnlock(t
 	done := make(chan error, 1)
 	go func() {
 		close(started)
-		_, _, err := c.CompleteModelRequest(claim, runtime.delegateModelHistorySnapshot(), replayScope{})
+		_, _, err := c.CompleteModelRequest(claim, runtime.delegateModelHistorySnapshot(), replay.Scope{})
 		done <- err
 	}()
 	<-started
@@ -1102,7 +1105,7 @@ func TestDelegateResourceRuntime_CanonicalInlineDeliveryPreservesPacketSemantics
 			},
 		})
 		result := runDelegateInlinePacket(t, finish)
-		if !result.StructuredResultValidSet || result.StructuredResultValid || result.StructuredResultReason != structuredResultReasonSchemaResultMissing {
+		if !result.StructuredResultValidSet || result.StructuredResultValid || result.StructuredResultReason != "schema_result_missing" {
 			t.Fatalf("inline invalid structured result = %#v", result)
 		}
 	})
@@ -1896,43 +1899,6 @@ func TestDelegateResourceRuntime_StructuredResultExplicitNullIsPresent(t *testin
 	}
 	if packet.StructuredResultValid == nil || !*packet.StructuredResultValid || packet.StructuredResultReason != "" {
 		t.Fatalf("explicit-null validation = valid:%v reason:%q", packet.StructuredResultValid, packet.StructuredResultReason)
-	}
-}
-
-func TestDelegateResourceRuntime_InvalidStructuredResultIsBoundedAndExplained(t *testing.T) {
-	t.Parallel()
-	structured := map[string]any{"wrong": true}
-	sess := &Session{comm: communicateResult{phase: commBoundarySettled, structured: structured}}
-	finish := delegateFinishFromRun(delegateTerminalRunInputs{
-		session:                 sess,
-		result:                  "schema-invalid result",
-		communicated:            true,
-		structuredResult:        structured,
-		structuredResultPresent: true,
-		descriptor: delegatestore.Descriptor{
-			ResultSchema: json.RawMessage(`{"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}}`),
-		},
-	})
-	want, err := json.Marshal(structured)
-	if err != nil {
-		t.Fatal(err)
-	}
-	packet := finish.packet
-	if packet == nil || !bytes.Equal(packet.StructuredResult, want) || len(packet.StructuredResult) > delegatestore.MaxTerminalStructuredResultBytes {
-		t.Fatalf("bounded invalid structured result = %s, want retained %s", packetStructuredResult(packet), want)
-	}
-	if packet.StructuredResultValid == nil || *packet.StructuredResultValid || packet.StructuredResultReason != structuredResultReasonSchemaValidationFailed {
-		t.Fatalf("invalid structured validation = valid:%v reason:%q", packet.StructuredResultValid, packet.StructuredResultReason)
-	}
-	tooLarge := delegateFinishFromRun(delegateTerminalRunInputs{
-		result:                  "oversized result",
-		communicated:            true,
-		structuredResult:        strings.Repeat("x", delegatestore.MaxTerminalStructuredResultBytes),
-		structuredResultPresent: true,
-	})
-	packet = tooLarge.packet
-	if len(packet.StructuredResult) != 0 || packet.StructuredResultValid == nil || *packet.StructuredResultValid || packet.StructuredResultReason != structuredResultReasonSchemaResultTooLarge {
-		t.Fatalf("oversized structured result = bytes:%d valid:%v reason:%q", len(packet.StructuredResult), packet.StructuredResultValid, packet.StructuredResultReason)
 	}
 }
 

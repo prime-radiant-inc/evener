@@ -11,21 +11,13 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/model/vision"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
-	"primeradiant.com/evener/llm/registry"
-)
-
-const (
-	// visionReasoningEffort deliberately caps image and document descriptions
-	// below the session's reasoning effort. This side-channel does perception-
-	// shaped work, where inheriting a top-tier effort adds latency without
-	// improving the description contract.
-	visionReasoningEffort = "low"
 )
 
 var errVisionSideChannelTimeout = errors.New("vision side-channel deadline")
@@ -174,132 +166,8 @@ func visionUsageAvailable(usage llm.Usage) bool {
 		usage.CacheWrite1hTokens != nil
 }
 
-// visionModelOff is the reserved bare-word setting that disables the vision
-// side-channel. Only a slash-free value can be the sentinel: a value with a
-// slash always parses as "provider/model", so a provider named "off" stays
-// reachable as "off/some-model".
-const visionModelOff = "off"
-
-// isVisionDisabledSetting reports whether the setting disables the vision
-// side-channel. "off", "none", and "disabled" (case-insensitive) are the
-// recognized sentinels. Only slash-free values can be the sentinel: a value
-// with a slash always parses as "provider/model", so a provider named "off"
-// stays reachable as "off/some-model".
-func isVisionDisabledSetting(setting string) bool {
-	setting = strings.ToLower(strings.TrimSpace(setting))
-	return setting == "off" || setting == "none" || setting == "disabled"
-}
-
-// resolveVisionRoute maps the session's vision_model setting to the route the
-// side-channel executes on. "" resolves to the session's active route, "off"
-// (case-insensitive) disables the call, "provider/model" pins a provider, and
-// a bare model resolves on the active provider at call time — so it follows
-// SetModel switches. A malformed "x/" or "/x" value degrades to a bare-model
-// lookup on the active provider rather than an unroutable request.
-func resolveVisionRoute(profile *provider.Profile, setting string) (providerName, modelID string, off bool) {
-	setting = strings.TrimSpace(setting)
-	if setting == "" {
-		return profile.ID(), profile.Model(), false
-	}
-	if isVisionDisabledSetting(setting) {
-		return "", "", true
-	}
-	if prov, model, ok := strings.Cut(setting, "/"); ok && prov != "" && model != "" {
-		return prov, model, false
-	}
-	return profile.ID(), setting, false
-}
-
-// visionRouteReasoning gates reasoning_effort for the vision request and names
-// the levels the fixed vision cap clamps against: the session route uses the
-// profile's own answers (which already carry the registry's facts); any other
-// route asks the registry whether the row takes an effort control at all
-// (spec §7.4: a reasoning row without an explicit control list is
-// effort-capable, a toggle-only row is not). A route that does not resolve
-// gets no effort knob rather than one it may reject.
-func (s *Session) visionRouteReasoning(profile *provider.Profile, providerName, modelID string) (bool, []string) {
-	if providerName == profile.ID() && modelID == profile.Model() {
-		return profile.SupportsReasoning(), profile.ReasoningEffortLevels()
-	}
-	res, err := s.client.Resolve(providerName + "/" + modelID)
-	if err != nil {
-		return false, nil
-	}
-	// The question here is "does this route reason", the same one the session
-	// branch above answers — not "may I spell a level". Whether a level reaches
-	// the wire is the adapters' call: a toggle-only row needs the effort set so
-	// its thinking object still opens, and a budget-shaped row needs it to size
-	// a numeric budget, while each adapter withholds the name it cannot send.
-	return res.Caps.ReasoningEnabled(), res.Caps.EffortValues
-}
-
-// sessionModelTakesRequestMedia reports whether the session profile can see a
-// describe-request's media part: a raster image needs image input (a
-// user-message image is the one shape every protocol vouches for), a document
-// needs the row's pdf input plus an adapter that represents a user-message
-// document. Any other kind stays with the configured route's verdict.
-func sessionModelTakesRequestMedia(part llm.ContentPart, profile *provider.Profile) bool {
-	switch part.Kind {
-	case llm.ContentImage:
-		return profile.AcceptsImageInput()
-	case llm.ContentDocument:
-		return profile.AcceptsDocumentInput(part.Document)
-	default:
-		return false
-	}
-}
-
-// visionRouteDeliversDocuments reports whether the route the side-channel
-// executes on can represent this user-message document part: the protocol's
-// adapter must write the payload in a form the wire carries
-// (llm.DeliversUserMessageDocuments — inline bytes ride the Responses,
-// Anthropic, Google and Chat builders; a URL rides the first three, and chat
-// has no URL file mechanism). Chat is held to one more test: its file part
-// is a gateway extension rather than a wire contract, so only a row that
-// declares pdf input vouches that this endpoint speaks it. A route that does
-// not resolve is allowed through, mirroring visionRouteReasoning's
-// degrade-to-send: the provider answers for itself, and reporting vision
-// unavailable over a resolution failure would bury a config problem in a
-// per-file steering message.
-func (s *Session) visionRouteDeliversDocuments(profile *provider.Profile, providerName, modelID string, doc *llm.DocumentData) bool {
-	var res registry.Resolved
-	if providerName == profile.ID() && modelID == profile.Model() {
-		res = profile.Resolved()
-	} else {
-		resolved, err := s.client.Resolve(providerName + "/" + modelID)
-		if err != nil {
-			return true
-		}
-		res = resolved
-	}
-	if !llm.DeliversUserMessageDocuments(res, doc) {
-		return false
-	}
-	if res.Protocol == registry.ProtocolOpenAIChat {
-		return res.Caps.AcceptsModality("pdf")
-	}
-	return true
-}
-
-// applyVisionRouteEffort clamps the fixed low vision cap to the route's
-// supported effort levels. A model whose cheapest level is above the cap gets
-// that level rather than a value it would reject, and a route that takes no
-// effort control gets none on the wire.
-func (s *Session) applyVisionRouteEffort(req *llm.Request, profile *provider.Profile, providerName, modelID string) {
-	if supportsReasoning, levels := s.visionRouteReasoning(profile, providerName, modelID); supportsReasoning {
-		effort := llm.ClampReasoningEffort(visionReasoningEffort, levels)
-		req.ReasoningEffort = &effort
-	} else {
-		req.ReasoningEffort = nil
-	}
-}
-
-func sessionSeesToolResultMedia(profile *provider.Profile, mediaType string, nativeImageUnsupported bool) bool {
-	return profile != nil && profile.SeesToolResultMedia(mediaType) && (!nativeImageUnsupported || !llm.IsImageMediaType(mediaType))
-}
-
 func (s *Session) seesToolResultMediaLocked(profile *provider.Profile, mediaType string) bool {
-	return sessionSeesToolResultMedia(profile, mediaType, s.isNativeImageUnsupportedLocked(profile))
+	return vision.SeesToolResultMedia(profile, mediaType, s.isNativeImageUnsupportedLocked(profile))
 }
 
 func (s *Session) isNativeImageUnsupported(profile *provider.Profile) bool {
@@ -316,7 +184,7 @@ func (s *Session) isNativeImageUnsupportedLocked(profile *provider.Profile) bool
 }
 
 func (s *Session) isNativeImageUnsupportedForLocked(providerName, modelID string) bool {
-	return s != nil && s.mediaReplay.isNativeImageUnsupportedFor(providerName, modelID)
+	return s != nil && s.mediaReplay.IsNativeImageUnsupportedFor(providerName, modelID)
 }
 
 func (s *Session) latchNativeImageUnsupported(providerName, modelID string) {
@@ -325,7 +193,7 @@ func (s *Session) latchNativeImageUnsupported(providerName, modelID string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key, latched := s.mediaReplay.latchNativeImageUnsupported(providerName, modelID)
+	key, latched := s.mediaReplay.LatchNativeImageUnsupported(providerName, modelID)
 	if latched && s.profile != nil && strings.TrimSpace(s.profile.ID()) == key.Provider && strings.TrimSpace(s.profile.Model()) == key.Model {
 		s.rebuildToolDefsCache()
 	}
@@ -339,7 +207,7 @@ func (s *Session) runVisionSideChannelForResult(ctx context.Context, path string
 	if vision.outcome == visionSideChannelOwnedTimeout || vision.outcome == visionSideChannelProviderFailure ||
 		vision.outcome == visionSideChannelUndeliverableDocument || vision.outcome == visionSideChannelUnsupportedImage {
 		s.mu.Lock()
-		s.mediaReplay.markToolResultImageDescribed(r.CallID)
+		s.mediaReplay.MarkToolResultImageDescribed(r.CallID)
 		s.mu.Unlock()
 		owner := admission.NewTurnOwner()
 		if abortErr := s.withResponseSideEffects(ctx, func() {
@@ -354,7 +222,7 @@ func (s *Session) runVisionSideChannelForResult(ctx context.Context, path string
 		return ctx.Err()
 	} else if vision.description != "" {
 		s.mu.Lock()
-		s.mediaReplay.markToolResultImageDescribed(r.CallID)
+		s.mediaReplay.MarkToolResultImageDescribed(r.CallID)
 		s.mu.Unlock()
 		// Include the file path so the agent can correlate descriptions to
 		// specific files when multiple images/documents are read in one round.
@@ -397,91 +265,33 @@ func (s *Session) describeImageCallFor(ctx context.Context, r tool.ExecResult, f
 		return visionSideChannelResult{outcome: visionSideChannelSuccess}
 	}
 
-	// Snapshot the profile under s.mu: the vision side-channel runs during the
-	// round, so a concurrent SetModel (which mutates it under s.mu) must not race
-	// this read (PRI-1958 A2/A4). The fixed low vision cap below is deliberately
-	// independent of the session/task reasoning effort.
+	// A concurrent SetModel must not split the route from its rejection state.
 	s.mu.Lock()
 	profile := s.profile
 	visionSetting := s.cfg.VisionModel
-	sessionNativeImageUnsupported := s.isNativeImageUnsupportedLocked(profile)
-	routeProvider, routeModel, visionOff := resolveVisionRoute(profile, strings.TrimSpace(visionSetting))
-	routeNativeImageUnsupported := s.isNativeImageUnsupportedForLocked(routeProvider, routeModel)
+	snapshot := vision.Snapshot{
+		Profile:                 profile,
+		ForRecovery:             forRecovery,
+		SessionImageUnsupported: s.isNativeImageUnsupportedLocked(profile),
+		Route:                   vision.Resolve(profile, visionSetting),
+	}
+	snapshot.RouteImageUnsupported = s.isNativeImageUnsupportedForLocked(snapshot.Route.Provider, snapshot.Route.Model)
 	s.mu.Unlock()
-	visionSetting = strings.TrimSpace(visionSetting)
 
-	if visionOff {
+	route, mediaPart, action := snapshot.Prepare(s.client, r.ImageMediaType, r.ImageData)
+	switch action {
+	case vision.Skip:
 		return visionSideChannelResult{outcome: visionSideChannelSuccess}
-	}
-
-	mt := strings.ToLower(strings.TrimSpace(r.ImageMediaType))
-	if mt == "" {
-		mt = "image/png"
-	}
-
-	// Native vision replaces the side-channel when the currently active
-	// session model sees this result's bytes inline on its client registry
-	// (profile.SeesToolResultMedia: the media's input modality on a row whose
-	// adapter delivers it, #6190). A describing call would only duplicate
-	// bytes the serving model already sees, and its failures would call native
-	// vision unavailable. An image qualifies on any delivering protocol; a
-	// document only where the tool-result shape carries one (Anthropic, #4465),
-	// so other protocols keep describing PDFs out of band. An explicitly
-	// configured vision model is a deliberate instruction to describe with
-	// that model and stays honored.
-	if visionSetting == "" {
-		if forRecovery {
-			return visionSideChannelResult{outcome: visionSideChannelUnsupportedImage}
-		}
-		if profile.Registry() == s.client.Registry() &&
-			sessionSeesToolResultMedia(profile, mt, sessionNativeImageUnsupported) {
-			return visionSideChannelResult{outcome: visionSideChannelSuccess}
-		}
-	}
-
-	// Never loop a raster image back into a route whose provider already
-	// rejected native image input in this session; report vision unavailable
-	// cleanly instead of burning another 4xx round trip.
-	if llm.IsImageMediaType(mt) && routeNativeImageUnsupported {
+	case vision.UnsupportedImage:
 		return visionSideChannelResult{outcome: visionSideChannelUnsupportedImage}
+	case vision.UndeliverableDocument:
+		return visionSideChannelResult{outcome: visionSideChannelUndeliverableDocument}
 	}
 
 	// Use the caller's vision_prompt as the vision prompt. The calling LLM
 	// knows what it needs — we just ask the vision model to answer that question
 	// under one unconditional observation contract.
 	prompt := visionPrompt(r.ImagePrompt)
-
-	// Build the content part based on media type — images use ContentImage,
-	// documents (PDFs) use ContentDocument so the provider sends them correctly.
-	var mediaPart llm.ContentPart
-	if strings.HasPrefix(mt, "application/pdf") {
-		mediaPart = llm.ContentPart{Kind: llm.ContentDocument, Document: &llm.DocumentData{
-			Data:      r.ImageData,
-			MediaType: mt,
-			FileName:  "document.pdf",
-		}}
-	} else {
-		mediaPart = llm.ContentPart{Kind: llm.ContentImage, Image: &llm.ImageData{
-			Data:      r.ImageData,
-			MediaType: mt,
-		}}
-	}
-
-	// A document whose route cannot represent it never reaches that route:
-	// the route's row must claim pdf input and its wire must carry the
-	// payload (visionRouteDeliversDocuments), or the model would be asked to
-	// describe bytes it never saw — the provider answers an error the round
-	// reports as a vision failure (#5472), or worse, a confident description
-	// of a document it was not given (#4213). When the session model can
-	// carry the document — the same test the retry leg below applies — route
-	// there instead, exactly as that leg does after a failed attempt. Only
-	// when neither route can represent the document is it undeliverable.
-	if mediaPart.Kind == llm.ContentDocument && !s.visionRouteDeliversDocuments(profile, routeProvider, routeModel, mediaPart.Document) {
-		if !sessionModelTakesRequestMedia(mediaPart, profile) {
-			return visionSideChannelResult{outcome: visionSideChannelUndeliverableDocument}
-		}
-		routeProvider, routeModel = profile.ID(), profile.Model()
-	}
 
 	visionTimeout := s.visionSideChannelDuration()
 	var visionCtx context.Context
@@ -512,39 +322,22 @@ func (s *Session) describeImageCallFor(ctx context.Context, r tool.ExecResult, f
 			StreamRead: idleTimeout,
 		},
 	}
-	// This request is built manually (not via buildModelRequest), so clamp the
-	// fixed vision cap to the route's supported levels here too.
-	s.applyVisionRouteEffort(&req, profile, routeProvider, routeModel)
+	req.ReasoningEffort = route.Effort(profile, s.client)
 	s.applyModelRequestMetadata(&req)
 
 	start := s.sclock().Now()
 	completion, err := s.auxLLM.Complete(visionCtx, profile, singlecall.CompleteRequest{
 		Request: req,
-		Route:   routeProvider + "/" + routeModel,
+		Route:   route.Ref(),
 	})
-	resp, ranSessionModel := completion.Response, completion.RanSessionModel
-	if err != nil && !ranSessionModel && visionCtx.Err() == nil &&
-		sessionModelTakesRequestMedia(mediaPart, profile) &&
-		((!forRecovery && !sessionNativeImageUnsupported) || mediaPart.Kind != llm.ContentImage) {
-		// The failed attempt never touched the session model — singlecall
-		// reroutes unservable routes and its own refusal fallback there, and
-		// both report it — the fixed deadline is not spent, and the session
-		// model can see the media (a raster image needs image input, the one
-		// user-message shape every protocol vouches for; a document needs the
-		// row's pdf input plus an adapter that represents a user-message
-		// document, which llm.DeliversUserMessageDocuments vouches for): try
-		// the description once on it before declaring vision unavailable. The
-		// effort must fit the session model's ladder, not the failed route's.
-		// A model that cannot see the media never gets the doomed request:
-		// providers reject it, and the ones that do not answer with confident
-		// hallucinated descriptions.
-		s.applyVisionRouteEffort(&req, profile, profile.ID(), profile.Model())
+	if effort, retry := snapshot.RetrySession(visionCtx, mediaPart, err, completion.RanSessionModel); retry {
+		req.ReasoningEffort = effort
 		completion, err = s.auxLLM.Complete(visionCtx, profile, singlecall.CompleteRequest{
 			Request: req,
 			Route:   singlecall.RouteSession,
 		})
-		resp = completion.Response
 	}
+	resp := completion.Response
 	elapsed := s.sclock().Now().Sub(start)
 	elapsed = max(elapsed, 0)
 	if err != nil {

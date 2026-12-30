@@ -21,8 +21,8 @@
 //     token admits colons (projectTokenOK rejects only the path-component
 //     escapes: empty, dot components, path separators, NUL), matching the sweep
 //     (every directory under evener/projects is a bucket, whatever its name).
-//   - agent.decodeRef is a deliberately stricter, model-facing subset: its
-//     validIDToken rejects colons, dots, and spaces on top of the separators,
+//   - transcriptsearch.DecodeRef is a deliberately stricter, model-facing subset: its
+//     ValidIDToken rejects colons, dots, and spaces on top of the separators,
 //     so a ref the model emits for a non-canonical bucket name is rejected at
 //     the agent's read boundary. This is a safety narrowing of the grammar,
 //     NOT a grammar change: the doctor's canonical parser still accepts every

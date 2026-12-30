@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/filecheck"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/sandbox"
 )
@@ -19,7 +20,7 @@ import (
 // missing, unless the directory holds anything but recorded worktrees: that is
 // not evener's to hide. It writes through files, under the sandbox's authority.
 func prepareCheckoutDir(files execenv.FileMutator, owned worktree.Index, checkout, lanePath string) error {
-	if err := symlinkErrorDeep(lanePath, checkout); err != nil {
+	if err := filecheck.SymlinkErrorDeep(lanePath, checkout); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(owned.CreateDir, 0o755); err != nil {

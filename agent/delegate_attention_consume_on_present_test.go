@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -668,7 +669,7 @@ func TestRetainPendingAttentionTurnsKeepTranscriptArrivalOrder(t *testing.T) {
 		t.Fatalf("delegateAttentionFoldLocked: %v", err)
 	}
 	// A compaction kept the later delivery resident and cut the earlier update.
-	if err := runtime.retainDelegateAttentionTurn(fold.turns[reportID]); err != nil {
+	if err := runtime.retainDelegateAttentionTurn(fold.Turns[reportID]); err != nil {
 		t.Fatalf("retain the resident delivery: %v", err)
 	}
 	runtime.attentionMu.Lock()
@@ -958,15 +959,15 @@ func TestLegacyDelegateAttentionJournalAndTranscriptStillRead(t *testing.T) {
 		if err := writer.Close(); err != nil {
 			t.Fatalf("Close: %v", err)
 		}
-		fold, err := readDelegateAttentionFold(path, sessionID)
+		fold, err := attentionfold.Read(path, sessionID)
 		if err != nil {
 			t.Fatalf("read legacy attention fold: %v", err)
 		}
-		if got := fold.resolutions["legacy-attention"]; got != delegateAttentionConsumed {
+		if got := fold.Resolutions["legacy-attention"]; got != attentionfold.Consumed {
 			t.Fatalf("legacy resolution = %q, want consumed", got)
 		}
-		if fold.resumeGenerations["legacy-attention"] != 1 {
-			t.Fatalf("legacy resume generation = %d, want 1", fold.resumeGenerations["legacy-attention"])
+		if fold.ResumeGenerations["legacy-attention"] != 1 {
+			t.Fatalf("legacy resume generation = %d, want 1", fold.ResumeGenerations["legacy-attention"])
 		}
 	})
 }

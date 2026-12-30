@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/command"
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
@@ -29,7 +30,7 @@ type slashInputResult struct {
 	Text        string
 	Handled     bool
 	Selection   *schema.SkillInputRecord
-	Activations *skillActivationBatch
+	Activations *skillstate.Batch
 	Err         error
 }
 
@@ -102,20 +103,20 @@ func (s *Session) expandSlashCommand(ctx context.Context, input string) slashInp
 	if err != nil {
 		return slashInputResult{Text: input, Handled: true, Err: err}
 	}
-	invocation := skillInvocation{
+	invocation := skillstate.Invocation{
 		Name:          descriptor.CatalogName,
 		Route:         "user_slash",
 		InvocationID:  invocationID,
 		AtomicGroupID: invocationID,
 	}
-	batch, err := s.prepareSkillActivations(ctx, []skillInvocation{invocation})
+	batch, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{invocation})
 	selection := &schema.SkillInputRecord{
 		OriginalText:  input,
 		Arguments:     args,
 		Names:         []string{descriptor.CatalogName},
 		AtomicGroupID: invocationID,
 	}
-	recordPreparedSelection(selection, batch)
+	skillstate.RecordPreparedSelection(selection, batch)
 	return slashInputResult{
 		Text:        input,
 		Handled:     true,

@@ -2343,7 +2343,7 @@ func TestSession_ReadBeforeWrite(t *testing.T) {
 			steps = append(steps, func(llm.Request) llm.Response {
 				// Sampled before the write runs: afterwards the guard counts the
 				// file as known.
-				warning = sess.fileReadGuard(sess.currentEnv()).ReadBeforeWriteWarning("target.txt")
+				warning = sess.fileToolTracker(sess.currentEnv()).ReadBeforeWriteWarning("target.txt")
 				return agenttest.ToolCallResponse(llm.ToolCallData{ID: "c2", Name: "write_file", Arguments: json.RawMessage(`{"file_path":"target.txt","content":"` + content + `"}`)})
 			}, func(llm.Request) llm.Response { return agenttest.FinalResponse("done") })
 			c := llm.NewClient()
@@ -2760,31 +2760,6 @@ func TestSession_Subagent_SharedFilesystem(t *testing.T) {
 		}
 	}
 	t.Fatal("subagent did not receive parent-written file content via shared filesystem")
-}
-
-func TestDetectLoop_Patterns(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name   string
-		sigs   []string
-		window int
-		want   bool
-	}{
-		{"len1_match", []string{"A", "A", "A", "A"}, 4, true},
-		{"len2_match", []string{"A", "B", "A", "B", "A", "B"}, 6, true},
-		{"len3_match", []string{"A", "B", "C", "A", "B", "C"}, 6, true},
-		{"no_pattern", []string{"A", "B", "C", "D", "E", "F"}, 6, false},
-		{"too_short", []string{"A", "A"}, 4, false},
-		{"len1_window4", []string{"X", "X", "A", "A", "A", "A"}, 4, true},
-		{"len2_window6", []string{"X", "A", "B", "A", "B", "A", "B"}, 6, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := detectLoop(tt.sigs, tt.window); got != tt.want {
-				t.Fatalf("detectLoop(%v, %d) = %v, want %v", tt.sigs, tt.window, got, tt.want)
-			}
-		})
-	}
 }
 
 // GAP-2.16: Round limit returns typed exhaustion and preserves partial text.

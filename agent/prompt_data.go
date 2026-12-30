@@ -6,6 +6,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/frontmatter"
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm"
 )
@@ -265,7 +266,7 @@ func unavailableToolNamesWithCallable(profileDefs, actualDefs []llm.ToolDefiniti
 		if td.Name == "" || actual[td.Name] {
 			continue
 		}
-		if callable[canonicalToolName(td.Name, nameMap)] {
+		if callable[toolcatalog.CanonicalName(td.Name, nameMap)] {
 			continue
 		}
 		missing = append(missing, td.Name)

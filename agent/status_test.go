@@ -17,6 +17,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/plugin"
@@ -133,7 +134,7 @@ func TestDelegateAttention_RestoreAndColdRead(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open owed attention transcript: %v", err)
 				}
-				if _, err := writer.Record(delegateAttentionResolutionTurnForGeneration(attentionID, delegateAttentionConsumed, 1), transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
+				if _, err := writer.Record(delegateAttentionResolutionTurnForGeneration(attentionID, attentionfold.Consumed, 1), transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
 					_ = writer.Close()
 					t.Fatalf("append owed resolution: %v", err)
 				}
@@ -673,18 +674,7 @@ func TestSession_DetailedStatus_Jobs(t *testing.T) {
 	}
 }
 
-func TestDetailedStatusJobRecords_OmitsLegacyDelegateActivations(t *testing.T) {
-	t.Parallel()
-	records := detailedStatusJobRecords([]*jobstore.JobRecord{{
-		JobID:  "job_exhausted",
-		Type:   jobstore.JobType(delegateResourceType),
-		Status: jobstore.StatusExhausted,
-		Reason: "tool_round_budget_exhausted",
-	}})
-	if len(records) != 0 {
-		t.Fatalf("legacy delegate activation records = %+v, want none", records)
-	}
-}
+const wantDetailedStatusTerminalJobs = 50
 
 func TestSession_DetailedStatus_JobsKeepsActiveAndBoundsTerminal(t *testing.T) {
 	t.Parallel()
@@ -715,7 +705,7 @@ func TestSession_DetailedStatus_JobsKeepsActiveAndBoundsTerminal(t *testing.T) {
 		StartedAt:        &runningStartedAt,
 	}}
 
-	for i := range detailedStatusTerminalJobsLimit + 2 {
+	for i := range wantDetailedStatusTerminalJobs + 2 {
 		startedAt := base.Add(time.Duration(i) * time.Second)
 		endedAt := startedAt.Add(time.Second)
 		jobID := fmt.Sprintf("job_terminal_%02d", i)
@@ -756,13 +746,13 @@ func TestSession_DetailedStatus_JobsKeepsActiveAndBoundsTerminal(t *testing.T) {
 	if _, ok := seen[runningJobID]; !ok {
 		t.Fatalf("active job %q missing from DetailedStatus jobs: %+v", runningJobID, ds.Jobs)
 	}
-	if terminal != detailedStatusTerminalJobsLimit {
-		t.Fatalf("terminal jobs = %d, want %d", terminal, detailedStatusTerminalJobsLimit)
+	if terminal != wantDetailedStatusTerminalJobs {
+		t.Fatalf("terminal jobs = %d, want %d", terminal, wantDetailedStatusTerminalJobs)
 	}
 	if _, ok := seen["job_terminal_00"]; ok {
 		t.Fatalf("oldest terminal job should be excluded from bounded DetailedStatus jobs: %+v", ds.Jobs)
 	}
-	if _, ok := seen[fmt.Sprintf("job_terminal_%02d", detailedStatusTerminalJobsLimit+1)]; !ok {
+	if _, ok := seen[fmt.Sprintf("job_terminal_%02d", wantDetailedStatusTerminalJobs+1)]; !ok {
 		t.Fatalf("newest terminal job missing from DetailedStatus jobs: %+v", ds.Jobs)
 	}
 }
@@ -1286,32 +1276,6 @@ func TestSessionDelegateStatus_SubagentListsItsOwnSubtree(t *testing.T) {
 			if row.OwnerSessionID != rootID || row.RootSessionID != rootID {
 				t.Fatalf("%s: row %s owner/root = %s/%s, want the tree root %s", tc.name, row.DelegateID, row.OwnerSessionID, row.RootSessionID, rootID)
 			}
-		}
-	}
-}
-
-// Subtree membership is transitive: a subagent lists its grandchildren too,
-// not only the delegates it spawned itself.
-func TestSessionSubtreeDelegateIDs_ReachesEveryDepth(t *testing.T) {
-	t.Parallel()
-	created := func(parentID, childSessionID string) *delegatestore.Aggregate {
-		return &delegatestore.Aggregate{Descriptor: delegatestore.Descriptor{OwnerSessionID: "root", ParentDelegateID: parentID, ChildSessionID: childSessionID}}
-	}
-	state := delegatestore.State{
-		"dlg_a": created("", "session-a"),
-		"dlg_b": created("dlg_a", "session-b"),
-		"dlg_c": created("dlg_b", "session-c"),
-		"dlg_d": created("", "session-d"),
-	}
-	for sessionID, want := range map[string][]string{
-		"root":      {"dlg_a", "dlg_b", "dlg_c", "dlg_d"},
-		"session-a": {"dlg_b", "dlg_c"},
-		"session-b": {"dlg_c"},
-		"session-c": nil,
-		"session-d": nil,
-	} {
-		if got := sessionSubtreeDelegateIDs(state, sessionID); !slices.Equal(got, want) {
-			t.Fatalf("%s subtree = %v, want %v", sessionID, got, want)
 		}
 	}
 }

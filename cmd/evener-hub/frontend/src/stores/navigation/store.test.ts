@@ -15,6 +15,7 @@ import { capability, manifest, wireSnapshot } from "@evener/appwire-client/testi
 import { navigationInvalidatedNotification } from "@evener/appwire-client/testing/notifications";
 import { afterEach, expect, test, vi } from "vitest";
 import { EXPANSION_STORAGE_KEY } from "../../shell/rail/railExpansion";
+import { railExpansionPersistence } from "./persistence";
 import { selectExpanded, selectRailModel } from "./selectors";
 import { initNavigation, navigationStore, resetNavigationStoreForTests } from "./store";
 
@@ -43,8 +44,15 @@ const reconnectManifestV2 = (params: NavigationReadParams, gen = generation): Na
   wireSnapshot(params, emptyManifest({ revision: 11 }), '"manifest-v2"', 11, gen);
 
 afterEach(() => {
+  localStorage.removeItem(EXPANSION_STORAGE_KEY);
   resetNavigationStoreForTests();
   vi.unstubAllGlobals();
+});
+
+test("the web port is the rail's one localStorage blob", () => {
+  railExpansionPersistence.writeExpansion(new Map([["projectnode:p", true]]));
+  expect(JSON.parse(localStorage.getItem(EXPANSION_STORAGE_KEY) ?? "null")).toEqual({ "projectnode:p": true });
+  expect([...railExpansionPersistence.readExpansion()]).toEqual([["projectnode:p", true]]);
 });
 
 // The core's own suite pins that client replacement wipes resources/manifest
@@ -70,14 +78,10 @@ test("expansion survives a client replacement", async () => {
   initNavigation(newClient, capability("new"));
   await flush();
 
-  try {
-    expect(navigationStore.getState().mode).toBe("v3");
-    expect(navigationStore.getState().manifest?.data).not.toBeNull();
-    expect(navigationStore.getState().expanded).toBe(retainedExpansion);
-    expect(navigationStore.getState().expanded.get("remembered-project")).toBe(true);
-  } finally {
-    localStorage.removeItem(EXPANSION_STORAGE_KEY);
-  }
+  expect(navigationStore.getState().mode).toBe("v3");
+  expect(navigationStore.getState().manifest?.data).not.toBeNull();
+  expect(navigationStore.getState().expanded).toBe(retainedExpansion);
+  expect(navigationStore.getState().expanded.get("remembered-project")).toBe(true);
 });
 
 // The core's own suite pins the full project-hydration behavior setExpanded
@@ -95,14 +99,10 @@ test("setExpanded forwards to the core store", async () => {
   initNavigation(client, capability());
   await flush();
 
-  try {
-    navigationStore.getState().setExpanded(projectKey, true);
-    await flush();
+  navigationStore.getState().setExpanded(projectKey, true);
+  await flush();
 
-    expect(calls.filter((params) => params.resource === "project")).toHaveLength(1);
-  } finally {
-    localStorage.removeItem(EXPANSION_STORAGE_KEY);
-  }
+  expect(calls.filter((params) => params.resource === "project")).toHaveLength(1);
 });
 
 test("rail expansion persists through store reset, overrides defaults, and hydrates once", async () => {
@@ -137,7 +137,6 @@ test("rail expansion persists through store reset, overrides defaults, and hydra
   expect(projectCalls).toBe(1);
   resetNavigationStoreForTests();
   expect(selectExpanded("p")(navigationStore.getState())).toBe(true);
-  localStorage.removeItem(EXPANSION_STORAGE_KEY);
 });
 
 // The core's own suite pins the persisted-key-overrides-default_expanded
@@ -164,16 +163,12 @@ test("a persisted project-node key hydrates one v2 project root during boot", as
     throw new Error(`scripted project read ${params.resource}`);
   });
 
-  try {
-    initNavigation(client, capability());
-    await flush();
+  initNavigation(client, capability());
+  await flush();
 
-    expect(calls.filter((params) => params.resource === "project")).toEqual([
-      { resource: "project", projectKey, representationVersion: 3 },
-    ]);
-  } finally {
-    localStorage.removeItem(EXPANSION_STORAGE_KEY);
-  }
+  expect(calls.filter((params) => params.resource === "project")).toEqual([
+    { resource: "project", projectKey, representationVersion: 3 },
+  ]);
 });
 
 // The core's own suite pins that a malformed refresh commits a protocolError

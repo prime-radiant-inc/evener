@@ -390,10 +390,12 @@ func stpRunProgram(t *testing.T, p stpProgram) stpRunResult {
 	}
 
 	reg := tool.NewRegistry()
-	if err := registerShellTools(reg, nil, &toolDeps{
-		cmdTimeouts: func() (int, int) { return p.defaultTimeout, p.maxTimeout },
-	}); err != nil {
+	deps := &toolDeps{cmdTimeouts: func() (int, int) { return p.defaultTimeout, p.maxTimeout }}
+	if err := registerShellTools(reg, nil, deps); err != nil {
 		t.Fatalf("registerShellTools: %v", err)
+	}
+	if err := registerListingTools(reg, nil, deps); err != nil {
+		t.Fatalf("registerListingTools: %v", err)
 	}
 
 	call := func(name string, args map[string]any) stpToolResult {
@@ -568,7 +570,9 @@ func stpAssertBoundedListing(t *testing.T, p stpProgram, output string) {
 	}
 	limit := p.listLimit
 	if limit <= 0 {
-		limit = defaultListDirLimit
+		// An unset limit applies the handler's default, which exceeds every
+		// program's entry count, so the page holds every remaining entry.
+		limit = len(p.listEntries)
 	}
 	start := offset
 	if start > len(p.listEntries) {

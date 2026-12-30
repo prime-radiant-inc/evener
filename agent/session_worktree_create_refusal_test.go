@@ -304,7 +304,7 @@ func TestFailedCreateKeepsAWorktreeItDidNotAdd(t *testing.T) {
 			other.s.stateDir, other.s.cfg.StateDir, other.s.cfg.WorktreeDir = other.stateDir, other.stateDir, inCheckout
 			var lane string
 			r.s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-				git := gitRunner(ctx, env)
+				git := worktree.NewGitRunner(ctx, env)
 				return func(args ...string) (string, error) {
 					if lane == "" && len(args) > 1 && args[0] == "worktree" && args[1] == "add" {
 						lane = occupy(t, other)

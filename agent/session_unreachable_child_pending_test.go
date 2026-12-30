@@ -9,13 +9,14 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // appendForwardedChildCallerWatchSend journals a caller-targeted watch send
 // pending that a child session left visible to the parent.
 func appendForwardedChildCallerWatchSend(t *testing.T, jm *jobManager, childSessionID, watchedJobID string) {
 	t.Helper()
-	for _, event := range restoredWatchSendPendingEvents(childSessionID, watchedJobID, runtimeMessageAliasCaller, jm.now()) {
+	for _, event := range restoredWatchSendPendingEvents(childSessionID, watchedJobID, watch.Caller, jm.now()) {
 		if err := jm.appendEvent(event); err != nil {
 			t.Fatalf("append forwarded watch send for %q: %v", watchedJobID, err)
 		}
@@ -230,7 +231,7 @@ func TestRetryRestoredPendingWatchSendsKeepsASendWhoseDropFailed(t *testing.T) {
 // the parent's drain reports no error for it.
 func TestDrainPendingWatchSendsSkipsAChildWithoutAJobManager(t *testing.T) {
 	t.Parallel()
-	parent := &Session{subagents: newSubagentManager(0, nil)}
+	parent := &Session{subagents: newSubagentManager(nil)}
 	parent.subagents.track(&subagent{id: "child-no-jm", sess: &Session{id: "child-no-jm"}, closed: true})
 
 	if _, err := parent.drainPendingWatchSendsReport(context.Background()); err != nil {

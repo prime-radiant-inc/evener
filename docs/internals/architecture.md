@@ -71,8 +71,10 @@ Command-specific private code lives under `cmd/<command>/internal/`.
 `evener-dev` is checkout development tooling and is not installed with the product.
 
 [Session activity](../product/session-activity.md) follows the same process
-boundaries: the agent projects existing delegate/job/watch authorities, daemon
-and hub handlers route the typed reads, and the shared TypeScript store owns
+boundaries: the agent projects existing delegate/job/watch authorities.
+[`activityquery`](../../agent/internal/activityquery) reads retained journals,
+tracks page membership and validates cursors. Daemon and hub handlers route
+the typed reads, and the shared TypeScript store owns
 observed demand and recovery. Navigation carries compact session summaries.
 Rendering adapters do not own network requests or lifecycle state.
 
@@ -144,8 +146,12 @@ lower layer imports a higher one.
   `memorypages` (memory page parsing, generated index rendering, legacy index migration).
 - **Engine internals** (`agent/internal/…`, off the public surface) — `contextmgr`
   (context-pressure management: compaction + the pluggable strategies + recall),
-  [`workspace`](../../agent/internal/workspace) (directory tree and build hints
-  for the environment snapshot, readable without a live session),
+  [`workspace`](../../agent/internal/workspace) (environment and Git snapshots,
+  including resource limits, directory tree and build hints, without a live session),
+  [`filetool`](../../agent/internal/filetool) (file handlers that report reads and
+  changes to the session’s file history),
+  [`tasktool`](../../agent/internal/tasktool) (task arguments and results, with
+  one decoder for native and ACP calls; the session applies store changes),
   `sessionlog` (the shared session-action-log substrate), `hooks` (the plugin/hook
   runner — see [`hooks.md`](../hooks.md) for authoring), `mcp` (MCP
   client manager), `atif` (trajectory export).
@@ -224,8 +230,10 @@ flowchart TD
     DL -->|no| R
 ```
 
-One [round budget](../../agent/internal/turn/rounds.go) lasts for the entire
-input. A goal continuation can impose a tighter cap. A server pause spends
+The [round driver](../../agent/internal/turn/rounds.go) runs one input under
+a single budget. The [session](../../agent/session_lifecycle.go) executes each
+round and returns whether to finish, advance or retry the same round.
+A goal continuation can impose a tighter cap. A server pause spends
 the consecutive continuation budget but leaves the tool round available.
 Tool calls reset consecutive empty and bare-text retries, while totals
 still bound repeated bursts across the input.
@@ -249,23 +257,41 @@ turns. Each provider attempt freezes the input IDs it presents. Later
 steering or compaction cannot change which inputs that attempt saw.
 
 `requestMeasurement` ties the answering model's input count to the history
-prefix sent with the request. Appended turns count separately. Rewriting
-the prefix or changing the prompt or tool list invalidates the measurement.
+prefix sent with the request. The session records which tool images that
+count includes. When a new image displaces one of them, admission replaces
+the old image's estimated cost with the cost of its omission note. Appended
+turns count separately. Rewriting the prefix or changing the prompt or tool
+list invalidates the measurement.
 
-[Responses continuation](../../agent/responses_continuation_eligibility.go)
-can send only the turns after a matching response. If the provider reports
-that response missing or expired, the session retries with the full history
-before trying a fallback model. It remembers the rejection for that route.
+[Responses continuation](../../agent/internal/model/continuation.go)
+can send only the turns after a [matching response](../../agent/internal/model/continuation_anchor.go).
+If the provider reports that response missing or expired, the session
+retries with the full history before trying a fallback model. It remembers
+the rejection for that route.
 
-The session keeps [media replay decisions](../../agent/media_replay.go)
+For each attempt, [replay](../../agent/internal/model/replay) projects the
+captured turns for that model and protocol. A model switch during a quota
+wait can change which prior reasoning the provider can use. The opening
+user turn still owns the same images.
+
+The session keeps [media replay decisions](../../agent/internal/model/replay/media.go)
 across calls. A retry can omit a suspect document provisionally. Success
 confirms the omission; an unrelated failure rolls it back. Each request
-also captures one [tool advertisement](../../agent/tool_advertisement.go),
+also captures one [tool advertisement](../../agent/internal/toolcatalog/advertisement.go),
 so the list sent to the model and the byte count used for admission agree.
 
-`session_model_call.go` builds and dispatches the request, `session_stream.go`
-decodes the stream, and `session_tool_round.go` and `session_tools_*.go`
-execute tools. `agent/internal/contextmgr` backs `ManageContext` compaction.
+`session_model_call.go` builds and dispatches the request and `session_stream.go`
+routes stream events. The [preview decoder](../../agent/internal/model/preview.go)
+and [partial response reader](../../agent/internal/model/salvage.go) share a
+scanner for strings split across argument fragments.
+The [model round](../../agent/internal/model/round.go)
+keeps evidence from the primary, continuation recovery and fallbacks. If
+the round fails, [settlement](../../agent/internal/model/settlement.go) considers
+all those attempts so a short fallback cannot displace a longer partial reply.
+`session_tool_round.go` and `session_tools_*.go` execute tools. The native run
+tracks [repeated calls](../../agent/internal/turn/tool_loops.go) in execution
+order until the input ends.
+`agent/internal/contextmgr` backs `ManageContext` compaction.
 
 [Code Mode result history](../../agent/internal/codemode/result_history.go)
 keeps up to 64 settled outer tool calls and 8 MiB of inline output. The
@@ -278,7 +304,7 @@ doesn't erase everything the session knows:
   ranges but keeps read-before-write evidence and file stamps.
 - The [memory view](../../agent/internal/memoryview) drops index baselines
   and rejects older refreshes. It keeps tracking pages the session read.
-- [Shared notes](../../agent/notes_state.go) forget the last projection so
+- [Shared notes](../../agent/internal/notes/state.go) forget the last projection so
   the next round can show the saved notes and links again. Readers keep
   seeing the last committed snapshot while a save is pending.
 
@@ -360,7 +386,10 @@ may **not** append turns, steer a session, resume a delegate, or otherwise deliv
 message. Delivery is the owning loop's job, done at a named boundary.
 
 **Stop and claim settlement.** Native and headless owners sample live work
-outside the mutation store's serializer. Inside it, [admission](../../agent/internal/admission/stop.go)
+outside the mutation store's serializer. Inside it, admission reserves
+[turn starts](../../agent/internal/admission/start.go) and applies
+[queue and steering commands](../../agent/internal/admission/commands.go).
+When a user stops a turn, [admission](../../agent/internal/admission/stop.go)
 selects the interrupted turn, fences new input and parks the queue and pending
 steering. The owner cancels the runner outside the serializer. In a second
 durable update, admission uses the owner's transcript evidence to return
@@ -431,7 +460,7 @@ zero model turns; model-bound transcript attention always runs the owner turn.
 list and the ordered lock pairs live in the `Session` struct comment
 (`agent/session.go`). Ordered pairs, outermost first: `responseSideEffectsMu > mu`,
 `delegateDeliveryMu > mu`, `metaSaveMu > mu`, `goalUpdateMu > mu`,
-`notesUpdateMu > mu`. `delegateDrain.mu` and `childCommittedSendMu` are leaves.
+`notesUpdateMu > mu`. `delegateDrain` and `childCommittedSendMu` are leaves.
 
 **The forbidden re-entry.** `responseSideEffectsMu` is held across event emits
 (`emitAssistantResponse`, the tool-call-end emit). Observation paths and the `jobManager`'s

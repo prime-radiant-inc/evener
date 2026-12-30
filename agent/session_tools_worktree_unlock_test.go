@@ -57,7 +57,7 @@ func attachResidentUnlockChild(t *testing.T, r *wtRepo, delegateID string) (*Ses
 	c.mu.Unlock()
 
 	r.s.subagents.mu.Lock()
-	r.s.subagents.subs[childID] = &subagent{id: childID, sess: child}
+	r.s.subagents.children.Track(childID, &subagent{id: childID, sess: child})
 	r.s.subagents.mu.Unlock()
 	t.Cleanup(func() { r.s.subagents.removeSession(childID, child) })
 	return child, childID

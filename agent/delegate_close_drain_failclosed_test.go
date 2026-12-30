@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -44,18 +43,8 @@ func TestFailClosedAnnouncementTakesThePublicationBound(t *testing.T) {
 	// dropping: a drop would let this pass for the wrong reason.
 	s.stream.queue = make(chan events.SessionEvent, 1)
 
-	// A partial write that poisons the writer and cannot be rolled back.
-	attachEnvironmentPoisoningWrite(t, s,
-		errors.New("injected partial transcript write"),
-		errors.New("injected transcript rollback failure"))
-
-	// A publication cutoff that has ALREADY expired: the production shape when a
-	// close has spent its publication half. It is what makes the announcement's
-	// send return undelivered instead of waiting on the cascade.
-	cutoff, cancelCutoff := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
-	// Cancelled HERE, not deferred: a deferred cancel would run before the later
-	// announcement below, and the deadline is already past.
-	cancelCutoff()
+	armPartialHookWrite(t, s)
+	cutoff := expiredPublicationCutoff(context.Background())
 
 	returned := make(chan struct{})
 	go func() {
@@ -151,18 +140,14 @@ func TestCloseAnnouncesAPendingFailClosedDiagnosticBeforeClosingTheStream(t *tes
 	// diagnostic will find.
 	consumer.fillAndHold(t, s)
 
-	// A partial write that poisons the writer and cannot be rolled back, which is
-	// the branch that latches the fail-closed refusal.
-	attachEnvironmentPoisoningWrite(t, s,
-		errors.New("injected partial transcript write"),
-		errors.New("injected transcript rollback failure"))
+	// A failed rollback poisons the writer and latches the fail-closed refusal.
+	armPartialHookWrite(t, s)
 
 	// The completion records on the cascade's publication cutoff. The cutoff is
 	// expired here, exactly as it is when a hook overran the publication half of
 	// the cascade, so neither the completion's warning nor the fail-closed
 	// diagnostic it latches can ride it onto the full stream.
-	cutoff, cancelCutoff := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
-	cancelCutoff()
+	cutoff := expiredPublicationCutoff(t.Context())
 	s.recordHookCompletionOn(cutoff, events.HookEndData{
 		Event: "Notification", HookType: "command", Matcher: "*", ExitCode: 0,
 	})

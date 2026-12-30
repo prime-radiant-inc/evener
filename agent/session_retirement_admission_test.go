@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -229,7 +230,7 @@ func TestRetirementAdmissionDirectEffects(t *testing.T) {
 		{"steer-user", func(s *Session) error { return s.SteerFromUser("opaque-input") }},
 		{"steer-user-images", func(s *Session) error { return s.SteerFromUserWithImages("opaque-input", nil) }},
 		{"hook", func(s *Session) error { return s.deliverHookContext("opaque-input") }},
-		{"fold", func(s *Session) error { return s.steerKindForFold("opaque-input", "", ungatedFoldRevision) }},
+		{"fold", func(s *Session) error { return s.steerKindForFold("opaque-input", "", naming.UngatedFoldRevision) }},
 		{"task-tool-dependency", func(s *Session) error { return newToolDeps(s).sendTaskCompletionSteering("opaque-input", nil) }},
 	}
 	for _, tc := range cases {

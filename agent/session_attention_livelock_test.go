@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/mutationstore"
@@ -701,11 +702,11 @@ func TestParkedRailRunsAJobCarryingWakeAndDeliversItsAttention(t *testing.T) {
 
 	// The turn ran and succeeded, which the consumption proves: a successful
 	// notification turn resolves its begin snapshot.
-	fold, err := readDelegateAttentionFold(transcriptPath(dir, s.ID()), s.ID())
+	fold, err := attentionfold.Read(transcriptPath(dir, s.ID()), s.ID())
 	if err != nil {
 		t.Fatalf("read fold: %v", err)
 	}
-	if pending := fold.pendingIDs(); len(pending) != 0 {
+	if pending := fold.PendingIDs(); len(pending) != 0 {
 		t.Fatalf("the job turn left its begin-snapshot attention unresolved: %v", pending)
 	}
 	wake, retryActive, pending := attentionRailState(s)

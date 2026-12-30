@@ -214,7 +214,7 @@ linters:
       # Only the presentation projection's InputID crosses naming regimes in
       # these agent files. In particular, the live test's tool-result fields
       # remain snake_case and are still checked by this pass.
-      - path: '^agent/session_voice_presentation(_test|_live_test)?\.go$'
+      - path: '^agent/(internal/model/replay/input|session_voice_presentation(_live)?_test)\.go$'
         source: '^\s*InputID\s'
         linters:
           - tagliatelle
@@ -263,7 +263,11 @@ linters:
           - tagliatelle
       # Manager read/partial-outcome schemas retain their existing AppWire fields.
       - path: ^agent/session_tools_hub\.go$
-        source: 'json:"(instanceId|clientMutationId|jobId|itemLimit|maxBytes|beforeBytes)(,omitempty)?"'
+        source: 'json:"(instanceId|clientMutationId),omitempty"'
+        linters:
+          - tagliatelle
+      - path: ^agent/internal/hubtool/requests\.go$
+        source: 'json:"(jobId|itemLimit|maxBytes|beforeBytes)"'
         linters:
           - tagliatelle
 

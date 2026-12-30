@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -407,7 +408,7 @@ func TestDelegateOwnTimer_HoldsTheSubtreeAboveIt(t *testing.T) {
 	seedDelegateReclaimRuntime(t, c, "dlg_parent", "", at(1), true, false)
 	seedDelegateReclaimRuntimeSession(t, c, "dlg_timed", "dlg_parent", at(2), true, false, timed)
 	seedDelegateReclaimRuntime(t, c, "dlg_free", "", at(3), true, false)
-	if _, err := timed.jobManager.configureWatch(watchArgs{Operation: "create", Source: "self", Target: runtimeMessageAliasCaller, RepeatSeconds: 60}); err != nil {
+	if _, err := timed.jobManager.configureWatch(watch.Request{Operation: "create", Source: "self", Target: watch.Caller, RepeatSeconds: 60}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -425,7 +426,7 @@ func TestDelegateOwnTimer_StopEndsIt(t *testing.T) {
 	const repeat = `{"operation":"create","repeat_seconds":60}`
 	arm := func(t *testing.T, jm *jobManager) {
 		t.Helper()
-		if _, err := jm.configureWatch(watchArgs{Operation: "create", Source: "self", Target: runtimeMessageAliasCaller, RepeatSeconds: 60}); err != nil {
+		if _, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: watch.Caller, RepeatSeconds: 60}); err != nil {
 			t.Error(err)
 		}
 	}

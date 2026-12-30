@@ -13,7 +13,11 @@ import (
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/naming"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -141,7 +145,7 @@ func (s *Session) trySteerTurnOwnedMessage(entry steeringMessage, owner *admissi
 	}
 	defer release()
 	s.mu.Lock()
-	if s.closingOrClosedLocked() || !inputHasContent(entry.Text, entry.Images, entry.Files, entry.SkillNames, entry.CommandNames) {
+	if s.closingOrClosedLocked() || !entry.HasContent() {
 		s.mu.Unlock()
 		return false
 	}
@@ -332,7 +336,7 @@ func (s *Session) trySteerEnqueue(msg string, images []ImageAttachment, p *prove
 }
 
 func (s *Session) trySteerMessage(entry steeringMessage) (bool, error) {
-	return s.trySteerMessageUnlessSuperseded(entry, ungatedFoldRevision)
+	return s.trySteerMessageUnlessSuperseded(entry, naming.UngatedFoldRevision)
 }
 
 // steerKindForFold is steerKind for a fold flush's last-write-wins steering
@@ -344,7 +348,7 @@ func (s *Session) steerKindForFold(msg, kind string, publishedRevision int) erro
 }
 
 // trySteerMessageUnlessSuperseded enqueues entry unless publishedRevision
-// (a fold's publication revision, or ungatedFoldRevision for steering that
+// (a fold's publication revision, or naming.UngatedFoldRevision for steering that
 // is not tied to a fold) is older than the newest published fold. The
 // publication-order check runs under the SAME s.mu hold that appends to the
 // queue, so a newer publication cannot slip in between the check and the
@@ -361,11 +365,11 @@ func (s *Session) trySteerMessageUnlessSuperseded(entry steeringMessage, publish
 		s.mu.Unlock()
 		return false, nil
 	}
-	if !inputHasContent(entry.Text, entry.Images, entry.Files, entry.SkillNames, entry.CommandNames) {
+	if !entry.HasContent() {
 		s.mu.Unlock()
 		return false, nil
 	}
-	if publishedRevision != ungatedFoldRevision && publishedRevision < s.newestPublishedFoldRevision {
+	if publishedRevision != naming.UngatedFoldRevision && publishedRevision < s.newestPublishedFoldRevision {
 		s.mu.Unlock()
 		return false, nil
 	}
@@ -518,7 +522,7 @@ func (s *Session) popQueueHeadRefusingPoison() (queuedInput, error) {
 		if refusal := s.refuseOnUnhealthyTranscript(writer); refusal != nil {
 			return refusal
 		}
-		entry, record, ok := claimQueueHeadInput(snapshot, queueHeadClaimOptions{reserveTurnID: true, setActiveTurnID: true})
+		entry, record, ok := admission.ClaimQueueHead(snapshot, true)
 		if !ok {
 			return nil
 		}
@@ -544,50 +548,6 @@ func (s *Session) popQueueHeadRefusingPoison() (queuedInput, error) {
 		s.reflectDurableInputQueue()
 	}
 	return queued, nil
-}
-
-// queueHeadClaimOptions selects the caller-owned policy around claiming the
-// queue head: whether a missing stable turn ID is reserved and whether this
-// claim installs the active turn slot.
-type queueHeadClaimOptions struct {
-	reserveTurnID   bool
-	setActiveTurnID bool
-}
-
-// claimQueueHeadInput performs the shared queue-head transition: it marks the
-// head's journal record and pending execution claimed, removes the head, and
-// advances the queue revision and accepted-turn count. Callers own eligibility
-// checks, transcript refusals, active-slot policy and steering attachment.
-func claimQueueHeadInput(snapshot *mutationstore.Snapshot, opts queueHeadClaimOptions) (mutationstore.QueueEntry, mutationstore.Record, bool) {
-	if len(snapshot.InputQueue) == 0 {
-		return mutationstore.QueueEntry{}, mutationstore.Record{}, false
-	}
-	entry := snapshot.InputQueue[0]
-	record := snapshot.Journal[entry.ClientMutationID]
-	if opts.reserveTurnID && record.StableTurnID == "" {
-		reserveClientMutationTurnID(snapshot, &record)
-	}
-	record.ExecutionState = "claimed"
-	record.ProjectionState = mutationstore.AcceptedProjection(record.Method)
-	snapshot.Journal[entry.ClientMutationID] = record
-	snapshot.PendingExecutions[entry.ClientMutationID] = appwire.PendingMutation{
-		Actor:            wireSessionActor(record.Actor),
-		ClientMutationID: entry.ClientMutationID,
-		Method:           record.Method,
-		Input:            mutationstore.CloneInput(entry.Input),
-		ExecutionState:   "claimed",
-		TurnID:           record.StableTurnID,
-		QueueEntryIDs:    []string{entry.ID},
-		ProjectionState:  record.ProjectionState,
-	}
-	snapshot.InputQueue = snapshot.InputQueue[1:]
-	snapshot.QueueRevision++
-	delete(snapshot.BudgetReservations, entry.ClientMutationID)
-	snapshot.AcceptedTurns++
-	if opts.setActiveTurnID {
-		snapshot.ActiveTurnID = record.StableTurnID
-	}
-	return entry, record, true
 }
 
 // queueHeadClaimable reports whether the queue head is one popQueueHead may
@@ -630,12 +590,12 @@ func queueHeadClaimable(snapshot *mutationstore.Snapshot, steering steeringSampl
 // any start when one of the two ids carries no place in that order: a legacy
 // inherited turn, or a message queued by a daemon that reserved none.
 func startWaitsAheadOf(snapshot *mutationstore.Snapshot, queuedTurnID string) bool {
-	queued, queuedOrdered := clientMutationStartSequence(queuedTurnID)
+	queued, queuedOrdered := admission.StartSequence(queuedTurnID)
 	for _, pending := range snapshot.PendingExecutions {
 		if !isClaimableStartPending(pending) {
 			continue
 		}
-		start, startOrdered := clientMutationStartSequence(pending.TurnID)
+		start, startOrdered := admission.StartSequence(pending.TurnID)
 		if pending.ExecutionState == "incorporated" || !queuedOrdered || !startOrdered || start < queued {
 			return true
 		}
@@ -652,15 +612,15 @@ func startWaitsAheadOf(snapshot *mutationstore.Snapshot, queuedTurnID string) bo
 // no place in the order of acceptance, from a daemon that reserved none, waits
 // for no steer.
 func steeringWaitsAheadOf(snapshot *mutationstore.Snapshot, steering steeringSample, turnID string) bool {
-	place, ordered := clientMutationStartSequence(turnID)
+	place, ordered := admission.StartSequence(turnID)
 	if !ordered || steering.parked || !steeringCarrierRailOpen(snapshot) {
 		return false
 	}
 	return slices.ContainsFunc(snapshot.SteeringOrder, func(id string) bool {
 		pending := snapshot.PendingExecutions[id]
-		steer, ordered := clientMutationStartSequence(pending.TurnID)
+		steer, ordered := admission.StartSequence(pending.TurnID)
 		_, inFlight := steering.inFlight[id]
-		return ordered && steer < place && !inFlight && pending.ExecutionState == "accepted" && isSentSteering(pending.Method)
+		return ordered && steer < place && !inFlight && pending.ExecutionState == "accepted" && admission.IsSentSteering(pending.Method)
 	})
 }
 
@@ -670,14 +630,8 @@ func steeringWaitsAheadOfStart(snapshot *mutationstore.Snapshot, steering steeri
 	return start.ExecutionState != "incorporated" && steeringWaitsAheadOf(snapshot, steering, start.TurnID)
 }
 
-// isSentSteering reports whether a mutation puts words a person sent on the
-// steering rail.
-func isSentSteering(method string) bool {
-	return method == mutationstore.MethodSteer || method == mutationstore.MethodDrain || method == mutationstore.MethodPromote
-}
-
 func (s *Session) pushQueueHead(entry queuedInput) error {
-	if !inputHasContent(entry.Text, entry.Images, entry.Files, entry.SkillNames, entry.CommandNames) {
+	if !entry.HasContent() {
 		return nil
 	}
 	if entry.ClientMutationID != "" {
@@ -749,7 +703,7 @@ func interruptDrainConfig(ctx context.Context, err error) (queuedInputDrainConfi
 	if !ok || cfg.rootCtx == nil {
 		return queuedInputDrainConfig{}, false
 	}
-	isAbort := isAbortError(err)
+	isAbort := model.IsAbortError(err)
 	// A bare context.Canceled is this turn's own cancellation and always drains.
 	// An *AbortError wraps a cancellation that may have come from a sub-operation,
 	// so it drains only when THIS turn's context was the one canceled. Post
@@ -905,7 +859,7 @@ func (s *Session) unparkSteering() {
 func (s *Session) steeringParkedNow() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.inbox.SteeringParkedNow(s.questions.hasQuestions())
+	return s.inbox.SteeringParkedNow(s.questions.HasQuestions())
 }
 
 // steeringSample is what the session alone knows about the work its store calls
@@ -1052,7 +1006,7 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 	// preparation delivers NONE of the steering input to the in-flight turn --
 	// not the bodies and not the prose -- and is never downgraded to text; a
 	// prominent failure record persists before the pending execution clears.
-	var selectionBatch *skillActivationBatch
+	var selectionBatch *skillstate.Batch
 	var selectionRecord *schema.SkillInputRecord
 	var commandBodies []string
 	commandInput := commandInputRecordFromQueued(queuedInputFromSteering(msg))
@@ -1071,7 +1025,7 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 			}
 			return steeringRetired
 		}
-		recordPreparedSelection(selectionRecord, batch)
+		skillstate.RecordPreparedSelection(selectionRecord, batch)
 		selectionBatch = batch
 	}
 	// Persist the steering's attachments before its turn is built so the
@@ -1082,7 +1036,7 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 	t.Message = appendSelectedCommands(t.Message, commandInput, commandBodies)
 	t.SteeringSource = msg.Source
 	if msg.Source == events.SteeringSourceUser {
-		t.Authorship = humanTranscriptAuthorship()
+		t.Authorship = conversation.HumanTranscriptAuthorship()
 	}
 	t.SteeringKind = msg.Kind
 	t.ClientMutationID = msg.ClientMutationID
@@ -1093,7 +1047,7 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 	}
 	t.Actor = turnActor(msg.Actor)
 	t.StableTurnID = msg.StableTurnID
-	if steeringAnswersAsk(msg.Source, steeringOrigin{kind: msg.Kind}, "") {
+	if admission.SteeringAnswersAsk(msg.Source, conversation.SteeringOrigin{Kind: msg.Kind}, "") {
 		t.AskResolution = s.clientMutationAskResolution(msg.ClientMutationID)
 		// PlaceSession joins this steering entry to the current execution when
 		// one is active. That execution cannot be its own predecessor.
@@ -1101,15 +1055,15 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 		activeExecution := s.execution.turnID
 		if t.AskResolution != nil {
 			ids := askResolutionTurnIDs(t.AskResolution, activeExecution)
-			t.AnswerToTurnIDs = s.questions.appendAwaitingAnswerLink(ids, activeExecution)
+			t.AnswerToTurnIDs = s.questions.AppendAwaitingAnswerLink(ids, activeExecution)
 		} else {
-			t.AnswerToTurnIDs = s.questions.answerTurnIDs()
+			t.AnswerToTurnIDs = s.questions.AnswerTurnIDs()
 		}
 		s.mu.Unlock()
 		if t.AskResolution == nil {
 			if s.clientMutations != nil && msg.ClientMutationID != "" {
 				record := s.clientMutations.Committed().Journal[msg.ClientMutationID]
-				t.AnswerToTurnIDs = appendAnswerTurnIDs(t.AnswerToTurnIDs, record.AnswerToTurnIDs...)
+				t.AnswerToTurnIDs = admission.AppendAnswerTurnIDs(t.AnswerToTurnIDs, record.AnswerToTurnIDs...)
 			}
 			if activeExecution != "" {
 				t.AnswerToTurnIDs = slices.DeleteFunc(t.AnswerToTurnIDs, func(id string) bool { return id == activeExecution })
@@ -1448,7 +1402,7 @@ func (s *Session) hasPendingUserSteering() bool {
 // s.mu. Another session's message starts a turn too, except while a question to
 // the user is pending: it then waits for the turn that carries their answer.
 func (s *Session) hasPendingUserSteeringLocked() bool {
-	return s.inbox.HasPendingUserSteering(s.questions.hasQuestions())
+	return s.inbox.HasPendingUserSteering(s.questions.HasQuestions())
 }
 
 func (s *Session) prependSteering(entries []steeringMessage) {

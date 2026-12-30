@@ -17,9 +17,7 @@ import (
 )
 
 const (
-	delegateResourceType       = "delegate"
-	runtimeMessageAliasCaller  = "caller"
-	runtimeMessageAliasWatched = "watched"
+	delegateResourceType = "delegate"
 )
 
 var delegateWorktreeControlPolicy func(*execenv.LocalExecutionEnvironment, string) error
@@ -266,7 +264,7 @@ func (s *Session) delegateWorktreeReport(isolation, workingDir string) *delegate
 	if !ok {
 		return nil
 	}
-	controlEnv, mainRoot, done, ok := s.laneControlEnv(local, lanePath)
+	controlEnv, mainRoot, done, ok := worktree.LaneControlEnv(local, s.currentStateDir(), lanePath)
 	if !ok {
 		return nil
 	}

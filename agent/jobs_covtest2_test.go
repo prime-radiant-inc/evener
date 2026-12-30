@@ -1,19 +1,12 @@
 package agent
 
 import (
-	"errors"
-	"io"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/santhosh-tekuri/jsonschema/v5"
-
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/provenance"
 )
 
 // TestCovFinalizeKeptSync covers finalizeKeptSync: the finalize path a within-bound
@@ -155,73 +148,6 @@ func TestCovStopChildren_NoJobManager(t *testing.T) {
 	}
 	if stopped != nil {
 		t.Fatal("nil job manager should return nil stopped")
-	}
-}
-
-// TestCovValidateStructuredResultWithAddResource covers
-// validateStructuredResultWithAddResource:
-// the panic recovery, marshal error, addResource error, compile error, and
-// successful validation paths.
-func TestCovValidateStructuredResultWithAddResource(t *testing.T) {
-	t.Parallel()
-	// Successful validation: a simple object schema with a required field.
-	schema := map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"name": map[string]any{"type": "string"},
-		},
-		"required": []any{"name"},
-	}
-	value := map[string]any{"name": "test"}
-
-	// Test with the real validateStructuredResult — valid value.
-	err := validateStructuredResult(value, schema)
-	if err != nil {
-		t.Fatalf("valid value should pass: %v", err)
-	}
-
-	// Invalid value (missing required field).
-	invalidValue := map[string]any{}
-	err = validateStructuredResult(invalidValue, schema)
-	if err == nil {
-		t.Fatal("missing required field should fail validation")
-	}
-
-	// Schema that causes a marshal error (channel cannot be marshaled).
-	err = validateStructuredResultWithAddResource(nil, make(chan int), nil)
-	if err == nil {
-		t.Fatal("channel schema should cause marshal error")
-	}
-
-	// addResource error — inject a failing addResource.
-	err = validateStructuredResultWithAddResource(
-		nil,
-		map[string]any{"type": "object"},
-		func(c *jsonschema.Compiler, uri string, r io.Reader) error {
-			return errors.New("addResource failed")
-		},
-	)
-	if err == nil || !strings.Contains(err.Error(), "addResource failed") {
-		t.Fatalf("addResource error should propagate: %v", err)
-	}
-}
-
-// TestCovValidateStructuredResultWithAddResource_Panic covers the panic recovery
-// path in validateStructuredResultWithAddResource.
-func TestCovValidateStructuredResultWithAddResource_Panic(t *testing.T) {
-	t.Parallel()
-	// A schema that will cause the compiler to panic during Compile.
-	// Use a circular reference schema to trigger a panic.
-	panicAddResource := func(c *jsonschema.Compiler, uri string, r io.Reader) error {
-		panic("injected panic")
-	}
-	err := validateStructuredResultWithAddResource(
-		map[string]any{},
-		map[string]any{"type": "object"},
-		panicAddResource,
-	)
-	if err == nil || !strings.Contains(err.Error(), "panicked") {
-		t.Fatalf("panic should be recovered: %v", err)
 	}
 }
 
@@ -392,32 +318,6 @@ func TestCovArmPendingTerminalNotifications(t *testing.T) {
 	})
 }
 
-// TestCovReadClosedJobOutput covers readClosedJobOutput: an invalid limit, a
-// missing file, a total that disagrees with the record, and a whole read.
-func TestCovReadClosedJobOutput(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "test.log")
-	content := "line1\nline2\nline3\n"
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, err := readClosedJobOutput(path, nil, -1, false); !errors.Is(err, jobstore.ErrInvalidLimit) {
-		t.Fatalf("negative limit: %v, want ErrInvalidLimit", err)
-	}
-	if _, _, _, err := readClosedJobOutput(filepath.Join(dir, "missing.log"), nil, 100, false); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("missing file: %v, want ErrNotExist", err)
-	}
-	rec := &jobstore.JobRecord{Status: jobstore.StatusCompleted, OutputBytes: 99}
-	if _, _, _, err := readClosedJobOutput(path, rec, 100, false); err == nil {
-		t.Fatal("a total that disagrees with the record should be refused")
-	}
-	out, total, truncated, err := readClosedJobOutput(path, nil, 100, false)
-	if err != nil || out != content || total != int64(len(content)) || truncated {
-		t.Fatalf("whole read = %q, %d, %v, %v; want the complete content", out, total, truncated, err)
-	}
-}
-
 // TestCovForwardDisabled covers forwardDisabled.
 func TestCovForwardDisabled(t *testing.T) {
 	t.Parallel()
@@ -568,55 +468,6 @@ func TestCovEnqueueNotifications(t *testing.T) {
 	}
 	if want := []delivery.JobNotification{{JobID: "j3"}, {JobID: "j4"}}; !reflect.DeepEqual(queued, want) {
 		t.Fatalf("held queued notifications = %+v, want %+v", queued, want)
-	}
-}
-
-// TestCovAppendStartForwardFailure covers appendStartForwardFailure.
-func TestCovAppendStartForwardFailure(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	rec, err := jm.createShell(createShellOpts{Command: "x"})
-	if err != nil {
-		t.Fatalf("createShell: %v", err)
-	}
-	output := jm.running[rec.JobID].output
-	content := []byte("some output\n")
-	if _, err := jm.appendJobOutput(rec.JobID, output, content); err != nil {
-		t.Fatalf("appendJobOutput: %v", err)
-	}
-	wantEndedAt := jm.now()
-	sourceProvenance := &provenance.Causal{
-		WatchKeys: []provenance.WatchKey{{WatchID: "watch_1", WatchGeneration: "gen_1"}},
-		Chain:     []provenance.Entry{{Kind: "watch", DeliveryID: "delivery_1"}},
-	}
-	err = jm.appendStartForwardFailure(rec.JobID, output, sourceProvenance)
-	if err != nil {
-		t.Fatalf("with output: %v", err)
-	}
-	sourceProvenance.WatchKeys[0].WatchID = "mutated"
-	sourceProvenance.Chain[0].DeliveryID = "mutated"
-
-	// Verify the event was appended.
-	recs, err := jm.store.Load()
-	if err != nil {
-		t.Fatalf("store.Load: %v", err)
-	}
-	failedRec := recs[rec.JobID]
-	if failedRec == nil {
-		t.Fatal("failed job record should exist")
-	}
-	if failedRec.Status != jobstore.StatusFailed || failedRec.Reason != "forward_failed" || failedRec.OutputBytes != int64(len(content)) {
-		t.Fatalf("forward-failed outcome = %+v, want failed/forward_failed/%d bytes", failedRec, len(content))
-	}
-	if failedRec.TerminalGen == "" || failedRec.EndedAt == nil || !failedRec.EndedAt.Equal(wantEndedAt) {
-		t.Fatalf("terminal generation/end time = (%q, %v), want non-empty/%v", failedRec.TerminalGen, failedRec.EndedAt, wantEndedAt)
-	}
-	wantProvenance := &provenance.Causal{
-		WatchKeys: []provenance.WatchKey{{WatchID: "watch_1", WatchGeneration: "gen_1"}},
-		Chain:     []provenance.Entry{{Kind: "watch", DeliveryID: "delivery_1"}},
-	}
-	if !reflect.DeepEqual(failedRec.Provenance, wantProvenance) {
-		t.Fatalf("forward-failed provenance = %#v, want %#v", failedRec.Provenance, wantProvenance)
 	}
 }
 

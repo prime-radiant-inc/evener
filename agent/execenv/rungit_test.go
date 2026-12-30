@@ -106,7 +106,7 @@ func TestRunGitRefusesShellFallbackOnWindows(t *testing.T) {
 
 // TestRunGitRefusalResultCannotBeMistakenForGitExit pins the refusal's result
 // shape against the ExitCode-first caller idiom this package's callers use
-// (agent/session_tools_worktree.go's gitRunner reads res.ExitCode before err and
+// (worktree.NewGitRunner reads res.ExitCode before err and
 // reports "git <args>: exit N" for any nonzero code). A synthetic 127 on the
 // refusal would discard the actionable errRunGitShellUnsupported message and
 // tell the user git ran and failed. The refusal must therefore return the zero

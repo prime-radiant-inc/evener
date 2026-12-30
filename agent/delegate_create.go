@@ -14,6 +14,8 @@ import (
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/skillstate"
+	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/sandbox"
@@ -49,30 +51,8 @@ func (s *Session) createDelegate(ctx context.Context, args delegateArgs) delegat
 	return (delegateRuntime{owner: s}).create(ctx, args)
 }
 
-// requestedDelegateSandbox resolves the sandbox policy a delegate create asks
-// for: a read-only tool scope derives its own, an explicit request is
-// narrowed against the parent's, and no request leaves the policy to the
-// descriptor's defaults (nil).
 func (s *Session) requestedDelegateSandbox(args delegateArgs, toolNameCeiling []string) (*sandbox.SandboxPolicy, error) {
-	explicitSandbox := strings.TrimSpace(args.Sandbox) != "" || args.SandboxNet != nil
-	if explicitSandbox && args.SandboxNet != nil && strings.TrimSpace(args.Sandbox) == "" && !delegateSandboxBackendAvailable(s.sandboxHostFactsForEnv(s.currentEnv())) {
-		return nil, newDelegateSandboxRequestError(
-			errors.New("invalid_request: sandbox cannot be enforced on this host because no sandbox backend is available; omit the sandbox parameter"),
-			"sandbox",
-		)
-	}
-	if subagentToolScopeIsReadOnly(false, toolNameCeiling) {
-		return s.resolveReadOnlyDelegateSandboxRequest(args.Sandbox, args.SandboxNet)
-	}
-	if !explicitSandbox {
-		return nil, nil
-	}
-	parentMode, parentNetwork := s.parentSandboxModeNet()
-	requested, err := resolveDelegateSandboxRequest(args.Sandbox, args.SandboxNet, parentMode, parentNetwork)
-	if err != nil {
-		return nil, err
-	}
-	return s.applyParentWriteBlockedFloor(args.Sandbox, requested)
+	return delegatebox.Requested(args.Sandbox, args.SandboxNet, toolNameCeiling, s.currentEnv, s.delegateSandboxHost, s.delegateFileToolEnforceable)
 }
 
 func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) delegateResult {
@@ -215,7 +195,7 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 	}
 	isolation, err := runtime.prepareIsolation(ctx, reservation, worktreeProject, requestedSandbox)
 	if err != nil {
-		err = delegateSandboxFallbackHint(s, args, err)
+		err = delegatebox.FallbackHint(args.SandboxNet, err, s.delegateSandboxHost)
 		abortErr := s.delegateController.AbortStart(reservation)
 		isolation.cleanup(s, reservation.delegateID)
 		return delegateStartFailed(errors.Join(err, abortErr))
@@ -439,7 +419,7 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 				// descriptor whose role preloads are silently missing.
 				return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("persisting the skill operation identity for role preload %q: %w", name, err)
 			}
-			batch, err := s.prepareSkillActivations(ctx, []skillInvocation{{
+			batch, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{{
 				Name: name, Route: "role_preload",
 				InvocationID: invocationID, AtomicGroupID: invocationID,
 			}})
@@ -450,7 +430,7 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 			if strings.TrimSpace(item.Rendered.Content) != "" {
 				frozenSkillNames = append(frozenSkillNames, item.Loaded.Descriptor.CatalogName)
 				frozenSkillBodies = append(frozenSkillBodies, item.Rendered.Content)
-				frozenSkillMetadata = append(frozenSkillMetadata, frozenPreloadRecord(item))
+				frozenSkillMetadata = append(frozenSkillMetadata, skillstate.FrozenPreload(item))
 			}
 		}
 	}
@@ -471,12 +451,9 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 			return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("invalid result schema: %w", err)
 		}
 	}
-	sandboxSnapshot := delegateSandboxSnapshot(requestedSandbox)
+	sandboxSnapshot := delegatebox.Snapshot(requestedSandbox)
 	if requestedSandbox == nil {
-		if local, ok := s.currentEnv().(*execenv.LocalExecutionEnvironment); ok && local.Sandbox != nil && local.Sandbox.Enforced() {
-			inherited := local.Sandbox.Inputs()
-			sandboxSnapshot = delegateSandboxSnapshot(&inherited)
-		}
+		sandboxSnapshot = delegatebox.SnapshotFromEnv(s.currentEnv())
 	}
 	childConfig.MaxTurns = 500
 	// Owned delegates are ordinary sessions, including when this descriptor resumes.
@@ -564,7 +541,7 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 		if err := s.worktreeAnchorGone(); err != nil {
 			return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("delegate isolation: %w", err)
 		}
-		resolvedProject, err := resolveWorktreeProject(local, local.WorkingDirectory())
+		resolvedProject, err := worktree.ResolveProject(local, local.WorkingDirectory())
 		if err != nil {
 			return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("delegate isolation: resolve project: %w", err)
 		}
@@ -598,25 +575,6 @@ func delegateRole(selection subagentModelSelection, childCanDelegate bool, s *Se
 		return "subagent", subagentAgent.SystemPrompt
 	}
 	return "subagent", defaultSubagentInstructions
-}
-
-func delegateSandboxSnapshot(policy *sandbox.SandboxPolicy) *delegatestore.SandboxSnapshot {
-	if policy == nil || policy.Mode == sandbox.ModeOff {
-		return nil
-	}
-	result := &delegatestore.SandboxSnapshot{
-		Mode:               policy.Mode.String(),
-		WriteBlocked:       policy.WriteBlocked,
-		DenylistAdd:        append([]string(nil), policy.DenylistAdd...),
-		DenylistRemove:     append([]string(nil), policy.DenylistRemove...),
-		ExtraWritableRoots: append([]string(nil), policy.ExtraWritableRoots...),
-		ExtraReadRoots:     append([]string(nil), policy.ExtraReadRoots...),
-	}
-	if policy.Network != nil {
-		network := *policy.Network
-		result.Network = &network
-	}
-	return result
 }
 
 func (runtime delegateRuntime) prepareIsolation(ctx context.Context, reservation *delegateStartReservation, project identifier.Project, requestedSandbox *sandbox.SandboxPolicy) (delegateIsolation, error) {
@@ -685,24 +643,6 @@ func (runtime delegateRuntime) prepareIsolation(ctx context.Context, reservation
 	return isolation, nil
 }
 
-// delegateSandboxFallbackHint closes the host-capability repair loop in the
-// first rejection. When no backend can enforce a requested sandbox and the
-// caller also supplied sandbox_net, the only enforceable fallback is
-// sandbox="off" with sandbox_net omitted. The explicit value is never dropped;
-// this only makes the rejection actionable before a retry.
-func delegateSandboxFallbackHint(s *Session, args delegateArgs, err error) error {
-	if err == nil || s == nil || args.SandboxNet == nil || delegateSandboxBackendAvailable(s.sandboxHostFactsForEnv(s.currentEnv())) {
-		return err
-	}
-	if _, ok := errors.AsType[*sandbox.RefusalError](err); !ok {
-		return err
-	}
-	return newDelegateSandboxRequestError(
-		fmt.Errorf(`%w; change sandbox to "off" and omit sandbox_net`, err),
-		"sandbox", "sandbox_net",
-	)
-}
-
 // cleanup runs every rollback the isolation step owes: prepareIsolation's own
 // rollback, and the four arms reached after it returns (CommitStart's
 // failure, failCommittedStart's arms, and failAdoptedStart). Every one of
@@ -749,7 +689,7 @@ func (runtime delegateRuntime) construct(_ context.Context, args delegateArgs, s
 		ownsFresh: isolation.ownsFreshEnv,
 	})
 	if requested := started.descriptor.Sandbox; requested != nil {
-		ctx = context.WithValue(ctx, ctxDelegateSandboxPolicy, sandboxPolicyFromStableSnapshot(requested))
+		ctx = context.WithValue(ctx, ctxDelegateSandboxPolicy, delegatebox.PolicyFromSnapshot(requested))
 	}
 	if started.descriptor.Isolation != "" {
 		ctx = context.WithValue(ctx, ctxIsolation, started.descriptor.Isolation)

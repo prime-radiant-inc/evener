@@ -14,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/llm"
 )
@@ -188,12 +189,12 @@ func TestDelegateSendWaitAnswersWhileAnEarlierResultIsDeferred(t *testing.T) {
 	}
 	// The reply's turn commits both deliveries to its one call, and the
 	// transcript still folds, as restore needs it to.
-	fold, err := readDelegateAttentionFold(transcriptPath(sess.delegateController.stateDir, sess.ID()), sess.ID())
+	fold, err := attentionfold.Read(transcriptPath(sess.delegateController.stateDir, sess.ID()), sess.ID())
 	if err != nil {
 		t.Fatalf("fold the root transcript: %v", err)
 	}
-	if fold.deliveryCommits[delegateDeliveryID(delegateID, 1)] != "send" || fold.deliveryCommits[delegateDeliveryID(delegateID, 2)] != "send" {
-		t.Fatalf("delivery commits = %v, want both on the send call", fold.deliveryCommits)
+	if fold.DeliveryCommits[delegateDeliveryID(delegateID, 1)] != "send" || fold.DeliveryCommits[delegateDeliveryID(delegateID, 2)] != "send" {
+		t.Fatalf("delivery commits = %v, want both on the send call", fold.DeliveryCommits)
 	}
 }
 

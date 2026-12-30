@@ -23,33 +23,9 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-const (
-	trenderCurrentProject = "project-a-0123456789"
-	trenderOtherProject   = "project-b-0123456789"
-	// trenderLegacyBucket is a pure-hex name with no '-' separator, so
-	// ValidateProjectID rejects it — exercising the empty-ref path.
-	trenderLegacyBucket   = "0123456789abcdef"
-	trenderCurrentSession = "02wMz5TxvEMoJEDTDGOTil"
-	trenderLocalSession   = "02wMz5Txv2enqVTitaig6F"
-	trenderSharedSession  = "02wMz5Txv733WHFsVy66SR"
-	trenderRemoteSession  = "02wMz5Txv5aIxgf9yVdd0N"
-	trenderMissingSession = "02wMz5TxvBRJC3228LTWod"
-	trenderParentSession  = "02wMz5TxvCu3kdckfnw0Gh"
-)
-
-// trenderLegacySession lives only in the legacy-named bucket; a bare-id
-// lookup for it resolves to the legacy bucket with an empty ref. It is a
-// fixed 22-char base62 literal (a valid UUIDv7 payload that passes
-// ValidateSessionID) so the fuzz seed corpus is deterministic. The prior
-// const literal was 21 chars — one short of the 22-char base62 width
-// ValidateSessionID requires — so the seed was rejected before bucket
-// resolution and the empty-ref/legacy-bucket oracle branch was dead.
-const trenderLegacySession = "034UFS34rc5EKcH0qp1gaT"
-
 const trenderKeyedEntry = `{"kind":"entry","seq":0,"turn":{"kind":"STEERING","message":{"role":"user","content":[{"kind":"text","text":"notice","SCHEMA_DISCLOSURE_KEYS":["tool:key"]}]}}}`
 
-// This file fuzzes four transcript-rendering/lookup seams that unit tests
-// exercise but no fuzz target reaches:
+// This file fuzzes three transcript-rendering operations:
 //
 //   - rawLinesForRange (range.go): reads a transcript file and
 //     returns semantic-only JSONL lines for a derived seq range.
@@ -57,14 +33,8 @@ const trenderKeyedEntry = `{"kind":"entry","seq":0,"turn":{"kind":"STEERING","me
 //     tool call's JSON arguments.
 //   - renderTranscript (selection.go): renders typed transcript turns,
 //     ranges, tool-result pairings, and expanded pins into bounded markdown.
-//   - resolveTranscript (agent/transcript_lookup.go): turns a model-supplied selector
-//     into a concrete file path + opaque ref.
 //
-// These targets read real state via the os package (not afero), so fuzz/fault's
-// afero seam is not wired into them; wiring it would require editing production
-// code, which is out of scope. Instead the FS error branches are driven with a
-// real t.TempDir sandbox: missing files (open/stat errors), empty files (no
-// header), and a real bucket layout that yields found / ambiguous / unknown.
+// Missing and empty files in t.TempDir exercise the reader's filesystem errors.
 
 // trender_scanLines splits transcript bytes into lines the same way
 // rawLinesForRange's bufio.Scanner does (same buffer sizing, same \r handling),
@@ -903,14 +873,3 @@ func trenderUTF8Prefix(value string, maxBytes int) string {
 	}
 	return value[:limit]
 }
-
-// FuzzResolveTranscript drives resolveTranscript over a fuzzed selector against a
-// real bucket-layout sandbox. Oracles:
-//   - never panics on any selector (traversal, malformed refs, arbitrary bytes);
-//   - CONSISTENT POST-STATE: whenever it succeeds for anything other than the
-//     current-session shortcut ("" / "current"), the returned path exists on
-//     disk. The returned ref is non-empty EXCEPT when the match is in a
-//     legacy-named bucket whose name fails ValidateProjectID — refFor
-//     suppresses the ref for such buckets, so an empty ref with a valid path
-//     is a legitimate outcome. (The current-session case is documented to
-//     skip the stat, so it is excluded from the existence claim.)

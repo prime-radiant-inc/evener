@@ -18,7 +18,7 @@ var OpenTranscriptFile = func(path, root string) (io.ReadCloser, error) {
 	// When root is provided, OpenRegularBeneathRoot walks every intermediate
 	// component relative to root via openat(O_NOFOLLOW), refusing symlinks at
 	// any level — not just the leaf. This closes the intermediate-component
-	// TOCTOU window that OpenRegularNoFollow alone leaves open: symlinkErrorDeep
+	// TOCTOU window that OpenRegularNoFollow alone leaves open: filecheck.SymlinkErrorDeep
 	// pre-checks each component with Lstat, but a directory swapped for a
 	// symlink between the pre-walk and the open is refused (ELOOP from openat)
 	// rather than followed. When root is empty (test-only path), the open

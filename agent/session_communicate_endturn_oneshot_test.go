@@ -336,7 +336,7 @@ func TestCommunicate_EndTurnWarnsForLiveGrandchildDelegate(t *testing.T) {
 		root.delegateController.mu.Unlock()
 		t.Fatalf("A (%q) has no live generation binding", parentOut.DelegateID)
 	}
-	aLease := aLive.binding.lease
+	aLease := aLive.binding.Lease()
 	root.delegateController.mu.Unlock()
 	aCtx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, aLease)
 

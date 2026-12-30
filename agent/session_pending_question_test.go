@@ -7,7 +7,11 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -22,7 +26,7 @@ func TestPendingQuestion_NamesTheFirstQuestionOfThePendingAsk(t *testing.T) {
 	if got, _ := sess.PendingAskSnapshot(); got != nil {
 		t.Fatalf("a session with no ask reports %+v", got)
 	}
-	for _, call := range []llm.ToolCallData{askUserCall("c1", askUserArgsValid()), askUserCall("c2", askUserArgsTwoQuestions())} {
+	for _, call := range []llm.ToolCallData{agenttest.AskUserCall("c1", agenttest.AskUserArgsValid()), agenttest.AskUserCall("c2", agenttest.AskUserArgsTwoQuestions())} {
 		if res := sess.reg.ExecuteCall(context.Background(), sess.env, call); res.IsError {
 			t.Fatalf("ask_user %s errored: %s", call.ID, res.Output)
 		}
@@ -43,7 +47,7 @@ func TestPendingQuestion_LeavesTheSessionBounded(t *testing.T) {
 	t.Parallel()
 	sess := newAskTestSession(t, SessionConfig{})
 	sess.mu.Lock()
-	sess.questions.replace([]askQuestion{{Question: "Keep or drop\nthe implied options?\n\n" + strings.Repeat("Fourteen descriptions mention flags. ", 20)}})
+	sess.questions.Replace([]admission.AskQuestion{{Question: "Keep or drop\nthe implied options?\n\n" + strings.Repeat("Fourteen descriptions mention flags. ", 20)}})
 	sess.syncIdleBlockedLocked()
 	sess.mu.Unlock()
 	got, _ := sess.PendingAskSnapshot()
@@ -58,15 +62,15 @@ func TestPendingQuestion_LeavesTheSessionBounded(t *testing.T) {
 func TestPendingQuestion_SurvivesRestore(t *testing.T) {
 	t.Parallel()
 	// The durable-admission suite's harness: one live ask_user round
-	// (askUserArgsValid) in a session with a state dir.
+	// (agenttest.AskUserArgsValid) in a session with a state dir.
 	sess := newDurableAdmissionAskSession(t, SessionConfig{})
 	seedDurableAdmissionAsk(t, sess)
 	want := &appwire.PendingQuestion{Question: "Which datastore for the ingest path?", Options: []string{"Postgres", "SQLite"}, Count: 1, Complete: new(false), Truncated: new(false)}
-	for _, entry := range readPersistedTranscriptEntries(t, sess.stateDir, sess.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, sess.stateDir, sess.ID()) {
 		if entry.Turn.Kind != schema.TurnAssistant {
 			continue
 		}
-		for _, call := range assistantToolCalls(entry.Turn.Message) {
+		for _, call := range conversation.AssistantToolCalls(entry.Turn.Message) {
 			if call.Name == "ask_user" && call.ID == "ask1" {
 				if want.TurnID != "" {
 					t.Fatal("ask has multiple recorded executions")
@@ -93,25 +97,5 @@ func TestPendingQuestion_SurvivesRestore(t *testing.T) {
 	restoredWant.Complete, restoredWant.Truncated = nil, nil
 	if !reflect.DeepEqual(got, &restoredWant) {
 		t.Fatalf("restored PendingQuestion = %+v, want %+v", got, &restoredWant)
-	}
-}
-
-func TestQuestionsFromAskCallsOutsideHistory(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		history []schema.Turn
-		index   int
-	}{
-		{name: "at-end", history: []schema.Turn{{Kind: schema.TurnUserInput}}, index: 1},
-		{name: "empty", index: 0},
-		{name: "before-start", history: []schema.Turn{{Kind: schema.TurnUserInput}}, index: -1},
-		{name: "past-end", history: []schema.Turn{{Kind: schema.TurnUserInput}}, index: 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := questionsFromAskCalls(tc.history, tc.index, map[string]bool{"x": true}); got != nil {
-				t.Fatalf("questions from absent result: %+v", got)
-			}
-		})
 	}
 }

@@ -8,22 +8,103 @@ import (
 	"sync"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/supervision/children"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 )
+
+// TestSteer_EmptyMessage covers the empty-message path (lines 55-56).
+func TestSteer_EmptyMessage(t *testing.T) {
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+	_, err := c.Steer(context.Background(), rootDelegateActor("root-session"), "dlg_target", "")
+	if !errors.Is(err, errDelegateTargetBusy) {
+		t.Fatalf("expected errDelegateTargetBusy, got %v", err)
+	}
+	// Whitespace-only message also triggers it.
+	_, err = c.Steer(context.Background(), rootDelegateActor("root-session"), "dlg_target", "   ")
+	if !errors.Is(err, errDelegateTargetBusy) {
+		t.Fatalf("expected errDelegateTargetBusy for whitespace, got %v", err)
+	}
+}
+
+// TestSteer_CancelledContext covers the ctx.Err path (lines 52-53).
+func TestSteer_CancelledContext(t *testing.T) {
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := c.Steer(ctx, rootDelegateActor("root-session"), "dlg_target", "hello")
+	if err == nil {
+		t.Fatal("expected error for cancelled context")
+	}
+}
+
+// TestSteer_AuthorizeMutationFailure covers the BeginSteerPersistence error
+// path (lines 59-61) when the delegate doesn't exist.
+func TestSteer_AuthorizeMutationFailure(t *testing.T) {
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+	_, err := c.Steer(context.Background(), rootDelegateActor("root-session"), "nonexistent", "hello")
+	if err == nil {
+		t.Fatal("expected error for nonexistent delegate")
+	}
+}
+
+// TestBeginSteerPersistence_NoLiveBinding covers the no-live-binding path
+// (lines 133-135).
+func TestBeginSteerPersistence_NoLiveBinding(t *testing.T) {
+	c, _ := newControllerWithIdleDelegate(t, "dlg_idle")
+	_, err := c.BeginSteerPersistence(rootDelegateActor("root-session"), "dlg_idle")
+	if !errors.Is(err, errDelegateTargetBusy) {
+		t.Fatalf("expected errDelegateTargetBusy, got %v", err)
+	}
+}
+
+// TestBeginSteerPersistence_AuthorizeFailure covers the authorizeMutation failure
+// path (lines 102-103).
+func TestBeginSteerPersistence_AuthorizeFailure(t *testing.T) {
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+	_, err := c.BeginSteerPersistence(rootDelegateActor("root-session"), "nonexistent")
+	if err == nil {
+		t.Fatal("expected error for nonexistent delegate")
+	}
+}
+
+// TestSteer_Success covers the full Steer happy path (lines 63-68).
+func TestSteer_Success(t *testing.T) {
+	c, _ := newControllerWithSteerRuntime(t)
+	plans, err := c.Steer(context.Background(), rootDelegateActor("root-session"), "dlg_target", "steer message")
+	if err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+	if len(plans.updates) != 1 {
+		t.Fatalf("expected 1 update, got %d", len(plans.updates))
+	}
+}
+
+// TestSteer_AppendFailure covers the appendDelegateSteeringDurably error path
+// (lines 64-66).
+func TestSteer_AppendFailure(t *testing.T) {
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+	fs := &transcriptWriteFailFS{Fs: afero.NewMemMapFs()}
+	attachDelegateSteerRuntime(t, c, "dlg_target", fs)
+	fs.fail = true
+	_, err := c.Steer(context.Background(), rootDelegateActor("root-session"), "dlg_target", "must fail")
+	if err == nil {
+		t.Fatal("expected error for append failure")
+	}
+}
 
 // A parent's delegate_send into its running delegate is steering from the
 // parent: source parent, no daemon kind, and the delegate's model reads the
 // attribution line before the parent's words.
 func TestDelegateSteerArrivesFromTheParent(t *testing.T) {
 	t.Parallel()
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerRunning(t, c, "dlg_target", "")
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
 	fs := afero.NewMemMapFs()
 	runtime := attachDelegateSteerRuntime(t, c, "dlg_target", fs)
 	if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), "dlg_target", "use drain_log"); err != nil {
@@ -46,8 +127,7 @@ func TestDelegateSteerArrivesFromTheParent(t *testing.T) {
 }
 
 func TestDelegateControllerSteerPersistsBeforeAcknowledgement(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerRunning(t, c, "dlg_target", "")
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
 	fs := &delegateSteerBarrierFS{Fs: afero.NewMemMapFs()}
 	runtime := attachDelegateSteerRuntime(t, c, "dlg_target", fs)
 	fs.controller = c
@@ -85,8 +165,7 @@ func TestDelegateControllerSteerPersistsBeforeAcknowledgement(t *testing.T) {
 }
 
 func TestDelegateControllerSteerAppendFailureIsNotAccepted(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerRunning(t, c, "dlg_target", "")
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
 	fs := &transcriptWriteFailFS{Fs: afero.NewMemMapFs()}
 	runtime := attachDelegateSteerRuntime(t, c, "dlg_target", fs)
 	fs.fail = true
@@ -112,9 +191,7 @@ func TestDelegateControllerSteerAppendFailureIsNotAccepted(t *testing.T) {
 }
 
 func TestDelegateControllerSteerUpdatesActivityWithoutStateRevision(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerRunning(t, c, "dlg_target", "")
-	runtime := attachDelegateSteerRuntime(t, c, "dlg_target", afero.NewMemMapFs())
+	c, runtime := newControllerWithSteerRuntime(t)
 	before := c.Snapshot().rows[0]
 
 	plans, err := c.Steer(context.Background(), rootDelegateActor("root-session"), "dlg_target", "activity")
@@ -136,10 +213,120 @@ func TestDelegateControllerSteerUpdatesActivityWithoutStateRevision(t *testing.T
 	}
 }
 
+// TestLiveGenerationOwesSteering covers liveGenerationOwesSteering: returns true when any pending steer
+// does not carry across generation.
+func TestLiveGenerationOwesSteering(t *testing.T) {
+	t.Parallel()
+	// No pending steers -> false.
+	live := &delegateLiveState{}
+	if liveGenerationOwesSteering(live) {
+		t.Fatal("no pending steers should return false")
+	}
+	// All steers carry across generation -> false.
+	live.pendingSteers = []delegateSteeringAdmission{
+		{entryID: "e1", carriesAcrossGeneration: true},
+		{entryID: "e2", carriesAcrossGeneration: true},
+	}
+	if liveGenerationOwesSteering(live) {
+		t.Fatal("all carriesAcrossGeneration should return false")
+	}
+	// At least one steer does NOT carry across generation -> true.
+	live.pendingSteers = []delegateSteeringAdmission{
+		{entryID: "e1", carriesAcrossGeneration: true},
+		{entryID: "e2", carriesAcrossGeneration: false},
+	}
+	if !liveGenerationOwesSteering(live) {
+		t.Fatal("one non-carrying steer should return true")
+	}
+	// Single non-carrying steer -> true.
+	live.pendingSteers = []delegateSteeringAdmission{
+		{entryID: "e1", carriesAcrossGeneration: false},
+	}
+	if !liveGenerationOwesSteering(live) {
+		t.Fatal("single non-carrying steer should return true")
+	}
+}
+
+// TestProjectDelegatePendingSteers covers projectDelegatePendingSteers for the main cases: pending steers found
+// in history, pending steers not found, excluded steers skipped.
+func TestProjectDelegatePendingSteers(t *testing.T) {
+	t.Parallel()
+	// Empty history and no pending -> empty projected, empty bound.
+	projected, bound, _ := projectDelegatePendingSteers(nil, nil, nil)
+	if len(projected) != 0 || len(bound) != 0 {
+		t.Fatalf("empty: projected=%d bound=%d", len(projected), len(bound))
+	}
+
+	// History with turns, no pending steers -> all turns projected.
+	history := []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("hi")),
+	}
+	projected, _, _ = projectDelegatePendingSteers(history, nil, nil)
+	if len(projected) != 2 {
+		t.Fatalf("no pending: projected=%d, want 2", len(projected))
+	}
+
+	// Pending steer found in history -> appended after other turns, bound.
+	steerTurn := schema.NewTurn(schema.TurnSteering, llm.User("steer"))
+	steerTurn.StableTurnID = "turn_steer_1"
+	history = []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
+		steerTurn,
+	}
+	pending := []delegateSteeringAdmission{{entryID: "turn_steer_1"}}
+	projected, bound, removedAt := projectDelegatePendingSteers(history, pending, nil)
+	// The steer should be removed from its position and appended at the end.
+	if len(projected) != 2 {
+		t.Fatalf("found: projected=%d, want 2", len(projected))
+	}
+	if projected[0].Kind != schema.TurnUserInput {
+		t.Fatal("first should be user input")
+	}
+	if projected[1].Kind != schema.TurnSteering {
+		t.Fatal("second should be the steering turn")
+	}
+	if _, ok := bound["turn_steer_1"]; !ok {
+		t.Fatal("bound should contain turn_steer_1")
+	}
+	if len(removedAt) != 1 || removedAt[0] != 1 {
+		t.Fatalf("found: removedAt=%v, want [1]: lifting the steer shifts the turns after it", removedAt)
+	}
+
+	// Pending steer NOT found in history -> not projected, not bound.
+	history = []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
+	}
+	pending = []delegateSteeringAdmission{{entryID: "turn_missing"}}
+	projected, bound, _ = projectDelegatePendingSteers(history, pending, nil)
+	if len(projected) != 1 {
+		t.Fatalf("not found: projected=%d, want 1", len(projected))
+	}
+	if len(bound) != 0 {
+		t.Fatalf("not found: bound=%d, want 0", len(bound))
+	}
+
+	// Excluded steering turn -> skipped from history.
+	excludedSteer := schema.NewTurn(schema.TurnSteering, llm.User("excluded"))
+	excludedSteer.StableTurnID = "turn_excluded"
+	history = []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
+		excludedSteer,
+	}
+	projected, _, droppedAt := projectDelegatePendingSteers(history, nil, map[string]struct{}{"turn_excluded": {}})
+	if len(projected) != 1 {
+		t.Fatalf("excluded: projected=%d, want 1", len(projected))
+	}
+	if projected[0].Kind != schema.TurnUserInput {
+		t.Fatal("excluded steer should be removed from projection")
+	}
+	if len(droppedAt) != 1 || droppedAt[0] != 1 {
+		t.Fatalf("excluded: droppedAt=%v, want [1]", droppedAt)
+	}
+}
+
 func TestDelegateControllerBeginModelRequestBindsPendingEntriesOnce(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerRunning(t, c, "dlg_target", "")
-	attachDelegateSteerRuntime(t, c, "dlg_target", afero.NewMemMapFs())
+	c, _ := newControllerWithSteerRuntime(t)
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	for _, message := range []string{"first", "second"} {
 		if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), "dlg_target", message); err != nil {
@@ -171,8 +358,7 @@ func TestDelegateControllerBeginModelRequestBindsPendingEntriesOnce(t *testing.T
 }
 
 func TestDelegateControllerBoundSteeringRequiresReport(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_target", "")
+	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
 	lease := startDelegateAttentionEvidenceGeneration(t, c, "dlg_target")
 	attachDelegateSteerRuntime(t, c, lease.delegateID, afero.NewMemMapFs())
 	c.mu.Lock()
@@ -192,7 +378,7 @@ func TestDelegateControllerBoundSteeringRequiresReport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("completionSnapshot: %v", err)
 	}
-	if snapshot.requirement != delegateCompletionReportRequired {
+	if snapshot.requirement != children.ReportRequired {
 		t.Fatalf("bound steering requirement = %v, want report-required", snapshot.requirement)
 	}
 	c.mu.Lock()
@@ -230,9 +416,7 @@ func TestDelegateControllerBoundSteeringLegacyBindingWithoutEvidenceDoesNotPanic
 }
 
 func TestDelegateControllerBeginModelRequestProjectsInFlightSteersAfterResponseOnce(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerRunning(t, c, "dlg_target", "")
-	runtime := attachDelegateSteerRuntime(t, c, "dlg_target", afero.NewMemMapFs())
+	c, runtime := newControllerWithSteerRuntime(t)
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	initial := schema.NewTurn(schema.TurnUserInput, llm.User("initial"))
 	initial.StableTurnID = "turn_initial"
@@ -310,9 +494,7 @@ func TestDelegateControllerBeginModelRequestProjectsInFlightSteersAfterResponseO
 }
 
 func TestDelegateControllerSteerAfterRequestBindWaitsForNextRequest(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerRunning(t, c, "dlg_target", "")
-	attachDelegateSteerRuntime(t, c, "dlg_target", afero.NewMemMapFs())
+	c, _ := newControllerWithSteerRuntime(t)
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), "dlg_target", "first"); err != nil {
 		t.Fatalf("first Steer: %v", err)
@@ -340,8 +522,7 @@ func TestDelegateControllerSteerAfterRequestBindWaitsForNextRequest(t *testing.T
 }
 
 func TestDelegateControllerLateSteeringEscalatesOnNextRequest(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_target", "")
+	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
 	lease := startDelegateAttentionEvidenceGeneration(t, c, "dlg_target")
 	attachDelegateSteerRuntime(t, c, lease.delegateID, afero.NewMemMapFs())
 
@@ -352,14 +533,14 @@ func TestDelegateControllerLateSteeringEscalatesOnNextRequest(t *testing.T) {
 	if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), lease.delegateID, "late steering"); err != nil {
 		t.Fatalf("Steer: %v", err)
 	}
-	if _, _, err := c.CompleteModelRequest(first, first.runtime.delegateModelHistorySnapshot(), replayScope{}); err != nil {
+	if _, _, err := c.CompleteModelRequest(first, first.runtime.delegateModelHistorySnapshot(), replay.Scope{}); err != nil {
 		t.Fatalf("CompleteModelRequest first: %v", err)
 	}
 	before, err := c.completionSnapshot(lease)
 	if err != nil {
 		t.Fatalf("completionSnapshot before next request: %v", err)
 	}
-	if before.requirement != delegateCompletionAttentionOnly {
+	if before.requirement != children.AttentionOnly {
 		t.Fatalf("late steering escalated first request to %v, want attention-only", before.requirement)
 	}
 
@@ -370,15 +551,13 @@ func TestDelegateControllerLateSteeringEscalatesOnNextRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("completionSnapshot after next request: %v", err)
 	}
-	if after.requirement != delegateCompletionReportRequired {
+	if after.requirement != children.ReportRequired {
 		t.Fatalf("next request requirement = %v, want report-required", after.requirement)
 	}
 }
 
 func TestDelegateControllerModelSnapshotDefersUncompletedSteerUntilNextRequest(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerRunning(t, c, "dlg_target", "")
-	attachDelegateSteerRuntime(t, c, "dlg_target", afero.NewMemMapFs())
+	c, _ := newControllerWithSteerRuntime(t)
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	steerClaim, err := c.BeginSteerPersistence(rootDelegateActor("root-session"), lease.delegateID)
 	if err != nil {
@@ -409,9 +588,7 @@ func TestDelegateControllerModelSnapshotDefersUncompletedSteerUntilNextRequest(t
 }
 
 func TestDelegateControllerModelSnapshotDefersSteerAcceptedAfterRequestBind(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerRunning(t, c, "dlg_target", "")
-	runtime := attachDelegateSteerRuntime(t, c, "dlg_target", afero.NewMemMapFs())
+	c, runtime := newControllerWithSteerRuntime(t)
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	modelClaim, err := c.BeginModelRequest(lease)
 	if err != nil {
@@ -420,11 +597,11 @@ func TestDelegateControllerModelSnapshotDefersSteerAcceptedAfterRequestBind(t *t
 	if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), lease.delegateID, "late accepted steer"); err != nil {
 		t.Fatalf("Steer: %v", err)
 	}
-	filtered, scope, err := c.CompleteModelRequest(modelClaim, runtime.delegateModelHistorySnapshot(), replayScope{})
+	filtered, scope, err := c.CompleteModelRequest(modelClaim, runtime.delegateModelHistorySnapshot(), replay.Scope{})
 	if err != nil {
 		t.Fatalf("CompleteModelRequest: %v", err)
 	}
-	current := expandHistory(filtered, scope)
+	current := replay.Expand(filtered, scope)
 	for _, turn := range filtered {
 		if turn.Kind == schema.TurnSteering && turn.Message.Text() == parentMessageAttribution+"late accepted steer" {
 			t.Fatalf("the controller's filtered turns retained the late accepted steer: %#v", filtered)
@@ -446,8 +623,7 @@ func TestDelegateControllerModelSnapshotDefersSteerAcceptedAfterRequestBind(t *t
 // filtered turns, so a steer the controller defers cannot ride a failover:
 // callModelWithFallback re-expands those same turns.
 func TestDelegateFallbackSourceUsesControllerFilteredTurns(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerRunning(t, c, "dlg_target", "")
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
 	runtime := newSession(t, withStateDir(t.TempDir()), withConfig(SessionConfig{
 		MaxSubagentDepth: 1,
 		AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
@@ -455,8 +631,7 @@ func TestDelegateFallbackSourceUsesControllerFilteredTurns(t *testing.T) {
 	}))
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	c.mu.Lock()
-	c.live[lease.delegateID].runtime = runtime
-	c.live[lease.delegateID].binding.runtime = runtime
+	c.live[lease.delegateID].bindFixtureRuntime(runtime)
 	c.mu.Unlock()
 
 	const input = "input before steering"
@@ -483,7 +658,7 @@ func TestDelegateFallbackSourceUsesControllerFilteredTurns(t *testing.T) {
 		t.Fatalf("the bound request presented the deferred steer %d times, want 0", got)
 	}
 	source := prepared.fallbackSource
-	fallbackHistory := runtime.requestMessages(prepared.systemPrompt, expandHistory(source.turns, source.scope))
+	fallbackHistory := runtime.requestMessages(prepared.systemPrompt, replay.Expand(source.turns, source.scope))
 	if got := countMessageText(fallbackHistory, input); got != 1 {
 		t.Fatalf("the fallback source presented the initial input %d times, want 1", got)
 	}
@@ -497,9 +672,7 @@ func TestDelegateFallbackSourceUsesControllerFilteredTurns(t *testing.T) {
 // and a bound steer it lifts to the tail.
 func TestDelegateControllerModelRequestShiftsInFlightBoundary(t *testing.T) {
 	t.Run("late steer", func(t *testing.T) {
-		c, _ := newDelegateControllerTestHarness(t, 1, 1)
-		seedDelegateControllerRunning(t, c, "dlg_target", "")
-		runtime := attachDelegateSteerRuntime(t, c, "dlg_target", afero.NewMemMapFs())
+		c, runtime := newControllerWithSteerRuntime(t)
 		lease := delegateLease{delegateID: "dlg_target", generation: 1}
 		runtime.mu.Lock()
 		runtime.history = []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User("prior"))}
@@ -514,22 +687,20 @@ func TestDelegateControllerModelRequestShiftsInFlightBoundary(t *testing.T) {
 		// [prior, late steer, in-flight]: the dropped steer sits below the boundary.
 		runtime.mu.Lock()
 		runtime.history = append(runtime.history, schema.NewTurn(schema.TurnAssistant, llm.Assistant("in flight")))
-		runtime.turnBoundaries = turnBoundaries{inFlight: 2, image: 2}
+		runtime.turnBoundaries = replay.Boundaries{InFlight: 2, Image: 2}
 		runtime.mu.Unlock()
 		projection := runtime.delegateModelHistorySnapshotWithCoverage()
-		presented, scope, err := c.CompleteModelRequest(claim, projection.turns, replayScope{boundaries: projection.boundaries})
+		presented, scope, err := c.CompleteModelRequest(claim, projection.turns, replay.Scope{Boundaries: projection.boundaries})
 		if err != nil {
 			t.Fatalf("CompleteModelRequest: %v", err)
 		}
-		if len(presented) != 2 || scope.boundaries.inFlight != 1 || scope.boundaries.image != 1 || presented[scope.boundaries.inFlight].Kind != schema.TurnAssistant {
-			t.Fatalf("projected %d turns with boundaries (in-flight %d, image %d), want 2 and (1, 1) at the in-flight turn", len(presented), scope.boundaries.inFlight, scope.boundaries.image)
+		if len(presented) != 2 || scope.Boundaries.InFlight != 1 || scope.Boundaries.Image != 1 || presented[scope.Boundaries.InFlight].Kind != schema.TurnAssistant {
+			t.Fatalf("projected %d turns with boundaries (in-flight %d, image %d), want 2 and (1, 1) at the in-flight turn", len(presented), scope.Boundaries.InFlight, scope.Boundaries.Image)
 		}
 	})
 
 	t.Run("bound steer", func(t *testing.T) {
-		c, _ := newDelegateControllerTestHarness(t, 1, 1)
-		seedDelegateControllerRunning(t, c, "dlg_target", "")
-		runtime := attachDelegateSteerRuntime(t, c, "dlg_target", afero.NewMemMapFs())
+		c, runtime := newControllerWithSteerRuntime(t)
 		lease := delegateLease{delegateID: "dlg_target", generation: 1}
 		if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), lease.delegateID, "bound steer"); err != nil {
 			t.Fatalf("Steer: %v", err)
@@ -538,19 +709,19 @@ func TestDelegateControllerModelRequestShiftsInFlightBoundary(t *testing.T) {
 		// in-flight turn one position left.
 		runtime.mu.Lock()
 		runtime.history = append(runtime.history, schema.NewTurn(schema.TurnAssistant, llm.Assistant("in flight")))
-		runtime.turnBoundaries = turnBoundaries{inFlight: 1, image: 1}
+		runtime.turnBoundaries = replay.Boundaries{InFlight: 1, Image: 1}
 		runtime.mu.Unlock()
 		claim, err := c.BeginModelRequest(lease)
 		if err != nil {
 			t.Fatalf("BeginModelRequest: %v", err)
 		}
 		projection := runtime.delegateModelHistorySnapshotWithCoverage()
-		presented, scope, err := c.CompleteModelRequest(claim, projection.turns, replayScope{boundaries: projection.boundaries})
+		presented, scope, err := c.CompleteModelRequest(claim, projection.turns, replay.Scope{Boundaries: projection.boundaries})
 		if err != nil {
 			t.Fatalf("CompleteModelRequest: %v", err)
 		}
-		if len(presented) != 2 || scope.boundaries.inFlight != 0 || scope.boundaries.image != 0 || presented[scope.boundaries.inFlight].Kind != schema.TurnAssistant {
-			t.Fatalf("projected %d turns with boundaries (in-flight %d, image %d), want 2 and (0, 0) at the in-flight turn", len(presented), scope.boundaries.inFlight, scope.boundaries.image)
+		if len(presented) != 2 || scope.Boundaries.InFlight != 0 || scope.Boundaries.Image != 0 || presented[scope.Boundaries.InFlight].Kind != schema.TurnAssistant {
+			t.Fatalf("projected %d turns with boundaries (in-flight %d, image %d), want 2 and (0, 0) at the in-flight turn", len(presented), scope.Boundaries.InFlight, scope.Boundaries.Image)
 		}
 	})
 }
@@ -558,19 +729,17 @@ func TestDelegateControllerModelRequestShiftsInFlightBoundary(t *testing.T) {
 func TestDelegateControllerModelRequestUsesOutgoingReplayScope(t *testing.T) {
 	profile := namedInstanceProfile("ant", "anthropic", "claude-sonnet-4-5")
 	runtime := newSession(t, withAdapter(&fakeAdapter{name: "ant"}), withProfile(profile))
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerRunning(t, c, "dlg_target", "")
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	runtime.delegateController = c
 	c.mu.Lock()
-	c.live[lease.delegateID].runtime = runtime
-	c.live[lease.delegateID].binding.runtime = runtime
+	c.live[lease.delegateID].bindFixtureRuntime(runtime)
 	c.mu.Unlock()
 	prior := assistantThinkingTurn("ant", "claude-opus-4-6", "claude-opus-4-6")
 	prior.StableTurnID = "turn_prior_model"
 	runtime.mu.Lock()
 	runtime.history = []schema.Turn{prior}
-	runtime.turnBoundaries.inFlight = len(runtime.history)
+	runtime.turnBoundaries.InFlight = len(runtime.history)
 	runtime.mu.Unlock()
 	ctx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease)
 	var timings events.RoundTimings
@@ -590,20 +759,18 @@ func TestDelegateControllerModelRequestUsesOutgoingReplayScope(t *testing.T) {
 // The held-row filter drops turns from the projection, so every turn after a
 // dropped one moves one position left; the in-flight boundary is an index into
 // the projection, and a drop strictly before it must move the boundary with it
-// — the same rule the resident drop applies to turnBoundaries.inFlight. Unshifted,
+// — the same rule the resident drop applies to replay.Boundaries.InFlight. Unshifted,
 // the run's first in-flight turn falls below the boundary and loses its N4
 // exemption: a same-protocol fallback that changes models mid-run strips its
 // thinking from the outgoing request.
 func TestHeldAttentionDropShiftsTheInFlightBoundary(t *testing.T) {
 	profile := namedInstanceProfile("ant", "anthropic", "claude-sonnet-4-5")
 	runtime := newSession(t, withAdapter(&fakeAdapter{name: "ant"}), withProfile(profile))
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerRunning(t, c, "dlg_target", "")
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	runtime.delegateController = c
 	c.mu.Lock()
-	c.live[lease.delegateID].runtime = runtime
-	c.live[lease.delegateID].binding.runtime = runtime
+	c.live[lease.delegateID].bindFixtureRuntime(runtime)
 	c.mu.Unlock()
 
 	const heldID = "delegate:dlg_worker/delivery/1/reopened/2"
@@ -612,7 +779,7 @@ func TestHeldAttentionDropShiftsTheInFlightBoundary(t *testing.T) {
 	inFlight := assistantThinkingTurn("ant", "claude-opus-4-6", "claude-opus-4-6")
 	runtime.mu.Lock()
 	runtime.history = []schema.Turn{held, inFlight}
-	runtime.turnBoundaries.inFlight = 1
+	runtime.turnBoundaries.InFlight = 1
 	runtime.mu.Unlock()
 	c.seedAttentionRowForTest("dlg_target", heldID, true)
 	if err := c.holdDelegateAttention("dlg_target", heldID, 1); err != nil {
@@ -655,13 +822,11 @@ func TestDelegateControllerSteerDuringContextManagementEntersNextRequestOnce(t *
 	cfg := SessionConfig{MaxSubagentDepth: 1, StateDir: t.TempDir()}
 	cfg.testOnly.contextStrategyOverride = strategy
 	runtime := newSession(t, withConfig(cfg))
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerRunning(t, c, "dlg_target", "")
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	runtime.delegateController = c
 	c.mu.Lock()
-	c.live[lease.delegateID].runtime = runtime
-	c.live[lease.delegateID].binding.runtime = runtime
+	c.live[lease.delegateID].bindFixtureRuntime(runtime)
 	c.mu.Unlock()
 
 	type prepareResult struct {
@@ -694,31 +859,8 @@ func TestDelegateControllerSteerDuringContextManagementEntersNextRequestOnce(t *
 	}
 }
 
-func countMessageText(messages []llm.Message, want string) int {
-	count := 0
-	for _, message := range messages {
-		if message.Text() == want {
-			count++
-		}
-	}
-	return count
-}
-
-func completeDelegateModelRequest(c *delegateTreeController, lease delegateLease) ([]llm.Message, error) {
-	claim, err := c.BeginModelRequest(lease)
-	if err != nil {
-		return nil, err
-	}
-	presented, scope, err := c.CompleteModelRequest(claim, claim.runtime.delegateModelHistorySnapshot(), replayScope{})
-	if err != nil {
-		return nil, err
-	}
-	return expandHistory(presented, scope), nil
-}
-
 func TestDelegateControllerBeginToolRejectsStoppingOrStaleLease(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerRunning(t, c, "dlg_target", "")
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	if err := c.BeginTool(delegateLease{delegateID: "dlg_target", generation: 2}); !errors.Is(err, errDelegateStaleLease) {
 		t.Fatalf("BeginTool stale error = %v, want stale lease", err)
@@ -738,59 +880,4 @@ func TestDelegateControllerBeginToolRejectsStoppingOrStaleLease(t *testing.T) {
 	if err := c.BeginTool(lease); !errors.Is(err, errDelegateTargetBusy) {
 		t.Fatalf("BeginTool stopping error = %v, want target busy", err)
 	}
-}
-
-func attachDelegateSteerRuntime(t *testing.T, c *delegateTreeController, delegateID string, fs afero.Fs) *Session {
-	t.Helper()
-	writer, err := transcript.NewWriterWithFS(fs, "/"+delegateID+".jsonl", transcript.Header{SessionID: "child-" + delegateID})
-	if err != nil {
-		t.Fatalf("NewWriterWithFS: %v", err)
-	}
-	t.Cleanup(func() { _ = writer.Close() })
-	runtime := &Session{}
-	runtime.attachTranscript(writer, nil)
-	c.mu.Lock()
-	live := c.live[delegateID]
-	live.runtime = runtime
-	live.binding.runtime = runtime
-	c.mu.Unlock()
-	return runtime
-}
-
-type delegateSteerBarrierFS struct {
-	afero.Fs
-	controller            *delegateTreeController
-	blockSync             bool
-	syncEntered           chan struct{}
-	allowSync             chan struct{}
-	controllerWasUnlocked bool
-	once                  sync.Once
-}
-
-func (fs *delegateSteerBarrierFS) Create(name string) (afero.File, error) {
-	file, err := fs.Fs.Create(name)
-	if err != nil {
-		return nil, err
-	}
-	return &delegateSteerBarrierFile{File: file, fs: fs}, nil
-}
-
-type delegateSteerBarrierFile struct {
-	afero.File
-	fs *delegateSteerBarrierFS
-}
-
-func (file *delegateSteerBarrierFile) Sync() error {
-	if !file.fs.blockSync {
-		return file.File.Sync()
-	}
-	file.fs.once.Do(func() {
-		if file.fs.controller.mu.TryLock() {
-			file.fs.controllerWasUnlocked = true
-			file.fs.controller.mu.Unlock()
-		}
-		close(file.fs.syncEntered)
-	})
-	<-file.fs.allowSync
-	return file.File.Sync()
 }

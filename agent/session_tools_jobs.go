@@ -11,6 +11,8 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/tasktool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
@@ -229,6 +231,19 @@ func decodeDelegateArgs(args map[string]any) (delegateArgs, error) {
 	return a, nil
 }
 
+// isBlankString judges an optional title or description: nil, a non-string
+// or whitespace-only text all count as absent.
+func isBlankString(v any) bool {
+	if v == nil {
+		return true
+	}
+	s, ok := v.(string)
+	if !ok {
+		return false
+	}
+	return strings.TrimSpace(s) == ""
+}
+
 // normalizeDelegateArgs is the delegate tool's NormalizeArgs. createDelegate
 // already accepted disable aliases and mixed-case levels (it validates the
 // normalized value), but the schema enum listed only the canonical literals,
@@ -288,7 +303,7 @@ func normalizeDelegateArgs(args map[string]any) (map[string]any, error) {
 			}
 
 			if raw, ok := clean["reasoning_effort"].(string); ok {
-				effort := normalizeTaskEffort(raw)
+				effort := tasktool.NormalizeEffort(raw)
 				if rewriteEffort(raw, effort) {
 					setEffort(clean, "reasoning_effort", effort)
 					modified = true
@@ -364,7 +379,7 @@ func delegateTaskListArg(args map[string]any) ([]taskpkg.TaskTemplate, error) {
 		// task_list tool accepts, including the "inherit" sentinel (stored as
 		// no override) and the disable aliases, canonicalized so the request
 		// path reads one form.
-		effort, err := validateTaskEffort(tool.StringArg(fields, "reasoning_effort"))
+		effort, err := tasktool.ValidateEffort(tool.StringArg(fields, "reasoning_effort"))
 		if err != nil {
 			return nil, fmt.Errorf("invalid_request: task_list[%d].reasoning_effort: %w", i, err)
 		}
@@ -401,7 +416,7 @@ func sessionRunningJobIDs(s *Session) []string {
 	if err != nil {
 		return nil
 	}
-	recs := jm.list(listFilter{Status: jobstore.StatusRunning})
+	recs := jm.list(jobview.Filter{Status: jobstore.StatusRunning})
 	if len(recs) == 0 {
 		return nil
 	}
@@ -464,13 +479,6 @@ func (s *Session) runningDetachedProcessIDs() []string {
 	}
 	s.detachedProcesses = alive
 	return ids
-}
-
-func stringArrayArg(args map[string]any, key string) ([]string, error) {
-	if args[key] == nil {
-		return nil, nil
-	}
-	return tool.StringListArg(args, key, func(s string) (string, error) { return s, nil })
 }
 
 func jobTypeArrayArg(args map[string]any, key string) ([]jobstore.JobType, error) {

@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
@@ -153,7 +154,7 @@ func TestCompactionWithholdsMarkerWhenRetainedTailWriteFails(t *testing.T) {
 		t.Fatalf("only %d sync(s) since arming, want the commit's own: the fault hit the wrong write", n)
 	}
 
-	entries := readPersistedTranscriptEntries(t, dir, s.ID())
+	entries := transcripttest.ReadPersistedEntries(t, dir, s.ID())
 	markers := 0
 	for _, entry := range entries {
 		if entry.Turn.Kind == schema.TurnCheckpoint || entry.Turn.Kind == schema.TurnSummary {
@@ -286,7 +287,7 @@ func TestWithheldFoldKeepsTheConversationCovered(t *testing.T) {
 	if n := fs.syncsSinceArm(); n < 1 {
 		t.Fatalf("only %d sync(s) since arming, want the commit's own: the fault hit the wrong write", n)
 	}
-	for _, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 		if entry.Turn.Kind == schema.TurnCheckpoint || entry.Turn.Kind == schema.TurnSummary {
 			t.Fatal("the withheld fold published a compaction marker whose staged retained-tail copy write failed")
 		}
@@ -311,7 +312,7 @@ func TestWithheldFoldKeepsTheConversationCovered(t *testing.T) {
 		t.Fatalf("the withheld fold left the conversation non-authoritative: state=%+v", state)
 	}
 	var output *appwire.ConversationOutputProvenance
-	for index, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+	for index, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 		if item, ok := apptranscript.CommunicateItem(entry.Turn.TurnID, index, entry.Turn); ok {
 			output = item.ConversationProvenance
 		}
@@ -471,7 +472,7 @@ func TestWithheldFoldReEmitsNotesContextOnTheNextRequest(t *testing.T) {
 	if n := fs.syncsSinceArm(); n < 1 {
 		t.Fatalf("only %d sync(s) since arming, want the commit's own: the fault hit the wrong write", n)
 	}
-	for _, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 		if entry.Turn.Kind == schema.TurnCheckpoint || entry.Turn.Kind == schema.TurnSummary {
 			t.Fatal("the withheld fold published a compaction marker whose staged retained-tail copy write failed")
 		}
@@ -637,8 +638,7 @@ func TestLeasedRequestSnapshotDuringFoldCommitKeepsCoverageKnown(t *testing.T) {
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	s.delegateController = c
 	c.mu.Lock()
-	c.live[lease.delegateID].runtime = s
-	c.live[lease.delegateID].binding.runtime = s
+	c.live[lease.delegateID].bindFixtureRuntime(s)
 	c.mu.Unlock()
 
 	// The strategy is cleared so the request below runs no context-management
@@ -680,7 +680,7 @@ func TestLeasedRequestSnapshotDuringFoldCommitKeepsCoverageKnown(t *testing.T) {
 	inFlight := assistantThinkingTurn("other-work", "gpt-5.2", "gpt-5.2")
 	inFlight.Message.Content[1].Text = leasedInFlightText
 	s.history = append(s.history, inFlight)
-	s.turnBoundaries.inFlight = len(s.history) - 1
+	s.turnBoundaries.InFlight = len(s.history) - 1
 	s.mu.Unlock()
 
 	// The snapshot hook spawns the fold only after the round's first capture,
@@ -707,7 +707,7 @@ func TestLeasedRequestSnapshotDuringFoldCommitKeepsCoverageKnown(t *testing.T) {
 		cfg.afterModelHistorySnapshot = func() {
 			s.mu.Lock()
 			beforeFoldTurns = len(s.history)
-			beforeFoldBaseline = s.turnBoundaries.inFlight
+			beforeFoldBaseline = s.turnBoundaries.InFlight
 			s.mu.Unlock()
 			go func() { compactDone <- s.Compact(context.Background()) }()
 			<-inWindow
@@ -805,17 +805,17 @@ func TestLeasedRequestSnapshotDuringFoldCommitKeepsCoverageKnown(t *testing.T) {
 	// projection here would confirm the session's own bookkeeping, which the
 	// fold corrects either way; this check proves the two captures disagree.
 	projection := s.delegateModelHistorySnapshotWithCoverage()
-	if projection.boundaries.inFlight < 0 || projection.boundaries.inFlight > len(projection.turns) {
-		t.Fatalf("leased projection boundary %d does not index its own snapshot of %d turns", projection.boundaries.inFlight, len(projection.turns))
+	if projection.boundaries.InFlight < 0 || projection.boundaries.InFlight > len(projection.turns) {
+		t.Fatalf("leased projection boundary %d does not index its own snapshot of %d turns", projection.boundaries.InFlight, len(projection.turns))
 	}
 	if len(projection.turns) >= beforeFoldTurns {
 		t.Fatalf("the fold did not shrink the snapshot (%d turns, before %d): the two captures agree, so this window proves nothing about re-pairing the boundary", len(projection.turns), beforeFoldTurns)
 	}
-	if projection.boundaries.inFlight >= beforeFoldBaseline {
-		t.Fatalf("the fold left the boundary where the round's first capture put it (%d, was %d) while shrinking the snapshot to %d turns: a boundary borrowed from the earlier capture indexes a turn this snapshot no longer holds, so the window never opens", projection.boundaries.inFlight, beforeFoldBaseline, len(projection.turns))
+	if projection.boundaries.InFlight >= beforeFoldBaseline {
+		t.Fatalf("the fold left the boundary where the round's first capture put it (%d, was %d) while shrinking the snapshot to %d turns: a boundary borrowed from the earlier capture indexes a turn this snapshot no longer holds, so the window never opens", projection.boundaries.InFlight, beforeFoldBaseline, len(projection.turns))
 	}
-	if at := indexOfTurnText(projection.turns, leasedInFlightText); at != projection.boundaries.inFlight {
-		t.Fatalf("projection boundary %d does not open at the in-flight turn's position %d", projection.boundaries.inFlight, at)
+	if at := indexOfTurnText(projection.turns, leasedInFlightText); at != projection.boundaries.InFlight {
+		t.Fatalf("projection boundary %d does not open at the in-flight turn's position %d", projection.boundaries.InFlight, at)
 	}
 }
 
@@ -896,8 +896,7 @@ func TestLeasedRequestKeepsASteerAcceptedAfterTheFirstCapture(t *testing.T) {
 	s.delegateController = c
 	defer func() { s.delegateController = own }()
 	c.mu.Lock()
-	c.live[lease.delegateID].runtime = s
-	c.live[lease.delegateID].binding.runtime = s
+	c.live[lease.delegateID].bindFixtureRuntime(s)
 	c.mu.Unlock()
 
 	// The steer lands after the round's first capture and before its leased
@@ -995,7 +994,7 @@ func TestConsecutiveWithheldFoldsKeepTheConversationCovered(t *testing.T) {
 	if at := indexOfTurnText(live, "opaque-double-withhold-input-2"); at < 0 {
 		t.Fatal("the first fold folded the remaining input's turn: the retained tail must keep it so the second fold's coverage can equal the frontier's inputs")
 	}
-	for _, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 		if entry.Turn.Kind == schema.TurnCheckpoint || entry.Turn.Kind == schema.TurnSummary {
 			t.Fatal("the first withheld fold published a compaction marker whose staged retained-tail copy write failed")
 		}
@@ -1015,7 +1014,7 @@ func TestConsecutiveWithheldFoldsKeepTheConversationCovered(t *testing.T) {
 	if n := fs.syncsSinceArm(); n < 1 {
 		t.Fatalf("only %d sync(s) since the second arming, want the commit's own: the fault hit the wrong write", n)
 	}
-	for _, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 		if entry.Turn.Kind == schema.TurnCheckpoint || entry.Turn.Kind == schema.TurnSummary {
 			t.Fatal("the second withheld fold published a compaction marker whose staged retained-tail copy write failed")
 		}
@@ -1045,7 +1044,7 @@ func TestConsecutiveWithheldFoldsKeepTheConversationCovered(t *testing.T) {
 	}
 	state := s.ConversationProvenance()
 	var output *appwire.ConversationOutputProvenance
-	for index, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+	for index, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 		if item, ok := apptranscript.CommunicateItem(entry.Turn.TurnID, index, entry.Turn); ok {
 			output = item.ConversationProvenance
 		}

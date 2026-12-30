@@ -9,10 +9,10 @@ import (
 	"time"
 
 	"github.com/spf13/afero"
-
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/fuzz/fault"
 	"primeradiant.com/evener/llm"
@@ -131,7 +131,7 @@ func watchdel_checkWatchInvariants(t *testing.T, jm *jobManager) {
 }
 
 // watchdel_sessionFlow drives the same watch paths through a real Session rather
-// than a manager-only fixture. It keeps all effects at the approved boundaries:
+// than a manager-only fixture. It keeps all effects at the approved Boundaries:
 // the scripted adapter, fake clock, DenyEnv, and test-owned persistence root.
 // The program deliberately reaches the durable sequence that tends to regress:
 // create -> replace watch -> repeated output/coalesce -> notification delivery
@@ -211,18 +211,18 @@ func watchdel_sessionFlow(t *testing.T, data []byte) {
 
 	// Same watch key, changed matcher: reaches the durable replace path. Caller
 	// delivery keeps the full Session notification boundary in scope.
-	if _, err := jm.configureWatch(watchArgs{
+	if _, err := jm.configureWatch(watch.Request{
 		Target:      rec.JobID,
 		OutputMatch: "ready",
-		Send:        &watchSendArgs{To: runtimeMessageAliasCaller},
+		Send:        &watch.Send{To: watch.Caller},
 	}); err != nil {
 		closeSession()
 		t.Fatalf("watchdel install watch: %v", err)
 	}
-	replacedWatch, err := jm.configureWatch(watchArgs{
+	replacedWatch, err := jm.configureWatch(watch.Request{
 		Target:      rec.JobID,
 		OutputMatch: "(?i)ready",
-		Send:        &watchSendArgs{To: runtimeMessageAliasCaller},
+		Send:        &watch.Send{To: watch.Caller},
 	})
 	if err != nil {
 		closeSession()
@@ -482,9 +482,9 @@ var (
 	watchdel_statuses      = []string{"", "ok", "error", "weird"}
 )
 
-func watchdel_drawWatchArgs(r *watchdel_reader, watchedJobID, observerJobID string) watchArgs {
+func watchdel_drawWatchArgs(r *watchdel_reader, watchedJobID, observerJobID string) watch.Request {
 	targets := []string{watchedJobID, "caller", "*", "job_missing", observerJobID}
-	a := watchArgs{
+	a := watch.Request{
 		Target:             targets[r.intn(len(targets))],
 		Source:             r.pick(watchdel_sources),
 		OutputMatch:        r.pick(watchdel_outputMatches),
@@ -496,13 +496,13 @@ func watchdel_drawWatchArgs(r *watchdel_reader, watchedJobID, observerJobID stri
 		a.Events = append(a.Events, r.pick(watchdel_eventNames))
 	}
 	if r.boolean() {
-		a.EventFilter = &watchEventFilter{
+		a.EventFilter = &watch.EventFilter{
 			ToolName: r.pick(watchdel_toolNames),
 			Status:   r.pick(watchdel_statuses),
 		}
 	}
 	if r.boolean() {
-		a.Send = &watchSendArgs{
+		a.Send = &watch.Send{
 			To: r.pick(watchdel_sendTargets),
 		}
 	}
@@ -608,10 +608,10 @@ func FuzzWatchdelWatchOps(f *testing.F) {
 		// stream (a concrete output_match watch delivering to the caller passes
 		// validation and carries a send). The fuzzed configureWatch ops below may
 		// replace or clear it, exercising those transitions too.
-		if _, err := jm.configureWatch(watchArgs{
+		if _, err := jm.configureWatch(watch.Request{
 			Target:      watched.JobID,
 			OutputMatch: "seed-match",
-			Send:        &watchSendArgs{To: runtimeMessageAliasCaller},
+			Send:        &watch.Send{To: watch.Caller},
 		}); err != nil {
 			return
 		}

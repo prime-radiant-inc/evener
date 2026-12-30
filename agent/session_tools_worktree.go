@@ -12,11 +12,6 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
-// worktreeGitTimeoutMS bounds each git lifecycle subprocess the manage_worktree
-// tool forks. `git worktree add` checks out a fresh tree and `git status` can
-// take real time on a large repo, so the ceiling is generous.
-const worktreeGitTimeoutMS = 300_000
-
 // worktreeTestSeams provides per-session failure injection at filesystem and
 // sandbox boundaries that cannot be made to fail reliably under a temp dir.
 // It lives in cfg.testOnly and is zero in production, so the wrappers below
@@ -408,7 +403,7 @@ func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) error {
 					"main_repo_root": res.MainRoot,
 					"message": fmt.Sprintf(
 						"Created and entered worktree %q at %s (branch %s, base %s). Subsequent tools operate inside it; use manage_worktree exit to return to the main checkout.",
-						name, res.Path, res.Branch, shortSHA(res.BaseSHA)),
+						name, res.Path, res.Branch, worktree.ShortSHA(res.BaseSHA)),
 				}, nil
 			case "switch":
 				name, hasName := args["name"].(string)

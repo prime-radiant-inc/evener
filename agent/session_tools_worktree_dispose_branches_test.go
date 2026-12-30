@@ -40,81 +40,6 @@ func TestIsDelegateID(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// worktree.CheckoutPresent
-// ---------------------------------------------------------------------------
-
-func TestLaneWorktreePresent(t *testing.T) {
-	t.Parallel()
-	t.Run("present", func(t *testing.T) {
-		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: /somewhere"), 0644); err != nil {
-			t.Fatalf("write .git: %v", err)
-		}
-		if !worktree.CheckoutPresent(dir) {
-			t.Fatalf("expected lane to be present")
-		}
-	})
-	t.Run("absent", func(t *testing.T) {
-		dir := t.TempDir()
-		if worktree.CheckoutPresent(dir) {
-			t.Fatalf("expected lane to be absent")
-		}
-	})
-	t.Run("nonexistent dir", func(t *testing.T) {
-		if worktree.CheckoutPresent("/nonexistent/path/that/does/not/exist") {
-			t.Fatalf("expected false for nonexistent path")
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
-// worktree.AheadCount
-// ---------------------------------------------------------------------------
-
-func TestLaneAheadCount(t *testing.T) {
-	t.Parallel()
-	t.Run("valid count", func(t *testing.T) {
-		run := func(args ...string) (string, error) {
-			if args[0] == "-C" && args[2] == "rev-list" && args[3] == "--count" {
-				return "5\n", nil
-			}
-			return "", errors.New("unexpected args")
-		}
-		n, _, ok := worktree.AheadCount(worktree.GitRunner(run), "/path", "baseSHA", "")
-		if !ok || n != 5 {
-			t.Fatalf("n=%d ok=%v", n, ok)
-		}
-	})
-	t.Run("zero count", func(t *testing.T) {
-		run := func(args ...string) (string, error) {
-			return "0\n", nil
-		}
-		n, _, ok := worktree.AheadCount(worktree.GitRunner(run), "/path", "baseSHA", "")
-		if !ok || n != 0 {
-			t.Fatalf("n=%d ok=%v", n, ok)
-		}
-	})
-	t.Run("git error", func(t *testing.T) {
-		run := func(args ...string) (string, error) {
-			return "", errors.New("git failed")
-		}
-		n, _, ok := worktree.AheadCount(worktree.GitRunner(run), "/path", "baseSHA", "")
-		if ok || n != 0 {
-			t.Fatalf("n=%d ok=%v, want ok=false", n, ok)
-		}
-	})
-	t.Run("non-numeric output", func(t *testing.T) {
-		run := func(args ...string) (string, error) {
-			return "not-a-number\n", nil
-		}
-		n, _, ok := worktree.AheadCount(worktree.GitRunner(run), "/path", "baseSHA", "")
-		if ok || n != 0 {
-			t.Fatalf("n=%d ok=%v, want ok=false", n, ok)
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
 // disposeAlreadyDisposedGone
 // ---------------------------------------------------------------------------
 
@@ -170,9 +95,7 @@ func TestStableWorktreeDisposalReason(t *testing.T) {
 func TestSubtreeWatchesTargetingNoJobManager(t *testing.T) {
 	t.Parallel()
 	s := &Session{
-		subagents: &subagentManager{
-			subs: map[string]*subagent{},
-		},
+		subagents: &subagentManager{},
 	}
 	// jobManager is nil, subagents is initialized but empty
 	if s.subtreeWatchesTargeting("dlg_test", "") {
@@ -193,21 +116,6 @@ func TestWatchesTargetingEmpty(t *testing.T) {
 	// Call watchesTargeting — it will lock jm.mu and iterate empty maps
 	if jm.watchesTargeting("dlg_test", "") {
 		t.Fatalf("expected false with empty watches")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// worktree.AheadCount: whitespace trimming
-// ---------------------------------------------------------------------------
-
-func TestLaneAheadCountWhitespaceTrimmed(t *testing.T) {
-	t.Parallel()
-	run := func(args ...string) (string, error) {
-		return "  42  \n", nil
-	}
-	n, _, ok := worktree.AheadCount(worktree.GitRunner(run), "/path", "baseSHA", "")
-	if !ok || n != 42 {
-		t.Fatalf("n=%d ok=%v, want 42", n, ok)
 	}
 }
 

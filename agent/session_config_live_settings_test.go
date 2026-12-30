@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -63,7 +64,7 @@ func TestLiveSettingsMayChangeWhileATurnReadsTheConfig(t *testing.T) {
 			s := newPhase9ContinuationSession(t, t.TempDir(), client)
 			t.Cleanup(s.Close)
 			reached := false
-			s.cfg.testOnly.responsesContinuationHistoryCurrentFunc = func(responsesContinuationHistoryReservation, []schema.Turn) bool {
+			s.cfg.testOnly.responsesContinuationHistoryCurrentFunc = func(model.ContinuationReservation, []schema.Turn) bool {
 				reached = true
 				change(s)
 				return true

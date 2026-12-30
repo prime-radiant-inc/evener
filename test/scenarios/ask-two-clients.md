@@ -68,7 +68,7 @@ refusal, check that you can recover the refused text. Leave it unsent.
 
 ## Sharp edges
 
-- `agent/session_client_mutation.go#answersQuestion` recognizes
+- `agent/internal/admission/start.go#answersQuestion` recognizes
   `expectedAskRevision` or the exact first line `[answers]` in a
   text input. Ordinary follow-up text can wait behind another turn.
 - While the asking turn ends with the question open, the daemon can

@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/llm"
 )
 
@@ -291,8 +292,7 @@ func TestDelegateResourceStop_DrainsRuntimeShellWatchAttentionAndDeliveryReceipt
 	rootRuntime := &Session{}
 	c.rootRuntime = rootRuntime
 	seedDelegateControllerRunning(t, c, "dlg_target", "")
-	c.live["dlg_target"].runtime = rootRuntime
-	c.live["dlg_target"].binding.runtime = rootRuntime
+	c.live["dlg_target"].bindFixtureRuntime(rootRuntime)
 	seedDelegateControllerIdle(t, c, "dlg_delivery", "dlg_target")
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 
@@ -747,11 +747,11 @@ type shellReceiptClock struct {
 }
 
 // shellReceiptBlockTimeoutMS is the foreground block request these fixtures
-// pass to runShell. The request is rounded up to minShellBlockTimeoutMS, and
+// pass to runShell. The request is rounded up to job.MinBlockTimeoutMS, and
 // that floor is the duration runShell arms.
 const shellReceiptBlockTimeoutMS = 1
 
-const shellReceiptBlockTimeout = time.Duration(minShellBlockTimeoutMS) * time.Millisecond
+const shellReceiptBlockTimeout = time.Duration(job.MinBlockTimeoutMS) * time.Millisecond
 
 func newShellReceiptClock() *shellReceiptClock {
 	return &shellReceiptClock{FakeClock: agenttest.NewFakeClock(), timers: make(chan time.Duration, 1)}

@@ -11,6 +11,8 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/children"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -119,7 +121,7 @@ func runSubagentLiveOwnedWorkCase(t *testing.T, parkPreArm bool) {
 	if res.Err != nil {
 		t.Fatalf("createDelegate: %v", res.Err)
 	}
-	_, childID, err := decodeRef(res.TranscriptRef)
+	_, childID, err := transcriptsearch.DecodeRef(res.TranscriptRef)
 	if err != nil {
 		t.Fatalf("decodeRef: %v", err)
 	}
@@ -197,7 +199,7 @@ func TestSubagentBareTextFallback(t *testing.T) {
 		if res.Err != nil {
 			t.Fatalf("createDelegate: %v", res.Err)
 		}
-		_, childID, err := decodeRef(res.TranscriptRef)
+		_, childID, err := transcriptsearch.DecodeRef(res.TranscriptRef)
 		if err != nil {
 			t.Fatalf("decodeRef: %v", err)
 		}
@@ -246,7 +248,7 @@ func TestSubagentBareTextFallback(t *testing.T) {
 		if res.Err != nil {
 			t.Fatalf("createDelegate: %v", res.Err)
 		}
-		_, childID, err := decodeRef(res.TranscriptRef)
+		_, childID, err := transcriptsearch.DecodeRef(res.TranscriptRef)
 		if err != nil {
 			t.Fatalf("decodeRef: %v", err)
 		}
@@ -287,7 +289,7 @@ func TestSubagentBareTextFallback(t *testing.T) {
 		if res.Err != nil {
 			t.Fatalf("createDelegate: %v", res.Err)
 		}
-		_, childID, err := decodeRef(res.TranscriptRef)
+		_, childID, err := transcriptsearch.DecodeRef(res.TranscriptRef)
 		if err != nil {
 			t.Fatalf("decodeRef: %v", err)
 		}
@@ -373,7 +375,7 @@ func TestSubagentBareTextFallback(t *testing.T) {
 		if res.Err != nil {
 			t.Fatalf("createDelegate: %v", res.Err)
 		}
-		_, childID, err := decodeRef(res.TranscriptRef)
+		_, childID, err := transcriptsearch.DecodeRef(res.TranscriptRef)
 		if err != nil {
 			t.Fatalf("decodeRef: %v", err)
 		}
@@ -413,8 +415,8 @@ func TestSubagentBareTextFallback(t *testing.T) {
 		if err != nil {
 			t.Fatalf("completionDecision: %v", err)
 		}
-		if decision != delegateCompletionFinishNoAction {
-			t.Fatalf("completionDecision = %v, want delegateCompletionFinishNoAction", decision)
+		if decision != children.FinishNoAction {
+			t.Fatalf("completionDecision = %v, want children.FinishNoAction", decision)
 		}
 		var sawQuietTurn bool
 		for _, turn := range transcriptTurnsOf(t, s) {
@@ -457,7 +459,7 @@ func TestSubagentBareTextFallback(t *testing.T) {
 			if res.Err != nil {
 				t.Fatalf("createDelegate: %v", res.Err)
 			}
-			_, childID, _ := decodeRef(res.TranscriptRef)
+			_, childID, _ := transcriptsearch.DecodeRef(res.TranscriptRef)
 			child := parent.subagents.get(childID)
 			waitForLiveSubagentRun(t, child)
 
@@ -492,7 +494,7 @@ func TestSubagentBareTextFallback(t *testing.T) {
 			if res.Err != nil {
 				t.Fatalf("createDelegate: %v", res.Err)
 			}
-			_, childID, _ := decodeRef(res.TranscriptRef)
+			_, childID, _ := transcriptsearch.DecodeRef(res.TranscriptRef)
 			child := parent.subagents.get(childID)
 			waitForLiveSubagentRun(t, child)
 
@@ -540,7 +542,7 @@ func TestSubagentBareTextFallback(t *testing.T) {
 			if res.Err != nil {
 				t.Fatalf("createDelegate: %v", res.Err)
 			}
-			_, childID, _ := decodeRef(res.TranscriptRef)
+			_, childID, _ := transcriptsearch.DecodeRef(res.TranscriptRef)
 			child := parent.subagents.get(childID)
 			waitForLiveSubagentRun(t, child)
 
@@ -575,7 +577,7 @@ func TestSubagentBareTextFallback(t *testing.T) {
 			if res.Err != nil {
 				t.Fatalf("createDelegate: %v", res.Err)
 			}
-			_, childID, _ := decodeRef(res.TranscriptRef)
+			_, childID, _ := transcriptsearch.DecodeRef(res.TranscriptRef)
 			child := parent.subagents.get(childID)
 			waitForLiveSubagentRun(t, child)
 
@@ -643,7 +645,7 @@ func TestSubagentBareTextFallback(t *testing.T) {
 		if res.Err != nil {
 			t.Fatalf("createDelegate: %v", res.Err)
 		}
-		_, childID, err := decodeRef(res.TranscriptRef)
+		_, childID, err := transcriptsearch.DecodeRef(res.TranscriptRef)
 		if err != nil {
 			t.Fatalf("decodeRef: %v", err)
 		}
@@ -737,7 +739,7 @@ func TestSubagentBareTextFallback(t *testing.T) {
 		if res.Err != nil {
 			t.Fatalf("createDelegate: %v", res.Err)
 		}
-		_, childID, err := decodeRef(res.TranscriptRef)
+		_, childID, err := transcriptsearch.DecodeRef(res.TranscriptRef)
 		if err != nil {
 			t.Fatalf("decodeRef: %v", err)
 		}

@@ -2,13 +2,13 @@ package agent
 
 import (
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -122,50 +122,9 @@ func HeadlessSteeringTurn(steer HeadlessSteeringInput, owningTurnID string) sche
 			ids = []string{"client:" + steer.ClientMutationID}
 		}
 		turn.ConversationInputIDs = ids
-		turn.Authorship = humanTranscriptAuthorship()
+		turn.Authorship = conversation.HumanTranscriptAuthorship()
 	}
 	return turn
-}
-
-// applyStartInput is the shared effect of a turn/start acceptance.
-func applyStartInput(
-	threadID string,
-	snapshot *mutationstore.Snapshot,
-	record *mutationstore.Record,
-	params *appwire.TurnStartParams,
-	response *appwire.TurnStartResponse,
-) error {
-	*response = appwire.TurnStartResponse{
-		Turn: appwire.Turn{
-			ID:     record.StableTurnID,
-			Status: appwire.TurnStatusInProgress,
-		},
-		Receipt: mutationstore.Receipt(threadID, *record, appwire.MutationDispositionApplied, mutationstore.AcceptedProjection(record.Method)),
-	}
-	result, marshalErr := json.Marshal(response)
-	if marshalErr != nil {
-		return marshalErr
-	}
-	// Name the new turn only when the slot is free. The slot names the turn
-	// that is RUNNING, and a running turn keeps its name: an accepted reply or
-	// follow-up admitted beside it has not run yet, so repointing the slot at
-	// it would aim a Stop at the wrong turn and clear the guard it was admitted
-	// through. claimClientMutationStart names the pending turn when it is
-	// claimed, and there it is authoritative.
-	if snapshot.ActiveTurnID == "" {
-		snapshot.ActiveTurnID = record.StableTurnID
-	}
-	snapshot.PendingExecutions[record.ClientMutationID] = appwire.PendingMutation{
-		Actor:            wireSessionActor(record.Actor),
-		ClientMutationID: record.ClientMutationID,
-		Method:           record.Method,
-		Input:            mutationstore.CloneInput(params.Input),
-		ExecutionState:   "accepted",
-		TurnID:           record.StableTurnID,
-		ProjectionState:  mutationstore.AcceptedProjection(record.Method),
-	}
-	mutationstore.ApplyRecord(record, result, mutationstore.AcceptedProjection(record.Method))
-	return nil
 }
 
 // headlessStartStatus maps a settled start record back to the turn status a
@@ -204,36 +163,9 @@ func (s *HeadlessClientMutationStore) AcceptTurnStart(params appwire.TurnStartPa
 		idleBlocked:   idleBlocked,
 		preconditions: mutationstore.Preconditions{ExpectedAskRevision: params.ExpectedAskRevision, ExpectedAskBootGeneration: params.ExpectedAskBootGeneration},
 	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
-		if len(params.Input) == 0 {
-			mutationstore.Reject(record, appwire.InvalidParams("input is required"))
-			return nil
-		}
-		if params.RequireIdle {
-			if snapshot.ActiveTurnID != "" || len(snapshot.InputQueue) > 0 || hasPendingClientExecution(snapshot) {
-				return appwire.TargetBusy("target session is busy").NotAccepted(record.ClientMutationID)
-			}
-		}
-		// A question takes one reply, as in Session.AcceptClientMutationStartAs.
-		// Everything else waits behind the turn that runs.
-		if answersQuestion(params) && (snapshot.ActiveTurnID != "" || startWaitsToRun(snapshot)) {
-			mutationstore.Reject(record, appwire.Conflict("turn is already active"))
-			return nil
-		}
-		reserveClientMutationTurnID(snapshot, record)
-		if !params.RequireIdle {
-			// The user is speaking again, so the wait a Stop started is over.
-			// A user-initiated run releases the parked steer too: the opening
-			// turn drains the steering queue at its boundary.
-			releaseHoldsBehindStart(snapshot)
-		}
-		record.ExecutionState = "accepted"
-		snapshot.BudgetReservations[record.ClientMutationID] = mutationstore.BudgetReservation{
-			TurnID: record.StableTurnID,
-			Slots:  1,
-		}
-		return nil
+		return admission.PrepareStart(snapshot, record, params, false, nil)
 	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
-		return applyStartInput(s.store.SessionID(), snapshot, record, &params, &response)
+		return admission.ApplyStart(s.store.SessionID(), snapshot, record, &params, &response)
 	})
 	if err != nil {
 		return appwire.TurnStartResponse{}, err
@@ -256,8 +188,8 @@ func (s *HeadlessClientMutationStore) AcceptTurnStart(params appwire.TurnStartPa
 func headlessSteeringInputs(snapshot *mutationstore.Snapshot, askPending bool) []HeadlessSteeringInput {
 	var out []HeadlessSteeringInput
 	holdPeers := askPending && !slices.ContainsFunc(snapshot.SteeringOrder, func(id string) bool {
-		origin := steeringOriginFromJournal(snapshot.Journal, id)
-		return snapshot.PendingExecutions[id].ExecutionState == "accepted" && steeringAnswersAsk(origin.source(), origin, "")
+		origin := conversation.SteeringOriginFromJournal(snapshot.Journal, id)
+		return snapshot.PendingExecutions[id].ExecutionState == "accepted" && admission.SteeringAnswersAsk(origin.Source(), origin, "")
 	})
 	for _, id := range snapshot.SteeringOrder {
 		pending, ok := snapshot.PendingExecutions[id]
@@ -268,14 +200,14 @@ func headlessSteeringInputs(snapshot *mutationstore.Snapshot, askPending bool) [
 			continue
 		}
 		queued := queuedInputFromClientMutation(mutationstore.QueueEntry{Input: pending.Input})
-		origin := steeringOriginFromJournal(snapshot.Journal, id)
+		origin := conversation.SteeringOriginFromJournal(snapshot.Journal, id)
 		out = append(out, HeadlessSteeringInput{
 			ClientMutationID:     id,
 			StableTurnID:         pending.TurnID,
 			Text:                 rebuiltSteeringText(origin, queued.Text),
 			Actor:                pendingSteeringActor(pending),
-			Source:               origin.source(),
-			SteeringKind:         origin.steeringKind(),
+			Source:               origin.Source(),
+			SteeringKind:         origin.SteeringKind(),
 			ConversationInputIDs: slices.Clone(snapshot.Journal[id].ConversationInputIDs),
 			Provenance:           peerMessageProvenance(snapshot.Journal[id]),
 		})
@@ -318,14 +250,14 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn(askPending bool) (HeadlessIn
 	var claim HeadlessInputClaim
 	found := false
 	err := s.store.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		if snapshot.InterruptFence != nil || !activeSlotFree(snapshot) {
+		if snapshot.InterruptFence != nil || !admission.ActiveSlotFree(snapshot) {
 			return nil
 		}
 		// 1. Accepted turn/start. Selection mirrors native's oldest-first
 		// claimable start ordering.
 		startIDs := make([]string, 0, 1)
 		for id, pending := range snapshot.PendingExecutions {
-			if pending.Method != mutationstore.MethodStart || pending.ExecutionState != "accepted" || startParked(snapshot, pending) {
+			if pending.Method != mutationstore.MethodStart || pending.ExecutionState != "accepted" || admission.StartParked(snapshot, pending) {
 				continue
 			}
 			startIDs = append(startIDs, id)
@@ -333,8 +265,8 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn(askPending bool) (HeadlessIn
 		slices.SortFunc(startIDs, func(a, b string) int {
 			aID := snapshot.PendingExecutions[a].TurnID
 			bID := snapshot.PendingExecutions[b].TurnID
-			aSeq, aOK := clientMutationStartSequence(aID)
-			bSeq, bOK := clientMutationStartSequence(bID)
+			aSeq, aOK := admission.StartSequence(aID)
+			bSeq, bOK := admission.StartSequence(bID)
 			switch {
 			case aOK && bOK:
 				return cmp.Compare(aSeq, bSeq)
@@ -352,17 +284,7 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn(askPending bool) (HeadlessIn
 		if len(startIDs) > 0 && !queueFirst && !steeringWaitsAheadOfStart(snapshot, steeringSample{}, snapshot.PendingExecutions[startIDs[0]]) {
 			id := startIDs[0]
 			pending := snapshot.PendingExecutions[id]
-			record := snapshot.Journal[id]
-			record.ExecutionState = "claimed"
-			projection := mutationstore.AcceptedProjection(record.Method)
-			record.ProjectionState = projection
-			pending.ExecutionState = "claimed"
-			pending.ProjectionState = projection
-			delete(snapshot.BudgetReservations, id)
-			snapshot.AcceptedTurns++
-			snapshot.Journal[id] = record
-			snapshot.PendingExecutions[id] = pending
-			snapshot.ActiveTurnID = pending.TurnID
+			admission.ClaimStart(snapshot, id, pending, snapshot.Journal[id])
 			queued := queuedInputFromClientMutation(mutationstore.QueueEntry{Input: pending.Input})
 			claim = HeadlessInputClaim{
 				Kind:             HeadlessInputStart,
@@ -380,7 +302,7 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn(askPending bool) (HeadlessIn
 		}
 		// 2. Claimable queue head.
 		if queueFirst {
-			entry, _, ok := claimQueueHeadInput(snapshot, queueHeadClaimOptions{reserveTurnID: true, setActiveTurnID: true})
+			entry, _, ok := admission.ClaimQueueHead(snapshot, true)
 			if !ok {
 				return nil
 			}
@@ -471,7 +393,7 @@ func (s *HeadlessClientMutationStore) ReturnClaim(claim HeadlessInputClaim) erro
 		pending, ok := snapshot.PendingExecutions[claim.ClientMutationID]
 		if ok && pending.ExecutionState == "claimed" {
 			record := snapshot.Journal[claim.ClientMutationID]
-			if err := returnClaimedInput(snapshot, claim.ClientMutationID, pending, &record); err != nil {
+			if err := admission.ReturnClaimedInput(snapshot, claim.ClientMutationID, pending, &record); err != nil {
 				return err
 			}
 		}
@@ -480,36 +402,6 @@ func (s *HeadlessClientMutationStore) ReturnClaim(claim HeadlessInputClaim) erro
 		}
 		return nil
 	})
-}
-
-// returnClaimedInput undoes one unrecorded claim: a queue entry returns to the
-// head with a fresh revision, and a start returns to accepted with its budget
-// reservation restored.
-func returnClaimedInput(snapshot *mutationstore.Snapshot, id string, pending appwire.PendingMutation, record *mutationstore.Record) error {
-	switch pending.Method {
-	case mutationstore.MethodQueue:
-		if err := admission.ReturnClaimedQueued(snapshot, id, pending, record); err != nil {
-			return err
-		}
-		record.ExecutionState = "accepted"
-		snapshot.QueueRevision++
-	case mutationstore.MethodStart:
-		record.ExecutionState = "accepted"
-		projection := mutationstore.AcceptedProjection(record.Method)
-		record.ProjectionState = projection
-		pending.ExecutionState = "accepted"
-		pending.ProjectionState = projection
-		snapshot.PendingExecutions[id] = pending
-		if snapshot.AcceptedTurns > 0 {
-			snapshot.AcceptedTurns--
-		}
-		snapshot.BudgetReservations[id] = mutationstore.BudgetReservation{
-			TurnID: pending.TurnID,
-			Slots:  1,
-		}
-	}
-	snapshot.Journal[id] = *record
-	return nil
 }
 
 // CompleteTurn settles one claimed prompt turn. executionState is "terminal"
@@ -525,7 +417,7 @@ func (s *HeadlessClientMutationStore) CompleteTurn(claim HeadlessInputClaim, exe
 				if pending.ExecutionState == "claimed" {
 					// The transcript never recorded this turn, so it did not
 					// run: return the claim instead of spending it.
-					if err := returnClaimedInput(snapshot, claim.ClientMutationID, pending, &record); err != nil {
+					if err := admission.ReturnClaimedInput(snapshot, claim.ClientMutationID, pending, &record); err != nil {
 						return err
 					}
 				} else {

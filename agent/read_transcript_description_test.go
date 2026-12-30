@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 )
 
@@ -37,7 +38,7 @@ func TestReadTranscriptDescriptionAdmitsTheWatchFrameAsARefSource(t *testing.T) 
 	}
 	// The frame's own wording is the contract the description has to match: it
 	// hands the observer a job: ref, not a session ref.
-	frame := appendWatchFrameJobRead("watched something\n", "job_abc")
+	frame := watch.AppendFrameJobRead("watched something\n", "job_abc")
 	if !strings.Contains(frame, `read_transcript(transcript_ref="job:job_abc")`) {
 		t.Fatalf("watch frame = %q, want it to teach the job: read this description describes", frame)
 	}

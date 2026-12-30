@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/llm"
@@ -297,7 +298,7 @@ func TestManagerJobListHubArgumentRefusalNamesProperty(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			call := llm.ToolCallData{ID: tc.name, Name: "job_list", Arguments: json.RawMessage(tc.args)}
-			res := prepareToolCall(call, registered, []string{"job_list"}, "job_list", "communicate", "")
+			res := toolexec.PrepareToolCall(call, registered, []string{"job_list"}, "job_list", "communicate", "")
 			if res.PrevalErr == "" {
 				t.Fatalf("%s was accepted", tc.args)
 			}

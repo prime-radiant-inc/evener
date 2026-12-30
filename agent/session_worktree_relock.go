@@ -84,7 +84,7 @@ func (s *Session) inspectDelegateLaneLock(local *execenv.LocalExecutionEnvironme
 	if _, err := os.Stat(filepath.Join(lanePath, ".git")); err != nil {
 		return delegateLaneGone, nil
 	}
-	controlEnv, _, done, ok := s.laneControlEnv(local, lanePath)
+	controlEnv, _, done, ok := worktree.LaneControlEnv(local, s.currentStateDir(), lanePath)
 	if !ok {
 		return delegateLaneNoRepo, nil
 	}
@@ -116,7 +116,7 @@ func (s *Session) inspectDelegateLaneLock(local *execenv.LocalExecutionEnvironme
 // lane, through the same control env the other lock-taking paths use.
 func (s *Session) lockDelegateLane(local *execenv.LocalExecutionEnvironment, lane isolationLane) error {
 	lanePath := filepath.Clean(lane.path)
-	controlEnv, _, done, ok := s.laneControlEnv(local, lanePath)
+	controlEnv, _, done, ok := worktree.LaneControlEnv(local, s.currentStateDir(), lanePath)
 	if !ok {
 		return errors.New("delegate lane is no longer part of a git repository")
 	}

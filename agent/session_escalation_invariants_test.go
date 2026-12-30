@@ -15,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/llm"
@@ -40,7 +41,7 @@ func TestEscalationWall_NotTriggerableByAnyTool(t *testing.T) {
 // see (or react to) it.
 func TestEscalationWall_NotModelWatchable(t *testing.T) {
 	t.Parallel()
-	for name, kind := range modelEventKinds {
+	for name, kind := range watch.ModelEventKinds {
 		if kind == events.EventSandboxEscalationRequested {
 			t.Fatalf("the escalation event must not be model-watchable (found under %q)", name)
 		}

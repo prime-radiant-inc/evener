@@ -7,18 +7,18 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
-
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -40,6 +40,77 @@ func TestSessionActivityRejectsInvalidInputs(t *testing.T) {
 	}
 	if _, err := s.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: ref, Scope: "unknown"}); err == nil {
 		t.Fatal("unknown scope accepted")
+	}
+}
+
+// The live and retained list entry points of every resource share one
+// request contract: refuse a malformed request as InvalidParams before any
+// source is touched, and default an unset scope to the session.
+func TestSessionActivityListEntryPointsShareRequestContract(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir()}))
+	ref := encodeRef("", s.ID())
+	stateDir := t.TempDir()
+
+	type listCall func(context.Context, appwire.SessionActivityListParams) (appwire.SessionActivityScope, error)
+	entries := map[string]listCall{
+		"live jobs": func(ctx context.Context, p appwire.SessionActivityListParams) (appwire.SessionActivityScope, error) {
+			r, err := s.ListActivityJobs(ctx, p)
+			return r.Scope, err
+		},
+		"live watches": func(ctx context.Context, p appwire.SessionActivityListParams) (appwire.SessionActivityScope, error) {
+			r, err := s.ListActivityWatches(ctx, p)
+			return r.Scope, err
+		},
+		"live delegates": func(ctx context.Context, p appwire.SessionActivityListParams) (appwire.SessionActivityScope, error) {
+			r, err := s.ListActivityDelegates(ctx, p)
+			return r.Scope, err
+		},
+		"retained jobs": func(ctx context.Context, p appwire.SessionActivityListParams) (appwire.SessionActivityScope, error) {
+			r, err := LoadSessionActivityJobs(ctx, stateDir, s.ID(), p)
+			return r.Scope, err
+		},
+		"retained watches": func(ctx context.Context, p appwire.SessionActivityListParams) (appwire.SessionActivityScope, error) {
+			r, err := LoadSessionActivityWatches(ctx, stateDir, s.ID(), p)
+			return r.Scope, err
+		},
+		"retained delegates": func(ctx context.Context, p appwire.SessionActivityListParams) (appwire.SessionActivityScope, error) {
+			r, err := LoadSessionActivityDelegates(ctx, stateDir, s.ID(), p)
+			return r.Scope, err
+		},
+	}
+	refusals := map[string]appwire.SessionActivityListParams{
+		"malformed ref":  {Ref: "not a ref"},
+		"unknown scope":  {Ref: ref, Scope: "galaxy"},
+		"negative limit": {Ref: ref, Limit: -1},
+	}
+	for name, call := range entries {
+		for refusal, params := range refusals {
+			t.Run(name+"/"+refusal, func(t *testing.T) {
+				_, err := call(t.Context(), params)
+				wire, ok := errors.AsType[appwire.WireError](err)
+				if !ok || wire.Code != appwire.CodeInvalidParams {
+					t.Fatalf("error = %v, want InvalidParams", err)
+				}
+			})
+		}
+	}
+	for _, name := range []string{"live jobs", "live watches", "live delegates"} {
+		t.Run(name+"/default scope", func(t *testing.T) {
+			scope, err := entries[name](t.Context(), appwire.SessionActivityListParams{Ref: ref})
+			if err != nil || scope != appwire.SessionActivityScopeSession {
+				t.Fatalf("scope=%q err=%v, want the session scope", scope, err)
+			}
+		})
+	}
+	for _, name := range []string{"retained jobs", "retained watches", "retained delegates"} {
+		t.Run(name+"/other session", func(t *testing.T) {
+			_, err := entries[name](t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", "ses_other")})
+			wire, ok := errors.AsType[appwire.WireError](err)
+			if !ok || wire.Code != appwire.CodeInvalidParams {
+				t.Fatalf("error = %v, want InvalidParams", err)
+			}
+		})
 	}
 }
 
@@ -96,10 +167,10 @@ type sessionActivityCancelDuringFold struct {
 }
 
 func (ctx *sessionActivityCancelDuringFold) Err() error {
-	if ctx.delegates && len(ctx.index.delegates) >= 5 {
+	if ctx.delegates && len(ctx.index.Delegates) >= 5 {
 		return context.Canceled
 	}
-	if source := ctx.index.jobs[ctx.owner]; source != nil && len(source.Jobs) >= 5 {
+	if source := ctx.index.Jobs[ctx.owner]; source != nil && len(source.Jobs) >= 5 {
 		return context.Canceled
 	}
 	return ctx.Context.Err()
@@ -171,7 +242,7 @@ func TestSessionActivityWatchReceiverOwnership(t *testing.T) {
 	fixture := newStableWatchRuntimeBase(t, nil)
 	fixture.source.stream.queue = make(chan events.SessionEvent, 64)
 	fixture.sourceJM.retirementOwner = fixture.source
-	args := watchArgs{Source: "dlg_source", Target: runtimeMessageAliasCaller, Events: []string{"communicate"}, ReceiverSessionID: fixture.root.ID(), ReceiverNotify: func(delivery.JobNotification) {}}
+	args := watch.Request{Source: "dlg_source", Target: watch.Caller, Events: []string{"communicate"}, ReceiverSessionID: fixture.root.ID(), ReceiverNotify: func(delivery.JobNotification) {}}
 	result, err := fixture.sourceJM.configureWatch(args)
 	if err != nil {
 		t.Fatal(err)
@@ -214,37 +285,6 @@ func TestSessionActivityWatchReceiverOwnership(t *testing.T) {
 	}
 }
 
-func requireSessionActivityInvalidation(t *testing.T, stream <-chan events.SessionEvent, target, owner string, resource appwire.SessionActivityResource) {
-	t.Helper()
-	for {
-		select {
-		case event := <-stream:
-			if payload, ok := event.Data.(events.SessionActivityChangedData); ok && payload.ThreadID == target && payload.SessionID == owner && slices.Contains(payload.Resources, resource) {
-				if payload.Ref != encodeRef("", target) || event.SessionID == "" {
-					t.Fatalf("invalid bridge routing: %+v", event)
-				}
-				return
-			}
-		default:
-			t.Fatalf("missing %s invalidation target=%s owner=%s", resource, target, owner)
-		}
-	}
-}
-
-// dropSessionActivityIndexCache evicts this root's cached session-activity
-// index so a retained read must reconstruct the journals from scratch. The
-// key shape must stay in sync with the acquire sites in session_activity.go
-// and session_activity_events.go.
-func dropSessionActivityIndexCache(stateDir, rootID string) {
-	key := stateDir + "\x00" + rootID
-	sessionActivityIndexes.Lock()
-	if cached := sessionActivityIndexes.entries[key]; cached != nil {
-		delete(sessionActivityIndexes.entries, key)
-		sessionActivityIndexes.order.Remove(cached.element)
-	}
-	sessionActivityIndexes.Unlock()
-}
-
 func TestSessionActivityColdProgressAndWarmReadCost(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -263,7 +303,7 @@ func TestSessionActivityColdProgressAndWarmReadCost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(index.jobs) != 0 || index.delegateCursor.Journal.Offset != 0 {
+	if len(index.Jobs) != 0 || index.DelegateCursor.Journal.Offset != 0 {
 		t.Fatal("summary scanned activity journals")
 	}
 	index.release()
@@ -274,7 +314,7 @@ func TestSessionActivityColdProgressAndWarmReadCost(t *testing.T) {
 	if len(first.Jobs) != 0 || first.Page.Complete || first.Page.NextCursor == "" {
 		t.Fatalf("cold prefix published as current outcome: %+v", first)
 	}
-	if count := len(index.jobs[id].Jobs); count != 2000 {
+	if count := len(index.Jobs[id].Jobs); count != 2000 {
 		t.Fatalf("cold work count=%d", count)
 	}
 	params.Cursor = first.Page.NextCursor
@@ -285,13 +325,13 @@ func TestSessionActivityColdProgressAndWarmReadCost(t *testing.T) {
 	if len(second.Jobs) != 200 || second.Page.NextCursor == params.Cursor {
 		t.Fatalf("continuation failed to progress: %+v", second.Page)
 	}
-	offset := index.jobs[id].Cursor.Journal.Offset
+	offset := index.Jobs[id].Cursor.Journal.Offset
 	scanCalls := index.scanCalls
 	params.Cursor = second.Page.NextCursor
 	if _, err = LoadSessionActivityJobs(t.Context(), stateDir, id, params); err != nil {
 		t.Fatal(err)
 	}
-	if index.jobs[id].Cursor.Journal.Offset != offset || index.scanCalls != scanCalls {
+	if index.Jobs[id].Cursor.Journal.Offset != offset || index.scanCalls != scanCalls {
 		t.Fatal("warm page rescanned journal records")
 	}
 }
@@ -375,7 +415,7 @@ func TestSessionActivityLargeProseKeepsEveryJobReachable(t *testing.T) {
 		if marshalErr != nil {
 			t.Fatal(marshalErr)
 		}
-		if len(raw) > sessionActivityPageBytes {
+		if len(raw) > activityquery.PageBytes {
 			t.Fatalf("response bytes=%d", len(raw))
 		}
 		for _, row := range page.Jobs {
@@ -627,12 +667,12 @@ func TestSessionActivityMultiJournalRawInputBudget(t *testing.T) {
 	index.release()
 	var seen int
 	for range 12 {
-		before := index.rawBytes
+		before := index.RawBytes
 		page, readErr := s.ListActivityJobs(t.Context(), params)
 		if readErr != nil {
 			t.Fatal(readErr)
 		}
-		if readBytes := index.rawBytes - before; readBytes > 4<<20 {
+		if readBytes := index.RawBytes - before; readBytes > 4<<20 {
 			t.Fatalf("shared actual raw input=%d", readBytes)
 		}
 		seen += len(page.Jobs)
@@ -740,14 +780,14 @@ func TestSessionActivityDelegatePageWork(t *testing.T) {
 			id := fmt.Sprintf("dlg_%04d", i)
 			state[id] = &delegatestore.Aggregate{DelegateID: id, Descriptor: delegatestore.Descriptor{OwnerSessionID: "root", ChildSessionID: "child-" + id}}
 		}
-		controller := &delegateTreeController{durable: state, activityKeys: deriveSessionActivityDelegateKeys(state)}
+		controller := &delegateTreeController{durable: state, activityKeys: activityquery.DelegateKeys(state)}
 		index := &sessionActivityIndex{controller: controller}
 		return testing.AllocsPerRun(5, func() {
 			read := sessionActivityRead{index: index, rootID: "root", scope: appwire.SessionActivityScopeSubtree, budget: activityMaxWorkUnits}
 			read.context.SessionID = "root"
-			token := sessionActivityToken{After: controller.activityKeys[size-1]}
-			rows, _, err := read.captureDelegateCandidates(t.Context(), appwire.SessionActivityListParams{Limit: 1}, token, &sessionActivityWalk{})
-			if err != nil || len(rows) != 1 || !rows[0].included || rows[0].key != controller.activityKeys[size-2] {
+			token := activityquery.Token{SessionID: read.context.SessionID, Scope: read.scope, After: controller.activityKeys[size-1]}
+			rows, _, err := read.captureDelegateCandidates(t.Context(), appwire.SessionActivityListParams{Limit: 1}, token, &activityquery.Walk{})
+			if err != nil || len(rows) != 1 || !rows[0].Included || rows[0].Key != controller.activityKeys[size-2] {
 				t.Fatalf("continuation: rows=%v error=%v", rows, err)
 			}
 		})
@@ -932,7 +972,7 @@ func TestSessionActivityDurableWatchClearInvalidatesReceiver(t *testing.T) {
 			fixture.source.stream.queue = make(chan events.SessionEvent, 64)
 			fixture.sourceJM.retirementOwner = fixture.source
 			target := fixture.root.ID()
-			args := watchArgs{Source: "dlg_source", Target: runtimeMessageAliasCaller, Events: []string{"communicate"}, ReceiverSessionID: target, ReceiverNotify: func(delivery.JobNotification) {}}
+			args := watch.Request{Source: "dlg_source", Target: watch.Caller, Events: []string{"communicate"}, ReceiverSessionID: target, ReceiverNotify: func(delivery.JobNotification) {}}
 			if scenario.own {
 				target = fixture.source.ID()
 				args.ReceiverSessionID = ""
@@ -1016,7 +1056,7 @@ func TestSessionActivityDeepContextCannotExceedResponseBudget(t *testing.T) {
 				t.Fatal(marshalErr)
 			}
 			var wire appwire.WireError
-			if !errors.As(readErr, &wire) || wire.Code != appwire.CodeUnavailable || len(raw) > sessionActivityPageBytes {
+			if !errors.As(readErr, &wire) || wire.Code != appwire.CodeUnavailable || len(raw) > activityquery.PageBytes {
 				t.Fatalf("oversized context: bytes=%d err=%v", len(raw), readErr)
 			}
 		})
@@ -1259,40 +1299,6 @@ func TestSessionActivityPermanentSourceFailuresStayDistinct(t *testing.T) {
 	}
 }
 
-func TestSessionActivityTailAccessPreservesProbePairing(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "journal")
-	if err := os.Mkdir(path, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	index := &sessionActivityIndex{}
-	read := &sessionActivityRead{index: index}
-	source := sessionActivitySource{Offset: 4, Tail: []byte("old!")}
-	err := read.captureTail(path, &source, 8)
-	var wire appwire.WireError
-	if !errors.As(err, &wire) {
-		t.Fatalf("tail access=%v", err)
-	}
-	if data := wire.Data.(appwire.ErrorData); data.RetryDisposition != appwire.RetryDispositionAutomatic {
-		t.Fatalf("tail access parked: %+v", wire)
-	}
-	if source.Offset != 4 || string(source.Tail) != "old!" {
-		t.Fatalf("old tail paired with new offset: %+v", source)
-	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte("restored"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := read.captureTail(path, &source, 8); err != nil {
-		t.Fatal(err)
-	}
-	if string(source.Tail) != "restored" || index.rawBytes != 8 {
-		t.Fatalf("restored tail=%+v bytes=%d", source, index.rawBytes)
-	}
-}
-
 func TestSessionActivityRejectedTailCapturePublicRecovery(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"jobs", "delegates"} {
@@ -1328,11 +1334,11 @@ func TestSessionActivityRejectedTailCapturePublicRecovery(t *testing.T) {
 				}
 			}()
 			at := time.Unix(1_600_000_000, 0).UTC()
-			var source *sessionActivitySource
+			var source *activityquery.Source
 			var accept func() error
 			var candidateOffset int64
 			if kind == "jobs" {
-				index := read.index.jobs[id]
+				index := read.index.Jobs[id]
 				store, err := jobstore.Open(path)
 				if err != nil {
 					t.Fatal(err)
@@ -1350,7 +1356,7 @@ func TestSessionActivityRejectedTailCapturePublicRecovery(t *testing.T) {
 				}
 				source = &index.Source
 				candidateOffset = cursor.Journal.Offset
-				accept = func() error { return read.acceptJobPage(path, index, cursor, pending, complete) }
+				accept = func() error { return read.index.AcceptJobPage(path, index, cursor, pending, complete) }
 			} else {
 				store, err := delegatestore.Open(path)
 				if err != nil {
@@ -1358,20 +1364,20 @@ func TestSessionActivityRejectedTailCapturePublicRecovery(t *testing.T) {
 				}
 				event := delegateControllerRunStartedEvent("dlg_tailchild1", 1, delegatestore.TriggerInitial, at)
 				event.TS = at
-				if _, _, err := store.AppendBatch(read.index.delegates, []delegatestore.Event{event}); err != nil {
+				if _, _, err := store.AppendBatch(read.index.Delegates, []delegatestore.Event{event}); err != nil {
 					t.Fatal(err)
 				}
 				if err := store.Close(); err != nil {
 					t.Fatal(err)
 				}
-				cursor := read.index.delegateCursor
+				cursor := read.index.DelegateCursor
 				pending, complete, err := delegatestore.ReadPage(t.Context(), path, &cursor, 4<<20, 2000)
 				if err != nil {
 					t.Fatal(err)
 				}
-				source = &read.index.delegateSource
+				source = &read.index.DelegateSource
 				candidateOffset = cursor.Journal.Offset
-				accept = func() error { return read.acceptDelegatePage(cursor, pending, complete) }
+				accept = func() error { return read.index.AcceptDelegatePage(path, cursor, pending, complete) }
 			}
 			originalOffset := source.Offset
 			originalTail := string(source.Tail)
@@ -1393,11 +1399,11 @@ func TestSessionActivityRejectedTailCapturePublicRecovery(t *testing.T) {
 				t.Fatalf("rejected source pairing changed: %+v", source)
 			}
 			if kind == "jobs" {
-				index := read.index.jobs[id]
+				index := read.index.Jobs[id]
 				if index.Cursor.Journal.Offset != originalOffset || len(index.Pending) != 0 {
 					t.Fatal("rejected job scanner state committed")
 				}
-			} else if read.index.delegateCursor.Journal.Offset != originalOffset || len(read.index.delegatePending) != 0 {
+			} else if read.index.DelegateCursor.Journal.Offset != originalOffset || len(read.index.DelegatePending) != 0 {
 				t.Fatal("rejected delegate scanner state committed")
 			}
 			if err := os.Remove(path); err != nil {

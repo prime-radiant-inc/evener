@@ -26,8 +26,7 @@ func TestWorktreeSweep_UnjudgeableLaneIsSkippedIntact(t *testing.T) {
 			t.Parallel()
 			h, faults := newWorktreeFaultSession(t)
 			const name = "unjudgeable"
-			path := scriptedCreate(t, h, name)
-			h.exitToRoot(t)
+			path := h.createExitedLane(t, name)
 			tc.inject(faults, path)
 
 			out, err := h.exec(map[string]any{"operation": "sweep"})
@@ -40,15 +39,7 @@ func TestWorktreeSweep_UnjudgeableLaneIsSkippedIntact(t *testing.T) {
 			if worktreeFaultEntryHas(worktreeFaultEntries(t, out, "removed"), name, "") {
 				t.Fatalf("sweep reported %q as removed", name)
 			}
-			if h.git.entry(path) == nil {
-				t.Fatal("sweep removed a lane it could not judge")
-			}
-			if _, ok := h.git.branches[name]; !ok {
-				t.Fatal("sweep deleted the branch of a lane it could not judge")
-			}
-			if _, err := worktree.ReadSidecar(h.metaDir(), name); err != nil {
-				t.Fatalf("sweep lost the sidecar of a lane it could not judge: %v", err)
-			}
+			h.requireLaneIntact(t, path, name)
 		})
 	}
 }
@@ -59,8 +50,7 @@ func TestWorktreeSweep_MergeCheckFailureKeepsLane(t *testing.T) {
 	t.Parallel()
 	h, faults := newWorktreeFaultSession(t)
 	const name = "merge-error"
-	path := scriptedCreate(t, h, name)
-	h.exitToRoot(t)
+	path := h.createExitedLane(t, name)
 	h.git.entry(path).head = "tip-sweep-merge"
 	h.git.branches[name] = "tip-sweep-merge"
 	faults.mergeMode = worktreeFaultMergeError
@@ -72,15 +62,7 @@ func TestWorktreeSweep_MergeCheckFailureKeepsLane(t *testing.T) {
 	if !worktreeFaultEntryHas(worktreeFaultEntries(t, out, "skipped"), name, "") {
 		t.Fatalf("merge check failure missing from skipped entries: %#v", out["skipped"])
 	}
-	if h.git.entry(path) == nil {
-		t.Fatal("merge check failure removed the lane")
-	}
-	if _, ok := h.git.branches[name]; !ok {
-		t.Fatal("merge check failure deleted the branch")
-	}
-	if _, err := worktree.ReadSidecar(h.metaDir(), name); err != nil {
-		t.Fatalf("merge check failure lost the sidecar: %v", err)
-	}
+	h.requireLaneIntact(t, path, name)
 }
 
 // A lane that cannot be collected is reported skipped and keeps whatever the
@@ -126,8 +108,7 @@ func TestWorktreeSweep_CollectFailureKeepsRemainingEvidence(t *testing.T) {
 			t.Parallel()
 			h, faults := newWorktreeFaultSession(t)
 			const name = "collect"
-			path := scriptedCreate(t, h, name)
-			h.exitToRoot(t)
+			path := h.createExitedLane(t, name)
 			tc.inject(h, faults, name, path)
 
 			out, err := h.exec(map[string]any{"operation": "sweep"})
@@ -241,5 +222,120 @@ func TestWorktreeSweep_SidecarDeleteFailureIsAnError(t *testing.T) {
 				t.Fatal("sweep accepted a failed sidecar delete")
 			}
 		})
+	}
+}
+
+// requireLaneIntact fails unless the scripted lane is still registered, its
+// branch still exists, and its sidecar still reads back.
+func (h *scriptedWorktreeSession) requireLaneIntact(t *testing.T, path, name string) {
+	t.Helper()
+	if h.git.entry(path) == nil {
+		t.Fatalf("lane %q is no longer registered at %q", name, path)
+	}
+	if _, ok := h.git.branches[name]; !ok {
+		t.Fatalf("branch %q no longer exists", name)
+	}
+	if _, err := worktree.ReadSidecar(h.metaDir(), name); err != nil {
+		t.Fatalf("sidecar for %q no longer reads back: %v", name, err)
+	}
+}
+
+// scriptedLanesAtRoot creates each lane in turn, returning to the root checkout
+// after each create, and maps each lane name to its path.
+func scriptedLanesAtRoot(t *testing.T, h *scriptedWorktreeSession, names ...string) map[string]string {
+	t.Helper()
+	paths := make(map[string]string, len(names))
+	for _, name := range names {
+		paths[name] = h.createExitedLane(t, name)
+	}
+	return paths
+}
+
+// requireLanesSwept fails unless each named lane is in the sweep's removed list
+// and is no longer registered.
+func (h *scriptedWorktreeSession) requireLanesSwept(t *testing.T, out map[string]any, lanes map[string]string) {
+	t.Helper()
+	removed := worktreeFaultEntries(t, out, "removed")
+	for name, path := range lanes {
+		if !worktreeFaultEntryHas(removed, name, "") {
+			t.Fatalf("sweep did not remove %q: %#v", name, out["removed"])
+		}
+		if h.git.entry(path) != nil {
+			t.Fatalf("lane %q is still registered at %q", name, path)
+		}
+	}
+}
+
+// A sweep that carries a lane name is refused before any lane is touched:
+// the operation covers every managed worktree in the project, so passing
+// `name` means the caller wanted one lane and must be sent to `remove`.
+func TestWorktreeSweep_NamedLaneIsRefusedBeforeAnySweep(t *testing.T) {
+	t.Parallel()
+	h, _ := newWorktreeFaultSession(t)
+	lanes := scriptedLanesAtRoot(t, h, "merged-lane", "neighbor-lane")
+	for name, path := range lanes {
+		h.requireLaneIntact(t, path, name)
+	}
+
+	if _, err := h.exec(map[string]any{"operation": "sweep", "name": "merged-lane"}); err == nil {
+		t.Fatal("sweep with a name was accepted")
+	}
+	for name, path := range lanes {
+		h.requireLaneIntact(t, path, name)
+	}
+
+	// Control: both lanes are disposable, so an unnamed sweep removes them.
+	out, err := h.exec(map[string]any{"operation": "sweep"})
+	if err != nil {
+		t.Fatalf("bare sweep: %v", err)
+	}
+	h.requireLanesSwept(t, out, lanes)
+}
+
+// A blank name names no lane, so a sweep that carries one still sweeps.
+func TestWorktreeSweep_LaneSelectorIsRefusedBeforeAnySweep(t *testing.T) {
+	t.Parallel()
+	h, _ := newWorktreeFaultSession(t)
+	lanes := scriptedLanesAtRoot(t, h, "merged-lane", "neighbor-lane")
+
+	// A delegate id or a path names one lane just as a name does.
+	for _, selector := range []struct{ field, value string }{
+		{"id", "dlg_0123456789abcdef0123"},
+		{"path", lanes["merged-lane"]},
+	} {
+		if _, err := h.exec(map[string]any{"operation": "sweep", selector.field: selector.value}); err == nil {
+			t.Errorf("sweep with %s was accepted", selector.field)
+			continue
+		}
+		for name, path := range lanes {
+			h.requireLaneIntact(t, path, name)
+		}
+	}
+}
+
+func TestWorktreeSweep_BlankNameSweepsEveryLane(t *testing.T) {
+	t.Parallel()
+	h, _ := newWorktreeFaultSession(t)
+	lanes := scriptedLanesAtRoot(t, h, "merged-lane", "neighbor-lane")
+
+	out, err := h.exec(map[string]any{"operation": "sweep", "name": "  "})
+	if err != nil {
+		t.Fatalf("sweep with a blank name: %v", err)
+	}
+	h.requireLanesSwept(t, out, lanes)
+}
+
+// `prune` is retired: git's prune reads as lane-scoped, and a call that uses
+// the old name is refused without touching any lane.
+func TestWorktreeSweep_RetiredPruneNameIsRefused(t *testing.T) {
+	t.Parallel()
+	h, _ := newWorktreeFaultSession(t)
+	lanes := scriptedLanesAtRoot(t, h, "merged-lane", "neighbor-lane")
+
+	if _, err := h.exec(map[string]any{"operation": "prune"}); err == nil {
+		t.Fatal("retired prune operation was accepted")
+	}
+	for name, path := range lanes {
+		h.requireLaneIntact(t, path, name)
 	}
 }

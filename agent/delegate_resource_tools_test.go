@@ -415,7 +415,7 @@ func TestDelegateTools_LiveSteerRejectsIgnoredWait(t *testing.T) {
 		if live != nil && live.runtime == runtime {
 			live.runtime = nil
 			if live.binding != nil {
-				live.binding.runtime = nil
+				live.binding.Detach(runtime)
 			}
 		}
 		s.delegateController.mu.Unlock()
@@ -626,9 +626,7 @@ func seedStableToolRunningDelegate(t *testing.T, s *Session, id, parentID string
 		delegateControllerRunStartedEvent(id, 1, delegatestore.TriggerInitial, startedAt),
 	)
 	if err == nil {
-		c.live[id] = &delegateLiveState{binding: &delegateRuntimeBinding{
-			lease: delegateLease{delegateID: id, generation: 1}, cancel: func() {}, ready: true,
-		}}
+		c.live[id] = &delegateLiveState{binding: readyDelegateBinding(delegateLease{delegateID: id, generation: 1}, nil)}
 	}
 	c.mu.Unlock()
 	if err != nil {

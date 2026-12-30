@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -57,7 +58,7 @@ func TestDelegateUpdatePendingAcrossCompactionIsPresentedAndConsumedOnce(t *test
 	controller, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerRunning(t, controller, "dlg_coordinator", "")
 	controller.mu.Lock()
-	controller.live["dlg_coordinator"].binding.runtime = sess
+	controller.live["dlg_coordinator"].binding.Attach(sess)
 	controller.mu.Unlock()
 	sess.delegateController = controller
 	sess.owningDelegateID = "dlg_coordinator"
@@ -126,11 +127,11 @@ func TestRootDelegateAttentionSurvivesCompactionWhenTheTranscriptReadFails(t *te
 	t.Parallel()
 	var failReads atomic.Bool
 	sess, main := newCompactableSession(t, func(cfg *SessionConfig) {
-		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (delegateAttentionFold, error) {
+		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (attentionfold.Fold, error) {
 			if failReads.Load() {
-				return delegateAttentionFold{}, errors.New("transient transcript read failure")
+				return attentionfold.Fold{}, errors.New("transient transcript read failure")
 			}
-			return readDelegateAttentionFold(path, sessionID)
+			return attentionfold.Read(path, sessionID)
 		}
 	})
 	const attentionID = "delegate:dlg_worker/delivery/1"
@@ -212,7 +213,7 @@ func TestRootDelegateAttentionRestoredAheadOfTheInFlightTurnMovesTheBaseline(t *
 	history := currentHistory(t, sess)
 	inFlightText := history[len(history)-2].Message.Text()
 	sess.mu.Lock()
-	sess.turnBoundaries.inFlight = len(history) - 2
+	sess.turnBoundaries.InFlight = len(history) - 2
 	sess.mu.Unlock()
 
 	if err := sess.requestForceCompact(""); err != nil {
@@ -229,10 +230,10 @@ func TestRootDelegateAttentionRestoredAheadOfTheInFlightTurnMovesTheBaseline(t *
 		t.Fatal("test setup: the fold did not summarize away and restore the first item")
 	}
 	sess.mu.Lock()
-	got := sess.turnBoundaries.inFlight
+	got := sess.turnBoundaries.InFlight
 	sess.mu.Unlock()
 	if got != want {
-		t.Fatalf("turnBoundaries.inFlight = %d, want %d (the in-flight turn's post-fold index)", got, want)
+		t.Fatalf("replay.Boundaries.InFlight = %d, want %d (the in-flight turn's post-fold index)", got, want)
 	}
 }
 
@@ -488,11 +489,11 @@ func TestRootDelegateAttentionMidTurnFoldRestoresWhenUnionFoldReadFails(t *testi
 	var sess *Session
 	var wakeSawCovered bool
 	sess, main := newCompactableSession(t, func(cfg *SessionConfig) {
-		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (delegateAttentionFold, error) {
+		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (attentionfold.Fold, error) {
 			if failUnionRead.CompareAndSwap(true, false) {
-				return delegateAttentionFold{}, errors.New("transient union fold read failure")
+				return attentionfold.Fold{}, errors.New("transient union fold read failure")
 			}
-			return readDelegateAttentionFold(path, sessionID)
+			return attentionfold.Read(path, sessionID)
 		}
 	})
 	muteNoteElicitation(sess)
@@ -549,11 +550,11 @@ func TestRootDelegateAttentionMidTurnFoldPreservesArrivalOrderAcrossAnchors(t *t
 	var failRestoreRead atomic.Bool
 	var sess *Session
 	sess, _ = newCompactableSession(t, func(cfg *SessionConfig) {
-		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (delegateAttentionFold, error) {
+		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (attentionfold.Fold, error) {
 			if failRestoreRead.Load() {
-				return delegateAttentionFold{}, errors.New("transient restore fold read failure")
+				return attentionfold.Fold{}, errors.New("transient restore fold read failure")
 			}
-			return readDelegateAttentionFold(path, sessionID)
+			return attentionfold.Read(path, sessionID)
 		}
 	})
 	muteNoteElicitation(sess)
@@ -586,11 +587,11 @@ func TestRootDelegateAttentionMidTurnFoldPreservesArrivalOrderAcrossAnchors(t *t
 	// resident history, and pendingAttentionTurnsLocked fails during failure
 	// unwind.
 	sess2, _ := newCompactableSession(t, func(cfg *SessionConfig) {
-		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (delegateAttentionFold, error) {
+		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (attentionfold.Fold, error) {
 			if failRestoreRead.Load() {
-				return delegateAttentionFold{}, errors.New("transient restore fold read failure")
+				return attentionfold.Fold{}, errors.New("transient restore fold read failure")
 			}
-			return readDelegateAttentionFold(path, sessionID)
+			return attentionfold.Read(path, sessionID)
 		}
 	})
 	muteNoteElicitation(sess2)
@@ -621,11 +622,11 @@ func TestRootDelegateAttentionMidTurnFoldPreservesArrivalOrderAcrossAnchors(t *t
 	// Path C: firstID is uncovered (kept in history) while secondID is covered
 	// and folded away, and pendingAttentionTurnsLocked fails during unwind.
 	sess3, _ := newCompactableSession(t, func(cfg *SessionConfig) {
-		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (delegateAttentionFold, error) {
+		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (attentionfold.Fold, error) {
 			if failRestoreRead.Load() {
-				return delegateAttentionFold{}, errors.New("transient restore fold read failure")
+				return attentionfold.Fold{}, errors.New("transient restore fold read failure")
 			}
-			return readDelegateAttentionFold(path, sessionID)
+			return attentionfold.Read(path, sessionID)
 		}
 	})
 	muteNoteElicitation(sess3)
@@ -670,7 +671,7 @@ func TestPresentedTriggerStaysCoveredAcrossMidTurnCompaction(t *testing.T) {
 	controller, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerRunning(t, controller, delegateID, "")
 	controller.mu.Lock()
-	controller.live[delegateID].binding.runtime = sess
+	controller.live[delegateID].binding.Attach(sess)
 	controller.mu.Unlock()
 	sess.delegateController = controller
 	sess.owningDelegateID = delegateID
@@ -725,7 +726,7 @@ func TestRetainPendingAttentionTurnsSkipsCoveredTrigger(t *testing.T) {
 	controller, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerRunning(t, controller, delegateID, "")
 	controller.mu.Lock()
-	controller.live[delegateID].binding.runtime = sess
+	controller.live[delegateID].binding.Attach(sess)
 	controller.mu.Unlock()
 	sess.delegateController = controller
 	sess.owningDelegateID = delegateID

@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -458,7 +459,7 @@ func TestAwaitAnswerCompactionPreserves(t *testing.T) {
 
 	// Confirm a real compaction record landed in the transcript.
 	compactionRecords := 0
-	for _, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 		if entry.Turn.Kind == schema.TurnSummary || entry.Turn.Kind == schema.TurnCheckpoint {
 			compactionRecords++
 		}
@@ -707,7 +708,7 @@ func TestAwaitAnswerPausesActiveGoalUntilCleared(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	s.questions.clearAwaitingAnswer()
+	s.questions.SetAwaitingAnswer(false, "")
 	s.syncIdleBlockedLocked()
 	s.mu.Unlock()
 	if s.AwaitingAnswer() {
@@ -767,7 +768,7 @@ func TestAwaitAnswerSameRoundAskFencedAnswerClearsPause(t *testing.T) {
 	adapter.script.Reset([]func(llm.Request) llm.Response{
 		func(llm.Request) llm.Response {
 			return agenttest.ToolCallResponse(
-				askUserCall("ask1", askUserArgsValid()),
+				agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid()),
 				rawCommunicateCall("await", awaitAnswerArgs),
 			)
 		},

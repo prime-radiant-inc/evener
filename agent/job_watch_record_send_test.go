@@ -6,13 +6,14 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // installedSendWatch installs a send watch on target and returns it with the
 // key it is installed under.
 func installedSendWatch(t *testing.T, jm *jobManager, target, sendTo string) (*watchConfig, watchKey) {
 	t.Helper()
-	cfg, err := newWatchConfig(watchArgs{Target: target, Send: &watchSendArgs{To: sendTo}}, jm.now(), "")
+	cfg, err := newWatchConfig(watch.Request{Target: target, Send: &watch.Send{To: sendTo}}, jm.now(), "")
 	if err != nil {
 		t.Fatalf("new watch config: %v", err)
 	}
@@ -45,8 +46,8 @@ func storedWatchSendEvents(t *testing.T, jm *jobManager, kind jobstore.EventKind
 func TestRecordWatchSendDropsASendWhoseWatchedIdentityCannotBeResolved(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	cfg, _ := installedSendWatch(t, jm, "job_target", runtimeMessageAliasWatched)
-	delivery := jm.watchSendSnapshot(cfg, runtimeMessageAliasCaller, "trigger", events.SessionEvent{SessionID: jm.sessionID})
+	cfg, _ := installedSendWatch(t, jm, "job_target", watch.Watched)
+	delivery := jm.watchSendSnapshot(cfg, watch.Caller, "trigger", events.SessionEvent{SessionID: jm.sessionID})
 	if !jm.isCurrentWatchSendDelivery(delivery) {
 		t.Fatal("precondition: a freshly installed watch's delivery is current")
 	}
@@ -69,8 +70,8 @@ func TestWatchSendStateMintsADistinctDeliveryID(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	d := watchSendDelivery{cfg: &watchConfig{watchID: "watch", generation: "generation"}}
-	first := jm.watchSendState(d, runtimeMessageAliasCaller)
-	second := jm.watchSendState(d, runtimeMessageAliasCaller)
+	first := jm.watchSendState(d, watch.Caller)
+	second := jm.watchSendState(d, watch.Caller)
 	if first.DeliveryID == "" || first.DeliveryID == second.DeliveryID {
 		t.Fatalf("delivery ids = %q and %q, want two distinct non-empty ids", first.DeliveryID, second.DeliveryID)
 	}
@@ -81,7 +82,7 @@ func TestWatchSendStateMintsADistinctDeliveryID(t *testing.T) {
 func TestRecordWatchSendIgnoresADeliveryThatIsNoLongerCurrent(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	cfg, key := installedSendWatch(t, jm, "job_target", runtimeMessageAliasCaller)
+	cfg, key := installedSendWatch(t, jm, "job_target", watch.Caller)
 	delivery := jm.watchSendSnapshot(cfg, "job_target", "trigger", events.SessionEvent{SessionID: jm.sessionID})
 	jm.mu.Lock()
 	delete(jm.watches, key)
@@ -104,9 +105,9 @@ func TestRecordWatchSendIgnoresADeliveryThatIsNoLongerCurrent(t *testing.T) {
 func TestRecordWatchSendIgnoresADeliveryAlreadySettled(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	cfg, _ := installedSendWatch(t, jm, "job_settled", runtimeMessageAliasCaller)
+	cfg, _ := installedSendWatch(t, jm, "job_settled", watch.Caller)
 	d := jm.watchSendSnapshot(cfg, "job_settled", "settled", events.SessionEvent{SessionID: jm.sessionID})
-	state := jm.watchSendState(d, runtimeMessageAliasCaller)
+	state := jm.watchSendState(d, watch.Caller)
 	cfg.settledUpdateSeq = map[jobstore.WatchSendKey]uint64{state.Key: d.updateSeq}
 
 	if _, _, ok, err := jm.recordWatchSend(d); ok || err != nil {
@@ -122,7 +123,7 @@ func TestRecordWatchSendIgnoresADeliveryAlreadySettled(t *testing.T) {
 func TestRecordWatchSendStopsARunawayChainAndRecordsWhy(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	cfg, _ := installedSendWatch(t, jm, "job_runaway", runtimeMessageAliasCaller)
+	cfg, _ := installedSendWatch(t, jm, "job_runaway", watch.Caller)
 	d := jm.watchSendSnapshot(cfg, "job_runaway", "runaway", events.SessionEvent{SessionID: jm.sessionID})
 	d.fuseDepth = runawaySelfInfluenceDepth
 
@@ -141,7 +142,7 @@ func TestRecordWatchSendStopsARunawayChainAndRecordsWhy(t *testing.T) {
 func TestRecordWatchSendKeepsATerminalFrameWhoseRecordFailed(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	cfg, err := newWatchConfig(watchArgs{Target: "job_terminal", Send: &watchSendArgs{To: runtimeMessageAliasCaller}}, jm.now(), "")
+	cfg, err := newWatchConfig(watch.Request{Target: "job_terminal", Send: &watch.Send{To: watch.Caller}}, jm.now(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

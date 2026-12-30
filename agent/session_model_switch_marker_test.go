@@ -5,7 +5,7 @@ package agent
 //
 // (a) a successful switch appends a TurnModelSwitch turn reading
 //     "Switched model: <old> → <new>";
-// (c) expandHistory excludes the marker turn from model requests;
+// (c) replay.Expand excludes the marker turn from model requests;
 // (d) the marker carries a warning line when estimated context usage
 //     exceeds the new profile's compaction threshold, and another when the
 //     switch dropped now-invalid cfg.ModelFallbacks entries;
@@ -24,6 +24,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"primeradiant.com/evener/agent/internal/model/replay"
 
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -201,7 +203,7 @@ func TestSetModel_FailedSwitchAppendsNoMarker(t *testing.T) {
 }
 
 // TestExpandHistory_ExcludesModelSwitchMarker verifies (c): the marker turn
-// is presentational only and never reaches expandHistory's output.
+// is presentational only and never reaches replay.Expand's output.
 func TestExpandHistory_ExcludesModelSwitchMarker(t *testing.T) {
 	t.Parallel()
 	turns := []schema.Turn{
@@ -209,13 +211,13 @@ func TestExpandHistory_ExcludesModelSwitchMarker(t *testing.T) {
 		schema.NewTurn(schema.TurnModelSwitch, llm.System("Switched model: openai/gpt-5.4 → anthropic/claude-opus-4-6")),
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant("hi")),
 	}
-	out := expandHistory(turns, replayScope{})
+	out := replay.Expand(turns, replay.Scope{})
 	if len(out) != 2 {
-		t.Fatalf("expandHistory returned %d messages, want 2 (marker excluded): %+v", len(out), out)
+		t.Fatalf("replay.Expand returned %d messages, want 2 (marker excluded): %+v", len(out), out)
 	}
 	for _, m := range out {
 		if strings.Contains(m.Text(), "Switched model:") {
-			t.Fatalf("expandHistory leaked the marker text into a model message: %+v", m)
+			t.Fatalf("replay.Expand leaked the marker text into a model message: %+v", m)
 		}
 	}
 }

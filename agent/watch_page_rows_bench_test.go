@@ -18,7 +18,7 @@ func BenchmarkLiveWatchRowsForSessions(b *testing.B) {
 	for index := range benchPageSessions {
 		child := benchWatchTreeSession(b)
 		root.subagents.mu.Lock()
-		root.subagents.subs[child.ID()] = &subagent{id: child.ID(), sess: child, running: true}
+		root.subagents.children.Track(child.ID(), &subagent{id: child.ID(), sess: child, running: true})
 		root.subagents.mu.Unlock()
 		child.jobManager.mu.Lock()
 		for slot := range benchWatchesPerManager {

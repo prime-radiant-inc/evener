@@ -20,6 +20,9 @@ func w3sub_shellReg(t *testing.T, s *Session) *tool.Registry {
 	if err := registerShellTools(reg, s, deps); err != nil {
 		t.Fatalf("registerShellTools: %v", err)
 	}
+	if err := registerListingTools(reg, s, deps); err != nil {
+		t.Fatalf("registerListingTools: %v", err)
+	}
 	return reg
 }
 

@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/internal/testwait"
@@ -108,11 +109,11 @@ func (u *unsettledDelegate) finishes(t *testing.T) []delegatestore.RunFinished {
 // reports counts the delegate's reports in the parent's transcript.
 func (u *unsettledDelegate) reports(t *testing.T) int {
 	t.Helper()
-	fold, err := readDelegateAttentionFold(transcriptPath(u.s.stateDir, u.s.id), u.s.id)
+	fold, err := attentionfold.Read(transcriptPath(u.s.stateDir, u.s.id), u.s.id)
 	if err != nil {
 		t.Fatalf("read parent attention: %v", err)
 	}
-	return len(fold.order)
+	return len(fold.Order)
 }
 
 func TestDelegateFinalizationRetrySettlesOnceTheJournalTakesIt(t *testing.T) {

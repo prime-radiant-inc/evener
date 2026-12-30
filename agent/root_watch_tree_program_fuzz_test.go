@@ -14,6 +14,8 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
+
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -119,18 +121,18 @@ func rwlpRunManagerProgram(t *testing.T, r *rwlpReader) {
 		t.Fatalf("seed live output: %v", err)
 	}
 
-	receiver, err := jm.configureWatch(watchArgs{
+	receiver, err := jm.configureWatch(watch.Request{
 		Source:      "self",
-		Target:      runtimeMessageAliasCaller,
+		Target:      watch.Caller,
 		Events:      []string{"assistant.tool"},
-		EventFilter: &watchEventFilter{ToolName: "read_file", Status: "ok"},
+		EventFilter: &watch.EventFilter{ToolName: "read_file", Status: "ok"},
 	})
 	if err != nil || !receiver.Watching || receiver.WatchID == "" {
 		t.Fatalf("configure generic journal watch = (%+v, %v), want live watch", receiver, err)
 	}
 	// A distinct generic key retains the broad event framing surface while the
 	// filtered journal above remains an assistant.tool-only config.
-	if broad, err := jm.configureWatch(watchArgs{
+	if broad, err := jm.configureWatch(watch.Request{
 		Source: "self",
 		Target: "*",
 		Events: []string{"*"},
@@ -138,12 +140,12 @@ func rwlpRunManagerProgram(t *testing.T, r *rwlpReader) {
 		t.Fatalf("configure broad journal watch = (%+v, %v), want live watch", broad, err)
 	}
 
-	sidecar, err := jm.configureWatch(watchArgs{
+	sidecar, err := jm.configureWatch(watch.Request{
 		Target:             live.JobID,
 		OutputMatch:        "(?i)ready",
-		ProgressIntervalMS: minWatchProgressIntervalMS,
-		Send: &watchSendArgs{
-			To: runtimeMessageAliasCaller,
+		ProgressIntervalMS: watch.MinProgressIntervalMS,
+		Send: &watch.Send{
+			To: watch.Caller,
 		},
 	})
 	if err != nil || !sidecar.Watching {
@@ -201,9 +203,9 @@ func rwlpRunManagerProgram(t *testing.T, r *rwlpReader) {
 	if !jm.fireProgressTick(progressKey, progressCfg) {
 		t.Fatal("live sidecar progress tick returned false")
 	}
-	budget, err := jm.configureWatch(watchArgs{
+	budget, err := jm.configureWatch(watch.Request{
 		Target:             live.JobID,
-		ProgressIntervalMS: minWatchProgressIntervalMS,
+		ProgressIntervalMS: watch.MinProgressIntervalMS,
 	})
 	if err != nil || !budget.Watching {
 		t.Fatalf("configure budget watch = (%+v, %v), want live watch", budget, err)
@@ -252,14 +254,14 @@ func rwlpRunManagerProgram(t *testing.T, r *rwlpReader) {
 	if err := jm.finalize(terminal.JobID, jobstore.StatusCompleted, "rwlp terminal", nil); err != nil {
 		t.Fatalf("finalize terminal job: %v", err)
 	}
-	catchup, err := jm.configureWatch(watchArgs{Target: terminal.JobID, OutputMatch: "ready"})
+	catchup, err := jm.configureWatch(watch.Request{Target: terminal.JobID, OutputMatch: "ready"})
 	if err != nil || !catchup.TerminalCatchup || catchup.Watching || !catchup.Fired {
 		t.Fatalf("terminal catch-up = (%+v, %v), want fired one-shot", catchup, err)
 	}
-	catchupSend, err := jm.configureWatch(watchArgs{
+	catchupSend, err := jm.configureWatch(watch.Request{
 		Target:      terminal.JobID,
 		OutputMatch: "ready",
-		Send:        &watchSendArgs{To: runtimeMessageAliasCaller},
+		Send:        &watch.Send{To: watch.Caller},
 	})
 	if err != nil || !catchupSend.TerminalCatchup || catchupSend.Watching || !catchupSend.Fired || catchupSend.WatchID == "" {
 		t.Fatalf("terminal send catch-up = (%+v, %v), want detached pending send", catchupSend, err)
@@ -349,15 +351,15 @@ func rwlpRunRestoreRetryProgram(t *testing.T, r *rwlpReader) {
 		t.Fatalf("create restore source: %v", err)
 	}
 	run := rwlpRunningJob(t, jm, rec.JobID)
-	watch, err := jm.configureWatch(watchArgs{
+	result, err := jm.configureWatch(watch.Request{
 		Target:      rec.JobID,
 		OutputMatch: "ready",
-		Send: &watchSendArgs{
-			To: runtimeMessageAliasCaller,
+		Send: &watch.Send{
+			To: watch.Caller,
 		},
 	})
-	if err != nil || !watch.Watching {
-		t.Fatalf("configure restore caller watch = (%+v, %v)", watch, err)
+	if err != nil || !result.Watching {
+		t.Fatalf("configure restore caller watch = (%+v, %v)", result, err)
 	}
 	if _, err := jm.appendJobOutput(rec.JobID, run.output, []byte("rwlp ready before restore\n")); err != nil {
 		t.Fatalf("append restore source output: %v", err)
@@ -381,7 +383,7 @@ func rwlpRunRestoreRetryProgram(t *testing.T, r *rwlpReader) {
 	// It is appended through the actual manager store, then reconstructed with
 	// the caller record on the next Session's restore path.
 	droppedState := callerState
-	droppedState.Key.ResolvedSendTo = runtimeMessageAliasCaller + "_missing"
+	droppedState.Key.ResolvedSendTo = watch.Caller + "_missing"
 	droppedState.Key.WatchID += "_missing"
 	droppedState.DeliveryID += "_missing"
 	droppedState.UpdateSeq++
@@ -397,8 +399,8 @@ func rwlpRunRestoreRetryProgram(t *testing.T, r *rwlpReader) {
 	if err := jm.finalize(rec.JobID, jobstore.StatusCompleted, "rwlp restore terminal", nil); err != nil {
 		t.Fatalf("finalize restore source: %v", err)
 	}
-	if rwlpLiveWatchExists(jm, watch.WatchID) {
-		t.Fatalf("terminal source retained live watch %q", watch.WatchID)
+	if rwlpLiveWatchExists(jm, result.WatchID) {
+		t.Fatalf("terminal source retained live watch %q", result.WatchID)
 	}
 	meta := sess.Meta()
 	// This is an abrupt process-loss simulation, deliberately distinct from
@@ -549,7 +551,7 @@ func rwlpLiveWatchExists(jm *jobManager, watchID string) bool {
 	return ok
 }
 
-func rwlpHasWatch(view jobWatchListToolResult, watchID string) bool {
+func rwlpHasWatch(view watch.ListResult, watchID string) bool {
 	for _, watch := range view.Watches {
 		if watch.WatchID == watchID {
 			return true
@@ -658,9 +660,7 @@ func FuzzRootParentObserverLifecycleProgram(f *testing.F) {
 			controller.rootRuntime = parent
 			controller.live[lease.delegateID] = &delegateLiveState{
 				runtime: child,
-				binding: &delegateRuntimeBinding{
-					lease: lease, cancel: func() {}, ready: true, runtime: child,
-				},
+				binding: readyDelegateBinding(lease, child),
 			}
 		}
 		controller.mu.Unlock()
@@ -701,7 +701,7 @@ func FuzzRootParentObserverLifecycleProgram(f *testing.F) {
 		if !ok {
 			t.Fatalf("child parent-watch create type = %T", createdValue)
 		}
-		state, ok := created.State.(jobWatchToolResult)
+		state, ok := created.State.(watch.ToolResult)
 		if !ok || !state.Watching || state.WatchID == "" || state.Source != "parent" {
 			t.Fatalf("child parent-watch create state = %#v", created.State)
 		}
@@ -752,7 +752,7 @@ func FuzzRootParentObserverLifecycleProgram(f *testing.F) {
 		if err != nil {
 			t.Fatalf("child parent-watch clear: %v", err)
 		}
-		cleared := clearedValue.(tooldefs.StateResult).State.(jobWatchToolResult)
+		cleared := clearedValue.(tooldefs.StateResult).State.(watch.ToolResult)
 		if cleared.Watching || cleared.WatchID != state.WatchID {
 			t.Fatalf("child parent-watch clear = %+v", cleared)
 		}

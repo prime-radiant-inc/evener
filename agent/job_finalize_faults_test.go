@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 )
 
 // finalizeFixture is a job manager with one running shell job and a record of
@@ -357,7 +358,7 @@ func TestWriteFinishJobMakesOutputMetadataAgreeWithRecordedBytes(t *testing.T) {
 func TestStopJobReportsUnknownJobAndClosedStore(t *testing.T) {
 	t.Parallel()
 	f := newFinalizeFixture(t)
-	if _, err := f.jm.stop("job_missing"); !isJobNotFoundErr(err) {
+	if _, err := f.jm.stop("job_missing"); !errors.Is(err, jobview.ErrNotFound) {
 		t.Fatalf("stop of an unknown job = %v, want job not found", err)
 	}
 	if err := f.jm.store.Close(); err != nil {

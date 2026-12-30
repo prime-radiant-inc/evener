@@ -194,14 +194,6 @@ func TestCovCompleteQuietAttention_NilClaim(t *testing.T) {
 
 // ---- session_tools_worktree.go ----
 
-// TestCovProjectIsGitCheckout_NoPath covers projectIsGitCheckout with empty path.
-func TestCovProjectIsGitCheckout_NoPath(t *testing.T) {
-	t.Parallel()
-	if projectIsGitCheckout(identifier.Project{}) {
-		t.Fatal("empty project should return false")
-	}
-}
-
 // TestCovWorktreeRootForProject_EmptyProject covers worktreeRecordsRootForProject
 // with empty project.
 func TestCovWorktreeRootForProject_EmptyProject(t *testing.T) {

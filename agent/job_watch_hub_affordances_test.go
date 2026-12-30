@@ -10,6 +10,7 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/appwire"
 )
@@ -60,13 +61,13 @@ func hubWorkerObserve(jm *jobManager, watchID, entry string, terminal bool) erro
 	return jm.onHubObservation(watchID, appwire.SessionWatchUpdate{Event: "communicate", Metadata: metadata})
 }
 
-func hubCreateResultState(t *testing.T, result any) jobWatchToolResult {
+func hubCreateResultState(t *testing.T, result any) watch.ToolResult {
 	t.Helper()
 	stateResult, ok := result.(tool.StateResult)
 	if !ok {
 		t.Fatalf("hub watch create result %T is not a state result", result)
 	}
-	state, ok := stateResult.State.(jobWatchToolResult)
+	state, ok := stateResult.State.(watch.ToolResult)
 	if !ok {
 		t.Fatalf("hub watch create state %T is not a job_watch result", stateResult.State)
 	}
@@ -128,7 +129,7 @@ func TestHubWatchNoteRidesCreateListInspectAndDelivery(t *testing.T) {
 		t.Fatal("hub watch registration record not found")
 	}
 
-	var listed jobWatchInspectToolResult
+	var listed watch.InspectResult
 	for _, row := range jm.watchListToolResult().Watches {
 		if row.WatchID == state.WatchID {
 			listed = row
@@ -192,7 +193,7 @@ func TestHubWatchNoteChangeReplacesWatch(t *testing.T) {
 	t.Parallel()
 	root := newMessagingRoot(t, newMessagingAdapter(), nil)
 	jm := root.jobManager
-	register := func(note string) watchResult {
+	register := func(note string) watch.Result {
 		result, err := jm.configureHubWatchContext(t.Context(), "local:worker", "worker-instance", "7@worker", "local:manager", []string{"communicate"}, false, note, 0)
 		if err != nil {
 			t.Fatalf("hub watch create with note %q rejected: %v", note, err)
@@ -234,7 +235,7 @@ func TestHubWatchIdenticalRegistrationContinuesThrottleCount(t *testing.T) {
 	t.Parallel()
 	root := newMessagingRoot(t, newMessagingAdapter(), nil)
 	jm := root.jobManager
-	register := func() watchResult {
+	register := func() watch.Result {
 		result, err := jm.configureHubWatchContext(t.Context(), "local:worker", "worker-instance", "7@worker", "local:manager", []string{"communicate"}, false, "counting the fleet", 2)
 		if err != nil {
 			t.Fatalf("hub watch create rejected: %v", err)

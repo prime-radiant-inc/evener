@@ -2,13 +2,16 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
@@ -17,13 +20,7 @@ import (
 // every emitted event (call sess.Close() is performed by stop()).
 func newGateSession(t *testing.T) (*Session, func() []events.SessionEvent) {
 	t.Helper()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{testOnly: sharingHostProbe(testConfig{})})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess := newGoalMethodSession(t)
 	stop := drainEvents(sess)
 	return sess, func() []events.SessionEvent {
 		sess.Close()
@@ -300,5 +297,243 @@ func TestTerminateGoalOnErrorDoesNotAnnounceATurn(t *testing.T) {
 	snap, ok := store.Snapshot()
 	if !ok || snap.Status != goal.StatusActive {
 		t.Fatalf("goal snapshot = %+v ok=%v, want still active: the classification itself must be unchanged", snap, ok)
+	}
+}
+
+// TestGoalTerminalReportEmittedOnce pins the fix for the re-emit defect: a
+// terminated goal lingers in the store (only /goal clear removes it) and the gate
+// runs at every turn tail, so the gate must emit EventGoalEnded exactly once, not
+// on every subsequent turn. Simulates update_goal("complete") followed by three
+// further turn tails.
+func TestGoalTerminalReportEmittedOnce(t *testing.T) {
+	t.Parallel()
+	sess, stop := newGateSession(t)
+	store := sess.getOrCreateGoalStore()
+	store.Set("obj", time.Now())
+	store.SetTerminal(goal.StatusComplete, "", time.Now()) // as update_goal("complete") would
+
+	for i := range 3 {
+		if _, ok := sess.armGoalContinuation(false, true); ok {
+			t.Fatalf("turn %d: a terminal goal must not continue", i)
+		}
+	}
+	evs := stop()
+	if n := countGoalEnded(evs); n != 1 {
+		t.Fatalf("EventGoalEnded emitted %d times across 3 post-completion turns, want exactly 1", n)
+	}
+}
+
+// TestSettleGoalOnIdleKicksWindowGoal pins the fix for the idle-kick stall: a goal
+// set in the turn-tail window (goalInTurn still true, after the gate's store read)
+// must be kicked at the idle transition rather than stranded active-but-idle until
+// the next user message (spec §7).
+func TestSettleGoalOnIdleKicksWindowGoal(t *testing.T) {
+	t.Parallel()
+	sess, stop := newGateSession(t)
+	defer stop()
+
+	var kicked []string
+	sess.SetKickFunc(func(prompt string) { kicked = append(kicked, prompt) })
+
+	// Window: a turn is "in progress" and a goal was just set under it.
+	sess.mu.Lock()
+	sess.goalInTurn = true
+	sess.mu.Unlock()
+	sess.getOrCreateGoalStore().Set("window goal", time.Now())
+
+	sess.settleGoalOnIdle()
+
+	sess.mu.Lock()
+	inTurn := sess.goalInTurn
+	sess.mu.Unlock()
+	if inTurn {
+		t.Fatal("settleGoalOnIdle must clear goalInTurn")
+	}
+	if len(kicked) != 1 {
+		t.Fatalf("window goal kicked %d times, want exactly 1", len(kicked))
+	}
+}
+
+// TestSettleGoalOnIdleNoKickWhenTerminal confirms the idle settle does not kick a
+// goal that already finished (only a fresh active goal set in the window is kicked).
+func TestSettleGoalOnIdleNoKickWhenTerminal(t *testing.T) {
+	t.Parallel()
+	sess, stop := newGateSession(t)
+	defer stop()
+
+	kicked := 0
+	sess.SetKickFunc(func(string) { kicked++ })
+	store := sess.getOrCreateGoalStore()
+	store.Set("g", time.Now())
+	store.SetTerminal(goal.StatusComplete, "", time.Now())
+
+	sess.settleGoalOnIdle()
+	if kicked != 0 {
+		t.Fatalf("a terminal goal must not be kicked at idle, got %d kicks", kicked)
+	}
+}
+
+// TestGoalErrorSystemTurnAppendedOnce pins the error-path visibility companion:
+// when terminateGoalOnError blocks an active goal, exactly one steering turn
+// records the stop in the transcript (and the live context), so a restored
+// session no longer shows a blocked goal whose transcript never says it
+// stopped. Before this, the block existed only in meta.json and the ephemeral
+// live event stream. The note rides the steering channel (user role), the same
+// channel the breaker note uses, so appwire's ProjectTurn carries it on reload.
+//
+// The user-interrupt and root-shutdown classes leave the goal active and must
+// append no note. The blocking cases assert the failing reason crosses into the
+// turn as data (the sentinel), not any particular wording.
+func TestGoalErrorSystemTurnAppendedOnce(t *testing.T) {
+	t.Parallel()
+
+	rootShutdownCtx := func() context.Context {
+		rootCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		return WithQueuedInputDrainOnInterrupt(context.Background(), rootCtx)
+	}
+	userInterruptCtx := func() context.Context {
+		root := context.Background()
+		turnCtx, cancel := context.WithCancel(root)
+		marked := WithQueuedInputDrainOnInterrupt(turnCtx, root)
+		cancel()
+		return marked
+	}
+
+	const sentinel = "sentinel-provider-error-589"
+	tests := []struct {
+		name       string
+		ctx        context.Context
+		err        error
+		wantNotes  int
+		wantReason string
+	}{
+		{"provider error blocks", context.Background(), errors.New(sentinel), 1, sentinel},
+		{"deadline exceeded blocks", context.Background(), context.DeadlineExceeded, 1, ""},
+		{"user interrupt leaves active", userInterruptCtx(), context.Canceled, 0, ""},
+		{"root shutdown leaves active", rootShutdownCtx(), context.Canceled, 0, ""},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sess, stop := newGateSession(t)
+			defer stop()
+
+			sess.getOrCreateGoalStore().Set("some objective", time.Now())
+			sess.terminateGoalOnError(tc.ctx, tc.err)
+
+			sess.mu.Lock()
+			var notes []schema.Turn
+			for _, turn := range sess.history {
+				if turn.Kind == schema.TurnSteering {
+					notes = append(notes, turn)
+				}
+			}
+			sess.mu.Unlock()
+
+			if len(notes) != tc.wantNotes {
+				t.Fatalf("steering turns in history = %d, want %d", len(notes), tc.wantNotes)
+			}
+			if tc.wantNotes == 0 {
+				return
+			}
+			if notes[0].Message.Role != llm.RoleUser {
+				t.Fatalf("steering note role = %q, want %q (appwire projection carries user steering)", notes[0].Message.Role, llm.RoleUser)
+			}
+			if tc.wantReason != "" && !strings.Contains(notes[0].Message.Text(), tc.wantReason) {
+				t.Fatalf("steering note does not carry the failing reason %q", tc.wantReason)
+			}
+		})
+	}
+}
+
+// writeFileCall builds a write_file tool call. write_file is !ReadOnly and is
+// neither the result tool nor task_list, so it is a "progress" call for the goal
+// no-progress signal (spec §2). It writes to path under the session's working
+// directory through the real execution environment.
+func writeFileCall(id, path, content string) llm.ToolCallData {
+	args, _ := json.Marshal(map[string]any{"file_path": path, "content": content})
+	return llm.ToolCallData{ID: id, Name: "write_file", Arguments: args, Type: "function"}
+}
+
+// updateGoalCall builds an update_goal tool call with the given status.
+func updateGoalCall(id, status string) llm.ToolCallData {
+	args, _ := json.Marshal(map[string]any{"status": status})
+	return llm.ToolCallData{ID: id, Name: "update_goal", Arguments: args, Type: "function"}
+}
+
+func countGoalContinuations(evs []events.SessionEvent) int {
+	n := 0
+	for _, ev := range evs {
+		if ev.Kind == events.EventGoalContinuation {
+			n++
+		}
+	}
+	return n
+}
+
+// TestGoalLoopRunsContinuationToComplete is THE deterministic proof: it drives
+// the real ProcessInputKind drain loop and the continuation gate through multiple
+// turns to a clean completion, with no API key and no live model.
+//
+// The fake model is scripted so that:
+//   - turn 1 (the user's "begin") makes a mutating write_file call, then ends the
+//     turn via the result tool WITHOUT calling update_goal — the gate must inject
+//     a continuation because the goal is still active and the turn progressed;
+//   - turn 2 (the injected continuation) calls update_goal{status:complete}, then
+//     ends the turn — the gate sees the terminal status and stops the loop.
+//
+// The non-negotiable assertions are count(EventGoalContinuation) >= 1 (the loop
+// actually ran a continuation) and exactly one EventGoalEnded{complete}. It also
+// asserts the continuation turn entered history as schema.TurnSteering, not a
+// user turn.
+func TestGoalLoopRunsContinuationToComplete(t *testing.T) {
+	t.Parallel()
+	sess, _, stop := newHandoffSession(t, scriptedSteps(
+		agenttest.ToolCallResponse(writeFileCall("w1", "progress.txt", "work")),
+		agenttest.FinalResponse("did some work"),
+		agenttest.ToolCallResponse(updateGoalCall("g1", "complete")),
+		agenttest.FinalResponse("goal achieved"),
+	)...)
+
+	sess.getOrCreateGoalStore().Set("demo objective", time.Now())
+
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "begin", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+
+	// The continuation turn(s) must have entered history as steering, not as user
+	// input. Capture this before Close so the assertion reflects the loop's turns.
+	sess.mu.Lock()
+	var sawSteeringContinuation bool
+	for _, turn := range sess.history {
+		if turn.Kind == schema.TurnSteering {
+			sawSteeringContinuation = true
+			break
+		}
+	}
+	historyKinds := turnKinds(sess.history)
+	sess.mu.Unlock()
+
+	sess.Close()
+	evs := stop()
+
+	gotContinuations := countGoalContinuations(evs)
+	if gotContinuations < 1 {
+		t.Fatalf("count(EventGoalContinuation) = %d, want >= 1 (the gate must have run a continuation); history kinds=%s", gotContinuations, historyKinds)
+	}
+	if got := countGoalEnded(evs); got != 1 {
+		t.Fatalf("count(EventGoalEnded) = %d, want exactly 1", got)
+	}
+	ended := lastGoalEnded(t, evs)
+	if ended.Status != "complete" {
+		t.Fatalf("EventGoalEnded.Status = %q, want %q", ended.Status, "complete")
+	}
+	t.Logf("PROOF: count(EventGoalContinuation)=%d (>=1); EventGoalEnded{Status:%q Iterations:%d}; history kinds=%s",
+		gotContinuations, ended.Status, ended.Iterations, historyKinds)
+	if !sawSteeringContinuation {
+		t.Fatalf("continuation turn should be schema.TurnSteering, not a user turn; history kinds=%s", historyKinds)
 	}
 }

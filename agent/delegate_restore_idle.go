@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
@@ -33,7 +34,7 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 	if retained := s.subagents.get(descriptor.ChildSessionID); retained != nil && retained.sess != nil {
 		return retained, false, nil
 	}
-	policy, err := s.restoreDelegateSandboxFloor(&descriptor)
+	policy, err := delegatebox.Restore(&descriptor, s.currentEnv, s.delegateSandboxHost, s.delegateFileToolEnforceable)
 	if err != nil {
 		return nil, false, err
 	}
@@ -387,7 +388,7 @@ func (runtime delegateRuntime) restoreIdleForSend(started delegateStartCommit) (
 			}
 			return existing, false, finish, nil
 		}
-		reconstructed, waitErr := pending.wait()
+		reconstructed, waitErr := pending.Wait()
 		return reconstructed, false, finish, waitErr
 	}
 	finish = func(sub *subagent, restoreErr error) {
@@ -396,29 +397,6 @@ func (runtime delegateRuntime) restoreIdleForSend(started delegateStartCommit) (
 	}
 	sub, restored, restoreErr := runtime.restoreIdle(started)
 	return sub, restored, finish, restoreErr
-}
-
-func sandboxPolicyFromStableSnapshot(snapshot *delegatestore.SandboxSnapshot) *sandbox.SandboxPolicy {
-	if snapshot == nil {
-		return nil
-	}
-	mode, err := sandbox.ParseMode(snapshot.Mode)
-	if err != nil {
-		return nil
-	}
-	policy := &sandbox.SandboxPolicy{
-		Mode:               mode,
-		WriteBlocked:       snapshot.WriteBlocked,
-		DenylistAdd:        append([]string(nil), snapshot.DenylistAdd...),
-		DenylistRemove:     append([]string(nil), snapshot.DenylistRemove...),
-		ExtraWritableRoots: append([]string(nil), snapshot.ExtraWritableRoots...),
-		ExtraReadRoots:     append([]string(nil), snapshot.ExtraReadRoots...),
-	}
-	if snapshot.Network != nil {
-		network := *snapshot.Network
-		policy.Network = &network
-	}
-	return policy
 }
 
 func (s *Session) resolveStableSharedTaskStore(ownerSessionID string) (*task.TaskStore, error) {

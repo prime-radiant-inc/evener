@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/tool"
-	"primeradiant.com/evener/agent/internal/tool/repair"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
@@ -24,7 +24,7 @@ func managerDelegateHubCall(t *testing.T, args string) string {
 	if registered == nil {
 		t.Fatal("Manager delegate tool not registered")
 	}
-	res := prepareToolCall(llm.ToolCallData{ID: "hub-call", Name: "delegate", Arguments: json.RawMessage(args)},
+	res := toolexec.PrepareToolCall(llm.ToolCallData{ID: "hub-call", Name: "delegate", Arguments: json.RawMessage(args)},
 		registered, []string{"delegate"}, "delegate", "communicate", "")
 	return res.PrevalErr
 }
@@ -179,7 +179,7 @@ func TestManagerDelegateHubOnlyEmptyEnumPlaceholderIsNotRefused(t *testing.T) {
 	if registered == nil {
 		t.Fatal("Manager delegate tool not registered")
 	}
-	res := prepareToolCall(llm.ToolCallData{ID: "hub-only-enum", Name: "delegate",
+	res := toolexec.PrepareToolCall(llm.ToolCallData{ID: "hub-only-enum", Name: "delegate",
 		Arguments: json.RawMessage(`{"prompt":"worker task","hub":{"cwd":"/tmp","model":"openai/gpt-5.2","watch":{"completion":true}},"isolation":"","intent":"spawn the worker"}`),
 	}, registered, []string{"delegate"}, "delegate", "communicate", "")
 	if res.PrevalErr != "" {
@@ -453,8 +453,7 @@ func TestManagerDelegateHubExtraSchemaExplanationDoesNotNameSuppliedPrompt(t *te
 	if err == nil {
 		t.Fatal("hub-branch call with an extra argument validated against the composed schema")
 	}
-	msg := repair.ExplainSchemaError("delegate", registered.Definition.Parameters, args,
-		offendingField(err), offendingKeywordLocation(err))
+	msg, _ := toolexec.ExplainSchemaError("delegate", registered.Definition.Parameters, args, err)
 	if strings.Contains(msg, "Required arguments: prompt") {
 		t.Fatalf("explanation claimed the supplied prompt argument was missing: %s", msg)
 	}
@@ -508,7 +507,7 @@ func TestManagerDelegateHubOnlyCallExtraArgumentNamesTheRejectedArgument(t *test
 	if registered == nil {
 		t.Fatal("Manager delegate tool not registered")
 	}
-	res := prepareToolCall(llm.ToolCallData{ID: "hub-only", Name: "delegate",
+	res := toolexec.PrepareToolCall(llm.ToolCallData{ID: "hub-only", Name: "delegate",
 		Arguments: json.RawMessage(`{"prompt":"worker task","hub":{"cwd":"/tmp","model":"openai/gpt-5.2","watch":{"completion":true}},"name":"watch-delivery-fix","intent":"spawn the worker"}`),
 	}, registered, []string{"delegate"}, "delegate", "communicate", "")
 	if res.PrevalErr == "" {

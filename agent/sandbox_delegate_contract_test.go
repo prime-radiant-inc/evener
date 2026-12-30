@@ -12,6 +12,7 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/llm"
@@ -49,7 +50,7 @@ func requireNoDelegatePreRepairState(t *testing.T, s *Session) {
 	c.mu.Lock()
 	admissionCounts := map[string]int{
 		"reservations":      len(c.reservations),
-		"input_claims":      len(c.inputClaims),
+		"input_claims":      c.inputClaims.Len(),
 		"steering_claims":   len(c.steeringClaims),
 		"model_claims":      len(c.modelClaims),
 		"settlement_claims": len(c.settlementClaims),
@@ -87,8 +88,8 @@ func requireNoDelegatePreRepairState(t *testing.T, s *Session) {
 
 	if s.subagents != nil {
 		s.subagents.mu.Lock()
-		liveRuntimes := len(s.subagents.subs)
-		reconstructions := len(s.subagents.reconstructing)
+		liveRuntimes := s.subagents.children.Len()
+		reconstructions := s.subagents.children.PendingCount()
 		s.subagents.mu.Unlock()
 		if liveRuntimes != 0 || reconstructions != 0 {
 			t.Errorf("subagent runtime state = {live:%d reconstructing:%d}, want zero", liveRuntimes, reconstructions)
@@ -264,12 +265,12 @@ func requireDelegateSandboxRequestError(t *testing.T, err error, invalidParamete
 	if err == nil {
 		t.Fatal("sandbox request was accepted")
 	}
-	var requestErr *delegateSandboxRequestError
+	var requestErr *delegatebox.RequestError
 	if !errors.As(err, &requestErr) {
-		t.Fatalf("error type = %T, want *delegateSandboxRequestError", err)
+		t.Fatalf("error type = %T, want *delegatebox.RequestError", err)
 	}
-	if requestErr.Class != delegateSandboxErrorClassInvalidRequest {
-		t.Errorf("error class = %q, want %q", requestErr.Class, delegateSandboxErrorClassInvalidRequest)
+	if requestErr.Class != delegatebox.InvalidRequest {
+		t.Errorf("error class = %q, want %q", requestErr.Class, delegatebox.InvalidRequest)
 	}
 	if !reflect.DeepEqual(requestErr.InvalidParameters, invalidParameters) {
 		t.Errorf("invalid parameters = %#v, want %#v", requestErr.InvalidParameters, invalidParameters)

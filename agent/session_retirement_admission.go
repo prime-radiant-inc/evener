@@ -47,11 +47,8 @@ func (s *Session) retirementDelegateBlockers() []RetirementBlocker {
 	blocked := s.delegateDeliveryResiduePending()
 	if m := s.subagents; m != nil {
 		m.mu.Lock()
-		blocked = blocked || len(m.reconstructing) != 0 || m.closing
-		subs := make([]*subagent, 0, len(m.subs))
-		for _, sub := range m.subs {
-			subs = append(subs, sub)
-		}
+		blocked = blocked || m.children.PendingCount() != 0 || m.children.Closing()
+		subs := m.children.Snapshot()
 		m.mu.Unlock()
 		for _, sub := range subs {
 			sub.mu.Lock()

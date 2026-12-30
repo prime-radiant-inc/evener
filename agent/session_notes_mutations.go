@@ -82,7 +82,7 @@ func (s *Session) SetHumanNote(clientMutationID, note string) (appwire.NotesHuma
 // served the original call, and one that predates the write-path strip can
 // carry controls; the response is rendered by clients, so the value handed
 // out is stripped while the journal keeps its historical record. Stripping
-// is deliberately not normalizeWhiteboard: the journaled value was already
+// is deliberately not notes.NormalizeWhiteboard: the journaled value was already
 // normalized by the binary that served the call, and an older binary's rule
 // differs (its clamp could leave a trailing space, and it joined lines), so
 // re-normalizing could hand back a different value than the original call
@@ -252,7 +252,7 @@ func (s *Session) RemoveSessionURL(outerID, id string) (bool, error) {
 func (s *Session) snapshotSessionURLsLocked() []schema.SessionURL {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]schema.SessionURL(nil), s.notes.urls...)
+	return s.notes.StagedURLs()
 }
 
 // restoreSessionURLsLocked replaces the session URL list. Callers hold
@@ -260,7 +260,7 @@ func (s *Session) snapshotSessionURLsLocked() []schema.SessionURL {
 func (s *Session) restoreSessionURLsLocked(urls []schema.SessionURL) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.notes.urls = append([]schema.SessionURL(nil), urls...)
+	s.notes.RestoreURLs(urls)
 }
 
 // mutateAgentNoteSerialized stores the agent note, persists it, and emits
@@ -279,7 +279,7 @@ func (s *Session) mutateAgentNoteSerialized(note string) (stored string, changed
 	stored, changed = s.stageAgentNote(note)
 	if err = s.persistNotesMetaLocked(); err != nil {
 		s.mu.Lock()
-		s.notes.agent = prevAgent
+		s.notes.RestoreAgentNote(prevAgent)
 		s.mu.Unlock()
 		s.metaSaveMu.Unlock()
 		return stored, changed, "", "", err
@@ -396,13 +396,5 @@ func (s *Session) HumanNoteForTest() string {
 func (s *Session) SessionURLsForTest() []schema.SessionURL {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]schema.SessionURL(nil), s.notes.urls...)
+	return s.notes.StagedURLs()
 }
-
-// The literal framing shared-notes blocks are rendered with. Kept as constants
-// so the escaping helper can re-frame a raw block exactly as the renderer wrote
-// it, without parsing attacker-influenced text.
-const (
-	notesBlockOpen  = "<shared-notes>\n"
-	notesBlockClose = "</shared-notes>"
-)

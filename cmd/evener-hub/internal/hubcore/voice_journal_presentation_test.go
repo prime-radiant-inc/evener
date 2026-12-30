@@ -33,13 +33,7 @@ func TestVoiceJournalPresentationPinnedAtUtteranceStart(t *testing.T) {
 	if err := j.CreateSpeechDelivery(ctx, later); err != nil {
 		t.Fatal(err)
 	}
-	if err := j.Close(); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := NewVoiceJournal(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reopened := reopenVoiceJournal(t, j, root)
 	defer reopened.Close()
 	for _, tc := range []struct {
 		turn VoiceTurn
@@ -185,13 +179,7 @@ func TestVoiceJournalPresentationFrozenIntoIntent(t *testing.T) {
 			if json.Unmarshal(noPresentation.Params, &params) != nil || len(params.Input) != 1 || params.Input[0].VoicePresentation != nil {
 				t.Fatalf("later speech replaced pinned absence: %s", noPresentation.Params)
 			}
-			if err := j.Close(); err != nil {
-				t.Fatal(err)
-			}
-			reopened, err := NewVoiceJournal(root)
-			if err != nil {
-				t.Fatal(err)
-			}
+			reopened := reopenVoiceJournal(t, j, root)
 			defer reopened.Close()
 			replayed, err := reopened.PrepareIntent(ctx, turn.ID, method, text, intent.MutationID)
 			if err != nil || !reflect.DeepEqual(replayed, intent) {

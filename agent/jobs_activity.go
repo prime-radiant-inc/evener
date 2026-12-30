@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/activitybound"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -355,15 +356,15 @@ func decodeActivityContinuation(token, expectedRoot string) (activityContinuatio
 	if expectedRoot != "" && cont.RootID != expectedRoot {
 		return activityContinuation{}, fmt.Errorf("continuation root %q does not match %q", cont.RootID, expectedRoot)
 	}
-	if err := validIDToken(cont.RootID); err != nil {
+	if err := transcriptsearch.ValidIDToken(cont.RootID); err != nil {
 		return activityContinuation{}, fmt.Errorf("invalid continuation root: %w", err)
 	}
-	if err := validIDToken(cont.SessionID); err != nil {
+	if err := transcriptsearch.ValidIDToken(cont.SessionID); err != nil {
 		return activityContinuation{}, fmt.Errorf("invalid continuation session: %w", err)
 	}
 	seen := make(map[string]bool, len(cont.Path))
 	for _, hop := range cont.Path {
-		if err := validIDToken(hop); err != nil {
+		if err := transcriptsearch.ValidIDToken(hop); err != nil {
 			return activityContinuation{}, fmt.Errorf("invalid continuation path hop %q: %w", hop, err)
 		}
 		if seen[hop] {
@@ -775,7 +776,7 @@ func liveActivitySessionLabel(s *Session) string {
 	}
 	s.mu.Lock()
 	id := s.id
-	name := s.naming.value
+	name := s.naming.Status().Name
 	prompt := s.cfg.spawn.subagentTask
 	s.mu.Unlock()
 	// The projection the label must match: an attachment adds a machinery
@@ -831,7 +832,7 @@ func activityChildSessionForStable(row delegateSnapshot) (string, error) {
 	if descriptor.ChildSessionID == "" || descriptor.TranscriptRef == "" {
 		return "", fmt.Errorf("delegate %q has an incomplete child link", row.id)
 	}
-	projectID, childID, err := decodeRef(descriptor.TranscriptRef)
+	projectID, childID, err := transcriptsearch.DecodeRef(descriptor.TranscriptRef)
 	if err != nil {
 		return "", err
 	}

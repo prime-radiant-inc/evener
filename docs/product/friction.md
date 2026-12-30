@@ -602,7 +602,7 @@ attempts can therefore end authorized continuation. Later ordinary messages do
 not reactivate the goal; a new goal action is required.
 
 **Evidence.** [Model-call retry exhaustion](../../agent/session_model_call.go#L820)
-feeds [goal failure handling](../../agent/session_goal.go#L408); continuation
+feeds [goal failure handling](../../agent/session_goal.go#L696); continuation
 requires active status. User interrupt and root shutdown already have distinct
 handling and should retain their meaning.
 
@@ -1205,7 +1205,7 @@ directory symlink traversal even when the resolved target is inside its allowed
 tree. Browsing can map that refusal to not-exist and omit usable content. The
 agent may fail to discover ordinary linked project data.
 
-**Evidence.** [Derived delegate scope](../../agent/sandbox_delegate.go#L230),
+**Evidence.** [Derived delegate scope](../../agent/internal/supervision/delegatebox/role.go#L77),
 [secure path traversal](../../agent/execenv/securepath_fdops_unix.go#L107), and
 [browse error translation](../../agent/execenv/securepath_browse_fdops_unix.go#L80).
 This is separate from the existing useful fallback when an automatic derived
@@ -1433,9 +1433,9 @@ These are useful patterns and preservation checks, rather than new fix requests.
   display projection. [Transcript indexing](../../internal/transcriptindex/index.go#L797)
   quarantines one unreadable display entry and continues. Authoritative transcript
   corruption has different requirements from a broken projection.
-- [Task-tool loading](../../agent/session_tools_task.go#L340) retries after a
+- [Task-tool loading](../../agent/session_tools_task.go#L181) retries after a
   transient load failure without replacing malformed source with an empty plan.
-- [History repair](../../agent/history_repair.go#L127) records interrupted tool
+- [History repair](../../agent/internal/conversation/repair.go#L112) records interrupted tool
   execution honestly; [lost-job reconciliation](../../agent/jobs.go) ends
   lost owned runtime with retained output and delivery. Neither blindly restarts
   commands with unknown effects. Explicit Force stop has deliberate resume rules.

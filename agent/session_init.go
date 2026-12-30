@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -21,10 +19,14 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/conversation/branch"
 	"primeradiant.com/evener/agent/internal/installid"
+	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/workspace"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
@@ -73,126 +75,6 @@ func resolveInstallationID(cfg SessionConfig, stateDir string) string {
 	return installid.LoadOrCreateInstallationID(stateDir)
 }
 
-// canonicalStateDir anchors a relative --state-dir to the process working
-// directory at session construction and resolves it to its physical path: a
-// state dir reached through a symlink keeps that component in an Abs-only
-// resolution, and the sandbox's file tools refuse symlinked ancestors on some
-// hosts (macOS's /tmp, /var), which would turn a path the session records —
-// attachment paths named to the model, transcript locations — into a
-// deterministic refusal for a later reader whose working directory differs.
-// Empty means "no state directory" and stays empty. A path that does not
-// resolve — most commonly a state dir that has not been created yet —
-// resolves its deepest existing ancestor instead, with the missing tail
-// joined back unchanged, so a fresh state dir behind a symlinked parent
-// records the physical path it will occupy rather than the symlinked form.
-func canonicalStateDir(dir string) string {
-	if dir == "" {
-		return dir
-	}
-	// Anchor relative paths BEFORE resolving anything —
-	// anchorRelativeStateDir carries the platform-aware anchoring
-	// rationale — then walk the components top-down, resolving
-	// symlinks as they accumulate so ".." pops the resolved parent. The
-	// walk ends at the first component that does not exist, joining the
-	// missing tail back unchanged, and always terminates: the root
-	// resolves.
-	if filepath.IsAbs(dir) {
-		return resolveStatePathComponents(dir)
-	}
-	anchored, ok := anchorRelativeStateDir(dir)
-	if !ok {
-		// No faithful anchor is available; the cleaning Abs is the
-		// best remaining answer.
-		abs, aerr := filepath.Abs(dir)
-		if aerr != nil {
-			return dir
-		}
-		return resolveStatePathComponents(abs)
-	}
-	return resolveStatePathComponents(anchored)
-}
-
-// anchorRelativeStateDir anchors a relative --state-dir for the
-// component walk. The platform split is a runtime check, not
-// per-platform files: this package's top-level production files must
-// stay loadable on every GOOS, because the dormancy inventory requires
-// packages.Load to admit them all
-// (TestDelegateControllerProductionIntegrationMatchesInventory).
-//
-// Windows routes only its volume-bearing input classes through
-// filepath.Abs, which delegates to syscall.FullPath (GetFullPathName):
-// drive-relative (C:state) belongs to the current directory of its own
-// drive and volume-root (\state) to the current drive's root, so
-// concatenating the process cwd corrupts C:state into D:\cwd\C:state.
-// GetFullPathName folds ".." lexically, an unavoidable trade for those
-// classes, whose per-drive anchoring nothing else provides. Plain
-// relative Windows inputs must NOT go through it: they fall through to
-// the raw cwd anchoring below, which keeps ".." raw for the component
-// walk to pop against a symlink or junction's physical parent.
-//
-// Every other input anchors through the RAW process cwd without
-// cleaning: anchoring through filepath.Abs can preserve a lexical
-// symlinked working directory, because os.Getwd prefers PWD whenever
-// it matches ".", so a shell that cd'd through a symlink hands us the
-// lexical form — the walk physicalizes it either way. Abs would also
-// Clean ".." lexically, which is wrong across a symlink: the kernel
-// resolves `link/../state` against the physical parent of link's
-// target, while Clean folds it to link's lexical parent. Concatenation
-// keeps every component raw so the walk can pop ".." against the
-// resolved parent. On Getwd failure no faithful anchor is available;
-// the caller falls back to the cleaning Abs.
-func anchorRelativeStateDir(dir string) (string, bool) {
-	if runtime.GOOS == "windows" && (filepath.VolumeName(dir) != "" || (len(dir) > 0 && os.IsPathSeparator(dir[0]))) {
-		abs, err := filepath.Abs(dir)
-		if err != nil {
-			return dir, false
-		}
-		return abs, true
-	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return "", false
-	}
-	return cwd + string(filepath.Separator) + dir, true
-}
-
-// resolveStatePathComponents walks an absolute path component by component,
-// resolving each existing component's symlinks before the next is applied,
-// so ".." pops the physical parent the kernel would choose. The first
-// component that does not exist ends the walk with the remaining tail joined
-// back unchanged; a component that exists but will not resolve (e.g. a
-// permission failure mid-walk) stays lexical and the walk continues.
-func resolveStatePathComponents(abs string) string {
-	sep := string(filepath.Separator)
-	vol := filepath.VolumeName(abs)
-	root := filepath.Join(vol, sep)
-	rest := strings.TrimPrefix(strings.TrimPrefix(abs, vol), sep)
-	if rest == "" {
-		return root
-	}
-	resolved := root
-	parts := strings.Split(rest, sep)
-	for i, comp := range parts {
-		switch comp {
-		case "", ".":
-			continue
-		case "..":
-			resolved = filepath.Dir(resolved)
-			continue
-		}
-		candidate := filepath.Join(resolved, comp)
-		if target, lerr := filepath.EvalSymlinks(candidate); lerr == nil {
-			resolved = target
-			continue
-		}
-		if _, serr := os.Lstat(candidate); serr != nil {
-			return filepath.Join(append([]string{resolved}, parts[i:]...)...)
-		}
-		resolved = candidate
-	}
-	return resolved
-}
-
 // escapeHistoryWithSessionProvenance escapes a restored history for the model
 // copy. Turns before the session's divergence point came from a parent, whose
 // journal this session does not hold -- and a child mutation may reuse a parent's
@@ -201,8 +83,8 @@ func resolveStatePathComponents(abs string) string {
 // provenance its journal persists. divergenceTurn is expressed in the units of
 // the history being escaped, not the transcript's (see the caller's shift), so a
 // compacted fork keeps its own turns' provenance.
-func escapeHistoryWithSessionProvenance(history []schema.Turn, divergenceTurn int, origins map[string]steeringOrigin) []schema.Turn {
-	inherited := steeringOriginBoundary(divergenceTurn, len(history))
+func escapeHistoryWithSessionProvenance(history []schema.Turn, divergenceTurn int, origins map[string]conversation.SteeringOrigin) []schema.Turn {
+	inherited := conversation.InheritedTurns(divergenceTurn, len(history))
 	out := escapeNotesHistoryTurns(history[:inherited], nil)
 	return append(out, escapeNotesHistoryTurns(history[inherited:], origins)...)
 }
@@ -219,10 +101,9 @@ func escapeInheritedHistory(inherited []transcript.Entry) []schema.Turn {
 
 func escapeInheritedHistoryWithLimits(inherited []transcript.Entry, limits map[string]schema.ToolOutputLimit, store artifactStore) []schema.Turn {
 	entries := transcript.EntriesOf(inherited)
-	superseded := supersededDelegateAttentionIDs(entries)
-	turns, insertions := resumeHistoryIndexedWithSuperseded(entries, superseded)
-	turns = escapeNotesHistoryTurns(turns, nil)
-	return foldTranscriptGrepResults(turns, entries, superseded, insertions, true, limits, store)
+	recovered := conversation.Resume(entries, verifiedAttention(entries))
+	recovered.Turns = escapeNotesHistoryTurns(recovered.Turns, nil)
+	return foldTranscriptGrepResults(recovered, true, limits, store)
 }
 
 // initEnvContext constructs the session's environment-context collector and
@@ -239,14 +120,14 @@ func (s *Session) initEnvContext(persisted *envctx.State) {
 	} else {
 		probes.GitBranch = func(cwd string) string {
 			// Mirrors initSessionState's own skipGitSnapshot gate around
-			// snapshotGit: tests below the git-snapshot layer must not shell
+			// workspace.SnapshotGit: tests below the git-snapshot layer must not shell
 			// out here either, and this probe runs on every user turn (unlike
-			// snapshotGit, which runs once at session launch), so honoring the
+			// workspace.SnapshotGit, which runs once at session launch), so honoring the
 			// same knob matters more, not less.
 			if s.cfg.testOnly.skipGitSnapshot {
 				return ""
 			}
-			return snapshotGitBranch(s.currentEnv(), cwd)
+			return workspace.SnapshotGitBranch(s.currentEnv(), cwd, gitExecTimeout)
 		}
 	}
 	s.envCollector = envctx.NewCollector(probes)
@@ -539,7 +420,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	}
 	defer releaseConstructorApps(env, &initComplete)
 	jobClock := cfg.bindJobActivityClock(sessionID)
-	cfg.StateDir = canonicalStateDir(cfg.StateDir)
+	cfg.StateDir = schema.CanonicalStateDir(cfg.StateDir)
 	prepareSessionStateDirs(cfg)
 	clientMutations, err := newClientMutationStore(cfg.StateDir, sessionID)
 	if err != nil {
@@ -554,7 +435,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	cfg.spawn.inheritedContext = nil
 	s := &Session{
 		id:                  sessionID,
-		lockTracer:          &lockTracer{},
+		lockTracer:          &locktrace.Tracer{},
 		skillLifecycle:      schema.SkillLifecycleSnapshot{Inventory: make(map[string]schema.SkillInventoryEntry)},
 		cfg:                 cfg,
 		descendantEvent:     cfg.spawn.descendantEvent,
@@ -575,7 +456,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		hubWatchSignal:      make(chan struct{}),
 		stream:              newEventStream(256),
 		history:             []schema.Turn{},
-		announcements:       executionAnnouncements{startupPending: true},
+		announcements:       conversation.NewExecutionAnnouncements(),
 		sessionCtx:          sessCtx,
 		cancelFunc:          sessCancel,
 		clientMutations:     clientMutations,
@@ -633,7 +514,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 			}
 		}()
 	}
-	s.subagents = newSubagentManager(cfg.MaxRetainedTerminal, s.lockTracer)
+	s.subagents = newSubagentManager(s.lockTracer)
 	s.nameLocks()
 	newJM := newJobManager
 	if cfg.testOnly.noSyncJobStore || testSpeedIO(cfg) {
@@ -777,7 +658,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		}
 		// The recorded displays must stay readable as this child's: pin them
 		// without seeding drafts, which only eligible authoring roots get.
-		if err := inheritHTMLDisplays(s.stateDir, s.fork.parentID, s.id, inheritedContext, false); err != nil {
+		if err := branch.InheritHTMLDisplays(s.stateDir, s.fork.parentID, s.id, inheritedContext, false); err != nil {
 			_ = tw.Close()
 			return nil, fmt.Errorf("pin inherited HTML displays: %w", err)
 		}
@@ -912,7 +793,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 	ei := s.snapshotEnvironmentInfo(env)
 	ei.KnowledgeCutoff = s.profile.KnowledgeCutoff()
 	if !s.cfg.testOnly.skipGitSnapshot {
-		inRepo, branch, mod, untracked, commits, statusKnown, probeFailed := snapshotGit(s.sessionContext(), env, ei.WorkingDir)
+		inRepo, branch, mod, untracked, commits, statusKnown, probeFailed := workspace.SnapshotGit(s.sessionContext(), env, ei.WorkingDir, gitExecTimeout)
 		ei.GitSnapshotFailed = probeFailed
 		if inRepo {
 			ei.IsGitRepo = true
@@ -921,7 +802,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 			ei.GitUntrackedFiles = untracked
 			ei.GitStatusUnknown = !statusKnown
 			ei.GitRecentCommitTitles = commits
-			ei.GitOriginURL = gitOriginURL(s.sessionContext(), env, ei.WorkingDir)
+			ei.GitOriginURL = workspace.GitOriginURL(s.sessionContext(), env, ei.WorkingDir, gitExecTimeout)
 		}
 	}
 	s.envInfo = ei
@@ -1347,52 +1228,6 @@ func (s *Session) partitionModelFallbacks(profile *provider.Profile) (kept, drop
 		kept = append(kept, fbModel)
 	}
 	return kept, dropped
-}
-
-func modelFallbackEligible(err error, policy llm.RetryPolicy) bool {
-	// An unhealthy verdict settles the round: it indicts the provider's endpoint
-	// and transport, which every same-provider fallback entry shares. Decided
-	// here rather than left to llm.Classify, which would walk into the wrapped
-	// attempt error and land wherever that happens to classify.
-	if _, ok := errors.AsType[*llm.ProviderUnhealthyError](err); ok {
-		return false
-	}
-	// A response discarded by the per-response tool-call cap indicts the shape
-	// of that one response. Replaying the same request against a fallback model
-	// would let the runaway loose again.
-	if _, ok := errors.AsType[*responseToolCallLimitError](err); ok {
-		return false
-	}
-	switch llm.Classify(err) {
-	case llm.ErrorClassPermanent:
-		return true
-	case llm.ErrorClassRetryable:
-		return retryLoopDeclined(err, policy)
-	default:
-		return false
-	}
-}
-
-// retryLoopDeclined reports whether the retry chain refused to retry err at all
-// because the server asked for a longer wait than the backoff cap allows.
-//
-// Attempt-counted policies retain the unified-llm-spec refusal for a long
-// Retry-After. Wall-budgeted rate limits deliberately honor the provider's
-// longer wait in llm.retry_util, so they must not be redirected to a fallback
-// immediately by this helper.
-func retryLoopDeclined(err error, policy llm.RetryPolicy) bool {
-	if policy.WallBudgetedRateLimit(err) {
-		return false
-	}
-	if policy.MaxDelay <= 0 {
-		return false
-	}
-	var le llm.Error
-	if !errors.As(err, &le) {
-		return false
-	}
-	retryAfter := le.RetryAfter()
-	return retryAfter != nil && *retryAfter > policy.MaxDelay
 }
 
 // sandboxWrapper returns the session's kernel sandbox wrapper when its execution

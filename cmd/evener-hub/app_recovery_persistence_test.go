@@ -3,8 +3,11 @@ package hub
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,6 +20,15 @@ import (
 	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/rendezvous"
 )
+
+func loadRecoveryLocks(t *testing.T, root string) *hubcore.ResumeLocks {
+	t.Helper()
+	locks, err := hubcore.NewPersistentResumeLocks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return locks
+}
 
 type durableRecoveryProcess struct {
 	beforeKill   func() error
@@ -84,13 +96,13 @@ func TestHubRecoveryRequirementSurvivesRecreation(t *testing.T) {
 				}
 				return process, nil
 			})
-			hub := newHubRPCTestServer(t, cfg)
-			defer hub.Close()
-			client := dialHubRPC(t, hub)
-			defer client.Close()
-			if _, err := client.Initialize(t.Context(), appwire.InitializeParams{}); err != nil {
-				t.Fatal(err)
+			openHub := func() (*httptest.Server, *appwire.Client) {
+				t.Helper()
+				hub := newHubRPCTestServer(t, cfg)
+				t.Cleanup(hub.Close)
+				return hub, dialHubRPCInitializedContext(t.Context(), t, hub)
 			}
+			hub, client := openHub()
 			err := client.Request(t.Context(), appwire.MethodEvenerThreadForceStop, appwire.ThreadForceStopParams{Ref: ref}, nil)
 			client.Close()
 			hub.Close()
@@ -106,13 +118,7 @@ func TestHubRecoveryRequirementSurvivesRecreation(t *testing.T) {
 
 			// Recreate from the same disk root, without sharing the WebServer's locks.
 			cfg.Roster = hubcore.NewRoster(cfg.RunDir, nil)
-			hub = newHubRPCTestServer(t, cfg)
-			defer hub.Close()
-			client = dialHubRPC(t, hub)
-			defer client.Close()
-			if _, err := client.Initialize(t.Context(), appwire.InitializeParams{}); err != nil {
-				t.Fatal(err)
-			}
+			hub, client = openHub()
 			read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref, IncludeTurns: true})
 			if err != nil {
 				t.Fatal(err)
@@ -133,10 +139,7 @@ func TestHubRecoveryRequirementSurvivesRecreation(t *testing.T) {
 				if *resumes != 0 {
 					t.Fatalf("unconfirmed replacement launches=%d", *resumes)
 				}
-				persisted, err := hubcore.NewPersistentResumeLocks(cfg.HubStateRoot)
-				if err != nil {
-					t.Fatal(err)
-				}
+				persisted := loadRecoveryLocks(t, cfg.HubStateRoot)
 				if state := persisted.RecoveryState(sessionID); !state.ResumeRequired || state.ExitConfirmed || state.ResumeSessionID != sessionID {
 					t.Fatalf("failed termination lost unconfirmed recovery: %+v", state)
 				}
@@ -148,10 +151,7 @@ func TestHubRecoveryRequirementSurvivesRecreation(t *testing.T) {
 				if err := client.Request(t.Context(), appwire.MethodEvenerThreadForceStop, appwire.ThreadForceStopParams{Ref: ref}, nil); err != nil {
 					t.Fatal(err)
 				}
-				persisted, err = hubcore.NewPersistentResumeLocks(cfg.HubStateRoot)
-				if err != nil {
-					t.Fatal(err)
-				}
+				persisted = loadRecoveryLocks(t, cfg.HubStateRoot)
 				if state := persisted.RecoveryState(sessionID); !state.ResumeRequired || !state.ExitConfirmed || state.ResumeSessionID != sessionID {
 					t.Fatalf("verified exit was not durable: %+v", state)
 				}
@@ -159,11 +159,7 @@ func TestHubRecoveryRequirementSurvivesRecreation(t *testing.T) {
 					t.Fatal(err)
 				}
 				client.Close()
-				client = dialHubRPC(t, hub)
-				defer client.Close()
-				if _, err := client.Initialize(t.Context(), appwire.InitializeParams{}); err != nil {
-					t.Fatal(err)
-				}
+				client = dialHubRPCInitializedContext(t.Context(), t, hub)
 			}
 			if outcome == "clear write failed" {
 				restore := obstructRecoveryDirectory(t, cfg.HubStateRoot)
@@ -174,13 +170,7 @@ func TestHubRecoveryRequirementSurvivesRecreation(t *testing.T) {
 				client.Close()
 				hub.Close()
 				cfg.Roster = hubcore.NewRoster(cfg.RunDir, nil)
-				hub = newHubRPCTestServer(t, cfg)
-				defer hub.Close()
-				client = dialHubRPC(t, hub)
-				defer client.Close()
-				if _, err := client.Initialize(t.Context(), appwire.InitializeParams{}); err != nil {
-					t.Fatal(err)
-				}
+				hub, client = openHub()
 				read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref})
 				if err != nil {
 					t.Fatal(err)
@@ -206,13 +196,7 @@ func TestHubRecoveryRequirementSurvivesRecreation(t *testing.T) {
 			hub.Close()
 
 			cfg.Roster = hubcore.NewRoster(cfg.RunDir, nil)
-			hub = newHubRPCTestServer(t, cfg)
-			defer hub.Close()
-			client = dialHubRPC(t, hub)
-			defer client.Close()
-			if _, err := client.Initialize(t.Context(), appwire.InitializeParams{}); err != nil {
-				t.Fatal(err)
-			}
+			_, client = openHub()
 			read, err = client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref})
 			if err != nil {
 				t.Fatal(err)
@@ -249,4 +233,44 @@ func obstructRecoveryDirectory(t *testing.T, root string) func() {
 	}
 	t.Cleanup(restore)
 	return restore
+}
+
+func TestWebRejectsRequestsWhenRecoveryAuthorityCannotLoad(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "recovery"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "recovery", "state.json"), []byte("corrupt"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	web := NewWebServer(hubcore.WebConfig{HubStateRoot: root})
+	response := httptest.NewRecorder()
+	web.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status=%d, want unavailable before request admission", response.Code)
+	}
+}
+
+func TestForceStopRejectsUncommittedRecoveryIntent(t *testing.T) {
+	root := t.TempDir()
+	locks := loadRecoveryLocks(t, root)
+	if err := os.WriteFile(filepath.Join(root, "recovery"), []byte("not a directory"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runDir := t.TempDir()
+	entry := rendezvous.Entry{PID: 4242, SessionID: "saved", ThreadID: "saved", StateDir: t.TempDir(), StartedAt: time.Now()}
+	writeRendezvous(t, runDir, entry)
+	var events []string
+	cfg := hubcore.WebConfig{RunDir: runDir, ResumeLocks: locks, DaemonProcesses: forceStopControllerFunc(func(daemonprocess.Target) (daemonprocess.Process, error) {
+		return &forceStopProcess{events: &events}, nil
+	})}
+	if err := forceStopThread(t.Context(), cfg, appwire.ThreadForceStopParams{Ref: "local:saved"}, nil); err == nil {
+		t.Fatal("stop succeeded without committed recovery intent")
+	}
+	if !reflect.DeepEqual(events, []string{"close"}) {
+		t.Fatalf("uncommitted stop process events=%v", events)
+	}
+	if state := locks.RecoveryState("saved"); state.ResumeRequired || state.Stopping != 0 {
+		t.Fatalf("uncommitted recovery=%+v", state)
+	}
 }

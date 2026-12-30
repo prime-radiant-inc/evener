@@ -2,14 +2,11 @@ package agent
 
 import (
 	"primeradiant.com/evener/agent/activitybound"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/schema"
 )
 
 type internalTranscriptInputKey struct{}
-
-func humanTranscriptAuthorship() *schema.TranscriptAuthorship {
-	return &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorHuman}}
-}
 
 func turnActor(actor schema.SessionActor) *schema.SessionActor {
 	if actor == (schema.SessionActor{}) {
@@ -26,29 +23,7 @@ func setInputAuthor(turn *schema.Turn, actor schema.SessionActor) {
 		}}
 		return
 	}
-	turn.Authorship = humanTranscriptAuthorship()
-}
-
-func inheritedTranscriptAuthorship(a *schema.TranscriptAuthorship) *schema.TranscriptAuthorship {
-	cloned := a.Clone()
-	if cloned == nil {
-		cloned = &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorUnknown}}
-	}
-	cloned.Inherited = true
-	return cloned
-}
-
-// isAgentAuthoredInput reports whether turn is an input recorded as written by
-// an agent rather than by the person: a delegate's first assignment, a fork's
-// carried input, an input relayed from an agent session. Absent authorship
-// means the author is unknown, not an agent, and a fork copies an unstamped
-// turn as unknown and inherited ("Original transcript authors",
-// docs/product/history-content.md), so neither counts. A nil authorship and an
-// unknown one are therefore the person's input on both surfaces that read
-// this: replay keeps the bytes as written, and an ask boundary settles on the
-// turn as a reply.
-func isAgentAuthoredInput(turn schema.Turn) bool {
-	return turn.Authorship != nil && turn.Authorship.Author.Kind == schema.TranscriptAuthorAgent
+	turn.Authorship = conversation.HumanTranscriptAuthorship()
 }
 
 // Call before session/transcript leaf locks. The descriptor's physical store

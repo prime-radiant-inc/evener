@@ -22,6 +22,8 @@ When changing how the browser reads, stores, syncs or sends data, update the [br
 
 Before adding or changing tests, read [docs/developing-evener/testing.md](docs/developing-evener/testing.md) (and [docs/developing-evener/web-testing.md](docs/developing-evener/web-testing.md) for frontend unit and Playwright E2E tests). Never assert on human-readable phrasing: no test may match copy, labels, or error messages against hardcoded strings or constants imported from the code. Assert behavior instead (see [Copy Is Not a Test Oracle](docs/developing-evener/testing.md#copy-is-not-a-test-oracle)).
 
+Whenever you touch a test, clean up its setup and extend the suite that owns the behavior. Don't dedicate a file to a single case. Follow [Test File Layout](docs/developing-evener/testing.md#test-file-layout) for grouping, isolation and verification.
+
 Default tests must be deterministic. Keep `make test` and `go test ./...` independent of provider credentials, network access, quota, current model behavior, and ambient machine state:
 
 - **Evener plumbing:** use a scripted provider at the LLM boundary and exercise real Evener code below it.
@@ -54,7 +56,7 @@ Before changing `cmd/evener-hub/frontend` or `appwire-client/typescript`, read [
 
 ## Agent workflow budget
 
-- **Review.** Run `par` on the finished change before opening a PR (re-running up to 2 rounds on code until clean, or using the remote-host substitute stack in [pr-shepherding.md](docs/developing-evener/pr-shepherding.md#pre-pr-quality-and-skills) when local tools are absent). After the PR is open, RoboRev is the review; skip reviewer fan-out on each round.
+- **Review.** Run `par` on the finished change before opening a PR (re-running up to 2 rounds on code until clean, or using the missing-tool substitute stack in [pr-shepherding.md](docs/developing-evener/pr-shepherding.md#pre-pr-quality-and-skills) when local tools are absent). After the PR is open, RoboRev is the review; skip reviewer fan-out on each round.
 - **Spec review.** A spec judged ready stays ready unless implementation reveals a defect in it. Three spec-review rounds without convergence go to Jesse.
 - **Duplicate delegates.** Check running delegates for one already working on the same question or commit before starting another.
 - **Polling and servers.** Avoid `sleep` and polling loops, and give any server or loop you start a time bound.
@@ -70,4 +72,4 @@ Before submitting, pushing, shepherding, or enqueuing a PR, read [docs/developin
 - Run `/simplify-code` before opening a PR (or its substitute in [pr-shepherding.md](docs/developing-evener/pr-shepherding.md#pre-pr-quality-and-skills) when absent) and use `/shepherd-pr` while shepherding it.
 - Batch each review round into one push and one background settle wait, inspect RoboRev's combined review comment and (when the local CLI is installed) `roborev list --open`, triage findings red-test-first with evidence, and drop cosmetic, speculative, and un-reproduced non-blocking findings by default; file an issue only for a verified, reachable defect or concrete operational cost after checking open issues for duplicates.
 - The issue-filing bar applies to every review source (`par`, `/simplify-code`, and RoboRev). Never open a public GitHub issue for a defect in code not yet merged to `main`; record deferred non-security branch findings in the PR body and file post-merge only if still live on `main`, and send exploitable security findings privately to the developer, including while a fix is pending.
-- Use the merge queue (`scripts/ops/merge-enqueue.sh`) automatically for clean ordinary PRs rather than bare `gh pr merge --squash` (honoring the must-ask gates in [pr-shepherding.md](docs/developing-evener/pr-shepherding.md#merging-through-the-merge-queue)), spawn a parallel root-cause lane when the same ambient base flake drops a green PR repeatedly, ask Jesse before any `--admin` override or queue-jump, and branch post-squash follow-ups from `origin/main`.
+- Use the merge queue (`scripts/ops/merge-enqueue.sh`) automatically for clean ordinary PRs rather than bare `gh pr merge --squash` (honoring the Draft hold and must-ask gates in [pr-shepherding.md](docs/developing-evener/pr-shepherding.md#merging-through-the-merge-queue)), spawn a parallel root-cause lane when the same ambient base flake drops a green PR repeatedly, ask Jesse before any `--admin` override or queue-jump, and branch post-squash follow-ups from `origin/main`.

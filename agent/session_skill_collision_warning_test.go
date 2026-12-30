@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/llm"
 )
 
@@ -86,7 +87,7 @@ func TestSkillCollision_WarnsOnceOnGenuineActivation(t *testing.T) {
 		t.Run(route, func(t *testing.T) {
 			sess, winner, loser := newCollisionSession(t)
 			for _, invocationID := range []string{"inv-1", "inv-2"} {
-				batch, err := sess.prepareSkillActivations(context.Background(), []skillInvocation{{
+				batch, err := sess.prepareSkillActivations(context.Background(), []skillstate.Invocation{{
 					Name:         "dup",
 					Route:        route,
 					InvocationID: invocationID,
@@ -110,7 +111,7 @@ func TestSkillCollision_BackgroundReloadDoesNotWarn(t *testing.T) {
 	for _, route := range []string{"role_preload", "auto_disclosure"} {
 		t.Run(route, func(t *testing.T) {
 			sess, winner, _ := newCollisionSession(t)
-			batch, err := sess.prepareSkillActivations(context.Background(), []skillInvocation{{
+			batch, err := sess.prepareSkillActivations(context.Background(), []skillstate.Invocation{{
 				Name:         "dup",
 				Route:        route,
 				InvocationID: "inv-1",
@@ -144,7 +145,7 @@ func TestSkillCollision_SummarizesEveryShadowedSource(t *testing.T) {
 	winner := filepath.Join(extraSkills, "dup", "SKILL.md")
 	userLoser := filepath.Join(loserRoot, "skills", "dup", "SKILL.md")
 	projectLoser := filepath.Join(root, "skills", "dup", "SKILL.md")
-	if _, err := sess.prepareSkillActivations(context.Background(), []skillInvocation{{
+	if _, err := sess.prepareSkillActivations(context.Background(), []skillstate.Invocation{{
 		Name:         "dup",
 		Route:        "user_slash",
 		InvocationID: "inv-1",
@@ -164,7 +165,7 @@ func TestSkillCollision_SummarizesEveryShadowedSource(t *testing.T) {
 
 func TestSkillCollision_WarnsWhenControlsDenyTheSelectedCopy(t *testing.T) {
 	sess, winner, loser := newCollisionSessionWithWinnerBody(t, "---\nname: dup\ndescription: fixture\nuser-invocable: false\n---\nBODY\n")
-	_, err := sess.prepareSkillActivations(context.Background(), []skillInvocation{{
+	_, err := sess.prepareSkillActivations(context.Background(), []skillstate.Invocation{{
 		Name:         "dup",
 		Route:        "user_slash",
 		InvocationID: "inv-1",
@@ -214,7 +215,7 @@ func TestSkillCollision_PluginManifestCollisionIsNotADisplacement(t *testing.T) 
 	}
 
 	for _, invocationID := range []string{"inv-1", "inv-2"} {
-		batch, err := sess.prepareSkillActivations(context.Background(), []skillInvocation{{
+		batch, err := sess.prepareSkillActivations(context.Background(), []skillstate.Invocation{{
 			Name:         "dup",
 			Route:        "user_slash",
 			InvocationID: invocationID,

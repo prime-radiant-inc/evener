@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -43,16 +44,7 @@ func (jm *jobManager) snapshotWatchSendFrame(d watchSendDelivery) watchSendDeliv
 		SessionID: jm.sessionID,
 		Data:      d.eventData,
 	}, d.triggerProvenance, d.hubObservation)
-	if d.rosterPayload != "" {
-		d.frame += d.rosterPayload
-	} else {
-		if d.rosterInitial {
-			d.frame += "roster_initial: true\n"
-		}
-		if d.rosterResync {
-			d.frame += rosterRecoveryFrame
-		}
-	}
+	d.frame += d.rosterPayload
 	if notice := selfInfluenceNotice(d.selfInfluence, d.gradientDepth, d.truncated); notice != "" {
 		d.frame = notice + "\n" + d.frame
 	}
@@ -82,29 +74,7 @@ func (jm *jobManager) supersededFireStillCountsLocked(deliveryID string) bool {
 	if deliveryID == "" {
 		return true
 	}
-	if jm.watchSendDeliveredLocked(deliveryID) {
-		return true
-	}
-	if _, transcribed := jm.transcribedWatchSends[deliveryID]; transcribed {
-		return true
-	}
-	return jm.watchSendHeldLocked(deliveryID)
-}
-
-// watchSendHeldLocked reports whether a delivery is held by anything that can
-// still settle it: in flight under a claim, taken by the receiver with its
-// settle outstanding, or handed to the settlement retry. The supersession hold
-// and the settleability question both read these, so another kind of hold goes
-// here rather than into each caller. The caller must hold jm.mu.
-func (jm *jobManager) watchSendHeldLocked(deliveryID string) bool {
-	if _, delivering := jm.deliveringWatchSends[deliveryID]; delivering {
-		return true
-	}
-	if _, unsettled := jm.unsettledWatchSends[deliveryID]; unsettled {
-		return true
-	}
-	_, retrying := jm.stableWatchSettlementRetries[deliveryID]
-	return retrying
+	return jm.watchSendDeliveredLocked(deliveryID) || jm.watchSends.Transcribed(deliveryID) || jm.watchSends.Held(deliveryID)
 }
 
 // recordWatchSend persists a fired send as pending and returns its state.
@@ -134,8 +104,8 @@ func (jm *jobManager) recordWatchSend(d watchSendDelivery, terminalEvents ...[]j
 	}
 	target, terr := resolveWatchSendTarget(d.send.To, d.watchedIdentity)
 	notificationJobID := ""
-	if jobID, delegateID, ok := watchFrameJob(d.eventData); ok {
-		d.frame = appendWatchFrameJobRead(d.frame, jobID)
+	if jobID, delegateID, ok := watch.FrameJob(d.eventData); ok {
+		d.frame = watch.AppendFrameJobRead(d.frame, jobID)
 		notificationJobID = jobID
 		_ = delegateID
 	}
@@ -226,7 +196,7 @@ func (jm *jobManager) recordWatchSends(deliveries []watchSendDelivery) (tokens [
 		// recorded send, or the frame stalls until unrelated activity. The error
 		// is returned beside the token or kick below.
 		recorded = true
-		if state.Key.ResolvedSendTo == runtimeMessageAliasCaller {
+		if state.Key.ResolvedSendTo == watch.Caller {
 			tokens = append(tokens, delivery.WatchSendTokenNotification("", state))
 		}
 	}
@@ -260,16 +230,6 @@ func (jm *jobManager) watchSendState(d watchSendDelivery, resolvedSendTo string)
 		StableReceiver:           d.cfg.stableReceiver,
 		SelfInfluenceDepth:       d.fuseDepth,
 		EndNotice:                d.endNotice,
-	}
-}
-
-// watchTargetSessionID resolves a delegate target to its child session.
-func watchFrameJob(data events.EventData) (jobID, delegateID string, ok bool) {
-	switch d := data.(type) {
-	case events.JobFinishedData:
-		return d.JobID, d.DelegateID, d.JobID != ""
-	default:
-		return "", "", false
 	}
 }
 
@@ -467,22 +427,13 @@ func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.Wa
 func (jm *jobManager) hasUnsettledWatchSend(deliveryID string) bool {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	_, accepted := jm.unsettledWatchSends[deliveryID]
-	return accepted
+	return jm.watchSends.Unsettled(deliveryID)
 }
 
 func (jm *jobManager) noteUnsettledWatchSend(cfg *watchConfig, state jobstore.WatchSendState, unarmed bool) {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	// A frame whose receipt is gone was retired meanwhile (its watch cleared
-	// or the frame dropped); nothing would ever clear a note for it.
-	if _, held := jm.stableWatchReceipts[state.DeliveryID]; !held {
-		return
-	}
-	if jm.unsettledWatchSends == nil {
-		jm.unsettledWatchSends = make(map[string]pendingWatchSendDelivery)
-	}
-	jm.unsettledWatchSends[state.DeliveryID] = pendingWatchSendDelivery{cfg: cfg, state: state, unarmed: unarmed}
+	jm.watchSends.NoteUnsettled(watch.Settlement[*watchConfig]{Config: cfg, State: state, Unarmed: unarmed})
 }
 
 // armAcceptedStableWatchFrame arms the attention of a frame the receiver has
@@ -827,7 +778,7 @@ func (jm *jobManager) planWatchSendPending(state jobstore.WatchSendState, d watc
 		previous := *existing
 		record.previous = &previous
 		if d.watchTarget == hubRosterWatchKey {
-			state.Frame = mergeHubRosterFrames(existing.Frame, state.Frame)
+			state.Frame = watch.MergeRosterFrames(existing.Frame, state.Frame)
 		}
 		state.CoalescedCount = existing.CoalescedCount + 1
 		state.CreatedAt = existing.CreatedAt
@@ -844,7 +795,7 @@ func (jm *jobManager) planWatchSendPending(state jobstore.WatchSendState, d watc
 			// the fuse would then count one fewer delivered ancestor than
 			// reality. The claim is released once the replacement is
 			// published, or when the persist fails.
-			if jm.claimWatchSendDeliveryLocked(existing.DeliveryID) {
+			if jm.watchSends.Claim(existing.DeliveryID) {
 				record.reservedDelivery = existing.DeliveryID
 				// Prune a private copy: existing is the published pending frame,
 				// and a replacement that never reaches the store must leave it
@@ -932,7 +883,7 @@ func (jm *jobManager) releaseWatchSendReservation(record watchSendPendingRecord)
 	jm.releaseWatchSendDeliveryClaim(record.reservedDelivery)
 	jm.mu.Lock()
 	if !jm.conditionFrameCanSettleLocked(record.cfg, record.reservedDelivery) {
-		delete(record.cfg.conditionFrames, record.reservedDelivery)
+		record.cfg.accounting.DiscardFrame(record.reservedDelivery)
 	}
 	jm.mu.Unlock()
 }
@@ -948,14 +899,9 @@ func (jm *jobManager) settleReplacedTranscribedFrameLocked(cfg *watchConfig, rep
 	if replaced == nil || replaced.DeliveryID == "" {
 		return
 	}
-	if _, transcribed := jm.transcribedWatchSends[replaced.DeliveryID]; !transcribed {
+	if !jm.watchSends.MarkReplacedTranscribed(replaced.DeliveryID) {
 		return
 	}
-	if jm.deliveredWatchSendIDs == nil {
-		jm.deliveredWatchSendIDs = make(map[string]struct{})
-	}
-	jm.deliveredWatchSendIDs[replaced.DeliveryID] = struct{}{}
-	delete(jm.transcribedWatchSends, replaced.DeliveryID)
 	jm.countWatchDeliveryLocked(cfg)
 	jm.settleConditionFrameLocked(cfg, replaced.DeliveryID)
 }
@@ -987,12 +933,9 @@ func (jm *jobManager) storeWatchSendPendingRecord(record watchSendPendingRecord,
 	if current == nil {
 		cfg.pendingOrder = append(cfg.pendingOrder, record.key)
 	} else if replaced := current.DeliveryID; replaced != "" && replaced != record.persisted.DeliveryID {
-		if _, delivering := jm.deliveringWatchSends[replaced]; delivering {
-			if jm.supersededWatchSends == nil {
-				jm.supersededWatchSends = make(map[string]struct{})
-			}
-			jm.supersededWatchSends[replaced] = struct{}{}
-		} else if !jm.retryUnsettledWatchSendLocked(replaced) {
+		if jm.watchSends.Claimed(replaced) {
+			jm.watchSends.MarkSuperseded(replaced)
+		} else if !jm.watchSends.HandUnsettledToRetry(replaced) {
 			// A caller frame already in the receiver's transcript has no token
 			// left to retry it once this frame replaces its pending state, so
 			// the replacement settles its in-memory accounting here. Its
@@ -1008,7 +951,7 @@ func (jm *jobManager) storeWatchSendPendingRecord(record watchSendPendingRecord,
 	// condition marker goes unless a delivery claim or the settlement retry
 	// still owes it a settle.
 	if current != nil && current.DeliveryID != persisted.DeliveryID && !jm.conditionFrameCanSettleLocked(cfg, current.DeliveryID) {
-		delete(cfg.conditionFrames, current.DeliveryID)
+		cfg.accounting.DiscardFrame(current.DeliveryID)
 	}
 	if detached || cfg.rejectingDelivery || jm.closing {
 		jm.rememberDetachedPendingLocked(cfg)
@@ -1309,7 +1252,7 @@ func watchSendKeyMatchesWatchKey(pending jobstore.WatchSendKey, key watchKey) bo
 	if key.SendTo == "" || pending.ResolvedSendTo == key.SendTo {
 		return true
 	}
-	return key.SendTo == runtimeMessageAliasWatched &&
+	return key.SendTo == watch.Watched &&
 		pending.ResolvedWatchedIdentity != "" &&
 		pending.ResolvedSendTo == pending.ResolvedWatchedIdentity
 }
@@ -1327,7 +1270,7 @@ func watchConfigMatchesWatchKey(cfg *watchConfig, key watchKey) bool {
 	if key.SendTo == "" {
 		return true
 	}
-	if key.SendTo == runtimeMessageAliasWatched {
+	if key.SendTo == watch.Watched {
 		return true
 	}
 	return watchConfigSendToMatchesWatchKey(cfg, key)
@@ -1461,9 +1404,6 @@ func (jm *jobManager) appendWatchSendPendingState(cfg *watchConfig, state jobsto
 type pendingWatchSendDelivery struct {
 	cfg   *watchConfig
 	state jobstore.WatchSendState
-	// unarmed marks a settlement retry for a frame the receiver took whose
-	// attention arm failed: the retry arms it before acknowledging it.
-	unarmed bool
 }
 
 // drainJobManagerWatchSends drains jm through the session that owns jm. The
@@ -1481,7 +1421,7 @@ func (s *Session) drainJobManagerWatchSends(ctx context.Context, jm *jobManager,
 	}
 	for _, pending := range jm.pendingWatchSendDeliveries() {
 		target := pending.state.Key.ResolvedSendTo
-		if target == runtimeMessageAliasCaller {
+		if target == watch.Caller {
 			// Caller sends render on the OWNING session's own rail. Tokens are
 			// enqueued at observation time; this re-token covers restored /
 			// crash-recovered pendings. Duplicates are harmless (render-by-key +
@@ -1556,7 +1496,7 @@ func (jm *jobManager) hasLiveUnfiredWatchOnTarget(jobID string) bool {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	for key, cfg := range jm.watches {
-		if key.Target == jobID && cfg.conditionFires == 0 {
+		if key.Target == jobID && cfg.accounting.Matches() == 0 {
 			return true
 		}
 	}
@@ -1569,7 +1509,7 @@ func (jm *jobManager) hasLiveUnfiredWatchOnTarget(jobID string) bool {
 func (jm *jobManager) hasPendingWatchSends() bool {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	if len(jm.stableWatchSettlementRetries) != 0 || jm.stableWatchSettlementRetrying {
+	if jm.watchSends.HasPendingRetries() {
 		return true
 	}
 	for _, cfg := range jm.watches {
@@ -1586,12 +1526,12 @@ func (jm *jobManager) hasPendingWatchSends() bool {
 }
 
 func resolveWatchSendTarget(target, watchedJobID string) (string, error) {
-	if target != runtimeMessageAliasWatched {
+	if target != watch.Watched {
 		return target, nil
 	}
 	// New watch configurations reject the watched alias. Keep resolution here
 	// so historical pending sends can still be folded, drained, or cleared.
-	if watchedJobID == "" || isWatchSessionTarget(watchedJobID) {
+	if watchedJobID == "" || watch.IsSessionTarget(watchedJobID) {
 		return "", errors.New("watched_unresolved")
 	}
 	return watchedJobID, nil

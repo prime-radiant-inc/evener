@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -122,7 +123,9 @@ func TestClassifySelfInfluenceLocked(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			jm.mu.Lock()
-			jm.deliveredWatchSendIDs = tc.delivered
+			for id := range tc.delivered {
+				jm.watchSends.MarkDelivered(id)
+			}
 			got := jm.classifySelfInfluenceLocked(tc.cfg, tc.p)
 			jm.mu.Unlock()
 			if got != tc.want {
@@ -140,7 +143,7 @@ func TestClassifySelfInfluenceLocked(t *testing.T) {
 func TestRecordWatchSendRunawayFuse(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	installWatchBelowValidation(t, jm, watchArgs{Target: "caller", Events: []string{"assistant.message"}, Send: &watchSendArgs{To: "dlg_obs"}})
+	installWatchBelowValidation(t, jm, watch.Request{Target: "caller", Events: []string{"assistant.message"}, Send: &watch.Send{To: "dlg_obs"}})
 	cfg := onlyWatchConfigForTest(t, jm)
 
 	build := func(fuseDepth int) watchSendDelivery {
@@ -265,7 +268,7 @@ func TestSelfInfluenceNotice(t *testing.T) {
 func TestSnapshotWatchSendFrameAddsSelfInfluenceNotice(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	installWatchBelowValidation(t, jm, watchArgs{Target: "caller", Events: []string{"assistant.message"}, Send: &watchSendArgs{To: "dlg_obs"}})
+	installWatchBelowValidation(t, jm, watch.Request{Target: "caller", Events: []string{"assistant.message"}, Send: &watch.Send{To: "dlg_obs"}})
 	cfg := onlyWatchConfigForTest(t, jm)
 
 	build := func() watchSendDelivery {
@@ -308,7 +311,7 @@ func TestSnapshotWatchSendFrameAddsSelfInfluenceNotice(t *testing.T) {
 func TestRecordWatchSendRunawayFuseSeesCoalescedDepth(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	installWatchBelowValidation(t, jm, watchArgs{Target: "caller", Events: []string{"assistant.message"}, Send: &watchSendArgs{To: "dlg_obs"}})
+	installWatchBelowValidation(t, jm, watch.Request{Target: "caller", Events: []string{"assistant.message"}, Send: &watch.Send{To: "dlg_obs"}})
 	cfg := onlyWatchConfigForTest(t, jm)
 
 	// Half the threshold of delivered priors on each branch, disjoint IDs.
@@ -319,7 +322,7 @@ func TestRecordWatchSendRunawayFuseSeesCoalescedDepth(t *testing.T) {
 		for i := range half {
 			id := prefix + string(rune('0'+i))
 			p.Chain = append(p.Chain, provenance.Entry{Kind: "watch", WatchID: cfg.watchID, WatchGeneration: cfg.generation, DeliveryID: id})
-			jm.deliveredWatchSendIDs[id] = struct{}{}
+			jm.watchSends.MarkDelivered(id)
 		}
 		jm.mu.Unlock()
 		return p
@@ -381,12 +384,12 @@ func TestClassifySelfInfluenceRecreatedWatchStartsFresh(t *testing.T) {
 	t.Parallel()
 	// Built fresh per call: configureWatch writes through args.Send, and the
 	// subtests run in parallel.
-	newArgs := func() watchArgs {
-		return watchArgs{
+	newArgs := func() watch.Request {
+		return watch.Request{
 			Target: "caller",
 			Events: []string{"job.notification"},
 			Note:   "v1",
-			Send:   &watchSendArgs{To: runtimeMessageAliasCaller},
+			Send:   &watch.Send{To: watch.Caller},
 		}
 	}
 	recreates := map[string]func(t *testing.T, jm *jobManager, oldID string){
@@ -436,7 +439,7 @@ func TestClassifySelfInfluenceRecreatedWatchStartsFresh(t *testing.T) {
 			}
 			jm.mu.Lock()
 			for _, id := range []string{"wd_old1", "wd_old2", "wd_new1"} {
-				jm.deliveredWatchSendIDs[id] = struct{}{}
+				jm.watchSends.MarkDelivered(id)
 			}
 			got := jm.classifySelfInfluenceLocked(cfg, p)
 			jm.mu.Unlock()
@@ -520,7 +523,7 @@ func TestRecordWatchSendRunawayFuseSeesEveryExchangeAcrossCoalescing(t *testing.
 
 	t.Run("loose receiver", func(t *testing.T) {
 		jm := newTestJM(t)
-		installWatchBelowValidation(t, jm, watchArgs{Target: "caller", Events: []string{"assistant.message"}, Send: &watchSendArgs{To: "dlg_obs"}})
+		installWatchBelowValidation(t, jm, watch.Request{Target: "caller", Events: []string{"assistant.message"}, Send: &watch.Send{To: "dlg_obs"}})
 		cfg := onlyWatchConfigForTest(t, jm)
 		deliverHead := func() *provenance.Causal {
 			pending := jm.pendingWatchSendDeliveries()

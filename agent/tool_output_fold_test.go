@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -385,7 +387,7 @@ func TestToolOutputFold_ExpandHistoryReplayRespectsConsumptionBoundary(t *testin
 	}
 
 	previews := map[string]string{"tc1": "FULL_PREVIEW_BODY"}
-	beforeMsgs, uncachedBefore := overlayPendingToolPreviewsMessages(expandHistory(turns, replayScope{}), turns, previews)
+	beforeMsgs, uncachedBefore := overlayPendingToolPreviewsMessages(replay.Expand(turns, replay.Scope{}), turns, previews)
 	if uncachedBefore != 1 {
 		t.Fatalf("unconsumed uncachedBefore = %d, want 1", uncachedBefore)
 	}
@@ -398,7 +400,7 @@ func TestToolOutputFold_ExpandHistoryReplayRespectsConsumptionBoundary(t *testin
 		AcceptedReply: true,
 		Message:       llm.Assistant("inspected"),
 	})
-	afterMsgs, uncachedAfter := overlayPendingToolPreviewsMessages(expandHistory(consumedTurns, replayScope{}), consumedTurns, previews)
+	afterMsgs, uncachedAfter := overlayPendingToolPreviewsMessages(replay.Expand(consumedTurns, replay.Scope{}), consumedTurns, previews)
 	if uncachedAfter != 0 {
 		t.Fatalf("consumed uncachedAfter = %d, want 0", uncachedAfter)
 	}
@@ -412,38 +414,12 @@ func TestToolOutputFold_ExpandHistoryReplayRespectsConsumptionBoundary(t *testin
 		AcceptedReply: false,
 		Message:       llm.Assistant("partial pause_turn prose"),
 	})
-	pausedMsgs, uncachedPaused := overlayPendingToolPreviewsMessages(expandHistory(pausedTurns, replayScope{}), pausedTurns, previews)
+	pausedMsgs, uncachedPaused := overlayPendingToolPreviewsMessages(replay.Expand(pausedTurns, replay.Scope{}), pausedTurns, previews)
 	if uncachedPaused != 2 {
 		t.Fatalf("paused uncachedPaused = %d, want 2 (tool + partial assistant)", uncachedPaused)
 	}
 	if got := pausedMsgs[2].Content[0].ToolResult.Content; got != "FULL_PREVIEW_BODY" {
 		t.Fatalf("pause_turn / unaccepted text prematurely folded preview to %v", got)
-	}
-}
-
-func TestToolOutputFold_PreviewStaysWithin32KiBOnLongSingleLine(t *testing.T) {
-	t.Parallel()
-	raw := strings.Repeat("A", 40_000)
-	footer := `[exit 0 · output windowed · read_transcript(transcript_ref="job:job_0123456789abcdef_0123456789ab")]`
-	got := formatOneTurnPreview(raw, int64(len(raw)), 0, "job:job_0123456789abcdef_0123456789ab", footer)
-	if len(got) > oneTurnPreviewItemMaxBytes {
-		t.Fatalf("preview len = %d, want <= %d", len(got), oneTurnPreviewItemMaxBytes)
-	}
-}
-
-func TestToolOutputFold_DigestWithRefPreserves500ByteFinalDiagnosticLine(t *testing.T) {
-	t.Parallel()
-	var b strings.Builder
-	for i := range 60 {
-		fmt.Fprintf(&b, "build step %02d ok %s\n", i, strings.Repeat("p", 40))
-	}
-	finalDiag := "FINAL_DIAG_500: " + strings.Repeat("d", 483) + "\n"
-	b.WriteString(finalDiag)
-	raw := b.String()
-
-	got := shellInlineDigestWithinWithRef(raw, int64(len(raw)), 0, 0, shellToolResultDefaultMaxChars, "job:job_0123456789abcdef_0123456789ab")
-	if !strings.Contains(got, "FINAL_DIAG_500:") {
-		t.Fatalf("digest with transcriptRef dropped 500-byte final diagnostic line:\n%s", got)
 	}
 }
 
@@ -830,7 +806,7 @@ func TestToolOutputFold_CompactionPreservesSurvivingPendingPreview(t *testing.T)
 			},
 		},
 	)
-	sess.turnBoundaries.inFlight = inFlightBase
+	sess.turnBoundaries.InFlight = inFlightBase
 	sess.pendingToolPreviews = map[string]string{
 		"evicted_old_call": "OLD_PREVIEW_DROPPED",
 		"surviving_call":   "SURVIVING_FULL_PREVIEW_BODY",
@@ -1606,7 +1582,7 @@ func TestToolOutputFold_ProviderContextLengthRetryDropsPendingPreview(t *testing
 	t.Run("http_413_with_pdf_and_preview_retries_digest_preserving_pdf", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "spec.pdf"), validPDFFixture(t), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "spec.pdf"), agenttest.PDF(t), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		var lines []string

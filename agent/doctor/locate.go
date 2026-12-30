@@ -228,7 +228,7 @@ func ReadPaths(stateBase string) ([]string, error) {
 // helper's os.Stat, which follows), so it is enumerated like any other. The
 // doctor is a user-facing diagnostic tool and must see symlinked state layouts
 // an operator has wired up; the agent's model-facing transcript read paths
-// (agent/transcript_lookup.go's enumerateBuckets) call the same shared
+// (transcriptsearch.enumerateBuckets) call the same shared
 // enumeration with RefuseSymlinks as a security boundary (#2205). That
 // divergence is by owner ruling, recorded in issue #2275 ("this is a user
 // tool. allow symlinked buckets.") — do not "harmonize" the two without the
@@ -270,7 +270,7 @@ func pathsFor(b bucket, sid string) Paths {
 // or local:<sid> for an override / scratch root. A bucket whose directory
 // name the shared agent ref grammar cannot consume gets NO ref —
 // identifier.ValidateProjectID is exactly the token the agent-side
-// transcript tools' parsers admit (agent/transcript_ref.go's validIDToken
+// transcript tools' parsers admit (transcriptsearch.ValidIDToken
 // rules out the separators and dots ValidateProjectID's alphabet already
 // excludes), so a ref emitted for any other name would hand the model a
 // handle read_transcript and find_session_transcripts reject. Such sessions

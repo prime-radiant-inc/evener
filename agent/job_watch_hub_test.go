@@ -65,7 +65,9 @@ func TestHubWatchDeliveryStampsSelfInfluenceAndTripsRunawayFuse(t *testing.T) {
 		priorIDs[id] = struct{}{}
 		chain = append(chain, provenance.Entry{Kind: "watch", WatchID: watch.WatchID, WatchGeneration: cfg.generation, DeliveryID: id})
 	}
-	jm.deliveredWatchSendIDs = priorIDs
+	for id := range priorIDs {
+		jm.watchSends.MarkDelivered(id)
+	}
 	jm.mu.Unlock()
 
 	causal := &provenance.Causal{

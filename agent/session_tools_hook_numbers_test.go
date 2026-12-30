@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -481,7 +482,7 @@ func TestManagerQuestionSelectedExponentDecoding(t *testing.T) {
 						if repair {
 							input.Arguments = input.Arguments[:len(input.Arguments)-1]
 						}
-						prepared := prepareToolCall(input, registered, []string{name}, name, "communicate", "")
+						prepared := toolexec.PrepareToolCall(input, registered, []string{name}, name, "communicate", "")
 						if prepared.PrevalErr == "" {
 							result := root.reg.ExecutePreparedCall(t.Context(), root.currentEnv(), prepared.Call)
 							if !result.IsError {
@@ -495,43 +496,5 @@ func TestManagerQuestionSelectedExponentDecoding(t *testing.T) {
 				})
 			}
 		}
-	}
-}
-
-func TestManagerQuestionOrdinaryDecodeDiagnostics(t *testing.T) {
-	t.Parallel()
-	for _, raw := range []string{
-		`{"expected_ask_revision":1,"unrelated":1e400}`,
-		`{"expected_ask_revision":1e400,"unrelated":1e400}`,
-		`{"hub":{"expected_ask_revision":18446744073709551615,"unrelated":1e400}}`,
-		`{"hub":{"offset":1e400,"unrelated":1e400}}`,
-		`{"hub":{"limit":0,"ordinary":[1e400]}}`,
-		`{"expected_ask_revision":1`,
-		`{"expected_ask_revision":1} null`,
-		`[]`,
-		`3`,
-	} {
-		t.Run(raw, func(t *testing.T) {
-			got, want := map[string]any{"seed": float64(7)}, map[string]any{"seed": float64(7)}
-			gotErr := unmarshalManagerQuestionArguments([]byte(raw), &got)
-			wantErr := json.Unmarshal([]byte(raw), &want)
-			var gotSyntax, wantSyntax *json.SyntaxError
-			var gotType, wantType *json.UnmarshalTypeError
-			switch {
-			case errors.As(wantErr, &wantSyntax):
-				if !errors.As(gotErr, &gotSyntax) || gotSyntax.Offset != wantSyntax.Offset {
-					t.Errorf("ordinary syntax error changed: got=%#v want=%#v", gotErr, wantErr)
-				}
-			case errors.As(wantErr, &wantType):
-				if !errors.As(gotErr, &gotType) || gotType.Value != wantType.Value || gotType.Type != wantType.Type || gotType.Offset != wantType.Offset || gotType.Struct != wantType.Struct || gotType.Field != wantType.Field {
-					t.Errorf("ordinary typed error changed: got=%#v want=%#v", gotErr, wantErr)
-				}
-			default:
-				t.Fatalf("fixture did not trigger an ordinary JSON failure: %T", wantErr)
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("ordinary failed-decode view changed: got=%#v want=%#v", got, want)
-			}
-		})
 	}
 }

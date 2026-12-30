@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/tool"
@@ -211,21 +212,68 @@ func TestStored_AbsentWhenLiveAndPersistedDiffer(t *testing.T) {
 	}
 
 	call := llm.ToolCallData{ID: "call-1", Name: "read_session_transcript", Arguments: json.RawMessage(`{"source":"api_log"}`)}
-	result := tool.ExecResult{ToolName: "read_session_transcript", CallID: "call-1", Output: "private body"}
+	const output = "PRIVATE_FAILURE\n"
+	result := tool.ExecResult{ToolName: call.Name, CallID: call.ID, Output: output, IsError: true}
 	liveParts := []llm.ContentPart{{
 		Kind:       llm.ContentToolResult,
-		ToolResult: &llm.ToolResultData{ToolCallID: "call-1", Content: "private body"},
+		ToolResult: &llm.ToolResultData{ToolCallID: call.ID, Name: call.Name, Content: output, IsError: true},
 	}}
-	persistedParts := projectToolResultsForTranscript([]llm.ToolCallData{call}, []tool.ExecResult{result}, liveParts)
-	if reflect.DeepEqual(persistedParts, liveParts) {
-		t.Fatal("projection did not replace the private tool result")
+	if err := s.appendToolResults(context.Background(), []llm.ToolCallData{call}, []tool.ExecResult{result}, liveParts); err != nil {
+		t.Fatal(err)
 	}
-	liveMessage := llm.Message{Role: llm.RoleTool, ToolCallID: "call-1", Content: liveParts}
-	persistedMessage := liveMessage
-	persistedMessage.Content = persistedParts
-	s.appendTurnWithTranscriptMessage(schema.TurnToolResults, liveMessage, persistedMessage)
-	if last := residentLastTurn(t, s); last.Stored != nil {
-		t.Fatal("a projected tool-results turn carries Stored")
+	last := residentLastTurn(t, s)
+	if last.Stored != nil || len(last.Message.Content) != 1 || last.Message.Content[0].ToolResult == nil || last.Message.Content[0].ToolResult.Content != output {
+		t.Fatalf("live tool result lost private evidence or became stubbable: %+v", last)
+	}
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), s.TranscriptPath(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	persisted, ok := findToolResultInEntries(entries, call.ID)
+	const want = `{"source":"api_log","private_evidence_omitted":true,"re_read":{"tool":"read_session_transcript","source":"api_log"}}`
+	if !ok || !persisted.IsError || persisted.Content != want {
+		t.Fatalf("persisted failed API-log read = %+v, %t", persisted, ok)
+	}
+}
+
+func TestSessionCanceledAPILogReadStaysOutOfSemanticTranscript(t *testing.T) {
+	t.Parallel()
+	const bodySentinel = "PRIVATE_CANCELED_API_BODY_SENTINEL"
+	const output = `{"source":"api_log","transcript_ref":"local:target","attempt":{"attempt_id":"att_private"},"private":"` + bodySentinel + `"}`
+	sess := newHistoryStubTestSession(t)
+	args := json.RawMessage(`{"source":"api_log","attempt_id":"att_private"}`)
+	calls := []llm.ToolCallData{{ID: "call_private_canceled", Name: "read_session_transcript", Arguments: args}}
+	results := []tool.ExecResult{{ToolName: calls[0].Name, CallID: calls[0].ID, Output: output}}
+	sess.appendCanceledToolResults(calls, results, context.Canceled)
+
+	sess.mu.Lock()
+	liveHistory := append([]schema.Turn(nil), sess.history...)
+	sess.mu.Unlock()
+	if len(liveHistory) != 1 || liveHistory[0].Stored != nil || len(liveHistory[0].Message.Content) != 1 {
+		t.Fatalf("expected one non-stubbable live result: %+v", liveHistory)
+	}
+	part := liveHistory[0].Message.Content[0]
+	if part.Kind != llm.ContentToolResult || part.ToolResult == nil || part.ToolResult.Content != output {
+		t.Fatalf("live history lost explicit API evidence: %+v", part)
+	}
+	transcriptPath := sess.TranscriptPath()
+	sess.Close()
+
+	transcriptBytes, err := os.ReadFile(transcriptPath)
+	if err != nil {
+		t.Fatalf("read semantic transcript: %v", err)
+	}
+	if strings.Contains(string(transcriptBytes), bodySentinel) {
+		t.Fatal("semantic transcript persisted canceled private API evidence")
+	}
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), transcriptPath, "")
+	if err != nil {
+		t.Fatalf("decode semantic transcript: %v", err)
+	}
+	persisted, ok := findToolResultInEntries(entries, calls[0].ID)
+	const want = `{"source":"api_log","private_evidence_omitted":true,"re_read":{"tool":"read_session_transcript","transcript_ref":"local:target","source":"api_log","attempt_id":"att_private"}}`
+	if !ok || persisted.IsError || persisted.Content != want {
+		t.Fatalf("persisted canceled API-log result = %+v, %t", persisted, ok)
 	}
 }
 

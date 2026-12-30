@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/fuzz/oracle"
 )
@@ -149,7 +150,7 @@ func FuzzWobsBuildWatchFrame(f *testing.F) {
 
 		cfg := &watchConfig{
 			watchID: r.str(),
-			send: &watchSendArgs{
+			send: &watch.Send{
 				To: r.pick([]string{"caller", "dlg_obs", ""}),
 			},
 		}
@@ -161,13 +162,13 @@ func FuzzWobsBuildWatchFrame(f *testing.F) {
 		p := wobs_drawProvenance(r)
 
 		build := func(struct{}) string {
-			return jm.buildWatchFrameForTest(cfg, jobID, trigger, deliveryID, ev, p)
+			return jm.buildWatchFrame(cfg, jobID, trigger, deliveryID, ev, p, nil)
 		}
 		oracle.Deterministic(t, build, struct{}{}, func(a, b string) bool { return a == b })
 
 		frame := build(struct{}{})
-		if n := len([]rune(frame)); n > watchFrameMaxChars {
-			t.Fatalf("wobs: frame exceeds cap: %d > %d runes", n, watchFrameMaxChars)
+		if n := len([]rune(frame)); n > watch.FrameMaxChars {
+			t.Fatalf("wobs: frame exceeds cap: %d > %d runes", n, watch.FrameMaxChars)
 		}
 	})
 }
@@ -328,7 +329,7 @@ func FuzzWobsConfigureWatchSession(f *testing.F) {
 
 		nOps := r.intn(6) + 1
 		for i := 0; i < nOps; i++ {
-			a := watchArgs{
+			a := watch.Request{
 				Target:             r.pick([]string{"caller", "*"}),
 				Source:             r.pick([]string{"", "self", "parent"}),
 				OutputMatch:        r.pick([]string{"", "ready", "("}),
@@ -340,14 +341,14 @@ func FuzzWobsConfigureWatchSession(f *testing.F) {
 				a.Events = append(a.Events, r.pick([]string{"assistant.tool", "communicate", "job.notification", "*"}))
 			}
 			if r.boolean() {
-				a.EventFilter = &watchEventFilter{
+				a.EventFilter = &watch.EventFilter{
 					ToolName: r.pick([]string{"", "read_file"}),
 					Status:   r.pick([]string{"", "ok", "error"}),
 				}
 			}
 			switch r.intn(4) {
 			case 1:
-				a.Send = &watchSendArgs{To: r.pick([]string{"caller", "dlg_obs"})}
+				a.Send = &watch.Send{To: r.pick([]string{"caller", "dlg_obs"})}
 			case 2:
 				a.ReceiverSessionID = "S-observer"
 			case 3:

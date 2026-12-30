@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
+
 	"github.com/oklog/ulid/v2"
 
 	"primeradiant.com/evener/agent/envctx"
@@ -25,13 +27,22 @@ import (
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/installid"
+	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/mcp"
 	"primeradiant.com/evener/agent/internal/memoryview"
+	"primeradiant.com/evener/agent/internal/model"
+	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/model/vision"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/naming"
+	"primeradiant.com/evener/agent/internal/notes"
 	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/singlecall"
+	"primeradiant.com/evener/agent/internal/skillstate"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
@@ -234,7 +245,7 @@ type Session struct {
 	lastDroppedModelFallbacks []string
 	// mediaReplay owns per-call and per-model media omission and replay
 	// decisions. Guarded by mu.
-	mediaReplay mediaReplay
+	mediaReplay replay.Media
 	// httpClient overrides the default transport for web_fetch and MCP discovery.
 	httpClient *http.Client
 	env        execenv.ExecutionEnvironment
@@ -321,8 +332,8 @@ type Session struct {
 	// are guarded by mu; the committed cut is an atomic load. Session keeps
 	// notesUpdateMu, the metadata save and event publication, and the
 	// mutation store stays the authority for the committed human note. See
-	// notes_state.go.
-	notes notesState
+	// internal/notes/state.go.
+	notes notes.State
 	// pendingToolPreviews holds bounded one-turn previews keyed by ToolCallID
 	// until the next consuming assistant turn settles. Guarded by mu.
 	pendingToolPreviews map[string]string
@@ -360,7 +371,7 @@ type Session struct {
 	//   delegateDeliveryMu > mu
 	//   metaSaveMu > mu                     (maybeAutoSave)
 	//   goalUpdateMu > mu, notesUpdateMu > mu (emit runs after mu is released)
-	// delegateDrain.mu and childCommittedSendMu are leaves: nothing is taken
+	// delegateDrain and childCommittedSendMu are leaves: nothing is taken
 	// under them.
 	//
 	// Every field whose comment says "Guarded by mu" (or s.mu) is guarded by mu.
@@ -407,7 +418,7 @@ type Session struct {
 	// metaSaveMu serializes each metadata snapshot with its write. It is acquired
 	// before mu by maybeAutoSave, preventing an older snapshot from waiting behind
 	// and then overwriting a newer save from another goroutine.
-	metaSaveMu tracedMutex
+	metaSaveMu locktrace.Mutex
 
 	// jobTreeShapeUnsaved records that the activity clock moved for a change
 	// in the tree's shape (a delegate created) whose new revision has not
@@ -416,12 +427,12 @@ type Session struct {
 	// goalUpdateMu serializes each goal-store mutation with the GOAL_UPDATED event
 	// that announces it. It is always acquired before mu; emit runs after mu is
 	// released, so observers see mutation order without event emission under mu.
-	goalUpdateMu tracedMutex
+	goalUpdateMu locktrace.Mutex
 	// notesUpdateMu serializes each shared-notes mutation through emission
 	// so concurrent saves publish in store order. The writer releases mu
 	// before emit, which reads session provenance and takes jobManager.mu
 	// through the event sink while notesUpdateMu remains held.
-	notesUpdateMu tracedMutex
+	notesUpdateMu locktrace.Mutex
 
 	// --- native worktree occupancy (spec §7) ---
 	//
@@ -481,16 +492,16 @@ type Session struct {
 	// responseSideEffectsMu serializes a response's user-visible side-effect
 	// bundle (emit + appendTurn + counter bump) against teardown.
 	// LOCK ORDER: responseSideEffectsMu > mu (Close acquires it before mu).
-	responseSideEffectsMu tracedMutex
+	responseSideEffectsMu locktrace.Mutex
 	// delegateDrain owns this session's shared grace windows and
 	// per-child-generation abandonment stamps. Drain walks and drive paths read
 	// these sets under a child's sub.mu. A drive turn takes Session.mu under
 	// sub.mu; close takes the subagent manager mutex under Session.mu.
-	// LOCK ORDER: delegateDrain.mu is a leaf — nothing is acquired under it.
-	delegateDrain delegateDrainPolicy
+	// LOCK ORDER: delegateDrain is a leaf. Nothing is acquired under it.
+	delegateDrain children.Drain
 	// laneEvidenceMu guards the managed-job lane-evidence hold: the count of
 	// this session's running managed jobs while it is a delegate child, and
-	// the evidence ticker the first job started. A leaf like delegateDrain.mu —
+	// the evidence ticker the first job started. A leaf like delegateDrain,
 	// the job manager calls in and out of it at lifecycle transitions.
 	// LOCK ORDER: laneEvidenceMu is a leaf; the hold's ticker goroutine never
 	// re-enters it.
@@ -499,7 +510,7 @@ type Session struct {
 	laneEvidenceStop func()
 	// childCommittedSendMu guards childCommittedSendChildren. It is a leaf lock of
 	// its own — nothing is acquired under it — and is deliberately separate from
-	// delegateDrain.mu so the send-start claim never couples to drain state.
+	// delegateDrain so the send-start claim never couples to drain state.
 	// LOCK ORDER: leaf.
 	childCommittedSendMu sync.Mutex
 	// childCommittedSendChildren holds the child SESSION ids with a committed send
@@ -525,22 +536,22 @@ type Session struct {
 	pendingReLock               []isolationLane                      // own undisposed lanes whose resume re-lock failed and await one retry (P3 open timer for top-level, laneReLockRetryTimer for a subagent coordinator); guarded by mu
 	state                       SessionState
 	closing                     bool
-	turns                       int            // user input count (for MaxTurns enforcement)
-	turnBudgetWarningEmitted    bool           // five-turn warning has been queued or recovered from history
-	modelResponses              int            // LLM round-trip count (for meta.json turn_count)
-	createdAt                   time.Time      // stamped once at construction/restore; Meta() reads it rather than re-stamping "now" on every call
-	workMillis                  int64          // accumulated wall-clock work time across turns; seeded from SessionMeta on restore, mapped out via Meta()
-	turnStartedAt               time.Time      // wall-clock instant the current turn began (stamped at the processing-begin transition); zero when no turn is in flight. Guarded by mu, like workMillis.
-	lastTurnEndedAt             time.Time      // when the last turn ended (stamped by endTurnLocked); seeded from SessionMeta on restore, mapped out via Meta(). Guarded by mu, like workMillis.
-	lastMessage                 string         // the opening of the last agent message the session wrote (S1d, noteAgentMessageLocked); seeded from SessionMeta on restore, mapped out via Meta(). Guarded by mu.
-	turnBoundaries              turnBoundaries // paired history indexes tracking the in-flight turn: inFlight is the N4 replay-provenance boundary, and image is one past the opening user turn whose attachments stay in an image-blind target's projection (#7719). Both capture and adjust together except a model switch picked during a quota wait moves only inFlight. Guarded by mu.
-	turnBaselineCaptured        bool           // admission captured both boundaries before opening steering; round zero must preserve them. Cleared at each input's start. Guarded by mu.
-	turnInputCarriesImages      bool           // the input the in-flight turn accepted carried image attachments. Their bytes stay on the outbound request even for an image-blind target, so the provider can answer them with its actionable refusal; every older user image is projected out for such a target (#7629). Guarded by mu.
+	turns                       int               // user input count (for MaxTurns enforcement)
+	turnBudgetWarningEmitted    bool              // five-turn warning has been queued or recovered from history
+	modelResponses              int               // LLM round-trip count (for meta.json turn_count)
+	createdAt                   time.Time         // stamped once at construction/restore; Meta() reads it rather than re-stamping "now" on every call
+	workMillis                  int64             // accumulated wall-clock work time across turns; seeded from SessionMeta on restore, mapped out via Meta()
+	turnStartedAt               time.Time         // wall-clock instant the current turn began (stamped at the processing-begin transition); zero when no turn is in flight. Guarded by mu, like workMillis.
+	lastTurnEndedAt             time.Time         // when the last turn ended (stamped by endTurnLocked); seeded from SessionMeta on restore, mapped out via Meta(). Guarded by mu, like workMillis.
+	lastMessage                 string            // the opening of the last agent message the session wrote (S1d, noteAgentMessageLocked); seeded from SessionMeta on restore, mapped out via Meta(). Guarded by mu.
+	turnBoundaries              replay.Boundaries // paired history indexes tracking the in-flight turn: inFlight is the N4 replay-provenance boundary, and image is one past the opening user turn whose attachments stay in an image-blind target's projection (#7719). Both capture and adjust together except a model switch picked during a quota wait moves only inFlight. Guarded by mu.
+	turnBaselineCaptured        bool              // admission captured both boundaries before opening steering; round zero must preserve them. Cleared at each input's start. Guarded by mu.
+	turnInputCarriesImages      bool              // the input the in-flight turn accepted carried image attachments. Their bytes stay on the outbound request even for an image-blind target, so the provider can answer them with its actionable refusal; every older user image is projected out for such a target (#7629). Guarded by mu.
 	history                     conversation.History
 	historyRevision             int // bumped by every publishFoldedHistory publish and every other non-append history mutation (orphaned-tool-result repair, attention-turn replace/remove — see bumpHistoryRevisionLocked), never by an ordinary append. Lets a fold snapshot detect whether a competing publish OR mutation already happened since it started, distinct from the ordinary concurrent appends publishFoldedHistory's merge-back already tolerates. Guarded by mu.
 	recorder                    conversation.Recorder
 	newestPublishedFoldRevision int // publication sequence (historyRevision at publish) of the newest fold publication, set inside publishFoldTransaction's s.mu window. Last-write-wins deferred effects (compaction naming, task/artifact steering) are suppressed — at flush time and again at async naming completion — for any fold with an older publication revision: suppression binds to PUBLICATION order, never flush order, so an older fold flushing while the newest is published-but-unflushed stays silent, and the newest fold's own flush can never be suppressed. Guarded by mu.
-	responsesContinuation       responsesContinuationState
+	responsesContinuation       model.ContinuationState
 
 	// hydration memoizes the decoded payloads of recorded transcript lines by
 	// the immutable range that names them, for the turn that is running: the
@@ -560,7 +571,7 @@ type Session struct {
 	// Installed fresh at each round's start (so a round that fails before its
 	// model call cannot settle on the previous round's partial) and read by the
 	// settlement path after a terminal failure. Guarded by mu.
-	currentRoundRecorder *roundRecorder
+	currentRoundRecorder *model.Round
 
 	// salvagedTurnRound is the totalRounds value at the moment
 	// persistSalvagedTurn (Component 3 settlement) most recently appended a
@@ -609,7 +620,7 @@ type Session struct {
 	// queueEventsMu makes an inbox input-queue mutation and its EventQueueChanged
 	// emit atomic to external observers (the client-mutation queue handlers/pop/pushQueueHead).
 	// LOCK ORDER: queueEventsMu > mu.
-	queueEventsMu tracedMutex
+	queueEventsMu locktrace.Mutex
 	// publishedQueueRevision is guarded by queueEventsMu and prevents a late
 	// publisher from installing a queue projection older than one already
 	// emitted.
@@ -626,7 +637,7 @@ type Session struct {
 	// one-directional (queuePersistMu, then briefly mu, for the snapshot copy;
 	// never the reverse, and never held across any other Session lock), so it
 	// cannot invert against queueEventsMu > mu or responseSideEffectsMu > mu.
-	queuePersistMu tracedMutex
+	queuePersistMu locktrace.Mutex
 	// clientMutations owns the durable retry-safe mutation journal and its
 	// materialized client-side queue projection. It has its own serializer;
 	// callers must not hold Session.mu while reserving or updating it because
@@ -716,9 +727,8 @@ type Session struct {
 	transcriptRecorded func(transcript.Record)
 	transcriptFrontier transcriptFrontierBinding
 	// announcements owns the recorded execution frontier and its first-record
-	// announcement queue; see executionAnnouncements. Its leaf lock is taken
-	// without Session.mu by the recorded hook.
-	announcements     executionAnnouncements
+	// announcement queue. The recorded hook takes its leaf without Session.mu.
+	announcements     conversation.ExecutionAnnouncements
 	frontierEmitterWG sync.WaitGroup // lifetime worker, joined at the event-stream close boundary
 	// transcriptPublished runs after adoption, outside mu and the append lock,
 	// while attentionMu still excludes the next canonical mutation.
@@ -870,7 +880,7 @@ type Session struct {
 	// questions owns the live pending ask_user set, the awaiting-answer pause,
 	// and the snapshot, identity, revision and hold decisions derived from
 	// them. Guarded by mu.
-	questions pendingQuestions
+	questions admission.PendingQuestions
 	// bootGeneration is the durable serving generation installed before input
 	// is served. Guarded by mu.
 	bootGeneration string
@@ -933,7 +943,7 @@ type Session struct {
 	treeCounter                      *treeCounter      // tree-wide running delegate-turn counter (spec §4)
 	driveCounter                     *treeCounter      // tree-wide drive-down turn counter, budgeted separately from spawns
 	subagents                        *subagentManager
-	lockTracer                       *lockTracer // shared by the root session and its descendants
+	lockTracer                       *locktrace.Tracer // shared by the root session and its descendants
 	delegateRestoreBeforeSideEffects func(*Session)
 	// delegateRestoreAfterCommit observes a cold attention restore after its
 	// commit and before the owner chain is restored. Test-only.
@@ -974,7 +984,7 @@ type Session struct {
 	// routeWatchNotifications holds jobManager.watchNotifyMu across those
 	// hooks, so that mutex is the outer lock and this one is never held when
 	// jm.mu is taken.
-	pendingJobNotifsMu tracedMutex
+	pendingJobNotifsMu locktrace.Mutex
 	jobNotifs          delivery.Inbox[watchSendSettlement]
 	// jobStatusPolls backs the refusal of repeated job_status calls that carry no news.
 	jobStatusPolls jobStatusPolls
@@ -1030,7 +1040,7 @@ type Session struct {
 	// or fails visibly; a restore covers the same window from the durable
 	// input record (reconcilePendingSkillSelections), and this list is the
 	// in-process retry. Guarded by mu.
-	pendingSkillAdmissions []*skillActivationBatch
+	pendingSkillAdmissions []*skillstate.Batch
 
 	// MCP server connections
 	mcpMgr   *mcp.Manager
@@ -1129,7 +1139,7 @@ type Session struct {
 	// Guarded by mu; read and written only in session_end.go.
 	sessionEndEmitted bool
 
-	naming sessionName
+	naming naming.State
 
 	nameSessionFromTextFunc func(context.Context, string, string) error
 
@@ -1177,7 +1187,7 @@ type Session struct {
 	// and suppressing the committed publication on its behalf would leave the
 	// session running a model no event ever named. Lock order: acquired
 	// before s.mu, never the other way.
-	modelSwitchPublishMu tracedMutex
+	modelSwitchPublishMu locktrace.Mutex
 	// goalDependentsHeld records that the just-finished turn held its goal
 	// continuation because wake-pending dependents (running delegates or
 	// supervised background jobs) guarantee a future wake, so settleGoalOnIdle
@@ -1199,8 +1209,8 @@ type Session struct {
 	// per-continuation turn state from admission to armGoalContinuation.
 	// goalHandoff carries the drain-local stop-versus-cut decision to the next
 	// admission attempt (see session_goal.go). Guarded by s.mu.
-	contGoalIdentity goalIdentity
-	goalHandoff      goalHandoff
+	contGoalIdentity goal.Identity
+	goalHandoff      goal.Handoff
 	contLoopBefore   int
 	contLoopTracked  bool
 	contStoodDown    bool
@@ -1239,14 +1249,14 @@ type Session struct {
 	transcript *transcript.Writer
 	// attentionMu serializes transcript-backed attention resolution for this
 	// resident Session. The transcript remains the only stored attention state.
-	attentionMu               tracedMutex
+	attentionMu               locktrace.Mutex
 	attentionCallbacks        int // guarded by attentionMu; includes pre-retirement-attachment callbacks
-	delegateDeliveryMu        tracedMutex
+	delegateDeliveryMu        locktrace.Mutex
 	delegateDeliveryCommits   map[string][]*delegateToolResultCommit
 	pendingDelegateDeliveries []delegateDeliveryPlan
 	// attentionFoldCursor is the incremental fold of this Session's own
 	// transcript behind its attention reads. Guarded by attentionMu.
-	attentionFoldCursor delegateAttentionFoldCursor
+	attentionFoldCursor attentionfold.Cursor
 	// rootAttentionWakeIDs is a process-local wake cache keyed by unresolved
 	// attention IDs from the root transcript. The transcript fold remains the
 	// sole durable authority; restart rebuilds this map from that fold.
@@ -1309,8 +1319,8 @@ type Session struct {
 	delegateDeliveryRetry     backoff.Timer
 
 	// toolAdvert is the installed version of the advertised tool surface; see
-	// toolAdvertisement. Guarded by mu.
-	toolAdvert toolAdvertisement
+	// toolcatalog.Advertisement. Guarded by mu.
+	toolAdvert toolcatalog.Advertisement
 
 	systemPromptOverride string
 	cachedSystemPrompt   string
@@ -1329,19 +1339,19 @@ type Session struct {
 
 // nameLocks binds the session's locks to the tracer shared by its tree.
 func (s *Session) nameLocks() {
-	s.mu.name("Session.mu", s.lockTracer)
-	s.responseSideEffectsMu.name("Session.responseSideEffectsMu", s.lockTracer)
-	s.delegateDeliveryMu.name("Session.delegateDeliveryMu", s.lockTracer)
-	s.metaSaveMu.name("Session.metaSaveMu", s.lockTracer)
-	s.goalUpdateMu.name("Session.goalUpdateMu", s.lockTracer)
-	s.notesUpdateMu.name("Session.notesUpdateMu", s.lockTracer)
-	s.queueEventsMu.name("Session.queueEventsMu", s.lockTracer)
-	s.queuePersistMu.name("Session.queuePersistMu", s.lockTracer)
-	s.modelSwitchPublishMu.name("Session.modelSwitchPublishMu", s.lockTracer)
-	s.attentionMu.name("Session.attentionMu", s.lockTracer)
-	s.readFilesMu.name("Session.readFilesMu", s.lockTracer)
-	s.announcements.mu.name("executionAnnouncements.mu", s.lockTracer)
-	s.pendingJobNotifsMu.name("Session.pendingJobNotifsMu", s.lockTracer)
+	s.mu.Name("Session.mu", s.lockTracer)
+	s.responseSideEffectsMu.Name("Session.responseSideEffectsMu", s.lockTracer)
+	s.delegateDeliveryMu.Name("Session.delegateDeliveryMu", s.lockTracer)
+	s.metaSaveMu.Name("Session.metaSaveMu", s.lockTracer)
+	s.goalUpdateMu.Name("Session.goalUpdateMu", s.lockTracer)
+	s.notesUpdateMu.Name("Session.notesUpdateMu", s.lockTracer)
+	s.queueEventsMu.Name("Session.queueEventsMu", s.lockTracer)
+	s.queuePersistMu.Name("Session.queuePersistMu", s.lockTracer)
+	s.modelSwitchPublishMu.Name("Session.modelSwitchPublishMu", s.lockTracer)
+	s.attentionMu.Name("Session.attentionMu", s.lockTracer)
+	s.readFilesMu.Name("Session.readFilesMu", s.lockTracer)
+	s.announcements.LockIdentity().Name("executionAnnouncements.mu", s.lockTracer)
+	s.pendingJobNotifsMu.Name("Session.pendingJobNotifsMu", s.lockTracer)
 }
 
 type sessionDetachedProcess struct {
@@ -2021,14 +2031,14 @@ func (s *Session) SetVisionModel(ref string) error {
 // canonicalVisionModelOff normalizes only the complete bare off sentinel.
 // Provider-qualified refs such as "off/model" must remain ordinary refs.
 func canonicalVisionModelOff(ref string) string {
-	if !strings.Contains(ref, "/") && isVisionDisabledSetting(ref) {
-		return visionModelOff
+	if !strings.Contains(ref, "/") && vision.Disabled(ref) {
+		return vision.Off
 	}
 	return ref
 }
 
 func (s *Session) validateVisionModelRefLocked(ref string) error {
-	if ref == "" || (!strings.Contains(ref, "/") && isVisionDisabledSetting(ref)) {
+	if ref == "" || (!strings.Contains(ref, "/") && vision.Disabled(ref)) {
 		return nil
 	}
 	prov, model, ok := strings.Cut(ref, "/")
@@ -2068,9 +2078,9 @@ func (s *Session) Rename(name string) error {
 		s.mu.Unlock()
 		return nil
 	}
-	s.naming.applyUser(name, s.sclock().Now().UTC())
+	s.naming.ApplyUser(name, s.sclock().Now().UTC())
 	s.mu.Unlock()
-	s.emit(events.SessionNameChangedData{Name: name, Source: sessionNameSourceUser})
+	s.emit(events.SessionNameChangedData{Name: name, Source: naming.SourceUser})
 	// maybeAutoSave re-acquires s.mu via s.Meta(); must not hold the lock here.
 	s.maybeAutoSave()
 	return nil
@@ -2238,13 +2248,13 @@ func (s *Session) AwaitingAnswer() bool {
 func (s *Session) AwaitingAnswerState() (bool, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.questions.awaitingAnswerState()
+	return s.questions.AwaitingAnswerState()
 }
 
 // syncIdleBlockedLocked updates the lock-free mirror of mu-guarded idle
 // blockers; callers hold mu.
 func (s *Session) syncIdleBlockedLocked() {
-	s.idleBlocked.Store(s.questions.blocksIdle() || len(s.pendingEscalations) > 0)
+	s.idleBlocked.Store(s.questions.BlocksIdle() || len(s.pendingEscalations) > 0)
 }
 
 func (s *Session) beginCommunicateRound() {
@@ -2474,7 +2484,7 @@ func (s *Session) envRuntimeSnapshot(snap envctx.Snapshot) envctx.Snapshot {
 	if le, ok := s.env.(*execenv.LocalExecutionEnvironment); ok {
 		snap.ScratchDir = le.SessionScratchDir()
 	}
-	snap.CallableTools, snap.AvailableSkills = envctx.JoinNames(toolNamesFromDefinitions(s.toolAdvert.advertised)), envctx.JoinNames(skills)
+	snap.CallableTools, snap.AvailableSkills = envctx.JoinNames(toolNamesFromDefinitions(s.toolAdvert.Advertised)), envctx.JoinNames(skills)
 	snap.CommunicateContract = s.communicateContractLine()
 	return snap
 }

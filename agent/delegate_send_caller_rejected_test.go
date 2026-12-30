@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/spf13/afero"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/transcript"
@@ -84,7 +85,7 @@ func TestDelegateSendRejectsTheCallerRoute(t *testing.T) {
 
 func executeCallerSend(ctx context.Context, t *testing.T, s *Session) toolpkg.ExecResult {
 	t.Helper()
-	args, err := json.Marshal(map[string]any{"to": runtimeMessageAliasCaller, "content": "need the schema"})
+	args, err := json.Marshal(map[string]any{"to": watch.Caller, "content": "need the schema"})
 	if err != nil {
 		t.Fatal(err)
 	}

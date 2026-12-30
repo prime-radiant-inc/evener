@@ -18,68 +18,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func delegateTestClient(step func(llm.Request) llm.Response) *llm.Client {
-	client := llm.NewClient()
-	client.Register(newFakeAdapter("openai", step))
-	return client
-}
-
-// sandboxScratchDirs lists the session scratch dirs under base, relative to the
-// per-user directory: disposable ones (disposable/<random>) and named ones
-// (scratch/<root>/<id>). It is the leak surface for a per-delegate sandbox whose
-// spawn fails after EnableSandbox provisioned one.
-func sandboxScratchDirs(t *testing.T, base string) []string {
-	t.Helper()
-	user := sandbox.UserTempDir(base)
-	var out []string
-	for _, pattern := range []string{filepath.Join("disposable", "*"), filepath.Join("scratch", "*", "*")} {
-		found, err := filepath.Glob(filepath.Join(user, pattern))
-		if err != nil {
-			t.Fatalf("glob scratch dirs: %v", err)
-		}
-		for _, dir := range found {
-			info, err := os.Lstat(dir)
-			if err != nil {
-				t.Fatalf("stat scratch dir: %v", err)
-			}
-			if !info.IsDir() {
-				continue
-			}
-			rel, err := filepath.Rel(user, dir)
-			if err != nil {
-				t.Fatalf("relativize scratch dir: %v", err)
-			}
-			out = append(out, rel)
-		}
-	}
-	return out
-}
-
-// sbxSetParentMode sets the session's currentEnv() to a resolved sandbox policy of
-// the given mode (no kernel wrapper — the floor path only reads mode/network), so a
-// createDelegate floor test can run under a concrete parent box.
-func sbxSetParentMode(t *testing.T, s *Session, facts sandbox.HostFacts, cwd string, mode sandbox.Mode) {
-	t.Helper()
-	net := true
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: mode, Network: &net}, facts, cwd)
-	if err != nil {
-		t.Fatalf("resolve parent mode %v: %v", mode, err)
-	}
-	env := execenv.NewLocalExecutionEnvironment(cwd)
-	env.Sandbox = &rp
-	s.mu.Lock()
-	s.env = env
-	s.mu.Unlock()
-}
-
-// prepareWithDelegateSandbox prepares a stable delegate child with a
-// per-delegate sandbox policy on a lane working dir, returning the prepared
-// run. Disposal is registered with t.Cleanup.
-func prepareWithDelegateSandbox(t *testing.T, s *Session, lane string, pol *sandbox.SandboxPolicy) *preparedSubagentRun {
-	t.Helper()
-	return prepareStableChildOnLane(t, s, delegateArgs{Task: "child task", DelegationAllowance: new(0)}, committedDelegateLane{dir: lane, sandbox: pol})
-}
-
 // TestDelegate_PerDelegateSandboxEnforced verifies that a delegate under
 // an OFF parent that requests its own restricted box gets an environment enforced
 // at its lane.

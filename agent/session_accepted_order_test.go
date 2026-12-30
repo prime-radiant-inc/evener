@@ -144,7 +144,7 @@ func TestAcceptedMessagesRunInTheOrderTheyWereAccepted(t *testing.T) {
 	t.Run("an answer given while the turn that asked is ending", func(t *testing.T) {
 		t.Parallel()
 		sess := newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid()))
+			return agenttest.ToolCallResponse(agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid()))
 		})
 		asked := false
 		sess.cfg.testOnly.afterCommunicateBoundary = func(s *Session) {
@@ -479,7 +479,7 @@ func TestDrainKeepsWaitingStartsInTheOrderTheyWereAccepted(t *testing.T) {
 		t.Parallel()
 		reply := sysmsg.AnswersMarker + "\nyes"
 		sess := newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid()))
+			return agenttest.ToolCallResponse(agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid()))
 		})
 		asked := false
 		sess.cfg.testOnly.afterCommunicateBoundary = func(s *Session) {

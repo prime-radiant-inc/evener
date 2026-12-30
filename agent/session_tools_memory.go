@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/frontmatter"
 	"primeradiant.com/evener/agent/internal/memoryview"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -290,7 +291,7 @@ func (s *Session) execMemoryWrite(ctx context.Context, _ execenv.ExecutionEnviro
 	}
 	return s.execOwnMemoryWrite(args, "write", func(env *execenv.LocalExecutionEnvironment, forwarded map[string]any, stamp func([]byte) []byte) (any, error) {
 		forwarded["content"] = string(stamp([]byte(page)))
-		return execFileWrite(ctx, env, forwarded, s.fileReadGuard(env))
+		return filetool.Write(ctx, env, forwarded, s.fileToolTracker(env))
 	})
 }
 
@@ -389,7 +390,7 @@ func (s *Session) execMemoryRead(ctx context.Context, _ execenv.ExecutionEnviron
 	// the session saw. They are the whole page even for an offset or limit
 	// read, which therefore records the whole page as of that read.
 	var raw []byte
-	out, err := execFileReadWith(ctx, forwarded, s.fileReadGuard(env), func(path string, offset, limit *int) (string, execenv.ReadFileMeta, error) {
+	out, err := filetool.ReadWith(ctx, forwarded, s.fileToolTracker(env), func(path string, offset, limit *int) (string, execenv.ReadFileMeta, error) {
 		text, loaded, meta, err := env.ReadFileRichAndBytesCtx(ctx, path, offset, limit)
 		raw = loaded
 		return text, meta, err
@@ -428,7 +429,7 @@ func (s *Session) execMemoryRead(ctx context.Context, _ execenv.ExecutionEnviron
 }
 func (s *Session) execMemoryEdit(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 	return s.execOwnMemoryWrite(args, "edit", func(env *execenv.LocalExecutionEnvironment, forwarded map[string]any, stamp func([]byte) []byte) (any, error) {
-		return execFileEditWith(forwarded, s.fileReadGuard(env), func(path string, edits []execenv.FileEdit) (string, error) {
+		return filetool.EditWith(forwarded, s.fileToolTracker(env), func(path string, edits []execenv.FileEdit) (string, error) {
 			return env.EditFileBatchWithCtx(ctx, path, edits, stamp)
 		})
 	})
@@ -454,30 +455,30 @@ func (s *Session) execMemorySearch(ctx context.Context, _ execenv.ExecutionEnvir
 // which memory_read answers with the generated index instead, so the search
 // never searches that file.
 func MemorySearch(ctx context.Context, env *execenv.LocalExecutionEnvironment, pagePath string, args map[string]any) (string, error) {
-	g := parseFileGrepArgs(args)
+	g := filetool.ParseFileGrepArgs(args)
 	target := filepath.Clean(pagePath)
 	if memorypages.IsIndexPath(target) {
 		// A search of the index itself finds nothing, but bad arguments are
 		// still an error.
-		return "", execenv.CheckGrepArgs(g.pattern, g.glob, g.caseInsensitive)
+		return "", execenv.CheckGrepArgs(g.Pattern, g.Glob, g.CaseInsensitive)
 	}
 	var skip func(rel string) bool
 	if target == "." {
 		skip = memorypages.IsIndexPath
 	}
-	return env.GrepConfinedFiles(ctx, g.pattern, g.path, g.glob, g.caseInsensitive, g.maxResults, g.outputMode, g.contextLines, skip)
+	return env.GrepConfinedFiles(ctx, g.Pattern, g.Path, g.Glob, g.CaseInsensitive, g.MaxResults, g.OutputMode, g.ContextLines, skip)
 }
 
 // DecodeMemoryEdits decodes a memory_edit call's edits array into the file
 // edits the shared executors apply.
 func DecodeMemoryEdits(args map[string]any) ([]execenv.FileEdit, error) {
-	return parseFileEdits(args)
+	return filetool.ParseFileEdits(args)
 }
 
 func (s *Session) execMemoryDelete(_ context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 	return s.execOwnMemoryWrite(args, "delete", func(env *execenv.LocalExecutionEnvironment, forwarded map[string]any, _ func([]byte) []byte) (any, error) {
 		path := tool.StringArg(forwarded, "file_path")
-		guard := s.fileReadGuard(env)
+		guard := s.fileToolTracker(env)
 		warn := guard.ReadBeforeWriteWarning(path)
 		// Only a removal can leave a directory empty; deleting a missing
 		// file stays a no-op.

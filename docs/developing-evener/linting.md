@@ -163,8 +163,8 @@ the fuzz module's ordinary (untagged) Go needs the same linting as everything
 else even though its fuzz targets run through `make fuzz`, not the test gate.
 
 It then runs a second, narrower pass: `golangci-lint` with
-`.golangci-appwire.yml` against `./server/...`, `./agent`, `./cmd/evener-hub`
-and `./cmd/evener-hub/internal/hubcore`. That config retains only
+`.golangci-appwire.yml` against `./server/...`, `./agent`, `./agent/internal/model/replay`,
+`./cmd/evener-hub` and `./cmd/evener-hub/internal/hubcore`. That config retains only
 `server/appwire_*.go` and the explicitly named voice wire files. These JSON
 tags follow the camelCase AppWire/device contract, including persisted voice
 journal records. TOML tags remain snake_case in both passes.
@@ -172,7 +172,7 @@ journal records. TOML tags remain snake_case in both passes.
 `tagliatelle`'s casing overrides are per-package, but these packages also
 contain snake_case surfaces. The main `.golangci.yml` delegates only the
 listed hub voice files and the `InputID` projection fields in
-`agent/session_voice_presentation.go`, `session_voice_presentation_test.go`
+`agent/internal/model/replay/input.go`, `session_voice_presentation_test.go`
 and `session_voice_presentation_live_test.go` to the camelCase pass. The live
 test's `EndTurn`, `TargetID` and `CandidateIDs` tool-result fields remain
 checked by the primary snake_case pass. Neither the rest of the hub/agent

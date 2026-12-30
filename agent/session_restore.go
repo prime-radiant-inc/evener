@@ -17,9 +17,14 @@ import (
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/conversation/branch"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/mutationstore"
-	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/naming"
+	"primeradiant.com/evener/agent/internal/notes"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
@@ -258,7 +263,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	sessCtx, sessCancel, delegationAllowance := startRestoredSessionRuntime(&cfg, &meta)
 	s := &Session{
 		id:                       meta.ID,
-		lockTracer:               &lockTracer{},
+		lockTracer:               &locktrace.Tracer{},
 		skillLifecycle:           schema.SkillLifecycleSnapshot{Inventory: make(map[string]schema.SkillInventoryEntry)},
 		cfg:                      cfg,
 		descendantEvent:          cfg.spawn.descendantEvent,
@@ -280,7 +285,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		state:                    SessionIdle,
 		stream:                   newEventStream(256),
 		history:                  resumeHistory,
-		announcements:            executionAnnouncements{startupPending: true},
+		announcements:            conversation.NewExecutionAnnouncements(),
 		turns:                    meta.AcceptedInputTurns,
 		turnBudgetWarningEmitted: meta.TurnBudgetWarningEmitted || turnBudgetWarningInHistory(resumeHistory),
 		modelResponses:           meta.TurnCount,
@@ -294,12 +299,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 			divergence: meta.DivergenceTurn,
 			label:      meta.ForkLabel,
 		},
-		naming: sessionName{
-			value:   meta.Name,
-			source:  meta.NameSource,
-			updated: meta.NameUpdatedAt,
-			set:     strings.TrimSpace(meta.Name) != "",
-		},
+		naming:                      naming.Restore(meta.Name, meta.NameSource, meta.NameUpdatedAt),
 		sessionCtx:                  sessCtx,
 		cancelFunc:                  sessCancel,
 		clientMutations:             clientMutations,
@@ -543,7 +543,7 @@ func buildRestoredSessionConfig(meta *schema.SessionMeta, restoreCfg *RestoreSes
 		cfg.ReasoningEffort = ""
 	}
 	cfg.LifetimeContext = restoreCfg.LifetimeContext
-	cfg.StateDir = canonicalStateDir(restoreCfg.StateDir)
+	cfg.StateDir = schema.CanonicalStateDir(restoreCfg.StateDir)
 	cfg.MCPOAuthStoreRoot = mcpauth.CleanStoreRoot(restoreCfg.MCPOAuthStoreRoot)
 	cfg.RendezvousDir = restoreCfg.RendezvousDir
 	cfg.PeerMessaging = restoreCfg.PeerMessaging
@@ -695,26 +695,21 @@ func prepareRestoredSessionState(cfg *SessionConfig, env execenv.ExecutionEnviro
 	// winning publication and its metadata write). A stale snapshot cannot
 	// repeat a delivered operation or attach a retired selection to another
 	// fold; nothing is inferred from old text or tool calls.
-	reconcileSkillCompactionReceipts(transcriptEntries.All(), meta.Skills, meta.ID)
+	skillstate.Reconcile(transcriptEntries.All(), meta.Skills, meta.ID)
 	return nil
 }
 
 func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta *schema.SessionMeta, cfg *SessionConfig, clientMutations *mutationstore.Store, store artifactStore, resumeStored []schema.TurnStored) ([]schema.Turn, int, string, bool, map[string]string, map[string]clientMutationTranscriptItems) {
 	// Recover history from transcript JSONL. No snapshot fallback.
-	var resumeHistory []schema.Turn
-	var repairInsertions []int
-	// The superseded attention identities the history build and the
-	// coordinate mappers below share: the transcript folds for them once,
-	// not once per reopen marker and boundary they map.
-	var superseded map[string]bool
+	var recovered conversation.Recovery
 	if transcriptEntries.Len() > 0 {
-		superseded = supersededDelegateAttentionIDs(transcriptEntries)
+		attention := verifiedAttention(transcriptEntries)
 		// The scan's ranges are indexed by entry position in the full
 		// transcript. Attach them to the retained suffix so the existing
 		// conversion copies each range onto the turn it builds; a compacted
 		// prefix's ranges stay out of resident history instead of pinning the
 		// scan's whole range table for the session.
-		start := retainedFrom(transcriptEntries)
+		start := conversation.RetainedFrom(transcriptEntries)
 		retainedRanges := make([]schema.TurnStored, transcriptEntries.Len()-start)
 		if len(resumeStored) == transcriptEntries.Len() {
 			copy(retainedRanges, resumeStored[start:])
@@ -725,16 +720,15 @@ func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta *schema.
 				transcriptEntries.SetStored(start+i, &retainedRanges[i])
 			}
 		}
-		resumeHistory, repairInsertions = resumeHistoryIndexedWithSuperseded(transcriptEntries, superseded)
-	}
-	if resumeHistory == nil {
-		resumeHistory = []schema.Turn{}
+		recovered = conversation.Resume(transcriptEntries, attention)
+	} else {
+		recovered.Turns = []schema.Turn{}
 	}
 	// The durable transcript keeps the raw notes block for display, so model
 	// context must receive the escaped copy: rewrite those turns before the
 	// history becomes model context. The projection record is read first, because
-	// it is compared against raw renders (see lastNotesProjection).
-	restoredNotesBlock, notesEverProjected := lastNotesProjection(resumeHistory)
+	// it is compared against raw renders (see notes.LastProjection).
+	restoredNotesBlock, notesEverProjected := notes.LastProjection(recovered.Turns)
 	// A fork's inherited prefix belongs to the parent's session, so only the
 	// session's own turns consult its journal (see
 	// escapeHistoryWithSessionProvenance). DivergenceTurn indexes the full
@@ -742,15 +736,11 @@ func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta *schema.
 	// bound shifts by where the retained history begins.
 	divergenceTurn := meta.DivergenceTurn
 	if transcriptEntries.Len() > 0 {
-		// The resumed history starts at the retained window, leaves out the
-		// transcript-only entries, and repair insertions before the fork
-		// boundary shift it right by one each (resumedDivergence carries the
-		// mechanism).
-		divergenceTurn = resumedDivergence(transcriptEntries, divergenceTurn, repairInsertions, superseded)
+		divergenceTurn = recovered.Divergence(divergenceTurn)
 	}
-	resumeHistory = escapeHistoryWithSessionProvenance(resumeHistory, divergenceTurn, clientMutationSteeringOrigins(clientMutations))
+	recovered.Turns = escapeHistoryWithSessionProvenance(recovered.Turns, divergenceTurn, clientMutationSteeringOrigins(clientMutations))
 	if transcriptEntries.Len() > 0 {
-		resumeHistory = foldTranscriptGrepResults(resumeHistory, transcriptEntries, superseded, repairInsertions, false, cfg.ToolOutputLimits, store)
+		recovered.Turns = foldTranscriptGrepResults(recovered, false, cfg.ToolOutputLimits, store)
 	}
 	restoredClientMutationTurns := make(map[string]string)
 	restoredClientMutationItems := make(map[string]clientMutationTranscriptItems)
@@ -760,7 +750,7 @@ func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta *schema.
 			noteClientMutationTranscriptItem(restoredClientMutationItems, entry.Turn)
 		}
 	}
-	return resumeHistory, divergenceTurn, restoredNotesBlock, notesEverProjected, restoredClientMutationTurns, restoredClientMutationItems
+	return recovered.Turns, divergenceTurn, restoredNotesBlock, notesEverProjected, restoredClientMutationTurns, restoredClientMutationItems
 }
 
 func bindRestoredSessionApps(env execenv.ExecutionEnvironment, cfg *SessionConfig, meta *schema.SessionMeta, restoreCfg *RestoreSessionConfig) (execenv.ExecutionEnvironment, error) {
@@ -802,7 +792,7 @@ func (s *Session) restoreEnvironmentContext(meta *schema.SessionMeta, restoreCfg
 	// entries. Starting from zero also honors a compaction boundary: a retained
 	// post-compaction environment block is a full snapshot, while an absent one
 	// means the next turn must emit a fresh full block even if meta is stale.
-	restoredPrompt, ignoreLaunchBaseline := resolveEffectiveSavedSystemPrompt(
+	restoredPrompt, ignoreLaunchBaseline := branch.ResolveEffectiveSavedSystemPrompt(
 		func(id string) (schema.SessionMeta, error) {
 			return loadSessionMetaForRestore(*restoreCfg, s.stateDir, id)
 		},
@@ -895,7 +885,7 @@ func (s *Session) resolveRestoredModel(client *llm.Client, profile *provider.Pro
 }
 
 func (s *Session) createRestoredJobManager() (*jobManager, error) {
-	s.subagents = newSubagentManager(s.cfg.MaxRetainedTerminal, s.lockTracer)
+	s.subagents = newSubagentManager(s.lockTracer)
 	s.nameLocks()
 	newJM := newJobManager
 	if s.cfg.testOnly.noSyncJobStore || testSpeedIO(s.cfg) {
@@ -986,8 +976,6 @@ func (s *Session) restoreSessionNotes(meta *schema.SessionMeta, restoredNotesBlo
 	// Strip rather than normalize: the persisted value already carries the write
 	// path's collapse and clamp, and re-normalizing could reshape it (a clamped
 	// note can end in a space that a second collapse would drop).
-	s.notes.agent = runetrim.StripTextControls(meta.AgentNote)
-	s.notes.urls = sanitizeRestoredURLs(meta.SessionURLs)
 	// Seed the notes-projection record from the raw form captured above, so the
 	// change-gated projection (maybeAppendNotesContext) does not re-emit a
 	// snapshot the model already saw: the last NOTES_CONTEXT turn in the resumed
@@ -995,8 +983,7 @@ func (s *Session) restoreSessionNotes(meta *schema.SessionMeta, restoredNotesBlo
 	// the store as having been projected (the transition-to-empty rule), even
 	// when the current store is empty — in that case the next projection after
 	// new content still emits, and a still-empty store stays silent.
-	s.notes.lastProjected = restoredNotesBlock
-	s.notes.everProjected = notesEverProjected
+	s.notes.Restore(meta.AgentNote, meta.SessionURLs, restoredNotesBlock, notesEverProjected)
 	s.restoreMemoryProjection(s.history)
 }
 
@@ -1230,12 +1217,12 @@ func (s *Session) restoreDerivedSessionState(meta *schema.SessionMeta, divergenc
 	// Only an unanswered ask can restore awaiting. The divergence scopes
 	// steering provenance to this session's own turns, never its inherited prefix.
 	steeringProvenance := clientMutationSteeringOrigins(s.clientMutations)
-	restoredState, restoredAskPending, isAskRound := deriveRestoredState(s.history, divergenceTurn, steeringProvenance)
+	restoredState, restoredAskPending, isAskRound := admission.DeriveRestoredState(s.history, divergenceTurn, steeringProvenance)
 	// Only a turn that accepted send_and_await_answer (and no later reply)
 	// restores the answer pause; it shares SessionAwaiting with an ask round.
 	// Read from the full durable transcript so compaction can reclaim later
 	// quiet wakes without losing the paused turn identity.
-	awaitingAnswer, awaitingAnswerTurnID := deriveRestoredAwaitingAnswer(transcriptEntries, s.resultToolName(), meta.DivergenceTurn, steeringProvenance)
+	awaitingAnswer, awaitingAnswerTurnID := admission.DeriveRestoredAwaitingAnswer(transcriptEntries, communicateToolMatcher(s.resultToolName()), meta.DivergenceTurn, steeringProvenance)
 	if awaitingAnswer {
 		restoredState = SessionAwaiting
 	}
@@ -1248,8 +1235,8 @@ func (s *Session) restoreDerivedSessionState(meta *schema.SessionMeta, divergenc
 	// constructed session already has none, but this keeps every
 	// replacement of pending questions routed through the one owner that
 	// maintains the invariant, restore included.
-	s.questions.replace(restoredAskPending)
-	s.questions.setAwaitingAnswer(awaitingAnswer, awaitingAnswerTurnID)
+	s.questions.Replace(restoredAskPending)
+	s.questions.SetAwaitingAnswer(awaitingAnswer, awaitingAnswerTurnID)
 	s.syncIdleBlockedLocked()
 	s.hookStoppedInput = restoreCfg.spawn.parentSessionID == "" && endsWithStoppedPrompt(transcriptEntries)
 	// The wake for news that the stopped prompt holds back was turned away. It goes
@@ -1327,7 +1314,7 @@ func cacheReadPtr(n int64) *int {
 // (including pre-compaction entries) to promote code_workspace/head.json to the
 // latest committed Turn.CodeCalls workspace_gen_id on startup.
 func (s *Session) reconcileCodeWorkspaceFromTranscript(entries iter.Seq2[int, transcript.Entry]) {
-	lastGenID, lastManifest := latestCommittedWorkspaceFromTranscript(entries)
+	lastGenID, lastManifest := conversation.LatestCommittedWorkspace(entries)
 	if lastGenID == "" {
 		return
 	}

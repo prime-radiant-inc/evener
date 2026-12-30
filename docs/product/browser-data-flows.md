@@ -617,6 +617,11 @@ for the background queue.
   the hub resolves and validates the current image; remote reads still fetch
   and validate the owning host's answer. Missing or unavailable images keep
   their ordinary error response instead of validating a cached copy.
+- **HTML previews.** When an authorized snapshot read advertises
+  `X-Evener-HTML-Interactive: 1`, the transcript embeds the [viewer](html-viewer.md)
+  for that version. Its scripts run in an opaque frame on load, including when
+  revisiting history. The frame cannot read the chat. Ordinary web requests are
+  blocked, but some browsers may allow WebRTC traffic.
 - **Local choices.** [Preferences](../../cmd/evener-hub/frontend/src/stores/prefs.ts),
   layout and read progress use browser storage. Theme, focus, scrolling and
   selection can change the view without a hub write. [Transcript display](../../cmd/evener-hub/frontend/src/stores/transcriptDisplay/crossTabSync.ts)
