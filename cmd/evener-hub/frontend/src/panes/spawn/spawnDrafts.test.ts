@@ -139,6 +139,20 @@ describe("providerConnectionScope", () => {
   });
 });
 
+test("a draft displaced by a host reseed stops autosaving", () => {
+  const displaced = selectSpawnDirectory("/tmp/reseed-displaced");
+  setDraftField(displaced, "prompt", "displaced prompt");
+  const live = selectSpawnDirectory("/tmp/reseed-live");
+  setDraftField(live, "prompt", "live prompt");
+  reseedSpawnDirectory(live, "/tmp/reseed-displaced");
+
+  setDraftField(displaced, "model", "changed-after-disposal");
+  const stored = Array.from({ length: localStorage.length }, (_, index) =>
+    localStorage.getItem(localStorage.key(index) ?? ""),
+  );
+  expect(stored.some((value) => value?.includes("changed-after-disposal"))).toBe(false);
+});
+
 describe("staged image marker ranges", () => {
   test("an attachment splice stages the occurrence it inserted, and a strip retires it", () => {
     const draft = selectSpawnDirectory("/tmp/staged-ranges");

@@ -466,9 +466,9 @@ for the background queue.
   retry reuses the launch ID, also after a reload once left-out settings are
   entered again, and after the hub refuses a
   retry because it cannot reach the host while an earlier attempt's outcome is
-  unknown. Success clears the saved form and every saved copy of the sent shared
-  message in other folders, keeping different prompts and unanswered Starts, and
-  returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
+  unknown. Success clears the saved form and the copies of the sent shared
+  message this page wrote or held, keeping independent forms and unanswered
+  Starts, and returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
   supply branch details for launch and local sessions when available.
   A Start or Resume error can include a full [harness report](../internals/acp-diagnostics.md).
   The [New session](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx)

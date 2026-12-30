@@ -249,6 +249,14 @@ function createPromptComposition() {
 
 let sharedComposition = createPromptComposition();
 
+/** Records this page's shared composer has held or written. Cleanup after a
+ * start touches only these, so another folder's independent form with the same
+ * words and attachments stays saved. */
+const sharedCopyIds = new Set<string>();
+
+/** Autosave subscriptions of a draft that still lives in this page. */
+const draftDisposals = new WeakMap<object, () => void>();
+
 /** Presents one draft's own launch settings together with the composer's shared
  * first-message composition through the same store interface. */
 function combinedDraftFields(
@@ -287,7 +295,7 @@ function combinedDraftFields(
 
 function createDraft(cwd: string) {
   const draft = blankDraft(cwd);
-  draft.fields.subscribe((fields, previous) => {
+  const unsubscribeFields = draft.fields.subscribe((fields, previous) => {
     const active = spawnDraftsStore.getState().current?.fields === draft.fields;
     const launchChanged = (Object.keys(fields) as (keyof DraftFields)[]).some(
       (key) => !isPromptCompositionKey(key) && fields[key] !== previous[key],
@@ -301,8 +309,12 @@ function createDraft(cwd: string) {
       draft.saved.held = false;
     saveDraft(draft);
   });
-  draft.attachments.subscribe(() => {
+  const unsubscribeAttachments = draft.attachments.subscribe(() => {
     if (spawnDraftsStore.getState().current?.fields === draft.fields) saveDraft(draft);
+  });
+  draftDisposals.set(draft.fields, () => {
+    unsubscribeFields();
+    unsubscribeAttachments();
   });
   return draft;
 }
@@ -567,7 +579,10 @@ function saveDraft(draft: DraftStores): void {
     (held) => !body.attachments.some((item) => item.stagedId === held),
   );
   Object.assign(saved, { id, revision, composition, body: encoded });
-  if (isCurrent) rememberOpenDraft(id);
+  if (isCurrent) {
+    sharedCopyIds.add(id);
+    rememberOpenDraft(id);
+  }
   saveNewBytes(draft, body);
   if (droppedBytes.length > 0) {
     for (const stagedId of droppedBytes) saved.storedBytes.delete(stagedId);
@@ -638,7 +653,10 @@ function restoreDraft(record: SavedSpawnDraft): SpawnDraft {
     });
     rememberOpenDraft(id);
   }
-  if (freshComposition) Object.assign(draft.saved, { id, revision, url });
+  if (freshComposition) {
+    Object.assign(draft.saved, { id, revision, url });
+    sharedCopyIds.add(id);
+  }
   finishAdopting(draft);
   return draft;
 }
@@ -707,18 +725,23 @@ export function resumeDraftSaving(draft: SpawnDraft): void {
   saveDraft(draft);
 }
 
+function unbindSavedForm(saved: SavedState): void {
+  Object.assign(saved, {
+    id: null,
+    revision: null,
+    composition: "",
+    body: "",
+    url: null,
+    storedBytes: new Set(),
+  });
+}
+
 function forgetSavedForm(record: SavedSpawnDraft): void {
+  sharedCopyIds.delete(record.id);
   removeSavedDraft(record);
   for (const draft of spawnDraftsStore.getState().drafts.values()) {
     if (draft.saved.id !== record.id) continue;
-    Object.assign(draft.saved, {
-      id: null,
-      revision: null,
-      composition: "",
-      body: "",
-      url: null,
-      storedBytes: new Set(),
-    });
+    unbindSavedForm(draft.saved);
   }
 }
 
@@ -737,6 +760,7 @@ function forgetStartedForm(clientMutationId: string): void {
  * answer keeps that key until its own outcome settles it. */
 function forgetSavedCopiesOfMessage(submittedMessage: string): void {
   for (const record of savedDrafts()) {
+    if (!sharedCopyIds.has(record.id)) continue;
     if (record.pendingStart !== null) continue;
     if (messageKey(record) !== submittedMessage) continue;
     forgetSavedForm(record);
@@ -819,6 +843,13 @@ export function selectSpawnDirectory(cwd: string): SpawnDraft {
     drafts.delete("");
   }
   draft ??= record ? restoreDraft(record) : createDraft(cwd);
+  if (draft !== state.current && draft.saved.id !== null) {
+    const stored = readSavedDraft(draft.saved.id);
+    if (stored && messageKey(stored) !== messageKey(draftBody(draft))) {
+      sharedCopyIds.delete(draft.saved.id);
+      unbindSavedForm(draft.saved);
+    }
+  }
   drafts.set(cwd, draft);
   spawnDraftsStore.setState({ drafts, current: draft });
   draft.saved.cwd = cwd;
@@ -1052,6 +1083,11 @@ export function reseedSpawnDirectory(draft: SpawnDraft, cwd: string): void {
   // The live draft wins the target key: a draft already sitting there (from a
   // visit to that directory) is the stale one.
   const reseeded = { ...draft, cwd };
+  const displaced = drafts.get(cwd);
+  if (displaced && displaced.fields !== reseeded.fields) {
+    draftDisposals.get(displaced.fields)?.();
+    draftDisposals.delete(displaced.fields);
+  }
   drafts.set(cwd, reseeded);
   spawnDraftsStore.setState({ drafts, current: reseeded });
   reseeded.saved.cwd = cwd;
@@ -1169,6 +1205,7 @@ export function useDraftField<K extends keyof DraftFields>(
 
 export function resetSpawnDraftsForTests(): void {
   sharedComposition = createPromptComposition();
+  sharedCopyIds.clear();
   spawnDraftsStore.setState({
     drafts: new Map(),
     current: null,

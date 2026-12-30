@@ -402,6 +402,36 @@ test("starting a shared prompt clears saved copies in other folders", async () =
   expect(draft().fields.getState().prompt).toBe("");
 });
 
+test("starting a saved prompt leaves another folder's independent copy of the same text", async () => {
+  const client = capableClient();
+  await openInNewTab(client, "/new?dir=/tmp/independent-copy-a");
+  type("same saved message");
+  await openInNewTab(client, "/new?dir=/tmp/independent-copy-b");
+  type("same saved message");
+
+  await openInNewTab(client, "/new?dir=/tmp/independent-copy-a");
+  expect(draft().fields.getState().prompt).toBe("same saved message");
+  await pressStart();
+  await waitFor(() =>
+    expect(savedDrafts().map((saved) => ({ cwd: saved.cwd, prompt: saved.fields.prompt }))).toEqual([
+      { cwd: "/tmp/independent-copy-b", prompt: "same saved message" },
+    ]),
+  );
+});
+
+test("returning to an earlier folder keeps its saved prompt when the shared prompt changed", async () => {
+  const client = capableClient();
+  await openForm(client);
+  type("folder A saved prompt");
+
+  await visitSpawnURL("/new?dir=/tmp/shared-prompt-other");
+  type("shared prompt changed");
+
+  await visitSpawnURL(`/new?dir=${CWD}`);
+  expect(draft().fields.getState().prompt).toBe("shared prompt changed");
+  expect(savedDrafts().map((saved) => saved.fields.prompt)).toContain("folder A saved prompt");
+});
+
 test("starting a newer shared prompt keeps another folder's different saved prompt", async () => {
   const client = capableClient();
   window.history.pushState({}, "", "/new?dir=/tmp/kept-copy-a");
