@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -53,14 +52,6 @@ func (c *delegateTreeController) capacityInUse() (int, int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.turnsInUse, c.drivesInUse
-}
-
-func parseRetainedReadArgs(args map[string]any) (retainedReadArgs, retainedReadOperation, error) {
-	parsed, operation, issues := parseRetainedReadArgsWithIssues(args)
-	if len(issues) > 0 {
-		return retainedReadArgs{}, retainedReadDefault, errors.New("invalid_request: " + issues[0].Reason)
-	}
-	return parsed, operation, nil
 }
 
 func (s *Session) communicateStructuredResult() (any, bool) {

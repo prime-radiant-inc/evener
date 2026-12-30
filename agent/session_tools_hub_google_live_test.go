@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/liveeval"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
@@ -108,7 +109,7 @@ func TestLiveGeminiManagerToolSchemas(t *testing.T) {
 
 	t.Run("hub_only/delegate_send", func(t *testing.T) {
 		t.Parallel()
-		td := managerSendDefinition(tool.DefDelegateSendNamed(tool.DefaultResultToolName), false)
+		td := hubtool.SendDefinition(tool.DefDelegateSendNamed(tool.DefaultResultToolName), false)
 		if err := send(t, []llm.ToolDefinition{td}); err != nil {
 			t.Errorf("hub-only delegate_send rejected by %s: %v", targetRef, err)
 		}

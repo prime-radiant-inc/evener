@@ -1000,8 +1000,10 @@ func TestDelegateAttention_ResolutionMarkerDoesNotSplitToolCallAndResult(t *test
 // whether the content scan opened a transcript at all.
 func attentionFindSnippets(t *testing.T, stateDir, sessionID, query string) (snips []transcriptsearch.Snippet, opened bool) {
 	t.Helper()
-	env := findOne(t, &toolDeps{stateDir: stateDir, sessionID: sessionID},
-		map[string]any{"query": query, "limit": 50})
+	env, err := transcriptsearch.Find(t.Context(), stateDir, sessionID, nil, transcriptsearch.Request{Query: query, Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if env.Scanned != nil && *env.Scanned > 0 {
 		opened = true
 	}

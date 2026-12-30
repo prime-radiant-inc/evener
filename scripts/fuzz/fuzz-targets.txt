@@ -160,6 +160,7 @@ native:agent:./internal/tool/repair:FuzzRepairArgs
 native:agent:./internal/tool/repair:FuzzRepairDiagnostics
 native:agent:./internal/tool/repair:FuzzRepairSuggestions
 native:agent:./internal/toolexec:FuzzStringifiedCommunicateOutput
+native:agent:./internal/hubtool:FuzzQueueAskRevision
 native:agent:./internal/toolname:FuzzToolNameTranslations
 native:agent:./mcpprobe:FuzzProbe
 native:agent:./execenv:FuzzSecurePathResolve
@@ -266,8 +267,8 @@ native:agent:.:FuzzJobtoolsLifecycleProgram
 native:agent:.:FuzzShellToolsBufferedProgram
 native:agent:./internal/transcriptview:FuzzRenderTranscriptProgram
 native:agent:.:FuzzPersistentSessionInitRestoreProgram
-native:agent:.:FuzzTranscriptDiscoveryReadProgram
-native:agent:.:FuzzStatefulSessionToolsProgram:./internal/admission,.
+native:agent:./internal/transcripttool:FuzzTranscriptDiscoveryReadProgram
+native:agent:.:FuzzStatefulSessionToolsProgram:./internal/admission,./internal/transcripttool,.
 native:agent:./internal/jobstore:FuzzTask8OutputRecovery
 native:agent:./internal/mcp:FuzzMCPManagerProgram
 native:agent:./internal/tool:FuzzToolRegistryProgram

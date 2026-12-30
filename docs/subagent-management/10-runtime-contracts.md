@@ -50,7 +50,7 @@ These current files are the implementation surface this contract should cite and
 - Standalone helper examples: `agent/internal/webfetch/fetch.go`, `agent/session_namer.go`, `agent/session_tools_vision.go` / `describeImage`, `agent/eval_probes.go`, `agent/internal/contextmgr/summarize_fold.go`, `agent/internal/contextmgr/strategy_memory_crystals.go`, `agent/internal/contextmgr/strategy_checkpoint_pred.go`.
 - LLM client/retry/rate-limit package: `llm/`.
 - Fork and lineage metadata: `agent/fork.go`, `agent/fork_test.go`, `agent/session_init.go`, `agent/session_state.go`, `agent/transcript/transcript.go`.
-- Transcript discovery/read tools and outline pivots: `agent/session_tools_find.go` for discovery/`children_of`, `agent/session_tools_transcript.go` for transcript reads, `agent/session_outline.go`, `docs/tools/transcripts.md`.
+- Transcript discovery/read tools and outline pivots: `agent/internal/transcripttool/find.go` for discovery and `children_of`, `agent/internal/transcripttool/tools.go` for transcript reads, `agent/session_outline.go`, `docs/tools/transcripts.md`.
 - Existing task workflow design and implementation: `docs/superpowers/specs/2026-03-30-task-driven-workflow-design.md`, `agent/task/task_store.go`, `agent/plugin/agents.go`.
 - Existing subagent-management docs that depend on this contract: `docs/subagent-management/06-plugin-agent-validation.md`, `docs/subagent-management/07-lifecycle-hooks-claude-compat.md`, `docs/subagent-management/08-standalone-llm-calls.md`, and `docs/subagent-management/09-session-tree-history-assessment.md`.
 

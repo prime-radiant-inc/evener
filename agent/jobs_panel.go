@@ -464,7 +464,7 @@ func (r sessionJobRecordRead) absorbOwnerRead(owner sessionJobRecordRead) sessio
 // non-empty one is evidence about this journal whatever the error says.
 func readSessionJobJournal(stateDir, sessionID, jobID string) (sessionJobRecordRead, error) {
 	path := filepath.Join(jobsDir(stateDir, sessionID), "jobs.jsonl")
-	if _, valid, err := validateLocalJobJournal(stateDir, path); err != nil {
+	if _, valid, err := jobview.ValidateLocalJobJournal(stateDir, path); err != nil {
 		return sessionJobRecordRead{}, err
 	} else if !valid {
 		return sessionJobRecordRead{}, nil

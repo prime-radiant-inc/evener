@@ -10,6 +10,7 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/auth/githubcopilot"
 	"primeradiant.com/evener/llm"
@@ -290,12 +291,12 @@ func TestManagerProviderSchemasDefineRequiredPropertiesOnGoogleWire(t *testing.T
 
 	t.Run("hub_only_manager_tools", func(t *testing.T) {
 		hubOnly := []llm.ToolDefinition{
-			managerReadDefinition(tool.DefJobStatusNamed(tool.DefaultResultToolName), false),
-			managerReadDefinition(tool.DefJobListNamed(tool.DefaultResultToolName), false),
-			managerReadDefinition(tool.DefReadTranscript(), false),
-			managerReadDefinition(tool.DefModelList(), false),
+			hubtool.ReadDefinition(tool.DefJobStatusNamed(tool.DefaultResultToolName), false),
+			hubtool.ReadDefinition(tool.DefJobListNamed(tool.DefaultResultToolName), false),
+			hubtool.ReadDefinition(tool.DefReadTranscript(), false),
+			hubtool.ReadDefinition(tool.DefModelList(), false),
 			managerDelegateDefinition(tool.DefDelegate(), false),
-			managerSendDefinition(tool.DefDelegateSendNamed(tool.DefaultResultToolName), false),
+			hubtool.SendDefinition(tool.DefDelegateSendNamed(tool.DefaultResultToolName), false),
 		}
 		names := make([]string, len(hubOnly))
 		for i, td := range hubOnly {

@@ -19,7 +19,7 @@ func TestCoreToolRegistrationFailuresReachSessionConstruction(t *testing.T) {
 		"job_status", "read_transcript",
 		"ask_user", "use_skill", "compact_context", "update_goal",
 		"notes_agent_set", "urls_add", "urls_remove", "notes_read",
-		"task_list", "web_fetch", "manage_worktree",
+		"task_list", "web_fetch", "doctor_evener", "manage_worktree",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

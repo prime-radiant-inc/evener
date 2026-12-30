@@ -8,7 +8,7 @@ and the `doctor_evener` tool. Neither needs a model call to inspect a record.
 
 ## Trace a diagnostic
 
-[The CLI](main.go) parses flags. [The agent handler](../../agent/session_tools_doctor.go)
+[The CLI](main.go) parses flags. [The agent handler](../../agent/internal/doctortool/doctor.go)
 accepts typed arguments in a single object. It runs in the session process,
 so a delegate can inspect its own state even when the shell cannot find
 `evener`. Both call the [doctor package](../../agent/doctor/) directly.

@@ -364,14 +364,12 @@ Build the fixture by walking the **type** with reflection instead. Fill
 every field with a distinguishable value, decode the same bytes through
 both paths, and report divergent fields by name.
 
-`agent/session_client_mutation_doctor_drift_test.go` is the worked
-example. `clientMutationSnapshot` is unexported, so evener doctor's
-mutations reader mirrors the persisted shape and decodes it with
-`DisallowUnknownFields`; the test walks the snapshot type with
-reflection and marshals it the way the save path does, so a field the
-mirror has never heard of makes the doctor refuse the store and name it.
-Verified by adding a synthetic field to `clientMutationSnapshot` and
-watching the test name it unprompted, with no test edit.
+The [doctor drift test](../../agent/internal/mutationstore/doctor_drift_test.go)
+fills every field of `mutationstore.Snapshot` by reflection and marshals
+it the way the save path does. The [doctor reader](../../agent/doctor/mutations.go)
+decodes those bytes into its own mirror with `DisallowUnknownFields`.
+If the snapshot gains a field the mirror lacks, the reader rejects the
+store and names the field without any change to the test.
 
 The gotchas in a fixture builder are all in the leaves. This example
 demonstrates two: `json.RawMessage` must contain valid JSON, and any

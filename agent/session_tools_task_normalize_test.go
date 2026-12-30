@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -173,45 +172,5 @@ func TestTaskTool_PlaceholderEntryWithBadIDRejectsTheCall(t *testing.T) {
 				t.Fatalf("the sibling add committed: %d tasks", n)
 			}
 		})
-	}
-}
-
-// read_transcript's NormalizeArgs folds exactly the neutral fields it removes
-// for job refs; other present values keep their own fingerprint. The breaker
-// hashes this normalizer's output, so comparing normalized maps pins the
-// folding without depending on parking (read-only tools are never parked).
-func TestReadTranscriptFingerprintFoldsOnlyNeutralJobDefaults(t *testing.T) {
-	t.Parallel()
-	readTranscript := readTranscriptTool(&toolDeps{})
-	normalize := func(t *testing.T, raw string) map[string]any {
-		t.Helper()
-		var args map[string]any
-		if err := json.Unmarshal([]byte(raw), &args); err != nil {
-			t.Fatalf("decode %s: %v", raw, err)
-		}
-		normalized, err := readTranscript.NormalizeArgs(args)
-		if err != nil {
-			t.Fatalf("normalize %s: %v", raw, err)
-		}
-		return normalized
-	}
-	job := normalize(t, `{"transcript_ref":"job:j1"}`)
-	for _, folded := range []string{
-		`{"transcript_ref":"job:j1","range":""}`,
-		`{"transcript_ref":"job:j1","format":null}`,
-		`{"transcript_ref":"job:j1","context_lines":0}`,
-	} {
-		if got := normalize(t, folded); !reflect.DeepEqual(got, job) {
-			t.Errorf("%s should normalize to %s, got %v", folded, job, got)
-		}
-	}
-	for _, distinct := range [][2]string{
-		{`{"transcript_ref":"job:j1","offset_bytes":0}`, `{"transcript_ref":"job:j1"}`},
-		{`{"transcript_ref":"current","range":""}`, `{"transcript_ref":"current"}`},
-	} {
-		want := normalize(t, distinct[1])
-		if got := normalize(t, distinct[0]); reflect.DeepEqual(got, want) {
-			t.Errorf("%s must keep its own fingerprint, normalized to %v", distinct[0], got)
-		}
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/model/vision"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/tasktool"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -1074,7 +1075,7 @@ func (s *Session) toolResultMediaReplayScope(res registry.Resolved, dropImages b
 			return llm.IsImageMediaType(mediaType) && !llm.ToolResultImageEncodable(res.Protocol, data, mediaType)
 		},
 	}
-	if dropImages && s != nil && !isVisionDisabledSetting(s.VisionModel()) {
+	if dropImages && s != nil && !vision.Disabled(s.VisionModel()) {
 		scope.AnnotateLatchedImageDrop = func(tr *llm.ToolResultData) string {
 			if tr == nil || !llm.IsImageMediaType(tr.ImageMediaType) {
 				return ""

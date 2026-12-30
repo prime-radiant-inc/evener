@@ -30,11 +30,6 @@ import (
 
 var errJobManagerClosing = errors.New("job manager is closing")
 
-// errJobNotFoundSentinel is wrapped by every errJobNotFound value so
-// programmatic callers (the jobs-panel readers) can detect a not-found
-// lookup with errors.Is instead of matching the model-facing message text.
-var errJobNotFoundSentinel = errors.New("job not found")
-
 type jobManager struct {
 	// retirementOwner is installed before publication and never rebound. Unlike
 	// stable-parent routing, process admission follows the Session's atomic pointer.
@@ -1148,28 +1143,6 @@ func (jm *jobManager) emitJobFinished(e jobstore.Event, run *runningJob) {
 	}, provenance.Clone(e.Provenance))
 }
 
-// errJobNotFound is the shared not-found error for a job lookup by id. It points
-// the model at job_list to recover: an unknown id is usually a guessed value or a
-// foreground command whose output rode inline and kept no durable job — in both
-// cases job_list shows the ids that actually exist.
-func errJobNotFound(jobID string) error {
-	return &jobNotFoundError{jobID: jobID}
-}
-
-// jobNotFoundError keeps the model-facing message text byte-identical to the
-// historical fmt.Errorf string while wrapping errJobNotFoundSentinel for
-// errors.Is callers.
-type jobNotFoundError struct{ jobID string }
-
-func (e *jobNotFoundError) Error() string {
-	return fmt.Sprintf("job %q not found — use job_list to see this session's jobs", e.jobID)
-}
-
-func (e *jobNotFoundError) Unwrap() error { return errJobNotFoundSentinel }
-
-// isJobNotFoundErr reports whether err is (or wraps) an errJobNotFound value.
-func isJobNotFoundErr(err error) bool { return errors.Is(err, errJobNotFoundSentinel) }
-
 func (jm *jobManager) readOutput(jobID string, tailBytes int) (content string, total int64, truncated bool, err error) {
 	return jm.readOutputEdge(jobID, tailBytes, false)
 }
@@ -1191,7 +1164,7 @@ func (jm *jobManager) readOutputEdge(jobID string, maxBytes int, fromHead bool) 
 		return job.TailOutput(run.output, maxBytes)
 	}
 	if rec == nil {
-		return "", 0, false, errJobNotFound(jobID)
+		return "", 0, false, jobview.NotFound(jobID)
 	}
 	snapshot, err := jobview.ReadClosedOutput(jm.outputPathForJob(rec, jobID), rec, maxBytes, fromHead)
 	return string(snapshot.Content), snapshot.TotalBytes, snapshot.Truncated, err
@@ -1206,7 +1179,7 @@ func (jm *jobManager) readOutputHeadTail(jobID string, inlineMaxBytes, headBytes
 		return jobview.ReadLiveExcerpt(run.output, inlineMaxBytes, headBytes, tailBytes)
 	}
 	if rec == nil {
-		return jobview.OutputExcerpt{}, errJobNotFound(jobID)
+		return jobview.OutputExcerpt{}, jobview.NotFound(jobID)
 	}
 	return jobview.ReadClosedExcerpt(jm.outputPathForJob(rec, jobID), rec, inlineMaxBytes, headBytes, tailBytes)
 }
@@ -1555,7 +1528,7 @@ func (jm *jobManager) stopWithReceipt(jobID string) (*jobstore.JobRecord, *jobSt
 		return nil, nil, err
 	}
 	if rec == nil {
-		return nil, nil, errJobNotFound(jobID)
+		return nil, nil, jobview.NotFound(jobID)
 	}
 	return rec, nil, nil
 }
