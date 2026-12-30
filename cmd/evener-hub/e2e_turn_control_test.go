@@ -787,12 +787,11 @@ func startHubStackWithOptions(t *testing.T, providersTOML, model, evenerBin stri
 	}
 	logPath := filepath.Join(home, "hub.log")
 	t.Cleanup(func() {
-		_ = hub.Process.Kill()
-		_ = hub.Wait()
+		stopProcessGracefully(hub)
 		_ = hubLog.Close()
 		// A hub under test must never sync marketplaces: the seeded defaults
 		// point at real GitHub repos, so a sync is a network clone of an
-		// external repo -- and Kill above is SIGKILL, which orphans an
+		// external repo -- and escalating to SIGKILL orphans an
 		// in-flight `git clone` child that then races t.TempDir's RemoveAll
 		// ("unlinkat ...: directory not empty"). hub.toml above turns the
 		// auto-upgrade daemon off; this names the failure if that isolation

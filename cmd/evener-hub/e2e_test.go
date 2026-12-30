@@ -211,8 +211,7 @@ func startHandStartedDaemon(t *testing.T, stack hubStack, daemonDir string) <-ch
 		exited <- daemon.Wait()
 	}()
 	t.Cleanup(func() {
-		_ = daemon.Process.Kill()
-		<-waited
+		stopProcessWithWait(daemon.Process, waited)
 		_ = daemonLog.Close()
 		if t.Failed() {
 			if body, readErr := os.ReadFile(filepath.Join(stack.home, "daemon.log")); readErr == nil {

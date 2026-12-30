@@ -33,9 +33,7 @@ func ListenSocket(ctx context.Context, stateRoot string) (net.Listener, error) {
 		return nil, err
 	}
 	if replaced != "" {
-		// The directory holds only the socket, so a non-empty one is not ours.
-		_ = os.Remove(replaced)
-		_ = os.Remove(filepath.Dir(replaced))
+		daemonprocess.RemovePrivateSocket(replaced)
 	}
 	if listener.Addr().String() == link {
 		return listener, nil

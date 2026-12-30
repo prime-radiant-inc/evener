@@ -145,8 +145,7 @@ func startUpgradedHub(t *testing.T, stack hubStack, bin string) string {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_ = hub.Process.Kill()
-		_ = hub.Wait()
+		stopProcessGracefully(hub)
 		_ = log.Close()
 		body, err := os.ReadFile(log.Name())
 		if err != nil {

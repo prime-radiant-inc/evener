@@ -90,8 +90,7 @@ api_key  = "fakellm-not-a-secret"
 	exited := make(chan error, 1)
 	go func() { exited <- daemon.Wait() }()
 	t.Cleanup(func() {
-		_ = daemon.Process.Kill()
-		<-exited
+		stopProcessWithWait(daemon.Process, exited)
 		_ = daemonLog.Close()
 		if t.Failed() {
 			if body, readErr := os.ReadFile(logPath); readErr == nil {
