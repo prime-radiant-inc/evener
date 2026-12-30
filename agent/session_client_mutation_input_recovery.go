@@ -183,7 +183,7 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 				// incorporated, before it sends anything. This one has neither
 				// mark, so nothing was sent and it waits again.
 				record := snapshot.Journal[id]
-				if err := returnClaimedInput(snapshot, id, pending, &record); err != nil {
+				if err := admission.ReturnClaimedInput(snapshot, id, pending, &record); err != nil {
 					return err
 				}
 				if snapshot.ActiveTurnID == pending.TurnID {

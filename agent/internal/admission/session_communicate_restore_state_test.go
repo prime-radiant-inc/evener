@@ -1,4 +1,4 @@
-package agent
+package admission
 
 import (
 	"encoding/json"
@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
 
@@ -39,7 +40,9 @@ func restoreCommunicateResult(id, acceptedReason string) llm.ContentPart {
 // A communicate reply never restores as an unanswered question, whatever its
 // end reason: only ask_user rounds hold the session in the awaiting state.
 func TestRestoreFromCommunicateHistoryNeverAwaitsAnAsk(t *testing.T) {
-	call := rawCommunicateCall
+	call := func(id, args string) llm.ToolCallData {
+		return llm.ToolCallData{ID: id, Name: "communicate", Arguments: json.RawMessage(args), Type: "function"}
+	}
 	in := func(turnID string, turns ...schema.Turn) []schema.Turn {
 		for i := range turns {
 			turns[i].TurnID = turnID
@@ -92,8 +95,8 @@ func TestRestoreFromCommunicateHistoryNeverAwaitsAnAsk(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if state, _, _ := deriveRestoredState(tc.turns, 0, nil); state != SessionIdle {
-				t.Fatalf("restored as %q, want %q", state, SessionIdle)
+			if state, _, _ := DeriveRestoredState(tc.turns, 0, nil); state != appwire.SessionStateIdle {
+				t.Fatalf("restored as %q, want %q", state, appwire.SessionStateIdle)
 			}
 			if pending, isAskRound := deriveRestoredAskPending(tc.turns, 0, nil); isAskRound || len(pending) != 0 {
 				t.Fatalf("created ask state: pending=%#v isAskRound=%v", pending, isAskRound)

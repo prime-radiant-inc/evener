@@ -5,9 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"primeradiant.com/evener/agent/internal/model/replay"
-
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/invariant"
 	"primeradiant.com/evener/llm"
@@ -68,7 +67,7 @@ func repairOrphanedToolResultsIndexed(history []schema.Turn) ([]schema.Turn, int
 		switch turn.Kind {
 		case schema.TurnAssistant:
 			flushPending(i)
-			pending = replay.AssistantToolCalls(turn.Message)
+			pending = conversation.AssistantToolCalls(turn.Message)
 		case schema.TurnTool, schema.TurnToolResults:
 			for _, part := range turn.Message.Content {
 				if part.Kind == llm.ContentToolResult && part.ToolResult != nil {

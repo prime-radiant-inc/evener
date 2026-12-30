@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
@@ -116,7 +117,7 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 		t.Parallel()
 		s := newSess(t)
 		s.mu.Lock()
-		s.questions.replace([]askQuestion{{Header: "q", Question: "Proceed?"}})
+		s.questions.Replace([]admission.AskQuestion{{Header: "q", Question: "Proceed?"}})
 		s.syncIdleBlockedLocked()
 		s.mu.Unlock()
 		_, err := s.AcceptClientMutationStart(startParams("mut-ask"))
@@ -127,7 +128,7 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 		t.Parallel()
 		s := newSess(t)
 		s.mu.Lock()
-		s.questions.setAwaitingAnswer(true, "turn-await")
+		s.questions.SetAwaitingAnswer(true, "turn-await")
 		s.syncIdleBlockedLocked()
 		s.mu.Unlock()
 		_, err := s.AcceptClientMutationStart(startParams("mut-await"))

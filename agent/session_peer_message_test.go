@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/mutationstore"
@@ -75,7 +76,7 @@ func TestPeerMessageWaitsBehindAPendingQuestion(t *testing.T) {
 	t.Parallel()
 	adapter := newFakeAdapter("openai",
 		func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid()))
+			return agenttest.ToolCallResponse(agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid()))
 		},
 		func(llm.Request) llm.Response {
 			return agenttest.ToolCallResponse(communicateCall("c1", "done"))
@@ -290,13 +291,13 @@ func TestHeldPeerMessageStaysOutOfOtherTurns(t *testing.T) {
 			name: "question pending",
 			arm: func(_ *testing.T, s *Session) {
 				s.mu.Lock()
-				s.questions.replace([]askQuestion{{}})
+				s.questions.Replace([]admission.AskQuestion{{}})
 				s.syncIdleBlockedLocked()
 				s.mu.Unlock()
 			},
 			release: func(_ *testing.T, s *Session) {
 				s.mu.Lock()
-				s.questions.replace(nil)
+				s.questions.Replace(nil)
 				s.syncIdleBlockedLocked()
 				s.mu.Unlock()
 			},

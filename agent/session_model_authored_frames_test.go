@@ -438,31 +438,6 @@ func withBodyEscaped(t *testing.T, text, body, escaped string) string {
 	return strings.Replace(text, body, escaped, 1)
 }
 
-// TestTurnResolvesAskBoundaryRejectsAgentAuthoredInput covers which turns count
-// as the person answering a pending question: an input an agent session
-// recorded is not a reply, so it cannot settle the ask.
-func TestTurnResolvesAskBoundaryRejectsAgentAuthoredInput(t *testing.T) {
-	t.Parallel()
-	for name, tc := range map[string]struct {
-		turn schema.Turn
-		want bool
-	}{
-		"agent authorship": {turn: agentAuthoredUserInput("delegated assignment"), want: false},
-		"human authorship": {turn: humanUserInput("yes, ship it"), want: true},
-		"nil authorship":   {turn: schema.NewTurn(schema.TurnUserInput, llm.User("yes, ship it")), want: true},
-		// The fork's inherited copy of an unstamped reply is still the reply
-		// that settles the ask, on the same predicate replay keeps it by.
-		"inherited unknown authorship": {turn: inheritedUnknownUserInput("yes, ship it"), want: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if got := turnResolvesAskBoundary(tc.turn, nil); got != tc.want {
-				t.Fatalf("turnResolvesAskBoundary(%s) = %t, want %t", tc.turn.Kind, got, tc.want)
-			}
-		})
-	}
-}
-
 // TestExpandHistoryEscapesSummarizerProseAfterACheckpointFoldsIt replays what
 // two real compaction passes produce: the first folds the person's messages into
 // a summary turn, and the second folds that summary into a checkpoint whose

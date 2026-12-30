@@ -21,6 +21,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -599,8 +600,8 @@ func TestClientMutation_BudgetSerializesConcurrentFinalSlot(t *testing.T) {
 		t.Fatalf("accepted=%d rejected=%d, want 1 and 1", accepted, rejected)
 	}
 	snapshot := sess.clientMutations.Snapshot()
-	if len(snapshot.InputQueue) != 1 || reservedClientMutationTurns(&snapshot) != 1 {
-		t.Fatalf("durable final-slot state: depth=%d reserved=%d", len(snapshot.InputQueue), reservedClientMutationTurns(&snapshot))
+	if len(snapshot.InputQueue) != 1 || admission.ReservedTurns(&snapshot) != 1 {
+		t.Fatalf("durable final-slot state: depth=%d reserved=%d", len(snapshot.InputQueue), admission.ReservedTurns(&snapshot))
 	}
 	for id, record := range snapshot.Journal {
 		if record.OperationState != mutationstore.OperationRejected {
@@ -655,7 +656,7 @@ func TestClientMutation_BudgetSerializesDirectTurnAgainstQueuedFinalSlot(t *test
 		t.Fatalf("accepted=%d rejected=%d, want exactly one final-slot winner", accepted, rejected)
 	}
 	snapshot := sess.clientMutations.Snapshot()
-	if got := snapshot.AcceptedTurns + reservedClientMutationTurns(&snapshot); got != 1 {
+	if got := snapshot.AcceptedTurns + admission.ReservedTurns(&snapshot); got != 1 {
 		t.Fatalf("durable turn allocation = %d, want 1", got)
 	}
 }
@@ -679,7 +680,7 @@ func TestClientMutation_CancelPublicPathReleasesDurableReservation(t *testing.T)
 	if len(snapshot.InputQueue) != 0 || snapshot.QueueRevision != 2 {
 		t.Fatalf("durable cancel state: depth=%d revision=%d, want 0 and 2", len(snapshot.InputQueue), snapshot.QueueRevision)
 	}
-	if got := reservedClientMutationTurns(&snapshot); got != 0 {
+	if got := admission.ReservedTurns(&snapshot); got != 0 {
 		t.Fatalf("reserved turns after cancel = %d, want 0", got)
 	}
 }
@@ -702,7 +703,7 @@ func TestClientMutation_DrainPublicPathReleasesDurableReservations(t *testing.T)
 	if len(snapshot.InputQueue) != 0 || snapshot.QueueRevision != 3 {
 		t.Fatalf("durable drain state: depth=%d revision=%d, want 0 and 3", len(snapshot.InputQueue), snapshot.QueueRevision)
 	}
-	if got := reservedClientMutationTurns(&snapshot); got != 0 {
+	if got := admission.ReservedTurns(&snapshot); got != 0 {
 		t.Fatalf("reserved turns after drain = %d, want 0", got)
 	}
 	if len(snapshot.PendingExecutions) != 1 {
@@ -726,7 +727,7 @@ func TestClientMutation_PromotePublicPathReleasesDurableReservation(t *testing.T
 	if len(snapshot.InputQueue) != 0 || snapshot.QueueRevision != 2 {
 		t.Fatalf("durable promote state: depth=%d revision=%d, want 0 and 2", len(snapshot.InputQueue), snapshot.QueueRevision)
 	}
-	if got := reservedClientMutationTurns(&snapshot); got != 0 {
+	if got := admission.ReservedTurns(&snapshot); got != 0 {
 		t.Fatalf("reserved turns after promote = %d, want 0", got)
 	}
 	if len(snapshot.PendingExecutions) != 1 {
@@ -1032,7 +1033,7 @@ func TestClientMutation_PromoteSteeringUsesQueuedAuthor(t *testing.T) {
 		t.Fatalf("AcceptClientMutationPromoteQueuedAsSteerAs: %v", err)
 	}
 	pending := sess.clientMutations.Snapshot().PendingExecutions["promote-authored"]
-	want := wireSessionActor(queuedBy)
+	want := admission.WireActor(queuedBy)
 	if pending.Actor != want {
 		t.Fatalf("pending steering actor = %#v, want queued author %#v", pending.Actor, want)
 	}
@@ -1434,7 +1435,7 @@ func TestClientMutation_QueuePushAndReadNameEachSender(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []appwire.SessionActor{{Kind: "human"}, wireSessionActor(manager)}
+	want := []appwire.SessionActor{{Kind: "human"}, admission.WireActor(manager)}
 	projector := appprojector.NewAppEventProjector(sess.ID(), "local:"+sess.ID())
 	var pushed appwire.QueueState
 	for _, ev := range *evs {
@@ -1474,7 +1475,7 @@ func TestClientMutation_QueueReplayStaysPendingWhileClaimed(t *testing.T) {
 		t.Fatalf("claimed mutation ID = %q, want %q", claimed.ClientMutationID, params.ClientMutationID)
 	}
 	_, pending := sess.ClientMutationProjection()
-	if len(pending) != 1 || pending[0].Actor != wireSessionActor(author) {
+	if len(pending) != 1 || pending[0].Actor != admission.WireActor(author) {
 		t.Fatalf("claimed pending input = %+v, want author %+v", pending, author)
 	}
 

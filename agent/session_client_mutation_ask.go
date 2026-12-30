@@ -3,6 +3,7 @@ package agent
 import (
 	"slices"
 
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -36,7 +37,7 @@ func askResolutionTurnIDs(resolution *schema.AskResolution, exclude string) []st
 	var ids []string
 	for _, call := range resolution.Calls {
 		if call.TurnID != exclude {
-			ids = appendAnswerTurnIDs(ids, call.TurnID)
+			ids = admission.AppendAnswerTurnIDs(ids, call.TurnID)
 		}
 	}
 	return ids
@@ -47,28 +48,10 @@ func (s *Session) setClientMutationAskEvidence(turn *schema.Turn, id, exclude st
 	if turn.AskResolution != nil {
 		ids := askResolutionTurnIDs(turn.AskResolution, exclude)
 		s.mu.Lock()
-		ids = s.questions.appendAwaitingAnswerLink(ids, exclude)
+		ids = s.questions.AppendAwaitingAnswerLink(ids, exclude)
 		s.mu.Unlock()
 		turn.AnswerToTurnIDs = ids
 	} else {
 		turn.AnswerToTurnIDs = s.pendingAnswerTurnIDs()
 	}
-}
-
-// carryAskCaptures keeps unfenced dominance, including fresh text added by a
-// drain. That text is a new unfenced user input, not a captured source entry.
-func carryAskCaptures(snapshot *mutationstore.Snapshot, record *mutationstore.Record, entries []mutationstore.QueueEntry, extraInput bool) {
-	record.Preconditions.AskCaptures = nil
-	if extraInput || len(entries) == 0 {
-		return
-	}
-	var captures []mutationstore.AskCapture
-	for _, entry := range entries {
-		source := snapshot.Journal[entry.ClientMutationID].Preconditions.AskCaptures
-		if len(source) == 0 {
-			return
-		}
-		captures = append(captures, mutationstore.CloneAskCaptures(source)...)
-	}
-	record.Preconditions.AskCaptures = captures
 }

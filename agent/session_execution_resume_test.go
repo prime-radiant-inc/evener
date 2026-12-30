@@ -9,11 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/internal/model/replay"
-
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -641,7 +640,7 @@ func TestResumeFinishesATurnWhoseAnswerIsRecorded(t *testing.T) {
 			delivered: map[string]bool{"c1": true}, state: SessionAwaiting,
 		},
 		"an answer beside a posted question": {
-			round: toolRound(sayCall("c1", "the answer", end), askUserCall("c2", askUserArgsValid())), cut: recordedKind(schema.TurnToolResults),
+			round: toolRound(sayCall("c1", "the answer", end), agenttest.AskUserCall("c2", agenttest.AskUserArgsValid())), cut: recordedKind(schema.TurnToolResults),
 			delivered: map[string]bool{"c1": true}, state: SessionAwaiting,
 		},
 		"progress and answer in one round": {
@@ -751,7 +750,7 @@ func requirePairedToolCalls(t *testing.T, messages []llm.Message) {
 			t.Errorf("message %d follows calls with no result: %v", i, open)
 		}
 		open = map[string]bool{}
-		for _, call := range replay.AssistantToolCalls(message) {
+		for _, call := range conversation.AssistantToolCalls(message) {
 			open[call.ID] = true
 		}
 	}
@@ -954,7 +953,7 @@ func TestResumeRunsAgainATurnWithNoSettledAnswer(t *testing.T) {
 		stopHook bool
 		cut      func(schema.Turn) bool
 	}{
-		"an answer beside a question not yet posted":   {next: schema.CommunicateNextSendAndEndTurn, beside: []llm.ToolCallData{askUserCall("c2", askUserArgsValid())}, cut: recordedMessage("c1")},
+		"an answer beside a question not yet posted":   {next: schema.CommunicateNextSendAndEndTurn, beside: []llm.ToolCallData{agenttest.AskUserCall("c2", agenttest.AskUserArgsValid())}, cut: recordedMessage("c1")},
 		"a progress message":                           {next: schema.CommunicateNextSendAndContinue, cut: recordedMessage("c1")},
 		"an answer a Stop hook was about to see":       {next: schema.CommunicateNextSendAndEndTurn, stopHook: true, cut: recordedMessage("c1")},
 		"an answer a Stop hook had not yet decided on": {next: schema.CommunicateNextSendAndEndTurn, stopHook: true, cut: recordedKind(schema.TurnToolResults)},

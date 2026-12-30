@@ -376,7 +376,10 @@ may **not** append turns, steer a session, resume a delegate, or otherwise deliv
 message. Delivery is the owning loop's job, done at a named boundary.
 
 **Stop and claim settlement.** Native and headless owners sample live work
-outside the mutation store's serializer. Inside it, [admission](../../agent/internal/admission/stop.go)
+outside the mutation store's serializer. Inside it, admission reserves
+[turn starts](../../agent/internal/admission/start.go) and applies
+[queue and steering commands](../../agent/internal/admission/commands.go).
+When a user stops a turn, [admission](../../agent/internal/admission/stop.go)
 selects the interrupted turn, fences new input and parks the queue and pending
 steering. The owner cancels the runner outside the serializer. In a second
 durable update, admission uses the owner's transcript evidence to return

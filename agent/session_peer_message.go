@@ -7,6 +7,7 @@ import (
 	"primeradiant.com/evener/agent/internal/sysmsg"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/appwire"
@@ -101,9 +102,9 @@ func acceptPeerMessage(store *mutationstore.Store, m PeerMessage, receiver peerR
 		if err != nil {
 			return err
 		}
-		reserveClientMutationTurnID(snapshot, record)
+		admission.ReserveTurnID(snapshot, record)
 		record.SteeringKind = events.SteeringKindSessionMessage
-		addPendingSteering(snapshot, record, []appwire.InputItem{{Type: "text", Text: peerMessageFrame(m)}})
+		admission.AddPendingSteering(snapshot, record, []appwire.InputItem{{Type: "text", Text: peerMessageFrame(m)}})
 		mutationstore.ApplyRecord(record, result, mutationstore.AcceptedProjection(record.Method))
 		return nil
 	}, nil)

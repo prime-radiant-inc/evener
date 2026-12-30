@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/agenttest/asktest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -17,9 +19,9 @@ func TestAskFenceLegacyAndMixedCaptureResolvesOnlyAdmissionPopulation(t *testing
 	for _, mixed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "legacy", true: "mixed"}[mixed], func(t *testing.T) {
 			s := newDurableAdmissionAskSession(t, SessionConfig{})
-			round := fenceAskRound(t, "restored-ask", false, "legacy1", "legacy2")
+			round := asktest.FenceAskRound(t, "restored-ask", false, "legacy1", "legacy2")
 			if mixed {
-				named := fenceAskRound(t, "restored-ask", true, "named")
+				named := asktest.FenceAskRound(t, "restored-ask", true, "named")
 				for i := range round {
 					round[i].Message.Content = append(round[i].Message.Content, named[i].Message.Content...)
 				}
@@ -33,12 +35,12 @@ func TestAskFenceLegacyAndMixedCaptureResolvesOnlyAdmissionPopulation(t *testing
 					t.Fatal(err)
 				}
 			}
-			pending, found := deriveRestoredAskPending(s.history, 0, nil)
+			_, pending, found := admission.DeriveRestoredState(s.history, 0, nil)
 			if !found {
 				t.Fatal("legacy fixture not restored")
 			}
 			s.mu.Lock()
-			s.questions.replace(pending)
+			s.questions.Replace(pending)
 			s.syncIdleBlockedLocked()
 			s.mu.Unlock()
 			s.SetBootGeneration("current")

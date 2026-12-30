@@ -249,7 +249,7 @@ func TestPostToolBatch_BlockDoesNotStrandPendingAsk(t *testing.T) {
 		if round > 0 {
 			t.Fatalf("an ask round must end the turn; reached request %d", round)
 		}
-		return agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid()))
+		return agenttest.ToolCallResponse(agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid()))
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

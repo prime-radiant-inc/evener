@@ -1742,7 +1742,7 @@ func TestRetirementAutonomousActiveGoal(t *testing.T) {
 func TestRetirementQuestionPendingAndReply(t *testing.T) {
 	t.Parallel()
 	root := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir()}), withAdapter(newFakeAdapter("openai", func(llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(askUserCall("original-question", askUserArgsValid()))
+		return agenttest.ToolCallResponse(agenttest.AskUserCall("original-question", agenttest.AskUserArgsValid()))
 	}, func(llm.Request) llm.Response { return agenttest.FinalResponse("answered") })))
 	c := retirementEvidenceController(t, root)
 	if _, err := root.ProcessInput(context.Background(), "ask", nil); err != nil {
@@ -1958,7 +1958,7 @@ func TestRetirementQuestionDirectClaimFirst(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	result := root.reg.ExecuteCall(context.Background(), root.env, askUserCall("refused-question", askUserArgsValid()))
+	result := root.reg.ExecuteCall(context.Background(), root.env, agenttest.AskUserCall("refused-question", agenttest.AskUserArgsValid()))
 	if !result.IsError || !errors.Is(result.Err, ErrRetirementUnavailable) {
 		t.Errorf("question admitted behind claim: %+v", result)
 	}

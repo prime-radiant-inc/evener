@@ -7,10 +7,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"primeradiant.com/evener/agent/internal/model/replay"
-
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -313,7 +312,7 @@ func (s *Session) goOnFromReply(cut *cutTurn) {
 		s.mu.Unlock()
 		return
 	}
-	round := &recordedRound{assistant: reply.entry, unresolved: replay.AssistantToolCalls(reply.entry.Message)}
+	round := &recordedRound{assistant: reply.entry, unresolved: conversation.AssistantToolCalls(reply.entry.Message)}
 	if before := s.cutOffRounds[cut.name]; before != nil {
 		round.spent = before.spent
 	}

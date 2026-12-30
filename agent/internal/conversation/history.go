@@ -66,3 +66,27 @@ func AssistantHistoryMessage(message llm.Message) llm.Message {
 	}
 	return message
 }
+
+// AssistantToolCalls returns the tool calls an assistant message carries, by their IDs.
+func AssistantToolCalls(msg llm.Message) []llm.ToolCallData {
+	var calls []llm.ToolCallData
+	for _, part := range msg.Content {
+		if part.Kind == llm.ContentToolCall && part.ToolCall != nil && part.ToolCall.ID != "" {
+			calls = append(calls, *part.ToolCall)
+		}
+	}
+	return calls
+}
+
+// IsAgentAuthoredInput reports whether turn is an input recorded as written by
+// an agent rather than by the person: a delegate's first assignment, a fork's
+// carried input, an input relayed from an agent session. Absent authorship
+// means the author is unknown, not an agent, and a fork copies an unstamped
+// turn as unknown and inherited ("Original transcript authors",
+// docs/product/history-content.md), so neither counts. A nil authorship and an
+// unknown one are therefore the person's input on both surfaces that read
+// this: replay keeps the bytes as written, and an ask boundary settles on the
+// turn as a reply.
+func IsAgentAuthoredInput(turn schema.Turn) bool {
+	return turn.Authorship != nil && turn.Authorship.Author.Kind == schema.TranscriptAuthorAgent
+}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -168,7 +169,7 @@ func collectCheckpointData(history []schema.Turn, cutoff int, resultToolName str
 			}
 			// A recorded agent assignment can quote an old-format checkpoint
 			// or summary. Its marker is part of the assignment.
-			agentAuthored := isAgentAuthoredByRecord(t)
+			agentAuthored := conversation.IsAgentAuthoredInput(t)
 			isSummary := strings.HasPrefix(text, summaryMarkerStart)
 			if !agentAuthored && (isSummary || strings.HasPrefix(text, "[CONTEXT CHECKPOINT]")) {
 				data.collectCompaction(text, isSummary)
@@ -562,13 +563,4 @@ func sumCounts(m map[string]int) int {
 		total += v
 	}
 	return total
-}
-
-// isAgentAuthoredByRecord reports whether turn is an input recorded as written
-// by an agent rather than by the person: a delegate's first assignment, a fork's
-// carried input, an input relayed from an agent session. Absent authorship means
-// the author is unknown, not an agent — a fork copies an unstamped turn as
-// unknown and inherited — so such a turn stays the person's input.
-func isAgentAuthoredByRecord(t schema.Turn) bool {
-	return t.Authorship != nil && t.Authorship.Author.Kind == schema.TranscriptAuthorAgent
 }

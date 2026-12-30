@@ -65,13 +65,13 @@ func (s *Session) SetGoal(ctx context.Context, objective string) (started bool, 
 	store.Set(objective, s.sclock().Now())
 	inTurn := s.goalInTurn
 	kick := s.kickFunc
-	pendingAsk := s.questions.hasQuestions()
+	pendingAsk := s.questions.HasQuestions()
 	// An explicit objective is the partner's direction: it answers a
 	// send_and_await_answer pause, so clear that marker and the state it
 	// published. A pending ask_user question (including an unparseable
 	// restored ask round resting SessionAwaiting without awaitingAnswer)
 	// stays untouched.
-	if s.questions.clearAwaitingAnswerIfNoQuestions() {
+	if s.questions.ClearAwaitingAnswerIfNoQuestions() {
 		s.syncIdleBlockedLocked()
 		if s.state == SessionAwaiting {
 			s.setStateIfOpenLocked(SessionIdle)
@@ -788,7 +788,7 @@ func (s *Session) settleGoalOnIdle() bool {
 	// The same pause that suppresses an autonomous continuation for a pending
 	// question suppresses it for a send_and_await_answer reply: the model must
 	// not be driven past the partner it is waiting on.
-	waitingOnHuman := s.questions.hasPendingAskOrAnswer()
+	waitingOnHuman := s.questions.HasPendingAskOrAnswer()
 	// Consume a pending per-turn hold while keeping goalParkedOnDependents live
 	// whenever wake-pending dependents still sustain the hold (so a redundant
 	// empty notification wake that admits no turn cannot undo the park).
@@ -800,7 +800,7 @@ func (s *Session) settleGoalOnIdle() bool {
 	// (inbox.steeringParked): the continuation would drain the parked steer
 	// under its own turn id. The goal stays active; the settle after the
 	// carrier the next external wake runs kicks it.
-	parked := s.inbox.SteeringParkedNow(s.questions.hasQuestions())
+	parked := s.inbox.SteeringParkedNow(s.questions.HasQuestions())
 	var prompt string
 	var stayParked bool
 	if kick != nil && !waitingOnHuman && !parked {

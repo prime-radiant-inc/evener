@@ -99,7 +99,7 @@ can fold the paused turn and later quiet wakes out of model context.
 
 ### Restore the pause
 
-[`deriveRestoredAwaitingAnswer`](../../agent/session_tools_ask.go)
+[`DeriveRestoredAwaitingAnswer`](../../agent/internal/admission/restore_questions.go)
 scans the full transcript backward. Skip replay copies carrying
 `OriginalOrdinal` and respect the fork boundary for steering origins.
 Stop at the first decision.
@@ -252,7 +252,7 @@ question even if the reply never mentioned it.
 
 ### Which questions appear
 
-The session's [pending questions](../../agent/pending_questions.go) track
+The session's [pending questions](../../agent/internal/admission/pending_questions.go) track
 the validated calls, their revision and the free-form answer pause under
 the session lock. The [session](../../agent/session_tools_ask.go) publishes `askPending`.
 The browser uses that flag to decide whether to look for questions.
@@ -498,19 +498,19 @@ the search reaches a reply linked only to other turns or runs out
 of items, it falls back to the remembered message. Read the full
 reply for notes that the recap can omit.
 
-A [message from another session](session-input.md#messages-from-other-sessions)
-never settles a question. It waits for the turn that carries the answer.
-
 Only the person answering settles a pending `ask_user` boundary. A
-`TurnUserInput` recorded as written by an agent — a delegate's first assignment,
-a fork's carried input, an input relayed from an agent session — is not a reply
-the ask was waiting for, so it does not resolve one. The same predicate decides
-that question and the request-only frame escape that keeps model prose from
-reaching the model as the person's words, so the two surfaces agree: a turn kept
-verbatim on replay is a turn that can settle the ask. Input with no recorded
-authorship, and a fork's inherited copy of an unstamped input, counts as the
-person's reply on both, because inheritance proves the copy rather than an agent
-author.
+[message from another session](session-input.md#messages-from-other-sessions)
+waits for the turn that carries the answer. The conversation's
+[steering provenance](../../agent/internal/conversation/steering.go) distinguishes
+peer messages and whiteboard updates from the person's steering, including when
+the mutation journal holds the only record of the source.
+
+Question recovery and model replay share the same
+[input authorship check](../../agent/internal/conversation/history.go). A
+`TurnUserInput` written by an agent, such as a delegate's first assignment or a
+relayed input, cannot settle the question. Replay escapes its agent framing.
+Both readers treat input without a recorded author as the person's words. A
+fork inherits that interpretation: inheritance proves the copy, not its author.
 
 A ref-addressed `thread/read` carrying the expected pair, `offset` and `limit`
 returns `pendingAskPage:{composites,total,nextOffset,calllessCount}`. Any page
@@ -638,7 +638,7 @@ before the user sees the form. A human note cannot. Check
 `askPending` before acting on an `awaiting` status, which can also
 reflect a request for a free-form answer.
 
-Use [the session's restore logic](../../agent/session_tools_ask.go)
+Use [admission's restore logic](../../agent/internal/admission/restore_questions.go)
 to reconstruct pending calls from durable evidence. A request alone
 cannot prove success. An interrupted asking round can leave the
 session idle. An old acknowledgment with unreadable arguments can
@@ -668,8 +668,11 @@ credentials through sign-in so they stay out of transcript history.
 
 ## Owners and checks
 
-- `agent/session_tools_ask.go`: execution state, pending references and restore.
-- `agent/session_client_mutation_ask.go`: admission capture and durable evidence.
+- `agent/session_tools_ask.go`: live question registration and publication.
+- `agent/internal/admission/pending_questions.go`: pending calls and the answer pause.
+- `agent/internal/admission/restore_questions.go`: transcript evidence for restored waits.
+- `agent/session_client_mutation_ask.go`: captures the live question at admission.
+- `agent/internal/admission/transform.go`: transfers that capture when queued input becomes steering.
 - `agent/session_compaction_ask.go`: existing transcript tail replay.
 - `agent/internal/contextmgr`: pending-tail retention during folding.
 - `server/thread_envelope.go`: atomic, generation-fenced ask projection.

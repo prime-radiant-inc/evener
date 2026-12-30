@@ -1230,12 +1230,12 @@ func (s *Session) restoreDerivedSessionState(meta *schema.SessionMeta, divergenc
 	// Only an unanswered ask can restore awaiting. The divergence scopes
 	// steering provenance to this session's own turns, never its inherited prefix.
 	steeringProvenance := clientMutationSteeringOrigins(s.clientMutations)
-	restoredState, restoredAskPending, isAskRound := deriveRestoredState(s.history, divergenceTurn, steeringProvenance)
+	restoredState, restoredAskPending, isAskRound := admission.DeriveRestoredState(s.history, divergenceTurn, steeringProvenance)
 	// Only a turn that accepted send_and_await_answer (and no later reply)
 	// restores the answer pause; it shares SessionAwaiting with an ask round.
 	// Read from the full durable transcript so compaction can reclaim later
 	// quiet wakes without losing the paused turn identity.
-	awaitingAnswer, awaitingAnswerTurnID := deriveRestoredAwaitingAnswer(transcriptEntries, s.resultToolName(), meta.DivergenceTurn, steeringProvenance)
+	awaitingAnswer, awaitingAnswerTurnID := admission.DeriveRestoredAwaitingAnswer(transcriptEntries, communicateToolMatcher(s.resultToolName()), meta.DivergenceTurn, steeringProvenance)
 	if awaitingAnswer {
 		restoredState = SessionAwaiting
 	}
@@ -1248,8 +1248,8 @@ func (s *Session) restoreDerivedSessionState(meta *schema.SessionMeta, divergenc
 	// constructed session already has none, but this keeps every
 	// replacement of pending questions routed through the one owner that
 	// maintains the invariant, restore included.
-	s.questions.replace(restoredAskPending)
-	s.questions.setAwaitingAnswer(awaitingAnswer, awaitingAnswerTurnID)
+	s.questions.Replace(restoredAskPending)
+	s.questions.SetAwaitingAnswer(awaitingAnswer, awaitingAnswerTurnID)
 	s.syncIdleBlockedLocked()
 	s.hookStoppedInput = restoreCfg.spawn.parentSessionID == "" && endsWithStoppedPrompt(transcriptEntries)
 	// The wake for news that the stopped prompt holds back was turned away. It goes

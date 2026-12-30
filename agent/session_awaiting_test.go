@@ -393,7 +393,7 @@ func TestAwaitingAtSettleWithPendingDelegateReport(t *testing.T) {
 }
 
 func askAwaitingResponse(llm.Request) llm.Response {
-	return agenttest.ToolCallResponse(askUserCall("ask-awaiting", askUserArgsValid()))
+	return agenttest.ToolCallResponse(agenttest.AskUserCall("ask-awaiting", agenttest.AskUserArgsValid()))
 }
 
 func TestPendingQuestionRestsAwaitingWithInputQueued(t *testing.T) {

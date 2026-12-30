@@ -19,6 +19,7 @@ import (
 
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/foldcache"
@@ -2082,7 +2083,7 @@ func (s *Session) rearmRootDelegateAttentionFromTranscript(entries *transcript.E
 // copied from its source. divergenceTurn is schema.SessionMeta.DivergenceTurn.
 func inheritedAttentionIDs(entries *transcript.Entries, divergenceTurn int) map[string]bool {
 	ids := make(map[string]bool)
-	for i := range steeringOriginBoundary(divergenceTurn, entries.Len()) {
+	for i := range admission.SteeringOriginBoundary(divergenceTurn, entries.Len()) {
 		if id := entries.At(i).Turn.AttentionID; id != "" {
 			ids[id] = true
 		}

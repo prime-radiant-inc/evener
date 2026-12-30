@@ -30,7 +30,7 @@ type failedReplySession struct {
 func newFailedReplySession(t *testing.T, refuse func(call int) error) *failedReplySession {
 	t.Helper()
 	steps := []func(llm.Request) llm.Response{func(llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid()))
+		return agenttest.ToolCallResponse(agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid()))
 	}}
 	for range 2 {
 		steps = append(steps, func(llm.Request) llm.Response { return agenttest.FinalResponse("noted") })

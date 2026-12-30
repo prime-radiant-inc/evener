@@ -137,7 +137,7 @@ func TestManagerInputNotificationDoesNotAnswerPendingQuestion(t *testing.T) {
 	adapter := newMessagingAdapter("WORKER-BRIEF")
 	adapter.script("root",
 		func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid()))
+			return agenttest.ToolCallResponse(agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid()))
 		},
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("answer accepted") },
 	)

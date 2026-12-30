@@ -73,7 +73,7 @@ func failingThenRecoveringSession(t *testing.T, dir string) *Session {
 // failed at the provider: a failed turn with a question still pending.
 func failedCarrierWithPendingQuestion(t *testing.T, dir string, cfg SessionConfig) *Session {
 	t.Helper()
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	c := llm.NewClient()
 	c.Register(newFakeErrAdapter("openai", []func(llm.Request) (llm.Response, error){
 		func(llm.Request) (llm.Response, error) { return agenttest.ToolCallResponse(ask), nil },

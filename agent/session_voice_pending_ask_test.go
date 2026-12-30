@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/internal/model/replay"
-
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -20,8 +20,8 @@ import (
 
 func TestVoicePendingAsk_ExecutedCanonicalState(t *testing.T) {
 	t.Parallel()
-	original := askUserArgsValid()
-	executed := askUserArgsValid()
+	original := agenttest.AskUserArgsValid()
+	executed := agenttest.AskUserArgsValid()
 	questions := executed["questions"].([]any)
 	first := questions[0].(map[string]any)
 	first["question"] = strings.Repeat("executed-719 ", 40)
@@ -36,7 +36,7 @@ func TestVoicePendingAsk_ExecutedCanonicalState(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := newSession(t, withConfig(minimalTestSessionConfig(t)), withStateDir(t.TempDir()), withSteps(func(llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(askUserCall("canonical-call", original), askUserCall("canonical-call-2", original))
+		return agenttest.ToolCallResponse(agenttest.AskUserCall("canonical-call", original), agenttest.AskUserCall("canonical-call-2", original))
 	}))
 	runner := hooks.NewRunner(nil, "")
 	runner.Add(plugin.HookPreToolUse, plugin.RegisteredHook{Matcher: "AskUserQuestion", Type: "command", Command: "printf '%s' '" + string(hookJSON) + "'", Timeout: 5})
@@ -70,7 +70,7 @@ func TestVoicePendingAsk_ExecutedCanonicalState(t *testing.T) {
 			if origin == nil || origin.RequestID == "" || origin.FrontierID == "" || origin.RunGeneration == 0 || entry.Turn.TurnID != refs.Calls[0].TurnID {
 				t.Fatalf("ask lacks actual request origin: %+v", entry.Turn)
 			}
-			for _, call := range replay.AssistantToolCalls(entry.Turn.Message) {
+			for _, call := range conversation.AssistantToolCalls(entry.Turn.Message) {
 				originalQuestions, err := ParseAskUserCallArguments(call.Arguments)
 				if err != nil {
 					t.Fatal(err)
@@ -114,7 +114,7 @@ func TestVoicePendingAsk_ExecutedCanonicalState(t *testing.T) {
 		t.Fatalf("restore lost executed batch: %+v", got)
 	}
 	restored.mu.Lock()
-	pending := append([]askQuestion(nil), restored.questions.pending...)
+	pending := append([]admission.AskQuestion(nil), restored.questions.Questions()...)
 	restored.mu.Unlock()
 	_, restoredState := restored.PendingAskSnapshot()
 	if !reflect.DeepEqual(restoredState.Calls, refs.Calls) {
@@ -194,11 +194,13 @@ func TestVoicePendingAsk_RejectedCallsHaveNoCanonicalState(t *testing.T) {
 	t.Parallel()
 	for _, denied := range []bool{false, true} {
 		t.Run(map[bool]string{false: "invalid", true: "denied"}[denied], func(t *testing.T) {
-			args := askUserArgsValid()
+			args := agenttest.AskUserArgsValid()
 			if !denied {
 				args["questions"].([]any)[0].(map[string]any)["options"] = []any{map[string]any{"label": "same", "description": "a"}, map[string]any{"label": "same", "description": "b"}}
 			}
-			s := newSession(t, withConfig(minimalTestSessionConfig(t)), withStateDir(t.TempDir()), withSteps(func(llm.Request) llm.Response { return agenttest.ToolCallResponse(askUserCall("rejected", args)) }, func(llm.Request) llm.Response { return agenttest.CommunicateResponse(true, "done") }))
+			s := newSession(t, withConfig(minimalTestSessionConfig(t)), withStateDir(t.TempDir()), withSteps(func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(agenttest.AskUserCall("rejected", args))
+			}, func(llm.Request) llm.Response { return agenttest.CommunicateResponse(true, "done") }))
 			if denied {
 				runner := hooks.NewRunner(nil, "")
 				runner.Add(plugin.HookPreToolUse, plugin.RegisteredHook{Matcher: "AskUserQuestion", Type: "command", Command: `printf '%s' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"}}'`, Timeout: 5})
@@ -226,7 +228,7 @@ func TestVoicePendingAsk_InternalFoldDuringHumanNote(t *testing.T) {
 	s := newScriptedSummaryCompactSession(t, "pending-fold-cheap", summarize, withConfig(minimalTestSessionConfig(t)), withStateDir(t.TempDir()))
 	response := func(llm.Request) llm.Response { return agenttest.CommunicateResponse(true, "output-73") }
 	askStep := func(llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(askUserCall("before-fold", askUserArgsValid()))
+		return agenttest.ToolCallResponse(agenttest.AskUserCall("before-fold", agenttest.AskUserArgsValid()))
 	}
 	s.client.Register(newFakeAdapter("openai", append(append(agenttest.RepeatSteps(response, 4), askStep), response)...))
 	for range 5 {
@@ -244,7 +246,7 @@ func TestVoicePendingAsk_InternalFoldDuringHumanNote(t *testing.T) {
 	}
 	originFor := func(history []schema.Turn) *schema.ConversationOutputProvenance {
 		for _, turn := range history {
-			for _, call := range replay.AssistantToolCalls(turn.Message) {
+			for _, call := range conversation.AssistantToolCalls(turn.Message) {
 				if call.ID == "before-fold" {
 					return turn.ConversationProvenance
 				}
@@ -340,7 +342,7 @@ func TestVoicePendingAsk_InternalFoldDuringHumanNote(t *testing.T) {
 func TestVoicePendingAsk_LegacyRestoreStaysTextOnly(t *testing.T) {
 	t.Parallel()
 	s := newSession(t, withConfig(minimalTestSessionConfig(t)), withStateDir(t.TempDir()))
-	call := askUserCall("legacy-call", askUserArgsValid())
+	call := agenttest.AskUserCall("legacy-call", agenttest.AskUserArgsValid())
 	s.appendTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}})
 	s.appendTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{Name: "ask_user", ToolCallID: call.ID, Content: "legacy-ack"}}}})
 	meta, dir := s.Meta(), s.stateDir

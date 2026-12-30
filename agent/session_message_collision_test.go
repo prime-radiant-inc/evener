@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -165,7 +166,7 @@ func TestAStartThatCannotWaitIsRefused(t *testing.T) {
 		var sess *Session
 		asked := false
 		steps := answers(func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid()))
+			return agenttest.ToolCallResponse(agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid()))
 		})
 		steps[1] = func(llm.Request) llm.Response {
 			notAccepted(t, sess, appwire.TurnStartParams{ClientMutationID: "cm-late", Input: composed("wait")})
@@ -194,7 +195,7 @@ func TestAStartThatCannotWaitIsRefused(t *testing.T) {
 		t.Parallel()
 		sess := newOrderTestSession(t, t.TempDir(), nil)
 		sess.mu.Lock()
-		sess.questions.replace([]askQuestion{{TurnID: "turn_old", CallID: "ask-old", Question: "Old question?"}})
+		sess.questions.Replace([]admission.AskQuestion{{TurnID: "turn_old", CallID: "ask-old", Question: "Old question?"}})
 		sess.syncIdleBlockedLocked()
 		sess.mu.Unlock()
 		_, state := sess.PendingAskSnapshot()
@@ -218,7 +219,7 @@ func TestAReplyWaitsForATurnThatDoesNotAnswerIt(t *testing.T) {
 		t.Fatalf("name the daemon's own turn: %v", refusal)
 	}
 	sess.mu.Lock()
-	sess.questions.replace([]askQuestion{{TurnID: "turn_old", CallID: "ask-old", Question: "Old question?"}})
+	sess.questions.Replace([]admission.AskQuestion{{TurnID: "turn_old", CallID: "ask-old", Question: "Old question?"}})
 	sess.syncIdleBlockedLocked()
 	sess.mu.Unlock()
 	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{

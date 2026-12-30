@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 )
@@ -97,7 +98,7 @@ func (s *Session) mintRunningTurnID() (string, turnNameRefusal) {
 			return nil
 		}
 		var record mutationstore.Record
-		reserveClientMutationTurnID(snapshot, &record)
+		admission.ReserveTurnID(snapshot, &record)
 		snapshot.ActiveTurnID = record.StableTurnID
 		turnID = record.StableTurnID
 		refusal = turnNameMinted

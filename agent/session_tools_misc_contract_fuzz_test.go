@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -54,7 +55,7 @@ func stmRunRestoreContracts(t *testing.T, program []byte) {
 	r := &stmReader{data: program}
 	validArgs := stmAskArgs(r)
 	validRaw := stmMarshal(t, validArgs)
-	want, err := parseAskQuestions(validArgs)
+	want, err := admission.ParseAskQuestions(validArgs)
 	if err != nil || len(want) == 0 {
 		t.Fatalf("fixture valid ask did not parse: questions=%#v err=%v", validArgs, err)
 	}
@@ -78,10 +79,10 @@ func stmRunRestoreContracts(t *testing.T, program []byte) {
 		completed,
 	}
 
-	if state, _, _ := deriveRestoredState(history, 0, nil); state != SessionAwaiting {
+	state, pending, isAskRound := admission.DeriveRestoredState(history, 0, nil)
+	if state != SessionAwaiting {
 		t.Fatalf("completed ask round restored as %q, want %q", state, SessionAwaiting)
 	}
-	pending, isAskRound := deriveRestoredAskPending(history, 0, nil)
 	if !isAskRound {
 		t.Fatal("completed ask round was not recognized during restore")
 	}
@@ -91,10 +92,11 @@ func stmRunRestoreContracts(t *testing.T, program []byte) {
 
 	// A later user input resolves the hold regardless of earlier completed asks.
 	history = append(history, schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("answer")})
-	if state, _, _ := deriveRestoredState(history, 0, nil); state != SessionIdle {
+	state, pending, isAskRound = admission.DeriveRestoredState(history, 0, nil)
+	if state != SessionIdle {
 		t.Fatalf("user reply restored as %q, want %q", state, SessionIdle)
 	}
-	if pending, isAskRound := deriveRestoredAskPending(history, 0, nil); isAskRound || len(pending) != 0 {
+	if isAskRound || len(pending) != 0 {
 		t.Fatalf("user reply left pending ask state: pending=%#v isAskRound=%v", pending, isAskRound)
 	}
 
@@ -105,10 +107,11 @@ func stmRunRestoreContracts(t *testing.T, program []byte) {
 		assistant,
 		stmToolResultsTurn(stmToolResult("ask-valid", "ask_user", true)),
 	}
-	if state, _, _ := deriveRestoredState(errorOnly, 0, nil); state != SessionIdle {
+	state, pending, isAskRound = admission.DeriveRestoredState(errorOnly, 0, nil)
+	if state != SessionIdle {
 		t.Fatalf("error-only ask round restored as %q, want %q", state, SessionIdle)
 	}
-	if pending, isAskRound := deriveRestoredAskPending(errorOnly, 0, nil); isAskRound || len(pending) != 0 {
+	if isAskRound || len(pending) != 0 {
 		t.Fatalf("error-only ask round created pending state: pending=%#v isAskRound=%v", pending, isAskRound)
 	}
 }

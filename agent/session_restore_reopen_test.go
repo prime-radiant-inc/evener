@@ -10,10 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/internal/model/replay"
-
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
@@ -322,7 +321,7 @@ func requireOneAnswerPerCall(t *testing.T, messages []llm.Message) int {
 	t.Helper()
 	calls, answers := []string{}, map[string]int{}
 	for _, message := range messages {
-		for _, call := range replay.AssistantToolCalls(message) {
+		for _, call := range conversation.AssistantToolCalls(message) {
 			calls = append(calls, call.ID)
 		}
 		for _, part := range message.Content {

@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -110,7 +111,7 @@ scanRound:
 		}
 		switch t.Kind {
 		case schema.TurnSteering:
-			if (SteeringOrigin{Kind: t.SteeringKind}).IsHumanNoteSteer(t.Message.Text()) {
+			if (conversation.SteeringOrigin{Kind: t.SteeringKind}).IsHumanNoteSteer(t.Message.Text()) {
 				return false
 			}
 		case schema.TurnHookCompleted, schema.TurnAttentionResolution, schema.TurnEnvironment, schema.TurnMemoryContext:

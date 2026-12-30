@@ -40,22 +40,6 @@ func saveClientMutationCommandPreparation(store *mutationstore.Store, id string,
 	})
 }
 
-// A transformation changes input ownership, not the external effects already
-// attempted by its sources. Uncertainty dominates completed evidence for the
-// same name, regardless of queue order: dedup must never conceal an unknown run.
-func carrySelectedCommandPreparations(snapshot *mutationstore.Snapshot, record *mutationstore.Record, entries []mutationstore.QueueEntry) {
-	for _, entry := range entries {
-		for _, prepared := range snapshot.Journal[entry.ClientMutationID].CommandPreparations {
-			index := slices.IndexFunc(record.CommandPreparations, func(row mutationstore.CommandPreparation) bool { return row.Name == prepared.Name })
-			if index < 0 {
-				record.CommandPreparations = append(record.CommandPreparations, prepared)
-			} else if prepared.State != "completed" {
-				record.CommandPreparations[index] = prepared
-			}
-		}
-	}
-}
-
 func commandInputRecordFromQueued(input queuedInput) *schema.CommandInputRecord {
 	if len(input.CommandNames) == 0 {
 		return nil

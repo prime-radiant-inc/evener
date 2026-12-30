@@ -5,7 +5,9 @@ import (
 	"reflect"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/agenttest/asktest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -21,7 +23,7 @@ func armLiveAskExecution(s *Session) {
 func appendAsk(s *Session, question string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.questions.appendCall([]askQuestion{{Question: question, Options: []string{"yes", "no"}}}, []byte(`{"questions":[{}]}`), s.execution.turnID, "call-"+question)
+	s.questions.AppendCall([]admission.AskQuestion{{Question: question, Options: []string{"yes", "no"}}}, []byte(`{"questions":[{}]}`), s.execution.turnID, "call-"+question)
 	s.syncIdleBlockedLocked()
 }
 
@@ -30,10 +32,10 @@ func appendAsk(s *Session, question string) {
 // needed to place this specific admission-to-consumption interleaving.
 func appendFenceAsk(t *testing.T, s *Session, callID, turnID string) {
 	t.Helper()
-	call := askUserCall(callID, askUserArgsValid())
+	call := agenttest.AskUserCall(callID, agenttest.AskUserArgsValid())
 	assistant := schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}})
 	assistant.TurnID = turnID
-	result := schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{Name: "ask_user", ToolCallID: callID, ToolState: canonicalAskToolState(t, askUserArgsValid())}}}})
+	result := schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{Name: "ask_user", ToolCallID: callID, ToolState: asktest.CanonicalAskToolState(t, agenttest.AskUserArgsValid())}}}})
 	result.TurnID = turnID
 	for _, turn := range []schema.Turn{assistant, result} {
 		if err := s.appendTurnAfterTranscriptWrite(turn, func() error {

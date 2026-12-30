@@ -400,7 +400,7 @@ func TestGoalHandoffInterleaving(t *testing.T) {
 		{
 			name:           "pending ask runs no autonomous request",
 			objective:      "handoff-pending-ask-objective",
-			steps:          scriptedSteps(agenttest.ToolCallResponse(askUserCall("handoff-ask", askUserArgsValid()))),
+			steps:          scriptedSteps(agenttest.ToolCallResponse(agenttest.AskUserCall("handoff-ask", agenttest.AskUserArgsValid()))),
 			injectAt:       -1,
 			wantRequests:   1,
 			wantPendingAsk: 1,

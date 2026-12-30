@@ -9,9 +9,8 @@ import (
 	"slices"
 	"time"
 
-	"primeradiant.com/evener/agent/internal/model/replay"
-
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
@@ -58,7 +57,7 @@ func lastRecordedRounds(entries iter.Seq2[int, transcript.Entry], unsettled map[
 		round := rounds[turn.TurnID]
 		switch {
 		case turn.Kind == schema.TurnAssistant:
-			next := &recordedRound{started: started[turn.TurnID], assistant: turn, unresolved: replay.AssistantToolCalls(turn.Message)}
+			next := &recordedRound{started: started[turn.TurnID], assistant: turn, unresolved: conversation.AssistantToolCalls(turn.Message)}
 			if round != nil {
 				next.spent = round.spent
 			}

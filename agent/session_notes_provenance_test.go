@@ -4,10 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/internal/model/replay"
-
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -219,7 +218,7 @@ func TestHistoryCopyDecidesKindlessSteerProvenanceFromTheRecord(t *testing.T) {
 	steer := func(id, text string) schema.Turn {
 		return schema.Turn{Kind: schema.TurnSteering, ClientMutationID: id, Message: llm.User(text)}
 	}
-	origins := map[string]replay.SteeringOrigin{
+	origins := map[string]conversation.SteeringOrigin{
 		"cm-steer": {Method: mutationstore.MethodSteer},
 		"cm-note":  {Method: mutationstore.MethodNotesHumanSet},
 		"cm-kind":  {Kind: events.SteeringKindHumanNote},
@@ -263,7 +262,7 @@ func TestHistoryCopyDecidesKindlessSteerProvenanceFromTheRecord(t *testing.T) {
 
 // The steer method decides, whatever an id spells: a steer whose id ends in the
 // retired derivation keeps every byte the user typed and its empty kind, because
-// nothing but a recorded kind or method is evidence (see steeringOriginFromJournal).
+// nothing but a recorded kind or method is evidence (see conversation.SteeringOriginFromJournal).
 func TestRebuiltSteerWithNoteSteerSuffixButNoOuterRecordKeepsBytes(t *testing.T) {
 	t.Parallel()
 	const id = "cm-impostor/note-steer"
@@ -303,21 +302,21 @@ func TestHistoryCopyKeepsTheTurnsOwnNoteKindOverAKindlessRecord(t *testing.T) {
 	const text = "human updated their whiteboard: \x1b[31mnote\x1b[0m"
 	cases := map[string]struct {
 		turn    schema.Turn
-		origins map[string]replay.SteeringOrigin
+		origins map[string]conversation.SteeringOrigin
 	}{
 		"kindless record leaves the turn's note kind standing": {
 			turn: schema.Turn{
 				Kind: schema.TurnSteering, SteeringKind: events.SteeringKindHumanNote,
 				ClientMutationID: "cm-note", Message: llm.User(text),
 			},
-			origins: map[string]replay.SteeringOrigin{"cm-note": {Method: mutationstore.MethodSteer}},
+			origins: map[string]conversation.SteeringOrigin{"cm-note": {Method: mutationstore.MethodSteer}},
 		},
 		"a record that proves note origin still strips": {
 			turn: schema.Turn{
 				Kind: schema.TurnSteering, SteeringKind: events.SteeringKindInterrupted,
 				ClientMutationID: "cm-note", Message: llm.User(text),
 			},
-			origins: map[string]replay.SteeringOrigin{"cm-note": {Kind: events.SteeringKindHumanNote}},
+			origins: map[string]conversation.SteeringOrigin{"cm-note": {Kind: events.SteeringKindHumanNote}},
 		},
 	}
 	for name, tc := range cases {
@@ -341,7 +340,7 @@ func TestHistoryCopyKeepsARecordsNoteMethodOverAnUnrelatedTurnKind(t *testing.T)
 		ClientMutationID: "cm-note",
 		Message:          llm.User("human updated their whiteboard: \x1b[31mnote\x1b[0m"),
 	}
-	origins := map[string]replay.SteeringOrigin{"cm-note": {Method: mutationstore.MethodNotesHumanSet}}
+	origins := map[string]conversation.SteeringOrigin{"cm-note": {Method: mutationstore.MethodNotesHumanSet}}
 
 	out := escapeNotesHistoryTurns([]schema.Turn{turn}, origins)
 	if got := out[0].Message.Text(); strings.ContainsRune(got, 0x1b) {

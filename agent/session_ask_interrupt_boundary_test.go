@@ -33,7 +33,7 @@ func TestAskUser_RejectedInterruptUsesDurableBoundary(t *testing.T) {
 	turnCtx, cancelTurn := context.WithCancel(parentCtx)
 	defer cancelTurn()
 
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	cancelCall := llm.ToolCallData{ID: "cancel1", Name: "cancel_tool", Arguments: json.RawMessage(`{}`), Type: "function"}
 	c := llm.NewClient()
 	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask, cancelCall) }))
@@ -92,7 +92,7 @@ func TestFoldTail_CanceledAskPairRidingTailDoesNotResurrectAfterRestore(t *testi
 	parentCtx, parentCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer parentCancel()
 
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	proceed := make(chan struct{})
 	var proceedOnce sync.Once
 	closeProceed := func() { proceedOnce.Do(func() { close(proceed) }) }
@@ -216,7 +216,7 @@ func TestFoldTail_FailedPairTombstoneKeepsSnapshotPositions(t *testing.T) {
 	parentCtx, parentCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer parentCancel()
 
-	ask := askUserCall("ask1", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	entered := make(chan struct{})
 	proceed := make(chan struct{})
 	var proceedOnce sync.Once
@@ -376,52 +376,6 @@ func resumedHistoryCarriesAsk(turns []schema.Turn, callID string) bool {
 	return false
 }
 
-// TestDeriveRestoredAskPending_FailedAskPairNeverCollects pins the derivation
-// rule that makes the #2057 phantom impossible for every fold interleaving:
-// pending questions rebuild exclusively from a tool-results turn carrying a
-// completed, non-error ask_user result (a posted question awaiting its
-// answer). A failed ask leaves either no results turn at all (its record
-// rolled back) or an error placeholder, and the assistant turn alone never
-// collects -- so no transcript a rewrite tail can produce resurrects a failed
-// ask as pending. Both shapes a failed ask pair can leave behind a fold's
-// markers must derive idle and empty.
-func TestDeriveRestoredAskPending_FailedAskPairNeverCollects(t *testing.T) {
-	t.Parallel()
-	ask := askUserCall("ask1", askUserArgsValid())
-	askTurn := schema.NewTurn(schema.TurnAssistant, llm.Message{
-		Role:    llm.RoleAssistant,
-		Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &ask}},
-	})
-	base := []schema.Turn{
-		schema.NewTurn(schema.TurnSummary, llm.User("[CONTEXT SUMMARY]\nsummary\n[END SUMMARY]")),
-		schema.NewTurn(schema.TurnUserInput, llm.User("which db should we use?")),
-		askTurn,
-	}
-	errorResults := schema.NewTurn(schema.TurnToolResults, llm.Message{
-		Role: llm.RoleTool,
-		Content: []llm.ContentPart{{
-			Kind:       llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{ToolCallID: "ask1", Name: "ask_user", Content: "interrupted", IsError: true},
-		}},
-	})
-
-	for name, history := range map[string][]schema.Turn{
-		"no-results-turn":   base,
-		"error-placeholder": append(append([]schema.Turn{}, base...), errorResults),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			pending, isAskRound := deriveRestoredAskPending(history, 0, nil)
-			if len(pending) != 0 || isAskRound {
-				t.Fatalf("deriveRestoredAskPending = %d pending (isAskRound=%v), want 0: a failed ask has no completed non-error ask_user result to collect from", len(pending), isAskRound)
-			}
-			if got, _, _ := deriveRestoredState(history, 0, nil); got != SessionIdle {
-				t.Fatalf("deriveRestoredState = %q, want %q", got, SessionIdle)
-			}
-		})
-	}
-}
-
 // TestRestoredFailureBoundaryPublishesBeforeDoorRelease pins the ordering that
 // keeps a concurrent compaction from landing between transcript restoration and
 // the live state transition. The hook runs after both state and askPending have
@@ -484,7 +438,7 @@ func TestRestoredFailureBoundaryMapsCompactedForkDivergence(t *testing.T) {
 		t.Fatalf("seed note provenance: %v", err)
 	}
 
-	ask := askUserCall("ask-compacted", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask-compacted", agenttest.AskUserArgsValid())
 	turns := make([]schema.Turn, 0, 15)
 	for range 10 {
 		turns = append(turns, schema.NewTurn(schema.TurnSystem, llm.User("inherited context")))
@@ -557,7 +511,7 @@ func TestRestoredFailureBoundaryShiftsDivergencePastRepairs(t *testing.T) {
 		t.Fatalf("seed note provenance: %v", err)
 	}
 
-	ask := askUserCall("ask-child", askUserArgsValid())
+	ask := agenttest.AskUserCall("ask-child", agenttest.AskUserArgsValid())
 	orphan := llm.ToolCallData{ID: "orphan-read", Name: "read_notes", Arguments: json.RawMessage(`{}`), Type: "function"}
 	note := schema.NewTurn(schema.TurnSteering, llm.User("updated the project note"))
 	note.SteeringSource = events.SteeringSourceUser
@@ -656,8 +610,8 @@ func TestRestoredFailureBoundaryDivergenceShiftDecidesSteerProvenance(t *testing
 		t.Fatalf("seed note provenance: %v", err)
 	}
 
-	inheritedAsk := askUserCall("ask-inherited", askUserArgsValid())
-	childAsk := askUserCall("ask-child", askUserArgsValid())
+	inheritedAsk := agenttest.AskUserCall("ask-inherited", agenttest.AskUserArgsValid())
+	childAsk := agenttest.AskUserCall("ask-child", agenttest.AskUserArgsValid())
 	orphan := llm.ToolCallData{ID: "orphan-read", Name: "read_notes", Arguments: json.RawMessage(`{}`), Type: "function"}
 	// The kindless inherited steer: child-side it reads as a human-note
 	// carrier through the journal record; inherited its ordinary user text

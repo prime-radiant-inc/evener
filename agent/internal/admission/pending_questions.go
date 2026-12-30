@@ -1,4 +1,4 @@
-package agent
+package admission
 
 import (
 	"slices"
@@ -9,12 +9,12 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
-// pendingQuestions owns the live pending ask_user set, the
+// PendingQuestions owns the live pending ask_user set, the
 // communicate(send_and_await_answer) pause, and the identity, revision and
 // hold decisions derived from them. Session.mu guards its state; its methods
 // do not lock.
-type pendingQuestions struct {
-	pending  []askQuestion
+type PendingQuestions struct {
+	pending  []AskQuestion
 	revision uint64
 	// callArgs and callIDs describe the live calls that shared pending, one
 	// entry per call rather than per question. Replacing pending clears both
@@ -27,18 +27,19 @@ type pendingQuestions struct {
 	awaitingAnswerTurnID string
 }
 
-func (p *pendingQuestions) count() int {
-	return len(p.pending)
+// Questions returns a borrowed view for use under Session.mu.
+func (p *PendingQuestions) Questions() []AskQuestion {
+	return p.pending
 }
 
-func (p *pendingQuestions) hasQuestions() bool {
+func (p *PendingQuestions) HasQuestions() bool {
 	return len(p.pending) > 0
 }
 
-// snapshot projects the bounded first pending question and the complete named
+// Snapshot projects the bounded first pending question and the complete named
 // call set for the AppWire revision fence. instanceID and bootGeneration
 // identify the session generation that published revision.
-func (p *pendingQuestions) snapshot(instanceID, bootGeneration string) (*appwire.PendingQuestion, *appwire.PendingAskState) {
+func (p *PendingQuestions) Snapshot(instanceID, bootGeneration string) (*appwire.PendingQuestion, *appwire.PendingAskState) {
 	state := &appwire.PendingAskState{
 		Version:        1,
 		InstanceID:     instanceID,
@@ -70,9 +71,9 @@ func (p *pendingQuestions) snapshot(instanceID, bootGeneration string) (*appwire
 	return &question, state
 }
 
-// replace sets pending from a clear or restore and invalidates the live-only
+// Replace sets pending from a clear or restore and invalidates the live-only
 // call arguments and IDs.
-func (p *pendingQuestions) replace(pending []askQuestion) {
+func (p *PendingQuestions) Replace(pending []AskQuestion) {
 	if pending != nil || len(p.pending) != 0 {
 		p.revision++
 	}
@@ -81,10 +82,10 @@ func (p *pendingQuestions) replace(pending []askQuestion) {
 	p.callIDs = nil
 }
 
-// appendCall adds one live ask_user call's parsed questions and its normalized
+// AppendCall adds one live ask_user call's parsed questions and its normalized
 // arguments, stamping the call's turn and call identity and deriving the
 // bounded excerpt's completeness from the full arguments.
-func (p *pendingQuestions) appendCall(parsed []askQuestion, argsJSON []byte, turnID, callID string) {
+func (p *PendingQuestions) AppendCall(parsed []AskQuestion, argsJSON []byte, turnID, callID string) {
 	full, err := ParseAskUserCallArguments(argsJSON)
 	for i := range parsed {
 		parsed[i].TurnID = turnID
@@ -110,19 +111,19 @@ func (p *pendingQuestions) appendCall(parsed []askQuestion, argsJSON []byte, tur
 	p.revision++
 }
 
-// clear drops the pending set and awaited-answer pause together for a user act.
-func (p *pendingQuestions) clear() {
-	p.replace(nil)
+// Clear drops the pending set and awaited-answer pause together for a user act.
+func (p *PendingQuestions) Clear() {
+	p.Replace(nil)
 	p.clearAwaitingAnswer()
 }
 
-// clearResolution drops the calls a reply resolved. A nil resolution clears
+// ClearResolution drops the calls a reply resolved. A nil resolution clears
 // the whole set; any reply clears the awaited-answer pause, including a
 // fenced reply whose resolution matches no pending call.
-func (p *pendingQuestions) clearResolution(resolution *schema.AskResolution) {
+func (p *PendingQuestions) ClearResolution(resolution *schema.AskResolution) {
 	p.clearAwaitingAnswer()
 	if resolution == nil {
-		p.replace(nil)
+		p.Replace(nil)
 		return
 	}
 	legacy := resolution.LegacyCount
@@ -130,7 +131,7 @@ func (p *pendingQuestions) clearResolution(resolution *schema.AskResolution) {
 	for _, call := range resolution.Calls {
 		named[call] = true
 	}
-	remaining := make([]askQuestion, 0, len(p.pending))
+	remaining := make([]AskQuestion, 0, len(p.pending))
 	for _, question := range p.pending {
 		call := appwire.PendingAskCall{TurnID: question.TurnID, CallID: question.CallID}
 		if call.TurnID == "" || call.CallID == "" {
@@ -163,9 +164,9 @@ func (p *pendingQuestions) clearResolution(resolution *schema.AskResolution) {
 	p.callIDs, p.callArgs = ids, args
 }
 
-// arguments copies the normalized arguments of live pending ask_user calls in
+// Arguments copies the normalized arguments of live pending ask_user calls in
 // call order.
-func (p *pendingQuestions) arguments() [][]byte {
+func (p *PendingQuestions) Arguments() [][]byte {
 	out := make([][]byte, len(p.callArgs))
 	for i, args := range p.callArgs {
 		out[i] = append([]byte(nil), args...)
@@ -173,9 +174,9 @@ func (p *pendingQuestions) arguments() [][]byte {
 	return out
 }
 
-// rebindCallID updates a live pending ask's synthetic call ID to the real ACP
+// RebindCallID updates a live pending ask's synthetic call ID to the real ACP
 // tool call ID and bumps the revision the wire fences on.
-func (p *pendingQuestions) rebindCallID(oldCallID, newCallID string) {
+func (p *PendingQuestions) RebindCallID(oldCallID, newCallID string) {
 	changed := false
 	for i := range p.pending {
 		if p.pending[i].CallID == oldCallID {
@@ -194,51 +195,51 @@ func (p *pendingQuestions) rebindCallID(oldCallID, newCallID string) {
 	}
 }
 
-// askTurnIDs lists the distinct execution turn IDs that own pending questions.
+// AskTurnIDs lists the distinct execution turn IDs that own pending questions.
 // A restored question without recorded execution identity supplies no link.
-func (p *pendingQuestions) askTurnIDs() []string {
+func (p *PendingQuestions) AskTurnIDs() []string {
 	var ids []string
 	for _, question := range p.pending {
-		ids = appendAnswerTurnIDs(ids, question.TurnID)
+		ids = AppendAnswerTurnIDs(ids, question.TurnID)
 	}
 	return ids
 }
 
-// answerTurnIDs lists every turn a user reply answers: the pending ask
+// AnswerTurnIDs lists every turn a user reply answers: the pending ask
 // questions plus the turn whose send_and_await_answer reply paused the session.
-func (p *pendingQuestions) answerTurnIDs() []string {
-	return appendAnswerTurnIDs(p.askTurnIDs(), p.awaitingAnswerTurnID)
+func (p *PendingQuestions) AnswerTurnIDs() []string {
+	return AppendAnswerTurnIDs(p.AskTurnIDs(), p.awaitingAnswerTurnID)
 }
 
-// appendAwaitingAnswerLink adds the paused turn whose reply an answer answers,
+// AppendAwaitingAnswerLink adds the paused turn whose reply an answer answers,
 // skipping the execution that is itself recording the answer.
-func (p *pendingQuestions) appendAwaitingAnswerLink(ids []string, exclude string) []string {
+func (p *PendingQuestions) AppendAwaitingAnswerLink(ids []string, exclude string) []string {
 	if p.awaitingAnswerTurnID != "" && p.awaitingAnswerTurnID != exclude {
-		return appendAnswerTurnIDs(ids, p.awaitingAnswerTurnID)
+		return AppendAnswerTurnIDs(ids, p.awaitingAnswerTurnID)
 	}
 	return ids
 }
 
-// awaitingOriginFor reports the paused turn whose reply the running execution
+// AwaitingOriginFor reports the paused turn whose reply the running execution
 // answers. A pending ask or the same execution owns the pause instead.
-func (p *pendingQuestions) awaitingOriginFor(running bool, executionTurnID string) string {
+func (p *PendingQuestions) AwaitingOriginFor(running bool, executionTurnID string) string {
 	if running && p.awaitingAnswer && len(p.pending) == 0 && p.awaitingAnswerTurnID != "" && p.awaitingAnswerTurnID != executionTurnID {
 		return p.awaitingAnswerTurnID
 	}
 	return ""
 }
 
-// awaitingAnswerState samples the pause and its turn identity together.
-func (p *pendingQuestions) awaitingAnswerState() (bool, string) {
+// AwaitingAnswerState samples the pause and its turn identity together.
+func (p *PendingQuestions) AwaitingAnswerState() (bool, string) {
 	if !p.awaitingAnswer {
 		return false, ""
 	}
 	return true, p.awaitingAnswerTurnID
 }
 
-// setAwaitingAnswer sets or clears the awaiting-answer pause. Clearing ignores
+// SetAwaitingAnswer sets or clears the awaiting-answer pause. Clearing ignores
 // turnID so the pause and its identity never diverge.
-func (p *pendingQuestions) setAwaitingAnswer(awaiting bool, turnID string) {
+func (p *PendingQuestions) SetAwaitingAnswer(awaiting bool, turnID string) {
 	if !awaiting {
 		p.clearAwaitingAnswer()
 		return
@@ -248,14 +249,14 @@ func (p *pendingQuestions) setAwaitingAnswer(awaiting bool, turnID string) {
 }
 
 // clearAwaitingAnswer drops the awaiting-answer pause.
-func (p *pendingQuestions) clearAwaitingAnswer() {
+func (p *PendingQuestions) clearAwaitingAnswer() {
 	p.awaitingAnswer = false
 	p.awaitingAnswerTurnID = ""
 }
 
-// clearAwaitingAnswerIfNoQuestions clears the answer pause when no ask_user
+// ClearAwaitingAnswerIfNoQuestions clears the answer pause when no ask_user
 // question is pending, reporting whether it cleared the pause.
-func (p *pendingQuestions) clearAwaitingAnswerIfNoQuestions() bool {
+func (p *PendingQuestions) ClearAwaitingAnswerIfNoQuestions() bool {
 	if len(p.pending) > 0 || !p.awaitingAnswer {
 		return false
 	}
@@ -263,35 +264,35 @@ func (p *pendingQuestions) clearAwaitingAnswerIfNoQuestions() bool {
 	return true
 }
 
-// hasPendingAskOrAnswer reports whether an unresolved ask_user question or an
+// HasPendingAskOrAnswer reports whether an unresolved ask_user question or an
 // awaited communicate answer is active.
-func (p *pendingQuestions) hasPendingAskOrAnswer() bool {
+func (p *PendingQuestions) HasPendingAskOrAnswer() bool {
 	return len(p.pending) > 0 || p.awaitingAnswer
 }
 
-// hasPendingAnswerPrompt reports whether a pending question or awaited reply
+// HasPendingAnswerPrompt reports whether a pending question or awaited reply
 // is still waiting for the human's answer.
-func (p *pendingQuestions) hasPendingAnswerPrompt() bool {
+func (p *PendingQuestions) HasPendingAnswerPrompt() bool {
 	return len(p.pending) > 0 || p.awaitingAnswer || p.awaitingAnswerTurnID != ""
 }
 
-// blocksIdle reports whether a pending question or awaited answer blocks
+// BlocksIdle reports whether a pending question or awaited answer blocks
 // RequireIdle admission.
-func (p *pendingQuestions) blocksIdle() bool {
+func (p *PendingQuestions) BlocksIdle() bool {
 	return len(p.pending) > 0 || p.awaitingAnswer || strings.TrimSpace(p.awaitingAnswerTurnID) != ""
 }
 
-// drainGates reports which human-wait hold blocks the drain ladder:
+// DrainGates reports which human-wait hold blocks the drain ladder:
 // askAwaiting covers an unresolved ask_user question, including a restored
-// unparseable ask round resting SessionAwaiting without awaitingAnswer;
+// unparseable ask round resting appwire.SessionStateAwaiting without awaitingAnswer;
 // awaitingAnswer covers a send_and_await_answer pause.
-func (p *pendingQuestions) drainGates(state SessionState) (askAwaiting, awaitingAnswer bool) {
+func (p *PendingQuestions) DrainGates(sessionAwaiting bool) (askAwaiting, awaitingAnswer bool) {
 	awaitingAnswer = p.awaitingAnswer
-	askAwaiting = (state == SessionAwaiting && !awaitingAnswer) || len(p.pending) > 0
+	askAwaiting = (sessionAwaiting && !awaitingAnswer) || len(p.pending) > 0
 	return askAwaiting, awaitingAnswer
 }
 
-func appendAnswerTurnIDs(ids []string, more ...string) []string {
+func AppendAnswerTurnIDs(ids []string, more ...string) []string {
 	for _, id := range more {
 		if id != "" && !slices.Contains(ids, id) {
 			ids = append(ids, id)

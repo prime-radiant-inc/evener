@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/mdfence"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/sessionlog"
@@ -134,7 +135,7 @@ func (s *SessionLogStrategy) sessionLogCheckpointWithMeta(history []schema.Turn,
 // previous checkpoints and summaries.
 func extractOriginalPrompt(history []schema.Turn) string {
 	for _, t := range history {
-		if t.Kind != schema.TurnUserInput || isAgentAuthoredByRecord(t) {
+		if t.Kind != schema.TurnUserInput || conversation.IsAgentAuthoredInput(t) {
 			continue
 		}
 		text := t.Message.Text()

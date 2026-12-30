@@ -1,24 +1,34 @@
-package replay
+package conversation
 
 import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/schema"
 )
 
 // HumanNoteSteerPrefix opens the steering text a shared-notes update carries.
 // It is the last-resort marker for a record that persisted neither a
-// SteeringKind nor a mutation method -- see SteeringOrigin.isHumanNoteSteer.
+// SteeringKind nor a mutation method -- see SteeringOrigin.IsHumanNoteSteer.
 const HumanNoteSteerPrefix = "human updated their whiteboard:"
 
-// SteeringOrigin names the durable provenance of a steering entry. kind is the
-// recorded SteeringKind, and method is the persisted client-mutation method that
+// SteeringOrigin names the durable provenance of a steering entry. Kind is the
+// recorded SteeringKind, and Method is the persisted client-mutation method that
 // wrote the entry; both survive on the journal record a restored session rebuilds
 // from. An empty field means the record predates that provenance.
 type SteeringOrigin struct {
 	Kind   string
 	Method string
+}
+
+// SteeringOriginFromJournal returns the durable provenance of one journal
+// record: its recorded kind, else the method that wrote it. A record that kept
+// only the steer method is ordinary steering, whatever its id spells, and one
+// that kept no provenance at all leaves the caller's own rule to decide.
+func SteeringOriginFromJournal(journal map[string]mutationstore.Record, id string) SteeringOrigin {
+	record := journal[id]
+	return SteeringOrigin{Kind: record.SteeringKind, Method: record.Method}
 }
 
 // Source names who a journaled steering entry speaks for. Another session's
@@ -58,7 +68,7 @@ func (o SteeringOrigin) IsHumanNoteSteer(text string) bool {
 }
 
 // SteeringKind returns the kind a rebuilt entry carries. The recorded kind
-// decides when there is one; otherwise the same evidence isHumanNoteSteer reads
+// decides when there is one; otherwise the same evidence IsHumanNoteSteer reads
 // for the text decides it, so a kindless notes/human/set record rebuilds with the
 // note label instead of no label at all.
 func (o SteeringOrigin) SteeringKind() string {
@@ -69,4 +79,31 @@ func (o SteeringOrigin) SteeringKind() string {
 		return events.SteeringKindHumanNote
 	}
 	return ""
+}
+
+// SteeringOriginForTurn merges a history turn's own provenance with the
+// provenance its journal record persisted. They normally agree -- the turn's kind
+// is a copy of the record's -- and when they do not, note-origin evidence decides:
+// the strip exists to keep note text out of the model copy, so a turn the write
+// path already marked note-origin is not demoted by a record that kept no kind,
+// and a record that proves note origin -- by kind, or by the kindless
+// notes/human/set method its own rule reads -- is not overruled by an unrelated
+// kind on the turn.
+func SteeringOriginForTurn(turn schema.Turn, origins map[string]SteeringOrigin) SteeringOrigin {
+	origin := SteeringOrigin{Kind: turn.SteeringKind}
+	if origin.Kind == events.SteeringKindHumanNote || turn.ClientMutationID == "" {
+		return origin
+	}
+	recorded, ok := origins[turn.ClientMutationID]
+	if !ok {
+		return origin
+	}
+	if recorded.Kind == events.SteeringKindHumanNote ||
+		(recorded.Kind == "" && recorded.Method == mutationstore.MethodNotesHumanSet) {
+		return recorded
+	}
+	if origin.Kind != "" {
+		return origin
+	}
+	return recorded
 }
