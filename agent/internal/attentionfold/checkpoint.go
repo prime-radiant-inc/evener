@@ -1,4 +1,4 @@
-package agent
+package attentionfold
 
 import (
 	"bytes"
@@ -33,7 +33,7 @@ const (
 type attentionCheckpoint struct {
 	offset int64
 	lines  []byte
-	fold   delegateAttentionFold
+	fold   Fold
 }
 
 // attentionCheckpointHeader is the file's first line. The transcript lines
@@ -51,35 +51,35 @@ func attentionCheckpointPath(transcriptPath string) string {
 	return transcriptPath + schema.SessionAttentionCheckpointSuffix
 }
 
-// readCheckpointedAttentionFold is readDelegateAttentionFoldConsuming for a
+// ReadCheckpointed is readConsuming for a
 // transcript that may have a checkpoint: it decodes only what the checkpoint
 // does not cover, and leaves a new one when that was a lot.
-func readCheckpointedAttentionFold(path, sessionID string) (delegateAttentionFold, int64, error) {
+func ReadCheckpointed(path, sessionID string) (Fold, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return newDelegateAttentionFold(), 0, nil
+			return New(), 0, nil
 		}
-		return delegateAttentionFold{}, 0, fmt.Errorf("open delegate attention transcript: %w", err)
+		return Fold{}, 0, fmt.Errorf("open delegate attention transcript: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
-		return delegateAttentionFold{}, 0, fmt.Errorf("stat delegate attention transcript: %w", err)
+		return Fold{}, 0, fmt.Errorf("stat delegate attention transcript: %w", err)
 	}
 	if !info.Mode().IsRegular() {
-		return extendDelegateAttentionFoldFrom(f, 0, newDelegateAttentionFold(), sessionID, nil)
+		return extendFrom(f, 0, New(), sessionID, nil)
 	}
 	checkpoint := loadAttentionCheckpoint(path, f, info, sessionID)
 	if _, err := f.Seek(checkpoint.offset, io.SeekStart); err != nil {
-		return delegateAttentionFold{}, 0, fmt.Errorf("seek delegate attention transcript: %w", err)
+		return Fold{}, 0, fmt.Errorf("seek delegate attention transcript: %w", err)
 	}
 	from, lines := checkpoint.offset, checkpoint.lines
-	fold, consumed, err := extendDelegateAttentionFoldFrom(f, from, checkpoint.fold, sessionID, func(line []byte) {
+	fold, consumed, err := extendFrom(f, from, checkpoint.fold, sessionID, func(line []byte) {
 		lines = append(append(lines, line...), '\n')
 	})
 	if err != nil {
-		return delegateAttentionFold{}, 0, err
+		return Fold{}, 0, err
 	}
 	if consumed-from >= attentionCheckpointMinBytes {
 		// Losing a checkpoint costs the next read its time and nothing else.
@@ -91,7 +91,7 @@ func readCheckpointedAttentionFold(path, sessionID string) (delegateAttentionFol
 // loadAttentionCheckpoint returns the checkpoint of the open transcript f, or
 // the empty one, which covers nothing.
 func loadAttentionCheckpoint(path string, f *os.File, info os.FileInfo, sessionID string) attentionCheckpoint {
-	empty := attentionCheckpoint{fold: newDelegateAttentionFold()}
+	empty := attentionCheckpoint{fold: New()}
 	checkpointPath := attentionCheckpointPath(path)
 	if own, err := os.Lstat(checkpointPath); err != nil || !own.Mode().IsRegular() {
 		return empty
@@ -112,7 +112,7 @@ func loadAttentionCheckpoint(path string, f *os.File, info os.FileInfo, sessionI
 	if !header.describes(f, info) {
 		return empty
 	}
-	fold, consumed, err := extendDelegateAttentionFoldFrom(bytes.NewReader(lines), 0, newDelegateAttentionFold(), sessionID, nil)
+	fold, consumed, err := extendFrom(bytes.NewReader(lines), 0, New(), sessionID, nil)
 	if err != nil || consumed != int64(len(lines)) {
 		return empty
 	}
@@ -130,12 +130,12 @@ func (h attentionCheckpointHeader) describes(f *os.File, info os.FileInfo) bool 
 	if info.Size() == h.Size && !info.ModTime().Equal(h.ModTime) {
 		return false
 	}
-	tail, err := delegateAttentionFoldTail(f, h.Offset)
+	tail, err := readTail(f, h.Offset)
 	return err == nil && bytes.Equal(tail, h.Tail)
 }
 
 func saveAttentionCheckpoint(path string, f *os.File, info os.FileInfo, offset int64, lines []byte) error {
-	tail, err := delegateAttentionFoldTail(f, offset)
+	tail, err := readTail(f, offset)
 	if err != nil {
 		return err
 	}

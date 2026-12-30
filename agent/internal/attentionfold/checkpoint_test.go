@@ -1,4 +1,4 @@
-package agent
+package attentionfold
 
 import (
 	"bytes"
@@ -44,9 +44,9 @@ func attentionTurn(id string) schema.Turn {
 	return turn
 }
 
-func resolutionTurn(id string) schema.Turn {
+func resolutionTurn(id string, disposition Resolution, generation uint64) schema.Turn {
 	turn := schema.NewTurn(schema.TurnAttentionResolution, llm.User(""))
-	turn.AttentionResolution = &schema.AttentionResolutionInfo{AttentionID: id, Disposition: string(delegateAttentionConsumed)}
+	turn.AttentionResolution = &schema.AttentionResolutionInfo{AttentionID: id, Disposition: string(disposition), ResumeGeneration: generation}
 	return turn
 }
 
@@ -56,7 +56,7 @@ func newCheckpointedTranscript(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "child"+schema.SessionTranscriptSuffix)
 	filler := schema.NewTurn(schema.TurnAssistant, llm.Assistant(strings.Repeat("x", attentionCheckpointMinBytes)))
-	appendCheckpointTurns(t, path, attentionTurn("first"), filler, attentionTurn("second"), resolutionTurn("first"))
+	appendCheckpointTurns(t, path, attentionTurn("first"), filler, attentionTurn("second"), resolutionTurn("first", Consumed, 0))
 	requireCheckpointedFold(t, path)
 	return path
 }
@@ -65,8 +65,8 @@ func newCheckpointedTranscript(t *testing.T) string {
 // read of the whole transcript answers, and returns the offset both reached.
 func requireCheckpointedFold(t *testing.T, path string) int64 {
 	t.Helper()
-	want, wantConsumed, wantErr := readDelegateAttentionFoldConsuming(path, checkpointSession)
-	got, consumed, err := readCheckpointedAttentionFold(path, checkpointSession)
+	want, wantConsumed, wantErr := readConsuming(path, checkpointSession)
+	got, consumed, err := ReadCheckpointed(path, checkpointSession)
 	if (err != nil) != (wantErr != nil) {
 		t.Fatalf("checkpointed read error = %v, whole read error = %v", err, wantErr)
 	}
@@ -97,7 +97,7 @@ func TestAttentionCheckpointSparesWhatWasAlreadyRead(t *testing.T) {
 	if got := checkpointResumesAt(t, path); got != end {
 		t.Errorf("an unchanged transcript of %d bytes is read from %d", end, got)
 	}
-	appendCheckpointTurns(t, path, resolutionTurn("second"), attentionTurn("third"))
+	appendCheckpointTurns(t, path, resolutionTurn("second", Consumed, 0), attentionTurn("third"))
 	if got := checkpointResumesAt(t, path); got != end {
 		t.Errorf("a transcript grown past %d is read from %d", end, got)
 	}
@@ -148,7 +148,7 @@ func TestAttentionCheckpointNeverOverridesTheTranscript(t *testing.T) {
 
 func TestAttentionCheckpointBelongsToItsSession(t *testing.T) {
 	path := newCheckpointedTranscript(t)
-	if _, _, err := readCheckpointedAttentionFold(path, "another-session"); err == nil {
+	if _, _, err := ReadCheckpointed(path, "another-session"); err == nil {
 		t.Fatal("a checkpoint answered for a session its transcript does not name")
 	}
 }

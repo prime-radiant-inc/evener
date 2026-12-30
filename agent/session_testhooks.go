@@ -5,6 +5,8 @@ import (
 	"os"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/envctx"
@@ -166,10 +168,10 @@ type testConfig struct {
 	delegateDeliveryCommitsTaken func()
 	// delegateAttentionReadFold replaces only resident attention verification
 	// reads. Nil preserves the production transcript fold.
-	delegateAttentionReadFold func(string, string) (delegateAttentionFold, error)
+	delegateAttentionReadFold func(string, string) (attentionfold.Fold, error)
 	// delegateAttentionFoldEntries replaces only the in-memory attention fold
 	// over restore-retained entries. Nil preserves the production fold.
-	delegateAttentionFoldEntries func(*transcript.Entries) (delegateAttentionFold, error)
+	delegateAttentionFoldEntries func(*transcript.Entries) (attentionfold.Fold, error)
 	// delegateAttentionOpenWriter replaces only transcript resume for attention
 	// repair. Nil preserves the production transcript opener.
 	delegateAttentionOpenWriter delegateAttentionWriterOpener

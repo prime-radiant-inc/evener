@@ -8,6 +8,8 @@ import (
 	"slices"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
@@ -842,9 +844,9 @@ func TestRestoreSession_RestoredTranscriptIncludesClientMutationFailureRecovery(
 			var entries []transcript.Entry
 			restored := restoreQueuePersistTestSessionWith(t, dir, id, RestoreSessionConfig{
 				testOnly: testConfig{
-					delegateAttentionFoldEntries: func(got *transcript.Entries) (delegateAttentionFold, error) {
+					delegateAttentionFoldEntries: func(got *transcript.Entries) (attentionfold.Fold, error) {
 						entries = got.Retained()
-						return foldDelegateAttention(entries)
+						return attentionfold.FromEntries(entries)
 					},
 				},
 			})

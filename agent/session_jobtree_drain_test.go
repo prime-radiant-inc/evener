@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/schema"
@@ -871,11 +872,11 @@ func TestDrainJobTreeConsumesRootDelegateAttentionBeforeCompletion(t *testing.T)
 	if !requestSawAttention {
 		t.Fatal("DrainJobTree completed without delivering durable root attention")
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(stateDir, root.ID()), root.ID())
+	fold, err := attentionfold.Read(transcriptPath(stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("read root attention fold: %v", err)
 	}
-	if pending := fold.pendingIDs(); len(pending) != 0 {
+	if pending := fold.PendingIDs(); len(pending) != 0 {
 		t.Fatalf("DrainJobTree left root attention pending: %#v", pending)
 	}
 	if outstanding, err := root.treeHasOutstandingWork(); err != nil || outstanding {

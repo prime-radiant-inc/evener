@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -1272,11 +1273,11 @@ func requireChildAttentionSettled(t *testing.T, child *subagent, requests func()
 	t.Helper()
 	requireChildQuiescent(t, child)
 	// A fresh read: the session's fold cursor belongs to attentionMu.
-	fold, err := readDelegateAttentionFold(child.sess.TranscriptPath(), child.sess.id)
+	fold, err := attentionfold.Read(child.sess.TranscriptPath(), child.sess.id)
 	if err != nil {
 		t.Fatalf("fold child attention: %v", err)
 	}
-	if len(fold.order) == 0 {
+	if len(fold.Order) == 0 {
 		t.Fatal("child transcript holds no attention")
 	}
 	// The store queue is the authority: every presented item must leave it.
@@ -1331,7 +1332,7 @@ func (f *ownedJobDrainFixture) requireHandledResult(t *testing.T, wantRequests i
 	if packet.Kind != delegatestore.PacketReported || strings.TrimSpace(message) != wantResult {
 		t.Fatalf("canonical terminal packet = kind %s message %q, want reported result %q", packet.Kind, message, wantResult)
 	}
-	pending, err := readPendingDelegateAttention(transcriptPath(f.parent.stateDir, f.parent.id), f.parent.id)
+	pending, err := attentionReader.Pending(transcriptPath(f.parent.stateDir, f.parent.id), f.parent.id)
 	if err != nil {
 		t.Fatalf("read parent stable attention: %v", err)
 	}
@@ -1743,7 +1744,7 @@ func TestDelegateAttentionSuccessorFollowsItsPredecessorsResult(t *testing.T) {
 	if wakeEligible[0] {
 		t.Fatal("an attention successor was eligible to start before the original generation announced its result")
 	}
-	pending, err := readPendingDelegateAttention(transcriptPath(fixture.parent.stateDir, fixture.parent.id), fixture.parent.id)
+	pending, err := attentionReader.Pending(transcriptPath(fixture.parent.stateDir, fixture.parent.id), fixture.parent.id)
 	if err != nil {
 		t.Fatalf("read parent stable attention: %v", err)
 	}

@@ -468,7 +468,7 @@ func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, ro
 		// The delegate journal scan above is itself ctx-aware, but a root
 		// can have many stable delegates, and an eligible one costs a
 		// transcript file read (delegateTranscriptPathFromRef +
-		// readPendingDelegateAttention) — checking ctx only before the
+		// attentionReader.Pending) — checking ctx only before the
 		// scan started would let this loop keep doing that work well after
 		// a caller has given up.
 		if err := ctx.Err(); err != nil {
@@ -498,7 +498,7 @@ func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, ro
 				if err != nil {
 					return nil, nil, fmt.Errorf("delegate %s attention transcript: %w", id, err)
 				}
-				attentionIDs, err := readPendingDelegateAttention(transcriptPath, childSessionID)
+				attentionIDs, err := attentionReader.Pending(transcriptPath, childSessionID)
 				if err != nil {
 					return nil, nil, fmt.Errorf("delegate %s attention transcript: %w", id, err)
 				}

@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -50,12 +51,12 @@ func TestColdAttentionAppendWhileSessionWriterOpenKeepsOneSequence(t *testing.T)
 			t.Fatalf("entry %d in file order has seq %d, want %d", i, entry.Seq, i)
 		}
 	}
-	fold, err := readDelegateAttentionFold(path, sessionID)
+	fold, err := attentionfold.Read(path, sessionID)
 	if err != nil {
 		t.Fatalf("fold attention: %v", err)
 	}
 	for _, attentionID := range []string{"shell:one", "shell:two"} {
-		if _, ok := fold.content[attentionID]; !ok {
+		if _, ok := fold.Content[attentionID]; !ok {
 			t.Fatalf("cold attention %s is missing from the transcript", attentionID)
 		}
 	}

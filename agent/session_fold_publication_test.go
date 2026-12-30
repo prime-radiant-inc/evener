@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/model/replay"
 
 	"github.com/spf13/afero"
@@ -1751,7 +1752,7 @@ func restoreAttentionCompactionFixture(t *testing.T, withMarker bool) (restored 
 	resolution := schema.NewTurn(schema.TurnAttentionResolution, llm.User(""))
 	resolution.AttentionResolution = &schema.AttentionResolutionInfo{
 		AttentionID: consumedID,
-		Disposition: string(delegateAttentionConsumed),
+		Disposition: string(attentionfold.Consumed),
 	}
 	turns := []schema.Turn{pending, consumed, resolution}
 	if withMarker {

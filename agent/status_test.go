@@ -17,6 +17,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/plugin"
@@ -133,7 +134,7 @@ func TestDelegateAttention_RestoreAndColdRead(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open owed attention transcript: %v", err)
 				}
-				if _, err := writer.Record(delegateAttentionResolutionTurnForGeneration(attentionID, delegateAttentionConsumed, 1), transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
+				if _, err := writer.Record(delegateAttentionResolutionTurnForGeneration(attentionID, attentionfold.Consumed, 1), transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
 					_ = writer.Close()
 					t.Fatalf("append owed resolution: %v", err)
 				}

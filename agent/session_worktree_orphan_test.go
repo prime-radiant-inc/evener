@@ -15,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/worktree"
@@ -921,11 +922,11 @@ func (l *sharedDescendantLane) attentionScriptEvidence() (requestLog []string, l
 	for i, req := range l.fixture.adapter.Requests() {
 		requestLog = append(requestLog, fmt.Sprintf("%d:%s", i+1, req.SessionID))
 	}
-	fold, foldErr := readDelegateAttentionFold(l.delegateSess.TranscriptPath(), l.delegateSess.id)
+	fold, foldErr := attentionfold.Read(l.delegateSess.TranscriptPath(), l.delegateSess.id)
 	if foldErr != nil {
 		return requestLog, fmt.Sprintf("%v", foldErr)
 	}
-	return requestLog, fmt.Sprintf("%v order=%v resumeGenerations=%v", fold.resolutions, fold.order, fold.resumeGenerations)
+	return requestLog, fmt.Sprintf("%v order=%v resumeGenerations=%v", fold.Resolutions, fold.Order, fold.ResumeGenerations)
 }
 
 // delegateDeliveryClassificationLog is the thread-safe record behind the
@@ -1945,17 +1946,17 @@ func TestDelegateAttentionStopMidPresentationDoesNotReopenReport(t *testing.T) {
 	// the failed generation's key, and whether that row then strands or is
 	// discarded depends only on which side of the stop's completion the append
 	// lands — the id is in the fold either way.
-	fold, foldErr := readDelegateAttentionFold(lane.delegateSess.TranscriptPath(), lane.delegateSess.id)
+	fold, foldErr := attentionfold.Read(lane.delegateSess.TranscriptPath(), lane.delegateSess.id)
 	if foldErr != nil {
 		t.Fatalf("read the delegate's attention fold after the stop: %v", foldErr)
 	}
-	for id := range fold.resolutions {
+	for id := range fold.Resolutions {
 		if strings.Contains(id, "/reopened/") {
 			t.Fatalf("a deliberately stopped delegate gained a reopened attention row (id=%q disposition=%q)",
-				id, fold.resolutions[id])
+				id, fold.Resolutions[id])
 		}
 	}
-	for _, id := range fold.pendingIDs() {
+	for _, id := range fold.PendingIDs() {
 		if strings.Contains(id, "/reopened/") {
 			t.Fatalf("a deliberately stopped delegate kept a reopened pending row (id=%q)", id)
 		}

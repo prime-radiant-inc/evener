@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -378,12 +379,12 @@ func TestDelegateAttentionWake_PermanentClosedAncestorEscalatesToRootOnce(t *tes
 	if !sourceResolved {
 		t.Fatalf("fenced grandchild attention %q was not resolved in the journal", attentionID)
 	}
-	rootFold, err := readDelegateAttentionFold(transcriptPath(fixture.stateDir, fixture.meta.ID), fixture.meta.ID)
+	rootFold, err := attentionfold.Read(transcriptPath(fixture.stateDir, fixture.meta.ID), fixture.meta.ID)
 	if err != nil {
 		t.Fatalf("read root attention fold: %v", err)
 	}
 	escalations := 0
-	for _, id := range rootFold.order {
+	for _, id := range rootFold.Order {
 		if id == attentionID {
 			escalations++
 		}
@@ -391,10 +392,10 @@ func TestDelegateAttentionWake_PermanentClosedAncestorEscalatesToRootOnce(t *tes
 	if escalations != 1 {
 		t.Fatalf("root transferred attention entries = %d, want exactly one", escalations)
 	}
-	if got := rootFold.content[attentionID].Text(); got != "undelivered grandchild message" {
+	if got := rootFold.Content[attentionID].Text(); got != "undelivered grandchild message" {
 		t.Fatalf("root transferred attention content = %q, want the original message", got)
 	}
-	if _, resolved := rootFold.resolutions[attentionID]; resolved {
+	if _, resolved := rootFold.Resolutions[attentionID]; resolved {
 		t.Fatal("root transferred attention arrived pre-resolved")
 	}
 	if !root.hasPendingRootDelegateAttention() {
@@ -416,12 +417,12 @@ func TestDelegateAttentionWake_PermanentClosedAncestorEscalatesToRootOnce(t *tes
 	if err := repairPermanentlyUnreachableDelegateAttention(root.delegateController); err != nil {
 		t.Fatalf("replay cold repair: %v", err)
 	}
-	rootFold, err = readDelegateAttentionFold(transcriptPath(fixture.stateDir, fixture.meta.ID), fixture.meta.ID)
+	rootFold, err = attentionfold.Read(transcriptPath(fixture.stateDir, fixture.meta.ID), fixture.meta.ID)
 	if err != nil {
 		t.Fatalf("re-read root attention fold: %v", err)
 	}
 	escalations = 0
-	for _, id := range rootFold.order {
+	for _, id := range rootFold.Order {
 		if id == attentionID {
 			escalations++
 		}
@@ -449,12 +450,12 @@ func TestDelegateAttention_EscalationSurfacesAndRetriesSourceResolutionFailure(t
 	rootPath := transcriptPath(fenced.fixture.stateDir, fenced.fixture.meta.ID)
 	rootCopies := func() int {
 		t.Helper()
-		fold, err := readDelegateAttentionFold(rootPath, fenced.fixture.meta.ID)
+		fold, err := attentionfold.Read(rootPath, fenced.fixture.meta.ID)
 		if err != nil {
 			t.Fatalf("read root attention fold: %v", err)
 		}
 		count := 0
-		for _, id := range fold.order {
+		for _, id := range fold.Order {
 			if id == fenced.attentionID {
 				count++
 			}
@@ -480,7 +481,7 @@ func TestDelegateAttention_EscalationSurfacesAndRetriesSourceResolutionFailure(t
 	}
 	root.delegateController.mu.Unlock()
 
-	if err := root.escalateOneUnreachableDelegateAttention(plan, readDelegateAttentionFold); !errors.Is(err, resolutionErr) {
+	if err := root.escalateOneUnreachableDelegateAttention(plan, attentionfold.Read); !errors.Is(err, resolutionErr) {
 		t.Fatalf("escalation error = %v, want the source resolution append failure", err)
 	}
 	if got := queuedRows(); got != 1 {
@@ -494,7 +495,7 @@ func TestDelegateAttention_EscalationSurfacesAndRetriesSourceResolutionFailure(t
 	root.delegateController.appendFault = nil
 	root.delegateController.mu.Unlock()
 
-	if err := root.escalateOneUnreachableDelegateAttention(plan, readDelegateAttentionFold); err != nil {
+	if err := root.escalateOneUnreachableDelegateAttention(plan, attentionfold.Read); err != nil {
 		t.Fatalf("retry escalation: %v", err)
 	}
 	if got := queuedRows(); got != 0 {
@@ -525,16 +526,16 @@ func TestDelegateAttention_ColdRestoreEscalatesFencedDescendantOnce(t *testing.T
 
 	countEscalations := func() (int, string) {
 		t.Helper()
-		rootFold, err := readDelegateAttentionFold(transcriptPath(c.stateDir, "root-session"), "root-session")
+		rootFold, err := attentionfold.Read(transcriptPath(c.stateDir, "root-session"), "root-session")
 		if err != nil {
 			t.Fatalf("read root attention fold: %v", err)
 		}
 		count := 0
 		content := ""
-		for _, id := range rootFold.order {
+		for _, id := range rootFold.Order {
 			if id == attentionID {
 				count++
-				content = rootFold.content[id].Text()
+				content = rootFold.Content[id].Text()
 			}
 		}
 		return count, content
@@ -550,11 +551,11 @@ func TestDelegateAttention_ColdRestoreEscalatesFencedDescendantOnce(t *testing.T
 	if !sourceResolved {
 		t.Fatalf("cold fenced child attention %q was not resolved in the journal", attentionID)
 	}
-	childFold, err := readDelegateAttentionFold(childPath, "child-dlg_child")
+	childFold, err := attentionfold.Read(childPath, "child-dlg_child")
 	if err != nil {
 		t.Fatalf("read fenced child attention: %v", err)
 	}
-	if _, resolved := childFold.resolutions[attentionID]; resolved {
+	if _, resolved := childFold.Resolutions[attentionID]; resolved {
 		t.Fatal("cold fenced child transcript carries a discard marker, want the journal resolution alone")
 	}
 	count, content := countEscalations()
@@ -608,12 +609,12 @@ func TestDelegateAttention_ColdTransferLeavesAReadOnlySourceUnwritten(t *testing
 
 	countRootCopies := func() int {
 		t.Helper()
-		rootFold, err := readDelegateAttentionFold(transcriptPath(c.stateDir, "root-session"), "root-session")
+		rootFold, err := attentionfold.Read(transcriptPath(c.stateDir, "root-session"), "root-session")
 		if err != nil {
 			t.Fatalf("read root attention fold: %v", err)
 		}
 		count := 0
-		for _, id := range rootFold.order {
+		for _, id := range rootFold.Order {
 			if id == attentionID {
 				count++
 			}
@@ -674,11 +675,11 @@ func TestDelegateAttention_EscalationCrashWindowSurvivesCascadeAndGrowth(t *test
 	// The grandparent closes; escalation of A transfers to the root and then
 	// crashes before the source resolution becomes durable.
 	closeDelegateControllerResumability(t, c, "dlg_grand", "turn_budget_exhausted")
-	childFold, err := readDelegateAttentionFold(childPath, "child-dlg_child")
+	childFold, err := attentionfold.Read(childPath, "child-dlg_child")
 	if err != nil {
 		t.Fatalf("read child attention before partial transfer: %v", err)
 	}
-	if _, err := appendColdDelegateAttentionMessageDurablyWithOpen(rootPath, "root-session", attentionA, childFold.content[attentionA], time.Unix(200, 0).UTC(), transcript.OpenWriterForSession); err != nil {
+	if _, err := appendColdDelegateAttentionMessageDurablyWithOpen(rootPath, "root-session", attentionA, childFold.Content[attentionA], time.Unix(200, 0).UTC(), transcript.OpenWriterForSession); err != nil {
 		t.Fatalf("simulate partially completed transfer: %v", err)
 	}
 	// Before the restart, the cascade continues (the parent under the closed
@@ -692,12 +693,12 @@ func TestDelegateAttention_EscalationCrashWindowSurvivesCascadeAndGrowth(t *test
 		t.Fatalf("replay bootstrap across the crash window: %v", err)
 	}
 	t.Cleanup(func() { _ = fresh.closeOwnedDelegateStore() })
-	rootFold, err := readDelegateAttentionFold(rootPath, "root-session")
+	rootFold, err := attentionfold.Read(rootPath, "root-session")
 	if err != nil {
 		t.Fatalf("read root attention fold: %v", err)
 	}
 	counts := map[string]int{}
-	for _, id := range rootFold.order {
+	for _, id := range rootFold.Order {
 		counts[id]++
 	}
 	if counts[attentionA] != 1 || counts[attentionB] != 1 {
@@ -710,14 +711,14 @@ func TestDelegateAttention_EscalationCrashWindowSurvivesCascadeAndGrowth(t *test
 	if !resolvedA || !resolvedB {
 		t.Fatalf("crash-window journal resolutions = %t/%t, want both sources resolved", resolvedA, resolvedB)
 	}
-	childFold, err = readDelegateAttentionFold(childPath, "child-dlg_child")
+	childFold, err = attentionfold.Read(childPath, "child-dlg_child")
 	if err != nil {
 		t.Fatalf("read child attention after replay: %v", err)
 	}
-	if _, resolved := childFold.resolutions[attentionA]; resolved {
+	if _, resolved := childFold.Resolutions[attentionA]; resolved {
 		t.Fatalf("crash-window attention %s left a transcript marker, want the journal resolution alone", attentionA)
 	}
-	if _, resolved := childFold.resolutions[attentionB]; resolved {
+	if _, resolved := childFold.Resolutions[attentionB]; resolved {
 		t.Fatalf("late attention %s left a transcript marker, want the journal resolution alone", attentionB)
 	}
 	if fresh.delegateController.hasPendingDelegateAttention() {

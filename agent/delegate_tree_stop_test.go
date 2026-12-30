@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/model/replay"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
@@ -244,7 +245,7 @@ func TestDelegateControllerStopRescansCancellationAttentionBeforeCompletion(t *t
 		t.Fatal("stop completed before attention resolution")
 	default:
 	}
-	if _, err := c.ReportAttentionResolved(result.requestSeq, evidence.evidenceVersion, "dlg_target", "attention-1", delegateAttentionDiscarded, nil); err != nil {
+	if _, err := c.ReportAttentionResolved(result.requestSeq, evidence.evidenceVersion, "dlg_target", "attention-1", attentionfold.Discarded, nil); err != nil {
 		t.Fatalf("ReportAttentionResolved: %v", err)
 	}
 	if _, err := c.Reconcile(evidence); !errors.Is(err, errDelegateTargetBusy) {

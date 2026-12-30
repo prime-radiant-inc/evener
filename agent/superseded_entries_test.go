@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -63,15 +64,15 @@ func TestReleasedEntriesAnswerRestoreLikeFullOnes(t *testing.T) {
 	if got, want := failures.Count(), wantFailures.Count(); want == 0 || got != want {
 		t.Errorf("failed tool calls = %d, want %d", got, want)
 	}
-	gotFold, err := foldDelegateAttention(released)
+	gotFold, err := attentionfold.FromEntries(released)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantFold, err := foldDelegateAttention(full)
+	wantFold, err := attentionfold.FromEntries(full)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(wantFold.pendingIDs()) != 1 || len(wantFold.deliveryCommits) != 1 || !reflect.DeepEqual(gotFold, wantFold) {
+	if len(wantFold.PendingIDs()) != 1 || len(wantFold.DeliveryCommits) != 1 || !reflect.DeepEqual(gotFold, wantFold) {
 		t.Errorf("attention fold = %+v, want %+v", gotFold, wantFold)
 	}
 

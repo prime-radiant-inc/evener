@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -31,7 +32,7 @@ func closedRetirementDelegateWithAttention(t *testing.T, attentionID string, res
 		t.Fatal(err)
 	}
 	if resolve {
-		if err := sub.sess.resolveAttentionDurably([]string{attentionID}, delegateAttentionConsumed); err != nil {
+		if err := sub.sess.resolveAttentionDurably([]string{attentionID}, attentionfold.Consumed); err != nil {
 			t.Fatal(err)
 		}
 	}

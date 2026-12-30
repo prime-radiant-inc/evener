@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -476,8 +477,8 @@ func TestRetirementDelegateQuietSourceAndBoundRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	retirementAwait(t, quiet.done)
-	fold, err := readDelegateAttentionFold(transcriptPath(root.stateDir, root.ID()), root.ID())
-	if err != nil || !slices.Contains(fold.pendingIDs(), quiet.attentionID) || fold.content[quiet.attentionID].Text() != quiet.content {
+	fold, err := attentionfold.Read(transcriptPath(root.stateDir, root.ID()), root.ID())
+	if err != nil || !slices.Contains(fold.PendingIDs(), quiet.attentionID) || fold.Content[quiet.attentionID].Text() != quiet.content {
 		t.Fatalf("original quiet identity/content not durably published: %v", err)
 	}
 	release.Do(func() { close(adapter.resume) })

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -1120,12 +1121,12 @@ func TestDelegateControllerDeliveryAcknowledgedAppendFailureKeepsReceiptAndHead(
 			t.Fatalf("scheduled inline replay left %s head: %#v", delegateID, inline.durable[delegateID].PendingDeliveries)
 		}
 	}
-	rootFold, err := readDelegateAttentionFold(transcriptPath(inline.stateDir, "root-session"), "root-session")
+	rootFold, err := attentionfold.Read(transcriptPath(inline.stateDir, "root-session"), "root-session")
 	if err != nil {
 		t.Fatalf("read inline owner transcript: %v", err)
 	}
-	if rootFold.deliveryCommits[inlinePlans[0].deliveryID] != "inline-call-1" || rootFold.deliveryCommits[inlinePlans[1].deliveryID] != "inline-call-2" || len(rootFold.content) != 0 {
-		t.Fatalf("inline retry fold = commits:%#v unresolved:%#v", rootFold.deliveryCommits, rootFold.content)
+	if rootFold.DeliveryCommits[inlinePlans[0].deliveryID] != "inline-call-1" || rootFold.DeliveryCommits[inlinePlans[1].deliveryID] != "inline-call-2" || len(rootFold.Content) != 0 {
+		t.Fatalf("inline retry fold = commits:%#v unresolved:%#v", rootFold.DeliveryCommits, rootFold.Content)
 	}
 }
 

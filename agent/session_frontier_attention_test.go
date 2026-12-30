@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -50,11 +51,11 @@ func TestExecutionFrontierAttentionFirstPersistDuringHeldProvider(t *testing.T) 
 			var reads atomic.Int32
 			if failReadBack {
 				updateSessionTestConfig(s, func(cfg *testConfig) {
-					cfg.delegateAttentionReadFold = func(path, id string) (delegateAttentionFold, error) {
+					cfg.delegateAttentionReadFold = func(path, id string) (attentionfold.Fold, error) {
 						if reads.Add(1) == 2 {
-							return delegateAttentionFold{}, errFrontierFileFault
+							return attentionfold.Fold{}, errFrontierFileFault
 						}
-						return readDelegateAttentionFold(path, id)
+						return attentionfold.Read(path, id)
 					}
 				})
 			}

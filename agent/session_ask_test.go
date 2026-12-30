@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
@@ -711,12 +712,12 @@ func TestAskUser_ReplyDrainsRootDelegateAttentionRefusedAtEntryGate(t *testing.T
 	if !requestContainsText(requests[1], firstContent) {
 		t.Error("reply turn did not deliver the delegate notification to the model")
 	}
-	fold, err := readDelegateAttentionFold(transcriptPath(stateDir, sess.ID()), sess.ID())
+	fold, err := attentionfold.Read(transcriptPath(stateDir, sess.ID()), sess.ID())
 	if err != nil {
 		t.Fatalf("read root attention fold: %v", err)
 	}
-	if got := fold.resolutions[firstAttentionID]; got != delegateAttentionConsumed {
-		t.Errorf("root attention disposition = %q, want %q", got, delegateAttentionConsumed)
+	if got := fold.Resolutions[firstAttentionID]; got != attentionfold.Consumed {
+		t.Errorf("root attention disposition = %q, want %q", got, attentionfold.Consumed)
 	}
 	if sess.hasPendingRootDelegateAttention() {
 		t.Error("root delegate attention remains pending after the reply drain")

@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
@@ -59,11 +60,11 @@ func TestUnrestorableDelegateAttentionIsHandedToTheRoot(t *testing.T) {
 		root.drivePendingDelegateAttention()
 	}
 
-	rootFold, err := readDelegateAttentionFold(transcriptPath(fixture.stateDir, fixture.meta.ID), fixture.meta.ID)
+	rootFold, err := attentionfold.Read(transcriptPath(fixture.stateDir, fixture.meta.ID), fixture.meta.ID)
 	if err != nil {
 		t.Fatalf("read root attention fold: %v", err)
 	}
-	if got := rootFold.content[fenced.attentionID].Text(); got != "undelivered grandchild message" {
+	if got := rootFold.Content[fenced.attentionID].Text(); got != "undelivered grandchild message" {
 		t.Fatalf("root attention content = %q, want the grandchild's original message handed over", got)
 	}
 	// The hand-over resolves the source row in delegatestore alone; the
@@ -89,11 +90,11 @@ func TestDelegateAttentionIsNotHandedOverBeforeTheGiveUpLimit(t *testing.T) {
 		root.drivePendingDelegateAttention()
 	}
 
-	rootFold, err := readDelegateAttentionFold(transcriptPath(fixture.stateDir, fixture.meta.ID), fixture.meta.ID)
+	rootFold, err := attentionfold.Read(transcriptPath(fixture.stateDir, fixture.meta.ID), fixture.meta.ID)
 	if err != nil {
 		t.Fatalf("read root attention fold: %v", err)
 	}
-	if _, handed := rootFold.content[fenced.attentionID]; handed {
+	if _, handed := rootFold.Content[fenced.attentionID]; handed {
 		t.Fatal("attention handed to the root before the give-up limit")
 	}
 }
@@ -342,11 +343,11 @@ func TestAParkedDelegateIsEscalatedStrictlyWhenItsAncestorCloses(t *testing.T) {
 
 		fenced.root.drivePendingDelegateAttention()
 
-		rootFold, err := readDelegateAttentionFold(transcriptPath(fenced.fixture.stateDir, fenced.fixture.meta.ID), fenced.fixture.meta.ID)
+		rootFold, err := attentionfold.Read(transcriptPath(fenced.fixture.stateDir, fenced.fixture.meta.ID), fenced.fixture.meta.ID)
 		if err != nil {
 			t.Fatalf("read root attention fold: %v", err)
 		}
-		if got := rootFold.content[fenced.attentionID].Text(); got != "undelivered grandchild message" {
+		if got := rootFold.Content[fenced.attentionID].Text(); got != "undelivered grandchild message" {
 			t.Fatalf("root attention content = %q, want the parked delegate's message escalated", got)
 		}
 		if owed, parked := fenced.owedAndParked(); owed || parked {

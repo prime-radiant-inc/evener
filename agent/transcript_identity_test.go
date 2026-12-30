@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -114,7 +115,7 @@ func TestResidentAttentionResolutionCarriesTheModel(t *testing.T) {
 	if _, err := s.appendDelegateNotificationDurably("delegate:d1", "the delegate reported"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.resolveAttentionDurably([]string{"delegate:d1"}, delegateAttentionConsumed); err != nil {
+	if err := s.resolveAttentionDurably([]string{"delegate:d1"}, attentionfold.Consumed); err != nil {
 		t.Fatal(err)
 	}
 	entries := transcriptEntries(t, s)

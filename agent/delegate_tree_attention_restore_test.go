@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
@@ -16,16 +17,16 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// delegateAttentionResolution constants
+// attentionfold.Resolution constants
 // ---------------------------------------------------------------------------
 
 func TestDelegateAttentionResolutionConstants(t *testing.T) {
 	t.Parallel()
-	if delegateAttentionConsumed != "consumed" {
-		t.Fatalf("delegateAttentionConsumed = %q", delegateAttentionConsumed)
+	if attentionfold.Consumed != "consumed" {
+		t.Fatalf("attentionfold.Consumed = %q", attentionfold.Consumed)
 	}
-	if delegateAttentionDiscarded != "discarded" {
-		t.Fatalf("delegateAttentionDiscarded = %q", delegateAttentionDiscarded)
+	if attentionfold.Discarded != "discarded" {
+		t.Fatalf("attentionfold.Discarded = %q", attentionfold.Discarded)
 	}
 }
 
@@ -119,18 +120,18 @@ func TestDelegateAttentionRestoreSkipsSupersededResumeClaims(t *testing.T) {
 	}
 	// The reopened rows are what the restart presents: one pending row per
 	// delegate, the deepest chain member, and the superseded sources resolved.
-	chainedFold, foldErr := readDelegateAttentionFold(chainedPath, "child-"+chainedID)
+	chainedFold, foldErr := attentionfold.Read(chainedPath, "child-"+chainedID)
 	if foldErr != nil {
 		t.Fatalf("read the chained delegate's fold: %v", foldErr)
 	}
-	if pending := chainedFold.pendingIDs(); len(pending) != 1 || pending[0] != secondReopen {
+	if pending := chainedFold.PendingIDs(); len(pending) != 1 || pending[0] != secondReopen {
 		t.Fatalf("the chained delegate's pending attention = %#v, want only the twice-reopened row %q", pending, secondReopen)
 	}
-	singleFold, foldErr := readDelegateAttentionFold(singlePath, "child-"+singleID)
+	singleFold, foldErr := attentionfold.Read(singlePath, "child-"+singleID)
 	if foldErr != nil {
 		t.Fatalf("read the single-reopen delegate's fold: %v", foldErr)
 	}
-	if pending := singleFold.pendingIDs(); len(pending) != 1 || pending[0] != singleReopen {
+	if pending := singleFold.PendingIDs(); len(pending) != 1 || pending[0] != singleReopen {
 		t.Fatalf("the single-reopen delegate's pending attention = %#v, want only the reopened row %q", pending, singleReopen)
 	}
 }

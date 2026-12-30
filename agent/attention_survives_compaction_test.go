@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -126,11 +127,11 @@ func TestRootDelegateAttentionSurvivesCompactionWhenTheTranscriptReadFails(t *te
 	t.Parallel()
 	var failReads atomic.Bool
 	sess, main := newCompactableSession(t, func(cfg *SessionConfig) {
-		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (delegateAttentionFold, error) {
+		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (attentionfold.Fold, error) {
 			if failReads.Load() {
-				return delegateAttentionFold{}, errors.New("transient transcript read failure")
+				return attentionfold.Fold{}, errors.New("transient transcript read failure")
 			}
-			return readDelegateAttentionFold(path, sessionID)
+			return attentionfold.Read(path, sessionID)
 		}
 	})
 	const attentionID = "delegate:dlg_worker/delivery/1"
@@ -488,11 +489,11 @@ func TestRootDelegateAttentionMidTurnFoldRestoresWhenUnionFoldReadFails(t *testi
 	var sess *Session
 	var wakeSawCovered bool
 	sess, main := newCompactableSession(t, func(cfg *SessionConfig) {
-		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (delegateAttentionFold, error) {
+		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (attentionfold.Fold, error) {
 			if failUnionRead.CompareAndSwap(true, false) {
-				return delegateAttentionFold{}, errors.New("transient union fold read failure")
+				return attentionfold.Fold{}, errors.New("transient union fold read failure")
 			}
-			return readDelegateAttentionFold(path, sessionID)
+			return attentionfold.Read(path, sessionID)
 		}
 	})
 	muteNoteElicitation(sess)
@@ -549,11 +550,11 @@ func TestRootDelegateAttentionMidTurnFoldPreservesArrivalOrderAcrossAnchors(t *t
 	var failRestoreRead atomic.Bool
 	var sess *Session
 	sess, _ = newCompactableSession(t, func(cfg *SessionConfig) {
-		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (delegateAttentionFold, error) {
+		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (attentionfold.Fold, error) {
 			if failRestoreRead.Load() {
-				return delegateAttentionFold{}, errors.New("transient restore fold read failure")
+				return attentionfold.Fold{}, errors.New("transient restore fold read failure")
 			}
-			return readDelegateAttentionFold(path, sessionID)
+			return attentionfold.Read(path, sessionID)
 		}
 	})
 	muteNoteElicitation(sess)
@@ -586,11 +587,11 @@ func TestRootDelegateAttentionMidTurnFoldPreservesArrivalOrderAcrossAnchors(t *t
 	// resident history, and pendingAttentionTurnsLocked fails during failure
 	// unwind.
 	sess2, _ := newCompactableSession(t, func(cfg *SessionConfig) {
-		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (delegateAttentionFold, error) {
+		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (attentionfold.Fold, error) {
 			if failRestoreRead.Load() {
-				return delegateAttentionFold{}, errors.New("transient restore fold read failure")
+				return attentionfold.Fold{}, errors.New("transient restore fold read failure")
 			}
-			return readDelegateAttentionFold(path, sessionID)
+			return attentionfold.Read(path, sessionID)
 		}
 	})
 	muteNoteElicitation(sess2)
@@ -621,11 +622,11 @@ func TestRootDelegateAttentionMidTurnFoldPreservesArrivalOrderAcrossAnchors(t *t
 	// Path C: firstID is uncovered (kept in history) while secondID is covered
 	// and folded away, and pendingAttentionTurnsLocked fails during unwind.
 	sess3, _ := newCompactableSession(t, func(cfg *SessionConfig) {
-		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (delegateAttentionFold, error) {
+		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (attentionfold.Fold, error) {
 			if failRestoreRead.Load() {
-				return delegateAttentionFold{}, errors.New("transient restore fold read failure")
+				return attentionfold.Fold{}, errors.New("transient restore fold read failure")
 			}
-			return readDelegateAttentionFold(path, sessionID)
+			return attentionfold.Read(path, sessionID)
 		}
 	})
 	muteNoteElicitation(sess3)

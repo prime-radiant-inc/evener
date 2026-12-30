@@ -5,6 +5,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/attentionfold"
+
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
@@ -88,7 +90,7 @@ func NewFrontierResolutionWireHarness(t *testing.T, stabilize, retained bool) Fr
 		}
 		armFaults()
 		// This goes through the free appendDelegateAttentionResolutions helper.
-		return s.resolveAttentionDurably([]string{target}, delegateAttentionDiscarded)
+		return s.resolveAttentionDurably([]string{target}, attentionfold.Discarded)
 	}
 	return FrontierResolutionWireHarness{
 		Session: s, TargetAttentionID: target, ProviderEntered: provider.entered, ResumeProvider: provider.resume, Produce: produce,

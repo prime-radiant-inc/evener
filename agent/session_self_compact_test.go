@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -1068,7 +1069,7 @@ func TestMaybeElicitNoteBeforeCompaction_AttentionResolutionDoesNotCreateFoldabl
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent answer")),
 	}
 	for i := range 6 {
-		marker := delegateAttentionResolutionTurn(fmt.Sprintf("private-%d", i), delegateAttentionConsumed)
+		marker := delegateAttentionResolutionTurn(fmt.Sprintf("private-%d", i), attentionfold.Consumed)
 		history = append(history, marker)
 	}
 	history = append(history, schema.NewTurn(schema.TurnUserInput, llm.User("latest")))

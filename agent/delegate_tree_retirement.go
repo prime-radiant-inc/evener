@@ -97,7 +97,7 @@ func (c *delegateTreeController) retirementEvidence() ([]RetirementBlocker, []*S
 			// The store queue no longer proves the transcript readable, and a
 			// present-but-corrupt transcript cannot be restored: block here
 			// rather than fail the next restore.
-			if _, foldErr := readExistingDelegateAttentionFold(path, d.ChildSessionID); foldErr != nil {
+			if _, foldErr := attentionReader.Existing(path, d.ChildSessionID); foldErr != nil {
 				blockers = append(blockers, RetirementBlocker{Category: "delegate", SessionID: c.rootSessionID, DelegateID: id})
 				continue
 			}
@@ -261,7 +261,7 @@ func (c *delegateTreeController) retirementWakeBlockersLocked() []RetirementBloc
 // retirementNonBlockingEvidenceRead reads the shared tree's in-memory owner state and
 // every live member's non-blocking Session obligations. It deliberately skips the
 // durable-only member validation the full read performs after dropping mu:
-// schema.LoadSessionMeta, os.Stat, readExistingDelegateAttentionFold and
+// schema.LoadSessionMeta, os.Stat, attentionReader.Existing and
 // retirement.ColdEvidence (including its background-context jobs.jsonl scan) all do
 // unbounded filesystem I/O, which an attempt may not wait on while work is
 // admitted. The in-memory owner state is kept because it carries obligations that
