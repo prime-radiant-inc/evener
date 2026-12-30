@@ -1803,21 +1803,10 @@ func (c *delegateTreeController) captureDelegateSnapshotLocked(id string) delega
 		// would resurrect the settled run's intent in that terminal frame
 		// while the read after release shows it cleared.
 		if snapshot.currentRunOpen {
-			snapshot.latestIntent = delegateDisplayIntent(live.intent, snapshot.latestIntent)
+			snapshot.latestIntent = activityquery.DelegateDisplayIntent(live.intent, snapshot.latestIntent)
 		}
 	}
 	return snapshot
-}
-
-// delegateDisplayIntent is the one join a row's displayed intent reads: the
-// controller's live value when non-empty, else the folded value. The frame
-// builder and the read capture both apply it, so a pushed frame and a read
-// agree for every row state — the restored window included.
-func delegateDisplayIntent(live, folded string) string {
-	if live != "" {
-		return live
-	}
-	return folded
 }
 
 // captureDelegateSnapshot projects one aggregate. The store replaces an

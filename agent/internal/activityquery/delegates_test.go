@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/activitybound"
@@ -73,13 +74,63 @@ func TestSessionActivityDelegateReadProjectsTheBoundedFoldedIntent(t *testing.T)
 		CurrentRunOpen: true,
 		LatestIntent:   nasty,
 	}
-	row := captureDelegate("root", delegatestore.State{"dlg": aggregate}, aggregate).Project()
+	candidate := captureDelegate("root", delegatestore.State{"dlg": aggregate}, aggregate)
+	candidate.joinObservation(aggregate, DelegateObservation{})
+	row := candidate.Project()
 	want := appwire.Excerpt(nasty, appwire.MaxIntentRunes)
 	if row.LatestIntent != want {
 		t.Fatalf("read intent = %q, want the exact excerpt %q", row.LatestIntent, want)
 	}
 	if strings.ContainsAny(row.LatestIntent, "\n\t") {
 		t.Fatalf("read intent keeps flattened whitespace: %q", row.LatestIntent)
+	}
+}
+
+func TestSessionActivityDelegateReadJoinsObservation(t *testing.T) {
+	t.Parallel()
+	at := time.Unix(100, 123).In(time.FixedZone("offset", 3600))
+	aggregate := &delegatestore.Aggregate{DelegateID: "dlg", LatestActivityAt: at, LatestIntent: "folded"}
+	project := func(facts DelegateObservation) appwire.SessionDelegate {
+		candidate := captureDelegate("root", delegatestore.State{"dlg": aggregate}, aggregate)
+		candidate.joinObservation(aggregate, facts)
+		return candidate.Project()
+	}
+	path := strings.Repeat("界", activitybound.MaxDelegateProseRunes+1)
+	label := strings.Repeat("b", activitybound.MaxLabelRunes+1)
+	facts := DelegateObservation{
+		HasLive: true, LiveActivityAt: at.Add(time.Second), LiveIntent: "live",
+		Worktree: &appwire.JobActivityWorktree{Path: path, Branch: label, HeadSHA: label},
+		HeldJobs: true, JobCount: 2, OldestJob: at,
+		HeldSubagents: true, SubagentCount: 3, HoldSequence: 4,
+	}
+	row := project(facts)
+	if row.LatestActivityAt != facts.LiveActivityAt.UTC().Format(time.RFC3339Nano) || row.LatestIntent != facts.LiveIntent {
+		t.Fatalf("live clock=%q intent=%q", row.LatestActivityAt, row.LatestIntent)
+	}
+	if !row.DrainHeldByJobs || row.RunningJobCount != 2 || row.OldestRunningJobStartedAt != at.UTC().Format(time.RFC3339Nano) || !row.DrainHeldBySubagents || row.RunningSubagentCount != 3 || row.HoldSequence != 4 {
+		t.Fatalf("held row: %+v", row)
+	}
+	wantLabel := activitybound.Truncate(label, activitybound.MaxLabelRunes)
+	if wt := row.Worktree; wt == nil || wt.Path != activitybound.Truncate(path, activitybound.MaxDelegateProseRunes) || wt.Branch != wantLabel || wt.HeadSHA != wantLabel {
+		t.Fatal("worktree fields did not use their respective prose and label bounds")
+	}
+	facts.LiveActivityAt, facts.LiveIntent = at.Add(-time.Second), ""
+	facts.HeldJobs, facts.HeldSubagents, facts.HoldSequence = false, false, 5
+	row = project(facts)
+	if row.LatestActivityAt != at.UTC().Format(time.RFC3339Nano) || row.LatestIntent != aggregate.LatestIntent {
+		t.Fatalf("folded clock=%q intent=%q", row.LatestActivityAt, row.LatestIntent)
+	}
+	if row.DrainHeldByJobs || row.RunningJobCount != 0 || row.OldestRunningJobStartedAt != "" || row.DrainHeldBySubagents || row.RunningSubagentCount != 0 || row.HoldSequence != 5 {
+		t.Fatalf("cleared row: %+v", row)
+	}
+	// An absent controller offers no clock, even when the stored timestamp
+	// sorts before Go's zero time.
+	aggregate.LatestActivityAt = time.Time{}.Add(-time.Second)
+	if got := project(DelegateObservation{}).LatestActivityAt; got != aggregate.LatestActivityAt.Format(time.RFC3339Nano) {
+		t.Fatalf("retained clock=%q", got)
+	}
+	if got := project(DelegateObservation{HasLive: true}).LatestActivityAt; got != (time.Time{}).Format(time.RFC3339Nano) {
+		t.Fatalf("sampled zero clock=%q", got)
 	}
 }
 

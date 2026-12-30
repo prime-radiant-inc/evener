@@ -36,6 +36,22 @@ func captureActivityDelegate(t *testing.T, s *Session, id string, limit int) act
 	return candidates[0]
 }
 
+func liveAndRetainedDelegatePages(t *testing.T, s *Session) []appwire.SessionDelegatesResponse {
+	t.Helper()
+	params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID())}
+	live, err := s.ListActivityDelegates(t.Context(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Drop only this test's disposable index to prove a fresh journal replay.
+	dropSessionActivityIndexCache(s.stateDir, s.ID())
+	retained, err := LoadSessionActivityDelegates(t.Context(), s.stateDir, s.ID(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []appwire.SessionDelegatesResponse{live, retained}
+}
+
 func TestSessionActivityReportPreviewFollowsSettledGeneration(t *testing.T) {
 	t.Parallel()
 	s := newActivitySession(t, "no-personal-AGENTS.md")
@@ -53,7 +69,6 @@ func TestSessionActivityReportPreviewFollowsSettledGeneration(t *testing.T) {
 		}
 	}
 	appendEvents(delegatestore.Event{Kind: delegatestore.EventDelegateCreated, DelegateID: id, Created: &delegatestore.DelegateCreated{Descriptor: descriptor}}, delegateControllerRunStartedEvent(id, 1, delegatestore.TriggerInitial, at), delegateRunFinishedEvent(delegateLease{delegateID: id, generation: 1}, delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "", at.Add(time.Second), delegateDeliveryID(id, 1), &packet))
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID())}
 	assertReport := func(want string, generation uint64) {
 		t.Helper()
 		for _, snapshot := range s.delegateController.Snapshot().rows {
@@ -65,17 +80,7 @@ func TestSessionActivityReportPreviewFollowsSettledGeneration(t *testing.T) {
 				t.Fatal("roster/update lost current run generation")
 			}
 		}
-		live, err := s.ListActivityDelegates(t.Context(), params)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// Drop only this test's disposable index to prove a fresh journal replay.
-		dropSessionActivityIndexCache(s.stateDir, s.ID())
-		retained, err := LoadSessionActivityDelegates(t.Context(), s.stateDir, s.ID(), params)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, page := range []appwire.SessionDelegatesResponse{live, retained} {
+		for _, page := range liveAndRetainedDelegatePages(t, s) {
 			if len(page.Delegates) != 1 {
 				t.Fatalf("rows=%+v", page)
 			}
@@ -113,6 +118,43 @@ func TestSessionActivityReportPreviewFollowsSettledGeneration(t *testing.T) {
 	}
 	appendEvents(delegateControllerRunStartedEvent(id, 3, delegatestore.TriggerAttention, at.Add(4*time.Second)), delegateRunFinishedEvent(delegateLease{delegateID: id, generation: 3}, delegatestore.OutcomeCompleted, delegatestore.DispositionCompletedNoAction, "", at.Add(5*time.Second), "", nil))
 	assertReport("", 3)
+}
+
+func TestSessionActivityDelegateReadUsesBoundedTerminalMetadata(t *testing.T) {
+	t.Parallel()
+	const fields = `{"cumulative_usage":{"total_tokens":17},"worktree":{"path":"/wt","ahead":2,"dirty":true},`
+	const empty = fields + `"task":""}`
+	padding := strings.Repeat("x", activityMaxDelegatePayloadBytes-len(empty))
+	for _, tc := range []struct {
+		name     string
+		metadata string
+		accepted bool
+	}{
+		{"at cap", fields + `"task":"` + padding + `"}`, true},
+		{"over cap", fields + `"task":"` + padding + `x"}`, false},
+		{"wrong type outside projected fields", fields + `"tools":false}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newActivitySession(t, "no-personal-AGENTS.md")
+			at := time.Unix(100, 0).UTC()
+			id := "dlg_metadata"
+			packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Message: json.RawMessage(`"result"`), Metadata: json.RawMessage(tc.metadata)}
+			seedStableReadonlyFinish(t, s, id, stableToolDescriptor(s, id, ""), at, delegateFinish{outcome: delegatestore.OutcomeCompleted, disposition: delegatestore.DispositionReported, endedAt: at.Add(time.Second), packet: &packet}, true)
+			for _, page := range liveAndRetainedDelegatePages(t, s) {
+				if len(page.Delegates) != 1 || page.Delegates[0].ReportPreview != "result" {
+					t.Fatalf("lost settled report: %+v", page)
+				}
+				row := page.Delegates[0]
+				if tc.accepted {
+					if row.Usage == nil || row.Usage.TotalTokens != 17 || row.Worktree == nil || row.Worktree.Path != "/wt" || row.Worktree.Ahead != 2 || !row.Worktree.Dirty {
+						t.Fatalf("usage=%+v worktree=%+v", row.Usage, row.Worktree)
+					}
+				} else if row.Usage != nil || row.Worktree != nil {
+					t.Fatalf("projected rejected metadata: usage=%+v worktree=%+v", row.Usage, row.Worktree)
+				}
+			}
+		})
+	}
 }
 
 func TestSessionActivityOpenGenerationOmitsPriorOutcome(t *testing.T) {
@@ -430,18 +472,7 @@ func TestSessionActivityReportPreviewHugeRetainedReport(t *testing.T) {
 	message := json.RawMessage(`"` + strings.Repeat(`\ud83d\ude00`, 100000) + `"`)
 	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Message: message}
 	seedStableReadonlyFinish(t, s, id, stableToolDescriptor(s, id, ""), at, delegateFinish{outcome: delegatestore.OutcomeCompleted, disposition: delegatestore.DispositionReported, endedAt: at.Add(time.Second), packet: &packet}, true)
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID())}
-	live, err := s.ListActivityDelegates(t.Context(), params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Drop this fixture's live cache so the retained read reconstructs the journal.
-	dropSessionActivityIndexCache(s.stateDir, s.ID())
-	retained, err := LoadSessionActivityDelegates(t.Context(), s.stateDir, s.ID(), params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, page := range []appwire.SessionDelegatesResponse{live, retained} {
+	for _, page := range liveAndRetainedDelegatePages(t, s) {
 		if len(page.Delegates) != 1 {
 			t.Fatalf("rows=%d", len(page.Delegates))
 		}

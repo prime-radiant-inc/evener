@@ -3,9 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"time"
 
-	"primeradiant.com/evener/agent/activitybound"
 	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/appwire"
@@ -99,41 +97,31 @@ func (read *sessionActivityRead) captureDelegateCandidates(ctx context.Context, 
 
 // Retained reads have no controller but share the full terminal packet schema
 // with live reads. Only a locked controller can supply the clock, intent and hold.
-func (controller *delegateTreeController) observeActivityDelegateLocked(id string, aggregate *delegatestore.Aggregate, row *appwire.SessionDelegate) {
-	if packet := aggregate.LatestPacket; packet != nil && len(packet.Metadata) <= activityMaxDelegatePayloadBytes {
+func (controller *delegateTreeController) observeActivityDelegateLocked(id string, packet *delegatestore.TerminalPacket) activityquery.DelegateObservation {
+	var facts activityquery.DelegateObservation
+	if packet != nil && len(packet.Metadata) <= activityMaxDelegatePayloadBytes {
 		var metadata delegateTerminalPacketMetadata
 		if json.Unmarshal(packet.Metadata, &metadata) == nil {
-			row.Usage = activityUsageFromCumulative(metadata.CumulativeUsage)
+			facts.Usage = activityUsageFromCumulative(metadata.CumulativeUsage)
 			if wt := metadata.Worktree; wt != nil {
-				row.Worktree = &appwire.JobActivityWorktree{Path: activitybound.Truncate(wt.Path, activityMaxDelegateProseRunes), Branch: activitybound.Truncate(wt.Branch, activityMaxLabelRunes), HeadSHA: activitybound.Truncate(wt.HeadSHA, activityMaxLabelRunes), Ahead: wt.Ahead, Dirty: wt.Dirty}
+				facts.Worktree = &appwire.JobActivityWorktree{Path: wt.Path, Branch: wt.Branch, HeadSHA: wt.HeadSHA, Ahead: wt.Ahead, Dirty: wt.Dirty}
 			}
 		}
 	}
 	if controller == nil {
-		return
+		return facts
 	}
 	if live := controller.live[id]; live != nil {
-		if live.activityAt.After(aggregate.LatestActivityAt) {
-			row.LatestActivityAt = live.activityAt.UTC().Format(time.RFC3339Nano)
-		}
-		// Reads and pushed frames must agree on which intent to show.
-		row.LatestIntent = delegateDisplayIntent(live.intent, row.LatestIntent)
+		facts.HasLive = true
+		facts.LiveActivityAt = live.activityAt
+		facts.LiveIntent = live.intent
 	}
-	// Only a finalization hold makes the delegate wait. Job and descendant
-	// counts alone also match a delegate still working in the background.
 	sample, sequence := controller.drainHoldForDelegateLocked(id)
-	// The sequence rides even a cleared hold so a client can distinguish a
-	// clearing from an older sample arriving late.
-	row.HoldSequence = sequence
-	if sample.heldJobs {
-		row.DrainHeldByJobs = true
-		row.RunningJobCount = sample.jobCount
-		if !sample.oldestJob.IsZero() {
-			row.OldestRunningJobStartedAt = sample.oldestJob.UTC().Format(time.RFC3339Nano)
-		}
-	}
-	if sample.heldSubagents {
-		row.DrainHeldBySubagents = true
-		row.RunningSubagentCount = sample.subagentCount
-	}
+	facts.HoldSequence = sequence
+	facts.HeldJobs = sample.heldJobs
+	facts.JobCount = sample.jobCount
+	facts.OldestJob = sample.oldestJob
+	facts.HeldSubagents = sample.heldSubagents
+	facts.SubagentCount = sample.subagentCount
+	return facts
 }

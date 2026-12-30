@@ -12,7 +12,7 @@ import (
 )
 
 // DelegateSource is a borrowed view of one retained index or locked controller.
-// Observe joins packet metadata and any live facts only for admitted rows.
+// Observe supplies packet metadata and any live facts only for admitted rows.
 // Neither the view nor its callbacks outlive CaptureDelegates.
 type DelegateSource struct {
 	RootID      string
@@ -20,7 +20,23 @@ type DelegateSource struct {
 	Keys        []Key
 	Admission   uint64
 	AdmissionOf func(string) uint64
-	Observe     func(string, *delegatestore.Aggregate, *appwire.SessionDelegate)
+	Observe     func(string, *delegatestore.TerminalPacket) DelegateObservation
+}
+
+// DelegateObservation transfers ownership of the decoded usage and worktree
+// along with a single controller sample. Retained reads have no live sample.
+type DelegateObservation struct {
+	Usage          *appwire.EvenerUsage
+	Worktree       *appwire.JobActivityWorktree
+	HasLive        bool
+	LiveActivityAt time.Time
+	LiveIntent     string
+	HeldJobs       bool
+	JobCount       int
+	OldestJob      time.Time
+	HeldSubagents  bool
+	SubagentCount  int
+	HoldSequence   uint64
 }
 
 // DelegateCandidate owns a bounded snapshot, including the cursor position
@@ -60,7 +76,7 @@ func (walk *Walk) CaptureDelegates(ctx context.Context, token Token, limit int, 
 		candidate.Key = key
 		candidate.Included = true
 		candidate.RemainingBudget = *budget
-		source.Observe(key.ID, aggregate, &candidate.row)
+		candidate.joinObservation(aggregate, source.Observe(key.ID, aggregate.LatestPacket))
 		matched++
 		// Stop at the owned-report allowance, with at most one already-bounded
 		// candidate overshoot. Other candidate facts have separate bounds.
@@ -101,13 +117,9 @@ func captureDelegate(rootID string, state delegatestore.State, aggregate *delega
 		NotResumableReason: activitybound.Truncate(aggregate.NotResumableReason, activitybound.MaxDelegateProseRunes),
 		Model:              activitybound.Truncate(d.ResolvedModel, activitybound.MaxLabelRunes),
 		ReasoningEffort:    d.Config.ReasoningEffort,
-		LatestIntent:       appwire.Excerpt(aggregate.LatestIntent, appwire.MaxIntentRunes),
 	}
 	if !aggregate.RunStartedAt.IsZero() {
 		row.RunStartedAt = aggregate.RunStartedAt.UTC().Format(time.RFC3339Nano)
-	}
-	if !aggregate.LatestActivityAt.IsZero() {
-		row.LatestActivityAt = aggregate.LatestActivityAt.UTC().Format(time.RFC3339Nano)
 	}
 	// LatestOutcome remains the immutable prior settlement while a new run is
 	// open. Its ending must not be attributed to the current run generation.
@@ -127,6 +139,46 @@ func captureDelegate(rootID string, state delegatestore.State, aggregate *delega
 		candidate.report, candidate.reportComplete = activitybound.BoundMessage(packet.Message)
 	}
 	return candidate
+}
+
+// DelegateDisplayIntent prefers the live line, falling back to the folded
+// intent during restore. Pushed frames only offer a live line for open runs.
+func DelegateDisplayIntent(live, folded string) string {
+	if live != "" {
+		return live
+	}
+	return folded
+}
+
+func (candidate *DelegateCandidate) joinObservation(aggregate *delegatestore.Aggregate, facts DelegateObservation) {
+	row := &candidate.row
+	if facts.HasLive && facts.LiveActivityAt.After(aggregate.LatestActivityAt) {
+		row.LatestActivityAt = facts.LiveActivityAt.UTC().Format(time.RFC3339Nano)
+	} else if !aggregate.LatestActivityAt.IsZero() {
+		row.LatestActivityAt = aggregate.LatestActivityAt.UTC().Format(time.RFC3339Nano)
+	}
+	row.LatestIntent = DelegateDisplayIntent(facts.LiveIntent, appwire.Excerpt(aggregate.LatestIntent, appwire.MaxIntentRunes))
+	row.Usage = facts.Usage
+	if wt := facts.Worktree; wt != nil {
+		wt.Path = activitybound.Truncate(wt.Path, activitybound.MaxDelegateProseRunes)
+		wt.Branch = activitybound.Truncate(wt.Branch, activitybound.MaxLabelRunes)
+		wt.HeadSHA = activitybound.Truncate(wt.HeadSHA, activitybound.MaxLabelRunes)
+		row.Worktree = wt
+	}
+	// A clearing carries its sequence so a late sample cannot revive it.
+	// Counts alone also match a delegate still working in the background.
+	row.HoldSequence = facts.HoldSequence
+	if facts.HeldJobs {
+		row.DrainHeldByJobs = true
+		row.RunningJobCount = facts.JobCount
+		if !facts.OldestJob.IsZero() {
+			row.OldestRunningJobStartedAt = facts.OldestJob.UTC().Format(time.RFC3339Nano)
+		}
+	}
+	if facts.HeldSubagents {
+		row.DrainHeldBySubagents = true
+		row.RunningSubagentCount = facts.SubagentCount
+	}
 }
 
 // Project decodes the owned report window after the caller releases its lock.

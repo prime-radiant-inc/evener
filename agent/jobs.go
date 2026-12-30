@@ -160,8 +160,8 @@ type jobManager struct {
 	// prove a receiver woken by the arm never treats the already-told completion
 	// as drainable work.
 	testOnlyAfterStableAttentionArm func(jobID string)
-	// testOnlyAfterRematerializeDurableLoad fires inside rematerializeDurablePendings
-	// after it has read the durable records, before it decides what to re-enqueue.
+	// testOnlyAfterRematerializeDurableLoad fires after selecting stranded shell
+	// notifications, before re-enqueueing them.
 	// It is nil in production; deterministic tests use it to hold a rematerialize
 	// pass on its already-loaded durable snapshot while a finalization completes,
 	// proving the pass cannot re-enqueue a record whose NotifyPending state is
@@ -366,7 +366,7 @@ func (jm *jobManager) hasSupervisedRunningJobs() bool {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	for _, run := range jm.running {
-		if run != nil && isOwnedDrainJob(run.rec, jm.sessionID) && runningShellGuaranteesFutureWakeLocked(run) {
+		if run != nil && job.OwnedShell(run.rec, jm.sessionID) && runningShellGuaranteesFutureWakeLocked(run) {
 			return true
 		}
 	}
@@ -393,7 +393,7 @@ func (jm *jobManager) runningBackgroundShells() []backgroundShellInfo {
 	defer jm.mu.Unlock()
 	var ids []string
 	for id, run := range jm.running {
-		if run != nil && isOwnedDrainJob(run.rec, jm.sessionID) && run.rec.Background && run.terminal == nil {
+		if run != nil && job.OwnedShell(run.rec, jm.sessionID) && run.rec.Background && run.terminal == nil {
 			ids = append(ids, id)
 		}
 	}
