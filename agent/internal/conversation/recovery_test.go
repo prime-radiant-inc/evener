@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/schema/schematest"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -62,10 +63,7 @@ func TestOrphanRepairPassesOverTranscriptOnlyEntries(t *testing.T) {
 // transcript-only entries, and map a fork boundary to the same place.
 func TestResumeSkipsTranscriptOnlyEntries(t *testing.T) {
 	resume := func(turns []schema.Turn) Recovery {
-		entries := make([]transcript.Entry, len(turns))
-		for i, turn := range turns {
-			entries[i] = transcript.Entry{Kind: "entry", Seq: i, Turn: turn}
-		}
+		entries := transcripttest.Entries(turns)
 		r := Resume(transcript.EntriesOf(entries), VerifiedAttention{})
 		// A repair synthetic is stamped with the time repair ran.
 		for _, at := range r.insertions {

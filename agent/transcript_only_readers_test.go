@@ -1,10 +1,12 @@
 package agent
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/schema/schematest"
@@ -116,5 +118,39 @@ func TestConversationSignalsIgnoreTranscriptOnlyEntries(t *testing.T) {
 	want, _ := (&Session{history: plain}).conversationSignals()
 	if got, _ := (&Session{history: schematest.InterleaveTranscriptOnly(plain)}).conversationSignals(); got != want {
 		t.Fatalf("history turns = %d, want %d", got, want)
+	}
+}
+
+func TestAttentionFoldIgnoresTranscriptOnlyEntries(t *testing.T) {
+	attention := schema.NewTurn(schema.TurnSteering, llm.User("delegate reported"))
+	attention.AttentionID = "delegate:d1"
+	plain := []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("go")),
+		attention,
+		delegateAttentionResolutionTurn("delegate:d1", delegateAttentionConsumed),
+	}
+	want, err := foldDelegateAttention(transcripttest.Entries(plain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(want.order) == 0 {
+		t.Fatal("the fixture folds no attention")
+	}
+	got, err := foldDelegateAttention(transcripttest.Entries(schematest.InterleaveTranscriptOnly(plain)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("fold = %+v, want %+v", got, want)
+	}
+}
+
+func TestExpandHistoryPassesOverTranscriptOnlyEntries(t *testing.T) {
+	plain := ResumeHistory(transcripttest.Entries(schematest.TurnsWithOrphanedCall()))
+	want := replay.Expand(plain, replay.Scope{})
+	if got := replay.Expand(schematest.InterleaveTranscriptOnly(plain), replay.Scope{}); !reflect.DeepEqual(got, want) {
+		gotJSON, _ := json.Marshal(got)
+		wantJSON, _ := json.Marshal(want)
+		t.Fatalf("wire messages differ:\n got %s\nwant %s", gotJSON, wantJSON)
 	}
 }
