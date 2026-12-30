@@ -99,7 +99,7 @@ func (f *Fold) apply(turn schema.Turn) error {
 		}
 		return nil
 	}
-	if previousID, conflict := ResumeClaimConflict(*f, resolution.AttentionID, resolution.ResumeGeneration); conflict {
+	if previousID, conflict := f.resumeClaimConflict(resolution.AttentionID, resolution.ResumeGeneration); conflict {
 		return fmt.Errorf("resume generation %d claims attention %q and %q", resolution.ResumeGeneration, previousID, resolution.AttentionID)
 	}
 	f.Resolutions[resolution.AttentionID] = disposition
@@ -107,7 +107,36 @@ func (f *Fold) apply(turn schema.Turn) error {
 	return nil
 }
 
-// ResumeClaimConflict scans the fold's resume claims for a
+// ValidateResolutions checks a proposed append without changing the fold.
+// A retry of a recorded resolution succeeds before checking for pending content.
+func (f Fold) ValidateResolutions(ids []string, disposition Resolution, resumeGeneration uint64) error {
+	if disposition != Consumed && disposition != Discarded {
+		return fmt.Errorf("invalid attention resolution %q", disposition)
+	}
+	if resumeGeneration != 0 && (disposition != Consumed || len(ids) != 1) {
+		return errors.New("resume generation requires one consumed attention ID")
+	}
+	for _, attentionID := range ids {
+		if attentionID == "" {
+			return errors.New("attention resolution ID is empty")
+		}
+		if previous, resolved := f.Resolutions[attentionID]; resolved {
+			if previous != disposition || f.ResumeGenerations[attentionID] != resumeGeneration {
+				return fmt.Errorf("attention %q has conflicting resolution %q", attentionID, previous)
+			}
+			continue
+		}
+		if _, pending := f.Content[attentionID]; !pending {
+			return fmt.Errorf("attention %q is not pending", attentionID)
+		}
+		if previousID, conflict := f.resumeClaimConflict(attentionID, resumeGeneration); conflict {
+			return fmt.Errorf("resume generation %d already claims attention %q", resumeGeneration, previousID)
+		}
+	}
+	return nil
+}
+
+// resumeClaimConflict scans the fold's resume claims for a
 // live claim on the same generation by an id other than attentionID. One
 // generation presents one report, so two ids cannot both claim it. A claim
 // is live until its own reopen row exists: the failed start re-delivered
@@ -116,15 +145,15 @@ func (f *Fold) apply(turn schema.Turn) error {
 // liveness the restore read applies to owed starts, so the two cannot
 // disagree about which claims still bind. Map order cannot change the
 // verdict: the scan visits every claim and conflicts on the first live one.
-func ResumeClaimConflict(fold Fold, attentionID string, generation uint64) (string, bool) {
+func (f Fold) resumeClaimConflict(attentionID string, generation uint64) (string, bool) {
 	if generation == 0 {
 		return "", false
 	}
-	for previousID, claimed := range fold.ResumeGenerations {
+	for previousID, claimed := range f.ResumeGenerations {
 		if claimed != generation || previousID == attentionID {
 			continue
 		}
-		if _, superseded := fold.Content[conversation.ReopenID(previousID, claimed)]; superseded {
+		if _, superseded := f.Content[conversation.ReopenID(previousID, claimed)]; superseded {
 			continue
 		}
 		return previousID, true

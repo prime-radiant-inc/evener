@@ -423,3 +423,135 @@ func TestAttentionFoldIgnoresTranscriptOnlyEntries(t *testing.T) {
 		t.Fatalf("fold = %+v, want %+v", got, want)
 	}
 }
+
+func foldWithPendingAttention(ids ...string) Fold {
+	fold := New()
+	for _, id := range ids {
+		fold.Content[id] = llm.User("hello")
+		fold.Order = append(fold.Order, id)
+	}
+	return fold
+}
+
+func TestValidateDelegateAttentionResolutions(t *testing.T) {
+	t.Parallel()
+	fold := foldWithPendingAttention("attn_1", "attn_2")
+
+	// Valid: pending attention consumed.
+	if err := fold.ValidateResolutions([]string{"attn_1"}, Consumed, 0); err != nil {
+		t.Fatalf("valid consume: %v", err)
+	}
+	// Valid: pending attention discarded.
+	if err := fold.ValidateResolutions([]string{"attn_1"}, Discarded, 0); err != nil {
+		t.Fatalf("valid discard: %v", err)
+	}
+	// Invalid disposition.
+	if err := fold.ValidateResolutions([]string{"attn_1"}, "invalid", 0); err == nil {
+		t.Fatal("invalid disposition should error")
+	}
+	// Empty ID.
+	if err := fold.ValidateResolutions([]string{""}, Consumed, 0); err == nil {
+		t.Fatal("empty ID should error")
+	}
+	// Non-pending attention.
+	if err := fold.ValidateResolutions([]string{"attn_missing"}, Consumed, 0); err == nil {
+		t.Fatal("non-pending attention should error")
+	}
+	// Resume generation with non-consumed disposition.
+	if err := fold.ValidateResolutions([]string{"attn_1"}, Discarded, 1); err == nil {
+		t.Fatal("resume generation with discarded should error")
+	}
+	// Resume generation with multiple IDs.
+	if err := fold.ValidateResolutions([]string{"attn_1", "attn_2"}, Consumed, 1); err == nil {
+		t.Fatal("resume generation with multiple IDs should error")
+	}
+	// Resume generation with valid single consumed.
+	if err := fold.ValidateResolutions([]string{"attn_1"}, Consumed, 1); err != nil {
+		t.Fatalf("valid resume generation: %v", err)
+	}
+}
+
+func TestValidateDelegateAttentionResolutions_ConflictingResolution(t *testing.T) {
+	t.Parallel()
+	fold := foldWithPendingAttention("attn_1")
+	fold.Resolutions["attn_1"] = Consumed
+	fold.ResumeGenerations["attn_1"] = 0
+
+	// Same resolution + generation -> no error (idempotent).
+	if err := fold.ValidateResolutions([]string{"attn_1"}, Consumed, 0); err != nil {
+		t.Fatalf("idempotent resolution: %v", err)
+	}
+	// Different disposition -> conflict.
+	if err := fold.ValidateResolutions([]string{"attn_1"}, Discarded, 0); err == nil {
+		t.Fatal("conflicting resolution should error")
+	}
+	// Different generation -> conflict.
+	if err := fold.ValidateResolutions([]string{"attn_1"}, Consumed, 1); err == nil {
+		t.Fatal("conflicting generation should error")
+	}
+}
+
+func TestValidateDelegateAttentionResolutions_ResumeGenerationConflict(t *testing.T) {
+	t.Parallel()
+	fold := foldWithPendingAttention("attn_1", "attn_2")
+	fold.Resolutions["attn_2"] = Consumed
+	fold.ResumeGenerations["attn_2"] = 5
+
+	// attn_1 with resume generation 5 conflicts with attn_2 which already has gen 5.
+	if err := fold.ValidateResolutions([]string{"attn_1"}, Consumed, 5); err == nil {
+		t.Fatal("resume generation already claimed by another attention should error")
+	}
+}
+
+func TestValidateDelegateAttentionResolutions_ReopenSupersedesSourceClaim(t *testing.T) {
+	t.Parallel()
+	reopened := conversation.ReopenID("attn_2", 5)
+	fold := foldWithPendingAttention("attn_1", reopened)
+	fold.Resolutions["attn_2"] = Consumed
+	fold.ResumeGenerations["attn_2"] = 5
+
+	// The row re-delivered under attn_2's reopen identity may claim the same
+	// generation: the source's claim belongs to a start that never committed,
+	// so the retry of that generation presents the re-delivered row.
+	if err := fold.ValidateResolutions([]string{reopened}, Consumed, 5); err != nil {
+		t.Fatalf("reopened row claiming its source's generation: %v", err)
+	}
+	// A claim superseded by its own reopen row binds nothing: the re-delivered
+	// row reaches its presentation through the ordinary pending path, so any
+	// other pending row may take the generation over.
+	if err := fold.ValidateResolutions([]string{"attn_1"}, Consumed, 5); err != nil {
+		t.Fatalf("second row claiming a superseded claim's generation: %v", err)
+	}
+	// A live claim still refuses every other claimant: no reopen row exists
+	// to supersede it, so the generation is not free.
+	fold.Resolutions["attn_3"] = Consumed
+	fold.ResumeGenerations["attn_3"] = 5
+	if err := fold.ValidateResolutions([]string{"attn_1"}, Consumed, 5); err == nil {
+		t.Fatal("resume generation already claimed by a live attention should error")
+	}
+}
+
+func TestValidateDelegateAttentionResolutions_ChainedReopenSupersedesAncestorClaims(t *testing.T) {
+	t.Parallel()
+	reopened := conversation.ReopenID("attn_2", 5)
+	grandchild := conversation.ReopenID(reopened, 5)
+	// Every reopen appends its row before the next start can consume it, so
+	// each ancestor's superseding row is in the fold the chain leaves.
+	fold := foldWithPendingAttention("attn_1", reopened, grandchild)
+	// Both ancestors' consume markers claim generation 5: the first start
+	// failed unjournaled, and so did the retry that consumed its reopen.
+	fold.Resolutions["attn_2"] = Consumed
+	fold.ResumeGenerations["attn_2"] = 5
+	fold.Resolutions[reopened] = Consumed
+	fold.ResumeGenerations[reopened] = 5
+
+	// The twice-re-delivered row may claim the generation every ancestor pins.
+	if err := fold.ValidateResolutions([]string{grandchild}, Consumed, 5); err != nil {
+		t.Fatalf("chained reopen claiming its ancestors' generation: %v", err)
+	}
+	// Every ancestor claim is superseded by its own reopen row, so the
+	// generation is free for any pending row, not only the chain's next link.
+	if err := fold.ValidateResolutions([]string{"attn_1"}, Consumed, 5); err != nil {
+		t.Fatalf("an id outside the chain claiming a fully superseded generation: %v", err)
+	}
+}

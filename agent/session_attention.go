@@ -132,7 +132,7 @@ var errDiscardUnlessResolvedShape = errors.New("discard-unless-resolved resoluti
 
 // validateDiscardUnlessResolvedShape keeps the resolver mode's "one attention
 // ID, no resume generation" rule in one place. A non-mode disposition passes
-// through to validateDelegateAttentionResolutions.
+// through to attentionfold.Fold.ValidateResolutions.
 func validateDiscardUnlessResolvedShape(disposition attentionfold.Resolution, ids []string, resumeGeneration uint64) error {
 	if disposition == delegateAttentionDiscardUnlessResolved && (len(ids) != 1 || resumeGeneration != 0) {
 		return errDiscardUnlessResolvedShape
@@ -1737,7 +1737,7 @@ func (s *Session) resolveAttentionDurablyForGeneration(ids []string, disposition
 	if err != nil {
 		return err
 	}
-	if err := validateDelegateAttentionResolutions(fold, ids, disposition, resumeGeneration); err != nil {
+	if err := fold.ValidateResolutions(ids, disposition, resumeGeneration); err != nil {
 		return err
 	}
 	for _, attentionID := range ids {
@@ -1897,7 +1897,7 @@ func (s *Session) stabilizeAttentionForStop(attentionID string) error {
 // model is the resident session's model, "" for a cold writer, which has no
 // session.
 func appendDelegateAttentionResolutions(writer *transcript.Writer, place transcript.Placement, model string, fold attentionfold.Fold, ids []string, disposition attentionfold.Resolution, resumeGeneration uint64) error {
-	if err := validateDelegateAttentionResolutions(fold, ids, disposition, resumeGeneration); err != nil {
+	if err := fold.ValidateResolutions(ids, disposition, resumeGeneration); err != nil {
 		return err
 	}
 	appended := make(map[string]bool, len(ids))
@@ -1914,33 +1914,6 @@ func appendDelegateAttentionResolutions(writer *transcript.Writer, place transcr
 			return fmt.Errorf("attention %q resolution was not durably appended: %w", attentionID, err)
 		}
 		appended[attentionID] = true
-	}
-	return nil
-}
-
-func validateDelegateAttentionResolutions(fold attentionfold.Fold, ids []string, disposition attentionfold.Resolution, resumeGeneration uint64) error {
-	if disposition != attentionfold.Consumed && disposition != attentionfold.Discarded {
-		return fmt.Errorf("invalid attention resolution %q", disposition)
-	}
-	if resumeGeneration != 0 && (disposition != attentionfold.Consumed || len(ids) != 1) {
-		return errors.New("resume generation requires one consumed attention ID")
-	}
-	for _, attentionID := range ids {
-		if attentionID == "" {
-			return errors.New("attention resolution ID is empty")
-		}
-		if previous, resolved := fold.Resolutions[attentionID]; resolved {
-			if previous != disposition || fold.ResumeGenerations[attentionID] != resumeGeneration {
-				return fmt.Errorf("attention %q has conflicting resolution %q", attentionID, previous)
-			}
-			continue
-		}
-		if _, pending := fold.Content[attentionID]; !pending {
-			return fmt.Errorf("attention %q is not pending", attentionID)
-		}
-		if previousID, conflict := attentionfold.ResumeClaimConflict(fold, attentionID, resumeGeneration); conflict {
-			return fmt.Errorf("resume generation %d already claims attention %q", resumeGeneration, previousID)
-		}
 	}
 	return nil
 }
