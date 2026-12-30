@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener/internal/launchcheck"
 )
 
@@ -22,8 +24,7 @@ type mainOutcome struct {
 	stderr       string
 	dispatchRuns int
 	runs         []runConfig
-	// events records run, cpu-profile start/stop and trace start/stop in the
-	// order they happened.
+	// events records profiling, run and exit in the order they happened.
 	events []string
 }
 
@@ -39,7 +40,10 @@ func driveMain(t *testing.T, args []string, edit func(*mainDeps)) mainOutcome {
 		stdout:    &stdout,
 		stderr:    &stderr,
 		stdinMode: func() (os.FileMode, error) { return 0, nil },
-		exit:      func(code int) { out.exits = append(out.exits, code) },
+		exit: func(code int) {
+			out.exits = append(out.exits, code)
+			out.events = append(out.events, "exit")
+		},
 		dispatch: func([]string, io.Reader, io.Writer, io.Writer) (bool, string, error) {
 			out.dispatchRuns++
 			return false, "", nil
@@ -369,5 +373,77 @@ func TestDispatchCLICommandWiresEachCommandToItsHandler(t *testing.T) {
 				t.Fatalf("%s %v wrote nothing, so the comparison proves no routing", tc.command, tc.args)
 			}
 		})
+	}
+}
+
+// The production exit is os.Exit, which skips deferred calls, and both
+// profilers write their data when stopped. A failing run must therefore stop
+// them before it exits, or the files it was asked for are left incomplete.
+func TestMainWithDepsStopsProfilesBeforeAFailingExit(t *testing.T) {
+	both := []string{"--cpu-profile", "cpu.out", "--trace", "trace.out"}
+	bothStopped := []string{"cpu-start", "trace-start", "trace-stop", "cpu-stop", "exit"}
+	tests := []struct {
+		name  string
+		args  []string
+		setup func(*mainDeps)
+		want  []string
+		code  int
+	}{
+		{name: "run fails", args: append(slices.Clone(both), "prompt"), want: bothStopped, code: 1},
+		{name: "no prompt", args: both, want: bothStopped, code: 1},
+		{name: "invalid timeout", args: append(slices.Clone(both), "--timeout", "-1s", "prompt"), want: bothStopped, code: 2},
+		{name: "trace does not start", args: append(slices.Clone(both), "prompt"), want: []string{"cpu-start", "cpu-stop", "exit"}, code: 1,
+			setup: func(d *mainDeps) {
+				d.startTrace = func(string) (func(), error) { return nil, errors.New("trace start failed") }
+			}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out := driveMain(t, tt.args, func(d *mainDeps) {
+				d.dispatch = dispatchCLICommand
+				d.stdinMode = func() (os.FileMode, error) { return os.ModeCharDevice, nil }
+				d.run = func(context.Context, runConfig) error { return errors.New("run failed") }
+				if tt.setup != nil {
+					tt.setup(d)
+				}
+			})
+			if !slices.Equal(out.exits, []int{tt.code}) {
+				t.Fatalf("exit codes = %v, want one exit with %d", out.exits, tt.code)
+			}
+			if !slices.Equal(out.events, tt.want) {
+				t.Fatalf("profile and exit events = %v, want %v", out.events, tt.want)
+			}
+		})
+	}
+}
+
+func TestLaunchCheckDispatchesFromTopLevel(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	args := []string{
+		"launch-check",
+		"--protocol", appwire.ProtocolVersion,
+		"--model", "openrouter/free",
+		"--json",
+	}
+	handled, label, err := dispatchCLICommand(args, strings.NewReader(""), &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("dispatchCLICommand: %v", err)
+	}
+	if !handled || label != "evener "+args[0] {
+		t.Fatalf("handled = %v, label = %q", handled, label)
+	}
+	// Verify that RunLaunchCheck actually wrote a valid launch contract to stdout.
+	// A no-op implementation returning nil without output would pass the routing
+	// checks above but fail here.
+	var out struct {
+		Protocol string `json:"protocol"`
+		Provider string `json:"provider"`
+		Model    string `json:"model"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+		t.Fatalf("decode stdout %q: %v", stdout.String(), err)
+	}
+	if out.Protocol != appwire.ProtocolVersion || out.Provider != "openrouter" || out.Model != "free" {
+		t.Fatalf("launch check output=%+v", out)
 	}
 }
