@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/execsupport/shellquote"
 	"primeradiant.com/evener/llm"
 )
@@ -199,9 +200,9 @@ func newOwnedJobDrainFixtureWithParkedHook(t *testing.T, parked func(*Session, <
 	if result.Err != nil {
 		t.Fatalf("createDelegate: %v", result.Err)
 	}
-	_, childID, err := decodeRef(result.TranscriptRef)
+	_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 	if err != nil {
-		t.Fatalf("decodeRef(%q): %v", result.TranscriptRef, err)
+		t.Fatalf("transcriptsearch.DecodeRef(%q): %v", result.TranscriptRef, err)
 	}
 	child := parent.subagents.get(childID)
 	if child == nil {
@@ -580,9 +581,9 @@ func TestSubagentRunPreservesStructuredResultAcrossLateNotification(t *testing.T
 	if result.Err != nil {
 		t.Fatalf("createDelegate: %v", result.Err)
 	}
-	_, childID, err := decodeRef(result.TranscriptRef)
+	_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 	if err != nil {
-		t.Fatalf("decodeRef(%q): %v", result.TranscriptRef, err)
+		t.Fatalf("transcriptsearch.DecodeRef(%q): %v", result.TranscriptRef, err)
 	}
 	child = parent.subagents.get(childID)
 	if child == nil {
@@ -773,9 +774,9 @@ func TestSubagentFatalRunStopsOwnedShellAndGatesNotificationDrive(t *testing.T) 
 		if result.Err != nil {
 			t.Fatalf("createDelegate: %v", result.Err)
 		}
-		_, childID, err := decodeRef(result.TranscriptRef)
+		_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 		if err != nil {
-			t.Fatalf("decodeRef(%q): %v", result.TranscriptRef, err)
+			t.Fatalf("transcriptsearch.DecodeRef(%q): %v", result.TranscriptRef, err)
 		}
 		child := parent.subagents.get(childID)
 		if child == nil {
@@ -914,9 +915,9 @@ func TestIdleFatalGatedWatchSendDropsAndDoesNotPinDrain(t *testing.T) {
 	if result.Err != nil {
 		t.Fatalf("createDelegate: %v", result.Err)
 	}
-	_, childID, err := decodeRef(result.TranscriptRef)
+	_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 	if err != nil {
-		t.Fatalf("decodeRef(%q): %v", result.TranscriptRef, err)
+		t.Fatalf("transcriptsearch.DecodeRef(%q): %v", result.TranscriptRef, err)
 	}
 	child := parent.subagents.get(childID)
 	if child == nil {
@@ -1073,9 +1074,9 @@ func TestSubagentFatalDriveTurnStopsOwnedShellAndSuppressesRedrive(t *testing.T)
 	if result.Err != nil {
 		t.Fatalf("createDelegate: %v", result.Err)
 	}
-	_, childID, err := decodeRef(result.TranscriptRef)
+	_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 	if err != nil {
-		t.Fatalf("decodeRef(%q): %v", result.TranscriptRef, err)
+		t.Fatalf("transcriptsearch.DecodeRef(%q): %v", result.TranscriptRef, err)
 	}
 	child := parent.subagents.get(childID)
 	if child == nil || child.sess == nil {
@@ -1777,7 +1778,7 @@ func TestSubagentOwnedJobDrainQuietYield(t *testing.T) {
 			if result.Err != nil {
 				t.Fatal(result.Err)
 			}
-			_, childID, err := decodeRef(result.TranscriptRef)
+			_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1876,7 +1877,7 @@ func TestSubagentOwnedJobDrainStandingWatchDoesNotAllowQuietYield(t *testing.T) 
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}
-	_, childID, err := decodeRef(result.TranscriptRef)
+	_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1942,7 +1943,7 @@ func TestSubagentOwnedJobDrainQuietYieldAwakesForNestedDelegate(t *testing.T) {
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}
-	_, id, err := decodeRef(result.TranscriptRef)
+	_, id, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2587,7 +2588,7 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 			if result.Err != nil {
 				t.Fatal(result.Err)
 			}
-			_, childID, err := decodeRef(result.TranscriptRef)
+			_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"primeradiant.com/evener/agent/activitybound"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
@@ -28,7 +29,7 @@ type sessionActivityRead struct {
 }
 
 func normalizeSessionActivity(ref string, scope appwire.SessionActivityScope, limit int) (string, appwire.SessionActivityScope, int, error) {
-	project, id, err := decodeRef(ref)
+	project, id, err := transcriptsearch.DecodeRef(ref)
 	if err != nil || project != "" || schema.ValidateSessionID(id) != nil {
 		return "", scope, 0, appwire.InvalidParams("explicit resolved local session ref required")
 	}

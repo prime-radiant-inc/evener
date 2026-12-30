@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/foldcache"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -546,7 +547,7 @@ func validateActivityRootRef(ref, expectedSessionID string) error {
 	if ref == "" {
 		return nil
 	}
-	projectID, sessionID, err := decodeRef(ref)
+	projectID, sessionID, err := transcriptsearch.DecodeRef(ref)
 	if err != nil {
 		return err
 	}

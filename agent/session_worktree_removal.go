@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/filecheck"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/identifier"
@@ -153,7 +154,7 @@ func (s *Session) worktreeLaneReadRunner(ctx context.Context, run worktree.GitRu
 	if control.Sandbox.Mode != sandbox.ModeRestricted && !hiddenPrivateMount {
 		return run, noop
 	}
-	if err := symlinkErrorDeep(resolvedLane, resolvedHolder); err != nil {
+	if err := filecheck.SymlinkErrorDeep(resolvedLane, resolvedHolder); err != nil {
 		return run, noop
 	}
 	if fi, err := os.Lstat(resolvedLane); err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {

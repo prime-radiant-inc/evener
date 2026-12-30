@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -18,8 +18,8 @@ const rangeUserSessionID = "02wMz5Txv1C3Hut0M8GCeB"
 
 func TestTranscriptRangeConfiguredLimitFailsCompletely(t *testing.T) {
 	t.Parallel()
-	root := newBucket(t)
-	writeFindTranscript(t, root, rangeUserSessionID, time.Time{},
+	root := transcripttest.NewBucket(t)
+	transcripttest.SeedTranscript(t, root, schema.SessionMeta{ID: rangeUserSessionID},
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant(strings.Repeat("a", 7000))),
 		schema.NewTurn(schema.TurnUserInput, llm.User("u4362-registry-12ed")),
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant(strings.Repeat("b", 7000))),

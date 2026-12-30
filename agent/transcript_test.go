@@ -828,9 +828,9 @@ func TestSession_TranscriptHeaderContainsSystemPrompt(t *testing.T) {
 }
 
 func TestReadSessionTranscriptRejectsInvalidArgumentsBeforeOpeningTranscript(t *testing.T) {
-	dir := newBucket(t)
+	dir := transcripttest.NewBucket(t)
 	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
-	writeFindSession(t, dir, findMetaSpec{id: sessionID, updated: time.Now().UTC()}, "semantic turn")
+	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{ID: sessionID, UpdatedAt: time.Now().UTC()}, "semantic turn")
 	deps := &toolDeps{stateDir: dir, sessionID: sessionID}
 
 	originalOpen := transcriptview.OpenTranscriptFile
@@ -882,7 +882,7 @@ func executeReadSessionTranscript(t *testing.T, deps *toolDeps, args map[string]
 
 func TestReadSessionTranscriptOversizedExpansionIsBytePaged(t *testing.T) {
 	t.Parallel()
-	dir := newBucket(t)
+	dir := transcripttest.NewBucket(t)
 	const sessionID = "02wMz5Txv9yYdSRJat13MZ"
 	callID := "call-oversized-expansion"
 	assistant := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{
@@ -900,7 +900,7 @@ func TestReadSessionTranscriptOversizedExpansionIsBytePaged(t *testing.T) {
 	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: sessionID, Model: "test-model"},
 		schema.NewTurn(schema.TurnAssistant, assistant),
 		schema.NewTurn(schema.TurnToolResults, toolResult))
-	saveFindMeta(t, dir, findMetaSpec{id: sessionID, updated: time.Now().UTC()})
+	transcripttest.SaveSessionSpec(t, dir, transcripttest.SessionSpec{ID: sessionID, UpdatedAt: time.Now().UTC()})
 	deps := &toolDeps{stateDir: dir, sessionID: sessionID}
 
 	first := decodeReadEnvelope(t, marshalRead(t, deps, map[string]any{
@@ -968,7 +968,7 @@ func TestReadSessionTranscriptOversizedAssistantSpansUseHeadTailWithinFinalOutpu
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := newBucket(t)
+			dir := transcripttest.NewBucket(t)
 			sessionID := identifier.MustNewSessionID()
 			prefix := strings.ReplaceAll(tc.name, " ", "-")
 			head := prefix + "-head-sentinel"
@@ -977,7 +977,7 @@ func TestReadSessionTranscriptOversizedAssistantSpansUseHeadTailWithinFinalOutpu
 			payload := head + "\n" + strings.Repeat("h", 120_000) + middle + strings.Repeat("t", 120_000) + "\n" + tail
 			transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: sessionID, Model: "test-model"},
 				schema.NewTurn(schema.TurnAssistant, tc.message(t, payload)))
-			saveFindMeta(t, dir, findMetaSpec{id: sessionID, updated: time.Now().UTC()})
+			transcripttest.SaveSessionSpec(t, dir, transcripttest.SessionSpec{ID: sessionID, UpdatedAt: time.Now().UTC()})
 
 			result := executeReadSessionTranscript(t, &toolDeps{stateDir: dir, sessionID: sessionID}, map[string]any{
 				"expand_turn": float64(0),
@@ -1010,7 +1010,7 @@ func TestReadSessionTranscriptOversizedAssistantSpansUseHeadTailWithinFinalOutpu
 }
 
 func TestReadSessionTranscriptOversizedEscapeHeavyExpansionBudgetsFinalOutput(t *testing.T) {
-	dir := newBucket(t)
+	dir := transcripttest.NewBucket(t)
 	sessionID := identifier.MustNewSessionID()
 	const (
 		head   = "escape-heavy-head-sentinel"
@@ -1020,7 +1020,7 @@ func TestReadSessionTranscriptOversizedEscapeHeavyExpansionBudgetsFinalOutput(t 
 	payload := head + strings.Repeat("\x00", 40_000) + middle + strings.Repeat("\x00", 40_000) + tail
 	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: sessionID, Model: "test-model"},
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant(payload)))
-	saveFindMeta(t, dir, findMetaSpec{id: sessionID, updated: time.Now().UTC()})
+	transcripttest.SaveSessionSpec(t, dir, transcripttest.SessionSpec{ID: sessionID, UpdatedAt: time.Now().UTC()})
 
 	result := executeReadSessionTranscript(t, &toolDeps{stateDir: dir, sessionID: sessionID}, map[string]any{
 		"expand_turn": float64(0),
@@ -1050,7 +1050,7 @@ func TestReadSessionTranscriptOversizedEscapeHeavyExpansionBudgetsFinalOutput(t 
 }
 
 func TestReadSessionTranscriptEscapeHeavyMarkdownStaysValidWithinSerializedBackstop(t *testing.T) {
-	dir := newBucket(t)
+	dir := transcripttest.NewBucket(t)
 	sessionID := identifier.MustNewSessionID()
 	const (
 		head   = "ordinary-escape-head-sentinel"
@@ -1060,7 +1060,7 @@ func TestReadSessionTranscriptEscapeHeavyMarkdownStaysValidWithinSerializedBacks
 	payload := head + strings.Repeat("\x00", 55_000) + middle + strings.Repeat("\x00", 55_000) + tail
 	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: sessionID, Model: "test-model"},
 		schema.NewTurn(schema.TurnUserInput, llm.User(payload)))
-	saveFindMeta(t, dir, findMetaSpec{id: sessionID, updated: time.Now().UTC()})
+	transcripttest.SaveSessionSpec(t, dir, transcripttest.SessionSpec{ID: sessionID, UpdatedAt: time.Now().UTC()})
 
 	result := executeReadSessionTranscript(t, &toolDeps{stateDir: dir, sessionID: sessionID}, nil)
 	if result.IsError {
@@ -1083,7 +1083,7 @@ func TestReadSessionTranscriptEscapeHeavyMarkdownStaysValidWithinSerializedBacks
 }
 
 func TestReadSessionTranscriptExpansionLosslesslyReturnsEverySemanticTurn(t *testing.T) {
-	dir := newBucket(t)
+	dir := transcripttest.NewBucket(t)
 	sessionID := identifier.MustNewSessionID()
 	path := transcriptPath(dir, sessionID)
 	fixed := time.Date(2026, 7, 16, 12, 0, 0, 0, time.UTC)
@@ -1181,7 +1181,7 @@ func TestReadSessionTranscriptExpansionLosslesslyReturnsEverySemanticTurn(t *tes
 		turn(schema.TurnNotesContext, llm.User("notes context")),
 	}
 	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: sessionID, Model: "test-model"}, turns...)
-	saveFindMeta(t, dir, findMetaSpec{id: sessionID, updated: fixed})
+	transcripttest.SaveSessionSpec(t, dir, transcripttest.SessionSpec{ID: sessionID, UpdatedAt: fixed})
 
 	lines := readTranscriptLines(t, path)[1:]
 	expectedEntries := make([]transcript.Entry, len(lines))
@@ -1266,12 +1266,12 @@ func TestReadSessionTranscriptExpansionLosslesslyReturnsEverySemanticTurn(t *tes
 }
 
 func TestReadSessionTranscriptExpansionPagesRawBytesNotEnvelopeEscapes(t *testing.T) {
-	dir := newBucket(t)
+	dir := transcripttest.NewBucket(t)
 	sessionID := identifier.MustNewSessionID()
 	path := transcriptPath(dir, sessionID)
 	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: sessionID, Model: "test-model"},
 		schema.NewTurn(schema.TurnUserInput, llm.User(strings.Repeat("\x00", 512))))
-	saveFindMeta(t, dir, findMetaSpec{id: sessionID, updated: time.Now().UTC()})
+	transcripttest.SaveSessionSpec(t, dir, transcripttest.SessionSpec{ID: sessionID, UpdatedAt: time.Now().UTC()})
 	rawBytes := len(readTranscriptLines(t, path)[1]) + 1
 
 	result := executeReadSessionTranscript(t, &toolDeps{stateDir: dir, sessionID: sessionID}, map[string]any{
@@ -1350,11 +1350,11 @@ func TestReadJobTranscriptBoundMarkerIsNonActionable(t *testing.T) {
 
 func TestReadSessionTranscriptRejectsUnknownExpansionTurn(t *testing.T) {
 	t.Parallel()
-	dir := newBucket(t)
+	dir := transcripttest.NewBucket(t)
 	sessionID := identifier.MustNewSessionID()
 	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: sessionID, Model: "test-model"},
 		schema.NewTurn(schema.TurnUserInput, llm.User("only turn")))
-	saveFindMeta(t, dir, findMetaSpec{id: sessionID, updated: time.Now().UTC()})
+	transcripttest.SaveSessionSpec(t, dir, transcripttest.SessionSpec{ID: sessionID, UpdatedAt: time.Now().UTC()})
 
 	deps := &toolDeps{stateDir: dir, sessionID: sessionID}
 	// The one turn in this transcript is the positive control: expanding it
@@ -1383,7 +1383,7 @@ func TestReadSessionTranscriptRejectsUnknownExpansionTurn(t *testing.T) {
 
 func TestReadSessionTranscriptJSONLIsSemanticOnly(t *testing.T) {
 	t.Parallel()
-	dir := newBucket(t)
+	dir := transcripttest.NewBucket(t)
 	const sessionID = "02wMz5TxvBRJC3228LTWod"
 	path := transcriptPath(dir, sessionID)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -1403,7 +1403,7 @@ func TestReadSessionTranscriptJSONLIsSemanticOnly(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	saveFindMeta(t, dir, findMetaSpec{id: sessionID, updated: time.Now().UTC()})
+	transcripttest.SaveSessionSpec(t, dir, transcripttest.SessionSpec{ID: sessionID, UpdatedAt: time.Now().UTC()})
 
 	env := decodeReadEnvelope(t, marshalRead(t, &toolDeps{stateDir: dir, sessionID: sessionID}, map[string]any{"format": "jsonl"}))
 	content := env["content"].(string)
@@ -1430,7 +1430,7 @@ func TestReadSessionTranscriptJSONLIsSemanticOnly(t *testing.T) {
 
 func TestReadSessionTranscriptJSONLRejectsHeaderLargerThanHardOutputCap(t *testing.T) {
 	t.Parallel()
-	dir := newBucket(t)
+	dir := transcripttest.NewBucket(t)
 	sessionID := identifier.MustNewSessionID()
 	path := transcriptPath(dir, sessionID)
 	w, err := transcript.NewWriter(path, transcript.Header{
@@ -1444,7 +1444,7 @@ func TestReadSessionTranscriptJSONLRejectsHeaderLargerThanHardOutputCap(t *testi
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	saveFindMeta(t, dir, findMetaSpec{id: sessionID, updated: time.Now().UTC()})
+	transcripttest.SaveSessionSpec(t, dir, transcripttest.SessionSpec{ID: sessionID, UpdatedAt: time.Now().UTC()})
 
 	result := executeReadSessionTranscript(t, &toolDeps{stateDir: dir, sessionID: sessionID}, map[string]any{"format": "jsonl"})
 	if !result.IsError {

@@ -356,10 +356,8 @@ func dispatchDoctorEvener(ctx context.Context, deps *toolDeps, args map[string]a
 const doctorRowCap = 500
 
 // doctorSessionsEnvelope is the tool-layer result for the sessions command:
-// the library enumeration plus the cap disclosure. Embedding (rather than
-// putting these fields on the library type) follows the findSessionsEnvelope
-// convention in session_tools_find.go — capping is a presentation concern, so
-// the disclosure lives with the renderer, and agent/doctor's type stays clean.
+// the library enumeration plus the cap disclosure. The renderer applies the
+// cap, so the disclosure belongs here rather than in the library result.
 type doctorSessionsEnvelope struct {
 	doctor.SessionsResult
 	// Truncated reports that the sessions list was structurally capped at

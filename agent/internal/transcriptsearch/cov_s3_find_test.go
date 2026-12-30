@@ -1,4 +1,4 @@
-package agent
+package transcriptsearch
 
 import (
 	"encoding/json"
@@ -38,7 +38,7 @@ func TestS3Cov_FormatSessionFindings(t *testing.T) {
 
 	t.Run("no matches", func(t *testing.T) {
 		t.Parallel()
-		got := formatSessionFindings(findSessionsEnvelope{ScopeApplied: scopeCurrentProject})
+		got := FormatFindings(Envelope{ScopeApplied: scopeCurrentProject})
 		if !strings.Contains(got, "No matching sessions") {
 			t.Fatalf("got %q", got)
 		}
@@ -48,23 +48,23 @@ func TestS3Cov_FormatSessionFindings(t *testing.T) {
 		t.Parallel()
 		scanned := 3
 		truncated := true
-		env := findSessionsEnvelope{
+		env := Envelope{
 			ScopeApplied:  scopeAllProjects,
 			Scanned:       &scanned,
 			ScanTruncated: &truncated,
-			Matches: []sessionRecord{{
+			Matches: []SessionRecord{{
 				TranscriptRef: "local:abc",
-				Kind:          kindSubagent,
+				Kind:          KindSubagent,
 				Title:         "A task",
 				UpdatedAt:     time.Unix(1000, 0).UTC(),
 				ApproxTurns:   7,
 				ParentRef:     "local:parent",
 				Project:       "proj",
 				IsCurrent:     true,
-				Snippets:      []snippet{{Seq: 4, Role: "assistant", Snippet: "hello needle"}},
+				Snippets:      []Snippet{{Seq: 4, Role: "assistant", Snippet: "hello needle"}},
 			}},
 		}
-		got := formatSessionFindings(env)
+		got := FormatFindings(env)
 		for _, want := range []string{
 			"1. local:abc — A task",
 			"project proj",
@@ -83,14 +83,14 @@ func TestS3Cov_FormatSessionFindings(t *testing.T) {
 
 	t.Run("plural footer", func(t *testing.T) {
 		t.Parallel()
-		env := findSessionsEnvelope{
+		env := Envelope{
 			ScopeApplied: scopeCurrentProject,
-			Matches: []sessionRecord{
-				{TranscriptRef: "a", Kind: kindRoot, UpdatedAt: time.Unix(0, 0).UTC()},
-				{TranscriptRef: "b", Kind: kindRoot, UpdatedAt: time.Unix(0, 0).UTC()},
+			Matches: []SessionRecord{
+				{TranscriptRef: "a", Kind: KindRoot, UpdatedAt: time.Unix(0, 0).UTC()},
+				{TranscriptRef: "b", Kind: KindRoot, UpdatedAt: time.Unix(0, 0).UTC()},
 			},
 		}
-		if got := formatSessionFindings(env); !strings.Contains(got, "2 matches") {
+		if got := FormatFindings(env); !strings.Contains(got, "2 matches") {
 			t.Fatalf("expected plural footer, got %q", got)
 		}
 	})
@@ -120,35 +120,35 @@ func TestS3Cov_FindBuckets(t *testing.T) {
 
 func TestS3Cov_ClampFindLimit(t *testing.T) {
 	t.Parallel()
-	if got := clampFindLimit(nil); got != findLimitDefault {
-		t.Fatalf("nil => %d, want %d", got, findLimitDefault)
+	if got := clampFindLimit(0); got != findLimitDefault {
+		t.Fatalf("zero => %d, want %d", got, findLimitDefault)
 	}
 	zero := 0
-	if got := clampFindLimit(&zero); got != findLimitDefault {
+	if got := clampFindLimit(zero); got != findLimitDefault {
 		t.Fatalf("zero => %d, want default", got)
 	}
 	over := findLimitMax + 100
-	if got := clampFindLimit(&over); got != findLimitMax {
+	if got := clampFindLimit(over); got != findLimitMax {
 		t.Fatalf("over => %d, want max", got)
 	}
 	mid := 7
-	if got := clampFindLimit(&mid); got != 7 {
+	if got := clampFindLimit(mid); got != 7 {
 		t.Fatalf("mid => %d, want 7", got)
 	}
 }
 
 func TestS3Cov_SessionKind(t *testing.T) {
 	t.Parallel()
-	if got := sessionKind(schema.SessionMeta{IsSubagent: true}); got != kindSubagent {
+	if got := sessionKind(schema.SessionMeta{IsSubagent: true}); got != KindSubagent {
 		t.Fatalf("subagent => %q", got)
 	}
-	if got := sessionKind(schema.SessionMeta{ParentSessionID: "p"}); got != kindFork {
+	if got := sessionKind(schema.SessionMeta{ParentSessionID: "p"}); got != KindFork {
 		t.Fatalf("fork(parent) => %q", got)
 	}
-	if got := sessionKind(schema.SessionMeta{DivergenceTurn: 3}); got != kindFork {
+	if got := sessionKind(schema.SessionMeta{DivergenceTurn: 3}); got != KindFork {
 		t.Fatalf("fork(divergence) => %q", got)
 	}
-	if got := sessionKind(schema.SessionMeta{}); got != kindRoot {
+	if got := sessionKind(schema.SessionMeta{}); got != KindRoot {
 		t.Fatalf("root => %q", got)
 	}
 }

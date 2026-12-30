@@ -13,13 +13,14 @@ import (
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
 func TestSessionCanceledAPILogReadStaysOutOfSemanticTranscript(t *testing.T) {
 	t.Parallel()
 	const bodySentinel = "PRIVATE_CANCELED_API_BODY_SENTINEL"
-	stateDir := newBucket(t)
+	stateDir := transcripttest.NewBucket(t)
 	client := llm.NewClient()
 	client.Register(&agenttest.ScriptedAdapter{Provider: "openai"})
 	sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{

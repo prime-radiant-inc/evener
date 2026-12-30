@@ -14,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -346,7 +347,7 @@ func missingDelegateRestoreInputReason(
 	if childID == "" || strings.TrimSpace(descriptor.Task) == "" || strings.TrimSpace(descriptor.AgentType) == "" || strings.TrimSpace(descriptor.ResolvedProfileID) == "" || strings.TrimSpace(descriptor.ResolvedModel) == "" {
 		return notResumableMissingDelegateResumeMetadata, nil
 	}
-	_, transcriptChildID, err := decodeRef(descriptor.TranscriptRef)
+	_, transcriptChildID, err := transcriptsearch.DecodeRef(descriptor.TranscriptRef)
 	if err != nil || transcriptChildID != childID {
 		return notResumableParentLinkageUnavailable, nil //nolint:nilerr // malformed durable linkage is a classified non-resumable state, not an operational failure
 	}

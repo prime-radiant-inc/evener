@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -564,9 +565,9 @@ func newDrainHoldFixture(t *testing.T) *drainHoldFixture {
 	if result.Err != nil {
 		t.Fatalf("createDelegate: %v", result.Err)
 	}
-	_, childID, err := decodeRef(result.TranscriptRef)
+	_, childID, err := transcriptsearch.DecodeRef(result.TranscriptRef)
 	if err != nil {
-		t.Fatalf("decodeRef(%q): %v", result.TranscriptRef, err)
+		t.Fatalf("transcriptsearch.DecodeRef(%q): %v", result.TranscriptRef, err)
 	}
 	child := parent.subagents.get(childID)
 	if child == nil {

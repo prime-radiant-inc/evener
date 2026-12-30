@@ -1,10 +1,12 @@
-package agent
+package transcriptsearch
 
 import (
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 )
 
 // --- parentBucketAndID ---
@@ -47,8 +49,8 @@ func TestS4covParentBucketAndID(t *testing.T) {
 
 	t.Run("ProjRef", func(t *testing.T) {
 		t.Parallel()
-		sh := newStateHome(t)
-		current := newBucketUnder(t, sh)
+		sh := transcripttest.NewStateHome(t)
+		current := transcripttest.NewBucketUnder(t, sh)
 		bucket, id, scope, err := parentBucketAndID("proj:project-a-0123456789:02wMz5Txv47YP64RR3B9YJ", current, "02wMz5TxvEMoJEDTDGOTil")
 		if err != nil {
 			t.Fatalf("err: %v", err)
@@ -78,7 +80,7 @@ func TestS4covParentBucketAndID(t *testing.T) {
 		t.Parallel()
 		_, _, _, err := parentBucketAndID("proj:bad", "/state/dir", "01CUR")
 		if err == nil {
-			t.Fatalf("expected decodeRef error for malformed proj ref")
+			t.Fatalf("expected DecodeRef error for malformed proj ref")
 		}
 	})
 

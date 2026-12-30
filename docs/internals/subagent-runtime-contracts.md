@@ -452,7 +452,7 @@ Fork and subagent are **distinct relations** sharing lineage fields, kept explic
 - **The `ForkLabel` lives on the parent**, not the child (the child's is empty), so the
   label marks which branch diverged.
 - **`children_of` is a metadata-derived view, not a stored index.**
-  `find_session_transcripts(children_of=…)` (`agent/session_tools_find.go`) scans
+  `find_session_transcripts(children_of=…)` (`agent/internal/transcriptsearch/find.go`) scans
   `*.meta.json` at query time, returns both forks and subagents, and tags each with a
   `kind` discriminator; results are scoped to the parent's project and gated on a
   readable transcript. A missing parent reference is a diagnostic, not a crash.

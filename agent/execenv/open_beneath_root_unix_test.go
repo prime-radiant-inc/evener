@@ -16,7 +16,7 @@ import (
 // asserts OpenRegularBeneathRoot refuses a symlink at an intermediate directory
 // component, not just at the leaf. OpenRegularNoFollow only protects the final
 // component with O_NOFOLLOW; intermediate dirs are protected only by the
-// symlinkErrorDeep pre-walk (Lstat before open), which leaves a TOCTOU window.
+// filecheck.SymlinkErrorDeep pre-walk (Lstat before open), which leaves a TOCTOU window.
 // OpenRegularBeneathRoot walks every component via openat(O_NOFOLLOW), so a
 // symlinked intermediate is refused atomically (ELOOP) without following it.
 //

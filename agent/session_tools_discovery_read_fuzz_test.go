@@ -15,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -97,7 +98,7 @@ func tdrpRun(t *testing.T, program []byte) tdrpTrace {
 	}
 
 	catalogArgs := map[string]any{"limit": float64(3)}
-	catalog := tdrpFind(t, deps, catalogArgs)
+	catalog := findOne(t, deps, catalogArgs)
 	tdrpAssertFindEnvelope(t, catalog, 3)
 	catalogText := tdrpExecute(t, reg, env, "find_session_transcripts", catalogArgs)
 	tdrpAssertTextResult(t, catalogText)
@@ -105,16 +106,17 @@ func tdrpRun(t *testing.T, program []byte) tdrpTrace {
 	query := contentNeedle
 	queryArgs := map[string]any{
 		"query": query,
-		"scope": []string{scopeCurrentProject, scopeAllProjects}[int(r.next())%2],
+		// The scope values are the tool's wire vocabulary.
+		"scope": []string{"current_project", "all_projects"}[int(r.next())%2],
 		"limit": float64(4),
 	}
-	queryResult := tdrpFind(t, deps, queryArgs)
+	queryResult := findOne(t, deps, queryArgs)
 	tdrpAssertFindEnvelope(t, queryResult, 4)
 	queryText := tdrpExecute(t, reg, env, "find_session_transcripts", queryArgs)
 	tdrpAssertTextResult(t, queryText)
 
 	childrenArgs := map[string]any{"children_of": parentRef, "query": query, "limit": float64(4)}
-	children := tdrpFind(t, deps, childrenArgs)
+	children := findOne(t, deps, childrenArgs)
 	tdrpAssertFindEnvelope(t, children, 4)
 	childrenText := tdrpExecute(t, reg, env, "find_session_transcripts", childrenArgs)
 	tdrpAssertTextResult(t, childrenText)
@@ -163,8 +165,9 @@ func tdrpRun(t *testing.T, program []byte) tdrpTrace {
 func tdrpFixture(t *testing.T, r *tdrpReader) (*toolDeps, *tool.Registry, *agenttest.DenyEnv, string, string, string, string) {
 	t.Helper()
 	root := t.TempDir()
-	currentDir := filepath.Join(root, "evener", "projects", trenderCurrentProject)
-	siblingDir := filepath.Join(root, "evener", "projects", trenderOtherProject)
+	const otherProject = "project-b-0123456789"
+	currentDir := filepath.Join(root, "evener", "projects", "project-a-0123456789")
+	siblingDir := filepath.Join(root, "evener", "projects", otherProject)
 	for _, dir := range []string{currentDir, siblingDir} {
 		if err := os.MkdirAll(schema.SessionsDir(dir), 0o755); err != nil {
 			t.Fatalf("make transcript bucket %q: %v", dir, err)
@@ -172,10 +175,10 @@ func tdrpFixture(t *testing.T, r *tdrpReader) (*toolDeps, *tool.Registry, *agent
 	}
 
 	const (
-		currentID = trenderCurrentSession
-		parentID  = trenderParentSession
-		childID   = trenderLocalSession
-		otherID   = trenderRemoteSession
+		currentID = "02wMz5TxvEMoJEDTDGOTil"
+		parentID  = "02wMz5TxvCu3kdckfnw0Gh"
+		childID   = "02wMz5Txv2enqVTitaig6F"
+		otherID   = "02wMz5Txv5aIxgf9yVdd0N"
 	)
 	token := r.token()
 	contentNeedle := "content-" + r.token()
@@ -197,7 +200,7 @@ func tdrpFixture(t *testing.T, r *tdrpReader) (*toolDeps, *tool.Registry, *agent
 			t.Fatalf("register transcript tool %q: %v", registered.Definition.Name, err)
 		}
 	}
-	return deps, reg, &agenttest.DenyEnv{WorkDir: root}, encodeRef("", currentID), encodeRef(trenderOtherProject, otherID), encodeRef("", parentID), contentNeedle
+	return deps, reg, &agenttest.DenyEnv{WorkDir: root}, encodeRef("", currentID), encodeRef(otherProject, otherID), encodeRef("", parentID), contentNeedle
 }
 
 var tdrpTime = time.Date(2026, 7, 11, 12, 0, 0, 0, time.UTC)
@@ -288,19 +291,6 @@ func tdrpTurns(token string, n int) []schema.Turn {
 	return out
 }
 
-func tdrpFind(t *testing.T, deps *toolDeps, args map[string]any) findSessionsEnvelope {
-	t.Helper()
-	v, err := execFindSessionTranscripts(context.Background(), deps, args)
-	if err != nil {
-		t.Fatalf("find transcript sessions %v: %v", args, err)
-	}
-	env, ok := v.(findSessionsEnvelope)
-	if !ok {
-		t.Fatalf("find transcript sessions returned %T", v)
-	}
-	return env
-}
-
 func tdrpExecute(t *testing.T, reg *tool.Registry, env *agenttest.DenyEnv, name string, args map[string]any) tool.ExecResult {
 	t.Helper()
 	raw, err := json.Marshal(args)
@@ -317,7 +307,7 @@ func tdrpExecute(t *testing.T, reg *tool.Registry, env *agenttest.DenyEnv, name 
 	return res
 }
 
-func tdrpAssertFindEnvelope(t *testing.T, env findSessionsEnvelope, limit int) {
+func tdrpAssertFindEnvelope(t *testing.T, env transcriptsearch.Envelope, limit int) {
 	t.Helper()
 	if len(env.Matches) > limit {
 		t.Fatalf("find returned %d matches above limit %d", len(env.Matches), limit)
@@ -358,7 +348,7 @@ func tdrpAssertReadJSON(t *testing.T, res tool.ExecResult, wantRef, wantFormat s
 	}
 }
 
-func tdrpRefs(env findSessionsEnvelope) string {
+func tdrpRefs(env transcriptsearch.Envelope) string {
 	refs := make([]string, 0, len(env.Matches))
 	for _, match := range env.Matches {
 		refs = append(refs, match.TranscriptRef)

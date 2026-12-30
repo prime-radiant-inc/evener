@@ -1,0 +1,454 @@
+package transcriptsearch
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
+)
+
+// marshalFind runs the search and returns the JSON-marshaled wire bytes (the
+// exact shape the model sees).
+func marshalFind(t *testing.T, deps findHost, req Request) []byte {
+	t.Helper()
+	env, err := deps.find(context.Background(), req)
+	if err != nil {
+		t.Fatalf("find %+v: %v", req, err)
+	}
+	b, err := json.Marshal(env)
+	if err != nil {
+		t.Fatalf("marshal find result: %v", err)
+	}
+	return b
+}
+
+// decodeEnvelope decodes the marshaled JSON into a map.
+func decodeEnvelope(t *testing.T, b []byte) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("unmarshal envelope: %v", err)
+	}
+	return m
+}
+
+// matchesFromEnvelope extracts the "matches" array from a decoded envelope.
+func matchesFromEnvelope(t *testing.T, env map[string]any) []map[string]any {
+	t.Helper()
+	raw, ok := env["matches"]
+	if !ok {
+		t.Fatal("envelope missing 'matches' key")
+	}
+	ifaces, ok := raw.([]any)
+	if !ok {
+		t.Fatalf("'matches' is not an array: %T", raw)
+	}
+	out := make([]map[string]any, len(ifaces))
+	for i, v := range ifaces {
+		m, ok := v.(map[string]any)
+		if !ok {
+			t.Fatalf("match[%d] is not a map: %T", i, v)
+		}
+		out[i] = m
+	}
+	return out
+}
+
+// --- TestFind_CatalogTrimmedAndOrdered ---
+
+// TestFind_CatalogTrimmedAndOrdered verifies that:
+//   - sessions are returned newest-first
+//   - the current session sorts last regardless of UpdatedAt
+//   - the 5 always-present fields are present in each record
+//   - fields that were removed from the spec (session_id, model, profile_id,
+//     created_at, default_read, has_transcript) are absent from the wire JSON
+func TestFormatSessionFindings(t *testing.T) {
+	t.Parallel()
+	scanned := 42
+	env := Envelope{
+		ScopeApplied: "current_project",
+		Scanned:      &scanned,
+		Matches: []SessionRecord{
+			{
+				TranscriptRef: "local:01ABC",
+				Kind:          "delegate",
+				Title:         "Investigate parser test",
+				UpdatedAt:     time.Date(2026, 6, 14, 15, 4, 0, 0, time.UTC),
+				ApproxTurns:   12,
+				Project:       "evener",
+				Snippets:      []Snippet{{Seq: 9, Role: "assistant", Snippet: "the lexer drops trailing newlines"}},
+			},
+		},
+	}
+
+	out := FormatFindings(env)
+	if strings.Contains(out, "{") || strings.Contains(out, `"transcript_ref"`) || strings.Contains(out, "matches") {
+		t.Fatalf("findings must be plain text, not JSON:\n%s", out)
+	}
+	for _, want := range []string{"local:01ABC", "Investigate parser test", "delegate", "12", "the lexer drops trailing newlines", "current_project", "42"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("findings missing %q:\n%s", want, out)
+		}
+	}
+
+	if got := FormatFindings(Envelope{ScopeApplied: "current_project"}); !strings.Contains(got, "No matching sessions") {
+		t.Fatalf("empty findings should say so: %q", got)
+	}
+}
+
+func TestFind_CurrentSessionUsesLiveTurnCount(t *testing.T) {
+	t.Parallel()
+	dir := transcripttest.NewBucket(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// The current session's on-disk meta is stale mid-run (turnCount 0 here); its
+	// live count is only in memory. find must report the live count for the current
+	// session, not the stale disk value.
+	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{ID: "02wMz5TxvEMoJEDTDGOTil", Name: "current session", UpdatedAt: now, TurnCount: 0}, "hello world")
+
+	deps := findHost{
+		stateDir:  dir,
+		sessionID: "02wMz5TxvEMoJEDTDGOTil",
+		currentMeta: func() schema.SessionMeta {
+			return schema.SessionMeta{ID: "02wMz5TxvEMoJEDTDGOTil", Name: "current session", TurnCount: 7, UpdatedAt: now}
+		},
+	}
+
+	matches := matchesFromEnvelope(t, decodeEnvelope(t, marshalFind(t, deps, Request{})))
+	var cur map[string]any
+	for _, m := range matches {
+		if m["is_current"] == true {
+			cur = m
+		}
+	}
+	if cur == nil {
+		t.Fatalf("current session not in matches: %v", matches)
+	}
+	if got := cur["approx_turns"]; got != float64(7) {
+		t.Fatalf("current session approx_turns = %v, want 7 (live count, not stale disk 0)", got)
+	}
+}
+
+func TestFind_CatalogTrimmedAndOrdered(t *testing.T) {
+	t.Parallel()
+	dir := transcripttest.NewBucket(t)
+
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// OLDER is the oldest but will sort first because it's the current session.
+	// But the current session should sort LAST per spec.
+	//
+	// We write:
+	//   02wMz5Txv1C3Hut0M8GCeB: updated now-2h (not current)
+	//   02wMz5Txv2enqVTitaig6F: updated now-1h (not current; this is newest non-current)
+	//   02wMz5TxvEMoJEDTDGOTil: updated now (this is current; must sort last)
+	//
+	// Expected order: 02wMz5Txv2enqVTitaig6F (newest non-current), 02wMz5Txv1C3Hut0M8GCeB, 02wMz5TxvEMoJEDTDGOTil (current last).
+	specOlder := transcripttest.SessionSpec{
+		ID:        "02wMz5Txv1C3Hut0M8GCeB",
+		Name:      "older session",
+		UpdatedAt: now.Add(-2 * time.Hour),
+	}
+	specNewer := transcripttest.SessionSpec{
+		ID:        "02wMz5Txv2enqVTitaig6F",
+		Name:      "newer session",
+		UpdatedAt: now.Add(-1 * time.Hour),
+	}
+	specCurrent := transcripttest.SessionSpec{
+		ID:        "02wMz5TxvEMoJEDTDGOTil",
+		Name:      "current session",
+		UpdatedAt: now,
+	}
+
+	transcripttest.SeedSessionSpec(t, dir, specOlder, "older text")
+	transcripttest.SeedSessionSpec(t, dir, specNewer, "newer text")
+	transcripttest.SeedSessionSpec(t, dir, specCurrent, "current text")
+
+	deps := findHost{stateDir: dir, sessionID: "02wMz5TxvEMoJEDTDGOTil"}
+	b := marshalFind(t, deps, Request{})
+	env := decodeEnvelope(t, b)
+
+	matches := matchesFromEnvelope(t, env)
+	if len(matches) < 3 {
+		t.Fatalf("expected at least 3 matches, got %d", len(matches))
+	}
+
+	// Verify ordering: newest non-current first, current last.
+	if matches[0]["transcript_ref"] != "local:02wMz5Txv2enqVTitaig6F" {
+		t.Errorf("match[0] should be 02wMz5Txv2enqVTitaig6F (newest non-current), got %v", matches[0]["transcript_ref"])
+	}
+	if matches[1]["transcript_ref"] != "local:02wMz5Txv1C3Hut0M8GCeB" {
+		t.Errorf("match[1] should be 02wMz5Txv1C3Hut0M8GCeB, got %v", matches[1]["transcript_ref"])
+	}
+	if matches[2]["transcript_ref"] != "local:02wMz5TxvEMoJEDTDGOTil" {
+		t.Errorf("match[2] should be 02wMz5TxvEMoJEDTDGOTil (current, sorts last), got %v", matches[2]["transcript_ref"])
+	}
+
+	// Verify is_current is set only on the live session.
+	if matches[2]["is_current"] != true {
+		t.Errorf("match[2] (current) should have is_current=true, got %v", matches[2]["is_current"])
+	}
+	if matches[0]["is_current"] == true {
+		t.Errorf("match[0] (not current) should not have is_current=true")
+	}
+
+	// Verify the 5 always-present fields are present.
+	for i, m := range matches {
+		for _, field := range []string{"transcript_ref", "kind", "title", "updated_at", "approx_turns"} {
+			if _, ok := m[field]; !ok {
+				t.Errorf("match[%d] missing required field %q", i, field)
+			}
+		}
+	}
+
+	// Verify removed fields are absent from the wire JSON.
+	raw := string(b)
+	for _, banned := range []string{"session_id", `"model"`, "profile_id", "created_at", "default_read", "has_transcript"} {
+		if strings.Contains(raw, banned) {
+			t.Errorf("wire JSON contains banned field %q", banned)
+		}
+	}
+}
+
+// --- TestFind_QuerySearch ---
+
+// TestFind_QuerySearch verifies that:
+//   - a query matching session metadata returns that session (metadata hits now
+//     carry a bounded prompt/title snippet)
+//   - a query matching only transcript content returns that session with snippets
+//   - scanned is set when a content scan ran
+func TestFind_QuerySearch(t *testing.T) {
+	t.Parallel()
+	dir := transcripttest.NewBucket(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// 02wMz5Txv47YP64RR3B9YJ: matches via name (metadata match — should not require content scan).
+	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{
+		ID:        "02wMz5Txv47YP64RR3B9YJ",
+		Name:      "uniqueMetaToken session",
+		UpdatedAt: now.Add(-2 * time.Hour),
+	}, "unrelated content")
+
+	// 02wMz5Txv5aIxgf9yVdd0N: matches only in transcript content (title/prompt has no match).
+	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{
+		ID:        "02wMz5Txv5aIxgf9yVdd0N",
+		Name:      "plain session",
+		UpdatedAt: now.Add(-1 * time.Hour),
+	}, "the uniqueContentToken lives here")
+
+	deps := findHost{stateDir: dir, sessionID: "02wMz5TxvEMoJEDTDGOTil"}
+	b := marshalFind(t, deps, Request{Query: "uniqueContentToken"})
+	env := decodeEnvelope(t, b)
+
+	matches := matchesFromEnvelope(t, env)
+	if len(matches) != 1 {
+		t.Fatalf("expected 1 match, got %d: %v", len(matches), matches)
+	}
+	if matches[0]["transcript_ref"] != "local:02wMz5Txv5aIxgf9yVdd0N" {
+		t.Errorf("expected 02wMz5Txv5aIxgf9yVdd0N match, got %v", matches[0]["transcript_ref"])
+	}
+
+	// Content match should have snippets.
+	snips, ok := matches[0]["snippets"]
+	if !ok || snips == nil {
+		t.Error("content match should have snippets")
+	}
+
+	// scanned should be set (we opened at least one transcript).
+	if _, ok := env["scanned"]; !ok {
+		t.Error("envelope should have 'scanned' when a content scan ran")
+	}
+
+	// Now test a metadata-matching query.
+	b2 := marshalFind(t, deps, Request{Query: "uniqueMetaToken"})
+	env2 := decodeEnvelope(t, b2)
+	matches2 := matchesFromEnvelope(t, env2)
+	if len(matches2) != 1 {
+		t.Fatalf("expected 1 meta match, got %d", len(matches2))
+	}
+	if matches2[0]["transcript_ref"] != "local:02wMz5Txv47YP64RR3B9YJ" {
+		t.Errorf("expected 02wMz5Txv47YP64RR3B9YJ meta match, got %v", matches2[0]["transcript_ref"])
+	}
+}
+
+// --- TestFind_ChildrenOf ---
+
+// TestFind_ChildrenOf verifies that:
+//   - find({children_of:"local:02wMz5Txv733WHFsVy66SR"}) returns exactly the two children
+//   - children is metadata-only (no transcript files required for the parent or children)
+//   - unrelated sessions are excluded
+func TestFind_ChildrenOf(t *testing.T) {
+	t.Parallel()
+	dir := transcripttest.NewBucket(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// Parent: meta only, no transcript — proves the parent's transcript is never
+	// opened to resolve its children.
+	transcripttest.SaveSessionSpec(t, dir, transcripttest.SessionSpec{
+		ID:        "02wMz5Txv733WHFsVy66SR",
+		Name:      "the parent",
+		UpdatedAt: now.Add(-4 * time.Hour),
+	})
+
+	// Two real children, each with a transcript so each is a read-able ref.
+	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{
+		ID:              "02wMz5Txv8Vo4rqb3QYZuV",
+		Name:            "first child",
+		ParentSessionID: "02wMz5Txv733WHFsVy66SR",
+		UpdatedAt:       now.Add(-3 * time.Hour),
+	}, "first child work")
+	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{
+		ID:              "02wMz5Txv9yYdSRJat13MZ",
+		Name:            "second child",
+		ParentSessionID: "02wMz5Txv733WHFsVy66SR",
+		UpdatedAt:       now.Add(-2 * time.Hour),
+	}, "second child work")
+
+	// A child by metadata whose transcript was never flushed: not read-able, so
+	// children_of must exclude it (the readable-only invariant applies to every mode).
+	transcripttest.SaveSessionSpec(t, dir, transcripttest.SessionSpec{
+		ID:              "02wMz5TxvBRJC3228LTWod",
+		Name:            "unflushed child",
+		ParentSessionID: "02wMz5Txv733WHFsVy66SR",
+		UpdatedAt:       now.Add(-1 * time.Hour),
+	})
+
+	// Unrelated session (no parent).
+	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{
+		ID:        "02wMz5TxvCu3kdckfnw0Gh",
+		Name:      "unrelated",
+		UpdatedAt: now,
+	}, "unrelated work")
+
+	deps := findHost{stateDir: dir, sessionID: "02wMz5TxvEMoJEDTDGOTil"}
+	b := marshalFind(t, deps, Request{ChildrenOf: "local:02wMz5Txv733WHFsVy66SR"})
+	env := decodeEnvelope(t, b)
+
+	matches := matchesFromEnvelope(t, env)
+	ids := map[string]bool{}
+	for _, m := range matches {
+		ref, _ := m["transcript_ref"].(string)
+		ids[ref] = true
+	}
+	if !ids["local:02wMz5Txv8Vo4rqb3QYZuV"] || !ids["local:02wMz5Txv9yYdSRJat13MZ"] {
+		t.Errorf("expected both readable children, got %v", ids)
+	}
+	if ids["local:02wMz5TxvBRJC3228LTWod"] {
+		t.Errorf("02wMz5TxvBRJC3228LTWod has no transcript and must be excluded (readable-only): %v", ids)
+	}
+	if ids["local:02wMz5TxvCu3kdckfnw0Gh"] {
+		t.Errorf("unrelated session must not appear: %v", ids)
+	}
+	if len(matches) != 2 {
+		t.Fatalf("expected exactly 2 children, got %d: %v", len(matches), ids)
+	}
+}
+
+// --- TestRead helpers ---
+
+// writeMultiTurnSession writes a session transcript with nTurns alternating
+// user/assistant turns, plus a SessionMeta. It is a helper for read tests.
+
+func TestFind_ChildrenOf_ProjBucket(t *testing.T) {
+	t.Parallel()
+	stateHome := transcripttest.NewStateHome(t)
+	currentBucket := transcripttest.NewBucketUnder(t, stateHome)
+	siblingBucket := transcripttest.NewBucketUnder(t, stateHome)
+	hash := filepath.Base(siblingBucket)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// Parent (meta only) + one readable child, both in the SIBLING bucket.
+	transcripttest.SaveSessionSpec(t, siblingBucket, transcripttest.SessionSpec{ID: "02wMz5TxvIl3yzzcpdlu4x", Name: "sibling parent", UpdatedAt: now.Add(-time.Hour)})
+	transcripttest.SeedSessionSpec(t, siblingBucket, transcripttest.SessionSpec{
+		ID:              "02wMz5TxvKDoXaaLN6ENX1",
+		Name:            "sibling child",
+		ParentSessionID: "02wMz5TxvIl3yzzcpdlu4x",
+		UpdatedAt:       now,
+	}, "sibling child work")
+
+	deps := findHost{stateDir: currentBucket, sessionID: "02wMz5TxvEMoJEDTDGOTil"}
+	b := marshalFind(t, deps, Request{ChildrenOf: "proj:" + hash + ":02wMz5TxvIl3yzzcpdlu4x"})
+	env := decodeEnvelope(t, b)
+
+	matches := matchesFromEnvelope(t, env)
+	if len(matches) != 1 {
+		t.Fatalf("expected 1 sibling-project child, got %d", len(matches))
+	}
+	wantRef := "proj:" + hash + ":02wMz5TxvKDoXaaLN6ENX1"
+	if ref, _ := matches[0]["transcript_ref"].(string); ref != wantRef {
+		t.Errorf("child ref = %q, want %q", ref, wantRef)
+	}
+}
+
+// TestFind_ChildrenOf_BareIDResolvesCrossBucket asserts that children_of with a
+// bare session ID resolves the parent cross-bucket (mirroring Resolve's
+// bare-ID semantics), not just the current bucket. A parent in a legacy-named
+// sibling bucket and its child in the same legacy bucket must be found when
+// children_of uses the parent's bare ID. Today parentBucketAndID returns
+// currentStateDir for bare IDs, so the search is scoped to the current bucket
+// and silently returns 0 matches — the wrong project.
+func TestFind_ChildrenOf_BareIDResolvesCrossBucket(t *testing.T) {
+	t.Parallel()
+	stateHome := transcripttest.NewStateHome(t)
+	currentBucket := transcripttest.NewBucketUnder(t, stateHome)
+	legacyBucket := filepath.Join(stateHome, "evener", "projects", "0123456789abcdef")
+	if err := os.MkdirAll(filepath.Join(legacyBucket, "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	parentID := "02wMz5TxvIl3yzzcpdlu4x"
+	childID := "02wMz5TxvKDoXaaLN6ENX1"
+
+	// Parent + one readable child, both in the LEGACY bucket. The parent needs
+	// a transcript file so parentBucketAndID's cross-bucket resolution (which
+	// stats the parent transcript) can locate it in the legacy bucket.
+	transcripttest.SeedSessionSpec(t, legacyBucket, transcripttest.SessionSpec{ID: parentID, Name: "legacy parent", UpdatedAt: now.Add(-time.Hour)}, "legacy parent work")
+	transcripttest.SeedSessionSpec(t, legacyBucket, transcripttest.SessionSpec{
+		ID:              childID,
+		Name:            "legacy child",
+		ParentSessionID: parentID,
+		UpdatedAt:       now,
+	}, "legacy child work")
+
+	deps := findHost{stateDir: currentBucket, sessionID: "02wMz5TxvEMoJEDTDGOTil"}
+	b := marshalFind(t, deps, Request{ChildrenOf: parentID})
+	env := decodeEnvelope(t, b)
+
+	// Handle nil matches (the RED state: 0 matches found in the current bucket).
+	var matches []map[string]any
+	if raw, ok := env["matches"]; ok {
+		if ifaces, ok := raw.([]any); ok {
+			for _, v := range ifaces {
+				if m, ok := v.(map[string]any); ok {
+					matches = append(matches, m)
+				}
+			}
+		}
+	}
+
+	if len(matches) != 1 {
+		t.Fatalf("expected 1 child in legacy bucket via bare-ID children_of, got %d", len(matches))
+	}
+	if title, _ := matches[0]["title"].(string); title != "legacy child" {
+		t.Errorf("child title = %q, want %q", title, "legacy child")
+	}
+}
+
+// TestFind_ProjectName_ManagedLaneNeedsParentNamingItsProject pins the
+// admissibility rule for row-specific evidence in the direction that must NOT
+// tighten: a parent row that positively identifies a managed lane's project
+// still names it.
+//
+// The rule itself — a parent that records no project is not a match for a lane
+// that records one — is refuted as a defect for the reviewer's construction: a
+// row in bucket A recording a managed lane of project B already fails
+// admissible() there, because B differs from A's own project ID and a foreign
+// project requires positive evidence naming it. The strict form is kept anyway,
+// because it states the rule where the parent is read rather than relying on a
+// different guard to cover it.

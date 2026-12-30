@@ -1,4 +1,4 @@
-package agent
+package transcriptsearch
 
 import (
 	"errors"
@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"primeradiant.com/evener/envvars/userdirs"
 )
 
 // TestStateHomeFor covers the stateHomeFor function (lines 173-186).
@@ -13,22 +15,22 @@ func TestStateHomeFor(t *testing.T) {
 	t.Parallel()
 	// Valid layout: <stateHome>/evener/projects/<project-id>
 	dir := filepath.Join(t.TempDir(), "evener", "projects", "myproject-0123456789")
-	if got := stateHomeFor(dir); got == "" {
+	if got := userdirs.StateHomeForBucketDir(dir); got == "" {
 		t.Fatal("expected non-empty stateHome for valid layout")
 	}
 
 	// Invalid: not under evener/projects
-	if got := stateHomeFor("/some/random/path"); got != "" {
+	if got := userdirs.StateHomeForBucketDir("/some/random/path"); got != "" {
 		t.Fatalf("expected empty for random path, got %q", got)
 	}
 
 	// Invalid: missing "projects" segment
-	if got := stateHomeFor(filepath.Join(t.TempDir(), "evener", "other")); got != "" {
+	if got := userdirs.StateHomeForBucketDir(filepath.Join(t.TempDir(), "evener", "other")); got != "" {
 		t.Fatalf("expected empty for non-projects, got %q", got)
 	}
 
 	// Invalid: missing "evener" segment
-	if got := stateHomeFor(filepath.Join(t.TempDir(), "other", "projects", "x")); got != "" {
+	if got := userdirs.StateHomeForBucketDir(filepath.Join(t.TempDir(), "other", "projects", "x")); got != "" {
 		t.Fatalf("expected empty for non-evener, got %q", got)
 	}
 }
@@ -42,7 +44,7 @@ func TestResolveTranscript_InvalidBucket(t *testing.T) {
 	t.Parallel()
 	// A legacy-named dir under evener/projects (no matching session).
 	dir := filepath.Join(t.TempDir(), "evener", "projects", "bad project")
-	_, _, err := resolveTranscript("02wMz5Txv2enqVTitaig6F", dir, "02wMz5Txv2enqVTitaig6F")
+	_, _, err := Resolve("02wMz5Txv2enqVTitaig6F", dir, "02wMz5Txv2enqVTitaig6F")
 	if err == nil {
 		t.Fatal("expected error for unknown session in legacy-named bucket")
 	}
@@ -53,7 +55,7 @@ func TestResolveTranscript_InvalidBucket(t *testing.T) {
 func TestResolveTranscript_CurrentInvalidSessionID(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	_, _, err := resolveTranscript("", dir, "../escaped")
+	_, _, err := Resolve("", dir, "../escaped")
 	if err == nil {
 		t.Fatal("expected error for invalid session ID")
 	}
@@ -64,7 +66,7 @@ func TestResolveTranscript_CurrentInvalidSessionID(t *testing.T) {
 func TestResolveTranscript_CurrentSession(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	path, ref, err := resolveTranscript("", dir, "02wMz5Txv2enqVTitaig6F")
+	path, ref, err := Resolve("", dir, "02wMz5Txv2enqVTitaig6F")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -81,7 +83,7 @@ func TestResolveTranscript_CurrentSession(t *testing.T) {
 func TestResolveTranscript_PathSeparators(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	_, _, err := resolveTranscript("foo/bar", dir, "02wMz5Txv2enqVTitaig6F")
+	_, _, err := Resolve("foo/bar", dir, "02wMz5Txv2enqVTitaig6F")
 	if err == nil || !strings.Contains(err.Error(), "path separators") {
 		t.Fatalf("error = %v, want path separators", err)
 	}
@@ -92,7 +94,7 @@ func TestResolveTranscript_PathSeparators(t *testing.T) {
 func TestResolveTranscript_InvalidBareID(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	_, _, err := resolveTranscript("../escaped", dir, "02wMz5Txv2enqVTitaig6F")
+	_, _, err := Resolve("../escaped", dir, "02wMz5Txv2enqVTitaig6F")
 	if err == nil {
 		t.Fatal("expected error for invalid bare session ID")
 	}
@@ -102,7 +104,7 @@ func TestResolveTranscript_InvalidBareID(t *testing.T) {
 func TestResolveTranscript_NotFoundBare(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	_, _, err := resolveTranscript("02wMz5Txv2enqVTitaig6F", dir, "02wMz5Txv2enqVTitaig6F")
+	_, _, err := Resolve("02wMz5Txv2enqVTitaig6F", dir, "02wMz5Txv2enqVTitaig6F")
 	if err == nil || !strings.Contains(err.Error(), "unknown session") {
 		t.Fatalf("error = %v, want unknown session", err)
 	}
@@ -113,7 +115,7 @@ func TestResolveTranscript_NotFoundBare(t *testing.T) {
 func TestResolveTranscript_LocalRefNotFound(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	_, _, err := resolveTranscript("local:02wMz5Txv2enqVTitaig6F", dir, "02wMz5Txv2enqVTitaig6F")
+	_, _, err := Resolve("local:02wMz5Txv2enqVTitaig6F", dir, "02wMz5Txv2enqVTitaig6F")
 	if err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("error = %v, want not found", err)
 	}
@@ -124,7 +126,7 @@ func TestResolveTranscript_LocalRefNotFound(t *testing.T) {
 func TestResolveTranscript_LocalRefInvalidSessionID(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	_, _, err := resolveTranscript("local:../escaped", dir, "02wMz5Txv2enqVTitaig6F")
+	_, _, err := Resolve("local:../escaped", dir, "02wMz5Txv2enqVTitaig6F")
 	if err == nil {
 		t.Fatal("expected error for invalid session ID in ref")
 	}
@@ -136,7 +138,7 @@ func TestResolveTranscript_ProjRefInvalidProjectID(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "evener", "projects", "myproject-0123456789")
 	os.MkdirAll(dir, 0o755)
-	_, _, err := resolveTranscript("proj:../bad:02wMz5Txv2enqVTitaig6F", dir, "02wMz5Txv2enqVTitaig6F")
+	_, _, err := Resolve("proj:../bad:02wMz5Txv2enqVTitaig6F", dir, "02wMz5Txv2enqVTitaig6F")
 	if err == nil {
 		t.Fatal("expected error for invalid project ID in ref")
 	}
@@ -146,7 +148,7 @@ func TestResolveTranscript_ProjRefInvalidProjectID(t *testing.T) {
 func TestResolveTranscript_BadRef(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	_, _, err := resolveTranscript("local:", dir, "02wMz5Txv2enqVTitaig6F")
+	_, _, err := Resolve("local:", dir, "02wMz5Txv2enqVTitaig6F")
 	if err == nil {
 		t.Fatal("expected error for bad ref")
 	}
