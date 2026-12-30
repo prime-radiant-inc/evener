@@ -1288,7 +1288,7 @@ func (jm *jobManager) reconcileLostJobsWithLoad(loadJobs func() (map[string]*job
 	// The delegate tree has read the journals of its own delegates by now. One
 	// that cannot be read belongs to a delegate the tree no longer knows: its
 	// copies stay as they are for the next restore.
-	ends, err := endsRecordedByOwners(jm.dir, copies, jm.now())
+	ends, err := job.EndsRecordedByOwners(jm.dir, copies, jm.now())
 	if err != nil && jm.emit != nil {
 		jm.emit(events.EventWarning, warningDataFromError("the state of a delegate's commands may be out of date, because its record of them could not be read", err), nil)
 	}
