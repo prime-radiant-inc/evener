@@ -11,6 +11,9 @@
   margin-inline-start: 9px;
   padding-inline-start: 0;
 }
+[data-agent-tree] [data-agent-name] {
+  font-weight: var(--font-weight-medium);
+}
 [data-agent-tree] [data-agent-depth="0"] [data-agent-name] {
   font-size: var(--font-size-activity);
 }
@@ -34,9 +37,6 @@
     width: max(var(--tap-min), 32px);
     height: max(var(--tap-min), 32px);
   }
-}
-[data-agent-tree] [data-agent-name] {
-  font-weight: var(--font-weight-medium);
 }
 [data-agent-tree] [data-agent-name][data-intent-label],
 [data-agent-tree] [data-activity-meta] {

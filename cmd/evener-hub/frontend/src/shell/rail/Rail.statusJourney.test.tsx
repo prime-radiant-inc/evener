@@ -80,11 +80,12 @@ test("parent status recovers through navigation updates without losing failed-ch
     if (!found) throw new Error("Parent work has not rendered");
     return found;
   };
-  const status = async (label: string | null) => {
+  const status = async (state: "question" | "idle") => {
     await waitFor(() => {
       const rendered = within(row());
-      if (label === null) expect(rendered.queryByTestId("rail-row-signal")).toBeNull();
-      else expect(rendered.getByRole("img", { name: label })).toBeTruthy();
+      expect(row().dataset.liveState).toBe(state);
+      expect(rendered.queryByTestId("rail-row-signal")).toBeNull();
+      if (state === "question") expect(rendered.getByTestId("rail-row-why-text").dataset.hue).toBe("attention");
       expect(rendered.queryByRole("img", { name: "Failed" })).toBeNull();
     });
   };
@@ -134,22 +135,22 @@ test("parent status recovers through navigation updates without losing failed-ch
   await settled();
   await waitingRest("subagents");
   await update({ state: "awaiting", ask_pending: true });
-  await status("Needs you");
+  await status("question");
   await update({ state: "idle", ask_pending: false });
   await waitingRest("subagents");
   await update({ subagents: { running: 0, failed: 1, done: 1 } });
-  await status(null);
+  await status("idle");
 
   // An explicit refresh and a reconnect preserve the settled quiet status.
   await update({});
-  await status(null);
+  await status("idle");
   await act(async () => {
     client.emitStateChange("reconnecting");
     revision++;
     client.emitReady({ ...initialize, navigation: { ...capability(), sequence: revision - 1 } });
   });
   await settled();
-  await status(null);
+  await status("idle");
 
   const panel = hoverForTooltip(within(row()).getByTestId("rail-row-title"));
   expect(within(panel).getByTestId("session-progress-subagents").textContent?.match(/\d+/g)).toEqual(["2"]);
