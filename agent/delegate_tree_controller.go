@@ -1590,7 +1590,7 @@ type settledDelegateStatus struct {
 }
 
 // sessionSubtreeStatuses projects, in id order, the delegates in sessionID's
-// subtree (sessionSubtreeDelegateIDs): a session's own delegate roster. The
+// subtree (activityquery.SubtreeDelegateIDs): a session's own delegate roster. The
 // status of a delegate that is not running is a function of its aggregate
 // alone, and the store replaces an aggregate whenever it changes, so that
 // status is projected once per aggregate. Rows share what they point at with
@@ -1598,7 +1598,7 @@ type settledDelegateStatus struct {
 func (c *delegateTreeController) sessionSubtreeStatuses(now time.Time, sessionID string) []DelegateStatusInfo {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	ids := sessionSubtreeDelegateIDs(c.durable, sessionID)
+	ids := activityquery.SubtreeDelegateIDs(c.durable, sessionID)
 	if len(ids) == 0 {
 		return nil
 	}

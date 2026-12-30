@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/activitybound"
 	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -304,30 +305,12 @@ func TestSessionActivityReportCaptureBudgetPreservesPageContinuation(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	capturedBytes := 0
-	for _, candidate := range candidates {
-		capturedBytes += len(candidate.report)
-	}
-	if capturedBytes > activityquery.PageBytes+activityMaxReportPreviewBytes {
-		t.Fatalf("captured reports=%d bytes across %d candidates, bound=%d", capturedBytes, len(candidates), activityquery.PageBytes+activityMaxReportPreviewBytes)
-	}
-	if complete || len(candidates) == 0 {
-		t.Fatalf("capture complete=%v candidates=%d", complete, len(candidates))
-	}
-	// Mutating an owned candidate must not mutate its durable packet.
-	first := &candidates[0]
-	if len(first.report) == 0 {
-		t.Fatal("missing captured report")
-	}
-	s.delegateController.mu.Lock()
-	durableReport := s.delegateController.durable[first.key.ID].LatestPacket.Message
-	original := durableReport[0]
-	first.report[0] = ' '
-	aliases := durableReport[0] != original
-	first.report[0] = original
-	s.delegateController.mu.Unlock()
-	if aliases {
-		t.Fatal("candidate retains the durable report backing array")
+	// Every report fills the entire prefix. Capture stops at the first row
+	// that reaches the byte allowance, before response admission trims it.
+	const window = activitybound.MaxReportPreviewBytes
+	const wantCandidates = (activityquery.PageBytes + window - 1) / window
+	if complete || len(candidates) != wantCandidates {
+		t.Fatalf("capture complete=%v candidates=%d, want %d", complete, len(candidates), wantCandidates)
 	}
 	seen := make(map[string]bool)
 	for pages := 0; pages <= count; pages++ {

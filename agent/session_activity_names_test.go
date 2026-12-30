@@ -368,18 +368,3 @@ func TestSessionActivityContextRootAncestorTitleUsesSessionLabel(t *testing.T) {
 		})
 	}
 }
-
-func TestSessionActivityContextDelegateNamesRejectInvalidLineage(t *testing.T) {
-	t.Parallel()
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 2}))
-	d := stableToolDescriptor(s, "dlg_invalid", "dlg_missing_parent")
-	d.Name = "Unproven name"
-	state := delegatestore.State{"dlg_invalid": &delegatestore.Aggregate{DelegateID: "dlg_invalid", Descriptor: d}}
-	context := appwire.SessionActivityContext{SessionID: d.ChildSessionID, RootRef: encodeRef("", s.ID())}
-	if activityContextFromDelegates(&context, s.ID(), state, "") || context.DelegateID != "" || context.ParentRef != "" || len(context.Ancestors) != 0 {
-		t.Fatalf("invalid chain published partial lineage: %+v", context)
-	}
-	if _, present := contextNameFields(t, context)["delegateName"]; present {
-		t.Fatal("invalid chain published partial name")
-	}
-}

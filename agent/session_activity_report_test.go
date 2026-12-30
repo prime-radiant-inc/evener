@@ -17,6 +17,25 @@ import (
 	"primeradiant.com/evener/internal/appprojector"
 )
 
+func captureActivityDelegate(t *testing.T, s *Session, id string, limit int) activityquery.DelegateCandidate {
+	t.Helper()
+	params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSession, Limit: limit}
+	read, err := s.activityRead(t.Context(), appwire.SessionActivityReadParams{Ref: params.Ref, Scope: params.Scope})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.index.release()
+	token, walk, err := read.index.Token(params, appwire.SessionActivityResourceDelegates, s.ID(), activityMaxTokenBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidates, complete, err := read.captureDelegateCandidates(t.Context(), params, token, walk)
+	if err != nil || !complete || len(candidates) != 1 || candidates[0].Key.ID != id {
+		t.Fatalf("capture %s: candidates=%d complete=%v err=%v", id, len(candidates), complete, err)
+	}
+	return candidates[0]
+}
+
 func TestSessionActivityReportPreviewFollowsSettledGeneration(t *testing.T) {
 	t.Parallel()
 	s := newActivitySession(t, "no-personal-AGENTS.md")
@@ -80,19 +99,7 @@ func TestSessionActivityReportPreviewFollowsSettledGeneration(t *testing.T) {
 		}
 	}
 	assertReport("first report", 1)
-	read, err := s.activityRead(t.Context(), appwire.SessionActivityReadParams{Ref: params.Ref, Scope: appwire.SessionActivityScopeSession})
-	if err != nil {
-		t.Fatal(err)
-	}
-	token, walk, err := read.index.Token(params, appwire.SessionActivityResourceDelegates, s.ID(), activityMaxTokenBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	candidates, complete, err := read.captureDelegateCandidates(t.Context(), appwire.SessionActivityListParams{Limit: 1}, token, walk)
-	read.index.release()
-	if err != nil || !complete || len(candidates) != 1 {
-		t.Fatalf("capture: candidates=%d complete=%v err=%v", len(candidates), complete, err)
-	}
+	candidate := captureActivityDelegate(t, s, id, 1)
 	appendEvents(delegateControllerRunStartedEvent(id, 2, delegatestore.TriggerOwnerInput, at.Add(2*time.Second)))
 	assertReport("", 2)
 	packet.Message = json.RawMessage(`"second report"`)
@@ -100,7 +107,7 @@ func TestSessionActivityReportPreviewFollowsSettledGeneration(t *testing.T) {
 	assertReport("", 2)
 	appendEvents(delegateRunFinishedEvent(delegateLease{delegateID: id, generation: 2}, delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "", at.Add(3*time.Second), delegateDeliveryID(id, 2), nil))
 	assertReport("second report", 2)
-	captured := candidates[0].project()
+	captured := candidate.Project()
 	if captured.RunGeneration != 1 || captured.ReportPreview != "first report" {
 		t.Fatalf("captured report changed with controller: %+v", captured)
 	}
@@ -227,20 +234,7 @@ func TestSessionActivityOpenGenerationOmitsPriorOutcome(t *testing.T) {
 			}
 			assertRows("settled prior generation", 1, delegatestore.PhaseIdle, prior)
 
-			read, err := s.activityRead(t.Context(), appwire.SessionActivityReadParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSession})
-			if err != nil {
-				t.Fatal(err)
-			}
-			token, walk, err := read.index.Token(appwire.SessionActivityListParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSession}, appwire.SessionActivityResourceDelegates, s.ID(), activityMaxTokenBytes)
-			if err != nil {
-				read.index.release()
-				t.Fatal(err)
-			}
-			candidates, complete, err := read.captureDelegateCandidates(t.Context(), appwire.SessionActivityListParams{Limit: 1}, token, walk)
-			read.index.release()
-			if err != nil || !complete || len(candidates) != 1 {
-				t.Fatalf("capture: candidates=%d complete=%v err=%v", len(candidates), complete, err)
-			}
+			candidate := captureActivityDelegate(t, s, id, 1)
 
 			appendEvents(delegateControllerRunStartedEvent(id, 2, delegatestore.TriggerOwnerInput, at.Add(2*time.Second)))
 			assertRows("open generation", 2, delegatestore.PhaseRunning, open)
@@ -253,7 +247,7 @@ func TestSessionActivityOpenGenerationOmitsPriorOutcome(t *testing.T) {
 			assertRows("settled second generation", 2, delegatestore.PhaseIdle, second)
 			assertProjectedFrame("settled second generation", 2, delegatestore.PhaseIdle, second)
 
-			captured := candidates[0].project()
+			captured := candidate.Project()
 			capturedEnding := ending{outcome: captured.Outcome, reason: captured.Reason, errorText: captured.Error, endedAt: captured.RunEndedAt, terminal: captured.Terminal, reportPreview: captured.ReportPreview}
 			if captured.RunGeneration != 1 || capturedEnding != prior {
 				t.Fatalf("captured generation one changed after generation two settlement: %+v", captured)
@@ -262,56 +256,16 @@ func TestSessionActivityOpenGenerationOmitsPriorOutcome(t *testing.T) {
 	}
 }
 
-func TestSessionActivityReportPreviewKeepsBoundedText(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name      string
-		kind      delegatestore.PacketKind
-		message   json.RawMessage
-		want      string
-		truncated bool
-	}{
-		{"text", delegatestore.PacketReported, json.RawMessage(`"report"`), "report", false},
-		{"large unicode", delegatestore.PacketReported, mustReportJSON(t, strings.Repeat("界", activityMaxDelegateProseRunes*10)), strings.Repeat("界", activityMaxDelegateProseRunes-1) + "…", true},
-		{"empty", delegatestore.PacketReported, json.RawMessage(`""`), "", false},
-		{"structured", delegatestore.PacketReported, json.RawMessage(`{"ok":true}`), "", false},
-		{"terminal error", delegatestore.PacketTerminalError, json.RawMessage(`"failed"`), "", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			aggregate := &delegatestore.Aggregate{DelegateID: "dlg", Phase: delegatestore.PhaseIdle, LatestOutcome: &delegatestore.Outcome{Status: delegatestore.OutcomeCompleted}, LatestPacket: &delegatestore.TerminalPacket{Kind: tc.kind, Message: tc.message}}
-			row := captureSessionActivityDelegate("root", delegatestore.State{"dlg": aggregate}, aggregate, time.Unix(100, 0)).project()
-			raw, err := json.Marshal(row)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var preview struct {
-				Text      string `json:"reportPreview"`          //nolint:tagliatelle // AppWire fixture asserts the public camelCase wire contract.
-				Truncated bool   `json:"reportPreviewTruncated"` //nolint:tagliatelle // AppWire fixture asserts the public camelCase wire contract.
-			}
-			if err = json.Unmarshal(raw, &preview); err != nil {
-				t.Fatal(err)
-			}
-			if preview.Text != tc.want || preview.Truncated != tc.truncated || !utf8.ValidString(preview.Text) {
-				t.Fatalf("preview runes=%d truncated=%v, want runes=%d truncated=%v", utf8.RuneCountInString(preview.Text), preview.Truncated, utf8.RuneCountInString(tc.want), tc.truncated)
-			}
-		})
-	}
-}
-func mustReportJSON(t *testing.T, text string) json.RawMessage {
-	t.Helper()
-	raw, err := json.Marshal(text)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return raw
-}
-
 func TestSessionActivityReportPreviewPreservesPageMembership(t *testing.T) {
 	t.Parallel()
 	s := newActivitySession(t, "no-personal-AGENTS.md")
 	at := time.Unix(100, 0).UTC()
 	report := strings.Repeat("\x01", activityMaxDelegateProseRunes+1)
-	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Message: mustReportJSON(t, report)}
+	message, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Message: message}
 	for i := range 50 {
 		id := fmt.Sprintf("dlg_report_%02d", i)
 		descriptor := stableToolDescriptor(s, id, "")
@@ -468,72 +422,6 @@ func TestDelegateFrameCarriesReadRowChildRef(t *testing.T) {
 	}
 }
 
-func TestSessionActivityReportPreviewReadsBoundedPrefix(t *testing.T) {
-	// A surrogate pair occupies twelve encoded bytes but one Unicode code point.
-	message := json.RawMessage(`"` + strings.Repeat(`\ud83d\ude00`, 100000) + `"`)
-	aggregate := &delegatestore.Aggregate{DelegateID: "dlg", Generation: 1, Phase: delegatestore.PhaseIdle, LatestOutcome: &delegatestore.Outcome{Status: delegatestore.OutcomeCompleted}, LatestPacket: &delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Message: message}}
-	state := delegatestore.State{"dlg": aggregate}
-	candidate := captureSessionActivityDelegate("root", state, aggregate, time.Unix(100, 0))
-	maxPrefixBytes := 1 + 12*(activityMaxDelegateProseRunes+1)
-	t.Run("retained prefix", func(t *testing.T) {
-		if len(candidate.report) > maxPrefixBytes {
-			t.Fatalf("preview retains %d report bytes, limit %d", len(candidate.report), maxPrefixBytes)
-		}
-	})
-	row := candidate.project()
-	if row.ReportPreview != strings.Repeat("😀", activityMaxDelegateProseRunes-1)+"…" || !row.ReportPreviewTruncated {
-		t.Fatalf("surrogate preview: runes=%d truncated=%v", utf8.RuneCountInString(row.ReportPreview), row.ReportPreviewTruncated)
-	}
-	if len(aggregate.LatestPacket.Message) != len(message) {
-		t.Fatal("preview changed the durable full report")
-	}
-	// The allocation ceiling is the existing public page budget, independent
-	// of the much larger durable tail. It includes capture and rendering.
-	measurement := testing.Benchmark(func(b *testing.B) {
-		for b.Loop() {
-			captureSessionActivityDelegate("root", state, aggregate, time.Unix(100, 0)).project()
-		}
-	})
-	t.Logf("bounded preview allocation: %d bytes per row", measurement.AllocedBytesPerOp())
-	if measurement.AllocedBytesPerOp() > activityquery.PageBytes {
-		t.Fatalf("preview allocated %d bytes per row, page budget %d", measurement.AllocedBytesPerOp(), activityquery.PageBytes)
-	}
-}
-
-func TestSessionActivityReportPreviewEncodedBoundaries(t *testing.T) {
-	t.Parallel()
-	runeLimit := activityMaxDelegateProseRunes
-	for _, tc := range []struct {
-		name      string
-		message   json.RawMessage
-		want      string
-		truncated bool
-	}{
-		{"exact cap", mustReportJSON(t, strings.Repeat("界", runeLimit)), strings.Repeat("界", runeLimit), false},
-		{"one beyond cap", mustReportJSON(t, strings.Repeat("界", runeLimit+1)), strings.Repeat("界", runeLimit-1) + "…", true},
-		{"utf8 prefix cut", mustReportJSON(t, "a"+strings.Repeat("😀", runeLimit*10)), "a" + strings.Repeat("😀", runeLimit-2) + "…", true},
-		{"unicode escape prefix cut", json.RawMessage(`"a` + strings.Repeat(`\u754c`, runeLimit*10) + `"`), "a" + strings.Repeat("界", runeLimit-2) + "…", true},
-		{"surrogate prefix cut", json.RawMessage(`"a` + strings.Repeat(`\ud83d\ude00`, runeLimit*10) + `"`), "a" + strings.Repeat("😀", runeLimit-2) + "…", true},
-		{"simple escape prefix cut", json.RawMessage(`"a` + strings.Repeat(`\n`, runeLimit*20) + `"`), "a" + strings.Repeat("\n", runeLimit-2) + "…", true},
-		{"leading whitespace before huge report", json.RawMessage(strings.Repeat(" ", 100) + `"` + strings.Repeat(`\ud83d\ude00`, runeLimit*10) + `"`), strings.Repeat("😀", runeLimit-1) + "…", true},
-		{"surrounding whitespace", json.RawMessage(" \n\t\"report\"\r\n "), "report", false},
-		{"large trailing whitespace", json.RawMessage(`"report"` + strings.Repeat(" ", runeLimit*20)), "report", false},
-		{"bounded leading whitespace", json.RawMessage(strings.Repeat(" ", runeLimit*20) + `"report"`), "", false},
-		{"structured result", json.RawMessage(`{"report":"text"}`), "", false},
-		{"malformed escape", json.RawMessage(`"\q` + strings.Repeat("x", runeLimit*20) + `"`), "", false},
-		{"malformed unicode", json.RawMessage(`"\uZZZZ` + strings.Repeat("x", runeLimit*20) + `"`), "", false},
-		{"unterminated short string", json.RawMessage(`"short`), "", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			aggregate := &delegatestore.Aggregate{DelegateID: "dlg", Generation: 1, Phase: delegatestore.PhaseIdle, LatestOutcome: &delegatestore.Outcome{Status: delegatestore.OutcomeCompleted}, LatestPacket: &delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Message: tc.message}}
-			row := captureSessionActivityDelegate("root", delegatestore.State{"dlg": aggregate}, aggregate, time.Unix(100, 0)).project()
-			if row.ReportPreview != tc.want || row.ReportPreviewTruncated != tc.truncated || !utf8.ValidString(row.ReportPreview) {
-				t.Fatalf("preview runes=%d truncated=%v, want runes=%d truncated=%v", utf8.RuneCountInString(row.ReportPreview), row.ReportPreviewTruncated, utf8.RuneCountInString(tc.want), tc.truncated)
-			}
-		})
-	}
-}
-
 func TestSessionActivityReportPreviewHugeRetainedReport(t *testing.T) {
 	t.Parallel()
 	s := newActivitySession(t, "no-personal-AGENTS.md")
@@ -577,5 +465,44 @@ func TestSessionActivityReportPreviewHugeRetainedReport(t *testing.T) {
 	durable := replayed[id]
 	if durable == nil || durable.Generation != 1 || durable.LatestPacket == nil || !bytes.Equal(durable.LatestPacket.Message, message) {
 		t.Fatal("durable full report lost its generation or tail")
+	}
+}
+
+// TestSessionActivityDelegateReadJoinsLiveOverFolded pins the read's join at
+// the real capture site: the controller's live value wins while non-empty, and
+// the folded journal value serves in the restored window (live state empty),
+// so the read and the pushed frame agree for every row state.
+func TestSessionActivityDelegateReadJoinsLiveOverFolded(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 1}))
+	at := time.Unix(100, 0).UTC()
+	id := "dlg_intent"
+	const foldedIntent = "Inspecting the journal by hand."
+	const liveIntent = "Live words from the controller."
+	s.delegateController.mu.Lock()
+	_, err := s.delegateController.appendLocked(
+		delegatestore.Event{Kind: delegatestore.EventDelegateCreated, DelegateID: id, Created: &delegatestore.DelegateCreated{Descriptor: stableToolDescriptor(s, id, "")}},
+		delegateControllerRunStartedEvent(id, 1, delegatestore.TriggerInitial, at),
+		delegatestore.Event{Kind: delegatestore.EventDelegateIntentStated, DelegateID: id, IntentStated: &delegatestore.IntentStated{Generation: 1, Intent: foldedIntent}},
+	)
+	if err != nil {
+		s.delegateController.mu.Unlock()
+		t.Fatal(err)
+	}
+	live := &delegateLiveState{intent: liveIntent}
+	s.delegateController.live[id] = live
+	s.delegateController.mu.Unlock()
+
+	// Live wins while non-empty.
+	if got := captureActivityDelegate(t, s, id, 5).Project().LatestIntent; got != liveIntent {
+		t.Fatalf("read joined %q, want the live value", got)
+	}
+	// The restored window: a fresh live state with no in-process intent serves
+	// the standing folded journal line.
+	s.delegateController.mu.Lock()
+	live.intent = ""
+	s.delegateController.mu.Unlock()
+	if got := captureActivityDelegate(t, s, id, 5).Project().LatestIntent; got != foldedIntent {
+		t.Fatalf("read joined %q, want the folded value", got)
 	}
 }

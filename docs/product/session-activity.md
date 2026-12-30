@@ -504,8 +504,9 @@ keeps the raw target. Naming never adds collection demand or network reads.
 
 The [typed contracts](../../appwire/session_activity.go) and
 [generated API catalog](../appwire-protocol.md) define the fields. The
-[domain reader](../../agent/session_activity.go) resolves ownership using the
-existing delegate controller and journals. The
+[domain reader](../../agent/session_activity.go) reads the delegate controller
+or journals. The [scope and ancestry checks](../../agent/internal/activityquery/delegate_context.go)
+use the same recorded delegation chain for both sources. The
 [daemon handlers](../../server/appwire_session_activity.go),
 [hub handlers](../../cmd/evener-hub/app_session_activity.go) and
 [source adapters](../../cmd/evener-hub/internal/appsource/session_activity.go)
@@ -814,7 +815,8 @@ has its header but cannot be read fails the read: its attention is unknown, not
 absent. The next daemon start closes a delegate that has no transcript or header
 as not resumable and keeps the session.
 
-The [delegate projection](../../agent/session_activity_delegates.go) and
+The [live and stored readers](../../agent/session_activity_delegates.go),
+[delegate projection](../../agent/internal/activityquery/delegates.go) and
 [recorded producer outcomes](../../agent/testdata/subagentwire/outcomes.json)
 define this boundary. The recordings include real done, failed, stopped and
 resumed runs; regenerate them with `make fuzz-goldens` when the producer changes.
