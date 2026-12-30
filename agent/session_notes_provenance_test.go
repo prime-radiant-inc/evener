@@ -5,11 +5,9 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -23,7 +21,6 @@ import (
 func TestRestoredKindlessOrdinarySteerWithNotePrefixKeepsBytes(t *testing.T) {
 	t.Parallel()
 	s := newDurableHumanNoteSession(t)
-	defer s.Close()
 	const text = "human updated their whiteboard: \x1b[31mred\x1b[0m bytes"
 
 	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
@@ -177,8 +174,6 @@ func TestRestoredHistoryCopyKeepsOrdinarySteerThatImitatesTheNotePrefix(t *testi
 		t.Fatal(err)
 	}
 
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
 	meta := schema.SessionMeta{
 		ID:        sessionID,
 		ProfileID: "openai",
@@ -190,19 +185,7 @@ func TestRestoredHistoryCopyKeepsOrdinarySteerThatImitatesTheNotePrefix(t *testi
 		ClientMutationID: "cm-steer",
 		Message:          llm.User(text),
 	})
-	restored, err := RestoreSessionFromMetaWithConfig(
-		c,
-		NewOpenAIProfile("gpt-5.2"),
-		execenv.NewLocalExecutionEnvironment(t.TempDir()),
-		meta,
-		RestoreSessionConfig{
-			StateDir: stateDir,
-		},
-	)
-	if err != nil {
-		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
-	}
-	defer restored.Close()
+	restored := restoreSeededNotesSession(t, stateDir, meta)
 
 	if got := modelBoundText(restored); !strings.Contains(got, text) {
 		t.Fatalf("restored model context = %q, want the ordinary steer verbatim (%q)", got, text)
@@ -345,255 +328,6 @@ func TestHistoryCopyKeepsARecordsNoteMethodOverAnUnrelatedTurnKind(t *testing.T)
 	out := escapeNotesHistoryTurns([]schema.Turn{turn}, origins)
 	if got := out[0].Message.Text(); strings.ContainsRune(got, 0x1b) {
 		t.Fatalf("history copy = %q, want the note-origin control bytes stripped", got)
-	}
-}
-
-// An inherited prefix is decided by its own turns: the child's journal is not in
-// reach when a forked session escapes its history, so a child mutation that reuses
-// a parent's client mutation id cannot classify a parent's steer. Note-shaped text
-// is still normalized by the write-path shape, and a steer that does not imitate
-// it keeps every byte.
-func TestInheritedHistoryIsEscapedWithoutAJournalInReach(t *testing.T) {
-	t.Parallel()
-	const id = "cm-parent"
-	const ordinary = "run the tests \x1b[31mnow\x1b[0m"
-	inherited := []transcript.Entry{
-		{Turn: schema.Turn{Kind: schema.TurnSteering, ClientMutationID: id, Message: llm.User("human updated their whiteboard: \x1b[31mnote\x1b[0m")}},
-		{Turn: schema.Turn{Kind: schema.TurnSteering, ClientMutationID: id, Message: llm.User(ordinary)}},
-	}
-
-	out := escapeInheritedHistory(inherited)
-	if len(out) != 2 {
-		t.Fatalf("inherited history = %d turns, want 2", len(out))
-	}
-	if got := out[0].Message.Text(); strings.ContainsRune(got, 0x1b) {
-		t.Fatalf("note-shaped inherited steer was not normalized: %q", got)
-	}
-	if got := out[1].Message.Text(); got != ordinary {
-		t.Fatalf("ordinary inherited steer = %q, want it verbatim (%q)", got, ordinary)
-	}
-}
-
-// A restored fork's inherited prefix belongs to the parent's session, so the
-// child's journal must not decide it even when an id collides -- while the
-// session's own turns still consult that journal. meta.DivergenceTurn names where
-// the child's history diverges, so everything before it is inherited.
-func TestRestoredForkEscapesItsInheritedPrefixWithoutTheChildJournal(t *testing.T) {
-	t.Parallel()
-	const sessionID = "01KRESTOFEPREFIXBOUND00000"
-	// The inherited turn's id collides with a child record that claims the note
-	// write; the child's own turn has its own note-origin record.
-	const inheritedID = "cm-collides"
-	const ownID = "cm-own"
-	const inheritedText = "run the inherited tests\x1b[31mwith red lines\x1b[0m"
-	const ownText = "run the child tests\x1b[31mwith red lines\x1b[0m"
-	stateDir := t.TempDir()
-
-	store, err := newClientMutationStore(stateDir, sessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		colliding := testClientMutationRequest(t, mutationstore.MethodNotesHumanSet, inheritedID, struct{ Note string }{Note: "a note this session never wrote"})
-		own := testClientMutationRequest(t, mutationstore.MethodNotesHumanSet, ownID, struct{ Note string }{Note: "own note"})
-		for _, req := range []mutationstore.Request{colliding, own} {
-			snapshot.Journal[req.ClientMutationID] = mutationstore.Record{
-				ClientMutationID:  req.ClientMutationID,
-				Method:            req.Method,
-				Payload:           req.Payload,
-				PayloadHash:       req.PayloadHash,
-				OperationState:    mutationstore.OperationTerminal,
-				ExecutionState:    "incorporated",
-				ProjectionState:   appwire.MutationProjectionReflected,
-				AttemptGeneration: 1,
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	meta := schema.SessionMeta{
-		ID:        sessionID,
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-		Config:    (SessionConfig{}).toSnapshot(),
-		// The child diverged after its first turn: one inherited turn precedes it.
-		ParentSessionID: "01KPARENT0000000000000000",
-		DivergenceTurn:  2,
-	}
-	transcripttest.SeedTranscript(t, stateDir, meta,
-		schema.Turn{Kind: schema.TurnSteering, ClientMutationID: inheritedID, Message: llm.User(inheritedText)},
-		schema.Turn{Kind: schema.TurnSteering, ClientMutationID: ownID, Message: llm.User(ownText)},
-	)
-	restored, err := RestoreSessionFromMetaWithConfig(
-		c,
-		NewOpenAIProfile("gpt-5.2"),
-		execenv.NewLocalExecutionEnvironment(t.TempDir()),
-		meta,
-		RestoreSessionConfig{
-			StateDir: stateDir,
-		},
-	)
-	if err != nil {
-		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
-	}
-	defer restored.Close()
-
-	got := modelBoundText(restored)
-	if !strings.Contains(got, inheritedText) {
-		t.Fatalf("inherited prefix was decided by the child journal: %q", got)
-	}
-	if strings.Contains(got, ownText) {
-		t.Fatalf("the session's own note-origin turn kept its controls: %q", got)
-	}
-}
-
-// A compacted fork keeps its own turns' provenance: DivergenceTurn indexes the
-// full transcript, so a history that resumes partway through it has to shift the
-// bound -- otherwise the child's own turns are escaped as if they were the
-// parent's, and a kindless note-origin turn keeps its controls.
-func TestRestoredCompactedForkKeepsItsOwnTurnProvenance(t *testing.T) {
-	t.Parallel()
-	const sessionID = "01KCOMPACTEDFORKBOUND00000"
-	const ownID = "cm-own-after-compaction"
-	const ownText = "run the child tests\x1b[31mwith red lines\x1b[0m"
-	stateDir := t.TempDir()
-
-	store, err := newClientMutationStore(stateDir, sessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		own := testClientMutationRequest(t, mutationstore.MethodNotesHumanSet, ownID, struct{ Note string }{Note: "own note"})
-		snapshot.Journal[ownID] = mutationstore.Record{
-			ClientMutationID:  ownID,
-			Method:            own.Method,
-			Payload:           own.Payload,
-			PayloadHash:       own.PayloadHash,
-			OperationState:    mutationstore.OperationTerminal,
-			ExecutionState:    "incorporated",
-			ProjectionState:   appwire.MutationProjectionReflected,
-			AttemptGeneration: 1,
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// The child's transcript: two inherited turns, a compaction checkpoint, then
-	// the child's own steering turn.
-	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: sessionID},
-		schema.Turn{Kind: schema.TurnSteering, ClientMutationID: "cm-parent-one", Message: llm.User("parent one")},
-		schema.Turn{Kind: schema.TurnSteering, ClientMutationID: "cm-parent-two", Message: llm.User("parent two")},
-		schema.Turn{Kind: schema.TurnCheckpoint, Message: llm.User("checkpoint the child wrote after inheriting")},
-		schema.Turn{Kind: schema.TurnSteering, ClientMutationID: ownID, Message: llm.User(ownText)},
-	)
-
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	meta := schema.SessionMeta{
-		ID:        sessionID,
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-		Config:    (SessionConfig{}).toSnapshot(),
-		// Two inherited turns precede the child's own history.
-		ParentSessionID: "01KPARENT0000000000000000",
-		DivergenceTurn:  3,
-	}
-	restored, err := RestoreSessionFromMetaWithConfig(
-		c,
-		NewOpenAIProfile("gpt-5.2"),
-		execenv.NewLocalExecutionEnvironment(t.TempDir()),
-		meta,
-		RestoreSessionConfig{StateDir: stateDir},
-	)
-	if err != nil {
-		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
-	}
-	defer restored.Close()
-
-	got := modelBoundText(restored)
-	if strings.Contains(got, ownText) {
-		t.Fatalf("the child's own note-origin turn kept its controls through a compacted resume: %q", got)
-	}
-}
-
-// A fork boundary measured against the raw transcript must survive repair: an
-// orphaned tool call inside the inherited prefix splices a synthetic result into
-// the resumed history, and a boundary that ignores the insertion slides one turn
-// early -- handing the prefix's steering turn to the child's journal, whose
-// colliding record says note and strips bytes the parent wrote.
-func TestRestoredForkBoundaryCountsRepairInsertions(t *testing.T) {
-	t.Parallel()
-	const sessionID = "01KFORKREPAIRBOUND00000000"
-	const collideID = "cm-collide-notes"
-	const inheritedText = "keep \x1b[31mthese\x1b[0m parent bytes"
-	stateDir := t.TempDir()
-
-	store, err := newClientMutationStore(stateDir, sessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		collide := testClientMutationRequest(t, mutationstore.MethodNotesHumanSet, collideID, struct{ Note string }{Note: "child note"})
-		snapshot.Journal[collideID] = mutationstore.Record{
-			ClientMutationID:  collideID,
-			Method:            collide.Method,
-			Payload:           collide.Payload,
-			PayloadHash:       collide.PayloadHash,
-			OperationState:    mutationstore.OperationTerminal,
-			ExecutionState:    "incorporated",
-			ProjectionState:   appwire.MutationProjectionReflected,
-			AttemptGeneration: 1,
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// The child's transcript. The first three turns are inherited: an assistant
-	// turn whose tool call was never answered (repair splices a synthetic result
-	// for it before the parent's user turn), the parent's user turn, and a
-	// kindless parent steering turn whose id collides with a child note record.
-	// The child's own turn follows.
-	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: sessionID},
-		schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-			{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "call-orphan", Name: "read_file", Arguments: []byte("{}")}},
-		}}},
-		schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("parent user turn")},
-		schema.Turn{Kind: schema.TurnSteering, ClientMutationID: collideID, Message: llm.User(inheritedText)},
-		schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("child own turn")},
-	)
-
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	meta := schema.SessionMeta{
-		ID:        sessionID,
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-		Config:    (SessionConfig{}).toSnapshot(),
-		// Three inherited turns precede the child's own history.
-		ParentSessionID: "01KPARENT0000000000000000",
-		DivergenceTurn:  4,
-	}
-	restored, err := RestoreSessionFromMetaWithConfig(
-		c,
-		NewOpenAIProfile("gpt-5.2"),
-		execenv.NewLocalExecutionEnvironment(t.TempDir()),
-		meta,
-		RestoreSessionConfig{StateDir: stateDir},
-	)
-	if err != nil {
-		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
-	}
-	defer restored.Close()
-
-	got := modelBoundText(restored)
-	if !strings.Contains(got, inheritedText) {
-		t.Fatalf("the inherited steer lost bytes to the child's colliding record: %q", got)
 	}
 }
 

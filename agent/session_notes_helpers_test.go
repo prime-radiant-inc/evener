@@ -9,24 +9,50 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
-// newNotesToolSession builds a minimal Session with a real registry, suitable
-// for invoking the notes tools through sess.reg.ExecuteCall (mirroring
-// testGoalSession in session_tools_goal_test.go).
+// Tool tests run against the real session registry without a transcript.
 func newNotesToolSession(t *testing.T) *Session {
 	t.Helper()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{testOnly: sharingHostProbe(testConfig{})})
+	return newNotesSession(t, SessionConfig{testOnly: sharingHostProbe(testConfig{})})
+}
+
+func newNotesSession(t *testing.T, cfg SessionConfig) *Session {
+	t.Helper()
+	c, _ := agenttest.OpenAIClient()
+	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), cfg)
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
 	t.Cleanup(sess.Close)
 	return sess
+}
+
+func restoreSeededNotesSession(t *testing.T, stateDir string, meta schema.SessionMeta) *Session {
+	t.Helper()
+	c, _ := agenttest.OpenAIClient()
+	restored, err := RestoreSessionFromMetaWithConfig(c, NewOpenAIProfile("gpt-5.2"),
+		execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, RestoreSessionConfig{StateDir: stateDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restored.Close)
+	return restored
+}
+
+func resumeNotesSession(t *testing.T, live *Session, meta schema.SessionMeta) *Session {
+	t.Helper()
+	restored, err := RestoreSessionFromMeta(live.client, NewOpenAIProfile("gpt-5.2"), live.env, meta, live.stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restored.Close)
+	return restored
 }
 
 // notesToolExec invokes a notes tool through the session registry.
@@ -58,7 +84,7 @@ func (s *Session) agentNoteForTest() string {
 // nextNotesEvent returns the next NOTES_UPDATED or URLS_UPDATED event payload.
 func nextNotesEvent(t *testing.T, sess *Session, want events.EventKind) events.EventData {
 	t.Helper()
-	timer := time.NewTimer(time.Second)
+	timer := time.NewTimer(testwait.Budget(t))
 	defer timer.Stop()
 	for {
 		select {
@@ -109,4 +135,48 @@ func reloadHumanNoteStore(t *testing.T, s *Session) {
 	}
 	s.clientMutations = store
 	s.restoreDurableClientMutationQueues()
+}
+
+// newTestNotesSession builds a minimal Session with the given working
+// directory and empty notes state.
+func newTestNotesSession(t *testing.T, cwd string) *Session {
+	t.Helper()
+	return &Session{env: execenv.NewLocalExecutionEnvironment(cwd)}
+}
+
+// Direct store fixtures publish without a metadata save.
+func (s *Session) setAgentNote(note string) (stored string, changed bool) {
+	stored, changed = s.stageAgentNote(note)
+	s.publishStandaloneNotesCommit()
+	return stored, changed
+}
+
+func (s *Session) removeSessionURL(id string) bool {
+	removed := s.stageSessionURLRemove(id)
+	if removed {
+		s.publishStandaloneNotesCommit()
+	}
+	return removed
+}
+
+// sessionURLsForTest returns a copy of the session's URL list.
+func (s *Session) sessionURLsForTest() []schema.SessionURL {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.notes.StagedURLs()
+}
+
+// drainNotesEvents clears the seeded mutations' events so a later assertion
+// that a rejected save emitted nothing cannot trip over seed traffic.
+func drainNotesEvents(s *Session) {
+	for {
+		select {
+		case _, open := <-s.Events():
+			if !open {
+				return
+			}
+		default:
+			return
+		}
+	}
 }

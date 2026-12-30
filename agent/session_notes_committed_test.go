@@ -7,37 +7,25 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
+	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
-// This file carries the item-8 and item-9 discriminators from
-// docs/superpowers/plans/2026-09-12-shared-notes-followups.md.
-//
-// Item 8: the notes mutators stage their new value in the live store under
-// Session.mu and only then persist meta.json under notesUpdateMu+metaSaveMu;
-// on a persistence failure they restore the previous value with no emission.
-// Readers — Meta(), notesSnapshotAll(), and the notes_read tool, which all
-// funnel through notesProjectionSnapshot — must observe only COMMITTED
-// values: while a save is parked, and after it fails, they must keep reporting
-// the value whose save already landed.
-//
-// Item 9: the four reader-visible fields — human note, agent note, URL list,
-// notesEverProjected — must be one atomic cut. A reader that straddles a notes
-// mutation must see either the whole previous tuple or the whole new tuple,
-// never a mix.
-//
-// Both discriminators park a real mutation inside its metadata save through
-// cfg.testOnly.notesAutoSaveFault, so the observation window is deterministic
-// rather than a scheduling race. The mutation runs on its own goroutine; the
-// fault signals entry and waits for the test to release it.
-
-// errParkedNotesSave is the injected metadata-save failure the parked mutation
-// under test receives. The failure path is what item 8 must make invisible to
-// readers.
 var errParkedNotesSave = errors.New("injected meta save failure")
+
+func newCommittedNotesSession(t *testing.T) *Session {
+	t.Helper()
+	s := newNotesToolSession(t)
+	s.stateDir = t.TempDir()
+	if _, err := s.SetHumanNote("seed-human", "committed human note"); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
 
 // notesCut is one reader-visible notes tuple.
 type notesCut struct {
@@ -80,63 +68,39 @@ func formatNotesCutURLs(urls []schema.SessionURL) string {
 	return "[" + strings.Join(parts, ", ") + "]"
 }
 
-// parkNotesSave installs a blocking notesAutoSaveFault, starts mutate on its
-// own goroutine, and returns once the mutation is parked inside the metadata
-// save with its staged value already written to the live store. The returned
-// release lets the parked save proceed with faultErr and returns the
-// mutation's error; it is idempotent and is also run from t.Cleanup, so a
-// failing read can never strand the mutation goroutine.
-func parkNotesSave(t *testing.T, s *Session, mutate func(*Session) error) func(error) error {
+// parkNotesSave stops the writer at its durability point. Release also runs
+// during cleanup so a failed read cannot strand the writer.
+func parkNotesSave(t *testing.T, fault *func() error, mutate func() error) func(error) error {
 	t.Helper()
 	entered := make(chan struct{})
-	releaseCh := make(chan error, 1)
+	releaseCh := make(chan struct{})
+	var faultErr error
 	var signaled sync.Once
-	s.cfg.testOnly.notesAutoSaveFault = func() error {
+	*fault = func() error {
 		signaled.Do(func() { close(entered) })
-		return <-releaseCh
+		<-releaseCh
+		return faultErr
 	}
 	done := make(chan error, 1)
-	go func() { done <- mutate(s) }()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		// Unblock the fault so the mutation goroutine cannot be stranded, then fail.
-		s.cfg.testOnly.notesAutoSaveFault = nil
-		close(releaseCh)
-		<-done
-		t.Fatalf("notes mutation never reached the metadata save")
-	}
+	go func() { done <- mutate() }()
 	var (
 		releaseOnce sync.Once
 		releaseErr  error
 	)
-	release := func(faultErr error) error {
+	release := func(err error) error {
 		releaseOnce.Do(func() {
-			s.cfg.testOnly.notesAutoSaveFault = nil
-			releaseCh <- faultErr
+			faultErr = err
+			close(releaseCh)
 			releaseErr = <-done
+			*fault = nil
 		})
 		return releaseErr
 	}
 	t.Cleanup(func() { release(errParkedNotesSave) })
+	testwait.Receive(t, "notes mutation at its persistence boundary", entered)
 	return release
 }
 
-// drainNotesEvents clears the seeded mutations' events so a later assertion
-// that a rejected save emitted nothing cannot trip over seed traffic.
-func drainNotesEvents(s *Session) {
-	for {
-		select {
-		case <-s.Events():
-		default:
-			return
-		}
-	}
-}
-
-// readNotesReaders reads every reader surface item 8 names: Meta(), the
-// notesSnapshotAll tuple (what the notes_read tool reports), and the notes_read
-// tool output itself.
 func readNotesReaders(t *testing.T, s *Session) (meta, snapshot notesCut, toolOutput string) {
 	t.Helper()
 	metaState := s.Meta()
@@ -170,10 +134,6 @@ func assertNotesCutCommitted(t *testing.T, surface string, got, want notesCut) {
 	}
 }
 
-// assertNotesSaveRejected checks the post-release half of the item-8 contract:
-// the mutation reports the injected persistence failure, the live store rolls
-// back to the committed values, every reader surface still reports those
-// values, and no success event was emitted.
 func assertNotesSaveRejected(t *testing.T, s *Session, mutationErr error, want notesCut) {
 	t.Helper()
 	if !errors.Is(mutationErr, errParkedNotesSave) {
@@ -185,38 +145,35 @@ func assertNotesSaveRejected(t *testing.T, s *Session, mutationErr error, want n
 	if liveURLs := s.SessionURLsForTest(); !reflect.DeepEqual(liveURLs, want.urls) {
 		t.Errorf("live URL list after rejected save = %s, want rolled back to %s", formatNotesCutURLs(liveURLs), formatNotesCutURLs(want.urls))
 	}
+	assertNotesRollback(t, s, want)
+}
+
+func assertNotesRollback(t *testing.T, s *Session, want notesCut) {
+	t.Helper()
 	meta, snapshot, _ := readNotesReaders(t, s)
 	assertNotesCutCommitted(t, "Meta() after rejected save", meta, want)
 	assertNotesCutCommitted(t, "notesSnapshotAll() after rejected save", snapshot, want)
-	for {
-		select {
-		case ev := <-s.Events():
-			if ev.Kind == events.EventNotesUpdated || ev.Kind == events.EventUrlsUpdated {
-				t.Errorf("rejected notes save emitted %s: %+v", ev.Kind, ev.Data)
-			}
-		default:
-			return
+	assertNoNotesUpdates(t, s)
+}
+
+func assertNoNotesUpdates(t *testing.T, s *Session) {
+	t.Helper()
+	for len(s.Events()) > 0 {
+		if ev := <-s.Events(); ev.Kind == events.EventNotesUpdated || ev.Kind == events.EventUrlsUpdated {
+			t.Errorf("rejected notes save emitted %s: %+v", ev.Kind, ev.Data)
 		}
 	}
 }
 
-// TestReadersSeeOnlyCommittedNotesWhileSaveIsParked is the item-8
-// discriminator: with a mutation parked inside its metadata save, and again
-// after that save fails and the live store rolls back, every reader surface
-// must report the last committed values and never the staged tentative value.
 func TestReadersSeeOnlyCommittedNotesWhileSaveIsParked(t *testing.T) {
 	t.Run("agent-note", func(t *testing.T) {
-		s := newNotesToolSession(t)
-		s.stateDir = t.TempDir()
-		if _, err := s.SetHumanNote("seed-human", "committed human note"); err != nil {
-			t.Fatal(err)
-		}
+		s := newCommittedNotesSession(t)
 		if _, _, _, _, err := s.mutateAgentNoteSerialized("committed agent note"); err != nil {
 			t.Fatal(err)
 		}
 		drainNotesEvents(s)
 		want := notesCut{human: "committed human note", agent: "committed agent note"}
-		release := parkNotesSave(t, s, func(s *Session) error {
+		release := parkNotesSave(t, &s.cfg.testOnly.notesAutoSaveFault, func() error {
 			_, _, _, _, err := s.mutateAgentNoteSerialized("tentative agent note")
 			return err
 		})
@@ -234,18 +191,14 @@ func TestReadersSeeOnlyCommittedNotesWhileSaveIsParked(t *testing.T) {
 	})
 
 	t.Run("url-add", func(t *testing.T) {
-		s := newNotesToolSession(t)
-		s.stateDir = t.TempDir()
-		if _, err := s.SetHumanNote("seed-human", "committed human note"); err != nil {
-			t.Fatal(err)
-		}
+		s := newCommittedNotesSession(t)
 		committed, _, err := s.mutateSessionURLAddSerialized("https://committed.test/committed", "committed")
 		if err != nil {
 			t.Fatal(err)
 		}
 		drainNotesEvents(s)
 		want := notesCut{human: "committed human note", urls: []schema.SessionURL{committed}}
-		release := parkNotesSave(t, s, func(s *Session) error {
+		release := parkNotesSave(t, &s.cfg.testOnly.notesAutoSaveFault, func() error {
 			_, _, err := s.mutateSessionURLAddSerialized("https://tentative.test/tentative", "tentative")
 			return err
 		})
@@ -263,11 +216,7 @@ func TestReadersSeeOnlyCommittedNotesWhileSaveIsParked(t *testing.T) {
 	})
 
 	t.Run("url-remove", func(t *testing.T) {
-		s := newNotesToolSession(t)
-		s.stateDir = t.TempDir()
-		if _, err := s.SetHumanNote("seed-human", "committed human note"); err != nil {
-			t.Fatal(err)
-		}
+		s := newCommittedNotesSession(t)
 		keep, _, err := s.mutateSessionURLAddSerialized("https://committed.test/keep", "keep")
 		if err != nil {
 			t.Fatal(err)
@@ -278,7 +227,7 @@ func TestReadersSeeOnlyCommittedNotesWhileSaveIsParked(t *testing.T) {
 		}
 		drainNotesEvents(s)
 		want := notesCut{human: "committed human note", urls: []schema.SessionURL{keep, doomed}}
-		release := parkNotesSave(t, s, func(s *Session) error {
+		release := parkNotesSave(t, &s.cfg.testOnly.notesAutoSaveFault, func() error {
 			removed, _, err := s.mutateSessionURLRemoveSerialized(doomed.ID)
 			if err == nil && !removed {
 				return errors.New("parked removal did not remove the entry")
@@ -297,23 +246,15 @@ func TestReadersSeeOnlyCommittedNotesWhileSaveIsParked(t *testing.T) {
 		assertNotesSaveRejected(t, s, mutationErr, want)
 	})
 
-	// The human note does not ride the metadata save: its durability point is
-	// the mutation store's effect-snapshot write, so it needs its own parked
-	// case. Without it the committed-cut guarantee for the one field whose
-	// authority is the journal went unexercised (roborev's review asked for
-	// exactly this subtest).
+	// The human note commits at the journal's effect-snapshot rename.
 	t.Run("human-note", func(t *testing.T) {
-		// The durable harness is required here: the human note's durability
-		// point is the mutation store's filesystem write, and only a store built
-		// over the real filesystem reaches it (the same harness
-		// TestNotesPersistenceFailureBlocksSuccessJournal uses for this path).
 		s := newDurableHumanNoteSession(t)
 		if _, err := s.SetHumanNote("seed-human", "committed human note"); err != nil {
 			t.Fatal(err)
 		}
 		drainNotesEvents(s)
 		want := notesCut{human: "committed human note"}
-		release := parkHumanNoteSave(t, s, func(s *Session) error {
+		release := parkNotesSave(t, &s.clientMutations.Faults.BeforeEffectSnapshotRename, func() error {
 			_, err := s.SetHumanNote("tentative-human", "tentative human note")
 			return err
 		})
@@ -332,90 +273,30 @@ func TestReadersSeeOnlyCommittedNotesWhileSaveIsParked(t *testing.T) {
 		mutationErr := release(errParkedNotesSave)
 		assertNotesCutCommitted(t, "Meta() while the human-note save was parked", meta, want)
 		assertNotesCutCommitted(t, "notesSnapshotAll() while the human-note save was parked", snapshot, want)
-		assertHumanNoteSaveRejected(t, s, mutationErr, want)
+		wire, ok := errors.AsType[appwire.WireError](mutationErr)
+		data, hasData := appwire.ErrorDataOf(wire.Data)
+		if !ok || wire.Code != appwire.CodeInternalError || !hasData || data.MutationOutcome != appwire.MutationOutcomeUnknown || data.ClientMutationID != "tentative-human" {
+			t.Errorf("parked human-note mutation error = %+v, want an uncertain save", mutationErr)
+		}
+		if canonical, _ := s.notesSnapshot(); canonical != want.human {
+			t.Errorf("canonical human note after rejected save = %q, want %q", canonical, want.human)
+		}
+		assertNotesRollback(t, s, want)
 	})
 }
 
-// assertHumanNoteSaveRejected mirrors assertNotesSaveRejected for the human-note
-// path: SetHumanNote normalizes its error into a wire error, so the injected
-// failure survives as text rather than identity, and the live agent-note and URL
-// assertions the shared helper makes do not apply to a mutation that only owns
-// the human note.
-func assertHumanNoteSaveRejected(t *testing.T, s *Session, mutationErr error, want notesCut) {
-	t.Helper()
-	if mutationErr == nil || !strings.Contains(mutationErr.Error(), errParkedNotesSave.Error()) {
-		t.Errorf("parked human-note mutation error = %v, want the injected save failure", mutationErr)
-	}
-	if canonical, _ := s.notesSnapshot(); canonical != want.human {
-		t.Errorf("canonical human note after rejected save = %q, want %q", canonical, want.human)
-	}
-	meta, snapshot, _ := readNotesReaders(t, s)
-	assertNotesCutCommitted(t, "Meta() after rejected human-note save", meta, want)
-	assertNotesCutCommitted(t, "notesSnapshotAll() after rejected human-note save", snapshot, want)
-	for {
-		select {
-		case ev := <-s.Events():
-			if ev.Kind == events.EventNotesUpdated || ev.Kind == events.EventUrlsUpdated {
-				t.Errorf("rejected human-note save emitted %s: %+v", ev.Kind, ev.Data)
-			}
-		default:
-			return
-		}
-	}
-}
-
-// parkHumanNoteSave parks a human-note mutation inside the mutation store's
-// effect-snapshot write, which is that path's durability point, and mirrors
-// parkNotesSave's contract: the returned release runs the write with faultErr
-// and returns the mutation's error, idempotently and again from t.Cleanup so a
-// failing read can never strand the goroutine.
-func parkHumanNoteSave(t *testing.T, s *Session, mutate func(*Session) error) func(error) error {
-	t.Helper()
-	entered := make(chan struct{})
-	releaseCh := make(chan error, 1)
-	var signaled sync.Once
-	s.clientMutations.Faults.BeforeEffectSnapshotRename = func() error {
-		signaled.Do(func() { close(entered) })
-		return <-releaseCh
-	}
-	done := make(chan error, 1)
-	go func() { done <- mutate(s) }()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		s.clientMutations.Faults.BeforeEffectSnapshotRename = nil
-		close(releaseCh)
-		<-done
-		t.Fatalf("human-note mutation never reached its snapshot write")
-	}
-	var (
-		releaseOnce sync.Once
-		releaseErr  error
-	)
-	release := func(faultErr error) error {
-		releaseOnce.Do(func() {
-			s.clientMutations.Faults.BeforeEffectSnapshotRename = nil
-			releaseCh <- faultErr
-			releaseErr = <-done
-		})
-		return releaseErr
-	}
-	t.Cleanup(func() { release(errParkedNotesSave) })
-	return release
-}
-
-// runParkedAtomicCut seeds an already-projected notes state, parks mutate in
+// runParkedAtomicCut starts with an already-projected notes state, parks mutate in
 // its metadata save, and returns the projection cut before the mutation, the
 // cut read while the save was parked, and the cut after the save committed.
 // It fails the test when the parked cut is not the whole previous tuple: the
 // reader must see either all of the old state or all of the new state.
-func runParkedAtomicCut(t *testing.T, s *Session, mutate func(*Session) error) (previous, parked, advanced notesProjectionCut) {
+func runParkedAtomicCut(t *testing.T, s *Session, mutate func() error) (previous, parked, advanced notesProjectionCut) {
 	t.Helper()
 	previous = readNotesProjectionCut(s)
 	if !previous.everProjected {
 		t.Fatalf("seed did not project notes context; previous cut = %s", previous)
 	}
-	release := parkNotesSave(t, s, mutate)
+	release := parkNotesSave(t, &s.cfg.testOnly.notesAutoSaveFault, mutate)
 	parked = readNotesProjectionCut(s)
 	mutationErr := release(nil)
 	if mutationErr != nil {
@@ -431,20 +312,11 @@ func runParkedAtomicCut(t *testing.T, s *Session, mutate func(*Session) error) (
 	return previous, parked, advanced
 }
 
-// TestNotesProjectionSnapshotIsOneAtomicCut is the item-9 discriminator: the
-// (human note, agent note, URL list, notesEverProjected) tuple a reader takes
-// from notesProjectionSnapshot must be one committed cut. While a mutation is
-// parked in its metadata save the tuple must equal the previous cut as a
-// whole; after the save commits it must advance as a whole.
 func TestNotesProjectionSnapshotIsOneAtomicCut(t *testing.T) {
 	t.Parallel()
 	seed := func(t *testing.T) *Session {
 		t.Helper()
-		s := newNotesToolSession(t)
-		s.stateDir = t.TempDir()
-		if _, err := s.SetHumanNote("seed-human", "committed human note"); err != nil {
-			t.Fatal(err)
-		}
+		s := newCommittedNotesSession(t)
 		if _, _, _, _, err := s.mutateAgentNoteSerialized("committed agent note"); err != nil {
 			t.Fatal(err)
 		}
@@ -460,7 +332,7 @@ func TestNotesProjectionSnapshotIsOneAtomicCut(t *testing.T) {
 
 	t.Run("agent-note", func(t *testing.T) {
 		s := seed(t)
-		previous, _, advanced := runParkedAtomicCut(t, s, func(s *Session) error {
+		previous, _, advanced := runParkedAtomicCut(t, s, func() error {
 			_, _, _, _, err := s.mutateAgentNoteSerialized("tentative agent note")
 			return err
 		})
@@ -473,7 +345,7 @@ func TestNotesProjectionSnapshotIsOneAtomicCut(t *testing.T) {
 
 	t.Run("url-add", func(t *testing.T) {
 		s := seed(t)
-		previous, _, advanced := runParkedAtomicCut(t, s, func(s *Session) error {
+		previous, _, advanced := runParkedAtomicCut(t, s, func() error {
 			_, _, err := s.mutateSessionURLAddSerialized("https://tentative.test/added", "added")
 			return err
 		})
@@ -497,14 +369,10 @@ func TestNotesProjectionSnapshotIsOneAtomicCut(t *testing.T) {
 // metadata save, and a reader that observed it would keep it even if that save
 // failed. The mutators hold notesUpdateMu across that window and this call site
 // holds it too, but the property is pinned at the store level so a future caller
-// without the lock cannot reintroduce the leak (roborev's ninth round).
+// without the lock cannot reintroduce the leak.
 func TestNotesProjectionPublishesTheCommittedCutNotTheStagingStore(t *testing.T) {
 	t.Parallel()
-	s := newNotesToolSession(t)
-	s.stateDir = t.TempDir()
-	if _, err := s.SetHumanNote("seed-human", "committed human note"); err != nil {
-		t.Fatal(err)
-	}
+	s := newCommittedNotesSession(t)
 	if _, _, _, _, err := s.mutateAgentNoteSerialized("committed agent note"); err != nil {
 		t.Fatal(err)
 	}
@@ -526,5 +394,143 @@ func TestNotesProjectionPublishesTheCommittedCutNotTheStagingStore(t *testing.T)
 	}
 	if !everProjected {
 		t.Fatalf("published cut lost the ever-projected transition")
+	}
+}
+
+// notesRenameFailureFS fails only the mutation's metadata rename. All reads,
+// temp writes, the concurrent autosave rename, and reload use the real disk.
+// before, when set, runs ahead of every rename decision: the save holds no
+// session lock there, so a test can stage what a concurrent publication does
+// in that window.
+type notesRenameFailureFS struct {
+	afero.Fs
+	fail   bool
+	err    error
+	before func()
+}
+
+func (fs *notesRenameFailureFS) Rename(old, newPath string) error {
+	if fs.before != nil {
+		fs.before()
+	}
+	if fs.fail {
+		return fs.err
+	}
+	return fs.Fs.Rename(old, newPath)
+}
+
+func TestNotesMetadataFailureCannotEscapeAutosave(t *testing.T) {
+	t.Parallel()
+	for _, operation := range []string{"agent-note", "url-add", "url-remove", "url-rpc-remove"} {
+		t.Run(operation, func(t *testing.T) {
+			s := newNotesToolSession(t)
+			s.stateDir = t.TempDir()
+			s.setAgentNote("committed note")
+			entry, err := s.addSessionURL("https://example.com/committed", "committed label")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.ensureClientMutationStore(); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.autoSaveMeta(); err != nil {
+				t.Fatal(err)
+			}
+			before, err := schema.LoadSessionMeta(s.stateDir, s.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			failure := errors.New("metadata rename rejected")
+			fs := &notesRenameFailureFS{Fs: afero.NewOsFs(), err: failure}
+			s.cfg.testOnly.metaFS = fs
+
+			var mutate func() error
+			var frame string
+			switch operation {
+			case "agent-note":
+				frame = "mutateAgentNoteSerialized"
+				mutate = func() error {
+					_, _, _, _, err := s.mutateAgentNoteSerialized("rejected note")
+					return err
+				}
+			case "url-add":
+				frame = "mutateSessionURLAddSerialized"
+				mutate = func() error {
+					_, _, err := s.mutateSessionURLAddSerialized("https://example.com/rejected", "rejected label")
+					return err
+				}
+			case "url-remove":
+				frame = "mutateSessionURLRemoveSerialized"
+				mutate = func() error {
+					_, _, err := s.mutateSessionURLRemoveSerialized(entry.ID)
+					return err
+				}
+			case "url-rpc-remove":
+				frame = "RemoveSessionURL"
+				mutate = func() error {
+					_, err := s.RemoveSessionURL("rejected-removal", entry.ID)
+					return err
+				}
+			}
+
+			// Hold the autosave serializer before its snapshot. The mutation
+			// cannot stage tentative state until it acquires this lock.
+			s.metaSaveMu.Lock()
+			mutationDone := make(chan error, 1)
+			go func() { mutationDone <- mutate() }()
+			release := sync.OnceValue(func() error {
+				s.metaSaveMu.Unlock()
+				return <-mutationDone
+			})
+			defer release()
+			testwait.UntilSeen(t, "mutation to park on autosave serializer", func() (bool, string) {
+				dump := goroutineDump()
+				for g := range strings.SplitSeq(dump, "\n\ngoroutine ") {
+					if !strings.Contains(g, "created by primeradiant.com/evener/agent.TestNotesMetadataFailureCannotEscapeAutosave.") {
+						continue
+					}
+					lines := strings.Split(g, "\n")
+					for i, line := range lines {
+						// The caller right after the lock wrapper distinguishes
+						// metaSaveMu from a nested s.mu wait while reading or
+						// mutating the store. The wrapper's own frame sits between.
+						if !strings.HasPrefix(line, "sync.(*Mutex).Lock(") {
+							continue
+						}
+						caller := i + 2
+						for caller < len(lines) && strings.HasPrefix(lines[caller], "primeradiant.com/evener/agent.(*tracedMutex).") {
+							caller += 2
+						}
+						if caller < len(lines) && strings.HasPrefix(lines[caller], "primeradiant.com/evener/agent.(*Session)."+frame+"(") {
+							return true, ""
+						}
+					}
+				}
+				return false, dump
+			})
+			// Autosave must write only committed state to disk.
+			autosaveErr := s.autoSaveMetaLocked()
+			fs.fail = true
+			mutationErr := release()
+			fs.fail = false
+			if autosaveErr != nil {
+				t.Fatalf("concurrent autosave: %v", autosaveErr)
+			}
+			if !errors.Is(mutationErr, failure) {
+				t.Fatalf("mutation error = %v, want Rename failure", mutationErr)
+			}
+			_, liveNote, liveURLs := s.notesSnapshotAll()
+			if liveNote != before.AgentNote || !reflect.DeepEqual(liveURLs, before.SessionURLs) {
+				t.Fatalf("live rollback: note %q, URLs %+v; want note %q, URLs %+v", liveNote, liveURLs, before.AgentNote, before.SessionURLs)
+			}
+			assertNoNotesUpdates(t, s)
+			reloaded, err := schema.LoadSessionMeta(s.stateDir, s.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reloaded.AgentNote != before.AgentNote || !reflect.DeepEqual(reloaded.SessionURLs, before.SessionURLs) {
+				t.Fatalf("rejected mutation escaped autosave: disk note %q, URLs %+v; rolled-back note %q, URLs %+v", reloaded.AgentNote, reloaded.SessionURLs, liveNote, liveURLs)
+			}
+		})
 	}
 }

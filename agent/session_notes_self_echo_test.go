@@ -1,19 +1,18 @@
 package agent
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/internal/model/replay"
-	"primeradiant.com/evener/agent/transcript/transcripttest"
-
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/model"
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
@@ -54,11 +53,28 @@ func hasToolResultNamed(msgs []llm.Message, name string) bool {
 	return false
 }
 
-func newResponsesAnchorTurn(suffix string, call llm.ToolCallData) schema.Turn {
-	turn := schema.NewTurn(schema.TurnAssistant, llm.Message{
-		Role:    llm.RoleAssistant,
-		Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
-	})
+func agentNoteCall(note string) llm.ToolCallData {
+	args, _ := json.Marshal(map[string]string{"content": note})
+	return llm.ToolCallData{ID: "call-1", Name: "notes_agent_set", Arguments: args}
+}
+
+func appendAgentNoteRound(t *testing.T, s *Session, note, anchor string) {
+	t.Helper()
+	call := agentNoteCall(note)
+	message := agenttest.ToolCallResponse(call).Message
+	if anchor == "" {
+		s.appendTurn(schema.TurnAssistant, message)
+	} else {
+		s.mu.Lock()
+		s.history = append(s.history, newResponsesAnchorTurn(anchor, message))
+		s.mu.Unlock()
+	}
+	out := notesToolExec(t.Context(), t, s, call.ID, call.Name, map[string]any{"content": note})
+	s.appendTurn(schema.TurnToolResults, llm.ToolResultNamed(call.ID, call.Name, out, false))
+}
+
+func newResponsesAnchorTurn(suffix string, message llm.Message) schema.Turn {
+	turn := schema.NewTurn(schema.TurnAssistant, message)
 	turn.ResponseID = "resp_anchor_" + suffix
 	turn.ResponseIDHash = "hash_anchor_" + suffix
 	turn.ResponseEndpoint = "responses"
@@ -78,93 +94,41 @@ func TestAgentNotesAndURLToolsKeepTranscriptRowWhileSuppressingModelSelfEcho(t *
 		labelSentinel     = "opaque-label-702"
 	)
 
-	adapter := newFakeAdapter("openai", func(_ llm.Request) llm.Response {
+	var s *Session
+	c, adapter := agenttest.OpenAIClient(func(_ llm.Request) llm.Response {
 		args, _ := json.Marshal(map[string]any{"content": agentNoteSentinel, "intent": "setting agent note"})
-		return llm.Response{
-			Message: llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{{
-					Kind: llm.ContentToolCall,
-					ToolCall: &llm.ToolCallData{
-						ID:        "call-note-1",
-						Name:      "notes_agent_set",
-						Arguments: args,
-					},
-				}},
-			},
-		}
+		return agenttest.ToolCallResponse(llm.ToolCallData{ID: "call-note-1", Name: "notes_agent_set", Arguments: args})
 	}, func(_ llm.Request) llm.Response {
 		args, _ := json.Marshal(map[string]any{"url": urlSentinel, "label": labelSentinel, "intent": "adding url"})
-		return llm.Response{
-			Message: llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{{
-					Kind: llm.ContentToolCall,
-					ToolCall: &llm.ToolCallData{
-						ID:        "call-url-add-2",
-						Name:      "urls_add",
-						Arguments: args,
-					},
-				}},
-			},
-		}
+		return agenttest.ToolCallResponse(llm.ToolCallData{ID: "call-url-add-2", Name: "urls_add", Arguments: args})
 	}, func(req llm.Request) llm.Response {
 		var addedID string
 		for _, m := range req.Messages {
 			for _, p := range m.Content {
 				if p.Kind == llm.ContentToolResult && p.ToolResult != nil && p.ToolResult.Name == "urls_add" {
 					text, _ := p.ToolResult.Content.(string)
-					addedID = notesLinkIDFromOutput(text)
+					if urls := s.Meta().SessionURLs; len(urls) == 1 && strings.Contains(text, urls[0].ID) {
+						addedID = urls[0].ID
+					}
 				}
 			}
 		}
 		args, _ := json.Marshal(map[string]any{"id": addedID, "intent": "removing url"})
-		return llm.Response{
-			Message: llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{{
-					Kind: llm.ContentToolCall,
-					ToolCall: &llm.ToolCallData{
-						ID:        "call-url-rm-3",
-						Name:      "urls_remove",
-						Arguments: args,
-					},
-				}},
-			},
-		}
+		return agenttest.ToolCallResponse(llm.ToolCallData{ID: "call-url-rm-3", Name: "urls_remove", Arguments: args})
 	}, func(_ llm.Request) llm.Response {
-		args, _ := json.Marshal(map[string]any{
-			"content": "done",
-			"next":    "send_and_end_turn",
-			"output":  map[string]any{"message": "", "data": map[string]any{}, "artifacts": []any{}},
-			"intent":  "finishing turn",
-		})
-		return llm.Response{
-			Message: llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{{
-					Kind: llm.ContentToolCall,
-					ToolCall: &llm.ToolCallData{
-						ID:        "call-comm-4",
-						Name:      "communicate",
-						Arguments: args,
-					},
-				}},
-			},
-		}
+		return agenttest.ToolCallResponse(agenttest.CommunicateCall("call-comm-4", "done"))
 	})
 
-	c := llm.NewClient()
-	c.Register(adapter)
 	s, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{StateDir: stateDir})
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
+	t.Cleanup(s.Close)
 	s.mu.Lock()
 	s.naming.set = true
 	s.mu.Unlock()
 
-	if _, err := s.ProcessInput(context.Background(), "start", nil); err != nil {
+	if _, err := s.ProcessInput(t.Context(), "start", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
 	requests := adapter.Requests()
@@ -174,9 +138,7 @@ func TestAgentNotesAndURLToolsKeepTranscriptRowWhileSuppressingModelSelfEcho(t *
 
 	// 1. s.history and the persisted transcript must retain all 3 TurnNotesContext turns,
 	// and apptranscript.ProjectTurn must project each one to ThreadItemEventKindNotesContext.
-	s.mu.Lock()
-	histCopy := append([]schema.Turn(nil), s.history...)
-	s.mu.Unlock()
+	histCopy := residentHistoryCopy(s)
 	// A turn past the preserve tail carries a stub between turns, so the
 	// projection below reads the history hydrated.
 	histCopy = s.hydration.HydrateTurnsBestEffort(s.TranscriptPath(), s.stateDir, histCopy)
@@ -218,12 +180,12 @@ func TestAgentNotesAndURLToolsKeepTranscriptRowWhileSuppressingModelSelfEcho(t *
 	// 2. Provider requests in rounds 2, 3, and 4 must carry the tool calls/results
 	// while omitting the self-echoed <shared-notes> user messages.
 	for rIdx := 1; rIdx < len(requests); rIdx++ {
-		userTexts := strings.Join(userRoleTextMessages(requests[rIdx].Messages), "\n")
-		if strings.Contains(userTexts, "opaque-agent-note-701") {
-			t.Fatalf("round %d request user messages echoed agent note:\n%s", rIdx+1, userTexts)
+		req := requests[rIdx]
+		if agenttest.RequestContainsUserMarker(req, "opaque-agent-note-701") {
+			t.Fatalf("round %d request user messages echoed agent note:\n%+v", rIdx+1, req.Messages)
 		}
-		if strings.Contains(userTexts, urlSentinel) {
-			t.Fatalf("round %d request user messages echoed agent URL:\n%s", rIdx+1, userTexts)
+		if agenttest.RequestContainsUserMarker(req, urlSentinel) {
+			t.Fatalf("round %d request user messages echoed agent URL:\n%+v", rIdx+1, req.Messages)
 		}
 	}
 	if !hasToolCallNamed(requests[3].Messages, "notes_agent_set") || !hasToolResultNamed(requests[3].Messages, "notes_agent_set") {
@@ -231,21 +193,9 @@ func TestAgentNotesAndURLToolsKeepTranscriptRowWhileSuppressingModelSelfEcho(t *
 	}
 }
 
-// notesLinkIDFromOutput reads the entry id back out of a urls_add tool output
-// line the way the model does before it calls urls_remove.
-func notesLinkIDFromOutput(text string) string {
-	line := strings.TrimSpace(text)
-	idx := strings.LastIndex(line, " [id: ")
-	if idx < 0 || !strings.HasSuffix(line, "]") {
-		return ""
-	}
-	return line[idx+len(" [id: ") : len(line)-1]
-}
-
 func TestAgentNotesSelfEchoSuppressedInResponsesDeltaWithPriorHumanNote(t *testing.T) {
 	t.Parallel()
 	s := newNotesToolSession(t)
-	defer s.Close()
 
 	if _, err := s.SetHumanNote("human-seed", "opaque-human-703"); err != nil {
 		t.Fatalf("SetHumanNote: %v", err)
@@ -254,30 +204,10 @@ func TestAgentNotesSelfEchoSuppressedInResponsesDeltaWithPriorHumanNote(t *testi
 
 	s.appendTurn(schema.TurnUserInput, llm.User("go"))
 
-	args, _ := json.Marshal(map[string]any{"content": "opaque-agent-704"})
-	call := llm.ToolCallData{ID: "call-1", Name: "notes_agent_set", Arguments: args}
-	assistantTurn := newResponsesAnchorTurn("1", call)
-	s.mu.Lock()
-	s.history = append(s.history, assistantTurn)
-	s.mu.Unlock()
-
-	out := notesToolExec(context.Background(), t, s, "call-1", "notes_agent_set", map[string]any{"content": "opaque-agent-704"})
-	s.appendTurn(schema.TurnToolResults, llm.Message{
-		Role: llm.RoleTool,
-		Content: []llm.ContentPart{{
-			Kind: llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{
-				ToolCallID: "call-1",
-				Name:       "notes_agent_set",
-				Content:    out,
-			},
-		}},
-	})
+	appendAgentNoteRound(t, s, "opaque-agent-704", "1")
 	s.maybeAppendNotesContext()
 
-	s.mu.Lock()
-	hist := append([]schema.Turn(nil), s.history...)
-	s.mu.Unlock()
+	hist := residentHistoryCopy(s)
 
 	candidate, decision := model.SelectContinuationAnchor(s.cfg.SystemPromptAsUser, hist)
 	if decision.HistoryMode != llm.HistoryModeResponsesDelta {
@@ -292,8 +222,8 @@ func TestAgentNotesSelfEchoSuppressedInResponsesDeltaWithPriorHumanNote(t *testi
 	if !hasToolResultNamed(deltaMsgs, "notes_agent_set") {
 		t.Fatalf("Responses delta messages lost notes_agent_set tool result: %+v", deltaMsgs)
 	}
-	if joined := strings.Join(userRoleTextMessages(deltaMsgs), "\n"); strings.Contains(joined, "opaque-agent-704") {
-		t.Fatalf("Responses delta messages echoed agent note:\n%s", joined)
+	if agenttest.RequestContainsUserMarker(llm.Request{Messages: deltaMsgs}, "opaque-agent-704") {
+		t.Fatalf("Responses delta messages echoed agent note:\n%+v", deltaMsgs)
 	}
 }
 
@@ -303,44 +233,22 @@ func TestConcurrentHumanNoteOrURLRemovalDuringAgentNotesRoundReachesModel(t *tes
 	t.Run("human note edit in same window", func(t *testing.T) {
 		t.Parallel()
 		s := newNotesToolSession(t)
-		defer s.Close()
 
-		args, _ := json.Marshal(map[string]any{"content": "opaque-agent-705"})
-		call := llm.ToolCallData{ID: "call-1", Name: "notes_agent_set", Arguments: args}
-		s.appendTurn(schema.TurnAssistant, llm.Message{
-			Role:    llm.RoleAssistant,
-			Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
-		})
-		out := notesToolExec(context.Background(), t, s, "call-1", "notes_agent_set", map[string]any{"content": "opaque-agent-705"})
-		s.appendTurn(schema.TurnToolResults, llm.Message{
-			Role: llm.RoleTool,
-			Content: []llm.ContentPart{{
-				Kind: llm.ContentToolResult,
-				ToolResult: &llm.ToolResultData{
-					ToolCallID: "call-1",
-					Name:       "notes_agent_set",
-					Content:    out,
-				},
-			}},
-		})
+		appendAgentNoteRound(t, s, "opaque-agent-705", "")
 		if _, err := s.SetHumanNote("h-concurrent", "opaque-human-705"); err != nil {
 			t.Fatalf("SetHumanNote: %v", err)
 		}
 		s.maybeAppendNotesContext()
 
-		s.mu.Lock()
-		msgs := replay.Expand(append([]schema.Turn(nil), s.history...), replay.Scope{})
-		s.mu.Unlock()
-		joined := strings.Join(userRoleTextMessages(msgs), "\n")
-		if !strings.Contains(joined, "opaque-human-705") || !strings.Contains(joined, "opaque-agent-705") {
-			t.Fatalf("mixed human+agent TurnNotesContext was suppressed from replay.Expand:\n%s", joined)
+		req := llm.Request{Messages: replay.Expand(residentHistoryCopy(s), replay.Scope{})}
+		if !agenttest.RequestContainsUserMarker(req, "opaque-human-705") || !agenttest.RequestContainsUserMarker(req, "opaque-agent-705") {
+			t.Fatalf("mixed human+agent TurnNotesContext was suppressed from replay.Expand:\n%+v", req.Messages)
 		}
 	})
 
 	t.Run("human url removal in same window", func(t *testing.T) {
 		t.Parallel()
 		s := newNotesToolSession(t)
-		defer s.Close()
 
 		u1, err := s.addSessionURL("https://opaque-keep-706.test/1", "keep")
 		if err != nil {
@@ -352,32 +260,13 @@ func TestConcurrentHumanNoteOrURLRemovalDuringAgentNotesRoundReachesModel(t *tes
 		}
 		s.maybeAppendNotesContext()
 
-		args, _ := json.Marshal(map[string]any{"content": "opaque-agent-706"})
-		call := llm.ToolCallData{ID: "call-1", Name: "notes_agent_set", Arguments: args}
-		asst := newResponsesAnchorTurn("706", call)
-		s.mu.Lock()
-		s.history = append(s.history, asst)
-		s.mu.Unlock()
-		out := notesToolExec(context.Background(), t, s, "call-1", "notes_agent_set", map[string]any{"content": "opaque-agent-706"})
-		s.appendTurn(schema.TurnToolResults, llm.Message{
-			Role: llm.RoleTool,
-			Content: []llm.ContentPart{{
-				Kind: llm.ContentToolResult,
-				ToolResult: &llm.ToolResultData{
-					ToolCallID: "call-1",
-					Name:       "notes_agent_set",
-					Content:    out,
-				},
-			}},
-		})
+		appendAgentNoteRound(t, s, "opaque-agent-706", "706")
 		if removed, err := s.RemoveSessionURL("u-concurrent", u2.ID); err != nil || !removed {
 			t.Fatalf("RemoveSessionURL = %v, %v; want true, nil", removed, err)
 		}
 		s.maybeAppendNotesContext()
 
-		s.mu.Lock()
-		hist := append([]schema.Turn(nil), s.history...)
-		s.mu.Unlock()
+		hist := residentHistoryCopy(s)
 		msgs := replay.Expand(hist, replay.Scope{})
 		userMsgs := userRoleTextMessages(msgs)
 		if len(userMsgs) != 2 {
@@ -401,7 +290,6 @@ func TestConcurrentHumanNoteOrURLRemovalDuringAgentNotesRoundReachesModel(t *tes
 	t.Run("human removes sole url in same window under responses delta", func(t *testing.T) {
 		t.Parallel()
 		s := newNotesToolSession(t)
-		defer s.Close()
 
 		sole, err := s.addSessionURL("https://opaque-sole-706b.test/only", "only")
 		if err != nil {
@@ -409,33 +297,13 @@ func TestConcurrentHumanNoteOrURLRemovalDuringAgentNotesRoundReachesModel(t *tes
 		}
 		s.maybeAppendNotesContext()
 
-		args, _ := json.Marshal(map[string]any{"content": "opaque-agent-706b"})
-		call := llm.ToolCallData{ID: "call-1", Name: "notes_agent_set", Arguments: args}
-		asst := newResponsesAnchorTurn("706b", call)
-		s.mu.Lock()
-		s.history = append(s.history, asst)
-		s.mu.Unlock()
-
-		out := notesToolExec(context.Background(), t, s, "call-1", "notes_agent_set", map[string]any{"content": "opaque-agent-706b"})
-		s.appendTurn(schema.TurnToolResults, llm.Message{
-			Role: llm.RoleTool,
-			Content: []llm.ContentPart{{
-				Kind: llm.ContentToolResult,
-				ToolResult: &llm.ToolResultData{
-					ToolCallID: "call-1",
-					Name:       "notes_agent_set",
-					Content:    out,
-				},
-			}},
-		})
+		appendAgentNoteRound(t, s, "opaque-agent-706b", "706b")
 		if removed, err := s.RemoveSessionURL("u-sole", sole.ID); err != nil || !removed {
 			t.Fatalf("RemoveSessionURL = %v, %v; want true, nil", removed, err)
 		}
 		s.maybeAppendNotesContext()
 
-		s.mu.Lock()
-		hist := append([]schema.Turn(nil), s.history...)
-		s.mu.Unlock()
+		hist := residentHistoryCopy(s)
 		candidate, decision := model.SelectContinuationAnchor(s.cfg.SystemPromptAsUser, hist)
 		if decision.HistoryMode != llm.HistoryModeResponsesDelta {
 			t.Fatalf("Continuation decision = %+v, want HistoryModeResponsesDelta", decision)
@@ -454,34 +322,14 @@ func TestNotesSelfEchoReprojectsAfterCompactionIncludingPreservedTail(t *testing
 	t.Run("compaction after self-echo round", func(t *testing.T) {
 		t.Parallel()
 		s := newNotesToolSession(t)
-		defer s.Close()
 
-		args, _ := json.Marshal(map[string]any{"content": "opaque-agent-707"})
-		call := llm.ToolCallData{ID: "call-1", Name: "notes_agent_set", Arguments: args}
-		s.appendTurn(schema.TurnAssistant, llm.Message{
-			Role:    llm.RoleAssistant,
-			Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
-		})
-		out := notesToolExec(context.Background(), t, s, "call-1", "notes_agent_set", map[string]any{"content": "opaque-agent-707"})
-		s.appendTurn(schema.TurnToolResults, llm.Message{
-			Role: llm.RoleTool,
-			Content: []llm.ContentPart{{
-				Kind: llm.ContentToolResult,
-				ToolResult: &llm.ToolResultData{
-					ToolCallID: "call-1",
-					Name:       "notes_agent_set",
-					Content:    out,
-				},
-			}},
-		})
+		appendAgentNoteRound(t, s, "opaque-agent-707", "")
 		s.maybeAppendNotesContext()
 
 		// Before compaction, the self-echo is suppressed.
-		s.mu.Lock()
-		preMsgs := replay.Expand(append([]schema.Turn(nil), s.history...), replay.Scope{})
-		s.mu.Unlock()
-		if joined := strings.Join(userRoleTextMessages(preMsgs), "\n"); strings.Contains(joined, "opaque-agent-707") {
-			t.Fatalf("pre-compaction replay.Expand echoed agent note:\n%s", joined)
+		preMsgs := replay.Expand(residentHistoryCopy(s), replay.Scope{})
+		if agenttest.RequestContainsUserMarker(llm.Request{Messages: preMsgs}, "opaque-agent-707") {
+			t.Fatalf("pre-compaction replay.Expand echoed agent note:\n%+v", preMsgs)
 		}
 
 		// Compaction folds history into TurnSummary and resets notes projection.
@@ -496,37 +344,21 @@ func TestNotesSelfEchoReprojectsAfterCompactionIncludingPreservedTail(t *testing
 		if err != nil {
 			t.Fatalf("prepareModelRequestWithError: %v", err)
 		}
-		joined := strings.Join(userRoleTextMessages(req.Messages), "\n")
-		if !strings.Contains(joined, "opaque-agent-707") {
-			t.Fatalf("post-compaction request omitted re-projected agent note:\n%s", joined)
+		if !agenttest.RequestContainsUserMarker(req, "opaque-agent-707") {
+			t.Fatalf("post-compaction request omitted re-projected agent note:\n%+v", req.Messages)
 		}
 	})
 
 	t.Run("compaction with pre-compaction tool round in PreserveRecentTurns tail", func(t *testing.T) {
 		t.Parallel()
 		s := newNotesToolSession(t)
-		defer s.Close()
 
 		t0 := time.Now().UTC().Add(-2 * time.Minute)
-		args, _ := json.Marshal(map[string]any{"content": "opaque-agent-708"})
-		call := llm.ToolCallData{ID: "call-1", Name: "notes_agent_set", Arguments: args}
-		asst := schema.NewTurn(schema.TurnAssistant, llm.Message{
-			Role:    llm.RoleAssistant,
-			Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
-		})
+		call := agentNoteCall("opaque-agent-708")
+		asst := schema.NewTurn(schema.TurnAssistant, agenttest.ToolCallResponse(call).Message)
 		asst.Timestamp = t0
-		out := notesToolExec(context.Background(), t, s, "call-1", "notes_agent_set", map[string]any{"content": "opaque-agent-708"})
-		tr := schema.NewTurn(schema.TurnToolResults, llm.Message{
-			Role: llm.RoleTool,
-			Content: []llm.ContentPart{{
-				Kind: llm.ContentToolResult,
-				ToolResult: &llm.ToolResultData{
-					ToolCallID: "call-1",
-					Name:       "notes_agent_set",
-					Content:    out,
-				},
-			}},
-		})
+		out := notesToolExec(t.Context(), t, s, call.ID, call.Name, map[string]any{"content": "opaque-agent-708"})
+		tr := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed(call.ID, call.Name, out, false))
 		tr.Timestamp = t0.Add(time.Second)
 		chk := schema.NewTurn(schema.TurnCheckpoint, llm.User("checkpoint"))
 		chk.Timestamp = t0.Add(2 * time.Second)
@@ -540,12 +372,10 @@ func TestNotesSelfEchoReprojectsAfterCompactionIncludingPreservedTail(t *testing
 		s.resetNotesProjectionAfterCompaction()
 		s.maybeAppendNotesContext()
 
-		s.mu.Lock()
-		msgs := replay.Expand(append([]schema.Turn(nil), s.history...), replay.Scope{})
-		s.mu.Unlock()
-		joined := strings.Join(userRoleTextMessages(msgs), "\n")
-		if !strings.Contains(joined, "opaque-agent-708") {
-			t.Fatalf("post-compaction re-projection after preserved tail was suppressed:\n%s", joined)
+		history := residentHistoryCopy(s)
+		msgs := replay.Expand(history, replay.Scope{})
+		if !agenttest.RequestContainsUserMarker(llm.Request{Messages: msgs}, "opaque-agent-708") {
+			t.Fatalf("post-compaction re-projection after preserved tail was suppressed:\n%+v", msgs)
 		}
 
 		// Also verify the OriginalOrdinal guard when timestamps are identical.
@@ -559,12 +389,12 @@ func TestNotesSelfEchoReprojectsAfterCompactionIncludingPreservedTail(t *testing
 		trOrd.OriginalOrdinal = &ord
 		chkOrd := chk
 		chkOrd.Timestamp = sameTime
-		notesOrd := s.history[len(s.history)-1]
+		notesOrd := history[len(history)-1]
 		notesOrd.Timestamp = sameTime
 		notesOrd.OriginalOrdinal = nil
 		ordMsgs := replay.Expand([]schema.Turn{chkOrd, asstOrd, trOrd, notesOrd}, replay.Scope{})
-		if joinedOrd := strings.Join(userRoleTextMessages(ordMsgs), "\n"); !strings.Contains(joinedOrd, "opaque-agent-708") {
-			t.Fatalf("OriginalOrdinal guard failed to keep post-compaction re-projection:\n%s", joinedOrd)
+		if !agenttest.RequestContainsUserMarker(llm.Request{Messages: ordMsgs}, "opaque-agent-708") {
+			t.Fatalf("OriginalOrdinal guard failed to keep post-compaction re-projection:\n%+v", ordMsgs)
 		}
 	})
 }
@@ -572,52 +402,21 @@ func TestNotesSelfEchoReprojectsAfterCompactionIncludingPreservedTail(t *testing
 func TestNotesSelfEchoSurvivesRestoreAndForkWithoutReprojectingDuplicate(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	env := execenv.NewLocalExecutionEnvironment(t.TempDir())
-	live, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), env, SessionConfig{StateDir: stateDir})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	live := newNotesSession(t, SessionConfig{StateDir: stateDir})
 
 	live.appendTurn(schema.TurnUserInput, llm.User("start"))
-	args, _ := json.Marshal(map[string]any{"content": "opaque-agent-709"})
-	call := llm.ToolCallData{ID: "call-1", Name: "notes_agent_set", Arguments: args}
-	live.appendTurn(schema.TurnAssistant, llm.Message{
-		Role:    llm.RoleAssistant,
-		Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
-	})
-	out := notesToolExec(context.Background(), t, live, "call-1", "notes_agent_set", map[string]any{"content": "opaque-agent-709"})
-	live.appendTurn(schema.TurnToolResults, llm.Message{
-		Role: llm.RoleTool,
-		Content: []llm.ContentPart{{
-			Kind: llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{
-				ToolCallID: "call-1",
-				Name:       "notes_agent_set",
-				Content:    out,
-			},
-		}},
-	})
+	appendAgentNoteRound(t, live, "opaque-agent-709", "")
 	live.maybeAppendNotesContext()
 	meta := live.Meta()
 	live.Close()
 
-	restored, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), env, meta, stateDir)
-	if err != nil {
-		t.Fatalf("RestoreSessionFromMeta: %v", err)
-	}
-	defer restored.Close()
+	restored := resumeNotesSession(t, live, meta)
 
 	// Unchanged store after restore must not append a duplicate TurnNotesContext.
-	restored.mu.Lock()
-	beforeLen := len(restored.history)
-	restored.mu.Unlock()
+	beforeLen := len(residentHistoryCopy(restored))
 	restored.maybeAppendNotesContext()
-	restored.mu.Lock()
-	afterLen := len(restored.history)
-	restoredHist := append([]schema.Turn(nil), restored.history...)
-	restored.mu.Unlock()
+	restoredHist := residentHistoryCopy(restored)
+	afterLen := len(restoredHist)
 	if afterLen != beforeLen {
 		t.Fatalf("restored history length after maybeAppendNotesContext = %d, want %d", afterLen, beforeLen)
 	}
@@ -626,8 +425,8 @@ func TestNotesSelfEchoSurvivesRestoreAndForkWithoutReprojectingDuplicate(t *test
 	if !hasToolCallNamed(restoredMsgs, "notes_agent_set") || !hasToolResultNamed(restoredMsgs, "notes_agent_set") {
 		t.Fatalf("restored replay.Expand lost notes_agent_set tool call or result")
 	}
-	if joined := strings.Join(userRoleTextMessages(restoredMsgs), "\n"); strings.Contains(joined, "opaque-agent-709") {
-		t.Fatalf("restored replay.Expand echoed self-authored agent note in user message:\n%s", joined)
+	if agenttest.RequestContainsUserMarker(llm.Request{Messages: restoredMsgs}, "opaque-agent-709") {
+		t.Fatalf("restored replay.Expand echoed self-authored agent note in user message:\n%+v", restoredMsgs)
 	}
 
 	// Verify fork_context path (escapeInheritedHistory) suppresses the self-echo too.
@@ -637,7 +436,7 @@ func TestNotesSelfEchoSurvivesRestoreAndForkWithoutReprojectingDuplicate(t *test
 	if !hasToolCallNamed(forkMsgs, "notes_agent_set") || !hasToolResultNamed(forkMsgs, "notes_agent_set") {
 		t.Fatalf("forked replay.Expand lost notes_agent_set tool call or result")
 	}
-	if joined := strings.Join(userRoleTextMessages(forkMsgs), "\n"); strings.Contains(joined, "opaque-agent-709") {
-		t.Fatalf("forked replay.Expand echoed self-authored agent note in user message:\n%s", joined)
+	if agenttest.RequestContainsUserMarker(llm.Request{Messages: forkMsgs}, "opaque-agent-709") {
+		t.Fatalf("forked replay.Expand echoed self-authored agent note in user message:\n%+v", forkMsgs)
 	}
 }

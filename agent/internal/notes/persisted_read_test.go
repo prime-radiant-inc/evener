@@ -1,4 +1,4 @@
-package agent
+package notes_test
 
 import (
 	"fmt"
@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -19,11 +21,11 @@ func strictSnapshotJSON(sessionID, note string) string {
 
 func writeMutationSnapshotFile(t testing.TB, stateDir, sessionID, data string) {
 	t.Helper()
-	dir := filepath.Join(stateDir, "mutations")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	path := mutationstore.FilePath(stateDir, sessionID)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, sessionID+".json"), []byte(data), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -40,14 +42,14 @@ func TestReadPersistedHumanNoteMatchesStrictOnWellFormedSnapshots(t *testing.T) 
 			stateDir := t.TempDir()
 			writeMutationSnapshotFile(t, stateDir, sessionID, strictSnapshotJSON(sessionID, note))
 
-			wantNote, wantPresent, err := ReadCanonicalHumanNote(stateDir, sessionID)
+			wantNote, wantPresent, err := agent.ReadCanonicalHumanNote(stateDir, sessionID)
 			if err != nil {
 				t.Fatalf("ReadCanonicalHumanNote: %v", err)
 			}
 			if wantNote != note || !wantPresent {
 				t.Fatalf("strict fixture read = (%q, %v), want (%q, true)", wantNote, wantPresent, note)
 			}
-			gotNote, gotPresent, err := ReadPersistedHumanNote(stateDir, sessionID)
+			gotNote, gotPresent, err := agent.ReadPersistedHumanNote(stateDir, sessionID)
 			if err != nil {
 				t.Fatalf("ReadPersistedHumanNote: %v", err)
 			}
@@ -81,10 +83,10 @@ func TestReadPersistedHumanNoteReadsWhatStrictAuthorityRejects(t *testing.T) {
 			stateDir := t.TempDir()
 			writeMutationSnapshotFile(t, stateDir, sessionID, data)
 
-			if _, _, err := ReadCanonicalHumanNote(stateDir, sessionID); err == nil {
+			if _, _, err := agent.ReadCanonicalHumanNote(stateDir, sessionID); err == nil {
 				t.Fatal("strict reader accepted the fixture; the contrast needs a document it rejects")
 			}
-			note, present, err := ReadPersistedHumanNote(stateDir, sessionID)
+			note, present, err := agent.ReadPersistedHumanNote(stateDir, sessionID)
 			if err != nil {
 				t.Fatalf("light reader failed on a strict-rejected document: %v", err)
 			}
@@ -102,7 +104,7 @@ func TestReadPersistedHumanNoteAbsentAndMalformed(t *testing.T) {
 	t.Parallel()
 	sessionID := identifier.MustNewSessionID()
 	t.Run("absent file", func(t *testing.T) {
-		note, present, err := ReadPersistedHumanNote(t.TempDir(), sessionID)
+		note, present, err := agent.ReadPersistedHumanNote(t.TempDir(), sessionID)
 		if err != nil || present || note != "" {
 			t.Fatalf("absent file = (%q, %v, %v), want (\"\", false, nil)", note, present, err)
 		}
@@ -111,7 +113,7 @@ func TestReadPersistedHumanNoteAbsentAndMalformed(t *testing.T) {
 		stateDir := t.TempDir()
 		data := strings.Replace(strictSnapshotJSON(sessionID, "unused"), `"human_note":"unused",`, "", 1)
 		writeMutationSnapshotFile(t, stateDir, sessionID, data)
-		note, present, err := ReadPersistedHumanNote(stateDir, sessionID)
+		note, present, err := agent.ReadPersistedHumanNote(stateDir, sessionID)
 		if err != nil || present || note != "" {
 			t.Fatalf("absent field = (%q, %v, %v), want (\"\", false, nil)", note, present, err)
 		}
@@ -120,7 +122,7 @@ func TestReadPersistedHumanNoteAbsentAndMalformed(t *testing.T) {
 		stateDir := t.TempDir()
 		data := strings.Replace(strictSnapshotJSON(sessionID, "unused"), `"human_note":"unused"`, `"human_note":null`, 1)
 		writeMutationSnapshotFile(t, stateDir, sessionID, data)
-		note, present, err := ReadPersistedHumanNote(stateDir, sessionID)
+		note, present, err := agent.ReadPersistedHumanNote(stateDir, sessionID)
 		if err != nil || present || note != "" {
 			t.Fatalf("null field = (%q, %v, %v), want (\"\", false, nil)", note, present, err)
 		}
@@ -128,14 +130,13 @@ func TestReadPersistedHumanNoteAbsentAndMalformed(t *testing.T) {
 	// Absence is decided by the key's bytes, not by the document's validity: a
 	// document that never spells the key cannot carry a note, so the roster gets
 	// "no canonical note" without the reader walking the journal behind the
-	// missing field (roborev's review asked for exactly that, because the roster
-	// reads one document per past entry). A document that does carry the key but
+	// missing field. A document that does carry the key but
 	// cannot be parsed at or before the value stays an error, since there the
 	// reader cannot tell whether a note was meant to be there.
 	t.Run("keyless malformed document", func(t *testing.T) {
 		stateDir := t.TempDir()
 		writeMutationSnapshotFile(t, stateDir, sessionID, "{ this is not a decodable snapshot")
-		note, present, err := ReadPersistedHumanNote(stateDir, sessionID)
+		note, present, err := agent.ReadPersistedHumanNote(stateDir, sessionID)
 		if err != nil || present || note != "" {
 			t.Fatalf("keyless malformed document = (%q, %v, %v), want (\"\", false, nil)", note, present, err)
 		}
@@ -143,7 +144,7 @@ func TestReadPersistedHumanNoteAbsentAndMalformed(t *testing.T) {
 	t.Run("keyless non-object document", func(t *testing.T) {
 		stateDir := t.TempDir()
 		writeMutationSnapshotFile(t, stateDir, sessionID, `[]`)
-		note, present, err := ReadPersistedHumanNote(stateDir, sessionID)
+		note, present, err := agent.ReadPersistedHumanNote(stateDir, sessionID)
 		if err != nil || present || note != "" {
 			t.Fatalf("keyless non-object document = (%q, %v, %v), want (\"\", false, nil)", note, present, err)
 		}
@@ -151,7 +152,7 @@ func TestReadPersistedHumanNoteAbsentAndMalformed(t *testing.T) {
 	t.Run("keyless truncated document", func(t *testing.T) {
 		stateDir := t.TempDir()
 		writeMutationSnapshotFile(t, stateDir, sessionID, `{"accepted_turns":1`)
-		note, present, err := ReadPersistedHumanNote(stateDir, sessionID)
+		note, present, err := agent.ReadPersistedHumanNote(stateDir, sessionID)
 		if err != nil || present || note != "" {
 			t.Fatalf("keyless truncated document = (%q, %v, %v), want (\"\", false, nil)", note, present, err)
 		}
@@ -159,7 +160,7 @@ func TestReadPersistedHumanNoteAbsentAndMalformed(t *testing.T) {
 	t.Run("document broken at the key", func(t *testing.T) {
 		stateDir := t.TempDir()
 		writeMutationSnapshotFile(t, stateDir, sessionID, `{"human_note"`)
-		if _, _, err := ReadPersistedHumanNote(stateDir, sessionID); err == nil {
+		if _, _, err := agent.ReadPersistedHumanNote(stateDir, sessionID); err == nil {
 			t.Fatal("document broken at the key read without error")
 		}
 	})
@@ -167,7 +168,7 @@ func TestReadPersistedHumanNoteAbsentAndMalformed(t *testing.T) {
 		stateDir := t.TempDir()
 		data := strings.Replace(strictSnapshotJSON(sessionID, "unused"), `"human_note":"unused"`, `"human_note":5`, 1)
 		writeMutationSnapshotFile(t, stateDir, sessionID, data)
-		if _, _, err := ReadPersistedHumanNote(stateDir, sessionID); err == nil {
+		if _, _, err := agent.ReadPersistedHumanNote(stateDir, sessionID); err == nil {
 			t.Fatal("non-string note read without error")
 		}
 	})
@@ -175,8 +176,7 @@ func TestReadPersistedHumanNoteAbsentAndMalformed(t *testing.T) {
 
 // The roster pays this read once per past entry, so the absent case must not
 // scale with the journal behind the missing field. This document is keyless on
-// purpose: the benchmark reads it at two journal sizes, and before the fix the
-// large case walked every value in it.
+// purpose: the benchmark reads it at two journal sizes.
 func benchmarkPersistedReadDocument(entries int) string {
 	var b strings.Builder
 	b.WriteString(`{"version":1,"session_id":"01KREINJECTIONNOTESONLY00","accepted_turns":0,"journal":{`)
@@ -199,7 +199,7 @@ func BenchmarkReadPersistedHumanNoteAbsent(b *testing.B) {
 			writeMutationSnapshotFile(b, stateDir, sessionID, data)
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				note, present, err := ReadPersistedHumanNote(stateDir, sessionID)
+				note, present, err := agent.ReadPersistedHumanNote(stateDir, sessionID)
 				if err != nil || present || note != "" {
 					b.Fatalf("light read = (%q, %v, %v), want absent", note, present, err)
 				}
@@ -211,18 +211,18 @@ func BenchmarkReadPersistedHumanNoteAbsent(b *testing.B) {
 // The absence pre-filter trusts the key's bytes, which is only sound while the
 // document carries no escapes: "\u0068uman_note" is a valid JSON spelling of the
 // same key, and the strict reader decodes it, so reporting absence there would
-// silently hide a note the authority shows (roborev's sixth round).
+// silently hide a note the authority shows.
 func TestReadPersistedHumanNoteAcceptsAnEscapedKey(t *testing.T) {
 	t.Parallel()
 	sessionID := identifier.MustNewSessionID()
 	stateDir := t.TempDir()
 	data := strings.Replace(strictSnapshotJSON(sessionID, "escaped-key note"), `"human_note"`, `"\u0068uman_note"`, 1)
 	writeMutationSnapshotFile(t, stateDir, sessionID, data)
-	if _, _, err := ReadCanonicalHumanNote(stateDir, sessionID); err != nil {
+	if _, _, err := agent.ReadCanonicalHumanNote(stateDir, sessionID); err != nil {
 		t.Fatalf("strict reader rejected the escaped-key fixture: %v", err)
 	}
 
-	note, present, err := ReadPersistedHumanNote(stateDir, sessionID)
+	note, present, err := agent.ReadPersistedHumanNote(stateDir, sessionID)
 	if err != nil || !present || note != "escaped-key note" {
 		t.Fatalf("light read = (%q, %v, %v), want the escaped-key note", note, present, err)
 	}
@@ -231,8 +231,7 @@ func TestReadPersistedHumanNoteAcceptsAnEscapedKey(t *testing.T) {
 // An escaped string in the journal is not a reason to walk it: the fast path must
 // survive documents whose payloads contain \n, \" or \u003c escapes, which is
 // most real journals. A keyless document that is broken after the key position
-// reads as absent while the fast path applies, and errors once the walk runs
-// (roborev's eleventh round).
+// reads as absent while the fast path applies, and errors once the walk runs.
 func TestReadPersistedHumanNoteKeepsFastPathForEscapedJournals(t *testing.T) {
 	t.Parallel()
 	sessionID := identifier.MustNewSessionID()
@@ -240,7 +239,7 @@ func TestReadPersistedHumanNoteKeepsFastPathForEscapedJournals(t *testing.T) {
 	const broken = `{"version":1,"accepted_turns":0,"journal":{"m1":"line1\nline2 \"quoted\" \u003ctag\u003e"`
 	writeMutationSnapshotFile(t, stateDir, sessionID, broken)
 
-	note, present, err := ReadPersistedHumanNote(stateDir, sessionID)
+	note, present, err := agent.ReadPersistedHumanNote(stateDir, sessionID)
 	if err != nil {
 		t.Fatalf("escaped keyless journal = (%q, %v, %v), want an absence, not a walk error", note, present, err)
 	}
@@ -267,7 +266,7 @@ func BenchmarkReadPersistedHumanNoteAbsentWithEscapes(b *testing.B) {
 	writeMutationSnapshotFile(b, stateDir, sessionID, data)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		note, present, err := ReadPersistedHumanNote(stateDir, sessionID)
+		note, present, err := agent.ReadPersistedHumanNote(stateDir, sessionID)
 		if err != nil || present || note != "" {
 			b.Fatalf("light read = (%q, %v, %v), want absent", note, present, err)
 		}

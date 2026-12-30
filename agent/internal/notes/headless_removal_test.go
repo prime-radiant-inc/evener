@@ -1,4 +1,4 @@
-package agent
+package notes_test
 
 import (
 	"errors"
@@ -6,10 +6,26 @@ import (
 
 	"github.com/spf13/afero"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/identifier"
 )
+
+func openHeadlessURLs(t *testing.T, stateDir string, meta *schema.SessionMeta) *agent.HeadlessClientMutationStore {
+	t.Helper()
+	store, err := agent.NewHeadlessClientMutationStore(stateDir, meta.ID, agent.HeadlessClientMutationConfig{
+		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
+			mutate(meta)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
 
 // seedInFlightURLRemove writes an IN-FLIGHT urls/remove journal record for one
 // outer client mutation ID, the shape a process leaves behind when it dies
@@ -43,19 +59,10 @@ func seedInFlightURLRemove(t *testing.T, stateDir, sessionID, outerID, entryID s
 func TestHeadlessURLRemoveTakeoverReappliesAfterCrash(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	var persisted schema.SessionMeta
+	persisted := schema.SessionMeta{ID: identifier.MustNewSessionID()}
 	persisted.SessionURLs = []schema.SessionURL{{ID: "u2", URL: "https://example.test/kept"}}
-	seedInFlightURLRemove(t, stateDir, headlessSessionID, "urls-takeover", "u1")
-
-	store, err := NewHeadlessClientMutationStore(stateDir, headlessSessionID, HeadlessClientMutationConfig{
-		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
-			mutate(&persisted)
-			return nil
-		},
-	})
-	if err != nil {
-		t.Fatalf("NewHeadlessClientMutationStore: %v", err)
-	}
+	seedInFlightURLRemove(t, stateDir, persisted.ID, "urls-takeover", "u1")
+	store := openHeadlessURLs(t, stateDir, &persisted)
 
 	removed, err := store.RemoveSessionURL("urls-takeover", "u1")
 	if err != nil || !removed {
@@ -64,7 +71,10 @@ func TestHeadlessURLRemoveTakeoverReappliesAfterCrash(t *testing.T) {
 	if len(persisted.SessionURLs) != 1 || persisted.SessionURLs[0].ID != "u2" {
 		t.Fatalf("current URL list after the takeover = %+v, want the post-removal list unchanged", persisted.SessionURLs)
 	}
-	snapshot := loadHeadlessSnapshot(t, stateDir)
+	snapshot, err := mutationstore.Load(afero.NewOsFs(), stateDir, persisted.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	record := snapshot.Journal["urls-takeover"]
 	if record.OperationState != mutationstore.OperationApplied || record.ProjectionState != appwire.MutationProjectionReflected {
 		t.Fatalf("takeover journal record = %+v, want an applied reflected removal", record)
@@ -79,13 +89,9 @@ func TestHeadlessURLRemoveTakeoverReappliesAfterCrash(t *testing.T) {
 // and the list is untouched.
 func TestHeadlessURLRemoveReusedIDWithAbsentDifferentIDConflicts(t *testing.T) {
 	t.Parallel()
-	var persisted schema.SessionMeta
-	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
-		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
-			mutate(&persisted)
-			return nil
-		},
-	})
+	stateDir := t.TempDir()
+	persisted := schema.SessionMeta{ID: identifier.MustNewSessionID()}
+	store := openHeadlessURLs(t, stateDir, &persisted)
 	persisted.SessionURLs = []schema.SessionURL{{ID: "u1", URL: "https://example.test/a"}}
 	if removed, err := store.RemoveSessionURL("urls-reuse", "u1"); err != nil || !removed {
 		t.Fatalf("first remove = %t, %v; want true, nil", removed, err)
@@ -108,7 +114,10 @@ func TestHeadlessURLRemoveReusedIDWithAbsentDifferentIDConflicts(t *testing.T) {
 	if len(persisted.SessionURLs) != 0 {
 		t.Fatalf("URL list after the conflict = %+v, want it untouched", persisted.SessionURLs)
 	}
-	snapshot := loadHeadlessSnapshot(t, stateDir)
+	snapshot, err := mutationstore.Load(afero.NewOsFs(), stateDir, persisted.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	record := snapshot.Journal["urls-reuse"]
 	if record.OperationState != mutationstore.OperationApplied {
 		t.Fatalf("journal record after the conflict = %+v, want the original applied removal", record)
@@ -129,7 +138,7 @@ func TestHeadlessURLRemoveKeepsEntryAddedOnFirstSeamCall(t *testing.T) {
 		{ID: "u2", URL: "https://example.test/kept"},
 	}
 	seamCalls := 0
-	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
+	store, err := agent.NewHeadlessClientMutationStore(t.TempDir(), identifier.MustNewSessionID(), agent.HeadlessClientMutationConfig{
 		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
 			seamCalls++
 			mutate(&persisted)
@@ -142,6 +151,9 @@ func TestHeadlessURLRemoveKeepsEntryAddedOnFirstSeamCall(t *testing.T) {
 			return nil
 		},
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	removed, err := store.RemoveSessionURL("urls-interposed", "u1")
 	if err != nil || !removed {

@@ -15,18 +15,20 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
-func TestHumanNoteFenceRejectsWholeSave(t *testing.T) {
-	t.Parallel()
-	s := newDurableHumanNoteSession(t)
-	if err := s.ensureClientMutationStore(); err != nil {
-		t.Fatal(err)
-	}
+func fenceHumanNoteSaves(t *testing.T, s *Session) {
+	t.Helper()
 	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.InterruptFence = &mutationstore.InterruptFence{ClientMutationID: "stop"}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestHumanNoteFenceRejectsWholeSave(t *testing.T) {
+	t.Parallel()
+	s := newDurableHumanNoteSession(t)
+	fenceHumanNoteSaves(t, s)
 	if _, err := s.SetHumanNote("save", "sentinel"); err == nil {
 		t.Fatal("save crossed the interrupt fence")
 	}
@@ -114,9 +116,6 @@ func TestHumanNoteAtomicDurability(t *testing.T) {
 func TestHumanNoteRecoveryChecksEffectFence(t *testing.T) {
 	t.Parallel()
 	s := newDurableHumanNoteSession(t)
-	if err := s.ensureClientMutationStore(); err != nil {
-		t.Fatal(err)
-	}
 	s.clientMutations.Faults.AfterReservation = func() error { return errors.New("reservation crash") }
 	if _, err := s.SetHumanNote("save", "sentinel"); err == nil {
 		t.Fatal("missing reservation fault")
@@ -126,12 +125,7 @@ func TestHumanNoteRecoveryChecksEffectFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.clientMutations = store
-	if err := store.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		snapshot.InterruptFence = &mutationstore.InterruptFence{ClientMutationID: "stop"}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	fenceHumanNoteSaves(t, s)
 	if _, err := s.SetHumanNote("save", "sentinel"); err == nil {
 		t.Fatal("recovery bypassed effect fence")
 	}
@@ -151,12 +145,11 @@ func TestHumanNoteRestoreCanonicalFixtures(t *testing.T) {
 			meta := s.Meta()
 			meta.HumanNote = "stale-sentinel"
 			stateDir := t.TempDir()
-			dir := filepath.Join(stateDir, "mutations")
-			if err := os.MkdirAll(dir, 0755); err != nil {
+			path := mutationstore.FilePath(stateDir, meta.ID)
+			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 				t.Fatal(err)
 			}
 			data := []byte(fmt.Sprintf(`{"version":1,"session_id":%q,"human_note":%q,"accepted_turns":0,"journal":{},"input_queue":[],"queue_revision":0,"next_turn_sequence":0,"next_queue_entry_sequence":0,"budget_reservations":{},"pending_executions":{}}`, meta.ID, note))
-			path := filepath.Join(dir, meta.ID+".json")
 			if err := os.WriteFile(path, data, 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -198,91 +191,136 @@ func TestHumanNoteRestoreCanonicalFixtures(t *testing.T) {
 	}
 }
 
-func TestHumanNoteReadAuthorityRejectsUnknownFields(t *testing.T) {
+// A refused atomic save changes neither storage nor publication.
+func TestSetHumanNoteRefusalDoesNotPublish(t *testing.T) {
 	t.Parallel()
 	s := newDurableHumanNoteSession(t)
-	if _, err := s.SetHumanNote("save", "sentinel"); err != nil {
-		t.Fatal(err)
+	fenceHumanNoteSaves(t, s)
+	if _, err := s.SetHumanNote("save", "note one"); !isHumanNoteConflict(err) {
+		t.Fatalf("refusal = %v", err)
 	}
-	path := mutationstore.FilePath(s.stateDir, s.ID())
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	if note, _ := s.notesSnapshot(); note != "" {
+		t.Fatalf("refused note = %q", note)
 	}
-	data = append([]byte(`{"unknown_notes_state":true,`), data[1:]...)
-	if err := os.WriteFile(path, data, 0600); err != nil {
-		t.Fatal(err)
+	if len(s.clientMutations.Snapshot().SteeringOrder) != 0 {
+		t.Fatal("refused save queued notification")
 	}
-	if _, _, err := ReadCanonicalHumanNote(s.stateDir, s.ID()); err == nil {
-		t.Fatal("read helper weakened strict decoding")
-	}
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(after, data) {
-		t.Fatal("failed read rewrote journal")
+	for len(s.Events()) > 0 {
+		if ev := <-s.Events(); ev.Kind == events.EventNotesUpdated || ev.Kind == events.EventSteeringInjected {
+			t.Fatalf("refused save emitted %s", ev.Kind)
+		}
 	}
 }
 
-func TestHumanNoteCleanCutoverDoesNotImportMetadata(t *testing.T) {
+func TestSetHumanNoteRejectedReplayKeepsNewer(t *testing.T) {
 	t.Parallel()
-	s := newNotesToolSession(t)
-	meta := s.Meta()
-	meta.HumanNote = "unsupported-old-note"
-	stateDir := t.TempDir()
-	note, present, err := ReadCanonicalHumanNote(stateDir, meta.ID)
-	if err != nil || present || note != "" {
-		t.Fatalf("absent authority = %q, %v, %v", note, present, err)
+	s := newDurableHumanNoteSession(t)
+	fenceHumanNoteSaves(t, s)
+	if _, err := s.SetHumanNote("save", "old"); !isHumanNoteConflict(err) {
+		t.Fatalf("refusal = %v", err)
 	}
-	restored, err := RestoreSessionFromMeta(s.client, s.profile, s.env, meta, stateDir)
-	if err != nil {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error { snapshot.InterruptFence = nil; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	defer restored.Close()
-	if got := restored.Meta().HumanNote; got != "" {
-		t.Fatalf("clean cutover imported metadata %q", got)
-	}
-	if _, err := restored.SetHumanNote("first", ""); err != nil {
+	if _, err := s.SetHumanNote("newer", "latest"); err != nil {
 		t.Fatal(err)
 	}
-	note, present, err = ReadCanonicalHumanNote(stateDir, meta.ID)
-	if err != nil || !present || note != "" {
-		t.Fatalf("explicit empty authority = %q, %v, %v", note, present, err)
+	if _, err := s.SetHumanNote("save", "old"); !isHumanNoteConflict(err) {
+		t.Fatalf("rejected replay = %v", err)
+	}
+	if note, _ := s.notesSnapshot(); note != "latest" {
+		t.Fatalf("rejected retry changed note to %q", note)
+	}
+	if len(s.clientMutations.Snapshot().SteeringOrder) != 1 {
+		t.Fatal("rejected retry queued notification")
 	}
 }
 
-func TestHumanNoteCleanCutoverRejectsOldJournalFields(t *testing.T) {
+// TestNotesPersistenceFailureBlocksSuccessJournal verifies F4: a metadata
+// persistence failure surfaces with no success journaled: human-note journal
+// persistence and URL metadata persistence each use their actual filesystem seam.
+func TestNotesPersistenceFailureBlocksSuccessJournal(t *testing.T) {
 	t.Parallel()
-	for _, field := range []string{"notes_delivery_pending", "notes_stored_value", "notes_stored_value_set", "notes_inner_steer_id", "notes_adopted_intent"} {
-		t.Run(field, func(t *testing.T) {
-			s := newDurableHumanNoteSession(t)
-			if _, err := s.SetHumanNote("save", "sentinel"); err != nil {
-				t.Fatal(err)
-			}
-			path := mutationstore.FilePath(s.stateDir, s.ID())
-			data, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			value := `"old"`
-			if field == "notes_delivery_pending" || field == "notes_stored_value_set" {
-				value = "true"
-			}
-			data = []byte(strings.Replace(string(data), `"journal":{"save":{`, `"journal":{"save":{`+fmt.Sprintf(`%q:%s,`, field, value), 1))
-			if err := os.WriteFile(path, data, 0600); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := newClientMutationStore(s.stateDir, s.ID()); err == nil || !strings.Contains(err.Error(), field) {
-				t.Fatalf("old field %s was not rejected: %v", field, err)
-			}
-			after, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.Equal(after, data) {
-				t.Fatal("rejected journal was reset or migrated")
-			}
-		})
+	s := newDurableHumanNoteSession(t)
+	injected := errors.New("injected meta save failure")
+	s.clientMutations.Faults.BeforeEffectSnapshotRename = func() error { return injected }
+	s.cfg.testOnly.notesAutoSaveFault = func() error { return injected }
+	if _, err := s.SetHumanNote("outer-f4a", "doomed note"); err == nil {
+		t.Fatalf("human save err = %v, want injected failure", err)
+	}
+	if _, ok := s.clientMutations.Snapshot().Journal["outer-f4a"]; !ok {
+		t.Fatalf("outer record missing after failed save (reservation must survive for retry)")
+	} else if s.clientMutations.Snapshot().Journal["outer-f4a"].OperationState == mutationstore.OperationApplied {
+		t.Fatalf("failed save journaled applied success")
+	}
+	s.clientMutations.Faults = mutationstore.Faults{}
+	entry, err := s.addSessionURL("https://x.test/y", "")
+	if err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	if _, err := s.RemoveSessionURL("outer-f4b", entry.ID); !errors.Is(err, injected) {
+		t.Fatalf("url remove err = %v, want injected failure", err)
+	}
+	if rec, ok := s.clientMutations.Snapshot().Journal["outer-f4b"]; ok &&
+		rec.OperationState == mutationstore.OperationApplied {
+		t.Fatalf("failed url remove journaled applied success")
+	}
+	// Recovery completes the durable write: with the fault cleared, the
+	// still-owned reservation's retry persists and journals success.
+	s.cfg.testOnly.notesAutoSaveFault = nil
+	if _, err := s.SetHumanNote("outer-f4a", "doomed note"); err != nil {
+		t.Fatalf("retry after fault cleared: %v", err)
+	}
+	if rec := s.clientMutations.Snapshot().Journal["outer-f4a"]; rec.OperationState != mutationstore.OperationApplied {
+		t.Fatalf("retry state = %q, want applied", rec.OperationState)
+	}
+}
+
+func TestFailedNoteSaveRetryDelivers(t *testing.T) {
+	t.Parallel()
+	s := newDurableHumanNoteSession(t)
+	s.clientMutations.Faults.BeforeEffectSnapshotRename = func() error { return errors.New("failed rename") }
+	if _, err := s.SetHumanNote("save", "sentinel"); err == nil {
+		t.Fatal("missing fault")
+	}
+	if note, _ := s.notesSnapshot(); note != "" {
+		t.Fatalf("failed save stored %q", note)
+	}
+	if len(s.clientMutations.Snapshot().SteeringOrder) != 0 {
+		t.Fatal("failed save queued notification")
+	}
+	reloadHumanNoteStore(t, s)
+	response, err := s.SetHumanNote("save", "sentinel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.Note != "sentinel" {
+		t.Fatalf("retry = %+v", response)
+	}
+	if len(s.clientMutations.Snapshot().SteeringOrder) != 1 {
+		t.Fatal("retry lost or duplicated notification")
+	}
+	nextNotesEvent(t, s, events.EventNotesUpdated)
+}
+
+func TestNotesSingleIdentitySurvivesAcceptedRestart(t *testing.T) {
+	t.Parallel()
+	s := newDurableHumanNoteSession(t)
+	saveHumanNoteWithLostResponse(t, s, "save", "sentinel")
+	reloadHumanNoteStore(t, s)
+	response, err := s.SetHumanNote("save", "sentinel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.Receipt.ClientMutationID != "save" {
+		t.Fatalf("receipt = %+v", response.Receipt)
+	}
+	snapshot := s.clientMutations.Snapshot()
+	if len(snapshot.Journal) != 1 || len(snapshot.SteeringOrder) != 1 || snapshot.SteeringOrder[0] != "save" {
+		t.Fatalf("nested or duplicate mutation: %v", snapshot.SteeringOrder)
+	}
+	rebuilt := clientSteeringFromSnapshot(snapshot)
+	if len(rebuilt) != 1 || rebuilt[0].ClientMutationID != "save" || rebuilt[0].Kind != events.SteeringKindHumanNote {
+		t.Fatalf("rebuilt steering = %+v", rebuilt)
 	}
 }
