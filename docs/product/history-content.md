@@ -86,6 +86,49 @@ construction and history fencing; after a stale cursor, a client refreshes the
 latest selected window without discarding unsent work. Source/index repair and
 transport recovery remain owned by their existing subsystems.
 
+## Transcript storage and recovery
+
+Each persisted history has one authoritative file at
+`<state-dir>/sessions/<id>.transcript.jsonl`. A writer appends plain v2 JSONL.
+At rest the same path can hold a [seekable archive](../internals/transcript-archive.md)
+of those exact bytes. Evener reads, restores and deletes existing archives.
+It creates only plain histories. Archiving a session in navigation does not
+convert the file.
+
+If your store contains archives, roll back only to a release that can read,
+resume, restore and delete them with compression off. Older releases expect
+plain JSONL and cannot safely use that store.
+
+History pages, indexes, search, forks, attention checkpoints and recorded images
+read the same logical JSONL. In `evener doctor sessions`, `transcript_bytes`
+counts JSONL bytes and `last_activity` uses the same open file's modification
+time. A replacement preserves item identities and logical
+byte offsets but changes the file generation. On `transcriptItemCursorStale`,
+refresh the latest page with the same selection and keep the draft.
+
+Use [`read_transcript`](../tools/transcripts.md), `doctor_evener` or
+`evener doctor transcript` to inspect a saved session. Even `format: "jsonl"`
+on `read_transcript` returns selected records. Like `--export-atif`, it is a
+derived view. Live hooks receive the plain `transcript_path` when persistence
+is on; after close, a raw file reader cannot infer the encoding from the suffix.
+Absolute job output references keep their original paths.
+
+- **Missing search results:** `find_session_transcripts` can match metadata
+  without reading the file and skips unreadable content. Hub message search
+  keeps the last good hits when refresh fails. Check the session directly.
+- **`ErrArchiveRead` (cannot read transcript archive):** Evener could not read
+  or verify the archive or a requested frame. If the header names a different
+  session, Evener refuses to use those records for the requested session.
+  Check that the correct file was restored at that path. If the damage affects
+  only a later frame, other pages may still work.
+  A damaged frame can surface as `corrupt_child_transcript` on delegate restore
+  or HTTP 500 on a local image read. Preserve the file; rebuilding an index
+  cannot recover damaged bytes. An empty file reports `ErrMissingHeader`.
+- **`ENOSPC` on resume:** opening a writer needs room for the full plain file
+  alongside the archive. If reservation fails, no writer opens and the archive
+  stays readable. Free space and retry resume. For failures after append starts,
+  see [write recovery](#summary-failure-diagnostics).
+
 ## Outline history reads
 
 A transcript read can ask for outline rows with `itemsView: "outline"` on
