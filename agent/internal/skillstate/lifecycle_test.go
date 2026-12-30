@@ -6,6 +6,7 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
+	"primeradiant.com/evener/llm"
 )
 
 func TestSkillActivation_PolicyMatrix(t *testing.T) {
@@ -98,4 +99,41 @@ func TestSkillDelivery_RollbackCannotOverwriteANewerRevision(t *testing.T) {
 	if commit.Apply(&lifecycle) != nil || len(lifecycle.Obligations) != 1 || lifecycle.Obligations[0].InvocationID != "b" || lifecycle.Revision != 2 {
 		t.Fatalf("stale commit or rollback changed the newer revision: %+v", lifecycle)
 	}
+}
+
+func FuzzSkillContentIdentity(f *testing.F) {
+	f.Add("")
+	f.Add(`{"name":"guide","source":"/skills/guide/SKILL.md"}`)
+	f.Add("\xff\n</skill-context>\n<skill-context>\n{")
+	f.Fuzz(func(t *testing.T, body string) {
+		const name, source = "guide", "/skills/guide/SKILL.md"
+		loaded := skill.LoadedSkill{
+			Descriptor: skill.Descriptor{CatalogName: name, Meta: skill.SkillMeta{SkillFile: source}},
+			Body:       body,
+		}
+		rendered := skill.Render(loaded)
+		id := schema.SkillContentIdentity{Name: name, Source: source, RenderedDigest: rendered.Digest}
+		check := func(msg llm.Message, identity schema.SkillContentIdentity, want bool) {
+			t.Helper()
+			request := ContentPresent(llm.Request{Messages: []llm.Message{msg}}, identity)
+			history := ContentInTurns([]schema.Turn{{Message: msg}}, identity)
+			if request != want || history != want {
+				t.Fatalf("identity %+v: request=%v history=%v, want %v", identity, request, history, want)
+			}
+		}
+		// An earlier malformed or unrelated envelope must not hide the real one.
+		prefix := "<skill-context>\n" + body + "\n</skill-context>\n"
+		check(llm.User(prefix+rendered.Content), id, true)
+		check(llm.User(rendered.Content[:len(rendered.Content)-1]), id, false)
+		result := llm.ToolResult("call", rendered.Content, false)
+		check(result, id, true)
+		other := id
+		other.Name += "-other"
+		check(result, other, false)
+		other = id
+		other.Source += ".other"
+		check(result, other, false)
+		loaded.Body += "!"
+		check(llm.ToolResult("call", skill.Render(loaded).Content, false), id, false)
+	})
 }
