@@ -210,9 +210,9 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// One version by value: the request sends this list, so its measured size
 	// and its generation are the ones the provider's input count covers.
 	advert := s.toolAdvert
-	toolDefs := advert.advertised
-	toolDefsJSONBytes := advert.jsonBytes
-	toolDefsGen := advert.generation
+	toolDefs := advert.Advertised
+	toolDefsJSONBytes := advert.JSONBytes
+	toolDefsGen := advert.Generation
 	t.ToolDefs = s.since(tToolDefsStart)
 	// The task override applies to this round only; s.cfg.ReasoningEffort keeps
 	// the session's configured effort so it is restored when the task ends.
@@ -1764,7 +1764,7 @@ func (s *Session) recordResponseUsage(resp llm.Response, req llm.Request, answer
 		// clear.
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		hLen, anchor, ok := s.requestMeasurement.settle(s.history, s.historyRevision, s.cachedSystemPrompt, s.toolAdvert.generation)
+		hLen, anchor, ok := s.requestMeasurement.settle(s.history, s.historyRevision, s.cachedSystemPrompt, s.toolAdvert.Generation)
 		if !ok {
 			return
 		}

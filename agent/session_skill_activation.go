@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
@@ -1014,7 +1015,7 @@ func (s *Session) skillToolLoadDoc(ctx context.Context, skillName, rawDoc, toolC
 		return docFailure(err)
 	}
 	readCall := llm.ToolCallData{ID: toolCallID, Name: "read_file", Type: "function", Arguments: rawArgs}
-	early, changed := s.runPreToolHooks(ctx, &readCall, prepareResult{Call: readCall})
+	early, changed := s.runPreToolHooks(ctx, &readCall, toolexec.PrepareResult{Call: readCall})
 	if early != nil {
 		return docFailure(errors.New(early.Output))
 	}

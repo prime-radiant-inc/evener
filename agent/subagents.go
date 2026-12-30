@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
@@ -529,7 +530,7 @@ func (g subagentToolGrant) ceiling(requested []string, nameMap map[string]string
 		if trimmed == "" {
 			continue
 		}
-		canonical := canonicalToolName(trimmed, nameMap)
+		canonical := toolcatalog.CanonicalName(trimmed, nameMap)
 		if g.allowed[canonical] {
 			selected[canonical] = true
 		} else if g.allowed[trimmed] {

@@ -4,15 +4,16 @@ import (
 	"context"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/llm"
 )
 
 // assertToolAdvertisementIsComplete checks that one advertised version carries
 // matching parts: the measured size of exactly its own list, and a full schema
 // beside every deferred stub and a stub beside every full schema.
-func assertToolAdvertisementIsComplete(t *testing.T, a toolAdvertisement) {
+func assertToolAdvertisementIsComplete(t *testing.T, a toolcatalog.Advertisement) {
 	t.Helper()
-	if got, want := a.jsonBytes, serializeToolDefsSize(t, a.advertised); got != want {
+	if got, want := a.JSONBytes, serializeToolDefsSize(t, a.Advertised); got != want {
 		t.Fatalf("advertised jsonBytes = %d, want the serialized list's %d", got, want)
 	}
 	isStub := func(td llm.ToolDefinition) bool {
@@ -20,15 +21,15 @@ func assertToolAdvertisementIsComplete(t *testing.T, a toolAdvertisement) {
 		return td.Description == "" && additional
 	}
 	stubs := map[string]bool{}
-	for _, td := range a.advertised {
+	for _, td := range a.Advertised {
 		if isStub(td) {
 			stubs[td.Name] = true
 		}
 	}
-	if len(stubs) != len(a.deferredFull) {
-		t.Fatalf("advertised %d deferred stubs, but the version carries %d full schemas", len(stubs), len(a.deferredFull))
+	if len(stubs) != len(a.DeferredFull) {
+		t.Fatalf("advertised %d deferred stubs, but the version carries %d full schemas", len(stubs), len(a.DeferredFull))
 	}
-	for canonical, full := range a.deferredFull {
+	for canonical, full := range a.DeferredFull {
 		if !stubs[full.Name] {
 			t.Fatalf("deferred tool %q has a full schema under wire name %q but no advertised stub", canonical, full.Name)
 		}
@@ -48,10 +49,10 @@ func TestToolAdvertisementRebuildInstallsOneVersion(t *testing.T) {
 	s.mu.Lock()
 	before := s.toolAdvert
 	s.mu.Unlock()
-	if before.generation == 0 {
+	if before.Generation == 0 {
 		t.Fatal("fixture session installed no tool advertisement")
 	}
-	if len(before.advertised) == 0 {
+	if len(before.Advertised) == 0 {
 		t.Fatal("fixture session advertised no tools")
 	}
 	assertToolAdvertisementIsComplete(t, before)
@@ -59,13 +60,13 @@ func TestToolAdvertisementRebuildInstallsOneVersion(t *testing.T) {
 	public := s.ToolDefinitions()
 	public[0].Name = "mutated_through_copy"
 	s.mu.Lock()
-	untouched := s.toolAdvert.advertised[0].Name
+	untouched := s.toolAdvert.Advertised[0].Name
 	s.mu.Unlock()
 	if untouched == "mutated_through_copy" {
 		t.Fatal("ToolDefinitions handed out the advertised list itself rather than a copy")
 	}
-	if untouched != before.advertised[0].Name {
-		t.Fatalf("advertised first tool changed from %q to %q without a rebuild", before.advertised[0].Name, untouched)
+	if untouched != before.Advertised[0].Name {
+		t.Fatalf("advertised first tool changed from %q to %q without a rebuild", before.Advertised[0].Name, untouched)
 	}
 
 	s.registerTool("advert_probe_tool", "test-only: measures advertised versions", map[string]any{"type": "object"},
@@ -73,19 +74,19 @@ func TestToolAdvertisementRebuildInstallsOneVersion(t *testing.T) {
 	s.mu.Lock()
 	after := s.toolAdvert
 	s.mu.Unlock()
-	if got, want := after.generation, before.generation+1; got != want {
+	if got, want := after.Generation, before.Generation+1; got != want {
 		t.Fatalf("generation after rebuild = %d, want %d", got, want)
 	}
 	assertToolAdvertisementIsComplete(t, after)
-	if after.jsonBytes <= before.jsonBytes {
-		t.Fatalf("advertised jsonBytes after adding a tool = %d, want more than %d", after.jsonBytes, before.jsonBytes)
+	if after.JSONBytes <= before.JSONBytes {
+		t.Fatalf("advertised jsonBytes after adding a tool = %d, want more than %d", after.JSONBytes, before.JSONBytes)
 	}
-	if !hasToolDef(after.advertised, "advert_probe_tool") {
+	if !hasToolDef(after.Advertised, "advert_probe_tool") {
 		t.Fatal("newly registered tool is not advertised after the rebuild")
 	}
 	// The version captured before the rebuild keeps describing its own list.
 	assertToolAdvertisementIsComplete(t, before)
-	if hasToolDef(before.advertised, "advert_probe_tool") {
+	if hasToolDef(before.Advertised, "advert_probe_tool") {
 		t.Fatal("the earlier version absorbed a tool registered after it was captured")
 	}
 }
@@ -106,11 +107,11 @@ func TestToolAdvertisementResetClearsAndAdvances(t *testing.T) {
 	s.mu.Lock()
 	after := s.toolAdvert
 	s.mu.Unlock()
-	if !hasToolDef(before.advertised, "update_goal") || hasToolDef(after.advertised, "update_goal") {
+	if !hasToolDef(before.Advertised, "update_goal") || hasToolDef(after.Advertised, "update_goal") {
 		t.Fatal("clearing the goal did not retire update_goal")
 	}
 	assertToolAdvertisementIsComplete(t, after)
-	if after.generation <= before.generation || after.jsonBytes >= before.jsonBytes {
-		t.Fatalf("generation %d -> %d, advertised bytes %d -> %d", before.generation, after.generation, before.jsonBytes, after.jsonBytes)
+	if after.Generation <= before.Generation || after.JSONBytes >= before.JSONBytes {
+		t.Fatalf("generation %d -> %d, advertised bytes %d -> %d", before.Generation, after.Generation, before.JSONBytes, after.JSONBytes)
 	}
 }

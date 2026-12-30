@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 )
 
 func jobStatusTool(s *Session, args map[string]any, maxChars int) (any, error) {
@@ -348,7 +349,7 @@ func projectDelegateStatus(now time.Time, snapshot delegateSnapshot, nameMap ...
 	descriptor := snapshot.descriptor
 	tools := append([]string(nil), descriptor.ToolNameCeiling...)
 	if len(nameMap) > 0 && nameMap[0] != nil {
-		tools = providerVisibleToolNames(tools, nameMap[0])
+		tools = toolcatalog.ProviderVisibleNames(tools, nameMap[0])
 	}
 	out := delegateStatusResult{
 		ID:                 snapshot.id,

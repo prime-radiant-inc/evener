@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/llm"
 )
 
@@ -232,10 +233,10 @@ func runCommunicateDispatchProgram(t *testing.T, data []byte) communicateDispatc
 		normLog.WriteByte('|')
 	}
 
-	if _, ok := unboundDefaultCommunicateEnvelope(tool.DefCommunicateNamed("communicate"), false); !ok {
+	if _, ok := toolexec.UnboundDefaultCommunicateEnvelope(tool.DefCommunicateNamed("communicate"), false); !ok {
 		t.Fatal("default communicate definition was not recognized as canonical envelope")
 	}
-	if _, ok := unboundDefaultCommunicateEnvelope(tool.DefCommunicateNamed("communicate"), true); ok {
+	if _, ok := toolexec.UnboundDefaultCommunicateEnvelope(tool.DefCommunicateNamed("communicate"), true); ok {
 		t.Fatal("bound communicate definition was treated as unbound default envelope")
 	}
 

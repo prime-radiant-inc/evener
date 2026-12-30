@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -541,7 +542,7 @@ func populateDelegateSendResult(result *sendMessageResult, packet delegatestore.
 		result.AgentType = metadata.AgentType
 		tools := append([]string(nil), metadata.Tools...)
 		if len(nameMap) > 0 && nameMap[0] != nil {
-			tools = providerVisibleToolNames(tools, nameMap[0])
+			tools = toolcatalog.ProviderVisibleNames(tools, nameMap[0])
 		}
 		result.Tools = tools
 		result.RequestedModel = metadata.RequestedModel
@@ -664,7 +665,7 @@ func delegateFailedSendResult(started delegateStartCommit, plans delegateMutatio
 	resumable := snapshot.resumable
 	tools := append([]string(nil), started.descriptor.ToolNameCeiling...)
 	if len(nameMap) > 0 && nameMap[0] != nil {
-		tools = providerVisibleToolNames(tools, nameMap[0])
+		tools = toolcatalog.ProviderVisibleNames(tools, nameMap[0])
 	}
 	result := sendMessageResult{
 		Target:              started.lease.delegateID,

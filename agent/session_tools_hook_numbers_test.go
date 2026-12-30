@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -481,7 +482,7 @@ func TestManagerQuestionSelectedExponentDecoding(t *testing.T) {
 						if repair {
 							input.Arguments = input.Arguments[:len(input.Arguments)-1]
 						}
-						prepared := prepareToolCall(input, registered, []string{name}, name, "communicate", "")
+						prepared := toolexec.PrepareToolCall(input, registered, []string{name}, name, "communicate", "")
 						if prepared.PrevalErr == "" {
 							result := root.reg.ExecutePreparedCall(t.Context(), root.currentEnv(), prepared.Call)
 							if !result.IsError {

@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
@@ -231,7 +232,7 @@ type readSessionTranscriptArgs struct {
 func readTranscriptTool(deps *toolDeps) tool.RegisteredTool {
 	return tool.RegisteredTool{
 		Definition: tool.DefReadTranscript(), ReadOnly: true,
-		NormalizeArgs: normalizeRetainedReadArgsForValidation,
+		NormalizeArgs: toolexec.NormalizeRetainedReadArgsForValidation,
 		Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			value, err := execReadTranscript(ctx, deps, args)
 			if err != nil {
@@ -305,7 +306,7 @@ func execReadTranscript(ctx context.Context, deps *toolDeps, args map[string]any
 	// but direct registry calls and PreToolUse updatedInput enter here afterward.
 	// This idempotent execution-boundary pass deliberately has no repair
 	// telemetry: it only selects the documented default operation.
-	args, _ = normalizeRetainedReadArgs(args)
+	args, _ = toolexec.NormalizeRetainedReadArgs(args)
 	for _, name := range readTranscriptPublicRejectedParams {
 		if _, present := args[name]; present {
 			if name == "source" || name == "attempt_id" || name == "body" {
@@ -316,7 +317,7 @@ func execReadTranscript(ctx context.Context, deps *toolDeps, args map[string]any
 	}
 	parsed, operation, parseIssues := parseRetainedReadArgsWithIssues(args)
 	if strings.HasPrefix(parsed.Ref, "artifact:") {
-		incompatible := retainedReadIncompatibleFields("artifact", args)
+		incompatible := toolexec.RetainedReadIncompatibleFields("artifact", args)
 		if len(parseIssues) > 0 || len(incompatible) > 0 {
 			if len(incompatible) == 0 {
 				return nil, errors.New("invalid_request: " + parseIssues[0].Reason)
@@ -329,7 +330,7 @@ func execReadTranscript(ctx context.Context, deps *toolDeps, args map[string]any
 		return pageArtifactTranscript(deps, parsed)
 	}
 	if strings.HasPrefix(parsed.Ref, "job:") {
-		incompatible := retainedReadIncompatibleFields("job", args)
+		incompatible := toolexec.RetainedReadIncompatibleFields("job", args)
 		if len(parseIssues) > 0 || len(incompatible) > 0 {
 			if len(incompatible) == 0 {
 				return nil, errors.New("invalid_request: " + parseIssues[0].Reason)
@@ -392,18 +393,6 @@ func parseRetainedReadArgsWithIssues(args map[string]any) (retainedReadArgs, ret
 		return parsed, retainedReadPage, issues
 	}
 	return parsed, retainedReadDefault, issues
-}
-
-func retainedReadIncompatibleFields(refKind string, args map[string]any) []string {
-	incompatible := make([]string, 0, 3)
-	for _, name := range []string{"range", "expand_turn", "format"} {
-		value, present := args[name]
-		if !present || (name == "format" && refKind == "job" && isNeutralJobFormat(value)) {
-			continue
-		}
-		incompatible = append(incompatible, name)
-	}
-	return incompatible
 }
 
 // retainedReadArgsValidationError is deliberately diagnostic: tool results are

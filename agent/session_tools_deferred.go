@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/llm"
@@ -87,46 +87,7 @@ func (s *Session) deferredToolDefinitionLocked(name string) (llm.ToolDefinition,
 	if s == nil {
 		return llm.ToolDefinition{}, false
 	}
-	return s.toolAdvert.deferredDefinition(name)
-}
-
-// advertisedPreloadedToolNameLocked reports the provider-visible wire name of an
-// advertised preloaded tool in the advertised list. Caller holds s.mu.
-func (s *Session) advertisedPreloadedToolNameLocked(canonical string, nameMap map[string]string) (string, bool) {
-	if _, deferred := s.toolAdvert.deferredDefinition(canonical); deferred {
-		return "", false
-	}
-	for _, td := range s.toolAdvert.advertised {
-		if canonicalToolName(td.Name, nameMap) == canonical {
-			return td.Name, true
-		}
-	}
-	return "", false
-}
-
-// wireDeferredToolDef renders a deferred tool's full schema in its
-// provider-visible wire form with the required intent parameter, matching
-// preloaded work tools.
-func wireDeferredToolDef(td llm.ToolDefinition, nameMap map[string]string) llm.ToolDefinition {
-	wired := tool.WithIntentParameterRequired(td)
-	wired.Name = providerToolName(wired.Name, nameMap)
-	return wired
-}
-
-type liveToolSchema struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	Parameters  map[string]any `json:"parameters"`
-}
-
-func encodeLiveToolSchema(td llm.ToolDefinition) string {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(liveToolSchema{Name: td.Name, Description: td.Description, Parameters: td.Parameters}); err != nil {
-		return ""
-	}
-	return strings.TrimSpace(buf.String())
+	return s.toolAdvert.DeferredDefinition(name)
 }
 
 func (s *Session) toolSearchOutputLimitsLocked() (maxChars, maxLines int) {
@@ -150,7 +111,7 @@ func withinToolSearchLimits(s string, maxChars, maxLines int) bool {
 func fitToolSearchOutput(matched []llm.ToolDefinition, suffixLines []string, maxChars, maxLines int) string {
 	items := make([]string, len(matched))
 	for i, td := range matched {
-		items[i] = encodeLiveToolSchema(td)
+		items[i] = toolcatalog.EncodeLiveToolSchema(td)
 	}
 	appendSuffixes := func(base string) string {
 		out := base
@@ -233,7 +194,7 @@ func (s *Session) execToolSearch(_ context.Context, _ execenv.ExecutionEnvironme
 	defer s.mu.Unlock()
 
 	nameMap := s.toolNameMap()
-	if !s.toolAdvert.hasDeferredTools() {
+	if !s.toolAdvert.HasDeferredTools() {
 		return tool.StateResult{Output: "No deferred tools are registered in this session."}, nil
 	}
 
@@ -242,8 +203,8 @@ func (s *Session) execToolSearch(_ context.Context, _ execenv.ExecutionEnvironme
 		wire      string
 		def       llm.ToolDefinition
 	}
-	entries := make([]deferredEntry, 0, len(s.toolAdvert.deferredFull))
-	for canonical, def := range s.toolAdvert.deferredFull {
+	entries := make([]deferredEntry, 0, len(s.toolAdvert.DeferredFull))
+	for canonical, def := range s.toolAdvert.DeferredFull {
 		entries = append(entries, deferredEntry{
 			canonical: canonical,
 			wire:      def.Name,
@@ -278,12 +239,12 @@ func (s *Session) execToolSearch(_ context.Context, _ execenv.ExecutionEnvironme
 	var alreadyPreloaded []string
 	var unknown []string
 	for _, raw := range reqNames {
-		canonical := canonicalToolName(raw, nameMap)
+		canonical := toolcatalog.CanonicalName(raw, nameMap)
 		if def, ok := s.deferredToolDefinitionLocked(canonical); ok {
 			addMatch(canonical, def)
 			continue
 		}
-		if visible, ok := s.advertisedPreloadedToolNameLocked(canonical, nameMap); ok {
+		if visible, ok := s.toolAdvert.PreloadedWireName(canonical, nameMap); ok {
 			if !slices.Contains(alreadyPreloaded, visible) {
 				alreadyPreloaded = append(alreadyPreloaded, visible)
 			}
@@ -338,7 +299,7 @@ func (s *Session) execToolSearch(_ context.Context, _ execenv.ExecutionEnvironme
 	}
 
 	mcpHint := ""
-	if s.partitionsMCPIntoRunCodeForDefs(s.toolAdvert.advertised, nameMap) {
+	if s.partitionsMCPIntoRunCodeForDefs(s.toolAdvert.Advertised, nameMap) {
 		mcpHint = " MCP server tools live inside run_code: call await tools.search(query) or tools.list() inside run_code."
 	}
 
@@ -431,7 +392,7 @@ func (s *Session) missingDeferredSchemaLocked(canonical string) (string, string)
 	if !ok {
 		return "", ""
 	}
-	item := encodeLiveToolSchema(def)
+	item := toolcatalog.EncodeLiveToolSchema(def)
 	key := schemaKeyForItem(canonical, []byte(item))
 	if item == "" || s.schemaKeyVisibleOrPendingLocked(canonical, key) {
 		return "", ""
@@ -540,12 +501,12 @@ func (s *Session) deferredToolNamesMentionedIn(text string) []string {
 		return nil
 	}
 	s.mu.Lock()
-	if !s.toolAdvert.hasDeferredTools() {
+	if !s.toolAdvert.HasDeferredTools() {
 		s.mu.Unlock()
 		return nil
 	}
-	deferred := make(map[string]bool, len(s.toolAdvert.deferredFull))
-	for name := range s.toolAdvert.deferredFull {
+	deferred := make(map[string]bool, len(s.toolAdvert.DeferredFull))
+	for name := range s.toolAdvert.DeferredFull {
 		deferred[name] = true
 	}
 	s.mu.Unlock()
@@ -577,7 +538,7 @@ func (s *Session) deferredToolsCalledOrDisclosedInLocked(history *[]schema.Turn)
 	}
 	// No deferred tools in this session means no deferred tool calls in any
 	// history: skip the scan entirely (compaction stages it on every fold).
-	if !s.toolAdvert.hasDeferredTools() {
+	if !s.toolAdvert.HasDeferredTools() {
 		return nil
 	}
 	nameMap := s.toolNameMap()
@@ -599,7 +560,7 @@ func (s *Session) deferredToolsCalledOrDisclosedInLocked(history *[]schema.Turn)
 			// fold cutoff preserves the call with its result (summarize_fold.go
 			// pairs them), so the call part is the durable record of use.
 			if part.Kind == llm.ContentToolCall && part.ToolCall != nil {
-				record(canonicalToolName(part.ToolCall.Name, nameMap))
+				record(toolcatalog.CanonicalName(part.ToolCall.Name, nameMap))
 			}
 			// Keyed disclosures cover tools disclosed without a call (starter
 			// kit, tool_search) and the re-disclosures repeated folds emit.
@@ -693,7 +654,7 @@ func (s *Session) schemaKeysInRenderedTextLocked(output string) []string {
 		if json.Unmarshal(raw, &def) != nil || def.Name == "" {
 			continue
 		}
-		canonical := canonicalToolName(def.Name, nameMap)
+		canonical := toolcatalog.CanonicalName(def.Name, nameMap)
 		if _, ok := s.deferredToolDefinitionLocked(canonical); !ok {
 			continue
 		}
@@ -712,7 +673,7 @@ func (s *Session) resolveToolRoundSchemas(calls []llm.ToolCallData, results []to
 	s.mu.Lock()
 	nameMap := s.toolNameMap()
 	for i := range results {
-		if i < len(calls) && !s.resultToolOwnsToolSearch() && !results[i].IsError && canonicalToolName(calls[i].Name, nameMap) == "tool_search" {
+		if i < len(calls) && !s.resultToolOwnsToolSearch() && !results[i].IsError && toolcatalog.CanonicalName(calls[i].Name, nameMap) == "tool_search" {
 			results[i].SchemaDisclosureKeys = s.schemaKeysInRenderedTextLocked(results[i].Output)
 		}
 		for _, key := range results[i].SchemaDisclosureKeys {
@@ -726,7 +687,7 @@ func (s *Session) resolveToolRoundSchemas(calls []llm.ToolCallData, results []to
 		}
 		steer := results[i].DeferredSchemaRecoverySteer
 		results[i].DeferredSchemaRecovery = false
-		item, key := s.missingDeferredSchemaLocked(canonicalToolName(calls[i].Name, nameMap))
+		item, key := s.missingDeferredSchemaLocked(toolcatalog.CanonicalName(calls[i].Name, nameMap))
 		if item == "" || batch[key] {
 			continue
 		}

@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
@@ -238,7 +239,7 @@ func (s *Session) buildPromptData(env execenv.ExecutionEnvironment) (promptData,
 	// Use the same provider-visible tool definitions that are sent to the model.
 	// Prompting with canonical names while the API receives mapped names such as
 	// exec_command/grep_files/find_files is contradictory and confuses tool use.
-	actualDefs := s.toolAdvert.definitions()
+	actualDefs := s.toolAdvert.Definitions()
 	data.HasUseSkill = toolNameSetFromDefinitions(actualDefs)["use_skill"]
 	data.CallableToolNames = toolNamesFromDefinitions(actualDefs)
 
@@ -253,7 +254,7 @@ func (s *Session) buildPromptData(env execenv.ExecutionEnvironment) (promptData,
 	// directly on the wire OR (in code_mode_only) via tools.* inside run_code.
 	advertised := make(map[string]bool, len(actualDefs))
 	for _, def := range actualDefs {
-		advertised[canonicalToolName(def.Name, nameMap)] = true
+		advertised[toolcatalog.CanonicalName(def.Name, nameMap)] = true
 	}
 	callable := s.reg.RegisteredNames()
 	if len(actualDefs) > 0 {

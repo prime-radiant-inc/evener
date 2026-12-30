@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/activitybound"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -207,7 +208,7 @@ func projectDelegateListItem(now time.Time, visible delegateVisibleRow, nameMap 
 	resumable := snapshot.resumable
 	tools := append([]string(nil), snapshot.descriptor.ToolNameCeiling...)
 	if len(nameMap) > 0 && nameMap[0] != nil {
-		tools = providerVisibleToolNames(tools, nameMap[0])
+		tools = toolcatalog.ProviderVisibleNames(tools, nameMap[0])
 	}
 	item := jobListEntry{
 		ID:                   snapshot.id,

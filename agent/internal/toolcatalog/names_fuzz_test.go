@@ -1,6 +1,6 @@
 //go:build evenerfuzz
 
-package agent
+package toolcatalog
 
 import (
 	"slices"
@@ -92,22 +92,22 @@ func FuzzCtCanonicalizeToolNames(f *testing.F) {
 		names := ctParseNames(namesRaw)
 		nameMap := ctParseNameMap(mapRaw)
 
-		out := canonicalizeToolNames(names, nameMap)
-		if out2 := canonicalizeToolNames(names, nameMap); !ctEqual(out, out2) {
+		out := CanonicalizeNames(names, nameMap)
+		if out2 := CanonicalizeNames(names, nameMap); !ctEqual(out, out2) {
 			t.Fatalf("non-deterministic: %v vs %v", out, out2)
 		}
 		ctAssertCleanList(t, out)
 		if len(out) > len(names) {
 			t.Fatalf("len(out)=%d > len(in)=%d", len(out), len(names))
 		}
-		if again := canonicalizeToolNames(out, nameMap); !ctEqual(again, out) {
+		if again := CanonicalizeNames(out, nameMap); !ctEqual(again, out) {
 			t.Fatalf("not idempotent: %v vs %v", again, out)
 		}
 
 		// The per-element non-empty canonical forms, in order.
 		var canon []string
 		for _, n := range names {
-			if c := canonicalToolName(n, nameMap); c != "" {
+			if c := CanonicalName(n, nameMap); c != "" {
 				canon = append(canon, c)
 			}
 		}
@@ -144,8 +144,8 @@ func FuzzCtProviderVisibleToolNames(f *testing.F) {
 		names := ctParseNames(namesRaw)
 		nameMap := ctParseNameMap(mapRaw)
 
-		out := providerVisibleToolNames(names, nameMap)
-		if out2 := providerVisibleToolNames(names, nameMap); !ctEqual(out, out2) {
+		out := ProviderVisibleNames(names, nameMap)
+		if out2 := ProviderVisibleNames(names, nameMap); !ctEqual(out, out2) {
 			t.Fatalf("non-deterministic: %v vs %v", out, out2)
 		}
 		ctAssertCleanList(t, out)
@@ -155,7 +155,7 @@ func FuzzCtProviderVisibleToolNames(f *testing.F) {
 		if !slices.IsSorted(out) {
 			t.Fatalf("output not sorted: %v", out)
 		}
-		if again := providerVisibleToolNames(out, nameMap); !ctEqual(again, out) {
+		if again := ProviderVisibleNames(out, nameMap); !ctEqual(again, out) {
 			t.Fatalf("not idempotent: %v vs %v", again, out)
 		}
 	})

@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
 )
@@ -40,9 +41,9 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 	if dispatchProfile != nil {
 		dispatchNameMap = dispatchProfile.ToolNameMap()
 	}
-	var admitted *admittedDirectTools
+	var admitted *toolcatalog.Admitted
 	if s.isCodeModeOnlySurface() || (s.cfg.CodeMode && s.effectiveToolMode() == ToolModeDirect) {
-		admitted = snapshotAdmittedDirectTools(run.accepted.request.Tools, dispatchNameMap)
+		admitted = toolcatalog.SnapshotAdmitted(run.accepted.request.Tools, dispatchNameMap)
 	}
 	results, execErr := s.execToolBatchWithAdmitted(run.roundCtx, run.calls, dispatchProfile, run.accepted.reply.Finish.Reason, admitted)
 	execErr = errors.Join(execErr, sessionLifecycleFault(ctx, "exec_tools"))

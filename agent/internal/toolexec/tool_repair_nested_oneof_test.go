@@ -1,4 +1,4 @@
-package agent
+package toolexec
 
 import (
 	"encoding/json"
@@ -18,11 +18,7 @@ func registerSchemaTool(t *testing.T, name string, params map[string]any) *tool.
 		Description: "probe",
 		Parameters:  params,
 	}
-	reg := tool.NewRegistry()
-	if err := reg.Register(regTool(def)); err != nil {
-		t.Fatalf("register: %v", err)
-	}
-	return reg.Get(name)
+	return newRepairRegistry(t, def).Get(name)
 }
 
 // nestedOneOfParams is the issue #624 shape: a oneOf nested inside a property
@@ -53,7 +49,7 @@ func TestPrepareToolCall_NestedOneOfNamesConstraint(t *testing.T) {
 		Name:      "nested_oneof",
 		Arguments: json.RawMessage(`{"opts":{"z":1}}`),
 	}
-	res := prepareToolCall(call, rt, []string{"nested_oneof"}, "nested_oneof", "communicate", "")
+	res := PrepareToolCall(call, rt, []string{"nested_oneof"}, "nested_oneof", "communicate", "")
 	if res.PrevalErr == "" {
 		t.Fatal("expected a prevalidation error for the nested oneOf failure")
 	}
@@ -95,7 +91,7 @@ func TestPrepareToolCall_NestedOneOfInArrayItem(t *testing.T) {
 		Name:      "nested_item_oneof",
 		Arguments: json.RawMessage(`{"opts":[{"z":1}]}`),
 	}
-	res := prepareToolCall(call, rt, []string{"nested_item_oneof"}, "nested_item_oneof", "communicate", "")
+	res := PrepareToolCall(call, rt, []string{"nested_item_oneof"}, "nested_item_oneof", "communicate", "")
 	if strings.Contains(res.PrevalErr, "missing required argument") {
 		t.Fatalf("array-item nested oneOf reported as a missing argument (issue #624 review): %q", res.PrevalErr)
 	}
@@ -128,7 +124,7 @@ func TestPrepareToolCall_NestedOneOfDecodesPointerEscapes(t *testing.T) {
 		Name:      "nested_ptr",
 		Arguments: json.RawMessage(`{"a/b":{"z":1}}`),
 	}
-	res := prepareToolCall(call, rt, []string{"nested_ptr"}, "nested_ptr", "communicate", "")
+	res := PrepareToolCall(call, rt, []string{"nested_ptr"}, "nested_ptr", "communicate", "")
 	for _, want := range []string{"oneOf constraint", `"a/b"`} {
 		if !strings.Contains(res.PrevalErr, want) {
 			t.Fatalf("error missing %q: %q", want, res.PrevalErr)
@@ -158,7 +154,7 @@ func TestPrepareToolCall_NestedOneOfOverMatch(t *testing.T) {
 		Name:      "nested_overmatch",
 		Arguments: json.RawMessage(`{"opts":{"a":"x"}}`),
 	}
-	res := prepareToolCall(call, rt, []string{"nested_overmatch"}, "nested_overmatch", "communicate", "")
+	res := PrepareToolCall(call, rt, []string{"nested_overmatch"}, "nested_overmatch", "communicate", "")
 	if !strings.Contains(res.PrevalErr, `argument "opts" matched more than one branch`) {
 		t.Fatalf("nested over-match not named end to end: %q", res.PrevalErr)
 	}
@@ -188,7 +184,7 @@ func TestPrepareToolCall_NestedOneOfNumericPropertyName(t *testing.T) {
 		Name:      "nested_numeric",
 		Arguments: json.RawMessage(`{"0":{"z":1}}`),
 	}
-	res := prepareToolCall(call, rt, []string{"nested_numeric"}, "nested_numeric", "communicate", "")
+	res := PrepareToolCall(call, rt, []string{"nested_numeric"}, "nested_numeric", "communicate", "")
 	if strings.Contains(res.PrevalErr, `argument "[0]"`) {
 		t.Fatalf("numeric object property rendered as an array index: %q", res.PrevalErr)
 	}

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/toolexec"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm"
 )
@@ -78,7 +79,7 @@ func TestTaskTool_UpdateNullDependsOnPassesPreparation(t *testing.T) {
 		t.Fatal("task_list not registered")
 	}
 	raw := json.RawMessage(`{"update":[{"id":2,"status":"cancelled","depends_on":null}]}`)
-	prepared := prepareToolCall(llm.ToolCallData{ID: "c", Name: "task_list", Arguments: raw}, registered, []string{"task_list"}, "task_list", "communicate", "")
+	prepared := toolexec.PrepareToolCall(llm.ToolCallData{ID: "c", Name: "task_list", Arguments: raw}, registered, []string{"task_list"}, "task_list", "communicate", "")
 	if prepared.PrevalErr != "" {
 		t.Fatalf("null depends_on rejected in preparation: %s", prepared.PrevalErr)
 	}

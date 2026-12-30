@@ -34,6 +34,7 @@ import (
 	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
@@ -1311,8 +1312,8 @@ type Session struct {
 	delegateDeliveryRetry     backoff.Timer
 
 	// toolAdvert is the installed version of the advertised tool surface; see
-	// toolAdvertisement. Guarded by mu.
-	toolAdvert toolAdvertisement
+	// toolcatalog.Advertisement. Guarded by mu.
+	toolAdvert toolcatalog.Advertisement
 
 	systemPromptOverride string
 	cachedSystemPrompt   string
@@ -2476,7 +2477,7 @@ func (s *Session) envRuntimeSnapshot(snap envctx.Snapshot) envctx.Snapshot {
 	if le, ok := s.env.(*execenv.LocalExecutionEnvironment); ok {
 		snap.ScratchDir = le.SessionScratchDir()
 	}
-	snap.CallableTools, snap.AvailableSkills = envctx.JoinNames(toolNamesFromDefinitions(s.toolAdvert.advertised)), envctx.JoinNames(skills)
+	snap.CallableTools, snap.AvailableSkills = envctx.JoinNames(toolNamesFromDefinitions(s.toolAdvert.Advertised)), envctx.JoinNames(skills)
 	snap.CommunicateContract = s.communicateContractLine()
 	return snap
 }

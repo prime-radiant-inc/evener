@@ -17,6 +17,8 @@ import (
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/tool/repair"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -168,11 +170,11 @@ func (s *Session) registerTool(name, description string, params map[string]any, 
 }
 
 func (s *Session) canonicalToolName(name string) string {
-	return canonicalToolName(name, s.currentProfile().ToolNameMap())
+	return toolcatalog.CanonicalName(name, s.currentProfile().ToolNameMap())
 }
 
 func (s *Session) canonicalizeToolNames(names []string) []string {
-	return canonicalizeToolNames(names, s.currentProfile().ToolNameMap())
+	return toolcatalog.CanonicalizeNames(names, s.currentProfile().ToolNameMap())
 }
 
 // providerVisibleToolNames reads s.profile directly: its prompt-composition
@@ -183,7 +185,7 @@ func (s *Session) providerVisibleToolNames(names []string) []string {
 	if s == nil || s.profile == nil {
 		return append([]string(nil), names...)
 	}
-	return providerVisibleToolNames(names, s.toolNameMap())
+	return toolcatalog.ProviderVisibleNames(names, s.toolNameMap())
 }
 
 // currentToolNameMap reads s.currentProfile().ToolNameMap() under s.mu.
@@ -214,76 +216,11 @@ func (s *Session) toolNameMap() map[string]string {
 // through the method above, because its callers are OFF the turn goroutine —
 // the job-tree drain — where a model switch could otherwise race the read.
 func (s *Session) providerVisibleToolName(name string) string {
-	visible := providerVisibleToolNames([]string{name}, s.currentProfile().ToolNameMap())
+	visible := toolcatalog.ProviderVisibleNames([]string{name}, s.currentProfile().ToolNameMap())
 	if len(visible) == 0 {
 		return name
 	}
 	return visible[0]
-}
-
-// canonicalToolName resolves a single tool name to its canonical form: a
-// provider-visible name (a value in nameMap) maps back to its canonical key;
-// anything else (already canonical, or unknown) passes through trimmed. Empty
-// input yields empty.
-func canonicalToolName(name string, nameMap map[string]string) string {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return ""
-	}
-	for canonical, provider := range nameMap {
-		if provider == name {
-			return canonical
-		}
-	}
-	return name
-}
-
-// canonicalizeToolNames maps each name to its canonical form via nameMap
-// (canonical -> provider-visible), preserving first-seen order while dropping
-// empties and duplicates.
-func canonicalizeToolNames(names []string, nameMap map[string]string) []string {
-	seen := make(map[string]bool, len(names))
-	out := make([]string, 0, len(names))
-	for _, name := range names {
-		canonical := canonicalToolName(name, nameMap)
-		if canonical == "" || seen[canonical] {
-			continue
-		}
-		seen[canonical] = true
-		out = append(out, canonical)
-	}
-	return out
-}
-
-// providerToolName resolves a single canonical name to the provider-visible
-// name via nameMap, passing through trimmed when unmapped. Empty input yields
-// empty.
-func providerToolName(name string, nameMap map[string]string) string {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return ""
-	}
-	if provider, ok := nameMap[name]; ok {
-		return provider
-	}
-	return name
-}
-
-// providerVisibleToolNames maps each name to its provider-visible form via
-// nameMap, dropping empties and duplicates, and returns them sorted.
-func providerVisibleToolNames(names []string, nameMap map[string]string) []string {
-	seen := make(map[string]bool, len(names))
-	out := make([]string, 0, len(names))
-	for _, name := range names {
-		visible := providerToolName(name, nameMap)
-		if visible == "" || seen[visible] {
-			continue
-		}
-		seen[visible] = true
-		out = append(out, visible)
-	}
-	slices.Sort(out)
-	return out
 }
 
 // admitToolExecution enforces session-closing and delegate-lease tool admission
@@ -300,71 +237,25 @@ func (s *Session) admitToolExecution(ctx context.Context) error {
 	return nil
 }
 
-// admittedDirectTools captures the exact direct-wire tool surface advertised
-// on a prepared model request, keyed by canonical tool name -> wire name.
-type admittedDirectTools struct {
-	canonicalToWire map[string]string
-}
-
-func snapshotAdmittedDirectTools(defs []llm.ToolDefinition, nameMap map[string]string) *admittedDirectTools {
-	admitted := &admittedDirectTools{
-		canonicalToWire: make(map[string]string, len(defs)),
-	}
-	for _, td := range defs {
-		wire := strings.TrimSpace(td.Name)
-		if wire == "" {
-			continue
-		}
-		canonical := canonicalToolName(wire, nameMap)
-		admitted.canonicalToWire[canonical] = wire
-	}
-	return admitted
-}
-
-func (a *admittedDirectTools) allowsCanonical(canonicalName string) bool {
-	if a == nil {
-		return true
-	}
-	_, ok := a.canonicalToWire[canonicalName]
-	return ok
-}
-
-func (a *admittedDirectTools) visibleRegisteredNames(reg *tool.Registry) []string {
-	if a == nil || reg == nil {
-		return nil
-	}
-	seen := make(map[string]bool, len(a.canonicalToWire))
-	out := make([]string, 0, len(a.canonicalToWire))
-	for canonical, wire := range a.canonicalToWire {
-		if reg.Get(canonical) == nil || wire == "" || seen[wire] {
-			continue
-		}
-		seen[wire] = true
-		out = append(out, wire)
-	}
-	slices.Sort(out)
-	return out
-}
-
-func (s *Session) currentAdmittedDirectTools() *admittedDirectTools {
+func (s *Session) currentAdmittedDirectTools() *toolcatalog.Admitted {
 	if s == nil {
 		return nil
 	}
 	s.mu.Lock()
-	defs := s.toolAdvert.definitions()
+	defs := s.toolAdvert.Definitions()
 	var nameMap map[string]string
 	if s.profile != nil {
 		nameMap = s.profile.ToolNameMap()
 	}
 	s.mu.Unlock()
-	return snapshotAdmittedDirectTools(defs, nameMap)
+	return toolcatalog.SnapshotAdmitted(defs, nameMap)
 }
 
 func (s *Session) execTool(ctx context.Context, call llm.ToolCallData, finishReason string) tool.ExecResult {
 	return s.execToolWithAdmitted(ctx, call, finishReason, nil)
 }
 
-func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallData, finishReason string, admitted *admittedDirectTools) tool.ExecResult {
+func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallData, finishReason string, admitted *toolcatalog.Admitted) tool.ExecResult {
 	if err := s.admitToolExecution(ctx); err != nil {
 		return skippedToolResult(call, err)
 	}
@@ -393,15 +284,15 @@ func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallDat
 	var visibleNames []string
 	regTool := s.reg.Get(call.Name)
 	if effectiveAdmitted != nil {
-		visibleNames = effectiveAdmitted.visibleRegisteredNames(s.reg)
-		if !effectiveAdmitted.allowsCanonical(canonicalToolName(call.Name, nameMap)) {
+		visibleNames = effectiveAdmitted.VisibleRegisteredNames(s.reg)
+		if !effectiveAdmitted.AllowsCanonical(toolcatalog.CanonicalName(call.Name, nameMap)) {
 			regTool = nil
 		}
 	} else {
-		visibleNames = providerVisibleToolNames(s.reg.Names(), nameMap)
+		visibleNames = toolcatalog.ProviderVisibleNames(s.reg.Names(), nameMap)
 	}
-	requestedVisible := providerToolName(call.Name, nameMap)
-	// Snapshot the model's original argument bytes before prepareToolCall may
+	requestedVisible := toolcatalog.ProviderName(call.Name, nameMap)
+	// Snapshot the model's original argument bytes before toolexec.PrepareToolCall may
 	// replace them with the repaired form. The live tool-call events carry
 	// these bytes so they agree with the reload path, which uses
 	// SentArguments() (RawArguments when the original was invalid JSON, else
@@ -417,14 +308,14 @@ func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallDat
 			argsJSON = string(canonical)
 		}
 	}
-	prep := prepareToolCall(call, s.shellToolForDiagnostics(regTool), visibleNames, requestedVisible, s.resultToolName(), finishReason)
+	prep := toolexec.PrepareToolCall(call, s.shellToolForDiagnostics(regTool), visibleNames, requestedVisible, s.resultToolName(), finishReason)
 	call = prep.Call
 	prevalidated := true
 	if len(prep.Changes) > 0 {
 		repaired := events.ToolCallRepairedData{
 			ToolName: call.Name,
 			CallID:   call.ID,
-			Changes:  changeStrings(prep.Changes),
+			Changes:  toolexec.ChangeStrings(prep.Changes),
 		}
 		s.recordNotice(schema.NoticeInfo{Kind: schema.NoticeToolRepair, ToolRepair: &schema.ToolRepairNotice{ToolName: repaired.ToolName, CallID: repaired.CallID, Changes: repaired.Changes}})
 		s.emit(repaired)
@@ -671,12 +562,12 @@ func errorResult(call llm.ToolCallData, msg string) tool.ExecResult {
 // ends the call without dispatch (a hook denial, a failed context delivery or
 // an unusable updatedInput). changed reports that a hook replaced call's
 // arguments, so the prepared call's validation no longer applies.
-func (s *Session) runPreToolHooks(ctx context.Context, call *llm.ToolCallData, prep prepareResult) (early *tool.ExecResult, changed bool) {
+func (s *Session) runPreToolHooks(ctx context.Context, call *llm.ToolCallData, prep toolexec.PrepareResult) (early *tool.ExecResult, changed bool) {
 	early, updated := s.runPreToolHooksWithUpdated(ctx, call, prep)
 	return early, len(updated) > 0
 }
 
-func (s *Session) runPreToolHooksWithUpdated(ctx context.Context, call *llm.ToolCallData, prep prepareResult) (early *tool.ExecResult, updated map[string]any) {
+func (s *Session) runPreToolHooksWithUpdated(ctx context.Context, call *llm.ToolCallData, prep toolexec.PrepareResult) (early *tool.ExecResult, updated map[string]any) {
 	// A runner with none registered skips building the input and dispatching a
 	// hook that cannot run; the zero result is what an unmatched dispatch
 	// returns anyway.

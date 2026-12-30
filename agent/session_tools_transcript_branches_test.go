@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
@@ -135,7 +136,7 @@ func TestParseRetainedReadArgs(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// retainedReadIncompatibleFields
+// toolexec.RetainedReadIncompatibleFields
 // ---------------------------------------------------------------------------
 
 func TestRetainedReadIncompatibleFields(t *testing.T) {
@@ -180,7 +181,7 @@ func TestRetainedReadIncompatibleFields(t *testing.T) {
 
 func assertRetainedReadModeError(t *testing.T, refKind string, args map[string]any, operation retainedReadOperation, want string) {
 	t.Helper()
-	incompatible := retainedReadIncompatibleFields(refKind, args)
+	incompatible := toolexec.RetainedReadIncompatibleFields(refKind, args)
 	if len(incompatible) == 0 {
 		if want != "" {
 			t.Fatalf("incompatible fields = none, want error containing %q", want)

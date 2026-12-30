@@ -275,7 +275,7 @@ user turn still owns the same images.
 The session keeps [media replay decisions](../../agent/internal/model/replay/media.go)
 across calls. A retry can omit a suspect document provisionally. Success
 confirms the omission; an unrelated failure rolls it back. Each request
-also captures one [tool advertisement](../../agent/tool_advertisement.go),
+also captures one [tool advertisement](../../agent/internal/toolcatalog/advertisement.go),
 so the list sent to the model and the byte count used for admission agree.
 
 `session_model_call.go` builds and dispatches the request and `session_stream.go`

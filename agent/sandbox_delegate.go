@@ -8,96 +8,13 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/sandbox"
 )
 
 type delegatePreparedEnvironment struct {
 	env       execenv.ExecutionEnvironment
 	ownsFresh bool
-}
-
-type delegateSandboxErrorClass string
-
-const delegateSandboxErrorClassInvalidRequest delegateSandboxErrorClass = "invalid_request"
-
-// delegateSandboxRequestError preserves the model-facing explanation while
-// exposing the machine-readable rejection class and fields to in-process
-// callers. The structured data is the behavioral contract; Error remains the
-// human-facing repair guidance.
-type delegateSandboxRequestError struct {
-	Class             delegateSandboxErrorClass
-	InvalidParameters []string
-	cause             error
-}
-
-func newDelegateSandboxRequestError(cause error, invalidParameters ...string) error {
-	return &delegateSandboxRequestError{
-		Class:             delegateSandboxErrorClassInvalidRequest,
-		InvalidParameters: append([]string(nil), invalidParameters...),
-		cause:             cause,
-	}
-}
-
-func (e *delegateSandboxRequestError) Error() string { return e.cause.Error() }
-
-func (e *delegateSandboxRequestError) Unwrap() error { return e.cause }
-
-// rejectUnavailableDelegateSandboxControls protects explicit confinement
-// requests from generic argument repair. Capability-derived delegate schemas
-// omit controls that the current session cannot enforce; because those schemas
-// also forbid additional properties, RepairArgs would otherwise classify the
-// controls as hallucinated keys and silently delete the requested boundary.
-// Inspect schema membership before repair and reject every supplied control the
-// schema cannot honor. Other tools, supported controls, and unrelated unknown
-// fields retain the generic repair behavior.
-func rejectUnavailableDelegateSandboxControls(toolName string, parameters, args map[string]any) error {
-	if toolName != "delegate" {
-		return nil
-	}
-	properties, _ := parameters["properties"].(map[string]any)
-	// A hub-creation call never launches the ordinary delegate this guard
-	// protects, so on the composed Manager delegate — the only schema that
-	// declares hub — the hub-branch refusal owns those calls: it names
-	// every rejected argument, placeholders included, and the guard must not
-	// preempt it with the ordinary surface's availability message. A plain
-	// delegate schema declares no hub and has no hub-branch refusal: a hub
-	// object a caller sends there is repair's unknown to drop, and the
-	// confinement request traveling beside it is exactly what this guard
-	// must refuse. A null hub marks an ordinary call on both schemas and
-	// keeps the guard.
-	if _, hubDeclared := properties["hub"]; hubDeclared {
-		if hub, hubCall := args["hub"]; hubCall && hub != nil {
-			return nil
-		}
-	}
-	invalid := make([]string, 0, 2)
-	// sandbox_net is checked even though the combined-enum schema has no such
-	// property: a caller holding the old two-field contract who passes it must
-	// be refused, not silently dropped by argument repair — a dropped
-	// sandbox_net=false would launch the delegate with network enabled while
-	// the caller believes it disabled egress.
-	for _, field := range []string{"sandbox", "sandbox_net"} {
-		if _, supplied := args[field]; !supplied {
-			continue
-		}
-		if _, supported := properties[field]; supported {
-			continue
-		}
-		invalid = append(invalid, field)
-	}
-	if len(invalid) == 0 {
-		return nil
-	}
-	if len(invalid) == 1 && invalid[0] == "sandbox_net" {
-		return newDelegateSandboxRequestError(
-			errors.New("invalid_request: sandbox_net is not a parameter on this surface; encode network isolation in the sandbox enum (e.g. sandbox=\"read-only+nonet\") and retry"),
-			"sandbox",
-		)
-	}
-	return newDelegateSandboxRequestError(
-		fmt.Errorf("invalid_request: delegate sandbox controls unavailable in this session: %s; omit every listed parameter", strings.Join(invalid, ", ")),
-		invalid...,
-	)
 }
 
 type delegatePreparedEnvironmentContextKey struct{}
@@ -583,7 +500,7 @@ func resolveDelegateSandboxRequest(sandboxMode string, sandboxNet *bool, parentM
 	}
 	if mode == "" {
 		if parentMode == sandbox.ModeOff {
-			return nil, newDelegateSandboxRequestError(
+			return nil, toolexec.NewDelegateSandboxRequestError(
 				errors.New("invalid_request: sandbox_net requires a sandbox mode; your session is not sandboxed, so pass sandbox=... as well"),
 				"sandbox", "sandbox_net",
 			)
@@ -620,7 +537,7 @@ func allowedDelegateModes(parentMode sandbox.Mode) string {
 func buildDelegateSandboxPolicy(sandboxMode string, sandboxNet *bool, parentMode sandbox.Mode, parentNet bool) (*sandbox.SandboxPolicy, error) {
 	requested, err := sandbox.ParseMode(sandboxMode)
 	if err != nil {
-		return nil, newDelegateSandboxRequestError(fmt.Errorf("invalid_request: %w", err), "sandbox")
+		return nil, toolexec.NewDelegateSandboxRequestError(fmt.Errorf("invalid_request: %w", err), "sandbox")
 	}
 	// The modes are a PARTIAL order (read-only and restricted are incomparable), so a
 	// refusal must not read as "looser" — a read-only parent refusing a restricted
@@ -628,7 +545,7 @@ func buildDelegateSandboxPolicy(sandboxMode string, sandboxNet *bool, parentMode
 	// Name the confinement failure and list the recoverable set, mirroring the
 	// delegation-allowance error's "valid grants" house style.
 	if !requested.AtLeastAsConfining(parentMode) {
-		return nil, newDelegateSandboxRequestError(
+		return nil, toolexec.NewDelegateSandboxRequestError(
 			fmt.Errorf("invalid_request: sandbox %q allows access on an axis your %s sandbox forbids (it is not at least as confining on both reads and writes); modes allowed under your %s sandbox: %s", requested, parentMode, parentMode, allowedDelegateModes(parentMode)),
 			"sandbox",
 		)
@@ -639,7 +556,7 @@ func buildDelegateSandboxPolicy(sandboxMode string, sandboxNet *bool, parentMode
 	// the caller believes egress is off. Refuse the contradiction (BEFORE the
 	// inherit short-circuit below) rather than drop the flag.
 	if requested == sandbox.ModeOff && sandboxNet != nil {
-		return nil, newDelegateSandboxRequestError(
+		return nil, toolexec.NewDelegateSandboxRequestError(
 			errors.New(`invalid_request: sandbox="off" applies no network confinement, so a +nonet request alongside it has nothing to disable; pass a non-off sandbox mode with the +nonet suffix or drop the suffix`),
 			"sandbox", "sandbox_net",
 		)
@@ -655,7 +572,7 @@ func buildDelegateSandboxPolicy(sandboxMode string, sandboxNet *bool, parentMode
 		net = *sandboxNet
 	}
 	if net && !parentNet {
-		return nil, newDelegateSandboxRequestError(
+		return nil, toolexec.NewDelegateSandboxRequestError(
 			errors.New("invalid_request: requesting network on grants more network access than your own sandbox (network off); a delegate cannot be less restricted than you; drop the +nonet suffix"),
 			"sandbox_net",
 		)

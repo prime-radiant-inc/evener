@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -61,7 +62,7 @@ func TestProviderProfiles_AddIntentToWorkToolSchemas(t *testing.T) {
 		nameMap := p.ToolNameMap()
 		for _, td := range p.ToolDefinitions() {
 			canonicalName := td.Name
-			td = wireToolDef(td, nameMap, "communicate")
+			td = toolcatalog.WireToolDef(td, nameMap, "communicate")
 			props, _ := td.Parameters["properties"].(map[string]any)
 			if props == nil {
 				t.Fatalf("%s/%s has no properties schema", p.ID(), td.Name)
@@ -112,7 +113,7 @@ func wiredToolNames(p *provider.Profile) map[string]bool {
 	nameMap := p.ToolNameMap()
 	names := map[string]bool{}
 	for _, td := range p.ToolDefinitions() {
-		names[wireToolDef(td, nameMap, "communicate").Name] = true
+		names[toolcatalog.WireToolDef(td, nameMap, "communicate").Name] = true
 	}
 	return names
 }

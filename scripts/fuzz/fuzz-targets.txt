@@ -157,6 +157,7 @@ native:agent:./internal/tool/repair:FuzzRepairJSON
 native:agent:./internal/tool/repair:FuzzRepairArgs
 native:agent:./internal/tool/repair:FuzzRepairDiagnostics
 native:agent:./internal/tool/repair:FuzzRepairSuggestions
+native:agent:./internal/toolexec:FuzzStringifiedCommunicateOutput
 native:agent:./internal/toolname:FuzzToolNameTranslations
 native:agent:./mcpprobe:FuzzProbe
 native:agent:./execenv:FuzzSecurePathResolve
@@ -373,8 +374,8 @@ native:agent:./internal/turn:FuzzLfClassifyRoundContent
 native:agent:.:FuzzLfSelectDrainNextAction
 native:agent:.:FuzzCtShellResultDisposition
 native:agent:.:FuzzCtClampJobBlockTimeout
-native:agent:.:FuzzCtCanonicalizeToolNames
-native:agent:.:FuzzCtProviderVisibleToolNames
+native:agent:./internal/toolcatalog:FuzzCtCanonicalizeToolNames
+native:agent:./internal/toolcatalog:FuzzCtProviderVisibleToolNames
 native:agent:.:FuzzLifecycleSequence
 native:.:./buildinfo:FuzzVersionFormatting
 native:.:./cmd/evener-doctor:FuzzRun

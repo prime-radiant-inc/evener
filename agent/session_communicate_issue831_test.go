@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -13,7 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/tool"
-	"primeradiant.com/evener/agent/internal/tool/repair"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/llm"
 )
@@ -85,9 +84,9 @@ func TestPrepareToolCall_HealsDefaultCommunicateEnvelopeIssue831(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res := prepareToolCall(llm.ToolCallData{ID: "issue831", Name: "communicate", Arguments: json.RawMessage(tc.arguments)}, rt, []string{"communicate"}, "communicate", "communicate", "")
+			res := toolexec.PrepareToolCall(llm.ToolCallData{ID: "issue831", Name: "communicate", Arguments: json.RawMessage(tc.arguments)}, rt, []string{"communicate"}, "communicate", "communicate", "")
 			if res.PrevalErr != "" {
-				t.Fatalf("prepareToolCall rejected default envelope: %s", res.PrevalErr)
+				t.Fatalf("toolexec.PrepareToolCall rejected default envelope: %s", res.PrevalErr)
 			}
 			if got := len(res.Changes) > 0; got != tc.wantChanges {
 				t.Fatalf("has changes = %t, want %t: %+v", got, tc.wantChanges, res.Changes)
@@ -143,7 +142,7 @@ func TestPrepareToolCall_RejectsInvalidDefaultCommunicateOutputStringsIssue831(t
 			if arguments == nil {
 				arguments = []byte(`{"next":"send_and_end_turn","content":"top-level","output":` + jsonQuote(tc.output) + `}`)
 			}
-			res := prepareToolCall(llm.ToolCallData{ID: "issue831-invalid", Name: "communicate", Arguments: arguments}, rt, []string{"communicate"}, "communicate", "communicate", "")
+			res := toolexec.PrepareToolCall(llm.ToolCallData{ID: "issue831-invalid", Name: "communicate", Arguments: arguments}, rt, []string{"communicate"}, "communicate", "communicate", "")
 			if res.PrevalErr == "" {
 				t.Fatalf("invalid output string was accepted: arguments %q changes %+v", arguments, res.Changes)
 			}
@@ -179,7 +178,7 @@ func TestPrepareToolCall_PromotedCommunicateOutputGuidanceOnlyNamesOutputFailure
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res := prepareToolCall(llm.ToolCallData{ID: "issue831-guidance", Name: "communicate", Arguments: json.RawMessage(tc.arguments)}, rt, []string{"communicate"}, "communicate", "communicate", "")
+			res := toolexec.PrepareToolCall(llm.ToolCallData{ID: "issue831-guidance", Name: "communicate", Arguments: json.RawMessage(tc.arguments)}, rt, []string{"communicate"}, "communicate", "communicate", "")
 			if res.PrevalErr == "" {
 				t.Fatalf("invalid call was accepted: %s", tc.arguments)
 			}
@@ -197,7 +196,7 @@ func TestPrepareToolCall_DefaultCommunicateObjectStillRejectsInvalidNestedFields
 		`{"next":"send_and_end_turn","content":"top-level","output":{"message":"nested","data":{},"artifacts":[],"unexpected":true}}`,
 		`{"next":"send_and_end_turn","content":"top-level","output":{"message":"nested","data":[],"artifacts":[]}}`,
 	} {
-		res := prepareToolCall(llm.ToolCallData{ID: "issue831-invalid-object", Name: "communicate", Arguments: json.RawMessage(arguments)}, rt, []string{"communicate"}, "communicate", "communicate", "")
+		res := toolexec.PrepareToolCall(llm.ToolCallData{ID: "issue831-invalid-object", Name: "communicate", Arguments: json.RawMessage(arguments)}, rt, []string{"communicate"}, "communicate", "communicate", "")
 		if res.PrevalErr == "" {
 			t.Fatalf("invalid output object was accepted: %s", arguments)
 		}
@@ -222,7 +221,7 @@ func TestPrepareToolCall_SameKeysStricterCommunicateOutputSchemaIsNotHealedIssue
 		`{"next":"send_and_end_turn","output":{"data":{},"artifacts":[]}}`,
 		`{"next":"send_and_end_turn","output":"{\"message\":\"allowed\",\"data\":{},\"artifacts\":[]}"}`,
 	} {
-		res := prepareToolCall(llm.ToolCallData{ID: "issue831-strict", Name: "communicate", Arguments: json.RawMessage(arguments)}, rt, []string{"communicate"}, "communicate", "communicate", "")
+		res := toolexec.PrepareToolCall(llm.ToolCallData{ID: "issue831-strict", Name: "communicate", Arguments: json.RawMessage(arguments)}, rt, []string{"communicate"}, "communicate", "communicate", "")
 		if res.PrevalErr == "" {
 			t.Fatalf("same-keys stricter schema was healed: %s", arguments)
 		}
@@ -322,7 +321,7 @@ func TestPrepareToolCall_RepairsCommitArgumentsAndChangesAtomicallyIssue831(t *t
 		t.Fatalf("register: %v", err)
 	}
 	raw := json.RawMessage(`{"s":"\uX","n":"NaN"}`)
-	res := prepareToolCall(llm.ToolCallData{ID: "issue831-nan", Name: def.Name, Arguments: raw}, reg.Get(def.Name), []string{def.Name}, def.Name, "communicate", "")
+	res := toolexec.PrepareToolCall(llm.ToolCallData{ID: "issue831-nan", Name: def.Name, Arguments: raw}, reg.Get(def.Name), []string{def.Name}, def.Name, "communicate", "")
 	if res.PrevalErr == "" {
 		t.Fatal("non-finite numeric repair was accepted")
 	}
@@ -331,22 +330,6 @@ func TestPrepareToolCall_RepairsCommitArgumentsAndChangesAtomicallyIssue831(t *t
 	}
 	if string(res.Call.Arguments) != string(raw) {
 		t.Fatalf("arguments = %q, want original raw bytes %q", res.Call.Arguments, raw)
-	}
-}
-
-func TestCommitPreparedRepairs_MarshalFailureDoesNotPartiallyCommitIssue831(t *testing.T) {
-	t.Parallel()
-	raw := json.RawMessage(`{"s":"raw"}`)
-	res := prepareResult{Call: llm.ToolCallData{Arguments: raw}}
-	changes := []repair.Change{{Kind: repair.ChangeCoerceType, Field: "n", Detail: `"NaN"→NaN`}}
-	if err := commitPreparedRepairs(&res, map[string]any{"n": math.NaN()}, changes); err == nil {
-		t.Fatal("non-finite arguments unexpectedly marshaled")
-	}
-	if len(res.Changes) != 0 {
-		t.Fatalf("marshal failure committed changes: %+v", res.Changes)
-	}
-	if string(res.Call.Arguments) != string(raw) {
-		t.Fatalf("marshal failure changed arguments to %q, want %q", res.Call.Arguments, raw)
 	}
 }
 
@@ -411,7 +394,7 @@ func TestPrepareToolCall_RejectsInvalidRawCommunicateArgumentsBeforeHealingIssue
 		} {
 			t.Run(output.name+"/"+tc.name, func(t *testing.T) {
 				args := tc.args(output.tail)
-				res := prepareToolCall(llm.ToolCallData{ID: "issue831-raw", Name: "communicate", Arguments: args}, rt, []string{"communicate"}, "communicate", "communicate", "")
+				res := toolexec.PrepareToolCall(llm.ToolCallData{ID: "issue831-raw", Name: "communicate", Arguments: args}, rt, []string{"communicate"}, "communicate", "communicate", "")
 				if res.PrevalErr != tc.want(args) {
 					t.Fatalf("prevalidation error = %q, want %q", res.PrevalErr, tc.want(args))
 				}
@@ -443,7 +426,7 @@ func TestPrepareToolCall_ValidRawCommunicateArgumentsAtLimitAndUTF8StillHealIssu
 				[]byte(base + strings.Repeat(" ", tool.MaxToolArgumentBytes-len(base))),
 				[]byte(`{"next":"send_and_end_turn","content":"✓"` + output.tail),
 			} {
-				res := prepareToolCall(llm.ToolCallData{ID: "issue831-raw-valid", Name: "communicate", Arguments: args}, rt, []string{"communicate"}, "communicate", "communicate", "")
+				res := toolexec.PrepareToolCall(llm.ToolCallData{ID: "issue831-raw-valid", Name: "communicate", Arguments: args}, rt, []string{"communicate"}, "communicate", "communicate", "")
 				if res.PrevalErr != "" {
 					t.Fatalf("valid arguments (%d bytes) rejected: %q", len(args), res.PrevalErr)
 				}
@@ -758,7 +741,7 @@ func TestPrepareToolCall_RejectsLegacyCommunicateMessageBeforeRepairIssue831(t *
 	t.Parallel()
 	_, rt := registerCommunicateForIssue627(t)
 	raw := json.RawMessage(`{"next":"send_and_end_turn","message":"actual reply","output":{"message":"structured summary","data":{},"artifacts":[]}}`)
-	res := prepareToolCall(llm.ToolCallData{ID: "issue831-legacy-message", Name: "communicate", Arguments: raw}, rt, []string{"communicate"}, "communicate", "communicate", "")
+	res := toolexec.PrepareToolCall(llm.ToolCallData{ID: "issue831-legacy-message", Name: "communicate", Arguments: raw}, rt, []string{"communicate"}, "communicate", "communicate", "")
 	if res.PrevalErr == "" || !strings.Contains(res.PrevalErr, "uses content, not message") {
 		t.Fatalf("PrevalErr = %q, want content-not-message rejection", res.PrevalErr)
 	}
@@ -767,7 +750,7 @@ func TestPrepareToolCall_RejectsLegacyCommunicateMessageBeforeRepairIssue831(t *
 	}
 	// Omitting both top-level spellings still lets output.message supply content.
 	raw = json.RawMessage(`{"next":"send_and_end_turn","output":{"message":"structured summary","data":{},"artifacts":[]}}`)
-	res = prepareToolCall(llm.ToolCallData{ID: "issue831-output-message", Name: "communicate", Arguments: raw}, rt, []string{"communicate"}, "communicate", "communicate", "")
+	res = toolexec.PrepareToolCall(llm.ToolCallData{ID: "issue831-output-message", Name: "communicate", Arguments: raw}, rt, []string{"communicate"}, "communicate", "communicate", "")
 	if res.PrevalErr != "" {
 		t.Fatalf("output.message fallback rejected: %q", res.PrevalErr)
 	}
@@ -780,7 +763,7 @@ func TestPrepareToolCall_ResolvesContentAliasBeforeOutputMessageFallback(t *test
 	t.Parallel()
 	_, rt := registerCommunicateForIssue627(t)
 	raw := json.RawMessage(`{"next":"send_and_end_turn","contents":"actual reply","output":{"message":"structured summary","data":{},"artifacts":[]}}`)
-	res := prepareToolCall(llm.ToolCallData{ID: "contents-alias", Name: "communicate", Arguments: raw}, rt, []string{"communicate"}, "communicate", "communicate", "")
+	res := toolexec.PrepareToolCall(llm.ToolCallData{ID: "contents-alias", Name: "communicate", Arguments: raw}, rt, []string{"communicate"}, "communicate", "communicate", "")
 	if res.PrevalErr != "" {
 		t.Fatalf("PrevalErr = %q", res.PrevalErr)
 	}
@@ -791,7 +774,7 @@ func TestPrepareToolCall_ResolvesContentAliasBeforeOutputMessageFallback(t *test
 		t.Fatalf("output envelope changed: %s", res.Call.Arguments)
 	}
 	raw = json.RawMessage(`{"next":"send_and_end_turn","content":"explicit","contents":"other","output":{"message":"summary","data":{},"artifacts":[]}}`)
-	res = prepareToolCall(llm.ToolCallData{ID: "content-wins", Name: "communicate", Arguments: raw}, rt, []string{"communicate"}, "communicate", "communicate", "")
+	res = toolexec.PrepareToolCall(llm.ToolCallData{ID: "content-wins", Name: "communicate", Arguments: raw}, rt, []string{"communicate"}, "communicate", "communicate", "")
 	if res.PrevalErr != "" || !strings.Contains(string(res.Call.Arguments), `"content":"explicit"`) || strings.Contains(string(res.Call.Arguments), `"contents"`) {
 		t.Fatalf("explicit content not authoritative: PrevalErr=%q args=%s", res.PrevalErr, res.Call.Arguments)
 	}
@@ -812,7 +795,7 @@ func TestPrepareToolCall_WhitespaceOutputMessageDoesNotBecomeTopLevelMessageIssu
 	t.Parallel()
 	_, rt := registerCommunicateForIssue627(t)
 	raw := json.RawMessage(`{"next":"send_and_end_turn","output":"{\"message\":\"   \",\"data\":{},\"artifacts\":[]}"}`)
-	res := prepareToolCall(llm.ToolCallData{ID: "issue831-whitespace", Name: "communicate", Arguments: raw}, rt, []string{"communicate"}, "communicate", "communicate", "")
+	res := toolexec.PrepareToolCall(llm.ToolCallData{ID: "issue831-whitespace", Name: "communicate", Arguments: raw}, rt, []string{"communicate"}, "communicate", "communicate", "")
 	if res.PrevalErr == "" || !strings.Contains(res.PrevalErr, `"content"`) {
 		t.Fatalf("expected missing required content error without copying whitespace output.message: %+v", res)
 	}

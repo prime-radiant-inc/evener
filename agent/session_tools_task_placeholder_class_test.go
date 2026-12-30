@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm"
 )
@@ -102,7 +103,7 @@ func TestTaskTool_PreparedPlaceholderOnlyEntriesLetSiblingApply(t *testing.T) {
 			h := newDependentTaskHarness(t)
 			updates := append(slices.Clone(placeholders), map[string]any{"id": 1, "status": "in_progress"})
 			registered := h.reg.Get("task_list")
-			prepared := prepareToolCall(llm.ToolCallData{ID: "c", Name: "task_list", Arguments: json.RawMessage(mustJSON(t, map[string]any{"update": updates}))},
+			prepared := toolexec.PrepareToolCall(llm.ToolCallData{ID: "c", Name: "task_list", Arguments: json.RawMessage(mustJSON(t, map[string]any{"update": updates}))},
 				registered, []string{"task_list"}, "task_list", "communicate", "")
 			if prepared.PrevalErr != "" {
 				t.Fatalf("preparation rejected the call: %s", prepared.PrevalErr)

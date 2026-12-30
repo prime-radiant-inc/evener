@@ -3,7 +3,7 @@ package agent
 // A Chat Completions tool call may execute a repaired form of its arguments
 // while the model's original argument bytes must still be what the next
 // request replays. Here the model sends valid, non-canonical JSON whose offset
-// is a string, so the schema rejects it and prepareToolCall coerces the offset
+// is a string, so the schema rejects it and toolexec.PrepareToolCall coerces the offset
 // for local execution. The replay must not adopt that execution
 // representation.
 
