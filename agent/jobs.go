@@ -25,6 +25,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/envvars"
@@ -34,9 +35,6 @@ import (
 )
 
 var errJobManagerClosing = errors.New("job manager is closing")
-var errJobIDAllocationExhausted = errors.New("job ID allocation exhausted")
-
-const jobIDAllocationAttempts = 8
 
 // errJobNotFoundSentinel is wrapped by every errJobNotFound value so
 // programmatic callers (the jobs-panel readers) can detect a not-found
@@ -49,19 +47,6 @@ const (
 	structuredResultReasonSchemaResultTooLarge   = "schema_result_too_large"
 	structuredResultReasonSchemaCaptureFailed    = "schema_capture_failed"
 )
-
-type terminalRecordPersistError struct {
-	status jobstore.Status
-	err    error
-}
-
-func (e *terminalRecordPersistError) Error() string {
-	return "persist terminal job record: " + e.err.Error()
-}
-
-func (e *terminalRecordPersistError) Unwrap() error {
-	return e.err
-}
 
 type jobManager struct {
 	// retirementOwner is installed before publication and never rebound. Unlike
@@ -157,7 +142,6 @@ type jobManager struct {
 	appendAbandonSnapshots func([]watchSendTerminalSnapshot) ([]watchSendTerminalSnapshot, error)
 	appendTeardown         func([]watchSendTerminalSnapshot, []watchConfigTerminalSnapshot) error
 	appendRegistry         func([]jobstore.Event) error
-	finalizeShellAsync     func(string, jobstore.Status, string, *int)
 	emit                   func(events.EventKind, events.EventData, *provenance.Causal)
 
 	forward          func(jobstore.Event) error
@@ -780,7 +764,6 @@ func newJobManagerWithRestore(stateDir, sessionID string, enqueue func(delivery.
 	jm.appendAbandonSnapshots = jm.appendWatchSendTerminalSnapshots
 	jm.appendTeardown = jm.appendWatchTeardownBatch
 	jm.appendRegistry = jm.appendWatchRegistryEvents
-	jm.finalizeShellAsync = jm.finalizeShellUntilDurable
 	if err := restorePending(jm); err != nil {
 		_ = store.Close()
 		return nil, err
@@ -851,32 +834,6 @@ func (jm *jobManager) rehydrateHistoricalWatchesFromLog() error {
 		jm.watchHistory = jm.watchHistory[len(jm.watchHistory)-watchHistoryCap:]
 	}
 	return nil
-}
-
-func (jm *jobManager) createJobOutput() (string, string, *jobstore.OutputStore, error) {
-	for range jobIDAllocationAttempts {
-		jobID, err := jm.newJobID(jm.sessionID)
-		if err != nil {
-			return "", "", nil, err
-		}
-		taken, err := jm.store.LoadJob(jobID)
-		if err != nil {
-			return "", "", nil, err
-		}
-		if taken != nil {
-			continue
-		}
-		outputPath := filepath.Join(jm.dir, "jobs", jobID+".log")
-		output, err := jm.createOutput(outputPath, maxJobOutputRetentionBytes)
-		if errors.Is(err, os.ErrExist) {
-			continue
-		}
-		if err != nil {
-			return "", "", nil, err
-		}
-		return jobID, outputPath, output, nil
-	}
-	return "", "", nil, errJobIDAllocationExhausted
 }
 
 func (jm *jobManager) close() error {
@@ -1358,9 +1315,9 @@ func (jm *jobManager) readOutputEdge(jobID string, maxBytes int, fromHead bool) 
 	if run != nil {
 		if fromHead {
 			b, total, truncated, err := run.output.Head(maxBytes)
-			return stringOutputResult(b, total, truncated, err)
+			return job.StringOutputResult(b, total, truncated, err)
 		}
-		return tailOutput(run.output, maxBytes)
+		return job.TailOutput(run.output, maxBytes)
 	}
 	if rec == nil {
 		return "", 0, false, errJobNotFound(jobID)
@@ -1874,44 +1831,18 @@ func (jm *jobManager) finishJob(run *runningJob, status jobstore.Status, reason 
 // does not arm owner notification. It is split out so finalizeKeptSync can
 // finalize without notification-arming (spec §6.4d).
 func (jm *jobManager) writeFinishJob(run *runningJob, status jobstore.Status, reason string, exitCode *int) (*terminalJob, error) {
-	var outputBytes int64
-	// Append batches its barriers now, so the finish seam is where the log and
-	// its metadata become durable together. The record written below names
-	// outputBytes, and every later reader compares that count against the
-	// metadata's total.
-	if err := run.output.Flush(); err != nil {
-		return nil, &terminalRecordPersistError{status: status, err: err}
+	finished, err := job.WriteFinish(run.rec, run.output, status, reason, exitCode, jm.now, jm.appendEvent)
+	if err != nil {
+		return nil, err
 	}
-	if _, total, _, err := run.output.Tail(0); err == nil {
-		outputBytes = total
-	}
-
-	endedAt := jm.now()
 	terminal := &terminalJob{
-		status:      status,
-		reason:      reason,
-		exitCode:    exitCode,
-		endedAt:     endedAt,
-		outputBytes: outputBytes,
-		generation:  jobstore.NewTerminalGeneration(),
-	}
-	finished := jobstore.Event{
-		Kind:             jobstore.EventJobFinished,
-		TS:               endedAt,
-		JobID:            run.rec.JobID,
-		Status:           terminal.status,
-		Reason:           terminal.reason,
-		ExhaustionBudget: terminal.exhaustionBudget,
-		ExhaustionLimit:  terminal.exhaustionLimit,
-		ExitCode:         terminal.exitCode,
-		EndedAt:          &endedAt,
-		OutputBytes:      terminal.outputBytes,
-		TerminalGen:      terminal.generation,
-		Provenance:       provenance.Clone(run.rec.Provenance),
-	}
-	terminal.finished = finished
-	if err := jm.appendEvent(finished); err != nil {
-		return nil, &terminalRecordPersistError{status: finished.Status, err: err}
+		status:      finished.Status,
+		reason:      finished.Reason,
+		exitCode:    finished.ExitCode,
+		endedAt:     finished.TS,
+		outputBytes: finished.OutputBytes,
+		generation:  finished.TerminalGen,
+		finished:    finished,
 	}
 
 	jm.mu.Lock()
@@ -1963,30 +1894,6 @@ func (jm *jobManager) emitFinishedJob(run *runningJob, terminal *terminalJob) {
 		terminal.finishedEmitted = true
 	}
 	jm.mu.Unlock()
-}
-
-func (jm *jobManager) appendStartForwardFailure(jobID string, output *jobstore.OutputStore, p *provenance.Causal) error {
-	var outputBytes int64
-	if output != nil {
-		if err := output.Flush(); err != nil {
-			return &terminalRecordPersistError{status: jobstore.StatusFailed, err: err}
-		}
-		if _, total, _, err := output.Tail(0); err == nil {
-			outputBytes = total
-		}
-	}
-	endedAt := jm.now()
-	return jm.appendEvent(jobstore.Event{
-		Kind:        jobstore.EventJobFinished,
-		TS:          endedAt,
-		JobID:       jobID,
-		Status:      jobstore.StatusFailed,
-		Reason:      "forward_failed",
-		EndedAt:     &endedAt,
-		OutputBytes: outputBytes,
-		TerminalGen: jobstore.NewTerminalGeneration(),
-		Provenance:  provenance.Clone(p),
-	})
 }
 
 func validateStructuredResult(value any, resultSchema any) (err error) {
@@ -2318,18 +2225,6 @@ func (jm *jobManager) armPendingTerminalNotifications() error {
 		}
 	}
 	return nil
-}
-
-func tailOutput(output *jobstore.OutputStore, tailBytes int) (string, int64, bool, error) {
-	b, total, truncated, err := output.Tail(tailBytes)
-	return stringOutputResult(b, total, truncated, err)
-}
-
-func stringOutputResult(b []byte, total int64, truncated bool, err error) (string, int64, bool, error) {
-	if err != nil {
-		return "", total, truncated, err
-	}
-	return string(b), total, truncated, nil
 }
 
 // checkOutputTotalForRecord rejects a finished job's output file whose

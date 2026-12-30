@@ -13,7 +13,6 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/provenance"
 )
 
 // TestCovFinalizeKeptSync covers finalizeKeptSync: the finalize path a within-bound
@@ -568,55 +567,6 @@ func TestCovEnqueueNotifications(t *testing.T) {
 	}
 	if want := []delivery.JobNotification{{JobID: "j3"}, {JobID: "j4"}}; !reflect.DeepEqual(queued, want) {
 		t.Fatalf("held queued notifications = %+v, want %+v", queued, want)
-	}
-}
-
-// TestCovAppendStartForwardFailure covers appendStartForwardFailure.
-func TestCovAppendStartForwardFailure(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	rec, err := jm.createShell(createShellOpts{Command: "x"})
-	if err != nil {
-		t.Fatalf("createShell: %v", err)
-	}
-	output := jm.running[rec.JobID].output
-	content := []byte("some output\n")
-	if _, err := jm.appendJobOutput(rec.JobID, output, content); err != nil {
-		t.Fatalf("appendJobOutput: %v", err)
-	}
-	wantEndedAt := jm.now()
-	sourceProvenance := &provenance.Causal{
-		WatchKeys: []provenance.WatchKey{{WatchID: "watch_1", WatchGeneration: "gen_1"}},
-		Chain:     []provenance.Entry{{Kind: "watch", DeliveryID: "delivery_1"}},
-	}
-	err = jm.appendStartForwardFailure(rec.JobID, output, sourceProvenance)
-	if err != nil {
-		t.Fatalf("with output: %v", err)
-	}
-	sourceProvenance.WatchKeys[0].WatchID = "mutated"
-	sourceProvenance.Chain[0].DeliveryID = "mutated"
-
-	// Verify the event was appended.
-	recs, err := jm.store.Load()
-	if err != nil {
-		t.Fatalf("store.Load: %v", err)
-	}
-	failedRec := recs[rec.JobID]
-	if failedRec == nil {
-		t.Fatal("failed job record should exist")
-	}
-	if failedRec.Status != jobstore.StatusFailed || failedRec.Reason != "forward_failed" || failedRec.OutputBytes != int64(len(content)) {
-		t.Fatalf("forward-failed outcome = %+v, want failed/forward_failed/%d bytes", failedRec, len(content))
-	}
-	if failedRec.TerminalGen == "" || failedRec.EndedAt == nil || !failedRec.EndedAt.Equal(wantEndedAt) {
-		t.Fatalf("terminal generation/end time = (%q, %v), want non-empty/%v", failedRec.TerminalGen, failedRec.EndedAt, wantEndedAt)
-	}
-	wantProvenance := &provenance.Causal{
-		WatchKeys: []provenance.WatchKey{{WatchID: "watch_1", WatchGeneration: "gen_1"}},
-		Chain:     []provenance.Entry{{Kind: "watch", DeliveryID: "delivery_1"}},
-	}
-	if !reflect.DeepEqual(failedRec.Provenance, wantProvenance) {
-		t.Fatalf("forward-failed provenance = %#v, want %#v", failedRec.Provenance, wantProvenance)
 	}
 }
 

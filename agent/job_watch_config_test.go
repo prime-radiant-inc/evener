@@ -1121,7 +1121,7 @@ func TestKeptSyncRetryDoesNotArmOwnerNotification(t *testing.T) {
 	}
 
 	code := 0
-	jm.finalizeKeptSyncUntilDurable(run, jobstore.StatusCompleted, "exit_zero", &code)
+	jm.keptSyncFinalization(run, jobstore.StatusCompleted, "exit_zero", &code).UntilDurable(jm.clock)
 	if !failed {
 		t.Fatal("test did not exercise the kept-sync retry path")
 	}

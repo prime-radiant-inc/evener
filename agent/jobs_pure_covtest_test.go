@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -10,20 +9,6 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
 )
-
-// TestCovTerminalRecordPersistError covers terminalRecordPersistError.Error
-// and Unwrap.
-func TestCovTerminalRecordPersistError(t *testing.T) {
-	t.Parallel()
-	inner := errors.New("disk full")
-	e := &terminalRecordPersistError{status: jobstore.StatusFailed, err: inner}
-	if got := e.Error(); !strings.Contains(got, "persist terminal job record") || !strings.Contains(got, "disk full") {
-		t.Fatalf("Error() = %q", got)
-	}
-	if !errors.Is(e, inner) {
-		t.Fatal("Unwrap should return inner error")
-	}
-}
 
 // TestCovJobsDir covers jobsDir.
 func TestCovJobsDir(t *testing.T) {

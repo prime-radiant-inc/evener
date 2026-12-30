@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"errors"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -511,23 +510,6 @@ func TestCovJobFinishedEventData(t *testing.T) {
 }
 
 // ---- jobs.go pure functions ----
-
-// TestCovStringOutputResult covers stringOutputResult.
-func TestCovStringOutputResult(t *testing.T) {
-	t.Parallel()
-	// With error.
-	wantErr := errors.New("read error")
-	out, total, truncated, err := stringOutputResult(nil, 100, true, wantErr)
-	if !errors.Is(err, wantErr) || out != "" || total != 100 || !truncated {
-		t.Fatalf("error result = (%q, %d, %v, %v)", out, total, truncated, err)
-	}
-
-	// Without error.
-	got, total, truncated, err := stringOutputResult([]byte("hello"), 5, false, nil)
-	if err != nil || got != "hello" || total != 5 || truncated {
-		t.Fatalf("got=%q total=%d truncated=%v err=%v", got, total, truncated, err)
-	}
-}
 
 // TestCovAppendJobEvents covers appendJobEvents.
 func TestCovAppendJobEvents(t *testing.T) {

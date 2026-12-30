@@ -39,6 +39,12 @@ reservation and generation across a failed delegate-journal commit; retry does
 not create a second marker or generation. Parents continue to drive the child's
 attention, and fresh owner work remains admissible after the attention settles.
 
+The [manager](../../agent/subagent_manager.go) holds its traced lock while
+the [child registry](../../agent/internal/supervision/children/registry.go)
+selects and binds the winning runtime before publishing it. Callers release
+the lock before [waiting for reconstruction](../../agent/internal/supervision/children/reconstruction.go)
+or closing a child.
+
 ## Delegate report preservation
 
 A successfully reported generation's terminal packet `message` is the accepted

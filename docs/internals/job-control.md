@@ -671,7 +671,7 @@ deadline. Check whether the status is still `running`.
 
 A positive nested `timeout_ms` sets a process deadline. With this
 override a streaming foreground command can wait past 600 seconds.
-The [runner](../../agent/job_shell.go) skips the promotion timer.
+The [runner](../../agent/internal/supervision/job/process.go) skips the promotion timer.
 [Nested dispatch](../../agent/session_codemode_nested.go) accepts
 integer limits through 1,800,000 ms and uses the smaller positive
 limit if a compatibility `max_runtime_ms` also reaches it. The
@@ -2065,7 +2065,7 @@ overlays in-memory state for currently running work.
 
 ## Output storage
 
-[Job creation](../../agent/jobs.go) checks the journal for an existing
+[Job creation](../../agent/internal/supervision/job/output.go) checks the journal for an existing
 ID and creates the output file exclusively. An existing record, log,
 or output sidecar forces another draw. After eight collisions creation
 fails. Preserve old bytes and records in tests for these cases.

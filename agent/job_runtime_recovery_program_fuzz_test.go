@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 )
 
@@ -129,7 +130,7 @@ type jrrpContextKey struct{}
 func jrrpAssertStartOnlyContextContract(t *testing.T) {
 	t.Helper()
 	parent, cancel := context.WithCancel(context.WithValue(context.Background(), jrrpContextKey{}, "start-value"))
-	start, detach := newStartOnlyContext(parent)
+	start, detach := job.NewStartOnlyContext(parent)
 	if _, ok := start.Deadline(); ok {
 		t.Fatal("start-only context unexpectedly invented a deadline")
 	}
@@ -153,7 +154,7 @@ func jrrpAssertStartOnlyContextContract(t *testing.T) {
 	}
 
 	preStart, preCancel := context.WithCancel(context.Background())
-	pre, _ := newStartOnlyContext(preStart)
+	pre, _ := job.NewStartOnlyContext(preStart)
 	preCancel()
 	<-pre.Done()
 	if pre.Err() != context.Canceled {
@@ -172,7 +173,7 @@ type jrrpRuntimeExecutor struct {
 	startOnce sync.Once
 	signals   atomic.Int32
 	start     context.Context
-	startOnly *startOnlyContext
+	startOnly interface{ DetachAfterStart() }
 	started   chan struct{}
 	accepted  chan struct{}
 	startErr  error
@@ -180,7 +181,7 @@ type jrrpRuntimeExecutor struct {
 
 func (e *jrrpRuntimeExecutor) StreamCommand(ctx context.Context, _ string, _ string, _ map[string]string, out io.Writer) (*execenv.StreamHandle, error) {
 	e.start = ctx
-	e.startOnly, _ = ctx.(*startOnlyContext)
+	e.startOnly, _ = ctx.(interface{ DetachAfterStart() })
 	if e.started != nil {
 		e.startOnce.Do(func() { close(e.started) })
 	}
@@ -406,7 +407,7 @@ func jrrpAssertFinalizationRetries(t *testing.T, p jrrpProgram) {
 	var notifications []delivery.JobNotification
 	jm.enqueue = func(n delivery.JobNotification) { notifications = append(notifications, n) }
 	origAppend := jm.appendEvent
-	const retryFailures = shellFinalizeAttempts - 1
+	const retryFailures = job.FinalizeAttempts - 1
 	installFinishedFailures := func(n int) *int {
 		attempts := 0
 		jm.appendEvent = func(e jobstore.Event) error {
@@ -433,7 +434,7 @@ func jrrpAssertFinalizationRetries(t *testing.T, p jrrpProgram) {
 	code := p.exitCode
 	firstDone := make(chan error, 1)
 	go func() {
-		firstDone <- jm.finalizeShellWithRetry(first.JobID, jobstore.StatusCompleted, "exit_zero", &code)
+		firstDone <- jm.shellFinalization(first.JobID, jobstore.StatusCompleted, "exit_zero", &code).WithRetry(jm.clock)
 	}()
 	advanceRetries(retryFailures)
 	if err := <-firstDone; err != nil {
@@ -450,7 +451,7 @@ func jrrpAssertFinalizationRetries(t *testing.T, p jrrpProgram) {
 	secondAttempts := installFinishedFailures(2)
 	secondDone := make(chan struct{})
 	go func() {
-		jm.finalizeShellUntilDurable(second.JobID, jobstore.StatusCompleted, "exit_zero", &code)
+		jm.shellFinalization(second.JobID, jobstore.StatusCompleted, "exit_zero", &code).UntilDurable(jm.clock)
 		close(secondDone)
 	}()
 	advanceRetries(2)
@@ -474,7 +475,7 @@ func jrrpAssertFinalizationRetries(t *testing.T, p jrrpProgram) {
 	keptAttempts := installFinishedFailures(2)
 	keptDone := make(chan struct{})
 	go func() {
-		jm.finalizeKeptSyncUntilDurable(kept, jobstore.StatusCompleted, "exit_zero", &code)
+		jm.keptSyncFinalization(kept, jobstore.StatusCompleted, "exit_zero", &code).UntilDurable(jm.clock)
 		close(keptDone)
 	}()
 	advanceRetries(2)
@@ -602,7 +603,7 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 		origAppend := jm.appendEvent
 		finishFailures := 0
 		jm.appendEvent = func(e jobstore.Event) error {
-			if e.Kind == jobstore.EventJobFinished && finishFailures < shellFinalizeAttempts {
+			if e.Kind == jobstore.EventJobFinished && finishFailures < job.FinalizeAttempts {
 				finishFailures++
 				return errors.New("scripted terminal persistence error")
 			}
@@ -623,7 +624,7 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 		}()
 		clk.BlockUntil(2)
 		clk.Advance(100 * time.Millisecond)
-		for i := 0; i < shellFinalizeAttempts-1; i++ {
+		for i := 0; i < job.FinalizeAttempts-1; i++ {
 			// The foreground block timer remains armed until runShell returns;
 			// wait for it plus the retry sleep before advancing virtual time.
 			clk.BlockUntil(2)
@@ -633,8 +634,8 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 		if res.JobID == "" || res.Status != string(jobstore.StatusFailed) || res.Reason != "finalize_failed" || !res.RunningInBackground || res.TimedOut {
 			t.Fatalf("runtime finalizer exhaustion result = %+v", res)
 		}
-		if finishFailures != shellFinalizeAttempts {
-			t.Fatalf("runtime finalizer failures = %d, want %d", finishFailures, shellFinalizeAttempts)
+		if finishFailures != job.FinalizeAttempts {
+			t.Fatalf("runtime finalizer failures = %d, want %d", finishFailures, job.FinalizeAttempts)
 		}
 		if done, ok := jobDone(jm, res.JobID); ok {
 			<-done

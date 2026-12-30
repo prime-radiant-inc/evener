@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/cappedoutput"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -111,7 +112,7 @@ func parseShellToolArgs(ctx context.Context, args map[string]any) (shellArgs, er
 		}
 		if parsed.Mode == shellModeForeground {
 			parsed.WaitForRuntimeDeadline = true
-			parsed.BlockTimeoutMS = min(parsed.MaxRuntimeMS+5000, maxShellBlockTimeoutMS)
+			parsed.BlockTimeoutMS = min(parsed.MaxRuntimeMS+5000, job.MaxBlockTimeoutMS)
 		}
 	}
 	return parsed, nil
@@ -784,7 +785,7 @@ func runBufferedShell(ctx context.Context, env execenv.ExecutionEnvironment, dep
 			waitErr = err
 		}
 	}
-	status, _ := shellTerminalDecisionWithSignal(stopStatus, "", res.ExitCode, "", res.TimedOut, waitErr)
+	status, _ := job.TerminalDecision(stopStatus, "", res.ExitCode, "", res.TimedOut, waitErr)
 
 	var combined string
 	switch {

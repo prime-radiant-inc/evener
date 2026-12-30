@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -956,7 +957,7 @@ func TestDrainJobTreeWaitsForForegroundPromotedShell(t *testing.T) {
 		})
 	}()
 	clk.BlockUntil(1)
-	clk.Advance(time.Duration(clampShellBlockTimeoutMS(1)+1) * time.Millisecond)
+	clk.Advance(time.Duration(job.ClampBlockTimeoutMS(1)+1) * time.Millisecond)
 
 	var shell shellResult
 	select {

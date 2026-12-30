@@ -3,31 +3,9 @@ package agent
 import (
 	"context"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/events"
 )
-
-// TestStartOnlyContextDelegatesDeadlineAndValue covers the Deadline and Value
-// methods, which forward to the parent context.
-func TestStartOnlyContextDelegatesDeadlineAndValue(t *testing.T) {
-	t.Parallel()
-	type ctxKey struct{}
-	deadline := time.Now().Add(time.Hour)
-	parent, cancel := context.WithDeadline(context.WithValue(context.Background(), ctxKey{}, "v"), deadline)
-	defer cancel()
-
-	startCtx, detach := newStartOnlyContext(parent)
-	defer detach()
-
-	gotDeadline, ok := startCtx.Deadline()
-	if !ok || !gotDeadline.Equal(deadline) {
-		t.Fatalf("Deadline() = (%v, %v), want (%v, true)", gotDeadline, ok, deadline)
-	}
-	if got := startCtx.Value(ctxKey{}); got != "v" {
-		t.Fatalf("Value(ctxKey) = %v, want v", got)
-	}
-}
 
 // TestCtxHostForwardsToSession covers the ctxHost adapter methods, which bridge
 // a *Session to the contextmgr.Host seam.
