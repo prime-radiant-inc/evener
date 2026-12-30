@@ -14,7 +14,7 @@ import (
 // regular before the caller reads a byte.
 //
 // Symlink protection here therefore rests on the pre-walk, not on this open:
-// the caller's own root validation and the symlinkErrorDeep component walk
+// the caller's own root validation and the filecheck.SymlinkErrorDeep component walk
 // (Lstat before open) are the best available guarantee on this platform. This
 // function additionally refuses a root that is a symlink at the moment it
 // Lstats it, but the Lstat and the os.Open(path) are separate operations, so a

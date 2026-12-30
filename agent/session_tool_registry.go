@@ -185,7 +185,7 @@ type toolDeps struct {
 
 	// stateDir and sessionID locate the current session's transcript bucket and
 	// transcript file. They are the inputs the transcript tools pass to
-	// resolveTranscript; an empty stateDir means state persistence is off, in
+	// transcriptsearch.Resolve; an empty stateDir means state persistence is off, in
 	// which case archived session transcript tools are not advertised.
 	stateDir  string
 	sessionID string

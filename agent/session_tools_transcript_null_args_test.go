@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -44,9 +45,9 @@ func readTranscriptRegistry(t *testing.T, deps *toolDeps) *tool.Registry {
 }
 
 func TestReadTranscriptSessionRefTreatsStrictSchemaPlaceholdersAsAbsent(t *testing.T) {
-	dir := newBucket(t)
+	dir := transcripttest.NewBucket(t)
 	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
-	writeFindSession(t, dir, findMetaSpec{id: sessionID}, "semantic turn")
+	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{ID: sessionID}, "semantic turn")
 	deps := &toolDeps{stateDir: dir, sessionID: sessionID}
 	reg := readTranscriptRegistry(t, deps)
 
@@ -81,9 +82,9 @@ func TestReadTranscriptSessionRefTreatsStrictSchemaPlaceholdersAsAbsent(t *testi
 }
 
 func TestReadTranscriptSessionRefStillRefusesContradictoryOptions(t *testing.T) {
-	dir := newBucket(t)
+	dir := transcripttest.NewBucket(t)
 	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
-	writeFindSession(t, dir, findMetaSpec{id: sessionID}, "semantic turn")
+	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{ID: sessionID}, "semantic turn")
 	deps := &toolDeps{stateDir: dir, sessionID: sessionID}
 	reg := readTranscriptRegistry(t, deps)
 
@@ -163,9 +164,9 @@ func TestReadTranscriptRetainedRefSearchesLiteralNull(t *testing.T) {
 // A read_transcript call whose context is already cancelled stops before it
 // returns transcript content, for every transcript format.
 func TestReadTranscriptToolHonorsCancelledContext(t *testing.T) {
-	dir := newBucket(t)
+	dir := transcripttest.NewBucket(t)
 	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
-	writeFindSession(t, dir, findMetaSpec{id: sessionID}, "semantic turn")
+	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{ID: sessionID}, "semantic turn")
 	registered := readTranscriptTool(&toolDeps{stateDir: dir, sessionID: sessionID})
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

@@ -9,8 +9,11 @@ import (
 	"path/filepath"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/filecheck"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -27,10 +30,10 @@ type localJobLocation struct {
 // The returned bool is false for an invalid prefix or missing journal, which
 // callers treat as not found. The Lstat-to-open residual TOCTOU window remains.
 func validateLocalJobJournal(stateDir, path string) (os.FileInfo, bool, error) {
-	if validateLayoutPrefix(stateDir) != nil {
+	if transcriptsearch.ValidateLayoutPrefix(stateDir) != nil {
 		return nil, false, nil //nolint:nilerr // symlinked prefix is skip-worthy, not an error
 	}
-	if err := symlinkErrorDeep(path, schema.SessionStateRoot(stateDir)); err != nil {
+	if err := filecheck.SymlinkErrorDeep(path, schema.SessionStateRoot(stateDir)); err != nil {
 		if _, statErr := os.Stat(path); errors.Is(statErr, os.ErrNotExist) {
 			return nil, false, nil //nolint:nilerr // journal gone through the symlink → not found
 		}
@@ -65,7 +68,7 @@ var lstatJobOutputFile = os.Lstat
 //
 // The root is the projects directory containing the path's bucket, not the
 // state home: the locate step already validated the state home's evener/ and
-// evener/projects/ prefixes and the bucket itself (validateLayoutPrefix), so
+// evener/projects/ prefixes and the bucket itself (transcriptsearch.ValidateLayoutPrefix), so
 // rooting the walk above projects/ only re-walks ancestors the read does not
 // need. Stopping at projects/ keeps the bucket a walked component, so the
 // descriptor walk still refuses a bucket — or a sessions/, session, or jobs
@@ -80,14 +83,14 @@ var lstatJobOutputFile = os.Lstat
 // transcript and api-log reads anchor lower still (at the bucket), leaving both
 // evener/ and projects/ as followed ancestors. The state root is deliberately
 // trusted so hosts with a symlinked $HOME/XDG_STATE_HOME still read, and
-// validateLayoutPrefix Lstats evener/, projects/, and the bucket at locate time
+// transcriptsearch.ValidateLayoutPrefix Lstats evener/, projects/, and the bucket at locate time
 // and refuses symlinks there. The residual is a swap of an ancestor above the
 // anchored root inside the locate-to-open window, which #2594-round-3 accepted
 // for this path.
 func jobOutputOpenRoot(path string) string {
 	candidate := filepath.Dir(filepath.Clean(path))
 	for {
-		if stateHome := stateHomeFor(candidate); stateHome != "" {
+		if stateHome := userdirs.StateHomeForBucketDir(candidate); stateHome != "" {
 			return filepath.Join(stateHome, "evener", "projects")
 		}
 		parent := filepath.Dir(candidate)
@@ -177,14 +180,14 @@ func locateLocalJob(currentStateDir, jobID string) (localJobLocation, error) {
 		return current, nil
 	}
 
-	stateHome := stateHomeFor(currentStateDir)
+	stateHome := userdirs.StateHomeForBucketDir(currentStateDir)
 	if stateHome == "" {
 		return localJobLocation{}, errJobNotFound(jobID)
 	}
 	// Validate the layout prefix before opening the projects directory:
 	// os.Open follows symlinks, so a symlinked evener/ ancestor would let
 	// the sibling sweep read entries from outside the state root.
-	if err := validateLayoutPrefix(currentStateDir); err != nil {
+	if err := transcriptsearch.ValidateLayoutPrefix(currentStateDir); err != nil {
 		return localJobLocation{}, fmt.Errorf("local job %q: %w", jobID, err)
 	}
 	projectsPath := filepath.Join(stateHome, "evener", "projects")
@@ -320,7 +323,7 @@ func locateLocalJobRetainedTarget(currentStateDir, jobID string) (localJobRetain
 	outputPath := filepath.Join(jobsDir(location.StateDir, location.OwnerSessionID), "jobs", jobID+".log")
 	// Reject symlinked job output paths before reading — a symlinked
 	// sessions/ dir could expose output from outside the state root.
-	if err := symlinkErrorDeep(outputPath, schema.SessionStateRoot(location.StateDir)); err != nil {
+	if err := filecheck.SymlinkErrorDeep(outputPath, schema.SessionStateRoot(location.StateDir)); err != nil {
 		return localJobRetainedTarget{}, fmt.Errorf("read local job %q: %w", jobID, err)
 	}
 	// Require a regular file: a FIFO or other non-regular non-symlink entry

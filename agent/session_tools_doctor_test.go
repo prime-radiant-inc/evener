@@ -42,9 +42,9 @@ func writeTestFile(t *testing.T, path, content string) {
 }
 
 func TestDoctorTurnIDsToolAppliesSinceAndBucket(t *testing.T) {
-	stateHome := newStateHome(t)
-	bucketA := newBucketUnder(t, stateHome)
-	bucketB := newBucketUnder(t, stateHome)
+	stateHome := transcripttest.NewStateHome(t)
+	bucketA := transcripttest.NewBucketUnder(t, stateHome)
+	bucketB := transcripttest.NewBucketUnder(t, stateHome)
 
 	sidA := writeDoctorFixtureSession(t, bucketA)
 	sidB := writeDoctorFixtureSession(t, bucketB)
@@ -111,8 +111,8 @@ func TestDoctorTurnIDsToolAppliesSinceAndBucket(t *testing.T) {
 }
 
 func TestDoctorAPILogToolSurfacesUnrecordedHealth(t *testing.T) {
-	stateHome := newStateHome(t)
-	bucket := newBucketUnder(t, stateHome)
+	stateHome := transcripttest.NewStateHome(t)
+	bucket := transcripttest.NewBucketUnder(t, stateHome)
 	sid := writeDoctorFixtureSession(t, bucket)
 
 	// Empty 0-byte .api.jsonl file
@@ -177,8 +177,8 @@ func doctorToolForTest(t *testing.T, stateHome string) tool.RegisteredTool {
 // invocation class that failed with `evener: command not found` when the
 // skill shelled out.
 func TestDoctorEvener_LocateResolvesSelector(t *testing.T) {
-	stateHome := newStateHome(t)
-	bucket := newBucketUnder(t, stateHome)
+	stateHome := transcripttest.NewStateHome(t)
+	bucket := transcripttest.NewBucketUnder(t, stateHome)
 	sid := writeDoctorFixtureSession(t, bucket)
 
 	rt := doctorToolForTest(t, stateHome)
@@ -204,11 +204,11 @@ func TestDoctorEvener_LocateResolvesSelector(t *testing.T) {
 // TestDoctorEvener_StateDirOverride proves an explicit state_dir beats the
 // session default.
 func TestDoctorEvener_StateDirOverride(t *testing.T) {
-	stateHome := newStateHome(t)
-	bucket := newBucketUnder(t, stateHome)
+	stateHome := transcripttest.NewStateHome(t)
+	bucket := transcripttest.NewBucketUnder(t, stateHome)
 	sid := writeDoctorFixtureSession(t, bucket)
 
-	other := newStateHome(t)
+	other := transcripttest.NewStateHome(t)
 	rt := doctorToolForTest(t, other)
 
 	// against the session's own (empty) root: not found
@@ -239,10 +239,10 @@ func TestDoctorEvener_StateDirOverride(t *testing.T) {
 // the location its symlinks lead to. The session's own root stays available.
 func TestDoctorEvener_StateDirHonoursTheReadPolicy(t *testing.T) {
 	work := worktree.CanonicalOrClean(t.TempDir())
-	outside := newStateHome(t)
-	sid := writeDoctorFixtureSession(t, newBucketUnder(t, outside))
+	outside := transcripttest.NewStateHome(t)
+	sid := writeDoctorFixtureSession(t, transcripttest.NewBucketUnder(t, outside))
 	inside := filepath.Join(work, "state")
-	insideSID := writeDoctorFixtureSession(t, newBucketUnder(t, inside))
+	insideSID := writeDoctorFixtureSession(t, transcripttest.NewBucketUnder(t, inside))
 	link := filepath.Join(work, "link")
 	if err := os.Symlink(outside, link); err != nil {
 		t.Fatal(err)
@@ -271,7 +271,7 @@ func TestDoctorEvener_StateDirHonoursTheReadPolicy(t *testing.T) {
 				_, err := tool.Exec(context.Background(), env, map[string]any{"command": "locate", "selector": sid, "state_dir": dir})
 				return err
 			}
-			elsewhere := doctorToolForTest(t, newStateHome(t))
+			elsewhere := doctorToolForTest(t, transcripttest.NewStateHome(t))
 			for _, dir := range []string{outside, link} {
 				denied, ok := sandbox.AsDenied(locate(elsewhere, sid, dir))
 				if !ok || denied.ReasonKind != tc.kind {
@@ -292,8 +292,8 @@ func TestDoctorEvener_StateDirHonoursTheReadPolicy(t *testing.T) {
 // state_dir, at whatever level a symlink leads out of it.
 func TestDoctorEvener_StateDirLinksBeneathHonourTheReadPolicy(t *testing.T) {
 	work := worktree.CanonicalOrClean(t.TempDir())
-	outside := newStateHome(t)
-	bucket := newBucketUnder(t, outside)
+	outside := transcripttest.NewStateHome(t)
+	bucket := transcripttest.NewBucketUnder(t, outside)
 	sid := writeDoctorFixtureSession(t, bucket)
 	facts := sandbox.HostFacts{OS: "linux", Home: t.TempDir(), BwrapPath: "/usr/bin/bwrap", BwrapCapable: true}
 	masking, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, DenylistAdd: []string{outside}}, facts, work)
@@ -302,7 +302,7 @@ func TestDoctorEvener_StateDirLinksBeneathHonourTheReadPolicy(t *testing.T) {
 	}
 	env := execenv.NewLocalExecutionEnvironment(work)
 	env.Sandbox = &masking
-	elsewhere := doctorToolForTest(t, newStateHome(t))
+	elsewhere := doctorToolForTest(t, transcripttest.NewStateHome(t))
 	transcriptOf := func(stateDir, sid string) error {
 		_, err := elsewhere.Exec(context.Background(), env, map[string]any{"command": "transcript", "selector": sid, "state_dir": stateDir})
 		return err
@@ -343,7 +343,7 @@ func TestDoctorEvener_StateDirLinksBeneathHonourTheReadPolicy(t *testing.T) {
 
 	t.Run("a bucket whose siblings lead out", func(t *testing.T) {
 		stateDir := filepath.Join(work, "siblings")
-		own := newBucketUnder(t, stateDir)
+		own := transcripttest.NewBucketUnder(t, stateDir)
 		if err := os.Symlink(bucket, filepath.Join(filepath.Dir(own), "p")); err != nil {
 			t.Fatal(err)
 		}
@@ -353,7 +353,7 @@ func TestDoctorEvener_StateDirLinksBeneathHonourTheReadPolicy(t *testing.T) {
 	})
 	t.Run("links that stay readable", func(t *testing.T) {
 		stateDir, target := filepath.Join(work, "linked"), filepath.Join(work, "real")
-		insideSID := writeDoctorFixtureSession(t, newBucketUnder(t, target))
+		insideSID := writeDoctorFixtureSession(t, transcripttest.NewBucketUnder(t, target))
 		if err := os.MkdirAll(filepath.Join(stateDir, "evener"), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -471,7 +471,7 @@ func TestDoctorEvener_StateDirLinksBeneathHonourTheReadPolicy(t *testing.T) {
 // TestDoctorEvener_RejectsUnknownCommand proves bad commands are surfaced as
 // errors, not silent defaults.
 func TestDoctorEvener_RejectsUnknownCommand(t *testing.T) {
-	stateHome := newStateHome(t)
+	stateHome := transcripttest.NewStateHome(t)
 	rt := doctorToolForTest(t, stateHome)
 	_, err := rt.Exec(context.Background(), nil, map[string]any{"command": "bogus"})
 	if err == nil {
@@ -486,8 +486,8 @@ func TestDoctorEvener_RejectsUnknownCommand(t *testing.T) {
 // transcript --count delegate_send is the skill's structural-invocation
 // oracle.
 func TestDoctorEvener_TranscriptCount(t *testing.T) {
-	stateHome := newStateHome(t)
-	bucket := newBucketUnder(t, stateHome)
+	stateHome := transcripttest.NewStateHome(t)
+	bucket := transcripttest.NewBucketUnder(t, stateHome)
 	sid := writeDoctorFixtureSession(t, bucket)
 	path := filepath.Join(bucket, "sessions", sid+".transcript.jsonl")
 	recorded, err := os.ReadFile(path)
@@ -521,8 +521,8 @@ func TestDoctorEvener_TranscriptCount(t *testing.T) {
 // TestDoctorEvener_SessionsAndAudit prove the batch commands work through the
 // tool with the option mapping (since, runbook).
 func TestDoctorEvener_SessionsAndAudit(t *testing.T) {
-	stateHome := newStateHome(t)
-	bucket := newBucketUnder(t, stateHome)
+	stateHome := transcripttest.NewStateHome(t)
+	bucket := transcripttest.NewBucketUnder(t, stateHome)
 	sid := writeDoctorFixtureSession(t, bucket)
 
 	rt := doctorToolForTest(t, stateHome)
@@ -562,7 +562,7 @@ func TestDoctorEvener_SessionsAndAudit(t *testing.T) {
 // TestDoctorEvener_ReadOnlyEnforced proves the tool is registered read-only:
 // the registry must reject a write-class mutation attempt structurally.
 func TestDoctorEvener_ReadOnlyEnforced(t *testing.T) {
-	stateHome := newStateHome(t)
+	stateHome := transcripttest.NewStateHome(t)
 	rt := doctorToolForTest(t, stateHome)
 	if !rt.ReadOnly {
 		t.Fatal("doctor_evener must be registered ReadOnly:true")
@@ -574,8 +574,8 @@ func TestDoctorEvener_ReadOnlyEnforced(t *testing.T) {
 // traversal-rejection path of the shared ParseRunbookFromFS rejects path
 // separators through the tool layer.
 func TestDoctorEvener_RunbookSeamSubstitutable(t *testing.T) {
-	stateHome := newStateHome(t)
-	sid := writeDoctorFixtureSession(t, newBucketUnder(t, stateHome))
+	stateHome := transcripttest.NewStateHome(t)
+	sid := writeDoctorFixtureSession(t, transcripttest.NewBucketUnder(t, stateHome))
 	rt := doctorToolForTest(t, stateHome)
 
 	runbook, err := fs.ReadFile(doctorBundledSkills(), "doctoring-evener/runbooks/error-loop.md")
@@ -640,8 +640,8 @@ func writeDoctorFixtureSession(t *testing.T, bucket string) string {
 // sweep command believing it scopes to one session would otherwise get a
 // state-root-wide result with no signal.
 func TestDoctorEvener_RejectsStraySelectorOnSelectorlessCommands(t *testing.T) {
-	stateHome := newStateHome(t)
-	bucket := newBucketUnder(t, stateHome)
+	stateHome := transcripttest.NewStateHome(t)
+	bucket := transcripttest.NewBucketUnder(t, stateHome)
 	writeDoctorFixtureSession(t, bucket)
 
 	rt := doctorToolForTest(t, stateHome)
@@ -668,8 +668,8 @@ func TestDoctorEvener_RejectsStraySelectorOnSelectorlessCommands(t *testing.T) {
 // reads the plugin store, not session state. audit is included via a
 // since-based sweep over the fixture session.)
 func TestDoctorEvener_HandlerDoesNotMutateState(t *testing.T) {
-	stateHome := newStateHome(t)
-	bucket := newBucketUnder(t, stateHome)
+	stateHome := transcripttest.NewStateHome(t)
+	bucket := transcripttest.NewBucketUnder(t, stateHome)
 	sid := writeDoctorFixtureSession(t, bucket)
 	if err := os.WriteFile(filepath.Join(bucket, "sessions", sid+".api.jsonl"), nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -735,8 +735,8 @@ func TestDoctorEvener_HandlerDoesNotMutateState(t *testing.T) {
 // a large enumeration comes back capped with truncated=true and the true
 // total — valid JSON under the char limit, never a silent cut.
 func TestDoctorEvener_SessionsRowCapDisclosed(t *testing.T) {
-	stateHome := newStateHome(t)
-	bucket := newBucketUnder(t, stateHome)
+	stateHome := transcripttest.NewStateHome(t)
+	bucket := transcripttest.NewBucketUnder(t, stateHome)
 	// more sessions than the cap
 	for range doctorRowCap + 25 {
 		writeDoctorFixtureSession(t, bucket)
@@ -804,8 +804,8 @@ func TestDoctorEvener_EnumSinglesource(t *testing.T) {
 // surfaces in the schema, and then always fails at runtime with "unknown
 // doctor command" — silent drift the schema-enum test above cannot see.
 func TestDoctorEvener_EveryCommandDispatches(t *testing.T) {
-	stateHome := newStateHome(t)
-	bucket := newBucketUnder(t, stateHome)
+	stateHome := transcripttest.NewStateHome(t)
+	bucket := transcripttest.NewBucketUnder(t, stateHome)
 	sid := writeDoctorFixtureSession(t, bucket)
 	rt := doctorToolForTest(t, stateHome)
 	for _, command := range tool.DoctorEvenerCommands() {
@@ -835,8 +835,8 @@ func TestDoctorEvener_EveryCommandDispatches(t *testing.T) {
 // struct alongside the error printed an all-empty JSON object to the model:
 // a miss was indistinguishable from a resolver that found nothing to say.
 func TestDoctorEvener_LocateNotFoundIsErrorResultNotEmptyStruct(t *testing.T) {
-	stateHome := newStateHome(t)
-	bucket := newBucketUnder(t, stateHome)
+	stateHome := transcripttest.NewStateHome(t)
+	bucket := transcripttest.NewBucketUnder(t, stateHome)
 	writeDoctorFixtureSession(t, bucket)
 	missing := doctorTestSID(t)
 
@@ -862,8 +862,8 @@ func TestDoctorEvener_LocateNotFoundIsErrorResultNotEmptyStruct(t *testing.T) {
 // as the result content, so a zero struct would print an all-empty JSON
 // object and hide where the sweep looked.
 func TestDoctorEvener_MissesSurfaceErrorTextNotZeroStruct(t *testing.T) {
-	stateHome := newStateHome(t)
-	bucket := newBucketUnder(t, stateHome)
+	stateHome := transcripttest.NewStateHome(t)
+	bucket := transcripttest.NewBucketUnder(t, stateHome)
 	writeDoctorFixtureSession(t, bucket)
 	missing := doctorTestSID(t)
 
@@ -903,9 +903,9 @@ func TestDoctorEvener_MissesSurfaceErrorTextNotZeroStruct(t *testing.T) {
 // sibling project bucket — the forensic scenario the doctoring diagnosis
 // hit, where a sibling-bucket session was invisible to every bare-id lookup.
 func TestDoctorEvener_LocateFromBucketStateDirSweepsSiblingBuckets(t *testing.T) {
-	stateHome := newStateHome(t)
-	bucketA := newBucketUnder(t, stateHome)
-	bucketB := newBucketUnder(t, stateHome)
+	stateHome := transcripttest.NewStateHome(t)
+	bucketA := transcripttest.NewBucketUnder(t, stateHome)
+	bucketB := transcripttest.NewBucketUnder(t, stateHome)
 	sidA := writeDoctorFixtureSession(t, bucketA)
 	writeDoctorFixtureSession(t, bucketB)
 
@@ -935,8 +935,8 @@ func TestDoctorEvener_LocateFromBucketStateDirSweepsSiblingBuckets(t *testing.T)
 // read_transcript omits (here a notice) carries no turn number. A number read
 // in one tool and passed to the other names the same turn.
 func TestDoctorTranscriptTurnNumbersAgreeWithReadTranscript(t *testing.T) {
-	stateHome := newStateHome(t)
-	bucket := newBucketUnder(t, stateHome)
+	stateHome := transcripttest.NewStateHome(t)
+	bucket := transcripttest.NewBucketUnder(t, stateHome)
 	sid := doctorTestSID(t)
 	transcripttest.SeedTranscript(t, bucket, schema.SessionMeta{ID: sid},
 		schema.NewTurn(schema.TurnUserInput, llm.User("first ask")),
@@ -947,7 +947,7 @@ func TestDoctorTranscriptTurnNumbersAgreeWithReadTranscript(t *testing.T) {
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant("the reply")),
 		schema.NewTurn(schema.TurnUserInput, llm.User("second ask")),
 	)
-	saveFindMeta(t, bucket, findMetaSpec{id: sid, name: "coordinates", updated: time.Now().UTC()})
+	transcripttest.SaveSessionSpec(t, bucket, transcripttest.SessionSpec{ID: sid, Name: "coordinates", UpdatedAt: time.Now().UTC()})
 
 	whole, err := doctor.Transcript(t.Context(), stateHome, sid, doctor.TranscriptOpts{})
 	if err != nil {
@@ -1009,8 +1009,8 @@ func TestDoctorEvener_NoStateHomeOnlyBlocksStateScopedCommands(t *testing.T) {
 // A sessions census with no since covers only the default window; an explicit
 // since reaches further back. Sessions older than the window are never read.
 func TestDoctorSessionsToolAppliesDefaultSince(t *testing.T) {
-	stateHome := newStateHome(t)
-	bucket := newBucketUnder(t, stateHome)
+	stateHome := transcripttest.NewStateHome(t)
+	bucket := transcripttest.NewBucketUnder(t, stateHome)
 	recent := writeDoctorFixtureSession(t, bucket)
 	old := writeDoctorFixtureSession(t, bucket)
 	oldTime := time.Now().Add(-2 * tool.DoctorSessionsDefaultSince)
@@ -1065,7 +1065,7 @@ func TestDoctorEvenerHarnessesReturnsSummaryOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rt := doctorToolForTest(t, newStateHome(t))
+	rt := doctorToolForTest(t, transcripttest.NewStateHome(t))
 	res, err := rt.Exec(context.Background(), nil, map[string]any{"command": "harnesses", "harness": "mine"})
 	if err != nil {
 		t.Fatalf("harnesses: %v", err)

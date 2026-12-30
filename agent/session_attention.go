@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/foldcache"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -31,7 +32,7 @@ import (
 type delegateAttentionWriterOpener func(string, string) (*transcript.Writer, []transcript.Entry, error)
 
 func delegateTranscriptPathFromRef(stateDir, ref string) (string, string, error) {
-	projectID, sessionID, err := decodeRef(ref)
+	projectID, sessionID, err := transcriptsearch.DecodeRef(ref)
 	if err != nil {
 		return "", "", err
 	}

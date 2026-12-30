@@ -26,6 +26,7 @@ import (
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -992,10 +993,41 @@ func TestDelegateAttention_ResolutionMarkerDoesNotSplitToolCallAndResult(t *test
 	}
 }
 
+// attentionFindSnippets runs find_session_transcripts over stateDir with
+// sessionID as the live session and returns that session's snippets, plus
+// whether the content scan opened a transcript at all.
+func attentionFindSnippets(t *testing.T, stateDir, sessionID, query string) (snips []transcriptsearch.Snippet, opened bool) {
+	t.Helper()
+	env := findOne(t, &toolDeps{stateDir: stateDir, sessionID: sessionID},
+		map[string]any{"query": query, "limit": 50})
+	if env.Scanned != nil && *env.Scanned > 0 {
+		opened = true
+	}
+	for _, m := range env.Matches {
+		if m.IsCurrent {
+			snips = m.Snippets
+		}
+	}
+	return snips, opened
+}
+
+// attentionSeedTranscript seeds turns and saves the SessionMeta that
+// find_session_transcripts discovers sessions by (a transcript alone is
+// invisible to the tool).
+func attentionSeedTranscript(t *testing.T, stateDir, sessionID string, turns ...schema.Turn) {
+	t.Helper()
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: sessionID}, turns...)
+	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: sessionID}); err != nil {
+		t.Fatalf("save session meta %s: %v", sessionID, err)
+	}
+}
+
 func TestDelegateAttention_PublicTranscriptReadsExcludePrivateResolutionMetadata(t *testing.T) {
 	stateDir := t.TempDir()
+	// find_session_transcripts lists only sessions whose id passes
+	// identifier.ValidateSessionID, so the fixture ids must be real ones.
+	sessionID := identifier.MustNewSessionID()
 	const (
-		sessionID   = "public-attention-read"
 		attentionID = "private-attention-correlation"
 		deliveryID  = "private-delivery-correlation"
 		callID      = "public-tool-call"
@@ -1019,7 +1051,7 @@ func TestDelegateAttention_PublicTranscriptReadsExcludePrivateResolutionMetadata
 	results := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed(callID, "probe", "visible result", false))
 	results.DelegateDeliveryCommits = []schema.DelegateDeliveryCommit{{ToolCallID: callID, DeliveryID: deliveryID}}
 	turns = append(turns, results)
-	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: sessionID}, turns...)
+	attentionSeedTranscript(t, stateDir, sessionID, turns...)
 
 	raw, err := transcriptview.ReadRaw(context.Background(), path, "", "local:"+sessionID, transcriptview.RawOptions{})
 	if err != nil {
@@ -1076,14 +1108,14 @@ func TestDelegateAttention_PublicTranscriptReadsExcludePrivateResolutionMetadata
 		t.Fatalf("provider history dropped delegate packet content: %s", providerJSON)
 	}
 
-	privateSnippets, opened := contentSnippets(context.Background(), stateDir, sessionID, "Attention resolved.", "attention resolved.")
+	privateSnippets, opened := attentionFindSnippets(t, stateDir, sessionID, "Attention resolved.")
 	if !opened {
 		t.Fatal("find_session_transcripts content scan did not open the real transcript")
 	}
 	if len(privateSnippets) != 0 {
 		t.Fatalf("find_session_transcripts exposed the private resolution marker: %#v", privateSnippets)
 	}
-	visibleSnippets, opened := contentSnippets(context.Background(), stateDir, sessionID, "visible result", "visible result")
+	visibleSnippets, opened := attentionFindSnippets(t, stateDir, sessionID, "visible result")
 	if !opened || len(visibleSnippets) != 1 || visibleSnippets[0].Seq != 1 {
 		t.Fatalf("find_session_transcripts visible tool-result query = opened %v, snippets %#v", opened, visibleSnippets)
 	}
@@ -1121,17 +1153,17 @@ func TestDelegateAttention_PublicTranscriptReadsExcludePrivateResolutionMetadata
 		t.Fatalf("ranged outline split the public tool round: %s", outlineWindow.Content)
 	}
 
-	findSessionID := sessionID + "-find"
+	findSessionID := identifier.MustNewSessionID()
 	findPath := transcriptPath(stateDir, findSessionID)
 	findAttention := schema.NewTurn(schema.TurnSteering, llm.User("search preface"))
 	findAttention.AttentionID = "private-find-attention"
-	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: findSessionID},
+	attentionSeedTranscript(t, stateDir, findSessionID,
 		findAttention,
 		delegateAttentionResolutionTurn(findAttention.AttentionID, delegateAttentionConsumed),
 		delegateAttentionResolutionTurn(findAttention.AttentionID, delegateAttentionConsumed),
 		schema.NewTurn(schema.TurnUserInput, llm.User("later public match")),
 	)
-	findSnippets, opened := contentSnippets(context.Background(), stateDir, findSessionID, "later public match", "later public match")
+	findSnippets, opened := attentionFindSnippets(t, stateDir, findSessionID, "later public match")
 	if !opened || len(findSnippets) != 1 || findSnippets[0].Seq != 1 {
 		t.Fatalf("public find sequence = opened %v snippets %#v, want public seq 1", opened, findSnippets)
 	}

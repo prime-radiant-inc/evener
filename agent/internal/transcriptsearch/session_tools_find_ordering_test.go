@@ -1,4 +1,4 @@
-package agent
+package transcriptsearch
 
 import (
 	"context"
@@ -10,13 +10,14 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
 )
 
-func findRefs(t *testing.T, deps *toolDeps, args map[string]any) []string {
+func findRefs(t *testing.T, deps findHost, req Request) []string {
 	t.Helper()
 	var refs []string
-	for _, m := range matchesFromEnvelope(t, decodeEnvelope(t, marshalFind(t, deps, args))) {
+	for _, m := range matchesFromEnvelope(t, decodeEnvelope(t, marshalFind(t, deps, req))) {
 		ref, _ := m["transcript_ref"].(string)
 		refs = append(refs, ref)
 	}
@@ -24,7 +25,7 @@ func findRefs(t *testing.T, deps *toolDeps, args map[string]any) []string {
 }
 
 func TestFindOrdersNewestFirstWithIDTieBreakAndTheCurrentSessionLast(t *testing.T) {
-	dir := newBucket(t)
+	dir := transcripttest.NewBucket(t)
 	now := time.Now().UTC().Truncate(time.Second)
 	const (
 		oldest  = "02wMz5Txv1C3Hut0M8GCeB"
@@ -33,32 +34,32 @@ func TestFindOrdersNewestFirstWithIDTieBreakAndTheCurrentSessionLast(t *testing.
 	tied := []string{identifier.MustNewSessionID(), identifier.MustNewSessionID()}
 	slices.Sort(tied)
 	tieLow, tieHigh := tied[0], tied[1]
-	for _, spec := range []findMetaSpec{
-		{id: oldest, updated: now.Add(-2 * time.Hour)},
-		{id: tieHigh, updated: now.Add(-time.Hour)},
-		{id: tieLow, updated: now.Add(-time.Hour)},
-		{id: current, updated: now},
+	for _, spec := range []transcripttest.SessionSpec{
+		{ID: oldest, UpdatedAt: now.Add(-2 * time.Hour)},
+		{ID: tieHigh, UpdatedAt: now.Add(-time.Hour)},
+		{ID: tieLow, UpdatedAt: now.Add(-time.Hour)},
+		{ID: current, UpdatedAt: now},
 	} {
-		writeFindSession(t, dir, spec, "text")
+		transcripttest.SeedSessionSpec(t, dir, spec, "text")
 	}
-	deps := &toolDeps{stateDir: dir, sessionID: current}
+	deps := findHost{stateDir: dir, sessionID: current}
 	want := []string{"local:" + tieLow, "local:" + tieHigh, "local:" + oldest, "local:" + current}
 
-	if got := findRefs(t, deps, map[string]any{}); !slices.Equal(got, want) {
+	if got := findRefs(t, deps, Request{}); !slices.Equal(got, want) {
 		t.Fatalf("order = %v, want %v", got, want)
 	}
 	// The limit keeps the first matches of that order, so the current session
 	// is the first one cut.
-	if got := findRefs(t, deps, map[string]any{"limit": 3.0}); !slices.Equal(got, want[:3]) {
+	if got := findRefs(t, deps, Request{Limit: 3}); !slices.Equal(got, want[:3]) {
 		t.Fatalf("limited order = %v, want %v", got, want[:3])
 	}
 }
 
 func TestFindFlagsAScanThatHitItsTranscriptBudget(t *testing.T) {
-	dir := newBucket(t)
-	spec := findMetaSpec{id: "02wMz5Txv1C3Hut0M8GCeB", updated: time.Now().UTC()}
-	writeFindSession(t, dir, spec, "needle in the transcript")
-	c := findCandidate{meta: schema.SessionMeta{ID: spec.id}, bucketDir: dir}
+	dir := transcripttest.NewBucket(t)
+	spec := transcripttest.SessionSpec{ID: "02wMz5Txv1C3Hut0M8GCeB", UpdatedAt: time.Now().UTC()}
+	transcripttest.SeedSessionSpec(t, dir, spec, "needle in the transcript")
+	c := findCandidate{meta: schema.SessionMeta{ID: spec.ID}, bucketDir: dir}
 
 	scanned, truncated := maxContentScan, false
 	if snips, ok := matchCandidate(context.Background(), c, "needle", "needle", &scanned, &truncated); ok || len(snips) != 0 || !truncated {
@@ -83,7 +84,7 @@ func TestFindFlagsAScanThatHitItsTranscriptBudget(t *testing.T) {
 func TestCollectCandidatesSkipsBucketsItCannotList(t *testing.T) {
 	root := t.TempDir()
 	good := filepath.Join(root, "good")
-	writeFindSession(t, good, findMetaSpec{id: "02wMz5Txv1C3Hut0M8GCeB", updated: time.Now().UTC()}, "text")
+	transcripttest.SeedSessionSpec(t, good, transcripttest.SessionSpec{ID: "02wMz5Txv1C3Hut0M8GCeB", UpdatedAt: time.Now().UTC()}, "text")
 	// A sessions "directory" that is a file cannot be listed.
 	unlistable := filepath.Join(root, "unlistable")
 	if err := os.MkdirAll(unlistable, 0o755); err != nil {
@@ -138,13 +139,5 @@ func TestMetaMatchesEveryIdentifyingField(t *testing.T) {
 	}
 	if metaMatches(m, "absent") {
 		t.Error("metaMatches matched a needle no field holds")
-	}
-}
-
-func TestFindSessionTranscriptsRejectsAMalformedChildrenRef(t *testing.T) {
-	dir := newBucket(t)
-	registered := findSessionTranscriptsTool(&toolDeps{stateDir: dir, sessionID: "02wMz5Txv1C3Hut0M8GCeB"})
-	if _, err := registered.Exec(context.Background(), nil, map[string]any{"children_of": "local:bad/path"}); err == nil {
-		t.Fatal("a malformed children_of ref was accepted")
 	}
 }

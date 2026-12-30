@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -801,7 +802,7 @@ func execReadSessionTranscript(ctx context.Context, deps *toolDeps, args map[str
 	if err != nil {
 		return nil, err
 	}
-	path, ref, err := resolveTranscript(parsed.TranscriptRef, deps.stateDir, deps.sessionID)
+	path, ref, err := transcriptsearch.Resolve(parsed.TranscriptRef, deps.stateDir, deps.sessionID)
 	if err != nil {
 		return nil, err
 	}

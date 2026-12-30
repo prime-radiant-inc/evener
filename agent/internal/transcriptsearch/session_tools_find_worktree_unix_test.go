@@ -1,6 +1,6 @@
 //go:build unix
 
-package agent
+package transcriptsearch
 
 import (
 	"os"
@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
 )
@@ -30,7 +31,7 @@ func TestProjectName_WorkspaceSpellingNeverOpensMeta(t *testing.T) {
 		t.Fatalf("mkdir sessions: %v", err)
 	}
 	metaPath := schema.SessionMetaPath(stateish, sid)
-	bucket := newBucket(t)
+	bucket := transcripttest.NewBucket(t)
 	m := schema.SessionMeta{}
 	m.EnvInfo.WorkingDir = lane
 
@@ -80,7 +81,7 @@ func TestProjectName_RestoreRootGitFIFONeverBlocks(t *testing.T) {
 		t.Fatalf("Mkfifo .git: %v", err)
 	}
 
-	bucket := newBucket(t)
+	bucket := transcripttest.NewBucket(t)
 	ownerID := identifier.MustNewSessionID()
 	owner := schema.SessionMeta{ID: ownerID, WorktreeRestoreRoot: restore}
 	owner.EnvInfo.WorkingDir = restore
@@ -136,7 +137,7 @@ func TestProjectName_LabelNeverExecutesGit(t *testing.T) {
 		t.Fatalf("write submodule pointer: %v", err)
 	}
 
-	bucket := newBucket(t)
+	bucket := transcripttest.NewBucket(t)
 	ownerID := identifier.MustNewSessionID()
 	owner := schema.SessionMeta{ID: ownerID, WorktreeRestoreRoot: sub}
 	owner.EnvInfo.WorkingDir = sub

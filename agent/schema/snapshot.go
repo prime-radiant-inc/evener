@@ -965,7 +965,7 @@ func loadSessionMetaFS(fs afero.Fs, dir, id string) (SessionMeta, error) {
 // root (exclusive) and the leaf (exclusive), returning an error if any is a
 // symlink. The leaf itself is NOT checked here — it is opened with O_NOFOLLOW
 // by readMetaFile, which atomically refuses a symlink at the final component.
-// Mirrors symlinkErrorDeep from package agent (transcript_lookup.go), scoped
+// Mirrors filecheck.SymlinkErrorDeep, scoped
 // to intermediates only and using the injected afero.Fs so it works on both
 // the real filesystem (Lstat detects symlinks) and in-memory test filesystems
 // (Stat, which never reports symlinks).

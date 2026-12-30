@@ -1,14 +1,14 @@
-package agent
+package transcriptsearch
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -43,19 +43,24 @@ func newSelectorLayout(t *testing.T) selectorLayout {
 		l.other:   {l.remote, l.shared},
 	} {
 		for _, id := range ids {
-			path := transcriptPath(bucket, id)
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, []byte(`{"kind":"header","format_version":2,"session_id":"`+id+`"}`+"\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
+			writeSelectorTranscript(t, bucket, id)
 		}
 	}
 	if err := os.WriteFile(filepath.Join(l.root, "evener", "projects", "not-a-dir"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return l
+}
+
+func writeSelectorTranscript(t *testing.T, bucket, id string) {
+	t.Helper()
+	path := schema.SessionTranscriptPath(bucket, id)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"kind":"header","format_version":2,"session_id":"`+id+`"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestResolveTranscriptSelectors(t *testing.T) {
@@ -65,32 +70,32 @@ func TestResolveTranscriptSelectors(t *testing.T) {
 		wantPath, wantRef string
 		wantErr           bool
 	}{
-		{"", transcriptPath(l.current, l.currentSession), encodeRef("", l.currentSession), false},
-		{"current", transcriptPath(l.current, l.currentSession), encodeRef("", l.currentSession), false},
-		{"local:" + l.local, transcriptPath(l.current, l.local), encodeRef("", l.local), false},
-		{"proj:" + selectorOtherProject + ":" + l.remote, transcriptPath(l.other, l.remote), encodeRef(selectorOtherProject, l.remote), false},
+		{"", schema.SessionTranscriptPath(l.current, l.currentSession), bucketref.RefFor("", l.currentSession), false},
+		{"current", schema.SessionTranscriptPath(l.current, l.currentSession), bucketref.RefFor("", l.currentSession), false},
+		{"local:" + l.local, schema.SessionTranscriptPath(l.current, l.local), bucketref.RefFor("", l.local), false},
+		{"proj:" + selectorOtherProject + ":" + l.remote, schema.SessionTranscriptPath(l.other, l.remote), bucketref.RefFor(selectorOtherProject, l.remote), false},
 		{"local:" + l.absent, "", "", true},
 		{"proj:" + selectorOtherProject + ":" + l.absent, "", "", true},
-		{l.local, transcriptPath(l.current, l.local), encodeRef("", l.local), false},
-		{l.remote, transcriptPath(l.other, l.remote), encodeRef(selectorOtherProject, l.remote), false},
+		{l.local, schema.SessionTranscriptPath(l.current, l.local), bucketref.RefFor("", l.local), false},
+		{l.remote, schema.SessionTranscriptPath(l.other, l.remote), bucketref.RefFor(selectorOtherProject, l.remote), false},
 		{l.shared, "", "", true},
 		{l.absent, "", "", true},
 		{"../bad", "", "", true},
 		{"bad token", "", "", true},
 		{"local:", "", "", true},
 	} {
-		path, ref, err := resolveTranscript(tc.selector, l.current, l.currentSession)
+		path, ref, err := Resolve(tc.selector, l.current, l.currentSession)
 		if (err != nil) != tc.wantErr {
-			t.Errorf("resolveTranscript(%q) err = %v, wantErr %v", tc.selector, err, tc.wantErr)
+			t.Errorf("Resolve(%q) err = %v, wantErr %v", tc.selector, err, tc.wantErr)
 			continue
 		}
 		if err == nil && (path != tc.wantPath || ref != tc.wantRef) {
-			t.Errorf("resolveTranscript(%q) = %q, %q, want %q, %q", tc.selector, path, ref, tc.wantPath, tc.wantRef)
+			t.Errorf("Resolve(%q) = %q, %q, want %q, %q", tc.selector, path, ref, tc.wantPath, tc.wantRef)
 		}
 	}
 
 	flat := filepath.Join(l.root, "flat")
-	if _, _, err := resolveTranscript("proj:"+selectorOtherProject+":"+l.remote, flat, l.currentSession); err == nil {
+	if _, _, err := Resolve("proj:"+selectorOtherProject+":"+l.remote, flat, l.currentSession); err == nil {
 		t.Error("a project ref resolved from a flat state dir")
 	}
 }
@@ -103,7 +108,7 @@ func TestResolveTranscriptReportsABucketEnumerationFailure(t *testing.T) {
 	t.Cleanup(func() { transcriptBucketGlob = old })
 	globErr := errors.New("glob failure")
 	transcriptBucketGlob = func(string) ([]string, error) { return nil, globErr }
-	if _, _, err := resolveTranscript(l.absent, l.current, l.currentSession); !errors.Is(err, globErr) {
+	if _, _, err := Resolve(l.absent, l.current, l.currentSession); !errors.Is(err, globErr) {
 		t.Fatalf("error = %v, want the enumeration failure", err)
 	}
 }
@@ -158,12 +163,12 @@ func TestParentBucketAndIDReportsABucketEnumerationFailure(t *testing.T) {
 
 func TestBucketLayoutHelpers(t *testing.T) {
 	l := newSelectorLayout(t)
-	if got := stateHomeFor(l.current); got != l.root {
+	if got := userdirs.StateHomeForBucketDir(l.current); got != l.root {
 		t.Errorf("stateHomeFor = %q, want %q", got, l.root)
 	}
 	for _, malformed := range []string{filepath.Join(l.root, "flat"), filepath.Join(l.root, "other", "projects", "x")} {
-		if got := stateHomeFor(malformed); got != "" {
-			t.Errorf("stateHomeFor(%q) = %q, want none", malformed, got)
+		if got := userdirs.StateHomeForBucketDir(malformed); got != "" {
+			t.Errorf("userdirs.StateHomeForBucketDir(%q) = %q, want none", malformed, got)
 		}
 	}
 	buckets, err := enumerateBuckets(l.root)
@@ -172,50 +177,5 @@ func TestBucketLayoutHelpers(t *testing.T) {
 	}
 	if _, err := enumerateBuckets("["); err == nil {
 		t.Error("enumerateBuckets accepted a malformed glob root")
-	}
-}
-
-func TestResolvedSessionMetaPrefersTheLiveSession(t *testing.T) {
-	l := newSelectorLayout(t)
-	deps := &toolDeps{stateDir: l.current, sessionID: l.currentSession, currentMeta: func() schema.SessionMeta {
-		return schema.SessionMeta{ID: l.currentSession, Name: "live"}
-	}}
-	if meta := resolvedSessionMeta(deps, transcriptPath(l.current, l.currentSession), encodeRef("", l.currentSession)); meta.Name != "live" {
-		t.Errorf("live session meta = %+v", meta)
-	}
-	if meta := resolvedSessionMeta(deps, transcriptPath(l.current, l.absent), encodeRef("", l.absent)); meta.ID != l.absent {
-		t.Errorf("fallback meta = %+v, want an ID-only record", meta)
-	}
-}
-
-// Reading a session transcript answers in the format asked for, markdown by
-// default, and refuses a format it does not know.
-func TestReadSessionTranscriptAnswersInTheRequestedFormat(t *testing.T) {
-	l := newSelectorLayout(t)
-	deps := &toolDeps{stateDir: l.current, sessionID: l.currentSession}
-	ref := encodeRef("", l.currentSession)
-	read := func(format string) any {
-		t.Helper()
-		got, err := execReadSessionTranscript(context.Background(), deps, map[string]any{"transcript_ref": ref, "format": format})
-		if err != nil {
-			t.Fatalf("format %q: %v", format, err)
-		}
-		return got
-	}
-
-	for _, format := range []string{"", transcriptview.FormatMarkdown} {
-		envelope, ok := read(format).(transcriptview.MarkdownEnvelope)
-		if !ok || envelope.TranscriptRef != ref || envelope.Format != transcriptview.FormatMarkdown || envelope.Meta.TurnsTotal != 0 || envelope.Content == "" {
-			t.Errorf("format %q envelope = %#v", format, envelope)
-		}
-	}
-	if envelope, ok := read(transcriptview.FormatOutline).(transcriptview.OutlineEnvelope); !ok || envelope.TranscriptRef != ref || envelope.Format != transcriptview.FormatOutline || envelope.TurnsTotal != 0 {
-		t.Errorf("outline envelope = %#v", envelope)
-	}
-	if envelope, ok := read(transcriptview.FormatJSONL).(transcriptview.RawEnvelope); !ok || envelope.TranscriptRef != ref || envelope.Format != transcriptview.FormatJSONL || envelope.Meta.LinesReturned != 1 {
-		t.Errorf("jsonl envelope = %#v", envelope)
-	}
-	if _, err := execReadSessionTranscript(context.Background(), deps, map[string]any{"transcript_ref": ref, "format": "future"}); err == nil {
-		t.Error("an unknown format was accepted")
 	}
 }

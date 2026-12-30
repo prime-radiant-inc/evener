@@ -1,6 +1,6 @@
 //go:build evenerfuzz
 
-package agent
+package transcriptsearch
 
 import (
 	"strings"

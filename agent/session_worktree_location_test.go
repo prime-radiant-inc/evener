@@ -203,57 +203,6 @@ func TestRecordWithoutPathIsBesideTheRecords(t *testing.T) {
 	r.assertSweeps(t, "older-stale", r.addManagedWorktreeFixture(t, "older-stale"))
 }
 
-// Transcript search reads a lane whose path records a project as that
-// project's, so a deleted lane is not labeled with its own name.
-func TestProjectNameOfADeletedLaneUnderAProjectID(t *testing.T) {
-	stateRoot := filepath.Join(pinStateHome(t), "evener")
-	projectID := identifier.ProjectFromCanonicalPath(filepath.Join(stateRoot, "checkout")).ID
-	bucket := filepath.Join(stateRoot, "projects", projectID)
-	sibling := schema.SessionMeta{ID: identifier.MustNewSessionID()}
-	sibling.EnvInfo.GitOriginURL = "git@github.com:acme/widgets.git"
-	if err := schema.SaveSessionMeta(bucket, sibling); err != nil {
-		t.Fatalf("save sibling meta: %v", err)
-	}
-	custom := packageFixtureTempDir(t, "worktree-dir-*")
-	linked := filepath.Join(custom, "link")
-	if err := os.Symlink(custom, linked); err != nil {
-		t.Fatalf("symlink: %v", err)
-	}
-	for name, tc := range map[string]struct{ setting, dir string }{
-		"state root":                          {"", filepath.Join(stateRoot, "worktrees")},
-		"absolute worktree_dir":               {custom, custom},
-		"worktree_dir through a link":         {linked, custom},
-		"worktree_dir in another repo's tree": {filepath.Join(custom, "other", ".worktrees"), filepath.Join(custom, "other", ".worktrees")},
-	} {
-		var deleted schema.SessionMeta
-		deleted.Config.WorktreeDir = tc.setting
-		deleted.EnvInfo.WorkingDir = filepath.Join(tc.dir, projectID, "gone", "lane")
-		if got := projectName(deleted, bucket); got != "widgets" {
-			t.Errorf("%s: projectName = %q, want widgets", name, got)
-		}
-
-		// Another project's lane is not this bucket's to name.
-		deleted.EnvInfo.WorkingDir = filepath.Join(tc.dir, identifier.ProjectFromCanonicalPath(custom).ID, "gone-lane")
-		if got := projectName(deleted, bucket); got != "" {
-			t.Errorf("%s: projectName of another project's lane = %q, want none", name, got)
-		}
-	}
-}
-
-// A relative worktree_dir matches no built-in worktree layout; the session's
-// saved setting is what says a deleted lane under it belonged to the checkout.
-func TestProjectNameOfADeletedLaneUnderTheSessionsWorktreeDir(t *testing.T) {
-	t.Parallel()
-	checkout := filepath.Join(packageFixtureTempDir(t, "worktree-gone-*"), "widgets")
-	var deleted schema.SessionMeta
-	deleted.Config.WorktreeDir = "trees/evener"
-	deleted.EnvInfo.WorkingDir = filepath.Join(checkout, "trees", "evener", "gone-lane")
-
-	if got := projectName(deleted); got != "widgets" {
-		t.Fatalf("projectName = %q, want widgets", got)
-	}
-}
-
 func TestWorktreeDirAbsolute(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)

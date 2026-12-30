@@ -27,7 +27,7 @@ type selector struct {
 // address again. A proj: ref cuts at the LAST colon: session ids never contain
 // one (pinned by TestSessionIDGrammarCarriesNoColon), so the final colon is
 // always the sid boundary and a project id may itself contain colons. This is
-// the canonical full grammar; agent.decodeRef is a deliberately stricter,
+// the canonical full grammar; transcriptsearch.DecodeRef is a deliberately stricter,
 // model-facing subset of it.
 func parseSelector(s string) (selector, error) {
 	if s == "" || s == "current" {

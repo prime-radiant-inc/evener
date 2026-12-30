@@ -1,4 +1,4 @@
-package agent
+package transcriptsearch
 
 import (
 	"errors"
@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/bucketref"
+	"primeradiant.com/evener/agent/internal/filecheck"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
@@ -21,7 +22,7 @@ var transcriptBucketGlob = filepath.Glob
 // security refusal instead of silently degrading to an empty result.
 var errSymlinkedLayoutPrefix = errors.New("symlinked layout prefix")
 
-// resolveTranscript turns a model-supplied selector into a concrete file path
+// Resolve turns a model-supplied selector into a concrete file path
 // and its opaque ref.
 //
 // selector:
@@ -30,30 +31,30 @@ var errSymlinkedLayoutPrefix = errors.New("symlinked layout prefix")
 //   - "proj:<project-id>:<id>" → the session in the named sibling bucket
 //   - bare session ID  → search current bucket first, then sibling buckets;
 //     ambiguous (found in >1 bucket) → error listing the buckets it was found in
-func resolveTranscript(selector, currentStateDir, currentSessionID string) (path, ref string, err error) {
+func Resolve(selector, currentStateDir, currentSessionID string) (path, ref string, err error) {
 	// Empty or "current" → current session.
 	// Intentionally no os.Stat: the current session's transcript file may not
 	// yet exist (writing is in-progress). Callers must handle a missing file
 	// gracefully. (spec §"Lookup and Storage", current-session freshness)
-	// symlinkErrorDeep returns nil for missing paths, so the freshness
+	// SymlinkErrorDeep returns nil for missing paths, so the freshness
 	// guarantee is preserved — the guard only fires on an actual symlink.
 	if selector == "" || selector == "current" {
 		if err := identifier.ValidateSessionID(currentSessionID); err != nil {
 			return "", "", fmt.Errorf("invalid current session ID: %w", err)
 		}
-		if err := validateLayoutPrefix(currentStateDir); err != nil {
+		if err := ValidateLayoutPrefix(currentStateDir); err != nil {
 			return "", "", fmt.Errorf("session %q: %w", selector, err)
 		}
-		p := transcriptPath(currentStateDir, currentSessionID)
-		if err := symlinkErrorDeep(p, currentStateDir); err != nil {
+		p := schema.SessionTranscriptPath(currentStateDir, currentSessionID)
+		if err := filecheck.SymlinkErrorDeep(p, currentStateDir); err != nil {
 			return "", "", fmt.Errorf("session %q: %w", selector, err)
 		}
-		return p, encodeRef("", currentSessionID), nil
+		return p, bucketref.RefFor("", currentSessionID), nil
 	}
 
 	// Try explicit ref (local: or proj:).
 	if strings.HasPrefix(selector, bucketref.LocalScheme) || strings.HasPrefix(selector, bucketref.ProjScheme) {
-		projectID, sessionID, decErr := decodeRef(selector)
+		projectID, sessionID, decErr := DecodeRef(selector)
 		if decErr != nil {
 			return "", "", decErr
 		}
@@ -68,10 +69,10 @@ func resolveTranscript(selector, currentStateDir, currentSessionID string) (path
 		var bucketDir string
 		if projectID == "" {
 			// local: — use current bucket. Validate the layout prefix: the
-			// bucket dir is used directly, and symlinkErrorDeep below is rooted
+			// bucket dir is used directly, and SymlinkErrorDeep below is rooted
 			// at the bucket dir, so ancestors above it (evener/,
 			// evener/projects/) are not checked.
-			if err := validateLayoutPrefix(currentStateDir); err != nil {
+			if err := ValidateLayoutPrefix(currentStateDir); err != nil {
 				return "", "", fmt.Errorf("transcript ref %q: %w", selector, err)
 			}
 			bucketDir = currentStateDir
@@ -81,26 +82,26 @@ func resolveTranscript(selector, currentStateDir, currentSessionID string) (path
 			// grammar-valid name bypasses enumerateBuckets' symlink skip
 			// (enumerateBuckets is not consulted here) and could point outside
 			// the state root.
-			sh := stateHomeFor(currentStateDir)
+			sh := userdirs.StateHomeForBucketDir(currentStateDir)
 			if sh == "" {
 				return "", "", fmt.Errorf("transcript ref %q: no project root (flat state dir)", selector)
 			}
 			bucketDir = filepath.Join(sh, "evener", "projects", projectID)
-			if err := symlinkErrorDeep(bucketDir, sh); err != nil {
+			if err := filecheck.SymlinkErrorDeep(bucketDir, sh); err != nil {
 				return "", "", fmt.Errorf("transcript ref %q: %w", selector, err)
 			}
 		}
-		p := transcriptPath(bucketDir, sessionID)
+		p := schema.SessionTranscriptPath(bucketDir, sessionID)
 		// Reject symlinked transcript files (and any symlinked path component,
 		// e.g. sessions/) on the read path — a symlink could point outside
 		// the state root.
-		if err := symlinkErrorDeep(p, bucketDir); err != nil {
+		if err := filecheck.SymlinkErrorDeep(p, bucketDir); err != nil {
 			return "", "", fmt.Errorf("transcript ref %q: %w", selector, err)
 		}
 		if _, statErr := os.Stat(p); statErr != nil {
 			return "", "", fmt.Errorf("transcript ref %q: transcript not found: %w", selector, statErr)
 		}
-		return p, encodeRef(projectID, sessionID), nil
+		return p, bucketref.RefFor(projectID, sessionID), nil
 	}
 
 	// Reject anything with path separators (traversal guard) that wasn't a valid ref.
@@ -114,7 +115,7 @@ func resolveTranscript(selector, currentStateDir, currentSessionID string) (path
 	}
 
 	// Search current bucket and sibling buckets via the shared helper.
-	sh := stateHomeFor(currentStateDir)
+	sh := userdirs.StateHomeForBucketDir(currentStateDir)
 	currentFound, otherMatches, err := findBareIDBuckets(selector, currentStateDir, sh)
 	if err != nil {
 		return "", "", err
@@ -130,8 +131,8 @@ func resolveTranscript(selector, currentStateDir, currentSessionID string) (path
 		return "", "", fmt.Errorf("unknown session %q", selector)
 	case totalMatches > 1:
 		// List every match as context so the caller can see where the
-		// session lives. When refFor returns a usable ref (valid bucket
-		// name), include it — the model can pass it back. When refFor
+		// session lives. When bucketref.RefFor returns a usable ref (valid bucket
+		// name), include it — the model can pass it back. When bucketref.RefFor
 		// returns "" (grammar-incompatible bucket name), include the
 		// bucket directory name as context only — a proj: ref for such
 		// a name is rejected by the explicit-ref branch, so it is not a
@@ -142,74 +143,24 @@ func resolveTranscript(selector, currentStateDir, currentSessionID string) (path
 		return "", "", fmt.Errorf("session %q is ambiguous; found in: %s",
 			selector, strings.Join(candidates, ", "))
 	case currentFound:
-		if err := validateLayoutPrefix(currentStateDir); err != nil {
+		if err := ValidateLayoutPrefix(currentStateDir); err != nil {
 			return "", "", fmt.Errorf("session %q: %w", selector, err)
 		}
-		currentPath := transcriptPath(currentStateDir, selector)
-		if err := symlinkErrorDeep(currentPath, currentStateDir); err != nil {
+		currentPath := schema.SessionTranscriptPath(currentStateDir, selector)
+		if err := filecheck.SymlinkErrorDeep(currentPath, currentStateDir); err != nil {
 			return "", "", fmt.Errorf("session %q: %w", selector, err)
 		}
-		return currentPath, encodeRef("", selector), nil
+		return currentPath, bucketref.RefFor("", selector), nil
 	default:
 		// Exactly one match in a sibling bucket.
 		bucket := otherMatches[0]
 		projectID := filepath.Base(bucket)
-		p := transcriptPath(bucket, selector)
-		if err := symlinkErrorDeep(p, sh); err != nil {
+		p := schema.SessionTranscriptPath(bucket, selector)
+		if err := filecheck.SymlinkErrorDeep(p, sh); err != nil {
 			return "", "", fmt.Errorf("session %q: %w", selector, err)
 		}
-		return p, refFor(projectID, selector), nil
+		return p, bucketref.RefFor(projectID, selector), nil
 	}
-}
-
-// symlinkErrorDeep returns an error if path or any of its existing path
-// components between root (exclusive) and path (inclusive) is a symlink, nil
-// otherwise. A non-existent path returns nil — the caller's own existence
-// check (os.Stat) handles missing files. Symlinked buckets, sessions/
-// directories, and transcript files are rejected on the agent-side read
-// paths: a symlink can point outside the state root and expose transcripts
-// from elsewhere. enumerateBuckets already skips symlinked bucket dirs;
-// this guards the explicit proj: branch (which resolves the bucket dir
-// directly, bypassing enumeration), the current-session fast-path, and the
-// transcript files (including symlinked intermediate sessions/ dirs).
-//
-// The walk is bounded by root: components at or above root are NOT checked.
-// root is the trusted ancestor — the state home (for sibling-bucket paths)
-// or the current bucket dir (for current-bucket paths). Checking ancestors
-// above the state root is a functional regression on hosts where the state
-// root lives under a symlinked path (macOS /var → /private/var, symlinked
-// $HOME or $XDG_STATE_HOME): every read would fail even though nothing
-// under the state root is a symlink. The threat model covers symlinks
-// *within* the state root, not ancestors of a runtime-configured path.
-//
-// os.Lstat on the final path reports whether that path itself is a symlink,
-// but does not detect a symlinked intermediate directory: Lstat follows every
-// path element except the last. A component walk that Lstats each prefix
-// catches symlinked sessions/ and other intermediate dirs.
-func symlinkErrorDeep(path, root string) error {
-	root = filepath.Clean(root)
-	path = filepath.Clean(path)
-	// Walk from the longest prefix downward, Lstat each existing component
-	// between root (exclusive) and the final path (exclusive). This catches
-	// symlinked parent dirs (e.g. sessions/) before the final file.
-	dir := filepath.Dir(path)
-	for dir != root && dir != "" && dir != string(filepath.Separator) && dir != "." {
-		info, _ := os.Lstat(dir)
-		if info != nil && info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("path %q traverses a symlink (%q): symlinks are not allowed here", path, dir)
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	// Lstat the final path itself.
-	info, _ := os.Lstat(path)
-	if info != nil && info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("path %q is a symlink: symlinks are not allowed here", path)
-	}
-	return nil
 }
 
 // enumerateBuckets returns the state-root dirs under <stateHome>/evener/projects/*.
@@ -220,7 +171,7 @@ func symlinkErrorDeep(path, root string) error {
 // legacy- or foreign-named bucket that holds real sessions — the agent-side
 // read paths must see what is on disk, like the doctor's globBuckets
 // (PR #2163). Refs for grammar-incompatible bucket names are suppressed at
-// emission time by refFor, not here.
+// emission time by bucketref.RefFor, not here.
 //
 // Symlink policy: enumerateBuckets skips symlinked bucket dirs via
 // bucketref.EnumerateBuckets(…, WithSymlinkPolicy(RefuseSymlinks)) — a
@@ -295,17 +246,17 @@ func enumerateBuckets(stateHome string) ([]string, error) {
 
 // findBareIDBuckets stats the current bucket and all sibling buckets (via
 // enumerateBuckets) for a bare session ID, returning which buckets contain the
-// transcript. Existence is checked via symlinkErrorDeep + os.Lstat (not
+// transcript. Existence is checked via SymlinkErrorDeep + os.Lstat (not
 // os.Stat) so symlinked transcript files AND symlinked sessions/ dirs are
 // skipped entirely — they never enter the match set. This prevents a
 // symlinked sessions/ dir or a symlinked file in one bucket from producing a
 // spurious "ambiguous" error when a real file exists in another bucket. When
 // stateHome is empty (flat layout), no sibling search is performed and
 // otherMatches is nil. Callers apply their own policy for the zero-match case
-// (resolveTranscript returns "unknown session"; parentBucketAndID falls back
+// (Resolve returns "unknown session"; parentBucketAndID falls back
 // to the current bucket).
 func findBareIDBuckets(selector, currentStateDir, stateHome string) (currentFound bool, otherMatches []string, err error) {
-	if existsNonSymlink(transcriptPath(currentStateDir, selector), currentStateDir) {
+	if existsNonSymlink(schema.SessionTranscriptPath(currentStateDir, selector), currentStateDir) {
 		currentFound = true
 	}
 	if stateHome == "" {
@@ -321,7 +272,7 @@ func findBareIDBuckets(selector, currentStateDir, stateHome string) (currentFoun
 		if bucketAbs == currentAbs {
 			continue // already checked above
 		}
-		if existsNonSymlink(transcriptPath(bucket, selector), bucket) {
+		if existsNonSymlink(schema.SessionTranscriptPath(bucket, selector), bucket) {
 			otherMatches = append(otherMatches, bucket)
 		}
 	}
@@ -330,16 +281,16 @@ func findBareIDBuckets(selector, currentStateDir, stateHome string) (currentFoun
 
 // existsNonSymlink returns true if the transcript file exists, is not a
 // symlink, and no intermediate component (sessions/) is a symlink. Uses
-// symlinkErrorDeep with the bucket dir as root so the sessions/ dir and the
+// SymlinkErrorDeep with the bucket dir as root so the sessions/ dir and the
 // file itself are both checked. A symlinked sessions/ dir containing a real
 // file must not count as a match — it points outside the state root.
 func existsNonSymlink(path, bucketDir string) bool {
-	// Reject if the bucket dir itself is a symlink — symlinkErrorDeep
+	// Reject if the bucket dir itself is a symlink — SymlinkErrorDeep
 	// rooted at bucketDir does not Lstat it (it is the root).
 	if info, _ := os.Lstat(bucketDir); info != nil && info.Mode()&os.ModeSymlink != 0 {
 		return false
 	}
-	if err := symlinkErrorDeep(path, bucketDir); err != nil {
+	if err := filecheck.SymlinkErrorDeep(path, bucketDir); err != nil {
 		return false
 	}
 	info, err := os.Lstat(path)
@@ -350,19 +301,19 @@ func existsNonSymlink(path, bucketDir string) bool {
 }
 
 // ambiguityCandidates builds the context list for a bare-ID ambiguity error.
-// When refFor returns a usable ref (valid bucket name), include it — the
-// model can pass it back. When refFor returns "" (grammar-incompatible bucket
+// When bucketref.RefFor returns a usable ref (valid bucket name), include it — the
+// model can pass it back. When bucketref.RefFor returns "" (grammar-incompatible bucket
 // name), include the bucket directory name as context only — a proj: ref for
 // such a name is rejected by the explicit-ref branch, so it is not a usable
-// selector. Shared by resolveTranscript and parentBucketAndID so the two
+// selector. Shared by Resolve and parentBucketAndID so the two
 // cannot drift apart.
 func ambiguityCandidates(selector string, currentFound bool, otherMatches []string) []string {
 	var candidates []string
 	if currentFound {
-		candidates = append(candidates, encodeRef("", selector))
+		candidates = append(candidates, bucketref.RefFor("", selector))
 	}
 	for _, bucket := range otherMatches {
-		if r := refFor(filepath.Base(bucket), selector); r != "" {
+		if r := bucketref.RefFor(filepath.Base(bucket), selector); r != "" {
 			candidates = append(candidates, r)
 		} else {
 			candidates = append(candidates, filepath.Base(bucket))
@@ -371,36 +322,17 @@ func ambiguityCandidates(selector string, currentFound bool, otherMatches []stri
 	return candidates
 }
 
-// refFor builds a transcript ref only when the bucket name is consumable by
-// the shared agent ref grammar (identifier.ValidateProjectID). A bucket whose
-// directory name the grammar rejects gets no ref — mirroring the doctor's
-// refFor from #2163. Such sessions stay locatable by bare id (the enumeration
-// no longer filters them out) and addressable by explicit local: refs, but no
-// proj: ref is emitted for a name read_transcript / find_session_transcripts
-// would reject. Delegates to bucketref.RefFor so the agent and the doctor
-// share one ref-formatting implementation.
-func refFor(projectID, sessionID string) string {
-	return bucketref.RefFor(projectID, sessionID)
-}
-
-// stateHomeFor returns the stateHome for a bucket state dir via the shared
-// layout helper (userdirs.StateHomeForBucketDir — also used by the doctor's
-// cross-bucket sweep, so the two cannot drift apart).
-func stateHomeFor(stateDir string) string {
-	return userdirs.StateHomeForBucketDir(stateDir)
-}
-
-// validateLayoutPrefix Lstats the stateHome/evener and stateHome/evener/projects
+// ValidateLayoutPrefix Lstats the stateHome/evener and stateHome/evener/projects
 // ancestors of an in-layout bucket dir, returning an error if either is a
-// symlink. This mirrors enumerateBuckets' prefix guard: symlinkErrorDeep rooted
+// symlink. This mirrors enumerateBuckets' prefix guard: SymlinkErrorDeep rooted
 // at the bucket dir does not check ancestors above the bucket, so a symlinked
 // evener/ (a plausible state-dir relocation where ~/.local/state/evener itself
 // is a symlink within the state root) would let current-bucket reads resolve
 // through it while sibling reads and explicit proj: refs are rejected — an
-// inconsistency. For flat layouts (no state home), validateLayoutPrefix is a
+// inconsistency. For flat layouts (no state home), ValidateLayoutPrefix is a
 // no-op: there are no layout ancestors to check.
-func validateLayoutPrefix(stateDir string) error {
-	// Lstat the bucket dir itself — symlinkErrorDeep rooted at the bucket
+func ValidateLayoutPrefix(stateDir string) error {
+	// Lstat the bucket dir itself — SymlinkErrorDeep rooted at the bucket
 	// dir does not check it (it is the root), and the prefix loop below
 	// checks only ancestors above the bucket dir. A symlinked bucket dir
 	// could point outside the state root and expose transcripts from
@@ -408,7 +340,7 @@ func validateLayoutPrefix(stateDir string) error {
 	if info, _ := os.Lstat(stateDir); info != nil && info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("state dir %q is a symlink: symlinks are not allowed on the transcript read path", stateDir)
 	}
-	sh := stateHomeFor(stateDir)
+	sh := userdirs.StateHomeForBucketDir(stateDir)
 	if sh == "" {
 		return nil // flat layout — no layout prefix to validate
 	}
@@ -434,17 +366,12 @@ func validateLayoutPrefix(stateDir string) error {
 	return nil
 }
 
-// transcriptPath builds the path to a transcript JSONL file.
-func transcriptPath(bucketDir, sessionID string) string {
-	return schema.SessionTranscriptPath(bucketDir, sessionID)
-}
-
 // parentBucketAndID resolves a ref (or bare ID) to the bucket directory and
 // session ID of the parent session, without requiring the parent's transcript
-// to exist. This is used by execFindChildren: the parent's bucket and ID are
+// to exist. This is used by findChildren: the parent's bucket and ID are
 // resolved from the ref when a proj: ref is given, or by statting candidate
 // buckets for a bare ID (via the shared findBareIDBuckets helper, the same
-// search resolveTranscript uses). When the parent transcript is not found in
+// search Resolve uses). When the parent transcript is not found in
 // any bucket (never-flushed live session), parentBucketAndID falls back to
 // the current bucket so children can still be found.
 //
@@ -456,17 +383,17 @@ func parentBucketAndID(selector, currentStateDir, currentSessionID string) (buck
 			return "", "", "", fmt.Errorf("invalid current session ID: %w", err)
 		}
 		// Validate the layout prefix for the current bucket, consistent
-		// with resolveTranscript's current-session path. Without this,
+		// with Resolve's current-session path. Without this,
 		// collectCandidates' currentPrefixOK guard silently drops the
 		// bucket, so children_of:"current" on a symlinked layout reports
 		// "No matching sessions" instead of surfacing the refusal.
-		if err := validateLayoutPrefix(currentStateDir); err != nil {
+		if err := ValidateLayoutPrefix(currentStateDir); err != nil {
 			return "", "", "", fmt.Errorf("session %q: %w", selector, err)
 		}
 		return currentStateDir, currentSessionID, scopeCurrentProject, nil
 	}
 	if strings.HasPrefix(selector, bucketref.LocalScheme) || strings.HasPrefix(selector, bucketref.ProjScheme) {
-		projectID, id, decErr := decodeRef(selector)
+		projectID, id, decErr := DecodeRef(selector)
 		if decErr != nil {
 			return "", "", "", decErr
 		}
@@ -480,26 +407,26 @@ func parentBucketAndID(selector, currentStateDir, currentSessionID string) (buck
 		}
 		if projectID == "" {
 			// Validate the layout prefix for the current bucket, matching
-			// resolveTranscript's local: path. Without this,
+			// Resolve's local: path. Without this,
 			// collectCandidates silently drops the bucket, so
 			// children_of:"local:<id>" on a symlinked layout reports
 			// "No matching sessions".
-			if err := validateLayoutPrefix(currentStateDir); err != nil {
+			if err := ValidateLayoutPrefix(currentStateDir); err != nil {
 				return "", "", "", fmt.Errorf("transcript ref %q: %w", selector, err)
 			}
 			return currentStateDir, id, scopeCurrentProject, nil
 		}
-		sh := stateHomeFor(currentStateDir)
+		sh := userdirs.StateHomeForBucketDir(currentStateDir)
 		if sh == "" {
 			return "", "", "", fmt.Errorf("transcript ref %q: no project root (flat state dir)", selector)
 		}
 		bucket := filepath.Join(sh, "evener", "projects", projectID)
 		// Reject symlinked buckets on the explicit proj: path, matching
-		// resolveTranscript's guard. parentBucketAndID does not stat the
+		// Resolve's guard. parentBucketAndID does not stat the
 		// transcript, but the bucket dir it returns is used to search for
 		// children — a symlinked bucket would expose children outside the
 		// state root.
-		if err := symlinkErrorDeep(bucket, sh); err != nil {
+		if err := filecheck.SymlinkErrorDeep(bucket, sh); err != nil {
 			return "", "", "", fmt.Errorf("transcript ref %q: %w", selector, err)
 		}
 		return bucket, id, scopeAllProjects, nil
@@ -508,16 +435,16 @@ func parentBucketAndID(selector, currentStateDir, currentSessionID string) (buck
 		return "", "", "", fmt.Errorf("invalid session selector: %w", err)
 	}
 	// Bare session ID: resolve cross-bucket via the shared helper, mirroring
-	// resolveTranscript's read path. When the parent transcript is not found
+	// Resolve's read path. When the parent transcript is not found
 	// in any bucket (never-flushed live session), fall back to the current
 	// bucket so children_of:"<bare-id>" still works.
-	sh := stateHomeFor(currentStateDir)
+	sh := userdirs.StateHomeForBucketDir(currentStateDir)
 	if sh == "" {
 		// Validate the layout prefix for the flat layout: the bucket dir
 		// itself may be a symlink. Without this, collectCandidates silently
 		// drops the bucket, so children_of:"<bare-id>" on a symlinked flat
 		// layout reports "No matching sessions".
-		if err := validateLayoutPrefix(currentStateDir); err != nil {
+		if err := ValidateLayoutPrefix(currentStateDir); err != nil {
 			return "", "", "", fmt.Errorf("session %q: %w", selector, err)
 		}
 		return currentStateDir, selector, scopeCurrentProject, nil
@@ -540,20 +467,20 @@ func parentBucketAndID(selector, currentStateDir, currentSessionID string) (buck
 		// the current bucket. Validate the layout prefix so a symlinked
 		// current bucket is refused, not silently dropped by
 		// collectCandidates' currentPrefixOK guard.
-		if err := validateLayoutPrefix(currentStateDir); err != nil {
+		if err := ValidateLayoutPrefix(currentStateDir); err != nil {
 			return "", "", "", fmt.Errorf("session %q: %w", selector, err)
 		}
 		return currentStateDir, selector, scopeCurrentProject, nil
 	case totalMatches > 1:
 		// Ambiguous: the bare ID exists in multiple buckets. Mirror
-		// resolveTranscript's ambiguity error with bucket names as context.
+		// Resolve's ambiguity error with bucket names as context.
 		candidates := ambiguityCandidates(selector, currentFound, otherMatches)
 		return "", "", "", fmt.Errorf("session %q is ambiguous; found in: %s",
 			selector, strings.Join(candidates, ", "))
 	case currentFound:
-		// Validate the layout prefix, matching resolveTranscript's
+		// Validate the layout prefix, matching Resolve's
 		// bare-ID currentFound path.
-		if err := validateLayoutPrefix(currentStateDir); err != nil {
+		if err := ValidateLayoutPrefix(currentStateDir); err != nil {
 			return "", "", "", fmt.Errorf("session %q: %w", selector, err)
 		}
 		return currentStateDir, selector, scopeCurrentProject, nil

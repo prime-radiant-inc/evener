@@ -285,7 +285,7 @@ func TestLocate_NonConsumableBucketOmitsRefButSelectorAddresses(t *testing.T) {
 }
 
 // TestLocate_ColonNamedBucketOmitsRefButSelectorAddresses is the colon name
-// class of the emission contract: no ref is emitted (validIDToken rejects
+// class of the emission contract: no ref is emitted (ValidIDToken rejects
 // colons), and the doctor's own last-colon selector grammar still addresses
 // the bucket — the round-2 reviewer's addressability, kept honest at the
 // emission site.

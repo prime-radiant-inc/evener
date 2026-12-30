@@ -250,7 +250,7 @@ native:agent:./execenv:FuzzEgrepGrepNative
 native:agent:.:FuzzJobtoolsExec
 native:agent:.:FuzzJobtoolsFormat
 native:agent:./internal/transcriptview:FuzzRawLinesForRange
-native:agent:.:FuzzResolveTranscript
+native:agent:./internal/transcriptsearch:FuzzResolveTranscript
 native:agent:./internal/transcriptview:FuzzToolInputSummary
 native:agent:.:FuzzSessionNamerProgram
 native:agent:.:FuzzDelegateSandboxPolicyProgram
@@ -351,7 +351,7 @@ native:agent:.:FuzzArAssembleOutputDigest
 native:agent:.:FuzzArHumanBytes
 native:agent:./internal/transcriptview:FuzzArTruncRunes
 native:agent:./internal/transcriptview:FuzzArFirstLineClamp
-native:agent:.:FuzzArMakeSnippet
+native:agent:./internal/transcriptsearch:FuzzArMakeSnippet
 native:agent:./internal/transcriptview:FuzzArTruncateBody
 native:agent:./internal/workspace:FuzzArParseMakefileTargets
 native:agent:./internal/workspace:FuzzArParsePackageJsonScripts

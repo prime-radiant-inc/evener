@@ -16,7 +16,7 @@ import (
 // intermediate component relative to root through openat with O_NOFOLLOW so
 // no symlink is ever traversed — not just at the leaf (OpenRegularNoFollow)
 // but at every parent directory too. This closes the intermediate-component
-// TOCTOU window: symlinkErrorDeep Lstats each component before the open,
+// TOCTOU window: filecheck.SymlinkErrorDeep Lstats each component before the open,
 // but a directory swapped for a symlink between the pre-walk and the open is
 // refused (ELOOP from openat) rather than followed.
 //

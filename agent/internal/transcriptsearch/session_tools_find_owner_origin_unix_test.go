@@ -1,6 +1,6 @@
 //go:build unix
 
-package agent
+package transcriptsearch
 
 import (
 	"os"
@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // TestFind_ProjectName_OwnerOriginAnswersWithoutReadingTheRecord covers a deleted
@@ -27,7 +29,7 @@ import (
 // directory name, an implementation that returns the origin answers with the
 // origin's repository, and the finding says the origin is what should answer.
 func TestFind_ProjectName_OwnerOriginAnswersWithoutReadingTheRecord(t *testing.T) {
-	stateDir := canonicalStateDir(t.TempDir())
+	stateDir := testfs.CanonicalTempDir(t)
 	if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o755); err != nil {
 		t.Fatalf("mkdir state dir: %v", err)
 	}
@@ -60,7 +62,7 @@ func TestFind_ProjectName_OwnerOriginAnswersWithoutReadingTheRecord(t *testing.T
 // answers the origin first does not. This is a regression guard on the refusal's
 // handling, not a proof of the ordering above.
 func TestFind_ProjectName_OwnerOriginDoesNotWalkItsCheckout(t *testing.T) {
-	stateDir := canonicalStateDir(t.TempDir())
+	stateDir := testfs.CanonicalTempDir(t)
 	if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o755); err != nil {
 		t.Fatalf("mkdir state dir: %v", err)
 	}
@@ -112,7 +114,7 @@ func TestFind_ProjectName_SiblingOriginDoesNotResolveTheCheckoutForANameOnlyRow(
 
 	repo := newNamedCheckout(t, "bucket-repo")
 	project := identifier.ProjectFromCanonicalPath(identifier.ResolveClean(repo))
-	bucket, err := RuntimeDirForProjectWithStateHome(project, stateHome)
+	bucket, err := bucketDirForProject(stateHome, project)
 	if err != nil {
 		t.Fatalf("runtime layout helper: %v", err)
 	}
@@ -175,11 +177,11 @@ func TestFind_ProjectName_SiblingOriginDoesNotResolveTheCheckoutForANameOnlyRow(
 // resolved, which a label assertion cannot show because both orders label the
 // row the same way.
 func TestFind_ProjectName_NameOnlyRowStopsAtTheFirstOrigin(t *testing.T) {
-	stateHome := pinStateHome(t)
+	stateHome := transcripttest.PinStateHome(t)
 
 	repo := newNamedCheckout(t, "bucket-repo")
 	project := identifier.ProjectFromCanonicalPath(identifier.ResolveClean(repo))
-	bucket, err := RuntimeDirForProjectWithStateHome(project, stateHome)
+	bucket, err := bucketDirForProject(stateHome, project)
 	if err != nil {
 		t.Fatalf("runtime layout helper: %v", err)
 	}
@@ -239,11 +241,11 @@ func TestFind_ProjectName_NameOnlyRowStopsAtTheFirstOrigin(t *testing.T) {
 // and is visible in pathResolutions. The count is the evidence: a lookup that
 // read the parent's record cannot have zero.
 func TestFind_ProjectName_VerifiedParentOriginDoesNotResolveTheParentPaths(t *testing.T) {
-	stateHome := pinStateHome(t)
+	stateHome := transcripttest.PinStateHome(t)
 
 	repo := newNamedCheckout(t, "bucket-repo")
 	project := identifier.ProjectFromCanonicalPath(identifier.ResolveClean(repo))
-	bucket, err := RuntimeDirForProjectWithStateHome(project, stateHome)
+	bucket, err := bucketDirForProject(stateHome, project)
 	if err != nil {
 		t.Fatalf("runtime layout helper: %v", err)
 	}

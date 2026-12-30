@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -17,7 +18,7 @@ import (
 // markdown exceeds the conversation budget, so a read must drop turns from
 // both ends of the window.
 func benchOverbudgetTranscript(b *testing.B) (*toolDeps, error) {
-	dir := newBucket(b)
+	dir := transcripttest.NewBucket(b)
 	sessionID := identifier.MustNewSessionID()
 	path := transcriptPath(dir, sessionID)
 	fixed := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
@@ -37,7 +38,7 @@ func benchOverbudgetTranscript(b *testing.B) (*toolDeps, error) {
 	if err := w.Close(); err != nil {
 		return nil, err
 	}
-	saveFindMeta(b, dir, findMetaSpec{id: sessionID, updated: fixed})
+	transcripttest.SaveSessionSpec(b, dir, transcripttest.SessionSpec{ID: sessionID, UpdatedAt: fixed})
 	return &toolDeps{stateDir: dir, sessionID: sessionID}, nil
 }
 
