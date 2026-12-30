@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/artifactstore"
+	"primeradiant.com/evener/agent/internal/displaytool"
 	"primeradiant.com/evener/agent/internal/doctortool"
 	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/goal"
@@ -488,7 +489,7 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 		return err
 	}
 	if local, ok := s.env.(*execenv.LocalExecutionEnvironment); ok && local.AppsDir() != "" && s.cfg.Project.ID != "" && s.stateDir != "" {
-		if err := deps.register(reg, displayHTMLTool(s.stateDir, s.id)); err != nil {
+		if err := deps.register(reg, displaytool.Tool(s.stateDir, s.id, callIDFromContext)); err != nil {
 			return err
 		}
 	}
