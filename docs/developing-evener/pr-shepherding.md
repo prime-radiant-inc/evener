@@ -7,7 +7,7 @@ This runbook covers pre-PR preparation, review rounds, RoboRev triage, merge-que
 - Run `/simplify-code` before submitting a PR to improve code quality (or the dedicated simplification review pass below when `/simplify-code` is absent on the host).
 - Use `/shepherd-pr` while shepherding a PR whenever the skill is installed.
 - Run `par` on the finished change before opening the PR (fix verified Critical/Important findings and re-run up to 2 rounds on code, or 3 rounds on specs, until clean; escalate if still un-converged at the cap). Once the PR is open, RoboRev is the review; skip extra reviewer fan-out on subsequent rounds. Small debugging/logging-only patches may skip multi-round `par` ceremony.
-- **Missing local review tools on remote hosts:** When local `par` CLI, `/simplify-code`, or `roborev` CLI is absent on a host, run this approved substitute stack automatically without asking per PR: (1) inline two-subagent competing adversarial review (5 points for the most legitimate significant findings; false findings or inflated severity disqualify) in place of `par` CLI, (2) a dedicated simplification review pass in place of `/simplify-code`, and (3) GitHub CI RoboRev combined comments and checks in place of local `roborev` CLI. Required GitHub CI and RoboRev PR gates stay unchanged.
+- **Missing local review tools on any host or harness:** When local `par` CLI, `/simplify-code`, or `roborev` CLI is absent on a host or harness, run this approved substitute stack automatically without asking per PR: (1) inline two-subagent competing adversarial review (5 points for the most legitimate significant findings; false findings or inflated severity disqualify) in place of `par` CLI, (2) a dedicated simplification review pass in place of `/simplify-code`, and (3) GitHub CI RoboRev combined comments and checks in place of local `roborev` CLI. Required GitHub CI and RoboRev PR gates stay unchanged.
 - Run `make` targets from the repository root. When touching web or AppWire TypeScript files, run Biome autofix from `cmd/evener-hub/frontend` across every touched file before running `make test-web` (see [frontend-gates.md](frontend-gates.md#running-biome-safely)).
 
 ## One push, one CI run, one review, one wait
@@ -48,9 +48,9 @@ Keep review fixes proportional to the change and avoid designing for speculative
 
 - **Blocking findings (medium or above):** every valid finding at medium severity or higher blocks merge until fixed. Refute wrong findings with evidence. In rounds 1-4, batch all verified, reproduced real blocking fixes within agreed scope into one push automatically without pausing to ask whether to fix or defer.
 - **Non-blocking findings (drop by default):** fix a non-blocking finding in the PR only when it invalidates the change's own behavior, even when the fix looks small and local. Drop cosmetic, speculative, and un-reproduced findings by default instead of turning them into backlog noise; file an unfixed non-blocking finding only when it meets all three criteria below.
-- **Size estimates and spiraling tripwire:** line counts are estimates unless Jesse explicitly sets a hard numeric cap. Proceed without asking when verified in-scope correctness or clarity fixes exceed an estimate, and never compress code to fit an estimate. Stop and escalate to Jesse when an explicit hard cap is reached, scope expands beyond the agreed problem, or the PR spirals (production diff exceeds `2x` the original estimate AND `>500` production lines, test-to-production ratio exceeds `2:1` on `>400` production lines, or RoboRev flags `"Spiraling"`).
+- **Size estimates and spiraling tripwire:** line counts are estimates unless Jesse explicitly sets a hard numeric cap. Proceed without asking when verified in-scope correctness or clarity fixes exceed an estimate, and never compress code to fit an estimate. Stop and escalate to Jesse when an explicit hard cap is reached, scope expands beyond the agreed problem, or the PR spirals (net-new production diff exceeds `2x` the original estimate AND `>500` net-new production lines, net-new test-to-production ratio exceeds `2:1` on `>400` net-new production lines, or RoboRev flags `"Spiraling"`). Moving or splitting existing tests into a new package or file (confirmed via `git diff -M` for whole-file moves, or `git diff -C` / matched deleted-and-added lines for split files) passes without asking when net-new test lines stay `<=2:1` of net-new production lines, scope did not expand, and RoboRev did not flag `"Spiraling"`.
 - **New machinery:** a finding whose fix requires new machinery or changes the agreed user-facing behavior is a scope decision for Jesse at any severity, never an automatic review-round addition (corrections that restore the agreed behavior remain eligible for automatic triage in rounds 1-4).
-- **Round-five stop check:** if findings are still arriving at round five, re-verify the root diagnosis against current `main` and bring the scope to Jesse. A growing round count on a large diff signals a design issue rather than polish.
+- **Round-five stop check:** if review reaches round five with `CHANGES_REQUESTED` or open medium-or-above findings still unresolved, re-verify the root diagnosis against current `main` and bring the scope to Jesse. A growing round count on a large diff signals a design issue rather than polish. If round five (or later) returns `APPROVED` with zero open medium-or-above findings and all queue-edge gates below pass, follow ordinary auto-enqueue.
 
 ### When an unfixed finding earns a GitHub issue
 
@@ -72,19 +72,22 @@ Before opening any issue, search open GitHub issues by symbol, file, and mechani
 
 ## Merging through the merge queue
 
+- **Symmetric Draft hold contract:** open ordinary unheld PRs **Ready for Review** so CI and RoboRev run immediately. Open or keep every held PR (explicit merge hold, or a prompt/tool-schema/skill edit awaiting live-model behavioral evals) as a **GitHub Draft PR** (`gh pr create --draft` or `gh pr ready --undo`). Never rely on prose in the PR description alone to hold a merge.
+- **Pre-enqueue body and label check:** before calling `scripts/ops/merge-enqueue.sh`, inspect the PR's Draft state, labels, and body for any hold prose (for example `"HOLD MERGE"`, `"do not merge"`, `"no merge yet"`, `"stop after review"`, `"review first"`, or `"awaiting evals"`). If a Ready PR carries hold text, stop immediately instead of enqueueing, convert it to Draft (`gh pr ready --undo`), and alert Jesse.
+
 `main` requires one approving review, supplied by the `roborev-primeradiant` app a few minutes after its combined review names the PR head (approving when nothing is medium or above, and requesting changes otherwise). Pushing a new commit dismisses approval until RoboRev reviews the new head.
 
-Once Jesse has approved the task with no merge hold, every required CI check is green on HEAD, `gh pr view <N> --json reviewDecision` reports `APPROVED` (0 open medium-or-above findings), and merge state is `CLEAN`, enqueue the PR automatically without stopping at the queue edge:
+Once Jesse has approved the task with no merge hold, the PR is Ready for Review with zero hold text in its body or labels, every required CI check is green on HEAD, `gh pr view <N> --json reviewDecision` reports `APPROVED` (0 open medium-or-above findings), and merge state is `CLEAN`, enqueue the PR automatically without stopping at the queue edge:
 
 ```sh
 scripts/ops/merge-enqueue.sh --pr <N> --wait 570
 ```
 
-**Stop at the queue edge and ask Jesse before enqueueing when ANY of these gates applies:**
+**Stop at the queue edge (keep or convert to Draft) and ask Jesse before enqueueing when ANY of these gates applies:**
 - The PR modifies LLM system prompts, tool definitions/schemas, or bundled skills without approved live-model behavioral evals.
 - Merging requires `--admin`, force-merge, ruleset bypass, or queue-jumping.
 - Merging triggers or includes an intentional release (tagged release, TestFlight build, or release promotion) or a live hub deployment; routine `main` snapshot artifact publication (`.github/workflows/binaries.yml`) is allowed under ordinary auto-enqueue.
-- Jesse explicitly held merge (`"no merge yet"`, `"stop after review"`, `"review first"`).
+- Jesse explicitly held merge (`"no merge yet"`, `"stop after review"`, `"review first"`), or the PR is Draft or carries hold text in its body or labels.
 
 Repeat the command while it prints `MERGEQ timeout`.
 
@@ -134,7 +137,7 @@ gh pr merge <N> --repo prime-radiant-inc/evener --squash --admin
 Open and shepherd each slice against `origin/main` as soon as the symbols and behavior it depends on exist on `main`:
 
 - **Overlapping files:** Hold a PR only when it depends on unmerged code. When two open PRs edit disjoint hunks in the same file, let the merge queue test and land both untouched; merge `origin/main` into the second open PR only if the first PR's landing produces an actual merge conflict or merge-ref failure (avoid rebasing or force-pushing an already-pushed PR without permission).
-- **Local preparation before waiting:** When a slice depends on an unmerged PR to land, build, test, and run `/simplify-code` and `par` (or the remote-host substitutes under [Pre-PR quality and skills](#pre-pr-quality-and-skills) when local tools are absent) on the stacked branch locally in an isolated worktree before yielding on a watch. Once the upstream PR squash-merges, run `git fetch origin main --no-tags` so local `origin/main` includes the squash commit, then replay only the unpushed stacked commits with `git rebase --onto origin/main <old-tip> <branch>` (see below) before pushing and opening the PR.
+- **Local preparation before waiting:** When a slice depends on an unmerged PR to land, build, test, and run `/simplify-code` and `par` (or the missing-tool substitutes under [Pre-PR quality and skills](#pre-pr-quality-and-skills) when local tools are absent) on the stacked branch locally in an isolated worktree before yielding on a watch. Once the upstream PR squash-merges, run `git fetch origin main --no-tags` so local `origin/main` includes the squash commit, then replay only the unpushed stacked commits with `git rebase --onto origin/main <old-tip> <branch>` (see below) before pushing and opening the PR.
 
 ## Branching follow-ups after a squash merge
 
