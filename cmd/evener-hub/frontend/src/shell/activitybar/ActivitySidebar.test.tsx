@@ -1703,6 +1703,30 @@ test("a phone ancestor breadcrumb returns keyboard focus to the same tab on the 
   await waitFor(() => expect(document.activeElement).toBe(selected()));
 });
 
+test("jump to agents works inside mobile Overview except during text entry or another overlay", async () => {
+  connectionStore.getState().connect(activityClient());
+  installFocusedScope(ref);
+  activitySidebarStore.getState().openWith("about");
+  mount(true);
+  const about = await screen.findByRole("tab", { name: "About" });
+  await waitFor(() => expect(document.activeElement).toBe(about));
+  const event = { key: "A", code: "KeyA", altKey: true, shiftKey: true };
+  const sheet = screen.getByRole("dialog", { name: "Overview" });
+  const input = document.createElement("input");
+  sheet.append(input);
+  expect(fireEvent.keyDown(input, event)).toBe(true);
+  input.remove();
+  for (const role of ["dialog", "menu"]) {
+    const overlay = document.createElement("div");
+    overlay.setAttribute("role", role);
+    sheet.append(overlay);
+    expect(fireEvent.keyDown(about, event)).toBe(true);
+    overlay.remove();
+  }
+  expect(fireEvent.keyDown(about, event)).toBe(false);
+  await waitFor(() => expect(document.activeElement?.closest("[data-agent-tree]")).toBeTruthy());
+});
+
 test.each([false, true])(
   "jump to agents respects editing, composition and configured shortcuts (mobile %s)",
   async (mobile) => {

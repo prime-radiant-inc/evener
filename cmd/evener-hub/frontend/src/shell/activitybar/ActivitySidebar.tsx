@@ -399,10 +399,14 @@ export function ActivitySidebar({
         event.metaKey ||
         event.ctrlKey ||
         event.repeat ||
-        !canUseAgentShortcut(event)
+        !canUseAgentShortcut(event, sidebar.current)
       )
         return;
-      if (document.querySelector('[role="dialog"],[role="menu"],[data-rail-overlay]')) return;
+      for (const overlay of document.querySelectorAll(
+        '[aria-modal="true"],[role="dialog"],dialog[open],[role="menu"],[data-rail-overlay]',
+      )) {
+        if (overlay !== sidebar.current || !(event.target instanceof Element && overlay.contains(event.target))) return;
+      }
       event.preventDefault();
       cancelWait?.();
       cancelAnimationFrame(frame);

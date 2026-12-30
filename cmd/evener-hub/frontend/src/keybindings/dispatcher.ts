@@ -113,16 +113,13 @@ export const isModalOpenTarget: ModalOpenPredicate = (event) => {
 
 // Local navigation runs before the window dispatcher. Leave every press
 // of an active binding to it, including prefixes of multi-key shortcuts.
-export function canUseAgentShortcut(event: KeyboardEvent): boolean {
-  if (
-    event.defaultPrevented ||
-    isIMECompositionKeydown(event) ||
-    isEditableTarget(event.target) ||
-    isModalOpenTarget(event)
-  )
-    return false;
-  if (event.target instanceof Element && event.target.closest('[role="textbox"], [role="dialog"], [role="menu"]'))
-    return false;
+export function canUseAgentShortcut(event: KeyboardEvent, ownDialog?: Element | null): boolean {
+  if (event.defaultPrevented || isIMECompositionKeydown(event) || isEditableTarget(event.target)) return false;
+  if (event.target instanceof Element) {
+    if (event.target.closest('[role="textbox"], [role="menu"]')) return false;
+    const dialog = event.target.closest('[aria-modal="true"], [role="dialog"], dialog[open]');
+    if (dialog && dialog !== ownDialog) return false;
+  }
   const { bindings, scopeStack } = keybindingsRegistry.getState();
   return !bindings.some(
     (binding) =>
