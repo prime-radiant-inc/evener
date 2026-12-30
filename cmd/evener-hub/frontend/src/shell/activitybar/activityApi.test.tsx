@@ -365,6 +365,42 @@ it("keeps the selected agent visible across completion without reopening a manua
   expect(fold.closest("details")?.open).toBe(false);
 });
 
+it("Left returns a finished child to its actual parent heading across active roots", async () => {
+  const client = activityClient();
+  client.on("evener/thread/delegates/list", ({ ref, scope }) => ({
+    context: activityContext(ref),
+    scope: scope ?? "session",
+    delegates: [
+      activityDelegate({ delegateId: "parent", childRef: "remote:parent", description: "First root" }),
+      activityDelegate({ delegateId: "other", childRef: "remote:other", description: "Other root" }),
+      activityDelegate({
+        delegateId: "child",
+        childRef: "remote:child",
+        ownerRef: "remote:parent",
+        parentDelegateId: "parent",
+        description: "Finished child",
+        terminal: true,
+        status: "completed",
+        lifecycle: "idle",
+      }),
+    ],
+    page: { complete: true, issues: [] },
+  }));
+  client.on("evener/thread/activity/read", ({ ref, scope }) => ({
+    ...activitySummary(ref, scope),
+    delegates: { known: true, active: 2, total: 3, completed: 1, failed: 0 },
+  }));
+  connectionStore.getState().connect(client);
+  render(<AgentsTab now={NOW} scope={scope()} />);
+  fireEvent.click(await screen.findByText("1 inactive subagent"));
+  const heading = screen.getByText("First root (1)").closest("summary");
+  if (!heading?.closest("details")?.open && heading) fireEvent.click(heading);
+  const child = screen.getByRole("button", { name: /Finished child/ });
+  child.focus();
+  fireEvent.keyDown(child, { key: "ArrowLeft" });
+  expect(document.activeElement).toBe(heading);
+});
+
 it("inactive subagents disclosure publishes its expansion state and controlled list", async () => {
   const client = activityClient();
   client.on("evener/thread/delegates/list", ({ ref, scope }) => ({

@@ -202,7 +202,9 @@ function AgentBranch({
         onOpenChange={(next) => setDisclosureOpen(foldKey, next)}
         summary={<span>{`${name} (${node.settledCount})`}</span>}
       >
-        <div className={indentClass ?? CLASS.stack}>{renderedChildren}</div>
+        <div className={indentClass ?? CLASS.stack} data-group-depth={depth}>
+          {renderedChildren}
+        </div>
       </Disclosure>
     );
   }
@@ -213,7 +215,9 @@ function AgentBranch({
     if (!hasChildren) return null;
     return (
       <Disclosure id={foldKey} defaultOpen={defaultExpanded} summary={<span>{name}</span>}>
-        <div className={indentClass ?? CLASS.stack}>{renderedChildren}</div>
+        <div className={indentClass ?? CLASS.stack} data-group-depth={depth}>
+          {renderedChildren}
+        </div>
       </Disclosure>
     );
   }
@@ -296,11 +300,18 @@ function navigateTree(event: KeyboardEvent<HTMLFieldSetElement>) {
       break;
     case "ArrowLeft":
       if (fold?.ariaExpanded === "true") fold.click();
-      else
+      else if (depth > 0) {
+        // A parent represented by a disclosure has no row in this tree.
+        const group = row.closest(`[data-group-depth="${depth - 1}"]`);
+        if (group) {
+          group.closest("details")?.querySelector("summary")?.focus();
+          break;
+        }
         next = rows
           .slice(0, index)
           .reverse()
-          .find((item) => Number(item.dataset.agentDepth) < depth);
+          .find((item) => Number(item.dataset.agentDepth) === depth - 1);
+      }
       break;
     default:
       return;
