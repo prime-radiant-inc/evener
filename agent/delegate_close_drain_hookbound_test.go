@@ -73,17 +73,3 @@ func TestOrdinaryHookLifecycleKeepsTheUnboundedRoute(t *testing.T) {
 			"recorded to its transcript")
 	}
 }
-
-// newPublicationRouteSession is a session that can publish: a real event channel
-// and no other machinery, since the lifecycle policy is the only thing under test.
-//
-// It is deliberately NOT an authoritative consumer. An authoritative send parks
-// on a full buffer until something releases it, and this test would then measure
-// a wait rather than the route chosen; best-effort is also the case the findings
-// describe, where a full buffer drops and the hook's fate is the question.
-func newPublicationRouteSession(t *testing.T) *Session {
-	t.Helper()
-	s := &Session{id: "sess_route", stream: newEventStream(8)}
-	t.Cleanup(s.stream.close)
-	return s
-}

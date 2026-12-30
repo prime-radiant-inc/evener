@@ -3,9 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,9 +10,6 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
-	"primeradiant.com/evener/agent/internal/hooks"
-	"primeradiant.com/evener/agent/plugin"
-	"primeradiant.com/evener/execsupport/shellquote"
 )
 
 // closeDrainCascadeBudget is the close-cascade budget these tests mint with
@@ -122,16 +116,7 @@ func TestOrdinaryStopDrainDispatchesTheLostResultHookOnce(t *testing.T) {
 		t.Fatal("fixture produced no root: the drain publishes through it")
 	}
 
-	// A Notification hook that appends one line per dispatch to a file, which is
-	// the only observation that cannot agree with a wrong policy by accident.
-	hookDispatchLog := filepath.Join(t.TempDir(), "hook-dispatches")
-	runner := hooks.NewRunner(nil, "test-model")
-	runner.Add(plugin.HookNotification, plugin.RegisteredHook{
-		Matcher: "*",
-		Type:    "command",
-		Command: `printf 'hit\n' >> ` + shellquote.Literal(hookDispatchLog),
-		Timeout: 30,
-	})
+	runner, dispatchCount := newCountingNotificationHook(t)
 	f.root.hookRunner = runner
 	// The fixture's root is a bare Session; a dispatched hook needs the
 	// environment it reports to its command.
@@ -150,12 +135,7 @@ func TestOrdinaryStopDrainDispatchesTheLostResultHookOnce(t *testing.T) {
 	// The close-time retry must not be the thing that delivers it.
 	f.root.retryCloseDrainWarnings(tripwireCtx(t))
 
-	data, readErr := os.ReadFile(hookDispatchLog)
-	if readErr != nil && !os.IsNotExist(readErr) {
-		t.Fatalf("read hook dispatch log: %v", readErr)
-	}
-	got := strings.Count(string(data), "hit")
-	if got != 1 {
+	if got := dispatchCount(); got != 1 {
 		t.Fatalf("the lost-result warning dispatched its Notification hook %d time(s), want exactly 1: "+
 			"a full buffer must not drop the notification, and a retry must not duplicate it", got)
 	}

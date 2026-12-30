@@ -2,15 +2,9 @@ package agent
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/hooks"
-	"primeradiant.com/evener/agent/plugin"
-	"primeradiant.com/evener/execsupport/shellquote"
 )
 
 // Recording a close-dispatched hook's completion must not be able to dispatch
@@ -66,17 +60,9 @@ func TestBoundedHookCompletionRecordingFailureDoesNotRedispatchTheHook(t *testin
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			dispatchLog := filepath.Join(t.TempDir(), "hook-dispatches")
+			runner, dispatchCount := newCountingNotificationHook(t)
 			s := newQueuePersistTestSession(t, t.TempDir())
 			t.Cleanup(func() { s.Close() })
-
-			runner := hooks.NewRunner(nil, "test-model")
-			runner.Add(plugin.HookNotification, plugin.RegisteredHook{
-				Matcher: "*",
-				Type:    "command",
-				Command: `printf 'hit\n' >> ` + shellquote.Literal(dispatchLog),
-				Timeout: 30,
-			})
 			s.hookRunner = runner
 
 			wantPoisoned := test.arm(t, s)
@@ -92,11 +78,7 @@ func TestBoundedHookCompletionRecordingFailureDoesNotRedispatchTheHook(t *testin
 					"did not reach the branch it names", got, wantPoisoned)
 			}
 
-			data, readErr := os.ReadFile(dispatchLog)
-			if readErr != nil && !os.IsNotExist(readErr) {
-				t.Fatalf("read hook dispatch log: %v", readErr)
-			}
-			if got := strings.Count(string(data), "hit"); got != 0 {
+			if got := dispatchCount(); got != 0 {
 				t.Fatalf("a bounded hook completion's recording failure dispatched the Notification hook "+
 					"%d time(s), want 0: the failure is an EventWarning, and the ordinary warning path "+
 					"re-enters the dispatcher whose own send just failed", got)
