@@ -2012,8 +2012,9 @@ holds the target bodies that fork HOME to the number they carry today.
 
 In every suite, start a test edit by finding the tests for the same behavior.
 Remove duplicated setup in the cases you touch and fold related single-case
-files into the suite. Don't create a file for one case or group unrelated tests
-to hit a count. One table can cover many cases.
+files into the suite. If no compatible suite exists, start one named for the
+behavior, never for an individual case. Don't invent cases or group unrelated
+tests to hit a count. One table can cover many cases.
 
 Keep files separate when combining them would change which tests run or how
 they run, for example across build tags, runner targets, or incompatible
