@@ -47,7 +47,7 @@ async function openDemo(browser, theme, viewport) {
 // laid out for a phone.
 async function captureEvidence(browser, theme) {
   const page = await openDemo(browser, theme, { width: 1000, height: 1000 });
-  await page.getByRole("button", { name: /^Show sidebar/ }).click();
+  await page.getByRole("button", { name: /^Show Sessions/ }).click();
   await page.getByText("Fix rounding on the printed").first().click();
   // Tools shows call summaries inside Steps. Leave an already open group alone.
   const steps = page.getByTestId("intent-group").last();

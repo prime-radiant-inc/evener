@@ -109,7 +109,7 @@ test("About renders the explicit remote session's hydrated accounting", async ()
   expect(screen.getByTestId("session-details-goal").textContent).toContain("Ship the release notes");
   expect(screen.getByTestId("session-details-goal-status").textContent).toBe("blocked");
   expect(screen.getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
-  expect(screen.getByTestId("session-details-state").textContent).toContain("idle");
+  expect(screen.getByTestId("session-details-state").textContent).toContain("Idle");
   expect(screen.getByTestId("session-details-context").textContent).toContain("42%");
   expect(screen.getByTestId("session-details-context").textContent).toContain("58K left");
   expect(screen.getByTestId("session-details-tokens").textContent).toContain("↑100K");
@@ -225,7 +225,7 @@ test.each(["ended", "closed"] as const)("About preserves %s accounting without l
   activitySidebarStore.getState().openWith("about");
   mountSidebar(client);
   await findSessionId("about-owner");
-  expect(screen.getByText(status)).toBeTruthy();
+  expect(screen.getByText(status === "ended" ? "Ended" : "Closed")).toBeTruthy();
   expect(screen.queryByTestId("session-details-context")).toBeNull();
   expect(screen.getByTestId("session-details-work-time").textContent?.match(/\d+/g)).toEqual(["4"]);
   expect(screen.getByTestId("session-details-cost").textContent).toContain("~$1.00");
@@ -509,7 +509,7 @@ test("visible About work time advances during an active turn", async () => {
       params: { ref, threadId: "about-owner", status: { type: "ended" } },
     }),
   );
-  expect(screen.getByText("ended")).toBeTruthy();
+  expect(screen.getByText("Ended")).toBeTruthy();
   expect(screen.queryByTestId("session-details-context")).toBeNull();
 });
 

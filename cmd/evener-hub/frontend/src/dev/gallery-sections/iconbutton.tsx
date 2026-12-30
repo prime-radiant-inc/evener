@@ -48,7 +48,7 @@ export default function IconButtonGallerySection() {
         <IconButton
           variant="secondary"
           size="sm"
-          label="Show sidebar (3 need attention)"
+          label="Show Sessions (3 need attention)"
           icon={<SidebarIcon />}
           badge={{ count: 3, tone: "attention" }}
         />
