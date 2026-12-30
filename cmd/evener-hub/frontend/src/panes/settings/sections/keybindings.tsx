@@ -617,12 +617,13 @@ function KeybindingRow({
     } catch (saveError) {
       return errorMessage(saveError, mobile);
     }
+    // The label belongs to the confirmed binding even if the user clicked away.
+    setSavedDisplay(displayKey === undefined ? null : { chord: serialized, key: displayKey });
     // Cancelled (or cancelled-and-reopened) while the PATCH was in flight:
     // the capture this save belongs to is gone; its resolution must not
     // touch the row's current capture state.
     if (captureGenerationRef.current !== generation) return null;
     refocusOnCloseRef.current = rowRef.current?.contains(document.activeElement) ?? false;
-    setSavedDisplay(displayKey === undefined ? null : { chord: serialized, key: displayKey });
     setCapturing(false);
     setError(null);
     return null;
@@ -643,23 +644,20 @@ function KeybindingRow({
     }
   }
 
-  const bindingSerialized = binding === undefined ? null : serializeChord(binding.chord);
   const chordCell =
     binding === undefined ? (
       <span className={CLASS.unbound}>Unbound</span>
     ) : (
       <span className={CLASS.chord}>
-        {binding.chord.map((press, i) => (
-          <KeyHint
-            // biome-ignore lint/suspicious/noArrayIndexKey: repeated presses in a multi-press sequence ("g g") are content-identical, position is identity, and the list is static per binding
-            key={`${i}:${serializeChord([press])}`}
-            keys={chordDisplayKeys(
-              savedDisplay !== null && savedDisplay.chord === bindingSerialized && i === binding.chord.length - 1
-                ? { ...press, key: savedDisplay.key }
-                : press,
-            )}
-          />
-        ))}
+        {binding.chord.map((press, i) => {
+          const serialized = serializeChord([press]);
+          const displayPress =
+            binding.chord.length === 1 && savedDisplay?.chord === serialized
+              ? { ...press, key: savedDisplay.key }
+              : press;
+          // biome-ignore lint/suspicious/noArrayIndexKey: repeated presses in a multi-press sequence ("g g") are content-identical, position is identity, and the list is static per binding
+          return <KeyHint key={`${i}:${serialized}`} keys={chordDisplayKeys(displayPress)} />;
+        })}
       </span>
     );
 
