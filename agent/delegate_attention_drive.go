@@ -7,6 +7,7 @@ import (
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision"
 )
 
 func bindDelegateActivity(child *Session, controller *delegateTreeController, lease delegateLease) {
@@ -203,7 +204,7 @@ func (s *Session) driveDelegateAttention(sub *subagent) bool {
 	ids = pending
 	reservation, err := s.delegateController.ReserveAttention(sub.sess, ids[0])
 	if err != nil {
-		if !errors.Is(err, errDelegateTargetBusy) && !errors.Is(err, errTreeAtCapacity) {
+		if !errors.Is(err, errDelegateTargetBusy) && !errors.Is(err, supervision.ErrTreeAtCapacity) {
 			s.emit(warningDataFromError("reserve delegate attention", err))
 		}
 		s.delegateController.retryDelegateAttentionLater()

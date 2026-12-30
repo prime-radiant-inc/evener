@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 )
@@ -79,7 +80,7 @@ func TestDelegateShell_CompletionAttentionReachesDirectOwner(t *testing.T) {
 
 	retryTree := newDelegateShellTree(t)
 	retryTree.child.sessionCtx = t.Context()
-	run, err := retryTree.childJM.newDelayedShell(shellArgs{Command: "true", Description: "retry direct owner arm"})
+	run, err := retryTree.childJM.newDelayedShell(shelltool.Request{Command: "true", Description: "retry direct owner arm"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +297,7 @@ func TestDelegateShell_RestartRepairsCompletionAttentionOnce(t *testing.T) {
 		t.Fatalf("reopen child job manager: %v", err)
 	}
 	t.Cleanup(func() { _ = restoredJM.closeStoreOnly() })
-	restoredJM.delegateController = tree.controller
+	restoredJM.watchTree = tree.controller
 	tree.child.jobManager = restoredJM
 	bindDelegateActivity(tree.child, tree.controller, delegateLease{delegateID: "dlg_child", generation: 1})
 	if err := restoredJM.recoverForwardedTerminalEvents(); err != nil {
@@ -441,7 +442,7 @@ func newDelegateShellTree(t *testing.T) *delegateShellTree {
 		jm.newJobID = func(string) (string, error) {
 			return "job_" + strings.ReplaceAll(sessionID, "-", "_"), nil
 		}
-		jm.delegateController = controller
+		jm.watchTree = controller
 		return jm
 	}
 	rootJM := newManager("root-session")

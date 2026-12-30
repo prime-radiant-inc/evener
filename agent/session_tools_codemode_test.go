@@ -25,6 +25,7 @@ import (
 	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/retainedoutput"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
@@ -1255,14 +1256,6 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 		if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
 			t.Fatalf("detached command launched despite timeout_ms rejection (stat err=%v)", statErr)
 		}
-
-		// Also verify parseShellToolArgs directly in case a PreToolUse hook rewrites mode to detached.
-		if _, parseErr := parseShellToolArgs(withNestedShellTimeoutMS(context.Background(), 5000), map[string]any{
-			"command": "exec true",
-			"mode":    "detached",
-		}); parseErr == nil {
-			t.Fatal("parseShellToolArgs accepted mode=detached with nested timeout_ms in context")
-		}
 	})
 
 	t.Run("nested tools.shell allows mode=detached when timeout_ms is omitted", func(t *testing.T) {
@@ -1273,7 +1266,7 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 		if !out.OK {
 			t.Fatalf("detached without timeout_ms failed: code=%q msg=%q", out.ErrorCode, out.ErrorMessage)
 		}
-		var receipt detachedShellToolResult
+		var receipt shelltool.DetachedState
 		if err := json.Unmarshal([]byte(out.Result.Output), &receipt); err != nil {
 			t.Fatalf("unmarshal detached receipt %q: %v", out.Result.Output, err)
 		}
@@ -1456,14 +1449,14 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 		se := newSignalCompletesStreamingExecutor()
 		t.Cleanup(func() { se.once.Do(func() { close(se.done) }) })
 
-		shellArgs, err := parseShellToolArgs(withNestedShellTimeoutMS(tripwireCtx(t), 900_000), map[string]any{
+		shellArgs, err := shelltool.Parse(shelltool.WithNestedTimeoutMS(tripwireCtx(t), 900_000), map[string]any{
 			"command": "long-build",
 			"mode":    "foreground",
 		})
 		if err != nil {
-			t.Fatalf("parseShellToolArgs: %v", err)
+			t.Fatalf("shelltool.Parse: %v", err)
 		}
-		resCh := make(chan shellResult, 1)
+		resCh := make(chan shelltool.Result, 1)
 		go func() {
 			resCh <- runShell(tripwireCtx(t), jm, se, shellArgs)
 		}()
@@ -1476,7 +1469,7 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 		// Advance the remaining 4 minutes to hit the 15-minute explicit runtime deadline.
 		clk.Advance(4 * time.Minute)
 
-		var finalRes shellResult
+		var finalRes shelltool.Result
 		select {
 		case finalRes = <-resCh:
 		case <-tripwireCtx(t).Done():

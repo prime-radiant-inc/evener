@@ -341,7 +341,7 @@ func TestDelegateWatch_ReceiverFsyncPrecedesDeliveredAck(t *testing.T) {
 	fs.arm()
 	done := make(chan error, 1)
 	go func() {
-		_, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, "")
+		_, err := fixture.sourceJM.drainWatchSends("")
 		done <- err
 	}()
 	<-fs.syncEntered
@@ -397,7 +397,7 @@ func TestDelegateWatch_SourceAcknowledgementWaitsForRootWakeArm(t *testing.T) {
 	fixture.root.SetNotifyFunc(func() { wakes <- struct{}{} })
 	done := make(chan error, 1)
 	go func() {
-		_, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, "")
+		_, err := fixture.sourceJM.drainWatchSends("")
 		done <- err
 	}()
 	<-ackEntered
@@ -453,7 +453,7 @@ func TestDelegateWatch_CoalescingRetainsInflightReceiverReceipt(t *testing.T) {
 	fs.arm()
 	done := make(chan error, 1)
 	go func() {
-		_, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, "")
+		_, err := fixture.sourceJM.drainWatchSends("")
 		done <- err
 	}()
 	<-fs.syncEntered
@@ -553,7 +553,7 @@ func TestDelegateWatch_SupersededAckFailureRetainsArmedAttentionBeforeCurrentCur
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, "")
+		_, err := fixture.sourceJM.drainWatchSends("")
 		done <- err
 	}()
 	<-newAckEntered
@@ -627,7 +627,7 @@ func TestDelegateWatch_ConcurrentRedrainsClaimSupersededAckOnce(t *testing.T) {
 		return originalAppend(event)
 	}
 	drain := func(done chan<- error) {
-		_, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, "")
+		_, err := fixture.sourceJM.drainWatchSends("")
 		done <- err
 	}
 	firstDone := make(chan error, 1)
@@ -726,7 +726,7 @@ func TestDelegateWatch_RetryAddedDuringClaimSettlesBeforeCurrentCursor(t *testin
 
 	drainDone := make(chan error, 1)
 	go func() {
-		_, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, "")
+		_, err := fixture.sourceJM.drainWatchSends("")
 		drainDone <- err
 	}()
 	<-retryAAckEntered
@@ -773,7 +773,7 @@ func TestDelegateWatch_RestartRepairsReceiverDurableSourceUnacked(t *testing.T) 
 		}
 		return originalAppend(event)
 	}
-	if _, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, ""); !errors.Is(err, sourceAckFailure) {
+	if _, err := fixture.sourceJM.drainWatchSends(""); !errors.Is(err, sourceAckFailure) {
 		t.Fatalf("first delivery error = %v, want %v", err, sourceAckFailure)
 	}
 	if got := countAttentionEntries(t, fixture.rootTranscriptPath, watch.StableAttentionID(pending.state)); got != 1 {
@@ -842,7 +842,7 @@ func TestDelegateWatch_RestartRepairsReceiverDurableSourceUnacked(t *testing.T) 
 		if err := fixture.controller.store.Close(); err != nil {
 			t.Fatalf("close controller before cold arm: %v", err)
 		}
-		if _, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, ""); err == nil {
+		if _, err := fixture.sourceJM.drainWatchSends(""); err == nil {
 			t.Fatal("cold watch arm unexpectedly succeeded with closed delegate journal")
 		}
 		if got := fixture.sourceJM.pendingWatchSendDeliveries(); len(got) != 1 || got[0].state.DeliveryID != pending.state.DeliveryID {
@@ -851,6 +851,7 @@ func TestDelegateWatch_RestartRepairsReceiverDurableSourceUnacked(t *testing.T) 
 		if receipt := fixture.sourceJM.stableWatchReceipt(pending.state.DeliveryID); receipt == nil {
 			t.Fatal("failed cold watch arm released its delivery receipt")
 		}
+		requireOnlyStableWatchReceipts(t, fixture, pending.state.DeliveryID)
 		reopened, err := delegatestore.Open(fixture.controllerStorePath)
 		if err != nil {
 			t.Fatalf("reopen delegate journal: %v", err)
@@ -871,12 +872,16 @@ func TestDelegateWatch_RestartRepairsReceiverDurableSourceUnacked(t *testing.T) 
 		t.Cleanup(func() { _ = restarted.store.Close() })
 		fixture.root.delegateController = restarted
 		fixture.source.delegateController = restarted
-		fixture.sourceJM.delegateController = restarted
-		if _, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, ""); err != nil {
+		fixture.sourceJM.watchTree = restarted
+		if _, err := fixture.sourceJM.drainWatchSends(""); err != nil {
 			t.Fatalf("retry cold watch arm: %v", err)
 		}
 		if got := fixture.sourceJM.pendingWatchSendDeliveries(); len(got) != 0 {
 			t.Fatalf("retried cold watch source remained pending: %#v", got)
+		}
+		requireOnlyStableWatchReceipts(t, fixture)
+		if got := restarted.attentionCauses.union([]string{watch.StableAttentionID(pending.state)}); got != nil {
+			t.Fatalf("cold retry re-registered an accepted frame's cause: %+v", got)
 		}
 		restarted.mu.Lock()
 		armed := restarted.durable["dlg_receiver"].NeedsAttention
@@ -949,20 +954,23 @@ func TestDelegateWatch_StopFencesAndDrainsBothReceiptClasses(t *testing.T) {
 	t.Run("live receipts", func(t *testing.T) {
 		c, _ := newDelegateControllerTestHarness(t, 1, 1)
 		seedDelegateControllerRunning(t, c, "dlg_source", "")
-		enqueue, err := c.BeginWatchEnqueue("dlg_source", 1, "", "wd_stop", 1, false)
+		var tree watch.Tree = c
+		state := jobstore.WatchSendState{SourceDelegateID: "dlg_source", SourceDelegateGeneration: 1, DeliveryID: "wd_stop", UpdateSeq: 1}
+		enqueue, err := tree.ReserveWatch(state)
 		if err != nil {
-			t.Fatalf("BeginWatchEnqueue: %v", err)
+			t.Fatalf("reserve watch: %v", err)
 		}
 		result, _, _, err := c.StopSubtree(rootDelegateActor("root-session"), "dlg_source")
 		if err != nil {
 			t.Fatalf("StopSubtree: %v", err)
 		}
-		if _, err := c.BeginWatchEnqueue("dlg_source", 1, "", "wd_late", 1, false); !errors.Is(err, errDelegateTargetBusy) {
+		state.DeliveryID = "wd_late"
+		if _, err := tree.ReserveWatch(state); !errors.Is(err, errDelegateTargetBusy) {
 			t.Fatalf("watch enqueue admitted after stop: %v", err)
 		}
-		delivery, err := c.CompleteWatchEnqueue(enqueue)
+		delivery, err := enqueue.Promote()
 		if err != nil {
-			t.Fatalf("CompleteWatchEnqueue: %v", err)
+			t.Fatalf("promote watch reservation: %v", err)
 		}
 		if _, err := c.FinishGeneration(delegateLease{delegateID: "dlg_source", generation: 1}, delegateFinish{}); err != nil {
 			t.Fatalf("FinishGeneration: %v", err)
@@ -975,8 +983,8 @@ func TestDelegateWatch_StopFencesAndDrainsBothReceiptClasses(t *testing.T) {
 			t.Fatal("stable source stop completed before delivery receipt drained")
 		default:
 		}
-		if err := c.CompleteWatchDelivery(delivery); err != nil {
-			t.Fatalf("CompleteWatchDelivery: %v", err)
+		if err := delivery.Complete(); err != nil {
+			t.Fatalf("complete watch delivery: %v", err)
 		}
 		if _, err := c.Reconcile(emptyDelegateReconcileEvidence(c)); err != nil {
 			t.Fatalf("Reconcile after receipt drain: %v", err)
@@ -1035,7 +1043,7 @@ func TestDelegateWatch_StopFencesAndDrainsBothReceiptClasses(t *testing.T) {
 			}
 			return originalAppend(event)
 		}
-		if _, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, ""); !errors.Is(err, ackFailure) {
+		if _, err := fixture.sourceJM.drainWatchSends(""); !errors.Is(err, ackFailure) {
 			t.Fatalf("deliver before crash = %v, want %v", err, ackFailure)
 		}
 		attentionID := watch.StableAttentionID(pending.state)
@@ -1158,7 +1166,7 @@ func TestDelegateWatch_RestartCancellationEmitsEndNotice(t *testing.T) {
 	if _, err := controller.FinishGeneration(delegateLease{delegateID: "dlg_source", generation: 1}, delegateFinish{}); err != nil {
 		t.Fatalf("finish watched generation before restart notice: %v", err)
 	}
-	restarted.delegateController = controller
+	restarted.watchTree = controller
 	if err := restarted.noticeUnrestoredWatchEnds(); err != nil {
 		t.Fatalf("notice unrestored watch end: %v", err)
 	}
@@ -1222,7 +1230,7 @@ func TestDelegateWatch_RestartReplaysANoticeBearingFrameUnchanged(t *testing.T) 
 		}
 		return originalAppend(event)
 	}
-	if _, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, ""); !errors.Is(err, sourceAckFailure) {
+	if _, err := fixture.sourceJM.drainWatchSends(""); !errors.Is(err, sourceAckFailure) {
 		t.Fatalf("notice-bearing delivery error = %v, want %v", err, sourceAckFailure)
 	}
 	fold, err := attentionfold.Read(fixture.rootTranscriptPath, fixture.root.ID())
@@ -1250,7 +1258,7 @@ func TestDelegateWatch_RestartReplaysANoticeBearingFrameUnchanged(t *testing.T) 
 		}
 		return originalAppend(event)
 	}
-	if _, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, ""); !errors.Is(err, noticeAppendFailure) {
+	if _, err := fixture.sourceJM.drainWatchSends(""); !errors.Is(err, noticeAppendFailure) {
 		t.Fatalf("retried notice-bearing delivery error = %v, want %v", err, noticeAppendFailure)
 	}
 	fixture.sourceJM.appendEvent = originalAppend
@@ -1383,8 +1391,8 @@ func newStableWatchRuntimeBase(t *testing.T, rootFS afero.Fs) *stableWatchRuntim
 		jobManager:            sourceJM,
 		state:                 SessionIdle,
 	}
-	rootJM.delegateController = controller
-	sourceJM.delegateController = controller
+	rootJM.watchTree = controller
+	sourceJM.watchTree = controller
 	path := transcriptPath(controller.stateDir, rootID)
 	var writer *transcript.Writer
 	if rootFS == nil {
@@ -1493,7 +1501,7 @@ func seedSupersededStableWatchAckFailure(t *testing.T, fixture *stableWatchRunti
 	fs.arm()
 	done := make(chan error, 1)
 	go func() {
-		_, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, "")
+		_, err := fixture.sourceJM.drainWatchSends("")
 		done <- err
 	}()
 	<-fs.syncEntered
@@ -1567,7 +1575,7 @@ func TestStableWatchBoundarySettleWakesOwnerForEnvelopeRefresh(t *testing.T) {
 	before := cfg.accounting.Deliveries()
 	fixture.sourceJM.mu.Unlock()
 
-	if _, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, ""); err != nil {
+	if _, err := fixture.sourceJM.drainWatchSends(""); err != nil {
 		t.Fatalf("drain stable watch send: %v", err)
 	}
 

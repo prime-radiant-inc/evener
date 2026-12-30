@@ -24,7 +24,9 @@ import (
 	"primeradiant.com/evener/agent/internal/installid"
 	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/modelavailability"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/singlecall"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/workspace"
 	"primeradiant.com/evener/agent/plugin"
@@ -185,14 +187,14 @@ func requireSessionDeps(client *llm.Client, profile *provider.Profile, env exece
 // counters; children inherit the spawn carrier's.
 // prepareSubagentRun threads the pointers to children via subCfg := s.cfg, so
 // the mirror is what carries the root's minted counters down the tree.
-func (cfg *SessionConfig) bindSpawnCounters() (delegationAllowance int, tc, dc *treeCounter) {
+func (cfg *SessionConfig) bindSpawnCounters() (delegationAllowance int, tc, dc *supervision.TreeCounter) {
 	delegationAllowance = cfg.spawn.delegationAllowance
 	tc = cfg.spawn.treeCounter
 	dc = cfg.spawn.driveCounter
 	if cfg.spawn.parentSessionID == "" {
 		delegationAllowance = cfg.MaxSubagentDepth
-		tc = newTreeCounter(int64(cfg.MaxConcurrentDelegateTurns))
-		dc = newTreeCounter(defaultMaxConcurrentDriveTurns)
+		tc = supervision.NewTreeCounter(int64(cfg.MaxConcurrentDelegateTurns))
+		dc = supervision.NewTreeCounter(supervision.DefaultMaxConcurrentDriveTurns)
 	}
 	cfg.spawn.treeCounter = tc
 	cfg.spawn.driveCounter = dc
@@ -203,10 +205,10 @@ func (cfg *SessionConfig) bindSpawnCounters() (delegationAllowance int, tc, dc *
 // activity and mirrors it onto cfg.spawn. A root session without a carried
 // clock starts a new tree, so it mints one for sessionID; a child keeps the
 // carrier's.
-func (cfg *SessionConfig) bindJobActivityClock(sessionID string) *jobActivityClock {
+func (cfg *SessionConfig) bindJobActivityClock(sessionID string) *supervision.JobActivityClock {
 	clock := cfg.spawn.jobActivityClock
 	if cfg.spawn.parentSessionID == "" && clock == nil {
-		clock = newJobActivityClock(sessionID)
+		clock = supervision.NewJobActivityClock(sessionID)
 	}
 	cfg.spawn.jobActivityClock = clock
 	return clock
@@ -227,7 +229,9 @@ func (s *Session) wireJobManager(jm *jobManager) {
 	jm.currentProvenance = s.activeCausalProvenance
 	jm.clock = s.clock
 	jm.now = s.clock.Now
-	jm.delegateController = s.delegateController
+	if s.delegateController != nil {
+		jm.watchTree = s.delegateController
+	}
 	jm.admitMutation = s.beginRetirementMutation
 	jm.emitWatchActivity = s.emitWatchActivity
 	s.jobManager = jm
@@ -944,7 +948,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 		}
 	}
 	reg.OverrideLimits(s.cfg.ToolOutputLimits)
-	enforceShellToolJSONLimit(reg)
+	shelltool.EnforceJSONLimit(reg)
 	enforceJobToolJSONLimits(reg)
 	enforceModelListJSONLimits(reg)
 	s.reg = reg

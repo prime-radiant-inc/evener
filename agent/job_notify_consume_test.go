@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -560,16 +561,13 @@ func TestBackgroundShellReplyWithTerminalStatusLeavesNotificationPending(t *test
 		return s.peekNotifications() > 0
 	})
 
-	reply, err := marshalShellToolResult(shellResult{
+	reply := shelltool.Render(shelltool.Result{
 		JobID:               jobID,
 		Type:                string(jobstore.JobShell),
 		Status:              string(jobstore.StatusFailed),
 		Reason:              "finalize_failed",
 		RunningInBackground: true,
-	}, 100000, 0, false, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	}, 100000, 0, shelltool.Notice{})
 	state, err := json.Marshal(reply.State)
 	if err != nil {
 		t.Fatal(err)

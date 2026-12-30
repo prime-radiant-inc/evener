@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -52,7 +53,7 @@ func TestShellToolDigestFitsAConstrainedCharLimit(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("shell returned error: %s", res.Output)
 	}
-	var out shellToolResult
+	var out shelltool.State
 	if err := json.Unmarshal(toolResultJSON(res), &out); err != nil {
 		t.Fatalf("unmarshal shell result: %v (output: %s)", err, res.Output)
 	}
@@ -72,8 +73,8 @@ func TestShellToolDigestFitsAConstrainedCharLimit(t *testing.T) {
 		t.Fatalf("digest lost its offset_bytes hint under the 800-character limit:\n%s", *out.Output)
 	}
 	// The registry must not have re-truncated the digest.
-	if res.Output != formatShellResult(out) {
-		t.Fatalf("registry changed the rendered shell result:\nwant:\n%s\ngot:\n%s", formatShellResult(out), res.Output)
+	if res.Output != out.Format() {
+		t.Fatalf("registry changed the rendered shell result:\nwant:\n%s\ngot:\n%s", out.Format(), res.Output)
 	}
 }
 
@@ -117,7 +118,7 @@ func TestShellToolDigestFitsAConstrainedLineLimit(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("shell returned error: %s", res.Output)
 	}
-	var out shellToolResult
+	var out shelltool.State
 	if err := json.Unmarshal(toolResultJSON(res), &out); err != nil {
 		t.Fatalf("unmarshal shell result: %v (output: %s)", err, res.Output)
 	}
@@ -137,8 +138,8 @@ func TestShellToolDigestFitsAConstrainedLineLimit(t *testing.T) {
 		t.Fatalf("digest lost its offset_bytes hint under the 10-line limit:\n%s", *out.Output)
 	}
 	// The registry must not have re-truncated the digest.
-	if res.Output != formatShellResult(out) {
-		t.Fatalf("registry changed the rendered shell result:\nwant:\n%s\ngot:\n%s", formatShellResult(out), res.Output)
+	if res.Output != out.Format() {
+		t.Fatalf("registry changed the rendered shell result:\nwant:\n%s\ngot:\n%s", out.Format(), res.Output)
 	}
 }
 
@@ -181,7 +182,7 @@ func TestShellToolDigestLineLimitKeepsLongFinalDiagnostic(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("shell returned error: %s", res.Output)
 	}
-	var out shellToolResult
+	var out shelltool.State
 	if err := json.Unmarshal(toolResultJSON(res), &out); err != nil {
 		t.Fatalf("unmarshal shell result: %v (output: %s)", err, res.Output)
 	}
@@ -210,8 +211,8 @@ func TestShellToolDigestLineLimitKeepsLongFinalDiagnostic(t *testing.T) {
 	if marker[2] <= marker[1] {
 		t.Fatalf("omitted range [%s,%s) is empty:\n%s", marker[1], marker[2], *out.Output)
 	}
-	if res.Output != formatShellResult(out) {
-		t.Fatalf("registry changed the rendered shell result:\nwant:\n%s\ngot:\n%s", formatShellResult(out), res.Output)
+	if res.Output != out.Format() {
+		t.Fatalf("registry changed the rendered shell result:\nwant:\n%s\ngot:\n%s", out.Format(), res.Output)
 	}
 }
 
@@ -241,7 +242,7 @@ func TestShellToolDigestOneLineLimitKeepsMarkerAndFooterTogether(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("shell returned error: %s", res.Output)
 	}
-	var out shellToolResult
+	var out shelltool.State
 	if err := json.Unmarshal(toolResultJSON(res), &out); err != nil {
 		t.Fatalf("unmarshal shell result: %v (output: %s)", err, res.Output)
 	}

@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 )
@@ -245,9 +246,9 @@ func jrrpRunRuntimeTimeout(t *testing.T, p jrrpProgram) jrrpRuntimeSummary {
 		exitCode: p.exitCode,
 		done:     make(chan struct{}),
 	}
-	resultCh := make(chan shellResult, 1)
+	resultCh := make(chan shelltool.Result, 1)
 	go func() {
-		resultCh <- runShell(context.Background(), jm, exec, shellArgs{
+		resultCh <- runShell(context.Background(), jm, exec, shelltool.Request{
 			Command:        "scripted-runtime",
 			BlockTimeoutMS: 5000,
 			MaxRuntimeMS:   100,
@@ -328,9 +329,9 @@ func jrrpAssertForegroundPromotion(t *testing.T, p jrrpProgram) {
 		exitCode: p.exitCode,
 		done:     make(chan struct{}),
 	}
-	resultCh := make(chan shellResult, 1)
+	resultCh := make(chan shelltool.Result, 1)
 	go func() {
-		resultCh <- runShell(context.Background(), jm, exec, shellArgs{
+		resultCh <- runShell(context.Background(), jm, exec, shelltool.Request{
 			Command:        "scripted-promotion",
 			BlockTimeoutMS: 1000,
 			WorkingDir:     "/virtual/promoted",
@@ -375,7 +376,7 @@ func jrrpAssertForegroundPromotion(t *testing.T, p jrrpProgram) {
 
 	// A delayed shell that never reaches durable start still has to release its
 	// output store and done waiters when the manager abandons that one runtime.
-	delayed, err := jm.newDelayedShell(shellArgs{Command: "abandon-only"})
+	delayed, err := jm.newDelayedShell(shelltool.Request{Command: "abandon-only"})
 	if err != nil {
 		t.Fatalf("new delayed shell: %v", err)
 	}
@@ -466,7 +467,7 @@ func jrrpAssertFinalizationRetries(t *testing.T, p jrrpProgram) {
 	// path must converge without arming an owner notification because the result
 	// is already delivered inline to the caller.
 	jm.appendEvent = origAppend
-	kept, err := jm.newDelayedShell(shellArgs{Command: "retry-kept"})
+	kept, err := jm.newDelayedShell(shelltool.Request{Command: "retry-kept"})
 	if err != nil {
 		t.Fatalf("new kept delayed shell: %v", err)
 	}
@@ -519,7 +520,7 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 			done:     make(chan struct{}),
 			startErr: errors.New("scripted stream start error"),
 		}
-		res := runShell(context.Background(), jm, exec, shellArgs{Command: "start-error", BlockTimeoutMS: 1000})
+		res := runShell(context.Background(), jm, exec, shelltool.Request{Command: "start-error", BlockTimeoutMS: 1000})
 		if res.Status != string(jobstore.StatusFailed) || res.Reason != "start_failed" || res.JobID != "" || res.RunningInBackground {
 			t.Fatalf("start error result = %+v", res)
 		}
@@ -546,9 +547,9 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 			started:  make(chan struct{}),
 			accepted: make(chan struct{}),
 		}
-		resultCh := make(chan shellResult, 1)
+		resultCh := make(chan shelltool.Result, 1)
 		go func() {
-			resultCh <- runShell(ctx, jm, exec, shellArgs{Command: "cancel-after-start", BlockTimeoutMS: 1000})
+			resultCh <- runShell(ctx, jm, exec, shelltool.Request{Command: "cancel-after-start", BlockTimeoutMS: 1000})
 		}()
 		<-exec.started
 		<-exec.accepted
@@ -580,7 +581,7 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 			return origAppend(e)
 		}
 		exec := &jrrpRuntimeExecutor{output: []byte(p.runtimeOutput), done: make(chan struct{})}
-		res := runShell(context.Background(), jm, exec, shellArgs{Command: "persist-error", Background: true})
+		res := runShell(context.Background(), jm, exec, shelltool.Request{Command: "persist-error", Background: true})
 		if res.Status != string(jobstore.StatusFailed) || res.Reason != "start_failed" || res.JobID != "" || res.RunningInBackground {
 			t.Fatalf("background start persistence result = %+v", res)
 		}
@@ -616,9 +617,9 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 			exitCode: p.exitCode,
 			done:     make(chan struct{}),
 		}
-		resultCh := make(chan shellResult, 1)
+		resultCh := make(chan shelltool.Result, 1)
 		go func() {
-			resultCh <- runShell(context.Background(), jm, exec, shellArgs{
+			resultCh <- runShell(context.Background(), jm, exec, shelltool.Request{
 				Command:        "runtime-finalizer-exhaustion",
 				BlockTimeoutMS: 5000,
 				MaxRuntimeMS:   100,

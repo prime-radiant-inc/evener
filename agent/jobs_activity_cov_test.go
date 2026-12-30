@@ -61,28 +61,6 @@ func TestCloneActivityVisited(t *testing.T) {
 	}
 }
 
-// TestActivityCurrentRootRevision covers activityCurrentRootRevision including the nil-clock guard.
-func TestActivityCurrentRootRevision(t *testing.T) {
-	t.Parallel()
-	// Nil clock.
-	if got := activityCurrentRootRevision(nil); got != 0 {
-		t.Fatalf("nil clock: %d, want 0", got)
-	}
-}
-
-// TestActivityCurrentRootID covers activityCurrentRootID.
-func TestActivityCurrentRootID(t *testing.T) {
-	t.Parallel()
-	// Nil clock uses fallback.
-	if got := activityCurrentRootID(nil, "fallback"); got != "fallback" {
-		t.Fatalf("nil clock: %q, want fallback", got)
-	}
-	// Empty fallback.
-	if got := activityCurrentRootID(nil, ""); got != "" {
-		t.Fatalf("nil clock empty fallback: %q", got)
-	}
-}
-
 // TestNewActivityBudget covers newActivityBudget.
 func TestNewActivityBudget(t *testing.T) {
 	t.Parallel()

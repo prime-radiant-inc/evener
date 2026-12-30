@@ -132,10 +132,10 @@ func turnSlotOccupancyOf(s *Session) *turnSlotOccupancy {
 	if s == nil || s.treeCounter == nil {
 		return nil
 	}
-	total, jobs, _, limit := s.treeCounter.occupancy()
+	total, jobs, _, limit := s.treeCounter.Occupancy()
 	var drives int64
 	if s.driveCounter != nil {
-		drives, _, _, _ = s.driveCounter.occupancy()
+		drives, _, _, _ = s.driveCounter.Occupancy()
 	}
 	if total == 0 && drives == 0 {
 		return nil

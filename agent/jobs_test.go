@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
@@ -95,7 +96,7 @@ func TestPreDurableJobStartFailureRemovesOutputArtifacts(t *testing.T) {
 		jm.closing = true
 		jm.mu.Unlock()
 
-		if _, err := jm.newDelayedShell(shellArgs{Command: "true"}); !errors.Is(err, errJobManagerClosing) {
+		if _, err := jm.newDelayedShell(shelltool.Request{Command: "true"}); !errors.Is(err, errJobManagerClosing) {
 			t.Fatalf("newDelayedShell error = %v, want errJobManagerClosing", err)
 		}
 		requireNoOutputArtifacts(t, filepath.Join(jm.dir, "jobs", jobID+".log"))
@@ -105,12 +106,12 @@ func TestPreDurableJobStartFailureRemovesOutputArtifacts(t *testing.T) {
 		jm := newTestJM(t)
 		jobID := jobstore.NewJobID(jm.sessionID)
 		jm.newJobID = func(string) (string, error) { return jobID, nil }
-		res := runShell(context.Background(), jm, s1cov_instantExitExecutor{}, shellArgs{Command: "true"})
-		if res.settle == nil {
+		res := runShell(context.Background(), jm, s1cov_instantExitExecutor{}, shelltool.Request{Command: "true"})
+		if res.Settle == nil {
 			t.Fatalf("runShell result = %+v, want settle callback", res)
 		}
 		jm.appendEvent = func(jobstore.Event) error { return errors.New("append failed") }
-		if got := res.settle(true); got != "" {
+		if got := res.Settle(true); got != "" {
 			t.Fatalf("settle after append failure = %q, want empty", got)
 		}
 		requireNoOutputArtifacts(t, filepath.Join(jm.dir, "jobs", jobID+".log"))

@@ -27,6 +27,7 @@ import (
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 
@@ -2262,7 +2263,7 @@ func TestDelegateResourceSupervision_FatalNudgeRunStopsOwnedShell(t *testing.T) 
 	cleanupMarker := filepath.Join(lane, "fatal-shell-cleanup.txt")
 	executor := newAsynchronousCleanupStreamingExecutor(cleanupMarker)
 	t.Cleanup(executor.release)
-	ownedShell := runShell(context.Background(), sub.sess.jobManager, executor, shellArgs{
+	ownedShell := runShell(context.Background(), sub.sess.jobManager, executor, shelltool.Request{
 		Command:    "asynchronous fatal cleanup",
 		Background: true,
 		WorkingDir: lane,
@@ -2416,7 +2417,7 @@ func TestDelegateResourceSupervision_RootCloseBeforeReceiptCaptureIsCleanupFailu
 	cleanupMarker := filepath.Join(fixture.workspace, "close-abandon-cleanup.txt")
 	executor := newAsynchronousCleanupStreamingExecutor(cleanupMarker)
 	t.Cleanup(executor.release)
-	ownedShell := runShell(context.Background(), sub.sess.jobManager, executor, shellArgs{
+	ownedShell := runShell(context.Background(), sub.sess.jobManager, executor, shelltool.Request{
 		Command:    "asynchronous close-abandon cleanup",
 		Background: true,
 		WorkingDir: fixture.workspace,
@@ -2611,7 +2612,7 @@ func TestDelegateResourceSupervision_OrdinaryMissingTerminalCleanupPrecedesPacke
 	cleanupMarker := filepath.Join(lane, "ordinary-shell-cleanup.txt")
 	executor := newAsynchronousCleanupStreamingExecutor(cleanupMarker)
 	t.Cleanup(executor.release)
-	ownedShell := runShell(context.Background(), sub.sess.jobManager, executor, shellArgs{
+	ownedShell := runShell(context.Background(), sub.sess.jobManager, executor, shelltool.Request{
 		Command:    "asynchronous ordinary cleanup",
 		Background: true,
 		WorkingDir: lane,

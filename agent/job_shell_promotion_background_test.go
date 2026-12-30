@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/agent/internal/shelltool"
 )
 
 // liveShellBackground reads handoff evidence from the running-map record.
@@ -26,14 +28,14 @@ func liveShellBackground(t *testing.T, jm *jobManager, jobID string) bool {
 func TestRunShellPromotionMarksRecordBackground(t *testing.T) {
 	t.Parallel()
 	jm, se, clk := newFakeClockShellTestRig(t)
-	resCh := make(chan shellResult, 1)
+	resCh := make(chan shelltool.Result, 1)
 	go func() {
-		resCh <- runShell(context.Background(), jm, se, shellArgs{Command: "sleep 30", BlockTimeoutMS: 100})
+		resCh <- runShell(context.Background(), jm, se, shelltool.Request{Command: "sleep 30", BlockTimeoutMS: 100})
 	}()
 	clk.BlockUntil(1)
 	clk.Advance(time.Second)
 
-	var res shellResult
+	var res shelltool.Result
 	select {
 	case res = <-resCh:
 	case <-time.After(30 * time.Second):
@@ -64,7 +66,7 @@ func TestRunShellPromotionMarksRecordBackground(t *testing.T) {
 func TestRunShellBackgroundModeStillMarksRecord(t *testing.T) {
 	t.Parallel()
 	jm, se, _ := newFakeClockShellTestRig(t)
-	res := runShell(context.Background(), jm, se, shellArgs{Command: "sleep 30", Background: true})
+	res := runShell(context.Background(), jm, se, shelltool.Request{Command: "sleep 30", Background: true})
 	if res.JobID == "" {
 		t.Fatalf("res = %+v, want a running background job", res)
 	}

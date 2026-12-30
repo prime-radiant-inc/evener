@@ -89,7 +89,7 @@ type jobManager struct {
 	// retries. Its state is private to it; every transition runs under jm.mu,
 	// and the receipt, wake and count effects it hands back run outside that
 	// lock.
-	watchSends watch.Ledger[*watchConfig, *delegateWatchReceipt]
+	watchSends watch.Ledger[*watchConfig, watch.Receipt]
 	// watchesLostAtRestore holds the durable records of the watches this restore
 	// ended (clearUnrestoredActiveWatches), owed a callback-cancellation or send
 	// end notice by noticeUnrestoredWatchEnds. Written once at construction, read
@@ -212,10 +212,10 @@ type jobManager struct {
 	// closeGrace bounds how long closeRuntimeState waits for each still-running
 	// job to finalize before abandoning it. Seeded from defaultCloseGrace at
 	// construction so tests can shrink the graceful-shutdown window.
-	closeGrace         time.Duration
-	delegateController *delegateTreeController // watch supervision
-	beginShell         shellAdmission
-	stableParent       *stableJobBinding
+	closeGrace   time.Duration
+	watchTree    watch.Tree
+	beginShell   shellAdmission
+	stableParent *stableJobBinding
 }
 
 // defaultCloseGrace is the graceful-shutdown window closeRuntimeState gives a
@@ -293,12 +293,12 @@ func SetLaneClosePassBudget(d time.Duration) (restore func()) {
 	})
 }
 
-func (jm *jobManager) bindDelegateParent(controller *delegateTreeController, delegateID string, begin shellAdmission, forward func(jobstore.Event) error, parent *stableJobBinding) {
+func (jm *jobManager) bindDelegateParent(tree watch.Tree, delegateID string, begin shellAdmission, forward func(jobstore.Event) error, parent *stableJobBinding) {
 	jm.mu.Lock()
 	jm.parentJobID = ""
 	jm.parentDelegateID = delegateID
 	jm.forward = forward
-	jm.delegateController = controller
+	jm.watchTree = tree
 	jm.beginShell = begin
 	jm.stableParent = parent
 	jm.mu.Unlock()
@@ -450,24 +450,6 @@ type runningJob struct {
 	delegateShell shellReceipt
 	// reminders is guarded by jm.mu along with rec.LastActivity.
 	reminders job.Reminders
-}
-
-// treeReservation is a single tree-counter slot held by a running delegate turn.
-// release is once-only so a slot is never returned twice even when multiple
-// teardown paths (finalize, abandon, abandon-all) race on the same run.
-type treeReservation struct {
-	counter  *treeCounter
-	kind     slotKind
-	released atomic.Bool
-}
-
-func (r *treeReservation) release() {
-	if r == nil {
-		return
-	}
-	if r.released.CompareAndSwap(false, true) {
-		r.counter.releaseKind(r.kind)
-	}
 }
 
 type finalizeAttempt struct {

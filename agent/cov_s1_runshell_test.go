@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 )
 
 // s1cov_instantExitExecutor completes synchronously so the foreground runShell
@@ -29,7 +30,7 @@ func TestS1Cov_runShell_ClosingFailsToStart(t *testing.T) {
 	jm.mu.Lock()
 	jm.closing = true
 	jm.mu.Unlock()
-	res := runShell(context.Background(), jm, s1cov_instantExitExecutor{}, shellArgs{Command: "x", BlockTimeoutMS: 5000})
+	res := runShell(context.Background(), jm, s1cov_instantExitExecutor{}, shelltool.Request{Command: "x", BlockTimeoutMS: 5000})
 	if res.Status != string(jobstore.StatusFailed) || res.Reason != "start_failed" {
 		t.Fatalf("res = %+v, want failed/start_failed", res)
 	}
@@ -40,14 +41,14 @@ func TestS1Cov_runShell_ClosingFailsToStart(t *testing.T) {
 func TestS1Cov_runShell_SettleCommitFailureDiscards(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	res := runShell(context.Background(), jm, s1cov_instantExitExecutor{}, shellArgs{Command: "x", BlockTimeoutMS: 5000})
-	if res.settle == nil {
+	res := runShell(context.Background(), jm, s1cov_instantExitExecutor{}, shelltool.Request{Command: "x", BlockTimeoutMS: 5000})
+	if res.Settle == nil {
 		t.Fatalf("foreground completion must return a settle closure; res = %+v", res)
 	}
 	// The deferred start-event commit fails: settle keeps=true → commit error →
 	// discard → empty job id.
 	failAppendN(jm, jobstore.EventJobStarted, 1)
-	if id := res.settle(true); id != "" {
+	if id := res.Settle(true); id != "" {
 		t.Fatalf("settle after commit failure = %q, want empty", id)
 	}
 }
@@ -57,14 +58,14 @@ func TestS1Cov_runShell_SettleCommitFailureDiscards(t *testing.T) {
 func TestS1Cov_runShell_SettleFinalizeFailureRetries(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	res := runShell(context.Background(), jm, s1cov_instantExitExecutor{}, shellArgs{Command: "x", BlockTimeoutMS: 5000})
-	if res.settle == nil {
+	res := runShell(context.Background(), jm, s1cov_instantExitExecutor{}, shelltool.Request{Command: "x", BlockTimeoutMS: 5000})
+	if res.Settle == nil {
 		t.Fatalf("foreground completion must return a settle closure; res = %+v", res)
 	}
 	// Commit (start event) succeeds; the terminal finalize append fails once, so
 	// settle spawns the durable retry and still reports the kept job id.
 	failAppendN(jm, jobstore.EventJobFinished, 1)
-	id := res.settle(true)
+	id := res.Settle(true)
 	if id == "" {
 		t.Fatal("settle after finalize failure must still report the kept job id")
 	}

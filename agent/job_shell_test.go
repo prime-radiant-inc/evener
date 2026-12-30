@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/internal/testwait"
 )
@@ -160,7 +161,7 @@ func shellReceiptHeld(jm *jobManager, jobID string) bool {
 		fire(jobID)
 	}
 	jm.mu.Lock()
-	controller := jm.delegateController
+	controller, _ := jm.watchTree.(*delegateTreeController)
 	jm.mu.Unlock()
 	if controller == nil {
 		return false
@@ -202,11 +203,11 @@ func assertNoShellJobArtifacts(t *testing.T, jm *jobManager) {
 func TestRunShellForegroundEphemeral(t *testing.T) {
 	t.Parallel()
 	jm, se := newShellTestRig(t)
-	res := runShell(context.Background(), jm, se, shellArgs{Command: "printf done", BlockTimeoutMS: 5000})
+	res := runShell(context.Background(), jm, se, shelltool.Request{Command: "printf done", BlockTimeoutMS: 5000})
 	// Within-bound results carry a settle closure; discard to exercise the
 	// ephemeral path and clean up any pre-commit artifacts.
-	if res.settle != nil {
-		_ = res.settle(false)
+	if res.Settle != nil {
+		_ = res.Settle(false)
 	}
 	if res.JobID != "" {
 		t.Errorf("ephemeral job must have no job_id, got %q", res.JobID)
@@ -223,7 +224,7 @@ func TestRunShellForegroundEphemeral(t *testing.T) {
 func TestRunShellForegroundEphemeralReturnsFullOutput(t *testing.T) {
 	t.Parallel()
 	jm, se := newShellTestRig(t)
-	res := runShell(context.Background(), jm, se, shellArgs{
+	res := runShell(context.Background(), jm, se, shelltool.Request{
 		Command:        "head -c 70000 </dev/zero | tr '\\0' 'x'",
 		BlockTimeoutMS: 5000,
 	})
@@ -260,9 +261,9 @@ func TestRunShellPipelineExitStatus(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			jm, se := newShellTestRig(t)
-			res := runShell(context.Background(), jm, se, shellArgs{Command: tt.command, BlockTimeoutMS: 5000})
-			if res.settle != nil {
-				if jobID := res.settle(false); jobID != "" {
+			res := runShell(context.Background(), jm, se, shelltool.Request{Command: tt.command, BlockTimeoutMS: 5000})
+			if res.Settle != nil {
+				if jobID := res.Settle(false); jobID != "" {
 					t.Fatalf("discarded foreground shell returned job_id %q", jobID)
 				}
 			}
@@ -285,9 +286,9 @@ func TestRunShellSignalKilledReportsSignalOutcome(t *testing.T) {
 		t.Skip("signal outcome contract is for the POSIX shell path")
 	}
 	jm, se := newShellTestRig(t)
-	res := runShell(context.Background(), jm, se, shellArgs{Command: "kill -KILL $$", BlockTimeoutMS: 5000})
-	if res.settle != nil {
-		if jobID := res.settle(false); jobID != "" {
+	res := runShell(context.Background(), jm, se, shelltool.Request{Command: "kill -KILL $$", BlockTimeoutMS: 5000})
+	if res.Settle != nil {
+		if jobID := res.Settle(false); jobID != "" {
 			t.Fatalf("discarded foreground shell returned job_id %q", jobID)
 		}
 	}
@@ -305,7 +306,7 @@ func TestRunShellBackgroundSignalKilledPersistsSignalOutcome(t *testing.T) {
 		t.Skip("signal outcome contract is for the POSIX shell path")
 	}
 	jm, se := newShellTestRig(t)
-	res := runShell(context.Background(), jm, se, shellArgs{Command: "kill -KILL $$", Background: true})
+	res := runShell(context.Background(), jm, se, shelltool.Request{Command: "kill -KILL $$", Background: true})
 	if res.JobID == "" || !res.RunningInBackground {
 		t.Fatalf("res = %+v, want a background job", res)
 	}
@@ -321,28 +322,26 @@ func TestRunShellBackgroundSignalKilledPersistsSignalOutcome(t *testing.T) {
 
 type waitErrorStreamingExecutor struct{}
 
-type startErrorStreamingExecutor struct{}
+type startErrorStreamingExecutor struct{ err error }
 
-func (startErrorStreamingExecutor) StreamCommand(context.Context, string, string, map[string]string, io.Writer) (*execenv.StreamHandle, error) {
-	return nil, errors.New("bash unavailable")
+func (e startErrorStreamingExecutor) StreamCommand(context.Context, string, string, map[string]string, io.Writer) (*execenv.StreamHandle, error) {
+	return nil, e.err
 }
 
 func TestRunShellStartFailureIncludesDiagnostic(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	res := runShell(context.Background(), jm, startErrorStreamingExecutor{}, shellArgs{Command: "printf done", BlockTimeoutMS: 5000})
+	refusal := errors.New("sentinel-4cb5")
+	res := runShell(context.Background(), jm, startErrorStreamingExecutor{refusal}, shelltool.Request{Command: "printf done", BlockTimeoutMS: 5000})
 	if res.Status != string(jobstore.StatusFailed) || res.Reason != "start_failed" {
 		t.Fatalf("result = %+v, want failed/start_failed", res)
 	}
-	if res.Output != "shell start failed: bash unavailable" {
+	if !strings.Contains(res.Output, refusal.Error()) {
 		t.Fatalf("start failure output = %q, want diagnostic", res.Output)
 	}
 
-	formatted, err := marshalShellToolResult(res, shellToolResultDefaultMaxChars, 0, false, "")
-	if err != nil {
-		t.Fatalf("marshalShellToolResult: %v", err)
-	}
-	if !strings.Contains(formatted.Output, "shell start failed: bash unavailable") {
+	formatted := shelltool.Render(res, shelltool.DefaultMaxChars, 0, shelltool.Notice{})
+	if !formatted.IsError || !strings.Contains(formatted.Output, res.Output) {
 		t.Fatalf("formatted start failure = %q, want diagnostic", formatted.Output)
 	}
 }
@@ -389,18 +388,15 @@ func TestRunShellBackgroundCarriesTheJournalsRefusal(t *testing.T) {
 			tc.refuse(jm, refusal)
 			executor := &startedStreamingExecutor{}
 
-			res := runShell(context.Background(), jm, executor, shellArgs{Command: "true", Background: true})
+			res := runShell(context.Background(), jm, executor, shelltool.Request{Command: "true", Background: true})
 			if res.Status != string(jobstore.StatusFailed) || res.JobID != "" || res.RunningInBackground {
 				t.Fatalf("result = %+v, want a failure that names no job", res)
 			}
 			if started, stopped := executor.started.Load(), executor.stopped.Load(); started != tc.ran || stopped != tc.ran {
 				t.Fatalf("commands started and stopped = %d and %d, want %d of each", started, stopped, tc.ran)
 			}
-			formatted, err := marshalShellToolResult(res, shellToolResultDefaultMaxChars, 0, false, "")
-			if err != nil {
-				t.Fatalf("marshalShellToolResult: %v", err)
-			}
-			state, ok := formatted.State.(shellToolResult)
+			formatted := shelltool.Render(res, shelltool.DefaultMaxChars, 0, shelltool.Notice{})
+			state, ok := formatted.State.(shelltool.State)
 			if !formatted.IsError || !strings.Contains(formatted.Output, refusal.Error()) || !ok || state.Output == nil || !strings.Contains(*state.Output, refusal.Error()) {
 				t.Fatalf("tool result = %+v, want an error that carries the journal's refusal to the model and the person", formatted)
 			}
@@ -521,7 +517,7 @@ func (e *signalCompletesStreamingExecutor) StreamCommand(_ context.Context, _ st
 func TestRunShellForegroundWaitErrorFailsJob(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	res := runShell(context.Background(), jm, waitErrorStreamingExecutor{}, shellArgs{Command: "x", BlockTimeoutMS: 5000})
+	res := runShell(context.Background(), jm, waitErrorStreamingExecutor{}, shelltool.Request{Command: "x", BlockTimeoutMS: 5000})
 	if res.Status != string(jobstore.StatusFailed) || res.Reason != "wait_failed" || res.RunningInBackground {
 		t.Fatalf("res = %+v, want failed/wait_failed foreground", res)
 	}
@@ -533,7 +529,7 @@ func TestRunShellForegroundWaitErrorFailsJob(t *testing.T) {
 func TestRunShellBackgroundWaitErrorFinalizesFailed(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	res := runShell(context.Background(), jm, waitErrorStreamingExecutor{}, shellArgs{Command: "x", Background: true})
+	res := runShell(context.Background(), jm, waitErrorStreamingExecutor{}, shelltool.Request{Command: "x", Background: true})
 	if res.JobID == "" || !res.RunningInBackground {
 		t.Fatalf("res = %+v, want background job", res)
 	}
@@ -553,9 +549,9 @@ func TestRunShellBackgroundCloseDuringStartDoesNotCommitJob(t *testing.T) {
 	jm.clock = agenttest.NewFakeClock()
 	se := newBlockingStartStreamingExecutor()
 
-	resultCh := make(chan shellResult, 1)
+	resultCh := make(chan shelltool.Result, 1)
 	go func() {
-		resultCh <- runShell(context.Background(), jm, se, shellArgs{Command: "sleep 30", Background: true})
+		resultCh <- runShell(context.Background(), jm, se, shelltool.Request{Command: "sleep 30", Background: true})
 	}()
 
 	select {
@@ -571,7 +567,7 @@ func TestRunShellBackgroundCloseDuringStartDoesNotCommitJob(t *testing.T) {
 	waitForJobManagerClosing(t, jm)
 	close(se.release)
 
-	var res shellResult
+	var res shelltool.Result
 	select {
 	case res = <-resultCh:
 	case <-time.After(30 * time.Second):
@@ -610,7 +606,7 @@ func TestRunShellBackgroundCloseDuringStartDoesNotCommitJob(t *testing.T) {
 func TestCommitDelayedShellAfterCloseAbandonmentFails(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	run, err := jm.newDelayedShell(shellArgs{Command: "sleep 30", Background: true})
+	run, err := jm.newDelayedShell(shelltool.Request{Command: "sleep 30", Background: true})
 	if err != nil {
 		t.Fatalf("newDelayedShell: %v", err)
 	}
@@ -632,7 +628,7 @@ func TestCommitDelayedShellAfterCloseAbandonmentFails(t *testing.T) {
 func TestDiscardDelayedShellAfterAbandonDoesNotPanic(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	run, err := jm.newDelayedShell(shellArgs{Command: "sleep 30"})
+	run, err := jm.newDelayedShell(shelltool.Request{Command: "sleep 30"})
 	if err != nil {
 		t.Fatalf("newDelayedShell: %v", err)
 	}
@@ -662,14 +658,14 @@ func waitForJobManagerClosing(t *testing.T, jm *jobManager) {
 func TestRunShellPromotesOnTimeout(t *testing.T) {
 	t.Parallel()
 	jm, se, clk := newFakeClockShellTestRig(t)
-	resCh := make(chan shellResult, 1)
+	resCh := make(chan shelltool.Result, 1)
 	go func() {
-		resCh <- runShell(context.Background(), jm, se, shellArgs{Command: "sleep 30", BlockTimeoutMS: 100})
+		resCh <- runShell(context.Background(), jm, se, shelltool.Request{Command: "sleep 30", BlockTimeoutMS: 100})
 	}()
 	clk.BlockUntil(1)
 	clk.Advance(time.Second)
 
-	var res shellResult
+	var res shelltool.Result
 	select {
 	case res = <-resCh:
 	case <-time.After(30 * time.Second):
@@ -698,9 +694,9 @@ func TestRunShellForegroundMaxRuntimeCreatesDurableStoppedJob(t *testing.T) {
 	clk := agenttest.NewFakeClock()
 	jm.clock = clk
 	se := newSignalCompletesStreamingExecutor()
-	resCh := make(chan shellResult, 1)
+	resCh := make(chan shelltool.Result, 1)
 	go func() {
-		resCh <- runShell(context.Background(), jm, se, shellArgs{
+		resCh <- runShell(context.Background(), jm, se, shelltool.Request{
 			Command:        "fake long-running command",
 			BlockTimeoutMS: 5000,
 			MaxRuntimeMS:   500,
@@ -709,7 +705,7 @@ func TestRunShellForegroundMaxRuntimeCreatesDurableStoppedJob(t *testing.T) {
 	clk.BlockUntil(2)
 	clk.Advance(500 * time.Millisecond)
 
-	var res shellResult
+	var res shelltool.Result
 	select {
 	case res = <-resCh:
 	case <-time.After(30 * time.Second):
@@ -770,9 +766,9 @@ func TestRunShellForegroundMaxRuntimeFinalizerFailureConvergesDetached(t *testin
 		return origAppend(e)
 	}
 
-	results := make(chan shellResult, 1)
+	results := make(chan shelltool.Result, 1)
 	go func() {
-		results <- runShell(context.Background(), jm, se, shellArgs{
+		results <- runShell(context.Background(), jm, se, shelltool.Request{
 			Command:        "printf timeout-retry; touch ready; sleep 30",
 			BlockTimeoutMS: 5000,
 			MaxRuntimeMS:   100,
@@ -815,7 +811,7 @@ func TestRunShellBackgroundReturnsImmediately(t *testing.T) {
 	t.Parallel()
 	jm, se := newShellTestRig(t)
 	start := time.Now()
-	res := runShell(context.Background(), jm, se, shellArgs{Command: "sleep 30", Background: true, BlockTimeoutMS: 120000})
+	res := runShell(context.Background(), jm, se, shelltool.Request{Command: "sleep 30", Background: true, BlockTimeoutMS: 120000})
 	if time.Since(start) > 3*time.Second {
 		t.Error("background must return promptly")
 	}
@@ -840,7 +836,7 @@ func TestRunShellBackgroundRecordsLaunchWorkingDirForLiveWorkGuard(t *testing.T)
 	t.Parallel()
 	jm, se := newShellTestRig(t)
 	wd := se.(*execenv.LocalExecutionEnvironment).WorkingDirectory()
-	res := runShell(context.Background(), jm, se, shellArgs{Command: "sleep 30", Background: true, WorkingDir: wd})
+	res := runShell(context.Background(), jm, se, shelltool.Request{Command: "sleep 30", Background: true, WorkingDir: wd})
 	if res.JobID == "" || !res.RunningInBackground {
 		t.Fatalf("res = %+v, want background job", res)
 	}
@@ -871,7 +867,7 @@ func TestRunShellBackgroundStopWinsOverLaterRuntimeTimeout(t *testing.T) {
 	clk := agenttest.NewFakeClock()
 	jm.clock = clk
 	se := newDelayedExitStreamingExecutor()
-	res := runShell(context.Background(), jm, se, shellArgs{
+	res := runShell(context.Background(), jm, se, shelltool.Request{
 		Command:      "sleep 30",
 		Background:   true,
 		MaxRuntimeMS: 50,
@@ -912,7 +908,7 @@ func TestRunShellBackgroundSurvivesToolContextCancellation(t *testing.T) {
 	jm := newTestJM(t)
 	se := newDelayedSuccessStreamingExecutor()
 	ctx, cancel := context.WithCancel(context.Background())
-	res := runShell(ctx, jm, se, shellArgs{Command: "delayed success", Background: true})
+	res := runShell(ctx, jm, se, shelltool.Request{Command: "delayed success", Background: true})
 	cancel()
 	if res.JobID == "" || !res.RunningInBackground {
 		t.Fatalf("res = %+v, want background job", res)
@@ -939,9 +935,9 @@ func TestRunShellForegroundCancelsBeforePromotion(t *testing.T) {
 	se := newSignalCompletesStreamingExecutor()
 	ctx, cancel := context.WithCancel(context.Background())
 
-	resultCh := make(chan shellResult, 1)
+	resultCh := make(chan shelltool.Result, 1)
 	go func() {
-		resultCh <- runShell(ctx, jm, se, shellArgs{Command: "sleep 30", BlockTimeoutMS: 5000})
+		resultCh <- runShell(ctx, jm, se, shelltool.Request{Command: "sleep 30", BlockTimeoutMS: 5000})
 	}()
 
 	select {
@@ -951,7 +947,7 @@ func TestRunShellForegroundCancelsBeforePromotion(t *testing.T) {
 	}
 	cancel()
 
-	var res shellResult
+	var res shelltool.Result
 	select {
 	case res = <-resultCh:
 	case <-time.After(30 * time.Second):
@@ -991,7 +987,7 @@ func TestRunShellDetachedFinalizerRetriesUntilDurable(t *testing.T) {
 		return origAppend(e)
 	}
 
-	res := runShell(context.Background(), jm, se, shellArgs{Command: "printf retry", Background: true})
+	res := runShell(context.Background(), jm, se, shelltool.Request{Command: "printf retry", Background: true})
 	if res.JobID == "" {
 		t.Fatal("background shell must return a job_id")
 	}

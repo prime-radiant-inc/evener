@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/llm"
 )
@@ -573,9 +574,9 @@ func TestDelegateResourceStop_ForegroundShellTimeoutAbortsUncommittedReceipt(t *
 		}
 	})
 	beforeToken := c.nextToken
-	result := make(chan shellResult, 1)
+	result := make(chan shelltool.Result, 1)
 	go func() {
-		result <- runShell(context.Background(), jm, executor, shellArgs{Command: "timeout before commit", BlockTimeoutMS: shellReceiptBlockTimeoutMS})
+		result <- runShell(context.Background(), jm, executor, shelltool.Request{Command: "timeout before commit", BlockTimeoutMS: shellReceiptBlockTimeoutMS})
 	}()
 	clock.Advance(clock.awaitBlockTimer(t))
 	got := <-result
@@ -602,12 +603,12 @@ func TestDelegateResourceStop_ForegroundShellTimeoutReportsCommittedShellOnce(t 
 	decoy := clock.AfterFunc(time.Hour, func() {})
 	defer decoy.Stop()
 	executor := newDelayedSuccessStreamingExecutor()
-	result := make(chan shellResult, 1)
+	result := make(chan shelltool.Result, 1)
 	go func() {
-		result <- runShell(context.Background(), jm, executor, shellArgs{Command: "promote then finish", BlockTimeoutMS: shellReceiptBlockTimeoutMS})
+		result <- runShell(context.Background(), jm, executor, shelltool.Request{Command: "promote then finish", BlockTimeoutMS: shellReceiptBlockTimeoutMS})
 	}()
 	clock.Advance(clock.awaitBlockTimer(t))
-	var got shellResult
+	var got shelltool.Result
 	select {
 	case got = <-result:
 	case <-time.After(30 * time.Second):
@@ -694,9 +695,9 @@ func TestDelegateResourceStop_ShellAdmissionSurvivesWatchDetachAndClose(t *testi
 	// Shell admission belongs to the bound generation, independent of the
 	// controller used for watches.
 	jm.mu.Lock()
-	jm.delegateController = nil
+	jm.watchTree = nil
 	jm.mu.Unlock()
-	run, err := jm.newDelayedShell(shellArgs{Command: "true"})
+	run, err := jm.newDelayedShell(shelltool.Request{Command: "true"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -725,9 +726,9 @@ func TestDelegateResourceStop_ShellAdmissionSurvivesWatchDetachAndClose(t *testi
 func TestDelegateResourceStop_TimeoutRaceCannotLeakStopMembership(t *testing.T) {
 	c, jm, lease, clock := newStableShellReceiptHarness(t)
 	executor := newSignalCompletesStreamingExecutor()
-	result := make(chan shellResult, 1)
+	result := make(chan shelltool.Result, 1)
 	go func() {
-		result <- runShell(context.Background(), jm, executor, shellArgs{Command: "timeout races stop", BlockTimeoutMS: shellReceiptBlockTimeoutMS})
+		result <- runShell(context.Background(), jm, executor, shelltool.Request{Command: "timeout races stop", BlockTimeoutMS: shellReceiptBlockTimeoutMS})
 	}()
 	clock.awaitBlockTimer(t)
 	// Capture the exact completion before cancellation. Finalization removes the
@@ -756,8 +757,8 @@ func TestDelegateResourceStop_TimeoutRaceCannotLeakStopMembership(t *testing.T) 
 	executeDelegateCancelPlan(cancelPlan)
 	clock.Advance(shellReceiptBlockTimeout)
 	got := <-result
-	if got.settle != nil {
-		got.JobID = got.settle(true)
+	if got.Settle != nil {
+		got.JobID = got.Settle(true)
 	}
 	select {
 	case <-shellDone:

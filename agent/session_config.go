@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/locktrace"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
@@ -585,18 +586,18 @@ type spawnConfig struct {
 
 	// driveCounter is the tree-wide drive-down notification-turn counter,
 	// minted and inherited exactly like treeCounter but budgeted separately
-	// (defaultMaxConcurrentDriveTurns) so drives can never starve spawns.
-	driveCounter *treeCounter
+	// (supervision.DefaultMaxConcurrentDriveTurns) so drives can never starve spawns.
+	driveCounter *supervision.TreeCounter
 
 	// treeCounter is the tree-wide running delegate-turn counter. Created once
 	// by the root session (when parentSessionID == "") and inherited by all
 	// child sessions via spawnConfig. reserve/release are wired into the
 	// spawn/resume/drive paths (reserveTreeSlot) and the finalize/abandon paths.
-	treeCounter *treeCounter
+	treeCounter *supervision.TreeCounter
 
 	// jobActivityClock is inherited explicitly by descendants and orders only
 	// shell-job activity projections across the live tree.
-	jobActivityClock *jobActivityClock
+	jobActivityClock *supervision.JobActivityClock
 
 	// sharedTaskStore, when non-nil, is used instead of creating a per-session
 	// task store. Set by spawnAgent when ShareTasksWithChildren is true.
@@ -679,7 +680,7 @@ func (c *SessionConfig) applyDefaults() {
 		c.MaxSubagentDepth = defaultMaxSubagentDepth
 	}
 	if c.MaxConcurrentDelegateTurns <= 0 {
-		c.MaxConcurrentDelegateTurns = defaultMaxConcurrentDelegateTurns
+		c.MaxConcurrentDelegateTurns = supervision.DefaultMaxConcurrentDelegateTurns
 	}
 	if c.MaxRetainedTerminal <= 0 {
 		c.MaxRetainedTerminal = defaultMaxRetainedTerminal

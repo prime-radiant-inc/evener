@@ -14,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -412,9 +413,9 @@ func stpRunProgram(t *testing.T, p stpProgram) stpRunResult {
 	}
 
 	result := stpRunResult{}
-	mode := string(shellModeForeground)
+	mode := string(shelltool.Foreground)
 	if p.background {
-		mode = string(shellModeBackground)
+		mode = string(shelltool.Background)
 	}
 	// max_runtime_ms was removed from the model-facing shell schema (commit
 	// 429e22d68, "fix: hide shell runtime cap from models"); p.maxRuntime is

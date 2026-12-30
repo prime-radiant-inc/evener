@@ -15,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/execsupport/procgroup"
 )
@@ -27,7 +28,7 @@ func TestBackgroundShellJobPersistsProcessIdentity(t *testing.T) {
 	t.Parallel()
 	jm, env := newShellTestRig(t)
 	t.Cleanup(func() { _ = jm.close() })
-	result := runShell(t.Context(), jm, env, shellArgs{Command: "sleep 30", Background: true})
+	result := runShell(t.Context(), jm, env, shelltool.Request{Command: "sleep 30", Background: true})
 	if result.JobID == "" || !result.RunningInBackground {
 		t.Fatalf("background launch: %+v", result)
 	}

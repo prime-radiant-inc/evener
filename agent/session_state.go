@@ -443,10 +443,10 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 	jobTreeRootSessionID := ""
 	jobTreeRevision := uint64(0)
 	if s.jobActivityClock != nil {
-		if s.jobActivityClock.rootSessionID != "" && s.jobActivityClock.rootSessionID != s.id {
-			jobTreeRootSessionID = s.jobActivityClock.rootSessionID
+		if rootID := s.jobActivityClock.RootID(""); rootID != "" && rootID != s.id {
+			jobTreeRootSessionID = rootID
 		}
-		jobTreeRevision = s.jobActivityClock.revision.Load()
+		jobTreeRevision = s.jobActivityClock.Revision()
 	}
 	scratchTreeRootID := ""
 	if root := s.scratchTreeRootID(); root != s.id {

@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
@@ -44,7 +45,7 @@ func TestRunShellRefusedBeforeLaunchLeavesNoJob(t *testing.T) {
 			if tc.prepare != nil {
 				tc.prepare(jm)
 			}
-			res := runShell(tc.ctx, jm, &scriptedShellExecutor{}, shellArgs{Command: "x"})
+			res := runShell(tc.ctx, jm, &scriptedShellExecutor{}, shelltool.Request{Command: "x"})
 			if res.Status != string(jobstore.StatusFailed) || res.Reason != "start_failed" || res.JobID != "" || res.RunningInBackground {
 				t.Fatalf("result = %+v, want failed/start_failed with no job", res)
 			}
@@ -61,7 +62,7 @@ func TestRunShellRefusedBeforeLaunchLeavesNoJob(t *testing.T) {
 func TestCommitDelayedShellJournalsTheStartOnce(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	run, err := jm.newDelayedShell(shellArgs{Command: "idempotent-commit"})
+	run, err := jm.newDelayedShell(shelltool.Request{Command: "idempotent-commit"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,11 +89,11 @@ func TestRunShellForegroundStartRecordFaultsReportStartFailed(t *testing.T) {
 	t.Parallel()
 	paths := []struct {
 		name  string
-		args  shellArgs
+		args  shelltool.Request
 		timer int
 	}{
-		{name: "runtime limit", args: shellArgs{Command: "x", MaxRuntimeMS: 1, BlockTimeoutMS: 5000}, timer: 2},
-		{name: "block timeout", args: shellArgs{Command: "x", BlockTimeoutMS: 1}, timer: 1},
+		{name: "runtime limit", args: shelltool.Request{Command: "x", MaxRuntimeMS: 1, BlockTimeoutMS: 5000}, timer: 2},
+		{name: "block timeout", args: shelltool.Request{Command: "x", BlockTimeoutMS: 1}, timer: 1},
 	}
 	for _, path := range paths {
 		for _, mode := range []string{"start append", "forward", "failure record"} {
@@ -114,7 +115,7 @@ func TestRunShellForegroundStartRecordFaultsReportStartFailed(t *testing.T) {
 					}
 				}
 
-				result := make(chan shellResult, 1)
+				result := make(chan shelltool.Result, 1)
 				go func() {
 					result <- runShell(context.Background(), jm, newSignalCompletesStreamingExecutor(), path.args)
 				}()
@@ -148,7 +149,7 @@ func TestRunShellBackgroundTerminalForwardFaultReportsStartFailed(t *testing.T) 
 	jm.forward = func(jobstore.Event) error { return errors.New("forward fault") }
 	failAppendN(jm, jobstore.EventJobFinished, 1)
 
-	res := runShell(context.Background(), jm, &scriptedShellExecutor{}, shellArgs{Command: "x", Background: true})
+	res := runShell(context.Background(), jm, &scriptedShellExecutor{}, shelltool.Request{Command: "x", Background: true})
 	if res.Status != string(jobstore.StatusFailed) || res.Reason != "start_failed" || res.JobID != "" || res.RunningInBackground {
 		t.Fatalf("result = %+v, want failed/start_failed with no job", res)
 	}
@@ -184,7 +185,7 @@ func TestRunShellRuntimeLimitDecidesAnExitThatRacesIt(t *testing.T) {
 		jm := newTestJM(t)
 		t.Cleanup(func() { _ = jm.close() })
 		jm.shellBeforeWaitTimeoutDecision = func(timedOut *atomic.Bool) { timedOut.Store(true) }
-		res := runShell(context.Background(), jm, &scriptedShellExecutor{exitCode: 143}, shellArgs{Command: "wait-race"})
+		res := runShell(context.Background(), jm, &scriptedShellExecutor{exitCode: 143}, shelltool.Request{Command: "wait-race"})
 		assertStoppedByRuntimeLimit(t, jm, res)
 	})
 	t.Run("block timeout", func(t *testing.T) {
@@ -198,9 +199,9 @@ func TestRunShellRuntimeLimitDecidesAnExitThatRacesIt(t *testing.T) {
 			timedOut.Store(true)
 			exec.once.Do(func() { close(exec.done) })
 		}
-		result := make(chan shellResult, 1)
+		result := make(chan shelltool.Result, 1)
 		go func() {
-			result <- runShell(context.Background(), jm, exec, shellArgs{Command: "block-race", BlockTimeoutMS: 1})
+			result <- runShell(context.Background(), jm, exec, shelltool.Request{Command: "block-race", BlockTimeoutMS: 1})
 		}()
 		clk.BlockUntil(1)
 		clk.Advance(time.Second)
@@ -208,7 +209,7 @@ func TestRunShellRuntimeLimitDecidesAnExitThatRacesIt(t *testing.T) {
 	})
 }
 
-func assertStoppedByRuntimeLimit(t *testing.T, jm *jobManager, res shellResult) {
+func assertStoppedByRuntimeLimit(t *testing.T, jm *jobManager, res shelltool.Result) {
 	t.Helper()
 	if res.JobID == "" || res.Status != string(jobstore.StatusStopped) || res.Reason != "run_timeout" {
 		t.Fatalf("result = %+v, want a durable stopped/run_timeout job", res)
@@ -229,7 +230,7 @@ func TestFinalizeKeptSyncUntilDurableRetriesAndStopsOnClosedStore(t *testing.T) 
 		jm.clock = clk
 		jm.closeGrace = 0
 		t.Cleanup(func() { _ = jm.close() })
-		run, err := jm.newDelayedShell(shellArgs{Command: "retry-success"})
+		run, err := jm.newDelayedShell(shelltool.Request{Command: "retry-success"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -264,7 +265,7 @@ func TestFinalizeKeptSyncUntilDurableRetriesAndStopsOnClosedStore(t *testing.T) 
 	t.Run("gives up on a closed store", func(t *testing.T) {
 		t.Parallel()
 		jm := newTestJM(t)
-		run, err := jm.newDelayedShell(shellArgs{Command: "closed-retry"})
+		run, err := jm.newDelayedShell(shelltool.Request{Command: "closed-retry"})
 		if err != nil {
 			t.Fatal(err)
 		}

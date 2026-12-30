@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision"
 )
 
 // TestOpenDelegateTreeController_NilStore covers the nil-store validation
@@ -311,7 +312,7 @@ func TestDelegateControllerReservationHoldsCapacity(t *testing.T) {
 	if got := c.durable["dlg_first"].Generation; got != 0 {
 		t.Fatalf("durable generation while reserved = %d, want 0", got)
 	}
-	if _, err := c.ReserveStart(rootDelegateActor("root-session"), "dlg_second"); !errors.Is(err, errTreeAtCapacity) {
+	if _, err := c.ReserveStart(rootDelegateActor("root-session"), "dlg_second"); !errors.Is(err, supervision.ErrTreeAtCapacity) {
 		t.Fatalf("ReserveStart at capacity error = %v, want capacity", err)
 	}
 	if turns, drives := c.capacityInUse(); turns != 1 || drives != 0 {

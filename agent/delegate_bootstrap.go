@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/provenance"
@@ -47,7 +48,7 @@ func (s *Session) bootstrapDelegateResources() error {
 		stateDir:            s.stateDir,
 		worktreeRoot:        filepath.Join(jobsDir(s.stateDir, s.id), "worktrees"),
 		turnLimit:           s.cfg.MaxConcurrentDelegateTurns,
-		driveLimit:          defaultMaxConcurrentDriveTurns,
+		driveLimit:          supervision.DefaultMaxConcurrentDriveTurns,
 		maxRetainedTerminal: s.cfg.MaxRetainedTerminal,
 		now:                 s.sclock().Now,
 		attentionOpen:       s.cfg.testOnly.delegateAttentionOpenWriter,

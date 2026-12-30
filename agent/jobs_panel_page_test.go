@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testwait"
@@ -96,7 +97,7 @@ func TestJobOutputPageRealShellLiveAndSettled(t *testing.T) {
 	dir := t.TempDir()
 	gate, ready := filepath.Join(dir, "gate"), filepath.Join(dir, "ready")
 	command := fmt.Sprintf("mkfifo %q; printf 'ab\\303\\251cd'; : > %q; cat %q >/dev/null; printf FINAL", gate, ready, gate)
-	result := runShell(context.Background(), jm, executor, shellArgs{Command: command, Background: true})
+	result := runShell(context.Background(), jm, executor, shelltool.Request{Command: command, Background: true})
 	if result.JobID == "" || !result.RunningInBackground {
 		t.Fatalf("background start = %+v", result)
 	}

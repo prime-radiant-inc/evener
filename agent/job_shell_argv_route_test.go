@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 )
 
 // TestRunShellReachesTheArgvFastPath pins the runtime choice at the boundary that
@@ -49,9 +50,9 @@ func TestRunShellReachesTheArgvFastPath(t *testing.T) {
 
 	// A lone program runs as argv, and no shell ran, so the child environment
 	// carries no SHLVL for printenv to print.
-	res := runShell(context.Background(), jm, env, shellArgs{Command: "printenv", BlockTimeoutMS: 5000})
-	if res.settle != nil {
-		_ = res.settle(false)
+	res := runShell(context.Background(), jm, env, shelltool.Request{Command: "printenv", BlockTimeoutMS: 5000})
+	if res.Settle != nil {
+		_ = res.Settle(false)
 	}
 	if res.Status != string(jobstore.StatusCompleted) {
 		t.Fatalf("shell tool result = %+v, want completed", res)
@@ -61,9 +62,9 @@ func TestRunShellReachesTheArgvFastPath(t *testing.T) {
 	}
 
 	// A command with a pipe still needs the shell, so bash sets SHLVL itself.
-	res = runShell(context.Background(), jm, env, shellArgs{Command: "printenv | grep ^SHLVL=", BlockTimeoutMS: 5000})
-	if res.settle != nil {
-		_ = res.settle(false)
+	res = runShell(context.Background(), jm, env, shelltool.Request{Command: "printenv | grep ^SHLVL=", BlockTimeoutMS: 5000})
+	if res.Settle != nil {
+		_ = res.Settle(false)
 	}
 	if res.Status != string(jobstore.StatusCompleted) {
 		t.Fatalf("shell tool result = %+v, want completed", res)

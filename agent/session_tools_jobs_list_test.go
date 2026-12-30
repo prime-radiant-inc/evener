@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
@@ -227,14 +229,27 @@ func TestJobListOffsetWindowing(t *testing.T) {
 func TestJobListShowsTurnSlotOccupancy(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	s.treeCounter = newTreeCounter(50)
-	s.driveCounter = newTreeCounter(defaultMaxConcurrentDriveTurns)
-	if !s.treeCounter.reserve(slotKindJob) || !s.driveCounter.reserve(slotKindDrive) {
-		t.Fatal("setup reserves failed")
+	s.treeCounter = supervision.NewTreeCounter(50)
+	s.driveCounter = supervision.NewTreeCounter(supervision.DefaultMaxConcurrentDriveTurns)
+	job, ok := s.reserveTreeSlot()
+	if !ok {
+		t.Fatal("job reservation failed")
+	}
+	t.Cleanup(job.Release)
+	for range 2 {
+		drive, ok := s.reserveDriveSlot()
+		if !ok {
+			t.Fatal("drive reservation failed")
+		}
+		t.Cleanup(drive.Release)
+	}
+	slots := jobListState(t, s, nil).TurnSlots
+	if slots == nil || slots.InUse != 1 || slots.Cap != 50 || slots.Jobs != 1 || slots.Drives != 2 {
+		t.Fatalf("turn slots = %+v", slots)
 	}
 	output := callJobListText(t, s, `{}`)
-	if !strings.Contains(output, "delegate turn slots: 1/50 in use (1 jobs, 1 drive turns).") {
-		t.Fatalf("occupancy line missing: %q", output)
+	if !regexp.MustCompile(`\b1/50\b[^\d\n]+\b1\b[^\d\n]+\b2\b`).MatchString(output) {
+		t.Fatalf("want 1/50 followed by 1 job and 2 drives on the same line: %q", output)
 	}
 }
 

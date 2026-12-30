@@ -106,7 +106,7 @@ func TestWatchSendDeliveryPublishesOneNoticeAfterItIsCounted(t *testing.T) {
 		jm.publishWatchActivity()
 		readOnNotice()
 	}
-	if _, err := fixture.source.drainJobManagerWatchSends(context.Background(), jm, ""); err != nil {
+	if _, err := jm.drainWatchSends(""); err != nil {
 		t.Fatalf("deliver watch frame: %v", err)
 	}
 	readOnNotice()

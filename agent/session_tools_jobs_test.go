@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -111,7 +112,7 @@ func TestJobStatusReportsRunTimeoutAttribution(t *testing.T) {
 	if !ok {
 		t.Fatal("test environment does not support streaming")
 	}
-	result := runShell(context.Background(), s.jobManager, executor, shellArgs{
+	result := runShell(context.Background(), s.jobManager, executor, shelltool.Request{
 		Command:        "sleep 5",
 		BlockTimeoutMS: 5000,
 		MaxRuntimeMS:   1000,
