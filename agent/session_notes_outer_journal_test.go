@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/appwire"
 )
 
 // TestSetHumanNoteInterleavedRetryKeepsLatestNote verifies the outer journal:
@@ -61,6 +62,11 @@ func TestSetHumanNoteInterleavedRetryKeepsLatestNote(t *testing.T) {
 		t.Fatalf("retry A emitted %s, want silence", ev.Kind)
 	default:
 	}
+}
+
+func isHumanNoteMismatch(err error) bool {
+	var wire appwire.WireError
+	return errors.As(err, &wire) && wire.Code == appwire.CodeInvalidRequest
 }
 
 // TestSetHumanNoteReusedIDWithDifferentInputConflicts verifies a reused outer
