@@ -33,8 +33,7 @@
 }
 
 /* The pane's transcript viewport (Session.tsx's transcriptContent): a flex
- * item of .contentColumn, so it takes the height remaining under the notes
- * bar. min-width: 0 lets it shrink below its widest child's automatic
+ * item of .contentColumn, so it takes the remaining height. min-width: 0 lets it shrink below its widest child's automatic
  * minimum (long unbreakable text) instead of overflowing narrow panes. */
 .transcript {
   flex: 1 1 0;
@@ -67,6 +66,26 @@
   flex: 1;
   min-height: 0;
   min-width: 0;
+}
+
+@media (forced-colors: none) and (prefers-contrast: no-preference) {
+  .transcriptList[data-more-above] {
+    --fade-start: var(--space-4);
+  }
+
+  .transcriptList[data-more-below] {
+    --fade-end: var(--space-4);
+  }
+
+  .transcriptList:is([data-more-above], [data-more-below]) {
+    mask-image: linear-gradient(
+      to bottom,
+      transparent,
+      currentColor var(--fade-start, 0px),
+      currentColor calc(100% - var(--fade-end, 0px)),
+      transparent
+    );
+  }
 }
 
 /* TranscriptBody's per-row wrapper. The live list virtualizes one item per

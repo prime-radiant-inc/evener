@@ -3954,6 +3954,39 @@ describe("TranscriptBody viewport bindings", () => {
     } as unknown as ThreadModel;
   }
 
+  test("only fades edges with more transcript beyond them", async () => {
+    const external = installTranscriptGeometry(() => ({
+      width: 480,
+      viewportHeight: 300,
+      rowHeights: Array.from({ length: 30 }, () => 100),
+    }));
+    try {
+      const listRef = createRef<VirtualListHandle>();
+      render(
+        <TranscriptBody
+          model={positionedWindow(1)}
+          config={preset("chat")}
+          surface="live"
+          disclosureScope="live:edges"
+          listRef={listRef}
+        />,
+      );
+      await act(async () => external.notify());
+      const port = listRef.current?.getScrollElement();
+      if (!port) throw new Error("the transcript port did not mount");
+      const host = screen.getByTestId("transcript-virtual-list");
+      for (const position of [0, 0.5, 1]) {
+        port.scrollTop = position * (port.scrollHeight - port.clientHeight);
+        fireEvent.scroll(port);
+        expect(host.hasAttribute("data-more-above")).toBe(position > 0);
+        expect(host.hasAttribute("data-more-below")).toBe(position < 1);
+      }
+    } finally {
+      cleanup();
+      external.restore();
+    }
+  });
+
   test("reports the visible positioned range once and keeps the anchored row across a rolling-window replacement", async () => {
     const external = installTranscriptGeometry(() => ({
       width: 480,

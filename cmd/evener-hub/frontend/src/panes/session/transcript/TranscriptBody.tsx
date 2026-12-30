@@ -528,6 +528,18 @@ export function TranscriptBody({
     () => disclosureScopeForSession(itemRenderContext, sessionRef),
     [itemRenderContext, sessionRef],
   );
+  // Only the transcript fades. Keep the composer, controls and first/last
+  // lines at full contrast when there is nothing beyond an edge.
+  const syncEdges = () => {
+    const host = focusFallbackRef.current;
+    const port = host?.firstElementChild;
+    if (!host || !port) return;
+    const top = port.scrollTop;
+    const remaining = port.scrollHeight - port.clientHeight - top;
+    const scrollable = port.scrollHeight > port.clientHeight + 1;
+    host.toggleAttribute("data-more-above", scrollable && top > 1);
+    host.toggleAttribute("data-more-below", scrollable && remaining > 1);
+  };
   // A page boundary or the positions in a folded row can change without a
   // resize. Only those changes need a new measurement between list layouts.
   const reportViewport = (layoutChanged: boolean) => {
@@ -650,6 +662,7 @@ export function TranscriptBody({
     if (expanded.length > 0) hydrator.requestItems(expanded, "overscan");
   };
   useLayoutEffect(() => {
+    syncEdges();
     reportViewport(false);
     requestViewportHydration();
   });
@@ -872,6 +885,7 @@ export function TranscriptBody({
   const onLayout = (layout: CommittedVirtualListLayout) => {
     recordMeasuredHeights(layout);
     viewRegistration.restoreAfterLayout(layout);
+    syncEdges();
     reportViewport(true);
     requestViewportHydration();
     if (onMeasurementsChange && !viewRegistration.isPlacementPending() && layout.isCurrent())
@@ -920,6 +934,9 @@ export function TranscriptBody({
       className={styles.transcriptList}
       data-testid="transcript-virtual-list"
       data-reading-scroll-host=""
+      onScrollCapture={(event) => {
+        if (event.target === event.currentTarget.firstElementChild) syncEdges();
+      }}
       onPointerDownCapture={(event) => {
         const sidebar = activitySidebarStore.getState();
         if (event.button === 0 && !sidebar.open) sidebar.selectOwner(sessionRef ?? model.ref);
