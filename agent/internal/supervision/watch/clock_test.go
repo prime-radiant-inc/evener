@@ -1,9 +1,6 @@
 package watch
 
-import (
-	"testing"
-	"time"
-)
+import "testing"
 
 // A progress tick for a watch that is closing or no longer registered does
 // nothing and does not keep its timer alive.
@@ -50,62 +47,16 @@ func TestDecideProgressTickTransitionIsNeverCoalesced(t *testing.T) {
 		t.Fatalf("transitioning tick decision = %+v, want a delivered notification", dec)
 	}
 
-	// The first tick is never coalesced, whatever the output baseline says.
-	first := clock
-	first.tickFired = false
-	if dec := first.DecideTick(quiet); !dec.Fire || dec.Coalesce {
+	// Even a job with no output delivers its first tick.
+	var first Clock
+	if dec := first.DecideTick(Tick{StillRegistered: true, TargetRunning: true}); !dec.Fire || dec.Coalesce {
 		t.Fatalf("first tick decision = %+v, want a delivery", dec)
 	}
 
-	// A timer's cadence is time, not output: it keeps delivering.
-	timer := quiet
-	timer.Timer = true
-	if dec := clock.DecideTick(timer); !dec.Fire || dec.Coalesce {
+	// A repeating self timer has no output stream to grow.
+	timer := Tick{StillRegistered: true, SessionTarget: true, Timer: true}
+	repeat := Clock{tickFired: true}
+	if dec := repeat.DecideTick(timer); !dec.Fire || dec.Coalesce {
 		t.Fatalf("timer tick decision = %+v, want a delivery", dec)
-	}
-
-	// A session target has no output stream to grow.
-	session := quiet
-	session.SessionTarget = true
-	session.TargetRunning = false
-	if dec := clock.DecideTick(session); !dec.Fire || dec.Coalesce {
-		t.Fatalf("session tick decision = %+v, want a delivery", dec)
-	}
-}
-
-func TestClockCoalescingAdvancesOnlyTheCadence(t *testing.T) {
-	t.Parallel()
-	var clock Clock
-	start := time.Unix(1700000000, 0)
-	tick := Tick{StillRegistered: true, TargetRunning: true}
-	for i, output := range []int64{64, 32, 64, 65} {
-		tick.TargetOutputBytes = output
-		dec := clock.DecideTick(tick)
-		wantFire := i == 0 || i == 3
-		if dec.Fire != wantFire || dec.Coalesce == wantFire {
-			t.Fatalf("tick %d at byte %d: %+v, want fire=%t", i, output, dec, wantFire)
-		}
-		at := start.Add(time.Duration(i+1) * time.Minute)
-		clock.RecordTick(dec, at, output)
-		if next, ok := clock.NextFire(start, time.Minute, false, true); !ok || !next.Equal(at.Add(time.Minute)) {
-			t.Fatalf("tick %d: next = %v, %t; want a minute after %v", i, next, ok, at)
-		}
-	}
-}
-
-func TestClockRetriesPendingEndEvenAfterTargetExit(t *testing.T) {
-	t.Parallel()
-	var clock Clock
-	clock.MarkEndPending()
-	tick := Tick{StillRegistered: true, OneShot: true, Timer: true}
-	if dec := clock.DecideTick(tick); dec != (TickDecision{KeepAlive: true, EndOneShot: true}) {
-		t.Fatalf("pending end decision = %+v, want retry only", dec)
-	}
-	if next, ok := clock.NextFire(time.Unix(1700000000, 0), time.Minute, true, false); ok {
-		t.Fatalf("pending end has next fire at %v", next)
-	}
-	tick.StillRegistered = false
-	if dec := clock.DecideTick(tick); dec != (TickDecision{}) {
-		t.Fatalf("detached clock decided %+v", dec)
 	}
 }

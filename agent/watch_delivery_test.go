@@ -319,6 +319,7 @@ func TestWatchBackstopNoticeRidesTheDeliveryPastTheHourlyThreshold(t *testing.T)
 			t.Fatalf("delivery %d carried the backstop notice, want none before the threshold", i+1)
 		}
 	}
+	nextNotice := now.Add(time.Hour)
 	crossing := fire()
 	if crossing.BackstopFires != 61 {
 		t.Fatalf("delivery 61 carried backstop count %d, want 61", crossing.BackstopFires)
@@ -326,16 +327,14 @@ func TestWatchBackstopNoticeRidesTheDeliveryPastTheHourlyThreshold(t *testing.T)
 	if block := formatJobNotificationBlock(crossing, notificationExcerpt{}, transcriptReaderAbsent); !strings.Contains(block, llm.SystemNotificationOpenTag) {
 		t.Fatal("the rendered delivery does not carry a system notification")
 	}
-	for i := range 20 {
+	for i := range 60 {
 		if n := fire(); n.BackstopFires != 0 {
 			t.Fatalf("delivery %d after the notice repeated it within the hour", i+1)
 		}
 	}
 
-	now = now.Add(time.Hour)
-	for range 60 {
-		fire()
-	}
+	// Exactly the first notice ages out. The 60 deliveries since it still count.
+	now = nextNotice
 	if again := fire(); again.BackstopFires != 61 {
 		t.Fatalf("an hour later, the delivery past the threshold carried count %d, want 61", again.BackstopFires)
 	}

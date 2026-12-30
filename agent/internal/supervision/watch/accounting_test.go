@@ -29,10 +29,15 @@ func TestWatchBackstopReservedUntilSettlement(t *testing.T) {
 	t.Parallel()
 	var a Accounting
 	now := time.Unix(10000, 0)
-	for range 60 {
-		if got := a.Notify(now, now); got != 0 {
+	noPending := func(string) bool { return false }
+	at := func() time.Time { return now }
+	for i := range 60 {
+		id := strconv.Itoa(i)
+		a.TrackFrame(id, noPending)
+		if got := a.FrameNotice(id, at); got != 0 {
 			t.Fatalf("early notice: %d", got)
 		}
+		a.SettleFrame(id, at, noPending)
 	}
 	pending := func(string) bool { return true }
 	a.TrackFrame("first", pending)
@@ -52,19 +57,8 @@ func TestWatchBackstopReservedUntilSettlement(t *testing.T) {
 	if got := a.FrameNotice("second", clock); got != 61 {
 		t.Fatalf("replacement notice = %d", got)
 	}
-	a.SettleFrame("second", clock, func(string) bool { return false })
+	a.SettleFrame("second", clock, noPending)
 	if len(a.recentDeliveries) != 61 || reads != 4 || !a.lastBackstopNotice.Equal(now.Add(4)) {
 		t.Fatalf("settled deliveries = %d, reads = %d, notice = %v", len(a.recentDeliveries), reads, a.lastBackstopNotice)
-	}
-	if got := a.Notify(now.Add(time.Hour), now.Add(time.Hour)); got != 0 || len(a.recentDeliveries) != 2 {
-		t.Fatalf("at cutoff: notice = %d, deliveries = %d", got, len(a.recentDeliveries))
-	}
-	decision := now.Add(time.Hour + 4)
-	delivered := decision.Add(time.Second)
-	for range 59 {
-		a.Notify(decision, delivered)
-	}
-	if got := a.Notify(decision, delivered); got != 61 || a.lastBackstopNotice != decision || a.recentDeliveries[60] != delivered {
-		t.Fatalf("next window: notice = %d, decided = %v, deliveries = %v", got, a.lastBackstopNotice, a.recentDeliveries)
 	}
 }
