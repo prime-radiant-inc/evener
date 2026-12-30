@@ -8,12 +8,12 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
@@ -66,18 +66,6 @@ func newResponsesAnchorTurn(suffix string, call llm.ToolCallData) schema.Turn {
 	turn.ResponseRequestFingerprint = "req_fp_" + suffix
 	turn.ResponseContextMarker = "cont-ctx-v2"
 	return turn
-}
-
-func readPersistedTranscriptEntries(t *testing.T, stateDir, sessionID string) []transcript.Entry {
-	t.Helper()
-	tw, entries, err := transcript.OpenWriterForSession(schema.SessionTranscriptPath(stateDir, sessionID), sessionID)
-	if err != nil {
-		t.Fatalf("open transcript: %v", err)
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("close transcript: %v", err)
-	}
-	return entries
 }
 
 func TestAgentNotesAndURLToolsKeepTranscriptRowWhileSuppressingModelSelfEcho(t *testing.T) {
@@ -216,7 +204,7 @@ func TestAgentNotesAndURLToolsKeepTranscriptRowWhileSuppressingModelSelfEcho(t *
 
 	sessionID := s.ID()
 	s.Close()
-	entries := readPersistedTranscriptEntries(t, stateDir, sessionID)
+	entries := transcripttest.ReadPersistedEntries(t, stateDir, sessionID)
 	notesTurnsInTranscript := 0
 	for _, e := range entries {
 		if e.Turn.Kind == schema.TurnNotesContext {
@@ -643,7 +631,7 @@ func TestNotesSelfEchoSurvivesRestoreAndForkWithoutReprojectingDuplicate(t *test
 	}
 
 	// Verify fork_context path (escapeInheritedHistory) suppresses the self-echo too.
-	entries := readPersistedTranscriptEntries(t, stateDir, meta.ID)
+	entries := transcripttest.ReadPersistedEntries(t, stateDir, meta.ID)
 	forkHist := escapeInheritedHistory(entries)
 	forkMsgs := replay.Expand(forkHist, replay.Scope{})
 	if !hasToolCallNamed(forkMsgs, "notes_agent_set") || !hasToolResultNamed(forkMsgs, "notes_agent_set") {

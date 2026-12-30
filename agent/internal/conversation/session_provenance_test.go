@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent"
@@ -14,7 +13,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest/sessiontest"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -25,10 +24,7 @@ func TestMain(m *testing.M) {
 
 func newProvenanceSession(t *testing.T, stateDir string, steps ...func(llm.Request) llm.Response) *agent.Session {
 	t.Helper()
-	adapter := &agenttest.FakeAdapter{Provider: "openai"}
-	adapter.SetSteps(steps)
-	client := llm.NewClient()
-	client.Register(adapter)
+	client, _ := agenttest.OpenAIClient(steps...)
 	profile := provider.WithCheapModel(provider.NewOpenAIProfile("gpt-5.2"), agenttest.RegisterSessionNamer(client))
 	s, err := agent.NewSession(client, profile, execenv.NewLocalExecutionEnvironment(t.TempDir()), agent.SessionConfig{
 		StateDir:         stateDir,
@@ -39,24 +35,6 @@ func newProvenanceSession(t *testing.T, stateDir string, steps ...func(llm.Reque
 	}
 	t.Cleanup(s.Close)
 	return s
-}
-
-func conversationRequestContains(req llm.Request, sentinel string) bool {
-	return slices.ContainsFunc(req.Messages, func(message llm.Message) bool {
-		return message.Role == llm.RoleUser && strings.Contains(message.Text(), sentinel)
-	})
-}
-
-func readPersistedTranscriptEntries(t *testing.T, stateDir, sessionID string) []transcript.Entry {
-	t.Helper()
-	tw, entries, err := transcript.OpenWriterForSession(schema.SessionTranscriptPath(stateDir, sessionID), sessionID)
-	if err != nil {
-		t.Fatalf("open transcript: %v", err)
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("close transcript: %v", err)
-	}
-	return entries
 }
 
 func TestConversationProvenance_PromotionPreservesOutOfOrderInputIdentity(t *testing.T) {
@@ -84,7 +62,7 @@ func TestConversationProvenance_PromotionPreservesOutOfOrderInputIdentity(t *tes
 		},
 		func(req llm.Request) llm.Response {
 			requests++
-			if conversationRequestContains(req, "opaque-queued-239") || !conversationRequestContains(req, "opaque-steered-391") {
+			if agenttest.RequestContainsUserMarker(req, "opaque-queued-239") || !agenttest.RequestContainsUserMarker(req, "opaque-steered-391") {
 				t.Fatal("provider did not observe out-of-order consumption")
 			}
 			if _, err := sess.AcceptClientMutationPromoteQueuedAsSteer(appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "promotion-control", Index: 0, ExpectedEntryID: queueID}); err != nil {
@@ -110,7 +88,7 @@ func TestConversationProvenance_PromotionPreservesOutOfOrderInputIdentity(t *tes
 		},
 		func(req llm.Request) llm.Response {
 			requests++
-			if !conversationRequestContains(req, "opaque-queued-239") {
+			if !agenttest.RequestContainsUserMarker(req, "opaque-queued-239") {
 				t.Fatal("promoted original input did not reach provider")
 			}
 			return response("promoted-output", true)
@@ -122,7 +100,7 @@ func TestConversationProvenance_PromotionPreservesOutOfOrderInputIdentity(t *tes
 	if requests != 3 {
 		t.Fatalf("requests=%d", requests)
 	}
-	entries := readPersistedTranscriptEntries(t, stateDir, sess.ID())
+	entries := transcripttest.ReadPersistedEntries(t, stateDir, sess.ID())
 	var promoted bool
 	for _, entry := range entries {
 		if entry.Turn.Kind == schema.TurnSteering && entry.Turn.ClientMutationID == "promotion-control" {
@@ -179,7 +157,7 @@ func TestConversationProvenance_StorageGrowthIsLinear(t *testing.T) {
 	if added != 32 {
 		t.Fatalf("input identities duplicated cumulatively: %d", added)
 	}
-	entries := readPersistedTranscriptEntries(t, dir, s.ID())
+	entries := transcripttest.ReadPersistedEntries(t, dir, s.ID())
 	outputs := 0
 	nodes := 0
 	for _, entry := range entries {

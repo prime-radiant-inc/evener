@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -65,7 +66,7 @@ func TestPendingQuestion_SurvivesRestore(t *testing.T) {
 	sess := newDurableAdmissionAskSession(t, SessionConfig{})
 	seedDurableAdmissionAsk(t, sess)
 	want := &appwire.PendingQuestion{Question: "Which datastore for the ingest path?", Options: []string{"Postgres", "SQLite"}, Count: 1, Complete: new(false), Truncated: new(false)}
-	for _, entry := range readPersistedTranscriptEntries(t, sess.stateDir, sess.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, sess.stateDir, sess.ID()) {
 		if entry.Turn.Kind != schema.TurnAssistant {
 			continue
 		}

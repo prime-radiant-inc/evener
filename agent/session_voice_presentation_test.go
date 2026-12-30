@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -140,7 +141,7 @@ func TestVoicePresentationFailedStartRecovery(t *testing.T) {
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
 	found := 0
-	for _, entry := range readPersistedTranscriptEntries(t, dir, id) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, id) {
 		turn := entry.Turn
 		if turn.Kind != schema.TurnUserInput || turn.ClientMutationID != "failure-719" {
 			continue
@@ -428,7 +429,7 @@ func TestVoicePresentationActualStartAndSteerRequests(t *testing.T) {
 		t.Fatalf("requests=%d", requests)
 	}
 	inputs := 0
-	for _, entry := range readPersistedTranscriptEntries(t, dir, sess.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, sess.ID()) {
 		turn := entry.Turn
 		if turn.Kind != schema.TurnUserInput && turn.Kind != schema.TurnSteering {
 			continue

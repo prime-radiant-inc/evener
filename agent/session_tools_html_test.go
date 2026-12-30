@@ -338,7 +338,7 @@ func TestForkPreservesLeadingSpaceInHTMLDraftNames(t *testing.T) {
 	}
 	s.appendTurn(schema.TurnUserInput, llm.User("fork here"))
 	s.Close()
-	entries := readPersistedTranscriptEntries(t, state, s.id)
+	entries := transcripttest.ReadPersistedEntries(t, state, s.id)
 	child, err := ForkSession(state, s.id, len(entries), "forked task", "")
 	if err != nil {
 		t.Fatal(err)

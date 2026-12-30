@@ -202,7 +202,7 @@ return { computed: sub.base + 1, tag: sub.tag };
 			}
 
 			// Child delegate requests carry the child prompt marker.
-			if requestContainsUserMarker(req, "RLM_DEPTH2_CHILD") {
+			if agenttest.RequestContainsUserMarker(req, "RLM_DEPTH2_CHILD") {
 				r := childRound.Add(1)
 				switch r {
 				case 1:
@@ -655,10 +655,10 @@ return { ids: [h1.id, h2.id], statuses: [r1.status, r2.status], texts: [r1.text,
 		adapter := &codeModeCallbackAdapter{
 			provider: "openai",
 			handle: func(_ context.Context, req llm.Request) (llm.Response, error) {
-				if requestContainsUserMarker(req, "PAR_CHILD_1") {
+				if agenttest.RequestContainsUserMarker(req, "PAR_CHILD_1") {
 					return agenttest.FinalResponse("child-one-ok"), nil
 				}
-				if requestContainsUserMarker(req, "PAR_CHILD_2") {
+				if agenttest.RequestContainsUserMarker(req, "PAR_CHILD_2") {
 					return agenttest.FinalResponse("child-two-ok"), nil
 				}
 				if rootRound.Add(1) == 1 {
@@ -736,10 +736,10 @@ throw new Error("abort-cell-sentinel");
 		adapter := &codeModeCallbackAdapter{
 			provider: "openai",
 			handle: func(ctx context.Context, req llm.Request) (llm.Response, error) {
-				if requestContainsUserMarker(req, "ABORT_FAST_CHILD") {
+				if agenttest.RequestContainsUserMarker(req, "ABORT_FAST_CHILD") {
 					return agenttest.FinalResponse("fast-done"), nil
 				}
-				if requestContainsUserMarker(req, "ABORT_SLOW_CHILD") {
+				if agenttest.RequestContainsUserMarker(req, "ABORT_SLOW_CHILD") {
 					startOnce.Do(func() { close(childStarted) })
 					<-ctx.Done()
 					return llm.Response{}, ctx.Err()
@@ -802,7 +802,7 @@ throw new Error("abort-cell-sentinel");
 		adapter := &codeModeCallbackAdapter{
 			provider: "openai",
 			handle: func(_ context.Context, req llm.Request) (llm.Response, error) {
-				if !requestContainsUserMarker(req, "test delegate_send hygiene") && requestContainsUserMarker(req, "PERSIST_SEND_CHILD") {
+				if !agenttest.RequestContainsUserMarker(req, "test delegate_send hygiene") && agenttest.RequestContainsUserMarker(req, "PERSIST_SEND_CHILD") {
 					n := childCalls.Add(1)
 					return agenttest.FinalResponse(fmt.Sprintf("child-reply-%d", n)), nil
 				}
@@ -903,7 +903,7 @@ return { a: r1.status, b: r2.status };
 	adapter := &codeModeCallbackAdapter{
 		provider: "openai",
 		handle: func(_ context.Context, req llm.Request) (llm.Response, error) {
-			if requestContainsUserMarker(req, "LEAK_CHILD_") {
+			if agenttest.RequestContainsUserMarker(req, "LEAK_CHILD_") {
 				return agenttest.FinalResponse("ok"), nil
 			}
 			if rootRound.Add(1) == 1 {
@@ -970,7 +970,7 @@ try {
 	adapter := &codeModeCallbackAdapter{
 		provider: "openai",
 		handle: func(ctx context.Context, req llm.Request) (llm.Response, error) {
-			if requestContainsUserMarker(req, "SLOW_UNAWAITED_CHILD") {
+			if agenttest.RequestContainsUserMarker(req, "SLOW_UNAWAITED_CHILD") {
 				select {
 				case <-childBlock:
 				case <-ctx.Done():
@@ -1093,7 +1093,7 @@ return {
 	adapter := &codeModeCallbackAdapter{
 		provider: "openai",
 		handle: func(_ context.Context, req llm.Request) (llm.Response, error) {
-			if requestContainsUserMarker(req, "SDD_IMPL_TASK") {
+			if agenttest.RequestContainsUserMarker(req, "SDD_IMPL_TASK") {
 				n := childTurn.Add(1)
 				for _, td := range req.Tools {
 					if td.Name == "delegate" {
@@ -1104,7 +1104,7 @@ return {
 					return agenttest.FinalResponse("implemented-v1"), nil
 				}
 				if n == 2 {
-					if requestContainsUserMarker(req, "SDD_FIX_ROUND_1") {
+					if agenttest.RequestContainsUserMarker(req, "SDD_FIX_ROUND_1") {
 						childSawHistoryOnRound2.Store(true)
 					}
 					rawOut, _ := json.Marshal(map[string]any{

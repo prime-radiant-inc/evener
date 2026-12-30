@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -38,7 +39,7 @@ func TestCompactionRetainedNoteOrder(t *testing.T) {
 	if retainedNoteCount(live) != 1 {
 		t.Fatal("note not retained live")
 	}
-	entries := readPersistedTranscriptEntries(t, s.stateDir, s.id)
+	entries := transcripttest.ReadPersistedEntries(t, s.stateDir, s.id)
 	resumed := ResumeHistory(entries)
 	if !reflect.DeepEqual(retainedTailTexts(resumed), retainedTailTexts(live)) {
 		t.Fatalf("fold order changed: live=%q resumed=%q", retainedTailTexts(live), retainedTailTexts(resumed))
@@ -74,7 +75,7 @@ func TestCompactionRetainedRestoreThenFoldKeepsNote(t *testing.T) {
 	restored.contextMgr.PreserveRecentTurns = len(currentHistory(t, restored)) - 1
 	markerCount := func() int {
 		n := 0
-		for _, e := range readPersistedTranscriptEntries(t, dir, id) {
+		for _, e := range transcripttest.ReadPersistedEntries(t, dir, id) {
 			if e.Turn.Kind == schema.TurnCheckpoint || e.Turn.Kind == schema.TurnSummary {
 				n++
 			}
@@ -96,7 +97,7 @@ func TestCompactionRetainedRestoreThenFoldKeepsNote(t *testing.T) {
 	if retainedNoteCount(live) != 1 {
 		t.Fatalf("scenario did not retain note live: %q", retainedTailTexts(live))
 	}
-	entries := readPersistedTranscriptEntries(t, dir, id)
+	entries := transcripttest.ReadPersistedEntries(t, dir, id)
 	resumed := ResumeHistory(entries)
 	if retainedNoteCount(resumed) != 1 {
 		t.Fatalf("retained note lost after restore and refold: live=%q resumed=%q", retainedTailTexts(live), retainedTailTexts(resumed))
@@ -147,12 +148,12 @@ func TestCompactionRetainedSnapshotPrivateIdentity(t *testing.T) {
 	persisted.Message = toolTurn("opaque-public-551").Message
 	persisted.DelegateDeliveryCommits = []schema.DelegateDeliveryCommit{{ToolCallID: call.ID, DeliveryID: "opaque-delivery-551"}}
 	s.recordTurn(live, persisted)
-	entries := readPersistedTranscriptEntries(t, dir, s.id)
+	entries := transcripttest.ReadPersistedEntries(t, dir, s.id)
 	original := len(entries) - 1
 	expected := entries[original].Turn
 	check := func(sess *Session) {
 		t.Helper()
-		entries := readPersistedTranscriptEntries(t, dir, sess.ID())
+		entries := transcripttest.ReadPersistedEntries(t, dir, sess.ID())
 		for _, entry := range entries {
 			for _, text := range toolResultContents([]schema.Turn{entry.Turn}) {
 				if text == "opaque-private-551" {
@@ -182,11 +183,11 @@ func TestCompactionRetainedSnapshotPrivateIdentity(t *testing.T) {
 		}
 	}
 	for range 2 {
-		before := conversation.RetainedFrom(transcript.EntriesOf(readPersistedTranscriptEntries(t, dir, s.ID())))
+		before := conversation.RetainedFrom(transcript.EntriesOf(transcripttest.ReadPersistedEntries(t, dir, s.ID())))
 		if err := s.Compact(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if conversation.RetainedFrom(transcript.EntriesOf(readPersistedTranscriptEntries(t, dir, s.ID()))) <= before {
+		if conversation.RetainedFrom(transcript.EntriesOf(transcripttest.ReadPersistedEntries(t, dir, s.ID()))) <= before {
 			t.Fatal("fold did not write a new final marker")
 		}
 		check(s)
@@ -199,11 +200,11 @@ func TestCompactionRetainedSnapshotPrivateIdentity(t *testing.T) {
 		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nopaque-review-restored-summary\n[END SUMMARY]")}
 	}})
 	check(restored)
-	before := conversation.RetainedFrom(transcript.EntriesOf(readPersistedTranscriptEntries(t, dir, id)))
+	before := conversation.RetainedFrom(transcript.EntriesOf(transcripttest.ReadPersistedEntries(t, dir, id)))
 	if err := restored.Compact(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if conversation.RetainedFrom(transcript.EntriesOf(readPersistedTranscriptEntries(t, dir, id))) <= before {
+	if conversation.RetainedFrom(transcript.EntriesOf(transcripttest.ReadPersistedEntries(t, dir, id))) <= before {
 		t.Fatal("restored fold did not write a new final marker")
 	}
 	check(restored)
@@ -341,14 +342,14 @@ func TestCompactionRetainedRepeatedConcurrentNote(t *testing.T) {
 				s.contextMgr.PreserveRecentTurns = len(currentHistory(t, s)) - 1
 			}
 			before := calls.Load()
-			markerBefore := conversation.RetainedFrom(transcript.EntriesOf(readPersistedTranscriptEntries(t, dir, s.ID())))
+			markerBefore := conversation.RetainedFrom(transcript.EntriesOf(transcripttest.ReadPersistedEntries(t, dir, s.ID())))
 			if err := s.Compact(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			if !restart && calls.Load() <= before {
 				t.Fatal("second real fold did not call summarizer")
 			}
-			if conversation.RetainedFrom(transcript.EntriesOf(readPersistedTranscriptEntries(t, dir, s.ID()))) <= markerBefore {
+			if conversation.RetainedFrom(transcript.EntriesOf(transcripttest.ReadPersistedEntries(t, dir, s.ID()))) <= markerBefore {
 				t.Fatal("second real fold wrote no new final marker")
 			}
 			if findNote(currentHistory(t, s)) < 0 {

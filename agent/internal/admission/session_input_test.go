@@ -32,10 +32,7 @@ func tripwireCtx(t *testing.T) context.Context {
 
 func newAdmissionSession(t *testing.T, stateDir string, steps ...func(llm.Request) llm.Response) (*agent.Session, *agenttest.FakeAdapter) {
 	t.Helper()
-	model := &agenttest.FakeAdapter{Provider: "openai"}
-	model.SetSteps(steps)
-	client := llm.NewClient()
-	client.Register(model)
+	client, model := agenttest.OpenAIClient(steps...)
 	profile := provider.WithCheapModel(provider.NewOpenAIProfile("gpt-5.2"), agenttest.RegisterSessionNamer(client))
 	dir := stateDir
 	cfg := agent.SessionConfig{StateDir: stateDir}
@@ -54,10 +51,7 @@ func newAdmissionSession(t *testing.T, stateDir string, steps ...func(llm.Reques
 
 func restoreAdmissionSession(t *testing.T, meta schema.SessionMeta, dir string, steps ...func(llm.Request) llm.Response) (*agent.Session, *agenttest.FakeAdapter) {
 	t.Helper()
-	model := &agenttest.FakeAdapter{Provider: "openai"}
-	model.SetSteps(steps)
-	client := llm.NewClient()
-	client.Register(model)
+	client, model := agenttest.OpenAIClient(steps...)
 	s, err := agent.RestoreSessionFromMetaWithConfig(client, provider.NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), meta, agent.RestoreSessionConfig{StateDir: dir})
 	if err != nil {
 		t.Fatal(err)
