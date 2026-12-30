@@ -563,6 +563,12 @@ holds the attention lock across both updates so a fold cannot split them.
 during I/O, retry refused results in order, and leave recorded entries that
 still need sync in place.
 
+[Forks and asides](../../agent/internal/conversation/branch/fork.go) copy stored
+turns and write child lineage without opening a live session. The branch owns
+[inherited displays](../../agent/internal/conversation/branch/html.go) and
+[rollback](../../agent/internal/conversation/branch/cleanup.go) under the same
+[canonical state directory](../../agent/schema/session_layout.go).
+
 S09's [event stream](../../agent/event_stream.go) serializes sends with close.
 A full queue can drop local events until a lossless consumer registers;
 descendant forwarding continues independently. The [close deadline](../../agent/session_close.go)

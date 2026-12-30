@@ -1979,7 +1979,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 			turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(input, images, s.modelFacingFiles(queuedIdentity.Files), skillInputNames(skillInput)))
 			turn.ConversationInputIDs = s.conversationInputIDs("")
 			if internal, _ := ctx.Value(internalTranscriptInputKey{}).(bool); !internal {
-				turn.Authorship = humanTranscriptAuthorship()
+				turn.Authorship = conversation.HumanTranscriptAuthorship()
 			}
 			if selected := durableSkillSelectionFromContext(ctx); selected != nil {
 				turn.CommandInput = selected.CommandInput

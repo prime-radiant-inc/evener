@@ -8,9 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/execenv"
@@ -19,89 +16,42 @@ import (
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
 
-// buildParentSession creates a parent session with a 4-turn transcript
-// (USER, ASSISTANT, USER, ASSISTANT) and a corresponding meta file.
-// Returns the parentID and stateDir.
-func buildParentSession(t *testing.T) (stateDir, parentID string) {
-	t.Helper()
-	stateDir = t.TempDir()
-	parentID = "01PARENT00000000000000001"
-
-	tpath := schema.SessionTranscriptPath(stateDir, parentID)
-	tw, err := transcript.NewWriter(tpath, transcript.Header{
-		SessionID:  parentID,
-		CreatedAt:  time.Now().UTC(),
-		ProfileID:  "openai",
-		Model:      "gpt-5.2",
-		WorkingDir: "/tmp/test",
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
+// A fork retried under a caller-chosen child ID clears the transcript an
+// interrupted earlier attempt left under that ID, through a relative state
+// dir exactly as through an absolute one: the cleanup runs before the child
+// is written and must not refuse the root it was given.
+//
+// Not parallel: changes the process working directory.
+func TestForkSession_RelativeStateDirRetriesOverUnfinishedChild(t *testing.T) {
+	for _, root := range []string{"relative", "absolute"} {
+		t.Run(root, func(t *testing.T) {
+			absState, parentID := transcripttest.BuildParentSession(t)
+			requested := "01CHILD00000000000000001"
+			if err := os.WriteFile(schema.SessionTranscriptPath(absState, requested), []byte("unfinished"), 0o600); err != nil {
+				t.Fatalf("plant unfinished child transcript: %v", err)
+			}
+			stateDir := absState
+			if root == "relative" {
+				t.Chdir(filepath.Dir(absState))
+				stateDir = filepath.Base(absState)
+			}
+			childID, err := ForkSession(stateDir, parentID, 1, "edited", "", WithForkChildID(requested))
+			if err != nil {
+				t.Fatalf("ForkSession: %v", err)
+			}
+			if childID != requested {
+				t.Fatalf("child id = %q, want the requested %q", childID, requested)
+			}
+			if _, err := schema.LoadSessionMeta(absState, childID); err != nil {
+				t.Fatalf("the retried child was not published: %v", err)
+			}
+		})
 	}
-
-	turns := []schema.Turn{
-		schema.NewTurn(schema.TurnUserInput, llm.User("first task")),
-		schema.NewTurn(schema.TurnAssistant, llm.Assistant("first reply")),
-		schema.NewTurn(schema.TurnUserInput, llm.User("second task")),
-		schema.NewTurn(schema.TurnAssistant, llm.Assistant("second reply")),
-	}
-	for _, turn := range turns {
-		if _, err := tw.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatalf("Record turn: %v", err)
-		}
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("Close transcript: %v", err)
-	}
-
-	meta := schema.SessionMeta{
-		ID:        parentID,
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-		Config:    schema.ConfigSnapshot{MaxToolRoundsPerInput: 50},
-		EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/tmp/test"},
-		CreatedAt: time.Now().UTC(),
-		UpdatedAt: time.Now().UTC(),
-		TurnCount: 2,
-	}
-	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
-		t.Fatalf("SaveSessionMeta: %v", err)
-	}
-
-	return stateDir, parentID
-}
-
-func appendParentTranscript(t *testing.T, stateDir, parentID, suffix string) {
-	t.Helper()
-	path := schema.SessionTranscriptPath(stateDir, parentID)
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatalf("open parent transcript: %v", err)
-	}
-	if _, err := f.WriteString(suffix); err != nil {
-		_ = f.Close()
-		t.Fatalf("append parent transcript: %v", err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatalf("close parent transcript: %v", err)
-	}
-}
-
-func sessionArtifactNames(t *testing.T, stateDir string) string {
-	t.Helper()
-	entries, err := os.ReadDir(schema.SessionsDir(stateDir))
-	if err != nil {
-		t.Fatalf("read session artifacts: %v", err)
-	}
-	names := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		names = append(names, entry.Name())
-	}
-	return strings.Join(names, "\n")
 }
 
 // TestForkSession_CopiesPrefixAndAppliesEdit verifies the core fork semantics:
@@ -109,7 +59,7 @@ func sessionArtifactNames(t *testing.T, stateDir string) string {
 // followed by the edited message, and meta is wired up correctly on both sides.
 func TestForkSession_CopiesPrefixAndAppliesEdit(t *testing.T) {
 	t.Parallel()
-	stateDir, parentID := buildParentSession(t)
+	stateDir, parentID := transcripttest.BuildParentSession(t)
 
 	childID, err := ForkSession(stateDir, parentID, 3, "second task, table-driven", "before TDD")
 	if err != nil {
@@ -215,7 +165,7 @@ func TestForkSessionPreservesMemorySaveUnavailable(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			stateDir, parentID := buildParentSession(t)
+			stateDir, parentID := transcripttest.BuildParentSession(t)
 			parentMeta, err := schema.LoadSessionMeta(stateDir, parentID)
 			if err != nil {
 				t.Fatalf("LoadSessionMeta(parent): %v", err)
@@ -369,7 +319,7 @@ func TestAsideSessionPreservesMemorySaveUnavailable(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			stateDir, parentID := buildParentSession(t)
+			stateDir, parentID := transcripttest.BuildParentSession(t)
 			parentMeta, err := schema.LoadSessionMeta(stateDir, parentID)
 			if err != nil {
 				t.Fatalf("LoadSessionMeta(parent): %v", err)
@@ -425,7 +375,7 @@ func TestForkAndAsidePreserveCheapModel(t *testing.T) {
 	for _, operation := range operations {
 		for _, route := range routes {
 			t.Run(operation.name+"/"+route.name, func(t *testing.T) {
-				stateDir, parentID := buildParentSession(t)
+				stateDir, parentID := transcripttest.BuildParentSession(t)
 				parentMeta, err := schema.LoadSessionMeta(stateDir, parentID)
 				if err != nil {
 					t.Fatalf("LoadSessionMeta(parent): %v", err)
@@ -471,166 +421,9 @@ func TestForkAndAsidePreserveCheapModel(t *testing.T) {
 	}
 }
 
-func TestForkSession_RejectsMixedAPICallWithoutCreatingChild(t *testing.T) {
-	t.Parallel()
-	stateDir, parentID := buildParentSession(t)
-	appendParentTranscript(t, stateDir, parentID, "{\"kind\":\"api_call\"}\n")
-	before := sessionArtifactNames(t, stateDir)
-
-	childID, err := ForkSession(stateDir, parentID, 3, "edited", "")
-	if !errors.Is(err, transcript.ErrUnsupportedFormat) {
-		t.Fatalf("ForkSession error = %v, want transcript.ErrUnsupportedFormat", err)
-	}
-	if childID != "" {
-		t.Fatalf("ForkSession child id = %q, want empty", childID)
-	}
-	if after := sessionArtifactNames(t, stateDir); after != before {
-		t.Fatalf("session artifacts changed:\nbefore:\n%s\nafter:\n%s", before, after)
-	}
-}
-
-func TestForkSession_RejectsUnsupportedHeader(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name      string
-		transform func(string) string
-	}{
-		{
-			name: "version one",
-			transform: func(raw string) string {
-				return strings.Replace(raw, `"format_version":2`, `"format_version":1`, 1)
-			},
-		},
-		{
-			name: "missing version",
-			transform: func(raw string) string {
-				return strings.Replace(raw, `"format_version":2,`, "", 1)
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			stateDir, parentID := buildParentSession(t)
-			parentPath := schema.SessionTranscriptPath(stateDir, parentID)
-			raw, err := os.ReadFile(parentPath)
-			if err != nil {
-				t.Fatalf("read parent transcript: %v", err)
-			}
-			if err := os.WriteFile(parentPath, []byte(tt.transform(string(raw))), 0o644); err != nil {
-				t.Fatalf("write parent transcript: %v", err)
-			}
-
-			if _, err := ForkSession(stateDir, parentID, 3, "edited", ""); !errors.Is(err, transcript.ErrUnsupportedFormat) {
-				t.Fatalf("ForkSession error = %v, want transcript.ErrUnsupportedFormat", err)
-			}
-		})
-	}
-}
-
-func TestForkSession_RejectsUnknownTranscriptFields(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name      string
-		transform func(string) string
-	}{
-		{
-			name: "header",
-			transform: func(raw string) string {
-				return strings.Replace(raw, `"format_version":2`, `"format_version":2,"unknown":true`, 1)
-			},
-		},
-		{
-			name: "entry",
-			transform: func(raw string) string {
-				return strings.Replace(raw, `"seq":0`, `"seq":0,"unknown":true`, 1)
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			stateDir, parentID := buildParentSession(t)
-			parentPath := schema.SessionTranscriptPath(stateDir, parentID)
-			raw, err := os.ReadFile(parentPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(parentPath, []byte(tt.transform(string(raw))), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := ForkSession(stateDir, parentID, 3, "edited", ""); err == nil {
-				t.Fatal("ForkSession accepted an unknown transcript field")
-			}
-		})
-	}
-}
-
-func TestForkSession_UsesFirstNonEmptyRecordAsHeader(t *testing.T) {
-	t.Parallel()
-	stateDir, parentID := buildParentSession(t)
-	parentPath := schema.SessionTranscriptPath(stateDir, parentID)
-	raw, err := os.ReadFile(parentPath)
-	if err != nil {
-		t.Fatalf("read parent transcript: %v", err)
-	}
-	if err := os.WriteFile(parentPath, append([]byte("\n"), raw...), 0o644); err != nil {
-		t.Fatalf("write parent transcript: %v", err)
-	}
-
-	childID, err := ForkSession(stateDir, parentID, 3, "edited", "")
-	if err != nil {
-		t.Fatalf("ForkSession: %v", err)
-	}
-	if childID == "" {
-		t.Fatal("ForkSession child id is empty")
-	}
-}
-
-func TestForkSession_RejectsMalformedCompleteInteriorRecordWithoutCreatingChild(t *testing.T) {
-	t.Parallel()
-	stateDir, parentID := buildParentSession(t)
-	appendParentTranscript(t, stateDir, parentID, "{not valid json\n")
-	before := sessionArtifactNames(t, stateDir)
-	childID, err := ForkSession(stateDir, parentID, 3, "edited", "")
-	if err == nil {
-		t.Fatal("ForkSession error is nil, want malformed-record failure")
-	}
-	if childID != "" {
-		t.Fatalf("ForkSession child id = %q, want empty", childID)
-	}
-	if after := sessionArtifactNames(t, stateDir); after != before {
-		t.Fatalf("session artifacts changed:\nbefore:\n%s\nafter:\n%s", before, after)
-	}
-}
-
-func TestForkSession_RejectsMalformedCompleteEntry(t *testing.T) {
-	t.Parallel()
-	stateDir, parentID := buildParentSession(t)
-	appendParentTranscript(t, stateDir, parentID, "{\"kind\":\"entry\",\"turn\":\"not-an-object\"}\n")
-
-	var lineErr *transcript.LineError
-	if _, err := ForkSession(stateDir, parentID, 3, "edited", ""); !errors.As(err, &lineErr) {
-		t.Fatalf("ForkSession error = %v, want malformed-entry failure", err)
-	}
-}
-
-func TestForkSession_IgnoresIncompleteFinalRecord(t *testing.T) {
-	t.Parallel()
-	stateDir, parentID := buildParentSession(t)
-	appendParentTranscript(t, stateDir, parentID, "{\"kind\":\"entry\",\"seq\":9,\"tur")
-
-	childID, err := ForkSession(stateDir, parentID, 3, "edited", "")
-	if err != nil {
-		t.Fatalf("ForkSession: %v", err)
-	}
-	if childID == "" {
-		t.Fatal("ForkSession child id is empty")
-	}
-}
-
 func TestForkSession_ChildLineagePreservedAcrossMetaRewrite(t *testing.T) {
 	t.Parallel()
-	stateDir, parentID := buildParentSession(t)
+	stateDir, parentID := transcripttest.BuildParentSession(t)
 	childID, err := ForkSession(stateDir, parentID, 3, "second task, table-driven", "before TDD")
 	if err != nil {
 		t.Fatalf("ForkSession: %v", err)
@@ -661,7 +454,7 @@ func TestForkSession_ChildLineagePreservedAcrossMetaRewrite(t *testing.T) {
 
 func TestForkSession_ParentForkLabelPreservedAcrossMetaRewrite(t *testing.T) {
 	t.Parallel()
-	stateDir, parentID := buildParentSession(t)
+	stateDir, parentID := transcripttest.BuildParentSession(t)
 	if _, err := ForkSession(stateDir, parentID, 3, "second task, table-driven", "before TDD"); err != nil {
 		t.Fatalf("ForkSession: %v", err)
 	}
@@ -685,7 +478,7 @@ func TestForkSession_ParentForkLabelPreservedAcrossMetaRewrite(t *testing.T) {
 
 func TestForkSession_RestorePreservesAcceptedInputBudget(t *testing.T) {
 	t.Parallel()
-	stateDir, parentID := buildParentSession(t)
+	stateDir, parentID := transcripttest.BuildParentSession(t)
 	parentMeta, err := schema.LoadSessionMeta(stateDir, parentID)
 	if err != nil {
 		t.Fatalf("LoadSessionMeta(parent): %v", err)
@@ -760,7 +553,7 @@ func TestForkSession_RestorePreservesAcceptedInputBudget(t *testing.T) {
 
 func TestForkSession_PreservesSelectedPluginDirs(t *testing.T) {
 	t.Parallel()
-	stateDir, parentID := buildParentSession(t)
+	stateDir, parentID := transcripttest.BuildParentSession(t)
 	parentMeta, err := schema.LoadSessionMeta(stateDir, parentID)
 	if err != nil {
 		t.Fatalf("LoadSessionMeta(parent): %v", err)
@@ -788,7 +581,7 @@ func TestForkSession_PreservesSelectedPluginDirs(t *testing.T) {
 // and divergenceTurn exceeding the parent's USER_INPUT count both return errors.
 func TestForkSession_RejectsOutOfRangeDivergence(t *testing.T) {
 	t.Parallel()
-	stateDir, parentID := buildParentSession(t)
+	stateDir, parentID := transcripttest.BuildParentSession(t)
 
 	// divergenceTurn=0 must error.
 	_, err := ForkSession(stateDir, parentID, 0, "irrelevant", "")
@@ -820,10 +613,10 @@ func TestForkSession_RejectsMissingParent(t *testing.T) {
 }
 
 // TestForkSession_RejectsUnsafeParentIDBeforeReadingTranscript is the kata
-// 1gc4 canonical case: readForkParent joins parentID into a transcript path
+// 1gc4 canonical case: the branch owner's parent read joins parentID into a transcript path
 // and reads it before schema.LoadSessionMetaWithFS ever gets a chance to
 // validate the ID, so a traversal-shaped parentID must be refused at
-// readForkParent itself, not merely reported as "not found" after an
+// the branch parent read itself, not merely reported as "not found" after an
 // attempted read outside the sessions dir.
 func TestForkSession_RejectsUnsafeParentIDBeforeReadingTranscript(t *testing.T) {
 	t.Parallel()
@@ -852,56 +645,6 @@ func TestForkSession_RejectsReservedDeviceNameParentID(t *testing.T) {
 	_, err := ForkSession(stateDir, "CON", 1, "hello", "")
 	if !errors.Is(err, schema.ErrInvalidSessionID) {
 		t.Fatalf("ForkSession with reserved device name parentID error = %v, want schema.ErrInvalidSessionID", err)
-	}
-}
-
-// A transcript record larger than the old 10 MiB fork limit is still within the
-// transcript line cap, so fork and aside must replay it.
-func TestForkAndAsideReplayLargeTranscriptLine(t *testing.T) {
-	t.Parallel()
-	fs := afero.NewMemMapFs()
-	stateDir := "/state"
-	parentID := "01PARENT00000000000000001"
-
-	tw, err := transcript.NewWriterWithFS(fs, schema.SessionTranscriptPath(stateDir, parentID), transcript.Header{
-		SessionID: parentID,
-		CreatedAt: time.Now().UTC(),
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriterWithFS: %v", err)
-	}
-	huge := strings.Repeat("x", 11<<20)
-	for _, turn := range []schema.Turn{
-		schema.NewTurn(schema.TurnUserInput, llm.User(huge)),
-		schema.NewTurn(schema.TurnAssistant, llm.Assistant("reply")),
-		schema.NewTurn(schema.TurnUserInput, llm.User("second task")),
-	} {
-		if _, err := tw.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatalf("Record turn: %v", err)
-		}
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("Close transcript: %v", err)
-	}
-	if err := schema.SaveSessionMetaWithFS(fs, stateDir, schema.SessionMeta{
-		ID:        parentID,
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-		Config:    schema.ConfigSnapshot{MaxToolRoundsPerInput: 50},
-		CreatedAt: time.Now().UTC(),
-		UpdatedAt: time.Now().UTC(),
-		TurnCount: 2,
-	}); err != nil {
-		t.Fatalf("SaveSessionMetaWithFS: %v", err)
-	}
-
-	if _, err := forkSessionFS(fs, stateDir, parentID, 3, "edited", ""); err != nil {
-		t.Fatalf("forkSessionFS: %v", err)
-	}
-	if _, err := asideSessionFSWithConfig(fs, stateDir, parentID, nil); err != nil {
-		t.Fatalf("asideSessionFSWithConfig: %v", err)
 	}
 }
 
@@ -1156,7 +899,7 @@ func TestForkSession_WithForkModel(t *testing.T) {
 	t.Parallel()
 	t.Run("fork session overrides child profile and model", func(t *testing.T) {
 		t.Parallel()
-		stateDir, parentID := buildParentSession(t)
+		stateDir, parentID := transcripttest.BuildParentSession(t)
 
 		childID, err := ForkSession(stateDir, parentID, 3, "second task, switched", "", WithForkModel("anthropic", "claude-opus-4-5"))
 		if err != nil {
@@ -1184,7 +927,7 @@ func TestForkSession_WithForkModel(t *testing.T) {
 
 	t.Run("fork session at user turn overrides child profile and model", func(t *testing.T) {
 		t.Parallel()
-		stateDir, parentID := buildParentSession(t)
+		stateDir, parentID := transcripttest.BuildParentSession(t)
 
 		childID, originalInput, err := ForkSessionAtUserTurn(stateDir, parentID, 3, "", WithForkModel("openai", "gpt-5.4"))
 		if err != nil {
@@ -1208,13 +951,13 @@ func TestForkSession_WithForkModel(t *testing.T) {
 
 	t.Run("rejects profile without model before creating child", func(t *testing.T) {
 		t.Parallel()
-		stateDir, parentID := buildParentSession(t)
-		before := sessionArtifactNames(t, stateDir)
+		stateDir, parentID := transcripttest.BuildParentSession(t)
+		before := transcripttest.SessionArtifactNames(t, stateDir)
 
 		if _, err := ForkSession(stateDir, parentID, 3, "edited", "", WithForkModel("anthropic", "")); err == nil {
 			t.Fatal("ForkSession accepted profileID without model")
 		}
-		if after := sessionArtifactNames(t, stateDir); after != before {
+		if after := transcripttest.SessionArtifactNames(t, stateDir); after != before {
 			t.Fatalf("artifacts changed on error:\nbefore:\n%s\nafter:\n%s", before, after)
 		}
 	})
@@ -1296,97 +1039,120 @@ func TestCrossProviderForkRegeneratesProviderPromptOnRestore(t *testing.T) {
 	}
 }
 
-// faultForkWriter wraps the real child transcript writer and fails one chosen
-// Record call (recordFailAt, zero-based; -1 for none) or the Close.
-type faultForkWriter struct {
-	forkTranscriptWriter
-	recordFailAt int
-	records      int
-	closeErr     error
-}
-
-func (w *faultForkWriter) Record(turn schema.Turn, opts transcript.RecordOptions) (transcript.Record, error) {
-	n := w.records
-	w.records++
-	if n == w.recordFailAt {
-		return transcript.Record{}, errInjectedForkFault
+// restoreSavedSession restores a session from its files on disk, with a model
+// that answers every request and records it.
+func restoreSavedSession(t *testing.T, stateDir, id string) (*Session, *agenttest.ScriptedAdapter) {
+	t.Helper()
+	meta, err := schema.LoadSessionMeta(stateDir, id)
+	if err != nil {
+		t.Fatalf("load session meta: %v", err)
 	}
-	return w.forkTranscriptWriter.Record(turn, opts)
-}
-
-func (w *faultForkWriter) Close() error {
-	err := w.forkTranscriptWriter.Close()
-	if w.closeErr != nil {
-		return w.closeErr
+	adapter := &agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("done") }}
+	client := llm.NewClient()
+	client.Register(adapter)
+	sess, err := RestoreSessionFromMeta(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(stateDir), meta, stateDir)
+	if err != nil {
+		t.Fatalf("restore session: %v", err)
 	}
-	return err
+	t.Cleanup(sess.Close)
+	return sess, adapter
 }
 
-var errInjectedForkFault = errors.New("injected fork fault")
+// appendSavedTurn appends a turn to a session's transcript while no session
+// runs it.
+func appendSavedTurn(t *testing.T, stateDir, id string, turn schema.Turn) {
+	t.Helper()
+	writer, _, err := transcript.OpenWriterForSession(schema.SessionTranscriptPath(stateDir, id), id)
+	if err != nil {
+		t.Fatalf("open transcript: %v", err)
+	}
+	if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
+		t.Fatalf("append turn: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close transcript: %v", err)
+	}
+}
 
-// A fork that fails while writing the child (a prefix or edited-turn append,
-// the writer close, or the child meta save) returns the failure and leaves no
-// child transcript or metadata behind.
-func TestForkSession_ChildWriteFailureLeavesNoChild(t *testing.T) {
+// Attention a copied prefix still owes belongs to the source session: it wakes
+// the source and never the copy. The copy's model reads it with the person's
+// next message, and attention the copy is owed itself wakes it as usual.
+func TestCopiedSessionLeavesInheritedAttentionToItsSource(t *testing.T) {
 	t.Parallel()
-	const divergenceTurn = 3 // two prefix turns, then the edited turn
-	cases := []struct {
-		name string
-		deps func(parentID string) forkSessionDeps
-	}{
-		{"prefix append", func(string) forkSessionDeps { return faultingForkDeps(&faultForkWriter{recordFailAt: 0}, nil) }},
-		{"edited turn append", func(string) forkSessionDeps { return faultingForkDeps(&faultForkWriter{recordFailAt: 2}, nil) }},
-		{"writer close", func(string) forkSessionDeps {
-			return faultingForkDeps(&faultForkWriter{recordFailAt: -1, closeErr: errInjectedForkFault}, nil)
-		}},
-		{"child meta save", func(parentID string) forkSessionDeps {
-			return faultingForkDeps(&faultForkWriter{recordFailAt: -1}, func(meta schema.SessionMeta) error {
-				if meta.ID != parentID {
-					return errInjectedForkFault
-				}
-				return nil
-			})
-		}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			stateDir, parentID := buildParentSession(t)
-			before := sessionArtifactNames(t, stateDir)
+	const reportID = "delegate:dlg_source/delivery/1"
+	const reportText = `<delegate-notification delegate_id="dlg_source" kind="report">SOURCE_REPORT</delegate-notification>`
 
-			childID, err := forkSessionWithDeps(afero.NewOsFs(), stateDir, parentID, divergenceTurn, "edited", "", tc.deps(parentID))
-			if !errors.Is(err, errInjectedForkFault) {
-				t.Fatalf("fork error = %v, want the injected fault", err)
+	for name, tc := range map[string]struct {
+		after []schema.Turn // recorded behind the report before the copy is taken
+		copy  func(stateDir, sourceID string) (string, error)
+	}{
+		"aside": {
+			copy: func(stateDir, sourceID string) (string, error) { return AsideSession(stateDir, sourceID) },
+		},
+		"aside after a compaction": {
+			after: []schema.Turn{schema.NewTurn(schema.TurnSummary, llm.User("[CONTEXT SUMMARY]\nearlier work\n[END SUMMARY]"))},
+			copy:  func(stateDir, sourceID string) (string, error) { return AsideSession(stateDir, sourceID) },
+		},
+		"edit fork": {
+			after: []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User("third task"))},
+			copy: func(stateDir, sourceID string) (string, error) {
+				id, _, err := ForkSessionAtUserTurn(stateDir, sourceID, 6, "")
+				return id, err
+			},
+		},
+		"copy of a copy": {
+			copy: func(stateDir, sourceID string) (string, error) {
+				id, err := AsideSession(stateDir, sourceID)
+				if err != nil {
+					return "", err
+				}
+				return AsideSession(stateDir, id)
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			stateDir, sourceID := transcripttest.BuildParentSession(t)
+			report := schema.NewTurn(schema.TurnSteering, llm.User(reportText))
+			report.AttentionID = reportID
+			for _, turn := range append([]schema.Turn{report}, tc.after...) {
+				appendSavedTurn(t, stateDir, sourceID, turn)
 			}
-			if childID != "" {
-				t.Fatalf("fork child id = %q, want empty", childID)
+			copyID, err := tc.copy(stateDir, sourceID)
+			if err != nil {
+				t.Fatalf("copy session: %v", err)
 			}
-			if after := sessionArtifactNames(t, stateDir); after != before {
-				t.Fatalf("session artifacts changed:\nbefore:\n%s\nafter:\n%s", before, after)
+
+			source, _ := restoreSavedSession(t, stateDir, sourceID)
+			if wake, _, pending := attentionRailState(source); !wake || pending != 1 {
+				t.Errorf("restarted source: wake %t with %d pending, want its report to wake it", wake, pending)
+			}
+
+			copied, adapter := restoreSavedSession(t, stateDir, copyID)
+			if wake, _, pending := attentionRailState(copied); wake || pending != 0 || copied.sessionWorkPending() {
+				t.Errorf("restored copy: wake %t with %d pending, want nothing to start a turn", wake, pending)
+			}
+			if _, err := copied.ProcessInput(t.Context(), "a question of my own", nil); err != nil {
+				t.Fatalf("process the person's message: %v", err)
+			}
+			if !slices.ContainsFunc(adapter.Requests(), func(req llm.Request) bool {
+				carries := func(text string) bool {
+					return slices.ContainsFunc(req.Messages, func(m llm.Message) bool { return strings.Contains(m.Text(), text) })
+				}
+				return carries("SOURCE_REPORT") && carries("a question of my own")
+			}) {
+				t.Error("no request carried the inherited report together with the person's message")
+			}
+
+			armOneRootAttention(t, copied, "dlg_own", "delegate:dlg_own/delivery/1")
+			if wake, _, pending := attentionRailState(copied); !wake || pending != 1 {
+				t.Errorf("copy's own report: wake %t with %d pending, want it to wake the copy", wake, pending)
+			}
+			copied.Close()
+			restarted, _ := restoreSavedSession(t, stateDir, copyID)
+			if wake, _, pending := attentionRailState(restarted); !wake || pending != 1 {
+				t.Errorf("restarted copy: wake %t with %d pending, want its own report alone to wake it", wake, pending)
 			}
 		})
 	}
-}
-
-// faultingForkDeps writes the child through the real transcript writer
-// wrapped in fault, and saves metadata for real unless failSave rejects it.
-func faultingForkDeps(fault *faultForkWriter, failSave func(schema.SessionMeta) error) forkSessionDeps {
-	deps := defaultForkDeps()
-	deps.newWriter = func(fs afero.Fs, path string, header transcript.Header) (forkTranscriptWriter, error) {
-		inner, err := transcript.NewWriterWithFS(fs, path, header)
-		if err != nil {
-			return nil, err
-		}
-		fault.forkTranscriptWriter = inner
-		return fault, nil
-	}
-	if failSave != nil {
-		deps.saveMeta = func(fs afero.Fs, stateDir string, meta schema.SessionMeta) error {
-			if err := failSave(meta); err != nil {
-				return err
-			}
-			return schema.SaveSessionMetaWithFS(fs, stateDir, meta)
-		}
-	}
-	return deps
 }

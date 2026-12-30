@@ -17,6 +17,8 @@ import (
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/conversation/branch"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/runetrim"
@@ -543,7 +545,7 @@ func buildRestoredSessionConfig(meta *schema.SessionMeta, restoreCfg *RestoreSes
 		cfg.ReasoningEffort = ""
 	}
 	cfg.LifetimeContext = restoreCfg.LifetimeContext
-	cfg.StateDir = canonicalStateDir(restoreCfg.StateDir)
+	cfg.StateDir = schema.CanonicalStateDir(restoreCfg.StateDir)
 	cfg.MCPOAuthStoreRoot = mcpauth.CleanStoreRoot(restoreCfg.MCPOAuthStoreRoot)
 	cfg.RendezvousDir = restoreCfg.RendezvousDir
 	cfg.PeerMessaging = restoreCfg.PeerMessaging
@@ -802,7 +804,7 @@ func (s *Session) restoreEnvironmentContext(meta *schema.SessionMeta, restoreCfg
 	// entries. Starting from zero also honors a compaction boundary: a retained
 	// post-compaction environment block is a full snapshot, while an absent one
 	// means the next turn must emit a fresh full block even if meta is stale.
-	restoredPrompt, ignoreLaunchBaseline := resolveEffectiveSavedSystemPrompt(
+	restoredPrompt, ignoreLaunchBaseline := branch.ResolveEffectiveSavedSystemPrompt(
 		func(id string) (schema.SessionMeta, error) {
 			return loadSessionMetaForRestore(*restoreCfg, s.stateDir, id)
 		},
@@ -1327,7 +1329,7 @@ func cacheReadPtr(n int64) *int {
 // (including pre-compaction entries) to promote code_workspace/head.json to the
 // latest committed Turn.CodeCalls workspace_gen_id on startup.
 func (s *Session) reconcileCodeWorkspaceFromTranscript(entries iter.Seq2[int, transcript.Entry]) {
-	lastGenID, lastManifest := latestCommittedWorkspaceFromTranscript(entries)
+	lastGenID, lastManifest := conversation.LatestCommittedWorkspace(entries)
 	if lastGenID == "" {
 		return
 	}

@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/htmlapps"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/conversation/branch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -77,7 +78,7 @@ func TestPublishHTMLToolAndForkPin(t *testing.T) {
 	}
 	entry := transcript.Entry{Turn: schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{Name: "display_html", ToolCallID: "call1", ToolState: json.RawMessage(result.Output)}}}})}
 	transcripttest.SeedTranscript(t, root, schema.SessionMeta{ID: parent}, entry.Turn)
-	if err := inheritHTMLDisplays(root, parent, child, []transcript.Entry{entry}, true); err != nil {
+	if err := branch.InheritHTMLDisplays(root, parent, child, []transcript.Entry{entry}, true); err != nil {
 		t.Fatal(err)
 	}
 	apps := filepath.Join(schema.SessionWorkDir(root, child), "apps")

@@ -33,7 +33,7 @@ func (s *Session) snapshotDelegateContextWithWorkspace() (delegateForkSnapshot, 
 		return delegateForkSnapshot{}, fmt.Errorf("fork delegate context: %w", err)
 	}
 	completed := completedDelegateContext(data.Entries)
-	activeGen, _ := latestCommittedWorkspaceFromTranscript(slices.All(completed))
+	activeGen, _ := conversation.LatestCommittedWorkspace(slices.All(completed))
 	return delegateForkSnapshot{
 		entries:            delegateConversationEntries(completed),
 		activeWorkspaceGen: activeGen,
@@ -100,7 +100,7 @@ func delegateConversationEntries(entries []transcript.Entry) []transcript.Entry 
 		// continuation handles. Those belong to its execution, not the child.
 		entry.Turn = schema.Turn{
 			Kind:                 t.Kind,
-			Authorship:           inheritedTranscriptAuthorship(t.Authorship),
+			Authorship:           conversation.InheritedTranscriptAuthorship(t.Authorship),
 			Message:              t.Message,
 			QuietYield:           t.QuietYield,
 			QuietCompanion:       t.QuietCompanion,

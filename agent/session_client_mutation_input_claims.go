@@ -122,7 +122,7 @@ func HeadlessSteeringTurn(steer HeadlessSteeringInput, owningTurnID string) sche
 			ids = []string{"client:" + steer.ClientMutationID}
 		}
 		turn.ConversationInputIDs = ids
-		turn.Authorship = humanTranscriptAuthorship()
+		turn.Authorship = conversation.HumanTranscriptAuthorship()
 	}
 	return turn
 }

@@ -228,24 +228,6 @@ func reconcileSkillCompactionReceipts(entries iter.Seq2[int, transcript.Entry], 
 	reconcileSkillDeliveryNotifications(entries, snapshot, sessionID)
 }
 
-// latestCommittedWorkspaceFromTranscript scans ALL raw decoded transcript
-// entries (including pre-compaction entries that ResumeHistory discards) to
-// recover the latest committed code_workspace generation ID and its compact
-// L2 variable manifest from Turn.CodeCalls.
-func latestCommittedWorkspaceFromTranscript(entries iter.Seq2[int, transcript.Entry]) (genID, manifest string) {
-	for _, entry := range entries {
-		for _, cc := range entry.Turn.CodeCalls.Slice() {
-			if cc.WorkspaceGenID != "" {
-				genID = cc.WorkspaceGenID
-				if cc.WorkspaceManifest != "" {
-					manifest = cc.WorkspaceManifest
-				}
-			}
-		}
-	}
-	return genID, manifest
-}
-
 // reconcileSkillDeliveryNotifications applies the typed delivery outcomes the
 // durable transcript already records to the snapshot's pending obligations. It
 // is the delivery half of the same crash / failed-save reconciliation as the

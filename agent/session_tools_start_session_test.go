@@ -8,8 +8,10 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"primeradiant.com/evener/agent/internal/conversation/branch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -331,7 +333,7 @@ func TestStartSessionPromptSectionGatedByRootGrant(t *testing.T) {
 
 func TestSpawningGrantClearedForForkAsideAndPromptInheritance(t *testing.T) {
 	t.Parallel()
-	stateDir, parentID := buildParentSession(t)
+	stateDir, parentID := transcripttest.BuildParentSession(t)
 	parentMeta := mustSessionMetaForTest(t, stateDir, parentID)
 	parentMeta.Config.SessionSpawning = true
 	if err := schema.SaveSessionMeta(stateDir, parentMeta); err != nil {
@@ -346,7 +348,7 @@ func TestSpawningGrantClearedForForkAsideAndPromptInheritance(t *testing.T) {
 	if forkMeta.Config.SessionSpawning {
 		t.Fatal("fork inherited the spawning grant")
 	}
-	if forkInheritsParentPrompt(parentMeta, forkMeta.Config, "") {
+	if branch.InheritsParentPrompt(parentMeta, forkMeta.Config, "") {
 		t.Fatal("fork inherits a spawning parent's prompt")
 	}
 

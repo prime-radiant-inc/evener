@@ -166,7 +166,7 @@ The hub also excludes delegates and sessions with memory disabled.
 An older root without that flag can still appear capable even
 when its profile removed a save tool. Check the running session.
 
-A [fork](../../agent/fork.go) starts with the child's memory
+A [fork](../../agent/internal/conversation/branch/fork.go) starts with the child's memory
 setting and inherits a recorded restriction from a root parent.
 It skips a delegate parent's restriction because the child starts
 as a root. The child's own registry determines its next save.

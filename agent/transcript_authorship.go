@@ -2,14 +2,11 @@ package agent
 
 import (
 	"primeradiant.com/evener/agent/activitybound"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/schema"
 )
 
 type internalTranscriptInputKey struct{}
-
-func humanTranscriptAuthorship() *schema.TranscriptAuthorship {
-	return &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorHuman}}
-}
 
 func turnActor(actor schema.SessionActor) *schema.SessionActor {
 	if actor == (schema.SessionActor{}) {
@@ -26,16 +23,7 @@ func setInputAuthor(turn *schema.Turn, actor schema.SessionActor) {
 		}}
 		return
 	}
-	turn.Authorship = humanTranscriptAuthorship()
-}
-
-func inheritedTranscriptAuthorship(a *schema.TranscriptAuthorship) *schema.TranscriptAuthorship {
-	cloned := a.Clone()
-	if cloned == nil {
-		cloned = &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorUnknown}}
-	}
-	cloned.Inherited = true
-	return cloned
+	turn.Authorship = conversation.HumanTranscriptAuthorship()
 }
 
 // Call before session/transcript leaf locks. The descriptor's physical store

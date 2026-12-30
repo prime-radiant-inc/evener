@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -183,7 +184,7 @@ func TestTranscriptAuthorshipNestedParent(t *testing.T) {
 	middleSub := root.getSub(middleResult.ChildSessionID)
 	middle := middleSub.sess
 	human := schema.NewTurn(schema.TurnUserInput, llm.User("nested-original-human"))
-	human.Authorship = humanTranscriptAuthorship()
+	human.Authorship = conversation.HumanTranscriptAuthorship()
 	middle.recordTurn(human, human)
 	answer := schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "nested-original-answer"}, {Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "nested-original-thought"}}}})
 	answer.Authorship = &schema.TranscriptAuthorship{Author: middle.transcriptAuthor()}
@@ -387,10 +388,10 @@ func TestTranscriptAuthorshipForkCopiesKnown(t *testing.T) {
 	t.Parallel()
 	root, client, _ := newDelegateResourceBootstrapSession(t)
 	human := schema.NewTurn(schema.TurnUserInput, llm.User("original-human"))
-	human.Authorship = humanTranscriptAuthorship()
+	human.Authorship = conversation.HumanTranscriptAuthorship()
 	root.recordTurn(human, human)
 	note := schema.NewTurn(schema.TurnSteering, llm.User("fork-note-7f21"))
-	note.Authorship = humanTranscriptAuthorship()
+	note.Authorship = conversation.HumanTranscriptAuthorship()
 	note.SteeringSource, note.SteeringKind = "user", "human-note"
 	root.recordTurn(note, note)
 	assertNotes := func(entries []transcript.Entry, want int) {

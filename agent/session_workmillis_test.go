@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -357,7 +358,7 @@ func TestRestoreThenTurnAutosaveKeepsPriorTotals(t *testing.T) {
 // to avoid duplicating that fixture.
 func TestForkStartsMetricsAtZero(t *testing.T) {
 	t.Parallel()
-	stateDir, parentID := buildParentSession(t)
+	stateDir, parentID := transcripttest.BuildParentSession(t)
 
 	// Give the parent non-zero metrics before forking, so a bug that copied
 	// them into the child would be caught rather than passing vacuously.

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/spf13/afero"
+	"primeradiant.com/evener/agent/internal/conversation/branch"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -94,7 +95,7 @@ func (c *delegateTreeController) nextIdleDelegateAttention() (string, string, bo
 }
 
 func asideSessionFS(fs afero.Fs, stateDir, parentID string) (string, error) {
-	return asideSessionFSWithConfig(fs, stateDir, parentID, nil)
+	return branch.Aside(fs, stateDir, parentID, nil, branch.Options{})
 }
 
 func jobWatchTool(s *Session, args map[string]any, maxChars int) (any, error) {
