@@ -1,5 +1,7 @@
 # Sidebar watches: design exploration
 
+> Historical record. Use [Harbor](../design-system.md) and the [running examples](../README.md#the-examples-are-the-running-app) for current work.
+
 Design-only exploration for surfacing **active watches** in the evener web UI.
 No production code is changed by this directory.
 

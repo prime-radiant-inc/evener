@@ -1,16 +1,15 @@
 # Shared notes
 
-The Notes panel contains your note and the agent's note.
-
-On desktop and mobile web, open **Overview → About** to read or edit shared notes.
+In a browser, open **Overview → About**. Edit **Notes** and read
+**From the agent** when the agent has left a note. The transcript
+keeps saved messages and [updates](#transcript-updates). The editor
+lives in About. A goal has its own explicit save action.
 
 Both notes are whiteboards: short texts that keep their line breaks. When a
 note is saved, the server removes terminal control characters, turns `\r\n` and
 `\r` into newlines, collapses spaces within each line, drops blank lines at the
 start and end, keeps at most one blank line in a row, and limits the note to
-1000 characters, without leaving a space or line break at the end. The web
-Notes panel and the phone's Notes & links sheet show the saved lines as
-written.
+1000 characters, without leaving a space or line break at the end. About in the browser and the native app show the saved lines as written.
 Link labels are single-line, so their line breaks become spaces.
 
 The session publishes both notes and the link list as [one saved snapshot](../../agent/internal/notes/state.go).
@@ -50,11 +49,13 @@ refuse top-level navigation from an `http(s)` page to `file://`; a file link
 outside those roots is refused, and so is one whose path cannot be resolved,
 such as a broken symlink. A file that does not exist yet can still be linked.
 
-Editing your note changes a shared draft for that session. Multiple open panels show the same draft. Leaving the editor schedules a save **10 seconds later**; focusing any editor for the same session cancels that delay. Saving also notifies the agent and may wake an idle agent.
-
-The expanded panel collapses from its header, from **Escape** while focus is inside it, or by pressing anywhere else in the pane. A press on the other notes panel for the same conversation leaves both open, and a selection dragged out of the panel does not collapse it. Escape closes without leaving the field, so it saves nothing; pressing elsewhere means you left the field, so the scheduled save below still runs.
-
-Closing a panel without leaving the field does not save. The draft remains available when you reopen it in the same browser session. If you already left the field, its scheduled save survives closing the panel.
+The browser keeps one draft per session. Leaving the note field schedules a
+save **10 seconds later**. Refocusing an editor for that session cancels the
+delay. Saving notifies the agent and can wake it. If you close Overview or
+switch sessions while the editor still has focus, the browser keeps the
+draft in memory. That action schedules no save and does not wake the agent.
+Closing Overview after leaving the field keeps the scheduled save. Check
+the saved note before leaving the browser.
 
 A saved response only acknowledges the draft that was submitted. Typing while an earlier save is pending cannot be overwritten by that response. Notes preserve whitespace and Unicode exactly as returned by the server.
 
@@ -68,24 +69,23 @@ A waiting save belongs to the conversation and the note it fell due against. If 
 
 The panel's error gives the hub's own reason when it refused the save. A failure in the browser itself is reported without its technical text.
 
-While a session cannot take notes, its panel is read-only: it continues to show saved notes, and a draft that differs from your saved note stays readable in its place, with the error if its save failed. The collapsed summary follows the same rule. A draft with every word removed leaves the saved note in view. When the session takes notes again, the editor returns with the same draft. Links live in the Overview sidebar's Links tab.
+While a session cannot take notes, its panel is read-only: it continues to show saved notes, and a draft that differs from your saved note stays readable in its place, with the error if its save failed. A draft with every word removed leaves the saved note in view. When the session takes notes again, the editor returns with the same draft. Links live in the Overview sidebar's Links tab.
 
 ## Transcript updates
 
-Web and native render internal `notes-context` snapshots as **Shared notes updated**.
-Conversation hides them even with System events enabled. At other levels, the
+The browser labels a `notes-context` snapshot **Shared notes updated**.
+The [native transcript](../../ios/Packages/EvenerUI/Sources/EvenerUI/Transcript/NoticeWords.swift)
+calls it **Notes given to the agent**. Chat hides these snapshots even
+with System events enabled. At other levels, the
 System events setting controls visibility. Failed or interrupted turns never
 bring a hidden snapshot back.
 
 Snapshots start folded at every level, including Activity and Full. Opening one
 shows its complete literal text, preserving the shared-notes framing, whitespace
-and links. Each client remembers explicit expansion by session and item through
-remounts. Native keeps list-row text bounded and reads the complete snapshot from
-retained canonical turns only when expanded. If the canonical lookup misses,
-native preserves the available row text. Web keeps snapshots separate from
+and links. The browser remembers expansion by session and item through
+remounts. It keeps snapshots separate from
 grouped lifecycle notices. Your saved note messages remain visible at every level,
-and the Notes panel stays available
-independently of transcript display settings.
+and the web editor remains available in **Overview → About** at every display level.
 
 The agent's own whiteboard updates (`notes_agent_set`) are ordinary tool steps.
 On the web, opening one leads with the saved note as written, with its line
@@ -97,23 +97,13 @@ row and has no body unless one of those blocks renders - or the registry's
 repetition nudge does. A repeated identical update still shows that nudge below
 the note, so the step never hides the diagnostic.
 
-A call whose note is unknown and which has nothing else to show (no differing
-intent, no leftover arguments, no output) paints the arguments it sent, so a
-failure after the call consumed its `note` still shows the note it asked to
-store - on the web and on the phone, from the one `agentNoteBody` decision
-(`appwire-client/typescript/housekeepingSteps.ts`). Neither surface paints
-that note as the whiteboard note; the row's own words and the error line say
-what happened.
+If the stored note is unknown and no other evidence is available, show
+the submitted arguments. A failed call leaves the previous note in place.
+The submitted note remains evidence of the attempt.
 
-The row's words follow the note the call left, by one rule the body and the
-words share (`noteLeft` in `appwire-client/typescript/housekeepingSteps.ts`):
-the stored note the result carried, else the `note` the call asked to store. A
-call that failed cleared nothing: one whose `note` the registry rejected
-(missing, or not a string) reads as an update and its body shows the offending
-argument, and one the registry rejected past that check, or that errored, keeps
-the tool's usual action however its arguments look, its body painting the
-arguments it sent (above). A row whose call's arguments are not retained reads
-the stored note the result carried, so a whiteboard the
-call emptied still reads as cleared - in the step's line and in a run's line, on
-the web and the phone alike. A run's line reads the step's own decision rather
-than deciding again.
+The browser takes both the row label and its body from
+[housekeepingSteps.ts](../../appwire-client/typescript/housekeepingSteps.ts).
+`noteLeft` prefers the stored result, then the requested note. Even if
+the arguments are unavailable, an empty stored result identifies a cleared
+note. A grouped run uses the same decision as the individual step.
+`agentNoteBody` selects the evidence to display.

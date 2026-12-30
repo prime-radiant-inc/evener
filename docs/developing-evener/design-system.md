@@ -1,24 +1,21 @@
-# Building hub web UI with the design system
+# Building web UI with Harbor
 
-How to build or change UI in the hub frontend (`cmd/evener-hub/frontend/src`)
-so it stays on the design system. The design law itself (why the palette,
-type, motion, and widget contracts are what they are) lives in
-[docs/web-ui/design-system.md](../web-ui/design-system.md); this page is the
-working procedure.
+Read the [Harbor design system](../web-ui/design-system.md) before changing
+the hub. This page covers implementation and verification. Keep the design
+rule in Harbor and the public API in TypeScript.
 
 ## Where the truth lives
 
-- **Palette:** `@evener/appwire-client/palette` (source:
-  `appwire-client/typescript/palette.ts`) is the one color source for the web
-  and the phone, and owns the shared OKLab mix. The web
-  declares those colors as custom properties in `src/styles/tokens.css`, in
-  both themes; `src/styles/token-contract.test.ts` fails when that file
-  drifts from the shared source. Non-color tokens (space, radius,
-  type size, z-index, shadow, motion duration) are declared in `tokens.css`
-  alone.
-- **Widgets:** `src/widgets/`, imported only through the barrel
-  `src/widgets/index.ts`. The props each widget accepts are listed in §3 of
-  the design-system spec and typed in each widget's `index.tsx`.
+- **Tokens.** [tokens.css](../../cmd/evener-hub/frontend/src/styles/tokens.css)
+  owns web colors, type, spacing, shape, depth and motion. Use semantic roles.
+  When a value changes, check the corresponding [exported palette](../../appwire-client/typescript/palette.ts)
+  and [documentation theme](../../docs-site/.vitepress/theme/style.css).
+  The [Swift design system](../../ios/design/README.md) owns native views.
+- **Widgets.** Choose from the [widget directory](../web-ui/design-system.md#widget-directory).
+  Import from `src/widgets/index.ts`. Follow the linked declarations for
+  current props. Use `SidebarTab` in Sessions and Overview, `Tabs` for an
+  ordinary tab panel, `RadioGroup` for a preference and `SegmentedControl`
+  for a change of view.
 - **Icons:** use the [action icon guide](../web-ui/design-system.md#action-icons)
   to choose the Lucide drawing, stroke and size. Use `currentColor`, keep the
   glyph decorative (`aria-hidden="true"`, `focusable="false"`) and name the
@@ -29,15 +26,11 @@ working procedure.
   `src/styles/railseat.module.css` owns the
   transcript's icon-rail seat. A stylesheet `composes:` these, one class per
   `composes` line, instead of restating the declarations.
-- **Motion:** [docs/web-ui/motion.md](../web-ui/motion.md) is the reference for any
-  animation or transition. Compose a recipe from `src/styles/motion.module.css`, take
-  durations and easings from the tokens, and gate movement behind reduced motion;
-  `src/styles/motion.contract.test.ts` fails a stylesheet that breaks the rules.
-- **Galleries:** run the frontend dev server (`npm run dev` in
-  `cmd/evener-hub/frontend`) and open `/dev/widgets` (every widget, every
-  state, both themes), `/dev/surfaces` (composed surfaces), `/dev/type`
-  (the type ramp), and `/dev/composer-responsive` (real session transcripts
-  and composers at phone, tablet, and desktop widths). They exist only in dev builds.
+- **Motion.** Follow the [motion recipes](../web-ui/motion.md) for timing,
+  keyboard focus, cancellation and reduced motion.
+- **Examples.** Open the [development galleries](../web-ui/README.md#the-examples-are-the-running-app)
+  and the screen that uses the control. Check keyboard and pointer operation
+  before and after changing the available width.
 
 ## The rules
 
@@ -61,19 +54,17 @@ working procedure.
    different in your context, that is a widget change (below), not a local
    override. Layout around a widget (grid placement, gaps, alignment) is
    yours; the widget's own box is not.
-4. **Tokens only.** Write `var(--name)` for every color, space, radius,
-   font size, weight, z-index, shadow, and duration. Color literals fail CI
-   (`src/styles/token-contract.test.ts`). Each attention hue
-   (`--attention`, `--alive`, `--danger`, `--accent`) has exactly one
-   meaning; using one outside its meaning is a bug.
+4. **Tokens only.** Use `var(--name)` for color, space, radius, type,
+   weight, z-index, shadow and duration. Keep intent regular. Share blue
+   across attention, activity and selection, with distinct labels or shapes.
+   Use danger ink for destructive actions and genuine failures.
 5. **Use the right widget for the state.** Loading is `Skeleton` or
    `Loader`, not an `EmptyState` titled "Loading…". Destructive
    confirmation is `ConfirmDialog`, not a hand-built dialog.
-6. **Session and agent status is always `StatusDot`.** Its labels (Idle,
-   Working, Needs you, Failed, Ended) are the one status vocabulary; text
-   naming a session's state uses `STATUS_LABEL`. Do not hand-roll a status
-   dot or spinner: StatusDot's `working` state already carries the activity
-   motion, gated by reduced motion.
+6. **Show a status once.** Use `StatusDot` or `SubagentDot` where a mark
+   adds information. Omit it when it duplicates the live section heading.
+   Include a readable label or accessible name. Keep separate failure signals
+   and respect reduced motion.
 
 ## When no widget fits
 
@@ -98,12 +89,10 @@ locked and documented, so changing it is a design decision.
 A widget is `src/widgets/<name>/` holding `index.tsx`, `<name>.module.css`,
 and `<name>.test.tsx`. Every widget change lands with all of:
 
-- the barrel export in `src/widgets/index.ts`;
-- a gallery section `src/dev/gallery-sections/<name>.tsx` showing every
-  documented state (`src/dev/WidgetGallery.test.tsx` fails if a widget has
-  none);
-- its row in §3 of [docs/web-ui/design-system.md](../web-ui/design-system.md),
-  updated to the shipped props;
+- a public export in `src/widgets/index.ts`,
+- live examples of the new states under `src/dev/gallery-sections/` in both themes,
+- a [directory entry](../web-ui/design-system.md#widget-directory) for a new export
+  and a change to the owning usage rule where needed,
 - tests that drive the widget through its role and accessible name.
 
 A widget that portals, measures against the viewport, or listens on
@@ -114,20 +103,16 @@ each render/effect with `ownerDocumentOf`/`ownerWindowOf` from
 `src/widgets/internal/documentRealm.ts` (internal, not barrelled), and compare
 `nodeType` (`1` element, `9` document) rather than cross-realm `instanceof`.
 
-`Button` is the exemplar for file layout, CSS, and test style. A widget that
-sets one of the attention hues must be on the token-contract allowlist; see
-the comment above `SEMANTIC_USE_ALLOWLIST` in `token-contract.test.ts`.
-
 ## Checking your work
 
-- `node scripts/ds-audit.mjs` (from `cmd/evener-hub/frontend`) reports raw
-  controls and re-implemented widget classes outside `src/widgets`, plus
-  literal values that bypass tokens. `--files bypass` lists the sites. A
-  change should never raise these counts.
-- `make test-web` runs the token contract, the gallery completeness test,
-  typecheck, and Biome.
-- Look at your change in `/dev/widgets` or the real pane in both themes.
-
-[docs/web-ui/widget-adoption-catalog-2026-10-11.md](../web-ui/widget-adoption-catalog-2026-10-11.md)
-records every site that bypassed the widget library as of that date, with
-the planned fix for each.
+1. Run `node scripts/ds-audit.mjs` from `cmd/evener-hub/frontend`. Compare the
+   result before and after. Use `--files bypass` to find candidate raw controls
+   and widget lookalikes. Inspect each result. A literal zero, a custom property
+   set at runtime or a class name alone cannot establish a defect.
+2. Run the relevant [frontend gates](frontend-gates.md). `make test-web`
+   includes typechecking, Biome and unit tests. Gallery discovery compares
+   directories with sections. Review additional exports and states explicitly.
+3. Use [Harbor’s visual checklist](../web-ui/design-system.md#review-before-shipping)
+   to verify color contrast, wrapping, depth, focus visibility and reduced motion
+   in the running app. Include the relevant screenshots in the change description.
+   Keep [automated coverage](web-testing.md) focused on behavior.

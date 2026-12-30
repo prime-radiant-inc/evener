@@ -1,4 +1,4 @@
-# Editorial full-app preview
+# Harbor full-app fixture
 
 This development-only entry renders the **real AppShell, routing, stores, panes,
 transcript engine and widgets** against a deterministic `FakeClient` RPC boundary.
@@ -6,50 +6,43 @@ It is not a live hub or a provider execution test. Fixture sends and question an
 stay in this browser's in-memory client; reload resets fixture session data. Real
 browser-local preferences persist. Never enter credentials in this preview.
 
-## Launch from the integrated deliverable worktree
+## Launch locally
+
+This fixture requires a local dependency install. Its Vite config rejects
+a symlinked frontend `node_modules` even when the regular preflight accepts
+it. If yours is linked, use a separate checkout with no linked install.
+Run the [frontend preflight](../developing-evener/frontend-gates.md#preflight-scripts-and-symlinked-node_modules)
+there or run `npm ci` in that checkout’s frontend directory. Never run
+`npm ci` through a symlink. From the repository root run
 
 ```sh
 cd cmd/evener-hub/frontend
-npm ci
-./node_modules/.bin/vite --config scripts/editorial-preview.vite.config.mjs \
-  --host 0.0.0.0 --port 5197 --strictPort --clearScreen false
+./node_modules/.bin/vite --config scripts/editorial-preview.vite.config.mjs --host 127.0.0.1 --port 5197 --strictPort
 ```
 
-Check that 5197 is free before launch; `--strictPort` fails rather than changing the
-URL. Parent owns the final detached process, launch log, listener/PID verification
-and teardown of its obsolete preview. Expected landing URL: **http://m5:5197/**.
-A phone may use the same host/port.
+Open `http://127.0.0.1:5197/`. Use the root route. Reloading a fixture route
+restores the scripted data. Stop the server when finished. The isolated
+configuration removes the inherited proxy and denies hub endpoints.
 
-The dedicated Vite config explicitly removes the **resolved** inherited proxy,
-limits filesystem serving to this frontend (including its own `npm ci` install),
-allows `m5`, and denies hub endpoints. App-route reloads load the fixture entry.
-`/index.html` is still the real router's NotFound route; “Go home” recovers. No
-production router was changed. Vite 8 retains its same-origin root development
-WebSocket with HMR updates disabled; this is not `/rpc` or a hub connection.
+## Review the running interface
 
-## Actual-UI panel tasks
-
-Use a private browser profile. Compare light/dark, M/XL text, 360/390px phones,
+Use a private browser profile. Compare light/dark, M/XL text, 320/390px phones,
 wide desktop and a narrow desktop split. Theme/font controls are at
 `/settings/theme`; choose them normally, then reload to check persistence.
 
 | Role | Route and concrete tasks | Source coverage |
 |---|---|---|
-| Phone workflow | `/`; use Sessions drawer/rail to open **Editorial fixture parent**, type a fixture-only message and Send; open **Editorial fixture question**, choose Tool evidence and Send answers; return to parent. | AppShell, StackHost, rail, real Composer and AskDock; scripted reflected mutation receipt + authored reply + navigation invalidation. |
-| Tool evidence/failure | `/s/local%3Aeditorial-parent`; distinguish completed/failed/in-progress shell rows. Disclose **Reading long native source evidence**: first disclose action if hidden, then activate the action-line chevron to open native numbered output. Click **Show 60 earlier lines** to expose the long line 31, then scroll the real transcript to inspect its wrapping without losing adjacent controls. | ToolRow's action/body disclosures plus CodeBlock's retained-tail disclosure; real shell and numbered source renderers; long retained source wraps within its code block; failure remains expanded. |
-| Collaborators | Parent; compare **Idle · reported**, **Running** with a previous authored report, and **Status unavailable**. Use independent **Open transcript**, inspect the distinct child content, then Back/parent rail. Also open **Editorial fixture child** directly from rail. | Owning stable diagnostics projections deliberately disagree with old launch receipts. Distinct child/ref snapshots; real read-only Transcript and session navigation. No launch receipt supplies current state. |
+| Phone workflow | `/`; use Sessions drawer/rail to open **Editorial fixture parent**, type a fixture-only message and Send; open **Editorial fixture question**, choose Tool evidence and Send answer; return to parent. | AppShell, StackHost, rail, real Composer and AskDock; scripted reflected mutation receipt + authored reply + navigation invalidation. |
+| Tool evidence/failure | `/s/local%3Aeditorial-parent`; distinguish completed/failed/in-progress shell rows. Disclose **Reading long native source evidence**: first disclose action if hidden, then activate the action-line chevron to open native numbered output. Click **Show 60 earlier lines** to expose the long line 31, then scroll the real transcript to inspect its wrapping without losing adjacent controls. | ToolRow's action/body disclosures plus CodeBlock's retained-tail disclosure; real shell and numbered source renderers; long retained source wraps within its code block; disclosure follows the selected display level and explicit reader choice. A nonzero shell exit alone gets no inline failure mark. |
+| Collaborators | Parent; compare a settled report, an active child with an earlier report, and a child whose state is unavailable. Expand the row for details. Use independent **Open transcript**, inspect the distinct child content, then Back/parent rail. Also open **Editorial fixture child** directly from rail. | Owning stable diagnostics projections deliberately disagree with old launch receipts. Distinct child/ref snapshots; real read-only Transcript and session navigation. No launch receipt supplies current state. |
 | Nested collaborators | At `/s/local%3Aeditorial-parent`, use **Open transcript** on **Inspect the independent child transcript**, then on **Inspect editorial-grandchild independently**. Check grandchild-authored evidence, no composer, and Back to the immediate child. Separately load `/s/local%3Aeditorial-child` and repeat; from grandchild open **Inspect editorial-great-grandchild independently**, then Back to grandchild. Reopen a descendant, open Sessions, and select **Editorial fixture resumed**: the explicit new route must win. | Real trusted-pointer Open/Back/new-route automation; exact target and read-only focus, original parent stays main, immediate parent retained, no intermediate location prefetch or workspace mutation. Six distinct snapshots, truthful immediate-parent and top-level-owner navigation. Inline collaborator reports can legitimately show descendant prose before opening; inspect the transcript's own authored message, not just matching body text. |
 | Settings/keyboard | `/settings/theme` and `/settings/credentials`; change preferences/reload, open **Connect provider**, select **Anthropic** and submit empty endpoint to see validation, Escape and verify trigger focus. Do not save credentials or test a provider. In parent, focus Session actions, Enter, Escape; open Overview (About/Tasks tabs). | Real settings sections, provider connection dialog, Menu/Dialog, preference persistence, actual Overview tabs. |
 
-The read-only child workflow and all geometry assertions are acceptance checks,
-not implied endorsements. Consult the task-4 report for current gate results and
-any remaining production findings before using this as a reviewed preview.
-
-For the three hands-on panel roles: **phone workflow** owns the phone row plus
-Send/answer and direct-child Open/Back; **tool/delegate** owns native evidence,
-lifecycle distinctions and both nested-route paths; **workspace/accessibility**
-owns keyboard/settings, actual Details/Tasks, and wide versus narrow
-pane comparison. Automation is not the still-separate hands-on panel endorsement.
+Use [Harbor’s review checklist](design-system.md#review-before-shipping)
+to compare the same states on a phone, a narrow split and a wide desktop.
+On desktop, check both sides of the 520 px pane threshold for speaker
+icons. Expand a step with a long path and make sure the page itself stays
+put. Check the final line above the composer with the keyboard open.
 
 ## Verification
 

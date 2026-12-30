@@ -1,5 +1,7 @@
 # Hub web UI component reuse plan
 
+> Historical record. Use [Harbor](design-system.md) and the [running examples](README.md#the-examples-are-the-running-app) for current work.
+
 Status: Jesse answered the nine decision cards and the fourteen-item override on 2026-11-25; every decision and override is built except `W1-F18` (kept as is). Two hundred twenty-three findings have shipped 2026-11-22 through 2026-11-25 across 137 reuse PRs; two were disproved, thirty-nine are settled outside the tables, and 36 remain (no High, `P5-F06` and the `Y1-F01` remainder at Medium, 34 Low). The shipped ledger, the settled list, the decisions record, and those 36 rows are tracked in `docs/web-ui/component-reuse-unfixed-findings-2026-11.md`.
 Base: `347036b94b`.
 Scope: `cmd/evener-hub/frontend/src` (production and dev UI source), plus the shared widget and style layers it composes.

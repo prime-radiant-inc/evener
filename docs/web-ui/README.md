@@ -1,70 +1,39 @@
-# Evener Web Hub — UI/UX
+# Web hub guide
 
-Design documentation for the web hub (`cmd/evener-hub`).
+[Harbor](design-system.md) is the web design system. Start there for interaction,
+appearance, component choice and review. This guide describes how the pieces work
+together in the running hub.
 
-## Current
-
-- [Harbor design system](harbor-design-system.md) covers layout and interaction across screen sizes.
-- [Message recovery](../product/message-recovery.md) covers offline
-  queue controls, [automatic and explicit restoration](../product/message-recovery.md#browser-seat-and-selection-ownership),
-  [reconnect scheduling](../product/message-recovery.md#how-the-browser-schedules-recovery),
-  and races with Stop.
-- **[Session activity](../product/session-activity.md)** — ownership of scoped
-  delegate, shell-job and watch reads, compact navigation, pagination and shared
-  recovery. Use this contract when changing activity surfaces or subscriptions.
-- **[design-system.md](design-system.md)** — the authoritative design law, starting with
-  the [editorial-instrument rationale](design-system.md#design-model-an-editorial-instrument):
-  conversation for understanding, evidence for verification and controls for intervention.
-  It records behavioral consequences, tradeoffs and review questions, then tokens,
-  the editorial system (cool neutral paper/ink with an indigo accent, serif reading, a flat
-  frame with rounded, quietly raised objects), inline tool/delegate
-  grammar and provenance, source coverage, type, space, motion, the cadence instrument,
-  the widget library under `cmd/evener-hub/frontend/src/widgets/`, and the
-  [cross-platform shell navigation contract](design-system.md#13-cross-platform-shell-navigation-and-chrome).
-- **[iPhone Duo layouts](../design/mobile/iphone-duo.md)** — Duo cover, inner
-  portrait, and inner landscape chrome, edge-toolbar slot order, and iOS Home
-  Screen standalone viewport support.
-- **[motion.md](motion.md)** — how the web hub moves and why: the four jobs motion may do,
-  the six recipes with their tokens, reveals, the three continuous animations, scrolling,
-  and the checklist for adding an animation. The reference behind design-system.md §5.
-- **[decisions.md](decisions.md)** — historical choices from the 2026-06 visual
-  brainstorm onward, with point-in-time source verdicts. Read this before changing a
-  transcript or navigator behaviour: it distinguishes a reasoned departure from
-  a regression, and several apparent regressions are neither.
-- **[ux-plan-2026-07.md](ux-plan-2026-07.md)** — the five-participant study of
-  the SPA against the old server-rendered build, and the plan that came out of
-  it. Cited from live source comments.
-- **[typography-spacing-critique-2026-09-06.md](typography-spacing-critique-2026-09-06.md)** —
-  measured critique of type scale, measure, rhythm and balance on desktop and
-  phone. The ramp, measure and rhythm work landed; the current editorial system
-  supersedes its two-face premise. See the canonical guide for shipped values.
-- **[keybindings.md](keybindings.md)** — the keybindings dispatcher: registry,
-  scope stack, precedence layers, per-binding policy flags, and how to
-  register an action or a chord, the shipped default binding map (including
-  the Phase 3 navigation chords and the AskDock keyboard contract), plus the
-  hub-persisted override sync (payload contract, validation split, failure
-  posture).
-- **[parity/](parity/)** — the behaviour-parity checklists the React rewrite was
-  graded against, mined from the legacy hub before it was deleted. The code they
-  cite is gone, so their `path:line` citations no longer resolve; they survive
-  because live source comments cite *them* for why a behaviour is the
-  way it is, and every wave plan used them as its acceptance floor.
-- **[specs/](specs/)** — dated, point-in-time designs and surveys (multi-pane
-  workspace, observer auto-open, transcript density, steering ghost,
-  keybinding system). The multi-pane one is still named as source of truth by
-  its implementation plan.
+| Work | Reference |
+| --- | --- |
+| Change a shared control | [Contributor procedure](../developing-evener/design-system.md) and [widget directory](design-system.md#widget-directory) |
+| Check a change | [Galleries](#the-examples-are-the-running-app), [full-app fixture](editorial-preview.md), [browser testing](../developing-evener/web-testing.md) |
+| Navigate the workspace | [Sessions](#sessions-and-global-search), [Find](#find-in-session), [Overview](#session-overview), [shortcuts](keybindings.md) |
+| Preserve a reader or draft | [Reading position](#transcript-reading-position), [message recovery](../product/message-recovery.md), [motion](motion.md) |
+| Inspect shared work | [Notes](shared-notes.md), [session activity](../product/session-activity.md), [attention navigation](../product/attention-navigation.md) |
+| Work on the native iPhone app | [Swift design system](../../ios/design/README.md) and [iPhone guide](../native-app.md) |
 
 ## Rail working indicator and row summaries
 
-A rail row spins its StatusDot's `--alive` ring while its turn is active, while
-a background shell job still runs (`running_job_count` above zero, which keeps
-an idle session spinning between turns), or while a top-level row's live tally
-contains a running subagent.
-Failed is red; a pending question, approval, or restart need outranks work and
-shows the amber Needs-you dot, and a warning yields to work unless it also
-carries a question. A Live row uses the three-line reading target on every
-layout: title, its `RailWhy` status line, then quiet metadata with the age once,
-the actual project name, and any host cue. `RailWhy` names a usage-limit wait first.
+**All** includes live sessions, pinned groups and projects or hosts. A status
+filter shows matching live sessions. A host heading names the host once.
+New session floats over the lower-right corner of the list. Scroll the final
+row above the button to reach its menu. In an installed web app, a drawer
+with a [free side edge](design-system.md#shell-navigation) puts New session there.
+
+**Automatic** shows compact rows on desktop or with a fine hover pointer
+and three lines on touch layouts. Choose a different style in Appearance.
+Compact rows put host before age and project below it. A three-line row puts
+project, host and age together beneath the activity. Local rows omit the host.
+
+A connected turn, a running shell job or an active child can keep a row
+working. A section heading already identifies its members. Omit the repeated
+dot in Needs you and the repeated spinner in Working. Put a distinct signal,
+including a failed state, beside the intent. Use the same regular-weight
+neutral intent text throughout. See [session navigation](design-system.md#session-navigation)
+for interaction states and typography.
+
+`RailWhy` names a usage-limit wait first.
 For working rows it checks running subagents, quiet or stuck hints,
 the root's latest tool intent, then the running job's intent or
 command. Without a fresh [pulse](../product/pulse-meter.md) the row
@@ -205,7 +174,7 @@ Wait for confirmation before relying on a draft. **Retry** after a
 read failure fetches the defaults. **Retry** on a failed save can send
 the proposed change again.
 
-A local view takes precedence. **Use the shared default** clears only
+A local view takes precedence. **Use shared default** clears only
 that layout's browser override. Editing a shared default preserves
 existing overrides. The independent **Open at unread replies** switch
 belongs to this browser and works even without hub support for defaults.
@@ -214,8 +183,9 @@ Thinking is intent-level content: Chat omits reasoning rows. At Intent and
 above, live and settled thinking render as unfoldable disclosures. Compact
 rows use the shared icon rail and UI-size summary type when Reasoning is off;
 Full retains the richer reasoning presentation. At Intent, thoughts between
-adjacent calls sit inside the action group and fold with it, while the group
-still counts only calls and a thought with no call stays on its own. "Thinking
+adjacent calls sit inside the group and fold with it. Calls and system
+steering count as steps. A thought adds no step and can stand alone.
+"Thinking
 open by default" controls their initial state, with an explicit reader choice
 taking precedence. Broken-turn thoughts above Chat follow the same disclosure
 and keep their neutral summary label.
@@ -234,18 +204,17 @@ Inside the iPhone app, Settings → Notifications also controls this phone’s
 failure alerts, questions and approvals, holding alerts while reading or typing,
 and haptics. The phone supplies the saved values and applies changes across hubs.
 
-Notifications shows Loud for only when sound or desktop notifications are enabled.
-Hiding that control preserves its selection. Browser tab indicator is independent
-of those channels. The desktop switch records a browser-local preference, not a
-promise that the browser can deliver notifications. Inline status explains blocked
-or unsupported notifications; toggling on preserves the preference in those cases
-but warns that delivery is unavailable. A browser permission prompt appears only
-when enabling with an undecided permission. Denying or dismissing that prompt
-leaves the preference off; a rejected request also leaves it off and raises an
-inline alert with retry guidance. Other preferences remain usable while the browser
-prompt is pending. Resolved permission choices never trigger another prompt.
-To recover from a denial, allow notifications in the browser's site settings and
-reload. Unsupported browsers can use sound instead.
+In **Notifications**, **Alert for** appears when sound or desktop alerts are
+active. Hiding it preserves the selection. **Browser tab indicator** works
+independently.
+
+**Desktop notifications** stores a preference in this browser. With permission
+undecided, enabling it requests access. Denying, dismissing or failing that
+request leaves the preference off. Other controls work during the prompt.
+If notifications are blocked or unsupported, the switch is disabled. Grant
+permission in site settings and return to this tab. Evener checks again and
+resumes a saved preference unless you chose **Keep off**. Sound also works
+without desktop notifications.
 
 [Plugins](../../cmd/evener-hub/frontend/src/panes/settings/sections/marketplacesPlugins/index.tsx)
 opens on **Plugins** with an installed count. The selected host applies
@@ -319,14 +288,15 @@ history recovery remain owned by the existing reader and virtual viewport.
 
 ## Find in session
 
-Find searches the rendered conversation in a session pane or a cascade's active
-column. On desktop headers and single-pane `/thread/{ref}` share links, the
-magnifying-glass trigger opens `FindBar` directly; ordinary touch layouts route
-their session-header and edge-gutter `Search` trigger to the command palette in
-`searchFirst` mode (see
-[Command surfaces](design-system.md#9-command-surfaces-palette-vs-composer) for
-selection rules, inline older-history paging, and `FindBar` handoff). Find also
-opens from ⌘F / Ctrl+F while that conversation holds the keyboard, from `/find`
+Use the Sessions magnifier or Cmd/Ctrl+K for commands, sessions and
+matches in the focused conversation. The magnifier prioritizes matches
+in that conversation. The keyboard palette favors an exact command.
+On a touch screen, close the drawer and open **Search** from the
+conversation header or [free side edge](design-system.md#shell-navigation).
+
+For a local search, focus the conversation or cascade column and press
+Cmd/Ctrl+F. Standalone `/thread/{ref}` links have a direct **Find in
+session** control. You can also reach Find from `/find`
 in the composer, from the command palette's **In session** results or **Find in
 session** header action, and from **Find in session…** in embedded cascade
 column menus (ordinary session composers omit Find from `Session actions` at
@@ -354,7 +324,7 @@ session command.
   projection (`src/shell/palette/search.ts`), including reasoning summaries
   only when the active display mode shows them (raw reasoning traces are never
   searched), and pages older history inline before handing landable hits off to
-  `FindBar` (see [Command surfaces](design-system.md#9-command-surfaces-palette-vs-composer)).
+  `FindBar` (see [Command surfaces](design-system.md#command-surfaces)).
   A listed row Find cannot land on closes the palette without opening Find.
 - **Order.** Typing lands on the newest loaded match. Enter or the up control
   steps older; Shift+Enter or the down control steps newer. The position counts
@@ -591,12 +561,12 @@ If none qualify it focuses the list itself. Escape returns focus to More.
 Scrolling inside the list keeps it open. Outside clicks, outer scrolling,
 and resizing dismiss it without forcing focus back to More.
 
-Needs you floats above the input with clearance at the end of the transcript.
-It shares the desktop work row when a task or goal is visible. On desktop
-it stays in the main conversation. On phones it follows the visible
-conversation and disappears in the agent inspector. A pending question,
-approval or permission request hides it until the decision is resolved.
-New Content floats independently over the transcript.
+On desktop, **Needs you** stays beside the task and goal above the composer.
+Its place stays stable when a task finishes. On phones it floats above the input
+with clearance at the end of the transcript. It follows the visible conversation
+and disappears in the agent inspector. A pending question, approval or
+permission request hides it until the decision is resolved. The down arrow
+floats separately over the transcript and returns to the latest message.
 
 The control appears for an available successor. It can also appear
 when the controller can request a page and either the queue reports
@@ -640,23 +610,29 @@ select and focuses its pane first.
 
 | Tab | What to look for |
 | --- | --- |
-| About | Check the goal, usage, workspace, session, and launch settings. **Usage** shows tokens used against the model's context window, or the configured auto-compact threshold when set, with percentage and remaining headroom; a `~` on the window marks an assumed window, and ended sessions omit the meter. Where goal editing is available, choose **Set goal** for a new goal, **Save** for an edit, or **Clear** to remove it. Leaving the field won't save an edit. |
-| Links | Filter saved links, switch between Recent and Grouped, or open a local file beside the conversation. |
-| Agents | Compare active subagents with the total at every depth. Expand inactive branches for finished runs. |
+| About | Read [Notes](shared-notes.md) and **From the agent**, edit the goal, or inspect the session, workspace and launch settings. **Context window** shows usage against the model window or the configured auto-compact threshold. A `~` marks an estimate. Ended sessions omit the meter. |
+| Links | Browse by type in **Grouped**, switch to **Recent**, or filter the list. Use the title to open a link or a local file. |
+| Agents | Follow active branches of the original conversation. Expand inactive branches to see earlier runs. |
 | Jobs | Check running and total background jobs in this session. Expand completed jobs to find failures too. |
 | Watches | Compare armed watches with the total in this session. Expand a watch to check its conditions and deliveries. |
 | Tasks | Compare completed and cancelled tasks together with the session total. A task can have notes. Expand it to read them. |
 
+**Notes and goals save differently.** Leaving a note schedules a save after
+ten seconds. Saving can wake the agent. To add a goal, choose **Add a goal**
+and then **Set goal**. Use **Save** or **Clear** for an existing goal.
+Leaving the field alone does not save a goal.
+
 Scroll to fetch more agents, jobs, and watches. The totals can
 include rows you haven't loaded yet. Expand inactive agents to
-fetch older branches. If a session has four tasks, one done and
-one cancelled, **Tasks** shows `2/4`. It can show `0/0` before
-a task summary arrives.
+fetch older branches. Check a tab’s tooltip or accessible name for counts.
+For four tasks, one done and one cancelled, the **Tasks** tab shows a
+half-full progress bar. The desktop footer shows `2/4`. With no tasks
+it omits that button.
 
 `/tasks` toggles a separate Tasks pane. Saved Details panes still
 open. A checked cascade menu item closes that session's Overview.
 The rail action opens the requested session. See
-[sidebar sizing and placement](design-system.md#13-cross-platform-shell-navigation-and-chrome).
+[sidebar sizing and placement](design-system.md#shell-navigation).
 
 Phones use the same sidebar as a full-screen surface. Opening transfers focus
 inside after the menu closes, and Tab stays inside until dismissal. Closing
@@ -675,13 +651,13 @@ the address bar retains the parent URL on both phone and desktop.
 On desktop, choose **Agents** and select a direct child of the root.
 Its conversation opens beside the main pane. If you started in a
 secondary tab, the inspector can share that tab group. Select a
-grandchild to see both generations in the inspector. Each column
-scrolls separately. Earlier ancestors appear as narrow strips.
+grandchild to read its conversation. Each conversation keeps its scroll
+position. The original pane stays open.
 
-- Choose an ancestor's strip or its name in the footer to go back
-  to it. Use its counters to inspect work without leaving the
-  current branch. Selecting a different child there replaces the
-  rest of the path.
+- Choose a narrow strip to read another conversation in the chain.
+  The footer shows your level. In a detached or narrow inspector with
+  multiple conversations, choose a name from **Agent path** instead.
+  Selecting a different child replaces the rest of the path.
 - Before sending, check the name of the conversation above the
   message box. If Evener says the owning session still holds the
   child, go to the owner to request a follow-up.
@@ -733,55 +709,33 @@ the launch configuration.
 
 ## Directory fields
 
-All directory selection uses the [shared directory-picker contract](design-system.md#directory-selection-one-shared-interaction). Read it before adding or changing a path field; older plans and parity checklists describe retired interactions.
+All directory selection uses the [shared directory-picker contract](design-system.md#directory-selection). Read it before adding or changing a path field; older plans and parity checklists describe retired interactions.
 
 ## The examples are the running app
 
-There is no static example gallery to keep in sync. Run the dev server and open
-**`/dev/widgets`** — every widget, every documented state, in both themes,
-rendered from the real tokens. `src/dev/WidgetGallery.test.tsx` fails the build
-the day a widget has no section, so it cannot silently go stale.
+Run `npm run dev` from `cmd/evener-hub/frontend` and open one of these paths
+on the printed development URL. [App.tsx](../../cmd/evener-hub/frontend/src/App.tsx)
+registers these routes in development builds.
 
-**`/dev/type`** does the same for the type system itself: Inter operations, Source Serif 4
-reading (normal and italic), JetBrains Mono evidence, the size ramp, the
-three line-heights, the eyebrow recipe, the four rhythm steps and a paragraph
-at each measure, in both themes, so a ramp change is reviewed as a picture
-rather than a diff.
+| Path | What to check |
+| --- | --- |
+| `/dev/widgets` | A control in both themes. Try the Sessions filter and Overview versions of SidebarTab, then compare them with the inspector Tabs example. |
+| `/dev/type` | Sans UI and transcript prose, mono evidence, the activity size, four line heights, rhythm and both reading measures. |
+| `/dev/surfaces` | Controls together in a pane, including the rail, composer and transcript evidence. |
+| `/dev/composer-responsive` | A short and a wrapped draft at phone, tablet and desktop widths. Check the action inset and the default action. |
 
-**`/dev/surfaces`** renders real composite surfaces, including transcript evidence,
-for checking the implemented editorial system in context. The guide's
-[coverage summary](design-system.md#editorial-source-coverage) distinguishes direct
-transcript/shell/form/composer/ledger work from inherited shared surfaces.
-Source coverage is not browser acceptance. The guide's separate
-[acceptance snapshot](design-system.md#acceptance-and-limits) records the draft PR,
-automation, panel endorsements, pending native retest and preview refresh, and validation limits.
+The [gallery test](../../cmd/evener-hub/frontend/src/dev/WidgetGallery.test.tsx)
+matches widget directories to sections and exercises selected Sheet examples.
+A new export inside an existing directory still needs a deliberate review.
+Use the [Harbor checklist](design-system.md#review-before-shipping) on the
+real surface. The [full-app fixture](editorial-preview.md) uses in-memory
+data. Verify live delivery, reconnection and cross-tab recovery in a connected hub.
 
-The galleries are dev-only: `App.tsx` gates it behind `import.meta.env.DEV`, so a
-production build does not contain it and there is no link to it from the app.
+## Historical material
 
-## history/
-
-The 2026-06 visual brainstorm, and the planning docs for the hub that no longer
-exists.
-
-`history/mockups/` holds 23 topics, each rendering four labelled alternatives,
-plus `TARGETS.md` (what each topic set out to fix) and the tokens they were
-built on. `history/examples/` holds the golden reference screen, a hard-cases
-screen, the three explored visual directions, and the brief all three had to
-render.
-
-These remain historical evidence of interaction and hierarchy decisions;
-`decisions.md` names their specific gaps and the superseding editorial direction. They are not maintained, their tokens
-share two names with the live ones, and the app they were built against was
-deleted in `660376f78`.
-
-Older plan documents cite these files at their previous paths, without the
-`history/` prefix. Those documents are point-in-time records and were left
-unedited; the filenames are unchanged, so the paths still resolve by search.
-
-## Goal
-
-External-product polish for a power-user, dark-first agentic coding tool.
-Conversation-first, first-class subagents, honest liveness. The current rationale and
-tradeoffs live in the [design system](design-system.md#design-model-an-editorial-instrument);
-[decisions.md](decisions.md) preserves the original principles and their later departures.
+[Decisions](decisions.md), [research](research/), [early parity work](parity/),
+[proposals](specs/), [demo scripts](demo/), [watches explorations](sidebar-watches/),
+[mockups](mockups/) and [planning archives](history/) explain earlier decisions.
+The dated typography and reuse audits record what reviewers observed on their
+respective revisions. Use the [current design system](design-system.md) and
+the running app for acceptance.

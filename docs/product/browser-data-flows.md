@@ -53,7 +53,7 @@ flowchart LR
   pane identities, parameters, focus, slots and document bindings. `DockHost`
   restores layout from local storage. Dockview popouts share the workspace;
   new tabs boot their own. `StackHost` owns the mobile stack.
-  [Session shortcuts](../web-ui/keybindings.md#phase-3-session-pane-cycling)
+  [Session shortcuts](../web-ui/keybindings.md#session-pane-cycling)
   use an in-memory list of routes visited since page load. The first
   navigation from a session records its initial URL alongside the destination.
   AppShell sets `data-workspace-viewport` on the document root before panels
@@ -643,7 +643,7 @@ for the background queue.
   one, and a removal by the person never has it.
   [Cache lifetime messages](../../cmd/evener-hub/frontend/src/stores/cacheLifetime.ts)
   tell peers about clears. Each tab has its own connection and subscriptions.
-- **Embedded web view.** The [iPhone bridge](../../cmd/evener-hub/frontend/src/shell/iPhoneHost.ts)
+- **Earlier embedded web clients.** The Swift iPhone app connects directly to the hub. For the WebKit host, the [iPhone bridge](../../cmd/evener-hub/frontend/src/shell/iPhoneHost.ts)
   exchanges routes, commands and shared files with its native host. When
   available the [SQLite port](../../cmd/evener-hub/frontend/src/stores/iosSQLiteTranscriptCache.ts)
   supplies the transcript cache in place of IndexedDB.

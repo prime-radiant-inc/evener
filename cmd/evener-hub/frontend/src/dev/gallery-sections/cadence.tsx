@@ -31,8 +31,8 @@ const SAMPLES: { state: CadenceState; frameTimes: number[] }[] = [
   },
   {
     // Moderate density, same shape idea as "working" but roughly half the
-    // ticks - and because needs-you tints the whole trace amber, the
-    // freshest few (highest opacity) read as a distinct amber trailing
+    // ticks - and because needs-you tints the whole trace with the attention token, the
+    // freshest few (highest opacity) read as a distinct trailing
     // edge against the paler, older ticks behind them.
     state: "needs-you",
     frameTimes: [

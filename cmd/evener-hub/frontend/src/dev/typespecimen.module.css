@@ -70,6 +70,10 @@
   font-size: var(--font-size-ui);
 }
 
+.sizeActivity {
+  font-size: var(--font-size-activity);
+}
+
 .sizeBody {
   font-size: var(--font-size-body);
 }

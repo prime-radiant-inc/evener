@@ -64,7 +64,8 @@ The hub runs in the browser. Both the home page and the full-screen demo
 tell visitors that no model runs.
 
 `scripts/build-demo.mjs` builds it into `.generated/public/demo/`, then opens it
-in Chromium and captures `stills/*.png` in both themes. The home page starts with a still.
+in Chromium and captures `stills/*.png` in both themes and `og-card.png` at
+1200 × 630 for link previews. The home page starts with a still.
 At 760 CSS pixels or wider, a plain click starts the demo in place. On a
 narrower screen the link opens `/try.html`, which loads the same demo in a
 full-page layout. The build generates both the stills and the demo bundle.

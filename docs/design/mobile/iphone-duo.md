@@ -1,24 +1,11 @@
-# iPhone Duo support
+# Harbor on iPhone Duo in Safari and the Home Screen web app
 
-The paired hub supplies the workspace on both iPhone Duo displays. The cover
-shows one pane at a time. On the inner display the Board stays beside the
-conversation when both fit at the selected text size. Collapsing the Board gives
-the reader the full width. The draft and conversation stay open across folds
-and rotations.
-
-The native edge rail — the twin of the Home Screen `EdgeGutterRail` — anchors
-conversation and workspace actions at the
-bottom of the reserved side gutter on the cover and in inner landscape; inner
-portrait keeps actions above the reader. Attach, Send, and the composer menu
-stay with the text field in every pose. See
-[Cross-platform shell navigation](../../web-ui/design-system.md#13-cross-platform-shell-navigation-and-chrome)
-for the complete slot order, drawer/Overview behavior, and Back + Search
-pairing shared across the native edge rail and Home Screen `EdgeGutterRail`.
-
-At larger text sizes, the inner portrait display can show Sessions as a drawer
-instead of a split Board. When iOS reserves no side edge, both the native app
-and the Home Screen render the normal inline drawer header rather than a side
-action strip.
+Use [Harbor shell navigation](../../web-ui/design-system.md#shell-navigation)
+for the browser and [the Swift design guide](../../../ios/design/README.md)
+for the native app. The cover shows one pane. On the inner display the
+Sessions board can stay beside a conversation when both fit. At larger text
+sizes it can become a drawer. Preserve the current reader and draft through
+folds and rotations.
 
 ## Home Screen and Safari
 
@@ -34,23 +21,20 @@ behind the top-right status cluster via `env(safe-area-inset-top)` and
 installed workspace subtracts the horizontal safe-area insets before choosing
 its layout. When iOS leaves one side wide enough for touch controls, the shared
 bottom-anchored `EdgeGutterRail` moves workspace actions into that edge (see
-[Cross-platform shell navigation](../../web-ui/design-system.md#13-cross-platform-shell-navigation-and-chrome)
+[Cross-platform shell navigation](../../web-ui/design-system.md#shell-navigation)
 for per-surface slot order across Welcome, conversations, workspace pages, the
-Sessions drawer, split landscape Board, and Overview). With no available edge,
+Sessions drawer, split landscape Board, and Overview). The drawer moves New
+session into that edge. The split board keeps the floating button. With no available edge,
 the actions stay above the reader. Back follows the current pane's own
 navigation, including Settings sections. Overview belongs to conversations.
 
 Safari supplies its own browser controls and viewport. Workspace actions stay
 in the web header in a browser tab.
 
-## Saved hubs
-
-Hubs opens the iPhone’s saved connections sheet from either display. Done
-returns to the same workspace. Selecting a different hub opens its workspace
-with its own WebKit profile. Settings stays inside the selected hub.
-
 ## Verification
 
-The iOS qualification journey pairs a hub and checks that a web conversation
-and its draft survive a cold launch. On Duo, check the Sessions controls on the
-cover and in both inner orientations, and reopen Hubs from each layout.
+Check the cover, inner portrait and inner landscape in both a Safari tab
+and a Home Screen launch. Exercise Back, opening and dismissing Sessions,
+Overview, Settings, and a draft with the keyboard visible. Confirm every
+action stays reachable at the largest text size and that returning from a
+file restores the same conversation.

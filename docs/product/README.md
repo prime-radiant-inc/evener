@@ -64,7 +64,7 @@ changes; keep implementation history in Git and pull requests.
   and verification before it describes current behavior.
 - [Compatibility](#compatibility): which direction of version skew each boundary tolerates.
 - [Code architecture](../internals/architecture.md): module and process structure.
-- [Web design system](../web-ui/design-system.md): shared visual and interaction
+- [Harbor web design system](../web-ui/design-system.md): shared visual and interaction
   contracts. The [Swift iPhone client](../../ios/README.md) owns the native
   Board, conversations and device integrations. The [iOS distribution guide](../design/mobile/ios-build-distribution.md)
   covers its TestFlight release.

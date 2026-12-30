@@ -1,5 +1,7 @@
 # iPhone checkpoint acceptance
 
+> Historical checkpoint for a previous client. Use the [Swift guide](../../../ios/design/README.md) and [current build procedure](ios-build-distribution.md) for the shipping app.
+
 A passing source test suite and an available historical TestFlight build are separate milestones. Acceptance records must identify the exact source revision, native artifact and backend revision used.
 
 | Gate | Evidence required | Current boundary |

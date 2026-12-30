@@ -1,15 +1,10 @@
-import { useState } from "react";
-import { type TabOption, Tabs } from "../../widgets/tabs";
+import { useId, useState } from "react";
+import { SidebarTab, type TabOption, Tabs } from "../../widgets";
 import { GallerySection } from "../GallerySection";
+import styles from "../gallery-section.module.css";
 
-const OVERVIEW_OPTIONS: readonly TabOption[] = [
-  { value: "about", label: "About" },
-  { value: "links", label: "Links", detail: "12", accessibleLabel: "Links, 12" },
-  { value: "agents", label: "Agents", detail: "0/52", accessibleLabel: "Agents, 0 of 52 active" },
-  { value: "jobs", label: "Jobs", detail: "2/397", accessibleLabel: "Jobs, 2 of 397 running" },
-  { value: "watches", label: "Watches", detail: "—", accessibleLabel: "Watches, counts unknown" },
-  { value: "tasks", label: "Tasks", detail: "27/30", accessibleLabel: "Tasks, 27 of 30 settled" },
-];
+const FILTERS = ["All", "Needs you", "Working", "Waiting", "Idle"];
+const OVERVIEW = ["About", "Links", "Agents", "Jobs", "Watches", "Tasks"];
 
 const SIMPLE_OPTIONS: readonly TabOption[] = [
   { value: "details", label: "Details" },
@@ -17,9 +12,38 @@ const SIMPLE_OPTIONS: readonly TabOption[] = [
   { value: "raw", label: "Raw" },
 ];
 
-function InteractiveOverviewTabs() {
-  const [value, setValue] = useState("about");
-  return <Tabs label="Overview kind" value={value} options={OVERVIEW_OPTIONS} onChange={setValue} />;
+function SidebarExamples() {
+  const [filter, setFilter] = useState("All");
+  const [tab, setTab] = useState("About");
+  const id = useId();
+  return (
+    <>
+      <fieldset aria-label="Session status" className={styles.sidebarTabs}>
+        {FILTERS.map((name) => (
+          <SidebarTab key={name} aria-pressed={filter === name} onClick={() => setFilter(name)}>
+            {name}
+          </SidebarTab>
+        ))}
+      </fieldset>
+      <div role="tablist" aria-label="Overview" className={styles.sidebarTabs}>
+        {OVERVIEW.map((name) => (
+          <SidebarTab
+            key={name}
+            id={id + name}
+            role="tab"
+            aria-selected={tab === name}
+            aria-controls={id}
+            onClick={() => setTab(name)}
+          >
+            {name}
+          </SidebarTab>
+        ))}
+      </div>
+      <div role="tabpanel" id={id} aria-labelledby={id + tab}>
+        {tab} · {filter}
+      </div>
+    </>
+  );
 }
 
 function InteractiveSimpleTabs() {
@@ -31,9 +55,9 @@ export default function TabsSection() {
   return (
     <GallerySection
       title="Tabs"
-      note="Flush underline tab strip with optional two-level count details, roving Arrow/Home/End navigation, and an inset square :focus-visible ring."
+      note="SidebarTab filters Sessions and switches Overview panels. Tabs switches inspector views. Try Left, Right, Home and End."
     >
-      <InteractiveOverviewTabs />
+      <SidebarExamples />
       <InteractiveSimpleTabs />
     </GallerySection>
   );
