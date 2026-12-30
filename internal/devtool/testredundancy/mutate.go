@@ -9,13 +9,31 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 )
 
-// mutationFailLine also matches indented reports of failed subtests. Profiling
-// continues to use failLine, which records only top-level tests.
-var mutationFailLine = regexp.MustCompile(`(?m)^[ \t]*--- FAIL: (\S+)`)
+// mutationFailures records top-level failures and their indented descendant
+// subtests, ignoring unrelated child process output quoted in diagnostics.
+// Profiling continues to use failLine directly and records only top-level tests.
+func mutationFailures(out []byte) []string {
+	var failed []string
+	var parent string
+	for line := range bytes.Lines(out) {
+		header := bytes.TrimLeft(line, " \t")
+		match := failLine.FindSubmatch(header)
+		if match == nil {
+			continue
+		}
+		name := string(match[1])
+		if len(header) == len(line) {
+			parent = name
+		} else if parent == "" || !strings.HasPrefix(name, parent+"/") {
+			continue
+		}
+		failed = append(failed, name)
+	}
+	return failed
+}
 
 // Mutation is one seeded fault: replace the single occurrence of Old in File
 // (relative to the package directory) with New, then run the tests Run
@@ -210,10 +228,7 @@ func (r *Runner) mutateOne(ctx context.Context, bin string, m Mutation) (res Mut
 	switch {
 	case run.exitErr:
 		res.Outcome = OutcomeCaught
-		res.Failed = nil
-		for _, match := range mutationFailLine.FindAllSubmatch(run.out, -1) {
-			res.Failed = append(res.Failed, string(match[1]))
-		}
+		res.Failed = mutationFailures(run.out)
 	case run.noTests:
 		res.Detail = "the mutation leaves no test matching " + m.Run
 	default:
