@@ -175,14 +175,7 @@ struct PersonBubbleSample: View {
             Text(verbatim: text)
                 .textStyle(.message)
                 .accessibilityIdentifier("gallery.message")
-        }
-        .foregroundStyle(Theme.ink)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, Space.s)
-        .background {
-            RoundedRectangle(cornerRadius: Radius.block, style: .continuous)
-                .fill(Theme.selection.opacity(0.35))
-                .padding(.horizontal, -Space.s)
+                .deliveredMessageBubble()
         }
     }
 }

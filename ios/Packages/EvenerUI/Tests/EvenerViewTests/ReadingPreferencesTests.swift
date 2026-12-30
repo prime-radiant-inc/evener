@@ -83,6 +83,8 @@ struct ReadingPreferencesTests {
                 #expect(ratio(Theme.onAccent, Theme.accent) >= 4.5)
                 #expect(ratio(Theme.onFill, Theme.accentFill) >= 4.5)
                 #expect(ratio(Theme.ink, Theme.selection) >= 4.5)
+                #expect(ratio(Theme.ink, Theme.accentTint) >= 4.5)
+                #expect(ratio(Theme.accentInk, Theme.accentTint) >= 4.5)
                 #expect(ratio(Theme.ink, Theme.wash) >= 4.5)
                 #expect(ratio(Theme.accentInk, Theme.wash) >= 4.5)
                 for signal in Signal.allCases {

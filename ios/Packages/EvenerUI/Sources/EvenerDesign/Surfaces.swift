@@ -1,5 +1,20 @@
 import SwiftUI
 
+public extension View {
+    /// Only the tint extends into the gutter. Messages and replies share a reading edge.
+    func deliveredMessageBubble() -> some View {
+        foregroundStyle(Theme.ink)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, Space.s)
+            .background {
+                RoundedRectangle(cornerRadius: Radius.block, style: .continuous)
+                    .fill(Theme.accentTint)
+                    .padding(.horizontal, -Space.s)
+                    .accessibilityHidden(true)
+            }
+    }
+}
+
 /// The composer's Liquid Glass capsule: Add, a field that grows with its
 /// text, and the action at its trailing edge.
 ///

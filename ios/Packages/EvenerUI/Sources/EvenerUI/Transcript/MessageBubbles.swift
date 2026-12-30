@@ -237,19 +237,6 @@ struct NoteLine: View {
 }
 
 extension View {
-    /// Only the tint extends into the gutter. Messages and replies share a reading edge.
-    func deliveredMessageBubble() -> some View {
-        foregroundStyle(Theme.ink)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, Space.s)
-            .background {
-                RoundedRectangle(cornerRadius: Radius.block, style: .continuous)
-                    .fill(Theme.selection.opacity(0.35))
-                    .padding(.horizontal, -Space.s)
-                    .accessibilityHidden(true)
-            }
-    }
-
     /// Copy and Share for a message, on touch and hold. Select text… shows
     /// the words as the row draws them: `text` read as inline Markdown, or
     /// `text` itself when the row draws it verbatim.

@@ -27,7 +27,7 @@ struct PersonBubbleTests {
         let message = UserMessage(files: [], inherited: false, text: "Read [**this**](https://example.org)",
                                   actor: nil, transcriptEntryIndex: nil, steered: false)
         let drawn = try pixels(PersonBubble(message: message).frame(width: 320).environment(app))
-        for ink in [Theme.ink, Theme.accentInk, Theme.selection.opacity(0.35)] {
+        for ink in [Theme.ink, Theme.accentInk, Theme.accentTint] {
             let swatch = try pixels(ink.frame(width: 1, height: 1))
             #expect(drawn.range(of: swatch) != nil)
         }
