@@ -22,7 +22,7 @@ When changing how the browser reads, stores, syncs or sends data, update the [br
 
 Before adding or changing tests, read [docs/developing-evener/testing.md](docs/developing-evener/testing.md) (and [docs/developing-evener/web-testing.md](docs/developing-evener/web-testing.md) for frontend unit and Playwright E2E tests). Never assert on human-readable phrasing: no test may match copy, labels, or error messages against hardcoded strings or constants imported from the code. Assert behavior instead (see [Copy Is Not a Test Oracle](docs/developing-evener/testing.md#copy-is-not-a-test-oracle)).
 
-Every time you touch a test, clean up the setup it uses. Find the suite that owns the behavior, reuse its fixtures, and fold related single-case files into it. Extend that suite or its table instead of creating a file for one case. Preserve runner and lifecycle boundaries. Follow [Test File Layout](docs/developing-evener/testing.md#test-file-layout) for placement and verification.
+Whenever you touch a test, clean up its setup and extend the suite that owns the behavior. Don't create a file for one case. Follow [Test File Layout](docs/developing-evener/testing.md#test-file-layout) for grouping, isolation and verification.
 
 Default tests must be deterministic. Keep `make test` and `go test ./...` independent of provider credentials, network access, quota, current model behavior, and ambient machine state:
 

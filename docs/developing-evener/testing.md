@@ -2011,10 +2011,9 @@ holds the target bodies that fork HOME to the number they carry today.
 ## Test File Layout
 
 In every suite, start a test edit by finding the tests for the same behavior.
-Reuse their fixtures, remove duplicated setup in the cases you touch, and move
-related single-case files into the suite. Add a case to the existing file or
-table. Don't create a file for one case, pad a suite with unrelated tests, or
-count functions to decide what belongs together. One table can cover many cases.
+Remove duplicated setup in the cases you touch and fold related single-case
+files into the suite. Don't create a file for one case or group unrelated tests
+to hit a count. One table can cover many cases.
 
 Keep files separate when combining them would change which tests run or how
 they run, for example across build tags, runner targets, or incompatible
