@@ -974,7 +974,7 @@ in the lower right. Native notices with an action give its label a separate caps
 | `--radius-chip` | 6px | keycaps, small inline tags, tight inner corners |
 | `--radius-control` | 8px | action buttons, fields, rail and tree rows, dock tabs, menu items, tooltips, icon seats |
 | `--radius-pane` | 12px | cards, code, diff blocks, menus, dialogs, popovers, hover cards, grouped phone lists |
-| `--radius-panel` | 16px | prompt cards, the notes panel's lower corners and the bottom sheet's top corners |
+| `--radius-panel` | 16px | prompt cards and the bottom sheet's top corners |
 | `--radius-toast` | 22px | transient notices on web and native. A short message fits a 44-point capsule. Longer text wraps while the corners keep their radius. |
 | `--radius-pill` | 999px | toolbar groups, chips, badges, count pills, switch and meter tracks, segmented controls, round avatars |
 
@@ -1633,7 +1633,7 @@ the inventory inserts a chip. See [command discovery](../internals/skills.md).
 
 | Built-in | Effect |
 | --- | --- |
-| `/status`, `/tasks`, `/notes` | Open About, toggle the tasks pane, or toggle shared notes |
+|  `/status`, `/tasks` | Open About or toggle the tasks pane |
 | `/copy-id`, `/project`, `/find` | Copy the session ref, reveal the session in the sidebar, or open Find |
 | `/goal objective` | Set the goal. An empty argument clears it |
 | `/model provider/model`, `/reasoning-effort high` | Request a model or effort change |
@@ -1910,7 +1910,7 @@ and Rename and Delete actions. There is no umbrella Pinned section. Projects
 ## 12. Phone session controls
 
 On session-family panes (`session`, `sessionZoom`, `transcript`), scrolling down
-past the fold (height of the visible bar and collapsed notes summary, plus
+past the fold (height of the visible bar, plus
 the 12px at-top reveal band, floored at 48px)
 trades the solid `StackHost` top bar for floating `--radius-pill` blur capsules
 over the transcript while fading the title. Scrolling up 8px, reaching the top,
@@ -1979,24 +1979,9 @@ Pressing `Escape` clears a non-empty query before dismissing the drawer, and
 `ArrowDown` moves focus into the filtered tree. Desktop (`>= 900px`) keeps the
 header Search palette trigger (`rail-search`) and global `⌘K` shortcut unchanged.
 
-In the mobile workspace, the collapsed whiteboard (session notes) rests as one quiet
-centered line above the transcript — an em-dash-framed count in caption ink
-with no card chrome, keeping the body's own top spacing and growing to the
-44px tap floor on touch. The mobile reader tucks the summary away while
-scrolling in the initial reading direction. A deliberate reversal of 8px
-returns the summary over the current reading position. While reading, the title
-and summary overlay the transcript so its viewport stays fixed as either returns.
-When there is room to fold only the summary before reaching the start, the title
-stays docked for that reading pass. The summary returns over the transcript.
-Continuing in that
-direction keeps it in reach. Resuming the initial direction tucks it again.
-An upward gesture restores navigation. Reaching the top or explicitly
-opening Notes restores both the summary and the solid header. When Find is open
-or a sandbox approval awaits a decision, the header stays in flow so the query,
-request and controls remain reachable.
-Its first-priority content rides the trigger's
-accessible name, and expanding opens the header-attached notes card with full
-read and edit controls; desktop keeps its collapsed preview card.
+Shared notes live in **Overview → About** on desktop and mobile. The transcript
+has no notes summary or editor. The session heading uses `project@host` when
+both labels are available. A single label appears without a separator.
 
 ## 13. Cross-platform shell navigation and chrome
 

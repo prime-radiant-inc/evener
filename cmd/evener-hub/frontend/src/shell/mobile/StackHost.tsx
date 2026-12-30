@@ -80,7 +80,6 @@ import {
 } from "../../stores/prefs";
 import { useSessionActivitySelector } from "../../stores/sessionActivity";
 import { useThreadsStore } from "../../stores/threads";
-import { useTopNotesExpanded } from "../../stores/topNotes";
 import { Chevron, IconButton } from "../../widgets";
 import { ActivitySidebar } from "../activitybar/ActivitySidebar";
 import {
@@ -155,17 +154,12 @@ const TRANSITION_CLASSES = {
 const FLOAT_COLLAPSE_PAST = 48;
 const FLOAT_REVEAL_STEP = 8;
 const FLOAT_REVEAL_AT_TOP = 12;
-type ReadingChrome = { floating: boolean; notes: "resting" | "hidden" | "overlay"; keepTitleDocked: boolean };
-const FULL_CHROME: ReadingChrome = { floating: false, notes: "resting", keepTitleDocked: false };
+type ReadingChrome = { floating: boolean };
+const FULL_CHROME: ReadingChrome = { floating: false };
 
-function readingChromeHeightChange(
-  from: ReadingChrome,
-  to: ReadingChrome,
-  heights: { bar: number; notes: number },
-): number {
+function readingChromeHeightChange(from: ReadingChrome, to: ReadingChrome, heights: { bar: number }): number {
   function height(chrome: ReadingChrome) {
-    if (heights.notes > 0 && chrome.notes !== "resting") return chrome.keepTitleDocked ? heights.bar : 0;
-    return (chrome.floating ? 0 : heights.bar) + heights.notes;
+    return chrome.floating ? 0 : heights.bar;
   }
   return height(to) - height(from);
 }
@@ -557,13 +551,10 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   const lastScrollHeightRef = useRef(0);
   // Consecutive movement counts toward a deliberate reversal even on 120Hz displays.
   const scrollRunRef = useRef(0);
-  // The conversation can open at either end. Its first reading direction
-  // tucks Notes; a sustained scroll in the other direction brings it back.
-  const notesReadingDirectionRef = useRef(0);
   // Measured before the chrome leaves the flow, used to hold the reading
-  // position when navigation and the notes summary fold or return separately.
+  // position when navigation folds or returns.
   const collapseScrollerRef = useRef<Element | null>(null);
-  const chromeHeightsRef = useRef({ bar: 0, notes: 0 });
+  const chromeHeightsRef = useRef({ bar: 0 });
   const previousChromeRef = useRef(FULL_CHROME);
   const focusedPaneRef = useRef(focusedPane);
   focusedPaneRef.current = focusedPane;
@@ -625,7 +616,6 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       lastScrollTopRef.current = 0;
       lastScrollHeightRef.current = 0;
       scrollRunRef.current = 0;
-      notesReadingDirectionRef.current = 0;
       collapseScrollerRef.current = null;
     }
     if (prev !== focusedPaneId) {
@@ -806,7 +796,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
         if (step > 0 || Math.abs(prevScrollTop - end) > 1 || scrollTop >= end) return;
         readerScrollInput.delete(target);
       }
-      // WebKit can move back toward the tail when folding Notes grows the
+      // WebKit can move back toward the tail when folding navigation grows the
       // viewport. Only the finger can reverse a touch scroll.
       if (typeof input === "number" && input !== direction && scrollTop >= FLOAT_REVEAL_AT_TOP) return;
       // The re-anchored part of an admitted step is not travel: only what the
@@ -815,46 +805,23 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       const travel = readerTravel ? step - heightDelta : step;
       const run = Math.sign(scrollRunRef.current) === direction ? scrollRunRef.current + travel : travel;
       scrollRunRef.current = run;
-      let { floating, notes } = current;
+      let { floating } = current;
       if (scrollTop < FLOAT_REVEAL_AT_TOP) {
         floating = false;
-        notes = "resting";
-        notesReadingDirectionRef.current = 0;
       } else {
         // The session name is the reader's orientation when switching rapidly.
         // Keep the title in flow while answers land and the composer resizes.
         // Standalone transcript panes can still tuck away their navigation.
-        if (type === "transcript" && step > 0 && scrollTop > FLOAT_COLLAPSE_PAST && !current.keepTitleDocked)
-          floating = true;
+        if (type === "transcript" && step > 0 && scrollTop > FLOAT_COLLAPSE_PAST) floating = true;
         if (run <= -FLOAT_REVEAL_STEP) floating = false;
-        if (
-          Math.abs(run) >= FLOAT_REVEAL_STEP &&
-          (notesReadingDirectionRef.current || scrollTop > FLOAT_COLLAPSE_PAST)
-        ) {
-          notes =
-            !notesReadingDirectionRef.current || direction === notesReadingDirectionRef.current ? "hidden" : "overlay";
-        }
       }
-      if (floating === current.floating && notes === current.notes) return;
+      if (floating === current.floating) return;
       const heights = chromeHeightsRef.current;
-      if (current.notes !== "hidden") {
-        const panel = paneSlotRef.current?.querySelector<HTMLElement>("[data-notes-panel-ref]");
-        if (panel?.contains(document.activeElement) || panel?.dataset.expanded === "true") return;
-        heights.notes = panel?.offsetHeight ?? 0;
-      }
       if (!current.floating && topBarRef.current) heights.bar = topBarRef.current.offsetHeight;
-      // A short history may have room to tuck only Notes. Keep that viewport
-      // for the reading pass, including when the summary returns over it.
-      let keepTitleDocked = current.keepTitleDocked && notes !== "resting";
-      if (current.notes === "resting" && notes === "hidden" && !current.floating && heights.notes > 0) {
-        const headroom = direction < 0 ? scrollTop : target.scrollHeight - target.clientHeight;
-        keepTitleDocked = type !== "transcript" || headroom - heights.notes - heights.bar <= FLOAT_REVEAL_AT_TOP;
-      }
-      const next = { floating: floating && !keepTitleDocked, notes, keepTitleDocked };
+      const next = { floating };
       const delta = readingChromeHeightChange(current, next, heights);
       // A fold must leave the compensated offset clear of the at-top reveal band.
       if (delta < 0 && scrollTop + delta <= FLOAT_REVEAL_AT_TOP) return;
-      if (notes === "hidden" && !notesReadingDirectionRef.current) notesReadingDirectionRef.current = direction;
       readingChromeRef.current = next;
       setReadingChrome(next);
     };
@@ -862,7 +829,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
     return () => body.removeEventListener("scroll", onScroll, { capture: true });
   }, []);
 
-  // Keep the same line under the reader's eye when the title or summary
+  // Keep the same line under the reader's eye when the title
   // leaves or re-enters the flow. Use the pre-layout offset because viewport
   // growth can clamp scrollTop near the bottom. Record the applied offset so
   // the resulting scroll event stays gesture-neutral.
@@ -880,22 +847,6 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
     scroller.scrollTop = adjusted;
     lastScrollTopRef.current = clampedScrollTop(scroller);
   }, [readingChrome]);
-
-  const overlayNotes = readingChrome.notes !== "resting" && chromeHeightsRef.current.notes > 0;
-  const overlayTitle = overlayNotes && !readingChrome.keepTitleDocked;
-  useLayoutEffect(() => {
-    const bar = topBarRef.current;
-    const body = stackBodyRef.current;
-    if (!overlayTitle || topBarCollapsed || !bar || !body) return;
-    const placeNotes = () => body.style.setProperty("--reading-title-height", `${bar.offsetHeight}px`);
-    placeNotes();
-    const resize = new ResizeObserver(placeNotes);
-    resize.observe(bar);
-    return () => {
-      resize.disconnect();
-      body.style.removeProperty("--reading-title-height");
-    };
-  }, [overlayTitle, topBarCollapsed]);
 
   // Classifies each focus change and slides it (docs/web-ui/motion.md, recipe
   // 4). A pop is a focus change a Back tap caused. A push is any other change
@@ -1155,17 +1106,11 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   const retained = origin !== undefined && panes.includes(origin) ? origin : undefined;
   const background = retained !== undefined;
   const slotKey = retained?.id ?? focusedPane?.id;
-  // The focused session's notes card attaches to the solid bar's seam
-  // (topnotespanel.module.css), so expanding it restores a floating bar: the
-  // reveal is chrome, not a scroll gesture, and the capsules would otherwise
-  // sit over the card's header row. The empty string matches no session ref.
   const readerRef = readerSessionRef(focusedPane);
-  const focusedNotesExpanded = useTopNotesExpanded(readerRef ?? "");
-  const headerPinned = focusedNotesExpanded || readerControlsPinned;
+  const headerPinned = readerControlsPinned;
   headerPinnedRef.current = headerPinned;
   useLayoutEffect(() => {
     if (!headerPinned) return;
-    notesReadingDirectionRef.current = 0;
     scrollRunRef.current = 0;
     readingChromeRef.current = FULL_CHROME;
     setReadingChrome(FULL_CHROME);
@@ -1365,8 +1310,6 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
         {/* Keep the same pane slot and scroll listener on both sides of the tablet floor. */}
         <div
           className={styles.paneColumn}
-          data-notes-hidden={readingChrome.notes === "hidden" || undefined}
-          data-reading-overlay={overlayNotes ? (overlayTitle ? "title-and-notes" : "notes") : undefined}
           data-iphone-header={nativeHeader ? (topBarCollapsed ? "floating" : "resting") : undefined}
           data-testid={tabletSplit ? "pane-column" : undefined}
         >

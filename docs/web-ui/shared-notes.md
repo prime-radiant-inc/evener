@@ -3,8 +3,6 @@
 The Notes panel contains your note and the agent's note.
 
 On desktop and mobile web, open **Overview → About** to read or edit shared notes.
-To open the Notes panel in the transcript, choose **Notes** from the
-command palette. The panel stays visible while you edit. Closing it removes it from the transcript.
 
 Both notes are whiteboards: short texts that keep their line breaks. When a
 note is saved, the server removes terminal control characters, turns `\r\n` and

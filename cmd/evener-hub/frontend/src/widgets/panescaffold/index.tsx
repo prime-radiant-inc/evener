@@ -132,6 +132,7 @@ export function PaneScaffold({
     });
   }, [focused, paneId, focusSelector]);
 
+  const locationLabel = projectName && host ? `${projectName}@${host}` : projectName || host;
   const hasHeader = title !== undefined || cadence !== undefined || actions !== undefined;
   const hasEdgeFooter = edgeFooter !== undefined;
 
@@ -147,11 +148,10 @@ export function PaneScaffold({
         <div className={CLASS.header}>
           {title !== undefined && (
             <h2 className={CLASS.title}>
-              {host && <span className="sessionHost">{host}</span>}
-              {projectName && (
-                <span className="harborProject" aria-hidden="true">
-                  <span>{projectName}</span>
-                  <span>/</span>
+              {locationLabel && (
+                <span className="harborProject" title={locationLabel}>
+                  <span>{locationLabel}</span>
+                  <span aria-hidden="true">/</span>
                 </span>
               )}
               {mobileTitle === undefined ? (

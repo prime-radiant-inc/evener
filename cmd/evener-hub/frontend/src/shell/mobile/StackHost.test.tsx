@@ -37,7 +37,6 @@ import {
   activitySummary,
 } from "../../stores/sessionActivityTestUtils";
 import { threadsStore } from "../../stores/threads";
-import { topNotesStore } from "../../stores/topNotes";
 import { initTranscriptDisplay, resetTranscriptDisplayStoreForTests } from "../../stores/transcriptDisplay";
 import { Badge, Dialog, Input } from "../../widgets";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../activitybar/activitySidebarStore";
@@ -448,7 +447,6 @@ beforeEach(() => {
   resetNavigationStoreForTests();
   resetConnectionStoreForTests();
   resetChromeStoreForTests();
-  topNotesStore.getState().resetForTests();
   closePalette();
   setLastPopstateWasTrustedForTests(false);
 });
@@ -2829,7 +2827,6 @@ async function mountMobileNotes({
   window.history.replaceState({}, "", "/");
   const restoreViewport = installMobileViewport();
   const restore = () => {
-    topNotesStore.getState().resetForTests();
     restoreViewport();
     vi.unstubAllGlobals();
   };
@@ -2904,8 +2901,6 @@ test.each([
         expect(bar.getAttribute("data-collapsed")).not.toBe("true");
         if (paneType === "sessionZoom") {
           fireEvent.scroll(scroller, { target: { scrollTop: 200 } });
-          expect(bar.getAttribute("data-collapsed")).not.toBe("true");
-          act(() => topNotesStore.getState().openAndFocus(params.ref));
           expect(bar.getAttribute("data-collapsed")).not.toBe("true");
         }
       }
@@ -3434,37 +3429,6 @@ test("non-edge native iPhone keeps in-header Hide Overview and in-list Rail New 
     expect(within(overview).getByRole("button", { name: "Hide Overview" })).toBeTruthy();
     expect(messages.filter((m) => m.type === "sessionsToolbar" && m.mode === "overview")).toEqual([]);
   } finally {
-    restore();
-  }
-});
-
-test("Escape in mobile Notes returns focus to the same conversation", async () => {
-  const ref = "remote:mobile-notes-focus";
-  const { host, scroller, restore } = await mountMobileNotes({ ref, scrollHeight: 2400 });
-  try {
-    act(() => topNotesStore.getState().openAndFocus(ref));
-    const editor = await screen.findByRole("textbox", { name: "Human note" });
-    act(() => editor.focus());
-    fireEvent.keyDown(editor, { key: "Escape" });
-    expect(screen.queryByTestId("top-notes-panel")).toBeNull();
-    await waitFor(() => expect(document.activeElement === scroller?.parentElement).toBe(true));
-  } finally {
-    host.unmount();
-    restore();
-  }
-});
-
-test("Escape in an empty mobile session returns focus to its composer", async () => {
-  const ref = "remote:empty-notes";
-  const { host, composer, restore } = await mountMobileNotes({ ref, scrollHeight: 0, empty: true });
-  try {
-    act(() => topNotesStore.getState().openAndFocus(ref));
-    const editor = await screen.findByRole("textbox", { name: "Human note" });
-    act(() => editor.focus());
-    fireEvent.keyDown(editor, { key: "Escape" });
-    await waitFor(() => expect(document.activeElement === composer).toBe(true));
-  } finally {
-    host.unmount();
     restore();
   }
 });
@@ -4025,14 +3989,12 @@ test("floating top bar collapse and reveal keep compensated TranscriptBody scrol
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
     extraHeightOffset = 0;
     dispatchScroll(scroller, 700);
-    expect(scroller.closest("[data-notes-hidden]")).toBeNull();
 
     // A native scrollbar drag away from the settled end can deliver only
     // scroll events. Its first movement still establishes the reading direction.
     dispatchScroll(scroller, 300);
     await act(async () => geometry.notify());
     expect(scroller.scrollTop).toBe(300);
-    expect(scroller.closest("[data-notes-hidden]")).not.toBeNull();
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
 
     // Downward scroll collapses the bar: viewportHeight grows by 56 on commit

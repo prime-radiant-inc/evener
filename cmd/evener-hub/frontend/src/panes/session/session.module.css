@@ -1,4 +1,4 @@
-/* The optional notes editor shares the column with the flexible transcript. */
+/* The transcript flexes to fill the available pane height. */
 .contentColumn {
   position: relative;
   display: flex;
