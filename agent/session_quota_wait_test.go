@@ -1143,7 +1143,7 @@ func TestQuotaWaitRetriesAtOnceForASteerNoDrainCovered(t *testing.T) {
 	trip := tripwireCtx(t)
 	wakes := s.quotaWakeCount()
 	s.mu.Lock()
-	s.inbox.steerArrivals++
+	s.inbox.NoteSteerArrival()
 	s.mu.Unlock()
 	retried := make(chan bool, 1)
 	go func() {
@@ -1159,7 +1159,7 @@ func TestQuotaWaitRetriesAtOnceForASteerNoDrainCovered(t *testing.T) {
 		t.Fatal("the wait held a steer no drain covered until the reset")
 	}
 	s.mu.Lock()
-	drained := s.inbox.steerArrivalsDrained == s.inbox.steerArrivals
+	drained := !s.inbox.SteerArrivedSinceDrain()
 	s.mu.Unlock()
 	if !drained {
 		t.Fatal("the retry's steering drain did not cover the steer")
@@ -1308,7 +1308,7 @@ func TestStopDuringTheSwitchAfterAWaitLeavesSteeringQueued(t *testing.T) {
 		t.Fatalf("model requests = %d, want only the limited one: the retry must not run after the Stop", got)
 	}
 	s.mu.Lock()
-	queued := slices.ContainsFunc(s.inbox.steeringQueue, func(m steeringMessage) bool { return m.Text == "steering for the next request" })
+	queued := slices.ContainsFunc(s.inbox.SteeringSnapshot(), func(m steeringMessage) bool { return m.Text == "steering for the next request" })
 	s.mu.Unlock()
 	if !queued {
 		t.Fatal("the Stopped turn consumed steering its retry never carried")

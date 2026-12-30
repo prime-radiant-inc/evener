@@ -6,18 +6,25 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
 
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
+)
+
+// The session binds the admission inbox's opaque image payload to the
+// attachment type it publishes.
+type (
+	queuedInput     = admission.Input[ImageAttachment]
+	steeringMessage = admission.Steering[ImageAttachment]
 )
 
 type queuedInputDrainContextKey struct{}
@@ -112,7 +119,7 @@ func WithQueuedInputDrainOnInterruptHandler(ctx context.Context, rootCtx context
 
 func (s *Session) removeAllTurnOwnedSteering() {
 	s.mu.Lock()
-	if !s.inbox.removeTurnOwnedSteering() {
+	if !s.inbox.RemoveTurnOwnedSteering() {
 		s.mu.Unlock()
 		return
 	}
@@ -122,24 +129,23 @@ func (s *Session) removeAllTurnOwnedSteering() {
 
 func (s *Session) finishTurnOwnedSteering() {
 	s.mu.Lock()
-	s.inbox.clearTurnOwnedSteering()
+	s.inbox.ClearTurnOwnedSteering()
 	s.mu.Unlock()
 }
 
-func (s *Session) trySteerTurnOwnedMessage(entry steeringMessage, owner *struct{ _ byte }) bool {
+func (s *Session) trySteerTurnOwnedMessage(entry steeringMessage, owner *admission.TurnOwner) bool {
 	release, admissionErr := s.beginRetirementMutation("input")
 	if admissionErr != nil {
 		s.emitDiagnosticWarning(events.WarningData{Message: fmt.Sprintf("input admission failed: %v", admissionErr)})
 		return false
 	}
 	defer release()
-	entry.turnOwner = owner
 	s.mu.Lock()
 	if s.closingOrClosedLocked() || !inputHasContent(entry.Text, entry.Images, entry.Files, entry.SkillNames, entry.CommandNames) {
 		s.mu.Unlock()
 		return false
 	}
-	s.inbox.appendTurnOwnedSteering(entry, owner)
+	s.inbox.AppendTurnOwnedSteering(entry, owner)
 	s.mu.Unlock()
 	s.persistQueuesSnapshot()
 	return true
@@ -363,7 +369,7 @@ func (s *Session) trySteerMessageUnlessSuperseded(entry steeringMessage, publish
 		s.mu.Unlock()
 		return false, nil
 	}
-	s.inbox.appendSteering(entry)
+	s.inbox.AppendSteering(entry)
 	s.mu.Unlock()
 	// Client-authored steering is persisted by the mutation store. The legacy
 	// snapshot has one remaining authority: daemon-authored steering.
@@ -439,7 +445,7 @@ func newQueueEntryID() string {
 func (s *Session) queueDepth() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.inbox.inputQueue)
+	return s.inbox.InputDepth()
 }
 
 // pendingQueueDepth is queueDepth for the purpose of "is this session
@@ -720,8 +726,8 @@ func (s *Session) pushQueueHead(entry queuedInput) error {
 		return nil
 	}
 	s.mu.Lock()
-	s.inbox.prependInput(entry)
-	data := s.inbox.queueChangedData()
+	s.inbox.PrependInput(entry)
+	data := s.inbox.QueueChangedData()
 	s.mu.Unlock()
 	s.persistQueuesSnapshot()
 	s.emit(data)
@@ -783,7 +789,7 @@ func (cfg queuedInputDrainConfig) nextTurnContext() context.Context {
 }
 func (s *Session) drainSteering() []steeringMessage {
 	s.mu.Lock()
-	out := s.inbox.drainSteering()
+	out := s.inbox.DrainSteering()
 	s.mu.Unlock()
 	if out == nil {
 		return nil
@@ -806,7 +812,7 @@ func (s *Session) drainSteering() []steeringMessage {
 // and that finalization the steer is in flight (inbox.steeringInFlight), which
 // is what keeps reflectDurableClientSteering from putting it back in the queue.
 func (s *Session) popSteeringHead() (steeringMessage, bool) {
-	return s.popSteering(steeringHolds{})
+	return s.popSteering(admission.Holds{})
 }
 
 // withoutHeldSteering takes out of msgs, a copy of the steering queue, what
@@ -814,17 +820,17 @@ func (s *Session) popSteeringHead() (steeringMessage, bool) {
 // that decides what a drain delivers. The holds are read after the queue: an
 // entry is queued only once the store has settled its hold, so a held one
 // cannot be in msgs unseen.
-func (s *Session) withoutHeldSteering(msgs []steeringMessage) ([]steeringMessage, steeringHolds) {
-	holds := steeringHolds{peers: s.holdsPeerMessages(), sent: s.userSteeringHeld()}
-	return slices.DeleteFunc(msgs, holds.keep), holds
+func (s *Session) withoutHeldSteering(msgs []steeringMessage) ([]steeringMessage, admission.Holds) {
+	holds := admission.HoldsFor(s.holdsPeerMessages(), s.userSteeringHeld())
+	return slices.DeleteFunc(msgs, holds.Keep), holds
 }
 
 // popSteering is popSteeringHead for a drain that leaves held entries queued.
-func (s *Session) popSteering(holds steeringHolds) (steeringMessage, bool) {
+func (s *Session) popSteering(holds admission.Holds) (steeringMessage, bool) {
 	s.queueEventsMu.Lock()
 	defer s.queueEventsMu.Unlock()
 	s.mu.Lock()
-	entry, ok := s.inbox.popSteering(holds)
+	entry, ok := s.inbox.PopSteering(holds)
 	if !ok {
 		s.mu.Unlock()
 		return steeringMessage{}, false
@@ -842,7 +848,7 @@ func (s *Session) popSteering(holds steeringHolds) (steeringMessage, bool) {
 // the queue at its place in the order.
 func (s *Session) steeringLanded(clientMutationID string) {
 	s.mu.Lock()
-	s.inbox.steeringLanded(clientMutationID)
+	s.inbox.SteeringLanded(clientMutationID)
 	s.mu.Unlock()
 	s.reflectDurableClientSteering()
 }
@@ -853,7 +859,7 @@ func (s *Session) steeringLanded(clientMutationID string) {
 // steering turn, "failed" for a selection failure).
 func (s *Session) markSteeringRecorded(clientMutationID, terminalState string) {
 	s.mu.Lock()
-	s.inbox.markSteeringRecorded(clientMutationID, terminalState)
+	s.inbox.MarkSteeringRecorded(clientMutationID, terminalState)
 	s.mu.Unlock()
 }
 
@@ -879,7 +885,7 @@ func (s *Session) reconcileRecordedSteering() {
 // inbox.steeringParked); the next wake sender unparks.
 func (s *Session) parkSteering() {
 	s.mu.Lock()
-	s.inbox.parkSteering()
+	s.inbox.ParkSteering()
 	s.mu.Unlock()
 }
 
@@ -887,7 +893,7 @@ func (s *Session) parkSteering() {
 // steering succeeded (whatever turn made it), so the park is over.
 func (s *Session) unparkSteering() {
 	s.mu.Lock()
-	s.inbox.unparkSteering()
+	s.inbox.UnparkSteering()
 	s.mu.Unlock()
 }
 
@@ -899,7 +905,7 @@ func (s *Session) unparkSteering() {
 func (s *Session) steeringParkedNow() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.inbox.steeringParkedNow(s.questions.hasQuestions())
+	return s.inbox.SteeringParkedNow(s.questions.hasQuestions())
 }
 
 // steeringSample is what the session alone knows about the work its store calls
@@ -931,7 +937,7 @@ func (s *Session) hasStartRunner() bool {
 func (s *Session) steeringInFlightSample() map[string]string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return maps.Clone(s.inbox.steeringInFlight)
+	return s.inbox.InFlightSnapshot()
 }
 
 // steeringMarked ends the in-flight window of steers a Stop's finalization
@@ -948,7 +954,7 @@ func (s *Session) steeringMarked(ids []string) {
 // Taken before a store mutate, never inside one.
 func (s *Session) recordedSteeringAwaitingMark() (ids []string, recorded func(string) string) {
 	s.mu.Lock()
-	ids, states := s.inbox.recordedSteeringAwaitingMark()
+	ids, states := s.inbox.RecordedSteeringAwaitingMark()
 	s.mu.Unlock()
 	return ids, func(id string) string { return states[id] }
 }
@@ -1277,7 +1283,7 @@ func (s *Session) recordFailedSteeringSelection(msg steeringMessage, cause error
 			s.parkSteering()
 		} else {
 			s.mu.Lock()
-			s.inbox.prependSteering([]steeringMessage{msg})
+			s.inbox.PrependSteering([]steeringMessage{msg})
 			s.mu.Unlock()
 		}
 		return false
@@ -1384,7 +1390,7 @@ func (s *Session) appendSteeringTurnDurablyForOwner(text, kind, owningTurnID str
 // hasPendingSteering reports whether the next drain would deliver anything.
 func (s *Session) hasPendingSteering() bool {
 	s.mu.Lock()
-	msgs := s.inbox.steeringSnapshot()
+	msgs := s.inbox.SteeringSnapshot()
 	s.mu.Unlock()
 	msgs, _ = s.withoutHeldSteering(msgs)
 	return len(msgs) > 0
@@ -1442,7 +1448,7 @@ func (s *Session) hasPendingUserSteering() bool {
 // s.mu. Another session's message starts a turn too, except while a question to
 // the user is pending: it then waits for the turn that carries their answer.
 func (s *Session) hasPendingUserSteeringLocked() bool {
-	return s.inbox.hasPendingUserSteering(s.questions.hasQuestions())
+	return s.inbox.HasPendingUserSteering(s.questions.hasQuestions())
 }
 
 func (s *Session) prependSteering(entries []steeringMessage) {
@@ -1450,7 +1456,7 @@ func (s *Session) prependSteering(entries []steeringMessage) {
 		return
 	}
 	s.mu.Lock()
-	s.inbox.prependSteering(entries)
+	s.inbox.PrependSteering(entries)
 	s.mu.Unlock()
 	s.persistQueuesSnapshot()
 }

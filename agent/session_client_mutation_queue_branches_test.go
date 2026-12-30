@@ -1242,25 +1242,25 @@ func TestRejectClientMutationPreservesCode(t *testing.T) {
 func TestQueuedEntryPreviewLineIntegration(t *testing.T) {
 	t.Parallel()
 	t.Run("text", func(t *testing.T) {
-		preview := queuedEntryPreviewLine(queuedInput{Text: "first line\nsecond line"})
+		preview := queuedInput{Text: "first line\nsecond line"}.PreviewLine()
 		if preview != "first line" {
 			t.Fatalf("preview = %q", preview)
 		}
 	})
 	t.Run("single image", func(t *testing.T) {
-		preview := queuedEntryPreviewLine(queuedInput{Images: []ImageAttachment{{}}})
+		preview := queuedInput{Images: []ImageAttachment{{}}}.PreviewLine()
 		if preview != "[image]" {
 			t.Fatalf("preview = %q", preview)
 		}
 	})
 	t.Run("multiple images", func(t *testing.T) {
-		preview := queuedEntryPreviewLine(queuedInput{Images: []ImageAttachment{{}, {}}})
+		preview := queuedInput{Images: []ImageAttachment{{}, {}}}.PreviewLine()
 		if preview != "[2 images]" {
 			t.Fatalf("preview = %q", preview)
 		}
 	})
 	t.Run("empty", func(t *testing.T) {
-		preview := queuedEntryPreviewLine(queuedInput{})
+		preview := queuedInput{}.PreviewLine()
 		if preview != "" {
 			t.Fatalf("preview = %q", preview)
 		}

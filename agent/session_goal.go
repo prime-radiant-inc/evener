@@ -799,7 +799,7 @@ func (s *Session) settleGoalOnIdle() bool {
 	// (inbox.steeringParked): the continuation would drain the parked steer
 	// under its own turn id. The goal stays active; the settle after the
 	// carrier the next external wake runs kicks it.
-	parked := s.inbox.steeringParkedNow(s.questions.hasQuestions())
+	parked := s.inbox.SteeringParkedNow(s.questions.hasQuestions())
 	var prompt string
 	var stayParked bool
 	if kick != nil && !waitingOnHuman && !parked {

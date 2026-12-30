@@ -1642,7 +1642,7 @@ func (s *Session) SetPendingUserInputWakeFunc(wake func()) {
 		// Attach is an external wake: it unparks steering a failed attempt
 		// left (inbox.steeringParked).
 		s.mu.Lock()
-		s.inbox.unparkSteering()
+		s.inbox.UnparkSteering()
 		s.mu.Unlock()
 		wake()
 	}
@@ -1654,7 +1654,7 @@ func (s *Session) wakePendingUserInput() {
 	// Every sender of this wake is an event outside the failed attempt that
 	// parked steering -- an accepted client mutation, a store write that
 	// landed -- so the wake it sends is the one the parked steer waits for.
-	s.inbox.unparkSteering()
+	s.inbox.UnparkSteering()
 	s.mu.Unlock()
 	if wake != nil {
 		wake()

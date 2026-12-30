@@ -1371,8 +1371,8 @@ func TestSession_DrainAsSteer_JoinsWithDoubleNewline(t *testing.T) {
 	// The combined message must have landed on the steeringQueue with the
 	// expected join.
 	sess.mu.Lock()
-	steering := make([]string, 0, len(sess.inbox.steeringQueue))
-	for _, m := range sess.inbox.steeringQueue {
+	steering := make([]string, 0, len(sess.inbox.SteeringSnapshot()))
+	for _, m := range sess.inbox.SteeringSnapshot() {
 		steering = append(steering, m.Text)
 	}
 	sess.mu.Unlock()
@@ -1804,7 +1804,7 @@ func TestQuietYieldEndsANotificationTurnOnItsFirstModelResponse(t *testing.T) {
 	}}
 	s := newSession(t, withAdapter(adapter))
 	s.mu.Lock()
-	s.inbox.steeringQueue = append(s.inbox.steeringQueue, steeringMessage{Text: "quiet steering"})
+	s.inbox.AppendSteering(steeringMessage{Text: "quiet steering"})
 	s.mu.Unlock()
 	if _, err := s.ProcessInputKind(tripwireCtx(t), "scripted input", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind: %v", err)

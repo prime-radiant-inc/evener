@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/installid"
 	"primeradiant.com/evener/agent/internal/modelavailability"
@@ -658,7 +659,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		if steering, err := loadQueues(s.stateDir, s.id); err != nil {
 			s.emit(events.WarningData{Message: fmt.Sprintf("restore: queue reload failed: %v", err)})
 		} else {
-			s.inbox.steeringQueue = daemonSourcedSteering(steering)
+			s.inbox.ReplaceSteering(admission.DaemonSourced[ImageAttachment](steering))
 		}
 		if err := jm.reconcileLostJobs(); err != nil {
 			return nil, fmt.Errorf("job reconcile: %w", err)

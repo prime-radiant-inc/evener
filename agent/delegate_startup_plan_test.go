@@ -81,7 +81,7 @@ func TestDelegatePlanIsOneQueuedMessage(t *testing.T) {
 	}
 
 	root.mu.Lock()
-	queued := append([]steeringMessage(nil), root.inbox.steeringQueue...)
+	queued := root.inbox.SteeringSnapshot()
 	root.mu.Unlock()
 	if len(queued) != 1 {
 		t.Fatalf("startup steering = %d messages, want exactly one: %#v", len(queued), queued)
@@ -339,7 +339,7 @@ func countPlanSteering(sess *Session) int {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 	count := 0
-	for _, message := range sess.inbox.steeringQueue {
+	for _, message := range sess.inbox.SteeringSnapshot() {
 		if message.Kind == events.SteeringKindTaskList {
 			count++
 		}

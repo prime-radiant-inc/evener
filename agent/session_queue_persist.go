@@ -103,24 +103,11 @@ func (s *Session) persistQueuesSnapshot() {
 	s.queuePersistMu.Lock()
 	defer s.queuePersistMu.Unlock()
 	s.mu.Lock()
-	steering := daemonSourcedSteering(s.inbox.steeringQueue)
+	steering := s.inbox.DaemonSourcedSteering()
 	stateDir := s.stateDir
 	id := s.id
 	s.mu.Unlock()
 	if err := saveQueues(stateDir, id, steering); err != nil {
 		s.emit(events.WarningData{Message: fmt.Sprintf("queue persist failed: %v", err)})
 	}
-}
-
-func daemonSourcedSteering(queue []steeringMessage) []steeringMessage {
-	var out []steeringMessage
-	for _, m := range queue {
-		// SessionStart hook context has a dedicated matcher-aware resume path.
-		// Persisting that daemon entry here would inject it a second time.
-		// User and peer steering is restored from the client-mutation journal.
-		if m.Source != events.SteeringSourceUser && m.Source != events.SteeringSourcePeer && m.Kind != events.SteeringKindHookContext {
-			out = append(out, m)
-		}
-	}
-	return out
 }

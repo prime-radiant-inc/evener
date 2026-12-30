@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -128,7 +129,7 @@ func (s *Session) drainSteeringForCommunicate() []steeringMessage {
 	// Snapshot only the daemon-authored prefix. A client-authored entry is
 	// intentionally left in the durable queue for the steering carrier.
 	s.mu.Lock()
-	daemon := s.inbox.daemonSteeringPrefix()
+	daemon := s.inbox.DaemonSteeringPrefix()
 	s.mu.Unlock()
 
 	// Preserve batch-up-front provenance for the entries actually being
@@ -162,10 +163,10 @@ func (s *Session) drainSteeringForCommunicate() []steeringMessage {
 //
 // What waits for the user is left out of the batch, and so is its provenance;
 // the caller's pops must apply the returned holds to leave it too.
-func (s *Session) peekSteeringForTurn() ([]steeringMessage, steeringHolds) {
+func (s *Session) peekSteeringForTurn() ([]steeringMessage, admission.Holds) {
 	s.mu.Lock()
-	s.inbox.noteSteeringDrain()
-	msgs := s.inbox.steeringSnapshot()
+	s.inbox.NoteSteeringDrain()
+	msgs := s.inbox.SteeringSnapshot()
 	s.mu.Unlock()
 	msgs, holds := s.withoutHeldSteering(msgs)
 	s.foldDrainedSteeringProvenance(msgs)
