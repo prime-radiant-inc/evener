@@ -69,7 +69,7 @@ func TestClaimedLockRollback(t *testing.T) {
 	lockedLane := func(t *testing.T) (lane, dir string, files *execenv.LocalExecutionEnvironment) {
 		t.Helper()
 		main, lane, files := newLockedLane(t, reason)
-		dir, ok := RegistryEntry(main, lane)
+		dir, ok := RegistryEntry(main, CanonicalOrClean(lane))
 		if !ok {
 			t.Fatal("missing registry entry")
 		}
