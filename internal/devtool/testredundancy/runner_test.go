@@ -215,13 +215,12 @@ func mapsEqual(a, b map[string]Status) bool {
 func TestFailedNamesAttributesSubtestsToFailedParents(t *testing.T) {
 	run := binaryRun{
 		failed: []string{"TestSignZero", "TestSign", "TestSignChild", "TestSign"},
-		failedSubtests: []string{
-			"TestSign/input/zero",
-			"TestSignChild/near",
-			"TestSign/input",
-			"TestSign/input/zero",
-			"TestSignOther/near",
-		},
+		out: []byte(
+			"        --- FAIL: TestSign/input/zero (0.00s)\n" +
+				"    --- FAIL: TestSignChild/near (0.00s)\n" +
+				"    --- FAIL: TestSign/input (0.00s)\n" +
+				"        --- FAIL: TestSign/input/zero (0.00s)\n" +
+				"        --- FAIL: TestSignOther/near (0.00s)\n"),
 	}
 	want := []string{
 		"TestSign",
@@ -235,8 +234,8 @@ func TestFailedNamesAttributesSubtestsToFailedParents(t *testing.T) {
 		t.Errorf("failedNames = %v, want %v", got, want)
 	}
 	nearPrefix := binaryRun{
-		failed:         []string{"TestSign"},
-		failedSubtests: []string{"TestSignChild/near"},
+		failed: []string{"TestSign"},
+		out:    []byte("    --- FAIL: TestSignChild/near (0.00s)\n"),
 	}
 	if got := nearPrefix.failedNames(); !slices.Equal(got, []string{"TestSign"}) {
 		t.Errorf("near-prefix subtest attributed to %v, want only TestSign", got)
