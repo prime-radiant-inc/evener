@@ -94,10 +94,12 @@ Plain files can still grow by appends without invalidating the indexed prefix.
 
 For regular files the first 16 bytes distinguish archive magic from a possible
 JSON header. A short prefix of the magic at EOF or a raw NUL in an unrecognized
-prefix returns `ErrArchiveRead` before plain-tail repair. An empty file matches
-both `ErrMissingHeader` and `ErrUnsupportedFormat`. A nonblank prefix that
-starts with neither the magic nor a JSON object returns `ErrUnsupportedFormat`.
-Record readers validate the JSONL header separately.
+prefix returns `ErrArchiveRead` before plain-tail repair. Opening an empty file
+returns both `ErrMissingHeader` and `ErrUnsupportedFormat`. A nonblank prefix
+that starts with neither the magic nor a JSON object returns `ErrUnsupportedFormat`.
+Record readers validate the JSONL header separately. `StatHistory` still returns
+metadata for unsupported plain files so search can drop stale hits and skip
+the file until it changes. Archive errors still propagate.
 
 `openArchive(f *os.File, physical int64) (*io.SectionReader, error)` takes a
 caller-owned descriptor and the pinned physical size. It bounds the frame

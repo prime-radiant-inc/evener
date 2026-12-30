@@ -128,6 +128,11 @@ func StatHistory(path string) (os.FileInfo, error) {
 	}
 	defer func() { _ = f.Close() }()
 	h, err := historyFromFile(f)
+	// Search must see a changed stamp even when a plain file becomes empty
+	// or unreadable by the transcript parser. Archive damage is a read error.
+	if errors.Is(err, ErrUnsupportedFormat) && !errors.Is(err, ErrArchiveRead) {
+		return f.Stat()
+	}
 	if err != nil {
 		return nil, err
 	}

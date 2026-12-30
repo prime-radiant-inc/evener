@@ -166,6 +166,14 @@ func TestHistoryIdentification(t *testing.T) {
 		if err := os.WriteFile(path, []byte(tc.data), 0600); err != nil {
 			t.Fatal(err)
 		}
+		info, err := StatHistory(path)
+		if tc.want == ErrArchiveRead {
+			if !errors.Is(err, ErrArchiveRead) {
+				t.Errorf("stat damaged archive %q: %v", tc.data, err)
+			}
+		} else if err != nil || info.Size() != int64(len(tc.data)) {
+			t.Errorf("stat plain history %q: %v, %v", tc.data, info, err)
+		}
 		f, err := os.Open(path)
 		if err != nil {
 			t.Fatal(err)

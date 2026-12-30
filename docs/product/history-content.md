@@ -113,9 +113,15 @@ derived view. Live hooks receive the plain `transcript_path` when persistence
 is on; after close, a raw file reader cannot infer the encoding from the suffix.
 Absolute job output references keep their original paths.
 
+`--export-atif` applies the process umask to new exports. Replacing a writable
+regular file preserves its permission bits. The exporter refuses symlinks and
+transcript filenames and replaces the output atomically, leaving other hard
+links to the original file intact.
+
 - **Missing search results:** `find_session_transcripts` can match metadata
   without reading the file and skips unreadable content. Hub message search
-  keeps the last good hits when refresh fails. Check the session directly.
+  keeps the last good hits on a read failure but clears them for an empty or
+  unsupported plain transcript. Check the session directly.
 - **`ErrArchiveRead` (cannot read transcript archive):** Evener could not read
   or verify the archive or a requested frame. If the header names a different
   session, Evener refuses to use those records for the requested session.

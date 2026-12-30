@@ -1,8 +1,8 @@
 //go:build unix
 
-package agent
+package atif
 
 import "syscall"
 
 // A symlink or FIFO can replace the checked file before the write probe.
-const atifProbeFlags = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+const probeFlags = syscall.O_NOFOLLOW | syscall.O_NONBLOCK

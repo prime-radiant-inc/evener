@@ -613,6 +613,22 @@ func TestMessageSearchRereadsARewrittenTranscriptWhole(t *testing.T) {
 	if matches, _ := index.Match(context.Background(), "descriptions", 3); matches["s1"].Count != 2 {
 		t.Fatalf("descriptions matches = %+v, want the rewritten transcript's two messages", matches)
 	}
+
+	read := countReads(index)
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if failures, err := index.Refresh(context.Background(), sessions); err != nil || len(failures) != 0 {
+			t.Errorf("refresh after truncation: failures = %+v, err = %v", failures, err)
+		}
+	}
+	if matches, err := index.Match(context.Background(), "descriptions", 3); err != nil || len(matches) != 0 {
+		t.Errorf("after truncation: matches = %+v (%v), want none", matches, err)
+	}
+	if len(*read) != 1 {
+		t.Errorf("read %v, want one read of the empty transcript", *read)
+	}
 }
 
 // A refresh whose read finds the sidecar's lock held — a live writer or a
