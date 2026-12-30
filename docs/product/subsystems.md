@@ -647,6 +647,11 @@ tools and start a child. The [live drain](../../agent/session_jobtree_drain.go)
 uses [child grace windows](../../agent/internal/supervision/children/drain.go)
 to stop waiting for a stalled run without skipping its successor.
 
+S12 coalesces pending [roster frames](../../agent/internal/supervision/watch/roster.go)
+by session reference. Each delta updates the entry in its original position.
+An initial snapshot or resync replaces pending entries. The roster has its own
+size budget: the watch drops whole JSON entries and reports how to recover them.
+
 S12 refuses wait-shaped actions at the tool boundary: a repeat `job_status` on
 an unchanged running target and a sleep-only `shell` command return a
 park-prefixed refusal, and the refusal text, tool descriptions and system prompt all

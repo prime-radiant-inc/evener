@@ -1639,7 +1639,11 @@ independent of the number of sessions in each project.
 ### `job_list`
 
 `job_list` returns one unified `items` view over shell JobRecords and stable
-delegate aggregates, optionally filtered by status/type.
+delegate aggregates, optionally filtered by status/type. For each job ID,
+[jobview](../../agent/internal/jobview/selection.go) prefers the live record
+before filtering. If the live record no longer matches, its stored copy stays
+hidden. The tool applies the offset and limit once, after combining and
+sorting shell and delegate rows.
 
 Target shape:
 
@@ -1656,7 +1660,7 @@ Rules:
 
 - Default `include_nested=false`.
 - Default `limit=50`; maximum `limit=100`. Omitted uses the default. Values above the maximum are clamped downward. Values `<=0` fail `invalid_request`.
-- Results are sorted by latest activity descending, tie-broken by typed `id`.
+- Results are sorted by latest activity descending, then by typed `id` ascending.
 - Use `job_list` to recover known `job_...` / `dlg_...` identities and inspect
   durable state. Do not call it repeatedly to wait for completion.
 - The owning session can list its own jobs.
