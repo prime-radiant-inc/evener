@@ -2,11 +2,9 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,108 +12,10 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
-	"primeradiant.com/evener/agent/internal/toolexec"
-	"primeradiant.com/evener/agent/sandbox"
-	"primeradiant.com/evener/agent/sandbox/sandboxtest"
-	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/identifier"
-	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
 )
-
-func sbxGit(t *testing.T, dir string, args ...string) {
-	t.Helper()
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	cmd.Env = append(cmd.Environ(),
-		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@e",
-		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@e",
-	)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-}
-
-func sbxLane(t *testing.T) (lane, home string) {
-	t.Helper()
-	base := testfs.CanonicalTempDir(t)
-	main := filepath.Join(base, "main")
-	if err := os.MkdirAll(main, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	sbxGit(t, main, "init", "-q")
-	sbxGit(t, main, "commit", "-q", "--allow-empty", "-m", "init")
-	lane = filepath.Join(base, "lane")
-	sbxGit(t, main, "worktree", "add", "-q", lane, "-b", "feat")
-	return lane, t.TempDir()
-}
-
-func sbxBwrapFacts(home string) sandbox.HostFacts {
-	return sandbox.HostFacts{OS: "linux", Home: home, BwrapPath: "/usr/bin/bwrap", BwrapCapable: true}
-}
-
-func sbxResolve(t *testing.T, facts sandbox.HostFacts, cwd string, mode sandbox.Mode, add ...string) *sandbox.ResolvedPolicy {
-	t.Helper()
-	net := true
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: mode, Network: &net, DenylistAdd: add}, facts, cwd)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	return &rp
-}
-
-func TestSandboxSnapshotRoundTrip(t *testing.T) {
-	t.Parallel()
-	lane, home := sbxLane(t)
-	facts := sbxBwrapFacts(home)
-	net := true
-	inputs := sandbox.SandboxPolicy{
-		Mode:               sandbox.ModeRestricted,
-		Network:            &net,
-		DenylistAdd:        []string{"/opt/tight-secret"},
-		DenylistRemove:     []string{"/home/x/.kube"},
-		ExtraWritableRoots: []string{"/srv/build"},
-		ExtraReadRoots:     []string{"/srv/ro"},
-	}
-	snapshot := sandboxSnapshotFromInputs(inputs)
-	if snapshot == nil {
-		t.Fatal("a sandboxed policy must yield a snapshot")
-	}
-	policy := sandboxPolicyFromStableSnapshot(snapshot)
-	if policy == nil || policy.Mode != sandbox.ModeRestricted ||
-		!slices.Contains(policy.DenylistAdd, "/opt/tight-secret") ||
-		!slices.Contains(policy.DenylistRemove, "/home/x/.kube") ||
-		!slices.Contains(policy.ExtraWritableRoots, "/srv/build") ||
-		!slices.Contains(policy.ExtraReadRoots, "/srv/ro") {
-		t.Fatalf("stable snapshot round trip lost policy inputs: %#v", policy)
-	}
-	policy.DenylistAdd[0] = "mutated"
-	if snapshot.DenylistAdd[0] != "/opt/tight-secret" {
-		t.Fatal("stable sandbox policy aliases its durable descriptor")
-	}
-
-	env := execenv.NewLocalExecutionEnvironment(lane)
-	env.Sandbox = sbxResolve(t, facts, lane, sandbox.ModeRestricted, "/opt/tight-secret")
-	if envSnapshot := sandboxSnapshotFromEnv(env); envSnapshot == nil || !slices.Contains(envSnapshot.DenylistAdd, "/opt/tight-secret") {
-		t.Fatalf("environment snapshot lost the denylist delta: %#v", envSnapshot)
-	}
-}
-
-func TestSandboxSnapshotOffIsNil(t *testing.T) {
-	t.Parallel()
-	env := execenv.NewLocalExecutionEnvironment(t.TempDir())
-	if snapshot := sandboxSnapshotFromEnv(env); snapshot != nil {
-		t.Fatalf("an off environment must yield a nil snapshot, got %#v", snapshot)
-	}
-	if policy := sandboxPolicyFromStableSnapshot(&delegatestore.SandboxSnapshot{Mode: "not-a-mode"}); policy != nil {
-		t.Fatalf("malformed stable sandbox mode yielded a policy: %#v", policy)
-	}
-}
 
 // A candidate does not always OWN what it holds: prepareSubagentEnvironment
 // hands back the parent's environment untouched when the delegate needs neither
@@ -157,115 +57,6 @@ func TestDiscardRestoredCandidateLeavesASharedEnvironmentAlone(t *testing.T) {
 	}
 	if got := shared.SessionScratchDir(); got != sharedScratch {
 		t.Errorf("parent scratch = %q after the discard, want the one it is still using %q", got, sharedScratch)
-	}
-}
-
-func TestDelegateDescriptorJSONRoundTripSnapshot(t *testing.T) {
-	t.Parallel()
-	net := false
-	descriptor := delegatestore.Descriptor{
-		ChildSessionID: "child",
-		Sandbox: sandboxSnapshotFromInputs(sandbox.SandboxPolicy{
-			Mode:        sandbox.ModeWorkspaceWrite,
-			Network:     &net,
-			DenylistAdd: []string{"/opt/a"},
-		}),
-	}
-	encoded, err := json.Marshal(descriptor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var restored delegatestore.Descriptor
-	if err := json.Unmarshal(encoded, &restored); err != nil {
-		t.Fatal(err)
-	}
-	if restored.Sandbox == nil || restored.Sandbox.Mode != "workspace-write" || restored.Sandbox.Network == nil || *restored.Sandbox.Network || !slices.Contains(restored.Sandbox.DenylistAdd, "/opt/a") {
-		t.Fatalf("stable descriptor lost sandbox snapshot: %#v", restored.Sandbox)
-	}
-}
-
-func sbxSandboxedParent(t *testing.T, s *Session, facts sandbox.HostFacts, cwd string) string {
-	t.Helper()
-	extra := filepath.Join(facts.Home, "parent-extra")
-	if err := os.MkdirAll(extra, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	net := true
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{
-		Mode:               sandbox.ModeWorkspaceWrite,
-		Network:            &net,
-		ExtraWritableRoots: []string{extra},
-	}, facts, cwd)
-	if err != nil {
-		t.Fatalf("resolve parent: %v", err)
-	}
-	wrapper, err := sandbox.NewWrapper(rp, facts.BwrapPath, sandbox.SessionDirs{Scratch: t.TempDir()})
-	if err != nil {
-		t.Fatalf("parent wrapper: %v", err)
-	}
-	env := execenv.NewLocalExecutionEnvironment(cwd)
-	env.Sandbox = &rp
-	env.Wrapper = wrapper
-	s.mu.Lock()
-	s.env = env
-	s.mu.Unlock()
-	return extra
-}
-
-func sbxDelegateSession(t *testing.T, facts sandbox.HostFacts) *Session {
-	t.Helper()
-	return sbxDelegateSessionWithProber(t, sandboxtest.FakeProber{Facts: facts})
-}
-
-func sbxDelegateSessionWithProber(t *testing.T, prober sandbox.Prober) *Session {
-	t.Helper()
-	client := llm.NewClient()
-	client.Register(&fakeAdapter{name: "openai"})
-	return newSession(t, withClient(client), withConfig(SessionConfig{
-		StateDir:         packageFixtureTempDir(t, "sbx-delegate-*"),
-		MaxSubagentDepth: 1,
-		testOnly: testConfig{
-			skipGitSnapshot:     true,
-			minimalSystemPrompt: true,
-			noSyncJobStore:      true,
-			sandboxProber:       prober,
-		},
-	}))
-}
-
-// saveColdRestorableChild writes a committed child's session meta and an
-// empty transcript — the durable state a real committed spawn leaves — so a
-// cold restore can reconstruct the child from disk.
-func saveColdRestorableChild(t *testing.T, stateDir string, base schema.SessionMeta, childID, parentID, task, workdir string, depth int) {
-	t.Helper()
-	childMeta := base
-	childMeta.ID = childID
-	childMeta.ParentSessionID = parentID
-	childMeta.IsSubagent = true
-	if err := schema.SaveSessionMeta(stateDir, childMeta); err != nil {
-		t.Fatal(err)
-	}
-	writeColdRestorableTranscript(t, stateDir, childID, parentID, task, workdir, depth)
-}
-
-// writeColdRestorableTranscript writes the empty transcript a committed
-// delegate child leaves, without touching its metadata.
-func writeColdRestorableTranscript(t *testing.T, stateDir, childID, parentID, task, workdir string, depth int) {
-	t.Helper()
-	writer, err := transcript.NewWriter(transcriptPath(stateDir, childID), transcript.Header{
-		SessionID:       childID,
-		ParentSessionID: parentID,
-		Task:            task,
-		ProfileID:       "openai",
-		Model:           "gpt-5.2",
-		WorkingDir:      workdir,
-		Depth:           depth,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -599,36 +390,4 @@ func TestDisposeUnadoptedSubagentSessionLeavesTheParentsProcessesAlone(t *testin
 	// same failure with a clearer report.
 	parentEnv.Cleanup()
 	<-exited
-}
-
-// A hub-creation call never launches the ordinary delegate the sandbox guard
-// protects, so on the composed Manager delegate — the only schema that
-// declares hub — the guard must leave those calls to the hub-branch refusal,
-// which names every rejected argument, placeholders included. A plain
-// delegate schema declares no hub and has no hub-branch refusal: a hub
-// object a caller sends there is repair's unknown to drop, and the
-// confinement request traveling beside it is exactly what the guard must
-// refuse. A null hub still marks an ordinary call and keeps the guard.
-func TestSandboxControlsGuardSkipsHubCalls(t *testing.T) {
-	t.Parallel()
-	plain := map[string]any{"properties": map[string]any{"prompt": map[string]any{"type": "string"}}}
-	composed := map[string]any{"properties": map[string]any{
-		"prompt": map[string]any{"type": "string"},
-		"hub":    map[string]any{"type": "object"},
-	}}
-	hubCall := map[string]any{
-		"prompt":  "worker task",
-		"hub":     map[string]any{"cwd": "/tmp", "model": "m", "watch": map[string]any{"completion": true}},
-		"sandbox": "read-only",
-	}
-	if err := toolexec.RejectUnavailableDelegateSandboxControls("delegate", composed, hubCall); err != nil {
-		t.Fatalf("hub call was refused by the sandbox controls guard: %v", err)
-	}
-	if err := toolexec.RejectUnavailableDelegateSandboxControls("delegate", plain, hubCall); err == nil {
-		t.Fatal("hub object on a schema that does not declare hub lost the sandbox controls guard")
-	}
-	nullHub := map[string]any{"prompt": "worker task", "hub": nil, "sandbox": "read-only"}
-	if err := toolexec.RejectUnavailableDelegateSandboxControls("delegate", composed, nullHub); err == nil {
-		t.Fatal("ordinary call with a null hub lost the sandbox controls guard")
-	}
 }

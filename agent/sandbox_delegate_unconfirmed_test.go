@@ -8,15 +8,6 @@ import (
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 )
 
-// sbxUnconfirmedBwrapFacts is a Linux host whose bwrap user-namespace check has
-// not answered and does not answer on recheck.
-func sbxUnconfirmedBwrapFacts(home string) sandbox.HostFacts {
-	return sandbox.HostFacts{
-		OS: "linux", Home: home, BwrapPath: "/usr/bin/bwrap",
-		BwrapRecheck: sandbox.NewBackendRecheck(func() sandbox.CheckOutcome { return sandbox.CheckInconclusive }),
-	}
-}
-
 // TestARecheckThatAnswersNoRestoresTheNoBackendDelegateBehavior: once the
 // host's recheck answers no, delegates see the host exactly as one that
 // answered no at probe time: no sandbox modes on offer, and a derived

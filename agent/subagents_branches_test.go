@@ -390,17 +390,6 @@ func TestDisposeUnadoptedSubagentSessionNil(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// sandboxSnapshotFromEnv (tested via frozenDelegateSandboxMatches)
-// ---------------------------------------------------------------------------
-
-func TestSandboxSnapshotFromEnvNilEnv(t *testing.T) {
-	t.Parallel()
-	if sandboxSnapshotFromEnv(nil) != nil {
-		t.Fatalf("expected nil for nil env")
-	}
-}
-
-// ---------------------------------------------------------------------------
 // defaultSubagentInstructions constant
 // ---------------------------------------------------------------------------
 

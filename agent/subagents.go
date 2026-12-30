@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/skillstate"
+	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/worktree"
@@ -468,25 +469,6 @@ func baseSubagentToolPolicy(agent *plugin.Agent, canDelegate bool) (allTools boo
 		}
 		return false, nil, appendUniqueStrings(rootOnlySubagentTools(), protectedGrantTools()...)
 	}
-}
-
-// subagentToolScopeIsReadOnly reports whether an explicitly tool-scoped agent
-// has any direct workspace mutation capability. Shell is intentionally not in
-// this list: the bundled explorer/reviewer/verifier roles need shell for
-// inspection, but a shell is still a write-capable process unless the child's
-// execution environment supplies a kernel boundary. The boundary is therefore
-// derived from the structured tool scope, never from role prose.
-func subagentToolScopeIsReadOnly(allTools bool, allowed []string) bool {
-	if allTools || len(allowed) == 0 {
-		return false
-	}
-	for _, name := range allowed {
-		switch name {
-		case "write_file", "edit_file", "apply_patch", "manage_worktree":
-			return false
-		}
-	}
-	return true
 }
 
 func frozenSubagentToolNames(allTools bool, allowed, denied []string) []string {
@@ -1155,7 +1137,7 @@ func (s *Session) cliMCPOtherNamespacesSnapshot() []string {
 }
 
 func frozenDelegateSandboxMatches(env execenv.ExecutionEnvironment, want *delegatestore.SandboxSnapshot) bool {
-	got := sandboxSnapshotFromEnv(env)
+	got := delegatebox.SnapshotFromEnv(env)
 	if got == nil || want == nil {
 		return got == nil && want == nil
 	}
@@ -1296,7 +1278,7 @@ func delegateDescriptorIsReadOnly(desc *delegatestore.Descriptor) bool {
 			return true
 		}
 	}
-	if len(desc.ToolNameCeiling) > 0 && subagentToolScopeIsReadOnly(false, desc.ToolNameCeiling) {
+	if len(desc.ToolNameCeiling) > 0 && delegatebox.ReadOnlyScope(false, desc.ToolNameCeiling) {
 		return true
 	}
 	return false
@@ -1722,7 +1704,7 @@ func (s *Session) prepareSubagentRunFromSelection(
 		frozenSkillBodies:  append([]string(nil), subCfg.spawn.activatedSkillBodies...),
 		workingDir:         subEnv.WorkingDirectory(),
 		localEnvPolicy:     localEnvPolicyName(subEnv),
-		sandboxSnapshot:    sandboxSnapshotFromEnv(subEnv),
+		sandboxSnapshot:    delegatebox.SnapshotFromEnv(subEnv),
 		isolation:          subCfg.spawn.isolation,
 		resultSchema:       cloneMap(subCfg.spawn.communicateOutputSchema),
 		explicitToolGrants: append([]string(nil), canonicalGrantTools...),
@@ -1961,7 +1943,7 @@ func (s *Session) prepareChildEnvironment(ctx context.Context, workingDir, sessi
 	if v, ok := ctx.Value(ctxDelegateSandboxPolicy).(*sandbox.SandboxPolicy); ok {
 		reqSandbox = v
 	}
-	if reqSandbox == nil && subagentToolScopeIsReadOnly(allTools, allowedTools) {
+	if reqSandbox == nil && delegatebox.ReadOnlyScope(allTools, allowedTools) {
 		var sandboxErr error
 		reqSandbox, sandboxErr = s.readOnlyDelegateSandbox()
 		if sandboxErr != nil {

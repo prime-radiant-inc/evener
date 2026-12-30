@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,13 +13,14 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 )
 
 // FuzzDelegateSandboxPolicyProgram drives the delegate sandbox floor and its
-// durable snapshot boundary. It never provisions a wrapper or launches a
-// process: the policy decision and snapshot conversion are pure.
+// durable snapshot boundary. The restore probe provisions a local wrapper
+// from fixture host facts without launching a sandboxed process.
 //
 // Oracles:
 //   - valid delegate policies are never less confining than their parent;
@@ -58,14 +60,14 @@ func FuzzDelegateSandboxPolicyProgram(f *testing.F) {
 		requestMode := delegateSandboxRequestMode(byteAt(2), suppliedMode)
 		requestNet := delegateSandboxRequestNet(byteAt(3))
 
-		first, firstErr := resolveDelegateSandboxRequest(requestMode, requestNet, parent, parentNet)
-		second, secondErr := resolveDelegateSandboxRequest(requestMode, requestNet, parent, parentNet)
+		first, firstErr := delegatebox.Resolve(requestMode, requestNet, parent, parentNet)
+		second, secondErr := delegatebox.Resolve(requestMode, requestNet, parent, parentNet)
 		if (firstErr == nil) != (secondErr == nil) || !delegateSandboxPolicyEqual(first, second) {
 			t.Fatalf("delegate sandbox decision was not deterministic: (%+v, %v) then (%+v, %v)", first, firstErr, second, secondErr)
 		}
 		if firstErr != nil {
-			if !strings.Contains(firstErr.Error(), "invalid_request:") {
-				t.Fatalf("sandbox refusal omitted invalid_request: %v", firstErr)
+			if refusal, ok := errors.AsType[*delegatebox.RequestError](firstErr); !ok || refusal.Class != "invalid_request" || len(refusal.InvalidParameters) == 0 {
+				t.Fatalf("invalid sandbox request returned %T: %v", firstErr, firstErr)
 			}
 		} else if first != nil {
 			if !first.Mode.AtLeastAsConfining(parent) {
@@ -86,15 +88,15 @@ func FuzzDelegateSandboxPolicyProgram(f *testing.F) {
 		}
 
 		// The recovery hint must enumerate exactly the non-escalating modes.
-		allowed := allowedDelegateModes(parent)
-		for _, name := range strings.Split(allowed, ", ") {
+		allowed := delegatebox.AllowedModes(parent)
+		for _, name := range allowed {
 			mode, err := sandbox.ParseMode(name)
 			if err != nil || !mode.AtLeastAsConfining(parent) {
 				t.Fatalf("allowed mode %q is not valid under %s", name, parent)
 			}
 		}
 		for _, mode := range allModes {
-			contains := strings.Contains(", "+allowed+", ", ", "+mode.String()+", ")
+			contains := slices.Contains(allowed, mode.String())
 			if contains != mode.AtLeastAsConfining(parent) {
 				t.Fatalf("allowed mode set %q disagrees for %s under %s", allowed, mode, parent)
 			}
@@ -164,7 +166,7 @@ func delegateSandboxSnapshotContract(t *testing.T, selector byte, path string) {
 		ExtraWritableRoots: []string{"write-" + path},
 		ExtraReadRoots:     []string{"read-" + path},
 	}
-	snap := sandboxSnapshotFromInputs(input)
+	snap := delegatebox.Snapshot(&input)
 	if input.Mode == sandbox.ModeOff {
 		if snap != nil {
 			t.Fatalf("off policy produced durable snapshot: %+v", snap)
@@ -184,14 +186,14 @@ func delegateSandboxSnapshotContract(t *testing.T, selector byte, path string) {
 	if snap.DenylistAdd[0] == "mutated-input" {
 		t.Fatal("snapshot aliases policy input")
 	}
-	restored := sandboxPolicyFromStableSnapshot(snap)
+	restored := delegatebox.PolicyFromSnapshot(snap)
 	if restored == nil || restored.Mode != input.Mode || restored.Network == nil || *restored.Network != value {
 		t.Fatalf("snapshot did not round-trip: policy=%+v", restored)
 	}
-	if sandboxPolicyFromStableSnapshot(nil) != nil {
+	if delegatebox.PolicyFromSnapshot(nil) != nil {
 		t.Fatal("nil snapshot was accepted")
 	}
-	if sandboxPolicyFromStableSnapshot(&delegatestore.SandboxSnapshot{Mode: "not-a-mode"}) != nil {
+	if delegatebox.PolicyFromSnapshot(&delegatestore.SandboxSnapshot{Mode: "not-a-mode"}) != nil {
 		t.Fatal("invalid snapshot mode was accepted")
 	}
 }
@@ -199,11 +201,11 @@ func delegateSandboxSnapshotContract(t *testing.T, selector byte, path string) {
 func delegateSandboxParentContract(t *testing.T, mode sandbox.Mode, network bool) {
 	t.Helper()
 	plain := &Session{env: &agenttest.DenyEnv{}}
-	if gotMode, gotNet := plain.parentSandboxModeNet(); gotMode != sandbox.ModeOff || !gotNet {
-		t.Fatalf("non-local parent sandbox = (%s,%v), want off/on", gotMode, gotNet)
+	if got := delegatebox.Parent(plain.currentEnv()); got.Mode != sandbox.ModeOff || !got.Network {
+		t.Fatalf("non-local parent sandbox = %+v, want off/on", got)
 	}
 	local := execenv.NewLocalExecutionEnvironment(t.TempDir())
-	if snap := sandboxSnapshotFromEnv(local); snap != nil {
+	if snap := delegatebox.SnapshotFromEnv(local); snap != nil {
 		t.Fatalf("unsandboxed local env produced snapshot: %+v", snap)
 	}
 	local.Sandbox = &sandbox.ResolvedPolicy{Mode: mode, Network: network}
@@ -212,8 +214,8 @@ func delegateSandboxParentContract(t *testing.T, mode sandbox.Mode, network bool
 	if mode == sandbox.ModeOff {
 		wantNetwork = true
 	}
-	if gotMode, gotNet := session.parentSandboxModeNet(); gotMode != mode || gotNet != wantNetwork {
-		t.Fatalf("local parent sandbox = (%s,%v), want (%s,%v)", gotMode, gotNet, mode, wantNetwork)
+	if got := delegatebox.Parent(session.currentEnv()); got.Mode != mode || got.Network != wantNetwork {
+		t.Fatalf("local parent sandbox = %+v, want (%s,%v)", got, mode, wantNetwork)
 	}
 	if err := provisionRestoredSandbox(SessionConfig{}, &agenttest.DenyEnv{}); err != nil {
 		t.Fatalf("off sandbox restore returned error: %v", err)
@@ -246,7 +248,7 @@ func delegateSandboxProvisionContract(t *testing.T) {
 	if local.Sandbox == nil || !local.Sandbox.Enforced() || local.Wrapper == nil {
 		t.Fatalf("sandbox provision did not install full policy: sandbox=%v wrapper=%v", local.Sandbox, local.Wrapper)
 	}
-	snap := sandboxSnapshotFromEnv(local)
+	snap := delegatebox.SnapshotFromEnv(local)
 	if snap == nil || snap.Mode != sandbox.ModeRestricted.String() {
 		t.Fatalf("sandbox env snapshot = %+v, want restricted policy", snap)
 	}

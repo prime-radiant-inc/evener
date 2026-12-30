@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/mcp"
+	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
@@ -189,7 +190,7 @@ func (s *Session) mcpProjectLayerIsSandboxedWithoutLaunchTrust(env execenv.Execu
 	if !sandbox.ModeIsOff(s.cfg.Sandbox) {
 		return true
 	}
-	return sandboxSnapshotFromEnv(env) != nil
+	return delegatebox.SnapshotFromEnv(env) != nil
 }
 
 // mcpHostNetworkDisabled reports whether this session's sandbox has network

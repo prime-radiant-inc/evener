@@ -16,7 +16,6 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/plugin"
-	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -210,45 +209,6 @@ func TestLatestDelegateMutationSnapshot(t *testing.T) {
 	got = latestDelegateMutationSnapshot("dlg_1", delegateUpdatePlan{}, delegateMutationPlans{})
 	if got.id != "" {
 		t.Fatalf("snapshot = %+v, want zero", got)
-	}
-}
-
-func TestDelegateSandboxSnapshot(t *testing.T) {
-	t.Parallel()
-	// Nil policy returns nil.
-	if got := delegateSandboxSnapshot(nil); got != nil {
-		t.Fatal("nil policy should return nil")
-	}
-	// ModeOff returns nil.
-	off := &sandbox.SandboxPolicy{Mode: sandbox.ModeOff}
-	if got := delegateSandboxSnapshot(off); got != nil {
-		t.Fatal("ModeOff should return nil")
-	}
-	// Active policy produces a snapshot with copied slices.
-	net := true
-	policy := &sandbox.SandboxPolicy{
-		Mode:               sandbox.ModeWorkspaceWrite,
-		DenylistAdd:        []string{"a"},
-		DenylistRemove:     []string{"b"},
-		ExtraWritableRoots: []string{"c"},
-		ExtraReadRoots:     []string{"d"},
-		Network:            &net,
-	}
-	got := delegateSandboxSnapshot(policy)
-	if got == nil || got.Mode != "workspace-write" {
-		t.Fatalf("snapshot = %+v", got)
-	}
-	if got.Network == nil || !*got.Network {
-		t.Error("network not copied")
-	}
-	if len(got.DenylistAdd) != 1 || got.DenylistAdd[0] != "a" {
-		t.Errorf("denylistAdd = %v", got.DenylistAdd)
-	}
-	// Nil network stays nil.
-	policy.Network = nil
-	got = delegateSandboxSnapshot(policy)
-	if got.Network != nil {
-		t.Error("nil network should stay nil")
 	}
 }
 
