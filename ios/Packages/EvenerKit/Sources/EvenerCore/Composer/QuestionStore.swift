@@ -115,7 +115,11 @@ public final class QuestionStore {
     public func setResolution(_ resolution: AskResolution?, for key: AskQuestion.ID) {
         guard !isSending(key) else { return }
         let prior = answers[key] ?? AskAnswer()
-        answers[key] = AskAnswer(resolution: resolution, note: prior.note)
+        var answer = prior
+        if case .free(let text) = prior.resolution, resolution != nil { answer.freeDraft = text }
+        if case .free = resolution { answer.freeDraft = nil }
+        answer.resolution = resolution
+        answers[key] = answer
         guard let resolution, prior.resolution == nil,
             let batch = batches.first(where: { $0.questions.contains { $0.key == key } }),
             let index = batch.questions.firstIndex(where: { $0.key == key }),
@@ -124,6 +128,12 @@ public final class QuestionStore {
             let next = nextUnanswered(in: batch, after: index)
         else { return }
         activeKey[batch.id] = next
+    }
+
+    public func writeOwnAnswer(for key: AskQuestion.ID) {
+        guard let answer = answers[key] else { return }
+        if case .free = answer.resolution { return }
+        setResolution(answer.freeDraft.map { .free(text: $0) }, for: key)
     }
 
     public func setNote(_ note: String, for key: AskQuestion.ID) {

@@ -23,7 +23,8 @@ struct NeedsYouDeckTests {
         let question = try #require(scope.questions.questions.first)
         let label = try #require(question.options.last?.label)
         let turns = scope.thread.model?.turns.map(\.id)
-        for resolution in [AskResolution.option(labels: [label]), .free(text: "Two weeks offline")] {
+        let custom = AskResolution.free(text: "Two weeks offline")
+        for resolution in [custom, .option(labels: [label])] {
             let answer = AskAnswer(resolution: resolution, note: "Keep saved stations")
             scope.questions.setResolution(resolution, for: question.key)
             scope.questions.setNote(answer.note, for: question.key)
@@ -39,9 +40,12 @@ struct NeedsYouDeckTests {
             let reopened = try #require(hub.conversation)
             try await settled("the same question is still open") { reopened.questions.questions.first == question }
             #expect(reopened.thread.model?.turns.map(\.id) == turns)
-            #expect(reopened.questions.answers[question.key] == answer)
+            #expect(reopened.questions.answers[question.key]?.resolution == answer.resolution)
+            #expect(reopened.questions.answers[question.key]?.note == answer.note)
             scope = reopened
         }
+        scope.questions.writeOwnAnswer(for: question.key)
+        #expect(scope.questions.answers[question.key]?.resolution == custom)
 
         router.open(DemoHub.ref(of: .approval))
         let approval = try #require(hub.conversation)
