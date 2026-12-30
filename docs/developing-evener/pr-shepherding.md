@@ -48,9 +48,9 @@ Keep review fixes proportional to the change and avoid designing for speculative
 
 - **Blocking findings (medium or above):** every valid finding at medium severity or higher blocks merge until fixed. Refute wrong findings with evidence. In rounds 1-4, batch all verified, reproduced real blocking fixes within agreed scope into one push automatically without pausing to ask whether to fix or defer.
 - **Non-blocking findings (drop by default):** fix a non-blocking finding in the PR only when it invalidates the change's own behavior, even when the fix looks small and local. Drop cosmetic, speculative, and un-reproduced findings by default instead of turning them into backlog noise; file an unfixed non-blocking finding only when it meets all three criteria below.
-- **Size estimates and spiraling tripwire:** line counts are estimates unless Jesse explicitly sets a hard numeric cap. Proceed without asking when verified in-scope correctness or clarity fixes exceed an estimate, and never compress code to fit an estimate. Stop and escalate to Jesse when an explicit hard cap is reached, scope expands beyond the agreed problem, or the PR spirals (net-new production diff exceeds `2x` the original estimate AND `>500` net-new production lines, net-new test-to-production ratio exceeds `2:1` on `>400` net-new production lines, or RoboRev flags `"Spiraling"`). Moving or splitting existing tests into a new package or file (confirmed via `git diff -M` for whole-file moves, or `git diff -C` / matched deleted-and-added lines for split files) passes without asking when net-new test lines stay `<=2:1` of net-new production lines, scope did not expand, and RoboRev did not flag `"Spiraling"`.
+- **Size estimates and spiraling tripwire:** line counts are estimates unless Jesse explicitly sets a hard numeric cap. Proceed without asking when verified in-scope correctness or clarity fixes exceed an estimate, and never compress code to fit an estimate. Stop and escalate to Jesse when an explicit hard cap is reached, scope expands beyond the agreed problem, or the PR spirals (net-new production diff exceeds `2x` the original estimate AND `>500` net-new production lines, net-new test-to-production ratio exceeds `2:1` on `>400` net-new production lines, or RoboRev flags `"Spiraling"`). When computing the `>2:1` test-to-production ratio, exclude verified moved or split existing tests (confirmed via `git diff -M` for whole-file moves, or `git diff -C` / matched deleted-and-added lines for split files) so only net-new test lines count against net-new production lines; all independent stop conditions (explicit hard cap, scope expansion, `>2x` estimate and `>500` net-new production lines, and RoboRev `"Spiraling"`) still apply.
 - **New machinery:** a finding whose fix requires new machinery or changes the agreed user-facing behavior is a scope decision for Jesse at any severity, never an automatic review-round addition (corrections that restore the agreed behavior remain eligible for automatic triage in rounds 1-4).
-- **Round-five stop check:** if review reaches round five with `CHANGES_REQUESTED` or open medium-or-above findings still unresolved, re-verify the root diagnosis against current `main` and bring the scope to Jesse. A growing round count on a large diff signals a design issue rather than polish. If round five (or later) returns `APPROVED` with zero open medium-or-above findings and all queue-edge gates below pass, follow ordinary auto-enqueue.
+- **Round-five stop check:** if review reaches round five or later with `CHANGES_REQUESTED` or open medium-or-above findings still unresolved, re-verify the root diagnosis against current `main` and bring the scope to Jesse. A growing round count on a large diff signals a design issue rather than polish. If round five or later returns `APPROVED` with zero open medium-or-above findings and all queue-edge gates below pass, follow ordinary auto-enqueue.
 
 ### When an unfixed finding earns a GitHub issue
 
@@ -74,6 +74,7 @@ Before opening any issue, search open GitHub issues by symbol, file, and mechani
 
 - **Symmetric Draft hold contract:** open ordinary unheld PRs **Ready for Review** so CI and RoboRev run immediately. Open or keep every held PR (explicit merge hold, or a prompt/tool-schema/skill edit awaiting live-model behavioral evals) as a **GitHub Draft PR** (`gh pr create --draft` or `gh pr ready --undo`). Never rely on prose in the PR description alone to hold a merge.
 - **Pre-enqueue body and label check:** before calling `scripts/ops/merge-enqueue.sh`, inspect the PR's Draft state, labels, and body for any hold prose (for example `"HOLD MERGE"`, `"do not merge"`, `"no merge yet"`, `"stop after review"`, `"review first"`, or `"awaiting evals"`). If a Ready PR carries hold text, stop immediately instead of enqueueing, convert it to Draft (`gh pr ready --undo`), and alert Jesse.
+- **Releasing a hold:** once Jesse explicitly lifts a hold or approves the live-model behavioral evals, clear the resolved hold prose and labels from the PR, mark it Ready for Review (`gh pr ready <N>`), and recheck every queue-edge gate below before enqueueing. Lifting a merge hold does not authorize `--admin` override or merge-queue jumping; those still require separate explicit approval.
 
 `main` requires one approving review, supplied by the `roborev-primeradiant` app a few minutes after its combined review names the PR head (approving when nothing is medium or above, and requesting changes otherwise). Pushing a new commit dismisses approval until RoboRev reviews the new head.
 
@@ -83,7 +84,7 @@ Once Jesse has approved the task with no merge hold, the PR is Ready for Review 
 scripts/ops/merge-enqueue.sh --pr <N> --wait 570
 ```
 
-**Stop at the queue edge (keep or convert to Draft) and ask Jesse before enqueueing when ANY of these gates applies:**
+**Stop at the queue edge and ask Jesse before enqueueing when ANY of these gates applies (keep or convert the PR to Draft whenever merge is held or awaiting evals):**
 - The PR modifies LLM system prompts, tool definitions/schemas, or bundled skills without approved live-model behavioral evals.
 - Merging requires `--admin`, force-merge, ruleset bypass, or queue-jumping.
 - Merging triggers or includes an intentional release (tagged release, TestFlight build, or release promotion) or a live hub deployment; routine `main` snapshot artifact publication (`.github/workflows/binaries.yml`) is allowed under ordinary auto-enqueue.
@@ -126,7 +127,7 @@ Post evidence-backed rebuttals directly on the PR so RoboRev can re-evaluate the
 
 1. Merge `origin/main` if the branch is behind.
 2. Wait for every CI check to finish green on that head.
-3. Once Jesse approves, merge with admin override:
+3. Once Jesse explicitly approves `--admin` override, clear any resolved hold markers and mark the PR Ready for Review (`gh pr ready <N>`) if it is Draft, then merge with admin override:
 
 ```sh
 gh pr merge <N> --repo prime-radiant-inc/evener --squash --admin
