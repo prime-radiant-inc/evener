@@ -15,7 +15,7 @@ import type {
   TranscriptDisplayConfigV1,
   TurnModel,
 } from "@evener/appwire-client";
-import { isQuietYield, scopedDisclosureId, statedIntentOf } from "@evener/appwire-client";
+import { isQuietYield, isUserAuthoredSteer, scopedDisclosureId, statedIntentOf } from "@evener/appwire-client";
 import {
   disclosureScopeForSession,
   expandDetailsByDefault,
@@ -76,12 +76,7 @@ export function isItemLive(item: ItemModel): boolean {
 
 function isMessageAnchorEntry(entry: ProjectedEntry): boolean {
   if (entry.kind === "item" && entry.isMessage) return true;
-  return (
-    entry.kind === "critical" &&
-    entry.item.type === "steering" &&
-    entry.item.source === "user" &&
-    entry.item.steeringKind !== "human-note"
-  );
+  return entry.kind === "critical" && entry.item.type === "steering" && isUserAuthoredSteer(entry.item);
 }
 
 export function projectedEntryAnchor(

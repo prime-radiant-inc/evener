@@ -490,6 +490,46 @@ test("preserves a trailing newline in a selected code fence", () => {
   });
 });
 
+test("returns no clipboard payload for a selection wholly inside skipped chrome", () => {
+  withFixture(
+    '<ul><li><div data-code-block=""><div data-code-header=""><span>go</span></div>' +
+      '<pre data-code-language="go"><code>func main() {}</code></pre></div></li></ul>',
+    (root, messageRoot) => {
+      const label = root.querySelector("[data-code-header] span")?.firstChild;
+      if (!label) throw new Error("fixture has no code header label");
+      const formats = selectionFormatsForRanges([selectRange(label, 0, label, 2)], messageRoot);
+      expect(formats.text).toBe("");
+      expect(formats.html).toBe("");
+      expect(formats.markdown).toBe("");
+    },
+  );
+});
+
+test("joins plain-text table cells with tabs and keeps rows on separate lines", () => {
+  withFixture(
+    "<table><thead><tr><th>Name</th><th>Status</th></tr></thead>" +
+      "<tbody><tr><td>Alpha</td><td>Active</td></tr></tbody></table>",
+    (root, messageRoot) => {
+      const formats = selectionFormatsForRanges([selectRange(root, 0, root, root.childNodes.length)], messageRoot);
+      expect(formats.text).toBe("Name\tStatus\nAlpha\tActive");
+    },
+  );
+});
+
+test("retains empty table positions in clipped plain-text rows", () => {
+  withFixture(
+    "<table><thead><tr><th>Name</th><th>Status</th></tr></thead>" +
+      "<tbody><tr><td>Alpha</td><td>Active</td></tr></tbody></table>",
+    (root, messageRoot) => {
+      const statusHeader = root.querySelectorAll("th")[1]?.firstChild;
+      const active = root.querySelectorAll("td")[1]?.firstChild;
+      if (!statusHeader || !active) throw new Error("fixture has no selected status cells");
+      const formats = selectionFormatsForRanges([selectRange(statusHeader, 0, active, 6)], messageRoot);
+      expect(formats.text).toBe("\tStatus\nAlpha\tActive");
+    },
+  );
+});
+
 test("preserves a selected code line ending", () => {
   withFixture('<pre data-code-language="go"><code>line one\nline two</code></pre>', (root, messageRoot) => {
     const code = root.querySelector("code")?.firstChild;

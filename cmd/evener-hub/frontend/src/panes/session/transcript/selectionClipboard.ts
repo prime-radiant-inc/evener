@@ -264,11 +264,21 @@ function clipNestedListWrappers(node: Node): void {
   parent.removeChild(node);
 }
 
+function isInsideSkippedElement(node: Node, boundary: Element): boolean {
+  let current: Node | null = node;
+  while (current && current !== boundary) {
+    if (isElement(current) && shouldSkip(current)) return true;
+    current = current.parentNode;
+  }
+  return false;
+}
+
 function cloneRangeContents(range: Range, messageRoot: Element): Node {
   const common = range.commonAncestorContainer;
   const commonElement = isElement(common) ? common : common.parentElement;
   const ownerDocument = common.ownerDocument ?? document;
   if (!commonElement) return ownerDocument.createDocumentFragment();
+  if (isInsideSkippedElement(commonElement, messageRoot)) return ownerDocument.createDocumentFragment();
   const context: CloneContext = { rowSources: new Map() };
   const cloned = cloneSelectedNode(commonElement, range, context);
   if (!cloned) return ownerDocument.createDocumentFragment();
@@ -786,6 +796,16 @@ function plainTextFromNode(node: Node): string {
   if (tag === "HR") return PLAIN_TEXT_BLOCK_BREAK;
   if (tag === "PRE") {
     return `${PLAIN_TEXT_BLOCK_BREAK}${visibleText(node)}${PLAIN_TEXT_BLOCK_BREAK}`;
+  }
+  if (tag === "TABLE") {
+    const rows = tableRows(node).filter((row) => !shouldSkip(row));
+    if (rows.length === 0) return "";
+    const lines = rows.map((row) =>
+      tableCells(row)
+        .map((cell) => finalizePlainText(plainTextFromNode(cell)))
+        .join("\t"),
+    );
+    return `${PLAIN_TEXT_BLOCK_BREAK}${lines.join(PLAIN_TEXT_BLOCK_BREAK)}${PLAIN_TEXT_BLOCK_BREAK}`;
   }
   const content = Array.from(node.childNodes).map(plainTextFromNode).join("");
   if (PLAIN_TEXT_BLOCK_TAGS.has(tag)) {
