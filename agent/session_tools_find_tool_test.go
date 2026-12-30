@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,22 @@ import (
 // The tests in this file cover the find_session_transcripts tool's argument
 // surface and registration; the search itself is tested in
 // internal/transcriptsearch.
+
+func TestFind_AllProjectsLimit(t *testing.T) {
+	t.Parallel()
+	home := transcripttest.NewStateHome(t)
+	local := transcripttest.NewBucketUnder(t, home)
+	sibling := transcripttest.NewBucketUnder(t, home)
+	at := time.Unix(1700000000, 0).UTC()
+	newest := identifier.MustNewSessionID()
+	transcripttest.SeedSessionSpec(t, local, transcripttest.SessionSpec{ID: identifier.MustNewSessionID(), UpdatedAt: at}, "older")
+	transcripttest.SeedSessionSpec(t, sibling, transcripttest.SessionSpec{ID: newest, UpdatedAt: at.Add(time.Hour)}, "newer")
+
+	matches := findOne(t, &toolDeps{stateDir: local}, map[string]any{"scope": "all_projects", "limit": float64(1)}).Matches
+	if want := encodeRef(filepath.Base(sibling), newest); len(matches) != 1 || matches[0].TranscriptRef != want {
+		t.Fatalf("matches = %+v, want only %s", matches, want)
+	}
+}
 
 // TestFind_TimeBoundsInclusive pins that updated_after/updated_before are
 // inclusive at the boundary and that fractional-second (RFC3339Nano)
