@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -45,45 +46,50 @@ func ListenSocket(ctx context.Context, listen func(context.Context, string, stri
 // live listeners. When neither shared root can be used, it falls back to a
 // fresh directory under /tmp without shared-root reaping.
 func ListenPrivateSocket(ctx context.Context, listen func(context.Context, string, string) (net.Listener, error), name string) (net.Listener, error) {
-	var lastErr error
+	var errs []error
 	for _, root := range privateSocketBaseDirs(name) {
-		ln, err := listenPrivateSocketIn(ctx, listen, root, name, true, time.Now, privateSocketReapGrace, privateSocketReapBudget)
+		if err := ensurePrivateSocketRoot(root); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		ln, err := listenPrivateSocketIn(ctx, listen, root, name, true, time.Now)
 		if err == nil {
 			return ln, nil
 		}
 		if ctx.Err() != nil {
 			return nil, err
 		}
-		lastErr = err
+		errs = append(errs, err)
 	}
 	ln, err := listenPrivateSocketFallback(ctx, listen, name)
 	if err == nil {
 		return ln, nil
 	}
-	if lastErr != nil {
-		return nil, errors.Join(lastErr, err)
-	}
-	return nil, err
+	errs = append(errs, err)
+	return nil, errors.Join(errs...)
 }
 
 // RemovePrivateSocket removes a socket created by ListenPrivateSocket along
-// with its lock file and directory. If socketPath is not absolute, its parent
-// is not a real directory, or the directory contains anything besides the
-// socket and its lock file, only socketPath itself is removed (for absolute
-// paths), leaving unrelated files and directories untouched.
+// with its lock file and directory. If socketPath is not absolute, ends with a
+// path separator, or its parent is not a real directory, nothing is removed.
+// If the directory contains anything besides the socket and its lock file,
+// only socketPath itself is removed, leaving unrelated files and directories
+// untouched.
 func RemovePrivateSocket(socketPath string) {
-	if socketPath == "" || !filepath.IsAbs(socketPath) {
+	if !filepath.IsAbs(socketPath) || strings.HasSuffix(socketPath, string(filepath.Separator)) {
 		return
 	}
 	dir := filepath.Dir(socketPath)
+	info, err := os.Lstat(dir)
+	if err != nil || !info.Mode().IsDir() {
+		return
+	}
 	base := filepath.Base(socketPath)
-	if info, err := os.Lstat(dir); err == nil && info.Mode().IsDir() {
-		if entries, err := os.ReadDir(dir); err == nil && onlyPrivateSocketEntries(entries, base) {
-			_ = os.Remove(socketPath)
-			_ = os.Remove(filepath.Join(dir, socketLockFileName))
-			_ = os.Remove(dir)
-			return
-		}
+	if entries, err := os.ReadDir(dir); err == nil && onlyPrivateSocketEntries(entries, base) {
+		_ = os.Remove(socketPath)
+		_ = os.Remove(filepath.Join(dir, socketLockFileName))
+		_ = os.Remove(dir)
+		return
 	}
 	_ = os.Remove(socketPath)
 }
@@ -108,15 +114,13 @@ func privateSocketBaseDirs(name string) []string {
 		xdg = filepath.Clean(xdg)
 		if isOwnerOnlyDir(xdg) {
 			candidate := filepath.Join(xdg, "evr")
-			if privateSocketRootFits(candidate, name) && ensurePrivateSocketRoot(candidate) == nil {
+			if privateSocketRootFits(candidate, name) {
 				roots = append(roots, candidate)
 			}
 		}
 	}
-	if fallback := privateFallbackRoot(); fallback != "" && privateSocketRootFits(fallback, name) && ensurePrivateSocketRoot(fallback) == nil {
-		if len(roots) == 0 || roots[0] != fallback {
-			roots = append(roots, fallback)
-		}
+	if fallback := privateFallbackRoot(); fallback != "" && privateSocketRootFits(fallback, name) {
+		roots = append(roots, fallback)
 	}
 	return roots
 }
@@ -127,11 +131,9 @@ func listenPrivateSocketIn(
 	root, name string,
 	reap bool,
 	now func() time.Time,
-	grace time.Duration,
-	budget int,
 ) (net.Listener, error) {
 	if reap {
-		reapStalePrivateSockets(root, now(), grace, budget)
+		reapStalePrivateSocketsFrom(root, now(), privateSocketReapGrace, privateSocketReapBudget, -1)
 	}
 	dir, err := os.MkdirTemp(root, fmt.Sprintf("%d-", os.Getpid()))
 	if err != nil {
@@ -177,10 +179,6 @@ func listenPrivateSocketFallback(ctx context.Context, listen func(context.Contex
 			return errors.Join(listener.Close(), os.RemoveAll(dir))
 		}),
 	}, nil
-}
-
-func reapStalePrivateSockets(root string, now time.Time, grace time.Duration, budget int) {
-	reapStalePrivateSocketsFrom(root, now, grace, budget, -1)
 }
 
 func reapStalePrivateSocketsFrom(root string, now time.Time, grace time.Duration, budget int, start int) {

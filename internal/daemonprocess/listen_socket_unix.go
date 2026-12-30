@@ -34,30 +34,33 @@ func ensurePrivateSocketRoot(dir string) error {
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
-	info, err := os.Lstat(dir)
+	euid := os.Geteuid()
+	verify := func() (os.FileInfo, error) {
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsDir() {
+			return nil, fmt.Errorf("socket root %s is not a directory", dir)
+		}
+		if uid, ok := statUID(info); !ok || uid != euid {
+			return nil, fmt.Errorf("socket root %s is not owned by uid %d", dir, euid)
+		}
+		return info, nil
+	}
+	info, err := verify()
 	if err != nil {
 		return err
-	}
-	if !info.Mode().IsDir() {
-		return fmt.Errorf("socket root %s is not a directory", dir)
-	}
-	uid, ok := statUID(info)
-	if !ok || uid != os.Geteuid() {
-		return fmt.Errorf("socket root %s is not owned by uid %d", dir, os.Geteuid())
 	}
 	if info.Mode().Perm()&0o077 != 0 {
 		if err := os.Chmod(dir, 0o700); err != nil {
 			return err
 		}
-		info, err = os.Lstat(dir)
-		if err != nil {
+		if info, err = verify(); err != nil {
 			return err
 		}
-		if !info.Mode().IsDir() || info.Mode().Perm()&0o077 != 0 {
+		if info.Mode().Perm()&0o077 != 0 {
 			return fmt.Errorf("socket root %s is not owner-only", dir)
-		}
-		if uid, ok = statUID(info); !ok || uid != os.Geteuid() {
-			return fmt.Errorf("socket root %s is not owned by uid %d", dir, os.Geteuid())
 		}
 	}
 	return nil

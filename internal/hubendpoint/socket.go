@@ -32,7 +32,7 @@ func ListenSocket(ctx context.Context, stateRoot string) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	if replaced != "" {
+	if replaced != "" && !samePathOrFile(replaced, listener.Addr().String()) {
 		daemonprocess.RemovePrivateSocket(replaced)
 	}
 	if listener.Addr().String() == link {
@@ -46,6 +46,15 @@ func ListenSocket(ctx context.Context, stateRoot string) (net.Listener, error) {
 	return &linkedListener{Listener: listener, closeAll: sync.OnceValue(func() error {
 		return errors.Join(os.Remove(link), listener.Close())
 	})}, nil
+}
+
+func samePathOrFile(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	ia, errA := os.Lstat(a)
+	ib, errB := os.Lstat(b)
+	return errA == nil && errB == nil && os.SameFile(ia, ib)
 }
 
 // linkedListener is a Unix listener with a symlink to its socket. It closes
