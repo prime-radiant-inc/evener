@@ -1,6 +1,6 @@
 // Descriptors for the three file-mutating tools (parity checklist §2):
 // edit_file, write_file, apply_patch. Ground truth (verified directly
-// against agent/execenv/local.go and agent/session_tools_shell.go, not
+// against agent/execenv/local_files.go and agent/internal/filetool/filetool.go, not
 // assumed from the legacy checklist): write_file's and edit_file's Output
 // text are now plain confirmation strings ("wrote N bytes to X" / "edited X:
 // N replacement(s)") - NOT diff text, unlike what the legacy diffRenderer

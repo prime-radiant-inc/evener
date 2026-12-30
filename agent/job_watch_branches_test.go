@@ -9,30 +9,6 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// formatQuietWindow
-// ---------------------------------------------------------------------------
-
-func TestFormatQuietWindow(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		window time.Duration
-		want   string
-	}{
-		{time.Minute, "1m"},
-		{10 * time.Minute, "10m"},
-		{30 * time.Second, "30s"},
-		{90 * time.Second, "1m30s"},
-		{50 * time.Millisecond, "50ms"},
-		{0, "0s"},
-	}
-	for _, tc := range tests {
-		if got := formatQuietWindow(tc.window); got != tc.want {
-			t.Errorf("formatQuietWindow(%v) = %q, want %q", tc.window, got, tc.want)
-		}
-	}
-}
-
-// ---------------------------------------------------------------------------
 // watchEndedUnfiredMessage
 // ---------------------------------------------------------------------------
 

@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -552,7 +551,7 @@ func TestRecordWatchSendRunawayFuseSeesEveryExchangeAcrossCoalescing(t *testing.
 				t.Fatal("no pending frame to deliver")
 			}
 			delivered := provenance.Clone(pending[0].state.Provenance)
-			if _, err := fixture.source.drainJobManagerWatchSends(context.Background(), jm, ""); err != nil {
+			if _, err := jm.drainWatchSends(""); err != nil {
 				t.Fatalf("deliver head: %v", err)
 			}
 			if jm.stableWatchReceipt(pending[0].state.DeliveryID) != nil {

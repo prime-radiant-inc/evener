@@ -34,17 +34,6 @@ func TestS3Cov_JobToolResultMaxChars(t *testing.T) {
 	}
 }
 
-func TestS3Cov_ShellToolResultMaxChars(t *testing.T) {
-	t.Parallel()
-	if got := shellToolResultMaxChars(nil); got != shellToolResultDefaultMaxChars {
-		t.Fatalf("nil reg => %d", got)
-	}
-	reg := tool.NewRegistry()
-	if got := shellToolResultMaxChars(reg); got != shellToolResultDefaultMaxChars {
-		t.Fatalf("unregistered => %d", got)
-	}
-}
-
 func TestS3Cov_SessionJobManager_Nil(t *testing.T) {
 	t.Parallel()
 	if _, err := sessionJobManager(nil); err == nil {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/fuzz/oracle"
 )
 
@@ -46,7 +47,7 @@ func shfz_decodeForeground(data []byte) shfz_foregroundInputs {
 	}
 }
 
-// shfz_summary is the comparable projection of a shellResult used by the
+// shfz_summary is the comparable projection of a shelltool.Result used by the
 // determinism oracle. JobID is excluded because it is a fresh random ID per run.
 type shfz_summary struct {
 	Status       string
@@ -60,7 +61,7 @@ type shfz_summary struct {
 	ExitCode     int
 }
 
-func shfz_summarize(res shellResult) shfz_summary {
+func shfz_summarize(res shelltool.Result) shfz_summary {
 	s := shfz_summary{
 		Status:       res.Status,
 		Reason:       res.Reason,
@@ -89,12 +90,12 @@ func shfz_runForeground(t *testing.T, in shfz_foregroundInputs) shfz_summary {
 	if in.waitErr {
 		se.waitErr = errFuzzShellWait
 	}
-	res := runShell(context.Background(), jm, se, shellArgs{
+	res := runShell(context.Background(), jm, se, shelltool.Request{
 		Command:        "fuzz",
 		BlockTimeoutMS: 60000,
 	})
-	if res.settle != nil {
-		_ = res.settle(false)
+	if res.Settle != nil {
+		_ = res.Settle(false)
 	}
 	return shfz_summarize(res)
 }
@@ -187,7 +188,7 @@ func shfz_wantForegroundStatus(in shfz_foregroundInputs) (status, reason string)
 	}
 }
 
-// shfz_knownStatuses is the closed set of statuses a shellResult may carry.
+// shfz_knownStatuses is the closed set of statuses a shelltool.Result may carry.
 var shfz_knownStatuses = map[string]bool{
 	string(jobstore.StatusRunning):              true,
 	string(jobstore.StatusCompleted):            true,
@@ -229,7 +230,7 @@ func shfz_decodeModes(data []byte) shfz_modeInputs {
 // (Wait returns promptly), so it stays fast and deterministic.
 //
 // Oracles (all under never-panic):
-//   - the result is always a well-formed shellResult of the shell type with a
+//   - the result is always a well-formed shelltool.Result of the shell type with a
 //     status drawn from the closed status set;
 //   - a fake start error or a pre-cancelled context yields a clean
 //     failed/start_failed result with no durable job — not a panic;
@@ -274,7 +275,7 @@ func FuzzShfz_RunShellModes(f *testing.F) {
 			ctx = c
 		}
 
-		res := runShell(ctx, jm, se, shellArgs{
+		res := runShell(ctx, jm, se, shelltool.Request{
 			Command:        "fuzz",
 			Background:     m.background,
 			BlockTimeoutMS: 60000,
@@ -315,8 +316,8 @@ func FuzzShfz_RunShellModes(f *testing.F) {
 		}
 
 		// Foreground within-bound: settle either commits (keep) or discards.
-		if res.settle != nil {
-			jobID := res.settle(m.settleKeep)
+		if res.Settle != nil {
+			jobID := res.Settle(m.settleKeep)
 			if m.settleKeep && !m.faultStart && jobID == "" {
 				t.Fatalf("settle(keep) returned no job_id for a healthy commit")
 			}

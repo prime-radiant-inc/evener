@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -3152,7 +3153,7 @@ func TestFailedShellStartForwardReleasesEvidenceHold(t *testing.T) {
 	jm.beginShell = nil
 	jm.forward = func(jobstore.Event) error { return errors.New("forward unavailable") }
 	jm.mu.Unlock()
-	run, err := jm.newDelayedShell(shellArgs{Command: "true", Background: true})
+	run, err := jm.newDelayedShell(shelltool.Request{Command: "true", Background: true})
 	if err != nil {
 		t.Fatalf("start the delayed shell: %v", err)
 	}

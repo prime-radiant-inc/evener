@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
@@ -75,7 +76,7 @@ func (s *Session) classifyToolRoundDisclosures(calls []llm.ToolCallData, results
 				Truncated *bool  `json:"truncated"`
 			}
 			if len(res.ToolState) > 0 && json.Unmarshal(res.ToolState, &st) == nil && st.JobID != "" {
-				if !res.IsError && (st.Mode == string(shellModeBackground) || st.TimedOut) {
+				if !res.IsError && (st.Mode == string(shelltool.Background) || st.TimedOut) {
 					out.guideWants[0] = true
 					if out.jobLeadNote == "" {
 						out.jobLeadNote = "Background job started. Manage or inspect jobs directly:"
@@ -83,7 +84,7 @@ func (s *Session) classifyToolRoundDisclosures(calls []llm.ToolCallData, results
 				}
 				isTruncated := st.Truncated != nil && *st.Truncated
 				out.guideWants[1] = out.guideWants[1] || isTruncated
-				if isTruncated || st.TimedOut || st.Mode != string(shellModeBackground) {
+				if isTruncated || st.TimedOut || st.Mode != string(shelltool.Background) {
 					out.needReadTranscript = true
 				}
 			}

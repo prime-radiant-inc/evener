@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/locktrace"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/internal/testwait"
 
@@ -950,7 +951,7 @@ func startWatchedShell(t *testing.T, root, owner *Session) func() {
 	env := newHeldJobEnvironment(t.TempDir())
 	t.Cleanup(env.releaseJob)
 	jm := owner.jobManager
-	job := runShell(t.Context(), jm, env, shellArgs{Command: "watched shell", Background: true})
+	job := runShell(t.Context(), jm, env, shelltool.Request{Command: "watched shell", Background: true})
 	if !job.RunningInBackground {
 		t.Fatalf("shell did not start: %+v", job)
 	}

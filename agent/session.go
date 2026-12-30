@@ -40,6 +40,7 @@ import (
 	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/skillstate"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
@@ -93,7 +94,7 @@ func (s *Session) noteJobTreeShapeChange() {
 	if s == nil {
 		return
 	}
-	if _, _, ok := s.jobActivityClock.nextRevision(); ok {
+	if _, _, ok := s.jobActivityClock.NextRevision(); ok {
 		s.jobTreeShapeUnsaved.Store(true)
 	}
 }
@@ -118,7 +119,7 @@ func (s *Session) nextJobTreeRevision(kind events.EventKind) (string, uint64, bo
 	if s == nil || (kind != events.EventJobStarted && kind != events.EventJobFinished) {
 		return "", 0, false
 	}
-	return s.jobActivityClock.nextRevision()
+	return s.jobActivityClock.NextRevision()
 }
 
 // Session holds the state for a single agent conversation, including its
@@ -938,10 +939,10 @@ type Session struct {
 
 	// subagents
 	depth                            int
-	delegationAllowance              int               // mu-guarded; allowance to grant further sub-agent delegation levels
-	jobActivityClock                 *jobActivityClock // explicitly inherited projection-ordering clock
-	treeCounter                      *treeCounter      // tree-wide running delegate-turn counter (spec §4)
-	driveCounter                     *treeCounter      // tree-wide drive-down turn counter, budgeted separately from spawns
+	delegationAllowance              int                           // mu-guarded; allowance to grant further sub-agent delegation levels
+	jobActivityClock                 *supervision.JobActivityClock // explicitly inherited projection-ordering clock
+	treeCounter                      *treeCounter                  // tree-wide running delegate-turn counter (spec §4)
+	driveCounter                     *treeCounter                  // tree-wide drive-down turn counter, budgeted separately from spawns
 	subagents                        *subagentManager
 	lockTracer                       *locktrace.Tracer // shared by the root session and its descendants
 	delegateRestoreBeforeSideEffects func(*Session)

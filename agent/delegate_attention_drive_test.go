@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/llm"
 )
 
@@ -169,7 +170,7 @@ func TestColdDelegateRestoreLeavesTheChildToTheGenerationAWakeStarted(t *testing
 		func(llm.Request) llm.Response {
 			<-restoreDone
 			jm := root.subagents.get(fixture.childID).sess.jobManager
-			run, err := jm.newDelayedShell(shellArgs{Command: "true"})
+			run, err := jm.newDelayedShell(shelltool.Request{Command: "true"})
 			if err == nil {
 				if run.delegateShell == nil {
 					t.Error("cold shell started without a reservation")
@@ -220,7 +221,7 @@ func TestDelegateRestoreLeavesAResidentChildsBinding(t *testing.T) {
 	lease := startHarnessDelegateGeneration(t, root.delegateController, rootDelegateActor(root.ID()), fixture.delegateID, sub.sess)
 	defer finishDelegateDeliveryGeneration(t, root.delegateController, lease, "complete")
 	jm := sub.sess.jobManager
-	run, err := jm.newDelayedShell(shellArgs{Command: "true"})
+	run, err := jm.newDelayedShell(shelltool.Request{Command: "true"})
 	if err != nil {
 		t.Fatal(err)
 	}

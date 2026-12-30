@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
@@ -408,7 +409,7 @@ func TestCancelledManagedShellDrainStopsOnSessionClose(t *testing.T) {
 	t.Parallel()
 	sess := newSession(t)
 	executor := newSignalCompletesStreamingExecutor()
-	result := runShell(context.Background(), sess.jobManager, executor, shellArgs{
+	result := runShell(context.Background(), sess.jobManager, executor, shelltool.Request{
 		Command:    "held managed shell",
 		Background: true,
 	})
@@ -857,9 +858,9 @@ func TestDrainJobTreeWaitsForForegroundPromotedShell(t *testing.T) {
 		}
 	}
 	t.Cleanup(releaseShell)
-	resultCh := make(chan shellResult, 1)
+	resultCh := make(chan shelltool.Result, 1)
 	go func() {
-		resultCh <- runShell(context.Background(), sess.jobManager, se, shellArgs{
+		resultCh <- runShell(context.Background(), sess.jobManager, se, shelltool.Request{
 			Command:        "delayed foreground success",
 			BlockTimeoutMS: 1,
 		})
@@ -867,7 +868,7 @@ func TestDrainJobTreeWaitsForForegroundPromotedShell(t *testing.T) {
 	clk.BlockUntil(1)
 	clk.Advance(time.Duration(job.ClampBlockTimeoutMS(1)+1) * time.Millisecond)
 
-	var shell shellResult
+	var shell shelltool.Result
 	select {
 	case shell = <-resultCh:
 	case <-time.After(30 * time.Second):

@@ -112,7 +112,6 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{"primeradiant.com/evener/agent", "RetirementController", "mu"}:        lockUnclassified,
 	{"primeradiant.com/evener/agent", "delegateAttentionCauses", "mu"}:     lockUnclassified,
 	{"primeradiant.com/evener/agent", "delegateQuietWatchHost", "mu"}:      lockUnclassified,
-	{"primeradiant.com/evener/agent", "delegateShellReceipt", "mu"}:        lockUnclassified,
 	{"primeradiant.com/evener/agent", "diskWait", "mu"}:                    lockUnclassified,
 	{"primeradiant.com/evener/agent", "driveTurn", "mu"}:                   lockUnclassified,
 	{"primeradiant.com/evener/agent", "inlineDelegateState", "mu"}:         lockUnclassified,
@@ -178,6 +177,7 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	// primeradiant.com/evener/agent/internal/singlecall
 	{"primeradiant.com/evener/agent/internal/singlecall", "auxState", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/supervision/job
+	{"primeradiant.com/evener/agent/internal/supervision/job", "ShellReceipt", "mu"}:     lockUnclassified,
 	{"primeradiant.com/evener/agent/internal/supervision/job", "StartOnlyContext", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/tool
 	{"primeradiant.com/evener/agent/internal/tool", "Registry", "mu"}:      lockUnclassified,

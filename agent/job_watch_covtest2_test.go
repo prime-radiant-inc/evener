@@ -519,11 +519,7 @@ func TestCovJobManagerForToken(t *testing.T) {
 func TestCovResolveWatchSendToken(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	s := &Session{jobManager: jm}
-
-	// nil token — returns ok=false.
-	_, _, _, ok := s.resolveWatchSendToken(nil)
-	if ok {
+	if _, ok := jm.resolveWatchSendToken(nil); ok {
 		t.Fatal("nil token should return ok=false")
 	}
 
@@ -533,8 +529,7 @@ func TestCovResolveWatchSendToken(t *testing.T) {
 		Key:            jobstore.WatchSendKey{WatchTarget: "job_none"},
 		UpdateSeq:      1,
 	}
-	_, _, _, ok = s.resolveWatchSendToken(tok)
-	if ok {
+	if _, ok := jm.resolveWatchSendToken(tok); ok {
 		t.Fatal("non-existent config should return ok=false")
 	}
 }

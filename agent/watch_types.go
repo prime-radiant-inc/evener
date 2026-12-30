@@ -72,20 +72,8 @@ func quietWatchdogMessage(quiet time.Duration, lastActivity time.Time) string {
 	return fmt.Sprintf("quiet for %s; last activity: %s", formatQuietDuration(quiet), lastActivity.Format(time.RFC3339Nano))
 }
 
-// formatQuietWindow renders a quiet window for the notification text. A
-// whole-minute window renders as "Nm" (so the production 10-minute window reads
-// "10m", not "10m0s"); any other window uses the default duration string so a
-// test-scaled sub-second window stays truthful (e.g. "50ms").
-func formatQuietWindow(window time.Duration) string {
-	if window >= time.Minute && window%time.Minute == 0 {
-		return fmt.Sprintf("%dm", window/time.Minute)
-	}
-	return window.String()
-}
-
 // formatQuietDuration renders a measured quiet silence, floored to whole
-// minutes — it only ever understates, by under a minute — where the exact
-// formatQuietWindow never floors a configured threshold. A silence past an
+// minutes — it only ever understates, by under a minute. A silence past an
 // hour reads as hours:minutes; below a minute the default duration string
 // keeps a test-scaled window truthful (e.g. "50ms").
 func formatQuietDuration(d time.Duration) string {

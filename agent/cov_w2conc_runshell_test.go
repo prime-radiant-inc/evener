@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 )
 
 // TestW2Conc_RunShellForegroundBlockTimeoutCommitFails pins the foreground
@@ -26,9 +27,9 @@ func TestW2Conc_RunShellForegroundBlockTimeoutCommitFails(t *testing.T) {
 	// shell that first append happens inside commitDelayedShell.
 	failAppendN(jm, jobstore.EventJobStarted, 1)
 
-	resCh := make(chan shellResult, 1)
+	resCh := make(chan shelltool.Result, 1)
 	go func() {
-		resCh <- runShell(context.Background(), jm, se, shellArgs{
+		resCh <- runShell(context.Background(), jm, se, shelltool.Request{
 			Command:        "sleep 30",
 			BlockTimeoutMS: 1000,
 		})

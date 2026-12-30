@@ -129,9 +129,8 @@ export function parseJSONObject(text: string | undefined): Record<string, unknow
 
 // trailingBracketFooter extracts the inner text of a trailing "[...]"
 // segment - the shape several agent-side formatters end their plain-text
-// tool output in (agent/session_tools_shell.go's formatShellResult,
-// agent/session_tools_jobs.go's formatJobStop/formatDelegateSend/
-// formatJobReadOutput). Returns undefined when the (right-trimmed) text
+// tool output in (shelltool.State.Format in agent/internal/shelltool/format.go,
+// formatJobStop and formatDelegateSend). Returns undefined when the (right-trimmed) text
 // doesn't end in a closing bracket at all - a still-running/backgrounded
 // call, or a tool with no footer convention.
 export function trailingBracketFooter(text: string): string | undefined {

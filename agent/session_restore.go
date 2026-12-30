@@ -773,7 +773,7 @@ func startRestoredSessionRuntime(cfg *SessionConfig, meta *schema.SessionMeta) (
 	// but must not route new lifecycle notifications to that old tree.
 	jobClock := cfg.bindJobActivityClock(meta.ID)
 	if jobClock != nil {
-		jobClock.ensureAtLeast(meta.JobTreeRevision)
+		jobClock.EnsureAtLeast(meta.JobTreeRevision)
 	}
 	return sessCtx, sessCancel, delegationAllowance
 }

@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -270,8 +269,8 @@ func (jm *jobManager) dropWatchSendWithLineage(state jobstore.WatchSendState, cf
 	if !jm.isCurrentPendingWatchSend(cfg, state) {
 		return nil
 	}
-	if state.StableReceiver && jm.delegateController != nil {
-		jm.delegateController.attentionCauses.forget(watch.StableAttentionID(state))
+	if state.StableReceiver && jm.watchTree != nil {
+		jm.watchTree.ForgetWatchCause(watch.StableAttentionID(state))
 	}
 	dropped := state
 	dropped.DiagnosticReason = delivery.LimitWatchText(reason, watchReadErrorMaxChars)
@@ -294,26 +293,19 @@ func (jm *jobManager) dropWatchSendWithLineage(state jobstore.WatchSendState, cf
 }
 
 func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.WatchSendState) (bool, error) {
-	controller := jm.delegateController
-	if controller == nil {
+	tree := jm.watchTree
+	if tree == nil {
 		return false, errors.New("stable watch controller is unavailable")
 	}
 	receipt := jm.stableWatchReceipt(state.DeliveryID)
 	acquiredReceipt := false
 	if receipt == nil {
 		var err error
-		receipt, err = controller.AcquireWatchDelivery(
-			state.SourceDelegateID,
-			state.SourceDelegateGeneration,
-			state.ReceiverDelegateID,
-			state.DeliveryID,
-			state.UpdateSeq,
-			state.EndNotice,
-		)
+		receipt, err = tree.AcquireWatch(state)
 		if err != nil {
 			return false, err
 		}
-		jm.rememberStableWatchReceipt(receipt)
+		jm.rememberStableWatchReceipt(state.DeliveryID, receipt)
 		acquiredReceipt = true
 	}
 	folded, err := jm.store.LoadWatchSends()
@@ -345,11 +337,11 @@ func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.Wa
 		}
 		return false, errors.New("stable watch delivery is not the durable pending head")
 	}
-	receiver, err := controller.stableWatchReceiver(state.ReceiverSessionID, state.ReceiverDelegateID)
+	attentionID := watch.StableAttentionID(state)
+	receiver, err := tree.ResolveWatchTarget(state.ReceiverSessionID, state.ReceiverDelegateID, attentionID)
 	if err != nil {
 		return false, err
 	}
-	attentionID := watch.StableAttentionID(state)
 	// A frame that carries the hourly backstop notice renders content its
 	// durable pending state does not hold. Persist the exact rendered frame
 	// before the receiver sees it, so a restart between the transcript append
@@ -383,10 +375,11 @@ func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.Wa
 	// fresh watch event as deeper than it is, dropping it as runaway. The
 	// retry path re-arms the attention and acknowledges the delivery; it
 	// never needs the cause back.
-	if !jm.hasUnsettledWatchSend(state.DeliveryID) {
-		controller.attentionCauses.remember(attentionID, state.Provenance)
+	cause := state.Provenance
+	if jm.hasUnsettledWatchSend(state.DeliveryID) {
+		cause = nil
 	}
-	_, appendErr := receiver.appendDelegateNotificationDurably(attentionID, watch.NotificationContent(rendered))
+	appendErr := receiver.Append(watch.NotificationContent(rendered), cause)
 	if !jm.isCurrentPendingWatchSend(cfg, state) {
 		if appendErr != nil {
 			// A frame the receiver took on an earlier attempt keeps its
@@ -397,7 +390,7 @@ func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.Wa
 			}
 			return false, appendErr
 		}
-		if err := jm.armAcceptedStableWatchFrame(controller, receiver, cfg, state, attentionID); err != nil {
+		if err := jm.armAcceptedStableWatchFrame(receiver, cfg, state, attentionID); err != nil {
 			return false, err
 		}
 		if err := jm.settleWatchSendDelivered(cfg, state); err != nil {
@@ -409,7 +402,7 @@ func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.Wa
 	if appendErr != nil {
 		return false, appendErr
 	}
-	if err := jm.armAcceptedStableWatchFrame(controller, receiver, cfg, state, attentionID); err != nil {
+	if err := jm.armAcceptedStableWatchFrame(receiver, cfg, state, attentionID); err != nil {
 		return false, err
 	}
 	if err := jm.settleWatchSendDelivered(cfg, state); err != nil {
@@ -439,8 +432,8 @@ func (jm *jobManager) noteUnsettledWatchSend(cfg *watchConfig, state jobstore.Wa
 // durably taken. A failed arm notes the frame like a failed acknowledgement:
 // while it stays pending a redelivery re-arms it, and once a replacement
 // coalesces over it the settlement retry arms and acknowledges it.
-func (jm *jobManager) armAcceptedStableWatchFrame(controller *delegateTreeController, receiver delegateDeliveryReceiver, cfg *watchConfig, state jobstore.WatchSendState, attentionID string) error {
-	err := jm.armStableWatchFrame(controller, receiver, state.ReceiverDelegateID, attentionID)
+func (jm *jobManager) armAcceptedStableWatchFrame(receiver watch.FrameTarget, cfg *watchConfig, state jobstore.WatchSendState, attentionID string) error {
+	err := jm.armStableWatchFrame(receiver, attentionID)
 	if err != nil {
 		jm.noteUnsettledWatchSend(cfg, state, true)
 	}
@@ -449,23 +442,13 @@ func (jm *jobManager) armAcceptedStableWatchFrame(controller *delegateTreeContro
 
 // armStableWatchFrame arms a stable watch frame's attention on its receiver,
 // failing as stableWatchArmFailure says when a test sets it.
-func (jm *jobManager) armStableWatchFrame(controller *delegateTreeController, receiver delegateDeliveryReceiver, receiverDelegateID, attentionID string) error {
+func (jm *jobManager) armStableWatchFrame(receiver watch.FrameTarget, attentionID string) error {
 	if jm.stableWatchArmFailure != nil {
 		if err := jm.stableWatchArmFailure(attentionID); err != nil {
 			return err
 		}
 	}
-	return armStableWatchAttention(controller, receiver, receiverDelegateID, attentionID)
-}
-
-func armStableWatchAttention(controller *delegateTreeController, receiver delegateDeliveryReceiver, receiverDelegateID, attentionID string) error {
-	switch receiver := receiver.(type) {
-	case *Session:
-		return receiver.armDelegateAttention(attentionID)
-	case coldDelegateDeliveryReceiver:
-		return controller.armColdDelegateAttention(receiverDelegateID, attentionID)
-	}
-	return nil
+	return receiver.Arm()
 }
 
 // renderWatchSendFrame is the frame text cfg's pending state delivers to a
@@ -597,7 +580,7 @@ func (jm *jobManager) persistPendingWatchSend(state jobstore.WatchSendState, d w
 	defer func() {
 		if enqueueReceipt != nil && !enqueueCompleted {
 			jm.observeWatchReceiptBoundary()
-			enqueueReceipt.controller.AbortWatchEnqueue(enqueueReceipt)
+			enqueueReceipt.Abort()
 		}
 	}()
 	// Persist the pending event and any cap-overflow eviction terminal events
@@ -642,22 +625,22 @@ func (jm *jobManager) persistPendingWatchSend(state jobstore.WatchSendState, d w
 // persisted pending frame survives a durable refold. Callers run it before
 // committing the frame to the runtime map, so no drain sees the frame before
 // its receipt is promoted and remembered. completed reports whether
-// CompleteWatchEnqueue consumed the receipt: the caller must still skip the
+// promotion consumed the receipt: the caller must still skip the
 // deferred abort when a later refold check fails. A nil receipt is a
 // non-stable send: nothing to verify.
-func (jm *jobManager) verifyStableWatchEnqueue(enqueueReceipt *delegateWatchReceipt, persisted jobstore.WatchSendState) (completed bool, err error) {
+func (jm *jobManager) verifyStableWatchEnqueue(enqueueReceipt watch.Reservation, persisted jobstore.WatchSendState) (completed bool, err error) {
 	if enqueueReceipt == nil {
 		return false, nil
 	}
 	jm.observeWatchReceiptBoundary()
-	deliveryReceipt, err := enqueueReceipt.controller.CompleteWatchEnqueue(enqueueReceipt)
+	deliveryReceipt, err := enqueueReceipt.Promote()
 	if err != nil {
 		jm.enqueueWatchNotifications([]delivery.JobNotification{
 			watchSendDiagnosticNotification(persisted.Key.WatchID, persisted.Key.ResolvedWatchedIdentity, "watch send stable enqueue failed: "+delivery.LimitWatchText(err.Error(), watchReadErrorMaxChars)),
 		})
 		return false, err
 	}
-	jm.rememberStableWatchReceipt(deliveryReceipt)
+	jm.rememberStableWatchReceipt(persisted.DeliveryID, deliveryReceipt)
 	folded, err := jm.store.LoadWatchSends()
 	if err != nil {
 		jm.enqueueWatchNotifications([]delivery.JobNotification{
@@ -696,22 +679,15 @@ func (jm *jobManager) beginWatchPersistence() func() {
 	}
 }
 
-func (jm *jobManager) beginStableWatchEnqueue(state jobstore.WatchSendState) (*delegateWatchReceipt, error) {
+func (jm *jobManager) beginStableWatchEnqueue(state jobstore.WatchSendState) (watch.Reservation, error) {
 	if !state.StableReceiver {
 		return nil, nil
 	}
-	if jm.delegateController == nil {
+	if jm.watchTree == nil {
 		return nil, errors.New("stable watch controller is unavailable")
 	}
 	jm.observeWatchReceiptBoundary()
-	return jm.delegateController.BeginWatchEnqueue(
-		state.SourceDelegateID,
-		state.SourceDelegateGeneration,
-		state.ReceiverDelegateID,
-		state.DeliveryID,
-		state.UpdateSeq,
-		state.EndNotice,
-	)
+	return jm.watchTree.ReserveWatch(state)
 }
 
 type watchSendPendingRecord struct {
@@ -1387,10 +1363,9 @@ type pendingWatchSendDelivery struct {
 	state jobstore.WatchSendState
 }
 
-// drainJobManagerWatchSends drains jm through the session that owns jm. The
-// receiver is the control surface for delegate-targeted sends; childSessionID is
-// only the caller-token routing marker used when a parent scans a child store.
-func (s *Session) drainJobManagerWatchSends(ctx context.Context, jm *jobManager, childSessionID string) (watchSendDrainResult, error) {
+// drainWatchSends routes observer sends through the bound tree. childSessionID
+// only suppresses caller tokens when a parent scans a child store.
+func (jm *jobManager) drainWatchSends(childSessionID string) (watchSendDrainResult, error) {
 	var result watchSendDrainResult
 	var errs []error
 	retrySettled, err := jm.retryStableWatchSettlements()

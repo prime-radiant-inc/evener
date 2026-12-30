@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -127,11 +128,11 @@ func TestAggregateActivity_CountsWorkUnitsRecursively(t *testing.T) {
 
 func TestProjectStableLiveActivityTree_RejectsSnapshotAfterBoundedRevisionChurn(t *testing.T) {
 	t.Parallel()
-	clock := newJobActivityClock("root")
+	clock := supervision.NewJobActivityClock("root")
 	loads := 0
 	load := func() (*activitySessionSnapshot, int, int, error) {
 		loads++
-		clock.revision.Add(1)
+		clock.NextRevision()
 		return &activitySessionSnapshot{SessionID: "root", Ref: "local:root", RootID: "root"}, 0, 0, nil
 	}
 	if _, err := projectStableLiveActivityTree(clock, "root", load); err == nil {

@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/locktrace"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
@@ -596,7 +597,7 @@ type spawnConfig struct {
 
 	// jobActivityClock is inherited explicitly by descendants and orders only
 	// shell-job activity projections across the live tree.
-	jobActivityClock *jobActivityClock
+	jobActivityClock *supervision.JobActivityClock
 
 	// sharedTaskStore, when non-nil, is used instead of creating a per-session
 	// task store. Set by spawnAgent when ShareTasksWithChildren is true.

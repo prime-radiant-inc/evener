@@ -1,4 +1,4 @@
-// Package retirement reads durable work that can block session retirement.
+// Package retirement checks live and durable work that can block session retirement.
 package retirement
 
 import (
@@ -17,22 +17,56 @@ import (
 	"primeradiant.com/evener/agent/task"
 )
 
-// PendingNotification checks the required journal of a live job manager. A
-// pending notification can survive only on disk, absent from the live inbox.
-func PendingNotification(dir, sessionID string) (bool, error) {
-	events, err := readJobJournal(filepath.Join(dir, "jobs.jsonl"), 0)
-	if err != nil {
-		return false, err
+// JobObservation captures the manager's live counters separately from its
+// journal. Busy means the counters could not be read without waiting.
+type JobObservation struct {
+	Dir          string
+	Running      bool
+	WatchPending bool
+	Busy         bool
+}
+
+func (jobs JobObservation) liveBlockers(sessionID string, reportUnreadable bool) []Blocker {
+	var blockers []Blocker
+	if jobs.Running || (reportUnreadable && jobs.Busy) {
+		blockers = append(blockers, Blocker{Category: "job", SessionID: sessionID})
 	}
-	return hasPendingNotification(events, sessionID), nil
+	if jobs.WatchPending {
+		blockers = append(blockers, Blocker{Category: "watch", SessionID: sessionID})
+	}
+	return blockers
+}
+
+// Evidence always checks the required journal. A pending notification can
+// survive only on disk, absent from the live inbox.
+func (jobs JobObservation) Evidence(sessionID string) ([]Blocker, error) {
+	blockers := jobs.liveBlockers(sessionID, true)
+	events, err := readJobJournal(filepath.Join(jobs.Dir, "jobs.jsonl"), 0)
+	if err != nil {
+		return append(blockers, Blocker{Category: "unsupported", SessionID: sessionID}), err
+	}
+	if hasPendingNotification(events, sessionID) {
+		blockers = append(blockers, Blocker{Category: "notification", SessionID: sessionID})
+	}
+	return blockers, nil
+}
+
+// NonBlockingEvidence skips the journal once the wait pre-check has positive
+// evidence. Diagnostics include every source and a job caution for busy counters.
+func (jobs JobObservation) NonBlockingEvidence(sessionID string, diagnostic bool) []Blocker {
+	blockers := jobs.liveBlockers(sessionID, diagnostic)
+	if (diagnostic || len(blockers) == 0) && boundedPendingNotification(jobs.Dir, sessionID) {
+		blockers = append(blockers, Blocker{Category: "notification", SessionID: sessionID})
+	}
+	return blockers
 }
 
 const boundedJournalMaxBytes = 4 << 20
 
-// BoundedPendingNotification supplies positive evidence for the manual
+// boundedPendingNotification supplies positive evidence for the manual
 // retirement wait pre-check without taking the store lock. Unreadable or
 // oversized journals leave the wait in place. The full check still decides.
-func BoundedPendingNotification(dir, sessionID string) bool {
+func boundedPendingNotification(dir, sessionID string) bool {
 	if dir == "" {
 		return false
 	}
@@ -100,7 +134,7 @@ func coldJobJournal(dir string) ([]jobstore.Event, error) {
 	return readJobJournal(path, 0)
 }
 
-// Blocker identifies one obligation or unreadable store of a cold member.
+// Blocker identifies one obligation or unreadable source of a live or cold member.
 type Blocker struct {
 	Category   string
 	SessionID  string

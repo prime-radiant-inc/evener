@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -254,11 +255,11 @@ func TestOneShotDrainWaitsForForegroundShell(t *testing.T) {
 		}
 	}
 	t.Cleanup(releaseShell)
-	resCh := make(chan shellResult, 1)
+	resCh := make(chan shelltool.Result, 1)
 	shellFinished := make(chan struct{})
 	go func() {
 		defer close(shellFinished)
-		resCh <- runShell(context.Background(), sess.jobManager, se, shellArgs{
+		resCh <- runShell(context.Background(), sess.jobManager, se, shelltool.Request{
 			Command:        "delayed foreground success",
 			BlockTimeoutMS: 60000,
 		})
@@ -546,9 +547,9 @@ func TestUndisposedBackgroundJobsFinalWarningUsesAvailableRemedy(t *testing.T) {
 func startControlledBackgroundShell(t *testing.T, sess *Session, command string) (jobID string, release func()) {
 	t.Helper()
 	se := newDelayedExitStreamingExecutor()
-	started := runShell(context.Background(), sess.jobManager, se, shellArgs{
+	started := runShell(context.Background(), sess.jobManager, se, shelltool.Request{
 		Command:    command,
-		Mode:       shellModeBackground,
+		Mode:       shelltool.Background,
 		Background: true,
 	})
 	if started.JobID == "" || !started.RunningInBackground {

@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
@@ -143,11 +144,11 @@ func TestShellDetachedBypassesJobManager(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("detached shell returned error: %s", res.Output)
 	}
-	var got detachedShellToolResult
+	var got shelltool.DetachedState
 	if err := json.Unmarshal(toolResultJSON(res), &got); err != nil {
 		t.Fatalf("unmarshal detached shell state: %v (output: %s)", err, res.Output)
 	}
-	want := detachedShellToolResult{Type: "shell", Mode: "detached", Status: "started", PID: 4242}
+	want := shelltool.DetachedState{Type: "shell", Mode: "detached", Status: "started", PID: 4242}
 	if got != want {
 		t.Fatalf("detached shell state = %+v, want %+v", got, want)
 	}
@@ -418,24 +419,10 @@ func TestShellBackgroundCompletionRetainsUnterminatedOutput(t *testing.T) {
 	}
 }
 
-func TestParseShellToolArgsClampsSmallMaxRuntime(t *testing.T) {
-	t.Parallel()
-	args, err := parseShellToolArgs(context.Background(), map[string]any{
-		"command":        idleShellCommand,
-		"max_runtime_ms": float64(1),
-	})
-	if err != nil {
-		t.Fatalf("parseShellToolArgs: %v", err)
-	}
-	if args.MaxRuntimeMS != minShellMaxRuntimeMS {
-		t.Fatalf("MaxRuntimeMS = %d, want clamp to %d", args.MaxRuntimeMS, minShellMaxRuntimeMS)
-	}
-}
-
 func TestBufferedShellHonorsMaxRuntime(t *testing.T) {
 	t.Parallel()
 	env := &bufferedShellEnv{}
-	out, err := runBufferedShell(context.Background(), env, nil, shellArgs{
+	out, err := runBufferedShell(context.Background(), env, nil, shelltool.Request{
 		Command:        "sleep 30",
 		BlockTimeoutMS: 5000,
 		MaxRuntimeMS:   1000,
@@ -471,28 +458,28 @@ func TestShellToolStreamingPathHonorsSessionTimeouts(t *testing.T) {
 		{
 			name:            "one_shot_silent_min_char_limit",
 			turnEndsProcess: true,
-			limit:           schema.ToolOutputLimit{MaxChars: shellToolResultMinJSONChars, Strategy: schema.TruncHeadTail},
+			limit:           schema.ToolOutputLimit{MaxChars: 800, Strategy: schema.TruncHeadTail},
 			args:            idleShellJSON(""),
 		},
 		{
 			name:             "one_shot_preview_min_char_limit",
 			turnEndsProcess:  true,
 			resultToolName:   "reply_parent",
-			limit:            schema.ToolOutputLimit{MaxChars: shellToolResultMinJSONChars, Strategy: schema.TruncHeadTail},
+			limit:            schema.ToolOutputLimit{MaxChars: 800, Strategy: schema.TruncHeadTail},
 			args:             json.RawMessage(`{"command":"printf '%0600d\\n' 1; ` + idleShellCommand + `"}`),
 			wantPreviewBytes: 600,
 		},
 		{
 			name:             "one_shot_retention_overflow_min_char_limit",
 			turnEndsProcess:  true,
-			limit:            schema.ToolOutputLimit{MaxChars: shellToolResultMinJSONChars, Strategy: schema.TruncHeadTail},
+			limit:            schema.ToolOutputLimit{MaxChars: 800, Strategy: schema.TruncHeadTail},
 			args:             json.RawMessage(`{"command":"printf '%0600d\\n' 1; ` + idleShellCommand + `"}`),
 			wantPreviewBytes: 600,
 			outputCapBytes:   256,
 		},
 		{
 			name:             "persistent_preview_min_char_limit",
-			limit:            schema.ToolOutputLimit{MaxChars: shellToolResultMinJSONChars, Strategy: schema.TruncHeadTail},
+			limit:            schema.ToolOutputLimit{MaxChars: 800, Strategy: schema.TruncHeadTail},
 			args:             json.RawMessage(`{"command":"printf '%0600d\\n' 1; ` + idleShellCommand + `"}`),
 			wantPreviewBytes: 600,
 		},
@@ -577,8 +564,8 @@ func TestShellToolStreamingPathHonorsSessionTimeouts(t *testing.T) {
 				t.Fatalf("promoted shell result tripped registry truncation instead of reserving space for reminder and footer: %q", res.Output)
 			}
 			if tc.outputCapBytes > 0 {
-				if gotRunes := len([]rune(res.Output)); gotRunes > shellToolResultMinJSONChars {
-					t.Fatalf("promoted retention-overflow result = %d runes, want <= %d: %q", gotRunes, shellToolResultMinJSONChars, res.Output)
+				if gotRunes := len([]rune(res.Output)); gotRunes > 800 {
+					t.Fatalf("promoted retention-overflow result = %d runes, want <= %d: %q", gotRunes, 800, res.Output)
 				}
 				if !strings.Contains(res.Output, "bytes dropped (retention cap)") {
 					t.Fatalf("promoted retention-overflow result missing retention warning: %q", res.Output)
@@ -1085,47 +1072,6 @@ func TestShellToolCwdNonexistentRejected(t *testing.T) {
 	}
 }
 
-func TestParseShellToolArgsMode(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name    string
-		args    map[string]any
-		want    shellMode
-		wantErr string
-	}{
-		{name: "omitted", args: map[string]any{"command": "true"}, want: shellModeForeground},
-		{name: "foreground", args: map[string]any{"command": "true", "mode": "foreground"}, want: shellModeForeground},
-		{name: "background", args: map[string]any{"command": "true", "mode": "background"}, want: shellModeBackground},
-		{name: "detached", args: map[string]any{"command": "true", "mode": "detached"}, want: shellModeDetached},
-		{name: "unknown", args: map[string]any{"command": "true", "mode": "daemon"}, wantErr: `mode must be one of "foreground", "background", or "detached"`},
-		{name: "boolean", args: map[string]any{"command": "true", "mode": true}, wantErr: `mode must be one of "foreground", "background", or "detached"`},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := parseShellToolArgs(context.Background(), tt.args)
-			if tt.wantErr != "" {
-				if err == nil || err.Error() != tt.wantErr {
-					t.Fatalf("error = %v, want %q", err, tt.wantErr)
-				}
-				return
-			}
-			if err != nil || got.Mode != tt.want {
-				t.Fatalf("parse = (%q, %v), want (%q, nil)", got.Mode, err, tt.want)
-			}
-		})
-	}
-}
-
-func TestParseShellToolArgsRejectsNegativeMaxRuntime(t *testing.T) {
-	t.Parallel()
-	if _, err := parseShellToolArgs(context.Background(), map[string]any{
-		"command":        "echo hi",
-		"max_runtime_ms": -1,
-	}); err == nil {
-		t.Fatal("parseShellToolArgs with max_runtime_ms=-1: want error, got nil")
-	}
-}
-
 // TestCompleteOrHandleEphemeral pins spec §6.4(a): a fast quiet command
 // finishes within its max_wait_ms bound and returns complete output inline
 // with no job_id and no durable record.
@@ -1196,7 +1142,7 @@ func TestCompleteOrHandleKeptLargeOutput(t *testing.T) {
 	if out.Status != string(jobstore.StatusCompleted) {
 		t.Fatalf("status = %q, want completed", out.Status)
 	}
-	if out.Mode != string(shellModeForeground) {
+	if out.Mode != string(shelltool.Foreground) {
 		t.Fatalf("mode = %q, want foreground for a command that completed during the foreground wait", out.Mode)
 	}
 	if out.ExitCode == nil || *out.ExitCode != 0 {
@@ -1444,7 +1390,7 @@ func TestCompleteOrHandleKeptToolResultOverflow(t *testing.T) {
 		if res.IsError {
 			t.Fatalf("shell returned error: %s", res.Output)
 		}
-		var out shellToolResult
+		var out shelltool.State
 		if err := json.Unmarshal(toolResultJSON(res), &out); err != nil {
 			t.Fatalf("unmarshal: %v (output: %s)", err, res.Output)
 		}
@@ -1507,7 +1453,7 @@ func TestCompleteOrHandleKeptToolResultOverflow(t *testing.T) {
 		if res.IsError {
 			t.Fatalf("shell returned error: %s", res.Output)
 		}
-		var out shellToolResult
+		var out shelltool.State
 		if err := json.Unmarshal(toolResultJSON(res), &out); err != nil {
 			t.Fatalf("unmarshal: %v (output: %s)", err, res.Output)
 		}
@@ -1571,7 +1517,7 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 		if sv["exit_code"] != 0 {
 			t.Fatalf("StructuredValue[exit_code] = %#v, want 0", sv["exit_code"])
 		}
-		if sv["status"] != string(jobstore.StatusCompleted) || sv["mode"] != string(shellModeForeground) || sv["timed_out"] != false {
+		if sv["status"] != string(jobstore.StatusCompleted) || sv["mode"] != string(shelltool.Foreground) || sv["timed_out"] != false {
 			t.Fatalf("StructuredValue metadata = status:%#v mode:%#v timed_out:%#v", sv["status"], sv["mode"], sv["timed_out"])
 		}
 		if jobID, _ := sv["job_id"].(string); jobID == "" {
@@ -1579,44 +1525,6 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 		}
 		if total, _ := sv["total_bytes"].(int64); total != 12288 {
 			t.Fatalf("StructuredValue[total_bytes] = %#v, want int64(12288)", sv["total_bytes"])
-		}
-	})
-
-	t.Run("over 256 KiB output caps StructuredValue UTF-8 safely with truncated=true and job_id", func(t *testing.T) {
-		t.Parallel()
-		exitZero := 0
-		// Build > 256 KiB output containing multi-byte UTF-8 runes ('é' = 2 bytes, '🚀' = 4 bytes).
-		bigOut := "HEAD_MARKER\n" + strings.Repeat("é🚀abcd", 40_000) + "\nTAIL_MARKER\n"
-		st, err := marshalCompleteOrHandleResult(shellResult{
-			Type:       string(jobstore.JobShell),
-			Status:     string(jobstore.StatusCompleted),
-			ExitCode:   &exitZero,
-			Output:     bigOut,
-			TotalBytes: int64(len(bigOut)),
-			settle:     func(keep bool) string { return "job_big_256k" },
-		}, shellToolResultDefaultMaxChars, 0, false)
-		if err != nil {
-			t.Fatalf("marshalCompleteOrHandleResult: %v", err)
-		}
-		sv, ok := st.StructuredValue.(map[string]any)
-		if !ok {
-			t.Fatalf("StateResult.StructuredValue = %T, want map[string]any", st.StructuredValue)
-		}
-		outputVal, _ := sv["output"].(string)
-		if len(outputVal) > 256<<10 {
-			t.Fatalf("StructuredValue[output] len = %d, want <= %d", len(outputVal), 256<<10)
-		}
-		if !utf8.ValidString(outputVal) {
-			t.Fatal("StructuredValue[output] split a UTF-8 rune")
-		}
-		if !strings.HasPrefix(outputVal, "HEAD_MARKER\n") || !strings.HasSuffix(outputVal, "\nTAIL_MARKER\n") {
-			t.Fatal("StructuredValue[output] did not preserve head and tail markers")
-		}
-		if _, hasStdout := sv["stdout"]; hasStdout {
-			t.Fatalf("streaming StructuredValue should not fabricate stdout: %#v", sv)
-		}
-		if sv["truncated"] != true || sv["job_id"] != "job_big_256k" || sv["exit_code"] != 0 {
-			t.Fatalf("StructuredValue = truncated:%#v job_id:%#v exit_code:%#v", sv["truncated"], sv["job_id"], sv["exit_code"])
 		}
 	})
 
@@ -1686,7 +1594,7 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 	t.Run("streaming truncated tail and buffered combined-cap overflow report truncated=true", func(t *testing.T) {
 		t.Parallel()
 		// 1a. Streaming foreground timeout promotion via reg.ExecuteCall with >1 KiB
-		// output exercises marshalShellToolResult -> dispatchedResult end to end.
+		// output exercises shelltool.Render -> dispatchedResult end to end.
 		sPromo := newShellToolTestSession(t, SessionConfig{
 			DefaultCommandTimeoutMS: 100,
 			MaxCommandTimeoutMS:     100,
@@ -1748,7 +1656,7 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 
 		// 1b. Streaming foreground command exceeding max_runtime_ms after emitting >1 KiB
 		// exercises the registered shell handler -> runShell -> finishForegroundRuntimeTimeout
-		// -> marshalShellToolResult path (max_runtime_ms is intentionally hidden from the
+		// -> shelltool.Render path (max_runtime_ms is intentionally hidden from the
 		// model-facing DefShell schema, so dispatch invokes the registered handler directly).
 		sStream := newShellToolTestSession(t, SessionConfig{
 			DefaultCommandTimeoutMS: 5000,
@@ -1837,8 +1745,8 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 		if gotTotal, _ := bufSV["total_bytes"].(int64); gotTotal != 400_000 {
 			t.Fatalf("buffered complete-capture StructuredValue[total_bytes] = %#v, want 400000", bufSV["total_bytes"])
 		}
-		if gotCombined, _ := bufSV["output"].(string); len(gotCombined) > maxShellStructuredBytes {
-			t.Fatalf("buffered combined-cap StructuredValue[output] len = %d, want <= %d", len(gotCombined), maxShellStructuredBytes)
+		if gotCombined, _ := bufSV["output"].(string); len(gotCombined) > 256<<10 {
+			t.Fatalf("buffered combined-cap StructuredValue[output] len = %d, want <= %d", len(gotCombined), 256<<10)
 		}
 
 		// 2b. Buffered path where both stdout and stderr individually exceed 256 KiB
@@ -1870,8 +1778,8 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 			{key: "stderr", head: "HEAD_ERR_", tail: "_TAIL_ERR"},
 		} {
 			val, _ := overSV[field.key].(string)
-			if len(val) > maxShellStructuredBytes {
-				t.Fatalf("buffered both-over-cap StructuredValue[%s] len = %d, want <= %d", field.key, len(val), maxShellStructuredBytes)
+			if len(val) > 256<<10 {
+				t.Fatalf("buffered both-over-cap StructuredValue[%s] len = %d, want <= %d", field.key, len(val), 256<<10)
 			}
 			if !utf8.ValidString(val) {
 				t.Fatalf("buffered both-over-cap StructuredValue[%s] is not valid UTF-8", field.key)
@@ -2098,252 +2006,6 @@ func TestCompleteOrHandleKeptNoNotification(t *testing.T) {
 	rec := loadShellRecord(t, s.jobManager, out.JobID)
 	if rec.NotifyState != jobstore.NotifyNotArmed {
 		t.Fatalf("kept within-bound job NotifyState = %q, want %q (spec §6.4d — synchronous completion must not arm notification)", rec.NotifyState, jobstore.NotifyNotArmed)
-	}
-}
-
-// TestFormatShellResultPromotionFooter pins the wording a promoted foreground
-// command sees (job-control.md: foreground promotion). The command is not
-// done and did not fail — the foreground wait ended and the work continues as
-// a durable job. The footer must say the job is still running, name the job
-// id, point at read_transcript for durable output, describe completion as
-// notification-driven, and tell the agent not to relaunch or poll.
-func TestFormatShellResultPromotionFooter(t *testing.T) {
-	t.Parallel()
-	reason := "foreground_timeout"
-	output := "partial output\n"
-	got := formatShellResult(shellToolResult{
-		JobID:         "job_promoted",
-		Type:          "shell",
-		Status:        string(jobstore.StatusRunning),
-		Reason:        &reason,
-		Mode:          "background",
-		TimedOut:      true,
-		WaitElapsedMS: 120000,
-		Output:        &output,
-	})
-	for _, want := range []string{
-		"still running",
-		"job_promoted",
-		`read_transcript(transcript_ref="job:job_promoted")`,
-		"notification",
-		"do not relaunch or poll",
-		// #501: the footer must state the measured wait, so the model's pacing
-		// arithmetic uses the real 120s foreground wait, not the 600s the
-		// command intended to sleep.
-		"the foreground wait ended after 2m, not the command",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("promotion footer = %q, want it to contain %q", got, want)
-		}
-	}
-	if strings.Contains(got, "timed out") {
-		t.Fatalf("promotion footer = %q, must not say the command itself timed out", got)
-	}
-}
-
-// TestFormatShellResultBackgroundReminderOneShot pins #2644: the background-job
-// reminder must not promise a wake that a one-shot run cannot deliver. Under
-// `evener run` (TurnEndsProcess) the process exits once the turn's work drains,
-// and a background job still running then is stopped unless a job_watch is set.
-// The serve-mode reminder keeps its notify-and-wake wording.
-func TestFormatShellResultBackgroundReminderOneShot(t *testing.T) {
-	t.Parallel()
-	fgTimeoutReason := "foreground_timeout"
-	cases := []struct {
-		name string
-		res  shellToolResult
-	}{
-		{
-			name: "direct",
-			res: shellToolResult{
-				JobID:  "job_direct",
-				Type:   "shell",
-				Status: string(jobstore.StatusRunning),
-				Mode:   "background",
-			},
-		},
-		{
-			name: "promoted",
-			res: shellToolResult{
-				JobID:         "job_promoted",
-				Type:          "shell",
-				Status:        string(jobstore.StatusRunning),
-				Reason:        &fgTimeoutReason,
-				Mode:          "background",
-				TimedOut:      true,
-				WaitElapsedMS: 120000,
-			},
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			reason := ""
-			if tc.res.Reason != nil {
-				reason = *tc.res.Reason
-			}
-			res := shellResult{
-				JobID:               tc.res.JobID,
-				Type:                tc.res.Type,
-				Status:              tc.res.Status,
-				Reason:              reason,
-				RunningInBackground: true,
-				TimedOut:            tc.res.TimedOut,
-				WaitElapsedMS:       tc.res.WaitElapsedMS,
-			}
-
-			normalRes, err := marshalShellToolResult(res, 30000, 0, false, "")
-			if err != nil {
-				t.Fatalf("marshalShellToolResult(normal): %v", err)
-			}
-			normal := normalRes.Output
-			if !strings.Contains(normal, "<system-reminder>") || !strings.Contains(normal, "</system-reminder>") {
-				t.Fatalf("serve-mode reminder = %q, want <system-reminder> wrapper", normal)
-			}
-			if strings.Contains(normal, "job_watch") {
-				t.Fatalf("serve-mode reminder = %q, must not mention the one-shot job_watch remedy", normal)
-			}
-			if !strings.Contains(normal, tc.res.JobID) {
-				t.Fatalf("serve-mode result = %q, want job id %q", normal, tc.res.JobID)
-			}
-			for _, token := range []string{
-				"job:" + tc.res.JobID,
-				`next="log_quietly_and_end_turn"`,
-			} {
-				if !strings.Contains(normal, token) {
-					t.Fatalf("serve-mode reminder = %q, want API contract token %q", normal, token)
-				}
-			}
-
-			oneShotOut, err := marshalShellToolResult(res, 30000, 0, true, "")
-			if err != nil {
-				t.Fatalf("marshalShellToolResult(one-shot): %v", err)
-			}
-			oneShot := oneShotOut.Output
-			for _, token := range []string{
-				"<system-reminder>",
-				"</system-reminder>",
-				"job:" + tc.res.JobID,
-				"job_watch",
-				`operation="create"`,
-				fmt.Sprintf(`source=%q`, tc.res.JobID),
-				"progress_interval_ms",
-				"output_match",
-				`next="log_quietly_and_end_turn"`,
-			} {
-				if !strings.Contains(oneShot, token) {
-					t.Fatalf("one-shot reminder = %q, want API contract token %q", oneShot, token)
-				}
-			}
-			// The progress-watch and quiet-yield sequence must be gated on
-			// needing completion, with output_match named for readiness wakes
-			// (e.g., local servers that should not hold one-shot drain open).
-			if !strings.Contains(oneShot, "If you need completion") {
-				t.Fatalf("one-shot reminder = %q, must make progress_interval_ms conditional on needing completion", oneShot)
-			}
-			if !strings.Contains(oneShot, "output_match") || !strings.Contains(oneShot, "ready") {
-				t.Fatalf("one-shot reminder = %q, must describe output_match as the readiness wake path", oneShot)
-			}
-
-			// A realistic 39-char job ID plus >8 MiB retention overflow and
-			// preview output must still fit inside shellToolResultMinJSONChars
-			// (800 runes) without losing the retention notice or wait calls.
-			overflowRes := res
-			overflowRes.JobID = "job_035514ILLd2AItKGBsTeAf_5W7EwEDzQi0B"
-			overflowRes.Output = strings.Repeat("x", 600)
-			overflowRes.TotalBytes = 108 * 1024 * 1024
-			overflowRes.DroppedBytes = 100 * 1024 * 1024
-			overflowOut, err := marshalShellToolResult(overflowRes, shellToolResultMinJSONChars, 0, true, "")
-			if err != nil {
-				t.Fatalf("marshalShellToolResult(one-shot overflow): %v", err)
-			}
-			if gotRunes := len([]rune(overflowOut.Output)); gotRunes > shellToolResultMinJSONChars {
-				t.Fatalf("one-shot retention-overflow output = %d runes, want <= %d: %q", gotRunes, shellToolResultMinJSONChars, overflowOut.Output)
-			}
-			for _, token := range []string{
-				overflowRes.JobID,
-				"104857600 bytes dropped (retention cap)",
-				fmt.Sprintf(`job_watch(operation="create", source=%q, progress_interval_ms=180000)`, overflowRes.JobID),
-				`communicate(next="log_quietly_and_end_turn", content="Waiting.")`,
-				"output_match",
-			} {
-				if !strings.Contains(overflowOut.Output, token) {
-					t.Fatalf("one-shot retention-overflow output missing %q: %q", token, overflowOut.Output)
-				}
-			}
-
-			// The tool-result reminder must never emit a literal <job-notification
-			// tag; reserve that wire frame strictly for delivered notifications.
-			if strings.Contains(oneShot, "<job-notification") {
-				t.Fatalf("one-shot reminder = %q, must not contain literal <job-notification frame tag", oneShot)
-			}
-			if strings.Contains(normal, "<job-notification") {
-				t.Fatalf("serve-mode reminder = %q, must not contain literal <job-notification frame tag", normal)
-			}
-
-			namedOut, err := marshalShellToolResult(res, 30000, 0, true, "reply_parent")
-			if err != nil {
-				t.Fatalf("marshalShellToolResult(named): %v", err)
-			}
-			if !strings.Contains(namedOut.Output, `reply_parent(next="log_quietly_and_end_turn"`) {
-				t.Fatalf("custom result tool reminder = %q, want reply_parent call", namedOut.Output)
-			}
-		})
-	}
-}
-
-// TestFormatShellResultRunTimeoutFooter pins the wording for a genuine
-// stopped/run_timeout terminal result (job-control.md:212, :214): the process
-// was stopped by evener's own runtime limit, not by failing on its own. The
-// footer must attribute the stop to evener's runtime limit and must not present
-// it as an ordinary exit/failure.
-func TestFormatShellResultRunTimeoutFooter(t *testing.T) {
-	t.Parallel()
-	reason := "run_timeout"
-	output := "built most of the way\n"
-	exitCode := -1
-	got := formatShellResult(shellToolResult{
-		Type:     "shell",
-		Status:   string(jobstore.StatusStopped),
-		Reason:   &reason,
-		Mode:     "foreground",
-		TimedOut: false,
-		ExitCode: &exitCode,
-		Output:   &output,
-	})
-	for _, want := range []string{"evener", "runtime limit"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("run_timeout footer = %q, want it to contain %q", got, want)
-		}
-	}
-	for _, notWant := range []string{"exit -1", "exit -"} {
-		if strings.Contains(got, notWant) {
-			t.Fatalf("run_timeout footer = %q, must not present the stop as an ordinary exit code", got)
-		}
-	}
-}
-
-// TestFormatShellResultRunTimeoutZeroOutputFooter pins the zero-output case of
-// a genuine run_timeout stop: the footer must additionally say the process
-// produced no output before the limit, since a silent process may simply
-// still have been working (e.g. compiling).
-func TestFormatShellResultRunTimeoutZeroOutputFooter(t *testing.T) {
-	t.Parallel()
-	reason := "run_timeout"
-	exitCode := -1
-	got := formatShellResult(shellToolResult{
-		Type:     "shell",
-		Status:   string(jobstore.StatusStopped),
-		Reason:   &reason,
-		Mode:     "foreground",
-		TimedOut: false,
-		ExitCode: &exitCode,
-	})
-	for _, want := range []string{"evener", "runtime limit", "no output"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("zero-output run_timeout footer = %q, want it to contain %q", got, want)
-		}
 	}
 }
 
@@ -2589,7 +2251,7 @@ func TestShellModeDetachedFollowsEnvironment(t *testing.T) {
 		if res.IsError {
 			t.Fatalf("unsandboxed detached call failed: %s", res.Output)
 		}
-		var out detachedShellToolResult
+		var out shelltool.DetachedState
 		if err := json.Unmarshal(toolResultJSON(res), &out); err != nil {
 			t.Fatalf("unmarshal detached result: %v (output: %s)", err, res.Output)
 		}
@@ -2661,19 +2323,19 @@ func TestShellTimeoutPolicyOneShotDefaults(t *testing.T) {
 		oneShot := &toolDeps{turnEndsProcess: true, cmdTimeouts: func() (int, int) { return job.DefaultBlockTimeoutMS, job.MaxBlockTimeoutMS }}
 		oneShotCustomDef := &toolDeps{turnEndsProcess: true, cmdTimeouts: func() (int, int) { return 30_000, job.MaxBlockTimeoutMS }}
 
-		if got := applyShellTimeoutPolicy(interactive, shellArgs{Mode: shellModeForeground}); got.BlockTimeoutMS != job.DefaultBlockTimeoutMS {
+		if got := applyShellTimeoutPolicy(interactive, shelltool.Request{Mode: shelltool.Foreground}); got.BlockTimeoutMS != job.DefaultBlockTimeoutMS {
 			t.Fatalf("interactive foreground BlockTimeoutMS = %d, want %d", got.BlockTimeoutMS, job.DefaultBlockTimeoutMS)
 		}
-		if got := applyShellTimeoutPolicy(oneShot, shellArgs{Mode: shellModeForeground}); got.BlockTimeoutMS != job.DefaultBlockTimeoutMS {
+		if got := applyShellTimeoutPolicy(oneShot, shelltool.Request{Mode: shelltool.Foreground}); got.BlockTimeoutMS != job.DefaultBlockTimeoutMS {
 			t.Fatalf("one-shot foreground BlockTimeoutMS = %d, want %d", got.BlockTimeoutMS, job.DefaultBlockTimeoutMS)
 		}
-		if got := applyShellTimeoutPolicy(oneShot, shellArgs{Mode: shellModeForeground, BlockTimeoutMS: 45_000}); got.BlockTimeoutMS != 45_000 {
+		if got := applyShellTimeoutPolicy(oneShot, shelltool.Request{Mode: shelltool.Foreground, BlockTimeoutMS: 45_000}); got.BlockTimeoutMS != 45_000 {
 			t.Fatalf("one-shot explicit BlockTimeoutMS = %d, want 45000", got.BlockTimeoutMS)
 		}
-		if got := applyShellTimeoutPolicy(oneShot, shellArgs{Mode: shellModeBackground}); got.BlockTimeoutMS != job.DefaultBlockTimeoutMS {
+		if got := applyShellTimeoutPolicy(oneShot, shelltool.Request{Mode: shelltool.Background}); got.BlockTimeoutMS != job.DefaultBlockTimeoutMS {
 			t.Fatalf("one-shot background BlockTimeoutMS = %d, want %d", got.BlockTimeoutMS, job.DefaultBlockTimeoutMS)
 		}
-		if got := applyShellTimeoutPolicy(oneShotCustomDef, shellArgs{Mode: shellModeForeground}); got.BlockTimeoutMS != 30_000 {
+		if got := applyShellTimeoutPolicy(oneShotCustomDef, shelltool.Request{Mode: shelltool.Foreground}); got.BlockTimeoutMS != 30_000 {
 			t.Fatalf("one-shot custom default BlockTimeoutMS = %d, want 30000", got.BlockTimeoutMS)
 		}
 	})

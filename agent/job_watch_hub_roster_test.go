@@ -172,7 +172,7 @@ func TestHubRosterWatchPendingAppendFailureRecoversFullSnapshot(t *testing.T) {
 	if len(initial) != 1 {
 		t.Fatalf("initial delivered=%d, want one", len(initial))
 	}
-	if err := jm.settleWatchSendDelivered(initial[0].Watch.cfg, initial[0].Watch.state); err != nil {
+	if err := initial[0].Watch.settle(); err != nil {
 		t.Fatal(err)
 	}
 	appendFailure := errors.New("scripted roster pending append failure")
@@ -241,7 +241,7 @@ func TestHubRosterWatchRecoveryInitialReplacesDeltaAfterSettledResync(t *testing
 	if len(notice) != 1 || rosterFrameField(notice[0].Notification.WatchSendFrame, "roster_resync: ") != "true" {
 		t.Fatalf("resync notice=%+v", notice)
 	}
-	if err := jm.settleWatchSendDelivered(notice[0].Watch.cfg, notice[0].Watch.state); err != nil {
+	if err := notice[0].Watch.settle(); err != nil {
 		t.Fatal(err)
 	}
 	if err := jm.onHubRoster(result.WatchID, rosterUpdate(2, false, rosterEntry("local:stale", "new"))); err != nil {
@@ -287,7 +287,7 @@ func TestHubRosterWatchPendingInitialMarkerSurvivesDelta(t *testing.T) {
 				if len(notice) != 1 {
 					t.Fatalf("resync delivered=%d, want one", len(notice))
 				}
-				if err := jm.settleWatchSendDelivered(notice[0].Watch.cfg, notice[0].Watch.state); err != nil {
+				if err := notice[0].Watch.settle(); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -373,7 +373,7 @@ func TestHubRosterWatchEmptyInitial(t *testing.T) {
 	if rosterFrameField(frame, "roster_initial: ") != "true" || rosterFrameField(frame, "roster_events: ") != "[]" || len(rosterFrameEntries(t, frame)) != 0 {
 		t.Fatalf("empty initial frame=%s", frame)
 	}
-	if err := jm.settleWatchSendDelivered(delivered[0].Watch.cfg, delivered[0].Watch.state); err != nil {
+	if err := delivered[0].Watch.settle(); err != nil {
 		t.Fatal(err)
 	}
 	jm.resetHubRosterRevision(result.WatchID)
@@ -403,7 +403,7 @@ func TestHubRosterWatchEmptyResyncRecovery(t *testing.T) {
 			if len(initial) != 1 {
 				t.Fatalf("initial delivered=%d, want one", len(initial))
 			}
-			if err := jm.settleWatchSendDelivered(initial[0].Watch.cfg, initial[0].Watch.state); err != nil {
+			if err := initial[0].Watch.settle(); err != nil {
 				t.Fatal(err)
 			}
 			if err := jm.onHubRoster(result.WatchID, appwire.SessionWatchUpdate{Roster: &appwire.SessionRosterUpdate{Revision: 2, Resync: true}}); err != nil {
@@ -421,7 +421,7 @@ func TestHubRosterWatchEmptyResyncRecovery(t *testing.T) {
 				if len(notice) != 1 || rosterFrameField(notice[0].Notification.WatchSendFrame, "roster_resync: ") != "true" {
 					t.Fatalf("recovery notice=%+v", notice)
 				}
-				if err := jm.settleWatchSendDelivered(notice[0].Watch.cfg, notice[0].Watch.state); err != nil {
+				if err := notice[0].Watch.settle(); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -508,7 +508,7 @@ func TestHubRosterWatchCoalescesUndeliveredChanges(t *testing.T) {
 	if len(entries) != 2 || entries[0].Ref != a.Ref || entries[1].Ref != b.Ref {
 		t.Fatalf("undelivered entries=%+v", entries)
 	}
-	if err := root.jobManager.settleWatchSendDelivered(delivered[0].Watch.cfg, delivered[0].Watch.state); err != nil {
+	if err := delivered[0].Watch.settle(); err != nil {
 		t.Fatal(err)
 	}
 	latest := rosterEntry("local:a", "error")

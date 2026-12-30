@@ -419,9 +419,8 @@ default).**"); this card only runs with the raised config below.
   separately (`agent/tree_counter.go#defaultMaxConcurrentDriveTurns` = 8).
   This card's
   fan-out (1 coordinator + 3 workers = 4 running, then COORD2 + 2 = 3)
-  stays well under the cap; a spawn/resume at the cap fails
-  `tree_at_capacity` reports the live cap and the counts of active delegate
-  turns versus drive turns (`agent/tree_counter.go#treeCapacityError`) — note
+  stays well under the cap; a spawn/resume at the cap fails with the bare
+  `tree_at_capacity` sentinel (`agent/tree_counter.go#errTreeAtCapacity`) — note
   "turn slots", not resource records. Do not fan out wider here or the cap,
   not the owner-scoping, becomes the thing under test (the cap is
   exercised separately).

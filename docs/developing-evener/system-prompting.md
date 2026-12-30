@@ -17,7 +17,7 @@ flowchart LR
   Replay[Full assistant reasoning replay] --> Tail
 ```
 
-At session startup, [`agent/session_prompts.go`](../../agent/session_prompts.go) renders [`agent/prompts/system.md.tmpl`](../../agent/prompts/system.md.tmpl) once from live capabilities and freezes it (`systemPromptFrozen`). `rebuildToolDefsCache` in [`agent/session_tool_definitions.go`](../../agent/session_tool_definitions.go) publishes one [tool advertisement](../../agent/internal/toolcatalog/advertisement.go): the wire `req.Tools` list, its JSON byte count, a generation and the full schemas behind deferred tools. The list carries full schemas for preloaded tools and bare open-object stubs for deferred tools. It reflects the active profile: for example, a session can advertise just one of `apply_patch` and `edit_file` while keeping both registered for model switching. Runtime changes, concise lifecycle and paging instructions (such as `formatShellResult` in [`agent/session_tools_shell.go`](../../agent/session_tools_shell.go)), job completions, and loaded skills append to the conversation tail, preserving the prefix cache.
+At session startup, [`agent/session_prompts.go`](../../agent/session_prompts.go) renders [`agent/prompts/system.md.tmpl`](../../agent/prompts/system.md.tmpl) once from live capabilities and freezes it (`systemPromptFrozen`). `rebuildToolDefsCache` in [`agent/session_tool_definitions.go`](../../agent/session_tool_definitions.go) publishes one [tool advertisement](../../agent/internal/toolcatalog/advertisement.go): the wire `req.Tools` list, its JSON byte count, a generation and the full schemas behind deferred tools. The list carries full schemas for preloaded tools and bare open-object stubs for deferred tools. It reflects the active profile: for example, a session can advertise just one of `apply_patch` and `edit_file` while keeping both registered for model switching. Runtime changes, concise lifecycle and paging instructions (such as [`shelltool.State.Format`](../../agent/internal/shelltool/format.go)), job completions, and loaded skills append to the conversation tail, preserving the prefix cache.
 
 ## Identity and original prose
 
@@ -165,7 +165,7 @@ Runtime tool results teach the model how Evener's machinery works at the exact m
 
 Auto-backgrounding a long foreground shell command is the canonical example. Running builds and tests in the foreground by default avoids spurious background jobs, while Evener's 120-second foreground wait (`DefaultCommandTimeoutMS` in [`agent/session_config.go`](../../agent/session_config.go)) promotes genuinely long commands automatically. Raising foreground timeouts blindly traps wedged or interactive commands for minutes without feedback, while unexplained promotions cause models to mistake a healthy build or computation for a hang.
 
-[Shell result text](../../agent/session_tools_shell.go) explains
+[Shell result text](../../agent/internal/shelltool/format.go) explains
 why a promoted command can still be healthy. Keep its job ID and
 measured wait visible. Explain how to wait through the tools this
 session actually offers.

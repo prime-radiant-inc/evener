@@ -28,11 +28,11 @@ func (s *Session) drainPendingWatchSends(ctx context.Context) error {
 	return err
 }
 
-func (s *Session) drainPendingWatchSendsReport(ctx context.Context) (watchSendDrainResult, error) {
+func (s *Session) drainPendingWatchSendsReport(context.Context) (watchSendDrainResult, error) {
 	var result watchSendDrainResult
 	var errs []error
 	if s.jobManager != nil {
-		drained, err := s.drainJobManagerWatchSends(ctx, s.jobManager, "")
+		drained, err := s.jobManager.drainWatchSends("")
 		result.observerHandoff = result.observerHandoff || drained.observerHandoff
 		errs = append(errs, err)
 	}
@@ -42,7 +42,7 @@ func (s *Session) drainPendingWatchSendsReport(ctx context.Context) (watchSendDr
 			if child.jobManager == nil {
 				continue
 			}
-			drained, err := child.drainJobManagerWatchSends(ctx, child.jobManager, child.id)
+			drained, err := child.jobManager.drainWatchSends(child.id)
 			result.observerHandoff = result.observerHandoff || drained.observerHandoff
 			errs = append(errs, err)
 		}

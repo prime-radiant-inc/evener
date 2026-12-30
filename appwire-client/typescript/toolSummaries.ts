@@ -167,7 +167,7 @@ function listTarget(args: Record<string, unknown>): { path: string; pattern?: st
 // (offset 0) — more…" (with an optional walk-stop note beneath it) for a page
 // of a longer one. A summary says how many it returned; an output without a
 // count counts its lines. Only the count header of the trailing footer block
-// (agent/session_tools_shell.go's formatDirListing) counts: an entry named
+// (agent/internal/filetool/listdir.go's formatDirListing) counts: an entry named
 // like a count ("2 entries.md", "2 entries (notes)", "0 entries") in the
 // listing body never reads as one.
 const LIST_DIR_COUNT_RE =

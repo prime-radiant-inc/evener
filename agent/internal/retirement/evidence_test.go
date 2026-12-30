@@ -178,26 +178,37 @@ func TestRetirementColdEvidenceMissingJobJournalIsEligible(t *testing.T) {
 	})
 }
 
-// TestRetirementNonBlockingJournalPendingBoundedRead pins the bounded journal
-// read itself: it sees only this session's complete Pending records, and an
-// empty, incomplete or oversized journal contributes no evidence, keeping the
-// retire's wait.
+// The wait pre-check needs one positive source. Diagnostics include every
+// readable source and a caution if the manager's counters were unavailable.
 func TestRetirementNonBlockingJournalPendingBoundedRead(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "jobs.jsonl")
 	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
-	if BoundedPendingNotification(dir, sessionID) {
-		t.Fatal("missing journal reported evidence")
+	idle := JobObservation{Dir: dir}
+	active := JobObservation{Dir: dir, Running: true, WatchPending: true}
+	busy := JobObservation{Dir: dir, Busy: true}
+	job := Blocker{Category: "job", SessionID: sessionID}
+	watch := Blocker{Category: "watch", SessionID: sessionID}
+	notification := Blocker{Category: "notification", SessionID: sessionID}
+	unsupported := Blocker{Category: "unsupported", SessionID: sessionID}
+	if got := idle.NonBlockingEvidence(sessionID, false); got != nil {
+		t.Fatalf("missing journal reported evidence: %+v", got)
 	}
-	if pending, err := PendingNotification(dir, sessionID); pending || !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("required missing journal = %t, %v", pending, err)
+	if got, err := active.Evidence(sessionID); !errors.Is(err, os.ErrNotExist) || !slices.Equal(got, []Blocker{job, watch, unsupported}) {
+		t.Fatalf("required missing journal = %+v, %v", got, err)
 	}
 	if err := os.WriteFile(path, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if BoundedPendingNotification(dir, sessionID) {
-		t.Fatal("empty journal reported evidence")
+	if got, err := idle.Evidence(sessionID); got != nil || err != nil {
+		t.Fatalf("empty journal = %+v, %v", got, err)
+	}
+	if got := busy.NonBlockingEvidence(sessionID, false); got != nil {
+		t.Fatalf("busy manager skipped the wait: %+v", got)
+	}
+	if got := busy.NonBlockingEvidence(sessionID, true); !slices.Equal(got, []Blocker{job}) {
+		t.Fatalf("busy manager diagnostic = %+v", got)
 	}
 
 	store, err := jobstore.Open(path)
@@ -218,10 +229,22 @@ func TestRetirementNonBlockingJournalPendingBoundedRead(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if !BoundedPendingNotification(dir, sessionID) {
-		t.Fatal("journal-only Pending record was not read")
+	if got := busy.NonBlockingEvidence(sessionID, false); !slices.Equal(got, []Blocker{notification}) {
+		t.Fatalf("busy manager pre-check missed journal evidence: %+v", got)
 	}
-	if BoundedPendingNotification(dir, "another-session") {
+	if got := busy.NonBlockingEvidence(sessionID, true); !slices.Equal(got, []Blocker{job, notification}) {
+		t.Fatalf("busy manager diagnostic with pending journal = %+v", got)
+	}
+	if got := active.NonBlockingEvidence(sessionID, false); !slices.Equal(got, []Blocker{job, watch}) {
+		t.Fatalf("pre-check scanned past live blockers: %+v", got)
+	}
+	if got := active.NonBlockingEvidence(sessionID, true); !slices.Equal(got, []Blocker{job, watch, notification}) {
+		t.Fatalf("active manager diagnostic = %+v", got)
+	}
+	if got, err := active.Evidence(sessionID); err != nil || !slices.Equal(got, []Blocker{job, watch, notification}) {
+		t.Fatalf("active manager evidence = %+v, %v", got, err)
+	}
+	if idle.NonBlockingEvidence("another-session", false) != nil {
 		t.Fatal("another session's Pending record counted as evidence")
 	}
 
@@ -233,11 +256,11 @@ func TestRetirementNonBlockingJournalPendingBoundedRead(t *testing.T) {
 	if err := os.WriteFile(path, torn, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if BoundedPendingNotification(dir, sessionID) {
+	if idle.NonBlockingEvidence(sessionID, true) != nil {
 		t.Fatal("an incomplete trailing line was read as a settled journal")
 	}
-	if pending, err := PendingNotification(dir, sessionID); pending || err == nil {
-		t.Fatalf("required torn journal = %t, %v", pending, err)
+	if got, err := idle.Evidence(sessionID); err == nil || !slices.Equal(got, []Blocker{unsupported}) {
+		t.Fatalf("required torn journal = %+v, %v", got, err)
 	}
 	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, torn) {
 		t.Fatalf("evidence read changed torn journal: %q, %v", got, err)
@@ -248,16 +271,16 @@ func TestRetirementNonBlockingJournalPendingBoundedRead(t *testing.T) {
 	if err := os.WriteFile(path, oversized[1:], 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if !BoundedPendingNotification(dir, sessionID) {
-		t.Fatal("pending record at the byte limit was not read")
+	if got := idle.NonBlockingEvidence(sessionID, false); !slices.Equal(got, []Blocker{notification}) {
+		t.Fatalf("pending record at the byte limit = %+v", got)
 	}
 	if err := os.WriteFile(path, oversized, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if BoundedPendingNotification(dir, sessionID) {
+	if idle.NonBlockingEvidence(sessionID, false) != nil {
 		t.Fatal("an oversized journal reported evidence")
 	}
-	if pending, err := PendingNotification(dir, sessionID); !pending || err != nil {
-		t.Fatalf("required oversized journal = %t, %v", pending, err)
+	if got, err := idle.Evidence(sessionID); err != nil || !slices.Equal(got, []Blocker{notification}) {
+		t.Fatalf("required oversized journal = %+v, %v", got, err)
 	}
 }

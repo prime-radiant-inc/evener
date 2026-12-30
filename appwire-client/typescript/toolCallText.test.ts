@@ -207,8 +207,8 @@ test("parseJSONObject: parses well-formed JSON text into an object, mirrors pars
 });
 
 // --- trailingBracketFooter ----------------------------------------------
-// Ground truth: several agent-side formatters (formatShellResult,
-// formatJobStop, formatDelegateSend, formatJobReadOutput) all end their
+// Ground truth: several agent-side formatters (shelltool.State.Format,
+// formatJobStop and formatDelegateSend) all end their
 // plain-text output in a "[... · ...]" bracketed footer summarizing the
 // call's own outcome. This extracts that footer's inner text verbatim
 // (the tool already wrote a good human summary; no need to re-derive

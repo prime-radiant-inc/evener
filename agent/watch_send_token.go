@@ -28,24 +28,54 @@ func (s *Session) jobManagerForToken(tok *delivery.WatchSendToken) *jobManager {
 	return nil
 }
 
-// resolveWatchSendToken returns the CURRENT frame for a token, or ok=false if
-// the token is stale (latest-frame-wins; also covers delivery-after-drop).
-func (s *Session) resolveWatchSendToken(tok *delivery.WatchSendToken) (jm *jobManager, cfg *watchConfig, state jobstore.WatchSendState, ok bool) {
-	jm = s.jobManagerForToken(tok)
-	if jm == nil {
-		return nil, nil, jobstore.WatchSendState{}, false
+// watchSendSettlement binds the frame to the registration that issued it.
+// A replacement during delivery must not redirect the acknowledgment. Other
+// notifications carry the zero value, which has nothing to record or settle.
+type watchSendSettlement struct {
+	jm    *jobManager
+	cfg   *watchConfig
+	state jobstore.WatchSendState
+}
+
+// resolveWatchSendToken accepts only the current frame, including one held
+// for terminal flush after the watch left the live registry.
+func (jm *jobManager) resolveWatchSendToken(tok *delivery.WatchSendToken) (watchSendSettlement, bool) {
+	if jm == nil || tok == nil {
+		return watchSendSettlement{}, false
 	}
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	cfg = jm.watchConfigForKeyLocked(tok.Key)
+	cfg := jm.watchConfigForKeyLocked(tok.Key)
 	if cfg == nil {
-		return nil, nil, jobstore.WatchSendState{}, false
+		return watchSendSettlement{}, false
 	}
 	cur := cfg.pending[tok.Key]
 	if cur == nil || cur.UpdateSeq != tok.UpdateSeq {
-		return nil, nil, jobstore.WatchSendState{}, false
+		return watchSendSettlement{}, false
 	}
-	return jm, cfg, *cur, true
+	return watchSendSettlement{jm: jm, cfg: cfg, state: *cur}, true
+}
+
+// prepare fills the notification for rendering. If the model already has
+// this frame, retry only its delivery record.
+func (w watchSendSettlement) prepare(n *delivery.JobNotification) (bool, error) {
+	if w.jm.watchSendTranscribed(w.state.DeliveryID) {
+		return false, w.jm.settleTranscribedWatchSend(w.cfg, w.state)
+	}
+	n.WatchSendFrame = w.state.Frame
+	n.BackstopFires = w.jm.watchSendBackstopFires(w.cfg, w.state)
+	if n.BackstopFires > 0 && n.OriginWatchID == "" {
+		n.OriginWatchID = w.cfg.watchID
+	}
+	n.Provenance = provenance.Union(n.Provenance, w.state.Provenance)
+	return true, nil
+}
+
+func (w watchSendSettlement) settle() error {
+	if w.jm == nil {
+		return nil
+	}
+	return w.jm.settleWatchSendDelivered(w.cfg, w.state)
 }
 
 // watchConfigForKeyLocked returns the live or terminal-flush watch config that
@@ -126,16 +156,14 @@ func (jm *jobManager) settleTranscribedWatchSend(cfg *watchConfig, state jobstor
 	return err
 }
 
-// noteWatchSendTranscribed records that the caller frame deliveryID reached the
-// receiver's transcript, so a settle that fails afterwards is retried without
-// rendering the frame to the model a second time.
-func (jm *jobManager) noteWatchSendTranscribed(deliveryID string) {
-	if deliveryID == "" {
+// noteTranscribed prevents a failed settle from rendering the frame twice.
+func (w watchSendSettlement) noteTranscribed() {
+	if w.jm == nil || w.state.DeliveryID == "" {
 		return
 	}
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	jm.watchSends.NoteTranscribed(deliveryID)
+	w.jm.mu.Lock()
+	defer w.jm.mu.Unlock()
+	w.jm.watchSends.NoteTranscribed(w.state.DeliveryID)
 }
 
 // watchSendTranscribed reports whether the caller frame deliveryID is already

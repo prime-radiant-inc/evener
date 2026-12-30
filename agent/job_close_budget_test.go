@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 )
 
 // TestCloseRuntimeStateSettlesOnInheritedCloseBudget pins LIFE-04: the
@@ -31,7 +32,7 @@ func TestCloseRuntimeStateSettlesOnInheritedCloseBudget(t *testing.T) {
 	held := newDelayedSuccessStreamingExecutor()
 	releaseHeld := sync.OnceFunc(func() { close(held.release) })
 	t.Cleanup(releaseHeld)
-	res := runShell(context.Background(), jm, held, shellArgs{Command: "held", Background: true})
+	res := runShell(context.Background(), jm, held, shelltool.Request{Command: "held", Background: true})
 	if res.JobID == "" || !res.RunningInBackground {
 		t.Fatalf("res = %+v, want a held background job", res)
 	}
