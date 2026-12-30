@@ -303,20 +303,21 @@ test("clicking the rail's own Search button opens the command palette", async ()
   await user.click(await screen.findByTestId("rail-search"));
 
   expect(await screen.findByRole("dialog", { name: "Command palette" })).toBeTruthy();
-  expect(paletteStore.getState().searchFirst).toBe(false);
+  expect(paletteStore.getState().searchFirst).toBe(true);
 });
 
-test("tablet split with fine pointer: Board Search button uses searchFirst so unmatched slash paths stay open and do not send", async () => {
-  vi.stubGlobal("matchMedia", ((query: string) => ({
-    matches: query === MOBILE_QUERY || query === TABLET_QUERY || query === FINE_HOVER_POINTER_QUERY,
-    media: query,
-    addEventListener() {},
-    removeEventListener() {},
-    onchange: null,
-    addListener() {},
-    removeListener() {},
-    dispatchEvent: () => false,
-  })) as typeof window.matchMedia);
+test.each(["desktop", "tablet"])("%s Search keeps unmatched slash paths open and does not send", async (viewport) => {
+  if (viewport === "tablet")
+    vi.stubGlobal("matchMedia", ((query: string) => ({
+      matches: query === MOBILE_QUERY || query === TABLET_QUERY || query === FINE_HOVER_POINTER_QUERY,
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+      onchange: null,
+      addListener() {},
+      removeListener() {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia);
 
   const user = userEvent.setup();
   const client = navClient();

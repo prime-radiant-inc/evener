@@ -67,12 +67,7 @@ import { NeedsYouProvider, useNeedsYou } from "./NeedsYouProvider";
 import { NotFound } from "./NotFound";
 import { OverviewToggleHost } from "./overviewToggleHost";
 import { CommandPalette } from "./palette/CommandPalette";
-import {
-  openPalette,
-  openPaletteFromTrigger,
-  openSearchPaletteFromTrigger,
-  paletteStore,
-} from "./palette/paletteController";
+import { openPalette, openSearchPaletteFromTrigger, paletteStore } from "./palette/paletteController";
 import { RailHost } from "./rail";
 import { liveCycleRefs } from "./rail/liveBands";
 import { type RailPlace, RailPlaceContext } from "./rail/railPlace";
@@ -571,8 +566,7 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
       const trigger = target?.closest("[data-search-trigger]");
       if (trigger) {
         event.preventDefault();
-        if (transcriptDisplayStore.getState().viewport === "mobile") openSearchPaletteFromTrigger(trigger);
-        else openPaletteFromTrigger(trigger);
+        openSearchPaletteFromTrigger(trigger);
       }
     }
     document.addEventListener("click", onClick);

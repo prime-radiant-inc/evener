@@ -18,7 +18,6 @@ type LinkCategory = "Artifacts & Docs" | "Pull Requests" | "Issues" | "Local fil
 
 interface PreparedLink {
   entry: SessionURL;
-  icon: string | undefined;
   category: LinkCategory;
   categoryLower: string;
   labelLower: string;
@@ -84,34 +83,6 @@ function linkCategory(rawUrl: string): LinkCategory {
   }
 }
 
-// Request only the site's root icon, never the saved path or a third-party service.
-function favicon(url: string) {
-  try {
-    const site = new URL(url);
-    if (site.protocol === "https:" && !site.username && !site.password) return `${site.origin}/favicon.ico`;
-  } catch {
-    // Malformed destinations have no site icon.
-  }
-  return undefined;
-}
-
-function SiteIcon({ src }: { src?: string }) {
-  const [failed, setFailed] = useState(false);
-  return src && !failed ? (
-    <img
-      width={16}
-      height={16}
-      src={src}
-      alt=""
-      loading="lazy"
-      referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
-    />
-  ) : (
-    <Globe size={16} aria-hidden="true" />
-  );
-}
-
 function prepareLinksByRecency(urls: readonly SessionURL[]): PreparedLink[] {
   return urls
     .map((entry, index) => ({ entry, index }))
@@ -125,7 +96,6 @@ function prepareLinksByRecency(urls: readonly SessionURL[]): PreparedLink[] {
       const category = linkCategory(entry.url);
       return {
         entry,
-        icon: favicon(entry.url),
         category,
         categoryLower: category.toLowerCase(),
         labelLower: (entry.label ?? "").toLowerCase(),
@@ -189,7 +159,7 @@ export function SessionLinksSection({
     );
   }
 
-  function renderItem({ entry, icon, addedTime }: PreparedLink, showTime: boolean) {
+  function renderItem({ entry, addedTime }: PreparedLink, showTime: boolean) {
     const title = entry.label || entry.url;
     const timestamp = showTime && addedTime ? <ActivityTime value={addedTime} now={now} /> : null;
 
@@ -204,7 +174,8 @@ export function SessionLinksSection({
             target="_blank"
             rel="noopener noreferrer"
           >
-            <SiteIcon key={icon} src={icon} />
+            {/* Saved links can be agent-authored. Inspecting them must stay local. */}
+            <Globe size={16} aria-hidden="true" />
             <span className={CLASS.label}>{title}</span>
             {timestamp}
           </a>

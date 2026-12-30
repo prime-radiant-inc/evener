@@ -1195,7 +1195,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       !state.deletedRefs.has(focusedSessionRef),
   );
   const { snapshot: inspected } = useSessionActivitySelector(
-    !tabletSplit && !singlePane && hydrated ? (focusedSessionRef ?? null) : null,
+    !singlePane && hydrated ? (focusedSessionRef ?? null) : null,
     "session",
     (snapshot) => snapshot?.context,
   );
@@ -1225,6 +1225,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
     }),
     [resumeAgent, inspected],
   );
+  const navigationRail = <LastAgentContext.Provider value={agentNavigation}>{railSlot}</LastAgentContext.Provider>;
   const showBack =
     focusedPane !== null && focusedPane.type !== "welcome" && (focusedSessionRef === undefined || sessionBackAvailable);
   const paneEdge = sessionsEdge && !hostedSession && hasIPhonePaneNavigation() && (showBack || tabletSplit);
@@ -1351,7 +1352,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
                   boardWidth={boardWidth}
                   boardMaxWidth={boardMaxWidth}
                   boardToggle={homeEdge || sessionsEdge ? null : boardToggle}
-                  railSlot={railSlot}
+                  railSlot={navigationRail}
                   transition={boardTransition}
                   exitTransition={boardExitTransition}
                   onBoardInput={markBoardInput}
@@ -1499,7 +1500,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       )}
       {!tabletSplit && (
         <MobilePanel
-          rail={<LastAgentContext.Provider value={agentNavigation}>{railSlot}</LastAgentContext.Provider>}
+          rail={navigationRail}
           open={panelOpen}
           onClose={closePanel}
           toolbarEdge={sessionsEdge ? "system" : null}

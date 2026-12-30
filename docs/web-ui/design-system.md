@@ -1699,7 +1699,7 @@ keep the match in view. Merge message matches into existing session rows
 by ref. See [browser search](../product/browser-data-flows.md#finding-a-session)
 for grouping and the focused session exception.
 
-**Touch search triggers, inline older-history paging, and Find handoff.** Ordinary touch
+**Search triggers, inline older-history paging, and Find handoff.** The desktop Sessions magnifier and ordinary touch
 layouts (mobile session headers, Welcome/workspace top bars, Duo edge gutters, and native
 iPhone `SessionHeader`/`EdgeSessionToolbar`) route their magnifying-glass `Search` trigger
 to the command palette in `searchFirst` mode via `openSearchPaletteFromTrigger` /
