@@ -10,7 +10,7 @@ import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { toastKinds, toastReasons } from "../../widgets/toast/toastTestUtils";
-import { selectEditorText } from "../session/testing/editor";
+import { insertEditorTextAt, selectEditorText } from "../session/testing/editor";
 import { installImageDecode } from "../session/testing/imageEncoding";
 import { SPAWN_DEFAULTS_PREFIX } from "./spawnDefaults";
 import { selectSpawnDirectory } from "./spawnDrafts";
@@ -821,6 +821,29 @@ test("an ACP plain-text paste does not activate a second matching skill", async 
   });
   await user.selectOptions(screen.getByLabelText("Harness"), "evener");
   await waitFor(() => expect(within(promptField()).getAllByTestId("composer-skill-chip")).toHaveLength(1));
+});
+
+test("an ACP plain-text prepend moves the surviving skill selection", async () => {
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const fake = readyClient((f) =>
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    })),
+  );
+  const cwd = "/tmp/acp-prepended-selection";
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const draft = selectSpawnDirectory(cwd);
+  draft.fields.setState({ prompt: "/review", skillNames: ["review"], harness: acp.id });
+  renderSpawn(fake);
+  await settled();
+
+  insertEditorTextAt(promptField(), 0, "/review ");
+
+  expect(draft.fields.getState()).toMatchObject({
+    prompt: "/review /review",
+    skillNames: ["review"],
+    mentions: [{ kind: "skill", name: "review", offset: 8 }],
+  });
 });
 
 test.each([

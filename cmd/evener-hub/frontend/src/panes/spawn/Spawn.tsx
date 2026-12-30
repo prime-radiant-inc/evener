@@ -3389,7 +3389,7 @@ function SpawnForm({
                   }
                   onChange={(value: SkillEditorValue, caret, meta) => {
                     textRef.current = value.text;
-                    updateSpawnPrompt(draft, nativeSettings ? value : value.text, meta?.replacedRange);
+                    updateSpawnPrompt(draft, nativeSettings ? value : value.text, meta?.replacedRange, meta?.splice);
                     const masked = maskSkillAtoms(value);
                     const tokens = resolveCompletionTokens(
                       masked,

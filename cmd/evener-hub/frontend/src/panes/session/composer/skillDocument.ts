@@ -463,7 +463,7 @@ export function patchSelectionText(
   const keep = (patched: SkillEditorValue): SkillEditorValue =>
     stagedImageRanges.length === 0 ? patched : { ...patched, stagedImageRanges };
   if (restoredMentions && restoredMentions.length > 0) {
-    const surviving = reconcileComposerMentions(value.text, text, documentMentions(value));
+    const surviving = reconcileComposerMentions(value.text, text, documentMentions(value), splice);
     const merged = [...surviving, ...restoredMentions].sort((left, right) => left.offset - right.offset);
     const skillNames = canonicalSkillNames(merged.filter((m) => m.kind === "skill").map((m) => m.name));
     const commandNames = canonicalSkillNames(merged.filter((m) => m.kind === "command").map((m) => m.name));
@@ -472,10 +472,10 @@ export function patchSelectionText(
     );
   }
   if (!value.mentions) {
-    const mentions = reconcileComposerMentions(value.text, text, documentMentions(value));
+    const mentions = reconcileComposerMentions(value.text, text, documentMentions(value), splice);
     return keep(serializeSkillDocument(parseSkillDocument({ ...adopted, text, mentions })));
   }
-  const mentions = reconcileComposerMentions(value.text, text, value.mentions);
+  const mentions = reconcileComposerMentions(value.text, text, value.mentions, splice);
   return keep(serializeSkillDocument(parseSkillDocument({ ...adopted, text, mentions })));
 }
 

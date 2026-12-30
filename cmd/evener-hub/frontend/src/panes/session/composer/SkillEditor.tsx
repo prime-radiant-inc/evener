@@ -5,6 +5,7 @@ import {
   isFileMentionSuffixBoundary,
   isValidFileMentionBoundary,
   markerText,
+  type TextSplice,
   validMarkerRanges,
 } from "@evener/appwire-client";
 import { baseKeymap, deleteSelection } from "prosemirror-commands";
@@ -71,7 +72,7 @@ export interface SkillEditorProps {
   onChange(
     value: SkillEditorValue,
     cursor: number,
-    meta?: { isPaste?: boolean; replacedRange?: { start: number; end: number } },
+    meta?: { isPaste?: boolean; replacedRange?: { start: number; end: number }; splice?: TextSplice },
   ): void;
   onSelectionChange?: (cursor: number) => void;
   onKeyDown?: HTMLAttributes<HTMLDivElement>["onKeyDown"];
@@ -590,21 +591,39 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
           view.updateState(next);
           view.dom.dataset.empty = String(view.state.doc.content.size === 0);
           if (transaction.docChanged && !transaction.getMeta(externalSync)) {
+            const serialized = serializeSkillDocument(view.state.doc);
             let replacedRange: { start: number; end: number } | undefined;
+            let splice: TextSplice | undefined;
             if (transaction.mapping.maps.length === 1) {
+              let changeStart: number | undefined;
+              let changeEnd: number | undefined;
+              let changeCount = 0;
               transaction.mapping.maps[0]?.forEach((from, to) => {
-                if (from < to) {
-                  replacedRange = {
-                    start: documentPositionToTextOffset(transaction.before, from),
-                    end: documentPositionToTextOffset(transaction.before, to),
-                  };
-                }
+                const start = documentPositionToTextOffset(transaction.before, from);
+                const end = documentPositionToTextOffset(transaction.before, to);
+                changeStart ??= start;
+                changeEnd = end;
+                changeCount += 1;
+                if (from < to) replacedRange = { start, end };
               });
+              if (
+                transaction.steps.length === 1 &&
+                changeCount === 1 &&
+                changeStart !== undefined &&
+                changeEnd !== undefined
+              ) {
+                const beforeText = serializeSkillDocument(transaction.before).text;
+                splice = {
+                  start: changeStart,
+                  end: changeEnd,
+                  insertedLength: serialized.text.length - beforeText.length + (changeEnd - changeStart),
+                };
+              }
             }
             latest.current.onChange(
-              serializeSkillDocument(view.state.doc),
+              serialized,
               documentPositionToTextOffset(view.state.doc, view.state.selection.head),
-              { isPaste: Boolean(transaction.getMeta("paste")), replacedRange },
+              { isPaste: Boolean(transaction.getMeta("paste")), replacedRange, splice },
             );
           } else if (transaction.selectionSet && !transaction.docChanged && !transaction.getMeta(externalSync)) {
             latest.current.onSelectionChange?.(documentPositionToTextOffset(view.state.doc, view.state.selection.head));
