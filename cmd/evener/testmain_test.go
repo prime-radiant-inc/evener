@@ -17,6 +17,11 @@ import (
 	"primeradiant.com/evener/internal/loopbackguard"
 )
 
+// delegationChildPeerRun selects the self-exec child harness peer. Defined
+// here (untagged) because TestMain references it on every build target,
+// including GOOS=windows cross-vet.
+const delegationChildPeerRun = "^TestServeACPDelegationChildPeer$"
+
 // TestMain isolates the entire cmd/evener test package from the developer's real
 // environment. EVENER_STATE_DIR is pointed at a throwaway directory so anything
 // resolving a project/session state root without an explicit --state-dir
@@ -160,9 +165,9 @@ func TestHostConfigNeverReachesTheTestEnvironment(t *testing.T) {
 	loopbackguard.RequireHostConfigCleared(t)
 }
 
-// TestTestMainSkipsHostTempForSelfExecACPPeers ensures every self-exec ACP peer
-// exits via TestMain's fast path without creating a host temp root that its
-// direct os.Exit would leak.
+// TestTestMainSkipsHostTempForSelfExecACPPeers ensures the newly fast-pathed
+// self-exec ACP peers exit via TestMain's fast path without creating a host
+// temp root that their direct os.Exit would leak.
 func TestTestMainSkipsHostTempForSelfExecACPPeers(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
