@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -121,7 +122,7 @@ func wpfpTerminalSnapshots(t *testing.T, r *wpfpReader) {
 	state := &jobstore.WatchSendState{Key: key, DeliveryID: "delivery_snap", UpdateSeq: 7}
 	cfg := &watchConfig{
 		watchID: "watch_snap", target: "job_snap", receiverSessionID: "receiver_session",
-		receiverDelegateID: "receiver_delegate", send: &watchSendArgs{To: "dlg_snap"},
+		receiverDelegateID: "receiver_delegate", send: &watch.Send{To: "dlg_snap"},
 		pending: map[jobstore.WatchSendKey]*jobstore.WatchSendState{key: state}, pendingOrder: []jobstore.WatchSendKey{key},
 	}
 	request := watchKey{VisibleSessionID: "session_visible", Target: "job_snap", SendTo: "dlg_snap", ReceiverSessionID: "receiver_session", ReceiverDelegateID: "receiver_delegate"}
@@ -141,7 +142,7 @@ func wpfpTerminalSnapshots(t *testing.T, r *wpfpReader) {
 		t.Fatal("receiver-scoped watch matched a different receiver")
 	}
 	alias := request
-	alias.SendTo = runtimeMessageAliasWatched
+	alias.SendTo = watch.Watched
 	if !watchConfigMatchesWatchKey(cfg, alias) {
 		t.Fatal("historical watched alias did not match watch configuration")
 	}
@@ -169,22 +170,17 @@ func wpfpRenderFrames(t *testing.T, r *wpfpReader) {
 		data = events.JobFinishedData{JobID: "job_child", JobType: "delegate", Status: "completed", Reason: text, ExitCode: &exit, OutputBytes: int64(r.next())}
 	}
 	p := provenance.WithWatch(nil, "watch_source", "generation_source", "delivery_source", "session_source", "job_source")
-	var first, second strings.Builder
-	writeWatchFrameProvenance(&first, p)
-	writeWatchFrameEvent(&first, events.SessionEvent{Data: data})
-	writeWatchFrameProvenance(&second, p)
-	writeWatchFrameEvent(&second, events.SessionEvent{Data: data})
-	if first.String() != second.String() {
-		t.Fatalf("frame rendering is non-deterministic:\nfirst=%q\nsecond=%q", first.String(), second.String())
+	ev := events.SessionEvent{Data: data}
+	frame := watch.Frame("", "", "", "", "", ev, p, nil)
+	if again := watch.Frame("", "", "", "", "", ev, p, nil); frame != again {
+		t.Fatalf("frame rendering is non-deterministic:\nfirst=%q\nsecond=%q", frame, again)
 	}
-	frame := first.String()
 	if strings.Contains(frame, "\r") || !strings.Contains(frame, "watch_id: watch_source") || !strings.Contains(frame, "latest_delivery_id: delivery_source") || !strings.Contains(frame, "event:\n") {
 		t.Fatalf("malformed normalized frame: %q", frame)
 	}
-	var external strings.Builder
-	writeWatchFrameProvenance(&external, nil)
-	if external.String() != "provenance: external\n" {
-		t.Fatalf("external provenance = %q", external.String())
+	external := watch.Frame("", "", "", "", "", events.SessionEvent{}, nil, nil)
+	if !strings.HasSuffix(external, "provenance: external\n") {
+		t.Fatalf("external provenance = %q", external)
 	}
 
 	unicodeText := "a\u03b2\u4e16\u754c"

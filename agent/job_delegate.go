@@ -17,9 +17,7 @@ import (
 )
 
 const (
-	delegateResourceType       = "delegate"
-	runtimeMessageAliasCaller  = "caller"
-	runtimeMessageAliasWatched = "watched"
+	delegateResourceType = "delegate"
 )
 
 var delegateWorktreeControlPolicy func(*execenv.LocalExecutionEnvironment, string) error

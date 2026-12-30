@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	watchpkg "primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/internal/shorthash"
 )
@@ -168,7 +169,7 @@ func (jm *jobManager) noticeUnrestoredWatchEnds() error {
 			trigger = "watch ended: Manager runtime restarted; observation of " + watch.HubRef + " stopped, re-register if still needed"
 		} else if watch.SourceDelegateID != "" {
 			trigger = watchLostAtRestartDelegateMessage(watch.SourceDelegateID)
-		} else if isWatchSessionTarget(watch.Target) {
+		} else if watchpkg.IsSessionTarget(watch.Target) {
 			// A session-target watch (source "self" or "parent") has no job
 			// record: its target is this session's own live event stream, not a
 			// job with a terminal outcome. recs[watch.Target] would never match
@@ -191,11 +192,11 @@ func (jm *jobManager) noticeUnrestoredWatchEnds() error {
 		// this one frame, and never registered in jm.watches.
 		cfg := &watchConfig{
 			watchID:            watch.WatchID,
-			sourcePublic:       watchPublicSource(watch.Source, watch.Target),
+			sourcePublic:       watchpkg.PublicSource(watch.Source, watch.Target),
 			receiverSessionID:  watch.ReceiverSessionID,
 			receiverDelegateID: watch.ReceiverDelegateID,
 			target:             watch.Target,
-			send:               &watchSendArgs{To: watch.SendTo},
+			send:               &watchpkg.Send{To: watch.SendTo},
 			generation:         watch.Generation,
 			pending:            make(map[jobstore.WatchSendKey]*jobstore.WatchSendState),
 			sourceDelegateID:   watch.SourceDelegateID,

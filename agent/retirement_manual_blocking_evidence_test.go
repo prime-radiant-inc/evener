@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // These tests cover issue #4528: the manual retire's wait pre-check must see
@@ -130,7 +131,7 @@ func TestManualRetireDoesNotWaitForARunningJobBesideTheNamer(t *testing.T) {
 func TestManualRetireDoesNotWaitForAnActiveWatchBesideTheNamer(t *testing.T) {
 	t.Parallel()
 	root, c, clk, release := blockedNamerSession(t)
-	registered, err := root.jobManager.configureWatch(watchArgs{Target: "caller", Source: "self", AfterSeconds: 60})
+	registered, err := root.jobManager.configureWatch(watch.Request{Target: "caller", Source: "self", AfterSeconds: 60})
 	if err != nil {
 		t.Fatal(err)
 	}

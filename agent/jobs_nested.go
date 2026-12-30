@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -67,7 +68,7 @@ func (s *Session) ownerJobManagerFor(jobID string) (*jobManager, *jobstore.JobRe
 // recursing into the live child. Each job_id therefore appears once, at its
 // real owner's depth — except a dead descendant's job, whose only surviving row
 // is the forwarded copy at the ancestor store's depth.
-func (s *Session) walkDescendantJobs(filter listFilter) ([]jobListEntry, int, error) {
+func (s *Session) walkDescendantJobs(filter jobview.Filter) ([]jobListEntry, int, error) {
 	merged := map[string]descendantWalkRow{}
 	if err := s.collectDescendantJobs(s, 0, filter, merged); err != nil {
 		return nil, 0, err
@@ -77,18 +78,10 @@ func (s *Session) walkDescendantJobs(filter listFilter) ([]jobListEntry, int, er
 	for _, row := range merged {
 		rows = append(rows, row)
 	}
-	slices.SortFunc(rows, func(a, b descendantWalkRow) int { return newestJobFirst(a.rec, b.rec) })
+	slices.SortFunc(rows, func(a, b descendantWalkRow) int { return jobview.CompareNewestFirst(a.rec, b.rec) })
 	total := len(rows)
-	if filter.Offset > 0 {
-		if filter.Offset >= len(rows) {
-			rows = nil
-		} else {
-			rows = rows[filter.Offset:]
-		}
-	}
-	if filter.Limit > 0 && len(rows) > filter.Limit {
-		rows = rows[:filter.Limit]
-	}
+	start, end := filter.Bounds(total)
+	rows = rows[start:end]
 
 	jobs := make([]jobListEntry, 0, len(rows))
 	for _, row := range rows {
@@ -131,7 +124,7 @@ type descendantWalkRow struct {
 // collectDescendantJobs reads node's store (leaf-lock), merges its rows into
 // merged with the owner-authoritative dedupe rule, then recurses into node's
 // LIVE direct children at depth+1.
-func (s *Session) collectDescendantJobs(node *Session, depth int, filter listFilter, merged map[string]descendantWalkRow) error {
+func (s *Session) collectDescendantJobs(node *Session, depth int, filter jobview.Filter, merged map[string]descendantWalkRow) error {
 	jm, err := sessionJobManager(node)
 	if err != nil {
 		// The caller's own store (depth 0) error is surfaced — a depth-0 failure

@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/llm"
 )
@@ -62,14 +63,14 @@ func TestDelegateWorktree_DisposeGateCatchesReceiverRoutedWatch(t *testing.T) {
 	key := watchKey{
 		VisibleSessionID:   r.s.id,
 		Target:             "job_source",
-		SendTo:             stableWatchReceiverTarget,
+		SendTo:             watch.StableReceiverTarget,
 		ReceiverSessionID:  childSessionID,
 		ReceiverDelegateID: id,
 	}
 	cfg := &watchConfig{
 		watchID:            "w1",
 		target:             "job_source",
-		send:               &watchSendArgs{To: stableWatchReceiverTarget},
+		send:               &watch.Send{To: watch.StableReceiverTarget},
 		receiverSessionID:  childSessionID,
 		receiverDelegateID: id,
 		stableReceiver:     true,

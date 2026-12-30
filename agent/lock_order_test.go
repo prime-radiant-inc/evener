@@ -12,11 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/internal/testwait"
-
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/internal/testwait"
+
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/llm"
@@ -959,7 +960,7 @@ func startWatchedShell(t *testing.T, root, owner *Session) func() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	watch := out.(tooldefs.StateResult).State.(jobWatchToolResult)
+	watch := out.(tooldefs.StateResult).State.(watch.ToolResult)
 	if !watch.Watching || watch.Source != job.JobID || watch.WatchID == "" {
 		t.Fatalf("watch for %s: %+v", job.JobID, watch)
 	}

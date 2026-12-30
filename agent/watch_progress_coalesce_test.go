@@ -7,6 +7,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -53,7 +54,7 @@ func newCoalesceHarness(t *testing.T) *coalesceHarness {
 	h.output = jm.running[rec.JobID].output
 	jm.mu.Unlock()
 
-	res, err := jm.configureWatch(watchArgs{Target: rec.JobID, ProgressIntervalMS: minWatchProgressIntervalMS})
+	res, err := jm.configureWatch(watch.Request{Target: rec.JobID, ProgressIntervalMS: watch.MinProgressIntervalMS})
 	if err != nil {
 		t.Fatalf("configureWatch: %v", err)
 	}
@@ -280,10 +281,10 @@ func TestProgressTickSendRailCoalescesWithNoNewOutput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("createShell: %v", err)
 	}
-	installWatchBelowValidation(t, jm, watchArgs{
+	installWatchBelowValidation(t, jm, watch.Request{
 		Target:             rec.JobID,
-		ProgressIntervalMS: minWatchProgressIntervalMS,
-		Send:               &watchSendArgs{To: "dlg_obs"},
+		ProgressIntervalMS: watch.MinProgressIntervalMS,
+		Send:               &watch.Send{To: "dlg_obs"},
 	})
 	cfg := onlyWatchConfigForTest(t, jm)
 	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: "dlg_obs"}

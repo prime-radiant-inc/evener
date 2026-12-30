@@ -6,6 +6,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // newOutputWatchManager returns a job manager whose shell records never launch
@@ -56,7 +57,7 @@ func TestOutputMatchAttachFiresOnceForTheLastExistingMatch(t *testing.T) {
 	jm.enqueue = func(n delivery.JobNotification) { notifications = append(notifications, n) }
 
 	rec := createJobWithOutput(t, jm, "noise\nneedle first\nneedle final\n")
-	result, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "needle"})
+	result, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "needle"})
 	if err != nil {
 		t.Fatalf("configure attach watch: %v", err)
 	}
@@ -81,10 +82,10 @@ func TestOutputMatchAttachFiresOnceForTheLastExistingMatch(t *testing.T) {
 func TestOutputMatchAttachWithSendLeavesOnePendingDelivery(t *testing.T) {
 	jm := newOutputWatchManager(t)
 	rec := createJobWithOutput(t, jm, "before\nneedle sidecar\n")
-	result, err := jm.configureWatch(watchArgs{
+	result, err := jm.configureWatch(watch.Request{
 		Target:      rec.JobID,
 		OutputMatch: "needle",
-		Send:        &watchSendArgs{To: runtimeMessageAliasCaller},
+		Send:        &watch.Send{To: watch.Caller},
 	})
 	if err != nil {
 		t.Fatalf("configure sidecar attach watch: %v", err)
@@ -93,7 +94,7 @@ func TestOutputMatchAttachWithSendLeavesOnePendingDelivery(t *testing.T) {
 		t.Fatalf("sidecar attach result = %+v, want a live watch that fired", result)
 	}
 	pending := jm.pendingWatchSendDeliveries()
-	if len(pending) != 1 || pending[0].state.Key.ResolvedSendTo != runtimeMessageAliasCaller || !strings.Contains(pending[0].state.TriggerReason, "needle sidecar") {
+	if len(pending) != 1 || pending[0].state.Key.ResolvedSendTo != watch.Caller || !strings.Contains(pending[0].state.TriggerReason, "needle sidecar") {
 		t.Fatalf("pending deliveries = %+v, want one for the caller carrying the match", pending)
 	}
 }
@@ -110,7 +111,7 @@ func TestOutputMatchOnAFinishedJobCatchesUpWithoutInstallingAWatch(t *testing.T)
 		t.Fatalf("finalize fixture: %v", err)
 	}
 
-	result, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "needle"})
+	result, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "needle"})
 	if err != nil {
 		t.Fatalf("configure terminal catch-up: %v", err)
 	}
@@ -124,10 +125,10 @@ func TestOutputMatchOnAFinishedJobCatchesUpWithoutInstallingAWatch(t *testing.T)
 		t.Fatalf("terminal catch-up left %d live watches", jm.watchCount())
 	}
 
-	sendResult, err := jm.configureWatch(watchArgs{
+	sendResult, err := jm.configureWatch(watch.Request{
 		Target:      rec.JobID,
 		OutputMatch: "needle",
-		Send:        &watchSendArgs{To: runtimeMessageAliasCaller},
+		Send:        &watch.Send{To: watch.Caller},
 	})
 	if err != nil {
 		t.Fatalf("configure terminal sidecar catch-up: %v", err)
@@ -136,7 +137,7 @@ func TestOutputMatchOnAFinishedJobCatchesUpWithoutInstallingAWatch(t *testing.T)
 		t.Fatalf("terminal sidecar catch-up result = %+v", sendResult)
 	}
 	pending := jm.pendingWatchSendDeliveries()
-	if len(pending) != 1 || pending[0].state.Key.ResolvedSendTo != runtimeMessageAliasCaller {
+	if len(pending) != 1 || pending[0].state.Key.ResolvedSendTo != watch.Caller {
 		t.Fatalf("terminal sidecar pending = %+v, want one delivery for the caller", pending)
 	}
 }
@@ -150,7 +151,7 @@ func TestOutputMatchWithoutNewlineFiresAtAttachAndIsNotReplayedAtFinish(t *testi
 	jm.enqueue = func(n delivery.JobNotification) { notifications = append(notifications, n) }
 	rec := createJobWithOutput(t, jm, "unterminated needle flush")
 
-	result, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "needle"})
+	result, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "needle"})
 	if err != nil {
 		t.Fatalf("configure watch: %v", err)
 	}

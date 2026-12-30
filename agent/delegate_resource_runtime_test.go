@@ -1104,7 +1104,7 @@ func TestDelegateResourceRuntime_CanonicalInlineDeliveryPreservesPacketSemantics
 			},
 		})
 		result := runDelegateInlinePacket(t, finish)
-		if !result.StructuredResultValidSet || result.StructuredResultValid || result.StructuredResultReason != structuredResultReasonSchemaResultMissing {
+		if !result.StructuredResultValidSet || result.StructuredResultValid || result.StructuredResultReason != "schema_result_missing" {
 			t.Fatalf("inline invalid structured result = %#v", result)
 		}
 	})
@@ -1898,43 +1898,6 @@ func TestDelegateResourceRuntime_StructuredResultExplicitNullIsPresent(t *testin
 	}
 	if packet.StructuredResultValid == nil || !*packet.StructuredResultValid || packet.StructuredResultReason != "" {
 		t.Fatalf("explicit-null validation = valid:%v reason:%q", packet.StructuredResultValid, packet.StructuredResultReason)
-	}
-}
-
-func TestDelegateResourceRuntime_InvalidStructuredResultIsBoundedAndExplained(t *testing.T) {
-	t.Parallel()
-	structured := map[string]any{"wrong": true}
-	sess := &Session{comm: communicateResult{phase: commBoundarySettled, structured: structured}}
-	finish := delegateFinishFromRun(delegateTerminalRunInputs{
-		session:                 sess,
-		result:                  "schema-invalid result",
-		communicated:            true,
-		structuredResult:        structured,
-		structuredResultPresent: true,
-		descriptor: delegatestore.Descriptor{
-			ResultSchema: json.RawMessage(`{"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}}`),
-		},
-	})
-	want, err := json.Marshal(structured)
-	if err != nil {
-		t.Fatal(err)
-	}
-	packet := finish.packet
-	if packet == nil || !bytes.Equal(packet.StructuredResult, want) || len(packet.StructuredResult) > delegatestore.MaxTerminalStructuredResultBytes {
-		t.Fatalf("bounded invalid structured result = %s, want retained %s", packetStructuredResult(packet), want)
-	}
-	if packet.StructuredResultValid == nil || *packet.StructuredResultValid || packet.StructuredResultReason != structuredResultReasonSchemaValidationFailed {
-		t.Fatalf("invalid structured validation = valid:%v reason:%q", packet.StructuredResultValid, packet.StructuredResultReason)
-	}
-	tooLarge := delegateFinishFromRun(delegateTerminalRunInputs{
-		result:                  "oversized result",
-		communicated:            true,
-		structuredResult:        strings.Repeat("x", delegatestore.MaxTerminalStructuredResultBytes),
-		structuredResultPresent: true,
-	})
-	packet = tooLarge.packet
-	if len(packet.StructuredResult) != 0 || packet.StructuredResultValid == nil || *packet.StructuredResultValid || packet.StructuredResultReason != structuredResultReasonSchemaResultTooLarge {
-		t.Fatalf("oversized structured result = bytes:%d valid:%v reason:%q", len(packet.StructuredResult), packet.StructuredResultValid, packet.StructuredResultReason)
 	}
 }
 

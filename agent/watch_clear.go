@@ -6,15 +6,16 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
-func (jm *jobManager) clearWatchByID(watchID string) (watchResult, error) {
+func (jm *jobManager) clearWatchByID(watchID string) (watch.Result, error) {
 	return jm.clearWatchByIDMatching(watchID, func(cfg *watchConfig) bool {
 		return watchConfigVisibleToSession(cfg, jm.sessionID)
 	}, true)
 }
 
-func (jm *jobManager) clearWatchByIDMatching(watchID string, allow func(*watchConfig) bool, allowDurable bool) (watchResult, error) {
+func (jm *jobManager) clearWatchByIDMatching(watchID string, allow func(*watchConfig) bool, allowDurable bool) (watch.Result, error) {
 	return jm.clearWatchByIDMatchingWithReason(watchID, allow, allowDurable, "cleared")
 }
 
@@ -22,13 +23,13 @@ func (jm *jobManager) clearWatchByIDMatching(watchID string, allow func(*watchCo
 // with the end reason recorded in the durable clear event and the history ring
 // as a parameter: a one-shot timer retires through the same sequence but is
 // recorded as "fired" rather than "cleared".
-func (jm *jobManager) clearWatchByIDMatchingWithReason(watchID string, allow func(*watchConfig) bool, allowDurable bool, endReason string) (watchResult, error) {
+func (jm *jobManager) clearWatchByIDMatchingWithReason(watchID string, allow func(*watchConfig) bool, allowDurable bool, endReason string) (watch.Result, error) {
 	defer jm.publishWatchActivity()
 	jm.mu.Lock()
 	key, cfg, ok := jm.watchConfigByIDLocked(watchID)
 	if ok && !allow(cfg) {
 		jm.mu.Unlock()
-		return watchResult{WatchID: watchID, Watching: false}, nil
+		return watch.Result{WatchID: watchID, Watching: false}, nil
 	}
 	detachedCfgs, detached, hiddenDetached := jm.detachedWatchSendTerminalSnapshotsByWatchIDLocked(watchID, jobstore.EventWatchSendDropped, "watch cleared", jm.now(), allow)
 	markWatchConfigsRejectingLocked(detachedCfgs)
@@ -36,7 +37,7 @@ func (jm *jobManager) clearWatchByIDMatchingWithReason(watchID string, allow fun
 		jm.mu.Unlock()
 		if hiddenDetached || !allowDurable {
 			if len(detachedCfgs) == 0 {
-				return watchResult{WatchID: watchID, Watching: false}, nil
+				return watch.Result{WatchID: watchID, Watching: false}, nil
 			}
 		}
 		var clearEvent *jobstore.Event
@@ -46,11 +47,11 @@ func (jm *jobManager) clearWatchByIDMatchingWithReason(watchID string, allow fun
 			clearEvent, clearReceiver, err = jm.durableWatchClearEvent(watchID, endReason)
 			if err != nil {
 				jm.rollbackWatchConfigsRejecting(detachedCfgs)
-				return watchResult{}, err
+				return watch.Result{}, err
 			}
 		}
 		if len(detachedCfgs) == 0 && clearEvent == nil {
-			return watchResult{WatchID: watchID, Watching: false}, nil
+			return watch.Result{WatchID: watchID, Watching: false}, nil
 		}
 		dropped := detached
 		events := watchSendTerminalEvents(dropped)
@@ -59,14 +60,14 @@ func (jm *jobManager) clearWatchByIDMatchingWithReason(watchID string, allow fun
 		}
 		if err := jm.appendWatchRegistryEvents(events); err != nil {
 			jm.rollbackWatchConfigsRejecting(detachedCfgs)
-			return watchResult{}, err
+			return watch.Result{}, err
 		}
 		if clearEvent != nil {
 			jm.noteWatchActivity(clearReceiver)
 		}
 		jm.removeWatchSendTerminalSnapshots(dropped)
 		jm.forgetDetachedWatchSendConfigsIfEmpty(detachedCfgs)
-		return watchResult{WatchID: watchID, Watching: false}, nil
+		return watch.Result{WatchID: watchID, Watching: false}, nil
 	}
 	targets := []watchConfigTerminalSnapshot{{
 		key:        key,
@@ -82,13 +83,13 @@ func (jm *jobManager) clearWatchByIDMatchingWithReason(watchID string, allow fun
 	dropped := append(terminalSnapshots(targets), detached...)
 	if err := jm.appendWatchTeardownBatch(dropped, targets); err != nil {
 		teardown.rollback(jm)
-		return watchResult{}, err
+		return watch.Result{}, err
 	}
 	jm.detachWatchConfigSnapshots(targets)
 	jm.removeWatchSendTerminalSnapshots(dropped)
 	jm.forgetDetachedWatchSendConfigsIfEmpty(detachedCfgs)
 
-	return watchResult{
+	return watch.Result{
 		WatchID:  watchID,
 		Source:   cfg.sourcePublic,
 		Target:   key.Target,
@@ -147,11 +148,11 @@ func (jm *jobManager) hasWatchID(watchID string) (bool, error) {
 	return w != nil && w.Active, nil
 }
 
-func (jm *jobManager) clearReceiverWatchByID(watchID, receiverSessionID, receiverDelegateID string) (watchResult, error) {
+func (jm *jobManager) clearReceiverWatchByID(watchID, receiverSessionID, receiverDelegateID string) (watch.Result, error) {
 	receiverSessionID = strings.TrimSpace(receiverSessionID)
 	receiverDelegateID = strings.TrimSpace(receiverDelegateID)
 	if receiverSessionID == "" {
-		return watchResult{}, errors.New("source_not_watchable: parent watch observer session is unknown")
+		return watch.Result{}, errors.New("source_not_watchable: parent watch observer session is unknown")
 	}
 
 	jm.mu.Lock()
@@ -167,11 +168,11 @@ func (jm *jobManager) clearReceiverWatchByID(watchID, receiverSessionID, receive
 	}
 	if !ok {
 		jm.mu.Unlock()
-		return watchResult{WatchID: watchID, Watching: false}, nil
+		return watch.Result{WatchID: watchID, Watching: false}, nil
 	}
 	if cfg.receiverSessionID != receiverSessionID || cfg.receiverDelegateID != receiverDelegateID {
 		jm.mu.Unlock()
-		return watchResult{WatchID: watchID, Watching: false}, nil
+		return watch.Result{WatchID: watchID, Watching: false}, nil
 	}
 	jm.mu.Unlock()
 	return jm.clearWatchByIDMatching(watchID, func(cfg *watchConfig) bool {

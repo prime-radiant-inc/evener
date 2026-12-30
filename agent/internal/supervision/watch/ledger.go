@@ -1,4 +1,5 @@
-// Package watch owns the process-local ledger of watch-send delivery: which
+// Package watch owns watch requests, event decisions and presentation.
+// Its process-local ledger tracks watch-send delivery: which
 // deliveries an executor holds a claim on, which a newer frame superseded,
 // which the receiver already took or transcribed, which delivered markers are
 // still owed a settlement retry, and the delegate receipts that fence each

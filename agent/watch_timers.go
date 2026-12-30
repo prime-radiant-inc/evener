@@ -8,6 +8,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 func (jm *jobManager) startProgressTimer(key watchKey, cfg *watchConfig, stop <-chan struct{}) {
@@ -170,7 +171,7 @@ func (jm *jobManager) fireProgressTick(key watchKey, cfg *watchConfig) bool {
 	snap := progressTickSnapshot{
 		closing:           jm.closing,
 		stillRegistered:   jm.watches[key] == cfg,
-		sessionTarget:     isWatchSessionTarget(cfg.target),
+		sessionTarget:     watch.IsSessionTarget(cfg.target),
 		targetRunning:     run != nil,
 		hasSend:           cfg.send != nil,
 		oneShot:           cfg.oneShot,

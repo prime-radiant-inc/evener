@@ -353,42 +353,6 @@ func retiredResultToolShapeError(toolName, resultToolName string, parameters, ar
 		toolName, tool.CommunicateNextSendAndEndTurn, awaitClause, tool.CommunicateNextSendAndContinue, tool.CommunicateNextLogQuietlyAndEndTurn)
 }
 
-// job_watch derives its receiver from the watcher session, so an explicit
-// receiver argument is refused instead of silently ignored. Prevalidation
-// surfaces the same refusals before generic repair can drop the keys.
-var (
-	ErrJobWatchSendNotPublic   = errors.New("invalid_request: job_watch delivers to the watcher automatically; send is not a public argument")
-	errJobWatchDerivesReceiver = errors.New("invalid_request: job_watch derives its receiver from the watcher session")
-)
-
-// RefuseJobWatchReceiverArgs surfaces the handler's receiver refusals before
-// generic repair can drop the keys: healing an aliased source must not turn
-// a call that names its own receiver into a watch that silently delivers to
-// the caller instead of the intended observer. Neutral values (null send,
-// blank receiver_*) are treated as omitted, matching the hub handler's
-// reading of the same fields.
-func RefuseJobWatchReceiverArgs(args map[string]any) error {
-	if v, ok := args["send"]; ok && v != nil {
-		return ErrJobWatchSendNotPublic
-	}
-	for _, key := range []string{"receiver_session_id", "receiver_delegate_id"} {
-		if v, ok := args[key]; ok && !EmptyStringArgument(v) {
-			return errJobWatchDerivesReceiver
-		}
-	}
-	return nil
-}
-
-// EmptyStringArgument reports a value that reads as omitted: null or the empty
-// string.
-func EmptyStringArgument(value any) bool {
-	if value == nil {
-		return true
-	}
-	s, ok := value.(string)
-	return ok && s == ""
-}
-
 func RetainedReadIncompatibleFields(refKind string, args map[string]any) []string {
 	incompatible := make([]string, 0, 3)
 	for _, name := range []string{"range", "expand_turn", "format"} {

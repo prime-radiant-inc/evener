@@ -16,26 +16,27 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 )
 
-const expectedDelegateWatchSourceKind watchSourceKind = 3
+const expectedDelegateWatchSourceKind watch.SourceKind = 3
 
 func TestDelegateWatch_TypedSessionShellAndDelegateSources(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		source string
-		kind   watchSourceKind
+		kind   watch.SourceKind
 	}{
-		{source: "self", kind: watchSourceSelfSession},
-		{source: "job_shell", kind: watchSourceConcreteJob},
+		{source: "self", kind: watch.SelfSession},
+		{source: "job_shell", kind: watch.ConcreteJob},
 		{source: "dlg_source", kind: expectedDelegateWatchSourceKind},
 	}
 	for _, test := range tests {
 		t.Run(test.source, func(t *testing.T) {
-			a, err := watchArgsFromToolArgs(map[string]any{
+			a, err := watch.Parse(map[string]any{
 				"operation": "create",
 				"source":    test.source,
 				"events":    []any{"communicate"},
@@ -43,7 +44,7 @@ func TestDelegateWatch_TypedSessionShellAndDelegateSources(t *testing.T) {
 			if err != nil {
 				t.Fatalf("decode typed source %q: %v", test.source, err)
 			}
-			got, err := normalizeWatchSource(a.Source)
+			got, err := watch.NormalizeSource(a.Source)
 			if err != nil {
 				t.Fatalf("normalize typed source %q: %v", test.source, err)
 			}
@@ -69,7 +70,7 @@ func TestDelegateWatch_DelegateReceiverIsImplicit(t *testing.T) {
 		if forbidden != "send" {
 			args[forbidden] = "dlg_other"
 		}
-		if _, err := watchArgsFromToolArgs(args); err == nil {
+		if _, err := watch.Parse(args); err == nil {
 			t.Fatalf("public watch accepted explicit %s", forbidden)
 		}
 	}
@@ -181,16 +182,16 @@ func TestDelegateWatch_ParentGrantIsNonTransitive(t *testing.T) {
 
 func TestDelegateWatch_PreservesFiltersEveryAndCoalescing(t *testing.T) {
 	jm := newStableWatchTestJobManager(t)
-	installWatchBelowValidation(t, jm, watchArgs{
+	installWatchBelowValidation(t, jm, watch.Request{
 		Source: "dlg_source",
-		Target: runtimeMessageAliasCaller,
+		Target: watch.Caller,
 		Events: []string{"assistant.tool"},
 		Every:  2,
-		EventFilter: &watchEventFilter{
+		EventFilter: &watch.EventFilter{
 			ToolName: "read_file",
 			Status:   "ok",
 		},
-		Send: &watchSendArgs{To: "dlg_receiver"},
+		Send: &watch.Send{To: "dlg_receiver"},
 	})
 	for range 4 {
 		onSessionEventKD(jm, events.EventToolCallEnd, events.ToolCallEndData{ToolName: "read_file", Output: "ok"})
@@ -207,9 +208,9 @@ func TestDelegateWatch_PreservesFiltersEveryAndCoalescing(t *testing.T) {
 
 func TestDelegateWatch_PreservesListInspectAndClear(t *testing.T) {
 	jm := newStableWatchTestJobManager(t)
-	result, err := jm.configureWatch(watchArgs{
+	result, err := jm.configureWatch(watch.Request{
 		Source:            "dlg_source",
-		Target:            runtimeMessageAliasCaller,
+		Target:            watch.Caller,
 		Events:            []string{"communicate"},
 		ReceiverSessionID: "receiver-session",
 	})
@@ -229,9 +230,9 @@ func TestDelegateWatch_PreservesListInspectAndClear(t *testing.T) {
 		t.Fatalf("stable watch clear = %#v err=%v", cleared, err)
 	}
 	fixture := newStableWatchRuntimeBase(t, nil)
-	result, err = fixture.sourceJM.configureWatch(watchArgs{
+	result, err = fixture.sourceJM.configureWatch(watch.Request{
 		Source:               "dlg_source",
-		Target:               runtimeMessageAliasCaller,
+		Target:               watch.Caller,
 		Events:               []string{"communicate"},
 		ReceiverSessionID:    "receiver-session",
 		ReceiverDelegateID:   "dlg_receiver",
@@ -250,7 +251,7 @@ func TestDelegateWatch_PreservesListInspectAndClear(t *testing.T) {
 		delegateRootSessionID: fixture.root.ID(),
 		jobManager:            fixture.rootJM,
 	}
-	listed = watcher.watchListToolResultWithDescendantReceivers(jobWatchListToolResult{})
+	listed = watcher.watchListToolResultWithDescendantReceivers(watch.ListResult{})
 	if listed.Count != 1 || listed.Watches[0].WatchID != result.WatchID {
 		t.Fatalf("delegate-owned stable watch list = %#v", listed)
 	}
@@ -822,9 +823,9 @@ func TestDelegateWatch_RestartRepairsReceiverDurableSourceUnacked(t *testing.T) 
 		seedDelegateControllerIdle(t, fixture.controller, "dlg_receiver", "dlg_source")
 		receiverID := fixture.controller.durable["dlg_receiver"].Descriptor.ChildSessionID
 		transcripttest.SeedTranscript(t, fixture.controller.stateDir, schema.SessionMeta{ID: receiverID})
-		if _, err := fixture.sourceJM.configureWatch(watchArgs{
+		if _, err := fixture.sourceJM.configureWatch(watch.Request{
 			Source:               "dlg_source",
-			Target:               runtimeMessageAliasCaller,
+			Target:               watch.Caller,
 			Events:               []string{"communicate"},
 			ReceiverSessionID:    receiverID,
 			ReceiverDelegateID:   "dlg_receiver",
@@ -1008,9 +1009,9 @@ func TestDelegateWatch_StopFencesAndDrainsBothReceiptClasses(t *testing.T) {
 		fixture.controller.live["dlg_receiver"].runtime = receiver
 		fixture.controller.live["dlg_receiver"].binding.runtime = receiver
 		fixture.controller.mu.Unlock()
-		if _, err := fixture.sourceJM.configureWatch(watchArgs{
+		if _, err := fixture.sourceJM.configureWatch(watch.Request{
 			Source:               "dlg_source",
-			Target:               runtimeMessageAliasCaller,
+			Target:               watch.Caller,
 			Events:               []string{"communicate"},
 			ReceiverSessionID:    receiverID,
 			ReceiverDelegateID:   "dlg_receiver",
@@ -1103,11 +1104,11 @@ func TestDelegateWatch_StopFencesAndDrainsBothReceiptClasses(t *testing.T) {
 
 func TestDelegateWatch_TerminalFrameIsDurableAsPendingSend(t *testing.T) {
 	jm := newStableWatchTestJobManager(t)
-	installWatchBelowValidation(t, jm, watchArgs{
+	installWatchBelowValidation(t, jm, watch.Request{
 		Source: "dlg_source",
-		Target: runtimeMessageAliasCaller,
+		Target: watch.Caller,
 		Events: []string{"communicate"},
-		Send:   &watchSendArgs{To: "dlg_receiver"},
+		Send:   &watch.Send{To: "dlg_receiver"},
 	})
 	onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: "terminal frame", EndTurn: true})
 	deliveries := jm.pendingWatchSendDeliveries()
@@ -1129,9 +1130,9 @@ func TestDelegateWatch_RestartCancellationEmitsEndNotice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new source job manager: %v", err)
 	}
-	result, err := jm.configureWatch(watchArgs{
+	result, err := jm.configureWatch(watch.Request{
 		Source:               "dlg_source",
-		Target:               runtimeMessageAliasCaller,
+		Target:               watch.Caller,
 		Events:               []string{"communicate"},
 		ReceiverSessionID:    "receiver-session",
 		ReceiverDelegateID:   "dlg_receiver",
@@ -1294,9 +1295,9 @@ func TestDelegateWatch_RestartReplaysANoticeBearingFrameUnchanged(t *testing.T) 
 	}
 }
 
-func requireDelegateWatchArgs(t *testing.T) watchArgs {
+func requireDelegateWatchArgs(t *testing.T) watch.Request {
 	t.Helper()
-	a, err := watchArgsFromToolArgs(map[string]any{
+	a, err := watch.Parse(map[string]any{
 		"operation": "create",
 		"source":    "dlg_source",
 		"events":    []any{"communicate"},

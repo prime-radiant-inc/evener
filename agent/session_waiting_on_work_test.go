@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -137,8 +138,8 @@ func TestSessionHasWakeableWork(t *testing.T) {
 			want: true,
 			seed: func(t *testing.T, s *Session) {
 				t.Cleanup(s.Close)
-				if _, err := s.jobManager.configureWatch(watchArgs{
-					Target:       runtimeMessageAliasCaller,
+				if _, err := s.jobManager.configureWatch(watch.Request{
+					Target:       watch.Caller,
 					Source:       "self",
 					AfterSeconds: 3600,
 				}); err != nil {
@@ -153,8 +154,8 @@ func TestSessionHasWakeableWork(t *testing.T) {
 				child := newTestSessionForState(t)
 				t.Cleanup(child.Close)
 				s.subagents.track(&subagent{id: child.ID(), sess: child})
-				if _, err := child.jobManager.configureWatch(watchArgs{
-					Target: runtimeMessageAliasCaller, Source: "self", AfterSeconds: 3600,
+				if _, err := child.jobManager.configureWatch(watch.Request{
+					Target: watch.Caller, Source: "self", AfterSeconds: 3600,
 					ReceiverSessionID: s.ID(), ReceiverNotify: s.enqueueJobNotificationAndNotify,
 				}); err != nil {
 					t.Fatal(err)
@@ -185,8 +186,8 @@ func TestSessionHasWakeableWorkTimerHandoff(t *testing.T) {
 	s := newTestSessionForState(t)
 	t.Cleanup(s.Close)
 	jm := s.jobManager
-	res, err := jm.configureWatch(watchArgs{
-		Target: runtimeMessageAliasCaller, Source: "self", AfterSeconds: 3600,
+	res, err := jm.configureWatch(watch.Request{
+		Target: watch.Caller, Source: "self", AfterSeconds: 3600,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -237,7 +238,7 @@ func TestSessionHasWakeableWorkEventWatchHandoff(t *testing.T) {
 	root.subagents.track(&subagent{id: child.ID(), sess: child})
 	jm := child.jobManager
 	observed := 0
-	_, err := jm.configureWatch(watchArgs{
+	_, err := jm.configureWatch(watch.Request{
 		Target: "*", Events: []string{"job.notification"}, ReceiverSessionID: root.ID(),
 		ReceiverNotify: func(n delivery.JobNotification) {
 			observed++

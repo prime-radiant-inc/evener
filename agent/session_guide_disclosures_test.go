@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
@@ -615,7 +616,7 @@ func TestGuideDisclosures_BackgroundShellFiresOnceAndPreservesSystemPrefix(t *te
 		}
 		requireSkillInventoryOrdinary(t, oneShot, skill.RunningJobsSkillName, "auto_disclosure")
 
-		jobs := oneShot.jobManager.list(listFilter{})
+		jobs := oneShot.jobManager.list(jobview.Filter{})
 		if len(jobs) == 0 {
 			t.Fatal("expected running background shell job in one-shot session")
 		}

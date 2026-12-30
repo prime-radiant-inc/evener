@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -304,13 +305,13 @@ func TestAcceptNotificationInputAdoptsRestoredCallerWatchSendProvenance(t *testi
 		WatchID:                 "watch_restore",
 		WatchTarget:             "job_restore",
 		ResolvedWatchedIdentity: "job_restore",
-		ResolvedSendTo:          runtimeMessageAliasCaller,
+		ResolvedSendTo:          watch.Caller,
 		WatchGeneration:         "wg_restore",
 	}
 	cfg := &watchConfig{
 		watchID:    "watch_restore",
 		target:     "job_restore",
-		send:       &watchSendArgs{To: runtimeMessageAliasCaller},
+		send:       &watch.Send{To: watch.Caller},
 		generation: "wg_restore",
 		pending: map[jobstore.WatchSendKey]*jobstore.WatchSendState{
 			key: {

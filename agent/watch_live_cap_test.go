@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // seedLiveWatches fills the manager's live-watch map with count distinct
@@ -22,7 +24,7 @@ func seedLiveWatches(t *testing.T, jm *jobManager, count int) {
 	rows := make([]seeded, 0, count)
 	for i := range count {
 		target := fmt.Sprintf("job_live_cap_seed_%02d", i)
-		cfg, err := newWatchConfig(watchArgs{Target: target, Events: []string{"assistant.tool"}}, frozenTestTime, "")
+		cfg, err := newWatchConfig(watch.Request{Target: target, Events: []string{"assistant.tool"}}, frozenTestTime, "")
 		if err != nil {
 			t.Fatalf("seed watch %d: %v", i, err)
 		}
@@ -41,8 +43,8 @@ func liveWatchCount(jm *jobManager) int {
 	return len(jm.watches)
 }
 
-func callerEventWatch() watchArgs {
-	return watchArgs{Source: "self", Target: runtimeMessageAliasCaller, Events: []string{"assistant.tool"}}
+func callerEventWatch() watch.Request {
+	return watch.Request{Source: "self", Target: watch.Caller, Events: []string{"assistant.tool"}}
 }
 
 // Every live watch row is projected onto AppWire for the hub, which clones and
@@ -70,7 +72,7 @@ func TestConfigureWatch_LiveWatchCapCountsTimersToo(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	seedLiveWatches(t, jm, maxLiveWatches)
-	_, err := jm.configureWatch(watchArgs{Source: "self", Target: runtimeMessageAliasCaller, RepeatSeconds: 60})
+	_, err := jm.configureWatch(watch.Request{Source: "self", Target: watch.Caller, RepeatSeconds: 60})
 	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("too many watches (%d live); clear one first", maxLiveWatches)) {
 		t.Fatalf("fresh timer past the cap: err = %v", err)
 	}
@@ -122,7 +124,7 @@ func TestConfigureWatch_LiveWatchCapAdmitsClearAndFreesTheSlot(t *testing.T) {
 	if live := liveWatchCount(jm); live != maxLiveWatches-1 {
 		t.Fatalf("clear must free its slot: live = %d", live)
 	}
-	if _, err := jm.configureWatch(watchArgs{Source: "self", Target: runtimeMessageAliasCaller, RepeatSeconds: 60}); err != nil {
+	if _, err := jm.configureWatch(watch.Request{Source: "self", Target: watch.Caller, RepeatSeconds: 60}); err != nil {
 		t.Fatalf("fresh key after a clear: %v", err)
 	}
 	if live := liveWatchCount(jm); live != maxLiveWatches {

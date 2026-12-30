@@ -1,13 +1,10 @@
 package agent
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -15,8 +12,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/santhosh-tekuri/jsonschema/v5"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/backoff"
@@ -31,7 +26,6 @@ import (
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/identifier"
-	"primeradiant.com/evener/llm"
 )
 
 var errJobManagerClosing = errors.New("job manager is closing")
@@ -40,13 +34,6 @@ var errJobManagerClosing = errors.New("job manager is closing")
 // programmatic callers (the jobs-panel readers) can detect a not-found
 // lookup with errors.Is instead of matching the model-facing message text.
 var errJobNotFoundSentinel = errors.New("job not found")
-
-const (
-	structuredResultReasonSchemaValidationFailed = "schema_validation_failed"
-	structuredResultReasonSchemaResultMissing    = "schema_result_missing"
-	structuredResultReasonSchemaResultTooLarge   = "schema_result_too_large"
-	structuredResultReasonSchemaCaptureFailed    = "schema_capture_failed"
-)
 
 type jobManager struct {
 	// retirementOwner is installed before publication and never rebound. Unlike
@@ -656,21 +643,6 @@ type jobRuntimeHandle struct {
 	shell     *delegateShellReceipt
 }
 
-type listFilter struct {
-	Status        jobstore.Status
-	Statuses      []jobstore.Status
-	Type          jobstore.JobType
-	Types         []jobstore.JobType
-	Limit         int
-	Offset        int
-	IncludeNested bool
-	// IncludeDescendants drives the recursive live-subtree walk in jobListTool
-	// (spec §2). It is not consulted by listWithError, which lists a single
-	// store; the walk reads each descendant store independently under its own
-	// lock and merges with the owner-authoritative dedupe rule.
-	IncludeDescendants bool
-}
-
 // jobsDir is the session work dir the job stores, delegate journal, and
 // worktrees live under; it exists so the agent package's many call sites keep
 // one short name for schema.SessionWorkDir.
@@ -766,14 +738,14 @@ func (jm *jobManager) rehydrateHistoricalWatchesFromLog() error {
 	defer jm.mu.Unlock()
 	for _, rec := range ended {
 		target := rec.Target
-		if target == runtimeMessageAliasCaller || target == "caller" {
+		if target == watch.Caller || target == "caller" {
 			target = "self"
 		}
 		source := rec.Source
 		if source == "" {
-			source = watchPublicSource(source, target)
+			source = watch.PublicSource(source, target)
 		}
-		if source == runtimeMessageAliasCaller || source == "caller" {
+		if source == watch.Caller || source == "caller" {
 			source = "self"
 		}
 		endedAt := rec.EndedAt
@@ -1003,7 +975,7 @@ func (jm *jobManager) beginRetirementMutation(category string) (func(), error) {
 	return func() {}, nil
 }
 
-func (jm *jobManager) list(filter listFilter) []*jobstore.JobRecord {
+func (jm *jobManager) list(filter jobview.Filter) []*jobstore.JobRecord {
 	jobs, _, err := jm.listWithError(filter)
 	if err != nil {
 		return nil
@@ -1036,16 +1008,10 @@ func (jm *jobManager) liveJobRecords() map[string]*jobstore.JobRecord {
 	return live
 }
 
-func (jm *jobManager) listWithError(filter listFilter) ([]*jobstore.JobRecord, int, error) {
+func (jm *jobManager) listWithError(filter jobview.Filter) ([]*jobstore.JobRecord, int, error) {
 	total := 0
 	jobs, err := jm.selectListedJobs(filter, func(jobs []*jobstore.JobRecord) []*jobstore.JobRecord {
-		total = len(jobs)
-		if filter.Offset > 0 {
-			jobs = jobs[min(filter.Offset, len(jobs)):]
-		}
-		if filter.Limit > 0 && len(jobs) > filter.Limit {
-			jobs = jobs[:filter.Limit]
-		}
+		jobs, total = filter.Page(jobs)
 		return jobs
 	})
 	if err != nil {
@@ -1057,22 +1023,10 @@ func (jm *jobManager) listWithError(filter listFilter) ([]*jobstore.JobRecord, i
 // selectListedJobs returns copies of the rows choose keeps out of every row filter
 // accepts, newest first. choose sees the store's own records, so it only reads
 // them; copying after the choice keeps a short list cheap in a long history.
-func (jm *jobManager) selectListedJobs(filter listFilter, choose func([]*jobstore.JobRecord) []*jobstore.JobRecord) ([]*jobstore.JobRecord, error) {
+func (jm *jobManager) selectListedJobs(filter jobview.Filter, choose func([]*jobstore.JobRecord) []*jobstore.JobRecord) ([]*jobstore.JobRecord, error) {
 	live := jm.liveJobRecords()
 	selected, err := jm.store.SelectJobs(func(stored map[string]*jobstore.JobRecord) []*jobstore.JobRecord {
-		var jobs []*jobstore.JobRecord
-		for jobID, rec := range stored {
-			if _, running := live[jobID]; !running && keepListedJobRow(rec, filter, jm.sessionID) {
-				jobs = append(jobs, rec)
-			}
-		}
-		for _, rec := range live {
-			if keepListedJobRow(rec, filter, jm.sessionID) {
-				jobs = append(jobs, rec)
-			}
-		}
-		slices.SortFunc(jobs, newestJobFirst)
-		return choose(jobs)
+		return choose(filter.Records(stored, live, jm.sessionID))
 	})
 	if err != nil {
 		return nil, err
@@ -1092,45 +1046,6 @@ func (jm *jobManager) selectListedJobs(filter listFilter, choose func([]*jobstor
 		}
 	}
 	return selected, nil
-}
-
-// newestJobFirst is the order every job listing shows: latest start first, ties
-// broken by job ID.
-func newestJobFirst(a, b *jobstore.JobRecord) int {
-	return cmp.Or(b.StartedAt.Compare(a.StartedAt), cmp.Compare(a.JobID, b.JobID))
-}
-
-// keepListedJobRow is the pure per-record filter decision lifted out of
-// listWithError: given a record, the requested filter, and the listing
-// session's ID, it reports whether the record survives the filter. The wrapper
-// keeps every effect (store load, running-job overlay, cloning, sort, limit);
-// it merely calls this to decide inclusion. Behavior mirrors the original
-// clause order exactly.
-func keepListedJobRow(rec *jobstore.JobRecord, filter listFilter, sessionID string) bool {
-	if !filter.IncludeNested && (rec.ParentJobID != "" || rec.ParentDelegateID != "") && rec.OwnerSessionID != sessionID {
-		return false
-	}
-	if filter.Status != "" && rec.Status != filter.Status {
-		return false
-	}
-	if len(filter.Statuses) > 0 && !statusAllowed(rec.Status, filter.Statuses) {
-		return false
-	}
-	if filter.Type != "" && rec.Type != filter.Type {
-		return false
-	}
-	if len(filter.Types) > 0 && !typeAllowed(rec.Type, filter.Types) {
-		return false
-	}
-	return true
-}
-
-func statusAllowed(status jobstore.Status, allowed []jobstore.Status) bool {
-	return slices.Contains(allowed, status)
-}
-
-func typeAllowed(jobType jobstore.JobType, allowed []jobstore.JobType) bool {
-	return slices.Contains(allowed, jobType)
 }
 
 func (jm *jobManager) emitJobStarted(e jobstore.Event, run *runningJob) {
@@ -1840,35 +1755,6 @@ func (jm *jobManager) emitFinishedJob(run *runningJob, terminal *terminalJob) {
 	jm.mu.Unlock()
 }
 
-func validateStructuredResult(value any, resultSchema any) (err error) {
-	return validateStructuredResultWithAddResource(value, resultSchema, func(c *jsonschema.Compiler, uri string, r io.Reader) error {
-		return c.AddResource(uri, r)
-	})
-}
-
-func validateStructuredResultWithAddResource(value any, resultSchema any, addResource func(*jsonschema.Compiler, string, io.Reader) error) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("schema validation panicked: %v", r)
-		}
-	}()
-
-	b, err := json.Marshal(resultSchema)
-	if err != nil {
-		return err
-	}
-	c := llm.NewClosedSchemaCompiler()
-	const schemaURI = "urn:evener:delegate-result-schema"
-	if err := addResource(c, schemaURI, bytes.NewReader(b)); err != nil {
-		return err
-	}
-	compiled, err := c.Compile(schemaURI)
-	if err != nil {
-		return err
-	}
-	return compiled.Validate(value)
-}
-
 func (jm *jobManager) hasLiveRuns() bool {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
@@ -2144,7 +2030,7 @@ func (jm *jobManager) armPendingTerminalNotifications() error {
 	if err != nil {
 		return err
 	}
-	for _, rec := range slices.SortedFunc(maps.Values(recs), newestJobFirst) {
+	for _, rec := range slices.SortedFunc(maps.Values(recs), jobview.CompareNewestFirst) {
 		pending := jobstore.Event{
 			Kind:        jobstore.EventJobNotificationPending,
 			TS:          jm.now(),

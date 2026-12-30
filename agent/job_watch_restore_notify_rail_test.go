@@ -6,6 +6,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // No-send watch delivery remains live-only by design. The durable registry names
@@ -19,7 +20,7 @@ func TestNoSendReceiverWatchFiresWithoutLeavingDurableEvidence(t *testing.T) {
 		t.Fatalf("create shell: %v", err)
 	}
 	var received []delivery.JobNotification
-	installed, err := jm.configureWatch(watchArgs{
+	installed, err := jm.configureWatch(watch.Request{
 		Target:            rec.JobID,
 		OutputMatch:       "ready",
 		ReceiverSessionID: "S-parent",
@@ -85,7 +86,7 @@ func TestRestartCancelsNoSendReceiverWatchWithSystemNotification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create shell: %v", err)
 	}
-	if _, err := original.configureWatch(watchArgs{
+	if _, err := original.configureWatch(watch.Request{
 		Target:            rec.JobID,
 		OutputMatch:       "ready",
 		ReceiverSessionID: "S-parent",

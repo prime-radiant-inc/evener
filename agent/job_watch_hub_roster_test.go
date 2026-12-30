@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/appwire"
 )
@@ -67,9 +68,7 @@ func TestHubRosterWatchSnapshot(t *testing.T) {
 	if len(got) != 1 || len(rosterFrameEntries(t, got[0].Frame)) != 2 {
 		t.Fatalf("snapshot deliveries=%+v", got)
 	}
-	frame := got[0].Frame
-	const marker = "roster_events: "
-	line, _, _ := strings.Cut(frame[strings.Index(frame, marker)+len(marker):], "\n")
+	line := rosterFrameField(got[0].Frame, "roster_events: ")
 	var raw []map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(line), &raw); err != nil {
 		t.Fatal(err)
@@ -81,15 +80,20 @@ func TestHubRosterWatchSnapshot(t *testing.T) {
 	}
 }
 
+func rosterFrameField(frame, field string) string {
+	_, value, _ := strings.Cut("\n"+frame, "\n"+field)
+	line, _, _ := strings.Cut(value, "\n")
+	return line
+}
+
 func rosterFrameEntries(t *testing.T, frame string) []appwire.RosterEvent {
 	t.Helper()
-	const marker = "roster_events: "
-	_, payload, found := strings.Cut(frame, marker)
-	if !found {
+	payload := rosterFrameField(frame, "roster_events: ")
+	if payload == "" {
 		t.Fatalf("missing structured roster events: %s", frame)
 	}
 	var entries []appwire.RosterEvent
-	if err := json.Unmarshal([]byte(strings.SplitN(payload, "\n", 2)[0]), &entries); err != nil {
+	if err := json.Unmarshal([]byte(payload), &entries); err != nil {
 		t.Fatal(err)
 	}
 	return entries
@@ -138,8 +142,7 @@ func TestHubRosterWatchCarriesAwaitingAnswer(t *testing.T) {
 	if len(got) != 1 || len(rosterFrameEntries(t, got[0].Frame)) != 1 {
 		t.Fatalf("roster deliveries=%+v", got)
 	}
-	const marker = "roster_events: "
-	line, _, _ := strings.Cut(got[0].Frame[strings.Index(got[0].Frame, marker)+len(marker):], "\n")
+	line := rosterFrameField(got[0].Frame, "roster_events: ")
 	var raw []map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(line), &raw); err != nil {
 		t.Fatal(err)
@@ -579,8 +582,8 @@ func TestHubRosterWatchLargeRecoveryFrame(t *testing.T) {
 	frame := formatJobNotificationBlock(delivered[0].Notification, notificationExcerpt{}, transcriptReaderAbsent)
 	got := rosterFrameEntries(t, frame)
 	frameBytes := len([]byte(frame))
-	if frameBytes <= watchFrameMaxChars || frameBytes >= 64*1024 {
-		t.Fatalf("300-entry model-visible frame is %d bytes, want above the ordinary %d-character cap and below 64 KiB", frameBytes, watchFrameMaxChars)
+	if frameBytes <= watch.FrameMaxChars || frameBytes >= 64*1024 {
+		t.Fatalf("300-entry model-visible frame is %d bytes, want above the ordinary %d-character cap and below 64 KiB", frameBytes, watch.FrameMaxChars)
 	}
 	t.Logf("300-entry model-visible frame: %d bytes", frameBytes)
 	if len(got) != len(entries) || got[0].Ref != entries[0].Ref || got[len(got)-1].Ref != entries[len(entries)-1].Ref || strings.Contains(frame, "roster_resync: true") {
@@ -650,7 +653,7 @@ func TestHubRosterWatchStreamEndReboundDeliversNoInterruptionNotice(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	watchID := res.(tool.StateResult).State.(jobWatchToolResult).WatchID
+	watchID := res.(tool.StateResult).State.(watch.ToolResult).WatchID
 	<-base.watches
 	jm := root.jobManager
 	if jm == nil {
@@ -917,7 +920,7 @@ func testHubRosterConcurrentReplacement(t *testing.T, failFirst bool) {
 		}
 		synctest.Wait()
 		jm.mu.Lock()
-		cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: hubRosterWatchKey, SendTo: runtimeMessageAliasCaller}]
+		cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: hubRosterWatchKey, SendTo: watch.Caller}]
 		live := cfg != nil
 		fresh := live && cfg.rosterBound && cfg.rosterRevision == 1 && len(cfg.rosterBaseline) == 1 && cfg.rosterBaseline["local:fresh"].Ref == "local:fresh"
 		jm.mu.Unlock()
@@ -1204,12 +1207,12 @@ func TestHubRosterWatchLateResyncJoinsBeforeReplacementWatch(t *testing.T) {
 func TestHubRosterWatchLargeSnapshotKeepsEntries(t *testing.T) {
 	t.Parallel()
 	jm, id := rosterTestWatch(t)
-	want := rosterEntry("local:"+strings.Repeat("a", watchTriggerMaxChars), "new")
+	want := rosterEntry("local:"+strings.Repeat("a", watch.TriggerMaxChars), "new")
 	if err := jm.onHubRoster(id, rosterUpdate(1, true, want)); err != nil {
 		t.Fatal(err)
 	}
 	got := rosterTestEvents(t, jm, id)
-	if len(got) != 1 || len([]rune(got[0].TriggerReason)) > watchTriggerMaxChars || len(rosterFrameEntries(t, got[0].Frame)) != 1 || rosterFrameEntries(t, got[0].Frame)[0].Ref != want.Ref {
+	if len(got) != 1 || len([]rune(got[0].TriggerReason)) > watch.TriggerMaxChars || len(rosterFrameEntries(t, got[0].Frame)) != 1 || rosterFrameEntries(t, got[0].Frame)[0].Ref != want.Ref {
 		t.Fatalf("oversized snapshot notification=%+v", got)
 	}
 }

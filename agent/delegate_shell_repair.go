@@ -1,8 +1,6 @@
 package agent
 
 import (
-	"strings"
-
 	"cmp"
 	"errors"
 	"fmt"
@@ -10,7 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
+
+	watchpkg "primeradiant.com/evener/agent/internal/supervision/watch"
 
 	agentevent "primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
@@ -510,11 +511,11 @@ func watchEndNoticeEvents(watches map[string]*jobstore.WatchRecord, record *jobs
 		if !spoke[watchFrameOrigin{watchID: watch.WatchID, generation: watch.Generation}] {
 			cfg := &watchConfig{
 				watchID:            watch.WatchID,
-				sourcePublic:       watchPublicSource(watch.Source, watch.Target),
+				sourcePublic:       watchpkg.PublicSource(watch.Source, watch.Target),
 				receiverSessionID:  watch.ReceiverSessionID,
 				receiverDelegateID: watch.ReceiverDelegateID,
 				target:             watch.Target,
-				send:               &watchSendArgs{To: watch.SendTo},
+				send:               &watchpkg.Send{To: watch.SendTo},
 				generation:         watch.Generation,
 				pending:            make(map[jobstore.WatchSendKey]*jobstore.WatchSendState),
 				sourceDelegateID:   watch.SourceDelegateID,

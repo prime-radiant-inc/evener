@@ -88,7 +88,7 @@ func TestDelegateReadOnly_ActivityPreservesTimingUsageQuietWorktreeAndDiagnostic
 		"latestActivityAt":       endedAt.Format(time.RFC3339Nano),
 		"durationMs":             float64(8000),
 		"structuredResultValid":  false,
-		"structuredResultReason": structuredResultReasonSchemaValidationFailed,
+		"structuredResultReason": "schema_validation_failed",
 		"delegationAllowance":    float64(3),
 		"parentWatchGranted":     true,
 	} {

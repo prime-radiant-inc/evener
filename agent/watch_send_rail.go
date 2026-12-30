@@ -44,16 +44,7 @@ func (jm *jobManager) snapshotWatchSendFrame(d watchSendDelivery) watchSendDeliv
 		SessionID: jm.sessionID,
 		Data:      d.eventData,
 	}, d.triggerProvenance, d.hubObservation)
-	if d.rosterPayload != "" {
-		d.frame += d.rosterPayload
-	} else {
-		if d.rosterInitial {
-			d.frame += "roster_initial: true\n"
-		}
-		if d.rosterResync {
-			d.frame += rosterRecoveryFrame
-		}
-	}
+	d.frame += d.rosterPayload
 	if notice := selfInfluenceNotice(d.selfInfluence, d.gradientDepth, d.truncated); notice != "" {
 		d.frame = notice + "\n" + d.frame
 	}
@@ -113,8 +104,8 @@ func (jm *jobManager) recordWatchSend(d watchSendDelivery, terminalEvents ...[]j
 	}
 	target, terr := resolveWatchSendTarget(d.send.To, d.watchedIdentity)
 	notificationJobID := ""
-	if jobID, delegateID, ok := watchFrameJob(d.eventData); ok {
-		d.frame = appendWatchFrameJobRead(d.frame, jobID)
+	if jobID, delegateID, ok := watch.FrameJob(d.eventData); ok {
+		d.frame = watch.AppendFrameJobRead(d.frame, jobID)
 		notificationJobID = jobID
 		_ = delegateID
 	}
@@ -205,7 +196,7 @@ func (jm *jobManager) recordWatchSends(deliveries []watchSendDelivery) (tokens [
 		// recorded send, or the frame stalls until unrelated activity. The error
 		// is returned beside the token or kick below.
 		recorded = true
-		if state.Key.ResolvedSendTo == runtimeMessageAliasCaller {
+		if state.Key.ResolvedSendTo == watch.Caller {
 			tokens = append(tokens, delivery.WatchSendTokenNotification("", state))
 		}
 	}
@@ -239,16 +230,6 @@ func (jm *jobManager) watchSendState(d watchSendDelivery, resolvedSendTo string)
 		StableReceiver:           d.cfg.stableReceiver,
 		SelfInfluenceDepth:       d.fuseDepth,
 		EndNotice:                d.endNotice,
-	}
-}
-
-// watchTargetSessionID resolves a delegate target to its child session.
-func watchFrameJob(data events.EventData) (jobID, delegateID string, ok bool) {
-	switch d := data.(type) {
-	case events.JobFinishedData:
-		return d.JobID, d.DelegateID, d.JobID != ""
-	default:
-		return "", "", false
 	}
 }
 
@@ -797,7 +778,7 @@ func (jm *jobManager) planWatchSendPending(state jobstore.WatchSendState, d watc
 		previous := *existing
 		record.previous = &previous
 		if d.watchTarget == hubRosterWatchKey {
-			state.Frame = mergeHubRosterFrames(existing.Frame, state.Frame)
+			state.Frame = watch.MergeRosterFrames(existing.Frame, state.Frame)
 		}
 		state.CoalescedCount = existing.CoalescedCount + 1
 		state.CreatedAt = existing.CreatedAt
@@ -1271,7 +1252,7 @@ func watchSendKeyMatchesWatchKey(pending jobstore.WatchSendKey, key watchKey) bo
 	if key.SendTo == "" || pending.ResolvedSendTo == key.SendTo {
 		return true
 	}
-	return key.SendTo == runtimeMessageAliasWatched &&
+	return key.SendTo == watch.Watched &&
 		pending.ResolvedWatchedIdentity != "" &&
 		pending.ResolvedSendTo == pending.ResolvedWatchedIdentity
 }
@@ -1289,7 +1270,7 @@ func watchConfigMatchesWatchKey(cfg *watchConfig, key watchKey) bool {
 	if key.SendTo == "" {
 		return true
 	}
-	if key.SendTo == runtimeMessageAliasWatched {
+	if key.SendTo == watch.Watched {
 		return true
 	}
 	return watchConfigSendToMatchesWatchKey(cfg, key)
@@ -1440,7 +1421,7 @@ func (s *Session) drainJobManagerWatchSends(ctx context.Context, jm *jobManager,
 	}
 	for _, pending := range jm.pendingWatchSendDeliveries() {
 		target := pending.state.Key.ResolvedSendTo
-		if target == runtimeMessageAliasCaller {
+		if target == watch.Caller {
 			// Caller sends render on the OWNING session's own rail. Tokens are
 			// enqueued at observation time; this re-token covers restored /
 			// crash-recovered pendings. Duplicates are harmless (render-by-key +
@@ -1545,12 +1526,12 @@ func (jm *jobManager) hasPendingWatchSends() bool {
 }
 
 func resolveWatchSendTarget(target, watchedJobID string) (string, error) {
-	if target != runtimeMessageAliasWatched {
+	if target != watch.Watched {
 		return target, nil
 	}
 	// New watch configurations reject the watched alias. Keep resolution here
 	// so historical pending sends can still be folded, drained, or cleared.
-	if watchedJobID == "" || isWatchSessionTarget(watchedJobID) {
+	if watchedJobID == "" || watch.IsSessionTarget(watchedJobID) {
 		return "", errors.New("watched_unresolved")
 	}
 	return watchedJobID, nil

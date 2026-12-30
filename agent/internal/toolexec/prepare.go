@@ -14,6 +14,7 @@ import (
 	jsonschema "github.com/santhosh-tekuri/jsonschema/v5"
 
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/tool/askargs"
 	"primeradiant.com/evener/agent/internal/tool/repair"
@@ -127,7 +128,7 @@ func PrepareToolCall(call llm.ToolCallData, t *tool.RegisteredTool, visibleNames
 		args, retainedReadChanges = NormalizeRetainedReadArgs(args)
 	}
 	if t.Definition.Name == "job_watch" {
-		if err := RefuseJobWatchReceiverArgs(args); err != nil {
+		if err := watch.RefuseReceiverArgs(args); err != nil {
 			res.PrevalErr = err.Error()
 			res.Err = err
 			return res

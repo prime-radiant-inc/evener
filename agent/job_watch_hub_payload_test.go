@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -258,8 +259,8 @@ func TestHubWatchQuestionFrameCarriesSnapshotQuestion(t *testing.T) {
 		if got, want := watchFrameList(t, fields, "options"), []string{"Deploy, then monitor", "Wait"}; !slices.Equal(got, want) {
 			t.Fatalf("question frame options = %q, want %q (frame fields %v)", got, want, fields)
 		}
-		if got := len([]rune(frame)); got > watchFrameMaxChars {
-			t.Fatalf("question frame is %d runes, over the %d-rune cap", got, watchFrameMaxChars)
+		if got := len([]rune(frame)); got > watch.FrameMaxChars {
+			t.Fatalf("question frame is %d runes, over the %d-rune cap", got, watch.FrameMaxChars)
 		}
 	})
 	// A settled ask has no active turn in the snapshot: the question's own turn
@@ -313,8 +314,8 @@ func TestHubWatchQuestionFrameBoundsQuestionText(t *testing.T) {
 	if !strings.HasSuffix(question, "truncated]") {
 		t.Fatalf("a bounded question does not say it was truncated: %q", question)
 	}
-	if got := len([]rune(frame)); got > watchFrameMaxChars {
-		t.Fatalf("question frame is %d runes, over the %d-rune cap", got, watchFrameMaxChars)
+	if got := len([]rune(frame)); got > watch.FrameMaxChars {
+		t.Fatalf("question frame is %d runes, over the %d-rune cap", got, watch.FrameMaxChars)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -219,7 +220,7 @@ func (s *Session) renderUnreachableChildPendingsWithLoaders(
 	}
 	for _, state := range watchSends.Pending {
 		if state == nil ||
-			state.Key.ResolvedSendTo != runtimeMessageAliasCaller ||
+			state.Key.ResolvedSendTo != watch.Caller ||
 			state.Key.VisibleSessionID == "" ||
 			state.Key.VisibleSessionID == jm.sessionID {
 			continue
@@ -384,7 +385,7 @@ func (s *Session) enqueueOwnCallerWatchSendTokens() {
 		return
 	}
 	for _, pending := range s.jobManager.pendingWatchSendDeliveries() {
-		if pending.state.Key.ResolvedSendTo != runtimeMessageAliasCaller {
+		if pending.state.Key.ResolvedSendTo != watch.Caller {
 			continue
 		}
 		s.jobManager.enqueue(delivery.WatchSendTokenNotification("", pending.state))
@@ -397,7 +398,7 @@ func (s *Session) retryRestoredPendingWatchSends(_ context.Context) error {
 	}
 	deliveries := s.jobManager.pendingWatchSendDeliveries()
 	for _, pending := range deliveries {
-		if pending.state.Key.ResolvedSendTo == runtimeMessageAliasCaller {
+		if pending.state.Key.ResolvedSendTo == watch.Caller {
 			if s.jobManager != nil && s.jobManager.enqueue != nil {
 				s.jobManager.enqueue(delivery.WatchSendTokenNotification("", pending.state))
 			}

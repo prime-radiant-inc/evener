@@ -5,6 +5,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // When a job ends under a watch that never saw its condition, the watch's end
@@ -21,7 +22,7 @@ func TestJobFinishQueuesTheWatchEndNoticeBeforeTheTerminalNotice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "never printed"}); err != nil {
+	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "never printed"}); err != nil {
 		t.Fatal(err)
 	}
 

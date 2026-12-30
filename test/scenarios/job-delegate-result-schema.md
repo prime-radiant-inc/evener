@@ -110,10 +110,10 @@ own `transcript_ref`, the `delegate_send` result, or `delegates.jsonl`.
   child sent it (`count` still the string `"banana"`),
   `"structured_result_valid":false`, and
   `"structured_result_reason":"schema_validation_failed"` alongside it
-  (`agent/subagents.go#captureDelegateStructuredResult` captures the
+  (`agent/internal/supervision/children/structured_result.go#CaptureStructuredResult` captures the
   payload first and only then downgrades `valid` on the schema check;
   retention of the invalid payload is pinned by
-  `agent/delegate_resource_runtime_test.go#TestDelegateResourceRuntime_InvalidStructuredResultIsBoundedAndExplained`). The prose
+  `agent/internal/supervision/children/structured_result_test.go#TestDelegateResourceRuntime_InvalidStructuredResultIsBoundedAndExplained`). The prose
   report is still there as the packet's `message`. `delegates.jsonl` carries
   the same retained payload and durable valid/reason pair for DLG2 on its
   `delegate_terminal_prepared` event, for the reason given under arm (a) —
@@ -204,7 +204,7 @@ own `transcript_ref`, the `delegate_send` result, or `delegates.jsonl`.
   that as the provider-enforcement variant. The capture-time triplet
   remains normative for any payload that reaches capture invalid; that
   path is unit-covered
-  (`agent/delegate_resource_runtime_test.go#TestDelegateResourceRuntime_InvalidStructuredResultIsBoundedAndExplained`).
+  (`agent/internal/supervision/children/structured_result_test.go#TestDelegateResourceRuntime_InvalidStructuredResultIsBoundedAndExplained`).
 - Arm (c) must wait for the arm-(a) run to be terminal before sending.
   Creation is asynchronous, so nothing about turn 1 proves it: DLG1 is
   terminal once its notification frame has rendered, which is what turn 2

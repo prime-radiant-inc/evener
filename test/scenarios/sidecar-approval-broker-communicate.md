@@ -53,7 +53,7 @@ before the observer even starts.
 1. The observer installs the parent watch before it reports readiness.
    The delegate handle by itself proves only that the parent obtained
    a handle.
-2. The observer receives a [watch frame](../../agent/watch_frame.go)
+2. The observer receives a [watch frame](../../agent/internal/supervision/watch/frame.go)
    with the same watch ID, `kind: communicate`, and the parent's
    request in `message`.
 3. The observer clears its watch and sends the result. The parent

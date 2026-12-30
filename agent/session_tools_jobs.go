@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/tasktool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/worktree"
@@ -415,7 +416,7 @@ func sessionRunningJobIDs(s *Session) []string {
 	if err != nil {
 		return nil
 	}
-	recs := jm.list(listFilter{Status: jobstore.StatusRunning})
+	recs := jm.list(jobview.Filter{Status: jobstore.StatusRunning})
 	if len(recs) == 0 {
 		return nil
 	}
@@ -478,13 +479,6 @@ func (s *Session) runningDetachedProcessIDs() []string {
 	}
 	s.detachedProcesses = alive
 	return ids
-}
-
-func stringArrayArg(args map[string]any, key string) ([]string, error) {
-	if args[key] == nil {
-		return nil, nil
-	}
-	return tool.StringListArg(args, key, func(s string) (string, error) { return s, nil })
 }
 
 func jobTypeArrayArg(args map[string]any, key string) ([]jobstore.JobType, error) {

@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // Task 20: real liveWorkUnder plumbing (spec §5 remove step 4, §7
@@ -508,14 +509,14 @@ func TestWorktreeRemove_RetainedIdleSharedDelegate_ArmedWatchRefusesRetirement(t
 	key := watchKey{
 		VisibleSessionID:   r.s.id,
 		Target:             "job_source",
-		SendTo:             stableWatchReceiverTarget,
+		SendTo:             watch.StableReceiverTarget,
 		ReceiverSessionID:  child.id,
 		ReceiverDelegateID: delegateID,
 	}
 	cfg := &watchConfig{
 		watchID:            "w1",
 		target:             "job_source",
-		send:               &watchSendArgs{To: stableWatchReceiverTarget},
+		send:               &watch.Send{To: watch.StableReceiverTarget},
 		receiverSessionID:  child.id,
 		receiverDelegateID: delegateID,
 		stableReceiver:     true,

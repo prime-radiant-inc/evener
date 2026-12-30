@@ -2,24 +2,23 @@ package agent
 
 import (
 	"cmp"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
 
-	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
-func watchResultFromConfig(cfg *watchConfig, replacedExisting bool) watchResult {
-	var send *watchSendArgs
+func watchResultFromConfig(cfg *watchConfig, replacedExisting bool) watch.Result {
+	var send *watch.Send
 	if !cfg.stableReceiver {
-		send = cloneWatchSendArgs(cfg.send)
+		send = watch.CloneSend(cfg.send)
 	}
 	progressIntervalMS := cfg.progressIntervalMS
 	if cfg.timer {
 		progressIntervalMS = 0
 	}
-	return watchResult{
+	return watch.Result{
 		WatchID:            cfg.watchID,
 		Source:             cfg.sourcePublic,
 		Target:             cfg.target,
@@ -27,7 +26,7 @@ func watchResultFromConfig(cfg *watchConfig, replacedExisting bool) watchResult 
 		OutputMatch:        cfg.outputMatch,
 		Events:             append([]string(nil), cfg.events...),
 		Every:              cfg.triggerEvery,
-		EventFilter:        cloneWatchEventFilter(cfg.eventFilter),
+		EventFilter:        watch.CloneEventFilter(cfg.eventFilter),
 		ProgressIntervalMS: progressIntervalMS,
 		TimerSeconds:       cfg.timerSeconds,
 		OneShot:            cfg.oneShot,
@@ -87,7 +86,7 @@ func formatRecentWatchSummaries(history []watchHistoryEntry) []recentWatchEntry 
 	for _, h := range history {
 		out = append(out, recentWatchEntry{
 			ID:         h.id,
-			Source:     watchPublicSource(h.source, h.target),
+			Source:     watch.PublicSource(h.source, h.target),
 			Condition:  h.condition,
 			Deliveries: h.deliveries,
 			EndReason:  h.endReason,
@@ -143,8 +142,8 @@ func (jm *jobManager) watchInspectSnapshots(visible func(*watchConfig) bool, vis
 // entries into job_list's inspect rows: the watch set ordered by (source, id),
 // then the recent ring in the collected (latest-first) order. It reads only the
 // copies the collector handed it, so it takes no lock.
-func formatWatchListInspectResult(pending []pendingInspectWatch, history []watchHistoryEntry) jobWatchListToolResult {
-	watches := make([]jobWatchInspectToolResult, 0, len(pending))
+func formatWatchListInspectResult(pending []pendingInspectWatch, history []watchHistoryEntry) watch.ListResult {
+	watches := make([]watch.InspectResult, 0, len(pending))
 	for i := range pending {
 		if pending[i].detached {
 			watches = append(watches, inspectResultFromDetachedWatchConfig(&pending[i].cfg))
@@ -152,15 +151,15 @@ func formatWatchListInspectResult(pending []pendingInspectWatch, history []watch
 		}
 		watches = append(watches, inspectResultFromWatchConfig(&pending[i].cfg))
 	}
-	slices.SortStableFunc(watches, compareWatchInspectRows)
-	recent := make([]jobWatchInspectToolResult, 0, len(history))
+	slices.SortStableFunc(watches, watch.CompareRows)
+	recent := make([]watch.InspectResult, 0, len(history))
 	for _, h := range history {
 		recent = append(recent, inspectResultFromWatchHistory(h))
 	}
-	return jobWatchListToolResult{Watches: watches, RecentWatches: recent, Count: len(watches)}
+	return watch.ListResult{Watches: watches, RecentWatches: recent, Count: len(watches)}
 }
 
-func (jm *jobManager) watchListToolResult() jobWatchListToolResult {
+func (jm *jobManager) watchListToolResult() watch.ListResult {
 	pending, history := jm.watchInspectSnapshots(
 		func(cfg *watchConfig) bool { return watchConfigVisibleToSession(cfg, jm.sessionID) },
 		func(h watchHistoryEntry) bool { return watchHistoryVisibleToSession(h, jm.sessionID) },
@@ -177,11 +176,11 @@ func (jm *jobManager) watchListToolResult() jobWatchListToolResult {
 // It matches both shapes in ONE snapshot pass: the history ring is walked
 // latest-first, and formatting each shape separately before concatenating would
 // interleave an older entry ahead of a newer one.
-func (jm *jobManager) watchListToolResultForReceiverShapes(receiverSessionID, receiverDelegateID string) jobWatchListToolResult {
+func (jm *jobManager) watchListToolResultForReceiverShapes(receiverSessionID, receiverDelegateID string) watch.ListResult {
 	receiverSessionID = strings.TrimSpace(receiverSessionID)
 	receiverDelegateID = strings.TrimSpace(receiverDelegateID)
 	if receiverSessionID == "" {
-		return jobWatchListToolResult{}
+		return watch.ListResult{}
 	}
 	matches := func(sessionID, delegateID string) bool {
 		if sessionID != receiverSessionID {
@@ -212,7 +211,7 @@ type watchInspectMatch struct {
 
 // result formats the matched watch into its inspect row. It reads only the copy
 // the finder handed it, so it takes no lock.
-func (m watchInspectMatch) result() jobWatchInspectToolResult {
+func (m watchInspectMatch) result() watch.InspectResult {
 	switch {
 	case m.fromHistory:
 		return inspectResultFromWatchHistory(m.history)
@@ -249,21 +248,21 @@ func (jm *jobManager) findWatchInspectSnapshot(watchID string, visible func(*wat
 	return watchInspectMatch{}, false
 }
 
-func (jm *jobManager) inspectWatchByID(watchID string) jobWatchInspectToolResult {
+func (jm *jobManager) inspectWatchByID(watchID string) watch.InspectResult {
 	if match, ok := jm.findWatchInspectSnapshot(watchID,
 		func(cfg *watchConfig) bool { return watchConfigVisibleToSession(cfg, jm.sessionID) },
 		func(h watchHistoryEntry) bool { return watchHistoryVisibleToSession(h, jm.sessionID) },
 	); ok {
 		return match.result()
 	}
-	return jobWatchInspectToolResult{WatchID: watchID, Watching: false}
+	return watch.InspectResult{WatchID: watchID, Watching: false}
 }
 
-func (jm *jobManager) inspectReceiverWatchByID(watchID, receiverSessionID, receiverDelegateID string) (jobWatchInspectToolResult, bool) {
+func (jm *jobManager) inspectReceiverWatchByID(watchID, receiverSessionID, receiverDelegateID string) (watch.InspectResult, bool) {
 	receiverSessionID = strings.TrimSpace(receiverSessionID)
 	receiverDelegateID = strings.TrimSpace(receiverDelegateID)
 	if receiverSessionID == "" {
-		return jobWatchInspectToolResult{}, false
+		return watch.InspectResult{}, false
 	}
 	if match, ok := jm.findWatchInspectSnapshot(watchID,
 		func(cfg *watchConfig) bool {
@@ -275,29 +274,29 @@ func (jm *jobManager) inspectReceiverWatchByID(watchID, receiverSessionID, recei
 	); ok {
 		return match.result(), true
 	}
-	return jobWatchInspectToolResult{}, false
+	return watch.InspectResult{}, false
 }
 
 // inspectReceiverWatchByIDShapes is inspectReceiverWatchByID over both
 // receiver-key shapes, for the same reason
 // watchListToolResultForReceiverShapes queries both.
-func (jm *jobManager) inspectReceiverWatchByIDShapes(watchID, receiverSessionID, receiverDelegateID string) (jobWatchInspectToolResult, bool) {
+func (jm *jobManager) inspectReceiverWatchByIDShapes(watchID, receiverSessionID, receiverDelegateID string) (watch.InspectResult, bool) {
 	if inspect, ok := jm.inspectReceiverWatchByID(watchID, receiverSessionID, receiverDelegateID); ok {
 		return inspect, true
 	}
 	if strings.TrimSpace(receiverDelegateID) == "" {
-		return jobWatchInspectToolResult{}, false
+		return watch.InspectResult{}, false
 	}
 	return jm.inspectReceiverWatchByID(watchID, receiverSessionID, "")
 }
 
-func inspectResultFromWatchConfig(cfg *watchConfig) jobWatchInspectToolResult {
+func inspectResultFromWatchConfig(cfg *watchConfig) watch.InspectResult {
 	if cfg == nil {
-		return jobWatchInspectToolResult{Watching: false}
+		return watch.InspectResult{Watching: false}
 	}
-	return jobWatchInspectToolResult{
+	return watch.InspectResult{
 		WatchID:    cfg.watchID,
-		Source:     watchPublicSource(cfg.sourcePublic, cfg.target),
+		Source:     watch.PublicSource(cfg.sourcePublic, cfg.target),
 		Watching:   true,
 		Condition:  watchConditionSummary(cfg),
 		Note:       cfg.note,
@@ -306,16 +305,16 @@ func inspectResultFromWatchConfig(cfg *watchConfig) jobWatchInspectToolResult {
 	}
 }
 
-func inspectResultFromDetachedWatchConfig(cfg *watchConfig) jobWatchInspectToolResult {
+func inspectResultFromDetachedWatchConfig(cfg *watchConfig) watch.InspectResult {
 	result := inspectResultFromWatchConfig(cfg)
 	result.Watching = false
 	return result
 }
 
-func inspectResultFromWatchHistory(h watchHistoryEntry) jobWatchInspectToolResult {
-	return jobWatchInspectToolResult{
+func inspectResultFromWatchHistory(h watchHistoryEntry) watch.InspectResult {
+	return watch.InspectResult{
 		WatchID:    h.id,
-		Source:     watchPublicSource(h.source, h.target),
+		Source:     watch.PublicSource(h.source, h.target),
 		Watching:   false,
 		Condition:  h.condition,
 		Note:       h.note,
@@ -337,7 +336,7 @@ func formatWatchSummaries(cfgs []*watchConfig) []watchListEntry {
 	for _, cfg := range cfgs {
 		entries = append(entries, watchListEntry{
 			ID:         cfg.watchID,
-			Source:     watchPublicSource(cfg.sourcePublic, cfg.target),
+			Source:     watch.PublicSource(cfg.sourcePublic, cfg.target),
 			Condition:  watchConditionSummary(cfg),
 			Deliveries: cfg.deliveries,
 			CreatedAt:  cfg.createdAt.Format(time.RFC3339Nano),
@@ -558,7 +557,7 @@ func watchStatusInfoFromConfig(cfg *watchConfig) WatchStatusInfo {
 	}
 	return WatchStatusInfo{
 		ID:             cfg.watchID,
-		Source:         watchPublicSource(cfg.sourcePublic, cfg.target),
+		Source:         watch.PublicSource(cfg.sourcePublic, cfg.target),
 		Target:         cfg.target,
 		SendTo:         watchSendTo(cfg),
 		Note:           cfg.note,
@@ -630,7 +629,7 @@ func watchCadencesOf(cfg *watchConfig) []WatchCadenceInfo {
 		events := WatchCadenceInfo{Kind: "events"}
 		if !cfg.wildcardEvents {
 			events.Every = cfg.triggerEvery
-			events.Filter = watchEventFilterSummary(cfg.eventFilter)
+			events.Filter = watch.EventFilterSummary(cfg.eventFilter)
 		}
 		cadences = append(cadences, events)
 	}
@@ -670,14 +669,6 @@ func watchDerivedNextFireAt(cfg *watchConfig, interval time.Duration) string {
 		return ""
 	}
 	return base.Add(interval).Format(time.RFC3339Nano)
-}
-
-// compareWatchInspectRows orders inspect-shaped watch rows by (Source, WatchID).
-func compareWatchInspectRows(a, b jobWatchInspectToolResult) int {
-	if c := cmp.Compare(a.Source, b.Source); c != 0 {
-		return c
-	}
-	return cmp.Compare(a.WatchID, b.WatchID)
 }
 
 // compareWatchListEntries orders watch rows by (Source, ID) — the shared
@@ -728,57 +719,10 @@ func watchHistoryVisibleToSession(h watchHistoryEntry, sessionID string) bool {
 	return h.receiverSessionID == "" || h.receiverSessionID == sessionID
 }
 
-// watchConditionSummary renders a watch config's trigger condition as a single
-// compact line for job_list (spec §4 F2). Trigger sources are orthogonal, so a
-// config with more than one set condition joins them with "; ". The pattern is
-// bounded because output_match is caller-supplied.
 func watchConditionSummary(cfg *watchConfig) string {
-	var parts []string
-	if cfg.outputMatch != "" {
-		parts = append(parts, "output_match: "+delivery.LimitWatchText(cfg.outputMatch, watchTriggerMaxChars))
-	}
-	switch {
-	case cfg.timer && cfg.oneShot:
-		parts = append(parts, fmt.Sprintf("after_seconds: %d", cfg.timerSeconds))
-	case cfg.timer:
-		parts = append(parts, fmt.Sprintf("repeat_seconds: %d", cfg.timerSeconds))
-	case cfg.progressIntervalMS > 0:
-		parts = append(parts, fmt.Sprintf("progress_interval_ms: %d", cfg.progressIntervalMS))
-	}
-	// The note is bounded where it is stored, not at the tighter output_match
-	// bound: job_list, formatJobWatch, and the tool description's verbatim claim
-	// must agree on what the model gets back.
-	if cfg.note != "" {
-		parts = append(parts, "note: "+delivery.LimitWatchText(cfg.note, watchMessageMaxChars))
-	}
-	if cfg.wildcardEvents {
-		parts = append(parts, "events: [*]")
-	} else if len(cfg.events) > 0 {
-		summary := "events: [" + strings.Join(cfg.events, ", ") + "]"
-		if cfg.triggerEvery > 0 {
-			summary += fmt.Sprintf(" every %d", cfg.triggerEvery)
-		}
-		if filterSummary := watchEventFilterSummary(cfg.eventFilter); filterSummary != "" {
-			summary += " where " + filterSummary
-		}
-		parts = append(parts, summary)
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return strings.Join(parts, "; ")
-}
-
-func watchEventFilterSummary(filter *watchEventFilter) string {
-	if filter == nil {
-		return ""
-	}
-	var parts []string
-	if filter.ToolName != "" {
-		parts = append(parts, "tool_name="+filter.ToolName)
-	}
-	if filter.Status != "" {
-		parts = append(parts, "status="+filter.Status)
-	}
-	return strings.Join(parts, ", ")
+	return watch.ConditionSummary(&watch.Condition{
+		OutputMatch: cfg.outputMatch, Timer: cfg.timer, OneShot: cfg.oneShot, TimerSeconds: cfg.timerSeconds,
+		ProgressIntervalMS: cfg.progressIntervalMS, Note: cfg.note, WildcardEvents: cfg.wildcardEvents,
+		Events: cfg.events, TriggerEvery: cfg.triggerEvery, EventFilter: cfg.eventFilter,
+	})
 }
