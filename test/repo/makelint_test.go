@@ -480,13 +480,13 @@ func TestLintSweepsAreMergedPerBuildRegime(t *testing.T) {
 			golangciRuns: []string{
 				"scripts/lib/golangci-lint-serial.sh" + sweep,
 				"GOOS=darwin scripts/lib/golangci-lint-serial.sh" + sweep,
-				"scripts/lib/golangci-lint-serial.sh --config .golangci-appwire.yml",
+				"scripts/lib/golangci-lint-serial.sh --config .golangci-appwire.yml ./server/... ./agent ./agent/internal/model/replay ./cmd/evener-hub ",
 			},
 			golangciRunCount: 3, // the host, darwin, and appwire passes
 		},
 		"lint-changed": {
 			golangciRuns: []string{
-				`scripts/gate/golangci-lint-scoped.sh changed "` + sweep[1:] + `" "./server/... ./agent ./cmd/evener-hub `,
+				`scripts/gate/golangci-lint-scoped.sh changed "` + sweep[1:] + `" "./server/... ./agent ./agent/internal/model/replay ./cmd/evener-hub `,
 				"scripts/ops/gitleaks-scan.sh changed;",
 				"scripts/gate/goimports-check.sh changed;",
 				// run_quiet_lint leaves the caller's stderr open for the lock notice.

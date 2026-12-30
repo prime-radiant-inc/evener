@@ -102,7 +102,7 @@ Wire contracts have narrowly scoped exceptions:
   `voice_http_test.go`, `e2e_voice_presentation_test.go`,
   `internal/hubcore/voice_journal.go` and
   `internal/hubcore/voice_journal_presentation_test.go`, all under
-  `cmd/evener-hub/`. The agent's `session_voice_presentation.go` and its
+  `cmd/evener-hub/`. The agent's `internal/model/replay/input.go` and its
   ordinary/live tests project `inputId` with the same contract. The live
   test's tool-result fields remain snake_case, as do upstream provider
   frames in `cmd/evener-hub/voice_realtime.go`. Do not change persisted or

@@ -15,7 +15,7 @@ ws-patterns = ./... $(foreach m,$(filter-out .,$(1)),./$(m)/...)
 WORKSPACE_LINT_PATTERNS := $(call ws-patterns,$(FUZZ_GO_MODULES))
 WORKSPACE_TEST_PATTERNS := $(call ws-patterns,$(GO_MODULES))
 # The packages holding the files .golangci-appwire.yml retains.
-APPWIRE_LINT_PATTERNS := ./server/... ./agent ./cmd/evener-hub ./cmd/evener-hub/internal/hubcore
+APPWIRE_LINT_PATTERNS := ./server/... ./agent ./agent/internal/model/replay ./cmd/evener-hub ./cmd/evener-hub/internal/hubcore
 
 # golangci-lint caches raw findings before path-based suppressions and
 # exclusions run. Keep that cache durable within this worktree, but never let
