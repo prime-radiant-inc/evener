@@ -3,8 +3,11 @@ import { FileText, Folder } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { Loader } from "../../../widgets";
 import { ListboxOption } from "../../../widgets/internal/listbox";
+import { requireClass } from "../../../widgets/internal/requireClass";
 import styles from "./filecompletionmenu.module.css";
 
+const option = requireClass(styles.option, "filecompletionmenu.module.css", "option");
+const optionActive = requireClass(styles.optionActive, "filecompletionmenu.module.css", "optionActive");
 const EMPTY_POSITION_SET = new Set<number>();
 
 export function fileOptionId(listboxId: string, index: number): string {
@@ -100,8 +103,8 @@ export function FileCompletionMenu({
             id={fileOptionId(id, index)}
             selected={active}
             active={active}
-            className={styles.option}
-            activeClassName={styles.optionActive}
+            className={option}
+            activeClassName={optionActive}
             onSelect={() => onSelect(item)}
           >
             {item.kind === "dir" ? <Folder aria-hidden size={16} /> : <FileText aria-hidden size={16} />}

@@ -4,7 +4,7 @@
 // (Arrow/Tab/Enter/Escape) via its own onKeyDown - this component is a pure
 // rendering of the current item list plus a click-to-select affordance, a
 // listbox anchored above the composer's control row (see
-// slashcompletionmenu.module.css's own header comment for the float
+// completion.module.css header comment for the float
 // recipe).
 //
 // items is slashCompletion.ts's own merged SlashMenuItem list (2026-08-14:

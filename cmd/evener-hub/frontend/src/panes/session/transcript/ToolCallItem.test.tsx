@@ -1858,7 +1858,7 @@ const openBesideRefusalRows: OpenBesideRefusalRow[] = [
         </TranscriptRenderProvider>,
       );
     },
-    true,
+    false,
   ],
   [
     "a grep card (a directory/pattern tool, not a single file) shows no Open beside control",
@@ -1950,6 +1950,17 @@ const intentReadFileRow = item({
   output: "x",
 });
 
+test("a file read that just repeats the name needs only one disclosure", () => {
+  const source = seedSourceThread("ref_a", "/home/proj");
+  const row = { ...intentReadFileRow, description: "Reading a.ts" };
+  renderIntentLevel(<ToolCallItem item={row} turn={turn} live={false} sessionRef="ref_a" />, source);
+  expect(screen.queryByTestId("tool-row-intent")).toBeNull();
+  expect(screen.getByTestId("tool-row-summary")).toBeTruthy();
+  expect(screen.getByRole("button", { name: /open beside/i })).toBeTruthy();
+  fireEvent.click(screen.getByTestId("tool-row-trigger"));
+  expect(screen.getByTestId("tool-call-body")).toBeTruthy();
+});
+
 test("an intent-bearing read_file row at intent level withholds Open beside", () => {
   const source = seedSourceThread("ref_a", "/home/proj");
   renderIntentLevel(<ToolCallItem item={intentReadFileRow} turn={turn} live={false} sessionRef="ref_a" />, source);
@@ -1966,9 +1977,8 @@ test("the same read_file row at tools level still shows Open beside on its summa
   const source = seedSourceThread("ref_a", "/home/proj");
   renderTools(<ToolCallItem item={intentReadFileRow} turn={turn} live={false} sessionRef="ref_a" />, source);
   expect(screen.getByTestId("tool-row-summary").textContent).toContain("Read /home/proj/src/a.ts");
-  const trailing = screen.getByTestId("tool-row-trailing");
   const button = screen.getByRole("button", { name: /open beside/i });
-  expect(trailing.contains(button)).toBe(true);
+  expect(screen.getByTestId("tool-row-summary").contains(button)).toBe(true);
   fireEvent.click(button);
   expectOpenedDocument(
     source.sourcePaneId,
