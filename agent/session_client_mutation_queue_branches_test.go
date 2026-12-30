@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
@@ -249,31 +248,6 @@ func TestClientMutationRejectionError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// reservedClientMutationTurns
-// ---------------------------------------------------------------------------
-
-func TestReservedClientMutationTurns(t *testing.T) {
-	t.Parallel()
-	t.Run("empty", func(t *testing.T) {
-		snap := &mutationstore.Snapshot{}
-		if n := reservedClientMutationTurns(snap); n != 0 {
-			t.Fatalf("expected 0, got %d", n)
-		}
-	})
-	t.Run("with reservations", func(t *testing.T) {
-		snap := &mutationstore.Snapshot{
-			BudgetReservations: map[string]mutationstore.BudgetReservation{
-				"cm_1": {Slots: 2},
-				"cm_2": {Slots: 3},
-			},
-		}
-		if n := reservedClientMutationTurns(snap); n != 5 {
-			t.Fatalf("expected 5, got %d", n)
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
 // queueResponseFromRecord
 // ---------------------------------------------------------------------------
 
@@ -507,34 +481,6 @@ func TestCloneClientMutationInput(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// clientMutationQueueIDs
-// ---------------------------------------------------------------------------
-
-func TestClientMutationQueueIDs(t *testing.T) {
-	t.Parallel()
-	t.Run("empty", func(t *testing.T) {
-		ids := clientMutationQueueIDs(nil)
-		if len(ids) != 0 {
-			t.Fatalf("expected 0 ids")
-		}
-	})
-	t.Run("with entries", func(t *testing.T) {
-		entries := []mutationstore.QueueEntry{
-			{ID: "q_1"},
-			{ID: "q_2"},
-			{ID: "q_3"},
-		}
-		ids := clientMutationQueueIDs(entries)
-		if len(ids) != 3 {
-			t.Fatalf("expected 3 ids, got %d", len(ids))
-		}
-		if ids[0] != "q_1" || ids[1] != "q_2" || ids[2] != "q_3" {
-			t.Fatalf("ids = %v", ids)
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
 // mutationstore.QueueEntryIndex
 // ---------------------------------------------------------------------------
 
@@ -618,47 +564,6 @@ func TestClientMutationQueueEntryReserved(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// takeClientMutationQueueEntries
-// ---------------------------------------------------------------------------
-
-func TestTakeClientMutationQueueEntries(t *testing.T) {
-	t.Parallel()
-	queue := []mutationstore.QueueEntry{
-		{ID: "q_1"},
-		{ID: "q_2"},
-		{ID: "q_3"},
-	}
-	ids := func(entries []mutationstore.QueueEntry) []string {
-		out := []string{}
-		for _, entry := range entries {
-			out = append(out, entry.ID)
-		}
-		return out
-	}
-	for name, tc := range map[string]struct {
-		queue               []mutationstore.QueueEntry
-		take                []string
-		selected, remaining []string
-	}{
-		"all":              {queue, []string{"q_1", "q_2", "q_3"}, []string{"q_1", "q_2", "q_3"}, []string{}},
-		"some":             {queue, []string{"q_3", "q_1"}, []string{"q_1", "q_3"}, []string{"q_2"}},
-		"one that is gone": {queue, []string{"q_1", "q_999"}, []string{"q_1"}, []string{"q_2", "q_3"}},
-		"none":             {queue, nil, []string{}, []string{"q_1", "q_2", "q_3"}},
-		"an empty queue":   {nil, []string{"q_1"}, []string{}, []string{}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			selected, remaining := takeClientMutationQueueEntries(tc.queue, tc.take)
-			if got := ids(selected); !slices.Equal(got, tc.selected) {
-				t.Errorf("selected = %q, want %q", got, tc.selected)
-			}
-			if got := ids(remaining); !slices.Equal(got, tc.remaining) {
-				t.Errorf("remaining = %q, want %q", got, tc.remaining)
-			}
-		})
-	}
-}
-
-// ---------------------------------------------------------------------------
 // mutationstore.RemoveQueueSource
 // ---------------------------------------------------------------------------
 
@@ -713,23 +618,6 @@ func TestRemoveQueuedMutationSource(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// reserveClientMutationTurnID
-// ---------------------------------------------------------------------------
-
-func TestReserveClientMutationTurnID(t *testing.T) {
-	t.Parallel()
-	snap := &mutationstore.Snapshot{NextTurnSequence: 5}
-	record := &mutationstore.Record{ClientMutationID: "cm_1"}
-	reserveClientMutationTurnID(snap, record)
-	if snap.NextTurnSequence != 6 {
-		t.Fatalf("NextTurnSequence = %d, want 6", snap.NextTurnSequence)
-	}
-	if record.StableTurnID == "" {
-		t.Fatalf("expected StableTurnID to be set")
-	}
-}
-
-// ---------------------------------------------------------------------------
 // mutationstore.ReplayResult
 // ---------------------------------------------------------------------------
 
@@ -762,43 +650,6 @@ func TestReplayClientMutationResult(t *testing.T) {
 			t.Fatalf("expected decode error, got %v", err)
 		}
 	})
-}
-
-// ---------------------------------------------------------------------------
-// addPendingSteering
-// ---------------------------------------------------------------------------
-
-func TestAddPendingSteering(t *testing.T) {
-	t.Parallel()
-	snap := &mutationstore.Snapshot{
-		PendingExecutions: map[string]appwire.PendingMutation{},
-	}
-	record := &mutationstore.Record{
-		ClientMutationID: "cm_1",
-		Method:           mutationstore.MethodSteer,
-		StableTurnID:     "turn_1",
-	}
-	input := []appwire.InputItem{{Type: "text", Text: "steer msg"}}
-	addPendingSteering(snap, record, input)
-	pending, ok := snap.PendingExecutions["cm_1"]
-	if !ok {
-		t.Fatalf("expected pending execution to be added")
-	}
-	if pending.Method != mutationstore.MethodSteer {
-		t.Fatalf("method = %q", pending.Method)
-	}
-	if pending.ExecutionState != "accepted" {
-		t.Fatalf("executionState = %q", pending.ExecutionState)
-	}
-	if pending.TurnID != "turn_1" {
-		t.Fatalf("turnID = %q", pending.TurnID)
-	}
-	if len(pending.Input) != 1 || pending.Input[0].Text != "steer msg" {
-		t.Fatalf("input = %v", pending.Input)
-	}
-	if len(snap.SteeringOrder) != 1 || snap.SteeringOrder[0] != "cm_1" {
-		t.Fatalf("steeringOrder = %v", snap.SteeringOrder)
-	}
 }
 
 // ---------------------------------------------------------------------------

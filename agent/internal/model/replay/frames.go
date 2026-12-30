@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -92,7 +93,7 @@ func frameAgentSessionTask(t schema.Turn, msg llm.Message) llm.Message {
 	if t.Kind != schema.TurnUserInput || t.Actor == nil || t.Actor.Kind != "agent" {
 		return msg
 	}
-	if t.Authorship == nil || t.Authorship.Author.Kind != schema.TranscriptAuthorAgent {
+	if !conversation.IsAgentAuthoredInput(t) {
 		return msg
 	}
 	if len(msg.Content) != 1 || msg.Content[0].Kind != llm.ContentText || msg.Content[0].Text == "" || msg.Content[0].Machinery {

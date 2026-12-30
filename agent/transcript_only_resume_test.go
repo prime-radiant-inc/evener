@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/schema/schematest"
 	"primeradiant.com/evener/agent/transcript"
@@ -92,8 +93,8 @@ func TestResumeSkipsTranscriptOnlyEntries(t *testing.T) {
 			if gotTip != wantTip {
 				t.Fatalf("tip boundary maps to %d in interleaved vs %d in plain", gotTip, wantTip)
 			}
-			if got := steeringOriginBoundary(gotTip, len(history)); got != len(history) {
-				t.Fatalf("steeringOriginBoundary(tip=%d, len=%d) = %d, want %d (all turns inherited)", gotTip, len(history), got, len(history))
+			if got := admission.SteeringOriginBoundary(gotTip, len(history)); got != len(history) {
+				t.Fatalf("admission.SteeringOriginBoundary(tip=%d, len=%d) = %d, want %d (all turns inherited)", gotTip, len(history), got, len(history))
 			}
 		})
 	}

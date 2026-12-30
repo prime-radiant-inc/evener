@@ -29,12 +29,6 @@ func newPromoteTestSession(t *testing.T) *Session {
 	return sess
 }
 
-func markProcessing(sess *Session) {
-	sess.mu.Lock()
-	sess.state = SessionProcessing
-	sess.mu.Unlock()
-}
-
 func TestSession_PromoteQueuedAsSteer_RemovesOnlyThatEntry(t *testing.T) {
 	t.Parallel()
 	sess := newPromoteTestSession(t)

@@ -262,7 +262,7 @@ native:agent:.:FuzzShellToolsBufferedProgram
 native:agent:./internal/transcriptview:FuzzRenderTranscriptProgram
 native:agent:.:FuzzPersistentSessionInitRestoreProgram
 native:agent:.:FuzzTranscriptDiscoveryReadProgram
-native:agent:.:FuzzStatefulSessionToolsProgram
+native:agent:.:FuzzStatefulSessionToolsProgram:./internal/admission,.
 native:agent:./internal/jobstore:FuzzTask8OutputRecovery
 native:agent:./internal/mcp:FuzzMCPManagerProgram
 native:agent:./internal/tool:FuzzToolRegistryProgram

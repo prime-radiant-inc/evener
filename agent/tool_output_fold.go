@@ -5,9 +5,9 @@ import (
 	"slices"
 	"strings"
 
-	"primeradiant.com/evener/agent/internal/model/replay"
-
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/model"
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
@@ -501,7 +501,7 @@ func isConsumingHistoryTurn(t schema.Turn) bool {
 	if t.AcceptedReply || t.QuietYield {
 		return true
 	}
-	return len(replay.AssistantToolCalls(t.Message)) > 0
+	return len(conversation.AssistantToolCalls(t.Message)) > 0
 }
 
 func lastConsumingTurnIndex(turns []schema.Turn) int {

@@ -312,7 +312,7 @@ func TestCommunicateQuietYieldOneShotBoundOutputSchemaFinalReport(t *testing.T) 
 func TestCommunicateQuietYieldKeepsPendingQuestionAndGatesNotifications(t *testing.T) {
 	t.Parallel()
 	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(askUserCall("ask", askUserArgsValid()), rawCommunicateCall("quiet", `{"content":"waiting for user answer","next":"log_quietly_and_end_turn"}`))
+		return agenttest.ToolCallResponse(agenttest.AskUserCall("ask", agenttest.AskUserArgsValid()), rawCommunicateCall("quiet", `{"content":"waiting for user answer","next":"log_quietly_and_end_turn"}`))
 	}, func(llm.Request) llm.Response {
 		return agenttest.FinalResponse("unexpected extra request")
 	})

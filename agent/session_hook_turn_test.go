@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/model/replay"
 
 	"github.com/spf13/afero"
@@ -348,7 +349,7 @@ func TestPreToolUseHookDoesNotDuplicateResultInNextModelRequest(t *testing.T) {
 	for i, entry := range data.Entries {
 		switch entry.Turn.Kind {
 		case schema.TurnAssistant:
-			for _, call := range replay.AssistantToolCalls(entry.Turn.Message) {
+			for _, call := range conversation.AssistantToolCalls(entry.Turn.Message) {
 				if call.ID == callID {
 					assistantIdx = i
 				}

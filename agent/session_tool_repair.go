@@ -13,6 +13,7 @@ import (
 	jsonschema "github.com/santhosh-tekuri/jsonschema/v5"
 
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/tool/askargs"
 	"primeradiant.com/evener/agent/internal/tool/repair"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/llm"
@@ -119,7 +120,7 @@ func prepareToolCall(call llm.ToolCallData, t *tool.RegisteredTool, visibleNames
 		return res
 	}
 	if t.Definition.Name == "ask_user" {
-		normalized, err := tool.NormalizeAskUserArgs(args)
+		normalized, err := askargs.NormalizeAskUserArgs(args)
 		if err != nil {
 			res.PrevalErr = err.Error()
 			return res

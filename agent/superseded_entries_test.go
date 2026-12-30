@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -50,8 +51,9 @@ func TestReleasedEntriesAnswerRestoreLikeFullOnes(t *testing.T) {
 		releaseSupersededEntry("finish", failures)(&released[i])
 	}
 
-	awaiting, turnID := deriveRestoredAwaitingAnswer(transcript.EntriesOf(released), "finish", 0, nil)
-	if wantAwaiting, wantTurnID := deriveRestoredAwaitingAnswer(transcript.EntriesOf(full), "finish", 0, nil); !wantAwaiting || awaiting != wantAwaiting || turnID != wantTurnID {
+	isCommunicate := communicateToolMatcher("finish")
+	awaiting, turnID := admission.DeriveRestoredAwaitingAnswer(transcript.EntriesOf(released), isCommunicate, 0, nil)
+	if wantAwaiting, wantTurnID := admission.DeriveRestoredAwaitingAnswer(transcript.EntriesOf(full), isCommunicate, 0, nil); !wantAwaiting || awaiting != wantAwaiting || turnID != wantTurnID {
 		t.Errorf("awaiting answer = %v %q, want %v %q", awaiting, turnID, wantAwaiting, wantTurnID)
 	}
 	wantFailures := transcript.NewFailureCounter(0)

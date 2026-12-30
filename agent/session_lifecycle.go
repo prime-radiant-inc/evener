@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/turn"
@@ -511,7 +512,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 	// must reach the model rather than wait behind a question the user has
 	// already moved past.
 	//
-	pendingAsk := s.questions.hasQuestions()
+	pendingAsk := s.questions.HasQuestions()
 	if pendingAsk && kind != EntryUserInput {
 		s.keepRefusedNotificationWakeLocked(kind)
 		s.mu.Unlock()
@@ -1473,7 +1474,7 @@ func (s *Session) beginInputProcessing(ctx context.Context, run *turnRun) error 
 	// failed MaxTurns, environment, or transcript admission must leave the
 	// pending ask available for the next real reply and for restore.
 	if run.carrierAnswersAsk && run.queuedIdentity.SteeringCarrier {
-		s.questions.clearResolution(carrierAskResolution)
+		s.questions.ClearResolution(carrierAskResolution)
 		s.syncIdleBlockedLocked()
 	}
 	s.mu.Unlock()
@@ -2005,7 +2006,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		attachVoicePresentation(&turn, queuedIdentity.VoicePresentation, queuedIdentity.ClientMutationID)
 		turn.StableTurnID = queuedIdentity.StableTurnID
 		setInputAuthor(&turn, s.clientMutationActor(queuedIdentity.ClientMutationID))
-		if isAgentAuthoredInput(turn) {
+		if conversation.IsAgentAuthoredInput(turn) {
 			taskActor = turn.Actor
 		}
 		turn.Files = cloneAttachedFiles(queuedIdentity.Files)

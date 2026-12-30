@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
@@ -57,7 +58,7 @@ func (s *Session) State() SessionState {
 func (s *Session) awaitingDrainGates() (askAwaiting, awaitingAnswer bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.questions.drainGates(s.state)
+	return s.questions.DrainGates(s.state == SessionAwaiting)
 }
 
 // hasPendingAskOrAnswer reports whether either human-wait boundary (an
@@ -66,7 +67,7 @@ func (s *Session) awaitingDrainGates() (askAwaiting, awaitingAnswer bool) {
 func (s *Session) hasPendingAskOrAnswer() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.questions.hasPendingAskOrAnswer()
+	return s.questions.HasPendingAskOrAnswer()
 }
 
 // WireState is the externally-reported session state: restingWireState, with
@@ -157,7 +158,7 @@ func (s *Session) RestingFailure() *appwire.ThreadFailure {
 // failure (historyTurnFailure). The caller holds s.mu.
 func (s *Session) restingFailureLocked() (schema.Turn, bool) {
 	resting := s.state == SessionIdle || s.state == SessionAwaiting
-	if !resting || s.questions.hasQuestions() {
+	if !resting || s.questions.HasQuestions() {
 		return schema.Turn{}, false
 	}
 	return historyTurnFailure(s.history)
@@ -725,15 +726,15 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		// Without a readable transcript there is no confirmed replacement for
 		// the live history. Preserve the existing pending-aware failure rule.
 		state := SessionIdle
-		if s.questions.hasPendingAskOrAnswer() {
+		if s.questions.HasPendingAskOrAnswer() {
 			state = SessionAwaiting
 		}
 		transitioned, turnMS := s.transitionProcessingAtBoundaryLocked(state)
 		release(transitioned, turnMS)
 		return
 	}
-	state, pending, isAskRound := deriveRestoredState(restoredHistory, divergence, origins)
-	awaitingAnswer, awaitingAnswerTurnID := deriveRestoredAwaitingAnswer(restoredEntries, s.resultToolName(), s.fork.divergence, origins)
+	state, pending, isAskRound := admission.DeriveRestoredState(restoredHistory, divergence, origins)
+	awaitingAnswer, awaitingAnswerTurnID := admission.DeriveRestoredAwaitingAnswer(restoredEntries, communicateToolMatcher(s.resultToolName()), s.fork.divergence, origins)
 	if awaitingAnswer {
 		state = SessionAwaiting
 	}
@@ -745,8 +746,8 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		// state. replace also clears the live call arguments: pending
 		// is a re-derivation from the transcript, carrying no raw call
 		// arguments of its own to keep in step with it.
-		s.questions.replace(pending)
-		s.questions.setAwaitingAnswer(awaitingAnswer, awaitingAnswerTurnID)
+		s.questions.Replace(pending)
+		s.questions.SetAwaitingAnswer(awaitingAnswer, awaitingAnswerTurnID)
 		s.syncIdleBlockedLocked()
 	}
 	release(transitioned, turnMS)
@@ -846,7 +847,7 @@ func (s *Session) isClosingOrClosed() bool {
 func (s *Session) armAwaitingAtSettle() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.questions.hasPendingAskOrAnswer() && s.state == SessionIdle && !s.closingOrClosedLocked() {
+	if s.questions.HasPendingAskOrAnswer() && s.state == SessionIdle && !s.closingOrClosedLocked() {
 		s.state = SessionAwaiting
 	}
 }

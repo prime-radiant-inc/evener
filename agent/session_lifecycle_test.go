@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/turn"
@@ -1782,7 +1783,7 @@ func TestProcessInputKindContinuationWakeWaitsForAPendingQuestion(t *testing.T) 
 	adapter := &agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("done") }}
 	s := newSession(t, withAdapter(adapter))
 	s.mu.Lock()
-	s.questions.replace([]askQuestion{{Header: "question", Question: "pending"}})
+	s.questions.Replace([]admission.AskQuestion{{Header: "question", Question: "pending"}})
 	s.syncIdleBlockedLocked()
 	s.mu.Unlock()
 	out, err := s.ProcessInputKind(context.Background(), "wake", nil, EntryContinuation)

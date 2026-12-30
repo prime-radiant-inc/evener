@@ -150,7 +150,7 @@ func TestRequestedCompactionFailureIsPublishedOnce(t *testing.T) {
 func TestCompactionRequestRefusal(t *testing.T) {
 	t.Parallel()
 	asking := newSession(t, withAdapter(newFakeAdapter("openai", func(llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid()))
+		return agenttest.ToolCallResponse(agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid()))
 	})))
 	runAskRound(t, asking)
 	closed, _ := newGatedCompactionSession(t)

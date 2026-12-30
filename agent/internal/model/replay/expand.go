@@ -7,6 +7,7 @@ package replay
 import (
 	"slices"
 
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -34,7 +35,7 @@ func Expand(historyTurns []schema.Turn, scope Scope) []llm.Message {
 	}
 	startToolRound := func(message llm.Message) {
 		clear(pendingToolCalls)
-		for _, call := range AssistantToolCalls(message) {
+		for _, call := range conversation.AssistantToolCalls(message) {
 			pendingToolCalls[call.ID] = struct{}{}
 		}
 	}

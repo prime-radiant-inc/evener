@@ -4,8 +4,6 @@ import (
 	"reflect"
 	"testing"
 
-	"primeradiant.com/evener/agent/internal/mutationstore"
-	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -102,25 +100,5 @@ func TestAskFenceDrainAndPromoteCarryCapturesAndUnfencedDominates(t *testing.T) 
 			s.Close()
 			assertPending(restoreAskSession(t, meta, dir))
 		})
-	}
-}
-
-func TestAskFenceCaptureUnionUsesCompositeAndLegacyMaximum(t *testing.T) {
-	t.Parallel()
-	q1 := appwire.PendingAskCall{TurnID: "same-turn", CallID: "one"}
-	q2 := appwire.PendingAskCall{TurnID: "same-turn", CallID: "two"}
-	snapshot := mutationstore.Snapshot{Journal: map[string]mutationstore.Record{
-		"a": {Preconditions: mutationstore.Preconditions{AskCaptures: []mutationstore.AskCapture{{BootGeneration: "1", Revision: 4, Resolution: schema.AskResolution{Calls: []appwire.PendingAskCall{q1}, LegacyCount: 3}}}}},
-		"b": {Preconditions: mutationstore.Preconditions{AskCaptures: []mutationstore.AskCapture{{BootGeneration: "2", Revision: 1, Resolution: schema.AskResolution{Calls: []appwire.PendingAskCall{q1, q2}, LegacyCount: 2}}}}},
-	}}
-	var record mutationstore.Record
-	carryAskCaptures(&snapshot, &record, []mutationstore.QueueEntry{{ClientMutationID: "a"}, {ClientMutationID: "b"}}, false)
-	resolution := record.Preconditions.AskResolution()
-	if resolution == nil || resolution.LegacyCount != 3 || !reflect.DeepEqual(resolution.Calls, []appwire.PendingAskCall{q1, q2}) {
-		t.Fatalf("union=%+v", resolution)
-	}
-	record.Preconditions.AskCaptures[0].Resolution.Calls[0].CallID = "copy-mutated"
-	if snapshot.Journal["a"].Preconditions.AskCaptures[0].Resolution.Calls[0] != q1 {
-		t.Fatal("transformation aliases source capture")
 	}
 }

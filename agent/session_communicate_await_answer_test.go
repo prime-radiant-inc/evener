@@ -707,7 +707,7 @@ func TestAwaitAnswerPausesActiveGoalUntilCleared(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	s.questions.clearAwaitingAnswer()
+	s.questions.SetAwaitingAnswer(false, "")
 	s.syncIdleBlockedLocked()
 	s.mu.Unlock()
 	if s.AwaitingAnswer() {
@@ -767,7 +767,7 @@ func TestAwaitAnswerSameRoundAskFencedAnswerClearsPause(t *testing.T) {
 	adapter.script.Reset([]func(llm.Request) llm.Response{
 		func(llm.Request) llm.Response {
 			return agenttest.ToolCallResponse(
-				askUserCall("ask1", askUserArgsValid()),
+				agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid()),
 				rawCommunicateCall("await", awaitAnswerArgs),
 			)
 		},

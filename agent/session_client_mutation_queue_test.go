@@ -21,6 +21,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -374,11 +375,7 @@ func TestClientMutation_RejectionCarriesJournaledRejectionCause(t *testing.T) {
 	}
 
 	_, firstErr := sess.AcceptClientMutationQueue(params)
-	assertClientMutationConflict(t, firstErr)
-	var wireErr appwire.WireError
-	if !errors.As(firstErr, &wireErr) {
-		t.Fatalf("first error is not a wire error: %v", firstErr)
-	}
+	wireErr := assertClientMutationConflict(t, firstErr)
 	data, ok := appwire.ErrorDataOf(wireErr.Data)
 	if !ok {
 		t.Fatal("in-band rejection carries no readable error data")
@@ -406,11 +403,7 @@ func TestClientMutation_RejectionCarriesJournaledRejectionCause(t *testing.T) {
 	// The replay returns the STORED rejection - stamp included.
 	disarmTestInterruptFence(t, sess)
 	_, replayErr := sess.AcceptClientMutationQueue(params)
-	assertClientMutationConflict(t, replayErr)
-	var replayWire appwire.WireError
-	if !errors.As(replayErr, &replayWire) {
-		t.Fatalf("replay error is not a wire error: %v", replayErr)
-	}
+	replayWire := assertClientMutationConflict(t, replayErr)
 	replayData, ok := appwire.ErrorDataOf(replayWire.Data)
 	if !ok {
 		t.Fatal("replayed rejection carries no readable error data")
@@ -464,11 +457,7 @@ func TestClientMutation_PreUpgradeRejectionReplayCarriesTheStamp(t *testing.T) {
 	// The replay must render the stamp regardless of the persisted bytes.
 	disarmTestInterruptFence(t, sess)
 	_, replayErr := sess.AcceptClientMutationQueue(params)
-	assertClientMutationConflict(t, replayErr)
-	var replayWire appwire.WireError
-	if !errors.As(replayErr, &replayWire) {
-		t.Fatalf("replay error is not a wire error: %v", replayErr)
-	}
+	replayWire := assertClientMutationConflict(t, replayErr)
 	replayData, ok := appwire.ErrorDataOf(replayWire.Data)
 	if !ok {
 		t.Fatal("replayed rejection carries no readable error data")
@@ -554,183 +543,6 @@ func TestClientMutation_QueueReplayDoesNotDuplicateEffect(t *testing.T) {
 	snapshot := sess.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 1 || snapshot.QueueRevision != 1 {
 		t.Fatalf("replay duplicated effect: depth=%d revision=%d", len(snapshot.InputQueue), snapshot.QueueRevision)
-	}
-}
-
-func TestClientMutation_BudgetSerializesConcurrentFinalSlot(t *testing.T) {
-	t.Parallel()
-	sess := newSession(t, withConfig(SessionConfig{
-		MaxTurns:         1,
-		MaxSubagentDepth: 1,
-		testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
-	}))
-	setTestClientMutationActiveTurn(t, sess, "turn-1")
-
-	start := make(chan struct{})
-	errs := make(chan error, 2)
-	var wg sync.WaitGroup
-	for _, id := range []string{"mutation-a", "mutation-b"} {
-		wg.Go(func() {
-			<-start
-			_, err := sess.AcceptClientMutationQueue(appwire.TurnQueueParams{
-				ClientMutationID: id,
-				Input:            []appwire.InputItem{{Type: "text", Text: id}},
-			})
-			errs <- err
-		})
-	}
-	close(start)
-	wg.Wait()
-	close(errs)
-
-	var accepted, rejected int
-	for err := range errs {
-		if err == nil {
-			accepted++
-			continue
-		}
-		var wireErr appwire.WireError
-		if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeConflict {
-			t.Fatalf("queue error = %v, want stored conflict", err)
-		}
-		rejected++
-	}
-	if accepted != 1 || rejected != 1 {
-		t.Fatalf("accepted=%d rejected=%d, want 1 and 1", accepted, rejected)
-	}
-	snapshot := sess.clientMutations.Snapshot()
-	if len(snapshot.InputQueue) != 1 || reservedClientMutationTurns(&snapshot) != 1 {
-		t.Fatalf("durable final-slot state: depth=%d reserved=%d", len(snapshot.InputQueue), reservedClientMutationTurns(&snapshot))
-	}
-	for id, record := range snapshot.Journal {
-		if record.OperationState != mutationstore.OperationRejected {
-			continue
-		}
-		_, replayErr := sess.AcceptClientMutationQueue(appwire.TurnQueueParams{
-			ClientMutationID: id,
-			Input:            []appwire.InputItem{{Type: "text", Text: id}},
-		})
-		var firstShape appwire.WireError
-		if !errors.As(replayErr, &firstShape) || firstShape.Code != appwire.CodeConflict {
-			t.Fatalf("replayed budget rejection = %v, want stored conflict", replayErr)
-		}
-	}
-}
-
-func TestClientMutation_BudgetSerializesDirectTurnAgainstQueuedFinalSlot(t *testing.T) {
-	t.Parallel()
-	sess := newSession(t, withConfig(SessionConfig{
-		MaxTurns:         1,
-		MaxSubagentDepth: 1,
-		testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
-	}))
-	setTestClientMutationActiveTurn(t, sess, "turn-1")
-	start := make(chan struct{})
-	results := make(chan error, 2)
-
-	go func() {
-		<-start
-		results <- sess.claimDirectClientMutationTurn(0, true)
-	}()
-	go func() {
-		<-start
-		_, err := sess.AcceptClientMutationQueue(appwire.TurnQueueParams{
-			ClientMutationID: "queue-final-slot",
-			Input:            []appwire.InputItem{{Type: "text", Text: "queued"}},
-		})
-		results <- err
-	}()
-	close(start)
-
-	var accepted, rejected int
-	for range 2 {
-		err := <-results
-		if err == nil {
-			accepted++
-		} else {
-			rejected++
-		}
-	}
-	if accepted != 1 || rejected != 1 {
-		t.Fatalf("accepted=%d rejected=%d, want exactly one final-slot winner", accepted, rejected)
-	}
-	snapshot := sess.clientMutations.Snapshot()
-	if got := snapshot.AcceptedTurns + reservedClientMutationTurns(&snapshot); got != 1 {
-		t.Fatalf("durable turn allocation = %d, want 1", got)
-	}
-}
-
-func TestClientMutation_CancelPublicPathReleasesDurableReservation(t *testing.T) {
-	t.Parallel()
-	sess := newTestSession(t)
-	if err := sess.Enqueue(context.Background(), "cancel me"); err != nil {
-		t.Fatalf("Enqueue: %v", err)
-	}
-	id := sess.QueueIDs()[0]
-
-	removed, images, err := sess.CancelQueued(context.Background(), 0, id)
-	if err != nil {
-		t.Fatalf("CancelQueued: %v", err)
-	}
-	if removed != "cancel me" || images != 0 {
-		t.Fatalf("removed=(%q,%d), want (cancel me,0)", removed, images)
-	}
-	snapshot := sess.clientMutations.Snapshot()
-	if len(snapshot.InputQueue) != 0 || snapshot.QueueRevision != 2 {
-		t.Fatalf("durable cancel state: depth=%d revision=%d, want 0 and 2", len(snapshot.InputQueue), snapshot.QueueRevision)
-	}
-	if got := reservedClientMutationTurns(&snapshot); got != 0 {
-		t.Fatalf("reserved turns after cancel = %d, want 0", got)
-	}
-}
-
-func TestClientMutation_DrainPublicPathReleasesDurableReservations(t *testing.T) {
-	t.Parallel()
-	sess := newTestSession(t)
-	if err := sess.Enqueue(context.Background(), "alpha"); err != nil {
-		t.Fatalf("Enqueue alpha: %v", err)
-	}
-	if err := sess.Enqueue(context.Background(), "bravo"); err != nil {
-		t.Fatalf("Enqueue bravo: %v", err)
-	}
-	markProcessing(sess)
-
-	if err := sess.DrainAsSteer(context.Background()); err != nil {
-		t.Fatalf("DrainAsSteer: %v", err)
-	}
-	snapshot := sess.clientMutations.Snapshot()
-	if len(snapshot.InputQueue) != 0 || snapshot.QueueRevision != 3 {
-		t.Fatalf("durable drain state: depth=%d revision=%d, want 0 and 3", len(snapshot.InputQueue), snapshot.QueueRevision)
-	}
-	if got := reservedClientMutationTurns(&snapshot); got != 0 {
-		t.Fatalf("reserved turns after drain = %d, want 0", got)
-	}
-	if len(snapshot.PendingExecutions) != 1 {
-		t.Fatalf("durable steering executions = %d, want 1", len(snapshot.PendingExecutions))
-	}
-}
-
-func TestClientMutation_PromotePublicPathReleasesDurableReservation(t *testing.T) {
-	t.Parallel()
-	sess := newTestSession(t)
-	if err := sess.Enqueue(context.Background(), "promote me"); err != nil {
-		t.Fatalf("Enqueue: %v", err)
-	}
-	id := sess.QueueIDs()[0]
-	markProcessing(sess)
-
-	if err := sess.PromoteQueuedAsSteer(context.Background(), 0, id); err != nil {
-		t.Fatalf("PromoteQueuedAsSteer: %v", err)
-	}
-	snapshot := sess.clientMutations.Snapshot()
-	if len(snapshot.InputQueue) != 0 || snapshot.QueueRevision != 2 {
-		t.Fatalf("durable promote state: depth=%d revision=%d, want 0 and 2", len(snapshot.InputQueue), snapshot.QueueRevision)
-	}
-	if got := reservedClientMutationTurns(&snapshot); got != 0 {
-		t.Fatalf("reserved turns after promote = %d, want 0", got)
-	}
-	if len(snapshot.PendingExecutions) != 1 {
-		t.Fatalf("durable steering executions = %d, want 1", len(snapshot.PendingExecutions))
 	}
 }
 
@@ -1032,7 +844,7 @@ func TestClientMutation_PromoteSteeringUsesQueuedAuthor(t *testing.T) {
 		t.Fatalf("AcceptClientMutationPromoteQueuedAsSteerAs: %v", err)
 	}
 	pending := sess.clientMutations.Snapshot().PendingExecutions["promote-authored"]
-	want := wireSessionActor(queuedBy)
+	want := admission.WireActor(queuedBy)
 	if pending.Actor != want {
 		t.Fatalf("pending steering actor = %#v, want queued author %#v", pending.Actor, want)
 	}
@@ -1434,7 +1246,7 @@ func TestClientMutation_QueuePushAndReadNameEachSender(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []appwire.SessionActor{{Kind: "human"}, wireSessionActor(manager)}
+	want := []appwire.SessionActor{{Kind: "human"}, admission.WireActor(manager)}
 	projector := appprojector.NewAppEventProjector(sess.ID(), "local:"+sess.ID())
 	var pushed appwire.QueueState
 	for _, ev := range *evs {
@@ -1474,7 +1286,7 @@ func TestClientMutation_QueueReplayStaysPendingWhileClaimed(t *testing.T) {
 		t.Fatalf("claimed mutation ID = %q, want %q", claimed.ClientMutationID, params.ClientMutationID)
 	}
 	_, pending := sess.ClientMutationProjection()
-	if len(pending) != 1 || pending[0].Actor != wireSessionActor(author) {
+	if len(pending) != 1 || pending[0].Actor != admission.WireActor(author) {
 		t.Fatalf("claimed pending input = %+v, want author %+v", pending, author)
 	}
 
@@ -2176,27 +1988,6 @@ func assertUserInputEventIdentity(t *testing.T, sess *Session, mutationID, stabl
 		default:
 			t.Fatal("user input event was not emitted")
 		}
-	}
-}
-
-func setTestClientMutationActiveTurn(t *testing.T, sess *Session, turnID string) {
-	t.Helper()
-	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		snapshot.ActiveTurnID = turnID
-		return nil
-	}); err != nil {
-		t.Fatalf("set active turn: %v", err)
-	}
-}
-
-func assertClientMutationConflict(t *testing.T, err error) {
-	t.Helper()
-	var wireErr appwire.WireError
-	if !errors.As(err, &wireErr) {
-		t.Fatalf("error = %v, want appwire conflict", err)
-	}
-	if wireErr.Code != appwire.CodeConflict {
-		t.Fatalf("error code = %d, want %d", wireErr.Code, appwire.CodeConflict)
 	}
 }
 

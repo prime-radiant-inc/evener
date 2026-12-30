@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -56,7 +57,7 @@ type executionState struct {
 func (s *Session) captureExecutionAwaitingAnswerOrigin() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if origin := s.questions.awaitingOriginFor(s.execution.running, s.execution.turnID); origin != "" {
+	if origin := s.questions.AwaitingOriginFor(s.execution.running, s.execution.turnID); origin != "" {
 		s.execution.awaitingAnswerOriginTurnID = origin
 	}
 }
@@ -75,7 +76,7 @@ func (s *Session) executionAwaitingAnswerLinks() []string {
 // no name, and for a legacy-spelled recovered name (turn_<n>), which runs
 // again under a fresh id while the turn it names stays as it was recorded.
 func executionTurnID(name string) string {
-	if _, ok := clientMutationStartSequence(name); ok {
+	if _, ok := admission.StartSequence(name); ok {
 		return name
 	}
 	return identifier.MustNewTurnID()
@@ -227,7 +228,7 @@ func (s *Session) noteRecordedLocked(rec transcript.Record) {
 // its client turns. Reopen still answers correctly (every TurnID is unique);
 // the cost is memory, slowly, over a very long session. Callers hold s.mu.
 func (s *Session) noteRecordedExecutionLocked(turnID string) {
-	if _, ok := clientMutationStartSequence(turnID); !ok {
+	if _, ok := admission.StartSequence(turnID); !ok {
 		return
 	}
 	if s.recordedExecutions == nil {
@@ -621,7 +622,7 @@ func highestClientMutationTurnSequence(entries iter.Seq2[int, transcript.Entry])
 	for _, entry := range entries {
 		turn := entry.Turn
 		for _, name := range []string{turn.TurnID, turn.StableTurnID, turn.OwningTurnID} {
-			if sequence, ok := clientMutationStartSequence(name); ok {
+			if sequence, ok := admission.StartSequence(name); ok {
 				highest = max(highest, sequence)
 			}
 		}

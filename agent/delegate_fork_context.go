@@ -7,9 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 
-	"primeradiant.com/evener/agent/internal/model/replay"
-
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -147,7 +146,7 @@ func completedDelegateContext(entries []transcript.Entry) []transcript.Entry {
 		case schema.TurnAssistant:
 			clear(pending)
 			roundStart = i
-			for _, call := range replay.AssistantToolCalls(t.Message) {
+			for _, call := range conversation.AssistantToolCalls(t.Message) {
 				pending[call.ID] = true
 			}
 		case schema.TurnTool, schema.TurnToolResults:

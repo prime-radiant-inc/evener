@@ -463,7 +463,7 @@ func TestDelegateUpdateWaitsForTheAnswerToAPendingQuestion(t *testing.T) {
 			return delegateToolResponse("create", "WORKER-BRIEF: ask your parent which database to use.")
 		},
 		func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid()))
+			return agenttest.ToolCallResponse(agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid()))
 		},
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("going with Postgres") },
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("noted the worker") },

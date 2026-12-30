@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/sessionlog"
 	"primeradiant.com/evener/agent/internal/singlecall"
@@ -71,7 +72,7 @@ func buildSummarizePrompt(turns []schema.Turn) string {
 	for _, t := range turns {
 		switch t.Kind {
 		case schema.TurnUserInput:
-			b.WriteString(helperEntry(inputEntryLabel(isAgentAuthoredByRecord(t)), truncate(escapeHelperText(t, t.Message.Text()), 500)))
+			b.WriteString(helperEntry(inputEntryLabel(conversation.IsAgentAuthoredInput(t)), truncate(escapeHelperText(t, t.Message.Text()), 500)))
 		case schema.TurnAssistant:
 			b.WriteString(helperEntry("Assistant", truncate(escapeHelperText(t, t.Message.Text()), 500)))
 			for _, p := range t.Message.Content {

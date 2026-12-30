@@ -21,7 +21,7 @@ func newDurableAdmissionAskSessionWithAdapter(t *testing.T, cfg SessionConfig) (
 	dir := t.TempDir()
 	c := llm.NewClient()
 	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid()))
+		return agenttest.ToolCallResponse(agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid()))
 	})
 	c.Register(adapter)
 	cfg.StateDir = dir

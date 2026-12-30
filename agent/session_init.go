@@ -13,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/internal/model/replay"
-
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/diagnostic"
@@ -23,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/installid"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/singlecall"
@@ -203,8 +202,8 @@ func resolveStatePathComponents(abs string) string {
 // provenance its journal persists. divergenceTurn is expressed in the units of
 // the history being escaped, not the transcript's (see the caller's shift), so a
 // compacted fork keeps its own turns' provenance.
-func escapeHistoryWithSessionProvenance(history []schema.Turn, divergenceTurn int, origins map[string]replay.SteeringOrigin) []schema.Turn {
-	inherited := steeringOriginBoundary(divergenceTurn, len(history))
+func escapeHistoryWithSessionProvenance(history []schema.Turn, divergenceTurn int, origins map[string]conversation.SteeringOrigin) []schema.Turn {
+	inherited := admission.SteeringOriginBoundary(divergenceTurn, len(history))
 	out := escapeNotesHistoryTurns(history[:inherited], nil)
 	return append(out, escapeNotesHistoryTurns(history[inherited:], origins)...)
 }

@@ -161,7 +161,7 @@ func TestAskUser_AnswerLinkSuccessiveQuestions(t *testing.T) {
 	sess, adapter := newDurableAdmissionAskSessionWithAdapter(t, SessionConfig{})
 	ctx := seedDurableAdmissionAsk(t, sess)
 	adapter.appendSteps(func(llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(askUserCall("ask2", askUserArgsValid()))
+		return agenttest.ToolCallResponse(agenttest.AskUserCall("ask2", agenttest.AskUserArgsValid()))
 	})
 	adapter.appendSteps(func(llm.Request) llm.Response { return agenttest.CommunicateResponse(true, "finished") })
 	adapter.appendSteps(func(llm.Request) llm.Response { return agenttest.CommunicateResponse(true, "unrelated finished") })

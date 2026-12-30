@@ -8,14 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/internal/model/replay"
-
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -265,7 +264,7 @@ func TestATurnABrokenEntryCutShortGoesOnByItself(t *testing.T) {
 // recordedCall matches the model's reply that holds the call id.
 func recordedCall(id string) func(schema.Turn) bool {
 	return func(turn schema.Turn) bool {
-		return turn.Kind == schema.TurnAssistant && slices.ContainsFunc(replay.AssistantToolCalls(turn.Message), func(call llm.ToolCallData) bool { return call.ID == id })
+		return turn.Kind == schema.TurnAssistant && slices.ContainsFunc(conversation.AssistantToolCalls(turn.Message), func(call llm.ToolCallData) bool { return call.ID == id })
 	}
 }
 
@@ -536,7 +535,7 @@ func TestATurnTheDiskCutShortKeepsItsRoundBudget(t *testing.T) {
 		r.served.settle(t, r.Session)
 		turns := transcriptTurnsOf(t, r.Session)
 		for _, turn := range turns {
-			if turn.Kind == schema.TurnAssistant && len(replay.AssistantToolCalls(turn.Message)) > 0 {
+			if turn.Kind == schema.TurnAssistant && len(conversation.AssistantToolCalls(turn.Message)) > 0 {
 				rounds++
 			}
 		}

@@ -243,6 +243,13 @@ func TestClientMutationHandlers_EmptyInputIsAJournaledRejection(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
 	setTestClientMutationActiveTurn(t, sess, "turn-1")
+	sess.cfg.MaxTurns = 1
+	if err := sess.clientMutations.Mutate(func(snap *mutationstore.Snapshot) error {
+		snap.AcceptedTurns = 1
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for name, call := range map[string]func(id string) error{
 		"queue": func(id string) error {
 			_, err := sess.AcceptClientMutationQueue(appwire.TurnQueueParams{ClientMutationID: id})

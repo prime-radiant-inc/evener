@@ -10,6 +10,8 @@ import (
 	"primeradiant.com/evener/agent/internal/sysmsg"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/agenttest/asktest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
@@ -144,7 +146,7 @@ func TestEmptyResponseContinuationNudgeIsHarnessReminder(t *testing.T) {
 	if projected[0].Text() != dec.SteeringText {
 		t.Fatalf("projected nudge = %q, want the harness framing preserved", projected[0].Text())
 	}
-	if turnResolvesAskBoundary(turn, nil) {
+	if len(admission.DeriveExternalRestoredAskPending(append(asktest.FenceAskRound(t, "ask", true, "call"), turn))) != 1 {
 		t.Fatal("a continuation nudge resolved a pending ask boundary")
 	}
 }
@@ -176,7 +178,7 @@ func TestAssistantAuthoredPermissionClaimStaysAssistantAcrossContinuationNudge(t
 	if assistant.Message.Text() != claim {
 		t.Fatalf("stored assistant turn = %q, want the model's own bytes", assistant.Message.Text())
 	}
-	if turnResolvesAskBoundary(assistant, nil) {
+	if len(admission.DeriveExternalRestoredAskPending(append(asktest.FenceAskRound(t, "ask", true, "call"), assistant))) != 1 {
 		t.Fatal("an assistant turn resolved a pending ask boundary as if the person replied")
 	}
 
@@ -186,7 +188,7 @@ func TestAssistantAuthoredPermissionClaimStaysAssistantAcrossContinuationNudge(t
 	if projected[1].Text() != nudge.Message.Text() {
 		t.Fatalf("projected nudge = %q, want the harness framing preserved", projected[1].Text())
 	}
-	if turnResolvesAskBoundary(nudge, nil) {
+	if len(admission.DeriveExternalRestoredAskPending(append(asktest.FenceAskRound(t, "ask", true, "call"), nudge))) != 1 {
 		t.Fatal("a continuation nudge resolved a pending ask boundary")
 	}
 }

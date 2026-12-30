@@ -151,7 +151,7 @@ func (s *Session) retirementLocalBlockersWithNaming(includeNaming bool) []Retire
 	if len(s.envWork) != 0 || len(s.disposeRetirement) != 0 || len(s.pendingReLock) != 0 {
 		blockers = append(blockers, RetirementBlocker{Category: "environment", SessionID: s.id})
 	}
-	if s.questions.hasPendingAskOrAnswer() {
+	if s.questions.HasPendingAskOrAnswer() {
 		blockers = append(blockers, RetirementBlocker{Category: "question", SessionID: s.id})
 	}
 	if includeNaming && s.naming.hasPendingAttempt() {

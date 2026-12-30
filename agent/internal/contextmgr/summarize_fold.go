@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/schema"
@@ -138,7 +139,7 @@ historyLoop:
 			// MaybeCompact and ForceCompact paths the checkpoint layer has
 			// already folded these turns, so their user messages arrive inside
 			// the checkpoint (a previous compaction) instead of here.
-			b.WriteString(helperEntry(inputEntryLabel(isAgentAuthoredByRecord(t)), truncate(escapeHelperText(t, t.Message.Text()), 5000)))
+			b.WriteString(helperEntry(inputEntryLabel(conversation.IsAgentAuthoredInput(t)), truncate(escapeHelperText(t, t.Message.Text()), 5000)))
 		case schema.TurnCheckpoint, schema.TurnSummary:
 			// A previous compaction is the only record of the conversation it
 			// folded. It gets up to a checkpoint's size, so a deterministic

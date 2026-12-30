@@ -120,7 +120,7 @@ func unfinishedInputRuns(snapshot *mutationstore.Snapshot) bool {
 		return true
 	}
 	for _, pending := range snapshot.PendingExecutions {
-		if isClaimableStartPending(pending) && !startParked(snapshot, pending) {
+		if isClaimableStartPending(pending) && !admission.StartParked(snapshot, pending) {
 			return true
 		}
 	}

@@ -109,6 +109,13 @@ func withEnvironmentSnapshot() sessionOpt {
 	return func(o *sessionOpts) { o.environmentSnapshot = true }
 }
 
+// newTestSession creates a minimal *Session backed by a no-op fakeAdapter.
+// Close is registered via t.Cleanup.
+func newTestSession(t *testing.T) *Session {
+	t.Helper()
+	return newSession(t, withConfig(minimalTestSessionConfig(t)))
+}
+
 // newSession builds a *Session for tests. The zero-option form yields the
 // canonical default: scripted "openai" and dedicated session-namer adapters, a
 // gpt-5.2 profile explicitly routed to the latter for fast-cheap calls, a fresh

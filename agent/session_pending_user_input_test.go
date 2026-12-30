@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -31,7 +32,7 @@ func TestQueuedInputRunsWhileAQuestionIsPending(t *testing.T) {
 	queueOneMutation(t, s, "cm-queued-under-ask", "never mind that, do this instead")
 
 	s.mu.Lock()
-	s.questions.replace([]askQuestion{{Header: "pick", Question: "which one?"}})
+	s.questions.Replace([]admission.AskQuestion{{Header: "pick", Question: "which one?"}})
 	s.syncIdleBlockedLocked()
 	s.mu.Unlock()
 
@@ -45,7 +46,7 @@ func TestQueuedInputRunsWhileAQuestionIsPending(t *testing.T) {
 	// Jesse's ruling: the user's message supersedes the question. Leaving the
 	// ask pending would show a question the daemon has already moved past.
 	s.mu.Lock()
-	pending := len(s.questions.pending)
+	pending := len(s.questions.Questions())
 	s.mu.Unlock()
 	if pending != 0 {
 		t.Fatalf("askPending = %d after the queued message ran, want it cleared", pending)
@@ -128,7 +129,7 @@ func TestSteeringIsDeliveredWhileAQuestionIsPending(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	s.questions.replace([]askQuestion{{Header: "pick", Question: "which one?"}})
+	s.questions.Replace([]admission.AskQuestion{{Header: "pick", Question: "which one?"}})
 	s.syncIdleBlockedLocked()
 	s.mu.Unlock()
 

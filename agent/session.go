@@ -872,7 +872,7 @@ type Session struct {
 	// questions owns the live pending ask_user set, the awaiting-answer pause,
 	// and the snapshot, identity, revision and hold decisions derived from
 	// them. Guarded by mu.
-	questions pendingQuestions
+	questions admission.PendingQuestions
 	// bootGeneration is the durable serving generation installed before input
 	// is served. Guarded by mu.
 	bootGeneration string
@@ -2240,13 +2240,13 @@ func (s *Session) AwaitingAnswer() bool {
 func (s *Session) AwaitingAnswerState() (bool, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.questions.awaitingAnswerState()
+	return s.questions.AwaitingAnswerState()
 }
 
 // syncIdleBlockedLocked updates the lock-free mirror of mu-guarded idle
 // blockers; callers hold mu.
 func (s *Session) syncIdleBlockedLocked() {
-	s.idleBlocked.Store(s.questions.blocksIdle() || len(s.pendingEscalations) > 0)
+	s.idleBlocked.Store(s.questions.BlocksIdle() || len(s.pendingEscalations) > 0)
 }
 
 func (s *Session) beginCommunicateRound() {

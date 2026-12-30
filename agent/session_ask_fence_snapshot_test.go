@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -57,7 +59,7 @@ func TestAskFenceSnapshotMetadataUsesFullLiveArguments(t *testing.T) {
 					option.(map[string]any)["description"] = questions[i].Options[j].Description
 				}
 			}
-			res := s.reg.ExecuteCall(context.WithValue(tripwireCtx(t), ctxToolCallID, "displayed-call"), s.env, askUserCall("displayed-call", input))
+			res := s.reg.ExecuteCall(context.WithValue(tripwireCtx(t), ctxToolCallID, "displayed-call"), s.env, agenttest.AskUserCall("displayed-call", input))
 			if res.IsError {
 				t.Fatalf("fixture invalid %+v", res)
 			}
@@ -83,11 +85,11 @@ func TestAskFenceSnapshotExhaustiveAndDisplayedLegacyHasNoBorrowedIdentity(t *te
 	s.SetBootGeneration("current")
 	composites := appwire.MaxPendingAskComposites + 1
 	s.mu.Lock()
-	s.questions.replace([]askQuestion{{Question: "first legacy"}})
+	s.questions.Replace([]admission.AskQuestion{{Question: "first legacy"}})
 	s.syncIdleBlockedLocked()
 	for i := range composites {
 		s.execution.turnID = fmt.Sprintf("turn-%d", i)
-		s.questions.appendCall([]askQuestion{{Question: "named"}}, []byte(`{"questions":[{"question":"named"}]}`), s.execution.turnID, fmt.Sprintf("call-%d", i))
+		s.questions.AppendCall([]admission.AskQuestion{{Question: "named"}}, []byte(`{"questions":[{"question":"named"}]}`), s.execution.turnID, fmt.Sprintf("call-%d", i))
 		s.syncIdleBlockedLocked()
 	}
 	s.mu.Unlock()

@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/mdfence"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/schema"
@@ -24,7 +25,7 @@ func TurnFrameEscape(t schema.Turn) func(string) string {
 	case schema.TurnSystem:
 		return sysmsg.EscapeAnswersMarker
 	case schema.TurnUserInput:
-		if !isAgentAuthoredByRecord(t) {
+		if !conversation.IsAgentAuthoredInput(t) {
 			return nil
 		}
 		return sysmsg.EscapeModelAuthoredFrames

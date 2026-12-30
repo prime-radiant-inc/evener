@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -127,7 +128,7 @@ func TestSessionHasWakeableWork(t *testing.T) {
 			want: true,
 			seed: func(_ *testing.T, s *Session) {
 				s.mu.Lock()
-				s.questions.pending = append(s.questions.pending, askQuestion{})
+				s.questions.Replace(append(s.questions.Questions(), admission.AskQuestion{}))
 				s.mu.Unlock()
 			},
 		},
