@@ -177,7 +177,7 @@ func TestSystemEventWireFixtures(t *testing.T) {
 		{
 			Case: "steer-loop-detected",
 			Note: "The failure-loop intervention (failureLoopIntervention).",
-			Item: steer(t, "steer-loop-detected", events.SteeringKindLoopDetected, failureLoopIntervention([]string{"shell:a", "shell:a", "shell:a"}, 3, "exit status 1")),
+			Item: steer(t, "steer-loop-detected", events.SteeringKindLoopDetected, failureLoopIntervention(turn.FailureLoop{Window: 3, Tools: []string{"shell"}, Excerpt: "exit status 1"})),
 		},
 		{
 			Case: "steer-provider-failure",

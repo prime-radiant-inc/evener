@@ -50,12 +50,11 @@ type turnRun struct {
 
 	accepted attemptResult
 
-	lastText      string
-	toolSigs      []string
-	toolSigFailed []bool
-	calls         []llm.ToolCallData
-	roundCtx      context.Context
-	progressed    bool
+	lastText   string
+	loops      turn.ToolLoops
+	calls      []llm.ToolCallData
+	roundCtx   context.Context
+	progressed bool
 }
 
 // attemptResult is the accepted model attempt a round owns: the profile and

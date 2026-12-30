@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
@@ -491,11 +492,10 @@ func TestPersistToolResults_VisionFailureCanceledBeforeInjectionRemovesOnlyOwned
 		close(hookEntered)
 		<-releaseHook
 	}})
-	var sigs []string
-	var failed []bool
+	var loops turn.ToolLoops
 	done := make(chan error, 1)
 	go func() {
-		_, err := sess.injectPostToolSteering(ctx, nil, nil, &sigs, &failed)
+		_, err := sess.injectPostToolSteering(ctx, nil, nil, &loops)
 		done <- err
 	}()
 	<-hookEntered
@@ -526,13 +526,12 @@ func TestPersistToolResults_VisionFailureInjectsOnceAndDoesNotReappearNextBounda
 	if err := sess.persistToolResults(context.Background(), []llm.ToolCallData{{ID: "c1", Name: "read_file"}}, []tool.ExecResult{{CallID: "c1", ToolName: "read_file", ImageData: []byte("png"), ImageMediaType: "image/png"}}); err != nil {
 		t.Fatalf("persistToolResults: %v", err)
 	}
-	var sigs []string
-	var failed []bool
-	if _, err := sess.injectPostToolSteering(context.Background(), nil, nil, &sigs, &failed); err != nil {
+	var loops turn.ToolLoops
+	if _, err := sess.injectPostToolSteering(context.Background(), nil, nil, &loops); err != nil {
 		t.Fatalf("injectPostToolSteering: %v", err)
 	}
 	// A later full boundary must not resurrect the consumed entry.
-	if _, err := sess.injectPostToolSteering(context.Background(), nil, nil, &sigs, &failed); err != nil {
+	if _, err := sess.injectPostToolSteering(context.Background(), nil, nil, &loops); err != nil {
 		t.Fatalf("subsequent injectPostToolSteering: %v", err)
 	}
 	sess.mu.Lock()

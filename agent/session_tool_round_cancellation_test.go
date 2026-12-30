@@ -13,7 +13,6 @@ import (
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/internal/shorthash"
 	"primeradiant.com/evener/llm"
 )
 
@@ -236,19 +235,19 @@ func TestNotifyStrategyAfterActionStopsOnCancellation(t *testing.T) {
 
 func TestPostToolSteeringStopsAtEachCancellationPoint(t *testing.T) {
 	loopCall := []llm.ToolCallData{{ID: "loop", Name: "tail_read", Arguments: []byte(`{}`)}}
-	loopSignature := "tail_read:" + shorthash.Sum([]byte(`{}`))
-	newLoopSession := func(t *testing.T) *Session {
+	newLoopSession := func(t *testing.T) (*Session, turn.ToolLoops) {
 		s := newToolRoundSession(t)
 		enabled := true
 		s.cfg.EnableLoopDetection = &enabled
 		s.cfg.LoopDetectionWindow = 2
-		return s
+		var loops turn.ToolLoops
+		loops.Observe(loopCall, nil, enabled, s.cfg.LoopDetectionWindow)
+		return s, loops
 	}
 
 	t.Run("loop warning is steered into history", func(t *testing.T) {
-		s := newLoopSession(t)
-		sigs, failed := []string{loopSignature}, []bool{false}
-		if _, err := s.injectPostToolSteering(context.Background(), loopCall, nil, &sigs, &failed); err != nil {
+		s, loops := newLoopSession(t)
+		if _, err := s.injectPostToolSteering(context.Background(), loopCall, nil, &loops); err != nil {
 			t.Fatal(err)
 		}
 		if s.loopDetectionCount == 0 {
@@ -261,12 +260,9 @@ func TestPostToolSteeringStopsAtEachCancellationPoint(t *testing.T) {
 	})
 
 	t.Run("canceled loop warning is not steered", func(t *testing.T) {
-		s := newLoopSession(t)
+		s, loops := newLoopSession(t)
 		before := len(sessionHistory(s))
-		// Both accumulators move together: injectPostToolSteering reads them as
-		// one window.
-		sigs, failed := []string{loopSignature}, []bool{false}
-		if _, err := s.injectPostToolSteering(canceledContext(), loopCall, nil, &sigs, &failed); !errors.Is(err, context.Canceled) {
+		if _, err := s.injectPostToolSteering(canceledContext(), loopCall, nil, &loops); !errors.Is(err, context.Canceled) {
 			t.Fatalf("loop warning cancellation = %v", err)
 		}
 		if after := len(sessionHistory(s)); after != before {
@@ -289,9 +285,8 @@ func TestPostToolSteeringStopsAtEachCancellationPoint(t *testing.T) {
 			s := newToolRoundSession(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			ctx = context.WithValue(ctx, sessionToolRoundHooksKey{}, tc.hooks(cancel))
-			var sigs []string
-			var failed []bool
-			if _, err := s.injectPostToolSteering(ctx, nil, nil, &sigs, &failed); !errors.Is(err, context.Canceled) {
+			var loops turn.ToolLoops
+			if _, err := s.injectPostToolSteering(ctx, nil, nil, &loops); !errors.Is(err, context.Canceled) {
 				t.Fatalf("injectPostToolSteering = %v, want cancellation", err)
 			}
 		})
@@ -301,9 +296,8 @@ func TestPostToolSteeringStopsAtEachCancellationPoint(t *testing.T) {
 		s := newToolRoundSession(t)
 		watchErr := errors.New("scripted watch drain failure")
 		ctx := context.WithValue(context.Background(), sessionToolRoundHooksKey{}, sessionToolRoundHooks{drainErr: watchErr})
-		var sigs []string
-		var failed []bool
-		if _, err := s.injectPostToolSteering(ctx, nil, nil, &sigs, &failed); !errors.Is(err, watchErr) {
+		var loops turn.ToolLoops
+		if _, err := s.injectPostToolSteering(ctx, nil, nil, &loops); !errors.Is(err, watchErr) {
 			t.Fatalf("watch drain error = %v", err)
 		}
 	})

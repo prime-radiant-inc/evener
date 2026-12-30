@@ -140,7 +140,7 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) turn.Roun
 		taskSeam:   taskResultsCompletedWithRemaining(results),
 	})
 
-	yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, run.calls, results, &run.toolSigs, &run.toolSigFailed)
+	yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, run.calls, results, &run.loops)
 	if steerErr != nil {
 		return turn.End("", steerErr)
 	}
