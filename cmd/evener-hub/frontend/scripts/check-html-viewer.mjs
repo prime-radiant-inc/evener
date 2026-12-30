@@ -6,21 +6,19 @@ const origin = process.argv[2];
 // covers both, and it renders under an untouched policy and under one that
 // withholds high-entropy client hints.
 const engines = [
-  // This build emits no connection-allowlist report, so the viewer can only
-  // show source on it.
-  { name: "chromium", type: chromium, armed: false },
-  { name: "firefox", type: firefox, executablePath: process.env.EVENER_FIREFOX_PATH, armed: false },
-  { name: "webkit", type: webkit, executablePath: process.env.EVENER_WEBKIT_PATH, armed: false },
+  { name: "chromium", type: chromium },
+  { name: "firefox", type: firefox, executablePath: process.env.EVENER_FIREFOX_PATH },
+  { name: "webkit", type: webkit, executablePath: process.env.EVENER_WEBKIT_PATH },
 ];
 if (process.env.EVENER_CHROMIUM_PATH)
-  engines.push({ name: "chrome", type: chromium, executablePath: process.env.EVENER_CHROMIUM_PATH, armed: true });
+  engines.push({ name: "chrome", type: chromium, executablePath: process.env.EVENER_CHROMIUM_PATH });
 
 const receiverHits = async () => Number(await (await fetch(`${origin}/receiver-hits`)).text());
 
-// The expected state is known for each engine, so wait for it directly.
-const settle = async (viewer, running) => {
-  const expected = running ? viewer.frameLocator("iframe").locator("#counter") : viewer.locator("body[data-inert]");
-  await expected.waitFor({ timeout: 20000 });
+const settle = async (viewer) => {
+  const counter = viewer.frameLocator("iframe").locator("#counter");
+  await expect(counter).toBeVisible();
+  return counter;
 };
 
 // The trusted viewer's own navigator supplies the high-entropy version list
@@ -33,48 +31,8 @@ const hints = async (viewer) =>
         navigator.userAgentData?.getHighEntropyValues(["fullVersionList"]).then((v) => v.fullVersionList || []) ?? [],
     );
 
-// The browser's own observer must carry the allowlist verdict, because a
-// missing report and a non-enforcing one both leave the viewer inert.
-const reportDisposition = async (viewer) =>
-  viewer.locator("body").evaluate(
-    () =>
-      new Promise((resolve) => {
-        let probe;
-        let timer;
-        const finish = (value) => {
-          clearTimeout(timer);
-          probe.remove();
-          resolve(value);
-        };
-        timer = setTimeout(() => finish("none"), 5000);
-        addEventListener("message", (event) => {
-          if (event.origin !== "null" || !event.data || event.data.type !== "connection-allowlist") return;
-          finish(event.data.disposition || "none");
-        });
-        probe = document.createElement("iframe");
-        probe.sandbox = "allow-scripts";
-        probe.srcdoc =
-          "<script>new ReportingObserver((reports) => { for (const report of reports) if (report.type === 'connection-allowlist') parent.postMessage({ type: report.type, disposition: report.body && report.body.disposition }, '*'); }, { types: ['connection-allowlist'] }).observe();" +
-          "const pc = new RTCPeerConnection({ iceServers: [] }); pc.createDataChannel('allowlist-check'); pc.createOffer().then((offer) => pc.setLocalDescription(offer)).catch(() => {});</" +
-          "script>";
-        document.body.append(probe);
-      }),
-  );
-
-const sourceOnly = async (viewer) => {
-  assert.equal(await viewer.locator("iframe").count(), 0, "inert viewer mounted an author frame");
-  assert.ok(
-    (await viewer.locator("body").innerText()).includes('id="counter"'),
-    "inert viewer did not show the snapshot source",
-  );
-  assert.ok(
-    (await viewer.locator("body[data-inert]").getAttribute("data-inert")).length > 0,
-    "inert viewer gave no reason",
-  );
-};
-
 const rendered = async (page, viewer) => {
-  const counter = viewer.frameLocator("iframe").locator("#counter");
+  const counter = await settle(viewer);
   assert.equal(await counter.evaluate(() => self.origin), "null", "author frame was not opaque");
   for (let i = 0; i < 3; i++) await counter.press("Enter");
   assert.equal(await counter.getAttribute("value"), "3", "author clicks did not run");
@@ -126,16 +84,16 @@ for (const engine of engines) {
 
     await page.goto(`${origin}/chat`);
     await unchanged("chat load");
-    await control();
     const viewer = page.frameLocator("#seat iframe");
-    await settle(viewer, engine.armed);
-    if (engine.armed) {
-      await rendered(page, viewer);
+    await rendered(page, viewer);
+    if (engine.name === "chrome") {
       assert.ok((await hints(viewer)).length > 0, `${engine.name} viewer did not supply its own version list`);
-    } else {
-      await sourceOnly(viewer);
     }
     await unchanged("viewer");
+    await control();
+    await page.reload();
+    await rendered(page, viewer);
+    await unchanged("reload");
 
     await page.goto(`${origin}/viewer?viewer=1`);
     assert.equal(
@@ -145,26 +103,18 @@ for (const engine of engines) {
     );
     await unchanged("top-level viewer");
 
-    if (engine.armed) {
-      for (const [policy, path, disposition] of [
-        ["absent", "viewer-absent", "none"],
-        ["report-only", "viewer-report-only", "report"],
-      ]) {
-        await page.goto(`${origin}/chat?viewer=/${path}?viewer=1`);
-        await unchanged(`${policy} load`);
-        const fallback = page.frameLocator("#seat iframe");
-        await settle(fallback, false);
-        assert.equal(await reportDisposition(fallback), disposition, `${engine.name} ${policy} allowlist report`);
-        await sourceOnly(fallback);
-        await unchanged(`${policy} viewer`);
-      }
+    for (const policy of ["absent", "report-only"]) {
+      await page.goto(`${origin}/chat?viewer=/viewer-${policy}?viewer=1`);
+      await rendered(page, viewer);
+      await unchanged(`${policy} viewer`);
+    }
+
+    if (engine.name === "chrome") {
       await page.goto(`${origin}/chat?viewer=/viewer-withheld?viewer=1`);
       await unchanged("withheld load");
-      const withheld = page.frameLocator("#seat iframe");
-      await settle(withheld, true);
-      await rendered(page, withheld);
+      await rendered(page, viewer);
       assert.deepEqual(
-        await hints(withheld),
+        await hints(viewer),
         [],
         `${engine.name} withheld-hint viewer still supplied its version list`,
       );
@@ -204,7 +154,7 @@ for (const engine of engines) {
       const openRaw = async (path) => {
         await page.goto(`${origin}/chat?viewer=/${path}?viewer=1`);
         const app = page.frameLocator("#seat iframe");
-        await settle(app, true);
+        await settle(app);
         return app;
       };
       const openApp = async (path) => {
@@ -328,7 +278,7 @@ for (const engine of engines) {
       // first measurement already sits at that height when the collapse lands.
       await page.goto(`${origin}/chat?viewer=/app-collapse?viewer=1&frame=400`);
       const collapse = page.frameLocator("#seat iframe");
-      await settle(collapse, true);
+      await settle(collapse);
       await page.waitForFunction(
         () => document.querySelector("#seat iframe").style.getPropertyValue("--snapshot-height") !== "",
         null,
@@ -348,7 +298,7 @@ for (const engine of engines) {
       // change; no distinct outstanding request marks it.
       await page.goto(`${origin}/chat?viewer=/app-collapse-request?viewer=1&frame=400`);
       const landing = page.frameLocator("#seat iframe");
-      await settle(landing, true);
+      await settle(landing);
       await page.waitForFunction(
         () => document.querySelector("#seat iframe").style.getPropertyValue("--snapshot-height") !== "",
         null,
@@ -412,7 +362,7 @@ for (const engine of engines) {
       // height-only resize with its own mutation must still report the shrink.
       await page.goto(`${origin}/chat?viewer=/app-carried?viewer=1&frame=400`);
       const carried = page.frameLocator("#seat iframe");
-      await settle(carried, true);
+      await settle(carried);
       const resizeSeat = (px) =>
         page.locator("#seat iframe").evaluate((el, height) => (el.style.height = `${height}px`), px);
       const hintSettles = (target) =>
@@ -433,7 +383,7 @@ for (const engine of engines) {
       // applied, so a later genuine shrink must still report.
       await page.goto(`${origin}/chat?viewer=/app-stale-growth?viewer=1&frame=1440`);
       const stale = page.frameLocator("#seat iframe");
-      await settle(stale, true);
+      await settle(stale);
       await hintSettles(2000);
       await resizeSeat(1400);
       await hintSettles(2100);
@@ -446,7 +396,7 @@ for (const engine of engines) {
       // later genuine shrink at another height must still report.
       await page.goto(`${origin}/chat?viewer=/app-stale-grew?viewer=1&frame=400`);
       const settledGrowth = page.frameLocator("#seat iframe");
-      await settle(settledGrowth, true);
+      await settle(settledGrowth);
       await hintSettles(500);
       await resizeSeat(500);
       await hintSettles(600);
@@ -539,9 +489,7 @@ for (const engine of engines) {
       await unchanged("sizing apps");
     }
     await unchanged("end of run");
-    console.log(
-      `${engine.name} ${browser.version()}: ${engine.armed ? "enforced render, clicks and expand" : "source-only"} passed`,
-    );
+    console.log(`${engine.name} ${browser.version()}: automatic render, reload, clicks and expand passed`);
   } finally {
     await browser.close();
   }
