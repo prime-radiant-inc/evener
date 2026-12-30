@@ -1997,6 +1997,7 @@ test.each([
   [".", ">", "Period", "Period"],
   ["/", "?", "Slash", "Slash"],
   ["с", "С", "KeyC", "с"],
+  ["ä", "Ä", "Quote", "ä"],
   ["é", "2", "Digit2", "Digit2", "2"],
 ])(
   "hardware Ctrl + %s then tapped Shift saves and dispatches the shifted key",
@@ -2033,3 +2034,22 @@ test.each([
     }
   },
 );
+
+test("removing Ctrl from a captured AZERTY question mark still checks the Help shortcut", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  try {
+    const client = await wireEditableClient();
+    const user = userEvent.setup();
+    renderEditor();
+    const box = await enterCapture("Focus the composer");
+    fireEvent.keyDown(box, { key: "?", code: "KeyM", ctrlKey: true, shiftKey: true });
+    await user.click(screen.getByRole("button", { name: "Ctrl" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(patchCallsOf(client)).toHaveLength(0);
+    expect(keysOf(box)).toEqual(["Shift", "?"]);
+    const message = await within(rowFor("Focus the composer")).findByRole("alert");
+    expect(message.textContent).toContain("already runs");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

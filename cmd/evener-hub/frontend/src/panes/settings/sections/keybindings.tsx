@@ -164,6 +164,12 @@ function replacementRules(actionId: string, chord: string | null | undefined): O
   return [...rest, { action: actionId, chord }];
 }
 
+interface CapturedKey {
+  value: string;
+  code?: string;
+  shifted?: boolean;
+}
+
 interface CaptureBoxProps {
   title: string;
   active: boolean;
@@ -202,14 +208,14 @@ function isShortcutNavigation(target: EventTarget | null): boolean {
  * change the chord, cancel and re-capture. */
 function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
   const [held, setHeld] = useState<string[]>([]);
-  const [captured, setCaptured] = useState<(Chord & { physicalKey?: string }) | null>(null);
+  const [capturedKey, setCapturedKey] = useState<CapturedKey | null>(null);
   const [error, setError] = useState<string | null>(null);
   const writable = useKeybindingsStore(canWriteOverrides);
   const boxRef = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLFieldSetElement>(null);
   const touch = useMediaQuery("(any-pointer: coarse)");
   const [saving, setSaving] = useState(false);
-  const [selectedModifiers, setSelectedModifiers] = useState<string[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
   // The document the box lives in: a Settings pane moved to a Dockview popout
   // keeps its own document, and the dismissal below must follow the box there.
   const ownerDocument = usePaneDocument();
@@ -295,6 +301,14 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
     },
   });
 
+  // Only a change in Shift needs the physical key. Otherwise the recorded
+  // character still matches the layout and must participate in conflict checks.
+  const key =
+    capturedKey?.code && capturedKey.shifted !== selected.includes("Shift")
+      ? capturedKey.code
+      : (capturedKey?.value ?? "");
+  const captured: Chord | null = key ? { key, modifiers: selected, optionalModifiers: [] } : null;
+
   function save() {
     if (savingRef.current || !captured || !canWriteOverrides(keybindingsStore.getState())) return;
     savingRef.current = true;
@@ -306,18 +320,18 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
     });
   }
 
-  const selectedKey = typeof captured?.key === "string" ? captured.physicalKey || captured.key : "";
-  const selected = captured?.modifiers ?? selectedModifiers;
   const availableKeys = selected.length
     ? KEY_OPTIONS
     : KEY_OPTIONS.filter(({ value }) => value !== "Escape" && value !== "Enter");
-  function chooseKey(key: string, modifiers: string[]) {
+  const selectedKey = availableKeys.find((option) => option.value === capturedKey?.code)?.value ?? key;
+  function chooseKey(choice: CapturedKey | null, modifiers: string[]) {
     setError(null);
-    setSelectedModifiers(modifiers);
+    setSelected(modifiers);
     // Removing the last modifier also removes an Enter/Escape assignment:
     // unmodified, those are the recorder's own Save and Cancel controls.
-    const allowed = key && (modifiers.length > 0 || (key !== "Escape" && key !== "Enter"));
-    setCaptured(allowed ? { key, modifiers, optionalModifiers: [] } : null);
+    const value = choice?.value;
+    const allowed = value && (modifiers.length > 0 || (value !== "Escape" && value !== "Enter"));
+    setCapturedKey(allowed ? choice : null);
   }
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
@@ -349,7 +363,6 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
     // The recorded chord stands: further non-modifier presses are consumed
     // (preventDefault/stopPropagation above) but do NOT overwrite it.
     if (captured !== null) return;
-    setError(null);
     // ASCII letters normalize to uppercase: KeyboardEvent.key for a
     // mod chord arrives lowercase ("p" for Ctrl+P) while the default map
     // writes letters uppercase, and tinykeys matches case-insensitively, so
@@ -358,15 +371,17 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
     // purpose: String.toUpperCase can CHANGE LENGTH on non-ASCII input
     // ("ß".toUpperCase() === "SS"), which would corrupt the chord.
     const key = /^[a-z]$/.test(event.key) ? event.key.toUpperCase() : event.key;
-    // The picker edits modifiers without a new keydown. Keep letter keys
-    // layout-relative, but retain Digit2 when Shift changes AZERTY é to 2.
-    const letterKey = /^Key[A-Z]$/.test(event.code) && /\p{L}/u.test(key);
-    setCaptured({
+    // German ä stays a letter even on Quote. On the AZERTY digit row,
+    // however, Shift changes é to 2 rather than É.
+    const letter = /\p{L}/u.test(key) && !/^Digit[0-9]$/.test(event.code);
+    chooseKey(
+      {
+        value: CAPTURE_KEY_NAMES[key] ?? key,
+        code: key.length === 1 && !letter ? event.code : undefined,
+        shifted: event.shiftKey,
+      },
       modifiers,
-      optionalModifiers: [],
-      key: CAPTURE_KEY_NAMES[key] ?? key,
-      physicalKey: key.length === 1 && !letterKey ? event.code : undefined,
-    });
+    );
   }
 
   function handleKeyUp(event: ReactKeyboardEvent<HTMLDivElement>): void {
@@ -436,7 +451,7 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
                 aria-pressed={selected.includes(modifier)}
                 onClick={() =>
                   chooseKey(
-                    selectedKey,
+                    capturedKey,
                     MODIFIERS.filter((m) => (m === modifier ? !selected.includes(m) : selected.includes(m))),
                   )
                 }
@@ -454,7 +469,7 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
                 ? [...availableKeys, { value: selectedKey, label: selectedKey }]
                 : availableKeys
             }
-            onChange={(event) => chooseKey(event.target.value, selected)}
+            onChange={(event) => chooseKey({ value: event.target.value }, selected)}
           />
         </div>
       )}
