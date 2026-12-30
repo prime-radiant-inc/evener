@@ -49,7 +49,7 @@ func TestWatchInspectResultsCarryNote(t *testing.T) {
 	const note = "check; events: [communicate]"
 	live := Snapshot{
 		ID: "watch_a1", Source: "self", CreatedAt: time.Unix(100, 1).UTC(),
-		Condition: Condition{OutputMatch: "ready", Events: []string{"assistant.tool"}, Note: note},
+		OutputMatch: "ready", Events: []string{"assistant.tool"}, Note: note,
 	}
 	detached := Snapshot{ID: "watch_a2", Target: "job_a", Detached: true}
 	ended := History{
@@ -68,7 +68,7 @@ func TestWatchInspectResultsCarryNote(t *testing.T) {
 func TestWatchCadencesCarryEventEveryAndFilter(t *testing.T) {
 	t.Parallel()
 	filter := &EventFilter{ToolName: "Bash", Status: "error"}
-	s := Snapshot{Condition: Condition{Events: []string{"assistant.tool"}, TriggerEvery: 3, EventFilter: filter}}
+	s := Snapshot{Events: []string{"assistant.tool"}, TriggerEvery: 3, EventFilter: filter}
 	throttled := Cadence{Kind: "events", Every: 3, Filter: "tool_name=" + filter.ToolName + ", status=" + filter.Status}
 	checkCadences(t, s, throttled)
 
@@ -80,7 +80,7 @@ func TestWatchCadencesCarryEventEveryAndFilter(t *testing.T) {
 		t.Fatalf("condition %q has fields %q, want %q", summary, fields, want)
 	}
 
-	checkCadences(t, Snapshot{Condition: Condition{Events: s.Events}}, Cadence{Kind: "events"})
+	checkCadences(t, Snapshot{Events: s.Events}, Cadence{Kind: "events"})
 	wildcard := Condition{WildcardEvents: true, EventFilter: &EventFilter{ToolName: "Bash"}}
 	checkCadences(t, Snapshot{Condition: wildcard}, Cadence{Kind: "events"})
 }
@@ -91,7 +91,7 @@ func projectionAt(seconds int) time.Time {
 
 func timerSnapshot(seconds int, oneShot bool) Snapshot {
 	return Snapshot{
-		Condition: Condition{Timer: true, TimerSeconds: seconds, OneShot: oneShot, ProgressIntervalMS: seconds * 1000},
+		Timer: true, TimerSeconds: seconds, OneShot: oneShot, ProgressIntervalMS: seconds * 1000,
 		CreatedAt: projectionAt(0),
 	}
 }
@@ -115,10 +115,10 @@ func TestWatchCadencesDeriveNextFireForClockCadencesOnly(t *testing.T) {
 	checkCadences(t, every, Cadence{Kind: "every", Seconds: 300, DerivedNextFireAt: projectionAt(300).Format(time.RFC3339Nano)})
 	every.Clock.lastClockFire = projectionAt(600)
 	checkCadences(t, every, Cadence{Kind: "every", Seconds: 300, DerivedNextFireAt: projectionAt(900).Format(time.RFC3339Nano)})
-	checkCadences(t, Snapshot{Condition: Condition{OutputMatch: "ready"}}, Cadence{Kind: "output"})
-	checkCadences(t, Snapshot{Condition: Condition{WildcardEvents: true}}, Cadence{Kind: "events"})
+	checkCadences(t, Snapshot{OutputMatch: "ready"}, Cadence{Kind: "output"})
+	checkCadences(t, Snapshot{WildcardEvents: true}, Cadence{Kind: "events"})
 
-	progress := Snapshot{Condition: Condition{ProgressIntervalMS: 1_000}, CreatedAt: projectionAt(0), Clock: Clock{lastClockFire: projectionAt(2)}}
+	progress := Snapshot{ProgressIntervalMS: 1_000, CreatedAt: projectionAt(0), Clock: Clock{lastClockFire: projectionAt(2)}}
 	checkCadences(t, progress, Cadence{Kind: "progress", Seconds: 1, DerivedNextFireAt: projectionAt(3).Format(time.RFC3339Nano)})
 	// An output delivery after the last tick cannot advance that clock.
 	progress.OutputMatch = "ready"

@@ -40,7 +40,7 @@ func holdOwnerLock(t *testing.T, dir, id string) func() {
 	return release
 }
 
-func checkOwner(t *testing.T, probe OwnerProbe, marker Marker, want ownerLiveness, withhold bool) {
+func checkOwner(t *testing.T, probe OwnerProbe, marker Marker, want OwnerLiveness, withhold bool) {
 	t.Helper()
 	if got := probe.Liveness(marker); got != want {
 		t.Errorf("reported liveness = %v, want %v", got, want)

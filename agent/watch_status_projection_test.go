@@ -464,11 +464,11 @@ func TestFormatWatchStatusesIsPureAndOrdersRows(t *testing.T) {
 
 	jobWatch := watch.Snapshot{
 		ID: "watch_a", Source: "job_1", Target: "job_1",
-		Condition: watch.Condition{OutputMatch: "ready"}, CreatedAt: created,
+		OutputMatch: "ready", CreatedAt: created,
 	}
 	timerWatch := watch.Snapshot{
 		ID: "watch_b", Source: "self", Target: watch.Caller,
-		Condition: watch.Condition{Timer: true, TimerSeconds: 300, ProgressIntervalMS: 300000},
+		Timer: true, TimerSeconds: 300, ProgressIntervalMS: 300000,
 		CreatedAt: created, Accounting: watchAccounting(2, firstFire, secondFire),
 	}
 

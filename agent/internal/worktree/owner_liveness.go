@@ -17,16 +17,17 @@ type OwnerProbe struct {
 	RendezvousDir string
 }
 
-type ownerLiveness int
+// OwnerLiveness describes the evidence reported when a sweep skips a locked lane.
+type OwnerLiveness int
 
 const (
-	ownerUnknown ownerLiveness = iota
+	ownerUnknown OwnerLiveness = iota
 	ownerLive
 	ownerDeadLooking
 )
 
 // String renders the model-facing sweep skip reason token.
-func (l ownerLiveness) String() string {
+func (l OwnerLiveness) String() string {
 	switch l {
 	case ownerLive:
 		return "owner-live"
@@ -40,7 +41,7 @@ func (l ownerLiveness) String() string {
 // Liveness reports on the tree hosting the marker's parent session. A free
 // livelock can also mean an idle, resumable root, so a dead-looking report
 // never authorizes collection or unlocking.
-func (p OwnerProbe) Liveness(m Marker) ownerLiveness {
+func (p OwnerProbe) Liveness(m Marker) OwnerLiveness {
 	verdict, _ := p.livenessDetail(m)
 	return verdict
 }
@@ -67,7 +68,7 @@ func (p OwnerProbe) ParentMayBeLive(m Marker) bool {
 // Live doubt is narrower than an unknown report: an attributed process is
 // alive but its identity cannot be verified. It blocks orphan release and a
 // dead-looking report, but cannot overrule positive evidence of liveness.
-func (p OwnerProbe) livenessDetail(m Marker) (verdict ownerLiveness, liveDoubt bool) {
+func (p OwnerProbe) livenessDetail(m Marker) (verdict OwnerLiveness, liveDoubt bool) {
 	root, ok := p.treeRoot(m.SessionID)
 	if !ok {
 		return ownerUnknown, false
