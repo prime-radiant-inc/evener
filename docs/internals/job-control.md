@@ -1602,7 +1602,7 @@ the parent's jobs. An ordinary local ref cannot address a remote store.
    abbreviating jobs from one session. Use the complete ID for lookup.
    The parser rejects older shapes. It never searches for a replacement
    ID or migrates stored jobs.
-2. [Find the owner's journal](../../agent/job_transcript_read.go) at
+2. [Find the owner's journal](../../agent/internal/jobview/local_lookup.go) at
    `<state-dir>/sessions/<owner>/jobs.jsonl`. Fold the journal and
    verify the exact ID and owner. A match in the current project wins.
    A forwarded event elsewhere cannot stand in for the owner's record.
@@ -1620,9 +1620,11 @@ the parent's jobs. An ordinary local ref cannot address a remote store.
    identity. Keep the state root trusted. The file checks do not isolate
    processes running under the same account.
 
-The [reader](../../agent/session_tools_transcript.go) flushes pending
-output metadata for a live owner in the same process tree. For another
-process it can see only the published window. The journal reader
+Before resolving the [retained log](../../agent/internal/jobview/retained.go),
+the [transcript tool](../../agent/internal/transcripttool/job.go) asks the
+[live owner](../../agent/session_tools_transcript.go) to flush pending output
+metadata. For a job in another process, the reader sees only the published
+window. The journal reader
 tolerates an incomplete last line without repairing it. For terminal
 jobs, the published total must agree with `output_bytes`. A snapshot
 read that reports a concurrent change reopens once. A second change can
