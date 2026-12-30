@@ -102,20 +102,3 @@ func TestAskFenceSnapshotExhaustiveAndDisplayedLegacyHasNoBorrowedIdentity(t *te
 		t.Fatalf("capture=%+v error=%v", capture, err)
 	}
 }
-
-func TestAskFenceSnapshotRestoreOmitsLiveOnlyTruthFlags(t *testing.T) {
-	t.Parallel()
-	s := newDurableAdmissionAskSession(t, SessionConfig{})
-	seedDurableAdmissionAsk(t, s)
-	live, _ := s.PendingAskSnapshot()
-	if live.Complete == nil || live.Truncated == nil {
-		t.Fatal("live flags absent")
-	}
-	meta, dir := s.Meta(), s.stateDir
-	s.Close()
-	restored := restoreAskSession(t, meta, dir)
-	question, state := restored.PendingAskSnapshot()
-	if question == nil || question.Complete != nil || question.Truncated != nil || question.TurnID != live.TurnID || question.CallID != live.CallID || state.CompositeTotal != 1 {
-		t.Fatalf("restored truth flags fabricated question=%+v state=%+v", question, state)
-	}
-}

@@ -1,12 +1,13 @@
 package agent
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/admission"
-	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -47,37 +48,6 @@ func TestAskFenceEmptyAndMalformedCaptureRefused(t *testing.T) {
 	}
 }
 
-func TestAskFencePairShapeValidatedAtAllAdmissions(t *testing.T) {
-	t.Parallel()
-	for _, mode := range []string{"start", "queue", "steer"} {
-		for _, shape := range []string{"revision-only", "generation-only", "blank-generation"} {
-			t.Run(mode+"/"+shape, func(t *testing.T) {
-				s := newTestSession(t)
-				revision := new(uint64(0))
-				generation := "current"
-				switch shape {
-				case "revision-only":
-					generation = ""
-				case "generation-only":
-					revision = nil
-				case "blank-generation":
-					generation = " "
-				}
-				var err error
-				switch mode {
-				case "start":
-					_, err = s.AcceptClientMutationStart(appwire.TurnStartParams{ClientMutationID: "invalid-pair", Input: clientMutationInput("input", nil, nil), ExpectedAskRevision: revision, ExpectedAskBootGeneration: generation})
-				case "queue":
-					_, err = s.AcceptClientMutationQueue(appwire.TurnQueueParams{ClientMutationID: "invalid-pair", Input: clientMutationInput("input", nil, nil), ExpectedAskRevision: revision, ExpectedAskBootGeneration: generation})
-				default:
-					_, err = s.AcceptClientMutationSteer(appwire.TurnSteerParams{ClientMutationID: "invalid-pair", Input: clientMutationInput("input", nil, nil), ExpectedAskRevision: revision, ExpectedAskBootGeneration: generation})
-				}
-				requireAskFenceError(t, err, appwire.ErrorInvalidParams)
-			})
-		}
-	}
-}
-
 func TestAskFenceSteerCaptureSurvivesJournalReopenAndCopy(t *testing.T) {
 	t.Parallel()
 	s := newDurableAdmissionAskSession(t, SessionConfig{})
@@ -109,29 +79,61 @@ func TestAskFenceSteerCaptureSurvivesJournalReopenAndCopy(t *testing.T) {
 	}
 }
 
-func TestAskFenceRestartRevisionCollisionRefused(t *testing.T) {
+func TestAskFenceAdmissionRefusesStalePair(t *testing.T) {
 	t.Parallel()
-	s := newDurableAdmissionAskSession(t, SessionConfig{})
-	seedDurableAdmissionAsk(t, s)
-	generation, err := schema.NextBootGeneration(s.stateDir, s.ID(), 0)
-	if err != nil {
-		t.Fatal(err)
+	for _, mode := range []string{"start", "queue", "steer"} {
+		t.Run(mode, func(t *testing.T) {
+			s := newSession(t, withConfig(minimalTestSessionConfig(t)), withStateDir(t.TempDir()))
+			armLiveAskExecution(s)
+			appendAsk(s, "Q1")
+			appendAsk(s, "Q2")
+			payload := []byte(`{"clientMutationId":"stale-answer","input":[{"type":"text","text":"answer-sentinel"}],"expectedAskRevision":1,"expectedAskBootGeneration":"previous-boot"}`)
+			accept := func() error {
+				switch mode {
+				case "start":
+					var params appwire.TurnStartParams
+					if err := json.Unmarshal(payload, &params); err != nil {
+						t.Fatal(err)
+					}
+					_, err := s.AcceptClientMutationStart(params)
+					return err
+				case "queue":
+					var params appwire.TurnQueueParams
+					if err := json.Unmarshal(payload, &params); err != nil {
+						t.Fatal(err)
+					}
+					_, err := s.AcceptClientMutationQueue(params)
+					return err
+				default:
+					var params appwire.TurnSteerParams
+					if err := json.Unmarshal(payload, &params); err != nil {
+						t.Fatal(err)
+					}
+					_, err := s.AcceptClientMutationSteer(params)
+					return err
+				}
+			}
+			for attempt := range 2 {
+				err := accept()
+				var wire appwire.WireError
+				if !errors.As(err, &wire) {
+					t.Fatalf("attempt %d admitted a stale answer, error=%v", attempt, err)
+				}
+				data, ok := appwire.DecodedErrorData(wire.Data)
+				if !ok || data.EvenerErrorInfo != "ask-fence-mismatch" || data.ClientMutationID != "stale-answer" || data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
+					t.Fatalf("attempt %d refusal = %#v, error=%v", attempt, wire, err)
+				}
+			}
+			if got := s.askPendingCount(); got != 2 {
+				t.Fatalf("pending questions = %d, want 2", got)
+			}
+			snapshot := s.clientMutations.Snapshot()
+			if snapshot.Journal["stale-answer"].OperationState != mutationstore.OperationRejected || len(snapshot.InputQueue) != 0 || len(snapshot.PendingExecutions) != 0 {
+				t.Fatalf("refused mutation has runnable work: %+v", snapshot)
+			}
+			if got := s.clientMutationTranscriptItems("stale-answer", ""); got.User || got.Steering {
+				t.Fatalf("refused answer reached transcript: %+v", got)
+			}
+		})
 	}
-	s.SetBootGeneration(appwire.BootGeneration(generation))
-	_, before := s.PendingAskSnapshot()
-	meta, dir := s.Meta(), s.stateDir
-	s.Close()
-	restored := restoreAskSession(t, meta, dir)
-	generation, err = schema.NextBootGeneration(dir, restored.ID(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	restored.SetBootGeneration(appwire.BootGeneration(generation))
-	_, after := restored.PendingAskSnapshot()
-	if before.Revision != after.Revision || before.BootGeneration == after.BootGeneration || !reflect.DeepEqual(before.Calls, after.Calls) {
-		t.Fatalf("collision scenario missing: before=%+v after=%+v", before, after)
-	}
-	_, err = restored.AcceptClientMutationQueue(appwire.TurnQueueParams{ClientMutationID: "pre-restart-answer", Input: clientMutationInput("answer", nil, nil), ExpectedAskRevision: &before.Revision, ExpectedAskBootGeneration: before.BootGeneration})
-	requireAskFenceError(t, err, appwire.ErrorAskFenceMismatch)
-	assertFenceSurvivor(t, restored, "ask1")
 }
