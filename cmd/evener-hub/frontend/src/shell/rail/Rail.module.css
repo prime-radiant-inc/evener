@@ -36,10 +36,6 @@
   border-right: 1px solid transparent;
 }
 
-.rail[data-sidebar-rail] {
-  background: var(--paper);
-}
-
 /* Below 900px either the drawer or the tablet board frames the Rail.
  * Fill that width and leave the border and the cast to its host. */
 @media (max-width: 899px),
