@@ -41,10 +41,9 @@ linters:
           - pkg: server
             rules:
               json: camel
+          # The module root also matches internal/model/replay. The path
+          # exclusion below restricts this rule to the voice payload files.
           - pkg: agent
-            rules:
-              json: camel
-          - pkg: replay
             rules:
               json: camel
           - pkg: cmd/evener-hub
