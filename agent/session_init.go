@@ -283,6 +283,13 @@ func (s *Session) createNewTranscript(hdr transcript.Header) (*transcript.Writer
 func (s *Session) installContextStrategy() error {
 	if percent := s.cfg.CompactAtPercent; percent > 0 {
 		s.contextMgr.SetExplicitCompactAt(float64(percent) / 100)
+		// Both the session percent and the model row are set and differ: the
+		// lower one wins, and the session says so once at startup instead of
+		// dropping the loser silently (issue #9362). It buffers until
+		// SESSION_START like every other construction-time diagnostic.
+		if override, ok := s.contextMgr.CompactionOverrideFor(s.profile); ok {
+			s.pendingCompactionWarnings = append(s.pendingCompactionWarnings, override.Warning())
+		}
 	}
 	contextmgr.ApplyThresholdScale(s.contextMgr, s.cfg.testOnly.compactionThresholdScale)
 	s.contextMgr.OnCompactionTurn = s.handleCompactionTurn

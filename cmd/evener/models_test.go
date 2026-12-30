@@ -360,4 +360,10 @@ func TestModelsCompactionThreshold(t *testing.T) {
 	if prov["CompactionThreshold"] != "config/row" {
 		t.Fatalf("inspect provenance.CompactionThreshold = %v, want config/row", prov["CompactionThreshold"])
 	}
+	// A session-level compact_at_percent can undercut the row, so inspect says
+	// so next to it (issue #9362).
+	note, _ := out["compaction_threshold_note"].(string)
+	if !strings.Contains(note, "compact_at_percent") || !strings.Contains(note, "override") {
+		t.Fatalf("inspect compaction_threshold_note = %q, want it to name compact_at_percent as able to override the row", note)
+	}
 }

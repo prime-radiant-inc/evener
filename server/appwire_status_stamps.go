@@ -104,12 +104,13 @@ func (s *Server) metersLocked() appwire.ThreadMeters {
 	context := s.appEnvelope.ContextMetrics
 	usage := s.appEnvelope.Usage
 	return appwire.ThreadMeters{
-		ContextPressure:     s.appEnvelope.ContextPressure,
-		ContextUsed:         context.Used,
-		ContextWindow:       context.Window,
-		ContextAssumed:      context.Assumed,
-		CompactionThreshold: context.CompactionThreshold,
-		Usage:               usage,
+		ContextPressure:           s.appEnvelope.ContextPressure,
+		ContextUsed:               context.Used,
+		ContextWindow:             context.Window,
+		ContextAssumed:            context.Assumed,
+		CompactionThreshold:       context.CompactionThreshold,
+		CompactionThresholdSource: context.CompactionThresholdSource,
+		Usage:                     usage,
 		// Usage accrued on the committed model; an advertised pick that
 		// has not applied must not reprice it.
 		Cost:                appwire.EstimateCost(s.costFor(s.status.CommittedProfile+"/"+s.status.CommittedModel), usage),

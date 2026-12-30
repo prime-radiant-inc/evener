@@ -58,16 +58,19 @@ func (cm *Manager) EstimateStatusForHistory(history []schema.Turn, historyLen, s
 		return schema.ContextMetrics{}, 0, prof, false
 	}
 	compactionThreshold := 0
+	compactionSource := ""
 	if prof.CompactionThreshold() > 0 {
 		th := cm.thresholdsFor(prof)
 		compactionThreshold = int(math.Round(th.checkpoint * float64(window)))
+		compactionSource = cm.CompactionThresholdSourceFor(prof)
 	}
 	return schema.ContextMetrics{
-		Used:                used,
-		Window:              window,
-		Remaining:           max(window-used, 0),
-		Assumed:             assumed,
-		CompactionThreshold: compactionThreshold,
+		Used:                      used,
+		Window:                    window,
+		Remaining:                 max(window-used, 0),
+		Assumed:                   assumed,
+		CompactionThreshold:       compactionThreshold,
+		CompactionThresholdSource: compactionSource,
 	}, pressureOf(used, window), prof, true
 }
 

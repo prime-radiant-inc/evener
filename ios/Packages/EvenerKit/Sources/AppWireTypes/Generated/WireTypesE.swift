@@ -1533,6 +1533,10 @@ public struct EvenerThread: Codable, Hashable, Sendable {
     public var contextRemaining: Int
     public var contextAssumed: Bool
     public var compactionThreshold: Int
+    /// CompactionThresholdSource says which setting compactionThreshold came
+    /// from: "session" (compact_at_percent) or "model row"
+    /// (compaction_threshold), or empty when no threshold is reported.
+    public var compactionThresholdSource: String
     public var capabilities: ThreadCapabilities
     public var diagnostics: EvenerDiagnostics?
     /// ContextWindowSource says where contextWindow came from: "live",
@@ -1783,6 +1787,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         contextRemaining: Int = 0,
         contextAssumed: Bool = false,
         compactionThreshold: Int = 0,
+        compactionThresholdSource: String = "",
         capabilities: ThreadCapabilities = ThreadCapabilities(),
         diagnostics: EvenerDiagnostics? = nil,
         contextWindowSource: String = "",
@@ -1852,6 +1857,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         self.contextRemaining = contextRemaining
         self.contextAssumed = contextAssumed
         self.compactionThreshold = compactionThreshold
+        self.compactionThresholdSource = compactionThresholdSource
         self.capabilities = capabilities
         self.diagnostics = diagnostics
         self.contextWindowSource = contextWindowSource
@@ -1923,6 +1929,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         case contextRemaining
         case contextAssumed
         case compactionThreshold
+        case compactionThresholdSource
         case capabilities
         case diagnostics
         case contextWindowSource
@@ -1999,6 +2006,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         self.contextRemaining = try container.decodeIfPresent(Int.self, forKey: .contextRemaining) ?? 0
         self.contextAssumed = try container.decodeIfPresent(Bool.self, forKey: .contextAssumed) ?? false
         self.compactionThreshold = try container.decodeIfPresent(Int.self, forKey: .compactionThreshold) ?? 0
+        self.compactionThresholdSource = try container.decodeIfPresent(String.self, forKey: .compactionThresholdSource) ?? ""
         self.capabilities = try container.decodeIfPresent(ThreadCapabilities.self, forKey: .capabilities) ?? ThreadCapabilities()
         self.diagnostics = try container.decodeIfPresent(EvenerDiagnostics.self, forKey: .diagnostics)
         self.contextWindowSource = try container.decodeIfPresent(String.self, forKey: .contextWindowSource) ?? ""
@@ -2118,6 +2126,9 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         }
         if self.compactionThreshold != 0 {
             try container.encode(self.compactionThreshold, forKey: .compactionThreshold)
+        }
+        if !self.compactionThresholdSource.isEmpty {
+            try container.encode(self.compactionThresholdSource, forKey: .compactionThresholdSource)
         }
         try container.encode(self.capabilities, forKey: .capabilities)
         try container.encodeIfPresent(self.diagnostics, forKey: .diagnostics)

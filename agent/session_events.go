@@ -196,6 +196,12 @@ func (s *Session) emitSessionStartEnvelope(start events.SessionStartData, prompt
 		s.emitDiagnosticWarning(w)
 	}
 	s.pendingInstructionWarnings = nil
+	// A compaction threshold the session percent and the model row contested
+	// is a config diagnostic too: visible, no Notification hook (issue #9362).
+	for _, w := range s.pendingCompactionWarnings {
+		s.emitDiagnosticWarning(w)
+	}
+	s.pendingCompactionWarnings = nil
 	for _, src := range promptSources {
 		s.emit(events.PromptLoadedData{Label: src.Label, Size: src.Size})
 	}

@@ -1,7 +1,9 @@
 package server
 
 import (
+	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
@@ -15,8 +17,65 @@ func metersRead(t *testing.T, srv *Server, ref string) appwire.ThreadMeters {
 	evener := readThreadOverWire(t, srv, ref).Evener
 	return appwire.ThreadMeters{
 		ContextPressure: evener.ContextPressure, ContextUsed: evener.ContextUsed, ContextWindow: evener.ContextWindow,
-		ContextAssumed: evener.ContextAssumed, CompactionThreshold: evener.CompactionThreshold,
+		ContextAssumed: evener.ContextAssumed, CompactionThreshold: evener.CompactionThreshold, CompactionThresholdSource: evener.CompactionThresholdSource,
 		Usage: evener.Usage, Cost: evener.Cost, WorkMillis: evener.WorkMillis, ActiveTurnStartedAt: evener.ActiveTurnStartedAt,
+	}
+}
+
+// TestThreadMetersCarryCompactionThresholdSource pins both hub hand-offs of
+// the threshold's source (issue #9362): the thread a read returns
+// (EvenerThread) and the meters a status change announces (ThreadMeters) must
+// agree with the envelope, and an empty source stays absent on the wire.
+func TestThreadMetersCarryCompactionThresholdSource(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		source   string
+		wantWire bool
+	}{
+		{name: "session percent won", source: "session", wantWire: true},
+		{name: "model row won", source: "model row", wantWire: true},
+		{name: "no source is omitted on the wire", source: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := NewServer(ServerConfig{})
+			setAppIdentity(t, srv, "local", "root")
+			src := publishEnvelope(srv, &stubThreadEnvelopeSource{contextMetrics: ContextMetrics{
+				Window: 1_000_000, CompactionThreshold: 700_000, CompactionThresholdSource: tc.source,
+			}})
+			BridgeEvent(srv, threadEvent("root", events.SessionStartData{Profile: "first", Model: "cheap", State: "idle"}), nil)
+			cursor := srv.appNotifier.CurrentSequence()
+			src.contextMetrics.Used = 10
+			BridgeEvent(srv, threadEvent("root", events.TurnEndedData{}), nil)
+			srv.SetProcessing(false)
+
+			read := metersRead(t, srv, "local:root")
+			if read.CompactionThreshold != 700_000 || read.CompactionThresholdSource != tc.source {
+				t.Fatalf("thread read meters = threshold %d source %q, want 700000 %q", read.CompactionThreshold, read.CompactionThresholdSource, tc.source)
+			}
+			announced, _ := metersAnnounced(t, srv, cursor, appwire.ThreadMeters{})
+			if announced.CompactionThresholdSource != tc.source {
+				t.Fatalf("announced meters source = %q, want %q", announced.CompactionThresholdSource, tc.source)
+			}
+			for _, status := range statusNotificationsAfter(t, srv, cursor, "root") {
+				if status.Meters == nil {
+					continue
+				}
+				wire, err := json.Marshal(status)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.Contains(string(wire), "compactionThresholdSource"); got != tc.wantWire {
+					t.Fatalf("status wire carries compactionThresholdSource = %v, want %v: %s", got, tc.wantWire, wire)
+				}
+			}
+			threadWire, err := json.Marshal(readThreadOverWire(t, srv, "local:root"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(string(threadWire), "compactionThresholdSource"); got != tc.wantWire {
+				t.Fatalf("thread read wire carries compactionThresholdSource = %v, want %v: %s", got, tc.wantWire, threadWire)
+			}
+		})
 	}
 }
 
