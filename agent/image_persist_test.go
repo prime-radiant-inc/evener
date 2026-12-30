@@ -121,15 +121,13 @@ func sessionScratchDir(t *testing.T, sess *Session) string {
 // needed so a test can plant an entry before the turn runs.
 func expectedUploadsDir(t *testing.T, sess *Session) string {
 	t.Helper()
-	return filepath.Join(sessionScratchDir(t, sess), uploadsSubdir)
+	return filepath.Join(sessionScratchDir(t, sess), "uploads")
 }
 
-// expectedAttachmentPath derives the contract path for an attachment: the
-// sanitized stored name under <scratchDir>/uploads/.
+// These fixtures have safe names and extensions that match their encoded type.
 func expectedAttachmentPath(t *testing.T, sess *Session, img ImageAttachment) string {
 	t.Helper()
-	stored := inlineImageStoredName(img.Name, img.MediaType, img.Data)
-	return filepath.Join(expectedUploadsDir(t, sess), sanitizeAttachmentFilename(stored, img.MediaType))
+	return filepath.Join(expectedUploadsDir(t, sess), img.Name)
 }
 
 // collisionPathFor derives the SHA fallback path a promotion takes when the
@@ -370,38 +368,6 @@ func TestProcessInput_StoredNameFollowsEncodedMediaType(t *testing.T) {
 				if !ok || !strings.Contains(note, wantPath) {
 					t.Errorf("the turn must announce the stored path %q: note=%q", wantPath, note)
 				}
-			}
-		})
-	}
-}
-
-// TestInlineImageStoredName pins the naming decision itself, including the
-// degenerate names the end-to-end test does not carry.
-func TestInlineImageStoredName(t *testing.T) {
-	t.Parallel()
-	jpeg := validJPEGFixture(t)
-	png := validPNGFixture(t)
-	cases := []struct {
-		label     string
-		origName  string
-		mediaType string
-		data      []byte
-		want      string
-	}{
-		{label: "re-encoded name takes the encoded extension", origName: "shot.png", mediaType: "image/jpeg", data: jpeg, want: "shot.jpg"},
-		{label: "agreeing extension is kept", origName: "photo.jpeg", mediaType: "image/jpeg", data: jpeg, want: "photo.jpeg"},
-		{label: "name without an extension gains one", origName: "screenshot", mediaType: "image/jpeg", data: jpeg, want: "screenshot.jpg"},
-		{label: "all-extension name that agrees is kept", origName: ".png", mediaType: "image/png", data: png, want: ".png"},
-		{label: "all-extension name that disagrees falls back", origName: ".png", mediaType: "image/jpeg", data: jpeg, want: "attachment.jpg"},
-		{label: "no name falls back", origName: "", mediaType: "image/jpeg", data: jpeg, want: "attachment.jpg"},
-		{label: "undeclared type follows the bytes", origName: "shot.png", data: jpeg, want: "shot.jpg"},
-		{label: "opaque bytes keep the original name", origName: "notes.bin", mediaType: "application/octet-stream", data: []byte("plain text"), want: "notes.bin"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.label, func(t *testing.T) {
-			t.Parallel()
-			if got := inlineImageStoredName(tc.origName, tc.mediaType, tc.data); got != tc.want {
-				t.Errorf("inlineImageStoredName(%q, %q) = %q, want %q", tc.origName, tc.mediaType, got, tc.want)
 			}
 		})
 	}
@@ -951,7 +917,7 @@ func TestProcessInput_PlantedUploadsDirSymlink_Refused(t *testing.T) {
 	t.Parallel()
 	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
 	scratch := sessionScratchDir(t, sess)
-	wantDir := filepath.Join(scratch, uploadsSubdir)
+	wantDir := filepath.Join(scratch, "uploads")
 	outside := t.TempDir()
 	if err := os.Chmod(outside, 0o777); err != nil {
 		t.Fatalf("Chmod outside: %v", err)

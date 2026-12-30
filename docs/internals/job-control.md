@@ -607,7 +607,11 @@ The following bounds apply at that layer.
 
 #### Shell results
 
-A direct managed shell renders text with a footer. The JSON below
+A direct managed shell renders text with a footer. For retained output,
+[jobview](../../agent/internal/jobview/output_digest.go) builds the compact
+digest and the bounded one-turn preview. The
+[shell handler](../../agent/session_tools_shell.go) supplies the transcript
+reference and footer. The JSON below
 shows [`TOOL_CALL_END` state](../../agent/events/payloads.go)
 for a streaming shell. The first example finishes in the foreground.
 

@@ -1,4 +1,4 @@
-package agent
+package attachments
 
 import (
 	"testing"
@@ -13,7 +13,7 @@ func TestANewUploadsFolderSyncsItsName(t *testing.T) {
 	scratch := t.TempDir()
 	opens := fsatomictest.DirOpens(t, scratch)
 	for _, wantSync := range []bool{true, false} {
-		root, err := openPrivateUploadsRoot(scratch)
+		root, err := Open(scratch)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/cappedoutput"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -441,7 +442,7 @@ func marshalCompleteOrHandleResult(res shellResult, maxChars, maxLines int, turn
 	if jobID != "" {
 		ref = jobstore.ShellTranscriptRef(jobID)
 	}
-	digest := shellInlineDigestWithinWithRef(res.Output, res.TotalBytes, res.DroppedBytes, maxLines, charBudget, ref)
+	digest := jobview.InlineDigest(res.Output, res.TotalBytes, res.DroppedBytes, maxLines, charBudget, ref)
 	peekTruncated := true
 	out.Output = &digest
 	out.Truncated = &peekTruncated
@@ -457,7 +458,7 @@ func marshalCompleteOrHandleResult(res shellResult, maxChars, maxLines int, turn
 	// with a compact digest, so every retained foreground completion receives a
 	// bounded one-turn preview before folding to that digest on the next turn.
 	if !isErr && ref != "" && len(res.Output) > 0 && maxLines != 1 {
-		uncachedTurnOutput = formatOneTurnPreview(res.Output, res.TotalBytes, res.DroppedBytes, ref, footer)
+		uncachedTurnOutput = jobview.OneTurnPreview(res.Output, res.TotalBytes, res.DroppedBytes, ref, footer)
 	}
 	return tool.StateResult{
 		Output:             rendered,

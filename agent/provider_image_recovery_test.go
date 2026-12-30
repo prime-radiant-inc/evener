@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -145,7 +144,7 @@ func TestProviderImageRecovery(t *testing.T) {
 			meta, path := sess.Meta(), sess.TranscriptPath()
 			// The attachment lands under the session scratch, which a disposable
 			// scratch removes at Close; read it while the session is still open.
-			storedPath := filepath.Join(sessionScratchDir(t, sess), uploadsSubdir, sanitizeAttachmentFilename(input.Name, input.MediaType))
+			storedPath := expectedAttachmentPath(t, sess, input)
 			stored, readErr := os.ReadFile(storedPath)
 			sess.Close()
 			evs := collect()

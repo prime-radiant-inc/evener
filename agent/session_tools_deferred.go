@@ -2,9 +2,6 @@ package agent
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -332,57 +329,11 @@ func (s *Session) execToolSearch(_ context.Context, _ execenv.ExecutionEnvironme
 	return tool.StateResult{Output: output}, nil
 }
 
-const schemaKeySeparator = "\x00"
-
-// schemaKeyForItem identifies one exact rendered definition. The canonical
-// name keeps lookups for different tools distinct; the digest covers the
-// provider-facing name, description, and parameters the model receives.
-func schemaKeyForItem(canonical string, item []byte) string {
-	sum := sha256.Sum256(item)
-	return canonical + schemaKeySeparator + hex.EncodeToString(sum[:])
-}
-
-func schemaKeyName(key string) string {
-	name, _, _ := strings.Cut(key, schemaKeySeparator)
-	return name
-}
-
-func latestSchemaKeyForName(keys []string, canonical string) (string, bool) {
-	for _, key := range slices.Backward(keys) {
-		if schemaKeyName(key) == canonical {
-			return key, true
-		}
-	}
-	return "", false
-}
-
 func schemaKeysForPart(keys []string) *[]string {
 	if len(keys) == 0 {
 		return nil
 	}
 	return &keys
-}
-
-// schemaKeyVisibleOrPendingLocked reports whether the latest complete
-// disclosure of canonical in retained model context or the pending steering
-// queue is exactly key. Caller holds s.mu.
-func (s *Session) schemaKeyVisibleOrPendingLocked(canonical, key string) bool {
-	for keys := range s.inbox.PendingSchemaKeys() {
-		if queued, ok := latestSchemaKeyForName(keys, canonical); ok {
-			return queued == key
-		}
-	}
-	for i := range slices.Backward(s.history) {
-		parts := s.history[i].Message.Content
-		for j := range slices.Backward(parts) {
-			if keys := parts[j].SchemaDisclosureKeys; keys != nil {
-				if visible, ok := latestSchemaKeyForName(*keys, canonical); ok {
-					return visible == key
-				}
-			}
-		}
-	}
-	return false
 }
 
 // missingDeferredSchemaLocked returns the exact rendered item and key if the
@@ -392,12 +343,7 @@ func (s *Session) missingDeferredSchemaLocked(canonical string) (string, string)
 	if !ok {
 		return "", ""
 	}
-	item := toolcatalog.EncodeLiveToolSchema(def)
-	key := schemaKeyForItem(canonical, []byte(item))
-	if item == "" || s.schemaKeyVisibleOrPendingLocked(canonical, key) {
-		return "", ""
-	}
-	return item, key
+	return toolcatalog.MissingSchema(canonical, def, s.inbox.PendingSchemaKeys(), s.history)
 }
 
 // automaticDeferredSchemaDisclosures selects the named tools whose current
@@ -526,12 +472,8 @@ func (s *Session) deferredToolNamesMentionedIn(text string) []string {
 	return mentioned
 }
 
-// deferredToolsCalledOrDisclosedInLocked returns the canonical names of
-// deferred tools whose calls or keyed schema disclosures appear in history,
-// deduplicated in first-seen order. Caller holds s.mu. A fold can remove the
-// turns that carried these tools' schema disclosures, so the fold captures
-// this set before it runs. Counting keyed disclosures keeps a tool
-// redisclosed across repeated folds after its original call is gone.
+// A fold can remove turns carrying schema disclosures, so capture the tools
+// before it runs. Caller holds s.mu.
 func (s *Session) deferredToolsCalledOrDisclosedInLocked(history *[]schema.Turn) []string {
 	if s == nil || history == nil {
 		return nil
@@ -541,37 +483,7 @@ func (s *Session) deferredToolsCalledOrDisclosedInLocked(history *[]schema.Turn)
 	if !s.toolAdvert.HasDeferredTools() {
 		return nil
 	}
-	nameMap := s.toolNameMap()
-	seen := make(map[string]bool)
-	var names []string
-	record := func(canonical string) {
-		if canonical == "" || seen[canonical] {
-			return
-		}
-		if _, ok := s.deferredToolDefinitionLocked(canonical); !ok {
-			return
-		}
-		seen[canonical] = true
-		names = append(names, canonical)
-	}
-	for _, turn := range *history {
-		for _, part := range turn.Message.Content {
-			// A live round records the assistant's call before dispatch, and the
-			// fold cutoff preserves the call with its result (summarize_fold.go
-			// pairs them), so the call part is the durable record of use.
-			if part.Kind == llm.ContentToolCall && part.ToolCall != nil {
-				record(toolcatalog.CanonicalName(part.ToolCall.Name, nameMap))
-			}
-			// Keyed disclosures cover tools disclosed without a call (starter
-			// kit, tool_search) and the re-disclosures repeated folds emit.
-			if part.SchemaDisclosureKeys != nil {
-				for _, key := range *part.SchemaDisclosureKeys {
-					record(schemaKeyName(key))
-				}
-			}
-		}
-	}
-	return names
+	return s.toolAdvert.DeferredToolsInHistory(*history, s.toolNameMap())
 }
 
 // foldedSchemaRedisclosureLead introduces the post-fold re-disclosure notice:
@@ -618,51 +530,6 @@ func (s *Session) appendKeyedNotificationTurn(note string, keys []string, failLa
 	}
 }
 
-// completeSchemaItems reads the array at its start, stopping at a clipped
-// item without crediting it as a delivery.
-func completeSchemaItems(array string) []json.RawMessage {
-	if !strings.HasPrefix(array, "[") {
-		return nil
-	}
-	dec := json.NewDecoder(strings.NewReader(array))
-	_, _ = dec.Token()
-	var out []json.RawMessage
-	for dec.More() {
-		var raw json.RawMessage
-		if err := dec.Decode(&raw); err != nil {
-			break
-		}
-		out = append(out, raw)
-	}
-	return out
-}
-
-// Only notices with keys from their producer reach this parser.
-func noticeSchemaItems(text string) []json.RawMessage {
-	var items []json.RawMessage
-	for _, block := range strings.Split(text, deferredSchemaNoticeHeading)[1:] {
-		items = append(items, completeSchemaItems(block)...)
-	}
-	return items
-}
-
-func (s *Session) schemaKeysInRenderedTextLocked(output string) []string {
-	nameMap := s.toolNameMap()
-	var keys []string
-	for _, raw := range completeSchemaItems(output) {
-		var def struct{ Name string }
-		if json.Unmarshal(raw, &def) != nil || def.Name == "" {
-			continue
-		}
-		canonical := toolcatalog.CanonicalName(def.Name, nameMap)
-		if _, ok := s.deferredToolDefinitionLocked(canonical); !ok {
-			continue
-		}
-		keys = append(keys, schemaKeyForItem(canonical, raw))
-	}
-	return keys
-}
-
 // resolveToolRoundSchemas records explicit lookups before deciding whether
 // sibling argument recoveries need to deliver another copy.
 func (s *Session) resolveToolRoundSchemas(calls []llm.ToolCallData, results []tool.ExecResult) {
@@ -674,7 +541,7 @@ func (s *Session) resolveToolRoundSchemas(calls []llm.ToolCallData, results []to
 	nameMap := s.toolNameMap()
 	for i := range results {
 		if i < len(calls) && !s.resultToolOwnsToolSearch() && !results[i].IsError && toolcatalog.CanonicalName(calls[i].Name, nameMap) == "tool_search" {
-			results[i].SchemaDisclosureKeys = s.schemaKeysInRenderedTextLocked(results[i].Output)
+			results[i].SchemaDisclosureKeys = s.toolAdvert.SearchDisclosureKeys(results[i].Output, nameMap)
 		}
 		for _, key := range results[i].SchemaDisclosureKeys {
 			batch[key] = true

@@ -3,8 +3,6 @@ package agent
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +16,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/attachments"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/notes"
@@ -136,8 +135,7 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 	// is never held across a disk write; the canonical payload describes each
 	// file by name, media type, marker, size, and content hash.
 	var canonicalFiles []mutationstore.CanonicalFile
-	var uploadsDir string
-	var staged []stagedAttachmentFile
+	var staged attachments.Batch
 	if spec.input != nil && inputHasFileItems(*spec.input) {
 		// A settled record is answered by replay and will never run its
 		// effect, so staging for it would leave bytes nobody promotes.
@@ -152,14 +150,14 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 			settled = !inFlight
 		})
 		if !settled {
-			uploadsDir, staged, err = s.stageClientMutationFiles(*spec.input)
+			staged, err = s.stageClientMutationFiles(*spec.input)
 			if err != nil {
 				if inFlight {
 					return mutationstore.Lookup{}, err
 				}
 				return mutationstore.Lookup{}, appwire.InternalError("stage attached files: " + err.Error()).NotAccepted(spec.id)
 			}
-			defer removeStagedAttachmentFiles(staged)
+			defer staged.Discard()
 			canonicalFiles = canonicalFilesFromStaged(staged)
 		} else {
 			canonicalFiles = canonicalClientMutationFiles(*spec.input)
@@ -196,7 +194,7 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 			// dedupes identical bytes. A known promotion failure rejects the
 			// record durably and releases phase-1 reservations so queued
 			// entries and turn budget never stay wedged in flight.
-			files, promoteErr := promoteClientMutationFiles(uploadsDir, staged)
+			files, promoteErr := staged.Publish()
 			if promoteErr != nil {
 				delete(snapshot.BudgetReservations, record.ClientMutationID)
 				mutationstore.Reject(record, appwire.InternalError("materialize attached files: "+promoteErr.Error()))
@@ -264,18 +262,22 @@ func attachmentMarker(metadata map[string]string) int {
 
 // canonicalFilesFromStaged builds the journal's hash-matched file descriptors
 // from already-staged files so accepted mutations hash and sniff bytes once.
-func canonicalFilesFromStaged(staged []stagedAttachmentFile) []mutationstore.CanonicalFile {
+func canonicalFilesFromStaged(staged attachments.Batch) []mutationstore.CanonicalFile {
 	files := make([]mutationstore.CanonicalFile, len(staged))
 	for i, file := range staged {
-		files[i] = mutationstore.CanonicalFile{
-			Name:      file.OrigName,
-			MediaType: file.MediaType,
-			Marker:    file.Marker,
-			SHA:       file.SHA,
-			Size:      file.Size,
-		}
+		files[i] = canonicalFile(file.Original())
 	}
 	return files
+}
+
+func canonicalFile(file schema.AttachedFile) mutationstore.CanonicalFile {
+	return mutationstore.CanonicalFile{
+		Name:      file.Name,
+		MediaType: file.MediaType,
+		Marker:    file.Marker,
+		SHA:       file.SHA,
+		Size:      file.Size,
+	}
 }
 
 // canonicalClientMutationFiles describes every file item in input without
@@ -286,14 +288,8 @@ func canonicalClientMutationFiles(input []appwire.InputItem) []mutationstore.Can
 		if item.Type != "file" {
 			continue
 		}
-		sum := sha256.Sum256(item.Data)
-		files = append(files, mutationstore.CanonicalFile{
-			Name:      item.Name,
-			MediaType: detectAttachmentMediaType(item.Name, item.MediaType, item.Data),
-			Marker:    attachmentMarker(item.Metadata),
-			SHA:       hex.EncodeToString(sum[:]),
-			Size:      int64(len(item.Data)),
-		})
+		file := attachments.Describe(item.Data, item.Name, item.MediaType, attachmentMarker(item.Metadata))
+		files = append(files, canonicalFile(file))
 	}
 	return files
 }
@@ -302,57 +298,32 @@ func canonicalClientMutationFiles(input []appwire.InputItem) []mutationstore.Can
 // scratch and returns the staging descriptors. The caller owns the temps:
 // promotion removes them, and a mutation that never reaches its effect removes
 // them on return.
-func (s *Session) stageClientMutationFiles(input []appwire.InputItem) (string, []stagedAttachmentFile, error) {
+func (s *Session) stageClientMutationFiles(input []appwire.InputItem) (attachments.Batch, error) {
 	uploadsDir, createdScratch, err := s.ensureUploadsDir()
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	if createdScratch {
 		// The scratch is new, so the session metadata that names it must land
 		// before any turn can reference a path inside it. The store serializer
 		// is not held here, which is what lets this take the meta locks.
 		if err := s.saveMeta(); err != nil {
-			return "", nil, fmt.Errorf("persist session scratch: %w", err)
+			return nil, fmt.Errorf("persist session scratch: %w", err)
 		}
 	}
-	var staged []stagedAttachmentFile
+	var staged attachments.Batch
 	for _, item := range input {
 		if item.Type != "file" {
 			continue
 		}
-		file, err := stageAttachmentBytes(uploadsDir, item.Data, item.Name, item.MediaType, attachmentMarker(item.Metadata))
+		file, err := attachments.Stage(uploadsDir, item.Data, item.Name, item.MediaType, attachmentMarker(item.Metadata))
 		if err != nil {
-			removeStagedAttachmentFiles(staged)
-			return "", nil, err
+			staged.Discard()
+			return nil, err
 		}
 		staged = append(staged, file)
 	}
-	return uploadsDir, staged, nil
-}
-
-// removeStagedAttachmentFiles drops staging temps a mutation never promoted.
-func removeStagedAttachmentFiles(staged []stagedAttachmentFile) {
-	for _, file := range staged {
-		_ = os.Remove(file.TempPath)
-	}
-}
-
-// promoteClientMutationFiles links the staged files into place and returns the
-// recorded attachments. Promotion dedupes identical bytes, so a crash takeover
-// that stages and promotes again lands on the same paths.
-func promoteClientMutationFiles(uploadsDir string, staged []stagedAttachmentFile) ([]schema.AttachedFile, error) {
-	if len(staged) == 0 {
-		return nil, nil
-	}
-	files := make([]schema.AttachedFile, 0, len(staged))
-	for _, file := range staged {
-		promoted, err := promoteStagedAttachment(uploadsDir, file)
-		if err != nil {
-			return nil, err
-		}
-		files = append(files, promoted)
-	}
-	return files, nil
+	return staged, nil
 }
 
 // canonicalClientMutationPayload replaces each file item's bytes with a typed

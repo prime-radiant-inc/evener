@@ -1,4 +1,4 @@
-package agent
+package jobview
 
 import (
 	"bytes"
@@ -16,14 +16,9 @@ import (
 // byte range, and the offset_bytes continuation — never a line estimate: the
 // store is byte-oriented and does not track total lines, and estimating from the
 // shown lines' average length is unreliable (the head/tail sample is biased
-// toward short lines, so a guess can exceed the true total).
-func assembleOutputDigest(head, tail []byte, total, dropped int64) string {
-	return assembleOutputDigestWithRef(head, tail, total, dropped, "")
-}
-
-// assembleOutputDigestWithRef renders a head+tail digest whose elision marker
-// embeds a copy-pasteable read_transcript call when transcriptRef is known.
-func assembleOutputDigestWithRef(head, tail []byte, total, dropped int64, transcriptRef string) string {
+// toward short lines, so a guess can exceed the true total). When transcriptRef
+// is known, the marker includes it in the read_transcript call.
+func assembleOutputDigest(head, tail []byte, total, dropped int64, transcriptRef string) string {
 	total = max(total, 0)
 	retainedStart := min(max(dropped, 0), total)
 	// The head slice is a prefix of the retained output and the tail slice is a
@@ -97,16 +92,8 @@ const (
 	shellDigestLines     = 120
 )
 
-// shellInlineDigest renders a compact head+tail digest of a completed command's
-// full output for the inline shell result: whole lines from the first and last
-// ~shellDigestHalfBytes with the middle elided. The full output stays in the
-// OutputStore, reachable via the job transcript_ref.
-func shellInlineDigest(full string, total, dropped int64) string {
-	return shellInlineDigestWithin(full, total, dropped, 0, 0)
-}
-
-// shellInlineDigestWithin is shellInlineDigest bounded by the registry's
-// rendered limits: lineBudget counts the digest plus its one-line footer
+// InlineDigest renders both ends of retained output with a continuation into
+// its transcript. lineBudget counts the digest plus its one-line footer
 // (0 = unbounded), and charBudget bounds the digest's runes (0 = unbounded).
 // It first allocates head and tail whole-line slots inside lineBudget (reserving
 // one line each for the omission marker and job footer, preferring the final
@@ -114,21 +101,18 @@ func shellInlineDigest(full string, total, dropped int64) string {
 // edges until charBudget fits (dropping head before tail if each end is down to
 // a single oversized line). Each candidate computes the omitted lifetime range
 // from the slices actually shown.
-func shellInlineDigestWithin(full string, total, dropped int64, lineBudget, charBudget int) string {
-	return shellInlineDigestWithinWithRef(full, total, dropped, lineBudget, charBudget, "")
-}
-
-func shellInlineDigestWithinWithRef(full string, total, dropped int64, lineBudget, charBudget int, transcriptRef string) string {
+func InlineDigest(full string, total, dropped int64, lineBudget, charBudget int, transcriptRef string) string {
 	headBudget, tailBudget := shellDigestHalfBytes, shellDigestHalfBytes
 	if transcriptRef != "" {
 		headBudget = max(shellDigestHalfBytes-(len(transcriptRef)+32), 192)
 	}
 	return shellInlineDigestCustom(full, headBudget, tailBudget, lineBudget, charBudget, func(head, tail []byte) string {
-		return assembleOutputDigestWithRef(head, tail, total, dropped, transcriptRef)
+		return assembleOutputDigest(head, tail, total, dropped, transcriptRef)
 	})
 }
 
-func shellInlineDigestForTranscriptTurn(full string, expandTurn, charBudget int) string {
+// TranscriptTurnDigest points to a saved turn when no artifact is available.
+func TranscriptTurnDigest(full string, expandTurn, charBudget int) string {
 	if idx := strings.LastIndex(full, "\nFull output: artifact:"); idx >= 0 {
 		full = full[:idx]
 	}
@@ -260,4 +244,45 @@ func lastLineBytes(b []byte, n int) (slice []byte, lines int, more bool) {
 			return b[nl+1:], lines, true
 		}
 	}
+}
+
+const oneTurnPreviewItemMaxBytes = 32 << 10
+
+func boundOneTurnPreview(raw string, total, dropped int64, transcriptRef string, maxBytes int) string {
+	if len(raw) <= maxBytes {
+		return raw
+	}
+	effTotal := max(total, int64(len(raw)))
+	markerSlack := 320
+	for range 3 {
+		avail := max(maxBytes-markerSlack, 512)
+		headBudget := (avail * 3) / 10
+		tailBudget := max(avail-headBudget, 256)
+		head, _, tail, _ := shellInlineDigestSlices(raw, headBudget, tailBudget, 1000, 1500)
+		assembled := assembleOutputDigest(head, tail, effTotal, dropped, transcriptRef)
+		if len(assembled) <= maxBytes {
+			return assembled
+		}
+		markerSlack += (len(assembled) - maxBytes) + 64
+	}
+	return runetrim.Cut(raw, maxBytes)
+}
+
+// OneTurnPreview reserves space for the caller's footer in the preview byte budget.
+func OneTurnPreview(raw string, total, dropped int64, transcriptRef, footer string) string {
+	footerBytes := 0
+	if footer != "" {
+		footerBytes = len(footer) + 1
+	}
+	budget := max(oneTurnPreviewItemMaxBytes-footerBytes, 512)
+	body := strings.TrimRight(boundOneTurnPreview(raw, total, dropped, transcriptRef, budget), "\n")
+	if footer != "" {
+		out := body + "\n" + footer
+		if len(out) <= oneTurnPreviewItemMaxBytes {
+			return out
+		}
+		trimBudget := max(oneTurnPreviewItemMaxBytes-footerBytes, 0)
+		return strings.TrimRight(runetrim.Cut(body, trimBudget), "\n") + "\n" + footer
+	}
+	return body
 }
