@@ -172,14 +172,10 @@ func (s *Session) DrainExternalNotifications(deliver func(ExternalNotification) 
 	}
 	for _, d := range deliverable {
 		n := d.Notification
-		block := delivery.FormatJobNotificationBlock(n, s.terminalNotificationExcerpt(n), reader)
-		if len(n.FinalSilenceReminderJobs) > 0 {
-			block += "\n" + longRunningJobsFinalNotice(n.FinalSilenceReminderJobs, s.canInstructTool("job_watch"))
-		}
 		if err := deliver(ExternalNotification{
 			Kind:  events.SteeringKindNotification,
 			JobID: n.JobID,
-			Text:  block,
+			Text:  delivery.FormatJobReminder(n, s.terminalNotificationExcerpt(n), reader, s.canInstructTool),
 		}); err != nil {
 			s.requeueJobNotifications([]delivery.JobNotification{n})
 			continue
@@ -232,14 +228,10 @@ func (s *Session) DrainExternalNotificationsBatch(deliver func([]ExternalNotific
 	batch := make([]ExternalNotification, 0, len(deliverable)+len(steering))
 	for _, d := range deliverable {
 		n := d.Notification
-		block := delivery.FormatJobNotificationBlock(n, s.terminalNotificationExcerpt(n), reader)
-		if len(n.FinalSilenceReminderJobs) > 0 {
-			block += "\n" + longRunningJobsFinalNotice(n.FinalSilenceReminderJobs, s.canInstructTool("job_watch"))
-		}
 		batch = append(batch, ExternalNotification{
 			Kind:  events.SteeringKindNotification,
 			JobID: n.JobID,
-			Text:  block,
+			Text:  delivery.FormatJobReminder(n, s.terminalNotificationExcerpt(n), reader, s.canInstructTool),
 		})
 	}
 	for _, msg := range steering {

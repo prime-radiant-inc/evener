@@ -158,6 +158,20 @@ func withNotificationNote(body, note string) string {
 	return body + "\nNote: " + sysmsg.EscapeNotificationBody(note)
 }
 
+// FormatJobReminder appends a single system notice for jobs that reached
+// their last automatic reminder in the current silent stretch.
+func FormatJobReminder(n JobNotification, excerpt NotificationExcerpt, reader TranscriptReaderMode, canInstruct func(string) bool) string {
+	block := FormatJobNotificationBlock(n, excerpt, reader)
+	if len(n.FinalSilenceReminderJobs) == 0 {
+		return block
+	}
+	suffix := "."
+	if canInstruct("job_watch") {
+		suffix = "; set a watch with job_watch if you want another check-in."
+	}
+	return block + "\n" + sysmsg.Notification(fmt.Sprintf("This is the final automatic silence reminder for %s unless new output arrives. Exit still wakes you automatically%s", strings.Join(n.FinalSilenceReminderJobs, ", "), suffix))
+}
+
 // FormatJobNotificationBlock renders one notification block. excerpt is the
 // bounded result excerpt for a finished job (shell tail / delegate head),
 // appended only to the terminal job_finished branch; it is ignored for watch
@@ -267,42 +281,33 @@ func formatJobNotificationBody(n JobNotification, excerpt NotificationExcerpt, r
 			n.ExhaustionBudget,
 			n.ExhaustionLimit,
 		)
+	} else if excerpt.Text != "" && excerpt.Complete {
+		instruction = "Complete output below."
 	} else {
+		ref := NotificationTranscriptRef(n)
+		// Only a failed exit has findings to search for. A killed job keeps
+		// the neutral availability line. Quote the pattern for both JSON and
+		// JavaScript so the reader receives the original backslashes.
+		searchable := ref != "" && n.Status == string(jobstore.StatusCommandExitedNonzero) && n.OutputBytes > 0
 		switch reader {
 		case TranscriptReaderDirect:
-			instruction = "Output is available through read_transcript if needed."
-			if ref := NotificationTranscriptRef(n); ref != "" {
+			switch {
+			case searchable:
+				instruction = fmt.Sprintf("The retained output is searchable; search failures with read_transcript(transcript_ref=%q, output_match=%q, context_lines=5) instead of paging the whole log.", ref, failureMarkerRe.String())
+			case ref != "":
 				instruction = fmt.Sprintf("Output is available through read_transcript(transcript_ref=%q) if needed.", ref)
-				// Only a command that ran to a failed exit has findings to search
-				// for; a killed job keeps the neutral availability line, since
-				// whatever it printed before the signal is not "failures".
-				if n.Status == string(jobstore.StatusCommandExitedNonzero) && n.OutputBytes > 0 {
-					// A failed job's retained output is searchable; point the model at
-					// its failure lines rather than paging the whole log into context.
-					// %q renders the pattern in its JSON argument form, so a verbatim
-					// copy into the call's arguments decodes to the same regex; raw
-					// backslashes inside displayed quotes would make that copy an
-					// invalid JSON string (\. is not a JSON escape).
-					instruction = fmt.Sprintf("The retained output is searchable; search failures with read_transcript(transcript_ref=%q, output_match=%q, context_lines=5) instead of paging the whole log.", ref, failureMarkerRe.String())
-				}
+			default:
+				instruction = "Output is available through read_transcript if needed."
 			}
 		case TranscriptReaderNested:
-			// The code_mode_only surface rejects a plain read_transcript call;
-			// its reader is served inside run_code as tools.read_transcript.
-			// The pattern rides in a JavaScript string literal, where an
-			// unescaped \b is a backspace, so it is quoted for the bridge and
-			// the reader receives the same regex.
-			instruction = "Output is available through run_code's tools.read_transcript if needed."
-			if ref := NotificationTranscriptRef(n); ref != "" {
+			switch {
+			case searchable:
+				instruction = fmt.Sprintf("The retained output is searchable; search failures with run_code's tools.read_transcript({transcript_ref: %q, output_match: %q, context_lines: 5}) instead of paging the whole log.", ref, failureMarkerRe.String())
+			case ref != "":
 				instruction = fmt.Sprintf("Output is available through run_code's tools.read_transcript({transcript_ref: %q}) if needed.", ref)
-				if n.Status == string(jobstore.StatusCommandExitedNonzero) && n.OutputBytes > 0 {
-					instruction = fmt.Sprintf("The retained output is searchable; search failures with run_code's tools.read_transcript({transcript_ref: %q, ", ref) +
-						`output_match: ` + strconv.Quote(failureMarkerRe.String()) + `, context_lines: 5}) instead of paging the whole log.`
-				}
+			default:
+				instruction = "Output is available through run_code's tools.read_transcript if needed."
 			}
-		}
-		if excerpt.Text != "" && excerpt.Complete {
-			instruction = "Complete output below."
 		}
 	}
 	body := withNotificationNote(strings.TrimSpace(fmt.Sprintf("Job %s %s. %s", n.JobID, event, instruction)), n.Note)

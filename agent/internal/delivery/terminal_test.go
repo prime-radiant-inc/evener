@@ -5,10 +5,37 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
+	"primeradiant.com/evener/llm"
 )
+
+func TestJobReminderCarriesOneFinalNoticeForCappedJobs(t *testing.T) {
+	t.Parallel()
+	start := time.Unix(1700000000, 0)
+	jobs := []*jobstore.JobRecord{{JobID: "job_A", StartedAt: start}, {JobID: "job_B", StartedAt: start}}
+	first := LongRunningJobsNotification(jobs, nil, nil, start.Add(LongRunningJobSilenceInterval), "first")
+	bare := FormatJobNotificationBlock(first, NotificationExcerpt{}, TranscriptReaderAbsent)
+	if got := FormatJobReminder(first, NotificationExcerpt{}, TranscriptReaderAbsent, nil); got != bare {
+		t.Fatalf("ordinary reminder gained a footer: %q", got)
+	}
+	ids := []string{jobs[0].JobID, jobs[1].JobID}
+	final := LongRunningJobsNotification(jobs, ids, nil, start.Add(2*LongRunningJobSilenceInterval), "final")
+	block := FormatJobNotificationBlock(final, NotificationExcerpt{}, TranscriptReaderAbsent)
+	for _, watch := range []bool{false, true} {
+		available := func(name string) bool { return watch && name == "job_watch" }
+		got := FormatJobReminder(final, NotificationExcerpt{}, TranscriptReaderAbsent, available)
+		tail, ok := strings.CutPrefix(got, block+"\n"+llm.SystemNotificationOpenTag)
+		if !ok || !strings.HasSuffix(tail, llm.SystemNotificationCloseTag) || strings.Count(got, llm.SystemNotificationOpenTag) != 1 {
+			t.Fatalf("expected a single system frame after the job block: %q", got)
+		}
+		if !strings.Contains(tail, strings.Join(ids, ", ")) || strings.Contains(tail, "job_watch") != watch {
+			t.Errorf("final notice for %v, watch=%t: %q", ids, watch, tail)
+		}
+	}
+}
 
 func TestFormatJobNotification(t *testing.T) {
 	t.Parallel()
