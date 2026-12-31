@@ -144,6 +144,17 @@ func storeOrder(path string, fold durableFold) {
 	orderStates.Store(path, orderState{count: fold.orderCount, hash: fold.orderHash})
 }
 
+// stripUnusedForActivityView drops fields that job activity projections and
+// list filtering never read so cached folds do not retain causal lineages or
+// structured result payloads.
+func stripUnusedForActivityView(rec *jobstore.JobRecord) {
+	rec.Provenance = nil
+	rec.NotificationProvenance = nil
+	rec.StructuredResult = nil
+	rec.StructuredResultValid = nil
+	rec.StructuredResultReason = ""
+}
+
 // zeroOffsetReordered records next's order and reports whether a
 // zero-offset refold moved job IDs the previous fold carried. A new fold whose
 // first prev.count IDs hash to prev.hash is a pure append (or an in-place
@@ -269,7 +280,9 @@ func sortBySeq(ctx context.Context, events []jobstore.Event) error {
 // new fold that shares every chunk of f.jobs the events leave alone. A
 // record already in f.jobs is cloned before its first change, since f may
 // still be serving it. The list matches jobstore.FoldOrdered over the whole
-// history, less records without a job ID, which no page shows.
+// history, less records without a job ID, which no page shows, and with
+// unused Provenance, NotificationProvenance, StructuredResult,
+// StructuredResultValid, and StructuredResultReason cleared.
 //
 // A canceled ctx stops the fold between chunks of events and reports it. f
 // itself stays published and unchanged, but its position index does not: the
@@ -311,6 +324,7 @@ func (f durableFold) extend(ctx context.Context, events []jobstore.Event) (durab
 		at, known := positions.of[event.JobID]
 		if !known {
 			rec := jobstore.ApplyJob(nil, event)
+			stripUnusedForActivityView(rec)
 			b.push(rec)
 			created[event.JobID] = true
 			orderCount++
@@ -336,6 +350,7 @@ func (f durableFold) extend(ctx context.Context, events []jobstore.Event) (durab
 			// sum then lands a page off.
 			before := pagingContribution(rec)
 			next := jobstore.ApplyJob(rec, event)
+			stripUnusedForActivityView(next)
 			pagingSum += pagingContribution(next) - before
 			return next
 		})
