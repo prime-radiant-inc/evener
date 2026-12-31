@@ -127,9 +127,9 @@ func stableJobListCandidates(s *Session, jm *jobManager, filter jobview.Filter, 
 // job_list footer and DetailedStatus, or nil when nothing is held (the common
 // idle case — no noise). Jobs/InUse/Cap come from the delegate controller that
 // admits and releases delegate turns; a session without a controller falls back
-// to its spawn counter. Drives reads the separate drive budget (driveCounter) so
-// a drive-saturated tree with zero running jobs is visible rather than
-// reporting a dead 0.
+// to its spawn counter. Drives sums the controller's attention-drive admissions
+// and the separate legacy drive budget (driveCounter) so a drive-saturated
+// tree with zero running jobs is visible rather than reporting a dead 0.
 func turnSlotOccupancyOf(s *Session) *turnSlotOccupancy {
 	if s == nil {
 		return nil
@@ -145,8 +145,12 @@ func turnSlotOccupancyOf(s *Session) *turnSlotOccupancy {
 		return nil
 	}
 	var drives int64
+	if s.delegateController != nil {
+		drives = s.delegateController.admittedDrives()
+	}
 	if s.driveCounter != nil {
-		drives, _, _, _ = s.driveCounter.occupancy()
+		legacyDrives, _, _, _ := s.driveCounter.occupancy()
+		drives += legacyDrives
 	}
 	if total == 0 && drives == 0 {
 		return nil

@@ -338,6 +338,56 @@ func TestTurnSlotOccupancyShowsDriveOnlyTree(t *testing.T) {
 	}
 }
 
+// TestTurnSlotOccupancySumsControllerAndLegacyDrives pins the drive figure to
+// both live drive paths: attention drives reserve on the delegate controller
+// and legacy notification drives reserve on driveCounter. A controller session
+// must sum both so drive-only trees report occupancy instead of eliding it.
+func TestTurnSlotOccupancySumsControllerAndLegacyDrives(t *testing.T) {
+	t.Parallel()
+	const (
+		sessionID   = "child-dlg_drive_slots"
+		delegateID  = "dlg_target"
+		attentionID = "attention-drive-slot"
+	)
+	c, runtime, _ := newDelegateAttentionAcceptanceHarness(t, sessionID, nil, attentionID)
+	runtime.owningDelegateID = delegateID
+	s := &Session{
+		delegateController: c,
+		driveCounter:       newTreeCounter(defaultMaxConcurrentDriveTurns),
+	}
+	if occ := turnSlotOccupancyOf(s); occ != nil {
+		t.Fatalf("idle tree should report no occupancy, got %+v", occ)
+	}
+	reservation, err := c.ReserveAttention(runtime, attentionID)
+	if err != nil {
+		t.Fatalf("ReserveAttention: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := c.AbortStart(reservation); err != nil {
+			t.Errorf("AbortStart: %v", err)
+		}
+	})
+	occ := turnSlotOccupancyOf(s)
+	if occ == nil {
+		t.Fatal("controller drive must report occupancy, got nil")
+	}
+	if occ.InUse != 0 || occ.Jobs != 0 || occ.Drives != 1 || occ.Cap != 1 {
+		t.Fatalf("occupancy after controller drive = %+v, want InUse=0 Jobs=0 Drives=1 Cap=1", occ)
+	}
+	legacy, ok := s.reserveDriveSlot()
+	if !ok {
+		t.Fatal("legacy drive reserve failed")
+	}
+	t.Cleanup(legacy.release)
+	occ = turnSlotOccupancyOf(s)
+	if occ == nil {
+		t.Fatal("controller and legacy drives must report occupancy, got nil")
+	}
+	if occ.InUse != 0 || occ.Jobs != 0 || occ.Drives != 2 || occ.Cap != 1 {
+		t.Fatalf("occupancy after both drives = %+v, want InUse=0 Jobs=0 Drives=2 Cap=1", occ)
+	}
+}
+
 // TestLiveDelegateTurnSlotsSurfaceInJobListAndStatus pins the job_list and
 // DetailedStatus occupancy surfaces to the controller that admits and releases
 // delegate turns. A second create at capacity is refused, and finishing the
