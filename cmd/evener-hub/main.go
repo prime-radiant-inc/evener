@@ -265,6 +265,14 @@ func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) int
 	return 0
 }
 
+// RunProcess is the hub command's production process entry. It recovers waits
+// for direct children inherited across an in-place exec before the hub command
+// can spawn a child; in-process callers use Run.
+func RunProcess(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) int {
+	recoverInheritedChildWaits()
+	return Run(args, stdin, stdout, stderr)
+}
+
 func runMain(args []string, stderr io.Writer, deps mainDeps) error {
 	// Every hub logger writes to this one destination from its own goroutine,
 	// so the destination is serialized once here instead of leaving concurrent

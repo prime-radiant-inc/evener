@@ -369,6 +369,16 @@ lifetime stay put, `--wait-lock` is dropped, and session daemons keep running.
 The exec releases `hub.lock` and the listener; the replacement re-acquires the
 lock. Rediscover the bound address before reconnecting.
 
+The exec keeps the PID, so the replacement inherits any direct children the
+outgoing image had started, including detached session daemons, live SSH
+channels, and children that already exited. The outgoing image's waiters die
+with it. At hub process entry, before the hub command can spawn a command, the
+hub snapshots its direct children from kernel process data
+(`/proc/self/task/<pid>/children`, falling back to `/proc/<pid>/stat`, on
+Linux; `kern.proc.all` on Darwin) and starts one exact-PID wait for each. Those
+waits reap inherited children when they exit without signaling them or waiting
+for any other process; commands the replacement spawns keep their own waiters.
+
 The replacement binds its listener before it writes the session-search mirror.
 Startup scans the session tree, reclaims a legacy mirror when one is present,
 installs the resident rows, and binds; the first background sweep then

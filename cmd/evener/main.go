@@ -476,7 +476,7 @@ func dispatchCLICommand(args []string, stdin io.Reader, stdout, stderr io.Writer
 			// stdin/stdout, so they must be threaded through rather than dropped:
 			// nil makes it fall back to os.Stdin/os.Stdout, which breaks callers
 			// that supply their own streams.
-			if code := hubcmd.Run(args, stdin, stdout, stderr); code != 0 {
+			if code := hubcmd.RunProcess(args, stdin, stdout, stderr); code != 0 {
 				return subcommandExitError(code)
 			}
 			return nil
