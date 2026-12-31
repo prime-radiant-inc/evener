@@ -586,7 +586,7 @@ func (i *PastIndex) decodeListedMeta(project, id string, listed os.FileInfo) (en
 	entry = NewPastEntryFromMeta(meta, project)
 	after, err := statSessionMeta(i.fs, project, id)
 	if err != nil || !sameStat(listed, after) {
-		return entry, nil, meta.OriginalPrompt, nil
+		return entry, nil, meta.OriginalPrompt, nil //nolint:nilerr // decoded entry remains valid; nil identity skips memoizing it
 	}
 	return entry, after, meta.OriginalPrompt, nil
 }
