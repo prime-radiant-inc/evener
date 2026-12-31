@@ -230,7 +230,7 @@ func transcriptFamilyCanonicalProjectsRoot(stateDir string) (string, bool) {
 		return "", false
 	}
 	projectsRoot := filepath.Dir(dir)
-	if filepath.Base(projectsRoot) != "projects" || identifier.ValidateProjectID(filepath.Base(dir)) != nil {
+	if _, ok := stateDirProjectID(dir); filepath.Base(projectsRoot) != "projects" || !ok {
 		return "", false
 	}
 	return projectsRoot, true
@@ -485,10 +485,8 @@ func (l *transcriptFamilyLookup) prepare(ctx context.Context, budget int) (bool,
 		names, readErr := prep.currentDir.Readdirnames(min(128, remaining))
 		steps += len(names)
 		if len(names) == 0 && readErr == nil {
-			_ = prep.currentDir.Close()
-			prep.currentDir = nil
 			bucket := prep.currentBucket
-			prep.currentBucket = ""
+			l.close()
 			return false, uncertainTranscriptFamily("read session bucket %s: empty read", bucket)
 		}
 		// Most names are sidecars or roots whose journals we already checked.
@@ -522,10 +520,8 @@ func (l *transcriptFamilyLookup) prepare(ctx context.Context, budget int) (bool,
 			prep.queue = append(prep.queue, key)
 		}
 		if readErr != nil {
-			_ = prep.currentDir.Close()
-			prep.currentDir = nil
 			bucket := prep.currentBucket
-			prep.currentBucket = ""
+			l.close()
 			if errors.Is(readErr, io.EOF) {
 				prep.bucketIndex++
 				continue
@@ -1079,7 +1075,7 @@ func (l *transcriptFamilyLookup) resolveFromRoot(ctx context.Context, rootEntry 
 		return nil, uncertainTranscriptFamily("delegate family for %s exceeds member bound", rootID)
 	}
 	byDelegate := make(map[string]agent.DelegateFamilyEdge, len(journal.Edges))
-	byChild := make(map[string]agent.DelegateFamilyEdge, len(journal.Edges))
+	byChild := make(map[string]struct{}, len(journal.Edges))
 	for _, edge := range journal.Edges {
 		if strings.TrimSpace(edge.DelegateID) == "" {
 			return nil, uncertainTranscriptFamily("delegate journal for %s has an empty delegate id", rootID)
@@ -1103,7 +1099,7 @@ func (l *transcriptFamilyLookup) resolveFromRoot(ctx context.Context, rootEntry 
 			return nil, uncertainTranscriptFamily("delegate journal for %s aliases child session %s", rootID, edge.ChildSessionID)
 		}
 		byDelegate[edge.DelegateID] = edge
-		byChild[edge.ChildSessionID] = edge
+		byChild[edge.ChildSessionID] = struct{}{}
 	}
 	expectedParent := make(map[string]string, len(byDelegate))
 	for delegateID := range byDelegate {
