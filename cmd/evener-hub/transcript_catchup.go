@@ -243,6 +243,9 @@ func (w *transcriptCatchup) archive(ctx context.Context, web *WebServer, entry h
 	if err != nil {
 		return false, err
 	}
+	// APFS counts even an idle history reader as another open. Forget
+	// leaves borrowed indexes alone so active readers still defer the swap.
+	pastTranscriptIndexes.Forget(path)
 	if handlesClear, err := checkLegacyTranscriptHandles(pin); err != nil || !handlesClear {
 		return false, err
 	}

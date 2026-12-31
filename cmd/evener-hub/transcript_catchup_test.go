@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -79,6 +80,70 @@ func (f *transcriptFamilyFixture) webAt(hubRoot string) *WebServer {
 		Past: past, Roster: hubcore.NewRosterWithEntries(), HubStateRoot: hubRoot,
 		StateDir: f.root, RunDir: f.t.TempDir(), Spawner: &HubSpawner{EvenerBinary: currentExecutable()},
 	})
+}
+
+func TestTranscriptCatchupPastIndex(t *testing.T) {
+	legacyHandleTestDir(t)
+	f := newTranscriptCatchupStore(t)
+	dir, id := f.bucket(transcriptFamilyProjectA), identifier.MustNewSessionID()
+	f.idle(dir, id, schema.SessionMeta{})
+	indexPastTranscriptForTest(t, dir, id)
+	web := f.web()
+	entries, _ := web.cfg.Past.Installed()
+	worker := transcriptCatchup{families: newTranscriptFamilyLookup(entries)}
+	defer worker.close()
+	prepareTranscriptFamilyLookup(t, worker.families, 100)
+	path := pastTranscriptPath(entries[0])
+	defer pastTranscriptIndexes.Forget(path)
+
+	// An admission conflict proves we passed the handle check, without
+	// relying on an installed binary or running a host process census.
+	drop, err := schema.TryPublishTranscript(dir, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drop()
+	attempt := func(want error) {
+		t.Helper()
+		published, err := worker.archive(t.Context(), web, entries[0], time.Now(), new(transcript.IdleBatch))
+		if published || !errors.Is(err, want) {
+			t.Fatalf("published=%v err=%v, want false, %v", published, err, want)
+		}
+	}
+	if err := withPastServingView(t.Context(), entries[0], func(pastTranscriptView, string) error {
+		if runtime.GOOS == "darwin" {
+			attempt(nil) // APFS also defers for active readers.
+		} else {
+			attempt(schema.ErrTranscriptBusy)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Linux permits concurrent readers, so verify the actual descriptor.
+	checkReader := func(want bool) {
+		t.Helper()
+		if runtime.GOOS != "linux" {
+			return
+		}
+		fds, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Fatal(err)
+		}
+		open := false
+		for _, fd := range fds {
+			if target, _ := os.Readlink(filepath.Join("/proc/self/fd", fd.Name())); target == path {
+				open = true
+				break
+			}
+		}
+		if open != want {
+			t.Fatalf("history reader open=%v, want %v", open, want)
+		}
+	}
+	checkReader(true)
+	attempt(schema.ErrTranscriptBusy)
+	checkReader(false)
 }
 
 func TestTranscriptCatchupSourceMetadata(t *testing.T) {
