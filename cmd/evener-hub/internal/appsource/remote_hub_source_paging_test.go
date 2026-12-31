@@ -625,47 +625,54 @@ func TestRemoteItemPagingCacheEvictsLeastRecentlyCommitted(t *testing.T) {
 }
 
 func TestRemoteItemPagingCacheEvictsByTotalByteBudget(t *testing.T) {
-	var cache remoteItemPagingCache
+	source := NewRemoteHubSource("host", nil, nil)
 	const chunkBytes = 7 << 20
-	makeState := func(native string, size int) remoteItemPagingState {
-		return remoteItemPagingState{
-			native: native,
-			candidates: []appitempaging.TranscriptItemCandidate{{
-				Item: appwire.ThreadItem{
-					Type: "agentMessage",
-					ID:   native,
-					Text: strings.Repeat("a", size),
-				},
-			}},
+	recordPage := func(index int, size int) string {
+		key := fmt.Sprintf("host:t%d", index)
+		identity := source.mintRemoteItemIdentity(key)
+		pos := appwire.ThreadItemPosition{Entry: uint64(index + 1)}
+		candidates := []appitempaging.TranscriptItemCandidate{{
+			Position: pos,
+			Item: appwire.ThreadItem{
+				Type:     "agentMessage",
+				ID:       fmt.Sprintf("item-%d", index),
+				Position: &pos,
+				Text:     strings.Repeat("a", size),
+			},
+		}}
+		if _, err := source.recordRemoteItemPage(key, identity, candidates, fmt.Sprintf("n%d", index), HistoryIdentity{}, pos, true, nil); err != nil {
+			t.Fatalf("recordRemoteItemPage %s: %v", key, err)
 		}
+		return key
 	}
 
-	// Five 7 MiB entries (35 MiB) exceed the 32 MiB total cap while each stays
-	// under the 8 MiB per-entry cap.
-	for i := range 5 {
-		cache.put(fmt.Sprintf("k%d", i), makeState(fmt.Sprintf("n%d", i), chunkBytes))
+	// Five 7 MiB pages (35 MiB) recorded through recordRemoteItemPage exceed
+	// the 32 MiB total cap while each stays under the 8 MiB per-entry cap.
+	keys := make([]string, 5)
+	for i := range keys {
+		keys[i] = recordPage(i, chunkBytes)
 	}
-	if _, ok := cache.peek("k0"); ok {
+	if _, ok := source.itemPaging.peek(keys[0]); ok {
 		t.Fatal("oldest continuation survived past total byte budget")
 	}
-	for i := 1; i < 5; i++ {
-		if _, ok := cache.peek(fmt.Sprintf("k%d", i)); !ok {
-			t.Fatalf("continuation k%d was unexpectedly evicted", i)
+	for i := 1; i < len(keys); i++ {
+		if _, ok := source.itemPaging.peek(keys[i]); !ok {
+			t.Fatalf("continuation %s was unexpectedly evicted", keys[i])
 		}
 	}
-	if cache.totalBytes > remoteItemPagingTotalByteCapacity {
-		t.Fatalf("totalBytes=%d exceeds budget=%d", cache.totalBytes, remoteItemPagingTotalByteCapacity)
+	if source.itemPaging.totalBytes > remoteItemPagingTotalByteCapacity {
+		t.Fatalf("totalBytes=%d exceeds budget=%d", source.itemPaging.totalBytes, remoteItemPagingTotalByteCapacity)
 	}
 
-	// Replacing an existing entry must adjust totalBytes by delta rather than
-	// double-counting the old entry's weight.
-	cache.put("k1", makeState("n1-small", 128))
+	// Replacing an existing entry through recordRemoteItemPage must adjust
+	// totalBytes by delta rather than double-counting the old entry's weight.
+	recordPage(1, 128)
 	sum := 0
-	for _, entry := range cache.entries {
+	for _, entry := range source.itemPaging.entries {
 		sum += entry.bytes
 	}
-	if cache.totalBytes != sum {
-		t.Fatalf("totalBytes=%d does not match retained sum=%d", cache.totalBytes, sum)
+	if source.itemPaging.totalBytes != sum {
+		t.Fatalf("totalBytes=%d does not match retained sum=%d", source.itemPaging.totalBytes, sum)
 	}
 }
 

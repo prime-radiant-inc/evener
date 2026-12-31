@@ -1,50 +1,31 @@
 package apptranscript
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"os"
-	"reflect"
 	"sync"
-	"time"
 
 	"primeradiant.com/evener/appwire"
 )
 
-const (
-	defaultTurnCacheSize     = 32
-	defaultTurnCacheMaxBytes = 32 << 20
-)
+const defaultTurnCacheSize = 32
 
-// TurnCache memoizes native item transcript projections by path and
-// authoritative file metadata.
-// Transcript files are append-only, so matching object identity, size, mtime,
-// and platform change time means the parse is unchanged — a cache hit returns
-// the previously parsed turns without re-reading and re-projecting the file.
+// TurnCache memoizes full-transcript derived scan results (usage totals,
+// failed tool-call counts, and combined derived totals) by path, authoritative
+// file metadata, and divergence ordinal.
 //
-// The returned slice is shared and MUST be treated as read-only by callers.
+// Full item turn projections are not cached here; callers that need a full
+// projection call ItemTurnProjectionFromFile directly.
 type TurnCache struct {
-	mu         sync.Mutex
-	entries    map[string]turnCacheEntry
-	order      []string // least-recently-used first, for bounded eviction
-	max        int
-	maxBytes   int
-	totalBytes int
+	mu      sync.Mutex
+	entries map[string]turnCacheEntry
+	order   []string // least-recently-used first, for bounded eviction
+	max     int
 }
 
 type turnCacheEntry struct {
-	size           int64
-	mod            time.Time
-	fileIdentity   string
-	changeIdentity string
-	turns          []appwire.Turn
-	turnsBytes     int
-	full           bool
 	// usageTotal memoizes UsageTotalFromFile's full-transcript token sum for
-	// one file identity and divergence ordinal. Kept alongside the parse memo
-	// so both are evicted together, and separate from it because the sum is a
-	// different projection of the same immutable bytes.
+	// one file identity and divergence ordinal.
 	usageTotal *scanMemo[*appwire.EvenerUsage]
 	// failedToolCalls memoizes FailedToolCallsFromFile's full-transcript
 	// failure count, on the same terms as usageTotal above.
@@ -55,95 +36,18 @@ type turnCacheEntry struct {
 	derivedTotals *scanMemo[derivedTotals]
 }
 
-// NewTurnCache returns a TurnCache bounded to a default entry count and byte budget.
+// NewTurnCache returns a TurnCache bounded to a default number of transcripts.
 func NewTurnCache() *TurnCache {
-	return newTurnCacheWithBudget(defaultTurnCacheSize, defaultTurnCacheMaxBytes)
-}
-
-func newTurnCacheWithBudget(maxEntries, maxBytes int) *TurnCache {
-	return &TurnCache{
-		entries:  map[string]turnCacheEntry{},
-		max:      maxEntries,
-		maxBytes: maxBytes,
-	}
-}
-
-func (e turnCacheEntry) hasScanMemo() bool {
-	return e.usageTotal != nil || e.failedToolCalls != nil || e.derivedTotals != nil
-}
-
-// estimateTurnsBytes estimates the retained heap bytes of a cached turn slice,
-// counting slice backing arrays, non-nil pointers, strings, byte slices, and maps.
-func estimateTurnsBytes(turns []appwire.Turn) int {
-	if len(turns) == 0 {
-		return 0
-	}
-	return retainedValueBytes(reflect.ValueOf(turns))
-}
-
-func retainedValueBytes(value reflect.Value) int {
-	switch value.Kind() {
-	case reflect.Pointer:
-		if value.IsNil() {
-			return 0
-		}
-		return int(value.Type().Elem().Size()) + retainedValueBytes(value.Elem())
-	case reflect.Interface:
-		if value.IsNil() {
-			return 0
-		}
-		elem := value.Elem()
-		return int(elem.Type().Size()) + retainedValueBytes(elem)
-	case reflect.String:
-		return value.Len()
-	case reflect.Slice:
-		if value.IsNil() {
-			return 0
-		}
-		elemType := value.Type().Elem()
-		total := value.Len() * int(elemType.Size())
-		if elemType.Kind() == reflect.Uint8 {
-			return total
-		}
-		for i := range value.Len() {
-			total += retainedValueBytes(value.Index(i))
-		}
-		return total
-	case reflect.Array:
-		total := 0
-		for i := range value.Len() {
-			total += retainedValueBytes(value.Index(i))
-		}
-		return total
-	case reflect.Map:
-		if value.IsNil() {
-			return 0
-		}
-		keySize := int(value.Type().Key().Size())
-		valSize := int(value.Type().Elem().Size())
-		total := 0
-		for iter := value.MapRange(); iter.Next(); {
-			total += keySize + valSize + retainedValueBytes(iter.Key()) + retainedValueBytes(iter.Value())
-		}
-		return total
-	case reflect.Struct:
-		total := 0
-		for _, fieldValue := range value.Fields() {
-			total += retainedValueBytes(fieldValue)
-		}
-		return total
-	default:
-		return 0
-	}
+	return &TurnCache{entries: map[string]turnCacheEntry{}, max: defaultTurnCacheSize}
 }
 
 // scanMemoKey is the file identity a memoized full-transcript scan (the usage
 // total, the failed-tool-call count, or the combined derived totals) is valid
-// for. It mirrors the turn cache's own parse-validity gate (object identity,
-// size, mtime, platform change time) and adds the divergence ordinal, since
-// two ordinals over one file are two different answers. mtime is held as nanos
-// so the key stays comparable with == (a time.Time compares its
-// monotonic/location fields too, which would spuriously miss).
+// for. It mirrors the parse-validity gate (object identity, size, mtime,
+// platform change time) and adds the divergence ordinal, since two ordinals
+// over one file are two different answers. mtime is held as nanos so the key
+// stays comparable with == (a time.Time compares its monotonic/location fields
+// too, which would spuriously miss).
 type scanMemoKey struct {
 	size           int64
 	modUnixNano    int64
@@ -188,8 +92,7 @@ func scanMemoIdentity(info os.FileInfo, fromEntryOrdinal int) scanMemoKey {
 // trivially copied already (an int).
 //
 // scan runs outside c.mu so a slow read does not block other sessions, and the
-// result is stored into whatever entry c.entries[path] holds by then, the same
-// way loadItemProjectionContext merges into a concurrent parse.
+// result is stored into whatever entry c.entries[path] holds by then.
 func memoizeScan[T any](
 	c *TurnCache,
 	path string,
@@ -238,135 +141,20 @@ func memoizeScan[T any](
 	return cloneValue(value), nil
 }
 
-// ItemTurnsFromFile returns the cached logical item turns for path when its
-// authoritative file metadata matches the cached entry, otherwise parses via
-// ItemTurnProjectionFromFile and caches the result.
-func (c *TurnCache) ItemTurnsFromFile(path string, maxLineBytes int, project EntryProjector) ([]appwire.Turn, error) {
-	return c.loadItemProjectionContext(context.Background(), path, func() ([]appwire.Turn, error) {
-		projection, err := ItemTurnProjectionFromFile(path, maxLineBytes, project)
-		return projection.Turns, err
-	})
-}
-
-func (c *TurnCache) loadItemProjectionContext(ctx context.Context, path string, parse func() ([]appwire.Turn, error)) ([]appwire.Turn, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	fi, err := os.Stat(path)
-	if err != nil {
-		// Without a stable identity we can't cache safely; parse uncached.
-		return parse()
-	}
-	c.mu.Lock()
-	if err := ctx.Err(); err != nil {
-		c.mu.Unlock()
-		return nil, err
-	}
-	if e, ok := c.entries[path]; ok && e.size == fi.Size() && e.mod.Equal(fi.ModTime()) &&
-		e.fileIdentity == FileIdentity(fi) && e.changeIdentity == FileChangeIdentity(fi) &&
-		e.full {
-		c.touch(path)
-		c.mu.Unlock()
-		return e.turns, nil
-	}
-	c.mu.Unlock()
-
-	// Parse outside the lock so a slow read doesn't block other sessions.
-	turns, err := parse()
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if err != nil {
-		if !isContextError(err) {
-			c.invalidate(path)
-		}
-		return nil, err
-	}
-
-	turnsBytes := estimateTurnsBytes(turns)
-
-	c.mu.Lock()
-	if err := ctx.Err(); err != nil {
-		c.mu.Unlock()
-		return nil, err
-	}
-	entry, existed := c.entries[path]
-	if c.maxBytes > 0 && turnsBytes > c.maxBytes {
-		// Oversized turns are returned uncached while preserving any small scanMemo
-		// already attached to the entry.
-		if existed && !entry.hasScanMemo() {
-			c.removeLocked(path)
-		} else if existed {
-			c.totalBytes -= entry.turnsBytes
-			entry.turns = nil
-			entry.turnsBytes = 0
-			entry.full = false
-			c.entries[path] = entry
-			c.touch(path)
-			c.evictLocked()
-		}
-		c.mu.Unlock()
-		return turns, nil
-	}
-	entry.size = fi.Size()
-	entry.mod = fi.ModTime()
-	entry.fileIdentity = FileIdentity(fi)
-	entry.changeIdentity = FileChangeIdentity(fi)
-	c.totalBytes += turnsBytes - entry.turnsBytes
-	entry.turns = turns
-	entry.turnsBytes = turnsBytes
-	entry.full = true
-	c.entries[path] = entry
-	c.touch(path)
-	c.evictLocked()
-	c.mu.Unlock()
-	return turns, nil
-}
-
-func isContextError(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
-}
-
-func (c *TurnCache) invalidate(path string) {
-	c.mu.Lock()
-	c.removeLocked(path)
-	c.mu.Unlock()
-	_ = os.Remove(path + ".appwire-index.json")
-	_ = os.Remove(path + ".appwire-index.json.journal")
-}
-
-func (c *TurnCache) removeFromOrderLocked(path string) {
-	for i, candidate := range c.order {
-		if candidate == path {
-			c.order = append(c.order[:i], c.order[i+1:]...)
-			return
-		}
-	}
-}
-
-func (c *TurnCache) removeLocked(path string) {
-	if entry, ok := c.entries[path]; ok {
-		c.totalBytes -= entry.turnsBytes
-		delete(c.entries, path)
-	}
-	c.removeFromOrderLocked(path)
-}
-
 func (c *TurnCache) touch(path string) {
-	c.removeFromOrderLocked(path)
+	for i, p := range c.order {
+		if p == path {
+			c.order = append(c.order[:i], c.order[i+1:]...)
+			break
+		}
+	}
 	c.order = append(c.order, path)
 }
 
 func (c *TurnCache) evictLocked() {
-	for len(c.order) > c.max || (c.maxBytes > 0 && c.totalBytes > c.maxBytes) {
-		if len(c.order) == 0 {
-			break
-		}
+	for len(c.order) > c.max {
 		oldest := c.order[0]
 		c.order = c.order[1:]
-		if entry, ok := c.entries[oldest]; ok {
-			c.totalBytes -= entry.turnsBytes
-			delete(c.entries, oldest)
-		}
+		delete(c.entries, oldest)
 	}
 }
