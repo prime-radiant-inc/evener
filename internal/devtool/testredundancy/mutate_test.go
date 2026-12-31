@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -28,7 +29,16 @@ func committedFixture(t *testing.T) (*Runner, string) {
 // no test or every test (before or after the mutation), or whose tests already
 // fail on the unmutated source is invalid rather than caught.
 func TestMutateJudgesEachMutationAndRestoresTheSource(t *testing.T) {
+	nested, err := os.ReadFile(filepath.Join("testdata", "nested", "sign_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	r, dir := committedFixture(t)
+	if err := os.WriteFile(filepath.Join(dir, "sign_test.go"), nested, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, dir, "add", "sign_test.go")
+	gittest.Run(t, dir, "commit", "-q", "-m", "nested tests")
 	// Short enough that the init hang ends quickly, long enough for a
 	// fixture test on a loaded host.
 	r.testTimeout = 5 * time.Second
@@ -40,6 +50,7 @@ func TestMutateJudgesEachMutationAndRestoresTheSource(t *testing.T) {
 	}
 	muts := []Mutation{
 		{Name: "zero-flips", File: "calc.go", Old: "return 0", New: "return 2", Run: "^TestSignZero$"},
+		{Name: "nested-fails", File: "calc.go", Old: "return 0", New: "return 2", Run: "^(TestSign|TestSignChild|TestSignZero)$"},
 		{Name: "positive-unchecked", File: "calc.go", Old: "return 1", New: "return 2", Run: "^TestSignPositiveUnchecked$"},
 		{Name: "absent-text", File: "calc.go", Old: "return 42", New: "return 2", Run: "^TestSignZero$"},
 		{Name: "does-not-build", File: "calc.go", Old: "return 0", New: "return zero", Run: "^TestSignZero$"},
@@ -55,6 +66,7 @@ func TestMutateJudgesEachMutationAndRestoresTheSource(t *testing.T) {
 	}
 	want := map[string]Outcome{
 		"zero-flips":         OutcomeCaught,
+		"nested-fails":       OutcomeCaught,
 		"positive-unchecked": OutcomeSurvived,
 		"absent-text":        OutcomeInvalid,
 		"does-not-build":     OutcomeInvalid,
@@ -75,6 +87,23 @@ func TestMutateJudgesEachMutationAndRestoresTheSource(t *testing.T) {
 	caught := results[0]
 	if len(caught.Failed) != 1 || caught.Failed[0] != "TestSignZero" {
 		t.Errorf("caught mutation names failing tests %v, want TestSignZero", caught.Failed)
+	}
+	var nestedFailed []string
+	for _, res := range results {
+		if res.Name == "nested-fails" {
+			nestedFailed = res.Failed
+		}
+	}
+	wantFailed := []string{
+		"TestSign",
+		"TestSign/input",
+		"TestSign/input/zero",
+		"TestSignChild",
+		"TestSignChild/near",
+		"TestSignZero",
+	}
+	if !slices.Equal(nestedFailed, wantFailed) {
+		t.Errorf("nested mutation names failing tests %v, want %v", nestedFailed, wantFailed)
 	}
 	after, err := os.ReadFile(src)
 	if err != nil {

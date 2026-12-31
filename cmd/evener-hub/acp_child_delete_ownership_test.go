@@ -118,6 +118,42 @@ func TestProjectDeleteDiscoversMetaLessACPChild(t *testing.T) {
 	}
 }
 
+func TestProjectDeleteRetriesSkippedMetaLessACPChild(t *testing.T) {
+	fixture := buildMetaLessACPChildProject(t)
+	independent := writeACPRoot(t, fixture.stateDir, fixture.project.CanonicalPath)
+	lock := filepath.Join(schema.SessionsDir(fixture.stateDir), "."+fixture.childID+".history-lock")
+	if err := os.Mkdir(lock, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	web := NewWebServer(fixture.cfg(t))
+	params := appwire.ProjectDeleteParams{Key: fixture.project.ID, WorkingDir: fixture.project.CanonicalPath}
+	first, err := dispatchProjectDelete(t, web, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Deleted) != 1 || first.Deleted[0] != independent || len(first.Skipped) != 2 {
+		t.Errorf("deleted %v, skipped %v; want only %s deleted", first.Deleted, first.Skipped, independent)
+	}
+	requireVendorGroupLive(t, fixture.stateDir, fixture.childID, fixture.child)
+	if _, err := os.Stat(schema.SessionDelegateJournalPath(fixture.stateDir, fixture.parentID)); err != nil {
+		t.Errorf("lost the only record of the skipped child: %v", err)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	retry, err := dispatchProjectDelete(t, web, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(retry.Deleted) != 2 || len(retry.Skipped) != 0 {
+		t.Fatalf("retry deleted %v, skipped %v, child alive: %t", retry.Deleted, retry.Skipped, fixture.child.alive())
+	}
+	requireMetaLessChildReaped(t, fixture)
+	if _, err := os.Stat(schema.SessionMetaPath(fixture.stateDir, fixture.parentID)); !os.IsNotExist(err) {
+		t.Fatalf("crashed ACP root metadata survived the retry: %v", err)
+	}
+}
+
 // TestSessionDeleteMetaLessACPChild pins the single-session ownership path: a
 // pre-spawn-crash child of a crashed ACP root is deletable even though its own
 // metadata never existed and an unrelated daemon keeps the roster non-empty.

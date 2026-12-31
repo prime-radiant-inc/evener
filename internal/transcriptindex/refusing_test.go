@@ -451,7 +451,11 @@ func TestRefusingCatchUpRefusesEachRebuildTrigger(t *testing.T) {
 		}}
 		path := writeFixture(t, fx)
 		dir := t.TempDir()
-		h := openIndex(t, path, dir)
+		openIndex(t, path, dir)
+		warm := openRefusing(t, path, dir)
+		if err := warm.CatchUp(); err != nil {
+			t.Fatal(err)
+		}
 		want := lastRecordedEntry(t, dir)
 		if err := os.WriteFile(path, []byte("a completely different transcript\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -459,7 +463,27 @@ func TestRefusingCatchUpRefusesEachRebuildTrigger(t *testing.T) {
 		x := openRefusing(t, path, dir)
 		before := snapshotSidecar(t, dir, false)
 		requireCatchUpRefusal(t, x, dir, want, "replaced-file refusal", false, before)
-		_ = h
+		requireCatchUpRefusal(t, warm, dir, want, "adopted build refusal", false, before)
+	})
+
+	t.Run("damaged archive", func(t *testing.T) {
+		path := writeFixture(t, helloFixture("damaged"))
+		dir := t.TempDir()
+		openIndex(t, path, dir)
+		x := openRefusing(t, path, dir)
+		if err := x.CatchUp(); err != nil {
+			t.Fatal(err)
+		}
+		before := snapshotSidecar(t, dir, false)
+		if err := os.WriteFile(path, []byte{0, 0, 0, 0}, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, handle := range []*Index{x, openRefusing(t, path, dir)} {
+			if err := handle.CatchUp(); !errors.Is(err, transcript.ErrArchiveRead) {
+				t.Fatalf("caught up on damaged archive: %v", err)
+			}
+			assertSameSidecar(t, "damaged archive", before, snapshotSidecar(t, dir, false))
+		}
 	})
 
 	t.Run("mid-scan errRebuild fallback", func(t *testing.T) {

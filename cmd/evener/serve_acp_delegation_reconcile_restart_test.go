@@ -131,7 +131,7 @@ func TestServeACPDelegationRestartMaterializesChildArchive(t *testing.T) {
 func TestACPDelegateDriverReconcileChildLeavesDeletedChildDeleted(t *testing.T) {
 	stateDir, workingDir := t.TempDir(), t.TempDir()
 	child := seedReconcilableChild(t, stateDir, workingDir, true)
-	if err := schema.TombstoneSessionMeta(stateDir, child.ChildSessionID); err != nil {
+	if err := schema.TombstoneSessionMeta(stateDir, child.ChildSessionID, nil); err != nil {
 		t.Fatalf("tombstone the deleted child: %v", err)
 	}
 	sessionDir, err := schema.SessionDir(stateDir, child.ChildSessionID)
@@ -161,7 +161,7 @@ func TestACPDelegateDriverReconcileChildLeavesDeletedChildDeleted(t *testing.T) 
 func TestACPDelegateResumeChildLeavesDeletedChildDeleted(t *testing.T) {
 	stateDir, workingDir := t.TempDir(), t.TempDir()
 	child := seedReconcilableChild(t, stateDir, workingDir, true)
-	if err := schema.TombstoneSessionMeta(stateDir, child.ChildSessionID); err != nil {
+	if err := schema.TombstoneSessionMeta(stateDir, child.ChildSessionID, nil); err != nil {
 		t.Fatalf("tombstone the deleted child: %v", err)
 	}
 	sessionDir, err := schema.SessionDir(stateDir, child.ChildSessionID)
@@ -280,7 +280,7 @@ func TestACPDelegateDriverReconcileChildReapsPriorVendorGroup(t *testing.T) {
 func TestACPDelegateDriverReconcileChildReapsVendorGroupForTombstonedChild(t *testing.T) {
 	stateDir, workingDir := t.TempDir(), t.TempDir()
 	child := seedReconcilableChild(t, stateDir, workingDir, true)
-	if err := schema.TombstoneSessionMeta(stateDir, child.ChildSessionID); err != nil {
+	if err := schema.TombstoneSessionMeta(stateDir, child.ChildSessionID, nil); err != nil {
 		t.Fatalf("tombstone the deleted child: %v", err)
 	}
 	pgid, survivorDone := seedDepartedVendorGroup(t, stateDir, child.ChildSessionID)

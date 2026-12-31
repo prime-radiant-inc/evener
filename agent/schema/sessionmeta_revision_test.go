@@ -23,7 +23,7 @@ func TestUntombstoneSessionMetaRestoresWritability(t *testing.T) {
 	if err := SaveSessionMeta(dir, SessionMeta{ID: id, Name: "before"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := TombstoneSessionMeta(dir, id); err != nil {
+	if err := TombstoneSessionMeta(dir, id, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "sessions", id+SessionMetaTombstoneSuffix)); err != nil {
@@ -56,7 +56,7 @@ func TestTombstoneSessionMetaDoesNotCreateMissingSessionsDir(t *testing.T) {
 	stateDir := filepath.Join(base, "projects", "project-x-0123456789")
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 
-	if err := TombstoneSessionMeta(stateDir, id); err != nil {
+	if err := TombstoneSessionMeta(stateDir, id, nil); err != nil {
 		t.Fatalf("tombstoning an already-removed session = %v, want nil", err)
 	}
 	if _, err := os.Stat(stateDir); !os.IsNotExist(err) {
@@ -86,7 +86,7 @@ func TestSessionMetaTombstonedReportsDeletionMarker(t *testing.T) {
 	if tombstoned, err := SessionMetaTombstoned(dir, id); err != nil || tombstoned {
 		t.Fatalf("a saved session reported tombstoned=%v err=%v", tombstoned, err)
 	}
-	if err := TombstoneSessionMeta(dir, id); err != nil {
+	if err := TombstoneSessionMeta(dir, id, nil); err != nil {
 		t.Fatal(err)
 	}
 	if tombstoned, err := SessionMetaTombstoned(dir, id); err != nil || !tombstoned {

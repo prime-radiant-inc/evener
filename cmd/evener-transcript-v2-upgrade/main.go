@@ -5,6 +5,7 @@ package transcriptv2upgrade
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -17,7 +18,11 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/execsupport/fsatomic"
+	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/apptranscript"
 )
 
 const legacyFormatVersion = 1
@@ -60,6 +65,7 @@ type preparedTranscript struct {
 	path            string
 	data            []byte
 	original        os.FileInfo
+	sourceDigest    []byte
 	removedAPICalls int
 }
 
@@ -74,7 +80,12 @@ type transcriptFile interface {
 // openTranscriptFile opens a transcript for reading; a test swaps it to
 // observe the reads a pass issues. Production never assigns it.
 var openTranscriptFile = func(path string) (transcriptFile, error) {
-	return os.Open(path)
+	history, err := transcript.OpenHistoryFile(identifier.OpenRegularNoFollow(path))
+	if errors.Is(err, transcript.ErrUnsupportedFormat) {
+		// Let the legacy decoder diagnose empty and malformed JSONL.
+		return identifier.OpenRegularNoFollow(path)
+	}
+	return history, err
 }
 
 func Run(args []string, _ io.Reader, stdout, stderr io.Writer) int {
@@ -263,7 +274,8 @@ func prepareTranscript(path string) (preparedTranscript, error) {
 	if err != nil {
 		return preparedTranscript{}, fmt.Errorf("%s: stat: %w", path, err)
 	}
-	reader := bufio.NewReaderSize(file, transcriptReadBufferBytes)
+	source := sha256.New()
+	reader := bufio.NewReaderSize(io.TeeReader(file, source), transcriptReadBufferBytes)
 
 	headerLine, complete, bytesRead, err := transcript.ReadLine(reader, transcript.DefaultMaxLineBytes)
 	if err != nil {
@@ -331,6 +343,7 @@ func prepareTranscript(path string) (preparedTranscript, error) {
 		path:            path,
 		data:            output.Bytes(),
 		original:        info,
+		sourceDigest:    source.Sum(nil),
 		removedAPICalls: removedAPICalls,
 	}, nil
 }
@@ -365,50 +378,132 @@ func convertHeader(line []byte) ([]byte, error) {
 	return converted, nil
 }
 
-func replaceTranscript(prepared preparedTranscript) error {
+// Process-cut tests interrupt publication after the backup exists.
+var beforeTranscriptRename func(temporaryPath string)
+
+func replaceTranscript(prepared preparedTranscript) (err error) {
 	if err := requireUnusedBackup(prepared.path); err != nil {
 		return err
 	}
+	source, err := identifier.OpenRegularNoFollow(prepared.path)
+	if err != nil {
+		return fmt.Errorf("%s: reopen v1 transcript: %w", prepared.path, err)
+	}
+	defer source.Close() //nolint:errcheck
 	temporary, err := os.CreateTemp(filepath.Dir(prepared.path), ".evener-transcript-v2-*")
 	if err != nil {
 		return fmt.Errorf("%s: create temporary transcript: %w", prepared.path, err)
 	}
-	temporaryPath := temporary.Name()
-	defer os.Remove(temporaryPath) //nolint:errcheck
+	defer func() {
+		if err != nil {
+			opened, _ := temporary.Stat()
+			named, _ := os.Lstat(temporary.Name())
+			if os.SameFile(opened, named) {
+				err = errors.Join(err, os.Remove(temporary.Name()))
+			}
+		}
+		err = errors.Join(err, temporary.Close())
+	}()
 
-	if err := temporary.Chmod(prepared.original.Mode().Perm()); err != nil {
-		_ = temporary.Close()
-		return fmt.Errorf("%s: chmod temporary transcript: %w", prepared.path, err)
-	}
 	if _, err := temporary.Write(prepared.data); err != nil {
-		_ = temporary.Close()
 		return fmt.Errorf("%s: write temporary transcript: %w", prepared.path, err)
 	}
+	if err := transcript.CopyReplacementMetadata(source, temporary, prepared.original); err != nil {
+		return fmt.Errorf("%s: preserve transcript metadata: %w", prepared.path, err)
+	}
 	if err := temporary.Sync(); err != nil {
-		_ = temporary.Close()
 		return fmt.Errorf("%s: sync temporary transcript: %w", prepared.path, err)
 	}
-	if err := temporary.Close(); err != nil {
-		return fmt.Errorf("%s: close temporary transcript: %w", prepared.path, err)
-	}
-
-	current, err := os.Stat(prepared.path)
-	if err != nil {
-		return fmt.Errorf("%s: restat original transcript: %w", prepared.path, err)
-	}
-	if !os.SameFile(prepared.original, current) || prepared.original.Size() != current.Size() || !prepared.original.ModTime().Equal(current.ModTime()) {
-		return fmt.Errorf("%s: transcript changed during conversion", prepared.path)
-	}
-
-	backupPath := prepared.path + ".v1.bak"
-	if err := os.Rename(prepared.path, backupPath); err != nil {
-		return fmt.Errorf("%s: create v1 backup: %w", prepared.path, err)
-	}
-	if err := os.Rename(temporaryPath, prepared.path); err != nil {
-		if restoreErr := os.Rename(backupPath, prepared.path); restoreErr != nil {
-			return fmt.Errorf("%s: publish v2 transcript: %w; restore v1 backup: %w", prepared.path, err, restoreErr)
-		}
+	if err := publishTranscript(prepared, source, temporary); err != nil {
 		return fmt.Errorf("%s: publish v2 transcript: %w", prepared.path, err)
+	}
+	return nil
+}
+
+func publishTranscript(prepared preparedTranscript, source, temporary *os.File) error {
+	stage, err := temporary.Stat()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(prepared.path)
+	state := filepath.Dir(dir)
+	id := strings.TrimSuffix(filepath.Base(prepared.path), schema.SessionTranscriptSuffix)
+	release, err := schema.TryPublishTranscript(state, id)
+	if err != nil {
+		return err
+	}
+	defer release()
+	unguard, err := transcript.GuardRemoval(prepared.path)
+	if err != nil {
+		return err
+	}
+	defer unguard()
+	// Check all v1 bytes, including records omitted from the v2 file. Size
+	// and mtime alone cannot distinguish an in-place rewrite.
+	digest := sha256.New()
+	if _, err := io.Copy(digest, io.NewSectionReader(source, 0, prepared.original.Size())); err != nil {
+		return err
+	}
+	if !bytes.Equal(digest.Sum(nil), prepared.sourceDigest) {
+		return errors.New("transcript changed during conversion")
+	}
+	checkSource := func(expected os.FileInfo) error {
+		if deleted, err := schema.SessionMetaTombstoned(state, id); err != nil {
+			return err
+		} else if deleted {
+			return schema.ErrSessionDeleted
+		}
+		return checkGeneration(prepared.path, expected)
+	}
+	if err := checkSource(prepared.original); err != nil {
+		return err
+	}
+
+	// Link never overwrites a backup. Both names refer to the complete v1
+	// until one atomic rename replaces the canonical path.
+	backupPath := prepared.path + ".v1.bak"
+	if err := os.Link(prepared.path, backupPath); err != nil {
+		return fmt.Errorf("create v1 backup: %w", err)
+	}
+	linked, err := source.Stat() // Linking changes ctime.
+	if err != nil {
+		return err
+	}
+	if err := source.Sync(); err != nil {
+		return err
+	}
+	if err := fsatomic.SyncDir(dir); err != nil {
+		return err
+	}
+	if beforeTranscriptRename != nil {
+		beforeTranscriptRename(temporary.Name())
+	}
+	if err := checkGeneration(temporary.Name(), stage); err != nil {
+		return err
+	}
+	if err := checkGeneration(backupPath, linked); err != nil {
+		return err
+	}
+	if err := checkSource(linked); err != nil {
+		return err
+	}
+	if err := os.Rename(temporary.Name(), prepared.path); err != nil {
+		return err
+	}
+	if err := fsatomic.SyncDir(dir); err != nil {
+		return fmt.Errorf("%w: %w", fsatomic.ErrPublished, err)
+	}
+	return nil
+}
+
+func checkGeneration(path string, opened os.FileInfo) error {
+	named, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(opened, named) || opened.Mode() != named.Mode() || opened.Size() != named.Size() || !opened.ModTime().Equal(named.ModTime()) ||
+		apptranscript.FileChangeIdentity(opened) != apptranscript.FileChangeIdentity(named) {
+		return fmt.Errorf("%s changed during conversion", path)
 	}
 	return nil
 }

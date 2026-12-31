@@ -10,8 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 	apilog "primeradiant.com/evener/llm/apilog"
 )
@@ -205,14 +208,30 @@ func TestAttachSessionAPILoggerCases(t *testing.T) {
 			if tt.withWarnings {
 				warningsWriter = &warnings
 			}
-			reserve, closeLog, err := AttachSessionAPILogger(client, dir, warningsWriter, tt.recordAttempts)
+			reserve, closeLog, err := AttachSessionAPILogger(t.Context(), client, dir, warningsWriter, tt.recordAttempts)
 			if err != nil {
 				t.Fatalf("AttachSessionAPILogger: %v", err)
 			}
 			if err := reserve(tt.sessionID); err != nil {
 				t.Fatalf("reserve: %v", err)
 			}
-			completeLoggedRequest(t, client, tt.sessionID)
+			client.Use(llm.MiddlewareFunc{Complete: func(ctx context.Context, req llm.Request, next llm.CompleteFunc) (llm.Response, error) {
+				if llm.APIAttemptContextActive(ctx) != tt.recordAttempts {
+					t.Errorf("attempt evidence should be active=%v", tt.recordAttempts)
+				}
+				return next(ctx, req)
+			}})
+			group := llm.NewAPIAttemptGroup("request")
+			ctx := llm.WithAPIAttemptGroup(llm.WithAPILogContext(context.Background(), tt.sessionID), group)
+			_, err = client.Complete(ctx, llm.Request{
+				Provider: "test",
+				Model:    "m",
+				Messages: []llm.Message{llm.User("hi")},
+			})
+			group.SettleResult(ctx, err)
+			if err != nil {
+				t.Fatalf("Complete: %v", err)
+			}
 			if err := closeLog(); err != nil {
 				t.Fatalf("closeLog: %v", err)
 			}
@@ -226,5 +245,152 @@ func TestAttachSessionAPILoggerCases(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAttachSessionAPILoggerPublication(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		record bool
+	}{
+		{"ownership", false}, {"recording", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				dir := t.TempDir()
+				client := llm.NewClient()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				reserve, closeLog, err := AttachSessionAPILogger(ctx, client, dir, nil, tc.record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer closeLog()
+				publish, err := schema.TryPublishTranscript(dir, "resume")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer publish()
+				publisher, err := llm.NewSessionAPILogger(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer publisher.Close()
+				if err := publisher.ReserveSession("resume"); err != nil {
+					t.Fatal(err)
+				}
+				done := make(chan error, 1)
+				go func() { done <- reserve("resume") }()
+				synctest.Wait()
+				select {
+				case err := <-done:
+					t.Fatalf("reservation returned during publication: %v", err)
+				default:
+				}
+				if err := publisher.ReleaseSession("resume"); err != nil {
+					t.Fatal(err)
+				}
+				// After a wait, both the admission and the owner must name the current store.
+				if err := os.Rename(schema.SessionsDir(dir), filepath.Join(dir, "prior")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(schema.SessionsDir(dir), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				publish()
+				if err := testwait.Receive(t, "resume admission", done); err != nil {
+					t.Fatal(err)
+				}
+				assertPublishable(t, dir, "resume", false)
+				if err := publisher.ReserveSession("resume"); !errors.Is(err, llm.ErrAPILogTargetLocked) {
+					t.Fatalf("competing owner: %v", err)
+				}
+				for _, id := range []string{"resume", "fresh"} {
+					if err := reserve(id); err != nil {
+						t.Fatal(err)
+					}
+					assertPublishable(t, dir, id, false)
+				}
+				if err := client.ReleaseSessionAPILog("resume"); err != nil {
+					t.Fatal(err)
+				}
+				assertPublishable(t, dir, "resume", true)
+				assertPublishable(t, dir, "fresh", false)
+				if err := publisher.ReserveSession("resume"); err != nil {
+					t.Fatal(err)
+				}
+				if err := reserve("resume"); !errors.Is(err, llm.ErrAPILogTargetLocked) {
+					t.Fatalf("busy owner: %v", err)
+				}
+				assertPublishable(t, dir, "resume", true)
+				cancel()
+				synctest.Wait()
+				assertPublishable(t, dir, "fresh", false)
+				if err := closeLog(); err != nil {
+					t.Fatal(err)
+				}
+				assertPublishable(t, dir, "fresh", true)
+			})
+		})
+	}
+}
+
+func assertPublishable(t *testing.T, dir, id string, want bool) {
+	t.Helper()
+	release, err := schema.TryPublishTranscript(dir, id)
+	if err == nil {
+		release()
+	}
+	if (err == nil) != want {
+		t.Fatalf("publish %s: %v, want publishable=%v", id, err, want)
+	}
+}
+
+func TestAttachSessionAPILoggerCloseCancelsAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		reserve, closeLog, err := AttachSessionAPILogger(t.Context(), llm.NewClient(), dir, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		publish, err := schema.TryPublishTranscript(dir, "pending")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer publish()
+		done := make(chan error, 1)
+		go func() { done <- reserve("pending") }()
+		synctest.Wait()
+		if err := closeLog(); err != nil {
+			t.Fatal(err)
+		}
+		if err := testwait.Receive(t, "closed logger admission", done); !errors.Is(err, context.Canceled) {
+			t.Fatalf("pending admission: %v", err)
+		}
+		publish()
+		assertPublishable(t, dir, "pending", true)
+	})
+}
+
+func TestAttachSessionAPILoggerMissingState(t *testing.T) {
+	t.Chdir(t.TempDir())
+	closeLog, err := AttachAPILogger(llm.NewClient(), "", nil, "ephemeral")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeLog()
+	assertPublishable(t, "", "ephemeral", true)
+
+	dir := t.TempDir()
+	reserve, closeLog, err := AttachSessionAPILogger(t.Context(), llm.NewClient(), dir, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeLog()
+	if err := os.Remove(schema.SessionsDir(dir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := reserve("missing"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("reserve in missing sessions directory: %v", err)
 	}
 }

@@ -31,9 +31,9 @@ func AsideSessionWithConfig(stateDir, parentID string, config schema.ConfigSnaps
 	return branch.Aside(afero.NewOsFs(), stateDir, parentID, &config, forkOptionsFrom(opts))
 }
 
-// RemoveSessionArtifacts removes the artifacts belonging to a newly-created
-// session. The ID is validated before it is joined to any path; callers use this
-// only to roll back a child that has not completed launch.
-func RemoveSessionArtifacts(stateDir, sessionID string) error {
-	return branch.RemoveArtifacts(stateDir, sessionID)
+// PrepareAsideLaunch publishes an aside under the caller's reserved child ID.
+// Keep the reservation through launch or rollback. The returned rollback only
+// removes this fork's unchanged output.
+func PrepareAsideLaunch(stateDir, parentID, childID string, config schema.ConfigSnapshot) (func() error, error) {
+	return branch.PrepareAsideLaunch(stateDir, parentID, childID, config)
 }

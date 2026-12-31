@@ -217,7 +217,7 @@ func TestRestoredSessionResumesItsAttentionFold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	corruptAttentionPrefix(t, path, restored.id)
+	corruptAttentionPrefix(t, path, restored.id, restored.attachedTranscript())
 	got, err := restored.attentionFoldCursor.Read(path, restored.id)
 	if err != nil {
 		t.Fatal(err)

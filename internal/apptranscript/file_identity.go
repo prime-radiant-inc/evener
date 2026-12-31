@@ -5,7 +5,19 @@ import (
 	"os"
 	"reflect"
 	"strconv"
+
+	"primeradiant.com/evener/agent/transcript"
 )
+
+// HistoryIdentity keeps plain appends on the same index, but distinguishes
+// an archive copied over another on the same inode, even with an identical tail.
+func HistoryIdentity(info os.FileInfo) string {
+	id := FileIdentity(info)
+	if digest := transcript.ArchiveDigest(info); digest != "" {
+		return id + ":archive:" + digest
+	}
+	return id
+}
 
 // FileIdentity returns a stable identifier for the underlying file object
 // (device+inode on POSIX, volume+file-index on Windows), when the platform's

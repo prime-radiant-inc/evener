@@ -1,0 +1,136 @@
+//go:build linux || darwin
+
+package transcript
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"runtime"
+	"strings"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+)
+
+func checkIdleFiles(src, dst *os.File, source os.FileInfo) (os.FileInfo, error) {
+	current, err := src.Stat()
+	if err != nil {
+		return nil, err
+	}
+	before, a := source.Sys().(*syscall.Stat_t), current.Sys().(*syscall.Stat_t)
+	if !os.SameFile(source, current) || source.Size() != current.Size() || source.Mode() != current.Mode() ||
+		!source.ModTime().Equal(current.ModTime()) || idleChangeTime(before) != idleChangeTime(a) ||
+		before.Nlink != a.Nlink || before.Uid != a.Uid || before.Gid != a.Gid {
+		return nil, errArchiveSourceChanged
+	}
+	stage, err := dst.Stat()
+	if err != nil {
+		return nil, err
+	}
+	b := stage.Sys().(*syscall.Stat_t)
+	if a.Nlink != 1 || b.Nlink != 1 || os.SameFile(current, stage) ||
+		a.Uid != b.Uid || a.Gid != b.Gid || source.Mode() != source.Mode().Perm() || stage.Mode() != stage.Mode().Perm() {
+		return nil, fmt.Errorf("idle archive links, ownership or special mode: %w", errors.ErrUnsupported)
+	}
+	defer runtime.KeepAlive(src)
+	defer runtime.KeepAlive(dst)
+	if err := checkIdleFlags(int(src.Fd()), a); err != nil {
+		return nil, err
+	}
+	if err := checkIdleFlags(int(dst.Fd()), b); err != nil {
+		return nil, err
+	}
+	return stage, nil
+}
+
+func prepareIdleMetadata(src, dst *os.File, source os.FileInfo) error {
+	if _, err := checkIdleFiles(src, dst, source); err != nil {
+		return err
+	}
+	// Inherited access controls can become effective when the stage mode widens.
+	defer runtime.KeepAlive(dst)
+	fd := int(dst.Fd())
+	if n, err := unix.Flistxattr(fd, nil); err != nil {
+		return err
+	} else if n != 0 {
+		return fmt.Errorf("idle archive inherited attributes: %w", errors.ErrUnsupported)
+	}
+	attrs, err := idleAttributes(src)
+	if err != nil {
+		return err
+	}
+	for name, value := range attrs {
+		if err := unix.Fsetxattr(fd, name, []byte(value), unix.XATTR_CREATE); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Bound both the list and the aggregate value bytes. ACLs, capabilities and
+// Apple provenance must never be silently discarded or copied by hand.
+func idleAttributes(f *os.File) (map[string]string, error) {
+	defer runtime.KeepAlive(f)
+	fd := int(f.Fd())
+	var names [64 << 10]byte
+	n, err := unix.Flistxattr(fd, names[:])
+	if err != nil || n == 0 {
+		return nil, err
+	}
+	attrs := make(map[string]string)
+	var value [64 << 10]byte
+	remaining := len(value)
+	for name := range bytes.SplitSeq(names[:n], []byte{0}) {
+		if len(name) == 0 {
+			continue
+		}
+		key := string(name)
+		if !strings.HasPrefix(key, "user.") {
+			return nil, fmt.Errorf("idle archive extended attributes: %w", errors.ErrUnsupported)
+		}
+		size, err := unix.Fgetxattr(fd, key, value[:])
+		if err != nil {
+			return nil, err
+		}
+		remaining -= size
+		if remaining < 0 {
+			return nil, fmt.Errorf("idle archive attribute size: %w", errors.ErrUnsupported)
+		}
+		attrs[key] = string(value[:size])
+	}
+	return attrs, nil
+}
+
+func finishIdleMetadata(dst *os.File, source os.FileInfo) error {
+	if err := dst.Chmod(source.Mode().Perm()); err != nil {
+		return err
+	}
+	mtime, err := unix.TimeToTimespec(source.ModTime())
+	if err != nil {
+		return err
+	}
+	defer runtime.KeepAlive(dst)
+	return setIdleModTime(int(dst.Fd()), mtime)
+}
+
+func verifyIdleMetadata(src, dst *os.File, source os.FileInfo) error {
+	stage, err := checkIdleFiles(src, dst, source)
+	if err != nil {
+		return err
+	}
+	want, err := idleAttributes(src)
+	if err != nil {
+		return err
+	}
+	got, err := idleAttributes(dst)
+	if err != nil {
+		return err
+	}
+	if stage.Mode() != source.Mode() || !stage.ModTime().Equal(source.ModTime()) || !maps.Equal(got, want) {
+		return errors.New("idle archive metadata mismatch")
+	}
+	return nil
+}

@@ -11,11 +11,13 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/execsupport/fsatomic"
+	"primeradiant.com/evener/internal/apptranscript"
 )
 
 const (
-	attentionCheckpointVersion = 1
+	attentionCheckpointVersion = 2
 	// attentionCheckpointMinBytes is how much transcript a read must decode
 	// before it leaves a checkpoint, so a short transcript costs no extra file
 	// and a growing one is not rewritten on every read.
@@ -40,6 +42,8 @@ type attentionCheckpoint struct {
 // follow it.
 type attentionCheckpointHeader struct {
 	Version   int       `json:"version"`
+	Identity  string    `json:"identity"`
+	Change    string    `json:"change"`
 	Offset    int64     `json:"offset"`
 	Size      int64     `json:"size"`
 	ModTime   time.Time `json:"mod_time"`
@@ -51,18 +55,9 @@ func attentionCheckpointPath(transcriptPath string) string {
 	return transcriptPath + schema.SessionAttentionCheckpointSuffix
 }
 
-// ReadCheckpointed is readConsuming for a
-// transcript that may have a checkpoint: it decodes only what the checkpoint
-// does not cover, and leaves a new one when that was a lot.
-func ReadCheckpointed(path, sessionID string) (Fold, int64, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return New(), 0, nil
-		}
-		return Fold{}, 0, fmt.Errorf("open delegate attention transcript: %w", err)
-	}
-	defer func() { _ = f.Close() }()
+// ReadCheckpointed decodes the suffix of the pinned transcript not covered by
+// its checkpoint, replacing the checkpoint after a long read.
+func ReadCheckpointed(f transcript.History, path, sessionID string) (Fold, int64, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return Fold{}, 0, fmt.Errorf("stat delegate attention transcript: %w", err)
@@ -90,7 +85,7 @@ func ReadCheckpointed(path, sessionID string) (Fold, int64, error) {
 
 // loadAttentionCheckpoint returns the checkpoint of the open transcript f, or
 // the empty one, which covers nothing.
-func loadAttentionCheckpoint(path string, f *os.File, info os.FileInfo, sessionID string) attentionCheckpoint {
+func loadAttentionCheckpoint(path string, f io.ReaderAt, info os.FileInfo, sessionID string) attentionCheckpoint {
 	empty := attentionCheckpoint{fold: New()}
 	checkpointPath := attentionCheckpointPath(path)
 	if own, err := os.Lstat(checkpointPath); err != nil || !own.Mode().IsRegular() {
@@ -123,32 +118,42 @@ func loadAttentionCheckpoint(path string, f *os.File, info os.FileInfo, sessionI
 // from, grown only by appends. Transcripts are append-only, so a file of the
 // recorded length must not have been written since, and a longer one must still
 // hold the recorded bytes where the checkpoint ends.
-func (h attentionCheckpointHeader) describes(f *os.File, info os.FileInfo) bool {
+func (h attentionCheckpointHeader) describes(f io.ReaderAt, info os.FileInfo) bool {
 	if h.Offset <= 0 || info.Size() < h.Offset || info.Size() < h.Size {
 		return false
 	}
-	if info.Size() == h.Size && !info.ModTime().Equal(h.ModTime) {
+	if h.Identity == "" || h.Identity != apptranscript.HistoryIdentity(info) {
+		return false
+	}
+	if info.Size() == h.Size && (!info.ModTime().Equal(h.ModTime) || h.Change == "" || h.Change != apptranscript.FileChangeIdentity(info)) {
 		return false
 	}
 	tail, err := readTail(f, h.Offset)
 	return err == nil && bytes.Equal(tail, h.Tail)
 }
 
-func saveAttentionCheckpoint(path string, f *os.File, info os.FileInfo, offset int64, lines []byte) error {
+func saveAttentionCheckpoint(path string, f io.ReaderAt, info os.FileInfo, offset int64, lines []byte) error {
 	tail, err := readTail(f, offset)
 	if err != nil {
 		return err
 	}
 	hash := sha256.Sum256(lines)
+	identity, change := apptranscript.FileIdentity(info), apptranscript.FileChangeIdentity(info)
 	header, err := json.Marshal(attentionCheckpointHeader{
 		Version: attentionCheckpointVersion, Offset: offset,
+		Identity: apptranscript.HistoryIdentity(info), Change: change,
 		Size: info.Size(), ModTime: info.ModTime(), Tail: tail, LinesHash: hash[:],
 	})
 	if err != nil {
 		return err
 	}
 	checkpointPath := attentionCheckpointPath(path)
-	if err := fsatomic.WriteWithoutSync(checkpointPath, append(append(header, '\n'), lines...), 0o600); err != nil {
+	data := append(append(header, '\n'), lines...)
+	current, err := os.Lstat(path)
+	if err != nil || identity == "" || identity != apptranscript.FileIdentity(current) || change == "" || change != apptranscript.FileChangeIdentity(current) {
+		return err
+	}
+	if err := fsatomic.WriteWithoutSync(checkpointPath, data, 0o600); err != nil {
 		return err
 	}
 	// A session deleted during the read must not get a file back.

@@ -144,8 +144,8 @@ type transcriptWriteFailFS struct {
 	fail bool
 }
 
-func (fs *transcriptWriteFailFS) Create(name string) (afero.File, error) {
-	file, err := fs.Fs.Create(name)
+func (fs *transcriptWriteFailFS) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	file, err := fs.Fs.OpenFile(name, flag, perm)
 	if err != nil {
 		return nil, err
 	}

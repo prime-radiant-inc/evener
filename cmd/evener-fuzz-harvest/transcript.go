@@ -20,7 +20,7 @@ func harvestToolArgs(r *runner, san *Sanitizer, paths []string, coreNames []stri
 	}
 
 	for _, path := range paths {
-		_ = forEachJSONLine(path, func(line []byte) { //nolint:errcheck
+		err := forEachTranscriptLine(path, func(line []byte) {
 			var probe struct {
 				Kind string `json:"kind"`
 			}
@@ -56,5 +56,18 @@ func harvestToolArgs(r *runner, san *Sanitizer, paths []string, coreNames []stri
 				r.recordEmit(st, status)
 			}
 		})
+		if err != nil {
+			st.skipped++
+			r.logf("skip unreadable transcript: %v", err)
+		}
 	}
+}
+
+func forEachTranscriptLine(path string, fn func([]byte)) error {
+	f, err := transcript.OpenHistory(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close() //nolint:errcheck
+	return scanJSONLines(f, fn)
 }

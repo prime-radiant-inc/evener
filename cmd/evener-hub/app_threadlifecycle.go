@@ -2016,6 +2016,16 @@ func (f forkRequest) once(ctx context.Context) (response appwire.ThreadForkRespo
 				return appwire.ThreadForkResponse{}, err
 			}
 			if !found {
+				// A retry cannot prove the preceding owner wrote nothing. Even
+				// the first attempt can leave a body without publishing metadata.
+				if f.childID != mintedID {
+					return appwire.ThreadForkResponse{}, forkOutcomeUnknown(runErr, id)
+				}
+				if f.childStateDir != "" {
+					if _, err := os.Lstat(schema.SessionTranscriptPath(f.childStateDir, f.childID)); !os.IsNotExist(err) {
+						return appwire.ThreadForkResponse{}, forkOutcomeUnknown(runErr, id)
+					}
+				}
 				_ = f.cfg.CreationStore.RollbackFork(id)
 				return appwire.ThreadForkResponse{}, forkRefused(runErr, id)
 			}
@@ -2060,6 +2070,11 @@ func (f forkRequest) finished(ctx context.Context, childID string) (appwire.Thre
 	if err != nil {
 		return appwire.ThreadForkResponse{}, false, forkOutcomeUnknown(err, id)
 	}
+	// A request may name an alias or a redirected parent. Check the fork
+	// facts that survive those changes without resolving the parent again.
+	if meta.ParentSessionID == "" || meta.IsSubagent || meta.DivergenceTurn < 1 || (!f.params.Aside && meta.DivergenceTurn != f.turn) {
+		return appwire.ThreadForkResponse{}, false, forkOutcomeUnknown(errors.New("child metadata conflicts with the fork request"), id)
+	}
 	originalInput := ""
 	if f.params.DeferInput {
 		// The parent may be gone by now. Its fork is still the answer.
@@ -2071,7 +2086,7 @@ func (f forkRequest) finished(ctx context.Context, childID string) (appwire.Thre
 }
 
 // run makes the fork.
-func (f forkRequest) run(ctx context.Context) (appwire.ThreadForkResponse, error) {
+func (f *forkRequest) run(ctx context.Context) (appwire.ThreadForkResponse, error) {
 	if err := f.refuseDeletedTarget(); err != nil {
 		return appwire.ThreadForkResponse{}, err
 	}
@@ -2100,6 +2115,8 @@ type forkRequest struct {
 	turn int
 	// childID is the session ID the child must take, or empty for a new one.
 	childID string
+	// childStateDir names the project where the writer attempted the copy.
+	childStateDir string
 }
 
 // forkLocked is the state a fork holds once its per-session locks are taken:
@@ -2332,11 +2349,12 @@ func (f forkRequest) forkOptions() []agent.ForkOption {
 }
 
 // forkAside starts an aside session beside the parent.
-func (f forkRequest) forkAside(entry hubcore.PastEntry, sessionID string) (appwire.ThreadForkResponse, error) {
+func (f *forkRequest) forkAside(entry hubcore.PastEntry, sessionID string) (appwire.ThreadForkResponse, error) {
 	stateDir, err := forkStateDir(f.cfg, entry)
 	if err != nil {
 		return appwire.ThreadForkResponse{}, err
 	}
+	f.childStateDir = stateDir
 	childID, err := hubAsideSession(stateDir, sessionID, f.forkOptions()...)
 	if err != nil {
 		return appwire.ThreadForkResponse{}, err
@@ -2348,11 +2366,12 @@ func (f forkRequest) forkAside(entry hubcore.PastEntry, sessionID string) (appwi
 }
 
 // forkBranch branches the parent session at the divergence turn.
-func (f forkRequest) forkBranch(entry hubcore.PastEntry, sessionID string, turn int) (appwire.ThreadForkResponse, error) {
+func (f *forkRequest) forkBranch(entry hubcore.PastEntry, sessionID string, turn int) (appwire.ThreadForkResponse, error) {
 	stateDir, err := forkStateDir(f.cfg, entry)
 	if err != nil {
 		return appwire.ThreadForkResponse{}, err
 	}
+	f.childStateDir = stateDir
 	var childID, originalInput string
 	if f.params.DeferInput {
 		childID, originalInput, err = hubForkSessionAt(stateDir, sessionID, turn, f.params.Label, f.forkOptions()...)

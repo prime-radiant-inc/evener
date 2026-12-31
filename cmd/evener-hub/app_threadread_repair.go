@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/execsupport/componentlog"
 	"primeradiant.com/evener/internal/transcriptindex"
@@ -99,7 +100,7 @@ var transcriptIndexRepairPreOpen func(path string)
 // handles: they carry the refusing policy, which would refuse this rebuild
 // too.
 func repairTranscriptIndex(transcriptPath, refusedBuild string) error {
-	info, err := os.Stat(transcriptPath)
+	info, err := transcript.StatHistory(transcriptPath)
 	if err != nil {
 		return err
 	}
@@ -147,7 +148,7 @@ func repairTranscriptIndex(transcriptPath, refusedBuild string) error {
 
 // transcriptIndexRepairEntry is the registry's record for one transcript
 // path: whether a repair is in flight, and the consecutive-failure budget
-// keyed by the transcript's (size, mtime) stamp, so a transcript that
+// keyed by the transcript's generation stamp, so a transcript that
 // changed since the failures starts the count over.
 type transcriptIndexRepairEntry struct {
 	inFlight bool
@@ -220,15 +221,11 @@ func (r *transcriptIndexRepairRegistry) armedLocked() bool {
 	return r.ctx != nil && r.ctx.Err() == nil
 }
 
-// statLocked reads the transcript's (size, mtime) stamp — the failure
-// budget's key — for a path the registry holds an entry for, so healthy
-// reads never pay the stat. Callers hold r.mu.
+// statLocked reads the failure budget's key only for paths the registry
+// holds an entry for, so healthy reads never pay the stat. Callers hold r.mu.
 func (r *transcriptIndexRepairRegistry) statLocked(path string) (hubcore.TranscriptStamp, bool) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return hubcore.TranscriptStamp{}, false
-	}
-	return hubcore.TranscriptStamp{Size: info.Size(), ModTimeNS: info.ModTime().UnixNano()}, true
+	stamp, err := hubcore.StatTranscript(path)
+	return stamp, err == nil
 }
 
 // exhaustedLocked reports whether path's repair budget is exhausted for the

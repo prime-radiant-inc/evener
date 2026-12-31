@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"primeradiant.com/evener/agent/internal/atif"
@@ -32,10 +31,7 @@ func exportATIF(transcriptPath, outPath, providerHandleMode string) error {
 	if err != nil {
 		return fmt.Errorf("marshal ATIF: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
-		return fmt.Errorf("create output dir: %w", err)
-	}
-	if err := os.WriteFile(outPath, data, 0o644); err != nil {
+	if err := atif.WriteFile(outPath, data); err != nil {
 		return fmt.Errorf("write ATIF: %w", err)
 	}
 	return nil

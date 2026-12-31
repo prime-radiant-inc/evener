@@ -14,6 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/internal/appitempaging"
 )
 
@@ -41,30 +44,31 @@ func realTranscripts(t *testing.T) []string {
 	}
 	var copies []string
 	for source := range strings.SplitSeq(list, ":") {
-		copies = append(copies, copyFile(t, source))
+		copies = append(copies, copyRealTranscript(t, source))
 	}
 	return copies
 }
 
-func copyFile(t *testing.T, source string) string {
-	t.Helper()
-	in, err := os.Open(source)
-	if err != nil {
+func TestIndexMeasurementsUseLogicalTranscripts(t *testing.T) {
+	archive, data := transcripttest.SeedIdle(t, t.TempDir(), "idle",
+		opens("A", schema.TurnSpanExecution, at(user("request"), 1)))
+	plain := filepath.Join(t.TempDir(), "active.transcript.jsonl")
+	if err := os.WriteFile(plain, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	defer in.Close() //nolint:errcheck // read-only
-	path := filepath.Join(t.TempDir(), filepath.Base(source))
-	out, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
+	for _, source := range []string{archive, plain} {
+		t.Run(filepath.Base(source), func(t *testing.T) {
+			path := copyRealTranscript(t, source)
+			x := openIndex(t, path, t.TempDir())
+			assertAllCandidates(t, x, path)
+			appendBytes(t, path, bytes.Join(entryTail(t, source, 50), nil))
+			catchUp(t, x)
+			if x.meta.Entries != 4 {
+				t.Fatalf("covered %d entries after replaying two, want 4", x.meta.Entries)
+			}
+			assertAllCandidates(t, x, path)
+		})
 	}
-	if _, err := io.Copy(out, in); err != nil {
-		t.Fatal(err)
-	}
-	if err := out.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return path
 }
 
 func TestRealTranscriptWindowsEqualTheReference(t *testing.T) {
@@ -224,7 +228,7 @@ func sampleWhileAppending(t *testing.T, path string, lines [][]byte, sample func
 // entryTail returns the file's last n entry lines, newline included.
 func entryTail(t *testing.T, path string, n int) [][]byte {
 	t.Helper()
-	f, err := os.Open(path)
+	f, err := transcript.OpenHistory(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,15 +240,21 @@ func entryTail(t *testing.T, path string, n int) [][]byte {
 	start := max(0, info.Size()-(64<<20))
 	reader := bufio.NewReaderSize(io.NewSectionReader(f, start, info.Size()-start), 1<<20)
 	var lines [][]byte
-	if start > 0 {
-		if _, err := reader.ReadBytes('\n'); err != nil {
-			t.Fatal(err)
-		}
+	if start == 0 {
+		_, err = transcript.ReadHeader(t.Context(), reader, transcript.DefaultMaxLineBytes)
+	} else {
+		_, err = reader.ReadBytes('\n') // discard a partial line at the window boundary
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 	for {
 		line, err := reader.ReadBytes('\n')
-		if err != nil {
+		if err == io.EOF {
 			break
+		}
+		if err != nil {
+			t.Fatal(err)
 		}
 		if len(bytes.TrimSpace(line)) > 0 {
 			lines = append(lines, line)

@@ -826,6 +826,15 @@ func TestOutcomeHintPassesThroughBareTextQuietYield(t *testing.T) {
 	}
 }
 
+type measuredHistory struct {
+	transcript.History
+	reader io.Reader
+}
+
+func (h measuredHistory) Read(p []byte) (int, error) {
+	return h.reader.Read(p)
+}
+
 // TestListSessions_BoundedTranscriptRead proves a sessions row reads only the
 // transcript header plus a bounded entry tail: with the tail bound shrunk far
 // below a large transcript, the row still carries the header's facts and the
@@ -837,13 +846,13 @@ func TestListSessions_BoundedTranscriptRead(t *testing.T) {
 	origTail, origOpen := sessionRowTranscriptTailBytes, openDoctorTranscriptFile
 	sessionRowTranscriptTailBytes = 8 << 10
 	var counting *agenttest.CountingReadSeekCloser
-	openDoctorTranscriptFile = func(path string) (io.ReadSeekCloser, error) {
-		file, err := origOpen(path)
+	openDoctorTranscriptFile = func(ctx context.Context, path string) (transcript.History, error) {
+		file, err := origOpen(ctx, path)
 		if err != nil {
 			return nil, err
 		}
 		counting = &agenttest.CountingReadSeekCloser{ReadSeekCloser: file}
-		return counting, nil
+		return measuredHistory{file, counting}, nil
 	}
 	t.Cleanup(func() {
 		sessionRowTranscriptTailBytes = origTail

@@ -4335,11 +4335,11 @@ func replaceChildTranscriptWithFS(t *testing.T, fs afero.Fs) func(*Session) {
 		if err := oldWriter.Close(); err != nil {
 			t.Fatalf("close restored child transcript: %v", err)
 		}
-		writer, err := transcript.NewWriterWithFS(fs, transcriptPath(child.stateDir, child.id), transcript.Header{SessionID: child.id})
+		writer, entries, err := transcript.OpenWriterForSessionWithFS(fs, transcriptPath(child.stateDir, child.id), child.id)
 		if err != nil {
 			t.Fatalf("replace child transcript: %v", err)
 		}
-		child.attachTranscript(writer, nil)
+		child.attachTranscript(writer, transcript.EntriesOf(entries))
 	}
 }
 
@@ -4568,8 +4568,8 @@ func newAttentionSyncBarrierFS() *attentionSyncBarrierFS {
 	}
 }
 
-func (fs *attentionSyncBarrierFS) Create(name string) (afero.File, error) {
-	file, err := fs.Fs.Create(name)
+func (fs *attentionSyncBarrierFS) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	file, err := fs.Fs.OpenFile(name, flag, perm)
 	if err != nil {
 		return nil, err
 	}
@@ -4735,8 +4735,8 @@ func newAttentionFailNextSyncFS() *attentionFailNextSyncFS {
 // injects. The production path wraps it, so tests match it with errors.Is.
 var errInjectedAttentionFailNextSync = errors.New("injected attention resolution sync failure")
 
-func (fs *attentionFailNextSyncFS) Create(name string) (afero.File, error) {
-	file, err := fs.Fs.Create(name)
+func (fs *attentionFailNextSyncFS) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	file, err := fs.Fs.OpenFile(name, flag, perm)
 	if err != nil {
 		return nil, err
 	}

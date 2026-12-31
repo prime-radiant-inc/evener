@@ -1,6 +1,7 @@
 package hubcore
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/internal/appitempaging"
@@ -55,13 +57,132 @@ func openTestMessageSearch(t *testing.T) *MessageSearch {
 	return index
 }
 
+func TestMessageSearchRejectsMisplacedArchive(t *testing.T) {
+	state := t.TempDir()
+	a, b := hubtest.SessionID(t), hubtest.SessionID(t)
+	pathA := schema.SessionTranscriptPath(state, a)
+	pathB, _ := transcripttest.SeedIdle(t, state, b, schema.NewTurn(schema.TurnUserInput, llm.User("misplaced")))
+	archive, err := os.ReadFile(pathB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pathA, archive, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	index := openTestMessageSearch(t)
+	sessions := []MessageSearchSession{{ID: a, TranscriptPath: pathA}, {ID: b, TranscriptPath: pathB}}
+	// A stays retryable while B's missing sidecar is repaired and then read.
+	for range 2 {
+		failures, err := index.Refresh(t.Context(), sessions)
+		if err != nil || len(failures) != 1 || failures[0].SessionID != a {
+			t.Errorf("refresh: failures %v, error %v", failures, err)
+			continue
+		}
+		mismatch, ok := errors.AsType[*transcript.SessionIDMismatchError](failures[0].Err)
+		if !ok || mismatch.HeaderSessionID != b || mismatch.RequestedSessionID != a {
+			t.Errorf("misplaced archive: %v", failures[0].Err)
+		}
+	}
+	if matches, err := index.Match(t.Context(), "misplaced", 1); err != nil || len(matches) != 1 || matches[b].Count != 1 {
+		t.Fatalf("match: A=%d B=%d, error %v", matches[a].Count, matches[b].Count, err)
+	}
+}
+
+func TestMessageSearchReportsDamagedCoveredArchiveTail(t *testing.T) {
+	id := hubtest.SessionID(t)
+	path, _ := transcripttest.SeedIdle(t, t.TempDir(), id,
+		schema.NewTurn(schema.TurnEnvironment, llm.User(strings.Repeat("x", 4<<20))),
+		schema.NewTurn(schema.TurnUserInput, llm.User("orchard")))
+	index := openTestMessageSearch(t)
+	sessions := []MessageSearchSession{{ID: id, TranscriptPath: path}}
+	for range 2 { // build the sidecar, then index its messages
+		if failures, err := index.Refresh(t.Context(), sessions); err != nil || len(failures) != 0 {
+			t.Fatalf("initial refresh: %v, %v", failures, err)
+		}
+	}
+	checkHit := func() {
+		t.Helper()
+		if matches, err := index.Match(t.Context(), "orchard", 1); err != nil || matches[id].Count != 1 {
+			t.Fatalf("matches: %d, %v", matches[id].Count, err)
+		}
+	}
+	checkHit()
+
+	// Damage only the last frame. The header, table and inode still match.
+	archive, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive[len(archive)-1] ^= 1
+	if err := os.WriteFile(path, archive, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	index.SetRepairAsker(func(string, string) { t.Error("asked for sidecar repair on frame damage") })
+	for range 2 {
+		failures, err := index.Refresh(t.Context(), sessions)
+		if err != nil || len(failures) != 1 || failures[0].SessionID != id || !errors.Is(failures[0].Err, transcript.ErrArchiveRead) {
+			t.Fatalf("damaged tail refresh: %v, %v", failures, err)
+		}
+		checkHit()
+	}
+}
+
+func TestMessageSearchRevalidatesGenerationBeforePublishing(t *testing.T) {
+	id := hubtest.SessionID(t)
+	path := filepath.Join(t.TempDir(), "session.transcript.jsonl")
+	writeTestTranscript(t, path, id, schema.NewTurn(schema.TurnUserInput, llm.User("orchard")))
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := path + ".new"
+	if err := os.WriteFile(replacement, bytes.ReplaceAll(data, []byte("orchard"), []byte("meadows")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(replacement, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	index := openTestMessageSearch(t)
+	read := index.read
+	index.read = func(path string, held *appwire.SnapshotIdentity) (transcriptItems, error) {
+		items, err := read(path, held)
+		if err != nil || len(items.items) != 1 {
+			t.Fatalf("initial search read: %d items: %v", len(items.items), err)
+		}
+		if err := os.Rename(replacement, path); err != nil {
+			t.Fatal(err)
+		}
+		return items, nil
+	}
+	refresh := func() {
+		t.Helper()
+		if failures, err := index.Refresh(t.Context(), []MessageSearchSession{{ID: id, TranscriptPath: path}}); err != nil || len(failures) != 0 {
+			t.Fatalf("refresh: %v, %v", failures, err)
+		}
+	}
+	refresh()
+	index.read = read
+	if matches, err := index.Match(t.Context(), "orchard", 10); err != nil || len(matches) != 0 {
+		t.Fatalf("published %d stale results: %v", len(matches), err)
+	}
+	refresh() // refuse and repair the old sidecar
+	refresh()
+	if matches, err := index.Match(t.Context(), "meadows", 10); err != nil || matches[id].Count != 1 {
+		t.Fatalf("replacement matches: %d, %v", matches[id].Count, err)
+	}
+}
+
 // rebuildTranscriptIndexForTest mirrors the repair recipe the hub's registry
 // runs (cmd/evener-hub/app_threadread_repair.go), so a refresh whose refusing
 // read skips a session repairs its sidecar and the next cycle reads it, the
 // way the wired hub does — including the revalidation against the refused
 // build the ask carries.
 func rebuildTranscriptIndexForTest(transcriptPath, refusedBuild string) error {
-	info, err := os.Stat(transcriptPath)
+	info, err := transcript.StatHistory(transcriptPath)
 	if err != nil {
 		return err
 	}
@@ -491,6 +612,22 @@ func TestMessageSearchRereadsARewrittenTranscriptWhole(t *testing.T) {
 	}
 	if matches, _ := index.Match(context.Background(), "descriptions", 3); matches["s1"].Count != 2 {
 		t.Fatalf("descriptions matches = %+v, want the rewritten transcript's two messages", matches)
+	}
+
+	read := countReads(index)
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if failures, err := index.Refresh(context.Background(), sessions); err != nil || len(failures) != 0 {
+			t.Errorf("refresh after truncation: failures = %+v, err = %v", failures, err)
+		}
+	}
+	if matches, err := index.Match(context.Background(), "descriptions", 3); err != nil || len(matches) != 0 {
+		t.Errorf("after truncation: matches = %+v (%v), want none", matches, err)
+	}
+	if len(*read) != 1 {
+		t.Errorf("read %v, want one read of the empty transcript", *read)
 	}
 }
 

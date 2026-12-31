@@ -505,12 +505,16 @@ func SessionMetaTombstoned(dir, id string) (bool, error) {
 // must be left in place by the caller once the metadata is durably removed;
 // UntombstoneSessionMeta reverses it when the sweep fails first.
 //
+// A caller removing the transcript supplies guard to exclude its writers
+// under the metadata locks, before committing the marker. A refused guard
+// leaves the session writable. Marker-only callers can pass nil.
+//
 // When the sessions dir is already gone there is nothing to fence, so the
 // tombstone is skipped rather than creating the directory: a marker write must
 // never resurrect a deleted project's state dir, which the PastIndex projects/*
 // glob would then surface as a live project. A daemon that recreates the dir
 // after the deletion is handled by the durable deletion record, not this marker.
-func TombstoneSessionMeta(dir, id string) error {
+func TombstoneSessionMeta(dir, id string, guard func() error) error {
 	if err := ValidateSessionID(id); err != nil {
 		return err
 	}
@@ -518,6 +522,11 @@ func TombstoneSessionMeta(dir, id string) error {
 	lock.Lock()
 	defer lock.Unlock()
 	err := withExistingSessionsDirLock(sessionMetaFS, dir, id, func() error {
+		if guard != nil {
+			if err := guard(); err != nil {
+				return err
+			}
+		}
 		tombstone := filepath.Join(dir, SessionsSubdir, id+SessionMetaTombstoneSuffix)
 		if err := afero.WriteFile(sessionMetaFS, tombstone, nil, 0o600); err != nil {
 			if os.IsNotExist(err) {

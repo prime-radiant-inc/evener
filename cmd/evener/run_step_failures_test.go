@@ -59,12 +59,12 @@ func armRunSteps(t *testing.T, failAt string) (*runSteps, error) {
 		}
 		return oldLoad(dir)
 	}
-	runAttachAPILogger = func(c *llm.Client, dir string, w io.Writer, record bool) (func(string) error, func() error, error) {
+	runAttachAPILogger = func(ctx context.Context, c *llm.Client, dir string, w io.Writer, record bool) (func(string) error, func() error, error) {
 		steps.attached++
 		if failAt == "attach" {
 			return nil, nil, errStep
 		}
-		return oldAttach(c, dir, w, record)
+		return oldAttach(ctx, c, dir, w, record)
 	}
 	runProvisionSandbox = func(env *execenv.LocalExecutionEnvironment, cfg *agent.SessionConfig, cwd string) error {
 		steps.provisioned++

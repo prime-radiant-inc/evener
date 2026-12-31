@@ -39,7 +39,7 @@ type transcriptWindowLine struct {
 // or a range covering the whole document), leaving the caller's full scan to
 // answer with its warning and whole-document behavior.
 func loadTranscriptWindow(ctx context.Context, path, spec string) (transcriptWindow, bool, error) {
-	file, err := openTranscriptFile(ctx, path)
+	file, err := openDoctorTranscriptFile(ctx, path)
 	if err != nil {
 		return transcriptWindow{}, false, fmt.Errorf("read transcript %s: %w", path, err)
 	}

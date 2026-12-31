@@ -24,9 +24,9 @@ var OpenTranscriptFile = func(path, root string) (io.ReadCloser, error) {
 	// rather than followed. When root is empty (test-only path), the open
 	// falls back to OpenRegularNoFollow, which protects only the leaf.
 	if root != "" {
-		return execenv.OpenRegularBeneathRoot(path, root)
+		return transcript.OpenHistoryFile(execenv.OpenRegularBeneathRoot(path, root))
 	}
-	return execenv.OpenRegularNoFollow(path)
+	return transcript.OpenHistoryFile(execenv.OpenRegularNoFollow(path))
 }
 
 // OpenTranscriptFileAt is OpenTranscriptFile positioned at offset.
@@ -130,6 +130,11 @@ func readStrictChildTranscriptWithOptions(path, root, expectedSessionID string, 
 func readSemanticTranscript(ctx context.Context, path string, root string, maxLineBytes int, retainEntries, retainEntryLines bool, corruptSentinel error) (Data, error) {
 	f, err := OpenTranscriptFile(path, root)
 	if err != nil {
+		// The storage probe rejects missing or malformed prefixes. A valid
+		// JSON header with an unsupported version reaches Scan below.
+		if errors.Is(err, transcript.ErrUnsupportedFormat) || errors.Is(err, transcript.ErrArchiveRead) {
+			return Data{}, wrapTranscriptCorrupt(corruptSentinel, err)
+		}
 		return Data{}, fmt.Errorf("open transcript: %w", err)
 	}
 	defer func() { _ = f.Close() }()

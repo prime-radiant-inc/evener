@@ -99,12 +99,12 @@ func TestRootDelegateAttentionDeliveryDoesNotRedecodeTranscriptPrefix(t *testing
 	appendBulkHistory(t, root.attachedTranscript(), 256<<10)
 	deliverAndConsumeRootAttention(t, root, "delegate:dlg_prefix/delivery/1")
 
-	corruptAttentionPrefix(t, transcriptPath(stateDir, root.ID()), root.ID())
+	corruptAttentionPrefix(t, transcriptPath(stateDir, root.ID()), root.ID(), root.attachedTranscript())
 
 	deliverAndConsumeRootAttention(t, root, "delegate:dlg_prefix/delivery/2")
 }
 
-func corruptAttentionPrefix(t *testing.T, path, sessionID string) {
+func corruptAttentionPrefix(t *testing.T, path, sessionID string, w *transcript.Writer) {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -119,6 +119,11 @@ func corruptAttentionPrefix(t *testing.T, path, sessionID string) {
 		t.Fatal(err)
 	}
 	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Grow the file so the cursor sees a real append. An unchanged length
+	// with a new change identity instead requires a full refold.
+	if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("next")), transcript.RecordOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := attentionfold.Read(path, sessionID); err == nil {

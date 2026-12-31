@@ -117,6 +117,7 @@ native:agent:./internal/transcriptview:FuzzTranscriptRangeSpec:./internal/turnwi
 native:agent:./doctor:FuzzParseRunbook
 native:agent:./transcript:FuzzToolFailureRule
 native:agent:./transcript:FuzzFailureCounterAttribution
+native:agent:./transcript:FuzzArchiveFrames
 native:llm:./apilog:FuzzCanonicalRecordCodec
 native:llm:./apilog:FuzzAPILogStreamRecovery
 native:llm:./apilog:FuzzAPILogHeaderCodec

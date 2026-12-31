@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent"
@@ -12,24 +14,42 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
-// A fork retried under a caller-chosen child ID clears the transcript an
-// interrupted earlier attempt left under that ID, through a relative state
-// dir exactly as through an absolute one: the cleanup runs before the child
-// is written and must not refuse the root it was given.
+// An interrupted fork resumes the same body through relative and absolute
+// state roots. An unrecognized file is not evidence of an interrupted fork.
 //
 // Not parallel: changes the process working directory.
 func TestForkSession_RelativeStateDirRetriesOverUnfinishedChild(t *testing.T) {
 	for _, root := range []string{"relative", "absolute"} {
 		t.Run(root, func(t *testing.T) {
 			absState, parentID := transcripttest.BuildParentSession(t)
-			requested := "01CHILD00000000000000001"
-			if err := os.WriteFile(schema.SessionTranscriptPath(absState, requested), []byte("unfinished"), 0o600); err != nil {
-				t.Fatalf("plant unfinished child transcript: %v", err)
-			}
 			stateDir := absState
 			if root == "relative" {
 				t.Chdir(filepath.Dir(absState))
 				stateDir = filepath.Base(absState)
+			}
+			const unknown = "01CHILD00000000000000001"
+			path := schema.SessionTranscriptPath(absState, unknown)
+			if err := os.WriteFile(path, []byte("unfinished"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := agent.ForkSession(stateDir, parentID, 1, "edited", "", agent.WithForkChildID(unknown)); err == nil {
+				t.Fatal("claimed an unrecognized transcript")
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != "unfinished" {
+				t.Fatalf("unrecognized transcript changed: %q, %v", data, err)
+			}
+			// Stop at a real child header, before the edit or metadata publication.
+			requested, _, err := agent.ForkSessionAtUserTurn(absState, parentID, 1, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(schema.SessionMetaPath(absState, requested)); err != nil {
+				t.Fatal(err)
+			}
+			path = schema.SessionTranscriptPath(absState, requested)
+			before, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
 			}
 			childID, err := agent.ForkSession(stateDir, parentID, 1, "edited", "", agent.WithForkChildID(requested))
 			if err != nil {
@@ -40,6 +60,9 @@ func TestForkSession_RelativeStateDirRetriesOverUnfinishedChild(t *testing.T) {
 			}
 			if _, err := schema.LoadSessionMeta(absState, childID); err != nil {
 				t.Fatalf("the retried child was not published: %v", err)
+			}
+			if after, err := os.Stat(path); err != nil || !os.SameFile(before, after) || after.Size() <= before.Size() {
+				t.Fatalf("retry did not extend the original transcript: %v", err)
 			}
 		})
 	}
@@ -147,30 +170,42 @@ func TestForkSessionAtUserTurn_RejectsMissingParent(t *testing.T) {
 	}
 }
 
-// TestRemoveSessionArtifactsRemovesLock pins the residue fix: a rolled-back
-// child that never launched must not leave the .meta.json.lock that
-// SaveSessionMeta created behind in the sessions directory.
+// Rollback must leave a metadata owner's lock intact, then remove the
+// unowned lock with the rest of the failed launch.
 func TestRemoveSessionArtifactsRemovesLock(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
+	stateDir, parent := transcripttest.BuildParentSession(t)
 	id, err := identifier.NewSessionID()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: id}); err != nil {
+	rollback, err := agent.PrepareAsideLaunch(stateDir, parent, id, schema.ConfigSnapshot{})
+	if err != nil {
 		t.Fatal(err)
 	}
-	lockPath := filepath.Join(stateDir, "sessions", id+".meta.json.lock")
-	if _, err := os.Stat(lockPath); err != nil {
-		t.Fatalf("SaveSessionMeta did not create the lock file: %v", err)
+	lockPath := filepath.Join(schema.SessionsDir(stateDir), id+schema.SessionMetaLockSuffix)
+	before, err := os.Stat(lockPath)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := agent.RemoveSessionArtifacts(stateDir, id); err != nil {
+	unlock, err := schema.LockFile(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = rollback()
+	unlock()
+	if err == nil {
+		t.Error("rollback accepted a held metadata lock")
+	}
+	if after, err := os.Stat(lockPath); err != nil || !os.SameFile(before, after) {
+		t.Fatalf("rollback displaced the metadata owner: %v", err)
+	}
+	if err := rollback(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
 		t.Fatalf("rollback left a meta lock file behind: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(stateDir, "sessions", id+".meta.json")); !os.IsNotExist(err) {
+	if _, err := os.Stat(schema.SessionMetaPath(stateDir, id)); !os.IsNotExist(err) {
 		t.Fatalf("rollback left the metadata behind: %v", err)
 	}
 }
@@ -179,29 +214,38 @@ func TestRemoveSessionArtifactsRemovesLock(t *testing.T) {
 // iterates the schema layout's artifact list, so a file kind added there is
 // removed with the session.
 func TestRemoveSessionArtifactsRemovesEveryListedSuffix(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
-	id, err := identifier.NewSessionID()
+	stateDir, parent := transcripttest.BuildParentSession(t)
+	want := strings.Split(transcripttest.SessionArtifactNames(t, stateDir), "\n")
+	id, before := transcripttest.NewIDWithForkLocks(t, stateDir)
+	want = append(want, before.Name())
+	slices.Sort(want)
+	rollback, err := agent.PrepareAsideLaunch(stateDir, parent, id, schema.ConfigSnapshot{})
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(schema.SessionsDir(stateDir), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	for _, suffix := range schema.SessionArtifactSuffixes {
-		if err := os.WriteFile(filepath.Join(schema.SessionsDir(stateDir), id+suffix), []byte("x"), 0o644); err != nil {
+		path := filepath.Join(schema.SessionsDir(stateDir), id+suffix)
+		if _, err := os.Stat(path); err == nil {
+			continue
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := agent.RemoveSessionArtifacts(stateDir, id); err != nil {
+	if err := os.MkdirAll(schema.SessionWorkDir(stateDir, id), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := os.ReadDir(schema.SessionsDir(stateDir))
-	if err != nil {
+	if err := rollback(); err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 0 {
-		t.Fatalf("session files left behind: %v", entries)
+	if got := transcripttest.SessionArtifactNames(t, stateDir); got != strings.Join(want, "\n") {
+		t.Fatalf("after rollback: %s, want %v", got, want)
+	}
+	after, err := os.Stat(filepath.Join(schema.SessionsDir(stateDir), before.Name()))
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("rollback replaced the name lock: %v", err)
 	}
 }
 

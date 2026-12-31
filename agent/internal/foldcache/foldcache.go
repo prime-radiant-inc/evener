@@ -31,6 +31,7 @@ import (
 	"bytes"
 	"container/list"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"sync"
@@ -172,10 +173,11 @@ type epochState struct {
 }
 
 type entry[T any] struct {
-	path   string
-	value  T
-	offset int64
-	valid  bool
+	path       string
+	generation string
+	value      T
+	offset     int64
+	valid      bool
 }
 
 // Cache incrementally folds append-only files, keyed by path, bounded to a
@@ -269,6 +271,49 @@ func New[T any](maxEntries int) *Cache[T] {
 // served a view from before its own stat.
 func (c *Cache[T]) Get(ctx context.Context, path string, extend Extend[T]) (Result[T], error) {
 	return c.get(ctx, path, extend, 1)
+}
+
+// GetPinned memoizes a complete fold of an already-open generation. The
+// caller supplies its identity and revision, or an empty generation to skip
+// caching. The probe and fold must use the same reader: path can be replaced
+// and its physical bytes need not match the logical bytes the fold consumes.
+func (c *Cache[T]) GetPinned(path, generation string, f io.ReaderAt, size int64, fold func() (T, int64, error)) (T, error) {
+	if c.maxEntries <= 0 || generation == "" {
+		value, _, err := fold()
+		return value, err
+	}
+	tail := make([]byte, min(size, tailProbeBytes))
+	if _, err := f.ReadAt(tail, size-int64(len(tail))); err != nil {
+		if err == io.EOF {
+			// A repair may have trimmed a torn line since the size check.
+			value, _, err := fold()
+			return value, err
+		}
+		var zero T
+		return zero, err
+	}
+	generation = fmt.Sprintf("%s:%d:%s", generation, size, tail)
+	result, err, _ := c.group.Do(path+"\x00"+generation, func() (any, error) {
+		c.mu.Lock()
+		if el := c.entries[path]; el != nil && el.Value.(*entry[T]).generation == generation {
+			c.hits++
+			c.order.MoveToFront(el)
+			cached := *el.Value.(*entry[T])
+			c.mu.Unlock()
+			return cached, nil
+		}
+		c.misses++
+		c.mu.Unlock()
+		value, consumed, err := fold()
+		e := entry[T]{path: path, generation: generation, value: value, offset: consumed}
+		if err == nil && consumed == size {
+			c.mu.Lock()
+			c.publishLocked(path, e)
+			c.mu.Unlock()
+		}
+		return e, err
+	})
+	return result.(entry[T]).value, err
 }
 
 // get is Get with the number of coalesced-snapshot retries left. One retry is

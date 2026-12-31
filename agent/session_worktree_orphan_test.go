@@ -1,10 +1,12 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -21,7 +23,6 @@ import (
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -1751,7 +1752,10 @@ func (l *sharedDescendantLane) startDrive(stop <-chan struct{}) (func() error, <
 // session holds forever. Once the lane is given back the restore revalidates
 // it, ends the quiet, and presents the report.
 func TestColdDelegateAttentionHeldLaneLeavesDrainQuiescence(t *testing.T) {
-	t.Parallel()
+	var logged bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	r := newWorktreeRepo(t)
 	var lanePath string
 	fixture := newColdDelegateFixtureConfigured(t, "", func(d *delegatestore.Descriptor) {
@@ -1760,26 +1764,7 @@ func TestColdDelegateAttentionHeldLaneLeavesDrainQuiescence(t *testing.T) {
 		d.WorkingDir = lanePath
 	})
 	const attentionID = "delegate:cold-held-report"
-	writer, err := transcript.NewWriter(transcriptPath(fixture.stateDir, fixture.childID), transcript.Header{
-		SessionID:       fixture.childID,
-		ParentSessionID: fixture.meta.ID,
-		Task:            "cold held report",
-		ProfileID:       "openai",
-		Model:           "gpt-5.2",
-		WorkingDir:      fixture.workspace,
-		Depth:           1,
-	})
-	if err != nil {
-		t.Fatalf("create cold delegate transcript: %v", err)
-	}
-	turn := schema.NewTurn(schema.TurnSteering, llm.User("cold held report"))
-	turn.AttentionID = attentionID
-	if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatalf("append cold delegate attention: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close cold delegate transcript: %v", err)
-	}
+	appendDelegateAttentionTurn(t, transcriptPath(fixture.stateDir, fixture.childID), fixture.childID, attentionID)
 
 	const foreignSID = "034coldforeignholder001"
 	wtGit(t, r.mainRoot, "worktree", "unlock", lanePath)
@@ -1818,6 +1803,14 @@ func TestColdDelegateAttentionHeldLaneLeavesDrainQuiescence(t *testing.T) {
 	}
 
 	root.drivePendingDelegateAttention()
+	var refusal struct {
+		Level                    slog.Level
+		Session, Delegate, Error string
+	}
+	if err := json.Unmarshal(logged.Bytes(), &refusal); err != nil || refusal.Level != slog.LevelWarn ||
+		refusal.Session != root.ID() || refusal.Delegate != fixture.delegateID || !strings.Contains(refusal.Error, lanePath) {
+		t.Errorf("held lane diagnostic = %s, decode error = %v", logged.Bytes(), err)
+	}
 	if !root.delegateController.owesDelegateAttention(fixture.delegateID) {
 		t.Fatal("a foreign-held lane dropped the cold delegate's owed report instead of keeping it for the paced retry")
 	}

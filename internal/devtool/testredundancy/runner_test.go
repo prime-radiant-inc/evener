@@ -208,6 +208,40 @@ func mapsEqual(a, b map[string]Status) bool {
 	return true
 }
 
+// failedNames keeps failed subtests alongside their failed top-level parents,
+// sorted and without duplicates. Only slash-delimited descendants of failed
+// top-level tests are included, so a near-prefix name is not attributed to
+// the wrong parent.
+func TestFailedNamesAttributesSubtestsToFailedParents(t *testing.T) {
+	run := binaryRun{
+		failed: []string{"TestSignZero", "TestSign", "TestSignChild", "TestSign"},
+		out: []byte(
+			"        --- FAIL: TestSign/input/zero (0.00s)\n" +
+				"    --- FAIL: TestSignChild/near (0.00s)\n" +
+				"    --- FAIL: TestSign/input (0.00s)\n" +
+				"        --- FAIL: TestSign/input/zero (0.00s)\n" +
+				"        --- FAIL: TestSignOther/near (0.00s)\n"),
+	}
+	want := []string{
+		"TestSign",
+		"TestSign/input",
+		"TestSign/input/zero",
+		"TestSignChild",
+		"TestSignChild/near",
+		"TestSignZero",
+	}
+	if got := run.failedNames(); !slices.Equal(got, want) {
+		t.Errorf("failedNames = %v, want %v", got, want)
+	}
+	nearPrefix := binaryRun{
+		failed: []string{"TestSign"},
+		out:    []byte("    --- FAIL: TestSignChild/near (0.00s)\n"),
+	}
+	if got := nearPrefix.failedNames(); !slices.Equal(got, []string{"TestSign"}) {
+		t.Errorf("near-prefix subtest attributed to %v, want only TestSign", got)
+	}
+}
+
 // Unique runs the package without the candidates, then reports what each
 // candidate alone reaches: a duplicate reaches nothing the rest does not, and
 // two candidates that share a branch each keep only their own.

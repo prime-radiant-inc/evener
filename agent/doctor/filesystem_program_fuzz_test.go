@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -18,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/apilog"
 )
@@ -336,7 +336,9 @@ func runDoctorFilesystemProgram(t *testing.T, fixture doctorFilesystemProgramFix
 		t.Fatal("missing session in existing bucket unexpectedly resolved")
 	}
 	originalOpen := openDoctorTranscriptFile
-	openDoctorTranscriptFile = func(string) (io.ReadSeekCloser, error) { return nil, errors.New("scripted transcript read failure") }
+	openDoctorTranscriptFile = func(context.Context, string) (transcript.History, error) {
+		return nil, errors.New("scripted transcript read failure")
+	}
 	if _, err := Count(t.Context(), fixture.base, fixture.rootSID, "tool"); err == nil {
 		t.Fatal("Count unreadable transcript unexpectedly succeeded")
 	}

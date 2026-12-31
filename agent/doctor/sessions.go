@@ -192,7 +192,7 @@ func transcriptOlderThan(path string, cutoff time.Time) bool {
 
 // sessionRow builds one SessionRow from a session's durable state: the
 // transcript's header plus a bounded entry tail (started/models/parent and
-// the outcome hint), the transcript file's own size and mtime
+// the outcome hint), the same history's logical size and mtime
 // (bytes/last-activity), the meta (turn count, subagent/observer facts), the
 // delegates journal (delegate count), and the jobs scan (legacy delegate
 // failures), bounded the same way.
@@ -202,13 +202,9 @@ func sessionRow(ctx context.Context, b bucket, paths Paths, meta schema.SessionM
 		resultTool = meta.Config.ResultToolName
 	}
 
-	doc, err := loadSessionRowTranscript(ctx, paths.TranscriptPath, resultTool)
+	doc, info, err := loadSessionRowTranscript(ctx, paths.TranscriptPath, resultTool)
 	if err != nil {
 		return SessionRow{}, fmt.Errorf("session %s: %w", meta.ID, err)
-	}
-	info, err := os.Stat(paths.TranscriptPath)
-	if err != nil {
-		return SessionRow{}, fmt.Errorf("stat transcript %s: %w", paths.TranscriptPath, err)
 	}
 	failures, err := legacyDelegateFailuresBounded(ctx, paths.JobsPath)
 	if err != nil {

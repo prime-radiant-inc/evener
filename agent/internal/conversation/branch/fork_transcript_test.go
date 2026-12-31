@@ -29,6 +29,25 @@ func parentWithTranscript(t *testing.T, transform func(string) string) (stateDir
 	return stateDir, parentID
 }
 
+func TestForkSessionAtUserTurnRejectsMisplacedArchive(t *testing.T) {
+	t.Parallel()
+	state, parent := transcripttest.BuildParentSession(t)
+	const other = "02wMz5Txv1C3Hut0M8GCeD"
+	path, _ := transcripttest.SeedIdle(t, state, other, schema.NewTurn(schema.TurnUserInput, llm.User("misplaced")))
+	if err := os.Rename(path, schema.SessionTranscriptPath(state, parent)); err != nil {
+		t.Fatal(err)
+	}
+	before := transcripttest.SessionArtifactNames(t, state)
+	child, input, err := agent.ForkSessionAtUserTurn(state, parent, 2, "")
+	mismatch, ok := errors.AsType[*transcript.SessionIDMismatchError](err)
+	if !ok || mismatch.HeaderSessionID != other || mismatch.RequestedSessionID != parent || child != "" || input != "" {
+		t.Errorf("fork returned child %q, input %q, error %v", child, input, err)
+	}
+	if after := transcripttest.SessionArtifactNames(t, state); after != before {
+		t.Errorf("fork changed session files: before %q, after %q", before, after)
+	}
+}
+
 func TestForkSession_RejectsMixedAPICallWithoutCreatingChild(t *testing.T) {
 	t.Parallel()
 	stateDir, parentID := parentWithTranscript(t, func(raw string) string {

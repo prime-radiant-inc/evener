@@ -1418,6 +1418,28 @@ func TestProjectDeleteDeletionStateResumesEveryCleanupArtifact(t *testing.T) {
 }
 
 func TestProjectDeleteRetainsSkippedDecisionsAndRemovesOnlyDeletedDecisions(t *testing.T) {
+	t.Run("resumed live", func(t *testing.T) {
+		checkProjectDeleteSkippedDecisions(t, func(f *projectDeleteFixture, skippedID string) {
+			checks := 0
+			oldProjectSessionLive := projectSessionLive
+			projectSessionLive = func(_ *hubcore.Roster, id string) bool {
+				checks++
+				return checks > 2 && id == skippedID
+			}
+			t.Cleanup(func() { projectSessionLive = oldProjectSessionLive })
+		})
+	})
+	t.Run("unreadable admission", func(t *testing.T) {
+		checkProjectDeleteSkippedDecisions(t, func(f *projectDeleteFixture, skippedID string) {
+			if err := os.Mkdir(filepath.Join(schema.SessionsDir(f.stateDir), "."+skippedID+".history-lock"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+}
+
+func checkProjectDeleteSkippedDecisions(t *testing.T, prepare func(*projectDeleteFixture, string)) {
+	t.Helper()
 	deletedID := projectDeleteCanonicalSessionIDs[0]
 	skippedID := projectDeleteCanonicalSessionIDs[1]
 	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{noWeb: true}, deletedID, skippedID)
@@ -1449,14 +1471,7 @@ func TestProjectDeleteRetainsSkippedDecisionsAndRemovesOnlyDeletedDecisions(t *t
 		t.Fatal(err)
 	}
 
-	checks := 0
-	oldProjectSessionLive := projectSessionLive
-	projectSessionLive = func(_ *hubcore.Roster, id string) bool {
-		checks++
-		return checks > 2 && id == skippedID
-	}
-	t.Cleanup(func() { projectSessionLive = oldProjectSessionLive })
-
+	prepare(f, skippedID)
 	response := f.delete(t)
 	if len(response.Deleted) != 1 || response.Deleted[0] != deletedID || len(response.Skipped) != 1 || response.Skipped[0].ID != skippedID {
 		t.Fatalf("partial deletion response=%+v", response)

@@ -156,7 +156,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	var surfaceEver, fullEver, fullRevoked, delegationEver bool
 	// Never start a different vendor session when an old session ID is missing.
 	if resume != "" {
-		w.store, err = acpbridge.Open(stateDir, id, profileID, cwd)
+		w.store, err = acpbridge.Open(stateDir, id, profileID, cwd, acpbridge.WithAdmissionContext(ctx))
 		if err != nil {
 			return err
 		}
@@ -462,7 +462,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		}
 	}
 	if resume == "" {
-		w.store, err = acpbridge.Open(stateDir, id, profileID, cwd)
+		w.store, err = acpbridge.Open(stateDir, id, profileID, cwd, acpbridge.WithAdmissionContext(ctx))
 		if err != nil {
 			return err
 		}
