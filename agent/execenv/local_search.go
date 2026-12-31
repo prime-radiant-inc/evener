@@ -419,11 +419,15 @@ func (e *LocalExecutionEnvironment) GrepStructured(ctx context.Context, pattern 
 		// rg skips over-cap files by --max-filesize without a trace in its
 		// output, so the same omission note the native walk's finishWalk
 		// composes is composed here, from ripgrep's own views of the tree.
-		oversized, cerr := bestEffortCount(ctx, func() (int, error) {
-			return e.grepRgOversizeCount(grepCtx, rg, dir, globFilters)
-		})
-		if cerr != nil {
-			return StructuredGrepResult{}, cerr
+		var oversized int
+		if !oneFile {
+			var cerr error
+			oversized, cerr = bestEffortCount(ctx, func() (int, error) {
+				return e.grepRgOversizeCount(grepCtx, rg, dir, globFilters)
+			})
+			if cerr != nil {
+				return StructuredGrepResult{}, cerr
+			}
 		}
 		notes = grepOmissionNotes(notes, "", oversized, 0)
 		if err := ctx.Err(); err != nil {
@@ -437,11 +441,15 @@ func (e *LocalExecutionEnvironment) GrepStructured(ctx context.Context, pattern 
 		// A directory whose only matching files were over-cap was not
 		// searched to its end: the empty says so rather than reading as
 		// "genuinely no matches".
-		oversized, cerr := bestEffortCount(ctx, func() (int, error) {
-			return e.grepRgOversizeCount(grepCtx, rg, dir, globFilters)
-		})
-		if cerr != nil {
-			return StructuredGrepResult{}, cerr
+		var oversized int
+		if !oneFile {
+			var cerr error
+			oversized, cerr = bestEffortCount(ctx, func() (int, error) {
+				return e.grepRgOversizeCount(grepCtx, rg, dir, globFilters)
+			})
+			if cerr != nil {
+				return StructuredGrepResult{}, cerr
+			}
 		}
 		if err := ctx.Err(); err != nil {
 			return StructuredGrepResult{}, err
@@ -451,11 +459,15 @@ func (e *LocalExecutionEnvironment) GrepStructured(ctx context.Context, pattern 
 		// ripgrep's ignore rules differ (it honors .ignore and global
 		// excludes, and needs a git repository for .gitignore), so a count
 		// from rg's listings would not read the same as the fallback's.
-		ignored, ierr := bestEffortCount(ctx, func() (int, error) {
-			return e.countNativeExcluded(grepCtx, dir, globFilters)
-		})
-		if ierr != nil {
-			return StructuredGrepResult{}, ierr
+		var ignored int
+		if !oneFile {
+			var ierr error
+			ignored, ierr = bestEffortCount(ctx, func() (int, error) {
+				return e.countNativeExcluded(grepCtx, dir, globFilters)
+			})
+			if ierr != nil {
+				return StructuredGrepResult{}, ierr
+			}
 		}
 		notes := grepOmissionNotes(nil, "", oversized, ignored)
 		if len(notes) > 0 {

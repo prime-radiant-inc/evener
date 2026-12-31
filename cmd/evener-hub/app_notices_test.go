@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/internal/testperm"
+	"primeradiant.com/evener/internal/testswap"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -1198,5 +1199,91 @@ func TestHubNoticesNameARefusedRefresh(t *testing.T) {
 	}
 	if got, _ := notices.derive(context.Background()); len(got) != 0 {
 		t.Fatalf("notices after signing in again = %+v, want none", got)
+	}
+}
+
+// Not parallel: swaps resolveEndpointFingerprintKey.
+func TestHubNoticesSignInStatusesSkipsKeyReadAndNonOAuthProviders(t *testing.T) {
+	now := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+	stateDir := t.TempDir()
+	tomlPath := writeProvidersToml(t, stateDir, "[providers.work-codex]\nbase = \"openai-codex\"\n")
+	store := newTestCredentialsStore(t)
+	reg := newTestRegistry(t, stateDir, tomlPath, store, map[string]string{"OPENAI_API_KEY": "sk-env"})
+
+	var keyReads atomic.Int32
+	origResolveKey := resolveEndpointFingerprintKey
+	testswap.Swap(t, &resolveEndpointFingerprintKey, func(dir string) ([]byte, error) {
+		keyReads.Add(1)
+		return origResolveKey(dir)
+	})
+
+	server, _, _, notices, auth := newHubAppServerWithNavigationAndTrace(
+		hubcore.WebConfig{Registry: reg, HubStateRoot: stateDir, CredsStore: store, ProvidersConfigPath: tomlPath},
+		appsource.NewRegistry(), nil, nil, nil,
+	)
+	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
+	auth.now = func() time.Time { return now }
+
+	// Save expired OAuth records after registry load: one for the implicit
+	// openai-codex provider and one for the explicit work-codex instance.
+	expired := authopenai.AuthRecord{
+		Version: 1, Provider: "openai", Source: authopenai.AuthSourceOAuth,
+		ObtainedAt: now.Add(-2 * time.Hour), TokenType: "Bearer", AccessToken: "access",
+		RefreshToken: "   ", Expiry: now.Add(-time.Minute),
+	}
+	for _, name := range []string{"openai-codex", "work-codex"} {
+		if err := authopenai.SaveAuth(auth.stateDir, name, expired); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got := notices.read(context.Background())
+	if keyReads.Load() != 0 {
+		t.Fatalf("notices.read called resolveEndpointFingerprintKey %d times, want 0", keyReads.Load())
+	}
+	want := []appwire.HubNotice{
+		{ID: "signInRequired:openai-codex", Kind: appwire.NoticeKindSignInRequired, Subject: "openai-codex"},
+		{ID: "signInRequired:work-codex", Kind: appwire.NoticeKindSignInRequired, Subject: "work-codex"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("notices.read = %+v, want %+v", got, want)
+	}
+
+	statuses, err := auth.SignInStatuses()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range statuses.Providers {
+		if row.Provider == "openai" || row.Provider == "anthropic" {
+			t.Fatalf("SignInStatuses included non-OAuth provider %q", row.Provider)
+		}
+	}
+
+	// evener/auth/list still returns the full provider list and exact ConfigRevision.
+	full, err := auth.List(appwire.EmptyParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := origResolveKey(auth.stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawOpenAI, sawAnthropic bool
+	for _, row := range full.Providers {
+		if row.Provider == "openai" {
+			sawOpenAI = true
+			if wantRev := hubcore.CredentialConfigRevision(key, reg.Get(), "openai"); row.ConfigRevision != wantRev {
+				t.Fatalf("openai ConfigRevision = %q, want %q", row.ConfigRevision, wantRev)
+			}
+		}
+		if row.Provider == "anthropic" {
+			sawAnthropic = true
+			if wantRev := hubcore.CredentialConfigRevision(key, reg.Get(), "anthropic"); row.ConfigRevision != wantRev {
+				t.Fatalf("anthropic ConfigRevision = %q, want %q", row.ConfigRevision, wantRev)
+			}
+		}
+	}
+	if !sawOpenAI || !sawAnthropic {
+		t.Fatalf("List missing implicit providers: openai=%v anthropic=%v", sawOpenAI, sawAnthropic)
 	}
 }

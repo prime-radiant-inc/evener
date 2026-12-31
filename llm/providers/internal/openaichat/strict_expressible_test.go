@@ -3,6 +3,7 @@ package openaichat
 import (
 	"encoding/json"
 	"maps"
+	"math"
 	"slices"
 	"testing"
 )
@@ -1556,5 +1557,68 @@ func TestFullyRequiredSchemaIsCertifiedInEitherPropertyMapSpelling(t *testing.T)
 		if projected["additionalProperties"] != false {
 			t.Fatalf("%s spelling: projected additionalProperties = %#v, want false", name, projected["additionalProperties"])
 		}
+	}
+}
+
+func TestCyclicSchemaDeepPromotionAndDerivedScalarFastPaths(t *testing.T) {
+	t.Parallel()
+
+	// Build a chain deeper than the stack-slice ancestor bound to exercise map promotion.
+	buildDeepChain := func(depth int) (root, leaf map[string]any) {
+		root = map[string]any{"type": "object", "properties": map[string]any{}}
+		cur := root
+		for range depth {
+			next := map[string]any{"type": "object", "properties": map[string]any{}}
+			cur["properties"] = map[string]any{"child": next}
+			cur = next
+		}
+		return root, cur
+	}
+	acyclicRoot, _ := buildDeepChain(24)
+	if CyclicSchema(acyclicRoot) {
+		t.Fatal("deep acyclic chain misreported as cyclic")
+	}
+	cyclicRoot, cyclicLeaf := buildDeepChain(24)
+	cyclicLeaf["properties"] = map[string]any{"back": cyclicRoot}
+	if !CyclicSchema(cyclicRoot) {
+		t.Fatal("deep cyclic chain missed")
+	}
+
+	// Fast enum/const paths must agree with the JSON-encoding fallback.
+	for _, tc := range []struct {
+		name     string
+		schema   map[string]any
+		wantType string
+		wantOK   bool
+	}{
+		{"null only enum", map[string]any{"enum": []any{nil}}, "null", true},
+		{"null then string enum", map[string]any{"enum": []any{nil, "a"}}, "", false},
+		{"string then null enum", map[string]any{"enum": []any{"a", nil}}, "", false},
+		{"string enum", map[string]any{"enum": []any{"a", "b"}}, "string", true},
+		{"typed string enum", map[string]any{"enum": []string{"a", "b"}}, "string", true},
+		{"mixed number enum", map[string]any{"enum": []any{1, 2.5}}, "number", true},
+		{"string and number enum", map[string]any{"enum": []any{"a", 1}}, "", false},
+		{"empty enum", map[string]any{"enum": []any{}}, "", false},
+		{"float64 enum with NaN", map[string]any{"enum": []float64{1, math.NaN()}}, "", false},
+		{"const null", map[string]any{"const": nil}, "null", true},
+		{"const string", map[string]any{"const": "fixed"}, "string", true},
+		{"const int", map[string]any{"const": 42}, "number", true},
+		{"const bool", map[string]any{"const": true}, "boolean", true},
+		{"const NaN", map[string]any{"const": math.NaN()}, "", false},
+		{"const bad json.Number", map[string]any{"const": json.Number("not-a-number")}, "", false},
+		{"const NaN json.Number", map[string]any{"const": json.Number("NaN")}, "", false},
+		{"const Inf json.Number", map[string]any{"const": json.Number("Inf")}, "", false},
+		{"const plus json.Number", map[string]any{"const": json.Number("+1")}, "", false},
+		{"const underscore json.Number", map[string]any{"const": json.Number("1_000")}, "", false},
+		{"enum bad json.Number", map[string]any{"enum": []any{json.Number("bad")}}, "", false},
+		{"enum NaN json.Number", map[string]any{"enum": []any{json.Number("NaN")}}, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, ok := derivedScalarType(tc.schema, dialectConst)
+			if ok != tc.wantOK || got != tc.wantType {
+				t.Fatalf("derivedScalarType(%#v) = (%q, %v), want (%q, %v)", tc.schema, got, ok, tc.wantType, tc.wantOK)
+			}
+		})
 	}
 }

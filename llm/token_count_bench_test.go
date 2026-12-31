@@ -3,6 +3,8 @@ package llm
 import (
 	"strconv"
 	"testing"
+
+	"primeradiant.com/evener/llm/registry"
 )
 
 // benchmarkToolDefs builds a tool list shaped like a session's advertised set:
@@ -72,5 +74,38 @@ func BenchmarkEstimateInputTokensTools(b *testing.B) {
 				_ = EstimateInputTokens(tc.req)
 			}
 		})
+	}
+}
+
+func BenchmarkEffectiveToolsJSONBytes(b *testing.B) {
+	defs := benchmarkToolDefs(32)
+	base := Request{
+		Tools: defs,
+	}
+	stamped := base
+	stamped.ToolsJSONBytes = ToolsJSONBytes(defs)
+
+	for _, route := range []struct {
+		name string
+		res  registry.Resolved
+	}{
+		{"chat-strict", chatRowOn(true)},
+		{"responses-strict", responsesRowOn(true)},
+		{"google", registry.Resolved{Protocol: registry.ProtocolGoogle}},
+	} {
+		for _, tc := range []struct {
+			name string
+			req  Request
+		}{
+			{"unstamped", base},
+			{"stamped", stamped},
+		} {
+			b.Run(route.name+"/"+tc.name, func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					_ = EffectiveToolsJSONBytes(tc.req, route.res, false)
+				}
+			})
+		}
 	}
 }

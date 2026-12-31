@@ -5,7 +5,38 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"time"
 )
+
+const (
+	providerReloadBackoffInitial = 30 * time.Second
+	providerReloadBackoffMax     = 5 * time.Minute
+)
+
+// providerReloadNow is a clock seam for deterministic backoff tests.
+var providerReloadNow = time.Now
+
+func (c *hubInstancesController) reloadDueLocked(now time.Time) bool {
+	return c.reloadNextRetry.IsZero() || !now.Before(c.reloadNextRetry)
+}
+
+func (c *hubInstancesController) clearReloadRetryLocked() {
+	c.reloadFailures = 0
+	c.reloadNextRetry = time.Time{}
+}
+
+func (c *hubInstancesController) recordReloadFailureLocked(now time.Time) {
+	c.reloadFailures++
+	delay := providerReloadBackoffInitial
+	for range c.reloadFailures - 1 {
+		if delay >= providerReloadBackoffMax/2 {
+			delay = providerReloadBackoffMax
+			break
+		}
+		delay *= 2
+	}
+	c.reloadNextRetry = now.Add(delay)
+}
 
 // userLayerEnabled reports whether this hub has an editable providers.toml to
 // read. A registry can be wired without one (EVENER_PROVIDERS_CONFIG present
@@ -47,8 +78,14 @@ func (c *hubInstancesController) refreshProviderFile() bool {
 	}
 	changedAccounts := changedCopilotAccounts(c.copilotAuthSignature, copilot)
 	c.copilotAuthSignature = copilot
-	if !fileChanged && len(changedAccounts) == 0 && !c.reg.WritesRefused() {
-		return false
+	if !fileChanged && len(changedAccounts) == 0 {
+		if !c.reg.WritesRefused() {
+			c.clearReloadRetryLocked()
+			return false
+		}
+		if !c.reloadDueLocked(providerReloadNow()) {
+			return false
+		}
 	}
 	generation := c.reg.Generation()
 	diagnostics := c.reg.Diagnostics()
@@ -58,6 +95,14 @@ func (c *hubInstancesController) refreshProviderFile() bool {
 		}
 	}
 	_ = c.reg.Reload()
+	// Reset backoff on recovery or on any new file/account observation so the
+	// first unchanged tick still gets one immediate retry; back off only when
+	// unchanged bytes fail repeatedly.
+	if !c.reg.WritesRefused() || fileChanged || len(changedAccounts) > 0 {
+		c.clearReloadRetryLocked()
+	} else {
+		c.recordReloadFailureLocked(providerReloadNow())
+	}
 	return generation != c.reg.Generation() || !slices.Equal(diagnostics, c.reg.Diagnostics())
 }
 

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"primeradiant.com/evener/appwire"
@@ -103,9 +104,10 @@ type hubAuthController struct {
 	// read side.
 	credMu sync.RWMutex
 
-	mu          sync.Mutex
-	flows       map[string]hubAuthFlow
-	deviceFlows map[string]deviceFlow
+	mu            sync.Mutex
+	flows         map[string]hubAuthFlow
+	deviceFlows   map[string]deviceFlow
+	oauthImplicit atomic.Pointer[oauthImplicitCache]
 
 	commitMu sync.Mutex
 	hook     hubcore.CommitHook[authCommitted]
@@ -162,6 +164,16 @@ var hubAuthControllerSetup func(*hubAuthController)
 // verifier would sit in the map for the life of the process. Device codes
 // expire on the provider's side in about this time.
 const hubAuthFlowTTL = 15 * time.Minute
+
+type oauthImplicitProvider struct {
+	name string
+	auth string
+}
+
+type oauthImplicitCache struct {
+	reg *registry.Registry
+	ids []oauthImplicitProvider
+}
 
 type hubAuthFlow struct {
 	Provider string
@@ -460,7 +472,7 @@ func (c *hubAuthController) statusLocked(params appwire.AuthStatusParams, key []
 			CredentialSource: res.Credential.Source,
 			ShadowedEnvVar:   res.ShadowedEnvVar,
 			Warnings:         res.Warnings,
-		}), nil
+		}, res), nil
 	}
 	return appwire.AuthStatusResponse{Provider: name, Supported: false, ActiveSource: "none"}, nil
 }
@@ -892,6 +904,65 @@ func (c *hubAuthController) List(_ appwire.EmptyParams) (appwire.AuthListRespons
 		out.Providers = append(out.Providers, c.instanceStatusKeyed(key, inst))
 	}
 	return out, nil
+}
+
+// SignInStatuses returns the OAuth rows that can raise a signInRequired notice
+// (NeedsLogin == true). Non-OAuth providers never set NeedsLogin, and notice
+// derivation reads only Provider and NeedsLogin, so this avoids resolving
+// implicit non-OAuth providers and skips reading the endpoint fingerprint key
+// file on every notice tick.
+func (c *hubAuthController) SignInStatuses() (appwire.AuthListResponse, error) {
+	c.credMu.RLock()
+	defer c.credMu.RUnlock()
+	out := appwire.AuthListResponse{}
+	r := c.registry()
+	if r == nil {
+		return out, nil
+	}
+	listed := map[string]bool{}
+	for _, inst := range r.Instances() {
+		listed[inst.Name] = true
+		if inst.Auth != registry.AuthOAuthOpenAICodex && inst.Auth != registry.AuthOAuthGitHubCopilot {
+			continue
+		}
+		out.Providers = append(out.Providers, c.credentialStatusKeyed(nil, inst))
+	}
+	// Check curated implicit OAuth providers even when absent from r.Instances()
+	// so an OAuth record written externally after the last registry reload is
+	// still observed by the notice sweep.
+	for _, p := range c.oauthImplicitProviders(r) {
+		if listed[p.name] {
+			continue
+		}
+		out.Providers = append(out.Providers, c.credentialStatusKeyed(nil, registry.Instance{
+			Name:       p.name,
+			ProviderID: p.name,
+			Auth:       p.auth,
+			Implicit:   true,
+		}))
+	}
+	return out, nil
+}
+
+func (c *hubAuthController) oauthImplicitProviders(r *registry.Registry) []oauthImplicitProvider {
+	if cached := c.oauthImplicit.Load(); cached != nil && cached.reg == r {
+		return cached.ids
+	}
+	var ids []oauthImplicitProvider
+	for _, id := range r.ProviderIDs() {
+		if implicit, ok := r.ProviderIsImplicit(id); !ok || !implicit {
+			continue
+		}
+		res, err := r.ResolveInstancePresence(id)
+		if err != nil {
+			continue
+		}
+		if res.Transport.Auth == registry.AuthOAuthOpenAICodex || res.Transport.Auth == registry.AuthOAuthGitHubCopilot {
+			ids = append(ids, oauthImplicitProvider{name: id, auth: res.Transport.Auth})
+		}
+	}
+	c.oauthImplicit.Store(&oauthImplicitCache{reg: r, ids: ids})
+	return ids
 }
 
 // storedCommandExpressionError is the refusal every stored-key surface gives

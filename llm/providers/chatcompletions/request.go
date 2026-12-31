@@ -80,8 +80,9 @@ func buildBody(req llm.Request, res registry.Resolved, stream bool) (out map[str
 				continue
 			}
 			// One decision per tool: the schema it is sent with, whether it
-			// rides strict enforcement, and whether the key is omitted.
-			params, toolStrict, omit, _ := toolSchema(req.Tools[i], strictTools, anyOfAsOneOf)
+			// rides strict enforcement, and whether the key is omitted. The
+			// loop above already verified acyclicity for every tool.
+			params, toolStrict, omit, _ := toolSchemaChecked(req.Tools[i], strictTools, anyOfAsOneOf, true)
 			if !omit {
 				fn["parameters"] = params
 			}

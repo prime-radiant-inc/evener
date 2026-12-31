@@ -1200,45 +1200,51 @@ func cloneNavigationDependencies(in []navigationResourceKey) []navigationResourc
 }
 
 func navigationLogicalFingerprintsWithContext(ctx context.Context, projection navigationProjection) (map[navigationResourceKey]navigationFingerprint, map[navigationResourceKey][]navigationResourceKey, error) {
-	fingerprints := make(map[navigationResourceKey]navigationFingerprint)
-	dependencies := make(map[navigationResourceKey][]navigationResourceKey)
-	put := func(key navigationResourceKey, value any, deps ...navigationResourceKey) error {
+	catalogOrder := navigationCatalogOrder()
+	capacity := len(projection.locations) + len(projection.projects) + len(projection.pinSections) + len(catalogOrder) + 4
+	fingerprints := make(map[navigationResourceKey]navigationFingerprint, capacity)
+	dependencies := make(map[navigationResourceKey][]navigationResourceKey, capacity)
+	// Pack each resource's single semantic dependency into one backing slice
+	// (3-index sub-slices) to avoid one heap allocation per resource.
+	depBacking := make([]navigationResourceKey, 0, capacity)
+	encoder := acquireNavigationFingerprintEncoder()
+	defer releaseNavigationFingerprintEncoder(encoder)
+	put := func(key navigationResourceKey, encode func() error, dep navigationResourceKey) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		fingerprint, err := navigationLogicalFingerprintContext(ctx, value)
-		if err != nil {
+		encoder.reset()
+		if err := encode(); err != nil {
 			return err
 		}
 		key = key.Semantic()
-		fingerprints[key] = fingerprint
-		for _, dep := range deps {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			dependencies[key] = append(dependencies[key], dep.Semantic())
+		fingerprints[key] = encoder.finish()
+		if err := ctx.Err(); err != nil {
+			return err
 		}
+		index := len(depBacking)
+		depBacking = append(depBacking, dep.Semantic())
+		dependencies[key] = depBacking[index : index+1 : index+1]
 		return nil
 	}
-	manifest, _, err := projection.Resource(navigationResourceKey{Kind: navigationResourceManifest})
+	manifestResource, _, err := projection.Resource(navigationResourceKey{Kind: navigationResourceManifest})
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := put(navigationResourceKey{Kind: navigationResourceManifest}, manifest, navigationResourceKey{Kind: navigationResourceManifest}); err != nil {
+	manifest, ok := manifestResource.(hubapi.NavigationManifest)
+	if !ok {
+		return nil, nil, fmt.Errorf("unexpected navigation manifest type %T", manifestResource)
+	}
+	manifestKey := navigationResourceKey{Kind: navigationResourceManifest}
+	if err := put(manifestKey, func() error { return encoder.writeManifest(ctx, manifest) }, manifestKey); err != nil {
 		return nil, nil, err
 	}
-	live, err := navigationLogicalNodesContext(ctx, projection, projection.live)
-	if err != nil {
+	liveKey := navigationResourceKey{Kind: navigationResourceLive}
+	if err := put(liveKey, func() error { return encoder.writeTreeNodeSummaries(ctx, projection, projection.live) }, liveKey); err != nil {
 		return nil, nil, err
 	}
-	if err := put(navigationResourceKey{Kind: navigationResourceLive}, live, navigationResourceKey{Kind: navigationResourceLive}); err != nil {
-		return nil, nil, err
-	}
-	needsYou, err := navigationLogicalNodesContext(ctx, projection, projection.needsYou)
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := put(navigationResourceKey{Kind: navigationResourceNeedsYou}, needsYou, navigationResourceKey{Kind: navigationResourceNeedsYou}); err != nil {
+	needsYouKey := navigationResourceKey{Kind: navigationResourceNeedsYou}
+	if err := put(needsYouKey, func() error { return encoder.writeTreeNodeSummaries(ctx, projection, projection.needsYou) }, needsYouKey); err != nil {
 		return nil, nil, err
 	}
 	pinCatalog := make([]hubapi.NavigationPinSectionDescriptor, 0, len(projection.pinSections))
@@ -1248,18 +1254,16 @@ func navigationLogicalFingerprintsWithContext(ctx context.Context, projection na
 		}
 		pinCatalog = append(pinCatalog, hubapi.NavigationPinSectionDescriptor{ID: section.id, Name: section.name, Count: section.memberCount})
 		key := navigationResourceKey{Kind: navigationResourcePinSection, SectionID: section.id}
-		rows, err := navigationLogicalNodesContext(ctx, projection, section.rows)
-		if err != nil {
-			return nil, nil, err
-		}
-		if err := put(key, rows, key); err != nil {
+		if err := put(key, func() error { return encoder.writeTreeNodeSummaries(ctx, projection, section.rows) }, key); err != nil {
 			return nil, nil, err
 		}
 	}
-	if err := put(navigationResourceKey{Kind: navigationResourcePinCatalog}, pinCatalog, navigationResourceKey{Kind: navigationResourcePinCatalog}); err != nil {
+	pinCatalogKey := navigationResourceKey{Kind: navigationResourcePinCatalog}
+	if err := put(pinCatalogKey, func() error { return encoder.writePinSectionDescriptors(ctx, pinCatalog) }, pinCatalogKey); err != nil {
 		return nil, nil, err
 	}
-	for _, kind := range navigationCatalogOrder() {
+	catalogSummaries := make(map[navigationResourceKind][]hubapi.NavigationProjectSummary, len(catalogOrder))
+	for _, kind := range catalogOrder {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
@@ -1271,8 +1275,9 @@ func navigationLogicalFingerprintsWithContext(ctx context.Context, projection na
 			}
 			logical = append(logical, projection.projectSummary(project))
 		}
+		catalogSummaries[kind] = logical
 		key := navigationResourceKey{Kind: kind}
-		if err := put(key, logical, key); err != nil {
+		if err := put(key, func() error { return encoder.writeProjectSummaries(ctx, logical) }, key); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -1282,37 +1287,46 @@ func navigationLogicalFingerprintsWithContext(ctx context.Context, projection na
 	// an invalidation target's revision sees the revision it reads. Its
 	// fingerprint covers each catalog's project with the key, in catalog
 	// order.
-	type projectLogical struct {
-		Catalog navigationResourceKind
-		Project hubapi.NavigationProjectSummary
-		Current hubapi.NavigationArray[hubapi.NavigationSessionSummary]
-		Recent  hubapi.NavigationArray[hubapi.NavigationSessionSummary]
+	type projectEntry struct {
+		catalog navigationResourceKind
+		summary hubapi.NavigationProjectSummary
+		current []hubcore.TreeNode
+		recent  []hubcore.TreeNode
 	}
-	byKey := make(map[string][]projectLogical, len(projection.projects))
-	for _, catalog := range navigationCatalogOrder() {
-		for _, project := range projection.catalogs[catalog] {
+	byKey := make(map[string][]projectEntry, len(projection.projects))
+	for _, catalog := range catalogOrder {
+		summaries := catalogSummaries[catalog]
+		for index, project := range projection.catalogs[catalog] {
 			if err := ctx.Err(); err != nil {
 				return nil, nil, err
 			}
 			// A project resource serves no archived rows (evener/archived/list does),
 			// so they are not part of its fingerprint; their count is, in the summary.
-			logical := projectLogical{Catalog: catalog, Project: projection.projectSummary(project)}
 			current, _ := project.TierRows("current")
 			recent, _ := project.TierRows("recent")
-			logical.Current, err = navigationLogicalNodesContext(ctx, projection, current)
-			if err != nil {
-				return nil, nil, err
-			}
-			logical.Recent, err = navigationLogicalNodesContext(ctx, projection, recent)
-			if err != nil {
-				return nil, nil, err
-			}
-			byKey[project.Key] = append(byKey[project.Key], logical)
+			byKey[project.Key] = append(byKey[project.Key], projectEntry{
+				catalog: catalog,
+				summary: summaries[index],
+				current: current,
+				recent:  recent,
+			})
 		}
 	}
-	for projectKey, logical := range byKey {
+	for projectKey, entries := range byKey {
 		key := navigationResourceKey{Kind: navigationResourceProject, ProjectKey: projectKey}
-		if err := put(key, logical, key); err != nil {
+		if err := put(key, func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			encoder.writeSliceHeader(len(entries))
+			for index := range entries {
+				entry := entries[index]
+				if err := encoder.writeProjectLogicalNodes(ctx, projection, entry.catalog, entry.summary, entry.current, entry.recent); err != nil {
+					return err
+				}
+			}
+			return nil
+		}, key); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -1327,7 +1341,7 @@ func navigationLogicalFingerprintsWithContext(ctx context.Context, projection na
 		} else if location.Tier == "live" || location.Tier == "needs_you" {
 			dep = navigationResourceKey{Kind: navigationResourceKind(location.Tier)}
 		}
-		if err := put(key, location, dep); err != nil {
+		if err := put(key, func() error { return encoder.writeSessionLocation(ctx, location) }, dep); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -1368,77 +1382,665 @@ func navigationLogicalNodeContext(ctx context.Context, projection navigationProj
 	return summary, nil
 }
 
-const navigationFingerprintStringChunkSize = 4 << 10
+const (
+	navigationFingerprintStringChunkSize = 4 << 10
+	navigationFingerprintBufferSize      = 4 << 10
+)
 
-var navigationTimeType = reflect.TypeFor[time.Time]()
+var (
+	navigationTimeType            = reflect.TypeFor[time.Time]()
+	navigationFingerprintEncoders = sync.Pool{New: func() any { return newNavigationFingerprintEncoder() }}
+)
 
-func navigationLogicalFingerprintContext(ctx context.Context, value any) (navigationFingerprint, error) {
-	digest := sha256.New()
-	if err := writeNavigationFingerprintValue(ctx, digest, reflect.ValueOf(value)); err != nil {
-		return navigationFingerprint{}, err
-	}
-	var fingerprint navigationFingerprint
-	copy(fingerprint[:], digest.Sum(nil))
-	return fingerprint, nil
+// navigationFingerprintEncoder writes the canonical structural fingerprint into
+// a reusable buffer backed by a single SHA-256 hasher. Concrete navigation types
+// bypass reflection entirely; arbitrary shapes fall back to reflect using the
+// same buffered writer and tag stream.
+type navigationFingerprintEncoder struct {
+	digest  hash.Hash
+	buf     []byte
+	timeBuf []byte
+	sum     navigationFingerprint
 }
 
-// writeNavigationFingerprintValue is a deterministic structural encoding used
-// only for logical equality. It checks cancellation at every scalar, collection
-// element, struct field, pointer recursion, and bounded string chunk; no whole
-// resource is ever marshaled into an intermediate byte slice.
-func writeNavigationFingerprintValue(ctx context.Context, digest hash.Hash, value reflect.Value) error {
+func newNavigationFingerprintEncoder() *navigationFingerprintEncoder {
+	return &navigationFingerprintEncoder{
+		digest:  sha256.New(),
+		buf:     make([]byte, 0, navigationFingerprintBufferSize),
+		timeBuf: make([]byte, 0, 64),
+	}
+}
+
+func acquireNavigationFingerprintEncoder() *navigationFingerprintEncoder {
+	enc := navigationFingerprintEncoders.Get().(*navigationFingerprintEncoder)
+	enc.reset()
+	return enc
+}
+
+func releaseNavigationFingerprintEncoder(enc *navigationFingerprintEncoder) {
+	enc.reset()
+	navigationFingerprintEncoders.Put(enc)
+}
+
+func (e *navigationFingerprintEncoder) reset() {
+	e.digest.Reset()
+	e.buf = e.buf[:0]
+}
+
+func (e *navigationFingerprintEncoder) flush() {
+	if len(e.buf) > 0 {
+		_, _ = e.digest.Write(e.buf)
+		e.buf = e.buf[:0]
+	}
+}
+
+func (e *navigationFingerprintEncoder) finish() navigationFingerprint {
+	e.flush()
+	e.digest.Sum(e.sum[:0])
+	return e.sum
+}
+
+func (e *navigationFingerprintEncoder) ensure(n int) {
+	if cap(e.buf)-len(e.buf) < n {
+		e.flush()
+	}
+}
+
+func (e *navigationFingerprintEncoder) writeByte(value byte) {
+	if len(e.buf) == cap(e.buf) {
+		e.flush()
+	}
+	e.buf = append(e.buf, value)
+}
+
+func (e *navigationFingerprintEncoder) writeBool(value bool) {
+	e.ensure(2)
+	if value {
+		e.buf = append(e.buf, 'b', '1')
+		return
+	}
+	e.buf = append(e.buf, 'b', '0')
+}
+
+func (e *navigationFingerprintEncoder) writeInt(value int) {
+	e.ensure(1 + binary.MaxVarintLen64)
+	e.buf = append(e.buf, 'n')
+	e.buf = binary.AppendUvarint(e.buf, uint64(value))
+}
+
+func (e *navigationFingerprintEncoder) writeUint64(value uint64) {
+	e.ensure(1 + binary.MaxVarintLen64)
+	e.buf = append(e.buf, 'u')
+	e.buf = binary.AppendUvarint(e.buf, value)
+}
+
+func (e *navigationFingerprintEncoder) writeUintRaw(value uint64) {
+	e.ensure(binary.MaxVarintLen64)
+	e.buf = binary.AppendUvarint(e.buf, value)
+}
+
+func (e *navigationFingerprintEncoder) writeStructHeader(fieldCount uint64) {
+	e.ensure(1 + binary.MaxVarintLen64)
+	e.buf = append(e.buf, 's')
+	e.buf = binary.AppendUvarint(e.buf, fieldCount)
+}
+
+func (e *navigationFingerprintEncoder) writeSliceHeader(length int) {
+	e.ensure(1 + binary.MaxVarintLen64)
+	e.buf = append(e.buf, 'a')
+	e.buf = binary.AppendUvarint(e.buf, uint64(length))
+}
+
+func (e *navigationFingerprintEncoder) writeString(ctx context.Context, value string) error {
+	e.writeByte('q')
+	return e.writeStringContents(ctx, value)
+}
+
+func (e *navigationFingerprintEncoder) writeStringContents(ctx context.Context, value string) error {
+	e.writeUintRaw(uint64(len(value)))
+	for offset := 0; offset < len(value); offset += navigationFingerprintStringChunkSize {
+		end := min(offset+navigationFingerprintStringChunkSize, len(value))
+		chunk := value[offset:end]
+		if err := navigationFingerprintStringChunkContext(ctx, chunk); err != nil {
+			return err
+		}
+		if len(e.buf)+len(chunk) > cap(e.buf) {
+			e.flush()
+		}
+		e.buf = append(e.buf, chunk...)
+	}
+	return ctx.Err()
+}
+
+func (e *navigationFingerprintEncoder) writeTime(ctx context.Context, value time.Time) error {
+	e.writeByte('t')
+	var err error
+	e.timeBuf, err = value.AppendText(e.timeBuf[:0])
+	if err != nil {
+		return fmt.Errorf("fingerprint navigation time: %w", err)
+	}
+	e.writeUintRaw(uint64(len(e.timeBuf)))
+	if len(e.buf)+len(e.timeBuf) > cap(e.buf) {
+		e.flush()
+	}
+	e.buf = append(e.buf, e.timeBuf...)
+	return ctx.Err()
+}
+
+func (e *navigationFingerprintEncoder) writeTimePtr(ctx context.Context, value *time.Time) error {
+	e.writeByte('p')
+	if value == nil {
+		e.writeByte('0')
+		return nil
+	}
+	e.writeByte('1')
+	return e.writeTime(ctx, *value)
+}
+
+func (e *navigationFingerprintEncoder) writeStringSlice(ctx context.Context, values []string) error {
+	e.writeSliceHeader(len(values))
+	for _, value := range values {
+		if err := e.writeString(ctx, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *navigationFingerprintEncoder) writeSource(ctx context.Context, value hubapi.Source) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.writeStructHeader(5)
+	if err := e.writeString(ctx, value.ID); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.Label); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.Kind); err != nil {
+		return err
+	}
+	e.writeBool(value.Online)
+	e.writeBool(value.ThreadStartIdempotency)
+	return nil
+}
+
+func (e *navigationFingerprintEncoder) writeAttentionSummary(ctx context.Context, value hubapi.AttentionSummary) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.writeStructHeader(4)
+	e.writeInt(value.NeedsYou)
+	e.writeInt(value.Error)
+	e.writeInt(value.Working)
+	e.writeInt(value.Waiting)
+	return nil
+}
+
+func (e *navigationFingerprintEncoder) writeResourceDescriptor(value hubapi.NavigationResourceDescriptor) {
+	e.writeStructHeader(1)
+	e.writeInt(value.Count)
+}
+
+func (e *navigationFingerprintEncoder) writeNavigationSections(value hubapi.NavigationSections) {
+	e.writeStructHeader(3)
+	e.writeResourceDescriptor(value.Live)
+	e.writeResourceDescriptor(value.NeedsYou)
+	e.writeResourceDescriptor(value.PinSections)
+}
+
+func (e *navigationFingerprintEncoder) writeNavigationCatalogs(value hubapi.NavigationCatalogs) {
+	e.writeStructHeader(3)
+	e.writeResourceDescriptor(value.Projects)
+	e.writeResourceDescriptor(value.ArchivedProjects)
+	e.writeResourceDescriptor(value.TestRuns)
+}
+
+func (e *navigationFingerprintEncoder) writeManifest(ctx context.Context, value hubapi.NavigationManifest) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.writeStructHeader(6)
+	if err := e.writeString(ctx, value.GenerationID); err != nil {
+		return err
+	}
+	e.writeUint64(value.Revision)
+	e.writeSliceHeader(len(value.Sources))
+	for _, source := range value.Sources {
+		if err := e.writeSource(ctx, source); err != nil {
+			return err
+		}
+	}
+	if err := e.writeAttentionSummary(ctx, value.AttentionSummary); err != nil {
+		return err
+	}
+	e.writeNavigationSections(value.Sections)
+	e.writeNavigationCatalogs(value.Catalogs)
+	return nil
+}
+
+func (e *navigationFingerprintEncoder) writePinSectionDescriptor(ctx context.Context, value hubapi.NavigationPinSectionDescriptor) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.writeStructHeader(3)
+	if err := e.writeString(ctx, value.ID); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.Name); err != nil {
+		return err
+	}
+	e.writeInt(value.Count)
+	return nil
+}
+
+func (e *navigationFingerprintEncoder) writePinSectionDescriptors(ctx context.Context, values []hubapi.NavigationPinSectionDescriptor) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.writeSliceHeader(len(values))
+	for _, value := range values {
+		if err := e.writePinSectionDescriptor(ctx, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *navigationFingerprintEncoder) writeProjectMember(ctx context.Context, value hubapi.NavigationProjectMember) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.writeStructHeader(3)
+	if err := e.writeString(ctx, value.Key); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.Source); err != nil {
+		return err
+	}
+	return e.writeString(ctx, value.WorkingDir)
+}
+
+func (e *navigationFingerprintEncoder) writeProjectSummary(ctx context.Context, value hubapi.NavigationProjectSummary) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.writeStructHeader(17)
+	if err := e.writeString(ctx, value.Key); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.Name); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.WorkingDir); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.Repository); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.RollupState); err != nil {
+		return err
+	}
+	e.writeInt(value.RollupLive)
+	e.writeInt(value.RollupAttn)
+	e.writeBool(value.DefaultExpanded)
+	e.writeInt(value.MoreCurrent)
+	e.writeInt(value.MoreRecent)
+	e.writeInt(value.MoreArchived)
+	e.writeInt(value.Worktrees)
+	e.writeBool(value.IsArchived)
+	e.writeBool(value.Favorite)
+	if err := e.writeStringSlice(ctx, value.Sources); err != nil {
+		return err
+	}
+	e.writeSliceHeader(len(value.Members))
+	for _, member := range value.Members {
+		if err := e.writeProjectMember(ctx, member); err != nil {
+			return err
+		}
+	}
+	e.writeInt(value.SessionCount)
+	return nil
+}
+
+func (e *navigationFingerprintEncoder) writeProjectSummaries(ctx context.Context, values []hubapi.NavigationProjectSummary) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.writeSliceHeader(len(values))
+	for _, value := range values {
+		if err := e.writeProjectSummary(ctx, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *navigationFingerprintEncoder) writeQuestionPtr(ctx context.Context, value *hubapi.NavigationQuestion) error {
+	e.writeByte('p')
+	if value == nil {
+		e.writeByte('0')
+		return nil
+	}
+	e.writeByte('1')
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.writeStructHeader(3)
+	if err := e.writeString(ctx, value.Text); err != nil {
+		return err
+	}
+	if err := e.writeStringSlice(ctx, value.Options); err != nil {
+		return err
+	}
+	e.writeInt(value.Count)
+	return nil
+}
+
+func (e *navigationFingerprintEncoder) writeFailurePtr(ctx context.Context, value *hubapi.NavigationFailure) error {
+	e.writeByte('p')
+	if value == nil {
+		e.writeByte('0')
+		return nil
+	}
+	e.writeByte('1')
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.writeStructHeader(5)
+	if err := e.writeString(ctx, value.Title); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.CauseKind); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.Provider); err != nil {
+		return err
+	}
+	e.writeInt(value.Status)
+	return e.writeTimePtr(ctx, value.ResumesAt)
+}
+
+func (e *navigationFingerprintEncoder) writeSubagentTallyPtr(ctx context.Context, value *hubapi.NavigationSubagentTally) error {
+	e.writeByte('p')
+	if value == nil {
+		e.writeByte('0')
+		return nil
+	}
+	e.writeByte('1')
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.writeStructHeader(3)
+	e.writeInt(value.Running)
+	e.writeInt(value.Failed)
+	e.writeInt(value.Done)
+	return nil
+}
+
+func (e *navigationFingerprintEncoder) writeTaskProgressPtr(ctx context.Context, value *hubapi.NavigationTaskProgress) error {
+	e.writeByte('p')
+	if value == nil {
+		e.writeByte('0')
+		return nil
+	}
+	e.writeByte('1')
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.writeStructHeader(5)
+	e.writeInt(value.Total)
+	e.writeInt(value.Done)
+	e.writeInt(value.Cancelled)
+	e.writeInt(value.CurrentID)
+	return e.writeString(ctx, value.Current)
+}
+
+func (e *navigationFingerprintEncoder) writeSessionSummary(ctx context.Context, value hubapi.NavigationSessionSummary) error {
+	if err := e.writeSessionSummaryWithoutChildren(ctx, value); err != nil {
+		return err
+	}
+	return e.writeSessionSummaries(ctx, value.Children)
+}
+
+func (e *navigationFingerprintEncoder) writeSessionSummaryWithoutChildren(ctx context.Context, value hubapi.NavigationSessionSummary) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.writeStructHeader(41)
+	if err := e.writeString(ctx, value.Ref); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.HostID); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.SessionID); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.Title); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.Project); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.State); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.Kind); err != nil {
+		return err
+	}
+	e.writeBool(value.Manager)
+	if err := e.writeString(ctx, value.Branch); err != nil {
+		return err
+	}
+	e.writeBool(value.Favorite)
+	e.writeBool(value.Rename)
+	e.writeBool(value.Live)
+	e.writeBool(value.AskPending)
+	e.writeBool(value.AwaitingAnswer)
+	e.writeBool(value.ApprovalPending)
+	if err := e.writeString(ctx, value.ApprovalTool); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.ApprovalTarget); err != nil {
+		return err
+	}
+	e.writeBool(value.WakePending)
+	if err := e.writeQuestionPtr(ctx, value.Question); err != nil {
+		return err
+	}
+	if err := e.writeFailurePtr(ctx, value.Failure); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.LastMessage); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.ModelName); err != nil {
+		return err
+	}
+	e.writeBool(value.Dormant)
+	e.writeBool(value.Offline)
+	e.writeBool(value.Archived)
+	e.writeBool(value.DeletesChildren)
+	if err := e.writeTimePtr(ctx, value.UpdatedAt); err != nil {
+		return err
+	}
+	if err := e.writeTimePtr(ctx, value.CreatedAt); err != nil {
+		return err
+	}
+	e.writeInt(value.MoreSubagents)
+	if err := e.writeSubagentTallyPtr(ctx, value.Subagents); err != nil {
+		return err
+	}
+	e.writeInt(value.OmittedDescendants)
+	if err := e.writeTimePtr(ctx, value.TurnEndedAt); err != nil {
+		return err
+	}
+	e.writeBool(value.Unseen)
+	if err := e.writeTimePtr(ctx, value.SeenThrough); err != nil {
+		return err
+	}
+	e.writeInt(value.RunningJobCount)
+	if err := e.writeString(ctx, value.RunningJobCommand); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.RunningJobIntent); err != nil {
+		return err
+	}
+	e.writeInt(value.WatchCount)
+	e.writeInt(value.ArmedWatchCount)
+	return e.writeTaskProgressPtr(ctx, value.Tasks)
+}
+
+func (e *navigationFingerprintEncoder) writeTreeNodeSummaries(ctx context.Context, projection navigationProjection, rows []hubcore.TreeNode) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.writeSliceHeader(len(rows))
+	projector := navigationProjector{projection: projection}
+	for index := range rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		summary := projector.projectShallow(rows[index])
+		if err := e.writeSessionSummaryWithoutChildren(ctx, summary); err != nil {
+			return err
+		}
+		if err := e.writeTreeNodeSummaries(ctx, projection, rows[index].Children); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *navigationFingerprintEncoder) writeProjectLogicalNodes(ctx context.Context, projection navigationProjection, catalog navigationResourceKind, summary hubapi.NavigationProjectSummary, current, recent []hubcore.TreeNode) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.writeStructHeader(4)
+	if err := e.writeString(ctx, string(catalog)); err != nil {
+		return err
+	}
+	if err := e.writeProjectSummary(ctx, summary); err != nil {
+		return err
+	}
+	if err := e.writeTreeNodeSummaries(ctx, projection, current); err != nil {
+		return err
+	}
+	return e.writeTreeNodeSummaries(ctx, projection, recent)
+}
+
+func (e *navigationFingerprintEncoder) writeSessionSummaries(ctx context.Context, values hubapi.NavigationArray[hubapi.NavigationSessionSummary]) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.writeSliceHeader(len(values))
+	for index := range values {
+		if err := e.writeSessionSummary(ctx, values[index]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *navigationFingerprintEncoder) writeSessionLocation(ctx context.Context, value hubapi.NavigationSessionLocation) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.writeStructHeader(10)
+	if err := e.writeString(ctx, value.GenerationID); err != nil {
+		return err
+	}
+	e.writeUint64(value.Revision)
+	if err := e.writeString(ctx, value.Ref); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.TopLevelRef); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.Catalog); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.ProjectKey); err != nil {
+		return err
+	}
+	e.writeBool(value.TopLevel)
+	if err := e.writeString(ctx, value.Tier); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.PinSectionID); err != nil {
+		return err
+	}
+	e.writeByte('p')
+	if value.Session == nil {
+		e.writeByte('0')
+		return nil
+	}
+	e.writeByte('1')
+	return e.writeSessionSummary(ctx, *value.Session)
+}
+
+func navigationLogicalFingerprintContext(ctx context.Context, value any) (navigationFingerprint, error) {
+	encoder := acquireNavigationFingerprintEncoder()
+	defer releaseNavigationFingerprintEncoder(encoder)
+	if err := encoder.writeReflectValue(ctx, reflect.ValueOf(value)); err != nil {
+		return navigationFingerprint{}, err
+	}
+	return encoder.finish(), nil
+}
+
+// writeReflectValue is a deterministic structural encoding used only for
+// logical equality of values outside the typed navigation fast paths. It checks
+// cancellation at every scalar, collection element, struct field, pointer
+// recursion, and bounded string chunk; no whole resource is ever marshaled into
+// an intermediate byte slice.
+func (e *navigationFingerprintEncoder) writeReflectValue(ctx context.Context, value reflect.Value) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if !value.IsValid() {
-		writeNavigationFingerprintByte(digest, '0')
+		e.writeByte('0')
 		return nil
 	}
 	if value.Type() == navigationTimeType {
-		writeNavigationFingerprintByte(digest, 't')
-		text, err := value.Interface().(time.Time).AppendText(nil)
-		if err != nil {
-			return fmt.Errorf("fingerprint navigation time: %w", err)
-		}
-		return writeNavigationFingerprintString(ctx, digest, string(text))
+		return e.writeTime(ctx, value.Interface().(time.Time))
 	}
 
 	switch value.Kind() {
 	case reflect.Interface:
-		writeNavigationFingerprintByte(digest, 'i')
+		e.writeByte('i')
 		if value.IsNil() {
-			writeNavigationFingerprintByte(digest, '0')
+			e.writeByte('0')
 			return nil
 		}
-		return writeNavigationFingerprintValue(ctx, digest, value.Elem())
+		return e.writeReflectValue(ctx, value.Elem())
 	case reflect.Pointer:
-		writeNavigationFingerprintByte(digest, 'p')
+		e.writeByte('p')
 		if value.IsNil() {
-			writeNavigationFingerprintByte(digest, '0')
+			e.writeByte('0')
 			return nil
 		}
-		writeNavigationFingerprintByte(digest, '1')
-		return writeNavigationFingerprintValue(ctx, digest, value.Elem())
+		e.writeByte('1')
+		return e.writeReflectValue(ctx, value.Elem())
 	case reflect.Struct:
-		writeNavigationFingerprintByte(digest, 's')
-		writeNavigationFingerprintUint(digest, uint64(value.NumField()))
+		e.writeStructHeader(uint64(value.NumField()))
 		for _, field := range value.Fields() {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := writeNavigationFingerprintValue(ctx, digest, field); err != nil {
+			if err := e.writeReflectValue(ctx, field); err != nil {
 				return err
 			}
 		}
 		return nil
 	case reflect.Slice, reflect.Array:
-		writeNavigationFingerprintByte(digest, 'a')
-		writeNavigationFingerprintUint(digest, uint64(value.Len()))
+		e.writeSliceHeader(value.Len())
 		for index := range value.Len() {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := writeNavigationFingerprintValue(ctx, digest, value.Index(index)); err != nil {
+			if err := e.writeReflectValue(ctx, value.Index(index)); err != nil {
 				return err
 			}
 		}
@@ -1447,75 +2049,45 @@ func writeNavigationFingerprintValue(ctx context.Context, digest hash.Hash, valu
 		if value.Type().Key().Kind() != reflect.String {
 			return fmt.Errorf("fingerprint navigation value: unsupported map key %s", value.Type().Key())
 		}
-		writeNavigationFingerprintByte(digest, 'm')
+		e.writeByte('m')
 		keys := value.MapKeys()
 		slices.SortFunc(keys, func(a, b reflect.Value) int { return cmp.Compare(a.String(), b.String()) })
-		writeNavigationFingerprintUint(digest, uint64(len(keys)))
+		e.writeUintRaw(uint64(len(keys)))
 		for _, key := range keys {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := writeNavigationFingerprintString(ctx, digest, key.String()); err != nil {
+			if err := e.writeStringContents(ctx, key.String()); err != nil {
 				return err
 			}
-			if err := writeNavigationFingerprintValue(ctx, digest, value.MapIndex(key)); err != nil {
+			if err := e.writeReflectValue(ctx, value.MapIndex(key)); err != nil {
 				return err
 			}
 		}
 		return nil
 	case reflect.String:
-		writeNavigationFingerprintByte(digest, 'q')
-		return writeNavigationFingerprintString(ctx, digest, value.String())
+		return e.writeString(ctx, value.String())
 	case reflect.Bool:
-		writeNavigationFingerprintByte(digest, 'b')
-		if value.Bool() {
-			writeNavigationFingerprintByte(digest, '1')
-		} else {
-			writeNavigationFingerprintByte(digest, '0')
-		}
+		e.writeBool(value.Bool())
 		return nil
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		writeNavigationFingerprintByte(digest, 'n')
-		writeNavigationFingerprintUint(digest, uint64(value.Int()))
+		e.writeByte('n')
+		e.writeUintRaw(uint64(value.Int()))
 		return nil
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		writeNavigationFingerprintByte(digest, 'u')
-		writeNavigationFingerprintUint(digest, value.Uint())
+		e.writeUint64(value.Uint())
 		return nil
 	case reflect.Float32:
-		writeNavigationFingerprintByte(digest, 'f')
-		writeNavigationFingerprintUint(digest, uint64(math.Float32bits(float32(value.Float()))))
+		e.writeByte('f')
+		e.writeUintRaw(uint64(math.Float32bits(float32(value.Float()))))
 		return nil
 	case reflect.Float64:
-		writeNavigationFingerprintByte(digest, 'd')
-		writeNavigationFingerprintUint(digest, math.Float64bits(value.Float()))
+		e.writeByte('d')
+		e.writeUintRaw(math.Float64bits(value.Float()))
 		return nil
 	default:
 		return fmt.Errorf("fingerprint navigation value: unsupported %s", value.Kind())
 	}
-}
-
-func writeNavigationFingerprintString(ctx context.Context, digest hash.Hash, value string) error {
-	writeNavigationFingerprintUint(digest, uint64(len(value)))
-	for offset := 0; offset < len(value); offset += navigationFingerprintStringChunkSize {
-		end := min(offset+navigationFingerprintStringChunkSize, len(value))
-		chunk := value[offset:end]
-		if err := navigationFingerprintStringChunkContext(ctx, chunk); err != nil {
-			return err
-		}
-		_, _ = digest.Write([]byte(chunk))
-	}
-	return ctx.Err()
-}
-
-func writeNavigationFingerprintByte(digest hash.Hash, value byte) {
-	_, _ = digest.Write([]byte{value})
-}
-
-func writeNavigationFingerprintUint(digest hash.Hash, value uint64) {
-	var encoded [10]byte
-	length := binary.PutUvarint(encoded[:], value)
-	_, _ = digest.Write(encoded[:length])
 }
 
 // commitFlightTargets makes a shared capture one logical mutation. Joined

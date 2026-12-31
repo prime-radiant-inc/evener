@@ -417,3 +417,40 @@ test("the frame that completes the stream is already fully decorated", () => {
     streamed.unmount();
   }
 });
+
+test("split live deltas keep settled head DOM nodes and portals mounted without a second commit", () => {
+  const longHead = `${SETTLED}\n\n${"Paragraph filler sentence for windowed live streaming. ".repeat(120)}`;
+  let commits = 0;
+  const frame = (source: string) => (
+    <Profiler id="split-live" onRender={() => commits++}>
+      {view(source, true)}
+    </Profiler>
+  );
+  const streamed = render(frame(`${longHead}\n\nTail start`));
+  try {
+    const splitRoot = streamed.container.querySelector("[data-stream-split]");
+    expect(splitRoot).not.toBeNull();
+    const headEl = splitRoot?.children[0] as HTMLElement;
+    const headEntityHost = headEl.querySelector("[data-entity-host]");
+    const headDocLink = headEl.querySelector("a[href]");
+    const headActionSlot = headEl.querySelector("[data-file-action]");
+    const headActionButton = headActionSlot?.querySelector("button");
+    expect(headEntityHost).not.toBeNull();
+    expect(headDocLink).not.toBeNull();
+    expect(headActionButton).not.toBeNull();
+
+    const spy = spyOnAnalysis();
+    commits = 0;
+    act(() => {
+      streamed.rerender(frame(`${longHead}\n\nTail start growing`));
+    });
+    expect(commits).toBe(1);
+    expect(headEl.querySelector("[data-entity-host]")).toBe(headEntityHost);
+    expect(headEl.querySelector("a[href]")).toBe(headDocLink);
+    expect(headEl.querySelector("[data-file-action] button")).toBe(headActionButton);
+    expect(spy.fileSpans.mock.calls.length).toBeLessThanOrEqual(1);
+    expect(spy.entityIds.mock.calls.length).toBeLessThanOrEqual(1);
+  } finally {
+    streamed.unmount();
+  }
+});

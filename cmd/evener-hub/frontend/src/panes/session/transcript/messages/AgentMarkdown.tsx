@@ -1,6 +1,6 @@
 import { isValidTranscriptRef } from "@evener/appwire-client";
 import { parseFileReference } from "@evener/appwire-client/docContent";
-import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
 import { Markdown } from "../../../../widgets";
@@ -20,6 +20,63 @@ function deferrableFileHref(href: string): boolean {
   return !href.startsWith("/") && parseFileReference(href, "link", "/", undefined) !== undefined;
 }
 
+interface FileLinkContext {
+  sessionRef: string;
+  cwd: string;
+  sourcePaneId: string;
+  artifactsDir?: string;
+  scratchDir?: string;
+}
+
+interface ContainerEnhancement {
+  readonly container: HTMLElement;
+  readonly firstChild: ChildNode | null;
+  readonly lastChild: ChildNode | null;
+  readonly contextKey: string;
+  readonly cleanup: () => void;
+}
+
+function enhanceContainer(
+  container: HTMLElement,
+  validSessionRef: string | undefined,
+  sourcePaneId: string | undefined,
+  context: FileLinkContext | undefined,
+  analysis: AnalysisCache | undefined,
+): { portals: ReactNode[]; cleanup: () => void } {
+  const affordances: ReactNode[] = [];
+  const slots: HTMLElement[] = [];
+  const entityLinksResult = enhanceEntityLinks(container, { ownerRef: validSessionRef, sourcePaneId });
+  if (context) {
+    const refOptions = { artifactsDir: context.artifactsDir, scratchDir: context.scratchDir };
+    // Only authored eligible anchors get the existing OpenButton. Capture
+    // destinations before the DOM adapter rewrites hrefs or generates links.
+    for (const link of container.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+      if (link.closest(EXCLUDED_ANCHOR_SELECTOR)) continue;
+      const reference = resolveAnchorReference(link.getAttribute("href") ?? "", context.cwd, refOptions);
+      if (!reference) continue;
+      const request = { session: context.sessionRef, reference, sourcePaneId: context.sourcePaneId };
+      const slot = container.ownerDocument.createElement("span");
+      slot.setAttribute("data-file-action", "");
+      link.after(slot);
+      slots.push(slot);
+      affordances.push(
+        createPortal(<DocumentOpenButton path={reference.path} onClick={() => openDocBeside(request)} />, slot),
+      );
+    }
+  }
+  const restoreFiles = context ? enhanceFileReferences(container, context, analysis) : () => {};
+  const entityResult = enhanceEntityText(container, analysis, sourcePaneId);
+  return {
+    portals: [...entityLinksResult.portals, ...affordances, ...entityResult.portals],
+    cleanup() {
+      entityResult.cleanup();
+      restoreFiles();
+      for (const slot of slots) slot.remove();
+      entityLinksResult.cleanup();
+    },
+  };
+}
+
 /** Adds source-bound file actions to sanitized assistant prose without changing
  * the shared Markdown renderer's URL policy or admitting authored HTML. */
 export function AgentMarkdown({
@@ -37,8 +94,14 @@ export function AgentMarkdown({
   const artifactsDir = thread?.artifactsDir;
   const scratchDir = thread?.scratchDir;
   const root = useRef<HTMLDivElement>(null);
-  const [portals, setPortals] = useState<ReactNode[]>([]);
-  const hasPortals = portals.length > 0;
+  const [headPortals, setHeadPortals] = useState<ReactNode[]>([]);
+  const [tailPortals, setTailPortals] = useState<ReactNode[]>([]);
+  const headHasPortalsRef = useRef(false);
+  const tailHasPortalsRef = useRef(false);
+  const headStateRef = useRef<ContainerEnhancement | null>(null);
+  const tailStateRef = useRef<ContainerEnhancement | null>(null);
+  const singleStateRef = useRef<(() => void) | null>(null);
+  const clickHoldRef = useRef<{ element: HTMLElement; contextKey: string; cleanup: () => void } | null>(null);
   // A filename click that arrived before cwd did. Following its raw href
   // would leave the conversation's ownership and reach the hub's own route
   // (issue #5451), so the click is held until the authoritative context
@@ -68,6 +131,22 @@ export function AgentMarkdown({
     [source, live, breaks],
   );
 
+  // Release every enhancement and listener only when the instance unmounts
+  // (or StrictMode replays the mount), so per-delta updates in split live mode
+  // never tear down the settled head's DOM or portals.
+  useLayoutEffect(() => {
+    return () => {
+      clickHoldRef.current?.cleanup();
+      clickHoldRef.current = null;
+      tailStateRef.current?.cleanup();
+      tailStateRef.current = null;
+      headStateRef.current?.cleanup();
+      headStateRef.current = null;
+      singleStateRef.current?.();
+      singleStateRef.current = null;
+    };
+  }, []);
+
   // One lifetime restores entities before files, including hydration with
   // unchanged text. source/live/breaks invalidate the sanitized Markdown DOM itself.
   // biome-ignore lint/correctness/useExhaustiveDependencies: source/live/breaks invalidate the child DOM; portals are the output of this pass
@@ -78,23 +157,52 @@ export function AgentMarkdown({
     // this is the last reference the instance held to it.
     if (!live) analysisRef.current = null;
     const element = root.current;
-    if (!element) return;
+    if (!element) {
+      clickHoldRef.current?.cleanup();
+      clickHoldRef.current = null;
+      tailStateRef.current?.cleanup();
+      tailStateRef.current = null;
+      headStateRef.current?.cleanup();
+      headStateRef.current = null;
+      singleStateRef.current?.();
+      singleStateRef.current = null;
+      return;
+    }
     if (pendingFileClick.current !== null && pendingFileClick.current.sessionRef !== sessionRef) {
       pendingFileClick.current = null;
     }
-    const affordances: ReactNode[] = [];
-    const slots: HTMLElement[] = [];
     const qualifiedRef = sessionRef?.includes(":") ? sessionRef : `local:${sessionRef ?? ""}`;
     const validSessionRef = sessionRef && isValidTranscriptRef(qualifiedRef) ? sessionRef : undefined;
-    const entityLinksResult = enhanceEntityLinks(element, { ownerRef: validSessionRef, sourcePaneId });
     const ownerRef = sourcePaneId ? validSessionRef : undefined;
     const paneID = ownerRef === undefined ? undefined : sourcePaneId;
-    const context =
+    const context: FileLinkContext | undefined =
       ownerRef && paneID && cwd
         ? { sessionRef: ownerRef, cwd, sourcePaneId: paneID, artifactsDir, scratchDir }
         : undefined;
-    let removeClickHold = () => {};
-    if (!context && ownerRef && paneID) {
+    const contextKey = JSON.stringify([
+      validSessionRef ?? "",
+      ownerRef ?? "",
+      paneID ?? "",
+      cwd ?? "",
+      artifactsDir ?? "",
+      scratchDir ?? "",
+      live,
+    ]);
+
+    const needClickHold = !context && Boolean(ownerRef && paneID);
+    if (!needClickHold) {
+      if (clickHoldRef.current !== null) {
+        clickHoldRef.current.cleanup();
+        clickHoldRef.current = null;
+      }
+    } else if (
+      ownerRef &&
+      paneID &&
+      (clickHoldRef.current === null ||
+        clickHoldRef.current.element !== element ||
+        clickHoldRef.current.contextKey !== contextKey)
+    ) {
+      clickHoldRef.current?.cleanup();
       const holdOrGuard = (event: MouseEvent) => {
         if (event.defaultPrevented) return;
         const target = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
@@ -112,11 +220,16 @@ export function AgentMarkdown({
       };
       element.addEventListener("click", holdOrGuard, true);
       element.addEventListener("auxclick", onAuxClick, true);
-      removeClickHold = () => {
-        element.removeEventListener("click", holdOrGuard, true);
-        element.removeEventListener("auxclick", onAuxClick, true);
+      clickHoldRef.current = {
+        element,
+        contextKey,
+        cleanup: () => {
+          element.removeEventListener("click", holdOrGuard, true);
+          element.removeEventListener("auxclick", onAuxClick, true);
+        },
       };
     }
+
     if (context) {
       const held = pendingFileClick.current;
       pendingFileClick.current = null;
@@ -127,42 +240,99 @@ export function AgentMarkdown({
           openDocBeside({ session: held.sessionRef, reference, sourcePaneId: held.sourcePaneId });
         }
       }
-      // Only authored eligible anchors get the existing OpenButton. Capture
-      // destinations before the DOM adapter rewrites hrefs or generates links.
-      for (const link of element.querySelectorAll<HTMLAnchorElement>("a[href]")) {
-        if (link.closest(EXCLUDED_ANCHOR_SELECTOR)) continue;
-        const reference = resolveAnchorReference(link.getAttribute("href") ?? "", context.cwd, refOptions);
-        if (!reference) continue;
-        const request = { session: context.sessionRef, reference, sourcePaneId: context.sourcePaneId };
-        const slot = document.createElement("span");
-        slot.setAttribute("data-file-action", "");
-        link.after(slot);
-        slots.push(slot);
-        affordances.push(
-          createPortal(<DocumentOpenButton path={reference.path} onClick={() => openDocBeside(request)} />, slot),
-        );
+    }
+
+    const isSplit = live && element.hasAttribute("data-stream-split") && element.children.length === 2;
+    if (isSplit) {
+      if (singleStateRef.current !== null) {
+        singleStateRef.current();
+        singleStateRef.current = null;
       }
+      const headEl = element.children[0] as HTMLElement;
+      const tailEl = element.children[1] as HTMLElement;
+
+      // WindowedPart assigns innerHTML only when headHtml changes, which replaces
+      // every child node. Matching container + boundary child identity + context
+      // preserves the enhanced head DOM and its mounted portals across tail deltas.
+      const prevHead = headStateRef.current;
+      if (
+        prevHead === null ||
+        prevHead.container !== headEl ||
+        prevHead.firstChild !== headEl.firstChild ||
+        prevHead.lastChild !== headEl.lastChild ||
+        prevHead.contextKey !== contextKey
+      ) {
+        prevHead?.cleanup();
+        const result = enhanceContainer(headEl, validSessionRef, sourcePaneId, context, analysis);
+        headStateRef.current = {
+          container: headEl,
+          firstChild: headEl.firstChild,
+          lastChild: headEl.lastChild,
+          contextKey,
+          cleanup: result.cleanup,
+        };
+        if (headHasPortalsRef.current || result.portals.length > 0) {
+          headHasPortalsRef.current = result.portals.length > 0;
+          setHeadPortals(result.portals);
+        }
+      }
+
+      const prevTail = tailStateRef.current;
+      if (
+        prevTail === null ||
+        prevTail.container !== tailEl ||
+        prevTail.firstChild !== tailEl.firstChild ||
+        prevTail.lastChild !== tailEl.lastChild ||
+        prevTail.contextKey !== contextKey
+      ) {
+        prevTail?.cleanup();
+        const result = enhanceContainer(tailEl, validSessionRef, sourcePaneId, context, analysis);
+        tailStateRef.current = {
+          container: tailEl,
+          firstChild: tailEl.firstChild,
+          lastChild: tailEl.lastChild,
+          contextKey,
+          cleanup: result.cleanup,
+        };
+        // Clear old mounts when the last link disappears, but don't schedule a
+        // second commit for plain text that still has no actions.
+        if (tailHasPortalsRef.current || result.portals.length > 0) {
+          tailHasPortalsRef.current = result.portals.length > 0;
+          setTailPortals(result.portals);
+        }
+      }
+      return;
     }
-    const restoreFiles = context ? enhanceFileReferences(element, context, analysis) : () => {};
-    const entityResult = enhanceEntityText(element, analysis, sourcePaneId);
-    // Clear old mounts when the last link disappears, but don't schedule a
-    // second commit for plain text that still has no actions.
-    if (hasPortals || entityLinksResult.portals.length || affordances.length || entityResult.portals.length) {
-      setPortals([...entityLinksResult.portals, ...affordances, ...entityResult.portals]);
+
+    if (headStateRef.current !== null) {
+      headStateRef.current.cleanup();
+      headStateRef.current = null;
     }
-    return () => {
-      removeClickHold();
-      entityResult.cleanup();
-      restoreFiles();
-      for (const slot of slots) slot.remove();
-      entityLinksResult.cleanup();
-    };
+    if (headHasPortalsRef.current) {
+      headHasPortalsRef.current = false;
+      setHeadPortals([]);
+    }
+    if (tailStateRef.current !== null) {
+      tailStateRef.current.cleanup();
+      tailStateRef.current = null;
+    }
+    if (singleStateRef.current !== null) {
+      singleStateRef.current();
+      singleStateRef.current = null;
+    }
+    const result = enhanceContainer(element, validSessionRef, sourcePaneId, context, analysis);
+    singleStateRef.current = result.cleanup;
+    if (tailHasPortalsRef.current || result.portals.length > 0) {
+      tailHasPortalsRef.current = result.portals.length > 0;
+      setTailPortals(result.portals);
+    }
   }, [source, live, breaks, sessionRef, cwd, artifactsDir, scratchDir, sourcePaneId]);
 
   return (
     <>
       {markdown}
-      {portals}
+      {headPortals.length > 0 && <Fragment key="head">{headPortals}</Fragment>}
+      {tailPortals.length > 0 && <Fragment key="tail">{tailPortals}</Fragment>}
     </>
   );
 }
