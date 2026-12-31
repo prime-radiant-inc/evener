@@ -42,7 +42,7 @@ func (s *Session) acceptNotificationInput(ctx context.Context, turnID string) (p
 	// hasPendingWatchSends signal, not a token enqueue). Enqueue the OWN session's
 	// pending caller tokens onto its rail before draining so the frame renders in
 	// this same drive turn. Caller-only — sidecar delivery stays at the boundary.
-	s.enqueueOwnCallerWatchSendTokens()
+	s.jobManager.enqueueOwnCallerWatchSendTokens()
 	jobNotifs, retryJobNotifs, injectedJobNotifs := s.filterDeliverableJobNotifications(s.drainJobNotifications())
 	jobNotifs, injectedJobNotifs = s.withoutAwaitingRequest(jobNotifs), s.withoutAwaitingRequest(injectedJobNotifs)
 	// THE RULE (LIFE-01, #2340) at the OPENING write. A watch notice this turn
@@ -312,7 +312,7 @@ func (s *Session) filterDeliverableJobNotifications(raw []delivery.JobNotificati
 			}
 			if n.IsLongRunningJobsReminder() {
 				var keep bool
-				n, keep = s.refreshLongRunningReminder(n)
+				n, keep = s.jobManager.refreshLongRunningReminder(n)
 				if !keep {
 					continue
 				}

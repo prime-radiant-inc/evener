@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/skillstate"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -268,7 +269,7 @@ func (s *Session) prepareSkillDelivery(ctx context.Context, profile *provider.Pr
 			// explanation into this dispatch.
 			cause := unavailableSkillActivationError(invocation, obligation.Identity.Name)
 			if err := s.recordSkillDeliveryNotification(
-				llm.UserMachinery(systemNotificationf("%v", cause)),
+				llm.UserMachinery(sysmsg.Notification(fmt.Sprintf("%v", cause))),
 				skillDeliveryFailureOutcome(s.id, obligation, cause), obligation); err != nil {
 				return req, commit, err
 			}
@@ -278,7 +279,7 @@ func (s *Session) prepareSkillDelivery(ctx context.Context, profile *provider.Pr
 		batch, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{invocation})
 		if err != nil {
 			if err := s.recordSkillDeliveryNotification(
-				llm.UserMachinery(systemNotificationf("Skill %q is no longer available from %s: %v", obligation.Identity.Name, obligation.Identity.Source, err)),
+				llm.UserMachinery(sysmsg.Notification(fmt.Sprintf("Skill %q is no longer available from %s: %v", obligation.Identity.Name, obligation.Identity.Source, err))),
 				skillDeliveryFailureOutcome(s.id, obligation, err), obligation); err != nil {
 				return req, commit, err
 			}
@@ -312,7 +313,7 @@ func (s *Session) prepareSkillDelivery(ctx context.Context, profile *provider.Pr
 				previousControls := prior.Controls
 				outcome.PreviousControls = &previousControls
 			}
-			note = systemNotificationf("Skill %q changed on disk since its earlier activation; the complete current instructions follow.", obligation.Identity.Name)
+			note = sysmsg.Notification(fmt.Sprintf("Skill %q changed on disk since its earlier activation; the complete current instructions follow.", obligation.Identity.Name))
 		}
 		corrected := obligation
 		corrected.Identity = newIdentity

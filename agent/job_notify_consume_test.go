@@ -739,7 +739,7 @@ func TestSettleDeliveredWatchNotificationWarnsWhenTheRecordFails(t *testing.T) {
 			attempts := failAppendN(jm, jobstore.EventWatchSendDelivered, tc.failures)
 			fireCommunicate(jm, "first")
 			fireCommunicate(jm, "latest")
-			s.enqueueOwnCallerWatchSendTokens()
+			jm.enqueueOwnCallerWatchSendTokens()
 			calls := 0
 			s.DrainExternalNotifications(func(ExternalNotification) error {
 				if attempts.Load() != 0 {
@@ -751,7 +751,7 @@ func TestSettleDeliveredWatchNotificationWarnsWhenTheRecordFails(t *testing.T) {
 			if calls != 1 || attempts.Load() != 1 || jm.hasPendingWatchSends() != (tc.failures > 0) {
 				t.Fatalf("calls=%d records=%d pending=%t", calls, attempts.Load(), jm.hasPendingWatchSends())
 			}
-			if err := s.retryRestoredPendingWatchSends(context.Background()); err != nil {
+			if err := jm.retryRestoredPendingWatchSends(); err != nil {
 				t.Fatal(err)
 			}
 			if err := s.DrainExternalNotificationsBatch(func(batch []ExternalNotification) error {

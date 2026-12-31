@@ -3,13 +3,16 @@ package agent
 import (
 	"errors"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
 
@@ -118,6 +121,84 @@ func TestNewJobManagerClearsUnrestoredActiveWatches(t *testing.T) {
 	}
 	if w := watches["watch_other"]; w == nil || w.Active || w.EndReason != "runtime_lost" {
 		t.Fatalf("watch_other = %+v, want inactive runtime_lost", w)
+	}
+}
+
+// A restored manager owns the invalidations its restore owes: every lost
+// watch's receiver is noted and published in one batch, already-pending
+// receivers still flush when no watch was lost, and the lost records stay in
+// place for the end notices later in the restore sequence.
+func TestRestoredWatchInvalidationPublishesThroughManager(t *testing.T) {
+	t.Parallel()
+	t.Run("lost watches batch by receiver and remain for notices", func(t *testing.T) {
+		t.Parallel()
+		sess := newSession(t, withStateDir(t.TempDir()))
+		jm := sess.jobManager
+		jm.watchesLostAtRestore = []*jobstore.WatchRecord{
+			{WatchID: "watch_one", Generation: "wg_one", Target: "job_lost", ReceiverSessionID: "S_RECEIVER"},
+			{WatchID: "watch_two", Generation: "wg_two", Target: "job_lost", ReceiverSessionID: "S_RECEIVER"},
+			{WatchID: "watch_three", Generation: "wg_three", Target: "job_lost"},
+		}
+		jm.publishRestoredWatchActivity()
+		var owners []string
+		for _, invalidation := range drainSessionWatchInvalidations(sess) {
+			owners = append(owners, invalidation.SessionID)
+		}
+		slices.Sort(owners)
+		wantOwners := []string{"S_RECEIVER", sess.ID()}
+		slices.Sort(wantOwners)
+		if !slices.Equal(owners, wantOwners) {
+			t.Fatalf("published watch invalidation owners = %v, want one each for S_RECEIVER and %s", owners, sess.ID())
+		}
+		if got := len(jm.watchesLostAtRestore); got != 3 {
+			t.Fatalf("lost watches after publication = %d, want all 3 kept for notices", got)
+		}
+		var noticed []string
+		jm.notifySystem = func(receiver, _ string) bool {
+			noticed = append(noticed, receiver)
+			return true
+		}
+		if err := jm.noticeUnrestoredWatchEnds(); err != nil {
+			t.Fatalf("notice unrestored watch ends: %v", err)
+		}
+		slices.Sort(noticed)
+		wantNoticed := []string{"S_RECEIVER", sess.ID()}
+		slices.Sort(wantNoticed)
+		if !slices.Equal(noticed, wantNoticed) {
+			t.Fatalf("notified receivers = %v, want one each for S_RECEIVER and %s", noticed, sess.ID())
+		}
+	})
+	t.Run("empty lost set still publishes pending receivers", func(t *testing.T) {
+		t.Parallel()
+		sess := newSession(t, withStateDir(t.TempDir()))
+		sess.jobManager.noteWatchActivity("S_PENDING")
+		sess.jobManager.publishRestoredWatchActivity()
+		invalidations := drainSessionWatchInvalidations(sess)
+		if len(invalidations) != 1 || invalidations[0].SessionID != "S_PENDING" {
+			t.Fatalf("published watch invalidations = %+v, want one for S_PENDING", invalidations)
+		}
+	})
+	t.Run("nil manager is inert", func(t *testing.T) {
+		t.Parallel()
+		var jm *jobManager
+		jm.publishRestoredWatchActivity()
+	})
+}
+
+// drainSessionWatchInvalidations removes the queued watches invalidations from
+// this session's public event stream.
+func drainSessionWatchInvalidations(sess *Session) []events.SessionActivityChangedData {
+	var got []events.SessionActivityChangedData
+	for {
+		select {
+		case event := <-sess.Events():
+			payload, ok := event.Data.(events.SessionActivityChangedData)
+			if ok && slices.Contains(payload.Resources, appwire.SessionActivityResourceWatches) {
+				got = append(got, payload)
+			}
+		default:
+			return got
+		}
 	}
 }
 

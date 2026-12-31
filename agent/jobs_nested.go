@@ -12,11 +12,41 @@ import (
 	"primeradiant.com/evener/agent/provenance"
 )
 
+// errNoJobStore marks a durable read through a manager without a bound job
+// store. Ownership routing treats it as a fallback to the forwarded record.
+var errNoJobStore = errors.New("job manager has no job store")
+
+// loadStoredJob reads one persisted job record without overlaying a newer live
+// snapshot. Callers resolving an owner use this stored evidence; findJobRecord
+// is the current-record read.
+func (jm *jobManager) loadStoredJob(jobID string) (*jobstore.JobRecord, error) {
+	if jm == nil || jm.store == nil {
+		return nil, errNoJobStore
+	}
+	return jm.store.LoadJob(jobID)
+}
+
+// ownsSession reports whether sessionID is this manager's own session.
+func (jm *jobManager) ownsSession(sessionID string) bool {
+	return jm != nil && sessionID == jm.sessionID
+}
+
+// activeChildJobs returns this manager's persisted non-terminal child jobs for
+// parentJobID.
+func (jm *jobManager) activeChildJobs(parentJobID string) (map[string]*jobstore.JobRecord, error) {
+	if jm == nil || jm.store == nil {
+		return nil, errNoJobStore
+	}
+	return jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
+		return rec.ParentJobID == parentJobID && !rec.Status.IsTerminal()
+	})
+}
+
 func (s *Session) ownerJobManagerFor(jobID string) (*jobManager, *jobstore.JobRecord) {
-	if s == nil || s.jobManager == nil || s.jobManager.store == nil {
+	if s == nil || s.jobManager == nil {
 		return nil, nil
 	}
-	rec, err := s.jobManager.store.LoadJob(jobID)
+	rec, err := s.jobManager.loadStoredJob(jobID)
 	if err != nil {
 		return nil, nil
 	}
@@ -40,10 +70,7 @@ func (s *Session) ownerJobManagerFor(jobID string) (*jobManager, *jobstore.JobRe
 		return nil, rec
 	}
 	owner := sub.sess.jobManager
-	if owner.store == nil {
-		return nil, rec
-	}
-	if _, err := owner.store.LoadJob(jobID); errors.Is(err, jobstore.ErrStoreClosed) {
+	if _, err := owner.loadStoredJob(jobID); errors.Is(err, errNoJobStore) || errors.Is(err, jobstore.ErrStoreClosed) {
 		return nil, rec
 	}
 	return owner, rec
@@ -151,7 +178,7 @@ func (s *Session) collectDescendantJobs(node *Session, depth int, filter jobview
 		return nil
 	}
 	for _, rec := range recs {
-		isOwner := rec.OwnerSessionID == jm.sessionID
+		isOwner := jm.ownsSession(rec.OwnerSessionID)
 		existing, seen := merged[rec.JobID]
 		// Owner record wins over a forwarded copy. Between two records of the
 		// same authority the shallower (already-recorded) one is kept.
@@ -180,9 +207,7 @@ func (s *Session) liveSubagentSessions() []*Session {
 	if s.subagents == nil {
 		return nil
 	}
-	s.subagents.mu.Lock()
-	subs := s.subagents.children.Snapshot()
-	s.subagents.mu.Unlock()
+	subs := s.subagents.directSubagents()
 
 	live := make([]*Session, 0, len(subs))
 	for _, sub := range subs {
@@ -254,9 +279,7 @@ func (s *Session) liveDirectSubagents() []*subagent {
 	if s.subagents == nil {
 		return nil
 	}
-	s.subagents.mu.Lock()
-	subs := s.subagents.children.Snapshot()
-	s.subagents.mu.Unlock()
+	subs := s.subagents.directSubagents()
 
 	live := make([]*subagent, 0, len(subs))
 	for _, sub := range subs {
@@ -350,10 +373,8 @@ func (s *Session) resolveDescendantJobOwner(jobID string) (*jobManager, *Session
 		}
 		// The child itself may own the job (a depth >= 2 owner with no further
 		// descendants below it). Its direct parent is s.
-		if child.jobManager != nil && child.jobManager.store != nil {
-			if rec, err := child.jobManager.store.LoadJob(jobID); err == nil && rec != nil && rec.OwnerSessionID == child.id {
-				return child.jobManager, child, s, rec, true
-			}
+		if rec, err := child.jobManager.loadStoredJob(jobID); err == nil && rec != nil && rec.OwnerSessionID == child.id {
+			return child.jobManager, child, s, rec, true
 		}
 		// Recurse deeper into the live subtree.
 		if owner, ownerSess, ownerParent, rec, ok := child.resolveDescendantJobOwner(jobID); ok {
@@ -428,9 +449,7 @@ func (s *Session) stopChildren(parentJobID string) ([]*jobstore.JobRecord, error
 	if err != nil {
 		return nil, err
 	}
-	recs, err := local.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
-		return rec.ParentJobID == parentJobID && !rec.Status.IsTerminal()
-	})
+	recs, err := local.activeChildJobs(parentJobID)
 	if err != nil {
 		return nil, err
 	}
@@ -474,17 +493,10 @@ func (s *Session) stopDelegateSubtreeWithReceipts(childSession *Session) ([]*job
 		receipts = append(receipts, childReceipts...)
 		stopErr = errors.Join(stopErr, err)
 	}
-	jm := childSession.jobManager
-	if jm == nil || jm.store == nil {
-		return stopped, receipts, stopErr
-	}
-	managerStopped, managerReceipts, err := jm.stopRunningWithReceipts()
+	managerStopped, managerReceipts, err := childSession.jobManager.stopRunningWithReceipts()
 	stopped = append(stopped, managerStopped...)
 	receipts = append(receipts, managerReceipts...)
 	stopErr = errors.Join(stopErr, err)
-	if jm.stopReceiptsAfterCapture != nil {
-		jm.stopReceiptsAfterCapture()
-	}
 	return stopped, receipts, stopErr
 }
 
@@ -501,10 +513,8 @@ func (s *Session) directChildOwningDescendant(jobID string) *Session {
 	}
 	for _, child := range s.liveSubagentSessions() {
 		// The direct child itself owns the job (a one-hop descendant).
-		if child.jobManager != nil && child.jobManager.store != nil {
-			if rec, err := child.jobManager.store.LoadJob(jobID); err == nil && rec != nil && rec.OwnerSessionID == child.id {
-				return child
-			}
+		if rec, err := child.jobManager.loadStoredJob(jobID); err == nil && rec != nil && rec.OwnerSessionID == child.id {
+			return child
 		}
 		// A session deeper in this child's live subtree owns the job (two+ hops).
 		if _, _, _, _, ok := child.resolveDescendantJobOwner(jobID); ok {

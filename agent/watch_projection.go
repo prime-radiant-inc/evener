@@ -263,23 +263,6 @@ func (jm *jobManager) liveWatchSummaries() []watch.Summary {
 	return watch.Summaries(jm.visibleWatchConfigSnapshots(jm.sessionID))
 }
 
-// liveWatchStatusesForSession snapshots the configs THIS manager holds that are
-// visible to sessionID as structured status rows. It walks the same jm.watches
-// map under the same lock and reuses the same visibility predicate as
-// liveWatchSummaries, so the two projections always agree on which watches are
-// visible; only liveWatchSummaries feeds job_list's model-facing output, and
-// this one leaves it untouched. A config with no receiver key belongs to the
-// manager that owns it, so it is visible only when that manager is sessionID's
-// own; otherwise a descendant's keyless watch would leak onto an ancestor's
-// projection.
-//
-// The map walk and its visibility predicates run under jm.mu; the formatting and
-// ordering they feed run outside it, so the hub's status-polling read no longer
-// holds the lock the delivery path needs for work that reads no shared state.
-func (jm *jobManager) liveWatchStatusesForSession(sessionID string) []WatchStatusInfo {
-	return formatWatchStatuses(jm.visibleWatchConfigSnapshots(sessionID))
-}
-
 // formatWatchStatuses projects the supplied configs into structured status rows,
 // ordered by (source, id).
 //
@@ -395,7 +378,10 @@ func (s *Session) LiveWatchRowsForSessions(sessionIDs []string) map[string][]Wat
 			return
 		}
 		seenManagers[session.jobManager] = struct{}{}
-		session.jobManager.appendWatchStatusesByRow(rows)
+		pending := session.jobManager.watchStatusSnapshots()
+		for i := range pending {
+			rows[pending[i].row] = append(rows[pending[i].row], watchStatusInfo(&pending[i].cfg))
+		}
 	}
 	for _, session := range answerable {
 		appendManager(session)
@@ -426,22 +412,26 @@ func (s *Session) LiveWatchRowsForSessions(sessionIDs []string) map[string][]Wat
 	return out
 }
 
-// appendWatchStatusesByRow appends this manager's live watches to rows, keyed by
-// the session whose row each one belongs on: its receiver's row when it has one,
-// and this manager's own session's row when it does not. A keyless watch belongs
-// to the session that owns the manager, which is what keeps a child's watch off
-// its ancestors' rows.
+// watchRow pairs one live watch snapshot detached under jm.mu with the session
+// row its projection belongs on.
+type watchRow struct {
+	row string
+	cfg watch.Snapshot
+}
+
+// watchStatusSnapshots collects this manager's live watches as detached
+// snapshots keyed by the session whose row each one belongs on: its receiver's
+// row when it has one, and this manager's own session's row when it does not. A
+// keyless watch belongs to the session that owns the manager, which is what
+// keeps a child's watch off its ancestors' rows.
 //
-// The map walk and its row keying run under jm.mu; the projection that formats
-// each row runs outside it, so the hub's thread-list read does not hold the lock
-// the delivery path needs for work that reads no shared state. The walk order is
-// preserved, so each row is appended in the same order as before.
-func (jm *jobManager) appendWatchStatusesByRow(rows map[string][]WatchStatusInfo) {
-	type watchRow struct {
-		row string
-		cfg watch.Snapshot
-	}
+// The map walk and its row keying run under jm.mu; the returned copies are
+// projected and appended to their rows after the lock is released, in the walk
+// order preserved here, so the hub's thread-list read does not hold the lock the
+// delivery path needs for work that reads no shared state.
+func (jm *jobManager) watchStatusSnapshots() []watchRow {
 	jm.mu.Lock()
+	defer jm.mu.Unlock()
 	pending := make([]watchRow, 0, len(jm.watches))
 	for _, cfg := range jm.watches {
 		if cfg == nil {
@@ -450,10 +440,7 @@ func (jm *jobManager) appendWatchStatusesByRow(rows map[string][]WatchStatusInfo
 		row := cfg.receiver().Row(jm.sessionID)
 		pending = append(pending, watchRow{row: row, cfg: snapshotWatchConfigForProjection(cfg)})
 	}
-	jm.mu.Unlock()
-	for i := range pending {
-		rows[pending[i].row] = append(rows[pending[i].row], watchStatusInfo(&pending[i].cfg))
-	}
+	return pending
 }
 
 func watchStatusInfo(s *watch.Snapshot) WatchStatusInfo {

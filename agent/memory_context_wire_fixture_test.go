@@ -24,6 +24,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/memoryview"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/memorypages"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -207,7 +208,7 @@ func TestMemoryContextWireFixtures(t *testing.T) {
 func TestMemoryContextLabelsEveryScope(t *testing.T) {
 	t.Parallel()
 	for _, scope := range memoryScopes {
-		text := systemNotification(apptranscript.MemoryContextBody([]string{apptranscript.MemoryIndexSection(scope, "missing", false, "")}))
+		text := sysmsg.Notification(apptranscript.MemoryContextBody([]string{apptranscript.MemoryIndexSection(scope, "missing", false, "")}))
 		if sections, ok := apptranscript.ParseMemoryContext(text); !ok || len(sections) != 1 || sections[0].Scope != scope {
 			t.Fatalf("scope %s: sections=%+v ok=%t", scope, sections, ok)
 		}

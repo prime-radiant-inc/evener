@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/skillstate"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
@@ -246,7 +247,7 @@ func (s *Session) prepareCompactedSkillReloads(ctx context.Context) (*skillstate
 						Status:       "failed",
 						ErrorCode:    skillActivationErrorCode(err),
 					}
-					notice := systemNotificationf("Skill %q could not be reloaded after compaction: %v", name, err)
+					notice := sysmsg.Notification(fmt.Sprintf("Skill %q could not be reloaded after compaction: %v", name, err))
 					// The explanation is durably recorded before the receipt is
 					// consumed. A retry after a failed consumption save re-derives
 					// this deterministic invocation, so it must recognize the notice
@@ -530,13 +531,13 @@ func (s *Session) skillReloadOutcomeRecorded(invocationID string) bool {
 // reload's complete content is already present in the retained tail (or was
 // restored by another activation), so its body is reused rather than duplicated.
 func skillReloadReuseNotification(name string) string {
-	return systemNotificationf("Skill %q's complete current instructions are already present in this conversation; its reload reuses them.", name)
+	return sysmsg.Notification(fmt.Sprintf("Skill %q's complete current instructions are already present in this conversation; its reload reuses them.", name))
 }
 
 // skillReloadContextBudgetNotification renders the typed explanation recorded
 // when a reload body cannot fit the remaining context window.
 func skillReloadContextBudgetNotification(name string) string {
-	return systemNotificationf("Skill %q's complete instructions do not fit the remaining context window and were not reloaded after compaction.", name)
+	return sysmsg.Notification(fmt.Sprintf("Skill %q's complete instructions do not fit the remaining context window and were not reloaded after compaction.", name))
 }
 
 // skillReloadNotificationReserve bounds the input tokens one admission decision

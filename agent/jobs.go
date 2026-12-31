@@ -1277,7 +1277,7 @@ func (jm *jobManager) reconcileLostJobsWithLoad(loadJobs func() (map[string]*job
 		// process group survived it, adopted by init: reap it before recording
 		// the loss, so the job does not outlive its session (#4843). The reap
 		// re-verifies the group's start time, so a recycled pgid stays safe.
-		reapBackgroundProcessGroup(rec)
+		job.ReapBackgroundProcessGroup(rec)
 		// A retired delegate's output belongs to the runtime that wrote it and is
 		// never read, so its unreadable artifacts cannot stop the restore.
 		if string(rec.Type) != delegateResourceType {
@@ -1475,8 +1475,13 @@ func (jm *jobManager) stopRunningJobLocked(jobID string, run *runningJob) (*jobs
 
 // stopRunningWithReceipts captures every durably-started run and accepts its
 // stop while one jm.mu critical section excludes finalization and abandonment.
-// Signal callbacks run only after the lock is released.
+// Signal callbacks and the after-capture hook run only after the lock is
+// released, signals first and the hook even when stopping a run reported an
+// error.
 func (jm *jobManager) stopRunningWithReceipts() ([]*jobstore.JobRecord, []jobStopReceipt, error) {
+	if jm == nil || jm.store == nil {
+		return nil, nil, nil
+	}
 	jm.mu.Lock()
 	var stopped []*jobstore.JobRecord
 	var receipts []jobStopReceipt
@@ -1504,6 +1509,9 @@ func (jm *jobManager) stopRunningWithReceipts() ([]*jobstore.JobRecord, []jobSto
 	jm.mu.Unlock()
 	for _, signal := range signals {
 		signal()
+	}
+	if jm.stopReceiptsAfterCapture != nil {
+		jm.stopReceiptsAfterCapture()
 	}
 	return stopped, receipts, stopErr
 }

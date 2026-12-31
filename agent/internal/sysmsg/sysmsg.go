@@ -6,6 +6,8 @@ package sysmsg
 import (
 	"fmt"
 	"strings"
+
+	"primeradiant.com/evener/llm"
 )
 
 // PluralizedUnit formats a count for a model notice, adding an s unless n is 1.
@@ -14,6 +16,27 @@ func PluralizedUnit(n int, unit string) string {
 		return "1 " + unit
 	}
 	return fmt.Sprintf("%d %ss", n, unit)
+}
+
+// Notification wraps msg in a <system-notification> faux-XML block for
+// one-way notifications to the model that are not steering messages —
+// e.g. tool-output context like a skill's directory path, or a
+// callback-cancellation notice. The tags come from llm's exported
+// constants — the same spelling the transcript migration recognizes for
+// entries written before part flags existed — so the producer and the
+// migration cannot drift apart. Parts manufactured from these blocks for
+// persisted messages must also carry the Machinery flag; apptranscript's
+// reloaded-bubble filter matches the flag alone.
+func Notification(msg string) string {
+	return llm.SystemNotificationOpenTag + msg + llm.SystemNotificationCloseTag
+}
+
+// Reminder wraps msg in a <system-reminder> faux-XML block for terse,
+// single-line notices delivered as tool output — e.g. the self-influence
+// breaker's disengagement nudge. This is distinct from ReminderBlock, which
+// wraps multi-line steering content in uppercase <SYSTEM-REMINDER> tags.
+func Reminder(msg string) string {
+	return "<system-reminder>" + msg + "</system-reminder>"
 }
 
 // ReminderBlock wraps inner content in a multi-line <SYSTEM-REMINDER>

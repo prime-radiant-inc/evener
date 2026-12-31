@@ -3,10 +3,9 @@ package agent
 import (
 	"context"
 	"path/filepath"
-	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/execsupport/procgroup"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
 // ReapSessionBackgroundJobs ends the process groups of the background shell jobs
@@ -62,39 +61,9 @@ func reapBackgroundJournal(stateDir, sessionID string) int {
 	events, _ := jobstore.ReadEvents(filepath.Join(jobsDir(stateDir, sessionID), "jobs.jsonl"))
 	reaped := 0
 	for _, rec := range jobstore.Fold(events) {
-		if reapBackgroundProcessGroup(rec) {
+		if job.ReapBackgroundProcessGroup(rec) {
 			reaped++
 		}
 	}
 	return reaped
-}
-
-// reapBackgroundProcessGroup ends the record's process group when the record
-// names a running background shell job and the group's leader still carries the
-// recorded start time. It reports whether it signaled the group at all.
-//
-// The group is killed at once, with no SIGTERM grace: the owning daemon is gone,
-// so the job owes nobody a graceful stop, and a grace period cannot be made
-// safe. A SIGTERM that ended the leader would let init reap it and free its pid,
-// and the fresh identity check needed before any escalation would then refuse to
-// signal — leaving descendants that ignore SIGTERM alive and holding their
-// ports. One verified SIGKILL ends the whole group instead.
-func reapBackgroundProcessGroup(rec *jobstore.JobRecord) bool {
-	if rec == nil || !rec.Background || rec.Status != jobstore.StatusRunning ||
-		rec.ProcessGroupID <= 0 || rec.ProcessStartTime == nil {
-		return false
-	}
-	pgid, started := rec.ProcessGroupID, *rec.ProcessStartTime
-	if !processIdentityMatches(pgid, started) {
-		return false
-	}
-	procgroup.Kill(pgid)
-	return true
-}
-
-// processIdentityMatches reports whether pid is still the process the durable
-// record names. An unreadable start time is a mismatch: doubt never signals.
-func processIdentityMatches(pid int, started time.Time) bool {
-	live, ok := procgroup.ProcessStartTime(pid)
-	return ok && live.Equal(started)
 }

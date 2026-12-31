@@ -558,7 +558,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		if err := jm.noticeUnrestoredWatchEnds(); err != nil {
 			return nil, fmt.Errorf("watch end notices: %w", err)
 		}
-		if err := s.retryRestoredPendingWatchSends(context.Background()); err != nil {
+		if err := jm.retryRestoredPendingWatchSends(); err != nil {
 			return nil, fmt.Errorf("watch send retry: %w", err)
 		}
 		if err := jm.armPendingTerminalNotifications(); err != nil {

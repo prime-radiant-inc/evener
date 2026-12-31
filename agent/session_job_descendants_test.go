@@ -306,6 +306,13 @@ func TestOwnerJobManagerForRoutesOnlyToTheLiveOwningChild(t *testing.T) {
 	root.subagents.track(&subagent{id: closed.ID(), sess: closed, closed: true})
 	storeClosed := newSession(t)
 	adoptDescendant(root, storeClosed)
+	noStore := &Session{id: "child_without_store", jobManager: &jobManager{}}
+	root.subagents.track(&subagent{id: noStore.ID(), sess: noStore})
+	t.Cleanup(func() {
+		root.subagents.mu.Lock()
+		root.subagents.children.Remove(noStore.ID())
+		root.subagents.mu.Unlock()
+	})
 
 	at := frozenTestTime
 	journal := func(jobID, owner, parentJob, parentDelegate string) {
@@ -332,6 +339,7 @@ func TestOwnerJobManagerForRoutesOnlyToTheLiveOwningChild(t *testing.T) {
 	journal("job_delegate_match", live.ID(), "", "dlg_live")
 	journalJob(t, live.jobManager, "job_delegate_mismatch", live.ID(), "", at)
 	journal("job_delegate_mismatch", live.ID(), "", "dlg_other")
+	journal("job_"+noStore.ID(), noStore.ID(), "parent_job", "")
 
 	for _, tc := range []struct {
 		jobID     string
@@ -343,6 +351,7 @@ func TestOwnerJobManagerForRoutesOnlyToTheLiveOwningChild(t *testing.T) {
 		{jobID: "job_delegate_mismatch", wantRec: true},
 		{jobID: "job_" + closed.ID(), wantRec: true},
 		{jobID: "job_" + storeClosed.ID(), wantRec: true},
+		{jobID: "job_" + noStore.ID(), wantRec: true},
 		{jobID: "job_own", wantRec: true},
 		{jobID: "job_unparented", wantRec: true},
 		{jobID: "job_ownerless", wantRec: true},
@@ -353,6 +362,59 @@ func TestOwnerJobManagerForRoutesOnlyToTheLiveOwningChild(t *testing.T) {
 		if owner != tc.wantOwner || (rec != nil) != tc.wantRec {
 			t.Fatalf("%s: ownerJobManagerFor = (%p, %v), want owner %p and record %v", tc.jobID, owner, rec != nil, tc.wantOwner, tc.wantRec)
 		}
+	}
+
+	closedRoot := newSession(t)
+	if err := closedRoot.jobManager.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if owner, rec := closedRoot.ownerJobManagerFor("job_any"); owner != nil || rec != nil {
+		t.Fatalf("closed caller store: ownerJobManagerFor = (%p, %v), want nil nil", owner, rec != nil)
+	}
+	withoutStore := &Session{id: "root_without_store", jobManager: &jobManager{}}
+	if owner, rec := withoutStore.ownerJobManagerFor("job_any"); owner != nil || rec != nil {
+		t.Fatalf("caller without a store: ownerJobManagerFor = (%p, %v), want nil nil", owner, rec != nil)
+	}
+}
+
+// A subtree stop skips a live child with no job manager or no bound job store,
+// without running its after-capture hook, while still collecting runs from its
+// live descendants.
+func TestStopDelegateSubtreeSkipsAChildWithoutAJobStore(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		childID string
+		childJM *jobManager
+	}{
+		{name: "nil job manager", childID: "child_nil_manager"},
+		{name: "nil store", childID: "child_nil_store", childJM: &jobManager{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			grandchild := newSession(t)
+			signals := runLiveJob(grandchild.jobManager, "grandchild_job", "")
+			child := &Session{
+				id:         tc.childID,
+				jobManager: tc.childJM,
+				subagents:  newSubagentManager(nil),
+			}
+			child.subagents.track(&subagent{id: grandchild.ID(), sess: grandchild})
+			hookCalls := 0
+			if tc.childJM != nil {
+				tc.childJM.stopReceiptsAfterCapture = func() { hookCalls++ }
+			}
+			stopped, receipts, err := (&Session{}).stopDelegateSubtreeWithReceipts(child)
+			if err != nil {
+				t.Fatalf("stop subtree: %v", err)
+			}
+			if len(stopped) != 1 || stopped[0].JobID != "grandchild_job" || stopped[0].Status != jobstore.StatusCancelled || len(receipts) != 1 {
+				t.Fatalf("stopped = %+v receipts = %d, want the grandchild run captured", stopped, len(receipts))
+			}
+			if *signals != 1 || hookCalls != 0 {
+				t.Fatalf("signals = %d hook calls = %d, want 1 and 0", *signals, hookCalls)
+			}
+		})
 	}
 }
 

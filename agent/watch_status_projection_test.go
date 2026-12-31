@@ -11,9 +11,9 @@ import (
 
 // TestLiveWatchStatuses_StructuredFields pins the structured projection for
 // each trigger kind. It installs one real watch per case through the same
-// configureWatch path job_watch uses, then compares the row
-// liveWatchStatusesForSession returns against the fields read straight off the
-// config.
+// configureWatch path job_watch uses, then compares the rows formatWatchStatuses
+// projects from the manager's visible snapshots against the fields read straight
+// off the config.
 func TestLiveWatchStatuses_StructuredFields(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -112,18 +112,18 @@ func TestLiveWatchStatuses_StructuredFields(t *testing.T) {
 			want.ID = watchID
 			want.CreatedAt = frozenTestTime.UTC().Format(time.RFC3339Nano)
 
-			got := jm.liveWatchStatusesForSession(jm.sessionID)
+			got := formatWatchStatuses(jm.visibleWatchConfigSnapshots(jm.sessionID))
 			if len(got) != 1 {
-				t.Fatalf("liveWatchStatusesForSession = %+v, want exactly one row", got)
+				t.Fatalf("live watch statuses = %+v, want exactly one row", got)
 			}
 			if !reflect.DeepEqual(got[0], want) {
-				t.Fatalf("liveWatchStatusesForSession[0] = %+v, want %+v", got[0], want)
+				t.Fatalf("live watch statuses[0] = %+v, want %+v", got[0], want)
 			}
 			// A caller owns its result slices, even when the event names in the
 			// frozen snapshot come directly from the installed trigger.
 			clear(got[0].Events)
 			clear(got[0].Cadence)
-			if again := jm.liveWatchStatusesForSession(jm.sessionID); !reflect.DeepEqual(again, []WatchStatusInfo{want}) {
+			if again := formatWatchStatuses(jm.visibleWatchConfigSnapshots(jm.sessionID)); !reflect.DeepEqual(again, []WatchStatusInfo{want}) {
 				t.Fatalf("caller mutation reached the next status projection: %+v", again)
 			}
 		})
@@ -381,9 +381,9 @@ func TestWatchDeliveryTimesRingCapsOldestFirst(t *testing.T) {
 		}
 	}
 
-	statuses := jm.liveWatchStatusesForSession(jm.sessionID)
+	statuses := formatWatchStatuses(jm.visibleWatchConfigSnapshots(jm.sessionID))
 	if len(statuses) != 1 {
-		t.Fatalf("liveWatchStatusesForSession = %+v, want exactly the one live watch", statuses)
+		t.Fatalf("live watch statuses = %+v, want exactly the one live watch", statuses)
 	}
 	if statuses[0].Deliveries != total {
 		t.Fatalf("Deliveries = %d, want %d", statuses[0].Deliveries, total)
@@ -437,9 +437,9 @@ func TestWatchDeliveryTimesStampFromTheJobManagerClock(t *testing.T) {
 	jm.now = func() time.Time { return deliveredAt }
 	feed()
 
-	statuses := jm.liveWatchStatusesForSession(jm.sessionID)
+	statuses := formatWatchStatuses(jm.visibleWatchConfigSnapshots(jm.sessionID))
 	if len(statuses) != 1 {
-		t.Fatalf("liveWatchStatusesForSession = %+v, want one row", statuses)
+		t.Fatalf("live watch statuses = %+v, want one row", statuses)
 	}
 	want := []string{deliveredAt.UTC().Format(time.RFC3339Nano)}
 	if !reflect.DeepEqual(statuses[0].DeliveryTimes, want) {
@@ -536,9 +536,9 @@ func TestLiveWatchStatusesProjectionMatchesPureFormatter(t *testing.T) {
 	}
 	want := formatWatchStatuses(cfgs)
 
-	got := jm.liveWatchStatusesForSession(jm.sessionID)
+	got := formatWatchStatuses(jm.visibleWatchConfigSnapshots(jm.sessionID))
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("liveWatchStatusesForSession = %+v, want the pure formatter's %+v", got, want)
+		t.Fatalf("live watch statuses = %+v, want the pure formatter's %+v", got, want)
 	}
 	for i := 1; i < len(got); i++ {
 		prev, cur := got[i-1], got[i]
@@ -547,16 +547,16 @@ func TestLiveWatchStatusesProjectionMatchesPureFormatter(t *testing.T) {
 				i, prev.Source, prev.ID, cur.Source, cur.ID, got)
 		}
 	}
-	if again := jm.liveWatchStatusesForSession(jm.sessionID); !reflect.DeepEqual(again, got) {
-		t.Fatalf("liveWatchStatusesForSession is not stable across calls:\n%+v\n%+v", got, again)
+	if again := formatWatchStatuses(jm.visibleWatchConfigSnapshots(jm.sessionID)); !reflect.DeepEqual(again, got) {
+		t.Fatalf("live watch statuses are not stable across calls:\n%+v\n%+v", got, again)
 	}
 
 	// A manager with no watches keeps the non-nil empty answer the projection's
 	// callers rely on to tell "no watches now" from "cannot answer for this
 	// session".
 	empty := newTestJM(t)
-	if rows := empty.liveWatchStatusesForSession(empty.sessionID); rows == nil || len(rows) != 0 {
-		t.Fatalf("liveWatchStatusesForSession for a manager with no watches = %#v, want a non-nil empty slice", rows)
+	if rows := formatWatchStatuses(empty.visibleWatchConfigSnapshots(empty.sessionID)); rows == nil || len(rows) != 0 {
+		t.Fatalf("live watch statuses for a manager with no watches = %#v, want a non-nil empty slice", rows)
 	}
 }
 
@@ -599,31 +599,32 @@ func TestLiveWatchSummariesProjectionMatchesPureFormatter(t *testing.T) {
 
 // TestAppendWatchStatusesByRowKeepsRowKeysAndFormatterOutput pins the hub thread
 // list's per-manager fan-out after its formatting moved outside jm.mu: every live
-// config is still appended to its receiver's row when it has one and to the
+// config is still projected onto its receiver's row when it has one and onto the
 // manager's own session's row when it does not, and each row carries what the
 // projection always carried.
 func TestAppendWatchStatusesByRowKeepsRowKeysAndFormatterOutput(t *testing.T) {
 	t.Parallel()
-	jm := newTestJM(t)
-	const receiver = "session_other"
+	root := newDescendantWatchSession(t)
+	receiver := newDescendantWatchSession(t)
+	registerDescendantSession(t, root, receiver)
+	jm := root.jobManager
 	jm.mu.Lock()
 	jm.watches[watchKey{Target: "job_own"}] = &watchConfig{
 		watchID: "watch-own", sourcePublic: "self", target: "job_own",
 		createdAt: frozenTestTime,
 	}
-	jm.watches[watchKey{Target: "job_receiver", ReceiverSessionID: receiver}] = &watchConfig{
+	jm.watches[watchKey{Target: "job_receiver", ReceiverSessionID: receiver.ID()}] = &watchConfig{
 		watchID: "watch-receiver", sourcePublic: "self", target: "job_receiver",
-		receiverSessionID: receiver, createdAt: frozenTestTime,
+		receiverSessionID: receiver.ID(), createdAt: frozenTestTime,
 	}
 	jm.mu.Unlock()
 
-	rows := map[string][]WatchStatusInfo{}
-	jm.appendWatchStatusesByRow(rows)
+	rows := root.LiveWatchRowsForSessions([]string{root.ID(), receiver.ID()})
 
 	if len(rows) != 2 {
 		t.Fatalf("rows = %+v, want exactly the manager's own row and the receiver's", rows)
 	}
-	for row, wantID := range map[string]string{jm.sessionID: "watch-own", receiver: "watch-receiver"} {
+	for row, wantID := range map[string]string{root.ID(): "watch-own", receiver.ID(): "watch-receiver"} {
 		got := rows[row]
 		if len(got) != 1 || got[0].ID != wantID {
 			t.Fatalf("rows[%q] = %+v, want the single %s watch", row, got, wantID)
@@ -660,10 +661,28 @@ func TestWatchProjectionCollectsUnderTheLockAndFormatsWithoutIt(t *testing.T) {
 	}
 	jm.mu.Unlock()
 
+	pending := jm.watchStatusSnapshots()
+	if len(pending) != 1 || pending[0].row != jm.sessionID {
+		t.Fatalf("watchStatusSnapshots = %+v, want the one live watch on the manager's row", pending)
+	}
+	if !jm.mu.TryLock() {
+		t.Fatal("watchStatusSnapshots returned with jm.mu still held: the formatting that follows would run under the lock")
+	}
+	jm.mu.Unlock()
+
 	checkFrozenWatchTimeline(t, jm, &cfgs[0])
+	times := pending[0].cfg.Accounting.DeliveryTimes()
+	if pending[0].cfg.Accounting.Deliveries() != watchDeliveryTimeCap || len(times) != watchDeliveryTimeCap || times[0] != frozenTestTime.Format(time.RFC3339Nano) {
+		t.Fatalf("watchStatusSnapshots copy = deliveries %d, timeline %v, want the detached %d-entry cap",
+			pending[0].cfg.Accounting.Deliveries(), times, watchDeliveryTimeCap)
+	}
 
 	rows := formatWatchStatuses(cfgs)
 	if len(rows) != 1 || rows[0].ID != "watch-one" || rows[0].Deliveries != watchDeliveryTimeCap || len(rows[0].DeliveryTimes) != watchDeliveryTimeCap {
 		t.Fatalf("formatWatchStatuses(collector's copies) = %+v, want the watch's row", rows)
+	}
+	row := watchStatusInfo(&pending[0].cfg)
+	if row.ID != "watch-one" || row.Deliveries != watchDeliveryTimeCap || len(row.DeliveryTimes) != watchDeliveryTimeCap {
+		t.Fatalf("watchStatusInfo(watchStatusSnapshots copy) = %+v, want the watch's row", row)
 	}
 }

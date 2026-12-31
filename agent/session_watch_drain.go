@@ -397,41 +397,41 @@ func (s *Session) settleDrivenChildForwardedPendings(childSessionID string) {
 	}
 }
 
-// enqueueOwnCallerWatchSendTokens enqueues this session's pending caller-targeted
-// watch-send tokens onto its OWN rail. A drive turn launched on the
+// enqueueOwnCallerWatchSendTokens enqueues this manager's pending caller-targeted
+// watch-send tokens onto its owner's OWN rail. A drive turn launched on the
 // hasPendingWatchSends signal (drive signal b) may have no token queued yet; this
 // puts the caller frames on the rail so they render in the same drive turn. It is
 // caller-only — it does not deliver delegate-targeted observer frames, which the loop
 // boundary handles — so it never duplicates a sidecar delivery.
-func (s *Session) enqueueOwnCallerWatchSendTokens() {
-	if s == nil || s.jobManager == nil || s.jobManager.enqueue == nil {
+func (jm *jobManager) enqueueOwnCallerWatchSendTokens() {
+	if jm == nil || jm.enqueue == nil {
 		return
 	}
-	for _, pending := range s.jobManager.pendingWatchSendDeliveries() {
+	for _, pending := range jm.pendingWatchSendDeliveries() {
 		if pending.state.Key.ResolvedSendTo != watch.Caller {
 			continue
 		}
-		s.jobManager.enqueue(delivery.WatchSendTokenNotification("", pending.state))
+		jm.enqueue(delivery.WatchSendTokenNotification("", pending.state))
 	}
 }
 
-func (s *Session) retryRestoredPendingWatchSends(_ context.Context) error {
-	if s == nil || s.jobManager == nil {
+func (jm *jobManager) retryRestoredPendingWatchSends() error {
+	if jm == nil {
 		return nil
 	}
-	deliveries := s.jobManager.pendingWatchSendDeliveries()
+	deliveries := jm.pendingWatchSendDeliveries()
 	for _, pending := range deliveries {
 		if pending.state.Key.ResolvedSendTo == watch.Caller {
-			if s.jobManager != nil && s.jobManager.enqueue != nil {
-				s.jobManager.enqueue(delivery.WatchSendTokenNotification("", pending.state))
+			if jm.enqueue != nil {
+				jm.enqueue(delivery.WatchSendTokenNotification("", pending.state))
 			}
 			continue
 		}
 		if pending.state.StableReceiver {
-			s.jobManager.kick()
+			jm.kick()
 			continue
 		}
-		if err := s.jobManager.dropWatchSend(pending.state, pending.cfg, "retired loose watch receiver"); err != nil {
+		if err := jm.dropWatchSend(pending.state, pending.cfg, "retired loose watch receiver"); err != nil {
 			return err
 		}
 	}

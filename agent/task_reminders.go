@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	taskpkg "primeradiant.com/evener/agent/task"
 )
@@ -24,12 +25,14 @@ const (
 // unprompted, and a per-step "mark it done" line pulled them into extra
 // bookkeeping. A session without it is told to say when the step is complete.
 func formatCurrentTaskSteering(task taskpkg.Task, canUseTaskList bool) string {
-	b := systemReminderBlockBuilder()
-	writeCurrentTaskBlock(b, task)
+	var b strings.Builder
+	b.WriteString(sysmsg.ReminderOpen)
+	writeCurrentTaskBlock(&b, task)
 	if !canUseTaskList {
-		fmt.Fprintf(b, "Work task %d now, and say so when this step is complete.\n", task.ID)
+		fmt.Fprintf(&b, "Work task %d now, and say so when this step is complete.\n", task.ID)
 	}
-	return finishSystemReminderBlock(b)
+	b.WriteString(sysmsg.ReminderClose)
+	return b.String()
 }
 
 // TaskCurrentSteering is formatCurrentTaskSteering for callers outside this
@@ -88,29 +91,31 @@ func renderTaskListReminderSkippingPrompt(tasks []taskpkg.Task, withPrompts bool
 		return ""
 	}
 
-	b := systemReminderBlockBuilder()
+	var b strings.Builder
+	b.WriteString(sysmsg.ReminderOpen)
 	b.WriteString("Task list:\n")
 	for _, t := range tasks {
-		fmt.Fprintf(b, "  [%s] #%d: %s", t.Status, t.ID, t.Description)
+		fmt.Fprintf(&b, "  [%s] #%d: %s", t.Status, t.ID, t.Description)
 		if t.ReasoningEffort != "" {
-			fmt.Fprintf(b, " [%s]", t.ReasoningEffort)
+			fmt.Fprintf(&b, " [%s]", t.ReasoningEffort)
 		}
 		if len(t.DependsOn) > 0 {
-			fmt.Fprintf(b, " (depends_on: %v)", t.DependsOn)
+			fmt.Fprintf(&b, " (depends_on: %v)", t.DependsOn)
 		}
 		b.WriteString("\n")
 		if withPrompts && t.ID != skipPromptID {
 			if prompt := strings.TrimSpace(t.Prompt); prompt != "" {
 				for line := range strings.SplitSeq(prompt, "\n") {
-					fmt.Fprintf(b, "    prompt: %s\n", line)
+					fmt.Fprintf(&b, "    prompt: %s\n", line)
 				}
 			}
 		}
 		for _, n := range t.Notes {
-			fmt.Fprintf(b, "    note: %s\n", n)
+			fmt.Fprintf(&b, "    note: %s\n", n)
 		}
 	}
-	return finishSystemReminderBlock(b)
+	b.WriteString(sysmsg.ReminderClose)
+	return b.String()
 }
 
 // taskReminderForInactivity re-emits the current task's steering message when
@@ -168,7 +173,7 @@ func steerDelegatePlan(sess *Session, store *taskpkg.TaskStore) error {
 // reminder block. A delegate that can use task_list gets no closing
 // instruction: agents close their tasks unprompted.
 func withCurrentStep(plan string, current taskpkg.Task) string {
-	closing := "</SYSTEM-REMINDER>"
+	closing := sysmsg.ReminderClose
 	body := strings.TrimSuffix(plan, closing)
 	var b strings.Builder
 	b.WriteString(body)
@@ -215,11 +220,9 @@ func (s *Session) hasTaskListAnnouncement() bool {
 // a tool some sessions do not have; an empty name ends the instruction without
 // naming a tool.
 func taskReminderAllDone(resultTool string) string {
-	return "<SYSTEM-REMINDER>\n" +
-		"You have completed all tasks on your task list. " +
+	return sysmsg.ReminderBlock("You have completed all tasks on your task list. " +
 		"If you have other work to do, add it to the task list now. " +
-		finalOutputInstruction(resultTool) + "\n" +
-		"</SYSTEM-REMINDER>"
+		finalOutputInstruction(resultTool) + "\n")
 }
 
 func finalOutputInstruction(resultTool string) string {
@@ -246,12 +249,10 @@ func taskReminderAllDoneWhileDelegatesRun(resultTool string, delegateIDs []strin
 	if len(delegateIDs) == 0 {
 		reminder = taskReminderAllDone(resultTool)
 	} else {
-		reminder = "<SYSTEM-REMINDER>\n" +
-			"You have completed all tasks on your task list, but delegate(s) " + strings.Join(delegateIDs, ", ") +
+		reminder = sysmsg.ReminderBlock("You have completed all tasks on your task list, but delegate(s) " + strings.Join(delegateIDs, ", ") +
 			" are still running. Wait for their result before deciding whether to finish. " +
 			"If you have other work to do, add it to the task list after the delegate result arrives. " +
-			finalOutputInstructionAfterDelegates(resultTool) + "\n" +
-			"</SYSTEM-REMINDER>"
+			finalOutputInstructionAfterDelegates(resultTool) + "\n")
 	}
 	return reminder + "\n" + formatTaskCompletionMachineBlock(taskCompletionSteeringData(delegateIDs))
 }
@@ -265,18 +266,14 @@ func taskReminderTerminalWhileDelegatesRun(resultTool string, delegateIDs []stri
 	}
 	var reminder string
 	if len(delegateIDs) == 0 {
-		reminder = "<SYSTEM-REMINDER>\n" +
-			"No actionable tasks remain on your task list. " +
+		reminder = sysmsg.ReminderBlock("No actionable tasks remain on your task list. " +
 			"If you have other work to do, add it to the task list now. " +
-			finalOutputInstruction(resultTool) + "\n" +
-			"</SYSTEM-REMINDER>"
+			finalOutputInstruction(resultTool) + "\n")
 	} else {
-		reminder = "<SYSTEM-REMINDER>\n" +
-			"No actionable tasks remain on your task list, but delegate(s) " + strings.Join(delegateIDs, ", ") +
+		reminder = sysmsg.ReminderBlock("No actionable tasks remain on your task list, but delegate(s) " + strings.Join(delegateIDs, ", ") +
 			" are still running. Wait for their result before deciding whether to finish. " +
 			"If you have other work to do, add it to the task list after the delegate result arrives. " +
-			finalOutputInstructionAfterDelegates(resultTool) + "\n" +
-			"</SYSTEM-REMINDER>"
+			finalOutputInstructionAfterDelegates(resultTool) + "\n")
 	}
 	return reminder + "\n" + formatTaskCompletionMachineBlock(taskCompletionSteeringData(delegateIDs))
 }

@@ -363,7 +363,7 @@ func repairDelegateShells(store *jobstore.Store, plan delegateShellRepairPlan, n
 		// job's process group survived it, adopted by init: reap the group before
 		// recording the job stopped, or it outlives its session (#4843). The reap
 		// re-verifies the group's start time, so a recycled pgid stays safe.
-		reapBackgroundProcessGroup(record)
+		job.ReapBackgroundProcessGroup(record)
 		finished := jobstore.Reconcile(map[string]*jobstore.JobRecord{jobID: record}, nil, now)
 		if len(finished) != 1 {
 			continue

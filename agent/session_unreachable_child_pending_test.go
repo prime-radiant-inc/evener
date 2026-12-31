@@ -165,8 +165,7 @@ func TestSettleDrivenChildForwardedPendingsKeepsAPendingWhoseMarkFailed(t *testi
 // tokens, and watch sends addressed to anyone else are not.
 func TestEnqueueOwnCallerWatchSendTokensQueuesOnlyCallerSends(t *testing.T) {
 	t.Parallel()
-	s := newSession(t)
-	jm := s.jobManager
+	jm := newSession(t).jobManager
 	var tokens []delivery.JobNotification
 	jm.enqueue = func(n delivery.JobNotification) { tokens = append(tokens, n) }
 	appendForwardedChildCallerWatchSend(t, jm, jm.sessionID, "job_caller_watch")
@@ -181,7 +180,7 @@ func TestEnqueueOwnCallerWatchSendTokensQueuesOnlyCallerSends(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s.enqueueOwnCallerWatchSendTokens()
+	jm.enqueueOwnCallerWatchSendTokens()
 	if len(tokens) != 1 || tokens[0].JobID != "job_caller_watch" || tokens[0].WatchSend == nil {
 		t.Fatalf("tokens = %+v, want the one caller-targeted watch send", tokens)
 	}
@@ -192,8 +191,7 @@ func TestEnqueueOwnCallerWatchSendTokensQueuesOnlyCallerSends(t *testing.T) {
 // pending, so the next retry still has it.
 func TestRetryRestoredPendingWatchSendsKeepsASendWhoseDropFailed(t *testing.T) {
 	t.Parallel()
-	s := newSession(t)
-	jm := s.jobManager
+	jm := newSession(t).jobManager
 	for _, event := range restoredWatchSendPendingEvents(jm.sessionID, "job_loose", "job_loose_receiver", jm.now()) {
 		if err := jm.appendEvent(event); err != nil {
 			t.Fatal(err)
@@ -212,14 +210,14 @@ func TestRetryRestoredPendingWatchSendsKeepsASendWhoseDropFailed(t *testing.T) {
 		return realAppend(e)
 	}
 
-	if err := s.retryRestoredPendingWatchSends(context.Background()); !errors.Is(err, dropFault) {
+	if err := jm.retryRestoredPendingWatchSends(); !errors.Is(err, dropFault) {
 		t.Fatalf("retry error = %v, want the drop fault", err)
 	}
 	if got := pendingWatchSendTargets(t, jm); len(got) != 1 {
 		t.Fatalf("pending watch sends = %v after a failed drop, want the send kept", got)
 	}
 	failing = false
-	if err := s.retryRestoredPendingWatchSends(context.Background()); err != nil {
+	if err := jm.retryRestoredPendingWatchSends(); err != nil {
 		t.Fatalf("retry after the fault cleared: %v", err)
 	}
 	if got := pendingWatchSendTargets(t, jm); len(got) != 0 {

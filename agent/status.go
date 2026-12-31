@@ -97,8 +97,8 @@ type WatchCadenceInfo struct {
 // WatchStatusInfo describes one live watch with structured fields, so a
 // consumer can render its note and cadence without parsing the
 // watchConditionSummary prose that job_list hands the model. It is the
-// structured sibling of watchListEntry; liveWatchStatusesForSession builds it from the
-// same live registry under the same lock and visibility predicate.
+// structured sibling of watchListEntry; formatWatchStatuses projects it from
+// live snapshots collected under the same lock and visibility predicate.
 type WatchStatusInfo struct {
 	ID             string             `json:"id"`
 	Source         string             `json:"source"`
@@ -405,7 +405,7 @@ func (s *Session) DetailedStatus() DetailedStatus {
 		// path instead (Session.LiveWatchRowsForSessions), which runs off the bridge
 		// and merges onto each row; this envelope facet carries what the session
 		// itself owns.
-		ds.Watches = s.jobManager.liveWatchStatusesForSession(s.ID())
+		ds.Watches = formatWatchStatuses(s.jobManager.visibleWatchConfigSnapshots(s.ID()))
 	}
 	if s.delegateController != nil {
 		ds.Delegates = s.delegateController.sessionSubtreeStatuses(now, s.ID())

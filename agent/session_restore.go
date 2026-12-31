@@ -1200,7 +1200,7 @@ func (s *Session) replayRestoredTranscript(tw *transcript.Writer, transcriptEntr
 
 func (s *Session) runPostInitRestoreSideEffects(jm *jobManager, restoreCfg *RestoreSessionConfig) error {
 	if !restoreCfg.deferRestoreSideEffects {
-		if err := s.restoreSideEffect("retry_watch_sends", func() error { return s.retryRestoredPendingWatchSends(context.Background()) }); err != nil {
+		if err := s.restoreSideEffect("retry_watch_sends", jm.retryRestoredPendingWatchSends); err != nil {
 			return fmt.Errorf("watch send retry: %w", err)
 		}
 		if err := s.restoreSideEffect("arm_notifications", jm.armPendingTerminalNotifications); err != nil {
@@ -1343,11 +1343,8 @@ func (s *Session) runDeferredRestoreSideEffects() error {
 	}
 	// Restoring the job manager ended the watches the released runtime left
 	// registered. Every caller has installed this runtime by now, so a read made
-	// on the invalidation shows them ended.
-	for _, watch := range s.jobManager.watchesLostAtRestore {
-		s.jobManager.noteWatchActivity(watch.ReceiverSessionID)
-	}
-	s.jobManager.publishWatchActivity()
+	// on the invalidation shows them ended. Publish before reconcile can fail.
+	s.jobManager.publishRestoredWatchActivity()
 	if err := s.restoreSideEffect("reconcile_lost_jobs", s.jobManager.reconcileLostJobs); err != nil {
 		return fmt.Errorf("job reconcile: %w", err)
 	}
@@ -1359,7 +1356,7 @@ func (s *Session) runDeferredRestoreSideEffects() error {
 	if err := s.restoreSideEffect("watch_end_notices", s.jobManager.noticeUnrestoredWatchEnds); err != nil {
 		return fmt.Errorf("watch end notices: %w", err)
 	}
-	if err := s.restoreSideEffect("retry_watch_sends", func() error { return s.retryRestoredPendingWatchSends(context.Background()) }); err != nil {
+	if err := s.restoreSideEffect("retry_watch_sends", s.jobManager.retryRestoredPendingWatchSends); err != nil {
 		return fmt.Errorf("watch send retry: %w", err)
 	}
 	if err := s.restoreSideEffect("arm_notifications", s.jobManager.armPendingTerminalNotifications); err != nil {
