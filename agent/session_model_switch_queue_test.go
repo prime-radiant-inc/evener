@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -512,10 +513,10 @@ func TestLateOlderPickAppliesWhenTheNewerPickFailsAtTheBoundary(t *testing.T) {
 	// asymmetry is what makes B fail at the boundary while A survives.
 	doc := documentTurn()
 	doc.Message.Role = llm.RoleAssistant
-	if len(unrepresentableHistoryKinds([]schema.Turn{doc}, registry.ProtocolOpenAIChat)) == 0 {
+	if len(model.UnrepresentableHistoryKinds([]schema.Turn{doc}, registry.ProtocolOpenAIChat)) == 0 {
 		t.Fatal("pre-condition: a non-user document must be unrepresentable for B's target")
 	}
-	if got := len(unrepresentableHistoryKinds([]schema.Turn{doc}, NewOpenAIProfile("gpt-5.4").Protocol())); got != 0 {
+	if got := len(model.UnrepresentableHistoryKinds([]schema.Turn{doc}, NewOpenAIProfile("gpt-5.4").Protocol())); got != 0 {
 		t.Fatalf("pre-condition: A's target must carry the document, got %d offending kinds", got)
 	}
 
@@ -608,7 +609,7 @@ func TestBusyRequeueDoesNotCancelAnOlderPickItMightStillFail(t *testing.T) {
 		}))
 	doc := documentTurn()
 	doc.Message.Role = llm.RoleAssistant
-	if len(unrepresentableHistoryKinds([]schema.Turn{doc}, registry.ProtocolOpenAIChat)) == 0 {
+	if len(model.UnrepresentableHistoryKinds([]schema.Turn{doc}, registry.ProtocolOpenAIChat)) == 0 {
 		t.Fatal("pre-condition: a non-user document must be unrepresentable for B's target")
 	}
 
@@ -1003,7 +1004,7 @@ func TestACommittedSwitchPublishesEvenWhenANewerQueuedPickLaterFails(t *testing.
 	// assistant-role document.
 	doc := documentTurn()
 	doc.Message.Role = llm.RoleAssistant
-	if len(unrepresentableHistoryKinds([]schema.Turn{doc}, registry.ProtocolOpenAIChat)) == 0 {
+	if len(model.UnrepresentableHistoryKinds([]schema.Turn{doc}, registry.ProtocolOpenAIChat)) == 0 {
 		t.Fatal("pre-condition: a non-user document must be unrepresentable for the queued pick's OpenAIChat target")
 	}
 	s.appendTurn(schema.TurnAssistant, doc.Message)
@@ -1358,10 +1359,10 @@ func TestRejectedDeferredPickDoesNotCancelAnEarlierValidPick(t *testing.T) {
 		// what makes B fail at the boundary and A survive it.
 		doc := documentTurn()
 		doc.Message.Role = llm.RoleAssistant
-		if len(unrepresentableHistoryKinds([]schema.Turn{doc}, registry.ProtocolOpenAIChat)) == 0 {
+		if len(model.UnrepresentableHistoryKinds([]schema.Turn{doc}, registry.ProtocolOpenAIChat)) == 0 {
 			t.Fatal("pre-condition: a non-user document must be unrepresentable for B's target")
 		}
-		if got := len(unrepresentableHistoryKinds([]schema.Turn{doc}, NewOpenAIProfile("gpt-5.4").Protocol())); got != 0 {
+		if got := len(model.UnrepresentableHistoryKinds([]schema.Turn{doc}, NewOpenAIProfile("gpt-5.4").Protocol())); got != 0 {
 			t.Fatalf("pre-condition: A's target must carry the document, got %d offending kinds", got)
 		}
 

@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
@@ -1312,7 +1313,7 @@ func TestSkillDelivery_ProjectionModelSwitch(t *testing.T) {
 	updateSessionTestConfig(s, func(cfg *testConfig) {
 		cfg.execToolCheckpoint = func(name string) {
 			if name == "after_execute" && !switchedMidTurn.Swap(true) {
-				if err := s.applyModelSwitch(modelSwitchTarget{model: "openai/gpt-5.2"}, "", nil, modelSwitchFence{}); err != nil {
+				if err := s.applyModelSwitch(model.SwitchTarget{Model: "openai/gpt-5.2"}, "", nil, modelSwitchFence{}); err != nil {
 					t.Errorf("applyModelSwitch: %v", err)
 				}
 			}
