@@ -30,7 +30,9 @@ import (
 // root that locates the session's meta.json for a detail read. The full
 // metadata is never retained; PastEntry.MetaFor loads it per request.
 type PastEntry struct {
-	row      PastRow
+	// The ordered snapshot, ID lookup and file-identity memo share a single
+	// immutable row. An update replaces the entry, never the row's fields.
+	row      *PastRow
 	StateDir string            // the project's state-dir root (parent of `sessions/`)
 	promptID [sha256.Size]byte // distinguish prompt tails even when a publisher skips its turn
 	derived  *schema.SessionMeta
@@ -825,7 +827,7 @@ func sortPastEntries(entries []PastEntry) {
 
 // sessionRowCompare is the three-way form of sessionRowLess over past entries
 // for slices.SortFunc and slices.BinarySearchFunc.
-func sessionRowCompare(a, b PastEntry) int { return compareFromLess(a.row, b.row, sessionRowLess) }
+func sessionRowCompare(a, b PastEntry) int { return compareFromLess(a.Row(), b.Row(), sessionRowLess) }
 
 // insertSorted returns a new slice with pe inserted at its sorted position
 // (per sessionRowCompare). Callers own the lock; the input slice must not be
@@ -1022,7 +1024,7 @@ func (i *PastIndex) SearchAdmitted(q string, limit int, admit func(PastEntry) bo
 			break
 		}
 		i.residentProbeNotify()
-		if (lower == "" || matches(e.row, lower)) && admit(e) {
+		if (lower == "" || matches(e.Row(), lower)) && admit(e) {
 			out = append(out, e)
 		}
 	}
@@ -1090,7 +1092,7 @@ func (i *PastIndex) searchMemoryMatches(q string) []PastEntry {
 	out := []PastEntry{}
 	for _, e := range i.all {
 		i.residentProbeNotify()
-		if matches(e.row, q) {
+		if matches(e.Row(), q) {
 			out = append(out, e)
 		}
 	}
@@ -2051,7 +2053,7 @@ func (i *PastIndex) MatchIDs(ids []string, q string) map[string]bool {
 	defer i.mu.RUnlock()
 	for _, id := range candidateIDs {
 		i.residentProbeNotify()
-		if e, ok := i.byID[id]; ok && (lower == "" || matches(e.row, lower)) {
+		if e, ok := i.byID[id]; ok && (lower == "" || matches(e.Row(), lower)) {
 			out[e.row.ID] = true
 		}
 	}
@@ -2556,7 +2558,7 @@ func (i *PastIndex) probeOne(sessionID string) (PastEntry, string, bool, bool) {
 		found = NewPastEntryFromMeta(meta, project)
 		foundPrompt = meta.OriginalPrompt
 	}
-	return found, foundPrompt, found.row.ID != "", determinate
+	return found, foundPrompt, found.Row().ID != "", determinate
 }
 
 // foldOne inserts a probed entry into the in-memory index with the same

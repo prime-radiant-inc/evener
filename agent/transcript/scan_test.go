@@ -102,15 +102,16 @@ func TestScanStopsOnACancelledContext(t *testing.T) {
 }
 
 func TestScanLetsTheVisitorRetainLines(t *testing.T) {
+	const second = `{"kind":"entry","seq":2,"turn":{}}`
 	var kept [][]byte
-	_, err := Scan(context.Background(), strings.NewReader(scanHeaderLine+"\n"+scanEntryLine+"\n"+scanEntryLine+"\n"), 0, func(line []byte, _ Entry) error {
+	_, err := Scan(context.Background(), strings.NewReader(scanHeaderLine+"\n"+scanEntryLine+"\n"+second+"\n"), 0, func(line []byte, _ Entry) error {
 		kept = append(kept, line)
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(kept[0]) != scanEntryLine || string(kept[1]) != scanEntryLine {
+	if len(kept) != 2 || string(kept[0]) != scanEntryLine || string(kept[1]) != second {
 		t.Fatalf("retained lines were overwritten: %q", kept)
 	}
 }

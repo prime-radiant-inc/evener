@@ -91,13 +91,28 @@ transport recovery remain owned by their existing subsystems.
 Each persisted history has one authoritative file at
 `<state-dir>/sessions/<id>.transcript.jsonl`. A writer appends plain v2 JSONL.
 At rest the same path can hold a [seekable archive](../internals/transcript-archive.md)
-of those exact bytes. Evener reads, restores and deletes existing archives.
-It creates only plain histories. Archiving a session in navigation does not
-convert the file.
+of those exact bytes. The installed hub automatically compresses eligible
+histories after at least an hour without writes. It revisits older sessions
+and skips families that may still have a writer. Archiving a session in
+navigation does not convert the file.
+
+After a hub restart, compression can continue on histories that predate the
+oldest surviving session server from another build. Sessions those servers
+resumed and their delegates stay plain. As the servers exit, the hub revisits
+the remaining histories automatically. If another hub server under the same
+account is still running a different executable, compression waits for it
+to exit. Separate state directories can still point to the same projects.
+Running both hubs from the same installed executable avoids this wait.
+
+If the hub cannot verify the installed executable or rule out a writer, it
+leaves the history alone and checks again later. Files occupying at most
+4 KiB stay plain. Larger histories have no size cutoff. No migration command
+is needed.
 
 If your store contains archives, roll back only to a release that can read,
-resume, restore and delete them with compression off. Older releases expect
-plain JSONL and cannot safely use that store.
+resume, restore and delete them with compression off. The reader must support
+the full seek table and preserve Apple provenance when restoring tagged files.
+Version 0.3.79 cannot restore those tagged files.
 
 History pages, indexes, search, forks, attention checkpoints and recorded images
 read the same logical JSONL. In `evener doctor sessions`, `transcript_bytes`

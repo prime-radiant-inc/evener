@@ -3,7 +3,7 @@
 [`SessionTranscriptPath`](../../agent/schema/session_layout.go) names the only
 authoritative body: `<state-dir>/sessions/<id>.transcript.jsonl`. It holds
 plain v2 JSONL or a seekable archive of exactly those bytes, including spacing,
-line endings and field order. Evener does not create archives.
+line endings and field order. Writers append only to plain files.
 See [storage and recovery](../product/history-content.md#transcript-storage-and-recovery)
 for tools and troubleshooting.
 
@@ -12,6 +12,70 @@ metadata frame followed by independent zstd frames, one per 4 MiB of logical
 input. A standard zstd decoder skips the metadata and decodes the concatenated
 frames into the original bytes. Only the native reader checks Evener's table
 and frame digests before returning bytes.
+
+## Automatic catch-up
+
+The hub starts one [worker](../../cmd/evener-hub/transcript_catchup.go) and
+joins it on shutdown. It prepares family membership in read-only slices,
+then inspects up to 128 catalog entries and attempts at most two conversions
+per batch. The [cursor](../../cmd/evener-hub/transcript_pass.go) advances
+before an attempt. Later passes revisit skips, including histories that grow
+or whose owners exit, even when the catalog generation stays the same.
+The worker rests a minute between batches and backs off on errors up to an hour.
+It scans the default project store and saves `transcript-catchup.json` under
+`hub_state_root`, which may be separate. Both directories must be reachable
+without following symlinks.
+
+Family discovery reads the entire journal snapshot, including wide records.
+It keeps relationship and outstanding delivery state and releases acknowledged
+or discarded deliveries. It checks ancestry iteratively and reuses verified
+chains. Every 4 MiB, discovery rests for 100 ms on the same open file, even
+within a record. A change
+during the scan discards the result for retry. Final ownership checks run
+without these pauses.
+
+A completed local deletion explains a missing family member only when no
+live metadata conflicts with it. A surviving root still supplies the journal,
+including links through deleted delegates. When deletion removes the root and
+its journal, the worker follows parent and job-tree references across project
+buckets and checks every surviving delegate together. Pending deletions,
+unexplained gaps and conflicting journal claims defer compression.
+
+Catalog entries are hints. Before replacing a file the worker checks the
+installed executable, family membership, process ownership, reservations and
+the file itself. A busy or uncertain family stays plain. The worker verifies
+the staged archive against the original and keeps it only if it occupies fewer
+blocks after sync. A reader that already holds the old inode can finish its read.
+
+A saved native fork can compress before its first send, when neither owner file
+exists. The worker verifies the fork metadata and reserves any existing API log.
+A native livelock without a matching API log defers compression.
+
+On Linux the worker checks for open writers with a read lease on direct ext,
+XFS and Btrfs mounts. A lease on a stacked filesystem may miss writers on the
+underlying inode. On macOS the handle check requires APFS. The worker skips
+unsupported filesystems and skips nonlocal directories during stage cleanup
+without delaying work on other volumes. Unexpected inspection errors still
+trigger backoff.
+
+Each managed hub inventories surviving processes before its first conversion.
+New sessions and resumes must use the installed executable. For a surviving
+session server from another image, only histories last written strictly before
+its start can qualify. This excludes fresh sessions and clear successors. An
+explicit resume also protects any family containing the selected session ID,
+even after its locks disappear. Each wake drops exited processes and recomputes
+the cutoff. An ambiguous resume defers the pass. So does a surviving hub
+server from another executable: its launch environment cannot establish
+which `state_glob` it loaded, and its configuration may have changed since
+startup. `hub attach` is a client and does not block compression.
+
+On Linux, older Evener processes sharing the store must run as ordinary,
+unprivileged programs without settings that hide their executable from the
+same user. A non-root hub excludes setuid helpers with root effective, saved
+and filesystem IDs. It can exclude a same-user process denied executable access only
+when the kernel reports a root-owned `exe` link, a live address space and
+matching user IDs. Ambiguous evidence defers compression. The hub retries
+automatically and keeps protecting older writers until they exit.
 
 ## Version 1 encoding
 
@@ -44,7 +108,10 @@ at offset `64+36*N` and are packed without gaps.
 
 Version 1 is bounded:
 
-- Logical length ranges from 1 byte through 64 MiB inclusive (1 to 16 frames).
+- Logical length is positive. The unsigned 32-bit payload size `56+36*N`
+  accommodates 119,304,645 frames. Readers restricted to 16 frames cannot
+  open larger archives. Use a reader that supports the full table and large
+  headers for rollback.
 - Frame count equals `ceil(logical length / 4 MiB)`.
 - Frame `i` (zero-based) decodes to
   `min(4 MiB, logical length - i*4 MiB)` bytes, always positive.
@@ -137,8 +204,8 @@ without taking the creator's sequence claim.
 [`OpenWriter`](../../agent/transcript/transcript.go) restores an archive on
 open, before the first append. [Resume](../../agent/transcript/archive_writer.go)
 takes an exclusive claim for restore and rechecks the named inode and deletion
-marker. It reads the header with an 8 MiB line limit excluding LF
-(`ErrLineTooLong`) and checks any supplied session ID (`SessionIDMismatchError`).
+marker. It reads the full header
+and checks any supplied session ID (`SessionIDMismatchError`).
 It then reserves the entire logical length alongside the archive with Linux
 `fallocate` or Darwin `F_PREALLOCATE`. `ENOSPC` there leaves the archive in
 place and returns no writer. Restore writes each verified frame directly, then
@@ -159,11 +226,16 @@ flowchart LR
 ```
 
 The [metadata checks](../../agent/transcript/archive_metadata_unix.go) require
-distinct, single-link regular files with matching UID and GID. The stage must
-start without inherited attributes. Replacement copies and verifies permissions,
+distinct, single-link regular files with matching UID and GID. Ordinary stages
+start without inherited attributes. On macOS, compression and restore clone
+sources carrying `com.apple.provenance` from the open descriptor. The locked
+clone must match every attribute before truncation and again before publication.
+Replacement copies and verifies permissions,
 nanosecond mtime and `user.*` extended attributes (64 KiB each for the name list
 and aggregate values). Special modes, ACLs, other attributes and file flags
-except Linux `FS_EXTENT_FL` prevent replacement. Inode and ctime can change.
+except Linux `FS_EXTENT_FL` prevent replacement. Unsupported source policy
+defers only that history. Storage errors still slow the worker, including
+cleanup errors reported alongside a refusal. Inode and ctime can change.
 
 Before rename, failure leaves the original authoritative. After rename, a
 failed directory sync reports `fsatomic.ErrPublished`: the replacement is

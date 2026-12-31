@@ -151,7 +151,7 @@ func (p *linuxProcess) inspect(t Target) (identity, error) {
 	if err != nil {
 		return identity{}, p.inspectionError(err)
 	}
-	ticks, exiting, err := linuxStatFacts(raw)
+	ticks, flags, err := linuxStatFacts(raw)
 	if err != nil {
 		return identity{}, err
 	}
@@ -191,7 +191,7 @@ func (p *linuxProcess) inspect(t Target) (identity, error) {
 	if gone {
 		return identity{}, ErrExited
 	}
-	return identity{generation: strconv.FormatUint(ticks, 10), uid: int(procStat.Uid), startedAt: started, startedAtLower: startedLower, argv: strings.Split(strings.TrimSuffix(string(argv), "\x00"), "\x00"), ownsLog: owns, exiting: exiting}, nil
+	return identity{generation: strconv.FormatUint(ticks, 10), uid: int(procStat.Uid), startedAt: started, startedAtLower: startedLower, argv: strings.Split(strings.TrimSuffix(string(argv), "\x00"), "\x00"), ownsLog: owns, exiting: flags&linuxPFExiting != 0}, nil
 }
 
 // linuxClockReadAttempts bounds how many clock pairs linuxBootEpoch reads
@@ -251,27 +251,27 @@ func linuxBootEpoch(get func(int32, *unix.Timespec) error, tick time.Duration) (
 const linuxPFExiting = 0x4
 
 // linuxStatFacts reads a process's start time in clock ticks (field 22) and
-// whether it has begun exiting (PF_EXITING in field 9) from one
+// task flags (field 9) from one
 // /proc/<pid>/stat read. Fields count from the last ')', since the command
 // field may hold spaces and parentheses.
-func linuxStatFacts(raw []byte) (ticks uint64, exiting bool, err error) {
+func linuxStatFacts(raw []byte) (ticks, flags uint64, err error) {
 	_, afterComm, found := bytes.CutLast(raw, []byte(")"))
 	if !found {
-		return 0, false, errors.New("malformed process stat")
+		return 0, 0, errors.New("malformed process stat")
 	}
 	fields := strings.Fields(string(afterComm))
 	if len(fields) < 20 {
-		return 0, false, errors.New("incomplete process stat")
+		return 0, 0, errors.New("incomplete process stat")
 	}
-	flags, err := strconv.ParseUint(fields[6], 10, 64)
+	flags, err = strconv.ParseUint(fields[6], 10, 64)
 	if err != nil {
-		return 0, false, err
+		return 0, 0, err
 	}
 	ticks, err = strconv.ParseUint(fields[19], 10, 64)
 	if err != nil {
-		return 0, false, err
+		return 0, 0, err
 	}
-	return ticks, flags&linuxPFExiting != 0, nil
+	return ticks, flags, nil
 }
 func (p *linuxProcess) inspectionError(err error) error {
 	if gone, e := p.exited(); e == nil && gone {

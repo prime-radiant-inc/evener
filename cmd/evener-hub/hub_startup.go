@@ -1126,6 +1126,7 @@ func (r *hubRuntime) startBackground(web *WebServer) (context.Context, func()) {
 	// so a new session, message or index entry is still visible within the
 	// same bound.
 	goBackground(func() { newHubPastSweep(past, r.messageSearch).run(ctx, cfg.PastIndexRebuild) })
+	goBackground(func() { runTranscriptCatchup(ctx, web) })
 
 	// Snapshot wake: derives each live session's attention level from the same
 	// remote-inclusive metas/live the sidebar tree uses (see

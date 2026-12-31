@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -75,7 +76,7 @@ func ReadPage(ctx context.Context, path string, cursor *PageCursor, maxBytes int
 				next.Header = true
 				continue
 			}
-			offset, err := batchArrayOffset(line.Bytes)
+			offset, err := batchArrayOffset(jsontext.NewDecoder(bytes.NewBuffer(line.Bytes), json.DefaultOptionsV1()))
 			if err != nil {
 				return nil, false, err
 			}
@@ -140,16 +141,9 @@ func ReadPage(ctx context.Context, path string, cursor *PageCursor, maxBytes int
 	return events, next.Complete && len(next.Lines) == 0 && len(next.Batch) == 0, nil
 }
 
-func batchArrayOffset(raw []byte) (int, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	for _, want := range []any{json.Delim('{'), "events", json.Delim('[')} {
-		token, err := decoder.Token()
-		if err != nil {
-			return 0, err
-		}
-		if token != want {
-			return 0, errors.New("delegatestore: invalid batch envelope")
-		}
+func batchArrayOffset(decoder *jsontext.Decoder) (int, error) {
+	if err := readBatchTokens(decoder, jsontext.BeginObject, jsontext.String("events"), jsontext.BeginArray); err != nil {
+		return 0, err
 	}
 	return int(decoder.InputOffset()), nil
 }

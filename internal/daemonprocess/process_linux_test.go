@@ -298,13 +298,13 @@ func TestLinuxStatFacts(t *testing.T) {
 		// pid (comm) state ppid pgrp session tty tpgid flags … starttime(22)
 		return []byte("4242 (evener (serve) x) S 1 4242 4242 0 -1 " + flags + " 0 0 0 0 1 2 3 4 20 0 1 0 987654 0 0")
 	}
-	ticks, exiting, err := linuxStatFacts(stat("4194560"))
-	if err != nil || ticks != 987654 || exiting {
-		t.Fatalf("live stat: ticks=%d exiting=%v err=%v", ticks, exiting, err)
+	ticks, flags, err := linuxStatFacts(stat("4194560"))
+	if err != nil || ticks != 987654 || flags&linuxPFExiting != 0 {
+		t.Fatalf("live stat: ticks=%d flags=%d err=%v", ticks, flags, err)
 	}
-	ticks, exiting, err = linuxStatFacts(stat("4194564"))
-	if err != nil || ticks != 987654 || !exiting {
-		t.Fatalf("exiting stat: ticks=%d exiting=%v err=%v", ticks, exiting, err)
+	ticks, flags, err = linuxStatFacts(stat("4194564"))
+	if err != nil || ticks != 987654 || flags&linuxPFExiting == 0 {
+		t.Fatalf("exiting stat: ticks=%d flags=%d err=%v", ticks, flags, err)
 	}
 	if _, _, err := linuxStatFacts([]byte("4242 (evener) S 1")); err == nil {
 		t.Fatal("incomplete stat accepted")

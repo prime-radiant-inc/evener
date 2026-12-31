@@ -1,7 +1,6 @@
 package transcript
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -12,7 +11,11 @@ import (
 
 func idleChangeTime(st *syscall.Stat_t) syscall.Timespec { return st.Ctim }
 
-func checkIdleFlags(fd int, _ *syscall.Stat_t) error {
+func cloneIdleStage(_, _ *os.File, _ string, _ os.FileInfo) (bool, error) {
+	return false, nil
+}
+
+func checkIdleFlags(fd int, _ *syscall.Stat_t, refusal error) error {
 	flags, err := unix.IoctlGetInt(fd, unix.FS_IOC_GETFLAGS)
 	if err != nil {
 		return err
@@ -20,7 +23,7 @@ func checkIdleFlags(fd int, _ *syscall.Stat_t) error {
 	// FS_EXTENT_FL describes the filesystem's block mapping, not user policy.
 	const extentFlag = 0x80000
 	if flags&^extentFlag != 0 {
-		return fmt.Errorf("idle archive file flags: %w", errors.ErrUnsupported)
+		return fmt.Errorf("idle archive file flags: %w", refusal)
 	}
 	return nil
 }

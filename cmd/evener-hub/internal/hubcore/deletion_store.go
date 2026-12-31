@@ -295,7 +295,11 @@ func (s *DeletionStore) TargetState(ref, threadID string) (DeletionState, bool) 
 	ref, _ = normalizeDeletionLookup(ref, threadID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, record := range slices.Backward(s.state.Records) {
+	return s.state.targetState(ref)
+}
+
+func (state deletionSnapshot) targetState(ref string) (DeletionState, bool) {
+	for _, record := range slices.Backward(state.Records) {
 		for _, target := range record.Targets {
 			if target.Ref == ref {
 				return record.State, true

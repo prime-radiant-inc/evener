@@ -4,9 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 )
 
 // ErrMissingHeader marks a transcript with no complete, non-blank line to hold
@@ -54,7 +57,18 @@ type ScanResult struct {
 // Callers that must track byte offsets, resume past an over-limit record, or
 // read a range of the file keep their own loop over ReadLine.
 func Scan(ctx context.Context, r io.Reader, maxLineBytes int, visit func(line []byte, entry Entry) error) (ScanResult, error) {
+	return scanTranscript(ctx, r, maxLineBytes, visit, LineBuffer{})
+}
+
+func scanTranscript(ctx context.Context, r io.Reader, maxLineBytes int, visit func(line []byte, entry Entry) error, scratch LineBuffer) (ScanResult, error) {
 	reader := bufio.NewReaderSize(SettledReader(r), 64*1024)
+	read := ReadLine
+	opts := strictDecoderOptions
+	if visit == nil {
+		// Only a visitor can retain the raw line across reads.
+		read = scratch.ReadLine
+		opts = validationOptions()
+	}
 	var result ScanResult
 	headerRead := false
 	lineNumber := 0
@@ -62,7 +76,7 @@ func Scan(ctx context.Context, r io.Reader, maxLineBytes int, visit func(line []
 		if err := ctx.Err(); err != nil {
 			return ScanResult{}, err
 		}
-		line, complete, bytesRead, err := ReadLine(reader, maxLineBytes)
+		line, complete, bytesRead, err := read(reader, maxLineBytes)
 		lineNumber++
 		if err != nil {
 			return ScanResult{}, &LineError{Line: lineNumber, Err: err}
@@ -83,7 +97,7 @@ func Scan(ctx context.Context, r io.Reader, maxLineBytes int, visit func(line []
 			headerRead = true
 			continue
 		}
-		entry, err := DecodeEntry(line)
+		entry, err := decodeEntry(line, opts)
 		if err != nil {
 			return ScanResult{}, &LineError{Line: lineNumber, Err: err}
 		}
@@ -97,4 +111,63 @@ func Scan(ctx context.Context, r io.Reader, maxLineBytes int, visit func(line []
 		return ScanResult{}, fmt.Errorf("%w: %w", ErrUnsupportedFormat, ErrMissingHeader)
 	}
 	return result, nil
+}
+
+// No entry escapes a validation-only scan. Avoid retaining message payloads
+// that do not participate in finalizeEntry's validity checks. The strict
+// decoder still checks field types, unknown members and notice payloads.
+func validationOptions() jsonv2.Options {
+	var media []byte
+	return jsonv2.JoinOptions(strictDecoderOptions, jsonv2.WithUnmarshalers(jsonv2.JoinUnmarshalers(
+		jsonv2.UnmarshalFromFunc(func(d *jsontext.Decoder, _ *string) error {
+			if d.PeekKind() == '"' && messagePartField(d) == "text" {
+				return d.SkipValue()
+			}
+			return errors.ErrUnsupported
+		}),
+		jsonv2.UnmarshalFromFunc(func(d *jsontext.Decoder, _ *[]byte) error {
+			switch messagePartField(d) {
+			case "tool_result/image_data", "image/data", "audio/data", "document/data":
+				// Keep the standard base64 and byte-array rules, reusing one destination.
+				return jsonv2.UnmarshalDecode(d, &media, jsonv2.WithUnmarshalers(nil))
+			}
+			return errors.ErrUnsupported
+		}),
+		jsonv2.UnmarshalFromFunc(validateToolContent),
+	)))
+}
+
+func messagePartField(d *jsontext.Decoder) string {
+	if depth := d.StackDepth(); depth != 5 && depth != 6 {
+		return ""
+	}
+	rest, ok := strings.CutPrefix(string(d.StackPointer()), "/turn/message/content/")
+	if !ok {
+		return ""
+	}
+	_, field, _ := strings.Cut(rest, "/") // array index, then the field within that part
+	return field
+}
+
+// Decoding into any accepts every JSON shape but rejects numbers outside
+// float64 range. Check each number without building the array or object tree.
+func validateToolContent(d *jsontext.Decoder, _ *any) error {
+	if messagePartField(d) != "tool_result/content" {
+		return errors.ErrUnsupported
+	}
+	depth := d.StackDepth()
+	for {
+		token, err := d.ReadToken()
+		if err != nil {
+			return err
+		}
+		if token.Kind() == '0' {
+			if _, err := token.Float(); err != nil {
+				return err
+			}
+		}
+		if d.StackDepth() == depth {
+			return nil
+		}
+	}
 }

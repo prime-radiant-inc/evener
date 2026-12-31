@@ -284,7 +284,8 @@ func (b repeatedByteReader) Read(p []byte) (int, error) {
 func TestReadLineAcceptsAnyRecordTheWriterCanWrite(t *testing.T) {
 	const width = 129 << 20
 	source := io.MultiReader(io.LimitReader(repeatedByteReader('x'), width), strings.NewReader("\n{}\n"))
-	reader := bufio.NewReader(source)
+	// Keep the record fragmented without repeatedly reallocating a giant line.
+	reader := bufio.NewReaderSize(source, width/2+1)
 	line, complete, bytesRead, err := ReadLine(reader, DefaultMaxLineBytes)
 	if err != nil {
 		t.Fatalf("ReadLine over a %d-byte record: %v", width, err)

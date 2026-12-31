@@ -221,7 +221,7 @@ func DecodeHeader(line []byte) (Header, error) {
 		return Header{}, err
 	}
 	var header Header
-	if err := decodeStrictJSON(line, &header); err != nil {
+	if err := decodeStrictJSON(line, &header, strictDecoderOptions); err != nil {
 		return Header{}, fmt.Errorf("decode transcript header: %w", err)
 	}
 	return header, nil
@@ -256,6 +256,10 @@ func ReadHeader(ctx context.Context, reader *bufio.Reader, maxLineBytes int) (He
 // DecodeEntry strictly decodes one semantic v2 entry. Raw entry bytes are safe
 // to pass to a projector only after this function succeeds.
 func DecodeEntry(line []byte) (Entry, error) {
+	return decodeEntry(line, strictDecoderOptions)
+}
+
+func decodeEntry(line []byte, opts jsonv2.Options) (Entry, error) {
 	resumeDecodedEntryBytes.Add(int64(len(line)))
 	var boundary struct {
 		Kind string `json:"kind"`
@@ -267,7 +271,7 @@ func DecodeEntry(line []byte) (Entry, error) {
 		return Entry{}, err
 	}
 	var entry Entry
-	if err := decodeStrictJSON(line, &entry); err != nil {
+	if err := decodeStrictJSON(line, &entry, opts); err != nil {
 		return Entry{}, fmt.Errorf("decode transcript entry: %w", err)
 	}
 	return finalizeEntry(entry)
@@ -313,7 +317,7 @@ func finalizeEntry(entry Entry) (Entry, error) {
 // so the error value and its taxonomy stay single-sourced.
 func decodeEntryOnePass(line []byte) (Entry, error) {
 	var entry Entry
-	if err := decodeStrictJSON(line, &entry); err != nil {
+	if err := decodeStrictJSON(line, &entry, strictDecoderOptions); err != nil {
 		return DecodeEntry(line)
 	}
 	return finalizeEntry(entry)
@@ -346,7 +350,7 @@ var strictDecoderOptions = jsonv2.JoinOptions(json.DefaultOptionsV1(), jsonv2.Re
 
 // decodeStrictJSON decodes one line as exactly one JSON value, rejecting
 // unknown members and any trailing value.
-func decodeStrictJSON(line []byte, target any) error {
+func decodeStrictJSON(line []byte, target any, opts jsonv2.Options) error {
 	resumeDecodedEntryBytes.Add(int64(len(line)))
 	// RejectUnknownMembers is deliberate and applies to the nested turn, not
 	// just this record's own envelope: a typo'd or renamed field in schema.Turn
@@ -381,7 +385,7 @@ func decodeStrictJSON(line []byte, target any) error {
 	// buffer and doubles it as it consumes a line, so every entry paid several
 	// times its own size in transient growth. Unmarshal rejects a trailing
 	// value itself, which the second Decode here existed to catch.
-	return jsonv2.Unmarshal(line, target, strictDecoderOptions)
+	return jsonv2.Unmarshal(line, target, opts)
 }
 
 // ReadLine reads one newline-framed transcript record. maxLineBytes applies to
