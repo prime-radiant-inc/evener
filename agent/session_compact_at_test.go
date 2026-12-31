@@ -300,6 +300,20 @@ func TestCompactAt_SetModelEmitsThresholdContextAndMarkerWarning(t *testing.T) {
 	client := llm.NewClient(llm.WithRegistry(r))
 	client.Register(&fakeAdapter{name: "work"})
 
+	drainModelChanged := func(s *Session, missing string) *events.ModelChangedData {
+		t.Helper()
+		var switched *events.ModelChangedData
+		for _, ev := range drainPendingEvents(s) {
+			if d, ok := ev.Data.(events.ModelChangedData); ok {
+				switched = &d
+			}
+		}
+		if switched == nil {
+			t.Fatal(missing)
+		}
+		return switched
+	}
+
 	s := newSession(t,
 		withClient(client),
 		withProfile(unthresholded),
@@ -319,21 +333,7 @@ func TestCompactAt_SetModelEmitsThresholdContextAndMarkerWarning(t *testing.T) {
 		t.Fatalf("SetModel to thresholded 1M: %v", err)
 	}
 
-	var switched *events.ModelChangedData
-drain1:
-	for {
-		select {
-		case ev := <-s.Events():
-			if d, ok := ev.Data.(events.ModelChangedData); ok {
-				switched = &d
-			}
-		default:
-			break drain1
-		}
-	}
-	if switched == nil {
-		t.Fatal("no EventModelChanged emitted")
-	}
+	switched := drainModelChanged(s, "no EventModelChanged emitted")
 	if switched.ContextUsed != 260_000 || switched.ContextWindow != 1_000_000 || !approxEqualFloat(switched.ContextPressure, 0.26) || switched.ContextAssumed || switched.CompactionThreshold != 250_000 {
 		t.Fatalf("EventModelChanged = %+v, want Used=260000 Window=1000000 Pressure=0.26 Assumed=false CompactionThreshold=250000", *switched)
 	}
@@ -360,21 +360,7 @@ drain1:
 	if err := s.SetModel("", "work/model-1m-none"); err != nil {
 		t.Fatalf("SetModel back to unthresholded 1M: %v", err)
 	}
-	var switchedBack *events.ModelChangedData
-drain2:
-	for {
-		select {
-		case ev := <-s.Events():
-			if d, ok := ev.Data.(events.ModelChangedData); ok {
-				switchedBack = &d
-			}
-		default:
-			break drain2
-		}
-	}
-	if switchedBack == nil {
-		t.Fatal("no EventModelChanged emitted when switching back to work/model-1m-none")
-	}
+	switchedBack := drainModelChanged(s, "no EventModelChanged emitted when switching back to work/model-1m-none")
 	if switchedBack.CompactionThreshold != 0 || switchedBack.ContextWindow != 1_000_000 || switchedBack.ContextAssumed {
 		t.Fatalf("EventModelChanged on switch back = %+v, want CompactionThreshold=0 ContextWindow=1000000 ContextAssumed=false", *switchedBack)
 	}
@@ -401,15 +387,7 @@ drain2:
 		if err := s95.SetModel("", tc.ref); err != nil {
 			t.Fatalf("SetModel(%s): %v", tc.ref, err)
 		}
-		var switched *events.ModelChangedData
-		for _, ev := range drainPendingEvents(s95) {
-			if d, ok := ev.Data.(events.ModelChangedData); ok {
-				switched = &d
-			}
-		}
-		if switched == nil {
-			t.Fatalf("no EventModelChanged emitted for %s", tc.ref)
-		}
+		switched := drainModelChanged(s95, "no EventModelChanged emitted for "+tc.ref)
 		if switched.CompactionThreshold != tc.wantThreshold || switched.ContextWindow != 1_000_000 || switched.ContextAssumed {
 			t.Fatalf("EventModelChanged for %s = %+v, want CompactionThreshold=%d ContextWindow=1000000 ContextAssumed=false", tc.ref, *switched, tc.wantThreshold)
 		}
@@ -440,15 +418,7 @@ drain2:
 		if err := s95.SetModel("", tc.ref); err != nil {
 			t.Fatalf("SetModel(%s): %v", tc.ref, err)
 		}
-		var switched *events.ModelChangedData
-		for _, ev := range drainPendingEvents(s95) {
-			if d, ok := ev.Data.(events.ModelChangedData); ok {
-				switched = &d
-			}
-		}
-		if switched == nil {
-			t.Fatalf("no EventModelChanged emitted for %s", tc.ref)
-		}
+		switched := drainModelChanged(s95, "no EventModelChanged emitted for "+tc.ref)
 		if switched.CompactionThreshold != tc.wantBudget || switched.ContextWindow != tc.wantWindow || !switched.ContextAssumed {
 			t.Fatalf("EventModelChanged for %s = %+v, want CompactionThreshold=%d ContextWindow=%d ContextAssumed=true", tc.ref, *switched, tc.wantBudget, tc.wantWindow)
 		}
