@@ -19,7 +19,8 @@ const (
 )
 
 // NotesURLAddedPrefix opens the tool output of urls_add ahead of the rendered
-// Link: line. Shared between the tool handler and self-echo classification.
+// Link: line. Shared between the tool handler and self-echo classification;
+// the Link line is the first line, and transient notes may follow it.
 const NotesURLAddedPrefix = "URL added: "
 
 type parsedNotesContext struct {
@@ -153,6 +154,7 @@ scanRound:
 		case "urls_add":
 			text, _ := p.ToolResult.Content.(string)
 			if line, ok := strings.CutPrefix(strings.TrimSpace(text), NotesURLAddedPrefix); ok {
+				line, _, _ = strings.Cut(line, "\n")
 				if addedLinks == nil {
 					addedLinks = make(map[string]bool)
 				}
