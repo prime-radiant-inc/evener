@@ -134,8 +134,8 @@ struct LargestTextRowTests {
     private static let countLine: CGFloat = 370
 
     @Test func aCountLineThatWrapsStartsItsSecondLineWithTheFailedCount() throws {
-        // Two digits each, so the two counts do not fit one line.
-        let tally = ActionTally(count: 24, failed: 20, isRunning: false)
+        // Three digits each, so the two counts do not fit one line.
+        let tally = ActionTally(count: 240, failed: 200, isRunning: false)
         let line = try image(ActionGroupLine(tally: tally, isOpen: false, toggle: {}), width: Self.countLine)
         // The bare number of failures at the conversation's reading edge.
         let number = try image(

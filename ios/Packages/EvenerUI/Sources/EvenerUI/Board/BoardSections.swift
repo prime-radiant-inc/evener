@@ -23,7 +23,6 @@ struct BoardSection<Rows: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        // Which of the two a section is never changes while it shows.
         Group {
             if isLong {
                 LazyVStack(alignment: .leading, spacing: 0) { headed }
@@ -73,12 +72,21 @@ struct BoardBandSection: View {
     let hub: HubScope
     let band: BoardBand
     let rows: [BoardRow]
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    // Tall rows can shift on Back when the lazy stack revises its height.
+    // Measure a complete page, but keep multi-page lists lazy from the start.
+    private var needsLazyRows: Bool {
+        guard band == .idle else { return false }
+        let live = hub.board.live
+        return !typeSize.isAccessibilitySize || live.rows.count + live.remaining > NavigationResourceKey.sectionLimit
+    }
 
     var body: some View {
         if !rows.isEmpty {
             BoardSection(
                 name: band == .idle ? "recent" : band.filterName, title: band.title,
-                isLong: band == .idle, order: rows.map(\.id)
+                isLong: needsLazyRows, order: rows.map(\.id)
             ) {
                 BoardRowList(hub: hub, rows: rows, band: band)
             }
