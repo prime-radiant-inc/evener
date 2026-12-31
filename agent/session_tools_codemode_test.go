@@ -2014,19 +2014,35 @@ func TestCodeMode_ResolveCodeWorkerPoolReusesEnforcedSandboxFacts(t *testing.T) 
 		return env
 	}
 
+	assertWrappedBackend := func(t *testing.T, cfg SessionConfig, env *execenv.LocalExecutionEnvironment, wantBin string) {
+		t.Helper()
+		facts := resolveCodeWorkerHostFacts(cfg, env)
+		wrapper, err := sandbox.NewCodeWorkerWrapper(facts, exePath)
+		if err != nil || wrapper == nil {
+			t.Fatalf("NewCodeWorkerWrapper(%+v) = (wrapper=%v err=%v), want non-nil wrapper", facts, wrapper, err)
+		}
+		name, args, err := wrapper.Wrap(cfg.CodeWorkerCommand)
+		if err != nil || name != wantBin || len(args) == 0 {
+			t.Fatalf("wrapper.Wrap(%v) = (name=%q args=%v err=%v), want (%q, non-empty args, nil)", cfg.CodeWorkerCommand, name, args, err, wantBin)
+		}
+	}
+
 	t.Run("enforced_linux_bwrap_skips_reprobe", func(t *testing.T) {
 		var probes int
 		testswap.Swap(t, &probeCodeWorkerHost, func() sandbox.HostFacts {
 			probes++
 			return bwrapFacts
 		})
-		pool, owns := resolveCodeWorkerPool(SessionConfig{
+		cfg := SessionConfig{
 			CodeMode:          true,
 			CodeWorkerCommand: []string{exePath, "_code-worker"},
-		}, makeEnforcedEnv(t, bwrapFacts))
+		}
+		env := makeEnforcedEnv(t, bwrapFacts)
+		pool, owns := resolveCodeWorkerPool(cfg, env)
 		if pool == nil || !owns || !pool.HasSpawnFn() {
 			t.Fatalf("resolveCodeWorkerPool = (pool=%v owns=%v hasSpawn=%v), want owned pool with SpawnFn", pool, owns, pool != nil && pool.HasSpawnFn())
 		}
+		assertWrappedBackend(t, cfg, env, bwrapFacts.BwrapPath)
 		if probes != 0 {
 			t.Fatalf("probeCodeWorkerHost called %d times for enforced bwrap env, want 0", probes)
 		}
@@ -2038,13 +2054,16 @@ func TestCodeMode_ResolveCodeWorkerPoolReusesEnforcedSandboxFacts(t *testing.T) 
 			probes++
 			return seatbeltFacts
 		})
-		pool, owns := resolveCodeWorkerPool(SessionConfig{
+		cfg := SessionConfig{
 			CodeMode:          true,
 			CodeWorkerCommand: []string{exePath, "_code-worker"},
-		}, makeEnforcedEnv(t, seatbeltFacts))
+		}
+		env := makeEnforcedEnv(t, seatbeltFacts)
+		pool, owns := resolveCodeWorkerPool(cfg, env)
 		if pool == nil || !owns || !pool.HasSpawnFn() {
 			t.Fatalf("resolveCodeWorkerPool = (pool=%v owns=%v hasSpawn=%v), want owned pool with SpawnFn", pool, owns, pool != nil && pool.HasSpawnFn())
 		}
+		assertWrappedBackend(t, cfg, env, seatbeltFacts.SandboxExecPath)
 		if probes != 0 {
 			t.Fatalf("probeCodeWorkerHost called %d times for enforced seatbelt env, want 0", probes)
 		}
