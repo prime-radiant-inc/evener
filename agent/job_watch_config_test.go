@@ -696,15 +696,12 @@ func TestConfigureWatchEveryOneReadsAsUnset(t *testing.T) {
 		t.Fatalf("result = %+v, want watching", res)
 	}
 
-	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: watch.Caller}
-	jm.mu.Lock()
-	cfg := jm.watches[key]
-	jm.mu.Unlock()
-	if cfg == nil {
+	observed, _ := jm.observeWatchByID(res.WatchID)
+	if observed == nil {
 		t.Fatal("watch must be installed")
 	}
-	if cfg.triggerEvery != 0 {
-		t.Fatalf("triggerEvery = %d, want 0 (every:1 reads as unset)", cfg.triggerEvery)
+	if observed.TriggerEvery != 0 {
+		t.Fatalf("triggerEvery = %d, want 0 (every:1 reads as unset)", observed.TriggerEvery)
 	}
 }
 
@@ -1089,10 +1086,9 @@ func TestKeptSyncTerminalWatchAppendFailureKeepsRetryState(t *testing.T) {
 	if finishedAppends != 1 {
 		t.Fatalf("job_finished appends = %d, want one durable terminal across retry", finishedAppends)
 	}
-	jm.mu.Lock()
-	_, running := jm.running[rec.JobID]
-	_, watching := jm.watches[key]
-	jm.mu.Unlock()
+	remaining, _, _ := jm.recordForRead(rec.JobID)
+	running := remaining != nil
+	watching := jm.watchCount() != 0
 	if running || watching {
 		t.Fatalf("retry left running=%v watching=%v, want both removed", running, watching)
 	}
@@ -1107,9 +1103,7 @@ func TestKeptSyncRetryDoesNotArmOwnerNotification(t *testing.T) {
 	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
 		t.Fatalf("install: %v", err)
 	}
-	jm.mu.Lock()
-	run := jm.running[rec.JobID]
-	jm.mu.Unlock()
+	run, _, _ := jm.recordForRead(rec.JobID)
 	if run == nil {
 		t.Fatal("running job missing")
 	}
@@ -1152,10 +1146,8 @@ func TestKeptSyncRetryDoesNotArmOwnerNotification(t *testing.T) {
 	if pending := loadWatchSendRecord(t, jm).Pending; len(pending) != 0 {
 		t.Fatalf("pending watch sends = %+v, want none", pending)
 	}
-	jm.mu.Lock()
-	_, running := jm.running[rec.JobID]
-	jm.mu.Unlock()
-	if running {
+	remaining, _, _ := jm.recordForRead(rec.JobID)
+	if remaining != nil {
 		t.Fatal("kept-sync retry left job running")
 	}
 }
@@ -1169,9 +1161,7 @@ func TestKeptSyncTerminalWatchAppendFailureDefersNotification(t *testing.T) {
 	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
 		t.Fatalf("install: %v", err)
 	}
-	jm.mu.Lock()
-	run := jm.running[rec.JobID]
-	jm.mu.Unlock()
+	run, _, _ := jm.recordForRead(rec.JobID)
 	if run == nil {
 		t.Fatal("running job missing")
 	}
@@ -1241,7 +1231,8 @@ func TestWatchHistoryCountsTerminalFlushDeliveries(t *testing.T) {
 	// An unterminated final line matches as its bytes arrive — the byte-window
 	// scanner never waits for a terminator — and that fire must be counted in
 	// recent_watches after the job goes terminal.
-	if _, err := jm.appendJobOutput(rec.JobID, jm.running[rec.JobID].output, []byte("server ready")); err != nil {
+	run, _, _ := jm.recordForRead(rec.JobID)
+	if _, err := jm.appendJobOutput(rec.JobID, run.output, []byte("server ready")); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	code := 0

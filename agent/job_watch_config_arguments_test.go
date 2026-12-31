@@ -57,10 +57,8 @@ func TestConfigureWatchRefusesAnOutputMatchThatDoesNotCompile(t *testing.T) {
 	if err == nil || !strings.HasPrefix(err.Error(), "invalid_request:") {
 		t.Fatalf("error = %v, want an invalid_request error", err)
 	}
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	if len(jm.watches) != 0 {
-		t.Fatalf("refused install left %d watches", len(jm.watches))
+	if count := jm.watchCount(); count != 0 {
+		t.Fatalf("refused install left %d watches", count)
 	}
 }
 
@@ -120,7 +118,7 @@ func TestWatchTargetStateOfARunningJob(t *testing.T) {
 // with the store's error. It is not reported as a missing target.
 func TestWatchTargetChecksReportAnUnreadableStore(t *testing.T) {
 	jm := newOutputWatchManager(t)
-	if err := jm.store.Close(); err != nil {
+	if err := jm.closeStoreOnly(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}
 	err := jm.validateWatchTarget("job_missing")
@@ -156,7 +154,7 @@ func TestJobProvenanceForWatch(t *testing.T) {
 		t.Fatalf("unknown job provenance = %+v, want none", got)
 	}
 
-	if err := jm.store.Close(); err != nil {
+	if err := jm.closeStoreOnly(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}
 	if got := jobProvenanceForWatch(jm, "job_provenance"); got != nil {

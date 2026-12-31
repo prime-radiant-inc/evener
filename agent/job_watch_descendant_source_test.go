@@ -24,7 +24,7 @@ const (
 func newWatchTreeSession(t *testing.T, sessionID string) *Session {
 	t.Helper()
 	jm := newWalkJobManager(t, sessionID)
-	t.Cleanup(func() { _ = jm.store.Close() })
+	t.Cleanup(func() { _ = jm.closeStoreOnly() })
 	return &Session{id: sessionID, jobManager: jm, subagents: newSubagentManager(nil)}
 }
 

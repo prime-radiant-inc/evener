@@ -1089,10 +1089,7 @@ func TestHubRosterWatchFailedReplacementEndsWatch(t *testing.T) {
 	default:
 		t.Fatal("replacement failed before the old consumer stopped")
 	}
-	root.jobManager.mu.Lock()
-	_, _, live := root.jobManager.watchConfigByIDLocked(id)
-	root.jobManager.mu.Unlock()
-	if live {
+	if managerWatchActive(root.jobManager, id) {
 		t.Fatal("failed replacement left a live roster watch without a consumer")
 	}
 	got := rosterTestEvents(t, root.jobManager, id)

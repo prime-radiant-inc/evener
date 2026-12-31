@@ -1035,10 +1035,8 @@ func TestManagerWatchSnapshotLiveRaceAndPendingIdentity(t *testing.T) {
 }
 
 func managerWatchActive(jm *jobManager, id string) bool {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	_, _, active := jm.watchConfigByIDLocked(id)
-	return active
+	observed, _ := jm.observeWatchByID(id)
+	return observed != nil
 }
 
 // Terminal delivery retries need an advancing clock.

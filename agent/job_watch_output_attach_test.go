@@ -28,7 +28,7 @@ func createJobWithOutput(t *testing.T, jm *jobManager, output string) *jobstore.
 	if err != nil {
 		t.Fatalf("create fixture shell: %v", err)
 	}
-	run := jm.running[rec.JobID]
+	run, _, _ := jm.recordForRead(rec.JobID)
 	if run == nil || run.output == nil {
 		t.Fatalf("fixture job %q has no running output", rec.JobID)
 	}
@@ -68,7 +68,7 @@ func TestOutputMatchAttachFiresOnceForTheLastExistingMatch(t *testing.T) {
 		t.Fatalf("attach notifications = %+v, want one notification for the last match", notifications)
 	}
 
-	run := jm.running[rec.JobID]
+	run, _, _ := jm.recordForRead(rec.JobID)
 	if _, err := jm.appendJobOutput(rec.JobID, run.output, []byte("needle live\n")); err != nil {
 		t.Fatalf("append live output: %v", err)
 	}

@@ -27,22 +27,15 @@ func TestHubWatchTerminalDeliverySurvivesPriorLastNoticeSettlement(t *testing.T)
 			if err := jm.onHubObservation(watch.WatchID, appwire.SessionWatchUpdate{Event: "status", Metadata: appwire.SessionObservationMetadata{Ref: "local:worker", InstanceID: "worker-instance", GenerationID: "7@worker", EntryID: "prior", CausalKnown: true}}); err != nil {
 				t.Fatal(err)
 			}
-			jm.mu.Lock()
-			_, cfg, ok := jm.watchConfigByIDLocked(watch.WatchID)
-			if !ok {
-				jm.mu.Unlock()
+			pendingBefore := jm.pendingWatchSendDeliveries()
+			if len(pendingBefore) == 0 {
 				t.Fatal("prior watch config disappeared before terminal transition")
 			}
-			if len(cfg.pending) != 1 {
-				pendingCount := len(cfg.pending)
-				jm.mu.Unlock()
-				t.Fatalf("prior pending notice count = %d, want 1", pendingCount)
+			if len(pendingBefore) != 1 {
+				t.Fatalf("prior pending notice count = %d, want 1", len(pendingBefore))
 			}
-			var prior jobstore.WatchSendState
-			for _, state := range cfg.pending {
-				prior = *state
-			}
-			jm.mu.Unlock()
+			cfg := pendingBefore[0].cfg
+			prior := pendingBefore[0].state
 
 			detached := make(chan struct{})
 			release := make(chan struct{})
@@ -97,8 +90,7 @@ func TestHubWatchTerminalDeliverySurvivesPriorLastNoticeSettlement(t *testing.T)
 			if frameFields["watch_id"] != watch.WatchID || frameFields["delivery_id"] != finalState.DeliveryID || frameFields["job_id"] != finalState.TriggerIdentity || frameFields["trigger"] != finalState.TriggerReason {
 				t.Fatalf("terminal frame identity fields = %#v, state = %#v", frameFields, finalState)
 			}
-			oldStore := jm.store
-			if err := oldStore.Close(); err != nil {
+			if err := jm.closeStoreOnly(); err != nil {
 				t.Fatal(err)
 			}
 			restored, err := newJobManagerWithStoreOpen(filepath.Dir(filepath.Dir(jm.dir)), jm.sessionID, func(delivery.JobNotification) {}, jobstore.OpenNoSync, jobstore.CreateOutputNoSync)
@@ -306,17 +298,12 @@ func TestHubWatchTerminalDeliverySurvivesSettlementBeforeTerminalPersistence(t *
 	if err := jm.onHubObservation(watch.WatchID, appwire.SessionWatchUpdate{Event: "status", Metadata: appwire.SessionObservationMetadata{Ref: "local:worker", InstanceID: "worker-instance", GenerationID: "7@worker", EntryID: "prior", CausalKnown: true}}); err != nil {
 		t.Fatal(err)
 	}
-	jm.mu.Lock()
-	_, cfg, ok := jm.watchConfigByIDLocked(watch.WatchID)
-	if !ok {
-		jm.mu.Unlock()
+	pending := jm.pendingWatchSendDeliveries()
+	if len(pending) == 0 {
 		t.Fatal("prior watch config disappeared before terminal transition")
 	}
-	var prior jobstore.WatchSendState
-	for _, state := range cfg.pending {
-		prior = *state
-	}
-	jm.mu.Unlock()
+	cfg := pending[0].cfg
+	prior := pending[0].state
 
 	// The last prior notice settles inside endHubWatch's window between
 	// releasing the config lock and persisting the terminal send. The
@@ -333,10 +320,7 @@ func TestHubWatchTerminalDeliverySurvivesSettlementBeforeTerminalPersistence(t *
 	if err := jm.endHubWatch(watch.WatchID, "target replaced; re-register", nil); err != nil {
 		t.Fatalf("endHubWatch with in-window prior settlement: %v", err)
 	}
-	jm.mu.Lock()
-	_, _, stillActive := jm.watchConfigByIDLocked(watch.WatchID)
-	jm.mu.Unlock()
-	if stillActive {
+	if managerWatchActive(jm, watch.WatchID) {
 		t.Fatal("watch stayed active after its terminal delivery")
 	}
 	ended := 0
@@ -375,10 +359,7 @@ func TestHubWatchTerminalDeliveryAppendBatchFailureLeavesWatchActive(t *testing.
 			t.Fatal("terminal delivery became durable after AppendBatch failure")
 		}
 	}
-	jm.mu.Lock()
-	_, _, active := jm.watchConfigByIDLocked(watch.WatchID)
-	jm.mu.Unlock()
-	if !active {
+	if !managerWatchActive(jm, watch.WatchID) {
 		t.Fatal("watch config was detached after AppendBatch failure")
 	}
 	select {
@@ -411,10 +392,7 @@ func TestHubWatchTerminalDeliveryRunawayDropStillDetaches(t *testing.T) {
 	if err := jm.endHubWatch(watch.WatchID, "completed", &terminalSend); err != nil {
 		t.Fatalf("endHubWatch: %v", err)
 	}
-	jm.mu.Lock()
-	_, _, active := jm.watchConfigByIDLocked(watch.WatchID)
-	jm.mu.Unlock()
-	if active {
+	if managerWatchActive(jm, watch.WatchID) {
 		t.Fatal("in-memory watch remained active after durable terminal drop")
 	}
 	watches, err := jm.store.LoadWatches()
