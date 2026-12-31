@@ -400,6 +400,12 @@ func (h *messageHub) send(t *testing.T, request appwire.SessionMessageRequest) (
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
+	return h.sendInContext(ctx, request)
+}
+
+// sendInContext sends a request under a context the caller controls, so a
+// test can end the send before every receiver was tried.
+func (h *messageHub) sendInContext(ctx context.Context, request appwire.SessionMessageRequest) (*appwire.SessionMessageResponse, error) {
 	ctx = context.WithValue(ctx, sessionBindingContextKey{}, appwire.SessionBinding{Ref: "local:caller", InstanceID: "caller", BindingID: "caller-binding"})
 	response, err := h.owner.Invoke(ctx, appwire.ManagerView{Ref: "local:caller"}, appwire.SessionOperationRequest{Message: &request})
 	return response.Message, err
@@ -468,6 +474,65 @@ func TestSessionMessageRefusals(t *testing.T) {
 	}
 	if len(h.delivered) != 0 {
 		t.Fatalf("refused messages were delivered: %+v", h.delivered)
+	}
+}
+
+// The facts the hub sets between hubs, a project delivery's flag and the
+// instance a listing named, are refused on a session's own request before
+// anything is admitted or recorded: neither can lift a message out of the
+// sender's rate window.
+func TestSessionMessageRefusesHubOnlyDeliveryFacts(t *testing.T) {
+	t.Parallel()
+	h := newMessageHub(t)
+	instance := strings.TrimPrefix(h.receiver, "local:")
+	for name, request := range map[string]appwire.SessionMessageRequest{
+		"project delivery": {Ref: h.receiver, ClientMutationID: "d1", Text: "hello", ProjectDelivery: true, InstanceID: instance},
+		"instance ID":      {Ref: h.receiver, ClientMutationID: "d2", Text: "hello", InstanceID: instance},
+	} {
+		if _, err := h.send(t, request); err == nil {
+			t.Errorf("%s: a session's request carrying hub-only facts was accepted", name)
+		}
+		if _, recorded := h.owner.messageRates.lookup(request.ClientMutationID); recorded {
+			t.Errorf("%s: the request left a delivery record", name)
+		}
+	}
+	if len(h.delivered) != 0 {
+		t.Fatalf("the refused requests were delivered: %+v", h.delivered)
+	}
+	if n := len(h.owner.messageRates.sent["local:caller"]); n != 0 {
+		t.Fatalf("the refused requests left %d messages in the sender's window, want none", n)
+	}
+	if _, err := h.send(t, appwire.SessionMessageRequest{Ref: h.receiver, ClientMutationID: "direct", Text: "hello"}); err != nil {
+		t.Fatalf("a direct message after the refusals: %v", err)
+	}
+	if n := len(h.owner.messageRates.sent["local:caller"]); n != 1 {
+		t.Errorf("the sender's window holds %d messages, want the direct message alone", n)
+	}
+}
+
+// A sender whose every message has left the window is forgotten when a
+// delivery is recorded, together with the record of its project send; a
+// sender with a message still inside the window, and a delivery recorded
+// inside it, are kept.
+func TestSessionMessageRatesSweepForgetsAnExpiredSender(t *testing.T) {
+	t.Parallel()
+	now := peerEpoch
+	rates := &sessionMessageRates{now: func() time.Time { return now }}
+	rates.admit("local:gone", "m1")
+	rates.recordProjectSend("local:gone", "m1", projectSendRecord{Text: "The build is red on main."})
+	now = now.Add(sessionMessageWindow + time.Second)
+	rates.admit("local:recent", "r1")
+
+	rates.record(deliveryRecord{ID: "d1"})
+
+	if gone, kept := rates.sent["local:gone"]; kept {
+		t.Fatalf("the expired sender's record survived the sweep: %+v", gone)
+	}
+	if recent, kept := rates.sent["local:recent"]; !kept || len(recent) != 1 {
+		t.Fatalf("the recent sender's record = %+v, %v, want its one message", recent, kept)
+	}
+	if rec, ok := rates.lookup("d1"); !ok || rec.ID != "d1" {
+		t.Fatalf("a delivery recorded inside the window = %+v, %v, want it kept", rec, ok)
 	}
 }
 

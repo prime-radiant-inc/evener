@@ -544,7 +544,8 @@ const (
 	peerRefDescription  = "session ref (`local:...` or `<host>:...`) from `job_list` with `peers`, a notification's `from`, or `" + ProjectRecipient + "`, which sends to the running sessions of your project on every connected host"
 	// A retry keeps the message ID of the send it repeats, so the hub answers
 	// from its record of that send.
-	retryMessageIDDescription = "The `messageId` of an earlier send, to retry it. A retry to `" + ProjectRecipient + "` with no content sends its recorded text again."
+	retryMessageIDDescription = "The `messageId` of an earlier send, to retry it. A retry reaches again the receivers whose outcome was unknown or not yet attempted, and the hosts that were unreachable; with no content it sends the recorded text again."
+	peerContentDescription    = "The text to send. Omit it only to retry by `retryMessageId`."
 )
 
 // WithPeerRecipient adds the hub's other sessions and the caller's project as
@@ -556,7 +557,8 @@ func WithPeerRecipient(def llm.ToolDefinition) llm.ToolDefinition {
 	properties["to"] = map[string]any{"type": "string", "description": "Child by `dlg_...` ID, a " + peerRefDescription + "."}
 	properties["retryMessageId"] = map[string]any{"type": "string", "description": retryMessageIDDescription}
 	properties["max_wait_ms"].(map[string]any)["description"] = "Children only. " + properties["max_wait_ms"].(map[string]any)["description"].(string)
-	// A retry carries no content of its own.
+	// A retry may carry no content: the hub sends the text it recorded.
+	properties["content"] = map[string]any{"type": "string", "description": peerContentDescription}
 	def.Parameters["required"] = []string{"to"}
 	return def
 }
@@ -571,7 +573,7 @@ func DefPeerSend() llm.ToolDefinition {
 			"additionalProperties": false,
 			"properties": map[string]any{
 				"to":             map[string]any{"type": "string", "description": "A " + peerRefDescription + "."},
-				"content":        map[string]any{"type": "string", "description": "Content."},
+				"content":        map[string]any{"type": "string", "description": peerContentDescription},
 				"retryMessageId": map[string]any{"type": "string", "description": retryMessageIDDescription},
 			},
 			"required": []string{"to"},

@@ -315,8 +315,10 @@ by passing `toProject` instead of a recipient ref. The project is the
 session's git repository when git names one, and otherwise the session's
 directory on its own host. The sender's hub charges the send once, as one
 message in the sender's ten-minute window, before it lists any receiver, and
-a receiving hub charges nothing. A send refused outright, because no other
-session of the project runs, does not use the window.
+a receiving hub charges nothing. A send refused outright leaves the window:
+no other session of the project runs, the hub cannot read the tree that names
+the caller's project, or the caller has neither a directory nor a repository
+to name a project.
 
 Each receiver gets a peer message whose delivery ID is derived from the
 message ID, the receiver's ref as its own hub spells it, and that hub's ID,
@@ -324,15 +326,26 @@ so a resend after a lost answer is answered from the receiving hub's record
 and delivers nothing twice. A delivery names the session instance the
 listing showed: a session cleared after the listing is reported not
 delivered with that reason and its replacement receives nothing, an archived
-session is refused as archived, and an exited session is never resumed.
+session is refused as archived, an exited session is never resumed, and a
+session a host lists without an instance is reported not delivered with that
+reason and nothing is sent to it.
+
+The receipt's `messageId` names the send. A retry by that message ID is
+answered from the sender's hub's record of the send, which lives in memory
+and is forgotten when the hub restarts: receivers recorded as delivered or
+not delivered receive nothing again, receivers whose delivery's outcome was
+unknown and receivers the send ran out of time before trying are attempted
+once more, and each host recorded unreachable is asked again. A retry with no
+text sends the recorded text, and one with different text is refused.
 
 A repository send lists its receivers from the sender's hub's own roster and
 from every connected hub, which answers with its own sessions of that
 repository; the hubs are asked in parallel and each roster is read to the
 end of its cursor. A host that cannot be reached or refuses the roster read
-is named in `unreachable` with the reason, and the send continues to the
-other hosts. A directory send ends at the sender's hub: no other hub is
-asked and nothing is reported unreachable.
+is named in `unreachable` with the reason, and a host running an Evener too
+old to answer it is named as such in place of the error it answered; the send
+continues to the other hosts. A directory send ends at the sender's hub: no
+other hub is asked and nothing is reported unreachable.
 
 The receipt lists `delivered` receivers with their delivery kind,
 `notDelivered` receivers with a reason, `unknown` receivers whose delivery

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
 
@@ -99,6 +101,7 @@ func TestPeerSendProjectTargetSetsToProject(t *testing.T) {
 		"with delegates": nil,
 		"harness":        func(c *SessionConfig) { c.ToolsOnly = true },
 	}
+	retried := identifier.MustNewClientMutationID()
 	for _, tc := range []struct {
 		name     string
 		args     string
@@ -107,8 +110,8 @@ func TestPeerSendProjectTargetSetsToProject(t *testing.T) {
 		wantID string
 	}{
 		{"first send", `{"to":"project","content":"hello"}`, "hello", ""},
-		{"retry", `{"to":"project","retryMessageId":"035Nk"}`, "", "035Nk"},
-		{"retry with text", `{"to":"project","retryMessageId":"035Nk","content":"again"}`, "again", "035Nk"},
+		{"retry", fmt.Sprintf(`{"to":"project","retryMessageId":%q}`, retried), "", retried},
+		{"retry with text", fmt.Sprintf(`{"to":"project","retryMessageId":%q,"content":"again"}`, retried), "again", retried},
 	} {
 		for shape, change := range shapes {
 			t.Run(shape+"/"+tc.name, func(t *testing.T) {
@@ -251,4 +254,80 @@ func TestPeerSendReportsUncertainFirstAttempt(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A retryMessageId that is not a message ID is refused before anything is
+// sent: the hub holds no record of a made-up ID and could only answer that an
+// attempt of it may have arrived. A well-formed one reaches the hub as the
+// message ID of the send.
+func TestPeerSendRefusesAMalformedRetryID(t *testing.T) {
+	t.Parallel()
+	s := peerMessagingSession(t, nil)
+	hub := &peersHubClient{}
+	s.SetHubClient(hub)
+	if call := callDelegateSend(s, `{"to":"local:other","content":"hello","retryMessageId":"made-up"}`); !call.IsError {
+		t.Fatalf("a retry by an ID that is not a message ID was accepted: %s", call.Output)
+	}
+	if len(hub.messages) != 0 {
+		t.Fatalf("the malformed retry sent %+v", hub.messages)
+	}
+
+	retried := identifier.MustNewClientMutationID()
+	call := callDelegateSend(s, fmt.Sprintf(`{"to":"local:other","retryMessageId":%q}`, retried))
+	if call.IsError || len(hub.messages) != 1 || hub.messages[0].ClientMutationID != retried {
+		t.Fatalf("a well-formed retry: error %v, messages %+v, want one send under the retried ID", call.IsError, hub.messages)
+	}
+}
+
+// When a send's answer is lost, the result carries the message ID the send
+// went under, so the model can retry it by ID and learn how the first attempt
+// ended.
+func TestPeerSendLostAnswerNamesTheMessageID(t *testing.T) {
+	t.Parallel()
+	lost := appwire.Unavailable("bridge closed")
+	for name, errs := range map[string][]error{
+		"answer still lost": {lost, lost},
+		"retry refused":     {lost, appwire.InvalidRequest("that session is archived").NotAccepted("m")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				s := peerMessagingSession(t, nil)
+				hub := &peersHubClient{sendErrs: errs}
+				s.SetHubClient(hub)
+				call := callDelegateSend(s, `{"to":"local:other","content":"hello"}`)
+				if !call.IsError || len(hub.messages) != 2 {
+					t.Fatalf("error %v after %d sends: %s", call.IsError, len(hub.messages), call.Output)
+				}
+				id := hub.messages[0].ClientMutationID
+				if id == "" || !strings.Contains(call.Output, id) {
+					t.Fatalf("result %q does not name the send's message ID %q", call.Output, id)
+				}
+			})
+		})
+	}
+}
+
+// An error the hub left unannotated says nothing certain about a message, and
+// the hub records it as an unknown outcome: the send is tried once more under
+// the same ID, and an unannotated failure again is reported as unresolved,
+// so a retry by that ID is answered from the record the hub kept.
+func TestDelegateSendTreatsAnUnannotatedErrorAsUnknown(t *testing.T) {
+	t.Parallel()
+	unmarked := appwire.WireError{Code: appwire.CodeInternalError, Message: "daemon answer lost"}
+	synctest.Test(t, func(t *testing.T) {
+		s := peerMessagingSession(t, nil)
+		hub := &peersHubClient{sendErrs: []error{unmarked, unmarked}}
+		s.SetHubClient(hub)
+		call := callDelegateSend(s, `{"to":"local:other","content":"hello"}`)
+		if len(hub.messages) != 2 {
+			t.Fatalf("the hub received %d sends, want the send and its retry", len(hub.messages))
+		}
+		if !call.IsError {
+			t.Fatalf("a send whose every answer was unannotated was reported as delivered: %s", call.Output)
+		}
+		if messageRefused(call.Err) {
+			t.Fatalf("result %q reports a refusal the hub never recorded", call.Output)
+		}
+	})
 }

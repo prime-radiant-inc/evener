@@ -26,14 +26,19 @@ const (
 
 // sessionMessageRates counts each sender's recent messages and keeps the
 // record of every delivery this hub has answered. Both live in memory: a hub
-// restart starts every sender afresh and forgets every record.
+// restart starts every sender afresh and forgets every record. A sweep
+// forgets what the rate window has passed, so what is held stays bounded by
+// the window.
 type sessionMessageRates struct {
 	mu   sync.Mutex
 	sent map[string][]sentSessionMessage
 	// deliveries holds one record per delivery ID. The ID alone names the
 	// receiver and the hub that owns it, so it needs no sender beside it.
 	deliveries map[string]deliveryRecord
-	now        func() time.Time
+	// sweptAt is when the last sweep ran; the next runs once the window has
+	// passed, so recording a delivery does not walk every record.
+	sweptAt time.Time
+	now     func() time.Time
 }
 
 type sentSessionMessage struct {
@@ -98,17 +103,30 @@ func (r *sessionMessageRates) lookup(deliveryID string) (deliveryRecord, bool) {
 	return rec, true
 }
 
-// record keeps how a delivery ended and forgets the records past the window.
+// record keeps how a delivery ended, and sweeps once a window.
 func (r *sessionMessageRates) record(rec deliveryRecord) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.clock()
+	if now.Sub(r.sweptAt) > sessionMessageWindow {
+		r.sweep(now)
+		r.sweptAt = now
+	}
 	if r.deliveries == nil {
 		r.deliveries = map[string]deliveryRecord{}
 	}
-	maps.DeleteFunc(r.deliveries, func(_ string, known deliveryRecord) bool { return now.Sub(known.at) > sessionMessageWindow })
 	rec.at = now
 	r.deliveries[rec.ID] = rec
+}
+
+// sweep forgets the delivery records the window has passed, and the senders
+// whose every message has passed with it: a sender that sends again drops its
+// own old messages, so only one that never does needs the sweep.
+func (r *sessionMessageRates) sweep(now time.Time) {
+	maps.DeleteFunc(r.deliveries, func(_ string, known deliveryRecord) bool { return now.Sub(known.at) > sessionMessageWindow })
+	maps.DeleteFunc(r.sent, func(_ string, messages []sentSessionMessage) bool {
+		return !slices.ContainsFunc(messages, func(m sentSessionMessage) bool { return now.Sub(m.at) <= sessionMessageWindow })
+	})
 }
 
 // admit records message id from sender, or reports that the sender has used up
@@ -188,6 +206,11 @@ func (o *sessionOperations) message(ctx context.Context, caller appwire.ManagerV
 	}
 	if m.From != nil {
 		return none, appwire.InvalidParams("a session does not name its own sender")
+	}
+	// A project delivery's flag and instance are the hub's own, set between
+	// hubs, and the flag lifts a delivery out of the sender's window.
+	if m.ProjectDelivery || m.InstanceID != "" {
+		return none, appwire.InvalidParams("a session's request carries no project delivery or instance; the hub sets both between hubs")
 	}
 	if m.ToProject {
 		return o.messageProject(ctx, caller, m)
