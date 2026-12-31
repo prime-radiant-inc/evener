@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
@@ -76,4 +77,34 @@ func w2watch_failAppendEventsOnKind(jm *jobManager, kind jobstore.EventKind, err
 		}
 		return prev(events)
 	}
+}
+
+func crashJobManager(t *testing.T, jm *jobManager) {
+	t.Helper()
+	if err := jm.closeStoreOnly(); err != nil {
+		t.Fatalf("close crashed job store: %v", err)
+	}
+}
+
+func restartJobManager(t *testing.T, stateDir, sessionID string, enqueue func(delivery.JobNotification)) *jobManager {
+	t.Helper()
+	jm, err := newJobManagerNoSync(stateDir, sessionID, enqueue)
+	if err != nil {
+		t.Fatalf("restart job manager: %v", err)
+	}
+	jm.notifySystem = func(_ string, message string) bool {
+		if enqueue != nil {
+			enqueue(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, Status: delivery.JobNotificationEventWatch, Reason: message})
+		}
+		return true
+	}
+	freezeClock(jm)
+	t.Cleanup(func() { _ = jm.close() })
+	if err := jm.reconcileLostJobs(); err != nil {
+		t.Fatalf("reconcile lost jobs: %v", err)
+	}
+	if err := jm.noticeUnrestoredWatchEnds(); err != nil {
+		t.Fatalf("notice unrestored watch ends: %v", err)
+	}
+	return jm
 }
