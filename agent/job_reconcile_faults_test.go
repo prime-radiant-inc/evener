@@ -45,7 +45,7 @@ func newLostJobFixture(t *testing.T, outputPath string) *lostJobFixture {
 // and told nobody it was lost.
 func (f *lostJobFixture) assertUntouched(t *testing.T) {
 	t.Helper()
-	rec, err := journaledRecord(f.jm, f.jobID)
+	rec, err := f.jm.loadStoredJob(f.jobID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestReconcileLostJobsFinishesJobWhoseOutputFileIsGone(t *testing.T) {
 	if err := f.jm.reconcileLostJobs(); err != nil {
 		t.Fatalf("reconcileLostJobs: %v", err)
 	}
-	got, err := journaledRecord(f.jm, f.jobID)
+	got, err := f.jm.loadStoredJob(f.jobID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func TestArmPendingJobTerminalNotificationsReturnsAppendFault(t *testing.T) {
 	if len(f.notifications) != 0 {
 		t.Fatalf("notifications = %+v, want none before the notice is journaled", f.notifications)
 	}
-	rec, err := journaledRecord(f.jm, f.jobID)
+	rec, err := f.jm.loadStoredJob(f.jobID)
 	if err != nil {
 		t.Fatal(err)
 	}

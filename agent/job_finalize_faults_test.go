@@ -46,7 +46,7 @@ func (f *finalizeFixture) forwardToParent(fail func(jobstore.Event) error) {
 
 func (f *finalizeFixture) status(t *testing.T) jobstore.Status {
 	t.Helper()
-	rec, err := journaledRecord(f.jm, f.jobID)
+	rec, err := f.jm.loadStoredJob(f.jobID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func TestFinalizeForwardFaultRetriesTheSameJobTerminalRecord(t *testing.T) {
 			if err := finalize(); !errors.Is(err, want) {
 				t.Fatalf("finalize = %v, want the forward fault", err)
 			}
-			journaled, err := journaledRecord(f.jm, f.jobID)
+			journaled, err := f.jm.loadStoredJob(f.jobID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -185,7 +185,7 @@ func TestFinalizeForwardFaultRetriesTheSameJobTerminalRecord(t *testing.T) {
 			if err := finalize(); err != nil {
 				t.Fatalf("finalize after the forward healed: %v", err)
 			}
-			rec, err := journaledRecord(f.jm, f.jobID)
+			rec, err := f.jm.loadStoredJob(f.jobID)
 			if err != nil {
 				t.Fatal(err)
 			}
