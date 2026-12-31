@@ -46,13 +46,14 @@ struct AttachmentChips: View {
     }
 }
 
-/// Views side by side, each at its own size, going on to a new row where the
-/// next would pass the width. Each is centered in its row.
+/// Wrap at each view's natural width. Board filters share spare room on
+/// each row; attachment chips keep their natural size.
 struct WrappingRows: Layout {
     var spacing: CGFloat
+    var fillsWidth = false
 
     /// Where views of these sizes stand in `width`, in their order.
-    static func frames(of sizes: [CGSize], in width: CGFloat, spacing: CGFloat) -> [CGRect] {
+    func frames(of sizes: [CGSize], in width: CGFloat) -> [CGRect] {
         var rows: [[CGSize]] = []
         var used: CGFloat = 0
         for size in sizes {
@@ -68,8 +69,11 @@ struct WrappingRows: Layout {
         var top: CGFloat = 0
         for row in rows {
             let height = row.map(\.height).max() ?? 0
+            let occupied = row.reduce(0) { $0 + $1.width } + spacing * CGFloat(row.count - 1)
+            let extra = fillsWidth && width.isFinite ? max(0, width - occupied) / CGFloat(row.count) : 0
             var leading: CGFloat = 0
-            for size in row {
+            for var size in row {
+                size.width += extra
                 frames.append(CGRect(origin: CGPoint(x: leading, y: top + (height - size.height) / 2), size: size))
                 leading += size.width + spacing
             }
@@ -96,7 +100,7 @@ struct WrappingRows: Layout {
             let own = view.sizeThatFits(.unspecified)
             return own.width <= width ? own : view.sizeThatFits(ProposedViewSize(width: width, height: nil))
         }
-        return Self.frames(of: sizes, in: width, spacing: spacing)
+        return frames(of: sizes, in: width)
     }
 }
 

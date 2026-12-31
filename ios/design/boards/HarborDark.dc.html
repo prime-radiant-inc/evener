@@ -244,10 +244,10 @@ body{margin:0}
 .hb-order{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 12px;border-radius:22px;background:var(--wash);color:var(--ink);font:500 15px/20px var(--sf);white-space:nowrap;flex:none}
 .hb-order .ic{width:16px;height:16px;color:var(--ink2)}
 .hb-order .cv{margin:0 1px 2px 2px}
-.hb-filters{display:flex;flex-wrap:wrap;align-items:stretch;gap:0 18px;margin:0 0 2px}
-.hb-filter{display:inline-flex;align-items:center;gap:4px;min-height:44px;font:500 15px/20px var(--sf);color:var(--ink2);border-bottom:2.5px solid transparent;padding:2px 0 0;white-space:nowrap}
-.hb-filter b{font-weight:400;font-variant-numeric:tabular-nums}
-.hb-filter.on{color:var(--accentink);font-weight:600;border-bottom-color:var(--accentink)}
+.hb-filters{display:flex;flex-wrap:wrap;align-items:stretch;gap:8px;margin:0 0 2px}
+.hb-filter{display:flex;flex:1 0 auto;flex-direction:column;align-items:center;justify-content:center;gap:1px;min-width:44px;min-height:44px;font:500 13px/16px var(--sf);color:var(--ink2);border-bottom:2px solid transparent;padding:2px 0 0;white-space:nowrap}
+.hb-filter b{order:-1;font:600 17px/22px var(--sf);font-variant-numeric:tabular-nums}
+.hb-filter.on{color:var(--ink);border-bottom-color:var(--accent)}
 .hb-menu{width:218px;margin:0 0 12px auto;background:var(--raised);border:1px solid var(--hair);border-radius:16px;padding:6px;box-shadow:0 10px 30px rgba(0,0,0,.12);display:flex;flex-direction:column}
 .hb-mi{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 10px;border-radius:10px;font:400 15px/20px var(--sf);color:var(--ink)}
 .hb-mi .ic{width:18px;height:18px;color:var(--accentink);flex:none}
@@ -303,9 +303,8 @@ body{margin:0}
 .hb-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .hb-foot .btn{font:600 17px/22px var(--sf)}
 .hb-snippet{padding:12px 16px 14px;border-radius:12px;background:var(--paper);box-shadow:0 0 0 1px var(--hair)}
-.hb-axf{gap:0 22px}
 .hb-axf .hb-filter{font:500 32px/38px var(--sf);min-height:60px}
-.hb-axf .hb-filter b{font-weight:400}
+.hb-axf .hb-filter b{font:600 36px/42px var(--sf)}
 .hb-snippet .h{padding:0 0 8px}
 .hb-sw-row{display:flex;align-items:center;gap:10px;margin:0 0 6px}
 .hb-sw{width:22px;height:22px;border-radius:6px;flex:none;box-shadow:inset 0 0 0 1px var(--hair)}
@@ -331,7 +330,7 @@ body{margin:0}
 <div class="pan">
 <p class="h">What changed, and why</p>
 <ul class="ul">
-<li><b>Blue is the brand role: #375FAD light, #A6BDFF dark.</b> It fills primary actions with a contrast-safe on-color (#FFFFFF light, #111214 dark), colors links and selected filters (#345CA5 light, #A6BDFF dark as text), and carries labeled attention and working activity. Why: Harbor's blue identifies waiting work, focus, selection and the one primary action without borrowing a warning hue.</li>
+<li><b>Blue is the brand role: #375FAD light, #A6BDFF dark.</b> It fills primary actions with a contrast-safe on-color (#FFFFFF light, #111214 dark), colors links (#345CA5 light, #A6BDFF dark as text), and carries labeled attention and working activity. Why: Harbor's blue identifies waiting work, focus, selection and the one primary action without borrowing a warning hue.</li>
 <li><b>Attention is labeled and separate from warnings.</b> Needs you, Question, Approval and Waiting use blue with a word or count; warnings keep amber (#9C4908 light, #F68F3C dark) with their own label and mark; failures keep red with the diamond. Why: a question waiting on a person and a warning that needs reading are different states in both appearances.</li>
 <li><b>SF family and SF Mono, no New York.</b> Prose, asides, titles, rows and controls are SF; code, commands, paths and literal values are SF Mono. The type sizes, leading and Dynamic Type styles stay. Why: Harbor's interface and transcript prose share one sans face, and Mono is only for machine text.</li>
 <li><b>Neutral paper.</b> Rows sit straight on the neutral page; cards are raised, blocks inset, controls and selected rows wash. No tinted grounds. Why: reading stays calm and the blue stays meaningful.</li>
@@ -351,7 +350,7 @@ body{margin:0}
 <li><b>Dynamic Type and system controls.</b> Every role follows an iOS text style and stops at accessibility size 3. Large text wraps; buttons stack full width with the primary first; all filters and the final row stay reachable. Marks cap at 20. Safe areas, the fold on Duo, system toolbars, sheets, menus, swipe actions, search fields and pickers are unchanged.</li>
 <li><b>Conversation mechanics.</b> Levels Chat, Intent, Tools, Activity, Full and Custom, and their taps, stay. Opening a row opens only that row; the count line stays at Tools and deeper; the unread divider, times on a left pull, Jump to latest centred, queued messages only in the dock, glass capsules, Find and its marks keep their rules.</li>
 <li><b>Motion and restraint.</b> Only the working ring, the pulse trace and the streaming caret move; all three stop under Reduce Motion. No red button: destructive actions stay in system menus, swipe actions and dialogs; Stop is a red octagon glyph without a tinted fill.</li>
-<li><b>Board mechanics.</b> All keeps the project, pin and host access and the Projects section. Swipe to archive, row menus, project menus, the density setting, search with Include subagents, the quiet notification offer and the empty states keep their rules. A status filter narrows to matching live sessions; selecting it again returns to All, and clearing search keeps the filter.</li>
+<li><b>Board mechanics.</b> All keeps the project, pin and host access and the Projects section. Swipe to archive, row menus, project menus, the density setting, search with Include subagents, the quiet notification offer and the empty states keep their rules. A status filter narrows to matching live sessions; selecting All clears the filter, and clearing search keeps the filter.</li>
 <li><b>Earlier boards.</b> Boards 1–30 stay the record of the rounds that drew them. Boards 3–15 and 19–30 still hold for the row system, cards, evidence pages, session details, terminal and output blocks, Find, largest text, landscape, and their dark copies, except where they draw the old serif, old indigo, amber attention, green working ring, filled message bubble or old composer glyphs. Boards 2 and 15 still hold for geometry, surfaces and type hierarchy where this board does not replace them.</li>
 <li><b>Data.</b> The Board, Needs you and decisions use existing native session data. Quoting a question or approval preview in a row and showing the two order choices need no hub change.</li>
 </ul>
@@ -360,7 +359,7 @@ body{margin:0}
 <p class="h">Current colour roles</p>
 <ul class="ul">
 <li><b>Accent / primary fill</b> <span class="hb-sw" style="display:inline-block;vertical-align:-6px;background:var(--accent)"></span> #375FAD light · #A6BDFF dark. Primary actions, focus, selection, working and attention. On-accent: #FFFFFF light · #111214 dark.</li>
-<li><b>Accent ink</b> <span class="hb-sw" style="display:inline-block;vertical-align:-6px;background:var(--accentink)"></span> #345CA5 light · #A6BDFF dark. Links, attention words, selected filter label.</li>
+<li><b>Accent ink</b> <span class="hb-sw" style="display:inline-block;vertical-align:-6px;background:var(--accentink)"></span> #345CA5 light · #A6BDFF dark. Links and attention words.</li>
 <li><b>Warning</b> <span class="hb-sw" style="display:inline-block;vertical-align:-6px;background:var(--warning)"></span> #9C4908 light · #F68F3C dark. Always paired with a label and mark.</li>
 <li><b>Failure</b> <span class="hb-sw" style="display:inline-block;vertical-align:-6px;background:var(--red)"></span> #E3474C light · #EE5C61 dark; words #A91B22 light · #FF878B dark. Red diamond.</li>
 <li><b>Green</b> <span class="hb-sw" style="display:inline-block;vertical-align:-6px;background:var(--green)"></span> #189A4D light · #3DBB72 dark. Successful or completed work and diff additions only; not the working ring.</li>
@@ -378,12 +377,12 @@ body{margin:0}
 <li>Blue dot for attention, blue ring for working, red diamond for failed, amber triangle for warning, ink dot for unread. Each pair carries words in its own ink.</li>
 <li>SF for prose and titles; SF Mono for code and paths. Type sizes stay 34, 22, 20, 17, 15 and 13 at the default size.</li>
 <li>Native order control: a masthead menu with <b>Recently created</b> (default) and <b>Recent activity</b>; it orders live rows and Needs you together.</li>
-<li>Filter strip selected state: blue label and 2px underline, counts in the label color, no selected fill and no rule across the strip. At accessibility sizes the strip wraps so all five stay reachable.</li>
+<li>Filter strip selected state: primary ink and a 2px blue underline, counts in the label color, no selected fill and no rule across the strip. Filters fill each row. At accessibility sizes the strip wraps so all five stay reachable.</li>
 </ul>
 <p class="h" style="padding-top:8px">Filters at accessibility size</p>
 <div class="hb-snippet" style="padding:8px 14px 10px">
 <div class="hb-filters hb-axf" role="tablist" aria-label="Filter sessions at an accessibility size">
-<span class="hb-filter on" role="tab" aria-selected="true">All</span>
+<span class="hb-filter on" role="tab" aria-selected="true">All <b>18</b></span>
 <span class="hb-filter" role="tab">Needs you <b>3</b></span>
 <span class="hb-filter" role="tab">Working <b>2</b></span>
 <span class="hb-filter" role="tab">Waiting <b>1</b></span>
@@ -395,7 +394,7 @@ body{margin:0}
 </ul>
 <p class="h" style="padding-top:8px">For the implementer</p>
 <ul class="ul">
-<li>Board: <code>Board/BoardView.swift</code> and <code>BoardSessionRow.swift</code> own the filter strip and three-line rows; <code>BoardMasthead.swift</code> owns the order control. Keep <code>BoardDeck</code> as the Needs you renderer.</li>
+<li>Board: <code>Board/BoardIndex.swift</code> and <code>BoardSessionRow.swift</code> own the filter strip and three-line rows; <code>BoardMasthead.swift</code> owns the order control. Keep <code>BoardDeck</code> as the Needs you renderer.</li>
 <li>Conversation: <code>Transcript/MessageBubbles.swift</code> owns the wash sent block; <code>Transcript/</code> owns Steps; <code>Composer/</code> owns the inline decision and composer icons. Do not move a decision into the dock.</li>
 <li>Accessibility: the strip, rows, decision buttons and composer keep 44 pt targets and selected-state accessibility traits; never encode selection with color alone.</li>
 </ul>
@@ -408,7 +407,7 @@ body{margin:0}
 <div class="tb"><button class="gb" aria-label="Settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.6M12 18.4V21M3 12h2.6M18.4 12H21M5.6 5.6l1.9 1.9M16.5 16.5l1.9 1.9M5.6 18.4l1.9-1.9M16.5 7.5l1.9-1.9"/></svg></button><span class="gap"></span><button class="gb" aria-label="Search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button><button class="gb new" aria-label="New session"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M17.5 3.5l3 3L12 15l-3.5 .5 .5-3.5z"/></svg></button></div>
 <div class="hb-mast"><h2 class="mh dn">Demo</h2><span class="gap"></span><button class="hb-order" aria-label="Session order: Recently created"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M7.500 12h9M10 17h4"/></svg><span>Recently created</span></button></div>
 <div class="hb-filters" role="tablist" aria-label="Filter sessions">
-<span class="hb-filter on" role="tab" aria-selected="true">All</span>
+<span class="hb-filter on" role="tab" aria-selected="true">All <b>18</b></span>
 <span class="hb-filter" role="tab">Needs you <b>3</b></span>
 <span class="hb-filter" role="tab">Working <b>2</b></span>
 <span class="hb-filter" role="tab">Waiting <b>1</b></span>
@@ -429,7 +428,7 @@ body{margin:0}
 <div class="lr"><p class="l1"><span class="ti">Watch the ticker job</span></p><p class="l2">1 watch armed</p><p class="l3">harbor · 25m</p></div>
 </div>
 <ul class="ul lo">
-<li>All keeps the Board's sections and the way to Projects, pinned sections and hosts. The filter strip replaces the jump strip; counts live inline in the label color.</li>
+<li>All keeps the Board's sections and the way to Projects, pinned sections and hosts. The filter strip replaces the jump strip; counts sit above their labels in the same color.</li>
 <li>Rows are three lines: title in SF 17 medium (semibold when unread), the activity or question in neutral SF 15, then project, remote host and age in SF 13 in that order. Local sessions carry no host name.</li>
 <li>Inside Needs you and Working the section names the state, so rows do not repeat its dot or ring. "Needs you" is the labeled attention; the failed card keeps its red diamond and primary Retry in contrast-safe blue.</li>
 <li>An unread row elsewhere keeps its ink dot and semibold title; a distinct failure keeps its red diamond beside the activity.</li>
@@ -445,7 +444,7 @@ body{margin:0}
 <div class="hb-mi" role="menuitemradio" aria-checked="false"><span class="hb-gap"></span>Recent activity</div>
 </div>
 <div class="hb-filters" role="tablist" aria-label="Filter sessions">
-<span class="hb-filter" role="tab" aria-selected="false">All</span>
+<span class="hb-filter" role="tab" aria-selected="false">All <b>18</b></span>
 <span class="hb-filter on" role="tab" aria-selected="true">Needs you <b>3</b></span>
 <span class="hb-filter" role="tab" aria-selected="false">Working <b>2</b></span>
 <span class="hb-filter" role="tab" aria-selected="false">Waiting <b>1</b></span>
@@ -457,8 +456,8 @@ body{margin:0}
 <div class="lr"><p class="l1"><span class="ti">Rate limit the deliveries API</span></p><p class="l2">Where should the limit live?</p><p class="l3">harbor · <span class="hb-host">sfo</span> · 32m</p></div>
 </div>
 <ul class="ul lo">
-<li><b>The selected filter is blue text with a 2px blue underline.</b> The count stays in the label color; there is no selected fill and no rule across the strip. Selecting the active filter again returns to All; clearing search keeps the filter.</li>
-<li><b>At accessibility sizes the strip wraps</b> (or scrolls without hiding any cell), so All, Needs you, Working, Waiting and Idle all stay visible and tappable at 44 pt while the final row stays reachable.</li>
+<li><b>The selected filter uses primary ink with a 2px blue underline.</b> The count stays in the label color; there is no selected fill and no rule across the strip. Selecting All clears the filter; clearing search keeps the filter.</li>
+<li><b>Filters fill each row. At accessibility sizes the strip wraps</b>, so All, Needs you, Working, Waiting and Idle all stay visible and tappable at 44 pt while the final row stays reachable.</li>
 <li><b>The masthead order control is a native Menu</b> with Recently created (default) and Recent activity. The same saved choice orders live rows and Needs you; the first row here is the current selection on wash.</li>
 <li>Skip for now and Needs you follow this order too: the next waiting session is chosen from the same ordered deck.</li>
 </ul>

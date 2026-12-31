@@ -32,7 +32,7 @@ struct BoardIndex: View {
     @Binding var selection: BoardBand?
 
     var body: some View {
-        WrappingRows(spacing: Space.s) {
+        WrappingRows(spacing: Space.s, fillsWidth: true) {
             filter(nil, total: needsYou + bands.working.count + bands.waiting.count + bands.idle.count)
             ForEach(BoardBand.allCases, id: \.self) { band in
                 filter(band, total: band == .needsYou ? needsYou : bands[band].count)
@@ -59,7 +59,7 @@ struct BoardIndex: View {
             }
             .foregroundStyle(selected ? Theme.ink : Theme.inkSecondary)
             .padding(.bottom, 4)
-            .frame(minWidth: Metrics.minimumTarget, minHeight: Metrics.minimumTarget)
+            .frame(minWidth: Metrics.minimumTarget, maxWidth: .infinity, minHeight: Metrics.minimumTarget)
             .overlay(alignment: .bottom) {
                 if selected { Rectangle().fill(Theme.accent).frame(height: 2) }
             }

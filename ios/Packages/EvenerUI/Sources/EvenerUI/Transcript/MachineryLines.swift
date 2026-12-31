@@ -389,7 +389,7 @@ func breakableAnywhere(_ text: String) -> String {
     text.map(String.init).joined(separator: "\u{200B}")
 }
 
-/// The line that heads a stretch of work and opens to it: how many actions
+/// The line that heads a stretch of work and opens to it: how many steps
 /// the stretch holds and how many of them failed, with the working ring
 /// while any of its work runs, or else the failed mark, at the trailing edge.
 struct ActionGroupLine: View {
@@ -416,8 +416,8 @@ struct ActionGroupLine: View {
             // One element however its words wrap.
             .accessibilityLabel(tally.failed > 0
                 ? Text(
-                    "^[\(tally.count) action](inflect: true), \(tally.failed) failed",
-                    comment: "VoiceOver label of an action group's count line when some of its actions failed. The variables are how many actions it holds and how many of them failed.")
+                    "^[\(tally.count) step](inflect: true), \(tally.failed) failed",
+                    comment: "VoiceOver label of a step group's count line when some of its steps failed. The variables are how many steps it holds and how many of them failed.")
                 : Self.count(tally))
             .accessibilityValue(foldedValue(isOpen))
             .accessibilityIdentifier("transcript.actionGroup")
@@ -431,11 +431,11 @@ struct ActionGroupLine: View {
         return tally.failed > 0 ? .failed : nil
     }
 
-    /// How many actions the stretch holds.
+    /// How many steps the stretch holds.
     static func count(_ tally: ActionTally) -> Text {
         Text(
-            "^[\(tally.count) action](inflect: true)",
-            comment: "An action group's count line in the transcript: how many actions the agent took between two things it said.")
+            "^[\(tally.count) step](inflect: true)",
+            comment: "A step group's count line in the transcript: how many steps the agent took between two things it said.")
     }
 
     /// How many of them failed, when any did.
@@ -443,12 +443,12 @@ struct ActionGroupLine: View {
         guard tally.failed > 0 else { return nil }
         return Text(
             "\(tally.failed) failed",
-            comment: "An action group's count line in the transcript: how many of its actions failed. The variable is that number.")
+            comment: "A step group's count line in the transcript: how many of its steps failed. The variable is that number.")
     }
 }
 
 /// The words of a row that folds, with the chevron that says whether it is
-/// open after them: "3 actions", "Goal restated", a call's intent. In
+/// open after them: "3 steps", "Goal restated", a call's intent. In
 /// secondary ink; `style` says whose words they are.
 ///
 /// At ordinary text sizes a folded row is one line. Words too long for it

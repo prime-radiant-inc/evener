@@ -51,8 +51,8 @@ red octagon glyph without a tinted fill (see [Buttons](#buttons)).
   waiting on the person; also the floating button that opens the next of
   them in the chosen order.
 - **Filter strip:** the row under the Board's masthead holding the status
-  filters All, Needs you, Working, Waiting and Idle, with counts in each
-  label. It replaces the jump strip that boards 16–27 drew.
+  filters All, Needs you, Working, Waiting and Idle, with counts above each
+  label. The tabs fill each row. They replace the jump strip that boards 16–27 drew.
 - **Turn:** the agent's work in answer to one message or wake, from its
   start to its end.
 - **Stretch:** a run of work with no other visible item in between.
@@ -911,7 +911,7 @@ the type. What changes is layout.
   ends in an ellipsis.
 - A card's state line holds only the mark and the state word; the project
   and age move to a line under the reason.
-- The Board's filter strip wraps (or scrolls without hiding any filter),
+- The Board's filter strip wraps and fills each row,
   so All, Needs you, Working, Waiting and Idle all stay visible and
   tappable at 44 pt and the final row stays reachable. The old jump strip's
   Sections menu (boards 21 and 27) is superseded.

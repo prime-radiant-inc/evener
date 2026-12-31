@@ -415,6 +415,9 @@ final class BoardTests: EvenerUITestCase {
     }
 
     private func checkFilterTargets() {
+        let masthead = waitFor("board.title").frame.union(waitFor("board.liveOrder").frame)
+        XCTAssertEqual(waitFor("board.filter.all").frame.minX, masthead.minX, accuracy: 1)
+        XCTAssertEqual(waitFor("board.filter.idle").frame.maxX, masthead.maxX, accuracy: 1)
         for status in ["all", "needsYou", "working", "waiting", "idle"] {
             let filter = waitFor("board.filter.\(status)")
             filter.scrollIntoView(in: app)
