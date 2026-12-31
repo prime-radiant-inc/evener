@@ -4,6 +4,7 @@ import {
   bindAttachedFilePath,
   bindFilePath,
   bindScratchPath,
+  cwdRelative,
   DOC_FILE_MAX_BYTES,
   type DocFileContent,
   type DocFileErrorKind,
@@ -13,9 +14,11 @@ import {
   docImageReadURL,
   type FileReference,
   rebindFileReference,
+  resolveFileLink,
+  type ServedRoots,
 } from "@evener/appwire-client/docContent";
 import Upload from "lucide-react/icons/upload";
-import { type ReactNode, useId, useLayoutEffect, useState } from "react";
+import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
 import { iPhoneHost, tellIPhoneHost } from "../../shell/iPhoneHost";
 import { PanelControls } from "../../shell/PanelControls";
 import type { PaneProps } from "../../shell/paneRegistry";
@@ -45,7 +48,7 @@ import { SnapshotPane } from "../session/transcript/tools/displayHtml";
 import { browserDocPort } from "./browserDocPort";
 import { filenameOf, formatDocBytes, isMarkdownPath } from "./docFile";
 import styles from "./docpane.module.css";
-import type { DocPaneParams, DocParams } from "./openDoc";
+import { type DocPaneParams, type DocParams, openDocBeside } from "./openDoc";
 import { useDocumentRead } from "./useDocumentRead";
 
 const CLASS = {
@@ -188,7 +191,12 @@ function DocActions({
 
 type DocFileViewProps = {
   content: DocFileContent;
-  path: string;
+  reference: FileReference;
+  session: string;
+  sourcePaneId: string;
+  cwd?: string;
+  artifactsDir?: string;
+  scratchDir?: string;
   reload: () => void;
   downloadURL: string;
   remote: boolean;
@@ -196,12 +204,101 @@ type DocFileViewProps = {
   onDownloadError?: (message: string | undefined) => void;
 };
 
-function DocFileView({ reload, content, path, downloadURL, remote, expectedSha, onDownloadError }: DocFileViewProps) {
+// Rendered Markdown links resolve against the open document's directory, then
+// bind through the served-root rules transcript file links use. Only primary
+// clicks on resolved local files become document opens; web and custom links
+// keep their own browser destinations.
+const LINK_SCHEME = /^[a-z][a-z\d+.-]*:/i;
+const LOCATION_SUFFIX = /:\d+(?::\d+)?$/u;
+
+function documentDirectory(readTarget: string): string {
+  const separator = readTarget.lastIndexOf("/");
+  return separator <= 0 ? "/" : readTarget.slice(0, separator);
+}
+
+function resolveDocumentRelativePath(readTarget: string, pathname: string): string {
+  const segments = documentDirectory(readTarget).split("/").filter(Boolean);
+  for (const segment of pathname.split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") {
+      segments.pop();
+      continue;
+    }
+    segments.push(segment);
+  }
+  return `/${segments.join("/")}`;
+}
+
+function resolveDocumentLink(
+  href: string,
+  reference: FileReference,
+  cwd: string,
+  served: ServedRoots,
+): FileReference | undefined {
+  if (href === "" || href.startsWith("//") || href.startsWith("#") || href.startsWith("?")) return undefined;
+  if (LINK_SCHEME.test(href) || href.startsWith("/")) return resolveFileLink(href, cwd, served);
+  const metadataStart = href.search(/[?#]/u);
+  const pathname = (metadataStart === -1 ? href : href.slice(0, metadataStart)).replace(LOCATION_SUFFIX, "");
+  if (pathname === "" || pathname.endsWith("/") || /(?:^|\/)(?:\.|\.\.)$/u.test(pathname)) return undefined;
+  const absolute = resolveDocumentRelativePath(reference.readTarget, pathname);
+  if (reference.root === undefined && reference.provenance === "relative") {
+    const relative = cwdRelative(absolute, cwd);
+    if (relative !== undefined) return resolveFileLink(relative, cwd, served);
+  }
+  return resolveFileLink(absolute, cwd, served);
+}
+
+function DocFileView({
+  reload,
+  content,
+  reference,
+  session,
+  sourcePaneId,
+  cwd,
+  artifactsDir,
+  scratchDir,
+  downloadURL,
+  remote,
+  expectedSha,
+  onDownloadError,
+}: DocFileViewProps) {
   // Rendered | Raw belongs to a format this pane renders as prose. The mode is
   // local to this document view, so a different file starts rendered while a
   // same-file refresh keeps the reader's choice.
   const [view, setView] = useState<DocView>("rendered");
+  const path = reference.path;
   const markdown = !content.binary && isMarkdownPath(path);
+  const renderedMarkdown = markdown && view === "rendered";
+  const markdownHost = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!renderedMarkdown) return;
+    const host = markdownHost.current;
+    if (host === null) return;
+    const handleClick = (event: MouseEvent) => {
+      if (
+        cwd === undefined ||
+        cwd === "" ||
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        event.altKey
+      )
+        return;
+      const anchor = (event.target as Element | null)?.closest?.("a[href]");
+      if (!anchor) return;
+      const target = resolveDocumentLink(anchor.getAttribute("href") ?? "", reference, cwd, {
+        artifactsDir,
+        scratchDir,
+      });
+      if (target === undefined) return;
+      event.preventDefault();
+      openDocBeside({ session, reference: target, sourcePaneId });
+    };
+    host.addEventListener("click", handleClick);
+    return () => host.removeEventListener("click", handleClick);
+  }, [renderedMarkdown, cwd, reference, session, sourcePaneId, artifactsDir, scratchDir]);
   return (
     <>
       <DocActions
@@ -231,8 +328,8 @@ function DocFileView({ reload, content, path, downloadURL, remote, expectedSha, 
           title="Binary file not shown"
           hint={`${filenameOf(path)} (${formatDocBytes(content.totalBytes ?? content.sizeBytes)})`}
         />
-      ) : markdown && view === "rendered" ? (
-        <div className={CLASS.markdown}>
+      ) : renderedMarkdown ? (
+        <div ref={markdownHost} className={CLASS.markdown}>
           <Markdown source={content.text} />
         </div>
       ) : (
@@ -268,7 +365,17 @@ function BoundDocument({
   reference,
   reopen,
   visible,
-}: PaneProps<DocParams> & { reference: FileReference; reopen: number; visible: boolean }) {
+  cwd,
+  artifactsDir,
+  scratchDir,
+}: PaneProps<DocParams> & {
+  reference: FileReference;
+  reopen: number;
+  visible: boolean;
+  cwd?: string;
+  artifactsDir?: string;
+  scratchDir?: string;
+}) {
   const read = useDocumentRead(params.session, reference, reopen, visible, browserDocPort, true);
   const [downloadError, setDownloadError] = useState<string | undefined>(undefined);
   const hasContent = read.content !== undefined || read.imageGeneration !== undefined;
@@ -304,7 +411,12 @@ function BoundDocument({
       <DocFileView
         reload={read.reload}
         content={read.content}
-        path={reference.path}
+        reference={reference}
+        session={params.session}
+        sourcePaneId={paneId}
+        cwd={cwd}
+        artifactsDir={artifactsDir}
+        scratchDir={scratchDir}
         downloadURL={downloadURL}
         remote={!local}
         expectedSha={reference.expectedSha}
@@ -502,6 +614,9 @@ function FileDocPane({ params, paneId, focused }: PaneProps<DocParams>) {
       reference={reference}
       reopen={retained?.reopen ?? 0}
       visible={visible}
+      cwd={cwd}
+      artifactsDir={artifactsDir}
+      scratchDir={scratchDir}
     />
   );
 }

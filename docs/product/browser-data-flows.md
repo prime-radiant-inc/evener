@@ -605,7 +605,10 @@ for the background queue.
   resolves the path against session roots. [Same-origin HTTP](../../cmd/evener-hub/doc_serve.go)
   serves a capped preview or whole download at `/doc/file` and inline images
   at `/doc/image`. The pane renders Markdown or text locally. Reopening or
-  reloading can issue another read. A visible mutable text file is checked
+  reloading can issue another read. Local links in rendered Markdown resolve
+  against the open document's directory and use the same session-root checks
+  and [document opener](../../cmd/evener-hub/frontend/src/panes/doc/openDoc.ts);
+  web links keep their destinations. A visible mutable text file is checked
   every three seconds while its pane and owning window are visible. If a
   previously readable file briefly disappears, the pane keeps its last copy
   and checks again on the same schedule until the file returns. Moving

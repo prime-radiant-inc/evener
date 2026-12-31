@@ -276,6 +276,93 @@ test("raw HTML is neutralized", async () => {
   await screen.findByText(/before/);
   expect(container.querySelector("img")).toBeNull();
 });
+function clickObservingPrevented(link: HTMLElement, init?: MouseEventInit): boolean {
+  let prevented = true;
+  document.addEventListener(
+    "click",
+    (event) => {
+      prevented = event.defaultPrevented;
+      event.preventDefault(); // Observe ordinary navigation without asking jsdom to navigate.
+    },
+    { once: true },
+  );
+  fireEvent.click(link, init);
+  return prevented;
+}
+test.each([remoteRef, "local:034MXwo6BpPH0QQCgdICSf"])(
+  "rendered Markdown links use the open document's %s host and directory",
+  async (sessionRef) => {
+    ref = sessionRef;
+    respond(
+      [
+        "[Sibling](notes.md)",
+        "[Ranking](../ranking.md)",
+        "[Report](file:///work/a/reports/report.txt)",
+        "[Escape](../../outside.md)",
+        "[Outside root](file:///etc/passwd)",
+        "[Web](https://example.com/reports/notes.md)",
+        "[Protocol relative](//example.com/reports/notes.md)",
+        "[Job](job:job_123)",
+      ].join("\n\n"),
+    );
+    const { sourcePaneId } = renderDoc("reports/README.md");
+    const openedDoc = (path: string) =>
+      workspaceStore
+        .getState()
+        .panes.find(
+          (pane) =>
+            pane.type === "doc" &&
+            (pane.params as Partial<DocParams>).session === sessionRef &&
+            (pane.params as Partial<DocParams>).path === path,
+        );
+
+    expect(clickObservingPrevented(await screen.findByRole("link", { name: "Sibling" }))).toBe(true);
+    const sibling = openedDoc("reports/notes.md");
+    expect(sibling).toMatchObject({
+      params: { session: sessionRef, path: "reports/notes.md", kind: "file" },
+      slot: "secondary",
+    });
+    expect(sibling && documentPaneState(sibling)).toMatchObject({
+      reference: { cwd: "/work/a", path: "reports/notes.md", readTarget: "/work/a/reports/notes.md" },
+      origin: { id: sourcePaneId, params: { ref: sessionRef } },
+    });
+
+    expect(clickObservingPrevented(screen.getByRole("link", { name: "Ranking" }))).toBe(true);
+    const ranking = openedDoc("ranking.md");
+    expect(ranking && documentPaneState(ranking)?.reference).toMatchObject({
+      cwd: "/work/a",
+      path: "ranking.md",
+      readTarget: "/work/a/ranking.md",
+    });
+
+    expect(clickObservingPrevented(screen.getByRole("link", { name: "Report" }))).toBe(true);
+    const report = openedDoc("reports/report.txt");
+    expect(report && documentPaneState(report)?.reference).toMatchObject({
+      cwd: "/work/a",
+      path: "reports/report.txt",
+      readTarget: "/work/a/reports/report.txt",
+    });
+
+    const panesBefore = workspaceStore.getState().panes;
+    expect(panesBefore.filter((pane) => pane.type === "doc")).toHaveLength(4);
+    expect(clickObservingPrevented(screen.getByRole("link", { name: "Sibling" }), { ctrlKey: true })).toBe(false);
+    expect(workspaceStore.getState().panes).toBe(panesBefore);
+    expect(clickObservingPrevented(screen.getByRole("link", { name: "Escape" }))).toBe(false);
+    expect(clickObservingPrevented(screen.getByRole("link", { name: "Outside root" }))).toBe(false);
+    const web = screen.getByRole("link", { name: "Web" });
+    expect(web.getAttribute("href")).toBe("https://example.com/reports/notes.md");
+    expect(web.getAttribute("target")).toBe("_blank");
+    expect(clickObservingPrevented(web)).toBe(false);
+    const protocolRelative = screen.getByRole("link", { name: "Protocol relative" });
+    expect(protocolRelative.getAttribute("href")).toBe("//example.com/reports/notes.md");
+    expect(clickObservingPrevented(protocolRelative)).toBe(false);
+
+    const job = screen.getByText("Job");
+    expect(screen.queryByRole("link", { name: "Job" })).toBeNull();
+    fireEvent.click(job);
+    expect(workspaceStore.getState().panes).toBe(panesBefore);
+  },
+);
 test("binary file preserves filename and human size notice", async () => {
   respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
   renderDoc("out/blob.bin");
