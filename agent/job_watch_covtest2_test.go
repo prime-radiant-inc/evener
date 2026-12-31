@@ -224,8 +224,13 @@ func TestCovPruneWatchedTargetWatchesLocked(t *testing.T) {
 	}
 
 	// job_target2 should still be in watches.
-	key2 := watchKey{VisibleSessionID: jm.sessionID, Target: "job_target2"}
-	if jm.watches[key2] == nil {
+	found := false
+	for _, row := range jm.watchStatusSnapshots() {
+		if row.cfg.Target == "job_target2" {
+			found = true
+		}
+	}
+	if !found {
 		t.Fatal("job_target2 watch should still be in watches")
 	}
 }
@@ -251,9 +256,9 @@ func TestCovInspectWatchByID(t *testing.T) {
 	})
 	// Find its watchID.
 	var watchID string
-	for _, cfg := range jm.watches {
-		if cfg != nil && cfg.target == "job_inspect" {
-			watchID = cfg.watchID
+	for _, row := range jm.watchStatusSnapshots() {
+		if row.cfg.Target == "job_inspect" {
+			watchID = row.cfg.ID
 			break
 		}
 	}

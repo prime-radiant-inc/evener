@@ -245,9 +245,7 @@ func watchdel_sessionFlow(t *testing.T, data []byte) {
 	}
 
 	appendOutput := func(prefix string) {
-		jm.mu.Lock()
-		run := jm.running[rec.JobID]
-		jm.mu.Unlock()
+		run, _, _ := jm.recordForRead(rec.JobID)
 		if run == nil {
 			t.Fatalf("watchdel: running shell %s disappeared before output", rec.JobID)
 		}
@@ -461,11 +459,9 @@ func watchdel_checkSessionState(t *testing.T, jm *jobManager, terminal map[strin
 
 func watchdel_checkNoLiveWatchForTerminal(t *testing.T, jm *jobManager, jobID string) {
 	t.Helper()
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	for _, cfg := range jm.watches {
-		if cfg != nil && cfg.target == jobID {
-			t.Fatalf("watchdel: terminal job %q retains live watch %q", jobID, cfg.watchID)
+	for _, row := range jm.watchStatusSnapshots() {
+		if row.cfg.Target == jobID {
+			t.Fatalf("watchdel: terminal job %q retains live watch %q", jobID, row.cfg.ID)
 		}
 	}
 }
@@ -555,14 +551,10 @@ func watchdel_driveRecordPending(t *testing.T, r *watchdel_reader, jm *jobManage
 // --- clearWatchByIDMatching driver ---
 
 func watchdel_driveClearByID(t *testing.T, r *watchdel_reader, jm *jobManager) {
-	jm.mu.Lock()
 	ids := []string{"wch_missing", ""}
-	for _, c := range jm.watches {
-		if c != nil {
-			ids = append(ids, c.watchID)
-		}
+	for _, row := range jm.watchStatusSnapshots() {
+		ids = append(ids, row.cfg.ID)
 	}
-	jm.mu.Unlock()
 	wid := ids[r.intn(len(ids))]
 	var allow func(*watchConfig) bool
 	switch r.intn(3) {

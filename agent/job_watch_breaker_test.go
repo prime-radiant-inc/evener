@@ -18,9 +18,7 @@ func TestWatchSendDeliveredLockedFlipsOnSettle(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 
-	jm.mu.Lock()
-	pre := jm.watchSendDeliveredLocked("wd_1")
-	jm.mu.Unlock()
+	pre := jm.watchSendDelivered("wd_1")
 	if pre {
 		t.Fatal("watchSendDeliveredLocked(\"wd_1\") = true before settle, want false")
 	}
@@ -34,10 +32,8 @@ func TestWatchSendDeliveredLockedFlipsOnSettle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	jm.mu.Lock()
-	post := jm.watchSendDeliveredLocked("wd_1")
-	unknown := jm.watchSendDeliveredLocked("wd_missing")
-	jm.mu.Unlock()
+	post := jm.watchSendDelivered("wd_1")
+	unknown := jm.watchSendDelivered("wd_missing")
 	if !post {
 		t.Fatal("watchSendDeliveredLocked(\"wd_1\") = false after settle, want true")
 	}

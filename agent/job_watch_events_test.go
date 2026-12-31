@@ -324,7 +324,8 @@ func TestOutputMatchWatchFiresOnAppendedBytes(t *testing.T) {
 	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "(?i)ready"}); err != nil {
 		t.Fatalf("configure: %v", err)
 	}
-	if _, err := jm.appendJobOutput(rec.JobID, jm.running[rec.JobID].output, []byte("booting\nserver READY\n")); err != nil {
+	run, _, _ := jm.recordForRead(rec.JobID)
+	if _, err := jm.appendJobOutput(rec.JobID, run.output, []byte("booting\nserver READY\n")); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 
@@ -393,7 +394,8 @@ func TestOutputMatchEndToEndOffsetThreadsFromStore(t *testing.T) {
 	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	output := jm.running[rec.JobID].output
+	run, _, _ := jm.recordForRead(rec.JobID)
+	output := run.output
 
 	// Pre-watch output: 100 lifetime bytes the matcher never sees. appendJobOutput
 	// feeds only installed watches, and none exists yet, so the store advances while
@@ -495,7 +497,8 @@ func TestAttachScanFiresOnceForAlreadyPrintedToken(t *testing.T) {
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	// Three matching lines retained BEFORE the watch is configured. No watch exists,
 	// so appendJobOutput advances the store but fires nothing.
-	if _, err := jm.appendJobOutput(rec.JobID, jm.running[rec.JobID].output, []byte("ready\nready\nready\n")); err != nil {
+	run, _, _ := jm.recordForRead(rec.JobID)
+	if _, err := jm.appendJobOutput(rec.JobID, run.output, []byte("ready\nready\nready\n")); err != nil {
 		t.Fatalf("pre-watch append: %v", err)
 	}
 	if len(notified) != 0 {
@@ -527,7 +530,8 @@ func TestAttachScanSendArmFiresOnce(t *testing.T) {
 	jm.enqueue = func(delivery.JobNotification) {}
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	if _, err := jm.appendJobOutput(rec.JobID, jm.running[rec.JobID].output, []byte("ready one\nready two\nready three\n")); err != nil {
+	run, _, _ := jm.recordForRead(rec.JobID)
+	if _, err := jm.appendJobOutput(rec.JobID, run.output, []byte("ready one\nready two\nready three\n")); err != nil {
 		t.Fatalf("pre-watch append: %v", err)
 	}
 
@@ -543,17 +547,12 @@ func TestAttachScanSendArmFiresOnce(t *testing.T) {
 		t.Fatal("create result must report fired=true for a sidecar attach-scan match")
 	}
 
-	jm.mu.Lock()
-	cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: watch.Caller}]
-	var pendingCount int
+	pending := jm.pendingWatchSendDeliveries()
+	pendingCount := len(pending)
 	var lastReason string
-	if cfg != nil {
-		pendingCount = len(cfg.pending)
-		for _, state := range cfg.pending {
-			lastReason = state.TriggerReason
-		}
+	for _, delivery := range pending {
+		lastReason = delivery.state.TriggerReason
 	}
-	jm.mu.Unlock()
 	if pendingCount != 1 {
 		t.Fatalf("attach scan must record exactly one pending send; got %d", pendingCount)
 	}
@@ -575,7 +574,8 @@ func TestAttachScanTokenStraddlingBoundaryFiresOnce(t *testing.T) {
 	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	output := jm.running[rec.JobID].output
+	run, _, _ := jm.recordForRead(rec.JobID)
+	output := run.output
 	// Partial token with no newline retained before attach.
 	if _, err := jm.appendJobOutput(rec.JobID, output, []byte("rea")); err != nil {
 		t.Fatalf("partial append: %v", err)
@@ -618,7 +618,8 @@ func TestAttachScanNoMatchThenLiveFires(t *testing.T) {
 	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	output := jm.running[rec.JobID].output
+	run, _, _ := jm.recordForRead(rec.JobID)
+	output := run.output
 
 	res, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "(?i)ready"})
 	if err != nil {
@@ -649,7 +650,8 @@ func TestAttachScanIdempotentReinstallDoesNotRefire(t *testing.T) {
 	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	if _, err := jm.appendJobOutput(rec.JobID, jm.running[rec.JobID].output, []byte("ready\n")); err != nil {
+	run, _, _ := jm.recordForRead(rec.JobID)
+	if _, err := jm.appendJobOutput(rec.JobID, run.output, []byte("ready\n")); err != nil {
 		t.Fatalf("pre-watch append: %v", err)
 	}
 
@@ -719,7 +721,8 @@ func TestConcreteWatchFlushesBeforeTerminalNotification(t *testing.T) {
 	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
 		t.Fatalf("configure: %v", err)
 	}
-	if _, err := jm.appendJobOutput(rec.JobID, jm.running[rec.JobID].output, []byte("server ready")); err != nil {
+	run, _, _ := jm.recordForRead(rec.JobID)
+	if _, err := jm.appendJobOutput(rec.JobID, run.output, []byte("server ready")); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 
@@ -1215,7 +1218,8 @@ func TestOutputMatchFiresInsideOneEnormousLine(t *testing.T) {
 	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "BUILD_DONE"}); err != nil {
 		t.Fatalf("configure: %v", err)
 	}
-	output := jm.running[rec.JobID].output
+	run, _, _ := jm.recordForRead(rec.JobID)
+	output := run.output
 	blob := strings.Repeat("=", 5000) + "BUILD_DONE" + strings.Repeat("=", 5000)
 	for off := 0; off < len(blob); off += 1024 {
 		end := min(off+1024, len(blob))
@@ -1271,7 +1275,8 @@ func TestOutputMatchFiresOnceAcrossAttachStreamAndTerminal(t *testing.T) {
 	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	output := jm.running[rec.JobID].output
+	run, _, _ := jm.recordForRead(rec.JobID)
+	output := run.output
 	// Pre-watch output holding the match, inside a line longer than the window
 	// and with no terminator — every trap at once.
 	if _, err := jm.appendJobOutput(rec.JobID, output, []byte(strings.Repeat("=", 5000)+"BUILD_DONE")); err != nil {
