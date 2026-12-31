@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/tool/repair"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -48,20 +49,26 @@ func drainRepairedEvents(sess *Session) <-chan []events.ToolCallRepairedData {
 	return out
 }
 
-// drainToolCallStartEvents collects ToolCallStart payloads from a session's
-// event stream until it closes (i.e. after sess.Close()).
-func drainToolCallStartEvents(sess *Session) <-chan []events.ToolCallStartData {
-	out := make(chan []events.ToolCallStartData, 1)
-	go func() {
-		var starts []events.ToolCallStartData
-		for ev := range sess.Events() {
-			if d, ok := ev.Data.(events.ToolCallStartData); ok {
-				starts = append(starts, d)
-			}
+// execWidgetCallForEvents registers a widget tool with params, runs call while
+// draining the session's event stream, and returns the result and ToolCallStart
+// payloads emitted before Close.
+func execWidgetCallForEvents(t *testing.T, params map[string]any, call llm.ToolCallData) (tool.ExecResult, []events.ToolCallStartData) {
+	t.Helper()
+	s := newSession(t)
+	s.stateDir = t.TempDir()
+	s.registerTool("widget", "does a thing", params, func(ctx context.Context, args any) (any, error) {
+		return "ok", nil
+	})
+	collect := drainEvents(s)
+	res := s.execTool(context.Background(), call, "")
+	s.Close()
+	var starts []events.ToolCallStartData
+	for _, ev := range collect() {
+		if d, ok := ev.Data.(events.ToolCallStartData); ok {
+			starts = append(starts, d)
 		}
-		out <- starts
-	}()
-	return out
+	}
+	return res, starts
 }
 
 // TestExecTool_RepairableMalformedArgsPreserveOriginalInEvents proves that when
@@ -73,10 +80,7 @@ func drainToolCallStartEvents(sess *Session) <-chan []events.ToolCallStartData {
 func TestExecTool_RepairableMalformedArgsPreserveOriginalInEvents(t *testing.T) {
 	t.Parallel()
 	const originalArgs = `{file_path: "/x", intent: "editing"}` // bare keys -- repairable
-	s := newSession(t)
-	s.stateDir = t.TempDir()
-
-	s.registerTool("widget", "does a thing", map[string]any{
+	res, starts := execWidgetCallForEvents(t, map[string]any{
 		"type":                 "object",
 		"additionalProperties": false,
 		"properties": map[string]any{
@@ -84,23 +88,14 @@ func TestExecTool_RepairableMalformedArgsPreserveOriginalInEvents(t *testing.T) 
 			"intent":    map[string]any{"type": "string"},
 		},
 		"required": []any{"file_path"},
-	}, func(ctx context.Context, args any) (any, error) {
-		return "ok", nil
-	})
-
-	startCh := drainToolCallStartEvents(s)
-
-	res := s.execTool(context.Background(), llm.ToolCallData{
+	}, llm.ToolCallData{
 		ID:        "call_repairable",
 		Name:      "widget",
 		Arguments: json.RawMessage(originalArgs),
-	}, "")
+	})
 	if res.IsError {
 		t.Fatalf("execTool failed: %s", res.FullOutput)
 	}
-	s.Close()
-
-	starts := <-startCh
 	if len(starts) != 1 {
 		t.Fatalf("got %d ToolCallStart events, want 1", len(starts))
 	}
@@ -123,10 +118,7 @@ func TestExecTool_InvalidJSONWithValidLeadingMemberHidesIntent(t *testing.T) {
 	// Missing comma between members: {"intent":"foo" "bar":"baz"}.
 	// json.Unmarshal stores "intent" then errors at the missing separator.
 	const originalArgs = `{"intent":"foo" "bar":"baz"}`
-	s := newSession(t)
-	s.stateDir = t.TempDir()
-
-	s.registerTool("widget", "does a thing", map[string]any{
+	_, starts := execWidgetCallForEvents(t, map[string]any{
 		"type":                 "object",
 		"additionalProperties": false,
 		"properties": map[string]any{
@@ -134,23 +126,13 @@ func TestExecTool_InvalidJSONWithValidLeadingMemberHidesIntent(t *testing.T) {
 			"bar":    map[string]any{"type": "string"},
 		},
 		"required": []any{"intent"},
-	}, func(ctx context.Context, args any) (any, error) {
-		return "ok", nil
-	})
-
-	startCh := drainToolCallStartEvents(s)
-
-	res := s.execTool(context.Background(), llm.ToolCallData{
+	}, llm.ToolCallData{
 		ID:        "call_invalid_leading",
 		Name:      "widget",
 		Arguments: json.RawMessage(originalArgs),
-	}, "")
+	})
 	// The call is correctly rejected (invalid JSON is not repairable), but
 	// execTool still emits a ToolCallStart event before the PrevalErr dispatch.
-	_ = res
-	s.Close()
-
-	starts := <-startCh
 	if len(starts) != 1 {
 		t.Fatalf("got %d ToolCallStart events, want 1", len(starts))
 	}
@@ -177,11 +159,7 @@ func TestExecTool_OversizedValidJSONSuppressesIntent(t *testing.T) {
 	// Valid JSON object but over the 2 MiB MaxToolArgumentBytes limit.
 	large := strings.Repeat("x", 2*1024*1024+10)
 	originalArgs := []byte(`{"intent":"a","bar":"` + large + `"}`)
-
-	s := newSession(t)
-	s.stateDir = t.TempDir()
-
-	s.registerTool("widget", "does a thing", map[string]any{
+	res, starts := execWidgetCallForEvents(t, map[string]any{
 		"type":                 "object",
 		"additionalProperties": false,
 		"properties": map[string]any{
@@ -189,24 +167,15 @@ func TestExecTool_OversizedValidJSONSuppressesIntent(t *testing.T) {
 			"bar":    map[string]any{"type": "string"},
 		},
 		"required": []any{"intent"},
-	}, func(ctx context.Context, args any) (any, error) {
-		return "ok", nil
-	})
-
-	startCh := drainToolCallStartEvents(s)
-
-	res := s.execTool(context.Background(), llm.ToolCallData{
+	}, llm.ToolCallData{
 		ID:        "call_oversized",
 		Name:      "widget",
 		Arguments: json.RawMessage(originalArgs),
-	}, "")
+	})
 	// Oversized bytes are rejected pre-validation; execTool returns an error result.
 	if !res.IsError {
 		t.Fatalf("expected oversized args to be rejected, got success: %s", res.FullOutput)
 	}
-	s.Close()
-
-	starts := <-startCh
 	if len(starts) != 1 {
 		t.Fatalf("got %d ToolCallStart events, want 1", len(starts))
 	}
@@ -236,11 +205,7 @@ func TestExecTool_ValidNoncanonicalArgsCanonicalizeLikeTranscript(t *testing.T) 
 	if wantCanonical == originalArgs {
 		t.Fatalf("fixture is already canonical; test cannot prove non-trivial canonicalization")
 	}
-
-	s := newSession(t)
-	s.stateDir = t.TempDir()
-
-	s.registerTool("widget", "does a thing", map[string]any{
+	res, starts := execWidgetCallForEvents(t, map[string]any{
 		"type":                 "object",
 		"additionalProperties": false,
 		"properties": map[string]any{
@@ -248,23 +213,14 @@ func TestExecTool_ValidNoncanonicalArgsCanonicalizeLikeTranscript(t *testing.T) 
 			"x":      map[string]any{"type": "number"},
 		},
 		"required": []any{"intent"},
-	}, func(ctx context.Context, args any) (any, error) {
-		return "ok", nil
-	})
-
-	startCh := drainToolCallStartEvents(s)
-
-	res := s.execTool(context.Background(), llm.ToolCallData{
+	}, llm.ToolCallData{
 		ID:        "call_noncanonical",
 		Name:      "widget",
 		Arguments: json.RawMessage(originalArgs),
-	}, "")
+	})
 	if res.IsError {
 		t.Fatalf("execTool failed: %s", res.FullOutput)
 	}
-	s.Close()
-
-	starts := <-startCh
 	if len(starts) != 1 {
 		t.Fatalf("got %d ToolCallStart events, want 1", len(starts))
 	}
@@ -273,22 +229,25 @@ func TestExecTool_ValidNoncanonicalArgsCanonicalizeLikeTranscript(t *testing.T) 
 	}
 }
 
-// TestSession_RepairsAliasedArgAndEmitsEvent drives a full ProcessInput round
-// where the fake model calls a custom tool using an off-distribution alias
-// ("path" instead of the declared "file_path"). execTool must heal the args
-// before dispatch (so the executor sees "file_path", not "path") and must
-// emit EventToolCallRepaired recording the change.
-func TestSession_RepairsAliasedArgAndEmitsEvent(t *testing.T) {
+// aliasedWidgetRepairTurn runs one ProcessInput round whose fake model calls a
+// custom widget with the aliased "path" argument and then communicates; it
+// returns the repaired-event payloads emitted before Close.
+func aliasedWidgetRepairTurn(t *testing.T, configure func(*Session), onCall func(any)) []events.ToolCallRepairedData {
+	t.Helper()
 	aliasedCall := llm.ToolCallData{ID: "call1", Name: "widget", Arguments: json.RawMessage(`{"path":"/x"}`)}
 	comm := communicateCall("c1", "done")
 	f := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(aliasedCall) }, func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(comm) })
 	sess := newSession(t, withAdapter(f))
 
-	var gotArgs map[string]any
 	sess.registerTool("widget", "does a thing", widgetSchema(), func(ctx context.Context, args any) (any, error) {
-		gotArgs, _ = args.(map[string]any)
+		if onCall != nil {
+			onCall(args)
+		}
 		return "done", nil
 	})
+	if configure != nil {
+		configure(sess)
+	}
 
 	repairedCh := drainRepairedEvents(sess)
 
@@ -298,7 +257,19 @@ func TestSession_RepairsAliasedArgAndEmitsEvent(t *testing.T) {
 		t.Fatalf("ProcessInput: %v", err)
 	}
 	sess.Close()
-	repaired := <-repairedCh
+	return <-repairedCh
+}
+
+// TestSession_RepairsAliasedArgAndEmitsEvent drives a full ProcessInput round
+// where the fake model calls a custom tool using an off-distribution alias
+// ("path" instead of the declared "file_path"). execTool must heal the args
+// before dispatch (so the executor sees "file_path", not "path") and must
+// emit EventToolCallRepaired recording the change.
+func TestSession_RepairsAliasedArgAndEmitsEvent(t *testing.T) {
+	var gotArgs map[string]any
+	repaired := aliasedWidgetRepairTurn(t, nil, func(args any) {
+		gotArgs, _ = args.(map[string]any)
+	})
 
 	if gotArgs == nil {
 		t.Fatal("tool executor never ran")
@@ -323,35 +294,19 @@ func TestSession_RepairsAliasedArgAndEmitsEvent(t *testing.T) {
 // block runs.
 func TestSession_RepairedThenDeniedCallStillEmitsRepairedEvent(t *testing.T) {
 	t.Parallel()
-	aliasedCall := llm.ToolCallData{ID: "call1", Name: "widget", Arguments: json.RawMessage(`{"path":"/x"}`)}
-	comm := communicateCall("c1", "done")
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(aliasedCall) }, func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(comm) })
-	sess := newSession(t, withAdapter(f))
-
 	var toolRan bool
-	sess.registerTool("widget", "does a thing", widgetSchema(), func(ctx context.Context, args any) (any, error) {
+	repaired := aliasedWidgetRepairTurn(t, func(sess *Session) {
+		runner := hooks.NewRunner(nil, "")
+		runner.Add(plugin.HookPreToolUse, plugin.RegisteredHook{
+			Matcher: "widget",
+			Type:    "command",
+			Command: `printf '%s' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"denied for test"}}'`,
+			Timeout: 5,
+		})
+		sess.hookRunner = runner
+	}, func(any) {
 		toolRan = true
-		return "done", nil
 	})
-
-	runner := hooks.NewRunner(nil, "")
-	runner.Add(plugin.HookPreToolUse, plugin.RegisteredHook{
-		Matcher: "widget",
-		Type:    "command",
-		Command: `printf '%s' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"denied for test"}}'`,
-		Timeout: 5,
-	})
-	sess.hookRunner = runner
-
-	repairedCh := drainRepairedEvents(sess)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if _, err := sess.ProcessInput(ctx, "call widget", nil); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-	sess.Close()
-	repaired := <-repairedCh
 
 	if toolRan {
 		t.Fatal("denied tool call must not execute")
@@ -410,21 +365,7 @@ func TestExecTool_RejectedCommunicateLiveVsReload(t *testing.T) {
 		StateDir:         t.TempDir(), // enables transcript persistence for reload
 	}))
 
-	// Drain all events the session emits; filter for EventCommunicate.
-	var commEvents []events.CommunicateData
-	var allEvents []events.SessionEvent
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for ev := range sess.Events() {
-			allEvents = append(allEvents, ev)
-			if ev.Kind == events.EventCommunicate {
-				if d, ok := ev.Data.(events.CommunicateData); ok {
-					commEvents = append(commEvents, d)
-				}
-			}
-		}
-	}()
+	collect := drainEvents(sess)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -432,7 +373,15 @@ func TestExecTool_RejectedCommunicateLiveVsReload(t *testing.T) {
 		t.Fatalf("ProcessInput: %v", err)
 	}
 	sess.Close()
-	<-done
+
+	var commEvents []events.CommunicateData
+	for _, ev := range collect() {
+		if ev.Kind == events.EventCommunicate {
+			if d, ok := ev.Data.(events.CommunicateData); ok {
+				commEvents = append(commEvents, d)
+			}
+		}
+	}
 
 	// (a) LIVE: no EventCommunicate for the rejected call. The recovered call
 	// (end_turn=true) DID deliver, so exactly one EventCommunicate is expected.

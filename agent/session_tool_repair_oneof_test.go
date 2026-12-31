@@ -8,10 +8,17 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/tool"
-	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/llm"
 )
+
+func delegateSandboxDefinition() llm.ToolDefinition {
+	return tool.DefDelegateWithSandbox([]string{"subagent"}, tool.DelegateSandboxSchema{
+		Available:   true,
+		Modes:       []string{"off", "read-only", "workspace-write", "restricted"},
+		SandboxEnum: []string{"off", "read-only", "read-only+nonet", "workspace-write", "workspace-write+nonet", "restricted", "restricted+nonet", "nonet"},
+	})
+}
 
 // The delegate sandbox schema now uses a single `sandbox` enum encoding both
 // mode and network (e.g. "read-only+nonet") instead of separate `sandbox` +
@@ -27,16 +34,11 @@ import (
 // prevalidation layer refuses it with guidance to use the sandbox enum.
 func TestPrepareToolCall_DelegateLegacySandboxNetRefused(t *testing.T) {
 	t.Parallel()
-	def := tool.DefDelegateWithSandbox([]string{"subagent"}, tool.DelegateSandboxSchema{
-		Available:   true,
-		Modes:       []string{"off", "read-only", "workspace-write", "restricted"},
-		SandboxEnum: []string{"off", "read-only", "read-only+nonet", "workspace-write", "workspace-write+nonet", "restricted", "restricted+nonet", "nonet"},
-	})
+	def := delegateSandboxDefinition()
 	reg := tool.NewRegistry()
 	if err := reg.Register(regTool(def)); err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	rt := reg.Get("delegate")
 
 	call := llm.ToolCallData{
 		ID:   "legacy-net",
@@ -44,7 +46,7 @@ func TestPrepareToolCall_DelegateLegacySandboxNetRefused(t *testing.T) {
 		Arguments: json.RawMessage(`{"prompt":"ping","agent_type":"subagent","isolation":"worktree",` +
 			`"sandbox":"off","sandbox_net":true,"reasoning_effort":"low","delegation_allowance":0}`),
 	}
-	res := toolexec.PrepareToolCall(call, rt, []string{"delegate"}, "delegate", "communicate", "")
+	res := prepareNamedCall(call, reg.Get("delegate"))
 	// sandbox_net is not a parameter on this surface: it must be refused with
 	// enum guidance, not silently dropped by repair.
 	if res.PrevalErr == "" {
@@ -60,11 +62,7 @@ func TestPrepareToolCall_DelegateLegacySandboxNetRefused(t *testing.T) {
 // Test: the schema has no oneOf constraint — sandbox_net is not a property.
 func TestDelegateSandboxSchemaNoOneOfOrSandboxNet(t *testing.T) {
 	t.Parallel()
-	def := tool.DefDelegateWithSandbox([]string{"subagent"}, tool.DelegateSandboxSchema{
-		Available:   true,
-		Modes:       []string{"off", "read-only", "workspace-write", "restricted"},
-		SandboxEnum: []string{"off", "read-only", "read-only+nonet", "workspace-write", "workspace-write+nonet", "restricted", "restricted+nonet", "nonet"},
-	})
+	def := delegateSandboxDefinition()
 	params := def.Parameters
 	if _, hasOneOf := params["oneOf"]; hasOneOf {
 		t.Fatal("schema still has a oneOf constraint")
@@ -86,6 +84,40 @@ func TestDelegateSandboxSchemaNoOneOfOrSandboxNet(t *testing.T) {
 		if !slices.Contains(enum, want) {
 			t.Fatalf("sandbox enum missing %q: %v", want, enum)
 		}
+	}
+}
+
+func TestExecTool_DelegateRejectsUnsupportedWaitWithoutStarting(t *testing.T) {
+	t.Parallel()
+	s := newSession(t)
+	s.stateDir = t.TempDir()
+
+	for _, tc := range []struct {
+		name string
+		args string
+	}{
+		{name: "max_wait_ms", args: `{"prompt":"must not start","max_wait_ms":1000}`},
+		{name: "block", args: `{"prompt":"must not start","block":true}`},
+		{name: "block_timeout_ms", args: `{"prompt":"must not start","block_timeout_ms":1000}`},
+		{name: "background", args: `{"prompt":"must not start","background":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(s.delegateController.Snapshot().rows)
+			res := s.execTool(context.Background(), llm.ToolCallData{
+				ID:        "delegate-unsupported-" + tc.name,
+				Name:      "delegate",
+				Arguments: json.RawMessage(tc.args),
+			}, "")
+			if !res.IsError {
+				t.Fatalf("delegate with unsupported %s succeeded: %s", tc.name, res.FullOutput)
+			}
+			if !strings.Contains(res.FullOutput, tc.name) {
+				t.Fatalf("delegate error omitted unsupported parameter %s: %s", tc.name, res.FullOutput)
+			}
+			if got := len(s.delegateController.Snapshot().rows); got != before {
+				t.Fatalf("invalid delegate call started %d delegate(s), want none", got-before)
+			}
+		})
 	}
 }
 
