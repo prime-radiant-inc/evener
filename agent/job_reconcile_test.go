@@ -135,9 +135,9 @@ func TestRestoredWatchInvalidationPublishesThroughManager(t *testing.T) {
 		sess := newSession(t, withStateDir(t.TempDir()))
 		jm := sess.jobManager
 		jm.watchesLostAtRestore = []*jobstore.WatchRecord{
-			{WatchID: "watch_one", Generation: "wg_one", Target: "job_lost", ReceiverSessionID: "S_RECEIVER"},
-			{WatchID: "watch_two", Generation: "wg_two", Target: "job_lost", ReceiverSessionID: "S_RECEIVER"},
-			{WatchID: "watch_three", Generation: "wg_three", Target: "job_lost"},
+			{WatchID: "watch_one", Generation: "wg_one", Target: "job_one", ReceiverSessionID: "S_RECEIVER"},
+			{WatchID: "watch_two", Generation: "wg_two", Target: "job_two", ReceiverSessionID: "S_RECEIVER"},
+			{WatchID: "watch_three", Generation: "wg_three", Target: "job_three"},
 		}
 		jm.publishRestoredWatchActivity()
 		var owners []string

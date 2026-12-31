@@ -2,12 +2,10 @@ package agent
 
 import (
 	"errors"
-	"os"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -44,7 +42,7 @@ func restoreWithInitFaultState(t *testing.T, stateDir string, deferSideEffects b
 	client := llm.NewClient()
 	client.Register(&fakeAdapter{name: "openai"})
 	meta := schema.SessionMeta{
-		ID:        "01JSESSIONINITFAULT000000001",
+		ID:        testOwnerSessionID,
 		ProfileID: "openai",
 		Model:     "gpt-5.2",
 		Config:    (SessionConfig{MaxSubagentDepth: 1}).toSnapshot(),
@@ -140,33 +138,21 @@ func TestRunDeferredRestoreSideEffects_NothingToSettleIsNoError(t *testing.T) {
 func TestRunDeferredRestoreSideEffects_PublishesRestoredWatchesBeforeReconcileError(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	const sessionID = "01JSESSIONINITFAULT000000001"
-	if err := os.MkdirAll(schema.SessionWorkDir(stateDir, sessionID)+"/jobs", 0o755); err != nil {
-		t.Fatal(err)
-	}
-	st, err := jobstore.OpenNoSync(schema.SessionWorkDir(stateDir, sessionID) + "/jobs.jsonl")
+	original, err := newJobManagerNoSync(stateDir, testOwnerSessionID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, watchID := range []string{"watch_one", "watch_two", "watch_three"} {
-		if err := st.Append(jobstore.Event{
-			Kind:    jobstore.EventWatchRegistered,
-			TS:      time.Unix(1, 0).UTC(),
-			WatchID: watchID,
-			Watch: &jobstore.WatchEvent{
-				Generation:       "wg_" + watchID,
-				OwnerSessionID:   sessionID,
-				VisibleSessionID: sessionID,
-				Target:           "job_lost",
-				ConfigHash:       "hash_" + watchID,
-			},
-		}); err != nil {
+	freezeClock(original)
+	for range 3 {
+		rec, err := original.createShell(createShellOpts{Command: "go test ./..."})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := original.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "FAIL"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
+	crashJobManager(t, original)
 	var sess *Session
 	var atReconcile []string
 	injected := errors.New("injected reconcile_lost_jobs")
@@ -187,8 +173,8 @@ func TestRunDeferredRestoreSideEffects_PublishesRestoredWatchesBeforeReconcileEr
 	if err := sess.runDeferredRestoreSideEffects(); !errors.Is(err, injected) {
 		t.Fatalf("deferred side effects = %v, want the injected fault", err)
 	}
-	if len(atReconcile) != 1 || atReconcile[0] != sessionID {
-		t.Fatalf("watch invalidations at reconcile = %v, want one for %s published before the fault", atReconcile, sessionID)
+	if len(atReconcile) != 1 || atReconcile[0] != testOwnerSessionID {
+		t.Fatalf("watch invalidations at reconcile = %v, want one for %s published before the fault", atReconcile, testOwnerSessionID)
 	}
 	if remaining := drainSessionWatchInvalidations(sess); len(remaining) != 0 {
 		t.Fatalf("watch invalidations after the reconcile fault = %+v, want none beyond the publication at reconcile", remaining)

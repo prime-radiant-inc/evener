@@ -15,9 +15,8 @@ import (
 
 // TestDelegateShellRepairProducesWatchEndNoticeForFinishOnlyPrefix covers the
 // earliest torn-batch prefix: the terminal event survived but the batch's
-// notification and watch-clear records did not. A send watch must be cleared
-// with the cross-session end notice the live terminal path would have sent, not
-// dropped silently.
+// notification and watch-clear records did not. Repair must persist the
+// caller's end notice before clearing the watch.
 func TestDelegateShellRepairProducesWatchEndNoticeForFinishOnlyPrefix(t *testing.T) {
 	t.Parallel()
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
@@ -46,9 +45,9 @@ func TestDelegateShellRepairProducesWatchEndNoticeForFinishOnlyPrefix(t *testing
 				OwnerSessionID:   "child-dlg_target",
 				VisibleSessionID: "child-dlg_target",
 				Target:           "job-shell",
-				SendTo:           "receiver-session",
+				SendTo:           watch.Caller,
 				ConfigHash:       "hash",
-				Condition:        "terminal",
+				Condition:        "output_match",
 			},
 		},
 		jobstore.Event{
@@ -88,7 +87,7 @@ func TestDelegateShellRepairProducesWatchEndNoticeForFinishOnlyPrefix(t *testing
 	if watch := jobstore.FoldWatches(stored)["watch-shell"]; watch == nil || watch.Active || watch.EndReason != "auto_removed_terminal" {
 		t.Fatalf("terminal watch after repair = %#v, want cleared", watch)
 	}
-	// A second crash after the clear must leave a deliverable notice.
+	// A second crash after the clear must leave the pending frame on disk.
 	var notice *jobstore.WatchSendState
 	for _, event := range stored {
 		switch event.Kind {
@@ -109,7 +108,7 @@ func TestDelegateShellRepairProducesWatchEndNoticeForFinishOnlyPrefix(t *testing
 		WatchGeneration:         "watch-generation",
 		WatchTarget:             "job-shell",
 		ResolvedWatchedIdentity: "job-shell",
-		ResolvedSendTo:          "receiver-session",
+		ResolvedSendTo:          watch.Caller,
 	}
 	if notice == nil || notice.Key != wantKey || !notice.EndNotice || notice.DeliveryID == "" || notice.UpdateSeq != 1 ||
 		notice.TriggerIdentity != "job-shell" || notice.TriggerReason == "" || notice.Frame == "" {
