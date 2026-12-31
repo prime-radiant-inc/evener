@@ -18,6 +18,13 @@ import (
 // working there.
 func projectsNavigation(t *testing.T, repositories map[string]string) *NavigationService {
 	t.Helper()
+	return newTestNavigationService(t, projectsNavigationSource(t, repositories))
+}
+
+// projectsNavigationSource is the source projectsNavigation builds from, so
+// a test can fail or change a running service's next read.
+func projectsNavigationSource(t *testing.T, repositories map[string]string) *testNavigationSource {
+	t.Helper()
 	source := newTestNavigationSource(peerEpoch)
 	rows := make([]hubcore.TreeProject, 0, len(repositories))
 	for dir, repository := range repositories {
@@ -27,7 +34,7 @@ func projectsNavigation(t *testing.T, repositories map[string]string) *Navigatio
 		})
 	}
 	source.inputs.Tree = hubcore.Tree{Projects: rows}
-	return newTestNavigationService(t, source)
+	return source
 }
 
 // projectRosterHub is a hub whose tree holds one own project row per directory

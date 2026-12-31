@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -270,21 +271,56 @@ func TestPeersKeepsProjectKeysWithoutATree(t *testing.T) {
 	caller.WorkingDir = shared
 	sibling := peerEntry(1, "sibling")
 	sibling.WorkingDir = shared
-	o := projectRosterHub(t, map[string]string{shared: "repo-one"}, caller, sibling)
-	o.navigation = nil
+	source := projectsNavigationSource(t, map[string]string{shared: "repo-one"})
+	o := peerOperations(t, caller, sibling)
+	o.navigation = newTestNavigationService(t, source)
 	key := resolvedProject(t, shared).ID
+	// failRead fails the source's next capture at a new revision, so the
+	// running service rebuilds and reads that failure.
+	failRead := func(err error) {
+		source.mu.Lock()
+		defer source.mu.Unlock()
+		source.err = err
+		source.revision++
+	}
 
 	got := listPeers(t, o, appwire.SessionPeersRequest{})
+	if row := got.Peers[0]; row.Repository != "repo-one" || got.Scope == nil || *got.Scope != (appwire.SessionCallerScope{Repository: "repo-one"}) {
+		t.Fatalf("before the failure: rows %+v, scope %+v, want the repository in the row and the scope", got.Peers, got.Scope)
+	}
+
+	failRead(errors.New("capture failed"))
+	got = listPeers(t, o, appwire.SessionPeersRequest{})
 	want := appwire.SessionCallerScope{Directory: key, Host: appwire.LocalSourceID}
 	if got.Scope == nil || *got.Scope != want {
 		t.Fatalf("scope = %+v, want the caller's directory rung %+v without a tree", got.Scope, want)
 	}
-	if row := got.Peers[0]; len(got.Peers) != 1 || row.Ref != "local:sibling" || row.ProjectKey != key || row.InstanceID != "sibling" || row.CWD != shared || row.Repository != "" {
-		t.Fatalf("rows = %+v, want the sibling's project key, instance and directory and no repository", got.Peers)
+	if len(got.Peers) != 1 {
+		t.Fatalf("rows = %+v, want the sibling alone", got.Peers)
+	}
+	row := got.Peers[0]
+	if row.Ref != "local:sibling" || row.ProjectKey != key || row.InstanceID != "sibling" || row.CWD != shared {
+		t.Fatalf("row = %+v, want the sibling's project key, instance and directory", row)
+	}
+	// Repository has no rung to name without the tree, so it leaves the row
+	// and the scope entirely rather than answering with an empty value.
+	for name, wire := range map[string]any{"row": row, "scope": *got.Scope} {
+		raw, err := json.Marshal(wire)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, present := fields["repository"]; present {
+			t.Fatalf("%s = %+v carries a repository field without a tree", name, wire)
+		}
 	}
 
-	o.navigation = projectsNavigation(t, map[string]string{shared: "repo-one"})
-	if got := listPeers(t, o, appwire.SessionPeersRequest{}); got.Peers[0].Repository != "repo-one" || got.Scope == nil || got.Scope.Repository != "repo-one" {
+	failRead(nil)
+	got = listPeers(t, o, appwire.SessionPeersRequest{})
+	if got.Peers[0].Repository != "repo-one" || got.Scope == nil || *got.Scope != (appwire.SessionCallerScope{Repository: "repo-one"}) {
 		t.Fatalf("after a successful read: rows %+v, scope %+v, want the repository back", got.Peers, got.Scope)
 	}
 }
