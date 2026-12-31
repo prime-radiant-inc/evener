@@ -94,13 +94,6 @@ func runningJobByID(t *testing.T, jm *jobManager, jobID string) *runningJob {
 	return run
 }
 
-// journaledRecord reads a job's durable record. Unlike recordForRead it never
-// substitutes the live in-memory record, so it is the oracle for what a
-// test proved about the journal.
-func journaledRecord(jm *jobManager, jobID string) (*jobstore.JobRecord, error) {
-	return jm.store.LoadJob(jobID)
-}
-
 func loadStoredJobs(jm *jobManager) (map[string]*jobstore.JobRecord, error) {
 	return jm.store.Load()
 }
