@@ -155,7 +155,7 @@ func TestFatalDelegateAnnouncementWakesQuietRoot(t *testing.T) {
 
 	<-firstKick
 	select {
-	case recheck <- frozenTestTime:
+	case recheck <- agenttest.ClockStart():
 	case got := <-done:
 		held.release()
 		t.Fatalf("drain returned while a fatal delegate's terminal result was unannounced: output=%q err=%v", got.output, got.err)

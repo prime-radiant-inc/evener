@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
@@ -222,7 +223,7 @@ func assertJobManagerStartForwardFailure(t *testing.T, p jobManagerErrorProgram)
 func assertJobManagerLostRuntimeRecovery(t *testing.T, p jobManagerErrorProgram) (jobstore.Status, string, int64, int) {
 	t.Helper()
 	stateDir := t.TempDir()
-	jm, err := newJobManagerNoSync(stateDir, testOwnerSessionID, nil)
+	jm, err := newJobManagerNoSync(stateDir, jobtest.OwnerSessionID, nil)
 	if err != nil {
 		t.Fatalf("new recovery source: %v", err)
 	}
@@ -243,7 +244,7 @@ func assertJobManagerLostRuntimeRecovery(t *testing.T, p jobManagerErrorProgram)
 	}
 
 	var notifications []delivery.JobNotification
-	restarted, err := newJobManagerNoSync(stateDir, testOwnerSessionID, func(n delivery.JobNotification) {
+	restarted, err := newJobManagerNoSync(stateDir, jobtest.OwnerSessionID, func(n delivery.JobNotification) {
 		notifications = append(notifications, n)
 	})
 	if err != nil {

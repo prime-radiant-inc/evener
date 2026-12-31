@@ -3,6 +3,7 @@ package agent
 import (
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
@@ -40,7 +41,7 @@ func restartJobManager(t *testing.T, stateDir, sessionID string, enqueue func(de
 func TestRestartEndsWatchesRuntimeLostBeforeReconcileCanSeeThem(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	original, err := newJobManagerNoSync(stateDir, testOwnerSessionID, func(delivery.JobNotification) {})
+	original, err := newJobManagerNoSync(stateDir, jobtest.OwnerSessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("new job manager: %v", err)
 	}
@@ -55,7 +56,7 @@ func TestRestartEndsWatchesRuntimeLostBeforeReconcileCanSeeThem(t *testing.T) {
 	}
 	crashJobManager(t, original)
 
-	restarted := restartJobManager(t, stateDir, testOwnerSessionID, func(delivery.JobNotification) {})
+	restarted := restartJobManager(t, stateDir, jobtest.OwnerSessionID, func(delivery.JobNotification) {})
 	watches, err := restarted.store.LoadWatches()
 	if err != nil {
 		t.Fatalf("load watches: %v", err)
@@ -72,7 +73,7 @@ func TestRestartEndsWatchesRuntimeLostBeforeReconcileCanSeeThem(t *testing.T) {
 func TestRestartSendsSystemNotificationForNoSendWatch(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	original, err := newJobManagerNoSync(stateDir, testOwnerSessionID, func(delivery.JobNotification) {})
+	original, err := newJobManagerNoSync(stateDir, jobtest.OwnerSessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("new job manager: %v", err)
 	}
@@ -87,7 +88,7 @@ func TestRestartSendsSystemNotificationForNoSendWatch(t *testing.T) {
 	crashJobManager(t, original)
 
 	var notified []delivery.JobNotification
-	restarted := restartJobManager(t, stateDir, testOwnerSessionID, func(n delivery.JobNotification) { notified = append(notified, n) })
+	restarted := restartJobManager(t, stateDir, jobtest.OwnerSessionID, func(n delivery.JobNotification) { notified = append(notified, n) })
 	if notices := watchChannelNotices(notified); len(notices) != 1 || notices[0].Reason != callbackWatchesCancelledAtRestartMessage {
 		t.Errorf("watch-channel notices after restart = %+v, want one callback-cancellation system notification", notices)
 	}

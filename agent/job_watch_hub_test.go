@@ -14,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
@@ -959,7 +960,7 @@ func TestManagerWatchRebindAndDisable(t *testing.T) {
 
 func TestManagerWatchRuntimeRestartAfterEarlierDelivery(t *testing.T) {
 	stateDir := t.TempDir()
-	original, err := newJobManagerNoSync(stateDir, testOwnerSessionID, func(delivery.JobNotification) {})
+	original, err := newJobManagerNoSync(stateDir, jobtest.OwnerSessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -976,7 +977,7 @@ func TestManagerWatchRuntimeRestartAfterEarlierDelivery(t *testing.T) {
 		t.Fatal("earlier delivery was not durably pending before restart")
 	}
 	crashJobManager(t, original)
-	restarted := restartJobManager(t, stateDir, testOwnerSessionID, func(delivery.JobNotification) {})
+	restarted := restartJobManager(t, stateDir, jobtest.OwnerSessionID, func(delivery.JobNotification) {})
 	after := loadWatchSendRecord(t, restarted)
 	for key, send := range before.Pending {
 		if got := after.Pending[key]; got == nil || got.DeliveryID != send.DeliveryID {
@@ -1043,7 +1044,7 @@ func managerWatchActive(jm *jobManager, id string) bool {
 // Terminal delivery retries need an advancing clock.
 func newHubWatchManager(t *testing.T) *jobManager {
 	t.Helper()
-	jm, err := newJobManagerNoSync(t.TempDir(), testOwnerSessionID, func(delivery.JobNotification) {})
+	jm, err := newJobManagerNoSync(t.TempDir(), jobtest.OwnerSessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatal(err)
 	}

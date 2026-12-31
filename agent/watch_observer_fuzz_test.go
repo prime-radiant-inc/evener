@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
@@ -283,7 +284,7 @@ func FuzzWobsRestoreWatchSendPending(f *testing.F) {
 			_ = jmA.close()
 			_ = jmB.close()
 		})
-		base := frozenTestTime
+		base := agenttest.ClockStart()
 
 		// Draw the event plan once, replay it into both stores identically.
 		rA := &wobs_reader{data: data}

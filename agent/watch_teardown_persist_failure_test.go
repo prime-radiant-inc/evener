@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
@@ -14,7 +16,7 @@ import (
 // after the store recovers has to complete the teardown.
 
 func teardownFailureConfig(id, target, sendTo string) (watchKey, *watchConfig) {
-	key := watchKey{VisibleSessionID: testOwnerSessionID, Target: target, SendTo: sendTo}
+	key := watchKey{VisibleSessionID: jobtest.OwnerSessionID, Target: target, SendTo: sendTo}
 	cfg := &watchConfig{
 		watchID:          id,
 		sourcePublic:     "self",
@@ -22,7 +24,7 @@ func teardownFailureConfig(id, target, sendTo string) (watchKey, *watchConfig) {
 		send:             &watch.Send{To: sendTo},
 		generation:       "gen-" + id,
 		outputMatch:      "ready",
-		createdAt:        frozenTestTime,
+		createdAt:        agenttest.ClockStart(),
 		pending:          make(map[jobstore.WatchSendKey]*jobstore.WatchSendState),
 		settledUpdateSeq: make(map[jobstore.WatchSendKey]uint64),
 	}
@@ -34,8 +36,8 @@ func addTeardownFailurePending(cfg *watchConfig, wsKey jobstore.WatchSendKey, se
 		Key:        wsKey,
 		DeliveryID: "delivery-" + cfg.watchID + string(rune('0'+seq)),
 		UpdateSeq:  seq,
-		CreatedAt:  frozenTestTime,
-		UpdatedAt:  frozenTestTime,
+		CreatedAt:  agenttest.ClockStart(),
+		UpdatedAt:  agenttest.ClockStart(),
 	}
 	cfg.pendingOrder = append(cfg.pendingOrder, wsKey)
 }

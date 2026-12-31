@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
 )
@@ -29,8 +30,8 @@ func FuzzJobtoolsContractProgram(f *testing.F) {
 		freezeClock(s.jobManager)
 
 		jobID := "job_contract"
-		started := frozenTestTime.Add(-2 * time.Second)
-		ended := frozenTestTime.Add(-time.Second)
+		started := agenttest.ClockStart().Add(-2 * time.Second)
+		ended := agenttest.ClockStart().Add(-time.Second)
 		exitCode := r.intn(4)
 		if err := s.jobManager.appendEvents([]jobstore.Event{
 			{

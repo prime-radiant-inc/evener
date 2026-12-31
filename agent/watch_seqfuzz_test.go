@@ -12,6 +12,7 @@ import (
 	"pgregory.net/rapid"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
@@ -225,7 +226,7 @@ type ws_harness struct {
 	installedSnapshot []string
 }
 
-const ws_sessionID = testOwnerSessionID
+const ws_sessionID = jobtest.OwnerSessionID
 
 func ws_newHarness(t *testing.T, rt *rapid.T) *ws_harness {
 	t.Helper()

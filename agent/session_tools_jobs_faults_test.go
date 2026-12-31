@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
@@ -94,7 +95,7 @@ func TestRegisterJobToolsReturnsTheFirstRegistrationFault(t *testing.T) {
 func TestJobStopWhoseWaitEndsBeforeTheJobFinishesIsPending(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
-	journalJob(t, s.jobManager, "job_slow", s.ID(), "", frozenTestTime)
+	journalJob(t, s.jobManager, "job_slow", s.ID(), "", agenttest.ClockStart())
 	signals := runLiveJob(s.jobManager, "job_slow", "")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -157,7 +158,7 @@ func TestJobToolResultLimitsRaiseTooSmallRegisteredLimits(t *testing.T) {
 func TestJobStatusRefusesAResultLargerThanItsLimit(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
-	journalJob(t, s.jobManager, "job_status_size", s.ID(), "", frozenTestTime)
+	journalJob(t, s.jobManager, "job_status_size", s.ID(), "", agenttest.ClockStart())
 
 	if _, err := jobStatusTool(s, map[string]any{"job_id": "job_status_size"}, 1); err == nil {
 		t.Fatal("job_status returned a result larger than its limit")

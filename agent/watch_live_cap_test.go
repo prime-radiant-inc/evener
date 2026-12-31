@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
@@ -24,7 +25,7 @@ func seedLiveWatches(t *testing.T, jm *jobManager, count int) {
 	rows := make([]seeded, 0, count)
 	for i := range count {
 		target := fmt.Sprintf("job_live_cap_seed_%02d", i)
-		cfg, err := newWatchConfig(watch.Request{Target: target, Events: []string{"assistant.tool"}}, frozenTestTime, "")
+		cfg, err := newWatchConfig(watch.Request{Target: target, Events: []string{"assistant.tool"}}, agenttest.ClockStart(), "")
 		if err != nil {
 			t.Fatalf("seed watch %d: %v", i, err)
 		}

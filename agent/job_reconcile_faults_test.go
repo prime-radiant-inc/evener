@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
@@ -23,7 +24,7 @@ func newLostJobFixture(t *testing.T, outputPath string) *lostJobFixture {
 	t.Helper()
 	f := &lostJobFixture{jm: newTestJM(t), jobID: "job_lost"}
 	f.jm.enqueue = func(n delivery.JobNotification) { f.notifications = append(f.notifications, n) }
-	started := frozenTestTime
+	started := agenttest.ClockStart()
 	if err := f.jm.appendEvent(jobstore.Event{
 		Kind:             jobstore.EventJobStarted,
 		TS:               started,
@@ -151,7 +152,7 @@ func TestReconcileLostJobsLeavesLiveJobRunning(t *testing.T) {
 func TestArmPendingJobTerminalNotificationsReturnsAppendFault(t *testing.T) {
 	t.Parallel()
 	f := newLostJobFixture(t, "")
-	ended := frozenTestTime
+	ended := agenttest.ClockStart()
 	if err := f.jm.appendEvent(jobstore.Event{Kind: jobstore.EventJobFinished, TS: ended, JobID: f.jobID, Status: jobstore.StatusCompleted, EndedAt: &ended, TerminalGen: "tg-rearm"}); err != nil {
 		t.Fatal(err)
 	}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
@@ -84,7 +85,7 @@ func wrcConfig(id, source, target, sendTo, receiverSessionID, receiverDelegateID
 		generation:         "gen-" + id,
 		pending:            make(map[jobstore.WatchSendKey]*jobstore.WatchSendState),
 		settledUpdateSeq:   make(map[jobstore.WatchSendKey]uint64),
-		createdAt:          frozenTestTime,
+		createdAt:          agenttest.ClockStart(),
 	}
 	if sendTo != "" {
 		cfg.send = &watch.Send{To: sendTo}
@@ -103,8 +104,8 @@ func wrcAddPending(cfg *watchConfig, key jobstore.WatchSendKey, seq uint64) {
 		UpdateSeq:     seq,
 		Frame:         "observe " + cfg.watchID,
 		TriggerReason: "output_match: ready",
-		CreatedAt:     frozenTestTime,
-		UpdatedAt:     frozenTestTime,
+		CreatedAt:     agenttest.ClockStart(),
+		UpdatedAt:     agenttest.ClockStart(),
 	}
 	cfg.pendingOrder = append(cfg.pendingOrder, key)
 	if seq > cfg.nextUpdateSeq {
@@ -122,7 +123,7 @@ func wrcExerciseRestore(t *testing.T, r *wrcReader) {
 	t.Helper()
 	jmA := wrcNewJM(t)
 	jmB := wrcNewJM(t)
-	base := frozenTestTime.Add(time.Duration(r.next()) * time.Second)
+	base := agenttest.ClockStart().Add(time.Duration(r.next()) * time.Second)
 
 	states := []jobstore.WatchSendState{
 		{
@@ -435,7 +436,7 @@ func wrcExerciseClearHelpers(t *testing.T, r *wrcReader) {
 		jm.mu.Unlock()
 		t.Fatalf("live watch under %+v = %p, want the installed config %p", key, jm.watches[key], cfg)
 	}
-	pruned := jm.pruneWatchedTargetWatchesLocked(key.Target, "finished", frozenTestTime)
+	pruned := jm.pruneWatchedTargetWatchesLocked(key.Target, "finished", agenttest.ClockStart())
 	jm.mu.Unlock()
 	if len(pruned) != 1 || !cfg.rejectingDelivery {
 		t.Fatalf("prune result = %+v rejecting=%t", pruned, cfg.rejectingDelivery)
