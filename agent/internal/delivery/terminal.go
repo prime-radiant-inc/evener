@@ -136,6 +136,34 @@ func NotificationTranscriptRef(n JobNotification) string {
 	return ""
 }
 
+// transcriptReadCall spells how the receiving session's reader invokes
+// read_transcript for ref, searching the retained output for failures when
+// searchable. An empty ref names the tool alone. The two spellings quote the
+// failure pattern so the reader receives the original backslashes.
+func transcriptReadCall(reader TranscriptReaderMode, ref string, searchable bool) string {
+	switch reader {
+	case TranscriptReaderDirect:
+		switch {
+		case ref == "":
+			return "read_transcript"
+		case searchable:
+			return fmt.Sprintf("read_transcript(transcript_ref=%q, output_match=%q, context_lines=5)", ref, failureMarkerRe.String())
+		default:
+			return fmt.Sprintf("read_transcript(transcript_ref=%q)", ref)
+		}
+	case TranscriptReaderNested:
+		switch {
+		case ref == "":
+			return "run_code's tools.read_transcript"
+		case searchable:
+			return fmt.Sprintf("run_code's tools.read_transcript({transcript_ref: %q, output_match: %q, context_lines: 5})", ref, failureMarkerRe.String())
+		default:
+			return fmt.Sprintf("run_code's tools.read_transcript({transcript_ref: %q})", ref)
+		}
+	}
+	return ""
+}
+
 // OwnMessageNotice marks a delivery whose event was directly caused by the
 // receiving session's own message, hops of them in this back-and-forth.
 func OwnMessageNotice(hops int) string {
@@ -289,25 +317,14 @@ func formatJobNotificationBody(n JobNotification, excerpt NotificationExcerpt, r
 		// the neutral availability line. Quote the pattern for both JSON and
 		// JavaScript so the reader receives the original backslashes.
 		searchable := ref != "" && n.Status == string(jobstore.StatusCommandExitedNonzero) && n.OutputBytes > 0
-		switch reader {
-		case TranscriptReaderDirect:
-			switch {
-			case searchable:
-				instruction = fmt.Sprintf("The retained output is searchable; search failures with read_transcript(transcript_ref=%q, output_match=%q, context_lines=5) instead of paging the whole log.", ref, failureMarkerRe.String())
-			case ref != "":
-				instruction = fmt.Sprintf("Output is available through read_transcript(transcript_ref=%q) if needed.", ref)
-			default:
-				instruction = "Output is available through read_transcript if needed."
-			}
-		case TranscriptReaderNested:
-			switch {
-			case searchable:
-				instruction = fmt.Sprintf("The retained output is searchable; search failures with run_code's tools.read_transcript({transcript_ref: %q, output_match: %q, context_lines: 5}) instead of paging the whole log.", ref, failureMarkerRe.String())
-			case ref != "":
-				instruction = fmt.Sprintf("Output is available through run_code's tools.read_transcript({transcript_ref: %q}) if needed.", ref)
-			default:
-				instruction = "Output is available through run_code's tools.read_transcript if needed."
-			}
+		switch call := transcriptReadCall(reader, ref, searchable); {
+		case reader == TranscriptReaderAbsent:
+		case searchable:
+			instruction = fmt.Sprintf("The retained output is searchable; search failures with %s instead of paging the whole log.", call)
+		case ref != "":
+			instruction = fmt.Sprintf("Output is available through %s if needed.", call)
+		default:
+			instruction = "Output is available through " + call + " if needed."
 		}
 	}
 	body := withNotificationNote(strings.TrimSpace(fmt.Sprintf("Job %s %s. %s", n.JobID, event, instruction)), n.Note)
