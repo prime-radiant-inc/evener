@@ -1932,8 +1932,9 @@ pill-free groups (inline-editable Goal with zero text shift, Usage with the
 circular `Meter` ring, Workspace with click-to-copy Directory, Session with one
 `StatusDot` and click-to-copy Session ID, and collapsed Launch settings); saved
 session links live in the dedicated Links tab (Recent or Grouped, filterable,
-hover-underlined labels with hover/focus destination bar and Open beside for
-local files) on both desktop and mobile. The overlay's header carries the
+hover-underlined labels, each with a glyph and its relative added time
+under the label, and a served local file opening beside the session from its
+own row) on both desktop and mobile. The overlay's header carries the
 trailing-panel Hide Overview control (while the desktop sidebar places Hide
 Overview on its inner-left seam beside the workspace); on Duo edge-gutter
 layouts (Home Screen PWA and native edge toolbar), the overlay omits its

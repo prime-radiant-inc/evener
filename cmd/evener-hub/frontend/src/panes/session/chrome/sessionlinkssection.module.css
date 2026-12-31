@@ -52,12 +52,14 @@
   gap: 0;
 }
 
-.webLink,
+/* A two-track grid: the glyph on the label's line, the time under the label
+ * and flush with the row's trailing edge. */
+.link,
 .row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  column-gap: var(--space-2);
   padding: var(--space-1) var(--space-2);
   margin: 0 calc(var(--space-2) * -1);
   border-radius: var(--radius-control);
@@ -65,53 +67,62 @@
   font-size: var(--font-size-ui);
   line-height: var(--line-height-ui);
   color: var(--ink-hi);
+}
+
+.link {
+  composes: tapFloor from "../../../styles/tapfloor.module.css";
+  text-decoration: none;
   transition: background-color var(--motion-duration-hover) var(--motion-easing-standard);
 }
 
-.webLink {
-  composes: tapFloor from "../../../styles/tapfloor.module.css";
-  text-decoration: none;
-}
-
-.webLink > :is(img, svg) {
-  flex: none;
+/* One label line tall, so the glyph centers on the first line of a label
+ * that wraps. */
+.glyph {
+  grid-column: 1;
+  grid-row: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  block-size: calc(1em * var(--line-height-ui));
   color: var(--ink-mid);
 }
 
 .label {
+  grid-column: 2;
+  grid-row: 1;
   color: var(--ink-hi);
   min-inline-size: 0;
-  flex: 1 1 auto;
   overflow-wrap: anywhere;
 }
 
-.webLink .label {
+.time {
+  grid-column: 2;
+  grid-row: 2;
+  justify-self: end;
+}
+
+.link .label {
   color: var(--accent-ink);
   font-weight: 570;
 }
 
-.webLink:hover,
-.row:hover {
+.link:hover {
   background: var(--hover-1);
 }
 
-.webLink:hover .label,
-.webLink:focus-visible .label {
+.link:hover .label,
+.link:focus-visible .label {
   text-decoration: underline;
   text-underline-offset: var(--space-half);
 }
 
-.webLink:focus-visible {
+.link:focus-visible {
   outline: var(--focus-ring);
   outline-offset: calc(var(--space-half) * -1);
 }
 
-.action {
-  flex: none;
-}
-
 /* Keep the destination beside its label only while navigating by keyboard. */
-.webLink:focus-visible .label[data-destination]::after {
+.link:focus-visible .label[data-destination]::after {
   content: " (" attr(data-destination) ")";
   color: var(--ink-mid);
   font-weight: 400;
