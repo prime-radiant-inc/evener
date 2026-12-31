@@ -792,7 +792,7 @@ func TestResolveTranscriptFamily(t *testing.T) {
 		prevDelegate := ""
 		prevSession := rootID
 		delegates := make([]transcriptFamilyDelegateFixture, 0, 300)
-		for i := 0; i < 300; i++ {
+		for i := range 300 {
 			childID := identifier.MustNewSessionID()
 			delegateID := fmt.Sprintf("dlg-%d", i)
 			f.session(dir, childID, schema.SessionMeta{
