@@ -6,7 +6,6 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
-	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/lineend"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/appwire"
@@ -47,31 +46,6 @@ func Frame(watchID, note, jobID, trigger, deliveryID string, ev events.SessionEv
 	}
 
 	return delivery.LimitWatchText(b.String(), FrameMaxChars)
-}
-
-// SendFrame is the durable send cursor together with the inputs that render
-// its model-facing frame. It carries data only, so live and recovered sends
-// produce the same bytes and state without sharing policy or a manager.
-type SendFrame struct {
-	State             jobstore.WatchSendState
-	Note              string
-	TriggerProvenance *provenance.Causal
-	Event             events.SessionEvent
-	Observation       *HubObservation
-}
-
-// Render returns the frame bytes for the cursor and trigger inputs.
-func (f SendFrame) Render() string {
-	return Frame(f.State.Key.WatchID, f.Note, f.State.Key.ResolvedWatchedIdentity, f.State.TriggerReason, f.State.DeliveryID, f.Event, f.TriggerProvenance, f.Observation)
-}
-
-// WithFrame returns the durable pending state carrying frame, cloning its
-// provenance so later mutations of the frame inputs cannot alter the state.
-func (f SendFrame) WithFrame(frame string) jobstore.WatchSendState {
-	state := f.State
-	state.Frame = frame
-	state.Provenance = provenance.Clone(f.State.Provenance)
-	return state
 }
 
 // AppendFrameJobRead teaches a recipient how to read the concrete job

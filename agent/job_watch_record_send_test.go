@@ -7,6 +7,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/agent/provenance"
 )
 
 // installedSendWatch installs a send watch on target and returns it with the
@@ -68,12 +69,34 @@ func TestRecordWatchSendDropsASendWhoseWatchedIdentityCannotBeResolved(t *testin
 // are never mistaken for one delivery.
 func TestWatchSendStateMintsADistinctDeliveryID(t *testing.T) {
 	t.Parallel()
-	jm := newTestJM(t)
 	d := watchSendDelivery{cfg: &watchConfig{watchID: "watch", generation: "generation"}}
-	first := jm.watchSendState(d, watch.Caller)
-	second := jm.watchSendState(d, watch.Caller)
+	first := d.pendingState(watch.Caller)
+	second := d.pendingState(watch.Caller)
 	if first.DeliveryID == "" || first.DeliveryID == second.DeliveryID {
 		t.Fatalf("delivery ids = %q and %q, want two distinct non-empty ids", first.DeliveryID, second.DeliveryID)
+	}
+}
+
+func TestSendFrameRendersFrameAndClonesStateProvenance(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	cfg, _ := installedSendWatch(t, jm, "job_target", watch.Caller)
+	cfg.note = "include this note"
+	ev := events.New(events.CommunicateData{Message: "payload", EndTurn: true})
+	ev.SessionID = jm.sessionID
+	ev.Provenance = provenance.WithWatch(nil, "watch_parent", "gen_parent", "wd_parent", jm.sessionID, "job_parent")
+	d := jm.watchSendSnapshot(cfg, cfg.target, "trigger", ev)
+	d = jm.snapshotWatchSendFrame(d)
+	state := d.pendingState(watch.Caller)
+	want := watch.Frame(cfg.watchID, cfg.note, cfg.target, "trigger", d.deliveryID, ev, ev.Provenance, nil)
+	if state.Frame != want || state.Key.ResolvedSendTo != watch.Caller || state.DeliveryID != d.deliveryID {
+		t.Fatalf("pending state = %+v, want the caller delivery with frame %q", state, want)
+	}
+	d.provenance.WatchKeys[0].WatchID = "mutated"
+	if !provenance.ContainsWatch(state.Provenance, "watch_parent", "gen_parent") ||
+		!provenance.ContainsWatch(state.Provenance, cfg.watchID, cfg.generation) ||
+		provenance.LatestDeliveryID(state.Provenance) != d.deliveryID {
+		t.Fatalf("pending provenance lost the parent or current fire: %+v", state.Provenance)
 	}
 }
 
@@ -107,7 +130,7 @@ func TestRecordWatchSendIgnoresADeliveryAlreadySettled(t *testing.T) {
 	jm := newTestJM(t)
 	cfg, _ := installedSendWatch(t, jm, "job_settled", watch.Caller)
 	d := jm.watchSendSnapshot(cfg, "job_settled", "settled", events.SessionEvent{SessionID: jm.sessionID})
-	state := jm.watchSendState(d, watch.Caller)
+	state := d.pendingState(watch.Caller)
 	cfg.settledUpdateSeq = map[jobstore.WatchSendKey]uint64{state.Key: d.updateSeq}
 
 	if _, _, ok, err := jm.recordWatchSend(d); ok || err != nil {

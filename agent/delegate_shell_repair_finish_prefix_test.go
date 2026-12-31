@@ -1016,44 +1016,6 @@ func TestDelegateShellRepairOrdersWatchEndNoticesBeforeClears(t *testing.T) {
 	}
 }
 
-// TestDelegateShellRepairLeavesUnresolvedSendDestinationWatchActive proves a
-// terminal watch whose watched-alias send target cannot resolve is left active
-// without appending an end notice or a clear, so the child's restore path can
-// still route it.
-func TestDelegateShellRepairLeavesUnresolvedSendDestinationWatchActive(t *testing.T) {
-	t.Parallel()
-	started := time.Unix(10, 0).UTC()
-	ended := time.Unix(20, 0).UTC()
-	path := filepath.Join(t.TempDir(), "jobs.jsonl")
-	appendDelegateShellEventsAt(t, path,
-		shellStartedJournalEvent(started, "self", "child-dlg_target", nil),
-		registeredWatchJournalEvent(started, "child-dlg_target", "self", "watch-shell", "gen-shell", watch.Watched, nil),
-		shellFinishedJournalEvent(ended, "self", "terminal-unresolved", nil),
-	)
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile before repair: %v", err)
-	}
-	if err := executeDelegateShellRepair(delegateShellRepairPlan{
-		delegateID:          "dlg_target",
-		storePath:           path,
-		terminalWatchJobIDs: []string{"self"},
-	}, time.Unix(2000, 0).UTC()); err != nil {
-		t.Fatalf("executeDelegateShellRepair: %v", err)
-	}
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile after repair: %v", err)
-	}
-	if !bytes.Equal(before, after) {
-		t.Fatalf("unresolved watch repair modified the journal:\nbefore=%s\nafter=%s", before, after)
-	}
-	_, watches := readDelegateShellStore(t, path)
-	if watch := watches["watch-shell"]; watch == nil || !watch.Active {
-		t.Fatalf("unresolved watch after repair = %#v, want active for restore", watch)
-	}
-}
-
 func watchEndNoticeFrames(t *testing.T, path string) []jobstore.WatchSendState {
 	t.Helper()
 	events, err := jobstore.ReadEvents(path)

@@ -24,7 +24,12 @@ func (jm *jobManager) snapshotWatchSendFrame(d watchSendDelivery) watchSendDeliv
 	if d.send == nil {
 		return d
 	}
-	d.frame = d.sendFrame(jm.sessionID, "").Render()
+	var watchID, note string
+	if d.cfg != nil {
+		watchID, note = d.cfg.watchID, d.cfg.note
+	}
+	ev := events.SessionEvent{Kind: d.eventKind, SessionID: jm.sessionID, Data: d.eventData}
+	d.frame = watch.Frame(watchID, note, d.watchedIdentity, d.trigger, d.deliveryID, ev, d.triggerProvenance, d.hubObservation)
 	d.frame += d.rosterPayload
 	if notice := selfInfluenceNotice(d.selfInfluence, d.gradientDepth, d.truncated); notice != "" {
 		d.frame = notice + "\n" + d.frame
@@ -90,7 +95,7 @@ func (jm *jobManager) recordWatchSend(d watchSendDelivery, terminalEvents ...[]j
 		notificationJobID = jobID
 		_ = delegateID
 	}
-	state = jm.watchSendState(d, target)
+	state = d.pendingState(target)
 	state.NotificationJobID = notificationJobID
 	// Coalescing (planWatchSendPending) unions the superseded pending's
 	// provenance into the survivor and recomputes the self-influence depth on
@@ -184,60 +189,33 @@ func (jm *jobManager) recordWatchSends(deliveries []watchSendDelivery) (tokens [
 	return tokens, recorded, err
 }
 
-func (d watchSendDelivery) sendFrame(eventSessionID, resolvedSendTo string) watch.SendFrame {
-	watchID := ""
-	note := ""
-	var receiverSessionID, receiverDelegateID, sourceDelegateID string
-	var sourceDelegateGeneration uint64
-	stableReceiver := false
-	if d.cfg != nil {
-		watchID = d.cfg.watchID
-		note = d.cfg.note
-		receiverSessionID = d.cfg.receiverSessionID
-		receiverDelegateID = d.cfg.receiverDelegateID
-		sourceDelegateID = d.cfg.sourceDelegateID
-		sourceDelegateGeneration = d.cfg.sourceGeneration
-		stableReceiver = d.cfg.stableReceiver
-	}
-	return watch.SendFrame{
-		State: jobstore.WatchSendState{
-			Key: jobstore.WatchSendKey{
-				VisibleSessionID:        d.visibleSessionID,
-				WatchID:                 watchID,
-				WatchTarget:             d.watchTarget,
-				ResolvedWatchedIdentity: d.watchedIdentity,
-				ResolvedSendTo:          resolvedSendTo,
-				WatchGeneration:         d.generation,
-			},
-			DeliveryID:               d.deliveryID,
-			UpdateSeq:                d.updateSeq,
-			TriggerIdentity:          d.watchedIdentity,
-			TriggerReason:            d.trigger,
-			Provenance:               d.provenance,
-			ReceiverSessionID:        receiverSessionID,
-			ReceiverDelegateID:       receiverDelegateID,
-			SourceDelegateID:         sourceDelegateID,
-			SourceDelegateGeneration: sourceDelegateGeneration,
-			StableReceiver:           stableReceiver,
-			SelfInfluenceDepth:       d.fuseDepth,
-			EndNotice:                d.endNotice,
-		},
-		Note:              note,
-		TriggerProvenance: d.triggerProvenance,
-		Event: events.SessionEvent{
-			Kind:      d.eventKind,
-			SessionID: eventSessionID,
-			Data:      d.eventData,
-		},
-		Observation: d.hubObservation,
-	}
-}
-
-func (jm *jobManager) watchSendState(d watchSendDelivery, resolvedSendTo string) jobstore.WatchSendState {
+func (d watchSendDelivery) pendingState(resolvedSendTo string) jobstore.WatchSendState {
 	if d.deliveryID == "" {
 		d.deliveryID = jobstore.NewWatchSendDeliveryID()
 	}
-	return d.sendFrame(d.visibleSessionID, resolvedSendTo).WithFrame(d.frame)
+	return jobstore.WatchSendState{
+		Key: jobstore.WatchSendKey{
+			VisibleSessionID:        d.visibleSessionID,
+			WatchID:                 d.cfg.watchID,
+			WatchTarget:             d.watchTarget,
+			ResolvedWatchedIdentity: d.watchedIdentity,
+			ResolvedSendTo:          resolvedSendTo,
+			WatchGeneration:         d.generation,
+		},
+		DeliveryID:               d.deliveryID,
+		UpdateSeq:                d.updateSeq,
+		TriggerIdentity:          d.watchedIdentity,
+		TriggerReason:            d.trigger,
+		Frame:                    d.frame,
+		Provenance:               provenance.Clone(d.provenance),
+		ReceiverSessionID:        d.cfg.receiverSessionID,
+		ReceiverDelegateID:       d.cfg.receiverDelegateID,
+		SourceDelegateID:         d.cfg.sourceDelegateID,
+		SourceDelegateGeneration: d.cfg.sourceGeneration,
+		StableReceiver:           d.cfg.stableReceiver,
+		SelfInfluenceDepth:       d.fuseDepth,
+		EndNotice:                d.endNotice,
+	}
 }
 
 // jobFinishedEventData extracts the EventJobFinished payload off a session

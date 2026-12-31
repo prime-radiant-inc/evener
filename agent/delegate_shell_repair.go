@@ -508,32 +508,29 @@ func watchEndNoticeEvents(watches map[string]*jobstore.WatchRecord, record *jobs
 		if !spoke[watchFrameOrigin{watchID: watch.WatchID, generation: watch.Generation}] {
 			trigger := watchEndedUnfiredMessage(watch.Target, record.Status, record.Reason, record.OutputBytes)
 			deliveryID := jobstore.NewWatchSendDeliveryID()
-			frame := watchpkg.SendFrame{
-				State: jobstore.WatchSendState{
-					Key: jobstore.WatchSendKey{
-						VisibleSessionID:        watch.VisibleSessionID,
-						WatchID:                 watch.WatchID,
-						WatchTarget:             watch.Target,
-						ResolvedWatchedIdentity: watch.Target,
-						ResolvedSendTo:          resolved,
-						WatchGeneration:         watch.Generation,
-					},
-					DeliveryID:               deliveryID,
-					UpdateSeq:                1,
-					TriggerIdentity:          watch.Target,
-					TriggerReason:            trigger,
-					Provenance:               provenance.WithWatch(record.Provenance, watch.WatchID, watch.Generation, deliveryID, watch.VisibleSessionID, watch.Target),
-					ReceiverSessionID:        watch.ReceiverSessionID,
-					ReceiverDelegateID:       watch.ReceiverDelegateID,
-					SourceDelegateID:         watch.SourceDelegateID,
-					SourceDelegateGeneration: watch.SourceDelegateGeneration,
-					StableReceiver:           watch.StableReceiver,
-					EndNotice:                true,
+			ev := agentevent.SessionEvent{SessionID: watch.VisibleSessionID}
+			state := jobstore.WatchSendState{
+				Key: jobstore.WatchSendKey{
+					VisibleSessionID:        watch.VisibleSessionID,
+					WatchID:                 watch.WatchID,
+					WatchTarget:             watch.Target,
+					ResolvedWatchedIdentity: watch.Target,
+					ResolvedSendTo:          resolved,
+					WatchGeneration:         watch.Generation,
 				},
-				TriggerProvenance: provenance.Clone(record.Provenance),
-				Event:             agentevent.SessionEvent{SessionID: watch.VisibleSessionID},
+				DeliveryID:               deliveryID,
+				UpdateSeq:                1,
+				TriggerIdentity:          watch.Target,
+				TriggerReason:            trigger,
+				Frame:                    watchpkg.Frame(watch.WatchID, "", watch.Target, trigger, deliveryID, ev, record.Provenance, nil),
+				Provenance:               provenance.WithWatch(record.Provenance, watch.WatchID, watch.Generation, deliveryID, watch.VisibleSessionID, watch.Target),
+				ReceiverSessionID:        watch.ReceiverSessionID,
+				ReceiverDelegateID:       watch.ReceiverDelegateID,
+				SourceDelegateID:         watch.SourceDelegateID,
+				SourceDelegateGeneration: watch.SourceDelegateGeneration,
+				StableReceiver:           watch.StableReceiver,
+				EndNotice:                true,
 			}
-			state := frame.WithFrame(frame.Render())
 			events = append(events, jobstore.Event{Kind: jobstore.EventWatchSendPending, TS: now, WatchSend: &state})
 		}
 		events = append(events, watchClearEventsForRecords(watches, now, "auto_removed_terminal", func(candidate *jobstore.WatchRecord) bool {
