@@ -2146,11 +2146,21 @@ func truncateNavigationRunes(value string, limit int) string {
 	if limit <= 0 {
 		return ""
 	}
-	runes := []rune(value)
-	if len(runes) <= limit {
+	if len(value) <= limit {
 		return value
 	}
-	return string(runes[:limit-1]) + "…"
+	cut := -1
+	count := 0
+	for index := range value {
+		if count == limit-1 {
+			cut = index
+		}
+		if count == limit {
+			return value[:cut] + "…"
+		}
+		count++
+	}
+	return value
 }
 func truncateNavigationBytes(value string, limit int) string {
 	value = strings.ToValidUTF8(value, "\uFFFD")
