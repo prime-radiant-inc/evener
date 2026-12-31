@@ -30,9 +30,7 @@ func TestConfigureWatch_TimersCoexistAsSeparateWatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	jm.mu.Lock()
-	live := len(jm.watches)
-	jm.mu.Unlock()
+	live := jm.watchCount()
 	if live != 3 || ev.ReplacedExisting {
 		t.Fatalf("timers must not collide with a self event watch: live=%d ev=%+v", live, ev)
 	}

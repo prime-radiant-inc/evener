@@ -15,7 +15,7 @@ import (
 func TestConfigureWatchOnAClosedStoreFailsWithTheStoreFault(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	if err := jm.store.Close(); err != nil {
+	if err := jm.closeStoreOnly(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -39,7 +39,7 @@ func TestConfigureWatchReportsAStoreLostBeforeTheTargetIsRevalidated(t *testing.
 	_, err := jm.configureWatchWithHooks(
 		watch.Request{Target: "job_revalidate", Events: []string{"job.notification"}},
 		watchConfigureHooks{beforeTargetRevalidate: func(string) {
-			if closeErr := jm.store.Close(); closeErr != nil {
+			if closeErr := jm.closeStoreOnly(); closeErr != nil {
 				t.Errorf("close store: %v", closeErr)
 			}
 		}},
@@ -128,11 +128,10 @@ func TestConfigureWatchReturnsTheWatchInstalledWhileItToreDownResidue(t *testing
 // inspectLiveWatches returns the ids of the manager's live watches.
 func inspectLiveWatches(t *testing.T, jm *jobManager) []string {
 	t.Helper()
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	var ids []string
-	for _, cfg := range jm.watches {
-		ids = append(ids, cfg.watchID)
+	rows := jm.watchStatusSnapshots()
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.cfg.ID)
 	}
 	return ids
 }
@@ -153,7 +152,7 @@ func TestConfigureWatchOnARunningJobWithAClosedStoreInstallsNothing(t *testing.T
 		delete(jm.running, rec.JobID)
 		jm.mu.Unlock()
 	})
-	if err := jm.store.Close(); err != nil {
+	if err := jm.closeStoreOnly(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -244,10 +243,7 @@ func TestW2Watch_configureWatchNewWithDetachedAppendError(t *testing.T) {
 		t.Fatalf("install error = %v after %d drop attempts, want the first drop to fail", err, attempts.Load())
 	}
 
-	jm.mu.Lock()
-	_, installed := jm.watches[key]
-	jm.mu.Unlock()
-	if installed {
+	if len(jm.watchStatusSnapshots()) != 0 {
 		t.Fatal("watch registered despite the detached snapshot append failure")
 	}
 }
@@ -271,10 +267,8 @@ func TestW2Watch_configureWatchEqualWithDetachedAppendError(t *testing.T) {
 		t.Fatalf("idempotent reconfigure error = %v, want the drain append failure", err)
 	}
 
-	jm.mu.Lock()
-	cfg := jm.watches[key]
-	jm.mu.Unlock()
-	if cfg == nil || cfg.watchID != firstID {
-		t.Fatalf("existing watch changed after failed drain: %+v (want %s intact)", cfg, firstID)
+	observed, _ := jm.observeWatchByID(firstID)
+	if observed == nil {
+		t.Fatalf("existing watch changed after failed drain: %+v (want %s intact)", observed, firstID)
 	}
 }
