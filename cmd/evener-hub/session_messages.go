@@ -248,14 +248,19 @@ func (o *sessionOperations) messageSender(caller appwire.ManagerView) appwire.Se
 // reaches a running session alone and goes to the instance its listing named.
 // m.ClientMutationID is the delivery ID: one this hub has already answered
 // is answered again from its record, before any admission check, when it is
-// the same message from the same sender to the same receiver; the same ID
-// with another message is refused, since the receiver saw only the first. A
+// the same message from the same sender to the same receiver, or when it
+// carries no text, which asks for the recorded message again; the same ID
+// with other text is refused, since the receiver saw only the first. A
 // delivery recorded as unknown may have been delivered, so it is attempted once
 // more against the instance it was meant for: the daemon's own keyed replay
 // answers one it already holds and takes one it never got.
 func (o *sessionOperations) deliverMessage(ctx context.Context, sender appwire.SessionMessageSender, m appwire.SessionMessageRequest) (appwire.SessionMessageResponse, error) {
 	var none appwire.SessionMessageResponse
 	rec, recorded := o.messageRates.lookup(m.ClientMutationID)
+	if recorded && rec.Sender == sender.Ref && rec.Receiver == m.Ref && m.Text == "" {
+		// A retry that omits its text asks for the recorded message again.
+		m.Text = rec.Text
+	}
 	if recorded && rec.Outcome.Kind != deliveryUnknown {
 		if rec.Sender != sender.Ref || rec.Receiver != m.Ref || rec.Text != m.Text {
 			return none, appwire.InvalidRequest("that clientMutationId was used for another message; a retry repeats its text, and new text needs a new clientMutationId").NotAccepted(m.ClientMutationID)

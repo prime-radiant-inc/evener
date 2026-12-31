@@ -452,8 +452,16 @@ func (o *sessionOperations) messageAcross(ctx context.Context, receiver appwire.
 	m.Ref, m.From = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: receiver.ThreadID}.String(), &sender
 	send := func() (appwire.SessionMessageResponse, error) {
 		response, err := hub.invoke(ctx, appwire.SessionOperationRequest{Message: &m})
-		if wire, ok := errors.AsType[appwire.WireError](err); ok && wire.Code == appwire.CodeMethodNotFound {
-			err = appwire.InvalidRequest("that host runs an older Evener and must be updated before its sessions can receive messages").NotAccepted(m.ClientMutationID)
+		if wire, ok := errors.AsType[appwire.WireError](err); ok {
+			switch {
+			case wire.Code == appwire.CodeMethodNotFound:
+				err = appwire.InvalidRequest("that host runs an older Evener and must be updated before its sessions can receive messages").NotAccepted(m.ClientMutationID)
+			case wire.Code == appwire.CodeInvalidParams && m.ProjectDelivery:
+				// The hub answered the roster but rejects the delivery's shape: it
+				// predates project deliveries, and sending the same request again
+				// can only be rejected the same way.
+				err = appwire.InvalidRequest("that host's hub needs an update before its sessions can receive project messages").NotAccepted(m.ClientMutationID)
+			}
 		}
 		if err != nil {
 			return none, err

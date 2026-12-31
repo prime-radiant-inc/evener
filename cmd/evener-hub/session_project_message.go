@@ -48,11 +48,7 @@ func (o *sessionOperations) messageProject(ctx context.Context, caller appwire.M
 	}
 	record, known := o.messageRates.projectSend(caller.Ref, m.ClientMutationID)
 	switch {
-	case known && m.Text == "":
-		// The retry carries no text of its own, so the hub sends the one it
-		// recorded for this message ID.
-		m.Text, m.Provenance = record.Text, record.Provenance
-	case known && m.Text != record.Text:
+	case known && m.Text != "" && m.Text != record.Text:
 		return none, appwire.InvalidRequest("a message with that ID was sent with different text; retry it with no text to send the original again, or send the new text under a new message ID").NotAccepted(m.ClientMutationID)
 	case !known && strings.TrimSpace(m.Text) == "":
 		return none, appwire.InvalidRequest("no message with that ID is recorded here, so an earlier attempt of it may have been delivered and its outcome is unresolved; a fresh attempt needs the original text").NotAccepted(m.ClientMutationID)
@@ -60,6 +56,12 @@ func (o *sessionOperations) messageProject(ctx context.Context, caller appwire.M
 		if err := o.validateSessionMessageContent(m); err != nil {
 			return none, err
 		}
+	}
+	if known {
+		// A retry sends the message as it was first sent, whichever turn asks
+		// for it, so a daemon that holds the first delivery sees the same
+		// payload under the same ID.
+		m.Text, m.Provenance = record.Text, record.Provenance
 	}
 	fresh, err := o.admitSenderMessageRate(caller.Ref, m.ClientMutationID)
 	if err != nil {

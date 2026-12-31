@@ -783,6 +783,30 @@ func TestSessionMessageKnownDeliveryAnswersFromRecordBeforeAdmission(t *testing.
 	}
 }
 
+// A retry of a known message ID that omits its text asks for the recorded
+// message again: the receiver gets nothing a second time and the retry brings
+// back the first receipt, while text that differs from the recorded text is
+// refused.
+func TestSessionMessageKnownIDReplaysRecordedTextWhenOmitted(t *testing.T) {
+	t.Parallel()
+	h := newMessageHub(t)
+	first, err := h.send(t, appwire.SessionMessageRequest{Ref: h.receiver, ClientMutationID: "m1", Text: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := h.send(t, appwire.SessionMessageRequest{Ref: h.receiver, ClientMutationID: "m1"})
+	if err != nil || *again != *first {
+		t.Fatalf("a retry without text = %+v, %v, want the first answer %+v", again, err, first)
+	}
+	if len(h.delivered) != 1 {
+		t.Fatalf("delivered %+v, want the message once", h.delivered)
+	}
+	_, err = h.send(t, appwire.SessionMessageRequest{Ref: h.receiver, ClientMutationID: "m1", Text: "goodbye"})
+	if outcome := messageOutcome(err); err == nil || outcome != appwire.MutationOutcomeNotAccepted {
+		t.Errorf("a retry with different text: outcome %q (%v), want a definite refusal", outcome, err)
+	}
+}
+
 // A retry of a known message ID is answered from the record only when it is
 // the same message: one with different text, or from another sender, is refused
 // and the receiver sees nothing new.

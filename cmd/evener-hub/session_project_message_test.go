@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1001,6 +1002,109 @@ func TestProjectMessageLostAnswerStaysUnknownWhenItsResendIsRefused(t *testing.T
 	}
 	if !slices.Equal(receipt.Unknown, []string{"peer-id:" + receiver}) || len(receipt.NotDelivered) != 0 {
 		t.Errorf("the receipt reported unknown %v and not delivered %+v, want the receiver unknown alone", receipt.Unknown, receipt.NotDelivered)
+	}
+}
+
+// A host whose hub predates project deliveries answers the roster but rejects
+// the delivery itself: the receiver is reported not delivered with a reason of
+// its own, nothing is sent again for it, and the host is not named unreachable.
+func TestProjectMessageReportsAPeerThatCannotTakeTheDelivery(t *testing.T) {
+	t.Parallel()
+	local := startProjectReceiver(t)
+	callerDir := t.TempDir()
+	o := newProjectHub(t, callerDir, map[string]string{callerDir: projectRepository, local.dir(): projectRepository}, local)
+	receiver := identifier.MustNewSessionID()
+	const peerText = `json: unknown field "projectDelivery"`
+	roster := appwire.ProjectRosterResponse{Sessions: []appwire.SessionPeer{
+		{Ref: "peer-id:" + receiver, InstanceID: receiver + "-instance", Repository: projectRepository},
+	}}
+	var deliveries atomic.Int32
+	attachPeer(t, o, "peer-id", &scriptedHubClient{invoke: func(_ context.Context, r appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+		switch {
+		case r.Projects != nil:
+			return appwire.SessionOperationResponse{Projects: &roster}, nil
+		case r.Message != nil:
+			deliveries.Add(1)
+			return appwire.SessionOperationResponse{}, appwire.InvalidParams(peerText)
+		default:
+			return appwire.SessionOperationResponse{}, appwire.InvalidRequest("unexpected request")
+		}
+	}})
+	const text = "The build is red on main."
+
+	first := projectReceipt(t, o, "m1", text)
+
+	if len(first.NotDelivered) != 1 || first.NotDelivered[0].Ref != "peer-id:"+receiver || first.NotDelivered[0].Reason == "" || strings.Contains(first.NotDelivered[0].Reason, peerText) {
+		t.Errorf("the first attempt reported not delivered %+v, want the receiver with a reason of the hub's own, not the peer's decoding text", first.NotDelivered)
+	}
+	if len(first.Unknown) != 0 || len(first.Unreachable) != 0 {
+		t.Errorf("the first attempt reported unknown %v and unreachable %+v, want neither", first.Unknown, first.Unreachable)
+	}
+	if got := deliveries.Load(); got != 1 {
+		t.Errorf("the host was sent %d deliveries, want the one it rejected", got)
+	}
+
+	again := projectReceipt(t, o, "m1", "")
+
+	if len(again.NotDelivered) != 1 || again.NotDelivered[0].Ref != "peer-id:"+receiver || len(again.Unknown) != 0 {
+		t.Errorf("the retry reported not delivered %+v and unknown %v, want the receiver still not delivered and nothing unknown", again.NotDelivered, again.Unknown)
+	}
+	if got := deliveries.Load(); got != 1 {
+		t.Errorf("the host was sent %d deliveries in all, want nothing retried for the receiver", got)
+	}
+}
+
+// A project retry sends the recorded message as it was first sent, whichever
+// turn asks for it: a delivery repeated after a lost answer carries the first
+// attempt's provenance whether or not the retry supplied the text.
+func TestProjectMessageRetryCarriesTheRecordedProvenance(t *testing.T) {
+	t.Parallel()
+	local := startProjectReceiver(t)
+	callerDir := t.TempDir()
+	o := newProjectHub(t, callerDir, map[string]string{callerDir: projectRepository, local.dir(): projectRepository}, local)
+	receiver := identifier.MustNewSessionID()
+	roster := appwire.ProjectRosterResponse{Sessions: []appwire.SessionPeer{
+		{Ref: "peer-id:" + receiver, InstanceID: receiver + "-instance", Repository: projectRepository},
+	}}
+	var mu sync.Mutex
+	var carried []*provenance.Causal
+	attachPeer(t, o, "peer-id", &scriptedHubClient{invoke: func(_ context.Context, r appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+		switch {
+		case r.Projects != nil:
+			return appwire.SessionOperationResponse{Projects: &roster}, nil
+		case r.Message != nil:
+			mu.Lock()
+			carried = append(carried, provenance.Clone(r.Message.Provenance))
+			mu.Unlock()
+			// Every answer is lost, so every retry delivers to the receiver again.
+			return appwire.SessionOperationResponse{}, appwire.Unavailable("the answer was lost")
+		default:
+			return appwire.SessionOperationResponse{}, appwire.InvalidRequest("unexpected request")
+		}
+	}})
+	hub := &messageHub{owner: o}
+	const text = "The build is red on main."
+	recorded := provenance.WithSessionMessage(nil, "local:caller", "first-turn")
+	later := provenance.WithSessionMessage(nil, "local:caller", "later-turn")
+	for _, attempt := range []appwire.SessionMessageRequest{
+		{ClientMutationID: "m1", Text: text, ToProject: true, Provenance: recorded},
+		{ClientMutationID: "m1", Text: text, ToProject: true, Provenance: later},
+		{ClientMutationID: "m1", ToProject: true, Provenance: later},
+	} {
+		if _, err := hub.send(t, attempt); err != nil {
+			t.Fatalf("send: %v", err)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(carried) == 0 {
+		t.Fatal("the host was sent no delivery")
+	}
+	for n, got := range carried {
+		if !reflect.DeepEqual(got, recorded) {
+			t.Errorf("delivery %d carried provenance %+v, want the recorded lineage %+v", n, got, recorded)
+		}
 	}
 }
 

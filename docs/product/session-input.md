@@ -283,9 +283,12 @@ is sent to its daemon.
 The hub identifies the sender from its live binding, resumes an exited receiver,
 and delivers over `evener/session/message` once the receiver has a live binding.
 The receiver journals the message once before answering, so a retry with the
-same ID cannot deliver it twice and a restart cannot lose it. A retry with the
-same ID, sender, receiver and text is answered with the first receipt; the same
-ID carrying different text is refused, and the new text needs a new ID.
+same ID cannot deliver it twice and a restart cannot lose it. A retry with
+the same ID, sender and receiver that carries the same text, or no text, is
+answered with the first receipt; the same ID carrying different text is
+refused, and the new text needs a new ID. When the receiver is on this hub,
+a retry that omits the text sends the recorded message again; a retry to a
+session on another hub needs its text, since the sending hub keeps none.
 
 The message is steering with source `peer` and kind `session-message`. The model
 reads it in a `<agent-peer-message>` frame built by the receiver, which names
@@ -340,7 +343,8 @@ and is forgotten when the hub restarts: receivers recorded as delivered or
 not delivered receive nothing again, receivers whose delivery's outcome was
 unknown and receivers the send ran out of time before trying are attempted
 once more, and each host recorded unreachable is asked again; a host no
-longer connected is still named unreachable. A receiver whose new attempt is
+longer connected is still named unreachable. A retry sends the message as it
+was first sent, whichever turn asks for it. A receiver whose new attempt is
 refused stays unknown, because the first attempt may have delivered. A retry
 with no text sends the recorded text, and one with different text is refused.
 
@@ -350,7 +354,9 @@ repository; the hubs are asked in parallel and each roster is read to the
 end of its cursor. A host that cannot be reached or refuses the roster read
 is named in `unreachable` with the reason, and a host running an Evener too
 old to answer it is named as such in place of the error it answered; the send
-continues to the other hosts. A directory send ends at the sender's hub: no
+continues to the other hosts. A host whose hub answers the roster but predates
+project deliveries has its sessions reported not delivered with a reason that
+the hub needs an update, and nothing is sent to it again for that send. A directory send ends at the sender's hub: no
 other hub is asked and nothing is reported unreachable.
 
 The receipt lists `delivered` receivers with their delivery kind,
