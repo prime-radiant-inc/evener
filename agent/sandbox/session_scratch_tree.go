@@ -31,27 +31,42 @@ func OpenSessionScratch(base, rootID, sessionID string) (*SessionScratch, error)
 	if err != nil {
 		return nil, err
 	}
-	dir := sessionScratchDirIn(cleanBase, rootID, sessionID)
-	tree := filepath.Dir(dir)
-	if !isOlderScratchTree(tree) {
-		if _, err := ensureUserTempTree(cleanBase, scratchTreeName, 0o700); err != nil {
+	const openAttempts = 3
+	for attempt := range openAttempts {
+		dir := sessionScratchDirIn(cleanBase, rootID, sessionID)
+		tree := filepath.Dir(dir)
+		if !isOlderScratchTree(tree) {
+			if _, err := ensureUserTempTree(cleanBase, scratchTreeName, 0o700); err != nil {
+				return nil, err
+			}
+		}
+		if err := ensureOwnedDir(tree, 0o700); err != nil {
 			return nil, err
 		}
+		if err := ensureOwnedDir(dir, 0o700); err != nil {
+			return nil, err
+		}
+		leasePath := filepath.Join(dir, sessionScratchLeaseName)
+		lease, contended, err := acquireScratchLease(leasePath)
+		if errors.Is(err, os.ErrNotExist) && attempt < openAttempts-1 {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("sandbox: acquire session scratch lease: %w", err)
+		}
+		if contended {
+			return nil, fmt.Errorf("sandbox: session scratch %q is in use by another process", dir)
+		}
+		if !lease.StillNamedBy(leasePath) {
+			_ = lease.Release()
+			if attempt < openAttempts-1 {
+				continue
+			}
+			return nil, fmt.Errorf("sandbox: session scratch %q was removed while opening", dir)
+		}
+		return &SessionScratch{Dir: dir, base: tree, lease: lease}, nil
 	}
-	if err := ensureOwnedDir(tree, 0o700); err != nil {
-		return nil, err
-	}
-	if err := ensureOwnedDir(dir, 0o700); err != nil {
-		return nil, err
-	}
-	lease, contended, err := acquireScratchLease(filepath.Join(dir, sessionScratchLeaseName))
-	if err != nil {
-		return nil, fmt.Errorf("sandbox: acquire session scratch lease: %w", err)
-	}
-	if contended {
-		return nil, fmt.Errorf("sandbox: session scratch %q is in use by another process", dir)
-	}
-	return &SessionScratch{Dir: dir, base: tree, lease: lease}, nil
+	return nil, fmt.Errorf("sandbox: session scratch %q/%q could not be opened", rootID, sessionID)
 }
 
 // sessionScratchDirIn returns the directory OpenSessionScratch opens in base: the
@@ -492,15 +507,25 @@ func removeReleasedSessionScratchEntry(tree, name string) error {
 
 // sweepEmptyNamedSessionScratch reclaims aged, unlocked, empty named scratch
 // directories (containing nothing besides a regular lease file) and prunes
-// emptied root trees. Fresh directories, live leases, and directories holding
-// any file or non-regular lease are left untouched. Concurrent sweepers racing
-// on the same entry treat os.ErrNotExist as already reclaimed.
+// emptied root trees in base's current scratch layout.
 func sweepEmptyNamedSessionScratch(base string) error {
 	scratchRoot, err := existingUserTempTree(base, scratchTreeName)
 	if scratchRoot == "" {
 		return err
 	}
-	rootEntries, err := sessionScratchReadDir(scratchRoot)
+	return sweepEmptyNamedScratchParent(scratchRoot, "")
+}
+
+// sweepEmptyOlderNamedSessionScratch applies the same aged-empty sweep to the
+// older <base>/evener-scratch-<root>/<session> layout.
+func sweepEmptyOlderNamedSessionScratch(base string) error {
+	return sweepEmptyNamedScratchParent(base, olderScratchTreePrefix)
+}
+
+// sweepEmptyNamedScratchParent sweeps every real, user-owned root tree under
+// parent whose name starts with prefix (empty matches all trees).
+func sweepEmptyNamedScratchParent(parent, prefix string) error {
+	rootEntries, err := sessionScratchReadDir(parent)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -513,63 +538,79 @@ func sweepEmptyNamedSessionScratch(base string) error {
 		if rootEntry.Type()&fs.ModeSymlink != 0 || !rootEntry.IsDir() {
 			continue
 		}
-		tree := filepath.Join(scratchRoot, rootEntry.Name())
+		if prefix != "" && !strings.HasPrefix(rootEntry.Name(), prefix) {
+			continue
+		}
+		tree := filepath.Join(parent, rootEntry.Name())
 		if !ownedDirs(scratchTreeDirs(tree)...) {
 			continue
 		}
-		entries, err := sessionScratchReadDir(tree)
+		if err := sweepEmptyNamedScratchTree(tree, cutoff); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// sweepEmptyNamedScratchTree reclaims aged, unlocked, empty named scratch
+// directories and aged tombstones in one root tree, pruning the tree if empty.
+// Fresh directories, live leases, and directories holding any file or
+// non-regular lease are left untouched. Concurrent sweepers racing on the same
+// entry treat os.ErrNotExist as already reclaimed.
+func sweepEmptyNamedScratchTree(tree string, cutoff time.Time) error {
+	entries, err := sessionScratchReadDir(tree)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	var errs []error
+	for _, entry := range entries {
+		name := entry.Name()
+		dir := filepath.Join(tree, name)
+		before, err := os.Lstat(dir)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				errs = append(errs, err)
 			}
 			continue
 		}
-		for _, entry := range entries {
-			name := entry.Name()
-			dir := filepath.Join(tree, name)
-			before, err := os.Lstat(dir)
-			if err != nil {
-				if !errors.Is(err, os.ErrNotExist) {
-					errs = append(errs, err)
-				}
-				continue
-			}
-			if !before.IsDir() || !before.ModTime().Before(cutoff) || checkOwnedDir(dir) != nil {
-				continue
-			}
-			if strings.HasPrefix(name, sessionScratchTombstonePrefix) {
-				if err := removeReleasedSessionScratchTombstone(tree, name); err != nil {
-					errs = append(errs, err)
-				}
-				continue
-			}
-			if !isEmptySessionScratchDir(dir) {
-				continue
-			}
-			hadLease := hasRegularScratchLease(dir)
-			lease, contended, err := acquireScratchLease(filepath.Join(dir, sessionScratchLeaseName))
-			if contended || errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			// Re-verify identity, ownership, age, and emptiness under the held
-			// lease so a session that just resumed and wrote a file is never
-			// evicted. When the dir had no lease file before locking, creating
-			// one bumps dir's mtime, so rely on SameFile + emptiness instead.
-			after, statErr := os.Lstat(dir)
-			if statErr != nil || !after.IsDir() || !os.SameFile(before, after) || checkOwnedDir(dir) != nil || (hadLease && !after.ModTime().Before(cutoff)) || !isEmptySessionScratchDir(dir) {
-				_ = lease.Release()
-				continue
-			}
-			if err := renameAndRemoveUnderLease(tree, name, lease); err != nil {
-				errs = append(errs, err)
-			}
+		if !before.IsDir() || !before.ModTime().Before(cutoff) || checkOwnedDir(dir) != nil {
+			continue
 		}
-		removeEmptySessionScratchTree(tree)
+		if strings.HasPrefix(name, sessionScratchTombstonePrefix) {
+			if err := removeReleasedSessionScratchTombstone(tree, name); err != nil {
+				errs = append(errs, err)
+			}
+			continue
+		}
+		if !isEmptySessionScratchDir(dir) {
+			continue
+		}
+		hadLease := hasRegularScratchLease(dir)
+		lease, contended, err := acquireScratchLease(filepath.Join(dir, sessionScratchLeaseName))
+		if contended || errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		// Re-verify identity, ownership, age, and emptiness under the held
+		// lease so a session that just resumed and wrote a file is never
+		// evicted. When the dir had no lease file before locking, creating
+		// one bumps dir's mtime, so rely on SameFile + emptiness instead.
+		after, statErr := os.Lstat(dir)
+		if statErr != nil || !after.IsDir() || !os.SameFile(before, after) || checkOwnedDir(dir) != nil || (hadLease && !after.ModTime().Before(cutoff)) || !isEmptySessionScratchDir(dir) {
+			_ = lease.Release()
+			continue
+		}
+		if err := renameAndRemoveUnderLease(tree, name, lease); err != nil {
+			errs = append(errs, err)
+		}
 	}
+	removeEmptySessionScratchTree(tree)
 	return errors.Join(errs...)
 }
 

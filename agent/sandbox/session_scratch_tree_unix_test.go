@@ -644,6 +644,19 @@ func TestSweepCrashedSessionScratchReclaimsAgedEmptyNamedScratch(t *testing.T) {
 	}
 	ageDir(agedTomb)
 
+	// (i) older evener-scratch-<root>/<session> layout: aged empty removed, fresh kept.
+	olderEmptyOld := filepath.Join(base, olderScratchTreePrefix+"OLD_EMPTY", "OLD_EMPTY")
+	olderFresh := filepath.Join(base, olderScratchTreePrefix+"OLD_FRESH", "OLD_FRESH")
+	for _, d := range []string{olderEmptyOld, olderFresh} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, sessionScratchLeaseName), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ageDir(olderEmptyOld)
+
 	if err := SweepCrashedSessionScratch(); err != nil {
 		t.Fatalf("SweepCrashedSessionScratch: %v", err)
 	}
@@ -677,5 +690,14 @@ func TestSweepCrashedSessionScratchReclaimsAgedEmptyNamedScratch(t *testing.T) {
 	}
 	if _, err := os.Stat(freshTomb); err != nil {
 		t.Errorf("fresh tombstone removed: %v", err)
+	}
+	if _, err := os.Lstat(olderEmptyOld); !os.IsNotExist(err) {
+		t.Errorf("aged empty older-layout named scratch survived sweep: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Dir(olderEmptyOld)); !os.IsNotExist(err) {
+		t.Errorf("empty older-layout root tree survived sweep: %v", err)
+	}
+	if _, err := os.Stat(olderFresh); err != nil {
+		t.Errorf("fresh older-layout empty named scratch removed: %v", err)
 	}
 }

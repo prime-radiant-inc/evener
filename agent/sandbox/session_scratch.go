@@ -177,6 +177,7 @@ func SweepCrashedSessionScratch() error {
 		failures = append(failures, sweepDisposableSessionScratch(base), sweepEmptyNamedSessionScratch(base))
 	}
 	for _, base := range olderScratchBases() {
+		failures = append(failures, sweepEmptyOlderNamedSessionScratch(base))
 		legacyBases = appendUnique(legacyBases, base)
 	}
 	// Elsewhere the world temp bases are meaningless names, and walking them
