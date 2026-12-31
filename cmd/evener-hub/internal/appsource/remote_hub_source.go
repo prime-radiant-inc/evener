@@ -906,27 +906,43 @@ type remoteItemSpan struct {
 // bounded local-daemon item snapshot cache.
 const remoteItemPagingCapacity = 64
 
-// remoteItemPagingCandidateCapacity and remoteItemPagingByteCapacity bound one
-// continuation's retained candidate window. Every page is merged into the
-// retained window so a complete page's earlier boundaries stay answerable, so
-// an unbounded window would grow to the whole transcript and to every tool
-// output in it.
+// remoteItemPagingCandidateCapacity, remoteItemPagingByteCapacity, and
+// remoteItemPagingTotalByteCapacity bound each continuation's retained
+// candidate window and the combined bytes retained across all continuations
+// for one remote host. Every page is merged into the retained window so a
+// complete page's earlier boundaries stay answerable, so an unbounded window
+// would grow to the whole transcript and to every tool output in it.
 const (
 	remoteItemPagingCandidateCapacity = 1024
 	remoteItemPagingByteCapacity      = 8 << 20
+	remoteItemPagingTotalByteCapacity = 32 << 20
 )
 
+type remoteItemPagingCacheEntry struct {
+	state remoteItemPagingState
+	bytes int
+}
+
 type remoteItemPagingCache struct {
-	mu      sync.Mutex
-	entries map[string]remoteItemPagingState
-	order   []string
+	mu         sync.Mutex
+	entries    map[string]remoteItemPagingCacheEntry
+	totalBytes int
+	order      []string
 }
 
 func (c *remoteItemPagingCache) put(key string, state remoteItemPagingState) {
+	c.putSized(key, state, remoteItemCandidatesBytes(state.candidates))
+}
+
+func (c *remoteItemPagingCache) putSized(key string, state remoteItemPagingState, candidateBytes int) {
+	size := candidateBytes + len(state.native) + len(state.identity.ThreadRef) + len(state.identity.Incarnation)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil {
-		c.entries = make(map[string]remoteItemPagingState)
+		c.entries = make(map[string]remoteItemPagingCacheEntry)
+	}
+	if prev, ok := c.entries[key]; ok {
+		c.totalBytes -= prev.bytes
 	}
 	// Recency is stamped on commit, matching itemSnapshotStateCache's
 	// MoveToFront-on-put: a re-put of an already retained key moves it to the
@@ -936,19 +952,23 @@ func (c *remoteItemPagingCache) put(key string, state remoteItemPagingState) {
 		c.order = append(c.order[:index], c.order[index+1:]...)
 	}
 	c.order = append(c.order, key)
-	c.entries[key] = state
-	for len(c.order) > remoteItemPagingCapacity {
+	c.entries[key] = remoteItemPagingCacheEntry{state: state, bytes: size}
+	c.totalBytes += size
+	for len(c.order) > remoteItemPagingCapacity || (c.totalBytes > remoteItemPagingTotalByteCapacity && len(c.order) > 1) {
 		oldest := c.order[0]
 		c.order = c.order[1:]
-		delete(c.entries, oldest)
+		if entry, ok := c.entries[oldest]; ok {
+			c.totalBytes -= entry.bytes
+			delete(c.entries, oldest)
+		}
 	}
 }
 
 func (c *remoteItemPagingCache) peek(key string) (remoteItemPagingState, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	state, ok := c.entries[key]
-	return state, ok
+	entry, ok := c.entries[key]
+	return entry.state, ok
 }
 
 // remoteItemPagingKey is the controller-side ref that names one remote thread
@@ -1869,13 +1889,6 @@ func remoteItemSpansForCandidates(candidates []appitempaging.TranscriptItemCandi
 	return []remoteItemSpan{{lower: candidates[0].Position, upper: candidates[len(candidates)-1].Position}}
 }
 
-// remoteRetainedCandidatesExceedBounds reports whether a merged retained window
-// exceeds either retention bound, so the caller rotates the incarnation instead
-// of accumulating an unbounded window.
-func remoteRetainedCandidatesExceedBounds(candidates []appitempaging.TranscriptItemCandidate) bool {
-	return len(candidates) > remoteItemPagingCandidateCapacity || remoteItemCandidatesBytes(candidates) > remoteItemPagingByteCapacity
-}
-
 // remoteItemCandidatesBytes measures the retained window's transcript payload so
 // its memory can be bounded by bytes as well as by item count.
 //
@@ -1965,15 +1978,16 @@ func remoteRetainedPayloadBytes(value reflect.Value) int {
 }
 
 // remoteTrimCandidatesToBound returns the newest suffix of candidates that fits
-// remoteItemPagingCandidateCapacity and remoteItemPagingByteCapacity. The newest
-// candidate is always kept even when it alone exceeds the byte budget, mirroring
-// the packer's rule of retaining the nearest item past its soft result limit, so
-// an oversized item cannot empty the window. Without this, a single page that
-// exceeds the bound would be retained wholesale and the documented window bound
-// would not hold.
-func remoteTrimCandidatesToBound(candidates []appitempaging.TranscriptItemCandidate) []appitempaging.TranscriptItemCandidate {
-	if !remoteRetainedCandidatesExceedBounds(candidates) {
-		return candidates
+// remoteItemPagingCandidateCapacity and remoteItemPagingByteCapacity, along with
+// that suffix's measured payload bytes. The newest candidate is always kept even
+// when it alone exceeds the byte budget, mirroring the packer's rule of retaining
+// the nearest item past its soft result limit, so an oversized item cannot empty
+// the window. Without this, a single page that exceeds the bound would be
+// retained wholesale and the documented window bound would not hold.
+func remoteTrimCandidatesToBound(candidates []appitempaging.TranscriptItemCandidate) ([]appitempaging.TranscriptItemCandidate, int) {
+	total := remoteItemCandidatesBytes(candidates)
+	if len(candidates) <= remoteItemPagingCandidateCapacity && total <= remoteItemPagingByteCapacity {
+		return candidates, total
 	}
 	start := len(candidates) - 1
 	bytes := 0
@@ -1987,7 +2001,7 @@ func remoteTrimCandidatesToBound(candidates []appitempaging.TranscriptItemCandid
 		bytes += size
 		start--
 	}
-	return candidates[start+1:]
+	return candidates[start+1:], bytes
 }
 
 // recordRemoteItemPage builds the controller window for one remote page and
@@ -2014,7 +2028,8 @@ func (s *RemoteHubSource) recordRemoteItemPage(
 	}
 	windowCandidates := candidates
 	merged, compatible := remoteMergeCandidates(retained, candidates)
-	if !compatible || remoteRetainedCandidatesExceedBounds(merged) {
+	mergedBytes := remoteItemCandidatesBytes(merged)
+	if !compatible || len(merged) > remoteItemPagingCandidateCapacity || mergedBytes > remoteItemPagingByteCapacity {
 		// The fresh page contradicts the retained window, or the union would
 		// exceed the retained bound, so the accumulated history cannot be served
 		// soundly: rotate the incarnation and retain only this page, trimmed to
@@ -2023,7 +2038,9 @@ func (s *RemoteHubSource) recordRemoteItemPage(
 		// boundaries older than the bounded window fail closed as stale rather
 		// than being answered from a truncated history.
 		identity = s.mintRemoteItemIdentity(key)
-		merged = append([]appitempaging.TranscriptItemCandidate(nil), remoteTrimCandidatesToBound(candidates)...)
+		var trimmed []appitempaging.TranscriptItemCandidate
+		trimmed, mergedBytes = remoteTrimCandidatesToBound(candidates)
+		merged = append([]appitempaging.TranscriptItemCandidate(nil), trimmed...)
 		head, hasHead = remoteItemPageHead(merged)
 		// The retained state is the trimmed suffix, so the window handed back and
 		// the cursor minted from it must both name positions that suffix holds.
@@ -2046,7 +2063,7 @@ func (s *RemoteHubSource) recordRemoteItemPage(
 		// merged window is retained so that continuation, and every boundary
 		// observed under this identity below any unobserved span, can be served
 		// locally.
-		s.itemPaging.put(key, state)
+		s.itemPaging.putSized(key, state, mergedBytes)
 		return ItemCandidateResult{Candidates: window, Identity: identity, Exhausted: true, History: history}, nil
 	}
 	if len(windowCandidates) == 0 {
@@ -2057,7 +2074,7 @@ func (s *RemoteHubSource) recordRemoteItemPage(
 		return ItemCandidateResult{}, err
 	}
 	window.OlderCursor = cursor
-	s.itemPaging.put(key, state)
+	s.itemPaging.putSized(key, state, mergedBytes)
 	return ItemCandidateResult{Candidates: window, Identity: identity, Exhausted: false, History: history}, nil
 }
 

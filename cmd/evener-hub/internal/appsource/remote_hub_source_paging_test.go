@@ -624,6 +624,58 @@ func TestRemoteItemPagingCacheEvictsLeastRecentlyCommitted(t *testing.T) {
 	}
 }
 
+func TestRemoteItemPagingCacheEvictsByTotalByteBudget(t *testing.T) {
+	source := NewRemoteHubSource("host", nil, nil)
+	const chunkBytes = 7 << 20
+	recordPage := func(index int, size int) string {
+		key := fmt.Sprintf("host:t%d", index)
+		identity := source.mintRemoteItemIdentity(key)
+		pos := appwire.ThreadItemPosition{Entry: uint64(index + 1)}
+		candidates := []appitempaging.TranscriptItemCandidate{{
+			Position: pos,
+			Item: appwire.ThreadItem{
+				Type:     "agentMessage",
+				ID:       fmt.Sprintf("item-%d", index),
+				Position: &pos,
+				Text:     strings.Repeat("a", size),
+			},
+		}}
+		if _, err := source.recordRemoteItemPage(key, identity, candidates, fmt.Sprintf("n%d", index), HistoryIdentity{}, pos, true, nil); err != nil {
+			t.Fatalf("recordRemoteItemPage %s: %v", key, err)
+		}
+		return key
+	}
+
+	// Five 7 MiB pages (35 MiB) recorded through recordRemoteItemPage exceed
+	// the 32 MiB total cap while each stays under the 8 MiB per-entry cap.
+	keys := make([]string, 5)
+	for i := range keys {
+		keys[i] = recordPage(i, chunkBytes)
+	}
+	if _, ok := source.itemPaging.peek(keys[0]); ok {
+		t.Fatal("oldest continuation survived past total byte budget")
+	}
+	for i := 1; i < len(keys); i++ {
+		if _, ok := source.itemPaging.peek(keys[i]); !ok {
+			t.Fatalf("continuation %s was unexpectedly evicted", keys[i])
+		}
+	}
+	if source.itemPaging.totalBytes > remoteItemPagingTotalByteCapacity {
+		t.Fatalf("totalBytes=%d exceeds budget=%d", source.itemPaging.totalBytes, remoteItemPagingTotalByteCapacity)
+	}
+
+	// Replacing an existing entry through recordRemoteItemPage must adjust
+	// totalBytes by delta rather than double-counting the old entry's weight.
+	recordPage(1, 128)
+	sum := 0
+	for _, entry := range source.itemPaging.entries {
+		sum += entry.bytes
+	}
+	if source.itemPaging.totalBytes != sum {
+		t.Fatalf("totalBytes=%d does not match retained sum=%d", source.itemPaging.totalBytes, sum)
+	}
+}
+
 // A forward page that shares no position with the retained window and cannot
 // prove it abuts its newest item is not a rewrite: the source keeps the
 // incarnation, so a cursor minted before the append stays live, and it records

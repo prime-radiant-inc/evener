@@ -2775,12 +2775,13 @@ func pastTranscriptPath(entry hubcore.PastEntry) string {
 func computePastEntryTurns(cfg hubcore.WebConfig, entry hubcore.PastEntry) ([]appwire.Turn, error) {
 	transcriptPath := pastTranscriptPath(entry)
 	reg := apptranscript.NewToolCallRegistry()
-	turns, err := pastTranscriptCache.ItemTurnsFromFile(transcriptPath, transcript.DefaultMaxLineBytes, apptranscript.SettlingUnpaired(reg, func(turn schema.Turn, turnID string, entryIndex int) []appwire.ThreadItem {
+	projection, err := apptranscript.ItemTurnProjectionFromFile(transcriptPath, transcript.DefaultMaxLineBytes, apptranscript.SettlingUnpaired(reg, func(turn schema.Turn, turnID string, entryIndex int) []appwire.ThreadItem {
 		return appItemsFromReplayTurn(turnID, entryIndex, turn, reg)
 	}))
 	if err != nil {
 		return nil, err
 	}
+	turns := projection.Turns
 	// Flush unpaired communicates the way the server's full read does
 	// (server/appwire_turns.go): a session whose last assistant turn issues a
 	// communicate call with no paired result turn must render the trailing
@@ -2788,9 +2789,9 @@ func computePastEntryTurns(cfg hubcore.WebConfig, entry hubcore.PastEntry) ([]ap
 	// the item-window path; the full read must flush explicitly so both agree.
 	apptranscript.FlushUnpairedCommunicates(&turns, reg)
 	stampSessionImageURLs(entry.Row().ID, turns)
-	// ItemTurnsFromFile only has the per-round usage persisted in the transcript;
-	// it doesn't know the session's instance and model, so the cost estimate
-	// is stamped here as a post-pass against the row those resolve to.
+	// ItemTurnProjectionFromFile only has the per-round usage persisted in the
+	// transcript; it doesn't know the session's instance and model, so the cost
+	// estimate is stamped here as a post-pass against the row those resolve to.
 	stampPastTurnCosts(pastEntryCost(cfg, entry), turns)
 	return turns, nil
 }
