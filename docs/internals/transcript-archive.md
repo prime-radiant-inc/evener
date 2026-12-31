@@ -22,6 +22,9 @@ per batch. The [cursor](../../cmd/evener-hub/transcript_pass.go) advances
 before an attempt. Later passes revisit skips, including histories that grow
 or whose owners exit, even when the catalog generation stays the same.
 The worker rests a minute between batches and backs off on errors up to an hour.
+It scans the default project store and saves `transcript-catchup.json` under
+`hub_state_root`, which may be separate. Both directories must be reachable
+without following symlinks.
 
 Family discovery reads the entire journal snapshot, including wide records.
 It keeps relationship and outstanding delivery state and releases acknowledged
@@ -36,6 +39,10 @@ installed executable, family membership, process ownership, reservations and
 the file itself. A busy or uncertain family stays plain. The worker verifies
 the staged archive against the original and keeps it only if it occupies fewer
 blocks after sync. A reader that already holds the old inode can finish its read.
+
+A saved native fork can compress before its first send, when neither owner file
+exists. The worker verifies the fork metadata and reserves any existing API log.
+A native livelock without a matching API log defers compression.
 
 On Linux the worker checks for open writers with a read lease on direct ext,
 XFS and Btrfs mounts. A lease on a stacked filesystem may miss writers on the
