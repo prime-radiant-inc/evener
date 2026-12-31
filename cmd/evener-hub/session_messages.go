@@ -260,7 +260,7 @@ func (o *sessionOperations) message(ctx context.Context, caller appwire.ManagerV
 	if ref, err := appwire.ParseRef(m.Ref); err == nil && ref.SourceID != appwire.LocalSourceID {
 		return o.messageAcross(ctx, ref, sender, m)
 	}
-	return o.deliverMessage(ctx, sender, m)
+	return o.deliverMessage(ctx, sender, "", m)
 }
 
 // messageSender is how a receiver's session knows the caller: its ref, and the
@@ -285,7 +285,7 @@ func (o *sessionOperations) messageSender(caller appwire.ManagerView) appwire.Se
 // delivery recorded as unknown may have been delivered, so it is attempted once
 // more against the instance it was meant for: the daemon's own keyed replay
 // answers one it already holds and takes one it never got.
-func (o *sessionOperations) deliverMessage(ctx context.Context, sender appwire.SessionMessageSender, m appwire.SessionMessageRequest) (appwire.SessionMessageResponse, error) {
+func (o *sessionOperations) deliverMessage(ctx context.Context, sender appwire.SessionMessageSender, fromHub string, m appwire.SessionMessageRequest) (appwire.SessionMessageResponse, error) {
 	var none appwire.SessionMessageResponse
 	rec, recorded := o.messageRates.lookup(m.ClientMutationID)
 	if recorded && rec.Sender == sender.Ref && rec.Receiver == m.Ref && m.Text == "" {
@@ -313,7 +313,7 @@ func (o *sessionOperations) deliverMessage(ctx context.Context, sender appwire.S
 	}
 	params := appwire.SessionMessageDeliverParams{
 		Ref: m.Ref, ClientMutationID: m.ClientMutationID, Proof: proof, FromName: sender.Name, FromProject: sender.Project, Text: m.Text,
-		FromHub:    sender.Hub,
+		FromHub:    fromHub,
 		Provenance: provenance.WithSessionMessage(m.Provenance, sender.Ref, m.ClientMutationID),
 	}
 	// instance is the session the delivery was meant for.

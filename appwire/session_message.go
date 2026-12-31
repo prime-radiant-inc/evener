@@ -24,14 +24,13 @@ type SessionMessageRequest struct {
 }
 
 // SessionMessageSender is the sending hub's own record of a sender. Ref is
-// local to that hub; the receiving hub qualifies it. Hub is the name the
-// sending hub goes by on the receiver, for the receiver to show beside the
-// sender; it is absent for a sender on the receiver's own hub.
+// local to that hub; the receiving hub qualifies it. The name the sending hub
+// goes by on the receiver is not carried here: the receiving hub resolves it
+// from its own records of the connection the request arrived on.
 type SessionMessageSender struct {
 	Ref     string `json:"ref"`
 	Name    string `json:"name"`
 	Project string `json:"project,omitempty"`
-	Hub     string `json:"hub,omitempty"`
 }
 
 // SessionMessageDeliverParams is the hub's delivery of one session's message to

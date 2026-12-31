@@ -5211,7 +5211,6 @@ Underlying Go kind: `string` (no struct fields).
 | `ref` | string |  |  |
 | `name` | string |  |  |
 | `project` | string | yes |  |
-| `hub` | string | yes |  |
 
 
 ### `SessionObservationMetadata`

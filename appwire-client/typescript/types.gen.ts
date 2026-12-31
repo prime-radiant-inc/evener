@@ -5280,7 +5280,6 @@ export interface SessionMessageSender {
   ref: string;
   name: string;
   project?: string;
-  hub?: string;
 }
 
 export interface SessionObservationMetadata {

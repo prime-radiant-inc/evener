@@ -154,10 +154,12 @@ struct InlineAgentResolver {
     /// named it. The hub names its own sessions by that ID in what a bridge
     /// delivers to a host, and they are this client's local sessions.
     var servingHubID: String?
-    /// The source IDs the hub's navigation manifest lists. A sender on
-    /// another source opens only when its ref names one of them: a hub that
-    /// dialed this one is recorded by its hub ID, which names no host this
-    /// hub lists, and this client cannot open a session there.
+    /// The source IDs the hub's navigation manifest lists. A sender recorded
+    /// in one of this hub's own sessions opens when its ref names one of
+    /// them: a hub that dialed this one is recorded by its hub ID, which names
+    /// no host this hub lists, and this client cannot open a session there. A
+    /// host name recorded in a remote hub's session is that hub's name for a
+    /// machine, which this hub may spell differently, so it opens nothing.
     var hosts: Set<String> = []
     /// The session's agents as its Agents list holds them, as far as they are
     /// loaded. They name an agent the record itself does not.
@@ -210,7 +212,8 @@ struct InlineAgentResolver {
         }
         guard let other = recordedChildRef(recorded), isValidTranscriptRef(other), other != ref else { return nil }
         let source = other.prefix { $0 != ":" }
-        guard source == ref.prefix { $0 != ":" } || hosts.contains(String(source)) else { return nil }
+        let viewed = ref.prefix { $0 != ":" }
+        guard source == viewed || (viewed == "local" && hosts.contains(String(source))) else { return nil }
         return InlineAgent(target: .session(other), name: name ?? other)
     }
 

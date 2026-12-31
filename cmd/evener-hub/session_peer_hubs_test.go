@@ -385,7 +385,11 @@ func testPeersPagesAcrossHubs(t *testing.T, name string) {
 func TestSessionMessageCrossesHubsAndItsReplyReturns(t *testing.T) {
 	t.Parallel()
 	controller, host := newMessageHub(t), newMessageHub(t)
-	connectHubs(t, controller.owner, "controller-id", host.owner, "alpha")
+	// The controller identifies under a display name distinct from its hub
+	// ID; each hub resolves the other's name from its own records (the host
+	// from the identify, the controller from its configured host), never
+	// from what the sending hub put on the wire.
+	dialController(t, controller.owner, "controller-id", "alpha", "magic-kingdom", hostPeerServer(t, host.owner, "alpha-id"))
 
 	receipt, err := controller.send(t, appwire.SessionMessageRequest{Ref: "alpha" + strings.TrimPrefix(host.receiver, "local"), ClientMutationID: "m1", Text: "Touching the parser?"})
 	if err != nil {
@@ -395,14 +399,14 @@ func TestSessionMessageCrossesHubsAndItsReplyReturns(t *testing.T) {
 		t.Fatalf("receipt %+v, delivered %+v", receipt, host.delivered)
 	}
 	got := host.delivered[0]
-	if got.FromRef != "controller-id:caller" || got.FromName != "caller" || got.Text != "Touching the parser?" || provenance.SessionMessages(got.Provenance) != 1 {
+	if got.FromRef != "controller-id:caller" || got.FromName != "caller" || got.FromHub != "magic-kingdom" || got.Text != "Touching the parser?" || provenance.SessionMessages(got.Provenance) != 1 {
 		t.Fatalf("host received %+v", got)
 	}
 
 	if _, err := host.send(t, appwire.SessionMessageRequest{Ref: "controller-id" + strings.TrimPrefix(controller.receiver, "local"), ClientMutationID: "r2", Text: "No", Provenance: got.Provenance}); err != nil {
 		t.Fatal(err)
 	}
-	if len(controller.delivered) != 1 || controller.delivered[0].FromRef != "alpha:caller" || provenance.SessionMessages(controller.delivered[0].Provenance) != 2 {
+	if len(controller.delivered) != 1 || controller.delivered[0].FromRef != "alpha:caller" || controller.delivered[0].FromHub != "alpha" || provenance.SessionMessages(controller.delivered[0].Provenance) != 2 {
 		t.Fatalf("controller received %+v", controller.delivered)
 	}
 }

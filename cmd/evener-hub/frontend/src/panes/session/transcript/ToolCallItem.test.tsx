@@ -18,6 +18,7 @@ import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import callsFixture from "../../../../../../../agent/testdata/toolwire/calls.json?raw";
 import memoryCalls from "../../../../../../../agent/testdata/toolwire/memory.json?raw";
 import type { BodyHydrator } from "../../../stores/bodyHydrator";
+import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { IndexedDBTranscriptCachePort } from "../../../stores/indexedDBTranscriptCache";
 import {
   captureOutlineHistory,
@@ -68,6 +69,7 @@ afterEach(() => {
   resetThreadsStoreForTests();
   resetWorkspaceStoreForTests();
   navigationStore.setState({ resources: new Map(), manifest: undefined });
+  resetConnectionStoreForTests();
 });
 
 const turn: TurnModel = { id: "turn_1", status: "inProgress", items: [] };
@@ -2133,6 +2135,48 @@ test("delegate_send suppresses Open control for self and unreachable peer sessio
     cleanup();
   }
 });
+
+// A host session's reply to a controller is recorded under the controller's
+// hub ID. Read on the controller, that ID is its serving hub, so the reply
+// opens the controller's own session; another hub's ID still opens nothing.
+test("a reply to a controller session opens that controller's local session from the host's transcript", () => {
+  connectionStore.setState({ serverInfo: { name: "evener-hub", version: "0", hubId: "hub-abc" } });
+  cleanup();
+  renderTools(
+    <ToolCallItem
+      item={item({
+        toolName: "delegate_send",
+        argumentsJSON: JSON.stringify({ to: "hub-abc:x", message: "No" }),
+      })}
+      turn={turn}
+      live={false}
+      sessionRef="alpha:host-session"
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Open conversation" }));
+  // The opener keeps the viewed transcript beside the reply as its way back.
+  expect(openedSessionRefs()).toEqual(["alpha:host-session", "local:x"]);
+  cleanup();
+  renderTools(
+    <ToolCallItem
+      item={item({
+        toolName: "delegate_send",
+        argumentsJSON: JSON.stringify({ to: "other-hub:x", message: "No" }),
+      })}
+      turn={turn}
+      live={false}
+      sessionRef="alpha:host-session"
+    />,
+  );
+  expect(screen.queryByTestId("tool-row-trailing")).toBeNull();
+});
+
+function openedSessionRefs(): string[] {
+  return workspaceStore
+    .getState()
+    .panes.flatMap((pane) => (pane.type === "session" ? [(pane.params as { ref?: string }).ref] : []))
+    .filter((ref): ref is string => ref !== undefined);
+}
 
 // --- summarySuffix (kata h70z): a descriptor may append text to the
 // collapsed row's summary computed from the FULL thread model (ask_user's

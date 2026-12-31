@@ -386,9 +386,11 @@ func (o *sessionOperations) answerHub(ctx context.Context, source string, reques
 			Ref:     from,
 			Name:    truncateNavigationRunes(m.From.Name, peerNameMaxRunes),
 			Project: truncateNavigationRunes(m.From.Project, peerNameMaxRunes),
-			Hub:     truncateNavigationRunes(o.sendingHubName(ctx, source), peerNameMaxRunes),
 		}
-		receipt, err := o.deliverMessage(ctx, sender, m)
+		// The name the daemon shows beside the sender is this hub's own for the
+		// hub that placed the request, never one the sending hub chose.
+		fromHub := truncateNavigationRunes(o.sendingHubName(ctx, source), peerNameMaxRunes)
+		receipt, err := o.deliverMessage(ctx, sender, fromHub, m)
 		if err != nil {
 			return appwire.SessionOperationResponse{}, err
 		}

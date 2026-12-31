@@ -4026,25 +4026,21 @@ public struct SessionMessageSender: Codable, Hashable, Sendable {
     public var ref: String
     public var name: String
     public var project: String
-    public var hub: String
 
     public init(
         ref: String = "",
         name: String = "",
-        project: String = "",
-        hub: String = ""
+        project: String = ""
     ) {
         self.ref = ref
         self.name = name
         self.project = project
-        self.hub = hub
     }
 
     private enum CodingKeys: String, CodingKey {
         case ref
         case name
         case project
-        case hub
     }
 
     public init(from decoder: any Decoder) throws {
@@ -4056,7 +4052,6 @@ public struct SessionMessageSender: Codable, Hashable, Sendable {
         self.ref = try container.decodeIfPresent(String.self, forKey: .ref) ?? ""
         self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
         self.project = try container.decodeIfPresent(String.self, forKey: .project) ?? ""
-        self.hub = try container.decodeIfPresent(String.self, forKey: .hub) ?? ""
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -4065,9 +4060,6 @@ public struct SessionMessageSender: Codable, Hashable, Sendable {
         try container.encode(self.name, forKey: .name)
         if !self.project.isEmpty {
             try container.encode(self.project, forKey: .project)
-        }
-        if !self.hub.isEmpty {
-            try container.encode(self.hub, forKey: .hub)
         }
     }
 }

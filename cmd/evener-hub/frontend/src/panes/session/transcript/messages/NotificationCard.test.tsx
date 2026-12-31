@@ -1407,7 +1407,7 @@ test("byte-identical repeat frames expand independently via disclosure id", () =
   expect(screen.getAllByTestId("notification-card-root")).toHaveLength(1);
 });
 
-test("session notification links a sender on the viewed source, a listed host or the serving hub, and no other", () => {
+test("session notification links a sender on the viewed source, a local transcript's listed host or the serving hub, and no other", () => {
   const cases: {
     name: string;
     transcriptRef: string;
@@ -1436,11 +1436,13 @@ test("session notification links a sender on the viewed source, a listed host or
       expectButton: false,
     },
     {
-      name: "remote session viewing another listed host's session",
+      // hub_b is the viewed hub's alias for one machine and the viewer's for
+      // another: a ref recorded under it names no session this client can open.
+      name: "remote session viewing a host the viewer lists under the same alias",
       transcriptRef: "hub_b:peer",
       sessionRef: "hub_a:me",
       sources: ["hub_b"],
-      expectButton: true,
+      expectButton: false,
     },
   ];
   for (const tc of cases) {

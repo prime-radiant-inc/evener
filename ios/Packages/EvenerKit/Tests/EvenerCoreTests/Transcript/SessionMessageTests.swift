@@ -58,12 +58,14 @@ import Testing
 
     /// A hub that dialed this one is recorded by its hub ID, which is no host
     /// this hub lists: its sender is no link from any transcript, and the row
-    /// names the sending hub instead. A listed host links from a remote
-    /// transcript too.
+    /// names the sending hub instead. A listed host links from a local
+    /// transcript alone: a host name a remote hub recorded is that hub's name
+    /// for a machine, which this hub may spell differently.
     @Test func aSenderOnAHubThatIsNoListedHostIsNoLink() throws {
         let host = InlineAgentResolver(ref: "local:here", model: nil, servingHubID: "host-hub", hosts: ["alpha"])
         for viewed in [host, InlineAgentResolver(ref: "alpha:here", model: nil, hosts: ["alpha", "beta"])] {
             #expect(viewed.inlineAgent(for: try received(frame(from: "ctrl-hub:x", hub: "magic-kingdom"))) == nil)
+            #expect(viewed.inlineAgent(for: try received(frame(from: "beta:sender", hub: "beta"))) == nil)
         }
         #expect(host.inlineAgent(for: try received(frame(from: "alpha:sender")))?.target == .session("alpha:sender"))
         #expect(host.inlineAgent(for: try received(frame(from: "local:sender")))?.target == .session("local:sender"))
@@ -71,8 +73,6 @@ import Testing
         let facts = NotificationRowFacts(try received(frame(from: "ctrl-hub:x", hub: "magic-kingdom")))
         #expect(facts.name == "Parser \"fix\"")
         #expect(facts.nameWithSendingHub == "Parser \"fix\" · magic-kingdom")
-        #expect(InlineAgentResolver(ref: "beta:here", model: nil, hosts: ["alpha", "beta"])
-            .inlineAgent(for: try received(frame(from: "alpha:sender")))?.target == .session("alpha:sender"))
     }
 
     /// The frame names the hub that sent it when the daemon recorded one.
