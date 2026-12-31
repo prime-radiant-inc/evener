@@ -170,10 +170,11 @@ func TestIdleArchiveSearchDamage(t *testing.T) {
 		refresh(transcript.ErrArchiveRead)
 		checkHits(query, 1)
 	}
-	if err := os.Truncate(path, 0); err != nil {
+	// The four magic bytes identify a truncated archive even without its header.
+	if err := os.Truncate(path, 4); err != nil {
 		t.Fatal(err)
 	}
-	refresh(transcript.ErrMissingHeader)
+	refresh(transcript.ErrArchiveRead)
 	checkHits(query, 1)
 	// A valid backup can share the original inode, length and final page.
 	transcripttest.OverwriteArchive(t, path, bytes.Replace(plain, []byte(query), []byte("meadows"), 1))
@@ -181,4 +182,12 @@ func TestIdleArchiveSearchDamage(t *testing.T) {
 	refresh(nil)
 	checkHits(query, 0)
 	checkHits("meadows", 1)
+	// An empty rewrite has no archive signature and clears the recovered hit.
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		refresh(nil)
+		checkHits("meadows", 0)
+	}
 }
