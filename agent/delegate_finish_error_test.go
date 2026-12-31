@@ -151,7 +151,18 @@ func TestDelegateSilentSecondStopRecordsProviderEvidence(t *testing.T) {
 		if nudges := delegateNudgeTurns(t, sess, result.ChildSessionID); nudges != 1 {
 			t.Fatalf("delegate reminder turns = %d, want exactly one", nudges)
 		}
-		aggregate := delegateAggregateSnapshot(t, sess.delegateController, result.DelegateID)
+		events, err := delegatestore.ReadEvents(schema.SessionDelegateJournalPath(sess.stateDir, sess.ID()))
+		if err != nil {
+			t.Fatalf("read delegate journal: %v", err)
+		}
+		folded, err := delegatestore.Fold(events)
+		if err != nil {
+			t.Fatalf("fold delegate journal: %v", err)
+		}
+		aggregate, ok := folded[result.DelegateID]
+		if !ok || aggregate == nil {
+			t.Fatalf("delegate %q missing from folded journal", result.DelegateID)
+		}
 		if aggregate.LatestOutcome == nil || aggregate.LatestOutcome.Status != delegatestore.OutcomeFailed ||
 			aggregate.LatestOutcome.Reason != "ended_without_report" || aggregate.LatestOutcome.Error != "" {
 			t.Fatalf("silent delegate outcome = %#v, want failed/ended_without_report with empty error", aggregate.LatestOutcome)
@@ -159,7 +170,7 @@ func TestDelegateSilentSecondStopRecordsProviderEvidence(t *testing.T) {
 		if aggregate.LatestPacket == nil {
 			t.Fatal("terminal packet missing")
 		}
-		metadata := decodeDelegatePacketMetadata(t, persistedDelegateTerminalPacket(t, sess, result.DelegateID))
+		metadata := decodeDelegatePacketMetadata(t, *aggregate.LatestPacket)
 		silent, ok := metadata["silent_failure"].(map[string]any)
 		if !ok {
 			t.Fatalf("terminal metadata missing silent_failure evidence: %v", metadata)
@@ -297,11 +308,7 @@ func TestDelegateSilentSecondStopRecordsProviderEvidence(t *testing.T) {
 		if outcome.result.Err != nil {
 			t.Fatalf("second generation send: %v", outcome.result.Err)
 		}
-		if outcome.commit != nil {
-			if _, err := outcome.commit.Complete(false); err != nil {
-				t.Fatalf("abort unpersisted second generation outcome: %v", err)
-			}
-		}
+		abortUnpersistedDelegateOutcome(t, outcome)
 		if outcome.result.Status != jobstore.StatusCompleted {
 			t.Fatalf("second generation status = %q, want completed", outcome.result.Status)
 		}
@@ -354,29 +361,4 @@ func delegateNudgeTurns(t *testing.T, sess *Session, childSessionID string) int 
 	}
 	sub.sess.mu.Unlock()
 	return nudges
-}
-
-func persistedDelegateTerminalPacket(t *testing.T, sess *Session, delegateID string) delegatestore.TerminalPacket {
-	t.Helper()
-	events, err := delegatestore.ReadEvents(schema.SessionDelegateJournalPath(sess.stateDir, sess.ID()))
-	if err != nil {
-		t.Fatalf("read delegate journal: %v", err)
-	}
-	var packet *delegatestore.TerminalPacket
-	for _, event := range events {
-		if event.DelegateID != delegateID {
-			continue
-		}
-		if event.TerminalPrepared != nil {
-			prepared := event.TerminalPrepared.Packet
-			packet = &prepared
-		}
-		if event.RunFinished != nil && event.RunFinished.Packet != nil {
-			packet = event.RunFinished.Packet
-		}
-	}
-	if packet == nil {
-		t.Fatalf("delegate %q journal has no persisted terminal packet", delegateID)
-	}
-	return *packet
 }
