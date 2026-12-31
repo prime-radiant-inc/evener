@@ -346,6 +346,70 @@ func recordOrigin(t *testing.T, stateDir, originURL string) {
 	}
 }
 
+// The rail keeps a repository's rows apart when their coalesced row would not
+// fit the catalog's response budget, so the controller's row shows without a
+// remote owner and offers Delete. The wire decides ownership with the same
+// budget: the controller's sessions are deleted while the host keeps its own.
+func TestProjectDeleteAllowsProjectTheRailKeepsApartForTheCatalogBudget(t *testing.T) {
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{noWeb: true, prepare: func(f *projectDeleteFixture) {
+		recordOrigin(t, f.stateDir, "git@github.com:owner/tool.git")
+	}}, webTestSessionID)
+	unarchiveFixtureProject(t, f)
+	fresh := time.Now().Unix()
+	// Clones of one repository on the host under long working directories make
+	// the coalesced member list outgrow the catalog budget.
+	long := "/elsewhere/" + strings.Repeat("x", 4000)
+	threads := make([]appwire.Thread, 0, 128)
+	for i := range 128 {
+		dir := fmt.Sprintf("%s/tool-%03d", long, i)
+		threads = append(threads, appwire.Thread{
+			ID: fmt.Sprintf("remote-%03d", i), SessionID: fmt.Sprintf("remote-%03d", i), Source: "host-a", CreatedAt: fresh, UpdatedAt: fresh,
+			CWD: dir, ProjectID: fmt.Sprintf("elsewhere-tool-%03d-0123456789", i), ProjectPath: dir,
+			GitInfo: &appwire.GitInfo{Repository: "github.com/owner/tool"},
+		})
+	}
+	cache := &hubcore.RemoteThreadCache{}
+	cache.Store(hubcore.RemoteThreadSnapshot{Threads: threads}, nil)
+	web := NewWebServer(hubcore.WebConfig{
+		Past:              f.past,
+		Roster:            hubcore.NewRosterWithEntries(),
+		Archive:           f.archive,
+		RemoteThreadCache: cache,
+		RemoteHosts:       []hostreg.Host{{Name: "host-a"}},
+		RemoteHostClient:  unusedRemoteHostClient,
+	})
+	// The precondition the budget relies on: coalesced without the budget, the
+	// repository's one row does not fit the catalog.
+	snapshot := web.navigationSnapshotInputs(t.Context())
+	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, web.archiveDecisions(), snapshot.sessionProjects())
+	coalesced, err := navigationCoalesceRepositoryProjectsContext(t.Context(), tree.Projects, navigationResourceProjects, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var merged *hubcore.TreeProject
+	for at := range coalesced {
+		if coalesced[at].Repository == "github.com/owner/tool" && len(coalesced[at].Members) > 1 {
+			merged = &coalesced[at]
+		}
+	}
+	if merged == nil {
+		t.Fatalf("the repository's rows did not coalesce without the budget: %+v", coalesced)
+	}
+	if navigationProjectRowFitsCatalog(navigationResourceProjects, *merged) {
+		t.Fatalf("the coalesced row of %d members fits the catalog budget; the fixture no longer separates the rows", len(merged.Members))
+	}
+	resp, err := dispatchProjectDelete(t, web, appwire.ProjectDeleteParams{
+		Key:        f.project.ID,
+		WorkingDir: f.project.CanonicalPath,
+	})
+	if err != nil {
+		t.Fatalf("dispatch project delete: %v", err)
+	}
+	if len(resp.Deleted) != 1 || len(resp.Skipped) != 0 {
+		t.Fatalf("delete response = %+v, want the controller's one session deleted and none skipped", resp)
+	}
+}
+
 // unarchiveFixtureProject files the fixture's project and its session as
 // active, so the controller's row sits in the projects catalog the rail shows
 // beside the archived one, where an aged remote clone is a row of its own.

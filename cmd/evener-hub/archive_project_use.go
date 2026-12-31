@@ -32,11 +32,10 @@ func unarchiveProjectsUsedSinceNewSessions(archive *hubcore.ArchiveStore, snapsh
 	seen := make(map[string]bool, len(snapshot.metas))
 	for _, meta := range snapshot.metas {
 		seen[meta.ID] = true
-		project, ok := snapshot.reportedProjects[meta.ID]
-		if !ok {
-			project, ok = snapshot.projects[hubcore.EffectiveWorkingDir(meta)]
-		}
-		if ok && project.ID != "" {
+		// The project navigation files the session under, which for the
+		// controller's own sessions is the controller's own view of the path
+		// rather than the path's winning candidate.
+		if project := snapshot.sessionProjects().For(meta.ID, hubcore.EffectiveWorkingDir(meta)); project.ID != "" {
 			source := hubcore.SessionSourceFromID(meta.ID)
 			sessions = append(sessions, sessionProject(source, project.ID, meta, !roots.TopLevel(meta.ID) || running[meta.ID]))
 		}
@@ -50,10 +49,7 @@ func unarchiveProjectsUsedSinceNewSessions(archive *hubcore.ArchiveStore, snapsh
 			continue
 		}
 		source := hubcore.LiveEntrySource(live)
-		projectID := live.Project.ID
-		if reported, ok := snapshot.reportedProjects[live.SessionID]; ok {
-			projectID = reported.ID
-		}
+		projectID := snapshot.sessionProjects().For(live.SessionID, live.WorkingDir).ID
 		if projectID != "" {
 			if decision, ok := decisions[hubcore.ProjectDecisionKey(source, projectID)]; !ok || !decision.Archived {
 				continue
@@ -70,11 +66,9 @@ func unarchiveProjectsUsedSinceNewSessions(archive *hubcore.ArchiveStore, snapsh
 			continue
 		}
 		if projectID == "" {
-			project, ok := snapshot.projects[hubcore.EffectiveWorkingDir(meta)]
-			if !ok || project.ID == "" {
-				continue
+			if project := snapshot.sessionProjects().For(live.SessionID, hubcore.EffectiveWorkingDir(meta)); project.ID != "" {
+				projectID = project.ID
 			}
-			projectID = project.ID
 			if decision, ok := decisions[hubcore.ProjectDecisionKey(source, projectID)]; !ok || !decision.Archived {
 				continue
 			}

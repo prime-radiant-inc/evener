@@ -662,6 +662,16 @@ func navigationProjectRowFitsV3Snapshot(catalog navigationResourceKind, generati
 	return len(encoded) <= navigationV3ResponseLimit(catalog)
 }
 
+// navigationProjectRowFitsCatalog reports whether one project row fits alone
+// in its catalog's v3 snapshot response: the budget the rail applies before
+// it coalesces rows across hosts, probed with a generation of its own so a
+// caller without a projection (project delete) applies the same budget.
+func navigationProjectRowFitsCatalog(catalog navigationResourceKind, project hubcore.TreeProject) bool {
+	const probeGeneration = "00112233445566778899aabbccddeeff"
+	probe := navigationProjection{inputs: navigationBuildInputs{GenerationID: probeGeneration}}
+	return navigationProjectRowFitsV3Snapshot(catalog, probeGeneration, probe.projectSummary(project))
+}
+
 // navigationCoalesceRepositoryProjectsContext merges projects in one bucket
 // whose sessions recorded the same normalized git repository when their owners
 // span more than one host. It runs on the rows the tree emits, each still

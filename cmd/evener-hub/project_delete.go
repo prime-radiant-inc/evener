@@ -413,7 +413,8 @@ func deferSkippedChildOwners(entries []hubcore.PastEntry, owned []hubcore.Deleti
 // remoteProjectHosts names the hosts navigation lists among the owners of the
 // row that holds the controller's sessions of project, sorted; the
 // controller's own rows are not listed. The row is the one the tree groups
-// those sessions into, coalesced within its catalog the way the rail does it:
+// those sessions into, coalesced within its catalog under the rail's response
+// budget:
 // a host's sessions join it only when they share its repository within that
 // catalog. A clone of the repository that has aged into the archived catalog
 // is a row of its own, and a delegate joins no row, so neither makes the
@@ -424,11 +425,14 @@ func deferSkippedChildOwners(entries []hubcore.PastEntry, owned []hubcore.Deleti
 func (s *WebServer) remoteProjectHosts(ctx context.Context, project identifier.Project) ([]string, error) {
 	snapshot := s.navigationSnapshot(ctx)
 	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, s.archiveDecisions(), snapshot.sessionProjects())
-	active, err := navigationCoalesceRepositoryProjectsContext(ctx, tree.Projects, navigationResourceProjects, nil)
+	// Rows coalesce under the same catalog budget the rail applies, so a
+	// repository the rail keeps in separate rows is separate here too.
+	fits := navigationProjectRowFitsCatalog
+	active, err := navigationCoalesceRepositoryProjectsContext(ctx, tree.Projects, navigationResourceProjects, fits)
 	if err != nil {
 		return nil, err
 	}
-	archived, err := navigationCoalesceRepositoryProjectsContext(ctx, tree.ArchivedProjects, navigationResourceArchivedProjects, nil)
+	archived, err := navigationCoalesceRepositoryProjectsContext(ctx, tree.ArchivedProjects, navigationResourceArchivedProjects, fits)
 	if err != nil {
 		return nil, err
 	}
