@@ -199,10 +199,16 @@ type record struct {
 // lazyModels holds the per-provider model materialization state shared across
 // every Registry produced by Load on the embedded catalog. Stored behind a
 // pointer so shallow-copying record in Load stays race-free.
+type tplVarsCache struct {
+	referenced []string
+	mapped     map[string]string
+}
+
 type lazyModels struct {
 	registry     *Registry
 	id           string
 	headProtocol string
+	headLayers   []capLayer // provider-level layers (rows nil) for ResolveInstance without model parsing
 	base         *record
 	hasUp        bool
 	upSpans      []jsonSpan
@@ -210,6 +216,12 @@ type lazyModels struct {
 	hasOv        bool
 	ovHead       Provider
 	inheritMatch []string
+
+	// tplVarsOnce caches URL template placeholders and vars_env mappings from
+	// row transports without materializing parsedRows or layers.
+	tplVarsOnce sync.Once
+	tplVars     tplVarsCache
+	tplVarsOK   bool
 
 	// parseOnce builds parsedRows and layers without inspecting cross-provider
 	// aliases. Because base chains are validated acyclic at merge time,
@@ -231,7 +243,11 @@ type lazyModels struct {
 	validateErr  error
 }
 
-func (lm *lazyModels) parse() {
+// buildParsed folds lm's base chain, upstream models, and overlay models into
+// a fresh record without calling parseOnce or publishing to lm. When ephemeral
+// is non-nil, unmaterialized lazy bases are resolved into ephemeral as well so
+// callers can inspect a provider's default row without pinning any catalog.
+func (lm *lazyModels) buildParsed(ephemeral map[string]*record) (*record, error) {
 	tmp := &record{
 		name:       lm.id,
 		providerID: lm.id,
@@ -240,10 +256,27 @@ func (lm *lazyModels) parse() {
 		rows:       map[string]mergedRow{},
 	}
 	if lm.base != nil {
-		baseRows, baseLayers := lm.base.parsedState()
-		if lm.base.lazy != nil && lm.base.lazy.parseErr != nil {
-			lm.parseErr = fmt.Errorf("providers.%s: base %s: %w", lm.id, lm.base.name, lm.base.lazy.parseErr)
-			return
+		var (
+			baseRows   map[string]mergedRow
+			baseLayers []capLayer
+		)
+		if ephemeral != nil && lm.base.lazy != nil && !lm.base.lazy.validated.Load() {
+			baseTmp, ok := ephemeral[lm.base.name]
+			if !ok {
+				var err error
+				baseTmp, err = lm.base.lazy.buildParsed(ephemeral)
+				if err != nil {
+					return nil, fmt.Errorf("providers.%s: base %s: %w", lm.id, lm.base.name, err)
+				}
+				baseTmp.head = lm.base.head
+				ephemeral[lm.base.name] = baseTmp
+			}
+			baseRows, baseLayers = baseTmp.rows, baseTmp.layers
+		} else {
+			baseRows, baseLayers = lm.base.parsedState()
+			if lm.base.lazy != nil && lm.base.lazy.parseErr != nil {
+				return nil, fmt.Errorf("providers.%s: base %s: %w", lm.id, lm.base.name, lm.base.lazy.parseErr)
+			}
 		}
 		tmp.inheritHead(lm.base)
 		tmp.inheritRows(baseRows, baseLayers)
@@ -254,28 +287,33 @@ func (lm *lazyModels) parse() {
 		if len(lm.upSpans) > 0 {
 			snap, err := getEmbeddedRaw()
 			if err != nil {
-				lm.parseErr = err
-				return
+				return nil, err
 			}
 			models, err := parseProviderModels(snap.data, lm.upSpans, lm.id)
 			if err != nil {
-				lm.parseErr = err
-				return
+				return nil, err
 			}
 			up.Models = models
 		} else {
 			up.Models = map[string]Model{}
 		}
 		if err := tmp.fold(up, lm.registry.catalogTag, lm.registry.presets); err != nil {
-			lm.parseErr = err
-			return
+			return nil, err
 		}
 	}
 	if lm.hasOv {
 		if err := tmp.fold(lm.ovHead, LayerOverlay, lm.registry.presets); err != nil {
-			lm.parseErr = err
-			return
+			return nil, err
 		}
+	}
+	return tmp, nil
+}
+
+func (lm *lazyModels) parse() {
+	tmp, err := lm.buildParsed(nil)
+	if err != nil {
+		lm.parseErr = err
+		return
 	}
 	lm.parsedRows = tmp.rows
 	lm.layers = tmp.layers
@@ -347,6 +385,13 @@ func (rec *record) modelState() (map[string]mergedRow, []capLayer) {
 func (rec *record) getRows() map[string]mergedRow {
 	rows, _ := rec.modelState()
 	return rows
+}
+
+func (rec *record) providerLayers() []capLayer {
+	if rec.lazy != nil {
+		return rec.lazy.headLayers
+	}
+	return rec.layers
 }
 
 func (rec *record) getLayers() []capLayer {
@@ -759,6 +804,10 @@ func (r *Registry) curatedRecord(id string, src curatedSource, ov *Layer, visiti
 	if src.lazy {
 		if base != nil {
 			rec.inheritHead(base)
+			rec.layers = append([]capLayer(nil), base.lazy.headLayers...)
+			for i := range rec.layers {
+				rec.layers[i].own = false
+			}
 		}
 		lm := &lazyModels{
 			registry:     r,
@@ -793,8 +842,10 @@ func (r *Registry) curatedRecord(id string, src curatedSource, ov *Layer, visiti
 				}
 			}
 		}
+		lm.headLayers = rec.layers
 		lm.headProtocol = rec.head.Protocol
-		// Release head-only layers slice on lazy records; modelState returns lm.layers.
+		// Keep model-less head layers on lm.headLayers so ResolveInstance can
+		// fold provider caps without materializing lazy model catalogs.
 		rec.layers = nil
 		rec.lazy = lm
 		r.curated[id] = rec
@@ -1678,8 +1729,6 @@ func (r *Registry) TemplateVarsEnv(id string) map[string]string {
 		mapped = mergeStringMap(mapped, t.VarsEnv)
 	}
 	if rec.lazy != nil && !rec.lazy.validated.Load() {
-		// Inspect row transports ephemerally in one pass without materializing
-		// or pinning the provider's model catalog on its shared lazyModels.
 		var transportGlobs []struct {
 			glob string
 			t    Transport
@@ -1694,36 +1743,54 @@ func (r *Registry) TemplateVarsEnv(id string) map[string]string {
 				}
 			}
 		}
-		matchedGlobs := make([]bool, len(transportGlobs))
-		if !r.visitLazyRowTransports(rec.lazy, nil, func(rowID string, t *Transport) {
-			if t != nil {
-				note(*t)
-			}
-			for i, tg := range transportGlobs {
-				if !matchedGlobs[i] && matchGlob(tg.glob, rowID) {
-					matchedGlobs[i] = true
+		if len(transportGlobs) == 0 {
+			// Fast path: reuse the cached row-transport template summary
+			// without decoding full model catalogs or re-scanning JSON.
+			if cached, ok := r.lazyTemplateVars(rec.lazy); ok {
+				for _, name := range cached.referenced {
+					referenced[name] = true
 				}
-			}
-		}) {
-			// Fall back to modelState only if ephemeral parsing failed.
-			rows := rec.getRows()
-			for _, row := range rows {
-				if row.Transport != nil {
-					note(*row.Transport)
-				}
-			}
-			for i, tg := range transportGlobs {
-				for rowID := range rows {
-					if matchGlob(tg.glob, rowID) {
-						matchedGlobs[i] = true
-						break
+				mapped = mergeStringMap(mapped, cached.mapped)
+			} else {
+				for _, row := range rec.getRows() {
+					if row.Transport != nil {
+						note(*row.Transport)
 					}
 				}
 			}
-		}
-		for i, tg := range transportGlobs {
-			if matchedGlobs[i] {
-				note(tg.t)
+		} else {
+			// User top-level globs carry transports; inspect row IDs and
+			// transports ephemerally in one pass without pinning rec.lazy.
+			matchedGlobs := make([]bool, len(transportGlobs))
+			if !r.visitLazyRowTransports(rec.lazy, nil, func(rowID string, t *Transport) {
+				if t != nil {
+					note(*t)
+				}
+				for i, tg := range transportGlobs {
+					if !matchedGlobs[i] && matchGlob(tg.glob, rowID) {
+						matchedGlobs[i] = true
+					}
+				}
+			}) {
+				rows := rec.getRows()
+				for _, row := range rows {
+					if row.Transport != nil {
+						note(*row.Transport)
+					}
+				}
+				for i, tg := range transportGlobs {
+					for rowID := range rows {
+						if matchGlob(tg.glob, rowID) {
+							matchedGlobs[i] = true
+							break
+						}
+					}
+				}
+			}
+			for i, tg := range transportGlobs {
+				if matchedGlobs[i] {
+					note(tg.t)
+				}
 			}
 		}
 	} else {
@@ -1766,6 +1833,99 @@ func (r *Registry) TemplateVarsEnv(id string) map[string]string {
 
 // ProviderIDs lists the curated registry ids, sorted.
 func (r *Registry) ProviderIDs() []string { return sortedKeys(r.curated) }
+
+func (r *Registry) lazyTemplateVars(lm *lazyModels) (tplVarsCache, bool) {
+	lm.tplVarsOnce.Do(func() {
+		referenced := map[string]bool{}
+		var mapped map[string]string
+		note := func(t Transport) {
+			for _, tpl := range []string{t.BaseURL, t.Endpoint, t.StreamEndpoint, t.ModelsEndpoint, t.CountTokensEndpoint} {
+				for _, m := range placeholderRe.FindAllStringSubmatch(tpl, -1) {
+					referenced[m[1]] = true
+				}
+			}
+			for _, name := range hostRuleAuthorityVars(t.HostRule) {
+				referenced[name] = true
+			}
+			mapped = mergeStringMap(mapped, t.VarsEnv)
+		}
+		if r.visitLazyRowTransportsOnly(lm, nil, note) {
+			lm.tplVars = tplVarsCache{
+				referenced: sortedKeys(referenced),
+				mapped:     mapped,
+			}
+			lm.tplVarsOK = true
+		}
+	})
+	return lm.tplVars, lm.tplVarsOK
+}
+
+// visitLazyRowTransportsOnly collects only row-level Transport overrides using
+// parseProviderModelTransports so providers with no per-model API/NPM overrides
+// avoid JSON decoding altogether.
+func (r *Registry) visitLazyRowTransportsOnly(lm *lazyModels, match []string, note func(Transport)) bool {
+	keep := func(id string) bool {
+		return len(match) == 0 || matchesAnyGlob(match, id)
+	}
+	if lm.base != nil && (lm.ovHead.InheritModels == nil || *lm.ovHead.InheritModels) {
+		if blm := lm.base.lazy; blm != nil {
+			baseMatch := lm.inheritMatch
+			if len(match) > 0 && len(baseMatch) > 0 {
+				if !r.visitLazyRowTransports(blm, baseMatch, func(id string, t *Transport) {
+					if t != nil && keep(id) {
+						note(*t)
+					}
+				}) {
+					return false
+				}
+			} else {
+				if len(baseMatch) == 0 {
+					baseMatch = match
+				}
+				if !r.visitLazyRowTransportsOnly(blm, baseMatch, note) {
+					return false
+				}
+			}
+		}
+	}
+	if lm.hasUp && len(lm.upSpans) > 0 {
+		snap, err := getEmbeddedRaw()
+		if err != nil {
+			return false
+		}
+		models, err := parseProviderModelTransports(snap.data, lm.upSpans, lm.id)
+		if err != nil {
+			return false
+		}
+		for _, m := range models {
+			if !keep(m.ID) || m.Transport == nil {
+				continue
+			}
+			if t, err := expandPreset(*m.Transport, r.presets, "providers."+lm.id+".models."+m.ID); err == nil {
+				note(t)
+			} else {
+				note(*m.Transport)
+			}
+		}
+	}
+	if lm.hasOv {
+		for _, id := range sortedKeys(lm.ovHead.Models) {
+			if !keep(id) {
+				continue
+			}
+			m := lm.ovHead.Models[id]
+			if m.Transport == nil {
+				continue
+			}
+			if t, err := expandPreset(*m.Transport, r.presets, "providers."+lm.id+".models."+id); err == nil {
+				note(t)
+			} else {
+				note(*m.Transport)
+			}
+		}
+	}
+	return true
+}
 
 // visitLazyRowTransports visits a lazy curated record's inherited, upstream,
 // and overlay rows without populating or pinning rec.lazy. It returns false if

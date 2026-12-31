@@ -283,10 +283,23 @@ func (r *Registry) effectiveAPIKeyEnv(rec *record) []string {
 // ResolveInstance's model-less path, judged row-less on both sides.
 // TestResolve_WebSearchEndpointGate and TestResolve_WebSearchCanonicalGate
 // pin the case catalog this has to get right.
-func (r *Registry) firstPartyEndpoint(rec *record, transport Transport, proto, rowID, ref, altID string) bool {
+func (r *Registry) firstPartyEndpointEphemeral(rec *record, transport Transport, proto, rowID, ref, altID string, ephemeral map[string]*record) bool {
 	base, ok := r.curated[rec.providerID]
 	if !ok {
 		return false
+	}
+	if ephemeral != nil && base.lazy != nil && !base.lazy.validated.Load() {
+		if cached, found := ephemeral[rec.providerID]; found {
+			base = cached
+		} else {
+			tmp, err := base.lazy.buildParsed(ephemeral)
+			if err != nil {
+				return false
+			}
+			tmp.head = base.head
+			ephemeral[rec.providerID] = tmp
+			base = tmp
+		}
 	}
 	var row Model
 	if rowID != "" || ref != "" {

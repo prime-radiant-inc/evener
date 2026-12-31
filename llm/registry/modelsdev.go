@@ -374,6 +374,64 @@ func parseProviderModels(data []byte, spans []jsonSpan, providerID string) (map[
 	return convertModels(providerID, raw), nil
 }
 
+type mdModelTransport struct {
+	ID         string           `json:"id"`
+	Modalities mdModalities     `json:"modalities"`
+	Provider   *mdModelProvider `json:"provider"`
+}
+
+func mayHaveModelTransport(span []byte) bool {
+	return bytes.Contains(span, []byte(`"api"`)) ||
+		bytes.Contains(span, []byte(`"npm"`)) ||
+		bytes.Contains(span, []byte(`\u`))
+}
+
+// parseProviderModelTransports decodes only per-model transport overrides
+// without allocating full Model structs or capability maps. Spans that cannot
+// contain a provider "api"/"npm" key (or unicode escape) are skipped with zero
+// JSON decoding.
+func parseProviderModelTransports(data []byte, spans []jsonSpan, providerID string) ([]Model, error) {
+	if len(spans) == 0 {
+		return nil, nil
+	}
+	possible := false
+	for _, span := range spans {
+		if span.end > span.start && mayHaveModelTransport(data[span.start:span.end]) {
+			possible = true
+			break
+		}
+	}
+	if !possible {
+		return nil, nil
+	}
+	var raw map[string]mdModelTransport
+	for _, span := range spans {
+		if span.end <= span.start {
+			continue
+		}
+		if err := json.Unmarshal(data[span.start:span.end], &raw); err != nil {
+			return nil, fmt.Errorf("models.dev: providers.%s.models: %w", providerID, err)
+		}
+	}
+	var out []Model
+	for key, mm := range raw {
+		if mm.Provider == nil || !slices.Contains(mm.Modalities.Output, "text") {
+			continue
+		}
+		id := key
+		if mm.ID != "" {
+			id = mm.ID
+		}
+		id, _ = strings.CutSuffix(id, "@default")
+		m := Model{ID: id}
+		convertModelOverride(&m, mm.Provider)
+		if m.Transport != nil {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
 func convertProvider(id string, mp mdProvider) Provider {
 	p := convertProviderHead(id, mp)
 	p.Models = convertModels(id, mp.Models)

@@ -25,7 +25,7 @@ func TestLoad_CacheReplacesEmbeddedCatalog(t *testing.T) {
 	}
 }
 
-func catalogRetentionChild(t *testing.T, mode string) uint64 {
+func catalogRetentionChild(t *testing.T, mode string) int64 {
 	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
@@ -39,7 +39,7 @@ func catalogRetentionChild(t *testing.T, mode string) uint64 {
 	}
 	for line := range strings.SplitSeq(string(out), "\n") {
 		if value, ok := strings.CutPrefix(line, "retained_bytes="); ok {
-			var n uint64
+			var n int64
 			if _, err := fmt.Sscanf(value, "%d", &n); err != nil {
 				t.Fatalf("catalog retention child (%s) reported %q: %v", mode, value, err)
 			}
@@ -100,6 +100,7 @@ func TestCatalogCacheChild(t *testing.T) {
 	if mode == "with-snapshot" && r.catalogTag != LayerSnapshot {
 		t.Fatalf("catalog tag = %q, want the snapshot", r.catalogTag)
 	}
-	fmt.Printf("retained_bytes=%d\n", after.HeapAlloc-before.HeapAlloc)
+	fmt.Printf("retained_bytes=%d\n", int64(after.HeapAlloc)-int64(before.HeapAlloc))
+	runtime.KeepAlive(raw)
 	runtime.KeepAlive(r)
 }

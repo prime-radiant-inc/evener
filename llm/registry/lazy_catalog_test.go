@@ -437,6 +437,39 @@ func TestComputeInstances_TopGlobCopilotOverrideKeepsConfiguredDefault(t *testin
 	}
 }
 
+func TestLazyCatalog_ResolveInstancePresenceDoesNotMaterialize(t *testing.T) {
+	t.Parallel()
+	snap, err := getEmbeddedRaw()
+	if err != nil {
+		t.Fatalf("getEmbeddedRaw: %v", err)
+	}
+	heads, err := scanModelsDevHeads(snap.data)
+	if err != nil {
+		t.Fatalf("scanModelsDevHeads: %v", err)
+	}
+	ov, err := loadEmbeddedOverlay()
+	if err != nil {
+		t.Fatalf("loadEmbeddedOverlay: %v", err)
+	}
+	shared, err := mergeCuratedLazy(heads, ov)
+	if err != nil {
+		t.Fatalf("mergeCuratedLazy: %v", err)
+	}
+	shared.env = mapEnv(nil)
+	for _, id := range []string{"openrouter", "openai-codex", "openai", "anthropic"} {
+		if _, err := shared.ResolveInstance(id); err != nil {
+			t.Fatalf("ResolveInstance(%s): %v", id, err)
+		}
+		if _, err := shared.ResolveInstancePresence(id); err != nil {
+			t.Fatalf("ResolveInstancePresence(%s): %v", id, err)
+		}
+		rec := shared.curated[id]
+		if rec.lazy.parsedRows != nil || rec.lazy.rows != nil {
+			t.Fatalf("ResolveInstance / ResolveInstancePresence materialized %s", id)
+		}
+	}
+}
+
 func TestLazyCatalog_ConcurrentMaterialization(t *testing.T) {
 	t.Parallel()
 	snap, err := getEmbeddedRaw()
