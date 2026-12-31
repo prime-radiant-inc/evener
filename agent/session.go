@@ -127,7 +127,7 @@ func (s *Session) nextJobTreeRevision(kind events.EventKind) (string, uint64, bo
 // history, registered tools, context-management state, subagents, plugins, MCP
 // connections, and persistence settings.
 type Session struct {
-	conversation    conversationState
+	conversation    conversation.State
 	hubClient       SessionHubClient
 	hubGeneration   uint64
 	hubEnabled      bool

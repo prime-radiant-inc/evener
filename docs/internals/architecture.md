@@ -251,7 +251,7 @@ keeps its identity. Request preparation can reuse decoded bodies across
 rounds of one turn. Metadata saves and manual compaction can read that
 cache but never add to it.
 
-[Conversation provenance](../../agent/session_conversation_provenance.go)
+[Conversation provenance](../../agent/internal/conversation/provenance.go)
 captures which inputs each history summary covers alongside the copied
 turns. Each provider attempt freezes the input IDs it presents. Later
 steering or compaction cannot change which inputs that attempt saw.
