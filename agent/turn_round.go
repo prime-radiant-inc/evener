@@ -99,6 +99,9 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.R
 	}
 	content, calls := run.rounds.ReadReply(reply)
 	text := run.rounds.LastText
+	if diagnostics := delegateRunDiagnosticsFromContext(ctx); diagnostics != nil {
+		diagnostics.recordAttempt(reply.Finish.Reason, content.NoContent, reply.Usage)
+	}
 	pauseTurn := reply.Finish.Reason == llm.FinishReasonPauseTurn
 	// Keep partial provider state (such as a server-side web search) and
 	// terminal settlements even when they have no text or client tool calls.

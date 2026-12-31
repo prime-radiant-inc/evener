@@ -43,7 +43,7 @@ func TestDrainTurnKeepsTheLatestAcceptedReport(t *testing.T) {
 		t.Fatalf("reply=%q reported=%v output=%q, want report B restored", reply, reported, s.communicateOutput())
 	}
 	assertDelegateReportMessage(t, buildDelegateFinish(s, "REPLY_B", nil), "REPORT_B", output)
-	assertDelegateReportMessage(t, (&subagent{sess: s}).buildDelegateFinish("REPLY_B", nil), "REPORT_B", output)
+	assertDelegateReportMessage(t, (&subagent{sess: s}).buildDelegateFinish("REPLY_B", nil, nil), "REPORT_B", output)
 }
 
 // Only the failure of a turn that reported nothing is swallowed: an unrelated

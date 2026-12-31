@@ -1841,7 +1841,7 @@ func TestDelegateResourceRuntime_TerminalPacketUsesProductionActivityBoundary(t 
 		startedAt:        endedAt.Add(-time.Minute),
 		stableDescriptor: &descriptor,
 	}
-	metadata := decodeDelegatePacketMetadata(t, *sub.buildDelegateFinish("failed", errors.New("failed")).packet)
+	metadata := decodeDelegatePacketMetadata(t, *sub.buildDelegateFinish("failed", errors.New("failed"), nil).packet)
 	if got := metadata["latest_activity_at"]; got != activityAt.Format(time.RFC3339Nano) {
 		t.Fatalf("production latest_activity_at = %#v, want %q", got, activityAt.Format(time.RFC3339Nano))
 	}

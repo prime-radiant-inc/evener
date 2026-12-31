@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -8,7 +9,14 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/llm"
 )
 
 // A failed run's error text is bounded without splitting a character: a
@@ -92,4 +100,283 @@ func TestFailedRunReasonNamesTheFailure(t *testing.T) {
 	if err := json.Unmarshal(errored.packet.Metadata, &metadata); err != nil || metadata.Reason != "run_error" {
 		t.Fatalf("metadata reason=%q (%v), want run_error", metadata.Reason, err)
 	}
+	if silentMap := decodeDelegatePacketMetadata(t, *silent.packet); silentMap["silent_failure"] != nil {
+		t.Fatalf("silent finish without run evidence gained silent_failure metadata: %v", silentMap)
+	}
+}
+
+// A delegate that stops a second time without calling communicate after its
+// one runtime reminder settles failed/ended_without_report with an empty
+// error. Its terminal record must carry the final provider attempt's evidence
+// and the reminder delivery so the stop is diagnosable without API logging.
+func TestDelegateSilentSecondStopRecordsProviderEvidence(t *testing.T) {
+	t.Parallel()
+	toolRound := func(t *testing.T, sess *Session, callID string, inputTokens int) func(llm.Request) llm.Response {
+		return func(req llm.Request) llm.Response {
+			sub := sess.getSub(req.SessionID)
+			if sub == nil || sub.sess == nil {
+				t.Errorf("request for unknown child session %q", req.SessionID)
+				return agenttest.EmptyResponse()
+			}
+			// A non-terminal watch tick with no live timer ends the input turn
+			// after its tool result, and the notification turn it wakes stands
+			// down without a model call.
+			sub.sess.enqueueJobNotification(delivery.JobNotification{
+				Kind:    delivery.JobNotificationKindWatch,
+				JobID:   "silent-watch",
+				WatchID: "stale-timer",
+				Status:  delivery.JobNotificationEventWatch,
+			})
+			resp := agenttest.ToolCallResponse(llm.ToolCallData{
+				ID: callID, Name: "job_list", Arguments: json.RawMessage(`{}`), Type: "function",
+			})
+			resp.Finish = llm.FinishReason{Reason: llm.FinishReasonToolCalls}
+			resp.Usage = llm.Usage{InputTokens: inputTokens, OutputTokens: 7, TotalTokens: inputTokens + 7}
+			return resp
+		}
+	}
+
+	t.Run("silent second stop", func(t *testing.T) {
+		sess, adapter := newScriptedDelegateSession(t, func(sess *Session) []func(llm.Request) llm.Response {
+			return []func(llm.Request) llm.Response{
+				toolRound(t, sess, "list-1", 11),
+				toolRound(t, sess, "list-2", 23),
+			}
+		})
+		result := spawnRuntimeDelegate(t, sess, delegateArgs{Task: "inspect the workspace"})
+		waitForRuntimeSubagent(t, sess, result.ChildSessionID)
+		if got := len(adapter.Requests()); got != 2 {
+			t.Fatalf("provider requests = %d, want one per stop without extra model calls", got)
+		}
+		if nudges := delegateNudgeTurns(t, sess, result.ChildSessionID); nudges != 1 {
+			t.Fatalf("delegate reminder turns = %d, want exactly one", nudges)
+		}
+		aggregate := delegateAggregateSnapshot(t, sess.delegateController, result.DelegateID)
+		if aggregate.LatestOutcome == nil || aggregate.LatestOutcome.Status != delegatestore.OutcomeFailed ||
+			aggregate.LatestOutcome.Reason != "ended_without_report" || aggregate.LatestOutcome.Error != "" {
+			t.Fatalf("silent delegate outcome = %#v, want failed/ended_without_report with empty error", aggregate.LatestOutcome)
+		}
+		if aggregate.LatestPacket == nil {
+			t.Fatal("terminal packet missing")
+		}
+		metadata := decodeDelegatePacketMetadata(t, persistedDelegateTerminalPacket(t, sess, result.DelegateID))
+		silent, ok := metadata["silent_failure"].(map[string]any)
+		if !ok {
+			t.Fatalf("terminal metadata missing silent_failure evidence: %v", metadata)
+		}
+		attempt, ok := silent["last_model_attempt"].(map[string]any)
+		if !ok {
+			t.Fatalf("silent_failure missing last_model_attempt: %v", silent)
+		}
+		if attempt["finish_reason"] != llm.FinishReasonToolCalls {
+			t.Fatalf("last_model_attempt finish_reason = %v, want %q", attempt["finish_reason"], llm.FinishReasonToolCalls)
+		}
+		if attempt["empty_content"] != false {
+			t.Fatalf("last_model_attempt empty_content = %v, want false", attempt["empty_content"])
+		}
+		usage, ok := attempt["attempt_usage"].(map[string]any)
+		if !ok {
+			t.Fatalf("last_model_attempt missing attempt_usage: %v", attempt)
+		}
+		if usage["input_tokens"] != float64(23) || usage["output_tokens"] != float64(7) || usage["total_tokens"] != float64(30) {
+			t.Fatalf("last_model_attempt attempt_usage = %v, want the final response's 23/7/30, not cumulative usage", usage)
+		}
+		cumulative, ok := metadata["cumulative_usage"].(map[string]any)
+		if !ok || cumulative["input_tokens"] == usage["input_tokens"] {
+			t.Fatalf("cumulative_usage = %v, want a run total distinct from the final attempt's usage", cumulative)
+		}
+		if silent["reminder_delivered"] != true {
+			t.Fatalf("silent_failure reminder_delivered = %v, want true", silent["reminder_delivered"])
+		}
+		prior, ok := silent["prior_turn_empty_retries_exhausted"]
+		if !ok || prior != false {
+			t.Fatalf("silent_failure prior_turn_empty_retries_exhausted = %v (present=%t), want false", prior, ok)
+		}
+	})
+
+	t.Run("prior empty exhaustion stays distinct from the final attempt", func(t *testing.T) {
+		sess, adapter := newScriptedDelegateSession(t, func(sess *Session) []func(llm.Request) llm.Response {
+			steps := make([]func(llm.Request) llm.Response, 0, 5)
+			for range 4 {
+				steps = append(steps, func(llm.Request) llm.Response { return agenttest.EmptyResponse() })
+			}
+			return append(steps, toolRound(t, sess, "list-after-empty", 29))
+		})
+		result := spawnRuntimeDelegate(t, sess, delegateArgs{Task: "inspect the workspace"})
+		waitForRuntimeSubagent(t, sess, result.ChildSessionID)
+		if got := len(adapter.Requests()); got != 5 {
+			t.Fatalf("provider requests = %d, want four empty attempts and one recovery tool round", got)
+		}
+		if nudges := delegateNudgeTurns(t, sess, result.ChildSessionID); nudges != 1 {
+			t.Fatalf("delegate reminder turns = %d, want exactly one", nudges)
+		}
+		aggregate := delegateAggregateSnapshot(t, sess.delegateController, result.DelegateID)
+		if aggregate.LatestOutcome == nil || aggregate.LatestOutcome.Reason != "ended_without_report" {
+			t.Fatalf("outcome = %#v, want ended_without_report", aggregate.LatestOutcome)
+		}
+		metadata := decodeDelegatePacketMetadata(t, *aggregate.LatestPacket)
+		silent := metadata["silent_failure"].(map[string]any)
+		attempt := silent["last_model_attempt"].(map[string]any)
+		if attempt["finish_reason"] != llm.FinishReasonToolCalls || attempt["empty_content"] != false {
+			t.Fatalf("last_model_attempt = %v, want the non-empty final tool round", attempt)
+		}
+		if got := attempt["attempt_usage"].(map[string]any)["input_tokens"]; got != float64(29) {
+			t.Fatalf("last_model_attempt input tokens = %v, want 29 from the final recovery response", got)
+		}
+		if silent["prior_turn_empty_retries_exhausted"] != true {
+			t.Fatalf("prior_turn_empty_retries_exhausted = %v, want true for the masked pre-reminder exhaustion", silent["prior_turn_empty_retries_exhausted"])
+		}
+		if silent["reminder_delivered"] != true {
+			t.Fatalf("reminder_delivered = %v, want true", silent["reminder_delivered"])
+		}
+	})
+
+	t.Run("successful report carries no silent-failure evidence", func(t *testing.T) {
+		sess, adapter := newScriptedDelegateSession(t, func(*Session) []func(llm.Request) llm.Response {
+			return []func(llm.Request) llm.Response{
+				func(llm.Request) llm.Response { return agenttest.FinalResponse("reported") },
+			}
+		})
+		result := spawnRuntimeDelegate(t, sess, delegateArgs{Task: "inspect the workspace"})
+		waitForRuntimeSubagent(t, sess, result.ChildSessionID)
+		if got := len(adapter.Requests()); got != 1 {
+			t.Fatalf("provider requests = %d, want 1", got)
+		}
+		if nudges := delegateNudgeTurns(t, sess, result.ChildSessionID); nudges != 0 {
+			t.Fatalf("delegate reminder turns = %d, want 0", nudges)
+		}
+		aggregate := delegateAggregateSnapshot(t, sess.delegateController, result.DelegateID)
+		if aggregate.LatestOutcome == nil || aggregate.LatestOutcome.Status != delegatestore.OutcomeCompleted {
+			t.Fatalf("reported outcome = %#v, want completed", aggregate.LatestOutcome)
+		}
+		if aggregate.LatestPacket == nil || aggregate.LatestPacket.Kind != delegatestore.PacketReported {
+			t.Fatalf("reported packet = %#v, want reported", aggregate.LatestPacket)
+		}
+		if metadata := decodeDelegatePacketMetadata(t, *aggregate.LatestPacket); metadata["silent_failure"] != nil {
+			t.Fatalf("successful report gained silent_failure metadata: %v", metadata)
+		}
+	})
+
+	t.Run("empty exhaustion still ends run_error", func(t *testing.T) {
+		sess, adapter := newScriptedDelegateSession(t, func(*Session) []func(llm.Request) llm.Response {
+			steps := make([]func(llm.Request) llm.Response, 0, 8)
+			for range 8 {
+				steps = append(steps, func(llm.Request) llm.Response { return agenttest.EmptyResponse() })
+			}
+			return steps
+		})
+		result := spawnRuntimeDelegate(t, sess, delegateArgs{Task: "inspect the workspace"})
+		waitForRuntimeSubagent(t, sess, result.ChildSessionID)
+		if got := len(adapter.Requests()); got != 8 {
+			t.Fatalf("provider requests = %d, want two exhausted empty-response turns", got)
+		}
+		if nudges := delegateNudgeTurns(t, sess, result.ChildSessionID); nudges != 1 {
+			t.Fatalf("delegate reminder turns = %d, want exactly one", nudges)
+		}
+		aggregate := delegateAggregateSnapshot(t, sess.delegateController, result.DelegateID)
+		if aggregate.LatestOutcome == nil || aggregate.LatestOutcome.Status != delegatestore.OutcomeFailed ||
+			aggregate.LatestOutcome.Reason != "run_error" || aggregate.LatestOutcome.Error == "" {
+			t.Fatalf("empty exhaustion outcome = %#v, want failed/run_error with its error preserved", aggregate.LatestOutcome)
+		}
+		if metadata := decodeDelegatePacketMetadata(t, *aggregate.LatestPacket); metadata["silent_failure"] != nil {
+			t.Fatalf("empty exhaustion gained silent_failure metadata: %v", metadata)
+		}
+	})
+
+	t.Run("next generation clears silent-failure evidence", func(t *testing.T) {
+		sess, adapter := newScriptedDelegateSession(t, func(sess *Session) []func(llm.Request) llm.Response {
+			return []func(llm.Request) llm.Response{
+				toolRound(t, sess, "list-1", 11),
+				toolRound(t, sess, "list-2", 23),
+				func(llm.Request) llm.Response { return agenttest.FinalResponse("second report") },
+			}
+		})
+		result := spawnRuntimeDelegate(t, sess, delegateArgs{Task: "inspect the workspace"})
+		waitForRuntimeSubagent(t, sess, result.ChildSessionID)
+		outcome := (delegateRuntime{owner: sess}).send(context.Background(), result.DelegateID, "report now", 60_000)
+		if outcome.result.Err != nil {
+			t.Fatalf("second generation send: %v", outcome.result.Err)
+		}
+		if outcome.commit != nil {
+			if _, err := outcome.commit.Complete(false); err != nil {
+				t.Fatalf("abort unpersisted second generation outcome: %v", err)
+			}
+		}
+		if outcome.result.Status != jobstore.StatusCompleted {
+			t.Fatalf("second generation status = %q, want completed", outcome.result.Status)
+		}
+		if got := len(adapter.Requests()); got != 3 {
+			t.Fatalf("provider requests = %d, want the silent run's two stops plus the report", got)
+		}
+		aggregate := delegateAggregateSnapshot(t, sess.delegateController, result.DelegateID)
+		if aggregate.LatestOutcome == nil || aggregate.LatestOutcome.Status != delegatestore.OutcomeCompleted {
+			t.Fatalf("second generation outcome = %#v, want completed", aggregate.LatestOutcome)
+		}
+		if aggregate.LatestPacket == nil || aggregate.LatestPacket.Kind != delegatestore.PacketReported {
+			t.Fatalf("second generation packet = %#v, want reported", aggregate.LatestPacket)
+		}
+		if metadata := decodeDelegatePacketMetadata(t, *aggregate.LatestPacket); metadata["silent_failure"] != nil {
+			t.Fatalf("second generation inherited silent_failure metadata: %v", metadata)
+		}
+	})
+}
+
+func newScriptedDelegateSession(t *testing.T, steps func(*Session) []func(llm.Request) llm.Response) (*Session, *fakeAdapter) {
+	t.Helper()
+	adapter := newFakeAdapter("openai")
+	client := llm.NewClient()
+	client.Register(adapter)
+	sess, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.3-codex")), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+		StateDir:         t.TempDir(),
+		MaxSubagentDepth: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drainEvents(sess)
+	t.Cleanup(sess.Close)
+	adapter.setSteps(steps(sess))
+	return sess, adapter
+}
+
+func delegateNudgeTurns(t *testing.T, sess *Session, childSessionID string) int {
+	t.Helper()
+	sub := sess.getSub(childSessionID)
+	if sub == nil || sub.sess == nil {
+		t.Fatalf("child session %q unavailable", childSessionID)
+	}
+	sub.sess.mu.Lock()
+	nudges := 0
+	for _, turn := range sub.sess.history {
+		if turn.Kind == schema.TurnSteering && turn.SteeringKind == events.SteeringKindDelegateNudge {
+			nudges++
+		}
+	}
+	sub.sess.mu.Unlock()
+	return nudges
+}
+
+func persistedDelegateTerminalPacket(t *testing.T, sess *Session, delegateID string) delegatestore.TerminalPacket {
+	t.Helper()
+	events, err := delegatestore.ReadEvents(schema.SessionDelegateJournalPath(sess.stateDir, sess.ID()))
+	if err != nil {
+		t.Fatalf("read delegate journal: %v", err)
+	}
+	var packet *delegatestore.TerminalPacket
+	for _, event := range events {
+		if event.DelegateID != delegateID {
+			continue
+		}
+		if event.TerminalPrepared != nil {
+			prepared := event.TerminalPrepared.Packet
+			packet = &prepared
+		}
+		if event.RunFinished != nil && event.RunFinished.Packet != nil {
+			packet = event.RunFinished.Packet
+		}
+	}
+	if packet == nil {
+		t.Fatalf("delegate %q journal has no persisted terminal packet", delegateID)
+	}
+	return *packet
 }
