@@ -200,11 +200,16 @@ and marks nothing seen.
 Each row carries the facts a project message addresses a receiver by:
 `projectKey` is the project's canonical key, `repository` is the repository
 that project recorded (absent when it recorded none) and `instanceId` names
-the session instance running now. Beside the rows, `scope` names the caller's
-own project so the caller can tell which rows share it: by `repository` when
-the project recorded one, otherwise by its `directory` and `host`. The scope is
-absent when the caller's directory belongs to no project. A hub that cannot
-read its tree refuses the listing rather than answer without these facts.
+the session instance running now. Beside the rows, every page's `scope` names
+the caller's own project so the caller can tell which rows share it: by
+`repository` when the project recorded one, otherwise by `directory` and
+`host`. `directory` is the project's key, the same value rows carry as
+`projectKey`, and `host` is the source the caller's own session refs use. The
+scope is absent when the caller's directory belongs to no project. Only the
+tree holds repository facts, so a failed tree read leaves them out of that
+listing: rows keep their project keys, instances and directories, the scope
+names the directory rung, and the hub restores the repository facts on its
+next successful read.
 
 Roster question notices carry the bounded excerpt, exact composite identities,
 the boot/revision pair, instance identity, composite total and call-less count.

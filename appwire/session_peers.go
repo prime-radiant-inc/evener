@@ -15,6 +15,8 @@ type SessionPeersRequest struct {
 // session's own words. ProjectKey, Repository and InstanceID are the facts a
 // project message addresses a receiver by: its project's canonical key, the
 // repository that project recorded, and the session instance running now.
+// Repository is absent when the project recorded none or the hub could not
+// read its tree.
 type SessionPeer struct {
 	Ref        string            `json:"ref"`
 	Name       string            `json:"name"`

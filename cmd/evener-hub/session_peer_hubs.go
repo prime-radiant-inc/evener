@@ -347,7 +347,7 @@ func (o *sessionOperations) answerHub(ctx context.Context, source string, reques
 		if !validPeerHubID(request.Peers.Source) {
 			return response, appwire.InvalidParams("a listing between hubs names the hub it asks")
 		}
-		page, err := o.localPeers(ctx, "", *request.Peers)
+		page, err := o.localPeers(ctx, "", *request.Peers, o.listingRepositories(ctx), nil)
 		if err != nil {
 			return appwire.SessionOperationResponse{}, err
 		}

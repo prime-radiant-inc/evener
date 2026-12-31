@@ -37,14 +37,16 @@ func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerVie
 	if err != nil {
 		return response, err
 	}
+	// One tree read serves the rows and the scope, which names the caller's
+	// own project on every page, including one that resumes a hub's cursor.
+	repositories := o.listingRepositories(ctx)
+	response.Scope = o.callerScope(caller.Ref, repositories)
 	if at.Source == "" {
-		page, err := o.localPeers(ctx, caller.Ref, appwire.SessionPeersRequest{Search: p.Search, Cursor: at.Cursor})
+		page, err := o.localPeers(ctx, caller.Ref, appwire.SessionPeersRequest{Search: p.Search, Cursor: at.Cursor}, repositories, response.Scope)
 		if err != nil {
 			return response, err
 		}
 		response.Peers = page.Peers
-		// The listing names the caller's own project on every page.
-		response.Scope = page.Scope
 		if page.NextCursor != "" {
 			response.NextCursor, err = peersCursor{Cursor: page.NextCursor}.encode()
 			return response, err
@@ -95,16 +97,13 @@ func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerVie
 
 // localPeers answers from the roster alone: only a running session has a row.
 // Rows borrow discovery's order and cursor, so a page resumes in place after
-// its last session exits. A session caller also learns its own project, which
-// lets it tell which rows share that project.
-func (o *sessionOperations) localPeers(ctx context.Context, caller string, p appwire.SessionPeersRequest) (appwire.SessionPeersResponse, error) {
+// its last session exits. repositories is the tree's repository index, empty
+// when the tree could not be read; scope is the scope the page leaves room
+// for.
+func (o *sessionOperations) localPeers(ctx context.Context, caller string, p appwire.SessionPeersRequest, repositories map[string]string, scope *appwire.SessionScope) (appwire.SessionPeersResponse, error) {
 	response := appwire.SessionPeersResponse{Peers: []appwire.SessionPeer{}}
 	if !o.cfg.PeerMessaging {
 		return response, errPeerMessagingOff
-	}
-	_, repositories, err := o.ownProjects(ctx)
-	if err != nil {
-		return response, err
 	}
 	source := cmp.Or(p.Source, appwire.LocalSourceID)
 	var rows []appwire.Thread
@@ -117,10 +116,6 @@ func (o *sessionOperations) localPeers(ctx context.Context, caller string, p app
 		ref, _ = requalifyRef(ref, appwire.LocalSourceID, source)
 		entries[ref] = entry
 		rows = append(rows, appwire.Thread{CreatedAt: entry.StartedAt.UnixMilli(), Evener: appwire.EvenerThread{Ref: ref}})
-	}
-	if caller != "" {
-		callerEntry, _ := o.liveEntry(caller)
-		response.Scope = o.callerScope(callerEntry, repositories)
 	}
 	rows = sortDiscoveryThreads(rows)
 	if p.Cursor != "" {
@@ -146,7 +141,7 @@ func (o *sessionOperations) localPeers(ctx context.Context, caller string, p app
 			continue
 		}
 		cursor := encodeDiscoveryCursor(row)
-		fits, err := peersPageFits(appwire.SessionPeersResponse{Peers: slices.Concat(response.Peers, []appwire.SessionPeer{peer}), Scope: response.Scope, NextCursor: cursor})
+		fits, err := peersPageFits(appwire.SessionPeersResponse{Peers: slices.Concat(response.Peers, []appwire.SessionPeer{peer}), Scope: scope, NextCursor: cursor})
 		if err != nil {
 			return response, err
 		}
@@ -217,19 +212,32 @@ func (o *sessionOperations) peerFromEntry(ref string, entry hubcore.LiveEntry, r
 }
 
 // callerScope is the caller's own project. Git names it by the repository
-// its tree row recorded; a project that recorded none is its directory on
-// the caller's host, the source its own session refs use. A caller with no
-// directory has no project to name.
-func (o *sessionOperations) callerScope(caller hubcore.LiveEntry, repositories map[string]string) *appwire.SessionScope {
-	project, ok := o.liveProject(caller)
+// its tree row recorded; otherwise the project is its key, the one rows carry
+// as projectKey, on the caller's host, the source its own session refs use.
+// A caller with no directory has no project to name.
+func (o *sessionOperations) callerScope(caller string, repositories map[string]string) *appwire.SessionScope {
+	callerEntry, _ := o.liveEntry(caller)
+	project, ok := o.liveProject(callerEntry)
 	if !ok {
 		return nil
 	}
 	scope := appwire.SessionScope{Repository: repositories[project.ID]}
 	if scope.Repository == "" {
-		scope.Directory, scope.Host = project.CanonicalPath, appwire.LocalSourceID
+		scope.Directory, scope.Host = project.ID, appwire.LocalSourceID
 	}
 	return &scope
+}
+
+// listingRepositories is the repository index one listing reads. Only the
+// tree holds it, so a failed read yields none: rows then carry no repository
+// and the caller's scope names its directory rung until the tree reads again.
+// Navigation logs the failed build itself.
+func (o *sessionOperations) listingRepositories(ctx context.Context) map[string]string {
+	_, repositories, err := o.ownProjects(ctx)
+	if err != nil {
+		return nil
+	}
+	return repositories
 }
 
 func peerMatches(peer appwire.SessionPeer, search string) bool {

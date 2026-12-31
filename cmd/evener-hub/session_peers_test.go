@@ -3,7 +3,6 @@ package hub
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -214,17 +213,25 @@ func TestPeersCarriesCallerScopeAndRepositoryFields(t *testing.T) {
 	}
 }
 
-// A project that recorded no repository is named by its directory on the
-// caller's hub, and a caller with no directory has no project to name.
+// A project that recorded no repository is named by its project key on the
+// caller's host, the same key its rows carry, and a caller with no directory
+// has no project to name.
 func TestPeersScopeNamesAProjectWithoutARepository(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	caller := peerEntry(0, "caller")
 	caller.WorkingDir = dir
-	o := projectRosterHub(t, nil, caller, peerEntry(1, "other"))
-	want := appwire.SessionScope{Directory: resolvedProject(t, dir).CanonicalPath, Host: appwire.LocalSourceID}
-	if got := listPeers(t, o, appwire.SessionPeersRequest{}); got.Scope == nil || *got.Scope != want {
-		t.Fatalf("scope = %+v, want the caller's directory on its hub %+v", got.Scope, want)
+	sibling := peerEntry(1, "sibling")
+	sibling.WorkingDir = dir
+	key := resolvedProject(t, dir).ID
+	got := listPeers(t, projectRosterHub(t, nil, caller, sibling), appwire.SessionPeersRequest{})
+	want := appwire.SessionScope{Directory: key, Host: appwire.LocalSourceID}
+	if got.Scope == nil || *got.Scope != want {
+		t.Fatalf("scope = %+v, want the caller's project key on its hub %+v", got.Scope, want)
+	}
+	// The scope's directory is the field a row matches exactly.
+	if row := got.Peers[0]; row.Ref != "local:sibling" || row.ProjectKey != got.Scope.Directory {
+		t.Fatalf("sibling row = %+v, want the project key the scope names %q", row, got.Scope.Directory)
 	}
 
 	caller.WorkingDir = ""
@@ -252,16 +259,33 @@ func TestPeersSearchMatchesARepository(t *testing.T) {
 	}
 }
 
-// A hub that cannot read its tree cannot say which project a listing covers,
-// so it refuses the listing rather than listing rows without their project facts.
-func TestPeersRefusedWithoutNavigation(t *testing.T) {
+// A hub that cannot read its tree still lists its sessions with the facts
+// that need no tree: project keys, instances and directories. Only the tree
+// holds repositories, so those wait for its next successful read, and the
+// caller's scope names its directory rung meanwhile.
+func TestPeersKeepsProjectKeysWithoutATree(t *testing.T) {
 	t.Parallel()
-	o := peerOperations(t, peerEntry(1, "other"))
+	shared := t.TempDir()
+	caller := peerEntry(0, "caller")
+	caller.WorkingDir = shared
+	sibling := peerEntry(1, "sibling")
+	sibling.WorkingDir = shared
+	o := projectRosterHub(t, map[string]string{shared: "repo-one"}, caller, sibling)
 	o.navigation = nil
-	_, err := o.Invoke(t.Context(), appwire.ManagerView{Ref: "local:caller"}, appwire.SessionOperationRequest{Peers: &appwire.SessionPeersRequest{}})
-	wire, ok := errors.AsType[appwire.WireError](err)
-	if !ok || wire.Code != appwire.CodeUnavailable {
-		t.Fatalf("got %v, want the listing unavailable without navigation", err)
+	key := resolvedProject(t, shared).ID
+
+	got := listPeers(t, o, appwire.SessionPeersRequest{})
+	want := appwire.SessionScope{Directory: key, Host: appwire.LocalSourceID}
+	if got.Scope == nil || *got.Scope != want {
+		t.Fatalf("scope = %+v, want the caller's directory rung %+v without a tree", got.Scope, want)
+	}
+	if row := got.Peers[0]; len(got.Peers) != 1 || row.Ref != "local:sibling" || row.ProjectKey != key || row.InstanceID != "sibling" || row.CWD != shared || row.Repository != "" {
+		t.Fatalf("rows = %+v, want the sibling's project key, instance and directory and no repository", got.Peers)
+	}
+
+	o.navigation = projectsNavigation(t, map[string]string{shared: "repo-one"})
+	if got := listPeers(t, o, appwire.SessionPeersRequest{}); got.Peers[0].Repository != "repo-one" || got.Scope == nil || got.Scope.Repository != "repo-one" {
+		t.Fatalf("after a successful read: rows %+v, scope %+v, want the repository back", got.Peers, got.Scope)
 	}
 }
 

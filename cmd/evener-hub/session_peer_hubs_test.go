@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -214,6 +215,49 @@ func TestPeersRowsFromAConnectedHubCarryProjectFacts(t *testing.T) {
 		return
 	}
 	t.Fatalf("rows = %+v, want the host's session under the host's name", page.Peers)
+}
+
+// Every page names the caller's project, including a page that resumes a
+// connected hub's cursor the listing issued.
+func TestPeersScopeSurvivesAConnectedHubsCursor(t *testing.T) {
+	t.Parallel()
+	own := t.TempDir()
+	caller := peerEntry(1, "caller")
+	caller.WorkingDir = own
+	var remote []hubcore.LiveEntry
+	for n := range 30 {
+		entry := peerEntry(10+n, fmt.Sprintf("s%02d", n))
+		entry.AgentNote = strings.Repeat("n", 450)
+		remote = append(remote, entry)
+	}
+	controller := newMessageOperations(t, nil, caller)
+	controller.navigation = projectsNavigation(t, map[string]string{own: "repo-own"})
+	host := newMessageHub(t, remote...)
+	connectHubs(t, controller, "controller-id", host.owner, "alpha")
+
+	resumedHub := false
+	var request appwire.SessionPeersRequest
+	for pages := 0; ; pages++ {
+		_, page := listedRefs(t, controller, "local:caller", request)
+		if page.Scope == nil || page.Scope.Repository != "repo-own" {
+			t.Fatalf("page %d scope = %+v, want the caller's repository on every page", pages, page.Scope)
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		if pages > 50 {
+			t.Fatal("the listing does not end")
+		}
+		at, err := decodePeersCursor(page.NextCursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resumedHub = resumedHub || at.Source != ""
+		request.Cursor = page.NextCursor
+	}
+	if !resumedHub {
+		t.Fatal("no page resumed a connected hub's cursor")
+	}
 }
 
 // Clear keeps a session's ref and gives it a new session ID.

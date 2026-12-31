@@ -278,7 +278,7 @@ func TestProjectRosterRefusedWhenPeerMessagingIsOff(t *testing.T) {
 		t.Fatalf("got %v, want a refusal", err)
 	}
 	// The listing is the gate's existing answer; the roster refuses alike.
-	_, err = o.localPeers(ctx, "local:caller", appwire.SessionPeersRequest{})
+	_, err = o.localPeers(ctx, "local:caller", appwire.SessionPeersRequest{}, nil, nil)
 	listing, ok := errors.AsType[appwire.WireError](err)
 	if !ok {
 		t.Fatalf("the listing answered %v with peer messaging off", err)
