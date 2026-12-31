@@ -85,10 +85,11 @@ func TestNewSession_InvalidMatcherNotificationHookDoesNotRecurse(t *testing.T) {
 }
 
 // TestNewSession_HookConfigWarningDoesNotRunNotificationHook asserts that a
-// load-time hook-CONFIG diagnostic (a typo'd event name) does NOT spuriously run
-// the plugin's Notification command hook at session start. The Notification hook
-// writes a marker file; the marker must not exist after the session starts,
-// because config diagnostics are emitted via the non-Notification-firing path.
+// load-time hook-CONFIG diagnostic (a typo'd event name) and a warning published
+// through EmitWarning do NOT spuriously run the plugin's Notification command
+// hook. The Notification hook writes a marker file; the marker must not exist
+// until a genuine model-facing warning is emitted through emit, which does run
+// the hook.
 func TestNewSession_HookConfigWarningDoesNotRunNotificationHook(t *testing.T) {
 	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "notification-ran")
@@ -110,21 +111,39 @@ func TestNewSession_HookConfigWarningDoesNotRunNotificationHook(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 
+	// The Notification command hook must not have run at session start.
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("Notification hook ran during NewSession (marker %q exists); config diagnostics must not fire the Notification hook", marker)
+	}
+	// EmitWarning is a user-visible diagnostic too: the warning must reach the
+	// stream without dispatching the Notification hook.
+	sess.EmitWarning(events.WarningData{Message: "diagnostic notice"})
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("Notification hook ran on EmitWarning (marker %q exists); diagnostic warnings must not fire the Notification hook", marker)
+	}
+	// A genuine model-facing warning still runs the Notification hook.
+	sess.emit(events.WarningData{Message: "genuine warning"})
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("Notification hook did not run on an emitted warning (marker %q missing): %v", marker, err)
+	}
+
 	warnings := drainWarnings(t, sess)
 
-	// The typo diagnostic must be visible...
-	var sawTypo bool
+	// The typo diagnostic and the EmitWarning message must be visible...
+	var sawTypo, sawDiagnostic bool
 	for _, w := range warnings {
 		if w.EventName == "PreToolUze" {
 			sawTypo = true
+		}
+		if w.Message == "diagnostic notice" {
+			sawDiagnostic = true
 		}
 	}
 	if !sawTypo {
 		t.Fatalf("expected the PreToolUze typo diagnostic to be emitted; got %+v", warnings)
 	}
-	// ...but the Notification command hook must NOT have run.
-	if _, err := os.Stat(marker); err == nil {
-		t.Fatalf("Notification hook ran on a hook-config warning (marker %q exists); config diagnostics must not fire the Notification hook", marker)
+	if !sawDiagnostic {
+		t.Fatalf("expected the EmitWarning diagnostic to be emitted; got %+v", warnings)
 	}
 }
 

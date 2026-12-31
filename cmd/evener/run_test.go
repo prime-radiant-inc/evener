@@ -2067,8 +2067,9 @@ func TestRunReportsScratchThatGoesWithTheOuterSession(t *testing.T) {
 	}
 }
 
-// A nested session's scratch warning is part of the --verbose stream, so every
-// stderr line remains an NDJSON event and the warning still names the base.
+// A nested session's scratch warning is part of the --verbose stream, so it no
+// longer adds a plain-text line before the event drain; the warning still names
+// the base. Other pre-drain notices remain plain text by design.
 func TestRunVerbosePutsScratchWarningInNDJSON(t *testing.T) {
 	outer := filepath.Join(sandbox.UserTempDir(testfs.CanonicalTempDir(t)), "tmp", "OUTER")
 	if err := os.MkdirAll(outer, 0o700); err != nil {

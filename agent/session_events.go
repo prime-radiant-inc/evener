@@ -201,20 +201,10 @@ func (s *Session) emitSessionStartEnvelope(start events.SessionStartData, prompt
 	}
 }
 
-// EmitWarning publishes a user-visible warning on the session's event stream.
-// Before SESSION_START has been emitted, the warning joins the construction-time
-// warnings that emitSessionStartEnvelope flushes after the start envelope, so no
-// consumer observes a diagnostic for a session it has not been told exists.
+// EmitWarning publishes a user-visible diagnostic warning on the session's
+// event stream without dispatching the Notification hook.
 func (s *Session) EmitWarning(data events.WarningData) {
-	s.mu.Lock()
-	started := s.sessionStarted
-	if !started {
-		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, data)
-	}
-	s.mu.Unlock()
-	if started {
-		s.emit(data)
-	}
+	s.emitDiagnosticWarning(data)
 }
 
 // sessionToolInfos maps the session's current callable tool inventory into
