@@ -3,6 +3,7 @@
 package daemonprocess
 
 import (
+	"bytes"
 	"context"
 	"debug/buildinfo"
 	"errors"
@@ -13,6 +14,8 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/procgroup"
 )
 
@@ -153,6 +156,35 @@ func (p *TranscriptProcess) verify() error {
 	return nil
 }
 
+// IsCLI reports whether the census identified the executable as an Evener CLI.
+func (p *TranscriptProcess) IsCLI() bool { return p.cli != nil }
+
+// StateRoot resolves a peer hub's launch state root without exposing its environment.
+func (p *TranscriptProcess) StateRoot() (string, error) {
+	if err := p.verify(); err != nil {
+		return "", err
+	}
+	data, err := transcriptEnvironment(p.pid)
+	if err != nil || p.verify() != nil {
+		return "", errTranscriptVisibility
+	}
+	lookup := func(name string) string {
+		prefix := []byte(name + "=")
+		for entry := range bytes.SplitSeq(data, []byte{0}) {
+			if len(entry) == 0 {
+				break
+			}
+			if value, ok := bytes.CutPrefix(entry, prefix); ok {
+				return string(value)
+			}
+		}
+		return ""
+	}
+	return userdirs.StateRoot(lookup(envvars.XDGStateHome.Name), func() (string, error) {
+		return lookup(envvars.Home.Name), nil
+	})
+}
+
 // StartTime reports the bound generation's native start time. Linux boot
 // time and start ticks round down, so a process may appear slightly older.
 func (p *TranscriptProcess) StartTime() (time.Time, error) {
@@ -169,7 +201,7 @@ func (p *TranscriptProcess) StartTime() (time.Time, error) {
 // InspectArgs calls visit only for a verified Evener command. Do not retain
 // argv or use the result unless InspectArgs returns nil.
 func (p *TranscriptProcess) InspectArgs(visit func(argv []string)) error {
-	if p.cli == nil {
+	if !p.IsCLI() {
 		return errTranscriptVisibility
 	}
 	return p.InspectLaunch(visit)
