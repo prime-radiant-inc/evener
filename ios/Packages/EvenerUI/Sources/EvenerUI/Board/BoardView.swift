@@ -227,7 +227,7 @@ private struct BoardContent: View {
             if board.loaded || hasLive {
                 BoardIndex(
                     needsYou: hub.deck.cards.count, bands: bands,
-                    hasMoreLiveSessions: board.live.remaining > 0, hasMoreNeedsYou: !hub.deck.complete,
+                    hasMoreLiveSessions: !board.liveComplete, hasMoreNeedsYou: !hub.deck.complete,
                     selection: $filter)
                 if filter == nil || filter == .needsYou {
                     if !hub.deck.cards.isEmpty, app.offersNotifications {
@@ -254,7 +254,7 @@ private struct BoardContent: View {
                     if let filter, bands[filter].isEmpty {
                         if board.live.failed {
                             BoardFirstLoadNote(board: board)
-                        } else if board.live.remaining == 0, board.live.loaded {
+                        } else if board.liveComplete {
                             Text("No sessions match this filter.")
                                 .textStyle(.supporting)
                                 .foregroundStyle(Theme.inkSecondary)

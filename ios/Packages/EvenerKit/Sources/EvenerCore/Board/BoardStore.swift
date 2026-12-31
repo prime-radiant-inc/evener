@@ -45,6 +45,8 @@ public final class BoardStore {
     public private(set) var projectGroups: [BoardProjectGroup] = []
     /// Live has loaded once for this hub; never false again.
     public private(set) var loaded = false
+    /// A disk snapshot carries rows but no record of how many pages remain.
+    public var liveComplete: Bool { loaded && live.remaining == 0 }
     /// Needs you has loaded to its last page once for this hub; never false
     /// again. A request can stand there alone, so the Board is whole only
     /// once both have.
@@ -1117,7 +1119,7 @@ public final class BoardStore {
         return (page, sources)
     }
 
-    /// While a read has failed on a ready connection, rebind after a backoff
+    /// While a read has failed on a ready connection, retry after a backoff
     /// that grows with each attempt: an idle fleet sends no invalidations,
     /// so nothing else would retry it. The retry waits while another read is
     /// out, and a clean Board starts the count over.
@@ -1138,6 +1140,12 @@ public final class BoardStore {
             do { try await clock.sleep(for: delay) } catch { return }
             guard let self else { return }
             self.retry = nil
+            if let live = self.readers?.live, live.state.failed, live.state.loaded {
+                // Only this reader knows how far the failed page reached.
+                self.retries += 1
+                await live.refresh()
+                return
+            }
             let count = self.retries + 1
             if self.failed { self.bind() } else { self.retryProjectReads() }
             self.retries = count

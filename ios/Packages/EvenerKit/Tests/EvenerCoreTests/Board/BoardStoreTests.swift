@@ -119,6 +119,7 @@ final class BoardHarness {
     /// manifest.
     func answerBoot(
         live: [NavigationSessionSummary] = [],
+        liveRemaining: Int = 0,
         needsYou: [NavigationSessionSummary] = [],
         pins: [NavigationPinSectionDescriptor] = [],
         revision: UInt = 1,
@@ -127,7 +128,7 @@ final class BoardHarness {
         let liveKey = NavigationResourceKey.section(.live, offset: 0, limit: 50)
         let needsYouKey = NavigationResourceKey.section(.needsYou, offset: 0, limit: 50)
         let pinKey = NavigationResourceKey.pinCatalog(offset: 0, limit: 100)
-        reply(await read(liveKey), NavFixture.response(liveKey, sessions: live, revision: revision))
+        reply(await read(liveKey), NavFixture.response(liveKey, sessions: live, remaining: liveRemaining, revision: revision))
         reply(await read(needsYouKey), NavFixture.response(needsYouKey, sessions: needsYou, revision: revision))
         reply(await read(pinKey), NavFixture.response(pinKey, pinSections: pins, revision: revision))
         reply(await read(.manifest), NavFixture.manifestResponse(revision: revision, testRuns: testRuns))
@@ -361,6 +362,32 @@ struct BoardStoreTests {
         let next = liveKey.at(offset: 50)
         harness.reply(await harness.read(next), NavFixture.response(next, sessions: [row("local:more")]))
         await until { store.live.rows.count == 51 }
+        store.stop()
+        await harness.close()
+    }
+
+    @Test func recoversTheFirstWorkingRowBeyondAFailedLivePage() async throws {
+        let persistence = InMemoryPersistence()
+        let (harness, store) = try await started(persistence: persistence)
+        let page = (0..<50).map { row("local:l\($0)") }
+        await harness.answerBoot(live: page, liveRemaining: 1)
+        await until { store.loaded && !store.reading }
+        let restored = BoardStore(session: harness.session, persistence: persistence)
+        #expect(restored.live.rows.count == page.count)
+        #expect(!restored.liveComplete)
+
+        let next = liveKey.at(offset: page.count)
+        Task { await store.loadMoreLive() }
+        harness.fail(await harness.read(next))
+        await until { store.failed && !store.reading }
+        await settle()
+        harness.clock.advance(by: RetryBackoff.delay(afterFailures: 1))
+        let refresh = await harness.read(liveKey)
+        #expect(store.live.rows.count == page.count)
+        harness.reply(refresh, NavFixture.response(liveKey, sessions: page, remaining: 1))
+        harness.reply(await harness.read(next), NavFixture.response(next, sessions: [row("local:more", state: "active")]))
+        await until { store.bands.working.map(\.ref) == ["local:more"] }
+        #expect(store.liveComplete)
         store.stop()
         await harness.close()
     }

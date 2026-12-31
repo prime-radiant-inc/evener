@@ -196,11 +196,11 @@ struct ContextIndicator: View {
     }
 }
 
-private extension ContextGauge.Tone {
+extension ContextGauge.Tone {
     var color: Color {
         switch self {
         case .neutral: return Theme.accent
-        case .attention: return Signal.needsYou.mark
+        case .attention: return Signal.warning.mark
         case .danger: return Signal.failed.mark
         }
     }

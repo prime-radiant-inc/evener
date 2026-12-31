@@ -70,6 +70,7 @@ struct ReadingPreferencesTests {
                 #expect(resolve(Signal.needsYou.ink) == resolve(Theme.accentInk))
                 #expect(resolve(approval.ink) == resolve(Theme.accentInk))
                 #expect(resolve(caution.ink) == resolve(warning))
+                #expect(resolve(ContextGauge.Tone.attention.color) == resolve(Signal.warning.mark))
                 #expect(resolve(warning) != resolve(approval.ink))
                 #expect(resolve(success) != resolve(Signal.working.ink))
                 #expect(resolve(warning) != resolve(success))

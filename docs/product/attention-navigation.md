@@ -183,7 +183,9 @@ limits the list to that band. All restores the groups, pins and projects.
 Search is independent of the filter. A `+` means the count is a lower bound.
 Working, Waiting and Idle depend on Live pages. Needs you loads separately.
 All depends on both. Reaching the end requests the next Live page even
-when no loaded row matches.
+when no loaded row matches. After a failed page read, the Board refreshes
+through that page automatically. Rows restored from disk remain usable,
+but Live counts stay lower bounds until a fresh read confirms the end.
 
 [`BoardClassifier.bands`](../../ios/Packages/EvenerKit/Sources/EvenerCore/Board/BoardRow.swift)
 takes the first copy per ref, Live first, with separate [approval
