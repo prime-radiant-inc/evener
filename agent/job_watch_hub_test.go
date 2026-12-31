@@ -1040,6 +1040,17 @@ func managerWatchActive(jm *jobManager, id string) bool {
 	return active
 }
 
+// Terminal delivery retries need an advancing clock.
+func newHubWatchManager(t *testing.T) *jobManager {
+	t.Helper()
+	jm, err := newJobManagerNoSync(t.TempDir(), testOwnerSessionID, func(delivery.JobNotification) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = jm.close() })
+	return jm
+}
+
 // TestHubWatchEndPersistsClearWhenTheCompletionDescendsFromAStoppedChain proves
 // the stopped-chain guard suppresses ordinary fires only. A terminal
 // observation that descends from a chain the runaway guard already stopped
@@ -1048,8 +1059,7 @@ func managerWatchActive(jm *jobManager, id string) bool {
 // so a suppressed completion leaves the watch registered with no consumer.
 func TestHubWatchEndPersistsClearWhenTheCompletionDescendsFromAStoppedChain(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(c *SessionConfig) { c.Manager = true })
-	jm := root.jobManager
+	jm := newHubWatchManager(t)
 	const ref, instance, generation = "local:worker", "worker-instance", "7@worker"
 	watch, err := jm.configureHubWatch(ref, instance, generation, "local:manager", []string{"communicate"}, true)
 	if err != nil {
@@ -1092,8 +1102,7 @@ func TestHubWatchEndPersistsClearWhenTheCompletionDescendsFromAStoppedChain(t *t
 
 func TestHubWatchCompletionRetriesTerminalSendUntilJournalRecovers(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(c *SessionConfig) { c.Manager = true })
-	jm := root.jobManager
+	jm := newHubWatchManager(t)
 	const ref, instance, generation = "local:worker", "worker-instance", "7@worker"
 	watch, err := jm.configureHubWatch(ref, instance, generation, "local:manager", []string{"communicate"}, true)
 	if err != nil {
@@ -1143,8 +1152,7 @@ func TestHubWatchCompletionRetriesTerminalSendUntilJournalRecovers(t *testing.T)
 
 func TestHubWatchEndRetriesUntilJournalRecovers(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(c *SessionConfig) { c.Manager = true })
-	jm := root.jobManager
+	jm := newHubWatchManager(t)
 	jm.testOnlyTerminalSendRetryDelay = 10 * time.Millisecond
 	const ref, instance, generation = "local:worker", "worker-instance", "7@worker"
 	watch, err := jm.configureHubWatch(ref, instance, generation, "local:manager", []string{"communicate"}, true)
@@ -1190,8 +1198,7 @@ func TestHubWatchEndRetriesUntilJournalRecovers(t *testing.T) {
 
 func TestHubWatchEndRetryYieldsToReplacement(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(c *SessionConfig) { c.Manager = true })
-	jm := root.jobManager
+	jm := newHubWatchManager(t)
 	jm.testOnlyTerminalSendRetryDelay = 10 * time.Millisecond
 	const ref, instance, generation = "local:worker", "worker-instance", "7@worker"
 	watch, err := jm.configureHubWatch(ref, instance, generation, "local:manager", []string{"communicate"}, true)
@@ -1256,8 +1263,7 @@ func TestHubWatchEndRetryYieldsToReplacement(t *testing.T) {
 
 func TestHubWatchCompletionDedupWaitsForTerminalPersistence(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(c *SessionConfig) { c.Manager = true })
-	jm := root.jobManager
+	jm := newHubWatchManager(t)
 	const ref, instance, generation = "local:worker", "worker-instance", "7@worker"
 	watch, err := jm.configureHubWatch(ref, instance, generation, "local:manager", []string{"communicate"}, true)
 	if err != nil {
@@ -1308,8 +1314,7 @@ func TestHubWatchCompletionDedupWaitsForTerminalPersistence(t *testing.T) {
 
 func TestHubWatchCompletionKeepsTerminalOwnershipPastRetryWindow(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(c *SessionConfig) { c.Manager = true })
-	jm := root.jobManager
+	jm := newHubWatchManager(t)
 	const ref, instance, generation = "local:worker", "worker-instance", "7@worker"
 	watch, err := jm.configureHubWatch(ref, instance, generation, "local:manager", []string{"communicate"}, true)
 	if err != nil {
@@ -1443,8 +1448,8 @@ func TestHubCompletionFromRecordedRootReplies(t *testing.T) {
 				idx    *transcriptindex.Index
 				replay bool
 			}{{live, false}, {open(), true}} {
-				manager := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-				watch, err := manager.jobManager.configureHubWatch(ref, instance, generation, "local:manager", []string{"communicate"}, true)
+				jm := newHubWatchManager(t)
+				watch, err := jm.configureHubWatch(ref, instance, generation, "local:manager", []string{"communicate"}, true)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1471,7 +1476,7 @@ func TestHubCompletionFromRecordedRootReplies(t *testing.T) {
 					if !read.replay && item.Observation != nil {
 						obs := *item.Observation
 						obs.Ref, obs.InstanceID, obs.GenerationID, obs.EntryID = ref, instance, generation, item.ID
-						if err := manager.jobManager.onHubObservation(watch.WatchID, appwire.SessionWatchUpdate{Metadata: obs, Event: "communicate"}); err != nil {
+						if err := jm.onHubObservation(watch.WatchID, appwire.SessionWatchUpdate{Metadata: obs, Event: "communicate"}); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -1488,11 +1493,11 @@ func TestHubCompletionFromRecordedRootReplies(t *testing.T) {
 				}
 				if read.replay {
 					snapshot := &appwire.ThreadReadResponse{Thread: appwire.Thread{Evener: appwire.EvenerThread{Ref: ref, InstanceID: instance}, Turns: turns}, BootGeneration: generation, LatestExecutionTurnID: window.LatestExecutionTurnID}
-					if err := manager.jobManager.onHubObservation(watch.WatchID, appwire.SessionWatchUpdate{Snapshot: snapshot}); err != nil {
+					if err := jm.onHubObservation(watch.WatchID, appwire.SessionWatchUpdate{Snapshot: snapshot}); err != nil {
 						t.Fatal(err)
 					}
 				}
-				if active := managerWatchActive(manager.jobManager, watch.WatchID); active == tc.wantCompletion {
+				if active := managerWatchActive(jm, watch.WatchID); active == tc.wantCompletion {
 					t.Errorf("replay=%t: active=%t, want completion=%t", read.replay, active, tc.wantCompletion)
 				}
 			}
