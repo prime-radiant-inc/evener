@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/memorypages"
 	"primeradiant.com/evener/agent/plugin"
@@ -1461,7 +1462,7 @@ func TestMemoryDisableProfilePlaceholders(t *testing.T) {
 		s := newSession(t, withDir(t.TempDir()), withConfig(cfg))
 		// Exercise the same profile-definition registry path used by initialization,
 		// including an unwired definition whose name is reserved for native memory.
-		reg, err := newProfileToolRegistryForDefs([]llm.ToolDefinition{tool.MemoryDefinition(tool.DefReadFile(), "memory_read"), {Name: "memory_future", Description: "fixture placeholder", Parameters: map[string]any{"type": "object"}}})
+		reg, err := toolcatalog.NewProfileToolRegistryForDefs([]llm.ToolDefinition{tool.MemoryDefinition(tool.DefReadFile(), "memory_read"), {Name: "memory_future", Description: "fixture placeholder", Parameters: map[string]any{"type": "object"}}})
 		if err != nil {
 			t.Fatal(err)
 		}

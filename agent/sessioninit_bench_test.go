@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 )
@@ -51,7 +52,7 @@ func BenchmarkGitRootOrEmpty(b *testing.B) {
 func BenchmarkProfileToolRegistry(b *testing.B) {
 	prof := provider.NewOpenAIProfile("gpt-5.2")
 	for b.Loop() {
-		if _, err := newProfileToolRegistry(prof); err != nil {
+		if _, err := toolcatalog.NewProfileToolRegistry(prof); err != nil {
 			b.Fatal(err)
 		}
 	}

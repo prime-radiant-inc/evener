@@ -3,6 +3,7 @@ package toolcatalog
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 
 	"slices"
@@ -513,4 +514,34 @@ func toolNames(defs []llm.ToolDefinition) []string {
 		names[i] = defs[i].Name
 	}
 	return names
+}
+
+// Every registry built for one set of definitions is its own copy, whether it
+// was the first (which fills the cache) or came from the cache.
+func TestProfileToolRegistriesForTheSameDefinitionsAreIndependent(t *testing.T) {
+	defs := []llm.ToolDefinition{{Name: "registry_isolation_probe", Parameters: map[string]any{"type": "object"}}}
+	for i := range 3 {
+		reg, err := NewProfileToolRegistryForDefs(defs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reg.Get("registry_isolation_probe") == nil {
+			t.Fatalf("registry %d lost the tool an earlier registry removed", i)
+		}
+		reg.Remove("registry_isolation_probe")
+	}
+}
+
+// A malformed profile tool definition fails profile registry construction
+// rather than silently omitting the placeholder tool.
+func TestProfileToolRegistryRejectsInvalidDefinition(t *testing.T) {
+	t.Parallel()
+	_, err := NewProfileToolRegistryForDefs([]llm.ToolDefinition{{
+		Name:        "invalid tool name",
+		Description: "invalid profile definition",
+		Parameters:  map[string]any{"type": "object"},
+	}})
+	if _, ok := errors.AsType[*llm.ConfigurationError](err); !ok {
+		t.Fatalf("NewProfileToolRegistryForDefs error = %v, want *llm.ConfigurationError", err)
+	}
 }

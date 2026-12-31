@@ -39,7 +39,7 @@ or empty object counts if the schema admits it.
 
 ## Register one name
 
-The [profile registry](../../agent/session_tool_registry.go) seeds
+The [profile registry](../../agent/internal/toolcatalog/registry.go) seeds
 canonical definitions with `profilePlaceholderExecutor` and caches
 a clone. Seeding ignores registration errors. The
 [registry](../../agent/internal/tool/registry.go) compiles each

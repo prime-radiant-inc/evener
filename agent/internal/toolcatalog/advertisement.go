@@ -4,8 +4,10 @@
 // request snapshot grants, the provider-visible wire form of a tool schema,
 // and the rules that decide which tools are preloaded in full, deferred, or
 // partitioned into run_code, and the capability facts about its sandbox,
-// PATH and toolchain that a session's workspace section states. The session
-// supplies concrete facts to these rules; none of them reads a session.
+// PATH and toolchain that a session's workspace section states, and the
+// registry seeded from a profile's tool definitions ahead of their real
+// executors. The session supplies concrete facts to these rules; none of
+// them reads a session.
 package toolcatalog
 
 import (

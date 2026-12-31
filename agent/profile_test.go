@@ -271,7 +271,7 @@ func TestProviderProfile_NewToolRegistry_ContainsProfileTools(t *testing.T) {
 	}
 	for _, p := range profiles {
 		t.Run(p.ID(), func(t *testing.T) {
-			reg, err := newProfileToolRegistry(p)
+			reg, err := toolcatalog.NewProfileToolRegistry(p)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -317,7 +317,7 @@ func TestProviderProfile_NewToolRegistry_ContainsProfileTools(t *testing.T) {
 func TestProviderProfile_NewToolRegistry_PlaceholderExecReturnsError(t *testing.T) {
 	t.Parallel()
 	p := newAnthropicProfile("claude-test")
-	reg, err := newProfileToolRegistry(p)
+	reg, err := toolcatalog.NewProfileToolRegistry(p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +337,7 @@ func TestProviderProfile_NewToolRegistry_PlaceholderExecReturnsError(t *testing.
 func TestProviderProfile_NewToolRegistry_CacheReturnsIndependentRegistry(t *testing.T) {
 	t.Parallel()
 	p := newAnthropicProfile("claude-test")
-	first, err := newProfileToolRegistry(p)
+	first, err := toolcatalog.NewProfileToolRegistry(p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -346,7 +346,7 @@ func TestProviderProfile_NewToolRegistry_CacheReturnsIndependentRegistry(t *test
 		t.Fatal("read_file survived removal from first registry")
 	}
 
-	second, err := newProfileToolRegistry(p)
+	second, err := toolcatalog.NewProfileToolRegistry(p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +442,7 @@ func TestWithAllowedDecisions_RegistryPreservesDecisionSchema(t *testing.T) {
 	// WithAllowedDecisions) via its reg.Get guard, rather than overwriting it
 	// with the plain DefCommunicateNamed base definition.
 	p := WithAllowedDecisions(NewOpenAIProfile("gpt-5.2"), []string{"approved", "rejected"})
-	reg, err := newProfileToolRegistry(p)
+	reg, err := toolcatalog.NewProfileToolRegistry(p)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,22 +9,24 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/llm"
 )
 
-// profilePlaceholderPointer identifies the executor buildProfileToolRegistry
-// installs for profile definitions it seeds. Every placeholder uses that one
-// executor (the named profilePlaceholderExecutor), so a registered tool whose
+// profilePlaceholderPointer identifies the executor
+// toolcatalog.BuildProfileToolRegistry installs for profile definitions it
+// seeds. Every placeholder uses that one executor (the named
+// profilePlaceholderExecutor), so a registered tool whose
 // Exec has this code pointer was never wired.
 func profilePlaceholderPointer(t *testing.T) uintptr {
 	t.Helper()
-	reg, err := buildProfileToolRegistry([]llm.ToolDefinition{{Name: "placeholder_probe", Description: "placeholder probe"}})
+	reg, err := toolcatalog.BuildProfileToolRegistry([]llm.ToolDefinition{{Name: "placeholder_probe", Description: "placeholder probe"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	probe := reg.Get("placeholder_probe")
 	if probe == nil || probe.Exec == nil {
-		t.Fatal("buildProfileToolRegistry did not seed the probe tool")
+		t.Fatal("BuildProfileToolRegistry did not seed the probe tool")
 	}
 	return reflect.ValueOf(probe.Exec).Pointer()
 }

@@ -958,7 +958,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 			return nil, err
 		}
 	} else {
-		reg, err = newProfileToolRegistry(s.profile)
+		reg, err = toolcatalog.NewProfileToolRegistry(s.profile)
 		if err != nil {
 			return nil, err
 		}
