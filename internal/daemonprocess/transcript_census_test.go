@@ -11,8 +11,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/envvars"
 )
 
 func TestTranscriptCensusIncomplete(t *testing.T) {
@@ -37,7 +39,6 @@ func TestTranscriptCensusIncomplete(t *testing.T) {
 // Build a standalone CLI image so its Go command path, file identity and log
 // lock are real. Its basename and argv[0] deliberately carry no authority.
 func TestTranscriptCensusGeneration(t *testing.T) {
-	current, _ := startNativeChild(t, "locked")
 	dir := t.TempDir()
 	for name, data := range map[string]string{
 		"go.mod": "module primeradiant.com/evener\n\ngo 1.20\n",
@@ -67,6 +68,13 @@ func main() {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build fixture: %v\n%s", err, out)
 	}
+	home := t.TempDir()
+	t.Setenv(envvars.Home.Name, home)
+	t.Setenv(envvars.XDGStateHome.Name, "relative")
+	before := time.Now()
+	current, _ := startNativeChild(t, "locked")
+	after := time.Now()
+	t.Setenv(envvars.XDGStateHome.Name, dir)
 	log := schema.SessionAPILogPath(dir, "session")
 	if err := os.MkdirAll(filepath.Dir(log), 0700); err != nil {
 		t.Fatal(err)
@@ -104,14 +112,34 @@ func main() {
 		return got[0]
 	}
 	unknown := census(pid, current.PID)
+	if unknown.IsCLI() {
+		t.Fatal("unclassified command identified as CLI")
+	}
+	if root, err := unknown.StateRoot(); err != nil || root != filepath.Join(home, ".local", "state", "evener") {
+		t.Fatalf("child home fallback failed: %v", err)
+	}
+	// Linux boot time is truncated to seconds and start ticks to 10ms.
+	started, err := unknown.StartTime()
+	if err != nil || started.Before(before.Add(-1010*time.Millisecond)) || started.After(after) {
+		t.Fatalf("native child start: %v, %v", started, err)
+	}
+	matched := false
+	if err := unknown.InspectLaunch(func(argv []string) {
+		matched = len(argv) == 4 && argv[1] == "serve" && argv[3] == "locked"
+	}); err != nil || !matched {
+		t.Fatalf("unclassified launch: %v", err)
+	}
 	if err := unknown.InspectArgs(func([]string) { t.Fatal("inspected an unrecognized command") }); err == nil {
 		t.Fatal("accepted unrecognized command")
 	}
 	p := census(current.PID, pid)
 	// Give the small fixture the same constraint as a release CLI: room
 	// for one set of symbol tables, plus headers and load commands.
-	if p.cli == nil {
+	if !p.IsCLI() {
 		t.Fatal("unrecognized CLI image")
+	}
+	if root, err := p.StateRoot(); err != nil || root != filepath.Join(dir, "evener") {
+		t.Fatalf("child state override failed: %v", err)
 	}
 	const limit = 8 << 20
 	probe := &transcriptReader{t.Context(), p.cli, limit}
@@ -155,7 +183,10 @@ func main() {
 	if err := os.Symlink("/bin/cat", exe); err != nil {
 		t.Fatal(err)
 	}
-	_ = census(current.PID, pid)
+	replaced := census(current.PID, pid)
+	if err := replaced.InspectLaunch(func(argv []string) { resolve(argv) }); err != nil {
+		t.Fatal(err)
+	}
 	execed := false
 	err = p.InspectArgs(func([]string) {
 		if _, err := in.Write([]byte{1, 2}); err != nil {
@@ -168,6 +199,15 @@ func main() {
 	})
 	if !execed || err == nil {
 		t.Fatal("did not invalidate inspection across exec")
+	}
+	if started, err := replaced.StartTime(); err == nil || !started.IsZero() {
+		t.Fatal("accepted start time across exec")
+	}
+	if root, err := replaced.StateRoot(); err == nil || root != "" {
+		t.Fatal("accepted state root across exec")
+	}
+	if err := replaced.InspectLaunch(func([]string) { t.Fatal("observed replacement launch") }); err == nil {
+		t.Fatal("accepted replacement launch")
 	}
 	if err := p.InspectArgs(func([]string) { t.Fatal("observed replacement argv") }); err == nil {
 		t.Fatal("accepted changed image")
