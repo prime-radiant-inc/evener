@@ -657,6 +657,28 @@ func TestSweepCrashedSessionScratchReclaimsAgedEmptyNamedScratch(t *testing.T) {
 	}
 	ageDir(olderEmptyOld)
 
+	// (j) fresh empty root tree (before its first child subdir is created) — must stay.
+	freshEmptyTree := scratchTreePath(base, "ROOT_FRESH_TREE")
+	if err := os.MkdirAll(freshEmptyTree, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// (k) aged empty current-layout dir shadowing a populated older-layout copy — must stay.
+	shadowCurrent := filepath.Join(scratchTreePath(base, "ROOT_SHADOW"), "ROOT_SHADOW")
+	shadowOlder := filepath.Join(base, olderScratchTreePrefix+"ROOT_SHADOW", "ROOT_SHADOW")
+	for _, d := range []string{shadowCurrent, shadowOlder} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, sessionScratchLeaseName), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(shadowOlder, "legacy.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ageDir(shadowCurrent)
+
 	if err := SweepCrashedSessionScratch(); err != nil {
 		t.Fatalf("SweepCrashedSessionScratch: %v", err)
 	}
@@ -699,5 +721,11 @@ func TestSweepCrashedSessionScratchReclaimsAgedEmptyNamedScratch(t *testing.T) {
 	}
 	if _, err := os.Stat(olderFresh); err != nil {
 		t.Errorf("fresh older-layout empty named scratch removed: %v", err)
+	}
+	if _, err := os.Stat(freshEmptyTree); err != nil {
+		t.Errorf("fresh empty root tree removed while allocating: %v", err)
+	}
+	if _, err := os.Stat(shadowCurrent); err != nil {
+		t.Errorf("aged empty current-layout scratch shadowing legacy copy was removed: %v", err)
 	}
 }

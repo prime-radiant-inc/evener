@@ -161,6 +161,7 @@ func (s *Session) runLaneResidueSweep(ctx context.Context) (budgetHit bool) {
 // get no mark — the crash-net stat covers their revival.
 func (s *Session) residueSweepPolicy() laneSweepPolicy {
 	owned := s.ownedDelegateIDSet()
+	disposed := map[string]delegateWorktreeSnapshot{}
 	return laneSweepPolicy{
 		delegateOnly: true,
 		grace:        laneGrace,
@@ -168,9 +169,18 @@ func (s *Session) residueSweepPolicy() laneSweepPolicy {
 		collection:   worktree.Automatic,
 		prepareDispose: func(delegateID string) error {
 			if owned[delegateID] {
-				return s.prepareStableLaneDisposal(delegateID)
+				snap, err := s.prepareStableLaneDisposalSnapshot(delegateID)
+				if err != nil {
+					return err
+				}
+				disposed[delegateID] = snap
 			}
 			return nil
+		},
+		afterDispose: func(delegateID string) {
+			if snap, ok := disposed[delegateID]; ok {
+				s.disposeOwnedChildScratch(snap.descriptor.ChildSessionID, snap.runtime)
+			}
 		},
 	}
 }
@@ -191,14 +201,18 @@ func (s *Session) ownedDelegateIDSet() map[string]bool {
 // prepareStableLaneDisposal durably closes resumability before the residue
 // sweep performs its first destructive operation.
 func (s *Session) prepareStableLaneDisposal(delegateID string) error {
+	_, err := s.prepareStableLaneDisposalSnapshot(delegateID)
+	return err
+}
+
+func (s *Session) prepareStableLaneDisposalSnapshot(delegateID string) (delegateWorktreeSnapshot, error) {
 	if s == nil || s.delegateController == nil {
-		return errors.New("stable delegate controller unavailable")
+		return delegateWorktreeSnapshot{}, errors.New("stable delegate controller unavailable")
 	}
 	closedState, _, plans, err := s.delegateController.closeStableWorktreeResumability(s, delegateID, stableWorktreeDisposalReason, true)
 	if err != nil {
-		return err
+		return delegateWorktreeSnapshot{}, err
 	}
 	s.delegateController.emitDelegateUpdates(plans)
-	s.disposeOwnedChildScratch(closedState.descriptor.ChildSessionID, closedState.runtime)
-	return nil
+	return closedState, nil
 }

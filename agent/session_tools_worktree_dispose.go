@@ -330,7 +330,6 @@ func (s *Session) disposeStableExecute(ctx context.Context, run worktree.GitRunn
 	}
 	s.delegateController.detachReleasedLaneRuntime(id, runtime)
 	s.publishReleasedWatchActivity(runtime)
-	s.disposeOwnedChildScratch(state.descriptor.ChildSessionID, runtime)
 	lane := isolationLane{delegateID: id, path: lanePath, branch: branch, keepBranch: opts.KeepBranch}
 	if branch == "" {
 		// A lane record that reaches disposal without a resolved branch (a
@@ -358,6 +357,7 @@ func (s *Session) disposeStableExecute(ctx context.Context, run worktree.GitRunn
 	case laneDeclined:
 		return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s resumability is closed but cleanup retained residue at %s because its lock could not be released; left for sweep", id, lanePath)
 	default:
+		s.disposeOwnedChildScratch(state.descriptor.ChildSessionID, runtime)
 		branchFate := "deleted"
 		if opts.KeepBranch {
 			branchFate = "kept"

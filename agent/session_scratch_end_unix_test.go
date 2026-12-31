@@ -710,3 +710,56 @@ func TestDisposeDelegateLanesAtCloseRemovesChildScratch(t *testing.T) {
 		t.Errorf("parent scratch %s removed when lane disposed: %v", parentScratch.Dir, err)
 	}
 }
+
+func TestDisposeDelegateLanesAtCloseKeepsScratchWhenLaneRetained(t *testing.T) {
+	base := testfs.CanonicalTempDir(t)
+	t.Setenv("TMPDIR", base)
+
+	r := newWorktreeRepo(t)
+	// Add a local submodule to main before seeding the delegate lane so the lane
+	// is clean at BaseSHA, passes closeStableWorktreeResumability, and then
+	// non-force git worktree remove refuses because the submodule is initialized.
+	subRepo := t.TempDir()
+	wtGit(t, subRepo, "init", "-b", "main")
+	wtGit(t, subRepo, "config", "user.name", "test")
+	wtGit(t, subRepo, "config", "user.email", "test@example.com")
+	if err := os.WriteFile(filepath.Join(subRepo, "s.txt"), []byte("sub\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wtGit(t, subRepo, "add", "s.txt")
+	wtGit(t, subRepo, "commit", "-m", "sub")
+	wtGit(t, r.mainRoot, "-c", "protocol.file.allow=always", "submodule", "add", subRepo, "sub")
+	wtGit(t, r.mainRoot, "commit", "-m", "add submodule")
+
+	delegateID, lanePath, _ := r.seedIsolationLane(t)
+	wtGit(t, lanePath, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
+	var childID string
+	for _, snap := range r.s.delegateController.ownedStableWorktreeSnapshots(r.s) {
+		if snap.delegateID == delegateID {
+			childID = snap.descriptor.ChildSessionID
+			break
+		}
+	}
+	if childID == "" {
+		t.Fatal("seeded lane did not record a child session ID")
+	}
+
+	childScratch, err := sandbox.OpenSessionScratch(base, r.s.scratchTreeRootID(), childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(childScratch.Dir, "work.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = childScratch.Retain()
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(childScratch.Dir)) })
+
+	r.s.disposeDelegateLanesAtClose(context.Background())
+
+	if _, err := os.Stat(filepath.Join(lanePath, ".git")); err != nil {
+		t.Fatalf("expected clean lane with initialized submodule to be retained, got: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(childScratch.Dir, "work.txt")); err != nil {
+		t.Errorf("retained lane lost its child scratch %s: %v", childScratch.Dir, err)
+	}
+}

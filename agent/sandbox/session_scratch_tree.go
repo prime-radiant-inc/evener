@@ -566,6 +566,7 @@ func sweepEmptyNamedScratchTree(tree string, cutoff time.Time) error {
 		return err
 	}
 	var errs []error
+	removed := false
 	for _, entry := range entries {
 		name := entry.Name()
 		dir := filepath.Join(tree, name)
@@ -582,7 +583,12 @@ func sweepEmptyNamedScratchTree(tree string, cutoff time.Time) error {
 		if strings.HasPrefix(name, sessionScratchTombstonePrefix) {
 			if err := removeReleasedSessionScratchTombstone(tree, name); err != nil {
 				errs = append(errs, err)
+			} else {
+				removed = true
 			}
+			continue
+		}
+		if !isOlderScratchTree(tree) && hasOwnedOlderSessionScratch(filepath.Base(tree), name, SessionScratchBaseOf(dir)) {
 			continue
 		}
 		if !isEmptySessionScratchDir(dir) {
@@ -608,10 +614,32 @@ func sweepEmptyNamedScratchTree(tree string, cutoff time.Time) error {
 		}
 		if err := renameAndRemoveUnderLease(tree, name, lease); err != nil {
 			errs = append(errs, err)
+		} else {
+			removed = true
 		}
 	}
-	removeEmptySessionScratchTree(tree)
+	// Prune only when this pass removed an entry or when the tree itself is
+	// already empty and aged, so a newly created root tree survives while
+	// OpenSessionScratch creates its first session subdirectory.
+	if removed {
+		removeEmptySessionScratchTree(tree)
+	} else if len(entries) == 0 {
+		if treeInfo, statErr := os.Lstat(tree); statErr == nil && treeInfo.IsDir() && treeInfo.ModTime().Before(cutoff) && checkOwnedDir(tree) == nil {
+			removeEmptySessionScratchTree(tree)
+		}
+	}
 	return errors.Join(errs...)
+}
+
+// hasOwnedOlderSessionScratch reports whether sessionID has an owned scratch
+// directory in any older-layout base, matching HeldSessionScratchDir.
+func hasOwnedOlderSessionScratch(rootID, sessionID, extraBase string) bool {
+	for _, base := range olderScratchBases(extraBase) {
+		if older := olderSessionScratchDirPath(base, rootID, sessionID); older != "" && SessionScratchDirOwned(older) {
+			return true
+		}
+	}
+	return false
 }
 
 // isEmptySessionScratchDir reports whether dir holds zero entries or only a
