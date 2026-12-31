@@ -850,8 +850,8 @@ test.each([
 });
 
 // --- job-targeted watch bodies ---
-// The producer's non-empty-job_id watch path (agent/job_notify.go
-// formatJobNotificationBlock) emits the generic body "Job <id> watch." with
+// The non-empty-job_id watch path in agent/internal/delivery/terminal.go
+// (formatJobNotificationBody) emits the generic body "Job <id> watch." with
 // the real trigger only in the escaped reason attr. The card must synthesize
 // its prose from the reason instead of showing the generic sentence.
 
@@ -879,7 +879,7 @@ Job job_a1b2 watch. Output is available through read_transcript if needed.
 
 // --- teardown generic bodies ---
 // A job-targeted teardown notice's body is ALSO the generic "Job <id> watch."
-// sentence (formatJobNotificationBlock's non-empty-JobID fallthrough covers
+// sentence (formatJobNotificationBody's non-empty-JobID fallthrough covers
 // teardown reasons too, not just condition fires). The card must surface the
 // reason, not the generic sentence.
 
@@ -1066,7 +1066,7 @@ Note: ${escapeLikeProducer(note)}
 // --- watch_id reclassification ---
 // A self/parent job.notification watch IS a watch notification
 // (watchNotificationFromWatch stamps OriginWatchID), but when the event
-// carries finished-job data, jobFinishedEventIdentity (agent/job_notify.go)
+// carries finished-job data, delivery.WithJobFinishedIdentity
 // overwrites Status+Reason with the completed job's own values. The rendered
 // frame therefore carries event/status "completed" WITH a watch_id attr, and
 // the parser must key the watch type off the attr — not off event/status
@@ -1075,9 +1075,8 @@ Note: ${escapeLikeProducer(note)}
 // the card must read it verbatim and never synthesize trigger prose from it.
 
 test("a completed-status frame with a watch_id classifies as a watch delivery", () => {
-  // Exact post-enrichment producer shape: formatJobNotificationBlock's
-  // fallthrough branch (completed status, terminal body + real excerpt) with
-  // the OriginWatchID emit (agent/job_notify.go).
+  // formatJobNotificationBody emits the completed status, terminal body
+  // and real excerpt alongside the originating watch's id.
   const block = `<job-notification job_id="job_x" event="completed" job_type="shell" description="Run tests" status="completed" reason="exit_zero" output_bytes="80" exit_code="0" transcript_ref="job:job_x" watch_id="watch_09QmWzRtNvxK">
 Job job_x completed. Output is available through read_transcript(transcript_ref="job:job_x") if needed.
 excerpt:

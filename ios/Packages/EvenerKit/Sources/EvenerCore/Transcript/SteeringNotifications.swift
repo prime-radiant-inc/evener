@@ -9,8 +9,8 @@ import Foundation
 // title and secondary line; this port keeps the facts those are made of
 // (`headline`, `watchTrigger`, the ids, intent and statuses) and leaves the
 // words to the views. The attribute names and payload keys are the daemon's
-// (agent/job_notify.go, agent/delegate_delivery.go), carried over verbatim
-// from the reference client.
+// (agent/internal/delivery/terminal.go, agent/delegate_delivery.go), carried
+// over verbatim from the reference client.
 
 /// A notification card's tone.
 public enum NotificationTone: Hashable, Sendable {
@@ -609,7 +609,7 @@ private func watchNote(_ decodedBody: String) -> String? {
 }
 
 /// The producer's generic "Job <id> <event>." sentence leads `body`
-/// (formatJobNotificationBlock's fallthrough; the reference's
+/// (formatJobNotificationBody's fallthrough; the reference's
 /// /^Job <id> \S+\./).
 private func leadsWithGenericJobSentence(_ body: String, jobId: String) -> Bool {
     let prefix = "Job \(jobId) "
