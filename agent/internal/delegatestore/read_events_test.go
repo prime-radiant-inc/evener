@@ -53,7 +53,7 @@ func TestFoldFamilyFileDeliveries(t *testing.T) {
 		}
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
-		state, diag, err := FoldFamilyFile(t.Context(), f, 64<<20, 8192)
+		state, diag, err := FoldFamilyFile(t.Context(), f, 64<<20, 8192, nil)
 		runtime.ReadMemStats(&after)
 		if closeErr := f.Close(); closeErr != nil {
 			t.Fatal(closeErr)
@@ -65,6 +65,42 @@ func TestFoldFamilyFileDeliveries(t *testing.T) {
 			t.Errorf("family read allocated %d bytes for %d events", allocated, len(events))
 		}
 	}
+	t.Run("outstanding delivery budget", func(t *testing.T) {
+		for _, drain := range []bool{false, true} {
+			var body bytes.Buffer
+			enc := json.NewEncoder(&body)
+			if err := enc.Encode(versionRecord{Version: CurrentVersion}); err != nil {
+				t.Fatal(err)
+			}
+			var seq uint64
+			write := func(e Event) {
+				seq++
+				e.Seq = seq
+				if err := enc.Encode(batchRecord{Events: []Event{e}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(createdEvent("worker", ""))
+			write(startedEvent("worker", 1, TriggerInitial))
+			for range 512 {
+				write(updatePostedEvent("worker", 1, "x"))
+				if drain {
+					write(ack("worker", UpdateDeliveryID("worker", seq)))
+				}
+			}
+			f, err := os.Open(writeJournal(t, body.String()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, _, err := FoldFamilyFile(t.Context(), f, 4096, 8192, nil)
+			if closeErr := f.Close(); closeErr != nil {
+				t.Fatal(closeErr)
+			}
+			if drain && (err != nil || state["worker"] == nil) || !drain && (!errors.Is(err, ErrScanLimitExceeded) || state != nil) {
+				t.Fatalf("drain=%t: state=%d err=%v", drain, len(state), err)
+			}
+		}
+	})
 	t.Run("drain", func(t *testing.T) {
 		events := []Event{createdEvent("worker", ""), startedEvent("worker", 1, TriggerInitial)}
 		for range 512 {

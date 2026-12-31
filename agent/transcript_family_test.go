@@ -189,6 +189,52 @@ func TestReadDelegateFamilyJournal(t *testing.T) {
 		}
 	})
 
+	t.Run("late claim beyond 64 MiB", func(t *testing.T) {
+		dir := t.TempDir()
+		root, child := identifier.MustNewSessionID(), identifier.MustNewSessionID()
+		path := schema.SessionDelegateJournalPath(dir, root)
+		appendDelegateFamilyTestEvents(t, path, make(delegatestore.State), delegateFamilyTestAdmission("first"))
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		padding := strings.Repeat(" ", 1<<20)
+		for i := range 65 {
+			event := delegateFamilyTestAdmission("digest")
+			if i == 64 {
+				event = delegateFamilyTestCreated("dlg-last", child, root, "fixture")
+			}
+			event.Seq = uint64(i + 2)
+			if _, err := f.WriteString(padding); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.NewEncoder(f).Encode(map[string]any{"events": []delegatestore.Event{event}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pauses := 0
+		journal, err := ScanDelegateFamilyJournal(t.Context(), dir, root, func() { pauses++ })
+		if pauses < 2 {
+			t.Fatalf("only %d pauses", pauses)
+		}
+		if err != nil || journal.Torn || len(journal.Edges) != 1 || journal.Edges[0].ChildSessionID != child {
+			t.Fatalf("late claim: %+v, %v", journal, err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		if got, err := ScanDelegateFamilyJournal(ctx, dir, root, cancel); !errors.Is(err, context.Canceled) || len(got.Edges) != 0 {
+			t.Fatalf("canceled scan: %+v, %v", got, err)
+		}
+		got, err := ScanDelegateFamilyJournal(t.Context(), dir, root, func() {
+			if _, err := f.WriteString(" "); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if err == nil || len(got.Edges) != 0 {
+			t.Fatalf("changed journal: %+v, %v", got, err)
+		}
+	})
 	t.Run("long committed batch", func(t *testing.T) {
 		stateDir := t.TempDir()
 		rootID := identifier.MustNewSessionID()
@@ -206,11 +252,15 @@ func TestReadDelegateFamilyJournal(t *testing.T) {
 		if err != nil || journal.Torn || len(journal.Edges) != 0 {
 			t.Fatalf("long batch: %+v, %v", journal, err)
 		}
-		if err := os.Truncate(path, transcriptFamilyMaxJournalBytes+1); err != nil {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(path, info.Size()+transcriptFamilyMaxLineBytes+1); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := ReadDelegateFamilyJournal(t.Context(), stateDir, rootID); !errors.Is(err, delegatestore.ErrScanLimitExceeded) {
-			t.Fatalf("oversized journal error = %v, want scan limit", err)
+			t.Fatalf("oversized line error = %v, want scan limit", err)
 		}
 	})
 
@@ -237,7 +287,7 @@ func TestReadDelegateFamilyJournal(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer f.Close()
-		family, _, err := delegatestore.FoldFamilyFile(t.Context(), f, transcriptFamilyMaxJournalBytes, transcriptFamilyMaxJournalDelegates)
+		family, _, err := delegatestore.FoldFamilyFile(t.Context(), f, transcriptFamilyMaxLineBytes, transcriptFamilyMaxJournalDelegates, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

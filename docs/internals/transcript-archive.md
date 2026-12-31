@@ -23,6 +23,14 @@ before an attempt. Later passes revisit skips, including histories that grow
 or whose owners exit, even when the catalog generation stays the same.
 The worker rests a minute between batches and backs off on errors up to an hour.
 
+Family discovery limits each delegate journal line to 64 MiB. Relationship
+strings and outstanding delivery IDs share a separate 64 MiB budget. Acknowledging
+or discarding deliveries frees their share. Total journal length is unrestricted.
+After 4 MiB of reading, discovery finishes the current
+line and rests for 100 ms before continuing on the same open file. A change
+during the scan discards the result for retry. Final ownership checks run
+without these pauses.
+
 Catalog entries are hints. Before replacing a file the worker checks the
 installed executable, family membership, process ownership, reservations and
 the file itself. A busy or uncertain family stays plain. The worker verifies

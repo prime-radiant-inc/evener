@@ -16,9 +16,8 @@ import (
 )
 
 const (
-	// A delegate family journal is read during background catalog passes, so
-	// one journal's work has a hard ceiling independent of the rest of the pass.
-	transcriptFamilyMaxJournalBytes = 64 << 20
+	// Wide committed batches are reread into a single temporary buffer.
+	transcriptFamilyMaxLineBytes = 64 << 20
 	// About 12 MiB of fixed aggregate storage at 1,528 bytes each on amd64,
 	// separate from the journal payload. Activity on a delegate reuses it.
 	transcriptFamilyMaxJournalDelegates = 8192
@@ -64,6 +63,12 @@ func DelegateTranscriptRefChildID(ref string) (string, bool) {
 // committed edges with Torn set. Any unreadable, malformed, unfolderable or
 // over-bound journal is an error.
 func ReadDelegateFamilyJournal(ctx context.Context, stateDir, rootID string) (DelegateFamilyJournal, error) {
+	return ScanDelegateFamilyJournal(ctx, stateDir, rootID, nil)
+}
+
+// ScanDelegateFamilyJournal lets background discovery pause between complete
+// batches while keeping the same journal descriptor and private fold state.
+func ScanDelegateFamilyJournal(ctx context.Context, stateDir, rootID string, pause func()) (DelegateFamilyJournal, error) {
 	if err := schema.ValidateSessionID(rootID); err != nil {
 		return DelegateFamilyJournal{}, err
 	}
@@ -82,7 +87,7 @@ func ReadDelegateFamilyJournal(ctx context.Context, stateDir, rootID string) (De
 		return DelegateFamilyJournal{}, fmt.Errorf("delegate family journal %s: %w", path, err)
 	}
 	defer func() { _ = f.Close() }()
-	state, diagnostics, err := delegatestore.FoldFamilyFile(ctx, f, transcriptFamilyMaxJournalBytes, transcriptFamilyMaxJournalDelegates)
+	state, diagnostics, err := delegatestore.FoldFamilyFile(ctx, f, transcriptFamilyMaxLineBytes, transcriptFamilyMaxJournalDelegates, pause)
 	if err != nil {
 		return DelegateFamilyJournal{}, fmt.Errorf("delegate family journal %s: %w", path, err)
 	}

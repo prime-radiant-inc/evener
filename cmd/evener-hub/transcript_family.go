@@ -425,7 +425,7 @@ func (l *transcriptFamilyLookup) prepare(ctx context.Context, budget int) (bool,
 		}
 		if len(prep.queue) > 0 {
 			key := prep.queue[0]
-			journal, err := agent.ReadDelegateFamilyJournal(ctx, key.stateDir, key.id)
+			journal, err := prepareFamilyJournal(ctx, key)
 			if err != nil && ctx.Err() != nil {
 				l.close()
 				return false, ctx.Err()
@@ -627,6 +627,15 @@ func (l *transcriptFamilyLookup) removeClaim(childID string, rootKey transcriptF
 	ev.claims[childID] = set
 }
 
+func prepareFamilyJournal(ctx context.Context, key transcriptFamilyKey) (agent.DelegateFamilyJournal, error) {
+	return agent.ScanDelegateFamilyJournal(ctx, key.stateDir, key.id, func() {
+		select {
+		case <-ctx.Done():
+		case <-time.After(transcriptPrepRest):
+		}
+	})
+}
+
 // retryUncertainJournals revisits at most budget unresolved issue journals
 // once each; a later prepare wake can retry again if the disk input remains
 // unclear.
@@ -647,7 +656,7 @@ func (l *transcriptFamilyLookup) retryUncertainJournals(ctx context.Context, bud
 	used := 0
 	for i := range attempts {
 		key := keys[(start+i)%len(keys)]
-		journal, err := agent.ReadDelegateFamilyJournal(ctx, key.stateDir, key.id)
+		journal, err := prepareFamilyJournal(ctx, key)
 		if err != nil && ctx.Err() != nil {
 			return used, ctx.Err()
 		}
