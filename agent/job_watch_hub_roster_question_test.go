@@ -15,21 +15,15 @@ func equalRosterEvent(a, b appwire.RosterEvent) bool {
 
 func TestHubRosterWatchCarriesPendingAskSnapshot(t *testing.T) {
 	t.Parallel()
-	root := newTestSession(t)
-	jm := root.jobManager
-	jm.enqueue = root.enqueueJobNotification
-	watch, err := jm.configureHubRosterWatch(t.Context(), "local:manager", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	jm, id := rosterTestWatch(t)
 	complete, truncated := false, true
 	entry := appwire.AttentionEntry{Ref: "local:worker", ID: "thread-token", RosterInstanceID: "instance-token", Level: "needs_you", AskPending: true,
 		PendingQuestion:   &appwire.PendingQuestion{Question: "q-token", Count: 3, TurnID: "turn-token", CallID: "call-token", Complete: &complete, Truncated: &truncated},
 		AskBootGeneration: "boot-token", AskRevision: 4, CompositeList: []appwire.PendingAskCall{{TurnID: "turn-token", CallID: "call-token"}}, CompositeTotal: 2, CalllessCount: 1, AskPageable: true, PublishedAt: 1700000000123}
-	if err := jm.onHubRoster(watch.WatchID, rosterUpdate(1, true, appwire.RosterEvent{AttentionEntry: entry, Kind: "needs_you"})); err != nil {
+	if err := jm.onHubRoster(id, rosterUpdate(1, true, appwire.RosterEvent{AttentionEntry: entry, Kind: "needs_you"})); err != nil {
 		t.Fatal(err)
 	}
-	sends := rosterTestEvents(t, jm, watch.WatchID)
+	sends := rosterTestEvents(t, jm, id)
 	if len(sends) != 1 {
 		t.Fatalf("pending sends=%d", len(sends))
 	}

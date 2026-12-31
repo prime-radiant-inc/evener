@@ -20,12 +20,13 @@ import (
 
 func rosterTestWatch(t *testing.T) (*jobManager, string) {
 	t.Helper()
-	root := newMessagingRoot(t, newMessagingAdapter(), nil)
-	result, err := root.jobManager.configureHubRosterWatch(context.Background(), "local:manager", "")
+	jm := newTestJM(t)
+	t.Cleanup(func() { _ = jm.close() })
+	result, err := jm.configureHubRosterWatch(context.Background(), "local:manager", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return root.jobManager, result.WatchID
+	return jm, result.WatchID
 }
 
 func rosterTestEvents(t *testing.T, jm *jobManager, id string) []jobstore.WatchSendState {
