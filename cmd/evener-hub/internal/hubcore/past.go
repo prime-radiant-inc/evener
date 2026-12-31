@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -646,14 +645,15 @@ func sessionMetaPath(project, id string) string {
 }
 
 // isDeterministicMetaError reports decode errors that cannot clear while the
-// meta file's SessionTreeStamp identity is unchanged: symlink refusals and
-// malformed JSON. OS read errors and unknown injected errors stay retryable.
+// meta file's SessionTreeStamp identity is unchanged: malformed JSON.
+// Symlink refusals on eligible regular files stay retryable because replacing
+// a symlinked sessions directory with its target preserves every meta file's
+// stamp identity; symlinked meta files rejected by listing (!file.Eligible)
+// remain covered through the stamp. OS read errors and unknown injected errors
+// also stay retryable.
 func isDeterministicMetaError(err error) bool {
 	if err == nil {
 		return false
-	}
-	if errors.Is(err, schema.ErrMetaSymlink) || errors.Is(err, syscall.ELOOP) {
-		return true
 	}
 	if _, ok := errors.AsType[*json.SyntaxError](err); ok {
 		return true

@@ -391,3 +391,37 @@ func TestPastIndex_TransientMetaDecodeErrorLeavesTreeUncovered(t *testing.T) {
 		t.Fatal("transient decode failure reported the tree covered")
 	}
 }
+
+// A symlinked sessions directory causes LoadSessionMeta to refuse otherwise
+// regular meta files with ErrMetaSymlink. Replacing the directory symlink with
+// its target preserves every metadata file's SessionTreeStamp identity, so the
+// sweep must keep retrying instead of marking the tree covered.
+func TestPastIndex_SymlinkedSessionsDirLeavesTreeUncovered(t *testing.T) {
+	root := t.TempDir()
+	projects := filepath.Join(root, "projects")
+	realSessions := filepath.Join(root, "real-sessions")
+	if err := os.MkdirAll(realSessions, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id := hubtest.SessionID(t)
+	metaRaw := fmt.Sprintf(`{"id":%q,"updated_at":"2026-01-01T00:00:00Z"}`, id)
+	if err := os.WriteFile(filepath.Join(realSessions, id+".meta.json"), []byte(metaRaw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	proj := hubtest.ProjectDir(t, projects, "alpha")
+	sessionsLink := schema.SessionsDir(proj)
+	if err := os.RemoveAll(sessionsLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realSessions, sessionsLink); err != nil {
+		t.Fatal(err)
+	}
+
+	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(projects, "*")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	if idx.RebuildCoveredTree() {
+		t.Fatal("symlinked sessions directory reported the tree covered")
+	}
+}
