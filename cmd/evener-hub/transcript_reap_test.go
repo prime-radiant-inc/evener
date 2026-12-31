@@ -77,6 +77,28 @@ func stageReapFixture(t *testing.T) (root, project, stage string) {
 	return root, project, stage
 }
 
+func TestTranscriptReapStorage(t *testing.T) {
+	root, project, stage := stageReapFixture(t)
+	var probeErr error
+	reaper := transcriptStageReaper{inspect: func(dir *os.File) (string, bool, error) {
+		if dir.Name() == schema.SessionsDir(project) {
+			return "NFS", true, probeErr
+		}
+		return "local", false, nil
+	}}
+	defer reaper.close()
+	if tried, err := reaper.step(t.Context(), root, 128); tried || err != nil {
+		t.Fatalf("nonlocal bucket: tried=%t, err=%v", tried, err)
+	}
+	if _, err := os.Stat(stage); err != nil {
+		t.Fatal(err)
+	}
+	probeErr = syscall.EIO
+	if tried, err := reaper.step(t.Context(), root, 128); tried || !errors.Is(err, syscall.EIO) {
+		t.Fatalf("failed inspection: tried=%t, err=%v", tried, err)
+	}
+}
+
 func TestTranscriptReapBudgets(t *testing.T) {
 	root, _, busy := stageReapFixture(t)
 	stager, err := os.Open(busy)
