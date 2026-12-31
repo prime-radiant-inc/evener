@@ -116,8 +116,8 @@ func (w *transcriptCatchup) step(ctx context.Context, web *WebServer) (transcrip
 		return batch, err
 	}
 	projects := filepath.Dir(glob)
-	root := filepath.Dir(projects)
-	if web.cfg.HubStateRoot != root || !physicalTranscriptDir(root) {
+	hubRoot := web.cfg.HubStateRoot
+	if !physicalTranscriptDir(filepath.Dir(projects)) || !physicalTranscriptDir(hubRoot) {
 		return batch, nil
 	}
 	if !continuing {
@@ -176,7 +176,7 @@ func (w *transcriptCatchup) step(ctx context.Context, web *WebServer) (transcrip
 		}
 		return transcriptAttemptError(err)
 	}
-	cursor := filepath.Join(root, "transcript-catchup.json")
+	cursor := filepath.Join(hubRoot, "transcript-catchup.json")
 	batch, err = w.pass.run(ctx, past, cursor, batch, inspect, attempt)
 	batch.archived = archived
 	if batch.wrapped {

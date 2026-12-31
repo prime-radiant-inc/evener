@@ -69,9 +69,14 @@ func (f *transcriptFamilyFixture) idleWithText(dir, id string, meta schema.Sessi
 
 func (f *transcriptFamilyFixture) web() *WebServer {
 	f.t.Helper()
+	return f.webAt(f.root)
+}
+
+func (f *transcriptFamilyFixture) webAt(hubRoot string) *WebServer {
+	f.t.Helper()
 	past := newRebuiltPastIndex(f.t, filepath.Join(f.root, "projects", "*"))
 	return NewWebServer(hubcore.WebConfig{
-		Past: past, Roster: hubcore.NewRosterWithEntries(), HubStateRoot: f.root,
+		Past: past, Roster: hubcore.NewRosterWithEntries(), HubStateRoot: hubRoot,
 		StateDir: f.root, RunDir: f.t.TempDir(), Spawner: &HubSpawner{EvenerBinary: currentExecutable()},
 	})
 }
@@ -155,7 +160,8 @@ func TestTranscriptCatchupInstalled(t *testing.T) {
 	}
 	f.journal(a, ids[0], transcriptFamilyDelegateFixture{DelegateID: "worker", ChildID: ids[3]})
 	f.longJournal(b, identifier.MustNewSessionID(), identifier.MustNewSessionID())
-	web := f.web()
+	hubRoot := testfs.CanonicalTempDir(t)
+	web := f.webAt(hubRoot)
 	if !transcriptInstallReady(web) {
 		t.Fatal("missing managed installation evidence")
 	}
@@ -221,6 +227,12 @@ func TestTranscriptCatchupInstalled(t *testing.T) {
 		}
 	}
 	pass(2, 4)
+	if _, err := os.Stat(filepath.Join(hubRoot, "transcript-catchup.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, "transcript-catchup.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cursor at default root: %v", err)
+	}
 	if err := unix.Flock(int(meta.Fd()), unix.LOCK_UN); err != nil {
 		t.Fatal(err)
 	}
