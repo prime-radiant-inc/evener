@@ -6,6 +6,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/activityquery"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
 )
@@ -89,7 +90,7 @@ func (s *Session) publishSessionActivityChangedContext(ctx context.Context, owne
 	sessionActivityIndexes.Unlock()
 	delivered := true
 	for _, target := range targets {
-		if !s.sendActivityInvalidation(ctx, events.SessionActivityChangedData{ThreadID: target, Ref: encodeRef("", target), SessionID: owner, Resources: []appwire.SessionActivityResource{appwire.SessionActivityResourceSummary, resource}}) {
+		if !s.sendActivityInvalidation(ctx, events.SessionActivityChangedData{ThreadID: target, Ref: bucketref.RefFor("", target), SessionID: owner, Resources: []appwire.SessionActivityResource{appwire.SessionActivityResourceSummary, resource}}) {
 			delivered = false
 		}
 	}

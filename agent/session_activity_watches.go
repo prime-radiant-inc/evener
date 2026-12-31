@@ -6,6 +6,7 @@ import (
 
 	"primeradiant.com/evener/agent/activitybound"
 	"primeradiant.com/evener/agent/internal/activityquery"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/appwire"
@@ -150,7 +151,7 @@ func projectRetainedSessionWatch(owner, receiver string, record *jobstore.WatchR
 	if !record.Active {
 		state = appwire.SessionWatchStateEnded
 	}
-	return appwire.SessionWatch{SourceRef: encodeRef("", owner), OwnerRef: encodeRef("", receiver), ReceiverRef: encodeRef("", receiver), State: state, Watch: info}
+	return appwire.SessionWatch{SourceRef: bucketref.RefFor("", owner), OwnerRef: bucketref.RefFor("", receiver), ReceiverRef: bucketref.RefFor("", receiver), State: state, Watch: info}
 }
 func watchInfoFromStatus(status WatchStatusInfo) appwire.EvenerWatchInfo {
 	target := status.Target

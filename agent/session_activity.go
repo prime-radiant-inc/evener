@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 
 	"primeradiant.com/evener/agent/internal/activityquery"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/filecheck"
 	"primeradiant.com/evener/agent/schema"
@@ -96,7 +97,7 @@ func (s *Session) activityRead(ctx context.Context, params appwire.SessionActivi
 	read := &sessionActivityRead{scope: scope, index: index, root: root, stateDir: s.stateDir, rootID: rootID, budget: activityMaxWorkUnits, bytes: 4 << 20}
 	// ReportPreview advertises the producer capability the push design gates the
 	// no-read delegate merge on (appwire.SessionActivityContext.ReportPreview).
-	read.context = appwire.SessionActivityContext{Ref: params.Ref, SessionID: id, RootRef: encodeRef("", rootID), Epoch: index.Epoch, Availability: "live", ReportPreview: true}
+	read.context = appwire.SessionActivityContext{Ref: params.Ref, SessionID: id, RootRef: bucketref.RefFor("", rootID), Epoch: index.Epoch, Availability: "live", ReportPreview: true}
 	if controller == nil {
 		if id == rootID {
 			read.context.AncestryKnown = true
@@ -187,7 +188,7 @@ func retainedActivityRead(ctx context.Context, stateDir, sessionID string, param
 	read := &sessionActivityRead{scope: scope, index: index, stateDir: stateDir, rootID: rootID, budget: activityMaxWorkUnits, bytes: 4 << 20}
 	// The retained loader is a producer too, so it authors the same capability
 	// the live read and the delegate frame carry.
-	read.context = appwire.SessionActivityContext{Ref: params.Ref, SessionID: id, RootRef: encodeRef("", rootID), Epoch: index.Epoch, Availability: "retained", AncestryKnown: id == rootID, ReportPreview: true}
+	read.context = appwire.SessionActivityContext{Ref: params.Ref, SessionID: id, RootRef: bucketref.RefFor("", rootID), Epoch: index.Epoch, Availability: "retained", AncestryKnown: id == rootID, ReportPreview: true}
 	if id != rootID {
 		rootTitle := activityRootTitle(nil, stateDir, rootID)
 		read.context.AncestryKnown = activityquery.ContextFromDelegates(&read.context, rootID, index.Delegates, rootTitle)
@@ -402,7 +403,7 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 	}
 	for owner := range sourceOwners {
 		source := read.index.Jobs[owner]
-		if source != nil && source.Established && (!source.Complete || source.Version != version) && !unavailable[encodeRef("", owner)] {
+		if source != nil && source.Established && (!source.Complete || source.Version != version) && !unavailable[bucketref.RefFor("", owner)] {
 			result.RefreshPending = true
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/schema"
@@ -249,7 +250,7 @@ func newFencedGrandchildAttention(t *testing.T) fencedGrandchildAttention {
 	}
 	descriptor := cloneDelegateStartDescriptor(state[fixture.delegateID].Descriptor)
 	descriptor.ChildSessionID = grandchildSessionID
-	descriptor.TranscriptRef = encodeRef("", grandchildSessionID)
+	descriptor.TranscriptRef = bucketref.RefFor("", grandchildSessionID)
 	descriptor.ParentDelegateID = fixture.delegateID
 	_, _, err = store.AppendBatch(state, []delegatestore.Event{
 		{

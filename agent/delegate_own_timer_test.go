@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -679,7 +680,7 @@ func TestDelegateOwnTimer_DoesNotReadAsRunning(t *testing.T) {
 	if f.root.hasWorkingSubagent() {
 		t.Fatal("a resting delegate with a timer reads as working")
 	}
-	summary, err := f.root.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: encodeRef("", f.root.ID())})
+	summary, err := f.root.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", f.root.ID())})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -542,7 +542,7 @@ func TestRemoteHubReadThreadTranslatesNestedDiagnostics(t *testing.T) {
 
 // TestRemoteHubSourceReadThreadTranslatesDelegateResultRefs pins the third
 // place a remote hub's child-session handle travels: the delegate launch tool
-// result. Agent code stamps it with encodeRef("", childID), so it is a
+// result. Agent code stamps it with bucketref.RefFor("", childID), so it is a
 // "local:<child>" ref in the remote hub's namespace exactly like the delegate's
 // diagnostic TranscriptRef. The web transcript reads that handle straight from
 // the item JSON to watch the child and to match it against the translated

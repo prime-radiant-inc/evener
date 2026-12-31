@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
@@ -51,7 +52,7 @@ func newLostCrew(t *testing.T) *lostCrew {
 	}
 	descriptor := cloneDelegateStartDescriptor(state[crew.outer.delegateID].Descriptor)
 	descriptor.ChildSessionID = crew.inner.sessionID
-	descriptor.TranscriptRef = encodeRef("", crew.inner.sessionID)
+	descriptor.TranscriptRef = bucketref.RefFor("", crew.inner.sessionID)
 	descriptor.OwnerSessionID = crew.outer.sessionID
 	descriptor.ParentDelegateID = crew.outer.delegateID
 	started := func(delegateID string) delegatestore.Event {

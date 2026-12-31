@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -98,7 +99,7 @@ func (f *releasedWatchFixture) observe(event events.SessionEvent) {
 	if !ok || change.ThreadID != f.root.ID() || !slices.Contains(change.Resources, appwire.SessionActivityResourceWatches) {
 		return
 	}
-	summary, err := f.root.ActivitySummary(context.Background(), appwire.SessionActivityReadParams{Ref: encodeRef("", f.root.ID())})
+	summary, err := f.root.ActivitySummary(context.Background(), appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", f.root.ID())})
 	if err == nil {
 		f.reads <- summary.Watches
 	}
@@ -120,7 +121,7 @@ func (f *releasedWatchFixture) watchDelegate(t *testing.T) {
 
 func (f *releasedWatchFixture) onlyWatchState(t *testing.T) appwire.SessionWatchState {
 	t.Helper()
-	page, err := f.root.ListActivityWatches(t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", f.root.ID())})
+	page, err := f.root.ListActivityWatches(t.Context(), appwire.SessionActivityListParams{Ref: bucketref.RefFor("", f.root.ID())})
 	if err != nil || !page.Page.Complete || len(page.Watches) != 1 {
 		t.Fatalf("watches=%+v error=%v", page, err)
 	}
@@ -144,7 +145,7 @@ func (f *releasedWatchFixture) awaitCounts(t *testing.T, want appwire.SessionAct
 
 func (f *releasedWatchFixture) requireFreshCounts(t *testing.T, want appwire.SessionActivityCounts) {
 	t.Helper()
-	fresh, err := f.root.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: encodeRef("", f.root.ID())})
+	fresh, err := f.root.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", f.root.ID())})
 	if err != nil || fresh.Watches != want {
 		t.Fatalf("fresh read=%+v error=%v, want %+v", fresh.Watches, err, want)
 	}

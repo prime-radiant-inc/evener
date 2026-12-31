@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/appwire"
@@ -356,7 +357,7 @@ func waitForDelegates(t *testing.T, ch <-chan struct{}, what string) {
 func delegateActivityRows(t *testing.T, s *Session) []appwire.SessionDelegate {
 	t.Helper()
 	page, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{
-		Ref:   encodeRef("", s.ID()),
+		Ref:   bucketref.RefFor("", s.ID()),
 		Scope: appwire.SessionActivityScopeSubtree,
 	})
 	if err != nil {

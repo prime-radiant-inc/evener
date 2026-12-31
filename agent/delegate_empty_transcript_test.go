@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -33,7 +34,7 @@ func TestDelegateAttentionRepairAcceptsTranscriptWithoutHeader(t *testing.T) {
 				now:           time.Now,
 				durable: delegatestore.State{"dlg": {
 					Phase:      delegatestore.PhaseClosed,
-					Descriptor: delegatestore.Descriptor{ChildSessionID: childID, TranscriptRef: encodeRef("", childID)},
+					Descriptor: delegatestore.Descriptor{ChildSessionID: childID, TranscriptRef: bucketref.RefFor("", childID)},
 				}},
 			}
 			if err := repairPermanentlyUnreachableDelegateAttention(controller); err != nil {

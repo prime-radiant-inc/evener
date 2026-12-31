@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision"
@@ -216,7 +217,7 @@ func stableActivitySnapshot(id, ownerSessionID, childSessionID, task string) del
 		resumable: true,
 		descriptor: delegatestore.Descriptor{
 			ChildSessionID: childSessionID,
-			TranscriptRef:  encodeRef("", childSessionID),
+			TranscriptRef:  bucketref.RefFor("", childSessionID),
 			OwnerSessionID: ownerSessionID,
 			Task:           task,
 			AgentType:      "general",

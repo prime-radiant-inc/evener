@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
@@ -45,7 +46,7 @@ func TestSessionActivityWarmCountsRecoverDeliveredDescendantWatch(t *testing.T) 
 	if err := f.rootJM.store.Append(jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "root-shell-history", Type: jobstore.JobShell, OwnerSessionID: f.root.ID(), TS: at, StartedAt: &at}); err != nil {
 		t.Fatal(err)
 	}
-	params := appwire.SessionActivityReadParams{Ref: encodeRef("", f.root.ID())}
+	params := appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", f.root.ID())}
 	page, err := f.root.ListActivityWatches(t.Context(), appwire.SessionActivityListParams{Ref: params.Ref})
 	if err != nil || !page.Page.Complete || len(page.Watches) != 1 {
 		t.Fatalf("warm watches: %+v error=%v", page, err)
@@ -97,7 +98,7 @@ func TestSessionActivityWarmCountsBoundedSuffixAcrossOwners(t *testing.T) {
 		owner, store := newSessionActivityChildJournal(t, s, fmt.Sprintf("dlg_warm_%d", i), at)
 		stores[owner] = store
 	}
-	params := appwire.SessionActivityReadParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree}
+	params := appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", s.ID()), Scope: appwire.SessionActivityScopeSubtree}
 	if page, err := s.ListActivityWatches(t.Context(), appwire.SessionActivityListParams{Ref: params.Ref, Scope: params.Scope}); err != nil || !page.Page.Complete {
 		t.Fatalf("warm=%+v error=%v", page, err)
 	}
@@ -186,7 +187,7 @@ func TestSessionActivityWarmCountsColdReadsAndReplacementDoNotScan(t *testing.T)
 	id := "warmreplacement"
 	savePastActivityMeta(t, stateDir, id, "Root")
 	path := writeActivityJobLogFast(t, stateDir, id, 1)
-	params := appwire.SessionActivityReadParams{Ref: encodeRef("", id)}
+	params := appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", id)}
 	for range 3 {
 		summary, err := LoadSessionActivitySummary(t.Context(), stateDir, id, params)
 		if err != nil || summary.Jobs.Known || summaryRefreshPending(t, summary) {
@@ -224,7 +225,7 @@ func TestSessionActivityWarmCountsEstablishedEmptyCatchesFirstJournal(t *testing
 	stateDir := t.TempDir()
 	id := "warmempty"
 	savePastActivityMeta(t, stateDir, id, "Root")
-	params := appwire.SessionActivityReadParams{Ref: encodeRef("", id)}
+	params := appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", id)}
 	if _, err := LoadSessionActivityJobs(t.Context(), stateDir, id, appwire.SessionActivityListParams{Ref: params.Ref}); err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +247,7 @@ func TestSessionActivityWarmCountsDoNotAdvancePartialColdSource(t *testing.T) {
 	id := "warmpartialcold"
 	savePastActivityMeta(t, stateDir, id, "Root")
 	writeActivityJobLogFast(t, stateDir, id, activityMaxWorkUnits+1)
-	params := appwire.SessionActivityReadParams{Ref: encodeRef("", id)}
+	params := appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", id)}
 	page, err := LoadSessionActivityJobs(t.Context(), stateDir, id, appwire.SessionActivityListParams{Ref: params.Ref})
 	if err != nil || page.Page.Complete {
 		t.Fatalf("partial cold=%+v error=%v", page, err)
@@ -276,7 +277,7 @@ func TestSessionActivityWarmCountsMissingAndShrunkenSourcesBecomeCold(t *testing
 			id := "warmincarnation"
 			savePastActivityMeta(t, stateDir, id, "Root")
 			path := writeActivityJobLogFast(t, stateDir, id, 2)
-			params := appwire.SessionActivityReadParams{Ref: encodeRef("", id)}
+			params := appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", id)}
 			if _, err := LoadSessionActivityJobs(t.Context(), stateDir, id, appwire.SessionActivityListParams{Ref: params.Ref}); err != nil {
 				t.Fatal(err)
 			}
@@ -312,7 +313,7 @@ func TestSessionActivityWarmCountsUnavailableSourceRetriesWithoutLosingCursor(t 
 	id := "warmunavailable"
 	savePastActivityMeta(t, stateDir, id, "Root")
 	path := writeActivityJobLogFast(t, stateDir, id, 1)
-	params := appwire.SessionActivityReadParams{Ref: encodeRef("", id)}
+	params := appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", id)}
 	if _, err := LoadSessionActivityJobs(t.Context(), stateDir, id, appwire.SessionActivityListParams{Ref: params.Ref}); err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +375,7 @@ func TestSessionActivityWarmCountsInvalidationDuringFoldRetainsDemand(t *testing
 	id := "warminvalidation"
 	savePastActivityMeta(t, stateDir, id, "Root")
 	path := writeActivityJobLogFast(t, stateDir, id, 1)
-	params := appwire.SessionActivityReadParams{Ref: encodeRef("", id)}
+	params := appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", id)}
 	if _, err := LoadSessionActivityJobs(t.Context(), stateDir, id, appwire.SessionActivityListParams{Ref: params.Ref}); err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +416,7 @@ func TestSessionActivityWarmCountsUnavailableDescendantPreservesRootJobs(t *test
 			s := newActivitySession(t, "no-AGENTS.md")
 			child, store := newSessionActivityChildJournal(t, s, "dlg_unavailable", time.Unix(100, 0).UTC())
 			writeActivityJobLogFast(t, s.stateDir, s.ID(), 1)
-			params := appwire.SessionActivityReadParams{Ref: encodeRef("", s.ID())}
+			params := appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", s.ID())}
 			if _, err := s.ListActivityWatches(t.Context(), appwire.SessionActivityListParams{Ref: params.Ref}); err != nil {
 				t.Fatal(err)
 			}
@@ -436,7 +437,7 @@ func TestSessionActivityWarmCountsUnavailableDescendantPreservesRootJobs(t *test
 			}
 			s.emitSessionActivityChanged(child, appwire.SessionActivityResourceJobs)
 			summary, err := s.ActivitySummary(t.Context(), params)
-			if err != nil || !summary.Jobs.Known || summary.Jobs.Total != 1 || summary.Watches.Known || len(summary.Issues) != 1 || summary.Issues[0].Ref != encodeRef("", child) {
+			if err != nil || !summary.Jobs.Known || summary.Jobs.Total != 1 || summary.Watches.Known || len(summary.Issues) != 1 || summary.Issues[0].Ref != bucketref.RefFor("", child) {
 				t.Fatalf("partial summary=%+v error=%v", summary, err)
 			}
 			if failure == "io" {
@@ -468,7 +469,7 @@ func TestSessionActivityWarmCountsInvalidationIncludesInitiallyCurrentOwner(t *t
 	at := time.Unix(100, 0).UTC()
 	child, store := newSessionActivityChildJournal(t, s, "dlg_invalidation", at)
 	writeActivityJobLogFast(t, s.stateDir, s.ID(), 1)
-	params := appwire.SessionActivityReadParams{Ref: encodeRef("", s.ID())}
+	params := appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", s.ID())}
 	if _, err := s.ListActivityWatches(t.Context(), appwire.SessionActivityListParams{Ref: params.Ref}); err != nil {
 		t.Fatal(err)
 	}
@@ -517,7 +518,7 @@ func establishedUnavailableSummarySources(t *testing.T, count int, padding strin
 		owners = append(owners, descriptor.ChildSessionID)
 	}
 	writeActivityJobLogFast(t, s.stateDir, s.ID(), 1)
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID())}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID())}
 	if page, err := s.ListActivityWatches(t.Context(), params); err != nil || !page.Page.Complete {
 		t.Fatalf("establish sources: complete=%v error=%v", page.Page.Complete, err)
 	}
@@ -538,7 +539,7 @@ func establishedUnavailableSummarySources(t *testing.T, count int, padding strin
 func TestSessionActivityWarmSummaryIssuesRespectResponseBudget(t *testing.T) {
 	t.Parallel()
 	s, owners := establishedUnavailableSummarySources(t, activityMaxWorkUnits, strings.Repeat("x", 110))
-	params := appwire.SessionActivityReadParams{Ref: encodeRef("", s.ID())}
+	params := appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", s.ID())}
 	seen := make(map[string]bool)
 	for attempt := range 2 {
 		summary, err := s.ActivitySummary(t.Context(), params)
@@ -572,7 +573,7 @@ func TestSessionActivityWarmSummaryFailedAttemptsConsumeWorkBudget(t *testing.T)
 	s, owners := establishedUnavailableSummarySources(t, 6, "")
 	seen := make(map[string]bool)
 	for range 2 {
-		read, err := s.activityRead(t.Context(), appwire.SessionActivityReadParams{Ref: encodeRef("", s.ID())})
+		read, err := s.activityRead(t.Context(), appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", s.ID())})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -597,7 +598,7 @@ func TestSessionActivityWarmSummaryFailedAttemptsConsumeWorkBudget(t *testing.T)
 func TestSessionActivityWarmSummaryRejectsUnrepresentableEnvelope(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
-	read, err := s.activityRead(t.Context(), appwire.SessionActivityReadParams{Ref: encodeRef("", s.ID())})
+	read, err := s.activityRead(t.Context(), appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", s.ID())})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -657,7 +658,7 @@ func TestSessionActivityWarmCountsOfSavedSessionFollowItsJournal(t *testing.T) {
 			for n := range existing {
 				run(n)
 			}
-			ref := encodeRef("", sessionID)
+			ref := bucketref.RefFor("", sessionID)
 			if page, err := LoadSessionActivityJobs(t.Context(), stateDir, sessionID, appwire.SessionActivityListParams{Ref: ref}); err != nil || !page.Page.Complete {
 				t.Fatalf("establish the saved source: complete=%v error=%v", page.Page.Complete, err)
 			}
@@ -687,7 +688,7 @@ func TestSessionActivityWarmCountsIncludeNewDescendants(t *testing.T) {
 	s := newActivitySession(t, "no-AGENTS.md")
 	at := time.Unix(100, 0).UTC()
 	writeActivityJobLogFast(t, s.stateDir, s.ID(), 1)
-	subtree := appwire.SessionActivityReadParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree}
+	subtree := appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", s.ID()), Scope: appwire.SessionActivityScopeSubtree}
 	if page, err := s.ListActivityJobs(t.Context(), appwire.SessionActivityListParams{Ref: subtree.Ref, Scope: subtree.Scope}); err != nil || !page.Page.Complete {
 		t.Fatalf("establish: %+v error=%v", page, err)
 	}
@@ -729,7 +730,7 @@ func TestSessionActivityWarmCountsIncludeBranchBelowOpenedDescendant(t *testing.
 	at := time.Unix(100, 0).UTC()
 	establish := func(sessionID string) {
 		t.Helper()
-		if page, err := s.ListActivityJobs(t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", sessionID)}); err != nil || !page.Page.Complete {
+		if page, err := s.ListActivityJobs(t.Context(), appwire.SessionActivityListParams{Ref: bucketref.RefFor("", sessionID)}); err != nil || !page.Page.Complete {
 			t.Fatalf("establish %s: %+v error=%v", sessionID, page, err)
 		}
 	}
@@ -740,7 +741,7 @@ func TestSessionActivityWarmCountsIncludeBranchBelowOpenedDescendant(t *testing.
 		t.Fatal(err)
 	}
 	establish(child)
-	summary, err := s.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree})
+	summary, err := s.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", s.ID()), Scope: appwire.SessionActivityScopeSubtree})
 	if err != nil || !summary.Jobs.Known || summary.Jobs.Total != 1 || !summary.Watches.Known || summaryRefreshPending(t, summary) {
 		t.Fatalf("summary=%+v error=%v, want one known job", summary, err)
 	}
@@ -752,7 +753,7 @@ func TestSessionActivityWarmCountsFoldNewDescendantInBoundedSteps(t *testing.T) 
 	t.Parallel()
 	s := newActivitySession(t, "no-AGENTS.md")
 	at := time.Unix(100, 0).UTC()
-	subtree := appwire.SessionActivityReadParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree}
+	subtree := appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", s.ID()), Scope: appwire.SessionActivityScopeSubtree}
 	if _, err := s.ListActivityJobs(t.Context(), appwire.SessionActivityListParams{Ref: subtree.Ref, Scope: subtree.Scope}); err != nil {
 		t.Fatal(err)
 	}
@@ -782,7 +783,7 @@ func TestSessionActivityWarmCountsLeaveEarlierDescendantsCold(t *testing.T) {
 	s := newActivitySession(t, "no-AGENTS.md")
 	at := time.Unix(100, 0).UTC()
 	old, _ := newSessionActivityChildJournal(t, s, "dlg_old", at)
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID())}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID())}
 	if page, err := s.ListActivityJobs(t.Context(), params); err != nil || !page.Page.Complete {
 		t.Fatalf("establish root: %+v error=%v", page, err)
 	}
@@ -810,7 +811,7 @@ func TestSessionActivityDelegateAdmissionNoticeCarriesKnownJobCount(t *testing.T
 	s := newSession(t, withDir(workspace), withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 1, ForceRealIO: true, testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, sandboxProber: bwrapCapableProber(workspace), disableDelegateIdleRelease: true}}), withSteps(
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("done") },
 	))
-	subtree := appwire.SessionActivityReadParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree}
+	subtree := appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", s.ID()), Scope: appwire.SessionActivityScopeSubtree}
 	if page, err := s.ListActivityJobs(t.Context(), appwire.SessionActivityListParams{Ref: subtree.Ref, Scope: subtree.Scope}); err != nil || !page.Page.Complete {
 		t.Fatalf("establish: %+v error=%v", page, err)
 	}

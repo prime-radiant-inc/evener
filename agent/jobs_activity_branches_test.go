@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision"
@@ -1171,7 +1172,7 @@ func TestJobActivityTree_LiveRootChildContinuationSurvivesHistoricalEpochs(t *te
 	const childID = "childliveepoch"
 	descriptor := stableReadonlyDescriptor(s, delegateID)
 	descriptor.ChildSessionID = childID
-	descriptor.TranscriptRef = encodeRef("", childID)
+	descriptor.TranscriptRef = bucketref.RefFor("", childID)
 	started := time.Unix(10, 0).UTC()
 	finish := delegateFinishFromRun(delegateTerminalRunInputs{
 		result:                  "complete",
@@ -1246,7 +1247,7 @@ func TestJobActivityTree_LiveRootChildContinuationRejectedAfterTheChildIsRewritt
 	const childID = "childrewritten"
 	descriptor := stableReadonlyDescriptor(s, delegateID)
 	descriptor.ChildSessionID = childID
-	descriptor.TranscriptRef = encodeRef("", childID)
+	descriptor.TranscriptRef = bucketref.RefFor("", childID)
 	started := time.Unix(40, 0).UTC()
 	finish := delegateFinishFromRun(delegateTerminalRunInputs{
 		result:                  "complete",

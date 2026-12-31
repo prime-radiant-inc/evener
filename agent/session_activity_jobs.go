@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/activitybound"
 
 	"primeradiant.com/evener/agent/internal/activityquery"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
 )
@@ -226,7 +227,7 @@ func (read *sessionActivityRead) refreshWarmSources(ctx context.Context, owners 
 		// this source is actually unavailable. The cursor stays at the last
 		// attempted owner so the next pass starts with the unvisited source.
 		candidate := *pageBudget
-		issue := appwire.SessionActivityIssue{Ref: encodeRef("", owner), Code: "unavailable"}
+		issue := appwire.SessionActivityIssue{Ref: bucketref.RefFor("", owner), Code: "unavailable"}
 		if !candidate.Fits(issue, nil) {
 			if pageBudget.Empty() {
 				return false, nil, appwire.Unavailable("session activity summary context and issue exceed response budget")
@@ -292,10 +293,10 @@ func (read *sessionActivityRead) jobsPage(ctx context.Context, params appwire.Se
 		}
 		// OwnerRef names the journal that answers for the row, which for a
 		// forwarded copy is its holder; OwnerSessionID names who ran the job.
-		row := projectActivityJob(record, encodeRef("", owner))
+		row := projectActivityJob(record, bucketref.RefFor("", owner))
 		if runtime := read.runtime(owner); runtime != nil && runtime.jobManager != nil {
 			if running, ok := runtime.jobManager.observeRunningJob(key.ID); ok {
-				row = projectActivityJob(running.record, encodeRef("", owner))
+				row = projectActivityJob(running.record, bucketref.RefFor("", owner))
 				if running.liveOutput {
 					row.OutputBytes = running.outputBytes
 					row.HasOutput = row.OutputBytes > 0 || row.HasOutput

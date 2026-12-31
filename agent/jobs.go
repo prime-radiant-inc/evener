@@ -15,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -617,7 +618,7 @@ func newJobManagerWithRestore(stateDir, sessionID string, enqueue func(delivery.
 	jm := &jobManager{
 		dir:           dir,
 		sessionID:     sessionID,
-		transcriptRef: encodeRef("", sessionID),
+		transcriptRef: bucketref.RefFor("", sessionID),
 		store:         store,
 		running:       make(map[string]*runningJob),
 		watches:       make(map[watchKey]*watchConfig),

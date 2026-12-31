@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/activitybound"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/supervision"
@@ -688,7 +689,7 @@ func loadLiveActivityBase(ctx context.Context, s *Session) (activityLoadedBase, 
 	}
 	snapshot := activitySessionSnapshot{
 		SessionID: s.ID(),
-		Ref:       encodeRef("", s.ID()),
+		Ref:       bucketref.RefFor("", s.ID()),
 		Label:     liveActivitySessionLabel(s),
 		RootID:    s.jobActivityClock.RootID(s.ID()),
 		Revision:  s.jobActivityClock.Revision(),

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
 )
@@ -86,7 +87,7 @@ func TestWatchSendDeliveryPublishesOneNoticeAfterItIsCounted(t *testing.T) {
 	var counts []int
 	readOnNotice := func() {
 		for range takeWatchNotices(fixture) {
-			page, err := fixture.root.ListActivityWatches(t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", fixture.root.ID())})
+			page, err := fixture.root.ListActivityWatches(t.Context(), appwire.SessionActivityListParams{Ref: bucketref.RefFor("", fixture.root.ID())})
 			if err != nil || len(page.Watches) != 1 {
 				t.Errorf("activity read on notice = %+v, error = %v", page, err)
 				return

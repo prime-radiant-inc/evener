@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/shelltool"
@@ -46,7 +47,7 @@ func TestSessionActivityBackgroundEligibilityMatchesPagesAndCounts(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", id), Limit: 2}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", id), Limit: 2}
 	seen := make(map[string]bool)
 	complete := false
 	for attempt := range 20 {
@@ -100,7 +101,7 @@ func TestSessionActivityJobsDescriptionSurvivesRefresh(t *testing.T) {
 	if result.JobID == "" || !result.RunningInBackground {
 		t.Fatalf("background start = %+v", result)
 	}
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID())}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID())}
 	readRow := func(read int) appwire.JobActivityJob {
 		page, err := s.ListActivityJobs(context.Background(), params)
 		if err != nil {
@@ -159,7 +160,7 @@ func TestSessionActivityBackgroundExcludedGapHasBoundedContinuation(t *testing.T
 	if err := store.AppendBatch(events); err != nil {
 		t.Fatal(err)
 	}
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", id), Limit: 2}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", id), Limit: 2}
 	seen := make(map[string]bool)
 	complete, yielded := false, false
 	for range 20 {
@@ -209,15 +210,15 @@ func TestSessionActivityLegacyForegroundDataRemainReadable(t *testing.T) {
 		}
 		before[path] = append([]byte(nil), data...)
 	}
-	page, err := LoadSessionActivityJobs(t.Context(), stateDir, id, appwire.SessionActivityListParams{Ref: encodeRef("", id)})
+	page, err := LoadSessionActivityJobs(t.Context(), stateDir, id, appwire.SessionActivityListParams{Ref: bucketref.RefFor("", id)})
 	if err != nil || len(page.Jobs) != 0 || !page.Page.Complete {
 		t.Errorf("unmarked foreground leaked into activity: %+v, error %v", page, err)
 	}
-	summary, err := LoadSessionActivitySummary(t.Context(), stateDir, id, appwire.SessionActivityReadParams{Ref: encodeRef("", id)})
+	summary, err := LoadSessionActivitySummary(t.Context(), stateDir, id, appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", id)})
 	if err != nil || !summary.Jobs.Known || summary.Jobs.Total != 0 {
 		t.Errorf("unmarked foreground leaked into counts: %+v, error %v", summary.Jobs, err)
 	}
-	tree, err := LoadSessionJobActivityTree(t.Context(), stateDir, id, appwire.JobsListParams{Ref: encodeRef("", id)})
+	tree, err := LoadSessionJobActivityTree(t.Context(), stateDir, id, appwire.JobsListParams{Ref: bucketref.RefFor("", id)})
 	if err != nil || len(tree.Root.Entries) != 1 || tree.Root.Entries[0].Job == nil || tree.Root.Entries[0].Job.JobID != jobID {
 		t.Fatalf("diagnostics lost foreground record: %+v, error %v", tree, err)
 	}
@@ -275,7 +276,7 @@ func TestSessionActivityRealForegroundProducersStayDiagnosticOnly(t *testing.T) 
 			if result.JobID == "" || result.RunningInBackground {
 				t.Fatalf("foreground producer: %+v", result)
 			}
-			params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID())}
+			params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID())}
 			page, err := s.ListActivityJobs(t.Context(), params)
 			if err != nil || len(page.Jobs) != 0 || !page.Page.Complete {
 				t.Errorf("actual foreground leaked into activity: %+v, error %v", page, err)
