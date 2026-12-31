@@ -328,80 +328,74 @@ test.each([remoteRef, "local:034MXwo6BpPH0QQCgdICSf"])(
   "rendered Markdown links use the open document's %s host and directory",
   async (sessionRef) => {
     ref = sessionRef;
-    respond(
-      [
-        "[one](notes%20here.md)",
-        "[two](plain%25%23%3F.md)",
-        "[three](../ranking%20file.md)",
-        "[four](file:///work/a/my%20reports/100%25%23%3F/report.txt)",
-        "[five](../../../outside.md)",
-        "[six](file:///etc/passwd)",
-        "[seven](https://example.com/reports/notes.md)",
-        "[eight](//example.com/reports/notes.md)",
-        "[nine](?download=1)",
-        "[ten](#section)",
-        "[eleven](mailto:user@example.com)",
-        "[twelve](job:job_123)",
-      ].join("\n\n"),
-    );
+    const hrefs = [
+      "notes%20here.md",
+      "plain%25%23%3F.md",
+      "./../ranking%20file.md",
+      "file:///work/a/my%20reports/100%25%23%3F/report.txt",
+      "../../../outside.md",
+      "file:///etc/passwd",
+      "docs/",
+      "../%2e%2e/secret.md",
+      "https://example.com/reports/notes.md",
+      "//example.com/reports/notes.md",
+      "?download=1",
+      "#section",
+      "mailto:user@example.com",
+      "job:job_123",
+    ];
+    respond(hrefs.map((href, index) => `[${index}](${href})`).join("\n\n"));
     const specialDir = "my reports/100%#?";
     const { container, sourcePaneId } = renderDoc(`${specialDir}/README.md`);
-    expect(await screen.findAllByRole("link")).toHaveLength(11);
+    expect(await screen.findAllByRole("link")).toHaveLength(hrefs.length - 1);
 
-    expect(clickRenderedLink(0)).toBe(true);
-    const sibling = openedDocument(sessionRef, `${specialDir}/notes here.md`);
+    const siblingPath = `${specialDir}/notes here.md`;
+    const openLinks = [
+      [0, siblingPath],
+      [1, `${specialDir}/plain%#?.md`],
+      [2, "my reports/ranking file.md"],
+      [3, `${specialDir}/report.txt`],
+    ] as const;
+    for (const [index, path] of openLinks) {
+      expect(clickRenderedLink(index)).toBe(true);
+      const opened = openedDocument(sessionRef, path);
+      expect(opened?.params).toMatchObject({ session: sessionRef, path, kind: "file" });
+      expect(opened && documentPaneState(opened)?.reference).toMatchObject({
+        cwd: "/work/a",
+        path,
+        readTarget: `/work/a/${path}`,
+      });
+    }
+    const sibling = openedDocument(sessionRef, siblingPath);
     expect(sibling).toMatchObject({
-      params: { session: sessionRef, path: `${specialDir}/notes here.md`, kind: "file" },
+      params: { session: sessionRef, path: siblingPath, kind: "file" },
       slot: "secondary",
     });
     expect(sibling && documentPaneState(sibling)).toMatchObject({
       reference: {
         cwd: "/work/a",
-        path: `${specialDir}/notes here.md`,
+        path: siblingPath,
         provenance: "relative",
-        readTarget: `/work/a/${specialDir}/notes here.md`,
+        readTarget: `/work/a/${siblingPath}`,
       },
       origin: { id: sourcePaneId, params: { ref: sessionRef } },
-    });
-
-    expect(clickRenderedLink(1)).toBe(true);
-    const punctuation = openedDocument(sessionRef, `${specialDir}/plain%#?.md`);
-    expect(punctuation && documentPaneState(punctuation)?.reference).toMatchObject({
-      cwd: "/work/a",
-      path: `${specialDir}/plain%#?.md`,
-      readTarget: `/work/a/${specialDir}/plain%#?.md`,
-    });
-
-    expect(clickRenderedLink(2)).toBe(true);
-    const parent = openedDocument(sessionRef, "my reports/ranking file.md");
-    expect(parent && documentPaneState(parent)?.reference).toMatchObject({
-      cwd: "/work/a",
-      path: "my reports/ranking file.md",
-      readTarget: "/work/a/my reports/ranking file.md",
-    });
-
-    expect(clickRenderedLink(3)).toBe(true);
-    const report = openedDocument(sessionRef, `${specialDir}/report.txt`);
-    expect(report && documentPaneState(report)?.reference).toMatchObject({
-      cwd: "/work/a",
-      path: `${specialDir}/report.txt`,
-      readTarget: `/work/a/${specialDir}/report.txt`,
     });
 
     const openedPanes = workspaceStore.getState().panes;
     expect(openedPanes.filter((pane) => pane.type === "doc")).toHaveLength(5);
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(renderedLinkAt(6).getAttribute("href")).toBe("https://example.com/reports/notes.md");
-    expect(renderedLinkAt(6).getAttribute("target")).toBe("_blank");
-    clickIgnoredRenderedLink(6);
-    expect(renderedLinkAt(7).getAttribute("href")).toBe("//example.com/reports/notes.md");
-    clickIgnoredRenderedLink(7);
-    expect(renderedLinkAt(8).getAttribute("href")).toBe("?download=1");
-    clickIgnoredRenderedLink(8);
-    expect(renderedLinkAt(9).getAttribute("href")).toBe("#section");
-    clickIgnoredRenderedLink(9);
-    expect(renderedLinkAt(10).getAttribute("href")).toBe("mailto:user@example.com");
-    clickIgnoredRenderedLink(10);
+    const ignoredLinks = [
+      [8, "https://example.com/reports/notes.md"],
+      [9, "//example.com/reports/notes.md"],
+      [10, "?download=1"],
+      [11, "#section"],
+      [12, "mailto:user@example.com"],
+    ] as const;
+    expect(renderedLinkAt(8).getAttribute("target")).toBe("_blank");
+    for (const [index, href] of ignoredLinks) {
+      expect(renderedLinkAt(index).getAttribute("href")).toBe(href);
+      clickIgnoredRenderedLink(index);
+    }
     const job = container.querySelector('[data-entity-href="job:job_123"]');
     if (!job) throw new Error("expected inert custom-scheme link");
     fireEvent.click(job);
@@ -409,8 +403,7 @@ test.each([remoteRef, "local:034MXwo6BpPH0QQCgdICSf"])(
     expect(screen.queryByRole("alert")).toBeNull();
     clickIgnoredRenderedLink(0, { ctrlKey: true });
 
-    clickRefusedRenderedLink(4);
-    clickRefusedRenderedLink(5);
+    for (const index of [4, 5, 6, 7]) clickRefusedRenderedLink(index);
     expect(clickRenderedLink(0)).toBe(true);
     expect(screen.queryByRole("alert")).toBeNull();
   },

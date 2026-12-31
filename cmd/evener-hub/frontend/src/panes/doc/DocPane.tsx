@@ -1,4 +1,4 @@
-import { hostIdOf, LOCAL_HOST } from "@evener/appwire-client";
+import { hostIdOf, LOCAL_HOST, parentOf } from "@evener/appwire-client";
 import {
   bindArtifactPath,
   bindAttachedFilePath,
@@ -211,11 +211,6 @@ type DocFileViewProps = {
 const LINK_SCHEME = /^([a-z][a-z\d+.-]*):/i;
 const UNSERVED_LINK_NOTICE = "This link points to a file this session can't open.";
 
-function documentDirectory(readTarget: string): string {
-  const separator = readTarget.lastIndexOf("/");
-  return separator <= 0 ? "/" : readTarget.slice(0, separator);
-}
-
 function documentRelativePath(readTarget: string, href: string): string {
   // Keep query and fragment metadata on the joined href for resolveFileLink
   // to validate and strip; only path segments before them resolve against the
@@ -223,11 +218,13 @@ function documentRelativePath(readTarget: string, href: string): string {
   const metadataStart = href.search(/[?#]/u);
   const pathname = metadataStart === -1 ? href : href.slice(0, metadataStart);
   const suffix = metadataStart === -1 ? "" : href.slice(metadataStart);
-  const segments = documentDirectory(readTarget).split("/").filter(Boolean).map(encodeURIComponent);
+  const segments = parentOf(readTarget).split("/").filter(Boolean).map(encodeURIComponent);
   const parts = pathname.split("/");
   for (let index = 0; index < parts.length; index += 1) {
     const segment = parts[index] ?? "";
-    if (segment === ".." && index < parts.length - 1) {
+    const last = index === parts.length - 1;
+    if (!last && (segment === "" || segment === ".")) continue;
+    if (!last && segment === "..") {
       segments.pop();
       continue;
     }
