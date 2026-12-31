@@ -286,9 +286,8 @@ The receiver journals the message once before answering, so a retry with the
 same ID cannot deliver it twice and a restart cannot lose it. A retry with
 the same ID, sender and receiver that carries the same text, or no text, is
 answered with the first receipt; the same ID carrying different text is
-refused, and the new text needs a new ID. When the receiver is on this hub,
-a retry that omits the text sends the recorded message again; a retry to a
-session on another hub needs its text, since the sending hub keeps none.
+refused, and the new text needs a new ID. A retry that omits the text is sent
+again as the message was first sent, to a session on this hub or on another.
 
 The message is steering with source `peer` and kind `session-message`. The model
 reads it in a `<agent-peer-message>` frame built by the receiver, which names

@@ -437,6 +437,14 @@ func (h peerHub) list(ctx context.Context, request appwire.SessionPeersRequest) 
 // whose answer is lost is sent once more with the same delivery ID.
 func (o *sessionOperations) messageAcross(ctx context.Context, receiver appwire.Ref, sender appwire.SessionMessageSender, m appwire.SessionMessageRequest) (appwire.SessionMessageResponse, error) {
 	var none appwire.SessionMessageResponse
+	// A direct retry that carries no text asks for the message as it was first
+	// sent to this receiver, which the receiving hub answers from its record
+	// or receives once.
+	if !m.ProjectDelivery && m.Text == "" {
+		if recorded, ok := o.messageRates.envelope(sender.Ref, m.ClientMutationID); ok && recorded.Ref == m.Ref {
+			m = recorded
+		}
+	}
 	if err := o.validateSessionMessageContent(m); err != nil {
 		return none, err
 	}
@@ -451,6 +459,9 @@ func (o *sessionOperations) messageAcross(ctx context.Context, receiver appwire.
 		var err error
 		if fresh, err = o.admitSenderMessageRate(sender.Ref, m.ClientMutationID); err != nil {
 			return none, err
+		}
+		if fresh {
+			o.messageRates.recordEnvelope(sender.Ref, m.ClientMutationID, m)
 		}
 	}
 	m.Ref, m.From = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: receiver.ThreadID}.String(), &sender

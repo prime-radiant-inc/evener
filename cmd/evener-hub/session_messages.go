@@ -41,6 +41,7 @@ type sessionMessageRates struct {
 	now     func() time.Time
 }
 
+// sentSessionMessage is one message a sender has sent inside the window.
 type sentSessionMessage struct {
 	id string
 	at time.Time
@@ -51,6 +52,9 @@ type sentSessionMessage struct {
 	// project is the hub's record of the project send made under id, kept once
 	// that send is answered. A direct message has none.
 	project *projectSendRecord
+	// envelope is the request a direct message to another hub was first sent
+	// as, kept so a retry with no text sends the same message again.
+	envelope *appwire.SessionMessageRequest
 }
 
 // deliveryRecord is what this hub holds for one delivery: who sent it, the
@@ -204,6 +208,33 @@ func (r *sessionMessageRates) recordProjectSend(sender, id string, record projec
 			return
 		}
 	}
+}
+
+// recordEnvelope keeps the request a direct message was first sent as.
+func (r *sessionMessageRates) recordEnvelope(sender, id string, request appwire.SessionMessageRequest) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.sent[sender] {
+		if m := &r.sent[sender][i]; m.id == id && m.envelope == nil {
+			kept := request
+			m.envelope = &kept
+			return
+		}
+	}
+}
+
+// envelope returns the request a direct message was first sent as, for as
+// long as the sender's rate window holds the message.
+func (r *sessionMessageRates) envelope(sender, id string) (appwire.SessionMessageRequest, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.clock()
+	for _, m := range r.sent[sender] {
+		if m.id == id && now.Sub(m.at) <= sessionMessageWindow && m.envelope != nil {
+			return *m.envelope, true
+		}
+	}
+	return appwire.SessionMessageRequest{}, false
 }
 
 // message sends one session's text to another, here or on a connected hub.

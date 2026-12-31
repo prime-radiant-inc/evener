@@ -642,6 +642,9 @@ type outageHubClient struct {
 	source  string
 	down    atomic.Bool
 	offline atomic.Bool
+	// dropAnswers is how many message answers still to lose after the host
+	// hub gave them, so its record holds a delivery the sender never saw.
+	dropAnswers atomic.Int32
 }
 
 func (c *outageHubClient) State(ctx context.Context) (appwire.ManagerView, error) {
@@ -656,7 +659,12 @@ func (c *outageHubClient) Invoke(ctx context.Context, request appwire.SessionOpe
 	if c.down.Load() && (request.Message != nil || c.offline.Load()) {
 		return appwire.SessionOperationResponse{}, appwire.Unavailable("the bridge dropped the request")
 	}
-	return c.hub.answerHub(withHostRoutingOrigin(ctx, hostRoutingOriginBridge), c.source, request)
+	response, err := c.hub.answerHub(withHostRoutingOrigin(ctx, hostRoutingOriginBridge), c.source, request)
+	if err == nil && request.Message != nil && c.dropAnswers.Load() > 0 {
+		c.dropAnswers.Add(-1)
+		return appwire.SessionOperationResponse{}, appwire.Unavailable("the bridge lost the answer")
+	}
+	return response, err
 }
 
 // After the first attempt's answer is lost, the same message ID is answered
