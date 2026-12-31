@@ -304,9 +304,7 @@ import Testing
     @Test func holdsAProjectRepositoryToTheIdentityBound() throws {
         let catalog = NavigationResourceKey.catalog(.projects, offset: 0, limit: 100)
         func project(repository: String) -> NavigationProjectSummary {
-            var row = NavigationProjectSummary(key: "evener", name: "evener", workingDir: "/src")
-            row.repository = repository
-            return row
+            NavigationProjectSummary(key: "evener", name: "evener", workingDir: "/src", repository: repository)
         }
         for repository in [String(repeating: "r", count: 1025), String(repeating: "😀", count: 257)] {
             rejects(catalog, NavFixture.response(catalog, projects: [project(repository: repository)]))

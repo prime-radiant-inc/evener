@@ -1,7 +1,6 @@
 package identifier
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -56,69 +55,11 @@ func TestNormalizeRepository(t *testing.T) {
 		{"loopback ipv4 https", "https://127.0.0.1/owner/repo.git", ""},
 		{"loopback ipv4 scp", "git@127.0.0.1:/srv/git/tool.git", ""},
 		{"loopback ipv6 ssh", "ssh://git@[::1]/owner/repo.git", ""},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := NormalizeRepository(tc.raw); got != tc.want {
-				t.Fatalf("NormalizeRepository(%q) = %q, want %q", tc.raw, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestNormalizeRepositoryDropsQueryAndFragmentFromSchemelessRemote(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name string
-		raw  string
-		want string
-	}{
 		{"query token", "git@gitbox.example:owner/repo.git?token=x", "git@gitbox.example/~/owner/repo"},
 		{"fragment token", "git@gitbox.example:owner/repo.git#token=x", "git@gitbox.example/~/owner/repo"},
 		{"clean twin", "git@gitbox.example:owner/repo.git", "git@gitbox.example/~/owner/repo"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got := NormalizeRepository(tc.raw)
-			if got != tc.want {
-				t.Fatalf("NormalizeRepository(%q) = %q, want %q", tc.raw, got, tc.want)
-			}
-			if strings.Contains(got, "token") {
-				t.Fatalf("NormalizeRepository(%q) = %q, carried a credential", tc.raw, got)
-			}
-		})
-	}
-}
-
-func TestNormalizeRepositoryRejectsOpaqueSchemeAuthority(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name string
-		raw  string
-		want string
-	}{
 		{"opaque https authority", "https:token@github.com/owner/repo.git", ""},
 		{"empty https authority", "https:///token@github.com/owner/repo.git", ""},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := NormalizeRepository(tc.raw); got != tc.want {
-				t.Fatalf("NormalizeRepository(%q) = %q, want %q", tc.raw, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestNormalizeRepositoryTreatsTrailingDotHostAsLoopback(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name string
-		raw  string
-		want string
-	}{
 		{"ssh url localhost trailing dot", "ssh://localhost./srv/repo.git", ""},
 		{"scp loopback ipv4 trailing dot", "git@127.0.0.1.:srv/repo.git", ""},
 	}
@@ -213,5 +154,28 @@ func TestRepositoryProjectIDForScope(t *testing.T) {
 	}
 	if got := scopedRaw("ssh://git@localhost:2222/srv/git/project.git"); got != "" {
 		t.Fatalf("loopback repository identity = %q, want empty", got)
+	}
+}
+
+func TestSourceProjectIDForScope(t *testing.T) {
+	t.Parallel()
+	directoryKey := ProjectFromCanonicalPath("/work").ID
+	key := SourceProjectIDForScope(directoryKey, []string{"host-a"}, repositoryTestScope)
+	if err := ValidateProjectID(key); err != nil {
+		t.Fatalf("SourceProjectIDForScope produced an invalid project ID %q: %v", key, err)
+	}
+	if key == directoryKey {
+		t.Fatal("a source-scoped key must differ from the bare directory key")
+	}
+	for scopedBy, other := range map[string]string{
+		"another source":      SourceProjectIDForScope(directoryKey, []string{"host-b"}, repositoryTestScope),
+		"another catalog":     SourceProjectIDForScope(directoryKey, []string{"host-a"}, "archived_projects"),
+		"another directory":   SourceProjectIDForScope(ProjectFromCanonicalPath("/other").ID, []string{"host-a"}, repositoryTestScope),
+		"a repository":        RepositoryProjectIDForScope("github.com/owner/repo", repositoryTestScope+"\x00"+directoryKey),
+		"a repository itself": RepositoryProjectIDForScope("github.com/owner/repo", repositoryTestScope),
+	} {
+		if other == key {
+			t.Fatalf("source-scoped key %q collides with one scoped by %s", key, scopedBy)
+		}
 	}
 }

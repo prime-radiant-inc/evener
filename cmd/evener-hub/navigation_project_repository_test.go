@@ -107,6 +107,9 @@ func TestNavigationProjectionCoalescesSameRepositoryAcrossHosts(t *testing.T) {
 	}
 }
 
+// Two clones of one repository on one host and a directory that recorded no
+// origin stay separate rows with no member list, and each project page lists
+// only its own session.
 func TestNavigationProjectionKeepsUnrelatedSameRepositoryProjectsSeparate(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
@@ -145,9 +148,17 @@ func TestNavigationProjectionKeepsUnrelatedSameRepositoryProjectsSeparate(t *tes
 	if len(catalog.Projects) != 3 {
 		t.Fatalf("active project count = %d, want one-host duplicates and origin-less projects kept separate", len(catalog.Projects))
 	}
+	sessionByDir := map[string]string{
+		"/local/one": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "/local/two": "01ARZ3NDEKTSV4RRFFQ69G5FAW", "/local/three": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+	}
 	for _, project := range catalog.Projects {
 		if len(project.Members) != 0 {
 			t.Fatalf("uncoalesced project %q carries members %+v", project.Key, project.Members)
+		}
+		resource, ok := projection.Project(navigationResourceProjects, project.Key, "")
+		sessions := resource.Current.Sessions
+		if !ok || len(sessions) != 1 || sessions[0].SessionID != sessionByDir[project.WorkingDir] {
+			t.Fatalf("project %q page lists %+v, want only its own session %q", project.Key, sessions, sessionByDir[project.WorkingDir])
 		}
 	}
 }
@@ -259,6 +270,9 @@ func TestNavigationProjectionDoesNotCoalesceNoProjectRepository(t *testing.T) {
 	for _, summary := range catalog.Projects {
 		if len(summary.Members) != 0 {
 			t.Fatalf("project %q coalesced no-project members: %+v", summary.Key, summary.Members)
+		}
+		if summary.Key == "no-project" && summary.Repository != "" {
+			t.Fatalf("no-project row carries repository %q, want none: its key addresses no project", summary.Repository)
 		}
 	}
 }
@@ -434,12 +448,14 @@ func TestNavigationArchivedListServesCoalescedRepositoryMembers(t *testing.T) {
 // repositoryRailSession is one session of the repository rail tests: host ""
 // is the controller's own, origin is the git origin the session recorded, and
 // repository is the owning hub's normalized identity on a remote row's meta,
-// left empty to send the row's origin alone.
+// left empty to send the row's origin alone. A stale session has been idle
+// for a month, which files its project row under archived.
 type repositoryRailSession struct {
 	host       string
 	dir        string
 	origin     string
 	repository string
+	stale      bool
 }
 
 // repositoryRailRow is one projects-catalog row beside the session IDs its
@@ -470,8 +486,12 @@ func repositoryRailRows(t *testing.T, sessions ...repositoryRailSession) []repos
 		if session.host != "" {
 			ref = session.host + ":" + ref
 		}
+		activity := now
+		if session.stale {
+			activity = now.Add(-30 * 24 * time.Hour)
+		}
 		metas = append(metas, schema.SessionMeta{
-			ID: ref, CreatedAt: now, UpdatedAt: now,
+			ID: ref, CreatedAt: activity, UpdatedAt: activity,
 			EnvInfo: schema.EnvironmentInfo{WorkingDir: session.dir, GitOriginURL: session.origin, GitRepository: session.repository},
 		})
 		resolved[session.dir] = identifier.Project{ID: repositoryRailProjectKey(session.dir), CanonicalPath: session.dir}
@@ -693,6 +713,72 @@ func TestRowsSharingAPathKeepTheControllersDirectoryKey(t *testing.T) {
 	repositoryRailAssertEverySessionOnce(t, rows, 2)
 }
 
+// A host row that recorded no repository in the controller's own directory
+// stays apart from the controller's row there: the fold must not merge them
+// into one row that carries neither repository. The host's row takes a key
+// scoped by the catalog, its directory key and its sources, and lists itself
+// as its only member.
+func TestRowsSharingAPathKeepARepositorylessHostRowApart(t *testing.T) {
+	t.Parallel()
+	rows := repositoryRailRows(t,
+		repositoryRailSession{dir: "/work", origin: "git@github.com:owner/a.git"},
+		repositoryRailSession{host: "host-a", dir: "/work"},
+	)
+	if len(rows) != 2 {
+		t.Fatalf("catalog rows = %+v, want the controller's row and the host's row", rows)
+	}
+	local := repositoryRailRowByKey(t, rows, repositoryRailProjectKey("/work"))
+	if local.summary.Repository != "github.com/owner/a" || len(local.summary.Members) != 0 {
+		t.Fatalf("controller's row = %+v, want its repository under its directory key with no member list", local.summary)
+	}
+	if want := []string{repositoryRailSessionID(0)}; !slices.Equal(local.sessions, want) {
+		t.Fatalf("controller's page lists %v, want only its own session %v", local.sessions, want)
+	}
+	host := repositoryRailRowByRepository(t, rows, "")
+	wantKey := identifier.SourceProjectIDForScope(repositoryRailProjectKey("/work"), []string{"host-a"}, string(navigationResourceProjects))
+	if host.summary.Key == local.summary.Key || host.summary.Key != wantKey {
+		t.Fatalf("host row key = %q, want the key scoped by its directory key and sources %q, distinct from the controller's %q", host.summary.Key, wantKey, local.summary.Key)
+	}
+	wantMembers := hubapi.NavigationArray[hubapi.NavigationProjectMember]{
+		{Key: repositoryRailProjectKey("/work"), Source: "host-a", WorkingDir: "/work"},
+	}
+	if !reflect.DeepEqual(host.summary.Members, wantMembers) {
+		t.Fatalf("host row members = %+v, want itself as its only member %+v", host.summary.Members, wantMembers)
+	}
+	if want := []string{repositoryRailSessionID(1)}; !slices.Equal(host.sessions, want) {
+		t.Fatalf("host row page lists %v, want only its own session %v", host.sessions, want)
+	}
+	repositoryRailAssertEverySessionOnce(t, rows, 2)
+}
+
+// A split row's key does not depend on which catalog the controller's
+// same-path row is in. The host's row takes the same key whether that row is
+// active or archived, so the bare directory key never comes to address the
+// host's row alone.
+func TestSplitRowKeepsItsKeyWhenTheControllersRowMovesToArchived(t *testing.T) {
+	t.Parallel()
+	sessions := []repositoryRailSession{
+		{dir: "/work", origin: "git@github.com:owner/a.git"},
+		{host: "host-a", dir: "/work", origin: "git@github.com:owner/b.git"},
+	}
+	active := repositoryRailRowByRepository(t, repositoryRailRows(t, sessions...), "github.com/owner/b")
+	sessions[0].stale = true
+	archived := repositoryRailRowByRepository(t, repositoryRailRows(t, sessions...), "github.com/owner/b")
+	wantKey := identifier.RepositoryProjectIDForScope("github.com/owner/b", string(navigationResourceProjects)+"\x00"+repositoryRailProjectKey("/work"))
+	if active.summary.Key != wantKey || archived.summary.Key != wantKey {
+		t.Fatalf("host row key with the controller's row active = %q, archived = %q, want the key scoped by its repository and directory %q in both", active.summary.Key, archived.summary.Key, wantKey)
+	}
+	wantMembers := hubapi.NavigationArray[hubapi.NavigationProjectMember]{
+		{Key: repositoryRailProjectKey("/work"), Source: "host-a", WorkingDir: "/work"},
+	}
+	if !reflect.DeepEqual(archived.summary.Members, wantMembers) {
+		t.Fatalf("host row beside the archived controller row lists members %+v, want itself as its only member %+v", archived.summary.Members, wantMembers)
+	}
+	if want := []string{repositoryRailSessionID(1)}; !slices.Equal(archived.sessions, want) {
+		t.Fatalf("host row beside the archived controller row lists %v, want only its own session %v", archived.sessions, want)
+	}
+}
+
 // One repository can split more than one directory. A host's split row takes a
 // display key naming its directory as well as its repository, so two rows of
 // one repository in two directories never share a key and never fold into one
@@ -782,27 +868,6 @@ func TestSplitRowFoldedFromTwoHostsListsEachHostAsAMember(t *testing.T) {
 		t.Fatalf("folded row page lists %v, want both hosts' sessions %v", row.sessions, want)
 	}
 	repositoryRailAssertEverySessionOnce(t, rows, 3)
-}
-
-// Two clones of one repository on one host stay two rows under their own
-// directory keys: nothing coalesces them, and each project page lists only its
-// clone's sessions.
-func TestClonesOfOneRepositoryOnOneHostKeepTheirDirectoryKeys(t *testing.T) {
-	t.Parallel()
-	rows := repositoryRailRows(t,
-		repositoryRailSession{dir: "/work/a", origin: "git@github.com:owner/a.git"},
-		repositoryRailSession{dir: "/work/b", origin: "git@github.com:owner/a.git"},
-	)
-	for at, dir := range []string{"/work/a", "/work/b"} {
-		row := repositoryRailRowByKey(t, rows, repositoryRailProjectKey(dir))
-		if len(row.summary.Members) != 0 {
-			t.Fatalf("%s row carries members %+v, want an uncoalesced row", dir, row.summary.Members)
-		}
-		if want := []string{repositoryRailSessionID(at)}; !slices.Equal(row.sessions, want) {
-			t.Fatalf("%s row page lists %v, want only its own session %v", dir, row.sessions, want)
-		}
-	}
-	repositoryRailAssertEverySessionOnce(t, rows, 2)
 }
 
 // A row's summary carries the repository its project recorded and omits the

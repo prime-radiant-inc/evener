@@ -90,11 +90,8 @@ func listedAndReadGitInfo(t *testing.T, cfg hubcore.WebConfig, sessionID string)
 
 func requireGitInfo(t *testing.T, row string, info *appwire.GitInfo, want appwire.GitInfo) {
 	t.Helper()
-	if info == nil {
-		t.Fatalf("%s row carries no git info, want %+v", row, want)
-	}
-	if *info != want {
-		t.Fatalf("%s row git info = %+v, want %+v", row, *info, want)
+	if info == nil || *info != want {
+		t.Fatalf("%s row git info = %+v, want %+v", row, info, want)
 	}
 }
 

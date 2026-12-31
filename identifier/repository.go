@@ -232,6 +232,16 @@ func RepositoryProjectIDForScope(repository, scope string) string {
 	return projectIDFromReadable(readableProjectPath(repository), seed)
 }
 
+// SourceProjectIDForScope is the navigation key for a project row that
+// recorded no repository and shares its directory key with a row that
+// recorded one. With no repository to tell the rows apart, the key hashes the
+// directory key and the row's owning sources with the catalog scope, so it
+// equals neither the bare directory key nor a repository's key.
+func SourceProjectIDForScope(directoryKey string, sources []string, scope string) string {
+	seed := "sources\x00" + scope + "\x00" + directoryKey + "\x00" + strings.Join(sources, "\x00")
+	return projectIDFromReadable(readableProjectPath(directoryKey), seed)
+}
+
 func validRepositoryPort(port string) bool {
 	if port == "" {
 		return false
