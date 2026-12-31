@@ -21,12 +21,11 @@ func TestNoteJobActivityTerminalJobGuard(t *testing.T) {
 		t.Fatalf("finalize: %v", err)
 	}
 	// Capture the persisted record after finalize.
-	recs, err := jm.store.Load()
+	_, persisted, err := jm.recordForRead(rec.JobID)
 	if err != nil {
 		t.Fatalf("store.Load: %v", err)
 	}
-	persisted, ok := recs[rec.JobID]
-	if !ok {
+	if persisted == nil {
 		t.Fatalf("job %s not found in store after finalize", rec.JobID)
 	}
 	prevPhase := persisted.Phase
@@ -34,12 +33,11 @@ func TestNoteJobActivityTerminalJobGuard(t *testing.T) {
 	// After finalize the job is removed from jm.running, so noteJobActivity
 	// is a no-op. Verify it does not mutate the persisted record.
 	jm.noteJobActivity(rec.JobID, "newphase")
-	recs2, err := jm.store.Load()
+	_, after, err := jm.recordForRead(rec.JobID)
 	if err != nil {
 		t.Fatalf("store.Load after note: %v", err)
 	}
-	after, ok := recs2[rec.JobID]
-	if !ok {
+	if after == nil {
 		t.Fatalf("job %s disappeared from store after noteJobActivity", rec.JobID)
 	}
 	if after.Phase != prevPhase {
@@ -56,7 +54,7 @@ func TestReadOutputFromHeadLiveAndStorePaths(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	if _, err := jm.appendJobOutput(rec.JobID, jm.running[rec.JobID].output, []byte("hello world\nsecond line\n")); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, runningJobByID(t, jm, rec.JobID).output, []byte("hello world\nsecond line\n")); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	// Live running path.
@@ -106,7 +104,7 @@ func TestReadOutputFromHeadStorePathStatsError(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	if _, err := jm.appendJobOutput(rec.JobID, jm.running[rec.JobID].output, []byte("data\n")); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, runningJobByID(t, jm, rec.JobID).output, []byte("data\n")); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	code := 0
@@ -114,8 +112,7 @@ func TestReadOutputFromHeadStorePathStatsError(t *testing.T) {
 		t.Fatalf("finalize: %v", err)
 	}
 	// Delete the output file to trigger a stats error.
-	recs, _ := jm.store.Load()
-	r := recs[rec.JobID]
+	_, r, _ := jm.recordForRead(rec.JobID)
 	outputPath := jm.outputPathForJob(r, rec.JobID)
 	_ = os.Remove(outputPath)
 	_, _, _, err := jm.readOutputFromHead(rec.JobID, 100)
@@ -143,10 +140,10 @@ func TestReadOutputHeadTailReportsBytesDroppedByTheRetentionCap(t *testing.T) {
 		t.Fatalf("create unpruned job: %v", err)
 	}
 	payload := strings.Repeat("discard-", 24) + "retained\n"
-	if _, err := jm.appendJobOutput(pruned.JobID, jm.running[pruned.JobID].output, []byte(payload)); err != nil {
+	if _, err := jm.appendJobOutput(pruned.JobID, runningJobByID(t, jm, pruned.JobID).output, []byte(payload)); err != nil {
 		t.Fatalf("append pruned payload: %v", err)
 	}
-	if _, err := jm.appendJobOutput(unpruned.JobID, jm.running[unpruned.JobID].output, []byte("short\n")); err != nil {
+	if _, err := jm.appendJobOutput(unpruned.JobID, runningJobByID(t, jm, unpruned.JobID).output, []byte("short\n")); err != nil {
 		t.Fatalf("append unpruned payload: %v", err)
 	}
 	read := func(jobID string) jobview.OutputExcerpt {
@@ -183,7 +180,7 @@ func TestReadOutputWindowLivePath(t *testing.T) {
 	jm := newTestJM(t)
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	output := []byte("line one\nline two\nline three\n")
-	if _, err := jm.appendJobOutput(rec.JobID, jm.running[rec.JobID].output, output); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, runningJobByID(t, jm, rec.JobID).output, output); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	// Live running path — read tail (beforeBytes <= 0 reads tail).
@@ -206,7 +203,7 @@ func TestReadOutputWindowStorePath(t *testing.T) {
 	jm := newTestJM(t)
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	output := []byte("stored line one\nstored line two\n")
-	if _, err := jm.appendJobOutput(rec.JobID, jm.running[rec.JobID].output, output); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, runningJobByID(t, jm, rec.JobID).output, output); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	code := 0

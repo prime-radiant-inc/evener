@@ -60,7 +60,7 @@ func TestSessionJobOutputPage_Success(t *testing.T) {
 	jm := newTestJM(t)
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	output := []byte("hello world output\n")
-	if _, err := jm.appendJobOutput(rec.JobID, jm.running[rec.JobID].output, output); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, runningJobByID(t, jm, rec.JobID).output, output); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	s := &Session{jobManager: jm}

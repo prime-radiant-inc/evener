@@ -28,17 +28,13 @@ func TestCovFinalizeKeptSync(t *testing.T) {
 		t.Fatalf("finalizeKeptSync: %v", err)
 	}
 	// The job should be finalized and removed from running.
-	jm.mu.Lock()
-	_, stillRunning := jm.running[jobID]
-	jm.mu.Unlock()
-	if stillRunning {
+	if _, stillRunning := jm.observeRunningJob(jobID, ""); stillRunning {
 		t.Fatal("job should be removed from running after a kept finalize")
 	}
-	records, err := jm.store.Load()
+	_, got, err := jm.recordForRead(jobID)
 	if err != nil {
 		t.Fatalf("load finalized job: %v", err)
 	}
-	got := records[jobID]
 	if got == nil || got.Status != jobstore.StatusCompleted || got.Reason != "exit_zero" || got.ExitCode == nil || *got.ExitCode != 0 {
 		t.Fatalf("finalized record = %+v, want completed exit_zero with exit code 0", got)
 	}
@@ -103,12 +99,12 @@ func TestCovArmPendingTerminalNotifications(t *testing.T) {
 		if err := jm.appendEvent(jobstore.Event{Kind: jobstore.EventJobFinished, TS: endedAt, JobID: jobID, Status: jobstore.StatusCompleted, Reason: "done", ExitCode: &exitCode, EndedAt: &endedAt, TerminalGen: "gen_notarmed"}); err != nil {
 			t.Fatalf("append finish: %v", err)
 		}
-		before, err := jm.store.Load()
+		_, before, err := jm.recordForRead(jobID)
 		if err != nil {
 			t.Fatalf("load before restore: %v", err)
 		}
-		if before[jobID].NotifyState != jobstore.NotifyNotArmed {
-			t.Fatalf("precondition notify state = %q, want not armed", before[jobID].NotifyState)
+		if before.NotifyState != jobstore.NotifyNotArmed {
+			t.Fatalf("precondition notify state = %q, want not armed", before.NotifyState)
 		}
 		realAppend := jm.appendEvent
 		pendingAppends := 0
@@ -125,11 +121,10 @@ func TestCovArmPendingTerminalNotifications(t *testing.T) {
 		if pendingAppends != 1 {
 			t.Fatalf("pending transitions appended = %d, want 1", pendingAppends)
 		}
-		reloaded, err := jm.store.Load()
+		_, gotRecord, err := jm.recordForRead(jobID)
 		if err != nil {
 			t.Fatalf("reload after restore: %v", err)
 		}
-		gotRecord := reloaded[jobID]
 		if gotRecord.NotifyState != jobstore.NotifyPending || gotRecord.TerminalGen != "gen_notarmed" {
 			t.Fatalf("restored record = %+v, want pending generation gen_notarmed", gotRecord)
 		}
@@ -358,7 +353,7 @@ func TestCovJobStopReceiptWait_Durable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("createShell: %v", err)
 	}
-	run := jm.running[rec.JobID]
+	run := runningJobByID(t, jm, rec.JobID)
 	r := jobStopReceipt{manager: jm, jobID: rec.JobID, run: run}
 	// Close done as durable immediately (deterministic, no sleep).
 	run.closeDoneDurable()
@@ -375,7 +370,7 @@ func TestCovJobStopReceiptWait_Abandoned(t *testing.T) {
 	if err != nil {
 		t.Fatalf("createShell: %v", err)
 	}
-	run := jm.running[rec.JobID]
+	run := runningJobByID(t, jm, rec.JobID)
 	r := jobStopReceipt{manager: jm, jobID: rec.JobID, run: run}
 	run.closeDoneAbandoned()
 	err = r.wait()
@@ -437,7 +432,7 @@ func TestManagerStopRunningWithReceiptsSignalsThenRunsAfterCaptureHook(t *testin
 	if signals != 1 || hooks != 1 || !signalUnlocked || !hookUnlocked || !slices.Equal(order, []string{"signal", "hook"}) {
 		t.Fatalf("signals = %d hooks = %d signalUnlocked = %t hookUnlocked = %t order = %v, want 1 signal then 1 unlocked hook", signals, hooks, signalUnlocked, hookUnlocked, order)
 	}
-	if jm.running["job_not_durable"] == nil {
+	if _, live := jm.jobDone("job_not_durable"); !live {
 		t.Fatal("non-durable run was removed from running")
 	}
 }
