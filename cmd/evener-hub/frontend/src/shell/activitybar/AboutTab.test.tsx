@@ -86,7 +86,13 @@ test("About renders the explicit remote session's hydrated accounting", async ()
           addedBy: "human",
           addedAt: Math.floor(Date.now() / 1000) - 120,
         },
-        { id: "u-file", url: "file:///work/session/README.md", label: "Spec", addedBy: "human", addedAt: 0 },
+        {
+          id: "u-file",
+          url: "file:///work/session/README.md",
+          label: "Spec",
+          addedBy: "human",
+          addedAt: Math.floor(Date.now() / 1000) - 3600,
+        },
         { id: "u-custom", url: "custom://item/42", label: "Custom ref", addedBy: "human" },
       ];
     }
@@ -152,22 +158,24 @@ test("About renders the explicit remote session's hydrated accounting", async ()
   fireEvent.focus(webLink);
   fireEvent.pointerOver(webLink);
   expect(screen.queryByTestId("session-links-destination")).toBeNull();
+  // Every link carries its added time in either order. A local file row is
+  // itself the control that opens it beside: no separate open symbol.
+  const fileLink = screen.getByTestId("about-link-u-file");
+  expect(screen.getByRole("link", { name: /^Spec/ })).toBe(fileLink);
+  expect(within(fileLink).queryByRole("button")).toBeNull();
+  const addedTime = (row: HTMLElement) => row.querySelector('[data-activity-time][data-meaning="added"]');
+  expect(addedTime(webLink)?.textContent?.trim()).toBeTruthy();
+  expect(addedTime(fileLink)?.textContent?.trim()).toBeTruthy();
   fireEvent.click(screen.getByRole("radio", { name: "Recent" }));
-  const recentLink = screen.getByTestId("about-link-u-web");
-  const webTime = recentLink.querySelector('[data-activity-time][data-meaning="added"]');
-  expect(webTime).toBeTruthy();
-  expect(webTime?.textContent?.trim()).toBeTruthy();
-  const fileRow = screen.getByTestId("about-link-u-file");
-  expect(fileRow.querySelector("[data-activity-time]")).toBeNull();
-  expect(within(fileRow).getByRole("button")).toBeTruthy();
+  expect(addedTime(screen.getByTestId("about-link-u-web"))).toBeTruthy();
+  expect(addedTime(screen.getByTestId("about-link-u-file"))).toBeTruthy();
   const customRow = screen.getByTestId("about-link-u-custom");
   expect(customRow.querySelector("[data-activity-time]")).toBeNull();
   expect(within(customRow).queryByRole("link")).toBeNull();
   expect(within(customRow).queryByRole("button")).toBeNull();
-  // Mode toggle switches cleanly between Recent and Grouped categories (hiding timestamps in Grouped),
-  // and filter narrows the list.
+  // Mode toggle switches cleanly between Recent and Grouped categories, and
+  // filter narrows the list.
   fireEvent.click(screen.getByRole("radio", { name: "Grouped" }));
-  expect(screen.getByTestId("about-link-u-web").querySelector("[data-activity-time]")).toBeNull();
   expect(screen.getByText("Pull Requests")).toBeTruthy();
   expect(screen.getByText("Local files")).toBeTruthy();
   fireEvent.change(screen.getByRole("searchbox", { name: "Filter links" }), { target: { value: "Spec" } });
@@ -203,7 +211,11 @@ test.each([
   await findSessionId("about-owner");
   fireEvent.click(screen.getByRole("tab", { name: /^Links/ }));
   const row = await screen.findByTestId("about-link-u-file");
-  fireEvent.click(within(row).getByRole("button"));
+  // A modified click stays with the browser, as it does for a transcript file
+  // link; only a plain click opens the document beside the session.
+  fireEvent.click(row, { metaKey: true });
+  expect(workspaceStore.getState().panes.find((pane) => pane.type === "doc")).toBeUndefined();
+  fireEvent.click(row);
 
   const document = workspaceStore.getState().panes.find((pane) => pane.type === "doc");
   if (!document) throw new Error("open beside did not create a document pane");

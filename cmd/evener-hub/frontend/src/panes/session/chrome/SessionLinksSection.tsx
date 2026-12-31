@@ -1,10 +1,13 @@
 import type { SessionURL, ThreadModel } from "@evener/appwire-client";
 import { fileURLToPath } from "@evener/appwire-client/docContent";
+import FileText from "lucide-react/icons/file-text";
 import Globe from "lucide-react/icons/globe";
-import { type JSX, useMemo, useState } from "react";
+import LinkGlyph from "lucide-react/icons/link";
+import { type JSX, type MouseEvent as ReactMouseEvent, useMemo, useState } from "react";
 import { EmptyState, Eyebrow, Input, isWebHref, SegmentedControl } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
-import { FileOpenBesideButton, fileBesideReference } from "../transcript/fileOpenBeside";
+import { openDocBeside } from "../../doc/openDoc";
+import { fileBesideReference } from "../transcript/fileOpenBeside";
 import { ActivityTime, type ActivityTimeValue, unixSecondsActivityTime } from "./activityTime";
 import styles from "./sessionlinkssection.module.css";
 
@@ -47,11 +50,28 @@ const CLASS = {
   groupHeader: requireClass(styles.groupHeader, "sessionlinkssection.module.css", "groupHeader"),
   groupCount: requireClass(styles.groupCount, "sessionlinkssection.module.css", "groupCount"),
   list: requireClass(styles.list, "sessionlinkssection.module.css", "list"),
-  webLink: requireClass(styles.webLink, "sessionlinkssection.module.css", "webLink"),
+  link: requireClass(styles.link, "sessionlinkssection.module.css", "link"),
   row: requireClass(styles.row, "sessionlinkssection.module.css", "row"),
+  glyph: requireClass(styles.glyph, "sessionlinkssection.module.css", "glyph"),
   label: requireClass(styles.label, "sessionlinkssection.module.css", "label"),
-  action: requireClass(styles.action, "sessionlinkssection.module.css", "action"),
+  time: requireClass(styles.time, "sessionlinkssection.module.css", "time"),
 };
+
+// A web address leaves the app for a new tab; a local file cannot, so its row
+// opens the document beside the session instead (see renderItem).
+const NEW_TAB = { target: "_blank", rel: "noopener noreferrer" } as const;
+
+/** A document for a local file, the web for a web address, a link for any
+ * other scheme. Saved links can be agent-authored, so the glyph never fetches
+ * a site's favicon: inspecting a link must stay local. */
+function linkGlyph(url: string): JSX.Element {
+  const Glyph = isFileHref(url) ? FileText : isWebHref(url) ? Globe : LinkGlyph;
+  return (
+    <span className={CLASS.glyph}>
+      <Glyph size={16} aria-hidden="true" />
+    </span>
+  );
+}
 
 function linkCategory(rawUrl: string): LinkCategory {
   if (isFileHref(rawUrl)) return "Local files";
@@ -106,10 +126,9 @@ function prepareLinksByRecency(urls: readonly SessionURL[]): PreparedLink[] {
 }
 
 /** Dedicated Overview Links view: switch between recency and grouped
- * categories, filter by label/URL/category, render clean hover-underlined
- * labels without multi-line raw URLs underneath, keep Open beside for local
- * files, show relative timestamps in Recent mode when available, and keep
- * the exact destination in the native tooltip. */
+ * categories, filter by label/URL/category, and render clean hover-underlined
+ * labels, each with a glyph and its relative added time under the label when
+ * available, keeping the exact destination in the native tooltip. */
 export function SessionLinksSection({
   sessionRef,
   model,
@@ -159,50 +178,68 @@ export function SessionLinksSection({
     );
   }
 
-  function renderItem({ entry, addedTime }: PreparedLink, showTime: boolean) {
+  function renderItem({ entry, addedTime }: PreparedLink) {
     const title = entry.label || entry.url;
-    const timestamp = showTime && addedTime ? <ActivityTime value={addedTime} now={now} /> : null;
+    const content = (
+      <>
+        {linkGlyph(entry.url)}
+        <span className={CLASS.label} data-destination={title !== entry.url ? entry.url : undefined}>
+          {title}
+        </span>
+        {addedTime ? (
+          <span className={CLASS.time}>
+            <ActivityTime value={addedTime} now={now} />
+          </span>
+        ) : null}
+      </>
+    );
 
-    if (isWebHref(entry.url)) {
-      return (
-        <li key={entry.id} data-link-url={entry.url}>
-          <a
-            className={CLASS.webLink}
-            data-testid={`about-link-${entry.id}`}
-            href={entry.url}
-            title={entry.url}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            {/* Saved links can be agent-authored. Inspecting them must stay local. */}
-            <Globe size={16} aria-hidden="true" />
-            <span className={CLASS.label} data-destination={title !== entry.url ? entry.url : undefined}>
-              {title}
-            </span>
-            {timestamp}
-          </a>
-        </li>
-      );
-    }
-
+    const web = isWebHref(entry.url);
     const reference =
-      sourcePaneId !== undefined && isFileHref(entry.url)
+      isFileHref(entry.url) && sourcePaneId !== undefined
         ? fileBesideReference(fileURLToPath(entry.url), model.cwd, {
             artifactsDir: model.artifactsDir,
             scratchDir: model.scratchDir,
           })
         : undefined;
-    const fileAction =
-      sourcePaneId !== undefined && reference !== undefined ? (
-        <FileOpenBesideButton reference={reference} sessionRef={sessionRef} sourcePaneId={sourcePaneId} />
-      ) : undefined;
+    // A served local file opens beside the session from its own row, as a
+    // transcript file link does: a plain click or Enter opens it, while a
+    // modified or middle click stays prevented and does nothing, since the
+    // browser cannot navigate to file://.
+    const fileOpen =
+      reference !== undefined && sourcePaneId !== undefined
+        ? {
+            onClick: (event: ReactMouseEvent<HTMLAnchorElement>) => {
+              event.preventDefault();
+              if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+              openDocBeside({ session: sessionRef, reference, sourcePaneId });
+            },
+            onAuxClick: (event: ReactMouseEvent<HTMLAnchorElement>) => {
+              if (event.button === 1) event.preventDefault();
+            },
+          }
+        : undefined;
+
+    if (web || fileOpen !== undefined) {
+      return (
+        <li key={entry.id} data-link-url={entry.url}>
+          <a
+            className={CLASS.link}
+            data-testid={`about-link-${entry.id}`}
+            href={entry.url}
+            title={entry.url}
+            {...(fileOpen ?? NEW_TAB)}
+          >
+            {content}
+          </a>
+        </li>
+      );
+    }
 
     return (
       <li key={entry.id} data-link-url={entry.url}>
         <div className={CLASS.row} data-testid={`about-link-${entry.id}`} title={entry.url}>
-          <span className={CLASS.label}>{title}</span>
-          {timestamp}
-          {fileAction !== undefined ? <span className={CLASS.action}>{fileAction}</span> : null}
+          {content}
         </div>
       </li>
     );
@@ -214,7 +251,7 @@ export function SessionLinksSection({
   } else if (mode === "recent") {
     listContent = (
       <ul className={CLASS.list} aria-label="Session links">
-        {filteredLinks.map((item) => renderItem(item, true))}
+        {filteredLinks.map((item) => renderItem(item))}
       </ul>
     );
   } else {
@@ -226,7 +263,7 @@ export function SessionLinksSection({
               <Eyebrow as="h3">{category}</Eyebrow>
               <span className={CLASS.groupCount}>{items.length}</span>
             </div>
-            <ul className={CLASS.list}>{items.map((item) => renderItem(item, false))}</ul>
+            <ul className={CLASS.list}>{items.map((item) => renderItem(item))}</ul>
           </section>
         ))}
       </section>
