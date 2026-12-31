@@ -98,7 +98,7 @@ func persistedAttachmentNote(images []ImageAttachment, files []schema.AttachedFi
 	if len(lines) == 0 {
 		return ""
 	}
-	return sysmsg.Notification(fmt.Sprintf("The attachments to this message were saved to disk and can be read again later with the read_file tool:\n%s", strings.Join(lines, "\n")))
+	return sysmsg.Notification("The attachments to this message were saved to disk and can be read again later with the read_file tool:\n" + strings.Join(lines, "\n"))
 }
 
 // attachmentManifestLine renders one attachment for the model: its marker
