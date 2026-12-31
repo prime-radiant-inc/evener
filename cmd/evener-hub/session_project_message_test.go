@@ -1108,6 +1108,115 @@ func TestProjectMessageRetryCarriesTheRecordedProvenance(t *testing.T) {
 	}
 }
 
+// A receiver whose delivery never answers holds the send only for the bound
+// every delivery gets: the send returns, the receiver is reported unknown
+// under its delivery ID, and the receivers after it on that hub are still
+// attempted.
+func TestProjectMessageBoundsAStalledReceiver(t *testing.T) {
+	t.Parallel()
+	callerDir := t.TempDir()
+	o := newProjectHub(t, callerDir, map[string]string{callerDir: projectRepository})
+	stalled, later := identifier.MustNewSessionID(), identifier.MustNewSessionID()
+	roster := appwire.ProjectRosterResponse{Sessions: []appwire.SessionPeer{
+		{Ref: "peer-id:" + stalled, InstanceID: stalled + "-instance", Repository: projectRepository},
+		{Ref: "peer-id:" + later, InstanceID: later + "-instance", Repository: projectRepository},
+	}}
+	attachPeer(t, o, "peer-id", &scriptedHubClient{invoke: func(ctx context.Context, r appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+		switch {
+		case r.Projects != nil:
+			return appwire.SessionOperationResponse{Projects: &roster}, nil
+		case r.Message == nil:
+			return appwire.SessionOperationResponse{}, appwire.InvalidRequest("unexpected request")
+		case r.Message.Ref == "local:"+stalled:
+			// The session commits the message and never answers while its
+			// connection stays open.
+			<-ctx.Done()
+			return appwire.SessionOperationResponse{}, ctx.Err()
+		default:
+			return appwire.SessionOperationResponse{Message: &appwire.SessionMessageResponse{Delivery: appwire.SessionMessageWoken, MessageID: r.Message.ClientMutationID}}, nil
+		}
+	}})
+
+	var returned atomic.Bool
+	var receipt *appwire.SessionMessageResponse
+	var err error
+	go func() {
+		defer returned.Store(true)
+		receipt, err = (&messageHub{owner: o}).sendInContext(t.Context(), appwire.SessionMessageRequest{ClientMutationID: "m1", Text: "The build is red on main.", ToProject: true})
+	}()
+	testwait.Until(t, "the send to return past its stalled receiver", returned.Load)
+	if err != nil || receipt == nil || receipt.Project == nil {
+		t.Fatalf("the send = %+v, %v, want a receipt", receipt, err)
+	}
+	if !slices.Equal(receipt.Project.Unknown, []string{"peer-id:" + stalled}) {
+		t.Errorf("unknown = %v, want the stalled receiver alone", receipt.Project.Unknown)
+	}
+	if got := sortedReceiptRefs(receipt.Project.Delivered, func(d appwire.SessionProjectDelivered) string { return d.Ref }); !slices.Equal(got, []string{"peer-id:" + later}) {
+		t.Errorf("delivered = %v, want the receiver after the stalled one", got)
+	}
+}
+
+// Two routes are one hub only when both prove the same instance: two names for
+// one hub deliver to each of its sessions once, while two hubs that report one
+// ID with different verified keys are each asked and each deliver once.
+func TestProjectMessageAsksEachProvenHubOnce(t *testing.T) {
+	t.Parallel()
+	const sharedID = "shared-id"
+	newController := func(t *testing.T) *sessionOperations {
+		t.Helper()
+		callerDir := t.TempDir()
+		return newProjectHub(t, callerDir, map[string]string{callerDir: projectRepository})
+	}
+	receiverRef := func(name string, r *projectReceiver) string { return name + ":" + r.id() }
+
+	t.Run("two names for one hub", func(t *testing.T) {
+		t.Parallel()
+		o := newController(t)
+		onHost := startProjectReceiver(t)
+		host := newProjectHub(t, t.TempDir(), map[string]string{onHost.dir(): projectRepository}, onHost)
+		upstream := hostPeerServer(t, host, sharedID)
+		first := dialController(t, o, o.hubID, "alpha", "", upstream)
+		second := dialController(t, o, o.hubID, "beta", "", upstream)
+		if first.PeerHubKey() == "" || first.PeerHubKey() != second.PeerHubKey() {
+			t.Fatalf("the two names proved keys %q and %q, want one verified key", first.PeerHubKey(), second.PeerHubKey())
+		}
+
+		receipt := projectReceipt(t, o, "m1", "The build is red on main.")
+
+		if got := sortedReceiptRefs(receipt.Delivered, func(d appwire.SessionProjectDelivered) string { return d.Ref }); len(got) != 1 {
+			t.Errorf("delivered %v, want the host's one session once", got)
+		}
+		if onHost.arrived != 1 {
+			t.Errorf("the host's session took %d deliveries, want one", onHost.arrived)
+		}
+	})
+
+	t.Run("one ID, two hubs", func(t *testing.T) {
+		t.Parallel()
+		o := newController(t)
+		first, second := startProjectReceiver(t), startProjectReceiver(t)
+		hostA := newProjectHub(t, t.TempDir(), map[string]string{first.dir(): projectRepository}, first)
+		hostB := newProjectHub(t, t.TempDir(), map[string]string{second.dir(): projectRepository}, second)
+		upstreamA, upstreamB := hostPeerServer(t, hostA, sharedID), hostPeerServer(t, hostB, sharedID)
+		alpha := dialController(t, o, o.hubID, "alpha", "", upstreamA)
+		beta := dialController(t, o, o.hubID, "beta", "", upstreamB)
+		if alpha.PeerHubKey() == "" || beta.PeerHubKey() == "" || alpha.PeerHubKey() == beta.PeerHubKey() {
+			t.Fatalf("the two hubs proved keys %q and %q, want two different verified keys", alpha.PeerHubKey(), beta.PeerHubKey())
+		}
+
+		receipt := projectReceipt(t, o, "m1", "The build is red on main.")
+
+		want := []string{receiverRef("alpha", first), receiverRef("beta", second)}
+		slices.Sort(want)
+		if got := sortedReceiptRefs(receipt.Delivered, func(d appwire.SessionProjectDelivered) string { return d.Ref }); !slices.Equal(got, want) {
+			t.Errorf("delivered %v, want each hub's session once: %v", got, want)
+		}
+		if first.arrived != 1 || second.arrived != 1 {
+			t.Errorf("the hubs' sessions took %d and %d deliveries, want one each", first.arrived, second.arrived)
+		}
+	})
+}
+
 // A receiver the first send ran out of time before trying is reported not
 // delivered, and a retry by ID reaches it: it receives the message once, the
 // receiver whose delivery was unsettled is attempted once more, and every

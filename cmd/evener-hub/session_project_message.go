@@ -158,10 +158,12 @@ type projectSend struct {
 	unreachable  []appwire.SessionProjectUnreachable
 }
 
-// askedHubs lists the connected hubs the send asks for receivers, one per hub
-// ID, so two configured names that reach one hub ask it once. A directory send
-// asks none: its project is the caller's directory on this hub. A hub that
-// has not reported its ID is kept apart by name.
+// askedHubs lists the connected hubs the send asks for receivers. Two routes
+// are one hub only when both prove the same instance, a reported ID and a
+// verified instance key, so two configured names that reach one hub ask it
+// once. Copied hub state can give two hubs one ID, so routes with different
+// or unverified keys are each asked. A hub that has not reported its ID is
+// kept apart by name.
 func (s *projectSend) askedHubs() []peerHub {
 	if s.scope.Repository == "" {
 		return nil
@@ -169,9 +171,9 @@ func (s *projectSend) askedHubs() []peerHub {
 	var hubs []peerHub
 	seen := map[string]bool{}
 	for _, hub := range s.o.peerHubs() {
-		key := hub.hubID
-		if key == "" {
-			key = "source:" + hub.source
+		key := "source:" + hub.source
+		if hub.hubID != "" && hub.peerKey != "" {
+			key = "hub:" + hub.hubID + "\x00" + hub.peerKey
 		}
 		if seen[key] {
 			continue
@@ -302,9 +304,12 @@ func (s *projectSend) replay(record projectSendRecord) {
 // same ID for one delivery. A delivery that could not be derived reached
 // nothing, so it is a refusal and not an unknown outcome; one whose turn
 // never came inside the send's budget also reached nothing, and a retry
-// attempts it. unsettled says an earlier attempt of this delivery ended
-// unknown: the first attempt may have delivered, so a refusal of this one
-// leaves the outcome unknown and only an acceptance settles it.
+// attempts it. Every delivery waits no longer than a roster page: a receiver
+// that has not answered by then is recorded unknown under its delivery ID,
+// which a retry attempts again, and the receivers after it are still tried.
+// unsettled says an earlier attempt of this delivery ended unknown: the first
+// attempt may have delivered, so a refusal of this one leaves the outcome
+// unknown and only an acceptance settles it.
 func (s *projectSend) deliver(d projectDelivery, unsettled bool) {
 	var delivery appwire.SessionMessageDelivery
 	reason, unknown, untried := "", false, false
@@ -316,10 +321,12 @@ func (s *projectSend) deliver(d projectDelivery, unsettled bool) {
 		untried = true
 	default:
 		var response appwire.SessionMessageResponse
-		response, err = s.send(d, appwire.SessionMessageRequest{
+		ctx, cancel := context.WithTimeout(s.ctx, peerHubListTimeout)
+		response, err = s.send(ctx, d, appwire.SessionMessageRequest{
 			Ref: d.ownRef, ClientMutationID: id, Text: s.message.Text, Provenance: s.message.Provenance,
 			ProjectDelivery: true, InstanceID: d.instance,
 		})
+		cancel()
 		switch {
 		case err == nil:
 			delivery = response.Delivery
@@ -352,14 +359,14 @@ func (s *projectSend) refuse(d projectDelivery, reason string) {
 	s.notDelivered = append(s.notDelivered, appwire.SessionProjectNotDelivered{Ref: d.ref, Reason: reason})
 }
 
-// send takes one delivery to its receiver: this hub delivers to its own
-// session, and a session of another hub goes to that hub over the bridge.
-func (s *projectSend) send(d projectDelivery, delivery appwire.SessionMessageRequest) (appwire.SessionMessageResponse, error) {
+// send takes one delivery to its receiver under ctx: this hub delivers to its
+// own session, and a session of another hub goes to that hub over the bridge.
+func (s *projectSend) send(ctx context.Context, d projectDelivery, delivery appwire.SessionMessageRequest) (appwire.SessionMessageResponse, error) {
 	ref, err := appwire.ParseRef(d.ref)
 	if err == nil && ref.SourceID != appwire.LocalSourceID {
-		return s.o.messageAcross(s.ctx, ref, s.sender, delivery)
+		return s.o.messageAcross(ctx, ref, s.sender, delivery)
 	}
-	return s.o.deliverMessage(s.ctx, s.sender, delivery)
+	return s.o.deliverMessage(ctx, s.sender, delivery)
 }
 
 // projectRefusalReason is the receipt's reason for a receiver that refused

@@ -351,7 +351,11 @@ with no text sends the recorded text, and one with different text is refused.
 A repository send lists its receivers from the sender's hub's own roster and
 from every connected hub, which answers with its own sessions of that
 repository; the hubs are asked in parallel and each roster is read to the
-end of its cursor. A host that cannot be reached or refuses the roster read
+end of its cursor. Two routes that prove the same hub, by a shared ID and a
+verified instance key, are asked once; two hubs reporting one ID are each
+asked. Each delivery waits no longer than a roster page: a receiver that has
+not answered by then is reported unknown and the send continues with the
+receivers after it. A host that cannot be reached or refuses the roster read
 is named in `unreachable` with the reason, and a host running an Evener too
 old to answer it is named as such in place of the error it answered; the send
 continues to the other hosts. A host whose hub answers the roster but predates

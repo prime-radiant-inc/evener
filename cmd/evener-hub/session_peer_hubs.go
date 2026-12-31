@@ -135,8 +135,12 @@ type peerHub struct {
 	// hubID is the hub's own durable ID as it reported it on this connection.
 	// A delivery is keyed by that ID, never by source, so two names for one
 	// hub key a delivery alike.
-	hubID  string
-	invoke func(context.Context, appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error)
+	hubID string
+	// peerKey is the hub's verified instance public key, empty when this
+	// connection proved none. An ID alone does not prove two routes reach one
+	// hub, since copied hub state shares it.
+	peerKey string
+	invoke  func(context.Context, appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error)
 }
 
 func (o *sessionOperations) isSelfHost(remote *appsource.RemoteHubSource) bool {
@@ -208,7 +212,7 @@ func (o *sessionOperations) coalescedHostName(peerID, controllerKey string) (str
 func (o *sessionOperations) peerHubs() []peerHub {
 	var hubs []peerHub
 	for _, host := range o.hosts() {
-		hubs = append(hubs, peerHub{source: host.ID(), hubID: host.PeerHubID(), invoke: host.InvokePeer})
+		hubs = append(hubs, peerHub{source: host.ID(), hubID: host.PeerHubID(), peerKey: host.PeerHubKey(), invoke: host.InvokePeer})
 	}
 	attached := o.attachedHostIdentities()
 	for id, bridge := range o.controllers.live() {
@@ -218,7 +222,7 @@ func (o *sessionOperations) peerHubs() []peerHub {
 		if o.isConfiguredHostName(id) {
 			continue
 		}
-		hubs = append(hubs, peerHub{source: id, hubID: id, invoke: bridge.client.Invoke})
+		hubs = append(hubs, peerHub{source: id, hubID: id, peerKey: bridge.peerKey, invoke: bridge.client.Invoke})
 	}
 	slices.SortFunc(hubs, func(a, b peerHub) int { return strings.Compare(a.source, b.source) })
 	return hubs
