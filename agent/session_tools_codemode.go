@@ -118,21 +118,15 @@ func resolveCodeWorkerHostFacts(cfg SessionConfig, env execenv.ExecutionEnvironm
 	return probeSandboxHostForEnv(env), true
 }
 
-// resolveCodeWorkerPool resolves the shared root-tree code worker pool for a
-// session and reports whether this session owns pool-wide teardown.
+// resolveCodeWorkerPoolWithFacts resolves the shared root-tree code worker pool
+// for a session and reports whether this session owns pool-wide teardown.
 //
 // When cfg.CodeMode is enabled and cfg.CodeWorkerCommand is configured (and no
 // pool was supplied or inherited), it wires a real SpawnFn wrapped in
 // sandbox.NewCodeWorkerWrapper over execenv.PipeArgvExecutor with a scrubbed
 // environment and build identity. When CodeWorkerCommand is empty in library or
 // test usage without an injected pool SpawnFn, SpawnFn stays nil so run_code is
-// omitted rather than launching the host embedding binary.
-func resolveCodeWorkerPool(cfg SessionConfig, env execenv.ExecutionEnvironment) (pool *codemode.WorkerPool, owns bool) {
-	pool, owns, _ = resolveCodeWorkerPoolWithFacts(cfg, env, nil)
-	return pool, owns
-}
-
-// resolveCodeWorkerPoolWithFacts is resolveCodeWorkerPool that reuses full
+// omitted rather than launching the host embedding binary. It reuses full
 // pre-probed HostFacts when supplied and returns full probed facts (never a
 // partial policy projection) so the session can seed sandboxHostFactsForEnv.
 func resolveCodeWorkerPoolWithFacts(cfg SessionConfig, env execenv.ExecutionEnvironment, preProbed *sandbox.HostFacts) (pool *codemode.WorkerPool, owns bool, fullFacts *sandbox.HostFacts) {

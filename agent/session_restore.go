@@ -9,7 +9,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"primeradiant.com/evener/agent/envctx"
@@ -643,27 +642,6 @@ func buildRestoredSessionConfig(meta *schema.SessionMeta, restoreCfg *RestoreSes
 	return cfg, savedModelFallbacks, nil
 }
 
-type staticSandboxProber struct {
-	facts sandbox.HostFacts
-}
-
-func (p staticSandboxProber) Probe() sandbox.HostFacts { return p.facts }
-
-type memoizedSandboxProber struct {
-	once   sync.Once
-	prober sandbox.Prober
-	facts  sandbox.HostFacts
-	probed bool
-}
-
-func (p *memoizedSandboxProber) Probe() sandbox.HostFacts {
-	p.once.Do(func() {
-		p.facts = p.prober.Probe()
-		p.probed = true
-	})
-	return p.facts
-}
-
 func loadRestoredClientMutationStore(cfg *SessionConfig, meta *schema.SessionMeta) (*mutationstore.Store, error) {
 	clientMutations, err := newClientMutationStore(cfg.StateDir, meta.ID)
 	if err != nil {
@@ -710,26 +688,10 @@ func prepareRestoredSessionState(cfg *SessionConfig, env execenv.ExecutionEnviro
 	// box. An off/empty mode skips the probe and restores byte-identically.
 	var probedHostFacts *sandbox.HostFacts
 	if !restoreCfg.sandboxProvisioned {
-		provisionCfg := *cfg
-		var memo *memoizedSandboxProber
-		if !sandbox.ModeIsOff(cfg.Sandbox) {
-			if le, ok := env.(*execenv.LocalExecutionEnvironment); ok {
-				var base sandbox.Prober = sandbox.RealProber{CommandPATH: le.LoginPATH}
-				if cfg.testOnly.sandboxProber != nil {
-					base = cfg.testOnly.sandboxProber
-				} else if facts, ok := probedSandboxHostFacts(cfg.LifetimeContext); ok {
-					base = staticSandboxProber{facts: facts}
-				}
-				memo = &memoizedSandboxProber{prober: base}
-				provisionCfg.testOnly.sandboxProber = memo
-			}
-		}
-		if err := provisionRestoredSandbox(provisionCfg, env); err != nil {
+		var err error
+		probedHostFacts, err = provisionRestoredSandbox(*cfg, env)
+		if err != nil {
 			return nil, err
-		}
-		if memo != nil && memo.probed {
-			facts := memo.facts
-			probedHostFacts = &facts
 		}
 	}
 	if err := env.Initialize(); err != nil {

@@ -29,6 +29,7 @@ import (
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/schema/schematest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testswap"
 	"primeradiant.com/evener/internal/testwait"
@@ -2039,9 +2040,9 @@ func TestCodeMode_ResolveCodeWorkerPoolReusesEnforcedSandboxFacts(t *testing.T) 
 			CodeWorkerCommand: []string{exePath, "_code-worker"},
 		}
 		env := makeEnforcedEnv(t, bwrapFacts)
-		pool, owns := resolveCodeWorkerPool(cfg, env)
+		pool, owns, _ := resolveCodeWorkerPoolWithFacts(cfg, env, nil)
 		if pool == nil || !owns || !pool.HasSpawnFn() {
-			t.Fatalf("resolveCodeWorkerPool = (pool=%v owns=%v hasSpawn=%v), want owned pool with SpawnFn", pool, owns, pool != nil && pool.HasSpawnFn())
+			t.Fatalf("resolveCodeWorkerPoolWithFacts = (pool=%v owns=%v hasSpawn=%v), want owned pool with SpawnFn", pool, owns, pool != nil && pool.HasSpawnFn())
 		}
 		assertWrappedBackend(t, cfg, env, bwrapFacts.BwrapPath)
 		if probes != 0 {
@@ -2060,9 +2061,9 @@ func TestCodeMode_ResolveCodeWorkerPoolReusesEnforcedSandboxFacts(t *testing.T) 
 			CodeWorkerCommand: []string{exePath, "_code-worker"},
 		}
 		env := makeEnforcedEnv(t, seatbeltFacts)
-		pool, owns := resolveCodeWorkerPool(cfg, env)
+		pool, owns, _ := resolveCodeWorkerPoolWithFacts(cfg, env, nil)
 		if pool == nil || !owns || !pool.HasSpawnFn() {
-			t.Fatalf("resolveCodeWorkerPool = (pool=%v owns=%v hasSpawn=%v), want owned pool with SpawnFn", pool, owns, pool != nil && pool.HasSpawnFn())
+			t.Fatalf("resolveCodeWorkerPoolWithFacts = (pool=%v owns=%v hasSpawn=%v), want owned pool with SpawnFn", pool, owns, pool != nil && pool.HasSpawnFn())
 		}
 		assertWrappedBackend(t, cfg, env, seatbeltFacts.SandboxExecPath)
 		if probes != 0 {
@@ -2086,9 +2087,9 @@ func TestCodeMode_ResolveCodeWorkerPoolReusesEnforcedSandboxFacts(t *testing.T) 
 			CodeWorkerCommand: []string{exePath, "_code-worker"},
 			testOnly:          testConfig{sandboxProber: custom},
 		}
-		pool, owns := resolveCodeWorkerPool(cfg, makeEnforcedEnv(t, bwrapFacts))
+		pool, owns, _ := resolveCodeWorkerPoolWithFacts(cfg, makeEnforcedEnv(t, bwrapFacts), nil)
 		if pool == nil || !owns || !pool.HasSpawnFn() {
-			t.Fatalf("resolveCodeWorkerPool = (pool=%v owns=%v), want owned pool with SpawnFn", pool, owns)
+			t.Fatalf("resolveCodeWorkerPoolWithFacts = (pool=%v owns=%v), want owned pool with SpawnFn", pool, owns)
 		}
 		if customProbes != 1 || defaultProbes != 0 {
 			t.Fatalf("probes = (custom=%d default=%d), want (1, 0)", customProbes, defaultProbes)
@@ -2103,12 +2104,12 @@ func TestCodeMode_ResolveCodeWorkerPoolReusesEnforcedSandboxFacts(t *testing.T) 
 		})
 		env := execenv.NewLocalExecutionEnvironment(t.TempDir())
 		t.Cleanup(env.Cleanup)
-		pool, owns := resolveCodeWorkerPool(SessionConfig{
+		pool, owns, _ := resolveCodeWorkerPoolWithFacts(SessionConfig{
 			CodeMode:          true,
 			CodeWorkerCommand: []string{exePath, "_code-worker"},
-		}, env)
+		}, env, nil)
 		if pool == nil || !owns || !pool.HasSpawnFn() {
-			t.Fatalf("resolveCodeWorkerPool = (pool=%v owns=%v), want owned pool with SpawnFn", pool, owns)
+			t.Fatalf("resolveCodeWorkerPoolWithFacts = (pool=%v owns=%v), want owned pool with SpawnFn", pool, owns)
 		}
 		if probes != 1 {
 			t.Fatalf("probeCodeWorkerHost called %d times for unsandboxed env, want 1", probes)
@@ -2123,8 +2124,8 @@ func TestCodeMode_ResolveCodeWorkerPoolReusesEnforcedSandboxFacts(t *testing.T) 
 		})
 		env := execenv.NewLocalExecutionEnvironment(t.TempDir())
 		t.Cleanup(env.Cleanup)
-		resolveCodeWorkerPool(SessionConfig{CodeMode: false, CodeWorkerCommand: []string{exePath, "_code-worker"}}, env)
-		resolveCodeWorkerPool(SessionConfig{CodeMode: true}, env)
+		resolveCodeWorkerPoolWithFacts(SessionConfig{CodeMode: false, CodeWorkerCommand: []string{exePath, "_code-worker"}}, env, nil)
+		resolveCodeWorkerPoolWithFacts(SessionConfig{CodeMode: true}, env, nil)
 		if probes != 0 {
 			t.Fatalf("probeCodeWorkerHost called %d times when disabled or missing command, want 0", probes)
 		}
@@ -2142,12 +2143,12 @@ func TestCodeMode_ResolveCodeWorkerPoolReusesEnforcedSandboxFacts(t *testing.T) 
 			Mode:    sandbox.ModeReadOnly,
 			Backend: sandbox.BackendBwrap,
 		}
-		pool, owns := resolveCodeWorkerPool(SessionConfig{
+		pool, owns, _ := resolveCodeWorkerPoolWithFacts(SessionConfig{
 			CodeMode:          true,
 			CodeWorkerCommand: []string{exePath, "_code-worker"},
-		}, env)
+		}, env, nil)
 		if pool == nil || !owns || !pool.HasSpawnFn() {
-			t.Fatalf("resolveCodeWorkerPool = (pool=%v owns=%v), want owned pool with SpawnFn", pool, owns)
+			t.Fatalf("resolveCodeWorkerPoolWithFacts = (pool=%v owns=%v), want owned pool with SpawnFn", pool, owns)
 		}
 		if probes != 1 {
 			t.Fatalf("probeCodeWorkerHost called %d times for binary-less policy, want 1", probes)
@@ -2166,12 +2167,12 @@ func TestCodeMode_ResolveCodeWorkerPoolReusesEnforcedSandboxFacts(t *testing.T) 
 			BwrapPath:    "/usr/bin/bwrap",
 			BwrapRecheck: sandbox.NewBackendRecheck(func() sandbox.CheckOutcome { return sandbox.CheckFailed }),
 		}
-		pool, owns := resolveCodeWorkerPool(SessionConfig{
+		pool, owns, _ := resolveCodeWorkerPoolWithFacts(SessionConfig{
 			CodeMode:          true,
 			CodeWorkerCommand: []string{exePath, "_code-worker"},
-		}, makeEnforcedEnv(t, unconfirmedFacts))
+		}, makeEnforcedEnv(t, unconfirmedFacts), nil)
 		if pool == nil || !owns || !pool.HasSpawnFn() {
-			t.Fatalf("resolveCodeWorkerPool = (pool=%v owns=%v), want owned pool with SpawnFn", pool, owns)
+			t.Fatalf("resolveCodeWorkerPoolWithFacts = (pool=%v owns=%v), want owned pool with SpawnFn", pool, owns)
 		}
 		if probes != 1 {
 			t.Fatalf("probeCodeWorkerHost called %d times for unconfirmed bwrap policy, want 1", probes)
@@ -2246,8 +2247,9 @@ func TestCodeModeSandboxProbeReuse(t *testing.T) {
 		if got.Home != home || len(got.DeveloperToolRoots) != 1 || got.DeveloperToolRoots[0] != "/opt/dev-tools" {
 			t.Fatalf("sandboxHostFactsForEnv lost full facts: %+v", got)
 		}
-		if got.SessionStateDir != stateDir || got.EvenerRunDir != runDir {
-			t.Fatalf("session dirs = (state=%q run=%q), want (%q, %q)", got.SessionStateDir, got.EvenerRunDir, stateDir, runDir)
+		wantStateDir := schematest.ResolvedPath(t, stateDir)
+		if got.SessionStateDir != wantStateDir || got.EvenerRunDir != runDir {
+			t.Fatalf("session dirs = (state=%q run=%q), want (%q, %q)", got.SessionStateDir, got.EvenerRunDir, wantStateDir, runDir)
 		}
 	})
 
@@ -2280,8 +2282,9 @@ func TestCodeModeSandboxProbeReuse(t *testing.T) {
 			t.Fatalf("probeCodeWorkerHost called %d times with pre-probed facts, want 0", probes)
 		}
 		got := sess.sandboxHostFactsForEnv(env)
-		if got.Home != home || got.SessionStateDir != stateDir || got.EvenerRunDir != runDir {
-			t.Fatalf("sandboxHostFactsForEnv = %+v, want home=%q state=%q run=%q", got, home, stateDir, runDir)
+		wantStateDir := schematest.ResolvedPath(t, stateDir)
+		if got.Home != home || got.SessionStateDir != wantStateDir || got.EvenerRunDir != runDir {
+			t.Fatalf("sandboxHostFactsForEnv = %+v, want home=%q state=%q run=%q", got, home, wantStateDir, runDir)
 		}
 	})
 
@@ -2397,8 +2400,9 @@ func TestCodeModeSandboxProbeReuse(t *testing.T) {
 		if got.Home != home || len(got.DeveloperToolRoots) != 1 || got.DeveloperToolRoots[0] != "/opt/dev-tools" {
 			t.Fatalf("sandboxHostFactsForEnv lost full facts on resume: %+v", got)
 		}
-		if got.SessionStateDir != stateDir || got.EvenerRunDir != runDir {
-			t.Fatalf("session dirs = (state=%q run=%q), want (%q, %q)", got.SessionStateDir, got.EvenerRunDir, stateDir, runDir)
+		wantStateDir := schematest.ResolvedPath(t, stateDir)
+		if got.SessionStateDir != wantStateDir || got.EvenerRunDir != runDir {
+			t.Fatalf("session dirs = (state=%q run=%q), want (%q, %q)", got.SessionStateDir, got.EvenerRunDir, wantStateDir, runDir)
 		}
 	})
 
