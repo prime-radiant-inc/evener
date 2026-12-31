@@ -20,6 +20,8 @@ evener --code-mode --model provider/model 'Audit every Go package for unchecked 
 
 The code can call a model and start delegates itself, and those calls cost money too.
 
+`llm.map` sends each prompt itself: return a prompt string or an options object with `prompt`. Calling `llm.query` directly in a builder throws before dispatch. After an `await` that guard does not apply, so calling `llm.query` there can still double the work.
+
 ## What you'll see
 
 In the browser, each `run_code` call shows as a code cell with the JavaScript source, the tools, model calls and delegates it ran, timings and output. On iPhone it looks like other tool results.
