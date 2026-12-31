@@ -262,7 +262,11 @@ func openOutputFsWithSync(fs afero.Fs, path string, capBytes int64, disableSync 
 		cleanupCreated()
 		return nil, err
 	}
-	if err := o.persistMetaLocked(); err != nil {
+	// pruneLocked already commits and dir-syncs the final sidecar (and marks
+	// synced) when it compacts; refreshVisibleLocked does not change the
+	// serialized metadata after compaction, so flushLocked skips a second
+	// redundant write/fsync/dir-sync barrier on oversized reopen.
+	if err := o.flushLocked(); err != nil {
 		cleanupCreated()
 		return nil, err
 	}

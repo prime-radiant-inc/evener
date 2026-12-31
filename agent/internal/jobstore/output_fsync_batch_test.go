@@ -176,3 +176,50 @@ func TestOutputMetaDirectoryBarrierOnlyOnTheCreatingWrite(t *testing.T) {
 		t.Fatalf("appends paid %d directory fsyncs, want none: only a barrier commits the rename", census.dir-1)
 	}
 }
+
+// Reopening an oversized unpruned file compacts it inside openOutputFsWithSync.
+// Compaction already writes, fsyncs, renames, and dir-syncs the final sidecar
+// (and removes and dir-syncs the pending journal), so open must not pay a
+// second redundant metadata fsync and directory barrier afterwards.
+func TestOutputOpenOversizedCompactsWithOneFinalMetadataBarrier(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "job.log")
+	seed := bytes.Repeat([]byte("z"), 40)
+	if err := os.WriteFile(path, seed, 0o644); err != nil {
+		t.Fatalf("seed oversized output: %v", err)
+	}
+	census := &outputSyncCensus{Fs: afero.NewOsFs(), outputPath: path, metaPath: outputMetaPath(path)}
+	store, err := openOutputFs(census, path, 16)
+	if err != nil {
+		t.Fatalf("open oversized output: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close: %v", err)
+		}
+	})
+	// Expected fsyncs for a compacting open:
+	//   output: 1 (old log before pending journal)
+	//   meta:   1 (final sidecar tmp; pending journal and tmp log count in default)
+	//   dir:    4 (pending journal rename, compacted log rename, final sidecar rename,
+	//              pending journal removal) + 1 (pending journal tmp) + 1 (compacted log tmp) = 6 default
+	if census.meta != 1 {
+		t.Fatalf("compacting open paid %d final metadata fsyncs, want 1", census.meta)
+	}
+	if census.output != 1 {
+		t.Fatalf("compacting open paid %d output log fsyncs, want 1", census.output)
+	}
+	if census.dir != 6 {
+		t.Fatalf("compacting open paid %d pending/rewrite/dir fsyncs, want 6", census.dir)
+	}
+	if _, err := os.Stat(outputPendingMetaPath(outputMetaPath(path))); !os.IsNotExist(err) {
+		t.Fatalf("pending journal remained after compacting open: %v", err)
+	}
+	meta, ok, err := readOutputMeta(afero.NewOsFs(), outputMetaPath(path))
+	if err != nil || !ok {
+		t.Fatalf("read metadata after compacting open: ok=%v err=%v", ok, err)
+	}
+	if meta.TotalBytes != int64(len(seed)) || meta.RetainedStart != int64(len(seed)-16) {
+		t.Fatalf("metadata after compacting open = total %d retainedStart %d, want %d/%d",
+			meta.TotalBytes, meta.RetainedStart, len(seed), len(seed)-16)
+	}
+}
