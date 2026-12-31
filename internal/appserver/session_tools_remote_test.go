@@ -3,6 +3,7 @@ package appserver
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -200,39 +201,51 @@ func (signingPeerOwner) VerifyPeerProof(challenge, selfHubID, selfPublicKey, pee
 }
 
 // A dialing hub names itself in identify, and the hub it dialed keeps that
-// name on the connection: the signed confirmation carries the name too, and a
+// name on the connection, cleaned and bounded the way a dialing hub bounds
+// the name it sends: the signed confirmation carries the name too, and a
 // later identify from the same hub that omits it changes nothing.
 func TestIdentifyStoresDialerHubName(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	server := NewServer(ServerConfig{Features: appwire.FeatureSet{SessionTools: true}})
-	var identifies []appwire.SessionToolsPeerParams
-	HandleTyped(server.Router(), appwire.MethodHubSessionToolsIdentify, func(ctx context.Context, params appwire.SessionToolsPeerParams) (appwire.SessionToolsPeerResponse, error) {
-		identifies = append(identifies, params)
-		return appwire.SessionToolsPeerResponse{HubID: "hub-server", PeerKey: "host-key", Challenge: "host-challenge", Proof: "host-proof"}, IdentifySessionToolsPeer(ctx, params.HubID, params.HubName)
-	})
-	client := appwire.NewClient(dialRawAppWire(t, serveWebSocketHTTP(t, server)))
-	t.Cleanup(func() { _ = client.Close() })
-	client.SetSessionTools(appwire.SessionBinding{HubID: "hub-peer", BindingID: "hub-peer"}, &signingPeerOwner{})
-	client.Start(ctx)
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := client.IdentifySessionToolsPeer(ctx, appwire.SessionToolsPeerParams{HubID: "hub-peer", HubName: "magic-kingdom"}); err != nil {
-		t.Fatal(err)
-	}
-	peerCtx := context.WithValue(ctx, connectionContextKey{}, registeredConnection(t, server))
-	if got := SessionToolsPeerName(peerCtx); got != "magic-kingdom" {
-		t.Fatalf("after the signed exchange the peer name is %q", got)
-	}
-	if len(identifies) != 2 || identifies[1].Proof == "" || identifies[1].HubName != "magic-kingdom" {
-		t.Fatalf("identify requests = %+v, want a signed confirmation that carries the name", identifies)
-	}
-	var confirmed appwire.SessionToolsPeerResponse
-	if err := client.Request(ctx, appwire.MethodHubSessionToolsIdentify, appwire.SessionToolsPeerParams{HubID: "hub-peer"}, &confirmed); err != nil {
-		t.Fatal(err)
-	}
-	if got := SessionToolsPeerName(peerCtx); got != "magic-kingdom" {
-		t.Fatalf("an identify without a name changed the peer name to %q", got)
+	for _, tc := range []struct {
+		name, sent, stored string
+	}{
+		{"a name is kept as sent", "magic-kingdom", "magic-kingdom"},
+		{"an oversized name is cut to the hub name bound", strings.Repeat("é", 200), strings.Repeat("é", appwire.HubNameRunes)},
+		{"control characters are dropped", " At\x1b\ntic\x00 ", "Attic"},
+		{"a name of only control characters records none", "\x01\x02", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			server := NewServer(ServerConfig{Features: appwire.FeatureSet{SessionTools: true}})
+			var identifies []appwire.SessionToolsPeerParams
+			HandleTyped(server.Router(), appwire.MethodHubSessionToolsIdentify, func(ctx context.Context, params appwire.SessionToolsPeerParams) (appwire.SessionToolsPeerResponse, error) {
+				identifies = append(identifies, params)
+				return appwire.SessionToolsPeerResponse{HubID: "hub-server", PeerKey: "host-key", Challenge: "host-challenge", Proof: "host-proof"}, IdentifySessionToolsPeer(ctx, params.HubID, params.HubName)
+			})
+			client := appwire.NewClient(dialRawAppWire(t, serveWebSocketHTTP(t, server)))
+			t.Cleanup(func() { _ = client.Close() })
+			client.SetSessionTools(appwire.SessionBinding{HubID: "hub-peer", BindingID: "hub-peer"}, &signingPeerOwner{})
+			client.Start(ctx)
+			if _, err := client.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.IdentifySessionToolsPeer(ctx, appwire.SessionToolsPeerParams{HubID: "hub-peer", HubName: tc.sent}); err != nil {
+				t.Fatal(err)
+			}
+			peerCtx := context.WithValue(ctx, connectionContextKey{}, registeredConnection(t, server))
+			if got := SessionToolsPeerName(peerCtx); got != tc.stored {
+				t.Fatalf("after the signed exchange the peer name is %q, want %q", got, tc.stored)
+			}
+			if len(identifies) != 2 || identifies[1].Proof == "" || identifies[1].HubName != tc.sent {
+				t.Fatalf("identify requests = %+v, want a signed confirmation that carries the name", identifies)
+			}
+			var confirmed appwire.SessionToolsPeerResponse
+			if err := client.Request(ctx, appwire.MethodHubSessionToolsIdentify, appwire.SessionToolsPeerParams{HubID: "hub-peer"}, &confirmed); err != nil {
+				t.Fatal(err)
+			}
+			if got := SessionToolsPeerName(peerCtx); got != tc.stored {
+				t.Fatalf("an identify without a name changed the peer name to %q", got)
+			}
+		})
 	}
 }

@@ -205,6 +205,16 @@ func TestPeersRowsFromAConnectedHubCarryProjectFacts(t *testing.T) {
 	if page.Scope == nil || page.Scope.Repository != "repo-own" {
 		t.Fatalf("scope = %+v, want the caller's repository beside a connected hub's rows", page.Scope)
 	}
+	// The host's own page over the bridge carries no scope: the caller's
+	// project is named by the hub that was asked.
+	bridge, ok := controller.peerHubNamed("alpha")
+	if !ok {
+		t.Fatal("the controller has no bridge to the host")
+	}
+	answer, err := bridge.invoke(t.Context(), appwire.SessionOperationRequest{Peers: &appwire.SessionPeersRequest{Source: "alpha"}})
+	if err != nil || answer.Peers == nil || answer.Peers.Scope != nil {
+		t.Fatalf("the host's page over the bridge = %+v, %v, want one with no scope", answer.Peers, err)
+	}
 	for _, row := range page.Peers {
 		if row.Ref != "alpha:remote" {
 			continue

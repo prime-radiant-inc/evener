@@ -18,10 +18,11 @@ const sessionToolsAuthorityConflict = "runtime binding and identified peer canno
 
 // IdentifySessionToolsPeer records an honest cooperating peer's persisted ID
 // and display name only on this initialized authenticated connection. A name
-// the peer sends is recorded; an identify that omits it keeps the name already
-// recorded on this connection. The caller must first verify bridge origin and
-// negotiated support. A token alone authenticates access, not the particular
-// hub named by this nonsecret ID.
+// the peer sends is cleaned and bounded like the name a dialing hub gives
+// itself before it is recorded; an identify that leaves no name to record
+// keeps the name already recorded on this connection. The caller must first
+// verify bridge origin and negotiated support. A token alone authenticates
+// access, not the particular hub named by this nonsecret ID.
 func IdentifySessionToolsPeer(ctx context.Context, id, name string) error {
 	c, ok := ctx.Value(connectionContextKey{}).(*Connection)
 	if !ok || !c.isInitialized() {
@@ -30,6 +31,8 @@ func IdentifySessionToolsPeer(ctx context.Context, id, name string) error {
 	if strings.TrimSpace(id) == "" {
 		return appwire.InvalidParams("hub identity is required")
 	}
+	// Every store below takes the name as it is kept, never as it arrived.
+	name = appwire.CleanHubName(name)
 	if SessionToolsPeerID(ctx) == id {
 		c.setPeerHubName(name)
 		return nil

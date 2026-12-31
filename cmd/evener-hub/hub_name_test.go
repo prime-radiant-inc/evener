@@ -32,8 +32,8 @@ func TestHubDisplayName(t *testing.T) {
 		}
 	}
 	got := hubDisplayName(long, "studio")
-	if utf8.RuneCountInString(got) != hubNameRunes || !strings.HasPrefix(long, got) {
-		t.Errorf("a long name was not cut to %d runes: %d", hubNameRunes, utf8.RuneCountInString(got))
+	if utf8.RuneCountInString(got) != appwire.HubNameRunes || !strings.HasPrefix(long, got) {
+		t.Errorf("a long name was not cut to %d runes: %d", appwire.HubNameRunes, utf8.RuneCountInString(got))
 	}
 }
 
