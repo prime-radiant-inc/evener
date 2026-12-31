@@ -55,7 +55,10 @@ publications. A genuine end is reported one attention tick later; a Clear
 replacement retaining the same workspace ref is not reported as an end,
 including when it leaves a one-tick gap. A changed session instance is reported
 as `new`, locally or remotely, including on an ordinary reconnect after Clear.
-First registration and resync recovery still deliver an explicit empty initial
+An unpublished broker holds a subscriber's initial snapshot until its first
+publication, so a reconnect before any published view compares that first view
+with the prior baseline instead of announcing an empty roster. First
+registration and resync recovery still deliver an explicit empty initial
 snapshot when the Manager is the only top-level session. Unchanged ordinary
 rebinds stay quiet.
 
