@@ -17,7 +17,7 @@ func TestWriteProofKeepsEachMutationOnOneTableRow(t *testing.T) {
 	WriteProof(&b, CoverageDiff{}, []MutationResult{{
 		Name: "alt", File: "a.go", Old: "a || b", New: "a && b", Run: "^(TestA|TestB)$",
 		Outcome: OutcomeCaught,
-		Failed:  []string{"TestA"},
+		Failed:  []string{"TestA", "TestA/job:<id>", "TestA/a|b"},
 	}}, func(s string) string { return s })
 
 	var header, rows []string
@@ -33,5 +33,8 @@ func TestWriteProofKeepsEachMutationOnOneTableRow(t *testing.T) {
 	}
 	if got, want := unescapedPipes(rows[0]), unescapedPipes(header[0]); got != want {
 		t.Fatalf("row has %d cell separators, header %d:\n%s", got, want, b.String())
+	}
+	if !strings.Contains(rows[0], "TestA/job:&lt;id&gt;") {
+		t.Fatalf("subtest name must survive Markdown rendering: %s", rows[0])
 	}
 }
