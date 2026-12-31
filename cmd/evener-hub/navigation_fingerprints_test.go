@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"testing"
@@ -303,6 +304,46 @@ func TestNavigationServiceDisablesCapabilityForInvalidGeneration(t *testing.T) {
 	}
 }
 
+func typedNavigationFingerprint(ctx context.Context, value any) (navigationFingerprint, error) {
+	enc := acquireNavigationFingerprintEncoder()
+	defer releaseNavigationFingerprintEncoder(enc)
+	var err error
+	switch typed := value.(type) {
+	case hubapi.NavigationManifest:
+		err = enc.writeManifest(ctx, typed)
+	case hubapi.Source:
+		err = enc.writeSource(ctx, typed)
+	case hubapi.NavigationSessionSummary:
+		err = enc.writeSessionSummary(ctx, typed)
+	case hubapi.NavigationArray[hubapi.NavigationSessionSummary]:
+		err = enc.writeSessionSummaries(ctx, typed)
+	case []hubapi.NavigationSessionSummary:
+		err = enc.writeSessionSummaries(ctx, typed)
+	case hubapi.NavigationSessionLocation:
+		err = enc.writeSessionLocation(ctx, typed)
+	case hubapi.NavigationPinSectionDescriptor:
+		err = enc.writePinSectionDescriptor(ctx, typed)
+	case []hubapi.NavigationPinSectionDescriptor:
+		err = enc.writePinSectionDescriptors(ctx, typed)
+	case hubapi.NavigationProjectSummary:
+		err = enc.writeProjectSummary(ctx, typed)
+	case []hubapi.NavigationProjectSummary:
+		err = enc.writeProjectSummaries(ctx, typed)
+	case hubapi.NavigationProjectMember:
+		err = enc.writeProjectMember(ctx, typed)
+	case time.Time:
+		if err = ctx.Err(); err == nil {
+			err = enc.writeTime(ctx, typed)
+		}
+	default:
+		return navigationFingerprint{}, fmt.Errorf("no typed navigation fingerprint writer for %T", value)
+	}
+	if err != nil {
+		return navigationFingerprint{}, err
+	}
+	return enc.finish(), nil
+}
+
 func reflectNavigationFingerprint(tb testing.TB, value any) navigationFingerprint {
 	tb.Helper()
 	enc := newNavigationFingerprintEncoder()
@@ -314,7 +355,7 @@ func reflectNavigationFingerprint(tb testing.TB, value any) navigationFingerprin
 
 func assertEveryFieldChangesFingerprint(tb testing.TB, name string, base any) {
 	tb.Helper()
-	baseFP, err := navigationLogicalFingerprintContext(context.Background(), base)
+	baseFP, err := typedNavigationFingerprint(context.Background(), base)
 	if err != nil {
 		tb.Fatalf("%s base: %v", name, err)
 	}
@@ -332,7 +373,7 @@ func assertEveryFieldChangesFingerprint(tb testing.TB, name string, base any) {
 		if reflect.DeepEqual(target.Interface(), baseVal.Field(i).Interface()) {
 			tb.Fatalf("%s.%s was not mutated", name, field.Name)
 		}
-		got, err := navigationLogicalFingerprintContext(context.Background(), mutated.Interface())
+		got, err := typedNavigationFingerprint(context.Background(), mutated.Interface())
 		if err != nil {
 			tb.Fatalf("%s.%s: %v", name, field.Name, err)
 		}
@@ -516,7 +557,7 @@ func TestNavigationTypedFingerprintMatchesReflectAndDetectsEveryField(t *testing
 		{"session_slice", []hubapi.NavigationSessionSummary{summary}},
 		{"time", now},
 	} {
-		got, err := navigationLogicalFingerprintContext(context.Background(), tc.val)
+		got, err := typedNavigationFingerprint(context.Background(), tc.val)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
@@ -524,8 +565,8 @@ func TestNavigationTypedFingerprintMatchesReflectAndDetectsEveryField(t *testing
 			t.Fatalf("%s: typed %x != reflect %x", tc.name, got, want)
 		}
 	}
-	nilFP, _ := navigationLogicalFingerprintContext(context.Background(), nilPtrSummary)
-	nonNilFP, _ := navigationLogicalFingerprintContext(context.Background(), nonNilPtrSummary)
+	nilFP, _ := typedNavigationFingerprint(context.Background(), nilPtrSummary)
+	nonNilFP, _ := typedNavigationFingerprint(context.Background(), nonNilPtrSummary)
 	if nilFP == nonNilFP {
 		t.Fatal("nil and non-nil zero pointer fields hashed equal")
 	}
@@ -630,11 +671,11 @@ func TestNavigationTypedFingerprintMatchesReflectAndDetectsEveryField(t *testing
 		}(summary)},
 		"Children": {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary { s.Children = nil; return s }(summary)},
 	} {
-		a, err := navigationLogicalFingerprintContext(context.Background(), pair[0])
+		a, err := typedNavigationFingerprint(context.Background(), pair[0])
 		if err != nil {
 			t.Fatalf("%s base: %v", name, err)
 		}
-		b, err := navigationLogicalFingerprintContext(context.Background(), pair[1])
+		b, err := typedNavigationFingerprint(context.Background(), pair[1])
 		if err != nil {
 			t.Fatalf("%s mutated: %v", name, err)
 		}
@@ -796,9 +837,13 @@ func BenchmarkNavigationLogicalFingerprint(b *testing.B) {
 	b.Run("Location", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			if _, err := navigationLogicalFingerprintContext(b.Context(), location); err != nil {
+			enc := acquireNavigationFingerprintEncoder()
+			if err := enc.writeSessionLocation(b.Context(), location); err != nil {
+				releaseNavigationFingerprintEncoder(enc)
 				b.Fatal(err)
 			}
+			_ = enc.finish()
+			releaseNavigationFingerprintEncoder(enc)
 		}
 	})
 	b.Run("Projection", func(b *testing.B) {

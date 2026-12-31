@@ -26,6 +26,7 @@ import {
   createTranscriptRenderContext,
   disclosureScopeForSession,
   expandDetailsByDefault,
+  type TranscriptRenderContextValue,
   TranscriptRenderProvider,
   type TranscriptRenderProviderProps,
   thinkingOpenByDefault,
@@ -59,6 +60,7 @@ import {
   TranscriptIntentGroupRowView,
   TranscriptItemRowView,
   TranscriptQuietYieldGroupRowView,
+  type TranscriptRowViewProps,
   TranscriptSeenDividerRowView,
   TranscriptSystemGroupRowView,
   TranscriptToolRunRowView,
@@ -341,14 +343,6 @@ function TranscriptColumn({ children }: { children: ReactNode }) {
   return <div className={styles.transcriptContent}>{children}</div>;
 }
 
-// Mounted slots consume the current rows even when the virtual list keeps
-// the same keys. Its ResizeObserver owns any resulting change in height.
-const RowContent = createContext<(index: number) => ReactNode>(() => null);
-
-function TranscriptSlot({ index }: { index: number }) {
-  return useContext(RowContent)(index);
-}
-
 /** The disclosure a row owns, if its height depends on one. */
 function rowDisclosureId(row: TranscriptBodyRow, scope: string): string | undefined {
   switch (row.kind) {
@@ -423,13 +417,35 @@ function rowThreadFingerprint(row: TranscriptBodyRow, thread: ThreadModel): stri
   }
 }
 
-interface CachedRenderedRow {
+interface RowSlotMemo {
+  readonly row: TranscriptBodyRow;
   readonly index: number;
   readonly opensExchange: boolean | undefined;
   readonly closesExchange: boolean | undefined;
   readonly threadRef: string | undefined;
   readonly threadFingerprint: string;
+  readonly settlement: TranscriptRowViewProps["settlement"];
+  readonly sessionRef: string | undefined;
+  readonly renderContext: TranscriptRenderContextValue;
+  readonly agentLabel: string | undefined;
+  readonly baselineRevision: number;
   readonly element: ReactNode;
+}
+
+interface RowSlotDescriptor {
+  readonly render: (index: number, memoRef: RefObject<RowSlotMemo | undefined>) => ReactNode;
+}
+
+// Mounted slots consume the current rows even when the virtual list keeps
+// the same keys. Its ResizeObserver owns any resulting change in height.
+// Caching inside TranscriptSlot ensures unmounted rows release their JSX and
+// any referenced hydratedModel bodies when they leave the virtual window.
+const RowContent = createContext<RowSlotDescriptor>({ render: () => null });
+
+function TranscriptSlot({ index }: { index: number }) {
+  const descriptor = useContext(RowContent);
+  const memoRef = useRef<RowSlotMemo | undefined>(undefined);
+  return descriptor.render(index, memoRef);
 }
 
 // Activity refreshes update entity consumers without rebuilding the list passed
@@ -865,7 +881,7 @@ export function TranscriptBody({
   };
 
   const disclosureBaselinePendingRef = useRef(false);
-  const [, retryAfterDisclosureBaseline] = useReducer((revision: number) => revision + 1, 0);
+  const [baselineRevision, retryAfterDisclosureBaseline] = useReducer((revision: number) => revision + 1, 0);
   const viewRegistration = useTranscriptViewRegistration({
     enabled: surface !== "preview",
     id: viewId ?? `${surface}:${sessionRef ?? disclosureScope}`,
@@ -932,35 +948,8 @@ export function TranscriptBody({
     );
   };
 
-  const renderedRowCacheRef = useRef<
-    | {
-        readonly settlement: typeof settlement;
-        readonly sessionRef: typeof sessionRef;
-        readonly itemRenderContext: typeof itemRenderContext;
-        readonly agentLabel: typeof agentLabel;
-        readonly cache: WeakMap<TranscriptBodyRow, CachedRenderedRow>;
-      }
-    | undefined
-  >(undefined);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: renderRow/isEndInsetIndex/isTrailingRowIndex are derived from the listed dependencies
-  const renderSlot = useMemo(() => {
-    const previous = renderedRowCacheRef.current;
-    const rowCache =
-      previous !== undefined &&
-      previous.settlement === settlement &&
-      previous.sessionRef === sessionRef &&
-      previous.itemRenderContext === itemRenderContext &&
-      previous.agentLabel === agentLabel
-        ? previous.cache
-        : new WeakMap<TranscriptBodyRow, CachedRenderedRow>();
-    renderedRowCacheRef.current = {
-      settlement,
-      sessionRef,
-      itemRenderContext,
-      agentLabel,
-      cache: rowCache,
-    };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: renderRow is derived from the listed dependencies
+  const renderSlot = useMemo<RowSlotDescriptor>(() => {
     const endInsetElement = (
       <div
         data-testid="transcript-end-inset"
@@ -969,45 +958,63 @@ export function TranscriptBody({
         className={styles.transcriptEndInset}
       />
     );
-    return (index: number) => {
-      if (index === endInsetIndex) return endInsetElement;
-      if (trailingRow !== undefined && index === rows.length) {
-        return (
-          <TranscriptRow id={trailingRow.id} turnId={undefined}>
-            {trailingRow.content}
-          </TranscriptRow>
-        );
-      }
-      const row = rows[index];
-      if (!row) throw new Error(`Transcript row ${index} out of range for ${rows.length} rows`);
-      const opensExchange = row.kind === "item" ? openers.has(row.item.id) : undefined;
-      const closesExchange = row.kind === "item" ? closers.has(row.item.id) : undefined;
-      const threadRef =
-        row.kind === "toolRun" || row.kind === "intentGroup" || row.kind === "quietYieldGroup"
-          ? hydratedModel.ref
-          : undefined;
-      const threadFingerprint = rowThreadFingerprint(row, hydratedModel);
-      const cached = rowCache.get(row);
-      if (
-        cached !== undefined &&
-        cached.index === index &&
-        cached.opensExchange === opensExchange &&
-        cached.closesExchange === closesExchange &&
-        cached.threadRef === threadRef &&
-        cached.threadFingerprint === threadFingerprint
-      ) {
-        return cached.element;
-      }
-      const element = renderRow(row, index);
-      rowCache.set(row, {
-        index,
-        opensExchange,
-        closesExchange,
-        threadRef,
-        threadFingerprint,
-        element,
-      });
-      return element;
+    return {
+      render: (index: number, memoRef: RefObject<RowSlotMemo | undefined>) => {
+        if (index === endInsetIndex) {
+          memoRef.current = undefined;
+          return endInsetElement;
+        }
+        if (trailingRow !== undefined && index === rows.length) {
+          memoRef.current = undefined;
+          return (
+            <TranscriptRow id={trailingRow.id} turnId={undefined}>
+              {trailingRow.content}
+            </TranscriptRow>
+          );
+        }
+        const row = rows[index];
+        if (!row) throw new Error(`Transcript row ${index} out of range for ${rows.length} rows`);
+        const opensExchange = row.kind === "item" ? openers.has(row.item.id) : undefined;
+        const closesExchange = row.kind === "item" ? closers.has(row.item.id) : undefined;
+        const threadRef =
+          row.kind === "toolRun" || row.kind === "intentGroup" || row.kind === "quietYieldGroup"
+            ? hydratedModel.ref
+            : undefined;
+        const threadFingerprint = rowThreadFingerprint(row, hydratedModel);
+        const previous = memoRef.current;
+        if (
+          previous !== undefined &&
+          previous.row === row &&
+          previous.index === index &&
+          previous.opensExchange === opensExchange &&
+          previous.closesExchange === closesExchange &&
+          previous.threadRef === threadRef &&
+          previous.threadFingerprint === threadFingerprint &&
+          previous.settlement === settlement &&
+          previous.sessionRef === sessionRef &&
+          previous.renderContext === itemRenderContext &&
+          previous.agentLabel === agentLabel &&
+          previous.baselineRevision === baselineRevision
+        ) {
+          return previous.element;
+        }
+        const element = renderRow(row, index);
+        memoRef.current = {
+          row,
+          index,
+          opensExchange,
+          closesExchange,
+          threadRef,
+          threadFingerprint,
+          settlement,
+          sessionRef,
+          renderContext: itemRenderContext,
+          agentLabel,
+          baselineRevision,
+          element,
+        };
+        return element;
+      },
     };
   }, [
     rows,
@@ -1020,6 +1027,7 @@ export function TranscriptBody({
     openers,
     closers,
     agentLabel,
+    baselineRevision,
   ]);
 
   const committedKeys = useRef<readonly string[]>([]);

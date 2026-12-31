@@ -1978,53 +1978,10 @@ func (e *navigationFingerprintEncoder) writeSessionLocation(ctx context.Context,
 	return e.writeSessionSummary(ctx, *value.Session)
 }
 
-func (e *navigationFingerprintEncoder) writeAny(ctx context.Context, value any) error {
-	switch typed := value.(type) {
-	case nil:
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		e.writeByte('0')
-		return nil
-	case string:
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return e.writeString(ctx, typed)
-	case hubapi.NavigationManifest:
-		return e.writeManifest(ctx, typed)
-	case hubapi.NavigationSessionSummary:
-		return e.writeSessionSummary(ctx, typed)
-	case hubapi.NavigationArray[hubapi.NavigationSessionSummary]:
-		return e.writeSessionSummaries(ctx, typed)
-	case []hubapi.NavigationSessionSummary:
-		return e.writeSessionSummaries(ctx, typed)
-	case hubapi.NavigationSessionLocation:
-		return e.writeSessionLocation(ctx, typed)
-	case hubapi.NavigationPinSectionDescriptor:
-		return e.writePinSectionDescriptor(ctx, typed)
-	case []hubapi.NavigationPinSectionDescriptor:
-		return e.writePinSectionDescriptors(ctx, typed)
-	case hubapi.NavigationProjectSummary:
-		return e.writeProjectSummary(ctx, typed)
-	case []hubapi.NavigationProjectSummary:
-		return e.writeProjectSummaries(ctx, typed)
-	case hubapi.NavigationProjectMember:
-		return e.writeProjectMember(ctx, typed)
-	case time.Time:
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return e.writeTime(ctx, typed)
-	default:
-		return e.writeReflectValue(ctx, reflect.ValueOf(value))
-	}
-}
-
 func navigationLogicalFingerprintContext(ctx context.Context, value any) (navigationFingerprint, error) {
 	encoder := acquireNavigationFingerprintEncoder()
 	defer releaseNavigationFingerprintEncoder(encoder)
-	if err := encoder.writeAny(ctx, value); err != nil {
+	if err := encoder.writeReflectValue(ctx, reflect.ValueOf(value)); err != nil {
 		return navigationFingerprint{}, err
 	}
 	return encoder.finish(), nil

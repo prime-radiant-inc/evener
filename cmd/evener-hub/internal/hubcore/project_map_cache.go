@@ -215,28 +215,6 @@ type projectMapInputs struct {
 	hasPointer bool
 }
 
-// readProjectMapGuardInputs stats the working directory and its .git entry
-// and reads a pointer through identifier's guarded reader, which refuses
-// non-regular entries and oversized files exactly as the resolution itself
-// does. ok is false when either path cannot be stat'd.
-func readProjectMapGuardInputs(path string) (projectMapInputs, bool) {
-	pathInfo, err := os.Stat(path)
-	if err != nil {
-		return projectMapInputs{}, false
-	}
-	gitPath := filepath.Join(path, ".git")
-	gitInfo, err := os.Stat(gitPath)
-	if err != nil {
-		return projectMapInputs{}, false
-	}
-	inputs := projectMapInputs{pathInfo: pathInfo, gitInfo: gitInfo}
-	if content, err := identifier.ReadGitPointerFile(gitPath); err == nil {
-		inputs.pointer = content
-		inputs.hasPointer = true
-	}
-	return inputs, true
-}
-
 // projectMapWalkInputs captures the full read set of a working directory
 // resolution, covering direct repository roots, linked worktrees (absolute or
 // relative), ancestor-decided repository subdirectories, non-git directories,
