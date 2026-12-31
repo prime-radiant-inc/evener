@@ -276,33 +276,43 @@ func degradedReadOnlyDelegateAdvisory(env execenv.ExecutionEnvironment) string {
 // and the restored cwd (never replaying stored roots), then builds the enforced env
 // via EnableSandbox; a host that can no longer enforce the mode surfaces the
 // resolver's *sandbox.RefusalError so the resume fails closed rather than running
-// unconfined. A non-local env carrying a non-off mode is a misconfiguration — only
+// unconfined. On successful enforcement it returns the raw host facts (before
+// session-specific directory overlays) so callers can reuse them without probing
+// twice. A non-local env carrying a non-off mode is a misconfiguration — only
 // the local env can sandbox. Tests inject a sandboxtest.FakeProber via
 // cfg.testOnly so the resume path stays hermetic.
-func provisionRestoredSandbox(cfg SessionConfig, env execenv.ExecutionEnvironment) error {
+func provisionRestoredSandbox(cfg SessionConfig, env execenv.ExecutionEnvironment) (*sandbox.HostFacts, error) {
 	if sandbox.ModeIsOff(cfg.Sandbox) {
-		return nil
+		return nil, nil
 	}
 	le, ok := env.(*execenv.LocalExecutionEnvironment)
 	if !ok {
-		return fmt.Errorf("restore session sandbox: execution environment does not support sandboxing (mode %q)", cfg.Sandbox)
+		return nil, fmt.Errorf("restore session sandbox: execution environment does not support sandboxing (mode %q)", cfg.Sandbox)
 	}
-	// The test prober is chosen before a real one is built: building the real
-	// one resolves the login shell's PATH, which starts the user's shell. The
-	// environment's LoginPATH is that PATH, the one its spawned commands get.
-	var prober sandbox.Prober = sandbox.RealProber{CommandPATH: le.LoginPATH}
-	if cfg.testOnly.sandboxProber != nil {
-		prober = cfg.testOnly.sandboxProber
+	// The test prober and pre-probed context facts are checked before building
+	// a real prober, because building the real one resolves the login shell's
+	// PATH. The environment's LoginPATH is that PATH, the one its spawned
+	// commands get.
+	var host sandbox.HostFacts
+	switch {
+	case cfg.testOnly.sandboxProber != nil:
+		host = cfg.testOnly.sandboxProber.Probe()
+	default:
+		if preProbed, ok := probedSandboxHostFacts(cfg.LifetimeContext); ok {
+			host = preProbed
+		} else {
+			host = sandbox.RealProber{CommandPATH: le.LoginPATH}.Probe()
+		}
 	}
-	host := prober.Probe()
+	rawHost := host
 	host.SessionStateDir = cfg.StateDir
 	host.AddSessionCredentialDirs(cfg.MCPOAuthStoreRoot, cfg.RendezvousDir)
 	rp, err := sandbox.ResolveNamed(cfg.Sandbox, cfg.SandboxNet, host, env.WorkingDirectory(), SessionInfraRoots(cfg, env))
 	if err != nil {
-		return fmt.Errorf("restore session sandbox: %w", err)
+		return nil, fmt.Errorf("restore session sandbox: %w", err)
 	}
 	if err := le.EnableSandbox(rp); err != nil {
-		return fmt.Errorf("restore session sandbox: %w", err)
+		return nil, fmt.Errorf("restore session sandbox: %w", err)
 	}
-	return nil
+	return &rawHost, nil
 }

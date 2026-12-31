@@ -29,6 +29,8 @@ import (
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/schema/schematest"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testswap"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -2016,7 +2018,7 @@ func TestCodeMode_ResolveCodeWorkerPoolReusesEnforcedSandboxFacts(t *testing.T) 
 
 	assertWrappedBackend := func(t *testing.T, cfg SessionConfig, env *execenv.LocalExecutionEnvironment, wantBin string) {
 		t.Helper()
-		facts := resolveCodeWorkerHostFacts(cfg, env)
+		facts, _ := resolveCodeWorkerHostFacts(cfg, env, nil)
 		wrapper, err := sandbox.NewCodeWorkerWrapper(facts, exePath)
 		if err != nil || wrapper == nil {
 			t.Fatalf("NewCodeWorkerWrapper(%+v) = (wrapper=%v err=%v), want non-nil wrapper", facts, wrapper, err)
@@ -2038,9 +2040,9 @@ func TestCodeMode_ResolveCodeWorkerPoolReusesEnforcedSandboxFacts(t *testing.T) 
 			CodeWorkerCommand: []string{exePath, "_code-worker"},
 		}
 		env := makeEnforcedEnv(t, bwrapFacts)
-		pool, owns := resolveCodeWorkerPool(cfg, env)
+		pool, owns, _ := resolveCodeWorkerPoolWithFacts(cfg, env, nil)
 		if pool == nil || !owns || !pool.HasSpawnFn() {
-			t.Fatalf("resolveCodeWorkerPool = (pool=%v owns=%v hasSpawn=%v), want owned pool with SpawnFn", pool, owns, pool != nil && pool.HasSpawnFn())
+			t.Fatalf("resolveCodeWorkerPoolWithFacts = (pool=%v owns=%v hasSpawn=%v), want owned pool with SpawnFn", pool, owns, pool != nil && pool.HasSpawnFn())
 		}
 		assertWrappedBackend(t, cfg, env, bwrapFacts.BwrapPath)
 		if probes != 0 {
@@ -2059,9 +2061,9 @@ func TestCodeMode_ResolveCodeWorkerPoolReusesEnforcedSandboxFacts(t *testing.T) 
 			CodeWorkerCommand: []string{exePath, "_code-worker"},
 		}
 		env := makeEnforcedEnv(t, seatbeltFacts)
-		pool, owns := resolveCodeWorkerPool(cfg, env)
+		pool, owns, _ := resolveCodeWorkerPoolWithFacts(cfg, env, nil)
 		if pool == nil || !owns || !pool.HasSpawnFn() {
-			t.Fatalf("resolveCodeWorkerPool = (pool=%v owns=%v hasSpawn=%v), want owned pool with SpawnFn", pool, owns, pool != nil && pool.HasSpawnFn())
+			t.Fatalf("resolveCodeWorkerPoolWithFacts = (pool=%v owns=%v hasSpawn=%v), want owned pool with SpawnFn", pool, owns, pool != nil && pool.HasSpawnFn())
 		}
 		assertWrappedBackend(t, cfg, env, seatbeltFacts.SandboxExecPath)
 		if probes != 0 {
@@ -2085,9 +2087,9 @@ func TestCodeMode_ResolveCodeWorkerPoolReusesEnforcedSandboxFacts(t *testing.T) 
 			CodeWorkerCommand: []string{exePath, "_code-worker"},
 			testOnly:          testConfig{sandboxProber: custom},
 		}
-		pool, owns := resolveCodeWorkerPool(cfg, makeEnforcedEnv(t, bwrapFacts))
+		pool, owns, _ := resolveCodeWorkerPoolWithFacts(cfg, makeEnforcedEnv(t, bwrapFacts), nil)
 		if pool == nil || !owns || !pool.HasSpawnFn() {
-			t.Fatalf("resolveCodeWorkerPool = (pool=%v owns=%v), want owned pool with SpawnFn", pool, owns)
+			t.Fatalf("resolveCodeWorkerPoolWithFacts = (pool=%v owns=%v), want owned pool with SpawnFn", pool, owns)
 		}
 		if customProbes != 1 || defaultProbes != 0 {
 			t.Fatalf("probes = (custom=%d default=%d), want (1, 0)", customProbes, defaultProbes)
@@ -2102,12 +2104,12 @@ func TestCodeMode_ResolveCodeWorkerPoolReusesEnforcedSandboxFacts(t *testing.T) 
 		})
 		env := execenv.NewLocalExecutionEnvironment(t.TempDir())
 		t.Cleanup(env.Cleanup)
-		pool, owns := resolveCodeWorkerPool(SessionConfig{
+		pool, owns, _ := resolveCodeWorkerPoolWithFacts(SessionConfig{
 			CodeMode:          true,
 			CodeWorkerCommand: []string{exePath, "_code-worker"},
-		}, env)
+		}, env, nil)
 		if pool == nil || !owns || !pool.HasSpawnFn() {
-			t.Fatalf("resolveCodeWorkerPool = (pool=%v owns=%v), want owned pool with SpawnFn", pool, owns)
+			t.Fatalf("resolveCodeWorkerPoolWithFacts = (pool=%v owns=%v), want owned pool with SpawnFn", pool, owns)
 		}
 		if probes != 1 {
 			t.Fatalf("probeCodeWorkerHost called %d times for unsandboxed env, want 1", probes)
@@ -2122,8 +2124,8 @@ func TestCodeMode_ResolveCodeWorkerPoolReusesEnforcedSandboxFacts(t *testing.T) 
 		})
 		env := execenv.NewLocalExecutionEnvironment(t.TempDir())
 		t.Cleanup(env.Cleanup)
-		resolveCodeWorkerPool(SessionConfig{CodeMode: false, CodeWorkerCommand: []string{exePath, "_code-worker"}}, env)
-		resolveCodeWorkerPool(SessionConfig{CodeMode: true}, env)
+		resolveCodeWorkerPoolWithFacts(SessionConfig{CodeMode: false, CodeWorkerCommand: []string{exePath, "_code-worker"}}, env, nil)
+		resolveCodeWorkerPoolWithFacts(SessionConfig{CodeMode: true}, env, nil)
 		if probes != 0 {
 			t.Fatalf("probeCodeWorkerHost called %d times when disabled or missing command, want 0", probes)
 		}
@@ -2141,12 +2143,12 @@ func TestCodeMode_ResolveCodeWorkerPoolReusesEnforcedSandboxFacts(t *testing.T) 
 			Mode:    sandbox.ModeReadOnly,
 			Backend: sandbox.BackendBwrap,
 		}
-		pool, owns := resolveCodeWorkerPool(SessionConfig{
+		pool, owns, _ := resolveCodeWorkerPoolWithFacts(SessionConfig{
 			CodeMode:          true,
 			CodeWorkerCommand: []string{exePath, "_code-worker"},
-		}, env)
+		}, env, nil)
 		if pool == nil || !owns || !pool.HasSpawnFn() {
-			t.Fatalf("resolveCodeWorkerPool = (pool=%v owns=%v), want owned pool with SpawnFn", pool, owns)
+			t.Fatalf("resolveCodeWorkerPoolWithFacts = (pool=%v owns=%v), want owned pool with SpawnFn", pool, owns)
 		}
 		if probes != 1 {
 			t.Fatalf("probeCodeWorkerHost called %d times for binary-less policy, want 1", probes)
@@ -2165,12 +2167,12 @@ func TestCodeMode_ResolveCodeWorkerPoolReusesEnforcedSandboxFacts(t *testing.T) 
 			BwrapPath:    "/usr/bin/bwrap",
 			BwrapRecheck: sandbox.NewBackendRecheck(func() sandbox.CheckOutcome { return sandbox.CheckFailed }),
 		}
-		pool, owns := resolveCodeWorkerPool(SessionConfig{
+		pool, owns, _ := resolveCodeWorkerPoolWithFacts(SessionConfig{
 			CodeMode:          true,
 			CodeWorkerCommand: []string{exePath, "_code-worker"},
-		}, makeEnforcedEnv(t, unconfirmedFacts))
+		}, makeEnforcedEnv(t, unconfirmedFacts), nil)
 		if pool == nil || !owns || !pool.HasSpawnFn() {
-			t.Fatalf("resolveCodeWorkerPool = (pool=%v owns=%v), want owned pool with SpawnFn", pool, owns)
+			t.Fatalf("resolveCodeWorkerPoolWithFacts = (pool=%v owns=%v), want owned pool with SpawnFn", pool, owns)
 		}
 		if probes != 1 {
 			t.Fatalf("probeCodeWorkerHost called %d times for unconfirmed bwrap policy, want 1", probes)
@@ -2186,4 +2188,306 @@ type countingSandboxProber struct {
 func (c *countingSandboxProber) Probe() sandbox.HostFacts {
 	*c.calls++
 	return c.inner.Probe()
+}
+
+func TestCodeModeSandboxProbeReuse(t *testing.T) {
+	// Not parallel: swaps package-level probeCodeWorkerHost.
+	exePath := filepath.Join(t.TempDir(), "evener")
+	if err := os.WriteFile(exePath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	newFacts := func(home string) sandbox.HostFacts {
+		return sandbox.HostFacts{
+			OS:                 "linux",
+			Home:               home,
+			BwrapPath:          "/usr/bin/bwrap",
+			BwrapCapable:       true,
+			DeveloperToolRoots: []string{"/opt/dev-tools"},
+		}
+	}
+	newClient := func() *llm.Client {
+		c := llm.NewClient()
+		c.Register(&fakeAdapter{name: "openai"})
+		return c
+	}
+
+	t.Run("fresh_session_reuses_test_prober_across_codemode_and_delegate", func(t *testing.T) {
+		home := t.TempDir()
+		stateDir := t.TempDir()
+		runDir := t.TempDir()
+		var probes int
+		prober := &countingSandboxProber{
+			inner: sandboxtest.FakeProber{Facts: newFacts(home)},
+			calls: &probes,
+		}
+		env := execenv.NewLocalExecutionEnvironment(t.TempDir())
+		t.Cleanup(env.Cleanup)
+		sess, err := NewSession(newClient(), NewOpenAIProfile("gpt-5.2"), env, SessionConfig{
+			StateDir:          stateDir,
+			RendezvousDir:     runDir,
+			CodeMode:          true,
+			CodeWorkerCommand: []string{exePath, "_code-worker"},
+			MaxSubagentDepth:  1,
+			testOnly:          testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, sandboxProber: prober},
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		t.Cleanup(sess.Close)
+		if !sess.canRunCode() {
+			t.Fatal("expected run_code to be enabled")
+		}
+		if sess.reg.Get("delegate") == nil {
+			t.Fatal("expected delegate tool to be registered")
+		}
+		if probes != 1 {
+			t.Fatalf("sandboxProber called %d times, want 1", probes)
+		}
+		got := sess.sandboxHostFactsForEnv(env)
+		if got.Home != home || len(got.DeveloperToolRoots) != 1 || got.DeveloperToolRoots[0] != "/opt/dev-tools" {
+			t.Fatalf("sandboxHostFactsForEnv lost full facts: %+v", got)
+		}
+		wantStateDir := schematest.ResolvedPath(t, stateDir)
+		if got.SessionStateDir != wantStateDir || got.EvenerRunDir != runDir {
+			t.Fatalf("session dirs = (state=%q run=%q), want (%q, %q)", got.SessionStateDir, got.EvenerRunDir, wantStateDir, runDir)
+		}
+		inherited, ok := probedSandboxHostFacts(sess.cfg.LifetimeContext)
+		if !ok || inherited.Home != home || inherited.SessionStateDir != "" || inherited.EvenerRunDir != "" {
+			t.Fatalf("root LifetimeContext facts = (%+v, ok=%t), want raw facts for home=%q without session dirs", inherited, ok, home)
+		}
+	})
+
+	t.Run("fresh_session_reuses_preprobed_facts_and_skips_probe", func(t *testing.T) {
+		home := t.TempDir()
+		stateDir := t.TempDir()
+		runDir := t.TempDir()
+		var probes int
+		testswap.Swap(t, &probeCodeWorkerHost, func() sandbox.HostFacts {
+			probes++
+			return newFacts(t.TempDir())
+		})
+		env := execenv.NewLocalExecutionEnvironment(t.TempDir())
+		t.Cleanup(env.Cleanup)
+		ctx := WithProbedSandboxHostFacts(context.Background(), newFacts(home))
+		sess, err := NewSession(newClient(), NewOpenAIProfile("gpt-5.2"), env, SessionConfig{
+			LifetimeContext:   ctx,
+			StateDir:          stateDir,
+			RendezvousDir:     runDir,
+			CodeMode:          true,
+			CodeWorkerCommand: []string{exePath, "_code-worker"},
+			MaxSubagentDepth:  1,
+			testOnly:          testConfig{skipGitSnapshot: true, minimalSystemPrompt: true},
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		t.Cleanup(sess.Close)
+		if probes != 0 {
+			t.Fatalf("probeCodeWorkerHost called %d times with pre-probed facts, want 0", probes)
+		}
+		got := sess.sandboxHostFactsForEnv(env)
+		wantStateDir := schematest.ResolvedPath(t, stateDir)
+		if got.Home != home || got.SessionStateDir != wantStateDir || got.EvenerRunDir != runDir {
+			t.Fatalf("sandboxHostFactsForEnv = %+v, want home=%q state=%q run=%q", got, home, wantStateDir, runDir)
+		}
+	})
+
+	t.Run("fresh_session_test_prober_precedes_preprobed_facts", func(t *testing.T) {
+		testHome := t.TempDir()
+		ctxHome := t.TempDir()
+		var probes int
+		prober := &countingSandboxProber{
+			inner: sandboxtest.FakeProber{Facts: newFacts(testHome)},
+			calls: &probes,
+		}
+		env := execenv.NewLocalExecutionEnvironment(t.TempDir())
+		t.Cleanup(env.Cleanup)
+		ctx := WithProbedSandboxHostFacts(context.Background(), newFacts(ctxHome))
+		sess, err := NewSession(newClient(), NewOpenAIProfile("gpt-5.2"), env, SessionConfig{
+			LifetimeContext:   ctx,
+			CodeMode:          true,
+			CodeWorkerCommand: []string{exePath, "_code-worker"},
+			MaxSubagentDepth:  1,
+			testOnly:          testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, sandboxProber: prober},
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		t.Cleanup(sess.Close)
+		if probes != 1 {
+			t.Fatalf("sandboxProber called %d times, want 1", probes)
+		}
+		if got := sess.sandboxHostFactsForEnv(env); got.Home != testHome {
+			t.Fatalf("Home = %q, want test prober home %q", got.Home, testHome)
+		}
+	})
+
+	t.Run("enforced_policy_minimal_facts_are_not_returned_as_full", func(t *testing.T) {
+		var probes int
+		testswap.Swap(t, &probeCodeWorkerHost, func() sandbox.HostFacts {
+			probes++
+			return newFacts(t.TempDir())
+		})
+		workDir := t.TempDir()
+		env := execenv.NewLocalExecutionEnvironment(workDir)
+		t.Cleanup(env.Cleanup)
+		net := true
+		rp, err := sandbox.ResolveNamed(sandbox.ModeReadOnly.String(), &net, newFacts(t.TempDir()), workDir, nil)
+		if err != nil {
+			t.Fatalf("ResolveNamed: %v", err)
+		}
+		if err := env.EnableSandbox(rp); err != nil {
+			t.Fatalf("EnableSandbox: %v", err)
+		}
+		pool, owns, fullFacts := resolveCodeWorkerPoolWithFacts(SessionConfig{
+			CodeMode:          true,
+			CodeWorkerCommand: []string{exePath, "_code-worker"},
+		}, env, nil)
+		t.Cleanup(func() {
+			if owns && pool != nil {
+				pool.Close()
+			}
+		})
+		if probes != 0 {
+			t.Fatalf("probeCodeWorkerHost called %d times, want 0", probes)
+		}
+		if fullFacts != nil {
+			t.Fatalf("expected nil fullFacts for minimal policy projection, got %+v", *fullFacts)
+		}
+		if pool == nil || !pool.HasSpawnFn() {
+			t.Fatal("expected code worker pool with SpawnFn from policy projection")
+		}
+	})
+
+	t.Run("resumed_session_with_sandbox_and_codemode_probes_once", func(t *testing.T) {
+		home := t.TempDir()
+		stateDir := t.TempDir()
+		runDir := t.TempDir()
+		var probes int
+		prober := &countingSandboxProber{
+			inner: sandboxtest.FakeProber{Facts: newFacts(home)},
+			calls: &probes,
+		}
+		codeMode := true
+		meta := schema.SessionMeta{
+			ID:        identifier.MustNewSessionID(),
+			ProfileID: "openai",
+			Model:     "gpt-5.2",
+			Config:    (SessionConfig{Sandbox: "restricted", CodeMode: true, MaxSubagentDepth: 1}).toSnapshot(),
+		}
+		env := execenv.NewLocalExecutionEnvironment(t.TempDir())
+		t.Cleanup(env.Cleanup)
+		sess, err := RestoreSessionFromMetaWithConfig(newClient(), NewOpenAIProfile("gpt-5.2"), env, meta, RestoreSessionConfig{
+			StateDir:          stateDir,
+			RendezvousDir:     runDir,
+			CodeMode:          &codeMode,
+			CodeWorkerCommand: []string{exePath, "_code-worker"},
+			testOnly:          testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, sandboxProber: prober},
+		})
+		if err != nil {
+			t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+		}
+		t.Cleanup(sess.Close)
+		if env.Sandbox == nil || !env.Sandbox.Enforced() {
+			t.Fatal("expected resumed sandbox to be enforced")
+		}
+		if !sess.canRunCode() {
+			t.Fatal("expected run_code to be enabled on resume")
+		}
+		if sess.reg.Get("delegate") == nil {
+			t.Fatal("expected delegate tool to be registered on resume")
+		}
+		if probes != 1 {
+			t.Fatalf("sandboxProber called %d times on sandboxed resume, want 1", probes)
+		}
+		got := sess.sandboxHostFactsForEnv(env)
+		if got.Home != home || len(got.DeveloperToolRoots) != 1 || got.DeveloperToolRoots[0] != "/opt/dev-tools" {
+			t.Fatalf("sandboxHostFactsForEnv lost full facts on resume: %+v", got)
+		}
+		wantStateDir := schematest.ResolvedPath(t, stateDir)
+		if got.SessionStateDir != wantStateDir || got.EvenerRunDir != runDir {
+			t.Fatalf("session dirs = (state=%q run=%q), want (%q, %q)", got.SessionStateDir, got.EvenerRunDir, wantStateDir, runDir)
+		}
+		inherited, ok := probedSandboxHostFacts(sess.cfg.LifetimeContext)
+		if !ok || inherited.Home != home || inherited.SessionStateDir != "" || inherited.EvenerRunDir != "" {
+			t.Fatalf("restored root LifetimeContext facts = (%+v, ok=%t), want raw facts for home=%q without session dirs", inherited, ok, home)
+		}
+	})
+
+	t.Run("resumed_session_without_sandbox_and_with_codemode_probes_once", func(t *testing.T) {
+		home := t.TempDir()
+		var probes int
+		prober := &countingSandboxProber{
+			inner: sandboxtest.FakeProber{Facts: newFacts(home)},
+			calls: &probes,
+		}
+		codeMode := true
+		meta := schema.SessionMeta{
+			ID:        identifier.MustNewSessionID(),
+			ProfileID: "openai",
+			Model:     "gpt-5.2",
+			Config:    (SessionConfig{CodeMode: true, MaxSubagentDepth: 1}).toSnapshot(),
+		}
+		env := execenv.NewLocalExecutionEnvironment(t.TempDir())
+		t.Cleanup(env.Cleanup)
+		sess, err := RestoreSessionFromMetaWithConfig(newClient(), NewOpenAIProfile("gpt-5.2"), env, meta, RestoreSessionConfig{
+			CodeMode:          &codeMode,
+			CodeWorkerCommand: []string{exePath, "_code-worker"},
+			testOnly:          testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, sandboxProber: prober},
+		})
+		if err != nil {
+			t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+		}
+		t.Cleanup(sess.Close)
+		if !sess.canRunCode() {
+			t.Fatal("expected run_code to be enabled on resume")
+		}
+		if probes != 1 {
+			t.Fatalf("sandboxProber called %d times on unsandboxed resume, want 1", probes)
+		}
+		if got := sess.sandboxHostFactsForEnv(env); got.Home != home {
+			t.Fatalf("Home = %q, want %q", got.Home, home)
+		}
+	})
+
+	t.Run("resumed_session_damaged_transcript_skips_sandbox_probe", func(t *testing.T) {
+		stateDir := t.TempDir()
+		sessionID := identifier.MustNewSessionID()
+		tpath := schema.SessionTranscriptPath(stateDir, sessionID)
+		if err := os.MkdirAll(filepath.Dir(tpath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(tpath, []byte("{not valid json\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var probes int
+		prober := &countingSandboxProber{
+			inner: sandboxtest.FakeProber{Facts: newFacts(t.TempDir())},
+			calls: &probes,
+		}
+		codeMode := true
+		meta := schema.SessionMeta{
+			ID:        sessionID,
+			ProfileID: "openai",
+			Model:     "gpt-5.2",
+			Config:    (SessionConfig{Sandbox: "restricted", CodeMode: true, MaxSubagentDepth: 1}).toSnapshot(),
+		}
+		env := execenv.NewLocalExecutionEnvironment(t.TempDir())
+		t.Cleanup(env.Cleanup)
+		_, err := RestoreSessionFromMetaWithConfig(newClient(), NewOpenAIProfile("gpt-5.2"), env, meta, RestoreSessionConfig{
+			StateDir:          stateDir,
+			CodeMode:          &codeMode,
+			CodeWorkerCommand: []string{exePath, "_code-worker"},
+			testOnly:          testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, sandboxProber: prober},
+		})
+		if err == nil {
+			t.Fatal("expected damaged transcript restore to fail")
+		}
+		if probes != 0 {
+			t.Fatalf("sandboxProber called %d times for damaged transcript, want 0", probes)
+		}
+		if env.Sandbox != nil {
+			t.Fatalf("env.Sandbox should remain nil on damaged transcript, got %+v", env.Sandbox)
+		}
+	})
 }

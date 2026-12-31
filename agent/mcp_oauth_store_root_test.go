@@ -127,7 +127,7 @@ func TestProvisionRestoredSandboxMasksSessionMCPOAuthStoreRoot(t *testing.T) {
 		MCPOAuthStoreRoot: root,
 		testOnly:          testConfig{sandboxProber: sandboxtest.FakeProber{Facts: facts}},
 	}
-	if err := provisionRestoredSandbox(cfg, env); err != nil {
+	if _, err := provisionRestoredSandbox(cfg, env); err != nil {
 		t.Fatalf("provisionRestoredSandbox: %v", err)
 	}
 	if env.Sandbox == nil || !env.Sandbox.Enforced() {
@@ -184,7 +184,7 @@ func TestProvisionRestoredSandboxMasksSessionMCPOAuthStoreRootAlongsideEnvPath(t
 		MCPOAuthStoreRoot: sessionRoot,
 		testOnly:          testConfig{sandboxProber: sandboxtest.FakeProber{Facts: facts}},
 	}
-	if err := provisionRestoredSandbox(cfg, env); err != nil {
+	if _, err := provisionRestoredSandbox(cfg, env); err != nil {
 		t.Fatalf("provisionRestoredSandbox: %v", err)
 	}
 	for _, dir := range []string{envRoot, sessionRoot} {

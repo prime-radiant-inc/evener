@@ -154,22 +154,58 @@ func (s *Session) resolveDelegateRestoreProfileRef(base *provider.Profile, profi
 	return base.WithModel(model), nil
 }
 
+type probedSandboxHostFactsKey struct{}
+
+// WithProbedSandboxHostFacts attaches full host facts already probed by the
+// launcher to ctx so session initialization reuses them instead of probing the
+// host again for CodeMode or delegate tool schemas. Callers must supply full
+// probed HostFacts, never a partial policy projection.
+// SessionConfig.testOnly.sandboxProber still takes precedence in tests.
+func WithProbedSandboxHostFacts(ctx context.Context, facts sandbox.HostFacts) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, probedSandboxHostFactsKey{}, facts)
+}
+
+func probedSandboxHostFacts(ctx context.Context) (sandbox.HostFacts, bool) {
+	if ctx == nil {
+		return sandbox.HostFacts{}, false
+	}
+	facts, ok := ctx.Value(probedSandboxHostFactsKey{}).(sandbox.HostFacts)
+	return facts, ok
+}
+
+func (s *Session) seedSandboxHostFacts(facts sandbox.HostFacts) {
+	if s == nil {
+		return
+	}
+	s.sandboxHostFactsOnce.Do(func() {
+		s.sandboxHostFactsValue = facts
+		s.sandboxHostFactsValue.SessionStateDir = s.cfg.StateDir
+		s.sandboxHostFactsValue.AddSessionCredentialDirs(s.cfg.MCPOAuthStoreRoot, s.cfg.RendezvousDir)
+	})
+}
+
 func (s *Session) sandboxHostFactsForEnv(env execenv.ExecutionEnvironment) sandbox.HostFacts {
 	if s == nil {
 		return sandbox.RealProber{}.Probe()
 	}
 	s.sandboxHostFactsOnce.Do(func() {
-		// go is resolved on the PATH the environment gives spawned commands,
-		// the PATH its LoginPATH holds, so the resolver and the session agree
-		// on which go that is and no login shell is started to learn it.
-		var prober sandbox.Prober = sandbox.RealProber{}
-		if local, ok := env.(*execenv.LocalExecutionEnvironment); ok {
-			prober = sandbox.RealProber{CommandPATH: local.LoginPATH}
-		}
 		if s.cfg.testOnly.sandboxProber != nil {
-			prober = s.cfg.testOnly.sandboxProber
+			s.sandboxHostFactsValue = s.cfg.testOnly.sandboxProber.Probe()
+		} else if facts, ok := probedSandboxHostFacts(s.cfg.LifetimeContext); ok {
+			s.sandboxHostFactsValue = facts
+		} else {
+			// go is resolved on the PATH the environment gives spawned commands,
+			// the PATH its LoginPATH holds, so the resolver and the session agree
+			// on which go that is and no login shell is started to learn it.
+			var prober sandbox.Prober = sandbox.RealProber{}
+			if local, ok := env.(*execenv.LocalExecutionEnvironment); ok {
+				prober = sandbox.RealProber{CommandPATH: local.LoginPATH}
+			}
+			s.sandboxHostFactsValue = prober.Probe()
 		}
-		s.sandboxHostFactsValue = prober.Probe()
 		s.sandboxHostFactsValue.SessionStateDir = s.cfg.StateDir
 		s.sandboxHostFactsValue.AddSessionCredentialDirs(s.cfg.MCPOAuthStoreRoot, s.cfg.RendezvousDir)
 	})
