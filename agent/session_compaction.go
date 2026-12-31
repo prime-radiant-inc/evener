@@ -342,7 +342,7 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	s.mu.Lock()
 	previousEnvironmentIDs := environmentTurnIDs(s.history)
 	voiceBefore := latestVoicePresentationTurn(s.history)
-	conversationBefore := s.conversation.inputsForTurns(s.history[:min(snapLen, len(s.history))], nil)
+	conversationBefore := s.conversation.InputsForTurns(s.history[:min(snapLen, len(s.history))], nil)
 	published, publishedOK := s.publishFoldedHistory(snapLen, snapRevision, folded)
 	if !publishedOK {
 		s.mu.Unlock()
@@ -1239,7 +1239,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 		if len(pendingCompactionTurns) == 0 {
 			return
 		}
-		conversationNode, conversationRef := s.conversation.foldTransition(before, published)
+		conversationNode, conversationRef := s.conversation.FoldTransition(before, published)
 		if conversationNode != nil {
 			commit.frontier = conversationNode
 		}

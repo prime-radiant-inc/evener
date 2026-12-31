@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/llm"
 )
@@ -27,7 +28,7 @@ var newSessionStreamAccumulator = func() sessionStreamAccumulator {
 var sessionCallModelAfterConsumeHook func()
 
 type sessionModelResponse struct {
-	conversation              *conversationRequest
+	conversation              *conversation.Request
 	Response                  llm.Response
 	StreamedAssistant         bool
 	CommunicatePreviewCallIDs []string
@@ -211,7 +212,7 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route m
 			group.Observe(model.Attempt{Phase: llm.PhaseOpen, Err: deliveryErr, Duration: time.Since(attemptStart)}, nil)
 			return llm.AttemptReport{Phase: llm.PhaseOpen}, deliveryErr
 		}
-		conversation := s.freezeConversationRequest()
+		frozen := s.freezeConversationRequest()
 		st, err := s.client.Stream(ctx, dispatchReq)
 		if streamUnavailable(err) || (err == nil && st == nil) {
 			// Nothing was attempted against the provider: the call falls
@@ -229,7 +230,7 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route m
 		var obs attemptObservation
 		var consumeErr error
 		result, obs, consumeErr = s.consumeModelStream(ctx, req, st)
-		result.conversation = conversation
+		result.conversation = frozen
 		rememberPreviewCalls(result.CommunicatePreviewCallIDs)
 		if sessionCallModelAfterConsumeHook != nil {
 			sessionCallModelAfterConsumeHook()
@@ -262,7 +263,7 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route m
 	// Streaming unsupported by this provider/runtime — fall through to the
 	// non-streaming Complete path.
 
-	var conversation *conversationRequest
+	var frozen *conversation.Request
 	resp, err := llm.Retry(ctx, policy, s.cfg.LLMSleep, nil, func() (llm.Response, error) {
 		dispatchReq, _, budgetErr := route.Admit(req)
 		if budgetErr != nil {
@@ -272,14 +273,14 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route m
 		if deliveryErr := s.finalizeSkillDelivery(ctx, dispatchReq); deliveryErr != nil {
 			return llm.Response{}, deliveryErr
 		}
-		conversation = s.freezeConversationRequest()
+		frozen = s.freezeConversationRequest()
 		resp, compErr := s.client.Complete(ctx, dispatchReq)
 		return resp, compErr
 	})
 	if err != nil {
 		return sessionModelResponse{}, err
 	}
-	return sessionModelResponse{Response: resp, conversation: conversation}, nil
+	return sessionModelResponse{Response: resp, conversation: frozen}, nil
 }
 
 func isTurnCancellation(ctx context.Context, err error) bool {

@@ -217,7 +217,7 @@ to sync. It releases that lock and calls the external listener before queuing
 the announcement. Restore seeds an empty frontier from validated history.
 The session emits outside the append and frontier locks, after startup and
 once readers can see the record. Entries with
-[conversation provenance](../../agent/session_conversation_provenance.go) or
+[conversation provenance](../../agent/internal/conversation/provenance.go) or
 a frontier change wait for the matching history snapshot. Only descendant
 installs consume the
 process-local sequence, never event JSON or wire responses. **S08** owns the
