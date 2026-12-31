@@ -385,7 +385,7 @@ func (o *sessionOperations) answerHub(ctx context.Context, source string, reques
 		}
 		response.Message = &receipt
 	default:
-		return appwire.SessionOperationResponse{}, appwire.InvalidRequest("a connected hub can only list sessions and message them")
+		return appwire.SessionOperationResponse{}, appwire.InvalidRequest("a connected hub answers only session listings, messages and project rosters")
 	}
 	return response, nil
 }

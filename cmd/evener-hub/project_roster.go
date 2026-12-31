@@ -3,6 +3,7 @@ package hub
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -34,6 +35,12 @@ func (s *NavigationService) treeProjects(ctx context.Context) ([]hubcore.TreePro
 // are not read here.
 func (o *sessionOperations) projectRoster(ctx context.Context, params appwire.ProjectRosterParams) (appwire.ProjectRosterResponse, error) {
 	response := appwire.ProjectRosterResponse{Projects: []appwire.ProjectRosterProject{}, Sessions: []appwire.SessionPeer{}}
+	if !o.cfg.PeerMessaging {
+		return response, errPeerMessagingOff
+	}
+	if o.navigation == nil {
+		return response, appwire.Unavailable("navigation unavailable")
+	}
 	rows, err := o.navigation.treeProjects(ctx)
 	if err != nil {
 		return response, err
@@ -76,20 +83,39 @@ func (o *sessionOperations) projectRoster(ctx context.Context, params appwire.Pr
 		}
 		sessions = discoveryRowsAfter(sessions, key)
 	}
-	for i, row := range sessions {
-		if i == peersPageLimit {
-			response.NextCursor = encodeDiscoveryCursor(sessions[i-1])
-			break
-		}
+	// resume continues after the last row on the page.
+	resume := ""
+	for _, row := range sessions {
 		entry := entries[row.Evener.Ref]
 		peer := o.peerFromEntry(row.Evener.Ref, entry)
 		peer.Whiteboard = ""
 		peer.InstanceID = cmp.Or(entry.RosterInstanceID, entry.SessionID)
 		peer.ProjectKey = o.liveProjectKey(entry)
 		peer.Repository = repositories[peer.ProjectKey]
+		cursor := encodeDiscoveryCursor(row)
+		page := appwire.ProjectRosterResponse{
+			Projects: response.Projects, Sessions: slices.Concat(response.Sessions, []appwire.SessionPeer{peer}), NextCursor: cursor,
+		}
+		fits, err := projectRosterPageFits(page)
+		if err != nil {
+			return response, err
+		}
+		if !fits && len(response.Sessions) > 0 {
+			response.NextCursor = resume
+			break
+		}
 		response.Sessions = append(response.Sessions, peer)
+		resume = cursor
 	}
 	return response, nil
+}
+
+// projectRosterPageFits holds a roster page to the bounds the bridge holds a
+// session listing to: a count of sessions and a size in bytes, the project
+// rows of the first page included.
+func projectRosterPageFits(page appwire.ProjectRosterResponse) (bool, error) {
+	raw, err := json.Marshal(page)
+	return len(page.Sessions) <= peersPageLimit && len(raw) <= peersPageMaxJSONBytes, err
 }
 
 // liveProjectKey is the key the tree gives a running session: its project's

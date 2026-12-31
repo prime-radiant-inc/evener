@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -190,5 +191,91 @@ func requireInvalidRequest(t *testing.T, err error) {
 	wire, ok := errors.AsType[appwire.WireError](err)
 	if !ok || wire.Code != appwire.CodeInvalidRequest {
 		t.Fatalf("got %v, want an invalid-request refusal", err)
+	}
+}
+
+// rosterPageFits reports whether a roster page stays inside the bounds the
+// bridge holds a session listing to.
+func rosterPageFits(t *testing.T, page appwire.ProjectRosterResponse) bool {
+	t.Helper()
+	raw, err := json.Marshal(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(page.Sessions) <= peersPageLimit && len(raw) <= peersPageMaxJSONBytes
+}
+
+func TestProjectRosterPagesWithinTheListingByteBound(t *testing.T) {
+	t.Parallel()
+	// Fewer sessions than one page holds by count, each carrying a working
+	// directory wide enough that together they exceed the page's byte bound.
+	const count = 20
+	entries := make([]hubcore.LiveEntry, 0, count)
+	for i := range count {
+		entry := peerEntry(i, fmt.Sprintf("wide-%d", i))
+		entry.WorkingDir = "/work/" + strings.Repeat("w", 600)
+		entries = append(entries, entry)
+	}
+	o := projectRosterHub(t, nil, entries...)
+	seen := map[string]int{}
+	pages := 0
+	for cursor := ""; ; pages++ {
+		page := askProjectRoster(t, o, "caller-id", cursor)
+		if !rosterPageFits(t, page) {
+			t.Fatalf("page %d holds %d sessions over the bound", pages, len(page.Sessions))
+		}
+		for _, row := range page.Sessions {
+			seen[row.Ref]++
+		}
+		if page.NextCursor == "" {
+			pages++
+			break
+		}
+		cursor = page.NextCursor
+	}
+	if pages != 2 {
+		t.Fatalf("roster came in %d pages, want the byte bound to split it in two", pages)
+	}
+	if len(seen) != count {
+		t.Fatalf("saw %d sessions, want %d", len(seen), count)
+	}
+	for ref, times := range seen {
+		if times != 1 {
+			t.Errorf("%s listed %d times", ref, times)
+		}
+	}
+}
+
+func TestProjectRosterWithoutNavigationIsUnavailable(t *testing.T) {
+	t.Parallel()
+	// A hub built without navigation has no project rows to answer from.
+	o := peerOperations(t, peerEntry(1, "working"))
+	o.navigation = nil
+	ctx := withHostRoutingOrigin(t.Context(), hostRoutingOriginBridge)
+	_, err := o.answerHub(ctx, "caller-id", appwire.SessionOperationRequest{Projects: &appwire.ProjectRosterParams{Source: "caller-id"}})
+	wire, ok := errors.AsType[appwire.WireError](err)
+	if !ok || wire.Code != appwire.CodeUnavailable {
+		t.Fatalf("got %v, want the roster unavailable without navigation", err)
+	}
+}
+
+func TestProjectRosterRefusedWhenPeerMessagingIsOff(t *testing.T) {
+	t.Parallel()
+	o := projectRosterHub(t, nil, peerEntry(1, "working"))
+	o.cfg.PeerMessaging = false
+	ctx := withHostRoutingOrigin(t.Context(), hostRoutingOriginBridge)
+	_, err := o.answerHub(ctx, "caller-id", appwire.SessionOperationRequest{Projects: &appwire.ProjectRosterParams{Source: "caller-id"}})
+	roster, ok := errors.AsType[appwire.WireError](err)
+	if !ok {
+		t.Fatalf("got %v, want a refusal", err)
+	}
+	// The listing is the gate's existing answer; the roster refuses alike.
+	_, err = o.localPeers(ctx, "local:caller", appwire.SessionPeersRequest{})
+	listing, ok := errors.AsType[appwire.WireError](err)
+	if !ok {
+		t.Fatalf("the listing answered %v with peer messaging off", err)
+	}
+	if roster.Code != listing.Code {
+		t.Fatalf("roster refused with code %d, want the listing's %d", roster.Code, listing.Code)
 	}
 }
