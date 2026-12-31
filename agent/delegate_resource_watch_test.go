@@ -283,9 +283,7 @@ func TestDelegateWatch_EnqueueFsyncPrecedesCursorAdvance(t *testing.T) {
 		close(done)
 	}()
 	<-entered
-	fixture.sourceJM.mu.Lock()
-	pendingBeforeFsync := len(fixture.onlyWatchConfig(t).pending)
-	fixture.sourceJM.mu.Unlock()
+	pendingBeforeFsync := len(fixture.sourceJM.pendingWatchSendDeliveries())
 	if pendingBeforeFsync != 0 {
 		close(release)
 		<-done

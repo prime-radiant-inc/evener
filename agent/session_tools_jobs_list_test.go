@@ -381,7 +381,8 @@ func TestJobListFiltersWithoutReDecodingUnchangedHistoricalJobs(t *testing.T) {
 	liveStarted := base.Add(time.Hour)
 	journalJob(t, s.jobManager, liveJobID, s.ID(), "", liveStarted)
 	_ = runLiveJob(s.jobManager, liveJobID, "")
-	liveRec := s.jobManager.running[liveJobID].rec
+	liveRun, _, _ := s.jobManager.recordForRead(liveJobID)
+	liveRec := liveRun.rec
 	liveRec.OwnerSessionID = s.ID()
 	liveRec.VisibleToSession = s.ID()
 	liveRec.StartedAt = liveStarted

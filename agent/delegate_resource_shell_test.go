@@ -202,7 +202,8 @@ func TestDelegateShell_AncestorCannotControlWithoutDirectDelegateHandle(t *testi
 	tree := newDelegateShellTree(t)
 	rec := createDelegateShell(t, tree.grandJM, "direct edge only")
 	var signals atomic.Int32
-	tree.grandJM.setShellSignal(tree.grandJM.running[rec.JobID], func() { signals.Add(1) })
+	run, _, _ := tree.grandJM.recordForRead(rec.JobID)
+	tree.grandJM.setShellSignal(run, func() { signals.Add(1) })
 
 	if _, err := tree.root.stopNestedOrLocal(rec.JobID); err == nil || !strings.Contains(err.Error(), `direct delegate "dlg_child"`) {
 		t.Fatalf("ancestor stop error = %v, want direct delegate dlg_child guidance", err)
@@ -222,8 +223,9 @@ func TestDelegateShell_OutputStatusWatchAndStopRemainJobAddressed(t *testing.T) 
 	tree := newDelegateShellTree(t)
 	rec := createDelegateShell(t, tree.childJM, "job controls")
 	var signals atomic.Int32
-	tree.childJM.setShellSignal(tree.childJM.running[rec.JobID], func() { signals.Add(1) })
-	output := tree.childJM.running[rec.JobID].output
+	run, _, _ := tree.childJM.recordForRead(rec.JobID)
+	tree.childJM.setShellSignal(run, func() { signals.Add(1) })
+	output := run.output
 	if _, err := tree.childJM.appendJobOutput(rec.JobID, output, []byte("stable shell output\n")); err != nil {
 		t.Fatalf("append shell output: %v", err)
 	}
@@ -273,7 +275,7 @@ func TestDelegateShell_OutputStatusWatchAndStopRemainJobAddressed(t *testing.T) 
 func TestDelegateShell_RestartRepairsCompletionAttentionOnce(t *testing.T) {
 	tree := newDelegateShellTree(t)
 	rec := createDelegateShell(t, tree.childJM, "repair after restart")
-	run := tree.childJM.running[rec.JobID]
+	run, _, _ := tree.childJM.recordForRead(rec.JobID)
 	if err := run.output.Close(); err != nil {
 		t.Fatalf("close crashed shell output: %v", err)
 	}
