@@ -54,7 +54,7 @@ const maxInternedLineages = 512
 // shared value.
 type repeatedJobValues struct {
 	strings      map[string]string
-	lineages     map[[32]byte][]*provenance.Causal
+	lineages     map[[32]byte]*provenance.Causal
 	lineageOrder [][32]byte
 	lineageHead  int
 	lineageCount int
@@ -95,19 +95,14 @@ func (v *repeatedJobValues) recordLineage(sum [32]byte, p *provenance.Causal) {
 		v.lineageOrder = make([][32]byte, maxInternedLineages)
 	}
 	if v.lineageCount == maxInternedLineages {
-		oldest := v.lineageOrder[v.lineageHead]
-		if bucket := v.lineages[oldest]; len(bucket) <= 1 {
-			delete(v.lineages, oldest)
-		} else {
-			v.lineages[oldest] = bucket[1:]
-		}
+		delete(v.lineages, v.lineageOrder[v.lineageHead])
 		v.lineageHead = (v.lineageHead + 1) % maxInternedLineages
 		v.lineageCount--
 	}
 	slot := (v.lineageHead + v.lineageCount) % maxInternedLineages
 	v.lineageOrder[slot] = sum
 	v.lineageCount++
-	v.lineages[sum] = append(v.lineages[sum], p)
+	v.lineages[sum] = p
 }
 
 func hashCausal(p *provenance.Causal) [32]byte {
@@ -168,7 +163,7 @@ func (v *repeatedJobValues) share(r *JobRecord) {
 		v.strings = make(map[string]string)
 	}
 	if v.lineages == nil {
-		v.lineages = make(map[[32]byte][]*provenance.Causal)
+		v.lineages = make(map[[32]byte]*provenance.Causal)
 	}
 	for _, s := range []*string{&r.OwnerSessionID, &r.VisibleToSession, &r.ParentSessionID, &r.ParentDelegateID, &r.WorkingDir} {
 		v.internString(s)
@@ -178,18 +173,16 @@ func (v *repeatedJobValues) share(r *JobRecord) {
 			continue
 		}
 		sum := hashCausal(*lineage)
-		matched := false
-		for _, candidate := range v.lineages[sum] {
-			if causalEqual(*lineage, candidate) {
-				*lineage = candidate
-				matched = true
-				break
+		if existing, ok := v.lineages[sum]; ok {
+			if causalEqual(*lineage, existing) {
+				*lineage = existing
 			}
+			// On a digest collision, leave the incoming lineage unshared rather
+			// than replacing the cached entry or allocating a bucket slice.
+			continue
 		}
-		if !matched {
-			v.internCausal(*lineage)
-			v.recordLineage(sum, *lineage)
-		}
+		v.internCausal(*lineage)
+		v.recordLineage(sum, *lineage)
 	}
 }
 

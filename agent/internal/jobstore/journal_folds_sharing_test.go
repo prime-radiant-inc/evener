@@ -322,4 +322,25 @@ func TestRepeatedJobValuesBoundsInternedLineages(t *testing.T) {
 	if recA.Provenance != recB.Provenance {
 		t.Error("newest active lineage failed to share pointer")
 	}
+
+	// A digest collision leaves the incoming lineage unshared without replacing
+	// the cached pointer or allocating a bucket slice.
+	collider := &JobRecord{
+		Provenance: &provenance.Causal{
+			WatchKeys: []provenance.WatchKey{{WatchID: "watch_collide", WatchGeneration: "gen_collide"}},
+		},
+	}
+	collideSum := hashCausal(collider.Provenance)
+	sentinel := &provenance.Causal{
+		WatchKeys: []provenance.WatchKey{{WatchID: "watch_sentinel", WatchGeneration: "gen_sentinel"}},
+	}
+	repeated.lineages[collideSum] = sentinel
+	original := collider.Provenance
+	repeated.share(collider)
+	if collider.Provenance != original {
+		t.Error("digest collision incorrectly replaced incoming lineage")
+	}
+	if repeated.lineages[collideSum] != sentinel {
+		t.Error("digest collision overwrote existing cached lineage")
+	}
 }

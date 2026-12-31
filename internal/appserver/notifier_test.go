@@ -56,6 +56,12 @@ func TestNewNotifierDefaultsANonPositiveLimit(t *testing.T) {
 }
 
 func TestNotifierRingBoundsBackingArrayAndClearsEvictedSlots(t *testing.T) {
+	large := NewNotifier(100_000)
+	large.Record("th_1", appwire.NotifyThreadStatusChanged, nil)
+	if got := cap(large.history); got >= 100_000 {
+		t.Fatalf("after 1 record with limit 100000, cap(history) = %d, want lazy growth below limit", got)
+	}
+
 	const limit = 3
 	notifier := NewNotifier(limit)
 	for i := range 20 {

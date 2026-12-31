@@ -242,6 +242,29 @@ func TestCacheDropsProvenanceAndStructuredResult(t *testing.T) {
 			Type: jobstore.JobShell, OwnerSessionID: sessID, VisibleToSession: sessID,
 			StartedAt: &started, Command: "echo hi", Provenance: lineage,
 		},
+	)
+	jobsPath := filepath.Join(schema.SessionWorkDir(stateDir, sessID), "jobs.jsonl")
+	cache := NewCache(4)
+	runningList, _, _, err := cache.Load(context.Background(), jobsPath, jobstore.ScanEventsFrom)
+	if err != nil {
+		t.Fatalf("load running: %v", err)
+	}
+	running := slices.Collect(runningList.Records(sessID, Shell, 0))
+	if len(running) != 1 {
+		t.Fatalf("running load got %d records, want 1", len(running))
+	}
+	if running[0].JobID != "job_strip" || running[0].Command != "echo hi" || running[0].Status != jobstore.StatusRunning {
+		t.Fatalf("unexpected running projected fields: %+v", running[0])
+	}
+	if running[0].Provenance != nil || running[0].NotificationProvenance != nil {
+		t.Fatalf("cached running jobview record retained provenance: %+v / %+v", running[0].Provenance, running[0].NotificationProvenance)
+	}
+
+	before, err := os.Stat(jobsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeJobLog(t, stateDir, sessID,
 		jobstore.Event{
 			Kind: jobstore.EventJobFinished, TS: started.Add(time.Second), JobID: "job_strip",
 			Status: jobstore.StatusCompleted, TerminalGen: "t1",
@@ -253,11 +276,13 @@ func TestCacheDropsProvenanceAndStructuredResult(t *testing.T) {
 			TerminalGen: "t1", Provenance: lineage,
 		},
 	)
-	jobsPath := filepath.Join(schema.SessionWorkDir(stateDir, sessID), "jobs.jsonl")
-	cache := NewCache(4)
+	later := before.ModTime().Add(2 * time.Second)
+	if err := os.Chtimes(jobsPath, later, later); err != nil {
+		t.Fatal(err)
+	}
 	list, _, _, err := cache.Load(context.Background(), jobsPath, jobstore.ScanEventsFrom)
 	if err != nil {
-		t.Fatalf("load: %v", err)
+		t.Fatalf("load terminal: %v", err)
 	}
 	records := slices.Collect(list.Records(sessID, Shell, 0))
 	if len(records) != 1 {
