@@ -2101,6 +2101,16 @@ test.each(["during capture", "after clicking away"])(
             { action: ACTIONS.paletteOpen, chord: "Control+Shift+KeyM" },
           ]);
           expect(keysOf(rowFor("Open the command palette"))).toEqual(["Ctrl", "Shift", ","]);
+          const search = screen.getByRole("textbox", { name: "Search shortcuts" });
+          await user.type(search, "Ctrl+Shift+,");
+          expect(screen.getAllByRole("listitem").map((row) => row.getAttribute("data-action"))).toEqual([
+            ACTIONS.paletteOpen,
+          ]);
+          await user.clear(search);
+          await user.type(search, "Ctrl+Shift+KeyM");
+          expect(screen.getAllByRole("listitem").map((row) => row.getAttribute("data-action"))).toEqual([
+            ACTIONS.paletteOpen,
+          ]);
           fireEvent.keyDown(document.body, { key: "?", code: "KeyM", ctrlKey: true, shiftKey: true });
           expect(focusSpy).toHaveBeenCalledTimes(1);
         });
