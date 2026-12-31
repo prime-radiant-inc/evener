@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/supervision"
 )
 
 // errDelegateGenerationMismatch is returned by StopSubtreeGeneration when the
@@ -1105,7 +1106,7 @@ func (c *delegateTreeController) drainStopAbandonable(ctx context.Context, stop 
 		// still prefers exact progress over cancellation.
 		requirements, current := c.stopReconcileRequirements(stop)
 		if !current {
-			if channelClosed(abandon) {
+			if supervision.ChannelClosed(abandon) {
 				return ctx.Err()
 			}
 			continue
@@ -1128,7 +1129,7 @@ func (c *delegateTreeController) drainStopAbandonable(ctx context.Context, stop 
 		}
 		if err != nil {
 			if errors.Is(err, errDelegateTargetBusy) {
-				if channelClosed(abandon) {
+				if supervision.ChannelClosed(abandon) {
 					return ctx.Err()
 				}
 				continue
@@ -1178,7 +1179,7 @@ func (c *delegateTreeController) drainStopAbandonable(ctx context.Context, stop 
 			}
 		}
 		if len(plans.attention) != 0 || len(plans.shellRepairs) != 0 {
-			if channelClosed(abandon) {
+			if supervision.ChannelClosed(abandon) {
 				return ctx.Err()
 			}
 			continue
@@ -1418,13 +1419,5 @@ func executeDelegateCancelPlan(plan delegateCancelPlan) {
 }
 
 func delegateStopDone(stop *delegateStopState) bool {
-	if stop == nil {
-		return true
-	}
-	select {
-	case <-stop.done:
-		return true
-	default:
-		return false
-	}
+	return stop == nil || supervision.ChannelClosed(stop.done)
 }

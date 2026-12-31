@@ -12,6 +12,12 @@ import (
 // HubReadBudget bounds one state check or continuation read, not the watch's lifetime.
 const HubReadBudget = 2 * time.Second
 
+// HubWatchRetryDelay bounds how long a suspended watch waits before trying
+// its binding again. The cost of an unnecessary retry is one state read
+// against a healthy connection; the cost of waiting only for a rebind is an
+// observation that never resumes.
+const HubWatchRetryDelay = 2 * time.Second
+
 const continuationFailureLimit = 5
 
 // HubHistory holds the last snapshot observed on one subscription across rebinds.

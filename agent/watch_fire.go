@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/provenance"
@@ -386,7 +387,7 @@ func (jm *jobManager) prepareAttachScanLocked(cfg *watchConfig, run *runningJob)
 	// are gone), but SetScanOffset(total) uses the full lifetime count, so the
 	// live FeedAt path still treats those already-produced bytes as covered (no
 	// double-fire).
-	buf, total, _, err := run.output.Tail(maxJobOutputRetentionBytes)
+	buf, total, _, err := run.output.Tail(job.MaxOutputRetentionBytes)
 	if err != nil {
 		return nil, false, err
 	}
@@ -488,8 +489,8 @@ func (jm *jobManager) runTerminalCatchup(a watch.Request, key watchKey, status j
 	var last string
 	var matched bool
 	if cfg.outputMatcher != nil {
-		// maxJobOutputRetentionBytes caps retention, so it doubles as the scan budget.
-		data, _, _, err := jm.readOutput(key.Target, maxJobOutputRetentionBytes)
+		// job.MaxOutputRetentionBytes caps retention, so it doubles as the scan budget.
+		data, _, _, err := jm.readOutput(key.Target, job.MaxOutputRetentionBytes)
 		if err != nil {
 			return watch.Result{}, err
 		}

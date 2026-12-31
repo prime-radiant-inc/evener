@@ -47,7 +47,7 @@ func TestJobListIncludesDelegateWithoutActivationAlias(t *testing.T) {
 		t.Fatalf("job_list items = %#v, want one stable delegate", result.Items)
 	}
 	item := result.Items[0]
-	if item.ID != "dlg_listed" || item.Kind != delegateResourceType || item.Type != delegateResourceType {
+	if item.ID != "dlg_listed" || item.Kind != jobstore.DelegateResourceType || item.Type != jobstore.DelegateResourceType {
 		t.Fatalf("stable delegate row = %#v", item)
 	}
 	if item.JobID != "" || item.ParentJobID != nil {

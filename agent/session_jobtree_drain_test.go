@@ -941,7 +941,7 @@ func TestDrainDoesNotExcuseFiredReadinessWatch(t *testing.T) {
 		if run == nil || run.output == nil {
 			return false
 		}
-		data, _, _, err := run.output.Tail(maxJobOutputRetentionBytes)
+		data, _, _, err := run.output.Tail(job.MaxOutputRetentionBytes)
 		return err == nil && strings.Contains(string(data), "READY")
 	})
 	watch := sess.reg.ExecuteCall(context.Background(), sess.env, llm.ToolCallData{

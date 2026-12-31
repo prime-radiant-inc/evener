@@ -1190,7 +1190,7 @@ func TestDelegateWatch_RestartCancellationEmitsEndNotice(t *testing.T) {
 func TestDelegateWatch_LegacyDelegateJobRowFailsClosed(t *testing.T) {
 	t.Parallel()
 	events := []jobstore.Event{
-		{Kind: jobstore.EventJobStarted, JobID: "job_legacy", Type: jobstore.JobType(delegateResourceType)},
+		{Kind: jobstore.EventJobStarted, JobID: "job_legacy", Type: jobstore.JobType(jobstore.DelegateResourceType)},
 		{Kind: jobstore.EventWatchRegistered, WatchID: "watch_legacy", Watch: &jobstore.WatchEvent{Target: "job_legacy"}},
 	}
 	legacy := map[string]struct{}{"job_legacy": {}}

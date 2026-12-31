@@ -949,7 +949,7 @@ func startedDelegateResult(descriptor delegatestore.Descriptor, delegateID strin
 	result := delegateResult{
 		DelegateID:          delegateID,
 		ChildSessionID:      descriptor.ChildSessionID,
-		Type:                delegateResourceType,
+		Type:                jobstore.DelegateResourceType,
 		Status:              status,
 		Name:                descriptor.Name,
 		AgentType:           descriptor.AgentType,

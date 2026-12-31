@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -188,7 +189,7 @@ func TestDelegateFailedStart_StopDiscardsWhatStartKept(t *testing.T) {
 		}
 		// The driver's own error may be the stopped report's, which a parent
 		// without a transcript cannot take.
-		if driver := stopDriverEnd(t, c); !channelClosed(result.done) {
+		if driver := stopDriverEnd(t, c); !supervision.ChannelClosed(result.done) {
 			t.Fatalf("the stop did not complete: %v", driver.err)
 		}
 		aggregate := delegateAggregateSnapshot(t, c, delegateID)

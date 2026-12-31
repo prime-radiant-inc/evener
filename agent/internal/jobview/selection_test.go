@@ -78,7 +78,7 @@ func TestCovKeepListedJobRow(t *testing.T) {
 	}
 
 	// Type filter mismatch.
-	delegateType := jobstore.JobType(delegateResourceType)
+	delegateType := jobstore.JobType(jobstore.DelegateResourceType)
 	if keepListedJobRow(rec, Filter{Type: delegateType}, sessionID) {
 		t.Fatal("type mismatch should exclude")
 	}
@@ -114,7 +114,7 @@ func TestCovTypeAllowed(t *testing.T) {
 	if !filter.Matches(jobstore.StatusRunning, jobstore.JobShell) {
 		t.Fatal("shell should be allowed")
 	}
-	delegateType := jobstore.JobType(delegateResourceType)
+	delegateType := jobstore.JobType(jobstore.DelegateResourceType)
 	if filter.Matches(jobstore.StatusRunning, delegateType) {
 		t.Fatal("delegate should not be allowed")
 	}
@@ -156,7 +156,7 @@ func TestCovStableJobListItemMatches(t *testing.T) {
 	}
 
 	// Type mismatch.
-	delegateType := jobstore.JobType(delegateResourceType)
+	delegateType := jobstore.JobType(jobstore.DelegateResourceType)
 	if (Filter{Type: delegateType}).Matches(status, kind) {
 		t.Fatal("type mismatch should fail")
 	}
@@ -176,7 +176,7 @@ func TestDetailedStatusJobRecords_OmitsLegacyDelegateActivations(t *testing.T) {
 	t.Parallel()
 	records := DetailedStatus([]*jobstore.JobRecord{{
 		JobID:  "job_exhausted",
-		Type:   jobstore.JobType(delegateResourceType),
+		Type:   jobstore.JobType(jobstore.DelegateResourceType),
 		Status: jobstore.StatusExhausted,
 		Reason: "tool_round_budget_exhausted",
 	}})

@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/shelltool"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
@@ -537,7 +538,7 @@ func TestJobManagerRunningRecordOutputUsesSidecarTotal(t *testing.T) {
 	jm := newTestJM(t)
 	jobID := "job_running_forwarded"
 	outputPath := filepath.Join(jm.dir, "jobs", jobID+".log")
-	out, err := jobstore.OpenOutput(outputPath, maxJobOutputRetentionBytes)
+	out, err := jobstore.OpenOutput(outputPath, job.MaxOutputRetentionBytes)
 	if err != nil {
 		t.Fatalf("open output: %v", err)
 	}
@@ -585,7 +586,7 @@ func TestJobOutputShellStoreEnforcesRetentionCap(t *testing.T) {
 
 func assertJobOutputRetentionCap(t *testing.T, run *runningJob) {
 	t.Helper()
-	data := bytes.Repeat([]byte("x"), maxJobOutputRetentionBytes+1)
+	data := bytes.Repeat([]byte("x"), job.MaxOutputRetentionBytes+1)
 	n, err := run.output.Append(data)
 	if err != nil {
 		t.Fatalf("append retained output: %v", err)
@@ -600,15 +601,15 @@ func assertJobOutputRetentionCap(t *testing.T, run *runningJob) {
 	if err != nil {
 		t.Fatalf("stat output: %v", err)
 	}
-	if info.Size() > 2*maxJobOutputRetentionBytes {
-		t.Fatalf("output file size = %d, want at most twice the %d-byte cap", info.Size(), maxJobOutputRetentionBytes)
+	if info.Size() > 2*job.MaxOutputRetentionBytes {
+		t.Fatalf("output file size = %d, want at most twice the %d-byte cap", info.Size(), job.MaxOutputRetentionBytes)
 	}
-	tail, total, truncated, err := run.output.Tail(2 * maxJobOutputRetentionBytes)
+	tail, total, truncated, err := run.output.Tail(2 * job.MaxOutputRetentionBytes)
 	if err != nil {
 		t.Fatalf("tail retained output: %v", err)
 	}
-	if len(tail) != maxJobOutputRetentionBytes || run.output.RetainedStart() != 1 {
-		t.Fatalf("visible output = %d bytes from %d, want the last %d", len(tail), run.output.RetainedStart(), maxJobOutputRetentionBytes)
+	if len(tail) != job.MaxOutputRetentionBytes || run.output.RetainedStart() != 1 {
+		t.Fatalf("visible output = %d bytes from %d, want the last %d", len(tail), run.output.RetainedStart(), job.MaxOutputRetentionBytes)
 	}
 	if total != int64(len(data)) || !truncated {
 		t.Fatalf("tail total=%d truncated=%v, want lifetime %d and truncated", total, truncated, len(data))

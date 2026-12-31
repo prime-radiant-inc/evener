@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/locktrace"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
@@ -724,7 +725,7 @@ func (jm *jobManager) closeRuntimeState(ctx context.Context) error {
 	for _, done := range jm.finishing {
 		// The wait below may be handed a spent budget, and must not blame it
 		// on a job that is already done.
-		if !channelClosed(done) {
+		if !supervision.ChannelClosed(done) {
 			running = append(running, jobRuntimeHandle{done: done})
 		}
 	}
@@ -1250,7 +1251,7 @@ func (jm *jobManager) reconcileLostJobsWithLoad(loadJobs func() (map[string]*job
 		job.ReapBackgroundProcessGroup(rec)
 		// A retired delegate's output belongs to the runtime that wrote it and is
 		// never read, so its unreadable artifacts cannot stop the restore.
-		if string(rec.Type) != delegateResourceType {
+		if string(rec.Type) != jobstore.DelegateResourceType {
 			// Commit recovered output before recording its count: bytes batched in
 			// the page cache survive a process-only crash, and a durable count
 			// naming them would be rejected once a later power loss dropped them.
@@ -1523,7 +1524,7 @@ func (jm *jobManager) stopWithReceipt(jobID string) (*jobstore.JobRecord, *jobSt
 // jm.mu and invoke the returned accounting callback only after unlocking.
 func (jm *jobManager) leaveRunningLocked(run *runningJob) func() {
 	delete(jm.running, run.rec.JobID)
-	jm.finishing = slices.DeleteFunc(jm.finishing, func(done chan struct{}) bool { return channelClosed(done) })
+	jm.finishing = slices.DeleteFunc(jm.finishing, func(done chan struct{}) bool { return supervision.ChannelClosed(done) })
 	jm.finishing = append(jm.finishing, run.done)
 	if jm.stableParent != nil {
 		return jm.stableParent.Finished

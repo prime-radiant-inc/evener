@@ -46,7 +46,7 @@ func TestDelegateStartFailed(t *testing.T) {
 	t.Parallel()
 	err := errors.New("boom")
 	result := delegateStartFailed(err)
-	if result.Type != delegateResourceType || result.Status != jobstore.StatusFailed || result.Reason != "start_failed" || !errors.Is(result.Err, err) {
+	if result.Type != jobstore.DelegateResourceType || result.Status != jobstore.StatusFailed || result.Reason != "start_failed" || !errors.Is(result.Err, err) {
 		t.Fatalf("delegateStartFailed = %+v", result)
 	}
 }

@@ -218,7 +218,7 @@ func TestCovJobTypeArrayArg2(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid types: %v", err)
 	}
-	if want := []jobstore.JobType{jobstore.JobShell, jobstore.JobType(delegateResourceType)}; !reflect.DeepEqual(types, want) {
+	if want := []jobstore.JobType{jobstore.JobShell, jobstore.JobType(jobstore.DelegateResourceType)}; !reflect.DeepEqual(types, want) {
 		t.Fatalf("types = %v, want %v", types, want)
 	}
 

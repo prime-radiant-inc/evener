@@ -16,10 +16,6 @@ import (
 	taskpkg "primeradiant.com/evener/agent/task"
 )
 
-const (
-	delegateResourceType = "delegate"
-)
-
 var delegateWorktreeControlPolicy func(*execenv.LocalExecutionEnvironment, string) error
 
 type delegateArgs struct {
@@ -221,7 +217,7 @@ func (a delegateArgs) grantsDelegation() bool { return a.grantedAllowance() > 0 
 
 func delegateStartFailed(err error) delegateResult {
 	return delegateResult{
-		Type:   delegateResourceType,
+		Type:   jobstore.DelegateResourceType,
 		Status: jobstore.StatusFailed,
 		Reason: "start_failed",
 		Err:    err,

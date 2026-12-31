@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/shelltool"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/internal/testwait"
 )
@@ -93,7 +94,7 @@ func waitForAllJobsSettled(t *testing.T, jm *jobManager) {
 		}
 	}
 	for _, done := range jm.finishing {
-		if done != nil && !channelClosed(done) {
+		if done != nil && !supervision.ChannelClosed(done) {
 			dones = append(dones, done)
 		}
 	}
@@ -107,7 +108,7 @@ func waitForAllJobsSettled(t *testing.T, jm *jobManager) {
 		busy := len(jm.running) > 0
 		if !busy {
 			for _, done := range jm.finishing {
-				if !channelClosed(done) {
+				if !supervision.ChannelClosed(done) {
 					busy = true
 					break
 				}

@@ -211,7 +211,7 @@ func TestCovForwardEvent(t *testing.T) {
 		Kind:           jobstore.EventJobStarted,
 		TS:             jm.now(),
 		JobID:          "job_descendant",
-		Type:           jobstore.JobType(delegateResourceType),
+		Type:           jobstore.JobType(jobstore.DelegateResourceType),
 		OwnerSessionID: "child_session_3",
 		Description:    "descendant delegate",
 	}); err != nil {

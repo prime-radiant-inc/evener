@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/shelltool"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -1709,7 +1710,7 @@ func (l *sharedDescendantLane) startDrive(stop <-chan struct{}) (func() error, <
 	go func() {
 		defer close(done)
 		stopped := func() bool {
-			return channelClosed(stop) || channelClosed(l.testDone)
+			return supervision.ChannelClosed(stop) || supervision.ChannelClosed(l.testDone)
 		}
 		// The first pass rides the worker so a caller blocked in a drive hook
 		// cannot outrun the timeout it starts after this call returns. A wake

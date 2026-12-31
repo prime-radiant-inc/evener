@@ -21,7 +21,7 @@ func (jm *jobManager) createShell(opts createShellOpts) (*jobstore.JobRecord, er
 	}
 	defer release()
 	startedAt := jm.now()
-	jobID, outputPath, output, err := job.CreateOutput(jm.store, jm.dir, jm.sessionID, maxJobOutputRetentionBytes, jm.newJobID, jm.createOutput)
+	jobID, outputPath, output, err := job.CreateOutput(jm.store, jm.dir, jm.sessionID, job.MaxOutputRetentionBytes, jm.newJobID, jm.createOutput)
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +39,7 @@ func (jm *jobManager) createShell(opts createShellOpts) (*jobstore.JobRecord, er
 		ParentJobID:      parentJobID,
 		ParentDelegateID: parentDelegateID,
 		StartedAt:        startedAt,
-		Phase:            jobPhaseProcessRunning,
+		Phase:            job.PhaseProcessRunning,
 		LastActivity:     &startedAt,
 		OutputPath:       outputPath,
 		Provenance:       provenance.Clone(jobProvenance),

@@ -338,7 +338,7 @@ func TestDelegateTools_StatusRejectsActivationAlias(t *testing.T) {
 	s := newSession(t)
 	started := time.Unix(10, 0).UTC()
 	if err := s.jobManager.appendEvent(jobstore.Event{
-		Kind: jobstore.EventJobStarted, JobID: "job_legacy_activation", Type: jobstore.JobType(delegateResourceType),
+		Kind: jobstore.EventJobStarted, JobID: "job_legacy_activation", Type: jobstore.JobType(jobstore.DelegateResourceType),
 		OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: &started,
 	}); err != nil {
 		t.Fatal(err)

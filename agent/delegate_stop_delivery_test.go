@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -316,7 +317,7 @@ func TestStopDriverColdDeliveryClose(t *testing.T) {
 	if len(records) != 0 || pausedAcks != 0 {
 		t.Fatalf("before releasing cold open: records=%d ack=%d, want neither", len(records), pausedAcks)
 	}
-	if channelClosed(driver.done) {
+	if supervision.ChannelClosed(driver.done) {
 		t.Fatal("stop driver ended before releasing cold open")
 	}
 	t.Logf("cold open %s on stop reconcile driver; close returned after %s; writer open bytes=%d records=%d ack=%d",

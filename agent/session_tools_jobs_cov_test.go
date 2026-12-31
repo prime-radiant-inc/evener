@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
 // TestMarshalBoundedJSON covers marshalBoundedJSON including the error and bounds-exceeded paths.
@@ -44,7 +45,7 @@ func TestDefaultJobPhase(t *testing.T) {
 		t.Fatalf("explicit phase: %q", got)
 	}
 	// Non-terminal shell, no phase.
-	if got := defaultJobPhase(&jobstore.JobRecord{Status: jobstore.StatusRunning, Type: jobstore.JobShell}); got != jobPhaseProcessRunning {
+	if got := defaultJobPhase(&jobstore.JobRecord{Status: jobstore.StatusRunning, Type: jobstore.JobShell}); got != job.PhaseProcessRunning {
 		t.Fatalf("shell no phase: %q", got)
 	}
 	// Non-terminal, non-shell.
@@ -148,8 +149,8 @@ func TestProjectJobStatus(t *testing.T) {
 	if result.QuietForMS == nil || *result.QuietForMS != int64(30*1000) {
 		t.Fatalf("quiet for = %v, want 30s", result.QuietForMS)
 	}
-	if result.Phase != jobPhaseProcessRunning {
-		t.Fatalf("non-terminal shell phase = %q, want %q", result.Phase, jobPhaseProcessRunning)
+	if result.Phase != job.PhaseProcessRunning {
+		t.Fatalf("non-terminal shell phase = %q, want %q", result.Phase, job.PhaseProcessRunning)
 	}
 
 	// Non-terminal without LastActivity uses EndedAt for "last".

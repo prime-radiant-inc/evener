@@ -583,7 +583,7 @@ type testConfig struct {
 	contentWindowClock func() time.Time
 
 	// hubWatchRetryDelay overrides the rebind loop's failed-state-read retry
-	// base delay (hubWatchRetryDelay) for tests, so a binding-outage scenario
+	// base delay for tests, so a binding-outage scenario
 	// runs in milliseconds instead of seconds. Zero keeps the production delay.
 	hubWatchRetryDelay time.Duration
 

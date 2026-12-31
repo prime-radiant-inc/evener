@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -196,7 +197,7 @@ func TestStableShellAttentionContent_FailedJobCarriesSearchCue(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	outputPath := filepath.Join(dir, "failed.log")
-	out, err := jobstore.OpenOutput(outputPath, maxJobOutputRetentionBytes)
+	out, err := jobstore.OpenOutput(outputPath, job.MaxOutputRetentionBytes)
 	if err != nil {
 		t.Fatalf("open output: %v", err)
 	}
