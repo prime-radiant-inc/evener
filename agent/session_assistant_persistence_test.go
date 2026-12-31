@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -443,12 +444,12 @@ func TestSession_EmptyResponseExhaustionPersistsFinalFinishReason(t *testing.T) 
 			}
 		}
 	}
-	adapter := newFakeAdapter("openai",
-		emptyWithFinish(llm.FinishReasonStop),
-		emptyWithFinish(llm.FinishReasonStop),
-		emptyWithFinish(llm.FinishReasonStop),
-		emptyWithFinish(llm.FinishReasonLength),
-	)
+	steps := make([]func(llm.Request) llm.Response, turn.MaxEmptyRetries+1)
+	for i := range turn.MaxEmptyRetries {
+		steps[i] = emptyWithFinish(llm.FinishReasonStop)
+	}
+	steps[turn.MaxEmptyRetries] = emptyWithFinish(llm.FinishReasonLength)
+	adapter := newFakeAdapter("openai", steps...)
 	client := llm.NewClient()
 	client.Register(adapter)
 	sess := newSession(t, withClient(client), withStateDir(stateDir))
