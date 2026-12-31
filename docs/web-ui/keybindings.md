@@ -610,6 +610,8 @@ remain active even on an unsupported hub.
    reveal the effective binding. Recapture and save only if needed.
    Replacing the client discards the capture.
 
+A press on empty space or a disabled control inside the editor keeps the
+capture open.
 An outside click normally cancels capture when the click completes.
 Search, fold, and retry controls count as part of the editor. A press
 can move focus before the click. Holding the row in place through release

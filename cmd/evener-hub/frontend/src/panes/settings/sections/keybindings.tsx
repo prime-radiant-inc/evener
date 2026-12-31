@@ -404,6 +404,13 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
       aria-label={`Edit shortcut for ${title}`}
       ref={wrapRef}
       className={CLASS.captureWrap}
+      // A press on a disabled button or on the space between controls would
+      // otherwise drop focus to the document, which onBlur reads as leaving.
+      // The editor takes that focus and hands it to the box.
+      tabIndex={-1}
+      onFocus={(event) => {
+        if (event.target === event.currentTarget) boxRef.current?.focus({ preventScroll: true });
+      }}
       onBlur={(event) => {
         if (!active || pressInFlight.current || event.currentTarget.contains(event.relatedTarget)) return;
         if (!isShortcutNavigation(event.relatedTarget)) onCancel(false);
