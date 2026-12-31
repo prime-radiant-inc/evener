@@ -191,8 +191,7 @@ func TestHubRosterWatchNoteRidesTheRosterFrame(t *testing.T) {
 // watch.
 func TestHubWatchNoteChangeReplacesWatch(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), nil)
-	jm := root.jobManager
+	jm := newHubWatchManager(t)
 	register := func(note string) watch.Result {
 		result, err := jm.configureHubWatchContext(t.Context(), "local:worker", "worker-instance", "7@worker", "local:manager", []string{"communicate"}, false, note, 0)
 		if err != nil {
@@ -233,8 +232,7 @@ func TestHubWatchNoteChangeReplacesWatch(t *testing.T) {
 // observation delivers as if nothing had been re-registered.
 func TestHubWatchIdenticalRegistrationContinuesThrottleCount(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), nil)
-	jm := root.jobManager
+	jm := newHubWatchManager(t)
 	register := func() watch.Result {
 		result, err := jm.configureHubWatchContext(t.Context(), "local:worker", "worker-instance", "7@worker", "local:manager", []string{"communicate"}, false, "counting the fleet", 2)
 		if err != nil {
@@ -268,8 +266,7 @@ func TestHubWatchIdenticalRegistrationContinuesThrottleCount(t *testing.T) {
 // same registration.
 func TestHubRosterWatchNoteChangeReplacesWatch(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), nil)
-	jm := root.jobManager
+	jm := newHubWatchManager(t)
 	if _, err := jm.configureHubRosterWatch(t.Context(), "local:manager", "first note"); err != nil {
 		t.Fatal(err)
 	}

@@ -34,8 +34,7 @@ func openWatchReplay(t *testing.T, path string, limit int) (*transcriptindex.Ind
 
 func TestManagerWatchAnswerContinuationReplay(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(c *SessionConfig) { c.Manager = true })
-	jm := root.jobManager
+	jm := newHubWatchManager(t)
 	const ref, instance, generation = "local:worker", "instance", "7@worker"
 	watch, err := jm.configureHubWatch(ref, instance, generation, "local:manager", nil, true)
 	if err != nil {

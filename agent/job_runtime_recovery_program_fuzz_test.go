@@ -753,8 +753,12 @@ func jrrpAssertSessionOutputAndStop(t *testing.T, p jrrpProgram) {
 // preserving the production job-manager and durable metadata paths.
 func jrrpAssertPrunedOutputLifecycle(t *testing.T, p jrrpProgram) {
 	t.Helper()
-	s := newTestSession(t)
-	jm := s.jobManager
+	jm := newTestJM(t)
+	defer func() {
+		if err := jm.close(); err != nil {
+			t.Fatalf("close pruned-output job manager: %v", err)
+		}
+	}()
 	origCreateOutput := jm.createOutput
 	jm.createOutput = func(path string, _ int64) (*jobstore.OutputStore, error) {
 		return jobstore.CreateOutputNoSync(path, 64)

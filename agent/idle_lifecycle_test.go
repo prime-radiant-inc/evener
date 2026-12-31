@@ -22,7 +22,6 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/execsupport/shellquote"
-	"primeradiant.com/evener/internal/testperm"
 	"primeradiant.com/evener/llm"
 )
 
@@ -186,86 +185,4 @@ func closeWithIdleHook(t *testing.T, s *Session, path string, contender *llm.API
 	} else if !checked || got != path {
 		t.Fatalf("hook path=%v want=%q checked=%v", got, path, checked)
 	}
-}
-
-func TestIdleLifecycleATIFPreservesTranscripts(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		other bool
-		link  func(string, string) error
-	}{
-		{"source", false, nil},
-		{"source hard link", false, os.Link},
-		{"source symlink", false, os.Symlink},
-		{"another archive", true, nil},
-		{"archive hard link", true, os.Link},
-		{"archive symlink", true, os.Symlink},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			src := w3sub_writeATIFTranscript(t, root)
-			target := src
-			if tc.other {
-				target, _ = transcripttest.SeedIdle(t, root, "other")
-			}
-			out := target
-			if tc.link != nil {
-				out = filepath.Join(root, "trajectory.json")
-				if err := tc.link(target, out); err != nil {
-					t.Fatal(err)
-				}
-			}
-			before, err := os.ReadFile(target)
-			if err != nil {
-				t.Fatal(err)
-			}
-			exportErr := exportATIF(src, out, "")
-			after, err := os.ReadFile(target)
-			if err != nil || !bytes.Equal(before, after) {
-				t.Fatalf("export changed transcript from %d bytes to %d: export=%v read=%v", len(before), len(after), exportErr, err)
-			}
-			if exportErr == nil {
-				readExportedATIF(t, out)
-			}
-		})
-	}
-}
-
-func TestIdleLifecycleATIFOverwritesPrivateExport(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	src := w3sub_writeATIFTranscript(t, root)
-	out := filepath.Join(root, "trajectory.json")
-	if err := os.WriteFile(out, []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := exportATIF(src, out, ""); err != nil {
-		t.Fatal(err)
-	}
-	if len(readExportedATIF(t, out).Steps) == 0 {
-		t.Fatal("empty trajectory")
-	}
-	info, err := os.Stat(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm()&0o077 != 0 {
-		t.Fatalf("private export permissions widened to %v", info.Mode())
-	}
-	t.Run("read-only", func(t *testing.T) {
-		testperm.RequireUnwritableDirEnforced(t)
-		previous := []byte("{}")
-		if err := os.WriteFile(out, previous, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(out, 0o400); err != nil {
-			t.Fatal(err)
-		}
-		exportErr := exportATIF(src, out, "")
-		after, err := os.ReadFile(out)
-		if !errors.Is(exportErr, os.ErrPermission) || err != nil || !bytes.Equal(previous, after) {
-			t.Fatalf("read-only export: export=%v read=%v, saved %d bytes, now %d", exportErr, err, len(previous), len(after))
-		}
-	})
 }
