@@ -5,13 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"sync"
 	"time"
 
 	"primeradiant.com/evener/appwire"
 )
 
-const defaultTurnCacheSize = 32
+const (
+	defaultTurnCacheSize     = 32
+	defaultTurnCacheMaxBytes = 32 << 20
+)
 
 // TurnCache memoizes native item transcript projections by path and
 // authoritative file metadata.
@@ -21,10 +25,12 @@ const defaultTurnCacheSize = 32
 //
 // The returned slice is shared and MUST be treated as read-only by callers.
 type TurnCache struct {
-	mu      sync.Mutex
-	entries map[string]turnCacheEntry
-	order   []string // least-recently-used first, for bounded eviction
-	max     int
+	mu         sync.Mutex
+	entries    map[string]turnCacheEntry
+	order      []string // least-recently-used first, for bounded eviction
+	max        int
+	maxBytes   int
+	totalBytes int
 }
 
 type turnCacheEntry struct {
@@ -33,6 +39,7 @@ type turnCacheEntry struct {
 	fileIdentity   string
 	changeIdentity string
 	turns          []appwire.Turn
+	turnsBytes     int
 	full           bool
 	// usageTotal memoizes UsageTotalFromFile's full-transcript token sum for
 	// one file identity and divergence ordinal. Kept alongside the parse memo
@@ -48,9 +55,86 @@ type turnCacheEntry struct {
 	derivedTotals *scanMemo[derivedTotals]
 }
 
-// NewTurnCache returns a TurnCache bounded to a default number of transcripts.
+// NewTurnCache returns a TurnCache bounded to a default entry count and byte budget.
 func NewTurnCache() *TurnCache {
-	return &TurnCache{entries: map[string]turnCacheEntry{}, max: defaultTurnCacheSize}
+	return newTurnCacheWithBudget(defaultTurnCacheSize, defaultTurnCacheMaxBytes)
+}
+
+func newTurnCacheWithBudget(maxEntries, maxBytes int) *TurnCache {
+	return &TurnCache{
+		entries:  map[string]turnCacheEntry{},
+		max:      maxEntries,
+		maxBytes: maxBytes,
+	}
+}
+
+func (e turnCacheEntry) hasScanMemo() bool {
+	return e.usageTotal != nil || e.failedToolCalls != nil || e.derivedTotals != nil
+}
+
+// estimateTurnsBytes estimates the retained heap bytes of a cached turn slice,
+// counting slice backing arrays, non-nil pointers, strings, byte slices, and maps.
+func estimateTurnsBytes(turns []appwire.Turn) int {
+	if len(turns) == 0 {
+		return 0
+	}
+	return retainedValueBytes(reflect.ValueOf(turns))
+}
+
+func retainedValueBytes(value reflect.Value) int {
+	switch value.Kind() {
+	case reflect.Pointer:
+		if value.IsNil() {
+			return 0
+		}
+		return int(value.Type().Elem().Size()) + retainedValueBytes(value.Elem())
+	case reflect.Interface:
+		if value.IsNil() {
+			return 0
+		}
+		elem := value.Elem()
+		return int(elem.Type().Size()) + retainedValueBytes(elem)
+	case reflect.String:
+		return value.Len()
+	case reflect.Slice:
+		if value.IsNil() {
+			return 0
+		}
+		elemType := value.Type().Elem()
+		total := value.Len() * int(elemType.Size())
+		if elemType.Kind() == reflect.Uint8 {
+			return total
+		}
+		for i := range value.Len() {
+			total += retainedValueBytes(value.Index(i))
+		}
+		return total
+	case reflect.Array:
+		total := 0
+		for i := range value.Len() {
+			total += retainedValueBytes(value.Index(i))
+		}
+		return total
+	case reflect.Map:
+		if value.IsNil() {
+			return 0
+		}
+		keySize := int(value.Type().Key().Size())
+		valSize := int(value.Type().Elem().Size())
+		total := 0
+		for iter := value.MapRange(); iter.Next(); {
+			total += keySize + valSize + retainedValueBytes(iter.Key()) + retainedValueBytes(iter.Value())
+		}
+		return total
+	case reflect.Struct:
+		total := 0
+		for _, fieldValue := range value.Fields() {
+			total += retainedValueBytes(fieldValue)
+		}
+		return total
+	default:
+		return 0
+	}
 }
 
 // scanMemoKey is the file identity a memoized full-transcript scan (the usage
@@ -199,21 +283,38 @@ func (c *TurnCache) loadItemProjectionContext(ctx context.Context, path string, 
 		return nil, err
 	}
 
+	turnsBytes := estimateTurnsBytes(turns)
+
 	c.mu.Lock()
 	if err := ctx.Err(); err != nil {
 		c.mu.Unlock()
 		return nil, err
 	}
-	entry := c.entries[path]
-	if entry.size != fi.Size() || !entry.mod.Equal(fi.ModTime()) || entry.fileIdentity != FileIdentity(fi) || entry.changeIdentity != FileChangeIdentity(fi) {
-		entry.turns = nil
-		entry.full = false
+	entry, existed := c.entries[path]
+	if c.maxBytes > 0 && turnsBytes > c.maxBytes {
+		// Oversized turns are returned uncached while preserving any small scanMemo
+		// already attached to the entry.
+		if existed && !entry.hasScanMemo() {
+			c.removeLocked(path)
+		} else if existed {
+			c.totalBytes -= entry.turnsBytes
+			entry.turns = nil
+			entry.turnsBytes = 0
+			entry.full = false
+			c.entries[path] = entry
+			c.touch(path)
+			c.evictLocked()
+		}
+		c.mu.Unlock()
+		return turns, nil
 	}
 	entry.size = fi.Size()
 	entry.mod = fi.ModTime()
 	entry.fileIdentity = FileIdentity(fi)
 	entry.changeIdentity = FileChangeIdentity(fi)
+	c.totalBytes += turnsBytes - entry.turnsBytes
 	entry.turns = turns
+	entry.turnsBytes = turnsBytes
 	entry.full = true
 	c.entries[path] = entry
 	c.touch(path)
@@ -228,32 +329,44 @@ func isContextError(err error) bool {
 
 func (c *TurnCache) invalidate(path string) {
 	c.mu.Lock()
-	delete(c.entries, path)
-	for i, candidate := range c.order {
-		if candidate == path {
-			c.order = append(c.order[:i], c.order[i+1:]...)
-			break
-		}
-	}
+	c.removeLocked(path)
 	c.mu.Unlock()
 	_ = os.Remove(path + ".appwire-index.json")
 	_ = os.Remove(path + ".appwire-index.json.journal")
 }
 
-func (c *TurnCache) touch(path string) {
-	for i, p := range c.order {
-		if p == path {
+func (c *TurnCache) removeFromOrderLocked(path string) {
+	for i, candidate := range c.order {
+		if candidate == path {
 			c.order = append(c.order[:i], c.order[i+1:]...)
-			break
+			return
 		}
 	}
+}
+
+func (c *TurnCache) removeLocked(path string) {
+	if entry, ok := c.entries[path]; ok {
+		c.totalBytes -= entry.turnsBytes
+		delete(c.entries, path)
+	}
+	c.removeFromOrderLocked(path)
+}
+
+func (c *TurnCache) touch(path string) {
+	c.removeFromOrderLocked(path)
 	c.order = append(c.order, path)
 }
 
 func (c *TurnCache) evictLocked() {
-	for len(c.order) > c.max {
+	for len(c.order) > c.max || (c.maxBytes > 0 && c.totalBytes > c.maxBytes) {
+		if len(c.order) == 0 {
+			break
+		}
 		oldest := c.order[0]
 		c.order = c.order[1:]
-		delete(c.entries, oldest)
+		if entry, ok := c.entries[oldest]; ok {
+			c.totalBytes -= entry.turnsBytes
+			delete(c.entries, oldest)
+		}
 	}
 }

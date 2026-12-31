@@ -624,6 +624,51 @@ func TestRemoteItemPagingCacheEvictsLeastRecentlyCommitted(t *testing.T) {
 	}
 }
 
+func TestRemoteItemPagingCacheEvictsByTotalByteBudget(t *testing.T) {
+	var cache remoteItemPagingCache
+	const chunkBytes = 7 << 20
+	makeState := func(native string, size int) remoteItemPagingState {
+		return remoteItemPagingState{
+			native: native,
+			candidates: []appitempaging.TranscriptItemCandidate{{
+				Item: appwire.ThreadItem{
+					Type: "agentMessage",
+					ID:   native,
+					Text: strings.Repeat("a", size),
+				},
+			}},
+		}
+	}
+
+	// Five 7 MiB entries (35 MiB) exceed the 32 MiB total cap while each stays
+	// under the 8 MiB per-entry cap.
+	for i := range 5 {
+		cache.put(fmt.Sprintf("k%d", i), makeState(fmt.Sprintf("n%d", i), chunkBytes))
+	}
+	if _, ok := cache.peek("k0"); ok {
+		t.Fatal("oldest continuation survived past total byte budget")
+	}
+	for i := 1; i < 5; i++ {
+		if _, ok := cache.peek(fmt.Sprintf("k%d", i)); !ok {
+			t.Fatalf("continuation k%d was unexpectedly evicted", i)
+		}
+	}
+	if cache.totalBytes > remoteItemPagingTotalByteCapacity {
+		t.Fatalf("totalBytes=%d exceeds budget=%d", cache.totalBytes, remoteItemPagingTotalByteCapacity)
+	}
+
+	// Replacing an existing entry must adjust totalBytes by delta rather than
+	// double-counting the old entry's weight.
+	cache.put("k1", makeState("n1-small", 128))
+	sum := 0
+	for _, entry := range cache.entries {
+		sum += entry.bytes
+	}
+	if cache.totalBytes != sum {
+		t.Fatalf("totalBytes=%d does not match retained sum=%d", cache.totalBytes, sum)
+	}
+}
+
 // A forward page that shares no position with the retained window and cannot
 // prove it abuts its newest item is not a rewrite: the source keeps the
 // incarnation, so a cursor minted before the append stays live, and it records
