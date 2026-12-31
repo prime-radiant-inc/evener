@@ -157,6 +157,8 @@ func TestSessionResponseModelShifted_CuratedAliasesAndSnapshots(t *testing.T) {
 		{"anthropic opus 5.5 shifted to opus 5", "anthropic/claude-opus-5-5", "claude-opus-5", true},
 		{"anthropic fable 5 shifted to sonnet 5", "anthropic/claude-fable-5", "claude-sonnet-5", true},
 		{"openai-codex gpt-5.6 shifted to luna", "openai-codex/gpt-5.6", "gpt-5.6-luna", true},
+		{"deepseek hf weights snapshot", "deepseek/deepseek-v4-flash", "deepseek-ai/DeepSeek-V4-Flash-0731", false},
+		{"deepseek hf weights tier shift", "deepseek/deepseek-v4-flash", "deepseek-ai/DeepSeek-V4-Pro-0813", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
