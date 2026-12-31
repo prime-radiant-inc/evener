@@ -66,14 +66,20 @@ func TestTopLevelManagerHasPeerSendWhenPeerMessagingOn(t *testing.T) {
 	hub := &peersHubClient{}
 	s.SetHubClient(hub)
 
-	if call := callDelegateSend(s, `{"to":"local:other","content":"hello"}`); call.IsError {
-		t.Fatalf("delegate_send to a peer: %s", call.Output)
+	first := callDelegateSend(s, `{"to":"local:other","content":"hello"}`)
+	if first.IsError {
+		t.Fatalf("delegate_send to a peer: %s", first.Output)
 	}
-	if call := callDelegateSend(s, `{"to":"local:other","retryMessageId":"035Nk"}`); call.IsError {
-		t.Fatalf("delegate_send retry to a peer: %s", call.Output)
+	var receipt appwire.SessionMessageResponse
+	if err := json.Unmarshal([]byte(first.Output), &receipt); err != nil || receipt.MessageID == "" {
+		t.Fatalf("receipt = %q, %v, want the message's ID", first.Output, err)
 	}
-	if len(hub.messages) != 2 || hub.messages[0].Ref != "local:other" || hub.messages[0].Text != "hello" || hub.messages[1].ClientMutationID != "035Nk" {
-		t.Fatalf("messages = %+v, want a reply and its retry to the peer", hub.messages)
+	retry := callDelegateSend(s, fmt.Sprintf(`{"to":"local:other","retryMessageId":%q}`, receipt.MessageID))
+	if retry.IsError {
+		t.Fatalf("delegate_send retry to a peer: %s", retry.Output)
+	}
+	if len(hub.messages) != 2 || hub.messages[0].Ref != "local:other" || hub.messages[0].Text != "hello" || hub.messages[1].ClientMutationID != receipt.MessageID || hub.messages[1].Text != "" {
+		t.Fatalf("messages = %+v, want the reply to the peer and its retry under ID %q", hub.messages, receipt.MessageID)
 	}
 	if len(hub.inputs) != 0 {
 		t.Fatalf("a plain reply reached the Manager input route: %+v", hub.inputs)
