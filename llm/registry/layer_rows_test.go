@@ -233,7 +233,7 @@ var resolvedBenchmarkSink Resolved
 var modelIDsBenchmarkSink []string
 
 func BenchmarkLoadEmbeddedWarm(b *testing.B) {
-	if _, err := loadEmbeddedCatalog(); err != nil {
+	if _, err := loadEmbeddedCurated(); err != nil {
 		b.Fatal(err)
 	}
 	if _, err := loadEmbeddedOverlay(); err != nil {

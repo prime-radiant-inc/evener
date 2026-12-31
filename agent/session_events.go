@@ -201,6 +201,12 @@ func (s *Session) emitSessionStartEnvelope(start events.SessionStartData, prompt
 	}
 }
 
+// EmitWarning publishes a user-visible diagnostic warning on the session's
+// event stream without dispatching the Notification hook.
+func (s *Session) EmitWarning(data events.WarningData) {
+	s.emitDiagnosticWarning(data)
+}
+
 // sessionToolInfos maps the session's current callable tool inventory into
 // the wire diagnostics shape carried by SessionStart and inventory updates.
 func (s *Session) sessionToolInfos() []appwire.EvenerToolInfo {

@@ -1,9 +1,11 @@
 package registry
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"slices"
 	"strings"
@@ -217,8 +219,236 @@ func FromModelsDev(data []byte) ([]Provider, error) {
 	return out, nil
 }
 
+type jsonSpan struct {
+	start int
+	end   int
+}
+
+type providerHeadEntry struct {
+	id          string
+	head        Provider
+	modelsSpans []jsonSpan
+}
+
+// scanModelsDevHeads extracts every provider's scalar head metadata and the
+// byte spans of its "models" JSON values using encoding/json.Decoder without
+// unmarshaling individual models. Duplicate provider keys replace the prior
+// entry and duplicate "models" keys merge in source order to match
+// FromModelsDev.
+func scanModelsDevHeads(data []byte) ([]providerHeadEntry, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, fmt.Errorf("models.dev: %w", err)
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return nil, errors.New("models.dev: expected top-level object")
+	}
+
+	type acc struct {
+		mp          mdProvider
+		modelsSpans []jsonSpan
+	}
+	var order []string
+	byID := map[string]*acc{}
+	var raw json.RawMessage
+
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, fmt.Errorf("models.dev: %w", err)
+		}
+		id, ok := keyTok.(string)
+		if !ok {
+			return nil, errors.New("models.dev: expected provider id string")
+		}
+		openTok, err := dec.Token()
+		if err != nil {
+			return nil, fmt.Errorf("models.dev: providers.%s: %w", id, err)
+		}
+		if delim, ok := openTok.(json.Delim); !ok || delim != '{' {
+			return nil, fmt.Errorf("models.dev: providers.%s: expected object", id)
+		}
+		entry, exists := byID[id]
+		if !exists {
+			entry = &acc{}
+			byID[id] = entry
+			order = append(order, id)
+		} else {
+			// Match json.Unmarshal into map[string]mdProvider: a repeated
+			// provider key replaces the prior entry rather than merging it.
+			*entry = acc{}
+		}
+		for dec.More() {
+			fieldTok, err := dec.Token()
+			if err != nil {
+				return nil, fmt.Errorf("models.dev: providers.%s: %w", id, err)
+			}
+			key, ok := fieldTok.(string)
+			if !ok {
+				return nil, fmt.Errorf("models.dev: providers.%s: expected field name string", id)
+			}
+			start := int(dec.InputOffset())
+			if err := dec.Decode(&raw); err != nil {
+				return nil, fmt.Errorf("models.dev: providers.%s.%s: %w", id, key, err)
+			}
+			end := int(dec.InputOffset())
+			if colon := bytes.IndexByte(data[start:end], ':'); colon >= 0 {
+				start += colon + 1
+			}
+			switch key {
+			case "models":
+				entry.modelsSpans = append(entry.modelsSpans, jsonSpan{start: start, end: end})
+			case "id":
+				if err := json.Unmarshal(raw, &entry.mp.ID); err != nil {
+					return nil, fmt.Errorf("models.dev: providers.%s.id: %w", id, err)
+				}
+			case "name":
+				if err := json.Unmarshal(raw, &entry.mp.Name); err != nil {
+					return nil, fmt.Errorf("models.dev: providers.%s.name: %w", id, err)
+				}
+			case "doc":
+				if err := json.Unmarshal(raw, &entry.mp.Doc); err != nil {
+					return nil, fmt.Errorf("models.dev: providers.%s.doc: %w", id, err)
+				}
+			case "env":
+				if err := json.Unmarshal(raw, &entry.mp.Env); err != nil {
+					return nil, fmt.Errorf("models.dev: providers.%s.env: %w", id, err)
+				}
+			case "npm":
+				if err := json.Unmarshal(raw, &entry.mp.NPM); err != nil {
+					return nil, fmt.Errorf("models.dev: providers.%s.npm: %w", id, err)
+				}
+			case "api":
+				if err := json.Unmarshal(raw, &entry.mp.API); err != nil {
+					return nil, fmt.Errorf("models.dev: providers.%s.api: %w", id, err)
+				}
+			}
+		}
+		closeTok, err := dec.Token()
+		if err != nil {
+			return nil, fmt.Errorf("models.dev: providers.%s: %w", id, err)
+		}
+		if delim, ok := closeTok.(json.Delim); !ok || delim != '}' {
+			return nil, fmt.Errorf("models.dev: providers.%s: expected '}'", id)
+		}
+	}
+	closeTok, err := dec.Token()
+	if err != nil {
+		return nil, fmt.Errorf("models.dev: %w", err)
+	}
+	if delim, ok := closeTok.(json.Delim); !ok || delim != '}' {
+		return nil, errors.New("models.dev: expected closing '}'")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("models.dev: trailing data")
+	}
+	if len(order) == 0 {
+		return nil, errors.New("models.dev: no providers")
+	}
+	out := make([]providerHeadEntry, 0, len(order))
+	for _, id := range order {
+		entry := byID[id]
+		out = append(out, providerHeadEntry{
+			id:          id,
+			head:        convertProviderHead(id, entry.mp),
+			modelsSpans: entry.modelsSpans,
+		})
+	}
+	return out, nil
+}
+
+func parseProviderModels(data []byte, spans []jsonSpan, providerID string) (map[string]Model, error) {
+	if len(spans) == 0 {
+		return map[string]Model{}, nil
+	}
+	var raw map[string]mdModel
+	for _, span := range spans {
+		if span.end <= span.start {
+			continue
+		}
+		if err := json.Unmarshal(data[span.start:span.end], &raw); err != nil {
+			return nil, fmt.Errorf("models.dev: providers.%s.models: %w", providerID, err)
+		}
+	}
+	return convertModels(providerID, raw), nil
+}
+
+type mdModelTransport struct {
+	ID         string           `json:"id"`
+	Modalities mdModalities     `json:"modalities"`
+	Provider   *mdModelProvider `json:"provider"`
+}
+
+func mayHaveModelTransport(span []byte) bool {
+	return bytes.Contains(span, []byte(`"api"`)) ||
+		bytes.Contains(span, []byte(`"npm"`)) ||
+		bytes.Contains(span, []byte(`\u`))
+}
+
+// parseProviderModelTransports decodes only per-model transport overrides
+// (and, when includeAllIDs is true, text-output model IDs without full Model
+// structs or capability maps). When includeAllIDs is false, spans that cannot
+// contain a provider "api"/"npm" key (or unicode escape) are skipped with zero
+// JSON decoding.
+func parseProviderModelTransports(data []byte, spans []jsonSpan, providerID string, includeAllIDs bool) ([]Model, error) {
+	if len(spans) == 0 {
+		return nil, nil
+	}
+	if !includeAllIDs {
+		possible := false
+		for _, span := range spans {
+			if span.end > span.start && mayHaveModelTransport(data[span.start:span.end]) {
+				possible = true
+				break
+			}
+		}
+		if !possible {
+			return nil, nil
+		}
+	}
+	var raw map[string]mdModelTransport
+	for _, span := range spans {
+		if span.end <= span.start {
+			continue
+		}
+		if err := json.Unmarshal(data[span.start:span.end], &raw); err != nil {
+			return nil, fmt.Errorf("models.dev: providers.%s.models: %w", providerID, err)
+		}
+	}
+	var out []Model
+	for key, mm := range raw {
+		if !slices.Contains(mm.Modalities.Output, "text") {
+			continue
+		}
+		id := key
+		if mm.ID != "" {
+			id = mm.ID
+		}
+		id, _ = strings.CutSuffix(id, "@default")
+		if mm.Provider != nil {
+			m := Model{ID: id}
+			convertModelOverride(&m, mm.Provider)
+			if m.Transport != nil {
+				out = append(out, m)
+				continue
+			}
+		}
+		if includeAllIDs {
+			out = append(out, Model{ID: id})
+		}
+	}
+	return out, nil
+}
+
 func convertProvider(id string, mp mdProvider) Provider {
-	p := Provider{ID: id, Name: mp.Name, Doc: mp.Doc, Models: map[string]Model{}}
+	p := convertProviderHead(id, mp)
+	p.Models = convertModels(id, mp.Models)
+	return p
+}
+
+func convertProviderHead(id string, mp mdProvider) Provider {
+	p := Provider{ID: id, Name: mp.Name, Doc: mp.Doc}
 	if mp.Name == "" {
 		p.Name = id
 	}
@@ -253,14 +483,19 @@ func convertProvider(id string, mp mdProvider) Provider {
 			p.Transport.VarsEnv = mergeStringMap(p.Transport.VarsEnv, map[string]string{e: e})
 		}
 	}
-	for mid, mm := range mp.Models {
-		m, keep := convertModel(id, mid, mm)
+	return p
+}
+
+func convertModels(providerID string, raw map[string]mdModel) map[string]Model {
+	models := make(map[string]Model, len(raw))
+	for mid, mm := range raw {
+		m, keep := convertModel(providerID, mid, mm)
 		if !keep {
 			continue
 		}
-		p.Models[m.ID] = m
+		models[m.ID] = m
 	}
-	return p
+	return models
 }
 
 func convertModel(providerID, key string, mm mdModel) (Model, bool) {

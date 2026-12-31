@@ -2,11 +2,20 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"sync"
 	"testing"
 
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/llm"
 )
 
 // runningStartTurn accepts a turn/start, claims it, and incorporates its
@@ -268,5 +277,129 @@ func TestInterruptRetryStopsNothingTwice(t *testing.T) {
 	survivor := snapshot.Journal["start-idempotence-two"]
 	if survivor.OperationState == mutationstore.OperationTerminal {
 		t.Fatalf("retry terminalized the second turn: %#v", survivor)
+	}
+}
+
+// A mutation-named turn's interrupt marker is that turn's last record, so it
+// must name the turn it cut short. The turn releases its durable name while it
+// unwinds, before the outer loop appends the marker; without carrying the name
+// across that release, activeTurnOwner answers for a turn that is already over
+// and the marker is written with no owner.
+func TestInterruptMarkerOfMutationNamedTurnCarriesTheTurn(t *testing.T) {
+	t.Parallel()
+	entered := make(chan struct{})
+	var once sync.Once
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	adapter := &agenttest.ScriptedAdapter{
+		Provider: "openai",
+		Responder: func(req llm.Request) llm.Response {
+			once.Do(func() { close(entered) })
+			<-ctx.Done()
+			return llm.Response{Message: llm.Assistant("never")}
+		},
+	}
+	client := llm.NewClient()
+	client.Register(adapter)
+	sess := newSession(t, withClient(client), withConfig(SessionConfig{
+		StateDir: t.TempDir(),
+		testOnly: testConfig{
+			skipGitSnapshot:     true,
+			minimalSystemPrompt: true,
+			noSyncJobStore:      true,
+		},
+	}))
+	defer sess.Close()
+	drainSessionEvents(sess)
+	if err := sess.ensureClientMutationStore(); err != nil {
+		t.Fatalf("ensureClientMutationStore: %v", err)
+	}
+	queueOneMutation(t, sess, "cm-interrupt-marker", "interrupt me")
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _, _ = sess.ProcessPendingUserInput(ctx, nil)
+	}()
+	testwait.Receive(t, "the turn to reach the model", entered)
+	cancel()
+	testwait.Receive(t, "the interrupted turn to return", done)
+
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(sess.stateDir, sess.id), "")
+	if err != nil {
+		t.Fatalf("read transcript: %v", err)
+	}
+	owner := ""
+	for _, entry := range data.Entries {
+		if entry.Turn.Kind == schema.TurnUserInput {
+			owner = entry.Turn.StableTurnID
+		}
+	}
+	if owner == "" {
+		t.Fatal("test setup: the turn wrote no named user input to belong to")
+	}
+	markers := 0
+	for _, entry := range data.Entries {
+		if entry.Turn.Kind != schema.TurnSteering || entry.Turn.SteeringKind != events.SteeringKindInterrupted {
+			continue
+		}
+		markers++
+		if entry.Turn.OwningTurnID != owner {
+			t.Fatalf("the interrupt marker entry is owned by %q, want the turn it interrupted %q", entry.Turn.OwningTurnID, owner)
+		}
+	}
+	if markers != 1 {
+		t.Fatalf("interrupt markers in the transcript = %d, want 1", markers)
+	}
+}
+
+// A Stop that finds no running turn is told apart from every other refused
+// Stop, also when the journal replays the refusal.
+func TestInterruptRefusalNamesTheMissingTurn(t *testing.T) {
+	store, err := NewHeadlessClientMutationStore(t.TempDir(), identifier.MustNewSessionID(), HeadlessClientMutationConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := func(id string, err error) appwire.ErrorInfo {
+		t.Helper()
+		wire, ok := errors.AsType[appwire.WireError](err)
+		data, _ := appwire.DecodedErrorData(wire.Data)
+		if !ok || data.ClientMutationID != id || data.MutationOutcome != appwire.MutationOutcomeNotAccepted ||
+			data.RetryDisposition != appwire.RetryDispositionNone {
+			t.Fatalf("error = %#v, want %s refused", err, id)
+		}
+		return data.EvenerErrorInfo
+	}
+	info := func(id string, sample HeadlessInterruptSample) appwire.ErrorInfo {
+		t.Helper()
+		_, err := store.InterruptTurn(appwire.TurnInterruptParams{ClientMutationID: id}, sample)
+		return refusal(id, err)
+	}
+	session := newQueuePersistTestSession(t, t.TempDir())
+	defer session.Close()
+	for range 2 {
+		if got := info("idle", HeadlessInterruptSample{}); got != appwire.ErrorTurnNotRunning {
+			t.Errorf("idle harness session: info = %s", got)
+		}
+		_, err := session.InterruptClientMutation(t.Context(), appwire.TurnInterruptParams{ClientMutationID: "idle"}, func() {
+			t.Error("a Stop of an idle session canceled something")
+		})
+		if got := refusal("idle", err); got != appwire.ErrorTurnNotRunning {
+			t.Errorf("idle session: info = %s", got)
+		}
+	}
+	second := false
+	_, err = store.InterruptTurn(appwire.TurnInterruptParams{ClientMutationID: "first"}, HeadlessInterruptSample{
+		Running: true, SessionProcessing: true, ExecutionRunning: true, ExecutionTurnID: "turn",
+		CancelAndWait: func() {
+			second = true
+			if got := info("second", HeadlessInterruptSample{Running: true}); got == appwire.ErrorTurnNotRunning {
+				t.Errorf("Stop beside a pending one: info = %s", got)
+			}
+		},
+	})
+	if err != nil || !second {
+		t.Fatalf("first Stop: %v, second sent: %v", err, second)
 	}
 }

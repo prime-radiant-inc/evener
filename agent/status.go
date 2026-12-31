@@ -234,8 +234,8 @@ type DetailedStatus struct {
 	Delegates  []DelegateStatusInfo `json:"delegates,omitempty"`
 	Watches    []WatchStatusInfo    `json:"watches,omitempty"` // live watches visible to this session
 	Agents     []string             `json:"agents,omitempty"`  // public agent names
-	// TurnSlots reports tree-counter occupancy while any delegate-turn slot is
-	// held; nil when idle.
+	// TurnSlots reports live delegate turn-slot occupancy while any
+	// delegate-turn or drive slot is held; nil when idle.
 	TurnSlots *turnSlotOccupancy `json:"turn_slots,omitempty"`
 }
 

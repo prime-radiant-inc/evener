@@ -2066,3 +2066,56 @@ func TestRunReportsScratchThatGoesWithTheOuterSession(t *testing.T) {
 		})
 	}
 }
+
+// A nested session's scratch warning is part of the --verbose stream, so it no
+// longer adds a plain-text line before the event drain; the warning still names
+// the base. Other pre-drain notices remain plain text by design.
+func TestRunVerbosePutsScratchWarningInNDJSON(t *testing.T) {
+	outer := filepath.Join(sandbox.UserTempDir(testfs.CanonicalTempDir(t)), "tmp", "OUTER")
+	if err := os.MkdirAll(outer, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", outer)
+	t.Cleanup(sandbox.SetWorldTempBasesForTesting(nil))
+	installRunScriptedProvider(t, &scriptedProvider{name: "openai"})
+	oldEnsure := runEnsureUserConfigDirs
+	t.Cleanup(func() { runEnsureUserConfigDirs = oldEnsure })
+	runEnsureUserConfigDirs = func() error { return nil }
+	dir, stderr := testfs.CanonicalTempDir(t), &bytes.Buffer{}
+	if err := run(context.Background(), runConfig{
+		prompt: "hello", model: "openai/gpt-test", workDir: dir, stateDir: dir,
+		noDefaultMarketplaces: true, verbose: true, stdout: &bytes.Buffer{}, stderr: stderr,
+	}); err != nil {
+		t.Fatalf("run: %v\n%s", err, stderr)
+	}
+	warned := false
+	started := false
+	for i, line := range strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n") {
+		var event struct {
+			Kind events.EventKind `json:"kind"`
+			Data json.RawMessage  `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatalf("stderr line %d is not an NDJSON event: %v\nline: %s", i, err, line)
+		}
+		if event.Kind == events.EventSessionStart {
+			started = true
+		}
+		if event.Kind != events.EventWarning {
+			continue
+		}
+		if !started {
+			t.Fatalf("WARNING at stderr line %d arrived before SESSION_START:\n%s", i, stderr)
+		}
+		var warning events.WarningData
+		if err := json.Unmarshal(event.Data, &warning); err != nil {
+			t.Fatalf("stderr line %d warning data: %v\nline: %s", i, err, line)
+		}
+		if strings.Contains(warning.Message, outer) {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatalf("verbose NDJSON has no warning naming scratch base %s:\n%s", outer, stderr)
+	}
+}

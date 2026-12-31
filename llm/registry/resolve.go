@@ -403,7 +403,7 @@ func (r *Registry) lookupRowMode(rec *record, model string, includeLive bool) lo
 }
 
 func lookupRowWithLive(rec *record, model string, live map[string]Model) lookupHit {
-	rows := rec.rows
+	rows := rec.getRows()
 	if m, ok := rows[model]; ok && !isGlob(model) {
 		wire := m.WireID
 		if wire == "" {
@@ -429,7 +429,7 @@ func lookupRowWithLive(rec *record, model string, live map[string]Model) lookupH
 
 func exactRowIDs(rec *record) []string {
 	var ids []string
-	for id := range rec.rows {
+	for id := range rec.getRows() {
 		if !isGlob(id) {
 			ids = append(ids, id)
 		}
@@ -578,7 +578,7 @@ func (r *Registry) resolveInstanceMode(name string, presence bool) (Resolved, er
 	}
 	caps := Caps{}
 	prov := map[string]string{}
-	for _, layer := range rec.layers {
+	for _, layer := range rec.providerLayers() {
 		if layer.resetFields {
 			resetLayerFields(&caps, prov)
 		}
@@ -604,7 +604,14 @@ func (r *Registry) resolveInstanceMode(name string, presence bool) (Resolved, er
 		// host-rule flag are the ones that describe it. ResolveInstance,
 		// the model-less probe, keeps the provider shape: it signs its
 		// own request, not the launch's.
-		if row, ok := r.resolveDefaultRow(rec, resolveTransport); ok {
+		var row Resolved
+		var rowOK bool
+		if rec.lazy != nil && !rec.lazy.validated.Load() && rec.head.DefaultModel != "" && !isGlob(rec.head.DefaultModel) {
+			row, rowOK = r.resolveDefaultRowEphemeral(rec, resolveTransport)
+		} else {
+			row, rowOK = r.resolveDefaultRow(rec, resolveTransport)
+		}
+		if rowOK {
 			transport, hostDerived, warnings = row.Transport, row.HostDerivedByRule, row.Warnings
 			proto = row.Protocol
 		}
@@ -750,7 +757,7 @@ func (r *Registry) recordGlobPinsAuth(rec *record) bool {
 			}
 		}
 	}
-	for pattern, m := range rec.rows {
+	for pattern, m := range rec.getRows() {
 		if isGlob(pattern) && m.Transport != nil && m.Transport.Auth != "" {
 			switch m.Transport.Auth {
 			case AuthNone, AuthOAuthOpenAICodex, AuthGCPADC, AuthOAuthGitHubCopilot:
@@ -768,7 +775,7 @@ func (r *Registry) recordGlobPinsAuth(rec *record) bool {
 // is not that row's fallback and cannot make the api_key travel with it.
 func (r *Registry) globCoversEveryID(rec *record) bool {
 	pinsAuth := func(t *Transport) bool { return t != nil && t.Auth != "" }
-	if pinsAuth(rec.rows["*"].Transport) {
+	if pinsAuth(rec.getRows()["*"].Transport) {
 		return true
 	}
 	for _, rows := range r.topGlobs {
@@ -924,7 +931,11 @@ func webSearchExplicit(prov map[string]string) bool {
 // nothing fired, including when the value was already false or only ever
 // nil (the normalization is silent).
 func (r *Registry) gateWebSearch(caps *Caps, prov map[string]string, rec *record, transport Transport, proto, rowID, ref, altID string) string {
-	if webSearchExplicit(prov) || r.firstPartyEndpoint(rec, transport, proto, rowID, ref, altID) {
+	return r.gateWebSearchEphemeral(caps, prov, rec, transport, proto, rowID, ref, altID, nil)
+}
+
+func (r *Registry) gateWebSearchEphemeral(caps *Caps, prov map[string]string, rec *record, transport Transport, proto, rowID, ref, altID string, ephemeral map[string]*record) string {
+	if webSearchExplicit(prov) || r.firstPartyEndpointEphemeral(rec, transport, proto, rowID, ref, altID, ephemeral) {
 		return ""
 	}
 	if caps.WebSearch == nil {
@@ -1005,23 +1016,43 @@ var ErrCodexModelNotListed = errors.New("unknown model on the Codex transport")
 // Resolve, while alias seeding needs the facts of a target a flag disables
 // (a cross-provider alias resolves from a target whose own connection
 // disabled it).
+func (r *Registry) resolveDefaultRowEphemeral(rec *record, depth resolveDepth) (Resolved, bool) {
+	ephemeral := map[string]*record{}
+	tmp, err := rec.lazy.buildParsed(ephemeral)
+	if err != nil {
+		return Resolved{}, false
+	}
+	tmp.head = rec.head
+	ephemeral[rec.name] = tmp
+	res, err := r.resolveLayersModeLiveEphemeral(tmp, Ref{Model: tmp.head.DefaultModel}, nil, depth, false, false, ephemeral)
+	if err != nil || BoolValue(res.Model.Disabled) {
+		return Resolved{}, false
+	}
+	return res, true
+}
+
 func (r *Registry) resolveLayersModeLive(rec *record, ref Ref, warnings []string, depth resolveDepth, includeLive, allowCodexCandidate bool) (Resolved, error) {
+	return r.resolveLayersModeLiveEphemeral(rec, ref, warnings, depth, includeLive, allowCodexCandidate, nil)
+}
+
+func (r *Registry) resolveLayersModeLiveEphemeral(rec *record, ref Ref, warnings []string, depth resolveDepth, includeLive, allowCodexCandidate bool, ephemeral map[string]*record) (Resolved, error) {
 	hit := r.lookupRowMode(rec, ref.Model, includeLive)
 	if hit.synthesized && rec.head.Transport.Auth == AuthOAuthOpenAICodex && !allowCodexCandidate {
 		return Resolved{}, fmt.Errorf("%s/%s: %w (valid: %s)", rec.name, ref.Model, ErrCodexModelNotListed, strings.Join(r.codexValidRowIDs(rec), ", "))
 	}
+	recRows, recLayers := rec.modelState()
 	prov := map[string]string{"model": hit.step}
 	if hit.rowID != "" {
 		prov["model"] = hit.step + ":" + hit.rowID
 	}
-	for _, layer := range rec.layers {
+	for _, layer := range recLayers {
 		if layer.protocol != "" {
 			prov["Protocol"] = layer.tag + "/provider"
 		}
 	}
 	row := Model{ID: ref.Model, WireID: hit.wireID}
 	if hit.rowID != "" {
-		row = cloneRow(rec.rows[hit.rowID]).model()
+		row = cloneRow(recRows[hit.rowID]).model()
 		row.WireID = hit.wireID
 	}
 	// Surface, Family, and Headers are rebuilt by the replay so glob rows
@@ -1045,7 +1076,7 @@ func (r *Registry) resolveLayersModeLive(rec *record, ref Ref, warnings []string
 	aliasTargetProtocol := ""
 	aliasControlsRecorded := false
 	if row.AliasOf != "" {
-		target, same, err := r.resolveAliasTarget(rec, row.AliasOf, includeLive)
+		target, same, err := r.resolveAliasTargetEphemeral(rec, row.AliasOf, includeLive, ephemeral)
 		if err != nil {
 			// A dangling alias stays a warning: the row resolves from what
 			// it says itself.
@@ -1059,7 +1090,7 @@ func (r *Registry) resolveLayersModeLive(rec *record, ref Ref, warnings []string
 			// The alias's effective protocol is its own override, else the
 			// target's when the replay below will inherit it (same provider,
 			// no transport override), else the provider default.
-			aliasRow := rec.rows[hit.rowID]
+			aliasRow := recRows[hit.rowID]
 			aliasProto := aliasRow.Protocol
 			if aliasProto == "" && same && aliasRow.Transport == nil && target.Model.Protocol != "" {
 				aliasProto = target.Model.Protocol
@@ -1083,7 +1114,7 @@ func (r *Registry) resolveLayersModeLive(rec *record, ref Ref, warnings []string
 				// connection can disable or re-enable the model alone.
 				aliasDefault = clonePointer(target.Model.Disabled)
 			}
-			if same && rec.rows[hit.rowID].Protocol == "" && rec.rows[hit.rowID].Transport == nil {
+			if same && recRows[hit.rowID].Protocol == "" && recRows[hit.rowID].Transport == nil {
 				canonicalRowID = target.Model.ID
 				row.Protocol = target.Model.Protocol
 				if row.Protocol != "" {
@@ -1187,7 +1218,7 @@ func (r *Registry) resolveLayersModeLive(rec *record, ref Ref, warnings []string
 		// judgment) is what keeps that answer from drifting.
 		return Resolved{Instance: rec.name, Protocol: rowProto, Transport: transport, HostDerivedByRule: hostDerived, Model: row, Warnings: warnings}, nil
 	}
-	if w := r.gateWebSearch(&caps, prov, rec, transport, rowProto, canonicalRowID, ref.Model, altID); w != "" {
+	if w := r.gateWebSearchEphemeral(&caps, prov, rec, transport, rowProto, canonicalRowID, ref.Model, altID, ephemeral); w != "" {
 		warnings = append(warnings, w)
 	}
 	headers := r.buildHeaders(rec.head.Headers, row.Headers)
@@ -1243,7 +1274,11 @@ func (r *Registry) resolveLayersModeLive(rec *record, ref Ref, warnings []string
 // reference. A glob pattern never names a target, on either side of the
 // slash.
 func (r *Registry) aliasTargetRow(rec *record, aliasOf string) (*record, string, bool) {
-	if m, ok := rec.rows[aliasOf]; ok && !isGlob(aliasOf) && m.AliasOf == "" {
+	return r.aliasTargetRowEphemeral(rec, aliasOf, nil)
+}
+
+func (r *Registry) aliasTargetRowEphemeral(rec *record, aliasOf string, ephemeral map[string]*record) (*record, string, bool) {
+	if m, ok := rec.getRows()[aliasOf]; ok && !isGlob(aliasOf) && m.AliasOf == "" {
 		return rec, aliasOf, true
 	}
 	if i := strings.Index(aliasOf, "/"); i > 0 {
@@ -1251,18 +1286,38 @@ func (r *Registry) aliasTargetRow(rec *record, aliasOf string) (*record, string,
 		if isGlob(aliasOf[:i]) || isGlob(id) {
 			return nil, "", false
 		}
-		if target, ok := r.recordFor(aliasOf[:i]); ok {
-			if m, ok := target.rows[id]; ok && m.AliasOf == "" {
-				return target, id, true
+		targetID := aliasOf[:i]
+		lookup := func(prov *record) (*record, bool) {
+			if ephemeral == nil || prov.lazy == nil || prov.lazy.validated.Load() {
+				return prov, true
+			}
+			if cached, ok := ephemeral[targetID]; ok {
+				return cached, true
+			}
+			tmp, err := prov.lazy.buildParsed(ephemeral)
+			if err != nil {
+				return nil, false
+			}
+			tmp.head = prov.head
+			ephemeral[targetID] = tmp
+			return tmp, true
+		}
+		if target, ok := r.recordFor(targetID); ok {
+			if target, ok = lookup(target); ok {
+				if m, ok := target.getRows()[id]; ok && m.AliasOf == "" {
+					return target, id, true
+				}
 			}
 		}
 		// No explicit or implicit instance by that name: fall back to
 		// the curated record, the way load-time aliasTarget validates.
 		// recordFor already covers implicit curated ids, so this is
 		// only the non-implicit curated remainder.
-		if prov, ok := r.curated[aliasOf[:i]]; ok {
-			if m, ok := prov.rows[id]; ok && m.AliasOf == "" {
-				return prov, id, true
+		if prov, ok := r.curated[targetID]; ok {
+			if prov, ok = lookup(prov); ok {
+				if m, ok := prov.getRows()[id]; ok && m.AliasOf == "" {
+					return prov, id, true
+				}
 			}
 		}
 	}
@@ -1312,15 +1367,15 @@ func (r *Registry) CheckAliasTarget(instance, model, aliasOf string) error {
 // agent path (spec §10.1). A same-provider row on rec, else
 // "provider-id/id" on the target's instance record when one exists (so
 // user-layer flags like Disabled apply), else the curated record.
-func (r *Registry) resolveAliasTarget(rec *record, aliasOf string, includeLive bool) (Resolved, bool, error) {
-	target, id, ok := r.aliasTargetRow(rec, aliasOf)
+func (r *Registry) resolveAliasTargetEphemeral(rec *record, aliasOf string, includeLive bool, ephemeral map[string]*record) (Resolved, bool, error) {
+	target, id, ok := r.aliasTargetRowEphemeral(rec, aliasOf, ephemeral)
 	if !ok {
 		return Resolved{}, false, fmt.Errorf("alias_of %q does not name an existing non-alias row", aliasOf)
 	}
 	// The replay hands back the target's facts even when the target's own
 	// flag disables it: a cross-provider alias seeds from that target either
 	// way, and the caller refuses a same-provider one.
-	res, err := r.resolveLayersModeLive(target, Ref{Instance: target.name, Model: id}, nil, resolveFacts, includeLive, false)
+	res, err := r.resolveLayersModeLiveEphemeral(target, Ref{Instance: target.name, Model: id}, nil, resolveFacts, includeLive, false, ephemeral)
 	return res, target == rec, err
 }
 
@@ -1561,7 +1616,7 @@ func (r *Registry) applyLive(c *Caps, row *Model, rec *record, model string, hit
 // states a context window itself, as opposed to inheriting one from an alias
 // target or a glob.
 func (r *Registry) overlayRowDeclaresWindow(rec *record, rowID string) bool {
-	for _, layer := range rec.layers {
+	for _, layer := range rec.getLayers() {
 		if layer.tag != LayerOverlay {
 			continue
 		}
@@ -1846,7 +1901,7 @@ func (r *Registry) replayOrdered(rec *record, scope replayScope, h replayHooks) 
 		}
 		liveApplied = true
 	}
-	for _, layer := range rec.layers {
+	for _, layer := range rec.getLayers() {
 		for _, tag := range []string{LayerSnapshot, LayerOverlay} {
 			if replayLayerOrder[tag] < replayLayerOrder[layer.tag] {
 				extrasFor(tag)
@@ -1888,7 +1943,7 @@ func (r *Registry) modelDisabled(rec *record, ref Ref, hit lookupHit) bool {
 	// names applies here too and the two answers cannot drift.
 	var inherited *bool
 	if hit.rowID != "" {
-		if aliasOf := rec.rows[hit.rowID].AliasOf; aliasOf != "" {
+		if aliasOf := rec.getRows()[hit.rowID].AliasOf; aliasOf != "" {
 			if v, same, targetID, ok := r.aliasTargetVerdict(rec, aliasOf); ok {
 				if same {
 					return v
@@ -1950,7 +2005,8 @@ func (r *Registry) AliasTarget(instance, model string) (Ref, error) {
 	if isGlob(model) {
 		return Ref{}, fmt.Errorf("model %q is a glob: the sheet toggles exact rows only", model)
 	}
-	if m, ok := rec.rows[model]; ok && m.AliasOf != "" {
+	recRows := rec.getRows()
+	if m, ok := recRows[model]; ok && m.AliasOf != "" {
 		return r.aliasTargetRef(rec, model, m)
 	}
 	hit := r.lookupRow(rec, model)
@@ -1966,7 +2022,7 @@ func (r *Registry) AliasTarget(instance, model string) (Ref, error) {
 	// row here. Live-only ids carry no rowID; they fall through to the
 	// verbatim reference the steps above already validated.
 	if hit.rowID != "" {
-		if m, ok := rec.rows[hit.rowID]; ok && m.AliasOf != "" {
+		if m, ok := recRows[hit.rowID]; ok && m.AliasOf != "" {
 			return r.aliasTargetRef(rec, hit.rowID, m)
 		}
 		return Ref{Instance: rec.name, Model: hit.rowID}, nil
@@ -2009,7 +2065,8 @@ func (r *Registry) recordMayDisableSeen(rec *record, seen map[*record]bool) bool
 		return false
 	}
 	seen[rec] = true
-	for _, layer := range rec.layers {
+	recRows, recLayers := rec.modelState()
+	for _, layer := range recLayers {
 		for _, m := range layer.rows {
 			if m.Disabled != nil {
 				return true
@@ -2023,7 +2080,7 @@ func (r *Registry) recordMayDisableSeen(rec *record, seen map[*record]bool) bool
 			}
 		}
 	}
-	for _, m := range rec.rows {
+	for _, m := range recRows {
 		if m.AliasOf == "" {
 			continue
 		}
@@ -2036,7 +2093,7 @@ func (r *Registry) recordMayDisableSeen(rec *record, seen map[*record]bool) bool
 			if !ok || target == rec || seen[target] {
 				continue
 			}
-			row, ok := target.rows[id]
+			row, ok := target.getRows()[id]
 			if !ok || row.AliasOf != "" {
 				continue
 			}
@@ -2082,10 +2139,11 @@ func (r *Registry) InstanceModels(instance string) ([]InstanceModel, error) {
 		}
 	}
 	out := make([]InstanceModel, 0, len(ids))
+	recRows := rec.getRows()
 	for _, id := range ids {
 		hit := lookupRowWithLive(rec, id, live)
 		if hit.rowID != "" {
-			if aliasOf := rec.rows[hit.rowID].AliasOf; aliasOf != "" {
+			if aliasOf := recRows[hit.rowID].AliasOf; aliasOf != "" {
 				if _, _, ok := r.aliasTargetRow(rec, aliasOf); !ok {
 					// A dangling alias — load hides the row, with a warning —
 					// names nothing a toggle could write: AliasTarget refuses
@@ -2138,7 +2196,7 @@ func (r *Registry) IsAuthoredOnlyModel(instance, model string) bool {
 
 func nonConfigVisibleIDs(rec *record, live map[string]Model, authoritative bool) map[string]bool {
 	seen := map[string]bool{}
-	for _, layer := range rec.layers {
+	for _, layer := range rec.getLayers() {
 		if layer.tag == LayerConfig || authoritative || (len(live) > 0 && layer.tag != LayerOverlay) {
 			continue
 		}
@@ -2184,7 +2242,7 @@ func (r *Registry) modelSummary(rec *record, ref Ref, hit lookupHit, live map[st
 		compactionThreshold *int
 	)
 	if hit.rowID != "" {
-		if aliasOf := rec.rows[hit.rowID].AliasOf; aliasOf != "" {
+		if aliasOf := rec.getRows()[hit.rowID].AliasOf; aliasOf != "" {
 			if targetRec, targetID, ok := r.aliasTargetRow(rec, aliasOf); ok {
 				targetLive := live
 				if targetRec != rec {
@@ -2378,7 +2436,7 @@ func modelIDsFromMap(rec *record, live map[string]Model, authoritative bool) []s
 			seen[id] = true
 		}
 	} else {
-		for _, layer := range rec.layers {
+		for _, layer := range rec.getLayers() {
 			if layer.tag != LayerOverlay && layer.tag != LayerConfig {
 				continue
 			}

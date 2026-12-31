@@ -7,7 +7,8 @@ import (
 	"time"
 )
 
-// TestDelegateQuietAttentionID covers delegateQuietAttentionID (lines 160-162).
+// A quiet attention witness identifies one delegate generation and stretch
+// sequence.
 func TestDelegateQuietAttentionID(t *testing.T) {
 	t.Parallel()
 	lease := delegateLease{delegateID: "dlg_123", generation: 2}
@@ -18,8 +19,6 @@ func TestDelegateQuietAttentionID(t *testing.T) {
 	}
 }
 
-// TestDelegateQuietAttentionIDForStretch covers delegateQuietAttentionIDForStretch
-// (lines 164-166).
 func TestDelegateQuietAttentionIDForStretch(t *testing.T) {
 	t.Parallel()
 	lease := delegateLease{delegateID: "dlg_abc", generation: 5}
@@ -38,8 +37,6 @@ func TestDelegateQuietAttentionIDForStretch(t *testing.T) {
 	}
 }
 
-// TestDelegateQuietAttentionContent covers delegateQuietAttentionContent
-// (lines 168-174).
 func TestDelegateQuietAttentionContent(t *testing.T) {
 	t.Parallel()
 	lease := delegateLease{delegateID: "dlg_x<y>", generation: 1}
@@ -51,5 +48,25 @@ func TestDelegateQuietAttentionContent(t *testing.T) {
 	// HTML-escaped delegate ID.
 	if !strings.Contains(got, html.EscapeString("dlg_x<y>")) {
 		t.Fatalf("expected escaped delegate ID in content, got %q", got)
+	}
+}
+
+func TestDelegateQuietAttentionIDAndContent(t *testing.T) {
+	t.Parallel()
+	lease := delegateLease{delegateID: "dlg_1", generation: 3}
+	id := delegateQuietAttentionID(lease)
+	if id != "quiet:dlg_1:3:1" {
+		t.Fatalf("quiet attention ID = %q, want quiet:dlg_1:3:1", id)
+	}
+	stretched := delegateQuietAttentionIDForStretch(lease, 5)
+	if stretched != "quiet:dlg_1:3:5" {
+		t.Fatalf("stretched ID = %q, want quiet:dlg_1:3:5", stretched)
+	}
+	content := delegateQuietAttentionContent(lease, delegateQuietWindow, time.Unix(1000, 0).UTC())
+	if !strings.Contains(content, "dlg_1") {
+		t.Fatalf("content = %q, missing delegate id", content)
+	}
+	if !strings.HasPrefix(content, "<delegate-notification") {
+		t.Fatalf("content = %q, missing prefix", content)
 	}
 }

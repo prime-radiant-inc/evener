@@ -230,3 +230,59 @@ func TestDelegateRestoreLeavesAResidentChildsBinding(t *testing.T) {
 		t.Fatal("resident shell started without a reservation for its parent")
 	}
 }
+
+func TestCovRestoreColdDelegateOwnerRuntime_EmptyParentID(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	// Empty parentID — returns s itself.
+	got, err := s.restoreColdDelegateOwnerRuntime("")
+	if err != nil {
+		t.Fatalf("empty parentID: %v", err)
+	}
+	if got != s {
+		t.Fatal("empty parentID should return the same session")
+	}
+}
+
+func TestCovDriveDelegateAttention_NilSession(t *testing.T) {
+	t.Parallel()
+	var s *Session
+	if s.driveDelegateAttention(nil) {
+		t.Fatal("nil session should return false")
+	}
+}
+
+func TestCovDriveDelegateAttention_NilSub(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	if s.driveDelegateAttention(nil) {
+		t.Fatal("nil sub should return false")
+	}
+}
+
+func TestCovDriveDelegateAttention_NilSubSession(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	sub := &subagent{}
+	if s.driveDelegateAttention(sub) {
+		t.Fatal("nil sub.sess should return false")
+	}
+}
+
+func TestCovRestoreColdDelegateAttentionRuntime_NilSession(t *testing.T) {
+	t.Parallel()
+	var s *Session
+	_, _, err := s.restoreColdDelegateAttentionRuntime("dlg_1")
+	if err == nil {
+		t.Fatal("nil session should return error")
+	}
+}
+
+func TestCovRestoreColdDelegateAttentionRuntime_EmptyDelegateID(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	_, _, err := s.restoreColdDelegateAttentionRuntime("")
+	if err == nil {
+		t.Fatal("empty delegateID should return error")
+	}
+}

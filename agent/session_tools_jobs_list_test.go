@@ -227,9 +227,17 @@ func TestJobListOffsetWindowing(t *testing.T) {
 func TestJobListShowsTurnSlotOccupancy(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	s.treeCounter = newTreeCounter(50)
 	s.driveCounter = newTreeCounter(defaultMaxConcurrentDriveTurns)
-	if !s.treeCounter.reserve(slotKindJob) || !s.driveCounter.reserve(slotKindDrive) {
+	t.Cleanup(func() {
+		s.delegateController.mu.Lock()
+		s.delegateController.releaseCapacityLocked(delegateTurnCapacity)
+		s.delegateController.mu.Unlock()
+		s.driveCounter.releaseKind(slotKindDrive)
+	})
+	s.delegateController.mu.Lock()
+	reserved := s.delegateController.reserveCapacityLocked(delegateTurnCapacity)
+	s.delegateController.mu.Unlock()
+	if !reserved || !s.driveCounter.reserve(slotKindDrive) {
 		t.Fatal("setup reserves failed")
 	}
 	output := callJobListText(t, s, `{}`)
@@ -403,10 +411,13 @@ func TestJobListFiltersWithoutReDecodingUnchangedHistoricalJobs(t *testing.T) {
 		slices.Sort(ids)
 		return ids
 	}
+	// Average allocations over many calls so incidental allocations dilute
+	// well below the per-call growth bound.
+	const allocRuns = 50
 	measureFiltered := func(args map[string]any, wantIDs []string) float64 {
 		t.Helper()
 		var got jobListResult
-		allocs := testing.AllocsPerRun(5, func() {
+		allocs := testing.AllocsPerRun(allocRuns, func() {
 			got = jobListState(t, s, args)
 		})
 		if got.Total != len(wantIDs) || !slices.Equal(itemIDs(got.Items), wantIDs) {

@@ -53,7 +53,7 @@ import { requireClass } from "../../../widgets/internal/requireClass";
 import { Diagnostics } from "./diagnostics";
 import styles from "./keybindings.module.css";
 import { SectionStatus } from "./sectionStatus";
-import { matchesShortcut } from "./shortcutSearch";
+import { displayedPress, matchesShortcut, type SavedDisplay } from "./shortcutSearch";
 
 const CLASS = {
   root: requireClass(styles.root, "keybindings.module.css", "root"),
@@ -489,7 +489,13 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
         <Button size="sm" variant="secondary" disabled={saving} onClick={() => onCancel(true)}>
           Cancel
         </Button>
-        <Button size="sm" variant="primary" disabled={saving || !captured || !writable} onClick={save}>
+        {/* Save refuses through aria-disabled while saving or not writable: a
+            native disabled blurs the focused control, and this fieldset's
+            onBlur would cancel the capture before a rejection or hub recovery
+            could render. Button swallows the refused click and save() guards
+            the same window. An uncaptured Save is natively disabled because it
+            cannot hold focus until a chord is recorded. */}
+        <Button size="sm" variant="primary" aria-disabled={saving || !writable} disabled={!captured} onClick={save}>
           {saving ? "Saving…" : "Save"}
         </Button>
       </div>
@@ -506,6 +512,11 @@ interface KeybindingRowProps {
   characterKeyTriggers: boolean;
   hidden: boolean;
   mobile: boolean;
+  /** The recorded display key for a saved physical-key override while this
+   * editor stays mounted: the hub stores only the chord, so a reload loses
+   * the recorded character and falls back to the physical code. */
+  savedDisplay: SavedDisplay | undefined;
+  onSavedDisplayChange: (display: SavedDisplay | null) => void;
 }
 
 function KeybindingRow({
@@ -516,13 +527,11 @@ function KeybindingRow({
   characterKeyTriggers,
   hidden,
   mobile,
+  savedDisplay,
+  onSavedDisplayChange,
 }: KeybindingRowProps) {
   const [capturing, setCapturing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // The recorded display key for a saved physical-key override while this
-  // editor stays mounted: the hub stores only the chord, so a reload loses
-  // the recorded character and falls back to the physical code.
-  const [savedDisplay, setSavedDisplay] = useState<{ chord: string; key: string } | null>(null);
   // A failed save leaves this row's inline error AND the store's hubError
   // set. When a later confirmed hub payload (refresh or notification) clears
   // hubError, the row's stale error clears with it - the bindings it
@@ -618,7 +627,7 @@ function KeybindingRow({
       return errorMessage(saveError, mobile);
     }
     // The label belongs to the confirmed binding even if the user clicked away.
-    setSavedDisplay(displayKey === undefined ? null : { chord: serialized, key: displayKey });
+    onSavedDisplayChange(displayKey === undefined ? null : { chord: serialized, key: displayKey });
     // Cancelled (or cancelled-and-reopened) while the PATCH was in flight:
     // the capture this save belongs to is gone; its resolution must not
     // touch the row's current capture state.
@@ -651,10 +660,7 @@ function KeybindingRow({
       <span className={CLASS.chord}>
         {binding.chord.map((press, i) => {
           const serialized = serializeChord([press]);
-          const displayPress =
-            binding.chord.length === 1 && savedDisplay?.chord === serialized
-              ? { ...press, key: savedDisplay.key }
-              : press;
+          const displayPress = displayedPress(press, binding.chord.length, savedDisplay);
           // biome-ignore lint/suspicious/noArrayIndexKey: repeated presses in a multi-press sequence ("g g") are content-identical, position is identity, and the list is static per binding
           return <KeyHint key={`${i}:${serialized}`} keys={chordDisplayKeys(displayPress)} />;
         })}
@@ -744,6 +750,7 @@ const LOAD_FAILED_STATUS: ReadOnlyStatus = {
 export function KeybindingsSection() {
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [savedDisplays, setSavedDisplays] = useState<Record<string, SavedDisplay | undefined>>({});
   const editorId = useId();
   const mobile = useIsMobile();
   const search = query.trim().toLocaleLowerCase();
@@ -751,7 +758,7 @@ export function KeybindingsSection() {
   const matchingActions = new Set(
     ACTION_DISPLAY_ROWS.filter(
       (row) =>
-        matchesShortcut(row.actionId, shortcutTitle(row, mobile), bindings, search) ||
+        matchesShortcut(row.actionId, shortcutTitle(row, mobile), bindings, search, savedDisplays[row.actionId]) ||
         (mobile && row.title.toLocaleLowerCase().includes(search)),
     ).map((row) => row.actionId),
   );
@@ -890,6 +897,10 @@ export function KeybindingsSection() {
               bindings={bindings}
               characterKeyTriggers={characterKeyTriggers}
               hidden={!customizeOpen || !matchingActions.has(row.actionId)}
+              savedDisplay={savedDisplays[row.actionId]}
+              onSavedDisplayChange={(display) =>
+                setSavedDisplays((current) => ({ ...current, [row.actionId]: display ?? undefined }))
+              }
             />
           ))}
         </ul>

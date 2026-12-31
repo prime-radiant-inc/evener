@@ -14,18 +14,18 @@ const catalogCacheChildEnv = "EVENER_REGISTRY_CATALOG_CACHE_CHILD"
 
 // TestLoad_CacheReplacesEmbeddedCatalog proves that a load which adopts a newer
 // runtime cache materializes one catalog, not two: the embedded snapshot is
-// only read when no newer runtime cache answers. The child process writes the
-// same catalog body to the cache and compares its post-load retained heap with
-// a load that has to fall back to the embedded snapshot.
+// only read when no newer runtime cache answers. The child process compares the
+// retained heap of a newer cache load with an eager WithSnapshot load of the
+// same body and checks that the embedded raw snapshot was never decompressed.
 func TestLoad_CacheReplacesEmbeddedCatalog(t *testing.T) {
 	withCache := catalogRetentionChild(t, "with-cache")
-	withoutCache := catalogRetentionChild(t, "without-cache")
-	if withCache > withoutCache+(1<<20) {
-		t.Fatalf("retained heap with a newer cache = %d bytes, without a cache = %d bytes: the embedded catalog was materialized alongside the cache", withCache, withoutCache)
+	withSnapshot := catalogRetentionChild(t, "with-snapshot")
+	if withCache > withSnapshot+(1<<20) {
+		t.Fatalf("retained heap with a newer cache = %d bytes, with snapshot = %d bytes: the embedded catalog was materialized alongside the cache", withCache, withSnapshot)
 	}
 }
 
-func catalogRetentionChild(t *testing.T, mode string) uint64 {
+func catalogRetentionChild(t *testing.T, mode string) int64 {
 	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
@@ -39,7 +39,7 @@ func catalogRetentionChild(t *testing.T, mode string) uint64 {
 	}
 	for line := range strings.SplitSeq(string(out), "\n") {
 		if value, ok := strings.CutPrefix(line, "retained_bytes="); ok {
-			var n uint64
+			var n int64
 			if _, err := fmt.Sscanf(value, "%d", &n); err != nil {
 				t.Fatalf("catalog retention child (%s) reported %q: %v", mode, value, err)
 			}
@@ -79,9 +79,16 @@ func TestCatalogCacheChild(t *testing.T) {
 	runtime.GC()
 	var before runtime.MemStats
 	runtime.ReadMemStats(&before)
-	r, err := Load(WithStateRoot(stateRoot), WithNoUserLayer(), WithOffline(true), WithEnv(mapEnv(nil)))
+	opts := []Option{WithStateRoot(stateRoot), WithNoUserLayer(), WithOffline(true), WithEnv(mapEnv(nil))}
+	if mode == "with-snapshot" {
+		opts = append(opts, WithSnapshot(raw), WithoutCache())
+	}
+	r, err := Load(opts...)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if mode == "with-cache" && embeddedRawWeak.Value() != nil {
+		t.Fatal("embedded snapshot was decompressed even though a newer runtime cache answered")
 	}
 	runtime.GC()
 	runtime.GC()
@@ -90,9 +97,10 @@ func TestCatalogCacheChild(t *testing.T) {
 	if mode == "with-cache" && r.catalogTag != LayerCache {
 		t.Fatalf("catalog tag = %q, want the runtime cache", r.catalogTag)
 	}
-	if mode == "without-cache" && r.catalogTag != LayerSnapshot {
-		t.Fatalf("catalog tag = %q, want the embedded snapshot", r.catalogTag)
+	if mode == "with-snapshot" && r.catalogTag != LayerSnapshot {
+		t.Fatalf("catalog tag = %q, want the snapshot", r.catalogTag)
 	}
-	fmt.Printf("retained_bytes=%d\n", after.HeapAlloc-before.HeapAlloc)
+	fmt.Printf("retained_bytes=%d\n", int64(after.HeapAlloc)-int64(before.HeapAlloc))
+	runtime.KeepAlive(raw)
 	runtime.KeepAlive(r)
 }

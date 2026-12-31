@@ -571,7 +571,9 @@ never escapes the client's notification dispatch.
 [Input & shortcuts](../../cmd/evener-hub/frontend/src/panes/settings/sections/keybindings.tsx)
 keeps **Character-key shortcuts**, connection errors, and retry controls
 visible above **Customize shortcuts**. Search matches action labels,
-IDs and effective chords without regard to case. Escape clears the filter.
+IDs, effective chords, displayed key labels (including a recorded
+character while the editor stays mounted), and serialized chords
+without regard to case. Escape clears the filter.
 On touch screens, choose modifiers and a key, then **Save** or **Cancel**. Each row reads the live bindings from
 `keybindingDisplay.ts`. **Customized** compares the effective set with
 the defaults for this browser's `?` preference. **Reset** depends on
