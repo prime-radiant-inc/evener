@@ -342,9 +342,10 @@ test.each([remoteRef, "local:034MXwo6BpPH0QQCgdICSf"])(
       "?download=1",
       "#section",
       "mailto:user@example.com",
+      "notes here.md",
       "job:job_123",
     ];
-    respond(hrefs.map((href, index) => `[${index}](${href})`).join("\n\n"));
+    respond(hrefs.map((href, index) => `[${index}](${href.includes(" ") ? `<${href}>` : href})`).join("\n\n"));
     const specialDir = "my reports/100%#?";
     const { container, sourcePaneId } = renderDoc(`${specialDir}/README.md`);
     expect(await screen.findAllByRole("link")).toHaveLength(hrefs.length - 1);
@@ -355,6 +356,7 @@ test.each([remoteRef, "local:034MXwo6BpPH0QQCgdICSf"])(
       [1, `${specialDir}/plain%#?.md`],
       [2, "my reports/ranking file.md"],
       [3, `${specialDir}/report.txt`],
+      [13, siblingPath],
     ] as const;
     for (const [index, path] of openLinks) {
       expect(clickRenderedLink(index)).toBe(true);

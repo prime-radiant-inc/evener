@@ -152,8 +152,18 @@ function openBesideInPlace(params: DocPaneParams, sourcePaneId: string, referenc
   const workspace = workspaceStore.getState();
   const presented = presentedPanes(workspace.panes);
   const requestedOrigin = presented.find((pane) => pane.id === sourcePaneId);
+  const requestedDocumentOrigin =
+    requestedOrigin?.type === "doc" ? documentPaneState(requestedOrigin)?.origin : undefined;
+  const sourceOwner =
+    requestedOrigin && paneOwnsSession(requestedOrigin, params.session)
+      ? requestedOrigin
+      : requestedDocumentOrigin !== undefined &&
+          presented.includes(requestedDocumentOrigin) &&
+          paneOwnsSession(requestedDocumentOrigin, params.session)
+        ? requestedDocumentOrigin
+        : undefined;
   const origin =
-    (requestedOrigin && paneOwnsSession(requestedOrigin, params.session) ? requestedOrigin : undefined) ??
+    sourceOwner ??
     presented.find((pane) => pane.type === "session" && paneOwnsSession(pane, params.session)) ??
     presented.find((pane) => pane.type === "transcript" && paneOwnsSession(pane, params.session));
   const existingDocument = presented.find((pane) => isRequestedDocument(pane, params));

@@ -2381,7 +2381,7 @@ test("initial filename open survives a synchronous workspace commit before its b
   expect(documentPaneState(doc)?.origin).toBe(source);
 });
 
-test("a cascade column's filename open keeps its document focused beside the cascade", async () => {
+test("a cascade column's filename open and sibling link keep documents focused beside the cascade", async () => {
   vi.stubGlobal("fetch", async () => new Response("# Focus document", { headers: { "Content-Type": "text/plain" } }));
   window.history.pushState({}, "", "/s/local:session-a");
   installLocationForRoute("local:session-a");
@@ -2424,6 +2424,25 @@ test("a cascade column's filename open keeps its document focused beside the cas
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
   expect(workspaceStore.getState().focusedPaneId).toBe(doc.id);
+  expect(workspaceStore.getState().mainPane()).toBe(source);
+
+  const siblingReference = {
+    ...focusFileReference,
+    path: "docs/sibling.md",
+    readTarget: "/tmp/project/docs/sibling.md",
+  };
+  await act(async () => openDocBeside({ session: "local:child", reference: siblingReference, sourcePaneId: doc.id }));
+  const sibling = workspaceStore
+    .getState()
+    .panes.find((pane) => pane.type === "doc" && (pane.params as { path?: unknown }).path === "docs/sibling.md");
+  if (!sibling) throw new Error("sibling document missing");
+  expect(sibling.id).not.toBe(doc.id);
+  expect(documentPaneState(sibling)?.origin).toBe(cascade);
+  expect(workspaceStore.getState().focusedPaneId).toBe(sibling.id);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(workspaceStore.getState().focusedPaneId).toBe(sibling.id);
   expect(workspaceStore.getState().mainPane()).toBe(source);
 });
 
