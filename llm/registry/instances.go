@@ -316,9 +316,10 @@ func (r *Registry) firstPartyEndpoint(rec *record, transport Transport, proto, r
 // LayerConfig contribution - the channel the gate exists to judge - can
 // reach the result.
 func (r *Registry) canonicalRow(base *record, ref, altID, rowID string) Model {
+	baseRows, baseLayers := base.modelState()
 	var row Model
 	if rowID != "" {
-		if m, ok := base.rows[rowID]; ok {
+		if m, ok := baseRows[rowID]; ok {
 			row = cloneRow(m).model()
 		}
 	}
@@ -328,7 +329,7 @@ func (r *Registry) canonicalRow(base *record, ref, altID, rowID string) Model {
 	caps := Caps{}
 	prov := map[string]string{}
 	seenTag := map[string]bool{}
-	for _, layer := range base.layers {
+	for _, layer := range baseLayers {
 		if !seenTag[layer.tag] {
 			seenTag[layer.tag] = true
 			r.applyGlobs(&caps, &row, r.topGlobs[layer.tag], layer.tag, ref, altID, prov, nil)
@@ -1219,9 +1220,8 @@ func (r *Registry) computeInstances() {
 		if _, broken := r.broken[id]; broken {
 			continue
 		}
-		t := r.connectionTransport(rec)
 		autoSelectable := true
-		if t.Auth == AuthOAuthGitHubCopilot {
+		if rec.head.Transport.Auth == AuthOAuthGitHubCopilot {
 			// No record means the user never signed in. The row is listed
 			// only when `default` names it, so the explicit default reports
 			// the sign-in state instead of falling through to another
@@ -1233,8 +1233,16 @@ func (r *Registry) computeInstances() {
 				continue
 			}
 			autoSelectable = state == copilotRecordReady
-		} else if !r.implicitCredentialReady(rec, t) {
-			continue
+		} else {
+			// Skip providers whose head transport has no credential without
+			// materializing their lazy model catalogs.
+			if rec.lazy != nil && !r.implicitCredentialReady(rec, rec.head.Transport) {
+				continue
+			}
+			t := r.connectionTransport(rec)
+			if !r.implicitCredentialReady(rec, t) {
+				continue
+			}
 		}
 		pos, ok := rank[id]
 		if !ok {
