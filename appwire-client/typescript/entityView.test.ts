@@ -579,31 +579,3 @@ test("watchFoldKey rotates when outlineMeta.watchRecords changes", () => {
   expect(watchFoldKey([turn([changed])])).not.toBe(watchFoldKey([turn([before])]));
   expect(watchFoldKey([turn([{ ...changed }])])).toBe(watchFoldKey([turn([changed])]));
 });
-
-test("watchFoldKey reuses cached watch serialization for unchanged watch items across new turn arrays", () => {
-  let rawStringifies = 0;
-  const watch = item({
-    raw: {
-      get watch_id() {
-        rawStringifies += 1;
-        return "watch_x";
-      },
-    },
-  });
-  const settledTurn = turn([watch]);
-  const first = watchFoldKey([settledTurn]);
-  const initialCalls = rawStringifies;
-  expect(initialCalls).toBeGreaterThan(0);
-
-  const streamingTurn = turn([item({ id: "delta", toolName: undefined, type: "agentMessage", text: "growing" })]);
-  expect(watchFoldKey([settledTurn, streamingTurn])).toBe(first);
-  expect(rawStringifies).toBe(initialCalls);
-  expect(watchFoldKey([turn([watch]), streamingTurn])).toBe(first);
-  expect(rawStringifies).toBe(initialCalls);
-});
-
-test("watchFoldKey handles transcripts with no watch items", () => {
-  const proseTurn = turn([item({ id: "prose", toolName: undefined, type: "agentMessage", text: "hello" })]);
-  expect(watchFoldKey([proseTurn])).toBe("[]");
-  expect(watchFoldKey([])).toBe("[]");
-});

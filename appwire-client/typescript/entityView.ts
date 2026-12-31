@@ -248,48 +248,12 @@ function delegateOwnedBelow(entities: ReadonlyMap<string, EntityView>, entity: E
   return true;
 }
 
-const EMPTY_WATCH_ITEMS: readonly ItemModel[] = [];
-const turnWatchCache = new WeakMap<TurnModel, { items: ItemModel[]; length: number; watches: readonly ItemModel[] }>();
-const watchItemKeyCache = new WeakMap<ItemModel, string>();
-
-function turnWatchItems(turn: TurnModel): readonly ItemModel[] {
-  const cached = turnWatchCache.get(turn);
-  if (cached && cached.items === turn.items && cached.length === turn.items.length) return cached.watches;
-  let watches: ItemModel[] | undefined;
-  for (const item of turn.items) {
-    if (item.toolName === "job_watch") {
-      if (watches === undefined) watches = [];
-      watches.push(item);
-    }
-  }
-  const result = watches ?? EMPTY_WATCH_ITEMS;
-  turnWatchCache.set(turn, { items: turn.items, length: turn.items.length, watches: result });
-  return result;
-}
-
-function watchItemKey(item: ItemModel): string {
-  const cached = watchItemKeyCache.get(item);
-  if (cached !== undefined) return cached;
-  const key = JSON.stringify([
-    item.position?.entry ?? null,
-    item.position?.item ?? null,
-    item.argumentsJSON ?? null,
-    item.output ?? null,
-    item.error ?? null,
-    item.status ?? null,
-    item.version ?? null,
-    item.raw === undefined ? null : JSON.stringify(item.raw),
-    item.outlineMeta?.watchRecords === undefined ? null : JSON.stringify(item.outlineMeta.watchRecords),
-  ]);
-  watchItemKeyCache.set(item, key);
-  return key;
-}
-
 export function watchItems(turns: TurnModel[]): ItemModel[] {
   const items: ItemModel[] = [];
   for (const turn of turns) {
-    const watches = turnWatchItems(turn);
-    for (const item of watches) items.push(item);
+    for (const item of turn.items) {
+      if (item.toolName === "job_watch") items.push(item);
+    }
   }
   return items;
 }
@@ -298,18 +262,19 @@ export function watchFoldKey(turns: TurnModel[]): string {
   // Canonical order, not caller order: the fold orders these snapshots by
   // transcript position, so the key must too — otherwise a page arriving out of
   // order rebuilds the view for identical content.
-  let watches: ItemModel[] | undefined;
-  for (const turn of turns) {
-    const found = turnWatchItems(turn);
-    if (found.length === 0) continue;
-    if (watches === undefined) watches = [...found];
-    else for (const item of found) watches.push(item);
-  }
-  if (watches === undefined) return "[]";
-  if (watches.length === 1) {
-    const only = watches[0];
-    return only ? `[${watchItemKey(only)}]` : "[]";
-  }
-  watches.sort(compareTranscriptPosition);
-  return `[${watches.map(watchItemKey).join(",")}]`;
+  return JSON.stringify(
+    [...watchItems(turns)]
+      .sort(compareTranscriptPosition)
+      .map((item) => [
+        item.position?.entry ?? null,
+        item.position?.item ?? null,
+        item.argumentsJSON ?? null,
+        item.output ?? null,
+        item.error ?? null,
+        item.status ?? null,
+        item.version ?? null,
+        item.raw === undefined ? null : JSON.stringify(item.raw),
+        item.outlineMeta?.watchRecords === undefined ? null : JSON.stringify(item.outlineMeta.watchRecords),
+      ]),
+  );
 }

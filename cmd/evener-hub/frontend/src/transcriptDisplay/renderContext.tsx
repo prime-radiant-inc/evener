@@ -226,21 +226,6 @@ function planDisclosureBaseline(
   return undefined;
 }
 
-function sameThreadRenderInputs(previous: ThreadModel | undefined, next: ThreadModel | undefined): boolean {
-  if (previous === next) return true;
-  if (!previous || !next) return false;
-  return (
-    previous.ref === next.ref &&
-    previous.name === next.name &&
-    previous.cwd === next.cwd &&
-    previous.artifactsDir === next.artifactsDir &&
-    previous.scratchDir === next.scratchDir &&
-    previous.delegates === next.delegates &&
-    previous.tasks?.current?.id === next.tasks?.current?.id &&
-    previous.tasks?.current?.description === next.tasks?.current?.description
-  );
-}
-
 /**
  * Supplies the common display state to every transcript renderer. The layout
  * provider owns the only baseline side effect: ordinary config rerenders keep
@@ -294,11 +279,11 @@ export function TranscriptRenderProvider({
       }
     | undefined
   >(undefined);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: semanticKey covers semantic display values; sameThreadRenderInputs refreshes only when fields read from context.thread change
+  // biome-ignore lint/correctness/useExhaustiveDependencies: semanticKey covers semantic display values; the thread identity refreshes snapshot-derived inputs
   const context = useMemo(() => {
     if (value !== undefined) return value;
     const previous = semanticContextRef.current;
-    if (previous?.key === semanticKey && sameThreadRenderInputs(previous.thread, thread)) return previous.context;
+    if (previous?.key === semanticKey && previous.thread === thread) return previous.context;
     const next = createTranscriptRenderContext({
       config: semanticConfig,
       metadata: semanticMetadata,
