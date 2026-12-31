@@ -309,9 +309,13 @@ function clickIgnoredRenderedLink(index: number, init?: MouseEventInit) {
 }
 function clickRefusedRenderedLink(index: number) {
   const panes = workspaceStore.getState().panes;
-  expect(clickRenderedLink(index)).toBe(true);
+  const link = renderedLinkAt(index);
+  link.focus();
+  expect(document.activeElement).toBe(link);
+  expect(clickObservingPrevented(link)).toBe(true);
   expect(workspaceStore.getState().panes).toBe(panes);
   expect(screen.getByRole("alert")).toBeTruthy();
+  expect(document.activeElement).toBe(link);
 }
 function openedDocument(sessionRef: string, path: string, root?: DocParams["root"]) {
   return workspaceStore
@@ -405,14 +409,7 @@ test.each([remoteRef, "local:034MXwo6BpPH0QQCgdICSf"])(
     expect(screen.queryByRole("alert")).toBeNull();
     clickIgnoredRenderedLink(0, { ctrlKey: true });
 
-    const refusedLink = renderedLinkAt(4);
-    refusedLink.focus();
-    expect(document.activeElement).toBe(refusedLink);
-    expect(clickObservingPrevented(refusedLink)).toBe(true);
-    expect(workspaceStore.getState().panes).toBe(openedPanes);
-    expect(screen.getByRole("alert")).toBeTruthy();
-    expect(document.activeElement).toBe(refusedLink);
-    for (const index of [5, 6, 7]) clickRefusedRenderedLink(index);
+    for (const index of [4, 5, 6, 7]) clickRefusedRenderedLink(index);
     expect(clickRenderedLink(0)).toBe(true);
     expect(screen.queryByRole("alert")).toBeNull();
   },
