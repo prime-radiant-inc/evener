@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/schema"
 )
@@ -37,7 +38,9 @@ func TestTranscriptCensusIncomplete(t *testing.T) {
 // Build a standalone CLI image so its Go command path, file identity and log
 // lock are real. Its basename and argv[0] deliberately carry no authority.
 func TestTranscriptCensusGeneration(t *testing.T) {
+	before := time.Now()
 	current, _ := startNativeChild(t, "locked")
+	after := time.Now()
 	dir := t.TempDir()
 	for name, data := range map[string]string{
 		"go.mod": "module primeradiant.com/evener\n\ngo 1.20\n",
@@ -104,6 +107,17 @@ func main() {
 		return got[0]
 	}
 	unknown := census(pid, current.PID)
+	// Linux boot time is truncated to seconds and start ticks to 10ms.
+	started, err := unknown.StartTime()
+	if err != nil || started.Before(before.Add(-1010*time.Millisecond)) || started.After(after) {
+		t.Fatalf("native child start: %v, %v", started, err)
+	}
+	matched := false
+	if err := unknown.InspectLaunch(func(argv []string) {
+		matched = len(argv) == 4 && argv[1] == "serve" && argv[3] == "locked"
+	}); err != nil || !matched {
+		t.Fatalf("unclassified launch: %v", err)
+	}
 	if err := unknown.InspectArgs(func([]string) { t.Fatal("inspected an unrecognized command") }); err == nil {
 		t.Fatal("accepted unrecognized command")
 	}
@@ -155,7 +169,10 @@ func main() {
 	if err := os.Symlink("/bin/cat", exe); err != nil {
 		t.Fatal(err)
 	}
-	_ = census(current.PID, pid)
+	replaced := census(current.PID, pid)
+	if err := replaced.InspectLaunch(func(argv []string) { resolve(argv) }); err != nil {
+		t.Fatal(err)
+	}
 	execed := false
 	err = p.InspectArgs(func([]string) {
 		if _, err := in.Write([]byte{1, 2}); err != nil {
@@ -168,6 +185,12 @@ func main() {
 	})
 	if !execed || err == nil {
 		t.Fatal("did not invalidate inspection across exec")
+	}
+	if started, err := replaced.StartTime(); err == nil || !started.IsZero() {
+		t.Fatal("accepted start time across exec")
+	}
+	if err := replaced.InspectLaunch(func([]string) { t.Fatal("observed replacement launch") }); err == nil {
+		t.Fatal("accepted replacement launch")
 	}
 	if err := p.InspectArgs(func([]string) { t.Fatal("observed replacement argv") }); err == nil {
 		t.Fatal("accepted changed image")

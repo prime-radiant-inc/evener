@@ -10,8 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/execsupport/procgroup"
 )
 
 var errTranscriptVisibility = errors.New("incomplete transcript process evidence")
@@ -130,7 +132,7 @@ func (p *TranscriptProcess) probe(ctx context.Context, current transcriptImageID
 		}
 		return class != transcriptUnrelated, p.verify()
 	}
-	// An inaccessible or replaced image protects every family until exit.
+	// Keep the generation even if the image file is inaccessible or replaced.
 	return true, nil
 }
 
@@ -151,11 +153,34 @@ func (p *TranscriptProcess) verify() error {
 	return nil
 }
 
+// StartTime reports the bound generation's native start time. Linux boot
+// time and start ticks round down, so a process may appear slightly older.
+func (p *TranscriptProcess) StartTime() (time.Time, error) {
+	if err := p.verify(); err != nil {
+		return time.Time{}, err
+	}
+	started, ok := procgroup.ProcessStartTime(p.pid)
+	if !ok || p.verify() != nil {
+		return time.Time{}, errTranscriptVisibility
+	}
+	return started, nil
+}
+
 // InspectArgs calls visit only for a verified Evener command. Do not retain
 // argv or use the result unless InspectArgs returns nil.
 func (p *TranscriptProcess) InspectArgs(visit func(argv []string)) error {
-	if p.cli == nil || p.verify() != nil {
+	if p.cli == nil {
 		return errTranscriptVisibility
+	}
+	return p.InspectLaunch(visit)
+}
+
+// InspectLaunch exposes a same-user launch even when its executable file is
+// unavailable. Arguments do not prove command identity. Never log or retain
+// argv, and discard the observation unless InspectLaunch returns nil.
+func (p *TranscriptProcess) InspectLaunch(visit func(argv []string)) error {
+	if err := p.verify(); err != nil {
+		return err
 	}
 	argv, err := transcriptArguments(p.pid)
 	if err != nil || p.verify() != nil {
