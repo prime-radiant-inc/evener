@@ -260,13 +260,8 @@ func TestAsyncAttentionJoinsTheRunningTurnAndNeverACompletedOne(t *testing.T) {
 func TestALegacyTranscriptResumesUnchanged(t *testing.T) {
 	s, _ := newExecutionSession(t)
 	stateDir, id, path := s.stateDir, s.ID(), s.TranscriptPath()
-	header := s.attachedTranscript().Header()
-	s.Close()
-	// Rewrite the transcript as a pre-identity build left it.
-	w, err := transcript.NewWriterNoSync(path, header)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Record the original turns verbatim, without assigning execution identity.
+	w := s.attachedTranscript()
 	for _, turn := range []schema.Turn{
 		schema.NewTurn(schema.TurnUserInput, llm.User("a legacy question")),
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant("a legacy answer")),
@@ -276,9 +271,7 @@ func TestALegacyTranscriptResumesUnchanged(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
+	s.Close()
 	legacy, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -302,6 +295,14 @@ func TestALegacyTranscriptResumesUnchanged(t *testing.T) {
 	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), path, "")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(entries) <= 3 {
+		t.Fatalf("resumed transcript has %d entries, want new entries after the three legacy turns", len(entries))
+	}
+	for _, entry := range entries[:3] {
+		if entry.Turn.Format == schema.TurnFormatIdentity || entry.Turn.TurnID != "" {
+			t.Fatalf("legacy entry has execution identity: %s %+v", entry.Turn.Kind, entry.Turn)
+		}
 	}
 	for _, entry := range entries[3:] {
 		if entry.Turn.Format != schema.TurnFormatIdentity || entry.Turn.TurnID == "" {

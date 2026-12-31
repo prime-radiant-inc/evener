@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -30,8 +31,8 @@ func (fs *backgroundSyncFS) wrap(file afero.File, err error) (afero.File, error)
 	return fs.files[len(fs.files)-1], nil
 }
 
-func (fs *backgroundSyncFS) Create(name string) (afero.File, error) {
-	return fs.wrap(fs.Fs.Create(name))
+func (fs *backgroundSyncFS) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	return fs.wrap(fs.Fs.OpenFile(name, flag, perm))
 }
 
 type backgroundSyncFile struct {

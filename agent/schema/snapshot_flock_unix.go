@@ -3,12 +3,45 @@
 package schema
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
 
 	"github.com/spf13/afero"
 )
+
+func tryWithTranscriptLock(f *os.File, fn func() error) (bool, error) {
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return false, nil
+		}
+		return false, err
+	}
+	defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }()
+	if err := checkTranscriptLock(f); err != nil {
+		return false, err
+	}
+	return true, fn()
+}
+
+func checkTranscriptLock(f *os.File) error {
+	opened, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !opened.Mode().IsRegular() || opened.Sys().(*syscall.Stat_t).Nlink != 1 {
+		return errors.ErrUnsupported
+	}
+	named, err := os.Lstat(f.Name())
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(opened, named) {
+		return errors.New("transcript lock replaced during acquisition")
+	}
+	return nil
+}
 
 // lockSessionMetaCrossProcess takes an exclusive advisory whole-file lock on the
 // session's lock file for the duration of a save, serializing the

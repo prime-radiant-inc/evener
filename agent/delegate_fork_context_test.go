@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -154,13 +155,22 @@ func TestDelegateForkContext_DescendantsStartClean(t *testing.T) {
 	}
 }
 
+func removeClosedFixtureTranscript(t *testing.T, stateDir, id string) string {
+	t.Helper()
+	path := transcriptPath(stateDir, id)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestDelegateForkContext_RejectsMismatchedSourceTranscript(t *testing.T) {
 	t.Parallel()
 	root, _, _ := newDelegateResourceBootstrapSession(t)
 	if err := root.closeAttachedTranscript(); err != nil {
 		t.Fatal(err)
 	}
-	writer, err := transcript.NewWriter(transcriptPath(root.stateDir, root.id), transcript.Header{SessionID: identifier.MustNewSessionID()})
+	writer, err := transcript.NewWriter(removeClosedFixtureTranscript(t, root.stateDir, root.id), transcript.Header{SessionID: identifier.MustNewSessionID()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +271,7 @@ func TestDelegateForkContext_DirectResumeKeepsAssignment(t *testing.T) {
 	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
 		t.Fatal(err)
 	}
-	writer, err := transcript.NewWriter(transcriptPath(stateDir, meta.ID), transcript.Header{SessionID: meta.ID, ParentSessionID: meta.ParentSessionID, Task: meta.OriginalPrompt})
+	writer, err := transcript.NewWriter(removeClosedFixtureTranscript(t, stateDir, meta.ID), transcript.Header{SessionID: meta.ID, ParentSessionID: meta.ParentSessionID, Task: meta.OriginalPrompt})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,9 +40,9 @@ func TestReadExistingDelegateAttentionFoldMemoizesAndInvalidatesOnAppend(t *test
 
 	compute := ReadCheckpointed
 	calls := 0
-	var reader Reader = func(path, sessionID string) (Fold, int64, error) {
+	var reader Reader = func(history transcript.History, path, sessionID string) (Fold, int64, error) {
 		calls++
-		return compute(path, sessionID)
+		return compute(history, path, sessionID)
 	}
 
 	fold, err := reader.Existing(path, sessionID)
@@ -128,8 +130,8 @@ func TestReadExistingDelegateAttentionFoldRacingAppendStaysVisible(t *testing.T)
 	// The compute seam folds the file as it stands, then an entry lands after
 	// the fold's EOF but before the reader's size check.
 	compute := ReadCheckpointed
-	var reader Reader = func(path, sessionID string) (Fold, int64, error) {
-		fold, consumed, err := compute(path, sessionID)
+	var reader Reader = func(history transcript.History, path, sessionID string) (Fold, int64, error) {
+		fold, consumed, err := compute(history, path, sessionID)
 		if err != nil {
 			return Fold{}, 0, err
 		}
@@ -171,13 +173,7 @@ func TestReadExistingDelegateAttentionFoldRacingAppendStaysVisible(t *testing.T)
 	}
 }
 
-// TestReadExistingDelegateAttentionFoldRemovalRacingTheFoldErrors pins the
-// strict side of the same boundary: Read is
-// missing-as-empty for historical callers, so when a transcript is removed
-// between the reader's size stat and the fold's open, the compute returns a
-// successful empty fold. A fresh fold served without a post-read stat would
-// read as "no pending attention" for a transcript that no longer exists —
-// the strict boundary must error instead.
+// The strict projection must reject removal even if the descriptor stays readable.
 func TestReadExistingDelegateAttentionFoldRemovalRacingTheFoldErrors(t *testing.T) {
 	const sessionID = "child-memo-fold-removal"
 	stateDir := t.TempDir()
@@ -189,15 +185,14 @@ func TestReadExistingDelegateAttentionFoldRemovalRacingTheFoldErrors(t *testing.
 		ID: sessionID, CreatedAt: now, ProfileID: "openai", Model: "gpt-5",
 	}, steering)
 
-	// The compute seam removes the transcript inside the fold's own window —
-	// after the reader's size stat, before the fold's open — and then runs
-	// the real reader, which returns missing-as-empty.
+	// The open descriptor remains readable after removal. The projection
+	// must still reject a removed history.
 	compute := ReadCheckpointed
-	var reader Reader = func(path, sessionID string) (Fold, int64, error) {
+	var reader Reader = func(history transcript.History, path, sessionID string) (Fold, int64, error) {
 		if err := os.Remove(path); err != nil {
 			return Fold{}, 0, err
 		}
-		return compute(path, sessionID)
+		return compute(history, path, sessionID)
 	}
 
 	if _, err := reader.Existing(path, sessionID); err == nil {
@@ -243,13 +238,13 @@ func TestReadExistingDelegateAttentionFoldRepairRacingTheFoldSucceeds(t *testing
 	}
 
 	// The compute seam runs the repair inside the read's window: the torn tail
-	// is truncated away before the fold opens the file.
+	// is truncated away after open but before the fold.
 	compute := ReadCheckpointed
-	var reader Reader = func(path, sessionID string) (Fold, int64, error) {
+	var reader Reader = func(history transcript.History, path, sessionID string) (Fold, int64, error) {
 		if err := os.Truncate(path, repaired.Size()); err != nil {
 			return Fold{}, 0, err
 		}
-		return compute(path, sessionID)
+		return compute(history, path, sessionID)
 	}
 
 	fold, err := reader.Existing(path, sessionID)
@@ -340,5 +335,109 @@ func TestDelegateAttention_RestartFoldIsProviderFreeAndReadOnly(t *testing.T) {
 	reusedCall.DelegateDeliveryCommits = []schema.DelegateDeliveryCommit{{ToolCallID: "call-real", DeliveryID: "dlg/delivery/3"}}
 	if _, err := FromEntries([]transcript.Entry{{Turn: duplicateCall}, {Turn: reusedCall}}); err == nil {
 		t.Fatal("cold fold accepted a later turn's delivery on an earlier turn's ToolCallID")
+	}
+}
+func TestIdleAttentionFold(t *testing.T) {
+	path, plain := transcripttest.SeedIdle(t, t.TempDir(), checkpointSession, attentionTurn("one"))
+	total := int64(len(plain))
+	fold, consumed, err := readConsuming(path, checkpointSession)
+	if err != nil || consumed != total || !slices.Equal(fold.PendingIDs(), []string{"one"}) {
+		t.Errorf("attention: consumed %d/%d bytes, %v", consumed, total, err)
+	}
+	cursor := NewCursor(path, checkpointSession, total, fold)
+	if cursor.offset != total {
+		t.Errorf("initial cursor at %d", cursor.offset)
+	}
+	history, err := transcript.OpenHistory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer history.Close()
+	if info, err := history.Stat(); err != nil || !cursor.resumes(history, info, checkpointSession) {
+		t.Errorf("cursor cannot resume on unchanged archive: %v", err)
+	}
+	if got, err := cursor.Read(path, checkpointSession); err != nil || cursor.offset != total || !slices.Equal(got.PendingIDs(), []string{"one"}) {
+		t.Errorf("cursor at %d, %v", cursor.offset, err)
+	}
+	reader := Reader(ReadCheckpointed)
+	hits := cache.Stats().Hits
+	for range 2 {
+		if got, err := reader.Existing(path, checkpointSession); err != nil || !slices.Equal(got.PendingIDs(), []string{"one"}) {
+			t.Errorf("cached attention: %v", err)
+		}
+	}
+	if cache.Stats().Hits == hits {
+		t.Error("unchanged history was rescanned")
+	}
+	cold, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cold[len(cold)-1] ^= 1
+	if err := os.WriteFile(path, cold, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := transcript.StatHistory(path); err != nil {
+		t.Fatalf("damage should be in the payload, not the index: %v", err)
+	}
+	if _, err := reader.Existing(path, checkpointSession); !errors.Is(err, transcript.ErrArchiveRead) {
+		t.Errorf("cached frame damage: %v", err)
+	}
+	if err := os.Truncate(path, 16); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.Existing(path, checkpointSession); !errors.Is(err, transcript.ErrArchiveRead) {
+		t.Errorf("cached damage: %v", err)
+	}
+	if _, err := reader.Pending(path, checkpointSession); !errors.Is(err, transcript.ErrArchiveRead) {
+		t.Errorf("pending damage: %v", err)
+	}
+}
+
+func TestAttentionFoldPinnedGeneration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "transcript")
+	appendCheckpointTurns(t, path, attentionTurn("first"), schema.NewTurn(schema.TurnAssistant, llm.Assistant(strings.Repeat("x", 4096))))
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := path + ".new"
+	if err := os.WriteFile(replacement, bytes.ReplaceAll(data, []byte("first"), []byte("other")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(replacement, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	reader := Reader(ReadCheckpointed)
+	var replacing Reader = func(history transcript.History, path, sessionID string) (Fold, int64, error) {
+		if err := os.Rename(replacement, path); err != nil {
+			return Fold{}, 0, err
+		}
+		return ReadCheckpointed(history, path, sessionID)
+	}
+	got, err := replacing.Existing(path, checkpointSession)
+	if err != nil || !slices.Equal(got.PendingIDs(), []string{"first"}) {
+		t.Errorf("pinned generation: %v, %v", got.PendingIDs(), err)
+	}
+	got, err = reader.Existing(path, checkpointSession)
+	if err != nil || !slices.Equal(got.PendingIDs(), []string{"other"}) {
+		t.Errorf("replacement generation: %v, %v", got.PendingIDs(), err)
+	}
+	if err := os.WriteFile(replacement, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(replacement, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+	got, err = reader.Existing(path, checkpointSession)
+	if err != nil || !slices.Equal(got.PendingIDs(), []string{"first"}) {
+		t.Errorf("warm cache after replacement: %v, %v", got.PendingIDs(), err)
 	}
 }

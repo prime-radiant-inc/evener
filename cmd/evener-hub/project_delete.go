@@ -15,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/hubapi"
@@ -26,6 +27,8 @@ import (
 )
 
 type projectDeleteSkip = appwire.ProjectDeleteSkip
+
+const childNotRemoved = "a child target was not removed"
 
 func (s *WebServer) projectDeleteResult(ctx context.Context, deleted []string, skipped []projectDeleteSkip, changed bool, project string) (appwire.ProjectDeleteResponse, error) {
 	navigation := s.emptyNavigationMutation()
@@ -155,6 +158,7 @@ func (s *WebServer) projectDelete(ctx context.Context, params appwire.ProjectDel
 	if s.deletionStoreErr != nil {
 		return appwire.ProjectDeleteResponse{}, appwire.InternalError("load deletion state: " + s.deletionStoreErr.Error())
 	}
+resolve:
 	if record, ok := s.cfg.DeletionStore.DeletingProject(project.ID); ok {
 		releaseOwnership, ownerErr := s.acquireProjectDeletionOwnership(ctx, record, nil)
 		if ownerErr != nil {
@@ -266,12 +270,25 @@ func (s *WebServer) projectDelete(ctx context.Context, params appwire.ProjectDel
 		targets = append(targets, target)
 		stateDirs[entry.Row().ID] = entry.StateDir
 	}
-	ownedTargets, skipped, releaseOwnership := s.acquireProjectDeletionCandidates(ctx, targets, stateDirs)
+	admissionFailures := make(map[string]*projectDeletionOwnershipError)
+	releaseAdmission, waited, admissionErr := admitDeletion(ctx, stateDirs, admissionFailures)
+	if admissionErr != nil {
+		return appwire.ProjectDeleteResponse{}, admissionErr.Err
+	}
+	if waited {
+		releaseAdmission()
+		goto resolve
+	}
+	defer releaseAdmission()
+	ownedTargets, skipped, releaseOwnership := s.acquireProjectDeletionCandidates(ctx, targets, stateDirs, admissionFailures)
 	defer func() {
 		if releaseOwnership != nil {
 			releaseOwnership()
 		}
 	}()
+	if len(skipped) > 0 && len(ownedTargets) > 0 {
+		ownedTargets, skipped = deferSkippedChildOwners(entries, ownedTargets, skipped)
+	}
 	if err := ctx.Err(); err != nil {
 		return appwire.ProjectDeleteResponse{}, err
 	}
@@ -358,10 +375,34 @@ func projectDeleteEntries(ctx context.Context, all []hubcore.PastEntry, inProjec
 				continue
 			}
 			seen[childID] = true
-			entries = append(entries, hubcore.NewPastEntryFromMeta(schema.SessionMeta{ID: childID}, entry.StateDir))
+			child := schema.SessionMeta{ID: childID, ParentSessionID: row.ID}
+			entries = append(entries, hubcore.NewPastEntryFromMeta(child, entry.StateDir))
 		}
 	}
 	return entries, nil
+}
+
+// A skipped child never reaches cleanup. Keep its ACP owners out of the
+// deletion fence too: their journals may be the only way to find it on retry.
+func deferSkippedChildOwners(entries []hubcore.PastEntry, owned []hubcore.DeletionTarget, skipped []projectDeleteSkip) ([]hubcore.DeletionTarget, []projectDeleteSkip) {
+	metas := make(map[string]schema.SessionMeta, len(entries))
+	for _, entry := range entries {
+		row := entry.Row()
+		metas[row.ID] = row.Meta()
+	}
+	blocked := make(map[string]bool)
+	for _, skip := range skipped {
+		blockDeletionAncestors(metas, hubcore.DeletionRecord{}, skip.ID, blocked)
+	}
+	ready := owned[:0]
+	for _, target := range owned {
+		if blocked[target.ThreadID] {
+			skipped = append(skipped, projectDeleteSkip{ID: target.ThreadID, Reason: childNotRemoved})
+			continue
+		}
+		ready = append(ready, target)
+	}
+	return ready, skipped
 }
 
 // remoteProjectHosts names the hosts whose threads carry this project's
@@ -412,10 +453,53 @@ type projectDeletionCleanupResult struct {
 	DecisionErrors []string
 }
 
+// A publisher claims every member, including the root. Admission for the
+// entire deletion must precede even the first resume mutex or API reservation.
+// Only a committed generation can reuse its fixed bindings after a wait.
+// Only fresh project deletion supplies failures to skip individual candidates.
+func admitDeletion(ctx context.Context, dirs map[string]string, failures map[string]*projectDeletionOwnershipError) (func(), bool, *projectDeletionOwnershipError) {
+	ids := make([]string, 0, len(dirs))
+	for id, dir := range dirs {
+		if dir != "" {
+			ids = append(ids, id)
+		}
+	}
+	slices.SortFunc(ids, func(a, b string) int {
+		return cmp.Or(cmp.Compare(dirs[a], dirs[b]), cmp.Compare(a, b))
+	})
+	var releases []func()
+	release := func() {
+		for _, fn := range slices.Backward(releases) {
+			fn()
+		}
+	}
+	var waited bool
+	for _, id := range ids {
+		unlock, blocked, err := schema.AdmitTranscript(ctx, dirs[id], id)
+		waited = waited || blocked
+		if errors.Is(err, os.ErrNotExist) {
+			// A missing sessions directory has no publishable history.
+			continue
+		}
+		if err != nil {
+			failure := &projectDeletionOwnershipError{ThreadID: id, Err: err}
+			if failures != nil && ctx.Err() == nil {
+				failures[id] = failure
+				continue
+			}
+			release()
+			return nil, false, failure
+		}
+		releases = append(releases, unlock)
+	}
+	return release, waited, nil
+}
+
 func (s *WebServer) acquireProjectDeletionCandidates(
 	ctx context.Context,
 	targets []hubcore.DeletionTarget,
 	stateDirs map[string]string,
+	admissionFailures map[string]*projectDeletionOwnershipError,
 ) ([]hubcore.DeletionTarget, []projectDeleteSkip, func()) {
 	targets = append([]hubcore.DeletionTarget(nil), targets...)
 	slices.SortFunc(targets, func(a, b hubcore.DeletionTarget) int { return cmp.Compare(a.ThreadID, b.ThreadID) })
@@ -428,9 +512,12 @@ func (s *WebServer) acquireProjectDeletionCandidates(
 		}
 	}
 	for _, target := range targets {
+		if err := admissionFailures[target.ThreadID]; err != nil {
+			skipped = append(skipped, ownershipSkip(target.ThreadID, err))
+			continue
+		}
 		record := hubcore.DeletionRecord{ProjectID: "", Targets: []hubcore.DeletionTarget{target}}
-		stateDir := stateDirs[target.ThreadID]
-		releaseTarget, err := s.acquireProjectDeletionOwnership(ctx, record, map[string]string{target.ThreadID: stateDir})
+		releaseTarget, err := s.acquireAdmittedDeletionOwnership(ctx, record, stateDirs, stateDirs)
 		if err == nil {
 			owned = append(owned, target)
 			releases = append(releases, releaseTarget)
@@ -465,10 +552,46 @@ func (s *WebServer) resumeProjectDeletions() error {
 	return firstErr
 }
 
+var errRefreshDeletion = errors.New("deletion bindings need refresh")
+
 func (s *WebServer) acquireProjectDeletionOwnership(
 	ctx context.Context,
 	record hubcore.DeletionRecord,
 	stateDirs map[string]string,
+) (func(), *projectDeletionOwnershipError) {
+	dirs := make(map[string]string, len(record.Targets))
+	for _, target := range record.Targets {
+		id := target.ThreadID
+		dir := s.projectDeletionStateDir(target.StateProjectID, record.ProjectID, id, stateDirs)
+		if stateDirs[id] == "" && target.StateProjectID == "" && record.ProjectID == "" {
+			var err error
+			dir, _, err = s.missingSessionDeletionStateDir(id)
+			if err != nil {
+				return nil, &projectDeletionOwnershipError{ThreadID: id, Err: err}
+			}
+		}
+		dirs[id] = dir
+	}
+	releaseAdmission, waited, err := admitDeletion(ctx, dirs, nil)
+	if err != nil {
+		return nil, err
+	}
+	if waited && stateDirs != nil {
+		releaseAdmission()
+		return nil, &projectDeletionOwnershipError{Err: errRefreshDeletion}
+	}
+	release, err := s.acquireAdmittedDeletionOwnership(ctx, record, stateDirs, dirs)
+	if err != nil {
+		releaseAdmission()
+		return nil, err
+	}
+	return func() { release(); releaseAdmission() }, nil
+}
+
+func (s *WebServer) acquireAdmittedDeletionOwnership(
+	ctx context.Context,
+	record hubcore.DeletionRecord,
+	stateDirs, admitted map[string]string,
 ) (func(), *projectDeletionOwnershipError) {
 	targets := append([]hubcore.DeletionTarget(nil), record.Targets...)
 	slices.SortFunc(targets, func(a, b hubcore.DeletionTarget) int { return cmp.Compare(a.ThreadID, b.ThreadID) })
@@ -531,6 +654,10 @@ func (s *WebServer) acquireProjectDeletionOwnership(
 				ThreadID: target.ThreadID,
 				Err:      errors.New("session state directory is not resolvable"),
 			}
+		}
+		if admitted[target.ThreadID] != stateDir {
+			release()
+			return nil, &projectDeletionOwnershipError{ThreadID: target.ThreadID, Err: errRefreshDeletion}
 		}
 		owner, err := llm.NewSessionAPILogger(stateDir)
 		if err == nil {
@@ -678,7 +805,7 @@ func (s *WebServer) cleanupProjectDeletion(
 	blocked := make(map[string]bool)
 	for _, target := range order {
 		if blocked[target.ThreadID] {
-			result.Skipped = append(result.Skipped, projectDeleteSkip{ID: target.ThreadID, Reason: "a child target was not removed"})
+			result.Skipped = append(result.Skipped, projectDeleteSkip{ID: target.ThreadID, Reason: childNotRemoved})
 			continue
 		}
 		stateDir := s.projectDeletionStateDir(target.StateProjectID, record.ProjectID, target.ThreadID, stateDirs)
@@ -931,10 +1058,29 @@ func (s *WebServer) cleanupProjectDeletionTarget(stateDir, sessionID string) err
 	// recreate the meta after the sweep. The tombstone makes every later write
 	// refuse. The sweep still removes the meta itself, so a removal failure
 	// leaves the metadata in place for a resume.
-	if err := schema.TombstoneSessionMeta(stateDir, sessionID); err != nil {
+	var release func()
+	err = schema.TombstoneSessionMeta(stateDir, sessionID, func() error {
+		var err error
+		release, err = transcript.GuardRemoval(schema.SessionTranscriptPath(stateDir, sessionID))
+		return err
+	})
+	if release == nil && err == nil {
+		// The sessions directory was already gone. A later directory at
+		// the same path is outside the scope of this removal.
+		return s.removeProjectDeletionRemainder(stateDir, sessionID)
+	}
+	if err != nil {
+		if release != nil {
+			release()
+		}
 		return err
 	}
-	if err := s.removeProjectDeletionArtifacts(stateDir, sessionID); err != nil {
+	err = removeFlatProjectSessionArtifacts(schema.SessionsDir(stateDir), sessionID)
+	release()
+	if err == nil {
+		err = s.removeProjectDeletionArtifacts(stateDir, sessionID)
+	}
+	if err != nil {
 		// The sweep failed. While the metadata still exists the session is
 		// resumable and must stay writable, so roll the tombstone back; otherwise a
 		// transient IO or permission error would fence a live session's autosave,
@@ -964,19 +1110,17 @@ func (s *WebServer) cleanupProjectDeletionTarget(stateDir, sessionID string) err
 	return nil
 }
 
-// removeProjectDeletionArtifacts removes every artifact of a tombstoned session
-// except the lock and tombstone fences. The metadata is removed by the flat
-// sweep, before the API log (so a scheduled contender cannot re-reserve a
-// session whose metadata is already gone); a failure before that leaves the
-// metadata in place, which is what lets the caller roll the tombstone back.
+// The guarded flat sweep removes the metadata before the API log so a
+// scheduled contender cannot re-reserve a session without metadata.
 func (s *WebServer) removeProjectDeletionArtifacts(stateDir, sessionID string) error {
 	sessionsDir := schema.SessionsDir(stateDir)
-	if err := removeFlatProjectSessionArtifacts(sessionsDir, sessionID); err != nil {
-		return err
-	}
 	if err := removeProjectSessionDir(filepath.Join(sessionsDir, sessionID)); err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	return s.removeProjectDeletionRemainder(stateDir, sessionID)
+}
+
+func (s *WebServer) removeProjectDeletionRemainder(stateDir, sessionID string) error {
 	// The transcript's index sidecar is derived from it and goes with it; the
 	// hub's cached handle on it is closed first, so nothing keeps the deleted
 	// files open.

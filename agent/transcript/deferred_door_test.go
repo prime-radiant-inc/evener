@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"os"
 	"testing"
 	"time"
 
@@ -22,8 +23,8 @@ type syncCountingFS struct {
 	file *syncCountingFile
 }
 
-func (fs *syncCountingFS) Create(name string) (afero.File, error) {
-	file, err := fs.Fs.Create(name)
+func (fs *syncCountingFS) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	file, err := fs.Fs.OpenFile(name, flag, perm)
 	if err != nil {
 		return nil, err
 	}

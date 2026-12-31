@@ -904,7 +904,7 @@ func TestServeACPMCPMutatorsRefuseWhenMetaSaveFails(t *testing.T) {
 	}
 	waitSessionURL(t, f.state, entry.SessionID, seededID)
 
-	if err := schema.TombstoneSessionMeta(f.state, entry.SessionID); err != nil {
+	if err := schema.TombstoneSessionMeta(f.state, entry.SessionID, nil); err != nil {
 		t.Fatalf("tombstone the session meta: %v", err)
 	}
 	// Run before the deferred turn interrupt, so settling the held turn is not

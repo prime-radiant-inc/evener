@@ -17,9 +17,11 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appoverlay"
 	"primeradiant.com/evener/internal/transcriptindex"
+	"primeradiant.com/evener/llm"
 )
 
 // The transcript read model's acceptance measurements (plan Task 19, spec
@@ -36,6 +38,39 @@ const trmSessionDirEnv = "EVENER_TRM_SESSION_DIR"
 // internal/transcriptindex's real-data tests use. Unset:
 // TestRealTranscriptHistoryReadLatency skips.
 const trmTranscriptRealEnv = "EVENER_TRANSCRIPT_INDEX_REAL"
+
+func TestHistoryMeasurementsUseLogicalTranscripts(t *testing.T) {
+	dir := t.TempDir()
+	tail := inExecution("last", true, schema.NewTurn(schema.TurnUserInput, llm.User("request")))
+	archive, _ := transcripttest.SeedIdle(t, dir, "idle", tail)
+	plain := schema.SessionTranscriptPath(dir, "active")
+	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: "active"},
+		schema.NewTurn(schema.TurnUserInput, llm.User(strings.Repeat("b", 8<<10))), tail)
+	sources := []string{archive, plain}
+	if got := smallestTranscripts(t, sources, 1); !slices.Equal(got, []string{plain}) {
+		t.Errorf("smallest history = %v, want %s", got, plain)
+	}
+	for _, source := range sources {
+		t.Run(filepath.Base(source), func(t *testing.T) {
+			srv := NewServer(ServerConfig{})
+			t.Cleanup(srv.Close)
+			watcher := watchHistoryPublications(t)
+			w, h, recorded := replayRealTranscript(t, srv, source, t.TempDir())
+			t.Cleanup(func() { _ = w.Close() })
+			watcher.await(t, h, recorded)
+			_, _, _, latest, _, err := h.latest(h.capture(), h.ref, 10, "")
+			if err != nil || latest != tail.TurnID {
+				t.Fatalf("replayed execution = %q, err = %v", latest, err)
+			}
+
+			served, id, _, turns := servedRealTranscript(t, copyRealTranscript(t, source))
+			read, err := served.handleAppThreadRead(t.Context(), appwire.ThreadReadParams{ThreadID: id, IncludeTurns: true})
+			if err != nil || read.LatestExecutionTurnID != tail.TurnID || len(turns) != 2 {
+				t.Fatalf("served execution = %q, append turns = %d, err = %v", read.LatestExecutionTurnID, len(turns), err)
+			}
+		})
+	}
+}
 
 // TestRealSessionRetainedHistoryMemory measures retained history memory on a
 // long-lived daemon that has replayed a real session's activity (spec:
@@ -145,18 +180,14 @@ func measureRetainedHistoryMemory(t *testing.T, sources []string) retainedHistor
 // readTranscriptHeader decodes source's header line only.
 func readTranscriptHeader(t *testing.T, source string) transcript.Header {
 	t.Helper()
-	f, err := os.Open(source)
+	f, err := transcript.OpenHistory(source)
 	if err != nil {
 		t.Fatalf("open %s: %v", source, err)
 	}
 	defer f.Close() //nolint:errcheck // read-only
-	line, complete, _, err := transcript.ReadLine(bufio.NewReader(f), transcript.DefaultMaxLineBytes)
-	if err != nil || !complete {
-		t.Fatalf("read header of %s: complete=%v err=%v", source, complete, err)
-	}
-	header, err := transcript.DecodeHeader(line)
+	header, err := transcript.ReadHeader(t.Context(), bufio.NewReader(f), transcript.DefaultMaxLineBytes)
 	if err != nil {
-		t.Fatalf("decode header of %s: %v", source, err)
+		t.Fatalf("read header of %s: %v", source, err)
 	}
 	return header
 }
@@ -183,41 +214,30 @@ func replayRealTranscript(t *testing.T, srv *Server, source, dir string) (*trans
 	history := srv.ensureHistory(threadID, ref, path, 0, 0, "1")
 	writer.OnRecorded(func(rec transcript.Record) { history.recorded(rec) })
 
-	f, err := os.Open(source)
+	f, err := transcript.OpenHistory(source)
 	if err != nil {
 		t.Fatalf("open %s: %v", source, err)
 	}
 	defer f.Close() //nolint:errcheck // read-only
-	reader := bufio.NewReader(f)
-	if _, complete, _, err := transcript.ReadLine(reader, transcript.DefaultMaxLineBytes); err != nil || !complete {
-		t.Fatalf("skip header of %s: complete=%v err=%v", source, complete, err)
-	}
 	entries := 0
-	for {
-		line, complete, _, err := transcript.ReadLine(reader, transcript.DefaultMaxLineBytes)
-		if err != nil {
-			t.Fatalf("read entry of %s: %v", source, err)
-		}
-		if !complete {
-			break
-		}
-		entry, err := transcript.DecodeEntry(line)
-		if err != nil {
-			t.Fatalf("decode entry %d of %s: %v", entries, source, err)
-		}
+	_, err = transcript.Scan(t.Context(), f, transcript.DefaultMaxLineBytes, func(_ []byte, entry transcript.Entry) error {
 		if _, err := writer.Record(entry.Turn, transcript.RecordOptions{Place: transcript.PlaceVerbatim}); err != nil {
-			t.Fatalf("record entry %d of %s: %v", entries, source, err)
+			return err
 		}
 		entries++
 		if entries%20 == 0 {
 			history.overlayEvent(events.New(events.RoundTimings{}))
 		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("replay %s after %d entries: %v", source, entries, err)
 	}
 	recordedLength := writer.RecordedLength()
 	return writer, history, recordedLength
 }
 
-// smallestTranscripts returns the n smallest files among sources by size.
+// smallestTranscripts returns the n smallest histories by logical byte length.
 func smallestTranscripts(t *testing.T, sources []string, n int) []string {
 	t.Helper()
 	type sized struct {
@@ -226,7 +246,7 @@ func smallestTranscripts(t *testing.T, sources []string, n int) []string {
 	}
 	entries := make([]sized, len(sources))
 	for i, path := range sources {
-		info, err := os.Stat(path)
+		info, err := transcript.StatHistory(path)
 		if err != nil {
 			t.Fatalf("stat %s: %v", path, err)
 		}
@@ -316,11 +336,10 @@ func realHistoryTranscripts(t *testing.T) []string {
 	return copies
 }
 
-// copyRealTranscript copies source into a fresh path under t.TempDir(); the
-// original is only read.
+// copyRealTranscript materializes the logical JSONL in a private, appendable file.
 func copyRealTranscript(t *testing.T, source string) string {
 	t.Helper()
-	in, err := os.Open(source)
+	in, err := transcript.OpenHistory(source)
 	if err != nil {
 		t.Fatal(err)
 	}

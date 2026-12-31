@@ -2017,7 +2017,7 @@ func TestFoldPublication_DurablyRecordedTurnSurvivesRestartBeforeRewriteSync(t *
 		t.Fatalf("close default transcript: %v", err)
 	}
 	crashFS := &syncSnapshotFS{Fs: afero.NewOsFs()}
-	writer, err := transcript.NewWriterWithFS(crashFS, transcriptPath(s.stateDir, s.id), transcript.Header{SessionID: s.id})
+	writer, err := transcript.NewWriterWithFS(crashFS, removeClosedFixtureTranscript(t, s.stateDir, s.id), transcript.Header{SessionID: s.id})
 	if err != nil {
 		t.Fatalf("create transcript: %v", err)
 	}

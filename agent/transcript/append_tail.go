@@ -25,8 +25,8 @@ import (
 // rollback later returns, and no resume truncates another writer's record as a
 // crash tail.
 //
-// The tail coordinates writers in this process only; another process appending
-// to the same file is not coordinated.
+// A native tail owns the file across processes. Only handles sharing this
+// sequence allocator may append while it is registered.
 type appendTail struct {
 	mu sync.Mutex
 	// nextSeq is the sequence number the next appended entry takes.
@@ -72,21 +72,19 @@ var openTails struct {
 	tails []*appendTail
 }
 
-// acquireAppendTail returns the tail shared by every open writer on f's file,
-// creating it for the first. A file that cannot be pinned — one on an
-// in-memory test filesystem — gets a tail of its own.
-func acquireAppendTail(f afero.File) (*appendTail, error) {
-	info, err := f.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("stat transcript file: %w", err)
-	}
+// acquireAppendTail returns the tail shared by every open writer on this file,
+// creating it for the first. Only the in-memory filesystem needs no pin.
+func acquireAppendTail(name string, info os.FileInfo) (*appendTail, error) {
 	openTails.mu.Lock()
 	defer openTails.mu.Unlock()
 	if tail := findTailLocked(info); tail != nil {
 		tail.refs++
 		return tail, nil
 	}
-	pin := pinFile(f.Name(), info)
+	pin, err := pinFile(name, info)
+	if err != nil {
+		return nil, fmt.Errorf("claim transcript file: %w", err)
+	}
 	if pin == nil {
 		return &appendTail{}, nil
 	}
@@ -95,25 +93,25 @@ func acquireAppendTail(f afero.File) (*appendTail, error) {
 	return tail, nil
 }
 
-// attachMu serializes, within this process, the two ways a writer comes to a
-// transcript file. A create's check that no writer has the file open, its
-// truncating create, and its tail registration are one step; so are an open's
-// open and tail registration. Of two creates on one path exactly one wins, and
-// a create never truncates a file a writer in this package has open or is
-// opening. It does not cover a create racing the create or open of the same
-// file in another process, or code that opens the file other than through
-// this package.
+// attachMu keeps local registration indivisible with creation and failed
+// header cleanup. Restore and waits for a publisher happen before taking it.
 var attachMu sync.Mutex
 
 // createAppendTail creates the transcript at path through create and registers
 // its tail, refusing if a writer in this process has the file open.
 func createAppendTail(path string, create func() (afero.File, error)) (afero.File, *appendTail, error) {
+	return registerCreation(path, func() (afero.File, *appendTail, error) {
+		return attachLocked(create, "create transcript file")
+	})
+}
+
+func registerCreation(path string, create func() (afero.File, *appendTail, error)) (afero.File, *appendTail, error) {
 	attachMu.Lock()
 	defer attachMu.Unlock()
 	if openInProcess(path) {
-		return nil, nil, fmt.Errorf("create transcript file: %s is open in this process", path)
+		return nil, nil, fmt.Errorf("create transcript file %s: %w", path, os.ErrExist)
 	}
-	f, tail, err := attachLocked(create, "create transcript file")
+	f, tail, err := create()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -127,14 +125,6 @@ func createAppendTail(path string, create func() (afero.File, error)) (afero.Fil
 	return f, tail, nil
 }
 
-// openAppendTail opens an existing transcript through open and registers its
-// tail, so no create of the file can truncate it between the two.
-func openAppendTail(open func() (afero.File, error)) (afero.File, *appendTail, error) {
-	attachMu.Lock()
-	defer attachMu.Unlock()
-	return attachLocked(open, "open transcript for resume")
-}
-
 // attachLocked opens a file through open and registers its tail. Callers hold
 // attachMu; what names the step in an open error.
 func attachLocked(open func() (afero.File, error), what string) (afero.File, *appendTail, error) {
@@ -142,12 +132,20 @@ func attachLocked(open func() (afero.File, error), what string) (afero.File, *ap
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", what, err)
 	}
-	tail, err := acquireAppendTail(f)
+	tail, err := attachFile(f)
 	if err != nil {
-		_ = f.Close() // cleanup on error path; the stat error is what matters
+		_ = f.Close()
 		return nil, nil, err
 	}
 	return f, tail, nil
+}
+
+func attachFile(f afero.File) (*appendTail, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat transcript file: %w", err)
+	}
+	return acquireAppendTail(f.Name(), info)
 }
 
 // openInProcess reports whether a writer in this process has the file at path
@@ -175,25 +173,6 @@ func findTailLocked(info os.FileInfo) *appendTail {
 	return nil
 }
 
-// pinFile opens a read-only handle on the file at name if it is the file info
-// describes, or returns nil. os.SameFile is false for any FileInfo that did
-// not come from the os package, so a file on another filesystem is never
-// pinned; neither is one whose name no longer leads to it.
-func pinFile(name string, info os.FileInfo) *os.File {
-	if !os.SameFile(info, info) {
-		return nil
-	}
-	pin, err := os.Open(name)
-	if err != nil {
-		return nil
-	}
-	if pinInfo, err := pin.Stat(); err != nil || !os.SameFile(pinInfo, info) {
-		_ = pin.Close()
-		return nil
-	}
-	return pin
-}
-
 // moved records a writer taking the file's end and returns the new move.
 // Callers hold t.mu.
 func (t *appendTail) moved() uint64 {
@@ -212,7 +191,7 @@ func (t *appendTail) release() {
 	t.refs--
 	if t.refs == 0 {
 		openTails.tails = slices.DeleteFunc(openTails.tails, func(other *appendTail) bool { return other == t })
-		_ = t.pin.Close() // read-only handle; nothing to flush
+		releasePin(t.pin)
 	}
 }
 

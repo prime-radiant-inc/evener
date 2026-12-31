@@ -177,7 +177,7 @@ type serveDeps struct {
 	resolvePlugins   func(context.Context, []string, *[]string) (plugins.LaunchPluginResolution, error)
 	resolveMeta      func(string, string, bool) (schema.SessionMeta, error)
 	newClient        func(string, io.Writer) (*llm.Client, func() error, error)
-	attachAPILogger  func(*llm.Client, string, io.Writer, bool) (func(string) error, func() error, error)
+	attachAPILogger  func(context.Context, *llm.Client, string, io.Writer, bool) (func(string) error, func() error, error)
 	buildProfile     func(context.Context, *llm.Client, cmdutil.ModelRef, string, profileLaunch) (*provider.Profile, *agent.StartupModelListing, error)
 	applyCheap       func(*provider.Profile, string, *llm.Client) (*provider.Profile, error)
 	newSession       func(*llm.Client, *provider.Profile, execenv.ExecutionEnvironment, agent.SessionConfig) (*agent.Session, error)
@@ -664,7 +664,10 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		return err
 	}
 	defer closeClient() //nolint:errcheck
-	reserveSession, closeAPILog, err := deps.attachAPILogger(client, sd, logOut, settings.apiLogEnabled)
+	// An admitted thread/clear can still reserve and close its replacement
+	// after thread/shutdown cancels the run. A signal or logger close ends
+	// pending reservations.
+	reserveSession, closeAPILog, err := deps.attachAPILogger(signalCtx, client, sd, logOut, settings.apiLogEnabled)
 	if err != nil {
 		return err
 	}

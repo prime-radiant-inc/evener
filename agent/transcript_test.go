@@ -353,6 +353,33 @@ func TestSession_TranscriptRecordsTurns(t *testing.T) {
 	}
 }
 
+func TestSession_RecordsDuringSiblingRemoval(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	sibling := newSession(t, withStateDir(root))
+	sibling.Close()
+	release, err := transcript.GuardRemoval(schema.SessionTranscriptPath(root, sibling.ID()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	s := newSession(t, withStateDir(root), withSteps(func(llm.Request) llm.Response {
+		return agenttest.FinalResponse("done")
+	}))
+	release()
+	if _, err := s.ProcessInput(t.Context(), "question", nil); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	header, entries, _, err := transcriptview.ReadTranscript(t.Context(), schema.SessionTranscriptPath(root, s.ID()), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if header.SessionID != s.ID() || len(entries) < 3 || entries[1].Turn.Kind != schema.TurnUserInput || entries[2].Turn.Kind != schema.TurnAssistant {
+		t.Fatalf("session %q: recorded %d entries for %q", s.ID(), len(entries), header.SessionID)
+	}
+}
+
 func TestSession_TranscriptClosedOnSessionClose(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

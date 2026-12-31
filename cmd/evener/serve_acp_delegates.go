@@ -418,7 +418,7 @@ func (d *acpDelegateDriver) retainBindAbort(childID string, live *acpDelegateChi
 // a crash lost before the vendor session started. The answer is whether the
 // child can take a follow-up: only a run the harness can resume keeps the
 // child re-enterable.
-func (d *acpDelegateDriver) openChildStore(child acpdelegate.Child) (*acpbridge.Store, error) {
+func (d *acpDelegateDriver) openChildStore(ctx context.Context, child acpdelegate.Child) (*acpbridge.Store, error) {
 	tombstoned, err := schema.SessionMetaTombstoned(d.stateDir, child.ChildSessionID)
 	if err != nil {
 		return nil, err
@@ -431,14 +431,14 @@ func (d *acpDelegateDriver) openChildStore(child acpdelegate.Child) (*acpbridge.
 		JobTreeRootSessionID: child.JobTreeRootSessionID,
 		ACPHarness:           child.Harness,
 		Name:                 child.Name,
-	}))
+	}), acpbridge.WithAdmissionContext(ctx))
 }
 
 // ReconcileChild opens one child's archive to recover any torn turn and checks
 // whether its recorded vendor session supports resume. It reports whether the
 // child can take a follow-up: only a run the harness can resume keeps the
 // child re-enterable.
-func (d *acpDelegateDriver) ReconcileChild(_ context.Context, child acpdelegate.Child, _ bool) (bool, error) {
+func (d *acpDelegateDriver) ReconcileChild(ctx context.Context, child acpdelegate.Child, _ bool) (bool, error) {
 	if d.child(child.ChildID) != nil {
 		return true, nil
 	}
@@ -448,7 +448,7 @@ func (d *acpDelegateDriver) ReconcileChild(_ context.Context, child acpdelegate.
 	// this reap before its open is refused.
 	acpbridge.ReapVendorGroup(d.stateDir, child.ChildSessionID)
 	_ = agent.ReconcileLostJobs(d.stateDir, child.ChildSessionID)
-	store, err := d.openChildStore(child)
+	store, err := d.openChildStore(ctx, child)
 	if errors.Is(err, schema.ErrSessionDeleted) {
 		return false, nil
 	}
@@ -501,7 +501,7 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 		d.mu.Unlock()
 		close(spawn.done)
 	}()
-	store, err := d.openChildStore(child)
+	store, err := d.openChildStore(startup, child)
 	if err != nil {
 		return nil, err
 	}

@@ -1,10 +1,12 @@
 package attentionfold
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"os"
+
+	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/internal/apptranscript"
 )
 
 // tailBytes is how much of the folded prefix, ending at
@@ -23,8 +25,8 @@ const tailBytes = 4096
 // offset, so the verify after an append sees the appended record on disk
 // exactly as a full read would. What a resumed read trusts is the prefix, and
 // it trusts it only while the file is provably the one that was folded, grown
-// by appends: the same session, the same file (device and inode, so a
-// replacement renamed over the path refolds), at least as long as the offset
+// by appends: the same session, the same history (device, inode, and any
+// sealed archive digest), at least as long as the offset
 // (a truncation refolds), and the recorded trailing bytes still at the offset
 // (a truncation that regrew past it refolds). Any other outcome, and any
 // error, folds from byte zero.
@@ -33,16 +35,10 @@ const tailBytes = 4096
 // writer appends, and rolls back only its own failed append, all under
 // attentionMu — which every read here also holds, so a read never sees a record
 // that is later taken back. A cold writer appends, and on open trims an
-// unterminated tail, which a fold never consumes. What the checks cannot see is
-// an in-place rewrite before the tail window that keeps the file's identity,
-// its length, and its last tailBytes; nothing writes a
-// transcript that way.
+// unterminated tail, which a fold never consumes. An unchanged size additionally
+// requires an unchanged modification time and change identity.
 //
-// The shared foldcache cannot serve this purpose. It
-// resumes only when a grown file's mtime moved, and a delivery's appends can
-// land within one coarse mtime tick of the previous write, so the verify
-// after an append would refold from zero; it has no file-identity check; and
-// its shared LRU can evict the root's entry during a hub-wide sweep.
+// The resident cursor must survive shared cache eviction during hub sweeps.
 type Cursor struct {
 	sessionID string
 	file      os.FileInfo
@@ -59,7 +55,7 @@ type Cursor struct {
 func (c *Cursor) Read(path, sessionID string) (Fold, error) {
 	previous := *c
 	*c = Cursor{}
-	f, err := os.Open(path)
+	f, err := transcript.OpenHistory(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return New(), nil
@@ -102,7 +98,7 @@ func (c *Cursor) Read(path, sessionID string) (Fold, error) {
 // its own copy of the fold, without the ranges restore attached to its turns,
 // so it answers exactly as a read of the file would.
 func NewCursor(path, sessionID string, offset int64, fold Fold) Cursor {
-	f, err := os.Open(path)
+	f, err := transcript.OpenHistory(path)
 	if err != nil {
 		return Cursor{}
 	}
@@ -125,7 +121,7 @@ func NewCursor(path, sessionID string, offset int64, fold Fold) Cursor {
 
 // readTail reads the bytes before offset that a resumed read
 // compares.
-func readTail(f *os.File, offset int64) ([]byte, error) {
+func readTail(f io.ReaderAt, offset int64) ([]byte, error) {
 	tail := make([]byte, min(offset, tailBytes))
 	if _, err := f.ReadAt(tail, offset-int64(len(tail))); err != nil {
 		return nil, fmt.Errorf("read delegate attention transcript tail: %w", err)
@@ -134,13 +130,13 @@ func readTail(f *os.File, offset int64) ([]byte, error) {
 }
 
 // resumes reports whether f is the file c folded, grown only by appends since.
-func (c Cursor) resumes(f *os.File, info os.FileInfo, sessionID string) bool {
-	if c.file == nil || c.sessionID != sessionID || !os.SameFile(c.file, info) || info.Size() < c.offset {
+func (c Cursor) resumes(f io.ReaderAt, info os.FileInfo, sessionID string) bool {
+	if c.file == nil || c.sessionID != sessionID {
 		return false
 	}
-	tail := make([]byte, len(c.tail))
-	if _, err := f.ReadAt(tail, c.offset-int64(len(tail))); err != nil {
-		return false
+	prefix := attentionCheckpointHeader{
+		Identity: apptranscript.HistoryIdentity(c.file), Change: apptranscript.FileChangeIdentity(c.file),
+		Size: c.file.Size(), ModTime: c.file.ModTime(), Offset: c.offset, Tail: c.tail,
 	}
-	return bytes.Equal(tail, c.tail)
+	return prefix.describes(f, info)
 }

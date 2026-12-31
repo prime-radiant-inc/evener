@@ -12,7 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
+	"primeradiant.com/evener/internal/testswap"
 )
 
 var testNow = time.Date(2026, 7, 17, 18, 0, 0, 0, time.UTC)
@@ -757,6 +760,144 @@ func TestConvertHeader(t *testing.T) {
 	}
 }
 
+func TestUpgradeSkipsArchivedHistory(t *testing.T) {
+	const id = "session-apply"
+	path, prepared := prepareValidTranscript(t, id)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	archived, _ := transcripttest.SeedIdle(t, filepath.Dir(filepath.Dir(path)), id)
+	physical, err := os.ReadFile(archived)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceTranscript(prepared); err == nil {
+		t.Fatal("published stale conversion over an archive")
+	}
+	result, failures, err := upgradeRoot(options{root: path, apply: true})
+	if err != nil || len(failures) != 0 || result != (summary{candidates: 1, skippedCurrent: 1}) {
+		t.Errorf("scanned archive: %+v, failures %v, err %v", result, failures, err)
+	}
+	assertFileBytes(t, path, physical)
+	assertPathMissing(t, path+".v1.bak")
+}
+
+func TestUpgradeRechecksNamesAfterBackup(t *testing.T) {
+	const id = "session-apply"
+	for _, change := range []string{"settled v2", "archive", "deleted", "tombstoned", "stage"} {
+		t.Run(change, func(t *testing.T) {
+			path, prepared := prepareValidTranscript(t, id)
+			want := validV1Transcript()
+			var foreignStage string
+			testswap.Swap(t, &beforeTranscriptRename, func(stage string) {
+				switch change {
+				case "settled v2":
+					want = bytes.Replace(prepared.data, []byte("USER_INPUT"), []byte("ASSISTANT"), 1)
+					if err := os.Rename(writeTestFile(t, "v2", want), path); err != nil {
+						t.Fatal(err)
+					}
+				case "archive":
+					archive, _ := transcripttest.SeedIdle(t, t.TempDir(), id)
+					var err error
+					want, err = os.ReadFile(archive)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Rename(archive, path); err != nil {
+						t.Fatal(err)
+					}
+				case "deleted":
+					if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+						t.Fatal(err)
+					}
+				case "tombstoned":
+					if err := schema.TombstoneSessionMeta(filepath.Dir(filepath.Dir(path)), id, nil); err != nil {
+						t.Fatal(err)
+					}
+				case "stage":
+					foreignStage = stage
+					if err := os.Rename(writeTestFile(t, "other", want), stage); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			if err := replaceTranscript(prepared); err == nil {
+				t.Fatal("published after a name changed")
+			}
+			assertFileBytes(t, path+".v1.bak", validV1Transcript())
+			if change == "deleted" {
+				assertPathMissing(t, path)
+			} else {
+				assertFileBytes(t, path, want)
+			}
+			if foreignStage != "" {
+				assertFileBytes(t, foreignStage, want)
+			}
+		})
+	}
+}
+
+func TestReplaceTranscriptRejectsSameSizeRewrite(t *testing.T) {
+	body := v1HeaderWith(`{"kind":"entry","seq":0,"turn":{"kind":"USER_INPUT"}}`)
+	for _, tc := range []struct {
+		name string
+		from string
+		to   string
+	}{
+		{"settled v2", `"format_version":1`, `"format_version":2`},
+		{"changed v1", `"USER_INPUT"`, ` "ASSISTANT"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			path := writeTranscriptFixture(t, root, "s", body, testNow)
+			prepared := mustPrepare(t, path)
+			changed := bytes.Replace(body, []byte(tc.from), []byte(tc.to), 1)
+			if bytes.Equal(body, changed) || len(body) != len(changed) {
+				t.Fatal("rewrite must change the content and preserve the size")
+			}
+			writeTranscriptFixture(t, root, "s", changed, testNow)
+			if err := replaceTranscript(prepared); err == nil {
+				t.Error("published stale conversion")
+			}
+			assertFileBytes(t, path, changed)
+			assertPathMissing(t, path+".v1.bak")
+		})
+	}
+}
+
+func TestReplaceTranscriptYieldsToDeletion(t *testing.T) {
+	const id = "session-apply"
+	for _, state := range []string{"admitted", "removing", "tombstoned"} {
+		t.Run(state, func(t *testing.T) {
+			path, prepared := prepareValidTranscript(t, id)
+			dir := filepath.Dir(filepath.Dir(path))
+			switch state {
+			case "admitted":
+				release, _, err := schema.AdmitTranscript(t.Context(), dir, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+			case "removing":
+				release, err := transcript.GuardRemoval(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+			case "tombstoned":
+				if err := schema.TombstoneSessionMeta(dir, id, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := replaceTranscript(prepared); err == nil {
+				t.Error("published conversion during deletion")
+			}
+			assertFileBytes(t, path, validV1Transcript())
+			assertPathMissing(t, path+".v1.bak")
+		})
+	}
+}
+
 func TestReplaceTranscript(t *testing.T) {
 	type fixture struct {
 		prepared preparedTranscript
@@ -764,7 +905,6 @@ func TestReplaceTranscript(t *testing.T) {
 	}
 	tests := []struct {
 		name  string
-		skip  string
 		setup func(t *testing.T) fixture
 	}{
 		{
@@ -828,8 +968,21 @@ func TestReplaceTranscript(t *testing.T) {
 			},
 		},
 		{
-			name: "rename backup failure",
-			skip: "Rename failure is hard to trigger reliably without root or cross-device setup",
+			name: "backup created after preparation",
+			setup: func(t *testing.T) fixture {
+				path, prepared := prepareValidTranscript(t, "backup")
+				backup := []byte("other backup")
+				if err := os.WriteFile(path+".v1.bak", backup, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return fixture{prepared: prepared, verify: func(t *testing.T, err error) {
+					if !errors.Is(err, errBackupExists) {
+						t.Fatalf("unexpected backup result: %v", err)
+					}
+					assertFileBytes(t, path, validV1Transcript())
+					assertFileBytes(t, path+".v1.bak", backup)
+				}}
+			},
 		},
 		{
 			name: "publishes v2 transcript with backup",
@@ -846,9 +999,6 @@ func TestReplaceTranscript(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.skip != "" {
-				t.Skip(tc.skip)
-			}
 			f := tc.setup(t)
 			f.verify(t, replaceTranscript(f.prepared))
 		})

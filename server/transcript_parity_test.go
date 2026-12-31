@@ -819,24 +819,15 @@ func legacyTurn(t *testing.T, w *transcript.Writer, turn schema.Turn) {
 func TestTranscriptParityOfALegacyPrefix(t *testing.T) {
 	sess, script, _, stateDir := newScriptedSession(t)
 	path := sess.TranscriptPath()
-	// A fresh session's transcript is header-only; close it and read the
-	// header back to rewrite the file as a pre-identity build left it.
+	// Append pre-identity turns after the fresh session's header.
 	sess.Close()
-	raw, err := os.ReadFile(path)
+	w, entries, err := transcript.OpenWriterForSession(path, sess.ID())
 	if err != nil {
 		t.Fatal(err)
 	}
-	firstLine, _, ok := bytes.Cut(raw, []byte("\n"))
-	if !ok {
-		t.Fatal("the fresh transcript has no header line")
-	}
-	header, err := transcript.DecodeHeader(firstLine)
-	if err != nil {
-		t.Fatal(err)
-	}
-	w, err := transcript.NewWriterNoSync(path, header)
-	if err != nil {
-		t.Fatal(err)
+	if len(entries) != 0 {
+		_ = w.Close()
+		t.Fatalf("fresh transcript has %d entries", len(entries))
 	}
 	legacyTurn(t, w, schema.NewTurn(schema.TurnUserInput, llm.User("a legacy question")))
 	legacyTurn(t, w, schema.NewTurn(schema.TurnAssistant, llm.Assistant("a legacy answer")))

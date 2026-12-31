@@ -2,6 +2,7 @@
 package acpbridge
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -192,7 +193,8 @@ type ChildLineage struct {
 }
 
 type openOptions struct {
-	child *ChildLineage
+	child            *ChildLineage
+	admissionContext context.Context
 }
 
 // Option configures an Open.
@@ -203,11 +205,17 @@ func WithChild(lineage ChildLineage) Option {
 	return func(opts *openOptions) { opts.child = &lineage }
 }
 
+// WithAdmissionContext lets a canceled launch stop waiting for publication.
+// An opened store retains ownership until Close, independent of ctx.
+func WithAdmissionContext(ctx context.Context) Option {
+	return func(opts *openOptions) { opts.admissionContext = ctx }
+}
+
 func Open(stateDir, threadID, profile, cwd string, options ...Option) (*Store, error) {
 	if stateDir == "" || profile == "" || cwd == "" {
 		return nil, errors.New("ACP owner requires project state, profile and workspace")
 	}
-	var opts openOptions
+	opts := openOptions{admissionContext: context.Background()}
 	for _, option := range options {
 		option(&opts)
 	}
@@ -215,13 +223,26 @@ func Open(stateDir, threadID, profile, cwd string, options ...Option) (*Store, e
 	if err != nil {
 		return nil, err
 	}
-	release, applied, err := schema.AcquireSessionLivelock(stateDir, threadID)
+	if err := fsatomic.MkdirAll(schema.SessionsDir(stateDir), 0o700); err != nil {
+		return nil, fmt.Errorf("ACP ownership lock for session %s: %w", threadID, err)
+	}
+	leave, _, err := schema.AdmitTranscript(opts.admissionContext, stateDir, threadID)
 	if err != nil {
+		return nil, fmt.Errorf("ACP transcript admission for session %s: %w", threadID, err)
+	}
+	unlock, applied, err := schema.AcquireSessionLivelock(stateDir, threadID)
+	if err != nil {
+		leave()
 		// The refusal means another live process holds this session.
 		return nil, fmt.Errorf("ACP ownership lock for session %s: %w", threadID, err)
 	}
 	if !applied {
+		leave()
 		return nil, errors.New("ACP ownership lock unavailable")
+	}
+	release := func() {
+		unlock()
+		leave()
 	}
 	s := &Store{path: schema.SessionTranscriptPath(stateDir, threadID), journalPath: journalPath(dir), stateDir: stateDir, release: release, child: opts.child}
 	if err := s.open(stateDir, threadID, profile, cwd); err != nil {

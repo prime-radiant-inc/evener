@@ -285,11 +285,16 @@ func TestMessageSearchRefreshFailureArms(t *testing.T) {
 	t.Run("a forget generation gap drops the stale write", func(t *testing.T) {
 		t.Parallel()
 		index := openTestMessageSearch(t)
-		if err := index.apply(context.Background(), "s1", TranscriptStamp{Size: 1, ModTimeNS: 2}, transcriptItems{replace: true}, 7); err != nil {
+		session, path := newSession(t)
+		stamp, err := StatTranscript(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := index.apply(t.Context(), session, stamp, transcriptItems{replace: true}, 7); err != nil {
 			t.Fatalf("stale write = %v", err)
 		}
-		if matches, err := index.Match(context.Background(), "anything", 10); err != nil || len(matches) != 0 {
-			t.Fatalf("matches = %+v (%v), want nothing written across the generation gap", matches, err)
+		if rows, err := index.indexedTranscripts(t.Context()); err != nil || len(rows) != 0 {
+			t.Fatalf("indexed %d sessions (%v), want nothing written across the generation gap", len(rows), err)
 		}
 	})
 }
@@ -435,6 +440,9 @@ func TestUnsupportedTranscriptHeader(t *testing.T) {
 	}
 	if err := CheckTranscriptHeader(path); err == nil {
 		t.Fatal("an unopenable transcript passed the header check")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
 	}
 	writeTestTranscript(t, path, "s1", settleTurns()...)
 	if err := CheckTranscriptHeader(path); err != nil {

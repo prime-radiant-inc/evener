@@ -739,18 +739,26 @@ func (w *WorkspaceStore) loadGenerationWithBlobs(genID string) ([]byte, []string
 		return rec.snapshotBytes(), append([]string(nil), rec.BlobHashes...), nil
 	}
 
-	raw, err := confinedReadRegularFile(w.root, []string{"generations"}, genID+".json", maxGenerationFileBytes)
+	rec, _, err := readGenerationDisk(w.root, genID)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil, fmt.Errorf("%w: %s", ErrGenerationNotFound, genID)
 		}
 		return nil, nil, err
 	}
-	var rec generationRecord
-	if err := json.Unmarshal(raw, &rec); err != nil {
-		return nil, nil, fmt.Errorf("codemode: decode generation %s: %w", genID, err)
-	}
 	return rec.snapshotBytes(), append([]string(nil), rec.BlobHashes...), nil
+}
+
+func readGenerationDisk(root, genID string) (generationRecord, []byte, error) {
+	var rec generationRecord
+	raw, err := confinedReadRegularFile(root, []string{"generations"}, genID+".json", maxGenerationFileBytes)
+	if err != nil {
+		return rec, nil, err
+	}
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return rec, nil, fmt.Errorf("codemode: decode generation %s: %w", genID, err)
+	}
+	return rec, raw, nil
 }
 
 // GenerationHasBindings reports whether the stored generation genID carries at
@@ -826,12 +834,83 @@ func (w *WorkspaceStore) LoadHead() (string, []byte, error) {
 	return head.GenID, snap, nil
 }
 
+// RecoverForkHead needs the parent only until the child's generation is
+// complete. Never replace another head or collect earlier work on a retry.
+func RecoverForkHead(srcSessionDir, dstSessionDir, genID string) error {
+	if err := validateGenerationID(genID); err != nil {
+		return err
+	}
+	root := filepath.Join(dstSessionDir, WorkspaceDirName)
+	// Probe before locking the child: copying locks the parent first and
+	// checks the destination again under its exclusive lock.
+	exists, err := confinedHasRegularFile(root, []string{"generations"}, genID+".json")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := copyGeneration(srcSessionDir, dstSessionDir, genID, true); err != nil {
+			return err
+		}
+	}
+	// The generation ID alone does not identify the manifest's contents.
+	// Compare the immutable parent copy unless it has already been pruned.
+	srcRoot := filepath.Join(srcSessionDir, WorkspaceDirName)
+	expected, err := confinedReadRegularFile(srcRoot, []string{"generations"}, genID+".json", maxGenerationFileBytes)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	unlock, err := lockWorkspaceGCExisting(root, true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	raw, err := confinedReadRegularFile(root, nil, "head.json", maxHeadFileBytes)
+	missing := os.IsNotExist(err)
+	if !missing {
+		if err != nil {
+			return err
+		}
+		var head headRecord
+		if err := json.Unmarshal(raw, &head); err != nil {
+			return err
+		}
+		if head.GenID != genID {
+			return os.ErrExist
+		}
+	}
+	rec, actual, err := readGenerationDisk(root, genID)
+	if err != nil {
+		return err
+	}
+	if rec.GenID != genID || (expected != nil && !bytes.Equal(expected, actual)) {
+		return os.ErrExist
+	}
+	for _, hash := range rec.BlobHashes {
+		if _, err := readBlobDisk(root, hash); err != nil {
+			return err
+		}
+	}
+	if !missing {
+		return nil
+	}
+	encoded, err := json.Marshal(headRecord{GenID: genID})
+	if err != nil {
+		return err
+	}
+	return confinedWriteRegularFileAtomic(root, nil, "head.json", encoded)
+}
+
 // CopyGeneration copies one generation and every blob it references from
 // srcSessionDir/code_workspace/ into dstSessionDir/code_workspace/ under shared
 // (source) and exclusive (destination) .gc.lock advisory locks. If the
 // generation or any referenced blob is missing from the source, it returns a
 // typed ErrPrunedGeneration error distinct from an empty workspace.
 func CopyGeneration(srcSessionDir, dstSessionDir, genID string) error {
+	return copyGeneration(srcSessionDir, dstSessionDir, genID, false)
+}
+
+func copyGeneration(srcSessionDir, dstSessionDir, genID string, interrupted bool) error {
 	if err := validateGenerationID(genID); err != nil {
 		return err
 	}
@@ -856,24 +935,28 @@ func CopyGeneration(srcSessionDir, dstSessionDir, genID string) error {
 	}
 	defer unlockSrc()
 
-	rawGen, err := confinedReadRegularFile(srcRoot, []string{"generations"}, genID+".json", maxGenerationFileBytes)
+	rec, rawGen, err := readGenerationDisk(srcRoot, genID)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("%w: %s", ErrPrunedGeneration, genID)
 		}
 		return err
 	}
-	var rec generationRecord
-	if err := json.Unmarshal(rawGen, &rec); err != nil {
-		return fmt.Errorf("codemode: decode source generation %s: %w", genID, err)
-	}
-
-	unlockDst, err := lockWorkspaceGC(dstRoot, true)
+	unlockDst, err := lockWorkspaceGCWithCreate(dstRoot, true, !interrupted)
 	if err != nil {
 		return err
 	}
 	defer unlockDst()
 
+	if interrupted {
+		if rec.GenID != genID {
+			return os.ErrExist
+		}
+		rec.BlobHashes, err = missingForkBlobs(dstRoot, rec.BlobHashes)
+		if err != nil {
+			return err
+		}
+	}
 	for _, hash := range rec.BlobHashes {
 		blobData, err := readBlobDisk(srcRoot, hash)
 		if err != nil {
@@ -888,6 +971,48 @@ func CopyGeneration(srcSessionDir, dstSessionDir, genID string) error {
 	}
 
 	return confinedWriteRegularFileAtomic(dstRoot, []string{"generations"}, genID+".json", rawGen)
+}
+
+// Before a manifest is installed, the child may hold only a subset of the
+// expected blobs and interrupted atomic writes. Validate before adding files.
+func missingForkBlobs(root string, hashes []string) ([]string, error) {
+	head, err := confinedHasRegularFile(root, nil, "head.json")
+	if err != nil {
+		return nil, err
+	}
+	if head {
+		return nil, os.ErrExist
+	}
+	generations, err := confinedListGenerationFiles(root)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range generations {
+		if !strings.HasPrefix(name, ".tmp-") {
+			return nil, os.ErrExist
+		}
+	}
+	blobs, err := confinedListBlobFiles(root)
+	if err != nil {
+		return nil, err
+	}
+	missing := make(map[string]bool, len(hashes))
+	for _, hash := range hashes {
+		missing[hash] = true
+	}
+	for _, hash := range blobs {
+		if strings.HasPrefix(hash, ".tmp-") {
+			continue
+		}
+		if !missing[hash] {
+			return nil, os.ErrExist
+		}
+		if _, err := readBlobDisk(root, hash); err != nil {
+			return nil, err
+		}
+		delete(missing, hash)
+	}
+	return slices.DeleteFunc(hashes, func(hash string) bool { return !missing[hash] }), nil
 }
 
 func newGenerationRecord(genID string, snapshot []byte, blobHashes []string) generationRecord {

@@ -104,11 +104,11 @@ func instrumentStartup(deps *serveDeps, p *startupProbe, fail map[string]error) 
 		return client, func() error { p.release("client"); return closeClient() }, err
 	}
 	attach := deps.attachAPILogger
-	deps.attachAPILogger = func(c *llm.Client, dir string, w io.Writer, record bool) (func(string) error, func() error, error) {
+	deps.attachAPILogger = func(ctx context.Context, c *llm.Client, dir string, w io.Writer, record bool) (func(string) error, func() error, error) {
 		if err := step("attach"); err != nil {
 			return nil, nil, err
 		}
-		reserve, closeLog, err := attach(c, dir, w, record)
+		reserve, closeLog, err := attach(ctx, c, dir, w, record)
 		return reserve, func() error { p.release("attach"); return closeLog() }, err
 	}
 	buildProfile := deps.buildProfile
@@ -310,7 +310,7 @@ func TestServeRefusesAStateDirectoryThatIsAFile(t *testing.T) {
 	if err := os.WriteFile(stateFile, []byte("not a directory"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := serveAttachSessionAPILogger(llm.NewClient(), stateFile, io.Discard, false); err == nil {
+	if _, _, err := serveAttachSessionAPILogger(t.Context(), llm.NewClient(), stateFile, io.Discard, false); err == nil {
 		t.Fatal("the API logger attached under a state directory that is a file")
 	}
 }

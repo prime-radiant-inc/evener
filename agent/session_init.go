@@ -344,35 +344,39 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	if err := llm.ValidateReasoningEffort(cfg.ReasoningEffort); err != nil {
 		return nil, err
 	}
-	// A durable delegate's child session id is controller-reserved before
-	// NewSession is ever called (cfg.spawn.sessionID carries it in); a fresh
-	// root session or a legacy in-process spawn has no id yet, leaving this
-	// trimmed empty. Hoisted here (instead of at its prior mint site below)
-	// so the live-model listing below can attribute to it when it already
-	// exists — the same identifier the rest of this function later mints or
-	// validates into s.id.
+	// A durable delegate or an explicitly named root can attribute its
+	// startup listing to an existing ID. Fresh listings stay unattributed.
 	sessionID := strings.TrimSpace(cfg.spawn.sessionID)
 	if sessionID == "" && cfg.spawn.parentSessionID == "" {
 		sessionID = strings.TrimSpace(cfg.SessionID)
 	}
-	// The listing below may attribute a canonical API-log attempt to
-	// sessionID (when non-empty), which opens and locks
-	// sessions/<sessionID>.api.jsonl in the shared *APILogger. That happens
-	// before this function acquires ownership of sessionID (below) or
-	// registers its ordinary construction-failure cleanup (also below), so
-	// guard the route's release from here: initComplete only flips true at
-	// the very end of a successful NewSession, and sessionID is read live at
-	// defer time, so this covers every failure path between here and then —
-	// membership validation (immediately below), a later pre-ownership step,
-	// or ownership acquisition itself — not just the ones after ownership is
-	// acquired. ReleaseSessionAPILog no-ops for "" and for a route nothing
-	// ever opened, so this is always safe to run.
+	// Release both explicit reservations and routes opened implicitly by a
+	// listing, even if the model fails membership validation.
 	initComplete := false
 	defer func() {
 		if !initComplete && sessionID != "" {
 			_ = client.ReleaseSessionAPILog(sessionID)
 		}
 	}()
+	acquireOwnership := func() error {
+		if cfg.AcquireSessionOwnership != nil {
+			if err := cfg.AcquireSessionOwnership(sessionID); err != nil {
+				return fmt.Errorf("acquire session ownership: %w", err)
+			}
+		}
+		return nil
+	}
+	knownID := sessionID != ""
+	if knownID {
+		if err := identifier.ValidateSessionID(sessionID); err != nil {
+			return nil, fmt.Errorf("reserved child session ID: %w", err)
+		}
+		// An attributed listing can open and cache the API log. Acquire
+		// ownership before that first open can race transcript publication.
+		if err := acquireOwnership(); err != nil {
+			return nil, err
+		}
+	}
 	var selectedModels liveModelEnumeration
 	if !cfg.ToolsOnly {
 		resolvedProfile, listed, err := resolveStartupModelProfile(client, profile, sessionID, llm.AdapterTimeout{Connect: 10 * time.Second, StreamRead: idleTimeout}, cfg.StartupModelListing)
@@ -408,13 +412,11 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		}
 	}()
 	delegationAllowance, tc, dc := cfg.bindSpawnCounters()
-	if sessionID == "" {
+	if !knownID {
 		sessionID, err = identifier.NewSessionID()
 		if err != nil {
 			return nil, fmt.Errorf("generate session ID: %w", err)
 		}
-	} else if err := identifier.ValidateSessionID(sessionID); err != nil {
-		return nil, fmt.Errorf("reserved child session ID: %w", err)
 	}
 	if cfg.spawn.parentSessionID == "" {
 		nameRootScratch(env, sessionID, sessionID, "")
@@ -431,9 +433,9 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	if err != nil {
 		return nil, fmt.Errorf("load client mutation state: %w", err)
 	}
-	if cfg.AcquireSessionOwnership != nil {
-		if err := cfg.AcquireSessionOwnership(sessionID); err != nil {
-			return nil, fmt.Errorf("acquire session ownership: %w", err)
+	if !knownID {
+		if err := acquireOwnership(); err != nil {
+			return nil, err
 		}
 	}
 	inheritedContext := cfg.spawn.inheritedContext

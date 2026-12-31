@@ -271,7 +271,7 @@ func TestRestoreSeesADeliveredPlanInTheTranscript(t *testing.T) {
 	}}, nil); err != nil {
 		t.Fatalf("seed child task file: %v", err)
 	}
-	writeDeliveredPlanTranscript(t, fixture.stateDir, fixture.childID, fixture.meta.ID)
+	writeDeliveredPlanTranscript(t, fixture.stateDir, fixture.childID)
 
 	root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
 	if err != nil {
@@ -289,13 +289,10 @@ func TestRestoreSeesADeliveredPlanInTheTranscript(t *testing.T) {
 // child's existing transcript, which is what remains after the queue drains.
 // The fixture already created that transcript; appending keeps one file and one
 // header, as a real session keeps.
-func writeDeliveredPlanTranscript(t *testing.T, stateDir, childID, parentID string) {
+func writeDeliveredPlanTranscript(t *testing.T, stateDir, childID string) {
 	t.Helper()
 	path := transcriptPath(stateDir, childID)
-	writer, err := transcript.NewWriter(path, transcript.Header{
-		SessionID:       childID,
-		ParentSessionID: parentID,
-	})
+	writer, _, err := transcript.OpenWriterForSession(path, childID)
 	if err != nil {
 		t.Fatalf("transcript writer: %v", err)
 	}

@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,28 +20,29 @@ const faultTranscriptPath = "/session/transcript.jsonl"
 // created is how many operations newWriterFS spends on a transcript whose
 // directory is new, below one that is there. An append's operations count on
 // from it.
-const created = 10
+const created = 11
 
 // --- 1. newWriterFS error arms -------------------------------------------------
 
 // The op-index ordering for newWriterFS was established empirically:
 //
 //	0-1 = Stat   2 = MkdirAll   3-4 = Open and Sync of the parent directory
-//	5 = Create   6 = header Write   7 = header Sync
-//	8-9 = Open and Sync of the transcript's directory
+//	5 = Stat directory   6 = exclusive OpenFile   7 = header Write   8 = header Sync
+//	9-10 = Open and Sync of the transcript's directory
 func TestNewWriterFS_ErrorArms(t *testing.T) {
 	cases := []struct {
-		name       string
-		faultOp    int
-		wantPrefix string
+		name    string
+		faultOp int
+		pathOp  string
 	}{
-		{"DirLookup", 0, "create transcript dir"},
-		{"MkdirAll", 2, "create transcript dir"},
-		{"DirNameSync", 4, "create transcript dir"},
-		{"Create", 5, "create transcript file"},
-		{"HeaderWrite", 6, "write transcript header"},
-		{"HeaderSync", 7, "sync transcript header"},
-		{"FileNameSync", 9, "sync transcript name"},
+		{"DirLookup", 0, "stat"},
+		{"MkdirAll", 2, "mkdir"},
+		{"DirNameSync", 4, ""},
+		{"DirIdentity", 5, "stat"},
+		{"Create", 6, "open"},
+		{"HeaderWrite", 7, ""},
+		{"HeaderSync", 8, ""},
+		{"FileNameSync", 10, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -53,8 +55,9 @@ func TestNewWriterFS_ErrorArms(t *testing.T) {
 			if w != nil {
 				t.Fatalf("writer leaked on error path: %+v", w)
 			}
-			if !strings.HasPrefix(err.Error(), tc.wantPrefix) {
-				t.Fatalf("error = %q, want prefix %q", err.Error(), tc.wantPrefix)
+			var pathErr *os.PathError
+			if errors.As(err, &pathErr) != (tc.pathOp != "") || pathErr != nil && pathErr.Op != tc.pathOp {
+				t.Fatalf("fault at unexpected operation: %v", err)
 			}
 			if !errors.Is(err, fault.ErrInjected) {
 				t.Fatalf("error = %v, want wrapped fault.ErrInjected", err)

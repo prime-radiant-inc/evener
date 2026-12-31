@@ -176,7 +176,7 @@ func TestRunResumeRestoresRecordedPluginDirs(t *testing.T) {
 		got = append([]string(nil), meta.Config.PluginDirs...)
 		return nil, errStopAfterRestoreConfig
 	}
-	runAttachAPILogger = func(*llm.Client, string, io.Writer, bool) (func(string) error, func() error, error) {
+	runAttachAPILogger = func(context.Context, *llm.Client, string, io.Writer, bool) (func(string) error, func() error, error) {
 		return func(string) error { return nil }, func() error { return nil }, nil
 	}
 
@@ -250,7 +250,7 @@ func TestRunResumeWithCreatesFreshPluginSnapshot(t *testing.T) {
 	var persisted schema.SessionMeta
 	stateDir := t.TempDir()
 	var reserved string
-	runAttachAPILogger = func(*llm.Client, string, io.Writer, bool) (func(string) error, func() error, error) {
+	runAttachAPILogger = func(context.Context, *llm.Client, string, io.Writer, bool) (func(string) error, func() error, error) {
 		return func(id string) error { reserved = id; return nil }, func() error { return nil }, nil
 	}
 	runRestoreSession = func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, meta schema.SessionMeta, _ agent.RestoreSessionConfig) (*agent.Session, error) {
@@ -441,7 +441,7 @@ func TestRunResumeWithCarriesInvocationATIFExport(t *testing.T) {
 	runResolvePlugins = func(context.Context, []string, *[]string) (plugins.LaunchPluginResolution, error) {
 		return plugins.LaunchPluginResolution{}, nil
 	}
-	runAttachAPILogger = func(*llm.Client, string, io.Writer, bool) (func(string) error, func() error, error) {
+	runAttachAPILogger = func(context.Context, *llm.Client, string, io.Writer, bool) (func(string) error, func() error, error) {
 		return func(string) error { return nil }, func() error { return nil }, nil
 	}
 	var restoreCfg agent.RestoreSessionConfig
@@ -470,6 +470,92 @@ func TestRunResumeWithCarriesInvocationATIFExport(t *testing.T) {
 	}
 	if len(restoreCfg.PreloadTools) != 1 || restoreCfg.PreloadTools[0] != "manage_worktree" {
 		t.Fatalf("resume-with RestoreSessionConfig.PreloadTools = %v, want [manage_worktree]", restoreCfg.PreloadTools)
+	}
+}
+
+func runResumeWithRestoreFailure(t *testing.T, beforeFailure func(stateDir, childID string)) (string, string) {
+	t.Helper()
+	installRunScriptedProvider(t, &scriptedProvider{name: "openai"})
+	oldEnsure := runEnsureUserConfigDirs
+	oldResolve := runResolvePlugins
+	oldRestore := runRestoreSession
+	t.Cleanup(func() {
+		runEnsureUserConfigDirs = oldEnsure
+		runResolvePlugins = oldResolve
+		runRestoreSession = oldRestore
+	})
+	runEnsureUserConfigDirs = func() error { return nil }
+	runResolvePlugins = func(context.Context, []string, *[]string) (plugins.LaunchPluginResolution, error) {
+		return plugins.LaunchPluginResolution{}, nil
+	}
+	stateDir := t.TempDir()
+	var childID string
+	runRestoreSession = func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, meta schema.SessionMeta, _ agent.RestoreSessionConfig) (*agent.Session, error) {
+		childID = meta.ID
+		beforeFailure(stateDir, childID)
+		return nil, errStopAfterResumeWithRestore
+	}
+
+	const sourceID = "02wMz5Txv1C3Hut0M8GCeD"
+	seedResumableSession(t, stateDir, sourceID, sourceID)
+
+	err := run(context.Background(), runConfig{
+		resumeWith: sourceID, prompt: "new prompt", workDir: stateDir, stateDir: stateDir,
+		noDefaultMarketplaces: true, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
+	})
+	if !errors.Is(err, errStopAfterResumeWithRestore) {
+		t.Fatalf("run error = %v, want %v", err, errStopAfterResumeWithRestore)
+	}
+	if childID == "" || childID == sourceID {
+		t.Fatalf("restore child ID = %q", childID)
+	}
+	return stateDir, childID
+}
+
+func TestRunResumeWithRestoreFailureKeepsSyncedChild(t *testing.T) {
+	var acknowledged []byte
+	state, id := runResumeWithRestoreFailure(t, func(state, id string) {
+		path := schema.SessionTranscriptPath(state, id)
+		w, _, err := transcript.OpenWriterForSession(path, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := w.Record(schema.NewTurn(schema.TurnSteering, llm.User("late")), transcript.RecordOptions{Door: transcript.DoorSynced})
+		if err != nil || !r.Recorded {
+			t.Fatalf("late record: %v, %v", r.Recorded, err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		acknowledged, err = os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got, err := os.ReadFile(schema.SessionTranscriptPath(state, id)); err != nil || !bytes.Equal(got, acknowledged) {
+		t.Fatalf("launch rollback retained %d/%d bytes: %v", len(got), len(acknowledged), err)
+	}
+	if _, err := schema.LoadSessionMeta(state, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunResumeWithRestoreFailureKeepsRepublishedChild(t *testing.T) {
+	state, id := runResumeWithRestoreFailure(t, func(state, id string) {
+		meta, err := schema.LoadSessionMeta(state, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta.ForkLabel = "claimed"
+		if err := schema.SaveSessionMeta(state, meta); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if meta, err := schema.LoadSessionMeta(state, id); err != nil || meta.ForkLabel != "claimed" {
+		t.Fatalf("child label after failed launch: %q, %v", meta.ForkLabel, err)
+	}
+	if _, err := os.Stat(schema.SessionTranscriptPath(state, id)); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -509,7 +595,7 @@ func TestRunResumeWithNonLockReservationFailureRemovesChild(t *testing.T) {
 		stateDir := t.TempDir()
 		reservationErr := errors.New("quarantine API log target")
 		var childID string
-		runAttachAPILogger = func(*llm.Client, string, io.Writer, bool) (func(string) error, func() error, error) {
+		runAttachAPILogger = func(context.Context, *llm.Client, string, io.Writer, bool) (func(string) error, func() error, error) {
 			return func(id string) error {
 				childID = id
 				return reservationErr
@@ -531,21 +617,24 @@ func TestRunResumeWithNonLockReservationFailureRemovesChild(t *testing.T) {
 	})
 
 	t.Run("aside creation failure after reservation", func(t *testing.T) {
-		stateDir := t.TempDir()
+		stateDir := testfs.CanonicalTempDir(t)
 		var childID string
-		runAttachAPILogger = func(client *llm.Client, gotStateDir string, warnings io.Writer, recordAttempts bool) (func(string) error, func() error, error) {
-			reserveCreator, closeCreator, err := oldAttach(client, gotStateDir, warnings, recordAttempts)
+		runAttachAPILogger = func(ctx context.Context, client *llm.Client, gotStateDir string, warnings io.Writer, recordAttempts bool) (func(string) error, func() error, error) {
+			if gotStateDir != stateDir {
+				t.Fatalf("logger store = %q, want %q", gotStateDir, stateDir)
+			}
+			reserveCreator, closeCreator, err := oldAttach(ctx, client, gotStateDir, warnings, recordAttempts)
 			if err != nil {
 				return nil, nil, err
 			}
 			return func(id string) error {
-				childID = id
 				if err := reserveCreator(id); err != nil {
 					return err
 				}
 				if _, err := os.Stat(schema.SessionAPILogPath(gotStateDir, id)); err != nil {
 					return fmt.Errorf("reservation did not create child API log: %w", err)
 				}
+				childID = id
 				return nil
 			}, closeCreator, nil
 		}
@@ -1813,9 +1902,9 @@ func TestRunStopsStartupOnAnInterrupt(t *testing.T) {
 				// during the client work just before it) is only noticed by
 				// the gate that follows it.
 				attach := runAttachAPILogger
-				runAttachAPILogger = func(client *llm.Client, stateDir string, warnings io.Writer, recordAttempts bool) (func(string) error, func() error, error) {
+				runAttachAPILogger = func(ctx context.Context, client *llm.Client, stateDir string, warnings io.Writer, recordAttempts bool) (func(string) error, func() error, error) {
 					interrupt()
-					return attach(client, stateDir, warnings, recordAttempts)
+					return attach(ctx, client, stateDir, warnings, recordAttempts)
 				}
 			},
 		},

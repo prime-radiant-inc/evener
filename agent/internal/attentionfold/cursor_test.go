@@ -165,6 +165,22 @@ func TestDelegateAttentionFoldCursorRefoldsWhenTheFileIsNotAnAppend(t *testing.T
 				t.Fatal(err)
 			}
 		}},
+		{"rewritten prefix with unchanged size and mtime", func(t *testing.T, path string, _ int64) {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, bytes.Replace(data, []byte("alpha"), []byte("alphz"), 1), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{"removed", func(t *testing.T, path string, _ int64) {
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)

@@ -94,10 +94,10 @@ func TestRunAPILogFlagSelectsAttachMode(t *testing.T) {
 				ID: sessionID, ProfileID: "openai", Model: "gpt-test",
 			})
 			var recorded *bool
-			runAttachAPILogger = func(client *llm.Client, dir string, warnings io.Writer, recordAttempts bool) (func(string) error, func() error, error) {
+			runAttachAPILogger = func(ctx context.Context, client *llm.Client, dir string, warnings io.Writer, recordAttempts bool) (func(string) error, func() error, error) {
 				value := recordAttempts
 				recorded = &value
-				return oldAttach(client, dir, warnings, recordAttempts)
+				return oldAttach(ctx, client, dir, warnings, recordAttempts)
 			}
 			cfg := runConfig{
 				workDir: stateDir, stateDir: stateDir, noDefaultMarketplaces: true,
@@ -139,10 +139,10 @@ func TestServeAPILogFlagSelectsAttachMode(t *testing.T) {
 			deps := defaultServeDeps()
 			deps.ensureConfigDirs = func() error { return nil }
 			deps.seedMarketplaces = func(context.Context) error { return nil }
-			deps.attachAPILogger = func(client *llm.Client, dir string, warnings io.Writer, recordAttempts bool) (func(string) error, func() error, error) {
+			deps.attachAPILogger = func(ctx context.Context, client *llm.Client, dir string, warnings io.Writer, recordAttempts bool) (func(string) error, func() error, error) {
 				value := recordAttempts
 				recorded = &value
-				return serveAttachSessionAPILogger(client, dir, warnings, recordAttempts)
+				return serveAttachSessionAPILogger(ctx, client, dir, warnings, recordAttempts)
 			}
 			deps.restoreSession = stopAfterAPILogAttach
 			args := []string{"--dir", stateDir, "--state-dir", stateDir, "--run-dir", t.TempDir(), "--resume", sessionID}

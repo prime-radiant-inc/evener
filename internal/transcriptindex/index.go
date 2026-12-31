@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -519,11 +520,8 @@ func (x *Index) Close() error {
 
 // CatchUp indexes every complete line in the transcript.
 func (x *Index) CatchUp() error {
-	info, err := os.Stat(x.path)
-	if err != nil {
-		return fmt.Errorf("stat transcript: %w", err)
-	}
-	return x.CatchUpTo(info.Size())
+	// extend bounds the scan by the logical size under the sidecar lock.
+	return x.CatchUpTo(math.MaxInt64)
 }
 
 // ReadObserved captures file-stat coverage, catches up and serves its immutable
@@ -532,7 +530,7 @@ func (x *Index) CatchUp() error {
 func (x *Index) ReadObserved(now func() time.Time, fn func(*Snapshot, time.Time) error) error {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	info, err := os.Stat(x.path)
+	info, err := transcript.StatHistory(x.path)
 	if err != nil {
 		return fmt.Errorf("stat transcript: %w", err)
 	}
@@ -541,7 +539,7 @@ func (x *Index) ReadObserved(now func() time.Time, fn func(*Snapshot, time.Time)
 		if err := x.extend(info.Size()); err != nil {
 			return err
 		}
-		if x.meta.FileIdentity != apptranscript.FileIdentity(info) {
+		if x.meta.FileIdentity != apptranscript.HistoryIdentity(info) {
 			return x.refuseRebuild()
 		}
 		return x.readAtLocked(info.Size(), func(snapshot *Snapshot) error { return fn(snapshot, asOf) })
@@ -676,7 +674,7 @@ func (x *Index) lockedOnce(exclusive, nonblocking, healing bool, fn func() error
 		// the exclusive paths it takes as well, whose own step would only
 		// refuse anyway: classifying there keeps an access failure an
 		// ordinary error instead of a masquerading rebuild refusal.
-		if x.refusing && rebuildFixes(err) {
+		if x.refusing && (rebuildFixes(err) || errors.Is(err, transcript.ErrUnsupportedFormat)) {
 			return false, x.refuseRebuild()
 		}
 		// An ordinary handle heals a vanished sidecar by rebuilding, but only
@@ -726,7 +724,7 @@ func (x *Index) healSidecar() error {
 	if x.refusing {
 		return x.refuseRebuild()
 	}
-	info, err := os.Stat(x.path)
+	info, err := transcript.StatHistory(x.path)
 	if err != nil {
 		return fmt.Errorf("stat transcript: %w", err)
 	}
@@ -780,6 +778,10 @@ func (x *Index) refresh() error {
 		// re-refusing and re-registering, and never converges.
 		x.stale = false
 		return nil
+	}
+	if err := x.checkFileIdentity(); err != nil {
+		_ = x.closeBuild()
+		return err
 	}
 	m, err := x.readMeta()
 	if err != nil {
@@ -959,7 +961,7 @@ func (x *Index) load(name string) error {
 	if err != nil {
 		return err
 	}
-	if apptranscript.FileIdentity(info) != m.FileIdentity {
+	if apptranscript.HistoryIdentity(info) != m.FileIdentity {
 		return errAnotherFile
 	}
 	return x.adopt(m)
@@ -968,12 +970,21 @@ func (x *Index) load(name string) error {
 // extend covers complete lines up to length, rebuilding when the covered
 // prefix is no longer the transcript's.
 func (x *Index) extend(length int64) error {
-	info, err := os.Stat(x.path)
+	info, err := transcript.StatHistory(x.path)
 	if err != nil {
+		// A truncated or overwritten plain header also invalidates an
+		// already adopted build. Archive damage and I/O errors surface as-is.
+		if x.refusing && errors.Is(err, transcript.ErrUnsupportedFormat) {
+			return x.refuseRebuild()
+		}
 		return fmt.Errorf("stat transcript: %w", err)
 	}
 	length = min(length, info.Size())
-	if x.build == "" || x.stale || !x.grownByAppends(info) {
+	grown, err := x.grownByAppends(info)
+	if err != nil {
+		return err
+	}
+	if !grown {
 		return x.rebuild(length, "")
 	}
 	if err := x.repairBuilder(length); err != nil {
@@ -1198,15 +1209,31 @@ func (x *Index) committedItemCountsByTurn() (map[uint32]uint32, error) {
 	return counts, nil
 }
 
+// A retained descriptor can outlive a replacement at path. Before serving
+// another request or publishing its work, check that it still owns the path.
+func (x *Index) checkFileIdentity() error {
+	info, err := transcript.StatHistory(x.path)
+	if err != nil {
+		return fmt.Errorf("stat transcript: %w", err)
+	}
+	if apptranscript.HistoryIdentity(info) != x.meta.FileIdentity {
+		return errAnotherFile
+	}
+	return nil
+}
+
 // grownByAppends reports whether the transcript at path is still the file the
 // index covers: the same file, at least as long, with the same bytes before
 // the covered end.
-func (x *Index) grownByAppends(info os.FileInfo) bool {
-	if x.transcript == nil || x.meta.FileIdentity == "" || apptranscript.FileIdentity(info) != x.meta.FileIdentity || info.Size() < x.meta.Length {
-		return false
+func (x *Index) grownByAppends(info os.FileInfo) (bool, error) {
+	if x.build == "" || x.stale {
+		return false, nil
+	}
+	if x.transcript == nil || x.meta.FileIdentity == "" || apptranscript.HistoryIdentity(info) != x.meta.FileIdentity || info.Size() < x.meta.Length {
+		return false, nil
 	}
 	sum, err := x.tailSum(x.meta.Length)
-	return err == nil && sum == x.meta.TailSHA256
+	return sum == x.meta.TailSHA256, err
 }
 
 func (x *Index) tailSum(end int64) (string, error) {
@@ -1410,17 +1437,13 @@ func liveBuildName(dir string) (string, error) {
 }
 
 func (x *Index) buildNew(length int64, incarnation string) error {
+	previousIdentity := x.meta.FileIdentity
 	if err := x.closeBuild(); err != nil {
 		return err
 	}
 	name, err := randomName()
 	if err != nil {
 		return err
-	}
-	if incarnation == "" {
-		if incarnation, err = randomName(); err != nil {
-			return err
-		}
 	}
 	if err := os.Mkdir(filepath.Join(x.dir, name), 0o755); err != nil {
 		return fmt.Errorf("create transcript index build: %w", err)
@@ -1433,8 +1456,14 @@ func (x *Index) buildNew(length int64, incarnation string) error {
 	if err != nil {
 		return err
 	}
+	identity := apptranscript.HistoryIdentity(info)
+	if incarnation == "" || identity != previousIdentity {
+		if incarnation, err = randomName(); err != nil {
+			return err
+		}
+	}
 	length = min(length, info.Size())
-	x.meta = meta{Format: formatVersion, Projection: currentProjection(), Incarnation: incarnation, FileIdentity: apptranscript.FileIdentity(info)}
+	x.meta = meta{Format: formatVersion, Projection: currentProjection(), Incarnation: incarnation, FileIdentity: identity}
 	x.prelude = nil
 	x.stale, x.builderStale = false, false
 	x.builder = newBuilder(x)
@@ -1471,6 +1500,9 @@ func (x *Index) buildNew(length int64, incarnation string) error {
 	// behind, not an empty sidecar and a reclaimed one. Extensions keep the
 	// derived-data rule and skip the fsyncs — they reclaim nothing.
 	if err := x.syncBuild(); err != nil {
+		return err
+	}
+	if err := x.checkFileIdentity(); err != nil {
 		return err
 	}
 	if err := writeFileDurably(filepath.Join(x.dir, currentFileName), []byte(name+"\n")); err != nil {
@@ -1767,6 +1799,9 @@ func (x *Index) publishMeta() error {
 	if err != nil {
 		return err
 	}
+	if err := x.checkFileIdentity(); err != nil {
+		return err
+	}
 	if err := writeFileAtomically(filepath.Join(x.dir, x.build, metaFile), data); err != nil {
 		return err
 	}
@@ -1836,7 +1871,7 @@ func (x *Index) syncBuild() error {
 
 func (x *Index) openFiles(create bool) error {
 	var err error
-	if x.transcript, err = os.Open(x.path); err != nil {
+	if x.transcript, err = transcript.OpenHistory(x.path); err != nil {
 		return fmt.Errorf("open transcript: %w", err)
 	}
 	flags := os.O_RDWR
@@ -1937,6 +1972,7 @@ func (x *Index) closeBuild() error {
 // operation can hold the index: the cache's Release at zero references,
 // whose lock excludes every Acquire while it runs.
 func (x *Index) releaseRecordBuffers() {
+	transcript.ReleaseArchiveBuffers(x.transcript)
 	x.items.buf, x.items.flushed = nil, 0
 	x.turns.buf, x.turns.flushed = nil, 0
 	x.strings.buf, x.strings.flushed = nil, 0
