@@ -123,7 +123,7 @@ func ScanEvents(ctx context.Context, path string, limits ScanLimits) ([]Event, R
 // The result is for relationship discovery only, not attention or UI revisions.
 // Only relationship fields survive in each descriptor. A torn tail returns
 // the committed prefix; errors discard the entire result. The caller closes f.
-func FoldFamilyFile(ctx context.Context, f *os.File, maxLineBytes int64, maxDelegates int, pause func()) (State, ReadDiagnostics, error) {
+func FoldFamilyFile(ctx context.Context, f *os.File, pause func()) (State, ReadDiagnostics, error) {
 	if err := filecheck.Check(ctx, f.Name(), f); err != nil {
 		return nil, ReadDiagnostics{}, err
 	}
@@ -132,7 +132,7 @@ func FoldFamilyFile(ctx context.Context, f *os.File, maxLineBytes int64, maxDele
 		return nil, ReadDiagnostics{}, err
 	}
 	fold := journalFold{
-		state: make(State), maxDelegates: maxDelegates, remainingBytes: maxLineBytes,
+		state:    make(State),
 		children: make(map[string][]string), stops: make(map[uint64][]string),
 		pending: make(map[string][]string),
 	}
@@ -145,8 +145,12 @@ func FoldFamilyFile(ctx context.Context, f *os.File, maxLineBytes int64, maxDele
 		}
 		fragment, err := reader.ReadSlice('\n')
 		end += int64(len(fragment))
-		if end-start > maxLineBytes {
-			return nil, ReadDiagnostics{}, ErrScanLimitExceeded
+		if pause != nil && end-lastPause >= 4<<20 && end < info.Size() {
+			pause()
+			lastPause = end
+			if err := ctx.Err(); err != nil {
+				return nil, ReadDiagnostics{}, err
+			}
 		}
 		switch {
 		case errors.Is(err, bufio.ErrBufferFull):
@@ -170,10 +174,6 @@ func FoldFamilyFile(ctx context.Context, f *os.File, maxLineBytes int64, maxDele
 			return nil, ReadDiagnostics{}, err
 		}
 		start = end
-		if pause != nil && end-lastPause >= 4<<20 && end < info.Size() {
-			pause()
-			lastPause = end
-		}
 	}
 }
 
@@ -187,8 +187,15 @@ func (fold *journalFold) committedLine(ctx context.Context, f *os.File, start, e
 			return err
 		}
 		defer func() { err = errors.Join(err, releaseFamilyLine(line)) }()
-		if _, err := f.ReadAt(line, start); err != nil {
-			return err
+		for off := 0; off < len(line); {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			n, err := f.ReadAt(line[off:min(off+4<<20, len(line))], start+int64(off))
+			if err != nil {
+				return err
+			}
+			off += n
 		}
 	}
 	decoder := jsontext.NewDecoder(bytes.NewBuffer(line), familyDecodeOptions)
@@ -324,15 +331,11 @@ func decodeFamilyRaw(d *jsontext.Decoder, dst *json.RawMessage) error {
 }
 
 type journalFold struct {
-	// Relationship strings and outstanding delivery IDs share a separate
-	// budget of one maximum line, regardless of how many batches we read.
-	remainingBytes int64
-	state          State
-	maxDelegates   int
-	count          int
-	children       map[string][]string
-	stops          map[uint64][]string
-	pending        map[string][]string
+	state    State
+	count    int
+	children map[string][]string
+	stops    map[uint64][]string
+	pending  map[string][]string
 }
 
 // No transition depends on the public projection. Keep only the FIFO IDs
@@ -370,9 +373,6 @@ func (fold *journalFold) apply(state State, event Event) error {
 		// the request lose those deliveries too, but their runs keep going.
 		for member := range covered {
 			for _, child := range fold.children[member] {
-				for _, delivery := range fold.pending[child] {
-					fold.remainingBytes += deliveryCost(delivery)
-				}
 				delete(fold.pending, child)
 			}
 		}
@@ -381,7 +381,6 @@ func (fold *journalFold) apply(state State, event Event) error {
 	case EventDelegateDeliveryAcknowledged:
 		if queue := fold.pending[id]; len(queue) != 0 {
 			state[id].PendingDeliveries = []PendingDelivery{{DeliveryID: queue[0]}}
-			fold.remainingBytes += deliveryCost(queue[0])
 			queue[0] = ""
 			if len(queue) == 1 {
 				delete(fold.pending, id)
@@ -399,10 +398,6 @@ func (fold *journalFold) apply(state State, event Event) error {
 		}
 		a := state[id]
 		for _, delivery := range a.PendingDeliveries {
-			fold.remainingBytes -= deliveryCost(delivery.DeliveryID)
-			if fold.remainingBytes < 0 {
-				return ErrScanLimitExceeded
-			}
 			fold.pending[id] = append(fold.pending[id], delivery.DeliveryID)
 		}
 		a.PendingDeliveries = nil
@@ -410,9 +405,6 @@ func (fold *journalFold) apply(state State, event Event) error {
 	}
 	return applyEvent(state, event)
 }
-
-// Include the string header in each FIFO entry on 64-bit hosts.
-func deliveryCost(id string) int64 { return int64(len(id)) + 16 }
 
 // A single committed batch can contain most of the file. Decode one event at
 // a time from its array so even that batch does not allocate a []Event.
@@ -429,9 +421,6 @@ func (fold *journalFold) batch(ctx context.Context, decoder *jsontext.Decoder) e
 		if err := jsonv2.UnmarshalDecode(decoder, &event); err != nil {
 			return err
 		}
-		if event.Kind == EventDelegateCreated && len(fold.state) >= fold.maxDelegates {
-			return fmt.Errorf("%w: more than %d delegates", ErrScanLimitExceeded, fold.maxDelegates)
-		}
 		fold.count++
 		if err := foldEvent(fold.state, event, fold.count, fold.apply); err != nil {
 			return err
@@ -440,11 +429,6 @@ func (fold *journalFold) batch(ctx context.Context, decoder *jsontext.Decoder) e
 			// Creation validates the full descriptor and captures resumability.
 			// Later transitions use parentage, not frozen prompts or task bodies.
 			d := &fold.state[event.DelegateID].Descriptor
-			fold.remainingBytes -= int64(len(event.DelegateID) + len(d.ChildSessionID) + len(d.TranscriptRef) +
-				len(d.OwnerSessionID) + len(d.ParentDelegateID) + len(d.VisibleSessionID) + len(d.ACPHarness))
-			if fold.remainingBytes < 0 {
-				return ErrScanLimitExceeded
-			}
 			if d.ParentDelegateID != "" {
 				fold.children[d.ParentDelegateID] = append(fold.children[d.ParentDelegateID], event.DelegateID)
 			}

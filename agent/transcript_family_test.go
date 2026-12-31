@@ -252,15 +252,30 @@ func TestReadDelegateFamilyJournal(t *testing.T) {
 		if err != nil || journal.Torn || len(journal.Edges) != 0 {
 			t.Fatalf("long batch: %+v, %v", journal, err)
 		}
-		info, err := os.Stat(path)
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Truncate(path, info.Size()+transcriptFamilyMaxLineBytes+1); err != nil {
+		defer f.Close()
+		padding := strings.Repeat(" ", 1<<20)
+		for range 65 {
+			if _, err := f.WriteString(padding); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := ReadDelegateFamilyJournal(t.Context(), stateDir, rootID); err != nil || !got.Torn || len(got.Edges) != 0 {
+			t.Errorf("wide torn tail: %+v, %v", got, err)
+		}
+		child := identifier.MustNewSessionID()
+		last := delegateFamilyTestCreated("dlg-last", child, rootID, "fixture")
+		last.Seq = uint64(len(events) + 1)
+		if err := json.NewEncoder(f).Encode(map[string]any{"events": []delegatestore.Event{last}}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ReadDelegateFamilyJournal(t.Context(), stateDir, rootID); !errors.Is(err, delegatestore.ErrScanLimitExceeded) {
-			t.Fatalf("oversized line error = %v, want scan limit", err)
+		pauses := 0
+		got, err := ScanDelegateFamilyJournal(t.Context(), stateDir, rootID, func() { pauses++ })
+		if err != nil || got.Torn || len(got.Edges) != 1 || got.Edges[0].ChildSessionID != child || pauses < 2 {
+			t.Fatalf("wide committed batch: %+v, %d pauses, %v", got, pauses, err)
 		}
 	})
 
@@ -287,7 +302,7 @@ func TestReadDelegateFamilyJournal(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer f.Close()
-		family, _, err := delegatestore.FoldFamilyFile(t.Context(), f, transcriptFamilyMaxLineBytes, transcriptFamilyMaxJournalDelegates, nil)
+		family, _, err := delegatestore.FoldFamilyFile(t.Context(), f, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -432,7 +447,7 @@ func TestReadDelegateFamilyJournal(t *testing.T) {
 		}
 	})
 
-	t.Run("retained delegate bound", func(t *testing.T) {
+	t.Run("large delegate family", func(t *testing.T) {
 		stateDir := t.TempDir()
 		rootID := identifier.MustNewSessionID()
 		path := schema.SessionDelegateJournalPath(stateDir, rootID)
@@ -442,8 +457,8 @@ func TestReadDelegateFamilyJournal(t *testing.T) {
 		}
 		appendDelegateFamilyTestEvents(t, path, make(delegatestore.State), events...)
 		got, err := ReadDelegateFamilyJournal(t.Context(), stateDir, rootID)
-		if !errors.Is(err, delegatestore.ErrScanLimitExceeded) || len(got.Edges) != 0 {
-			t.Fatalf("over-bound journal returned %d edges, %v", len(got.Edges), err)
+		if err != nil || got.Torn || len(got.Edges) != len(events) {
+			t.Fatalf("large family returned %d edges, %v", len(got.Edges), err)
 		}
 	})
 

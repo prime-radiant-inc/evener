@@ -53,7 +53,7 @@ func TestFoldFamilyFileDeliveries(t *testing.T) {
 		}
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
-		state, diag, err := FoldFamilyFile(t.Context(), f, 64<<20, 8192, nil)
+		state, diag, err := FoldFamilyFile(t.Context(), f, nil)
 		runtime.ReadMemStats(&after)
 		if closeErr := f.Close(); closeErr != nil {
 			t.Fatal(closeErr)
@@ -65,7 +65,7 @@ func TestFoldFamilyFileDeliveries(t *testing.T) {
 			t.Errorf("family read allocated %d bytes for %d events", allocated, len(events))
 		}
 	}
-	t.Run("outstanding delivery budget", func(t *testing.T) {
+	t.Run("outstanding delivery IDs stay private", func(t *testing.T) {
 		for _, drain := range []bool{false, true} {
 			var body bytes.Buffer
 			enc := json.NewEncoder(&body)
@@ -92,11 +92,11 @@ func TestFoldFamilyFileDeliveries(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			state, _, err := FoldFamilyFile(t.Context(), f, 4096, 8192, nil)
+			state, _, err := FoldFamilyFile(t.Context(), f, nil)
 			if closeErr := f.Close(); closeErr != nil {
 				t.Fatal(closeErr)
 			}
-			if drain && (err != nil || state["worker"] == nil) || !drain && (!errors.Is(err, ErrScanLimitExceeded) || state != nil) {
+			if err != nil || state["worker"] == nil || len(state["worker"].PendingDeliveries) != 0 {
 				t.Fatalf("drain=%t: state=%d err=%v", drain, len(state), err)
 			}
 		}
