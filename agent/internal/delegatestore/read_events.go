@@ -2,12 +2,19 @@ package delegatestore
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
+	"strconv"
+	"strings"
+	"unicode"
 
 	"primeradiant.com/evener/agent/internal/filecheck"
 	"primeradiant.com/evener/agent/internal/linecap"
@@ -112,6 +119,331 @@ func ScanEvents(ctx context.Context, path string, limits ScanLimits) ([]Event, R
 	return events, diagnostics, err
 }
 
+// FoldFamilyFile folds a freshly opened journal without reopening its path.
+// The result is for relationship discovery only, not attention or UI revisions.
+// Only relationship fields survive in each descriptor. A torn tail returns
+// the committed prefix; errors discard the entire result. The caller closes f.
+func FoldFamilyFile(ctx context.Context, f *os.File, maxBytes int64, maxDelegates int) (State, ReadDiagnostics, error) {
+	if err := filecheck.Check(ctx, f.Name(), f); err != nil {
+		return nil, ReadDiagnostics{}, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return nil, ReadDiagnostics{}, err
+	}
+	if info.Size() > maxBytes {
+		return nil, ReadDiagnostics{}, ErrScanLimitExceeded
+	}
+	fold := journalFold{
+		state: make(State), maxDelegates: maxDelegates,
+		children: make(map[string][]string), stops: make(map[uint64][]string),
+		pending: make(map[string][]string),
+	}
+	reader := bufio.NewReaderSize(f, 64*1024)
+	var start, end int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, ReadDiagnostics{}, err
+		}
+		fragment, err := reader.ReadSlice('\n')
+		end += int64(len(fragment))
+		if end > maxBytes {
+			return nil, ReadDiagnostics{}, ErrScanLimitExceeded
+		}
+		switch {
+		case errors.Is(err, bufio.ErrBufferFull):
+			continue
+		case errors.Is(err, io.EOF):
+			if start == 0 {
+				return nil, ReadDiagnostics{}, errors.New("delegatestore: missing committed version header")
+			}
+			return fold.state, ReadDiagnostics{TornTail: end != start}, nil
+		case err != nil:
+			return nil, ReadDiagnostics{}, err
+		}
+		if err := fold.committedLine(ctx, f, start, end, fragment); err != nil {
+			return nil, ReadDiagnostics{}, err
+		}
+		start = end
+	}
+}
+
+// Reread a wide line from the same descriptor at its exact size. jsontext
+// borrows the bytes.Buffer contents only during this call. The fold retains
+// decoded values, never raw tokens or slices into the line.
+func (fold *journalFold) committedLine(ctx context.Context, f *os.File, start, end int64, line []byte) (err error) {
+	if end-start > int64(len(line)) {
+		line, err = newFamilyLine(int(end - start))
+		if err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, releaseFamilyLine(line)) }()
+		if _, err := f.ReadAt(line, start); err != nil {
+			return err
+		}
+	}
+	decoder := jsontext.NewDecoder(bytes.NewBuffer(line), familyDecodeOptions)
+	if start == 0 {
+		var header versionRecord
+		if err := jsonv2.UnmarshalDecode(decoder, &header); err != nil {
+			return err
+		}
+		if header.Version != CurrentVersion {
+			return fmt.Errorf("delegatestore: unsupported version %d", header.Version)
+		}
+	} else if err := fold.batch(ctx, decoder); err != nil {
+		return fmt.Errorf("delegatestore: fold batch at %d: %w", start, err)
+	}
+	if _, err := decoder.ReadToken(); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("delegatestore: trailing data at %d", start)
+	}
+	return nil
+}
+
+var familyDecodeOptions = jsonv2.JoinOptions(json.DefaultOptionsV1(), jsonv2.RejectUnknownMembers(true),
+	jsonv2.WithUnmarshalers(jsonv2.JoinUnmarshalers(
+		jsonv2.UnmarshalFromFunc(decodeFamilyString),
+		jsonv2.UnmarshalFromFunc(decodeFamilyStrings),
+		jsonv2.UnmarshalFromFunc(decodeFamilyRaw),
+	)))
+
+// The batch parser has already checked the array name. Discard its spelling
+// and the event index so the projection works for any accepted casing.
+func familyEventField(d *jsontext.Decoder) string {
+	if d.StackDepth() < 4 || d.StackDepth() > 5 {
+		return ""
+	}
+	_, rest, _ := strings.Cut(string(d.StackPointer())[1:], "/")
+	_, field, _ := strings.Cut(rest, "/")
+	return field
+}
+
+// The fold checks task and digest for emptiness and updates for non-space
+// text. Leave nulls and wrong types to the ordinary decoder.
+func decodeFamilyString(d *jsontext.Decoder, dst *string) error {
+	if d.PeekKind() != '"' {
+		return errors.ErrUnsupported
+	}
+	field := familyEventField(d)
+	if strings.EqualFold(field, "created/descriptor/frozen_role_prompt") {
+		return d.SkipValue()
+	}
+	update := strings.EqualFold(field, "update_posted/message")
+	if !update && !strings.EqualFold(field, "created/descriptor/task") && !strings.EqualFold(field, "admission_recorded/digest") {
+		return errors.ErrUnsupported
+	}
+	raw, err := d.ReadValue()
+	if err != nil {
+		return err
+	}
+	*dst = ""
+	if len(raw) > 2 && (!update || hasUpdateText(raw[1:len(raw)-1])) {
+		*dst = "nonempty"
+	}
+	return nil
+}
+
+// ReadValue has validated the string. Every JSON escape for whitespace fits
+// in six bytes. Escaped slashes and lone surrogates are also non-space.
+func hasUpdateText(text []byte) bool {
+	for {
+		text = bytes.TrimLeftFunc(text, unicode.IsSpace)
+		if len(text) == 0 || text[0] != '\\' {
+			return len(text) != 0
+		}
+		prefix := string(text[:min(len(text), 6)])
+		r, _, tail, err := strconv.UnquoteChar(prefix, '"')
+		if err != nil || !unicode.IsSpace(r) {
+			return true
+		}
+		text = text[len(prefix)-len(tail):]
+	}
+}
+
+// Skill bodies and warnings do not affect ownership. The ordinary decoder
+// accepts null in a string slot, but rejects other non-string elements.
+func decodeFamilyStrings(d *jsontext.Decoder, _ *[]string) error {
+	field := familyEventField(d)
+	if d.PeekKind() != '[' || (!strings.EqualFold(field, "created/descriptor/frozen_skill_bodies") &&
+		!strings.EqualFold(field, "terminal_prepared/packet/warnings") &&
+		!strings.EqualFold(field, "run_finished/packet/warnings")) {
+		return errors.ErrUnsupported
+	}
+	if _, err := d.ReadToken(); err != nil {
+		return err
+	}
+	for d.PeekKind() != ']' {
+		if kind := d.PeekKind(); kind != '"' && kind != 'n' {
+			return errors.New("delegatestore: invalid string array element")
+		}
+		if err := d.SkipValue(); err != nil {
+			return err
+		}
+	}
+	_, err := d.ReadToken()
+	return err
+}
+
+// SkipValue checks syntax. Preserve a present packet message (even null)
+// so validation still rejects a missing message.
+func decodeFamilyRaw(d *jsontext.Decoder, dst *json.RawMessage) error {
+	field := familyEventField(d)
+	switch {
+	case strings.EqualFold(field, "created/descriptor/result_schema"),
+		strings.EqualFold(field, "terminal_prepared/packet/metadata"),
+		strings.EqualFold(field, "run_finished/packet/metadata"):
+		return d.SkipValue()
+	case strings.EqualFold(field, "terminal_prepared/packet/message"),
+		strings.EqualFold(field, "run_finished/packet/message"):
+		*dst = json.RawMessage(`null`)
+		return d.SkipValue()
+	case strings.EqualFold(field, "terminal_prepared/packet/structured_result"),
+		strings.EqualFold(field, "run_finished/packet/structured_result"):
+		raw, err := d.ReadValue()
+		if err != nil {
+			return err
+		}
+		// Only the final value of a used packet is validated. Mark an
+		// oversized result invalid without retaining the decoder's buffer.
+		*dst = nil
+		if len(raw) > MaxTerminalStructuredResultBytes {
+			*dst = json.RawMessage{'!'}
+		}
+		return nil
+	}
+	return errors.ErrUnsupported
+}
+
+type journalFold struct {
+	state        State
+	maxDelegates int
+	count        int
+	children     map[string][]string
+	stops        map[uint64][]string
+	pending      map[string][]string
+}
+
+// No transition depends on the public projection. Keep only the FIFO IDs
+// needed to validate acknowledgements and discard deliveries on a stop.
+func (fold *journalFold) apply(state State, event Event) error {
+	id := event.DelegateID
+	switch event.Kind {
+	case EventDelegateAttentionQueued, EventDelegateAttentionResolved:
+		// Row membership affects presentation, never transition validity.
+		_, err := requireAttentionTarget(state, event)
+		return err
+	case EventDelegateResumabilityClosed:
+		return closeResumability(state, event)
+	case EventDelegateSubtreeStopRequested:
+		// Creation requires an existing parent, and parentage never changes.
+		members := []string{id}
+		for i := 0; i < len(members); i++ {
+			members = append(members, fold.children[members[i]]...)
+		}
+		if err := requestSubtreeStop(state, event, members); err != nil {
+			return err
+		}
+		fold.stops[event.Seq] = members
+		return nil
+	case EventDelegateSubtreeStopCompleted:
+		seq := event.SubtreeStopCompleted.RequestSeq
+		covered := make(State, len(fold.stops[seq]))
+		for _, member := range fold.stops[seq] {
+			covered[member] = state[member]
+		}
+		if err := applySubtreeStopCompleted(covered, event); err != nil {
+			return err
+		}
+		// Each delivery belongs to its sender's parent. Children added after
+		// the request lose those deliveries too, but their runs keep going.
+		for member := range covered {
+			for _, child := range fold.children[member] {
+				delete(fold.pending, child)
+			}
+		}
+		delete(fold.stops, seq)
+		return nil
+	case EventDelegateDeliveryAcknowledged:
+		if queue := fold.pending[id]; len(queue) != 0 {
+			state[id].PendingDeliveries = []PendingDelivery{{DeliveryID: queue[0]}}
+			fold.pending[id] = queue[1:]
+		}
+		return applyDeliveryAcknowledged(state, event)
+	case EventDelegateUpdatePosted, EventDelegateRunFinished:
+		// foldEvent checks consecutive sequences, and each generation can
+		// finish only once. The two ID namespaces cannot collide, so there
+		// is no need to scan previous deliveries when queuing a new one.
+		if err := applyEvent(state, event); err != nil {
+			return err
+		}
+		a := state[id]
+		for _, delivery := range a.PendingDeliveries {
+			fold.pending[id] = append(fold.pending[id], delivery.DeliveryID)
+		}
+		a.PendingDeliveries = nil
+		return nil
+	}
+	return applyEvent(state, event)
+}
+
+// A single committed batch can contain most of the file. Decode one event at
+// a time from its array so even that batch does not allocate a []Event.
+func (fold *journalFold) batch(ctx context.Context, decoder *jsontext.Decoder) error {
+	if _, err := batchArrayOffset(decoder); err != nil {
+		return err
+	}
+	before := fold.count
+	for decoder.PeekKind() != ']' {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var event Event
+		if err := jsonv2.UnmarshalDecode(decoder, &event); err != nil {
+			return err
+		}
+		if event.Kind == EventDelegateCreated && len(fold.state) >= fold.maxDelegates {
+			return fmt.Errorf("%w: more than %d delegates", ErrScanLimitExceeded, fold.maxDelegates)
+		}
+		fold.count++
+		if err := foldEvent(fold.state, event, fold.count, fold.apply); err != nil {
+			return err
+		}
+		if event.Kind == EventDelegateCreated {
+			// Creation validates the full descriptor and captures resumability.
+			// Later transitions use parentage, not frozen prompts or task bodies.
+			d := &fold.state[event.DelegateID].Descriptor
+			if d.ParentDelegateID != "" {
+				fold.children[d.ParentDelegateID] = append(fold.children[d.ParentDelegateID], event.DelegateID)
+			}
+			*d = Descriptor{
+				ChildSessionID:   d.ChildSessionID,
+				TranscriptRef:    d.TranscriptRef,
+				OwnerSessionID:   d.OwnerSessionID,
+				ParentDelegateID: d.ParentDelegateID,
+				VisibleSessionID: d.VisibleSessionID,
+				ACPHarness:       d.ACPHarness,
+			}
+		}
+	}
+	if fold.count == before {
+		return errors.New("empty batch")
+	}
+	return readBatchTokens(decoder, jsontext.EndArray, jsontext.EndObject)
+}
+
+func readBatchTokens(decoder *jsontext.Decoder, expected ...jsontext.Token) error {
+	for _, want := range expected {
+		token, err := decoder.ReadToken()
+		if err != nil {
+			return err
+		}
+		if token.Kind() != want.Kind() || !strings.EqualFold(token.String(), want.String()) {
+			return errors.New("delegatestore: invalid batch envelope")
+		}
+	}
+	return nil
+}
+
 // ScanEventsFrom is ScanEvents' incremental counterpart: it seeks to
 // fromOffset before reading, so a caller that already decoded everything up
 // to fromOffset (foldcache.Cache, the incremental job-activity loader) reads
@@ -160,13 +492,16 @@ func ScanEventsFrom(ctx context.Context, path string, fromOffset int64, limits S
 		}
 		return nil, 0, ReadDiagnostics{}, fmt.Errorf("delegatestore: read %s: %w", path, err)
 	}
+	defer func() { _ = f.Close() }()
+	return scanEventsFrom(ctx, path, f, fromOffset, limits)
+}
+
+func scanEventsFrom(ctx context.Context, path string, f io.ReadSeeker, fromOffset int64, limits ScanLimits) ([]Event, int64, ReadDiagnostics, error) {
 	if osFile, ok := f.(*os.File); ok {
 		if err := filecheck.Check(ctx, path, osFile); err != nil {
-			_ = f.Close()
 			return nil, 0, ReadDiagnostics{}, err
 		}
 	}
-	defer func() { _ = f.Close() }()
 	if fromOffset > 0 {
 		if _, err := f.Seek(fromOffset, io.SeekStart); err != nil {
 			return nil, 0, ReadDiagnostics{}, fmt.Errorf("delegatestore: seek %s: %w", path, err)
@@ -317,7 +652,7 @@ func ScanEventsFrom(ctx context.Context, path string, fromOffset int64, limits S
 	}
 
 	// No internal Fold call here — independently true for a delta too:
-	// this function's two callers each own folding at whatever point makes
+	// callers each own folding at whatever point makes
 	// sense for them instead. extendHistoricalDelegateFold
 	// (a fromOffset > 0 delta, or the first fromOffset-0 call for a path)
 	// already validates sequence continuity and folds each event itself via

@@ -9,12 +9,129 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 )
+
+// Serial: TotalAlloc includes the whole process. Draining queued updates
+// must not copy the remaining packets at every acknowledgement.
+func TestFoldFamilyFileDeliveries(t *testing.T) {
+	ack := func(id, delivery string) Event {
+		return Event{Kind: EventDelegateDeliveryAcknowledged, DelegateID: id,
+			DeliveryAcknowledged: &DeliveryAcknowledged{DeliveryID: delivery}}
+	}
+	complete := func(id string, seq uint64) Event {
+		return Event{Kind: EventDelegateSubtreeStopCompleted, DelegateID: id,
+			SubtreeStopCompleted: &SubtreeStopCompleted{RequestSeq: seq}}
+	}
+	check := func(t *testing.T, valid bool, prefix []Event, rest ...Event) {
+		t.Helper()
+		events := slices.Concat(prefix, rest, []Event{createdEvent("late", "")})
+		for i := range events {
+			events[i].Seq = uint64(i + 1)
+		}
+		var body bytes.Buffer
+		enc := json.NewEncoder(&body)
+		if err := enc.Encode(versionRecord{Version: CurrentVersion}); err != nil {
+			t.Fatal(err)
+		}
+		if err := enc.Encode(batchRecord{Events: events}); err != nil {
+			t.Fatal(err)
+		}
+		path := writeJournal(t, body.String())
+		if _, err := ReadEvents(path); (err == nil) != valid {
+			t.Fatalf("ordinary fold: valid=%t, err=%v", valid, err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		state, diag, err := FoldFamilyFile(t.Context(), f, 64<<20, 8192)
+		runtime.ReadMemStats(&after)
+		if closeErr := f.Close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		if (err == nil) != valid || diag.TornTail || (state["late"] != nil) != valid || !valid && state != nil {
+			t.Fatalf("family fold: valid=%t, claims=%d, diagnostics=%+v, err=%v", valid, len(state), diag, err)
+		}
+		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 12<<20 {
+			t.Errorf("family read allocated %d bytes for %d events", allocated, len(events))
+		}
+	}
+	t.Run("drain", func(t *testing.T) {
+		events := []Event{createdEvent("worker", ""), startedEvent("worker", 1, TriggerInitial)}
+		for range 512 {
+			events = append(events, updatePostedEvent("worker", 1, "x"))
+		}
+		for i := range 512 {
+			events = append(events, ack("worker", UpdateDeliveryID("worker", uint64(i+3))))
+		}
+		check(t, true, events)
+	})
+	t.Run("stop with pending attention", func(t *testing.T) {
+		var events []Event
+		parent := ""
+		for i := range 192 {
+			id := fmt.Sprintf("d%d", i)
+			events = append(events, createdEvent(id, parent), attentionQueuedEvent(id, "row", true))
+			parent = id
+		}
+		for range 12 {
+			events = append(events, stopRequestedEvent("d0"), complete("d0", uint64(len(events)+1)))
+		}
+		check(t, true, events)
+		check(t, false, events, attentionQueuedEvent(parent, "", true))
+	})
+	t.Run("attention targets", func(t *testing.T) {
+		events := []Event{createdEvent("owner", "")}
+		check(t, false, events, attentionQueuedEvent("missing", "row", true))
+		check(t, false, events, attentionResolvedEvent("missing", "row"))
+		check(t, false, events, attentionResolvedEvent("owner", ""))
+		check(t, true, events, attentionResolvedEvent("owner", "row"))
+	})
+	t.Run("parallel prepared results", func(t *testing.T) {
+		packet := reportedPacket("done")
+		packet.StructuredResult = json.RawMessage(`"` + strings.Repeat("s", MaxTerminalStructuredResultBytes-2) + `"`)
+		var events []Event
+		for i := range 8 {
+			id := fmt.Sprintf("d%d", i)
+			events = append(events, createdEvent(id, ""), startedEvent(id, 1, TriggerInitial), preparedEvent(id, 1, packet))
+		}
+		check(t, true, events)
+	})
+	t.Run("prepared warnings", func(t *testing.T) {
+		packet := reportedPacket("done")
+		packet.Warnings = make([]string, 1<<18)
+		check(t, true, []Event{createdEvent("sender", ""), startedEvent("sender", 1, TriggerInitial), preparedEvent("sender", 1, packet)})
+	})
+	packet := reportedPacket("done")
+	stopping := []Event{
+		createdEvent("owner", ""), createdEvent("child", "owner"),
+		startedEvent("owner", 1, TriggerInitial), updatePostedEvent("owner", 1, "x"),
+		finishedEvent("owner", 1, OutcomeCompleted, DispositionReported, "owner/delivery/1", &packet),
+		startedEvent("child", 1, TriggerInitial), updatePostedEvent("child", 1, "y"),
+		finishedEvent("child", 1, OutcomeCompleted, DispositionReported, "child/delivery/1", &packet),
+		stopRequestedEvent("owner"), createdEvent("new", "owner"),
+		startedEvent("new", 1, TriggerInitial), updatePostedEvent("new", 1, "z"),
+	}
+	// A covered child may complete the request. The new run is outside that
+	// request, but its delivery is still owned by the stopped parent.
+	completed := slices.Concat(stopping, []Event{complete("child", 9)})
+	check(t, true, completed, ack("owner", UpdateDeliveryID("owner", 4)), ack("owner", "owner/delivery/1"),
+		updatePostedEvent("new", 1, "next"), ack("new", UpdateDeliveryID("new", 16)))
+	check(t, false, completed, ack("owner", "owner/delivery/1"))
+	check(t, false, completed, ack("child", UpdateDeliveryID("child", 7)))
+	check(t, false, completed, ack("new", UpdateDeliveryID("new", 12)))
+	check(t, false, stopping, stopRequestedEvent("child"))
+	check(t, false, stopping, complete("new", 9))
+}
 
 func TestReadEventsMissingFileDoesNotCreate(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing", "delegates.jsonl")

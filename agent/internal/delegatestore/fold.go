@@ -28,19 +28,26 @@ var (
 func Fold(events []Event) (State, error) {
 	state := make(State)
 	for i, event := range events {
-		if event.Seq != uint64(i+1) {
-			return nil, fmt.Errorf("delegate event sequence %d, want %d", event.Seq, i+1)
-		}
-		if err := validateEventEnvelope(event); err != nil {
-			return nil, fmt.Errorf("delegate event %d: %w", event.Seq, err)
-		}
-		// This state is unpublished; any failure discards it instead of rolling
-		// back a transaction by cloning every aggregate for every event.
-		if err := applyWithProjectionRevisions(state, event); err != nil {
-			return nil, fmt.Errorf("delegate event %d: %w", event.Seq, err)
+		if err := foldEvent(state, event, i+1, applyWithProjectionRevisions); err != nil {
+			return nil, err
 		}
 	}
 	return state, nil
+}
+
+// The state is unpublished; any failure discards it instead of rolling
+// back a transaction by cloning every aggregate for every event.
+func foldEvent(state State, event Event, want int, apply func(State, Event) error) error {
+	if event.Seq != uint64(want) {
+		return fmt.Errorf("delegate event sequence %d, want %d", event.Seq, want)
+	}
+	if err := validateEventEnvelope(event); err != nil {
+		return fmt.Errorf("delegate event %d: %w", event.Seq, err)
+	}
+	if err := apply(state, event); err != nil {
+		return fmt.Errorf("delegate event %d: %w", event.Seq, err)
+	}
+	return nil
 }
 
 func Apply(state State, event Event) error {
@@ -537,6 +544,18 @@ func applyRunFinished(state State, event Event) error {
 }
 
 func applyResumabilityClosed(state State, event Event) error {
+	if err := closeResumability(state, event); err != nil {
+		return err
+	}
+	for id := range state {
+		if isDelegateOrDescendant(state, id, event.DelegateID) {
+			recomputeNeedsAttention(state, id)
+		}
+	}
+	return nil
+}
+
+func closeResumability(state State, event Event) error {
 	aggregate, err := requireAggregate(state, event.DelegateID)
 	if err != nil {
 		return err
@@ -552,15 +571,14 @@ func applyResumabilityClosed(state State, event Event) error {
 	if aggregate.Phase == PhaseIdle {
 		aggregate.Phase = PhaseClosed
 	}
-	for id := range state {
-		if isDelegateOrDescendant(state, id, event.DelegateID) {
-			recomputeNeedsAttention(state, id)
-		}
-	}
 	return nil
 }
 
 func applySubtreeStopRequested(state State, event Event) error {
+	return requestSubtreeStop(state, event, touchedDelegates(state, event))
+}
+
+func requestSubtreeStop(state State, event Event, members []string) error {
 	if event.Seq == 0 {
 		return errors.New("delegate subtree stop request sequence is zero")
 	}
@@ -571,18 +589,13 @@ func applySubtreeStopRequested(state State, event Event) error {
 	if _, err := requireAggregate(state, payload.TargetDelegateID); err != nil {
 		return err
 	}
-	for id, aggregate := range state {
-		if aggregate == nil {
-			continue
-		}
-		if aggregate.PendingStopSeq != 0 && isDelegateOrDescendant(state, id, payload.TargetDelegateID) {
-			return fmt.Errorf("pending subtree stop %d already exists", aggregate.PendingStopSeq)
+	for _, id := range members {
+		if seq := state[id].PendingStopSeq; seq != 0 {
+			return fmt.Errorf("pending subtree stop %d already exists", seq)
 		}
 	}
-	for id, aggregate := range state {
-		if !isDelegateOrDescendant(state, id, payload.TargetDelegateID) {
-			continue
-		}
+	for _, id := range members {
+		aggregate := state[id]
 		aggregate.PendingStopSeq = event.Seq
 		aggregate.PendingStopAt = event.TS
 		if appwire.DelegateLifecycle().CanTransition(string(aggregate.Phase), string(PhaseStopping)) ||
@@ -705,19 +718,26 @@ func applyAttentionHoldReleased(state State, event Event) error {
 	return nil
 }
 
+func requireAttentionTarget(state State, event Event) (*Aggregate, error) {
+	if event.Kind == EventDelegateAttentionQueued && event.AttentionQueued.AttentionID == "" {
+		return nil, fmt.Errorf("delegate %q attention queue id is empty", event.DelegateID)
+	}
+	if event.Kind == EventDelegateAttentionResolved && event.AttentionResolved.AttentionID == "" {
+		return nil, fmt.Errorf("delegate %q attention resolution id is empty", event.DelegateID)
+	}
+	return requireAggregate(state, event.DelegateID)
+}
+
 // applyAttentionQueued adds or updates one pending attention row. The row's
 // identity keys it: queuing an existing id marks it committed, but never
 // duplicates it. A committed row is a fresh wake, which is newer evidence than
 // every stop that quieted a row, so it clears the delegate's holds.
 func applyAttentionQueued(state State, event Event) error {
-	payload := event.AttentionQueued
-	if payload.AttentionID == "" {
-		return fmt.Errorf("delegate %q attention queue id is empty", event.DelegateID)
-	}
-	aggregate, err := requireAggregate(state, event.DelegateID)
+	aggregate, err := requireAttentionTarget(state, event)
 	if err != nil {
 		return err
 	}
+	payload := event.AttentionQueued
 	if row := pendingAttentionRow(aggregate, payload.AttentionID); row != nil {
 		row.Committed = row.Committed || payload.Committed
 	} else {
@@ -805,14 +825,11 @@ func releaseAttentionHoldsThrough(aggregate *Aggregate, through uint64) {
 // no-op: the durable transcript resolution and the queue removal can land in
 // separate batches, and replay must fold both the same way.
 func applyAttentionResolved(state State, event Event) error {
-	payload := event.AttentionResolved
-	if payload.AttentionID == "" {
-		return fmt.Errorf("delegate %q attention resolution id is empty", event.DelegateID)
-	}
-	if _, err := requireAggregate(state, event.DelegateID); err != nil {
+	aggregate, err := requireAttentionTarget(state, event)
+	if err != nil {
 		return err
 	}
-	aggregate := state[event.DelegateID]
+	payload := event.AttentionResolved
 	removePendingAttention(aggregate, payload.AttentionID)
 	if aggregate.ResolvedAttention == nil {
 		aggregate.ResolvedAttention = make(map[string]struct{})
