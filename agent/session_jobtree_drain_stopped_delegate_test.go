@@ -1028,11 +1028,10 @@ func seedForwardedChildPending(t *testing.T, jm *jobManager, jobID, childSession
 
 func forwardedPendingNotifyState(t *testing.T, jm *jobManager, jobID string) jobstore.NotifyState {
 	t.Helper()
-	recs, err := jm.store.Load()
+	rec, err := jm.loadStoredJob(jobID)
 	if err != nil {
 		t.Fatalf("load job store: %v", err)
 	}
-	rec := recs[jobID]
 	if rec == nil {
 		t.Fatalf("job %s is not in the store", jobID)
 	}

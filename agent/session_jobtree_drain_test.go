@@ -643,11 +643,10 @@ func TestDrainSettlesAlreadyInjectedDurablePending(t *testing.T) {
 
 func requireNotificationState(t *testing.T, jm *jobManager, jobID string, want jobstore.NotifyState) {
 	t.Helper()
-	records, err := jm.store.Load()
+	record, err := jm.loadStoredJob(jobID)
 	if err != nil {
 		t.Fatalf("load records: %v", err)
 	}
-	record := records[jobID]
 	if record == nil || record.NotifyState != want {
 		t.Fatalf("record %s notification state = %v, want %v", jobID, record, want)
 	}
@@ -877,13 +876,11 @@ func TestDrainJobTreeWaitsForForegroundPromotedShell(t *testing.T) {
 	if shell.JobID == "" || shell.Status != string(jobstore.StatusRunning) || shell.Reason != "foreground_timeout" {
 		t.Fatalf("runShell result = %+v, want durable running foreground_timeout job", shell)
 	}
-	sess.jobManager.mu.Lock()
-	live := sess.jobManager.running[shell.JobID]
-	sess.jobManager.mu.Unlock()
-	if live == nil {
+	live, ok := sess.jobManager.observeRunningJob(shell.JobID, "")
+	if !ok {
 		t.Fatalf("promoted shell %s missing from live jobs", shell.JobID)
 	}
-	if !live.rec.Background {
+	if !live.Background {
 		t.Fatal("foreground-promoted shell live record has Background=false; promotion must record that the command now runs in the background")
 	}
 	if n, err := sess.jobManager.outstandingDrainJobCount(); err != nil || n != 1 {
@@ -935,14 +932,8 @@ func TestDrainDoesNotExcuseFiredReadinessWatch(t *testing.T) {
 		waitForShellDone(t, sess.jobManager, started.JobID)
 	})
 	testwait.Until(t, "READY output", func() bool {
-		sess.jobManager.mu.Lock()
-		defer sess.jobManager.mu.Unlock()
-		run := sess.jobManager.running[started.JobID]
-		if run == nil || run.output == nil {
-			return false
-		}
-		data, _, _, err := run.output.Tail(job.MaxOutputRetentionBytes)
-		return err == nil && strings.Contains(string(data), "READY")
+		data, _, _, err := sess.jobManager.readOutput(started.JobID, job.MaxOutputRetentionBytes)
+		return err == nil && strings.Contains(data, "READY")
 	})
 	watch := sess.reg.ExecuteCall(context.Background(), sess.env, llm.ToolCallData{
 		ID: "watch", Name: "job_watch", Arguments: json.RawMessage(`{"operation":"create","source":"` + started.JobID + `","output_match":"READY"}`),
@@ -950,15 +941,13 @@ func TestDrainDoesNotExcuseFiredReadinessWatch(t *testing.T) {
 	if watch.IsError {
 		t.Fatalf("watch: %s", watch.Output)
 	}
-	sess.jobManager.mu.Lock()
 	var fired, live bool
-	for key, cfg := range sess.jobManager.watches {
-		if key.Target == started.JobID {
+	for _, watch := range sess.jobManager.watchStatusSnapshots() {
+		if watch.cfg.Target == started.JobID {
 			live = true
-			fired = cfg.accounting.Deliveries() > 0 && cfg.accounting.Matches() > 0
+			fired = watch.cfg.Accounting.Deliveries() > 0 && watch.cfg.Accounting.Matches() > 0
 		}
 	}
-	sess.jobManager.mu.Unlock()
 	if !fired || !live {
 		t.Fatalf("attach lifecycle did not fire and retain watch: fired=%v live=%v", fired, live)
 	}

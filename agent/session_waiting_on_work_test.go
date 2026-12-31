@@ -219,7 +219,7 @@ func TestSessionHasWakeableWorkTimerHandoff(t *testing.T) {
 	jm.mu.Lock()
 	inFlight := jm.noticesInFlight
 	jm.mu.Unlock()
-	if inFlight != 0 || jm.hasNoticeEmissionInFlight() || jm.hasArmedWatch() {
+	if inFlight != 0 || jm.hasArmedWatch() {
 		t.Fatal("spent timer must have no remaining producer signal")
 	}
 	if !observed || s.peekNotifications() != 1 || !s.hasWakeableWork() {
@@ -264,8 +264,8 @@ func TestSessionHasWakeableWorkEventWatchHandoff(t *testing.T) {
 		jm.mu.Lock()
 		inFlight := jm.noticesInFlight
 		jm.mu.Unlock()
-		if inFlight != 0 || jm.hasNoticeEmissionInFlight() {
-			t.Fatal("handed-off event watch must leave no producer signal in flight")
+		if inFlight != 0 {
+			t.Fatal("handed-off event watch must leave no notice emission in flight")
 		}
 		if observed != wantQueued || root.peekNotifications() != wantQueued || !root.hasWakeableWork() {
 			t.Fatalf("handoff = observed:%d queued:%d wakeable:%t, want %d queued notifications", observed, root.peekNotifications(), root.hasWakeableWork(), wantQueued)
@@ -328,7 +328,7 @@ func TestSessionHasWakeableWorkJobFinalizationHandoff(t *testing.T) {
 	jm.mu.Lock()
 	inFlight := jm.noticesInFlight
 	jm.mu.Unlock()
-	if inFlight != 0 || jm.hasNoticeEmissionInFlight() || jm.hasLiveRuns() {
+	if inFlight != 0 || jm.hasLiveRuns() {
 		t.Fatal("finalized job must have no remaining producer signal")
 	}
 	if !pendingObserved || !enqueueObserved || s.peekNotifications() != 1 || !s.hasWakeableWork() {

@@ -116,7 +116,7 @@ func TestDrainTreeHasOutstandingWorkReturnsChildStoreFault(t *testing.T) {
 	t.Parallel()
 	root := newSession(t)
 	child := addDrainChild(t, root)
-	if err := child.jobManager.store.Close(); err != nil {
+	if err := child.jobManager.closeStoreOnly(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -144,7 +144,7 @@ func TestDrainJobTreeReturnsStoreFault(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := newSession(t)
-			if err := s.jobManager.store.Close(); err != nil {
+			if err := s.jobManager.closeStoreOnly(); err != nil {
 				t.Fatal(err)
 			}
 			result, err := tc.drain(t, s)
