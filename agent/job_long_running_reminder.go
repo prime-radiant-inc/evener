@@ -10,17 +10,17 @@ import (
 )
 
 // reminderRunLocked borrows live state only while the caller holds jm.mu.
-func (jm *jobManager) reminderRunLocked(run *runningJob) job.ReminderRun {
+func (jm *jobManager) reminderRunLocked(run *job.Run) job.ReminderRun {
 	if run == nil {
 		return job.ReminderRun{}
 	}
 	return job.ReminderRun{
-		Record:        run.rec,
-		State:         &run.reminders,
+		Record:        run.Rec,
+		State:         &run.Reminders,
 		SessionID:     jm.sessionID,
 		Hold:          jm.goalHold,
-		Terminal:      run.terminal != nil,
-		Transitioning: run.isTransitioningLocked(),
+		Terminal:      run.Terminal != nil,
+		Transitioning: run.IsTransitioningLocked(),
 	}
 }
 
@@ -57,7 +57,7 @@ func (jm *jobManager) reconcileLongRunningTimerLocked(now time.Time) {
 		return
 	}
 	var earliest time.Time
-	for _, run := range jm.running {
+	for _, run := range jm.runs.List() {
 		earliest = jm.reminderRunLocked(run).Earliest(earliest)
 	}
 	if earliest.IsZero() {
@@ -107,14 +107,14 @@ func (jm *jobManager) fireLongRunningReminder() {
 	var finalJobIDs []string
 	var goalHoldJobIDs map[string]bool
 	var stillSilent map[string]delivery.SilentReminderSnapshot
-	for _, run := range jm.running {
+	for _, run := range jm.runs.List() {
 		decision := jm.reminderRunLocked(run).Fire(now)
 		if decision.StillSilent {
 			if stillSilent == nil {
 				stillSilent = make(map[string]delivery.SilentReminderSnapshot)
 			}
-			stillSilent[run.rec.JobID] = delivery.SilentReminderSnapshot{
-				Rec:      run.rec.Clone(),
+			stillSilent[run.Rec.JobID] = delivery.SilentReminderSnapshot{
+				Rec:      run.Rec.Clone(),
 				Final:    decision.Final,
 				GoalHold: decision.GoalHold,
 			}
@@ -122,15 +122,15 @@ func (jm *jobManager) fireLongRunningReminder() {
 		if !decision.Fired {
 			continue
 		}
-		due = append(due, run.rec.Clone())
+		due = append(due, run.Rec.Clone())
 		if decision.GoalHold {
 			if goalHoldJobIDs == nil {
 				goalHoldJobIDs = make(map[string]bool)
 			}
-			goalHoldJobIDs[run.rec.JobID] = true
+			goalHoldJobIDs[run.Rec.JobID] = true
 		}
 		if decision.Final {
-			finalJobIDs = append(finalJobIDs, run.rec.JobID)
+			finalJobIDs = append(finalJobIDs, run.Rec.JobID)
 		}
 	}
 	jm.stopLongRunningReminderLocked()
@@ -160,7 +160,7 @@ func (jm *jobManager) refreshLongRunningReminder(n delivery.JobNotification) (de
 	var finalJobIDs []string
 	var goalHoldJobIDs map[string]bool
 	for id, snap := range n.LongRunningReminder.Listed {
-		run := jm.running[id]
+		run, _ := jm.runs.Get(id)
 		keep, final := jm.reminderRunLocked(run).Revalidate(snap)
 		if !keep {
 			continue
@@ -171,7 +171,7 @@ func (jm *jobManager) refreshLongRunningReminder(n delivery.JobNotification) (de
 			}
 			goalHoldJobIDs[id] = true
 		}
-		jobs = append(jobs, run.rec.Clone())
+		jobs = append(jobs, run.Rec.Clone())
 		if final {
 			finalJobIDs = append(finalJobIDs, id)
 		}

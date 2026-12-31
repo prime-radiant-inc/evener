@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
@@ -121,7 +122,8 @@ func (jm *jobManager) validateWatchRequest(a watch.Request, key watchKey) (resul
 // a detached one, and runs the level-trigger attach scan. It takes jm.mu itself.
 func (jm *jobManager) installWatch(a watch.Request, key watchKey, cfg *watchConfig, hooks watchConfigureHooks) (watch.Result, error) {
 	jm.mu.Lock()
-	if !watch.IsSessionTarget(key.Target) && !isWatchableConcreteJobLocked(jm.running[key.Target]) {
+	run, _ := jm.runs.Get(key.Target)
+	if !watch.IsSessionTarget(key.Target) && !isWatchableConcreteJobLocked(run) {
 		jm.mu.Unlock()
 		if hooks.beforeTargetRevalidate != nil {
 			hooks.beforeTargetRevalidate(key.Target)
@@ -133,7 +135,8 @@ func (jm *jobManager) installWatch(a watch.Request, key watchKey, cfg *watchConf
 			return watch.Result{}, err
 		}
 		jm.mu.Lock()
-		if !isWatchableConcreteJobLocked(jm.running[key.Target]) {
+		run, _ = jm.runs.Get(key.Target)
+		if !isWatchableConcreteJobLocked(run) {
 			jm.mu.Unlock()
 			return watch.Result{}, watch.TargetNotFoundError(key.Target)
 		}
@@ -187,7 +190,8 @@ func (jm *jobManager) installWatch(a watch.Request, key watchKey, cfg *watchConf
 	jm.watches[key] = cfg
 	jm.holdRuntimeForTimerLocked(cfg)
 	result := watchResultFromConfig(cfg, false)
-	scanData, scan, prepErr := jm.prepareAttachScanLocked(cfg, jm.running[key.Target])
+	run, _ = jm.runs.Get(key.Target)
+	scanData, scan, prepErr := jm.prepareAttachScanLocked(cfg, run)
 	jm.mu.Unlock()
 	jm.startProgressTimer(key, cfg, stop)
 	result.Fired = jm.completeAttachScan(cfg, key.Target, scanData, scan, prepErr)
@@ -215,7 +219,8 @@ func (jm *jobManager) replaceWatch(key watchKey, existing, cfg *watchConfig) (wa
 	stop := cfg.initProgressStop()
 	jm.watches[key] = cfg
 	result := watchResultFromConfig(cfg, true)
-	scanData, scan, prepErr := jm.prepareAttachScanLocked(cfg, jm.running[key.Target])
+	run, _ := jm.runs.Get(key.Target)
+	scanData, scan, prepErr := jm.prepareAttachScanLocked(cfg, run)
 	jm.mu.Unlock()
 	jm.removeWatchSendTerminalSnapshots(dropped)
 	jm.forgetDetachedWatchSendConfigsIfEmpty(detachedCfgs)
@@ -286,16 +291,16 @@ func (jm *jobManager) validateWatchTarget(target string) error {
 	}
 
 	jm.mu.Lock()
-	run := jm.running[target]
+	run, _ := jm.runs.Get(target)
 	if isWatchableConcreteJobLocked(run) {
 		jm.mu.Unlock()
 		return nil
 	}
-	if run != nil && run.terminal != nil {
+	if run != nil && run.Terminal != nil {
 		jm.mu.Unlock()
-		return watch.TargetTerminalError(target, string(run.terminal.status))
+		return watch.TargetTerminalError(target, string(run.Terminal.Status))
 	}
-	if run != nil && run.finalize != nil {
+	if run != nil && run.Finalize != nil {
 		jm.mu.Unlock()
 		return watch.TargetTerminalError(target, "finalizing")
 	}
@@ -344,13 +349,13 @@ func (jm *jobManager) validateWatchTarget(target string) error {
 // readable. It mirrors validateWatchTarget's terminal detection but returns the
 // raw status for catch-up rather than a formatted error.
 //
-// A job that is mid-finalize (run.finalize != nil, run.terminal still nil) is
+// A job that is mid-finalize (run.Finalize != nil, run.Terminal still nil) is
 // deliberately NOT catch-up-eligible: its output is still settling and its store
 // status is still running, so it falls through to terminal=false and the caller
 // returns the transient target_terminal "finalizing" error — the model can retry
 // once finalize completes. Only a job whose runtime terminal frame is set
-// (run.terminal != nil) or whose store record is terminal (rec.Status.IsTerminal,
-// the common post-finalize case after the job is removed from jm.running) is
+// (run.Terminal != nil) or whose store record is terminal (rec.Status.IsTerminal,
+// the common post-finalize case after the job is removed from jm.runs) is
 // catch-up-eligible, because only then is the retained output final.
 //
 // A nested-session-owned target is NOT catch-up-eligible regardless of its
@@ -364,11 +369,11 @@ func (jm *jobManager) terminalWatchTargetStatus(target string) (status jobstore.
 		return "", "", false, nil
 	}
 	jm.mu.Lock()
-	run := jm.running[target]
-	if run != nil && run.terminal != nil {
-		s := run.terminal.status
+	run, _ := jm.runs.Get(target)
+	if run != nil && run.Terminal != nil {
+		s := run.Terminal.Status
 		jm.mu.Unlock()
-		return s, run.terminal.reason, true, nil
+		return s, run.Terminal.Reason, true, nil
 	}
 	if run != nil {
 		// Running or finalizing: not catch-up-eligible (see doc comment).
@@ -395,8 +400,8 @@ func (jm *jobManager) terminalWatchTargetStatus(target string) (status jobstore.
 	return "", "", false, nil
 }
 
-func isWatchableConcreteJobLocked(run *runningJob) bool {
-	return run != nil && run.terminal == nil && run.finalize == nil
+func isWatchableConcreteJobLocked(run *job.Run) bool {
+	return run != nil && run.Terminal == nil && run.Finalize == nil
 }
 
 func newWatchConfig(a watch.Request, createdAt time.Time, slot string) (*watchConfig, error) {

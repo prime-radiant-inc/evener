@@ -136,19 +136,20 @@ func (jm *jobManager) outstandingDrainJobIDsByBackground() (all, background []st
 		parentDelegateID = jm.parentDelegateID
 	}
 	drain, err := job.LoadDrain(jm.store, jm.sessionID, parentDelegateID, func(id string) bool {
-		_, running := jm.running[id]
+		_, running := jm.runs.Get(id)
 		return running
 	})
 	if err != nil {
 		jm.mu.Unlock()
 		return nil, nil, err
 	}
-	for id, run := range jm.running {
+	for _, run := range jm.runs.List() {
+		id := run.Rec.JobID
 		var terminalGen *string
-		if run.terminal != nil {
-			terminalGen = &run.terminal.generation
+		if run.Terminal != nil {
+			terminalGen = &run.Terminal.Generation
 		}
-		drain.AddRunning(id, run.rec, run.stopStatus, terminalGen)
+		drain.AddRunning(id, run.Rec, run.StopStatus, terminalGen)
 	}
 	ids, background, finalizing := drain.Outstanding()
 	jm.mu.Unlock()
@@ -168,8 +169,8 @@ func (jm *jobManager) outstandingDrainJobIDsByBackground() (all, background []st
 func (jm *jobManager) hasRunningDrainJob() bool {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	for _, run := range jm.running {
-		if job.OwnedShell(run.rec, jm.sessionID) {
+	for _, run := range jm.runs.List() {
+		if job.OwnedShell(run.Rec, jm.sessionID) {
 			return true
 		}
 	}
@@ -190,12 +191,12 @@ func (jm *jobManager) runningOwnedShellJobs() (int, time.Time) {
 	defer jm.mu.Unlock()
 	count := 0
 	var oldest time.Time
-	for _, run := range jm.running {
-		if !job.OwnedShell(run.rec, jm.sessionID) {
+	for _, run := range jm.runs.List() {
+		if !job.OwnedShell(run.Rec, jm.sessionID) {
 			continue
 		}
 		count++
-		started := run.rec.StartedAt
+		started := run.Rec.StartedAt
 		if started.IsZero() {
 			continue
 		}
@@ -276,7 +277,7 @@ func (s *Session) treeHasOutstandingWork() (bool, error) {
 //
 // treeHasOutstandingWork runs BEFORE reading automatic delegate attention:
 // armFinalizedJob persists stable shell attention before deleting the job from
-// jm.running, so checking running/pending first and persisted attention second
+// jm.runs, so checking running/pending first and persisted attention second
 // closes the handoff window between them. Attention rows already presented in
 // the currently active turn's coverage are excluded because the model already
 // read them and finishAttentionTurn resolves them on turn exit.
@@ -550,17 +551,17 @@ func (jm *jobManager) describeUndisposedJobs(ids []string) string {
 	now := jm.clock.Now()
 	parts := make([]string, 0, len(ids))
 	for _, id := range ids {
-		run := jm.running[id]
-		if run == nil || run.rec == nil {
+		run, _ := jm.runs.Get(id)
+		if run == nil || run.Rec == nil {
 			parts = append(parts, id)
 			continue
 		}
-		quiet := now.Sub(run.rec.StartedAt)
-		if run.rec.LastActivity != nil {
-			quiet = now.Sub(*run.rec.LastActivity)
+		quiet := now.Sub(run.Rec.StartedAt)
+		if run.Rec.LastActivity != nil {
+			quiet = now.Sub(*run.Rec.LastActivity)
 		}
 		parts = append(parts, fmt.Sprintf("%s (%q, ran %s, quiet %s)",
-			id, run.rec.Command, now.Sub(run.rec.StartedAt).Round(time.Second), quiet.Round(time.Second)))
+			id, run.Rec.Command, now.Sub(run.Rec.StartedAt).Round(time.Second), quiet.Round(time.Second)))
 	}
 	return strings.Join(parts, ", ")
 }
@@ -573,7 +574,7 @@ func (jm *jobManager) describeUndisposedJobs(ids []string) string {
 //
 // The six live/deliverable components — any of them anywhere in the subtree
 // means NOT stalled — are:
-//   - a managed job still in some jm.running (hasRunningDrainJob): live work such
+//   - a managed job still in some jm.runs (hasRunningDrainJob): live work such
 //     as a long build produces no drain progress for minutes yet is not wedged;
 //   - a running or finalizing stable delegate: live work that no longer has a
 //     delegate JobRecord after the stable-resource cutover;
@@ -1618,7 +1619,7 @@ func (jm *jobManager) enqueueStrandedShellNotifications() error {
 		if rec.TerminalGen == "" || !job.PendingShell(rec, jm.sessionID) {
 			return false
 		}
-		_, running := jm.running[rec.JobID]
+		_, running := jm.runs.Get(rec.JobID)
 		return !running
 	})
 	if err != nil {

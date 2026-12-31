@@ -25,12 +25,12 @@ func (jm *jobManager) expireJobWatchesLocked(jobID string) ([]jobstore.Event, []
 	var registryEvents []jobstore.Event
 	var expired []expiredJobWatch
 
-	// The terminal job's record is still in jm.running here (the caller deletes it
+	// The terminal job's record is still in jm.runs here (the caller removes it
 	// after this returns), so its provenance is readable under the held lock
 	// without the store fallback jobProvenanceForWatch would otherwise need.
 	root := events.SessionEvent{SessionID: jm.sessionID}
-	if run := jm.running[jobID]; run != nil && run.rec != nil {
-		root.Provenance = provenance.Clone(run.rec.Provenance)
+	if run, _ := jm.runs.Get(jobID); run != nil && run.Rec != nil {
+		root.Provenance = provenance.Clone(run.Rec.Provenance)
 	}
 
 	for key, cfg := range jm.watches {
@@ -340,9 +340,9 @@ func watchGenerationsThatSpoke(stored []jobstore.Event) map[watchFrameOrigin]boo
 // end-notice text. The caller holds jm.mu and runs inside the finalize path,
 // before the run record is deleted, so the terminal is still reachable.
 func (jm *jobManager) terminalJobFactsLocked(jobID string) (status jobstore.Status, reason string, outputBytes int64) {
-	run := jm.running[jobID]
-	if run == nil || run.terminal == nil {
+	run, _ := jm.runs.Get(jobID)
+	if run == nil || run.Terminal == nil {
 		return "", "", 0
 	}
-	return run.terminal.status, run.terminal.reason, run.terminal.outputBytes
+	return run.Terminal.Status, run.Terminal.Reason, run.Terminal.OutputBytes
 }
