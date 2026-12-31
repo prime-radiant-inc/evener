@@ -99,7 +99,8 @@ func idleAttributes(f *os.File, refusal error) (map[string]string, error) {
 			continue
 		}
 		key := string(name)
-		if !strings.HasPrefix(key, "user.") && !(runtime.GOOS == "darwin" && key == idleProvenance) {
+		provenance := runtime.GOOS == "darwin" && key == idleProvenance
+		if !strings.HasPrefix(key, "user.") && !provenance {
 			return nil, fmt.Errorf("idle archive extended attributes: %w", refusal)
 		}
 		size, err := unix.Fgetxattr(fd, key, value[:])
