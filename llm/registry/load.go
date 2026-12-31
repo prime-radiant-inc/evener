@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -72,6 +73,135 @@ var loadEmbeddedCatalog = sync.OnceValues(func() (parsedCatalog, error) {
 var loadEmbeddedOverlay = sync.OnceValues(func() (*Layer, error) {
 	return ParseOverlay(EmbeddedOverlay())
 })
+
+const maxRuntimeCatalogCacheEntries = 8
+
+type runtimeCatalogEntry struct {
+	info      os.FileInfo
+	providers []Provider
+	curated   *Registry
+	lastUsed  uint64
+}
+
+var runtimeCatalogMemo = struct {
+	mu      sync.Mutex
+	seq     uint64
+	entries map[string]*runtimeCatalogEntry
+}{
+	entries: map[string]*runtimeCatalogEntry{},
+}
+
+var (
+	parseRuntimeCatalog = FromModelsDev
+	mergeRuntimeCatalog = mergeCurated
+)
+
+func runtimeCatalogKey(jsonPath string) string {
+	if abs, err := filepath.Abs(jsonPath); err == nil {
+		return abs
+	}
+	return filepath.Clean(jsonPath)
+}
+
+func sameRuntimeCatalogFile(cached, current os.FileInfo) bool {
+	return cached != nil &&
+		current != nil &&
+		cached.Size() == current.Size() &&
+		cached.Mode() == current.Mode() &&
+		cached.ModTime().Equal(current.ModTime()) &&
+		os.SameFile(cached, current)
+}
+
+func (e *runtimeCatalogEntry) matches(info os.FileInfo) bool {
+	return e != nil && sameRuntimeCatalogFile(e.info, info)
+}
+
+func lookupRuntimeCatalog(key string, info os.FileInfo) ([]Provider, *Registry, bool) {
+	runtimeCatalogMemo.mu.Lock()
+	defer runtimeCatalogMemo.mu.Unlock()
+	entry, ok := runtimeCatalogMemo.entries[key]
+	if !ok || !entry.matches(info) {
+		return nil, nil, false
+	}
+	runtimeCatalogMemo.seq++
+	entry.lastUsed = runtimeCatalogMemo.seq
+	return entry.providers, entry.curated, true
+}
+
+func storeRuntimeCatalog(key string, info os.FileInfo, providers []Provider, curated *Registry) {
+	runtimeCatalogMemo.mu.Lock()
+	defer runtimeCatalogMemo.mu.Unlock()
+	runtimeCatalogMemo.seq++
+	if existing, ok := runtimeCatalogMemo.entries[key]; ok && existing.matches(info) {
+		existing.lastUsed = runtimeCatalogMemo.seq
+		if existing.curated == nil && curated != nil {
+			existing.curated = curated
+		}
+		return
+	}
+	if len(runtimeCatalogMemo.entries) >= maxRuntimeCatalogCacheEntries {
+		var evictKey string
+		var evictSeq uint64
+		for k, e := range runtimeCatalogMemo.entries {
+			if k == key {
+				evictKey = k
+				break
+			}
+			if evictKey == "" || e.lastUsed < evictSeq {
+				evictKey = k
+				evictSeq = e.lastUsed
+			}
+		}
+		if evictKey != "" {
+			delete(runtimeCatalogMemo.entries, evictKey)
+		}
+	}
+	runtimeCatalogMemo.entries[key] = &runtimeCatalogEntry{
+		info:      info,
+		providers: providers,
+		curated:   curated,
+		lastUsed:  runtimeCatalogMemo.seq,
+	}
+}
+
+func evictRuntimeCatalog(key string) {
+	runtimeCatalogMemo.mu.Lock()
+	delete(runtimeCatalogMemo.entries, key)
+	runtimeCatalogMemo.mu.Unlock()
+}
+
+func readCacheMeta(stateRoot string) (string, Meta, bool) {
+	if stateRoot == "" {
+		return "", Meta{}, false
+	}
+	jsonPath, metaPath := cachePaths(stateRoot)
+	metaRaw, err := os.ReadFile(metaPath)
+	if err != nil {
+		return "", Meta{}, false
+	}
+	meta, err := ParseMeta(metaRaw)
+	if err != nil {
+		return "", Meta{}, false
+	}
+	return jsonPath, meta, true
+}
+
+func readRuntimeCatalogFile(jsonPath string) ([]byte, os.FileInfo, error) {
+	f, err := os.Open(jsonPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return nil, nil, err
+	}
+	return raw, info, nil
+}
 
 // loadEmbeddedCurated is mergeCurated over the embedded catalog and overlay.
 // Every load in the process shares its records, so nothing may write to one.
@@ -315,20 +445,41 @@ func Load(opts ...Option) (*Registry, error) {
 		}
 	}
 	r.catalogTag, r.catalogMeta = LayerSnapshot, meta
+	var cachedCurated *Registry
+	var cachedKey string
+	var cachedInfo os.FileInfo
 	if !o.noCache {
-		if cachedRaw, cachedMeta, ok := readCache(o.stateRoot); ok && cachedMeta.FetchedAt.After(meta.FetchedAt) {
-			candidate, err := FromModelsDev(cachedRaw)
-			if err != nil {
-				jsonPath, _ := cachePaths(o.stateRoot)
-				r.warnings = append(r.warnings, fmt.Sprintf("ignoring corrupt catalog cache %s: %v", jsonPath, err))
-			} else {
-				upstream = candidate
-				r.catalogTag, r.catalogMeta = LayerCache, cachedMeta
+		if jsonPath, cachedMeta, ok := readCacheMeta(o.stateRoot); ok && cachedMeta.FetchedAt.After(meta.FetchedAt) {
+			if info, statErr := os.Stat(jsonPath); statErr == nil {
+				key := runtimeCatalogKey(jsonPath)
+				if providers, curated, hit := lookupRuntimeCatalog(key, info); hit {
+					upstream = providers
+					cachedCurated = curated
+					cachedKey, cachedInfo = key, info
+					r.catalogTag, r.catalogMeta = LayerCache, cachedMeta
+				} else if cachedRaw, readInfo, readErr := readRuntimeCatalogFile(jsonPath); readErr == nil {
+					if providers, curated, hit := lookupRuntimeCatalog(key, readInfo); hit {
+						upstream = providers
+						cachedCurated = curated
+						cachedKey, cachedInfo = key, readInfo
+						r.catalogTag, r.catalogMeta = LayerCache, cachedMeta
+					} else if candidate, parseErr := parseRuntimeCatalog(cachedRaw); parseErr != nil {
+						evictRuntimeCatalog(key)
+						r.warnings = append(r.warnings, fmt.Sprintf("ignoring corrupt catalog cache %s: %v", jsonPath, parseErr))
+					} else {
+						upstream = candidate
+						cachedKey, cachedInfo = key, readInfo
+						r.catalogTag, r.catalogMeta = LayerCache, cachedMeta
+						storeRuntimeCatalog(key, readInfo, candidate, nil)
+					}
+				}
 			}
 		}
 	}
 	merge := loadEmbeddedCurated
-	if upstream != nil || o.snapshot != nil || o.overlay != nil {
+	if cachedCurated != nil && o.overlay == nil {
+		merge = func() (*Registry, error) { return cachedCurated, nil }
+	} else if upstream != nil || o.snapshot != nil || o.overlay != nil {
 		switch {
 		case upstream != nil:
 		case o.snapshot != nil:
@@ -351,7 +502,13 @@ func Load(opts ...Option) (*Registry, error) {
 		if err != nil {
 			return nil, err
 		}
-		merge = func() (*Registry, error) { return mergeCurated(upstream, r.catalogTag, ov) }
+		merge = func() (*Registry, error) {
+			merged, err := mergeRuntimeCatalog(upstream, r.catalogTag, ov)
+			if err == nil && r.catalogTag == LayerCache && o.overlay == nil && cachedKey != "" && cachedInfo != nil {
+				storeRuntimeCatalog(cachedKey, cachedInfo, upstream, merged)
+			}
+			return merged, err
+		}
 	}
 
 	user, note, err := r.loadUserLayer(o)

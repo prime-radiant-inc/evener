@@ -60,6 +60,51 @@ type codeAgentHost interface {
 	TeardownCell(ctx context.Context, cellID string) []string
 }
 
+var probeCodeWorkerHost = func() sandbox.HostFacts {
+	// The wrapper needs only the backend's facts, so the probe
+	// runs without resolving the login shell's PATH.
+	return sandbox.RealProber{}.Probe()
+}
+
+// codeWorkerFactsFromPolicy extracts the minimal HostFacts required by
+// sandbox.NewCodeWorkerWrapper from an already-resolved enforcing policy,
+// avoiding a duplicate RealProber.Probe() during session startup.
+func codeWorkerFactsFromPolicy(rp *sandbox.ResolvedPolicy) (sandbox.HostFacts, bool) {
+	if rp == nil || !rp.Enforced() {
+		return sandbox.HostFacts{}, false
+	}
+	switch rp.Backend {
+	case sandbox.BackendBwrap:
+		if bin := rp.HostBinaryPath(); bin != "" {
+			return sandbox.HostFacts{
+				OS:           "linux",
+				BwrapPath:    bin,
+				BwrapCapable: true,
+			}, true
+		}
+	case sandbox.BackendSeatbelt:
+		if bin := rp.HostBinaryPath(); bin != "" {
+			return sandbox.HostFacts{
+				OS:              "darwin",
+				SandboxExecPath: bin,
+			}, true
+		}
+	}
+	return sandbox.HostFacts{}, false
+}
+
+func resolveCodeWorkerHostFacts(cfg SessionConfig, env execenv.ExecutionEnvironment) sandbox.HostFacts {
+	if cfg.testOnly.sandboxProber != nil {
+		return cfg.testOnly.sandboxProber.Probe()
+	}
+	if le, ok := env.(*execenv.LocalExecutionEnvironment); ok {
+		if facts, ok := codeWorkerFactsFromPolicy(le.Sandbox); ok {
+			return facts
+		}
+	}
+	return probeCodeWorkerHost()
+}
+
 // resolveCodeWorkerPool resolves the shared root-tree code worker pool for a
 // session and reports whether this session owns pool-wide teardown.
 //
@@ -81,14 +126,7 @@ func resolveCodeWorkerPool(cfg SessionConfig, env execenv.ExecutionEnvironment) 
 		if pipeExec, ok := env.(execenv.PipeArgvExecutor); ok {
 			exePath := strings.TrimSpace(cfg.CodeWorkerCommand[0])
 			if exePath != "" {
-				var facts sandbox.HostFacts
-				if cfg.testOnly.sandboxProber != nil {
-					facts = cfg.testOnly.sandboxProber.Probe()
-				} else {
-					// The wrapper needs only the backend's facts, so the probe
-					// runs without resolving the login shell's PATH.
-					facts = sandbox.RealProber{}.Probe()
-				}
+				facts := resolveCodeWorkerHostFacts(cfg, env)
 				wrapper, err := sandbox.NewCodeWorkerWrapper(facts, exePath)
 				if err == nil {
 					argv := append([]string(nil), cfg.CodeWorkerCommand...)
