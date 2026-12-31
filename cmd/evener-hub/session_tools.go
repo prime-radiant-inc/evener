@@ -505,6 +505,10 @@ func (o *sessionOperations) Invoke(ctx context.Context, caller appwire.ManagerVi
 		response.Message = &message
 		return response, nil
 	}
+	if request.Projects != nil {
+		// Only another hub on this hub's bridge is answered a roster.
+		return response, appwire.InvalidRequest("a project roster is answered over an identified hub bridge")
+	}
 	if request.Spawn != nil {
 		created, err := o.spawnSession(ctx, caller, *request.Spawn)
 		if err != nil {

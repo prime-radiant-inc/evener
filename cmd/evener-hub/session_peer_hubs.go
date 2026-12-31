@@ -352,6 +352,19 @@ func (o *sessionOperations) answerHub(ctx context.Context, source string, reques
 			return appwire.SessionOperationResponse{}, err
 		}
 		response.Peers = &page
+	case request.Projects != nil:
+		// The roster is answered to another hub on this hub's bridge alone.
+		if hostRoutingOrigin(ctx) != hostRoutingOriginBridge {
+			return response, appwire.InvalidRequest("a project roster is answered over an identified hub bridge")
+		}
+		if !validPeerHubID(request.Projects.Source) {
+			return response, appwire.InvalidParams("a project roster between hubs names the hub it asks")
+		}
+		roster, err := o.projectRoster(ctx, *request.Projects)
+		if err != nil {
+			return appwire.SessionOperationResponse{}, err
+		}
+		response.Projects = &roster
 	case request.Message != nil:
 		m := *request.Message
 		if m.From == nil {

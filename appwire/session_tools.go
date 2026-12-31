@@ -122,6 +122,7 @@ type SessionOperationRequest struct {
 	Peers     *SessionPeersRequest    `json:"peers,omitempty"`
 	Message   *SessionMessageRequest  `json:"message,omitempty"`
 	Spawn     *SessionSpawnRequest    `json:"spawn,omitempty"`
+	Projects  *ProjectRosterParams    `json:"projects,omitempty"`
 }
 
 // SessionSpawnRequest starts an independent top-level session from a task.
@@ -152,7 +153,7 @@ func (r SessionOperationRequest) Validate() error {
 		return InvalidParams("actor metadata is not a tool argument")
 	}
 	count := 0
-	for _, present := range []bool{r.Discover != nil, r.Read != nil, r.Turns != nil, r.Fetch != nil, r.Activity != nil, r.Tasks != nil, r.Job != nil, r.JobOutput != nil, r.Models != nil, r.Create != nil, r.Start != nil, r.Queue != nil, r.Steer != nil, r.Control != nil, r.Stop != nil, r.Schedule != nil, r.Peers != nil, r.Message != nil, r.Spawn != nil} {
+	for _, present := range []bool{r.Discover != nil, r.Read != nil, r.Turns != nil, r.Fetch != nil, r.Activity != nil, r.Tasks != nil, r.Job != nil, r.JobOutput != nil, r.Models != nil, r.Create != nil, r.Start != nil, r.Queue != nil, r.Steer != nil, r.Control != nil, r.Stop != nil, r.Schedule != nil, r.Peers != nil, r.Message != nil, r.Spawn != nil, r.Projects != nil} {
 		if present {
 			count++
 		}
@@ -326,7 +327,36 @@ type SessionOperationResponse struct {
 	Schedule  *ScheduleResponse               `json:"schedule,omitempty"`
 	Peers     *SessionPeersResponse           `json:"peers,omitempty"`
 	Message   *SessionMessageResponse         `json:"message,omitempty"`
+	Projects  *ProjectRosterResponse          `json:"projects,omitempty"`
 	FollowUps []SessionStatusFollowUp         `json:"followUps,omitempty"`
+}
+
+// ProjectRosterParams asks a hub for its own projects and running sessions.
+// Source is what the asking hub calls the answering one, as on a peers
+// listing, so session refs arrive under it; Cursor resumes the sessions
+// after a page.
+type ProjectRosterParams struct {
+	Source string `json:"source,omitempty"`
+	Cursor string `json:"cursor,omitempty"`
+}
+
+// ProjectRosterProject is one project of the answering hub, a member of its
+// repository index: the source names which of that hub's sources owns the
+// project, empty for its own sessions.
+type ProjectRosterProject struct {
+	Key        string `json:"key"`
+	Source     string `json:"source,omitempty"`
+	WorkingDir string `json:"workingDir,omitempty"`
+	Repository string `json:"repository"`
+}
+
+// ProjectRosterResponse is a hub's answer. Projects ride the first page
+// alone, since they are the same on every page; Sessions are one page of the
+// running sessions, and NextCursor resumes them until it is empty.
+type ProjectRosterResponse struct {
+	Projects   []ProjectRosterProject `json:"projects"`
+	Sessions   []SessionPeer          `json:"sessions"`
+	NextCursor string                 `json:"nextCursor,omitempty"`
 }
 
 // SessionControlRequest exposes only implemented, typed Manager controls.

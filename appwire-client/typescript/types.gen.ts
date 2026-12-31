@@ -4205,6 +4205,24 @@ export interface ProjectDeleteSkip {
   kind?: string;
 }
 
+export interface ProjectRosterParams {
+  source?: string;
+  cursor?: string;
+}
+
+export interface ProjectRosterProject {
+  key: string;
+  source?: string;
+  workingDir?: string;
+  repository: string;
+}
+
+export interface ProjectRosterResponse {
+  projects: ProjectRosterProject[];
+  sessions: SessionPeer[];
+  nextCursor?: string;
+}
+
 export interface ProjectsRecentParams {
   limit?: number;
 }
@@ -5303,6 +5321,7 @@ export interface SessionOperationRequest {
   peers?: SessionPeersRequest;
   message?: SessionMessageRequest;
   spawn?: SessionSpawnRequest;
+  projects?: ProjectRosterParams;
 }
 
 export interface SessionOperationResponse {
@@ -5325,6 +5344,7 @@ export interface SessionOperationResponse {
   schedule?: ScheduleResponse;
   peers?: SessionPeersResponse;
   message?: SessionMessageResponse;
+  projects?: ProjectRosterResponse;
   followUps?: SessionStatusFollowUp[];
 }
 
@@ -5338,6 +5358,9 @@ export interface SessionPeer {
   ref: string;
   name: string;
   project?: string;
+  projectKey?: string;
+  repository?: string;
+  instanceId?: string;
   cwd?: string;
   branch?: string;
   status: string;

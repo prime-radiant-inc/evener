@@ -807,6 +807,12 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(ProjectDeleteResponse.self, from: json)
     case "ProjectDeleteSkip":
         return try reencode(ProjectDeleteSkip.self, from: json)
+    case "ProjectRosterParams":
+        return try reencode(ProjectRosterParams.self, from: json)
+    case "ProjectRosterProject":
+        return try reencode(ProjectRosterProject.self, from: json)
+    case "ProjectRosterResponse":
+        return try reencode(ProjectRosterResponse.self, from: json)
     case "ProjectsRecentParams":
         return try reencode(ProjectsRecentParams.self, from: json)
     case "ProjectsRecentResponse":
@@ -2688,6 +2694,9 @@ func generatedTypeNamesAreUnambiguous() {
     let _: ProjectDeleteParams? = nil
     let _: ProjectDeleteResponse? = nil
     let _: ProjectDeleteSkip? = nil
+    let _: ProjectRosterParams? = nil
+    let _: ProjectRosterProject? = nil
+    let _: ProjectRosterResponse? = nil
     let _: ProjectsRecentParams? = nil
     let _: ProjectsRecentResponse? = nil
     let _: ProviderDescriptor? = nil
