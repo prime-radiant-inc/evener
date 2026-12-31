@@ -121,15 +121,12 @@ extension BoardRow {
     /// The line under the title, for a row in any state: what a working
     /// session is doing, why a session needs the person, or the opening of
     /// an idle session's last message. Nil when there is nothing to say.
-    func secondLine(spoken: Bool = false, inDeck: Bool = false) -> Text? {
+    func secondLine(spoken: Bool = false) -> Text? {
         if summary.offline { return Text("Host offline") }
         switch state {
         case .working:
             return reason?.words(spoken: spoken)
-        case .approval:
-            // The approval target belongs to the decision, not the deck.
-            return inDeck ? Text(StateWords.approval) : needsYouReason
-        case .question, .awaitingAnswer, .failed, .warning, .restartNeeded:
+        case .approval, .question, .awaitingAnswer, .failed, .warning, .restartNeeded:
             return needsYouReason
         case .waiting:
             return reason?.words(spoken: spoken) ?? state.word
@@ -168,7 +165,7 @@ extension BoardRow {
 
     /// The whole row for VoiceOver, as one sentence-like label: the name,
     /// then its state, then what the eye reads beside it.
-    func spokenLabel(now: Date, includeProject: Bool, remoteHost: Text?, inDeck: Bool) -> Text {
+    func spokenLabel(now: Date, includeProject: Bool, remoteHost: Text?) -> Text {
         var parts: [Text] = [titleText]
         if summary.manager { parts.append(Text("Manager")) }
         if let word = state.word { parts.append(word) }
@@ -176,7 +173,7 @@ extension BoardRow {
         case .working, .waiting:
             if let line = reason?.words(spoken: true) { parts.append(line) }
         case .question, .awaitingAnswer, .failed, .approval, .warning, .restartNeeded:
-            if let line = secondLine(spoken: true, inDeck: inDeck) { parts.append(line) }
+            if let line = secondLine(spoken: true) { parts.append(line) }
         case .idle, .shutDown:
             if unseen { parts.append(Text("Unread", comment: "Spoken mark of a session with a reply the person has not seen.")) }
             if summary.offline { parts.append(Text("Host offline")) }

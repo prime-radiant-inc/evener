@@ -296,6 +296,21 @@ struct BoardStoreTests {
         await harness.close()
     }
 
+    @Test func anUnreadDeckDoesNotReportAnEmptyQueue() async throws {
+        let (harness, store) = try await started()
+        let deck = NeedsYouDeck()
+        harness.reply(await harness.read(liveKey), NavFixture.response(liveKey, sessions: [row("local:live")]))
+        await until { !store.bands.idle.isEmpty }
+        deck.sync(with: store)
+        #expect(!deck.confirmedEmpty)
+        harness.reply(await harness.read(needsYouKey), NavFixture.response(needsYouKey))
+        await until { store.needsYouWalked }
+        deck.sync(with: store)
+        #expect(deck.confirmedEmpty)
+        store.stop()
+        await harness.close()
+    }
+
     @Test func waitsForInterleavedNeedsYouPagesBeforeOfferingTheNextSession() async throws {
         let (harness, store) = try await started()
         // The hub sends failures first and questions oldest activity first.
@@ -319,6 +334,7 @@ struct BoardStoreTests {
         deck.sync(with: store)
         #expect(!deck.complete)
         #expect(deck.cards.count == 50)
+        #expect(deck.next(from: nil) == nil)
         #expect(deck.cards.first?.ref == newest.ref)
         let last = try #require(deck.cards.last?.ref)
         #expect(deck.next(after: nil) == nil)
@@ -328,7 +344,7 @@ struct BoardStoreTests {
         await until { store.bands.needsYou.count == 51 }
         deck.sync(with: store)
         #expect(deck.complete)
-        #expect(deck.next(after: nil) == newest.ref)
+        #expect(deck.next(from: nil) == newest.ref)
         #expect(deck.next(after: newest.ref) == middle.ref)
         #expect(deck.next(after: last) == newest.ref)
         store.stop()

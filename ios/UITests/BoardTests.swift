@@ -198,13 +198,11 @@ final class BoardTests: EvenerUITestCase {
         let jump = element("transcript.jumpToApproval")
         waitUntil("the approval decision is in view") { allow.isHittable && !jump.exists }
         shot("board-approval-opened")
-        // The row says which session needs the person; what it wants
-        // approved is read here, where it is decided.
         // The card sets break opportunities between a path's parts.
         let target = waitFor("transcript.approval.target").label.replacingOccurrences(of: "\u{200B}", with: "")
         let fileName = (target as NSString).lastPathComponent
         XCTAssertFalse(fileName.isEmpty)
-        XCTAssertFalse(rowLabel.contains(fileName), "the Board's approval row names what it wants approved")
+        XCTAssertTrue(rowLabel.contains(fileName))
         // The conversation is only a little taller than the screen, and one
         // flick can coast short of taking the whole decision with it, so
         // scroll back as the person would until it has gone.

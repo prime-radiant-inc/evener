@@ -195,7 +195,8 @@ Idle. A recovered failure can leave Needs you.
 The [iPhone Needs you queue](../../ios/Packages/EvenerKit/Sources/EvenerCore/App/NeedsYouDeck.swift)
 follows that same order, including failures. A later Needs you page can
 insert a session anywhere in that order. The Board lets people open loaded
-rows immediately. Next and **Skip for now** wait for the last Needs you
+rows immediately and reports an empty queue only after the last page.
+Next (including the shortcut and palette) and **Skip for now** wait for the last Needs you
 page, wrap at the end and never reopen the current session.
 **Skip for now** changes the visible conversation without
 submitting an answer, approval or external harness permission. The open

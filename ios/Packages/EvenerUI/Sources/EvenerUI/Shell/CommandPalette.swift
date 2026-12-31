@@ -170,7 +170,7 @@ struct CommandPalette: View {
                 finish { app.router.closeConversation() }
             })
         }
-        if !hub.board.bands.needsYou.isEmpty {
+        if hub.deck.next(from: scope) != nil {
             choices.append(Choice("attention", String(localized: "Next session needing you"), "bell") { finish(nextNeedsYou) })
         }
         guard let scope else { return choices }

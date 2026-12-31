@@ -191,7 +191,7 @@ struct BoardSessionRowLabel: View, Equatable {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if !roomy, row.signal == .working { pulse }
                 }
-                if let line = row.secondLine(inDeck: band == .needsYou) ?? row.state.word {
+                if let line = row.secondLine() ?? row.state.word {
                     line
                         .textStyle(.supporting)
                         .fontWeight(.regular)
@@ -219,7 +219,7 @@ struct BoardSessionRowLabel: View, Equatable {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(row.spokenLabel(
-            now: now, includeProject: !isNested, remoteHost: remoteHost, inDeck: band == .needsYou))
+            now: now, includeProject: !isNested, remoteHost: remoteHost))
     }
 
     private var pulse: some View {

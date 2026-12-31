@@ -16,7 +16,8 @@ delivered message and note. When the delivery includes surrounding output,
 the notice highlights the matched bytes within it. Watch details show the
 configured rule.
 
-On iPhone, the Board's pending sandbox approval summary opens the owning
+On iPhone, the Board's pending sandbox approval summary previews the target
+when available and opens the owning
 conversation at its live approval. The live transcript groups the operation,
 its target and scope, and both decision buttons together. If the card exceeds
 the transcript viewport, the jump starts at the operation and the reader

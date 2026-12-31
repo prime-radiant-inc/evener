@@ -84,6 +84,8 @@ public final class NeedsYouDeck {
     private var all: [NeedsYouCard] = []
     /// Later Needs-you pages can insert rows anywhere in Live order.
     public private(set) var complete = false
+
+    public var confirmedEmpty: Bool { complete && cards.isEmpty }
     @ObservationIgnored private var requested: Set<String> = []
     @ObservationIgnored var open: (@MainActor (String) -> SessionScopeHandle?)?
 
@@ -114,8 +116,9 @@ public final class NeedsYouDeck {
     /// wherever the stale row sits behind it, the next row when the stale
     /// row is the head — matching what the tap does once the refresh lands
     /// and the row is gone.
-    public func next(from scope: SessionScope) -> String? {
+    public func next(from scope: SessionScope?) -> String? {
         guard complete else { return nil }
+        guard let scope else { return next(after: nil) }
         guard let mine = cards.first(where: { $0.ref == scope.ref }) else { return next(after: scope.ref) }
         let decidedHere = scope.attention != nil
             && ((mine.row.state == .question && !scope.questions.hasPending)

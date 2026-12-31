@@ -55,7 +55,7 @@ struct BoardDeck: View {
                     // down is made ready when it comes into view.
                     .onAppear { hub.deck.prepare(card.ref) }
                 }
-            } else if saysWhenEmpty {
+            } else if saysWhenEmpty, hub.deck.confirmedEmpty {
                 Text("Nothing needs you.", comment: "The Board's one line when no session is waiting for the person.")
                     .textStyle(.supporting)
                     .foregroundStyle(Theme.inkSecondary)
