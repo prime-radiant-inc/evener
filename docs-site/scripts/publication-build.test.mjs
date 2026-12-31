@@ -21,6 +21,14 @@ import { unified } from "unified";
 import parse from "remark-parse";
 import { visit } from "unist-util-visit";
 
+test("the development site serves the hub font from its public directory", async (t) => {
+  const out = await mkdtemp(path.join(os.tmpdir(), "evener-docs-font-"));
+  t.after(() => rm(out, { recursive: true, force: true }));
+  await prepare({ out });
+  const font = await readFile(path.join(site, "../cmd/evener-hub/frontend/src/styles/inter.woff2"));
+  assert.deepEqual(await readFile(path.join(out, "public/inter.woff2")), font);
+});
+
 test("production VitePress config publishes exports and links from a space and Unicode path", async (t) => {
   const root = await mkdtemp(
     path.join(

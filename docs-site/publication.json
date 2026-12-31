@@ -33,6 +33,10 @@
   ],
   "files": [
     {
+      "source": "cmd/evener-hub/frontend/src/styles/inter.woff2",
+      "path": "inter.woff2"
+    },
+    {
       "source": "install.sh",
       "path": "install.sh"
     }
