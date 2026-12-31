@@ -53,7 +53,7 @@ func TestJobToolsReportAClosedJobStore(t *testing.T) {
 		t.Run(toolName, func(t *testing.T) {
 			t.Parallel()
 			s := newSession(t)
-			if err := s.jobManager.store.Close(); err != nil {
+			if err := s.jobManager.closeStoreOnly(); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := jobToolCalls(s)[toolName](); !errors.Is(err, jobstore.ErrStoreClosed) {

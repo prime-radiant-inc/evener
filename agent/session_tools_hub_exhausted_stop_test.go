@@ -121,16 +121,16 @@ func TestManagerStopExhaustedDelegateWithRunningShell(t *testing.T) {
 		t.Fatal("SETUP: exhausted delegate lost its live shell-owning runtime")
 	}
 	jm := child.jobManager
-	records, err := jm.store.Load()
+	records, err := loadStoredJobs(jm)
 	if err != nil || len(records) != 1 {
 		t.Fatalf("SETUP: shell records=%d err=%v", len(records), err)
 	}
 	var jobID string
-	for id, record := range records {
+	for _, record := range records {
 		if record.Status != jobstore.StatusRunning || record.Command != command || record.ParentDelegateID != row.id {
 			t.Fatalf("SETUP: expected one running owned real shell, got %+v", record)
 		}
-		jobID = id
+		jobID = record.JobID
 	}
 	done, found := jm.jobDone(jobID)
 	if !found {
@@ -190,9 +190,9 @@ func TestManagerStopExhaustedDelegateWithRunningShell(t *testing.T) {
 		t.Fatalf("SETUP: human control stop failed: %v", err)
 	}
 	waitForTestSignal(t, done, "the exact owned shell completion")
-	after, err := jm.store.Load()
-	if err != nil || after[jobID] == nil || after[jobID].Status != jobstore.StatusCommandKilled {
-		t.Fatalf("SETUP: human control did not prove shell cancellation: record=%+v err=%v", after[jobID], err)
+	after, err := jm.findJobRecord(jobID)
+	if err != nil || after == nil || after.Status != jobstore.StatusCommandKilled {
+		t.Fatalf("SETUP: human control did not prove shell cancellation: record=%+v err=%v", after, err)
 	}
 	if err := syscall.Kill(pid, 0); err != syscall.ESRCH {
 		t.Fatalf("SETUP: stopped owned PID=%d still exists: %v", pid, err)
@@ -200,7 +200,7 @@ func TestManagerStopExhaustedDelegateWithRunningShell(t *testing.T) {
 	if err := syscall.Kill(-pgid, 0); err != syscall.ESRCH {
 		t.Fatalf("SETUP: stopped owned PGID=%d still exists: %v", pgid, err)
 	}
-	t.Logf("HUMAN CONTROL: job=%s status=%s completion=closed PID=%d PGID=%d both absent, kill(0)=ESRCH", jobID, after[jobID].Status, pid, pgid)
+	t.Logf("HUMAN CONTROL: job=%s status=%s completion=closed PID=%d PGID=%d both absent, kill(0)=ESRCH", jobID, after.Status, pid, pgid)
 	if managerErr != nil {
 		t.Fatalf("Manager stop error after prerequisites and successful human cancellation: %v", managerErr)
 	}

@@ -241,9 +241,7 @@ func jtlpSeedTerminalShell(t *testing.T, s *Session, r *jtlpReader) *jobstore.Jo
 	if err != nil {
 		t.Fatalf("create shell: %v", err)
 	}
-	s.jobManager.mu.Lock()
-	run := s.jobManager.running[rec.JobID]
-	s.jobManager.mu.Unlock()
+	run, _, _ := s.jobManager.recordForRead(rec.JobID)
 	if run == nil || run.output == nil {
 		t.Fatalf("missing shell runtime for %q", rec.JobID)
 	}
