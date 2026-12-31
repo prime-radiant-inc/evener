@@ -574,26 +574,61 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 		}
 
 		previewText := strings.Join(lines, "\n") + "\n"
+		// 120 bytes covers shell's OneTurnPreview footer (~108 bytes) so the
+		// Turn k window estimate stays within a few tokens of the real preview.
+		previewWithFooter := previewText + strings.Repeat("x", 120)
 		btc := llm.NewClient()
 		var btSess *Session
+		var btPreview string
 		btAdapter := newFakeAdapter("anthropic",
-			func(req llm.Request) llm.Response {
-				// Leave ~500 output tokens above the preview request (1..1024),
-				// so route.admit succeeds while starving Anthropic budget thinking
-				// unless retried with digest, regardless of baseline prompt length.
-				baseEst := llm.EstimateInputTokens(req).Tokens
-				previewEst := llm.EstimateMessagesInputTokens([]llm.Message{llm.ToolResultNamed("sh_bt", "shell", previewText, false)}).Tokens
-				btSess.mu.Lock()
-				btSess.profile = withContextWindow(btSess.profile, baseEst+previewEst+500)
-				btSess.mu.Unlock()
+			func(llm.Request) llm.Response {
+				// First large shell call surfaces one-time disclosures (scratch
+				// dir, reading-transcripts skill, deferred tool schemas).
 				return agenttest.ToolCallResponse(llm.ToolCallData{
-					ID:        "sh_bt",
+					ID:        "sh_bt_warm1",
 					Name:      "shell",
-					Arguments: json.RawMessage(`{"command":"cat tight.log","intent":"Inspecting tight log"}`),
+					Arguments: json.RawMessage(`{"command":"cat tight.log","intent":"Warming up disclosures"}`),
 					Type:      "function",
 				})
 			},
 			func(llm.Request) llm.Response {
+				// Second small turn consumes the warmup preview so its folded
+				// digest and all disclosures are settled in req before measuring.
+				return agenttest.ToolCallResponse(llm.ToolCallData{
+					ID:        "sh_bt_warm2",
+					Name:      "shell",
+					Arguments: json.RawMessage(`{"command":"echo settled","intent":"Settling warmup preview"}`),
+					Type:      "function",
+				})
+			},
+			func(req llm.Request) llm.Response {
+				// Size the window so the preview request (settled baseline +
+				// shell call + preview + footer + safety reserve) passes admission
+				// with ~512 output tokens (1..MinimumThinkingBudgetTokens), forcing
+				// previewStarvesThinkingBudget to retry with digest regardless of
+				// prompt or temp-dir path length.
+				shellCall := llm.ToolCallData{
+					ID:        "sh_bt",
+					Name:      "shell",
+					Arguments: json.RawMessage(`{"command":"cat tight.log","intent":"Inspecting tight log"}`),
+					Type:      "function",
+				}
+				resp := agenttest.ToolCallResponse(shellCall)
+				previewCand := req
+				previewCand.Messages = append(append([]llm.Message(nil), req.Messages...),
+					resp.Message,
+					llm.ToolResultNamed("sh_bt", "shell", previewWithFooter, false),
+				)
+				previewEst := llm.EstimateInputTokens(previewCand).Tokens
+				btSess.mu.Lock()
+				btSess.profile = withContextWindow(btSess.profile, windowForHeadroom(previewEst, llm.MinimumThinkingBudgetTokens/2))
+				btSess.mu.Unlock()
+				return resp
+			},
+			func(llm.Request) llm.Response {
+				btSess.mu.Lock()
+				btPreview = btSess.pendingToolPreviews["sh_bt"]
+				btSess.mu.Unlock()
 				return agenttest.ToolCallResponse(communicateCall("done_bt", "ok"))
 			},
 		)
@@ -619,18 +654,37 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 			t.Fatalf("ProcessInput: %v", err)
 		}
 		btReqs := btAdapter.Requests()
-		if len(btReqs) < 2 {
-			t.Fatalf("requests = %d, want >= 2", len(btReqs))
+		if len(btReqs) < 4 {
+			t.Fatalf("requests = %d, want >= 4", len(btReqs))
 		}
-		if btReqs[1].MaxTokens == nil || *btReqs[1].MaxTokens <= llm.MinimumThinkingBudgetTokens {
+		btTurnK := btReqs[3]
+		if btTurnK.MaxTokens == nil || *btTurnK.MaxTokens <= llm.MinimumThinkingBudgetTokens {
 			gotMT := 0
-			if btReqs[1].MaxTokens != nil {
-				gotMT = *btReqs[1].MaxTokens
+			if btTurnK.MaxTokens != nil {
+				gotMT = *btTurnK.MaxTokens
 			}
 			t.Fatalf("Turn k MaxTokens = %d, want > %d so Anthropic budget thinking does not reject", gotMT, llm.MinimumThinkingBudgetTokens)
 		}
-		if strings.Contains(toolResultTextForCall(btReqs[1], "sh_bt"), "TIGHT_BUDGET_MIDDLE_9912") {
+		if strings.Contains(toolResultTextForCall(btTurnK, "sh_bt"), "TIGHT_BUDGET_MIDDLE_9912") {
 			t.Fatal("budget-thinking starvation should have fallen back to digest")
+		}
+		if btPreview == "" {
+			t.Fatal("missing staged one-turn preview for sh_bt")
+		}
+		btPreviewReq := btTurnK
+		btPreviewReq.Messages = replaceToolResultTextForCall(btTurnK.Messages, "sh_bt", btPreview)
+		btPreviewReq.MaxTokens = nil
+		btPreviewReq.InputTokensEstimate = 0
+		btPreviewReq.FullHistoryInputTokensEstimate = 0
+		btAdmitted, btBudget, btErr := llm.ApplyTokenBudget(btPreviewReq, btSess.profile.Resolved())
+		if btErr != nil {
+			t.Fatalf("preview request should pass admission so previewStarvesThinkingBudget fires, got err: %v", btErr)
+		}
+		if btAdmitted.MaxTokens == nil || *btAdmitted.MaxTokens < 1 || *btAdmitted.MaxTokens > llm.MinimumThinkingBudgetTokens {
+			t.Fatalf("preview AdmittedOutput = %d, want in [1, %d]", btBudget.AdmittedOutput, llm.MinimumThinkingBudgetTokens)
+		}
+		if *btTurnK.MaxTokens <= btBudget.AdmittedOutput {
+			t.Fatalf("digest MaxTokens = %d, want > preview AdmittedOutput %d", *btTurnK.MaxTokens, btBudget.AdmittedOutput)
 		}
 	})
 
@@ -736,18 +790,52 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 		}
 
 		previewText := strings.Join(lines, "\n") + "\n"
+		// 120 bytes covers shell's OneTurnPreview footer (~108 bytes).
+		previewWithFooter := previewText + strings.Repeat("x", 120)
 		skc := llm.NewClient()
 		var skSess *Session
+		var skPreview string
 		skAdapter := newFakeAdapter("anthropic",
+			func(llm.Request) llm.Response {
+				// First large shell call surfaces one-time disclosures (scratch
+				// dir, reading-transcripts skill, deferred tool schemas).
+				return agenttest.ToolCallResponse(llm.ToolCallData{
+					ID:        "sh_sk_warm1",
+					Name:      "shell",
+					Arguments: json.RawMessage(`{"command":"cat tight.log","intent":"Warming up disclosures"}`),
+					Type:      "function",
+				})
+			},
+			func(llm.Request) llm.Response {
+				// Second small turn consumes the warmup preview so its folded
+				// digest and all disclosures are settled in req before measuring.
+				return agenttest.ToolCallResponse(llm.ToolCallData{
+					ID:        "sh_sk_warm2",
+					Name:      "shell",
+					Arguments: json.RawMessage(`{"command":"echo settled","intent":"Settling warmup preview"}`),
+					Type:      "function",
+				})
+			},
 			func(req llm.Request) llm.Response {
 				// Leave headroom strictly above MinimumThinkingBudgetTokens before
 				// skill reload, while appending the reloaded skill drops headroom
-				// below MinimumThinkingBudgetTokens and forces digest fallback.
-				baseEst := llm.EstimateInputTokens(req).Tokens
-				previewEst := llm.EstimateMessagesInputTokens([]llm.Message{llm.ToolResultNamed("sh_skill_ov", "shell", previewText, false)}).Tokens
+				// into [1, MinimumThinkingBudgetTokens] and forces digest fallback.
+				shellCall := llm.ToolCallData{
+					ID:        "sh_skill_ov",
+					Name:      "shell",
+					Arguments: json.RawMessage(`{"command":"cat tight.log","intent":"Inspecting tight log"}`),
+					Type:      "function",
+				}
+				resp := agenttest.ToolCallResponse(shellCall)
+				previewCand := req
+				previewCand.Messages = append(append([]llm.Message(nil), req.Messages...),
+					resp.Message,
+					llm.ToolResultNamed("sh_skill_ov", "shell", previewWithFooter, false),
+				)
+				previewEst := llm.EstimateInputTokens(previewCand).Tokens
 				skillEst := llm.EstimateMessagesInputTokens([]llm.Message{llm.User(skillBody)}).Tokens
 				skSess.mu.Lock()
-				skSess.profile = withContextWindow(skSess.profile, baseEst+previewEst+llm.MinimumThinkingBudgetTokens+skillEst/2)
+				skSess.profile = withContextWindow(skSess.profile, windowForHeadroom(previewEst, skillEst+llm.MinimumThinkingBudgetTokens/2))
 				skSess.skillLifecycle.Obligations = append(skSess.skillLifecycle.Obligations, schema.SkillDeliveryObligation{
 					InvocationID: "inv-skill-overflow",
 					Identity:     schema.SkillContentIdentity{Name: "heavy-skill", DeclaredName: "heavy-skill", Source: skillFile},
@@ -755,14 +843,12 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 				})
 				skSess.skillLifecycle.Revision++
 				skSess.mu.Unlock()
-				return agenttest.ToolCallResponse(llm.ToolCallData{
-					ID:        "sh_skill_ov",
-					Name:      "shell",
-					Arguments: json.RawMessage(`{"command":"cat tight.log","intent":"Inspecting tight log"}`),
-					Type:      "function",
-				})
+				return resp
 			},
 			func(llm.Request) llm.Response {
+				skSess.mu.Lock()
+				skPreview = skSess.pendingToolPreviews["sh_skill_ov"]
+				skSess.mu.Unlock()
 				return agenttest.ToolCallResponse(communicateCall("done_sk", "ok"))
 			},
 		)
@@ -789,21 +875,54 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 			t.Fatalf("ProcessInput: %v", err)
 		}
 		skReqs := skAdapter.Requests()
-		if len(skReqs) < 2 {
-			t.Fatalf("requests = %d, want >= 2", len(skReqs))
+		if len(skReqs) < 4 {
+			t.Fatalf("requests = %d, want >= 4", len(skReqs))
 		}
-		if skReqs[1].MaxTokens == nil || *skReqs[1].MaxTokens <= llm.MinimumThinkingBudgetTokens {
+		skTurnK := skReqs[3]
+		if skTurnK.MaxTokens == nil || *skTurnK.MaxTokens <= llm.MinimumThinkingBudgetTokens {
 			gotMT := 0
-			if skReqs[1].MaxTokens != nil {
-				gotMT = *skReqs[1].MaxTokens
+			if skTurnK.MaxTokens != nil {
+				gotMT = *skTurnK.MaxTokens
 			}
 			t.Fatalf("Turn k MaxTokens after skill rebuild = %d, want > %d", gotMT, llm.MinimumThinkingBudgetTokens)
 		}
-		if !requestContainsText(skReqs[1], "HEAVY_SKILL_SENTINEL_9911") {
+		if !requestContainsText(skTurnK, "HEAVY_SKILL_SENTINEL_9911") {
 			t.Fatal("Turn k request missing reloaded skill body")
 		}
-		if strings.Contains(toolResultTextForCall(skReqs[1], "sh_skill_ov"), "TIGHT_BUDGET_MIDDLE_9912") {
+		if strings.Contains(toolResultTextForCall(skTurnK, "sh_skill_ov"), "TIGHT_BUDGET_MIDDLE_9912") {
 			t.Fatal("skill-rebuild overflow should have fallen back to digest")
+		}
+		if skPreview == "" {
+			t.Fatal("missing staged one-turn preview for sh_skill_ov")
+		}
+		skPreviewReq := skTurnK
+		skPreviewReq.Messages = replaceToolResultTextForCall(skTurnK.Messages, "sh_skill_ov", skPreview)
+		skPreviewReq.MaxTokens = nil
+		skPreviewReq.InputTokensEstimate = 0
+		skPreviewReq.FullHistoryInputTokensEstimate = 0
+		skAdmitted, skBudget, skErr := llm.ApplyTokenBudget(skPreviewReq, skSess.profile.Resolved())
+		if skErr != nil {
+			t.Fatalf("skill-reload preview request should pass admission with starved thinking budget, got err: %v", skErr)
+		}
+		if skAdmitted.MaxTokens == nil || *skAdmitted.MaxTokens < 1 || *skAdmitted.MaxTokens > llm.MinimumThinkingBudgetTokens {
+			t.Fatalf("skill-reload preview AdmittedOutput = %d, want in [1, %d]", skBudget.AdmittedOutput, llm.MinimumThinkingBudgetTokens)
+		}
+		if *skTurnK.MaxTokens <= skBudget.AdmittedOutput {
+			t.Fatalf("skill-reload digest MaxTokens = %d, want > preview AdmittedOutput %d", *skTurnK.MaxTokens, skBudget.AdmittedOutput)
+		}
+		skWithoutSkill := skPreviewReq
+		var noSkillMsgs []llm.Message
+		for _, m := range skPreviewReq.Messages {
+			if strings.Contains(m.Text(), "HEAVY_SKILL_SENTINEL_9911") {
+				continue
+			}
+			noSkillMsgs = append(noSkillMsgs, m)
+		}
+		skWithoutSkill.Messages = noSkillMsgs
+		skNoSkillAdmitted, skNoSkillBudget, skNoSkillErr := llm.ApplyTokenBudget(skWithoutSkill, skSess.profile.Resolved())
+		if skNoSkillErr != nil || skNoSkillAdmitted.MaxTokens == nil || *skNoSkillAdmitted.MaxTokens <= llm.MinimumThinkingBudgetTokens {
+			t.Fatalf("preview without reloaded skill should fit above MinimumThinkingBudgetTokens (%d), got err=%v admitted=%d",
+				llm.MinimumThinkingBudgetTokens, skNoSkillErr, skNoSkillBudget.AdmittedOutput)
 		}
 	})
 }
@@ -1953,5 +2072,37 @@ func TestToolOutputFold_MeasuredBaselineHeadroomDeclinesPreview(t *testing.T) {
 		if artifactRefTokenRe.FindString(delivered) == "" && jobRefTokenRe.FindString(delivered) == "" {
 			t.Fatalf("request %d (%s) declined preview left no recoverable digest ref:\n%s", check.reqIdx, check.callID, delivered)
 		}
+	}
+}
+
+func replaceToolResultTextForCall(messages []llm.Message, callID, text string) []llm.Message {
+	out := make([]llm.Message, len(messages))
+	for i, msg := range messages {
+		if msg.Role != llm.RoleTool {
+			out[i] = msg
+			continue
+		}
+		parts := append([]llm.ContentPart(nil), msg.Content...)
+		for j, p := range parts {
+			if p.Kind == llm.ContentToolResult && p.ToolResult != nil && p.ToolResult.ToolCallID == callID {
+				tr := *p.ToolResult
+				tr.Content = text
+				parts[j].ToolResult = &tr
+			}
+		}
+		msg.Content = parts
+		out[i] = msg
+	}
+	return out
+}
+
+func windowForHeadroom(inputTokens, headroom int) int {
+	w := inputTokens + headroom
+	for {
+		want := inputTokens + llm.SafetyReserveTokens(w) + headroom
+		if w >= want {
+			return w
+		}
+		w = want
 	}
 }
