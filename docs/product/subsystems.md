@@ -821,6 +821,15 @@ are the other sessions' own descriptions of their work and carry no authority.
 See [peer listing](session-activity.md) and
 [messages from other sessions](session-input.md#messages-from-other-sessions).
 
+A session message request with `toProject` reaches every other running
+session of the caller's project on this hub and on every connected hub. S05
+authenticates the caller and charges the send once at entry; S06 takes the
+receivers from its roster and one repository index built from the local tree
+rows of both catalogs, reads each connected hub's project roster in parallel,
+and delivers to the listed session instance through the same project branch
+as a bridged delivery, without resuming a session. See
+[sending to a project](session-input.md#sending-to-a-project).
+
 S14 [tool disclosure](../developing-evener/system-prompting.md#tool-surface-design-progressive-disclosure-and-kv-cache-invariance)
 follows the model's context: a pending or retained definition suppresses another
 copy. If the last copy is lost, the next matching trigger supplies it again.

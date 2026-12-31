@@ -276,12 +276,18 @@ which can route a Full session's call to the hub.
 A native top-level session, including a Manager, can receive a message without
 peer tools. An ACP session needs a live full-mode host to receive messages.
 Traditional ACP sessions can appear in the peer list. Even with `tools = true`,
-they lack the authenticated binding the hub checks before delivery.
+they lack the authenticated binding the hub checks before delivery, so a
+message to one is refused as not delivered, with that reason, before anything
+is sent to its daemon.
 
 The hub identifies the sender from its live binding, resumes an exited receiver,
 and delivers over `evener/session/message` once the receiver has a live binding.
 The receiver journals the message once before answering, so a retry with the
-same ID cannot deliver it twice and a restart cannot lose it.
+same ID cannot deliver it twice and a restart cannot lose it. A retry with
+the same ID, sender and receiver that carries the same text, or no text, is
+answered with the first receipt; the same ID carrying different text is
+refused, and the new text needs a new ID. A retry that omits the text is sent
+again as the message was first sent, to a session on this hub or on another.
 
 The message is steering with source `peer` and kind `session-message`. The model
 reads it in a `<agent-peer-message>` frame built by the receiver, which names
@@ -300,16 +306,70 @@ Unread peer messages stay out of `pendingMutations`, which tracks input from
 the user and Managers. Clear is refused while one is unread, because its
 sender has been told it was delivered.
 
-The hub refuses a message over 16 KiB, a sender's twenty-first in ten minutes,
-and the next message of an exchange that has passed ten without a turn from a
-user; autonomous goal continuations and background wakes retain the exchange's
-count until a human turn renews it. A receiver holds at most 20 unread. Each
-refusal names its limit.
+The hub refuses a message over 16 KiB and a sender's twenty-first in ten
+minutes. A receiver holds at most 20 unread. Each refusal names its limit.
 
-Between hubs, the sender's hub names the sender and checks message bounds,
-exchange depth, and the sender's ten-minute rate window before forwarding, and
-the receiver's hub applies every rule above. See
+Between hubs, the sender's hub names the sender and checks message bounds and
+the sender's ten-minute rate window before forwarding, and the receiver's hub
+applies every rule above. See
 [messages between hosts](remote-sessions.md#messages-between-hosts).
+
+### Sending to a project
+
+A session can message every other running session of its project in one send
+by passing `toProject` instead of a recipient ref. The project is the
+session's git repository when git names one, and otherwise the session's
+directory on its own host. The sender's hub charges the send once, as one
+message in the sender's ten-minute window, before it lists any receiver, and
+a receiving hub charges nothing. A send refused outright leaves the window:
+no other session of the project runs, the hub cannot read the tree that names
+the caller's project, or the caller has neither a directory nor a repository
+to name a project.
+
+Each receiver gets a peer message whose delivery ID is derived from the
+message ID, the receiver's ref as its own hub spells it, and that hub's ID,
+so a resend after a lost answer is answered from the receiving hub's record
+and delivers nothing twice. A delivery names the session instance the
+listing showed: a session cleared after the listing is reported not
+delivered with that reason and its replacement receives nothing, an archived
+session is refused as archived, an exited session is never resumed, and a
+session a host lists without an instance is reported not delivered with that
+reason and nothing is sent to it.
+
+The receipt's `messageId` names the send. A retry by that message ID is
+answered from the sender's hub's record of the send, which lives in memory
+and is forgotten when the hub restarts: receivers recorded as delivered or
+not delivered receive nothing again, receivers whose delivery's outcome was
+unknown and receivers the send ran out of time before trying are attempted
+once more, and each host recorded unreachable is asked again; a host no
+longer connected is still named unreachable. A retry sends the message as it
+was first sent, whichever turn asks for it. A receiver whose new attempt is
+refused stays unknown, because the first attempt may have delivered. A retry
+with no text sends the recorded text, and one with different text is refused.
+
+A repository send lists its receivers from the sender's hub's own roster and
+from every connected hub, which answers with its own sessions of that
+repository; the hubs are asked in parallel and each roster is read to the
+end of its cursor. Two routes that prove the same hub, by a shared ID and a
+verified instance key, are asked once; two hubs reporting one ID are each
+asked. Each delivery waits no longer than a roster page: a receiver that has
+not answered by then is reported unknown and the send continues with the
+receivers after it. A host that cannot be reached or refuses the roster read
+is named in `unreachable` with the reason, and a host running an Evener too
+old to answer it is named as such in place of the error it answered; the send
+continues to the other hosts. A host whose hub answers the roster but predates
+project deliveries has its sessions reported not delivered with a reason that
+the hub needs an update, and nothing is sent to it again for that send. A directory send ends at the sender's hub: no
+other hub is asked and nothing is reported unreachable.
+
+The receipt lists `delivered` receivers with their delivery kind,
+`notDelivered` receivers with a reason, `unknown` receivers whose delivery
+was sent and whose answer was lost, and `unreachable` hosts, then `counts`,
+`scope` and `messageId`, so a result cut at its end keeps exact counts. A
+send is refused as empty only when the sender's hub and every connected hub
+answered and none listed a receiver; when the caller is alone and a host did
+not answer, the send is accepted and names that host, because an unreachable
+host is never an empty project.
 
 ## Inline images
 

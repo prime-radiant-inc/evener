@@ -739,17 +739,12 @@ func TestSessionMessageAcrossHubsEnforcesSenderLimitsAndRateWindow(t *testing.T)
 	alphaReceiver := "alpha" + strings.TrimPrefix(alpha.receiver, "local")
 	betaReceiver := "beta" + strings.TrimPrefix(beta.receiver, "local")
 
-	var exhausted *provenance.Causal
-	for n := range maxLineageSessionMessages {
-		exhausted = provenance.WithSessionMessage(exhausted, "local:caller", "hop-"+string(rune('a'+n)))
-	}
 	if _, err := controller.send(t, appwire.SessionMessageRequest{Ref: alphaReceiver, Text: "hello"}); err == nil {
 		t.Error("remote message without clientMutationId was accepted")
 	}
 	for name, req := range map[string]appwire.SessionMessageRequest{
-		"blank":             {Ref: alphaReceiver, ClientMutationID: "blank", Text: " \t\n"},
-		"oversized":         {Ref: alphaReceiver, ClientMutationID: "oversized", Text: strings.Repeat("x", maxSessionMessageBytes+1)},
-		"exhausted-lineage": {Ref: alphaReceiver, ClientMutationID: "exhausted", Text: "hello", Provenance: exhausted},
+		"blank":     {Ref: alphaReceiver, ClientMutationID: "blank", Text: " \t\n"},
+		"oversized": {Ref: alphaReceiver, ClientMutationID: "oversized", Text: strings.Repeat("x", maxSessionMessageBytes+1)},
 	} {
 		_, err := controller.send(t, req)
 		wire, ok := errors.AsType[appwire.WireError](err)
@@ -791,5 +786,73 @@ func TestSessionMessageAcrossHubsEnforcesSenderLimitsAndRateWindow(t *testing.T)
 	data, _ := appwire.DecodedErrorData(wire.Data)
 	if !ok || data.MutationOutcome != appwire.MutationOutcomeNotAccepted || len(beta.delivered) != beforeBeta {
 		t.Fatalf("21st cross-host send err=%v delivered=%d (was %d), want sender-side NotAccepted refusal", err, len(beta.delivered), beforeBeta)
+	}
+}
+
+// An exchange between hubs has no limit either: a message that follows ten
+// others, none of them answered by a user, is delivered like the first.
+// A direct message to a session on another hub, retried by its ID with no text,
+// is sent again as it was first sent: the receiving hub answers from its
+// record and nothing is delivered twice, text that differs is refused, and a
+// retry from another sender or to another receiver replays nothing.
+func TestSessionMessageAcrossHubsReplaysTheEnvelopeOnAContentFreeRetry(t *testing.T) {
+	t.Parallel()
+	controller, host := newMessageHub(t), newMessageHub(t)
+	bridge := &outageHubClient{hub: host.owner, source: controller.owner.hubID}
+	// The host's answer to the attempt is lost; a direct message is not resent.
+	bridge.dropAnswers.Store(1)
+	attachPeer(t, controller.owner, "host-id", bridge)
+	receiver := appwire.Ref{SourceID: "host-id", ThreadID: strings.TrimPrefix(host.receiver, "local:")}
+
+	if _, err := controller.send(t, appwire.SessionMessageRequest{Ref: receiver.String(), ClientMutationID: "m1", Text: "hello"}); err == nil {
+		t.Fatal("a send whose answers were lost returned no error")
+	}
+	if len(host.delivered) != 1 {
+		t.Fatalf("the host's session holds %d messages, want the one the host recorded", len(host.delivered))
+	}
+
+	again, err := controller.send(t, appwire.SessionMessageRequest{Ref: receiver.String(), ClientMutationID: "m1"})
+	if err != nil || again == nil || again.Delivery != appwire.SessionMessageWoken || again.MessageID != "m1" {
+		t.Fatalf("a retry with no text = %+v, %v, want the receipt the host recorded", again, err)
+	}
+	if len(host.delivered) != 1 {
+		t.Errorf("the host's session holds %d messages after the retry, want one", len(host.delivered))
+	}
+
+	_, err = controller.send(t, appwire.SessionMessageRequest{Ref: receiver.String(), ClientMutationID: "m1", Text: "goodbye"})
+	if outcome := messageOutcome(err); err == nil || outcome != appwire.MutationOutcomeNotAccepted {
+		t.Errorf("a retry with different text: outcome %q (%v), want a definite refusal", outcome, err)
+	}
+
+	sender := appwire.SessionMessageSender{Ref: "local:caller", Name: "caller"}
+	blank := appwire.SessionMessageRequest{Ref: receiver.String(), ClientMutationID: "m1"}
+	if _, err := controller.owner.messageAcross(t.Context(), receiver, appwire.SessionMessageSender{Ref: "local:other", Name: "other"}, blank); messageOutcome(err) != appwire.MutationOutcomeNotAccepted {
+		t.Errorf("a retry from another sender: %v, want a definite refusal", err)
+	}
+	other := appwire.Ref{SourceID: "host-id", ThreadID: "another-session"}
+	blank.Ref = other.String()
+	if _, err := controller.owner.messageAcross(t.Context(), other, sender, blank); messageOutcome(err) != appwire.MutationOutcomeNotAccepted {
+		t.Errorf("a retry to another receiver: %v, want a definite refusal", err)
+	}
+	if len(host.delivered) != 1 {
+		t.Errorf("the host's session holds %d messages in all, want one", len(host.delivered))
+	}
+}
+
+func TestSessionMessageAcrossHubsContinuesADeepExchange(t *testing.T) {
+	t.Parallel()
+	controller, alpha := newMessageHub(t), newMessageHub(t)
+	connectHubs(t, controller.owner, "controller-id", alpha.owner, "alpha")
+	alphaReceiver := "alpha" + strings.TrimPrefix(alpha.receiver, "local")
+	var deep *provenance.Causal
+	for n := range 10 {
+		deep = provenance.WithSessionMessage(deep, "local:caller", fmt.Sprintf("hop-%d", n))
+	}
+	receipt, err := controller.send(t, appwire.SessionMessageRequest{Ref: alphaReceiver, ClientMutationID: "deep", Text: "hello", Provenance: deep})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt.Delivery != appwire.SessionMessageWoken || len(alpha.delivered) != 1 {
+		t.Fatalf("receipt = %+v, delivered = %+v, want the eleventh message delivered", receipt, alpha.delivered)
 	}
 }

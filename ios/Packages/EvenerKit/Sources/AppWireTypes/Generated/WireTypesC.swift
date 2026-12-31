@@ -53,7 +53,7 @@ public struct Causal: Codable, Hashable, Sendable {
     public var chainTruncated: Bool
     /// SessionMessageIDs names the lineage's distinct messages between
     /// independent sessions, newest last. Like FireKeys it is retained apart from
-    /// Chain, whose bound could keep the exchange limit from ever being reached.
+    /// Chain, whose bound could otherwise drop a message the lineage still names.
     public var sessionMessageIds: [String]
 
     public init(

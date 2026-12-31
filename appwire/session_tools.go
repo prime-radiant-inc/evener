@@ -219,6 +219,9 @@ func (r SessionOperationRequest) Validate() error {
 	if r.Tasks != nil && (r.Tasks.Offset < 0 || r.Tasks.Limit < 0 || r.Tasks.Limit > 200 || r.Tasks.Offset > 0 && r.Tasks.Snapshot == "") {
 		return InvalidParams("task paging requires a nonnegative offset, a page of at most 200, and a snapshot for continuation")
 	}
+	if r.Message != nil && r.Message.ToProject && r.Message.Ref != "" {
+		return InvalidParams("a project message names no ref")
+	}
 	return nil
 }
 

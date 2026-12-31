@@ -1017,6 +1017,16 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(SessionPinUnpinParams.self, from: json)
     case "SessionPinUnpinResponse":
         return try reencode(SessionPinUnpinResponse.self, from: json)
+    case "SessionProjectCounts":
+        return try reencode(SessionProjectCounts.self, from: json)
+    case "SessionProjectDelivered":
+        return try reencode(SessionProjectDelivered.self, from: json)
+    case "SessionProjectNotDelivered":
+        return try reencode(SessionProjectNotDelivered.self, from: json)
+    case "SessionProjectReceipt":
+        return try reencode(SessionProjectReceipt.self, from: json)
+    case "SessionProjectUnreachable":
+        return try reencode(SessionProjectUnreachable.self, from: json)
     case "SessionRosterUpdate":
         return try reencode(SessionRosterUpdate.self, from: json)
     case "SessionRuntimeCancel":
@@ -2801,6 +2811,11 @@ func generatedTypeNamesAreUnambiguous() {
     let _: SessionPinUnpinAssignment? = nil
     let _: SessionPinUnpinParams? = nil
     let _: SessionPinUnpinResponse? = nil
+    let _: SessionProjectCounts? = nil
+    let _: SessionProjectDelivered? = nil
+    let _: SessionProjectNotDelivered? = nil
+    let _: SessionProjectReceipt? = nil
+    let _: SessionProjectUnreachable? = nil
     let _: SessionRosterUpdate? = nil
     let _: SessionRuntimeCancel? = nil
     let _: SessionRuntimeObservation? = nil

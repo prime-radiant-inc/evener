@@ -5186,8 +5186,11 @@ Underlying Go kind: `string` (no struct fields).
 | `ref` | string |  |  |
 | `clientMutationId` | string |  |  |
 | `text` | string |  |  |
+| `toProject` | bool | yes |  |
 | `provenance` | \*provenance.Causal | yes |  |
 | `from` | \*[appwire.SessionMessageSender](#sessionmessagesender) | yes |  |
+| `projectDelivery` | bool | yes |  |
+| `instanceId` | string | yes |  |
 
 
 ### `SessionMessageResponse`
@@ -5196,6 +5199,7 @@ Underlying Go kind: `string` (no struct fields).
 |-------|---------|-----------|----------|
 | `delivery` | [appwire.SessionMessageDelivery](#sessionmessagedelivery) |  |  |
 | `messageId` | string |  |  |
+| `project` | \*[appwire.SessionProjectReceipt](#sessionprojectreceipt) | yes |  |
 
 
 ### `SessionMessageSender`
@@ -5382,6 +5386,54 @@ Underlying Go kind: `string` (no struct fields).
 | `changed` | bool |  |  |
 | `assignment` | [appwire.SessionPinUnpinAssignment](#sessionpinunpinassignment) |  |  |
 | `navigation` | [appwire.NavigationMutation](#navigationmutation) |  |  |
+
+
+### `SessionProjectCounts`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `delivered` | int |  |  |
+| `notDelivered` | int |  |  |
+| `unknown` | int |  |  |
+| `unreachable` | int |  |  |
+
+
+### `SessionProjectDelivered`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `ref` | string |  |  |
+| `delivery` | string |  |  |
+
+
+### `SessionProjectNotDelivered`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `ref` | string |  |  |
+| `reason` | string |  |  |
+
+
+### `SessionProjectReceipt`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `delivered` | [][appwire.SessionProjectDelivered](#sessionprojectdelivered) | yes |  |
+| `notDelivered` | [][appwire.SessionProjectNotDelivered](#sessionprojectnotdelivered) | yes |  |
+| `unknown` | []string | yes |  |
+| `unreachable` | [][appwire.SessionProjectUnreachable](#sessionprojectunreachable) | yes |  |
+| `counts` | [appwire.SessionProjectCounts](#sessionprojectcounts) |  |  |
+| `scope` | [appwire.SessionCallerScope](#sessioncallerscope) |  |  |
+| `messageId` | string |  |  |
+| `knownRecord` | bool |  |  |
+
+
+### `SessionProjectUnreachable`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `host` | string |  |  |
+| `reason` | string |  |  |
 
 
 ### `SessionRosterUpdate`

@@ -24,8 +24,9 @@ const maxDiagnosticChain = 16
 // deduped set — one entry per watch the lineage has ever passed through.
 const maxCausalFiresPerWatch = 16
 
-// maxSessionMessageIDs bounds the retained session messages, past the length at
-// which the hub ends an exchange.
+// maxSessionMessageIDs bounds the session messages a lineage names, keeping
+// the newest. A lineage carries them through every session it passes, so the
+// bound keeps the envelope finite.
 const maxSessionMessageIDs = 16
 
 type WatchKey struct {
@@ -40,7 +41,7 @@ type Causal struct {
 	ChainTruncated bool       `json:"chain_truncated,omitempty"`
 	// SessionMessageIDs names the lineage's distinct messages between
 	// independent sessions, newest last. Like FireKeys it is retained apart from
-	// Chain, whose bound could keep the exchange limit from ever being reached.
+	// Chain, whose bound could otherwise drop a message the lineage still names.
 	SessionMessageIDs []string `json:"session_message_ids,omitempty"`
 }
 

@@ -67,7 +67,7 @@ func (s *Session) startSession(ctx context.Context, args map[string]any) (any, e
 	rebound := s.hubWatchSignal
 	s.mu.Unlock()
 	response, err := client.Invoke(ctx, request)
-	if err != nil && ctx.Err() == nil && retryableSessionMutation(err) && sessionStartPartialRef(err) == "" {
+	if err != nil && ctx.Err() == nil && !definiteRefusal(err) && retryableSessionMutation(err) && sessionStartPartialRef(err) == "" {
 		timer := time.NewTimer(hubClientBindingWait)
 		defer timer.Stop()
 		select {
