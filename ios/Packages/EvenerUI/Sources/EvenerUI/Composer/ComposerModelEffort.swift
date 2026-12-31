@@ -138,7 +138,7 @@ struct ComposerModelEffort: View {
 /// The composer's quiet context fullness ring: a small track with a filled
 /// share in the accent tone, escalating at the same pressure thresholds as
 /// the web status row.
-private struct ContextIndicator: View {
+struct ContextIndicator: View {
     let gauge: ContextGauge
     let model: ThreadModel
 
@@ -165,7 +165,16 @@ private struct ContextIndicator: View {
         .accessibilityIdentifier("dock.context")
     }
 
-    private var accessibility: Text {
+    var accessibility: Text {
+        if gauge.hasCustomThreshold && model.contextAssumed {
+            return Text(
+                "\(usage), window unknown",
+                comment: "VoiceOver context usage before compaction. The trigger is exact, but the model's context window is unknown.")
+        }
+        return usage
+    }
+
+    private var usage: Text {
         guard let percent = gauge.percent else {
             return Text(
                 "Context: \(gauge.used) of \(gauge.ceiling) tokens used",
