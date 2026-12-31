@@ -15,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -277,9 +278,9 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	s.mu.Lock()
 	pairTail := s.recorder.Tail(snapAppends)
 	s.mu.Unlock()
-	var entries []transcript.Entry
+	var pairEntries map[uint64]schema.Turn
 	if commit.stagedCompactionCount() > 0 && s.stateDir != "" {
-		// One immutable read under the transcript door serves every selector:
+		// One streaming scan under the transcript door serves every selector:
 		// the retained and pending-ask tails, and — below, when the fold's own
 		// markers land — the recorded pair forms the rewrite re-appends. Every
 		// checkpoint or summary turn is staged after a compaction event
@@ -287,33 +288,32 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 		// land a marker has already met this condition and read its forms;
 		// a request-round fold that staged nothing moves no marker, so the
 		// pairs' own entries are already on the surviving side of resume and
-		// no read happens.
-		_, readEntries, _, err := transcriptview.ReadTranscript(context.Background(), transcriptPath(s.stateDir, s.id), s.stateDir)
-		if err != nil {
-			s.attentionMu.Unlock()
-			return false, fmt.Errorf("read retained compaction tail: %w", err)
-		}
-		entries = readEntries
-		// Every recorded pair this fold can re-append must be present in the
-		// snapshot, checked before any publication happens: a missing ordinal
-		// means the transcript lost an entry its own write reported, the damage
-		// class refuseOnUnhealthyTranscript gates, and the rewrite cannot
-		// proceed without the forms.
-		for _, ref := range pairTail {
-			if ref.Recorded() && ref.Ordinal() >= uint64(len(entries)) {
-				s.attentionMu.Unlock()
-				return false, fmt.Errorf("transcript is missing pair entry %d for the fold rewrite tail", ref.Ordinal())
+		// no read happens. Only matching entries are retained.
+		askIDs := s.pendingAskTurnIDs()
+		path := transcriptPath(s.stateDir, s.id)
+		selected, err := selectFoldReplayEntries(
+			context.Background(),
+			path,
+			s.stateDir,
+			pairTail,
+			folded,
+			askIDs,
+		)
+		if err == nil {
+			if updatedAskIDs := s.pendingAskTurnIDs(); hasNewPendingAskID(askIDs, updatedAskIDs) {
+				selected.pendingAsk, err = selectPendingAskEntries(context.Background(), path, s.stateDir, updatedAskIDs)
 			}
 		}
-		retainedTail = retainedFoldReplayTail(entries, folded)
-		if ids := s.pendingAskTurnIDs(); len(ids) > 0 {
-			pendingAskTail, err = pendingAskReplayTail(entries, ids)
-		}
 		if err != nil {
 			s.attentionMu.Unlock()
-			s.emit(bareWarningDataFromError("preserve pending ask during compaction", err))
+			if errors.Is(err, errPendingAskSourceMissing) {
+				s.emit(bareWarningDataFromError("preserve pending ask during compaction", err))
+			}
 			return false, err
 		}
+		retainedTail = selected.retainedTail
+		pendingAskTail = selected.pendingAsk
+		pairEntries = selected.pairEntries
 	}
 	// A fold may summarize away the turn behind a pending attention item.
 	// Attention turns are not folded content: the item stays pending until a
@@ -483,7 +483,7 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 			// closed to pair writes for the transaction's whole span. The
 			// original's placement stamps are stripped: a copy must not read
 			// as a span member of its original.
-			persisted := entries[ref.Ordinal()].Turn
+			persisted := pairEntries[ref.Ordinal()]
 			persisted.Format = 0
 			persisted.TurnID = ""
 			persisted.TurnKind = ""
@@ -532,60 +532,210 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	return true, nil
 }
 
-// retainedFoldReplayTail returns persisted forms in the fold's published order.
-// Never serialize live tool results: they can contain private evidence absent
-// from the durable form. An original ordinal is identity, not chronology.
-func retainedFoldReplayTail(entries []transcript.Entry, folded []schema.Turn) []schema.Turn {
-	type key struct {
-		kind, mutation string
-		timestamp      time.Time
-	}
-	keyOf := func(turn schema.Turn) key {
-		// Persisted timestamps have no monotonic reading. Canonicalizing the
-		// location and stripping that reading preserves Timestamp.Equal matching.
-		return key{string(turn.Kind), turn.ClientMutationID, turn.Timestamp.Round(0).UTC()}
-	}
-	candidates := make(map[key][]int)
-	for i, entry := range entries {
-		if entry.Turn.OriginalOrdinal == nil {
-			k := keyOf(entry.Turn)
-			candidates[k] = append(candidates[k], i)
+var errFoldPairEntryMissing = errors.New("transcript is missing pair entry")
+
+type foldReplaySelection struct {
+	pairEntries  map[uint64]schema.Turn
+	retainedTail []schema.Turn
+	pendingAsk   []schema.Turn
+}
+
+func hasNewPendingAskID(before, after []string) bool {
+	for _, id := range after {
+		if !slices.Contains(before, id) {
+			return true
 		}
 	}
-	used := make(map[uint64]bool)
+	return false
+}
+
+// selectFoldReplayEntries streams the transcript once and retains only the
+// entries needed for pair re-appends, the retained fold tail, and (when
+// pendingAskIDs is non-empty) pending-ask replay custody.
+func selectFoldReplayEntries(ctx context.Context, path, root string, pairTail []conversation.PairRef, folded []schema.Turn, pendingAskIDs []string) (foldReplaySelection, error) {
+	pairNeed := make(map[uint64]bool, len(pairTail))
+	for _, ref := range pairTail {
+		if ref.Recorded() {
+			pairNeed[ref.Ordinal()] = true
+		}
+	}
+	pairEntries := make(map[uint64]schema.Turn, len(pairNeed))
+	retainedSel := newRetainedFoldReplaySelector(folded)
+	pendingSel := newPendingAskReplaySelector(pendingAskIDs)
+	_, _, err := transcriptview.ScanTranscript(ctx, path, root, func(ordinal uint64, entry transcript.Entry) error {
+		if pairNeed[ordinal] {
+			pairEntries[ordinal] = entry.Turn
+		}
+		retainedSel.observe(ordinal, entry.Turn)
+		if pendingSel != nil {
+			pendingSel.observe(ordinal, entry.Turn)
+		}
+		return nil
+	})
+	if err != nil {
+		return foldReplaySelection{}, fmt.Errorf("read retained compaction tail: %w", err)
+	}
+	// Every recorded pair this fold can re-append must be present in the
+	// snapshot, checked before any publication happens: a missing ordinal
+	// means the transcript lost an entry its own write reported, the damage
+	// class refuseOnUnhealthyTranscript gates, and the rewrite cannot
+	// proceed without the forms.
+	for _, ref := range pairTail {
+		if ref.Recorded() {
+			if _, ok := pairEntries[ref.Ordinal()]; !ok {
+				return foldReplaySelection{}, fmt.Errorf("%w %d for the fold rewrite tail", errFoldPairEntryMissing, ref.Ordinal())
+			}
+		}
+	}
+	var pendingAsk []schema.Turn
+	if pendingSel != nil {
+		pendingAsk, err = pendingSel.finish()
+		if err != nil {
+			return foldReplaySelection{}, err
+		}
+	}
+	return foldReplaySelection{
+		pairEntries:  pairEntries,
+		retainedTail: retainedSel.finish(),
+		pendingAsk:   pendingAsk,
+	}, nil
+}
+
+type retainedFoldKey struct {
+	kind, mutation string
+	timestamp      time.Time
+}
+
+func retainedFoldKeyOf(turn schema.Turn) retainedFoldKey {
+	// Persisted timestamps have no monotonic reading. Canonicalizing the
+	// location and stripping that reading preserves Timestamp.Equal matching.
+	return retainedFoldKey{string(turn.Kind), turn.ClientMutationID, turn.Timestamp.Round(0).UTC()}
+}
+
+type retainedCandidate struct {
+	ordinal uint64
+	turn    schema.Turn
+}
+
+// retainedCandidateRing keeps at most limit most-recently observed candidates
+// in arrival order. push overwrites evicted slots immediately and popNewest
+// clears popped slots so dropped turns become unreachable for GC. All push
+// calls must complete before popNewest is called.
+type retainedCandidateRing struct {
+	buf   []retainedCandidate
+	start int
+	count int
+}
+
+func (r *retainedCandidateRing) push(cand retainedCandidate, limit int) {
+	if limit <= 0 {
+		return
+	}
+	if len(r.buf) < limit {
+		r.buf = append(r.buf, cand)
+		r.count++
+		return
+	}
+	r.buf[r.start] = cand
+	r.start = (r.start + 1) % limit
+}
+
+func (r *retainedCandidateRing) popNewest() (retainedCandidate, bool) {
+	if r.count == 0 {
+		return retainedCandidate{}, false
+	}
+	idx := (r.start + r.count - 1) % len(r.buf)
+	cand := r.buf[idx]
+	r.buf[idx] = retainedCandidate{}
+	r.count--
+	return cand, true
+}
+
+// retainedFoldReplaySelector selects persisted forms in the fold's published
+// order while retaining only explicitly requested ordinals and at most the
+// newest matching original per fallback key. Never serialize live tool results:
+// they can contain private evidence absent from the durable form. An original
+// ordinal is identity, not chronology.
+type retainedFoldReplaySelector struct {
+	folded        []schema.Turn
+	reserved      map[uint64]bool // true = explicitly needed, false = reserved only
+	explicitTurns map[uint64]schema.Turn
+	fallbackNeed  map[retainedFoldKey]int
+	fallback      map[retainedFoldKey]*retainedCandidateRing
+}
+
+func newRetainedFoldReplaySelector(folded []schema.Turn) *retainedFoldReplaySelector {
+	reserved := make(map[uint64]bool)
+	fallbackNeed := make(map[retainedFoldKey]int)
 	// Reserve explicit identities before fallback matching equal timestamps.
-	for _, turn := range folded {
-		if turn.OriginalOrdinal != nil {
-			used[*turn.OriginalOrdinal] = true
+	// When an ordinal appears on both a retained turn and a skipped turn,
+	// true (explicitly needed) wins.
+	for _, live := range folded {
+		keep := !live.Kind.TranscriptOnly() && !live.Kind.IsCompaction()
+		if live.OriginalOrdinal != nil {
+			ord := *live.OriginalOrdinal
+			if keep {
+				reserved[ord] = true
+			} else if _, exists := reserved[ord]; !exists {
+				reserved[ord] = false
+			}
+			continue
+		}
+		if keep {
+			fallbackNeed[retainedFoldKeyOf(live)]++
 		}
 	}
+	return &retainedFoldReplaySelector{
+		folded:        folded,
+		reserved:      reserved,
+		explicitTurns: make(map[uint64]schema.Turn),
+		fallbackNeed:  fallbackNeed,
+		fallback:      make(map[retainedFoldKey]*retainedCandidateRing, len(fallbackNeed)),
+	}
+}
+
+func (r *retainedFoldReplaySelector) observe(ordinal uint64, turn schema.Turn) {
+	if need, isReserved := r.reserved[ordinal]; isReserved {
+		if need {
+			r.explicitTurns[ordinal] = turn
+		}
+		return
+	}
+	if turn.OriginalOrdinal != nil {
+		return
+	}
+	k := retainedFoldKeyOf(turn)
+	if limit := r.fallbackNeed[k]; limit > 0 {
+		ring := r.fallback[k]
+		if ring == nil {
+			ring = &retainedCandidateRing{}
+			r.fallback[k] = ring
+		}
+		ring.push(retainedCandidate{ordinal: ordinal, turn: turn}, limit)
+	}
+}
+
+func (r *retainedFoldReplaySelector) finish() []schema.Turn {
 	var tail []schema.Turn
-	for _, live := range slices.Backward(folded) {
+	for _, live := range slices.Backward(r.folded) {
 		if live.Kind.TranscriptOnly() || live.Kind.IsCompaction() {
 			continue
 		}
-		ordinal := -1
 		if live.OriginalOrdinal != nil {
-			if *live.OriginalOrdinal < uint64(len(entries)) {
-				ordinal = int(*live.OriginalOrdinal)
+			original := *live.OriginalOrdinal
+			if persisted, ok := r.explicitTurns[original]; ok {
+				persisted.OriginalOrdinal = &original
+				tail = append(tail, persisted)
 			}
-		} else {
-			k := keyOf(live)
-			matches := candidates[k]
-			for len(matches) > 0 {
-				last := matches[len(matches)-1]
-				matches = matches[:len(matches)-1]
-				if !used[uint64(last)] {
-					ordinal = last
-					break
-				}
-			}
-			candidates[k] = matches
+			continue
 		}
-		if ordinal >= 0 {
-			original := uint64(ordinal)
-			used[original] = true
-			persisted := entries[ordinal].Turn
+		ring := r.fallback[retainedFoldKeyOf(live)]
+		if ring == nil {
+			continue
+		}
+		if cand, ok := ring.popNewest(); ok {
+			original := cand.ordinal
+			persisted := cand.turn
 			persisted.OriginalOrdinal = &original
 			tail = append(tail, persisted)
 		}
