@@ -81,6 +81,14 @@ import Testing
         #expect(try received(frame(from: "hub-abc:x")).fromHub == nil)
     }
 
+    /// The hub's name is shown beside the sender, so a search for that hub
+    /// finds the message by its decoded name.
+    @Test func aReceivedMessageIsSearchableByTheHubThatSentIt() throws {
+        let message = try received(frame(from: "ctrl-hub:x", hub: "magic &amp; kingdom"))
+        #expect(message.searchableText.contains("magic & kingdom"))
+        #expect(try received(frame(from: "ctrl-hub:y", hub: "magic-kingdom")).searchableText.contains("magic-kingdom"))
+    }
+
     /// A sender on the serving hub's own sessions is named by the hub's ID and
     /// opens as its local session from any transcript; from a hub this client
     /// can neither call its own nor reach, the sender is no link.

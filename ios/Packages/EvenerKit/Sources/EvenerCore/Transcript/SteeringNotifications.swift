@@ -827,7 +827,8 @@ private func parseSessionNotification(_ block: String) -> SteeringNotification? 
     notification.transcriptRef = validTranscriptRef(attrs["from"])
     notification.fromHub = decodeAttributeEntities(attrs["from_hub"] ?? "").trimmed.nonEmpty
     notification.message = decodeNotificationEntities((match.group(2, in: block) ?? "").trimmed).nonEmpty
-    return withSearchableText(notification, report: notification.message)
+    // The hub's name is part of what the row shows beside the sender.
+    return withSearchableText(notification, report: notification.message, details: [notification.fromHub])
 }
 
 // MARK: - Observer callbacks

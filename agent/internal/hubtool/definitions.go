@@ -175,6 +175,15 @@ func requiresAny(fields ...string) []any {
 	return anyOf
 }
 
+// disjointRequiresAny requires either field, with the second alternative
+// excluding the first so no argument object satisfies both.
+func disjointRequiresAny(first, second string) []any {
+	return []any{
+		map[string]any{"type": "object", "required": []string{first}},
+		map[string]any{"type": "object", "required": []string{second}, "not": map[string]any{"type": "object", "required": []string{first}}},
+	}
+}
+
 // SendDefinition composes the hub input branch with any available delegate
 // send branch. With peers, a definition that offers the peer recipient keeps
 // that form beside Manager input: a peer session ref alone is a message to
@@ -215,9 +224,12 @@ func SendDefinition(def llm.ToolDefinition, ordinary, peers bool) llm.ToolDefini
 	// A message to a child or a peer carries none of the Manager input arguments.
 	messageBranch := map[string]any{"type": "object", "required": []string{"content"}, "not": map[string]any{"type": "object", "anyOf": requiresAny(managerInputFields...)}}
 	if peers {
-		// A retry carries the ID of the send it repeats in place of text.
+		// A retry carries the ID of the send it repeats, with or without new
+		// text. The alternatives are disjoint: a provider that rewrites anyOf
+		// to oneOf rejects an argument object that two alternatives accept, so
+		// only the text alternative excludes a retry.
 		delete(messageBranch, "required")
-		messageBranch["anyOf"] = requiresAny("content", "retryMessageId")
+		messageBranch["anyOf"] = disjointRequiresAny("retryMessageId", "content")
 		def.Description += " A peer message sets to to a peer session ref or `" + tool.ProjectRecipient + "` with content or retryMessageId: the receiver answers it as its own notification."
 	}
 	toDescription := "An owned delegate_id (`dlg_...`) for ordinary messages, or a canonical source-qualified session ref with input_mode for Manager input."
