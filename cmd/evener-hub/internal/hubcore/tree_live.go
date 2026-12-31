@@ -39,13 +39,45 @@ type treeLive struct {
 	childQuotaWaits       map[string]*appwire.ThreadFailure // in-process children waiting out a usage limit
 	metaMap               map[string]*schema.SessionMeta
 	sessionIsIndexed      map[string]bool
-	resolvedProjects      map[string]identifier.Project
-	// reportedProjects carries each remote thread's own project identity,
-	// keyed by session ID, as the hub that owns the thread resolved it.
-	reportedProjects map[string]identifier.Project
+	// projects names the identities a session's project is decided from.
+	projects SessionProjects
 }
 
-func newTreeLive(metas []schema.SessionMeta, live []LiveEntry, sessionIsIndexed map[string]bool, resolvedProjects, reportedProjects map[string]identifier.Project) *treeLive {
+// SessionProjects names the project identities a tree is built from.
+//
+// Local resolves a working directory on the controller's own filesystem, with
+// its saved fallback for a directory that no longer resolves. ByPath selects
+// one identity per path among the controller's resolution and the identities
+// hosts reported for their sessions there. Reported carries each remote
+// thread's own project identity, keyed by session ID, as the hub that owns the
+// thread resolved it.
+type SessionProjects struct {
+	Local    map[string]identifier.Project
+	ByPath   map[string]identifier.Project
+	Reported map[string]identifier.Project
+}
+
+// For is the project identity a session is grouped, keyed and named under, so
+// every row of one session names the same project. A session of another host
+// takes the identity its own hub reported for it, and, when the hub reported
+// none that is well-formed, the path's candidate, which a host may have
+// reported for another of its sessions. The controller's own session takes the
+// controller's own resolution of its path: a host's candidate for that path
+// names a project on that host, not here.
+func (p SessionProjects) For(sessionID, workingDir string) identifier.Project {
+	if workingDir == "" {
+		return identifier.Project{}
+	}
+	if sessionSourceFromID(sessionID) != "" {
+		if reported := p.Reported[sessionID]; identifier.ValidateProjectID(reported.ID) == nil {
+			return reported
+		}
+		return p.ByPath[workingDir]
+	}
+	return p.Local[workingDir]
+}
+
+func newTreeLive(metas []schema.SessionMeta, live []LiveEntry, sessionIsIndexed map[string]bool, projects SessionProjects) *treeLive {
 	// Index live entries by SessionID.
 	liveMap := make(map[string]LiveEntry, len(live))
 	refs := make(map[string]string, len(live))
@@ -107,8 +139,7 @@ func newTreeLive(metas []schema.SessionMeta, live []LiveEntry, sessionIsIndexed 
 		childQuotaWaits:       childQuotaWaits,
 		metaMap:               metaMap,
 		sessionIsIndexed:      sessionIsIndexed,
-		resolvedProjects:      resolvedProjects,
-		reportedProjects:      reportedProjects,
+		projects:              projects,
 	}
 }
 
@@ -350,29 +381,8 @@ func (lv *treeLive) fieldsFor(id string) TreeNode {
 	}
 }
 
-// ProjectForSession is the project identity a session is grouped, keyed and
-// named under, so every row of one session names the same project. A session
-// of another host takes the identity its own hub reported for it: the
-// controller resolved working directories on its own filesystem, where the
-// same path can be the root of a different repository. The reported identity
-// stands only when well-formed; otherwise, and for the controller's own
-// sessions, the session's working directory resolves on the controller's map.
-// The hub assigns each live entry this identity too, so the flat tiers and the
-// attention summary read the project the tree groups the session under.
-func ProjectForSession(sessionID, workingDir string, resolvedProjects, reportedProjects map[string]identifier.Project) identifier.Project {
-	if sessionSourceFromID(sessionID) != "" {
-		if reported := reportedProjects[sessionID]; identifier.ValidateProjectID(reported.ID) == nil {
-			return reported
-		}
-	}
-	if workingDir == "" {
-		return identifier.Project{}
-	}
-	return resolvedProjects[workingDir]
-}
-
 func (lv *treeLive) sessionProject(sessionID, workingDir string) identifier.Project {
-	return ProjectForSession(sessionID, workingDir, lv.resolvedProjects, lv.reportedProjects)
+	return lv.projects.For(sessionID, workingDir)
 }
 
 // projectName resolves a live row's project label against the same project

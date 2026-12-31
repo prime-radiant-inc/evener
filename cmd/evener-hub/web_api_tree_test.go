@@ -237,7 +237,14 @@ func TestArchiveDecisionsFlowIntoTreeForSession(t *testing.T) {
 // the same path.
 func TestNavigationArchivingAHostsProjectClearsItsLiveSession(t *testing.T) {
 	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
-	checkout := filepath.Join(t.TempDir(), "work")
+	// The resolver canonicalizes the temp root (/var is /private/var on
+	// macOS), so the checkout is built under the canonical path the project
+	// identities are derived from.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout := filepath.Join(root, "work")
 	if err := os.MkdirAll(filepath.Join(checkout, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +274,13 @@ func TestNavigationArchivingAHostsProjectClearsItsLiveSession(t *testing.T) {
 	}}, true), nil)
 	registry := appsource.NewRegistry()
 	registry.Add(&offlineStubSource{scriptedAppSource: &scriptedAppSource{id: "host-a"}, online: true})
-	store := closeOnCleanup(t, hubcore.NewArchiveStore(filepath.Join(t.TempDir(), "archive.db")))
+	store := closeOnCleanup(t, hubcore.NewArchiveStore(filepath.Join(root, "archive.db")))
+	// The session is explicitly unarchived, so its presence in Live and Needs
+	// you does not depend on how far the fixture's timestamp has aged; only the
+	// host's project decision may clear it.
+	if err := store.Set("", "session", "host-a:th_1", false, now); err != nil {
+		t.Fatal(err)
+	}
 	web := NewWebServer(hubcore.WebConfig{RemoteThreadCache: cache, Archive: store})
 	web.sources = registry
 	// The path-keyed candidate is the controller's checkout, as it is in
@@ -302,6 +315,82 @@ func TestNavigationArchivingAHostsProjectClearsItsLiveSession(t *testing.T) {
 	after := capture()
 	if inTier(after.Inputs.Tree.Live) || inTier(after.Inputs.Tree.NeedsYou) || after.Inputs.AttentionSummary.NeedsYou != 0 {
 		t.Fatalf("after archiving the host's project: live=%v needs-you=%v attention=%+v, want the session cleared from all three", inTier(after.Inputs.Tree.Live), inTier(after.Inputs.Tree.NeedsYou), after.Inputs.AttentionSummary)
+	}
+}
+
+// A host's reported identity for a path is a candidate for that path only
+// among the host's own sessions. The controller's session in the same path
+// keeps the controller's resolution of it, even when the host's candidate for
+// the path sorts ahead of the controller's, and the host's session is keyed
+// by the identity it reported.
+func TestNavigationControllerSessionKeepsItsOwnResolutionOfAHostSharedPath(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout := filepath.Join(root, "work")
+	if err := os.MkdirAll(filepath.Join(checkout, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	service := filepath.Join(checkout, "service")
+	if err := os.MkdirAll(service, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	controller, err := identifier.ResolveProject(service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const localID = webTestSessionID
+	stateDir := filepath.Join(root, "projects", "local-0123456789")
+	writeSession(t, stateDir, localID, service)
+	meta, err := schema.LoadSessionMeta(stateDir, localID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.CreatedAt, meta.UpdatedAt = now, now
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+	past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*")))
+	if _, err := past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	if files, err := schema.ListSessionMetaFiles(stateDir); err != nil || len(files) != 1 || !files[0].Eligible {
+		t.Fatalf("meta files = %+v (err %v)", files, err)
+	}
+	// The host reports this path as its own worktree of another repository, under
+	// an ID that sorts before any path-derived readable, so the path's selected
+	// candidate is the host's rather than the controller's checkout.
+	host := identifier.Project{ID: "0-0000000000", CanonicalPath: "/opt/service"}
+	const remoteID = "host-a:th_1"
+	cache := &hubcore.RemoteThreadCache{}
+	cache.Store(remoteThreadSnapshotForTest([]appwire.Thread{{
+		ID: "th_1", Source: "host-a", CWD: service, ProjectID: host.ID, ProjectPath: host.CanonicalPath,
+		CreatedAt: now.Unix(), UpdatedAt: now.Unix(), Evener: appwire.EvenerThread{Ref: remoteID},
+	}}, true), nil)
+	registry := appsource.NewRegistry()
+	registry.Add(&offlineStubSource{scriptedAppSource: &scriptedAppSource{id: "host-a"}, online: true})
+	web := NewWebServer(hubcore.WebConfig{Past: past, RemoteThreadCache: cache})
+	web.sources = registry
+	if got := web.navigationSnapshotInputs(t.Context()).projects[service]; got.ID != host.ID {
+		t.Fatalf("the path-keyed candidate for %s = %q, want the host's reported %q ahead of the controller's %q", service, got.ID, host.ID, controller.ID)
+	}
+	captured, err := (webNavigationSource{web: web}).Capture(t.Context(), "generation", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]hubcore.TreeProject{}
+	for _, row := range append(captured.Inputs.Tree.Projects, captured.Inputs.Tree.ArchivedProjects...) {
+		rows[row.Key] = row
+	}
+	local, ok := rows[controller.ID]
+	if !ok || local.WorkingDir != checkout || !slices.Contains(local.Sources, "") || len(local.Sources) != 1 {
+		t.Fatalf("controller's row = %+v, want its own key %q at %s held only by the controller among %+v", local, controller.ID, checkout, rows)
+	}
+	remote, ok := rows[host.ID]
+	if !ok || remote.WorkingDir != host.CanonicalPath || !slices.Equal(remote.Sources, []string{"host-a"}) {
+		t.Fatalf("host's row = %+v, want the reported identity %q at %s held by host-a among %+v", remote, host.ID, host.CanonicalPath, rows)
 	}
 }
 
@@ -352,7 +441,7 @@ func TestLiveSessionGroupsBeforePastIndex(t *testing.T) {
 	)
 	web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: hubcore.NewPastIndex(""), Roster: roster})
 	_, live, projects := web.navigationTreeInputs(context.Background())
-	tree := hubBuildNavigationTree(nil, live, map[hubcore.ArchiveKey]bool{}, projects, nil)
+	tree := hubBuildNavigationTree(nil, live, map[hubcore.ArchiveKey]bool{}, hubcore.SessionProjects{Local: projects, ByPath: projects})
 	if len(tree.Projects) != 1 {
 		t.Fatalf("projects = %d, want 1: %+v", len(tree.Projects), tree.Projects)
 	}
@@ -745,7 +834,7 @@ func TestAPITreeDeletedWorktreeSessionsStayInOriginalProject(t *testing.T) {
 	past := newRebuiltPastIndex(t, filepath.Join(stateRoot, "*"))
 	web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: past, RemoteThreadCache: &hubcore.RemoteThreadCache{}})
 	snapshot := web.navigationSnapshotInputs(t.Context())
-	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.projects, snapshot.reportedProjects)
+	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.sessionProjects())
 
 	if len(tree.Projects) != 0 {
 		t.Fatalf("all sessions archived, want no active projects, got %+v", tree.Projects)

@@ -223,7 +223,11 @@ resolve:
 	if err != nil {
 		return appwire.ProjectDeleteResponse{}, appwire.InternalError("expand project deletion set: " + err.Error())
 	}
-	if hosts := s.remoteProjectHosts(ctx, project, entries); len(hosts) > 0 {
+	hosts, err := s.remoteProjectHosts(ctx, project)
+	if err != nil {
+		return appwire.ProjectDeleteResponse{}, appwire.InternalError("decide project ownership: " + err.Error())
+	}
+	if len(hosts) > 0 {
 		return appwire.ProjectDeleteResponse{}, appwire.InvalidParams(
 			"project delete is local-only; this project also belongs to " + strings.Join(hosts, ", "))
 	}
@@ -406,71 +410,71 @@ func deferSkippedChildOwners(entries []hubcore.PastEntry, owned []hubcore.Deleti
 	return ready, skipped
 }
 
-// controllerRepository is the repository the controller's sessions of one
-// project record, decided the way the tree decides a project row's: the one
-// origin every session that recorded one agrees on, or none when none did or
-// they disagree.
-func controllerRepository(entries []hubcore.PastEntry) string {
-	repository := ""
-	for _, entry := range entries {
-		recorded := recordedRepository(entry.Row().Meta().EnvInfo)
-		switch {
-		case recorded == "":
-		case repository == "":
-			repository = recorded
-		case repository != recorded:
-			return ""
-		}
+// remoteProjectHosts names the hosts navigation lists among the owners of the
+// row that holds the controller's sessions of project, sorted; the
+// controller's own rows are not listed. The row is the one the tree groups
+// those sessions into, coalesced within its catalog the way the rail does it:
+// a host's sessions join it only when they share its repository within that
+// catalog. A clone of the repository that has aged into the archived catalog
+// is a row of its own, and a delegate joins no row, so neither makes the
+// controller's project shared. A host whose sessions in the same directory
+// record another repository keep a row of their own as well. When the
+// controller has no sessions in the project, a host's row of that directory
+// is the project.
+func (s *WebServer) remoteProjectHosts(ctx context.Context, project identifier.Project) ([]string, error) {
+	snapshot := s.navigationSnapshot(ctx)
+	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, s.archiveDecisions(), snapshot.sessionProjects())
+	active, err := navigationCoalesceRepositoryProjectsContext(ctx, tree.Projects, navigationResourceProjects, nil)
+	if err != nil {
+		return nil, err
 	}
-	return repository
-}
-
-// recordedRepository is the repository a session's environment records: the
-// owning hub's normalized value when it sent one, else the origin normalized
-// here, which yields the same value because the sanitizer already removed the
-// credentials and the query.
-func recordedRepository(env schema.EnvironmentInfo) string {
-	if env.GitRepository != "" {
-		return env.GitRepository
+	archived, err := navigationCoalesceRepositoryProjectsContext(ctx, tree.ArchivedProjects, navigationResourceArchivedProjects, nil)
+	if err != nil {
+		return nil, err
 	}
-	return identifier.NormalizeRepository(env.GitOriginURL)
-}
-
-// remoteProjectHosts names the hosts whose sessions navigation presents in the
-// controller's row of project, sorted; the controller's own rows are not
-// listed. Navigation merges a host's sessions into that row when they record
-// the row's repository: the rail coalesces the clones of one repository
-// across hosts, and the tree folds the sessions two hosts run in one
-// directory only under that one repository. A host whose sessions in the
-// same directory record another repository, or none while the controller's
-// record one, keep a row of their own, so deleting the controller's sessions
-// leaves the host's project whole. When the controller has no sessions in the
-// project, a host's thread carrying the project's identity is that project.
-func (s *WebServer) remoteProjectHosts(ctx context.Context, project identifier.Project, entries []hubcore.PastEntry) []string {
-	repository := controllerRepository(entries)
-	seen := make(map[string]bool)
-	for _, thread := range s.remoteThreadFetch(ctx).threads {
-		ref, ok := appThreadTreeRef(thread)
-		if !ok {
+	rows := append(slices.Clone(active), archived...)
+	var local, foreign []string
+	held := false
+	for _, row := range rows {
+		if !namesProject(row, project) {
 			continue
 		}
-		meta, entry, _ := appThreadTreeEntries(thread)
-		shared := repository != "" && recordedRepository(meta.EnvInfo) == repository
-		if len(entries) == 0 {
-			shared = entry.Project.ID == project.ID && entry.Project.CanonicalPath == project.CanonicalPath
-		}
-		if !shared {
+		hosts := remoteProjectSources(row.Sources)
+		if !navigationProjectHasLocalOwner(row) {
+			foreign = append(foreign, hosts...)
 			continue
 		}
-		if source := hubcore.NormalizeDecisionSource(ref.SourceID); source != "" {
-			seen[source] = true
+		local, held = hosts, true
+	}
+	if !held {
+		local = foreign
+	}
+	slices.Sort(local)
+	return slices.Compact(local), nil
+}
+
+// namesProject reports whether a project row stands for the directory
+// project: keyed by it, or listing the controller's sessions of it as a
+// member of a row coalesced by repository.
+func namesProject(row hubcore.TreeProject, project identifier.Project) bool {
+	if row.Key == project.ID {
+		return true
+	}
+	return slices.ContainsFunc(row.Members, func(member hubcore.TreeProjectMember) bool {
+		return member.Source == "" && member.Key == project.ID
+	})
+}
+
+// remoteProjectSources lists the hosts among a row's owning sources, the way
+// the rail reads them: the controller's own source, however spelled, is left
+// out.
+func remoteProjectSources(sources []string) []string {
+	var hosts []string
+	for _, source := range sources {
+		if host := hubcore.NormalizeDecisionSource(source); host != "" {
+			hosts = append(hosts, host)
 		}
 	}
-	hosts := make([]string, 0, len(seen))
-	for host := range seen {
-		hosts = append(hosts, host)
-	}
-	slices.Sort(hosts)
 	return hosts
 }
 

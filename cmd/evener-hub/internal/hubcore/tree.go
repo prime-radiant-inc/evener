@@ -695,13 +695,19 @@ func pruneLiveSubtree(node TreeNode, liveMap map[string]LiveEntry) TreeNode {
 }
 
 // BuildTree assembles the sidebar Tree from all session metas, the
-// currently-live set, explicit archive decisions, caller-resolved project
-// identities keyed by EffectiveWorkingDir, and the project identities each
-// remote thread's own hub reported for it keyed by session ID, using the
-// current wall clock for tier classification. Grouping and ordering do not
-// perform filesystem or Git resolution.
-func BuildTree(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool, projects map[string]identifier.Project, reportedProjects map[string]identifier.Project) Tree {
-	return BuildTreeAtWithReportedProjects(metas, live, decisions, time.Now(), projects, reportedProjects)
+// currently-live set, explicit archive decisions, and the project identities
+// sessions may take (SessionProjects), using the current wall clock for tier
+// classification. Grouping and ordering do not perform filesystem or Git
+// resolution.
+func BuildTree(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool, projects SessionProjects) Tree {
+	return buildTreeAtWith(metas, live, decisions, time.Now(), projects)
+}
+
+// buildTreeAtWith is the one assembly every entry point shares: the live-only
+// sessions gain their temporary rows, then the tree is grouped and built.
+func buildTreeAtWith(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool, now time.Time, projects SessionProjects) Tree {
+	effectiveMetas, sessionIsIndexed := treeMetasWithLive(metas, live, now, projects.ByPath)
+	return buildTreeAt(effectiveMetas, live, decisions, now, projects, sessionIsIndexed)
 }
 
 // ResolveProjectMap resolves every distinct live/past working directory once
@@ -987,14 +993,14 @@ func BuildTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions map[Arc
 
 // BuildTreeAtWithReportedProjects is BuildTreeAt with each remote thread's
 // own project identity, keyed by session ID. resolvedProjects was resolved on
-// the controller's filesystem, so it says which project a path names here, not
-// on the host that reported the session.
+// the controller's filesystem and serves as every path's candidate, so it says
+// which project a path names here, not on the host that reported the session.
 func BuildTreeAtWithReportedProjects(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool, now time.Time, resolvedProjects, reportedProjects map[string]identifier.Project) Tree {
-	effectiveMetas, sessionIsIndexed := treeMetasWithLive(metas, live, now, resolvedProjects)
-	return buildTreeAt(effectiveMetas, live, decisions, now, resolvedProjects, reportedProjects, sessionIsIndexed)
+	projects := SessionProjects{Local: resolvedProjects, ByPath: resolvedProjects, Reported: reportedProjects}
+	return buildTreeAtWith(metas, live, decisions, now, projects)
 }
 
-func buildTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool, now time.Time, resolvedProjects, reportedProjects map[string]identifier.Project, sessionIsIndexed map[string]bool) Tree {
+func buildTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool, now time.Time, projects SessionProjects, sessionIsIndexed map[string]bool) Tree {
 	sortSessionMetas(metas, SessionOrderLess)
 	metas = dedupeMetasByID(metas)
 
@@ -1007,7 +1013,7 @@ func buildTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions map[Arc
 		live:      live,
 		decisions: decisions,
 		now:       now,
-		lv:        newTreeLive(metas, live, sessionIsIndexed, resolvedProjects, reportedProjects),
+		lv:        newTreeLive(metas, live, sessionIsIndexed, projects),
 		roots:     roots,
 		// At most one entry per fork continuation, which is how many parents
 		// groupTopLevel can nest children under.
@@ -1728,7 +1734,7 @@ func BuildProjectTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions 
 	if len(subset) == 0 {
 		return TreeProject{}, false
 	}
-	tree := buildTreeAt(subset, live, decisions, now, resolvedProjects, nil, sessionIsIndexed)
+	tree := buildTreeAt(subset, live, decisions, now, SessionProjects{Local: resolvedProjects, ByPath: resolvedProjects}, sessionIsIndexed)
 	for _, p := range tree.Projects {
 		if p.Key == projectID {
 			return p, true

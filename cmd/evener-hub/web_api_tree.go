@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -64,7 +65,12 @@ type navigationSnapshot struct {
 	// the path-keyed projects map cannot say which host's project a row
 	// belongs to; the tree groups each remote session under the identity
 	// reported for it instead of resolving its path here.
-	reportedProjects    map[string]identifier.Project
+	reportedProjects map[string]identifier.Project
+	// localProjects is the controller's own view of each path: its fresh
+	// resolution plus the saved fallback for a path that no longer resolves.
+	// projects, by contrast, holds per path whichever candidate sorted first,
+	// which may be one a host reported.
+	localProjects       map[string]identifier.Project
 	remoteRenameable    []string
 	remoteOwnership     map[string]favoriteRemoteOwnership
 	remoteRoots         *hubcore.RootIndex
@@ -271,6 +277,14 @@ func (b navigationProjectBucket) all() []hubcore.TreeProject {
 
 func (s *WebServer) navigationSnapshot(ctx context.Context) navigationSnapshot {
 	return hubNavigationInputs(s, ctx)
+}
+
+// sessionProjects is the identity set the tree decides a session's project
+// from: the controller's own sessions read the controller's own view of their
+// path, a host's sessions the identity its hub reported, else the path's
+// selected candidate.
+func (snapshot navigationSnapshot) sessionProjects() hubcore.SessionProjects {
+	return hubcore.SessionProjects{Local: snapshot.localProjects, ByPath: snapshot.projects, Reported: snapshot.reportedProjects}
 }
 
 // navigationBuildInputsFromTreeSnapshot is the handoff from request-owned
@@ -551,6 +565,13 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 	for path, project := range resolvedProjects {
 		addNavigationProjectCandidate(projectCandidates, path, project)
 	}
+	// localProjects is the controller's own view of each path: its fresh
+	// resolution plus the saved fallback, never an identity a host reported.
+	// The controller's own sessions take their project from it alone. It is the
+	// fresh resolution itself until a path needs the fallback, and only then a
+	// copy that adds it, so a capture with no such path allocates nothing here.
+	localProjects := resolvedProjects
+	localProjectsCopied := false
 	// A session whose recorded working directory no longer resolves (its
 	// worktree or checkout was deleted after the session ended) would
 	// otherwise group under the dead path with an empty identity: named after
@@ -569,6 +590,14 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 			continue
 		}
 		if project, ok := pastEntryProject(entry, resolvedProjects); ok {
+			if !localProjectsCopied {
+				localProjects = maps.Clone(resolvedProjects)
+				if localProjects == nil {
+					localProjects = make(map[string]identifier.Project)
+				}
+				localProjectsCopied = true
+			}
+			localProjects[path] = project
 			addNavigationProjectCandidate(projectCandidates, path, project)
 		}
 	}
@@ -578,14 +607,18 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		}
 	}
 	projects, projectIdentities, projectConflicts := selectNavigationProjects(projectCandidates)
+	// sessionProjects is the identity set the tree and the live entries decide
+	// a session's project from: the controller's own sessions read the
+	// controller's own view of their path, a host's sessions the identity its
+	// hub reported, else the path's candidate.
+	sessionProjects := hubcore.SessionProjects{Local: localProjects, ByPath: projects, Reported: reportedProjects}
 	resolvedLive := live
 	live = slices.Clone(live)
 	for i := range live {
-		// A host's session keeps the identity its own hub reported for it: the
-		// path-keyed candidate is the controller's view of that path, which
-		// the flat tiers and the attention summary would otherwise archive by.
-		// A row without a usable reported identity takes the path candidate.
-		if project := hubcore.ProjectForSession(live[i].SessionID, live[i].WorkingDir, projects, reportedProjects); project.ID != "" {
+		// The live entry carries the identity its sessions are grouped under, so
+		// the flat tiers and the attention summary archive it by the same
+		// project the tree does.
+		if project := sessionProjects.For(live[i].SessionID, live[i].WorkingDir); project.ID != "" {
 			live[i].Project = project
 		}
 	}
@@ -603,6 +636,7 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		acpThreadIDs:        acpThreadIDs,
 		deletesChildren:     deletesChildren,
 		projects:            projects,
+		localProjects:       localProjects,
 		resolvedProjects:    resolvedProjects,
 		projectIdentities:   projectIdentities,
 		projectConflicts:    projectConflicts,

@@ -502,7 +502,7 @@ func TestHubUpgradeRestrictsPersistedDelegate(t *testing.T) {
 
 			web := &WebServer{cfg: hubcore.WebConfig{Past: past, Roster: roster}}
 			snapshot := web.navigationSnapshotInputs(t.Context())
-			tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, nil, snapshot.projects, snapshot.reportedProjects)
+			tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, nil, snapshot.sessionProjects())
 			inputs := navigationBuildInputsFromTreeSnapshot("generation", 1, tree, nil, hubapi.AttentionSummary{}, snapshot.live, nil, nil, nil, nil, nil)
 			if delegated && inputs.Renameable[childID] {
 				t.Error("navigation advertises delegate rename")
