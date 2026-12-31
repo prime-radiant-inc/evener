@@ -73,10 +73,9 @@ func (read *sessionActivityRead) watchesPage(ctx context.Context, params appwire
 			if live != nil {
 				row.Watch = watchInfoFromStatus(watchStatusInfo(live))
 				row.State = appwire.WatchState(row.Watch.Active)
-			}
-			for i := range history {
-				row.Watch.Deliveries = max(row.Watch.Deliveries, history[i].Deliveries)
-				row.Watch.EndReason = activitybound.Truncate(history[i].EndReason, activityMaxDelegateProseRunes)
+			} else if history != nil {
+				row.Watch.Deliveries = max(row.Watch.Deliveries, history.Deliveries)
+				row.Watch.EndReason = activitybound.Truncate(history.EndReason, activityMaxDelegateProseRunes)
 				row.Watch.Active = false
 				row.State = appwire.SessionWatchStateEnded
 			}

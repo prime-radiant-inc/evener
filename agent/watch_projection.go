@@ -59,24 +59,22 @@ func (jm *jobManager) visibleWatchHistorySnapshots(sessionID string) []watch.His
 	return watchHistorySnapshotsLocked(jm.watchHistory, watch.VisibleTo(sessionID))
 }
 
-// observeWatchByID copies the live watch carrying watchID, if any, and every
-// matching history entry in ring order, while holding jm.mu. The copies are
-// detached for projection after the lock is released.
-func (jm *jobManager) observeWatchByID(watchID string) (*watch.Snapshot, []watch.History) {
+// A watch ID names one registration. Teardown replaces the live registration
+// with its history row under jm.mu. Copy it before releasing the lock.
+func (jm *jobManager) observeWatchByID(watchID string) (*watch.Snapshot, *watch.History) {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	var live *watch.Snapshot
 	if _, cfg, ok := jm.watchConfigByIDLocked(watchID); ok {
 		snapshot := snapshotWatchConfigForProjection(cfg)
-		live = &snapshot
+		return &snapshot, nil
 	}
-	var history []watch.History
-	for i := range jm.watchHistory {
+	for i := range slices.Backward(jm.watchHistory) {
 		if jm.watchHistory[i].id == watchID {
-			history = append(history, jm.watchHistory[i].snapshot())
+			history := jm.watchHistory[i].snapshot()
+			return nil, &history
 		}
 	}
-	return live, history
+	return nil, nil
 }
 
 // observeWatchCount proves whether the manager holds watchID live or in its

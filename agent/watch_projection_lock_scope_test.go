@@ -33,8 +33,8 @@ func seedWatchProjectionState(jm *jobManager) {
 	// A live watch takes precedence over a detached copy with the same ID.
 	jm.terminalFlush[&watchConfig{watchID: live.watchID}] = true
 	jm.watchHistory = append(jm.watchHistory, watchHistoryEntry{
-		id: "watch-old", source: "self", target: "job_old",
-		condition: "after_seconds: 600", deliveries: 2,
+		id: "watch-old", source: "self", target: "self",
+		condition: "after_seconds: 600", deliveries: 1,
 		endReason: "fired", endedAt: frozenTestTime,
 	})
 	jm.mu.Unlock()
@@ -209,16 +209,6 @@ func TestActivityObservationsCollectUnderTheLock(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	seedWatchProjectionState(jm)
-	jm.mu.Lock()
-	jm.watches[watchKey{Target: "job_spent"}] = &watchConfig{
-		watchID: "watch-spent", oneShot: true, accounting: watchAccounting(0, frozenTestTime),
-		createdAt: frozenTestTime,
-	}
-	jm.watchHistory = append(jm.watchHistory,
-		watchHistoryEntry{id: "watch-one", deliveries: 4, endReason: "first"},
-		watchHistoryEntry{id: "watch-one", deliveries: 5, endReason: "last"},
-	)
-	jm.mu.Unlock()
 	assertUnlocked := func(method string) {
 		t.Helper()
 		if !jm.mu.TryLock() {
@@ -229,12 +219,16 @@ func TestActivityObservationsCollectUnderTheLock(t *testing.T) {
 
 	live, history := jm.observeWatchByID("watch-one")
 	assertUnlocked("observeWatchByID")
-	if live == nil || live.ID != "watch-one" || len(history) != 2 ||
-		history[0].Deliveries != 4 || history[0].EndReason != "first" ||
-		history[1].Deliveries != 5 || history[1].EndReason != "last" {
-		t.Fatalf("observeWatchByID = %+v, %+v, want the detached live watch and ring-ordered history", live, history)
+	if live == nil || live.ID != "watch-one" || history != nil {
+		t.Fatalf("observeWatchByID(watch-one) = %+v, %+v, want only the live snapshot", live, history)
 	}
 	checkFrozenWatchTimeline(t, jm, live)
+	live, history = jm.observeWatchByID("watch-old")
+	assertUnlocked("observeWatchByID(watch-old)")
+	if live != nil || history == nil || history.ID != "watch-old" || history.Deliveries != 1 ||
+		history.EndReason != "fired" || !history.EndedAt.Equal(frozenTestTime) {
+		t.Fatalf("observeWatchByID(watch-old) = %+v, %+v, want only the ended timer", live, history)
+	}
 	if missing, absent := jm.observeWatchByID("missing"); missing != nil || absent != nil {
 		t.Fatalf("observeWatchByID(missing) = %+v, %+v, want no observation", missing, absent)
 	}
@@ -246,7 +240,6 @@ func TestActivityObservationsCollectUnderTheLock(t *testing.T) {
 		completed bool
 	}{
 		{id: "watch-one", proven: true},
-		{id: "watch-spent", proven: true, completed: true},
 		{id: "watch-old", proven: true, completed: true},
 		{id: "missing"},
 	} {

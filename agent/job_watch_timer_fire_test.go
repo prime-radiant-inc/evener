@@ -54,6 +54,9 @@ func TestRepeatTimer_FiresEveryIntervalWithNote(t *testing.T) {
 		if !n.IsWatch() || n.Reason != "repeat" || n.WatchID != res.WatchID || n.Note != "check the deploy" || n.IntervalSeconds != 60 || n.Fires != 1 || n.Terminal {
 			t.Fatalf("tick %d = %+v", i, n)
 		}
+		if proven, completed := jm.observeWatchCount(res.WatchID); !proven || completed {
+			t.Fatalf("repeat after tick %d: proven=%t completed=%t, want active", i, proven, completed)
+		}
 	}
 	jm.mu.Lock()
 	_, cfg, ok := jm.watchConfigByIDLocked(res.WatchID)
@@ -260,6 +263,9 @@ func TestOneShotTimer_FailedTeardownRetriesOnTheNextTick(t *testing.T) {
 	jm.mu.Unlock()
 	if !live {
 		t.Fatal("a teardown that did not persist still dropped the one-shot from the live set")
+	}
+	if proven, completed := jm.observeWatchCount(res.WatchID); !proven || !completed {
+		t.Fatalf("one-shot awaiting teardown: proven=%t completed=%t, want completed", proven, completed)
 	}
 
 	mu.Lock()

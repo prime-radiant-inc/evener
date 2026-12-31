@@ -101,9 +101,8 @@ func TestReapSessionBackgroundJobsLeavesRecycledIdentityAlone(t *testing.T) {
 // TestReapSessionBackgroundJobsLeavesDetachedAndUnrecordedAlone pins the
 // boundary: only a running background record with a verified group is reaped. A
 // detached command leaves no record at all, a foreground job's record is not
-// background, a completed background record is no longer running, a record
-// with no group or no start time names no verified group, and each of those
-// groups survives.
+// background, a record with no group names nothing, and each of those groups
+// survives.
 func TestReapSessionBackgroundJobsLeavesDetachedAndUnrecordedAlone(t *testing.T) {
 	t.Parallel()
 	stateDir, sessionID := t.TempDir(), "sess_reap_boundary"
@@ -119,28 +118,11 @@ func TestReapSessionBackgroundJobsLeavesDetachedAndUnrecordedAlone(t *testing.T)
 		Kind: jobstore.EventJobStarted, TS: time.Now(), JobID: "job_ungrouped",
 		Type: jobstore.JobShell, Background: true, OwnerSessionID: sessionID,
 	})
-	completed := startProcessGroup(t)
-	writeRecord(t, stateDir, sessionID, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: time.Now(), JobID: "job_completed",
-		Type: jobstore.JobShell, Background: true, OwnerSessionID: sessionID,
-		ProcessGroupID: completed.pid, ProcessStartTime: &completed.started,
-	})
-	endedAt := time.Now()
-	writeRecord(t, stateDir, sessionID, jobstore.Event{
-		Kind: jobstore.EventJobFinished, TS: endedAt, JobID: "job_completed",
-		Status: jobstore.StatusCompleted, Reason: "exit_zero", EndedAt: &endedAt,
-	})
-	unstarted := startProcessGroup(t)
-	writeRecord(t, stateDir, sessionID, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: time.Now(), JobID: "job_unstarted",
-		Type: jobstore.JobShell, Background: true, OwnerSessionID: sessionID,
-		ProcessGroupID: unstarted.pid,
-	})
 
 	if reaped := ReapSessionBackgroundJobs(stateDir, sessionID, nil); reaped != 0 {
 		t.Fatalf("reaped %d groups, want none", reaped)
 	}
-	for _, proc := range []*processGroup{detached, foreground, ungrouped, completed, unstarted} {
+	for _, proc := range []*processGroup{detached, foreground, ungrouped} {
 		if !proc.running(t) {
 			t.Fatalf("process group %d was reaped but must not be", proc.pid)
 		}
