@@ -15,7 +15,7 @@ import (
 // inline up to TerminalShellInlineMaxBytes and otherwise stitch head+tail.
 const (
 	TerminalExcerptBytes        = 8000
-	TerminalExcerptMaxChars     = 8000
+	terminalExcerptMaxChars     = 8000
 	TerminalShellInlineMaxBytes = 6144
 	TerminalShellHeadBytes      = 2048
 	TerminalShellTailBytes      = 4096
@@ -60,7 +60,7 @@ type NotificationExcerpt struct {
 // FormatTruncatedHeadExcerpt renders the bounded head of a terminal result
 // whose output was truncated at the read limit.
 func FormatTruncatedHeadExcerpt(excerpt string, truncated bool) NotificationExcerpt {
-	rendered := LimitWatchText(strings.ToValidUTF8(excerpt, "\uFFFD"), TerminalExcerptMaxChars)
+	rendered := LimitWatchText(strings.ToValidUTF8(excerpt, "\uFFFD"), terminalExcerptMaxChars)
 	if truncated {
 		rendered += "\n[excerpt truncated]"
 	}
@@ -76,14 +76,14 @@ func FormatShellNotificationExcerpt(parts jobview.OutputExcerpt, transcriptRef s
 	}
 	if !parts.Truncated {
 		return NotificationExcerpt{
-			Text:     LimitWatchText(strings.ToValidUTF8(parts.Head, "\uFFFD"), TerminalExcerptMaxChars),
+			Text:     LimitWatchText(strings.ToValidUTF8(parts.Head, "\uFFFD"), terminalExcerptMaxChars),
 			Complete: true,
 		}
 	}
 	if parts.Tail == "" {
 		prefix := fmt.Sprintf("[... %d bytes dropped past retention cap ...]\n", parts.RetainedStart)
 		return NotificationExcerpt{
-			Text:     LimitWatchText(prefix+strings.ToValidUTF8(parts.Head, "\uFFFD"), TerminalExcerptMaxChars),
+			Text:     LimitWatchText(prefix+strings.ToValidUTF8(parts.Head, "\uFFFD"), terminalExcerptMaxChars),
 			Complete: false,
 		}
 	}
@@ -100,7 +100,7 @@ func FormatShellNotificationExcerpt(parts jobview.OutputExcerpt, transcriptRef s
 	b.WriteString(hint)
 	b.WriteByte('\n')
 	b.WriteString(tailText)
-	return NotificationExcerpt{Text: LimitWatchText(b.String(), TerminalExcerptMaxChars), Complete: false}
+	return NotificationExcerpt{Text: LimitWatchText(b.String(), terminalExcerptMaxChars), Complete: false}
 }
 
 func shellNotificationElisionHint(elidedBytes, retainedStart, offsetBytes int64, transcriptRef string, reader TranscriptReaderMode) string {

@@ -846,8 +846,9 @@ func TestTerminalNotificationShellExcerptUTF8TagsAndDelegateHead(t *testing.T) {
 	if !utf8.ValidString(excerpt.Text) {
 		t.Fatalf("excerpt must be valid UTF-8")
 	}
-	if len([]rune(excerpt.Text)) > delivery.TerminalExcerptMaxChars {
-		t.Fatalf("excerpt rune len = %d > %d", len([]rune(excerpt.Text)), delivery.TerminalExcerptMaxChars)
+	const maxChars = 8000
+	if n := utf8.RuneCountInString(excerpt.Text); n > maxChars {
+		t.Fatalf("excerpt rune len = %d > %d", n, maxChars)
 	}
 	block := delivery.FormatJobNotificationBlock(n, excerpt, delivery.TranscriptReaderDirect)
 	if strings.Count(block, "<job-notification ") != 1 || strings.Count(block, "</job-notification>") != 1 {
@@ -860,8 +861,9 @@ func TestTerminalNotificationShellExcerptUTF8TagsAndDelegateHead(t *testing.T) {
 	if dlgExcerpt.Complete {
 		t.Fatal("truncated delegate excerpt must report complete=false")
 	}
-	if !strings.Contains(dlgExcerpt.Text, "DELEGATE_HEAD_") || strings.Contains(dlgExcerpt.Text, "_DELEGATE_TAIL") {
-		t.Fatalf("delegate excerpt must preserve head-only behavior:\n%s", dlgExcerpt.Text)
+	head, _, _ := strings.Cut(dlgExcerpt.Text, "\n")
+	if head != delegateContent[:maxChars] || strings.Contains(dlgExcerpt.Text, "_DELEGATE_TAIL") {
+		t.Fatalf("delegate excerpt has %d head bytes, want only the first %d bytes of this ASCII payload", len(head), maxChars)
 	}
 }
 
