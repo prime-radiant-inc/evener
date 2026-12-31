@@ -114,7 +114,7 @@ func countGoalContinuations(evs []events.SessionEvent) int {
 }
 
 // seedRunningBackgroundJob registers one live owned background shell job in the
-// job manager. Detached processes deliberately stay out of jm.running, so any
+// job manager. Detached processes deliberately stay out of jm.runs, so any
 // background entry here carries both automatic silence reminders and a
 // guaranteed terminal notification.
 func seedRunningBackgroundJob(t *testing.T, sess *Session, jobID string) {

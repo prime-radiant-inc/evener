@@ -319,7 +319,7 @@ func (jm *jobManager) setShellSignal(run *job.Run, signal func()) {
 	var signalNow func()
 	jm.mu.Lock()
 	if cur, _ := jm.runs.Get(run.Rec.JobID); cur == run {
-		run.SetSignal(signal)
+		run.Signal = signal
 		if run.StopStatus != "" {
 			signalNow = signal
 		}
@@ -405,7 +405,7 @@ func (jm *jobManager) commitDelayedShell(run *job.Run) error {
 	}
 	jm.mu.Unlock()
 	if run.DelegateShell != nil {
-		if err := run.DelegateShell.Commit(run.Signal()); err != nil {
+		if err := run.DelegateShell.Commit(run.Signal); err != nil {
 			return err
 		}
 	}

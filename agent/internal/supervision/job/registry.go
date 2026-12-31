@@ -42,7 +42,9 @@ type Run struct {
 	// Rec.LastActivity.
 	Reminders Reminders
 
-	signal   func()
+	// Signal cancels the run's process. Guarded by the owning job manager's mu.
+	Signal func()
+
 	done     chan struct{}
 	doneOnce sync.Once
 }
@@ -53,7 +55,7 @@ func NewRun(rec *jobstore.JobRecord, output *jobstore.OutputStore, signal func()
 	return &Run{
 		Rec:    rec,
 		Output: output,
-		signal: signal,
+		Signal: signal,
 		done:   make(chan struct{}),
 	}
 }
@@ -61,28 +63,7 @@ func NewRun(rec *jobstore.JobRecord, output *jobstore.OutputStore, signal func()
 // Done returns the run's completion channel. The channel is closed exactly
 // once by one of the CloseDone methods.
 func (run *Run) Done() <-chan struct{} {
-	if run == nil {
-		return nil
-	}
 	return run.done
-}
-
-// Signal returns the run's signal callback. The owning manager's mu guards
-// SetSignal.
-func (run *Run) Signal() func() {
-	if run == nil {
-		return nil
-	}
-	return run.signal
-}
-
-// SetSignal installs the run's signal callback. The owning manager's mu
-// guards it.
-func (run *Run) SetSignal(signal func()) {
-	if run == nil {
-		return
-	}
-	run.signal = signal
 }
 
 // IsTransitioningLocked reports whether run has entered terminal/finalize/stop
@@ -160,8 +141,9 @@ func (run *Run) CloseDoneWith(completion RunCompletion) {
 // manager, session or callback code and never take the job manager's mu.
 // Production writers hold the manager's mu while calling Put, Remove and the
 // finishing methods, so a reader that holds the manager's mu still observes
-// runs and watches atomically. Readers that need only run state call the
-// registry without the manager's mu.
+// runs and watches atomically. Readers that need only membership call the
+// registry without the manager's mu; Run fields stay guarded by the manager's
+// mu.
 type Registry struct {
 	mu        locktrace.Mutex
 	runs      map[string]*Run
@@ -176,15 +158,11 @@ func NewRegistry() *Registry {
 // Name installs rule and tracer on the registry mutex. Call it once before the
 // registry is shared.
 func (r *Registry) Name(rule string, tracer *locktrace.Tracer) {
-	if r == nil {
-		return
-	}
 	r.mu.Name(rule, tracer)
 }
 
-// Put registers run under its record's job id, replacing any existing entry.
-// Replacing an entry leaves the finishing list unchanged. Production callers
-// hold the owning manager's mu.
+// Put registers run under its record's job id, replacing any existing entry
+// without touching the finishing list.
 func (r *Registry) Put(run *Run) {
 	id := run.Rec.JobID
 	r.mu.Lock()
@@ -194,9 +172,6 @@ func (r *Registry) Put(run *Run) {
 
 // Get returns the registered run for id.
 func (r *Registry) Get(id string) (*Run, bool) {
-	if r == nil {
-		return nil, false
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	run, ok := r.runs[id]
@@ -205,9 +180,6 @@ func (r *Registry) Get(id string) (*Run, bool) {
 
 // Remove deletes id from the registry and returns the removed run.
 func (r *Registry) Remove(id string) (*Run, bool) {
-	if r == nil {
-		return nil, false
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	run, ok := r.runs[id]
@@ -219,9 +191,6 @@ func (r *Registry) Remove(id string) (*Run, bool) {
 
 // Len returns the number of registered runs.
 func (r *Registry) Len() int {
-	if r == nil {
-		return 0
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.runs)
@@ -229,9 +198,6 @@ func (r *Registry) Len() int {
 
 // IDs returns a snapshot of the registered run ids.
 func (r *Registry) IDs() []string {
-	if r == nil {
-		return nil
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	ids := make([]string, 0, len(r.runs))
@@ -243,9 +209,6 @@ func (r *Registry) IDs() []string {
 
 // List returns a snapshot of the registered runs.
 func (r *Registry) List() []*Run {
-	if r == nil {
-		return nil
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	runs := make([]*Run, 0, len(r.runs))
@@ -255,66 +218,8 @@ func (r *Registry) List() []*Run {
 	return runs
 }
 
-// DurableIDs returns a snapshot of the ids of the durably-started runs.
-func (r *Registry) DurableIDs() []string {
-	if r == nil {
-		return nil
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	ids := make([]string, 0, len(r.runs))
-	for id, run := range r.runs {
-		if run != nil && run.DurableStarted {
-			ids = append(ids, id)
-		}
-	}
-	return ids
-}
-
-// HasDurable reports whether id names a durably-started run.
-func (r *Registry) HasDurable(id string) bool {
-	if r == nil {
-		return false
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	run := r.runs[id]
-	return run != nil && run.DurableStarted
-}
-
-// LenDurable returns the number of durably-started runs.
-func (r *Registry) LenDurable() int {
-	if r == nil {
-		return 0
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	count := 0
-	for _, run := range r.runs {
-		if run != nil && run.DurableStarted {
-			count++
-		}
-	}
-	return count
-}
-
-// GetDurable returns the durably-started run for id.
-func (r *Registry) GetDurable(id string) (*Run, bool) {
-	if r == nil {
-		return nil, false
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	run := r.runs[id]
-	if run == nil || !run.DurableStarted {
-		return nil, false
-	}
-	return run, true
-}
-
 // AddFinishing records a run's completion channel as finishing, pruning
-// channels that have already closed. Production callers hold the owning
-// manager's mu.
+// channels that have already closed.
 func (r *Registry) AddFinishing(done <-chan struct{}) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -324,9 +229,6 @@ func (r *Registry) AddFinishing(done <-chan struct{}) {
 
 // Finishing returns a snapshot of the finishing completion channels.
 func (r *Registry) Finishing() []<-chan struct{} {
-	if r == nil {
-		return nil
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.finishing)

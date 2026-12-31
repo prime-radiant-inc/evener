@@ -159,7 +159,7 @@ type jobManager struct {
 	testOnlyAfterNotifyPendingAppend func(jobID string)
 	// testOnlyAfterStableAttentionArm fires inside persistStableShellAttention
 	// after it has armed the receiver's attention, but BEFORE it acknowledges
-	// the notification as delivered and before the job leaves the running map.
+	// the notification as delivered and before the job leaves the run registry.
 	// It is nil in production; deterministic tests hold the finalization here to
 	// prove a receiver woken by the arm never treats the already-told completion
 	// as drainable work.
@@ -352,24 +352,13 @@ func (jm *jobManager) runningBackgroundShells() []backgroundShellInfo {
 	}
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	var ids []string
+	var out []backgroundShellInfo
 	for _, run := range jm.runs.List() {
-		if run != nil && job.OwnedShell(run.Rec, jm.sessionID) && run.Rec.Background && run.Terminal == nil {
-			ids = append(ids, run.Rec.JobID)
+		if job.OwnedShell(run.Rec, jm.sessionID) && run.Rec.Background && run.Terminal == nil {
+			out = append(out, backgroundShellInfo{ID: run.Rec.JobID, Command: run.Rec.Command})
 		}
 	}
-	if len(ids) == 0 {
-		return nil
-	}
-	slices.Sort(ids)
-	out := make([]backgroundShellInfo, 0, len(ids))
-	for _, id := range ids {
-		run, _ := jm.runs.Get(id)
-		out = append(out, backgroundShellInfo{
-			ID:      id,
-			Command: run.Rec.Command,
-		})
-	}
+	slices.SortFunc(out, func(a, b backgroundShellInfo) int { return cmp.Compare(a.ID, b.ID) })
 	return out
 }
 
@@ -413,7 +402,7 @@ func (r *treeReservation) release() {
 // never mutated in place. No-op when the job is not running.
 func (jm *jobManager) stampLastActivityLocked(jobID string) {
 	run, _ := jm.runs.Get(jobID)
-	if run == nil || run.Rec == nil {
+	if run == nil {
 		return
 	}
 	now := jm.now()
@@ -443,9 +432,6 @@ func (jm *jobManager) liveShellHandles() []liveWorkHandle {
 	defer jm.mu.Unlock()
 	var out []liveWorkHandle
 	for _, run := range jm.runs.List() {
-		if run == nil || run.Rec == nil {
-			continue
-		}
 		if run.Rec.Type == jobstore.JobShell && run.Rec.WorkingDir != "" {
 			out = append(out, liveWorkHandle{dir: run.Rec.WorkingDir, handle: run.Rec.JobID + " (shell, running)"})
 		}
@@ -475,9 +461,7 @@ type outputStoreOpener func(string, int64) (*jobstore.OutputStore, error)
 func (jm *jobManager) nameLocks(tracer *locktrace.Tracer) {
 	jm.mu.Name("jobManager.mu", tracer)
 	jm.watchNotifyMu.Name("jobManager.watchNotifyMu", tracer)
-	if jm.runs != nil {
-		jm.runs.Name("job.Registry.mu", tracer)
-	}
+	jm.runs.Name("job.Registry.mu", tracer)
 }
 
 func newJobManager(stateDir, sessionID string, enqueue func(delivery.JobNotification)) (*jobManager, error) {
@@ -634,7 +618,7 @@ func (jm *jobManager) closeRuntimeState(ctx context.Context) error {
 	for _, run := range runList {
 		running = append(running, jobRuntimeHandle{
 			jobID:  run.Rec.JobID,
-			signal: run.Signal(),
+			signal: run.Signal,
 			done:   run.Done(),
 			output: run.Output,
 		})
@@ -818,10 +802,9 @@ func (jm *jobManager) list(filter jobview.Filter) []*jobstore.JobRecord {
 func (jm *jobManager) liveJobRecords() map[string]*jobstore.JobRecord {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	live := make(map[string]*jobstore.JobRecord, jm.runs.LenDurable())
-	for _, jobID := range jm.runs.DurableIDs() {
-		run, ok := jm.runs.GetDurable(jobID)
-		if !ok || run == nil {
+	live := make(map[string]*jobstore.JobRecord)
+	for _, run := range jm.runs.List() {
+		if !run.DurableStarted {
 			continue
 		}
 		rec := run.Rec.Clone()
@@ -830,7 +813,7 @@ func (jm *jobManager) liveJobRecords() map[string]*jobstore.JobRecord {
 		if rec.Status == jobstore.StatusRunning && run.Output != nil {
 			rec.OutputBytes = run.Output.Len()
 		}
-		live[jobID] = rec
+		live[run.Rec.JobID] = rec
 	}
 	return live
 }
@@ -1277,7 +1260,14 @@ func (jm *jobManager) outputPathForJob(rec *jobstore.JobRecord, jobID string) st
 func (jm *jobManager) runningJobIDs() []string {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	return jm.runs.DurableIDs()
+	runList := jm.runs.List()
+	ids := make([]string, 0, len(runList))
+	for _, run := range runList {
+		if run.DurableStarted {
+			ids = append(ids, run.Rec.JobID)
+		}
+	}
+	return ids
 }
 
 // jobDone returns the completion channel of jobID's running job. The channel
@@ -1348,7 +1338,7 @@ func (jm *jobManager) stopRunningJobLocked(jobID string, run *job.Run) (*jobstor
 	run.StopReason = "stopped_by_parent"
 	rec.Status = run.StopStatus
 	rec.Reason = run.StopReason
-	return rec, receipt, run.Signal(), nil
+	return rec, receipt, run.Signal, nil
 }
 
 // stopRunningWithReceipts captures every durably-started run and accepts its

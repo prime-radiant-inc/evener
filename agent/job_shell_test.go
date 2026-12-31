@@ -43,7 +43,7 @@ func newFakeClockShellTestRig(t *testing.T) (*jobManager, execenv.StreamingExecu
 
 // waitForShellDone blocks until jobID has finished. Finalization removes the
 // job from jm.runs before it resolves the stable-delegate receipt, enqueues
-// the owner notification and closes done, so absence from the running map is
+// the owner notification and closes done, so absence from the run registry is
 // not a finish signal: a job that has already left it settles on its shell
 // receipt and on the end of its notice emission instead. The emission spans
 // the output's close, which can still write into the job's directory.

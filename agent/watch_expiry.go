@@ -29,7 +29,7 @@ func (jm *jobManager) expireJobWatchesLocked(jobID string) ([]jobstore.Event, []
 	// after this returns), so its provenance is readable under the held lock
 	// without the store fallback jobProvenanceForWatch would otherwise need.
 	root := events.SessionEvent{SessionID: jm.sessionID}
-	if run, _ := jm.runs.Get(jobID); run != nil && run.Rec != nil {
+	if run, _ := jm.runs.Get(jobID); run != nil {
 		root.Provenance = provenance.Clone(run.Rec.Provenance)
 	}
 

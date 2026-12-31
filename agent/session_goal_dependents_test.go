@@ -192,7 +192,7 @@ func TestGoalHoldIdleDelegateDoesNotHold(t *testing.T) {
 }
 
 // TestGoalHoldRunningBackgroundJobHolds pins the job half of the predicate: a
-// live jm.running entry covered by a progress-interval watch keeps waking the
+// live jm.runs entry covered by a progress-interval watch keeps waking the
 // session with periodic ticks even if the job never exits, so holding the
 // goal on it is liveness-safe.
 func TestGoalHoldRunningBackgroundJobHolds(t *testing.T) {

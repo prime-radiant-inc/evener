@@ -654,8 +654,8 @@ func TestDelegateResourceStop_ForegroundShellTimeoutReportsCommittedShellOnce(t 
 	}
 }
 
-// A finalizing shell leaves jm.running before it resolves its stable-delegate
-// receipt, so a wait that reads only the running map reports a shell finished
+// A finalizing shell leaves jm.runs before it resolves its stable-delegate
+// receipt, so a wait that reads only the run registry reports a shell finished
 // while the controller still holds its process receipt. The wait must outlive
 // the running-map entry and settle on the receipt.
 func TestDelegateResourceStop_FinishedShellWaitOutlivesRunningMapRemoval(t *testing.T) {
@@ -670,10 +670,10 @@ func TestDelegateResourceStop_FinishedShellWaitOutlivesRunningMapRemoval(t *test
 		t.Fatalf("commit stable shell receipt: %v", err)
 	}
 
-	// jm.running deliberately holds no entry for jobID: this is the exact
+	// jm.runs deliberately holds no entry for jobID: this is the exact
 	// finalization window, after the removal and before the receipt is dropped.
 	// The receipt is released on the wait's own look at it, so only a wait that
-	// looks past the running map at all can settle here.
+	// looks past the run registry at all can settle here.
 	setShellReceiptPollHook(t, func(polled string) {
 		if polled == jobID {
 			receipt.Finish()
@@ -708,7 +708,7 @@ func TestDelegateResourceStop_ShellAdmissionSurvivesWatchDetachAndClose(t *testi
 	// A close can abandon the running entry as the start commits. Either
 	// ordering must settle the original reservation exactly once.
 	go jm.abandonRunningJobs()
-	if err := run.DelegateShell.Commit(run.Signal()); err != nil {
+	if err := run.DelegateShell.Commit(run.Signal); err != nil {
 		t.Error(err)
 	}
 	select {

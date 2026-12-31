@@ -656,10 +656,10 @@ func TestJobManagerCloseMarksRunningJobsCancelled(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	run := runningJobByID(t, jm, rec.JobID)
-	run.SetSignal(func() {
+	run.Signal = func() {
 		status, reason, exitCode := jm.shellTerminal(run, 143, false, nil)
 		_ = jm.finalize(rec.JobID, status, reason, exitCode)
-	})
+	}
 
 	if err := jm.close(); err != nil {
 		t.Fatalf("close: %v", err)
@@ -721,10 +721,10 @@ func TestJobManagerCloseContinuesAfterWatchSendCleanupFailure(t *testing.T) {
 	}
 	jm.mu.Unlock()
 	run := runningJobByID(t, jm, rec.JobID)
-	run.SetSignal(func() {
+	run.Signal = func() {
 		status, reason, exitCode := jm.shellTerminal(run, 143, false, nil)
 		_ = jm.finalize(rec.JobID, status, reason, exitCode)
-	})
+	}
 
 	cleanupErr := errors.New("drop watch send failed")
 	realAppendEvents := jm.appendEvents

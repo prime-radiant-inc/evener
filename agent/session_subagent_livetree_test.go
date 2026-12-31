@@ -37,7 +37,7 @@ func injectRunningShell(t *testing.T, s *Session, jobID, dir string) string {
 // red-first proof (spec §P1 step 3): a background shell running in a
 // GRANDCHILD's own job manager, rooted under a path, is invisible to a
 // parent-only scan (jm.liveShellHandles) because each manager only sees its own
-// running map — but the tree-wide walk liveShellsUnderTree finds it.
+// run registry — but the tree-wide walk liveShellsUnderTree finds it.
 func TestLiveShellsUnderTree_FindsGrandchildShell_ParentScanMisses(t *testing.T) {
 	t.Parallel()
 	base := t.TempDir()

@@ -95,7 +95,7 @@ func loadStoredJobs(jm *jobManager) (map[string]*jobstore.JobRecord, error) {
 
 // shellDoneChannel returns the running job's done channel, which
 // armFinalizedJob closes only after the owner notification is enqueued, and
-// false when the job is no longer in the running map.
+// false when the job is no longer in the run registry.
 func shellDoneChannel(jm *jobManager, jobID string) (<-chan struct{}, bool) {
 	return jm.jobDone(jobID)
 }

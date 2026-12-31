@@ -10,7 +10,7 @@ import (
 )
 
 // TestNoteJobActivityTerminalJobGuard covers the terminal-job early-return in
-// noteJobActivity: a terminal job in jm.running does not
+// noteJobActivity: a terminal job in jm.runs does not
 // update LastActivity or Phase.
 func TestNoteJobActivityTerminalJobGuard(t *testing.T) {
 	t.Parallel()
@@ -30,7 +30,7 @@ func TestNoteJobActivityTerminalJobGuard(t *testing.T) {
 	}
 	prevPhase := persisted.Phase
 	prevActivity := persisted.LastActivity
-	// After finalize the job is removed from jm.running, so noteJobActivity
+	// After finalize the job is removed from jm.runs, so noteJobActivity
 	// is a no-op. Verify it does not mutate the persisted record.
 	jm.noteJobActivity(rec.JobID, "newphase")
 	_, after, err := jm.recordForRead(rec.JobID)

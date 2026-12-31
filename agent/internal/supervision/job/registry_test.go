@@ -60,30 +60,6 @@ func TestRegistryListSnapshotIsolation(t *testing.T) {
 	}
 }
 
-func TestRegistryDurableViews(t *testing.T) {
-	t.Parallel()
-	reg := NewRegistry()
-	durable := &Run{Rec: &jobstore.JobRecord{JobID: "job_durable"}, DurableStarted: true}
-	pending := &Run{Rec: &jobstore.JobRecord{JobID: "job_pending"}}
-	reg.Put(durable)
-	reg.Put(pending)
-	if got := reg.LenDurable(); got != 1 {
-		t.Fatalf("LenDurable() = %d, want 1", got)
-	}
-	if ids := reg.DurableIDs(); !slices.Equal(ids, []string{"job_durable"}) {
-		t.Fatalf("DurableIDs() = %v, want [job_durable]", ids)
-	}
-	if !reg.HasDurable("job_durable") || reg.HasDurable("job_pending") || reg.HasDurable("missing") {
-		t.Fatal("HasDurable disagreed with DurableStarted")
-	}
-	if got, ok := reg.GetDurable("job_durable"); !ok || got != durable {
-		t.Fatalf("GetDurable(job_durable) = (%p, %t), want durable run", got, ok)
-	}
-	if got, ok := reg.GetDurable("job_pending"); ok || got != nil {
-		t.Fatalf("GetDurable(job_pending) = (%p, %t), want not durable", got, ok)
-	}
-}
-
 func TestRegistryFinishingTracking(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
@@ -145,24 +121,18 @@ func TestRunCloseDoneClosesOnceWithEachCompletionKind(t *testing.T) {
 	nilRun.CloseDoneAbandoned()
 }
 
-func TestRunSignalAndTransitionState(t *testing.T) {
+func TestRunTransitionState(t *testing.T) {
 	t.Parallel()
 	run := NewRun(&jobstore.JobRecord{JobID: "job_1"}, nil, nil)
 	if run.IsTransitioningLocked() {
 		t.Fatal("fresh run is transitioning")
-	}
-	called := false
-	run.SetSignal(func() { called = true })
-	run.Signal()()
-	if !called {
-		t.Fatal("Signal() did not return the installed callback")
 	}
 	run.StopStatus = jobstore.StatusCancelled
 	if !run.IsTransitioningLocked() {
 		t.Fatal("stopped run is not transitioning")
 	}
 	var nilRun *Run
-	if nilRun.IsTransitioningLocked() || nilRun.Signal() != nil || nilRun.Done() != nil {
-		t.Fatal("nil run reported live state")
+	if nilRun.IsTransitioningLocked() {
+		t.Fatal("nil run reported transitioning")
 	}
 }

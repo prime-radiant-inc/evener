@@ -713,7 +713,7 @@ func jrrpAssertSessionOutputAndStop(t *testing.T, p jrrpProgram) {
 	// Stop drives the public Session wrapper, its bounded done wait, and the
 	// shell terminal precedence rule. The signal completes only the scripted run.
 	var finalizeOnce sync.Once
-	run.SetSignal(func() {
+	run.Signal = func() {
 		finalizeOnce.Do(func() {
 			go func() {
 				terminalStatus, terminalReason, exitCode := jm.shellTerminal(run, p.exitCode, false, nil)
@@ -722,7 +722,7 @@ func jrrpAssertSessionOutputAndStop(t *testing.T, p jrrpProgram) {
 				}
 			}()
 		})
-	})
+	}
 	stopValue, err := jobStopTool(context.Background(), s, map[string]any{
 		"job_id":      rec.JobID,
 		"max_wait_ms": 1000,

@@ -1960,10 +1960,10 @@ func TestDelegateResourceSupervision_LateOrdinarySteerPreservesOwnedWorkForConti
 		Status:         jobstore.StatusRunning,
 		OwnerSessionID: child.sess.ID(),
 	}, nil, nil)
-	ownedShell.SetSignal(func() {
+	ownedShell.Signal = func() {
 		ownedWorkStopped <- struct{}{}
 		ownedShell.CloseDone()
-	})
+	}
 	ownedShell.DurableStarted = true
 	child.sess.jobManager.mu.Lock()
 	child.sess.jobManager.runs.Put(ownedShell)
@@ -2344,7 +2344,7 @@ func TestDelegateResourceSupervision_FatalCleanupFailureIsObservable(t *testing.
 		OwnerSessionID: sub.sess.ID(),
 	}, nil, nil)
 	ownedShell.DurableStarted = true
-	ownedShell.SetSignal(func() { ownedShell.CloseDoneAbandoned() })
+	ownedShell.Signal = func() { ownedShell.CloseDoneAbandoned() }
 	cleanupErr := "owned job " + ownedShell.Rec.JobID + " ended without durable completion"
 	jm := sub.sess.jobManager
 	jm.mu.Lock()
@@ -2510,7 +2510,7 @@ func TestDelegateResourceSupervision_OrdinaryCleanupFailureIsObservable(t *testi
 		OwnerSessionID: sub.sess.ID(),
 	}, nil, nil)
 	ownedShell.DurableStarted = true
-	ownedShell.SetSignal(func() { ownedShell.CloseDoneAbandoned() })
+	ownedShell.Signal = func() { ownedShell.CloseDoneAbandoned() }
 	cleanupErr := "owned job " + ownedShell.Rec.JobID + " ended without durable completion"
 	jm := sub.sess.jobManager
 	jm.mu.Lock()

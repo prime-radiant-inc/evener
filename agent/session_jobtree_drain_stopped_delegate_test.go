@@ -1039,7 +1039,7 @@ func forwardedPendingNotifyState(t *testing.T, jm *jobManager, jobID string) job
 	return rec.NotifyState
 }
 
-// seedRunningBackgroundShell puts a live background shell in the running map,
+// seedRunningBackgroundShell puts a live background shell in the run registry,
 // the way launching one with mode="background" does.
 func seedRunningBackgroundShell(t *testing.T, jm *jobManager, id string, startedAt time.Time) {
 	t.Helper()

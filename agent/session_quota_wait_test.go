@@ -701,7 +701,7 @@ func TestDelegateFinalizationTurnWaitsForQuota(t *testing.T) {
 	})
 
 	// The job finishes; its completion's notification turn meets the limit.
-	// Enqueue the completion before the job leaves the running map, the order
+	// Enqueue the completion before the job leaves the run registry, the order
 	// armFinalizedJob uses: a drain pass that lands between the two must see
 	// the pending notification, never neither signal.
 	enqueueCompletedJobNotification(t, s, "job_owned_done")

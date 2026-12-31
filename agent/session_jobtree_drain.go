@@ -78,7 +78,7 @@ const drainIdleBackoffDeepEvery = 20
 
 // outstandingDrainJobCount reports how many managed jobs still owe this session
 // a completion notification turn. A managed job counts while it is either still
-// in the running map (not yet finalized) or recorded terminal with an owner
+// in the run registry (not yet finalized) or recorded terminal with an owner
 // notification that is pending but not yet delivered. A finalizing job has
 // handed its completion to the owner once its record reads NotifyDelivered or
 // NotifyConsumed, or, for a stable delegate owner, once its exact completion
@@ -91,15 +91,15 @@ const drainIdleBackoffDeepEvery = 20
 // (jobs.go armFinalizedJob): the running-map membership covers the window from
 // EventJobFinished until the durable EventJobNotificationPending is written; the
 // NotifyPending record covers the later window after the job is deleted from the
-// running map but before its in-memory notification is enqueued. A suppressed
+// run registry but before its in-memory notification is enqueued. A suppressed
 // (watch-origin) notification never reaches NotifyPending, so it correctly stops
-// counting once the job leaves the running map — the drain must not wait on a
+// counting once the job leaves the run registry — the drain must not wait on a
 // notification that will never arrive.
 //
 // The durable snapshot and the running-map read are taken under the SAME jm.mu
-// hold. armFinalizedJob deletes from the running map under jm.mu and appends
+// hold. armFinalizedJob deletes from the run registry under jm.mu and appends
 // EventJobNotificationPending before that delete, so while this holds jm.mu a
-// finalizing managed job is either still in the running map (delete blocked) or its
+// finalizing managed job is either still in the run registry (delete blocked) or its
 // NotifyPending record is already durable (delete done, its earlier append
 // visible to Load). Loading the store outside the lock would reopen the
 // stale-snapshot window. Store never acquires jm.mu, so jm.mu -> store.mu is a
@@ -116,7 +116,7 @@ func (jm *jobManager) outstandingDrainJobCount() (int, error) {
 }
 
 // outstandingDrainJobIDs lists the job ids outstandingDrainJobCount counts: this
-// session's own managed jobs still in the running map, plus its own managed jobs
+// session's own managed jobs still in the run registry, plus its own managed jobs
 // recorded terminal with a NotifyPending owner notification. The stall watchdog
 // uses the ids to name the stuck managed job(s) in its warning; the count is just
 // len() of this list, so the two can never disagree.
@@ -178,7 +178,7 @@ func (jm *jobManager) hasRunningDrainJob() bool {
 }
 
 // runningOwnedShellJobs reports how many of this session's own managed shell
-// jobs are still in the running map, and when the oldest of them started. It is
+// jobs are still in the run registry, and when the oldest of them started. It is
 // the same set hasRunningDrainJob tests, counted instead of tested, so a row
 // that says a delegate waits names exactly the jobs holding it open.
 //
@@ -208,17 +208,17 @@ func (jm *jobManager) runningOwnedShellJobs() (int, time.Time) {
 }
 
 // ManagedJobsFinalizedForTest reports whether none of this session's own
-// managed jobs is still inside finalization: the running map is clear of them,
+// managed jobs is still inside finalization: the run registry is clear of them,
 // which — because armFinalizedJob (jobs.go) appends the durable
 // EventJobNotificationPending BEFORE it deletes the running entry — means every
 // completion this drain owes the model is already recorded as a pending owner
 // notification.
 //
 // Test-only seam. cmd/evener's drain tests hold the drain until the shell they
-// launched has left the running map, so their scripted provider steps start
+// launched has left the run registry, so their scripted provider steps start
 // from the state a real run reaches after the completion wake: the owner
 // notification durable and on its way to the queue. A drain that starts
-// earlier does not announce a finished shell — a job still in the running map
+// earlier does not announce a finished shell — a job still in the run registry
 // with its terminal record written is excluded from the background set
 // (outstandingDrainJobIDsByBackground), and after the delete the NotifyPending
 // record is deliverable work both the sole-reason test and

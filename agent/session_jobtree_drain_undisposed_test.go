@@ -264,7 +264,7 @@ func TestOneShotDrainWaitsForForegroundShell(t *testing.T) {
 			BlockTimeoutMS: 60000,
 		})
 	}()
-	testwait.Until(t, "foreground shell to appear in the running map", func() bool {
+	testwait.Until(t, "foreground shell to appear in the run registry", func() bool {
 		return sess.jobManager.hasRunningDrainJob()
 	})
 
@@ -624,7 +624,7 @@ func TestOneShotDrainKeepsAnswerWhenCompletionRidesAnnouncement(t *testing.T) {
 }
 
 // TestOneShotDrainDeliversInsteadOfAnnouncingAFinalizingJob: a job whose
-// terminal record is durable but which is still in the running map (armFinalizedJob
+// terminal record is durable but which is still in the run registry (armFinalizedJob
 // has appended NotifyPending and not yet deleted the entry) is finishing, not
 // undisposed. A recheck that meets it there must wait for its notification
 // instead of announcing a job that has already finished.
