@@ -41,19 +41,6 @@ func newFakeClockShellTestRig(t *testing.T) (*jobManager, execenv.StreamingExecu
 	return jm, env, clk
 }
 
-// shellDoneChannel returns the running job's done channel, which
-// armFinalizedJob closes only after the owner notification is enqueued, and
-// false when the job is no longer in the running map.
-func shellDoneChannel(jm *jobManager, jobID string) (<-chan struct{}, bool) {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	run := jm.running[jobID]
-	if run == nil {
-		return nil, false
-	}
-	return run.done, true
-}
-
 // waitForShellDone blocks until jobID has finished. Finalization removes the
 // job from jm.running before it resolves the stable-delegate receipt, enqueues
 // the owner notification and closes done, so absence from the running map is

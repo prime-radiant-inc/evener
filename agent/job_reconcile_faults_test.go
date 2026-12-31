@@ -45,11 +45,11 @@ func newLostJobFixture(t *testing.T, outputPath string) *lostJobFixture {
 // and told nobody it was lost.
 func (f *lostJobFixture) assertUntouched(t *testing.T) {
 	t.Helper()
-	recs, err := f.jm.store.Load()
+	rec, err := journaledRecord(f.jm, f.jobID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := recs[f.jobID].Status; got != jobstore.StatusRunning {
+	if got := rec.Status; got != jobstore.StatusRunning {
 		t.Fatalf("job status = %q, want it still running", got)
 	}
 	if len(f.notifications) != 0 {
@@ -87,7 +87,7 @@ func TestReconcileLostJobsReturnsWatchLoadFaultAndKeepsJobRunning(t *testing.T) 
 func TestReconcileLostJobsReturnsJobLoadFaultFromClosedStore(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	if err := jm.store.Close(); err != nil {
+	if err := jm.closeStoreOnly(); err != nil {
 		t.Fatal(err)
 	}
 	if err := jm.reconcileLostJobs(); !errors.Is(err, jobstore.ErrStoreClosed) {
@@ -122,11 +122,10 @@ func TestReconcileLostJobsFinishesJobWhoseOutputFileIsGone(t *testing.T) {
 	if err := f.jm.reconcileLostJobs(); err != nil {
 		t.Fatalf("reconcileLostJobs: %v", err)
 	}
-	recs, err := f.jm.store.Load()
+	got, err := journaledRecord(f.jm, f.jobID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := recs[f.jobID]
 	if got.Status != jobstore.StatusStopped || got.Reason != "runtime_lost" || got.OutputBytes != 0 {
 		t.Fatalf("job = %+v, want stopped/runtime_lost with no output", got)
 	}
@@ -171,11 +170,11 @@ func TestArmPendingJobTerminalNotificationsReturnsAppendFault(t *testing.T) {
 	if len(f.notifications) != 0 {
 		t.Fatalf("notifications = %+v, want none before the notice is journaled", f.notifications)
 	}
-	recs, err := f.jm.store.Load()
+	rec, err := journaledRecord(f.jm, f.jobID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := recs[f.jobID].NotifyState; got != jobstore.NotifyNotArmed {
+	if got := rec.NotifyState; got != jobstore.NotifyNotArmed {
 		t.Fatalf("notify state = %q, want not armed so the next restore retries", got)
 	}
 }

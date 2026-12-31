@@ -12,17 +12,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func runningJobByID(t *testing.T, jm *jobManager, jobID string) *runningJob {
-	t.Helper()
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	run := jm.running[jobID]
-	if run == nil {
-		t.Fatalf("job %q is not running", jobID)
-	}
-	return run
-}
-
 func readJobListEntry(t *testing.T, s *Session, jobID string) jobListToolEntry {
 	t.Helper()
 	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{

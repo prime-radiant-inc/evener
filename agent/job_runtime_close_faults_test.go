@@ -88,8 +88,8 @@ func TestAbandonRunningJobsReleasesWaitersAndReportsCleanupFault(t *testing.T) {
 					t.Fatalf("job %d was not released", i)
 				}
 			}
-			if len(jm.running) != 0 {
-				t.Fatalf("running set = %d jobs, want none", len(jm.running))
+			if jm.hasLiveRuns() {
+				t.Fatal("running set is not empty after abandon, want none")
 			}
 			if len(notices) != tc.wantNotices || (len(notices) == 1 && !notices[0].IsWatch()) {
 				t.Fatalf("notices = %+v, want %d watch notices", notices, tc.wantNotices)

@@ -67,7 +67,7 @@ func TestReadJobOutputRefusesUnreadableOrUnvouchedOutput(t *testing.T) {
 			if _, err := read(jm, "missing"); !errors.Is(err, jobview.ErrNotFound) {
 				t.Fatalf("read of an unknown job = %v, want job not found", err)
 			}
-			if err := jm.store.Close(); err != nil {
+			if err := jm.closeStoreOnly(); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := read(jm, "vouched"); !errors.Is(err, jobstore.ErrStoreClosed) {
@@ -125,7 +125,7 @@ func TestJobListAppliesOffsetAndLimitNewestFirst(t *testing.T) {
 			}
 		})
 	}
-	if err := jm.store.Close(); err != nil {
+	if err := jm.closeStoreOnly(); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := jm.listWithError(jobview.Filter{}); !errors.Is(err, jobstore.ErrStoreClosed) {

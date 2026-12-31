@@ -155,7 +155,7 @@ func assertJobManagerCreateFailures(t *testing.T, p jobManagerErrorProgram) {
 		if rec, err := jm.createShell(createShellOpts{Command: p.command}); rec != nil || !errors.Is(err, want) {
 			t.Fatalf("create with output failure = (%+v, %v)", rec, err)
 		}
-		if len(jm.running) != 0 || len(jm.list(jobview.Filter{})) != 0 {
+		if jm.hasLiveRuns() || len(jm.list(jobview.Filter{})) != 0 {
 			t.Fatal("output-open failure left a job behind")
 		}
 	})
@@ -186,7 +186,7 @@ func assertJobManagerCreateFailures(t *testing.T, p jobManagerErrorProgram) {
 		if rec, err := jm.createShell(createShellOpts{Command: p.command}); rec != nil || !errors.Is(err, want) {
 			t.Fatalf("create with append failure = (%+v, %v)", rec, err)
 		}
-		if len(jm.running) != 0 || len(jm.list(jobview.Filter{})) != 0 {
+		if jm.hasLiveRuns() || len(jm.list(jobview.Filter{})) != 0 {
 			t.Fatal("start-append failure left a durable or running job")
 		}
 	})
@@ -203,7 +203,7 @@ func assertJobManagerStartForwardFailure(t *testing.T, p jobManagerErrorProgram)
 	if rec != nil || !errors.Is(err, want) || !errors.Is(err, errDelayedShellStartForwardFailed) {
 		t.Fatalf("forwarded create = (%+v, %v)", rec, err)
 	}
-	recs, loadErr := jm.store.Load()
+	recs, loadErr := loadStoredJobs(jm)
 	if loadErr != nil {
 		t.Fatalf("load forward-failed job: %v", loadErr)
 	}
@@ -255,11 +255,10 @@ func assertJobManagerLostRuntimeRecovery(t *testing.T, p jobManagerErrorProgram)
 	if err := restarted.reconcileLostJobs(); err != nil {
 		t.Fatalf("reconcile lost job: %v", err)
 	}
-	recs, err := restarted.store.Load()
+	_, got, err := restarted.recordForRead(rec.JobID)
 	if err != nil {
 		t.Fatalf("load reconciled job: %v", err)
 	}
-	got := recs[rec.JobID]
 	if got == nil || got.Status != jobstore.StatusStopped || got.Reason != "runtime_lost" || got.OutputBytes != int64(len(p.output)) {
 		t.Fatalf("reconciled record = %+v", got)
 	}

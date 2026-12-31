@@ -46,17 +46,16 @@ func (f *finalizeFixture) forwardToParent(fail func(jobstore.Event) error) {
 
 func (f *finalizeFixture) status(t *testing.T) jobstore.Status {
 	t.Helper()
-	recs, err := f.jm.store.Load()
+	rec, err := journaledRecord(f.jm, f.jobID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return recs[f.jobID].Status
+	return rec.Status
 }
 
 func (f *finalizeFixture) stillRunning() bool {
-	f.jm.mu.Lock()
-	defer f.jm.mu.Unlock()
-	return f.jm.running[f.jobID] != nil
+	_, live := f.jm.jobDone(f.jobID)
+	return live
 }
 
 func (f *finalizeFixture) complete() error {
@@ -171,11 +170,10 @@ func TestFinalizeForwardFaultRetriesTheSameJobTerminalRecord(t *testing.T) {
 			if err := finalize(); !errors.Is(err, want) {
 				t.Fatalf("finalize = %v, want the forward fault", err)
 			}
-			recs, err := f.jm.store.Load()
+			journaled, err := journaledRecord(f.jm, f.jobID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			journaled := recs[f.jobID]
 			if journaled.Status != jobstore.StatusCompleted || journaled.TerminalGen == "" {
 				t.Fatalf("journaled job = %+v, want the finish recorded despite the forward fault", journaled)
 			}
@@ -187,11 +185,11 @@ func TestFinalizeForwardFaultRetriesTheSameJobTerminalRecord(t *testing.T) {
 			if err := finalize(); err != nil {
 				t.Fatalf("finalize after the forward healed: %v", err)
 			}
-			recs, err = f.jm.store.Load()
+			rec, err := journaledRecord(f.jm, f.jobID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := recs[f.jobID].TerminalGen; got != journaled.TerminalGen {
+			if got := rec.TerminalGen; got != journaled.TerminalGen {
 				t.Fatalf("retry wrote a second terminal record: generation %q, want %q", got, journaled.TerminalGen)
 			}
 			finishes := slices.DeleteFunc(slices.Clone(f.forwarded), func(e jobstore.Event) bool { return e.Kind != jobstore.EventJobFinished })
@@ -361,7 +359,7 @@ func TestStopJobReportsUnknownJobAndClosedStore(t *testing.T) {
 	if _, err := f.jm.stop("job_missing"); !errors.Is(err, jobview.ErrNotFound) {
 		t.Fatalf("stop of an unknown job = %v, want job not found", err)
 	}
-	if err := f.jm.store.Close(); err != nil {
+	if err := f.jm.closeStoreOnly(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.jm.stop("job_missing"); !errors.Is(err, jobstore.ErrStoreClosed) {

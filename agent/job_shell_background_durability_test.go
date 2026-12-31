@@ -219,11 +219,8 @@ func TestRunShellBackgroundForwardFailureDoesNotAcknowledge(t *testing.T) {
 			t.Fatal("local failed forward lost durable start evidence")
 		}
 	}
-	jm.mu.Lock()
-	live := len(jm.running)
-	jm.mu.Unlock()
-	if live != 0 {
-		t.Fatalf("failed forward left %d live jobs", live)
+	if jm.hasLiveRuns() {
+		t.Fatal("failed forward left live jobs")
 	}
 }
 

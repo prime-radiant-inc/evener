@@ -13,15 +13,6 @@ import (
 	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
-func loadStoredJobs(t *testing.T, jm *jobManager) map[string]*jobstore.JobRecord {
-	t.Helper()
-	recs, err := jm.store.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return recs
-}
-
 // runShell that is refused before it launches anything reports start_failed with
 // no job id, and leaves neither a journaled job nor an output file behind.
 func TestRunShellRefusedBeforeLaunchLeavesNoJob(t *testing.T) {
@@ -50,8 +41,9 @@ func TestRunShellRefusedBeforeLaunchLeavesNoJob(t *testing.T) {
 				t.Fatalf("result = %+v, want failed/start_failed with no job", res)
 			}
 			assertNoShellJobArtifacts(t, jm)
-			if recs := loadStoredJobs(t, jm); len(recs) != 0 {
-				t.Fatalf("journaled jobs = %+v, want none", recs)
+			recs, err := loadStoredJobs(jm)
+			if err != nil || len(recs) != 0 {
+				t.Fatalf("journaled jobs = %+v, error = %v, want none", recs, err)
 			}
 		})
 	}
@@ -128,8 +120,9 @@ func TestRunShellForegroundStartRecordFaultsReportStartFailed(t *testing.T) {
 				switch mode {
 				case "start append":
 					assertNoShellJobArtifacts(t, jm)
-					if recs := loadStoredJobs(t, jm); len(recs) != 0 {
-						t.Fatalf("journaled jobs = %+v, want none", recs)
+					recs, err := loadStoredJobs(jm)
+					if err != nil || len(recs) != 0 {
+						t.Fatalf("journaled jobs = %+v, error = %v, want none", recs, err)
 					}
 				default:
 					assertSoleJobEndsForwardFailed(t, jm)
@@ -160,9 +153,9 @@ func TestRunShellBackgroundTerminalForwardFaultReportsStartFailed(t *testing.T) 
 // checks that it was recorded as failed to forward and is no longer running.
 func assertSoleJobEndsForwardFailed(t *testing.T, jm *jobManager) {
 	t.Helper()
-	recs := loadStoredJobs(t, jm)
-	if len(recs) != 1 {
-		t.Fatalf("journaled jobs = %+v, want one", recs)
+	recs, err := loadStoredJobs(jm)
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("journaled jobs = %+v, error = %v, want one", recs, err)
 	}
 	for jobID := range recs {
 		waitForShellDone(t, jm, jobID)
@@ -170,8 +163,8 @@ func assertSoleJobEndsForwardFailed(t *testing.T, jm *jobManager) {
 			t.Fatalf("record = %+v, want failed/forward_failed", rec)
 		}
 	}
-	if n := runningJobCount(jm); n != 0 {
-		t.Fatalf("running jobs = %d, want none", n)
+	if jm.hasLiveRuns() {
+		t.Fatal("running jobs remain, want none")
 	}
 }
 
@@ -269,7 +262,7 @@ func TestFinalizeKeptSyncUntilDurableRetriesAndStopsOnClosedStore(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := jm.store.Close(); err != nil {
+		if err := jm.closeStoreOnly(); err != nil {
 			t.Fatal(err)
 		}
 		returned := make(chan struct{})

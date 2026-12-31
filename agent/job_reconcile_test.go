@@ -48,15 +48,15 @@ func TestReconcileOnRestoreFinalizesLostJob(t *testing.T) {
 		t.Fatalf("reconcile lost jobs: %v", err)
 	}
 
-	recs, err := jm.store.Load()
+	_, rec, err := jm.recordForRead("job_lost")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if recs["job_lost"].Status != jobstore.StatusStopped || recs["job_lost"].Reason != "runtime_lost" {
-		t.Fatalf("job_lost = %+v, want stopped/runtime_lost", recs["job_lost"])
+	if rec.Status != jobstore.StatusStopped || rec.Reason != "runtime_lost" {
+		t.Fatalf("job_lost = %+v, want stopped/runtime_lost", rec)
 	}
-	if recs["job_lost"].OutputBytes != int64(len("lost output\n")) {
-		t.Fatalf("job_lost output bytes = %d, want %d", recs["job_lost"].OutputBytes, len("lost output\n"))
+	if rec.OutputBytes != int64(len("lost output\n")) {
+		t.Fatalf("job_lost output bytes = %d, want %d", rec.OutputBytes, len("lost output\n"))
 	}
 	if len(queued) != 1 || queued[0].JobID != "job_lost" || queued[0].OutputBytes != int64(len("lost output\n")) {
 		t.Fatalf("expected one queued runtime_lost notification, got %+v", queued)
@@ -239,12 +239,12 @@ func TestReconcileOnRestoreSkipsForwardedChildOwnedJob(t *testing.T) {
 		t.Fatalf("reconcile lost jobs: %v", err)
 	}
 
-	recs, err := jm.store.Load()
+	_, rec, err := jm.recordForRead("job_child_owned")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if recs["job_child_owned"].Status != jobstore.StatusRunning {
-		t.Fatalf("job_child_owned = %+v, want still running for child owner recovery", recs["job_child_owned"])
+	if rec.Status != jobstore.StatusRunning {
+		t.Fatalf("job_child_owned = %+v, want still running for child owner recovery", rec)
 	}
 	if len(queued) != 0 {
 		t.Fatalf("queued notifications = %+v, want none for forwarded child-owned job", queued)
@@ -293,13 +293,13 @@ func TestReconcileOnRestoreUsesPrunedOutputLifetimeBytes(t *testing.T) {
 		t.Fatalf("reconcile lost jobs: %v", err)
 	}
 
-	recs, err := jm.store.Load()
+	_, rec, err := jm.recordForRead("job_lost")
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantBytes := int64(len("drop\nkeep\n"))
-	if recs["job_lost"].OutputBytes != wantBytes {
-		t.Fatalf("job_lost output bytes = %d, want lifetime %d", recs["job_lost"].OutputBytes, wantBytes)
+	if rec.OutputBytes != wantBytes {
+		t.Fatalf("job_lost output bytes = %d, want lifetime %d", rec.OutputBytes, wantBytes)
 	}
 	if len(queued) != 1 || queued[0].OutputBytes != wantBytes {
 		t.Fatalf("queued notifications = %+v, want lifetime output bytes %d", queued, wantBytes)
@@ -365,11 +365,11 @@ func TestReconcileOnRestoreRequeuesTerminalNotifications(t *testing.T) {
 			if wakes != 1 {
 				t.Fatalf("late notify wakes = %d, want 1", wakes)
 			}
-			recs, err := sess.jobManager.store.Load()
+			_, rec, err := sess.jobManager.recordForRead("job_done")
 			if err != nil {
 				t.Fatalf("load jobs: %v", err)
 			}
-			if got := recs["job_done"].NotifyState; got != jobstore.NotifyPending {
+			if got := rec.NotifyState; got != jobstore.NotifyPending {
 				t.Fatalf("notify state = %q, want pending", got)
 			}
 		})
@@ -437,11 +437,10 @@ func TestSessionCloseClosesJobStore(t *testing.T) {
 	c := llm.NewClient()
 	c.Register(&fakeAdapter{name: "openai"})
 	sess := newSession(t, withClient(c), withDir(t.TempDir()), withConfig(SessionConfig{}), withStateDir(dir))
-	store := sess.jobManager.store
 
 	sess.Close()
 
-	if _, err := store.Load(); !errors.Is(err, jobstore.ErrStoreClosed) {
-		t.Fatalf("store.Load after Close err = %v, want ErrStoreClosed", err)
+	if _, err := loadStoredJobs(sess.jobManager); !errors.Is(err, jobstore.ErrStoreClosed) {
+		t.Fatalf("store load after Close err = %v, want ErrStoreClosed", err)
 	}
 }
