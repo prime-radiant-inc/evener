@@ -200,16 +200,23 @@ func (cm *Manager) compactWithCheckpoint(
 }
 
 // claimAssumedWindowDisclosure hands out the right to emit the unknown-window
-// disclosure exactly once per model target: the latch is unset AND the
+// disclosure exactly once per model target: the latch is unset, AND the
 // caller's captured assumption still governs the manager's current profile —
-// same target, and still an unknown window — checked under the same lock that
-// latches. A SetProfile that swapped models, or a real window that arrived for
-// this one in between, refuses the stale caller without touching the latch;
-// the current model's own pass claims it instead.
+// same target, and still an unknown window — AND no model compaction threshold
+// suppresses the notice unless a session compact_at_percent overrides it,
+// checked under the same lock that latches. A SetProfile that swapped models,
+// or a real window that arrived for this one in between, refuses the stale
+// caller without touching the latch; the current model's own pass claims it
+// instead. A model threshold alone budgets against a derived window without
+// the notice; a session percentage makes the budget a fraction of that
+// estimated window, so the notice stays on.
 func (cm *Manager) claimAssumedWindowDisclosure(caller *provider.Profile) bool {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
 	if cm.assumedWindowDisclosed || !assumptionStillGoverns(caller, cm.profile) {
+		return false
+	}
+	if cm.profile.CompactionThreshold() > 0 && cm.explicitCompactAt <= 0 {
 		return false
 	}
 	cm.assumedWindowDisclosed = true
@@ -218,15 +225,17 @@ func (cm *Manager) claimAssumedWindowDisclosure(caller *provider.Profile) bool {
 
 // assumedWindowWarning is the disclosure that the window this session's
 // compaction budgets against is an assumption (issue #4564): the model it
-// names, the window assumed in its place, and the configuration that would
-// replace the assumption with the fact.
+// names, the effective window assumed in its place, and the configuration
+// that would replace the assumption with the fact.
 func assumedWindowWarning(prof *provider.Profile) events.WarningData {
+	window, _ := effectiveWindowOf(prof)
 	return events.WarningData{
-		Message: fmt.Sprintf("context window unknown for %s/%s; compaction budgets against an assumed %d-token window; declare context_window in the provider's model row to use the real window", prof.ID(), prof.Model(), AssumedContextWindow),
-		Source:  string(diagnostic.SourceEvener),
-		Title:   "Context window unknown",
-		Hint:    "Compaction stays live against a conservative assumed window. Declare context_window on the model's row in providers.toml to budget against the real size.",
-		Code:    events.WarningCodeContextWindowAssumed,
+		Message:           fmt.Sprintf("context window unknown for %s/%s; compaction budgets against an assumed %d-token window; declare context_window in the provider's model row to use the real window", prof.ID(), prof.Model(), window),
+		Source:            string(diagnostic.SourceEvener),
+		Title:             "Context window unknown",
+		Hint:              "Compaction stays live against a conservative assumed window. Declare context_window on the model's row in providers.toml to budget against the real size.",
+		Code:              events.WarningCodeContextWindowAssumed,
+		ContextWindowSize: window,
 	}
 }
 
@@ -241,10 +250,11 @@ func discloseAssumedWindow(cm *Manager, prof *provider.Profile, emitFn func(even
 }
 
 // unknownWindowTripwireFires reports the window-unknown tripwire condition
-// (issue #4564): with the window unknown, an exact API measurement already
-// past a few hundred K input tokens must force a fold whatever the pressure
-// estimate says — the char/4 estimate can badly lag a tokenizer-dense
-// history, and threshold scaling can move the ordinary gates out of reach.
+// (issue #4564): with the window unknown and no model compaction threshold
+// governing, an exact API measurement already past a few hundred K input
+// tokens must force a fold whatever the pressure estimate says — the char/4
+// estimate can badly lag a tokenizer-dense history, and threshold scaling can
+// move the ordinary gates out of reach.
 // The verdict is one locked snapshot, not a profile check plus a separate
 // count read: RecordInputTokensFor installs a count only for the profile that
 // produced it, and SetProfile clears the count on a target change, so the
@@ -256,7 +266,9 @@ func discloseAssumedWindow(cm *Manager, prof *provider.Profile, emitFn func(even
 func (cm *Manager) unknownWindowTripwireFires(captured *provider.Profile) bool {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
-	return assumptionStillGoverns(captured, cm.profile) && cm.lastInputTokens >= UnknownWindowInputTripwire
+	return assumptionStillGoverns(captured, cm.profile) &&
+		cm.profile.CompactionThreshold() == 0 &&
+		cm.lastInputTokens >= UnknownWindowInputTripwire
 }
 
 // assumptionStillGoverns reports whether an assumption-state captured under
@@ -269,10 +281,11 @@ func (cm *Manager) unknownWindowTripwireFires(captured *provider.Profile) bool {
 // see) — so deriving the verdict from the profiles themselves cannot
 // desynchronize the way cached state would. The fold gates re-snapshot
 // pressure after their mask layers, and the claim runs under its latch's
-// lock; both consult the current profile through this one predicate.
+// lock; both consult the current profile through this one predicate. Notice
+// and tripwire eligibility add their own policies on top.
 func assumptionStillGoverns(captured, current *provider.Profile) bool {
 	_, assumed := effectiveWindowOf(current)
-	return assumed && current.CompactionThreshold() == 0 && sameProfileTarget(captured, current)
+	return assumed && sameProfileTarget(captured, current)
 }
 
 // ForceCompact runs all compaction layers unconditionally, regardless of context pressure.

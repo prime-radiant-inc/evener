@@ -296,8 +296,10 @@ admission in `llm.ApplyTokenBudget` continues reading the physical
 `context_window`, `max_input_tokens`, and `max_output_tokens`. When
 `context_window` is unknown (`0`) and `compaction_threshold` is set,
 `EffectiveWindow` derives an assumed window of
-`max(128000, ceil(compaction_threshold / 0.90))` and suppresses the assumed-window
-warning and unknown-window tripwire.
+`max(128000, ceil(compaction_threshold / 0.90))` and suppresses the
+unknown-window tripwire. The assumed-window warning stays quiet while that model
+threshold alone governs, and remains on when a session `compact_at_percent`
+overrides it, naming the effective assumed window.
 
 Both layers preserve the most recent `PreserveRecentTurns` turns (default 6) to
 maintain conversation coherence.
