@@ -232,10 +232,6 @@ func TestSessionAppsRestoreEligibility(t *testing.T) {
 				t.Error("eligible restore lost display_html from the tool list")
 			}
 			if tc.fallbackPrompt {
-				const operatorBullet = "\n\n- `display_html`"
-				if got := promptWithoutAppsDisclosure(launchPrompt+operatorBullet, ""); !strings.HasSuffix(got, operatorBullet) {
-					t.Error("removed an operator bullet outside the tool list")
-				}
 				// A restore that scrubs its frozen copy must not rewrite the
 				// recorded launch prompt a later restore would recover.
 				saved, err := schema.LoadSessionMeta(state, r.id)

@@ -121,7 +121,7 @@ func TestSessionAppsRestorePromptWithoutAppsSegment(t *testing.T) {
 	requireAppsSurface(t, s, first, true)
 	meta := loadMetaForTest(t, s)
 	// Simulate a prompt authored before the apps feature: strip its apps rows.
-	launch := withoutAppsRows(s.cachedSystemPrompt)
+	launch := conversation.PromptWithoutAppsDisclosure(s.cachedSystemPrompt, "")
 	meta.LaunchSystemPrompt = launch
 	s.Close()
 	if err := schema.SaveSessionMeta(state, meta); err != nil {
@@ -144,17 +144,6 @@ func TestSessionAppsRestorePromptWithoutAppsSegment(t *testing.T) {
 	if saved := loadMetaForTest(t, r); saved.LaunchSystemPrompt != launch {
 		t.Error("restore changed the saved launch prompt")
 	}
-}
-
-// withoutAppsRows strips the generated apps rows from a saved prompt.
-func withoutAppsRows(prompt string) string {
-	var kept []string
-	for line := range strings.SplitSeq(prompt, "\n") {
-		if !strings.Contains(line, appsPromptSegment) && !strings.Contains(line, appsCatalogLine) && !appsInventoryRow.MatchString(line) {
-			kept = append(kept, line)
-		}
-	}
-	return strings.Join(kept, "\n")
 }
 
 func startAppsSkillCarrierWithSibling(t *testing.T, followups ...func(llm.Request) llm.Response) (*Session, string) {

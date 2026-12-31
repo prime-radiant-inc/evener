@@ -801,7 +801,7 @@ func (s *Session) restoreEnvironmentContext(meta *schema.SessionMeta, restoreCfg
 	persistFallbackPrompt := schema.ValidSavedSystemPrompt(restoredTranscriptSystemPrompt) == "" || schema.ValidSavedSystemPrompt(meta.LaunchSystemPrompt) != "" || ignoreLaunchBaseline
 	s.envTracker = envctx.NewTracker(envctx.State{})
 	s.envContextState = nil
-	scrubbed := promptWithoutAppsDisclosure(restoredPrompt, sandboxPromptLine(s.env))
+	scrubbed := conversation.PromptWithoutAppsDisclosure(restoredPrompt, sandboxPromptLine(s.env))
 	scrubbedAppsDisclosure := scrubbed != restoredPrompt
 	restoredPrompt = scrubbed
 	if !ignoreLaunchBaseline {
@@ -993,7 +993,7 @@ func (s *Session) restoreSessionSkills(meta *schema.SessionMeta, env execenv.Exe
 		if le, ok := env.(*execenv.LocalExecutionEnvironment); !ok || le.AppsDir() == "" {
 			// Retrying a pending delivery would announce the unavailable guide.
 			s.skillLifecycle.Obligations = slices.DeleteFunc(s.skillLifecycle.Obligations, func(obligation schema.SkillDeliveryObligation) bool {
-				return obligation.Identity.Name == appsSkillName
+				return obligation.Identity.Name == conversation.AppsSkillName
 			})
 		}
 	}
