@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -222,5 +223,54 @@ func TestLoadCachedJobRecords_ConcurrentRequestsShareOneFullScan(t *testing.T) {
 	}
 	if got := scanCalls.Load(); got != 1 {
 		t.Fatalf("the scan ran %d times for %d concurrent requests on the same journal, want exactly 1", got, n)
+	}
+}
+
+func TestCacheDropsProvenanceAndStructuredResult(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	sessID := "striproot"
+	started := time.Unix(5_000_000_000, 0).UTC()
+	valid := true
+	lineage := &provenance.Causal{
+		WatchKeys: []provenance.WatchKey{{WatchID: "w1", WatchGeneration: "g1"}},
+		Chain:     []provenance.Entry{{Kind: "watch", WatchID: "w1", WatchGeneration: "g1", DeliveryID: "d1"}},
+	}
+	writeJobLog(t, stateDir, sessID,
+		jobstore.Event{
+			Kind: jobstore.EventJobStarted, TS: started, JobID: "job_strip",
+			Type: jobstore.JobShell, OwnerSessionID: sessID, VisibleToSession: sessID,
+			StartedAt: &started, Command: "echo hi", Provenance: lineage,
+		},
+		jobstore.Event{
+			Kind: jobstore.EventJobFinished, TS: started.Add(time.Second), JobID: "job_strip",
+			Status: jobstore.StatusCompleted, TerminalGen: "t1",
+			StructuredResult: map[string]any{"ok": true}, StructuredResultValid: &valid,
+			StructuredResultReason: "unused", Provenance: lineage,
+		},
+		jobstore.Event{
+			Kind: jobstore.EventJobNotificationPending, TS: started.Add(2 * time.Second), JobID: "job_strip",
+			TerminalGen: "t1", Provenance: lineage,
+		},
+	)
+	jobsPath := filepath.Join(schema.SessionWorkDir(stateDir, sessID), "jobs.jsonl")
+	cache := NewCache(4)
+	list, _, _, err := cache.Load(context.Background(), jobsPath, jobstore.ScanEventsFrom)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	records := slices.Collect(list.Records(sessID, Shell, 0))
+	if len(records) != 1 {
+		t.Fatalf("got %d records, want 1", len(records))
+	}
+	rec := records[0]
+	if rec.JobID != "job_strip" || rec.Command != "echo hi" || rec.Status != jobstore.StatusCompleted {
+		t.Fatalf("unexpected projected fields: %+v", rec)
+	}
+	if rec.Provenance != nil || rec.NotificationProvenance != nil {
+		t.Fatalf("cached jobview record retained provenance: %+v / %+v", rec.Provenance, rec.NotificationProvenance)
+	}
+	if rec.StructuredResult != nil || rec.StructuredResultValid != nil || rec.StructuredResultReason != "" {
+		t.Fatalf("cached jobview record retained structured result: %+v", rec)
 	}
 }

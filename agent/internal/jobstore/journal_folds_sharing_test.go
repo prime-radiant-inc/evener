@@ -1,12 +1,14 @@
 package jobstore
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/provenance"
@@ -164,5 +166,160 @@ func TestRetainedFoldAnswersWithoutReopeningUnchangedJournal(t *testing.T) {
 	}
 	if got := decoded.Load(); got != 0 {
 		t.Fatalf("reads of an unchanged journal decoded %d events, want 0", got)
+	}
+}
+
+func TestRetainedJobsShareInterleavedLineagesAndInternStrings(t *testing.T) {
+	t.Parallel()
+	store, err := Open(filepath.Join(t.TempDir(), "jobs.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	// Build each lineage with freshly allocated strings so pointer sharing
+	// comes from interning rather than shared string headers.
+	freshString := func(s string) string {
+		b := []byte(s)
+		return string(b)
+	}
+	lineage := func(delivery string) *provenance.Causal {
+		return &provenance.Causal{
+			WatchKeys:         []provenance.WatchKey{{WatchID: freshString("watch_shared"), WatchGeneration: freshString("gen_1")}},
+			Chain:             []provenance.Entry{{Kind: freshString("watch"), WatchID: freshString("watch_shared"), WatchGeneration: freshString("gen_1"), DeliveryID: freshString(delivery), SessionID: freshString("sess_1"), JobID: freshString("job_origin")}},
+			FireKeys:          []provenance.FireKey{{WatchID: freshString("watch_shared"), WatchGeneration: freshString("gen_1"), DeliveryID: freshString(delivery)}},
+			SessionMessageIDs: []string{freshString("msg_shared")},
+		}
+	}
+
+	jobs := []struct{ id, delivery string }{
+		{"job_1", "alpha"},
+		{"job_2", "beta"},
+		{"job_3", "gamma"},
+		{"job_4", "alpha"},
+		{"job_5", "beta"},
+		{"job_6", "gamma"},
+		{"job_7", "alpha"},
+	}
+	for _, job := range jobs {
+		for _, event := range []Event{
+			{Kind: EventJobStarted, JobID: job.id, Type: JobShell, Provenance: lineage(job.delivery)},
+			{Kind: EventJobFinished, JobID: job.id, Status: StatusCompleted, TerminalGen: "g", Provenance: lineage(job.delivery)},
+			{Kind: EventJobNotificationPending, JobID: job.id, TerminalGen: "g", Provenance: lineage(job.delivery)},
+		} {
+			if err := store.Append(event); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	store.mu.Lock()
+	folds, err := store.foldsLocked()
+	store.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs := folds.jobs
+	if recs["job_1"].Provenance != recs["job_4"].Provenance || recs["job_1"].Provenance != recs["job_7"].Provenance {
+		t.Error("interleaved jobs sharing lineage alpha retained distinct pointers")
+	}
+	if recs["job_2"].Provenance != recs["job_5"].Provenance {
+		t.Error("interleaved jobs sharing lineage beta retained distinct pointers")
+	}
+	if recs["job_3"].Provenance != recs["job_6"].Provenance {
+		t.Error("interleaved jobs sharing lineage gamma retained distinct pointers")
+	}
+	if recs["job_1"].NotificationProvenance != recs["job_1"].Provenance {
+		t.Error("matching NotificationProvenance did not share Provenance pointer")
+	}
+	if recs["job_1"].Provenance == recs["job_2"].Provenance || recs["job_2"].Provenance == recs["job_3"].Provenance {
+		t.Error("distinct lineages collapsed to the same pointer")
+	}
+	// Distinct lineages share interned low-cardinality strings (e.g. WatchID)
+	// without pinning high-cardinality delivery, job, or session-message IDs.
+	if unsafe.StringData(recs["job_1"].Provenance.WatchKeys[0].WatchID) != unsafe.StringData(recs["job_2"].Provenance.WatchKeys[0].WatchID) {
+		t.Error("distinct lineages did not share interned WatchID backing storage")
+	}
+	for _, uninterned := range []string{"alpha", "beta", "gamma", "job_origin", "msg_shared"} {
+		if _, pinned := folds.repeated.strings[uninterned]; pinned {
+			t.Errorf("high-cardinality string %q was pinned in repeated.strings", uninterned)
+		}
+	}
+	if !reflect.DeepEqual(recs["job_4"].Provenance, lineage("alpha")) || !reflect.DeepEqual(recs["job_5"].Provenance, lineage("beta")) || !reflect.DeepEqual(recs["job_6"].Provenance, lineage("gamma")) {
+		t.Error("interned lineages lost equality with source values")
+	}
+
+	// Verify cloning on read still isolates callers from the interned values.
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded["job_1"].Provenance.FireKeys[0].DeliveryID = "mutated"
+	reloaded, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(reloaded["job_4"].Provenance, lineage("alpha")) {
+		t.Fatalf("mutating loaded job_1 leaked into job_4: %+v", reloaded["job_4"].Provenance)
+	}
+}
+
+func TestRepeatedJobValuesBoundsInternedLineages(t *testing.T) {
+	t.Parallel()
+	var repeated repeatedJobValues
+	total := maxInternedLineages + 25
+	for i := range total {
+		delivery := fmt.Sprintf("delivery_%d", i)
+		jobID := fmt.Sprintf("job_%d", i)
+		msgID := fmt.Sprintf("msg_%d", i)
+		rec := &JobRecord{
+			JobID: jobID,
+			Provenance: &provenance.Causal{
+				WatchKeys:         []provenance.WatchKey{{WatchID: "watch_cap", WatchGeneration: "gen_cap"}},
+				Chain:             []provenance.Entry{{Kind: "watch", WatchID: "watch_cap", WatchGeneration: "gen_cap", DeliveryID: delivery, SessionID: "sess_cap", JobID: jobID}},
+				FireKeys:          []provenance.FireKey{{WatchID: "watch_cap", WatchGeneration: "gen_cap", DeliveryID: delivery}},
+				SessionMessageIDs: []string{msgID},
+			},
+		}
+		repeated.share(rec)
+		if repeated.lineageCount > maxInternedLineages || len(repeated.lineages) > maxInternedLineages {
+			t.Fatalf("after %d lineages: lineageCount=%d len(lineages)=%d, want <= %d", i+1, repeated.lineageCount, len(repeated.lineages), maxInternedLineages)
+		}
+		for _, highCard := range []string{delivery, jobID, msgID} {
+			if _, pinned := repeated.strings[highCard]; pinned {
+				t.Fatalf("high-cardinality string %q was pinned in repeated.strings", highCard)
+			}
+		}
+	}
+
+	// Oldest lineage was evicted by FIFO; newest lineage is still interned.
+	oldest := &JobRecord{
+		Provenance: &provenance.Causal{
+			WatchKeys:         []provenance.WatchKey{{WatchID: "watch_cap", WatchGeneration: "gen_cap"}},
+			Chain:             []provenance.Entry{{Kind: "watch", WatchID: "watch_cap", WatchGeneration: "gen_cap", DeliveryID: "delivery_0", SessionID: "sess_cap", JobID: "job_0"}},
+			FireKeys:          []provenance.FireKey{{WatchID: "watch_cap", WatchGeneration: "gen_cap", DeliveryID: "delivery_0"}},
+			SessionMessageIDs: []string{"msg_0"},
+		},
+	}
+	if _, stillCached := repeated.lineages[hashCausal(oldest.Provenance)]; stillCached {
+		t.Error("oldest lineage was not evicted after exceeding maxInternedLineages")
+	}
+
+	newest := fmt.Sprintf("delivery_%d", total-1)
+	newestJob := fmt.Sprintf("job_%d", total-1)
+	newestMsg := fmt.Sprintf("msg_%d", total-1)
+	recA := &JobRecord{
+		Provenance: &provenance.Causal{
+			WatchKeys:         []provenance.WatchKey{{WatchID: "watch_cap", WatchGeneration: "gen_cap"}},
+			Chain:             []provenance.Entry{{Kind: "watch", WatchID: "watch_cap", WatchGeneration: "gen_cap", DeliveryID: newest, SessionID: "sess_cap", JobID: newestJob}},
+			FireKeys:          []provenance.FireKey{{WatchID: "watch_cap", WatchGeneration: "gen_cap", DeliveryID: newest}},
+			SessionMessageIDs: []string{newestMsg},
+		},
+	}
+	recB := &JobRecord{Provenance: provenance.Clone(recA.Provenance)}
+	repeated.share(recA)
+	repeated.share(recB)
+	if recA.Provenance != recB.Provenance {
+		t.Error("newest active lineage failed to share pointer")
 	}
 }

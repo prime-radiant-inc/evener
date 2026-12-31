@@ -1,7 +1,8 @@
 package jobstore
 
 import (
-	"reflect"
+	"crypto/sha256"
+	"encoding/binary"
 	"slices"
 
 	"primeradiant.com/evener/agent/provenance"
@@ -33,12 +34,18 @@ func (f *journalFolds) apply(e Event) {
 	}
 	f.lastSeq = max(f.lastSeq, e.Seq)
 	Apply(f.jobs, f.watches, e)
-	if IsJobRecordEvent(e.Kind) {
+	switch e.Kind {
+	case EventJobStarted, EventJobFinished, EventJobNotificationPending:
 		f.repeated.share(f.jobs[e.JobID])
 	}
 	f.sends.apply(e)
 	f.noteSeen(e)
 }
+
+// maxInternedLineages bounds the FIFO cache of interned causal lineages so
+// superseded and high-cardinality lineages remain eligible for collection while
+// repeated active lineages still share pointers.
+const maxInternedLineages = 512
 
 // repeatedJobValues lets the retained records of jobs that ran in one place,
 // for one session, under one lineage hold those values once. A journal keeps
@@ -46,28 +53,142 @@ func (f *journalFolds) apply(e Event) {
 // stay inside the store, which clones each one it returns, so nothing edits a
 // shared value.
 type repeatedJobValues struct {
-	strings map[string]string
-	lineage *provenance.Causal
+	strings      map[string]string
+	lineages     map[[32]byte][]*provenance.Causal
+	lineageOrder [][32]byte
+	lineageHead  int
+	lineageCount int
+}
+
+func (v *repeatedJobValues) internString(s *string) {
+	if *s == "" {
+		return
+	}
+	if known, ok := v.strings[*s]; ok {
+		*s = known
+		return
+	}
+	v.strings[*s] = *s
+}
+
+// internCausal interns only low-cardinality fields so high-cardinality
+// DeliveryID, JobID, and SessionMessageIDs are not pinned in v.strings.
+func (v *repeatedJobValues) internCausal(p *provenance.Causal) {
+	for i := range p.WatchKeys {
+		v.internString(&p.WatchKeys[i].WatchID)
+		v.internString(&p.WatchKeys[i].WatchGeneration)
+	}
+	for i := range p.Chain {
+		v.internString(&p.Chain[i].Kind)
+		v.internString(&p.Chain[i].WatchID)
+		v.internString(&p.Chain[i].WatchGeneration)
+		v.internString(&p.Chain[i].SessionID)
+	}
+	for i := range p.FireKeys {
+		v.internString(&p.FireKeys[i].WatchID)
+		v.internString(&p.FireKeys[i].WatchGeneration)
+	}
+}
+
+func (v *repeatedJobValues) recordLineage(sum [32]byte, p *provenance.Causal) {
+	if v.lineageOrder == nil {
+		v.lineageOrder = make([][32]byte, maxInternedLineages)
+	}
+	if v.lineageCount == maxInternedLineages {
+		oldest := v.lineageOrder[v.lineageHead]
+		if bucket := v.lineages[oldest]; len(bucket) <= 1 {
+			delete(v.lineages, oldest)
+		} else {
+			v.lineages[oldest] = bucket[1:]
+		}
+		v.lineageHead = (v.lineageHead + 1) % maxInternedLineages
+		v.lineageCount--
+	}
+	slot := (v.lineageHead + v.lineageCount) % maxInternedLineages
+	v.lineageOrder[slot] = sum
+	v.lineageCount++
+	v.lineages[sum] = append(v.lineages[sum], p)
+}
+
+func hashCausal(p *provenance.Causal) [32]byte {
+	var stack [512]byte
+	buf := stack[:0]
+	appendString := func(s string) {
+		buf = binary.LittleEndian.AppendUint64(buf, uint64(len(s)))
+		buf = append(buf, s...)
+	}
+	buf = binary.LittleEndian.AppendUint64(buf, uint64(len(p.WatchKeys)))
+	for i := range p.WatchKeys {
+		appendString(p.WatchKeys[i].WatchID)
+		appendString(p.WatchKeys[i].WatchGeneration)
+	}
+	buf = binary.LittleEndian.AppendUint64(buf, uint64(len(p.Chain)))
+	for i := range p.Chain {
+		appendString(p.Chain[i].Kind)
+		appendString(p.Chain[i].WatchID)
+		appendString(p.Chain[i].WatchGeneration)
+		appendString(p.Chain[i].DeliveryID)
+		appendString(p.Chain[i].SessionID)
+		appendString(p.Chain[i].JobID)
+	}
+	buf = binary.LittleEndian.AppendUint64(buf, uint64(len(p.FireKeys)))
+	for i := range p.FireKeys {
+		appendString(p.FireKeys[i].WatchID)
+		appendString(p.FireKeys[i].WatchGeneration)
+		appendString(p.FireKeys[i].DeliveryID)
+	}
+	buf = binary.LittleEndian.AppendUint64(buf, uint64(len(p.SessionMessageIDs)))
+	for i := range p.SessionMessageIDs {
+		appendString(p.SessionMessageIDs[i])
+	}
+	if p.ChainTruncated {
+		buf = append(buf, 1)
+	} else {
+		buf = append(buf, 0)
+	}
+	return sha256.Sum256(buf)
+}
+
+func causalEqual(a, b *provenance.Causal) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.ChainTruncated == b.ChainTruncated &&
+		slices.Equal(a.WatchKeys, b.WatchKeys) &&
+		slices.Equal(a.Chain, b.Chain) &&
+		slices.Equal(a.FireKeys, b.FireKeys) &&
+		slices.Equal(a.SessionMessageIDs, b.SessionMessageIDs)
 }
 
 func (v *repeatedJobValues) share(r *JobRecord) {
 	if v.strings == nil {
 		v.strings = make(map[string]string)
 	}
+	if v.lineages == nil {
+		v.lineages = make(map[[32]byte][]*provenance.Causal)
+	}
 	for _, s := range []*string{&r.OwnerSessionID, &r.VisibleToSession, &r.ParentSessionID, &r.ParentDelegateID, &r.WorkingDir} {
-		if known, ok := v.strings[*s]; ok {
-			*s = known
-		} else {
-			v.strings[*s] = *s
-		}
+		v.internString(s)
 	}
 	for _, lineage := range []**provenance.Causal{&r.Provenance, &r.NotificationProvenance} {
-		switch {
-		case *lineage == nil || *lineage == v.lineage:
-		case reflect.DeepEqual(*lineage, v.lineage):
-			*lineage = v.lineage
-		default:
-			v.lineage = *lineage
+		if *lineage == nil {
+			continue
+		}
+		sum := hashCausal(*lineage)
+		matched := false
+		for _, candidate := range v.lineages[sum] {
+			if causalEqual(*lineage, candidate) {
+				*lineage = candidate
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			v.internCausal(*lineage)
+			v.recordLineage(sum, *lineage)
 		}
 	}
 }
