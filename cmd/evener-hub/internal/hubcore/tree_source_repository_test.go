@@ -96,6 +96,24 @@ func TestGroupTopLevelMergesRepositoryWhenSourcesAgree(t *testing.T) {
 	}
 }
 
+// A directory whose sessions recorded no origin is a project of each host
+// that runs sessions there. The controller's and the host's groups share a
+// directory key but have no repository to join by, so they stay two rows,
+// each holding only its own host's sessions.
+func TestGroupTopLevelKeepsRepositorylessGroupsApartAcrossSources(t *testing.T) {
+	t.Parallel()
+	projects := sharedPathProjects("", "")
+	if len(projects) != 2 {
+		t.Fatalf("active projects = %+v, want one row per host", projects)
+	}
+	for _, source := range []string{"", "sfo"} {
+		project := singleSourceProject(t, projects, source)
+		if project.Repository != "" || len(project.Current)+len(project.Recent)+len(project.Archived) != 1 {
+			t.Errorf("row of source %q = repository %q with %d sessions, want no repository and only its own host's session", source, project.Repository, len(project.Current)+len(project.Recent)+len(project.Archived))
+		}
+	}
+}
+
 const (
 	sharedCheckoutLocalID  = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 	sharedCheckoutRemoteID = "sfo:01ARZ3NDEKTSV4RRFFQ69G5FAW"

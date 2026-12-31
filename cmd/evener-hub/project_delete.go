@@ -194,16 +194,13 @@ resolve:
 	// remote threads say whether a host shares the project (round-2 A11: never
 	// invert the lossy slug on a destructive path).
 	//
-	// A merged project — the controller's own rows plus a host's under the same
-	// canonical ID and path — is not deletable here. The rail refuses it before
-	// the confirmation dialog opens, and the wire must refuse it too: a request
+	// A merged project — the controller's own rows plus a host's under one
+	// repository — is not deletable here. The rail refuses it before the
+	// confirmation dialog opens, and the wire must refuse it too: a request
 	// that named no source would otherwise remove the controller's sessions of
-	// a project a host also owns, leaving one project half-deleted and the UI
-	// and the API disagreeing about the same row.
-	if hosts := s.remoteProjectHosts(ctx, project); len(hosts) > 0 {
-		return appwire.ProjectDeleteResponse{}, appwire.InvalidParams(
-			"project delete is local-only; this project also belongs to " + strings.Join(hosts, ", "))
-	}
+	// a project a host also holds, leaving one project half-deleted and the UI
+	// and the API disagreeing about the same row. Which hosts share the row is
+	// decided below, after the controller's sessions of the project are known.
 
 	// Resolve every distinct candidate path before deleting anything. This uses
 	// the same canonical identity map as tree building, but fails closed on any
@@ -225,6 +222,10 @@ resolve:
 	})
 	if err != nil {
 		return appwire.ProjectDeleteResponse{}, appwire.InternalError("expand project deletion set: " + err.Error())
+	}
+	if hosts := s.remoteProjectHosts(ctx, project, entries); len(hosts) > 0 {
+		return appwire.ProjectDeleteResponse{}, appwire.InvalidParams(
+			"project delete is local-only; this project also belongs to " + strings.Join(hosts, ", "))
 	}
 
 	// Whole-project fast path: refuse when anything is live at entry.
@@ -405,17 +406,60 @@ func deferSkippedChildOwners(entries []hubcore.PastEntry, owned []hubcore.Deleti
 	return ready, skipped
 }
 
-// remoteProjectHosts names the hosts whose threads carry this project's
-// identity, sorted. The controller's own rows are not listed.
-func (s *WebServer) remoteProjectHosts(ctx context.Context, project identifier.Project) []string {
+// controllerRepository is the repository the controller's sessions of one
+// project record, decided the way the tree decides a project row's: the one
+// origin every session that recorded one agrees on, or none when none did or
+// they disagree.
+func controllerRepository(entries []hubcore.PastEntry) string {
+	repository := ""
+	for _, entry := range entries {
+		recorded := recordedRepository(entry.Row().Meta().EnvInfo)
+		switch {
+		case recorded == "":
+		case repository == "":
+			repository = recorded
+		case repository != recorded:
+			return ""
+		}
+	}
+	return repository
+}
+
+// recordedRepository is the repository a session's environment records: the
+// owning hub's normalized value when it sent one, else the origin normalized
+// here, which yields the same value because the sanitizer already removed the
+// credentials and the query.
+func recordedRepository(env schema.EnvironmentInfo) string {
+	if env.GitRepository != "" {
+		return env.GitRepository
+	}
+	return identifier.NormalizeRepository(env.GitOriginURL)
+}
+
+// remoteProjectHosts names the hosts whose sessions navigation presents in the
+// controller's row of project, sorted; the controller's own rows are not
+// listed. Navigation merges a host's sessions into that row when they record
+// the row's repository: the rail coalesces the clones of one repository
+// across hosts, and the tree folds the sessions two hosts run in one
+// directory only under that one repository. A host whose sessions in the
+// same directory record another repository, or none while the controller's
+// record one, keep a row of their own, so deleting the controller's sessions
+// leaves the host's project whole. When the controller has no sessions in the
+// project, a host's thread carrying the project's identity is that project.
+func (s *WebServer) remoteProjectHosts(ctx context.Context, project identifier.Project, entries []hubcore.PastEntry) []string {
+	repository := controllerRepository(entries)
 	seen := make(map[string]bool)
 	for _, thread := range s.remoteThreadFetch(ctx).threads {
 		ref, ok := appThreadTreeRef(thread)
 		if !ok {
 			continue
 		}
-		_, entry, _ := appThreadTreeEntries(thread)
-		if entry.Project.ID != project.ID || entry.Project.CanonicalPath != project.CanonicalPath {
+		meta, entry, _ := appThreadTreeEntries(thread)
+		shared := repository != "" && recordedRepository(meta.EnvInfo) == repository
+		if len(entries) == 0 {
+			shared = entry.Project.ID == project.ID && entry.Project.CanonicalPath == project.CanonicalPath
+		}
+		if !shared {
 			continue
 		}
 		if source := hubcore.NormalizeDecisionSource(ref.SourceID); source != "" {

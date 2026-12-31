@@ -100,6 +100,12 @@ func normalizeRepositorySCP(raw string) string {
 			return ""
 		}
 		hostPart = hostPart[at+1:]
+	} else if strings.ContainsRune(raw[colon+1:], '@') {
+		// A userless remote's path that holds "@" may be a credential rather
+		// than a path segment, and nothing here can tell which: the sanitizer
+		// omits such an origin's URL for the same reason, so the identity
+		// must not publish the path on its own.
+		return ""
 	}
 	hostPart = strings.TrimSpace(hostPart)
 	if len(hostPart) == 1 && isASCIIAlphaNumeric(hostPart[0]) {

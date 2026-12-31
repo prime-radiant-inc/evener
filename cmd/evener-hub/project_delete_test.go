@@ -130,28 +130,123 @@ func TestProjectDeleteRefusesNonLocalSource(t *testing.T) {
 	}
 }
 
-// Round nine: a bare delete must not answer a merged project either. The rail
-// refuses a project that also has a host's rows before the confirmation dialog
-// opens, and the wire agrees here instead of deleting the controller's half of
-// a project the host still holds. The same bare request keeps working for a
-// controller-only project (TestProjectDeleteRemovesFilesAndScrubs), so the gate
-// narrows the ambiguous case rather than retiring the bare form.
+// A bare delete must not answer a merged project. The rail refuses a project
+// that also has a host's rows before the confirmation dialog opens, and the
+// wire agrees here instead of deleting the controller's half of a project the
+// host still holds. Navigation merges the host's rows into the controller's
+// row when they share a repository: a clone of it in another directory, or
+// the same directory under the same repository. A project the controller has
+// no sessions in belongs to whichever host's thread carries its identity.
 func TestProjectDeleteRefusesBareDeleteOfMergedProject(t *testing.T) {
-	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{noWeb: true}, webTestSessionID)
-	// The same canonical ID and path on a host: the tree reports the project as
-	// owned by "" (this hub) and host-a, which is the state the rail renders as
-	// project.sources.
+	const repository = "github.com/owner/tool"
+	for name, tc := range map[string]struct {
+		thread             appwire.Thread
+		controllerSessions bool
+	}{
+		// The same directory project under the same repository: the tree folds
+		// the host's sessions into the controller's row.
+		"same directory and repository": {
+			controllerSessions: true,
+			thread: appwire.Thread{
+				ID: "remote-1", SessionID: "remote-1", Source: "host-a",
+				CWD:         "<project>",
+				ProjectID:   "<id>",
+				ProjectPath: "<project>",
+				GitInfo:     &appwire.GitInfo{OriginURL: "git@github.com:owner/tool.git"},
+			},
+		},
+		// A clone of the repository in another directory on the host: the rail
+		// coalesces the two rows by repository.
+		"same repository elsewhere": {
+			controllerSessions: true,
+			thread: appwire.Thread{
+				ID: "remote-2", SessionID: "remote-2", Source: "host-a",
+				CWD:         "/elsewhere/tool",
+				ProjectID:   "elsewhere-tool-0123456789",
+				ProjectPath: "/elsewhere/tool",
+				GitInfo:     &appwire.GitInfo{Repository: repository},
+			},
+		},
+		// The controller's sessions live in another directory: the host's rows
+		// are the project, and nothing here could be deleted from it.
+		"no controller sessions": {
+			thread: appwire.Thread{
+				ID: "remote-3", SessionID: "remote-3", Source: "host-a",
+				CWD:         "<project>",
+				ProjectID:   "<id>",
+				ProjectPath: "<project>",
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := projectDeleteFixtureOptions{noWeb: true, sessionWorkDirs: map[string]string{webTestSessionID: "other"}}
+			if tc.controllerSessions {
+				opts.sessionWorkDirs = nil
+				opts.prepare = func(f *projectDeleteFixture) {
+					recordOrigin(t, f.stateDir, "git@github.com:owner/tool.git")
+				}
+			}
+			f := newProjectDeleteFixtureWithOptions(t, opts, webTestSessionID)
+			thread := tc.thread
+			thread.CWD = strings.ReplaceAll(thread.CWD, "<project>", f.project.CanonicalPath)
+			thread.ProjectID = strings.ReplaceAll(thread.ProjectID, "<id>", f.project.ID)
+			thread.ProjectPath = strings.ReplaceAll(thread.ProjectPath, "<project>", f.project.CanonicalPath)
+			cache := &hubcore.RemoteThreadCache{}
+			cache.Store(hubcore.RemoteThreadSnapshot{Threads: []appwire.Thread{thread}}, nil)
+			web := NewWebServer(hubcore.WebConfig{
+				Past:              f.past,
+				Roster:            hubcore.NewRosterWithEntries(),
+				Archive:           f.archive,
+				RemoteThreadCache: cache,
+				RemoteHosts:       []hostreg.Host{{Name: "host-a"}},
+				RemoteHostClient:  unusedRemoteHostClient,
+			})
+			_, err := dispatchProjectDelete(t, web, appwire.ProjectDeleteParams{
+				Key:        f.project.ID,
+				WorkingDir: f.project.CanonicalPath,
+			})
+			var wireErr appwire.WireError
+			if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
+				t.Fatalf("error = %v, want an AppWire InvalidParams refusal", err)
+			}
+			if !strings.Contains(err.Error(), "local-only") || !strings.Contains(err.Error(), "host-a") {
+				t.Fatalf("error = %q, want the local-only refusal naming host-a", err)
+			}
+			// The refusal removed nothing and scrubbed no decision.
+			for _, suffix := range []string{".transcript.jsonl", ".log.jsonl"} {
+				if _, err := os.Stat(filepath.Join(f.stateDir, "sessions", webTestSessionID+suffix)); err != nil {
+					t.Fatalf("refused delete removed %s: %v", suffix, err)
+				}
+			}
+			decisions, err := f.archive.Decisions()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !decisions[hubcore.ArchiveKey{Kind: "session", ID: webTestSessionID}] ||
+				!decisions[hubcore.ArchiveKey{Kind: "project", ID: f.project.ID}] {
+				t.Fatalf("refused delete scrubbed decisions: %v", decisions)
+			}
+		})
+	}
+}
+
+// A directory path is not one project across hosts. When the host's sessions
+// in the controller's directory record another repository, navigation keeps
+// the host's row apart and the controller's row lists only its own sessions,
+// so the rail offers Delete and the wire deletes the controller's sessions
+// rather than refusing a project the host does not share.
+func TestProjectDeleteAllowsSplitProjectAnotherRepositorySharesPath(t *testing.T) {
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{noWeb: true, prepare: func(f *projectDeleteFixture) {
+		recordOrigin(t, f.stateDir, "git@github.com:owner/tool.git")
+	}}, webTestSessionID)
 	cache := &hubcore.RemoteThreadCache{}
-	cache.Store(hubcore.RemoteThreadSnapshot{
-		Threads: []appwire.Thread{{
-			ID:          "remote-1",
-			SessionID:   "remote-1",
-			Source:      "host-a",
-			CWD:         f.project.CanonicalPath,
-			ProjectID:   f.project.ID,
-			ProjectPath: f.project.CanonicalPath,
-		}},
-	}, nil)
+	cache.Store(hubcore.RemoteThreadSnapshot{Threads: []appwire.Thread{{
+		ID: "remote-1", SessionID: "remote-1", Source: "host-a",
+		CWD:         f.project.CanonicalPath,
+		ProjectID:   f.project.ID,
+		ProjectPath: f.project.CanonicalPath,
+		GitInfo:     &appwire.GitInfo{Repository: "github.com/owner/other"},
+	}}}, nil)
 	web := NewWebServer(hubcore.WebConfig{
 		Past:              f.past,
 		Roster:            hubcore.NewRosterWithEntries(),
@@ -160,31 +255,34 @@ func TestProjectDeleteRefusesBareDeleteOfMergedProject(t *testing.T) {
 		RemoteHosts:       []hostreg.Host{{Name: "host-a"}},
 		RemoteHostClient:  unusedRemoteHostClient,
 	})
-
-	_, err := dispatchProjectDelete(t, web, appwire.ProjectDeleteParams{
+	resp, err := dispatchProjectDelete(t, web, appwire.ProjectDeleteParams{
 		Key:        f.project.ID,
 		WorkingDir: f.project.CanonicalPath,
 	})
-	var wireErr appwire.WireError
-	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
-		t.Fatalf("error = %v, want an AppWire InvalidParams refusal", err)
+	if err != nil {
+		t.Fatalf("dispatch project delete: %v", err)
 	}
-	if !strings.Contains(err.Error(), "local-only") || !strings.Contains(err.Error(), "host-a") {
-		t.Fatalf("error = %q, want the local-only refusal naming host-a", err)
+	if len(resp.Deleted) != 1 || len(resp.Skipped) != 0 {
+		t.Fatalf("delete response = %+v, want the controller's one session deleted and none skipped", resp)
 	}
-	// The refusal removed nothing and scrubbed no decision.
 	for _, suffix := range []string{".transcript.jsonl", ".log.jsonl"} {
-		if _, err := os.Stat(filepath.Join(f.stateDir, "sessions", webTestSessionID+suffix)); err != nil {
-			t.Fatalf("refused delete removed %s: %v", suffix, err)
+		if _, err := os.Stat(filepath.Join(f.stateDir, "sessions", webTestSessionID+suffix)); !os.IsNotExist(err) {
+			t.Fatalf("session file %s still present after delete: %v", suffix, err)
 		}
 	}
-	decisions, err := f.archive.Decisions()
+}
+
+// recordOrigin gives the fixture's one session a git origin, so its project
+// carries the normalized repository the tree and the rail coalesce by.
+func recordOrigin(t *testing.T, stateDir, originURL string) {
+	t.Helper()
+	meta, err := schema.LoadSessionMeta(stateDir, webTestSessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !decisions[hubcore.ArchiveKey{Kind: "session", ID: webTestSessionID}] ||
-		!decisions[hubcore.ArchiveKey{Kind: "project", ID: f.project.ID}] {
-		t.Fatalf("refused delete scrubbed decisions: %v", decisions)
+	meta.EnvInfo.GitOriginURL = originURL
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatal(err)
 	}
 }
 

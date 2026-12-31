@@ -1062,12 +1062,17 @@ type sourceProjectKey struct {
 }
 
 // repositoryProjectKey identifies the row that the groups sharing a project
-// key fold into: the ones whose sessions recorded one repository. "" is a
-// value of its own, so a directory without an origin stays apart from one
-// with another host's.
+// key fold into: the ones whose sessions recorded one repository. A
+// directory without an origin is a project of each host that runs sessions
+// there, so groups that recorded no repository fold only within their own
+// source; a directory that recorded one stays apart from another host's that
+// recorded none or another.
 type repositoryProjectKey struct {
 	repository string
 	key        string
+	// source is set only when repository is "", keeping the repositoryless
+	// groups of different sources apart.
+	source string
 }
 
 // projectAccum gathers the sessions of one project while the tree is grouped.
@@ -1090,6 +1095,9 @@ type projectAccum struct {
 	// never absorb another host's matching checkout.
 	repository         string
 	repositoryConflict bool
+	// source is the one owning source of the group while it is gathered, before
+	// any fold; a merged row carries the union in sources.
+	source string
 }
 
 // merge folds the group of another source that shares this row's project key
@@ -1193,7 +1201,7 @@ func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum 
 		}
 		acc := groups[sourceProjectKey{source: source, key: groupKey}]
 		if acc == nil {
-			acc = &projectAccum{name: projectDisplayName(path, project), worktrees: map[string]bool{}, project: project, path: path, key: groupKey, sources: map[string]bool{}}
+			acc = &projectAccum{name: projectDisplayName(path, project), worktrees: map[string]bool{}, project: project, path: path, key: groupKey, sources: map[string]bool{}, source: source}
 			groups[sourceProjectKey{source: source, key: groupKey}] = acc
 			bySource = append(bySource, acc)
 		}
@@ -1260,13 +1268,16 @@ func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum 
 	}
 
 	// The groups that share a project key fold into one row when their sessions
-	// recorded the same repository. "" is a value of its own: a directory whose
-	// sessions recorded no origin joins another such directory, and stays apart
-	// from one that recorded an origin, so neither lends nor borrows.
+	// recorded the same repository. A directory that recorded no origin is a
+	// project of each host that runs sessions there: its groups stay apart
+	// across sources, and apart from a directory that recorded an origin.
 	rows := make(map[repositoryProjectKey]*projectAccum, len(groups))
 	projectOrder := make([]*projectAccum, 0, len(groups))
 	for _, acc := range bySource {
 		key := repositoryProjectKey{repository: acc.repository, key: acc.key}
+		if acc.repository == "" {
+			key.source = acc.source
+		}
 		if into := rows[key]; into != nil {
 			into.merge(acc)
 			continue

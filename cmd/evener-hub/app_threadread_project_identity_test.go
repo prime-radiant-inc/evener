@@ -111,6 +111,15 @@ func TestThreadRowCarriesOwnerNormalizedRepository(t *testing.T) {
 	want = appwire.GitInfo{Branch: "work/no-origin"}
 	requireGitInfo(t, "listed", listed, want)
 	requireGitInfo(t, "read", read, want)
+
+	// A userless scp-like origin whose path could hold a credential carries no
+	// identity: the sanitizer omits its URL, and the repository never publishes
+	// the same path on its own.
+	cfg, meta = seedPastGitOrigin(t, "work/ambiguous-origin", "github.com:token@host/owner/repo.git")
+	listed, read = listedAndReadGitInfo(t, cfg, meta.ID)
+	want = appwire.GitInfo{Branch: "work/ambiguous-origin"}
+	requireGitInfo(t, "listed", listed, want)
+	requireGitInfo(t, "read", read, want)
 }
 
 // A short-host origin the sanitizer cannot turn into a link still names a

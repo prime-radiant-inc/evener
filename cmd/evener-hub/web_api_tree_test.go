@@ -229,6 +229,82 @@ func TestArchiveDecisionsFlowIntoTreeForSession(t *testing.T) {
 	}
 }
 
+// A host reports its own project for a session in a directory the controller
+// resolves into its own checkout. Archiving the host's project, a decision
+// stored under the host and the identity it reported, clears that session
+// from Live, from Needs you and from the attention count: the live entry
+// carries the identity the host reported, not the controller's resolution of
+// the same path.
+func TestNavigationArchivingAHostsProjectClearsItsLiveSession(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	checkout := filepath.Join(t.TempDir(), "work")
+	if err := os.MkdirAll(filepath.Join(checkout, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	service := filepath.Join(checkout, "z-service")
+	if err := os.MkdirAll(service, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	controller, err := identifier.ResolveProject(service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if controller.CanonicalPath != checkout {
+		t.Fatalf("the controller resolves %s to %s, want its checkout %s", service, controller.CanonicalPath, checkout)
+	}
+	// The host reports this directory as the root of its own project. Its ID is
+	// one the host could derive from a path; it sorts after the controller's so
+	// the path-keyed candidate is the controller's checkout, as in the review
+	// when the host's directory lies inside that checkout.
+	host := identifier.Project{ID: "zzzz-host-service-0123456789", CanonicalPath: service}
+	const ref = "host-a:th_1"
+	cache := &hubcore.RemoteThreadCache{}
+	cache.Store(remoteThreadSnapshotForTest([]appwire.Thread{{
+		ID: "th_1", Source: "host-a", CWD: service, ProjectID: host.ID, ProjectPath: service,
+		CreatedAt: now.Unix(), UpdatedAt: now.Unix(),
+		Status: appwire.ThreadStatus{Type: appwire.ThreadStatusAwaiting},
+		Evener: appwire.EvenerThread{Ref: ref, AskPending: true},
+	}}, true), nil)
+	registry := appsource.NewRegistry()
+	registry.Add(&offlineStubSource{scriptedAppSource: &scriptedAppSource{id: "host-a"}, online: true})
+	store := closeOnCleanup(t, hubcore.NewArchiveStore(filepath.Join(t.TempDir(), "archive.db")))
+	web := NewWebServer(hubcore.WebConfig{RemoteThreadCache: cache, Archive: store})
+	web.sources = registry
+	// The path-keyed candidate is the controller's checkout, as it is in
+	// production when the host's directory lies inside that checkout; the
+	// host's own identity is what the live entry must then carry.
+	if got := web.navigationSnapshotInputs(t.Context()).projects[service]; got.ID != controller.ID {
+		t.Fatalf("the path-keyed project for the host's directory = %q, want the controller's checkout %q", got.ID, controller.ID)
+	}
+	capture := func() navigationSourceSnapshot {
+		t.Helper()
+		captured, err := (webNavigationSource{web: web}).Capture(t.Context(), "generation", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return captured
+	}
+	inTier := func(rows []hubcore.TreeNode) bool {
+		for _, row := range rows {
+			if row.ID == ref {
+				return true
+			}
+		}
+		return false
+	}
+	before := capture()
+	if !inTier(before.Inputs.Tree.Live) || !inTier(before.Inputs.Tree.NeedsYou) || before.Inputs.AttentionSummary.NeedsYou != 1 {
+		t.Fatalf("before the decision: live=%v needs-you=%v attention=%+v, want the host's session awaiting in every one", inTier(before.Inputs.Tree.Live), inTier(before.Inputs.Tree.NeedsYou), before.Inputs.AttentionSummary)
+	}
+	if err := store.Set("host-a", "project", host.ID, true, now); err != nil {
+		t.Fatal(err)
+	}
+	after := capture()
+	if inTier(after.Inputs.Tree.Live) || inTier(after.Inputs.Tree.NeedsYou) || after.Inputs.AttentionSummary.NeedsYou != 0 {
+		t.Fatalf("after archiving the host's project: live=%v needs-you=%v attention=%+v, want the session cleared from all three", inTier(after.Inputs.Tree.Live), inTier(after.Inputs.Tree.NeedsYou), after.Inputs.AttentionSummary)
+	}
+}
+
 func TestArchiveDecisionsHelperNilSafe(t *testing.T) {
 	// A WebServer whose cfg.Archive is nil must return an empty map, never panic.
 	s := &WebServer{cfg: hubcore.WebConfig{}}

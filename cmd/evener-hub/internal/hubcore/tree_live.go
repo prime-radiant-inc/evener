@@ -350,23 +350,29 @@ func (lv *treeLive) fieldsFor(id string) TreeNode {
 	}
 }
 
-// sessionProject is the project identity a session is grouped, keyed and named
-// under, so every row of one session names the same project. A session of
-// another host takes the identity its own hub reported for it: the controller
-// resolved working directories on its own filesystem, where the same path can
-// be the root of a different repository. The reported identity stands only
-// when well-formed; otherwise, and for the controller's own sessions, the
-// session's working directory resolves on the controller's map.
-func (lv *treeLive) sessionProject(sessionID, workingDir string) identifier.Project {
+// ProjectForSession is the project identity a session is grouped, keyed and
+// named under, so every row of one session names the same project. A session
+// of another host takes the identity its own hub reported for it: the
+// controller resolved working directories on its own filesystem, where the
+// same path can be the root of a different repository. The reported identity
+// stands only when well-formed; otherwise, and for the controller's own
+// sessions, the session's working directory resolves on the controller's map.
+// The hub assigns each live entry this identity too, so the flat tiers and the
+// attention summary read the project the tree groups the session under.
+func ProjectForSession(sessionID, workingDir string, resolvedProjects, reportedProjects map[string]identifier.Project) identifier.Project {
 	if sessionSourceFromID(sessionID) != "" {
-		if reported := lv.reportedProjects[sessionID]; identifier.ValidateProjectID(reported.ID) == nil {
+		if reported := reportedProjects[sessionID]; identifier.ValidateProjectID(reported.ID) == nil {
 			return reported
 		}
 	}
 	if workingDir == "" {
 		return identifier.Project{}
 	}
-	return lv.resolvedProjects[workingDir]
+	return resolvedProjects[workingDir]
+}
+
+func (lv *treeLive) sessionProject(sessionID, workingDir string) identifier.Project {
+	return ProjectForSession(sessionID, workingDir, lv.resolvedProjects, lv.reportedProjects)
 }
 
 // projectName resolves a live row's project label against the same project

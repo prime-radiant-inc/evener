@@ -179,9 +179,11 @@ func TestBuildTreeLiveFilterUsesEntrySourceForMergedProject(t *testing.T) {
 	projects := map[string]identifier.Project{path: {ID: "proj-alpha", CanonicalPath: path}}
 	decisions := map[ArchiveKey]bool{{Kind: "project", ID: "proj-alpha", Source: "host-a"}: true}
 
+	// Two hosts run sessions in one directory and record the same repository, so
+	// the tree folds them into the row both hosts own.
 	metas := []schema.SessionMeta{
-		{ID: "host-a:t1", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: path}},
-		{ID: "host-b:t1", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: path}},
+		{ID: "host-a:t1", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: path, GitOriginURL: "git@github.com:owner/alpha.git"}},
+		{ID: "host-b:t1", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: path, GitOriginURL: "https://github.com/owner/alpha.git"}},
 	}
 	live := []LiveEntry{
 		{SourceID: "host-a", SessionID: "host-a:t1", Status: appwire.ThreadStatusIdle, Project: projects[path]},

@@ -787,6 +787,48 @@ func TestRowsSharingAPathKeepARepositorylessHostRowApart(t *testing.T) {
 	repositoryRailAssertEverySessionOnce(t, rows, 2)
 }
 
+// A directory whose sessions recorded no origin is a project of each host that
+// runs sessions there: the controller's row keeps the directory key, and the
+// host's row takes a key scoped by its source and lists itself as its member,
+// so each project page lists only its own host's session.
+func TestRowsSharingAPathWithoutRepositoriesStayApart(t *testing.T) {
+	t.Parallel()
+	rows := repositoryRailRows(t,
+		repositoryRailSession{dir: "/work"},
+		repositoryRailSession{host: "host-a", dir: "/work"},
+	)
+	if len(rows) != 2 {
+		t.Fatalf("catalog rows = %+v, want the controller's row and the host's row", rows)
+	}
+	local := repositoryRailRowByKey(t, rows, repositoryRailProjectKey("/work"))
+	if local.summary.Repository != "" || len(local.summary.Members) != 0 {
+		t.Fatalf("controller's row = %+v, want no repository under its directory key with no member list", local.summary)
+	}
+	if want := []string{repositoryRailSessionID(0)}; !slices.Equal(local.sessions, want) {
+		t.Fatalf("controller's page lists %v, want only its own session %v", local.sessions, want)
+	}
+	var host repositoryRailRow
+	for _, row := range rows {
+		if row.summary.Key != local.summary.Key {
+			host = row
+		}
+	}
+	wantKey := identifier.SourceProjectIDForScope(repositoryRailProjectKey("/work"), []string{"host-a"}, string(navigationResourceProjects))
+	if host.summary.Key != wantKey {
+		t.Fatalf("host row key = %q, want the key scoped by its directory key and sources %q", host.summary.Key, wantKey)
+	}
+	wantMembers := hubapi.NavigationArray[hubapi.NavigationProjectMember]{
+		{Key: repositoryRailProjectKey("/work"), Source: "host-a", WorkingDir: "/work"},
+	}
+	if !reflect.DeepEqual(host.summary.Members, wantMembers) {
+		t.Fatalf("host row members = %+v, want itself as its only member %+v", host.summary.Members, wantMembers)
+	}
+	if want := []string{repositoryRailSessionID(1)}; !slices.Equal(host.sessions, want) {
+		t.Fatalf("host row page lists %v, want only its own session %v", host.sessions, want)
+	}
+	repositoryRailAssertEverySessionOnce(t, rows, 2)
+}
+
 // A split row's key does not depend on which catalog the controller's
 // same-path row is in. The host's row takes the same key whether that row is
 // active or archived, so the bare directory key never comes to address the

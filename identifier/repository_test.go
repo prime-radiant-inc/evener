@@ -49,6 +49,7 @@ func TestNormalizeRepository(t *testing.T) {
 		{"missing repository path", "https://github.com/owner", ""},
 		{"invalid port", "ssh://git@github.com:group/repo.git", ""},
 		{"scp with too few path segments", "git@github.com:repo", ""},
+		{"userless scp with a credential in the path", "github.com:token@host/owner/repo.git", ""},
 		{"host only", "https://github.com/", ""},
 		{"localhost ssh url", "ssh://git@localhost:2222/srv/git/project.git", ""},
 		{"localhost scp", "git@localhost:repos/tool.git", ""},
