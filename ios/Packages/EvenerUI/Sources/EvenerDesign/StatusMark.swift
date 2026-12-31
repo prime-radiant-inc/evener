@@ -127,6 +127,18 @@ private struct FailedDiamond: View {
     }
 }
 
+enum ReduceMotionOverrideKey: EnvironmentKey {
+    static let defaultValue: Bool? = nil
+}
+
+extension EnvironmentValues {
+    /// Internal test seam because `accessibilityReduceMotion` is read-only.
+    var reduceMotionOverride: Bool? {
+        get { self[ReduceMotionOverrideKey.self] }
+        set { self[ReduceMotionOverrideKey.self] = newValue }
+    }
+}
+
 /// The app's heartbeat: a short arc turning on a faint track.
 ///
 /// Each ring seeds its starting angle from the wall clock on appear, then
@@ -137,6 +149,7 @@ private struct WorkingRing: View {
     let side: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.reduceMotionOverride) private var reduceMotionOverride
     @Environment(\.scenePhase) private var scenePhase
     @State private var startTurn: Double = 0
     @State private var isSpinning = false
@@ -145,8 +158,9 @@ private struct WorkingRing: View {
     private static let arc: CGFloat = 0.3
 
     var body: some View {
+        let isReduced = reduceMotionOverride ?? reduceMotion
         let lineWidth = side * 1.8 / 11
-        let shouldSpin = !reduceMotion && scenePhase == .active
+        let shouldSpin = !isReduced && scenePhase == .active
         let isActive = isSpinning && shouldSpin
         ZStack {
             Circle()
@@ -155,7 +169,7 @@ private struct WorkingRing: View {
                 .inset(by: lineWidth / 2)
                 .trim(from: 0, to: Self.arc)
                 .stroke(Signal.working.mark, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-                .rotationEffect(.degrees(reduceMotion ? -90 : 360 * startTurn - 90))
+                .rotationEffect(.degrees(isReduced ? -90 : 360 * startTurn - 90))
                 .transaction { $0.animation = nil }
                 .rotationEffect(.degrees(isActive ? 360 : 0))
                 .animation(

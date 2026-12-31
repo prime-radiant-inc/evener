@@ -6,15 +6,15 @@ import UIKit
 @testable import EvenerDesign
 @testable import EvenerUI
 
+@MainActor @Observable
+fileprivate final class MotionState {
+    var reduceMotion = false
+}
+
 /// The row a launch or a message is drawn as: while its call is in flight
 /// the working mark stands in its glyph's place.
 @MainActor
 struct AgentLinkRowTests {
-    @Observable
-    private final class MotionState {
-        var reduceMotion = false
-    }
-
     private struct MotionHarness<Content: View>: View {
         let state: MotionState
         @ViewBuilder let content: () -> Content
@@ -22,7 +22,7 @@ struct AgentLinkRowTests {
         var body: some View {
             content()
                 .frame(width: 44, height: 44)
-                .environment(\.accessibilityReduceMotion, state.reduceMotion)
+                .environment(\.reduceMotionOverride, state.reduceMotion)
                 .environment(\.scenePhase, .active)
         }
     }
