@@ -609,7 +609,8 @@ with the same attention ID, even if the regenerated text differs.
 The [session](../../agent/job_notify.go) reads a bounded excerpt of the job's
 output. [Delivery](../../agent/internal/delivery/terminal.go) formats terminal
 and watch frames. Once the [tool round](../../agent/session_tool_round.go)
-has persisted a terminal `job_status` result, the [owning job manager](../../agent/session_tools_job_status_stop.go)
+has persisted a terminal `job_status` result or a terminal foreground `shell`
+reply, the [owning job manager](../../agent/session_tools_job_status_stop.go)
 records the completion as consumed, removes the pending wake and forwards the
 receipt. Reading a child's forwarded copy cannot consume the child's notice.
 
