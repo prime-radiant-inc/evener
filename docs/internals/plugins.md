@@ -78,7 +78,7 @@ a heading. Installed rows stay visible above one catalog disclosure.
 An installation without a registered source keeps its own group and
 editor but has no **Manage** or disclosure. Space separates groups.
 Use shared rows and sheets to avoid nested editors that push the
-other plugins out of view. See the [collection page rules](../web-ui/design-system.md#10-collection-pages-segmented-workspaces-and-detail-sheets).
+other plugins out of view. See the [collection page rules](../web-ui/design-system.md#collection-pages).
 
 - Opening a disclosure with no cached answer requests the catalog
   immediately. A seeded source can require a clone. Show loading or a

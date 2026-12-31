@@ -1,5 +1,7 @@
 # Transcript renderer — behavior-parity checklist (M4)
 
+> Historical migration checklist. Use [Harbor](../design-system.md) and the [web hub guide](../README.md) for the current interface.
+
 > This checklist records the former JavaScript renderer. For the
 > current React controls and shell output, see [Inline tools and
 > delegates](../design-system.md#inline-tools-and-delegates).

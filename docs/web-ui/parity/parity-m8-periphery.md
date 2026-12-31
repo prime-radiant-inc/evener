@@ -1,5 +1,7 @@
 # M8 Periphery — Behavior-Parity Checklist
 
+> Historical migration checklist. Use [Harbor](../design-system.md) and the [web hub guide](../README.md) for the current interface.
+
 Scope: doc/image viewer, standalone `/thread/{ref}` document view, `panes.js`'s multi-pane UX, PWA
 manifest handling, and the `/auth` cookie flow — the four areas named in
 `docs/superpowers/specs/2026-07-20-webui-workspace-shell-rewrite-design.md` §13's milestone line:

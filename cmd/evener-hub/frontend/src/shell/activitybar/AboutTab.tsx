@@ -21,6 +21,7 @@ export function AboutTab({ scope }: { scope: ActivityScope }) {
       </div>
       <div className={styles.details} data-about-details="">
         <DetailsPanelBody
+          showHeadings
           model={model}
           now={now}
           branch={branch}

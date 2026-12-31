@@ -1,23 +1,18 @@
-import { Button } from "../../widgets/button";
-import { SendIcon } from "../../widgets/sendicon";
+import { IconButton, SendIcon, Tooltip } from "../../widgets";
 import { GallerySection } from "../GallerySection";
 import styles from "../gallery-section.module.css";
 
 export default function SendIconGallerySection() {
   return (
-    <GallerySection title="SendIcon">
+    <GallerySection title="SendIcon" note="Send and Start share the same primary action.">
       <div className={styles.row}>
-        <p className={styles.rowLabel}>on its own</p>
-        <SendIcon />
-      </div>
-      <div className={styles.row}>
-        <p className={styles.rowLabel}>in its two habitats - the composer's Send and the spawn pane's Start</p>
-        <Button variant="primary" size="xs" icon={<SendIcon />}>
-          Send
-        </Button>
-        <Button variant="primary" size="xs" icon={<SendIcon />}>
-          Start
-        </Button>
+        <Tooltip label="Send now">
+          <IconButton size="xs" data-compact-action="" label="Send" icon={<SendIcon />} />
+        </Tooltip>
+        <Tooltip label="Start session">
+          <IconButton size="xs" data-compact-action="" label="Start" icon={<SendIcon />} />
+        </Tooltip>
+        <IconButton size="xs" data-compact-action="" label="Send" icon={<SendIcon />} disabled />
       </div>
     </GallerySection>
   );

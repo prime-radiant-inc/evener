@@ -1,5 +1,7 @@
 # Behavior contracts: sidebar, search/palette, settings, credentials/device-flow, notifications, panes
 
+> Historical migration checklist. Use [Harbor](../design-system.md) and the [web hub guide](../README.md) for the current interface.
+
 Mined from `cmd/evener-hub/jstest/`. Each line is a behavior a new Vitest suite must
 re-cover, tagged with the jstest file it currently comes from. CSS/token-only files
 (no runtime/DOM-interaction behavior, just regex assertions over `style.css`) are

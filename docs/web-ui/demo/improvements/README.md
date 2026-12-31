@@ -1,5 +1,7 @@
 # Improvements-tour movie
 
+> Historical record. Use [Harbor](../../design-system.md) and the [running examples](../../README.md#the-examples-are-the-running-app) for current work.
+
 A narrated tour of the web UI redesign in which every interactive scene is
 also a live end-to-end test: record.mjs drives a real browser against the
 running hub, and a scene's frames exist only if its assert_ steps passed

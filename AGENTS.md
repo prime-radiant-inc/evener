@@ -35,7 +35,7 @@ Run fast, targeted tests locally, use `make lint-changed` as a fast mid-branch c
 
 ## Building web UI
 
-Before adding or changing UI in `cmd/evener-hub/frontend/src`, read [docs/developing-evener/design-system.md](docs/developing-evener/design-system.md). Build from `src/widgets` (imported through its barrel) and design tokens: no raw `<button>`, `<input>`, `<select>`, or `<textarea>` outside `src/widgets`, no CSS reaching into a widget's DOM, and no new widget or widget prop without asking Jesse first.
+Before adding or changing UI in `cmd/evener-hub/frontend/src`, read the [Harbor design system](docs/web-ui/design-system.md) and [docs/developing-evener/design-system.md](docs/developing-evener/design-system.md). Build from `src/widgets` (imported through its barrel) and design tokens: no raw `<button>`, `<input>`, `<select>`, or `<textarea>` outside `src/widgets`, no CSS reaching into a widget's DOM, and no new widget or widget prop without asking Jesse first.
 
 ## Frontend gates
 

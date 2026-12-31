@@ -1,14 +1,17 @@
 @import "@fontsource-variable/schibsted-grotesk";
-@import "@fontsource-variable/source-serif-4";
 @import "@fontsource-variable/jetbrains-mono";
 
-/* ============================================================================
- * Evener "Soft instrument" design system for evener.org
- * Mirrors appwire-client/typescript/palette.ts and hub tokens.css.
- * ============================================================================ */
+/* Use the same local Inter as the hub, including on the first visit. */
+@font-face {
+  font-family: Inter;
+  src: url("/inter.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
 
+/* Harbor. Keep these VitePress roles aligned with frontend/src/styles/tokens.css. */
 :root {
-  --ev-surface-0: #f6f7f9;
+  --ev-paper: #ffffff;
   --ev-surface-canvas: #eef0f3;
   --ev-surface-1: #ffffff;
   --ev-surface-inset: #f2f4f7;
@@ -20,28 +23,28 @@
   --ev-ink-hi: #1a1d23;
   --ev-ink-mid: #555b66;
   --ev-ink-low: #5c626d;
-  --ev-accent: #4f5bf5;
-  --ev-accent-ink: #3a44d6;
-  --ev-accent-fill: #4f5bf5;
+  --ev-accent: #375fad;
+  --ev-accent-ink: #345ca5;
+  --ev-accent-fill: #375fad;
   --ev-on-fill: #ffffff;
-  --ev-accent-bg: color-mix(in oklab, var(--ev-accent) 13%, var(--ev-surface-1));
+  --ev-accent-bg: color-mix(in oklab, var(--ev-accent) 15%, var(--ev-surface-1));
 
-  --ev-font-sans: "Schibsted Grotesk Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --ev-font-serif: "Source Serif 4 Variable", Georgia, "Times New Roman", serif;
+  --ev-font-sans: Inter, "Schibsted Grotesk Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --ev-font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
 
   --ev-radius-chip: 6px;
   --ev-radius-control: 8px;
   --ev-radius-pane: 12px;
   --ev-radius-pill: 999px;
-  --ev-shadow-raised: 0 12px 32px rgba(17, 18, 20, 0.08), 0 2px 6px rgba(17, 18, 20, 0.04);
+  --ev-shadow-raised: 0 1px 2px #1a1d230f, 0 8px 24px #1a1d230f;
 
   /* Map VitePress theme tokens onto Evener tokens */
   --vp-font-family-base: var(--ev-font-sans);
   --vp-font-family-mono: var(--ev-font-mono);
 
-  --vp-c-bg: var(--ev-surface-0);
-  --vp-c-bg-alt: var(--ev-surface-canvas);
+  --vp-c-bg: var(--ev-paper);
+  --vp-c-bg-alt: var(--ev-paper);
+  --vp-code-block-bg: var(--ev-surface-inset);
   --vp-c-bg-elv: var(--ev-surface-1);
   --vp-c-bg-soft: var(--ev-surface-inset);
 
@@ -60,7 +63,7 @@
 }
 
 .dark {
-  --ev-surface-0: #111214;
+  --ev-paper: #111214;
   --ev-surface-canvas: #16181c;
   --ev-surface-1: #1d2025;
   --ev-surface-inset: #191c21;
@@ -72,14 +75,14 @@
   --ev-ink-hi: #f1f3f6;
   --ev-ink-mid: #b2b7c0;
   --ev-ink-low: #9aa1ac;
-  --ev-accent: #8a96ff;
-  --ev-accent-ink: #96a1ff;
-  --ev-accent-fill: #4f5bf5;
+  --ev-accent: #a6bdff;
+  --ev-accent-ink: #a6bdff;
+  --ev-accent-fill: #375fad;
   --ev-on-fill: #ffffff;
-  --ev-shadow-raised: 0 18px 42px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.3);
+  --ev-shadow-raised: 0 1px 2px #00000059, 0 8px 24px #00000066;
 }
 
-/* Focus ring matching Evener design law */
+/* Shared Harbor focus treatment */
 a:focus-visible,
 button:focus-visible,
 input:focus-visible,
@@ -92,7 +95,7 @@ input:focus-visible,
 /* Navigation */
 .VPNavBar,
 .VPNavBar.has-sidebar .content-body {
-  background-color: var(--ev-surface-0) !important;
+  background-color: var(--ev-paper) !important;
 }
 .VPNavBar:not(.has-sidebar) {
   border-bottom: 1px solid var(--ev-edge);
@@ -101,7 +104,7 @@ input:focus-visible,
   display: none;
 }
 .VPNavBarTitle .title {
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: -0.02em;
   gap: 10px;
 }
@@ -118,7 +121,7 @@ input:focus-visible,
 .vp-doc h1,
 .vp-doc h2,
 .vp-doc h3 {
-  font-family: var(--ev-font-serif);
+  font-family: var(--ev-font-sans);
   font-weight: 600;
   letter-spacing: -0.015em;
 }
@@ -137,13 +140,13 @@ input:focus-visible,
 }
 .vp-doc p,
 .vp-doc li {
-  line-height: 1.65;
+  line-height: 1.55;
 }
 .vp-doc table {
   font-size: 0.9rem;
 }
 .VPSidebarItem.level-0 > .item > .text {
-  font-weight: 650;
+  font-weight: 600;
 }
 .doc-source-note {
   margin-top: 3rem;
@@ -164,7 +167,7 @@ input:focus-visible,
   overflow-x: auto;
 }
 
-/* Product pages: one left edge, serif headings, and no decoration around the
+/* Product pages: one left edge, sans headings, and no decoration around the
  * demo, which is the thing to look at. */
 .ev-page {
   padding-bottom: 96px;
@@ -181,7 +184,7 @@ input:focus-visible,
 .ev-page h1,
 .ev-page h2 {
   margin: 0;
-  font-family: var(--ev-font-serif);
+  font-family: var(--ev-font-sans);
   font-weight: 600;
   letter-spacing: -0.02em;
   text-wrap: balance;
@@ -263,7 +266,7 @@ input:focus-visible,
   white-space: pre-wrap;
 }
 .ev-command-prose code {
-  font-family: var(--ev-font-serif);
+  font-family: var(--ev-font-sans);
   font-size: 1.0625rem;
 }
 .ev-copy {
@@ -310,7 +313,7 @@ input:focus-visible,
   overflow: hidden;
   border: 1px solid var(--ev-edge-strong);
   border-radius: var(--ev-radius-pane);
-  background: var(--ev-surface-0);
+  background: var(--ev-paper);
   box-shadow: var(--ev-shadow-raised);
 }
 .ev-demo-poster {
@@ -386,7 +389,7 @@ html:not(.dark) .ev-dark,
 }
 .ev-modes dt,
 .ev-features dt {
-  font-weight: 650;
+  font-weight: 600;
 }
 .ev-modes dd,
 .ev-features dd {
@@ -417,7 +420,7 @@ html:not(.dark) .ev-dark,
 }
 .ev-name p {
   max-width: 30em;
-  font-family: var(--ev-font-serif);
+  font-family: var(--ev-font-sans);
   font-size: 1.1875rem;
 }
 .ev-close {
@@ -483,7 +486,7 @@ html:not(.dark) .ev-dark,
   gap: 16px;
   padding: 10px 16px;
   background: var(--ev-ink-hi);
-  color: var(--ev-surface-0);
+  color: var(--ev-paper);
   font-size: 0.875rem;
 }
 .ev-try-bar h1 {

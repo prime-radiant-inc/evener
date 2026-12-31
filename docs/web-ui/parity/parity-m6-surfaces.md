@@ -1,5 +1,7 @@
 # M6 behavior-parity checklist — spawn, palette/search, notifications, theme
 
+> Historical migration checklist. Use [Harbor](../design-system.md) and the [web hub guide](../README.md) for the current interface.
+
 - Source: `cmd/evener-hub` in this worktree, branch `worktree-webui-workspace-shell`, commit `3ad5a682cf0a2a2a03a6bbf6e1d088ba238f2a8b` (2026-07-20).
 - Purpose: enumerate every observable behavior of the legacy hand-rolled JS surfaces so a rewrite (workspace-shell) can be checked off item-by-item instead of eyeballed.
 - Every item cites `path:line` (or a line range) in the CURRENT implementation. Check a box only once you've confirmed the replacement does the same thing (or you've gotten explicit sign-off that the behavior is intentionally dropped/changed).

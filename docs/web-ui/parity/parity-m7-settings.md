@@ -1,5 +1,7 @@
 # M7 Settings — Behavior-Parity Checklist
 
+> Historical migration checklist. Use [Harbor](../design-system.md) and the [web hub guide](../README.md) for the current interface.
+
 Scope: every Settings nav section + Providers→Credentials + per-project settings (`?cwd=`), as
 currently implemented by the htmx/Go-template + vanilla-JS web UI. Written for the M7 milestone of
 `docs/superpowers/specs/2026-07-20-webui-workspace-shell-rewrite-design.md` ("M7 settings: all

@@ -1,9 +1,9 @@
 # Mobile spawn form — design spec
 
-Status: **approved** (Treatment A with auto-expanding textarea).
+Historical approval for Treatment A with auto-expanding textarea. See [Harbor forms](../../web-ui/design-system.md#mobile-forms) for current guidance.
 Scope: the `/new` session creation form in `cmd/evener-hub`.
 Date: 2026-07-12.
-Companion: [`docs/web-ui/mockups/22-mobile-spawn-treatments.html`](../../web-ui/mockups/22-mobile-spawn-treatments.html).
+Companion: [`docs/web-ui/mockups/22-mobile-spawn-treatments.html`](https://github.com/prime-radiant-inc/evener/blob/842671438ead139f430a062c6e2bb55e378d2159/docs/web-ui/mockups/22-mobile-spawn-treatments.html).
 
 React implementation status (2026-07-26): **Treatment A satisfied**.
 

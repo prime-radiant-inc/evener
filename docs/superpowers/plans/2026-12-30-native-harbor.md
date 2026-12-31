@@ -8,7 +8,7 @@
 
 **Tech Stack:** Swift 6, SwiftUI, Swift Testing, XCTest, iOS 27.1 and later.
 
-**Spec:** [Harbor](../../web-ui/harbor-design-system.md), [native constraints](../../../ios/AGENTS.md) and [visual boards](../../../ios/design/README.md). The approved visual changes below supersede older visual examples.
+**Spec:** [Harbor](../../web-ui/design-system.md), [native constraints](../../../ios/AGENTS.md) and [visual boards](../../../ios/design/README.md). The approved visual changes below supersede older visual examples.
 
 ## Global Constraints
 

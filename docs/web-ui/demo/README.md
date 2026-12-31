@@ -1,5 +1,7 @@
 # Before/after demo movie pipeline
 
+> Historical record. Use [Harbor](../design-system.md) and the [running examples](../README.md#the-examples-are-the-running-app) for current work.
+
 Built with the proving-it-works-with-a-movie skill (stills route). To
 rebuild: capture the shots named in scenes.yaml (old UI = a worktree at
 0d9b0fb23 running `vite --port 5198`, new UI = current main on 5199; the

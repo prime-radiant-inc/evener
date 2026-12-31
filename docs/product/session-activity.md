@@ -88,11 +88,11 @@ title and URL. Searches walk available activity pages and indicate when results
 may be incomplete. An active search keeps its loaded matches across
 reconnects and resyncs and continues paging after the collection refreshes.
 
-The primary navigation rail reduces each navigation summary to a
-compact title row. Every Live row on every layout, and every session row in
-the flat layout, uses the three-line reading target: the title, its status
-second line, then quiet metadata led by the row's status indicator when it
-has one, the age once, the actual project name, and any host cue. The title
+The web sidebar presents each summary using the chosen [session list
+style](../web-ui/design-system.md#session-navigation). A compact live row
+puts the title above the intent, with host and age aligned above the project.
+The three-line layout moves project, host and age to the last line.
+A distinct status indicator leads the intent. The title
 HoverCard exposes the summary's project,
 host, branch, model, running-job, subagent, watch, task progress (settled of
 total, plus the task in progress), session id, start time, pin-section, tier
@@ -398,12 +398,16 @@ parent-state and quiet/completion presentation, even with retained failures.
 Refresh and reconnect apply the same rule to newly delivered summaries
 without clearing failure history or changing session lifecycle state.
 
-A failed session shows a red marker. A pending approval or required
-restart shows an amber dot. A question or requested reply gives an
-`awaiting` turn that dot, but either flag can remain set on an `active`
-turn that still shows Working. A warning shows amber unless it yields
-to background work. A question, approval, or awaited reply keeps a
-warning amber even with a wake source.
+A failed session keeps a distinct failure marker. A pending approval or
+required restart needs attention. A question or requested reply can signal
+attention on an `awaiting` turn while an `active` turn still shows Working.
+A warning yields to background work unless a question, approval or requested
+reply still needs attention.
+
+In the browser, attention and work share the accent color. Labels and
+shapes distinguish them. Omit the matching signal inside a Needs you or
+Working group. Keep other signals beside the activity. See [Harbor session
+navigation](../web-ui/design-system.md#session-navigation) for placement.
 
 On the web, `RailWhy` names a usage-limit wait first. For a working row,
 it checks running subagents, quiet or stuck status, the latest tool
@@ -776,7 +780,7 @@ of a wait it is not in.
 
 A subagent row's leading mark is the session status dot on every surface. On the
 web, `SubagentDot` keeps `StatusDot`'s turning alive ring on every open run
-until terminal settlement (attention amber dot and failure red diamond excepted,
+until terminal settlement (attention dot and failure red diamond excepted,
 so failure never depends on hue alone), and shows no mark once settled unless
 the run failed. On the phone, open runs show the alive circle while fresh and
 dim to quiet ink once `latestActivityAt` passes the shared twenty-second
@@ -908,6 +912,11 @@ match its active count and connect every active branch to the selected session.
 Opening history or losing that evidence restores the boundary. Other readers and
 refreshes retain the shared cursor and loaded depth. The boundary presents a
 static Skeleton and offers no manual Load more action.
+
+The web Overview keeps Agents on the original tree when the selected
+agent has a known root or an inspector origin. Jobs, Watches and Tasks
+follow the inspected session. An ancestor peek still reads that ancestor’s
+own subtree.
 
 Agents observes the `subtree` scope (sharing the
 `SessionActivityStore` with `useSubagentCounts`), renders active descendants
@@ -1538,18 +1547,16 @@ inspector tab on desktop or tapping Back on the phone returns to the source
 conversation, and the phone — which renders the selected leaf alone — never
 substitutes an ancestor column under the selected conversation's name. A first drill from the root to a direct
 child shows only that child's conversation. The lone column fills
-the pane. Deeper drills keep the selected session
-and its immediate parent as readable columns above the removed origin, with
-earlier ancestors as live compact spines. Closing the origin pane retires that
-association and restores the full rendered path. Each readable scope has an
-independent transcript position; collapsed spines retain their reader state
-while pausing older-history demand. Pop, reopen and Jump to live use the
+the pane. On deeper drills only the selected session is readable.
+Other levels appear as compact strips. Closing the origin pane restores
+the origin to the rendered path. Each scope keeps its transcript position
+while folded and pauses older-history demand. Pop, reopen and Jump to live use the
 existing transcript and history owners. The ordinary source keeps its own pending demand while
 inspection is open. A retained source in an existing in-place cascade keeps
 that demand even while collapsed. Another same-ref reader cannot adopt or cancel
 it. Ordinary navigation can adopt a genuinely disposed predecessor's pending
 demand. The inspector's footer and shared sidebar stay scoped to the selected
-leaf, including while the reader selects text in a parent. Opening Overview
+conversation. Opening Overview
 from an embedded column's own chrome holds that column's scope explicitly —
 the sidebar describes that conversation, its checkmarks mark it, and its
 breadcrumbs show its own ancestry — until the workspace scope moves, Overview
@@ -1560,18 +1567,15 @@ scope and leaves the sidebar, its preference saves and its checkmarks with the
 focused conversation. Each ordinary pane's status surface remains bound to its own
 conversation.
 
-Collapsed spines, desktop readable parent columns (compactly in their header
-row), and phone columns expose Agents, Jobs, Watches and Tasks peeks, including
-empty Tasks. On desktop, the selected leaf column omits per-column activity
-controls and no column stacks an activity strip below its composer, so the
-pane's bottom status bar remains the single bottom activity strip while each
-column's header and composer stay fixed around its internally scrolling
-transcript; the pane body hosting the spines and columns never scrolls as a
-unit. On the phone, where the pane status bar is absent, the column's own
-activity controls render below its footer. About and Links have
-no cascade chips.
+On desktop, a strip selects its conversation and shows runtime. The footer
+shows the current level or an **Agent path** selector in a detached or narrow
+inspector with multiple levels. The bottom status bar owns activity for the
+selected conversation. The transcript scrolls between its header and composer.
+The pane body stays fixed. On the phone, the selected column has Agents, Jobs,
+Watches and Tasks peeks below its footer, including empty Tasks. About and
+Links have no cascade chips.
 
-Each [spine](../../cmd/evener-hub/frontend/src/panes/zoom/ActivityPeek.tsx)
+Each [spine](../../cmd/evener-hub/frontend/src/panes/zoom/CascadeSpine.tsx)
 maps its runtime and pending question, answer, and approval facts
 through [`cadenceStateFor`](../../cmd/evener-hub/frontend/src/shell/sessionStatus.ts).
 It uses the session list's indicator shapes. The exact runtime
@@ -1700,24 +1704,22 @@ Use a test session with a chain of six descendants. Native roots
 default to two levels. To build a deeper tree, start the root
 with `--max-subagent-depth 6` and grant each child the remaining
 depth. In a desktop browser, stage an image and start a draft in
-the root. Open a direct child, then two more generations. Expect one
-ancestor strip and two readable columns. Once the layout settles,
-scroll the columns independently.
+the root. Open a direct child, then two more generations. Expect two
+ancestor strips and one readable conversation. Select a strip, scroll
+that conversation and verify the other reading position on return.
 
-To check a draft, choose a column with an editable composer and
-at least two more generations below it. If both columns show
-**Open parent**, use another branch for this check. Leave a draft
-in the composer. Open descendants until that column becomes a
-strip, then select the strip. Verify the text and recipient
-without sending.
+Leave a draft in an editable child composer. If it shows **Open parent**,
+use another branch. Drill down until the child becomes a strip, then
+select it again. Verify the text and recipient without sending.
 
-Continue to the sixth generation. Expect four strips and two
-columns while the root stays open. Closing the inspector should keep the
+Continue to the sixth generation. Expect five strips and one readable
+conversation while the root stays open. Check **Agent path** below 420 px
+and in a detached inspector. Closing the inspector should keep the
 original draft and attachment. A reload can lose staged bytes.
 
 To check [peeks](../../cmd/evener-hub/frontend/src/panes/zoom/ActivityPeek.test.tsx),
-keep a parent active while its child runs. Inspect an active
-ancestor's accessibility tree, then let it settle. Confirm that the
+open the agent on a phone while its child runs. Inspect the active
+row’s accessibility tree, then let it settle. Confirm that the
 indicator has no second name, stays still under reduced motion, and
 changes without moving focus. An active row can sit above a closed
 history group. Expand the group and any nested branches before
@@ -1797,12 +1799,12 @@ Their adapters
 and
 [`LinksTab.tsx`](../../cmd/evener-hub/frontend/src/shell/activitybar/LinksTab.tsx))
 hold the shared thread model for the sidebar's explicit public session ref,
-rendering the shared details body (with inline-editable Goal when the session
-supports goals) and the dedicated Links view (recency/grouped toggle, inline
-filter, hover-underlined labels, each link's relative added time under its
-label in either order (a link without a saved time shows none), and a served
-local file opening beside the session from its own row). The Links tab count
-reads any already-tracked thread model
+rendering the Notes editor and shared details body (including Goal when
+supported) or the Links view. Links starts grouped by type. A reader can
+filter, switch to Recent and open served local files beside the conversation
+from their rows. In either order, show the relative added time below each
+hover-underlined title when saved. Keep the raw URL in the tooltip.
+The Links tab count reads any already-tracked thread model
 without starting a read of its own. That model owner supplies hydration,
 accounting, subscriptions and reconnect recovery. About uses the selected
 session's existing activity counts (subtree for agents, session for jobs and
@@ -1874,10 +1876,13 @@ Opening output uses the returned job owner and transcript ref in a secondary pan
 The [tab and footer](../../cmd/evener-hub/frontend/src/shell/activitybar/activityTabs.tsx)
 count done and cancelled tasks together. The
 [navigation summary](../../cmd/evener-hub/frontend/src/shell/statusbar/statusScope.ts)
-supplies the counts. With no summary, Tasks shows `0/0` and the
-desktop footer omits its Tasks button. Cascade peeks still offer
-Tasks. Agents, Jobs, and Watches show a dash for unknown counts.
-Links shows a dash for zero or unknown.
+supplies the counts. [Overview](../../cmd/evener-hub/frontend/src/shell/activitybar/ActivitySidebar.tsx)
+includes counts in tab titles and accessible names. The Tasks tab
+adds a progress bar for a nonempty list. The desktop footer shows a
+fraction for Tasks only when there are tasks. Without a summary a
+[cascade peek](../../cmd/evener-hub/frontend/src/panes/zoom/ActivityPeek.tsx)
+can still show Tasks at `0/0`. Agents, Jobs and Watches use a dash for
+unknown counts where fractions appear.
 
 [TasksTab](../../cmd/evener-hub/frontend/src/shell/activitybar/TasksTab.tsx)
 uses the summary to size its placeholder while the thread model
@@ -2030,37 +2035,25 @@ reader. Following a session link pushes a conversation onto the current
 navigation stack so Back returns to the source. A link in a waiting question
 can be followed before answering.
 
-The desktop session header carries Find in session alone, as the same icon-only
-secondary square as the closed Overview's Show chip. Below 900px the session
-header carries Find in session beside Overview as 44px icon buttons. Opening
-Overview from the navigation rail, an embedded session action menu, the desktop
-edge Show chip, or the phone session header's Overview action opens the shared
-activity sidebar directly for that session (a newly inspected session opens on
-About; a revisited session keeps its last selected tab; an open inspection keeps
-its active tab while drilling; both desktop and mobile use the same underline
-tablist). The menu's
-optional active count sums the subagents running at every depth and the
-session's own running jobs, only when both are known; watches and completed work
-are not part of that number. On desktop the sidebar's header carries a Hide
-Overview toggle using the trailing-panel symbol, and a closed sidebar offers the
-same symbol as a Show Overview chip at the shell's right edge, mirroring the
-navigation rail's Hide sidebar / Show sidebar pair. The phone uses the same Hide
-Overview control inside its full-screen Overview and has no edge chip; the phone
-header's trailing-panel Overview action remains its Show control. The
-sidebar's Jobs, Watches and Tasks tabs use session-scoped reads on both
-viewports, while About and Links use the shared
-session model on both desktop and mobile (About rendering the details
-body with inline-editable Goal where supported, and Links rendering saved session links
-with recency/grouped organization). The Agents tab and all Agents counts (the desktop pane's activity
-chip, the sidebar's Agents tab label, each cascade scope's Agents chip, the
-Overview action count, and the conversation's liveness line) read the same
-subtree store
-([`useSubagentCounts`](../../cmd/evener-hub/frontend/src/stores/sessionActivity.ts)
-and `AgentsTab`): the tab renders the subtree's active branches nested beneath
-their parents (collapsible, expanded by default, with nested-row activation
-drilling along the loaded chain) above one bottom `total - active` inactive fold
-that groups settled runs by parent, reconciling the `active/total` header and
-footer counts with the visible list.
+Sessions owns desktop search. The [palette and Find](../web-ui/README.md#find-in-session)
+both reach the focused conversation. Standalone thread links retain direct Find.
+
+The Overview toggle stays at the trailing edge of the workspace and reflects
+whether Overview is open. A session’s footer counter selects that session
+and the requested tab. Opening a new inspection starts in About. Drilling
+with Overview open preserves the tab. A return visit can restore that
+session’s previous choice. Both layouts use the same sidebar tabs. The
+phone sheet contains keyboard focus until it closes.
+
+Jobs, Watches and Tasks follow the inspected session. About and Links
+share its thread model. Agents uses the original tree when known. The
+[activity store](../../cmd/evener-hub/frontend/src/stores/sessionActivity.ts)
+supplies subtree counts and rows for the requested owner. Active branches
+start expanded. A reader can fold them or open a descendant via its loaded
+parent chain. The inactive group exposes earlier runs. Keep totals available
+in the footer and accessible tab names without duplicating a header above
+the list.
+
 The workspace registers only Tasks and Details session panels. Saved Activity
 placements are unknown panes: the existing workspace restore omits them,
 preserves registered panes and selects useful surviving focus. A valid primary

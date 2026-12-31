@@ -116,6 +116,10 @@ test("About renders the explicit remote session's hydrated accounting", async ()
   expect(screen.getByTestId("session-details-goal-status").textContent).toBe("blocked");
   expect(screen.getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
   expect(screen.getByTestId("session-details-state").textContent).toContain("Idle");
+  const region = screen.getByTestId("session-details-context").closest("section")!;
+  const heading = within(region).getByRole("heading", { level: 3 });
+  expect(heading.id).toBeTruthy();
+  expect(region.getAttribute("aria-labelledby")).toBe(heading.id);
   expect(screen.getByTestId("session-details-context").textContent).toContain("42%");
   expect(screen.getByTestId("session-details-context").textContent).toContain("58K left");
   expect(screen.getByTestId("session-details-tokens").textContent).toContain("↑100K");
@@ -257,6 +261,7 @@ test("About omits unavailable accounting and empty sections", async () => {
   activitySidebarStore.getState().openWith("about");
   mountSidebar(client);
   await findSessionId("owner");
+  expect(screen.queryByRole("region", { name: "Context window" })).toBeNull();
   expect(screen.queryByRole("region", { name: "Usage" })).toBeNull();
   expect(screen.queryByTestId("session-progress-subagents")).toBeNull();
   expect(screen.queryByTestId("about-link-u-web")).toBeNull();
@@ -523,6 +528,8 @@ test("visible About work time advances during an active turn", async () => {
   );
   expect(screen.getByText("Ended")).toBeTruthy();
   expect(screen.queryByTestId("session-details-context")).toBeNull();
+  const usage = screen.getByRole("region", { name: "Usage" });
+  expect(within(usage).getByTestId("session-details-tokens")).toBeTruthy();
 });
 
 test("About keeps accepted accounting during disconnection and refreshes on ready", async () => {

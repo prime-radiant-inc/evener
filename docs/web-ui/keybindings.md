@@ -4,14 +4,14 @@ Each web app instance has a shortcut registry. Its dispatcher
 listens on the main app window. A [Dockview popout](../../cmd/evener-hub/frontend/src/shell/paneActions.ts)
 moves the pane into another document without installing another
 dispatcher there. [Input & shortcuts](#shortcut-editor)
-edits the connected hub's overrides. On desktop, the keyboard shortcuts
-overlay (Cmd+/ or Ctrl+/ by default) lists the current bindings.
+edits the connected hub’s overrides. Press Cmd+/ or Ctrl+/ to see the
+current bindings in a desktop dialog or a mobile sheet.
 
 ## Architecture
 
-Seven pieces in the AppWire package (`appwire-client/typescript/`, shared
-with the native app, imported as `@evener/appwire-client`) plus two in this
-app's `src/keybindings/`, all React-free. The package has no runtime
+The web registry uses the [TypeScript AppWire client](../../appwire-client/typescript/)
+and [keybinding adapters](../../cmd/evener-hub/frontend/src/keybindings).
+Both work independently of React. The package has no runtime
 dependencies, so it names neither tinykeys nor a store library: chord
 parsing goes through an injected `KeybindingParser` port (tinykeys'
 `parseKeybinding` shape), and the registry is a framework-free store
@@ -125,7 +125,7 @@ preventDefault'd. Multi-instance components rely on this: one SelectionQuote
 mounts per session pane, each registering `selection.quote`, and only the
 instance holding a captured selection accepts — the multi-instance
 equivalent of the per-component listeners the dispatcher replaced.
-Phase 3's transcript scroll uses the same contract, keyed on the focused
+Transcript scrolling uses the same contract, keyed on the focused
 pane instead of a captured selection (see below).
 
 ## Default binding map
@@ -195,7 +195,7 @@ Use the [shortcut editor](#shortcut-editor) to change an action's
 bindings. The second overlay trigger follows the browser preference
 only when the action still uses its defaults.
 
-## Phase 3: session-pane cycling
+## Session pane cycling
 
 On desktop, Alt+ArrowRight (`session.next`) and Alt+ArrowLeft
 (`session.previous`) move focus through session panes in workspace order,
@@ -203,11 +203,11 @@ wrapping at both ends. [`cycleSessionPane`](../../cmd/evener-hub/frontend/src/sh
 skips parked panes and other pane types. From outside that set, Next picks
 the first session and Previous the last.
 
-With one session pane, the shortcuts move between adjacent session entries
+On mobile, or with one desktop session pane, the shortcuts move between adjacent session entries
 in [the current tab's history](../../cmd/evener-hub/frontend/src/shell/attentionHistory.ts).
 This includes the session you first opened by link. The shortcuts stop at
 other pages and at the bounds of the session history tracked since page load.
-With no session panes, neither shortcut moves focus.
+With no desktop session panes, neither shortcut moves focus.
 
 ## Live-session navigation
 
@@ -241,17 +241,17 @@ They leave word selection alone in editable fields.
   on: no global chord binds Alt+Shift+Home/End, so releasing them would
   only produce dead keys. Arrows holding any other modifier (Ctrl or Meta,
   alone or stacked on Alt) stay tree-owned: no global chord binds them, so
-  releasing them would only produce dead keys, and
-  on mobile — where the global chords
-  are inert — the tree keeps every arrow tree-owned so Alt+ArrowLeft/Right
-  never fall through to the browser's history navigation.
+  releasing them would only produce dead keys. Phones also support hardware
+  shortcuts. Check the Sessions drawer with Ctrl+B, the palette with Ctrl+K
+  and live-session navigation with Alt+Shift+Arrow. An editable field or a
+  modal can reserve a chord.
 
 ## Find in session
 
 `transcript.find` (⌘F / Ctrl+F) opens Find in the conversation the keyboard is
 in. Every mounted conversation registers a handler
 (`src/panes/session/find/useFindInSession.ts`) and all but the focused one
-decline, by the same focused-pane-and-ref rule the floating Next control
+decline, by the same focused-pane-and-ref rule the Needs you control
 uses. A chord every handler declines is not `preventDefault`ed, so in any pane
 that is not a conversation the browser's own find still opens. Standalone `/thread/{ref}` share links keep a
 direct `Find in session` trigger; ordinary touch layouts route their
@@ -266,14 +266,13 @@ Enter, Shift+Enter and Escape inside the bar are the field's own keys, like the
 palette's: they act only while focus is in the bar and are not registry
 bindings.
 
-## Phase 3: transcript scroll
+## Transcript scrolling
 
 `transcript.lineUp/lineDown` (Alt+ArrowUp/Down) and
 `transcript.pageUp/pageDown` (Alt+Shift+ArrowUp/Down) scroll the focused
 session pane's transcript; `transcript.scrollTop`/`scrollBottom` (Alt+Home
-/ Alt+End since Phase 4a) jump to the ends. The seam is
-`src/panes/session/transcript/flow/useTranscriptScrollKeys.ts`, mounted
-once per Session pane:
+/ Alt+End) jump to the ends. Each Session pane mounts
+`src/panes/session/transcript/flow/useTranscriptScrollKeys.ts` once.
 
 - **Per-pane multi-instance registration.** Every mounted Session pane
   registers its own handlers for all six `transcript.*` actions on the
@@ -292,15 +291,14 @@ once per Session pane:
 - A pane whose VirtualList hasn't mounted (a dormant session renders
   EmptyTranscript — no scroll element) declines, so such a keydown is not
   preventDefault'd.
-- Mobile registers nothing; with no handler the bindings are inert there.
+- Phone browsers also support these shortcuts with a hardware keyboard.
 
-## Phase 3: AskDock keyboard contract
+## AskDock keyboard contract
 
 The AskDock ask-user answering surface
 (`src/panes/session/composer/askDock/AskDock.tsx`) is fully
 keyboard-operable. Its keys are **component-internal** `keydown` handlers,
-not registry bindings, so they are not remappable via the Phase 2b
-overrides store:
+so the shortcut editor cannot remap them.
 
 - Every rendered control is a native element: radios (single-option
   questions, arrows move+select inside the group), checkboxes
@@ -308,10 +306,11 @@ overrides store:
   `<button>`. A multi-question batch's tab strip is ARIA tabs with a
   roving tabindex and automatic activation (Arrow keys move and select;
   Home/End jump the ends).
-- **Mod+Enter anywhere in a batch** invokes the footer primary action
-  (Send, or advance in the question walk). Bare Enter does the same only
-  from the free-text answer input. Both are IME-guarded
-  (`isComposing`).
+- **Mod+Enter** invokes the enabled footer action. Check the label first.
+  With one unanswered question this can **skip the question**. Otherwise
+  the action advances or sends. A focused link retains its browser action.
+  Bare Enter invokes the footer action from the free-text answer field.
+  Input method composition suppresses both shortcuts.
 - **Alt+PageDown / Alt+PageUp** jump focus between batches directly,
   wrapping at both ends, landing on the target batch's selected tab when
   it has a tab strip, else its first answer control. The chord is strict
@@ -320,11 +319,8 @@ overrides store:
   claimed. Alt+Arrow* was rejected for this because the transcript-scroll
   bindings own it, and bare PageUp/PageDown keep their native meaning (the
   dock is its own `overflow-y: auto` scroller).
-- **Escape is a deliberate no-op** — the component installs no Escape
-  handler at all. `docs/web-ui/parity/parity-m5-composer.md:120` documents
-  the legacy behavior: the dock is the one canonical response surface and
-  there is no alternate "collapse" state to escape to. AskDock.test.tsx
-  pins the no-op.
+- **Escape** leaves the question open. The dock is the only place to
+  respond and has no collapsed state.
 - **Focus return after send**: when a send empties the dock, focus returns
   to the composer through `composerFocus.ts`'s `requestComposerFocus` seam
   (the request survives until the composer input row's hidden/inert lifts,
@@ -333,7 +329,7 @@ overrides store:
   entry control instead. A failed send keeps focus in the intact dock; a
   stale outcome is a no-op.
 
-## Phase 4a: cheatsheet overlay
+## Cheatsheet overlay
 
 `cheatsheet.toggle` opens a modal "Keyboard shortcuts" overlay
 (`src/shell/cheatsheet/CheatsheetOverlay.tsx`) listing every action with
@@ -366,11 +362,10 @@ Triggers:
   whenever focus is inside the dialog; the scope-gated `cheatsheet.close`
   binding is the window-level backstop) or ⌘/ again.
 
-AppShell mounts the overlay only in the desktop layout. The dispatcher
-keeps the conditional trigger in sync on mobile too, so Settings can
-compare bindings even where the overlay action has no handler.
+AppShell opens the cheatsheet as a dialog on desktop and a sheet on mobile.
+Hold-modifier hints are desktop-only.
 
-## Phase 4a: hold-modifier hints
+## Hold-modifier hints
 
 Holding the primary modifier ALONE — ⌘ on Apple platforms, Ctrl elsewhere
 — for ~400ms fades hint chips in over the bound affordances
@@ -440,14 +435,14 @@ it pushes `SETTINGS_SCOPE` and registers `settings.close` in one effect.
   Meta/Control twin registration makes those exercise the same path
   production does. Include `code` or don't; both match.
 - Migration/behavior tests for the shell chords live in
-  `src/shell/keybindingsMigration.test.tsx`. Assert observable effects (the
+  [AppShell.shortcuts.test.tsx](../../cmd/evener-hub/frontend/src/shell/AppShell.shortcuts.test.tsx). Assert observable effects (the
   palette opened, `requestComposerFocus` was called, the pane closed), not
   dispatcher internals.
 - Determinism: no timers, no network, no localStorage in the module itself.
   A component's action registration/scope push must be undone by its effect
   cleanup so the next test in the file starts clean.
 
-## Persistence (Phase 2b)
+## Persistence
 
 Overrides are stored **on the hub**, not in the browser. There is no
 localStorage layer: an unsupported or unreachable hub means built-in
@@ -575,8 +570,9 @@ never escapes the client's notification dispatch.
 
 [Input & shortcuts](../../cmd/evener-hub/frontend/src/panes/settings/sections/keybindings.tsx)
 keeps **Character-key shortcuts**, connection errors, and retry controls
-visible above **Customize shortcuts**. The editor filters action labels
-and IDs without regard to case. Each row reads the live bindings from
+visible above **Customize shortcuts**. Search matches action labels,
+IDs and effective chords without regard to case. Escape clears the filter.
+On touch screens, choose modifiers and a key, then **Save** or **Cancel**. Each row reads the live bindings from
 `keybindingDisplay.ts`. **Customized** compares the effective set with
 the defaults for this browser's `?` preference. **Reset** depends on
 whether a raw rule exists, even if validation skipped it.
@@ -623,7 +619,7 @@ from closing a new capture. Loss of write access invalidates that result
 even when the proposal survives.
 
 
-## Deliberately not here yet
+## Binding limits
 
 - `Binding.when` is still stored verbatim and never evaluated; scope-stack
   membership is the only gating the dispatcher applies.

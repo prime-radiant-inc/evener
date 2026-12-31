@@ -1,5 +1,7 @@
 # Native Apple redesign verification
 
+> Historical checkpoint for a previous client. Use the [Swift guide](../../../ios/design/README.md) and [current build procedure](ios-build-distribution.md) for the shipping app.
+
 The iPhone redesign runs in the native app against a real local hub. The bounded visual review accepted the corrected screens. Native checks also caught and resolved composer growth and Dynamic Type regressions that screenshots and renderer tests missed.
 
 **Integration qualification:** The native captures and simulator observations below were recorded before integrating main's Expo upgrade and share support. Jesse chose Expo's built-in scene startup, superseding this branch's custom adapter. The integrated host has not been rebuilt or launched locally: iOS prebuild now requires `APPLE_TEAM_ID`, which is absent in this environment. Earlier simulator results do not verify that replacement host or the share extension.
@@ -27,7 +29,7 @@ This record supplements [iPhone acceptance](acceptance.md). It qualifies the che
 | Retained settings | Disabled rows and inputs remain readable while editing is unavailable; native disabled semantics and retained drafts remain intact |
 | iOS startup | Expo's built-in scene support owns the window and startup; installed-template tests cover plist preservation and repeated evaluation |
 
-The design record is [mobile-native/DESIGN.md](../../../mobile-native/DESIGN.md), with its [Impeccable sidecar](../../../mobile-native/.impeccable/design.json) and [product context](../../../mobile-native/PRODUCT.md). [The shared web guide](../../web-ui/design-system.md) distinguishes platform palettes while preserving common semantic colors and hierarchy. Web implementation was unchanged.
+The archived design record was [mobile-native/DESIGN.md](https://github.com/prime-radiant-inc/evener/blob/5035449ce5b0f22cec09b929d3223dfb0bafe853/mobile-native/DESIGN.md), with its [Impeccable sidecar](https://github.com/prime-radiant-inc/evener/blob/5035449ce5b0f22cec09b929d3223dfb0bafe853/mobile-native/.impeccable/design.json) and [product context](https://github.com/prime-radiant-inc/evener/blob/5035449ce5b0f22cec09b929d3223dfb0bafe853/mobile-native/PRODUCT.md). [The web guide at the time](https://github.com/prime-radiant-inc/evener/blob/5035449ce5b0f22cec09b929d3223dfb0bafe853/docs/web-ui/design-system.md) distinguished platform palettes while preserving common semantic colors and hierarchy. Web implementation was unchanged.
 
 ## Native captures
 

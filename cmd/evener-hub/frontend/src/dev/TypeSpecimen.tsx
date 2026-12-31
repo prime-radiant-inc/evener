@@ -14,6 +14,7 @@ const CLASS = {
   rampSample: requireClass(styles.rampSample, MODULE, "rampSample"),
   sizeCaption: requireClass(styles.sizeCaption, MODULE, "sizeCaption"),
   sizeUi: requireClass(styles.sizeUi, MODULE, "sizeUi"),
+  sizeActivity: requireClass(styles.sizeActivity, MODULE, "sizeActivity"),
   sizeBody: requireClass(styles.sizeBody, MODULE, "sizeBody"),
   sizeProse: requireClass(styles.sizeProse, MODULE, "sizeProse"),
   sans: requireClass(styles.sans, MODULE, "sans"),
@@ -51,7 +52,8 @@ const RAMP_SAMPLE = "Sphinx of black quartz, judge my vow — 0123456789";
 const RAMP: { label: string; sizeClass: string }[] = [
   { label: "caption 12", sizeClass: CLASS.sizeCaption },
   { label: "ui 13", sizeClass: CLASS.sizeUi },
-  { label: "body 15", sizeClass: CLASS.sizeBody },
+  { label: "activity 14", sizeClass: CLASS.sizeActivity },
+  { label: "body 15 (16 on phones)", sizeClass: CLASS.sizeBody },
   { label: "prose 17 (16 on phones)", sizeClass: CLASS.sizeProse },
   { label: "pane-title 23 (19 on phones)", sizeClass: CLASS.sizePaneTitle },
   { label: "page-title 26", sizeClass: CLASS.sizePageTitle },
@@ -100,17 +102,17 @@ function Specimen() {
       <section className={CLASS.section}>
         <h2 className={CLASS.sectionTitle}>Faces</h2>
         <div className={CLASS.rampRow}>
-          <p className={CLASS.rowLabel}>Schibsted Grotesk Variable</p>
+          <p className={CLASS.rowLabel}>Controls · sans</p>
           <p className={CLASS.sans}>Controls and operations · Model · 12,345 tokens · 01:24</p>
         </div>
         <div className={CLASS.rampRow}>
-          <p className={CLASS.rowLabel}>Source Serif 4 Variable</p>
+          <p className={CLASS.rowLabel}>Transcript · sans</p>
           <p className={CLASS.prose}>
             A conversation worth reading. <em>Intent before action</em>, and <strong>evidence before certainty.</strong>
           </p>
         </div>
         <div className={CLASS.rampRow}>
-          <p className={CLASS.rowLabel}>JetBrains Mono Variable</p>
+          <p className={CLASS.rowLabel}>Evidence · mono</p>
           <code className={CLASS.mono}>src/styles/tokens.css · git diff --stat</code>
         </div>
       </section>

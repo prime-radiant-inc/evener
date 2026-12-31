@@ -1,5 +1,7 @@
 # iPhone v1 remaining implementation and acceptance plan
 
+> Historical checkpoint for a previous client. Use the [Swift guide](../../../ios/design/README.md) and [current build procedure](ios-build-distribution.md) for the shipping app.
+
 The order is **usable, then useful, then good**. The current source implements much of the feature surface; the remaining work is to close review findings, ship the checkpoint, and prove the supported workflows on the actual iPhone artifact. A source route or unit test does not close a workflow.
 
 iPad and dedicated accessibility work are paused by Jesse. Android and voice are deferred. Higher-level web state extraction into the TypeScript SDK is a subsequent architectural task, after the mobile checkpoint lands.

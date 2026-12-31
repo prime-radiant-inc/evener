@@ -154,7 +154,7 @@ A local change can carry a bare ID. The same session can occupy two
 keys, and a departure under one key can leave the other in the map.
 
 [Alert detection](../../cmd/evener-hub/frontend/src/notifications/attention.ts)
-looks for entries that newly qualify under **Loud for**. The
+looks for entries that newly qualify under **Alert for**. The
 default covers questions, approvals, reply requests, and errors.
 **Everything needing me** also includes warnings and required
 restarts. A background turn that keeps the same reply request

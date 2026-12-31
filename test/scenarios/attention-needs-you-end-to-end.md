@@ -78,18 +78,18 @@ the title, and the decoded URL of `link[rel="icon"]`.
 | Thread | `awaiting` with `awaitingAnswer` | `idle` with both request flags false or absent |
 | Needs you | Session present with `value.awaiting_answer` true | Session absent |
 | Manifest | `needsYou` 1, `error` 0 | Both zero |
-| Sidebar | **Needs you** signal in the Needs you band | Leaves that band |
+| Sidebar | Row under **Needs you**, without a repeated status dot | Leaves that band |
 | Title | Starts with `(1)` | No count |
 | Tab icon | Amber dot (`#e0af68`) | Plain circle |
 
-Expand **Live** and **Needs you** in the sidebar. Match
-`data-session-ref` to the saved reference. Check the accessible
-name of the status image and hover the session title. The pending
-request should read **Waiting for you** on the card. After the
+Select **All** and expand **Needs you** in Sessions. Match
+`data-session-ref` to the saved reference and hover the session title.
+The card should read **Waiting for you**. Open the project to check
+the **Needs you** status image on the same session there. After the
 reply, the session can still appear elsewhere in the sidebar.
 
 An active turn can start before it consumes the answer. A brief
-blue dot during work is consistent with that transition. If the
+blue dot on the browser tab during work is consistent with that transition. If the
 model asked again, inspect the new call before diagnosing a stale
 request.
 

@@ -1,5 +1,7 @@
 # Web UI typography, spacing and balance: critique and recommendations
 
+> Historical record. Use [Harbor](design-system.md) and the [running examples](README.md#the-examples-are-the-running-app) for current work.
+
 Status: **implemented**, 2026-09-06, by
 `docs/superpowers/plans/2026-09-06-webui-typography-spacing.md` on branch
 `claude/evener-webui-typography-spacing-3d4fd4`; the decisions it settled,

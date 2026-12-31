@@ -67,6 +67,7 @@ export interface DetailsPanelBodyProps {
   model: ThreadModel;
   now: number;
   progress?: SessionProgress;
+  showHeadings?: boolean;
   branch?: string;
   updatedAt?: string;
   /** Git facts observed together from a local session's cwd on this hub. */
@@ -274,12 +275,17 @@ function GoalSection({
   );
 }
 
-function sessionInventoryRow(label: string, names: string[] | null, testId: string): PropertyListRow | null {
+function sessionInventoryRow(
+  label: string,
+  names: string[] | null,
+  testId: string,
+  field?: "tools",
+): PropertyListRow | null {
   if (!names) return null;
   return sessionDetailRow(
     label,
     names.length > 0 ? names.join(", ") : <span className={SESSION_ABOUT_DIM_CLASS}>None</span>,
-    { testId },
+    { testId, field },
   );
 }
 
@@ -288,6 +294,7 @@ export function DetailsPanelBody({
   model,
   now,
   progress,
+  showHeadings,
   resolvedGit,
   branch = model.gitBranch,
   updatedAt = model.updatedAt,
@@ -340,7 +347,7 @@ export function DetailsPanelBody({
         state={cadence}
         text={model.askPending ? "Needs you" : model.awaitingAnswer ? "Awaiting reply" : stateLabel}
       />,
-      { testId: "session-details-state" },
+      { testId: "session-details-state", field: "state" },
     ),
     sessionDetailRow(
       "Model",
@@ -353,6 +360,7 @@ export function DetailsPanelBody({
   const launchRows = [
     sessionDetailRow("Session ID", model.threadId, {
       testId: "session-details-id",
+      field: "id",
       mono: true,
       title: model.threadId,
       copyAction: <CopyButton text={model.threadId} label="Copy session ID" size="xs" />,
@@ -361,7 +369,7 @@ export function DetailsPanelBody({
     access ? sessionDetailRow("Sandbox", access.mode, { testId: "session-details-sandbox" }) : null,
     access ? sessionDetailRow("Network", access.network, { testId: "session-details-network" }) : null,
     sessionInventoryRow("Plugins", plugins, "session-details-plugins"),
-    sessionInventoryRow("Tools", tools, "session-details-tools"),
+    sessionInventoryRow("Tools", tools, "session-details-tools", "tools"),
   ].filter((row): row is PropertyListRow => row !== null);
 
   return (
@@ -373,15 +381,15 @@ export function DetailsPanelBody({
         canEdit={model.capabilities.goal}
       />
 
-      {progress ? <SessionProgressGroup {...progress} /> : null}
+      {progress ? <SessionProgressGroup heading={showHeadings} {...progress} /> : null}
 
-      <SessionAboutPropertyGroup label="Session" rows={sessionRows} />
+      <SessionAboutPropertyGroup heading={showHeadings} label="Session" rows={sessionRows} />
       <SessionTimingGroup createdAt={model.createdAt} updatedAt={updatedAt} work={model} now={now} />
-      <SessionUsageGroup model={model} />
-      <SessionAboutPropertyGroup label="Workspace" rows={workspaceRows} />
+      <SessionUsageGroup heading={showHeadings} model={model} />
+      <SessionAboutPropertyGroup heading={showHeadings} label="Workspace" rows={workspaceRows} />
 
       {launchRows.length > 0 ? (
-        <SessionAboutGroup label="Launch settings">
+        <SessionAboutGroup kind="launch" label="Launch settings">
           <Disclosure
             open={launchOpen}
             onOpenChange={setLaunchOpen}

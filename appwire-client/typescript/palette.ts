@@ -1,35 +1,13 @@
-/*
- * The one palette both clients render, and the one OKLab mix that derives its
- * tints.
- *
- * The web declares `WebPalette` as custom properties in
- * cmd/evener-hub/frontend/src/styles/tokens.css. Its token contract
- * (src/styles/token-contract.test.ts) fails when a block drifts from
- * `webPalettes`, so tokens.css cannot grow a second palette.
- *
- * A phone client aliases these roles onto its own Palette and holds no palette
- * hex of its own. Its surface roles keep the
- * phone's vocabulary (page, canvas, surface, inset, pressed) but take the
- * shared values, so the two clients render one palette rather than two
- * transcriptions of the same idea. `NativeExtras` is the one role only the
- * phone declares: its long-form reading ink. `accent-fill` and `on-fill` are
- * shared across both clients: the brand indigo fill and white ink held fixed
- * in both themes (for user message bubbles on both clients and filled native
- * actions), where `accent`/`on-accent` turns with the theme.
- *
- * Role names are the web custom properties without the leading `--`, which
- * keeps the drift check, the aliases and this source on one vocabulary.
- *
- * This module is part of @evener/appwire-client (subpath `./palette`), the
- * package both clients already consume; import it by name. Its values are
- * tuned together: the light hover-2 wash is also the phone's pressed ground,
- * and the light -ink companions clear 4.5:1 on it because the phone renders
- * every ink on a pressed row.
+/**
+ * Color roles for TypeScript consumers of @evener/appwire-client/palette.
+ * Match the corresponding Harbor properties in the hub's styles/tokens.css.
+ * NativeExtras extends this API for clients that use a separate reading ink.
+ * The Swift app has its own EvenerDesign theme.
  */
 
 export type Scheme = "light" | "dark";
 
-/** Every color the web declares as a custom property in tokens.css. */
+/** Harbor color roles exposed by the shared client. */
 export interface WebPalette {
   "surface-0": string;
   "surface-canvas": string;
@@ -64,10 +42,7 @@ export interface WebPalette {
   /** Text and glyphs on a solid accent fill (the one primary action). It
    * clears 4.5:1 on accent in both themes. */
   "on-accent": string;
-  /** The brand indigo fill held at one value in both themes (user message
-   * bubbles on both clients, and filled native actions), where `accent`
-   * lightens in dark mode and takes a dark `on-accent`. `on-fill` clears
-   * 4.5:1 on it in both themes. */
+  /** Solid blue for white foregrounds in both themes. */
   "accent-fill": string;
   /** White text and glyphs that ride on `accent-fill` in both themes. */
   "on-fill": string;
@@ -120,9 +95,7 @@ type BaseWebPalette = Omit<WebPalette, TintRole>;
 type Triple = [number, number, number];
 
 // sRGB <-> OKLab with Björn Ottosson's reference matrices, the same math CSS
-// color-mix(in oklab, ...) applies. Both clients derive from this function;
-// the web's token contract also uses it to reproduce the CSS mix when it
-// compares tokens.css with the values below.
+// color-mix(in oklab, ...) applies to the corresponding web tints.
 function srgbChannelToLinear(channel: number): number {
   const c = channel / 255;
   return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
@@ -201,9 +174,6 @@ export const webPalettes: Record<Scheme, WebPalette> = {
     "surface-2": "#FFFFFF",
     "surface-inset": "#F2F4F7",
     "hover-1": "#E7EAEF",
-    // Shared pressed/selected wash. It must stay visibly darker than the
-    // page and light enough for every -ink companion to clear 4.5:1 on it
-    // (the phone's pressed-state test enforces both).
     "hover-2": "#DCDEE3",
     field: "#F1F3F6",
     edge: "#D5D9E0",
@@ -211,16 +181,16 @@ export const webPalettes: Record<Scheme, WebPalette> = {
     "ink-hi": "#1A1D23",
     "ink-mid": "#555B66",
     "ink-low": "#5C626D",
-    attention: "#F59E0B",
-    alive: "#189A4D",
+    attention: "#375FAD",
+    alive: "#375FAD",
     danger: "#E3474C",
-    accent: "#4F5BF5",
-    "attention-ink": "#9C4908",
-    "alive-ink": "#0F6E36",
-    "danger-ink": "#BD1B21",
-    "accent-ink": "#3A44D6",
+    accent: "#375FAD",
+    "attention-ink": "#345CA5",
+    "alive-ink": "#375FAD",
+    "danger-ink": "#A91B22",
+    "accent-ink": "#345CA5",
     "on-accent": "#FFFFFF",
-    "accent-fill": "#4F5BF5",
+    "accent-fill": "#375FAD",
     "on-fill": "#FFFFFF",
     "tooltip-bg": "#25272B",
     "tooltip-fg": "#F6F7F8",
@@ -260,16 +230,16 @@ export const webPalettes: Record<Scheme, WebPalette> = {
     "ink-hi": "#F1F3F6",
     "ink-mid": "#B2B7C0",
     "ink-low": "#9AA1AC",
-    attention: "#F68F3C",
-    alive: "#3DBB72",
+    attention: "#A6BDFF",
+    alive: "#A6BDFF",
     danger: "#EE5C61",
-    accent: "#8A96FF",
-    "attention-ink": "#F68F3C",
-    "alive-ink": "#3DBB72",
-    "danger-ink": "#F17478",
-    "accent-ink": "#96A1FF",
+    accent: "#A6BDFF",
+    "attention-ink": "#A6BDFF",
+    "alive-ink": "#A6BDFF",
+    "danger-ink": "#FF878B",
+    "accent-ink": "#A6BDFF",
     "on-accent": "#111214",
-    "accent-fill": "#4F5BF5",
+    "accent-fill": "#375FAD",
     "on-fill": "#FFFFFF",
     "tooltip-bg": "#111214",
     "tooltip-fg": "#F2F3F4",
@@ -306,7 +276,7 @@ const NATIVE_EXTRAS: Record<Scheme, NativeExtras> = {
   },
 };
 
-/** The full palette the phone aliases: the web's roles plus NativeExtras. */
+/** Extended palette for consumers that also use the reading ink. */
 export const palettes: Record<Scheme, ThemePalette> = {
   light: { ...webPalettes.light, ...NATIVE_EXTRAS.light },
   dark: { ...webPalettes.dark, ...NATIVE_EXTRAS.dark },

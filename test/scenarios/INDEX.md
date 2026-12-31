@@ -148,14 +148,14 @@ the Past index's Recent list.
 - `web-notes-human-interrupts.md` — a human note set mid-turn interrupts
   the model loop (one atomic mutation ID and typed pending notification,
   `shared-notes` capability pre-flight gate), the transcript divider renders
-  the wire-kind label `System steered: Human note`, and Notes shares drafts
+  the wire-kind label `System steered: Human note`, and **About → Notes** shares drafts
   with 10,000 ms dirty-blur saving, refocus cancellation and panel lifetime
   preservation, and a fresh `thread/read` carries it (the Task 7 I1
   live-envelope pin); history check bounds per-round `NOTES_CONTEXT`
   growth (Task 5 M3).
 - `web-notes-url-add-remove.md` — agent `urls_add` links render as per-id
   `about-link-<id>` rows in the Overview sidebar's Links tab, read-only on
-  the web (explicit live-provider model-choice setup), and the notes panel
+  the web (explicit live-provider model-choice setup), and **About → Notes**
   carries no link rows; human `urls/remove` deletes by id over `/rpc` with
   the `evener/urls/updated` push as authority (empty response by design),
   removal converges without reload, the bare id stays discoverable over
