@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -144,10 +145,12 @@ func (a *forwardingAdapter) Complete(_ context.Context, r llm.Request) (llm.Resp
 	return activityRelayTool("delegate_send", map[string]any{"to": a.to, "content": "your turn"}), nil
 }
 
-// Sessions that always answer each other stop without their users, however many
-// of them the exchange passes through.
-func TestSessionMessageLoopStopsAtTheLineageLimit(t *testing.T) {
+// Sessions that always answer each other keep exchanging without their
+// users: no exchange limit ends the conversation, so the twelfth message is
+// delivered like the first, however many sessions it passes through.
+func TestSessionMessageNoExchangeLimit(t *testing.T) {
 	t.Parallel()
+	const want = 12
 	for _, size := range []int{2, 3} {
 		t.Run(strconv.Itoa(size), func(t *testing.T) {
 			t.Parallel()
@@ -173,15 +176,15 @@ func TestSessionMessageLoopStopsAtTheLineageLimit(t *testing.T) {
 			if _, err := daemons[0].session.ProcessInput(ctx, "start", nil); err != nil {
 				t.Fatal(err)
 			}
-			for len(woken) > 0 && delivered <= maxLineageSessionMessages {
+			for len(woken) > 0 && delivered < want {
 				next := woken[0]
 				woken = woken[1:]
 				if _, _, err := next.ProcessPendingUserInput(ctx, nil); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if delivered != maxLineageSessionMessages {
-				t.Fatalf("delivered %d messages, want %d", delivered, maxLineageSessionMessages)
+			if delivered != want {
+				t.Fatalf("delivered %d messages, want the exchange to continue through %d", delivered, want)
 			}
 		})
 	}
@@ -262,8 +265,11 @@ func (a *goalForwardAdapter) Complete(_ context.Context, r llm.Request) (llm.Res
 	return activityRelayTool("delegate_send", map[string]any{"to": a.to, "content": "your turn"}), nil
 }
 
-func TestSessionMessageLoopAcrossAutonomousTurnsStopsAtTheLineageLimit(t *testing.T) {
+// An exchange also continues without its users across delegate wakeups and goal
+// continuations: none of them ends it at ten messages.
+func TestSessionMessageLoopAcrossAutonomousTurnsHasNoExchangeLimit(t *testing.T) {
 	t.Parallel()
+	const want = 12
 	t.Run("delegate attention and notification wakeups", func(t *testing.T) {
 		t.Parallel()
 		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
@@ -320,7 +326,7 @@ func TestSessionMessageLoopAcrossAutonomousTurnsStopsAtTheLineageLimit(t *testin
 		if _, err := left.session.ProcessInput(ctx, "start", nil); err != nil {
 			t.Fatal(err)
 		}
-		for steps := 0; steps < 4*maxLineageSessionMessages && len(peerWoken) > 0 && delivered <= maxLineageSessionMessages; steps++ {
+		for steps := 0; steps < 4*want && len(peerWoken) > 0 && delivered < want; steps++ {
 			next := peerWoken[0]
 			peerWoken = peerWoken[1:]
 			// Capture before ProcessPendingUserInput so a fast child completion
@@ -329,7 +335,7 @@ func TestSessionMessageLoopAcrossAutonomousTurnsStopsAtTheLineageLimit(t *testin
 			if _, _, err := next.ProcessPendingUserInput(ctx, nil); err != nil {
 				t.Fatal(err)
 			}
-			if next == right.session && delivered <= maxLineageSessionMessages {
+			if next == right.session && delivered < want {
 				for rightAdapter.forwardTurns.Load() == beforeForward {
 					select {
 					case <-notifyCh:
@@ -342,8 +348,8 @@ func TestSessionMessageLoopAcrossAutonomousTurnsStopsAtTheLineageLimit(t *testin
 				}
 			}
 		}
-		if delivered != maxLineageSessionMessages {
-			t.Fatalf("delivered %d messages across delegate wakeups, want cap %d", delivered, maxLineageSessionMessages)
+		if delivered < want {
+			t.Fatalf("delivered %d messages across delegate wakeups, want the exchange to continue through %d", delivered, want)
 		}
 	})
 
@@ -375,15 +381,15 @@ func TestSessionMessageLoopAcrossAutonomousTurnsStopsAtTheLineageLimit(t *testin
 		if _, err := left.session.ProcessInput(ctx, "start", nil); err != nil {
 			t.Fatal(err)
 		}
-		for steps := 0; steps < 4*maxLineageSessionMessages && len(peerWoken) > 0 && delivered <= maxLineageSessionMessages; steps++ {
+		for steps := 0; steps < 4*want && len(peerWoken) > 0 && delivered < want; steps++ {
 			next := peerWoken[0]
 			peerWoken = peerWoken[1:]
 			if _, _, err := next.ProcessPendingUserInput(ctx, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if delivered != maxLineageSessionMessages {
-			t.Fatalf("delivered %d messages across goal continuations, want cap %d", delivered, maxLineageSessionMessages)
+		if delivered < want {
+			t.Fatalf("delivered %d messages across goal continuations, want the exchange to continue through %d", delivered, want)
 		}
 	})
 }
@@ -432,21 +438,16 @@ func TestSessionMessageRefusals(t *testing.T) {
 	}
 	h.owner.cfg.Archive = archive
 
-	var exhausted *provenance.Causal
-	for n := range maxLineageSessionMessages {
-		exhausted = provenance.WithSessionMessage(exhausted, "local:caller", fmt.Sprintf("hop-%d", n))
-	}
 	for name, request := range map[string]appwire.SessionMessageRequest{
-		"itself":            {Ref: "local:caller"},
-		"delegate":          {Ref: "local:child"},
-		"unknown":           {Ref: "local:nobody"},
-		"crashed":           {Ref: "local:crashed"},
-		"archived":          {Ref: "local:archived"},
-		"another host":      {Ref: "elsewhere:session"},
-		"not a ref":         {Ref: "nonsense"},
-		"no text":           {Ref: h.receiver, Text: " \n"},
-		"too long":          {Ref: h.receiver, Text: strings.Repeat("x", maxSessionMessageBytes+1)},
-		"exhausted lineage": {Ref: h.receiver, Provenance: exhausted},
+		"itself":       {Ref: "local:caller"},
+		"delegate":     {Ref: "local:child"},
+		"unknown":      {Ref: "local:nobody"},
+		"crashed":      {Ref: "local:crashed"},
+		"archived":     {Ref: "local:archived"},
+		"another host": {Ref: "elsewhere:session"},
+		"not a ref":    {Ref: "nonsense"},
+		"no text":      {Ref: h.receiver, Text: " \n"},
+		"too long":     {Ref: h.receiver, Text: strings.Repeat("x", maxSessionMessageBytes+1)},
 	} {
 		request.ClientMutationID = name
 		if request.Text == "" {
@@ -645,4 +646,152 @@ func TestSessionMessageRetryNeverReachesAReplacement(t *testing.T) {
 	if _, err := h.send(t, appwire.SessionMessageRequest{Ref: h.receiver, ClientMutationID: "m1", Text: "hello"}); err == nil || len(h.delivered) != 0 {
 		t.Fatalf("err = %v, delivered = %+v, want the retry refused", err, h.delivered)
 	}
+}
+
+// archiveReceiver archives the hub's receiver by session, the way a running
+// session is archived outside the roster.
+func archiveReceiver(t *testing.T, h *messageHub) {
+	t.Helper()
+	archive := hubcore.NewArchiveStore(filepath.Join(t.TempDir(), "archive.db"))
+	if err := archive.Set("", "session", strings.TrimPrefix(h.receiver, "local:"), true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	h.owner.cfg.Archive = archive
+}
+
+// messageOutcome reads the mutation outcome a refused delivery carries.
+func messageOutcome(err error) appwire.MutationOutcome {
+	wire, ok := errors.AsType[appwire.WireError](err)
+	if !ok {
+		return ""
+	}
+	data, _ := appwire.DecodedErrorData(wire.Data)
+	return data.MutationOutcome
+}
+
+// A delivery this hub has already answered is answered again from its record
+// before any admission check: a retry after the receiver was archived gets the
+// first answer and nothing is delivered twice.
+func TestSessionMessageKnownDeliveryAnswersFromRecordBeforeAdmission(t *testing.T) {
+	t.Parallel()
+	h := newMessageHub(t)
+	request := appwire.SessionMessageRequest{Ref: h.receiver, ClientMutationID: "m1", Text: "hello"}
+	first, err := h.send(t, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archiveReceiver(t, h)
+	again, err := h.send(t, request)
+	if err != nil {
+		t.Fatalf("retry after the receiver was archived: %v", err)
+	}
+	if *again != *first {
+		t.Fatalf("retry answered %+v, want the first answer %+v", again, first)
+	}
+	if len(h.delivered) != 1 {
+		t.Fatalf("delivered %+v, want the message once", h.delivered)
+	}
+}
+
+// A delivery whose outcome is unknown may have been delivered, so a retry keeps
+// that uncertainty when the receiver can no longer take it.
+func TestSessionMessageUnknownOutcomeIsNotDowngraded(t *testing.T) {
+	t.Parallel()
+	h := newMessageHub(t)
+	h.answer = appwire.InternalError("receipt lost")
+	request := appwire.SessionMessageRequest{Ref: h.receiver, ClientMutationID: "m1", Text: "hello"}
+	if _, err := h.send(t, request); err == nil || len(h.delivered) != 1 {
+		t.Fatalf("err = %v, delivered = %+v, want one delivery whose receipt was lost", err, h.delivered)
+	}
+	archiveReceiver(t, h)
+	_, err := h.send(t, request)
+	if outcome := messageOutcome(err); err == nil || outcome != appwire.MutationOutcomeUnknown {
+		t.Fatalf("retry outcome = %q (%v), want the first attempt's unknown outcome", outcome, err)
+	}
+	if len(h.delivered) != 1 {
+		t.Fatalf("delivered %+v, want the message once", h.delivered)
+	}
+}
+
+// A project delivery is charged once, at the sending hub: a receiving hub
+// delivers any number of them without touching the sender's window.
+func TestProjectDeliveryNotCountedAtReceivingHub(t *testing.T) {
+	t.Parallel()
+	h := newMessageHub(t)
+	sender := appwire.SessionMessageSender{Ref: "controller-id:caller", Name: "caller", Project: "caller"}
+	instance := strings.TrimPrefix(h.receiver, "local:")
+	const deliveries = maxSessionMessagesPerWindow + 5
+	for n := range deliveries {
+		receipt, err := h.owner.deliverMessage(t.Context(), sender, appwire.SessionMessageRequest{
+			Ref: h.receiver, ClientMutationID: fmt.Sprintf("delivery-%d", n), Text: "hello", ProjectDelivery: true, InstanceID: instance,
+		})
+		if err != nil || receipt.Delivery != appwire.SessionMessageWoken {
+			t.Fatalf("project delivery %d = %+v, %v", n, receipt, err)
+		}
+	}
+	if len(h.delivered) != deliveries {
+		t.Fatalf("delivered %d, want every project delivery", len(h.delivered))
+	}
+	// The whole window is still the sender's: twenty direct messages fit.
+	for n := range maxSessionMessagesPerWindow {
+		if _, err := h.owner.deliverMessage(t.Context(), sender, appwire.SessionMessageRequest{
+			Ref: h.receiver, ClientMutationID: fmt.Sprintf("direct-%d", n), Text: "hello",
+		}); err != nil {
+			t.Fatalf("direct message %d after the project deliveries: %v", n, err)
+		}
+	}
+}
+
+// A project delivery reaches a running session alone: an exited receiver is
+// refused as not running and nothing starts for it, and a receiver whose
+// listed instance a Clear has replaced is refused without the replacement
+// session seeing the message.
+func TestProjectDeliveryDoesNotResumeAndPinsInstance(t *testing.T) {
+	t.Parallel()
+	sender := appwire.SessionMessageSender{Ref: "controller-id:caller", Name: "caller", Project: "caller"}
+
+	t.Run("exited receiver", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		sessionID := buildRPCParentSessionWithWorkingDir(t, filepath.Join(root, "projects", "project-past-0000000000"), t.TempDir())
+		h := newMessageHub(t)
+		h.owner.cfg.Past = newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+		h.owner.cfg.RunDir = t.TempDir()
+		resumed := ""
+		h.owner.cfg.Spawner = &fakeRPCSpawner{resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
+			resumed = req.SessionID
+			return rendezvous.Entry{}, nil
+		}}
+		// Archiving by age would refuse this old fixture before its state is read.
+		archive := hubcore.NewArchiveStore(filepath.Join(t.TempDir(), "archive.db"))
+		if err := archive.Set("", "session", sessionID, false, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		h.owner.cfg.Archive = archive
+		h.owner.resolve = NewWebServer(h.owner.cfg).resolveTopLevelSessionRef
+
+		_, err := h.owner.deliverMessage(t.Context(), sender, appwire.SessionMessageRequest{
+			Ref: "local:" + sessionID, ClientMutationID: "d1", Text: "hello", ProjectDelivery: true, InstanceID: sessionID,
+		})
+		if outcome := messageOutcome(err); outcome != appwire.MutationOutcomeNotAccepted {
+			t.Errorf("delivery to an exited session: outcome %q (%v), want a refusal", outcome, err)
+		}
+		if resumed != "" {
+			t.Fatalf("resumed %q, want nothing started for a project delivery", resumed)
+		}
+	})
+
+	t.Run("cleared receiver", func(t *testing.T) {
+		t.Parallel()
+		h := newMessageHub(t)
+		_, err := h.owner.deliverMessage(t.Context(), sender, appwire.SessionMessageRequest{
+			Ref: h.receiver, ClientMutationID: "d2", Text: "hello", ProjectDelivery: true, InstanceID: "listed-before-the-clear",
+		})
+		if outcome := messageOutcome(err); outcome != appwire.MutationOutcomeNotAccepted {
+			t.Errorf("delivery to a replaced instance: outcome %q (%v), want a refusal", outcome, err)
+		}
+		if len(h.delivered) != 0 {
+			t.Fatalf("the replacement session received %+v", h.delivered)
+		}
+	})
 }

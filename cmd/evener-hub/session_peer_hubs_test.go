@@ -739,17 +739,12 @@ func TestSessionMessageAcrossHubsEnforcesSenderLimitsAndRateWindow(t *testing.T)
 	alphaReceiver := "alpha" + strings.TrimPrefix(alpha.receiver, "local")
 	betaReceiver := "beta" + strings.TrimPrefix(beta.receiver, "local")
 
-	var exhausted *provenance.Causal
-	for n := range maxLineageSessionMessages {
-		exhausted = provenance.WithSessionMessage(exhausted, "local:caller", "hop-"+string(rune('a'+n)))
-	}
 	if _, err := controller.send(t, appwire.SessionMessageRequest{Ref: alphaReceiver, Text: "hello"}); err == nil {
 		t.Error("remote message without clientMutationId was accepted")
 	}
 	for name, req := range map[string]appwire.SessionMessageRequest{
-		"blank":             {Ref: alphaReceiver, ClientMutationID: "blank", Text: " \t\n"},
-		"oversized":         {Ref: alphaReceiver, ClientMutationID: "oversized", Text: strings.Repeat("x", maxSessionMessageBytes+1)},
-		"exhausted-lineage": {Ref: alphaReceiver, ClientMutationID: "exhausted", Text: "hello", Provenance: exhausted},
+		"blank":     {Ref: alphaReceiver, ClientMutationID: "blank", Text: " \t\n"},
+		"oversized": {Ref: alphaReceiver, ClientMutationID: "oversized", Text: strings.Repeat("x", maxSessionMessageBytes+1)},
 	} {
 		_, err := controller.send(t, req)
 		wire, ok := errors.AsType[appwire.WireError](err)
@@ -791,5 +786,25 @@ func TestSessionMessageAcrossHubsEnforcesSenderLimitsAndRateWindow(t *testing.T)
 	data, _ := appwire.DecodedErrorData(wire.Data)
 	if !ok || data.MutationOutcome != appwire.MutationOutcomeNotAccepted || len(beta.delivered) != beforeBeta {
 		t.Fatalf("21st cross-host send err=%v delivered=%d (was %d), want sender-side NotAccepted refusal", err, len(beta.delivered), beforeBeta)
+	}
+}
+
+// An exchange between hubs has no limit either: a message that follows ten
+// others, none of them answered by a user, is delivered like the first.
+func TestSessionMessageAcrossHubsContinuesADeepExchange(t *testing.T) {
+	t.Parallel()
+	controller, alpha := newMessageHub(t), newMessageHub(t)
+	connectHubs(t, controller.owner, "controller-id", alpha.owner, "alpha")
+	alphaReceiver := "alpha" + strings.TrimPrefix(alpha.receiver, "local")
+	var deep *provenance.Causal
+	for n := range 10 {
+		deep = provenance.WithSessionMessage(deep, "local:caller", fmt.Sprintf("hop-%d", n))
+	}
+	receipt, err := controller.send(t, appwire.SessionMessageRequest{Ref: alphaReceiver, ClientMutationID: "deep", Text: "hello", Provenance: deep})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt.Delivery != appwire.SessionMessageWoken || len(alpha.delivered) != 1 {
+		t.Fatalf("receipt = %+v, delivered = %+v, want the eleventh message delivered", receipt, alpha.delivered)
 	}
 }

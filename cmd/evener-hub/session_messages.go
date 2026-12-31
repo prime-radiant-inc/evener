@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -18,21 +19,21 @@ import (
 
 const (
 	maxSessionMessageBytes = 16 << 10
-	// maxLineageSessionMessages ends an exchange no user turn has renewed. It
-	// stays below the lineage's own bound, past which older entries are lost.
-	maxLineageSessionMessages = 10
-	// The rate limit catches exchanges whose lineage was lost on the way, such
-	// as through a file or a job.
+	// The rate limit is the only bound on how fast one sender messages others.
 	maxSessionMessagesPerWindow = 20
 	sessionMessageWindow        = 10 * time.Minute
 )
 
-// sessionMessageRates counts each sender's recent messages. It lives in memory:
-// a hub restart starts every sender afresh.
+// sessionMessageRates counts each sender's recent messages and keeps the
+// record of every delivery this hub has answered. Both live in memory: a hub
+// restart starts every sender afresh and forgets every record.
 type sessionMessageRates struct {
 	mu   sync.Mutex
 	sent map[string][]sentSessionMessage
-	now  func() time.Time
+	// deliveries holds one record per delivery ID. The ID alone names the
+	// receiver and the hub that owns it, so it needs no sender beside it.
+	deliveries map[string]deliveryRecord
+	now        func() time.Time
 }
 
 type sentSessionMessage struct {
@@ -44,16 +45,76 @@ type sentSessionMessage struct {
 	receiver string
 }
 
+// deliveryRecord is what this hub holds for one delivery: who sent it, the
+// session instance it was meant for and how it ended. A repeated delivery ID
+// is answered from the record and delivers nothing again.
+type deliveryRecord struct {
+	ID       string
+	Sender   string
+	Instance string
+	Outcome  deliveryOutcome
+	at       time.Time
+}
+
+// deliveryOutcome is how a delivery ended. An accepted one carries the
+// delivery that tells when the receiver reads it, a refused one its reason,
+// and an unknown one the failure that left it unsettled: the first attempt
+// may have delivered, so a later refusal never replaces it.
+type deliveryOutcome struct {
+	Kind     string
+	Delivery appwire.SessionMessageDelivery
+	Reason   string
+}
+
+const (
+	deliveryAccepted = "accepted"
+	deliveryRefused  = "refused"
+	deliveryUnknown  = "unknown"
+)
+
+func (r *sessionMessageRates) clock() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+	return time.Now()
+}
+
+// lookup returns the record of a delivery this hub answered, or none once the
+// rate window has passed it.
+func (r *sessionMessageRates) lookup(deliveryID string) (deliveryRecord, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rec, ok := r.deliveries[deliveryID]
+	if !ok {
+		return deliveryRecord{}, false
+	}
+	if r.clock().Sub(rec.at) > sessionMessageWindow {
+		delete(r.deliveries, deliveryID)
+		return deliveryRecord{}, false
+	}
+	return rec, true
+}
+
+// record keeps how a delivery ended and forgets the records past the window.
+func (r *sessionMessageRates) record(rec deliveryRecord) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.clock()
+	if r.deliveries == nil {
+		r.deliveries = map[string]deliveryRecord{}
+	}
+	maps.DeleteFunc(r.deliveries, func(_ string, known deliveryRecord) bool { return now.Sub(known.at) > sessionMessageWindow })
+	rec.at = now
+	r.deliveries[rec.ID] = rec
+}
+
 // admit records message id from sender, or reports that the sender has used up
 // its window. A retry of a recorded message is always admitted, and is not
 // fresh.
 func (r *sessionMessageRates) admit(sender, id string) (fresh, admitted bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	now := time.Now()
-	if r.now != nil {
-		now = r.now()
-	}
+	now := r.clock()
 	recent := slices.DeleteFunc(r.sent[sender], func(m sentSessionMessage) bool { return now.Sub(m.at) > sessionMessageWindow })
 	known := slices.ContainsFunc(recent, func(m sentSessionMessage) bool { return m.id == id })
 	fresh = !known && len(recent) < maxSessionMessagesPerWindow
@@ -110,10 +171,16 @@ func (o *sessionOperations) message(ctx context.Context, caller appwire.ManagerV
 	return o.deliverMessage(ctx, sender, m)
 }
 
-// deliverMessage hands a message to one of this hub's own sessions, resuming a
-// receiver whose process has exited.
+// deliverMessage hands a message to one of this hub's own sessions. A direct
+// message resumes a receiver whose process has exited; a project delivery
+// reaches a running session alone and goes to the instance its listing named.
+// m.ClientMutationID is the delivery ID: one this hub has already answered is
+// answered again from its record, before any admission check.
 func (o *sessionOperations) deliverMessage(ctx context.Context, sender appwire.SessionMessageSender, m appwire.SessionMessageRequest) (appwire.SessionMessageResponse, error) {
 	var none appwire.SessionMessageResponse
+	if rec, ok := o.messageRates.lookup(m.ClientMutationID); ok {
+		return recordedDelivery(rec)
+	}
 	proof := &appwire.SessionActorProof{CallerRef: sender.Ref, Actor: appwire.SessionActor{Kind: "peer"}}
 	fresh, err := o.admitSessionMessage(ctx, appwire.ManagerView{Ref: sender.Ref}, m)
 	if err != nil {
@@ -123,7 +190,9 @@ func (o *sessionOperations) deliverMessage(ctx context.Context, sender appwire.S
 		Ref: m.Ref, ClientMutationID: m.ClientMutationID, Proof: proof, FromName: sender.Name, FromProject: sender.Project, Text: m.Text,
 		Provenance: provenance.WithSessionMessage(m.Provenance, sender.Ref, m.ClientMutationID),
 	}
-	response, err := withSessionResume(ctx, o.cfg, o.sources, m.Ref, m.ClientMutationID, nil, func() (appwire.SessionMessageResponse, error) {
+	// instance is the session the delivery was meant for.
+	instance := m.InstanceID
+	deliver := func() (appwire.SessionMessageResponse, error) {
 		source, err := sourceForThread(o.sources, m.Ref, "")
 		if err != nil {
 			return none, refusedBeforeSend(m.ClientMutationID, err)
@@ -132,15 +201,60 @@ func (o *sessionOperations) deliverMessage(ctx context.Context, sender appwire.S
 		if !ok {
 			return none, appwire.InvalidRequest("session messages reach this hub's own sessions only").NotAccepted(m.ClientMutationID)
 		}
-		return local.DeliverSessionMessage(ctx, params, func(instance string) string {
-			return o.messageRates.pin(sender.Ref, m.ClientMutationID, instance)
-		})
-	})
+		pin := func(reached string) string {
+			// A project delivery goes to the instance its listing named, so the
+			// session a Clear put behind the ref refuses it as stale.
+			if m.ProjectDelivery {
+				return m.InstanceID
+			}
+			instance = o.messageRates.pin(sender.Ref, m.ClientMutationID, reached)
+			return instance
+		}
+		return local.DeliverSessionMessage(ctx, params, pin)
+	}
+	var response appwire.SessionMessageResponse
+	if m.ProjectDelivery {
+		// A project delivery never resumes its receiver: it keeps the deletion
+		// fence and takes no resume step.
+		response, err = withDeletionTargetOwnership(ctx, o.cfg, m.Ref, "", m.ClientMutationID, deliver)
+	} else {
+		response, err = withSessionResume(ctx, o.cfg, o.sources, m.Ref, m.ClientMutationID, nil, deliver)
+	}
 	if wire, ok := errors.AsType[appwire.WireError](err); ok && wire.Code == appwire.CodeMethodNotFound {
 		err = appwire.InvalidRequest("that session runs an older Evener and must restart before it can receive messages").NotAccepted(m.ClientMutationID)
 	}
 	o.releaseRefusedMessageRate(sender.Ref, m.ClientMutationID, fresh, err)
+	o.messageRates.record(deliveryRecord{ID: m.ClientMutationID, Sender: sender.Ref, Instance: instance, Outcome: deliveryOutcomeOf(response, err)})
 	return response, err
+}
+
+// recordedDelivery answers a delivery from its record: the receipt of one that
+// was accepted, the refusal of one that was refused, or the unsettled outcome
+// of one that is unknown.
+func recordedDelivery(rec deliveryRecord) (appwire.SessionMessageResponse, error) {
+	switch rec.Outcome.Kind {
+	case deliveryAccepted:
+		return appwire.SessionMessageResponse{Delivery: rec.Outcome.Delivery, MessageID: rec.ID}, nil
+	case deliveryRefused:
+		return appwire.SessionMessageResponse{}, appwire.InvalidRequest(rec.Outcome.Reason).NotAccepted(rec.ID)
+	default:
+		// The first attempt may have delivered, so the outcome stays unknown;
+		// another attempt here would only repeat this answer.
+		wire, _ := appwire.Unavailable(rec.Outcome.Reason).WithMutation(rec.ID, appwire.MutationOutcomeUnknown, appwire.RetryDispositionBlocked)
+		return appwire.SessionMessageResponse{}, wire
+	}
+}
+
+// deliveryOutcomeOf is how an attempted delivery ended.
+func deliveryOutcomeOf(response appwire.SessionMessageResponse, err error) deliveryOutcome {
+	switch {
+	case err == nil:
+		return deliveryOutcome{Kind: deliveryAccepted, Delivery: response.Delivery}
+	case refusedMessage(err):
+		return deliveryOutcome{Kind: deliveryRefused, Reason: err.Error()}
+	default:
+		return deliveryOutcome{Kind: deliveryUnknown, Reason: err.Error()}
+	}
 }
 
 // liveEntry finds the running session a ref names. A Clear keeps a session's ref
@@ -167,9 +281,6 @@ func (o *sessionOperations) validateSessionMessageContent(m appwire.SessionMessa
 	if len(m.Text) > maxSessionMessageBytes {
 		return appwire.InvalidRequest(fmt.Sprintf("the message is %d bytes and the limit is %d; put larger content in a file and send its path", len(m.Text), maxSessionMessageBytes)).NotAccepted(m.ClientMutationID)
 	}
-	if provenance.SessionMessages(m.Provenance) >= maxLineageSessionMessages {
-		return appwire.InvalidRequest(fmt.Sprintf("this exchange has reached %d messages without its users; continue without a reply or ask your user", maxLineageSessionMessages)).NotAccepted(m.ClientMutationID)
-	}
 	return nil
 }
 
@@ -181,20 +292,27 @@ func (o *sessionOperations) admitSenderMessageRate(senderRef, id string) (bool, 
 	return fresh, nil
 }
 
-func (o *sessionOperations) releaseRefusedMessageRate(senderRef, id string, fresh bool, err error) {
-	if !fresh || err == nil {
-		return
+// refusedMessage reports whether err says a message was not accepted. A lost
+// connection and an unknown outcome do not.
+func refusedMessage(err error) bool {
+	wire, ok := errors.AsType[appwire.WireError](err)
+	if !ok {
+		return false
 	}
-	if wire, ok := errors.AsType[appwire.WireError](err); ok {
-		if data, _ := appwire.DecodedErrorData(wire.Data); data.MutationOutcome == appwire.MutationOutcomeNotAccepted {
-			o.messageRates.release(senderRef, id)
-		}
+	data, _ := appwire.DecodedErrorData(wire.Data)
+	return data.MutationOutcome == appwire.MutationOutcomeNotAccepted
+}
+
+func (o *sessionOperations) releaseRefusedMessageRate(senderRef, id string, fresh bool, err error) {
+	if fresh && refusedMessage(err) {
+		o.messageRates.release(senderRef, id)
 	}
 }
 
 // admitSessionMessage explains why m cannot be sent, or counts it against the
-// sender's rate limit and reports whether it is new. The rate limit is last, so
-// a refused message does not use it up.
+// sender's rate limit and reports whether it is new. A project delivery is
+// never counted: its send was charged once at the sending hub. The rate limit
+// is last, so a refused message does not use it up.
 func (o *sessionOperations) admitSessionMessage(ctx context.Context, caller appwire.ManagerView, m appwire.SessionMessageRequest) (fresh bool, err error) {
 	refuse := func(format string, args ...any) (bool, error) {
 		return false, appwire.InvalidRequest(fmt.Sprintf(format, args...)).NotAccepted(m.ClientMutationID)
@@ -227,8 +345,16 @@ func (o *sessionOperations) admitSessionMessage(ctx context.Context, caller appw
 		if liveEntryArchived(o.cfg, live, decisions, now) {
 			return refuse("that session is archived")
 		}
-	} else if past, ok := o.cfg.Past.FindForRead(o.cfg.Past.CurrentSession(ref.ThreadID)); ok && pastArchived(past, decisions, now) {
-		return refuse("that session is archived")
+	} else {
+		if past, ok := o.cfg.Past.FindForRead(o.cfg.Past.CurrentSession(ref.ThreadID)); ok && pastArchived(past, decisions, now) {
+			return refuse("that session is archived")
+		}
+		if m.ProjectDelivery {
+			return refuse("that session is not running")
+		}
+	}
+	if m.ProjectDelivery {
+		return false, nil
 	}
 	return o.admitSenderMessageRate(caller.Ref, m.ClientMutationID)
 }

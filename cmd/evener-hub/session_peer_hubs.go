@@ -435,9 +435,14 @@ func (o *sessionOperations) messageAcross(ctx context.Context, receiver appwire.
 	if !ok {
 		return none, appwire.Unavailable("no hub named " + receiver.SourceID + " is connected").NotAccepted(m.ClientMutationID)
 	}
-	fresh, err := o.admitSenderMessageRate(sender.Ref, m.ClientMutationID)
-	if err != nil {
-		return none, err
+	// A direct message is charged here, before it leaves this hub. A project
+	// delivery was charged once with its send.
+	fresh := false
+	if !m.ProjectDelivery {
+		var err error
+		if fresh, err = o.admitSenderMessageRate(sender.Ref, m.ClientMutationID); err != nil {
+			return none, err
+		}
 	}
 	m.Ref, m.From = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: receiver.ThreadID}.String(), &sender
 	response, err := hub.invoke(ctx, appwire.SessionOperationRequest{Message: &m})
