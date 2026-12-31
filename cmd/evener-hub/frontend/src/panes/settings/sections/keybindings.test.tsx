@@ -1975,7 +1975,13 @@ test.each([
     expect(within(key).queryByRole("option", { name: "+" })).toBeNull();
     await user.selectOptions(key, within(key).getByRole("option", { name: label }));
     expect(keysOf(captureBox())).toEqual(["Shift", label]);
-    await user.click(screen.getByRole("button", { name: "Save" }));
+    // Save disables every control in the capture while its write is in flight.
+    // Keep focus on the still-enabled capture surface, then click Save without
+    // focusing a control that disables itself; otherwise a rendering update
+    // between the click and the conflict render blurs the fieldset and cancels
+    // the capture before the rejection can render.
+    captureBox().focus();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     if (code === "Slash") {
       const message = await within(rowFor("Focus the composer")).findByRole("alert");
       expect(message.textContent).toContain("already runs");
