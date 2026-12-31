@@ -49,9 +49,18 @@ func checkIdleFiles(src, dst *os.File, source os.FileInfo) (os.FileInfo, error) 
 	return stage, nil
 }
 
+const idleProvenance = "com.apple.provenance"
+
 func prepareIdleMetadata(src, dst *os.File, source os.FileInfo) error {
 	if _, err := checkIdleFiles(src, dst, source); err != nil {
 		return err
+	}
+	attrs, err := idleAttributes(src, ErrIdleSourceMetadata)
+	if err != nil {
+		return err
+	}
+	if _, tagged := attrs[idleProvenance]; tagged {
+		return checkIdleAttributes(dst, attrs)
 	}
 	// Inherited access controls can become effective when the stage mode widens.
 	defer runtime.KeepAlive(dst)
@@ -60,10 +69,6 @@ func prepareIdleMetadata(src, dst *os.File, source os.FileInfo) error {
 		return err
 	} else if n != 0 {
 		return fmt.Errorf("idle archive inherited attributes: %w", errors.ErrUnsupported)
-	}
-	attrs, err := idleAttributes(src, ErrIdleSourceMetadata)
-	if err != nil {
-		return err
 	}
 	for name, value := range attrs {
 		if err := unix.Fsetxattr(fd, name, []byte(value), unix.XATTR_CREATE); err != nil {
@@ -80,6 +85,9 @@ func idleAttributes(f *os.File, refusal error) (map[string]string, error) {
 	fd := int(f.Fd())
 	var names [64 << 10]byte
 	n, err := unix.Flistxattr(fd, names[:])
+	if errors.Is(err, unix.ERANGE) {
+		return nil, fmt.Errorf("idle archive attribute names: %w", refusal)
+	}
 	if err != nil || n == 0 {
 		return nil, err
 	}
@@ -91,10 +99,13 @@ func idleAttributes(f *os.File, refusal error) (map[string]string, error) {
 			continue
 		}
 		key := string(name)
-		if !strings.HasPrefix(key, "user.") {
+		if !strings.HasPrefix(key, "user.") && !(runtime.GOOS == "darwin" && key == idleProvenance) {
 			return nil, fmt.Errorf("idle archive extended attributes: %w", refusal)
 		}
 		size, err := unix.Fgetxattr(fd, key, value[:])
+		if errors.Is(err, unix.ERANGE) {
+			return nil, fmt.Errorf("idle archive attribute size: %w", refusal)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -128,11 +139,18 @@ func verifyIdleMetadata(src, dst *os.File, source os.FileInfo) error {
 	if err != nil {
 		return err
 	}
+	if stage.Mode() != source.Mode() || !stage.ModTime().Equal(source.ModTime()) {
+		return errors.New("idle archive metadata mismatch")
+	}
+	return checkIdleAttributes(dst, want)
+}
+
+func checkIdleAttributes(dst *os.File, want map[string]string) error {
 	got, err := idleAttributes(dst, errors.ErrUnsupported)
 	if err != nil {
 		return err
 	}
-	if stage.Mode() != source.Mode() || !stage.ModTime().Equal(source.ModTime()) || !maps.Equal(got, want) {
+	if !maps.Equal(got, want) {
 		return errors.New("idle archive metadata mismatch")
 	}
 	return nil

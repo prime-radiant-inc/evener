@@ -200,11 +200,16 @@ flowchart LR
 ```
 
 The [metadata checks](../../agent/transcript/archive_metadata_unix.go) require
-distinct, single-link regular files with matching UID and GID. The stage must
-start without inherited attributes. Replacement copies and verifies permissions,
+distinct, single-link regular files with matching UID and GID. Ordinary stages
+start without inherited attributes. On macOS, compression and restore clone
+sources carrying `com.apple.provenance` from the open descriptor. The locked
+clone must match every attribute before truncation and again before publication.
+Replacement copies and verifies permissions,
 nanosecond mtime and `user.*` extended attributes (64 KiB each for the name list
 and aggregate values). Special modes, ACLs, other attributes and file flags
-except Linux `FS_EXTENT_FL` prevent replacement. Inode and ctime can change.
+except Linux `FS_EXTENT_FL` prevent replacement. Unsupported source policy
+defers only that history. Storage errors still slow the worker, including
+cleanup errors reported alongside a refusal. Inode and ctime can change.
 
 Before rename, failure leaves the original authoritative. After rename, a
 failed directory sync reports `fsatomic.ErrPublished`: the replacement is

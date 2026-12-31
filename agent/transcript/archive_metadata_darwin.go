@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -11,6 +12,29 @@ import (
 )
 
 func idleChangeTime(st *syscall.Stat_t) syscall.Timespec { return st.Ctimespec }
+
+// Only the filesystem can transfer Apple's protected provenance attribute.
+// Check access policy before cloning any content into the staging slot.
+func cloneIdleStage(src, dir *os.File, name string, source os.FileInfo) (bool, error) {
+	defer runtime.KeepAlive(src)
+	defer runtime.KeepAlive(dir)
+	fd := int(src.Fd())
+	if _, err := unix.Fgetxattr(fd, idleProvenance, nil); errors.Is(err, unix.ENOATTR) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	if source.Mode() != source.Mode().Perm() {
+		return false, ErrIdleSourceMetadata
+	}
+	if err := checkIdleFlags(fd, source.Sys().(*syscall.Stat_t), ErrIdleSourceMetadata); err != nil {
+		return false, err
+	}
+	if err := unix.Fclonefileat(fd, int(dir.Fd()), name, 0); err != nil {
+		return false, err
+	}
+	return true, nil
+}
 
 // The attribute operations must follow the open inode across rename. Go's
 // libSystem wrappers only expose the path-based variants.

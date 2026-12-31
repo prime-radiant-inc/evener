@@ -11,6 +11,10 @@ import (
 
 func idleChangeTime(st *syscall.Stat_t) syscall.Timespec { return st.Ctim }
 
+func cloneIdleStage(_, _ *os.File, _ string, _ os.FileInfo) (bool, error) {
+	return false, nil
+}
+
 func checkIdleFlags(fd int, _ *syscall.Stat_t, refusal error) error {
 	flags, err := unix.IoctlGetInt(fd, unix.FS_IOC_GETFLAGS)
 	if err != nil {
