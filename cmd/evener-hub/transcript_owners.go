@@ -4,7 +4,6 @@ package hub
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -56,7 +55,7 @@ func (o *transcriptOwners) refresh(ctx context.Context, past *hubcore.PastIndex,
 			_ = p.Close()
 			continue
 		}
-		handled, safe, err := o.inspectLaunch(p, protected, filepath.Dir(filepath.Dir(past.StateGlob())))
+		handled, safe, err := o.inspectLaunch(p, protected)
 		if err != nil || handled && !safe {
 			return false, ctx.Err()
 		}
@@ -89,7 +88,7 @@ func (o *transcriptOwners) refresh(ctx context.Context, past *hubcore.PastIndex,
 }
 
 // Unrecognized CLI launches still require a verified session reservation.
-func (o *transcriptOwners) inspectLaunch(p *daemonprocess.TranscriptProcess, protected map[string]bool, local string) (handled, safe bool, err error) {
+func (o *transcriptOwners) inspectLaunch(p *daemonprocess.TranscriptProcess, protected map[string]bool) (handled, safe bool, err error) {
 	err = p.InspectLaunch(func(argv []string) {
 		if len(argv) == 0 {
 			return
@@ -110,25 +109,16 @@ func (o *transcriptOwners) inspectLaunch(p *daemonprocess.TranscriptProcess, pro
 		case "launch-check", "acp-mcp-helper", "_code-worker":
 			handled, safe = true, true
 		case "hub":
-			handled = true
-			if len(argv) > 2 && argv[2] == "attach" {
-				safe = true
-				return
-			}
-			root, err := p.StateRoot()
-			safe = err == nil && separateTranscriptStore(root, local)
+			handled, safe = true, transcriptHubIndependent(argv[2:])
 		}
 	})
 	return handled, safe, err
 }
 
-func separateTranscriptStore(peer, local string) bool {
-	other, err := os.Stat(peer)
-	if err != nil || !other.IsDir() {
-		return false
-	}
-	here, err := os.Stat(local)
-	return err == nil && !os.SameFile(other, here)
+// Attach only proxies RPC. A serving hub can share our projects via state_glob
+// regardless of its state root, and its config can change after startup.
+func transcriptHubIndependent(args []string) bool {
+	return len(args) > 0 && args[0] == "attach"
 }
 
 // A fresh serve, including its clear successors, creates only newer sessions.

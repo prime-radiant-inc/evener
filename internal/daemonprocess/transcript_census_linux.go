@@ -194,12 +194,8 @@ func transcriptClassify(r io.ReaderAt, _ transcriptImageID) transcriptClass {
 	return transcriptGoClass(r)
 }
 
-func transcriptEnvironment(pid int) ([]byte, error) {
-	return transcriptLaunchData(transcriptProc(pid) + "/environ")
-}
-
-func transcriptLaunchData(path string) ([]byte, error) {
-	f, err := os.Open(path)
+func transcriptArguments(pid int) ([]string, error) {
+	f, err := os.Open(transcriptProc(pid) + "/cmdline")
 	if err != nil {
 		return nil, err
 	}
@@ -208,14 +204,6 @@ func transcriptLaunchData(path string) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil || len(data) == 0 || len(data) > limit || data[len(data)-1] != 0 {
 		return nil, errTranscriptVisibility
-	}
-	return data, nil
-}
-
-func transcriptArguments(pid int) ([]string, error) {
-	data, err := transcriptLaunchData(transcriptProc(pid) + "/cmdline")
-	if err != nil {
-		return nil, err
 	}
 	var argv []string
 	for arg := range bytes.SplitSeq(data[:len(data)-1], []byte{0}) {
