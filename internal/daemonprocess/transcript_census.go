@@ -15,6 +15,7 @@ import (
 )
 
 var errTranscriptVisibility = errors.New("incomplete transcript process evidence")
+var errProtectedProcess = errors.New("process outside normal transcript launches")
 
 // TranscriptProcess is an overestimate of one surviving runtime. Its caller
 // serializes inspection, exit checks and Close. It never stores arguments.
@@ -111,6 +112,9 @@ func (p *TranscriptProcess) probe(ctx context.Context, current transcriptImageID
 		return false, err
 	}
 	p.image, err = transcriptRunningID(p.pid)
+	if err == errProtectedProcess {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}

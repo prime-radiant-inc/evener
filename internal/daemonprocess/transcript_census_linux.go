@@ -86,7 +86,6 @@ func transcriptLocalUser(pid int) (bool, error) {
 	return transcriptLinuxUser(f, os.Geteuid())
 }
 
-// /proc/PID directory ownership changes when a process is nondumpable.
 // Read all four kernel UIDs instead of inferring a different user from stat.
 func transcriptLinuxUser(status io.Reader, uid int) (bool, error) {
 	s := bufio.NewScanner(status)
@@ -97,6 +96,11 @@ func transcriptLinuxUser(status io.Reader, uid int) (bool, error) {
 		fields := strings.Fields(s.Text())
 		if len(fields) != 5 {
 			break
+		}
+		// A normal Evener launch cannot run with root effective, saved
+		// and filesystem UIDs like a setuid-root mount helper.
+		if uid != 0 && fields[1] == strconv.Itoa(uid) && fields[2] == "0" && fields[3] == "0" && fields[4] == "0" {
+			return false, nil
 		}
 		matches := 0
 		for _, field := range fields[1:] {
@@ -121,7 +125,33 @@ type transcriptImageID struct{ dev, ino uint64 }
 func transcriptRunningID(pid int) (transcriptImageID, error) {
 	var st unix.Stat_t
 	err := unix.Stat(transcriptProc(pid)+"/exe", &st)
+	if (err == unix.EACCES || err == unix.EPERM) && transcriptProtectedProcess(pid) {
+		return transcriptImageID{}, errProtectedProcess
+	}
 	return transcriptImageID{st.Dev, st.Ino}, err
+}
+
+// Linux task_dump_owner assigns the exe link to the effective UID for
+// ordinary launches. Root ownership can also mean the thread leader has
+// lost its address space, so require a live mm after observing the link.
+// The caller brackets this observation with UID checks and a final pidfd poll.
+func transcriptProtectedProcess(pid int) bool {
+	var link unix.Stat_t
+	if os.Geteuid() == 0 || unix.Lstat(transcriptProc(pid)+"/exe", &link) != nil ||
+		link.Mode&unix.S_IFMT != unix.S_IFLNK || link.Uid != 0 {
+		return false
+	}
+	data, err := os.ReadFile(transcriptProc(pid) + "/statm")
+	if err != nil {
+		return false
+	}
+	size, _, ok := strings.Cut(string(data), " ")
+	pages, err := strconv.ParseUint(size, 10, 64)
+	if !ok || err != nil || pages == 0 {
+		return false
+	}
+	local, err := transcriptLocalUser(pid)
+	return err == nil && local
 }
 
 func transcriptOpenImage(pid int, id transcriptImageID) (*os.File, error) {

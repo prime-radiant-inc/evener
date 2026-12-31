@@ -29,6 +29,14 @@ the file itself. A busy or uncertain family stays plain. The worker verifies
 the staged archive against the original and keeps it only if it occupies fewer
 blocks after sync. A reader that already holds the old inode can finish its read.
 
+On Linux, older Evener processes sharing the store must run as ordinary,
+unprivileged programs without settings that hide their executable from the
+same user. A non-root hub excludes setuid helpers with root effective, saved
+and filesystem IDs. It can exclude a same-user process denied executable access only
+when the kernel reports a root-owned `exe` link, a live address space and
+matching user IDs. Ambiguous evidence defers compression. The hub retries
+automatically and keeps protecting older writers until they exit.
+
 ## Version 1 encoding
 
 All integer fields are little-endian. `N` is the frame count.
