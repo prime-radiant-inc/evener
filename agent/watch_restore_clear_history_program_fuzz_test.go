@@ -410,7 +410,7 @@ func wrcExerciseClearAndDurability(t *testing.T, r *wrcReader) {
 	// Store-closed reads are an explicit error contract rather than an implicit
 	// empty watch registry. This manager owns only a test temp directory.
 	errorJM := wrcNewJM(t)
-	if err := errorJM.store.Close(); err != nil {
+	if err := errorJM.closeStoreOnly(); err != nil {
 		t.Fatalf("close error store: %v", err)
 	}
 	if err := errorJM.restoreWatchSendPending(); err == nil {

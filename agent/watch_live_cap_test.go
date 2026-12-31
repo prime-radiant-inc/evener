@@ -39,9 +39,7 @@ func seedLiveWatches(t *testing.T, jm *jobManager, count int) {
 }
 
 func liveWatchCount(jm *jobManager) int {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	return len(jm.watches)
+	return jm.watchCount()
 }
 
 func callerEventWatch() watch.Request {

@@ -50,9 +50,8 @@ func newCoalesceHarness(t *testing.T) *coalesceHarness {
 		t.Fatalf("createShell: %v", err)
 	}
 	h.jobID = rec.JobID
-	jm.mu.Lock()
-	h.output = jm.running[rec.JobID].output
-	jm.mu.Unlock()
+	run, _, _ := jm.recordForRead(rec.JobID)
+	h.output = run.output
 
 	res, err := jm.configureWatch(watch.Request{Target: rec.JobID, ProgressIntervalMS: watch.MinProgressIntervalMS})
 	if err != nil {
@@ -378,10 +377,8 @@ func TestW2Conc_FireProgressTickClearRace(t *testing.T) {
 		if jm.fireProgressTick(key, cfg) {
 			t.Fatal("a tick fired for a cleared watch")
 		}
-		jm.mu.Lock()
-		_, installed := jm.watches[key]
-		jm.mu.Unlock()
-		if installed {
+		observed, _ := jm.observeWatchByID(res.WatchID)
+		if observed != nil {
 			t.Fatal("a racing tick reinstalled the cleared watch")
 		}
 	}
@@ -452,10 +449,8 @@ func TestW2Conc_FireProgressTickCountsDeliveryAndStaysInstalled(t *testing.T) {
 	if len(notified) != 1 {
 		t.Fatalf("notifications = %+v, want the one progress tick", notified)
 	}
-	jm.mu.Lock()
-	_, stillInstalled := jm.watches[key]
-	jm.mu.Unlock()
-	if !stillInstalled {
+	observed, _ := jm.observeWatchByID(cfg.watchID)
+	if observed == nil {
 		t.Fatal("a periodic tick cleared the watch")
 	}
 }
