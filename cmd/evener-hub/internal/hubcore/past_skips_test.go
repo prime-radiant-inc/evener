@@ -317,3 +317,77 @@ func TestPastIndex_UnlistableProjectDoesNotCoverTheTree(t *testing.T) {
 		t.Fatalf("index holds %d entries (want only the readable project's session), so the unreadable project was not the reason coverage is false", len(all))
 	}
 }
+
+// Deterministically invalid session metas (bad session id, symlink, malformed
+// JSON) are skipped and reported, and SessionTreeStamp already folds each
+// entry's name, mode, size, mtime, inode, and ctime. Leaving coverage true
+// lets an idle sweep stay quiet until disk changes.
+func TestPastIndex_DeterministicInvalidMetasKeepTreeCovered(t *testing.T) {
+	root := t.TempDir()
+	projects := filepath.Join(root, "projects")
+	proj := hubtest.ProjectDir(t, projects, "alpha")
+	validID := hubtest.SessionID(t)
+	writeMeta(t, proj, schema.SessionMeta{ID: validID, UpdatedAt: time.Now()})
+
+	sessionsDir := schema.SessionsDir(proj)
+	badIDPath := filepath.Join(sessionsDir, "not-a-session-id.meta.json")
+	if err := os.WriteFile(badIDPath, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlinkID := hubtest.SessionID(t)
+	target := filepath.Join(root, "target.meta.json")
+	if err := os.WriteFile(target, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlinkPath := filepath.Join(sessionsDir, symlinkID+".meta.json")
+	if err := os.Symlink(target, symlinkPath); err != nil {
+		t.Fatal(err)
+	}
+	corruptID := hubtest.SessionID(t)
+	corruptPath := filepath.Join(sessionsDir, corruptID+".meta.json")
+	if err := os.WriteFile(corruptPath, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(projects, "*")))
+	out := captureSkipReport(t, func() {
+		if _, err := idx.Rebuild(); err != nil {
+			t.Fatalf("Rebuild: %v", err)
+		}
+	})
+	if !idx.RebuildCoveredTree() {
+		t.Fatal("deterministic invalid metas forced coverage false")
+	}
+	for _, path := range []string{badIDPath, symlinkPath, corruptPath} {
+		if !strings.Contains(out, path) {
+			t.Fatalf("skip report omitted %s:\n%s", path, out)
+		}
+	}
+	if all := idx.All(); len(all) != 1 || all[0].Row().ID != validID {
+		t.Fatalf("index holds %d entries, want only the valid session", len(all))
+	}
+}
+
+// A non-deterministic decode error on an eligible regular meta keeps coverage
+// false so the sweep retries on the next tick.
+func TestPastIndex_TransientMetaDecodeErrorLeavesTreeUncovered(t *testing.T) {
+	root := t.TempDir()
+	projects := filepath.Join(root, "projects")
+	proj := hubtest.ProjectDir(t, projects, "alpha")
+	id := hubtest.SessionID(t)
+	writeMeta(t, proj, schema.SessionMeta{ID: id, UpdatedAt: time.Now()})
+
+	prev := loadSessionMetaForRebuild
+	loadSessionMetaForRebuild = func(string, string) (schema.SessionMeta, error) {
+		return schema.SessionMeta{}, os.ErrDeadlineExceeded
+	}
+	t.Cleanup(func() { loadSessionMetaForRebuild = prev })
+
+	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(projects, "*")))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	if idx.RebuildCoveredTree() {
+		t.Fatal("transient decode failure reported the tree covered")
+	}
+}

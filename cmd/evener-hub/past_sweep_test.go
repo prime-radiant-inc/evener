@@ -422,3 +422,50 @@ func TestSweepRefreshesMessagesWhileTheFirstRebuildPublishes(t *testing.T) {
 	cancel()
 	testwait.Receive(t, "the sweep to stop", done)
 }
+
+func TestSweepStaysQuietWithDeterministicBadMetaAndRebuildsOnFix(t *testing.T) {
+	f := newSweepFixture(t)
+	sessionsDir := schema.SessionsDir(f.stateDir)
+	badID := hubtest.SessionID(t)
+	badPath := filepath.Join(sessionsDir, badID+".meta.json")
+	if err := os.WriteFile(badPath, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlinkID := hubtest.SessionID(t)
+	symlinkPath := filepath.Join(sessionsDir, symlinkID+".meta.json")
+	if err := os.Symlink(filepath.Join(t.TempDir(), "missing.meta.json"), symlinkPath); err != nil {
+		t.Fatal(err)
+	}
+
+	sweep := newHubPastSweep(f.past, f.search)
+	ctx := context.Background()
+	sweep.sweepRebuild(ctx)
+	if !f.past.RebuildCoveredTree() {
+		t.Fatal("deterministic invalid/symlink metas kept coverage false")
+	}
+
+	before := sweep.rebuildCount()
+	sweep.sweepRebuild(ctx)
+	sweep.sweepRebuild(ctx)
+	if got := sweep.rebuildCount() - before; got != 0 {
+		t.Fatalf("idle sweeps with unchanged bad meta ran %d rebuilds, want 0", got)
+	}
+
+	// Replacing the corrupt meta moves SessionTreeStamp and triggers a rebuild.
+	if err := os.Remove(badPath); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := schema.SaveSessionMeta(f.stateDir, schema.SessionMeta{
+		ID: badID, CreatedAt: now, UpdatedAt: now, Name: "Recovered meta",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sweep.sweepRebuild(ctx)
+	if got := sweep.rebuildCount() - before; got != 1 {
+		t.Fatalf("fixed meta ran %d rebuilds, want 1", got)
+	}
+	if entry, ok := f.past.Lookup(badID); !ok || entry.Row().Name != "Recovered meta" {
+		t.Fatalf("recovered meta not indexed: found=%v name=%q", ok, entry.Row().Name)
+	}
+}

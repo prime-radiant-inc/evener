@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"html"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/transcript"
@@ -104,9 +106,15 @@ type MessageSearch struct {
 	// Nil keeps the refresher skipping such sessions silently, the way one
 	// unwired (a test) still indexes through a healthy sidecar.
 	askRepair func(transcriptPath, refusedBuild string)
+	// now returns the current wall time for retry backoff.
+	now func() time.Time
 	// writeMu keeps a Refresh and a Forget from interleaving their writes to
 	// one session.
 	writeMu sync.Mutex
+	// retries backs off persistently failing or rebuild-refused transcripts
+	// while neither the transcript stamp nor its sidecar CURRENT pointer moves.
+	// Guarded by writeMu.
+	retries map[string]messageSearchRetry
 	// forgetGen counts, per session, how many times Forget has removed it.
 	// A Refresh reads a transcript before it writes what it found, and a
 	// deletion's Forget can run on another goroutine in between: Refresh
@@ -190,6 +198,113 @@ type transcriptItems struct {
 	replace  bool
 }
 
+const (
+	messageSearchBackoffInitial = 5 * time.Minute
+	messageSearchBackoffMax     = time.Hour
+)
+
+type sidecarDirStamp struct {
+	currentExists bool
+	size          int64
+	modTimeNS     int64
+	fileID        string
+	changeID      string
+}
+
+type messageSearchRetry struct {
+	stamp        TranscriptStamp
+	sidecarStamp sidecarDirStamp
+	failures     int
+	nextRetry    time.Time
+}
+
+func statSidecarDirStamp(transcriptPath string) sidecarDirStamp {
+	currentPath := filepath.Join(transcriptindex.DirFor(transcriptPath), "CURRENT")
+	info, err := os.Stat(currentPath)
+	if err != nil {
+		return sidecarDirStamp{}
+	}
+	return sidecarDirStamp{
+		currentExists: true,
+		size:          info.Size(),
+		modTimeNS:     info.ModTime().UnixNano(),
+		fileID:        apptranscript.FileIdentity(info),
+		changeID:      apptranscript.FileChangeIdentity(info),
+	}
+}
+
+func messageSearchBackoff(exponent int) time.Duration {
+	if exponent <= 0 {
+		return messageSearchBackoffInitial
+	}
+	delay := messageSearchBackoffInitial
+	for range exponent {
+		if delay >= messageSearchBackoffMax/2 {
+			return messageSearchBackoffMax
+		}
+		delay *= 2
+	}
+	return delay
+}
+
+func (x *MessageSearch) currentTime() time.Time {
+	if x.now != nil {
+		return x.now()
+	}
+	return time.Now()
+}
+
+func (x *MessageSearch) retryDeferred(sessionID, transcriptPath string, stamp TranscriptStamp, now time.Time) (sidecarDirStamp, bool) {
+	x.writeMu.Lock()
+	retry, ok := x.retries[sessionID]
+	x.writeMu.Unlock()
+	if !ok {
+		return sidecarDirStamp{}, false
+	}
+	currentSidecar := statSidecarDirStamp(transcriptPath)
+	if retry.stamp != stamp || retry.sidecarStamp != currentSidecar {
+		x.writeMu.Lock()
+		delete(x.retries, sessionID)
+		x.writeMu.Unlock()
+		return currentSidecar, false
+	}
+	return currentSidecar, !retry.nextRetry.IsZero() && now.Before(retry.nextRetry)
+}
+
+func (x *MessageSearch) recordRetry(sessionID string, stamp TranscriptStamp, sidecar sidecarDirStamp, immediateFirstRetry bool) {
+	now := x.currentTime()
+	x.writeMu.Lock()
+	defer x.writeMu.Unlock()
+	if x.retries == nil {
+		x.retries = map[string]messageSearchRetry{}
+	}
+	prev := x.retries[sessionID]
+	if prev.stamp != stamp || prev.sidecarStamp != sidecar {
+		prev = messageSearchRetry{}
+	}
+	failures := prev.failures + 1
+	var nextRetry time.Time
+	if immediateFirstRetry {
+		if failures >= 2 {
+			nextRetry = now.Add(messageSearchBackoff(failures - 2))
+		}
+	} else {
+		nextRetry = now.Add(messageSearchBackoff(failures - 1))
+	}
+	x.retries[sessionID] = messageSearchRetry{
+		stamp:        stamp,
+		sidecarStamp: sidecar,
+		failures:     failures,
+		nextRetry:    nextRetry,
+	}
+}
+
+func (x *MessageSearch) clearRetry(sessionID string) {
+	x.writeMu.Lock()
+	delete(x.retries, sessionID)
+	x.writeMu.Unlock()
+}
+
 // OpenMessageSearch opens the message-text search index at path, creating it
 // when it is missing and rebuilding it empty when it holds another schema
 // version.
@@ -202,7 +317,13 @@ func OpenMessageSearch(path string) (*MessageSearch, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	return &MessageSearch{db: db, read: readTranscriptItems, forgetGen: map[string]int64{}}, nil
+	return &MessageSearch{
+		db:        db,
+		read:      readTranscriptItems,
+		now:       time.Now,
+		forgetGen: map[string]int64{},
+		retries:   map[string]messageSearchRetry{},
+	}, nil
 }
 
 // migrateMessageSearch leaves a current index alone and replaces anything
@@ -274,6 +395,11 @@ func (x *MessageSearch) Refresh(ctx context.Context, sessions []MessageSearchSes
 		}
 		held, known := indexed[session.ID]
 		if known && held.stamp == stamp {
+			x.clearRetry(session.ID)
+			continue
+		}
+		preSidecar, deferred := x.retryDeferred(session.ID, session.TranscriptPath, stamp, x.currentTime())
+		if deferred {
 			continue
 		}
 		var since *appwire.SnapshotIdentity
@@ -284,6 +410,11 @@ func (x *MessageSearch) Refresh(ctx context.Context, sessions []MessageSearchSes
 		// this against the generation at write time, so a Forget that lands
 		// during the read (a concurrent deletion) is never undone below.
 		sinceGen := x.forgetGeneration(session.ID)
+		// Snapshot CURRENT before reading or asking for repair so a synchronous
+		// repair during askRepair still makes the next cycle see the change.
+		if preSidecar == (sidecarDirStamp{}) {
+			preSidecar = statSidecarDirStamp(session.TranscriptPath)
+		}
 		read, err := x.read(session.TranscriptPath, since)
 		if err != nil {
 			switch {
@@ -308,7 +439,8 @@ func (x *MessageSearch) Refresh(ctx context.Context, sessions []MessageSearchSes
 				// carries the refused build's own name, the identity the
 				// armed repair revalidates against: an ask that lands after
 				// another repair already committed must not rebuild the
-				// healthy sidecar again.
+				// healthy sidecar again. Back off repeated refusals while
+				// both transcript and sidecar CURRENT stay unchanged.
 				if x.askRepair != nil {
 					var refusal *transcriptindex.RebuildRequiredError
 					errors.As(err, &refusal)
@@ -318,6 +450,7 @@ func (x *MessageSearch) Refresh(ctx context.Context, sessions []MessageSearchSes
 					}
 					x.askRepair(session.TranscriptPath, refused)
 				}
+				x.recordRetry(session.ID, stamp, preSidecar, false)
 				continue
 			case errors.Is(err, transcriptindex.ErrLockBusy):
 				// Contention the refusing read must not wait on: skip
@@ -326,7 +459,10 @@ func (x *MessageSearch) Refresh(ctx context.Context, sessions []MessageSearchSes
 			default:
 				failures = append(failures, MessageSearchFailure{SessionID: session.ID, Err: err})
 				if known || errors.Is(err, transcript.ErrArchiveRead) {
-					// Advancing the stamp would suppress retries until the file changes.
+					// Advancing the stamp would suppress retries until the file
+					// changes; allow one immediate retry, then back off while
+					// transcript and sidecar remain unchanged.
+					x.recordRetry(session.ID, stamp, preSidecar, true)
 					continue
 				}
 				read = transcriptItems{replace: true}
@@ -335,6 +471,7 @@ func (x *MessageSearch) Refresh(ctx context.Context, sessions []MessageSearchSes
 		if err := x.apply(ctx, session, stamp, read, sinceGen); err != nil {
 			return failures, err
 		}
+		x.clearRetry(session.ID)
 	}
 	for sessionID := range indexed {
 		if !listed[sessionID] {
@@ -609,6 +746,7 @@ func (x *MessageSearch) Forget(ctx context.Context, sessionID string) error {
 		return fmt.Errorf("forget session %s: %w", sessionID, err)
 	}
 	x.forgetGen[sessionID]++
+	delete(x.retries, sessionID)
 	return nil
 }
 

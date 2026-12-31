@@ -1620,7 +1620,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	// The notices read the same answers evener/auth/list and evener/plugin/list
 	// give, through the controllers those methods use (S11).
 	notices := &hubNotices{
-		auth:        func() (appwire.AuthListResponse, error) { return authController.List(appwire.EmptyParams{}) },
+		auth:        authController.SignInStatuses,
 		plugins:     pluginsController.NoticePlugins,
 		pluginStamp: pluginsController.RegistryStamp,
 		sources:     sources,
