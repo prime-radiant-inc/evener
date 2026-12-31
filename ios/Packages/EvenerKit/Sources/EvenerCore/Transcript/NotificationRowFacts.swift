@@ -29,6 +29,13 @@ public struct NotificationRowFacts: Equatable, Sendable {
     public var isNotice: Bool
     private let notification: SteeringNotification
 
+    /// The row's name for a sender this conversation cannot open: its name,
+    /// then the hub that sent it when the frame names one. A sender the row
+    /// opens is named alone; the opened conversation says where it is.
+    public var nameWithSendingHub: String? {
+        [name, notification.fromHub].compactMap { $0 }.joined(separator: " · ").nonEmpty
+    }
+
     /// How much of a matched line before the match leads into it.
     static let matchLeadIn = 24
     /// How many UTF-8 bytes of a notification's delivered output Find reads.

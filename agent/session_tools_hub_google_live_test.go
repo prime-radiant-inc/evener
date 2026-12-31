@@ -109,7 +109,7 @@ func TestLiveGeminiManagerToolSchemas(t *testing.T) {
 
 	t.Run("hub_only/delegate_send", func(t *testing.T) {
 		t.Parallel()
-		td := hubtool.SendDefinition(tool.DefDelegateSendNamed(tool.DefaultResultToolName), false)
+		td := hubtool.SendDefinition(tool.DefDelegateSendNamed(tool.DefaultResultToolName), false, false)
 		if err := send(t, []llm.ToolDefinition{td}); err != nil {
 			t.Errorf("hub-only delegate_send rejected by %s: %v", targetRef, err)
 		}

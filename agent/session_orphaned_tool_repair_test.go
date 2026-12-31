@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/model/replay"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -170,6 +171,52 @@ func TestExpandHistoryProjectsToolResultBeforeInterleavedSteering(t *testing.T) 
 	}
 	if messages[2].Text() != "commit them" {
 		t.Fatalf("projected steering = %q, want commit them", messages[2].Text())
+	}
+}
+
+// Repairing an orphaned tool call retries a pending caller watch send: the
+// restored frame reaches its receiver once, and repairing again later does not
+// deliver it again.
+func TestRepairOrphanedToolResultsRetriesPendingCallerWatchSend(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	jm := s.jobManager
+	const watchedJobID = "job_caller_watch"
+	appendForwardedChildCallerWatchSend(t, jm, s.ID(), watchedJobID)
+	if err := jm.restoreWatchSendPending(); err != nil {
+		t.Fatalf("restore pending watch send: %v", err)
+	}
+	seedOrphanedToolCallHistory(t, s)
+
+	if repaired := s.repairOrphanedToolResults(context.Background(), "test"); repaired != 1 {
+		t.Fatalf("repairs = %d, want 1 for the seeded orphaned tool call", repaired)
+	}
+	var delivered []ExternalNotification
+	drainDelivered := func() {
+		t.Helper()
+		s.DrainExternalNotifications(func(n ExternalNotification) error {
+			delivered = append(delivered, n)
+			return nil
+		})
+	}
+	drainDelivered()
+	if len(delivered) != 1 {
+		t.Fatalf("delivered notifications = %d, want the one pending caller watch send", len(delivered))
+	}
+	if delivered[0].Kind != events.SteeringKindNotification || delivered[0].JobID != watchedJobID || !strings.Contains(delivered[0].Text, "delivery_restore_pending") {
+		t.Fatalf("delivered = %+v, want the restored caller watch frame for %q", delivered[0], watchedJobID)
+	}
+	if pending := loadWatchSendRecord(t, jm).Pending; len(pending) != 0 {
+		t.Fatalf("pending watch sends after delivery = %+v, want none", pending)
+	}
+
+	seedOrphanedToolCallHistory(t, s)
+	if repaired := s.repairOrphanedToolResults(context.Background(), "test"); repaired != 1 {
+		t.Fatalf("repeated repairs = %d, want 1", repaired)
+	}
+	drainDelivered()
+	if len(delivered) != 1 {
+		t.Fatalf("delivered notifications after repeated repair = %d, want no duplicate", len(delivered))
 	}
 }
 

@@ -231,7 +231,7 @@ func (s *Session) composeHubSendTool() {
 		registered.Definition = tool.DefDelegateSendNamed(s.resultToolName())
 	}
 	ordinary := s.hubOrdinaryAvailable(send)
-	registered.Definition = hubtool.SendDefinition(registered.Definition, ordinary)
+	registered.Definition = hubtool.SendDefinition(registered.Definition, ordinary, s.peerMessagingEnabled())
 	registered.Schema = nil
 	registered.Execute = nil
 	registered.UnmarshalArgs = hubtool.UnmarshalQuestionArguments
@@ -239,6 +239,11 @@ func (s *Session) composeHubSendTool() {
 	registered.Exec = func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 		to, _ := args["to"].(string)
 		if _, err := appwire.ParseRef(to); err == nil {
+			// A peer ref with no Manager input field is a message to that
+			// session; with one, it is input the hub applies for the Manager.
+			if !hubtool.HasManagerInput(args) && s.addressesPeer(to) {
+				return s.sendToPeer(ctx, args)
+			}
 			return s.invokeHubInput(ctx, args)
 		}
 		if !ordinary || strings.Contains(to, ":") {

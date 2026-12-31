@@ -17,6 +17,9 @@ type ServerConfig struct {
 	// HubName is what a hub calls itself, reported in ServerInfo. Empty
 	// leaves it absent.
 	HubName string
+	// HubID identifies the hub among hubs, reported in ServerInfo so a client
+	// can tell which hub it is speaking to. Empty leaves it absent.
+	HubID string
 	// OS, Arch and Roots describe the serving machine, reported in
 	// ServerInfo so a client can show the hub's own machine's system and
 	// project roots beside the hosts it reaches over SSH. Empty OS/Arch and a

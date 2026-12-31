@@ -33,11 +33,12 @@ const (
 // archiveTestSource returns deterministic printable bytes with a long period
 // so frame boundaries, digests and table entries all see distinct content.
 func archiveTestSource(size int) []byte {
-	src := make([]byte, size)
-	for i := range src {
-		src[i] = byte(32 + (i*131+(i>>4)*17)%95)
+	// Both i and i>>4 advance by a multiple of 95 every 16*95 bytes.
+	var period [16 * 95]byte
+	for i := range period {
+		period[i] = byte(32 + (i*131+(i>>4)*17)%95)
 	}
-	return src
+	return bytes.Repeat(period[:], (size+len(period)-1)/len(period))[:size]
 }
 
 func rehashTestHeader(data []byte) {

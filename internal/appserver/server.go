@@ -405,6 +405,7 @@ func (s *Server) initialize(_ context.Context, params appwire.InitializeParams) 
 			Arch:         s.cfg.Arch,
 			Roots:        append([]string(nil), s.cfg.Roots...),
 			HubName:      s.cfg.HubName,
+			HubID:        s.cfg.HubID,
 		},
 		ProtocolVersion: appwire.ProtocolVersion,
 		SourceID:        s.cfg.SourceID,

@@ -387,7 +387,10 @@ func (o *sessionOperations) answerHub(ctx context.Context, source string, reques
 			Name:    truncateNavigationRunes(m.From.Name, peerNameMaxRunes),
 			Project: truncateNavigationRunes(m.From.Project, peerNameMaxRunes),
 		}
-		receipt, err := o.deliverMessage(ctx, sender, m)
+		// The name the daemon shows beside the sender is this hub's own for the
+		// hub that placed the request, never one the sending hub chose.
+		fromHub := truncateNavigationRunes(o.sendingHubName(ctx, source), peerNameMaxRunes)
+		receipt, err := o.deliverMessage(ctx, sender, fromHub, m)
 		if err != nil {
 			return appwire.SessionOperationResponse{}, err
 		}
@@ -396,6 +399,16 @@ func (o *sessionOperations) answerHub(ctx context.Context, source string, reques
 		return appwire.SessionOperationResponse{}, appwire.InvalidRequest("a connected hub answers only session listings, messages and project rosters")
 	}
 	return response, nil
+}
+
+// sendingHubName is what the answering hub calls the hub that placed a bridged
+// request: a configured host by its configured name, and a hub that dialed this
+// one by the name it identified itself with.
+func (o *sessionOperations) sendingHubName(ctx context.Context, source string) string {
+	if o.isConfiguredHostName(source) {
+		return source
+	}
+	return appserver.SessionToolsPeerName(ctx)
 }
 
 // requalifyRef moves a ref from one source's namespace to another's.

@@ -358,7 +358,9 @@ struct NotificationRow: View {
                 FoldedNotice(caption: words.event, folded: folded, isOpen: isOpen, toggle: toggle)
             } else {
                 DestinationRow(
-                    kind: kind, event: words.event, name: facts.name, signal: words.signal, standsAlone: true,
+                    kind: kind, event: words.event,
+                    name: destination == nil ? facts.nameWithSendingHub : facts.name,
+                    signal: words.signal, standsAlone: true,
                     identifier: identifier(kind), go: destination?.go
                 ) {
                     // The sender's conversation need not show what it sent, so

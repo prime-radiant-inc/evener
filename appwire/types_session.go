@@ -665,6 +665,10 @@ type ServerInfo struct {
 	// HubName is the name a hub gives itself, for a client to show. Absent
 	// when it has none.
 	HubName string `json:"hubName,omitempty"`
+	// HubID identifies the serving hub among hubs, so a client can tell a
+	// sender on that hub from one it reaches through another. Absent when the
+	// server is not a hub.
+	HubID string `json:"hubId,omitempty"`
 }
 
 type FeatureSet struct {
