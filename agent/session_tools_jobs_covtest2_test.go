@@ -682,109 +682,50 @@ func TestCovDecodeDelegateArgs2(t *testing.T) {
 func TestCovConsumeTerminalJobNotification(t *testing.T) {
 	t.Parallel()
 	t.Run("guards", func(t *testing.T) {
-		var calls []string
-		jm := &jobManager{
-			sessionID:   "jm_session",
-			appendEvent: func(jobstore.Event) error { calls = append(calls, "append"); return nil },
-			consume:     func(string) { calls = append(calls, "consume") },
-			forward:     func(jobstore.Event) error { calls = append(calls, "forward"); return nil },
-		}
-		jm.parentJobID = "job_parent"
-		// nil jm — no-op.
-		var nilJM *jobManager
-		if markErr, forwardErr := nilJM.consumeTerminalJobNotification("my_session", &jobstore.JobRecord{TerminalGen: "gen_1"}); markErr != nil || forwardErr != nil {
-			t.Fatalf("nil manager = (%v, %v), want no errors", markErr, forwardErr)
-		}
-		// nil rec — no-op.
-		if markErr, forwardErr := jm.consumeTerminalJobNotification("my_session", nil); markErr != nil || forwardErr != nil {
-			t.Fatalf("nil record = (%v, %v), want no errors", markErr, forwardErr)
-		}
-		// Empty TerminalGen — no-op.
-		if markErr, forwardErr := jm.consumeTerminalJobNotification("my_session", &jobstore.JobRecord{TerminalGen: ""}); markErr != nil || forwardErr != nil {
-			t.Fatalf("empty TerminalGen = (%v, %v), want no errors", markErr, forwardErr)
-		}
-		// Non-terminal status — no-op.
-		if markErr, forwardErr := jm.consumeTerminalJobNotification("my_session", &jobstore.JobRecord{
-			TerminalGen: "gen_1",
-			Status:      jobstore.StatusRunning,
-		}); markErr != nil || forwardErr != nil {
-			t.Fatalf("non-terminal status = (%v, %v), want no errors", markErr, forwardErr)
-		}
-		// NotifyState != NotifyPending/NotifyNotArmed — no-op.
-		if markErr, forwardErr := jm.consumeTerminalJobNotification("my_session", &jobstore.JobRecord{
-			TerminalGen: "gen_1",
-			Status:      jobstore.StatusCompleted,
-			NotifyState: jobstore.NotifyDelivered,
-		}); markErr != nil || forwardErr != nil {
-			t.Fatalf("delivered state = (%v, %v), want no errors", markErr, forwardErr)
-		}
-		// Different owner session — no-op.
-		if markErr, forwardErr := jm.consumeTerminalJobNotification("my_session", &jobstore.JobRecord{
-			TerminalGen:    "gen_1",
-			Status:         jobstore.StatusCompleted,
-			NotifyState:    jobstore.NotifyPending,
-			OwnerSessionID: "other_session",
-		}); markErr != nil || forwardErr != nil {
-			t.Fatalf("different owner = (%v, %v), want no errors", markErr, forwardErr)
-		}
-		// Empty owner falls back to the manager's session — no-op for another reader.
-		if markErr, forwardErr := jm.consumeTerminalJobNotification("my_session", &jobstore.JobRecord{
-			TerminalGen: "gen_1",
-			Status:      jobstore.StatusCompleted,
-			NotifyState: jobstore.NotifyPending,
-		}); markErr != nil || forwardErr != nil {
-			t.Fatalf("fallback owner mismatch = (%v, %v), want no errors", markErr, forwardErr)
-		}
-		if len(calls) != 0 {
-			t.Fatalf("guard cases touched manager state: %v", calls)
-		}
-	})
-
-	t.Run("consumes pending generation durably", func(t *testing.T) {
-		// An owner read consumes the pending generation durably and clears its wake.
 		jm := newTestJM(t)
-		jobID := "job_" + jm.sessionID + "_consume"
-		seedOwnedDurablePending(t, jm, jobID, jobstore.JobShell)
-		rec := loadShellRecord(t, jm, jobID)
-		wantGen := rec.TerminalGen
-		var consumedID string
-		jm.consume = func(id string) { consumedID = id }
-		markErr, forwardErr := jm.consumeTerminalJobNotification(jm.sessionID, rec)
-		if markErr != nil || forwardErr != nil {
-			t.Fatalf("consume = (%v, %v), want no errors", markErr, forwardErr)
+		jm.parentJobID = "job_parent"
+		jm.consume = func(id string) { t.Fatalf("unexpected wake removal for %s", id) }
+		jm.forward = func(ev jobstore.Event) error {
+			t.Fatalf("unexpected forward: %+v", ev)
+			return nil
 		}
-		if rec.NotifyState != jobstore.NotifyConsumed || consumedID != jobID {
-			t.Fatalf("consumed state/callback = (%q, %q), want (%q, %q)", rec.NotifyState, consumedID, jobstore.NotifyConsumed, jobID)
-		}
-		if durable := loadShellRecord(t, jm, jobID); durable.NotifyState != jobstore.NotifyConsumed {
-			t.Fatalf("durable notify state = %q, want consumed", durable.NotifyState)
-		}
-		evs, err := jm.store.LoadEvents()
-		if err != nil {
-			t.Fatalf("load events: %v", err)
-		}
-		consumed := 0
-		for _, ev := range evs {
-			if ev.Kind == jobstore.EventJobNotificationConsumed && ev.JobID == jobID {
-				consumed++
-				if !ev.TS.Equal(jm.now()) || ev.TerminalGen != wantGen {
-					t.Fatalf("consumed event = %+v, want manager clock and terminal generation", ev)
-				}
+		check := func(manager *jobManager, reader string, rec *jobstore.JobRecord) {
+			t.Helper()
+			markErr, forwardErr := manager.consumeTerminalJobNotification(reader, rec)
+			if markErr != nil || forwardErr != nil {
+				t.Fatalf("guard returned (%v, %v) for %+v", markErr, forwardErr, rec)
+			}
+			if rec != nil && rec.NotifyState == jobstore.NotifyConsumed {
+				t.Fatalf("guard consumed %+v", rec)
 			}
 		}
-		if consumed != 1 {
-			t.Fatalf("durable consumed events = %d, want 1", consumed)
+		// Each rejection must still hold when all the other checks pass.
+		pending := jobstore.JobRecord{JobID: "job_X", TerminalGen: "gen_1", Status: jobstore.StatusCompleted, NotifyState: jobstore.NotifyPending}
+		check(nil, jm.sessionID, &pending)
+		check(jm, jm.sessionID, nil)
+		missingGen := pending
+		missingGen.TerminalGen = ""
+		check(jm, jm.sessionID, &missingGen)
+		running := pending
+		running.Status = jobstore.StatusRunning
+		running.NotifyState = jobstore.NotifyNotArmed
+		check(jm, jm.sessionID, &running)
+		delivered := pending
+		delivered.NotifyState = jobstore.NotifyDelivered
+		check(jm, jm.sessionID, &delivered)
+		other := pending
+		other.OwnerSessionID = "other_session"
+		check(jm, jm.sessionID, &other)
+		check(jm, "other_session", &pending)
+		if evs, err := jm.store.LoadEvents(); err != nil || len(evs) != 0 {
+			t.Fatalf("guard journal = %+v, %v; want empty", evs, err)
 		}
 	})
 
-	t.Run("settles not armed record under fallback owner", func(t *testing.T) {
-		jm := newTestJM(t)
-		appendPendingJobNotificationRecord(t, jm, jm.sessionID)
-		rec := loadShellRecord(t, jm, "job_X")
+	checkConsumed := func(t *testing.T, jm *jobManager, rec *jobstore.JobRecord) {
+		t.Helper()
 		jobID := rec.JobID
 		wantGen := rec.TerminalGen
-		rec.NotifyState = jobstore.NotifyNotArmed
-		rec.OwnerSessionID = ""
 		var consumedID string
 		jm.consume = func(id string) { consumedID = id }
 		markErr, forwardErr := jm.consumeTerminalJobNotification(jm.sessionID, rec)
@@ -814,6 +755,23 @@ func TestCovConsumeTerminalJobNotification(t *testing.T) {
 		if consumed != 1 {
 			t.Fatalf("durable consumed events = %d, want 1", consumed)
 		}
+	}
+
+	t.Run("consumes pending generation durably", func(t *testing.T) {
+		jm := newTestJM(t)
+		jobID := "job_" + jm.sessionID + "_consume"
+		seedOwnedDurablePending(t, jm, jobID, jobstore.JobShell)
+		checkConsumed(t, jm, loadShellRecord(t, jm, jobID))
+	})
+
+	t.Run("settles not armed record under fallback owner", func(t *testing.T) {
+		jm := newTestJM(t)
+		journalJobRecord(t, jm, "job_X", "", "", jobstore.StatusCompleted, "", "gen_1")
+		rec := loadShellRecord(t, jm, "job_X")
+		if rec.NotifyState != jobstore.NotifyNotArmed || rec.OwnerSessionID != "" {
+			t.Fatalf("expected an unarmed job without an explicit owner, got %+v", rec)
+		}
+		checkConsumed(t, jm, rec)
 	})
 
 	t.Run("settles append before wake removal and forwarding", func(t *testing.T) {
