@@ -647,7 +647,7 @@ func newJobManagerWithStoreOpen(stateDir, sessionID string, enqueue func(deliver
 }
 
 func newJobManagerWithRestore(stateDir, sessionID string, enqueue func(delivery.JobNotification), openStore jobStoreOpener, createOutput outputStoreOpener, restorePending, clearWatches func(*jobManager) error) (*jobManager, error) {
-	dir := jobsDir(stateDir, sessionID)
+	dir := schema.SessionWorkDir(stateDir, sessionID)
 	if err := fsatomic.MkdirAll(filepath.Join(dir, "jobs"), 0o755); err != nil {
 		return nil, err
 	}

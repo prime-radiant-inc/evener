@@ -258,7 +258,7 @@ func (s *Session) renderUnreachableChildPendingsWithLoaders(
 		if state == nil ||
 			state.Key.ResolvedSendTo != watch.Caller ||
 			state.Key.VisibleSessionID == "" ||
-			state.Key.VisibleSessionID == jm.sessionID {
+			jm.ownsSession(state.Key.VisibleSessionID) {
 			continue
 		}
 		childSessionID := state.Key.VisibleSessionID
