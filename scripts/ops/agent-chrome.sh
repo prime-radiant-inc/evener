@@ -145,7 +145,14 @@ if [ -f "$portfile" ] && [ -f "$root/pid" ] && kill -0 "$(cat "$root/pid")" 2>/d
 fi
 
 chrome=$(find_chrome) || exit 1
-mkdir -p "$profile"
+if [ -L "$profile" ]; then
+	echo "agent-chrome: refusing symlink profile $profile" >&2
+	exit 1
+fi
+mkdir -p "$profile" || exit 1
+# A retained profile can still advertise the last process's port while
+# the replacement is starting. Clear both copies before publishing its pid.
+rm -f "$portfile" "$profile/DevToolsActivePort" || exit 1
 
 # Port 0 lets the kernel choose, so two agents starting at the same instant
 # cannot pick the same number - the mistake that put two hubs on 8959.

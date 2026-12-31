@@ -1,14 +1,7 @@
 #!/usr/bin/env bash
-# with-live-env — run a command under an isolated fake HOME for evener's live
-# cloud-provider verification (provider-registry step 4, spec §13 "Live").
-#
-# WHY THIS EXISTS: live verification sends real requests, with real
-# credentials, to real provider endpoints. Every one of those runs must be
-# unable to read or write the developer's actual ~/.config/evener or
-# ~/.local/state/evener — an isolated fake homedir for every live run is
-# Jesse's explicit requirement, not a nicety. This script builds that
-# isolation once so every later live-testing task runs its commands through
-# it instead of re-deriving isolation by hand.
+# with-live-env runs live provider tests under a private HOME. Provider
+# credentials can come from the environment, but the developer's credential
+# store is selected only with --store.
 #
 # It exports the following, then runs <command...> with them in its
 # environment:
@@ -53,9 +46,8 @@
 #                          below — no providers.toml is required to exercise
 #                          them.
 #   EVENER_CREDENTIALS_CONFIG
-#                          only with --store: the DEVELOPER's real credential
-#                          store, ~/.config/evener/credentials.toml, used
-#                          read-only. Never set otherwise.
+#                          Unset unless --store selects the developer's
+#                          ~/.config/evener/credentials.toml.
 #
 # It also sources ~/git/prime-radiant/serf/.env into the process environment
 # when that file exists (ANTHROPIC_API_KEY, OPENROUTER_API_KEY,
@@ -71,8 +63,8 @@
 #                  command sees. Omitted: the command sees no providers.toml
 #                  at all, only the implicit/curated providers the sourced
 #                  credential env vars activate.
-#   --store        point EVENER_CREDENTIALS_CONFIG at the developer's real
-#                  ~/.config/evener/credentials.toml (read-only use).
+#   --store        use the developer's real credential store. Run only
+#                  read-only commands here. The wrapper cannot prevent writes.
 #   --keep         do not delete the fake home on exit; print its path to
 #                  stderr instead.
 #
@@ -163,19 +155,15 @@ note "fake home: $HOME"
 
 state_dir="$HOME/state"
 mkdir -p "$state_dir"
-export EVENER_STATE_DIR="$state_dir"
 
 providers_config="$HOME/providers.toml"
 if [ -n "$config_path" ]; then
 	cp -- "$config_path" "$providers_config"
 fi
-export EVENER_PROVIDERS_CONFIG="$providers_config"
-
-if [ "$use_store" -eq 1 ]; then
-	export EVENER_CREDENTIALS_CONFIG="$credentials_store"
-fi
 
 if [ -f "$credential_env_file" ]; then
+	# Sourced assignments must not change the selected store or cleanup target.
+	readonly use_store credentials_store providers_config state_dir fake_home_root keep
 	# Credential VALUES pass through this exact statement (`. file` executes
 	# each KEY=value assignment). xtrace instruments every command it runs,
 	# so sourcing this under `bash -x` (or any caller that already has -x
@@ -193,6 +181,16 @@ if [ -f "$credential_env_file" ]; then
 	note "sourced credentials from $credential_env_file"
 else
 	note "no credential file at $credential_env_file; continuing without it"
+fi
+
+# Neither the ambient environment nor .env may select a store. Without an
+# override, credentials resolve next to the isolated providers.toml.
+export EVENER_STATE_DIR="$state_dir"
+export EVENER_PROVIDERS_CONFIG="$providers_config"
+if [ "$use_store" -eq 1 ]; then
+	export EVENER_CREDENTIALS_CONFIG="$credentials_store"
+else
+	unset EVENER_CREDENTIALS_CONFIG
 fi
 
 # A plain foreground run, not `exec`: replacing this process would replace

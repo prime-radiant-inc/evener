@@ -1976,6 +1976,11 @@ singleton guard from the state it guards.
 
 ## A Live Run Uses the Machine's Build Cache
 
+For live provider tests, `scripts/live/with-live-env` keeps the credential
+store beside the isolated provider configuration. It ignores
+`EVENER_CREDENTIALS_CONFIG` from the environment and the sourced `.env`
+file. Use `--store` only when the run needs the real credential store.
+
 None of the live-test commands carries a `GOCACHE=` prefix, and adding one is a
 regression. A per-command cache under `/tmp` duplicates the machine's warm cache
 on the checkout's volume, which can fill it. There is nothing to isolate, either:

@@ -21,10 +21,8 @@
 # directories. This script only reports; it never deletes anything. See
 # --help for the human-run command to review and remove them by hand.
 #
-# Detection is a `find` + `grep` over 42 small files, not a `du` of the whole
-# tree — the latter is what stalled a previous run (minutes, against a <1s
-# scan). Per-directory `du -sh` here is fine; it's one small directory at a
-# time, not the whole worktrees tree at once.
+# Only measure disk usage for candidates. Scanning the whole worktrees
+# tree with `du` can take minutes.
 #
 # Usage:
 #   scripts/ops/report-orphaned-worktrees.sh              # report, human-readable
@@ -75,34 +73,32 @@ for arg in "$@"; do
 	esac
 done
 
-main_root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)") || {
+common_dir=$(git rev-parse --path-format=absolute --git-common-dir) || {
 	echo "report-orphaned-worktrees: not inside a git repository" >&2
 	exit 1
 }
-worktrees_dir="$main_root/.claude/worktrees"
+worktrees_dir="$(dirname "$common_dir")/.claude/worktrees"
 [ -d "$worktrees_dir" ] || {
 	echo "report-orphaned-worktrees: no $worktrees_dir" >&2
 	exit 1
 }
 
-# This repo's OWN current path — a directory is orphaned if its .git file
-# names a path OTHER than this one. Deliberately not hardcoded to the specific
-# pre-rename path found in kata smw0's investigation, so this keeps working
-# after the next rename instead of needing a new kata to notice the old
-# constant stopped matching anything.
-here_repo=$(git rev-parse --path-format=absolute --git-common-dir)
-here_repo=${here_repo%/.git}
-
+# A worktree may belong to a different repository. Relative pointers
+# resolve from the directory containing the .git file.
 candidates=()
-while IFS= read -r gitfile; do
-	dir=$(dirname "$gitfile")
-	gitdir_line=$(grep '^gitdir:' "$gitfile" 2>/dev/null | head -1)
+targets=()
+while IFS= read -r -d '' gitfile; do
+	dir=${gitfile%/*}
+	gitdir_line=
+	IFS= read -r gitdir_line <"$gitfile" || [ -n "$gitdir_line" ] || continue
+	gitdir_line=${gitdir_line%$'\r'}
+	[[ $gitdir_line == "gitdir: "?* ]] || continue
 	pointed=${gitdir_line#gitdir: }
-	case "$pointed" in
-	"$here_repo"/*) ;; # points at THIS repo: not orphaned, skip
-	*) candidates+=("$dir	$pointed") ;;
-	esac
-done < <(find "$worktrees_dir" -maxdepth 2 -name .git -type f)
+	[[ $pointed == /* ]] || pointed="$dir/$pointed"
+	[ -e "$pointed" ] && continue
+	candidates+=("$dir")
+	targets+=("$pointed")
+done < <(find "$worktrees_dir" -maxdepth 2 -name .git -type f -print0)
 
 if [ "${#candidates[@]}" -eq 0 ]; then
 	[ "$PATHS_ONLY" = 1 ] || echo "report-orphaned-worktrees: none found under $worktrees_dir"
@@ -110,20 +106,19 @@ if [ "${#candidates[@]}" -eq 0 ]; then
 fi
 
 if [ "$PATHS_ONLY" = 1 ]; then
-	for entry in "${candidates[@]}"; do
-		echo "${entry%%	*}"
-	done
+	printf '%s\n' "${candidates[@]}"
 	exit 0
 fi
 
 total_kb=0
 echo "report-orphaned-worktrees: ${#candidates[@]} director$([ "${#candidates[@]}" = 1 ] && echo y || echo ies) under $worktrees_dir point at a gone repo path:"
 echo
-for entry in "${candidates[@]}"; do
-	dir=${entry%%	*}
-	pointed=${entry##*	}
+for i in "${!candidates[@]}"; do
+	dir=${candidates[i]}
+	pointed=${targets[i]}
 	name=$(basename "$dir")
-	mtime=$(stat -f '%Sm' -t '%Y-%m-%d' "$dir" 2>/dev/null || date -r "$(stat -c '%Y' "$dir" 2>/dev/null || echo 0)" '+%Y-%m-%d' 2>/dev/null || echo "unknown")
+	mtime=$(stat -c '%.10y' "$dir" 2>/dev/null) ||
+		mtime=$(stat -f '%Sm' -t '%Y-%m-%d' "$dir" 2>/dev/null) || mtime=unknown
 	size_kb=$(du -sk "$dir" 2>/dev/null | cut -f1)
 	size_kb=${size_kb:-0}
 	total_kb=$((total_kb + size_kb))
