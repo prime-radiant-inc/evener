@@ -343,6 +343,9 @@ func (s *Session) disposeStableExecute(ctx context.Context, run worktree.GitRunn
 	}
 	if !lanePresent && opts.KeepBranch {
 		result, err := s.keepHalfRemovedBranch(run, control, lane, metaDir)
+		if err == nil {
+			result.Warning = strings.TrimSpace(result.Warning + " " + s.disposeOwnedChildScratch(state.descriptor.ChildSessionID, runtime))
+		}
 		result.AlreadyDisposed = alreadyClosed
 		return result, err
 	}
