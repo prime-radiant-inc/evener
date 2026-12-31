@@ -89,7 +89,7 @@ func TestLiveWatchStatuses_StructuredFields(t *testing.T) {
 			install: func(t *testing.T, jm *jobManager) (string, WatchStatusInfo) {
 				res, err := jm.configureWatch(watch.Request{
 					Operation: "create", Source: "self", Target: watch.Caller,
-					Events: []string{"assistant.tool"},
+					Events: []string{"communicate", "assistant.tool", "communicate"},
 				})
 				if err != nil {
 					t.Fatalf("configure event watch: %v", err)
@@ -98,7 +98,7 @@ func TestLiveWatchStatuses_StructuredFields(t *testing.T) {
 					Source:  "self",
 					Target:  watch.Caller,
 					Cadence: []WatchCadenceInfo{{Kind: "events"}},
-					Events:  []string{"assistant.tool"},
+					Events:  []string{"assistant.tool", "communicate"},
 					Active:  true,
 				}
 			},

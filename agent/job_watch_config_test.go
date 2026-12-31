@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -288,18 +289,23 @@ func TestConfigureWatchCollapsesDuplicateEventNames(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 
-	if _, err := jm.configureWatch(watch.Request{
+	res, err := jm.configureWatch(watch.Request{
 		Target: "caller",
 		Events: []string{"communicate", "assistant.tool", "communicate"},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("configureWatch: %v", err)
 	}
-	rows := formatWatchStatuses(jm.visibleWatchConfigSnapshots(jm.sessionID))
+	want := []string{"assistant.tool", "communicate"}
+	if !slices.Equal(res.Events, want) {
+		t.Fatalf("configured events = %q, want %q", res.Events, want)
+	}
+	rows := jm.visibleWatchConfigSnapshots(jm.sessionID)
 	if len(rows) != 1 {
 		t.Fatalf("rows = %+v, want exactly one", rows)
 	}
-	if got := strings.Join(rows[0].Events, ","); got != "assistant.tool,communicate" {
-		t.Fatalf("events = %q, want the deduped set in sorted order", got)
+	if got := rows[0].Events; !slices.Equal(got, want) {
+		t.Fatalf("snapshot events = %q, want %q", got, want)
 	}
 }
 
