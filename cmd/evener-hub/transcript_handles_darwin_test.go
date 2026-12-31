@@ -26,8 +26,8 @@ func TestLegacyTranscriptHandlesDarwinStorage(t *testing.T) {
 		fs := unix.Statfs_t{Flags: tc.flags}
 		copy(fs.Fstypename[:], tc.name)
 		// Only supported volumes should reach the kernel with this invalid descriptor.
-		if clear, err := checkLegacyTranscriptFD(^uintptr(0), &fs); clear || !errors.Is(err, tc.want) {
-			t.Errorf("%s flags=%#x: clear=%t, err=%v, want false, %v", tc.name, tc.flags, clear, err, tc.want)
+		if eligible, err := checkLegacyTranscriptFD(^uintptr(0), &fs); eligible || !errors.Is(err, tc.want) {
+			t.Errorf("%s flags=%#x: eligible=%t, err=%v, want false, %v", tc.name, tc.flags, eligible, err, tc.want)
 		}
 	}
 }
