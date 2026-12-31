@@ -270,8 +270,11 @@ With [peer tools](subsystems.md#capabilities-and-configuration), pass the
 recipient's session ref in `delegate_send`'s `to` field. To send an
 [ACP child](acp-harnesses.md#delegate-to-another-harness) its one
 follow-up, pass `child_id`, `after_run`, `brief`, and `request_id`.
-Use the latest settled run for `after_run`. Leave out `input_mode`,
-which can route a Full session's call to the hub.
+Use the latest settled run for `after_run`. Leave out `input_mode`:
+in a Manager, a session ref with `input_mode` is input the hub applies to
+that session, and the same ref with only `content` or `retryMessageId` is a
+message that session answers as its own notification. A Manager with peer
+tools reaches its own children by delegate ID as before.
 
 A native top-level session, including a Manager, can receive a message without
 peer tools. An ACP session needs a live full-mode host to receive messages.

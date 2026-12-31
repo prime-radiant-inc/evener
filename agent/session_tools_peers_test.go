@@ -17,6 +17,8 @@ type peersHubClient struct {
 	requests []appwire.SessionPeersRequest
 	peers    []appwire.SessionPeer
 	messages []appwire.SessionMessageRequest
+	// inputs are the Manager inputs the session sent through the hub.
+	inputs []appwire.SessionOperationRequest
 	// sendErrs answers each message in turn; past its end, messages are accepted.
 	sendErrs []error
 }
@@ -36,6 +38,10 @@ func (c *peersHubClient) Invoke(_ context.Context, request appwire.SessionOperat
 			return appwire.SessionOperationResponse{}, c.sendErrs[n-1]
 		}
 		return appwire.SessionOperationResponse{Message: &appwire.SessionMessageResponse{Delivery: appwire.SessionMessageWoken, MessageID: m.ClientMutationID}}, nil
+	}
+	if request.Start != nil || request.Queue != nil || request.Steer != nil {
+		c.inputs = append(c.inputs, request)
+		return appwire.SessionOperationResponse{}, nil
 	}
 	if request.Peers == nil {
 		return appwire.SessionOperationResponse{}, appwire.InvalidRequest("unexpected operation")
@@ -74,7 +80,7 @@ func TestJobListOffersPeersOnlyToEligibleSessions(t *testing.T) {
 	}{
 		"switch on":  {nil, true},
 		"switch off": {func(c *SessionConfig) { c.PeerMessaging = false }, false},
-		"manager":    {func(c *SessionConfig) { c.Manager = true }, false},
+		"manager":    {func(c *SessionConfig) { c.Manager = true }, true},
 		"delegate":   {func(c *SessionConfig) { c.spawn.parentSessionID = "parent" }, false},
 	} {
 		t.Run(name, func(t *testing.T) {

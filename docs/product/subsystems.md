@@ -804,10 +804,9 @@ screenshot or report a tool named by path opens the same way on every client.
 ## Capabilities and configuration
 
 When the hub starts or resumes a daemon, `peer_messaging` (on by default)
-determines whether ordinary top-level sessions get peer tools. This applies
-to native Evener and full-mode ACP. Managers use their own discovery and
-input tools; delegates work through their parent. A running daemon keeps
-the tools it started with. The hub checks its current setting on each
+determines whether top-level sessions get peer tools, Managers included.
+This applies to native Evener and full-mode ACP. Delegates work through
+their parent. A running daemon keeps the tools it started with. The hub checks its current setting on each
 request, so turning messaging off blocks calls even if the tools remain
 visible.
 

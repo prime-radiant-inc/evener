@@ -151,8 +151,35 @@ func ReadDefinition(def llm.ToolDefinition, ordinary bool) llm.ToolDefinition {
 	return WithStrictOff(def)
 }
 
-// SendDefinition composes the hub input branch with any available delegate send branch.
-func SendDefinition(def llm.ToolDefinition, ordinary bool) llm.ToolDefinition {
+// managerInputFields are the delegate_send arguments that mark a call as
+// input the hub applies to a session on the Manager's behalf.
+var managerInputFields = []string{"input_mode", "input", "client_mutation_id", "expected_instance_id", "expected_ask_revision", "expected_ask_boot_generation"}
+
+// HasManagerInput reports whether a delegate_send call carries a Manager input
+// argument.
+func HasManagerInput(args map[string]any) bool {
+	for _, field := range managerInputFields {
+		if _, present := args[field]; present {
+			return true
+		}
+	}
+	return false
+}
+
+// requiresAny is satisfied when at least one of fields is present.
+func requiresAny(fields ...string) []any {
+	anyOf := make([]any, 0, len(fields))
+	for _, field := range fields {
+		anyOf = append(anyOf, map[string]any{"type": "object", "required": []string{field}})
+	}
+	return anyOf
+}
+
+// SendDefinition composes the hub input branch with any available delegate
+// send branch. With peers, a definition that offers the peer recipient keeps
+// that form beside Manager input: a peer session ref alone is a message to
+// that session, and the Manager input arguments select input the hub applies.
+func SendDefinition(def llm.ToolDefinition, ordinary, peers bool) llm.ToolDefinition {
 	manager := map[string]any{
 		"type": "object", "additionalProperties": false,
 		"properties": map[string]any{
@@ -181,6 +208,20 @@ func SendDefinition(def llm.ToolDefinition, ordinary bool) llm.ToolDefinition {
 		},
 	}
 	def.Description += " To send to a session on your Manager hub, set to to its canonical source-qualified ref and supply input_mode, client_mutation_id, expected_instance_id, and exactly one of content or typed input. Optionally supply both expected_ask_revision (zero is valid) and expected_ask_boot_generation to fence an answer against the observed pending set; omission keeps unfenced input behavior. These ask fields are not accepted on owned-delegate messages. The result is a human input receipt, not an owned delegate report. A notification does not answer a pending question."
+	inputBranch := map[string]any{
+		"type": "object", "required": manager["required"], "oneOf": manager["oneOf"], "anyOf": manager["anyOf"],
+		"not": map[string]any{"type": "object", "required": []string{"max_wait_ms"}},
+	}
+	// A message to a child or a peer carries none of the Manager input arguments.
+	messageBranch := map[string]any{"type": "object", "required": []string{"content"}, "not": map[string]any{"type": "object", "anyOf": requiresAny(managerInputFields...)}}
+	if peers {
+		// A retry carries the ID of the send it repeats in place of text.
+		delete(messageBranch, "required")
+		messageBranch["anyOf"] = requiresAny("content", "retryMessageId")
+		def.Description += " A peer message sets to to a peer session ref or `" + tool.ProjectRecipient + "` with content or retryMessageId: the receiver answers it as its own notification."
+	}
+	toDescription := "An owned delegate_id (`dlg_...`) for ordinary messages, or a canonical source-qualified session ref with input_mode for Manager input."
+	peerRecipient := "a peer session ref or `" + tool.ProjectRecipient + "`"
 	if ordinary {
 		ordinarySchema := tool.CloneSchemaMap(def.Parameters)
 		properties := ordinarySchema["properties"].(map[string]any)
@@ -189,14 +230,23 @@ func SendDefinition(def llm.ToolDefinition, ordinary bool) llm.ToolDefinition {
 				properties[key] = value
 			}
 		}
-		properties["to"] = map[string]any{"type": "string", "description": "An owned delegate_id (`dlg_...`) for ordinary messages, or a canonical source-qualified session ref with input_mode for Manager input."}
-		ordinarySchema["required"] = []string{"to"}
-		ordinarySchema["anyOf"] = []any{
-			map[string]any{"type": "object", "required": []string{"content"}, "not": map[string]any{"type": "object", "anyOf": []any{map[string]any{"type": "object", "required": []string{"input_mode"}}, map[string]any{"type": "object", "required": []string{"input"}}, map[string]any{"type": "object", "required": []string{"client_mutation_id"}}, map[string]any{"type": "object", "required": []string{"expected_instance_id"}}, map[string]any{"type": "object", "required": []string{"expected_ask_revision"}}, map[string]any{"type": "object", "required": []string{"expected_ask_boot_generation"}}}}},
-			map[string]any{"type": "object", "required": manager["required"], "oneOf": manager["oneOf"], "anyOf": manager["anyOf"], "not": map[string]any{"type": "object", "required": []string{"max_wait_ms"}}},
+		if peers {
+			toDescription = "An owned delegate id (`dlg_...`), " + peerRecipient + ", or a canonical source-qualified session ref with input_mode for Manager input."
 		}
+		properties["to"] = map[string]any{"type": "string", "description": toDescription}
+		ordinarySchema["required"] = []string{"to"}
+		ordinarySchema["anyOf"] = []any{inputBranch, messageBranch}
 		def.Parameters = ordinarySchema
 	} else {
+		if peers {
+			properties := manager["properties"].(map[string]any)
+			properties["retryMessageId"] = def.Parameters["properties"].(map[string]any)["retryMessageId"]
+			toDescription = peerRecipient + ", or a canonical source-qualified session ref with input_mode for Manager input."
+			properties["to"] = map[string]any{"type": "string", "description": toDescription}
+			manager["required"] = []string{"to"}
+			manager["anyOf"] = []any{inputBranch, messageBranch}
+			delete(manager, "oneOf")
+		}
 		def.Parameters = manager
 	}
 	return WithStrictOff(def)
