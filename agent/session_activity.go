@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/filecheck"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -424,7 +425,7 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 			if !activityquery.JobEligible(job) || !read.index.ShowsJob(read.scope, owner, job, func(id string) bool { return owners[id] }) {
 				continue
 			}
-			terminal, outcome := activityOutcome(job.Status)
+			terminal, outcome := jobview.ActivityOutcome(job.Status)
 			result.Jobs.Total++
 			if !terminal {
 				result.Jobs.Active++

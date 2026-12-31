@@ -1090,7 +1090,7 @@ func projectActivitySessionAt(snapshot activitySessionSnapshot, budget *activity
 			return projected
 		}
 		entryIndex++
-		job := projectActivityJob(rec, snapshot.Ref)
+		job := jobview.ActivityJob(rec, snapshot.Ref)
 		projected.Entries = append(projected.Entries, appwire.JobActivityEntry{Kind: "shell", Job: &job})
 	}
 	for _, delegateID := range sortedStableActivityDelegateIDs(snapshot.Delegates) {
@@ -1390,14 +1390,6 @@ func offenderID(id string) string { return activitybound.Truncate(id, activityMa
 
 func offenderType(typ jobstore.JobType) string {
 	return activitybound.Truncate(string(typ), activityMaxLabelRunes)
-}
-
-func activityOutcome(status jobstore.Status) (bool, string) {
-	// A command that exited nonzero or was signalled is still a FAILURE for the
-	// activity rollup, exactly like a machinery failure or an exhausted
-	// delegate: attention follows the run, whatever broke it. The declared job
-	// machine owns that split.
-	return status.IsTerminal(), appwire.JobOutcome(status)
 }
 
 func aggregateActivity(entries []appwire.JobActivityEntry, branch appwire.JobActivityBranchState) (appwire.JobActivityCounts, string) {
@@ -1846,52 +1838,4 @@ func recomputeActivitySession(session *appwire.JobActivitySession) {
 		}
 	}
 	session.Counts, session.Aggregate = aggregateActivity(session.Entries, session.Branch)
-}
-
-// projectActivityJob projects one job record into the activity tree's job
-// shape. (The flat jobs-list compatibility path this once also served was
-// retired in 4993cdd53; the tree is its only consumer now.)
-func projectActivityJob(rec *jobstore.JobRecord, ownerRef string) appwire.JobActivityJob {
-	if rec == nil {
-		return appwire.JobActivityJob{}
-	}
-	description := rec.Description
-	if description == "" {
-		description = rec.Command
-	}
-	if description == "" {
-		description = rec.Task
-	}
-	terminal, outcome := activityOutcome(rec.Status)
-	job := appwire.JobActivityJob{
-		JobID:          rec.JobID,
-		OwnerSessionID: rec.OwnerSessionID,
-		OwnerRef:       ownerRef,
-		// jobstore.JobTranscriptRef derives the canonical "job:<id>" ref for shell jobs;
-		// their records never store one.
-		TranscriptRef: jobstore.JobTranscriptRef(rec),
-		Type:          string(rec.Type),
-		Status:        string(rec.Status),
-		Outcome:       outcome,
-		Terminal:      terminal,
-		Background:    rec.Background,
-		HasOutput:     rec.OutputPath != "" || rec.OutputBytes > 0,
-		Description:   description,
-		Command:       rec.Command,
-		Task:          rec.Task,
-		Reason:        rec.Reason,
-		StartedAt:     rec.StartedAt.UTC().Format(time.RFC3339),
-		OutputBytes:   rec.OutputBytes,
-	}
-	if rec.EndedAt != nil {
-		job.EndedAt = rec.EndedAt.UTC().Format(time.RFC3339)
-	}
-	if rec.LastActivity != nil {
-		job.LastOutputAt = rec.LastActivity.UTC().Format(time.RFC3339)
-	}
-	if rec.ExitCode != nil {
-		exit := *rec.ExitCode
-		job.ExitCode = &exit
-	}
-	return job
 }

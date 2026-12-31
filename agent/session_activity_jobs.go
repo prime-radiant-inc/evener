@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -291,17 +292,14 @@ func (read *sessionActivityRead) jobsPage(ctx context.Context, params appwire.Se
 			token.After = key
 			continue
 		}
-		// OwnerRef names the journal that answers for the row, which for a
-		// forwarded copy is its holder; OwnerSessionID names who ran the job.
-		row := projectActivityJob(record, bucketref.RefFor("", owner))
+		ownerRef := bucketref.RefFor("", owner)
+		var row appwire.JobActivityJob
+		var live bool
 		if runtime := read.runtime(owner); runtime != nil && runtime.jobManager != nil {
-			if running, ok := runtime.jobManager.observeRunningJob(key.ID); ok {
-				row = projectActivityJob(running.record, bucketref.RefFor("", owner))
-				if running.liveOutput {
-					row.OutputBytes = running.outputBytes
-					row.HasOutput = row.OutputBytes > 0 || row.HasOutput
-				}
-			}
+			row, live = runtime.jobManager.observeRunningJob(key.ID, ownerRef)
+		}
+		if !live {
+			row = jobview.ActivityJob(record, ownerRef)
 		}
 		row.OwnerSessionID = cmp.Or(row.OwnerSessionID, owner)
 		row.Description = activitybound.Truncate(row.Description, activityMaxDelegateProseRunes)

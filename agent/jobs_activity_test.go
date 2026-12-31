@@ -82,29 +82,6 @@ func TestActivityChildSessionForStableRejectsMalformedLinks(t *testing.T) {
 	}
 }
 
-func TestActivityOutcome(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		status   jobstore.Status
-		terminal bool
-		outcome  string
-	}{
-		{status: jobstore.StatusRunning},
-		{status: jobstore.StatusFailed, terminal: true, outcome: "failure"},
-		{status: jobstore.StatusCommandExitedNonzero, terminal: true, outcome: "failure"},
-		{status: jobstore.StatusCommandKilled, terminal: true, outcome: "failure"},
-		{status: jobstore.StatusExhausted, terminal: true, outcome: "failure"},
-		{status: jobstore.StatusCompleted, terminal: true, outcome: "success"},
-		{status: jobstore.StatusCancelled, terminal: true, outcome: "neutral"},
-		{status: jobstore.StatusStopped, terminal: true, outcome: "neutral"},
-	} {
-		terminal, outcome := activityOutcome(test.status)
-		if terminal != test.terminal || outcome != test.outcome {
-			t.Fatalf("activityOutcome(%q) = (%t,%q), want (%t,%q)", test.status, terminal, outcome, test.terminal, test.outcome)
-		}
-	}
-}
-
 func TestAggregateActivity_CountsWorkUnitsRecursively(t *testing.T) {
 	t.Parallel()
 	job := func(id, status, outcome string, terminal bool) appwire.JobActivityJob {
@@ -179,18 +156,6 @@ func TestDecodeActivityContinuation_Validation(t *testing.T) {
 		if _, err := decodeActivityContinuation(token, "root"); err == nil {
 			t.Fatalf("invalid continuation accepted: %q", token)
 		}
-	}
-}
-
-func TestProjectActivityJobStampsLastOutputAt(t *testing.T) {
-	t.Parallel()
-	last := time.Date(2026, 8, 5, 15, 2, 11, 0, time.UTC)
-	job := projectActivityJob(&jobstore.JobRecord{
-		JobID: "job_live", Type: jobstore.JobShell, Status: jobstore.StatusRunning,
-		Description: "make test-web", StartedAt: last.Add(-4 * time.Minute), LastActivity: &last,
-	}, "ref_root")
-	if job.LastOutputAt != "2026-08-05T15:02:11Z" {
-		t.Fatalf("LastOutputAt=%q", job.LastOutputAt)
 	}
 }
 

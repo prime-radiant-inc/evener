@@ -45,23 +45,23 @@ func Reminder(msg string) string {
 // compaction's note on partner messages it summarized.
 func ReminderBlock(inner string) string {
 	var b strings.Builder
-	b.WriteString(ReminderOpen)
+	b.WriteString(reminderOpen)
 	b.WriteString(inner)
 	if !strings.HasSuffix(inner, "\n") {
 		b.WriteString("\n")
 	}
-	b.WriteString(ReminderClose)
+	b.WriteString(reminderClose)
 	return b.String()
 }
 
 // The tags around a ReminderBlock, the opening one with its newline.
 const (
-	ReminderOpen  = "<SYSTEM-REMINDER>\n"
-	ReminderClose = "</SYSTEM-REMINDER>"
+	reminderOpen  = "<SYSTEM-REMINDER>\n"
+	reminderClose = "</SYSTEM-REMINDER>"
 )
 
 // IsReminderBlock reports whether text is exactly one ReminderBlock.
 func IsReminderBlock(text string) bool {
-	return strings.HasPrefix(text, ReminderOpen) && strings.HasSuffix(text, ReminderClose) &&
-		strings.Count(text, ReminderClose) == 1
+	return strings.HasPrefix(text, reminderOpen) && strings.HasSuffix(text, reminderClose) &&
+		strings.Count(text, reminderClose) == 1
 }

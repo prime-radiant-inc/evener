@@ -90,10 +90,10 @@ func TestSystemReminderf(t *testing.T) {
 func TestSystemReminderBlock(t *testing.T) {
 	t.Parallel()
 	got := ReminderBlock("inner content")
-	if !strings.HasPrefix(got, ReminderOpen) {
+	if !strings.HasPrefix(got, reminderOpen) {
 		t.Fatalf("missing opening tag+newline: %q", got)
 	}
-	if !strings.HasSuffix(got, ReminderClose) {
+	if !strings.HasSuffix(got, reminderClose) {
 		t.Fatalf("missing closing tag: %q", got)
 	}
 	if !strings.Contains(got, "inner content") {
@@ -119,25 +119,15 @@ func TestSystemReminderBlock_TrailingNewline(t *testing.T) {
 
 func TestSystemReminderBlockBuilder(t *testing.T) {
 	t.Parallel()
-	var b strings.Builder
-	b.WriteString(ReminderOpen)
-	b.WriteString("task: do thing\n")
-	b.WriteString(ReminderClose)
-	got := b.String()
-	want := "<SYSTEM-REMINDER>\ntask: do thing\n</SYSTEM-REMINDER>"
-	if got != want {
-		t.Fatalf("builder result = %q, want %q", got, want)
+	const task = "task: do thing"
+	block := ReminderBlock(task)
+	if block != "<SYSTEM-REMINDER>\n"+task+"\n</SYSTEM-REMINDER>" || block != ReminderBlock(task+"\n") {
+		t.Fatalf("unexpected reminder framing: %q", block)
 	}
-	// Closing a builder adds no newline; ReminderBlock is the helper that
-	// ensures one before the closing tag.
-	b.Reset()
-	b.WriteString(ReminderOpen)
-	b.WriteString("task: do thing")
-	b.WriteString(ReminderClose)
-	if got, want := b.String(), "<SYSTEM-REMINDER>\ntask: do thing</SYSTEM-REMINDER>"; got != want {
-		t.Fatalf("builder without trailing newline = %q, want %q", got, want)
+	if !IsReminderBlock(block) || !IsReminderBlock("<SYSTEM-REMINDER>\n"+task+"</SYSTEM-REMINDER>") {
+		t.Fatal("a single task reminder was not recognized")
 	}
-	if got, want := ReminderBlock("task: do thing"), "<SYSTEM-REMINDER>\ntask: do thing\n</SYSTEM-REMINDER>"; got != want {
-		t.Fatalf("ReminderBlock(no trailing newline) = %q, want %q", got, want)
+	if IsReminderBlock(block + "\n" + block) {
+		t.Fatal("two reminders were recognized as one block")
 	}
 }

@@ -291,20 +291,20 @@ func TestActivityObservationsCollectUnderTheLock(t *testing.T) {
 	jm.running["job_live"] = &runningJob{rec: durable, output: out, durableStarted: true}
 	jm.mu.Unlock()
 
-	running, ok := jm.observeRunningJob("job_live")
+	row, ok := jm.observeRunningJob("job_live", "local:holder")
 	assertUnlocked("observeRunningJob")
-	if !ok || running.record == nil || running.record.Command != "live" || !running.liveOutput || running.outputBytes != 5 {
-		t.Fatalf("observeRunningJob(job_live) = %+v, %t, want live record and 5 output bytes", running, ok)
+	if !ok || row.Command != "live" || row.OwnerRef != "local:holder" || !row.HasOutput || row.OutputBytes != 5 {
+		t.Fatalf("observeRunningJob(job_live) = %+v, %t, want holder's live row and 5 output bytes", row, ok)
 	}
 	durable.Command = "mutated"
-	if running.record.Command != "live" {
-		t.Fatal("observeRunningJob returned the live record instead of a detached copy")
+	if row.Command != "live" {
+		t.Fatal("the activity row changed with the live record")
 	}
-	if _, ok := jm.observeRunningJob("job_pending"); ok {
+	if _, ok := jm.observeRunningJob("job_pending", "local:holder"); ok {
 		t.Fatal("observeRunningJob observed a run before its durable start")
 	}
 	assertUnlocked("observeRunningJob(job_pending)")
-	if _, ok := jm.observeRunningJob("missing"); ok {
+	if _, ok := jm.observeRunningJob("missing", "local:holder"); ok {
 		t.Fatal("observeRunningJob observed a missing job")
 	}
 	assertUnlocked("observeRunningJob(missing)")

@@ -66,13 +66,9 @@ func (jm *jobManager) observeWatchByID(watchID string) (*watch.Snapshot, []watch
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	var live *watch.Snapshot
-	for _, cfg := range jm.watches {
-		if cfg == nil || cfg.watchID != watchID {
-			continue
-		}
+	if _, cfg, ok := jm.watchConfigByIDLocked(watchID); ok {
 		snapshot := snapshotWatchConfigForProjection(cfg)
 		live = &snapshot
-		break
 	}
 	var history []watch.History
 	for i := range jm.watchHistory {
@@ -90,10 +86,7 @@ func (jm *jobManager) observeWatchByID(watchID string) (*watch.Snapshot, []watch
 func (jm *jobManager) observeWatchCount(watchID string) (proven, completed bool) {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	for _, cfg := range jm.watches {
-		if cfg == nil || cfg.watchID != watchID {
-			continue
-		}
+	if _, cfg, ok := jm.watchConfigByIDLocked(watchID); ok {
 		return true, watchOneShotHasFired(cfg)
 	}
 	for i := range jm.watchHistory {
