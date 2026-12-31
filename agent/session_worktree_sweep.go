@@ -179,7 +179,9 @@ func (s *Session) residueSweepPolicy() laneSweepPolicy {
 		},
 		afterDispose: func(delegateID string) {
 			if snap, ok := disposed[delegateID]; ok {
-				s.disposeOwnedChildScratch(snap.descriptor.ChildSessionID, snap.runtime)
+				if warn := s.disposeOwnedChildScratch(snap.descriptor.ChildSessionID, snap.runtime); warn != "" {
+					s.emit(events.WarningData{Message: warn})
+				}
 			}
 		},
 	}

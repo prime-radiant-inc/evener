@@ -107,8 +107,14 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 			return WorktreeRemoveResult{}, err
 		}
 		if finished {
+			var scratchWarns []string
 			for _, child := range retiredShared {
-				s.disposeOwnedChildScratch(child.id, child.sess)
+				if warn := s.disposeOwnedChildScratch(child.id, child.sess); warn != "" {
+					scratchWarns = append(scratchWarns, warn)
+				}
+			}
+			if len(scratchWarns) > 0 {
+				cascaded.Warning = strings.TrimSpace(cascaded.Warning + " " + strings.Join(scratchWarns, "; "))
 			}
 			return cascaded, nil
 		}
@@ -120,10 +126,13 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 	if err != nil {
 		return WorktreeRemoveResult{}, fmt.Errorf("manage_worktree remove: git worktree remove failed: %w", err)
 	}
+	var scratchWarns []string
 	for _, child := range retiredShared {
-		s.disposeOwnedChildScratch(child.id, child.sess)
+		if warn := s.disposeOwnedChildScratch(child.id, child.sess); warn != "" {
+			scratchWarns = append(scratchWarns, warn)
+		}
 	}
-	warnings := slices.DeleteFunc([]string{removeWarning, cascadeWarning, discardWarning, leftoverWarning}, func(w string) bool { return w == "" })
+	warnings := slices.DeleteFunc(append([]string{removeWarning, cascadeWarning, discardWarning, leftoverWarning}, scratchWarns...), func(w string) bool { return w == "" })
 	result := WorktreeRemoveResult{Path: target, Branch: branch, Warning: strings.Join(warnings, " ")}
 	if err := deleteRemovedBranch(run, &result, branch, rt.record, force, deleteBranch); err != nil {
 		return WorktreeRemoveResult{}, err

@@ -428,41 +428,56 @@ func removeReleasedSessionScratch(tree string) error {
 	return errors.Join(errs...)
 }
 
+// withReleasedScratchDir acquires dir's lease only if it is a real, user-owned
+// directory, re-verifies identity and ownership under the held lease (plus any
+// optional extra check), and runs action before releasing the lease. Contended
+// or concurrently removed entries return (false, nil).
+func withReleasedScratchDir(dir string, before os.FileInfo, check func(after os.FileInfo) bool, action func(lease scratchLease) error) (bool, error) {
+	if before == nil {
+		var err error
+		before, err = os.Lstat(dir)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return false, nil
+			}
+			return false, err
+		}
+	}
+	if !before.IsDir() || checkOwnedDir(dir) != nil {
+		return false, nil //nolint:nilerr // leave foreign or non-directory entries untouched
+	}
+	lease, contended, err := acquireScratchLease(filepath.Join(dir, sessionScratchLeaseName))
+	if contended || errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = lease.Release() }()
+	after, statErr := os.Lstat(dir)
+	if statErr != nil || !after.IsDir() || !os.SameFile(before, after) || checkOwnedDir(dir) != nil {
+		return false, nil //nolint:nilerr // directory vanished, changed identity, or changed owner; skip it
+	}
+	if check != nil && !check(after) {
+		return false, nil
+	}
+	return true, action(lease)
+}
+
 // removeReleasedSessionScratchTombstone removes a leftover tombstone directory
 // only if owned by this user and its lease is free, keeping the lease held
 // through removeTree.
 func removeReleasedSessionScratchTombstone(tree, name string) error {
 	tombstone := filepath.Join(tree, name)
-	info, err := os.Lstat(tombstone)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	if !info.IsDir() || checkOwnedDir(tombstone) != nil {
-		return nil
-	}
-	lease, contended, err := acquireScratchLease(filepath.Join(tombstone, sessionScratchLeaseName))
-	if contended || errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer func() { _ = lease.Release() }()
-	after, statErr := os.Lstat(tombstone)
-	if statErr != nil || !after.IsDir() || !os.SameFile(info, after) || checkOwnedDir(tombstone) != nil {
-		return nil
-	}
-	return removeTree(tombstone)
+	_, err := withReleasedScratchDir(tombstone, nil, nil, func(scratchLease) error {
+		return removeTree(tombstone)
+	})
+	return err
 }
 
 // renameAndRemoveUnderLease renames dir to its tombstone and removes the
-// tombstone while keeping lease held (matching sweepCrashedSessionScratch),
-// ignoring concurrent removal (ENOENT).
-func renameAndRemoveUnderLease(tree, name string, lease scratchLease) error {
-	defer func() { _ = lease.Release() }()
+// tombstone while the caller holds lease, ignoring concurrent removal (ENOENT).
+func renameAndRemoveUnderLease(tree, name string) error {
 	dir := filepath.Join(tree, name)
 	tombstone := filepath.Join(tree, sessionScratchTombstonePrefix+name)
 	if err := os.Rename(dir, tombstone); err != nil {
@@ -479,30 +494,10 @@ func renameAndRemoveUnderLease(tree, name string, lease scratchLease) error {
 // re-verifying identity under the lease and keeping the lease held through
 // tombstone removal.
 func removeReleasedSessionScratchEntry(tree, name string) error {
-	dir := filepath.Join(tree, name)
-	before, err := os.Lstat(dir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	if !before.IsDir() || checkOwnedDir(dir) != nil {
-		return nil //nolint:nilerr // leave foreign or non-directory entries untouched
-	}
-	lease, contended, err := acquireScratchLease(filepath.Join(dir, sessionScratchLeaseName))
-	if contended || errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	after, statErr := os.Lstat(dir)
-	if statErr != nil || !after.IsDir() || !os.SameFile(before, after) || checkOwnedDir(dir) != nil {
-		_ = lease.Release()
-		return nil //nolint:nilerr // directory vanished, changed identity, or changed owner; skip it
-	}
-	return renameAndRemoveUnderLease(tree, name, lease)
+	_, err := withReleasedScratchDir(filepath.Join(tree, name), nil, nil, func(scratchLease) error {
+		return renameAndRemoveUnderLease(tree, name)
+	})
+	return err
 }
 
 // sweepEmptyNamedSessionScratch reclaims aged, unlocked, empty named scratch
@@ -595,26 +590,18 @@ func sweepEmptyNamedScratchTree(tree string, cutoff time.Time) error {
 			continue
 		}
 		hadLease := hasRegularScratchLease(dir)
-		lease, contended, err := acquireScratchLease(filepath.Join(dir, sessionScratchLeaseName))
-		if contended || errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
 		// Re-verify identity, ownership, age, and emptiness under the held
 		// lease so a session that just resumed and wrote a file is never
 		// evicted. When the dir had no lease file before locking, creating
 		// one bumps dir's mtime, so rely on SameFile + emptiness instead.
-		after, statErr := os.Lstat(dir)
-		if statErr != nil || !after.IsDir() || !os.SameFile(before, after) || checkOwnedDir(dir) != nil || (hadLease && !after.ModTime().Before(cutoff)) || !isEmptySessionScratchDir(dir) {
-			_ = lease.Release()
-			continue
-		}
-		if err := renameAndRemoveUnderLease(tree, name, lease); err != nil {
+		ran, err := withReleasedScratchDir(dir, before, func(after os.FileInfo) bool {
+			return (!hadLease || after.ModTime().Before(cutoff)) && isEmptySessionScratchDir(dir)
+		}, func(scratchLease) error {
+			return renameAndRemoveUnderLease(tree, name)
+		})
+		if err != nil {
 			errs = append(errs, err)
-		} else {
+		} else if ran {
 			removed = true
 		}
 	}

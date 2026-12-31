@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/internal/testperm"
 	"primeradiant.com/evener/llm"
 )
 
@@ -761,5 +762,31 @@ func TestDisposeDelegateLanesAtCloseKeepsScratchWhenLaneRetained(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(childScratch.Dir, "work.txt")); err != nil {
 		t.Errorf("retained lane lost its child scratch %s: %v", childScratch.Dir, err)
+	}
+}
+
+func TestDisposeOwnedChildScratchReturnsWarningOnFailure(t *testing.T) {
+	testperm.RequireUnwritableDirEnforced(t)
+	base := testfs.CanonicalTempDir(t)
+	t.Setenv("TMPDIR", base)
+
+	root := newQueuePersistTestSession(t, t.TempDir())
+	childID := artifactRestoreMeta(t).ID
+	childScratch, err := sandbox.OpenSessionScratch(base, root.scratchTreeRootID(), childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = childScratch.Retain()
+	tree := filepath.Dir(childScratch.Dir)
+	if err := os.Chmod(tree, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(tree, 0o700)
+		_ = os.RemoveAll(tree)
+	})
+
+	if warn := root.disposeOwnedChildScratch(childID, nil); warn == "" {
+		t.Fatal("expected warning when child scratch removal fails, got empty string")
 	}
 }

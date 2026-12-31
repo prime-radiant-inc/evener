@@ -162,10 +162,12 @@ func (s *Session) CloseDiscardingScratch() {
 // named scratch directory (leaving any shared parent scratch untouched). It
 // inspects both runtime metadata (when resident) and persisted SessionMeta so
 // a wrapperless child whose EndSessionScratch already cleared its live base
-// still locates its recorded scratch base and tree root.
-func (s *Session) disposeOwnedChildScratch(childSessionID string, runtime *Session) {
+// still locates its recorded scratch base and tree root. Returns a warning
+// message when removal fails so callers surface leftover disk usage; absent
+// scratch returns "".
+func (s *Session) disposeOwnedChildScratch(childSessionID string, runtime *Session) string {
 	if s == nil || childSessionID == "" || childSessionID == s.id {
-		return
+		return ""
 	}
 	var metas []schema.SessionMeta
 	if runtime != nil {
@@ -180,7 +182,7 @@ func (s *Session) disposeOwnedChildScratch(childSessionID string, runtime *Sessi
 	var extraBases []string
 	for _, meta := range metas {
 		if meta.ScratchDirSessionID != "" && meta.ScratchDirSessionID != childSessionID {
-			return
+			return ""
 		}
 		if treeRoot == s.scratchTreeRootID() && meta.ScratchTreeRootID != "" {
 			treeRoot = meta.ScratchTreeRootID
@@ -189,7 +191,10 @@ func (s *Session) disposeOwnedChildScratch(childSessionID string, runtime *Sessi
 			extraBases = append(extraBases, meta.ScratchTempDir)
 		}
 	}
-	_ = sandbox.RemoveSessionScratch(treeRoot, childSessionID, extraBases...)
+	if err := sandbox.RemoveSessionScratch(treeRoot, childSessionID, extraBases...); err != nil {
+		return fmt.Sprintf("child scratch cleanup failed for %s (tree %s): %v", childSessionID, treeRoot, err)
+	}
+	return ""
 }
 
 func (s *Session) readOnlyDelegateSandbox() (*sandbox.SandboxPolicy, error) {

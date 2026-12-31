@@ -277,6 +277,7 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 		// No removal record means the disposal died before settling the branch.
 		if opts.KeepBranch && !sc.WorktreeRemoved {
 			result, err := s.keepHalfRemovedBranch(run, removalControl, laneGone, metaDir)
+			scratchWarn := ""
 			if err == nil {
 				var subSess *Session
 				if sub != nil {
@@ -284,9 +285,10 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 				} else {
 					subSess = state.runtime
 				}
-				s.disposeOwnedChildScratch(state.descriptor.ChildSessionID, subSess)
+				scratchWarn = s.disposeOwnedChildScratch(state.descriptor.ChildSessionID, subSess)
 			}
-			result.AlreadyDisposed, result.Warning = true, warning
+			result.AlreadyDisposed = true
+			result.Warning = strings.TrimSpace(warning + " " + scratchWarn)
 			return result, err
 		}
 		if err := s.releaseDeadLaneRecord(run, removalControl, laneGone); err != nil {
@@ -299,8 +301,8 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 		} else {
 			subSess = state.runtime
 		}
-		s.disposeOwnedChildScratch(state.descriptor.ChildSessionID, subSess)
-		result.Warning = warning
+		scratchWarn := s.disposeOwnedChildScratch(state.descriptor.ChildSessionID, subSess)
+		result.Warning = strings.TrimSpace(warning + " " + scratchWarn)
 		return result, nil
 	}
 	gateConsumed = true
@@ -357,7 +359,7 @@ func (s *Session) disposeStableExecute(ctx context.Context, run worktree.GitRunn
 	case laneDeclined:
 		return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s resumability is closed but cleanup retained residue at %s because its lock could not be released; left for sweep", id, lanePath)
 	default:
-		s.disposeOwnedChildScratch(state.descriptor.ChildSessionID, runtime)
+		scratchWarn := s.disposeOwnedChildScratch(state.descriptor.ChildSessionID, runtime)
 		branchFate := "deleted"
 		if opts.KeepBranch {
 			branchFate = "kept"
@@ -373,7 +375,7 @@ func (s *Session) disposeStableExecute(ctx context.Context, run worktree.GitRunn
 			BranchKept:      opts.KeepBranch,
 			AlreadyDisposed: alreadyClosed,
 			Message:         message,
-			Warning:         note,
+			Warning:         strings.TrimSpace(note + " " + scratchWarn),
 		}, nil
 	}
 }

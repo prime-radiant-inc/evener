@@ -204,7 +204,8 @@ func (s *Session) disposeOneDelegateLane(ctx context.Context, local *execenv.Loc
 		}
 		return lane.delegateID + " at " + lanePath + " (resumability closed; retained residue because the cleanup lock could not be released or ownership changed)", true
 	}
-	s.disposeOwnedChildScratch(closedState.descriptor.ChildSessionID, runtime)
+	scratchWarn := s.disposeOwnedChildScratch(closedState.descriptor.ChildSessionID, runtime)
+	cleanupNote = strings.TrimSpace(cleanupNote + " " + scratchWarn)
 	if cleanupNote != "" {
 		s.emit(events.WarningData{Message: cleanupNote})
 	}
