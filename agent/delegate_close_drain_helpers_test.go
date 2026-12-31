@@ -51,3 +51,20 @@ func newCountingNotificationHook(t *testing.T) (*hooks.Runner, func() int) {
 		return strings.Count(string(data), "hit")
 	}
 }
+
+// publishCloseBudgetForTest publishes a close budget on s and returns it, so a
+// send observes a live cascade exactly as it would during Close.
+func publishCloseBudgetForTest(t *testing.T, s *Session, budget time.Duration) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	t.Cleanup(cancel)
+	s.shutdown.budgetMu.Lock()
+	s.shutdown.ctx = ctx
+	s.shutdown.budgetMu.Unlock()
+	t.Cleanup(func() {
+		s.shutdown.budgetMu.Lock()
+		s.shutdown.ctx = nil
+		s.shutdown.budgetMu.Unlock()
+	})
+	return ctx
+}
