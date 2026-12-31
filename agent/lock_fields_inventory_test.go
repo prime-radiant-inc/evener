@@ -32,7 +32,7 @@ const (
 const (
 	// classifiedLockCountPin is the exact number of lock fields whose rule
 	// class is recorded.
-	classifiedLockCountPin = 35
+	classifiedLockCountPin = 36
 	// unclassifiedLockCountPin is the exact number of lock fields still waiting
 	// for a rule class. The count may go down in a change that lowers this pin;
 	// it never goes up.
@@ -83,6 +83,7 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{agentPackagePath, "subagent", "mu"}:                   lockOrder, // sub.mu > s.mu on notification drive; retirement releases the manager mutex before taking sub.mu
 
 	{agentPackagePath + "/internal/conversation", "ExecutionAnnouncements", "mu"}: lockOrder, // leaf under mu for sampling; under attentionMu, modelSwitchPublishMu, notesUpdateMu and responseSideEffectsMu for publication
+	{agentPackagePath + "/internal/supervision/job", "Registry", "mu"}:            lockOrder, // jm.mu > registry mutex; the registry mutex is a leaf
 
 	// Exclusion rules.
 	{agentPackagePath, "Session", "delegateExclusionsMu"}:   lockExclusion, // nothing takes s.mu while held

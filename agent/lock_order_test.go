@@ -46,9 +46,15 @@ var lockOrderRules = []lockOrderRule{
 	{outer: "subagentManager.mu", inner: "delegateTreeController.mu"},
 	// routeWatchNotifications, closeRuntimeState and releaseQuiescentRuntime take watchNotifyMu first.
 	{outer: "jobManager.watchNotifyMu", inner: "jobManager.mu"},
+	// jobManager methods hold jm.mu while calling the registry's leaf mutex.
+	{outer: "jobManager.mu", inner: "job.Registry.mu"},
+	// closeRuntimeState holds watchNotifyMu while snapshotting the registry.
+	{outer: "jobManager.watchNotifyMu", inner: "job.Registry.mu"},
 	// publishDelegateHold and drainHoldForDelegateLocked call sampleDrainHoldLocked
 	// to read a descendant's job manager while holding the controller mutex.
 	{outer: "delegateTreeController.mu", inner: "jobManager.mu"},
+	// sampleDrainHoldLocked reads the descendant manager's live shells under the controller mutex.
+	{outer: "delegateTreeController.mu", inner: "job.Registry.mu"},
 	// routeWatchNotifications holds watchNotifyMu while forwarding to the receiving
 	// session's holdJobNotificationWake and enqueueJobNotificationAndNotify callbacks.
 	{outer: "jobManager.watchNotifyMu", inner: "Session.pendingJobNotifsMu"},
@@ -124,6 +130,8 @@ var lockOrderRules = []lockOrderRule{
 	{outer: "Session.responseSideEffectsMu", inner: "delegateTreeController.mu"},
 	// Response events pass through emitWithProvenance to onSessionEvent.
 	{outer: "Session.responseSideEffectsMu", inner: "jobManager.mu"},
+	// Response side effects consult the job manager's registry under the same lock.
+	{outer: "Session.responseSideEffectsMu", inner: "job.Registry.mu"},
 	// appendToolResults calls recordToolResults and recordTurnVia.
 	{outer: "Session.responseSideEffectsMu", inner: "Session.attentionMu"},
 	// appendToolResults calls takeDelegateDeliveryCommits.

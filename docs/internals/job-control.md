@@ -765,7 +765,7 @@ After successful input, the [CLI](../../cmd/evener/run.go) asks
 work before closing. Under the job manager lock,
 [`job.Drain`](../../agent/internal/supervision/job/drain.go) counts live shells
 and durable owner notices together so a completion cannot slip through when
-its process leaves the running map. The manager releases its lock before
+its process leaves the live run registry. The manager releases its lock before
 checking whether delegate attention covers that exact terminal generation.
 Check queued notices, pending watch sends, delegate attention and active
 children throughout the live tree. A forwarded record alone cannot keep an
