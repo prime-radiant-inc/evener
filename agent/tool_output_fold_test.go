@@ -496,6 +496,7 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 		fbc := llm.NewClient()
 		permErr := llm.ErrorFromHTTPStatus("lunaroute", 403, "primary quota exceeded", nil, nil)
 		primaryCalls := 0
+		var fbSess *Session
 		var fbDelivered string
 		fbAdapter := &agenttest.ModelTrackingAdapter{
 			Provider: "lunaroute",
@@ -506,6 +507,18 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 				}
 				primaryCalls++
 				if primaryCalls == 1 {
+					// Size tiny-fallback relative to Turn 1's actual baseline so
+					// it always admits the digest while rejecting the preview,
+					// regardless of prompt or temp-dir path length.
+					baseEst := llm.EstimateInputTokens(req).Tokens
+					tightFallback := withTestSessionNamer(fbc, resolveTestProfile("lunaroute", lunarouteInstance(map[string]registry.Model{
+						"tiny-fallback": {
+							Caps: registry.Caps{Reasoning: new(false), ContextWindow: new(baseEst + 3_500)},
+						},
+					}), "glm-5.2-nvfp4"))
+					fbSess.mu.Lock()
+					fbSess.profile = tightFallback
+					fbSess.mu.Unlock()
 					return agenttest.ToolCallResponse(llm.ToolCallData{
 						ID:        "sh_fb",
 						Name:      "shell",
@@ -520,12 +533,13 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 
 		primary := resolveTestProfile("lunaroute", lunarouteInstance(map[string]registry.Model{
 			"tiny-fallback": {
-				Caps: registry.Caps{Reasoning: new(false), ContextWindow: new(9_500)},
+				Caps: registry.Caps{Reasoning: new(false), ContextWindow: new(200_000)},
 			},
 		}), "glm-5.2-nvfp4")
 
 		policy := llm.RetryPolicy{MaxRetries: 0}
-		fbSess, err := NewSession(fbc, withTestSessionNamer(fbc, primary), execenv.NewLocalExecutionEnvironment(fbDir), SessionConfig{
+		var err error
+		fbSess, err = NewSession(fbc, withTestSessionNamer(fbc, primary), execenv.NewLocalExecutionEnvironment(fbDir), SessionConfig{
 			StateDir:        t.TempDir(),
 			MemoryStateRoot: t.TempDir(),
 			MemoryProjectID: "fold-fb-tight",
@@ -559,15 +573,18 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 			t.Fatal(err)
 		}
 
+		previewText := strings.Join(lines, "\n") + "\n"
 		btc := llm.NewClient()
 		var btSess *Session
 		btAdapter := newFakeAdapter("anthropic",
 			func(req llm.Request) llm.Response {
-				// Preview request totals ~14,731 tokens (including tool schemas);
-				// window=15,200 leaves ~469 output tokens (1..1024), so route.admit
-				// succeeds while starving Anthropic budget thinking unless retried with digest.
+				// Leave ~500 output tokens above the preview request (1..1024),
+				// so route.admit succeeds while starving Anthropic budget thinking
+				// unless retried with digest, regardless of baseline prompt length.
+				baseEst := llm.EstimateInputTokens(req).Tokens
+				previewEst := llm.EstimateMessagesInputTokens([]llm.Message{llm.ToolResultNamed("sh_bt", "shell", previewText, false)}).Tokens
 				btSess.mu.Lock()
-				btSess.profile = withContextWindow(btSess.profile, 15_200)
+				btSess.profile = withContextWindow(btSess.profile, baseEst+previewEst+500)
 				btSess.mu.Unlock()
 				return agenttest.ToolCallResponse(llm.ToolCallData{
 					ID:        "sh_bt",
@@ -627,6 +644,7 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 		fbc := llm.NewClient()
 		permErr := llm.ErrorFromHTTPStatus("lunaroute", 403, "primary quota exceeded", nil, nil)
 		primaryCalls := 0
+		var fbSess *Session
 		var primaryTurnK string
 		var primaryUncached int
 		var fbDelivered string
@@ -641,6 +659,13 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 				}
 				primaryCalls++
 				if primaryCalls == 1 {
+					// Tighten primary relative to Turn 1's actual baseline so
+					// Turn 1 never hits context budget from prompt or temp-dir
+					// path length, while Turn 2 rejects the preview and sends digest.
+					baseEst := llm.EstimateInputTokens(req).Tokens
+					fbSess.mu.Lock()
+					fbSess.profile = withContextWindow(fbSess.profile, baseEst+3_500)
+					fbSess.mu.Unlock()
 					return agenttest.ToolCallResponse(llm.ToolCallData{
 						ID:        "sh_fb_large",
 						Name:      "shell",
@@ -657,7 +682,7 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 
 		primary := resolveTestProfile("lunaroute", lunarouteInstance(map[string]registry.Model{
 			"tiny-primary": {
-				Caps: registry.Caps{Reasoning: new(false), ContextWindow: new(9_500)},
+				Caps: registry.Caps{Reasoning: new(false), ContextWindow: new(200_000)},
 			},
 			"large-fallback": {
 				Caps: registry.Caps{Reasoning: new(false), ContextWindow: new(200_000)},
@@ -665,7 +690,8 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 		}), "tiny-primary")
 
 		policy := llm.RetryPolicy{MaxRetries: 0}
-		fbSess, err := NewSession(fbc, withTestSessionNamer(fbc, primary), execenv.NewLocalExecutionEnvironment(fbDir), SessionConfig{
+		var err error
+		fbSess, err = NewSession(fbc, withTestSessionNamer(fbc, primary), execenv.NewLocalExecutionEnvironment(fbDir), SessionConfig{
 			StateDir:        t.TempDir(),
 			MemoryStateRoot: t.TempDir(),
 			MemoryProjectID: "fold-fb-large",
@@ -709,15 +735,19 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 			t.Fatal(err)
 		}
 
+		previewText := strings.Join(lines, "\n") + "\n"
 		skc := llm.NewClient()
 		var skSess *Session
 		skAdapter := newFakeAdapter("anthropic",
-			func(llm.Request) llm.Response {
-				// Window=18,500 fits the ~14,731-token preview BEFORE skill reload
-				// (leaving ~3,769 > 1,024 thinking tokens), while appending the ~3,500-token
-				// reloaded skill pushes preview total to ~18,231 (leaving < 1,024 tokens).
+			func(req llm.Request) llm.Response {
+				// Leave headroom strictly above MinimumThinkingBudgetTokens before
+				// skill reload, while appending the reloaded skill drops headroom
+				// below MinimumThinkingBudgetTokens and forces digest fallback.
+				baseEst := llm.EstimateInputTokens(req).Tokens
+				previewEst := llm.EstimateMessagesInputTokens([]llm.Message{llm.ToolResultNamed("sh_skill_ov", "shell", previewText, false)}).Tokens
+				skillEst := llm.EstimateMessagesInputTokens([]llm.Message{llm.User(skillBody)}).Tokens
 				skSess.mu.Lock()
-				skSess.profile = withContextWindow(skSess.profile, 18_500)
+				skSess.profile = withContextWindow(skSess.profile, baseEst+previewEst+llm.MinimumThinkingBudgetTokens+skillEst/2)
 				skSess.skillLifecycle.Obligations = append(skSess.skillLifecycle.Obligations, schema.SkillDeliveryObligation{
 					InvocationID: "inv-skill-overflow",
 					Identity:     schema.SkillContentIdentity{Name: "heavy-skill", DeclaredName: "heavy-skill", Source: skillFile},
