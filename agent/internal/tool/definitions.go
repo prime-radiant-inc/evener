@@ -535,19 +535,29 @@ func DefDelegateSendNamed(resultTool string) llm.ToolDefinition {
 	}
 }
 
+// ProjectRecipient is the delegate_send `to` value that addresses the running
+// sessions of the caller's project in place of one receiver.
+const ProjectRecipient = "project"
+
 const (
 	peerSendDescription = "A session ref as `to` leaves a message for another top-level session on this hub or a connected one, waking or resuming it. It is marked as coming from your session and gives no permission on its user's behalf. Message a session only when it changes what one of you does. A reply arrives later as a `<agent-peer-message>`; answer one by sending to its `from`."
-	peerRefDescription  = "session ref (`local:...` or `<host>:...`) from `job_list` with `peers`, or a notification's `from`"
+	peerRefDescription  = "session ref (`local:...` or `<host>:...`) from `job_list` with `peers`, a notification's `from`, or `" + ProjectRecipient + "`, which sends to the running sessions of your project on every connected host"
+	// A retry keeps the message ID of the send it repeats, so the hub answers
+	// from its record of that send.
+	retryMessageIDDescription = "The `messageId` of an earlier send, to retry it. A retry to `" + ProjectRecipient + "` with no content sends its recorded text again."
 )
 
-// WithPeerRecipient adds the hub's other sessions as recipients of a
-// delegate_send definition.
+// WithPeerRecipient adds the hub's other sessions and the caller's project as
+// recipients of a delegate_send definition.
 func WithPeerRecipient(def llm.ToolDefinition) llm.ToolDefinition {
 	def.Description += " " + peerSendDescription
 	def.Parameters = CloneSchemaMap(def.Parameters)
 	properties := def.Parameters["properties"].(map[string]any)
-	properties["to"] = map[string]any{"type": "string", "description": "Child by `dlg_...` ID, or a " + peerRefDescription + "."}
+	properties["to"] = map[string]any{"type": "string", "description": "Child by `dlg_...` ID, a " + peerRefDescription + "."}
+	properties["retryMessageId"] = map[string]any{"type": "string", "description": retryMessageIDDescription}
 	properties["max_wait_ms"].(map[string]any)["description"] = "Children only. " + properties["max_wait_ms"].(map[string]any)["description"].(string)
+	// A retry carries no content of its own.
+	def.Parameters["required"] = []string{"to"}
 	return def
 }
 
@@ -560,10 +570,11 @@ func DefPeerSend() llm.ToolDefinition {
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"to":      map[string]any{"type": "string", "description": "A " + peerRefDescription + "."},
-				"content": map[string]any{"type": "string", "description": "Content."},
+				"to":             map[string]any{"type": "string", "description": "A " + peerRefDescription + "."},
+				"content":        map[string]any{"type": "string", "description": "Content."},
+				"retryMessageId": map[string]any{"type": "string", "description": retryMessageIDDescription},
 			},
-			"required": []string{"to", "content"},
+			"required": []string{"to"},
 		},
 	}
 }

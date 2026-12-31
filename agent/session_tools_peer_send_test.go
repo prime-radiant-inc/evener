@@ -90,6 +90,78 @@ func TestDelegateSendKeepsDelegateAndPeerFormsApart(t *testing.T) {
 	}
 }
 
+// `project` as `to` addresses the caller's project in place of one receiver.
+// A retry carries the message ID of the send it repeats, and one with no
+// content of its own is answered from the hub's record.
+func TestPeerSendProjectTargetSetsToProject(t *testing.T) {
+	t.Parallel()
+	shapes := map[string]func(*SessionConfig){
+		"with delegates": nil,
+		"harness":        func(c *SessionConfig) { c.ToolsOnly = true },
+	}
+	for _, tc := range []struct {
+		name     string
+		args     string
+		wantText string
+		// wantID is empty for a send that takes a fresh message ID.
+		wantID string
+	}{
+		{"first send", `{"to":"project","content":"hello"}`, "hello", ""},
+		{"retry", `{"to":"project","retryMessageId":"035Nk"}`, "", "035Nk"},
+		{"retry with text", `{"to":"project","retryMessageId":"035Nk","content":"again"}`, "again", "035Nk"},
+	} {
+		for shape, change := range shapes {
+			t.Run(shape+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				s := peerMessagingSession(t, change)
+				hub := &peersHubClient{}
+				s.SetHubClient(hub)
+
+				call := callDelegateSend(s, tc.args)
+				if call.IsError {
+					t.Fatalf("delegate_send to the project: %s", call.Output)
+				}
+				if len(hub.messages) != 1 {
+					t.Fatalf("messages = %+v", hub.messages)
+				}
+				got := hub.messages[0]
+				if !got.ToProject || got.Ref != "" || got.Text != tc.wantText {
+					t.Fatalf("message = %+v, want a project send with no ref and text %q", got, tc.wantText)
+				}
+				if tc.wantID == "" {
+					if got.ClientMutationID == "" {
+						t.Fatalf("message = %+v, want a fresh message ID", got)
+					}
+				} else if got.ClientMutationID != tc.wantID {
+					t.Fatalf("message ID = %q, want the retried send's %q", got.ClientMutationID, tc.wantID)
+				}
+			})
+		}
+	}
+}
+
+// In a session with native delegates, `project` is a peer target: the send
+// reaches the hub, not the delegate lookup. With peer messaging off it stays
+// with the lookup, like a delegate ID.
+func TestDelegateSendRoutesProjectToPeerPath(t *testing.T) {
+	t.Parallel()
+	hub := &peersHubClient{}
+	s := peerMessagingSession(t, nil)
+	s.SetHubClient(hub)
+	if call := callDelegateSend(s, `{"to":"project","content":"hello"}`); call.IsError {
+		t.Fatalf("delegate_send to the project: %s", call.Output)
+	}
+	if len(hub.messages) != 1 || !hub.messages[0].ToProject {
+		t.Fatalf("messages = %+v, want one project send", hub.messages)
+	}
+
+	off := peerMessagingSession(t, func(c *SessionConfig) { c.PeerMessaging = false })
+	off.SetHubClient(hub)
+	if call := callDelegateSend(off, `{"to":"project","content":"hello"}`); !call.IsError || len(hub.messages) != 1 {
+		t.Fatalf("a session with peer messaging off sent %+v", hub.messages)
+	}
+}
+
 // Only a lost answer is retried, once and under the same ID, so the receiver
 // can drop a duplicate. A refusal is the hub's decision.
 func TestDelegateSendRetriesOnlyALostAnswer(t *testing.T) {

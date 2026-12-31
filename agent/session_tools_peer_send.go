@@ -25,24 +25,37 @@ func registerPeerSendTool(reg *tool.Registry, s *Session) error {
 	})
 }
 
-// addressesPeer reports whether a delegate_send target names another session. A
-// delegate ID never parses as a session ref.
+// addressesPeer reports whether a delegate_send target names another session or
+// the caller's project. A delegate ID never parses as a session ref.
 func (s *Session) addressesPeer(target string) bool {
 	_, err := appwire.ParseRef(target)
-	return err == nil && s.peerMessagingEnabled()
+	return (target == tool.ProjectRecipient || err == nil) && s.peerMessagingEnabled()
 }
 
 func (s *Session) sendToPeer(ctx context.Context, args map[string]any) (any, error) {
 	if n, ok := tool.IntArg(args, "max_wait_ms"); ok && n != 0 {
 		return nil, appwire.InvalidParams("another session's reply arrives as its own notification; omit max_wait_ms")
 	}
-	id, err := identifier.NewClientMutationID()
-	if err != nil {
-		return nil, err
+	// A retry keeps the message ID of the send it repeats, so the hub answers
+	// from its record; with no text of its own, the recorded text is sent.
+	id := tool.StringArg(args, "retryMessageId")
+	if id == "" {
+		var err error
+		if id, err = identifier.NewClientMutationID(); err != nil {
+			return nil, err
+		}
 	}
-	request := appwire.SessionOperationRequest{Message: &appwire.SessionMessageRequest{
-		Ref: tool.StringArg(args, "to"), ClientMutationID: id, Text: tool.StringArg(args, "content"), Provenance: s.activeCausalProvenance(),
-	}}
+	message := &appwire.SessionMessageRequest{
+		ClientMutationID: id, Text: tool.StringArg(args, "content"), Provenance: s.activeCausalProvenance(),
+	}
+	if target := tool.StringArg(args, "to"); target == tool.ProjectRecipient {
+		// The hub names the project from the session's own connection, so the
+		// request carries no ref.
+		message.ToProject = true
+	} else {
+		message.Ref = target
+	}
+	request := appwire.SessionOperationRequest{Message: message}
 	client := s.waitForHubClient(ctx, hubClientBindingWait)
 	if client == nil {
 		return nil, appwire.Unavailable("the hub is not connected to this session")
