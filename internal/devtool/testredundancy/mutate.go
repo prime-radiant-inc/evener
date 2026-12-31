@@ -32,8 +32,9 @@ const (
 	OutcomeInvalid  Outcome = "invalid"  // not applied, not built, or no test ran
 )
 
-// MutationResult is one mutation's outcome. Failed names the tests that failed
-// on a caught mutation; Detail says why a mutation is invalid.
+// MutationResult is one mutation's outcome. Failed names the failed top-level
+// tests and their failing subtests on a caught mutation; Detail says why a
+// mutation is invalid.
 type MutationResult struct {
 	Mutation
 	Outcome Outcome  `json:"outcome"`
@@ -205,7 +206,7 @@ func (r *Runner) mutateOne(ctx context.Context, bin string, m Mutation) (res Mut
 	switch {
 	case run.exitErr:
 		res.Outcome = OutcomeCaught
-		res.Failed = run.failed
+		res.Failed = run.failedNames()
 	case run.noTests:
 		res.Detail = "the mutation leaves no test matching " + m.Run
 	default:

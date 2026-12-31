@@ -217,6 +217,10 @@ var noTestsRun = []byte("testing: warning: no tests to run")
 // failLine matches the testing package's report of a failed top-level test.
 var failLine = regexp.MustCompile(`(?m)^--- FAIL: (\S+)`)
 
+// subFailLine matches the testing package's report of a failed subtest, which
+// is indented under its parent.
+var subFailLine = regexp.MustCompile(`(?m)^[ \t]+--- FAIL: (\S+)`)
+
 // panicLine matches the runtime's report of a panic, including the testing
 // package's -test.timeout panic.
 var panicLine = regexp.MustCompile(`(?m)^panic: `)
@@ -284,6 +288,22 @@ func (r *Runner) runBinary(ctx context.Context, bin string, withProfile bool, ti
 		run.failed = append(run.failed, string(m[1]))
 	}
 	return run, nil
+}
+
+// failedNames lists the failed top-level tests and the failed subtests
+// reported beneath them, sorted and without duplicates. A subtest is included
+// only when its slash-delimited top-level parent failed, so an unrelated
+// near-prefix name is not attributed to it.
+func (b binaryRun) failedNames() []string {
+	names := slices.Clone(b.failed)
+	for _, m := range subFailLine.FindAllSubmatch(b.out, -1) {
+		name := string(m[1])
+		if parent, _, ok := strings.Cut(name, "/"); ok && slices.Contains(b.failed, parent) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 // profileWritten reports whether the binary wrote a coverage profile: the file

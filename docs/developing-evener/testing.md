@@ -2149,9 +2149,10 @@ $dev proof  -pkg agent -before before.cov -after after.cov -mutations mutations.
 - `mutate` applies each seeded mutation alone, runs the tests its `run` pattern
   selects, and restores the file with a file-scoped `git restore`. It refuses a
   file git does not track or reports modified, which the restore could not put
-  back. A mutation the selected tests fail on is `caught`. One that does not
-  apply or build, selects no test or every test, or whose tests already fail
-  on the unmutated source is `invalid`, never caught.
+  back. A mutation the selected tests fail on is `caught`, and its `failed`
+  list names the failed top-level tests and their failing subtests. One that
+  does not apply or build, selects no test or every test, or whose tests
+  already fail on the unmutated source is `invalid`, never caught.
 - `proof` prints the coverage table, every statement lost or gained, and the
   mutation results as Markdown for the PR description. It exits 1 when the
   batch lost more statements than `-noise` (default 4, the agent package's
