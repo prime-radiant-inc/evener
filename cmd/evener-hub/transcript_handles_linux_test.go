@@ -12,7 +12,7 @@ import (
 )
 
 func nativeHandleTestVolume(fs *unix.Statfs_t) bool {
-	return fs.Type == unix.EXT4_SUPER_MAGIC
+	return fs.Type == unix.EXT4_SUPER_MAGIC || fs.Type == unix.XFS_SUPER_MAGIC || fs.Type == unix.BTRFS_SUPER_MAGIC
 }
 
 func TestLegacyTranscriptHandlesUnsupportedStorage(t *testing.T) {
@@ -29,7 +29,7 @@ func TestLegacyTranscriptHandlesUnsupportedStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pin.Close()
-	if handlesClear, err := checkLegacyTranscriptHandles(pin); handlesClear || !errors.Is(err, errors.ErrUnsupported) {
+	if handlesClear, err := checkLegacyTranscriptHandles(pin); handlesClear || err != nil {
 		t.Fatalf("memfd: clear = %t, err = %v", handlesClear, err)
 	}
 }

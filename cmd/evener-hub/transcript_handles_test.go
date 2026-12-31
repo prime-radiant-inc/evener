@@ -27,7 +27,7 @@ func legacyHandleTestDir(t *testing.T) string {
 		t.Fatal(err)
 	}
 	if !nativeHandleTestVolume(&fs) {
-		t.Skip("requires a native ext or local APFS temporary directory")
+		t.Skip("requires a supported local filesystem for the temporary directory")
 	}
 	return dir
 }

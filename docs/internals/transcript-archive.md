@@ -37,6 +37,11 @@ the file itself. A busy or uncertain family stays plain. The worker verifies
 the staged archive against the original and keeps it only if it occupies fewer
 blocks after sync. A reader that already holds the old inode can finish its read.
 
+On Linux the worker checks for open writers with a read lease on direct ext,
+XFS and Btrfs mounts. A lease on a stacked filesystem may miss writers on the
+underlying inode. The worker skips unverified mounts without delaying work
+on other volumes.
+
 Each managed hub inventories surviving processes before its first conversion.
 New sessions and resumes must use the installed executable. For a surviving
 session server from another image, only histories last written strictly before

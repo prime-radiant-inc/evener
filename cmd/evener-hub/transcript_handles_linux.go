@@ -3,16 +3,16 @@
 package hub
 
 import (
-	"errors"
-
 	"golang.org/x/sys/unix"
 )
 
 func checkLegacyTranscriptFD(fd uintptr, fs *unix.Statfs_t) (bool, error) {
-	// Limit the proof to native ext inodes. A lease on a stacked filesystem
-	// need not cover handles on its backing file.
-	if fs.Type != unix.EXT4_SUPER_MAGIC {
-		return false, errors.ErrUnsupported
+	// A lease on a stacked filesystem need not cover its backing inode.
+	// Skip an unverified mount without delaying work on other volumes.
+	switch fs.Type {
+	case unix.EXT4_SUPER_MAGIC, unix.XFS_SUPER_MAGIC, unix.BTRFS_SUPER_MAGIC:
+	default:
+		return false, nil
 	}
 	// A read lease conflicts with every open writer, including an inherited
 	// file description. Drop it immediately: a new writer can trigger SIGIO
