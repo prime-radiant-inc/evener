@@ -582,7 +582,7 @@ is published outside the stream lock so a waiting sender can observe it.
 S12 binds a [shell start](../../agent/delegate_tree_work.go) to the delegate
 generation that admitted it. The [shell receipt and parent accounting](../../agent/internal/supervision/job/parent.go)
 stay with that generation even if the manager rebinds. The tree shares
-[turn capacity](../../agent/tree_counter.go) across delegates
+[turn capacity](../../agent/delegate_tree_controller.go) across delegates
 and counts drive turns separately. S13 checks [worktree owner liveness](../../agent/internal/worktree/owner_liveness.go)
 separately: a free lock can mean an idle, resumable root and alone grants
 no authority to unlock or collect a lane.

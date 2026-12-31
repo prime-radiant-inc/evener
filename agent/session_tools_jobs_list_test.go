@@ -227,9 +227,17 @@ func TestJobListOffsetWindowing(t *testing.T) {
 func TestJobListShowsTurnSlotOccupancy(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	s.treeCounter = newTreeCounter(50)
 	s.driveCounter = newTreeCounter(defaultMaxConcurrentDriveTurns)
-	if !s.treeCounter.reserve(slotKindJob) || !s.driveCounter.reserve(slotKindDrive) {
+	t.Cleanup(func() {
+		s.delegateController.mu.Lock()
+		s.delegateController.releaseCapacityLocked(delegateTurnCapacity)
+		s.delegateController.mu.Unlock()
+		s.driveCounter.releaseKind(slotKindDrive)
+	})
+	s.delegateController.mu.Lock()
+	reserved := s.delegateController.reserveCapacityLocked(delegateTurnCapacity)
+	s.delegateController.mu.Unlock()
+	if !reserved || !s.driveCounter.reserve(slotKindDrive) {
 		t.Fatal("setup reserves failed")
 	}
 	output := callJobListText(t, s, `{}`)

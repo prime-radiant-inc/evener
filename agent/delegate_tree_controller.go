@@ -1776,6 +1776,22 @@ func (c *delegateTreeController) captureDelegateSnapshotLocked(id string) delega
 	return snapshot
 }
 
+// admittedTurns reports the live admitted delegate-turn count and its cap under
+// the controller lock, so callers read one consistent occupancy snapshot.
+func (c *delegateTreeController) admittedTurns() (inUse, limit int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return int64(c.turnsInUse), int64(c.turnLimit)
+}
+
+// admittedDrives reports the live admitted attention-drive count under the
+// controller lock, so callers read one consistent occupancy snapshot.
+func (c *delegateTreeController) admittedDrives() int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return int64(c.drivesInUse)
+}
+
 // captureDelegateSnapshot projects one aggregate. The store replaces an
 // aggregate an event reaches and never edits one in place, so the snapshot
 // shares its terminal packet, which is read-only to every holder.

@@ -123,19 +123,34 @@ func stableJobListCandidates(s *Session, jm *jobManager, filter jobview.Filter, 
 	return items, nil
 }
 
-// turnSlotOccupancyOf snapshots the session's tree-counter occupancy for the
-// job_list footer, or nil when nothing is held (the common idle case — no
-// noise). Jobs/InUse/Cap describe the spawn budget; Drives reads the
-// separate drive budget (driveCounter) so a drive-saturated tree with zero
-// running jobs is visible rather than reporting a dead 0.
+// turnSlotOccupancyOf snapshots the live tree turn-slot occupancy for the
+// job_list footer and DetailedStatus, or nil when nothing is held (the common
+// idle case — no noise). Jobs/InUse/Cap come from the delegate controller that
+// admits and releases delegate turns; a session without a controller falls back
+// to its spawn counter. Drives sums the controller's attention-drive admissions
+// and the separate legacy drive budget (driveCounter) so a drive-saturated
+// tree with zero running jobs is visible rather than reporting a dead 0.
 func turnSlotOccupancyOf(s *Session) *turnSlotOccupancy {
-	if s == nil || s.treeCounter == nil {
+	if s == nil {
 		return nil
 	}
-	total, jobs, _, limit := s.treeCounter.occupancy()
+	var total, jobs, limit int64
+	switch {
+	case s.delegateController != nil:
+		total, limit = s.delegateController.admittedTurns()
+		jobs = total
+	case s.treeCounter != nil:
+		total, jobs, _, limit = s.treeCounter.occupancy()
+	default:
+		return nil
+	}
 	var drives int64
+	if s.delegateController != nil {
+		drives = s.delegateController.admittedDrives()
+	}
 	if s.driveCounter != nil {
-		drives, _, _, _ = s.driveCounter.occupancy()
+		legacyDrives, _, _, _ := s.driveCounter.occupancy()
+		drives += legacyDrives
 	}
 	if total == 0 && drives == 0 {
 		return nil
@@ -399,9 +414,10 @@ func shortTimestamp(ts string) string {
 	return t.Format("2006-01-02 15:04")
 }
 
-// TurnSlotOccupancy is the diagnostic tree-counter snapshot surfaced in
-// job_list while any delegate-turn slot is held: spawn-budget total in use,
-// cap, and jobs, plus drive turns in flight on the separate drive budget.
+// TurnSlotOccupancy is the diagnostic live occupancy snapshot surfaced in
+// job_list and status while any delegate-turn slot is held: admitted delegate
+// turns in use, their cap, and jobs, plus drive turns in flight on the separate
+// drive budget.
 type TurnSlotOccupancy struct {
 	InUse int64 `json:"in_use"`
 	Cap   int64 `json:"cap"`
