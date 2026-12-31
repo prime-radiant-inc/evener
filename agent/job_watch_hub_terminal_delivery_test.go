@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -18,8 +19,7 @@ func TestHubWatchTerminalDeliverySurvivesPriorLastNoticeSettlement(t *testing.T)
 	t.Parallel()
 	for _, terminal := range []string{"completion", "end"} {
 		t.Run(terminal, func(t *testing.T) {
-			root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-			jm := root.jobManager
+			jm := newHubWatchManager(t)
 			watch, err := jm.configureHubWatch("local:worker", "worker-instance", "7@worker", "local:manager", []string{"status"}, true)
 			if err != nil {
 				t.Fatal(err)
@@ -101,7 +101,7 @@ func TestHubWatchTerminalDeliverySurvivesPriorLastNoticeSettlement(t *testing.T)
 			if err := oldStore.Close(); err != nil {
 				t.Fatal(err)
 			}
-			restored, err := newJobManagerWithStoreOpen(root.stateDir, jm.sessionID, func(delivery.JobNotification) {}, jobstore.OpenNoSync, jobstore.CreateOutputNoSync)
+			restored, err := newJobManagerWithStoreOpen(filepath.Dir(filepath.Dir(jm.dir)), jm.sessionID, func(delivery.JobNotification) {}, jobstore.OpenNoSync, jobstore.CreateOutputNoSync)
 			if err != nil {
 				t.Fatalf("reopen job manager at detachment boundary: %v", err)
 			}
@@ -298,8 +298,7 @@ func TestHubWatchCompletionWakeQueuedBeforeEndedPublished(t *testing.T) {
 
 func TestHubWatchTerminalDeliverySurvivesSettlementBeforeTerminalPersistence(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	jm := root.jobManager
+	jm := newHubWatchManager(t)
 	watch, err := jm.configureHubWatch("local:worker", "worker-instance", "7@worker", "local:manager", []string{"status"}, true)
 	if err != nil {
 		t.Fatal(err)
@@ -353,8 +352,7 @@ func TestHubWatchTerminalDeliverySurvivesSettlementBeforeTerminalPersistence(t *
 
 func TestHubWatchTerminalDeliveryAppendBatchFailureLeavesWatchActive(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	jm := root.jobManager
+	jm := newHubWatchManager(t)
 	watch, err := jm.configureHubWatch("local:worker", "worker-instance", "7@worker", "local:manager", []string{"status"}, true)
 	if err != nil {
 		t.Fatal(err)
@@ -394,8 +392,7 @@ func TestHubWatchTerminalDeliveryAppendBatchFailureLeavesWatchActive(t *testing.
 
 func TestHubWatchTerminalDeliveryRunawayDropStillDetaches(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	jm := root.jobManager
+	jm := newHubWatchManager(t)
 	watch, err := jm.configureHubWatch("local:worker", "worker-instance", "7@worker", "local:manager", []string{"status"}, true)
 	if err != nil {
 		t.Fatal(err)
