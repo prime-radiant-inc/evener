@@ -43,7 +43,7 @@ import (
 func TestApplyNoToolCallsDecision_PersistsNoToolCallsKind(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	retry, err := s.applyNoToolCallsDecision(turn.NoToolCallsDecision{Retry: true, SteeringText: "go on"})
+	retry, err := s.applyNoToolCallsDecision(turn.NoToolCallsDecision{Retry: true, SteeringText: "go on"}, "")
 	if !retry || err != nil {
 		t.Fatalf("applyNoToolCallsDecision = retry %v err %v, want retry=true err=nil", retry, err)
 	}

@@ -820,6 +820,12 @@ type Turn struct {
 	ResponseContextMarker   string `json:"response_context_marker,omitempty"`
 	ResponseEndpoint        string `json:"response_endpoint,omitempty"`
 	ResponseEndpointFamily  string `json:"response_endpoint_family,omitempty"`
+	// ResponseFinishReason is the normalized provider finish reason
+	// (llm.Response.Finish.Reason) from the response that produced this turn.
+	// It is set on assistant turns and on a TURN_FAILURE that reports empty
+	// response exhaustion. Empty on turns recorded before the field existed
+	// and whenever no finish reason was reported.
+	ResponseFinishReason string `json:"response_finish_reason,omitempty"`
 	// ResponseID is the provider's response identifier (from llm.Response.ID),
 	// recorded on assistant turns and surfaced in ATIF trajectory export.
 	ResponseID                      string `json:"response_id,omitempty"`

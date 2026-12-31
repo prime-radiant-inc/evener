@@ -234,6 +234,7 @@ func (s *Session) appendAssistantTurnWithAcceptance(resp llm.Response, finalAtte
 		ResponseEndpointFamily:          finalAttempt.EndpointFamily,
 		ResponseProtocol:                finalAttempt.Protocol,
 		ResponseEndpoint:                finalAttempt.EndpointURL,
+		ResponseFinishReason:            resp.Finish.Reason,
 		ResponseStorageScopeFingerprint: finalAttempt.StorageScopeFingerprint,
 		ResponseRequestFingerprint:      finalAttempt.RequestFingerprint,
 		ResponseContextMarker:           finalAttempt.ContextMarker,

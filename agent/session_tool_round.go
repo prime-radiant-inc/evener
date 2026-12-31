@@ -24,7 +24,7 @@ import (
 // applyNoToolCallsDecision carries out a no-tool-calls decision: a retry
 // warns and injects the steering text; an exhausted budget ends the turn with
 // the matching error.
-func (s *Session) applyNoToolCallsDecision(dec turn.NoToolCallsDecision) (retry bool, ferr error) {
+func (s *Session) applyNoToolCallsDecision(dec turn.NoToolCallsDecision, finishReason string) (retry bool, ferr error) {
 	if dec.Retry {
 		s.emit(events.WarningData{Message: dec.WarningMsg})
 		s.appendSteeringTurn(dec.SteeringText, events.SteeringKindNoToolCalls)
@@ -33,7 +33,7 @@ func (s *Session) applyNoToolCallsDecision(dec turn.NoToolCallsDecision) (retry 
 	switch dec.Terminal {
 	case turn.NoToolCallsEmptyExhausted:
 		err := &emptyResponseExhaustedError{retries: turn.MaxEmptyRetries}
-		s.emitTurnFailure(errorDataFromError(err))
+		s.emitTurnFailureWithFinishReason(errorDataFromError(err), finishReason)
 		s.finishProcessingAtFailureBoundary(context.Background())
 		return false, err
 	case turn.NoToolCallsBareTextExhausted:

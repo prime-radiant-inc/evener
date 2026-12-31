@@ -68,6 +68,11 @@ func TestNewTurnFieldsRoundTripAndStayInKeyOrder(t *testing.T) {
 			wantJSON: `"response_endpoint_family":"responses"`,
 		},
 		{
+			name:     "response_finish_reason",
+			turn:     Turn{Kind: TurnAssistant, ResponseFinishReason: llm.FinishReasonLength},
+			wantJSON: `"response_finish_reason":"length"`,
+		},
+		{
 			name:     "response_protocol",
 			turn:     Turn{Kind: TurnAssistant, ResponseProtocol: "openai-responses"},
 			wantJSON: `"response_protocol":"openai-responses"`,

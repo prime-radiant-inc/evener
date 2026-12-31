@@ -31,6 +31,7 @@ func TestReleasedEntriesAnswerRestoreLikeFullOnes(t *testing.T) {
 	}})
 	assistant.TurnID = "turn_1"
 	assistant.Usage = llm.Usage{InputTokens: 7, Raw: map[string]any{"input_tokens": 7.0}}
+	assistant.ResponseFinishReason = llm.FinishReasonStop
 	results := schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
 		{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "call_1", Name: "shell", IsError: true, Content: "output", ToolState: json.RawMessage(`{"big":"state"}`)}},
 		{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "call_2", Name: "finish", Content: "sent", ToolState: accepted}},
@@ -79,6 +80,9 @@ func TestReleasedEntriesAnswerRestoreLikeFullOnes(t *testing.T) {
 	for _, entry := range released[1:] {
 		if entry.Turn.Usage.Raw != nil {
 			t.Errorf("%s still holds its provider usage", entry.Turn.Kind)
+		}
+		if entry.Turn.ResponseFinishReason != "" {
+			t.Errorf("%s still holds its finish reason %q", entry.Turn.Kind, entry.Turn.ResponseFinishReason)
 		}
 		for _, part := range entry.Turn.Message.Content {
 			if part.Text != "" || part.Thinking != nil || (part.ToolCall != nil && part.ToolCall.Arguments != nil) ||

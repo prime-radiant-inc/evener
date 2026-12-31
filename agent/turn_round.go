@@ -244,7 +244,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.R
 			return turn.End("", nil)
 		}
 		decision := run.rounds.DecideNoToolCalls(content.NoContent, s.resultToolName())
-		retry, ferr := s.applyNoToolCallsDecision(decision)
+		retry, ferr := s.applyNoToolCallsDecision(decision, reply.Finish.Reason)
 		if !retry {
 			return turn.End("", ferr)
 		}

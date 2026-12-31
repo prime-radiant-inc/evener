@@ -52,6 +52,18 @@ binary cannot read a transcript containing this field. Upgrade transcript
 readers together with writers; this addition does not change format version 2
 or introduce a migration or permissive decoder.
 
+**Provider finish reasons.** Assistant turns carry the provider's normalized
+finish reason in `turn.response_finish_reason`: one of the canonical categories
+`stop`, `length`, `tool_calls`, `content_filter`, `error`, `other` or
+`pause_turn`. A `TURN_FAILURE` entry recorded when empty responses exhaust
+their retry budget carries the final empty response's normalized reason in the
+same field. The field is omitted on turns recorded before it existed and when
+no provider finish reason was reported; existing transcripts without it decode
+with it empty, while an older binary that does not know the field rejects
+entries carrying it under the strict decoder. It is metadata only and does not
+change conversation replay; empty no-phase responses skipped from history
+remain absent from the transcript and model history.
+
 **Turn number.** The addressing unit across both tools. A 0-based index over *entry*
 lines (the header does not advance it). It is what every tool emits
 and accepts — outline lines, markdown headings, `range`, `expand_turn` — so they compose

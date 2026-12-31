@@ -321,7 +321,14 @@ func (s *Session) emitWithProvenanceContext(ctx context.Context, data events.Eve
 // recorded first, and the event is marked Recorded when it was: history then
 // shows the failure, so a live view need not keep it.
 func (s *Session) emitTurnFailure(data events.ErrorData) {
-	data.Recorded = s.recordTurnFailure(data, false).Recorded
+	s.emitTurnFailureWithFinishReason(data, "")
+}
+
+// emitTurnFailureWithFinishReason is emitTurnFailure with the normalized
+// provider finish reason persisted on the TurnFailure entry's response
+// metadata. The live error payload is unchanged.
+func (s *Session) emitTurnFailureWithFinishReason(data events.ErrorData, finishReason string) {
+	data.Recorded = s.recordTurnFailureWithFinishReason(data, false, nil, finishReason).Recorded
 	s.emit(data)
 }
 
@@ -344,15 +351,18 @@ func (s *Session) emitSteeringCarrierTurnFailure(data events.ErrorData, clientMu
 	s.emit(data)
 }
 
-// recordTurnFailure persists the diagnostic of a failed turn as a TurnFailure
-// entry. It enriches the data exactly as the event pipeline does, so the
-// stored source/title/hint match what the live event carried. It reports the
-// entry's record.
-func (s *Session) recordTurnFailure(data events.ErrorData, steeringCarrier bool) transcript.Record {
-	return s.recordTurnFailureWithAsk(data, steeringCarrier, nil)
+// recordTurnFailureWithAsk persists the diagnostic of a failed turn as a
+// TurnFailure entry, attaching any ask resolution. It enriches the data
+// exactly as the event pipeline does, so the stored source/title/hint match
+// what the live event carried. It reports the entry's record.
+func (s *Session) recordTurnFailureWithAsk(data events.ErrorData, steeringCarrier bool, resolution *schema.AskResolution) transcript.Record {
+	return s.recordTurnFailureWithFinishReason(data, steeringCarrier, resolution, "")
 }
 
-func (s *Session) recordTurnFailureWithAsk(data events.ErrorData, steeringCarrier bool, resolution *schema.AskResolution) transcript.Record {
+// recordTurnFailureWithFinishReason is recordTurnFailureWithAsk with the
+// normalized provider finish reason stored on the TurnFailure entry's response
+// metadata only; the live error payload is unchanged.
+func (s *Session) recordTurnFailureWithFinishReason(data events.ErrorData, steeringCarrier bool, resolution *schema.AskResolution, finishReason string) transcript.Record {
 	enriched := enrichErrorData(data)
 	info := schema.TurnFailureInfo{
 		Message:         strings.TrimSpace(enriched.Error),
@@ -373,6 +383,7 @@ func (s *Session) recordTurnFailureWithAsk(data events.ErrorData, steeringCarrie
 	// turn text still show the failure.
 	turn := schema.NewTurn(schema.TurnFailure, llm.System(info.Message))
 	turn.Error = &info
+	turn.ResponseFinishReason = finishReason
 	turn.AskResolution = resolution
 	if resolution != nil {
 		s.mu.Lock()
