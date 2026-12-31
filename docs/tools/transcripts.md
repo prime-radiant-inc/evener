@@ -58,7 +58,7 @@ finish reason in `turn.response_finish_reason`: one of the canonical categories
 `pause_turn`. A `TURN_FAILURE` entry recorded when empty responses exhaust
 their retry budget carries the final empty response's normalized reason in the
 same field. The field is omitted on turns recorded before it existed and when
-no provider finish reason was reported; existing transcripts without it decode
+the normalized reason is empty; existing transcripts without it decode
 with it empty, while an older binary that does not know the field rejects
 entries carrying it under the strict decoder. It is metadata only and does not
 change conversation replay; empty no-phase responses skipped from history
