@@ -730,15 +730,21 @@ func navigationCoalesceRepositoryProjectsContext(ctx context.Context, projects [
 	return out, nil
 }
 
-// navigationDistinctKeysForRepositorySplitRowsContext gives every row that
+// navigationDistinctKeysForRepositorySplitRowsContext gives a row that
 // shares its key with a row of another repository a display key of its own, so
-// the fold by key cannot merge them. The tree keeps such rows apart because the
-// hosts sharing that directory recorded different repositories for it. A row
-// that recorded one takes a key scoped by its repository, the catalog and the
-// directory, and lists itself as its only member, so a project action still
-// addresses its source and directory key; a row that recorded none keeps the
-// bare key, which no repository-scoped key equals. The "no-project" rows are
-// left alone: their key addresses no project, so nothing could address them
+// the fold by key cannot merge them. The tree keeps such rows apart because
+// the hosts sharing that directory recorded different repositories for it,
+// and has already folded the rows that share a key and recorded equal
+// repositories, so no two rows reach this step with the same repository and
+// the same original directory key. A row of another host takes a key scoped by
+// its repository, the catalog and the directory, and lists one member per
+// source it holds, so a project action still addresses its source and
+// directory key. The controller's own row keeps its directory key untouched:
+// a client holding the bare key, such as a saved location or per-key UI state,
+// must still find the controller's own project there, and a bare key cannot
+// address a remote row. A row that recorded no repository keeps the bare key,
+// which no repository-scoped key equals. The "no-project" rows are left
+// alone: their key addresses no project, so nothing could address them
 // apart, and they fold into one row as before.
 func navigationDistinctKeysForRepositorySplitRowsContext(ctx context.Context, projects []hubcore.TreeProject, catalog navigationResourceKind) ([]hubcore.TreeProject, error) {
 	rowsSharingKey := make(map[string]int, len(projects))
@@ -750,10 +756,17 @@ func navigationDistinctKeysForRepositorySplitRowsContext(ctx context.Context, pr
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if project.Repository == "" || project.Key == "no-project" || rowsSharingKey[project.Key] < 2 {
+		if project.Repository == "" || project.Key == "no-project" || rowsSharingKey[project.Key] < 2 ||
+			navigationProjectHasLocalOwner(project) {
 			continue
 		}
-		project.Members = hubcore.BuildRepositoryIndex([]hubcore.TreeProject{project})[project.Repository]
+		// Sources is sorted and distinct, as the tree and the merge leave it,
+		// so the members come out in the index's source, key, directory order.
+		members := make([]hubcore.TreeProjectMember, 0, len(project.Sources))
+		for _, source := range project.Sources {
+			members = append(members, hubcore.TreeProjectMember{Key: project.Key, Source: source, WorkingDir: project.WorkingDir})
+		}
+		project.Members = members
 		project.Key = identifier.RepositoryProjectIDForScope(project.Repository, string(catalog)+"\x00"+project.Key)
 		out[at] = project
 	}

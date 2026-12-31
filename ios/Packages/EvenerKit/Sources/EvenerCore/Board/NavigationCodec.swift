@@ -422,6 +422,7 @@ enum NavigationCodec {
 
     static func projectValid(_ row: NavigationProjectSummary) -> Bool {
         identity(row.key) && bounded(row.name, 512) && wireCount(row.sessionCount) && row.workingDir.utf8.count <= 4096
+            && (row.repository.isEmpty || identity(row.repository))
             && bounded(row.rollupState, 512)
             && [row.rollupLive, row.rollupAttn, row.moreCurrent, row.moreRecent, row.moreArchived, row.worktrees]
                 .allSatisfy(wireCount)

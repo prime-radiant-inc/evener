@@ -1099,7 +1099,6 @@ func (a *projectAccum) merge(other *projectAccum) {
 	if other.project.ID != "" && other.project.CanonicalPath != "" && a.project.CanonicalPath == "" {
 		a.project, a.name, a.workingDir = other.project, other.name, other.workingDir
 	}
-	a.repositoryConflict = a.repositoryConflict || other.repositoryConflict
 }
 
 // Navigation lists top-level sessions only. A subagent is one its meta
@@ -1210,7 +1209,11 @@ func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum 
 			acc.worktrees[m.WorktreePath] = true
 		}
 		// A remote row carries the repository its own hub normalized; only the
-		// hub's own sessions record a raw origin for this hub to normalize.
+		// hub's own sessions record a raw origin for this hub to normalize. The
+		// fallback is not gated on source: a row from an older host hub that sends
+		// no repository is normalized here by the controller from the sanitized
+		// origin, which is safe because the sanitizer already removed the
+		// credentials and the query, so both hubs derive the same value.
 		repository := m.EnvInfo.GitRepository
 		if repository == "" {
 			repository = identifier.NormalizeRepository(m.EnvInfo.GitOriginURL)
