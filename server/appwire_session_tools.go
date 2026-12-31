@@ -256,7 +256,7 @@ func (s *Server) handleAppSessionMessage(_ context.Context, params appwire.Sessi
 	}
 	delivery, err := fn(agent.PeerMessage{
 		ID: params.ClientMutationID, FromRef: params.Proof.CallerRef, FromName: params.FromName,
-		FromProject: params.FromProject, Text: params.Text, Provenance: params.Provenance,
+		FromProject: params.FromProject, FromHub: params.FromHub, Text: params.Text, Provenance: params.Provenance,
 	})
 	if err != nil {
 		return appwire.SessionMessageResponse{}, agent.NormalizeClientMutationError(params.ClientMutationID, err)

@@ -8,12 +8,14 @@ import (
 )
 
 // PeerMessage is one message another session on the hub sent this one. The hub
-// supplies every field but Text from its own records of the sender.
+// supplies every field but Text from its own records of the sender; FromHub
+// names the hub that sent the message when it came from another hub.
 type PeerMessage struct {
 	ID          string
 	FromRef     string
 	FromName    string
 	FromProject string
+	FromHub     string
 	Text        string
 	Provenance  *provenance.Causal
 }
@@ -52,7 +54,7 @@ func (s *HeadlessClientMutationStore) AcceptPeerMessage(m PeerMessage, askPendin
 
 func (m PeerMessage) accept(store *mutationstore.Store, receiver admission.PeerReceiverState) (appwire.SessionMessageDelivery, error) {
 	delivery, err := admission.AcceptPeerMessage(store, admission.PeerMessage{
-		ID: m.ID, FromName: m.FromName, FromProject: m.FromProject,
+		ID: m.ID, FromName: m.FromName, FromProject: m.FromProject, FromHub: m.FromHub,
 		FromRef: m.FromRef, Text: m.Text, Provenance: m.Provenance,
 	}, receiver)
 	return delivery, NormalizeClientMutationError(m.ID, err)

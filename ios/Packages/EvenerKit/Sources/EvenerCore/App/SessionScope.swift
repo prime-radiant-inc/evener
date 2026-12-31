@@ -557,6 +557,8 @@ struct SessionScopeContext {
     let reach: @MainActor () -> HubReach
     let boardRow: @MainActor (String) -> BoardRow?
     let hostSource: @MainActor (String) -> Source?
+    /// The source IDs the hub's navigation manifest lists.
+    let listedHosts: @MainActor () -> [String]
     let imageData: @MainActor (String) async throws -> Data
 }
 
