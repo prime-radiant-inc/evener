@@ -15,8 +15,6 @@ import (
 	"primeradiant.com/evener/agent/schema"
 )
 
-const idleMaxRecord = 8 << 20
-
 // History exposes JSONL bytes and offsets on one open generation. A rename
 // leaves existing readers on that generation until they close it.
 type History interface {
@@ -60,7 +58,7 @@ func OpenHistoryFile(f *os.File, err error) (History, error) {
 }
 
 func checkArchiveSession(src io.Reader, session string) error {
-	header, err := ReadHeader(context.Background(), bufio.NewReader(src), idleMaxRecord)
+	header, err := ReadHeader(context.Background(), bufio.NewReader(src), DefaultMaxLineBytes)
 	if err != nil {
 		return err
 	}

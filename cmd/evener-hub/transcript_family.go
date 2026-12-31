@@ -25,19 +25,8 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
-const (
-	transcriptFamilyMaxMembers          = 256
-	transcriptFamilyMaxDepth            = 64
-	transcriptFamilyMaxBuckets          = 4096
-	transcriptFamilyMaxProjectsEntries  = 4096
-	transcriptFamilyMaxJournalRoots     = 1 << 16
-	transcriptFamilyMaxJournalClaims    = 1 << 18
-	transcriptFamilyMaxJournalIssues    = 1024
-	transcriptFamilyMaxSessionMetaBytes = 8 << 20
-)
-
 // errTranscriptFamilyUncertain marks a refusal to return family members when
-// durable evidence is missing, contradictory, malformed, torn or over-bound.
+// durable evidence is missing, contradictory, malformed or torn.
 var errTranscriptFamilyUncertain = errors.New("transcript family membership is uncertain")
 
 func uncertainTranscriptFamily(format string, args ...any) error {
@@ -104,9 +93,8 @@ type transcriptFamilyJournalIssue struct {
 }
 
 type transcriptFamilyPreparedEvidence struct {
-	claims          map[string]transcriptFamilyClaimSet
-	issues          map[transcriptFamilyKey]transcriptFamilyJournalIssue
-	issueClaimCount int
+	claims map[string]transcriptFamilyClaimSet
+	issues map[transcriptFamilyKey]transcriptFamilyJournalIssue
 }
 
 type transcriptFamilyPreparation struct {
@@ -119,10 +107,9 @@ type transcriptFamilyPreparation struct {
 	currentDir       *os.File
 	currentBucket    string
 	retryCursor      int
-	failure          error
 }
 
-// transcriptFamilyLookup is one pass's bounded, reusable view over the
+// transcriptFamilyLookup is one pass's reusable view over the
 // installed catalog keys. prepare incrementally scans installed entry journals
 // and hidden root session directories under canonical project buckets, keeping
 // only reverse claim-owner/ambiguity identities and uncertain-journal issue
@@ -169,13 +156,7 @@ func (l *transcriptFamilyLookup) refresh(entries []hubcore.PastEntry) {
 		row := entry.Row()
 		key := newTranscriptFamilyKey(entry.StateDir, row.ID)
 		if dir := key.stateDir; dir != "" {
-			if !bucketSet[dir] {
-				if len(bucketSet) >= transcriptFamilyMaxBuckets {
-					l.setInitErr(uncertainTranscriptFamily("state bucket set exceeds %d buckets", transcriptFamilyMaxBuckets))
-					break
-				}
-				bucketSet[dir] = true
-			}
+			bucketSet[dir] = true
 		}
 		l.entries[i] = transcriptFamilyBinding{
 			key: key, parent: row.ParentSessionID, root: row.JobTreeRootSessionID,
@@ -285,7 +266,7 @@ func transcriptFamilyLoadMeta(stateDir, id string) (schema.SessionMeta, error) {
 	if err != nil {
 		return schema.SessionMeta{}, err
 	}
-	data, readErr := identifier.ReadRegularDescriptor(file, transcriptFamilyMaxSessionMetaBytes)
+	data, readErr := io.ReadAll(file)
 	closeErr := file.Close()
 	if readErr != nil {
 		return schema.SessionMeta{}, readErr
@@ -333,26 +314,13 @@ func (l *transcriptFamilyLookup) scanProjectBuckets(projectsRoot string, bucketS
 		return
 	}
 	defer func() { _ = dir.Close() }()
-	scanned := 0
 	for {
 		siblings, readErr := dir.ReadDir(128)
-		scanned += len(siblings)
-		if scanned > transcriptFamilyMaxProjectsEntries {
-			l.setInitErr(uncertainTranscriptFamily("project bucket entries under %s exceed %d", projectsRoot, transcriptFamilyMaxProjectsEntries))
-			return
-		}
 		for _, sibling := range siblings {
 			if !sibling.IsDir() || identifier.ValidateProjectID(sibling.Name()) != nil {
 				continue
 			}
 			bucket := filepath.Join(projectsRoot, sibling.Name())
-			if bucketSet[bucket] {
-				continue
-			}
-			if len(bucketSet) >= transcriptFamilyMaxBuckets {
-				l.setInitErr(uncertainTranscriptFamily("project bucket set exceeds %d buckets", transcriptFamilyMaxBuckets))
-				return
-			}
 			bucketSet[bucket] = true
 		}
 		if readErr != nil {
@@ -392,10 +360,6 @@ func (l *transcriptFamilyLookup) prepare(ctx context.Context, budget int) (bool,
 		return false, uncertainTranscriptFamily("family lookup is not initialized")
 	}
 	prep := l.prep
-	if prep.failure != nil {
-		l.close()
-		return false, prep.failure
-	}
 	if budget <= 0 {
 		return prep.ready, nil
 	}
@@ -419,10 +383,6 @@ func (l *transcriptFamilyLookup) prepare(ctx context.Context, budget int) (bool,
 			l.close()
 			return false, err
 		}
-		if prep.failure != nil {
-			l.close()
-			return false, prep.failure
-		}
 		if len(prep.queue) > 0 {
 			key := prep.queue[0]
 			journal, err := prepareFamilyJournal(ctx, key)
@@ -430,11 +390,7 @@ func (l *transcriptFamilyLookup) prepare(ctx context.Context, budget int) (bool,
 				l.close()
 				return false, ctx.Err()
 			}
-			if failure := l.recordJournalEvidence(key, journal.Edges, err, journal.Torn); failure != nil {
-				prep.failure = failure
-				l.close()
-				return false, failure
-			}
+			l.recordJournalEvidence(key, journal.Edges, err, journal.Torn)
 			prep.queue = prep.queue[1:]
 			steps++
 			continue
@@ -446,11 +402,6 @@ func (l *transcriptFamilyLookup) prepare(ctx context.Context, budget int) (bool,
 				// byID already remembers every unique installed root. Only
 				// ambiguous and derived rows need separate deduplication.
 				if l.byID[key.id] < 0 {
-					if len(prep.unindexedRoots) >= transcriptFamilyMaxJournalRoots {
-						prep.failure = uncertainTranscriptFamily("journal root set exceeds %d", transcriptFamilyMaxJournalRoots)
-						l.close()
-						return false, prep.failure
-					}
 					prep.unindexedRoots[key] = true
 				}
 				prep.queue = append(prep.queue, key)
@@ -511,11 +462,6 @@ func (l *transcriptFamilyLookup) prepare(ctx context.Context, budget int) (bool,
 			if st.Mode&unix.S_IFMT != unix.S_IFDIR {
 				continue
 			}
-			if len(prep.unindexedRoots) >= transcriptFamilyMaxJournalRoots {
-				prep.failure = uncertainTranscriptFamily("journal root set exceeds %d", transcriptFamilyMaxJournalRoots)
-				l.close()
-				return false, prep.failure
-			}
 			prep.unindexedRoots[key] = true
 			prep.queue = append(prep.queue, key)
 		}
@@ -532,28 +478,24 @@ func (l *transcriptFamilyLookup) prepare(ctx context.Context, budget int) (bool,
 	return prep.ready, nil
 }
 
-func (l *transcriptFamilyLookup) recordJournalEvidence(rootKey transcriptFamilyKey, edges []agent.DelegateFamilyEdge, readErr error, torn bool) error {
+func (l *transcriptFamilyLookup) recordJournalEvidence(rootKey transcriptFamilyKey, edges []agent.DelegateFamilyEdge, readErr error, torn bool) {
 	if readErr != nil {
-		return l.recordIssue(rootKey, nil)
+		l.evidence.issues[rootKey] = transcriptFamilyJournalIssue{}
+		return
 	}
 	for _, edge := range edges {
 		if err := identifier.ValidateSessionID(edge.ChildSessionID); err != nil {
-			return l.recordIssue(rootKey, nil)
+			l.evidence.issues[rootKey] = transcriptFamilyJournalIssue{}
+			return
 		}
 	}
-	if torn {
-		return l.recordIssue(rootKey, edges)
-	}
-	return l.addJournalClaims(rootKey, edges)
-}
-
-func (l *transcriptFamilyLookup) addJournalClaims(rootKey transcriptFamilyKey, edges []agent.DelegateFamilyEdge) error {
+	var claimed []string
 	ev := l.evidence
 	for _, edge := range edges {
-		set, exists := ev.claims[edge.ChildSessionID]
-		if !exists && len(ev.claims) >= transcriptFamilyMaxJournalClaims {
-			return uncertainTranscriptFamily("delegate journal claim set exceeds %d", transcriptFamilyMaxJournalClaims)
+		if torn {
+			claimed = append(claimed, edge.ChildSessionID)
 		}
+		set := ev.claims[edge.ChildSessionID]
 		switch {
 		case set.first == rootKey || set.second == rootKey:
 			continue
@@ -566,30 +508,9 @@ func (l *transcriptFamilyLookup) addJournalClaims(rootKey transcriptFamilyKey, e
 		}
 		ev.claims[edge.ChildSessionID] = set
 	}
-	return nil
-}
-
-func (l *transcriptFamilyLookup) recordIssue(rootKey transcriptFamilyKey, edges []agent.DelegateFamilyEdge) error {
-	ev := l.evidence
-	if _, exists := ev.issues[rootKey]; !exists && len(ev.issues) >= transcriptFamilyMaxJournalIssues {
-		return uncertainTranscriptFamily("uncertain journal set exceeds %d", transcriptFamilyMaxJournalIssues)
+	if torn {
+		ev.issues[rootKey] = transcriptFamilyJournalIssue{claims: claimed}
 	}
-	if ev.issueClaimCount+len(edges) > transcriptFamilyMaxJournalClaims {
-		return uncertainTranscriptFamily("uncertain journal claims exceed %d", transcriptFamilyMaxJournalClaims)
-	}
-	claimed := make([]string, 0, len(edges))
-	for _, edge := range edges {
-		if err := identifier.ValidateSessionID(edge.ChildSessionID); err != nil {
-			continue
-		}
-		if err := l.addJournalClaims(rootKey, []agent.DelegateFamilyEdge{edge}); err != nil {
-			return err
-		}
-		claimed = append(claimed, edge.ChildSessionID)
-	}
-	ev.issues[rootKey] = transcriptFamilyJournalIssue{claims: claimed}
-	ev.issueClaimCount += len(claimed)
-	return nil
 }
 
 func (l *transcriptFamilyLookup) clearIssue(rootKey transcriptFamilyKey) {
@@ -601,7 +522,6 @@ func (l *transcriptFamilyLookup) clearIssue(rootKey transcriptFamilyKey) {
 	for _, childID := range issue.claims {
 		l.removeClaim(childID, rootKey)
 	}
-	ev.issueClaimCount -= len(issue.claims)
 	delete(ev.issues, rootKey)
 }
 
@@ -661,9 +581,7 @@ func (l *transcriptFamilyLookup) retryUncertainJournals(ctx context.Context, bud
 			return used, ctx.Err()
 		}
 		l.clearIssue(key)
-		if failure := l.recordJournalEvidence(key, journal.Edges, err, journal.Torn); failure != nil {
-			return used, failure
-		}
+		l.recordJournalEvidence(key, journal.Edges, err, journal.Torn)
 		used++
 	}
 	l.prep.retryCursor = (start + attempts) % max(len(keys), 1)
@@ -1019,12 +937,9 @@ func (l *transcriptFamilyLookup) findRoot(ctx context.Context, childID string, c
 	}
 	seen := map[string]bool{childID: true}
 	currentMeta := childMeta
-	for hops := 0; ; hops++ {
+	for {
 		if err := ctx.Err(); err != nil {
 			return hubcore.PastEntry{}, schema.SessionMeta{}, err
-		}
-		if hops >= transcriptFamilyMaxDepth {
-			return hubcore.PastEntry{}, schema.SessionMeta{}, uncertainTranscriptFamily("delegate %s ancestry exceeds depth bound", childID)
 		}
 		if err := recordRoot(currentMeta); err != nil {
 			return hubcore.PastEntry{}, schema.SessionMeta{}, err
@@ -1080,9 +995,6 @@ func (l *transcriptFamilyLookup) resolveFromRoot(ctx context.Context, rootEntry 
 	if journal.Torn {
 		return nil, uncertainTranscriptFamily("delegate journal for %s has an incomplete trailing batch", rootID)
 	}
-	if len(journal.Edges)+1 > transcriptFamilyMaxMembers {
-		return nil, uncertainTranscriptFamily("delegate family for %s exceeds member bound", rootID)
-	}
 	byDelegate := make(map[string]agent.DelegateFamilyEdge, len(journal.Edges))
 	byChild := make(map[string]struct{}, len(journal.Edges))
 	for _, edge := range journal.Edges {
@@ -1110,16 +1022,9 @@ func (l *transcriptFamilyLookup) resolveFromRoot(ctx context.Context, rootEntry 
 		byDelegate[edge.DelegateID] = edge
 		byChild[edge.ChildSessionID] = struct{}{}
 	}
-	expectedParent := make(map[string]string, len(byDelegate))
-	for delegateID := range byDelegate {
-		depth, parentSessionID, err := l.delegateChain(byDelegate, delegateID, rootID)
-		if err != nil {
-			return nil, err
-		}
-		if depth > transcriptFamilyMaxDepth {
-			return nil, uncertainTranscriptFamily("delegate family for %s exceeds depth bound", rootID)
-		}
-		expectedParent[delegateID] = parentSessionID
+	expectedParent, err := delegateParents(ctx, byDelegate, rootID)
+	if err != nil {
+		return nil, err
 	}
 
 	members := []hubcore.PastEntry{rootEntry}
@@ -1170,41 +1075,37 @@ func (l *transcriptFamilyLookup) resolveFromRoot(ctx context.Context, rootEntry 
 	return members, nil
 }
 
-func (l *transcriptFamilyLookup) delegateChain(byDelegate map[string]agent.DelegateFamilyEdge, delegateID, rootID string) (int, string, error) {
-	seen := make(map[string]bool)
-	cur := delegateID
-	depth := 1
-	for {
-		if seen[cur] {
-			return 0, "", uncertainTranscriptFamily("delegate parentage cycles at %s", cur)
-		}
-		seen[cur] = true
-		edge, ok := byDelegate[cur]
-		if !ok {
-			return 0, "", uncertainTranscriptFamily("delegate %s references a missing delegate edge", cur)
-		}
-		if edge.ParentDelegateID == "" {
-			if edge.VisibleSessionID != "" && edge.VisibleSessionID != rootID {
-				return 0, "", uncertainTranscriptFamily("delegate %s visible session %s is not root %s", edge.DelegateID, edge.VisibleSessionID, rootID)
+// Each walk stops at the root or a previously verified chain. Only revisiting
+// a node from the same walk indicates a cycle.
+func delegateParents(ctx context.Context, edges map[string]agent.DelegateFamilyEdge, rootID string) (map[string]string, error) {
+	parents := make(map[string]string, len(edges))
+	visited := make(map[string]string, len(edges))
+	for start := range edges {
+		for id := start; id != ""; id = edges[id].ParentDelegateID {
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
-			if cur == delegateID {
-				return depth, rootID, nil
+			if visited[id] == start {
+				return nil, uncertainTranscriptFamily("delegate parentage cycles at %s", id)
 			}
-			original := byDelegate[delegateID]
-			parent := byDelegate[original.ParentDelegateID]
-			return depth, parent.ChildSessionID, nil
-		}
-		parent, ok := byDelegate[edge.ParentDelegateID]
-		if !ok {
-			return 0, "", uncertainTranscriptFamily("delegate %s references missing parent delegate %s", edge.DelegateID, edge.ParentDelegateID)
-		}
-		if edge.VisibleSessionID != "" && edge.VisibleSessionID != parent.ChildSessionID {
-			return 0, "", uncertainTranscriptFamily("delegate %s visible session does not match parent delegate %s", edge.DelegateID, edge.ParentDelegateID)
-		}
-		cur = edge.ParentDelegateID
-		depth++
-		if depth > transcriptFamilyMaxDepth+1 {
-			return 0, "", uncertainTranscriptFamily("delegate parentage exceeds depth bound")
+			if visited[id] != "" {
+				break
+			}
+			visited[id] = start
+			edge := edges[id]
+			parentID := rootID
+			if edge.ParentDelegateID != "" {
+				parent, ok := edges[edge.ParentDelegateID]
+				if !ok {
+					return nil, uncertainTranscriptFamily("delegate %s references missing parent delegate %s", id, edge.ParentDelegateID)
+				}
+				parentID = parent.ChildSessionID
+			}
+			if edge.VisibleSessionID != "" && edge.VisibleSessionID != parentID {
+				return nil, uncertainTranscriptFamily("delegate %s visible session does not match parent %s", id, parentID)
+			}
+			parents[id] = parentID
 		}
 	}
+	return parents, nil
 }

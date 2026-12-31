@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -783,15 +784,15 @@ func TestResolveTranscriptFamily(t *testing.T) {
 		requireTranscriptFamilyTreeUnchanged(t, before, hiddenA, hiddenB)
 	})
 
-	t.Run("unbounded family", func(t *testing.T) {
+	t.Run("deep family", func(t *testing.T) {
 		f := newTranscriptFamilyFixture(t)
 		dir := f.bucket(transcriptFamilyProjectA)
 		rootID := identifier.MustNewSessionID()
 		f.session(dir, rootID, schema.SessionMeta{Name: "root"})
 		prevDelegate := ""
 		prevSession := rootID
-		delegates := make([]transcriptFamilyDelegateFixture, 0, transcriptFamilyMaxDepth+1)
-		for i := 0; i <= transcriptFamilyMaxDepth; i++ {
+		delegates := make([]transcriptFamilyDelegateFixture, 0, 300)
+		for i := 0; i < 300; i++ {
 			childID := identifier.MustNewSessionID()
 			delegateID := fmt.Sprintf("dlg-%d", i)
 			f.session(dir, childID, schema.SessionMeta{
@@ -806,8 +807,11 @@ func TestResolveTranscriptFamily(t *testing.T) {
 		f.journal(dir, rootID, delegates...)
 		entries := f.installedEntries()
 		before := snapshotTranscriptFamilyTree(t, dir)
-		got, err := resolveTranscriptFamily(t.Context(), entries, transcriptFamilyEntry(t, entries, dir, rootID))
-		requireTranscriptFamilyRefused(t, got, err)
+		got, err := resolveTranscriptFamily(t.Context(), entries, transcriptFamilyEntry(t, entries, dir, prevSession))
+		sort.Slice(entries, func(i, j int) bool { return entries[i].Row().ID < entries[j].Row().ID })
+		if err != nil || !reflect.DeepEqual(transcriptFamilyPairs(got), transcriptFamilyPairs(entries)) {
+			t.Fatalf("resolved %d of %d entries: %v", len(got), len(entries), err)
+		}
 		requireTranscriptFamilyTreeUnchanged(t, before, dir)
 	})
 
@@ -1337,13 +1341,13 @@ func TestResolveTranscriptFamily(t *testing.T) {
 		)
 	})
 
-	t.Run("non-project bucket bound", func(t *testing.T) {
+	t.Run("many non-project buckets", func(t *testing.T) {
 		f := newTranscriptFamilyFixture(t)
 		dir := filepath.Join(f.root, "non-project-state-0000000000")
 		rootID := identifier.MustNewSessionID()
 		f.session(dir, rootID, schema.SessionMeta{Name: "root"})
 		entries := transcriptFamilyEntriesForBuckets(t, dir)
-		for i := 0; len(entries) <= transcriptFamilyMaxBuckets; i++ {
+		for i := 0; len(entries) <= 4096; i++ {
 			entries = append(entries, hubcore.NewPastEntryFromMeta(
 				schema.SessionMeta{ID: identifier.MustNewSessionID()},
 				filepath.Join(f.root, fmt.Sprintf("other-bucket-%d-0000000000", i)),
@@ -1351,17 +1355,20 @@ func TestResolveTranscriptFamily(t *testing.T) {
 		}
 		before := snapshotTranscriptFamilyTree(t, dir)
 		got, err := resolveTranscriptFamily(t.Context(), entries, transcriptFamilyEntry(t, entries, dir, rootID))
-		requireTranscriptFamilyRefused(t, got, err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireTranscriptFamily(t, got, transcriptFamilyMember{StateDir: dir, ID: rootID})
 		requireTranscriptFamilyTreeUnchanged(t, before, dir)
 	})
 
-	t.Run("projects scan bound", func(t *testing.T) {
+	t.Run("many project entries", func(t *testing.T) {
 		f2 := newTranscriptFamilyFixture(t)
 		dir2 := f2.bucket(transcriptFamilyProjectA)
 		root2 := identifier.MustNewSessionID()
 		f2.session(dir2, root2, schema.SessionMeta{Name: "root"})
 		projectsRoot := filepath.Dir(dir2)
-		for i := 0; i <= transcriptFamilyMaxBuckets; i++ {
+		for i := 0; i <= 4096; i++ {
 			path := filepath.Join(projectsRoot, fmt.Sprintf("not-a-project-%d", i))
 			file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
 			if err != nil {
@@ -1374,7 +1381,10 @@ func TestResolveTranscriptFamily(t *testing.T) {
 		entries := transcriptFamilyEntriesForBuckets(t, dir2)
 		before := snapshotTranscriptFamilyTree(t, dir2)
 		got, err := resolveTranscriptFamily(t.Context(), entries, transcriptFamilyEntry(t, entries, dir2, root2))
-		requireTranscriptFamilyRefused(t, got, err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireTranscriptFamily(t, got, transcriptFamilyMember{StateDir: dir2, ID: root2})
 		requireTranscriptFamilyTreeUnchanged(t, before, dir2)
 	})
 
@@ -1434,6 +1444,7 @@ func TestResolveTranscriptFamilyBoundedReads(t *testing.T) {
 	t.Run("owner advances before a new attempt", func(t *testing.T) {
 		_, dir, rootID, childID, _, lookup, target := validFamily(t)
 		rewriteMeta(t, dir, rootID, func(meta *schema.SessionMeta) {
+			meta.Name = strings.Repeat("x", 8<<20)
 			meta.Revision++
 			meta.UpdatedAt = meta.UpdatedAt.Add(time.Minute)
 		})

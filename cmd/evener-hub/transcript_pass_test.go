@@ -216,7 +216,7 @@ func TestTranscriptCatchupPassRestartsAfterDeletedKey(t *testing.T) {
 	}
 }
 
-func TestTranscriptCatchupPassInvalidProgress(t *testing.T) {
+func TestTranscriptCatchupPassProgressValidation(t *testing.T) {
 	dir := hubtest.ProjectDir(t, t.TempDir(), "invalid")
 	ids := sortedTranscriptIDs(t, 2)
 	for _, id := range ids {
@@ -243,7 +243,11 @@ func TestTranscriptCatchupPassInvalidProgress(t *testing.T) {
 			visited = append(visited, e.Row().ID)
 			return false
 		}, nil)
-		if err != nil || !got.wrapped || !slices.Equal(visited, ids) {
+		want := ids
+		if tc.id == ids[0] {
+			want = ids[1:]
+		}
+		if err != nil || !got.wrapped || !slices.Equal(visited, want) {
 			t.Fatalf("fresh pass visited=%v batch=%+v err=%v", visited, got, err)
 		}
 		data, err = os.ReadFile(path)

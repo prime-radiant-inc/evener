@@ -264,7 +264,7 @@ func testTranscriptCatchupOversizedRecord(t *testing.T) {
 		for i, id := range ids {
 			path := schema.SessionTranscriptPath(dir, id)
 			raw := fileBytes(t, path)
-			if i == 0 || i > archived {
+			if i > archived {
 				if !bytes.Equal(raw, plain[i]) {
 					t.Fatalf("plain history %d changed", i)
 				}
@@ -284,7 +284,7 @@ func testTranscriptCatchupOversizedRecord(t *testing.T) {
 		}
 	}
 	batch, err := worker.step(t.Context(), web)
-	if want := (transcriptBatch{inspected: 2, attempted: 2, archived: 1}); err != nil || batch != want {
+	if want := (transcriptBatch{inspected: 2, attempted: 2, archived: 2}); err != nil || batch != want {
 		t.Fatalf("first wake: batch=%+v err=%v (line too long=%t), want %+v and no backoff", batch, err, errors.Is(err, transcript.ErrLineTooLong), want)
 	}
 	check(1)

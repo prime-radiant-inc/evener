@@ -23,11 +23,11 @@ before an attempt. Later passes revisit skips, including histories that grow
 or whose owners exit, even when the catalog generation stays the same.
 The worker rests a minute between batches and backs off on errors up to an hour.
 
-Family discovery limits each delegate journal line to 64 MiB. Relationship
-strings and outstanding delivery IDs share a separate 64 MiB budget. Acknowledging
-or discarding deliveries frees their share. Total journal length is unrestricted.
-After 4 MiB of reading, discovery finishes the current
-line and rests for 100 ms before continuing on the same open file. A change
+Family discovery reads the entire journal snapshot, including wide records.
+It keeps relationship and outstanding delivery state and releases acknowledged
+or discarded deliveries. It checks ancestry iteratively and reuses verified
+chains. Every 4 MiB, discovery rests for 100 ms on the same open file, even
+within a record. A change
 during the scan discards the result for retry. Final ownership checks run
 without these pauses.
 
@@ -85,7 +85,10 @@ at offset `64+36*N` and are packed without gaps.
 
 Version 1 is bounded:
 
-- Logical length ranges from 1 byte through 64 MiB inclusive (1 to 16 frames).
+- Logical length is positive. The unsigned 32-bit payload size `56+36*N`
+  accommodates 119,304,645 frames. Readers restricted to 16 frames cannot
+  open larger archives. Use a reader that supports the full table and large
+  headers for rollback.
 - Frame count equals `ceil(logical length / 4 MiB)`.
 - Frame `i` (zero-based) decodes to
   `min(4 MiB, logical length - i*4 MiB)` bytes, always positive.
@@ -178,8 +181,8 @@ without taking the creator's sequence claim.
 [`OpenWriter`](../../agent/transcript/transcript.go) restores an archive on
 open, before the first append. [Resume](../../agent/transcript/archive_writer.go)
 takes an exclusive claim for restore and rechecks the named inode and deletion
-marker. It reads the header with an 8 MiB line limit excluding LF
-(`ErrLineTooLong`) and checks any supplied session ID (`SessionIDMismatchError`).
+marker. It reads the full header
+and checks any supplied session ID (`SessionIDMismatchError`).
 It then reserves the entire logical length alongside the archive with Linux
 `fallocate` or Darwin `F_PREALLOCATE`. `ENOSPC` there leaves the archive in
 place and returns no writer. Restore writes each verified frame directly, then

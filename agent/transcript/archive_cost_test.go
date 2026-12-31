@@ -65,7 +65,7 @@ func TestIdleArchiveCost(t *testing.T) {
 			}
 			c := idleCost{src: f, size: info.Size(), path: filepath.Join(dir, "trial.jsonl")}
 			h := sha256.New()
-			scan, err := Scan(t.Context(), io.TeeReader(f, h), idleMaxRecord, func(_ []byte, e Entry) error {
+			scan, err := Scan(t.Context(), io.TeeReader(f, h), DefaultMaxLineBytes, func(_ []byte, e Entry) error {
 				c.next = max(c.next, e.Seq+1)
 				return nil
 			})
@@ -326,7 +326,7 @@ func (c *idleCost) trial(t *testing.T, cold bool) {
 		src, _, _ := a.Outer()
 		reader := src.(*archiveReader)
 		c.frames = len(reader.frames)
-		if archiveFrameSize != 4<<20 || c.frames > 16 || reader.decoder != nil || reader.block != nil || reader.compressed != nil {
+		if archiveFrameSize != 4<<20 || int64(c.frames) != (c.size+archiveFrameSize-1)/archiveFrameSize || reader.decoder != nil || reader.block != nil || reader.compressed != nil {
 			t.Fatal("frame bound or decoder release failed")
 		}
 	} else {

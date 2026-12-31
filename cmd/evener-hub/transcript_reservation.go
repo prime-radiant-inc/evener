@@ -219,7 +219,7 @@ func checkTranscriptRendezvous(ctx context.Context, dir string, ids map[string]b
 			if err != nil {
 				continue
 			}
-			data, err := identifier.ReadRegularNoFollow(filepath.Join(dir, de.Name()), 64<<10)
+			data, err := readTranscriptEvidence(filepath.Join(dir, de.Name()))
 			if err != nil {
 				return err
 			}

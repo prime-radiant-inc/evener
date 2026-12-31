@@ -218,11 +218,6 @@ func TestIdleCandidate(t *testing.T) {
 	}
 	ageIdleFile(t, path)
 	check(cutoff, false)
-	if err := os.Truncate(path, archiveMaxLogicalSize); err != nil {
-		t.Fatal(err)
-	}
-	ageIdleFile(t, path)
-	check(cutoff, false)
 	header, _, _ := bytes.Cut(plain, []byte{'\n'})
 	if err := os.Truncate(path, int64(len(header)+1)); err != nil {
 		t.Fatal(err)
@@ -356,6 +351,49 @@ func TestIdleForegroundWins(t *testing.T) {
 	}
 }
 
+func TestIdleLargeHistory(t *testing.T) {
+	path, plain := idleProcessFixture(t)
+	header, record, _ := bytes.Cut(plain, []byte{'\n'})
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	want := sha256.New()
+	dst := io.MultiWriter(f, want)
+	padding := bytes.Repeat([]byte{' '}, 8<<20)
+	for _, part := range [][]byte{padding, header, {'\n'}, padding, record} {
+		if _, err := dst.Write(part); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 6 {
+		if _, err := dst.Write(padding); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := dst.Write([]byte{'\n'}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ageIdleFile(t, path)
+	if ok, err := IdleCandidate(path, time.Now()); !ok || err != nil {
+		t.Fatalf("large candidate = %t: %v", ok, err)
+	}
+	requireIdleConversion(t, path, true)
+	w, _, _, err := openWriter(path, sharedFileHeader.SessionID, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	got := sha256.Sum256(idleBytes(t, path))
+	if !bytes.Equal(got[:], want.Sum(nil)) {
+		t.Fatal("restored history differs from source")
+	}
+}
+
 func TestIdleEligibility(t *testing.T) {
 	path, plain := idleProcessFixture(t)
 	id := sharedFileHeader.SessionID
@@ -368,8 +406,7 @@ func TestIdleEligibility(t *testing.T) {
 		{"tiny", nil, nil},
 		{"torn", bytes.Repeat([]byte{'x'}, 128<<10), nil},
 		{"malformed", []byte("x\n"), ErrInvalidRecordBoundary},
-		{"oversize", append(bytes.Repeat([]byte{'x'}, 8<<20+1), '\n'), ErrLineTooLong},
-		{"limit", nil, nil},
+		{"large malformed", append(bytes.Repeat([]byte{'x'}, 8<<20+1), '\n'), ErrInvalidRecordBoundary},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := slices.Concat(plain, tc.suffix)
@@ -378,11 +415,6 @@ func TestIdleEligibility(t *testing.T) {
 			}
 			if err := os.WriteFile(path, data, 0600); err != nil {
 				t.Fatal(err)
-			}
-			if tc.name == "limit" {
-				if err := os.Truncate(path, 64<<20); err != nil {
-					t.Fatal(err)
-				}
 			}
 			if tc.name != "recent" {
 				ageIdleFile(t, path)
@@ -399,11 +431,11 @@ func TestIdleEligibility(t *testing.T) {
 	}
 }
 
-func TestIdleScanPreservesReadErrorAtRecordLimit(t *testing.T) {
+func TestIdleScanPreservesReadError(t *testing.T) {
 	src := iotest.DataErrReader(io.MultiReader(strings.NewReader("x"), iotest.ErrReader(syscall.EIO)))
-	r := &idleScanReader{ctx: t.Context(), src: src, line: idleMaxRecord}
+	r := &idleScanReader{ctx: t.Context(), src: src}
 	var buf [1]byte
 	if _, err := r.Read(buf[:]); !errors.Is(err, syscall.EIO) {
-		t.Fatalf("read past the record limit: got %v, want %v", err, syscall.EIO)
+		t.Fatalf("read error: got %v, want %v", err, syscall.EIO)
 	}
 }

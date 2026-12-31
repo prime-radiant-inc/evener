@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -26,6 +27,7 @@ const (
 	testArchiveDigest      = sha256.Size
 	archiveFixtureSize     = (4 << 20) + 137
 	archiveFixtureFrameLen = 4 << 20
+	testMaxFrames          = (math.MaxUint32 - (testArchiveHeader - 8) - testArchiveDigest) / testArchiveEntry
 )
 
 // archiveTestSource returns deterministic printable bytes with a long period
@@ -361,10 +363,22 @@ func testArchiveFramesInvalidMetadata(t *testing.T) {
 			rehashTestHeader(b)
 			return b, int64(len(b))
 		}},
-		{"oversized logical length", func(b []byte) ([]byte, int64) {
-			binary.LittleEndian.PutUint64(b[20:28], uint64(archiveMaxLogicalSize)+1)
+		{"wrapped frame count", func(b []byte) ([]byte, int64) {
+			binary.LittleEndian.PutUint64(b[20:28], (1<<32)*archiveFixtureFrameLen+137)
 			rehashTestHeader(b)
 			return b, int64(len(b))
+		}},
+		{"overflowing logical length", func(b []byte) ([]byte, int64) {
+			binary.LittleEndian.PutUint64(b[20:28], math.MaxUint64)
+			rehashTestHeader(b)
+			return b, int64(len(b))
+		}},
+		{"truncated large index", func(b []byte) ([]byte, int64) {
+			const count = testMaxFrames
+			binary.LittleEndian.PutUint32(b[4:8], testArchiveHeader-8+count*testArchiveEntry+testArchiveDigest)
+			binary.LittleEndian.PutUint64(b[20:28], count*archiveFixtureFrameLen)
+			binary.LittleEndian.PutUint32(b[28:32], count)
+			return b, math.MaxInt64
 		}},
 		{"wrong frame count", func(b []byte) ([]byte, int64) {
 			binary.LittleEndian.PutUint32(b[28:32], 0)
@@ -750,11 +764,13 @@ func testArchiveFramesCancelledEncode(t *testing.T) {
 			name string
 			size int64
 			src  []byte
+			want error
 		}{
-			{"zero size", 0, archiveTestSource(32)},
-			{"negative size", -1, archiveTestSource(32)},
-			{"oversized", int64(archiveMaxLogicalSize) + 1, archiveTestSource(32)},
-			{"short source", 64, archiveTestSource(32)},
+			{"zero size", 0, archiveTestSource(32), errInvalidArchive},
+			{"negative size", -1, archiveTestSource(32), errInvalidArchive},
+			{"largest index", testMaxFrames * archiveFixtureFrameLen, nil, io.EOF},
+			{"unrepresentable index", testMaxFrames*archiveFixtureFrameLen + 1, nil, errInvalidArchive},
+			{"short source", 64, archiveTestSource(32), io.ErrUnexpectedEOF},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				dstPath := filepath.Join(dir, tc.name)
@@ -763,9 +779,9 @@ func testArchiveFramesCancelledEncode(t *testing.T) {
 					t.Fatal(err)
 				}
 				err = newArchiveScratch(tc.size).encode(context.Background(), dst, bytes.NewReader(tc.src))
-				if err == nil {
+				if !errors.Is(err, tc.want) {
 					_ = dst.Close()
-					t.Fatalf("encodeArchive accepted %s", tc.name)
+					t.Fatalf("encodeArchive: got %v, want %v", err, tc.want)
 				}
 				if err := dst.Close(); err != nil {
 					t.Fatal(err)

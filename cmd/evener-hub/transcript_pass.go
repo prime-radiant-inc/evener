@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -63,7 +64,7 @@ func (p *transcriptPass) start(past *hubcore.PastIndex, cursorPath string) {
 	// Progress is a hint, never a path to open. Even a deleted key has a
 	// well-defined successor in the new catalog.
 	var last transcriptKey
-	data, err := identifier.ReadRegularNoFollow(cursorPath, 32<<10)
+	data, err := readTranscriptEvidence(cursorPath)
 	if err != nil || json.Unmarshal(data, &last) != nil {
 		return
 	}
@@ -137,4 +138,13 @@ func (p *transcriptPass) run(ctx context.Context, past *hubcore.PastIndex, curso
 	}
 	batch.wrapped = p.next == len(p.keys)
 	return batch, errors.Join(failures, ctx.Err())
+}
+
+func readTranscriptEvidence(path string) ([]byte, error) {
+	file, err := identifier.OpenRegularNoFollow(path)
+	if err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(file)
+	return data, errors.Join(err, file.Close())
 }

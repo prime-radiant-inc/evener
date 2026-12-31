@@ -274,7 +274,7 @@ func CheckForkOutput(path, id string, entryBytes int64) error {
 	if err != nil {
 		return err
 	}
-	line, complete, n, err := ReadLine(bufio.NewReader(io.LimitReader(f, idleMaxRecord+1)), idleMaxRecord)
+	line, complete, n, err := ReadLine(bufio.NewReader(io.LimitReader(f, info.Size()-entryBytes)), DefaultMaxLineBytes)
 	if err != nil || !complete || info.Size()-n != entryBytes {
 		return errors.Join(errArchiveSourceChanged, err)
 	}

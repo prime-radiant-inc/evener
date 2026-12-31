@@ -20,10 +20,6 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
-// ErrIdleRecordTooLarge marks a record that exceeds the idle archive limit.
-// It wraps ErrLineTooLong.
-var ErrIdleRecordTooLarge = fmt.Errorf("idle archive record limit: %w", ErrLineTooLong)
-
 // ArchiveIdle stages a settled history without holding up the foreground.
 // The caller must validate the family before staging and run publish under
 // its nonblocking admission, owner and metadata claims. An uncalled publish
@@ -52,7 +48,7 @@ func (scratch *IdleBatch) ArchiveIdle(ctx context.Context, path, session string,
 	digest := sha256.New()
 	scan := &idleScanReader{ctx: ctx, src: io.TeeReader(src, digest)}
 	scratch.prepare(src.Size())
-	result, err := scanTranscript(ctx, scan, idleMaxRecord, nil, LineBuffer{buf: scratch.line})
+	result, err := scanTranscript(ctx, scan, DefaultMaxLineBytes, nil, LineBuffer{buf: scratch.line})
 	if err != nil || result.TornTail {
 		return false, err
 	}
@@ -90,7 +86,7 @@ func IdleCandidate(path string, before time.Time) (bool, error) {
 }
 
 func idleCandidate(f *os.File, info os.FileInfo, before time.Time) (bool, error) {
-	if info.Size() == 0 || info.Size() >= archiveMaxLogicalSize || !info.ModTime().Before(before) ||
+	if info.Size() == 0 || info.Size() > archiveMaxLogicalSize || !info.ModTime().Before(before) ||
 		time.Since(info.ModTime()) < time.Hour || info.Sys().(*syscall.Stat_t).Nlink != 1 {
 		return false, nil
 	}
@@ -108,34 +104,17 @@ func idleCandidate(f *os.File, info os.FileInfo, before time.Time) (bool, error)
 	return last[0] == '\n', nil
 }
 
-// Native reads drain long records to distinguish them from a torn tail.
-// The final newline is known here, so stop at the first oversized fragment.
+// Check cancellation between reads even within a single large record.
 type idleScanReader struct {
-	ctx  context.Context
-	src  io.Reader
-	line int
+	ctx context.Context
+	src io.Reader
 }
 
 func (r *idleScanReader) Read(buf []byte) (int, error) {
 	if err := r.ctx.Err(); err != nil {
 		return 0, err
 	}
-	n, err := r.src.Read(buf)
-	for p := buf[:n]; len(p) > 0; {
-		line, rest, complete := bytes.Cut(p, []byte{'\n'})
-		r.line += len(line)
-		if r.line > idleMaxRecord {
-			if err != nil && err != io.EOF {
-				return 0, err
-			}
-			return 0, ErrIdleRecordTooLarge
-		}
-		if complete {
-			r.line = 0
-		}
-		p = rest
-	}
-	return n, err
+	return r.src.Read(buf)
 }
 
 func restoreIdle(f *os.File, session string) error {

@@ -216,7 +216,7 @@ func transcriptAttemptError(err error) error {
 	if errors.Is(err, errTranscriptOwner) || errors.Is(err, errTranscriptFamilyUncertain) ||
 		errors.Is(err, schema.ErrTranscriptBusy) || errors.Is(err, schema.ErrSessionDeleted) ||
 		errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.EWOULDBLOCK) ||
-		errors.Is(err, transcript.ErrIdleRecordTooLarge) || errors.Is(err, transcript.ErrIdleSourceMetadata) {
+		errors.Is(err, transcript.ErrIdleSourceMetadata) {
 		return nil
 	}
 	return err

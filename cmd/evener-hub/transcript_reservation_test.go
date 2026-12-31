@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -204,7 +205,7 @@ func TestTranscriptReservationEvidence(t *testing.T) {
 	other := projectDeleteCanonicalSessionIDs[1]
 	cfg.Roster = hubcore.NewRosterWithEntries(hubcore.LiveEntry{SessionID: other})
 	checkReservation(t, f.web, members, true)
-	entry := rendezvous.Entry{PID: os.Getpid(), SessionID: other, StateDir: f.stateDir}
+	entry := rendezvous.Entry{PID: os.Getpid(), SessionID: other, StateDir: f.stateDir, Agent: strings.Repeat("n", 64<<10)}
 	live := hubcore.LiveEntry{Entry: entry, SessionID: other, RunningSubagentIDs: []string{id}}
 	cfg.Roster = hubcore.NewRosterWithEntries(live)
 	checkReservation(t, f.web, members, false)
