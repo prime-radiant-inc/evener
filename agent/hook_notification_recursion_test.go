@@ -92,11 +92,14 @@ func TestNewSession_InvalidMatcherNotificationHookDoesNotRecurse(t *testing.T) {
 // the hook.
 func TestNewSession_HookConfigWarningDoesNotRunNotificationHook(t *testing.T) {
 	t.Parallel()
-	marker := filepath.Join(t.TempDir(), "notification-ran")
+	// The hook runs in the session's working directory, so a relative marker
+	// name stays intact even when a temporary path contains a space.
+	workDir := t.TempDir()
+	marker := filepath.Join(workDir, "notification-ran")
 	dir := writePluginHooks(t, "marker-plugin", `{
 		"hooks": {
 			"Notification": [
-				{"matcher": "*", "hooks": [{"type": "command", "command": "touch `+marker+`"}]}
+				{"matcher": "*", "hooks": [{"type": "command", "command": "touch notification-ran"}]}
 			],
 			"PreToolUze": [
 				{"matcher": "*", "hooks": [{"type": "command", "command": "echo typo"}]}
@@ -106,7 +109,7 @@ func TestNewSession_HookConfigWarningDoesNotRunNotificationHook(t *testing.T) {
 
 	client := llm.NewClient()
 	cfg := SessionConfig{PluginDirs: []string{dir}}
-	sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), cfg)
+	sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(workDir), cfg)
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
