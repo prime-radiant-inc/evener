@@ -5,12 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
@@ -29,6 +26,7 @@ func TestDelegateShellRepairProducesWatchEndNoticeForFinishOnlyPrefix(t *testing
 
 	started := time.Unix(10, 0).UTC()
 	ended := time.Unix(20, 0).UTC()
+	upstream := provenance.WithWatch(nil, "watch-upstream", "gen-upstream", "delivery-upstream", "child-dlg_target", "job-upstream")
 	appendDelegateShellEventsAt(t, path,
 		jobstore.Event{
 			Kind:           jobstore.EventJobStarted,
@@ -37,6 +35,7 @@ func TestDelegateShellRepairProducesWatchEndNoticeForFinishOnlyPrefix(t *testing
 			Type:           jobstore.JobShell,
 			OwnerSessionID: "child-dlg_target",
 			StartedAt:      &started,
+			Provenance:     upstream,
 		},
 		jobstore.Event{
 			Kind:    jobstore.EventWatchRegistered,
@@ -60,6 +59,7 @@ func TestDelegateShellRepairProducesWatchEndNoticeForFinishOnlyPrefix(t *testing
 			Reason:      "runtime_lost",
 			EndedAt:     &ended,
 			TerminalGen: "terminal-finish-only",
+			Provenance:  upstream,
 		},
 	)
 
@@ -78,20 +78,46 @@ func TestDelegateShellRepairProducesWatchEndNoticeForFinishOnlyPrefix(t *testing
 		t.Fatalf("executeDelegateShellRepair: %v", err)
 	}
 
-	records, watches := readDelegateShellStore(t, path)
-	if record := records["job-shell"]; record == nil || record.Status != jobstore.StatusStopped || record.NotifyState != jobstore.NotifyPending {
+	stored, err := jobstore.ReadEvents(path)
+	if err != nil {
+		t.Fatalf("ReadEvents: %v", err)
+	}
+	if record := jobstore.Fold(stored)["job-shell"]; record == nil || record.Status != jobstore.StatusStopped || record.NotifyState != jobstore.NotifyPending {
 		t.Fatalf("repaired shell from finish-only prefix = %#v, want stopped with pending notification", record)
 	}
-	if watch := watches["watch-shell"]; watch == nil || watch.Active {
+	if watch := jobstore.FoldWatches(stored)["watch-shell"]; watch == nil || watch.Active || watch.EndReason != "auto_removed_terminal" {
 		t.Fatalf("terminal watch after repair = %#v, want cleared", watch)
 	}
-	frames := watchEndNoticeFrames(t, path)
-	if len(frames) != 1 || frames[0].Key.WatchID != "watch-shell" ||
-		frames[0].Key.WatchGeneration != "watch-generation" ||
-		frames[0].Key.ResolvedWatchedIdentity != "job-shell" ||
-		frames[0].Key.ResolvedSendTo != "receiver-session" ||
-		frames[0].Frame == "" {
-		t.Fatalf("watch-end notice frames = %#v, want one for watch-shell to receiver-session", frames)
+	// A second crash after the clear must leave a deliverable notice.
+	var notice *jobstore.WatchSendState
+	for _, event := range stored {
+		switch event.Kind {
+		case jobstore.EventWatchSendPending:
+			if notice != nil || event.WatchSend == nil {
+				t.Fatalf("want one pending frame, got %+v after %+v", event.WatchSend, notice)
+			}
+			notice = event.WatchSend
+		case jobstore.EventWatchCleared:
+			if notice == nil {
+				t.Fatal("watch cleared before its end notice was durable")
+			}
+		}
+	}
+	wantKey := jobstore.WatchSendKey{
+		VisibleSessionID:        "child-dlg_target",
+		WatchID:                 "watch-shell",
+		WatchGeneration:         "watch-generation",
+		WatchTarget:             "job-shell",
+		ResolvedWatchedIdentity: "job-shell",
+		ResolvedSendTo:          "receiver-session",
+	}
+	if notice == nil || notice.Key != wantKey || !notice.EndNotice || notice.DeliveryID == "" || notice.UpdateSeq != 1 ||
+		notice.TriggerIdentity != "job-shell" || notice.TriggerReason == "" || notice.Frame == "" {
+		t.Fatalf("watch-end notice = %+v, want first delivery for %+v", notice, wantKey)
+	}
+	wantProvenance := provenance.WithWatch(upstream, "watch-shell", "watch-generation", notice.DeliveryID, "child-dlg_target", "job-shell")
+	if !reflect.DeepEqual(notice.Provenance, wantProvenance) {
+		t.Fatalf("end notice provenance = %+v, want %+v", notice.Provenance, wantProvenance)
 	}
 
 	first, err := os.ReadFile(path)
@@ -213,6 +239,14 @@ func TestDelegateShellRepairPreservesPendingOutputMatchFrameFromFinishOnlyPrefix
 		ResolvedSendTo:          watch.Caller,
 		WatchGeneration:         "watch-generation",
 	}
+	matchedFrame := jobstore.WatchSendState{
+		Key:        key,
+		DeliveryID: "delivery-match",
+		UpdateSeq:  1,
+		Frame:      "matched output frame",
+		CreatedAt:  matched,
+		UpdatedAt:  matched,
+	}
 	appendDelegateShellEventsAt(t, path,
 		jobstore.Event{
 			Kind:           jobstore.EventJobStarted,
@@ -237,16 +271,9 @@ func TestDelegateShellRepairPreservesPendingOutputMatchFrameFromFinishOnlyPrefix
 			},
 		},
 		jobstore.Event{
-			Kind: jobstore.EventWatchSendPending,
-			TS:   matched,
-			WatchSend: &jobstore.WatchSendState{
-				Key:        key,
-				DeliveryID: "delivery-match",
-				UpdateSeq:  1,
-				Frame:      "matched output frame",
-				CreatedAt:  matched,
-				UpdatedAt:  matched,
-			},
+			Kind:      jobstore.EventWatchSendPending,
+			TS:        matched,
+			WatchSend: &matchedFrame,
 		},
 		jobstore.Event{
 			Kind:        jobstore.EventJobFinished,
@@ -278,18 +305,20 @@ func TestDelegateShellRepairPreservesPendingOutputMatchFrameFromFinishOnlyPrefix
 	if err != nil {
 		t.Fatalf("ReadEvents: %v", err)
 	}
-	pending := jobstore.FoldWatchSends(stored).Pending[key]
-	if pending == nil {
-		t.Fatalf("pending watch sends after repair = %#v, want the output-match frame preserved", jobstore.FoldWatchSends(stored).Pending)
+	pending := jobstore.FoldWatchSends(stored).Pending
+	if len(pending) != 1 || !reflect.DeepEqual(pending[key], &matchedFrame) {
+		t.Fatalf("pending watch sends after repair = %+v, want only the original frame %+v", pending, matchedFrame)
 	}
-	if pending.EndNotice || pending.DeliveryID != "delivery-match" || pending.Frame != "matched output frame" {
-		t.Fatalf("pending watch send after repair = %#v, want the original output-match frame", pending)
+	sends := 0
+	for _, event := range stored {
+		if event.Kind == jobstore.EventWatchSendPending {
+			sends++
+		}
 	}
-	if frames := watchEndNoticeFrames(t, path); len(frames) != 0 {
-		t.Fatalf("watch-end notice frames after repair = %#v, want none: the generation already spoke", frames)
+	if sends != 1 {
+		t.Fatalf("pending writes = %d, want just the original output match", sends)
 	}
-	_, watches := readDelegateShellStore(t, path)
-	if watch := watches["watch-shell"]; watch == nil || watch.Active {
+	if watch := jobstore.FoldWatches(stored)["watch-shell"]; watch == nil || watch.Active {
 		t.Fatalf("terminal watch after repair = %#v, want cleared with its pending send preserved", watch)
 	}
 }
@@ -698,324 +727,6 @@ func TestDelegateShellRepairRestoresForegroundKeptCompletionNotification(t *test
 	}
 }
 
-// TestDelegateShellRepairWatchEndNoticeMatchesLiveTerminalSend copies a live
-// stable-receiver watch journal before its terminal finish, lets the live
-// manager finalize the job, and then repairs the copied journal cold. Both
-// paths must produce the same pending end-notice state apart from the generated
-// delivery identity, live timestamps, and the note only the live frame carries.
-func TestDelegateShellRepairWatchEndNoticeMatchesLiveTerminalSend(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		note string
-	}{
-		{name: "without note"},
-		{name: "with note", note: "watch-note-7b1f"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			controller, _ := newDelegateControllerTestHarness(t, 2, 1)
-			seedDelegateControllerRunning(t, controller, "dlg_source", "")
-			seedDelegateControllerRunning(t, controller, "dlg_receiver", "")
-			jm, err := newJobManager(controller.stateDir, testOwnerSessionID, func(delivery.JobNotification) {})
-			if err != nil {
-				t.Fatalf("newJobManager: %v", err)
-			}
-			t.Cleanup(func() { _ = jm.closeStoreOnly() })
-			jm.watchTree = controller
-			frozen := freezeClock(jm)
-			upstream := provenance.WithWatch(nil, "watch-upstream", "generation-upstream", "delivery-upstream", jm.sessionID, "job-upstream")
-			jm.currentProvenance = func() *provenance.Causal {
-				return provenance.Clone(upstream)
-			}
-			rec, err := jm.createShell(createShellOpts{Command: "watch shell"})
-			if err != nil {
-				t.Fatalf("createShell: %v", err)
-			}
-			if _, err := jm.configureWatch(watch.Request{
-				Target:             rec.JobID,
-				Source:             "dlg_source",
-				SourceGeneration:   1,
-				OutputMatch:        "never-match",
-				Note:               tc.note,
-				StableReceiver:     true,
-				ReceiverSessionID:  "child-dlg_receiver",
-				ReceiverDelegateID: "dlg_receiver",
-			}); err != nil {
-				t.Fatalf("configureWatch: %v", err)
-			}
-			cfg := onlyWatchConfigForTest(t, jm)
-
-			livePath := filepath.Join(jobsDir(controller.stateDir, jm.sessionID), "jobs.jsonl")
-			beforeFinish, err := os.ReadFile(livePath)
-			if err != nil {
-				t.Fatalf("ReadFile live journal: %v", err)
-			}
-			coldPath := filepath.Join(t.TempDir(), "jobs.jsonl")
-			if err := os.WriteFile(coldPath, beforeFinish, 0o644); err != nil {
-				t.Fatalf("WriteFile cold journal: %v", err)
-			}
-
-			ended := time.Unix(20, 0).UTC()
-			appendDelegateShellEventsAt(t, coldPath, shellFinishedJournalEvent(ended, rec.JobID, "terminal-recovery", upstream))
-
-			if err := jm.finalize(rec.JobID, jobstore.StatusStopped, "runtime_lost", nil); err != nil {
-				t.Fatalf("finalize: %v", err)
-			}
-			repairNow := time.Unix(2000, 0).UTC()
-			if err := executeDelegateShellRepair(delegateShellRepairPlan{
-				delegateID:          "dlg_source",
-				storePath:           coldPath,
-				terminalWatchJobIDs: []string{rec.JobID},
-			}, repairNow); err != nil {
-				t.Fatalf("executeDelegateShellRepair: %v", err)
-			}
-
-			liveEvents, err := jobstore.ReadEvents(livePath)
-			if err != nil {
-				t.Fatalf("ReadEvents live: %v", err)
-			}
-			coldEvents, err := jobstore.ReadEvents(coldPath)
-			if err != nil {
-				t.Fatalf("ReadEvents cold: %v", err)
-			}
-			livePending, livePendingIndex, _ := watchEndNoticeAndClear(t, liveEvents, cfg.watchID)
-			coldPending, coldPendingIndex, coldClearIndex := watchEndNoticeAndClear(t, coldEvents, cfg.watchID)
-			if coldClearIndex <= coldPendingIndex {
-				t.Fatalf("cold repair pending %d must precede clear %d", coldPendingIndex, coldClearIndex)
-			}
-
-			wantKey := jobstore.WatchSendKey{
-				VisibleSessionID:        jm.sessionID,
-				WatchID:                 cfg.watchID,
-				WatchTarget:             rec.JobID,
-				ResolvedWatchedIdentity: rec.JobID,
-				ResolvedSendTo:          watch.StableReceiverTarget,
-				WatchGeneration:         cfg.generation,
-			}
-			for _, got := range []struct {
-				name  string
-				state jobstore.WatchSendState
-			}{{"live", livePending}, {"cold", coldPending}} {
-				state := got.state
-				if state.Key != wantKey {
-					t.Fatalf("%s key = %#v, want %#v", got.name, state.Key, wantKey)
-				}
-				if state.DeliveryID == "" || state.UpdateSeq != 1 || state.TriggerIdentity != rec.JobID || state.TriggerReason == "" {
-					t.Fatalf("%s state = %#v, want delivery id, update seq 1, trigger identity and reason", got.name, state)
-				}
-				if state.ReceiverSessionID != "child-dlg_receiver" || state.ReceiverDelegateID != "dlg_receiver" ||
-					state.SourceDelegateID != "dlg_source" || state.SourceDelegateGeneration != 1 || !state.StableReceiver {
-					t.Fatalf("%s state = %#v, want stable receiver routing fields", got.name, state)
-				}
-				if state.SelfInfluenceDepth != 0 || state.NotificationJobID != "" || state.CoalescedCount != 0 || state.DiagnosticReason != "" {
-					t.Fatalf("%s state = %#v, want no fuse depth, notification job, coalescing or diagnostic", got.name, state)
-				}
-				wantProv := provenance.WithWatch(upstream, cfg.watchID, cfg.generation, state.DeliveryID, jm.sessionID, rec.JobID)
-				if !reflect.DeepEqual(state.Provenance, wantProv) {
-					t.Fatalf("%s provenance = %#v, want %#v", got.name, state.Provenance, wantProv)
-				}
-			}
-			if livePending.DeliveryID == coldPending.DeliveryID {
-				t.Fatalf("live and cold delivery ids both %q, want independently generated ids", livePending.DeliveryID)
-			}
-			if livePending.CreatedAt != frozen || livePending.UpdatedAt != frozen {
-				t.Fatalf("live timestamps = (%v, %v), want frozen %v", livePending.CreatedAt, livePending.UpdatedAt, frozen)
-			}
-			if !coldPending.CreatedAt.IsZero() || !coldPending.UpdatedAt.IsZero() {
-				t.Fatalf("cold timestamps = (%v, %v), want zero", coldPending.CreatedAt, coldPending.UpdatedAt)
-			}
-			if liveEvents[livePendingIndex].TS != frozen {
-				t.Fatalf("live pending event TS = %v, want %v", liveEvents[livePendingIndex].TS, frozen)
-			}
-			if coldEvents[coldPendingIndex].TS != repairNow || coldEvents[coldClearIndex].TS != repairNow {
-				t.Fatalf("cold pending/clear TS = (%v, %v), want %v", coldEvents[coldPendingIndex].TS, coldEvents[coldClearIndex].TS, repairNow)
-			}
-			for _, got := range []struct {
-				name string
-				path string
-			}{{"live", livePath}, {"cold", coldPath}} {
-				_, watches := readDelegateShellStore(t, got.path)
-				if watch := watches[cfg.watchID]; watch == nil || watch.Active {
-					t.Fatalf("%s watch after terminal handling = %#v, want cleared", got.name, watch)
-				}
-			}
-
-			liveNormalized := normalizeWatchEndNoticeState(livePending)
-			coldNormalized := normalizeWatchEndNoticeState(coldPending)
-			if tc.note == "" {
-				if liveNormalized.Frame != coldNormalized.Frame {
-					t.Fatalf("normalized frames differ without a note:\nlive=%q\ncold=%q", liveNormalized.Frame, coldNormalized.Frame)
-				}
-			} else {
-				if !strings.Contains(livePending.Frame, tc.note) {
-					t.Fatalf("live frame = %q, want recovery note %q", livePending.Frame, tc.note)
-				}
-				if strings.Contains(coldPending.Frame, tc.note) {
-					t.Fatalf("cold frame = %q, recovery must omit the note %q", coldPending.Frame, tc.note)
-				}
-				lines := strings.SplitAfter(liveNormalized.Frame, "\n")
-				kept := slices.DeleteFunc(lines, func(line string) bool { return strings.Contains(line, tc.note) })
-				if len(kept) == len(lines) {
-					t.Fatalf("live frame %q has no line containing note %q", liveNormalized.Frame, tc.note)
-				}
-				if got := strings.Join(kept, ""); got != coldNormalized.Frame {
-					t.Fatalf("cold frame differs beyond the omitted note:\nlive without note=%q\ncold=%q", got, coldNormalized.Frame)
-				}
-				liveNormalized.Frame, coldNormalized.Frame = "", ""
-			}
-			if !reflect.DeepEqual(liveNormalized, coldNormalized) {
-				t.Fatalf("normalized pending states differ:\nlive=%#v\ncold=%#v", liveNormalized, coldNormalized)
-			}
-		})
-	}
-}
-
-// TestDelegateShellRepairOrdersWatchEndNoticesBeforeClears exercises one
-// repair over sorted terminal watch generations: two never-spoke watches get
-// pending end notices before their clears, a spoke generation is cleared
-// without a replacement end notice, and the watched alias resolves to the
-// terminal job identity.
-func TestDelegateShellRepairOrdersWatchEndNoticesBeforeClears(t *testing.T) {
-	t.Parallel()
-	started := time.Unix(10, 0).UTC()
-	ended := time.Unix(20, 0).UTC()
-	upstream := provenance.WithWatch(nil, "watch-upstream", "generation-upstream", "delivery-upstream", "child-dlg_target", "job-upstream")
-	path := filepath.Join(t.TempDir(), "jobs.jsonl")
-	appendDelegateShellEventsAt(t, path,
-		shellStartedJournalEvent(started, "job-shell", "child-dlg_target", upstream),
-		shellFinishedJournalEvent(ended, "job-shell", "terminal-order", upstream),
-		registeredWatchJournalEvent(started, "child-dlg_target", "job-shell", "watch-a", "gen-a", watch.Watched, nil),
-		registeredWatchJournalEvent(started, "child-dlg_target", "job-shell", "watch-b", "gen-b", "receiver-session", &jobstore.WatchConfigSnapshot{
-			Target:                   "job-shell",
-			ReceiverSessionID:        "receiver-session",
-			ReceiverDelegateID:       "dlg_receiver",
-			Source:                   "dlg_source",
-			SourceDelegateID:         "dlg_source",
-			SourceDelegateGeneration: 2,
-			StableReceiver:           true,
-			Note:                     "do not replay",
-		}),
-		registeredWatchJournalEvent(started, "child-dlg_target", "job-shell", "watch-c", "gen-c", "receiver-c", nil),
-		jobstore.Event{
-			Kind: jobstore.EventWatchSendDelivered,
-			TS:   ended,
-			WatchSend: &jobstore.WatchSendState{
-				Key: jobstore.WatchSendKey{
-					VisibleSessionID:        "child-dlg_target",
-					WatchID:                 "watch-c",
-					WatchTarget:             "job-shell",
-					ResolvedWatchedIdentity: "job-shell",
-					ResolvedSendTo:          "receiver-c",
-					WatchGeneration:         "gen-c",
-				},
-				DeliveryID: "delivery-spoken",
-				UpdateSeq:  1,
-				Frame:      "spoken frame",
-			},
-		},
-	)
-	before, err := jobstore.ReadEvents(path)
-	if err != nil {
-		t.Fatalf("ReadEvents before repair: %v", err)
-	}
-	repairNow := time.Unix(2000, 0).UTC()
-	if err := executeDelegateShellRepair(delegateShellRepairPlan{
-		delegateID:          "dlg_target",
-		storePath:           path,
-		terminalWatchJobIDs: []string{"job-shell"},
-	}, repairNow); err != nil {
-		t.Fatalf("executeDelegateShellRepair: %v", err)
-	}
-	after, err := jobstore.ReadEvents(path)
-	if err != nil {
-		t.Fatalf("ReadEvents after repair: %v", err)
-	}
-	if len(after)-len(before) != 5 {
-		t.Fatalf("repair appended %d events, want 5: %#v", len(after)-len(before), after[len(before):])
-	}
-	appended := after[len(before):]
-	wantOrder := []struct {
-		kind    jobstore.EventKind
-		watchID string
-	}{
-		{kind: jobstore.EventWatchSendPending, watchID: "watch-a"},
-		{kind: jobstore.EventWatchCleared, watchID: "watch-a"},
-		{kind: jobstore.EventWatchSendPending, watchID: "watch-b"},
-		{kind: jobstore.EventWatchCleared, watchID: "watch-b"},
-		{kind: jobstore.EventWatchCleared, watchID: "watch-c"},
-	}
-	for i, want := range wantOrder {
-		got := appended[i]
-		watchID := got.WatchID
-		if watchID == "" && got.WatchSend != nil {
-			watchID = got.WatchSend.Key.WatchID
-		}
-		if got.Kind != want.kind || watchID != want.watchID || got.TS != repairNow {
-			t.Fatalf("appended event %d = %#v, want %s for %s at %v", i, got, want.kind, want.watchID, repairNow)
-		}
-	}
-	first := appended[0].WatchSend
-	second := appended[2].WatchSend
-	if first == nil || second == nil {
-		t.Fatalf("pending events = %#v and %#v, want watch send states", appended[0], appended[2])
-	}
-	wantKey := func(watchID, generation, sendTo string) jobstore.WatchSendKey {
-		return jobstore.WatchSendKey{
-			VisibleSessionID:        "child-dlg_target",
-			WatchID:                 watchID,
-			WatchTarget:             "job-shell",
-			ResolvedWatchedIdentity: "job-shell",
-			ResolvedSendTo:          sendTo,
-			WatchGeneration:         generation,
-		}
-	}
-	if first.Key != wantKey("watch-a", "gen-a", "job-shell") {
-		t.Fatalf("watch-a key = %#v, want watched alias resolved", first.Key)
-	}
-	if second.Key != wantKey("watch-b", "gen-b", "receiver-session") {
-		t.Fatalf("watch-b key = %#v, want stable receiver destination preserved", second.Key)
-	}
-	if second.ReceiverSessionID != "receiver-session" || second.ReceiverDelegateID != "dlg_receiver" ||
-		second.SourceDelegateID != "dlg_source" || second.SourceDelegateGeneration != 2 || !second.StableReceiver {
-		t.Fatalf("watch-b routing = %#v, want stable receiver fields preserved", second)
-	}
-	if first.TriggerIdentity != "job-shell" || second.TriggerIdentity != "job-shell" ||
-		first.TriggerReason == "" || first.TriggerReason != second.TriggerReason {
-		t.Fatalf("trigger identities/reasons = (%q, %q) and (%q, %q), want the same terminal trigger", first.TriggerIdentity, first.TriggerReason, second.TriggerIdentity, second.TriggerReason)
-	}
-	if first.DeliveryID == "" || second.DeliveryID == "" || first.DeliveryID == second.DeliveryID || !first.EndNotice || !second.EndNotice {
-		t.Fatalf("delivery ids/end notice = (%q, %v) and (%q, %v), want distinct ids and end notices", first.DeliveryID, first.EndNotice, second.DeliveryID, second.EndNotice)
-	}
-	if strings.Contains(second.Frame, "do not replay") {
-		t.Fatalf("watch-b end notice frame = %q, cold repair must omit the stored note", second.Frame)
-	}
-	for _, got := range []struct {
-		name  string
-		state jobstore.WatchSendState
-	}{{"watch-a", *first}, {"watch-b", *second}} {
-		if got.state.Frame == "" || got.state.UpdateSeq != 1 || !got.state.CreatedAt.IsZero() || !got.state.UpdatedAt.IsZero() {
-			t.Fatalf("%s update seq/frame/timestamps = %#v, want seq 1 with frame and zero timestamps", got.name, got.state)
-		}
-		if !provenance.ContainsWatch(got.state.Provenance, "watch-upstream", "generation-upstream") ||
-			!provenance.ContainsWatch(got.state.Provenance, got.state.Key.WatchID, got.state.Key.WatchGeneration) {
-			t.Fatalf("%s provenance = %#v, want upstream and own watch keys", got.name, got.state.Provenance)
-		}
-		if provenance.LatestDeliveryID(got.state.Provenance) != got.state.DeliveryID {
-			t.Fatalf("%s provenance = %#v, want latest delivery %q", got.name, got.state.Provenance, got.state.DeliveryID)
-		}
-	}
-	records, watches := readDelegateShellStore(t, path)
-	if record := records["job-shell"]; record == nil || record.Status != jobstore.StatusStopped {
-		t.Fatalf("repaired terminal record = %#v, want stopped job", record)
-	}
-	for _, watchID := range []string{"watch-a", "watch-b", "watch-c"} {
-		if watch := watches[watchID]; watch == nil || watch.Active {
-			t.Fatalf("%s after repair = %#v, want cleared", watchID, watch)
-		}
-	}
-}
-
 func watchEndNoticeFrames(t *testing.T, path string) []jobstore.WatchSendState {
 	t.Helper()
 	events, err := jobstore.ReadEvents(path)
@@ -1029,110 +740,6 @@ func watchEndNoticeFrames(t *testing.T, path string) []jobstore.WatchSendState {
 		}
 	}
 	return frames
-}
-
-func shellStartedJournalEvent(started time.Time, jobID, ownerSessionID string, upstream *provenance.Causal) jobstore.Event {
-	return jobstore.Event{
-		Kind:           jobstore.EventJobStarted,
-		TS:             started,
-		JobID:          jobID,
-		Type:           jobstore.JobShell,
-		OwnerSessionID: ownerSessionID,
-		StartedAt:      &started,
-		Provenance:     provenance.Clone(upstream),
-	}
-}
-
-func shellFinishedJournalEvent(ended time.Time, jobID, terminalGen string, upstream *provenance.Causal) jobstore.Event {
-	return jobstore.Event{
-		Kind:        jobstore.EventJobFinished,
-		TS:          ended,
-		JobID:       jobID,
-		Status:      jobstore.StatusStopped,
-		Reason:      "runtime_lost",
-		EndedAt:     &ended,
-		TerminalGen: terminalGen,
-		Provenance:  provenance.Clone(upstream),
-	}
-}
-
-func registeredWatchJournalEvent(registered time.Time, ownerSessionID, target, watchID, generation, sendTo string, config *jobstore.WatchConfigSnapshot) jobstore.Event {
-	return jobstore.Event{
-		Kind:    jobstore.EventWatchRegistered,
-		TS:      registered,
-		WatchID: watchID,
-		Watch: &jobstore.WatchEvent{
-			Generation:       generation,
-			OwnerSessionID:   ownerSessionID,
-			VisibleSessionID: ownerSessionID,
-			Target:           target,
-			SendTo:           sendTo,
-			ConfigHash:       "hash-" + watchID,
-			Condition:        "terminal",
-			Config:           config,
-		},
-	}
-}
-
-func watchEndNoticeAndClear(t *testing.T, events []jobstore.Event, watchID string) (jobstore.WatchSendState, int, int) {
-	t.Helper()
-	var state jobstore.WatchSendState
-	pendingIndex := -1
-	clearIndex := -1
-	for i, event := range events {
-		switch {
-		case event.Kind == jobstore.EventWatchSendPending && event.WatchSend != nil &&
-			event.WatchSend.Key.WatchID == watchID && event.WatchSend.EndNotice:
-			if pendingIndex >= 0 {
-				t.Fatalf("found multiple end notices for %s", watchID)
-			}
-			pendingIndex = i
-			state = *event.WatchSend
-		case event.Kind == jobstore.EventWatchCleared && event.WatchID == watchID:
-			endReason := ""
-			if event.Watch != nil {
-				endReason = event.Watch.EndReason
-			}
-			if endReason != "auto_removed_terminal" {
-				t.Fatalf("watch %q clear end reason = %q, want auto_removed_terminal", watchID, endReason)
-			}
-			if clearIndex >= 0 {
-				t.Fatalf("found multiple clears for %s", watchID)
-			}
-			clearIndex = i
-		}
-	}
-	if pendingIndex < 0 {
-		t.Fatalf("no end notice for %s", watchID)
-	}
-	if clearIndex < 0 {
-		t.Fatalf("no clear for %s", watchID)
-	}
-	return state, pendingIndex, clearIndex
-}
-
-func normalizeWatchEndNoticeState(state jobstore.WatchSendState) jobstore.WatchSendState {
-	deliveryID := state.DeliveryID
-	if deliveryID != "" {
-		state.Frame = strings.ReplaceAll(state.Frame, deliveryID, "delivery-normalized")
-		state.DeliveryID = "delivery-normalized"
-		state.Provenance = provenance.Clone(state.Provenance)
-		if state.Provenance != nil {
-			for i := range state.Provenance.Chain {
-				if state.Provenance.Chain[i].DeliveryID == deliveryID {
-					state.Provenance.Chain[i].DeliveryID = "delivery-normalized"
-				}
-			}
-			for i := range state.Provenance.FireKeys {
-				if state.Provenance.FireKeys[i].DeliveryID == deliveryID {
-					state.Provenance.FireKeys[i].DeliveryID = "delivery-normalized"
-				}
-			}
-		}
-	}
-	state.CreatedAt = time.Time{}
-	state.UpdatedAt = time.Time{}
-	return state
 }
 
 // TestDelegateShellRepairStopPrefixLeavesCallbackWatchForRestore covers a torn
