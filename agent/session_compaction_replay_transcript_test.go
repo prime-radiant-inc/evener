@@ -217,7 +217,17 @@ func TestVoicePendingAsk_ReplayTailUsesOriginalRecords(t *testing.T) {
 		{Turn: schema.Turn{Kind: schema.TurnAssistant, TurnID: "pending-a", OriginalOrdinal: &ordinal}},
 		{Turn: schema.Turn{Kind: schema.TurnAssistant, TurnID: "pending-b"}},
 	}
-	tail, err := pendingAskReplayTail(entries, []string{"pending-b", "pending-a", "pending-a"})
+	selectPending := func(ids []string) ([]schema.Turn, error) {
+		sel := newPendingAskReplaySelector(ids)
+		if sel == nil {
+			return nil, nil
+		}
+		for i, entry := range entries {
+			sel.observe(uint64(i), entry.Turn)
+		}
+		return sel.finish()
+	}
+	tail, err := selectPending([]string{"pending-b", "pending-a", "pending-a"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +241,7 @@ func TestVoicePendingAsk_ReplayTailUsesOriginalRecords(t *testing.T) {
 	if !slices.Equal(got, []uint64{1, 2, 5}) {
 		t.Fatalf("replayed duplicate, marker or wrong tail: %v", got)
 	}
-	if tail, err := pendingAskReplayTail(entries, []string{"missing"}); !errors.Is(err, errPendingAskSourceMissing) || tail != nil {
+	if tail, err := selectPending([]string{"missing"}); !errors.Is(err, errPendingAskSourceMissing) || tail != nil {
 		t.Fatalf("missing source fabricated tail: %+v err=%v", tail, err)
 	}
 }
