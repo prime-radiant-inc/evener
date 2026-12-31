@@ -335,8 +335,9 @@ answered from the sender's hub's record of the send, which lives in memory
 and is forgotten when the hub restarts: receivers recorded as delivered or
 not delivered receive nothing again, receivers whose delivery's outcome was
 unknown and receivers the send ran out of time before trying are attempted
-once more, and each host recorded unreachable is asked again. A retry with no
-text sends the recorded text, and one with different text is refused.
+once more, and each host recorded unreachable is asked again; a host no
+longer connected is still named unreachable. A retry with no text sends the
+recorded text, and one with different text is refused.
 
 A repository send lists its receivers from the sender's hub's own roster and
 from every connected hub, which answers with its own sessions of that

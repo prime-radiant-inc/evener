@@ -257,10 +257,16 @@ func unreachableReason(err error) string {
 // nothing twice. A receiver the first attempt ran out of time before trying
 // is attempted now, and each hub recorded unreachable is asked again: no
 // delivery ever went to a hub that did not answer its roster, so its
-// sessions can receive the message only now.
+// sessions can receive the message only now. A host recorded unreachable that
+// no connected hub reaches any more is not asked again and still has its
+// sessions to receive, so the retry's record keeps naming it unreachable.
 func (s *projectSend) replay(record projectSendRecord) {
 	s.scope = record.Scope
 	s.delivered, s.notDelivered = record.Delivered, record.NotDelivered
+	connected := map[string]bool{}
+	for _, hub := range s.o.peerHubs() {
+		connected[hub.source] = true
+	}
 	unreached := map[string]bool{}
 	for _, host := range record.Unreachable {
 		unreached[host.Host] = true
@@ -271,6 +277,11 @@ func (s *projectSend) replay(record projectSendRecord) {
 			continue
 		}
 		waiting.Go(func() { s.toHub(hub) })
+	}
+	for _, host := range record.Unreachable {
+		if !connected[host.Host] {
+			s.refuseHub(host.Host, host.Reason)
+		}
 	}
 	for _, d := range slices.Concat(record.Unknown, record.Untried) {
 		s.deliver(d)

@@ -103,15 +103,22 @@ func (r *sessionMessageRates) lookup(deliveryID string) (deliveryRecord, bool) {
 	return rec, true
 }
 
+// sweepIfDue forgets what the window has passed once a window has gone by
+// since the last sweep. Both a delivery recorded and a send admitted run
+// it, so a hub whose sessions only send still forgets its expired senders.
+func (r *sessionMessageRates) sweepIfDue(now time.Time) {
+	if now.Sub(r.sweptAt) > sessionMessageWindow {
+		r.sweep(now)
+		r.sweptAt = now
+	}
+}
+
 // record keeps how a delivery ended, and sweeps once a window.
 func (r *sessionMessageRates) record(rec deliveryRecord) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.clock()
-	if now.Sub(r.sweptAt) > sessionMessageWindow {
-		r.sweep(now)
-		r.sweptAt = now
-	}
+	r.sweepIfDue(now)
 	if r.deliveries == nil {
 		r.deliveries = map[string]deliveryRecord{}
 	}
@@ -136,6 +143,7 @@ func (r *sessionMessageRates) admit(sender, id string) (fresh, admitted bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.clock()
+	r.sweepIfDue(now)
 	recent := slices.DeleteFunc(r.sent[sender], func(m sentSessionMessage) bool { return now.Sub(m.at) > sessionMessageWindow })
 	known := slices.ContainsFunc(recent, func(m sentSessionMessage) bool { return m.id == id })
 	fresh = !known && len(recent) < maxSessionMessagesPerWindow

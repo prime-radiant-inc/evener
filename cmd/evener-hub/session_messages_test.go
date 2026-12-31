@@ -536,6 +536,29 @@ func TestSessionMessageRatesSweepForgetsAnExpiredSender(t *testing.T) {
 	}
 }
 
+// A hub that has delivered nothing to its own sessions still sweeps once a
+// window when it admits a send, so a sender whose every message has left the
+// window is forgotten there too.
+func TestSessionMessageRatesSweepOnASendingHub(t *testing.T) {
+	t.Parallel()
+	now := peerEpoch
+	rates := &sessionMessageRates{now: func() time.Time { return now }}
+	rates.admit("local:gone", "m1")
+	rates.recordProjectSend("local:gone", "m1", projectSendRecord{Text: "The build is red on main."})
+	now = now.Add(sessionMessageWindow + time.Second)
+
+	if _, admitted := rates.admit("local:other", "r1"); !admitted {
+		t.Fatal("another sender's send was refused")
+	}
+
+	if gone, kept := rates.sent["local:gone"]; kept {
+		t.Fatalf("the expired sender's record survived the sweep: %+v", gone)
+	}
+	if recent, kept := rates.sent["local:other"]; !kept || len(recent) != 1 {
+		t.Fatalf("the sender just admitted = %+v, %v, want its one message", recent, kept)
+	}
+}
+
 func TestSessionMessageRateLimit(t *testing.T) {
 	t.Parallel()
 	h := newMessageHub(t)

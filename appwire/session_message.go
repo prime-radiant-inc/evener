@@ -86,7 +86,7 @@ type SessionProjectReceipt struct {
 	Unknown      []string                     `json:"unknown,omitempty"`
 	Unreachable  []SessionProjectUnreachable  `json:"unreachable,omitempty"`
 	Counts       SessionProjectCounts         `json:"counts"`
-	Scope        SessionCallerScope                 `json:"scope"`
+	Scope        SessionCallerScope           `json:"scope"`
 	MessageID    string                       `json:"messageId"`
 	KnownRecord  bool                         `json:"knownRecord"`
 }

@@ -440,6 +440,11 @@ func TestProjectMessageReportsUnreachableHostAndScope(t *testing.T) {
 		attachPeer(t, o, "older-id", &scriptedHubClient{invoke: func(context.Context, appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
 			return appwire.SessionOperationResponse{}, appwire.InvalidParams(olderEvener)
 		}})
+		// A hub of an Evener that predates the roster operation itself answers
+		// that it has no such method.
+		attachPeer(t, o, "no-roster-id", &scriptedHubClient{invoke: func(context.Context, appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+			return appwire.SessionOperationResponse{}, appwire.MethodNotFound(appwire.MethodHubSessionToolsPeer)
+		}})
 
 		receipt := projectReceipt(t, o, "m1", "The build is red on main.")
 
@@ -450,10 +455,13 @@ func TestProjectMessageReportsUnreachableHostAndScope(t *testing.T) {
 		for _, host := range receipt.Unreachable {
 			unreachable[host.Host] = host.Reason
 		}
-		if len(unreachable) != 2 || unreachable["alpha"] == "" || unreachable["older-id"] == "" || strings.Contains(unreachable["older-id"], olderEvener) {
-			t.Errorf("unreachable = %+v, want alpha and older-id each with a reason of its own, not the peer's decoding text", receipt.Unreachable)
+		if len(unreachable) != 3 || unreachable["alpha"] == "" || unreachable["older-id"] == "" || strings.Contains(unreachable["older-id"], olderEvener) {
+			t.Errorf("unreachable = %+v, want alpha, older-id and no-roster-id each with a reason of its own, not the peer's decoding text", receipt.Unreachable)
 		}
-		if receipt.Counts != (appwire.SessionProjectCounts{Delivered: 1, Unreachable: 2}) {
+		if unreachable["no-roster-id"] == "" || unreachable["no-roster-id"] != unreachable["older-id"] {
+			t.Errorf("the reason for a hub without the roster operation = %q, want the reason for a hub that rejects the roster request (%q)", unreachable["no-roster-id"], unreachable["older-id"])
+		}
+		if receipt.Counts != (appwire.SessionProjectCounts{Delivered: 1, Unreachable: 3}) {
 			t.Errorf("counts = %+v, want the sizes of the lists", receipt.Counts)
 		}
 		if receipt.Scope != (appwire.SessionCallerScope{Repository: projectRepository}) {
@@ -866,6 +874,45 @@ func TestProjectMessageRetryReasksAnUnreachableHost(t *testing.T) {
 	}
 	if len(onHost.received) != 1 || onHost.arrived != 1 {
 		t.Errorf("the host session holds %d messages after %d deliveries, want the message once", len(onHost.received), onHost.arrived)
+	}
+	if local.arrived != 1 || len(local.received) != 1 {
+		t.Errorf("the local session took %d deliveries and holds %d messages, want the first attempt's alone", local.arrived, len(local.received))
+	}
+}
+
+// A host recorded unreachable that is no longer listed by the retry is asked
+// by nothing, so its sessions have yet to receive: the retry's receipt and
+// the stored record keep naming it unreachable.
+func TestProjectMessageRetryKeepsAnAbsentHostUnreachable(t *testing.T) {
+	t.Parallel()
+	local := startProjectReceiver(t)
+	callerDir := t.TempDir()
+	o := newProjectHub(t, callerDir, map[string]string{callerDir: projectRepository, local.dir(): projectRepository}, local)
+	addRemoteHost(o, "alpha", nil)
+
+	first := projectReceipt(t, o, "m1", "The build is red on main.")
+
+	if len(first.Unreachable) != 1 || first.Unreachable[0].Host != "alpha" || first.Unreachable[0].Reason == "" {
+		t.Fatalf("the first attempt reported %+v unreachable, want alpha with a reason", first.Unreachable)
+	}
+	o.sources.Remove("alpha")
+	if hubs := o.peerHubs(); len(hubs) != 0 {
+		t.Fatalf("the hub still lists %v, want no host to ask", hubs)
+	}
+
+	again := projectReceipt(t, o, "m1", "")
+
+	if !again.KnownRecord {
+		t.Error("the retry reported no known record")
+	}
+	if len(again.Unreachable) != 1 || again.Unreachable[0].Host != "alpha" || again.Unreachable[0].Reason == "" {
+		t.Errorf("the retry reported %+v unreachable, want the absent host with its reason", again.Unreachable)
+	}
+	if again.Counts != (appwire.SessionProjectCounts{Delivered: 1, Unreachable: 1}) {
+		t.Errorf("the retry's counts = %+v, want the first attempt's delivery kept and the host still unreachable", again.Counts)
+	}
+	if record, ok := o.messageRates.projectSend("local:caller", "m1"); !ok || len(record.Unreachable) != 1 || record.Unreachable[0].Host != "alpha" {
+		t.Errorf("the stored record = %+v, %v, want it still naming the host unreachable", record, ok)
 	}
 	if local.arrived != 1 || len(local.received) != 1 {
 		t.Errorf("the local session took %d deliveries and holds %d messages, want the first attempt's alone", local.arrived, len(local.received))
