@@ -127,99 +127,40 @@ private struct FailedDiamond: View {
     }
 }
 
-enum ReduceMotionOverrideKey: EnvironmentKey {
-    static let defaultValue: Bool? = nil
-}
-
-enum SteadyCursorOverrideKey: EnvironmentKey {
-    static let defaultValue: Bool? = nil
-}
-
-/// Reports whether a repeating animation is active, because SwiftUI pure-Shape
-/// animations run in RenderBox rather than attaching CAAnimation keys to CALayer.
-struct MotionAnimationActive: PreferenceKey {
-    static let defaultValue = false
-
-    static func reduce(value: inout Bool, nextValue: () -> Bool) {
-        value = value || nextValue()
-    }
-}
-
-extension EnvironmentValues {
-    /// Internal test seam because `accessibilityReduceMotion` is read-only.
-    var reduceMotionOverride: Bool? {
-        get { self[ReduceMotionOverrideKey.self] }
-        set { self[ReduceMotionOverrideKey.self] = newValue }
-    }
-
-    /// Internal test seam so cursor-blink tests do not depend on simulator settings.
-    var steadyCursorOverride: Bool? {
-        get { self[SteadyCursorOverrideKey.self] }
-        set { self[SteadyCursorOverrideKey.self] = newValue }
-    }
-}
-
 /// The app's heartbeat: a short arc turning on a faint track.
 ///
-/// Each ring seeds its starting angle from the wall clock on appear, then
-/// turns continuously on the render server so rings stay in step without
-/// waking SwiftUI every frame. Under Reduce Motion the arc rests at twelve
-/// o'clock: still, and still an open ring.
+/// The angle comes from the clock, not from when the view appeared, so every
+/// ring on screen turns in step and a ring scrolled back into view is where
+/// it would have been. Under Reduce Motion the arc rests at twelve o'clock:
+/// still, and still an open ring.
 private struct WorkingRing: View {
     let side: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.reduceMotionOverride) private var reduceMotionOverride
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var startTurn: Double = 0
-    @State private var isSpinning = false
 
     private static let secondsPerTurn: TimeInterval = 2.4
     private static let arc: CGFloat = 0.3
+    // The arc's tip moves a fraction of a point per frame at this rate, so
+    // the higher refresh rates would buy nothing.
+    private static let frameInterval: TimeInterval = 1.0 / 60
 
     var body: some View {
-        let isReduced = reduceMotionOverride ?? reduceMotion
         let lineWidth = side * 1.8 / 11
-        let shouldSpin = !isReduced && scenePhase == .active
-        let isActive = isSpinning && shouldSpin
-        ZStack {
-            Circle()
-                .strokeBorder(Signal.working.mark.opacity(0.3), lineWidth: lineWidth)
-            Circle()
-                .inset(by: lineWidth / 2)
-                .trim(from: 0, to: Self.arc)
-                .stroke(Signal.working.mark, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-                .rotationEffect(.degrees(isReduced ? -90 : 360 * startTurn - 90))
-                .transaction { $0.animation = nil }
-                .rotationEffect(.degrees(isActive ? 360 : 0))
-                .animation(
-                    isActive
-                        ? .linear(duration: Self.secondsPerTurn).repeatForever(autoreverses: false)
-                        : nil,
-                    value: isActive
-                )
-        }
-        .onAppear {
-            if shouldSpin {
-                startTurn = Self.turn(at: .now)
+        TimelineView(.animation(minimumInterval: Self.frameInterval, paused: reduceMotion)) { timeline in
+            let turn = reduceMotion ? 0 : Self.turn(at: timeline.date)
+            ZStack {
+                Circle()
+                    .strokeBorder(Signal.working.mark.opacity(0.3), lineWidth: lineWidth)
+                Circle()
+                    .inset(by: lineWidth / 2)
+                    .trim(from: 0, to: Self.arc)
+                    .stroke(Signal.working.mark, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                    .rotationEffect(.degrees(360 * turn - 90))
             }
-        }
-        .preference(key: MotionAnimationActive.self, value: isActive)
-        .onDisappear {
-            isSpinning = false
-        }
-        .task(id: shouldSpin) {
-            guard !Task.isCancelled, shouldSpin else {
-                isSpinning = false
-                return
-            }
-            startTurn = Self.turn(at: .now)
-            isSpinning = true
         }
     }
 
     private static func turn(at date: Date) -> Double {
-        let remainder = (date.timeIntervalSinceReferenceDate / secondsPerTurn).truncatingRemainder(dividingBy: 1)
-        return remainder < 0 ? remainder + 1 : remainder
+        (date.timeIntervalSinceReferenceDate / secondsPerTurn).truncatingRemainder(dividingBy: 1)
     }
 }

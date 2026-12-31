@@ -11,50 +11,36 @@ import SwiftUI
 /// `streamingCaret(_:)`.
 public struct StreamingCaret: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.reduceMotionOverride) private var reduceMotionOverride
-    @Environment(\.steadyCursorOverride) private var steadyCursorOverride
-    @Environment(\.scenePhase) private var scenePhase
     @State private var prefersSteadyCursor = AccessibilitySettings.prefersNonBlinkingTextInsertionIndicator
-    @State private var isBreathing = false
 
     private static let secondsPerBreath: TimeInterval = 1.2
     private static let faintest = 0.2
+    // Opacity changes slowly enough that thirty frames a second is smooth.
+    private static let frameInterval: TimeInterval = 1.0 / 30
 
     public init() {}
 
     public var body: some View {
-        let isReduced = reduceMotionOverride ?? reduceMotion
-        let isSteady = steadyCursorOverride ?? prefersSteadyCursor
-        let shouldAnimate = !isReduced && !isSteady && scenePhase == .active
-        let isAnimating = isBreathing && shouldAnimate
-        Capsule()
-            .fill(Theme.ink)
-            .opacity(isAnimating ? Self.faintest : 1)
-            .animation(
-                isAnimating
-                    ? .easeInOut(duration: Self.secondsPerBreath / 2).repeatForever(autoreverses: true)
-                    : nil,
-                value: isAnimating
-            )
-            .preference(key: MotionAnimationActive.self, value: isAnimating)
-            .onDisappear {
-                isBreathing = false
-            }
-            .task(id: shouldAnimate) {
-                guard !Task.isCancelled, shouldAnimate else {
-                    isBreathing = false
-                    return
-                }
-                isBreathing = true
-            }
-            .onReceive(
-                NotificationCenter.default
-                    .publisher(for: AccessibilitySettings.prefersNonBlinkingTextInsertionIndicatorDidChangeNotification)
-                    .receive(on: RunLoop.main)
-            ) { _ in
-                prefersSteadyCursor = AccessibilitySettings.prefersNonBlinkingTextInsertionIndicator
-            }
-            .accessibilityHidden(true)
+        let isStill = reduceMotion || prefersSteadyCursor
+        TimelineView(.animation(minimumInterval: Self.frameInterval, paused: isStill)) { timeline in
+            Capsule()
+                .fill(Theme.ink)
+                .opacity(isStill ? 1 : Self.opacity(at: timeline.date))
+        }
+        .onReceive(
+            NotificationCenter.default
+                .publisher(for: AccessibilitySettings.prefersNonBlinkingTextInsertionIndicatorDidChangeNotification)
+                .receive(on: RunLoop.main)
+        ) { _ in
+            prefersSteadyCursor = AccessibilitySettings.prefersNonBlinkingTextInsertionIndicator
+        }
+        .accessibilityHidden(true)
+    }
+
+    /// A raised cosine on the clock: full ink, down to faint, and back.
+    private static func opacity(at date: Date) -> Double {
+        let phase = (date.timeIntervalSinceReferenceDate / secondsPerBreath).truncatingRemainder(dividingBy: 1)
+        return faintest + (1 - faintest) * (0.5 + 0.5 * cos(2 * .pi * phase))
     }
 }
 
