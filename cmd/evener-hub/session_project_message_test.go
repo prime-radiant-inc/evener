@@ -1,0 +1,527 @@
+package hub
+
+import (
+	"context"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/provenance"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/rendezvous"
+	daemonserver "primeradiant.com/evener/server"
+)
+
+// projectRepository is the git origin every session of a project records.
+const projectRepository = "github.com/example/evener"
+
+// projectReceiver is one real session behind its daemon, with the messages
+// its session has received.
+type projectReceiver struct {
+	daemon     messageDaemon
+	received   []agent.PeerMessage
+	onAccepted func() // runs in the session once it has recorded a message
+}
+
+// startProjectReceiver starts a session that accepts every message it is
+// sent.
+func startProjectReceiver(t *testing.T) *projectReceiver {
+	t.Helper()
+	r := &projectReceiver{}
+	r.daemon = startMessageDaemon(t, &peersCallingAdapter{}, func(_ *agent.Session, m agent.PeerMessage) (appwire.SessionMessageDelivery, error) {
+		r.received = append(r.received, m)
+		if r.onAccepted != nil {
+			r.onAccepted()
+		}
+		return appwire.SessionMessageWoken, nil
+	})
+	return r
+}
+
+func (r *projectReceiver) ref() string { return r.daemon.entry.WorkspaceRef }
+func (r *projectReceiver) id() string  { return strings.TrimPrefix(r.ref(), "local:") }
+func (r *projectReceiver) dir() string { return r.daemon.entry.WorkingDir }
+
+// newProjectHub is a hub whose caller works in callerDir, whose tree records
+// a repository for each directory in repositories and which runs receivers.
+func newProjectHub(t *testing.T, callerDir string, repositories map[string]string, receivers ...*projectReceiver) *sessionOperations {
+	t.Helper()
+	caller := peerEntry(900, "caller")
+	caller.WorkingDir = callerDir
+	var daemons []messageDaemon
+	for _, r := range receivers {
+		daemons = append(daemons, r.daemon)
+	}
+	o := newMessageOperations(t, daemons, caller)
+	o.navigation = projectsNavigation(t, repositories)
+	return o
+}
+
+// sendProject sends text to the caller's project under messageID.
+func sendProject(t *testing.T, o *sessionOperations, messageID, text string) (*appwire.SessionMessageResponse, error) {
+	t.Helper()
+	return (&messageHub{owner: o}).send(t, appwire.SessionMessageRequest{ClientMutationID: messageID, Text: text, ToProject: true})
+}
+
+// projectReceipt sends text to the caller's project under messageID and
+// returns the receipt of the accepted send.
+func projectReceipt(t *testing.T, o *sessionOperations, messageID, text string) *appwire.SessionProjectReceipt {
+	t.Helper()
+	receipt, err := sendProject(t, o, messageID, text)
+	if err != nil {
+		t.Fatalf("project send: %v", err)
+	}
+	if receipt == nil || receipt.Project == nil {
+		t.Fatalf("receipt = %+v, want a project receipt", receipt)
+	}
+	return receipt.Project
+}
+
+// sortedReceiptRefs lists the receivers one receipt bucket names, in order.
+func sortedReceiptRefs[T any](bucket []T, ref func(T) string) []string {
+	var refs []string
+	for _, item := range bucket {
+		refs = append(refs, ref(item))
+	}
+	slices.Sort(refs)
+	return refs
+}
+
+// addExitedSession gives the hub an exited session that worked in dir, and
+// reports every session the hub resumes from then on.
+func addExitedSession(t *testing.T, o *sessionOperations, dir string) func() string {
+	t.Helper()
+	root := t.TempDir()
+	buildRPCParentSessionWithWorkingDir(t, filepath.Join(root, "projects", "project-past-0000000000"), dir)
+	o.cfg.Past = newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	o.cfg.RunDir = t.TempDir()
+	resumed := ""
+	o.cfg.Spawner = &fakeRPCSpawner{resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
+		resumed = req.SessionID
+		return rendezvous.Entry{}, nil
+	}}
+	o.resolve = NewWebServer(o.cfg).resolveTopLevelSessionRef
+	return func() string { return resumed }
+}
+
+// archiveSession archives a running session by its own decision.
+func archiveSession(t *testing.T, o *sessionOperations, sessionID string) {
+	t.Helper()
+	archive := hubcore.NewArchiveStore(filepath.Join(t.TempDir(), "archive.db"))
+	if err := archive.Set("", "session", sessionID, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	o.cfg.Archive = archive
+}
+
+// clearDaemon replaces the session instance behind a daemon's ref the way a
+// Clear does: the ref stays and the instance behind it changes, so a delivery
+// that names the listed instance is refused as stale and one that names the
+// replacement reaches that replacement.
+func clearDaemon(t *testing.T, d messageDaemon) {
+	t.Helper()
+	replacement := "cleared-" + d.entry.SessionID
+	identity, err := daemonserver.PrepareAppIdentityForRef("local", replacement, d.entry.WorkspaceRef, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.daemon.ReplaceAppIdentity(identity.WithBootGeneration("2@cleared"), nil)
+	d.daemon.UpdateSessionInfo(replacement, "", "")
+}
+
+// scriptedHubClient stands in for the hub at the far end of a bridge.
+type scriptedHubClient struct {
+	invoke func(context.Context, appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error)
+}
+
+func (*scriptedHubClient) State(context.Context) (appwire.ManagerView, error) {
+	return appwire.ManagerView{}, appwire.MethodNotFound(appwire.MethodRuntimeSessionState)
+}
+
+func (*scriptedHubClient) Watch(context.Context, appwire.SessionWatchRequest) (<-chan appwire.SessionWatchUpdate, error) {
+	return nil, appwire.MethodNotFound(appwire.MethodRuntimeSessionWatch)
+}
+
+func (c *scriptedHubClient) Invoke(ctx context.Context, request appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+	return c.invoke(ctx, request)
+}
+
+// attachPeer registers a hub that identified itself on a bridge to o.
+func attachPeer(t *testing.T, o *sessionOperations, hubID string, client appwire.SessionHubClient) {
+	t.Helper()
+	if err := o.controllers.add(t.Context(), hubID, client); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// emptyRoster is a far hub's answer that holds no project and no running
+// session.
+func emptyRoster(context.Context, appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+	return appwire.SessionOperationResponse{Actor: appwire.SessionActor{Kind: "peer"}, Projects: &appwire.ProjectRosterResponse{
+		Projects: []appwire.ProjectRosterProject{}, Sessions: []appwire.SessionPeer{},
+	}}, nil
+}
+
+// lostAnswerHubClient stands in for a bridge to a real hub and loses the
+// first answer to a message, the way a dropped connection does. The far hub
+// knows the asking hub as source.
+type lostAnswerHubClient struct {
+	hub    *sessionOperations
+	source string
+	lost   atomic.Bool
+}
+
+func (c *lostAnswerHubClient) State(ctx context.Context) (appwire.ManagerView, error) {
+	return (&scriptedHubClient{}).State(ctx)
+}
+
+func (c *lostAnswerHubClient) Watch(ctx context.Context, request appwire.SessionWatchRequest) (<-chan appwire.SessionWatchUpdate, error) {
+	return (&scriptedHubClient{}).Watch(ctx, request)
+}
+
+func (c *lostAnswerHubClient) Invoke(ctx context.Context, request appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+	response, err := c.hub.answerHub(withHostRoutingOrigin(ctx, hostRoutingOriginBridge), c.source, request)
+	if request.Message != nil && !c.lost.Swap(true) {
+		return appwire.SessionOperationResponse{}, appwire.Unavailable("the bridge dropped the answer")
+	}
+	return response, err
+}
+
+// A project message reaches the running sessions of every clone of the
+// caller's repository on this hub once, charges the sender once and leaves
+// the caller out; an exited session of the repository is not resumed.
+func TestProjectMessageReachesRunningSessionsOfEveryClone(t *testing.T) {
+	t.Parallel()
+	first, second := startProjectReceiver(t), startProjectReceiver(t)
+	callerDir, exitedDir := t.TempDir(), t.TempDir()
+	o := newProjectHub(t, callerDir, map[string]string{
+		callerDir: projectRepository, first.dir(): projectRepository, second.dir(): projectRepository, exitedDir: projectRepository,
+	}, first, second)
+	resumed := addExitedSession(t, o, exitedDir)
+	const text = "Heads up: I am rewriting the queue."
+
+	receipt := projectReceipt(t, o, "m1", text)
+
+	want := []string{first.ref(), second.ref()}
+	slices.Sort(want)
+	if got := sortedReceiptRefs(receipt.Delivered, func(d appwire.SessionProjectDelivered) string { return d.Ref }); !slices.Equal(got, want) {
+		t.Fatalf("delivered %v, want the two running clones %v and no caller", got, want)
+	}
+	for _, d := range receipt.Delivered {
+		if d.Delivery != string(appwire.SessionMessageWoken) {
+			t.Errorf("%s was delivered as %q", d.Ref, d.Delivery)
+		}
+	}
+	if len(receipt.NotDelivered)+len(receipt.Unknown)+len(receipt.Unreachable) != 0 {
+		t.Fatalf("receipt = %+v, want every receiver delivered", receipt)
+	}
+	if receipt.Counts != (appwire.SessionProjectCounts{Delivered: 2}) {
+		t.Errorf("counts = %+v", receipt.Counts)
+	}
+	if receipt.Scope != (appwire.SessionScope{Repository: projectRepository}) || receipt.MessageID != "m1" {
+		t.Errorf("scope = %+v, message = %q", receipt.Scope, receipt.MessageID)
+	}
+	for _, r := range []*projectReceiver{first, second} {
+		if len(r.received) != 1 {
+			t.Fatalf("%s received %d messages, want one", r.ref(), len(r.received))
+		}
+		m := r.received[0]
+		wantID, err := identifier.DeriveDeliveryID("m1", r.ref(), o.hubID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.ID != wantID || m.FromRef != "local:caller" || m.FromName != "caller" || m.Text != text {
+			t.Errorf("%s received %+v", r.ref(), m)
+		}
+		if provenance.SessionMessages(m.Provenance) != 1 {
+			t.Errorf("%s lineage holds %d messages, want this send", r.ref(), provenance.SessionMessages(m.Provenance))
+		}
+	}
+	if resumed() != "" {
+		t.Errorf("resumed %q, want an exited session left alone", resumed())
+	}
+	if n := len(o.messageRates.sent["local:caller"]); n != 1 {
+		t.Errorf("the send was charged %d times, want once", n)
+	}
+}
+
+// A receiver cleared between the listing and its delivery is reported as not
+// delivered, and the session that replaced it receives nothing.
+func TestProjectMessagePinsTheListedInstance(t *testing.T) {
+	t.Parallel()
+	// Whichever session is delivered first clears the other, as a user's
+	// Clear would between the listing and that delivery.
+	one, other := startProjectReceiver(t), startProjectReceiver(t)
+	var clearOnce sync.Once
+	one.onAccepted = func() { clearOnce.Do(func() { clearDaemon(t, other.daemon) }) }
+	other.onAccepted = func() { clearOnce.Do(func() { clearDaemon(t, one.daemon) }) }
+	callerDir := t.TempDir()
+	o := newProjectHub(t, callerDir, map[string]string{callerDir: projectRepository, one.dir(): projectRepository, other.dir(): projectRepository}, one, other)
+	receivers := map[string]*projectReceiver{one.ref(): one, other.ref(): other}
+
+	receipt := projectReceipt(t, o, "m1", "Are you touching the parser?")
+
+	if len(receipt.Delivered) != 1 || len(receipt.NotDelivered) != 1 || len(receipt.Unknown) != 0 {
+		t.Fatalf("receipt = %+v, want one delivery and one refusal", receipt)
+	}
+	delivered, refused := receipt.Delivered[0].Ref, receipt.NotDelivered[0].Ref
+	if delivered == refused || receivers[delivered] == nil || receivers[refused] == nil {
+		t.Fatalf("delivered %q and refused %q, want the two different receivers", delivered, refused)
+	}
+	if len(receivers[delivered].received) != 1 || len(receivers[refused].received) != 0 {
+		t.Errorf("delivered %s holds %d messages and cleared %s holds %d, want one and none", delivered, len(receivers[delivered].received), refused, len(receivers[refused].received))
+	}
+	if receipt.NotDelivered[0].Reason == "" {
+		t.Error("the cleared receiver's refusal carries no reason")
+	}
+}
+
+// A project archived while its receiver's daemon still runs: that receiver
+// is reported as not delivered and its session receives nothing.
+func TestProjectMessageSkipsArchivedReceiverWithRunningDaemon(t *testing.T) {
+	t.Parallel()
+	kept, archived := startProjectReceiver(t), startProjectReceiver(t)
+	callerDir := t.TempDir()
+	o := newProjectHub(t, callerDir, map[string]string{callerDir: projectRepository, kept.dir(): projectRepository, archived.dir(): projectRepository}, kept, archived)
+	archiveSession(t, o, archived.id())
+
+	receipt := projectReceipt(t, o, "m1", "Anyone else on this?")
+
+	if got := sortedReceiptRefs(receipt.Delivered, func(d appwire.SessionProjectDelivered) string { return d.Ref }); !slices.Equal(got, []string{kept.ref()}) {
+		t.Errorf("delivered %v, want %s alone", got, kept.ref())
+	}
+	if got := sortedReceiptRefs(receipt.NotDelivered, func(n appwire.SessionProjectNotDelivered) string { return n.Ref }); !slices.Equal(got, []string{archived.ref()}) {
+		t.Errorf("not delivered %v, want the archived %s", got, archived.ref())
+	}
+	if len(receipt.Unknown) != 0 || receipt.Counts != (appwire.SessionProjectCounts{Delivered: 1, NotDelivered: 1}) {
+		t.Errorf("receipt = %+v, want one delivery, one refusal and nothing unknown", receipt)
+	}
+	if len(archived.received) != 0 || len(kept.received) != 1 {
+		t.Errorf("archived %s received %d and kept %s received %d, want none and one", archived.ref(), len(archived.received), kept.ref(), len(kept.received))
+	}
+}
+
+// Over a real two-hub bridge, a project send from the controller reaches the
+// host's running session as a project delivery of the listed instance: the
+// host records it under the derived delivery ID, charges nothing, and never
+// resumes an exited session.
+func TestProjectMessageReachesHostReceiverThroughExistingSend(t *testing.T) {
+	t.Parallel()
+	onHost := startProjectReceiver(t)
+	exitedDir := t.TempDir()
+	host := newProjectHub(t, t.TempDir(), map[string]string{onHost.dir(): projectRepository, exitedDir: projectRepository}, onHost)
+	resumed := addExitedSession(t, host, exitedDir)
+	callerDir := t.TempDir()
+	controller := newProjectHub(t, callerDir, map[string]string{callerDir: projectRepository})
+	const hostID = "alpha-id"
+	connectHubReporting(t, controller, "controller-id", host, "alpha", hostID)
+
+	receipt := projectReceipt(t, controller, "m1", "The build is red on main.")
+
+	remoteRef := "alpha:" + onHost.id()
+	if got := sortedReceiptRefs(receipt.Delivered, func(d appwire.SessionProjectDelivered) string { return d.Ref }); !slices.Equal(got, []string{remoteRef}) {
+		t.Fatalf("delivered %v, want the host session %s", got, remoteRef)
+	}
+	if len(receipt.Unreachable)+len(receipt.NotDelivered)+len(receipt.Unknown) != 0 {
+		t.Errorf("receipt = %+v, want nothing unreachable or refused", receipt)
+	}
+	if receipt.Scope != (appwire.SessionScope{Repository: projectRepository}) {
+		t.Errorf("scope = %+v", receipt.Scope)
+	}
+	if len(onHost.received) != 1 {
+		t.Fatalf("the host session received %d messages, want one", len(onHost.received))
+	}
+	m := onHost.received[0]
+	deliveryID, err := identifier.DeriveDeliveryID("m1", onHost.ref(), hostID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ID != deliveryID || m.FromRef != "controller-id:caller" || m.FromProject != filepath.Base(callerDir) {
+		t.Errorf("the host session received %+v, want the delivery %s from the controller's caller in project %s", m, deliveryID, filepath.Base(callerDir))
+	}
+	record, ok := host.messageRates.lookup(deliveryID)
+	if !ok || record.Instance != onHost.id() || record.Sender != "controller-id:caller" || record.Outcome.Kind != deliveryAccepted {
+		t.Errorf("the host's record = %+v, %v, want the accepted delivery to the listed instance", record, ok)
+	}
+	if len(host.messageRates.sent) != 0 {
+		t.Errorf("the host charged %d senders for a project delivery, want none", len(host.messageRates.sent))
+	}
+	if n := len(controller.messageRates.sent["local:caller"]); n != 1 {
+		t.Errorf("the controller charged the caller %d times, want the send alone", n)
+	}
+	if resumed() != "" {
+		t.Errorf("the host resumed %q, want an exited receiver left alone", resumed())
+	}
+}
+
+// A hub that accepts a delivery and loses its answer is sent the same
+// delivery ID once more: it answers from its record and the session holds
+// one message.
+func TestProjectMessageResendAfterLostAnswerDeliversOnce(t *testing.T) {
+	t.Parallel()
+	onReceiverHub := startProjectReceiver(t)
+	receiverHub := newProjectHub(t, t.TempDir(), map[string]string{onReceiverHub.dir(): projectRepository}, onReceiverHub)
+	callerDir := t.TempDir()
+	senderHub := newProjectHub(t, callerDir, map[string]string{callerDir: projectRepository})
+	const receiverID = "receiver-id"
+	bridge := &lostAnswerHubClient{hub: receiverHub, source: senderHub.hubID}
+	attachPeer(t, senderHub, receiverID, bridge)
+
+	receipt := projectReceipt(t, senderHub, "m1", "The build is red on main.")
+
+	remoteRef := receiverID + ":" + onReceiverHub.id()
+	if got := sortedReceiptRefs(receipt.Delivered, func(d appwire.SessionProjectDelivered) string { return d.Ref }); !slices.Equal(got, []string{remoteRef}) {
+		t.Fatalf("delivered %v, want the far session %s after the resend", got, remoteRef)
+	}
+	if len(receipt.Unknown)+len(receipt.NotDelivered)+len(receipt.Unreachable) != 0 {
+		t.Errorf("receipt = %+v, want nothing unknown or refused once the resend was answered", receipt)
+	}
+	if len(onReceiverHub.received) != 1 {
+		t.Fatalf("the far session holds %d messages, want one", len(onReceiverHub.received))
+	}
+	deliveryID, err := identifier.DeriveDeliveryID("m1", onReceiverHub.ref(), receiverID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if onReceiverHub.received[0].ID != deliveryID {
+		t.Errorf("the far session holds a message under %q, want the derived delivery %s", onReceiverHub.received[0].ID, deliveryID)
+	}
+	if !bridge.lost.Load() {
+		t.Error("no answer was lost, so the resend was not exercised")
+	}
+}
+
+// A host that cannot be reached is named as unreachable with exact counts
+// and the send continues; a peer that refuses the roster read is named with
+// that reason; a caller alone is accepted while a host is unanswered and
+// refused once every source in scope has answered without a receiver.
+func TestProjectMessageReportsUnreachableHostAndScope(t *testing.T) {
+	t.Parallel()
+	callerDir := t.TempDir()
+
+	t.Run("host that cannot be reached", func(t *testing.T) {
+		t.Parallel()
+		local := startProjectReceiver(t)
+		o := newProjectHub(t, callerDir, map[string]string{callerDir: projectRepository, local.dir(): projectRepository}, local)
+		addRemoteHost(o, "alpha", nil)
+		// A far hub of an Evener that predates the roster member rejects the
+		// unknown field of a well-formed request.
+		const olderEvener = `json: unknown field "projects"`
+		attachPeer(t, o, "older-id", &scriptedHubClient{invoke: func(context.Context, appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+			return appwire.SessionOperationResponse{}, appwire.InvalidParams(olderEvener)
+		}})
+
+		receipt := projectReceipt(t, o, "m1", "The build is red on main.")
+
+		if got := sortedReceiptRefs(receipt.Delivered, func(d appwire.SessionProjectDelivered) string { return d.Ref }); !slices.Equal(got, []string{local.ref()}) {
+			t.Errorf("delivered %v, want the local session %s", got, local.ref())
+		}
+		unreachable := map[string]string{}
+		for _, host := range receipt.Unreachable {
+			unreachable[host.Host] = host.Reason
+		}
+		if len(unreachable) != 2 || unreachable["alpha"] == "" || !strings.Contains(unreachable["older-id"], olderEvener) {
+			t.Errorf("unreachable = %+v, want alpha and older-id with the roster refusal's reason", receipt.Unreachable)
+		}
+		if receipt.Counts != (appwire.SessionProjectCounts{Delivered: 1, Unreachable: 2}) {
+			t.Errorf("counts = %+v, want the sizes of the lists", receipt.Counts)
+		}
+		if receipt.Scope != (appwire.SessionScope{Repository: projectRepository}) {
+			t.Errorf("scope = %+v, want the repository", receipt.Scope)
+		}
+	})
+
+	t.Run("caller alone", func(t *testing.T) {
+		t.Parallel()
+		unanswered := newProjectHub(t, callerDir, map[string]string{callerDir: projectRepository})
+		addRemoteHost(unanswered, "alpha", nil)
+		receipt := projectReceipt(t, unanswered, "m1", "The build is red on main.")
+		if len(receipt.Delivered)+len(receipt.NotDelivered)+len(receipt.Unknown) != 0 {
+			t.Errorf("receipt = %+v, want no receiver", receipt)
+		}
+		if len(receipt.Unreachable) != 1 || receipt.Unreachable[0].Host != "alpha" {
+			t.Errorf("unreachable = %+v, want alpha alone", receipt.Unreachable)
+		}
+
+		answered := newProjectHub(t, callerDir, map[string]string{callerDir: projectRepository})
+		attachPeer(t, answered, "peer-id", &scriptedHubClient{invoke: emptyRoster})
+		for name, o := range map[string]*sessionOperations{"a peer that answered": answered, "no peer at all": newProjectHub(t, callerDir, map[string]string{callerDir: projectRepository})} {
+			_, err := sendProject(t, o, "m1", "The build is red on main.")
+			if outcome := messageOutcome(err); err == nil || outcome != appwire.MutationOutcomeNotAccepted {
+				t.Errorf("%s: err = %v (outcome %q), want the send refused as empty", name, err, outcome)
+			}
+		}
+	})
+}
+
+// A caller in a directory that recorded no repository sends to the sessions
+// beside it alone: no peer hub is asked, nothing is reported unreachable, and
+// with no other session there the send is refused as empty.
+func TestProjectMessageFromDirectoryWithoutRepositoryEndsAtLocalRoster(t *testing.T) {
+	t.Parallel()
+	var asked atomic.Int32
+	spy := &scriptedHubClient{invoke: func(ctx context.Context, r appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+		asked.Add(1)
+		return emptyRoster(ctx, r)
+	}}
+
+	callerDir := t.TempDir()
+	alone := newProjectHub(t, callerDir, map[string]string{callerDir: ""})
+	addRemoteHost(alone, "alpha", nil)
+	attachPeer(t, alone, "peer-id", spy)
+	if _, err := sendProject(t, alone, "m1", "Anyone?"); messageOutcome(err) != appwire.MutationOutcomeNotAccepted {
+		t.Fatalf("a caller alone: err = %v, want the send refused as having no other session", err)
+	}
+
+	neighbor := startProjectReceiver(t)
+	onHost := startProjectReceiver(t)
+	host := newProjectHub(t, t.TempDir(), map[string]string{onHost.dir(): projectRepository}, onHost)
+	beside := newProjectHub(t, neighbor.dir(), map[string]string{neighbor.dir(): ""}, neighbor)
+	attachPeer(t, beside, "peer-id", spy)
+	connectHubReporting(t, beside, "controller-id", host, "alpha", "alpha-id")
+
+	receipt := projectReceipt(t, beside, "m2", "Anyone?")
+
+	if got := sortedReceiptRefs(receipt.Delivered, func(d appwire.SessionProjectDelivered) string { return d.Ref }); !slices.Equal(got, []string{neighbor.ref()}) {
+		t.Errorf("delivered %v, want the session beside the caller %s", got, neighbor.ref())
+	}
+	if len(receipt.Unreachable)+len(receipt.NotDelivered)+len(receipt.Unknown) != 0 {
+		t.Errorf("receipt = %+v, want nothing unreachable, refused or unknown", receipt)
+	}
+	if receipt.Scope != (appwire.SessionScope{Directory: resolvedProject(t, neighbor.dir()).ID, Host: appwire.LocalSourceID}) {
+		t.Errorf("scope = %+v, want the caller's directory", receipt.Scope)
+	}
+	if len(neighbor.received) != 1 || len(onHost.received) != 0 {
+		t.Errorf("the neighbor received %d and the host session %d, want one and none", len(neighbor.received), len(onHost.received))
+	}
+	if asked.Load() != 0 {
+		t.Errorf("the peer hub was asked %d times, want a directory scope to end at the local roster", asked.Load())
+	}
+}
+
+// A receiver whose deletion starts before its delivery is not reported as
+// delivered: the delivery is fenced and the session receives nothing.
+func TestProjectDeliveryHoldsDeletionFence(t *testing.T) {
+	t.Parallel()
+	receiver := startProjectReceiver(t)
+	callerDir := t.TempDir()
+	o := newProjectHub(t, callerDir, map[string]string{callerDir: projectRepository, receiver.dir(): projectRepository}, receiver)
+	o.cfg.ResumeLocks = hubcore.NewResumeLocks()
+	o.cfg.DeletionStore = deletedTargetStore(t, t.TempDir(), resolvedProject(t, receiver.dir()).ID, receiver.ref(), receiver.id())
+
+	receipt := projectReceipt(t, o, "m1", "The build is red on main.")
+
+	if len(receipt.Delivered) != 0 || len(receipt.Unknown) != 0 || len(receipt.NotDelivered) != 1 || receipt.NotDelivered[0].Ref != receiver.ref() {
+		t.Fatalf("receipt = %+v, want the deleting receiver refused and neither delivered nor unknown", receipt)
+	}
+	if len(receiver.received) != 0 {
+		t.Errorf("the deleting session received %d messages, want none", len(receiver.received))
+	}
+}

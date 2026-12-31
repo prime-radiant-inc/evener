@@ -132,6 +132,10 @@ func (o *sessionOperations) verifyPeerProof(challenge, selfHubID, selfKey, peerH
 // called here: a host's configured name, or a controller's hub ID.
 type peerHub struct {
 	source string
+	// hubID is the hub's own durable ID as it reported it on this connection.
+	// A delivery is keyed by that ID, never by source, so two names for one
+	// hub key a delivery alike.
+	hubID  string
 	invoke func(context.Context, appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error)
 }
 
@@ -204,7 +208,7 @@ func (o *sessionOperations) coalescedHostName(peerID, controllerKey string) (str
 func (o *sessionOperations) peerHubs() []peerHub {
 	var hubs []peerHub
 	for _, host := range o.hosts() {
-		hubs = append(hubs, peerHub{host.ID(), host.InvokePeer})
+		hubs = append(hubs, peerHub{source: host.ID(), hubID: host.PeerHubID(), invoke: host.InvokePeer})
 	}
 	attached := o.attachedHostIdentities()
 	for id, bridge := range o.controllers.live() {
@@ -214,7 +218,7 @@ func (o *sessionOperations) peerHubs() []peerHub {
 		if o.isConfiguredHostName(id) {
 			continue
 		}
-		hubs = append(hubs, peerHub{id, bridge.client.Invoke})
+		hubs = append(hubs, peerHub{source: id, hubID: id, invoke: bridge.client.Invoke})
 	}
 	slices.SortFunc(hubs, func(a, b peerHub) int { return strings.Compare(a.source, b.source) })
 	return hubs
@@ -229,7 +233,7 @@ func (o *sessionOperations) peerHubNamed(source string) (peerHub, bool) {
 		return hubs[i], true
 	}
 	if bridge, ok := o.controllers.live()[source]; ok && !o.isConfiguredHostName(source) {
-		return peerHub{source, bridge.client.Invoke}, true
+		return peerHub{source: source, hubID: source, invoke: bridge.client.Invoke}, true
 	}
 	return peerHub{}, false
 }
@@ -425,7 +429,8 @@ func (h peerHub) list(ctx context.Context, request appwire.SessionPeersRequest) 
 }
 
 // messageAcross validates sender-side message bounds and rate limits before
-// handing a message to the hub that runs its receiver.
+// handing a message to the hub that runs its receiver. A project delivery
+// whose answer is lost is sent once more with the same delivery ID.
 func (o *sessionOperations) messageAcross(ctx context.Context, receiver appwire.Ref, sender appwire.SessionMessageSender, m appwire.SessionMessageRequest) (appwire.SessionMessageResponse, error) {
 	var none appwire.SessionMessageResponse
 	if err := o.validateSessionMessageContent(m); err != nil {
@@ -445,18 +450,31 @@ func (o *sessionOperations) messageAcross(ctx context.Context, receiver appwire.
 		}
 	}
 	m.Ref, m.From = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: receiver.ThreadID}.String(), &sender
-	response, err := hub.invoke(ctx, appwire.SessionOperationRequest{Message: &m})
-	if wire, ok := errors.AsType[appwire.WireError](err); ok && wire.Code == appwire.CodeMethodNotFound {
-		err = appwire.InvalidRequest("that host runs an older Evener and must be updated before its sessions can receive messages").NotAccepted(m.ClientMutationID)
+	send := func() (appwire.SessionMessageResponse, error) {
+		response, err := hub.invoke(ctx, appwire.SessionOperationRequest{Message: &m})
+		if wire, ok := errors.AsType[appwire.WireError](err); ok && wire.Code == appwire.CodeMethodNotFound {
+			err = appwire.InvalidRequest("that host runs an older Evener and must be updated before its sessions can receive messages").NotAccepted(m.ClientMutationID)
+		}
+		if err != nil {
+			return none, err
+		}
+		if response.Message == nil {
+			return none, appwire.Unavailable("the hub returned no receipt")
+		}
+		return *response.Message, nil
+	}
+	response, err := send()
+	// A lost answer leaves the delivery's outcome unknown. A project delivery
+	// is sent once more under the same delivery ID: the receiving hub answers
+	// one it recorded from that record, and nothing is delivered twice.
+	if m.ProjectDelivery && err != nil && !refusedMessage(err) && ctx.Err() == nil {
+		response, err = send()
 	}
 	if err != nil {
 		o.releaseRefusedMessageRate(sender.Ref, m.ClientMutationID, fresh, err)
 		return none, err
 	}
-	if response.Message == nil {
-		return none, appwire.Unavailable("the hub returned no receipt")
-	}
-	return *response.Message, nil
+	return response, nil
 }
 
 // peersCursor resumes a listing inside one hub's sessions. This hub's own come

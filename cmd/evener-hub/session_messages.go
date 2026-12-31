@@ -160,15 +160,25 @@ func (o *sessionOperations) message(ctx context.Context, caller appwire.ManagerV
 	if m.From != nil {
 		return none, appwire.InvalidParams("a session does not name its own sender")
 	}
+	if m.ToProject {
+		return o.messageProject(ctx, caller, m)
+	}
+	sender := o.messageSender(caller)
+	if ref, err := appwire.ParseRef(m.Ref); err == nil && ref.SourceID != appwire.LocalSourceID {
+		return o.messageAcross(ctx, ref, sender, m)
+	}
+	return o.deliverMessage(ctx, sender, m)
+}
+
+// messageSender is how a receiver's session knows the caller: its ref, and the
+// name and project this hub's listing gives it.
+func (o *sessionOperations) messageSender(caller appwire.ManagerView) appwire.SessionMessageSender {
 	sender := appwire.SessionMessageSender{Ref: caller.Ref, Name: caller.Ref}
 	if entry, ok := o.liveEntry(caller.Ref); ok {
 		peer := o.peerFromEntry(caller.Ref, entry, nil)
 		sender.Name, sender.Project = peer.Name, peer.Project
 	}
-	if ref, err := appwire.ParseRef(m.Ref); err == nil && ref.SourceID != appwire.LocalSourceID {
-		return o.messageAcross(ctx, ref, sender, m)
-	}
-	return o.deliverMessage(ctx, sender, m)
+	return sender
 }
 
 // deliverMessage hands a message to one of this hub's own sessions. A direct
@@ -292,7 +302,8 @@ func (o *sessionOperations) admitSenderMessageRate(senderRef, id string) (bool, 
 	return fresh, nil
 }
 
-// refusedMessage reports whether err says a message was not accepted. A lost
+// refusedMessage reports whether err says a message was not accepted: a
+// receiver's refusal, or the hub's own refusal of a deleted target. A lost
 // connection and an unknown outcome do not.
 func refusedMessage(err error) bool {
 	wire, ok := errors.AsType[appwire.WireError](err)
@@ -300,7 +311,7 @@ func refusedMessage(err error) bool {
 		return false
 	}
 	data, _ := appwire.DecodedErrorData(wire.Data)
-	return data.MutationOutcome == appwire.MutationOutcomeNotAccepted
+	return data.MutationOutcome == appwire.MutationOutcomeNotAccepted || data.MutationOutcome == appwire.MutationOutcomeTargetDeleted
 }
 
 func (o *sessionOperations) releaseRefusedMessageRate(senderRef, id string, fresh bool, err error) {

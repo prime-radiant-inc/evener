@@ -48,10 +48,12 @@ func newMessageHub(t *testing.T, others ...hubcore.LiveEntry) *messageHub {
 	return h
 }
 
-// messageDaemon is one real session behind its daemon.
+// messageDaemon is one real session behind its daemon, which a test can
+// re-identify the way a Clear does.
 type messageDaemon struct {
 	session *agent.Session
 	entry   rendezvous.Entry
+	daemon  *daemonserver.Server
 }
 
 func startMessageDaemon(t *testing.T, adapter llm.ProviderAdapter, accept func(*agent.Session, agent.PeerMessage) (appwire.SessionMessageDelivery, error)) messageDaemon {
@@ -81,7 +83,7 @@ func startMessageDaemon(t *testing.T, adapter llm.ProviderAdapter, accept func(*
 	})
 	upstream := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
 	t.Cleanup(upstream.Close)
-	return messageDaemon{session: session, entry: rendezvous.Entry{PID: 1, Protocol: appwire.ProtocolVersion, Endpoint: upstream.URL, SourceID: "local", ThreadID: session.ID(), SessionID: session.ID(), WorkspaceRef: ref, InstanceID: session.ID(), HubToken: "test-token", WorkingDir: workDir, StateDir: stateDir}}
+	return messageDaemon{session: session, entry: rendezvous.Entry{PID: 1, Protocol: appwire.ProtocolVersion, Endpoint: upstream.URL, SourceID: "local", ThreadID: session.ID(), SessionID: session.ID(), WorkspaceRef: ref, InstanceID: session.ID(), HubToken: "test-token", WorkingDir: workDir, StateDir: stateDir}, daemon: daemon}
 }
 
 // newMessageOperations is a hub bound to daemons, whose roster also lists

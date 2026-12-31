@@ -300,16 +300,47 @@ Unread peer messages stay out of `pendingMutations`, which tracks input from
 the user and Managers. Clear is refused while one is unread, because its
 sender has been told it was delivered.
 
-The hub refuses a message over 16 KiB, a sender's twenty-first in ten minutes,
-and the next message of an exchange that has passed ten without a turn from a
-user; autonomous goal continuations and background wakes retain the exchange's
-count until a human turn renews it. A receiver holds at most 20 unread. Each
-refusal names its limit.
+The hub refuses a message over 16 KiB and a sender's twenty-first in ten
+minutes. A receiver holds at most 20 unread. Each refusal names its limit.
 
-Between hubs, the sender's hub names the sender and checks message bounds,
-exchange depth, and the sender's ten-minute rate window before forwarding, and
-the receiver's hub applies every rule above. See
+Between hubs, the sender's hub names the sender and checks message bounds and
+the sender's ten-minute rate window before forwarding, and the receiver's hub
+applies every rule above. See
 [messages between hosts](remote-sessions.md#messages-between-hosts).
+
+### Sending to a project
+
+A session can message every other running session of its project in one send
+by passing `toProject` instead of a recipient ref. The project is the
+session's git repository when git names one, and otherwise the session's
+directory on its own host. The sender's hub charges the send once, as one
+message in the sender's ten-minute window, before it lists any receiver, and
+a receiving hub charges nothing.
+
+Each receiver gets a peer message whose delivery ID is derived from the
+message ID, the receiver's ref as its own hub spells it, and that hub's ID,
+so a resend after a lost answer is answered from the receiving hub's record
+and delivers nothing twice. A delivery names the session instance the
+listing showed: a session cleared after the listing is reported not
+delivered with that reason and its replacement receives nothing, an archived
+session is refused as archived, and an exited session is never resumed.
+
+A repository send lists its receivers from the sender's hub's own roster and
+from every connected hub, which answers with its own sessions of that
+repository; the hubs are asked in parallel and each roster is read to the
+end of its cursor. A host that cannot be reached or refuses the roster read
+is named in `unreachable` with the reason, and the send continues to the
+other hosts. A directory send ends at the sender's hub: no other hub is
+asked and nothing is reported unreachable.
+
+The receipt lists `delivered` receivers with their delivery kind,
+`notDelivered` receivers with a reason, `unknown` receivers whose delivery
+was sent and whose answer was lost, and `unreachable` hosts, then `counts`,
+`scope` and `messageId`, so a result cut at its end keeps exact counts. A
+send is refused as empty only when the sender's hub and every connected hub
+answered and none listed a receiver; when the caller is alone and a host did
+not answer, the send is accepted and names that host, because an unreachable
+host is never an empty project.
 
 ## Inline images
 
