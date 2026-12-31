@@ -28,7 +28,7 @@ func TestCovFinalizeKeptSync(t *testing.T) {
 		t.Fatalf("finalizeKeptSync: %v", err)
 	}
 	// The job should be finalized and removed from running.
-	if _, stillRunning := jm.observeRunningJob(jobID, ""); stillRunning {
+	if _, stillRunning := jm.jobDone(jobID); stillRunning {
 		t.Fatal("job should be removed from running after a kept finalize")
 	}
 	_, got, err := jm.recordForRead(jobID)

@@ -490,16 +490,12 @@ func jrrpAssertFinalizationRetries(t *testing.T, p jrrpProgram) {
 		t.Fatalf("kept shell enqueued duplicate owner notification: before=%d after=%d", beforeKeptNotifications, len(notifications))
 	}
 
-	recs, _, err := jm.listWithError(jobview.Filter{})
+	recs, err := loadStoredJobs(jm)
 	if err != nil {
 		t.Fatalf("load retried records: %v", err)
 	}
-	byID := make(map[string]*jobstore.JobRecord, len(recs))
-	for _, rec := range recs {
-		byID[rec.JobID] = rec
-	}
 	for _, jobID := range []string{first.JobID, second.JobID, kept.rec.JobID} {
-		rec := byID[jobID]
+		rec := recs[jobID]
 		if rec == nil || rec.Status != jobstore.StatusCompleted || rec.Reason != "exit_zero" {
 			t.Fatalf("retried record %q = %+v", jobID, rec)
 		}

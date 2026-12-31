@@ -11,7 +11,6 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -132,7 +131,7 @@ func TestRunShellForegroundCancellationIsNotBackground(t *testing.T) {
 	if result.Status != string(jobstore.StatusStopped) || result.Reason != "cancelled" || result.RunningInBackground || result.JobID != "" || result.Output != "cancelled-output" {
 		t.Fatalf("cancelled foreground result: %+v", result)
 	}
-	if records, _, err := jm.listWithError(jobview.Filter{}); err != nil || len(records) != 0 {
+	if records, err := jm.store.Load(); err != nil || len(records) != 0 {
 		t.Fatalf("cancelled foreground has durable records: %+v, error %v", records, err)
 	}
 	assertNoShellJobArtifacts(t, jm)
@@ -192,7 +191,7 @@ func TestRunShellBackgroundStartFailureDoesNotAcknowledge(t *testing.T) {
 	if result.Status != string(jobstore.StatusFailed) || result.Reason != "start_failed" || result.JobID != "" || result.RunningInBackground || attempts.Load() != 1 {
 		t.Fatalf("start failure result: %+v, attempts %d", result, attempts.Load())
 	}
-	if records, _, err := jm.listWithError(jobview.Filter{}); err != nil || len(records) != 0 {
+	if records, err := jm.store.Load(); err != nil || len(records) != 0 {
 		t.Fatalf("failed start retained a record: %+v, error %v", records, err)
 	}
 	assertNoShellJobArtifacts(t, jm)
@@ -208,15 +207,15 @@ func TestRunShellBackgroundForwardFailureDoesNotAcknowledge(t *testing.T) {
 	if result.Status != string(jobstore.StatusFailed) || result.Reason != "start_failed" || result.JobID != "" || result.RunningInBackground {
 		t.Fatalf("forward failure acknowledged background handoff: %+v", result)
 	}
-	records, _, err := jm.listWithError(jobview.Filter{})
+	records, err := jm.store.Load()
 	if err != nil || len(records) != 1 {
 		t.Fatalf("failed forward records: %+v, error %v", records, err)
 	}
-	for _, record := range records {
-		if record.Status != jobstore.StatusFailed || record.Reason != "forward_failed" || record.TerminalGen == "" || shellReceiptHeld(jm, record.JobID) {
+	for id, record := range records {
+		if record.Status != jobstore.StatusFailed || record.Reason != "forward_failed" || record.TerminalGen == "" || shellReceiptHeld(jm, id) {
 			t.Fatalf("forward failure cleanup/outcome changed: %+v", record)
 		}
-		if !backgroundFromJournal(t, jm, record.JobID) {
+		if !backgroundFromJournal(t, jm, id) {
 			t.Fatal("local failed forward lost durable start evidence")
 		}
 	}

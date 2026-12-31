@@ -9,22 +9,12 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
-func loadStoredJobs(t *testing.T, jm *jobManager) map[string]*jobstore.JobRecord {
-	t.Helper()
-	records, _, err := jm.listWithError(jobview.Filter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	recs := make(map[string]*jobstore.JobRecord, len(records))
-	for _, rec := range records {
-		recs[rec.JobID] = rec
-	}
-	return recs
+func loadStoredJobs(jm *jobManager) (map[string]*jobstore.JobRecord, error) {
+	return jm.store.Load()
 }
 
 // runShell that is refused before it launches anything reports start_failed with
@@ -55,8 +45,9 @@ func TestRunShellRefusedBeforeLaunchLeavesNoJob(t *testing.T) {
 				t.Fatalf("result = %+v, want failed/start_failed with no job", res)
 			}
 			assertNoShellJobArtifacts(t, jm)
-			if recs := loadStoredJobs(t, jm); len(recs) != 0 {
-				t.Fatalf("journaled jobs = %+v, want none", recs)
+			recs, err := loadStoredJobs(jm)
+			if err != nil || len(recs) != 0 {
+				t.Fatalf("journaled jobs = %+v, error = %v, want none", recs, err)
 			}
 		})
 	}
@@ -133,8 +124,9 @@ func TestRunShellForegroundStartRecordFaultsReportStartFailed(t *testing.T) {
 				switch mode {
 				case "start append":
 					assertNoShellJobArtifacts(t, jm)
-					if recs := loadStoredJobs(t, jm); len(recs) != 0 {
-						t.Fatalf("journaled jobs = %+v, want none", recs)
+					recs, err := loadStoredJobs(jm)
+					if err != nil || len(recs) != 0 {
+						t.Fatalf("journaled jobs = %+v, error = %v, want none", recs, err)
 					}
 				default:
 					assertSoleJobEndsForwardFailed(t, jm)
@@ -165,9 +157,9 @@ func TestRunShellBackgroundTerminalForwardFaultReportsStartFailed(t *testing.T) 
 // checks that it was recorded as failed to forward and is no longer running.
 func assertSoleJobEndsForwardFailed(t *testing.T, jm *jobManager) {
 	t.Helper()
-	recs := loadStoredJobs(t, jm)
-	if len(recs) != 1 {
-		t.Fatalf("journaled jobs = %+v, want one", recs)
+	recs, err := loadStoredJobs(jm)
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("journaled jobs = %+v, error = %v, want one", recs, err)
 	}
 	for jobID := range recs {
 		waitForShellDone(t, jm, jobID)

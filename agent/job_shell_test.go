@@ -41,13 +41,6 @@ func newFakeClockShellTestRig(t *testing.T) (*jobManager, execenv.StreamingExecu
 	return jm, env, clk
 }
 
-// shellDoneChannel returns the running job's done channel, which
-// armFinalizedJob closes only after the owner notification is enqueued, and
-// false when the job is no longer in the running map.
-func shellDoneChannel(jm *jobManager, jobID string) (<-chan struct{}, bool) {
-	return jm.jobDone(jobID)
-}
-
 // waitForShellDone blocks until jobID has finished. Finalization removes the
 // job from jm.running before it resolves the stable-delegate receipt, enqueues
 // the owner notification and closes done, so absence from the running map is
@@ -395,7 +388,7 @@ func TestRunShellBackgroundCarriesTheJournalsRefusal(t *testing.T) {
 			if !formatted.IsError || !strings.Contains(formatted.Output, refusal.Error()) || !ok || state.Output == nil || !strings.Contains(*state.Output, refusal.Error()) {
 				t.Fatalf("tool result = %+v, want an error that carries the journal's refusal to the model and the person", formatted)
 			}
-			if records, _, err := jm.listWithError(jobview.Filter{}); err != nil || len(records) != 0 {
+			if records, err := jm.store.Load(); err != nil || len(records) != 0 {
 				t.Fatalf("recorded jobs = %+v, %v, want none", records, err)
 			}
 		})

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"testing"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/job"
@@ -82,4 +83,27 @@ func (jm *jobManager) createShell(opts createShellOpts) (*jobstore.JobRecord, er
 	jm.mu.Unlock()
 	jm.emitJobStarted(started, run)
 	return rec, nil
+}
+
+func runningJobByID(t *testing.T, jm *jobManager, jobID string) *runningJob {
+	t.Helper()
+	run, _, err := jm.recordForRead(jobID)
+	if err != nil || run == nil {
+		t.Fatalf("job %q is not running", jobID)
+	}
+	return run
+}
+
+// journaledRecord reads a job's durable record. Unlike recordForRead it never
+// substitutes the live in-memory record, so it is the oracle for what a
+// test proved about the journal.
+func journaledRecord(jm *jobManager, jobID string) (*jobstore.JobRecord, error) {
+	return jm.store.LoadJob(jobID)
+}
+
+// shellDoneChannel returns the running job's done channel, which
+// armFinalizedJob closes only after the owner notification is enqueued, and
+// false when the job is no longer in the running map.
+func shellDoneChannel(jm *jobManager, jobID string) (<-chan struct{}, bool) {
+	return jm.jobDone(jobID)
 }

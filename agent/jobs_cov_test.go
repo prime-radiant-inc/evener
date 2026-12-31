@@ -23,7 +23,7 @@ func TestNoteJobActivityTerminalJobGuard(t *testing.T) {
 	// Capture the persisted record after finalize.
 	_, persisted, err := jm.recordForRead(rec.JobID)
 	if err != nil {
-		t.Fatalf("store.Load: %v", err)
+		t.Fatalf("recordForRead: %v", err)
 	}
 	if persisted == nil {
 		t.Fatalf("job %s not found in store after finalize", rec.JobID)
@@ -35,7 +35,7 @@ func TestNoteJobActivityTerminalJobGuard(t *testing.T) {
 	jm.noteJobActivity(rec.JobID, "newphase")
 	_, after, err := jm.recordForRead(rec.JobID)
 	if err != nil {
-		t.Fatalf("store.Load after note: %v", err)
+		t.Fatalf("recordForRead after note: %v", err)
 	}
 	if after == nil {
 		t.Fatalf("job %s disappeared from store after noteJobActivity", rec.JobID)

@@ -11,7 +11,6 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -441,7 +440,7 @@ func TestSessionCloseClosesJobStore(t *testing.T) {
 
 	sess.Close()
 
-	if _, _, err := sess.jobManager.listWithError(jobview.Filter{}); !errors.Is(err, jobstore.ErrStoreClosed) {
-		t.Fatalf("list after Close err = %v, want ErrStoreClosed", err)
+	if _, err := loadStoredJobs(sess.jobManager); !errors.Is(err, jobstore.ErrStoreClosed) {
+		t.Fatalf("store load after Close err = %v, want ErrStoreClosed", err)
 	}
 }

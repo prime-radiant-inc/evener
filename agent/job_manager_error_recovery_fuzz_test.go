@@ -203,7 +203,7 @@ func assertJobManagerStartForwardFailure(t *testing.T, p jobManagerErrorProgram)
 	if rec != nil || !errors.Is(err, want) || !errors.Is(err, errDelayedShellStartForwardFailed) {
 		t.Fatalf("forwarded create = (%+v, %v)", rec, err)
 	}
-	recs, _, loadErr := jm.listWithError(jobview.Filter{})
+	recs, loadErr := loadStoredJobs(jm)
 	if loadErr != nil {
 		t.Fatalf("load forward-failed job: %v", loadErr)
 	}

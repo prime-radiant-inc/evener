@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/shelltool"
 )
 
@@ -26,17 +25,11 @@ func TestJobCommitDelayedShellForwardFaultRecordsFailedStart(t *testing.T) {
 	if !errors.Is(err, errDelayedShellStartForwardFailed) || !errors.Is(err, want) || errors.Is(err, errDelayedShellStartForwardTerminalFailed) {
 		t.Fatalf("commitDelayedShell = %v, want the delayed start forward failure wrapping the fault", err)
 	}
-	recs, _, err := jm.listWithError(jobview.Filter{})
+	recs, err := loadStoredJobs(jm)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got *jobstore.JobRecord
-	for _, rec := range recs {
-		if rec.JobID == run.rec.JobID {
-			got = rec
-			break
-		}
-	}
+	got := recs[run.rec.JobID]
 	if got == nil || got.Status != jobstore.StatusFailed || got.Reason != "forward_failed" {
 		t.Fatalf("journaled job = %+v, want failed/forward_failed", got)
 	}
@@ -76,17 +69,11 @@ func TestJobCommitDelayedShellDoubleStartFaultLeavesJobForDurableRetry(t *testin
 	if _, live := jm.jobDone(run.rec.JobID); !live {
 		t.Fatal("job left the running set although its failure was never recorded")
 	}
-	recs, _, err := jm.listWithError(jobview.Filter{})
+	recs, err := loadStoredJobs(jm)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got *jobstore.JobRecord
-	for _, rec := range recs {
-		if rec.JobID == run.rec.JobID {
-			got = rec
-			break
-		}
-	}
+	got := recs[run.rec.JobID]
 	if got == nil || got.Status != jobstore.StatusRunning {
 		t.Fatalf("journaled job = %+v, want the start recorded and still running", got)
 	}
@@ -95,17 +82,11 @@ func TestJobCommitDelayedShellDoubleStartFaultLeavesJobForDurableRetry(t *testin
 	if err := jm.finalize(run.rec.JobID, jobstore.StatusFailed, "forward_failed", nil); err != nil {
 		t.Fatalf("durable retry: %v", err)
 	}
-	recs, _, err = jm.listWithError(jobview.Filter{})
+	recs, err = loadStoredJobs(jm)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got = nil
-	for _, rec := range recs {
-		if rec.JobID == run.rec.JobID {
-			got = rec
-			break
-		}
-	}
+	got = recs[run.rec.JobID]
 	if got.Status != jobstore.StatusFailed || got.Reason != "forward_failed" {
 		t.Fatalf("job after retry = %+v, want failed/forward_failed", got)
 	}
@@ -144,18 +125,11 @@ func TestJobCommitDelayedShellStartSaveFaultReportsFailureAndStartsNothing(t *te
 	if forwards != 0 {
 		t.Fatalf("forwarded %d events for a start that was never saved", forwards)
 	}
-	recs, _, err := jm.listWithError(jobview.Filter{})
+	recs, err := loadStoredJobs(jm)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got *jobstore.JobRecord
-	for _, rec := range recs {
-		if rec.JobID == run.rec.JobID {
-			got = rec
-			break
-		}
-	}
-	if got != nil {
-		t.Fatalf("journaled %+v for a start that was never saved", got)
+	if recs[run.rec.JobID] != nil {
+		t.Fatalf("journaled %+v for a start that was never saved", recs[run.rec.JobID])
 	}
 }
