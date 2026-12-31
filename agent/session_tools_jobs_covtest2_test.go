@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -674,69 +677,349 @@ func TestCovDecodeDelegateArgs2(t *testing.T) {
 	}
 }
 
-// TestCovConsumeTerminalJobNotification covers consumeTerminalJobNotification: the nil/empty guards.
+// TestCovConsumeTerminalJobNotification covers consumeTerminalJobNotification:
+// the nil/empty guards, durable consumption, wake removal and forwarding.
 func TestCovConsumeTerminalJobNotification(t *testing.T) {
 	t.Parallel()
-	// nil jm — no-op.
-	consumeTerminalJobNotification(&Session{}, nil, &jobstore.JobRecord{TerminalGen: "gen_1"})
-	// nil rec — no-op.
-	consumeTerminalJobNotification(&Session{}, &jobManager{}, nil)
-	// Empty TerminalGen — no-op.
-	consumeTerminalJobNotification(&Session{}, &jobManager{}, &jobstore.JobRecord{TerminalGen: ""})
-	// Non-terminal status — no-op.
-	consumeTerminalJobNotification(&Session{}, &jobManager{}, &jobstore.JobRecord{
-		TerminalGen: "gen_1",
-		Status:      jobstore.StatusRunning,
-	})
-	// NotifyState != NotifyPending — no-op.
-	consumeTerminalJobNotification(&Session{}, &jobManager{}, &jobstore.JobRecord{
-		TerminalGen: "gen_1",
-		Status:      jobstore.StatusCompleted,
-		NotifyState: jobstore.NotifyDelivered,
-	})
-	// Different owner session — no-op.
-	s := &Session{id: "my_session"}
-	jm := &jobManager{sessionID: "jm_session"}
-	consumeTerminalJobNotification(s, jm, &jobstore.JobRecord{
-		TerminalGen:    "gen_1",
-		Status:         jobstore.StatusCompleted,
-		NotifyState:    jobstore.NotifyPending,
-		OwnerSessionID: "other_session",
+	t.Run("guards", func(t *testing.T) {
+		var calls []string
+		jm := &jobManager{
+			sessionID:   "jm_session",
+			appendEvent: func(jobstore.Event) error { calls = append(calls, "append"); return nil },
+			consume:     func(string) { calls = append(calls, "consume") },
+			forward:     func(jobstore.Event) error { calls = append(calls, "forward"); return nil },
+		}
+		jm.parentJobID = "job_parent"
+		// nil jm — no-op.
+		var nilJM *jobManager
+		if markErr, forwardErr := nilJM.consumeTerminalJobNotification("my_session", &jobstore.JobRecord{TerminalGen: "gen_1"}); markErr != nil || forwardErr != nil {
+			t.Fatalf("nil manager = (%v, %v), want no errors", markErr, forwardErr)
+		}
+		// nil rec — no-op.
+		if markErr, forwardErr := jm.consumeTerminalJobNotification("my_session", nil); markErr != nil || forwardErr != nil {
+			t.Fatalf("nil record = (%v, %v), want no errors", markErr, forwardErr)
+		}
+		// Empty TerminalGen — no-op.
+		if markErr, forwardErr := jm.consumeTerminalJobNotification("my_session", &jobstore.JobRecord{TerminalGen: ""}); markErr != nil || forwardErr != nil {
+			t.Fatalf("empty TerminalGen = (%v, %v), want no errors", markErr, forwardErr)
+		}
+		// Non-terminal status — no-op.
+		if markErr, forwardErr := jm.consumeTerminalJobNotification("my_session", &jobstore.JobRecord{
+			TerminalGen: "gen_1",
+			Status:      jobstore.StatusRunning,
+		}); markErr != nil || forwardErr != nil {
+			t.Fatalf("non-terminal status = (%v, %v), want no errors", markErr, forwardErr)
+		}
+		// NotifyState != NotifyPending/NotifyNotArmed — no-op.
+		if markErr, forwardErr := jm.consumeTerminalJobNotification("my_session", &jobstore.JobRecord{
+			TerminalGen: "gen_1",
+			Status:      jobstore.StatusCompleted,
+			NotifyState: jobstore.NotifyDelivered,
+		}); markErr != nil || forwardErr != nil {
+			t.Fatalf("delivered state = (%v, %v), want no errors", markErr, forwardErr)
+		}
+		// Different owner session — no-op.
+		if markErr, forwardErr := jm.consumeTerminalJobNotification("my_session", &jobstore.JobRecord{
+			TerminalGen:    "gen_1",
+			Status:         jobstore.StatusCompleted,
+			NotifyState:    jobstore.NotifyPending,
+			OwnerSessionID: "other_session",
+		}); markErr != nil || forwardErr != nil {
+			t.Fatalf("different owner = (%v, %v), want no errors", markErr, forwardErr)
+		}
+		// Empty owner falls back to the manager's session — no-op for another reader.
+		if markErr, forwardErr := jm.consumeTerminalJobNotification("my_session", &jobstore.JobRecord{
+			TerminalGen: "gen_1",
+			Status:      jobstore.StatusCompleted,
+			NotifyState: jobstore.NotifyPending,
+		}); markErr != nil || forwardErr != nil {
+			t.Fatalf("fallback owner mismatch = (%v, %v), want no errors", markErr, forwardErr)
+		}
+		if len(calls) != 0 {
+			t.Fatalf("guard cases touched manager state: %v", calls)
+		}
 	})
 
-	// An owner read consumes the pending generation durably and clears its wake.
-	jm = newTestJM(t)
-	startedAt := jm.now()
-	jobID := "job_" + jm.sessionID + "_consume"
-	if err := jm.appendEvent(jobstore.Event{Kind: jobstore.EventJobStarted, TS: startedAt, JobID: jobID, Type: jobstore.JobShell, OwnerSessionID: jm.sessionID, StartedAt: &startedAt}); err != nil {
-		t.Fatalf("append start: %v", err)
-	}
-	endedAt := startedAt.Add(time.Second)
-	exitCode := 0
-	if err := jm.appendEvent(jobstore.Event{Kind: jobstore.EventJobFinished, TS: endedAt, JobID: jobID, Status: jobstore.StatusCompleted, EndedAt: &endedAt, ExitCode: &exitCode, TerminalGen: "gen_consume"}); err != nil {
-		t.Fatalf("append finish: %v", err)
-	}
-	if err := jm.appendEvent(jobstore.Event{Kind: jobstore.EventJobNotificationPending, TS: endedAt, JobID: jobID, TerminalGen: "gen_consume"}); err != nil {
-		t.Fatalf("append pending: %v", err)
-	}
-	records, err := jm.store.Load()
-	if err != nil {
-		t.Fatalf("load pending record: %v", err)
-	}
-	rec := records[jobID]
-	var consumedID string
-	jm.consume = func(id string) { consumedID = id }
-	s = &Session{id: jm.sessionID, stream: newEventStream(1)}
-	consumeTerminalJobNotification(s, jm, rec)
-	if rec.NotifyState != jobstore.NotifyConsumed || consumedID != jobID {
-		t.Fatalf("consumed state/callback = (%q, %q), want (%q, %q)", rec.NotifyState, consumedID, jobstore.NotifyConsumed, jobID)
-	}
-	records, err = jm.store.Load()
-	if err != nil {
-		t.Fatalf("reload consumed record: %v", err)
-	}
-	if records[jobID].NotifyState != jobstore.NotifyConsumed {
-		t.Fatalf("durable notify state = %q, want consumed", records[jobID].NotifyState)
+	t.Run("consumes pending generation durably", func(t *testing.T) {
+		// An owner read consumes the pending generation durably and clears its wake.
+		jm := newTestJM(t)
+		jobID := "job_" + jm.sessionID + "_consume"
+		seedOwnedDurablePending(t, jm, jobID, jobstore.JobShell)
+		rec := loadShellRecord(t, jm, jobID)
+		wantGen := rec.TerminalGen
+		var consumedID string
+		jm.consume = func(id string) { consumedID = id }
+		markErr, forwardErr := jm.consumeTerminalJobNotification(jm.sessionID, rec)
+		if markErr != nil || forwardErr != nil {
+			t.Fatalf("consume = (%v, %v), want no errors", markErr, forwardErr)
+		}
+		if rec.NotifyState != jobstore.NotifyConsumed || consumedID != jobID {
+			t.Fatalf("consumed state/callback = (%q, %q), want (%q, %q)", rec.NotifyState, consumedID, jobstore.NotifyConsumed, jobID)
+		}
+		if durable := loadShellRecord(t, jm, jobID); durable.NotifyState != jobstore.NotifyConsumed {
+			t.Fatalf("durable notify state = %q, want consumed", durable.NotifyState)
+		}
+		evs, err := jm.store.LoadEvents()
+		if err != nil {
+			t.Fatalf("load events: %v", err)
+		}
+		consumed := 0
+		for _, ev := range evs {
+			if ev.Kind == jobstore.EventJobNotificationConsumed && ev.JobID == jobID {
+				consumed++
+				if !ev.TS.Equal(jm.now()) || ev.TerminalGen != wantGen {
+					t.Fatalf("consumed event = %+v, want manager clock and terminal generation", ev)
+				}
+			}
+		}
+		if consumed != 1 {
+			t.Fatalf("durable consumed events = %d, want 1", consumed)
+		}
+	})
+
+	t.Run("settles not armed record under fallback owner", func(t *testing.T) {
+		jm := newTestJM(t)
+		appendPendingJobNotificationRecord(t, jm, jm.sessionID)
+		rec := loadShellRecord(t, jm, "job_X")
+		jobID := rec.JobID
+		wantGen := rec.TerminalGen
+		rec.NotifyState = jobstore.NotifyNotArmed
+		rec.OwnerSessionID = ""
+		var consumedID string
+		jm.consume = func(id string) { consumedID = id }
+		markErr, forwardErr := jm.consumeTerminalJobNotification(jm.sessionID, rec)
+		if markErr != nil || forwardErr != nil {
+			t.Fatalf("consume = (%v, %v), want no errors", markErr, forwardErr)
+		}
+		if rec.NotifyState != jobstore.NotifyConsumed || consumedID != jobID {
+			t.Fatalf("consumed state/callback = (%q, %q), want (%q, %q)", rec.NotifyState, consumedID, jobstore.NotifyConsumed, jobID)
+		}
+		if durable := loadShellRecord(t, jm, jobID); durable.NotifyState != jobstore.NotifyConsumed {
+			t.Fatalf("durable notify state = %q, want consumed", durable.NotifyState)
+		}
+		evs, err := jm.store.LoadEvents()
+		if err != nil {
+			t.Fatalf("load events: %v", err)
+		}
+		consumed := 0
+		for _, ev := range evs {
+			if ev.Kind != jobstore.EventJobNotificationConsumed {
+				continue
+			}
+			consumed++
+			if ev.JobID != jobID || ev.TerminalGen != wantGen || !ev.TS.Equal(jm.now()) {
+				t.Fatalf("consumed event = %+v, want the record's generation at the manager clock", ev)
+			}
+		}
+		if consumed != 1 {
+			t.Fatalf("durable consumed events = %d, want 1", consumed)
+		}
+	})
+
+	t.Run("settles append before wake removal and forwarding", func(t *testing.T) {
+		jm := newTestJM(t)
+		parent := newTestJM(t)
+		appendPendingJobNotificationRecord(t, jm, jm.sessionID)
+		rec := loadShellRecord(t, jm, "job_X")
+		jobID := rec.JobID
+		wantGen := rec.TerminalGen
+		var order []string
+		var stateAtAppend jobstore.NotifyState
+		origAppend := jm.appendEvent
+		jm.appendEvent = func(e jobstore.Event) error {
+			order = append(order, "append")
+			stateAtAppend = rec.NotifyState
+			return origAppend(e)
+		}
+		var consumedID string
+		jm.consume = func(id string) {
+			order = append(order, "consume")
+			consumedID = id
+		}
+		jm.parentJobID = "job_parent"
+		jm.forward = func(e jobstore.Event) error {
+			order = append(order, "forward")
+			return parent.forwardEvent(e)
+		}
+		markErr, forwardErr := jm.consumeTerminalJobNotification(jm.sessionID, rec)
+		if markErr != nil || forwardErr != nil {
+			t.Fatalf("consume = (%v, %v), want no errors", markErr, forwardErr)
+		}
+		if stateAtAppend != jobstore.NotifyPending {
+			t.Fatalf("record state during append = %q, want %q before mutation", stateAtAppend, jobstore.NotifyPending)
+		}
+		if rec.NotifyState != jobstore.NotifyConsumed || consumedID != jobID {
+			t.Fatalf("consumed state/callback = (%q, %q), want (%q, %q)", rec.NotifyState, consumedID, jobstore.NotifyConsumed, jobID)
+		}
+		if !reflect.DeepEqual(order, []string{"append", "consume", "forward"}) {
+			t.Fatalf("manager calls = %v, want append, consume, forward", order)
+		}
+		evs, err := parent.store.LoadEvents()
+		if err != nil {
+			t.Fatalf("load parent events: %v", err)
+		}
+		if len(evs) != 1 || evs[0].Kind != jobstore.EventJobNotificationConsumed || evs[0].JobID != jobID || evs[0].TerminalGen != wantGen || !evs[0].TS.Equal(jm.now()) {
+			t.Fatalf("forwarded events = %+v, want the consumed event", evs)
+		}
+	})
+
+	t.Run("reports mark and forward failures separately", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			appendFail  bool
+			forwardFail bool
+		}{
+			{name: "append fails", appendFail: true},
+			{name: "forward fails", forwardFail: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				jm := newTestJM(t)
+				appendPendingJobNotificationRecord(t, jm, jm.sessionID)
+				rec := loadShellRecord(t, jm, "job_X")
+				jobID := rec.JobID
+				appendErr := errors.New("injected append failure")
+				forwardErr := errors.New("injected forward failure")
+				var order []string
+				var stateAtAppend jobstore.NotifyState
+				origAppend := jm.appendEvent
+				jm.appendEvent = func(e jobstore.Event) error {
+					order = append(order, "append")
+					stateAtAppend = rec.NotifyState
+					if tc.appendFail {
+						return appendErr
+					}
+					return origAppend(e)
+				}
+				jm.consume = func(id string) {
+					if id != jobID {
+						t.Errorf("wake removed for job %q, want %q", id, jobID)
+					}
+					order = append(order, "consume")
+				}
+				jm.parentJobID = "job_parent"
+				jm.forward = func(jobstore.Event) error {
+					order = append(order, "forward")
+					if tc.forwardFail {
+						return forwardErr
+					}
+					return nil
+				}
+				markErr, gotForwardErr := jm.consumeTerminalJobNotification(jm.sessionID, rec)
+				if stateAtAppend != jobstore.NotifyPending {
+					t.Fatalf("record state during append = %q, want %q before mutation", stateAtAppend, jobstore.NotifyPending)
+				}
+				if tc.appendFail {
+					if !errors.Is(markErr, appendErr) || gotForwardErr != nil {
+						t.Fatalf("consume errors = (%v, %v), want (%v, nil)", markErr, gotForwardErr, appendErr)
+					}
+					if rec.NotifyState != jobstore.NotifyPending {
+						t.Fatalf("record state after failed append = %q, want %q", rec.NotifyState, jobstore.NotifyPending)
+					}
+					if !reflect.DeepEqual(order, []string{"append"}) {
+						t.Fatalf("manager calls after failed append = %v, want only append", order)
+					}
+					return
+				}
+				if markErr != nil || !errors.Is(gotForwardErr, forwardErr) {
+					t.Fatalf("consume errors = (%v, %v), want (nil, %v)", markErr, gotForwardErr, forwardErr)
+				}
+				if rec.NotifyState != jobstore.NotifyConsumed {
+					t.Fatalf("record state after failed forward = %q, want %q", rec.NotifyState, jobstore.NotifyConsumed)
+				}
+				if !reflect.DeepEqual(order, []string{"append", "consume", "forward"}) {
+					t.Fatalf("manager calls = %v, want append, consume, forward", order)
+				}
+			})
+		}
+	})
+}
+
+// TestConsumePersistedTerminalJobNotificationsReportsManagerFailures checks
+// that the transcript-durable caller reports the manager's distinct settlement
+// failures as session warnings and leaves the record in the state each failure
+// produces.
+func TestConsumePersistedTerminalJobNotificationsReportsManagerFailures(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name               string
+		appendFail         bool
+		wantState          jobstore.NotifyState
+		wantConsumedEvents int
+		wantCalls          int
+	}{
+		{name: "mark failure leaves pending", appendFail: true, wantState: jobstore.NotifyPending, wantConsumedEvents: 0, wantCalls: 0},
+		{name: "forward failure leaves consumed", wantState: jobstore.NotifyConsumed, wantConsumedEvents: 1, wantCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestSession(t)
+			collect := drainEventsLossless(s)
+			jm := s.jobManager
+			jobID := "job_" + s.id + "_consume_failure"
+			seedOwnedDurablePending(t, jm, jobID, jobstore.JobShell)
+			rec := loadShellRecord(t, jm, jobID)
+			wantGen := rec.TerminalGen
+			forwardCalls := 0
+			jm.parentJobID = "job_parent"
+			jm.forward = func(jobstore.Event) error {
+				forwardCalls++
+				return errors.New("injected forward failure")
+			}
+			consumeCalls := 0
+			origConsume := jm.consume
+			jm.consume = func(id string) {
+				consumeCalls++
+				origConsume(id)
+			}
+			if tc.appendFail {
+				failAppendN(jm, jobstore.EventJobNotificationConsumed, 1)
+			}
+			call := llm.ToolCallData{
+				ID:        "status",
+				Name:      "job_status",
+				Arguments: json.RawMessage(`{"job_id":` + mustJSONString(jobID) + `}`),
+			}
+			state, err := json.Marshal(map[string]string{"job_id": jobID, "status": string(jobstore.StatusCompleted)})
+			if err != nil {
+				t.Fatalf("marshal job_status state: %v", err)
+			}
+			result := tool.ExecResult{ToolName: "job_status", CallID: call.ID, ToolState: state}
+			s.consumePersistedTerminalJobNotifications([]llm.ToolCallData{call}, []tool.ExecResult{result})
+			if durable := loadShellRecord(t, jm, jobID); durable.NotifyState != tc.wantState {
+				t.Fatalf("terminal_notification_state = %q, want %q", durable.NotifyState, tc.wantState)
+			}
+			evs, err := jm.store.LoadEvents()
+			if err != nil {
+				t.Fatalf("load events: %v", err)
+			}
+			consumed := 0
+			for _, ev := range evs {
+				if ev.Kind == jobstore.EventJobNotificationConsumed && ev.JobID == jobID {
+					consumed++
+					if ev.TerminalGen != wantGen {
+						t.Fatalf("consumed generation = %q, want %q", ev.TerminalGen, wantGen)
+					}
+				}
+			}
+			if consumed != tc.wantConsumedEvents {
+				t.Fatalf("durable consumed events = %d, want %d", consumed, tc.wantConsumedEvents)
+			}
+			if forwardCalls != tc.wantCalls {
+				t.Fatalf("forward calls = %d, want %d", forwardCalls, tc.wantCalls)
+			}
+			if consumeCalls != tc.wantCalls {
+				t.Fatalf("wake removals = %d, want %d", consumeCalls, tc.wantCalls)
+			}
+			s.Close()
+			warnings := 0
+			for _, ev := range collect() {
+				if ev.Kind == events.EventWarning {
+					warnings++
+				}
+			}
+			if warnings != 1 {
+				t.Fatalf("warning events = %d, want 1", warnings)
+			}
+		})
 	}
 }
 

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sync"
 
 	"primeradiant.com/evener/agent/events"
@@ -414,7 +415,14 @@ func (s *Session) consumePersistedTerminalJobNotifications(calls []llm.ToolCallD
 			if err != nil {
 				continue
 			}
-			consumeTerminalJobNotification(s, jm, rec)
+			markErr, forwardErr := jm.consumeTerminalJobNotification(s.id, rec)
+			if markErr != nil {
+				s.emit(events.WarningData{Message: fmt.Sprintf("job notification consume mark failed: %v", markErr)})
+				continue
+			}
+			if forwardErr != nil {
+				s.emit(events.WarningData{Message: fmt.Sprintf("job notification consume forward failed: %v", forwardErr)})
+			}
 		}
 	}
 }
