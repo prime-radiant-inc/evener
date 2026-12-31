@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
 // adoptDescendant tracks child as a live direct subagent of parent.
@@ -31,12 +32,9 @@ func journalJob(t *testing.T, jm *jobManager, jobID, ownerSessionID, parentJobID
 // runLiveJob puts jobID in jm's running set with a signal counter.
 func runLiveJob(jm *jobManager, jobID, parentJobID string) *int {
 	signals := new(int)
-	jm.running[jobID] = &runningJob{
-		rec:            &jobstore.JobRecord{JobID: jobID, Type: jobstore.JobShell, Status: jobstore.StatusRunning, ParentJobID: parentJobID},
-		done:           make(chan struct{}),
-		signal:         func() { *signals++ },
-		durableStarted: true,
-	}
+	run := job.NewRun(&jobstore.JobRecord{JobID: jobID, Type: jobstore.JobShell, Status: jobstore.StatusRunning, ParentJobID: parentJobID}, nil, func() { *signals++ })
+	run.DurableStarted = true
+	jm.runs.Put(run)
 	return signals
 }
 

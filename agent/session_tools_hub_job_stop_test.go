@@ -47,11 +47,11 @@ func TestManagerStopJobOwner(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if result.Status != string(jobstore.StatusCancelled) || jm.running[parent.JobID].stopStatus != jobstore.StatusCancelled {
+			if result.Status != string(jobstore.StatusCancelled) || runningJobByID(t, jm, parent.JobID).StopStatus != jobstore.StatusCancelled {
 				t.Fatalf("parent stop not admitted: %+v", result)
 			}
-			if (jm.running[child.JobID].stopStatus == jobstore.StatusCancelled) != includeChildren {
-				t.Fatalf("child stop flag mismatch: %+v", jm.running[child.JobID])
+			if (runningJobByID(t, jm, child.JobID).StopStatus == jobstore.StatusCancelled) != includeChildren {
+				t.Fatalf("child stop flag mismatch: %+v", runningJobByID(t, jm, child.JobID))
 			}
 			if !reflect.DeepEqual(before[grandchild.JobID], after[grandchild.JobID]) {
 				t.Fatal("grandchild stopped, but human include_children stops only immediate children")
@@ -124,13 +124,13 @@ func TestManagerStopJobOwnedDelegateSession(t *testing.T) {
 		junior := createManagerStopJob(t, child.jobManager, "owned junior", parent.JobID)
 		grandchild := createManagerStopJob(t, child.jobManager, "owned grandchild", junior.JobID)
 		result, err := root.StopJobForManager(t.Context(), appwire.SessionJobStopParams{JobID: parent.JobID, IncludeChildren: includeChildren})
-		if err != nil || result.JobID != parent.JobID || child.jobManager.running[parent.JobID].stopStatus != jobstore.StatusCancelled {
+		if err != nil || result.JobID != parent.JobID || runningJobByID(t, child.jobManager, parent.JobID).StopStatus != jobstore.StatusCancelled {
 			t.Fatalf("direct owned job stop=%+v err=%v", result, err)
 		}
-		if got := child.jobManager.running[junior.JobID].stopStatus == jobstore.StatusCancelled; got != includeChildren {
+		if got := runningJobByID(t, child.jobManager, junior.JobID).StopStatus == jobstore.StatusCancelled; got != includeChildren {
 			t.Fatalf("child stopped=%v, includeChildren=%v", got, includeChildren)
 		}
-		if child.jobManager.running[grandchild.JobID].stopStatus == jobstore.StatusCancelled {
+		if runningJobByID(t, child.jobManager, grandchild.JobID).StopStatus == jobstore.StatusCancelled {
 			t.Fatal("grandchild stopped outside human stopChildren depth")
 		}
 	}
@@ -204,8 +204,8 @@ func TestManagerStopJobTerminalRace(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if records[parent.JobID].Status != status || records[child.JobID].Status != jobstore.StatusRunning || jm.running[child.JobID].stopStatus != "" {
-					t.Fatalf("terminal stop affected parent or child: parent=%+v child=%+v child stop=%q", records[parent.JobID], records[child.JobID], jm.running[child.JobID].stopStatus)
+				if records[parent.JobID].Status != status || records[child.JobID].Status != jobstore.StatusRunning || runningJobByID(t, jm, child.JobID).StopStatus != "" {
+					t.Fatalf("terminal stop affected parent or child: parent=%+v child=%+v child stop=%q", records[parent.JobID], records[child.JobID], runningJobByID(t, jm, child.JobID).StopStatus)
 				}
 			})
 		}

@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/children"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/llm"
 )
 
@@ -1048,11 +1049,11 @@ func seedRunningBackgroundShell(t *testing.T, jm *jobManager, id string, started
 		Command: "sleep forever", StartedAt: startedAt, Background: true,
 	}
 	jm.mu.Lock()
-	jm.running[id] = &runningJob{rec: rec}
+	jm.runs.Put(&job.Run{Rec: rec})
 	jm.mu.Unlock()
 	t.Cleanup(func() {
 		jm.mu.Lock()
-		delete(jm.running, id)
+		jm.runs.Remove(id)
 		jm.mu.Unlock()
 	})
 }

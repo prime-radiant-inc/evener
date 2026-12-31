@@ -701,18 +701,18 @@ func TestDelegateResourceStop_ShellAdmissionSurvivesWatchDetachAndClose(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.delegateShell == nil {
+	if run.DelegateShell == nil {
 		jm.discardDelayedShell(run)
 		t.Fatal("shell started without a reservation")
 	}
 	// A close can abandon the running entry as the start commits. Either
 	// ordering must settle the original reservation exactly once.
 	go jm.abandonRunningJobs()
-	if err := run.delegateShell.Commit(run.signal); err != nil {
+	if err := run.DelegateShell.Commit(run.Signal()); err != nil {
 		t.Error(err)
 	}
 	select {
-	case <-run.done:
+	case <-run.Done():
 	case <-time.After(30 * time.Second):
 		t.Fatal("close did not resolve the shell")
 	}
@@ -732,15 +732,13 @@ func TestDelegateResourceStop_TimeoutRaceCannotLeakStopMembership(t *testing.T) 
 	}()
 	clock.awaitBlockTimer(t)
 	// Capture the exact completion before cancellation. Finalization removes the
-	// job from jm.running before it resolves the stable-delegate receipt and
+	// job from jm.runs before it resolves the stable-delegate receipt and
 	// closes done, so a lookup after the race can mistake "removed" for "done".
-	jm.mu.Lock()
-	runningJobs := len(jm.running)
+	runningJobs := jm.runs.Len()
 	var shellDone <-chan struct{}
-	for _, run := range jm.running {
-		shellDone = run.done
+	for _, run := range jm.runs.List() {
+		shellDone = run.Done()
 	}
-	jm.mu.Unlock()
 	if runningJobs != 1 || shellDone == nil {
 		t.Fatalf("running shells before stop = %d, want one completion signal", runningJobs)
 	}

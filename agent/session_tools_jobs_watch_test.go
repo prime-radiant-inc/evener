@@ -558,7 +558,7 @@ func TestJobWatchCanImmediatelyWatchReturnedBackgroundShellJob(t *testing.T) {
 	if run == nil {
 		t.Fatalf("job %s is not running after watch install", shellOut.JobID)
 	}
-	if _, err := s.jobManager.appendJobOutput(shellOut.JobID, run.output, []byte(token+"\n")); err != nil {
+	if _, err := s.jobManager.appendJobOutput(shellOut.JobID, run.Output, []byte(token+"\n")); err != nil {
 		t.Fatalf("inject token into job output: %v", err)
 	}
 

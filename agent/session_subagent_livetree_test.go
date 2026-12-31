@@ -7,26 +7,27 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
 // injectRunningShell inserts a synthetic running background-shell job into a
 // session's own job manager rooted at dir, mirroring the shape a real
-// runShell(Background:true) leaves in jm.running (jobs.go liveShellHandles). It
+// runShell(Background:true) leaves in jm.runs (jobs.go liveShellHandles). It
 // returns the job id and registers cleanup.
 func injectRunningShell(t *testing.T, s *Session, jobID, dir string) string {
 	t.Helper()
 	jm := s.jobManager
 	jm.mu.Lock()
-	jm.running[jobID] = &runningJob{rec: &jobstore.JobRecord{
+	jm.runs.Put(&job.Run{Rec: &jobstore.JobRecord{
 		JobID:      jobID,
 		Type:       jobstore.JobShell,
 		Status:     jobstore.StatusRunning,
 		WorkingDir: dir,
-	}}
+	}})
 	jm.mu.Unlock()
 	t.Cleanup(func() {
 		jm.mu.Lock()
-		delete(jm.running, jobID)
+		jm.runs.Remove(jobID)
 		jm.mu.Unlock()
 	})
 	return jobID

@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
 // collectStallWarnings drains the buffered event channel and returns warning
@@ -233,11 +234,11 @@ func TestDrainStallWatchdogSparesRunningDrainJob(t *testing.T) {
 			jm := sess.jobManager
 			rec := &jobstore.JobRecord{JobID: "live-" + tt.name, Type: tt.typ, Status: jobstore.StatusRunning, OwnerSessionID: sess.ID()}
 			jm.mu.Lock()
-			jm.running[rec.JobID] = &runningJob{rec: rec}
+			jm.runs.Put(&job.Run{Rec: rec})
 			jm.mu.Unlock()
 			defer func() {
 				jm.mu.Lock()
-				delete(jm.running, rec.JobID)
+				jm.runs.Remove(rec.JobID)
 				jm.mu.Unlock()
 			}()
 

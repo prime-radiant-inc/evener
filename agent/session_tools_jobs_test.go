@@ -62,11 +62,9 @@ func newManualRunningJob(t *testing.T, s *Session) *jobstore.JobRecord {
 }
 
 func appendManualJobOutput(manager *jobManager, jobID, output string) {
-	manager.mu.Lock()
-	run := manager.running[jobID]
-	manager.mu.Unlock()
+	run, _ := manager.runs.Get(jobID)
 	if run != nil {
-		_, _ = run.output.Append([]byte(output))
+		_, _ = run.Output.Append([]byte(output))
 	}
 }
 

@@ -7,11 +7,12 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
 // startDelegateCommand starts a command the way a running helper does, with a
 // receipt for its process in the tree's controller.
-func startDelegateCommand(t *testing.T, jm *jobManager, jobID string) *runningJob {
+func startDelegateCommand(t *testing.T, jm *jobManager, jobID string) *job.Run {
 	t.Helper()
 	jm.newJobID = func(string) (string, error) { return jobID, nil }
 	createDelegateShell(t, jm, jobID)
@@ -25,8 +26,8 @@ func startDelegateCommand(t *testing.T, jm *jobManager, jobID string) *runningJo
 	}
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	run := jm.running[jobID]
-	run.delegateShell = receipt
+	run, _ := jm.runs.Get(jobID)
+	run.DelegateShell = receipt
 	return run
 }
 

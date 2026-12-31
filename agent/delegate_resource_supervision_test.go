@@ -1915,7 +1915,7 @@ func TestDelegateResourceSupervision_LateOrdinarySteerPreservesOwnedWorkForConti
 	releaseContinuation := make(chan struct{})
 	lateSteer := make(chan sendMessageResult, 1)
 	var child *subagent
-	var ownedShell *runningJob
+	var ownedShell *job.Run
 	bare := func(llm.Request) llm.Response {
 		return llm.Response{Message: llm.Assistant("bare text without communicate")}
 	}
@@ -1954,28 +1954,25 @@ func TestDelegateResourceSupervision_LateOrdinarySteerPreservesOwnedWorkForConti
 	if child == nil || child.sess == nil || child.sess.jobManager == nil {
 		t.Fatalf("stable child %q has no managed-work runtime", fixture.childID)
 	}
-	ownedShell = &runningJob{
-		rec: &jobstore.JobRecord{
-			JobID:          "job_late_nudge_owned_shell",
-			Type:           jobstore.JobShell,
-			Status:         jobstore.StatusRunning,
-			OwnerSessionID: child.sess.ID(),
-		},
-		signal: func() {
-			ownedWorkStopped <- struct{}{}
-			ownedShell.closeDone()
-		},
-		done:           make(chan struct{}),
-		durableStarted: true,
-	}
+	ownedShell = job.NewRun(&jobstore.JobRecord{
+		JobID:          "job_late_nudge_owned_shell",
+		Type:           jobstore.JobShell,
+		Status:         jobstore.StatusRunning,
+		OwnerSessionID: child.sess.ID(),
+	}, nil, nil)
+	ownedShell.SetSignal(func() {
+		ownedWorkStopped <- struct{}{}
+		ownedShell.CloseDone()
+	})
+	ownedShell.DurableStarted = true
 	child.sess.jobManager.mu.Lock()
-	child.sess.jobManager.running[ownedShell.rec.JobID] = ownedShell
+	child.sess.jobManager.runs.Put(ownedShell)
 	child.sess.jobManager.mu.Unlock()
 	t.Cleanup(func() {
 		child.sess.jobManager.mu.Lock()
-		delete(child.sess.jobManager.running, ownedShell.rec.JobID)
+		child.sess.jobManager.runs.Remove(ownedShell.Rec.JobID)
 		child.sess.jobManager.mu.Unlock()
-		ownedShell.closeDone()
+		ownedShell.CloseDone()
 	})
 	var steerOnce sync.Once
 	updateSessionTestConfig(child.sess, func(cfg *testConfig) {
@@ -1996,9 +1993,9 @@ func TestDelegateResourceSupervision_LateOrdinarySteerPreservesOwnedWorkForConti
 	select {
 	case stopped = <-stoppedBeforeContinuation:
 		child.sess.jobManager.mu.Lock()
-		delete(child.sess.jobManager.running, ownedShell.rec.JobID)
+		child.sess.jobManager.runs.Remove(ownedShell.Rec.JobID)
 		child.sess.jobManager.mu.Unlock()
-		ownedShell.closeDone()
+		ownedShell.CloseDone()
 		close(releaseContinuation)
 		<-done
 	case <-done:
@@ -2340,25 +2337,22 @@ func TestDelegateResourceSupervision_FatalCleanupFailureIsObservable(t *testing.
 	if sub == nil || sub.sess == nil || sub.sess.jobManager == nil {
 		t.Fatalf("stable child %q has no managed-work runtime", fixture.childID)
 	}
-	ownedShell := &runningJob{
-		rec: &jobstore.JobRecord{
-			JobID:          "job_owned_cleanup_failure",
-			Type:           jobstore.JobShell,
-			Status:         jobstore.StatusRunning,
-			OwnerSessionID: sub.sess.ID(),
-		},
-		done:           make(chan struct{}),
-		durableStarted: true,
-	}
-	ownedShell.signal = func() { ownedShell.closeDoneAbandoned() }
-	cleanupErr := "owned job " + ownedShell.rec.JobID + " ended without durable completion"
+	ownedShell := job.NewRun(&jobstore.JobRecord{
+		JobID:          "job_owned_cleanup_failure",
+		Type:           jobstore.JobShell,
+		Status:         jobstore.StatusRunning,
+		OwnerSessionID: sub.sess.ID(),
+	}, nil, nil)
+	ownedShell.DurableStarted = true
+	ownedShell.SetSignal(func() { ownedShell.CloseDoneAbandoned() })
+	cleanupErr := "owned job " + ownedShell.Rec.JobID + " ended without durable completion"
 	jm := sub.sess.jobManager
 	jm.mu.Lock()
-	jm.running[ownedShell.rec.JobID] = ownedShell
+	jm.runs.Put(ownedShell)
 	jm.mu.Unlock()
 	t.Cleanup(func() {
 		jm.mu.Lock()
-		delete(jm.running, ownedShell.rec.JobID)
+		jm.runs.Remove(ownedShell.Rec.JobID)
 		jm.mu.Unlock()
 	})
 	close(release)
@@ -2509,25 +2503,22 @@ func TestDelegateResourceSupervision_OrdinaryCleanupFailureIsObservable(t *testi
 	if sub == nil || sub.sess == nil || sub.sess.jobManager == nil {
 		t.Fatalf("stable child %q has no managed-work runtime", fixture.childID)
 	}
-	ownedShell := &runningJob{
-		rec: &jobstore.JobRecord{
-			JobID:          "job_ordinary_cleanup_failure",
-			Type:           jobstore.JobShell,
-			Status:         jobstore.StatusRunning,
-			OwnerSessionID: sub.sess.ID(),
-		},
-		done:           make(chan struct{}),
-		durableStarted: true,
-	}
-	ownedShell.signal = func() { ownedShell.closeDoneAbandoned() }
-	cleanupErr := "owned job " + ownedShell.rec.JobID + " ended without durable completion"
+	ownedShell := job.NewRun(&jobstore.JobRecord{
+		JobID:          "job_ordinary_cleanup_failure",
+		Type:           jobstore.JobShell,
+		Status:         jobstore.StatusRunning,
+		OwnerSessionID: sub.sess.ID(),
+	}, nil, nil)
+	ownedShell.DurableStarted = true
+	ownedShell.SetSignal(func() { ownedShell.CloseDoneAbandoned() })
+	cleanupErr := "owned job " + ownedShell.Rec.JobID + " ended without durable completion"
 	jm := sub.sess.jobManager
 	jm.mu.Lock()
-	jm.running[ownedShell.rec.JobID] = ownedShell
+	jm.runs.Put(ownedShell)
 	jm.mu.Unlock()
 	t.Cleanup(func() {
 		jm.mu.Lock()
-		delete(jm.running, ownedShell.rec.JobID)
+		jm.runs.Remove(ownedShell.Rec.JobID)
 		jm.mu.Unlock()
 	})
 	close(release)
