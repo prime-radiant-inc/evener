@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/model/replay"
@@ -46,18 +47,21 @@ func registerNotesTools(reg *tool.Registry, deps *toolDeps) error {
 		Definition: tool.DefUrlsAdd(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			_ = ctx
-			_ = env
 			rawURL, _ := args["url"].(string)
 			label, _ := args["label"].(string)
 			entry, _, err := deps.notesGuard.mutateAddURL(rawURL, label)
 			if err != nil {
 				return nil, err
 			}
+			output := replay.NotesURLAddedPrefix + notes.FormatLinkLine(entry)
+			if !urlsAddTargetAccessible(env, entry.URL) {
+				output += "\n" + urlsAddLocalUnavailableNote
+			}
 			return tool.StateResult{
 				// The model never sees the State side-channel (only Output
 				// reaches it), yet urls_remove requires the entry id — so the
 				// id rides the human-readable output beside the URL/label.
-				Output: replay.NotesURLAddedPrefix + notes.FormatLinkLine(entry),
+				Output: output,
 				State:  entry,
 			}, nil
 		},
@@ -119,6 +123,29 @@ func registerNotesTools(reg *tool.Registry, deps *toolDeps) error {
 		return err
 	}
 	return nil
+}
+
+// urlsAddLocalUnavailableNote follows a saved local file link whose target the
+// session execution environment cannot reach now. It is transient tool-result
+// feedback, not part of the stored entry.
+const urlsAddLocalUnavailableNote = "The link is saved, but its local target is not reachable from this session right now."
+
+// urlsAddTargetAccessible reports whether storedURL names a local file target
+// the session execution environment can reach right now. Remote links are
+// left unprobed. The stored URL was already canonicalized and scoped to the
+// session's served roots, and env.FileExists applies the environment's own
+// permission boundary, so a masked or out-of-policy target reports unavailable
+// without revealing whether it exists. It does not test file readability or
+// network reachability.
+func urlsAddTargetAccessible(env execenv.ExecutionEnvironment, storedURL string) bool {
+	if env == nil {
+		return true
+	}
+	parsed, err := url.Parse(storedURL)
+	if err != nil || parsed.Scheme != "file" || parsed.Path == "" {
+		return true
+	}
+	return env.FileExists(parsed.Path)
 }
 
 // notesUpdatedData converts a notes snapshot into the public event payload
