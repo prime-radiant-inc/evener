@@ -546,6 +546,97 @@ func TestKeptForegroundShellUnsyncedReplyLeavesNotificationUnsettled(t *testing.
 	}
 }
 
+// TestTerminalJobDurabilitySyncsOnceWhenCleanAndRetriesWhenDirty pins that
+// settling a terminal job reply avoids a second fsync after a clean durable
+// append, still fsyncs when a retained unsynced write left the writer dirty,
+// and refuses to settle when that retry sync fails.
+func TestTerminalJobDurabilitySyncsOnceWhenCleanAndRetriesWhenDirty(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name          string
+		armFault      func(*environmentSyncFailureFS)
+		wantSyncCalls int
+		wantNotify    jobstore.NotifyState
+	}{
+		{
+			name:          "clean durable append",
+			wantSyncCalls: 1,
+			wantNotify:    jobstore.NotifyConsumed,
+		},
+		{
+			name: "retained unsynced append with retry succeeding",
+			armFault: func(fs *environmentSyncFailureFS) {
+				fs.mu.Lock()
+				fs.failure = errors.New("initial sync failure")
+				fs.rollbackFailure = errors.New("rollback failure")
+				fs.mu.Unlock()
+			},
+			wantSyncCalls: 2,
+			wantNotify:    jobstore.NotifyConsumed,
+		},
+		{
+			name: "retained unsynced append with retry failing",
+			armFault: func(fs *environmentSyncFailureFS) {
+				syncFailure := errors.New("persistent sync failure")
+				fs.mu.Lock()
+				fs.failure = syncFailure
+				fs.rollbackFailure = errors.New("rollback failure")
+				fs.onFailure = func() {
+					fs.mu.Lock()
+					fs.failure = syncFailure
+					fs.mu.Unlock()
+				}
+				fs.mu.Unlock()
+			},
+			wantSyncCalls: 2,
+			wantNotify:    jobstore.NotifyNotArmed,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newQueuePersistTestSession(t, t.TempDir())
+			t.Cleanup(func() { s.Close() })
+			call, result, jobID := keptForegroundShellCall(t, s)
+
+			if err := s.closeAttachedTranscript(); err != nil {
+				t.Fatal(err)
+			}
+			faultFS := &environmentSyncFailureFS{Fs: afero.NewOsFs()}
+			counter := &syncCountingFS{Fs: faultFS}
+			writer, _, err := transcript.OpenWriterForSessionWithFS(counter, s.TranscriptPath(), s.ID())
+			if err != nil {
+				t.Fatal(err)
+			}
+			writer.SyncInterval = time.Hour
+			s.attachTranscript(writer, nil)
+			if tc.armFault != nil {
+				tc.armFault(faultFS)
+			}
+
+			beforeSyncs, _ := counter.counts()
+			if err := s.persistToolResults(context.Background(), []llm.ToolCallData{call}, []tooldefs.ExecResult{result}); err != nil {
+				t.Fatalf("persistToolResults: %v", err)
+			}
+			_, covers := counter.counts()
+			roundCovers := covers[beforeSyncs:]
+			toolResultSyncs := 0
+			for _, kind := range roundCovers {
+				if kind == schema.TurnToolResults {
+					toolResultSyncs++
+				}
+			}
+			if toolResultSyncs != tc.wantSyncCalls {
+				t.Fatalf("tool-result transcript fsyncs = %d (all round syncs %v), want %d", toolResultSyncs, roundCovers, tc.wantSyncCalls)
+			}
+			if rec := loadShellRecord(t, s.jobManager, jobID); rec.NotifyState != tc.wantNotify {
+				t.Fatalf("terminal_notification_state = %q, want %q", rec.NotifyState, tc.wantNotify)
+			}
+		})
+	}
+}
+
 // TestBackgroundShellReplyWithTerminalStatusLeavesNotificationPending pins
 // that only a foreground completion settles a job's notification. A
 // foreground command whose runtime timeout could not be finalized replies
