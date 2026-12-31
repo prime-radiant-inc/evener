@@ -668,21 +668,23 @@ func newProjectMapWalkCacheEntry(path string, project identifier.Project, inputs
 	// its .git pointer bytes, the submodule gitdir metadata files (commondir,
 	// config, config.worktree), and the resolved canonical root and its .git.
 	if inputs.isSubmodule {
-		if !sameEffectiveOwnerFn(inputs.anchorInfo) {
+		if !sameEffectiveOwnerFn(inputs.anchorInfo) || !sameEffectiveOwnerFn(inputs.gitInfo) {
 			return projectMapCacheEntry{}, false
 		}
-		guards := make([]projectMapGuard, 0, len(inputs.absentDirs)+len(inputs.submoduleMeta)+4)
+		guards := make([]projectMapGuard, 0, len(inputs.absentDirs)+len(inputs.submoduleMeta)+5)
 		for _, dir := range inputs.absentDirs {
 			guards = append(guards, projectMapGuard{path: filepath.Join(dir, ".git"), kind: guardAbsent})
 		}
+		gitPath := filepath.Join(inputs.anchorDir, ".git")
 		guards = append(guards,
 			projectMapGuard{path: inputs.anchorDir, kind: guardStat, info: inputs.anchorInfo},
-			projectMapGuard{path: filepath.Join(inputs.anchorDir, ".git"), kind: guardPointer, content: inputs.pointer},
+			projectMapGuard{path: gitPath, kind: guardStat, info: inputs.gitInfo},
+			projectMapGuard{path: gitPath, kind: guardPointer, content: inputs.pointer},
 		)
 		guards = append(guards, inputs.submoduleMeta...)
 		addUniqueStat := func(guardPath string) bool {
 			for i := range guards {
-				if guards[i].path == guardPath {
+				if guards[i].path == guardPath && guards[i].kind == guardStat {
 					return true
 				}
 			}

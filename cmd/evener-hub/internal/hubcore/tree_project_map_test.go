@@ -802,20 +802,26 @@ func TestProjectMapCacheCleanThenResolveMatchesResolver(t *testing.T) {
 		t.Skip("symlinks require privilege on Windows")
 	}
 	base := testfs.CanonicalTempDir(t)
-	parent := filepath.Join(base, "parent")
+	ancestor := filepath.Join(base, "ancestor")
+	work := filepath.Join(ancestor, "work")
 	target := filepath.Join(base, "target", "nested")
-	if err := os.MkdirAll(parent, 0o755); err != nil {
+	if err := os.MkdirAll(work, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(target, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(parent, "link")
+	link := filepath.Join(work, "link")
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
 	rawPath := link + string(os.PathSeparator) + ".."
 	cache := NewProjectMapCache()
+	var resolveCalls int
+	cache.resolve = func(p string) (identifier.Project, error) {
+		resolveCalls++
+		return identifier.ResolveProject(p)
+	}
 	first, err := cache.ResolveProject(rawPath)
 	if err != nil {
 		t.Fatal(err)
@@ -827,7 +833,17 @@ func TestProjectMapCacheCleanThenResolveMatchesResolver(t *testing.T) {
 	if first != wantFirst {
 		t.Fatalf("first ResolveProject(%q) = %#v, want %#v", rawPath, first, wantFirst)
 	}
-	if err := makeRepoRootAt(parent); err != nil {
+	warmFirst, err := cache.ResolveProject(rawPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if warmFirst != first {
+		t.Fatalf("warm ResolveProject(%q) = %#v, want %#v", rawPath, warmFirst, first)
+	}
+	if resolveCalls != 1 {
+		t.Fatalf("expected warm hit before git init (resolveCalls=%d, want 1)", resolveCalls)
+	}
+	if err := makeRepoRootAt(ancestor); err != nil {
 		t.Fatal(err)
 	}
 	second, err := cache.ResolveProject(rawPath)
@@ -838,6 +854,9 @@ func TestProjectMapCacheCleanThenResolveMatchesResolver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if second == first {
+		t.Fatalf("expected git init on cleaned ancestor %q to change resolved project from %#v", ancestor, first)
+	}
 	if second != wantSecond {
 		t.Fatalf("ResolveProject(%q) after git init on cleaned ancestor = %#v, want %#v", rawPath, second, wantSecond)
 	}
@@ -847,7 +866,7 @@ func TestProjectMapCacheCleanThenResolveMatchesResolver(t *testing.T) {
 // submodule depending on cross-UID ownership exceptions stays uncached while an
 // ordinary submodule owned by the effective user stays cached.
 func TestProjectMapCacheLeavesForeignOwnedSubmodulesUncached(t *testing.T) {
-	base := t.TempDir()
+	base := testfs.CanonicalTempDir(t)
 	root := filepath.Join(base, "root")
 	if err := makeRepoRootAt(root); err != nil {
 		t.Fatal(err)
@@ -860,7 +879,8 @@ func TestProjectMapCacheLeavesForeignOwnedSubmodulesUncached(t *testing.T) {
 	if err := os.MkdirAll(modulesDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(lane, ".git"), []byte("gitdir: "+modulesDir+"\n"), 0o644); err != nil {
+	gitPointer := filepath.Join(lane, ".git")
+	if err := os.WriteFile(gitPointer, []byte("gitdir: "+modulesDir+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -884,6 +904,26 @@ func TestProjectMapCacheLeavesForeignOwnedSubmodulesUncached(t *testing.T) {
 		t.Fatalf("foreign-owned submodule resolved %d times across two calls, want 2 (uncached)", foreignCalls)
 	}
 
+	// Self-rooted submodule with foreign-owned .git pointer: never cached.
+	testswap.Swap(t, &sameEffectiveOwnerFn, func(info os.FileInfo) bool {
+		return !samePathStat(info, gitPointer)
+	})
+	foreignPtrCache := NewProjectMapCache()
+	var foreignPtrCalls int
+	foreignPtrCache.resolve = func(string) (identifier.Project, error) {
+		foreignPtrCalls++
+		return identifier.ProjectFromCanonicalPath(lane), nil
+	}
+	if _, err := foreignPtrCache.ResolveProject(lane); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := foreignPtrCache.ResolveProject(lane); err != nil {
+		t.Fatal(err)
+	}
+	if foreignPtrCalls != 2 {
+		t.Fatalf("self-rooted submodule with foreign-owned .git pointer resolved %d times, want 2 (uncached)", foreignPtrCalls)
+	}
+
 	// Owned submodule: cached after first resolution.
 	testswap.Swap(t, &sameEffectiveOwnerFn, func(os.FileInfo) bool { return true })
 	ownedCache := NewProjectMapCache()
@@ -900,6 +940,32 @@ func TestProjectMapCacheLeavesForeignOwnedSubmodulesUncached(t *testing.T) {
 	}
 	if ownedCalls != 1 {
 		t.Fatalf("owned submodule resolved %d times across two calls, want 1 (cached)", ownedCalls)
+	}
+
+	// Self-rooted owned submodule: metadata change on .git pointer invalidates cache.
+	selfOwnedCache := NewProjectMapCache()
+	var selfOwnedCalls int
+	selfOwnedCache.resolve = func(string) (identifier.Project, error) {
+		selfOwnedCalls++
+		return identifier.ProjectFromCanonicalPath(lane), nil
+	}
+	if _, err := selfOwnedCache.ResolveProject(lane); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := selfOwnedCache.ResolveProject(lane); err != nil {
+		t.Fatal(err)
+	}
+	if selfOwnedCalls != 1 {
+		t.Fatalf("self-rooted owned submodule resolved %d times across warm hit, want 1", selfOwnedCalls)
+	}
+	if err := os.Chmod(gitPointer, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := selfOwnedCache.ResolveProject(lane); err != nil {
+		t.Fatal(err)
+	}
+	if selfOwnedCalls != 2 {
+		t.Fatalf("self-rooted owned submodule after .git pointer chmod resolved %d times, want 2", selfOwnedCalls)
 	}
 }
 
