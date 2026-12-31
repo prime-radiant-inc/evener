@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -95,6 +96,59 @@ func idleStagePath(path string) string {
 // foreground restore contend for that stager's slot.
 func restoreStagePath(path string) string {
 	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".restore-stage")
+}
+
+// ReapIdleStage charges one attempt for an exact stage name, even if the slot
+// is busy or has been replaced since discovery.
+func ReapIdleStage(dir *os.File, name string) (bool, error) {
+	stem, ok := strings.CutPrefix(name, ".")
+	if !ok {
+		return false, nil
+	}
+	id, _, _ := strings.Cut(stem, ".")
+	if identifier.ValidateSessionID(id) != nil {
+		return false, nil
+	}
+	base := id + schema.SessionTranscriptSuffix
+	if name == restoreStagePath(base) {
+		stateDir := filepath.Dir(dir.Name())
+		if schema.SessionsDir(stateDir) != dir.Name() {
+			return true, nil
+		}
+		if err := checkTranscriptDir(dir); err != nil {
+			return true, idleStageCleanupError(err)
+		}
+		// A foreground restore owns its source exclusively before it can
+		// create and lock the stage. Never steal the slot in that gap.
+		src, err := openIdleEntry(dir, base)
+		if err != nil {
+			return true, idleStageCleanupError(err)
+		}
+		if src != nil {
+			// Even a shared source lock would make a foreground removal
+			// skip this session. Yield before that lock and drop it first.
+			release, err := schema.TryPublishTranscript(stateDir, id)
+			if err != nil {
+				_ = src.Close()
+				if errors.Is(err, schema.ErrTranscriptBusy) {
+					return true, nil
+				}
+				return true, idleStageCleanupError(err)
+			}
+			defer release()
+			defer func() { _ = src.Close() }()
+			if err := shareTranscript(src, true); err != nil {
+				return true, idleStageCleanupError(err)
+			}
+			defer func() { _ = unshareTranscript(src) }()
+			if _, err := currentTranscriptFile(src); err != nil {
+				return true, idleStageCleanupError(err)
+			}
+		}
+	} else if name != idleStagePath(base) {
+		return false, nil
+	}
+	return true, idleStageCleanupError(discardIdleStageAt(dir, name))
 }
 
 func idleStageCleanupError(err error) error {

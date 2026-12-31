@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -85,16 +86,18 @@ func openTestArchive(t *testing.T, data []byte) *io.SectionReader {
 }
 
 func TestArchiveFrames(t *testing.T) {
-	t.Run("roundtrip", testArchiveFramesRoundtrip)
+	t.Run("roundtrip", func(t *testing.T) { testArchiveFramesRoundtrip(t, archivefixture.Encode) })
+	t.Run("writer roundtrip", func(t *testing.T) { testArchiveFramesRoundtrip(t, encodeTestArchive) })
 	t.Run("fixed independent fixture", testArchiveFramesFixture)
 	t.Run("random access", testArchiveFramesRandomAccess)
 	t.Run("concurrent reads", testArchiveFramesConcurrentReads)
+	t.Run("cancelled encode", testArchiveFramesCancelledEncode)
 	t.Run("reject invalid metadata", testArchiveFramesInvalidMetadata)
 	t.Run("reject frame damage", testArchiveFramesFrameDamage)
 	t.Run("lazy frame decode", testArchiveFramesLazyFrameDecode)
 }
 
-func testArchiveFramesRoundtrip(t *testing.T) {
+func testArchiveFramesRoundtrip(t *testing.T, encode func(testing.TB, []byte) []byte) {
 	cases := []struct {
 		name string
 		size int
@@ -107,7 +110,7 @@ func testArchiveFramesRoundtrip(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			src := archiveTestSource(tc.size)
-			data := archivefixture.Encode(t, src)
+			data := encode(t, src)
 			sr := openTestArchive(t, data)
 			if sr.Size() != int64(len(src)) {
 				t.Fatalf("Size() = %d, want %d", sr.Size(), len(src))
@@ -639,6 +642,135 @@ func FuzzArchiveFrames(f *testing.F) {
 			if n != 1 {
 				t.Fatalf("ReadAt(%d) = %d bytes, want 1", off, n)
 			}
+		}
+	})
+}
+func newArchiveScratch(size int64) *IdleBatch {
+	var batch IdleBatch
+	batch.prepare(size)
+	return &batch
+}
+
+func encodeTestArchive(t testing.TB, src []byte) []byte {
+	t.Helper()
+	dstPath := filepath.Join(t.TempDir(), "archive")
+	dst, err := os.OpenFile(dstPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := newArchiveScratch(int64(len(src))).encode(t.Context(), dst, bytes.NewReader(src)); err != nil {
+		_ = dst.Close()
+		t.Fatalf("encodeArchive: %v", err)
+	}
+	if err := dst.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(dstPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+type cancelAfterReader struct {
+	r         io.Reader
+	remaining int64
+	cancel    context.CancelFunc
+}
+
+func (c *cancelAfterReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.remaining -= int64(n)
+	if c.remaining <= 0 && c.cancel != nil {
+		c.cancel()
+		c.cancel = nil
+	}
+	return n, err
+}
+
+func testArchiveFramesCancelledEncode(t *testing.T) {
+	t.Run("before start", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		dstPath := filepath.Join(t.TempDir(), "out")
+		dst, err := os.OpenFile(dstPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = newArchiveScratch(512).encode(ctx, dst, bytes.NewReader(archiveTestSource(512)))
+		if !errors.Is(err, context.Canceled) {
+			_ = dst.Close()
+			t.Fatalf("encodeArchive error = %v, want context.Canceled", err)
+		}
+		if err := dst.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("between frames", func(t *testing.T) {
+		src := archiveTestSource(archiveFrameSize + 500)
+		srcPath := filepath.Join(t.TempDir(), "src")
+		if err := os.WriteFile(srcPath, src, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		srcFile, err := os.Open(srcPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer srcFile.Close()
+		ctx, cancel := context.WithCancel(context.Background())
+		reader := &cancelAfterReader{r: srcFile, remaining: archiveFrameSize, cancel: cancel}
+		dstPath := filepath.Join(t.TempDir(), "out")
+		dst, err := os.OpenFile(dstPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = newArchiveScratch(int64(len(src))).encode(ctx, dst, reader)
+		if !errors.Is(err, context.Canceled) {
+			_ = dst.Close()
+			t.Fatalf("encodeArchive error = %v, want context.Canceled", err)
+		}
+		stat, err := dst.Stat()
+		if err != nil {
+			_ = dst.Close()
+			t.Fatal(err)
+		}
+		if _, openErr := openArchive(dst, stat.Size()); !errors.Is(openErr, ErrArchiveRead) {
+			_ = dst.Close()
+			t.Fatalf("partial archive open error = %v, want ErrArchiveRead", openErr)
+		}
+		if err := dst.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("invalid input", func(t *testing.T) {
+		dir := t.TempDir()
+		for _, tc := range []struct {
+			name string
+			size int64
+			src  []byte
+		}{
+			{"zero size", 0, archiveTestSource(32)},
+			{"negative size", -1, archiveTestSource(32)},
+			{"oversized", int64(archiveMaxLogicalSize) + 1, archiveTestSource(32)},
+			{"short source", 64, archiveTestSource(32)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dstPath := filepath.Join(dir, tc.name)
+				dst, err := os.OpenFile(dstPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = newArchiveScratch(tc.size).encode(context.Background(), dst, bytes.NewReader(tc.src))
+				if err == nil {
+					_ = dst.Close()
+					t.Fatalf("encodeArchive accepted %s", tc.name)
+				}
+				if err := dst.Close(); err != nil {
+					t.Fatal(err)
+				}
+			})
 		}
 	})
 }

@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -65,6 +66,103 @@ type archiveReader struct {
 	block      []byte
 	compressed []byte
 	decoder    *zstd.Decoder
+}
+
+// IdleBatch holds the working memory for sequential archive attempts in one
+// worker wake. Start with the zero value and discard it before sleeping.
+type IdleBatch struct {
+	size                    int64
+	line, block, compressed []byte
+	encoder                 *zstd.Encoder
+}
+
+func (scratch *IdleBatch) prepare(size int64) {
+	// Validation, encoding and verification never overlap. One allocation holds
+	// either a full record or two disjoint buffers for a frame and its encoding.
+	n := min(max(size, 0), archiveFrameSize)
+	need := 2*n + (archiveMaxCompressedSize - archiveFrameSize)
+	if int64(cap(scratch.line)) < need {
+		scratch.line = make([]byte, need)
+	}
+	scratch.size = size
+	scratch.line = scratch.line[:need]
+	scratch.block = scratch.line[:n:n]
+	scratch.compressed = scratch.line[n:need:need]
+}
+
+func (scratch *IdleBatch) encode(ctx context.Context, dst *os.File, src io.Reader) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	size := scratch.size
+	if size <= 0 || size > archiveMaxLogicalSize {
+		return errInvalidArchive
+	}
+	count := int((size + archiveFrameSize - 1) / archiveFrameSize)
+	headerSize := archiveMetadataSize + count*archiveEntrySize + archiveDigestSize
+	header := make([]byte, headerSize)
+	binary.LittleEndian.PutUint32(header[0:4], archiveMagic)
+	binary.LittleEndian.PutUint32(header[4:8], uint32(headerSize-8))
+	copy(header[8:16], archiveTag)
+	binary.LittleEndian.PutUint32(header[16:20], archiveVersion)
+	binary.LittleEndian.PutUint64(header[20:28], uint64(size))
+	binary.LittleEndian.PutUint32(header[28:32], uint32(count))
+
+	if scratch.encoder == nil {
+		enc, err := zstd.NewWriter(nil,
+			zstd.WithEncoderConcurrency(1),
+			zstd.WithEncoderLevel(zstd.SpeedDefault),
+			zstd.WithLowerEncoderMem(true),
+			zstd.WithWindowSize(archiveFrameSize),
+			zstd.WithEncoderCRC(true),
+		)
+		if err != nil {
+			return err
+		}
+		scratch.encoder = enc
+	}
+
+	if _, err := dst.Seek(int64(headerSize), io.SeekStart); err != nil {
+		return err
+	}
+	compressed := scratch.compressed
+	for i := range count {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		frameLen := int(min(int64(archiveFrameSize), size-int64(i)*archiveFrameSize))
+		plain := scratch.block[:frameLen]
+		if _, err := io.ReadFull(src, plain); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		compressed = scratch.encoder.EncodeAll(plain, compressed[:0])
+		if len(compressed) == 0 || len(compressed) > archiveMaxCompressedSize {
+			return errInvalidArchive
+		}
+		if _, err := dst.Write(compressed); err != nil {
+			return err
+		}
+		entry := header[archiveMetadataSize+i*archiveEntrySize:]
+		binary.LittleEndian.PutUint32(entry[0:4], uint32(len(compressed)))
+		digest := sha256.Sum256(plain)
+		copy(entry[4:archiveEntrySize], digest[:])
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	digest := sha256.Sum256(header[:len(header)-archiveDigestSize])
+	copy(header[len(header)-archiveDigestSize:], digest[:])
+	n, err := dst.WriteAt(header, 0)
+	if err != nil {
+		return err
+	}
+	if n != len(header) {
+		return io.ErrShortWrite
+	}
+	return nil
 }
 
 func openArchive(f *os.File, physical int64) (*io.SectionReader, error) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -41,6 +42,17 @@ func TestDecodeEntryOnePassMatchesDecodeEntry(t *testing.T) {
 		"bad timestamp":          `{"kind":"entry","seq":1,"turn":{"kind":"USER_INPUT","timestamp":"not-a-time","message":{"role":"user","content":[]}}}`,
 		"bad base64":             `{"kind":"entry","seq":1,"turn":{"kind":"USER_INPUT","message":{"role":"user","content":[{"kind":"image","image":{"data":"!!!!"}}]}}}`,
 		"bad raw arguments":      `{"kind":"entry","seq":1,"turn":{"kind":"ASSISTANT","message":{"role":"assistant","content":[{"kind":"tool_call","tool_call":{"id":"c","name":"n","arguments":{not json}}}]}}}`,
+		"escaped text":           `{"kind":"entry","turn":{"message":{"content":[{"t\u0065xt":"x\u0000y","text":null}]}}}`,
+		"wrong text type":        `{"kind":"entry","turn":{"message":{"content":[{"text":"x","text":1}]}}}`,
+		"tool string":            `{"kind":"entry","turn":{"message":{"content":[{"tool_result":{"content":"a\\b"}}]}}}`,
+		"structured tool result": `{"kind":"entry","turn":{"message":{"content":[{"tool_result":{"content":[{"text":false},null]}}]}}}`,
+		"tool number overflow":   `{"kind":"entry","turn":{"message":{"content":[{"tool_result":{"content":[1e9999]}}]}}}`,
+		"tool nested numbers":    `{"kind":"entry","turn":{"message":{"content":[{"tool_result":{"content":{"a":[1.2,{},[true,-1e308]],"a":0},"content":null}}]}}}`,
+		"tool nested overflow":   `{"kind":"entry","turn":{"message":{"content":[{"tool_result":{"content":{"a":[-1e309],"a":0},"content":"ok"}}]}}}`,
+		"inline media":           `{"kind":"entry","turn":{"message":{"content":[{"image":{"data":"YQ=="}},{"audio":{"data":"YW\nJj"}},{"document":{"data":[0,255]}},{"tool_result":{"image_data":"\u0059Q=="}}]}}}`,
+		"invalid tool image":     `{"kind":"entry","turn":{"message":{"content":[{"tool_result":{"image_data":"YWJj","image_data":"YQ="}}]}}}`,
+		"invalid document":       `{"kind":"entry","turn":{"message":{"content":[{"document":{"data":[256]}}]}}}`,
+		"unknown tool field":     `{"kind":"entry","turn":{"message":{"content":[{"tool_result":{"content":"x","extra":true}}]}}}`,
 		"notice without payload": `{"kind":"entry","seq":1,"turn":{"kind":"NOTICE","message":{"role":"user","content":[]}}}`,
 		"notice invalid payload": `{"kind":"entry","seq":1,"turn":{"kind":"NOTICE","message":{"role":"user","content":[]},"notice":{"kind":"TOOL_REPAIR"}}}`,
 		"pre-flag block notice":  "{\"kind\":\"entry\",\"seq\":1,\"turn\":{\"kind\":\"STEERING\",\"message\":{\"role\":\"user\",\"content\":[{\"kind\":\"text\",\"text\":\"<evener-notification>tool repaired</evener-notification>\"}]}}}",
@@ -51,6 +63,13 @@ func TestDecodeEntryOnePassMatchesDecodeEntry(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			want, wantErr := DecodeEntry([]byte(line))
+			if line != "" { // Scan ignores blank lines.
+				_, scanErr := Scan(t.Context(), strings.NewReader(scanHeaderLine+"\n"+line+"\n"), 0, nil)
+				var at *LineError
+				if (scanErr == nil) != (wantErr == nil) || scanErr != nil && (!errors.As(scanErr, &at) || at.Line != 2 || reflect.TypeOf(at.Err) != reflect.TypeOf(wantErr)) {
+					t.Fatalf("validation differs: DecodeEntry=%v, scan=%v", wantErr, scanErr)
+				}
+			}
 			got, gotErr := decodeEntryOnePass([]byte(line))
 			if (wantErr == nil) != (gotErr == nil) {
 				t.Fatalf("verdict differs: DecodeEntry=%v, one-pass=%v", wantErr, gotErr)
