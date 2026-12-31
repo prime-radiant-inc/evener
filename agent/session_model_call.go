@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/model"
@@ -33,7 +34,7 @@ import (
 // details captured across one model call (including any fallback retries) for
 // the attempted or successful semantic assistant turn.
 type ModelAttemptMetadata struct {
-	conversation   *conversationRequest
+	conversation   *conversation.Request
 	HistoryMode    llm.HistoryMode
 	EndpointFamily string
 	// Protocol is the wire protocol of the attempt that answered, read back
@@ -310,7 +311,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	s.requestMeasurement.capture(historyTurns, s.historyRevision, sys, toolDefsGen)
 	// A request's coverage belongs to its history snapshot. A later fold may
 	// replace a retracted frontier before this request stages its inputs.
-	historyCoverage := s.conversation.snapshotCoverage(historyTurns)
+	historyCoverage := s.conversation.SnapshotCoverage(historyTurns)
 	boundaries := s.turnBoundaries
 	suppressedDocuments := s.mediaReplay.SuppressedDocuments()
 	evictedImages := s.mediaReplay.EvictedImages()

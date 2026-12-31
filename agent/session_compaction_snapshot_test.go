@@ -115,7 +115,7 @@ func TestRequestSnapshotDuringFoldCommitKeepsCoverageKnown(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	prepared := slices.Clone(s.conversation.preparedInputs)
+	prepared := slices.Clone(s.conversation.PreparedInputs)
 	s.mu.Unlock()
 	for _, id := range original {
 		if !slices.Contains(prepared, id) {
@@ -250,7 +250,7 @@ func TestLeasedRequestSnapshotDuringFoldCommitKeepsCoverageKnown(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	prepared := slices.Clone(s.conversation.preparedInputs)
+	prepared := slices.Clone(s.conversation.PreparedInputs)
 	s.mu.Unlock()
 	for _, id := range original {
 		if !slices.Contains(prepared, id) {

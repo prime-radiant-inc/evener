@@ -167,6 +167,7 @@ func (jm *jobManager) onHubRoster(id string, update appwire.SessionWatchUpdate) 
 	}
 	delivery := jm.watchSendSnapshot(cfg, hubRosterWatchKey, trigger, events.SessionEvent{SessionID: jm.sessionID})
 	delivery.rosterPayload = payload
+	delivery.rosterRevision = snapshot.Revision
 	jm.mu.Unlock()
 	if err := jm.recordWatchSendsAndKickErr([]watchSendDelivery{delivery}); err != nil {
 		jm.mu.Lock()

@@ -217,7 +217,7 @@ to sync. It releases that lock and calls the external listener before queuing
 the announcement. Restore seeds an empty frontier from validated history.
 The session emits outside the append and frontier locks, after startup and
 once readers can see the record. Entries with
-[conversation provenance](../../agent/session_conversation_provenance.go) or
+[conversation provenance](../../agent/internal/conversation/provenance.go) or
 a frontier change wait for the matching history snapshot. Only descendant
 installs consume the
 process-local sequence, never event JSON or wire responses. **S08** owns the
@@ -713,7 +713,8 @@ packet even when validation fails. An explicit JSON `null` counts as a result.
 
 S12 coalesces pending [roster frames](../../agent/internal/supervision/watch/roster.go)
 by session reference. Each delta updates the entry in its original position.
-An initial snapshot or resync replaces pending entries. The roster has its own
+An initial snapshot or resync replaces pending entries, and the merged trigger
+counts the coalesced changes, dropped entries included. The roster has its own
 size budget: the watch drops whole JSON entries and reports how to recover them.
 
 S12 refuses wait-shaped actions at the tool boundary: a repeat `job_status` on

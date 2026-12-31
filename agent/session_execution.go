@@ -89,7 +89,7 @@ func (s *Session) beginExecution(name string) {
 	turnID := executionTurnID(name)
 	s.mu.Lock()
 	announced := s.sessionStarted
-	s.conversation.beginRun()
+	s.conversation.BeginRun()
 	s.execution = executionState{running: true, turnID: turnID, slotID: name, announced: announced, startedAt: s.sclock().Now()}
 	// A turn already recorded runs again only when recovery reclaims it: it
 	// reopens, and stays open until its next completion.

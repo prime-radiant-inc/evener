@@ -296,7 +296,7 @@ func TestWithheldFoldKeepsTheConversationCovered(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.mu.Lock()
-	prepared := slices.Clone(s.conversation.preparedInputs)
+	prepared := slices.Clone(s.conversation.PreparedInputs)
 	s.mu.Unlock()
 	for _, id := range original {
 		if !slices.Contains(prepared, id) {
@@ -341,8 +341,8 @@ func TestWithheldFoldSnapshotKeepsCoverageAfterAnotherFold(t *testing.T) {
 	}
 	compactWithheldFold(t, s)
 	s.mu.Lock()
-	oldFrontier := s.conversation.retractedFrontierID
-	oldBase := s.conversation.frontierID
+	oldFrontier := s.conversation.RetractedFrontierID
+	oldBase := s.conversation.FrontierID
 	s.mu.Unlock()
 	if oldFrontier == "" {
 		t.Fatal("withheld fold did not retain a live coverage frontier")
@@ -361,7 +361,7 @@ func TestWithheldFoldSnapshotKeepsCoverageAfterAnotherFold(t *testing.T) {
 				t.Fatalf("competing Compact: %v", err)
 			}
 			s.mu.Lock()
-			publishedSecond = s.conversation.frontierID != oldBase && s.conversation.retractedFrontierID == ""
+			publishedSecond = s.conversation.FrontierID != oldBase && s.conversation.RetractedFrontierID == ""
 			s.mu.Unlock()
 		}
 	})
@@ -373,7 +373,7 @@ func TestWithheldFoldSnapshotKeepsCoverageAfterAnotherFold(t *testing.T) {
 		t.Fatal("second fold did not replace the withheld frontier after the history snapshot")
 	}
 	s.mu.Lock()
-	prepared := slices.Clone(s.conversation.preparedInputs)
+	prepared := slices.Clone(s.conversation.PreparedInputs)
 	s.mu.Unlock()
 	for _, id := range original {
 		if !slices.Contains(prepared, id) {
@@ -488,7 +488,7 @@ func TestConsecutiveWithheldFoldsKeepTheConversationCovered(t *testing.T) {
 		t.Fatalf("only %d sync(s) since arming, want the commit's own: the fault hit the wrong write", n)
 	}
 	s.mu.Lock()
-	firstRetracted := s.conversation.retractedFrontierID
+	firstRetracted := s.conversation.RetractedFrontierID
 	s.mu.Unlock()
 	if firstRetracted == "" {
 		t.Fatal("the first withheld fold minted no live coverage frontier")
@@ -529,8 +529,8 @@ func TestConsecutiveWithheldFoldsKeepTheConversationCovered(t *testing.T) {
 		t.Fatalf("the second fold retained the remaining input's turn (at %d); its folded coverage must instead equal the frontier's inputs to mint no replacement", at)
 	}
 	s.mu.Lock()
-	secondRetracted := s.conversation.retractedFrontierID
-	secondFrontier := s.conversation.frontierID
+	secondRetracted := s.conversation.RetractedFrontierID
+	secondFrontier := s.conversation.FrontierID
 	s.mu.Unlock()
 	if secondFrontier == "" {
 		t.Fatal("the second withheld fold lost the durable conversation frontier")

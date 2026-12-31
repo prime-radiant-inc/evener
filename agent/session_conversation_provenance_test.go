@@ -916,91 +916,6 @@ func TestConversationProvenance_RetryUsesActualRequest(t *testing.T) {
 	}
 }
 
-func TestConversationProvenance_IndependentStagingKeepsFirstAttemptCoverage(t *testing.T) {
-	t.Parallel()
-	const sessionID = "conversation-owner"
-	var state conversationState
-	state.beginRun()
-	const seedID = "seed-frontier"
-	seed := schema.Turn{
-		Kind: schema.TurnAssistant,
-		ConversationProvenance: &schema.ConversationOutputProvenance{
-			Version: 1, InstanceID: sessionID, RunGeneration: 1, RequestID: "seed-request", FrontierID: seedID,
-		},
-		ConversationFrontier: &schema.ConversationFrontier{ID: seedID, AddedInputs: []string{"seed-input"}},
-	}
-	if replacement := state.noteTurn(seed, sessionID); replacement.retracted != "" {
-		t.Fatalf("initial frontier unexpectedly replaced a retracted node: %+v", replacement)
-	}
-	if got := state.resolveFrontier(seedID); !slices.Equal(got, []string{"seed-input"}) {
-		t.Fatalf("seed frontier resolved to %v", got)
-	}
-
-	// The first attempt stages its own turns, including a coverage reference
-	// resolved from the canonical chain.
-	state.stageInputs([]schema.Turn{
-		{Kind: schema.TurnUserInput, ConversationInputIDs: []string{"first-input"}},
-		{Kind: schema.TurnSummary, ConversationCoverageRef: seedID},
-	}, nil)
-	first := state.freezeRequest(sessionID)
-	if !slices.Equal(first.inputs, []string{"first-input", "seed-input"}) {
-		t.Fatalf("first staged request inputs = %v", first.inputs)
-	}
-
-	// A later admission and a fold while the attempt runs advance the
-	// canonical frontier without changing what that attempt presented.
-	state.noteTurn(schema.Turn{Kind: schema.TurnUserInput, ConversationInputIDs: []string{"later-input"}}, sessionID)
-	beforeFold := state.inputsForTurns([]schema.Turn{
-		{Kind: schema.TurnUserInput, ConversationInputIDs: []string{"first-input"}},
-		{Kind: schema.TurnUserInput, ConversationInputIDs: []string{"later-input"}},
-		{Kind: schema.TurnSummary, ConversationCoverageRef: seedID},
-	}, nil)
-	foldNode, foldRef := state.foldTransition(beforeFold, []schema.Turn{{Kind: schema.TurnSummary}})
-	if foldNode == nil || foldNode.BaseID != seedID || foldRef != foldNode.ID ||
-		!slices.Equal(foldNode.AddedInputs, []string{"first-input", "later-input"}) || len(foldNode.RemovedInputs) != 0 {
-		t.Fatalf("fold transition node=%+v ref=%q", foldNode, foldRef)
-	}
-	state.noteTurn(schema.Turn{Kind: schema.TurnSummary, ConversationCoverageRef: foldRef, ConversationFrontier: foldNode}, sessionID)
-	if got := state.resolveFrontier(foldRef); !slices.Equal(got, []string{"first-input", "later-input", "seed-input"}) {
-		t.Fatalf("fold frontier resolved to %v", got)
-	}
-
-	// The first attempt still resolves to its actual input IDs, not the later
-	// input admitted while it ran.
-	firstNode, firstOutput := state.outputForRequest(first)
-	if firstNode == nil || firstNode.BaseID != foldRef || firstOutput.FrontierID != firstNode.ID ||
-		len(firstNode.AddedInputs) != 0 || !slices.Equal(firstNode.RemovedInputs, []string{"later-input"}) {
-		t.Fatalf("first attempt transition node=%+v output=%+v", firstNode, firstOutput)
-	}
-	state.noteTurn(schema.Turn{Kind: schema.TurnAssistant, ConversationProvenance: firstOutput, ConversationFrontier: firstNode}, sessionID)
-
-	// A second request stages independently and cannot rewrite the first
-	// attempt's frozen inputs or resolved coverage.
-	state.beginRun()
-	state.stageInputs([]schema.Turn{
-		{Kind: schema.TurnUserInput, ConversationInputIDs: []string{"later-input"}},
-		{Kind: schema.TurnSummary, ConversationCoverageRef: firstNode.ID},
-	}, nil)
-	second := state.freezeRequest(sessionID)
-	if !slices.Equal(first.inputs, []string{"first-input", "seed-input"}) {
-		t.Fatalf("staging later request changed first attempt inputs: %v", first.inputs)
-	}
-	if !slices.Equal(second.inputs, []string{"first-input", "later-input", "seed-input"}) {
-		t.Fatalf("second staged request inputs = %v", second.inputs)
-	}
-	if second.provenance.RunGeneration <= first.provenance.RunGeneration || second.provenance.RequestID == first.provenance.RequestID {
-		t.Fatalf("distinct requests shared provenance identity: first=%+v second=%+v", first.provenance, second.provenance)
-	}
-	snapshot := state.snapshotState(sessionID, mutationstore.Snapshot{})
-	covered, ok := appwire.ResolveConversationFrontier(snapshot, firstOutput.FrontierID)
-	if !ok || !slices.Equal(covered, first.inputs) {
-		t.Fatalf("first attempt resolved coverage = %v, ok=%t, want %v", covered, ok, first.inputs)
-	}
-	if got := state.resolveFrontier(firstNode.ID); !slices.Equal(got, []string{"first-input", "seed-input"}) {
-		t.Fatalf("first attempt frontier changed after independent staging: %v", got)
-	}
-}
-
 func restoreConversationSession(t *testing.T, dir string, meta schema.SessionMeta, client *llm.Client) *Session {
 	t.Helper()
 	profile := withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2"))
@@ -1081,7 +996,7 @@ func TestConversationProvenance_EffectiveFoldCoverage(t *testing.T) {
 		s := &Session{id: "owner", history: []schema.Turn{valid}}
 		s.restoreConversation(slices.All([]transcript.Entry{{Turn: schema.Turn{Kind: schema.TurnCheckpoint}}, {Turn: valid}}))
 		s.stageConversationInputs(s.history)
-		if state := s.ConversationProvenance(); !state.Authoritative || len(s.conversation.preparedInputs) != 1 {
+		if state := s.ConversationProvenance(); !state.Authoritative || len(s.conversation.PreparedInputs) != 1 {
 			t.Fatalf("superseded checkpoint poisoned valid effective summary: %+v", state)
 		}
 	})
@@ -1107,7 +1022,7 @@ func TestConversationProvenance_RealFoldPreservesCoveredInputs(t *testing.T) {
 	}))
 	sendOneUserInput(t, s, "original-fold-input-612")
 	s.mu.Lock()
-	original := slices.Clone(s.conversation.inputs)
+	original := slices.Clone(s.conversation.Inputs)
 	s.mu.Unlock()
 	if len(original) != 1 {
 		t.Fatalf("original consumed inputs = %v", original)
@@ -1128,7 +1043,7 @@ func TestConversationProvenance_RealFoldPreservesCoveredInputs(t *testing.T) {
 		t.Fatal("real summarizer did not commit a summary")
 	}
 	s.mu.Lock()
-	coverage := slices.Clone(s.conversation.preparedInputs)
+	coverage := slices.Clone(s.conversation.PreparedInputs)
 	s.mu.Unlock()
 	if !slices.Equal(coverage, original) {
 		t.Fatalf("actual post-fold request lost original input coverage: got=%v want=%v", coverage, original)

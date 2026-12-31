@@ -498,7 +498,7 @@ func (s *Session) delegateModelHistorySnapshotWithCoverageLocked() delegateModel
 	turns := append([]schema.Turn(nil), s.history...)
 	return delegateModelProjection{
 		turns:      turns,
-		coverage:   s.conversation.snapshotCoverage(turns),
+		coverage:   s.conversation.SnapshotCoverage(turns),
 		boundaries: s.turnBoundaries,
 	}
 }
