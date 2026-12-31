@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -84,6 +85,20 @@ func rosterFrameField(frame, field string) string {
 	_, value, _ := strings.Cut("\n"+frame, "\n"+field)
 	line, _, _ := strings.Cut(value, "\n")
 	return line
+}
+
+func rosterTriggerChangesForTest(t *testing.T, trigger string) int {
+	t.Helper()
+	var numbers []int
+	for _, field := range strings.Fields(trigger) {
+		if number, err := strconv.Atoi(strings.Trim(field, ",:")); err == nil {
+			numbers = append(numbers, number)
+		}
+	}
+	if len(numbers) != 2 {
+		t.Fatalf("trigger %q exposed %d numbers, want revision and change count", trigger, len(numbers))
+	}
+	return numbers[1]
 }
 
 func rosterFrameEntries(t *testing.T, frame string) []appwire.RosterEvent {
@@ -477,7 +492,8 @@ func TestHubRosterWatchCoalescesUndeliveredChanges(t *testing.T) {
 	t.Parallel()
 	root := newMessagingRoot(t, newMessagingAdapter(), nil)
 	root.jobManager.enqueue = root.enqueueJobNotification
-	result, err := root.jobManager.configureHubRosterWatch(t.Context(), "local:manager", "")
+	const note = "roster-coalesce-note-token"
+	result, err := root.jobManager.configureHubRosterWatch(t.Context(), "local:manager", note)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,8 +512,15 @@ func TestHubRosterWatchCoalescesUndeliveredChanges(t *testing.T) {
 		t.Fatalf("durable pending frames=%d, want one", len(pending.Pending))
 	}
 	for _, state := range pending.Pending {
-		if len(rosterFrameEntries(t, state.Frame)) != 2 {
+		entries := rosterFrameEntries(t, state.Frame)
+		if len(entries) != 2 {
 			t.Fatalf("durable pending entries=%s", state.Frame)
+		}
+		if got := rosterFrameField(state.Frame, "note: "); got != note {
+			t.Fatalf("coalesced pending note=%q, want %q", got, note)
+		}
+		if changes := rosterTriggerChangesForTest(t, state.TriggerReason); changes != len(entries) {
+			t.Fatalf("coalesced pending trigger changes=%d, entries=%d", changes, len(entries))
 		}
 	}
 	delivered, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
@@ -505,6 +528,9 @@ func TestHubRosterWatchCoalescesUndeliveredChanges(t *testing.T) {
 		t.Fatalf("delivered=%d, want one coalesced frame", len(delivered))
 	}
 	entries := rosterFrameEntries(t, delivery.FormatJobNotificationBlock(delivered[0].Notification, delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent))
+	if changes := rosterTriggerChangesForTest(t, delivered[0].Notification.Reason); changes != len(entries) {
+		t.Fatalf("delivered coalesced trigger changes=%d, entries=%d", changes, len(entries))
+	}
 	if len(entries) != 2 || entries[0].Ref != a.Ref || entries[1].Ref != b.Ref {
 		t.Fatalf("undelivered entries=%+v", entries)
 	}

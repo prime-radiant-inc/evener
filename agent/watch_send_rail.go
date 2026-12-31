@@ -723,6 +723,7 @@ func (jm *jobManager) planWatchSendPending(state jobstore.WatchSendState, d watc
 		record.previous = &previous
 		if d.watchTarget == hubRosterWatchKey {
 			state.Frame = watch.MergeRosterFrames(existing.Frame, state.Frame)
+			state.TriggerReason = watch.RosterTrigger(state.Frame)
 		}
 		state.CoalescedCount = existing.CoalescedCount + 1
 		state.CreatedAt = existing.CreatedAt
