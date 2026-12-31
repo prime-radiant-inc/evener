@@ -338,6 +338,70 @@ func TestTurnSlotOccupancyShowsDriveOnlyTree(t *testing.T) {
 	}
 }
 
+// TestLiveDelegateTurnSlotsSurfaceInJobListAndStatus pins the job_list and
+// DetailedStatus occupancy surfaces to the controller that admits and releases
+// delegate turns. A second create at capacity is refused, and finishing the
+// admitted child releases the slot so an idle tree omits the field again.
+func TestLiveDelegateTurnSlotsSurfaceInJobListAndStatus(t *testing.T) {
+	t.Parallel()
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	adapter := newSessionScriptAdapter("openai")
+	adapter.otherwise = func(ctx context.Context, _ llm.Request) (llm.Response, error) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+			return agenttest.FinalResponse("delegate done"), nil
+		case <-ctx.Done():
+			return llm.Response{}, ctx.Err()
+		}
+	}
+	client := llm.NewClient()
+	client.Register(adapter)
+	sess := newSession(t, withClient(client), withConfig(SessionConfig{
+		StateDir:                   t.TempDir(),
+		MaxSubagentDepth:           2,
+		MaxConcurrentDelegateTurns: 1,
+	}))
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+
+	first := sess.createDelegate(context.Background(), delegateArgs{Task: "hold the only turn"})
+	if first.Err != nil {
+		t.Fatalf("createDelegate (first): %v", first.Err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("delegate first request did not reach the provider")
+	}
+
+	want := &turnSlotOccupancy{InUse: 1, Cap: 1, Jobs: 1, Drives: 0}
+	if got := sess.DetailedStatus().TurnSlots; got == nil || *got != *want {
+		t.Fatalf("DetailedStatus turn slots = %#v, want %+v", got, want)
+	}
+	if got := jobListState(t, sess, nil).TurnSlots; got == nil || *got != *want {
+		t.Fatalf("job_list turn slots = %#v, want %+v", got, want)
+	}
+
+	second := sess.createDelegate(context.Background(), delegateArgs{Task: "refused"})
+	if !errors.Is(second.Err, errTreeAtCapacity) {
+		t.Fatalf("second createDelegate error = %v, want %v", second.Err, errTreeAtCapacity)
+	}
+
+	releaseOnce.Do(func() { close(release) })
+	waitForRuntimeSubagent(t, sess, first.ChildSessionID)
+	if got := sess.DetailedStatus().TurnSlots; got != nil {
+		t.Fatalf("idle DetailedStatus turn slots = %#v, want nil", got)
+	}
+	if got := jobListState(t, sess, nil).TurnSlots; got != nil {
+		t.Fatalf("idle job_list turn slots = %#v, want nil", got)
+	}
+}
+
 // TestDriveBudgetIndependentOfSpawnBudget proves the drive-down budget split:
 // a saturated spawn (tree) budget does not block a drive turn, and a saturated
 // drive budget does not block a spawn reservation.
