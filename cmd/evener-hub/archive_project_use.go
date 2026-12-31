@@ -49,7 +49,13 @@ func unarchiveProjectsUsedSinceNewSessions(archive *hubcore.ArchiveStore, snapsh
 			continue
 		}
 		source := hubcore.LiveEntrySource(live)
-		projectID := snapshot.sessionProjects().For(live.SessionID, live.WorkingDir).ID
+		// The entry carries the project the snapshot assigned it, the project
+		// navigation files the session under; only an entry that arrived with
+		// none is looked up by its session.
+		projectID := live.Project.ID
+		if projectID == "" {
+			projectID = snapshot.sessionProjects().For(live.SessionID, live.WorkingDir).ID
+		}
 		if projectID != "" {
 			if decision, ok := decisions[hubcore.ProjectDecisionKey(source, projectID)]; !ok || !decision.Archived {
 				continue

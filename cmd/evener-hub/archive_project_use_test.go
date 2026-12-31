@@ -195,6 +195,32 @@ func TestNewSessionUnarchivesOnlyItsOwningSource(t *testing.T) {
 	assertProjectArchived(t, store, local)
 }
 
+// A roster-only launch, a live session the past index has not folded yet, is
+// reconciled by the project the snapshot assigned its entry, which is the
+// project navigation files the session under. The entry's own identity is
+// enough: the reconcile does not re-derive it from the snapshot's path maps.
+func TestRosterOnlyLaunchClearsItsCarriedProjectsArchive(t *testing.T) {
+	decided := time.Date(2026, 8, 19, 16, 51, 56, 0, time.UTC)
+	store := newArchiveDecisionStore(t)
+	project := archiveProject(t, store, "", decided)
+	stateDir := t.TempDir()
+	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
+		ID:        "s-live",
+		CreatedAt: decided.Add(time.Hour),
+		EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/work/proj"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	unarchiveProjectsUsedSinceNewSessions(store, navigationSnapshot{live: []hubcore.LiveEntry{{
+		StateDir:  stateDir,
+		SessionID: "s-live",
+		Project:   identifier.Project{ID: project.ID},
+	}}})
+
+	assertProjectUnarchived(t, store, project)
+}
+
 func TestLiveEntriesDecideProjectUnarchive(t *testing.T) {
 	type liveEntryInput struct {
 		sessionID          string
