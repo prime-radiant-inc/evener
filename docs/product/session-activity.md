@@ -217,7 +217,9 @@ Appending an ask or restarting the same pending set can deliver another
 `needs_you` event even when the attention level stays unchanged. The roster
 segment is bounded to 57,344 runes, separate from the frame body. Whole-entry
 drops carry a count, up to 64 named references and pull-recovery instructions;
-coalescing reapplies that bound and preserves earlier drop evidence. The
+coalescing reapplies that bound, preserves earlier drop evidence, and keeps
+the current revision with a count of the coalesced changes, dropped entries
+included. The
 300-entry ASCII recovery fixture remains complete in a 49,267-byte frame,
 below 64 KiB. Discovery and
 lane-scoped status/history reads remain the detection and recovery path when

@@ -713,7 +713,8 @@ packet even when validation fails. An explicit JSON `null` counts as a result.
 
 S12 coalesces pending [roster frames](../../agent/internal/supervision/watch/roster.go)
 by session reference. Each delta updates the entry in its original position.
-An initial snapshot or resync replaces pending entries. The roster has its own
+An initial snapshot or resync replaces pending entries, and the merged trigger
+counts the coalesced changes, dropped entries included. The roster has its own
 size budget: the watch drops whole JSON entries and reports how to recover them.
 
 S12 refuses wait-shaped actions at the tool boundary: a repeat `job_status` on

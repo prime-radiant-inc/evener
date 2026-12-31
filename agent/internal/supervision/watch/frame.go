@@ -3,6 +3,7 @@ package watch
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
@@ -45,7 +46,16 @@ func Frame(watchID, note, jobID, trigger, deliveryID string, ev events.SessionEv
 		writeWatchFrameEvent(&b, ev)
 	}
 
-	return delivery.LimitWatchText(b.String(), FrameMaxChars)
+	return boundFrameBody(b.String())
+}
+
+// boundFrameBody caps a frame body and leaves its final newline so a separately
+// bounded roster segment always starts on its own line.
+func boundFrameBody(body string) string {
+	if !strings.HasSuffix(body, "\n") || utf8.RuneCountInString(body) > FrameMaxChars {
+		return delivery.LimitWatchText(body, FrameMaxChars-1) + "\n"
+	}
+	return body
 }
 
 // AppendFrameJobRead teaches a recipient how to read the concrete job

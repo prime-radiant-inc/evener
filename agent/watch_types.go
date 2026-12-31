@@ -247,6 +247,11 @@ type watchSendDelivery struct {
 	trigger           string
 	rosterPayload     string
 	triggerProvenance *provenance.Causal
+	// rosterRevision is the revision of the roster update this delivery renders.
+	// It travels in memory with rosterPayload so pending coalescing can format
+	// the merged trigger without parsing the rendered frame; the durable
+	// WatchSendState keeps the rendered frame only.
+	rosterRevision uint64
 	// provenance is the delivery's causal chain: the triggering event's
 	// provenance extended with this watch's own (watch_id, generation) key and a
 	// chain entry naming this delivery. Persisted onto the pending WatchSendState
