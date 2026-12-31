@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"debug/elf"
+	"errors"
 	"io"
 	"os"
 	"strconv"
@@ -124,7 +125,7 @@ type transcriptImageID struct{ dev, ino uint64 }
 
 func transcriptRunningID(pid int) (transcriptImageID, error) {
 	id, err := transcriptLinuxImageID(transcriptProc(pid))
-	if (err == unix.EACCES || err == unix.EPERM) && transcriptProtectedProcess(pid) {
+	if errors.Is(err, os.ErrPermission) && transcriptProtectedProcess(pid) {
 		return transcriptImageID{}, errProtectedProcess
 	}
 	return id, err

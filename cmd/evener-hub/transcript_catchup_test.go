@@ -126,13 +126,14 @@ func TestTranscriptCatchupPastIndex(t *testing.T) {
 		if runtime.GOOS != "linux" {
 			return
 		}
-		fds, err := os.ReadDir("/proc/self/fd")
+		const fdDir = "/proc/self/fd"
+		fds, err := os.ReadDir(fdDir)
 		if err != nil {
 			t.Fatal(err)
 		}
 		open := false
 		for _, fd := range fds {
-			if target, _ := os.Readlink(filepath.Join("/proc/self/fd", fd.Name())); target == path {
+			if target, _ := os.Readlink(filepath.Join(fdDir, fd.Name())); target == path {
 				open = true
 				break
 			}
