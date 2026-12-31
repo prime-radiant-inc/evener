@@ -34,11 +34,12 @@ func TestNavigationProjectionCoalescesSameRepositoryAcrossHosts(t *testing.T) {
 				GitOriginURL: "git@github.com:Prime-Radiant/Evener.git",
 			},
 		},
+		// The host's row carries the repository its own hub normalized.
 		{
 			ID: remoteSession, CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour),
 			EnvInfo: schema.EnvironmentInfo{
-				WorkingDir:   "/remote/evener-mirror",
-				GitOriginURL: "https://github.com/prime-radiant/evener.git",
+				WorkingDir:    "/remote/evener-mirror",
+				GitRepository: "github.com/prime-radiant/evener",
 			},
 		},
 	}
@@ -175,7 +176,7 @@ func TestNavigationRepositoryKeysStaySeparateAcrossProjectsAndArchivedCatalogs(t
 		},
 		{
 			ID: "host-a:01ARZ3NDEKTSV4RRFFQ69G5FAW", CreatedAt: now, UpdatedAt: now,
-			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/remote/active", GitOriginURL: origin},
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/remote/active", GitRepository: "github.com/owner/shared-repo"},
 		},
 		{
 			ID: "01ARZ3NDEKTSV4RRFFQ69G5FAX", CreatedAt: old, UpdatedAt: old,
@@ -183,7 +184,7 @@ func TestNavigationRepositoryKeysStaySeparateAcrossProjectsAndArchivedCatalogs(t
 		},
 		{
 			ID: "host-a:01ARZ3NDEKTSV4RRFFQ69G5FAY", CreatedAt: old, UpdatedAt: old,
-			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/remote/old", GitOriginURL: origin},
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/remote/old", GitRepository: "github.com/owner/shared-repo"},
 		},
 	}
 	resolved := map[string]identifier.Project{
@@ -245,7 +246,7 @@ func TestNavigationProjectionDoesNotCoalesceNoProjectRepository(t *testing.T) {
 		},
 		{
 			ID: "host-a:01ARZ3NDEKTSV4RRFFQ69G5FAW", CreatedAt: now, UpdatedAt: now,
-			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/remote/unresolved", GitOriginURL: origin},
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/remote/unresolved", GitRepository: "github.com/owner/shared"},
 		},
 	}
 	resolved := map[string]identifier.Project{
@@ -290,7 +291,7 @@ func TestNavigationCoalescingPreservesNoProjectRowBeforeResolvedRepositoryProjec
 	metas := []schema.SessionMeta{
 		{
 			ID: noProjectSession, CreatedAt: old, UpdatedAt: old,
-			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/a-unresolved", GitOriginURL: origin},
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/a-unresolved", GitRepository: "github.com/owner/shared"},
 		},
 		{
 			ID: localSession, CreatedAt: old, UpdatedAt: old,
@@ -298,7 +299,7 @@ func TestNavigationCoalescingPreservesNoProjectRowBeforeResolvedRepositoryProjec
 		},
 		{
 			ID: remoteSession, CreatedAt: old, UpdatedAt: old,
-			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/srv/z-other", GitOriginURL: origin},
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/srv/z-other", GitRepository: "github.com/owner/shared"},
 		},
 	}
 	resolved := map[string]identifier.Project{
@@ -402,7 +403,7 @@ func TestNavigationArchivedListServesCoalescedRepositoryMembers(t *testing.T) {
 		},
 		{
 			ID: remoteSession, CreatedAt: old, UpdatedAt: old,
-			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/remote/evener", GitOriginURL: "git@github.com:owner/evener.git"},
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/remote/evener", GitRepository: "github.com/owner/evener"},
 		},
 	}
 	resolved := map[string]identifier.Project{
@@ -447,8 +448,11 @@ func TestNavigationArchivedListServesCoalescedRepositoryMembers(t *testing.T) {
 
 // repositoryRailSession is one session of the repository rail tests: host ""
 // is the controller's own, origin is the git origin the session recorded, and
-// repository is the owning hub's normalized identity on a remote row's meta,
-// left empty to send the row's origin alone. root is the checkout root the
+// repository is the owning hub's normalized identity on a remote row's meta.
+// The controller's session carries its raw origin alone, which the controller
+// normalizes; a host's session carries the repository its own hub normalized
+// from its origin, which the rail tests derive the way that hub does, and a
+// session with neither sends no repository. root is the checkout root the
 // controller's resolution walks dir up to (dir resolves to itself when it is
 // empty), and reported is the project identity the session's own hub reported
 // for it, which the controller's resolution does not stand in for. A stale
@@ -499,9 +503,13 @@ func repositoryRailRows(t *testing.T, sessions ...repositoryRailSession) []repos
 		if session.stale {
 			activity = now.Add(-30 * 24 * time.Hour)
 		}
+		repository := session.repository
+		if session.host != "" && repository == "" {
+			repository = identifier.NormalizeRepository(session.origin)
+		}
 		metas = append(metas, schema.SessionMeta{
 			ID: ref, CreatedAt: activity, UpdatedAt: activity,
-			EnvInfo: schema.EnvironmentInfo{WorkingDir: session.dir, GitOriginURL: session.origin, GitRepository: session.repository},
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: session.dir, GitOriginURL: session.origin, GitRepository: repository},
 		})
 		// The controller resolves each directory once, on its own: a directory
 		// a session names a root for resolves up to it, and any other resolves
@@ -671,6 +679,67 @@ func TestCoalescingReadsTheRemoteRowsRepositoryFromItsMeta(t *testing.T) {
 		t.Fatalf("coalesced page lists %v, want both sessions %v", rows[0].sessions, want)
 	}
 	repositoryRailAssertEverySessionOnce(t, rows, 2)
+}
+
+// A host whose own hub could not identify its session's origin sends no
+// repository, while the sanitized origin it does send can still carry a
+// transport helper's arguments. The controller reads a remote row's repository
+// only from what its hub sent, so those arguments never reach a catalog row's
+// repository.
+func TestNavigationRemoteRowWithoutRepositoryKeepsItsOriginOutOfTheCatalog(t *testing.T) {
+	t.Parallel()
+	const rawOrigin = "helper.v2::sh -c 'cat /run/token' --token SECRET"
+	origin := sanitizeGitRemote(rawOrigin)
+	if origin == "" {
+		t.Fatal("the fixture's origin sanitizes to nothing, so it no longer stands for a credential the owning hub refused to identify")
+	}
+	if repository := identifier.NormalizeRepository(rawOrigin); repository != "" {
+		t.Fatalf("the fixture's raw origin normalizes to %q, so the owning hub would have sent a repository", repository)
+	}
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	metas := []schema.SessionMeta{
+		{
+			ID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", CreatedAt: now, UpdatedAt: now,
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/local/evener", GitOriginURL: "git@github.com:Prime-Radiant/Evener.git"},
+		},
+		{
+			ID: "host-a:01ARZ3NDEKTSV4RRFFQ69G5FAW", CreatedAt: now, UpdatedAt: now,
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/remote/evener-mirror", GitOriginURL: origin},
+		},
+	}
+	resolved := map[string]identifier.Project{
+		"/local/evener":         {ID: repositoryTestLocalID, CanonicalPath: "/local/evener"},
+		"/remote/evener-mirror": {ID: repositoryTestRemoteID, CanonicalPath: "/remote/evener-mirror"},
+	}
+	tree := hubcore.BuildTreeAt(metas, nil, nil, now, resolved)
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
+		GenerationID: "00112233445566778899aabbccddeeff",
+		Tree:         tree,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := projection.CatalogPage(navigationResourceProjects, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var local, host hubapi.NavigationProjectSummary
+	for _, summary := range catalog.Projects {
+		if slices.Contains([]string(summary.Sources), "host-a") {
+			host = summary
+		} else {
+			local = summary
+		}
+	}
+	if host.Key == "" || local.Key == "" {
+		t.Fatalf("catalog rows = %+v, want the controller's row and the host's row kept apart", catalog.Projects)
+	}
+	if host.Repository != "" {
+		t.Fatalf("host row repository = %q, want none: its hub sent none, and the sanitized origin carries the helper's arguments", host.Repository)
+	}
+	if local.Repository != "github.com/prime-radiant/evener" {
+		t.Fatalf("controller row repository = %q, want its own normalization of its session's origin", local.Repository)
+	}
 }
 
 // Two hosts whose sessions in one directory recorded repositories that no

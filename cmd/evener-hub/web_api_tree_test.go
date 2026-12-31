@@ -394,6 +394,87 @@ func TestNavigationControllerSessionKeepsItsOwnResolutionOfAHostSharedPath(t *te
 	}
 }
 
+// A project favorite is stored under the source and project ID of the row it
+// was set on. A host that reports a working directory as the root of its own
+// project, while the controller's session there resolves to the controller's
+// checkout, gives that directory two resolutions; each row's favorite is
+// claimed by its own source's sessions, so the host's favorite, stored under the
+// host and the identity it reported, is still presented after the next capture.
+func TestFavoriteHostProjectStaysFavoritedWhenItsRootDiffersFromTheControllers(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout := filepath.Join(root, "work")
+	if err := os.MkdirAll(filepath.Join(checkout, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	service := filepath.Join(checkout, "service")
+	if err := os.MkdirAll(service, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	controller, err := identifier.ResolveProject(service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const localID = webTestSessionID
+	stateDir := filepath.Join(root, "projects", "local-0123456789")
+	writeSession(t, stateDir, localID, service)
+	meta, err := schema.LoadSessionMeta(stateDir, localID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.CreatedAt, meta.UpdatedAt = now, now
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+	past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*")))
+	if _, err := past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	// The host's ID sorts before the controller's, so the path's selected
+	// candidate is the host's rather than the controller's checkout.
+	host := identifier.Project{ID: "0-0000000000", CanonicalPath: "/opt/service"}
+	const remoteID = "host-a:th_1"
+	cache := &hubcore.RemoteThreadCache{}
+	cache.Store(remoteThreadSnapshotForTest([]appwire.Thread{{
+		ID: "th_1", Source: "host-a", CWD: service, ProjectID: host.ID, ProjectPath: host.CanonicalPath,
+		CreatedAt: now.Unix(), UpdatedAt: now.Unix(), Evener: appwire.EvenerThread{Ref: remoteID},
+	}}, true), nil)
+	registry := appsource.NewRegistry()
+	registry.Add(&offlineStubSource{scriptedAppSource: &scriptedAppSource{id: "host-a"}, online: true})
+	favorites := closeOnCleanup(t, hubcore.NewFavoriteStore(filepath.Join(root, "favorites.db")))
+	web := NewWebServer(hubcore.WebConfig{Past: past, RemoteThreadCache: cache, Favorite: favorites})
+	web.sources = registry
+	ctx := t.Context()
+	snapshot := web.navigationSnapshotInputs(ctx)
+	if got := snapshot.projects[service]; got.ID != host.ID {
+		t.Fatalf("the path-keyed candidate for %s = %q, want the host's reported %q ahead of the controller's %q", service, got.ID, host.ID, controller.ID)
+	}
+	rows := map[string]identifier.Project{
+		"":       snapshot.sessionProjects().For(localID, service),
+		"host-a": snapshot.sessionProjects().For(remoteID, service),
+	}
+	if rows[""].ID != controller.ID || rows["host-a"].ID != host.ID {
+		t.Fatalf("the two sessions' projects = controller %q, host %q; want the controller's own %q and the host's reported %q", rows[""].ID, rows["host-a"].ID, controller.ID, host.ID)
+	}
+	for source, project := range rows {
+		if err := favorites.Set(source, "project", project.ID, true, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	captured, err := (webNavigationSource{web: web}).Capture(ctx, "generation", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for source, project := range rows {
+		if !captured.Inputs.ProjectFavorite[projectFavoriteKey(source, project.ID)] {
+			t.Errorf("the favorite of the %q row %q is not presented after the capture: %v", source, project.ID, captured.Inputs.ProjectFavorite)
+		}
+	}
+}
+
 func TestArchiveDecisionsHelperNilSafe(t *testing.T) {
 	// A WebServer whose cfg.Archive is nil must return an empty map, never panic.
 	s := &WebServer{cfg: hubcore.WebConfig{}}
@@ -747,24 +828,17 @@ func TestAddNavigationProjectCandidate(t *testing.T) {
 func TestSelectNavigationProjects(t *testing.T) {
 	a := identifier.Project{ID: "a", CanonicalPath: "/path"}
 	b := identifier.Project{ID: "b", CanonicalPath: "/path"}
-	t.Run("two identities on one path conflict and the first by key wins", func(t *testing.T) {
-		projects, identities, conflicts := selectNavigationProjects(map[string]map[string]identifier.Project{
+	t.Run("two identities on one path select the first by key", func(t *testing.T) {
+		projects := selectNavigationProjects(map[string]map[string]identifier.Project{
 			"/path": {"b\x00/path": b, "a\x00/path": a},
 		})
 		if want := map[string]identifier.Project{"/path": a}; !reflect.DeepEqual(projects, want) {
 			t.Fatalf("projects = %#v, want %#v", projects, want)
 		}
-		if want := map[string][]identifier.Project{"/path": {a, b}}; !reflect.DeepEqual(identities, want) {
-			t.Fatalf("identities = %#v, want sorted identities %#v", identities, want)
-		}
-		if want := map[string]bool{"/path": true}; !reflect.DeepEqual(conflicts, want) {
-			t.Fatalf("conflicts = %#v, want %#v", conflicts, want)
-		}
 	})
 	t.Run("a path without candidates selects nothing", func(t *testing.T) {
-		projects, identities, conflicts := selectNavigationProjects(map[string]map[string]identifier.Project{"/path": {}})
-		if len(projects) != 0 || len(identities) != 0 || len(conflicts) != 0 {
-			t.Fatalf("projects=%#v identities=%#v conflicts=%#v, want all empty", projects, identities, conflicts)
+		if projects := selectNavigationProjects(map[string]map[string]identifier.Project{"/path": {}}); len(projects) != 0 {
+			t.Fatalf("projects=%#v, want empty", projects)
 		}
 	})
 }

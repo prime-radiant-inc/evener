@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -142,41 +143,63 @@ func TestProjectDeleteRefusesBareDeleteOfMergedProject(t *testing.T) {
 	const repository = "github.com/owner/tool"
 	fresh := time.Now().Unix()
 	for name, tc := range map[string]struct {
-		thread             appwire.Thread
+		threads            []appwire.Thread
 		controllerSessions bool
 	}{
 		// The same directory project under the same repository: the tree folds
 		// the host's sessions into the controller's row.
 		"same directory and repository": {
 			controllerSessions: true,
-			thread: appwire.Thread{
+			threads: []appwire.Thread{{
 				ID: "remote-1", SessionID: "remote-1", Source: "host-a", CreatedAt: fresh, UpdatedAt: fresh,
 				CWD:         "<project>",
 				ProjectID:   "<id>",
 				ProjectPath: "<project>",
-				GitInfo:     &appwire.GitInfo{OriginURL: "git@github.com:owner/tool.git"},
-			},
+				GitInfo:     &appwire.GitInfo{Repository: repository},
+			}},
 		},
 		// A clone of the repository in another directory on the host: the rail
 		// coalesces the two rows by repository.
 		"same repository elsewhere": {
 			controllerSessions: true,
-			thread: appwire.Thread{
+			threads: []appwire.Thread{{
 				ID: "remote-2", SessionID: "remote-2", Source: "host-a", CreatedAt: fresh, UpdatedAt: fresh,
 				CWD:         "/elsewhere/tool",
 				ProjectID:   "elsewhere-tool-0123456789",
 				ProjectPath: "/elsewhere/tool",
 				GitInfo:     &appwire.GitInfo{Repository: repository},
-			},
+			}},
 		},
 		// The controller's sessions live in another directory: the host's rows
 		// are the project, and nothing here could be deleted from it.
 		"no controller sessions": {
-			thread: appwire.Thread{
-				ID: "remote-3", SessionID: "remote-3", Source: "host-a",
+			threads: []appwire.Thread{{
+				ID: "remote-3", SessionID: "remote-3", Source: "host-a", CreatedAt: fresh, UpdatedAt: fresh,
 				CWD:         "<project>",
 				ProjectID:   "<id>",
 				ProjectPath: "<project>",
+			}},
+		},
+		// The controller's sessions live in another directory, and the host's
+		// row of this directory coalesces with a clone of its repository on
+		// another host: the rail keys the merged row by the repository, and
+		// lists this directory among the row's members.
+		"no controller sessions, coalesced with a clone": {
+			threads: []appwire.Thread{
+				{
+					ID: "remote-3", SessionID: "remote-3", Source: "host-a", CreatedAt: fresh, UpdatedAt: fresh,
+					CWD:         "<project>",
+					ProjectID:   "<id>",
+					ProjectPath: "<project>",
+					GitInfo:     &appwire.GitInfo{Repository: repository},
+				},
+				{
+					ID: "remote-4", SessionID: "remote-4", Source: "host-b", CreatedAt: fresh, UpdatedAt: fresh,
+					CWD:         "/elsewhere/tool",
+					ProjectID:   "elsewhere-tool-0123456789",
+					ProjectPath: "/elsewhere/tool",
+					GitInfo:     &appwire.GitInfo{Repository: repository},
+				},
 			},
 		},
 	} {
@@ -190,18 +213,20 @@ func TestProjectDeleteRefusesBareDeleteOfMergedProject(t *testing.T) {
 			}
 			f := newProjectDeleteFixtureWithOptions(t, opts, webTestSessionID)
 			unarchiveFixtureProject(t, f)
-			thread := tc.thread
-			thread.CWD = strings.ReplaceAll(thread.CWD, "<project>", f.project.CanonicalPath)
-			thread.ProjectID = strings.ReplaceAll(thread.ProjectID, "<id>", f.project.ID)
-			thread.ProjectPath = strings.ReplaceAll(thread.ProjectPath, "<project>", f.project.CanonicalPath)
+			threads := slices.Clone(tc.threads)
+			for i := range threads {
+				threads[i].CWD = strings.ReplaceAll(threads[i].CWD, "<project>", f.project.CanonicalPath)
+				threads[i].ProjectID = strings.ReplaceAll(threads[i].ProjectID, "<id>", f.project.ID)
+				threads[i].ProjectPath = strings.ReplaceAll(threads[i].ProjectPath, "<project>", f.project.CanonicalPath)
+			}
 			cache := &hubcore.RemoteThreadCache{}
-			cache.Store(hubcore.RemoteThreadSnapshot{Threads: []appwire.Thread{thread}}, nil)
+			cache.Store(hubcore.RemoteThreadSnapshot{Threads: threads}, nil)
 			web := NewWebServer(hubcore.WebConfig{
 				Past:              f.past,
 				Roster:            hubcore.NewRosterWithEntries(),
 				Archive:           f.archive,
 				RemoteThreadCache: cache,
-				RemoteHosts:       []hostreg.Host{{Name: "host-a"}},
+				RemoteHosts:       []hostreg.Host{{Name: "host-a"}, {Name: "host-b"}},
 				RemoteHostClient:  unusedRemoteHostClient,
 			})
 			_, err := dispatchProjectDelete(t, web, appwire.ProjectDeleteParams{
@@ -275,6 +300,54 @@ func TestProjectDeleteAllowsSplitProjectAnotherRepositorySharesPath(t *testing.T
 		if _, err := os.Stat(filepath.Join(f.stateDir, "sessions", webTestSessionID+suffix)); !os.IsNotExist(err) {
 			t.Fatalf("session file %s still present after delete: %v", suffix, err)
 		}
+	}
+}
+
+// A host's row of the controller's directory that records another repository
+// may coalesce with a clone of that repository on another host: the merged row
+// lists the controller's directory among its members while the controller's
+// sessions keep a row of their own. The controller's row is still deletable.
+func TestProjectDeleteAllowsProjectTheControllerOwnsApartFromAHostsCoalescedRow(t *testing.T) {
+	const other = "github.com/owner/other"
+	fresh := time.Now().Unix()
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{noWeb: true, prepare: func(f *projectDeleteFixture) {
+		recordOrigin(t, f.stateDir, "git@github.com:owner/tool.git")
+	}}, webTestSessionID)
+	unarchiveFixtureProject(t, f)
+	cache := &hubcore.RemoteThreadCache{}
+	cache.Store(hubcore.RemoteThreadSnapshot{Threads: []appwire.Thread{
+		{
+			ID: "remote-1", SessionID: "remote-1", Source: "host-a", CreatedAt: fresh, UpdatedAt: fresh,
+			CWD:         f.project.CanonicalPath,
+			ProjectID:   f.project.ID,
+			ProjectPath: f.project.CanonicalPath,
+			GitInfo:     &appwire.GitInfo{Repository: other},
+		},
+		{
+			ID: "remote-2", SessionID: "remote-2", Source: "host-b", CreatedAt: fresh, UpdatedAt: fresh,
+			CWD:         "/elsewhere/other",
+			ProjectID:   "elsewhere-other-0123456789",
+			ProjectPath: "/elsewhere/other",
+			GitInfo:     &appwire.GitInfo{Repository: other},
+		},
+	}}, nil)
+	web := NewWebServer(hubcore.WebConfig{
+		Past:              f.past,
+		Roster:            hubcore.NewRosterWithEntries(),
+		Archive:           f.archive,
+		RemoteThreadCache: cache,
+		RemoteHosts:       []hostreg.Host{{Name: "host-a"}, {Name: "host-b"}},
+		RemoteHostClient:  unusedRemoteHostClient,
+	})
+	resp, err := dispatchProjectDelete(t, web, appwire.ProjectDeleteParams{
+		Key:        f.project.ID,
+		WorkingDir: f.project.CanonicalPath,
+	})
+	if err != nil {
+		t.Fatalf("dispatch project delete: %v", err)
+	}
+	if len(resp.Deleted) != 1 || len(resp.Skipped) != 0 {
+		t.Fatalf("delete response = %+v, want the controller's one session deleted and none skipped", resp)
 	}
 }
 

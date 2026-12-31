@@ -12,9 +12,11 @@ import (
 )
 
 // sharedPathProjects builds the tree for one directory path that the controller
-// and the host "sfo" both use, each with one session recording the given
-// origin, and returns its active project rows.
-func sharedPathProjects(localOrigin, remoteOrigin string) []TreeProject {
+// and the host "sfo" both use, each with one session, and returns its active
+// project rows. The controller's session records its raw origin, which this
+// hub normalizes; the host's session carries the repository its own hub
+// normalized and sent on its row.
+func sharedPathProjects(localOrigin, remoteRepository string) []TreeProject {
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	resolved := map[string]identifier.Project{
 		"/shared/path": {ID: "shared-path-0123456789", CanonicalPath: "/shared/path"},
@@ -26,7 +28,7 @@ func sharedPathProjects(localOrigin, remoteOrigin string) []TreeProject {
 		},
 		{
 			ID: "sfo:01ARZ3NDEKTSV4RRFFQ69G5FAW", CreatedAt: now, UpdatedAt: now,
-			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/shared/path", GitOriginURL: remoteOrigin},
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/shared/path", GitRepository: remoteRepository},
 		},
 	}
 	return BuildTreeAt(metas, nil, nil, now, resolved).Projects
@@ -45,45 +47,47 @@ func singleSourceProject(t *testing.T, projects []TreeProject, source string) Tr
 }
 
 // A directory's repository is decided among the sessions of one source: when
-// two hosts record different origins for the same path, each host's sessions
-// keep their own row and origin rather than clearing both because they
-// disagree.
+// the controller's session and a host's session record different repositories
+// for the same path, each keeps its own row and repository rather than
+// clearing both because they disagree.
 func TestGroupTopLevelKeepsRepositoryPerSource(t *testing.T) {
 	t.Parallel()
-	projects := sharedPathProjects("git@github.com:owner/local.git", "git@github.com:owner/remote.git")
+	projects := sharedPathProjects("git@github.com:owner/local.git", "github.com/owner/remote")
 	if len(projects) != 2 {
-		t.Fatalf("active projects = %d, want one row per host while their origins differ", len(projects))
+		t.Fatalf("active projects = %d, want one row per host while their repositories differ", len(projects))
 	}
 	if got := singleSourceProject(t, projects, "").Repository; got != "github.com/owner/local" {
 		t.Errorf("local row repository = %q, want the local sessions' origin", got)
 	}
 	if got := singleSourceProject(t, projects, "sfo").Repository; got != "github.com/owner/remote" {
-		t.Errorf("sfo row repository = %q, want the sfo sessions' origin", got)
+		t.Errorf("sfo row repository = %q, want the repository the sfo hub sent", got)
 	}
 }
 
-// A host whose sessions recorded no origin never borrows another host's origin
+// A host whose hub sent no repository never borrows another host's repository
 // for the same directory path: its row stays apart with no repository, so
-// nothing can coalesce the directory by an origin it does not have.
+// nothing can coalesce the directory by a repository it does not have.
 func TestGroupTopLevelDoesNotLendRepositoryAcrossSources(t *testing.T) {
 	t.Parallel()
-	projects := sharedPathProjects("", "git@github.com:owner/remote.git")
+	projects := sharedPathProjects("", "github.com/owner/remote")
 	if len(projects) != 2 {
-		t.Fatalf("active projects = %d, want the origin-less host's row kept apart", len(projects))
+		t.Fatalf("active projects = %d, want the repository-less controller row kept apart", len(projects))
 	}
 	if got := singleSourceProject(t, projects, "").Repository; got != "" {
 		t.Errorf("local row repository = %q, want none while its sessions recorded no origin", got)
 	}
 	if got := singleSourceProject(t, projects, "sfo").Repository; got != "github.com/owner/remote" {
-		t.Errorf("sfo row repository = %q, want the sfo sessions' origin", got)
+		t.Errorf("sfo row repository = %q, want the repository the sfo hub sent", got)
 	}
 }
 
-// When every host's sessions recorded the same origin, the directory is one
-// row that carries it as its repository and every host as a source.
+// When the controller's session and a host's session recorded the same origin,
+// the directory is one row that carries its normalized repository and every
+// host as a source: the host's hub sent its value, and this hub normalizes its
+// own session's.
 func TestGroupTopLevelMergesRepositoryWhenSourcesAgree(t *testing.T) {
 	t.Parallel()
-	projects := sharedPathProjects("git@github.com:owner/shared.git", "https://github.com/owner/shared.git")
+	projects := sharedPathProjects("git@github.com:owner/shared.git", "github.com/owner/shared")
 	if len(projects) != 1 {
 		t.Fatalf("active projects = %d, want the one row both hosts share", len(projects))
 	}
@@ -248,6 +252,44 @@ func TestGroupTopLevelReadsRemoteRepositoryFromOwner(t *testing.T) {
 	}
 	if !slices.Equal(project.Sources, []string{"", "sfo"}) {
 		t.Errorf("row sources = %q, want both hosts", project.Sources)
+	}
+}
+
+// The hub that owns a remote row is the only source of its repository: it
+// normalizes its own session's origin and sends that value on the row. A host
+// that sent none has a row with no repository whatever origin its hub
+// sanitized, because this hub normalizes only its own sessions' origins. The
+// sanitized origin of a transport helper with a credential among its arguments
+// still carries those arguments, so normalizing it here would publish them as
+// the row's repository.
+func TestGroupTopLevelDoesNotNormalizeARemoteRowsOrigin(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	resolved := map[string]identifier.Project{
+		"/shared/path": {ID: "shared-path-0123456789", CanonicalPath: "/shared/path"},
+	}
+	for name, origin := range map[string]string{
+		"https URL":                  "https://github.com/owner/remote.git",
+		"scp-like remote":            "git@github.com:owner/remote.git",
+		"transport helper arguments": "ssh://helper.example/~/:sh -c 'cat /run/token' --token SECRET",
+	} {
+		metas := []schema.SessionMeta{
+			{
+				ID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", CreatedAt: now, UpdatedAt: now,
+				EnvInfo: schema.EnvironmentInfo{WorkingDir: "/shared/path", GitOriginURL: "git@github.com:owner/local.git"},
+			},
+			{
+				ID: "sfo:01ARZ3NDEKTSV4RRFFQ69G5FAW", CreatedAt: now, UpdatedAt: now,
+				EnvInfo: schema.EnvironmentInfo{WorkingDir: "/shared/path", GitOriginURL: origin},
+			},
+		}
+		projects := BuildTreeAt(metas, nil, nil, now, resolved).Projects
+		if got := singleSourceProject(t, projects, "sfo").Repository; got != "" {
+			t.Errorf("%s: sfo row repository = %q, want none while its hub sent none", name, got)
+		}
+		if got := singleSourceProject(t, projects, "").Repository; got != "github.com/owner/local" {
+			t.Errorf("%s: local row repository = %q, want the controller's normalization of its own session's origin", name, got)
+		}
 	}
 }
 

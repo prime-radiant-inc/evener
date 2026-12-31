@@ -421,7 +421,8 @@ func deferSkippedChildOwners(entries []hubcore.PastEntry, owned []hubcore.Deleti
 // controller's project shared. A host whose sessions in the same directory
 // record another repository keep a row of their own as well. When the
 // controller has no sessions in the project, a host's row of that directory
-// is the project.
+// is the project, whether the row is keyed by the directory or coalesced by
+// repository with a clone of it elsewhere.
 func (s *WebServer) remoteProjectHosts(ctx context.Context, project identifier.Project) ([]string, error) {
 	snapshot := s.navigationSnapshot(ctx)
 	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, s.archiveDecisions(), snapshot.sessionProjects())
@@ -458,14 +459,19 @@ func (s *WebServer) remoteProjectHosts(ctx context.Context, project identifier.P
 }
 
 // namesProject reports whether a project row stands for the directory
-// project: keyed by it, or listing the controller's sessions of it as a
-// member of a row coalesced by repository.
+// project: keyed by it; listing the controller's sessions of it as a member
+// of a row coalesced by repository; or listing a host's sessions of that same
+// directory as such a member, by the directory's key and path as the host
+// reported them.
 func namesProject(row hubcore.TreeProject, project identifier.Project) bool {
 	if row.Key == project.ID {
 		return true
 	}
 	return slices.ContainsFunc(row.Members, func(member hubcore.TreeProjectMember) bool {
-		return member.Source == "" && member.Key == project.ID
+		if member.Key != project.ID {
+			return false
+		}
+		return member.Source == "" || member.WorkingDir == project.CanonicalPath
 	})
 }
 

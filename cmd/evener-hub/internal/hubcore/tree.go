@@ -1234,14 +1234,15 @@ func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum 
 		if m.WorktreePath != "" {
 			acc.worktrees[m.WorktreePath] = true
 		}
-		// A remote row carries the repository its own hub normalized; only the
-		// hub's own sessions record a raw origin for this hub to normalize. The
-		// fallback is not gated on source: a row from an older host hub that sends
-		// no repository is normalized here by the controller from the sanitized
-		// origin, which is safe because the sanitizer already removed the
-		// credentials and the query, so both hubs derive the same value.
+		// The owning hub is the only source of a remote row's repository: it
+		// normalizes its own session's origin and sends the value on the row, and
+		// a host that sent none has a row with no repository until that hub is
+		// upgraded. This hub normalizes only its own sessions' raw origins. A
+		// remote row's sanitized origin is never normalized here: the sanitizer
+		// keeps a transport helper's arguments, which the owning hub refused to
+		// identify for exactly that reason.
 		repository := m.EnvInfo.GitRepository
-		if repository == "" {
+		if repository == "" && source == "" {
 			repository = identifier.NormalizeRepository(m.EnvInfo.GitOriginURL)
 		}
 		if repository != "" && !acc.repositoryConflict {
