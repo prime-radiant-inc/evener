@@ -242,7 +242,7 @@ func (o *sessionOperations) registerPeerHubs() {
 		if hostRoutingOrigin(ctx) != hostRoutingOriginBridge || o.hubID == "" {
 			return out, appwire.InvalidRequest("authenticated hub bridge required for peer identity")
 		}
-		if err := appserver.IdentifySessionToolsPeer(ctx, params.HubID); err != nil {
+		if err := appserver.IdentifySessionToolsPeer(ctx, params.HubID, params.HubName); err != nil {
 			return out, err
 		}
 		serverChallenge := appserver.SessionToolsPeerChallenge(ctx)
@@ -347,11 +347,24 @@ func (o *sessionOperations) answerHub(ctx context.Context, source string, reques
 		if !validPeerHubID(request.Peers.Source) {
 			return response, appwire.InvalidParams("a listing between hubs names the hub it asks")
 		}
-		page, err := o.localPeers(ctx, "", *request.Peers)
+		page, err := o.localPeers(ctx, "", *request.Peers, o.listingRepositories(ctx), nil)
 		if err != nil {
 			return appwire.SessionOperationResponse{}, err
 		}
 		response.Peers = &page
+	case request.Projects != nil:
+		// The roster is answered to another hub on this hub's bridge alone.
+		if hostRoutingOrigin(ctx) != hostRoutingOriginBridge {
+			return response, appwire.InvalidRequest("a project roster is answered over an identified hub bridge")
+		}
+		if !validPeerHubID(request.Projects.Source) {
+			return response, appwire.InvalidParams("a project roster between hubs names the hub it asks")
+		}
+		roster, err := o.projectRoster(ctx, *request.Projects)
+		if err != nil {
+			return appwire.SessionOperationResponse{}, err
+		}
+		response.Projects = &roster
 	case request.Message != nil:
 		m := *request.Message
 		if m.From == nil {
@@ -372,7 +385,7 @@ func (o *sessionOperations) answerHub(ctx context.Context, source string, reques
 		}
 		response.Message = &receipt
 	default:
-		return appwire.SessionOperationResponse{}, appwire.InvalidRequest("a connected hub can only list sessions and message them")
+		return appwire.SessionOperationResponse{}, appwire.InvalidRequest("a connected hub answers only session listings, messages and project rosters")
 	}
 	return response, nil
 }

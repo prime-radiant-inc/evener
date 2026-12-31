@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -9,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
+	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
 )
 
 func TestHubDisplayName(t *testing.T) {
@@ -29,8 +32,8 @@ func TestHubDisplayName(t *testing.T) {
 		}
 	}
 	got := hubDisplayName(long, "studio")
-	if utf8.RuneCountInString(got) != hubNameRunes || !strings.HasPrefix(long, got) {
-		t.Errorf("a long name was not cut to %d runes: %d", hubNameRunes, utf8.RuneCountInString(got))
+	if utf8.RuneCountInString(got) != appwire.HubNameRunes || !strings.HasPrefix(long, got) {
+		t.Errorf("a long name was not cut to %d runes: %d", appwire.HubNameRunes, utf8.RuneCountInString(got))
 	}
 }
 
@@ -67,5 +70,51 @@ func TestHubInitializeSendsTheNameInHubToml(t *testing.T) {
 	}
 	if got := response.ServerInfo.HubName; got != "Attic" {
 		t.Errorf("ServerInfo.HubName = %q, want the hub.toml hub_name", got)
+	}
+}
+
+// The name the hub identifies with on its hosts' bridges is the name it
+// reports to clients in initialize: hub.toml's hub_name, else the machine's
+// hostname, resolved once for both.
+func TestRunMainNamesTheHubAlikeToHostsAndClients(t *testing.T) {
+	prior := hubHostname
+	hubHostname = func() (string, error) { return "studio.local", nil }
+	defer func() { hubHostname = prior }()
+	for _, tc := range []struct {
+		name, setting, want string
+	}{
+		{"the setting names the hub", "Attic", "Attic"},
+		{"the hostname names the hub", "", "studio"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, cfg, deps := newTraceMainTestDeps(t)
+			loadConfig := deps.loadConfig
+			deps.loadConfig = func(path string, create bool) (Config, error) {
+				loaded, err := loadConfig(path, create)
+				loaded.HubName = tc.setting
+				return loaded, err
+			}
+			var got sshconn.Options
+			deps.newSSHManager = func(reg *hostreg.Registry, opts sshconn.Options) *sshconn.Manager {
+				got = opts
+				return sshconn.New(reg, opts)
+			}
+			var reported string
+			deps.afterWeb = func(web *WebServer) {
+				message := web.appRPC.NewConnection("test").HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
+				response, ok := message.Response.Result.(appwire.InitializeResponse)
+				if !ok {
+					t.Fatalf("initialize result = %#v, want appwire.InitializeResponse", message.Response)
+				}
+				reported = response.ServerInfo.HubName
+			}
+			var stderr bytes.Buffer
+			if err := runMain([]string{"-addr", cfg.Addr, "-evener", "/bin/evener"}, &stderr, deps); err != nil {
+				t.Fatalf("runMain: %v, stderr=%s", err, stderr.String())
+			}
+			if got.SessionToolsHubName != tc.want || reported != tc.want {
+				t.Fatalf("the hosts' bridges identify as %q and initialize reports %q, want %q for both", got.SessionToolsHubName, reported, tc.want)
+			}
+		})
 	}
 }

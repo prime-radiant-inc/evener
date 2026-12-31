@@ -99,6 +99,7 @@ func newMessageOperations(t *testing.T, daemons []messageDaemon, others ...hubco
 	sources.Add(source)
 	cfg := testWebConfig(t, hubcore.WebConfig{HubID: "hub-test", PeerMessaging: true, Roster: hubcore.NewRosterWithEntries(append(roster, others...)...)})
 	owner := &sessionOperations{cfg: cfg, sources: sources, hubID: "hub-test", resolve: NewWebServer(cfg).resolveTopLevelSessionRef}
+	owner.navigation = newTestNavigationService(t, newTestNavigationSource(peerEpoch))
 	owner.install()
 	// A running hub retains a relay to every daemon, which keeps its binding live.
 	for _, d := range daemons {

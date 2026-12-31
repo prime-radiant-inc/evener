@@ -101,7 +101,7 @@ func (o *sessionOperations) message(ctx context.Context, caller appwire.ManagerV
 	}
 	sender := appwire.SessionMessageSender{Ref: caller.Ref, Name: caller.Ref}
 	if entry, ok := o.liveEntry(caller.Ref); ok {
-		peer := o.peerFromEntry(caller.Ref, entry)
+		peer := o.peerFromEntry(caller.Ref, entry, nil)
 		sender.Name, sender.Project = peer.Name, peer.Project
 	}
 	if ref, err := appwire.ParseRef(m.Ref); err == nil && ref.SourceID != appwire.LocalSourceID {

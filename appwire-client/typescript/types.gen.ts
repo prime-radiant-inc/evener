@@ -4205,6 +4205,23 @@ export interface ProjectDeleteSkip {
   kind?: string;
 }
 
+export interface ProjectRosterParams {
+  source?: string;
+  cursor?: string;
+}
+
+export interface ProjectRosterProject {
+  key: string;
+  workingDir?: string;
+  repository: string;
+}
+
+export interface ProjectRosterResponse {
+  projects: ProjectRosterProject[];
+  sessions: SessionPeer[];
+  nextCursor?: string;
+}
+
 export interface ProjectsRecentParams {
   limit?: number;
 }
@@ -4947,6 +4964,12 @@ export interface SessionBinding {
   bindingId: string;
 }
 
+export interface SessionCallerScope {
+  repository?: string;
+  directory?: string;
+  host?: string;
+}
+
 export interface SessionControlRequest {
   action: string;
   approval?: SandboxEscalationResolveParams;
@@ -5303,6 +5326,7 @@ export interface SessionOperationRequest {
   peers?: SessionPeersRequest;
   message?: SessionMessageRequest;
   spawn?: SessionSpawnRequest;
+  projects?: ProjectRosterParams;
 }
 
 export interface SessionOperationResponse {
@@ -5325,6 +5349,7 @@ export interface SessionOperationResponse {
   schedule?: ScheduleResponse;
   peers?: SessionPeersResponse;
   message?: SessionMessageResponse;
+  projects?: ProjectRosterResponse;
   followUps?: SessionStatusFollowUp[];
 }
 
@@ -5338,6 +5363,9 @@ export interface SessionPeer {
   ref: string;
   name: string;
   project?: string;
+  projectKey?: string;
+  repository?: string;
+  instanceId?: string;
   cwd?: string;
   branch?: string;
   status: string;
@@ -5368,6 +5396,13 @@ export interface SessionPeersResponse {
    * Unreachable names the connected hosts whose sessions are missing.
    */
   unreachable?: string[];
+  /**
+   * Scope names the caller's own project, so the caller can tell which
+   * listed rows work in that project. It is absent for a hub answering
+   * another hub, which has no session caller, and for a caller whose
+   * directory resolves to no project.
+   */
+  scope?: SessionCallerScope;
 }
 
 export interface SessionPinAssignParams {
@@ -5524,6 +5559,7 @@ export interface SessionToolsInput {
 
 export interface SessionToolsPeerParams {
   hubId: string;
+  hubName?: string;
   peerKey?: string;
   challenge?: string;
   proof?: string;

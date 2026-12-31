@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -27,8 +28,10 @@ func connectHubs(t *testing.T, controller *sessionOperations, controllerID strin
 	return connectHubReporting(t, controller, controllerID, host, name, name+"-id")
 }
 
-// connectHubReporting is connectHubs with the ID the host's hub reports.
-func connectHubReporting(t *testing.T, controller *sessionOperations, controllerID string, host *sessionOperations, name, hostID string) *appwire.Client {
+// hostPeerServer serves the host's hub where a controller's bridge reaches it,
+// under the ID the host reports. Handlers a test reads through are registered
+// on host.server before the bridge dials.
+func hostPeerServer(t *testing.T, host *sessionOperations, hostID string) *httptest.Server {
 	t.Helper()
 	server := appserver.NewServer(appserver.ServerConfig{Features: appwire.FeatureSet{SessionTools: true}})
 	host.server, host.hubID = server, hostID
@@ -37,6 +40,19 @@ func connectHubReporting(t *testing.T, controller *sessionOperations, controller
 		server.ServeWebSocket(w, r.WithContext(withHostRoutingOrigin(r.Context(), hostRoutingOriginBridge)))
 	}))
 	t.Cleanup(upstream.Close)
+	return upstream
+}
+
+// connectHubReporting is connectHubs with the ID the host's hub reports.
+func connectHubReporting(t *testing.T, controller *sessionOperations, controllerID string, host *sessionOperations, name, hostID string) *appwire.Client {
+	t.Helper()
+	return dialController(t, controller, controllerID, name, "", hostPeerServer(t, host, hostID))
+}
+
+// dialController dials a host's hub as a controller's bridge does, identifying
+// as controllerID and under the display name hubName when it has one.
+func dialController(t *testing.T, controller *sessionOperations, controllerID, name, hubName string, upstream *httptest.Server) *appwire.Client {
+	t.Helper()
 	transport, err := appwire.DialWebSocketWithHeaders(t.Context(), "ws"+strings.TrimPrefix(upstream.URL, "http"), nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +64,7 @@ func connectHubReporting(t *testing.T, controller *sessionOperations, controller
 	if _, err := client.Initialize(t.Context(), appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.IdentifySessionToolsPeer(t.Context(), appwire.SessionToolsPeerParams{HubID: controllerID}); err != nil {
+	if _, err := client.IdentifySessionToolsPeer(t.Context(), appwire.SessionToolsPeerParams{HubID: controllerID, HubName: hubName}); err != nil {
 		t.Fatal(err)
 	}
 	addRemoteHost(controller, name, client)
@@ -60,6 +76,36 @@ func addRemoteHost(controller *sessionOperations, name string, client *appwire.C
 	source := appsource.NewRemoteHubSource(name, nil, nil)
 	source.SetHostClientIfAttached(func(string) (*appwire.Client, bool) { return client, client != nil })
 	controller.sources.Add(source)
+}
+
+// A controller names itself when it identifies on a host's hub, and the host
+// keeps that name for the bridge: a later identify that omits the name, as a
+// confirmation without one, changes nothing.
+func TestIdentifiedBridgeKeepsTheControllersName(t *testing.T) {
+	t.Parallel()
+	controller, host := newMessageHub(t), newMessageHub(t)
+	upstream := hostPeerServer(t, host.owner, "alpha-id")
+	appserver.HandleTyped(host.owner.server.Router(), "test/peer-name", func(ctx context.Context, _ struct{}) (string, error) {
+		return appserver.SessionToolsPeerName(ctx), nil
+	})
+	client := dialController(t, controller.owner, "controller-id", "alpha", "magic-kingdom", upstream)
+	peerName := func() string {
+		t.Helper()
+		var name string
+		if err := client.Request(t.Context(), "test/peer-name", nil, &name); err != nil {
+			t.Fatal(err)
+		}
+		return name
+	}
+	if got := peerName(); got != "magic-kingdom" {
+		t.Fatalf("the host holds the controller's name as %q", got)
+	}
+	if _, err := client.IdentifySessionToolsPeer(t.Context(), appwire.SessionToolsPeerParams{HubID: "controller-id"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := peerName(); got != "magic-kingdom" {
+		t.Fatalf("an identify without a name changed the controller's name to %q", got)
+	}
 }
 
 func listedRefs(t *testing.T, owner *sessionOperations, caller string, request appwire.SessionPeersRequest) ([]string, appwire.SessionPeersResponse) {
@@ -137,6 +183,90 @@ func TestPeersSearchMatchesRefsAsTheyAreShown(t *testing.T) {
 		if len(refs) == 0 || slices.ContainsFunc(refs, func(ref string) bool { return !strings.HasPrefix(ref, prefix) }) {
 			t.Errorf("a search for %q found %v", prefix, refs)
 		}
+	}
+}
+
+// A connected hub's rows arrive through the cross-hub listing with the same
+// project facts as the caller's own rows, and the listing keeps naming the
+// caller's project beside them.
+func TestPeersRowsFromAConnectedHubCarryProjectFacts(t *testing.T) {
+	t.Parallel()
+	shared, own := t.TempDir(), t.TempDir()
+	caller := peerEntry(1, "caller")
+	caller.WorkingDir = own
+	remote := peerEntry(2, "remote")
+	remote.WorkingDir = shared
+	controller := newMessageOperations(t, nil, caller)
+	controller.navigation = projectsNavigation(t, map[string]string{own: "repo-own"})
+	host := projectRosterHub(t, map[string]string{shared: "repo-one"}, remote)
+	connectHubs(t, controller, "controller-id", host, "alpha")
+
+	_, page := listedRefs(t, controller, "local:caller", appwire.SessionPeersRequest{})
+	if page.Scope == nil || page.Scope.Repository != "repo-own" {
+		t.Fatalf("scope = %+v, want the caller's repository beside a connected hub's rows", page.Scope)
+	}
+	// The host's own page over the bridge carries no scope: the caller's
+	// project is named by the hub that was asked.
+	bridge, ok := controller.peerHubNamed("alpha")
+	if !ok {
+		t.Fatal("the controller has no bridge to the host")
+	}
+	answer, err := bridge.invoke(t.Context(), appwire.SessionOperationRequest{Peers: &appwire.SessionPeersRequest{Source: "alpha"}})
+	if err != nil || answer.Peers == nil || answer.Peers.Scope != nil {
+		t.Fatalf("the host's page over the bridge = %+v, %v, want one with no scope", answer.Peers, err)
+	}
+	for _, row := range page.Peers {
+		if row.Ref != "alpha:remote" {
+			continue
+		}
+		if row.ProjectKey != resolvedProject(t, shared).ID || row.Repository != "repo-one" || row.InstanceID != "remote" {
+			t.Fatalf("remote row = %+v, want the project facts the host's tree holds", row)
+		}
+		return
+	}
+	t.Fatalf("rows = %+v, want the host's session under the host's name", page.Peers)
+}
+
+// Every page names the caller's project, including a page that resumes a
+// connected hub's cursor the listing issued.
+func TestPeersScopeSurvivesAConnectedHubsCursor(t *testing.T) {
+	t.Parallel()
+	own := t.TempDir()
+	caller := peerEntry(1, "caller")
+	caller.WorkingDir = own
+	var remote []hubcore.LiveEntry
+	for n := range 30 {
+		entry := peerEntry(10+n, fmt.Sprintf("s%02d", n))
+		entry.AgentNote = strings.Repeat("n", 450)
+		remote = append(remote, entry)
+	}
+	controller := newMessageOperations(t, nil, caller)
+	controller.navigation = projectsNavigation(t, map[string]string{own: "repo-own"})
+	host := newMessageHub(t, remote...)
+	connectHubs(t, controller, "controller-id", host.owner, "alpha")
+
+	resumedHub := false
+	var request appwire.SessionPeersRequest
+	for pages := 0; ; pages++ {
+		_, page := listedRefs(t, controller, "local:caller", request)
+		if page.Scope == nil || page.Scope.Repository != "repo-own" {
+			t.Fatalf("page %d scope = %+v, want the caller's repository on every page", pages, page.Scope)
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		if pages > 50 {
+			t.Fatal("the listing does not end")
+		}
+		at, err := decodePeersCursor(page.NextCursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resumedHub = resumedHub || at.Source != ""
+		request.Cursor = page.NextCursor
+	}
+	if !resumedHub {
+		t.Fatal("no page resumed a connected hub's cursor")
 	}
 }
 

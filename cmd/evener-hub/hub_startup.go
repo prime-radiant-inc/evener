@@ -640,9 +640,11 @@ func (r *hubRuntime) openDurableState() error {
 }
 
 // connectHosts builds the host registry, the SSH manager that dials through
-// it, and the host operation store. The returned cleanup closes the manager,
+// it, and the host operation store. The manager identifies this hub to its
+// hosts under the display name built from localHostName, the same name the
+// web server reports to clients. The returned cleanup closes the manager,
 // which owns every live SSH channel, so they die with the hub.
-func (r *hubRuntime) connectHosts() (func(), error) {
+func (r *hubRuntime) connectHosts(localHostName string) (func(), error) {
 	cfg := r.cfg
 	// The operation store opens first: it holds the machine records the
 	// registry's identities restore from. A store that cannot open does not stop
@@ -688,6 +690,7 @@ func (r *hubRuntime) connectHosts() (func(), error) {
 	r.attachedHostsPersister = newAttachedHostsPersister(r.attachedHostsStore, r.logf)
 	r.sshManager = newSSHManager(r.hostRegistry, sshconn.Options{
 		SessionToolsHubID:    r.sessionToolsHubID,
+		SessionToolsHubName:  hubDisplayName(cfg.HubName, localHostName),
 		SessionToolsPeer:     func(host string) appwire.SessionHubClient { return r.hubPeer(host) },
 		Logger:               r.logf,
 		BuildBinary:          deploy.buildBinary,

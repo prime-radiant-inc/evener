@@ -807,6 +807,12 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(ProjectDeleteResponse.self, from: json)
     case "ProjectDeleteSkip":
         return try reencode(ProjectDeleteSkip.self, from: json)
+    case "ProjectRosterParams":
+        return try reencode(ProjectRosterParams.self, from: json)
+    case "ProjectRosterProject":
+        return try reencode(ProjectRosterProject.self, from: json)
+    case "ProjectRosterResponse":
+        return try reencode(ProjectRosterResponse.self, from: json)
     case "ProjectsRecentParams":
         return try reencode(ProjectsRecentParams.self, from: json)
     case "ProjectsRecentResponse":
@@ -935,6 +941,8 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(SessionActorProof.self, from: json)
     case "SessionBinding":
         return try reencode(SessionBinding.self, from: json)
+    case "SessionCallerScope":
+        return try reencode(SessionCallerScope.self, from: json)
     case "SessionControlRequest":
         return try reencode(SessionControlRequest.self, from: json)
     case "SessionControlResponse":
@@ -2688,6 +2696,9 @@ func generatedTypeNamesAreUnambiguous() {
     let _: ProjectDeleteParams? = nil
     let _: ProjectDeleteResponse? = nil
     let _: ProjectDeleteSkip? = nil
+    let _: ProjectRosterParams? = nil
+    let _: ProjectRosterProject? = nil
+    let _: ProjectRosterResponse? = nil
     let _: ProjectsRecentParams? = nil
     let _: ProjectsRecentResponse? = nil
     let _: ProviderDescriptor? = nil
@@ -2752,6 +2763,7 @@ func generatedTypeNamesAreUnambiguous() {
     let _: SessionActor? = nil
     let _: SessionActorProof? = nil
     let _: SessionBinding? = nil
+    let _: SessionCallerScope? = nil
     let _: SessionControlRequest? = nil
     let _: SessionControlResponse? = nil
     let _: SessionDelegate? = nil

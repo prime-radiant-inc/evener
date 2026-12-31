@@ -136,7 +136,7 @@ extension WireMethod where Params == SessionToolsInput, Result == JSONValue {
 }
 
 extension WireMethod where Params == SessionOperationRequest, Result == SessionOperationResponse {
-    /// Private identified bridge request for the host's own sessions, limited to the peers and message operations.
+    /// Private identified bridge request for the host's own sessions, limited to the peers, message and project roster operations.
     public static var evenerHubSessionToolsPeer: WireMethod<SessionOperationRequest, SessionOperationResponse> { WireMethod<SessionOperationRequest, SessionOperationResponse>("evener/hub/session-tools/peer") }
 }
 
