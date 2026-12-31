@@ -294,6 +294,46 @@ func SetLaneClosePassBudget(d time.Duration) (restore func()) {
 	})
 }
 
+// jobManagerBinding carries a session's effects, clock and initial routing for
+// one prepublication attachment to a job manager. It is a value rather than
+// stored state: bindOwner copies each field once into the manager.
+type jobManagerBinding struct {
+	enqueue           func(delivery.JobNotification)
+	forward           func(jobstore.Event) error
+	parentDelegateID  string
+	consume           func(string)
+	holdWake          func() func()
+	notifySystem      func(receiverSessionID, message string) bool
+	watchAttention    func(receiverSessionID, attentionID, content string) bool
+	wake              func()
+	emit              func(events.EventKind, events.EventData, *provenance.Causal)
+	currentProvenance func() *provenance.Causal
+	clock             clock.Clock
+	watchTree         watch.Tree
+	admitMutation     func(category string) (func(), error)
+	emitWatchActivity func(ctx context.Context, receiver string) bool
+}
+
+func (jm *jobManager) bindOwner(binding jobManagerBinding) {
+	jm.enqueue = binding.enqueue
+	jm.forward = binding.forward
+	jm.parentDelegateID = binding.parentDelegateID
+	jm.consume = binding.consume
+	jm.holdWake = binding.holdWake
+	jm.notifySystem = binding.notifySystem
+	jm.watchAttention = binding.watchAttention
+	jm.wake = binding.wake
+	jm.emit = binding.emit
+	jm.currentProvenance = binding.currentProvenance
+	jm.clock = binding.clock
+	jm.now = binding.clock.Now
+	if binding.watchTree != nil {
+		jm.watchTree = binding.watchTree
+	}
+	jm.admitMutation = binding.admitMutation
+	jm.emitWatchActivity = binding.emitWatchActivity
+}
+
 func (jm *jobManager) bindDelegateParent(tree watch.Tree, delegateID string, begin job.ShellAdmission, forward func(jobstore.Event) error, parent *job.StableParent) {
 	jm.mu.Lock()
 	jm.parentJobID = ""

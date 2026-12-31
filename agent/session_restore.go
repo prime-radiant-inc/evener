@@ -901,7 +901,6 @@ func (s *Session) createRestoredJobManager() (*jobManager, error) {
 
 func (s *Session) attachRestoredJobManager(jm *jobManager) {
 	s.wireJobManager(jm)
-	jm.enqueue = s.enqueueJobNotificationAndNotify
 	// Restore daemon steering before restore side effects can enqueue a
 	// restart-owned notification. Loading it later would overwrite that new
 	// notification with the pre-restart snapshot.
