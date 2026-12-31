@@ -640,7 +640,7 @@ select and focuses its pane first.
 
 | Tab | What to look for |
 | --- | --- |
-| About | Check the goal, usage, workspace, session, and launch settings. **Usage** shows tokens used against the model's context window, or its auto-compact threshold when set, with percentage and remaining headroom; a `~` on the window marks an assumed window, and ended sessions omit the meter. Where goal editing is available, choose **Set goal** for a new goal, **Save** for an edit, or **Clear** to remove it. Leaving the field won't save an edit. |
+| About | Check the goal, usage, workspace, session, and launch settings. **Usage** shows tokens used against the model's context window, or the configured auto-compact threshold when set, with percentage and remaining headroom; a `~` on the window marks an assumed window, and ended sessions omit the meter. Where goal editing is available, choose **Set goal** for a new goal, **Save** for an edit, or **Clear** to remove it. Leaving the field won't save an edit. |
 | Links | Filter saved links, switch between Recent and Grouped, or open a local file beside the conversation. |
 | Agents | Compare active subagents with the total at every depth. Expand inactive branches for finished runs. |
 | Jobs | Check running and total background jobs in this session. Expand completed jobs to find failures too. |

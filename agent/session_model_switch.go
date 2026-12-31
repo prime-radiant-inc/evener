@@ -545,13 +545,19 @@ func (s *Session) applyModelSwitch(target modelSwitchTarget, primedInstance stri
 	markerHistory := append([]schema.Turn(nil), s.history...)
 	droppedFallbacks := append([]string(nil), s.lastDroppedModelFallbacks...)
 	s.mu.Unlock()
+	markerThresholdTokens := usage.CompactionThreshold
+	if s.cfg.CompactAtPercent > 0 {
+		// The session percentage supplies this budget, so the warning's window
+		// branches describe it instead of labelling it the model's threshold.
+		markerThresholdTokens = 0
+	}
 	markerText := buildModelSwitchMarkerText(modelSwitchMarkerParams{
 		oldProfile:                commitPrev,
 		nextProfile:               nextProfile,
 		contextWarning:            contextWarning,
 		contextWarningPct:         contextWarningPct,
 		contextUsedTokens:         usage.Used,
-		compactionThresholdTokens: usage.CompactionThreshold,
+		compactionThresholdTokens: markerThresholdTokens,
 		contextWindowAssumed:      contextWindowAssumed,
 		assumedWindowTokens:       assumedWindowTokens,
 		droppedFallbacks:          droppedFallbacks,

@@ -216,8 +216,8 @@ func (cm *Manager) SetCompactAt(fraction float64) {
 }
 
 // SetExplicitCompactAt sets a session-configured compaction fraction
-// (compact_at_percent) and records it so thresholdsFor knows an explicit
-// session percentage was configured.
+// (compact_at_percent) and records it so thresholdsFor lets it win over a
+// model compaction threshold in either direction.
 func (cm *Manager) SetExplicitCompactAt(fraction float64) {
 	cm.SetCompactAt(fraction)
 	cm.explicitCompactAt = fraction

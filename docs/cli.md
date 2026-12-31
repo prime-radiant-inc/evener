@@ -284,7 +284,7 @@ These apply to this run only. For saved settings, see [Configuration](configurat
 | `--share-task-store` | off | share the task list with child sessions |
 | `--result-tool-name` | `communicate` | rename the result tool |
 | `--context-strategy` | `compact` | `compact`, `session-log` or `ooda` |
-| `--compact-at-percent` | `90` | context fill that starts compaction, 20 to 100. A resumed session keeps its value |
+| `--compact-at-percent` | `90` | context fill that starts compaction, 20 to 100; wins over a model's `compaction_threshold` when set. A resumed session keeps its value |
 | `--provider-idle-timeout` | `10m` | longest silence from the provider; no total limit |
 | `--openai-responses-continuation` | `off` | `off` or `auto` |
 | `--commit-provenance` | `coauthor` | record session details in commit messages the model writes: `coauthor` or `off` |

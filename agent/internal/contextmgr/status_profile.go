@@ -58,9 +58,12 @@ func (cm *Manager) EstimateStatusForHistory(history []schema.Turn, historyLen, s
 		return schema.ContextMetrics{}, 0, prof, false
 	}
 	compactionThreshold := 0
-	if prof.CompactionThreshold() > 0 {
+	// The meter projects the active trigger whenever the session or model
+	// sets one, even when the model row has no threshold; the window itself
+	// stays the real or assumed one.
+	if cm.HasExplicitCompactConfig(prof) {
 		th := cm.thresholdsFor(prof)
-		compactionThreshold = int(math.Round(th.checkpoint * float64(window)))
+		compactionThreshold = triggerTokens(th.checkpoint, window)
 	}
 	return schema.ContextMetrics{
 		Used:                used,
@@ -69,6 +72,23 @@ func (cm *Manager) EstimateStatusForHistory(history []schema.Turn, historyLen, s
 		Assumed:             assumed,
 		CompactionThreshold: compactionThreshold,
 	}, pressureOf(used, window), prof, true
+}
+
+// triggerTokens returns the smallest token count whose pressure reaches
+// fraction. It compares through pressureOf so the projected budget matches the
+// checkpoint layer's pressure test even when fraction * window is fractional.
+func triggerTokens(fraction float64, window int) int {
+	if fraction <= 0 || window <= 0 {
+		return 0
+	}
+	tokens := int(math.Round(fraction * float64(window)))
+	for tokens > 0 && pressureOf(tokens-1, window) >= fraction {
+		tokens--
+	}
+	for pressureOf(tokens, window) < fraction {
+		tokens++
+	}
+	return tokens
 }
 
 // estimateMemo remembers the estimator's additive parts over the turns it has
