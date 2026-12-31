@@ -85,7 +85,7 @@ func TestReportRunsAgainstEmbeddedSnapshot(t *testing.T) {
 
 	// Section: dangling overlay aliases. The report must carry every warning
 	// the same offline load of the same snapshot and overlay produces.
-	reg, err := registry.Load(registry.WithoutCache(), registry.WithNoUserLayer(), registry.WithOffline(true), registry.WithEnv(func(string) (string, bool) { return "", false }))
+	reg, err := registry.Load(registry.WithSnapshot(raw), registry.WithoutCache(), registry.WithNoUserLayer(), registry.WithOffline(true), registry.WithEnv(func(string) (string, bool) { return "", false }))
 	if err != nil {
 		t.Fatal(err)
 	}

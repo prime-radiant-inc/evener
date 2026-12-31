@@ -1210,6 +1210,7 @@ func (r *Registry) computeInstances() {
 		}
 		r.instances[name] = &instance{name: name, rec: rec, implicit: rec.implicitShadow, rank: pos, autoSelectable: autoSelectable}
 	}
+	topGlobsAuth := r.topGlobsOverrideAuth()
 	for id, rec := range r.curated {
 		if rec.head.Implicit == nil || !*rec.head.Implicit || rec.head.Hidden {
 			continue
@@ -1235,8 +1236,9 @@ func (r *Registry) computeInstances() {
 			autoSelectable = state == copilotRecordReady
 		} else {
 			// Skip providers whose head transport has no credential without
-			// materializing their lazy model catalogs.
-			if rec.lazy != nil && !r.implicitCredentialReady(rec, rec.head.Transport) {
+			// materializing their lazy model catalogs, unless a top-level glob
+			// can override transport auth or preset for the default row.
+			if rec.lazy != nil && !topGlobsAuth && !r.implicitCredentialReady(rec, rec.head.Transport) {
 				continue
 			}
 			t := r.connectionTransport(rec)
@@ -1250,6 +1252,17 @@ func (r *Registry) computeInstances() {
 		}
 		r.instances[id] = &instance{name: id, rec: rec, implicit: true, rank: pos, autoSelectable: autoSelectable}
 	}
+}
+
+func (r *Registry) topGlobsOverrideAuth() bool {
+	for _, rows := range r.topGlobs {
+		for _, m := range rows {
+			if m.Transport != nil && (m.Transport.Auth != "" || m.Transport.Preset != "") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // rankedInstances orders instances by spec §5.1: default_order position

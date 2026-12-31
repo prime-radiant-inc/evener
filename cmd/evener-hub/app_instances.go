@@ -366,7 +366,7 @@ func (c *hubInstancesController) listLocked(key []byte, keyErr error) appwire.In
 			entries = append(entries, c.brokenEntryFor(name, broken[name], authored))
 		}
 		for _, id := range r.ProviderIDs() {
-			p, ok := r.Provider(id)
+			p, ok := r.ProviderHead(id)
 			if !ok {
 				continue
 			}

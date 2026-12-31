@@ -332,6 +332,73 @@ func TestLazyCatalog_WarningsAndTargetParseError(t *testing.T) {
 	}
 }
 
+func TestLazyCatalog_TemplateVarsEnvDoesNotMaterialize(t *testing.T) {
+	t.Parallel()
+	raw, _, err := EmbeddedSnapshot()
+	if err != nil {
+		t.Fatalf("EmbeddedSnapshot: %v", err)
+	}
+	upstream, err := FromModelsDev(raw)
+	if err != nil {
+		t.Fatalf("FromModelsDev: %v", err)
+	}
+	ov, err := loadEmbeddedOverlay()
+	if err != nil {
+		t.Fatalf("loadEmbeddedOverlay: %v", err)
+	}
+	eager, err := mergeCurated(upstream, LayerSnapshot, ov)
+	if err != nil {
+		t.Fatalf("mergeCurated: %v", err)
+	}
+	heads, err := scanModelsDevHeads(raw)
+	if err != nil {
+		t.Fatalf("scanModelsDevHeads: %v", err)
+	}
+	lazy, err := mergeCuratedLazy(heads, ov)
+	if err != nil {
+		t.Fatalf("mergeCuratedLazy: %v", err)
+	}
+
+	for _, id := range lazy.ProviderIDs() {
+		head, ok := lazy.ProviderHead(id)
+		if !ok {
+			t.Fatalf("ProviderHead(%s) missing", id)
+		}
+		if head.Models != nil {
+			t.Fatalf("ProviderHead(%s) populated Models", id)
+		}
+		got := lazy.TemplateVarsEnv(id)
+		want := eager.TemplateVarsEnv(id)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("TemplateVarsEnv(%s) mismatch:\n got %#v\nwant %#v", id, got, want)
+		}
+		rec := lazy.curated[id]
+		if rec.lazy.parsedRows != nil || rec.lazy.rows != nil {
+			t.Fatalf("ProviderHead + TemplateVarsEnv materialized %s", id)
+		}
+	}
+
+	// Ensure user top-level globs with Transport vars are also honored without
+	// materializing lazy models.
+	lazy.topGlobs[LayerConfig] = map[string]Model{
+		"*claude-opus*": {
+			Transport: &Transport{
+				BaseURL: "https://{CUSTOM_HOST}/v1",
+				VarsEnv: map[string]string{"CUSTOM_HOST": "MY_CUSTOM_HOST"},
+			},
+		},
+	}
+	eager.topGlobs[LayerConfig] = lazy.topGlobs[LayerConfig]
+	got := lazy.TemplateVarsEnv("anthropic")
+	want := eager.TemplateVarsEnv("anthropic")
+	if !reflect.DeepEqual(got, want) || got["CUSTOM_HOST"] != "MY_CUSTOM_HOST" {
+		t.Fatalf("TemplateVarsEnv(anthropic) with config topGlob = %#v, want %#v", got, want)
+	}
+	if lazy.curated["anthropic"].lazy.parsedRows != nil || lazy.curated["anthropic"].lazy.rows != nil {
+		t.Fatal("TemplateVarsEnv with config topGlob materialized anthropic")
+	}
+}
+
 func TestLazyCatalog_ConcurrentMaterialization(t *testing.T) {
 	t.Parallel()
 	snap, err := getEmbeddedRaw()

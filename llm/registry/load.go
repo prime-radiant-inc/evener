@@ -246,14 +246,7 @@ func (lm *lazyModels) parse() {
 			return
 		}
 		tmp.inheritHead(lm.base)
-		tmp.rows = make(map[string]mergedRow, len(baseRows))
-		for id, row := range baseRows {
-			tmp.rows[id] = cloneRow(row)
-		}
-		tmp.layers = append([]capLayer(nil), baseLayers...)
-		for i := range tmp.layers {
-			tmp.layers[i].own = false
-		}
+		tmp.inheritRows(baseRows, baseLayers)
 		tmp.keepInheritedRows(lm.inheritMatch)
 	}
 	if lm.hasUp {
@@ -583,32 +576,65 @@ func Load(opts ...Option) (*Registry, error) {
 // catalog and an overlay. The result holds no environment, credential or user
 // layer, so equal inputs give equal records.
 func mergeCurated(upstream []Provider, tag string, ov *Layer) (*Registry, error) {
+	upstreamByID := make(map[string]Provider, len(upstream))
+	for _, p := range upstream {
+		upstreamByID[p.ID] = p
+	}
+	r, err := mergeCuratedSource(curatedSource{upstream: upstreamByID}, tag, ov)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range sortedKeys(r.curated) {
+		if err := r.validateRecord(r.curated[id]); err != nil {
+			return nil, err
+		}
+	}
+	return r, nil
+}
+
+// mergeCuratedLazy merges and validates provider heads for layers 1–3
+// without parsing or folding upstream models. Each record's models are parsed,
+// folded, and validated lazily on first access through its shared *lazyModels.
+func mergeCuratedLazy(heads []providerHeadEntry, ov *Layer) (*Registry, error) {
+	headsByID := make(map[string]providerHeadEntry, len(heads))
+	for _, h := range heads {
+		headsByID[h.id] = h
+	}
+	return mergeCuratedSource(curatedSource{heads: headsByID, lazy: true}, LayerSnapshot, ov)
+}
+
+type curatedSource struct {
+	upstream map[string]Provider
+	heads    map[string]providerHeadEntry
+	lazy     bool
+}
+
+func mergeCuratedSource(src curatedSource, tag string, ov *Layer) (*Registry, error) {
 	r := &Registry{
 		presets: ov.Transports, defaultOrder: ov.DefaultOrder,
 		topGlobs: map[string]map[string]Model{LayerOverlay: ov.TopGlobs},
 		curated:  map[string]*record{}, catalogTag: tag,
 	}
-	upstreamByID := make(map[string]Provider, len(upstream))
-	for _, p := range upstream {
-		upstreamByID[p.ID] = p
-	}
-	ids := make([]string, 0, len(upstreamByID)+len(ov.Providers))
-	for id := range upstreamByID {
-		ids = append(ids, id)
-	}
-	for id := range ov.Providers {
-		if _, ok := upstreamByID[id]; !ok {
+	ids := make([]string, 0, len(src.upstream)+len(src.heads)+len(ov.Providers))
+	seen := make(map[string]bool, len(src.upstream)+len(src.heads)+len(ov.Providers))
+	addID := func(id string) {
+		if !seen[id] {
+			seen[id] = true
 			ids = append(ids, id)
 		}
 	}
+	for id := range src.upstream {
+		addID(id)
+	}
+	for id := range src.heads {
+		addID(id)
+	}
+	for id := range ov.Providers {
+		addID(id)
+	}
 	slices.Sort(ids)
 	for _, id := range ids {
-		if _, err := r.curatedRecord(id, upstreamByID, ov, map[string]bool{}); err != nil {
-			return nil, err
-		}
-	}
-	for _, id := range sortedKeys(r.curated) {
-		if err := r.validateRecord(r.curated[id]); err != nil {
+		if _, err := r.curatedRecord(id, src, ov, map[string]bool{}); err != nil {
 			return nil, err
 		}
 	}
@@ -694,38 +720,11 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-// mergeCuratedLazy merges and validates provider heads for layers 1–3
-// without parsing or folding upstream models. Each record's models are parsed,
-// folded, and validated lazily on first access through its shared *lazyModels.
-func mergeCuratedLazy(heads []providerHeadEntry, ov *Layer) (*Registry, error) {
-	r := &Registry{
-		presets: ov.Transports, defaultOrder: ov.DefaultOrder,
-		topGlobs: map[string]map[string]Model{LayerOverlay: ov.TopGlobs},
-		curated:  map[string]*record{}, catalogTag: LayerSnapshot,
-	}
-	headsByID := make(map[string]providerHeadEntry, len(heads))
-	for _, h := range heads {
-		headsByID[h.id] = h
-	}
-	ids := make([]string, 0, len(headsByID)+len(ov.Providers))
-	for id := range headsByID {
-		ids = append(ids, id)
-	}
-	for id := range ov.Providers {
-		if _, ok := headsByID[id]; !ok {
-			ids = append(ids, id)
-		}
-	}
-	slices.Sort(ids)
-	for _, id := range ids {
-		if _, err := r.curatedLazyRecord(id, headsByID, ov, map[string]bool{}); err != nil {
-			return nil, err
-		}
-	}
-	return r, nil
-}
-
-func (r *Registry) curatedLazyRecord(id string, heads map[string]providerHeadEntry, ov *Layer, visiting map[string]bool) (*record, error) {
+// curatedRecord builds (memoized) the merged record of a registry id:
+// its base chain first, then its upstream entry, then its overlay entry.
+// When src.lazy is true, upstream models stay unparsed and rows/layers are
+// deferred to rec.lazy.
+func (r *Registry) curatedRecord(id string, src curatedSource, ov *Layer, visiting map[string]bool) (*record, error) {
 	if rec, ok := r.curated[id]; ok {
 		return rec, nil
 	}
@@ -733,90 +732,81 @@ func (r *Registry) curatedLazyRecord(id string, heads map[string]providerHeadEnt
 		return nil, fmt.Errorf("providers.%s: base cycle", id)
 	}
 	visiting[id] = true
-	up, hasUp := heads[id]
 	ovp, hasOv := ov.Providers[id]
+	var (
+		upHead  Provider
+		upSpans []jsonSpan
+		hasUp   bool
+	)
+	if src.lazy {
+		entry, ok := src.heads[id]
+		upHead, upSpans, hasUp = entry.head, entry.modelsSpans, ok
+	} else {
+		upHead, hasUp = src.upstream[id]
+	}
 	if !hasUp && !hasOv {
 		return nil, fmt.Errorf("unknown provider %q", id)
 	}
 	rec := &record{name: id, providerID: id, curated: true, head: Provider{ID: id}}
 	var base *record
-	var inheritMatch []string
 	if hasOv && ovp.Base != "" {
 		var err error
-		base, err = r.curatedLazyRecord(ovp.Base, heads, ov, visiting)
+		base, err = r.curatedRecord(ovp.Base, src, ov, visiting)
 		if err != nil {
 			return nil, fmt.Errorf("providers.%s: base: %w", id, err)
 		}
-		rec.inheritHead(base)
-		inheritMatch = ovp.InheritModelsMatching
 	}
-	lm := &lazyModels{
-		registry:     r,
-		id:           id,
-		base:         base,
-		hasUp:        hasUp,
-		upSpans:      up.modelsSpans,
-		hasOv:        hasOv,
-		inheritMatch: inheritMatch,
-	}
-	if hasUp {
-		lm.upHead = up.head
-		if err := rec.fold(up.head, r.catalogTag, r.presets); err != nil {
-			return nil, err
+	if src.lazy {
+		if base != nil {
+			rec.inheritHead(base)
 		}
-	}
-	if hasOv {
-		ovHead := ovp
-		ovHead.Models = nil
-		lm.ovHead = ovp
-		if err := rec.fold(ovHead, LayerOverlay, r.presets); err != nil {
-			return nil, err
+		lm := &lazyModels{
+			registry:     r,
+			id:           id,
+			base:         base,
+			hasUp:        hasUp,
+			upSpans:      upSpans,
+			hasOv:        hasOv,
+			inheritMatch: ovp.InheritModelsMatching,
 		}
-	}
-	if rec.head.Protocol != "" {
-		for _, layer := range rec.layers {
-			if !layer.own {
-				continue
-			}
-			if err := ValidateFields(layer.provider.Fields, rec.head.Protocol, layer.tag+" providers."+rec.name); err != nil {
+		if hasUp {
+			lm.upHead = upHead
+			if err := rec.fold(upHead, r.catalogTag, r.presets); err != nil {
 				return nil, err
 			}
 		}
-	}
-	lm.headProtocol = rec.head.Protocol
-	// Release head-only layers slice on lazy records; modelState returns lm.layers.
-	rec.layers = nil
-	rec.lazy = lm
-	r.curated[id] = rec
-	return rec, nil
-}
-
-// curatedRecord builds (memoized) the merged record of a registry id:
-// its base chain first, then its upstream entry, then its overlay entry.
-func (r *Registry) curatedRecord(id string, upstream map[string]Provider, ov *Layer, visiting map[string]bool) (*record, error) {
-	if rec, ok := r.curated[id]; ok {
+		if hasOv {
+			ovHead := ovp
+			ovHead.Models = nil
+			lm.ovHead = ovp
+			if err := rec.fold(ovHead, LayerOverlay, r.presets); err != nil {
+				return nil, err
+			}
+		}
+		if rec.head.Protocol != "" {
+			for _, layer := range rec.layers {
+				if !layer.own {
+					continue
+				}
+				if err := ValidateFields(layer.provider.Fields, rec.head.Protocol, layer.tag+" providers."+rec.name); err != nil {
+					return nil, err
+				}
+			}
+		}
+		lm.headProtocol = rec.head.Protocol
+		// Release head-only layers slice on lazy records; modelState returns lm.layers.
+		rec.layers = nil
+		rec.lazy = lm
+		r.curated[id] = rec
 		return rec, nil
 	}
-	if visiting[id] {
-		return nil, fmt.Errorf("providers.%s: base cycle", id)
-	}
-	visiting[id] = true
-	up, hasUp := upstream[id]
-	ovp, hasOv := ov.Providers[id]
-	if !hasUp && !hasOv {
-		return nil, fmt.Errorf("unknown provider %q", id)
-	}
-	rec := &record{name: id, providerID: id, curated: true, head: Provider{ID: id}, rows: map[string]mergedRow{}}
-	if hasOv && ovp.Base != "" {
-		base, err := r.curatedRecord(ovp.Base, upstream, ov, visiting)
-		if err != nil {
-			return nil, fmt.Errorf("providers.%s: base: %w", id, err)
-		}
+	rec.rows = map[string]mergedRow{}
+	if base != nil {
 		rec.inherit(base)
 		rec.keepInheritedRows(ovp.InheritModelsMatching)
 	}
 	if hasUp {
-		if err := rec.fold(up, r.catalogTag, r.presets); err != nil {
+		if err := rec.fold(upHead, r.catalogTag, r.presets); err != nil {
 			return nil, err
 		}
 	}
@@ -884,12 +874,9 @@ func (rec *record) inheritHead(base *record) {
 	rec.notes = append([]string(nil), base.notes...)
 }
 
-// inherit copies the base record's merged form (spec §4.2). Implicit,
-// Hidden, and the instance-local availability choice are never inherited;
-// ID stays the record's own.
-func (rec *record) inherit(base *record) {
-	rec.inheritHead(base)
-	baseRows, baseLayers := base.modelState()
+// inheritRows copies base's merged rows and capability layers onto rec,
+// marking inherited layers non-own.
+func (rec *record) inheritRows(baseRows map[string]mergedRow, baseLayers []capLayer) {
 	rec.rows = make(map[string]mergedRow, len(baseRows))
 	for id, row := range baseRows {
 		rec.rows[id] = cloneRow(row)
@@ -898,6 +885,15 @@ func (rec *record) inherit(base *record) {
 	for i := range rec.layers {
 		rec.layers[i].own = false
 	}
+}
+
+// inherit copies the base record's merged form (spec §4.2). Implicit,
+// Hidden, and the instance-local availability choice are never inherited;
+// ID stays the record's own.
+func (rec *record) inherit(base *record) {
+	rec.inheritHead(base)
+	baseRows, baseLayers := base.modelState()
+	rec.inheritRows(baseRows, baseLayers)
 }
 
 // keepInheritedRows narrows the rows just copied by inherit to those whose
@@ -1681,25 +1677,76 @@ func (r *Registry) TemplateVarsEnv(id string) map[string]string {
 		}
 		mapped = mergeStringMap(mapped, t.VarsEnv)
 	}
-	rows := rec.getRows()
-	matchesRow := func(glob string) bool {
-		for rowID := range rows {
-			if matchGlob(glob, rowID) {
-				return true
+	if rec.lazy != nil && !rec.lazy.validated.Load() {
+		// Inspect row transports ephemerally in one pass without materializing
+		// or pinning the provider's model catalog on its shared lazyModels.
+		var transportGlobs []struct {
+			glob string
+			t    Transport
+		}
+		for _, rows := range r.topGlobs {
+			for glob, row := range rows {
+				if row.Transport != nil {
+					transportGlobs = append(transportGlobs, struct {
+						glob string
+						t    Transport
+					}{glob: glob, t: *row.Transport})
+				}
 			}
 		}
-		return false
-	}
-	for _, rows := range r.topGlobs {
-		for glob, row := range rows {
-			if row.Transport != nil && matchesRow(glob) {
+		matchedGlobs := make([]bool, len(transportGlobs))
+		if !r.visitLazyRowTransports(rec.lazy, nil, func(rowID string, t *Transport) {
+			if t != nil {
+				note(*t)
+			}
+			for i, tg := range transportGlobs {
+				if !matchedGlobs[i] && matchGlob(tg.glob, rowID) {
+					matchedGlobs[i] = true
+				}
+			}
+		}) {
+			// Fall back to modelState only if ephemeral parsing failed.
+			rows := rec.getRows()
+			for _, row := range rows {
+				if row.Transport != nil {
+					note(*row.Transport)
+				}
+			}
+			for i, tg := range transportGlobs {
+				for rowID := range rows {
+					if matchGlob(tg.glob, rowID) {
+						matchedGlobs[i] = true
+						break
+					}
+				}
+			}
+		}
+		for i, tg := range transportGlobs {
+			if matchedGlobs[i] {
+				note(tg.t)
+			}
+		}
+	} else {
+		rows := rec.getRows()
+		matchesRow := func(glob string) bool {
+			for rowID := range rows {
+				if matchGlob(glob, rowID) {
+					return true
+				}
+			}
+			return false
+		}
+		for _, rows := range r.topGlobs {
+			for glob, row := range rows {
+				if row.Transport != nil && matchesRow(glob) {
+					note(*row.Transport)
+				}
+			}
+		}
+		for _, row := range rows {
+			if row.Transport != nil {
 				note(*row.Transport)
 			}
-		}
-	}
-	for _, row := range rows {
-		if row.Transport != nil {
-			note(*row.Transport)
 		}
 	}
 	note(rec.head.Transport)
@@ -1719,6 +1766,91 @@ func (r *Registry) TemplateVarsEnv(id string) map[string]string {
 
 // ProviderIDs lists the curated registry ids, sorted.
 func (r *Registry) ProviderIDs() []string { return sortedKeys(r.curated) }
+
+// visitLazyRowTransports visits a lazy curated record's inherited, upstream,
+// and overlay rows without populating or pinning rec.lazy. It returns false if
+// upstream JSON could not be read/parsed.
+func (r *Registry) visitLazyRowTransports(lm *lazyModels, match []string, visit func(id string, t *Transport)) bool {
+	keep := func(id string) bool {
+		return len(match) == 0 || matchesAnyGlob(match, id)
+	}
+	if lm.base != nil && (lm.ovHead.InheritModels == nil || *lm.ovHead.InheritModels) {
+		baseMatch := lm.inheritMatch
+		if len(match) > 0 && len(baseMatch) > 0 {
+			inner := baseMatch
+			// Combine base inherit_models_matching with the caller's filter.
+			if blm := lm.base.lazy; blm != nil {
+				ok := r.visitLazyRowTransports(blm, inner, func(id string, t *Transport) {
+					if keep(id) {
+						visit(id, t)
+					}
+				})
+				if !ok {
+					return false
+				}
+			}
+		} else if blm := lm.base.lazy; blm != nil {
+			if len(baseMatch) == 0 {
+				baseMatch = match
+			}
+			if !r.visitLazyRowTransports(blm, baseMatch, visit) {
+				return false
+			}
+		}
+	}
+	if lm.hasUp && len(lm.upSpans) > 0 {
+		snap, err := getEmbeddedRaw()
+		if err != nil {
+			return false
+		}
+		models, err := parseProviderModels(snap.data, lm.upSpans, lm.id)
+		if err != nil {
+			return false
+		}
+		for _, id := range sortedKeys(models) {
+			if !keep(id) {
+				continue
+			}
+			m := models[id]
+			if m.Transport != nil {
+				if t, err := expandPreset(*m.Transport, r.presets, "providers."+lm.id+".models."+id); err == nil {
+					visit(id, &t)
+					continue
+				}
+			}
+			visit(id, m.Transport)
+		}
+	}
+	if lm.hasOv {
+		for _, id := range sortedKeys(lm.ovHead.Models) {
+			if !keep(id) {
+				continue
+			}
+			m := lm.ovHead.Models[id]
+			if m.Transport != nil {
+				if t, err := expandPreset(*m.Transport, r.presets, "providers."+lm.id+".models."+id); err == nil {
+					visit(id, &t)
+					continue
+				}
+			}
+			visit(id, m.Transport)
+		}
+	}
+	return true
+}
+
+// ProviderHead returns an independently owned copy of a curated provider's
+// merged head metadata (with Hidden computed against the environment and
+// Models left nil) without materializing lazy model catalogs.
+func (r *Registry) ProviderHead(id string) (Provider, bool) {
+	rec, ok := r.curated[id]
+	if !ok {
+		return Provider{}, false
+	}
+	head := cloneProviderView(rec.head)
+	head.Models = nil
+	return head, true
+}
 
 // Provider returns an independently owned merged curated record for a registry
 // id, with Hidden computed against the environment. The head carries no
