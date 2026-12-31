@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
+	"primeradiant.com/evener/internal/testperm"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -384,4 +386,141 @@ func TestExportATIF_ProjectsLaunchSystemPromptSavedInMeta(t *testing.T) {
 	if got := readExportedATIF(t, outputPath).Extra["system_prompt"]; got != launchPrompt {
 		t.Fatalf("ATIF system_prompt = %#v, want the meta launch prompt %q", got, launchPrompt)
 	}
+}
+
+// w3sub_writeATIFTranscript writes a minimal one-turn transcript and returns its
+// path, so the exportATIF error-arm tests can reach the output-writing steps
+// with valid upstream state.
+func w3sub_writeATIFTranscript(t *testing.T, dir string) string {
+	t.Helper()
+	ts := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: "sess", Model: "gpt-5.3-codex", ProfileID: "openai", CreatedAt: ts},
+		schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("hi"), Timestamp: ts})
+	return schema.SessionTranscriptPath(dir, "sess")
+}
+
+func TestW3Sub_ExportATIF_ErrorArms(t *testing.T) {
+	t.Parallel()
+	t.Run("invalid provider handle mode", func(t *testing.T) {
+		dir := t.TempDir()
+		src := w3sub_writeATIFTranscript(t, dir)
+		if err := exportATIF(src, filepath.Join(dir, "out.json"), "not-a-real-mode"); err == nil {
+			t.Fatalf("expected NormalizeProviderHandleMode error")
+		}
+	})
+
+	t.Run("unreadable transcript", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := exportATIF(filepath.Join(dir, "missing.jsonl"), filepath.Join(dir, "out.json"), ""); err == nil {
+			t.Fatalf("expected read-transcript error")
+		}
+	})
+
+	t.Run("output dir creation blocked by a file", func(t *testing.T) {
+		dir := t.TempDir()
+		src := w3sub_writeATIFTranscript(t, dir)
+		// A regular file where a parent directory component is expected makes
+		// MkdirAll fail.
+		blocker := filepath.Join(dir, "blocker")
+		if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+			t.Fatalf("seed blocker: %v", err)
+		}
+		if err := exportATIF(src, filepath.Join(blocker, "child", "out.json"), ""); err == nil {
+			t.Fatalf("expected MkdirAll error")
+		}
+	})
+
+	t.Run("output path is a directory", func(t *testing.T) {
+		dir := t.TempDir()
+		src := w3sub_writeATIFTranscript(t, dir)
+		outDir := filepath.Join(dir, "out.json")
+		if err := os.Mkdir(outDir, 0o755); err != nil {
+			t.Fatalf("seed out dir: %v", err)
+		}
+		if err := exportATIF(src, outDir, ""); err == nil {
+			t.Fatalf("expected WriteFile error when output path is a directory")
+		}
+	})
+}
+
+func TestIdleLifecycleATIFPreservesTranscripts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		other bool
+		link  func(string, string) error
+	}{
+		{"source", false, nil},
+		{"source hard link", false, os.Link},
+		{"source symlink", false, os.Symlink},
+		{"another archive", true, nil},
+		{"archive hard link", true, os.Link},
+		{"archive symlink", true, os.Symlink},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			src := w3sub_writeATIFTranscript(t, root)
+			target := src
+			if tc.other {
+				target, _ = transcripttest.SeedIdle(t, root, "other")
+			}
+			out := target
+			if tc.link != nil {
+				out = filepath.Join(root, "trajectory.json")
+				if err := tc.link(target, out); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := os.ReadFile(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			exportErr := exportATIF(src, out, "")
+			after, err := os.ReadFile(target)
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("export changed transcript from %d bytes to %d: export=%v read=%v", len(before), len(after), exportErr, err)
+			}
+			if exportErr == nil {
+				readExportedATIF(t, out)
+			}
+		})
+	}
+}
+
+func TestIdleLifecycleATIFOverwritesPrivateExport(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	src := w3sub_writeATIFTranscript(t, root)
+	out := filepath.Join(root, "trajectory.json")
+	if err := os.WriteFile(out, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := exportATIF(src, out, ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(readExportedATIF(t, out).Steps) == 0 {
+		t.Fatal("empty trajectory")
+	}
+	info, err := os.Stat(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("private export permissions widened to %v", info.Mode())
+	}
+	t.Run("read-only", func(t *testing.T) {
+		testperm.RequireUnwritableDirEnforced(t)
+		previous := []byte("{}")
+		if err := os.WriteFile(out, previous, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(out, 0o400); err != nil {
+			t.Fatal(err)
+		}
+		exportErr := exportATIF(src, out, "")
+		after, err := os.ReadFile(out)
+		if !errors.Is(exportErr, os.ErrPermission) || err != nil || !bytes.Equal(previous, after) {
+			t.Fatalf("read-only export: export=%v read=%v, saved %d bytes, now %d", exportErr, err, len(previous), len(after))
+		}
+	})
 }
