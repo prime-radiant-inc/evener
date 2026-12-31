@@ -1221,8 +1221,17 @@ func (r *Registry) computeInstances() {
 		if _, broken := r.broken[id]; broken {
 			continue
 		}
+		// Skip providers whose head transport has no credential without
+		// materializing their lazy model catalogs, unless a top-level glob
+		// can override transport auth or preset for the default row.
+		// GitHub Copilot keeps its configured-default sign-in listing rule
+		// below rather than using the generic credential check.
+		if rec.lazy != nil && !topGlobsAuth && rec.head.Transport.Auth != AuthOAuthGitHubCopilot && !r.implicitCredentialReady(rec, rec.head.Transport) {
+			continue
+		}
+		t := r.connectionTransport(rec)
 		autoSelectable := true
-		if rec.head.Transport.Auth == AuthOAuthGitHubCopilot {
+		if t.Auth == AuthOAuthGitHubCopilot {
 			// No record means the user never signed in. The row is listed
 			// only when `default` names it, so the explicit default reports
 			// the sign-in state instead of falling through to another
@@ -1234,17 +1243,8 @@ func (r *Registry) computeInstances() {
 				continue
 			}
 			autoSelectable = state == copilotRecordReady
-		} else {
-			// Skip providers whose head transport has no credential without
-			// materializing their lazy model catalogs, unless a top-level glob
-			// can override transport auth or preset for the default row.
-			if rec.lazy != nil && !topGlobsAuth && !r.implicitCredentialReady(rec, rec.head.Transport) {
-				continue
-			}
-			t := r.connectionTransport(rec)
-			if !r.implicitCredentialReady(rec, t) {
-				continue
-			}
+		} else if !r.implicitCredentialReady(rec, t) {
+			continue
 		}
 		pos, ok := rank[id]
 		if !ok {

@@ -3,6 +3,8 @@ package registry
 import (
 	"cmp"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"sync"
@@ -396,6 +398,42 @@ func TestLazyCatalog_TemplateVarsEnvDoesNotMaterialize(t *testing.T) {
 	}
 	if lazy.curated["anthropic"].lazy.parsedRows != nil || lazy.curated["anthropic"].lazy.rows != nil {
 		t.Fatal("TemplateVarsEnv with config topGlob materialized anthropic")
+	}
+}
+
+func TestComputeInstances_TopGlobCopilotOverrideKeepsConfiguredDefault(t *testing.T) {
+	t.Parallel()
+	cfgPath := filepath.Join(t.TempDir(), "providers.toml")
+	cfg := "default = \"openai\"\n[models.\"gpt-5*\"]\nauth = \"oauth-github-copilot\"\n"
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	r, err := Load(
+		WithOffline(true),
+		WithoutCache(),
+		WithConfigPath(cfgPath),
+		WithStateRoot(t.TempDir()),
+		WithEnv(mapEnv(nil)),
+	)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	inst, ok := r.Instance("openai")
+	if !ok {
+		t.Fatal("expected configured default openai to remain present when a top-level glob routes its default model to oauth-github-copilot")
+	}
+	if inst.Auth != AuthOAuthGitHubCopilot {
+		t.Fatalf("openai inst.Auth = %q, want %q", inst.Auth, AuthOAuthGitHubCopilot)
+	}
+	if r.instances["openai"].autoSelectable {
+		t.Fatal("expected unsigned-in copilot-routed default not to be auto-selectable")
+	}
+	gotDefault, _, err := r.DefaultInstance()
+	if err != nil {
+		t.Fatalf("DefaultInstance: %v", err)
+	}
+	if gotDefault != "openai" {
+		t.Fatalf("DefaultInstance = %q, want openai", gotDefault)
 	}
 }
 
