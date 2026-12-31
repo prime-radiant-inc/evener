@@ -62,7 +62,16 @@ func restoreArchive(f *os.File, source os.FileInfo, cold *archiveReader) (publis
 	if err := discardIdleStage(name); err != nil {
 		return false, err
 	}
-	fd, err := unix.Openat(int(dir.Fd()), filepath.Base(name), unix.O_CREAT|unix.O_EXCL|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	base := filepath.Base(name)
+	cloned, err := cloneIdleStage(f, dir, base, source)
+	if err != nil {
+		return false, err
+	}
+	flags := unix.O_RDWR | unix.O_NOFOLLOW | unix.O_CLOEXEC | unix.O_NONBLOCK
+	if !cloned {
+		flags |= unix.O_CREAT | unix.O_EXCL
+	}
+	fd, err := unix.Openat(int(dir.Fd()), base, flags, 0600)
 	if err != nil {
 		return false, err
 	}
@@ -81,6 +90,11 @@ func restoreArchive(f *os.File, source os.FileInfo, cold *archiveReader) (publis
 	}()
 	if err := prepareIdleMetadata(f, dst, source); err != nil {
 		return false, err
+	}
+	if cloned {
+		if err := dst.Truncate(0); err != nil {
+			return false, err
+		}
 	}
 	var scratch []byte
 	if err := reserveIdleRestore(dst, cold.size); err != nil {

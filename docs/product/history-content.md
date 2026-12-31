@@ -96,8 +96,9 @@ It creates only plain histories. Archiving a session in navigation does not
 convert the file.
 
 If your store contains archives, roll back only to a release that can read,
-resume, restore and delete them with compression off. Older releases expect
-plain JSONL and cannot safely use that store.
+resume, restore and delete them with compression off. The release must support
+the full seek table and, on macOS, restore archives with Apple provenance.
+Releases limited to 16 frames or plain JSONL cannot safely use that store.
 
 History pages, indexes, search, forks, attention checkpoints and recorded images
 read the same logical JSONL. In `evener doctor sessions`, `transcript_bytes`

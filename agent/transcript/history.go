@@ -60,7 +60,7 @@ func OpenHistoryFile(f *os.File, err error) (History, error) {
 }
 
 func checkArchiveSession(src io.Reader, session string) error {
-	header, err := ReadHeader(context.Background(), bufio.NewReader(src), idleMaxRecord)
+	header, err := ReadHeader(context.Background(), bufio.NewReader(src), DefaultMaxLineBytes)
 	if err != nil {
 		return err
 	}

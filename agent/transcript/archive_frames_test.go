@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -25,6 +26,7 @@ const (
 	testArchiveDigest      = sha256.Size
 	archiveFixtureSize     = (4 << 20) + 137
 	archiveFixtureFrameLen = 4 << 20
+	testMaxFrames          = (math.MaxUint32 - (testArchiveHeader - 8) - testArchiveDigest) / testArchiveEntry
 )
 
 // archiveTestSource returns deterministic printable bytes with a long period
@@ -103,6 +105,7 @@ func testArchiveFramesRoundtrip(t *testing.T) {
 		{"exact frame", archiveFrameSize},
 		{"cross frame one byte", archiveFrameSize + 1},
 		{"cross frame remainder", archiveFrameSize + 137},
+		{"beyond sixteen frames", 16*archiveFrameSize + 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -358,10 +361,22 @@ func testArchiveFramesInvalidMetadata(t *testing.T) {
 			rehashTestHeader(b)
 			return b, int64(len(b))
 		}},
-		{"oversized logical length", func(b []byte) ([]byte, int64) {
-			binary.LittleEndian.PutUint64(b[20:28], uint64(archiveMaxLogicalSize)+1)
+		{"wrapped frame count", func(b []byte) ([]byte, int64) {
+			binary.LittleEndian.PutUint64(b[20:28], (1<<32)*archiveFixtureFrameLen+137)
 			rehashTestHeader(b)
 			return b, int64(len(b))
+		}},
+		{"overflowing logical length", func(b []byte) ([]byte, int64) {
+			binary.LittleEndian.PutUint64(b[20:28], math.MaxUint64)
+			rehashTestHeader(b)
+			return b, int64(len(b))
+		}},
+		{"truncated large index", func(b []byte) ([]byte, int64) {
+			const count = testMaxFrames
+			binary.LittleEndian.PutUint32(b[4:8], testArchiveHeader-8+count*testArchiveEntry+testArchiveDigest)
+			binary.LittleEndian.PutUint64(b[20:28], count*archiveFixtureFrameLen)
+			binary.LittleEndian.PutUint32(b[28:32], count)
+			return b, math.MaxInt64
 		}},
 		{"wrong frame count", func(b []byte) ([]byte, int64) {
 			binary.LittleEndian.PutUint32(b[28:32], 0)

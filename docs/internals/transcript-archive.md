@@ -44,7 +44,8 @@ at offset `64+36*N` and are packed without gaps.
 
 Version 1 is bounded:
 
-- Logical length ranges from 1 byte through 64 MiB inclusive (1 to 16 frames).
+- Logical length is positive. The uint32 skippable payload length excludes
+  the first eight bytes and accommodates at most 119,304,645 frames.
 - Frame count equals `ceil(logical length / 4 MiB)`.
 - Frame `i` (zero-based) decodes to
   `min(4 MiB, logical length - i*4 MiB)` bytes, always positive.
@@ -137,8 +138,8 @@ without taking the creator's sequence claim.
 [`OpenWriter`](../../agent/transcript/transcript.go) restores an archive on
 open, before the first append. [Resume](../../agent/transcript/archive_writer.go)
 takes an exclusive claim for restore and rechecks the named inode and deletion
-marker. It reads the header with an 8 MiB line limit excluding LF
-(`ErrLineTooLong`) and checks any supplied session ID (`SessionIDMismatchError`).
+marker. It reads the header with the same line limit as plain JSONL and
+checks any supplied session ID (`SessionIDMismatchError`).
 It then reserves the entire logical length alongside the archive with Linux
 `fallocate` or Darwin `F_PREALLOCATE`. `ENOSPC` there leaves the archive in
 place and returns no writer. Restore writes each verified frame directly, then
@@ -159,10 +160,12 @@ flowchart LR
 ```
 
 The [metadata checks](../../agent/transcript/archive_metadata_unix.go) require
-distinct, single-link regular files with matching UID and GID. The stage must
-start without inherited attributes. Replacement copies and verifies permissions,
-nanosecond mtime and `user.*` extended attributes (64 KiB each for the name list
-and aggregate values). Special modes, ACLs, other attributes and file flags
+distinct, single-link regular files with matching UID and GID. On Darwin,
+restore preserves protected `com.apple.provenance` by cloning a tagged archive
+and checking all attributes before truncating the clone. Otherwise the stage
+must start without inherited attributes. Replacement verifies permissions,
+nanosecond mtime and all preserved attributes, including `user.*` (64 KiB each
+for the name list and aggregate values). Special modes, ACLs, other attributes and file flags
 except Linux `FS_EXTENT_FL` prevent replacement. Inode and ctime can change.
 
 Before rename, failure leaves the original authoritative. After rename, a

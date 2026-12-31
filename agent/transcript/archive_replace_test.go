@@ -14,6 +14,22 @@ import (
 	"primeradiant.com/evener/agent/transcript/internal/archivefixture"
 )
 
+func TestIdleRestoreLargeHeader(t *testing.T) {
+	path, history := idleProcessFixture(t)
+	plain := append(bytes.Repeat([]byte{32}, 8<<20), history...)
+	archivefixture.Replace(t, path, plain)
+	w, _, err := OpenWriterForSession(path, sharedFileHeader.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(idleBytes(t, path), plain) {
+		t.Fatal("restore changed physical bytes")
+	}
+}
+
 func idleProcessFixture(t *testing.T) (string, []byte) {
 	t.Helper()
 	w, path := newRecordWriter(t)
