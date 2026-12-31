@@ -32,6 +32,8 @@ struct BoardView: View {
     @State private var isSearching = false
     @FocusState private var searchFocused: Bool
     @State private var masthead = BoardMastheadPosition()
+    @State private var position = ScrollPosition()
+    @State private var atEnd = false
 
     var body: some View {
         let name = app.hubName ?? hub.hub.name
@@ -42,6 +44,17 @@ struct BoardView: View {
             .id(ObjectIdentifier(hub))
         }
         .swipeActionsContainer()
+        .scrollPosition($position)
+        // Navigation changes the viewport before disappearance. Remember
+        // the end at rest, while the Board still has its own insets.
+        .onScrollPhaseChange { _, phase, context in
+            guard phase == .idle else { return }
+            let geometry = context.geometry
+            atEnd = geometry.contentOffset.y > 0 && geometry.visibleRect.maxY >= geometry.contentSize.height
+        }
+        .onAppear {
+            if atEnd { position.scrollTo(edge: .bottom) }
+        }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .onScrollGeometryChange(for: Bool.self) { geometry in
             geometry.contentOffset.y + geometry.contentInsets.top > 40
@@ -54,8 +67,10 @@ struct BoardView: View {
             prompt: Text("Search sessions and messages", comment: "Prompt of the Board's search field."))
         .searchFocused($searchFocused)
         .searchToolbarBehavior(.minimize)
+        .onChange(of: ObjectIdentifier(hub)) { atEnd = false }
         .onChange(of: searchText) { hub.board.search.setQuery(searchText) }
         .onChange(of: isSearching) {
+            atEnd = false
             if !isSearching {
                 searchText = ""
                 hub.board.search.setQuery("")

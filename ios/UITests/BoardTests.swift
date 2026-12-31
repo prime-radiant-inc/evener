@@ -439,8 +439,11 @@ final class BoardTests: EvenerUITestCase {
         // The lazy stack only exposes the rows near the viewport. Reach
         // the end of the section before asking for its last session.
         let first = rows.firstMatch.identifier
-        for _ in 0..<8 where recent.frame.maxY > app.frame.maxY { app.swipeUp(velocity: .fast) }
-        waitUntilStill(recent, "the idle section has stopped moving")
+        for _ in 0..<8 {
+            app.swipeUp(velocity: .fast)
+            waitUntilStill(recent, "the idle section has stopped moving")
+            if recent.frame.maxY <= app.frame.maxY { break }
+        }
         XCTAssertLessThanOrEqual(recent.frame.maxY, app.frame.maxY)
         let last = element(rows.element(boundBy: rows.count - 1).identifier)
         XCTAssertNotEqual(first, last.identifier)
