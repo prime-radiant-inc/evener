@@ -228,6 +228,19 @@ Use an explicit Markdown destination for `Makefile` or a path with
 spaces. A numeric location can identify a passage for the reader.
 It does not scroll the pane to that line.
 
+### From an open Markdown file
+
+Rendered [Markdown](../../cmd/evener-hub/frontend/src/panes/doc/DocPane.tsx)
+in an open document resolves a local link against that document's own
+directory, then binds the result through the same file-reference checker
+and served roots as a message link. A sibling path, a parent path inside a
+served root, and an in-scope `file://` URL open as tabs in the session's
+existing secondary group on desktop; on phone, Back walks back through the
+source documents to the conversation. Local links that cannot bind to a
+served root are refused in place with an alert. Web URLs, custom schemes, and
+pure query or fragment links do not open a document. Modified and non-primary
+clicks keep their browser behavior.
+
 ### Which file opens
 
 The [browser opener](../../cmd/evener-hub/frontend/src/panes/doc/openDoc.ts)
@@ -395,3 +408,8 @@ Evener on the session's host enables downloads.
    after Reload on desktop. In a phone browser, go back and reopen
    the link. On iPhone, test taps, selection, refresh, Back,
    and VoiceOver separately.
+5. In the [document pane tests](../../cmd/evener-hub/frontend/src/panes/doc/DocPane.test.tsx),
+   click a sibling, a parent path, an in-scope file URL, a root-escaping
+   relative path and outside file URL, and web and custom links in rendered
+   Markdown from both local and remote sessions. Check refused paths prevent
+   navigation and show the in-pane alert.

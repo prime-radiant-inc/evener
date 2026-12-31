@@ -151,7 +151,11 @@ export function openSnapshotBeside(params: SnapshotParams, sourcePaneId: string)
 function openBesideInPlace(params: DocPaneParams, sourcePaneId: string, reference: FileReference | undefined): void {
   const workspace = workspaceStore.getState();
   const presented = presentedPanes(workspace.panes);
-  const requestedOrigin = presented.find((pane) => pane.id === sourcePaneId);
+  let requestedOrigin = presented.find((pane) => pane.id === sourcePaneId);
+  if (requestedOrigin?.type === "doc") {
+    const owner = documentPaneState(requestedOrigin)?.origin;
+    requestedOrigin = owner && presented.includes(owner) ? owner : undefined;
+  }
   const origin =
     (requestedOrigin && paneOwnsSession(requestedOrigin, params.session) ? requestedOrigin : undefined) ??
     presented.find((pane) => pane.type === "session" && paneOwnsSession(pane, params.session)) ??

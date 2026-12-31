@@ -276,6 +276,208 @@ test("raw HTML is neutralized", async () => {
   await screen.findByText(/before/);
   expect(container.querySelector("img")).toBeNull();
 });
+function clickObservingPrevented(link: HTMLElement, init?: MouseEventInit): boolean {
+  let observed = false;
+  let prevented = false;
+  const observe = (event: MouseEvent) => {
+    observed = true;
+    prevented = event.defaultPrevented;
+    event.preventDefault(); // Observe ordinary navigation without asking jsdom to navigate.
+  };
+  document.addEventListener("click", observe, { once: true });
+  try {
+    fireEvent.click(link, init);
+  } finally {
+    document.removeEventListener("click", observe);
+  }
+  if (!observed) throw new Error("click did not reach the document");
+  return prevented;
+}
+function renderedLinkAt(index: number): HTMLElement {
+  const link = screen.getAllByRole("link")[index];
+  if (!link) throw new Error("missing rendered link");
+  return link;
+}
+function clickRenderedLink(index: number, init?: MouseEventInit): boolean {
+  return clickObservingPrevented(renderedLinkAt(index), init);
+}
+function clickIgnoredRenderedLink(index: number, init?: MouseEventInit) {
+  const panes = workspaceStore.getState().panes;
+  expect(clickRenderedLink(index, init)).toBe(false);
+  expect(workspaceStore.getState().panes).toBe(panes);
+  expect(screen.queryByRole("alert")).toBeNull();
+}
+function clickRefusedRenderedLink(index: number) {
+  const panes = workspaceStore.getState().panes;
+  const link = renderedLinkAt(index);
+  link.focus();
+  expect(document.activeElement).toBe(link);
+  expect(clickObservingPrevented(link)).toBe(true);
+  expect(workspaceStore.getState().panes).toBe(panes);
+  expect(screen.getByRole("alert")).toBeTruthy();
+  expect(document.activeElement).toBe(link);
+}
+function openedDocument(sessionRef: string, path: string, root?: DocParams["root"]) {
+  return workspaceStore
+    .getState()
+    .panes.find(
+      (pane) =>
+        pane.type === "doc" &&
+        (pane.params as Partial<DocParams>).session === sessionRef &&
+        (pane.params as Partial<DocParams>).path === path &&
+        (pane.params as Partial<DocParams>).root === root,
+    );
+}
+test.each([remoteRef, "local:034MXwo6BpPH0QQCgdICSf"])(
+  "rendered Markdown links use the open document's %s host and directory",
+  async (sessionRef) => {
+    ref = sessionRef;
+    const hrefs = [
+      "notes%20here.md",
+      "plain%25%23%3F.md",
+      "./../ranking%20file.md",
+      "file:///work/a/my%20reports/100%25%23%3F/report.txt",
+      "../../../outside.md",
+      "file:///etc/passwd",
+      "docs/",
+      "../%2e%2e/secret.md",
+      "https://example.com/reports/notes.md",
+      "//example.com/reports/notes.md",
+      "?download=1",
+      "#section",
+      "mailto:user@example.com",
+      "<notes here.md>",
+      "job:job_123",
+    ];
+    respond(hrefs.map((href, index) => `[${index}](${href})`).join("\n\n"));
+    const specialDir = "my reports/100%#?";
+    const { container, sourcePaneId } = renderDoc(`${specialDir}/README.md`);
+    expect(await screen.findAllByRole("link")).toHaveLength(hrefs.length - 1);
+
+    const siblingPath = `${specialDir}/notes here.md`;
+    const openLinks = [
+      [0, siblingPath],
+      [1, `${specialDir}/plain%#?.md`],
+      [2, "my reports/ranking file.md"],
+      [3, `${specialDir}/report.txt`],
+      [13, siblingPath],
+    ] as const;
+    for (const [index, path] of openLinks) {
+      expect(clickRenderedLink(index)).toBe(true);
+      const opened = openedDocument(sessionRef, path);
+      expect(opened?.params).toMatchObject({ session: sessionRef, path, kind: "file" });
+      expect(opened && documentPaneState(opened)?.reference).toMatchObject({
+        cwd: "/work/a",
+        path,
+        readTarget: `/work/a/${path}`,
+      });
+    }
+    const sibling = openedDocument(sessionRef, siblingPath);
+    expect(sibling).toMatchObject({
+      params: { session: sessionRef, path: siblingPath, kind: "file" },
+      slot: "secondary",
+    });
+    expect(sibling && documentPaneState(sibling)).toMatchObject({
+      reference: {
+        cwd: "/work/a",
+        path: siblingPath,
+        provenance: "relative",
+        readTarget: `/work/a/${siblingPath}`,
+      },
+      origin: { id: sourcePaneId, params: { ref: sessionRef } },
+    });
+
+    const openedPanes = workspaceStore.getState().panes;
+    expect(openedPanes.filter((pane) => pane.type === "doc")).toHaveLength(5);
+    expect(screen.queryByRole("alert")).toBeNull();
+    const ignoredLinks = [
+      [8, "https://example.com/reports/notes.md"],
+      [9, "//example.com/reports/notes.md"],
+      [10, "?download=1"],
+      [11, "#section"],
+      [12, "mailto:user@example.com"],
+    ] as const;
+    expect(renderedLinkAt(8).getAttribute("target")).toBe("_blank");
+    for (const [index, href] of ignoredLinks) {
+      expect(renderedLinkAt(index).getAttribute("href")).toBe(href);
+      clickIgnoredRenderedLink(index);
+    }
+    const job = container.querySelector('[data-entity-href="job:job_123"]');
+    if (!job) throw new Error("expected inert custom-scheme link");
+    fireEvent.click(job);
+    expect(workspaceStore.getState().panes).toBe(openedPanes);
+    expect(screen.queryByRole("alert")).toBeNull();
+    clickIgnoredRenderedLink(0, { ctrlKey: true });
+
+    for (const index of [4, 5, 6, 7]) clickRefusedRenderedLink(index);
+    expect(clickRenderedLink(0)).toBe(true);
+    expect(screen.queryByRole("alert")).toBeNull();
+  },
+);
+test("rendered Markdown links in a retained artifacts document stay on its root", async () => {
+  const artifactsDir = "/state/projects/example/sessions/sess_owner/artifacts";
+  client.on("thread/read", () => ({
+    thread: { ...thread(cwd), evener: { ...thread(cwd).evener, artifactsDir } },
+  }));
+  respond(["[one](notes%20here.md)", "[two](../ranking%20file.md)", "[three](../../../outside.md)"].join("\n\n"));
+  const sourcePaneId = workspaceStore.getState().openPane("session", { ref });
+  const reference = bindArtifactPath(`${artifactsDir}/my reports/100%#?/README.md`, artifactsDir);
+  if (!reference) throw new Error("expected artifact reference");
+  openDocBeside({ session: ref, reference, sourcePaneId });
+  const source = workspaceStore.getState().panes.find((pane) => pane.type === "doc");
+  if (!source) throw new Error("expected artifact document pane");
+  render(
+    <PaneVisibilityContext value={true}>
+      <DocPane params={source.params as DocParams} paneId={source.id} focused={false} />
+    </PaneVisibilityContext>,
+  );
+  expect(await screen.findAllByRole("link")).toHaveLength(3);
+
+  expect(clickRenderedLink(0)).toBe(true);
+  const siblingPath = "my reports/100%#?/notes here.md";
+  const sibling = openedDocument(ref, siblingPath, "artifacts");
+  expect(sibling).toMatchObject({
+    params: {
+      session: ref,
+      path: siblingPath,
+      root: "artifacts",
+      artifactTarget: `${artifactsDir}/${siblingPath}`,
+      kind: "file",
+    },
+  });
+  expect(sibling && documentPaneState(sibling)).toMatchObject({
+    reference: {
+      cwd: artifactsDir,
+      path: siblingPath,
+      provenance: "absolute",
+      readTarget: `${artifactsDir}/${siblingPath}`,
+      root: "artifacts",
+    },
+    origin: { id: sourcePaneId, params: { ref } },
+  });
+
+  expect(clickRenderedLink(1)).toBe(true);
+  const parentPath = "my reports/ranking file.md";
+  const parent = openedDocument(ref, parentPath, "artifacts");
+  expect(parent?.params).toMatchObject({
+    session: ref,
+    path: parentPath,
+    root: "artifacts",
+    artifactTarget: `${artifactsDir}/${parentPath}`,
+    kind: "file",
+  });
+  expect(parent && documentPaneState(parent)?.reference).toMatchObject({
+    cwd: artifactsDir,
+    path: parentPath,
+    readTarget: `${artifactsDir}/${parentPath}`,
+    root: "artifacts",
+  });
+
+  const panesBefore = workspaceStore.getState().panes;
+  expect(panesBefore.filter((pane) => pane.type === "doc")).toHaveLength(3);
+  expect(screen.queryByRole("alert")).toBeNull();
+  clickRefusedRenderedLink(2);
+});
 test("binary file preserves filename and human size notice", async () => {
   respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
   renderDoc("out/blob.bin");
