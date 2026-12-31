@@ -117,7 +117,7 @@ func (p *TranscriptProcess) probe(ctx context.Context, current transcriptImageID
 		return false, err
 	}
 	p.image, err = transcriptRunningID(p.pid)
-	if err == errProtectedProcess {
+	if errors.Is(err, errProtectedProcess) {
 		return false, nil
 	}
 	if err != nil {
