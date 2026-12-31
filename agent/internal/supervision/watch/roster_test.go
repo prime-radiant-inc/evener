@@ -34,7 +34,7 @@ func rosterJSONForTest[T any](t *testing.T, value string) T {
 func rosterTriggerNumbersForTest(t *testing.T, frame string) (revision, changes int) {
 	t.Helper()
 	var numbers []int
-	for _, field := range strings.Fields(rosterFrameField(frame, "trigger: ")) {
+	for field := range strings.FieldsSeq(rosterFrameField(frame, "trigger: ")) {
 		if number, err := strconv.Atoi(strings.Trim(field, ",:")); err == nil {
 			numbers = append(numbers, number)
 		}
@@ -213,12 +213,12 @@ func TestHubRosterMergePreservesCurrentBody(t *testing.T) {
 			t.Fatalf("note fixture body=%d runes, want %d", got, FrameMaxChars)
 		}
 		merged, _ := MergeRosterFrames(previousBody+previousSegment, currentBody+segment, 4)
-		segmentAt := strings.Index(merged, "roster_events: ")
-		if segmentAt < 0 {
+		body, _, found := strings.Cut(merged, "roster_events: ")
+		if !found {
 			t.Fatal("merged frame lost the roster segment")
 		}
-		if body := utf8.RuneCountInString(merged[:segmentAt]); body > FrameMaxChars {
-			t.Fatalf("merged body=%d runes, want <= %d", body, FrameMaxChars)
+		if n := utf8.RuneCountInString(body); n > FrameMaxChars {
+			t.Fatalf("merged body=%d runes, want <= %d", n, FrameMaxChars)
 		}
 		rows := rosterJSONForTest[[]appwire.RosterEvent](t, rosterFrameField(merged, "roster_events: "))
 		if revision, changes := rosterTriggerNumbersForTest(t, merged); revision != 4 || len(rows) != 12 || changes != len(rows) {

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -146,22 +145,12 @@ func MergeRosterFrames(previous, current string, revision uint64) (string, strin
 	var body strings.Builder
 	for line := range strings.SplitAfterSeq(current, "\n") {
 		if strings.HasPrefix(line, "trigger: ") {
-			body.WriteString("trigger: ")
-			body.WriteString(trigger)
-			body.WriteByte('\n')
+			writeWatchFrameTopField(&body, "trigger", trigger)
 		} else if !strings.HasPrefix(line, "roster_") {
 			body.WriteString(line)
 		}
 	}
-	frameBody := body.String()
-	if utf8.RuneCountInString(frameBody) > FrameMaxChars {
-		// Keep the separately bounded roster segment on its own line.
-		frameBody = delivery.LimitWatchText(frameBody, FrameMaxChars-1) + "\n"
-	}
-	var out strings.Builder
-	out.WriteString(frameBody)
-	out.WriteString(boundHubRosterSegment(merged, dropped, markers))
-	return out.String(), trigger
+	return boundFrameBody(body.String()) + boundHubRosterSegment(merged, dropped, markers), trigger
 }
 
 func rosterFrameField(frame, field string) string {
