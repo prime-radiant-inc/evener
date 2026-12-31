@@ -1,0 +1,133 @@
+//go:build linux || darwin
+
+package hub
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/daemonprocess"
+)
+
+// The installation boundary prevents new legacy launches. Keep every possible
+// earlier runtime until its native process generation exits, even if it drops
+// its reservation or the hub can no longer see its rendezvous.
+type transcriptOwners struct {
+	legacy map[*daemonprocess.TranscriptProcess]map[string]bool
+}
+
+func (o *transcriptOwners) close() {
+	for p := range o.legacy {
+		_ = p.Close()
+	}
+	o.legacy = nil
+}
+
+// A false result defers this entire wake. Scope can narrow only for a verified
+// single-root invocation with a matching lock. Even then a cold delivery can
+// outlast the current journal edge, so protected sets only grow until exit.
+func (o *transcriptOwners) refresh(ctx context.Context, past *hubcore.PastIndex, families *transcriptFamilyLookup) (bool, error) {
+	if o.legacy == nil {
+		processes, err := daemonprocess.TranscriptCensus(ctx)
+		if err != nil {
+			return false, err
+		}
+		o.legacy = make(map[*daemonprocess.TranscriptProcess]map[string]bool, len(processes))
+		for _, p := range processes {
+			o.legacy[p] = make(map[string]bool)
+		}
+	}
+	for p, protected := range o.legacy {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		exited, err := p.Exited()
+		if err != nil {
+			return false, err
+		}
+		if exited {
+			delete(o.legacy, p)
+			_ = p.Close()
+			continue
+		}
+		var root hubcore.PastEntry
+		owned, err := p.OwnsSession(func(argv []string) (string, string) {
+			dir, id := transcriptResumeTarget(past, argv)
+			if id != "" {
+				root, _ = past.Lookup(id)
+				if root.StateDir != dir {
+					return "", ""
+				}
+			}
+			return dir, id
+		})
+		if err != nil || !owned {
+			return false, ctx.Err()
+		}
+		members, err := families.resolve(ctx, root)
+		if err != nil {
+			return false, err
+		}
+		for _, member := range members {
+			protected[member.Row().ID] = true
+		}
+	}
+	return true, ctx.Err()
+}
+
+func (o *transcriptOwners) protects(members []hubcore.PastEntry) bool {
+	for _, protected := range o.legacy {
+		for _, member := range members {
+			if protected[member.Row().ID] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// transcriptResumeTarget recognizes only the one-shot CLI's explicit resume.
+// A positional subcommand, implicit project lookup, fork, or unknown switch
+// can change which histories the process can affect. This is a candidate for
+// native ownership verification, never proof from arguments alone.
+func transcriptResumeTarget(past *hubcore.PastIndex, argv []string) (dir, id string) {
+	for i := 1; i < len(argv); i++ {
+		switch argv[i] {
+		case "--api-log=off", "--no-default-marketplaces", "--disable-memory":
+		case "--resume", "--state-dir", "--model", "--sandbox", "--max-rounds":
+			flag := argv[i]
+			i++
+			if i == len(argv) || argv[i] == "" || strings.HasPrefix(argv[i], "-") {
+				return "", ""
+			}
+			switch flag {
+			case "--state-dir":
+				if dir != "" {
+					return "", ""
+				}
+				dir = argv[i]
+			case "--resume":
+				if id != "" {
+					return "", ""
+				}
+				id = argv[i]
+			}
+		default:
+			if i != len(argv)-1 || strings.HasPrefix(argv[i], "-") {
+				return "", ""
+			}
+		}
+	}
+	if identifier.ValidateSessionID(id) != nil || !filepath.IsAbs(dir) || dir != filepath.Clean(dir) ||
+		filepath.Dir(dir) != filepath.Dir(past.StateGlob()) || identifier.ValidateProjectID(filepath.Base(dir)) != nil {
+		return "", ""
+	}
+	entry, ok := past.Lookup(id)
+	if !ok || entry.StateDir != dir || entry.Row().IsSubagent || entry.Row().ACPHarness != "" {
+		return "", ""
+	}
+	return dir, id
+}

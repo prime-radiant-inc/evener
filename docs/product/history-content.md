@@ -91,9 +91,14 @@ transport recovery remain owned by their existing subsystems.
 Each persisted history has one authoritative file at
 `<state-dir>/sessions/<id>.transcript.jsonl`. A writer appends plain v2 JSONL.
 At rest the same path can hold a [seekable archive](../internals/transcript-archive.md)
-of those exact bytes. Evener reads, restores and deletes existing archives.
-It creates only plain histories. Archiving a session in navigation does not
-convert the file.
+of those exact bytes. The installed hub automatically compresses eligible
+histories after at least an hour without writes. It revisits older sessions
+and skips families that may still have a writer. Archiving a session in
+navigation does not convert the file.
+
+If the hub cannot verify the installed executable or rule out a writer, it
+leaves the history alone and checks again later. Histories of 64 MiB or more
+and files occupying at most 4 KiB stay plain. No migration command is needed.
 
 If your store contains archives, roll back only to a release that can read,
 resume, restore and delete them with compression off. Older releases expect

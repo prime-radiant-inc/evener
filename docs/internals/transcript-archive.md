@@ -3,7 +3,7 @@
 [`SessionTranscriptPath`](../../agent/schema/session_layout.go) names the only
 authoritative body: `<state-dir>/sessions/<id>.transcript.jsonl`. It holds
 plain v2 JSONL or a seekable archive of exactly those bytes, including spacing,
-line endings and field order. Evener does not create archives.
+line endings and field order. Writers append only to plain files.
 See [storage and recovery](../product/history-content.md#transcript-storage-and-recovery)
 for tools and troubleshooting.
 
@@ -12,6 +12,22 @@ metadata frame followed by independent zstd frames, one per 4 MiB of logical
 input. A standard zstd decoder skips the metadata and decodes the concatenated
 frames into the original bytes. Only the native reader checks Evener's table
 and frame digests before returning bytes.
+
+## Automatic catch-up
+
+The hub starts one [worker](../../cmd/evener-hub/transcript_catchup.go) and
+joins it on shutdown. It prepares family membership in read-only slices,
+then inspects up to 128 catalog entries and attempts at most two conversions
+per batch. The [cursor](../../cmd/evener-hub/transcript_pass.go) advances
+before an attempt. Later passes revisit skips, including histories that grow
+or whose owners exit, even when the catalog generation stays the same.
+The worker rests a minute between batches and backs off on errors up to an hour.
+
+Catalog entries are hints. Before replacing a file the worker checks the
+installed executable, family membership, process ownership, reservations and
+the file itself. A busy or uncertain family stays plain. The worker verifies
+the staged archive against the original and keeps it only if it occupies fewer
+blocks after sync. A reader that already holds the old inode can finish its read.
 
 ## Version 1 encoding
 

@@ -68,8 +68,8 @@ type PastRow struct {
 }
 
 // rowFromMeta projects a session's metadata onto its resident row.
-func rowFromMeta(meta schema.SessionMeta) PastRow {
-	return PastRow{
+func rowFromMeta(meta schema.SessionMeta) *PastRow {
+	return &PastRow{
 		ID:                   meta.ID,
 		CreatedAt:            meta.CreatedAt,
 		UpdatedAt:            meta.UpdatedAt,
@@ -157,7 +157,10 @@ func (r PastRow) Ref() appwire.Ref {
 // needs row fields crosses: the index keeps the row, so the call copies a value
 // instead of projecting a retained meta.
 func (e PastEntry) Row() PastRow {
-	return e.row
+	if e.row == nil {
+		return PastRow{}
+	}
+	return *e.row
 }
 
 // Rows returns the resident row of every indexed session, in the Hub session
@@ -170,7 +173,7 @@ func (i *PastIndex) Rows() []PastRow {
 func pastRows(entries []PastEntry) []PastRow {
 	rows := make([]PastRow, len(entries))
 	for n := range entries {
-		rows[n] = entries[n].row
+		rows[n] = entries[n].Row()
 	}
 	return rows
 }
@@ -207,5 +210,5 @@ func (e PastEntry) MetaFor() (schema.SessionMeta, error) {
 	if e.derived != nil {
 		return *e.derived, nil
 	}
-	return loadSessionMetaForIndex(e.StateDir, e.row.ID)
+	return loadSessionMetaForIndex(e.StateDir, e.Row().ID)
 }
