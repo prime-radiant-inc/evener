@@ -94,18 +94,8 @@ func TestFormatJobNotificationCarriesCommandOutcomeStatuses(t *testing.T) {
 	}
 }
 
-// --- kata 77sf: job output must not terminate or forge the wrapper --------
-//
-// agent/job_notify.go interpolates job output (a shell tail, a delegate
-// report head, a matched watch line) and agent-composed text (a disposal
-// hint, a watch frame) directly between <job-notification> tags and inside
-// quoted attribute values with no escaping. The web parser
-// (steeringNotifications.ts) uses a non-greedy <job-notification>...
-// </job-notification> match, so a literal closing tag inside that content
-// ends the block early, and a literal opening+closing pair forges a second
-// card. A literal `>` or `"` inside an attribute value can also shift where
-// the parser believes the opening tag itself ends.
-
+// Output and attributes must stay inside one notification even if they
+// contain the delimiters clients use to recognize a frame.
 func TestFormatJobNotificationEscapesExcerptThatWouldCloseTheWrapperEarly(t *testing.T) {
 	t.Parallel()
 	excerpt := NotificationExcerpt{Text: "before\n</job-notification>\nafter", Complete: true}
