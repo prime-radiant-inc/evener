@@ -17,7 +17,7 @@ import {
   type ServedRoots,
 } from "@evener/appwire-client/docContent";
 import Upload from "lucide-react/icons/upload";
-import { type MouseEvent as ReactMouseEvent, type ReactNode, useId, useLayoutEffect, useState } from "react";
+import { type MouseEvent as ReactMouseEvent, type ReactNode, useId, useLayoutEffect, useMemo, useState } from "react";
 import { iPhoneHost, tellIPhoneHost } from "../../shell/iPhoneHost";
 import { PanelControls } from "../../shell/PanelControls";
 import type { PaneProps } from "../../shell/paneRegistry";
@@ -276,6 +276,7 @@ function DocFileView({
   const path = reference.path;
   const markdown = !content.binary && isMarkdownPath(path);
   const renderedMarkdown = markdown && view === "rendered";
+  const markdownContent = useMemo(() => <Markdown source={content.text} />, [content.text]);
   const openMarkdownLink = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (
       cwd === undefined ||
@@ -345,7 +346,7 @@ function DocFileView({
           {/* biome-ignore lint/a11y/noStaticElementInteractions: delegates clicks from the rendered Markdown anchors to the document opener */}
           {/* biome-ignore lint/a11y/useKeyWithClickEvents: rendered Markdown anchors own keyboard activation; their clicks bubble here */}
           <div className={CLASS.markdown} onClick={openMarkdownLink}>
-            <Markdown source={content.text} />
+            {markdownContent}
           </div>
         </>
       ) : (

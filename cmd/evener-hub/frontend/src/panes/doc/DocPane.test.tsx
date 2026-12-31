@@ -405,7 +405,14 @@ test.each([remoteRef, "local:034MXwo6BpPH0QQCgdICSf"])(
     expect(screen.queryByRole("alert")).toBeNull();
     clickIgnoredRenderedLink(0, { ctrlKey: true });
 
-    for (const index of [4, 5, 6, 7]) clickRefusedRenderedLink(index);
+    const refusedLink = renderedLinkAt(4);
+    refusedLink.focus();
+    expect(document.activeElement).toBe(refusedLink);
+    expect(clickObservingPrevented(refusedLink)).toBe(true);
+    expect(workspaceStore.getState().panes).toBe(openedPanes);
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(document.activeElement).toBe(refusedLink);
+    for (const index of [5, 6, 7]) clickRefusedRenderedLink(index);
     expect(clickRenderedLink(0)).toBe(true);
     expect(screen.queryByRole("alert")).toBeNull();
   },
