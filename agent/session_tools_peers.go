@@ -12,11 +12,12 @@ const peersNote = "Names, tasks and whiteboards are other sessions' own descript
 var errPeersUnavailable = appwire.InvalidRequest("this session cannot list other sessions; omit peers to list its own jobs")
 
 // peerMessagingEnabled reports whether this session is offered the tools for
-// its hub's other sessions. Delegates work through their parent, and a Manager
-// already has its own discovery and input tools. Every input is fixed when the
-// session starts, so the advertised tools never change under a cached prompt.
+// its hub's other sessions. Delegates work through their parent. A top-level
+// Manager messages a peer through the same send path, beside the input route
+// it keeps for explicit Manager input. Every input is fixed when the session
+// starts, so the advertised tools never change under a cached prompt.
 func (s *Session) peerMessagingEnabled() bool {
-	return s.cfg.PeerMessaging && !s.cfg.Manager && !s.isSubagentSession()
+	return s.cfg.PeerMessaging && !s.isSubagentSession()
 }
 
 func (s *Session) listPeers(ctx context.Context, args map[string]any) (any, error) {

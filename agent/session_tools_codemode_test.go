@@ -1674,7 +1674,7 @@ func TestRunCode_DescriptionsAdvertiseQualifiedShadowableHelpers(t *testing.T) {
 
 func TestCodeCatalog_DescribePreservesPropertiesAlongsideComposition(t *testing.T) {
 	t.Parallel()
-	mgrSend := hubtool.SendDefinition(tool.DefDelegateSendNamed("communicate"), true)
+	mgrSend := hubtool.SendDefinition(tool.DefDelegateSendNamed("communicate"), true, false)
 	mgrWatch := hubtool.WatchDefinition(tool.DefJobWatchNamed(nil, "communicate"))
 	mgrWatchHub := mgrWatch.Parameters["properties"].(map[string]any)["hub"]
 	cat := codemode.NewCatalog([]codemode.CatalogEntry{

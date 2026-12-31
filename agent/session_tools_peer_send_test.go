@@ -9,10 +9,12 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -52,6 +54,99 @@ func TestDelegateSendReachesPeerFromEveryTopLevelSession(t *testing.T) {
 				t.Fatalf("receipt = %+v, %v", receipt, err)
 			}
 		})
+	}
+}
+
+// A top-level Manager session with peer messaging on, after its Manager hub binding composes the tool, can reply
+// to a peer ref through the registered delegate_send without an input_mode, can still message its own child, and
+// an explicit Manager input keeps its route; a subagent has none of these.
+func TestTopLevelManagerHasPeerSendWhenPeerMessagingOn(t *testing.T) {
+	t.Parallel()
+	s := peerMessagingSession(t, func(c *SessionConfig) { c.Manager = true })
+	hub := &peersHubClient{}
+	s.SetHubClient(hub)
+
+	first := callDelegateSend(s, `{"to":"local:other","content":"hello"}`)
+	if first.IsError {
+		t.Fatalf("delegate_send to a peer: %s", first.Output)
+	}
+	var receipt appwire.SessionMessageResponse
+	if err := json.Unmarshal([]byte(first.Output), &receipt); err != nil || receipt.MessageID == "" {
+		t.Fatalf("receipt = %q, %v, want the message's ID", first.Output, err)
+	}
+	retry := callDelegateSend(s, fmt.Sprintf(`{"to":"local:other","retryMessageId":%q}`, receipt.MessageID))
+	if retry.IsError {
+		t.Fatalf("delegate_send retry to a peer: %s", retry.Output)
+	}
+	if len(hub.messages) != 2 || hub.messages[0].Ref != "local:other" || hub.messages[0].Text != "hello" || hub.messages[1].ClientMutationID != receipt.MessageID || hub.messages[1].Text != "" {
+		t.Fatalf("messages = %+v, want the reply to the peer and its retry under ID %q", hub.messages, receipt.MessageID)
+	}
+	if len(hub.inputs) != 0 {
+		t.Fatalf("a plain reply reached the Manager input route: %+v", hub.inputs)
+	}
+
+	if call := callDelegateSend(s, `{"to":"local:other","input_mode":"steer","content":"reply","client_mutation_id":"input-1","expected_instance_id":"instance-1"}`); call.IsError {
+		t.Fatalf("delegate_send Manager input: %s", call.Output)
+	}
+	if len(hub.inputs) != 1 || hub.inputs[0].Steer == nil || hub.inputs[0].Steer.Ref != "local:other" || hub.inputs[0].Steer.ClientMutationID != "input-1" || len(hub.messages) != 2 {
+		t.Fatalf("inputs = %+v, messages = %+v, want one steer to the peer and no further message", hub.inputs, hub.messages)
+	}
+
+	// With peer messaging off a peer ref stays Manager input, which the hub
+	// refuses without its input fields, and a subagent cannot message a peer.
+	off := peerMessagingSession(t, func(c *SessionConfig) { c.Manager, c.PeerMessaging = true, false })
+	off.SetHubClient(hub)
+	if call := callDelegateSend(off, `{"to":"local:other","content":"hello"}`); !call.IsError || len(hub.messages) != 2 {
+		t.Fatalf("a Manager with peer messaging off sent a peer message: error %v, messages %+v", call.IsError, hub.messages)
+	}
+	subagent := peerMessagingSession(t, func(c *SessionConfig) { c.spawn.parentSessionID = "parent" })
+	subagent.SetHubClient(hub)
+	if call := callDelegateSend(subagent, `{"to":"local:other","content":"hello"}`); !call.IsError || len(hub.messages) != 2 || len(hub.inputs) != 1 {
+		t.Fatalf("a subagent reached the hub: error %v, messages %+v, inputs %+v", call.IsError, hub.messages, hub.inputs)
+	}
+
+	// A child of the same Manager session still receives its send through the
+	// delegate runtime.
+	fixture := newColdDelegateFixture(t, "")
+	fixture.meta.Config.Manager = true
+	entered, release := make(chan struct{}), make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response {
+			close(entered)
+			<-release
+			return agenttest.FinalResponse("first result")
+		},
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("steering consumed") },
+	})
+	root := restoreSupervisionRoot(t, fixture, nil, func(restore *RestoreSessionConfig) { restore.PeerMessaging = true })
+	childHub := &peersHubClient{}
+	root.SetHubClient(childHub)
+	start := (delegateRuntime{owner: root}).send(t.Context(), fixture.delegateID, "initial", 0)
+	if start.result.Err != nil || start.result.Action != "started" {
+		t.Fatalf("start owned delegate: %+v", start.result)
+	}
+	testwait.Receive(t, "the owned delegate to reach running state", entered)
+	args, err := json.Marshal(map[string]any{"to": fixture.delegateID, "content": "from the Manager"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := root.reg.ExecuteCall(t.Context(), root.currentEnv(), llm.ToolCallData{ID: "child", Name: "delegate_send", Arguments: args}); result.IsError {
+		t.Fatalf("owned delegate_send: %+v", result)
+	}
+	close(release)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+	if !requestsContain(fixture.adapter.Requests(), "from the Manager") {
+		t.Fatal("the owned delegate did not consume the Manager's message")
+	}
+	if len(childHub.messages) != 0 || len(childHub.inputs) != 0 {
+		t.Fatalf("a child send reached the hub: messages %+v, inputs %+v", childHub.messages, childHub.inputs)
 	}
 }
 

@@ -5,12 +5,13 @@ import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
+import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
 import { navigationStore } from "../../../../stores/navigation/store";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import { resetDisclosureStoreForTests } from "../../../../widgets/disclosure/disclosureStore";
 import { FailureGlyph } from "../../../../widgets/failureglyph";
 import { ToolIcon } from "../../../../widgets/toolicon";
-import { seedLocation } from "../transcriptTestUtils";
+import { seedLocation, seedSources } from "../transcriptTestUtils";
 import { NotificationCard } from "./NotificationCard";
 
 // The head's chips, by what each marks (the Chip widget's data-kind).
@@ -28,7 +29,8 @@ afterEach(() => {
   cleanup();
   resetWorkspaceStoreForTests();
   resetDisclosureStoreForTests();
-  navigationStore.setState({ resources: new Map() });
+  resetConnectionStoreForTests();
+  navigationStore.setState({ resources: new Map(), manifest: undefined });
 });
 
 function notif(overrides: Partial<ParsedNotification> = {}): ParsedNotification {
@@ -1405,8 +1407,14 @@ test("byte-identical repeat frames expand independently via disclosure id", () =
   expect(screen.getAllByTestId("notification-card-root")).toHaveLength(1);
 });
 
-test("session notification suppresses Open control for self-link and foreign hub targets while preserving same-hub and local-host targets", () => {
-  const cases: { name: string; transcriptRef: string; sessionRef: string; expectButton: boolean }[] = [
+test("session notification links a sender on the viewed source, a local transcript's listed host or the serving hub, and no other", () => {
+  const cases: {
+    name: string;
+    transcriptRef: string;
+    sessionRef: string;
+    sources?: string[];
+    expectButton: boolean;
+  }[] = [
     { name: "same-hub local target", transcriptRef: "local:peer", sessionRef: "hub_a:me", expectButton: true },
     { name: "same-hub explicit target", transcriptRef: "hub_a:peer", sessionRef: "hub_a:me", expectButton: true },
     { name: "self local target", transcriptRef: "local:me", sessionRef: "local:me", expectButton: false },
@@ -1414,13 +1422,31 @@ test("session notification suppresses Open control for self-link and foreign hub
     { name: "self explicit target", transcriptRef: "hub_a:me", sessionRef: "hub_a:me", expectButton: false },
     { name: "foreign hub target", transcriptRef: "hub_b:peer", sessionRef: "hub_a:me", expectButton: false },
     {
-      name: "local session viewing remote ref",
+      name: "local session viewing a listed host's session",
       transcriptRef: "hub_b:peer",
       sessionRef: "local:me",
+      sources: ["hub_b"],
       expectButton: true,
+    },
+    {
+      name: "local session viewing a hub that is no listed host",
+      transcriptRef: "ctrl-hub:peer",
+      sessionRef: "local:me",
+      sources: ["hub_b"],
+      expectButton: false,
+    },
+    {
+      // hub_b is the viewed hub's alias for one machine and the viewer's for
+      // another: a ref recorded under it names no session this client can open.
+      name: "remote session viewing a host the viewer lists under the same alias",
+      transcriptRef: "hub_b:peer",
+      sessionRef: "hub_a:me",
+      sources: ["hub_b"],
+      expectButton: false,
     },
   ];
   for (const tc of cases) {
+    seedSources(tc.sources ?? []);
     render(
       <NotificationCard
         notification={notif({ type: "session", transcriptRef: tc.transcriptRef, message: "hello" })}
@@ -1432,3 +1458,68 @@ test("session notification suppresses Open control for self-link and foreign hub
     cleanup();
   }
 });
+
+test("a controller sender in a remote transcript links to the controller's local session and an unknown hub shows as text", async () => {
+  const user = userEvent.setup();
+  const sender = notif({
+    type: "session",
+    name: "Sender",
+    transcriptRef: "hub-abc:x",
+    fromHub: "magic-kingdom",
+    secondary: "Sender",
+    message: "hello",
+  });
+  // Viewing a host's session on the controller whose own hub ID is hub-abc:
+  // the sender is one of the controller's own sessions, opened as local.
+  connectionStore.setState({ serverInfo: { name: "evener-hub", version: "0", hubId: "hub-abc" } });
+  render(<NotificationCard notification={sender} sessionRef="sfo:me" />);
+  const open = screen.getByRole("button");
+  await user.click(open);
+  expect(
+    workspaceStore
+      .getState()
+      .panes.some((pane) => pane.type === "session" && (pane.params as { ref?: string }).ref === "local:x"),
+  ).toBe(true);
+  cleanup();
+  resetWorkspaceStoreForTests();
+
+  // A hub the client can neither call its own nor reach: the row shows the
+  // sender and the hub's name as text, and offers no link.
+  connectionStore.setState({ serverInfo: { name: "evener-hub", version: "0", hubId: "hub-other" } });
+  render(<NotificationCard notification={sender} sessionRef="sfo:me" />);
+  expect(screen.queryByRole("button")).toBeNull();
+  const row = screen.getByTestId("notification-card").textContent ?? "";
+  expect(row.includes("Sender") && row.includes("magic-kingdom")).toBe(true);
+  cleanup();
+
+  // A message the controller sent over its bridge to this host, read on the
+  // host itself: the sender is on the controller's hub ID, which is no host
+  // this hub lists, so the row names the sender and its hub and offers no link.
+  seedSources(["sfo"]);
+  render(<NotificationCard notification={sender} sessionRef="local:me" />);
+  expect(screen.queryByRole("button")).toBeNull();
+  const local = screen.getByTestId("notification-card").textContent ?? "";
+  expect(local.includes("Sender") && local.includes("magic-kingdom")).toBe(true);
+  cleanup();
+
+  // A sender on a host this hub lists opens on that host from a local
+  // transcript; one on the serving hub's own sessions opens as local.
+  const hostSender = notif({ ...sender, transcriptRef: "sfo:x", fromHub: undefined });
+  render(<NotificationCard notification={hostSender} sessionRef="local:me" />);
+  await user.click(screen.getByRole("button"));
+  expect(openSessionRef()).toBe("sfo:x");
+  cleanup();
+  resetWorkspaceStoreForTests();
+
+  connectionStore.setState({ serverInfo: { name: "evener-hub", version: "0", hubId: "hub-abc" } });
+  render(<NotificationCard notification={sender} sessionRef="local:me" />);
+  await user.click(screen.getByRole("button"));
+  expect(openSessionRef()).toBe("local:x");
+});
+
+function openSessionRef(): string | undefined {
+  return workspaceStore
+    .getState()
+    .panes.flatMap((pane) => (pane.type === "session" ? [(pane.params as { ref?: string }).ref] : []))
+    .find((ref) => ref !== undefined);
+}

@@ -266,15 +266,11 @@ func TestDecodeValidatedEntryMatchesDecodeEntry(t *testing.T) {
 	}
 }
 
-// repeatedByteReader yields one byte forever, so a test can stream a wide line
-// without holding a copy of it.
-type repeatedByteReader byte
+// repeatedByteReader streams a block of identical bytes on every read.
+type repeatedByteReader []byte
 
 func (b repeatedByteReader) Read(p []byte) (int, error) {
-	for i := range p {
-		p[i] = byte(b)
-	}
-	return len(p), nil
+	return copy(p, b), nil
 }
 
 // TestReadLineAcceptsAnyRecordTheWriterCanWrite pins the writer/reader
@@ -283,7 +279,8 @@ func (b repeatedByteReader) Read(p []byte) (int, error) {
 // than the largest budget a transcript reader has used.
 func TestReadLineAcceptsAnyRecordTheWriterCanWrite(t *testing.T) {
 	const width = 129 << 20
-	source := io.MultiReader(io.LimitReader(repeatedByteReader('x'), width), strings.NewReader("\n{}\n"))
+	block := repeatedByteReader(bytes.Repeat([]byte{'x'}, 32<<10))
+	source := io.MultiReader(io.LimitReader(block, width), strings.NewReader("\n{}\n"))
 	// Keep the record fragmented without repeatedly reallocating a giant line.
 	reader := bufio.NewReaderSize(source, width/2+1)
 	line, complete, bytesRead, err := ReadLine(reader, DefaultMaxLineBytes)

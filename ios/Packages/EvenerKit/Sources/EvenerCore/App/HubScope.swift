@@ -282,6 +282,7 @@ public final class HubScope {
             reach: { [weak self] in self?.reach ?? .connecting },
             boardRow: { [weak self] ref in self?.row(for: ref) },
             hostSource: { [weak self] host in self?.board.manifest?.sources.first { $0.id == host } },
+            listedHosts: { [weak self] in self?.board.manifest?.sources.map(\.id) ?? [] },
             imageData: { [weak self] src in
                 guard let self else { throw TranscriptImageError.unavailable }
                 return try await self.imageData(src: src)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -22,11 +23,16 @@ import (
 
 var managerComposedSchemaNames = []string{"job_list", "job_status", "read_transcript", "model_list", "job_watch", "delegate_send", "delegate", "job_stop", "session_control", "schedule"}
 
-func captureManagerRequest(t *testing.T) (*Session, llm.Request) {
+func captureManagerRequest(t *testing.T, configure ...func(*SessionConfig)) (*Session, llm.Request) {
 	t.Helper()
 	adapter := newMessagingAdapter()
 	adapter.script("root", func(llm.Request) llm.Response { return agenttest.FinalResponse("captured") })
-	root := newMessagingRoot(t, adapter, func(cfg *SessionConfig) { cfg.Manager = true })
+	root := newMessagingRoot(t, adapter, func(cfg *SessionConfig) {
+		cfg.Manager = true
+		for _, apply := range configure {
+			apply(cfg)
+		}
+	})
 	root.SetHubClient(&managerStateForUnit{})
 	if _, err := root.ProcessInput(t.Context(), "capture Manager tool definitions", nil); err != nil {
 		t.Fatal(err)
@@ -296,7 +302,7 @@ func TestManagerProviderSchemasDefineRequiredPropertiesOnGoogleWire(t *testing.T
 			hubtool.ReadDefinition(tool.DefReadTranscript(), false),
 			hubtool.ReadDefinition(tool.DefModelList(), false),
 			hubtool.DelegateDefinition(tool.DefDelegate(), false),
-			hubtool.SendDefinition(tool.DefDelegateSendNamed(tool.DefaultResultToolName), false),
+			hubtool.SendDefinition(tool.DefDelegateSendNamed(tool.DefaultResultToolName), false, false),
 		}
 		names := make([]string, len(hubOnly))
 		for i, td := range hubOnly {
@@ -342,7 +348,8 @@ func checkManagerRequiredInProperties(t *testing.T, schema map[string]any, path 
 
 func TestManagerProviderSchemasRewriteAnyOfOnCopilotGeminiWire(t *testing.T) {
 	t.Parallel()
-	_, req := captureManagerRequest(t)
+	// Peer messaging composes the retry alternative into delegate_send.
+	_, req := captureManagerRequest(t, func(cfg *SessionConfig) { cfg.PeerMessaging = true })
 	stateDir := t.TempDir()
 	if err := githubcopilot.SaveAuth(stateDir, "github-copilot", githubcopilot.AuthRecord{
 		Instance:      "github-copilot",
@@ -510,6 +517,32 @@ func TestManagerProviderSchemasRewriteAnyOfOnCopilotGeminiWire(t *testing.T) {
 					},
 				},
 				{
+					tool: "delegate_send", name: "peer_content_only", valid: true,
+					args: map[string]any{"to": "local:peer", "intent": "ask the peer", "content": "hello"},
+				},
+				{
+					tool: "delegate_send", name: "peer_retry_only", valid: true,
+					args: map[string]any{"to": "local:peer", "intent": "ask the peer", "retryMessageId": "m1"},
+				},
+				{
+					tool: "delegate_send", name: "peer_retry_with_content", valid: true,
+					args: map[string]any{"to": "local:peer", "intent": "ask the peer", "retryMessageId": "m1", "content": "again"},
+				},
+				{
+					tool: "delegate_send", name: "peer_empty_rejected", valid: false,
+					args: map[string]any{"to": "local:peer", "intent": "ask the peer"},
+				},
+				{
+					tool: "delegate_send", name: "peer_unrelated_field_only_rejected", valid: false,
+					args: map[string]any{"to": "local:peer", "intent": "ask the peer", "client_mutation_id": "m1"},
+				},
+				{
+					tool: "delegate_send", name: "manager_input_content", valid: true,
+					args: map[string]any{
+						"to": "local:worker", "intent": "steer the worker", "input_mode": "steer", "client_mutation_id": "m2", "expected_instance_id": "i1", "content": "hello",
+					},
+				},
+				{
 					tool: "job_watch", name: "combined_events_and_completion", valid: true,
 					args: map[string]any{
 						"operation": "create",
@@ -581,5 +614,78 @@ func checkNoAnyOfOutsideNot(t *testing.T, schema map[string]any, path string) {
 				}
 			}
 		}
+	}
+}
+
+// The Manager's delegate_send alternatives for a peer message must be
+// disjoint: a provider that rewrites anyOf to oneOf rejects an argument
+// object that satisfies two alternatives at once, so a retry that also
+// carries content has exactly one alternative to satisfy.
+func TestManagerDelegateSendPeerAlternativesAreDisjoint(t *testing.T) {
+	t.Parallel()
+	_, req := captureManagerRequest(t, func(cfg *SessionConfig) { cfg.PeerMessaging = true })
+	var schema map[string]any
+	for _, def := range req.Tools {
+		if def.Name == "delegate_send" {
+			schema = def.Parameters
+		}
+	}
+	if schema == nil {
+		t.Fatal("Manager request carries no delegate_send tool")
+	}
+	branches, ok := schema["anyOf"].([]any)
+	if !ok || len(branches) != 2 {
+		t.Fatalf("delegate_send alternatives = %v, want two", schema["anyOf"])
+	}
+	var message map[string]any
+	for _, branch := range branches {
+		if _, isInput := branch.(map[string]any)["oneOf"]; !isInput {
+			message = branch.(map[string]any)
+		}
+	}
+	alternatives, ok := message["anyOf"].([]any)
+	if !ok || len(alternatives) != 2 {
+		t.Fatalf("peer message alternatives = %v, want two", message["anyOf"])
+	}
+	compile := func(keyword string, schema map[string]any) *jsonschema.Schema {
+		t.Helper()
+		raw, err := json.Marshal(schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		compiled, err := jsonschema.CompileString("https://manager.test/delegate_send/"+keyword+".json", string(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return compiled
+	}
+	either := compile("either", map[string]any{"anyOf": alternatives})
+	both := compile("both", map[string]any{"allOf": alternatives})
+	peer := func(fields map[string]any) map[string]any {
+		args := map[string]any{"to": "local:peer", "intent": "ask the peer"}
+		maps.Copy(args, fields)
+		return args
+	}
+	for name, args := range map[string]map[string]any{
+		"content":            peer(map[string]any{"content": "hello"}),
+		"retry":              peer(map[string]any{"retryMessageId": "m1"}),
+		"retry with content": peer(map[string]any{"retryMessageId": "m1", "content": "again"}),
+	} {
+		if err := either.Validate(args); err != nil {
+			t.Errorf("%s: a peer message with %s is rejected: %v", name, name, err)
+		}
+	}
+	for name, args := range map[string]map[string]any{
+		"content":            peer(map[string]any{"content": "hello"}),
+		"retry":              peer(map[string]any{"retryMessageId": "m1"}),
+		"retry with content": peer(map[string]any{"retryMessageId": "m1", "content": "again"}),
+		"nothing":            peer(nil),
+	} {
+		if err := both.Validate(args); err == nil {
+			t.Errorf("%s: satisfies both peer message alternatives", name)
+		}
+	}
+	if err := either.Validate(peer(nil)); err == nil {
+		t.Error("a peer message with neither content nor a retry ID is accepted")
 	}
 }
