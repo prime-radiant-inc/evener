@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision"
@@ -970,38 +971,6 @@ func TestProjectActivitySession_UnsupportedJobType(t *testing.T) {
 	}
 }
 
-func TestProjectActivityJob_NilRecord(t *testing.T) {
-	t.Parallel()
-	job := projectActivityJob(nil, "local:root")
-	if job.JobID != "" {
-		t.Fatalf("nil record job = %+v, want zero", job)
-	}
-}
-
-func TestProjectActivityJob_DescriptionFallback(t *testing.T) {
-	t.Parallel()
-	// Description falls back to Command, then Task.
-	exit := 1
-	rec := &jobstore.JobRecord{
-		JobID: "j1", Type: jobstore.JobShell, OwnerSessionID: "root",
-		Status: jobstore.StatusCompleted, Command: "make test",
-		StartedAt: time.Unix(100, 0).UTC(), ExitCode: &exit,
-	}
-	job := projectActivityJob(rec, "local:root")
-	if job.Description != "make test" {
-		t.Fatalf("description = %q, want command fallback", job.Description)
-	}
-	if job.ExitCode == nil || *job.ExitCode != 1 {
-		t.Fatalf("exit code = %v", job.ExitCode)
-	}
-	// Task fallback when no description or command.
-	rec2 := &jobstore.JobRecord{JobID: "j2", Task: "build", StartedAt: time.Unix(100, 0).UTC()}
-	job2 := projectActivityJob(rec2, "local:root")
-	if job2.Description != "build" {
-		t.Fatalf("description = %q, want task fallback", job2.Description)
-	}
-}
-
 func TestSnapshotPersistedRevision(t *testing.T) {
 	t.Parallel()
 	// nil snapshot returns 0.
@@ -1171,7 +1140,7 @@ func TestJobActivityTree_LiveRootChildContinuationSurvivesHistoricalEpochs(t *te
 	const childID = "childliveepoch"
 	descriptor := stableReadonlyDescriptor(s, delegateID)
 	descriptor.ChildSessionID = childID
-	descriptor.TranscriptRef = encodeRef("", childID)
+	descriptor.TranscriptRef = bucketref.RefFor("", childID)
 	started := time.Unix(10, 0).UTC()
 	finish := delegateFinishFromRun(delegateTerminalRunInputs{
 		result:                  "complete",
@@ -1246,7 +1215,7 @@ func TestJobActivityTree_LiveRootChildContinuationRejectedAfterTheChildIsRewritt
 	const childID = "childrewritten"
 	descriptor := stableReadonlyDescriptor(s, delegateID)
 	descriptor.ChildSessionID = childID
-	descriptor.TranscriptRef = encodeRef("", childID)
+	descriptor.TranscriptRef = bucketref.RefFor("", childID)
 	started := time.Unix(40, 0).UTC()
 	finish := delegateFinishFromRun(delegateTerminalRunInputs{
 		result:                  "complete",

@@ -73,12 +73,18 @@ func TestWatchCadencesDeriveNextFireFromTheClockFireNotAnyDelivery(t *testing.T)
 	chunk := []byte("ready\n")
 	jm.feedJobOutputWithProvenance(rec.JobID, chunk, int64(len(chunk)), nil)
 
-	jm.mu.Lock()
-	ring := cfg.accounting.DeliveryTimes()
-	interval := time.Duration(watch.MinProgressIntervalMS) * time.Millisecond
-	next, scheduled := cfg.clock.NextFire(cfg.createdAt, interval, cfg.oneShot, len(ring) > 0)
-	cadences := watchStatusInfoFromConfig(cfg).Cadence
+	snapshot, _ := jm.observeWatchByID(res.WatchID)
+	if snapshot == nil {
+		t.Fatalf("watch %s is not observable after its deliveries", res.WatchID)
+	}
+	if !jm.mu.TryLock() {
+		t.Fatal("observeWatchByID returned with jm.mu still held")
+	}
 	jm.mu.Unlock()
+	ring := snapshot.Accounting.DeliveryTimes()
+	interval := time.Duration(watch.MinProgressIntervalMS) * time.Millisecond
+	next, scheduled := snapshot.Clock.NextFire(snapshot.CreatedAt, interval, snapshot.OneShot, len(ring) > 0)
+	cadences := watchStatusInfo(snapshot).Cadence
 	// The scenario under test: the newest ring entry is the MATCH, not the tick.
 	if len(ring) < 2 || ring[len(ring)-1] != match.Format(time.RFC3339Nano) {
 		t.Fatalf("delivery ring = %v, want the output match at %v as the newest entry", ring, match)

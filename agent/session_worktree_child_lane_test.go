@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
@@ -35,7 +36,7 @@ func TestRestoreIdle_PersistedLaneSessionResumesWithWork(t *testing.T) {
 	saveColdRestorableChild(t, r.stateDir, base, childID, r.s.id, "child native lane", lane, 1)
 	descriptor := delegatestore.Descriptor{
 		ChildSessionID:    childID,
-		TranscriptRef:     encodeRef("", childID),
+		TranscriptRef:     bucketref.RefFor("", childID),
 		OwnerSessionID:    r.s.id,
 		VisibleSessionID:  r.s.id,
 		Task:              "child native lane",
@@ -206,7 +207,7 @@ func TestChildCreatedLaneCreatePauseRestorePreservesWork(t *testing.T) {
 	parent := newSession(t, withDir(sr.mainRoot), withConfig(parentCfg))
 	descriptor := delegatestore.Descriptor{
 		ChildSessionID:    meta.ID,
-		TranscriptRef:     encodeRef("", meta.ID),
+		TranscriptRef:     bucketref.RefFor("", meta.ID),
 		OwnerSessionID:    parent.id,
 		ResolvedProfileID: "openai",
 		ResolvedModel:     "gpt-5.2",

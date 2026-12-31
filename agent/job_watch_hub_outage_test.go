@@ -66,13 +66,13 @@ func TestManagerWatchSurvivesBindingOutageUntilConnectionRestores(t *testing.T) 
 		select {
 		case <-base.offlineReads:
 		case <-time.After(hubWatchTestHangGuard):
-			if !managerHubWatchPresent(jm, watchID) {
+			if !jm.hubWatchPresent(watchID) {
 				t.Fatal("binding outage ended the watch before the connection restored; a restored connection must retain the watch")
 			}
 			t.Fatal("state reads stopped failing while the binding was still offline")
 		}
 	}
-	if !managerHubWatchPresent(jm, watchID) {
+	if !jm.hubWatchPresent(watchID) {
 		t.Fatal("binding outage ended the watch before the connection restored; a restored connection must retain the watch")
 	}
 
@@ -147,7 +147,7 @@ func TestManagerWatchOutagePastBudgetEndsDurably(t *testing.T) {
 	base.mu.Unlock()
 	close(first)
 	awaitWithin(t, hubWatchTestHangGuard, "durable end after the outage outlasted the budget", func() { <-base.ended })
-	if managerHubWatchPresent(jm, watchID) {
+	if jm.hubWatchPresent(watchID) {
 		t.Fatal("outage past the budget left the watch armed")
 	}
 	if got := countWatchSends(t, jm, watchID, ref+"#interruption"); got != 0 {
@@ -233,7 +233,7 @@ func TestManagerWatchRetryableRebindFailuresExhaustTheOutageBudget(t *testing.T)
 	// against the budget; past it the episode must end durably, with the
 	// re-register notice as its one notice.
 	awaitWithin(t, hubWatchTestHangGuard, "durable end after retryable rebind failures outlasted the budget", func() { <-base.ended })
-	if managerHubWatchPresent(jm, watchID) {
+	if jm.hubWatchPresent(watchID) {
 		t.Fatal("retryable rebind failures past the budget left the watch armed")
 	}
 	if got := countWatchSends(t, jm, watchID, ref+"#interruption"); got != 0 {

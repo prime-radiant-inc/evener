@@ -15,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -291,6 +292,46 @@ func SetLaneClosePassBudget(d time.Duration) (restore func()) {
 			return
 		}
 	})
+}
+
+// jobManagerBinding carries a session's effects, clock and initial routing for
+// one prepublication attachment to a job manager. It is a value rather than
+// stored state: bindOwner copies each field once into the manager.
+type jobManagerBinding struct {
+	enqueue           func(delivery.JobNotification)
+	forward           func(jobstore.Event) error
+	parentDelegateID  string
+	consume           func(string)
+	holdWake          func() func()
+	notifySystem      func(receiverSessionID, message string) bool
+	watchAttention    func(receiverSessionID, attentionID, content string) bool
+	wake              func()
+	emit              func(events.EventKind, events.EventData, *provenance.Causal)
+	currentProvenance func() *provenance.Causal
+	clock             clock.Clock
+	watchTree         watch.Tree
+	admitMutation     func(category string) (func(), error)
+	emitWatchActivity func(ctx context.Context, receiver string) bool
+}
+
+func (jm *jobManager) bindOwner(binding jobManagerBinding) {
+	jm.enqueue = binding.enqueue
+	jm.forward = binding.forward
+	jm.parentDelegateID = binding.parentDelegateID
+	jm.consume = binding.consume
+	jm.holdWake = binding.holdWake
+	jm.notifySystem = binding.notifySystem
+	jm.watchAttention = binding.watchAttention
+	jm.wake = binding.wake
+	jm.emit = binding.emit
+	jm.currentProvenance = binding.currentProvenance
+	jm.clock = binding.clock
+	jm.now = binding.clock.Now
+	if binding.watchTree != nil {
+		jm.watchTree = binding.watchTree
+	}
+	jm.admitMutation = binding.admitMutation
+	jm.emitWatchActivity = binding.emitWatchActivity
 }
 
 func (jm *jobManager) bindDelegateParent(tree watch.Tree, delegateID string, begin job.ShellAdmission, forward func(jobstore.Event) error, parent *job.StableParent) {
@@ -606,7 +647,7 @@ func newJobManagerWithStoreOpen(stateDir, sessionID string, enqueue func(deliver
 }
 
 func newJobManagerWithRestore(stateDir, sessionID string, enqueue func(delivery.JobNotification), openStore jobStoreOpener, createOutput outputStoreOpener, restorePending, clearWatches func(*jobManager) error) (*jobManager, error) {
-	dir := jobsDir(stateDir, sessionID)
+	dir := schema.SessionWorkDir(stateDir, sessionID)
 	if err := fsatomic.MkdirAll(filepath.Join(dir, "jobs"), 0o755); err != nil {
 		return nil, err
 	}
@@ -617,7 +658,7 @@ func newJobManagerWithRestore(stateDir, sessionID string, enqueue func(delivery.
 	jm := &jobManager{
 		dir:           dir,
 		sessionID:     sessionID,
-		transcriptRef: encodeRef("", sessionID),
+		transcriptRef: bucketref.RefFor("", sessionID),
 		store:         store,
 		running:       make(map[string]*runningJob),
 		watches:       make(map[watchKey]*watchConfig),
@@ -1174,6 +1215,37 @@ func (jm *jobManager) recordForRead(jobID string) (run *runningJob, rec *jobstor
 	return nil, rec, err
 }
 
+// findJobRecord resolves one job's current record: the live snapshot while the
+// job is still running, else the store's folded record.
+func (jm *jobManager) findJobRecord(jobID string) (*jobstore.JobRecord, error) {
+	rec, err := jm.store.LoadJob(jobID)
+	if err != nil {
+		return nil, err
+	}
+	// Read after the store: a live job's start is already durable, so a job the
+	// store knows cannot be missed for having started in between.
+	if live := jm.liveJobRecords()[jobID]; live != nil {
+		return live, nil
+	}
+	if rec == nil {
+		return nil, jobview.NotFound(jobID)
+	}
+	return rec, nil
+}
+
+// flushLiveJobOutput flushes the output store of one job this manager is still
+// running, if it has one. The run is captured under jm.mu and flushed after the
+// lock is released.
+func (jm *jobManager) flushLiveJobOutput(jobID string) error {
+	jm.mu.Lock()
+	run := jm.running[jobID]
+	jm.mu.Unlock()
+	if run == nil || run.output == nil {
+		return nil
+	}
+	return run.output.Flush()
+}
+
 func (jm *jobManager) appendJobOutput(jobID string, output *jobstore.OutputStore, b []byte) (int, error) {
 	return jm.appendJobOutputWithProvenance(jobID, output, b, nil)
 }
@@ -1245,7 +1317,7 @@ func (jm *jobManager) reconcileLostJobsWithLoad(loadJobs func() (map[string]*job
 		// process group survived it, adopted by init: reap it before recording
 		// the loss, so the job does not outlive its session (#4843). The reap
 		// re-verifies the group's start time, so a recycled pgid stays safe.
-		reapBackgroundProcessGroup(rec)
+		job.ReapBackgroundProcessGroup(rec)
 		// A retired delegate's output belongs to the runtime that wrote it and is
 		// never read, so its unreadable artifacts cannot stop the restore.
 		if string(rec.Type) != delegateResourceType {
@@ -1368,6 +1440,38 @@ func (jm *jobManager) runningJobIDs() []string {
 	return ids
 }
 
+// jobDone returns the completion channel of jobID's running job. The channel
+// is captured under jm.mu so a later finish or abandonment cannot replace the
+// handle before the caller waits on it.
+func (jm *jobManager) jobDone(jobID string) (<-chan struct{}, bool) {
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	run := jm.running[jobID]
+	if run == nil {
+		return nil, false
+	}
+	return run.done, true
+}
+
+// waitForJobDone waits up to timeout for jobID's captured completion channel.
+// A job with no running run has already completed.
+func (jm *jobManager) waitForJobDone(ctx context.Context, jobID string, timeout time.Duration) bool {
+	done, ok := jm.jobDone(jobID)
+	if !ok {
+		return true
+	}
+	timer := jm.clock.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C():
+		return false
+	case <-ctx.Done():
+		return false
+	}
+}
+
 // jobStopReceipt is the exact process-local completion boundary for the run
 // observed by stopWithReceipt. It is captured while jm.mu still protects that
 // run, before its signal callback can begin asynchronous termination.
@@ -1411,8 +1515,13 @@ func (jm *jobManager) stopRunningJobLocked(jobID string, run *runningJob) (*jobs
 
 // stopRunningWithReceipts captures every durably-started run and accepts its
 // stop while one jm.mu critical section excludes finalization and abandonment.
-// Signal callbacks run only after the lock is released.
+// Signal callbacks and the after-capture hook run only after the lock is
+// released, signals first and the hook even when stopping a run reported an
+// error.
 func (jm *jobManager) stopRunningWithReceipts() ([]*jobstore.JobRecord, []jobStopReceipt, error) {
+	if jm == nil || jm.store == nil {
+		return nil, nil, nil
+	}
 	jm.mu.Lock()
 	var stopped []*jobstore.JobRecord
 	var receipts []jobStopReceipt
@@ -1440,6 +1549,9 @@ func (jm *jobManager) stopRunningWithReceipts() ([]*jobstore.JobRecord, []jobSto
 	jm.mu.Unlock()
 	for _, signal := range signals {
 		signal()
+	}
+	if jm.stopReceiptsAfterCapture != nil {
+		jm.stopReceiptsAfterCapture()
 	}
 	return stopped, receipts, stopErr
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/worktree"
@@ -480,7 +481,7 @@ func (r *wtRepo) seedStableIsolationLaneOpts(t *testing.T, branch string) (deleg
 	}
 	descriptor := delegatestore.Descriptor{
 		ChildSessionID:   "child-" + delegateID,
-		TranscriptRef:    encodeRef("", "child-"+delegateID),
+		TranscriptRef:    bucketref.RefFor("", "child-"+delegateID),
 		OwnerSessionID:   r.s.id,
 		VisibleSessionID: r.s.id,
 		Task:             "stable worktree fixture",

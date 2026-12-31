@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/activityquery"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/foldcache"
@@ -408,7 +409,7 @@ func loadHistoricalActivityBase(stateDir, sessionID string, required bool, cache
 	}
 	return activityLoadedBase{snapshot: activitySessionSnapshot{
 		SessionID:          sessionID,
-		Ref:                encodeRef("", sessionID),
+		Ref:                bucketref.RefFor("", sessionID),
 		Label:              activityLabelFromMeta(sessionID, meta, metaErr),
 		RootID:             rootID,
 		Revision:           activityRevisionFromMeta(meta),

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
@@ -93,7 +94,7 @@ func TestRestoreIdleFailureOnASharedEnvKeepsTheParentTempContainer(t *testing.T)
 	childConfig.AgentName = "subagent"
 	childDescriptor := delegatestore.Descriptor{
 		ChildSessionID:    childID,
-		TranscriptRef:     encodeRef("", childID),
+		TranscriptRef:     bucketref.RefFor("", childID),
 		OwnerSessionID:    meta.ID,
 		VisibleSessionID:  meta.ID,
 		Task:              "own the grandchild's restore",
@@ -153,7 +154,7 @@ func TestRestoreIdleFailureOnASharedEnvKeepsTheParentTempContainer(t *testing.T)
 	grandchildConfig.AgentName = "subagent"
 	grandchildDescriptor := delegatestore.Descriptor{
 		ChildSessionID:    grandchildID,
-		TranscriptRef:     encodeRef("", grandchildID),
+		TranscriptRef:     bucketref.RefFor("", grandchildID),
 		OwnerSessionID:    childID,
 		VisibleSessionID:  childID,
 		Task:              "fail construction on the shared environment",

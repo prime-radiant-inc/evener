@@ -127,7 +127,45 @@ func readStrictChildTranscriptWithOptions(path, root, expectedSessionID string, 
 	return data, nil
 }
 
+// ScanTranscript streams a semantic transcript-v2 JSONL file one entry at a
+// time without retaining all entries in memory. It enforces the same
+// confinement, format, corrupt-line, and torn-tail rules as ReadTranscript.
+// visit receives each entry's 0-based entry ordinal (header excluded).
+func ScanTranscript(ctx context.Context, path, root string, visit func(ordinal uint64, entry transcript.Entry) error) (transcript.Header, int, error) {
+	var wrapped func(line []byte, entry transcript.Entry) error
+	if visit != nil {
+		var ordinal uint64
+		wrapped = func(_ []byte, entry transcript.Entry) error {
+			err := visit(ordinal, entry)
+			ordinal++
+			return err
+		}
+	}
+	data, err := scanSemanticTranscript(ctx, path, root, transcript.DefaultMaxLineBytes, nil, wrapped)
+	return data.Header, data.Skipped, err
+}
+
 func readSemanticTranscript(ctx context.Context, path string, root string, maxLineBytes int, retainEntries, retainEntryLines bool, corruptSentinel error) (Data, error) {
+	var entries []transcript.Entry
+	var entryLines [][]byte
+	data, err := scanSemanticTranscript(ctx, path, root, maxLineBytes, corruptSentinel, func(line []byte, entry transcript.Entry) error {
+		if retainEntries {
+			entries = append(entries, entry)
+		}
+		if retainEntryLines {
+			entryLines = append(entryLines, line)
+		}
+		return nil
+	})
+	if err != nil {
+		return Data{}, err
+	}
+	data.Entries = entries
+	data.EntryLines = entryLines
+	return data, nil
+}
+
+func scanSemanticTranscript(ctx context.Context, path string, root string, maxLineBytes int, corruptSentinel error, visit func(line []byte, entry transcript.Entry) error) (Data, error) {
 	f, err := OpenTranscriptFile(path, root)
 	if err != nil {
 		// The storage probe rejects missing or malformed prefixes. A valid
@@ -140,15 +178,7 @@ func readSemanticTranscript(ctx context.Context, path string, root string, maxLi
 	defer func() { _ = f.Close() }()
 
 	var data Data
-	result, err := transcript.Scan(ctx, f, maxLineBytes, func(line []byte, entry transcript.Entry) error {
-		if retainEntries {
-			data.Entries = append(data.Entries, entry)
-		}
-		if retainEntryLines {
-			data.EntryLines = append(data.EntryLines, line)
-		}
-		return nil
-	})
+	result, err := transcript.Scan(ctx, f, maxLineBytes, visit)
 	if err != nil {
 		// A file in another format is not corrupt: callers tell the two apart.
 		// A file with no header at all is corrupt.

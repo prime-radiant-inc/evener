@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -24,7 +25,7 @@ func requireSessionActivityInvalidation(t *testing.T, stream <-chan events.Sessi
 		select {
 		case event := <-stream:
 			if payload, ok := event.Data.(events.SessionActivityChangedData); ok && payload.ThreadID == target && payload.SessionID == owner && slices.Contains(payload.Resources, resource) {
-				if payload.Ref != encodeRef("", target) || event.SessionID == "" {
+				if payload.Ref != bucketref.RefFor("", target) || event.SessionID == "" {
 					t.Fatalf("invalid bridge routing: %+v", event)
 				}
 				return

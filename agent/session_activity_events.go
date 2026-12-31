@@ -6,6 +6,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/activityquery"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
 )
@@ -89,7 +90,7 @@ func (s *Session) publishSessionActivityChangedContext(ctx context.Context, owne
 	sessionActivityIndexes.Unlock()
 	delivered := true
 	for _, target := range targets {
-		if !s.sendActivityInvalidation(ctx, events.SessionActivityChangedData{ThreadID: target, Ref: encodeRef("", target), SessionID: owner, Resources: []appwire.SessionActivityResource{appwire.SessionActivityResourceSummary, resource}}) {
+		if !s.sendActivityInvalidation(ctx, events.SessionActivityChangedData{ThreadID: target, Ref: bucketref.RefFor("", target), SessionID: owner, Resources: []appwire.SessionActivityResource{appwire.SessionActivityResourceSummary, resource}}) {
 			delivered = false
 		}
 	}
@@ -185,13 +186,7 @@ func (s *Session) publishReleasedWatchActivity(released ...*Session) {
 		if runtime == nil || runtime.jobManager == nil {
 			continue
 		}
-		jm := runtime.jobManager
-		jm.mu.Lock()
-		for _, cfg := range jm.watches {
-			jm.noteWatchActivity(cfg.receiverSessionID)
-		}
-		jm.mu.Unlock()
-		maps.Copy(receivers, jm.takeWatchActivity())
+		maps.Copy(receivers, runtime.jobManager.claimReleasedWatchReceivers())
 	}
 	for receiver := range receivers {
 		s.emitSessionActivityChanged(receiver, appwire.SessionActivityResourceWatches)

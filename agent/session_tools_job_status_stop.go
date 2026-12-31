@@ -11,7 +11,6 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
@@ -35,7 +34,7 @@ func jobStatusTool(s *Session, args map[string]any, maxChars int) (any, error) {
 	if string(rec.Type) == delegateResourceType {
 		return "", fmt.Errorf("legacy_delegate_activation: %s is a retired delegate activation alias; use its stable delegate_id", target)
 	}
-	if live, liveErr := findJobRecord(jm, target); liveErr == nil {
+	if live, liveErr := jm.findJobRecord(target); liveErr == nil {
 		rec = live
 	}
 	out := projectJobStatus(jm.now(), rec)
@@ -163,7 +162,7 @@ func jobStopTool(ctx context.Context, s *Session, args map[string]any, maxChars 
 		return "", errors.Join(childStopErr, err)
 	}
 	if maxWaitMS > 0 {
-		done := waitForJobDone(ctx, targetJM, target, clampJobBlockTimeout(maxWaitMS))
+		done := targetJM.waitForJobDone(ctx, target, clampJobBlockTimeout(maxWaitMS))
 		if _, latest, err := s.nestedOrLocalJobManager(target); err == nil {
 			rec = latest
 		}
@@ -512,49 +511,6 @@ func classifyStopOutcome(previous jobstore.Status, rec *jobstore.JobRecord) stri
 		return "cancelled_by_request"
 	}
 	return "completed_during_stop"
-}
-
-func findJobRecord(jm *jobManager, jobID string) (*jobstore.JobRecord, error) {
-	rec, err := jm.store.LoadJob(jobID)
-	if err != nil {
-		return nil, err
-	}
-	// Read after the store: a live job's start is already durable, so a job the
-	// store knows cannot be missed for having started in between.
-	if live := jm.liveJobRecords()[jobID]; live != nil {
-		return live, nil
-	}
-	if rec == nil {
-		return nil, jobview.NotFound(jobID)
-	}
-	return rec, nil
-}
-
-func waitForJobDone(ctx context.Context, jm *jobManager, jobID string, timeout time.Duration) bool {
-	done, ok := jobDone(jm, jobID)
-	if !ok {
-		return true
-	}
-	timer := jm.clock.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case <-done:
-		return true
-	case <-timer.C():
-		return false
-	case <-ctx.Done():
-		return false
-	}
-}
-
-func jobDone(jm *jobManager, jobID string) (<-chan struct{}, bool) {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	run := jm.running[jobID]
-	if run == nil {
-		return nil, false
-	}
-	return run.done, true
 }
 
 //go:fix inline

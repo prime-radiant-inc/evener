@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/provenance"
@@ -161,7 +162,7 @@ func (c *delegateTreeController) ReserveCreate(actor delegateActor, descriptor d
 	descriptor.ParentDelegateID = parentID
 	descriptor.OwnerSessionID = c.rootSessionID
 	descriptor.ChildSessionID = childSessionID
-	descriptor.TranscriptRef = encodeRef("", childSessionID)
+	descriptor.TranscriptRef = bucketref.RefFor("", childSessionID)
 	worktreePath := ""
 	if descriptor.Isolation == "worktree" {
 		worktreeRoot := strings.TrimSpace(descriptor.WorkingDir)

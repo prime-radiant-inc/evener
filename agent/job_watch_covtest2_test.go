@@ -562,7 +562,7 @@ func TestCovWaitForJobDone(t *testing.T) {
 	jm := newTestJM(t)
 
 	// Job not in running — returns true immediately (already done).
-	if !waitForJobDone(context.Background(), jm, "job_nonexistent", time.Second) {
+	if !jm.waitForJobDone(context.Background(), "job_nonexistent", time.Second) {
 		t.Fatal("non-existent job should return true (already done)")
 	}
 
@@ -576,7 +576,7 @@ func TestCovWaitForJobDone(t *testing.T) {
 	jm.clock = waitStartedClock{Clock: jm.clock, started: started}
 	result := make(chan bool, 1)
 	go func() {
-		result <- waitForJobDone(context.Background(), jm, jobID, 5*time.Second)
+		result <- jm.waitForJobDone(context.Background(), jobID, 5*time.Second)
 	}()
 	<-started
 	select {
@@ -612,7 +612,7 @@ func TestCovWaitForJobDone_ContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // cancel immediately
 	// With a canceled context, waitForJobDone should return false (context done).
-	if waitForJobDone(ctx, jm, rec.JobID, 5*time.Second) {
+	if jm.waitForJobDone(ctx, rec.JobID, 5*time.Second) {
 		// The done channel may or may not have closed depending on timing,
 		// but with a canceled context it should return false.
 		// If the job finalized first, true is also acceptable — but it shouldn't.

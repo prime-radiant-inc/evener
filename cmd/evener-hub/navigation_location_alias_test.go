@@ -391,6 +391,158 @@ func TestNavigationLocationAliasRevisionSurvivesMemoryOverflow(t *testing.T) {
 	}
 }
 
+func TestNavigationAbsentTombstonesClearDepsAndPreserveMonotonicRevision(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	total := maxNavigationAbsentLocations + 5
+	rows := make([]hubcore.TreeNode, total)
+	ids := make([]string, total)
+	for i := range total {
+		ids[i] = fmt.Sprintf("01EPHEMERAL%015d", i)
+		rows[i] = aliasNode(ids[i], "initial", now)
+	}
+	service, source := aliasService(t, nil, rows...)
+	aliasRefresh(t, service)
+
+	// Record the present revision for the location that will be evicted first.
+	firstID := ids[0]
+	before := aliasRead(t, service, firstID, nil)
+	if before.Status != "ok" {
+		t.Fatalf("initial read = %+v, want ok", before)
+	}
+
+	// Remove all ephemeral rows and add one survivor so the project stays present.
+	survivor := aliasNode(aliasOtherID, "survivor", now)
+	aliasSetRows(source, survivor)
+	mutation := aliasRefresh(t, service)
+
+	// Project invalidation target must still have been emitted on the removal refresh.
+	sawProjectTarget := false
+	for _, target := range mutation.Targets {
+		if target.Kind == appwire.NavigationTargetProject && target.ProjectKey == "p1" {
+			sawProjectTarget = true
+			break
+		}
+	}
+	if !sawProjectTarget {
+		t.Fatalf("removal refresh targets = %+v, want project p1 target", mutation.Targets)
+	}
+
+	service.mu.Lock()
+	absentLocations := 0
+	maxEvictedFloor := service.absentLocationFloor
+	for key, state := range service.resources {
+		if !state.Present && state.Dependencies != nil {
+			t.Fatalf("absent resource %+v retained %d dependencies", key, len(state.Dependencies))
+		}
+		if !state.Present && key.Kind == navigationResourceLocation {
+			absentLocations++
+		}
+	}
+	_, stillPresent := service.resources[navigationResourceKey{Kind: navigationResourceLocation, ID: "local:" + firstID}]
+	service.mu.Unlock()
+
+	if absentLocations != maxNavigationAbsentLocations {
+		t.Fatalf("absentLocations=%d, want cap %d", absentLocations, maxNavigationAbsentLocations)
+	}
+	if stillPresent {
+		t.Fatalf("expected %s tombstone to be pruned past cap", firstID)
+	}
+	if maxEvictedFloor <= before.Revision {
+		t.Fatalf("absentLocationFloor=%d, want > pre-removal revision %d", maxEvictedFloor, before.Revision)
+	}
+
+	// Reading the evicted location while absent stays strictly monotonic.
+	gone := aliasRead(t, service, firstID, aliasBase(before))
+	if gone.Status != "gone" || gone.Revision <= before.Revision {
+		t.Fatalf("gone after tombstone prune = %+v, want revision > %d", gone, before.Revision)
+	}
+
+	// Reappearing the evicted location advances strictly past the gone revision.
+	aliasSetRows(source, survivor, aliasNode(firstID, "returned", now))
+	aliasRefresh(t, service)
+	returned := aliasRead(t, service, firstID, aliasBase(gone))
+	if returned.Status != "ok" || returned.Revision <= gone.Revision {
+		t.Fatalf("reappeared after tombstone prune = %+v, want revision > %d", returned, gone.Revision)
+	}
+}
+
+func TestNavigationLocationAliasAdvancesUnderFloorWhenRootChanges(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	total := maxNavigationAbsentLocations + 5
+	rows := make([]hubcore.TreeNode, total)
+	prunedID := fmt.Sprintf("01FLOOREPHEM%014d", 0)
+	for i := range total {
+		rows[i] = aliasNode(fmt.Sprintf("01FLOOREPHEM%014d", i), "initial", now)
+	}
+	parents := aliasParents{aliasSubID: aliasRootID}
+	service, source := aliasService(t, parents, rows...)
+	aliasRefresh(t, service)
+
+	// Remove all ephemeral rows and introduce a fresh root at revision 1 while
+	// absentLocationFloor has been raised above 1 by tombstone compaction.
+	aliasSetRows(source, aliasNode(aliasRootID, "v1", now))
+	aliasRefresh(t, service)
+
+	service.mu.Lock()
+	floor := service.absentLocationFloor
+	aliasFloorBefore := service.aliasServedFloor
+	rootRev := service.resources[navigationResourceKey{Kind: navigationResourceLocation, ID: "local:" + aliasRootID}].Revision
+	service.mu.Unlock()
+	if floor < rootRev {
+		t.Fatalf("precondition failed: absentLocationFloor=%d, want >= rootRev=%d", floor, rootRev)
+	}
+	if aliasFloorBefore != 0 {
+		t.Fatalf("tombstone compaction bumped aliasServedFloor=%d, want 0", aliasFloorBefore)
+	}
+
+	first := aliasRead(t, service, aliasSubID, nil)
+	if first.Status != "ok" || first.Revision <= floor {
+		t.Fatalf("first alias read = %+v, want ok with revision > floor %d", first, floor)
+	}
+
+	// Reading >maxNavigationAliasServed pruned/unknown location IDs must not
+	// populate aliasServed, raise aliasServedFloor, or break not_modified.
+	for i := range maxNavigationAliasServed + 5 {
+		gone := aliasRead(t, service, fmt.Sprintf("01UNKNOWN%017d", i), nil)
+		if gone.Status != "gone" || gone.Revision != floor {
+			t.Fatalf("unknown read %d = %+v, want gone at absentLocationFloor %d", i, gone, floor)
+		}
+	}
+	service.mu.Lock()
+	servedLen := len(service.aliasServed)
+	aliasFloorAfter := service.aliasServedFloor
+	service.mu.Unlock()
+	if servedLen != 1 {
+		t.Fatalf("aliasServed grew to %d entries on unknown/pruned reads, want 1", servedLen)
+	}
+	if aliasFloorAfter != 0 {
+		t.Fatalf("unknown/pruned reads bumped aliasServedFloor=%d, want 0", aliasFloorAfter)
+	}
+
+	// Unchanged root remains not_modified even after unknown/pruned reads.
+	unchanged := aliasRead(t, service, aliasSubID, aliasBase(first))
+	if unchanged.Status != "not_modified" || unchanged.Revision != first.Revision {
+		t.Fatalf("unchanged alias read = %+v, want not_modified at %d", unchanged, first.Revision)
+	}
+
+	// Updating the root (still below absentLocationFloor) must advance the alias
+	// revision instead of returning not_modified.
+	aliasSetRows(source, aliasNode(aliasRootID, "v2", now))
+	aliasRefresh(t, service)
+	updated := aliasRead(t, service, aliasSubID, aliasBase(first))
+	if updated.Status != "ok" || updated.Revision <= first.Revision {
+		t.Fatalf("updated alias read = %+v, want ok with revision > %d", updated, first.Revision)
+	}
+
+	// Reappearing a pruned location starts strictly above absentLocationFloor.
+	aliasSetRows(source, aliasNode(aliasRootID, "v2", now), aliasNode(prunedID, "returned", now))
+	aliasRefresh(t, service)
+	reappeared := aliasRead(t, service, prunedID, nil)
+	if reappeared.Status != "ok" || reappeared.Revision <= floor {
+		t.Fatalf("reappeared pruned location = %+v, want ok with revision > %d", reappeared, floor)
+	}
+}
+
 func TestNavigationLocationCurrentSessionUsesStableWorkspaceRow(t *testing.T) {
 	for _, crashed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("crashed=%t", crashed), func(t *testing.T) {

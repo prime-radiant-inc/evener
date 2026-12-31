@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/internal/testwait"
@@ -26,7 +27,7 @@ func seedNestedIdleDelegate(t *testing.T, c *delegateTreeController, id, parentI
 		DelegateID: id,
 		Created: &delegatestore.DelegateCreated{Descriptor: delegatestore.Descriptor{
 			ChildSessionID:   "child-" + id,
-			TranscriptRef:    encodeRef("", "child-"+id),
+			TranscriptRef:    bucketref.RefFor("", "child-"+id),
 			ParentDelegateID: parentID,
 			OwnerSessionID:   c.rootSessionID,
 			Task:             "nested delegate fixture",
@@ -574,7 +575,7 @@ func TestDelegateLaneHandoffDisposesNestedLaneUnderParentFence(t *testing.T) {
 			DelegateID: nestedID,
 			Created: &delegatestore.DelegateCreated{Descriptor: delegatestore.Descriptor{
 				ChildSessionID:   "child-" + nestedID,
-				TranscriptRef:    encodeRef("", "child-"+nestedID),
+				TranscriptRef:    bucketref.RefFor("", "child-"+nestedID),
 				ParentDelegateID: parentID,
 				OwnerSessionID:   r.s.id,
 				VisibleSessionID: r.s.id,

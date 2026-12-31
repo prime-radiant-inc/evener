@@ -670,13 +670,13 @@ func TestHubRosterWatchStreamEndReboundDeliversNoInterruptionNotice(t *testing.T
 		select {
 		case <-base.offlineReads:
 		case <-time.After(hubWatchTestHangGuard):
-			if !managerHubWatchPresent(jm, watchID) {
+			if !jm.hubWatchPresent(watchID) {
 				t.Fatal("stream-end blip ended the roster watch before the binding restored")
 			}
 			t.Fatal("state reads stopped failing while the binding was still offline")
 		}
 	}
-	if !managerHubWatchPresent(jm, watchID) {
+	if !jm.hubWatchPresent(watchID) {
 		t.Fatal("stream-end blip ended the roster watch before the binding restored")
 	}
 

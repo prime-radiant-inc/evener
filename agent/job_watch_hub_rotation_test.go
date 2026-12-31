@@ -135,7 +135,7 @@ func TestManagerWatchTruncatedHistoryEndsObservation(t *testing.T) {
 
 	stream <- truncated
 	awaitWithin(t, hubWatchTestHangGuard, "durable end on truncated history", func() { <-base.ended })
-	if managerHubWatchPresent(jm, watchID) {
+	if jm.hubWatchPresent(watchID) {
 		t.Fatal("truncated history left the watch armed")
 	}
 	if got := countWatchSends(t, jm, watchID, ref+"#ended"); got != 1 {

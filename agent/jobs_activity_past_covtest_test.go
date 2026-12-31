@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -29,7 +30,7 @@ func TestValidateActivityRootRef_BadRef(t *testing.T) {
 // TestValidateActivityRootRef_ProjectBoundary covers the projectID != "" path.
 func TestValidateActivityRootRef_ProjectBoundary(t *testing.T) {
 	t.Parallel()
-	ref := encodeRef("projX", "sess")
+	ref := "proj:projX:sess"
 	err := validateActivityRootRef(ref, "sess")
 	if err == nil {
 		t.Fatal("expected error for project boundary crossing")
@@ -40,7 +41,7 @@ func TestValidateActivityRootRef_ProjectBoundary(t *testing.T) {
 // path.
 func TestValidateActivityRootRef_SessionMismatch(t *testing.T) {
 	t.Parallel()
-	ref := encodeRef("", "other")
+	ref := bucketref.RefFor("", "other")
 	err := validateActivityRootRef(ref, "sess")
 	if err == nil {
 		t.Fatal("expected error for session mismatch")
@@ -50,7 +51,7 @@ func TestValidateActivityRootRef_SessionMismatch(t *testing.T) {
 // TestValidateActivityRootRef_OK covers the happy path.
 func TestValidateActivityRootRef_OK(t *testing.T) {
 	t.Parallel()
-	ref := encodeRef("", "sess")
+	ref := bucketref.RefFor("", "sess")
 	if err := validateActivityRootRef(ref, "sess"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -513,7 +514,7 @@ func TestLoadHistoricalStableActivityWithAttention_AttentionTranscriptError(t *t
 	}
 	// Create a delegate with a bad transcript ref.
 	desc := pastStableDescriptor(rootID, childID, "bad ref")
-	desc.TranscriptRef = encodeRef("projX", "sessionY")
+	desc.TranscriptRef = "proj:projX:sessionY"
 	_, _, err = store.AppendBatch(state, []delegatestore.Event{
 		{
 			Kind:       delegatestore.EventDelegateCreated,

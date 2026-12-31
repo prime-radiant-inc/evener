@@ -445,7 +445,7 @@ func TestRemoteHubFromRemoteThreadNestedRefRefused(t *testing.T) {
 
 // A remote thread's diagnostics carry nested transcript refs of its own.
 // Delegate refs are session refs in the remote hub's own "local:" namespace
-// (agent/delegate_tree_start.go stamps encodeRef("", childSessionID)), so an
+// (agent/delegate_tree_start.go stamps bucketref.RefFor("", childSessionID)), so an
 // untranslated one makes a client read the controller's local session — or fail —
 // instead of the remote child. A delegate's ChildRef names the same child
 // session, so it rides the same translation. Refs in other namespaces are not

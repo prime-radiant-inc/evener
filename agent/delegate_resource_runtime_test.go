@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
@@ -2433,7 +2434,7 @@ func newColdDelegateFixtureConfiguredInState(t *testing.T, sharedOwner, stateDir
 	}
 	descriptor := delegatestore.Descriptor{
 		ChildSessionID:                childID,
-		TranscriptRef:                 encodeRef("", childID),
+		TranscriptRef:                 bucketref.RefFor("", childID),
 		OwnerSessionID:                meta.ID,
 		VisibleSessionID:              meta.ID,
 		Task:                          "resume from committed descriptor",

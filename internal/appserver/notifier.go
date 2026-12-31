@@ -17,6 +17,7 @@ type Notifier struct {
 	nextSeq uint64
 	limit   int
 	history []SequencedNotification
+	head    int
 }
 
 func NewNotifier(limit int) *Notifier {
@@ -41,9 +42,19 @@ func (n *Notifier) Record(threadID, method string, params any) SequencedNotifica
 		ThreadID:     threadID,
 		Notification: *msg.Notification,
 	}
-	n.history = append(n.history, record)
-	if len(n.history) > n.limit {
-		n.history = n.history[len(n.history)-n.limit:]
+	if len(n.history) < n.limit {
+		if len(n.history) == cap(n.history) {
+			nextCap := min(max(1, cap(n.history)*2), n.limit)
+			grown := make([]SequencedNotification, len(n.history), nextCap)
+			copy(grown, n.history)
+			n.history = grown
+		}
+		n.history = append(n.history, record)
+	} else {
+		// Overwriting the oldest ring slot immediately drops references to the
+		// evicted notification payload while keeping capacity bounded at limit.
+		n.history[n.head] = record
+		n.head = (n.head + 1) % n.limit
 	}
 	return record
 }
@@ -58,7 +69,8 @@ func (n *Notifier) ReplayAfter(cursor uint64, threadID string) []SequencedNotifi
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 	out := make([]SequencedNotification, 0, len(n.history))
-	for _, record := range n.history {
+	for i := range len(n.history) {
+		record := n.history[(n.head+i)%len(n.history)]
 		if record.Seq <= cursor {
 			continue
 		}

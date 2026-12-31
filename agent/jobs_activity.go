@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/activitybound"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/supervision"
@@ -665,20 +666,8 @@ func loadActivityBase(loc activitySessionLocator, required bool, cache *historic
 	return loadHistoricalActivityBase(loc.stateDir, loc.sessionID, required, cache)
 }
 
-// loadLiveActivityBase reads a live session's own job list from its journal.
-//
-// The list is folded incrementally through the job manager's jobview.LiveFold, so
-// serving a page costs the events appended since the previous read rather than
-// the whole journal: a live session folds its complete history once and extends
-// that fold by each later append, at any history length. It never calls
-// jobstore.Store's Load, which allocates a private copy of every record per
-// call — an O(history) cost on a path every activity request takes.
-//
-// The fold reads no further than the store's committed length, so an append
-// still in flight, and one whose fsync then rolls it back, cannot enter the page
-// or the positions that page counted. ctx is the request's: a canceled request
-// stops waiting, and the scan itself stops once its last waiter is gone, so
-// abandoning a cold read does not still pay for it.
+// loadLiveActivityBase reads a live session's own jobs, delegates, usage and
+// direct children.
 func loadLiveActivityBase(ctx context.Context, s *Session) (activityLoadedBase, error) {
 	if s == nil {
 		return activityLoadedBase{}, errors.New("session unavailable")
@@ -688,7 +677,7 @@ func loadLiveActivityBase(ctx context.Context, s *Session) (activityLoadedBase, 
 	}
 	snapshot := activitySessionSnapshot{
 		SessionID: s.ID(),
-		Ref:       encodeRef("", s.ID()),
+		Ref:       bucketref.RefFor("", s.ID()),
 		Label:     liveActivitySessionLabel(s),
 		RootID:    s.jobActivityClock.RootID(s.ID()),
 		Revision:  s.jobActivityClock.Revision(),
@@ -702,48 +691,11 @@ func loadLiveActivityBase(ctx context.Context, s *Session) (activityLoadedBase, 
 		}
 	}
 	snapshot.Usage = appwire.EvenerUsageFromLLM(s.CumulativeUsageSnapshot())
-	jm, err := sessionJobManager(s)
-	if err == nil && jm != nil && jm.store != nil {
-		// The live records are sampled FIRST and the committed boundary
-		// second. A job enters the map only once its start event committed, so
-		// reading the map first puts every job it holds at or before a
-		// boundary read afterwards — and the fold below covers it. Sampled the
-		// other way, a job committing between the two calls is live but absent
-		// from the fold, and the overlay drops the row instead of overlaying
-		// one.
-		live := jm.liveJobRecords()
-		committed, err := jm.store.CommittedJournal(ctx)
+	if jm, err := sessionJobManager(s); err == nil {
+		snapshot.Jobs, snapshot.JobsEpoch, err = jm.liveActivityJobs(ctx, scanJobJournal)
 		if err != nil {
 			return activityLoadedBase{}, err
 		}
-		// The boundary read takes the context it is called with, not this
-		// request's captured one: records calls it with this caller's ctx for
-		// this caller's own retries, and run calls it with the shared scan's ctx
-		// for prepublication validation, which outlives a caller that leaves
-		// while another still waits.
-		folded, err := jm.liveActivityFold.Records(ctx, committed.Path, committed, func(readCtx context.Context) (jobstore.CommittedJournalState, error) {
-			return jm.store.CommittedJournal(readCtx)
-		}, scanJobJournal)
-		if err != nil {
-			return activityLoadedBase{}, err
-		}
-		// A rebuild may have removed the start record of a job that is still
-		// running. Live records for those jobs have no durable row to overlay, so
-		// the list would drop them and the page would report a running job as
-		// gone. Only a fold descended from a rebuild needs that second chance; an
-		// ordinary append removes nothing, and a stray live row there would have
-		// no place in the order. The which-are-stranded answer is memoized on the
-		// fold per publication, so an unchanged refresh costs the live set rather
-		// than the history.
-		snapshot.Jobs = jm.liveActivityFold.OverlayLive(folded, live)
-		// A rebuild of this fold is the one thing that renumbers the list a page
-		// counts positions in: truncating the journal drops rows and shifts the
-		// rest toward the front. Carrying the fold's epoch into the snapshot puts
-		// that fact in every continuation minted over it, so a resume minted
-		// before the truncation fails the same epoch check a historical session
-		// uses instead of applying its index to a list that moved. An ordinary
-		// append leaves the epoch alone and so leaves paging alone.
-		snapshot.JobsEpoch = folded.Epoch
 	}
 	children := make(map[string]*subagent)
 	if s.subagents != nil {
@@ -755,6 +707,66 @@ func loadLiveActivityBase(ctx context.Context, s *Session) (activityLoadedBase, 
 		}
 	}
 	return activityLoadedBase{snapshot: snapshot, directChildren: children}, nil
+}
+
+// liveActivityJobs reads the manager's own job list from its journal.
+//
+// The list is folded incrementally through this manager's jobview.LiveFold, so
+// serving a page costs the events appended since the previous read rather than
+// the whole journal: a live session folds its complete history once and extends
+// that fold by each later append, at any history length. It never calls
+// jobstore.Store's Load, which allocates a private copy of every record per
+// call — an O(history) cost on a path every activity request takes.
+//
+// The fold reads no further than the store's committed length, so an append
+// still in flight, and one whose fsync then rolls it back, cannot enter the page
+// or the positions that page counted. ctx is the request's: a canceled request
+// stops waiting, and the scan itself stops once its last waiter is gone, so
+// abandoning a cold read does not still pay for it.
+func (jm *jobManager) liveActivityJobs(ctx context.Context, scan jobview.Scan) (*jobview.List, uint64, error) {
+	if jm == nil || jm.store == nil {
+		return nil, 0, nil
+	}
+	// The live records are sampled FIRST and the committed boundary
+	// second. A job enters the map only once its start event committed, so
+	// reading the map first puts every job it holds at or before a
+	// boundary read afterwards — and the fold below covers it. Sampled the
+	// other way, a job committing between the two calls is live but absent
+	// from the fold, and the overlay drops the row instead of overlaying
+	// one.
+	live := jm.liveJobRecords()
+	committed, err := jm.store.CommittedJournal(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	// The boundary read takes the context it is called with, not this
+	// request's captured one: records calls it with this caller's ctx for
+	// this caller's own retries, and run calls it with the shared scan's ctx
+	// for prepublication validation, which outlives a caller that leaves
+	// while another still waits.
+	folded, err := jm.liveActivityFold.Records(ctx, committed.Path, committed, func(readCtx context.Context) (jobstore.CommittedJournalState, error) {
+		return jm.store.CommittedJournal(readCtx)
+	}, scan)
+	if err != nil {
+		return nil, 0, err
+	}
+	// A rebuild may have removed the start record of a job that is still
+	// running. Live records for those jobs have no durable row to overlay, so
+	// the list would drop them and the page would report a running job as
+	// gone. Only a fold descended from a rebuild needs that second chance; an
+	// ordinary append removes nothing, and a stray live row there would have
+	// no place in the order. The which-are-stranded answer is memoized on the
+	// fold per publication, so an unchanged refresh costs the live set rather
+	// than the history.
+	jobs := jm.liveActivityFold.OverlayLive(folded, live)
+	// A rebuild of this fold is the one thing that renumbers the list a page
+	// counts positions in: truncating the journal drops rows and shifts the
+	// rest toward the front. Carrying the fold's epoch into the snapshot puts
+	// that fact in every continuation minted over it, so a resume minted
+	// before the truncation fails the same epoch check a historical session
+	// uses instead of applying its index to a list that moved. An ordinary
+	// append leaves the epoch alone and so leaves paging alone.
+	return jobs, folded.Epoch, nil
 }
 
 func liveActivitySessionLabel(s *Session) string {
@@ -1078,7 +1090,7 @@ func projectActivitySessionAt(snapshot activitySessionSnapshot, budget *activity
 			return projected
 		}
 		entryIndex++
-		job := projectActivityJob(rec, snapshot.Ref)
+		job := jobview.ActivityJob(rec, snapshot.Ref)
 		projected.Entries = append(projected.Entries, appwire.JobActivityEntry{Kind: "shell", Job: &job})
 	}
 	for _, delegateID := range sortedStableActivityDelegateIDs(snapshot.Delegates) {
@@ -1378,14 +1390,6 @@ func offenderID(id string) string { return activitybound.Truncate(id, activityMa
 
 func offenderType(typ jobstore.JobType) string {
 	return activitybound.Truncate(string(typ), activityMaxLabelRunes)
-}
-
-func activityOutcome(status jobstore.Status) (bool, string) {
-	// A command that exited nonzero or was signalled is still a FAILURE for the
-	// activity rollup, exactly like a machinery failure or an exhausted
-	// delegate: attention follows the run, whatever broke it. The declared job
-	// machine owns that split.
-	return status.IsTerminal(), appwire.JobOutcome(status)
 }
 
 func aggregateActivity(entries []appwire.JobActivityEntry, branch appwire.JobActivityBranchState) (appwire.JobActivityCounts, string) {
@@ -1834,52 +1838,4 @@ func recomputeActivitySession(session *appwire.JobActivitySession) {
 		}
 	}
 	session.Counts, session.Aggregate = aggregateActivity(session.Entries, session.Branch)
-}
-
-// projectActivityJob projects one job record into the activity tree's job
-// shape. (The flat jobs-list compatibility path this once also served was
-// retired in 4993cdd53; the tree is its only consumer now.)
-func projectActivityJob(rec *jobstore.JobRecord, ownerRef string) appwire.JobActivityJob {
-	if rec == nil {
-		return appwire.JobActivityJob{}
-	}
-	description := rec.Description
-	if description == "" {
-		description = rec.Command
-	}
-	if description == "" {
-		description = rec.Task
-	}
-	terminal, outcome := activityOutcome(rec.Status)
-	job := appwire.JobActivityJob{
-		JobID:          rec.JobID,
-		OwnerSessionID: rec.OwnerSessionID,
-		OwnerRef:       ownerRef,
-		// jobstore.JobTranscriptRef derives the canonical "job:<id>" ref for shell jobs;
-		// their records never store one.
-		TranscriptRef: jobstore.JobTranscriptRef(rec),
-		Type:          string(rec.Type),
-		Status:        string(rec.Status),
-		Outcome:       outcome,
-		Terminal:      terminal,
-		Background:    rec.Background,
-		HasOutput:     rec.OutputPath != "" || rec.OutputBytes > 0,
-		Description:   description,
-		Command:       rec.Command,
-		Task:          rec.Task,
-		Reason:        rec.Reason,
-		StartedAt:     rec.StartedAt.UTC().Format(time.RFC3339),
-		OutputBytes:   rec.OutputBytes,
-	}
-	if rec.EndedAt != nil {
-		job.EndedAt = rec.EndedAt.UTC().Format(time.RFC3339)
-	}
-	if rec.LastActivity != nil {
-		job.LastOutputAt = rec.LastActivity.UTC().Format(time.RFC3339)
-	}
-	if rec.ExitCode != nil {
-		exit := *rec.ExitCode
-		job.ExitCode = &exit
-	}
-	return job
 }

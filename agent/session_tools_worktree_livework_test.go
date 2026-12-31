@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
@@ -261,7 +262,7 @@ func seedStableRetainedDelegateAtPath(t *testing.T, s *Session, path, isolation 
 	childID = "child-" + delegateID
 	descriptor := delegatestore.Descriptor{
 		ChildSessionID:   childID,
-		TranscriptRef:    encodeRef("", childID),
+		TranscriptRef:    bucketref.RefFor("", childID),
 		OwnerSessionID:   s.id,
 		VisibleSessionID: s.id,
 		Task:             "stable retained fixture",
@@ -610,7 +611,7 @@ func seedRetainedSharedDelegateAtPath(t *testing.T, s *Session, child *Session, 
 	delegateID = c.newDelegateID()
 	descriptor := delegatestore.Descriptor{
 		ChildSessionID:   child.id,
-		TranscriptRef:    encodeRef("", child.id),
+		TranscriptRef:    bucketref.RefFor("", child.id),
 		OwnerSessionID:   s.id,
 		VisibleSessionID: s.id,
 		Task:             "shared retained fixture",

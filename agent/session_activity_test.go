@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -34,7 +35,7 @@ func TestSessionActivityRejectsInvalidInputs(t *testing.T) {
 			t.Errorf("ref %q: error=%v, want structured invalid params", ref, err)
 		}
 	}
-	ref := encodeRef("", s.ID())
+	ref := bucketref.RefFor("", s.ID())
 	if _, err := s.ListActivityJobs(t.Context(), appwire.SessionActivityListParams{Ref: ref, Limit: -1}); err == nil {
 		t.Fatal("negative limit accepted")
 	}
@@ -49,7 +50,7 @@ func TestSessionActivityRejectsInvalidInputs(t *testing.T) {
 func TestSessionActivityListEntryPointsShareRequestContract(t *testing.T) {
 	t.Parallel()
 	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir()}))
-	ref := encodeRef("", s.ID())
+	ref := bucketref.RefFor("", s.ID())
 	stateDir := t.TempDir()
 
 	type listCall func(context.Context, appwire.SessionActivityListParams) (appwire.SessionActivityScope, error)
@@ -105,7 +106,7 @@ func TestSessionActivityListEntryPointsShareRequestContract(t *testing.T) {
 	}
 	for _, name := range []string{"retained jobs", "retained watches", "retained delegates"} {
 		t.Run(name+"/other session", func(t *testing.T) {
-			_, err := entries[name](t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", "ses_other")})
+			_, err := entries[name](t.Context(), appwire.SessionActivityListParams{Ref: bucketref.RefFor("", "ses_other")})
 			wire, ok := errors.AsType[appwire.WireError](err)
 			if !ok || wire.Code != appwire.CodeInvalidParams {
 				t.Fatalf("error = %v, want InvalidParams", err)
@@ -118,7 +119,7 @@ func TestSessionActivityDelegateIdentityWithoutRuntime(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
 	seedStableToolRunningDelegate(t, s, "dlg_retained", "", time.Unix(100, 0).UTC())
-	response, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", s.ID())})
+	response, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID())})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +127,7 @@ func TestSessionActivityDelegateIdentityWithoutRuntime(t *testing.T) {
 		t.Fatalf("delegates=%d, want 1", len(response.Delegates))
 	}
 	row := response.Delegates[0]
-	if row.DelegateID != "dlg_retained" || row.OwnerRef != encodeRef("", s.ID()) || row.ChildRef == "" {
+	if row.DelegateID != "dlg_retained" || row.OwnerRef != bucketref.RefFor("", s.ID()) || row.ChildRef == "" {
 		t.Fatalf("stable identity lost: %+v", row)
 	}
 	if !response.Page.Complete {
@@ -146,7 +147,7 @@ func TestSessionActivityCanceledFoldResumesWithoutDuplicateCreation(t *testing.T
 	}
 	index.release()
 	ctx := &sessionActivityCancelDuringFold{Context: t.Context(), index: index, owner: id}
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", id)}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", id)}
 	if _, err = LoadSessionActivityJobs(ctx, stateDir, id, params); !errors.Is(err, context.Canceled) {
 		t.Fatalf("fold cancellation=%v", err)
 	}
@@ -182,7 +183,7 @@ func TestSessionActivity451JobsPreserveMembershipAndCurrentStatus(t *testing.T) 
 	id := "pagingjobs"
 	savePastActivityMeta(t, stateDir, id, "Root")
 	path := writeActivityJobLogFast(t, stateDir, id, 451)
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", id), Limit: 73}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", id), Limit: 73}
 	first, err := LoadSessionActivityJobs(t.Context(), stateDir, id, params)
 	if err != nil {
 		t.Fatal(err)
@@ -247,15 +248,15 @@ func TestSessionActivityWatchReceiverOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireSessionActivityInvalidation(t, fixture.source.Events(), fixture.root.ID(), fixture.root.ID(), appwire.SessionActivityResourceWatches)
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", fixture.root.ID())}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", fixture.root.ID())}
 	page, err := fixture.root.ListActivityWatches(t.Context(), params)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Watches) != 1 || page.Watches[0].Watch.ID != result.WatchID || page.Watches[0].State != appwire.SessionWatchStateArmed || page.Watches[0].ReceiverRef != params.Ref || page.Watches[0].OwnerRef != params.Ref || page.Watches[0].SourceRef != encodeRef("", fixture.source.ID()) {
+	if len(page.Watches) != 1 || page.Watches[0].Watch.ID != result.WatchID || page.Watches[0].State != appwire.SessionWatchStateArmed || page.Watches[0].ReceiverRef != params.Ref || page.Watches[0].OwnerRef != params.Ref || page.Watches[0].SourceRef != bucketref.RefFor("", fixture.source.ID()) {
 		t.Fatalf("receiver row=%+v", page)
 	}
-	childPage, err := fixture.root.ListActivityWatches(t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", fixture.source.ID())})
+	childPage, err := fixture.root.ListActivityWatches(t.Context(), appwire.SessionActivityListParams{Ref: bucketref.RefFor("", fixture.source.ID())})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +291,7 @@ func TestSessionActivityColdProgressAndWarmReadCost(t *testing.T) {
 	id := "coldprogress"
 	savePastActivityMeta(t, stateDir, id, "Root")
 	writeActivityJobLogFast(t, stateDir, id, 2001)
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", id), Limit: 200}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", id), Limit: 200}
 	summary, err := LoadSessionActivitySummary(t.Context(), stateDir, id, appwire.SessionActivityReadParams{Ref: params.Ref})
 	if err != nil {
 		t.Fatal(err)
@@ -341,7 +342,7 @@ func TestSessionActivityCursorsBindResourceScopeAndIncarnation(t *testing.T) {
 	id := "cursoridentity"
 	savePastActivityMeta(t, stateDir, id, "Root")
 	path := writeActivityJobLogFast(t, stateDir, id, 3)
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", id), Limit: 1}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", id), Limit: 1}
 	page, err := LoadSessionActivityJobs(t.Context(), stateDir, id, params)
 	if err != nil {
 		t.Fatal(err)
@@ -403,7 +404,7 @@ func TestSessionActivityLargeProseKeepsEveryJobReachable(t *testing.T) {
 	if err = store.AppendBatch(batch); err != nil {
 		t.Fatal(err)
 	}
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", id), Limit: 200}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", id), Limit: 200}
 	seen := make(map[string]bool)
 	for range 100 {
 		page, readErr := LoadSessionActivityJobs(t.Context(), stateDir, id, params)
@@ -455,11 +456,11 @@ func TestSessionActivitySummaryFailedShellAndUnknownRetainedWatch(t *testing.T) 
 	if err = store.AppendBatch([]jobstore.Event{
 		{Kind: jobstore.EventJobStarted, JobID: "job_failed", Type: jobstore.JobShell, Background: true, OwnerSessionID: id, TS: at, StartedAt: &at},
 		{Kind: jobstore.EventJobFinished, JobID: "job_failed", Status: jobstore.StatusCommandExitedNonzero, ExitCode: &exit, TerminalGen: "failure", TS: at},
-		{Kind: jobstore.EventWatchRegistered, WatchID: "watch_unknown", TS: at, Watch: &jobstore.WatchEvent{Generation: "g", OwnerSessionID: id, VisibleSessionID: id, Target: "job_failed", ConfigHash: "hash", Config: &jobstore.WatchConfigSnapshot{Target: "job_failed", Events: []string{"job.notification"}}}},
+		{Kind: jobstore.EventWatchRegistered, WatchID: "watch_unknown", TS: at, Watch: &jobstore.WatchEvent{Generation: "g", OwnerSessionID: id, VisibleSessionID: id, Target: "self", ConfigHash: "hash", Config: &jobstore.WatchConfigSnapshot{Target: "self", AfterSeconds: 600, Note: "wake"}}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", id)}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", id)}
 	if _, err = LoadSessionActivityJobs(t.Context(), stateDir, id, params); err != nil {
 		t.Fatal(err)
 	}
@@ -469,6 +470,10 @@ func TestSessionActivitySummaryFailedShellAndUnknownRetainedWatch(t *testing.T) 
 	}
 	if len(watches.Watches) != 1 || watches.Watches[0].State != appwire.SessionWatchStateUnknown {
 		t.Fatalf("retained registration falsely armed: %+v", watches)
+	}
+	if watch := watches.Watches[0].Watch; watch.Note != "wake" || len(watch.Cadence) != 1 ||
+		watch.Cadence[0].Kind != "after" || watch.Cadence[0].Seconds != 600 || watch.Cadence[0].DerivedNextFireAt != "" {
+		t.Fatalf("retained one-shot condition lost: watch=%+v", watch)
 	}
 	summary, err := LoadSessionActivitySummary(t.Context(), stateDir, id, appwire.SessionActivityReadParams{Ref: params.Ref})
 	if err != nil {
@@ -577,7 +582,7 @@ func TestSessionActivityRealDelegateTree(t *testing.T) {
 	fixture := newRealDelegateTree(t, nil)
 	s, c, parent := fixture.s, fixture.c, fixture.parent
 	grandchildID, grandchildSessionID := fixture.grandchildID, fixture.grandchildSessionID
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID())}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID())}
 	direct, err := s.ListActivityDelegates(t.Context(), params)
 	if err != nil {
 		t.Fatal(err)
@@ -593,14 +598,14 @@ func TestSessionActivityRealDelegateTree(t *testing.T) {
 	if len(tree.Delegates) != 2 || !tree.Page.Complete {
 		t.Fatalf("root subtree=%+v", tree)
 	}
-	child, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", parent.ChildSessionID)})
+	child, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{Ref: bucketref.RefFor("", parent.ChildSessionID)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(child.Delegates) != 1 || child.Delegates[0].DelegateID != grandchildID || child.Context.ParentRef != encodeRef("", s.ID()) || !child.Context.AncestryKnown {
+	if len(child.Delegates) != 1 || child.Delegates[0].DelegateID != grandchildID || child.Context.ParentRef != bucketref.RefFor("", s.ID()) || !child.Context.AncestryKnown {
 		t.Fatalf("child identity=%+v", child)
 	}
-	leaf, err := s.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: encodeRef("", grandchildSessionID)})
+	leaf, err := s.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", grandchildSessionID)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -614,7 +619,7 @@ func TestSessionActivityRealDelegateTree(t *testing.T) {
 		requireSessionActivityInvalidation(t, s.Events(), target, grandchildSessionID, appwire.SessionActivityResourceJobs)
 	}
 	fixture.releaseMiddle(t)
-	retained, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", parent.ChildSessionID)})
+	retained, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{Ref: bucketref.RefFor("", parent.ChildSessionID)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -658,7 +663,7 @@ func TestSessionActivityMultiJournalRawInputBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID()), Scope: appwire.SessionActivityScopeSubtree}
 	index, err := acquireSessionActivityIndex(t.Context(), s.stateDir+"\x00"+s.ID(), c)
 	if err != nil {
 		t.Fatal(err)
@@ -697,7 +702,7 @@ func TestSessionActivityActiveDelegatePrefix(t *testing.T) {
 	seedStableToolDelegate(t, s, "dlg_c", "", at, at.Add(time.Second))
 	check := func(id string, scope appwire.SessionActivityScope, want int) {
 		t.Helper()
-		summary, err := s.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: encodeRef("", id), Scope: scope})
+		summary, err := s.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", id), Scope: scope})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -713,7 +718,7 @@ func TestSessionActivityActiveDelegatePrefix(t *testing.T) {
 	check(s.ID(), appwire.SessionActivityScopeSubtree, 2)
 	check(s.ID(), appwire.SessionActivityScopeSession, 0)
 	check("child-dlg_a", appwire.SessionActivityScopeSubtree, 1)
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", "child-dlg_a"), Scope: appwire.SessionActivityScopeSubtree, Limit: 1}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", "child-dlg_a"), Scope: appwire.SessionActivityScopeSubtree, Limit: 1}
 	page, err := s.ListActivityDelegates(t.Context(), params)
 	if err != nil || len(page.Delegates) != 1 || page.Delegates[0].DelegateID != "dlg_b" || page.Page.NextCursor == "" {
 		t.Fatalf("nested page: %+v, %v", page, err)
@@ -736,7 +741,7 @@ func TestSessionActivityRetainedDelegateResumeBeforeList(t *testing.T) {
 	for _, id := range []string{"dlg_a", "dlg_b"} {
 		seedStableToolDelegate(t, s, id, "", at, at.Add(time.Second))
 	}
-	ref := encodeRef("", s.ID())
+	ref := bucketref.RefFor("", s.ID())
 	firstPage := func() {
 		t.Helper()
 		page, err := LoadSessionActivityDelegates(t.Context(), s.stateDir, s.ID(), appwire.SessionActivityListParams{Ref: ref, Limit: 1})
@@ -819,14 +824,14 @@ func TestSessionActivitySummaryUsesDelegateTerminalClassifier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: encodeRef("", s.ID())})
+	got, err := s.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", s.ID())})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !got.Delegates.Known || got.Delegates.Total != 2 || got.Delegates.Active != 1 || got.Delegates.Failed != 1 || got.Delegates.Completed != 0 {
 		t.Fatalf("terminal classifier drift: %+v", got.Delegates)
 	}
-	page, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", s.ID())})
+	page, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID())})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -864,29 +869,29 @@ func TestSessionActivityRetainedAncestryMakesBoundedProgress(t *testing.T) {
 	}
 	childID := batch[2000].Created.Descriptor.ChildSessionID
 	savePastActivityMetaWithTreeRevision(t, stateDir, childID, "Child", rootID, 0)
-	params := appwire.SessionActivityReadParams{Ref: encodeRef("", childID)}
+	params := appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", childID)}
 	first, err := LoadSessionActivitySummary(t.Context(), stateDir, childID, params)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Context.AncestryKnown || first.Context.ParentRef != "" || len(first.Context.Ancestors) != 0 || first.Delegates.Known || first.ActiveDelegatePrefix != nil || first.Context.RootRef != encodeRef("", rootID) {
+	if first.Context.AncestryKnown || first.Context.ParentRef != "" || len(first.Context.Ancestors) != 0 || first.Delegates.Known || first.ActiveDelegatePrefix != nil || first.Context.RootRef != bucketref.RefFor("", rootID) {
 		t.Fatalf("pending ancestry implied a root/known collection: %+v", first)
 	}
 	second, err := LoadSessionActivitySummary(t.Context(), stateDir, childID, params)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !second.Context.AncestryKnown || second.Context.ParentRef != encodeRef("", rootID) || second.Context.DelegateID != batch[2000].DelegateID || second.Context.Epoch != first.Context.Epoch {
+	if !second.Context.AncestryKnown || second.Context.ParentRef != bucketref.RefFor("", rootID) || second.Context.DelegateID != batch[2000].DelegateID || second.Context.Epoch != first.Context.Epoch {
 		t.Fatalf("bounded ancestry did not converge: %+v", second)
 	}
-	page, err := LoadSessionActivityDelegates(t.Context(), stateDir, rootID, appwire.SessionActivityListParams{Ref: encodeRef("", rootID), Limit: 1})
+	page, err := LoadSessionActivityDelegates(t.Context(), stateDir, rootID, appwire.SessionActivityListParams{Ref: bucketref.RefFor("", rootID), Limit: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(page.Delegates) != 1 || page.Delegates[0].ChildRef != params.Ref {
 		t.Fatalf("retained owner mismatch: %+v", page)
 	}
-	warm, err := LoadSessionActivitySummary(t.Context(), stateDir, rootID, appwire.SessionActivityReadParams{Ref: encodeRef("", rootID)})
+	warm, err := LoadSessionActivitySummary(t.Context(), stateDir, rootID, appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", rootID)})
 	if err != nil || warm.ActiveDelegatePrefix == nil || *warm.ActiveDelegatePrefix != len(batch) {
 		t.Fatalf("retained active coverage: %+v, %v", warm, err)
 	}
@@ -904,14 +909,14 @@ func TestSessionActivityCorruptRetainedSourceIsUnavailable(t *testing.T) {
 	if err := os.WriteFile(path, []byte("{invalid}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	page, err := LoadSessionActivityDelegates(t.Context(), stateDir, rootID, appwire.SessionActivityListParams{Ref: encodeRef("", rootID)})
+	page, err := LoadSessionActivityDelegates(t.Context(), stateDir, rootID, appwire.SessionActivityListParams{Ref: bucketref.RefFor("", rootID)})
 	var wire appwire.WireError
 	if !errors.As(err, &wire) || wire.Code != appwire.CodeUnavailable || page.Page.Complete {
 		t.Fatalf("corruption claimed empty success: page=%+v error=%v", page, err)
 	}
 	childID := "missinglineage"
 	savePastActivityMetaWithTreeRevision(t, stateDir, childID, "Child", rootID, 0)
-	if _, err = LoadSessionActivitySummary(t.Context(), stateDir, childID, appwire.SessionActivityReadParams{Ref: encodeRef("", childID)}); !errors.As(err, &wire) || wire.Code != appwire.CodeUnavailable {
+	if _, err = LoadSessionActivitySummary(t.Context(), stateDir, childID, appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", childID)}); !errors.As(err, &wire) || wire.Code != appwire.CodeUnavailable {
 		t.Fatalf("unavailable ancestry=%v", err)
 	}
 }
@@ -922,7 +927,7 @@ func TestSessionActivityCacheLossAndCursorIdentity(t *testing.T) {
 	id := "cacheloss"
 	savePastActivityMeta(t, stateDir, id, "Root")
 	writeActivityJobLogFast(t, stateDir, id, 3)
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", id), Limit: 1}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", id), Limit: 1}
 	first, err := LoadSessionActivityJobs(t.Context(), stateDir, id, params)
 	if err != nil {
 		t.Fatal(err)
@@ -931,7 +936,7 @@ func TestSessionActivityCacheLossAndCursorIdentity(t *testing.T) {
 	otherID := "othercursorowner"
 	savePastActivityMeta(t, stateDir, otherID, "Other")
 	other := params
-	other.Ref = encodeRef("", otherID)
+	other.Ref = bucketref.RefFor("", otherID)
 	_, err = LoadSessionActivityJobs(t.Context(), stateDir, otherID, other)
 	var wire appwire.WireError
 	if !errors.As(err, &wire) || wire.Code != appwire.CodeInvalidParams {
@@ -1037,7 +1042,7 @@ func TestSessionActivityDeepContextCannotExceedResponseBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", batch[len(batch)-1].Created.Descriptor.ChildSessionID)}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", batch[len(batch)-1].Created.Descriptor.ChildSessionID)}
 	queries := map[string]func() (any, error){
 		"summary": func() (any, error) {
 			return s.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: params.Ref})
@@ -1077,7 +1082,7 @@ func TestSessionActivityCanceledDelegateFoldResumesWithoutReplay(t *testing.T) {
 	}
 	index.release()
 	ctx := &sessionActivityCancelDuringFold{Context: t.Context(), index: index, delegates: true}
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", rootID)}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", rootID)}
 	if _, err = LoadSessionActivityDelegates(ctx, stateDir, rootID, params); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled delegate fold=%v", err)
 	}
@@ -1131,7 +1136,7 @@ func TestSessionActivityLiveDelegateAdmissionMembership(t *testing.T) {
 					c = restored
 					s.delegateController = c
 				}
-				params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID()), Scope: scope, Limit: 1}
+				params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID()), Scope: scope, Limit: 1}
 				first, err := s.ListActivityDelegates(t.Context(), params)
 				if err != nil {
 					t.Fatal(err)
@@ -1184,7 +1189,7 @@ func TestSessionActivityRecoverableSourceAccess(t *testing.T) {
 				stateDir := t.TempDir()
 				id := "accessrecovery"
 				savePastActivityMeta(t, stateDir, id, "Root")
-				params := appwire.SessionActivityListParams{Ref: encodeRef("", id), Limit: 1}
+				params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", id), Limit: 1}
 				path := filepath.Join(stateDir, "sessions", id+".meta.json")
 				query := func() (int, error) {
 					summary, err := LoadSessionActivitySummary(t.Context(), stateDir, id, appwire.SessionActivityReadParams{Ref: params.Ref})
@@ -1255,20 +1260,20 @@ func TestSessionActivityPermanentSourceFailuresStayDistinct(t *testing.T) {
 			savePastActivityMeta(t, dir, id, "Root")
 			path := filepath.Join(dir, "sessions", id+".meta.json")
 			query := func() error {
-				_, err := LoadSessionActivitySummary(t.Context(), dir, id, appwire.SessionActivityReadParams{Ref: encodeRef("", id)})
+				_, err := LoadSessionActivitySummary(t.Context(), dir, id, appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", id)})
 				return err
 			}
 			switch resource {
 			case "delegates":
 				path = filepath.Join(jobsDir(dir, id), "delegates.jsonl")
 				query = func() error {
-					_, err := LoadSessionActivityDelegates(t.Context(), dir, id, appwire.SessionActivityListParams{Ref: encodeRef("", id)})
+					_, err := LoadSessionActivityDelegates(t.Context(), dir, id, appwire.SessionActivityListParams{Ref: bucketref.RefFor("", id)})
 					return err
 				}
 			case "jobs":
 				path = filepath.Join(jobsDir(dir, id), "jobs.jsonl")
 				query = func() error {
-					_, err := LoadSessionActivityJobs(t.Context(), dir, id, appwire.SessionActivityListParams{Ref: encodeRef("", id)})
+					_, err := LoadSessionActivityJobs(t.Context(), dir, id, appwire.SessionActivityListParams{Ref: bucketref.RefFor("", id)})
 					return err
 				}
 			}
@@ -1290,7 +1295,7 @@ func TestSessionActivityPermanentSourceFailuresStayDistinct(t *testing.T) {
 	}
 	dir := t.TempDir()
 	id := "absentmetadata"
-	_, err := LoadSessionActivitySummary(t.Context(), dir, id, appwire.SessionActivityReadParams{Ref: encodeRef("", id)})
+	_, err := LoadSessionActivitySummary(t.Context(), dir, id, appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", id)})
 	var wire appwire.WireError
 	if !errors.As(err, &wire) || wire.Code != appwire.ResourceNotFound("").Code {
 		t.Fatalf("missing metadata=%v", err)
@@ -1304,7 +1309,7 @@ func TestSessionActivityRejectedTailCapturePublicRecovery(t *testing.T) {
 			dir := t.TempDir()
 			id := "tailstaging"
 			savePastActivityMeta(t, dir, id, "Root")
-			params := appwire.SessionActivityListParams{Ref: encodeRef("", id)}
+			params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", id)}
 			path := filepath.Join(jobsDir(dir, id), kind+".jsonl")
 			query := func() (int, error) {
 				page, err := LoadSessionActivityJobs(t.Context(), dir, id, params)
@@ -1445,7 +1450,7 @@ func TestSessionActivityPausedAppendRemainsRecoverable(t *testing.T) {
 			dir := t.TempDir()
 			id := "pausedappend"
 			savePastActivityMeta(t, dir, id, "Root")
-			params := appwire.SessionActivityListParams{Ref: encodeRef("", id)}
+			params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", id)}
 			path := filepath.Join(jobsDir(dir, id), kind+".jsonl")
 			var raw []byte
 			at := time.Unix(1_600_000_000, 0).UTC()

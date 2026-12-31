@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -163,7 +164,7 @@ func TestDelegateAttention_RestoreAndColdRead(t *testing.T) {
 				if tt.lifecycle == "fenced" {
 					descriptor := state[fixture.delegateID].Descriptor
 					descriptor.ChildSessionID = targetChildID
-					descriptor.TranscriptRef = encodeRef("", targetChildID)
+					descriptor.TranscriptRef = bucketref.RefFor("", targetChildID)
 					descriptor.ParentDelegateID = fixture.delegateID
 					appendEvents = append(appendEvents, delegatestore.Event{
 						Kind:       delegatestore.EventDelegateCreated,
@@ -174,7 +175,7 @@ func TestDelegateAttention_RestoreAndColdRead(t *testing.T) {
 				if tt.wantLost {
 					descriptor := state[fixture.delegateID].Descriptor
 					descriptor.ChildSessionID = siblingChildID
-					descriptor.TranscriptRef = encodeRef("", siblingChildID)
+					descriptor.TranscriptRef = bucketref.RefFor("", siblingChildID)
 					siblingMeta := mustSessionMetaForTest(t, fixture.stateDir, fixture.childID)
 					siblingMeta.ID = siblingChildID
 					if err := schema.SaveSessionMeta(fixture.stateDir, siblingMeta); err != nil {

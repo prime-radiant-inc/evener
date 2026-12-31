@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
@@ -1406,7 +1407,7 @@ func drainingCoordinatorReport(t *testing.T, undisposedJob bool, drainTurns ...f
 	// The preview follows the settled run, which is finished while the
 	// generation is held.
 	synctest.Wait()
-	page, err := root.ListActivityDelegates(ctx, appwire.SessionActivityListParams{Ref: encodeRef("", root.ID())})
+	page, err := root.ListActivityDelegates(ctx, appwire.SessionActivityListParams{Ref: bucketref.RefFor("", root.ID())})
 	if err != nil || len(page.Delegates) != 1 {
 		t.Fatalf("the root's delegate activity once quiet = %+v (error %v), want the coordinator alone", page, err)
 	}

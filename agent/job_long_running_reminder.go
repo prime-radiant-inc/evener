@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/job"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 )
 
 // reminderRunLocked borrows live state only while the caller holds jm.mu.
@@ -151,8 +153,7 @@ func (jm *jobManager) fireLongRunningReminder() {
 // against live shell state at delivery time (with pendingJobNotifsMu released),
 // dropping jobs that exited or (for silence-only reminders) emitted new output
 // since the reminder fired.
-func (s *Session) refreshLongRunningReminder(n delivery.JobNotification) (delivery.JobNotification, bool) {
-	jm := s.jobManager
+func (jm *jobManager) refreshLongRunningReminder(n delivery.JobNotification) (delivery.JobNotification, bool) {
 	if jm == nil || n.LongRunningReminder == nil {
 		return n, true
 	}
@@ -199,5 +200,5 @@ func longRunningJobsFinalNotice(jobIDs []string, canWatch bool) string {
 	if canWatch {
 		suffix = "; set a watch with job_watch if you want another check-in."
 	}
-	return systemNotificationf("This is the final automatic silence reminder for %s unless new output arrives. Exit still wakes you automatically%s", strings.Join(jobIDs, ", "), suffix)
+	return sysmsg.Notification(fmt.Sprintf("This is the final automatic silence reminder for %s unless new output arrives. Exit still wakes you automatically%s", strings.Join(jobIDs, ", "), suffix))
 }

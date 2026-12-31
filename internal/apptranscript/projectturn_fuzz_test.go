@@ -117,16 +117,18 @@ func exerciseTranscriptSurface(t testing.TB) {
 
 	cache := NewTurnCache()
 	cache.max = 1
-	cache.ItemTurnsFromFile(path, 1<<20, nil)
-	cache.ItemTurnsFromFile(path, 1<<20, nil)
-	cache.ItemTurnsFromFile(missing, 1<<20, nil)
+	_, _ = ItemTurnProjectionFromFile(path, 1<<20, nil)
+	_, _ = ItemTurnProjectionFromFile(missing, 1<<20, nil)
+	_, _, _ = cache.DerivedTotalsFromFile(path, 1<<20, 0)
+	_, _, _ = cache.DerivedTotalsFromFile(path, 1<<20, 0)
+	_, _, _ = cache.DerivedTotalsFromFile(missing, 1<<20, 0)
 	second := filepath.Join(dir, "second.jsonl")
 	if err := os.WriteFile(second, []byte(`{"kind":"header","format_version":2}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cache.ItemTurnsFromFile(second, 1<<20, nil)
+	_, _, _ = cache.DerivedTotalsFromFile(second, 1<<20, 0)
 	if err := os.Chtimes(path, time.Unix(1, 0), time.Unix(1, 0)); err != nil {
 		t.Fatal(err)
 	}
-	cache.ItemTurnsFromFile(path, 1<<20, nil)
+	_, _, _ = cache.DerivedTotalsFromFile(path, 1<<20, 0)
 }

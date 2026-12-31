@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -222,5 +223,106 @@ func TestLoadCachedJobRecords_ConcurrentRequestsShareOneFullScan(t *testing.T) {
 	}
 	if got := scanCalls.Load(); got != 1 {
 		t.Fatalf("the scan ran %d times for %d concurrent requests on the same journal, want exactly 1", got, n)
+	}
+}
+
+func TestCacheDropsProvenanceAndStructuredResult(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	sessID := "striproot"
+	started := time.Unix(5_000_000_000, 0).UTC()
+	invalid := false
+	lineage := &provenance.Causal{
+		WatchKeys: []provenance.WatchKey{{WatchID: "w1", WatchGeneration: "g1"}},
+		Chain:     []provenance.Entry{{Kind: "watch", WatchID: "w1", WatchGeneration: "g1", DeliveryID: "d1"}},
+	}
+	writeJobLog(t, stateDir, sessID,
+		jobstore.Event{
+			Kind: jobstore.EventJobStarted, TS: started, JobID: "job_strip",
+			Type: jobstore.JobShell, OwnerSessionID: sessID, VisibleToSession: sessID,
+			StartedAt: &started, Command: "echo hi", Provenance: lineage,
+		},
+	)
+	jobsPath := filepath.Join(schema.SessionWorkDir(stateDir, sessID), "jobs.jsonl")
+	cache := NewCache(4)
+	runningList, _, _, err := cache.Load(context.Background(), jobsPath, jobstore.ScanEventsFrom)
+	if err != nil {
+		t.Fatalf("load running: %v", err)
+	}
+	running := slices.Collect(runningList.Records(sessID, Shell, 0))
+	if len(running) != 1 {
+		t.Fatalf("running load got %d records, want 1", len(running))
+	}
+	if running[0].JobID != "job_strip" || running[0].Command != "echo hi" || running[0].Status != jobstore.StatusRunning {
+		t.Fatalf("unexpected running projected fields: %+v", running[0])
+	}
+	if running[0].Provenance != nil || running[0].NotificationProvenance != nil {
+		t.Fatalf("cached running jobview record retained provenance: %+v / %+v", running[0].Provenance, running[0].NotificationProvenance)
+	}
+
+	before, err := os.Stat(jobsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeJobLog(t, stateDir, sessID,
+		jobstore.Event{
+			Kind: jobstore.EventJobFinished, TS: started.Add(time.Second), JobID: "job_strip",
+			Status: jobstore.StatusCompleted, TerminalGen: "t1",
+			StructuredResult: map[string]any{"ok": true}, StructuredResultValid: &invalid,
+			StructuredResultReason: "unused", Provenance: lineage,
+		},
+		jobstore.Event{
+			Kind: jobstore.EventJobNotificationPending, TS: started.Add(2 * time.Second), JobID: "job_strip",
+			TerminalGen: "t1", Provenance: lineage,
+		},
+		jobstore.Event{
+			Kind: jobstore.EventJobStarted, TS: started.Add(3 * time.Second), JobID: "job_delegate",
+			Type: jobstore.JobType("delegate"), OwnerSessionID: sessID, VisibleToSession: sessID,
+			StartedAt: &started, Provenance: lineage,
+		},
+		jobstore.Event{
+			Kind: jobstore.EventJobFinished, TS: started.Add(4 * time.Second), JobID: "job_delegate",
+			Status: jobstore.StatusCompleted, TerminalGen: "td1",
+			StructuredResult: map[string]any{"ok": false}, StructuredResultValid: &invalid,
+			StructuredResultReason: "schema_mismatch", Provenance: lineage,
+		},
+	)
+	later := before.ModTime().Add(2 * time.Second)
+	if err := os.Chtimes(jobsPath, later, later); err != nil {
+		t.Fatal(err)
+	}
+	list, _, _, err := cache.Load(context.Background(), jobsPath, jobstore.ScanEventsFrom)
+	if err != nil {
+		t.Fatalf("load terminal: %v", err)
+	}
+	records := slices.Collect(list.Records(sessID, Shell, 0))
+	if len(records) != 1 {
+		t.Fatalf("got %d records, want 1", len(records))
+	}
+	rec := records[0]
+	if rec.JobID != "job_strip" || rec.Command != "echo hi" || rec.Status != jobstore.StatusCompleted {
+		t.Fatalf("unexpected projected fields: %+v", rec)
+	}
+	if rec.Provenance != nil || rec.NotificationProvenance != nil {
+		t.Fatalf("cached jobview record retained provenance: %+v / %+v", rec.Provenance, rec.NotificationProvenance)
+	}
+	if rec.StructuredResult != nil || rec.StructuredResultValid != nil || rec.StructuredResultReason != "" {
+		t.Fatalf("cached jobview record retained structured result: %+v", rec)
+	}
+
+	var delegateRec *jobstore.JobRecord
+	for r := range list.all() {
+		if r.JobID == "job_delegate" {
+			delegateRec = r
+		}
+	}
+	if delegateRec == nil {
+		t.Fatal("cached jobview list missing legacy delegate record")
+	}
+	if delegateRec.Provenance != nil || delegateRec.NotificationProvenance != nil {
+		t.Fatalf("cached delegate record retained provenance: %+v / %+v", delegateRec.Provenance, delegateRec.NotificationProvenance)
+	}
+	if delegateRec.StructuredResult != nil || delegateRec.StructuredResultValid != nil || delegateRec.StructuredResultReason != "" {
+		t.Fatalf("cached delegate record retained structured result: %+v", delegateRec)
 	}
 }

@@ -607,7 +607,7 @@ func TestManagerWatchContinuationRecoveryCancellation(t *testing.T) {
 				if completed != 0 || ends != 0 || interruptions != 1 || f.peer.calls.Load() != 2 {
 					t.Fatalf("completion=%d end_notices=%d interruptions=%d lookups=%d", completed, ends, interruptions, f.peer.calls.Load())
 				}
-				if action != "cancel" && managerHubWatchPresent(f.root.jobManager, f.id) {
+				if action != "cancel" && f.root.jobManager.hubWatchPresent(f.id) {
 					t.Fatal("retired old watch remains active")
 				}
 				if replacement != "" {

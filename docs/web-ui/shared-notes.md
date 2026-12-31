@@ -48,6 +48,12 @@ links in the document pane through the hub's document route, because browsers
 refuse top-level navigation from an `http(s)` page to `file://`; a file link
 outside those roots is refused, and so is one whose path cannot be resolved,
 such as a broken symlink. A file that does not exist yet can still be linked.
+When a local file link's target is not reachable from the session at the time
+it is added, `urls_add` still saves the entry and returns the normal success
+line followed by a transient note that the target is not reachable right now.
+The note is not stored with the entry or the link list, and it does not make
+the link an error. Existing directories and `http(s)` links are saved without
+that note.
 
 The browser keeps one draft per session. When the last focused Notes editor
 for that session loses focus, a changed note is due to save **10 seconds

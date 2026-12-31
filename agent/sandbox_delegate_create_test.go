@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
@@ -646,7 +647,7 @@ func TestDelegateRestoreRefusesAWorkingDirectoryThatIsNowALink(t *testing.T) {
 	childID := identifier.MustNewSessionID()
 	descriptor := delegatestore.Descriptor{
 		ChildSessionID:    childID,
-		TranscriptRef:     encodeRef("", childID),
+		TranscriptRef:     bucketref.RefFor("", childID),
 		OwnerSessionID:    parent.id,
 		VisibleSessionID:  parent.id,
 		Task:              "work in the delegate directory",

@@ -18,7 +18,7 @@ import (
 
 // This file fuzzes the watch/observer machinery that the
 // existing job_watch_delegate lane leaves partly dark: the model-facing frame
-// renderer (buildWatchFrame), the durable pending-watch-send reconstructor
+// renderer (snapshotWatchSendFrame), the durable pending-watch-send reconstructor
 // (restoreWatchSendPending), the session-target/receiver remainder of
 // configureWatch. Each target is driven from a real *Session / *jobManager
 // built with the package's own newSession / newTestJM helpers, so
@@ -84,7 +84,7 @@ func (r *wobs_reader) str() string {
 }
 
 // ==========================================================================
-// Target 1: buildWatchFrame
+// Target 1: snapshotWatchSendFrame
 // ==========================================================================
 
 // wobs_drawEvent synthesizes a SessionEvent whose Data is one of the payload
@@ -125,8 +125,7 @@ func wobs_drawProvenance(r *wobs_reader) *provenance.Causal {
 // FuzzWobsBuildWatchFrame renders a model-facing watch frame from a fuzzed watch
 // config, target job, triggering event, and provenance. The frame is what the
 // model actually reads, so it must render for any input, stay bounded, and be
-// reproducible for a fixed job (its excerpt reads retained output, which is
-// stable between two immediate reads).
+// reproducible for the same trigger.
 func FuzzWobsBuildWatchFrame(f *testing.F) {
 	f.Add([]byte{})
 	f.Add([]byte{1, 0, 0})
@@ -148,25 +147,35 @@ func FuzzWobsBuildWatchFrame(f *testing.F) {
 			feedJob(jm, shell.JobID, []byte(fmt.Sprintf("output-%s-%d", r.str(), b)))
 		}
 
-		cfg := &watchConfig{
-			watchID: r.str(),
-			send: &watch.Send{
-				To: r.pick([]string{"caller", "dlg_obs", ""}),
-			},
-		}
+		watchID := r.str()
+		sendTo := r.pick([]string{"caller", "dlg_obs", ""})
 		jobIDs := []string{shell.JobID, "caller", "*", "", "job_missing"}
 		jobID := jobIDs[r.intn(len(jobIDs))]
 		trigger := r.str()
 		deliveryID := r.str()
 		ev := wobs_drawEvent(r)
+		ev.SessionID = jm.sessionID
 		p := wobs_drawProvenance(r)
 
+		d := watchSendDelivery{
+			cfg:               &watchConfig{watchID: watchID},
+			send:              &watch.Send{To: sendTo},
+			watchedIdentity:   jobID,
+			trigger:           trigger,
+			deliveryID:        deliveryID,
+			triggerProvenance: p,
+			eventKind:         ev.Kind,
+			eventData:         ev.Data,
+		}
 		build := func(struct{}) string {
-			return jm.buildWatchFrame(cfg, jobID, trigger, deliveryID, ev, p, nil)
+			return jm.snapshotWatchSendFrame(d).frame
 		}
 		oracle.Deterministic(t, build, struct{}{}, func(a, b string) bool { return a == b })
 
 		frame := build(struct{}{})
+		if want := watch.Frame(watchID, "", jobID, trigger, deliveryID, ev, p, nil); frame != want {
+			t.Fatalf("snapshot = %q, want %q", frame, want)
+		}
 		if n := len([]rune(frame)); n > watch.FrameMaxChars {
 			t.Fatalf("wobs: frame exceeds cap: %d > %d runes", n, watch.FrameMaxChars)
 		}

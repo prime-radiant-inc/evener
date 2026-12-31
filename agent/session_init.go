@@ -214,26 +214,30 @@ func (cfg *SessionConfig) bindJobActivityClock(sessionID string) *supervision.Jo
 	return clock
 }
 
-// wireJobManager connects a job manager to this session. It leaves jm.enqueue
-// to the caller: NewSession hands the hook to the constructor, while restore
-// installs it only after the session's queues are reloaded.
+// wireJobManager connects a job manager to this session before publication by
+// binding its effects, clock and initial routing. NewSession also hands the
+// enqueue hook to the constructor; restore binds it here at attachment, before
+// the session's queues are reloaded.
 func (s *Session) wireJobManager(jm *jobManager) {
-	jm.forward = s.cfg.spawn.forwardJobEvent
-	jm.parentDelegateID = s.cfg.spawn.parentDelegateID
-	jm.consume = s.consumeJobNotification
-	jm.holdWake = s.holdJobNotificationWake
-	jm.notifySystem = s.routeSystemNotification
-	jm.watchAttention = s.routeStableWatchAttention
-	jm.wake = s.notify
-	jm.emit = s.emitWithJobTreeRevision
-	jm.currentProvenance = s.activeCausalProvenance
-	jm.clock = s.clock
-	jm.now = s.clock.Now
-	if s.delegateController != nil {
-		jm.watchTree = s.delegateController
+	binding := jobManagerBinding{
+		enqueue:           s.enqueueJobNotificationAndNotify,
+		forward:           s.cfg.spawn.forwardJobEvent,
+		parentDelegateID:  s.cfg.spawn.parentDelegateID,
+		consume:           s.consumeJobNotification,
+		holdWake:          s.holdJobNotificationWake,
+		notifySystem:      s.routeSystemNotification,
+		watchAttention:    s.routeStableWatchAttention,
+		wake:              s.notify,
+		emit:              s.emitWithJobTreeRevision,
+		currentProvenance: s.activeCausalProvenance,
+		clock:             s.clock,
+		admitMutation:     s.beginRetirementMutation,
+		emitWatchActivity: s.emitWatchActivity,
 	}
-	jm.admitMutation = s.beginRetirementMutation
-	jm.emitWatchActivity = s.emitWatchActivity
+	if s.delegateController != nil {
+		binding.watchTree = s.delegateController
+	}
+	jm.bindOwner(binding)
 	s.jobManager = jm
 }
 
@@ -558,7 +562,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		if err := jm.noticeUnrestoredWatchEnds(); err != nil {
 			return nil, fmt.Errorf("watch end notices: %w", err)
 		}
-		if err := s.retryRestoredPendingWatchSends(context.Background()); err != nil {
+		if err := jm.retryRestoredPendingWatchSends(); err != nil {
 			return nil, fmt.Errorf("watch send retry: %w", err)
 		}
 		if err := jm.armPendingTerminalNotifications(); err != nil {

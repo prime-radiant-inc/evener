@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/appwire"
 )
@@ -52,7 +53,7 @@ func TestSessionActivityContextDelegateNamesLiveAndRetained(t *testing.T) {
 	for _, d := range []delegatestore.Descriptor{parent, leaf, sibling, unnamed} {
 		savePastActivityMetaWithTreeRevision(t, s.stateDir, d.ChildSessionID, "Thread title, not delegate name", s.ID(), 0)
 	}
-	ref := encodeRef("", s.ID())
+	ref := bucketref.RefFor("", s.ID())
 	rows, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{Ref: ref, Scope: appwire.SessionActivityScopeSubtree})
 	if err != nil || len(rows.Delegates) != 4 {
 		t.Fatalf("canonical rows = %+v, error %v", rows, err)
@@ -73,7 +74,7 @@ func TestSessionActivityContextDelegateNamesLiveAndRetained(t *testing.T) {
 	}
 	read := func(childID string, retained bool) appwire.SessionActivityContext {
 		t.Helper()
-		params := appwire.SessionActivityReadParams{Ref: encodeRef("", childID)}
+		params := appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", childID)}
 		var summary appwire.SessionActivitySummary
 		var err error
 		if retained {
@@ -92,7 +93,7 @@ func TestSessionActivityContextDelegateNamesLiveAndRetained(t *testing.T) {
 			dropSessionActivityIndexCache(s.stateDir, s.ID())
 		}
 		leafContext := read(leaf.ChildSessionID, retained)
-		if !leafContext.AncestryKnown || leafContext.Ref != encodeRef("", leaf.ChildSessionID) || leafContext.RootRef != ref || leafContext.ParentRef != encodeRef("", parent.ChildSessionID) || leafContext.SessionID != leaf.ChildSessionID || leafContext.DelegateID != "dlg_leaf" || len(leafContext.Ancestors) != 2 {
+		if !leafContext.AncestryKnown || leafContext.Ref != bucketref.RefFor("", leaf.ChildSessionID) || leafContext.RootRef != ref || leafContext.ParentRef != bucketref.RefFor("", parent.ChildSessionID) || leafContext.SessionID != leaf.ChildSessionID || leafContext.DelegateID != "dlg_leaf" || len(leafContext.Ancestors) != 2 {
 			t.Fatalf("retained=%v lineage = %+v", retained, leafContext)
 		}
 		if got := contextNameFields(t, leafContext)["delegateName"]; got != byID["dlg_leaf"].Name {
@@ -104,7 +105,7 @@ func TestSessionActivityContextDelegateNamesLiveAndRetained(t *testing.T) {
 					t.Fatalf("root ancestor was named or rerouted: %+v", ancestor)
 				}
 			} else {
-				if ancestor.Ref != encodeRef("", parent.ChildSessionID) || ancestor.SessionID != parent.ChildSessionID || ancestor.DelegateID != "dlg_parent" || ancestor.Title != parent.Description || contextNameFields(t, ancestor)["delegateName"] != byID["dlg_parent"].Name {
+				if ancestor.Ref != bucketref.RefFor("", parent.ChildSessionID) || ancestor.SessionID != parent.ChildSessionID || ancestor.DelegateID != "dlg_parent" || ancestor.Title != parent.Description || contextNameFields(t, ancestor)["delegateName"] != byID["dlg_parent"].Name {
 					t.Errorf("retained=%v ancestor name/title/identity drift: %+v, canonical name=%q", retained, ancestor, byID["dlg_parent"].Name)
 				}
 			}
@@ -156,7 +157,7 @@ func TestSessionActivityContextDelegateNamesIncompleteThenRecovered(t *testing.T
 	}
 	childID := batch[2000].Created.Descriptor.ChildSessionID
 	savePastActivityMetaWithTreeRevision(t, stateDir, childID, "Different thread title", rootID, 0)
-	params := appwire.SessionActivityReadParams{Ref: encodeRef("", childID)}
+	params := appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", childID)}
 	first, err := LoadSessionActivitySummary(t.Context(), stateDir, childID, params)
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +172,7 @@ func TestSessionActivityContextDelegateNamesIncompleteThenRecovered(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !second.Context.AncestryKnown || second.Context.DelegateID != batch[2000].DelegateID || second.Context.ParentRef != encodeRef("", rootID) || second.Context.Epoch != first.Context.Epoch || contextNameFields(t, second.Context)["delegateName"] != "Recovered canonical name" {
+	if !second.Context.AncestryKnown || second.Context.DelegateID != batch[2000].DelegateID || second.Context.ParentRef != bucketref.RefFor("", rootID) || second.Context.Epoch != first.Context.Epoch || contextNameFields(t, second.Context)["delegateName"] != "Recovered canonical name" {
 		t.Fatalf("proven recovery did not publish canonical name: %+v", second.Context)
 	}
 }
@@ -207,7 +208,7 @@ func TestSessionActivityContextAncestorTitleFallsBackToParentTask(t *testing.T) 
 			savePastActivityMetaWithTreeRevision(t, s.stateDir, leaf.ChildSessionID, "Leaf thread title", s.ID(), 0)
 			read := func(retained bool) appwire.SessionActivityContext {
 				t.Helper()
-				params := appwire.SessionActivityReadParams{Ref: encodeRef("", leaf.ChildSessionID)}
+				params := appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", leaf.ChildSessionID)}
 				var summary appwire.SessionActivitySummary
 				var err error
 				if retained {
@@ -283,7 +284,7 @@ func TestSessionActivityContextRootAncestorTitleUsesSessionLabel(t *testing.T) {
 			want := map[bool]string{false: named(tc.want), true: named(tc.saved)}
 			read := func(retained bool) appwire.SessionActivityContext {
 				t.Helper()
-				params := appwire.SessionActivityReadParams{Ref: encodeRef("", leaf.ChildSessionID)}
+				params := appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", leaf.ChildSessionID)}
 				var summary appwire.SessionActivitySummary
 				var err error
 				if retained {
@@ -304,7 +305,7 @@ func TestSessionActivityContextRootAncestorTitleUsesSessionLabel(t *testing.T) {
 					t.Fatalf("retained=%v lineage = %+v", retained, context)
 				}
 				root := context.Ancestors[0]
-				if root.SessionID != rootID || root.Ref != encodeRef("", rootID) {
+				if root.SessionID != rootID || root.Ref != bucketref.RefFor("", rootID) {
 					t.Fatalf("retained=%v root row = %+v, want the root session", retained, root)
 				}
 				if root.Title != want[retained] {

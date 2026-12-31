@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/activityquery"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
@@ -96,8 +97,8 @@ type WatchCadenceInfo struct {
 // WatchStatusInfo describes one live watch with structured fields, so a
 // consumer can render its note and cadence without parsing the
 // watchConditionSummary prose that job_list hands the model. It is the
-// structured sibling of watchListEntry; liveWatchStatusesForSession builds it from the
-// same live registry under the same lock and visibility predicate.
+// structured sibling of watchListEntry; formatWatchStatuses projects it from
+// live snapshots collected under the same lock and visibility predicate.
 type WatchStatusInfo struct {
 	ID             string             `json:"id"`
 	Source         string             `json:"source"`
@@ -185,7 +186,7 @@ type DelegateStatusInfo struct {
 func (d DelegateStatusInfo) AppwireInfo() appwire.EvenerDelegateInfo {
 	return appwire.EvenerDelegateInfo{
 		DelegateID: d.DelegateID, RunGeneration: d.RunGeneration, OwnerSessionID: d.OwnerSessionID, RootSessionID: d.RootSessionID,
-		ChildSessionID: d.ChildSessionID, ChildRef: encodeRef("", d.ChildSessionID), TranscriptRef: d.TranscriptRef, ParentDelegateID: d.ParentDelegateID,
+		ChildSessionID: d.ChildSessionID, ChildRef: bucketref.RefFor("", d.ChildSessionID), TranscriptRef: d.TranscriptRef, ParentDelegateID: d.ParentDelegateID,
 		Type: d.Type, Lifecycle: d.Lifecycle, Phase: d.Phase, Status: d.Status,
 		Outcome: d.Outcome, Reason: d.Reason, Error: d.Error, Terminal: d.Terminal, Resumable: d.Resumable, NeedsAttention: d.NeedsAttention,
 		NotResumableReason: d.NotResumableReason, ProjectionRevision: d.ProjectionRevision,
@@ -404,7 +405,7 @@ func (s *Session) DetailedStatus() DetailedStatus {
 		// path instead (Session.LiveWatchRowsForSessions), which runs off the bridge
 		// and merges onto each row; this envelope facet carries what the session
 		// itself owns.
-		ds.Watches = s.jobManager.liveWatchStatusesForSession(s.ID())
+		ds.Watches = formatWatchStatuses(s.jobManager.visibleWatchConfigSnapshots(s.ID()))
 	}
 	if s.delegateController != nil {
 		ds.Delegates = s.delegateController.sessionSubtreeStatuses(now, s.ID())
@@ -651,7 +652,7 @@ func delegateStatusInfo(now time.Time, rootID string, row delegateSnapshot, boun
 func delegateUpdatedDataFromStatus(info DelegateStatusInfo) events.DelegateUpdatedData {
 	out := events.DelegateUpdatedData{
 		DelegateID: info.DelegateID, OwnerSessionID: info.OwnerSessionID, RootSessionID: info.RootSessionID,
-		ChildSessionID: info.ChildSessionID, ChildRef: encodeRef("", info.ChildSessionID), TranscriptRef: info.TranscriptRef, ParentDelegateID: info.ParentDelegateID,
+		ChildSessionID: info.ChildSessionID, ChildRef: bucketref.RefFor("", info.ChildSessionID), TranscriptRef: info.TranscriptRef, ParentDelegateID: info.ParentDelegateID,
 		Type: info.Type, Lifecycle: info.Lifecycle, Phase: info.Phase, Status: info.Status, Outcome: info.Outcome,
 		Reason: info.Reason, Error: info.Error, Terminal: info.Terminal, Resumable: info.Resumable, NeedsAttention: info.NeedsAttention, NotResumableReason: info.NotResumableReason,
 		RunGeneration: info.RunGeneration, ProjectionRevision: info.ProjectionRevision, Task: info.Task, Description: info.Description, AgentType: info.AgentType,
@@ -681,6 +682,23 @@ func delegateUpdatedDataFromStatus(info DelegateStatusInfo) events.DelegateUpdat
 		}
 	}
 	return out
+}
+
+// observeRunningJob reads the activity fields and output length together.
+// A run before its durable start is not observable.
+func (jm *jobManager) observeRunningJob(jobID, ownerRef string) (appwire.JobActivityJob, bool) {
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	run := jm.running[jobID]
+	if run == nil || !run.durableStarted {
+		return appwire.JobActivityJob{}, false
+	}
+	row := jobview.ActivityJob(run.rec, ownerRef)
+	if run.output != nil {
+		row.OutputBytes = run.output.Len()
+		row.HasOutput = row.OutputBytes > 0 || row.HasOutput
+	}
+	return row, true
 }
 
 // statusJobs returns the job rows a status snapshot shows, preserving live

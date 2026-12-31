@@ -11,8 +11,10 @@ import (
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 
 	"primeradiant.com/evener/agent/internal/activityquery"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/filecheck"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -96,7 +98,7 @@ func (s *Session) activityRead(ctx context.Context, params appwire.SessionActivi
 	read := &sessionActivityRead{scope: scope, index: index, root: root, stateDir: s.stateDir, rootID: rootID, budget: activityMaxWorkUnits, bytes: 4 << 20}
 	// ReportPreview advertises the producer capability the push design gates the
 	// no-read delegate merge on (appwire.SessionActivityContext.ReportPreview).
-	read.context = appwire.SessionActivityContext{Ref: params.Ref, SessionID: id, RootRef: encodeRef("", rootID), Epoch: index.Epoch, Availability: "live", ReportPreview: true}
+	read.context = appwire.SessionActivityContext{Ref: params.Ref, SessionID: id, RootRef: bucketref.RefFor("", rootID), Epoch: index.Epoch, Availability: "live", ReportPreview: true}
 	if controller == nil {
 		if id == rootID {
 			read.context.AncestryKnown = true
@@ -187,7 +189,7 @@ func retainedActivityRead(ctx context.Context, stateDir, sessionID string, param
 	read := &sessionActivityRead{scope: scope, index: index, stateDir: stateDir, rootID: rootID, budget: activityMaxWorkUnits, bytes: 4 << 20}
 	// The retained loader is a producer too, so it authors the same capability
 	// the live read and the delegate frame carry.
-	read.context = appwire.SessionActivityContext{Ref: params.Ref, SessionID: id, RootRef: encodeRef("", rootID), Epoch: index.Epoch, Availability: "retained", AncestryKnown: id == rootID, ReportPreview: true}
+	read.context = appwire.SessionActivityContext{Ref: params.Ref, SessionID: id, RootRef: bucketref.RefFor("", rootID), Epoch: index.Epoch, Availability: "retained", AncestryKnown: id == rootID, ReportPreview: true}
 	if id != rootID {
 		rootTitle := activityRootTitle(nil, stateDir, rootID)
 		read.context.AncestryKnown = activityquery.ContextFromDelegates(&read.context, rootID, index.Delegates, rootTitle)
@@ -402,7 +404,7 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 	}
 	for owner := range sourceOwners {
 		source := read.index.Jobs[owner]
-		if source != nil && source.Established && (!source.Complete || source.Version != version) && !unavailable[encodeRef("", owner)] {
+		if source != nil && source.Established && (!source.Complete || source.Version != version) && !unavailable[bucketref.RefFor("", owner)] {
 			result.RefreshPending = true
 		}
 	}
@@ -423,7 +425,7 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 			if !activityquery.JobEligible(job) || !read.index.ShowsJob(read.scope, owner, job, func(id string) bool { return owners[id] }) {
 				continue
 			}
-			terminal, outcome := activityOutcome(job.Status)
+			terminal, outcome := jobview.ActivityOutcome(job.Status)
 			result.Jobs.Total++
 			if !terminal {
 				result.Jobs.Active++
@@ -458,25 +460,15 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 			}
 			proven := false
 			if runtime := read.runtime(owner); runtime != nil && runtime.jobManager != nil {
-				jm := runtime.jobManager
-				jm.mu.Lock()
-				for _, cfg := range jm.watches {
-					if cfg != nil && cfg.watchID == id {
-						proven = true
-						if watchOneShotHasFired(cfg) {
-							result.Watches.Completed++
-						} else {
-							result.Watches.Active++
-						}
-						break
+				var completed bool
+				proven, completed = runtime.jobManager.observeWatchCount(id)
+				if proven {
+					if completed {
+						result.Watches.Completed++
+					} else {
+						result.Watches.Active++
 					}
 				}
-				// A timer that ended in memory can still owe its end record.
-				if !proven && slices.ContainsFunc(jm.watchHistory, func(h watchHistoryEntry) bool { return h.id == id }) {
-					proven = true
-					result.Watches.Completed++
-				}
-				jm.mu.Unlock()
 			}
 			if !proven {
 				result.Watches.Known = false

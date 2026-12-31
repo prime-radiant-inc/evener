@@ -20,6 +20,7 @@ func TestRefFor(t *testing.T) {
 	}{
 		{"empty project → local", "", "01JABC", "local:01JABC"},
 		{"valid project → proj", "myproj-a1b2c3d4e5", "01JABC", "proj:myproj-a1b2c3d4e5:01JABC"},
+		{"legacy hex bucket name → no ref", "a1b2c3d4e5f60718", "01JABC", ""},
 		{"invalid project → no ref", "has space", "01JABC", ""},
 		{"invalid project colon → no ref", "a:b", "01JABC", ""},
 		{"invalid project dot → no ref", "has.dot", "01JABC", ""},

@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/schema"
@@ -382,7 +383,7 @@ func formatDeferredToolItemsWithLead(leadNote string, items []string) string {
 	if leadNote != "" {
 		body = leadNote + "\n" + body
 	}
-	return systemNotification(body)
+	return sysmsg.Notification(body)
 }
 
 func (s *Session) discloseAutomaticDeferredTools(leadNote string, names []string, claimed map[string]bool) (string, []string) {

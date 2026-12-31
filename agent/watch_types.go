@@ -8,6 +8,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/appwire"
 )
@@ -117,7 +118,7 @@ func watchLostAtRestartMessage(target string, status jobstore.Status) string {
 	)
 }
 
-var callbackWatchesCancelledAtRestartMessage = systemNotification("All your callback watches were cancelled because the agent restarted. No further deliveries will occur. If you still want a callback, re-register it with the job_watch tool.")
+var callbackWatchesCancelledAtRestartMessage = sysmsg.Notification("All your callback watches were cancelled because the agent restarted. No further deliveries will occur. If you still want a callback, re-register it with the job_watch tool.")
 
 // watchLostAtRestartSessionMessage is the restart end-notice text for a
 // session-target watch (source "self" or "parent"): its target is this

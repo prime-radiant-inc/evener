@@ -142,14 +142,20 @@ type navigationResourceState struct {
 }
 
 type navigationAliasServed struct {
-	revision    uint64
-	topLevelRef string
-	gone        bool
+	revision     uint64
+	topLevelRef  string
+	rootRevision uint64
+	gone         bool
 }
 
 // maxNavigationAliasServed bounds aliasServed. Past it the memory resets and
 // its highest revision becomes a floor for every later answer.
-const maxNavigationAliasServed = 4096
+// maxNavigationAbsentLocations bounds absent location tombstones retained in
+// s.resources; pruned tombstones fold their revision into absentLocationFloor.
+const (
+	maxNavigationAliasServed     = 4096
+	maxNavigationAbsentLocations = 4096
+)
 
 type navigationCoreSnapshot struct {
 	projection   navigationProjection // immutable deep snapshot; never source aliases
@@ -212,6 +218,10 @@ type NavigationService struct {
 	// alias or gone answer stays above it, so forgetting cannot move a
 	// revision backward.
 	aliasServedFloor uint64
+	// absentLocationFloor is the highest revision held by an evicted absent
+	// location tombstone. Kept separate from aliasServedFloor so reading pruned
+	// or unknown locations does not populate aliasServed and thrash live aliases.
+	absentLocationFloor uint64
 
 	core                *navigationCoreSnapshot
 	resources           map[navigationResourceKey]navigationResourceState // includes tombstones
@@ -550,12 +560,13 @@ func (s *NavigationService) rememberAliasServedLocked(key navigationResourceKey,
 // not a present row. It stays above any alias revision served for the key, and
 // stays put while the answer stays gone.
 func (s *NavigationService) goneRevisionLocked(key navigationResourceKey, tombstoneRevision uint64) uint64 {
+	effectiveTombstone := max(tombstoneRevision, s.absentLocationFloor)
 	served, ok := s.aliasServed[key]
-	if !ok && s.aliasServedFloor > tombstoneRevision {
+	if !ok && s.aliasServedFloor > effectiveTombstone {
 		// The key's history was forgotten: stay above everything forgotten.
 		served = navigationAliasServed{revision: s.aliasServedFloor}
-	} else if !ok || served.revision < tombstoneRevision {
-		return tombstoneRevision
+	} else if !ok || served.revision < effectiveTombstone {
+		return effectiveTombstone
 	}
 	if served.gone {
 		return served.revision
@@ -594,19 +605,26 @@ func (s *NavigationService) aliasProjectionLocked(key navigationResourceKey, tom
 		if !ok {
 			return navigationProjection{}, 0, false
 		}
-		revision := tombstoneRevision + rootState.Revision
-		if s.aliasServedFloor >= revision {
-			revision = s.aliasServedFloor + 1
-		}
-		if served, seen := s.aliasServed[key]; seen {
-			switch {
-			case (served.gone || served.topLevelRef != root.TopLevelRef) && revision <= served.revision:
+		var revision uint64
+		if served, seen := s.aliasServed[key]; seen && !served.gone && served.topLevelRef == root.TopLevelRef && served.rootRevision == rootState.Revision {
+			// A steady alias keeps its served revision even as unrelated absent
+			// locations raise absentLocationFloor.
+			revision = served.revision
+		} else {
+			revision = tombstoneRevision + rootState.Revision
+			floor := max(s.aliasServedFloor, s.absentLocationFloor)
+			if floor >= revision {
+				revision = floor + 1
+			}
+			if seen && revision <= served.revision {
 				revision = served.revision + 1
-			case revision < served.revision:
-				revision = served.revision
 			}
 		}
-		s.rememberAliasServedLocked(key, navigationAliasServed{revision: revision, topLevelRef: root.TopLevelRef})
+		s.rememberAliasServedLocked(key, navigationAliasServed{
+			revision:     revision,
+			topLevelRef:  root.TopLevelRef,
+			rootRevision: rootState.Revision,
+		})
 		projection.alias = &alias
 		return projection, revision, true
 	}
@@ -987,7 +1005,7 @@ func (s *NavigationService) buildSnapshot(ctx context.Context, expected navigati
 		}
 		stats.phase = "next_states"
 		phaseStart = time.Now()
-		changes, states, err := navigationNextStatesContext(ctx, s.resources, fingerprints, dependencies, projection.locations, s.aliasServed, s.aliasServedFloor)
+		changes, states, err := navigationNextStatesContext(ctx, s.resources, fingerprints, dependencies, projection.locations, s.aliasServed, max(s.aliasServedFloor, s.absentLocationFloor))
 		stats.NextStates = time.Since(phaseStart)
 		if err != nil {
 			s.mu.Unlock()
@@ -1052,6 +1070,9 @@ func (s *NavigationService) buildSnapshot(ctx context.Context, expected navigati
 			}
 			s.completeRefreshTicketsLocked(flight, flight.mutation, nil)
 		}
+		// Release dependency slices from absent tombstones and cap absent
+		// location tombstones after commitTargetsLocked has read departing deps.
+		s.compactAbsentResourcesLocked()
 		flight.finalized = true
 		woke := flight.mutated
 		s.mu.Unlock()
@@ -1065,6 +1086,36 @@ func (s *NavigationService) buildSnapshot(ctx context.Context, expected navigati
 			}
 		}
 		return
+	}
+}
+
+func (s *NavigationService) compactAbsentResourcesLocked() {
+	var absentLocations []navigationResourceKey
+	for key, state := range s.resources {
+		if state.Present {
+			continue
+		}
+		if state.Dependencies != nil {
+			state.Dependencies = nil
+			s.resources[key] = state
+		}
+		if key.Kind == navigationResourceLocation {
+			absentLocations = append(absentLocations, key)
+		}
+	}
+	if len(absentLocations) <= maxNavigationAbsentLocations {
+		return
+	}
+	slices.SortFunc(absentLocations, func(a, b navigationResourceKey) int {
+		if c := cmp.Compare(s.resources[a].Revision, s.resources[b].Revision); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	excess := len(absentLocations) - maxNavigationAbsentLocations
+	for _, key := range absentLocations[:excess] {
+		s.absentLocationFloor = max(s.absentLocationFloor, s.resources[key].Revision)
+		delete(s.resources, key)
 	}
 }
 

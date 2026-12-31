@@ -220,7 +220,7 @@ func TestManagerWatchResyncKeepsCompletionWatchArmedWithoutNotice(t *testing.T) 
 		}}},
 	}}
 	observeRecovery(t, jm, watch.WatchID, reRead)
-	if managerHubWatchPresent(jm, watch.WatchID) {
+	if jm.hubWatchPresent(watch.WatchID) {
 		t.Fatal("recorded terminal verdict after resync did not complete the watch")
 	}
 	if got := countWatchSends(t, jm, watch.WatchID, "worker-instance/1/terminal:A:communicate:completed"); got != 1 {

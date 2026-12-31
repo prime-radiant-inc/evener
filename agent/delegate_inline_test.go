@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -1087,7 +1088,7 @@ func TestInlineDelegate_CrashRecoveryReconcilesWithoutL1Wake(t *testing.T) {
 	}
 	desc := delegatestore.Descriptor{
 		ChildSessionID:  "01JINLINECRASHCHLD00000001",
-		TranscriptRef:   encodeRef("", "01JINLINECRASHCHLD00000001"),
+		TranscriptRef:   bucketref.RefFor("", "01JINLINECRASHCHLD00000001"),
 		OwnerSessionID:  rootID,
 		Task:            "in-flight inline task before crash",
 		AgentType:       "default",

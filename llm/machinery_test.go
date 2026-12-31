@@ -8,9 +8,8 @@ import (
 
 // The agent wraps one-way notifications to the model in a faux-XML
 // <system-notification> block. The spelling lives here — the single source
-// both the producer (agent's systemNotification helper) and the consumers
-// (apptranscript's reload filter, transcript's decode-time inference for
-// pre-flag entries) build from, so the tags cannot drift apart.
+// both sysmsg.Notification and transcript's decode-time inference for
+// pre-flag entries build from, so the tags cannot drift apart.
 
 func TestSystemNotificationTagSpellings(t *testing.T) {
 	t.Parallel()
