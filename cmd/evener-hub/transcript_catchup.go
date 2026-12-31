@@ -157,7 +157,7 @@ func (w *transcriptCatchup) step(ctx context.Context, web *WebServer) (transcrip
 		return batch, err
 	}
 
-	before := time.Now().Add(-time.Hour)
+	before := w.owners.before(time.Now().Add(-time.Hour))
 	var failures error
 	inspect := func(entry hubcore.PastEntry) bool {
 		if !canonicalTranscriptEntry(projects, entry) {

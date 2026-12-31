@@ -29,6 +29,15 @@ the file itself. A busy or uncertain family stays plain. The worker verifies
 the staged archive against the original and keeps it only if it occupies fewer
 blocks after sync. A reader that already holds the old inode can finish its read.
 
+Each managed hub inventories surviving processes before its first conversion.
+New sessions and resumes must use the installed executable. For a surviving
+session server from another image, only histories last written strictly before
+its start can qualify. This excludes fresh sessions and clear successors. An
+explicit resume also protects any family containing the selected session ID,
+even after its locks disappear. Each wake drops exited processes and recomputes
+the cutoff. An ambiguous resume or a competing hub on the same store defers
+the pass.
+
 On Linux, older Evener processes sharing the store must run as ordinary,
 unprivileged programs without settings that hide their executable from the
 same user. A non-root hub excludes setuid helpers with root effective, saved

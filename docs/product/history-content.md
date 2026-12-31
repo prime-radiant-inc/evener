@@ -96,6 +96,11 @@ histories after at least an hour without writes. It revisits older sessions
 and skips families that may still have a writer. Archiving a session in
 navigation does not convert the file.
 
+After a hub restart, compression can continue on histories that predate the
+oldest surviving session server from another build. Sessions those servers
+resumed and their delegates stay plain. As the servers exit, the hub revisits
+the remaining histories automatically.
+
 If the hub cannot verify the installed executable or rule out a writer, it
 leaves the history alone and checks again later. Histories of 64 MiB or more
 and files occupying at most 4 KiB stay plain. No migration command is needed.
