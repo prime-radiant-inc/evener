@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
@@ -399,7 +400,7 @@ func (s *Session) postDelegateUpdate(ctx context.Context, message string) *toole
 		// The update is durable in the journal. A delivery that failed stays
 		// pending there, and executeDelegateMutationPlans has queued the
 		// journal's pending heads and the rest of its queue for retry.
-		s.emit(warningDataFromError("deliver delegate update", err))
+		s.emit(delivery.WarningDataFromError("deliver delegate update", err))
 	}
 	// A missing aggregate reads as not pending: it cannot occur while the run
 	// that just posted is open.

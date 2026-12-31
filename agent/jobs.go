@@ -1303,7 +1303,7 @@ func (jm *jobManager) reconcileLostJobsWithLoad(loadJobs func() (map[string]*job
 	// copies stay as they are for the next restore.
 	ends, err := job.EndsRecordedByOwners(jm.dir, copies, jm.now())
 	if err != nil && jm.emit != nil {
-		jm.emit(events.EventWarning, warningDataFromError("the state of a delegate's commands may be out of date, because its record of them could not be read", err), nil)
+		jm.emit(events.EventWarning, delivery.WarningDataFromError("the state of a delegate's commands may be out of date, because its record of them could not be read", err), nil)
 	}
 	for _, jobID := range slices.Sorted(maps.Keys(ends)) {
 		if err := jm.forwardEvent(ends[jobID]); err != nil {

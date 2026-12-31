@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/shelltool"
@@ -34,7 +35,7 @@ func (s *Session) applyNoToolCallsDecision(dec turn.NoToolCallsDecision, finishR
 	switch dec.Terminal {
 	case turn.NoToolCallsEmptyExhausted:
 		err := &emptyResponseExhaustedError{retries: turn.MaxEmptyRetries}
-		s.emitTurnFailureWithFinishReason(errorDataFromError(err), finishReason)
+		s.emitTurnFailureWithFinishReason(delivery.ErrorDataFromError(err), finishReason)
 		s.finishProcessingAtFailureBoundary(context.Background())
 		return false, err
 	case turn.NoToolCallsBareTextExhausted:
@@ -42,7 +43,7 @@ func (s *Session) applyNoToolCallsDecision(dec turn.NoToolCallsDecision, finishR
 			toolName: s.resultToolName(),
 			retries:  turn.MaxBareTextRetries,
 		}
-		s.emitTurnFailure(errorDataFromError(err))
+		s.emitTurnFailure(delivery.ErrorDataFromError(err))
 		s.finishProcessingAtFailureBoundary(context.Background())
 		return false, err
 	}
@@ -469,7 +470,7 @@ func (s *Session) notifyStrategyAfterAction(ctx context.Context) error {
 	s.mu.Unlock()
 	if warn {
 		if abortErr := s.withResponseSideEffects(ctx, func() {
-			s.emit(bareWarningDataFromError("strategy AfterAction error", afterErr))
+			s.emit(delivery.BareWarningDataFromError("strategy AfterAction error", afterErr))
 		}); abortErr != nil {
 			return abortErr
 		}

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/internal/skillstate"
@@ -308,7 +309,7 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 		if err != nil {
 			s.attentionMu.Unlock()
 			if errors.Is(err, errPendingAskSourceMissing) {
-				s.emit(bareWarningDataFromError("preserve pending ask during compaction", err))
+				s.emit(delivery.BareWarningDataFromError("preserve pending ask during compaction", err))
 			}
 			return false, err
 		}

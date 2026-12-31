@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -70,7 +71,7 @@ func (s *Session) cancelSkillCompaction(ctx context.Context, generation uint64, 
 	}
 	s.skillCompactionCancelNotice(*cancelled, reason)
 	if err := s.saveMeta(); err != nil {
-		s.emit(warningDataFromError("persisting compaction cancellation failed", err))
+		s.emit(delivery.WarningDataFromError("persisting compaction cancellation failed", err))
 		return err
 	}
 	return nil
@@ -126,7 +127,7 @@ func (s *Session) requestSkillCompaction(ctx context.Context, note, instructions
 			if cancelled != nil {
 				return 0, &skillCompactionSaveError{Generation: cancelled.Generation, Reason: skillstate.CancelSaveFailed, Err: err}
 			}
-			s.emit(warningDataFromError("persisting compaction note clear failed", err))
+			s.emit(delivery.WarningDataFromError("persisting compaction note clear failed", err))
 			return 0, fmt.Errorf("persisting compaction note clear failed: %w", err)
 		}
 		return 0, nil
@@ -187,7 +188,7 @@ func (s *Session) retireSkillCompactionCancellations() {
 		return
 	}
 	if err := s.saveMeta(); err != nil {
-		s.emit(warningDataFromError("retiring compaction cancellation receipts failed", err))
+		s.emit(delivery.WarningDataFromError("retiring compaction cancellation receipts failed", err))
 	}
 }
 
@@ -233,7 +234,7 @@ func (s *Session) commitSkillCompactionPublication(commit *foldCommit) {
 	skillstate.CompletePublication(&s.skillLifecycle, *commit.receipt)
 	s.mu.Unlock()
 	if err := s.saveMeta(); err != nil {
-		s.emit(warningDataFromError("persisting the published compaction handoff failed", err))
+		s.emit(delivery.WarningDataFromError("persisting the published compaction handoff failed", err))
 	}
 }
 

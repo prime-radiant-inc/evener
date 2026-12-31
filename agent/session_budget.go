@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -54,7 +55,7 @@ func budgetExhaustionFromError(err error) (*budgetExhaustionError, bool) {
 // offer retry instead of only learning it from a daemon log. Cause.Kind carries
 // the typed reason so consumers can branch on it rather than the message.
 func (s *Session) emitBudgetExhaustionFailure(exhausted *budgetExhaustionError) {
-	data := errorDataFromError(exhausted)
+	data := delivery.ErrorDataFromError(exhausted)
 	data.Cause = &events.ErrorCause{Kind: exhausted.reason()}
 	s.emitTurnFailure(data)
 }

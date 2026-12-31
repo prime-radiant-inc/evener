@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -109,7 +110,7 @@ func (s *Session) appendPairedTurnVia(kind schema.TurnKind, live, persisted llm.
 // only when a tool exposes explicitly private evidence; every other caller
 // passes the same turn twice. It reports the entry's record.
 func (s *Session) recordTurn(live, persisted schema.Turn) transcript.Record {
-	return s.recordTurnOn(noBound, func(w events.WarningData) { s.emit(w) }, live, persisted)
+	return s.recordTurnOn(delivery.NoBound{}, func(w events.WarningData) { s.emit(w) }, live, persisted)
 }
 
 // recordTurnOn is recordTurn with the sink a recording failure is reported on.
@@ -132,7 +133,7 @@ func (s *Session) recordTurnOn(bound context.Context, warn func(events.WarningDa
 // turn goes on with them, so an entry the disk refused is owed until it takes
 // one. It returns the write's error.
 func (s *Session) recordToolResults(door transcript.Door, live, persisted schema.Turn) error {
-	_, err := s.recordTurnVia(noBound, door, true, func(w events.WarningData) { s.emit(w) }, live, persisted)
+	_, err := s.recordTurnVia(delivery.NoBound{}, door, true, func(w events.WarningData) { s.emit(w) }, live, persisted)
 	return err
 }
 

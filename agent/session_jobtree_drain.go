@@ -1777,7 +1777,7 @@ func (s *Session) settlePresentedDelegateUpdates(driven map[string]struct{}) {
 	}
 	if s.hasPendingDelegateUpdateAttention() {
 		if err := s.finishAttentionTurn(nil, nil); err != nil {
-			s.emit(warningDataFromError("delegate update consumption failed; left pending for its next generation", err))
+			s.emit(delivery.WarningDataFromError("delegate update consumption failed; left pending for its next generation", err))
 		}
 	}
 }

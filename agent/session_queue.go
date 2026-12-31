@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/naming"
@@ -262,11 +263,11 @@ func (s *Session) routeStableWatchAttention(receiverSessionID, attentionID, cont
 		return false
 	}
 	if _, err := receiver.appendDelegateNotificationDurably(attentionID, watch.NotificationContent(content)); err != nil {
-		receiver.emit(warningDataFromError("record restart watch cancellation attention", err))
+		receiver.emit(delivery.WarningDataFromError("record restart watch cancellation attention", err))
 		return false
 	}
 	if err := receiver.armDelegateAttention(attentionID); err != nil {
-		receiver.emit(warningDataFromError("arm restart watch cancellation attention", err))
+		receiver.emit(delivery.WarningDataFromError("arm restart watch cancellation attention", err))
 		// The row is durable and the arm's own retry owns it, so the notice is
 		// delivered; reporting false here would also steer, presenting it twice.
 	}
@@ -1228,7 +1229,7 @@ func (s *Session) recordFailedSteeringSelection(msg steeringMessage, cause error
 		}
 		return false
 	}
-	s.emit(errorDataFromError(cause))
+	s.emit(delivery.ErrorDataFromError(cause))
 	if msg.ClientMutationID == "" {
 		return true
 	}

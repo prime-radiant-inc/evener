@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
@@ -71,7 +72,7 @@ func (s *Session) beginInputRound(ctx context.Context, run *turnRun) error {
 
 	select {
 	case <-ctx.Done():
-		s.emit(errorDataFromError(ctx.Err()))
+		s.emit(delivery.ErrorDataFromError(ctx.Err()))
 		// Leave the processing boundary for the outer cancellation handler.
 		// A cancellation between rounds has the same marker-admission and
 		// pending-ask boundary as cancellation before the first round.
@@ -171,7 +172,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 				s.mu.Lock()
 				s.clearPendingToolPreviewsLocked()
 				s.mu.Unlock()
-				s.emit(bareWarningDataFromError(
+				s.emit(delivery.BareWarningDataFromError(
 					"Context length exceeded with one-turn tool preview — retrying with compact digest", err))
 				s.resetCommunicatePreviews(run.rounds.CommunicatePreviews)
 				continue
@@ -203,7 +204,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		s.mediaReplay.RollbackSpeculatedDocuments()
 		s.mu.Unlock()
 		if run.recovery.ClaimLocalAdmissionCompaction(prepareErr, s.contextMgr != nil) {
-			s.emit(warningDataFromError(
+			s.emit(delivery.WarningDataFromError(
 				"Local context admission failed; compacting context and retrying", prepareErr))
 			s.forceCompactForModelRecovery(ctx)
 			return true, nil
@@ -231,7 +232,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		s.mediaReplay.RollbackSpeculatedDocuments()
 		s.mu.Unlock()
 		if run.recovery.ClaimLocalAdmissionCompaction(err, s.contextMgr != nil) {
-			s.emit(warningDataFromError(
+			s.emit(delivery.WarningDataFromError(
 				"Local context admission failed; compacting context and retrying", err))
 			s.forceCompactForModelRecovery(ctx)
 			return true, nil
@@ -250,7 +251,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 			s.mu.Lock()
 			s.mediaReplay.SpeculateDocuments(ids)
 			s.mu.Unlock()
-			s.emit(bareWarningDataFromError(
+			s.emit(delivery.BareWarningDataFromError(
 				"Provider rejected the request size for a tool-result document — retrying without the document payload", err))
 			s.resetCommunicatePreviews(run.rounds.CommunicatePreviews)
 			return true, nil
@@ -263,7 +264,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 			if failedModel == "" {
 				failedModel = profile.Model()
 			}
-			s.emit(bareWarningDataFromError(
+			s.emit(delivery.BareWarningDataFromError(
 				"Context length exceeded: Provider context disagreement for "+failedProvider+"/"+failedModel+"; compacting context and retrying", err))
 			// Drop any pending previews, including previews locally declined
 			// against a measured baseline, before compaction clears
@@ -285,7 +286,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 			s.mu.Lock()
 			s.mediaReplay.SpeculateDocuments(ids)
 			s.mu.Unlock()
-			s.emit(bareWarningDataFromError(
+			s.emit(delivery.BareWarningDataFromError(
 				"Context length exceeded with tool-result documents — retrying without the document payload", err))
 			s.resetCommunicatePreviews(run.rounds.CommunicatePreviews)
 			return true, nil

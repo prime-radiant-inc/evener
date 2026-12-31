@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/model/replay"
@@ -734,7 +735,7 @@ func (s *Session) foldHistoryBeforeRequest(ctx context.Context, round, sysLen in
 			// request hydration reports the damaged transcript with its error.
 			hydrated, hydrateErr := s.hydration.HydrateTurns(ctx, s.TranscriptPath(), s.stateDir, historyTurns, true)
 			if hydrateErr != nil {
-				s.emit(bareWarningDataFromError("hydrate history for compaction", hydrateErr))
+				s.emit(delivery.BareWarningDataFromError("hydrate history for compaction", hydrateErr))
 				return false
 			}
 			historyTurns = hydrated
@@ -806,7 +807,7 @@ func (s *Session) foldHistoryBeforeRequest(ctx context.Context, round, sysLen in
 			compactionCtx, emitFn, commit, foldInjected := s.stageCompactionEffects(ctx, &historyTurns, triggerAuto, "")
 			commit.captured = s.capturableAutomaticCompaction()
 			if err := s.strategy.ManageContext(compactionCtx, &historyTurns, sysLen, emitFn); err != nil {
-				s.emit(bareWarningDataFromError("context strategy error", err))
+				s.emit(delivery.BareWarningDataFromError("context strategy error", err))
 			}
 			managedLen := len(historyTurns)
 			injectedTurns, strategyReported := foldInjected()
@@ -1276,13 +1277,13 @@ func (s *Session) handleModelError(ctx context.Context, err error, req llm.Reque
 			s.mu.Lock()
 			s.mediaReplay.SuppressDocuments(ids)
 			s.mu.Unlock()
-			s.emit(bareWarningDataFromError(
+			s.emit(delivery.BareWarningDataFromError(
 				"Provider rejected "+subject+" — retrying without the document payload", err))
 		} else {
 			s.mu.Lock()
 			s.mediaReplay.SpeculateDocuments(ids)
 			s.mu.Unlock()
-			s.emit(bareWarningDataFromError(
+			s.emit(delivery.BareWarningDataFromError(
 				"Provider rejected the request — retrying without the tool-result document payload", err))
 		}
 		return true, nil
@@ -1304,7 +1305,7 @@ func (s *Session) handleModelError(ctx context.Context, err error, req llm.Reque
 	case model.ErrorContentFilterRetry:
 		// Content filter recovery: compaction often removes the offending content,
 		// allowing the next request to succeed. Try once.
-		s.emit(bareWarningDataFromError("Content filter hit — compacting context and retrying", err))
+		s.emit(delivery.BareWarningDataFromError("Content filter hit — compacting context and retrying", err))
 		// This can race another ForceCompact/ManageContext publisher
 		// (Compact(), applyPendingForceCompact, or the round loop's own
 		// ManageContext); forceCompactForModelRecovery publishes through the
@@ -1324,15 +1325,15 @@ func (s *Session) handleModelError(ctx context.Context, err error, req llm.Reque
 	// presentational failure.
 	s.settleFailedRound(err)
 
-	errData := errorDataFromError(err)
-	errData.Cause = providerCauseFromError(err, req.Model)
+	errData := delivery.ErrorDataFromError(err)
+	errData.Cause = delivery.ProviderCauseFromError(err, req.Model)
 	s.emitTurnFailure(errData)
 
 	// The lifecycle emits the context-disagreement recovery warning before its
 	// bounded compaction. Retain this compatibility warning for any terminal
 	// context path that reaches this handler without that lifecycle emission.
 	if dec.EmitContextLenWarn && !suppressContextWarning {
-		s.emit(bareWarningDataFromError("Context length exceeded", err))
+		s.emit(delivery.BareWarningDataFromError("Context length exceeded", err))
 	}
 	s.terminateGoalOnError(ctx, err)
 	s.finishProcessingAtFailureBoundary(ctx)
@@ -1399,7 +1400,7 @@ type roundFallbackSource struct {
 
 func (s *Session) recoverNativeImageRejection(ctx context.Context, prov, model string, err error, images []model.RejectedToolResultImage) error {
 	s.latchNativeImageUnsupported(prov, model)
-	s.emit(bareWarningDataFromError(
+	s.emit(delivery.BareWarningDataFromError(
 		"Provider rejected native image input for "+prov+"/"+model+" — retrying without raw image bytes", err))
 	for _, img := range images {
 		s.mu.Lock()
@@ -1444,7 +1445,7 @@ func (s *Session) evictToolResultImages(err error, ids []string) {
 	s.mu.Lock()
 	s.mediaReplay.EvictImages(ids)
 	s.mu.Unlock()
-	s.emit(bareWarningDataFromError("Request exceeded the provider's per-request image limit — retrying without the oldest tool-result images", err))
+	s.emit(delivery.BareWarningDataFromError("Request exceeded the provider's per-request image limit — retrying without the oldest tool-result images", err))
 }
 
 // recordResponseUsage accumulates the response usage into the context manager and
@@ -1986,7 +1987,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 			// skipped so the rest of the chain still gets its turn.
 			fbProfile, _, resolveErr := s.resolveProfileForRef(profile, fbModel)
 			if resolveErr != nil {
-				s.emit(warningDataFromError(
+				s.emit(delivery.WarningDataFromError(
 					fmt.Sprintf("model_fallbacks entry %q could not be resolved; skipping it", fbModel), resolveErr))
 				continue
 			}
@@ -2116,7 +2117,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 			s.emitDiagnosticWarning(events.WarningData{
 				Code:    warning.Code,
 				Source:  string(diagnostic.SourceProvider),
-				Message: cmp.Or(sanitizeWarningText(warning.Message), "model refused to continue"),
+				Message: cmp.Or(delivery.SanitizeWarningText(warning.Message), "model refused to continue"),
 				Title:   "Model refused to continue",
 				Hint:    "The provider stopped generation with a refusal. Adjust or rephrase the request if needed.",
 			})

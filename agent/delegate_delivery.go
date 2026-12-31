@@ -1512,7 +1512,7 @@ func (s *Session) takeDeferredDelegateDeliveries() {
 // stays queued for its paced retry.
 func (s *Session) flushDelegateDeliveriesAtBoundary() {
 	if err := s.flushPendingDelegateDeliveries(); err != nil {
-		s.emit(warningDataFromError("delegate delivery retry at processing boundary failed", err))
+		s.emit(delivery.WarningDataFromError("delegate delivery retry at processing boundary failed", err))
 	}
 }
 

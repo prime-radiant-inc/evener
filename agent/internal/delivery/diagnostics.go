@@ -1,4 +1,4 @@
-package agent
+package delivery
 
 import (
 	"errors"
@@ -10,7 +10,9 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func errorDataFromError(err error) events.ErrorData {
+// ErrorDataFromError projects err into an error event payload classified by
+// diagnostic.FromError.
+func ErrorDataFromError(err error) events.ErrorData {
 	message := ""
 	if err != nil {
 		message = err.Error()
@@ -27,13 +29,13 @@ func errorDataFromError(err error) events.ErrorData {
 // warningCauseLimit bounds the error text a warning's message carries.
 const warningCauseLimit = 512
 
-// warningDataFromError is the warning for a failure: its message is the label
+// WarningDataFromError is the warning for a failure: its message is the label
 // and the error's text ("<label>: <err>"), flattened to one line and bounded,
 // so a repeating warning says why on the phone, the web and in hooks (#3386).
 // The error also classifies the Title and Hint. The label names what failed
 // and ends without a colon: the helper adds ": " before the cause.
-func warningDataFromError(label string, err error) events.WarningData {
-	data := bareWarningDataFromError(label, err)
+func WarningDataFromError(label string, err error) events.WarningData {
+	data := BareWarningDataFromError(label, err)
 	if err == nil {
 		return data
 	}
@@ -42,13 +44,15 @@ func warningDataFromError(label string, err error) events.WarningData {
 	// a terminal, reads as a space; other whitespace controls (tab, NEL) read
 	// as a space and every other control (an ANSI sequence's ESC, backspace,
 	// DEL) is dropped, as text re-served to a terminal is (runetrim.StripTextControls).
-	if cause := sanitizeWarningText(err.Error()); cause != "" {
+	if cause := SanitizeWarningText(err.Error()); cause != "" {
 		data.Message += ": " + cause
 	}
 	return data
 }
 
-func sanitizeWarningText(raw string) string {
+// SanitizeWarningText flattens error text to one bounded line and strips
+// terminal control characters.
+func SanitizeWarningText(raw string) string {
 	var lines []string
 	for line := range strings.SplitSeq(raw, "\n") {
 		if line = strings.TrimSpace(runetrim.StripTextControls(strings.ReplaceAll(line, "\r", " "))); line != "" {
@@ -58,20 +62,20 @@ func sanitizeWarningText(raw string) string {
 	return runetrim.Cut(strings.Join(lines, "; "), warningCauseLimit)
 }
 
-// warningDataFromErrorCode is warningDataFromError with a stable structured
+// WarningDataFromErrorCode is WarningDataFromError with a stable structured
 // code clients can key on instead of the human-readable label.
-func warningDataFromErrorCode(code, label string, err error) events.WarningData {
-	data := warningDataFromError(label, err)
+func WarningDataFromErrorCode(code, label string, err error) events.WarningData {
+	data := WarningDataFromError(label, err)
 	data.Code = code
 	return data
 }
 
-// bareWarningDataFromError is warningDataFromError without the error's text
+// BareWarningDataFromError is WarningDataFromError without the error's text
 // in the message, for an error from a model call: a provider's error body can
 // echo the user's own request, which would otherwise reach Notification
 // hooks. Its callers are retries that recover on their own, so the text adds
 // nothing; the error still classifies the Title and Hint.
-func bareWarningDataFromError(label string, err error) events.WarningData {
+func BareWarningDataFromError(label string, err error) events.WarningData {
 	info := diagnostic.FromError(err)
 	return events.WarningData{
 		Message: strings.TrimSpace(label),
@@ -81,12 +85,14 @@ func bareWarningDataFromError(label string, err error) events.WarningData {
 	}
 }
 
-func enrichDiagnosticData(data events.EventData) events.EventData {
+// EnrichDiagnosticData classifies warning and error payloads in place;
+// payloads that carry no diagnostic fields pass through unchanged.
+func EnrichDiagnosticData(data events.EventData) events.EventData {
 	switch d := data.(type) {
 	case events.WarningData:
 		return enrichWarningData(d)
 	case events.ErrorData:
-		return enrichErrorData(d)
+		return EnrichErrorData(d)
 	}
 	return data
 }
@@ -99,7 +105,8 @@ func enrichWarningData(data events.WarningData) events.WarningData {
 	return data
 }
 
-func enrichErrorData(data events.ErrorData) events.ErrorData {
+// EnrichErrorData classifies an error payload in place.
+func EnrichErrorData(data events.ErrorData) events.ErrorData {
 	info := diagnostic.FromFields(data.Source, data.Title, data.Hint, data.Error)
 	data.Source = string(info.Source)
 	data.Title = info.Title
@@ -107,10 +114,10 @@ func enrichErrorData(data events.ErrorData) events.ErrorData {
 	return data
 }
 
-// providerCauseFromError returns a structured ErrorCause for an err that
+// ProviderCauseFromError returns a structured ErrorCause for an err that
 // unwraps to an llm.Error with a non-empty Provider. Returns nil otherwise
 // — consumers treat a nil Cause as "source unknown" (kata ts0x).
-func providerCauseFromError(err error, model string) *events.ErrorCause {
+func ProviderCauseFromError(err error, model string) *events.ErrorCause {
 	if err == nil {
 		return nil
 	}

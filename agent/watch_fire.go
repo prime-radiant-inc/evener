@@ -18,11 +18,12 @@ func (jm *jobManager) onSessionEvent(ev events.SessionEvent) {
 	jm.mu.Lock()
 	notifications, deliveries, emitting := jm.evaluateWatchesLocked(ev)
 	jm.mu.Unlock()
-	jm.finishWatchEvaluation(noBound, notifications, deliveries, emitting)
+	jm.finishWatchEvaluation(delivery.NoBound{}, notifications, deliveries, emitting)
 }
 
 // onSessionEventContext is onSessionEvent on the bound of the caller that sent
-// the event. noBound is the ordinary path and keeps today's behavior exactly.
+// the event. delivery.NoBound is the ordinary path and keeps today's behavior
+// exactly.
 //
 // The bound matters because the flush is SYNCHRONOUS with the send that caused
 // it. A close drain's bounded warning can take the last slot in a full
@@ -86,7 +87,8 @@ func (jm *jobManager) evaluateWatchesLocked(ev events.SessionEvent) (notificatio
 }
 
 // finishWatchEvaluation persists the sends and wakes, and publishes the watch
-// activity that moved, on the caller's bound (noBound on the ordinary path).
+// activity that moved, on the caller's bound (delivery.NoBound on the ordinary
+// path).
 //
 // Called from Session.emit; only persist + wake here so watch delivery does not
 // re-enter session event emission (spec §3).

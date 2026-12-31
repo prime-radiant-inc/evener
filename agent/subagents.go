@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/supervision/children"
@@ -2001,7 +2002,7 @@ func (s *Session) seedChildTasks(subSess *Session, agent *plugin.Agent, frozen *
 		if err := populateErr; err != nil {
 			// Non-fatal: surface as a warning so the spawn still proceeds but the
 			// failure is observable instead of silently swallowed.
-			s.emit(warningDataFromError("failed to populate subagent tasks from templates", err))
+			s.emit(delivery.WarningDataFromError("failed to populate subagent tasks from templates", err))
 		}
 		// A shared store is the parent's list, not this child's plan. Announcing
 		// it would push every parent step and prompt into a leaf delegate's
@@ -2286,7 +2287,7 @@ func (s *Session) driveSubagentNotificationTurn(sub *subagent) bool {
 		}
 		if err != nil && (!stopped || !errors.Is(err, context.Canceled)) {
 			if cleanupErr := sub.gateFatalRun(err); cleanupErr != nil {
-				childSess.emit(warningDataFromError("delegate owned-work cleanup incomplete", cleanupErr))
+				childSess.emit(delivery.WarningDataFromError("delegate owned-work cleanup incomplete", cleanupErr))
 			}
 		}
 	}()
@@ -3006,7 +3007,7 @@ func (a *subagent) finalizeRun(f subagentFinalize) {
 			finishErr = f.settlementErr
 		}
 		// The one warning about this run's end: the retries stay silent.
-		a.sess.emit(warningDataFromError("delegate generation settlement incomplete", finishErr))
+		a.sess.emit(delivery.WarningDataFromError("delegate generation settlement incomplete", finishErr))
 		retryOwed = a.sess.delegateController.finalizationRetryOwed(f.lease, finishErr)
 	}
 	if retryOwed {
@@ -3137,7 +3138,7 @@ func (a *subagent) rearmRemainingAttention(f subagentFinalize) {
 	}
 	pending, err := a.sess.pendingDelegateAttentionIDs()
 	if err != nil {
-		a.sess.emit(warningDataFromError("inspect remaining delegate attention", err))
+		a.sess.emit(delivery.WarningDataFromError("inspect remaining delegate attention", err))
 		return
 	}
 	if len(pending) == 0 {
@@ -3148,7 +3149,7 @@ func (a *subagent) rearmRemainingAttention(f subagentFinalize) {
 	// fresh wake or an explicit send clears it. Every row the stop never touched
 	// still presents through the ordinary arm.
 	if err := a.sess.armDelegateAttention(pending[0]); err != nil {
-		a.sess.emit(warningDataFromError("rearm remaining delegate attention", err))
+		a.sess.emit(delivery.WarningDataFromError("rearm remaining delegate attention", err))
 	}
 }
 

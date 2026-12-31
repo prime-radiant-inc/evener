@@ -3,12 +3,15 @@ package agent
 import (
 	"strings"
 	"testing"
+
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 )
 
 func TestReconnectRecoveryWarningKeepsRecoveryHint(t *testing.T) {
 	t.Parallel()
 	in := reconnectRecoveryWarning("linear")
-	out := enrichWarningData(in)
+	out := delivery.EnrichDiagnosticData(in).(events.WarningData)
 	if strings.Contains(strings.ToLower(out.Hint), "failed to connect") {
 		t.Fatalf("recovery warning inherited the MCP-failure hint: %q", out.Hint)
 	}

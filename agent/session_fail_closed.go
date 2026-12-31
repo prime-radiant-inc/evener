@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -522,11 +523,11 @@ func (s *Session) failedClosedRefusal() error {
 // announceFailClosed emits the one diagnostic of the stop in force.
 // Callers hold no session lock: the event's notification hook takes them.
 func (s *Session) announceFailClosed() {
-	s.announceFailClosedOn(noBound)
+	s.announceFailClosedOn(delivery.NoBound{})
 }
 
 // announceFailClosedOn is announceFailClosed for a caller that carries a close
-// publication bound. noBound is the ordinary path, unchanged.
+// publication bound; delivery.NoBound is the ordinary path, unchanged.
 //
 // The bound is what a close-dispatched hook completion records under, and the
 // diagnostic it may have just latched must not be the thing that spends the
@@ -547,7 +548,7 @@ func (s *Session) announceFailClosedOn(bound context.Context) {
 		Hint:  "Its transcript cannot record new history right now. The session continues by itself, with the messages sent meanwhile, once it can. A turn that was cut short goes on where it stopped: no need to send its message again.",
 		Cause: &events.ErrorCause{Kind: failClosedCause},
 	}
-	if !suppliedCallerBound(bound) {
+	if !delivery.SuppliedCallerBound(bound) {
 		// The ordinary path, unchanged: emit owns the fan-out and any hook.
 		s.emit(data)
 		return
