@@ -25,7 +25,7 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
-var detailedStatusMCPServers = func(s *Session) []mcpconfig.ServerInfo { return s.mcpMgr.Servers() }
+func detailedStatusMCPServers(s *Session) []mcpconfig.ServerInfo { return s.mcpMgr.Servers() }
 
 // ToolInfo describes a registered tool and its source.
 type ToolInfo struct {
