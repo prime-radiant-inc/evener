@@ -1431,6 +1431,85 @@ test("document Back prefers its retained exact origin over transient local histo
   expect(workspaceStore.getState().focusedPaneId).toBe(sourceId);
 });
 
+test("document Back walks same-session document links and stops at the conversation", async () => {
+  const session = "local:02wMz5TxvEMoJEDTDGOTil";
+  const workspace = workspaceStore.getState();
+  const conversationId = workspace.openPane("session", { ref: session });
+  const firstReference = bindFilePath("docs/a.md", "/work/child");
+  const secondReference = bindFilePath("docs/b.md", "/work/child");
+  if (!firstReference || !secondReference) throw new Error("fixture did not bind documents");
+  const user = userEvent.setup();
+  render(<StackHost />);
+  await waitFor(() => expect(document.querySelector(`[data-stack-pane="${conversationId}"]`)).not.toBeNull());
+
+  act(() => openDocBeside({ session, reference: firstReference, sourcePaneId: conversationId }));
+  const sourceDocument = workspaceStore.getState().panes.find((pane) => pane.type === "doc");
+  if (!sourceDocument) throw new Error("source document did not open");
+  await waitFor(() => expect(document.querySelector(`[data-stack-pane="${sourceDocument.id}"]`)).not.toBeNull());
+
+  act(() => openDocBeside({ session, reference: secondReference, sourcePaneId: sourceDocument.id }));
+  const targetDocument = workspaceStore
+    .getState()
+    .panes.find((pane) => pane.type === "doc" && (pane.params as { path?: string }).path === "docs/b.md");
+  if (!targetDocument) throw new Error("target document did not open");
+  await waitFor(() => expect(document.querySelector(`[data-stack-pane="${targetDocument.id}"]`)).not.toBeNull());
+
+  act(() => openDocBeside({ session, reference: firstReference, sourcePaneId: targetDocument.id }));
+  expect(workspaceStore.getState().focusedPaneId).toBe(sourceDocument.id);
+  await waitFor(() => expect(document.querySelector(`[data-stack-pane="${sourceDocument.id}"]`)).not.toBeNull());
+  expect(document.querySelector("[data-stacked-pane-type]")?.getAttribute("data-stacked-pane-type")).toBe("doc");
+  act(() => openDocBeside({ session, reference: firstReference, sourcePaneId: sourceDocument.id }));
+  expect(workspaceStore.getState().focusedPaneId).toBe(sourceDocument.id);
+
+  const clickToolbarAction = async () => {
+    const action = screen.getByTestId("topbar").querySelector("button");
+    if (!action) throw new Error("missing toolbar action");
+    await user.click(action);
+  };
+  await clickToolbarAction();
+  expect(workspaceStore.getState().focusedPaneId).toBe(targetDocument.id);
+  await waitFor(() => expect(document.querySelector(`[data-stack-pane="${targetDocument.id}"]`)).not.toBeNull());
+  await clickToolbarAction();
+  expect(workspaceStore.getState().focusedPaneId).toBe(sourceDocument.id);
+  await waitFor(() => expect(document.querySelector(`[data-stack-pane="${sourceDocument.id}"]`)).not.toBeNull());
+  await clickToolbarAction();
+  expect(workspaceStore.getState().focusedPaneId).toBe(conversationId);
+  await waitFor(() => expect(document.querySelector(`[data-stack-pane="${conversationId}"]`)).not.toBeNull());
+
+  // A stale document stack entry must not reopen a file past the conversation.
+  await clickToolbarAction();
+  expect(workspaceStore.getState().focusedPaneId).toBe(conversationId);
+});
+
+test("document Back ignores a closed source document on the phone stack", async () => {
+  const session = "local:02wMz5TxvEMoJEDTDGOTil";
+  const workspace = workspaceStore.getState();
+  const conversationId = workspace.openPane("session", { ref: session });
+  const firstReference = bindFilePath("docs/a.md", "/work/child");
+  const secondReference = bindFilePath("docs/b.md", "/work/child");
+  if (!firstReference || !secondReference) throw new Error("fixture did not bind documents");
+  const user = userEvent.setup();
+  render(<StackHost />);
+  await waitFor(() => expect(document.querySelector(`[data-stack-pane="${conversationId}"]`)).not.toBeNull());
+
+  act(() => openDocBeside({ session, reference: firstReference, sourcePaneId: conversationId }));
+  const sourceDocument = workspaceStore.getState().panes.find((pane) => pane.type === "doc");
+  if (!sourceDocument) throw new Error("source document did not open");
+  await waitFor(() => expect(document.querySelector(`[data-stack-pane="${sourceDocument.id}"]`)).not.toBeNull());
+  act(() => openDocBeside({ session, reference: secondReference, sourcePaneId: sourceDocument.id }));
+  const targetDocument = workspaceStore
+    .getState()
+    .panes.find((pane) => pane.type === "doc" && (pane.params as { path?: string }).path === "docs/b.md");
+  if (!targetDocument) throw new Error("target document did not open");
+  await waitFor(() => expect(document.querySelector(`[data-stack-pane="${targetDocument.id}"]`)).not.toBeNull());
+
+  act(() => workspaceStore.getState().closePane(sourceDocument.id));
+  const action = screen.getByTestId("topbar").querySelector("button");
+  if (!action) throw new Error("missing toolbar action");
+  await user.click(action);
+  expect(workspaceStore.getState().focusedPaneId).toBe(conversationId);
+});
+
 test("document Back uses the latest exact same-session origin after reopen and host remount", async () => {
   const session = "local:02wMz5TxvEMoJEDTDGOTil";
   const workspace = workspaceStore.getState();

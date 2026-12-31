@@ -286,6 +286,29 @@ function popValidBackTarget(
   return undefined;
 }
 
+function popDocumentBackTarget(
+  backStack: string[],
+  panes: readonly OpenPaneRecord[],
+  focusedPane: OpenPaneRecord,
+): OpenPaneRecord | undefined {
+  const focusedParams = focusedPane.params as { kind?: unknown; session?: unknown };
+  if (
+    focusedPane.type !== "doc" ||
+    focusedParams.kind === "snapshot" ||
+    typeof focusedParams.session !== "string" ||
+    focusedParams.session === ""
+  )
+    return undefined;
+  const lastId = backStack[backStack.length - 1];
+  if (lastId === undefined) return undefined;
+  const candidate = panes.find((pane) => pane.id === lastId);
+  if (candidate === undefined || candidate === focusedPane || candidate.type !== "doc") return undefined;
+  const candidateParams = candidate.params as { kind?: unknown; session?: unknown };
+  if (candidateParams.kind === "snapshot" || candidateParams.session !== focusedParams.session) return undefined;
+  backStack.pop();
+  return candidate;
+}
+
 // True when `pathname` is a SINGLE-PANE route that already names this exact
 // pane - today that is only /thread/{ref}, the share link (singlePane.ts).
 //
@@ -935,9 +958,14 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       const retained = documentPaneState(focusedPane);
       if (retained) {
         wentBackRef.current = true;
-        if (retained.origin && panes.includes(retained.origin)) {
+        const target =
+          popDocumentBackTarget(backStackRef.current, panes, focusedPane) ??
+          (retained.origin && retained.origin !== focusedPane && panes.includes(retained.origin)
+            ? retained.origin
+            : undefined);
+        if (target) {
           if (background) workspaceStore.getState().closePane(focusedPane.id);
-          workspaceStore.getState().focusPane(retained.origin.id);
+          workspaceStore.getState().focusPane(target.id);
         } else {
           const session = (focusedPane.params as { session?: unknown }).session;
           if (typeof session === "string" && session !== "") openSessionByRef(session);
