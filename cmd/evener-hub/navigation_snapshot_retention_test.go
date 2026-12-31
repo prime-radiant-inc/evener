@@ -255,18 +255,19 @@ func TestWakeGateReplayMatchesDirectProjectResolution(t *testing.T) {
 				resolvedLive:     tt.live,
 				resolvedProjects: resolved,
 			})
-			// The live and historical tiers must partition both the input dirs
-			// and resolved map with no overlap and no dropped entries.
-			combined := make(map[string]identifier.Project, len(gate.liveResolved)+len(gate.historicalResolved))
-			maps.Copy(combined, gate.liveResolved)
-			maps.Copy(combined, gate.historicalResolved)
-			if len(combined) != len(gate.liveResolved)+len(gate.historicalResolved) || !maps.Equal(combined, resolved) {
-				t.Fatalf("partitioned resolved maps do not disjointly cover direct resolution: live=%v historical=%v direct=%v",
-					gate.liveResolved, gate.historicalResolved, resolved)
+			// The backstop retains the complete direct resolution, and the live
+			// fast-path subset contains only entries from allInputs/allResolved.
+			if !maps.Equal(gate.allResolved, resolved) {
+				t.Fatalf("backstop resolved map = %v, want direct %v", gate.allResolved, resolved)
+			}
+			for path, project := range gate.liveResolved {
+				if got, ok := resolved[path]; !ok || got != project {
+					t.Fatalf("live resolved %q = %v (ok=%t), want %v", path, project, ok, got)
+				}
 			}
 			for _, d := range gate.liveInputs.Dirs {
-				if slices.Contains(gate.historicalInputs.Dirs, d) {
-					t.Fatalf("dir %q appears in both live and historical tiers", d)
+				if !slices.Contains(gate.allInputs.Dirs, d) {
+					t.Fatalf("live dir %q missing from backstop allInputs.Dirs", d)
 				}
 			}
 			// The oracle is the pre-slimming decision: resolve the captured
@@ -278,11 +279,11 @@ func TestWakeGateReplayMatchesDirectProjectResolution(t *testing.T) {
 			check := func(label string, want bool) {
 				t.Helper()
 				if got := gate.replay(navigationSourceRevision{}, web); got != want {
-					t.Fatalf("%s: replay = %t, want %t (direct resolution drift = %t)\nlive inputs: %+v\nhistorical inputs: %+v\nwake resolution: %+v\nlive resolution: %+v\nhistorical resolution: %+v\nfresh resolution: %+v",
+					t.Fatalf("%s: replay = %t, want %t (direct resolution drift = %t)\nlive inputs: %+v\nall inputs: %+v\nwake resolution: %+v\nlive resolution: %+v\nall resolution: %+v\nfresh resolution: %+v",
 						label, got, want, direct(),
-						gate.liveInputs, gate.historicalInputs, resolved,
+						gate.liveInputs, gate.allInputs, resolved,
 						web.cfg.ProjectMapCache.ResolveProjectMapInputs(gate.liveInputs),
-						web.cfg.ProjectMapCache.ResolveProjectMapInputs(gate.historicalInputs),
+						web.cfg.ProjectMapCache.ResolveProjectMapInputs(gate.allInputs),
 						web.cfg.ProjectMapCache.ResolveProjectMap(tt.metas, tt.live))
 				}
 			}

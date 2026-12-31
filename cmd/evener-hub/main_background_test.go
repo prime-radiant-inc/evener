@@ -217,12 +217,14 @@ func TestSnapshotWakeProbesLiveAndHistoricalTiersSeparately(t *testing.T) {
 	histDir := makeRepo()
 	liveDir := makeRepo()
 	sharedDir := makeRepo()
+	crashedDir := makeRepo()
 	metas := []schema.SessionMeta{
 		{ID: "hist", EnvInfo: schema.EnvironmentInfo{WorkingDir: histDir}},
 		{ID: "shared-meta", EnvInfo: schema.EnvironmentInfo{WorkingDir: sharedDir}},
 	}
 	live := []hubcore.LiveEntry{
 		{Entry: rendezvous.Entry{WorkspaceRef: "local:live", SessionID: "live", WorkingDir: liveDir}, SessionID: "live"},
+		{Entry: rendezvous.Entry{WorkspaceRef: "local:crashed", SessionID: "crashed", WorkingDir: crashedDir}, SessionID: "crashed", Crashed: true},
 		{
 			Entry:     rendezvous.Entry{WorkspaceRef: "local:shared", SessionID: "shared", WorkingDir: sharedDir},
 			SessionID: "shared",
@@ -234,11 +236,16 @@ func TestSnapshotWakeProbesLiveAndHistoricalTiersSeparately(t *testing.T) {
 	f.snapshot = func() navigationSnapshot {
 		return navigationSnapshot{metas: metas, live: live, resolvedLive: live, resolvedProjects: resolved}
 	}
+	var resolveCalls int
 	var probedDirs map[string]int
-	resetProbes := func() { probedDirs = make(map[string]int) }
+	resetProbes := func() {
+		resolveCalls = 0
+		probedDirs = make(map[string]int)
+	}
 	resetProbes()
 	oldResolve := hubResolveProjectMapInputs
 	hubResolveProjectMapInputs = func(cache *hubcore.ProjectMapCache, inputs hubcore.ProjectMapInputs) map[string]identifier.Project {
+		resolveCalls++
 		seen := make(map[string]struct{}, len(inputs.Dirs)+len(inputs.Live))
 		for _, d := range inputs.Dirs {
 			seen[d] = struct{}{}
@@ -260,8 +267,8 @@ func TestSnapshotWakeProbesLiveAndHistoricalTiersSeparately(t *testing.T) {
 		t.Fatalf("first wake built %d snapshots, want 1", f.builds)
 	}
 
-	// Remove the historical-only checkout; 5 s ticks must probe only live and
-	// shared paths and leave the historical path untouched.
+	// Remove the historical-only checkout; 5 s ticks must probe only active live
+	// and shared paths, leaving historical and crashed paths untouched.
 	if err := os.RemoveAll(histDir); err != nil {
 		t.Fatal(err)
 	}
@@ -272,28 +279,31 @@ func TestSnapshotWakeProbesLiveAndHistoricalTiersSeparately(t *testing.T) {
 		if f.builds != 1 {
 			t.Fatalf("unchanged-revision tick rebuilt before backstop: builds=%d, want 1", f.builds)
 		}
-		if probedDirs[histDir] != 0 {
-			t.Fatalf("5 s tick probed historical dir %q %d times, want 0", histDir, probedDirs[histDir])
+		if probedDirs[histDir] != 0 || probedDirs[crashedDir] != 0 {
+			t.Fatalf("5 s tick probed hist=%d crashed=%d, want 0 each", probedDirs[histDir], probedDirs[crashedDir])
 		}
 		if probedDirs[liveDir] != 1 || probedDirs[sharedDir] != 1 {
 			t.Fatalf("5 s tick probed counts = %v, want live and shared once each", probedDirs)
 		}
 	}
 
-	// At the backstop interval, each tier's paths are probed once without
-	// double-resolving live or shared directories, and historical drift rebuilds.
+	// At the backstop interval, one full resolver call probes every path once
+	// (sharing filesystem checks across all paths), and historical drift rebuilds.
 	resetProbes()
 	f.now = f.now.Add(historicalProjectDriftInterval - 2*snapshotInterval)
 	f.run(t)
 	if f.builds != 2 {
 		t.Fatalf("backstop tick built %d snapshots, want 2", f.builds)
 	}
-	if probedDirs[histDir] != 1 || probedDirs[liveDir] != 1 || probedDirs[sharedDir] != 1 {
-		t.Fatalf("backstop tick probed counts = %v, want hist/live/shared exactly once each", probedDirs)
+	if resolveCalls != 1 {
+		t.Fatalf("backstop tick made %d resolver calls, want 1", resolveCalls)
+	}
+	if probedDirs[histDir] != 1 || probedDirs[crashedDir] != 1 || probedDirs[liveDir] != 1 || probedDirs[sharedDir] != 1 {
+		t.Fatalf("backstop tick probed counts = %v, want hist/crashed/live/shared exactly once each", probedDirs)
 	}
 
 	// Live drift still rebuilds immediately on the next 5 s tick while
-	// historical directories remain skipped.
+	// historical and crashed directories remain skipped.
 	if err := os.RemoveAll(liveDir); err != nil {
 		t.Fatal(err)
 	}
@@ -303,8 +313,8 @@ func TestSnapshotWakeProbesLiveAndHistoricalTiersSeparately(t *testing.T) {
 	if f.builds != 3 {
 		t.Fatalf("wake after live drift built %d snapshots, want 3", f.builds)
 	}
-	if probedDirs[histDir] != 0 {
-		t.Fatalf("5 s live-drift tick probed historical dir %q %d times, want 0", histDir, probedDirs[histDir])
+	if probedDirs[histDir] != 0 || probedDirs[crashedDir] != 0 {
+		t.Fatalf("5 s live-drift tick probed hist=%d crashed=%d, want 0 each", probedDirs[histDir], probedDirs[crashedDir])
 	}
 }
 

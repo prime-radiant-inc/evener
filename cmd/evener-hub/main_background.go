@@ -77,18 +77,15 @@ const historicalProjectDriftInterval = 60 * time.Second
 type wakeRevisionGate struct {
 	last      navigationSourceRevision
 	completed bool
-	// Retained from the completed wake: project resolution inputs and their
-	// expected answers, partitioned into strictly disjoint live and historical
-	// tiers. Resolution reads working directories and carried live identities,
-	// so the gate keeps that projection rather than every session row it came
-	// from. Any path named by a live entry stays in the live tier — including
-	// its entry in Dirs when a meta shares the path — so metas keep precedence
-	// over carried live identities while backstop ticks never double-resolve a
-	// live path.
+	// Retained from the completed wake: full project resolution inputs and
+	// expected answers for the slower backstop, plus the non-crashed live
+	// subset for fast 5 s ticks. Any meta path sharing a healthy live entry's
+	// WorkingDir stays in liveInputs.Dirs so metas keep precedence over
+	// carried live identities.
+	allInputs           hubcore.ProjectMapInputs
+	allResolved         map[string]identifier.Project
 	liveInputs          hubcore.ProjectMapInputs
 	liveResolved        map[string]identifier.Project
-	historicalInputs    hubcore.ProjectMapInputs
-	historicalResolved  map[string]identifier.Project
 	lastHistoricalCheck time.Time
 	// now supplies the clock for historical drift backstop scheduling; nil
 	// uses time.Now.
@@ -102,75 +99,80 @@ func (g *wakeRevisionGate) timeNow() time.Time {
 	return time.Now()
 }
 
-// partitionProjectMapInputs splits inputs and resolved into strictly disjoint
-// live and historical tiers. A path named by any live entry stays in the live
-// tier along with its entry in inputs.Dirs (if present) so metas keep
-// precedence over carried live identities while the historical tier never
-// repeats a live path.
-func partitionProjectMapInputs(inputs hubcore.ProjectMapInputs, resolved map[string]identifier.Project) (
+// liveProjectMapInputs extracts the non-crashed live subset from inputs and
+// resolved using snapshot.resolvedLive to identify active entries. Any entry
+// in inputs.Dirs or inputs.Live sharing a healthy live entry's WorkingDir is
+// retained so metas and same-path entries keep exact precedence over carried
+// live identities.
+func liveProjectMapInputs(
+	inputs hubcore.ProjectMapInputs,
+	resolved map[string]identifier.Project,
+	resolvedLive []hubcore.LiveEntry,
+) (
 	liveInputs hubcore.ProjectMapInputs,
 	liveResolved map[string]identifier.Project,
-	historicalInputs hubcore.ProjectMapInputs,
-	historicalResolved map[string]identifier.Project,
 ) {
-	if len(inputs.Live) == 0 {
-		return hubcore.ProjectMapInputs{}, nil, inputs, resolved
+	if len(resolvedLive) == 0 {
+		return hubcore.ProjectMapInputs{}, nil
 	}
-	livePaths := make(map[string]struct{}, len(inputs.Live))
+	livePaths := make(map[string]struct{}, len(resolvedLive))
+	for _, entry := range resolvedLive {
+		if entry.Crashed || entry.WorkingDir == "" {
+			continue
+		}
+		livePaths[entry.WorkingDir] = struct{}{}
+	}
+	if len(livePaths) == 0 {
+		return hubcore.ProjectMapInputs{}, nil
+	}
 	for _, entry := range inputs.Live {
-		if entry.WorkingDir != "" {
-			livePaths[entry.WorkingDir] = struct{}{}
+		if _, isLive := livePaths[entry.WorkingDir]; isLive {
+			liveInputs.Live = append(liveInputs.Live, entry)
 		}
 	}
-	liveInputs.Live = inputs.Live
 	for _, dir := range inputs.Dirs {
 		if _, isLive := livePaths[dir]; isLive {
 			liveInputs.Dirs = append(liveInputs.Dirs, dir)
-		} else {
-			historicalInputs.Dirs = append(historicalInputs.Dirs, dir)
 		}
 	}
 	if len(resolved) > 0 {
 		liveResolved = make(map[string]identifier.Project, len(livePaths))
-		historicalResolved = make(map[string]identifier.Project, max(len(resolved)-len(livePaths), 0))
 		for path, project := range resolved {
 			if _, isLive := livePaths[path]; isLive {
 				liveResolved[path] = project
-			} else {
-				historicalResolved[path] = project
 			}
 		}
 	}
-	return liveInputs, liveResolved, historicalInputs, historicalResolved
+	return liveInputs, liveResolved
 }
 
 // replay serves a wake whose revision matches the last completed one. It
 // reports false — the wake must rebuild — when no completed wake is recorded,
-// when a live session's project identity drifted, or when the historical
-// backstop interval elapsed and a non-live directory's project identity
-// drifted.
+// when a non-crashed live session's project identity drifted, or when the
+// historical backstop interval elapsed and any directory's project identity
+// drifted. Backstop wakes run a single full comparison so filesystem checks
+// are shared across every path.
 func (g *wakeRevisionGate) replay(rev navigationSourceRevision, web *WebServer) bool {
 	if !g.completed || g.last != rev {
 		return false
 	}
-	// Project identity is the one wake input that lives on the filesystem
-	// rather than a hub store, so no change hook can bump for it. Re-resolve
-	// live sessions every wake so a checkout moved under a running session
-	// rebuilds immediately; defer historical non-live directories to the
-	// slower backstop.
-	if len(g.liveInputs.Dirs) > 0 || len(g.liveInputs.Live) > 0 {
-		if !maps.Equal(hubResolveProjectMapInputs(web.cfg.ProjectMapCache, g.liveInputs), g.liveResolved) {
-			return false
-		}
-	}
 	now := g.timeNow()
 	if now.Sub(g.lastHistoricalCheck) >= historicalProjectDriftInterval || now.Before(g.lastHistoricalCheck) {
-		if len(g.historicalInputs.Dirs) > 0 {
-			if !maps.Equal(hubResolveProjectMapInputs(web.cfg.ProjectMapCache, g.historicalInputs), g.historicalResolved) {
+		if len(g.allInputs.Dirs) > 0 || len(g.allInputs.Live) > 0 {
+			if !maps.Equal(hubResolveProjectMapInputs(web.cfg.ProjectMapCache, g.allInputs), g.allResolved) {
 				return false
 			}
 		}
 		g.lastHistoricalCheck = now
+	} else if len(g.liveInputs.Dirs) > 0 || len(g.liveInputs.Live) > 0 {
+		// Project identity is the one wake input that lives on the filesystem
+		// rather than a hub store, so no change hook can bump for it. Re-resolve
+		// active live sessions every wake so a checkout moved under a running
+		// session rebuilds immediately; defer historical and crashed directories
+		// to the slower backstop.
+		if !maps.Equal(hubResolveProjectMapInputs(web.cfg.ProjectMapCache, g.liveInputs), g.liveResolved) {
+			return false
+		}
 	}
 	// The broker confirms a disappeared roster row on the publish after the
 	// one that marked it missing, so a skipped wake still republishes.
@@ -183,8 +185,9 @@ func (g *wakeRevisionGate) replay(rev navigationSourceRevision, web *WebServer) 
 // leaves a mismatch on the next wake, which then rebuilds.
 func (g *wakeRevisionGate) complete(rev navigationSourceRevision, snapshot navigationSnapshot) {
 	g.last, g.completed = rev, true
-	inputs := hubcore.ProjectMapInputsFor(snapshot.metas, snapshot.resolvedLive)
-	g.liveInputs, g.liveResolved, g.historicalInputs, g.historicalResolved = partitionProjectMapInputs(inputs, snapshot.resolvedProjects)
+	g.allInputs = hubcore.ProjectMapInputsFor(snapshot.metas, snapshot.resolvedLive)
+	g.allResolved = snapshot.resolvedProjects
+	g.liveInputs, g.liveResolved = liveProjectMapInputs(g.allInputs, g.allResolved, snapshot.resolvedLive)
 	g.lastHistoricalCheck = g.timeNow()
 }
 
