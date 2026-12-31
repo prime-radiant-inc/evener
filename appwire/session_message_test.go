@@ -53,7 +53,7 @@ func TestSessionProjectReceiptKeepsSummaryAfterLists(t *testing.T) {
 		Unknown:      []string{"sfo:035R"},
 		Unreachable:  []SessionProjectUnreachable{{Host: "sfo", Reason: "that host has peer messaging off"}},
 		Counts:       SessionProjectCounts{Delivered: 1, NotDelivered: 1, Unknown: 1, Unreachable: 1},
-		Scope:        SessionScope{Repository: "github.com/prime-radiant-inc/evener"},
+		Scope:        SessionCallerScope{Repository: "github.com/prime-radiant-inc/evener"},
 		MessageID:    "035Nk",
 		KnownRecord:  true,
 	})

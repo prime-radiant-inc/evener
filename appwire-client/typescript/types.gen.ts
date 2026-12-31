@@ -481,7 +481,7 @@ export interface Causal {
   /**
    * SessionMessageIDs names the lineage's distinct messages between
    * independent sessions, newest last. Like FireKeys it is retained apart from
-   * Chain, whose bound could keep the exchange limit from ever being reached.
+   * Chain, whose bound could otherwise drop a message the lineage still names.
    */
   session_message_ids?: string[];
 }
@@ -5476,7 +5476,7 @@ export interface SessionProjectReceipt {
   unknown?: string[];
   unreachable?: SessionProjectUnreachable[];
   counts: SessionProjectCounts;
-  scope: SessionScope;
+  scope: SessionCallerScope;
   messageId: string;
   knownRecord: boolean;
 }

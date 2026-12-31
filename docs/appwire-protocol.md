@@ -5423,7 +5423,7 @@ Underlying Go kind: `string` (no struct fields).
 | `unknown` | []string | yes |  |
 | `unreachable` | [][appwire.SessionProjectUnreachable](#sessionprojectunreachable) | yes |  |
 | `counts` | [appwire.SessionProjectCounts](#sessionprojectcounts) |  |  |
-| `scope` | [appwire.SessionScope](#sessionscope) |  |  |
+| `scope` | [appwire.SessionCallerScope](#sessioncallerscope) |  |  |
 | `messageId` | string |  |  |
 | `knownRecord` | bool |  |  |
 

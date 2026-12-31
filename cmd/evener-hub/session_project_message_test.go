@@ -246,7 +246,7 @@ func TestProjectMessageReachesRunningSessionsOfEveryClone(t *testing.T) {
 	if receipt.Counts != (appwire.SessionProjectCounts{Delivered: 2}) {
 		t.Errorf("counts = %+v", receipt.Counts)
 	}
-	if receipt.Scope != (appwire.SessionScope{Repository: projectRepository}) || receipt.MessageID != "m1" {
+	if receipt.Scope != (appwire.SessionCallerScope{Repository: projectRepository}) || receipt.MessageID != "m1" {
 		t.Errorf("scope = %+v, message = %q", receipt.Scope, receipt.MessageID)
 	}
 	for _, r := range []*projectReceiver{first, second} {
@@ -355,7 +355,7 @@ func TestProjectMessageReachesHostReceiverThroughExistingSend(t *testing.T) {
 	if len(receipt.Unreachable)+len(receipt.NotDelivered)+len(receipt.Unknown) != 0 {
 		t.Errorf("receipt = %+v, want nothing unreachable or refused", receipt)
 	}
-	if receipt.Scope != (appwire.SessionScope{Repository: projectRepository}) {
+	if receipt.Scope != (appwire.SessionCallerScope{Repository: projectRepository}) {
 		t.Errorf("scope = %+v", receipt.Scope)
 	}
 	if len(onHost.received) != 1 {
@@ -456,7 +456,7 @@ func TestProjectMessageReportsUnreachableHostAndScope(t *testing.T) {
 		if receipt.Counts != (appwire.SessionProjectCounts{Delivered: 1, Unreachable: 2}) {
 			t.Errorf("counts = %+v, want the sizes of the lists", receipt.Counts)
 		}
-		if receipt.Scope != (appwire.SessionScope{Repository: projectRepository}) {
+		if receipt.Scope != (appwire.SessionCallerScope{Repository: projectRepository}) {
 			t.Errorf("scope = %+v, want the repository", receipt.Scope)
 		}
 	})
@@ -518,7 +518,7 @@ func TestProjectMessageFromDirectoryWithoutRepositoryEndsAtLocalRoster(t *testin
 	if len(receipt.Unreachable)+len(receipt.NotDelivered)+len(receipt.Unknown) != 0 {
 		t.Errorf("receipt = %+v, want nothing unreachable, refused or unknown", receipt)
 	}
-	if receipt.Scope != (appwire.SessionScope{Directory: resolvedProject(t, neighbor.dir()).ID, Host: appwire.LocalSourceID}) {
+	if receipt.Scope != (appwire.SessionCallerScope{Directory: resolvedProject(t, neighbor.dir()).ID, Host: appwire.LocalSourceID}) {
 		t.Errorf("scope = %+v, want the caller's directory", receipt.Scope)
 	}
 	if len(neighbor.received) != 1 || len(onHost.received) != 0 {

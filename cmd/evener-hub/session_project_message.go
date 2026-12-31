@@ -113,7 +113,7 @@ func (o *sessionOperations) messageProject(ctx context.Context, caller appwire.M
 type projectSendRecord struct {
 	Text       string
 	Provenance *provenance.Causal
-	Scope      appwire.SessionScope
+	Scope      appwire.SessionCallerScope
 
 	Delivered    []appwire.SessionProjectDelivered
 	NotDelivered []appwire.SessionProjectNotDelivered
@@ -146,7 +146,7 @@ type projectSend struct {
 	message appwire.SessionMessageRequest
 	// known says this send was answered from the hub's record.
 	known bool
-	scope appwire.SessionScope
+	scope appwire.SessionCallerScope
 
 	mu           sync.Mutex
 	delivered    []appwire.SessionProjectDelivered

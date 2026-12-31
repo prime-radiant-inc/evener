@@ -5112,7 +5112,7 @@ public struct SessionProjectReceipt: Codable, Hashable, Sendable {
     public var unknown: [String]
     public var unreachable: [SessionProjectUnreachable]
     public var counts: SessionProjectCounts
-    public var scope: SessionScope
+    public var scope: SessionCallerScope
     public var messageId: String
     public var knownRecord: Bool
 
@@ -5122,7 +5122,7 @@ public struct SessionProjectReceipt: Codable, Hashable, Sendable {
         unknown: [String] = [],
         unreachable: [SessionProjectUnreachable] = [],
         counts: SessionProjectCounts = SessionProjectCounts(),
-        scope: SessionScope = SessionScope(),
+        scope: SessionCallerScope = SessionCallerScope(),
         messageId: String = "",
         knownRecord: Bool = false
     ) {
@@ -5158,7 +5158,7 @@ public struct SessionProjectReceipt: Codable, Hashable, Sendable {
         self.unknown = try container.decodeIfPresent([String].self, forKey: .unknown) ?? []
         self.unreachable = try container.decodeIfPresent([SessionProjectUnreachable].self, forKey: .unreachable) ?? []
         self.counts = try container.decodeIfPresent(SessionProjectCounts.self, forKey: .counts) ?? SessionProjectCounts()
-        self.scope = try container.decodeIfPresent(SessionScope.self, forKey: .scope) ?? SessionScope()
+        self.scope = try container.decodeIfPresent(SessionCallerScope.self, forKey: .scope) ?? SessionCallerScope()
         self.messageId = try container.decodeIfPresent(String.self, forKey: .messageId) ?? ""
         self.knownRecord = try container.decodeIfPresent(Bool.self, forKey: .knownRecord) ?? false
     }
