@@ -14,9 +14,13 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmdutil"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -51,6 +55,74 @@ func checkReservation(t *testing.T, web *WebServer, members []hubcore.PastEntry,
 	if (err == nil) != want || (release != nil) != want {
 		t.Fatalf("reservation granted=%t err=%v, want granted=%t", release != nil, err, want)
 	}
+}
+
+func TestTranscriptReservationSavedFork(t *testing.T) {
+	f := newTranscriptCatchupStore(t)
+	dir, parent := f.bucket(transcriptFamilyProjectA), identifier.MustNewSessionID()
+	f.idle(dir, parent, schema.SessionMeta{})
+	id, err := agent.ForkSession(dir, parent, 1, strings.Repeat("edited", 16384), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	web := f.web()
+	entries, _ := web.cfg.Past.Installed()
+	members, err := resolveTranscriptFamily(t.Context(), entries, transcriptFamilyEntry(t, entries, dir, id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := schema.SessionAPILogPath(dir, id)
+	path := schema.SessionTranscriptPath(dir, id)
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	var codec transcript.IdleBatch
+	published, err := codec.ArchiveIdle(t.Context(), path, id, time.Now(), func(publish func() error) error {
+		release, err := tryTranscriptReservations(t.Context(), web, members)
+		if err != nil {
+			return err
+		}
+		defer release()
+		return publish()
+	})
+	if !published || err != nil {
+		t.Fatalf("saved fork: published=%v err=%v", published, err)
+	}
+	if _, err := os.Lstat(logPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected fork API log: %v", err)
+	}
+	owner, err := llm.NewSessionAPILogger(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.ReserveSession(id); err != nil {
+		t.Fatal(err)
+	}
+	checkReservation(t, web, members, false)
+	if err := owner.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reserve, closeLog, err := cmdutil.AttachSessionAPILogger(t.Context(), llm.NewClient(), dir, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reserve(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(logPath); err != nil {
+		t.Fatal(err)
+	}
+	checkReservation(t, web, members, false)
+	if err := closeLog(); err != nil {
+		t.Fatal(err)
+	}
+	unlock, applied, err := schema.AcquireSessionLivelock(dir, id)
+	if err != nil || !applied {
+		t.Fatalf("native livelock: %v", err)
+	}
+	unlock()
+	checkReservation(t, web, members, false)
 }
 
 func TestTranscriptReservationFamily(t *testing.T) {

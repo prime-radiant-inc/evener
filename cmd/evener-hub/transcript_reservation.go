@@ -126,9 +126,8 @@ func tryTranscriptReservations(ctx context.Context, web *WebServer, members []hu
 	return unlock, nil
 }
 
-// ACP requires a livelock. Native sessions (including children) must have a
-// canonical API log even when recording requests is disabled. Never mint a
-// livelock or ask the logger to open a file: that could repair or create it.
+// Never mint a livelock or ask the logger to open a file: that could repair
+// or create it. Reserve every existing log, even for ACP and saved forks.
 func reserveTranscriptOwner(member hubcore.PastEntry) (*os.File, error) {
 	row, dir := member.Row(), member.StateDir
 	marker := filepath.Join(schema.SessionsDir(dir), row.ID+schema.SessionMetaTombstoneSuffix)
@@ -148,7 +147,20 @@ func reserveTranscriptOwner(member hubcore.PastEntry) (*os.File, error) {
 	}
 	path := schema.SessionAPILogPath(dir, row.ID)
 	before, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) && row.ACPHarness != "" {
+	if errors.Is(err, os.ErrNotExist) {
+		if row.ACPHarness != "" {
+			return nil, nil
+		}
+		// Saving a native fork writes neither owner file. A resume holds
+		// transcript admission even if its API log is later unlinked.
+		if exists || row.IsSubagent || row.ParentSessionID == "" {
+			return nil, errTranscriptOwner
+		}
+		meta, err := transcriptFamilyLoadMeta(dir, row.ID)
+		if err != nil || meta.ACPHarness != "" || meta.IsSubagent ||
+			meta.ParentSessionID != row.ParentSessionID || meta.DivergenceTurn < 1 {
+			return nil, errTranscriptOwner
+		}
 		return nil, nil
 	}
 	if err != nil || !before.Mode().IsRegular() {
