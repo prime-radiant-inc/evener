@@ -152,26 +152,6 @@ func TestCompactionMetaReportsTheSessionsTranscriptTools(t *testing.T) {
 	}
 }
 
-// TestJobNotificationOutputPointerGatesOnTranscriptTool: a job notification
-// tells the agent where the job's output is. Without read_transcript that
-// pointer is unfollowable, so the notification says nothing about it.
-func TestJobNotificationOutputPointerGatesOnTranscriptTool(t *testing.T) {
-	t.Parallel()
-	n := delivery.JobNotification{JobID: "job_1", Status: "completed", TranscriptRef: "local:abc"}
-
-	withTool := formatJobNotificationBlock(n, notificationExcerpt{}, transcriptReaderDirect)
-	if !strings.Contains(withTool, "read_transcript") {
-		t.Fatalf("notification with the tool present = %q, want the read_transcript pointer", withTool)
-	}
-	withoutTool := formatJobNotificationBlock(n, notificationExcerpt{}, transcriptReaderAbsent)
-	if strings.Contains(withoutTool, "read_transcript") {
-		t.Fatalf("notification names a tool this session cannot call: %q", withoutTool)
-	}
-	if !strings.Contains(withoutTool, "job_1") {
-		t.Fatalf("tool-free notification lost the job itself: %q", withoutTool)
-	}
-}
-
 // --- call-site coverage -------------------------------------------------
 //
 // The three builders below take availability as a parameter, so a pure-function

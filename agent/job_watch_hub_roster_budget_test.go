@@ -8,6 +8,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -211,7 +212,7 @@ func TestHubRosterSegmentMeasuresCompositeEncodings(t *testing.T) {
 				if len(delivered) != 1 {
 					t.Fatalf("model-visible deliveries=%d", len(delivered))
 				}
-				modelFrame := formatJobNotificationBlock(delivered[0].Notification, notificationExcerpt{}, transcriptReaderAbsent)
+				modelFrame := delivery.FormatJobNotificationBlock(delivered[0].Notification, delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent)
 				if rosterSegmentForTest(modelFrame) != segment {
 					t.Fatal("notification formatting changed the bounded roster segment")
 				}

@@ -212,7 +212,7 @@ func TestDelegateParentPingPongIsMarkedAndStoppedByTheRunawayGuard(t *testing.T)
 		}
 		fire := toDelegate[len(toDelegate)-1]
 		marks = append(marks, fire.OwnMessageHops)
-		if fire.OwnMessageHops > 0 && !strings.Contains(formatJobNotificationBlock(fire, notificationExcerpt{}, transcriptReaderAbsent), llm.SystemNotificationOpenTag) {
+		if fire.OwnMessageHops > 0 && !strings.Contains(delivery.FormatJobNotificationBlock(fire, delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent), llm.SystemNotificationOpenTag) {
 			t.Fatalf("exchange %d: a fire caused by the delegate's own message carries no system notification", exchange)
 		}
 		attentionID := delegateAttentionID(fmt.Sprintf("dlg_x/update/%d", exchange))

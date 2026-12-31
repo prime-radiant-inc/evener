@@ -172,7 +172,7 @@ func (s *Session) DrainExternalNotifications(deliver func(ExternalNotification) 
 	}
 	for _, d := range deliverable {
 		n := d.Notification
-		block := formatJobNotificationBlock(n, s.terminalNotificationExcerpt(n), reader)
+		block := delivery.FormatJobNotificationBlock(n, s.terminalNotificationExcerpt(n), reader)
 		if len(n.FinalSilenceReminderJobs) > 0 {
 			block += "\n" + longRunningJobsFinalNotice(n.FinalSilenceReminderJobs, s.canInstructTool("job_watch"))
 		}
@@ -232,7 +232,7 @@ func (s *Session) DrainExternalNotificationsBatch(deliver func([]ExternalNotific
 	batch := make([]ExternalNotification, 0, len(deliverable)+len(steering))
 	for _, d := range deliverable {
 		n := d.Notification
-		block := formatJobNotificationBlock(n, s.terminalNotificationExcerpt(n), reader)
+		block := delivery.FormatJobNotificationBlock(n, s.terminalNotificationExcerpt(n), reader)
 		if len(n.FinalSilenceReminderJobs) > 0 {
 			block += "\n" + longRunningJobsFinalNotice(n.FinalSilenceReminderJobs, s.canInstructTool("job_watch"))
 		}

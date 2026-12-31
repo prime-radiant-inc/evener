@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -68,7 +69,7 @@ func TestHubRosterWatchSettledRebindDeliversDelta(t *testing.T) {
 	watch.settleAndReset(t, initial)
 	b.Level, b.Kind = "error", "error"
 	delivered := watch.deliver(t, rosterUpdate(1, true, a, b))
-	frame := formatJobNotificationBlock(delivered.Notification, notificationExcerpt{}, transcriptReaderAbsent)
+	frame := delivery.FormatJobNotificationBlock(delivered.Notification, delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent)
 	entries := rosterFrameEntries(t, frame)
 	if len(entries) != 1 || !equalRosterEvent(entries[0], b) {
 		t.Fatalf("rebind entries=%+v, want only changed B=%+v", entries, b)

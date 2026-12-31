@@ -35,7 +35,7 @@ func (jm *jobManager) snapshotWatchSendFrame(d watchSendDelivery) watchSendDeliv
 		d.frame = notice + "\n" + d.frame
 	}
 	if d.ownMessageHops > 0 {
-		d.frame = ownMessageNotice(d.ownMessageHops) + "\n" + d.frame
+		d.frame = delivery.OwnMessageNotice(d.ownMessageHops) + "\n" + d.frame
 	}
 	return d
 }
@@ -443,7 +443,7 @@ func (jm *jobManager) armStableWatchFrame(receiver watch.FrameTarget, attentionI
 // carries it.
 func (jm *jobManager) renderWatchSendFrame(cfg *watchConfig, state jobstore.WatchSendState) string {
 	if fires := jm.watchSendBackstopFires(cfg, state); fires > 0 {
-		notice := watchBackstopNotice(cfg.watchID, fires) + "\n"
+		notice := delivery.WatchBackstopNotice(cfg.watchID, fires) + "\n"
 		// A frame already led by this watch's notice was rendered by an
 		// earlier attempt, and its rendered text is what is durable: leading
 		// it again would deliver the notice twice.

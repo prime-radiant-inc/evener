@@ -483,7 +483,7 @@ func (jm *jobManager) appendJobNotificationDelivered(jobID, terminalGen string) 
 func (s *Session) formatJobNotificationReminder(jobNotifs []deliverableJobNotification) string {
 	blocks := make([]string, 0, len(jobNotifs))
 	for _, n := range jobNotifs {
-		block := formatJobNotificationBlock(n.Notification, s.terminalNotificationExcerpt(n.Notification), s.transcriptReader())
+		block := delivery.FormatJobNotificationBlock(n.Notification, s.terminalNotificationExcerpt(n.Notification), s.transcriptReader())
 		if len(n.Notification.FinalSilenceReminderJobs) > 0 {
 			block += "\n" + longRunningJobsFinalNotice(n.Notification.FinalSilenceReminderJobs, s.canInstructTool("job_watch"))
 		}
