@@ -162,8 +162,9 @@ func (s *SessionScratch) Cleanup() error {
 
 // SweepCrashedSessionScratch reclaims what sessions left behind: the disposable
 // scratch, in every base scratch can live in, that a crashed session never
-// removed or a live ownership move released; the session temp directories in
-// the world temp bases whose lock is free; and legacy evener-sandbox-<digits>
+// removed or a live ownership move released; aged, unlocked, empty named
+// scratch directories and their emptied root trees; the session temp directories
+// in the world temp bases whose lock is free; and legacy evener-sandbox-<digits>
 // directories (with an allocator lease) left directly in those bases or the
 // user cache directory by earlier versions. It reports only the failures an
 // operator can act on — an unreadable directory, a per-user directory it
@@ -173,9 +174,10 @@ func SweepCrashedSessionScratch() error {
 	var failures []error
 	var legacyBases []string
 	for _, base := range SessionScratchTreeBases() {
-		failures = append(failures, sweepDisposableSessionScratch(base))
+		failures = append(failures, sweepDisposableSessionScratch(base), sweepEmptyNamedSessionScratch(base))
 	}
 	for _, base := range olderScratchBases() {
+		failures = append(failures, sweepEmptyOlderNamedSessionScratch(base))
 		legacyBases = appendUnique(legacyBases, base)
 	}
 	// Elsewhere the world temp bases are meaningless names, and walking them
@@ -349,17 +351,15 @@ func sweepCrashedSessionScratch(base string, legacy bool) error {
 				continue
 			}
 			tombstone := filepath.Join(base, entry.Name())
-			if checkOwnedDir(tombstone) != nil || (legacy && !hasRegularScratchLease(tombstone)) {
+			if legacy && !hasRegularScratchLease(tombstone) {
 				continue
 			}
-			lease, contended, leaseErr := acquireScratchLease(filepath.Join(tombstone, sessionScratchLeaseName))
-			if leaseErr != nil || contended {
-				continue
-			}
-			if removeErr := sessionScratchRemoveTree(tombstone); removeErr != nil {
-				failures = append(failures, fmt.Errorf("sandbox: remove crashed session scratch tombstone %q: %w", tombstone, removeErr))
-			}
-			_ = lease.Release()
+			_, _ = withReleasedScratchDir(tombstone, info, nil, func(scratchLease) error {
+				if removeErr := sessionScratchRemoveTree(tombstone); removeErr != nil {
+					failures = append(failures, fmt.Errorf("sandbox: remove crashed session scratch tombstone %q: %w", tombstone, removeErr))
+				}
+				return nil
+			})
 			continue
 		}
 		if legacy && !isLegacySessionScratchName(entry.Name()) {
@@ -371,56 +371,35 @@ func sweepCrashedSessionScratch(base string, legacy bool) error {
 		}
 		dir := filepath.Join(base, entry.Name())
 		before, statErr := os.Stat(dir)
-		if statErr != nil {
-			continue
-		}
-		// Never touch a candidate this process does not own: acquiring our lease
-		// inside someone else's directory and then removing it recursively would
-		// destroy files that are not ours.
-		if checkOwnedDir(dir) != nil || (legacy && !hasRegularScratchLease(dir)) {
-			continue
-		}
-		lease, contended, err := acquireScratchLease(filepath.Join(dir, sessionScratchLeaseName))
-		if err != nil || contended {
-			continue
-		}
-		after, statErr := os.Stat(dir)
-		if statErr != nil || !os.SameFile(before, after) {
-			_ = lease.Release()
-			continue
-		}
-		// Re-verify under the held lease: acquiring it creates a file in the
-		// candidate, so a directory whose ownership changed between the two checks
-		// must not be removed either.
-		if checkOwnedDir(dir) != nil {
-			_ = lease.Release()
+		if statErr != nil || (legacy && !hasRegularScratchLease(dir)) {
 			continue
 		}
 		// Rename before removing: the rename is atomic and size-independent, and
 		// the tombstone branch above claims the dot-prefixed name first, so a
 		// sweep that crashes mid-removal leaves something only that branch
 		// reclaims. The directory lease is held through the removal.
-		tombstone := crashedSessionScratchTombstone(dir)
-		if renameErr := os.Rename(dir, tombstone); renameErr != nil {
-			_ = lease.Release()
-			// A candidate that vanished mid-sweep is not a failure; anything else
-			// is, and the directory stays for a later sweep to retry.
-			if !os.IsNotExist(renameErr) {
-				failures = append(failures, fmt.Errorf("sandbox: rename crashed session scratch %q for reclamation: %w", dir, renameErr))
+		_, _ = withReleasedScratchDir(dir, before, nil, func(scratchLease) error {
+			tombstone := crashedSessionScratchTombstone(dir)
+			if renameErr := os.Rename(dir, tombstone); renameErr != nil {
+				// A candidate that vanished mid-sweep is not a failure; anything else
+				// is, and the directory stays for a later sweep to retry.
+				if !os.IsNotExist(renameErr) {
+					failures = append(failures, fmt.Errorf("sandbox: rename crashed session scratch %q for reclamation: %w", dir, renameErr))
+				}
+				return nil
 			}
-			continue
-		}
-		if err := sessionScratchRemoveTree(tombstone); err != nil {
-			// A failed removal must not leave the candidate renamed: an
-			// unremovable directory stays at its original path, where the
-			// operator expects it and a later sweep retries it. Only a
-			// rename-back that itself fails leaves a tombstone, reported too.
-			failures = append(failures, fmt.Errorf("sandbox: remove crashed session scratch %q: %w", dir, err))
-			if backErr := os.Rename(tombstone, dir); backErr != nil {
-				failures = append(failures, fmt.Errorf("sandbox: restore unremoved crashed session scratch %q from %q: %w", dir, tombstone, backErr))
+			if err := sessionScratchRemoveTree(tombstone); err != nil {
+				// A failed removal must not leave the candidate renamed: an
+				// unremovable directory stays at its original path, where the
+				// operator expects it and a later sweep retries it. Only a
+				// rename-back that itself fails leaves a tombstone, reported too.
+				failures = append(failures, fmt.Errorf("sandbox: remove crashed session scratch %q: %w", dir, err))
+				if backErr := os.Rename(tombstone, dir); backErr != nil {
+					failures = append(failures, fmt.Errorf("sandbox: restore unremoved crashed session scratch %q from %q: %w", dir, tombstone, backErr))
+				}
 			}
-		}
-		_ = lease.Release()
+			return nil
+		})
 	}
 	return errors.Join(failures...)
 }

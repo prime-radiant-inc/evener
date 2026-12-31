@@ -529,10 +529,10 @@ func (e *LocalExecutionEnvironment) ScratchOwnerSession() string {
 
 // EndSessionScratch settles this env's directories at a session's end — close,
 // idle retirement, a delegate's teardown or idle release. A named scratch
-// (SetScratchIdentity) is kept with its lease released: it goes when the hub
-// archives or deletes the root. A disposable scratch is removed. The temp
-// directory is removed unless a detached command still uses it. Call it only on
-// an env the caller owns.
+// (SetScratchIdentity) is kept with its lease released so resume reopens it;
+// permanent delegate disposal, root archive, or aged-empty sweep removes it.
+// A disposable scratch is removed. The temp directory is removed unless a
+// detached command still uses it. Call it only on an env the caller owns.
 func (e *LocalExecutionEnvironment) EndSessionScratch() error {
 	return e.settleSessionScratch((*sandbox.SessionScratch).End)
 }

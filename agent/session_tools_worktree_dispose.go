@@ -277,14 +277,32 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 		// No removal record means the disposal died before settling the branch.
 		if opts.KeepBranch && !sc.WorktreeRemoved {
 			result, err := s.keepHalfRemovedBranch(run, removalControl, laneGone, metaDir)
-			result.AlreadyDisposed, result.Warning = true, warning
+			scratchWarn := ""
+			if err == nil {
+				var subSess *Session
+				if sub != nil {
+					subSess = sub.sess
+				} else {
+					subSess = state.runtime
+				}
+				scratchWarn = s.disposeOwnedChildScratch(state.descriptor.ChildSessionID, subSess)
+			}
+			result.AlreadyDisposed = true
+			result.Warning = strings.TrimSpace(warning + " " + scratchWarn)
 			return result, err
 		}
 		if err := s.releaseDeadLaneRecord(run, removalControl, laneGone); err != nil {
 			return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s: %w", id, err)
 		}
 		result := s.disposeAlreadyDisposedRemnants(run, id, lanePath, metaDir, sc)
-		result.Warning = warning
+		var subSess *Session
+		if sub != nil {
+			subSess = sub.sess
+		} else {
+			subSess = state.runtime
+		}
+		scratchWarn := s.disposeOwnedChildScratch(state.descriptor.ChildSessionID, subSess)
+		result.Warning = strings.TrimSpace(warning + " " + scratchWarn)
 		return result, nil
 	}
 	gateConsumed = true
@@ -325,6 +343,9 @@ func (s *Session) disposeStableExecute(ctx context.Context, run worktree.GitRunn
 	}
 	if !lanePresent && opts.KeepBranch {
 		result, err := s.keepHalfRemovedBranch(run, control, lane, metaDir)
+		if err == nil {
+			result.Warning = strings.TrimSpace(result.Warning + " " + s.disposeOwnedChildScratch(state.descriptor.ChildSessionID, runtime))
+		}
 		result.AlreadyDisposed = alreadyClosed
 		return result, err
 	}
@@ -341,6 +362,7 @@ func (s *Session) disposeStableExecute(ctx context.Context, run worktree.GitRunn
 	case laneDeclined:
 		return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s resumability is closed but cleanup retained residue at %s because its lock could not be released; left for sweep", id, lanePath)
 	default:
+		scratchWarn := s.disposeOwnedChildScratch(state.descriptor.ChildSessionID, runtime)
 		branchFate := "deleted"
 		if opts.KeepBranch {
 			branchFate = "kept"
@@ -356,7 +378,7 @@ func (s *Session) disposeStableExecute(ctx context.Context, run worktree.GitRunn
 			BranchKept:      opts.KeepBranch,
 			AlreadyDisposed: alreadyClosed,
 			Message:         message,
-			Warning:         note,
+			Warning:         strings.TrimSpace(note + " " + scratchWarn),
 		}, nil
 	}
 }

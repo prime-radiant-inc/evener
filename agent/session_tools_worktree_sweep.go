@@ -86,8 +86,11 @@ type laneSweepPolicy struct {
 	// reported skipped and the sweep continues (P3: ENOENT is a normal race loss).
 	abortOnError bool
 	// prepareDispose, when non-nil, durably closes a stable delegate before the
-	// first destructive collection operation.
+	// first destructive collection operation. afterDispose, when non-nil,
+	// reclaims that delegate's own scratch only after checkout removal or
+	// orphan branch deletion succeeds.
 	prepareDispose func(delegateID string) error
+	afterDispose   func(delegateID string)
 	// reclaimStrandedOwnMarker lets the sweep collect a lane carrying this
 	// session's own marker while the session does not occupy it. Only the
 	// model-facing sweep sets it: it is a tool call serialized against the
@@ -395,6 +398,9 @@ func (s *Session) collectLane(run worktree.GitRunner, control *execenv.LocalExec
 			return "", fmt.Errorf("removing %s: %w", path, err)
 		}
 	}
+	if policy.afterDispose != nil {
+		policy.afterDispose(name)
+	}
 	if _, err := run("branch", "-D", branch); err != nil {
 		// Another path may have completed this deletion first (a dispose that
 		// deletes the branch before its worktree, or a collection whose sidecar
@@ -571,6 +577,9 @@ func (s *Session) reconcileOrphanSidecars(ctx context.Context, run worktree.GitR
 			}
 			skipped = append(skipped, WorktreeSweepEntry{Name: sc.Name, Reason: reason})
 			continue
+		}
+		if policy.afterDispose != nil {
+			policy.afterDispose(sc.Name)
 		}
 		if err := s.deleteWorktreeSidecar(metaDir, sc.Name); err != nil && !os.IsNotExist(err) {
 			if policy.abortOnError {

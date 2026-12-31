@@ -10,11 +10,13 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/internal/testperm"
 	"primeradiant.com/evener/llm"
 )
 
@@ -552,5 +554,303 @@ func TestResumeReopensTheScratchInTheRecordedBase(t *testing.T) {
 	t.Cleanup(func() { _ = env.EndSessionScratch() })
 	if got, _, err := env.EnsureSessionScratch(); err != nil || got != childScratch {
 		t.Errorf("the restored delegate's scratch is %s (%v), its files are in %s", got, err, childScratch)
+	}
+}
+
+func TestDisposeOwnedChildScratchRespectsOwnershipAndColdMeta(t *testing.T) {
+	base := testfs.CanonicalTempDir(t)
+	otherBase := testfs.CanonicalTempDir(t)
+	t.Setenv("TMPDIR", base)
+
+	stateDir := t.TempDir()
+	rootID := artifactRestoreMeta(t).ID
+	root := newQueuePersistTestSession(t, stateDir)
+	rootScratch := mintRootScratch(t, root)
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(rootScratch)) })
+
+	// Warm owned child: removed while root's scratch stays.
+	ownedChildID := artifactRestoreMeta(t).ID
+	ownedScratch, err := sandbox.OpenSessionScratch(base, root.scratchTreeRootID(), ownedChildID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ownedScratch.Dir, "tmp.txt"), []byte("owned"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = ownedScratch.Retain()
+	root.disposeOwnedChildScratch(ownedChildID, nil)
+	if _, err := os.Lstat(ownedScratch.Dir); !os.IsNotExist(err) {
+		t.Errorf("owned child scratch %s survived disposal: %v", ownedScratch.Dir, err)
+	}
+	if _, err := os.Stat(filepath.Join(rootScratch, "notes.md")); err != nil {
+		t.Errorf("disposing owned child removed parent scratch: %v", err)
+	}
+
+	// Cold owned child whose scratch lives in a different recorded TMPDIR.
+	coldChildID := artifactRestoreMeta(t).ID
+	coldScratch, err := sandbox.OpenSessionScratch(otherBase, rootID, coldChildID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = coldScratch.Retain()
+	coldMeta := schema.SessionMeta{
+		ID:                coldChildID,
+		IsSubagent:        true,
+		ScratchTreeRootID: rootID,
+		ScratchTempDir:    otherBase,
+	}
+	if err := schema.SaveSessionMeta(stateDir, coldMeta); err != nil {
+		t.Fatal(err)
+	}
+	root.disposeOwnedChildScratch(coldChildID, nil)
+	if _, err := os.Lstat(coldScratch.Dir); !os.IsNotExist(err) {
+		t.Errorf("cold owned child scratch %s survived disposal: %v", coldScratch.Dir, err)
+	}
+
+	// Shared-scratch child (ScratchDirSessionID points to parent): parent's
+	// scratch must NOT be touched.
+	sharedChildID := artifactRestoreMeta(t).ID
+	sharedMeta := schema.SessionMeta{
+		ID:                  sharedChildID,
+		IsSubagent:          true,
+		ScratchTreeRootID:   root.scratchTreeRootID(),
+		ScratchDirSessionID: root.ID(),
+		ScratchTempDir:      base,
+	}
+	if err := schema.SaveSessionMeta(stateDir, sharedMeta); err != nil {
+		t.Fatal(err)
+	}
+	root.disposeOwnedChildScratch(sharedChildID, nil)
+	if _, err := os.Stat(filepath.Join(rootScratch, "notes.md")); err != nil {
+		t.Errorf("shared-scratch child disposal removed parent scratch: %v", err)
+	}
+
+	// Even passing the parent's own id never removes the parent scratch.
+	root.disposeOwnedChildScratch(root.ID(), nil)
+	if _, err := os.Stat(filepath.Join(rootScratch, "notes.md")); err != nil {
+		t.Errorf("disposeOwnedChildScratch(parentID) removed parent scratch: %v", err)
+	}
+
+	// Live wrapperless child whose EndSessionScratch already cleared its live
+	// base: persisted ScratchTempDir still locates and removes its directory.
+	endedChildMeta := artifactRestoreMeta(t)
+	endedChildMeta.IsSubagent = true
+	endedChildMeta.ScratchTreeRootID = root.scratchTreeRootID()
+	endedChildMeta.ScratchTempDir = otherBase
+	endedScratch, err := sandbox.OpenSessionScratch(otherBase, root.scratchTreeRootID(), endedChildMeta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(endedScratch.Dir, "gone.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = endedScratch.Retain()
+	endedEnv := execenv.NewLocalExecutionEnvironment(t.TempDir())
+	endedEnv.SetScratchIdentity(root.scratchTreeRootID(), endedChildMeta.ID)
+	endedChild, err := NewSession(newArtifactTestClient(), NewOpenAIProfile("gpt-5.2"), endedEnv, SessionConfig{
+		StateDir: stateDir,
+		spawn:    spawnConfig{sessionID: endedChildMeta.ID, parentSessionID: root.ID()},
+		testOnly: testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(endedChild.Close)
+	// Persist the recorded base after NewSession initializes the session so the
+	// test models a wrapperless child whose prior run allocated scratch in
+	// otherBase before EndSessionScratch cleared the live env's scratch fields.
+	if err := schema.SaveSessionMeta(stateDir, endedChildMeta); err != nil {
+		t.Fatal(err)
+	}
+	_ = endedEnv.EndSessionScratch()
+	root.disposeOwnedChildScratch(endedChildMeta.ID, endedChild)
+	if _, err := os.Lstat(endedScratch.Dir); !os.IsNotExist(err) {
+		t.Errorf("ended wrapperless child scratch %s survived disposal: %v", endedScratch.Dir, err)
+	}
+}
+
+func TestDisposeDelegateLanesAtCloseRemovesChildScratch(t *testing.T) {
+	base := testfs.CanonicalTempDir(t)
+	t.Setenv("TMPDIR", base)
+
+	r := newWorktreeRepo(t)
+	delegateID, _, _ := r.seedIsolationLane(t)
+	snaps := r.s.delegateController.ownedStableWorktreeSnapshots(r.s)
+	var childID string
+	for _, snap := range snaps {
+		if snap.delegateID == delegateID {
+			childID = snap.descriptor.ChildSessionID
+			break
+		}
+	}
+	if childID == "" {
+		t.Fatal("seeded lane did not record a child session ID")
+	}
+
+	parentScratch, err := sandbox.OpenSessionScratch(base, r.s.scratchTreeRootID(), r.s.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = parentScratch.Retain()
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(parentScratch.Dir)) })
+
+	childScratch, err := sandbox.OpenSessionScratch(base, r.s.scratchTreeRootID(), childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(childScratch.Dir, "work.txt"), []byte("child"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = childScratch.Retain()
+
+	r.s.disposeDelegateLanesAtClose(context.Background())
+
+	if _, err := os.Lstat(childScratch.Dir); !os.IsNotExist(err) {
+		t.Errorf("disposed lane child scratch %s survived close disposal: %v", childScratch.Dir, err)
+	}
+	if _, err := os.Stat(parentScratch.Dir); err != nil {
+		t.Errorf("parent scratch %s removed when lane disposed: %v", parentScratch.Dir, err)
+	}
+}
+
+func TestDisposeDelegateLanesAtCloseKeepsScratchWhenLaneRetained(t *testing.T) {
+	base := testfs.CanonicalTempDir(t)
+	t.Setenv("TMPDIR", base)
+
+	r := newWorktreeRepo(t)
+	// Add a local submodule to main before seeding the delegate lane so the lane
+	// is clean at BaseSHA, passes closeStableWorktreeResumability, and then
+	// non-force git worktree remove refuses because the submodule is initialized.
+	subRepo := t.TempDir()
+	wtGit(t, subRepo, "init", "-b", "main")
+	wtGit(t, subRepo, "config", "user.name", "test")
+	wtGit(t, subRepo, "config", "user.email", "test@example.com")
+	if err := os.WriteFile(filepath.Join(subRepo, "s.txt"), []byte("sub\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wtGit(t, subRepo, "add", "s.txt")
+	wtGit(t, subRepo, "commit", "-m", "sub")
+	wtGit(t, r.mainRoot, "-c", "protocol.file.allow=always", "submodule", "add", subRepo, "sub")
+	wtGit(t, r.mainRoot, "commit", "-m", "add submodule")
+
+	delegateID, lanePath, _ := r.seedIsolationLane(t)
+	wtGit(t, lanePath, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
+	var childID string
+	for _, snap := range r.s.delegateController.ownedStableWorktreeSnapshots(r.s) {
+		if snap.delegateID == delegateID {
+			childID = snap.descriptor.ChildSessionID
+			break
+		}
+	}
+	if childID == "" {
+		t.Fatal("seeded lane did not record a child session ID")
+	}
+
+	childScratch, err := sandbox.OpenSessionScratch(base, r.s.scratchTreeRootID(), childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(childScratch.Dir, "work.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = childScratch.Retain()
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(childScratch.Dir)) })
+
+	r.s.disposeDelegateLanesAtClose(context.Background())
+
+	if _, err := os.Stat(filepath.Join(lanePath, ".git")); err != nil {
+		t.Fatalf("expected clean lane with initialized submodule to be retained, got: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(childScratch.Dir, "work.txt")); err != nil {
+		t.Errorf("retained lane lost its child scratch %s: %v", childScratch.Dir, err)
+	}
+}
+
+func TestDisposeOwnedChildScratchReturnsWarningOnFailure(t *testing.T) {
+	testperm.RequireUnwritableDirEnforced(t)
+	base := testfs.CanonicalTempDir(t)
+	t.Setenv("TMPDIR", base)
+
+	root := newQueuePersistTestSession(t, t.TempDir())
+	childID := artifactRestoreMeta(t).ID
+	childScratch, err := sandbox.OpenSessionScratch(base, root.scratchTreeRootID(), childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = childScratch.Retain()
+	tree := filepath.Dir(childScratch.Dir)
+	if err := os.Chmod(tree, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(tree, 0o700)
+		_ = os.RemoveAll(tree)
+	})
+
+	if warn := root.disposeOwnedChildScratch(childID, nil); warn == "" {
+		t.Fatal("expected warning when child scratch removal fails, got empty string")
+	}
+}
+
+func TestDisposeAbortedInlineWorktreeEmitsScratchWarning(t *testing.T) {
+	testperm.RequireUnwritableDirEnforced(t)
+	base := testfs.CanonicalTempDir(t)
+	t.Setenv("TMPDIR", base)
+
+	r := newWorktreeRepo(t)
+	delegateID, lanePath, _ := r.seedIsolationLane(t)
+	var childID string
+	for _, snap := range r.s.delegateController.ownedStableWorktreeSnapshots(r.s) {
+		if snap.delegateID == delegateID {
+			childID = snap.descriptor.ChildSessionID
+			break
+		}
+	}
+	if childID == "" {
+		t.Fatal("seeded lane did not record a child session ID")
+	}
+	childScratch, err := sandbox.OpenSessionScratch(base, r.s.scratchTreeRootID(), childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = childScratch.Retain()
+	tree := filepath.Dir(childScratch.Dir)
+	if err := os.Chmod(tree, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(tree, 0o700)
+		_ = os.RemoveAll(tree)
+	})
+
+	warnCh := make(chan events.WarningData, 8)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ev := range r.s.Events() {
+			if w, ok := ev.Data.(events.WarningData); ok {
+				select {
+				case warnCh <- w:
+				default:
+				}
+			}
+		}
+	}()
+
+	if surviving := r.s.disposeAbortedInlineWorktree(context.Background(), delegateID, lanePath); surviving != "" {
+		t.Fatalf("expected checkout removal to succeed, got surviving lane %q", surviving)
+	}
+	r.s.Close()
+	<-done
+
+	found := false
+	for len(warnCh) > 0 {
+		w := <-warnCh
+		if strings.Contains(w.Message, childID) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected WarningData naming %s after scratch cleanup failed during inline worktree disposal", childID)
 	}
 }

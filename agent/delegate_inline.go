@@ -1194,6 +1194,9 @@ func (s *Session) disposeAbortedInlineWorktree(ctx context.Context, delegateID, 
 		return ""
 	}
 	res, err := s.worktreeDispose(ctx, delegateID, worktree.DisposeOptions{})
+	if res.Warning != "" {
+		s.emit(events.WarningData{Message: res.Warning})
+	}
 	if err == nil && !worktree.CheckoutPresent(res.LanePath) {
 		return ""
 	}

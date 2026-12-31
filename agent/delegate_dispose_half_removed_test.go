@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/worktree"
+	"primeradiant.com/evener/agent/sandbox"
 )
 
 // keep_branch on a lane whose folder is already gone.
@@ -37,11 +39,45 @@ func TestDisposeKeepBranch_DeletedFolderReleasesTheBranch(t *testing.T) {
 	commitStableLaneChange(t, lanePath)
 	deleteLaneFolder(t, lanePath)
 
+	var childID string
+	for _, snap := range r.s.delegateController.ownedStableWorktreeSnapshots(r.s) {
+		if snap.delegateID == id {
+			childID = snap.descriptor.ChildSessionID
+			break
+		}
+	}
+	if childID == "" {
+		t.Fatal("seeded lane did not record a child session ID")
+	}
+	parentScratch, err := sandbox.OpenSessionScratch("", r.s.scratchTreeRootID(), r.s.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(parentScratch.Dir, "keep.txt"), []byte("parent"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = parentScratch.Retain()
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(parentScratch.Dir)) })
+	childScratch, err := sandbox.OpenSessionScratch("", r.s.scratchTreeRootID(), childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(childScratch.Dir, "work.txt"), []byte("child"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = childScratch.Retain()
+
 	if _, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{KeepBranch: true}); err != nil {
 		t.Fatalf("dispose keep_branch: %v", err)
 	}
 	if hasWorktreeRecord(t, r, lanePath) {
 		t.Fatal("git still records the dead worktree")
+	}
+	if _, err := os.Lstat(childScratch.Dir); !os.IsNotExist(err) {
+		t.Errorf("deleted-checkout keep_branch left child scratch %s: %v", childScratch.Dir, err)
+	}
+	if _, err := os.Stat(filepath.Join(parentScratch.Dir, "keep.txt")); err != nil {
+		t.Errorf("deleted-checkout keep_branch removed parent scratch: %v", err)
 	}
 	wtGit(t, r.mainRoot, "checkout", canaryLaneBranch)
 }

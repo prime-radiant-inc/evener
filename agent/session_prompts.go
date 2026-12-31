@@ -388,7 +388,7 @@ func sandboxPromptLine(env execenv.ExecutionEnvironment) string {
 				line += ". Your file tools may write only inside this scratch directory and " + tmpVar + "; all other file-tool writes are denied"
 			}
 		}
-		line += ". The scratch directory is deleted when your root session is archived; return what your parent needs in your result."
+		line += ". Nothing in the scratch directory survives the end of session life; return what your parent needs in your result."
 	}
 	return line
 }
