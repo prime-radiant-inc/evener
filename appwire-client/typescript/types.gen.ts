@@ -4785,6 +4785,12 @@ export interface ServerInfo {
    * when it has none.
    */
   hubName?: string;
+  /**
+   * HubID identifies the serving hub among hubs, so a client can tell a
+   * sender on that hub from one it reaches through another. Absent when the
+   * server is not a hub.
+   */
+  hubId?: string;
 }
 
 export interface SessionActivity {
@@ -5234,6 +5240,7 @@ export interface SessionMessageDeliverParams {
   proof: SessionActorProof | null;
   fromName: string;
   fromProject?: string;
+  fromHub?: string;
   text: string;
   provenance?: Causal;
 }
@@ -5273,6 +5280,7 @@ export interface SessionMessageSender {
   ref: string;
   name: string;
   project?: string;
+  hub?: string;
 }
 
 export interface SessionObservationMetadata {

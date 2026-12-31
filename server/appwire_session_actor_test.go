@@ -176,3 +176,44 @@ func TestSessionMessageRequiresALivePeerProof(t *testing.T) {
 		t.Fatal("a peer proof was accepted as Manager input")
 	}
 }
+
+// The hub names the sending hub on a delivery it brings the daemon; the
+// daemon hands that name to the session with the message, and a delivery
+// without one reaches the session with none.
+func TestPeerMessageFrameNamesFromHub(t *testing.T) {
+	t.Parallel()
+	session := newNotesTestSession(t)
+	s := NewServer(ServerConfig{})
+	defer s.Close()
+	ref := "local:" + session.ID()
+	setAppIdentity(t, s, "local", session.ID())
+	s.SetSessionTools(func() *agent.Session { return session })
+	var delivered []agent.PeerMessage
+	s.SetSessionMessageFunc(func(m agent.PeerMessage) (appwire.SessionMessageDelivery, error) {
+		delivered = append(delivered, m)
+		return session.AcceptPeerMessage(m)
+	})
+	client := dialServerAppWire(t, s)
+	binding := appwire.SessionBinding{Ref: ref, InstanceID: session.ID(), HubID: "hub", BindingID: "binding"}
+	if err := client.Request(t.Context(), appwire.MethodRuntimeSessionBind, binding, &appwire.SessionBinding{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id, fromHub string
+	}{{"m1", "magic-kingdom"}, {"m2", ""}} {
+		var response appwire.SessionMessageResponse
+		if err := client.Request(t.Context(), appwire.MethodEvenerSessionMessage, appwire.SessionMessageDeliverParams{
+			Ref: ref, ExpectedInstanceID: session.ID(), ClientMutationID: tc.id,
+			Proof:    &appwire.SessionActorProof{BindingID: "binding", CallerRef: "local:sender", Actor: appwire.SessionActor{Kind: "peer"}},
+			FromName: "x", FromProject: "evener", FromHub: tc.fromHub, Text: "hello",
+		}, &response); err != nil {
+			t.Fatalf("send %s: %v", tc.id, err)
+		}
+	}
+	if len(delivered) != 2 {
+		t.Fatalf("delivered = %+v, want two messages", delivered)
+	}
+	if delivered[0].FromHub != "magic-kingdom" || delivered[1].FromHub != "" {
+		t.Fatalf("from hubs = %q, %q; want %q then none", delivered[0].FromHub, delivered[1].FromHub, "magic-kingdom")
+	}
+}

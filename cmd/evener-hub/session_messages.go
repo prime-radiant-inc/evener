@@ -313,6 +313,7 @@ func (o *sessionOperations) deliverMessage(ctx context.Context, sender appwire.S
 	}
 	params := appwire.SessionMessageDeliverParams{
 		Ref: m.Ref, ClientMutationID: m.ClientMutationID, Proof: proof, FromName: sender.Name, FromProject: sender.Project, Text: m.Text,
+		FromHub:    sender.Hub,
 		Provenance: provenance.WithSessionMessage(m.Provenance, sender.Ref, m.ClientMutationID),
 	}
 	// instance is the session the delivery was meant for.

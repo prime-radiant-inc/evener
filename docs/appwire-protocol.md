@@ -4744,6 +4744,7 @@ Underlying Go kind: `string` (no struct fields).
 | `arch` | string | yes |  |
 | `roots` | []string | yes |  |
 | `hubName` | string | yes |  |
+| `hubId` | string | yes |  |
 
 
 ### `SessionActivity`
@@ -5170,6 +5171,7 @@ Underlying Go kind: `string` (no struct fields).
 | `proof` | \*[appwire.SessionActorProof](#sessionactorproof) |  |  |
 | `fromName` | string |  |  |
 | `fromProject` | string | yes |  |
+| `fromHub` | string | yes |  |
 | `text` | string |  |  |
 | `provenance` | \*provenance.Causal | yes |  |
 
@@ -5209,6 +5211,7 @@ Underlying Go kind: `string` (no struct fields).
 | `ref` | string |  |  |
 | `name` | string |  |  |
 | `project` | string | yes |  |
+| `hub` | string | yes |  |
 
 
 ### `SessionObservationMetadata`

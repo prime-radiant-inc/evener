@@ -7,9 +7,10 @@ import Testing
 @Suite struct SessionMessageTests {
     private let resolver = InlineAgentResolver(ref: "work:here", model: nil)
 
-    private func frame(from: String, name: String = "Parser &quot;fix&quot;") -> String {
-        """
-        <agent-peer-message from="\(from)" name="\(name)" project="evener" message_id="m1" authority="another session">
+    private func frame(from: String, name: String = "Parser &quot;fix&quot;", hub: String? = nil) -> String {
+        let sendingHub = hub.map { " from_hub=\"\($0)\"" } ?? ""
+        return """
+        <agent-peer-message from="\(from)" name="\(name)"\(sendingHub) project="evener" message_id="m1" authority="another session">
         Are you touching &lt;Parser>?
         Second line
         </agent-peer-message>
@@ -53,6 +54,32 @@ import Testing
     @Test func aLocalSessionOpensASenderOnAConnectedHost() throws {
         let local = InlineAgentResolver(ref: "local:here", model: nil)
         #expect(local.inlineAgent(for: try received(frame(from: "alpha:sender")))?.target == .session("alpha:sender"))
+    }
+
+    /// The frame names the hub that sent it when the daemon recorded one.
+    @Test func aReceivedMessageNamesTheHubThatSentIt() throws {
+        #expect(try received(frame(from: "hub-abc:x", hub: "magic &amp; kingdom")).fromHub == "magic & kingdom")
+        #expect(try received(frame(from: "hub-abc:x")).fromHub == nil)
+    }
+
+    /// A sender on the serving hub's own sessions is named by the hub's ID and
+    /// opens as its local session from any transcript; from a hub this client
+    /// can neither call its own nor reach, the sender is no link.
+    @Test func aSenderOnTheServingHubOpensAsItsLocalSession() throws {
+        let controller = InlineAgentResolver(ref: "work:here", model: nil, servingHubID: "hub-abc")
+        #expect(controller.inlineAgent(for: try received(frame(from: "hub-abc:x")))?.target == .session("local:x"))
+        #expect(controller.inlineAgent(for: try received(frame(from: "hub-abc:x")))?.name == "Parser \"fix\"")
+        let other = InlineAgentResolver(ref: "work:here", model: nil, servingHubID: "hub-other")
+        #expect(other.inlineAgent(for: try received(frame(from: "hub-abc:x"))) == nil)
+    }
+
+    /// A message this conversation cannot open still says which hub sent it.
+    @Test func anUnopenableSendersNameNamesItsHub() throws {
+        let facts = NotificationRowFacts(try received(frame(from: "other-hub:x", hub: "magic-kingdom")))
+        #expect(facts.name == #"Parser "fix""#)
+        #expect(facts.nameWithSendingHub == #"Parser "fix" · magic-kingdom"#)
+        let local = NotificationRowFacts(try received(frame(from: "work:sender")))
+        #expect(local.nameWithSendingHub == #"Parser "fix""#)
     }
 
     @Test func chatShowsAReceivedMessage() {

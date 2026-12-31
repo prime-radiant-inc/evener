@@ -85,7 +85,9 @@ public func launchedAgentPageState(call: Activity.State, agent: ActivityRowState
 
 extension SessionScope {
     private var agentResolver: InlineAgentResolver {
-        InlineAgentResolver(ref: ref, model: thread.model, roster: delegates.delegates.rows)
+        InlineAgentResolver(ref: ref, model: thread.model,
+                            servingHubID: context.session.initializeResult?.serverInfo.hubId.nonEmpty,
+                            roster: delegates.delegates.rows)
     }
 
     /// Ordinary tool steps don't depend on the live delegate projection.
@@ -148,6 +150,10 @@ extension ThreadModel {
 struct InlineAgentResolver {
     let ref: String
     let model: ThreadModel?
+    /// The ID of the hub serving this client, when the session's handshake
+    /// named it. The hub names its own sessions by that ID in what a bridge
+    /// delivers to a host, and they are this client's local sessions.
+    var servingHubID: String?
     /// The session's agents as its Agents list holds them, as far as they are
     /// loaded. They name an agent the record itself does not.
     var roster: [SessionDelegate] = []
@@ -193,6 +199,10 @@ struct InlineAgentResolver {
     /// connected to this hub, or nil for one this conversation cannot reach.
     /// Only the hub's own sessions name its hosts as the app does.
     private func session(_ recorded: String?, name: String?) -> InlineAgent? {
+        if let recorded, let hub = servingHubID, recorded.hasPrefix(hub + ":") {
+            let own = "local:" + recorded.dropFirst(hub.count + 1)
+            return InlineAgent(target: .session(own), name: name ?? own)
+        }
         guard let other = recordedChildRef(recorded), isValidTranscriptRef(other), other != ref,
               ref.hasPrefix("local:") || other.prefix(while: { $0 != ":" }) == ref.prefix(while: { $0 != ":" }) else { return nil }
         return InlineAgent(target: .session(other), name: name ?? other)

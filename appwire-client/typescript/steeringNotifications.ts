@@ -73,6 +73,10 @@ export interface ParsedNotification {
   outputBytes?: number;
   exitCode?: number;
   transcriptRef?: string;
+  // The name of the hub that delivered a session message to this one, when
+  // the delivering hub recorded one (the frame's from_hub attribute). A
+  // message from the viewing hub's own sessions carries none.
+  fromHub?: string;
   // The body's excerpt, decoded once here so every caller reads plain text
   // (the producer escapes the wire form; see decodeNotificationEntities).
   excerpt: string;
@@ -1190,6 +1194,7 @@ function parseSessionNotification(block: string): ParsedNotification | null {
   const attrs = parseQuotedAttrs(match[1] ?? "");
   const name = decodeNotificationAttributeEntities(attrs.name ?? "").trim();
   const project = decodeNotificationAttributeEntities(attrs.project ?? "").trim();
+  const fromHub = decodeNotificationAttributeEntities(attrs.from_hub ?? "").trim();
   return {
     type: "session",
     title: "From session",
@@ -1197,6 +1202,7 @@ function parseSessionNotification(block: string): ParsedNotification | null {
     secondary: [name, project].filter(Boolean).join(" · "),
     name: name || undefined,
     transcriptRef: isValidTranscriptRef(attrs.from) ? attrs.from : undefined,
+    fromHub: fromHub || undefined,
     excerpt: "",
     message: decodeNotificationEntities((match[2] ?? "").trim()) || undefined,
     concerns: [],

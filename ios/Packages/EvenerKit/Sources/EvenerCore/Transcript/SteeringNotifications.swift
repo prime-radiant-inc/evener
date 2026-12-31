@@ -137,6 +137,10 @@ public struct SteeringNotification: Hashable, Sendable {
     public var outputBytes: Int?
     public var exitCode: Int?
     public var transcriptRef: String?
+    /// The name of the hub that delivered a session's message to this one,
+    /// when the delivering hub recorded one. A message from the viewing hub's
+    /// own sessions carries none.
+    public var fromHub: String?
     /// The body's excerpt, decoded.
     public var excerpt: String
     /// The body before any excerpt: a watch's or watchdog's own sentence.
@@ -821,6 +825,7 @@ private func parseSessionNotification(_ block: String) -> SteeringNotification? 
     var notification = SteeringNotification(source: .session, headline: .sessionMessage, tone: .neutral, rawText: block)
     notification.name = decodeAttributeEntities(attrs["name"] ?? "").trimmed.nonEmpty
     notification.transcriptRef = validTranscriptRef(attrs["from"])
+    notification.fromHub = decodeAttributeEntities(attrs["from_hub"] ?? "").trimmed.nonEmpty
     notification.message = decodeNotificationEntities((match.group(2, in: block) ?? "").trimmed).nonEmpty
     return withSearchableText(notification, report: notification.message)
 }

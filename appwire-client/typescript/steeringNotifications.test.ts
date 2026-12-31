@@ -2006,6 +2006,18 @@ describe("a message from another session", () => {
     expect(fragment.notification.transcriptRef).toBeUndefined();
   });
 
+  test("a session notification decodes from_hub when present and leaves it absent otherwise", () => {
+    const named = notif(
+      notificationsOf(
+        parseSteeringNotifications(frame('from="hub-abc:x" from_hub="magic &amp; kingdom" name="Sender"')),
+      ),
+      0,
+    );
+    expect(named.fromHub).toBe("magic & kingdom");
+    const unnamed = notif(notificationsOf(parseSteeringNotifications(frame('from="hub-abc:x" name="Sender"'))), 0);
+    expect(unnamed.fromHub).toBeUndefined();
+  });
+
   test("a truncated frame is a remnant, never prose", () => {
     const fragment = steeringNotificationFragments('<agent-peer-message from="local:sender">\ncut')?.[0];
     if (fragment?.kind !== "text") throw new Error("want text");

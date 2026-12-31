@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
+import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
 import { navigationStore } from "../../../../stores/navigation/store";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import { resetDisclosureStoreForTests } from "../../../../widgets/disclosure/disclosureStore";
@@ -28,6 +29,7 @@ afterEach(() => {
   cleanup();
   resetWorkspaceStoreForTests();
   resetDisclosureStoreForTests();
+  resetConnectionStoreForTests();
   navigationStore.setState({ resources: new Map() });
 });
 
@@ -1431,4 +1433,37 @@ test("session notification suppresses Open control for self-link and foreign hub
     expect(Boolean(button), tc.name).toBe(tc.expectButton);
     cleanup();
   }
+});
+
+test("a controller sender in a remote transcript links to the controller's local session and an unknown hub shows as text", async () => {
+  const user = userEvent.setup();
+  const sender = notif({
+    type: "session",
+    name: "Sender",
+    transcriptRef: "hub-abc:x",
+    fromHub: "magic-kingdom",
+    secondary: "Sender",
+    message: "hello",
+  });
+  // Viewing a host's session on the controller whose own hub ID is hub-abc:
+  // the sender is one of the controller's own sessions, opened as local.
+  connectionStore.setState({ serverInfo: { name: "evener-hub", version: "0", hubId: "hub-abc" } });
+  render(<NotificationCard notification={sender} sessionRef="sfo:me" />);
+  const open = screen.getByRole("button");
+  await user.click(open);
+  expect(
+    workspaceStore
+      .getState()
+      .panes.some((pane) => pane.type === "session" && (pane.params as { ref?: string }).ref === "local:x"),
+  ).toBe(true);
+  cleanup();
+  resetWorkspaceStoreForTests();
+
+  // A hub the client can neither call its own nor reach: the row shows the
+  // sender and the hub's name as text, and offers no link.
+  connectionStore.setState({ serverInfo: { name: "evener-hub", version: "0", hubId: "hub-other" } });
+  render(<NotificationCard notification={sender} sessionRef="sfo:me" />);
+  expect(screen.queryByRole("button")).toBeNull();
+  const row = screen.getByTestId("notification-card").textContent ?? "";
+  expect(row.includes("Sender") && row.includes("magic-kingdom")).toBe(true);
 });

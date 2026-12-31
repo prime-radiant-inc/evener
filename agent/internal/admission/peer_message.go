@@ -24,6 +24,7 @@ type PeerMessage struct {
 	ID          string
 	FromName    string
 	FromProject string
+	FromHub     string
 	mutationstore.PeerMessagePayload
 }
 
@@ -115,6 +116,9 @@ func peerMessageFrame(m PeerMessage) string {
 	attrs := []string{sysmsg.NotificationAttr("from", m.FromRef), sysmsg.NotificationAttr("name", m.FromName)}
 	if m.FromProject != "" {
 		attrs = append(attrs, sysmsg.NotificationAttr("project", m.FromProject))
+	}
+	if m.FromHub != "" {
+		attrs = append(attrs, sysmsg.NotificationAttr("from_hub", m.FromHub))
 	}
 	attrs = append(attrs, sysmsg.NotificationAttr("message_id", m.ID), sysmsg.NotificationAttr("authority", peerMessageAuthority))
 	return "<agent-peer-message " + strings.Join(attrs, " ") + ">\n" + sysmsg.EscapeNotificationBody(m.Text) + "\n</agent-peer-message>"

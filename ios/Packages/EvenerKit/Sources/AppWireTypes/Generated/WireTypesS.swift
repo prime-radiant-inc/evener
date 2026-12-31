@@ -1577,6 +1577,10 @@ public struct ServerInfo: Codable, Hashable, Sendable {
     /// HubName is the name a hub gives itself, for a client to show. Absent
     /// when it has none.
     public var hubName: String
+    /// HubID identifies the serving hub among hubs, so a client can tell a
+    /// sender on that hub from one it reaches through another. Absent when the
+    /// server is not a hub.
+    public var hubId: String
 
     public init(
         name: String = "",
@@ -1585,7 +1589,8 @@ public struct ServerInfo: Codable, Hashable, Sendable {
         os: String = "",
         arch: String = "",
         roots: [String] = [],
-        hubName: String = ""
+        hubName: String = "",
+        hubId: String = ""
     ) {
         self.name = name
         self.version = version
@@ -1594,6 +1599,7 @@ public struct ServerInfo: Codable, Hashable, Sendable {
         self.arch = arch
         self.roots = roots
         self.hubName = hubName
+        self.hubId = hubId
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1604,6 +1610,7 @@ public struct ServerInfo: Codable, Hashable, Sendable {
         case arch
         case roots
         case hubName
+        case hubId
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1619,6 +1626,7 @@ public struct ServerInfo: Codable, Hashable, Sendable {
         self.arch = try container.decodeIfPresent(String.self, forKey: .arch) ?? ""
         self.roots = try container.decodeIfPresent([String].self, forKey: .roots) ?? []
         self.hubName = try container.decodeIfPresent(String.self, forKey: .hubName) ?? ""
+        self.hubId = try container.decodeIfPresent(String.self, forKey: .hubId) ?? ""
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -1639,6 +1647,9 @@ public struct ServerInfo: Codable, Hashable, Sendable {
         }
         if !self.hubName.isEmpty {
             try container.encode(self.hubName, forKey: .hubName)
+        }
+        if !self.hubId.isEmpty {
+            try container.encode(self.hubId, forKey: .hubId)
         }
     }
 }
@@ -3810,6 +3821,7 @@ public struct SessionMessageDeliverParams: Codable, Hashable, Sendable {
     public var proof: SessionActorProof?
     public var fromName: String
     public var fromProject: String
+    public var fromHub: String
     public var text: String
     public var provenance: Causal?
 
@@ -3820,6 +3832,7 @@ public struct SessionMessageDeliverParams: Codable, Hashable, Sendable {
         proof: SessionActorProof? = nil,
         fromName: String = "",
         fromProject: String = "",
+        fromHub: String = "",
         text: String = "",
         provenance: Causal? = nil
     ) {
@@ -3829,6 +3842,7 @@ public struct SessionMessageDeliverParams: Codable, Hashable, Sendable {
         self.proof = proof
         self.fromName = fromName
         self.fromProject = fromProject
+        self.fromHub = fromHub
         self.text = text
         self.provenance = provenance
     }
@@ -3840,6 +3854,7 @@ public struct SessionMessageDeliverParams: Codable, Hashable, Sendable {
         case proof
         case fromName
         case fromProject
+        case fromHub
         case text
         case provenance
     }
@@ -3856,6 +3871,7 @@ public struct SessionMessageDeliverParams: Codable, Hashable, Sendable {
         self.proof = try container.decodeIfPresent(SessionActorProof.self, forKey: .proof)
         self.fromName = try container.decodeIfPresent(String.self, forKey: .fromName) ?? ""
         self.fromProject = try container.decodeIfPresent(String.self, forKey: .fromProject) ?? ""
+        self.fromHub = try container.decodeIfPresent(String.self, forKey: .fromHub) ?? ""
         self.text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
         self.provenance = try container.decodeIfPresent(Causal.self, forKey: .provenance)
     }
@@ -3873,6 +3889,9 @@ public struct SessionMessageDeliverParams: Codable, Hashable, Sendable {
         try container.encode(self.fromName, forKey: .fromName)
         if !self.fromProject.isEmpty {
             try container.encode(self.fromProject, forKey: .fromProject)
+        }
+        if !self.fromHub.isEmpty {
+            try container.encode(self.fromHub, forKey: .fromHub)
         }
         try container.encode(self.text, forKey: .text)
         try container.encodeIfPresent(self.provenance, forKey: .provenance)
@@ -4007,21 +4026,25 @@ public struct SessionMessageSender: Codable, Hashable, Sendable {
     public var ref: String
     public var name: String
     public var project: String
+    public var hub: String
 
     public init(
         ref: String = "",
         name: String = "",
-        project: String = ""
+        project: String = "",
+        hub: String = ""
     ) {
         self.ref = ref
         self.name = name
         self.project = project
+        self.hub = hub
     }
 
     private enum CodingKeys: String, CodingKey {
         case ref
         case name
         case project
+        case hub
     }
 
     public init(from decoder: any Decoder) throws {
@@ -4033,6 +4056,7 @@ public struct SessionMessageSender: Codable, Hashable, Sendable {
         self.ref = try container.decodeIfPresent(String.self, forKey: .ref) ?? ""
         self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
         self.project = try container.decodeIfPresent(String.self, forKey: .project) ?? ""
+        self.hub = try container.decodeIfPresent(String.self, forKey: .hub) ?? ""
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -4041,6 +4065,9 @@ public struct SessionMessageSender: Codable, Hashable, Sendable {
         try container.encode(self.name, forKey: .name)
         if !self.project.isEmpty {
             try container.encode(self.project, forKey: .project)
+        }
+        if !self.hub.isEmpty {
+            try container.encode(self.hub, forKey: .hub)
         }
     }
 }

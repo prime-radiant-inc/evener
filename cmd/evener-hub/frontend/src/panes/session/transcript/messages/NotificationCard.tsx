@@ -36,6 +36,7 @@ import {
   qualifySessionRef,
 } from "@evener/appwire-client";
 import { Fragment, type ReactNode } from "react";
+import { useConnectionStore } from "../../../../stores/connection";
 import { useDelegateLookupDemand, useEntityOwnerRef, useEntityViews } from "../../../../transcriptDisplay/entityViews";
 import {
   disclosureScopeForSession,
@@ -415,14 +416,23 @@ export function NotificationCard({
     notification.type === "delegate" || notification.type === "session"
       ? [notification.transcriptRef, resolvedRef].find(isValidTranscriptRef)
       : undefined;
+  // The hub serving this client names its own sessions by its ID in a ref a
+  // bridge delivers to a host, so a sender there opens as its local session.
+  const servingHubId = useConnectionStore((s) => s.serverInfo?.hubId);
   const transcriptRef =
     notifiedRef === undefined
       ? undefined
       : notification.type === "session"
-        ? navigablePeerSessionRef(notifiedRef, sessionRef)
+        ? navigablePeerSessionRef(notifiedRef, sessionRef, servingHubId)
         : sessionRef
           ? qualifySessionRef(notifiedRef, sessionRef)
           : notifiedRef;
+  // The head's label. A session message whose sender cannot be opened names
+  // the hub that sent it beside the sender; an opened sender shows its own.
+  const headLabel =
+    notification.type === "session" && transcriptRef === undefined && notification.fromHub !== undefined
+      ? [notification.secondary, notification.fromHub].filter(Boolean).join(" · ")
+      : notification.secondary;
   // The delegate head's identity (mockups 24-delegate-complete §A): the name
   // is the shared entity-card trigger, with the ending a failed or stopped run
   // appends riding after it - the same composition the parser's `secondary`
@@ -486,9 +496,9 @@ export function NotificationCard({
     const delegateName = delegateTrigger(false);
     // Neither the ending nor the Open control may be gated on the label.
     const secondary =
-      delegateName !== undefined || notification.secondary !== "" || openControl !== null ? (
+      delegateName !== undefined || headLabel !== "" || openControl !== null ? (
         <>
-          {delegateName !== undefined ? delegateName : notification.secondary}
+          {delegateName !== undefined ? delegateName : headLabel}
           {delegateName !== undefined && delegateEnding ? ` · ${delegateEnding}` : null}
           {openControl}
         </>
@@ -507,7 +517,7 @@ export function NotificationCard({
         {delegateEnding ? ` · ${delegateEnding}` : null}
       </>
     ) : (
-      notification.secondary || undefined
+      headLabel || undefined
     );
   return (
     <div className={CLASS.collapsible} {...headData}>

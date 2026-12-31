@@ -24,16 +24,20 @@ type SessionMessageRequest struct {
 }
 
 // SessionMessageSender is the sending hub's own record of a sender. Ref is
-// local to that hub; the receiving hub qualifies it.
+// local to that hub; the receiving hub qualifies it. Hub is the name the
+// sending hub goes by on the receiver, for the receiver to show beside the
+// sender; it is absent for a sender on the receiver's own hub.
 type SessionMessageSender struct {
 	Ref     string `json:"ref"`
 	Name    string `json:"name"`
 	Project string `json:"project,omitempty"`
+	Hub     string `json:"hub,omitempty"`
 }
 
 // SessionMessageDeliverParams is the hub's delivery of one session's message to
 // the daemon of another. Proof names the sender; FromName and FromProject are
-// the hub's own record of it.
+// the hub's own record of it, and FromHub names the hub that sent it when the
+// delivering hub knows that.
 type SessionMessageDeliverParams struct {
 	Ref                string             `json:"ref"`
 	ExpectedInstanceID string             `json:"expectedInstanceId"`
@@ -41,6 +45,7 @@ type SessionMessageDeliverParams struct {
 	Proof              *SessionActorProof `json:"proof"`
 	FromName           string             `json:"fromName"`
 	FromProject        string             `json:"fromProject,omitempty"`
+	FromHub            string             `json:"fromHub,omitempty"`
 	Text               string             `json:"text"`
 	Provenance         *provenance.Causal `json:"provenance,omitempty"`
 }
