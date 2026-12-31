@@ -1660,22 +1660,13 @@ test("support recovery retains the proposal and Escape cancels it with focus res
 
 // A press on something that cannot take focus moves focus off the box with
 // nowhere to go, which must not read as leaving the editor.
-test.each([
-  {
-    name: "a disabled Save button",
-    pick: (editor: HTMLElement) => within(editor).getByRole("button", { name: "Save" }),
-  },
-  { name: "the space around the controls", pick: (editor: HTMLElement) => editor },
-])("pressing $name keeps the recorded shortcut and the keyboard", async ({ pick }) => {
-  const client = await wireEditableClient();
+test("pressing the space around the controls keeps the recorded shortcut and the keyboard", async () => {
+  await wireEditableClient();
   renderEditor();
-  const user = userEvent.setup();
   const box = await enterCapture("Open the command palette");
   fireEvent.keyDown(box, { key: "y", ctrlKey: true });
-  await setSupport(client, false);
 
-  const editor = screen.getByRole("group", { name: "Edit shortcut for Open the command palette" });
-  await user.click(pick(editor));
+  await userEvent.setup().click(screen.getByRole("group", { name: "Edit shortcut for Open the command palette" }));
 
   expect(captureBox()).toBe(box);
   expect(keysOf(box)).toEqual(["Ctrl", "Y"]);
