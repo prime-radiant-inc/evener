@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/llm"
 )
 
@@ -137,5 +138,22 @@ func TestJobStatusDelegatePromptDeduplication(t *testing.T) {
 	}
 	if state2["description"] != "Short distinct summary" {
 		t.Errorf("distinct description = %v, want 'Short distinct summary'", state2["description"])
+	}
+}
+
+func TestCovProjectJobRecord(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	rec := &jobstore.JobRecord{
+		JobID:  "job_proj",
+		Type:   jobstore.JobShell,
+		Status: jobstore.StatusRunning,
+	}
+	entry := projectJobRecordForViewer(s, s, rec)
+	if entry.JobID != "job_proj" {
+		t.Fatalf("entry.JobID = %q, want job_proj", entry.JobID)
+	}
+	if entry.Type != string(jobstore.JobShell) {
+		t.Fatalf("entry.Type = %q, want %q", entry.Type, jobstore.JobShell)
 	}
 }

@@ -21,7 +21,6 @@ import (
 )
 
 const (
-	maxJobOutputRetentionBytes  = 8 * 1024 * 1024
 	defaultJobListLimit         = 50
 	maxJobListLimit             = 100
 	minJobBlockTimeoutMS        = 1000
@@ -36,7 +35,6 @@ const (
 	jobPhaseModelStreaming      = "model_streaming"
 	jobPhaseModelRetrying       = "model_retrying"
 	jobPhaseToolRunning         = "tool_running"
-	jobPhaseProcessRunning      = "process_running"
 )
 
 // clampJobBlockTimeout clamps a positive max_wait_ms request into the supported
@@ -485,7 +483,7 @@ func jobTypeArrayArg(args map[string]any, key string) ([]jobstore.JobType, error
 	return tool.StringListArg(args, key, func(s string) (jobstore.JobType, error) {
 		jobType := jobstore.JobType(s)
 		switch jobType {
-		case jobstore.JobShell, jobstore.JobType(delegateResourceType):
+		case jobstore.JobShell, jobstore.JobType(jobstore.DelegateResourceType):
 			return jobType, nil
 		}
 		return "", fmt.Errorf("invalid job type %q", jobType)
@@ -515,7 +513,7 @@ func projectJobRecordAt(viewer *Session, assessor *Session, rec *jobstore.JobRec
 		Status:             string(rec.Status),
 		Phase:              statusView.Phase,
 		Reason:             stringPtrOrNil(rec.Reason),
-		Description:        jobRecordDisplayLabel(rec),
+		Description:        jobview.DisplayLabel(rec),
 		ParentJobID:        stringPtrOrNil(rec.ParentJobID),
 		ParentDelegateID:   stringPtrOrNil(rec.ParentDelegateID),
 		OwnerSessionID:     rec.OwnerSessionID,

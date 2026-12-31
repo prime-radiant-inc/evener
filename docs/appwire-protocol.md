@@ -217,7 +217,7 @@ no router (reserved).
 | `evener/runtime/session/unwatch` | connection | [SessionRuntimeRequest](#sessionruntimerequest) | [EmptyResponse](#emptyresponse) | Private reverse request, detaches one Manager observation lease from its bound connection. |
 | `evener/runtime/session/cancel` | connection | [SessionRuntimeCancel](#sessionruntimecancel) | [EmptyResponse](#emptyresponse) | Private reverse request, cancels the identified negative requestId on this authenticated binding. Available at operation capacity, completed calls are no-ops. |
 | `evener/hub/session-tools/input` | hub | [SessionToolsInput](#sessiontoolsinput) | [Value](#value) | Private identified bridge input for a bound Manager; its fixed method and target are admitted by the hosting hub, not arbitrary remote RPC. |
-| `evener/hub/session-tools/peer` | hub | [SessionOperationRequest](#sessionoperationrequest) | [SessionOperationResponse](#sessionoperationresponse) | Private identified bridge request for the host's own sessions, limited to the peers and message operations. |
+| `evener/hub/session-tools/peer` | hub | [SessionOperationRequest](#sessionoperationrequest) | [SessionOperationResponse](#sessionoperationresponse) | Private identified bridge request for the host's own sessions, limited to the peers, message and project roster operations. |
 | `thread/list` | both | [ThreadListParams](#threadlistparams) | [ThreadListResponse](#threadlistresponse) | Lists threads; the daemon returns its single session. |
 | `thread/read` | both | [ThreadReadParams](#threadreadparams) | [ThreadReadResponse](#threadreadresponse) | Reads one thread and optionally subscribes to its live updates; includeTurns returns the newest bounded atomic projected items, and itemLimit caps items. |
 | `evener/thread/history/read` | both | [ThreadReadParams](#threadreadparams) | [ThreadHistoryReadResponse](#threadhistoryreadresponse) | Reads history with branch-derived serving facts, the served view's execution frontier and serving instance identity. Older sources omit unavailable facts rather than guessing. |
@@ -1631,6 +1631,7 @@ Underlying Go kind: `string` (no struct fields).
 | `sha` | string | yes |  |
 | `branch` | string | yes |  |
 | `originUrl` | string | yes |  |
+| `repository` | string | yes |  |
 
 
 ### `GoalSetParams`
@@ -4201,6 +4202,32 @@ Underlying Go kind: `string` (no struct fields).
 | `kind` | string | yes |  |
 
 
+### `ProjectRosterParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `source` | string | yes |  |
+| `cursor` | string | yes |  |
+
+
+### `ProjectRosterProject`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `key` | string |  |  |
+| `workingDir` | string | yes |  |
+| `repository` | string |  |  |
+
+
+### `ProjectRosterResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `projects` | [][appwire.ProjectRosterProject](#projectrosterproject) |  |  |
+| `sessions` | [][appwire.SessionPeer](#sessionpeer) |  |  |
+| `nextCursor` | string | yes |  |
+
+
 ### `ProjectsRecentParams`
 
 | Field | Go type | Omitempty | Embedded |
@@ -4889,6 +4916,15 @@ Underlying Go kind: `string` (no struct fields).
 | `bindingId` | string |  |  |
 
 
+### `SessionCallerScope`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `repository` | string | yes |  |
+| `directory` | string | yes |  |
+| `host` | string | yes |  |
+
+
 ### `SessionControlRequest`
 
 | Field | Go type | Omitempty | Embedded |
@@ -5213,6 +5249,7 @@ Underlying Go kind: `string` (no struct fields).
 | `peers` | \*[appwire.SessionPeersRequest](#sessionpeersrequest) | yes |  |
 | `message` | \*[appwire.SessionMessageRequest](#sessionmessagerequest) | yes |  |
 | `spawn` | \*[appwire.SessionSpawnRequest](#sessionspawnrequest) | yes |  |
+| `projects` | \*[appwire.ProjectRosterParams](#projectrosterparams) | yes |  |
 
 
 ### `SessionOperationResponse`
@@ -5238,6 +5275,7 @@ Underlying Go kind: `string` (no struct fields).
 | `schedule` | \*[appwire.ScheduleResponse](#scheduleresponse) | yes |  |
 | `peers` | \*[appwire.SessionPeersResponse](#sessionpeersresponse) | yes |  |
 | `message` | \*[appwire.SessionMessageResponse](#sessionmessageresponse) | yes |  |
+| `projects` | \*[appwire.ProjectRosterResponse](#projectrosterresponse) | yes |  |
 | `followUps` | [][appwire.SessionStatusFollowUp](#sessionstatusfollowup) | yes |  |
 
 
@@ -5257,6 +5295,9 @@ Underlying Go kind: `string` (no struct fields).
 | `ref` | string |  |  |
 | `name` | string |  |  |
 | `project` | string | yes |  |
+| `projectKey` | string | yes |  |
+| `repository` | string | yes |  |
+| `instanceId` | string | yes |  |
 | `cwd` | string | yes |  |
 | `branch` | string | yes |  |
 | `status` | string |  |  |
@@ -5289,6 +5330,7 @@ Underlying Go kind: `string` (no struct fields).
 | `peers` | [][appwire.SessionPeer](#sessionpeer) |  |  |
 | `nextCursor` | string | yes |  |
 | `unreachable` | []string | yes |  |
+| `scope` | \*[appwire.SessionCallerScope](#sessioncallerscope) | yes |  |
 
 
 ### `SessionPinAssignParams`
@@ -5518,6 +5560,7 @@ Underlying Go kind: `string` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `hubId` | string |  |  |
+| `hubName` | string | yes |  |
 | `peerKey` | string | yes |  |
 | `challenge` | string | yes |  |
 | `proof` | string | yes |  |

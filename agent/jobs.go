@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/locktrace"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
@@ -223,76 +224,6 @@ type jobManager struct {
 // still-running job to finalize before abandoning it. Tests override it to keep
 // teardown of jobs that never naturally terminate from costing real seconds.
 var defaultCloseGrace = 5 * time.Second
-
-// Delegate-lane disposal tunables (auto-delegate-lane-disposal spec §Constants).
-// Package vars hold the mutex and override stack so tests can shorten the
-// shipped budget without waiting wall-clock time.
-//
-// defaultLaneClosePassBudget bounds a session's close, and a cleanup asked
-// for on its own (dispose, unlock, a rollback). It is long because each of a
-// cleanup's git commands is a separate sandboxed process, slow on a busy host,
-// and a cleanup cut off midway leaves its lane behind. Each command keeps its
-// own cap (worktree.GitTimeoutMS). A close wedged behind a tool call that cannot
-// be cancelled gives up after half of the budget.
-const defaultLaneClosePassBudget = 15 * time.Minute
-
-var (
-	laneClosePassBudgetMu sync.RWMutex
-	// laneClosePassBudgetOverrides holds the active temporary budgets. The
-	// override pointers let each restore closure remove its own entry even when
-	// nested scopes finish out of order.
-	laneClosePassBudgetOverrides []*closePassBudgetOverride
-	// laneTailWarnThreshold is the lane count above which the budget-exempt
-	// touch+unlock tail earns a second aggregated warning (a pathological
-	// session leaked far more lanes than a close pass can collect).
-	laneTailWarnThreshold = 50
-	// laneSweepDelay is how long after a top-level session opens its one-shot
-	// P3 residue-collection sweep fires (spec §P3): long enough to clear the
-	// revival races a just-restored owner needs to re-lock its own lanes.
-	laneSweepDelay = 10 * time.Minute
-	// laneGrace is the minimum sidecar mtime age (spec §P3 "Grace = sidecar
-	// mtime") before the P3 sweep will collect an unlocked delegate lane. Every
-	// KEEP path touches the sidecar first, so a lane a close pass just released
-	// stays untouched until the hand-off window has passed.
-	laneGrace = 30 * time.Minute
-)
-
-type closePassBudgetOverride struct {
-	budget time.Duration
-}
-
-func laneClosePassBudget() time.Duration {
-	laneClosePassBudgetMu.RLock()
-	defer laneClosePassBudgetMu.RUnlock()
-	if n := len(laneClosePassBudgetOverrides); n > 0 {
-		return laneClosePassBudgetOverrides[n-1].budget
-	}
-	return defaultLaneClosePassBudget
-}
-
-// SetLaneClosePassBudget installs a temporary close-cascade budget and returns
-// a restore function. The restore is safe to call once, and overrides can be
-// restored in any order without clobbering a still-active nested scope. This
-// is intended for end-to-end tests that need to shorten the shipped budget
-// without racing a close already running in the background.
-func SetLaneClosePassBudget(d time.Duration) (restore func()) {
-	override := &closePassBudgetOverride{budget: d}
-	laneClosePassBudgetMu.Lock()
-	laneClosePassBudgetOverrides = append(laneClosePassBudgetOverrides, override)
-	laneClosePassBudgetMu.Unlock()
-
-	return sync.OnceFunc(func() {
-		laneClosePassBudgetMu.Lock()
-		defer laneClosePassBudgetMu.Unlock()
-		for i, active := range laneClosePassBudgetOverrides {
-			if active != override {
-				continue
-			}
-			laneClosePassBudgetOverrides = slices.Delete(laneClosePassBudgetOverrides, i, i+1)
-			return
-		}
-	})
-}
 
 // jobManagerBinding carries a session's effects, clock and initial routing for
 // one prepublication attachment to a job manager. It is a value rather than
@@ -794,7 +725,7 @@ func (jm *jobManager) closeRuntimeState(ctx context.Context) error {
 	for _, done := range jm.finishing {
 		// The wait below may be handed a spent budget, and must not blame it
 		// on a job that is already done.
-		if !channelClosed(done) {
+		if !supervision.ChannelClosed(done) {
 			running = append(running, jobRuntimeHandle{done: done})
 		}
 	}
@@ -1303,7 +1234,7 @@ func (jm *jobManager) reconcileLostJobsWithLoad(loadJobs func() (map[string]*job
 	// copies stay as they are for the next restore.
 	ends, err := job.EndsRecordedByOwners(jm.dir, copies, jm.now())
 	if err != nil && jm.emit != nil {
-		jm.emit(events.EventWarning, warningDataFromError("the state of a delegate's commands may be out of date, because its record of them could not be read", err), nil)
+		jm.emit(events.EventWarning, delivery.WarningDataFromError("the state of a delegate's commands may be out of date, because its record of them could not be read", err), nil)
 	}
 	for _, jobID := range slices.Sorted(maps.Keys(ends)) {
 		if err := jm.forwardEvent(ends[jobID]); err != nil {
@@ -1320,7 +1251,7 @@ func (jm *jobManager) reconcileLostJobsWithLoad(loadJobs func() (map[string]*job
 		job.ReapBackgroundProcessGroup(rec)
 		// A retired delegate's output belongs to the runtime that wrote it and is
 		// never read, so its unreadable artifacts cannot stop the restore.
-		if string(rec.Type) != delegateResourceType {
+		if string(rec.Type) != jobstore.DelegateResourceType {
 			// Commit recovered output before recording its count: bytes batched in
 			// the page cache survive a process-only crash, and a durable count
 			// naming them would be rejected once a later power loss dropped them.
@@ -1593,7 +1524,7 @@ func (jm *jobManager) stopWithReceipt(jobID string) (*jobstore.JobRecord, *jobSt
 // jm.mu and invoke the returned accounting callback only after unlocking.
 func (jm *jobManager) leaveRunningLocked(run *runningJob) func() {
 	delete(jm.running, run.rec.JobID)
-	jm.finishing = slices.DeleteFunc(jm.finishing, func(done chan struct{}) bool { return channelClosed(done) })
+	jm.finishing = slices.DeleteFunc(jm.finishing, func(done chan struct{}) bool { return supervision.ChannelClosed(done) })
 	jm.finishing = append(jm.finishing, run.done)
 	if jm.stableParent != nil {
 		return jm.stableParent.Finished

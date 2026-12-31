@@ -17,7 +17,7 @@ import (
 // job store and output log live below t.TempDir; no process or provider runs.
 func FuzzShellNotificationRenderProgram(f *testing.F) {
 	f.Add(uint8(0), "short output\n", "exit_zero")
-	f.Add(uint8(1), strings.Repeat("x", terminalExcerptBytes+20), "done")
+	f.Add(uint8(1), strings.Repeat("x", delivery.TerminalExcerptBytes+20), "done")
 	f.Add(uint8(2), "frame", "output_match: ready")
 	f.Add(uint8(3), "watch body", "event: ASSISTANT_TEXT_END")
 	f.Add(uint8(4), "missing", "not_found")
@@ -30,8 +30,8 @@ func FuzzShellNotificationRenderProgram(f *testing.F) {
 	f.Add(uint8(22), "lane output", "completed")
 
 	f.Fuzz(func(t *testing.T, mode uint8, content, reason string) {
-		if len(content) > terminalExcerptBytes*2 {
-			content = content[:terminalExcerptBytes*2]
+		if len(content) > delivery.TerminalExcerptBytes*2 {
+			content = content[:delivery.TerminalExcerptBytes*2]
 		}
 		jm := newTestJM(t)
 		defer func() { _ = jm.close() }()
@@ -53,7 +53,7 @@ func FuzzShellNotificationRenderProgram(f *testing.F) {
 			t.Fatal("notification provenance was not cloned")
 		}
 
-		var excerpt notificationExcerpt
+		var excerpt delivery.NotificationExcerpt
 		terminalWithOutput := false
 		switch mode % 8 {
 		case 0, 1:
@@ -89,17 +89,17 @@ func FuzzShellNotificationRenderProgram(f *testing.F) {
 		if mode&8 != 0 {
 			n.Status = ""
 		}
-		block := formatJobNotificationBlock(n, excerpt, transcriptReaderDirect)
+		block := delivery.FormatJobNotificationBlock(n, excerpt, delivery.TranscriptReaderDirect)
 		if !utf8.ValidString(block) || !strings.HasPrefix(block, "<job-notification ") || !strings.HasSuffix(block, "</job-notification>") {
 			t.Fatalf("malformed notification block: %q", block)
 		}
-		if terminalWithOutput && content != "" && excerpt.text == "" {
+		if terminalWithOutput && content != "" && excerpt.Text == "" {
 			t.Fatalf("terminal output was not excerpted: mode=%d len=%d", mode, len(content))
 		}
-		if !terminalWithOutput && excerpt != (notificationExcerpt{}) {
+		if !terminalWithOutput && excerpt != (delivery.NotificationExcerpt{}) {
 			t.Fatalf("watch notification received terminal excerpt: %+v", excerpt)
 		}
-		if got := notificationTranscriptRef(n); got == "" && n.JobID != "" {
+		if got := delivery.NotificationTranscriptRef(n); got == "" && n.JobID != "" {
 			t.Fatal("job notification has no transcript reference fallback")
 		}
 		if mode&8 != 0 && n.WatchSend == nil && !strings.Contains(block, `event="running"`) {

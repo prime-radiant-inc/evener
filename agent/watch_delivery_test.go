@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
@@ -300,7 +301,7 @@ func TestNoSendRunawayNoticeIsNotAFireAfterLineageTruncation(t *testing.T) {
 func TestWatchBackstopNoticeRidesTheDeliveryPastTheHourlyThreshold(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	now := frozenTestTime
+	now := agenttest.ClockStart()
 	jm.now = func() time.Time { return now }
 	_, queued := noSendCommunicateWatch(t, jm)
 	fire := func() delivery.JobNotification {
@@ -324,7 +325,7 @@ func TestWatchBackstopNoticeRidesTheDeliveryPastTheHourlyThreshold(t *testing.T)
 	if crossing.BackstopFires != 61 {
 		t.Fatalf("delivery 61 carried backstop count %d, want 61", crossing.BackstopFires)
 	}
-	if block := formatJobNotificationBlock(crossing, notificationExcerpt{}, transcriptReaderAbsent); !strings.Contains(block, llm.SystemNotificationOpenTag) {
+	if block := delivery.FormatJobNotificationBlock(crossing, delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent); !strings.Contains(block, llm.SystemNotificationOpenTag) {
 		t.Fatal("the rendered delivery does not carry a system notification")
 	}
 	for i := range 60 {
@@ -344,7 +345,7 @@ func TestWatchBackstopNoticeRidesTheDeliveryPastTheHourlyThreshold(t *testing.T)
 func TestSendWatchBackstopNoticeRidesTheFrame(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	now := frozenTestTime
+	now := agenttest.ClockStart()
 	jm.now = func() time.Time { return now }
 	installWatchBelowValidation(t, jm, watch.Request{
 		Target: watch.Caller,
@@ -384,7 +385,7 @@ func TestSendWatchBackstopNoticeRidesTheFrame(t *testing.T) {
 func TestSendWatchBackstopExpiresDeliveriesOutsideTheWindow(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	now := frozenTestTime
+	now := agenttest.ClockStart()
 	jm.now = func() time.Time { return now }
 	installWatchBelowValidation(t, jm, watch.Request{
 		Target: watch.Caller,
@@ -490,7 +491,7 @@ func TestSendRunawayDiagnosticCarriesTheLineageAndTheChainStaysStopped(t *testin
 func TestSendWatchBackstopCountsDeliveredFramesAcrossCoalescing(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	now := frozenTestTime
+	now := agenttest.ClockStart()
 	jm.now = func() time.Time { return now }
 	installWatchBelowValidation(t, jm, watch.Request{
 		Target: watch.Caller,
@@ -544,7 +545,7 @@ func TestSendWatchBackstopCountsDeliveredFramesAcrossCoalescing(t *testing.T) {
 func TestSendWatchBackstopNoticeRidesOnePendingFramePerBatch(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	now := frozenTestTime
+	now := agenttest.ClockStart()
 	jm.now = func() time.Time { return now }
 	installWatchBelowValidation(t, jm, watch.Request{
 		Target: "caller",

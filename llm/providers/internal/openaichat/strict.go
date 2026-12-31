@@ -5,6 +5,7 @@ import (
 	"encoding"
 	"encoding/json"
 	"errors"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -509,6 +510,12 @@ func StrictExpressible(schema map[string]any) bool {
 	if CyclicSchema(schema) {
 		return false
 	}
+	return StrictExpressibleAcyclic(schema)
+}
+
+// StrictExpressibleAcyclic is StrictExpressible for a caller that has already
+// verified schema contains no reference cycle via CyclicSchema.
+func StrictExpressibleAcyclic(schema map[string]any) bool {
 	// OpenAI strict mode forbids anyOf at the root parameter object, even when
 	// every branch is already closed and fully required; equivalent unions nested
 	// under a property remain certifiable.
@@ -536,46 +543,68 @@ func CyclicSchema(schema map[string]any) bool {
 	if schema == nil {
 		return false
 	}
-	return containsCycle(schema, map[containerKey]bool{})
+	// Most tool schemas are shallow; a stack-allocated ancestor slice avoids
+	// allocating a tracking map and deferring deletes at every node. Deeper
+	// graphs promote to a map so cycle detection stays O(1) per node.
+	var stack [16]containerKey
+	return containsCycle(schema, stack[:0], nil)
 }
 
 // ErrCyclicSchema reports a tool schema whose value contains itself. A request
 // builder refuses such a schema rather than projecting it.
 var ErrCyclicSchema = errors.New("tool schema contains a cycle")
 
-// containsCycle walks the containers of v, with path holding the identity of
-// every ancestor currently being walked.
-func containsCycle(v any, path map[containerKey]bool) bool {
+// containsCycle walks the containers of v, tracking active ancestors in
+// stackPath for shallow graphs and promoting to mapPath once depth reaches
+// cap(stackPath).
+func containsCycle(v any, stackPath []containerKey, mapPath map[containerKey]bool) bool {
 	key, tracked := containerIdentity(v)
 	if tracked {
-		if path[key] {
-			return true
+		if mapPath != nil {
+			if mapPath[key] {
+				return true
+			}
+			mapPath[key] = true
+			defer delete(mapPath, key)
+		} else {
+			if slices.Contains(stackPath, key) {
+				return true
+			}
+			if len(stackPath) == cap(stackPath) {
+				mapPath = make(map[containerKey]bool, len(stackPath)*2)
+				for _, k := range stackPath {
+					mapPath[k] = true
+				}
+				mapPath[key] = true
+				defer delete(mapPath, key)
+				stackPath = nil
+			} else {
+				stackPath = append(stackPath, key)
+			}
 		}
-		path[key] = true
-		defer delete(path, key)
 	}
 	switch x := v.(type) {
 	case map[string]any:
 		for _, vv := range x {
-			if containsCycle(vv, path) {
+			if containsCycle(vv, stackPath, mapPath) {
 				return true
 			}
 		}
 	case map[string]map[string]any:
 		for _, vv := range x {
-			if containsCycle(vv, path) {
+			if containsCycle(vv, stackPath, mapPath) {
 				return true
 			}
 		}
 	case []any:
 		for _, vv := range x {
-			if containsCycle(vv, path) {
+			if containsCycle(vv, stackPath, mapPath) {
 				return true
 			}
 		}
 	case []map[string]any:
 		for i := range x {
-			if containsCycle(x[i], path) {
+			if containsCycle(x[i], stackPath, mapPath) {
 				return true
 			}
 		}
@@ -874,6 +903,14 @@ func typeRepresentationReadable(raw any) bool {
 func allPropertiesRequired(props map[string]any, required any) bool {
 	switch list := required.(type) {
 	case []string:
+		if len(props) <= 8 && len(list) <= 8 {
+			for name := range props {
+				if !slices.Contains(list, name) {
+					return false
+				}
+			}
+			return true
+		}
 		seen := make(map[string]bool, len(list))
 		for _, name := range list {
 			seen[name] = true
@@ -884,6 +921,21 @@ func allPropertiesRequired(props map[string]any, required any) bool {
 			}
 		}
 	case []any:
+		if len(props) <= 8 && len(list) <= 8 {
+			for name := range props {
+				found := false
+				for _, v := range list {
+					if s, ok := v.(string); ok && s == name {
+						found = true
+						break
+					}
+				}
+				if !found {
+					return false
+				}
+			}
+			return true
+		}
 		seen := make(map[string]bool, len(list))
 		for _, v := range list {
 			if name, ok := v.(string); ok {
@@ -1074,6 +1126,12 @@ func derivedScalarType(m map[string]any, dialect schemaDialect) (string, bool) {
 		if !dialect.readsConst() {
 			return "", false
 		}
+		if name, isNull, handled := plainScalarJSONType(constVal); handled {
+			if isNull {
+				return "null", true
+			}
+			return name, true
+		}
 		// The type has to describe the JSON the encoder sends, not the Go value
 		// that produced it. A caller may write the value as a plain string or as
 		// a non-nil *string, and the request encoder sends the same JSON string
@@ -1086,6 +1144,9 @@ func derivedScalarType(m map[string]any, dialect schemaDialect) (string, bool) {
 		}
 		values = []any{encoded}
 	case hasEnum:
+		if name, valid, handled := fastEnumScalarType(enumVal); handled {
+			return name, valid
+		}
 		list, ok := enumMembers(enumVal)
 		if !ok {
 			return "", false
@@ -1123,6 +1184,118 @@ func derivedScalarType(m map[string]any, dialect schemaDialect) (string, bool) {
 		}
 	}
 	return name, true
+}
+
+func plainScalarJSONType(value any) (typeName string, isNull, handled bool) {
+	// Only plain built-in Go types (which cannot carry custom MarshalJSON or
+	// MarshalText methods) are classified directly; named types fall through
+	// to the JSON-encoding path so custom marshalers govern the derived type.
+	switch v := value.(type) {
+	case nil:
+		return "", true, true
+	case string:
+		return "string", false, true
+	case bool:
+		return "boolean", false, true
+	case int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64:
+		return "number", false, true
+	case float32:
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			return "", false, false
+		}
+		return "number", false, true
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return "", false, false
+		}
+		return "number", false, true
+	case json.Number:
+		if !json.Valid([]byte(v)) {
+			return "", false, false
+		}
+		f, err := v.Float64()
+		if err == nil {
+			if math.IsNaN(f) || math.IsInf(f, 0) {
+				return "", false, false
+			}
+			return "number", false, true
+		}
+		if _, intErr := v.Int64(); intErr != nil {
+			return "", false, false
+		}
+		return "number", false, true
+	default:
+		return "", false, false
+	}
+}
+
+func fastEnumScalarType(raw any) (typeName string, valid, handled bool) {
+	switch list := raw.(type) {
+	case []string:
+		if len(list) == 0 {
+			return "", false, true
+		}
+		return "string", true, true
+	case []bool:
+		if len(list) == 0 {
+			return "", false, true
+		}
+		return "boolean", true, true
+	case []int:
+		if len(list) == 0 {
+			return "", false, true
+		}
+		return "number", true, true
+	case []int64:
+		if len(list) == 0 {
+			return "", false, true
+		}
+		return "number", true, true
+	case []float64:
+		if len(list) == 0 {
+			return "", false, true
+		}
+		for _, v := range list {
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				return "", false, true
+			}
+		}
+		return "number", true, true
+	case []any:
+		if len(list) == 0 {
+			return "", false, true
+		}
+		sawNull := false
+		name := ""
+		for _, value := range list {
+			this, isNull, ok := plainScalarJSONType(value)
+			if !ok {
+				return "", false, false
+			}
+			if isNull {
+				if name != "" {
+					return "", false, true
+				}
+				sawNull = true
+				continue
+			}
+			if sawNull {
+				return "", false, true
+			}
+			if name == "" {
+				name = this
+			} else if name != this {
+				return "", false, true
+			}
+		}
+		if sawNull {
+			return "null", true, true
+		}
+		return name, true, true
+	default:
+		return "", false, false
+	}
 }
 
 // scalarJSONType names the JSON type of one scalar value in any spelling this

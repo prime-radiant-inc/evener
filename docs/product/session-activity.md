@@ -192,9 +192,24 @@ With [peer tools](session-input.md#messages-from-other-sessions), `job_list`
 with `peers` lists other running top-level sessions. Local sessions come first,
 then directly connected hubs by host name or controller hub ID. Within each hub,
 sessions sort by process start time, newest first, with ties broken by session
-ref. Search matches the text the rows show. A page holds up to 25 whole rows
-within the tool result limit. Pass `nextCursor` as `peers.cursor` to continue.
-Like Manager discovery, this opens no activity rows and marks nothing seen.
+ref. Search matches the text the rows show, including a row's repository. A page
+holds up to 25 whole rows within the tool result limit. Pass `nextCursor` as
+`peers.cursor` to continue. Like Manager discovery, this opens no activity rows
+and marks nothing seen.
+
+Each row carries the facts a project message addresses a receiver by:
+`projectKey` is the project's canonical key, `repository` is the repository
+that project recorded (absent when it recorded none) and `instanceId` names
+the session instance running now. Beside the rows, every page's `scope` names
+the caller's own project so the caller can tell which rows share it: by
+`repository` when the project recorded one, otherwise by `directory` and
+`host`. `directory` is the project's key, the same value rows carry as
+`projectKey`, and `host` is the source the caller's own session refs use. The
+scope is absent when the caller's directory belongs to no project. Only the
+tree holds repository facts, so a failed tree read leaves them out of that
+listing: rows keep their project keys, instances and directories, the scope
+names the directory rung, and the hub restores the repository facts on its
+next successful read.
 
 Roster question notices carry the bounded excerpt, exact composite identities,
 the boot/revision pair, instance identity, composite total and call-less count.
@@ -1372,7 +1387,7 @@ integer range. Preserve invalid values only in the raw frame.
 | `completed` or `done` | Success unless a nonzero exit contradicts it. |
 | Missing or unknown status | Neutral unless a nonzero exit establishes failure. |
 
-The [producer](../../agent/job_notify.go) sends intent separately
+The [frame formatter](../../agent/internal/delivery/terminal.go) sends intent separately
 from description. The ordinary secondary label prefers intent,
 then description, then a specific job type. On error, the parser
 can fall back to description only when the frame includes the intent
@@ -2117,13 +2132,17 @@ key and source catalog for an archived folder’s root and pages. The same rule
 applies to `test_runs` until the minimum supported hub no longer sends projects
 there. A location without a catalog uses an unscoped project read.
 
-Projects whose sessions record the same normalized git origin remote coalesce
-across hosts when they span more than one source, even when their working
-paths differ. The coalesced catalog row carries a catalog-scoped repository-derived
-key, the union of its owning sources and a member list naming each host project's
-key, source and working directory; its tiers, project detail, paging, archived
-list and session locations use that key. Each member keeps its own (source, project
-key) favorite and archive decisions, so clients address mutations to the
+Each hub normalizes its own sessions' git origin remotes and sends the value on
+its thread rows; the controller reads a remote row's repository from that value
+alone and normalizes only its own sessions' origins, so a host that sends no
+repository has rows without one until it is upgraded. Projects whose sessions
+record the same normalized remote coalesce across hosts when they span more
+than one source, even when their working paths differ. The coalesced catalog
+row carries a catalog-scoped repository-derived key, the union of its owning
+sources and a member list naming each host project's key, source and working
+directory; its tiers, project detail, paging, archived list and session
+locations use that key. Each member keeps its own (source, project key)
+favorite and archive decisions, so clients address mutations to the
 member for each host and launch with the member's working directory. Projects
 without a usable network origin and single-host projects stay separate, and
 coalescing is per catalog so active and archived rows never merge across the

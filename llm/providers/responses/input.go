@@ -63,6 +63,10 @@ func toResponsesResponseFormat(rf llm.ResponseFormat, structured bool) (any, str
 // answer that describes it. The copy a supply would build cuts the cycle into a
 // finite schema no request carries.
 func toolSchema(t llm.ToolDefinition, strict, responsesLite bool) (params map[string]any, toolStrict, untouched bool) {
+	return toolSchemaChecked(t, strict, responsesLite, false)
+}
+
+func toolSchemaChecked(t llm.ToolDefinition, strict, responsesLite, acyclic bool) (params map[string]any, toolStrict, untouched bool) {
 	toolStrict = strict
 	if toolStrict && t.Strict != nil {
 		toolStrict = *t.Strict
@@ -80,6 +84,10 @@ func toolSchema(t llm.ToolDefinition, strict, responsesLite bool) (params map[st
 		if toolStrict {
 			params["additionalProperties"] = false
 		}
+		acyclic = true
+	}
+	if !acyclic && openaichat.CyclicSchema(params) {
+		return params, toolStrict, true
 	}
 	if toolStrict {
 		// OpenAI strict mode requires a fully-specified JSON Schema:
@@ -93,7 +101,7 @@ func toolSchema(t llm.ToolDefinition, strict, responsesLite bool) (params map[st
 		// has no legal strict form: projecting it would make that argument
 		// mandatory on every call. Such a tool keeps its advertised schema and
 		// is sent non-strict.
-		if openaichat.StrictExpressible(params) {
+		if openaichat.StrictExpressibleAcyclic(params) {
 			projected := openaichat.StrictifyJSONSchema(params)
 			// Codex Responses Lite requires an explicit type on every node in
 			// additional_tools. A strict-certified union of objects, arrays, or
@@ -104,9 +112,6 @@ func toolSchema(t llm.ToolDefinition, strict, responsesLite bool) (params map[st
 				return projected, true, false
 			}
 		}
-	}
-	if openaichat.CyclicSchema(params) {
-		return params, toolStrict, true
 	}
 	if responsesLite {
 		return openaichat.SupplyExplicitTypes(params), false, false
@@ -125,6 +130,8 @@ func toolSchema(t llm.ToolDefinition, strict, responsesLite bool) (params map[st
 
 // toResponsesTools writes the tools array. capsStrict is the row's strict_tools
 // capability and stated reports whether the row states one at all.
+// Callers must verify each tool schema is acyclic before calling (see
+// responses/request.go).
 //
 // The per-tool flag is written whenever the row states the capability, not only
 // when the capability is on. A native endpoint normalizes an omitted flag into
@@ -143,7 +150,7 @@ func toResponsesTools(tools []llm.ToolDefinition, capsStrict, stated, responsesL
 		// validator allows. Only a tool that will actually be sent in strict
 		// mode gets the closed empty object, because strict mode accepts that
 		// and only that.
-		params, toolStrict, _ := toolSchema(t, capsStrict, responsesLite)
+		params, toolStrict, _ := toolSchemaChecked(t, capsStrict, responsesLite, true)
 		entry := map[string]any{
 			"type":        "function",
 			"name":        t.Name,

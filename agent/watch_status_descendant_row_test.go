@@ -3,6 +3,8 @@ package agent
 import (
 	"path/filepath"
 	"testing"
+
+	"primeradiant.com/evener/agent/internal/agenttest"
 )
 
 // The thread LIST path holds every row ID before it samples any of them, so it
@@ -22,13 +24,13 @@ func TestLiveWatchRowsForSessionsAnswersThePageInOneWalk(t *testing.T) {
 	root.jobManager.mu.Lock()
 	root.jobManager.watches[watchKey{Target: "job_root"}] = &watchConfig{
 		watchID: "watch-root", sourcePublic: "self", target: "job_root",
-		createdAt: frozenTestTime,
+		createdAt: agenttest.ClockStart(),
 	}
 	root.jobManager.mu.Unlock()
 	grandchild.jobManager.mu.Lock()
 	grandchild.jobManager.watches[watchKey{Target: "job_grandchild"}] = &watchConfig{
 		watchID: "watch-grandchild", sourcePublic: "self", target: "job_grandchild",
-		createdAt: frozenTestTime,
+		createdAt: agenttest.ClockStart(),
 	}
 	grandchild.jobManager.mu.Unlock()
 
@@ -73,7 +75,7 @@ func TestLiveWatchesForDescendantReturnsChildsOwnWatch(t *testing.T) {
 	child.jobManager.mu.Lock()
 	child.jobManager.watches[watchKey{Target: "job_child"}] = &watchConfig{
 		watchID: "watch-child", sourcePublic: "self", target: "job_child",
-		createdAt: frozenTestTime,
+		createdAt: agenttest.ClockStart(),
 	}
 	child.jobManager.mu.Unlock()
 
@@ -105,7 +107,7 @@ func TestLiveWatchesForDescendantFindsNestedDescendant(t *testing.T) {
 	grandchild.jobManager.mu.Lock()
 	grandchild.jobManager.watches[watchKey{Target: "job_grandchild"}] = &watchConfig{
 		watchID: "watch-grandchild", sourcePublic: "self", target: "job_grandchild",
-		createdAt: frozenTestTime,
+		createdAt: agenttest.ClockStart(),
 	}
 	grandchild.jobManager.mu.Unlock()
 
@@ -127,7 +129,7 @@ func TestLiveWatchesForDescendantExcludesRootReceiverWatch(t *testing.T) {
 	child.jobManager.mu.Lock()
 	child.jobManager.watches[watchKey{Target: "job_child", ReceiverSessionID: root.ID()}] = &watchConfig{
 		watchID: "watch-for-root", sourcePublic: "self", target: "job_child",
-		receiverSessionID: root.ID(), createdAt: frozenTestTime,
+		receiverSessionID: root.ID(), createdAt: agenttest.ClockStart(),
 	}
 	child.jobManager.mu.Unlock()
 
@@ -157,13 +159,13 @@ func TestLiveWatchesForSessionAnswersForRootAndDescendant(t *testing.T) {
 	root.jobManager.mu.Lock()
 	root.jobManager.watches[watchKey{Target: "job_root"}] = &watchConfig{
 		watchID: "watch-root", sourcePublic: "self", target: "job_root",
-		createdAt: frozenTestTime,
+		createdAt: agenttest.ClockStart(),
 	}
 	root.jobManager.mu.Unlock()
 	child.jobManager.mu.Lock()
 	child.jobManager.watches[watchKey{Target: "job_child"}] = &watchConfig{
 		watchID: "watch-child", sourcePublic: "self", target: "job_child",
-		createdAt: frozenTestTime,
+		createdAt: agenttest.ClockStart(),
 	}
 	child.jobManager.mu.Unlock()
 
@@ -258,13 +260,13 @@ func TestDetailedStatusWatchesStayOffTheDescendantManagers(t *testing.T) {
 	root.jobManager.mu.Lock()
 	root.jobManager.watches[watchKey{Target: "job_root"}] = &watchConfig{
 		watchID: "watch-root", sourcePublic: "self", target: "job_root",
-		createdAt: frozenTestTime,
+		createdAt: agenttest.ClockStart(),
 	}
 	root.jobManager.mu.Unlock()
 	child.jobManager.mu.Lock()
 	child.jobManager.watches[watchKey{Target: "job_child", ReceiverSessionID: root.ID()}] = &watchConfig{
 		watchID: "watch-for-root", sourcePublic: "self", target: "job_child",
-		receiverSessionID: root.ID(), createdAt: frozenTestTime,
+		receiverSessionID: root.ID(), createdAt: agenttest.ClockStart(),
 	}
 	child.jobManager.mu.Unlock()
 

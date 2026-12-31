@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -29,45 +30,11 @@ import (
 func (s *Session) ReportedModelRef() (model, provider string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if picked := s.modelSelection.advertisedProfile(); picked != nil {
+	if picked := s.modelSelection.AdvertisedProfile(); picked != nil {
 		return picked.Model(), picked.ID()
 	}
 	p := s.profile
 	return p.Model(), p.ID()
-}
-
-// modelSwitchTarget is a switch's requested model together with the instance
-// the caller named, if any. The two halves are kept apart because a model id
-// may itself contain slashes: OpenRouter serves "anthropic/claude-opus-5" as
-// one of its own model ids, so the first segment of a joined ref does not say
-// which half was the instance. An empty provider means the caller named only a
-// ref and the current instance decides (SetModel's historic reading).
-type modelSwitchTarget struct {
-	provider string
-	model    string
-}
-
-// ref renders the target as the instance/model reference the resolver and the
-// live-listing calls take.
-func (t modelSwitchTarget) ref() string {
-	if t.provider == "" {
-		return t.model
-	}
-	return t.provider + "/" + t.model
-}
-
-// explicit reports whether the caller named the instance, in which case it
-// decides the target outright rather than the current profile.
-func (t modelSwitchTarget) explicit() bool { return t.provider != "" }
-
-// crossProviderFrom reports whether the target moves the session off base's
-// instance. An explicitly named instance decides it: the current instance may
-// serve the same model id under a namespaced name, and that must not keep it.
-func (t modelSwitchTarget) crossProviderFrom(base *provider.Profile) bool {
-	if t.explicit() {
-		return !strings.EqualFold(t.provider, base.ID())
-	}
-	return base.CrossProviderRef(t.model)
 }
 
 // resolveProfileForRef resolves a model ref to a *provider.Profile. When the
@@ -75,7 +42,7 @@ func (t modelSwitchTarget) crossProviderFrom(base *provider.Profile) bool {
 // the resolver is called. Otherwise the current profile's WithModel is used
 // (handles same-provider, strip, and keep cases).
 func (s *Session) resolveProfileForRef(base *provider.Profile, ref string) (*provider.Profile, bool, error) {
-	return s.resolveModelSwitchProfile(base, modelSwitchTarget{model: ref})
+	return s.resolveModelSwitchProfile(base, model.SwitchTarget{Model: ref})
 }
 
 // resolveModelSwitchProfile resolves a switch target to the profile it lands
@@ -84,17 +51,17 @@ func (s *Session) resolveProfileForRef(base *provider.Profile, ref string) (*pro
 // the model nor the instance: the reader picked the direct row. A target that
 // names only a ref keeps the historic classification (CrossProviderRef, then
 // WithModel).
-func (s *Session) resolveModelSwitchProfile(base *provider.Profile, target modelSwitchTarget) (*provider.Profile, bool, error) {
-	if target.crossProviderFrom(base) {
+func (s *Session) resolveModelSwitchProfile(base *provider.Profile, target model.SwitchTarget) (*provider.Profile, bool, error) {
+	if target.CrossProviderFrom(base) {
 		var resolved *provider.Profile
 		if s.resolveProfile != nil {
 			var err error
-			resolved, err = s.resolveProfile(target.ref())
+			resolved, err = s.resolveProfile(target.Ref())
 			if err != nil {
 				// The ref may qualify its instance instead of passing it
 				// separately, so the refusal names alternatives for whichever
 				// instance the resolver was asked about.
-				ref := registry.ParseRef(target.ref())
+				ref := registry.ParseRef(target.Ref())
 				instance := ref.Instance
 				if instance == "" {
 					instance = s.client.DefaultProvider()
@@ -109,18 +76,18 @@ func (s *Session) resolveModelSwitchProfile(base *provider.Profile, target model
 			}
 			return resolved, true, nil
 		}
-		if target.explicit() {
-			return nil, false, fmt.Errorf("provider %q is not configured", target.provider)
+		if target.Explicit() {
+			return nil, false, fmt.Errorf("provider %q is not configured", target.Provider)
 		}
 	}
-	return base.WithModel(target.ref()), false, nil
+	return base.WithModel(target.Ref()), false, nil
 }
 
 // modelSwitchFence bounds one switch application's commit to the pick that
 // started it. A zero value fences nothing (the immediate test seam).
 type modelSwitchFence struct {
 	// pickSeq is the issue SetModel stamped on this pick. At the commit
-	// point an issue that the acceptance watermark (modelSelection.accepted)
+	// point an issue that the acceptance watermark (Selection.accepted)
 	// has passed means a newer accepted pick owns the outcome: the
 	// application drops instead of overwriting it.
 	pickSeq uint64
@@ -141,7 +108,7 @@ type modelSwitchFence struct {
 // Takes effect on the next request. Returns an error (without changing any
 // session state) when model is empty or cannot be resolved to a profile, when
 // the current history contains content the target can't represent (see
-// unrepresentableHistoryKinds), or when the target model fails live
+// UnrepresentableHistoryKinds), or when the target model fails live
 // membership validation (see validateModelSwitchMembership). On a successful
 // switch, cfg.ModelFallbacks entries that no longer validate against the new
 // profile are dropped and reported in the model-switch marker.
@@ -159,16 +126,16 @@ type modelSwitchFence struct {
 // dropped rather than retried, and its acceptance is retracted.
 //
 // The metadata names an accepted pick before SetModel returns
-// (modelSelection.savedPick), so a daemon that ends before the boundary
+// (Selection.SavedPick), so a daemon that ends before the boundary
 // restores on the picked model.
-func (s *Session) SetModel(provider, model string) error {
+func (s *Session) SetModel(provider, modelRef string) error {
 	release, admissionErr := s.beginRetirementMutation("admission")
 	if admissionErr != nil {
 		return admissionErr
 	}
 	defer release()
-	target := modelSwitchTarget{provider: strings.TrimSpace(provider), model: strings.TrimSpace(model)}
-	if target.model == "" {
+	target := model.SwitchTarget{Provider: strings.TrimSpace(provider), Model: strings.TrimSpace(modelRef)}
+	if target.Model == "" {
 		return errors.New("model is required")
 	}
 	s.mu.Lock()
@@ -176,7 +143,7 @@ func (s *Session) SetModel(provider, model string) error {
 		s.mu.Unlock()
 		return nil
 	}
-	pickSeq := s.modelSelection.issue()
+	pickSeq := s.modelSelection.Issue()
 	if !s.turnInFlightLocked() {
 		s.mu.Unlock()
 		return s.applyModelSwitch(target, "", nil, modelSwitchFence{pickSeq: pickSeq, queueWhenBusy: true})
@@ -197,8 +164,8 @@ func (s *Session) SetModel(provider, model string) error {
 // immediately (announceNextModel) even though the boundary applies it later:
 // an accepted pick the composer cannot see until the boundary reads to the
 // user as a pick that never happened.
-func (s *Session) queueModelSwitch(target modelSwitchTarget, pickSeq uint64) error {
-	primedInstance, primedListing := s.primeCodexRoster(target.ref())
+func (s *Session) queueModelSwitch(target model.SwitchTarget, pickSeq uint64) error {
+	primedInstance, primedListing := s.primeCodexRoster(target.Ref())
 	fence := modelSwitchFence{pickSeq: pickSeq, queueWhenBusy: true}
 	s.mu.Lock()
 	if s.closingOrClosedLocked() {
@@ -249,8 +216,8 @@ func (s *Session) queueModelSwitch(target modelSwitchTarget, pickSeq uint64) err
 	// older pick still queues and can apply if the newer one fails its
 	// deferred check.
 	var announce *provider.Profile
-	if s.modelSelection.newerThanAccepted(pickSeq) {
-		s.enqueuePendingModelLocked(pendingModelSwitch{target: target, primedInstance: primedInstance, primedListing: primedListing, seq: pickSeq, profile: nextProfile})
+	if s.modelSelection.NewerThanAccepted(pickSeq) {
+		s.enqueuePendingModelLocked(model.PendingSwitch{Target: target, PrimedInstance: primedInstance, PrimedListing: primedListing, Seq: pickSeq, Profile: nextProfile})
 		// A call waiting out the old model's usage limit retries on this
 		// one now rather than at the turn boundary it is waiting to reach.
 		s.wakeQuotaWaitLocked()
@@ -259,8 +226,8 @@ func (s *Session) queueModelSwitch(target modelSwitchTarget, pickSeq uint64) err
 		// newer one queued announces nothing, because the newer pick's own
 		// announcement still stands and the late arrival must not move the
 		// composer's label backwards.
-		if newest, ok := s.modelSelection.newest(); ok && newest.seq == pickSeq {
-			announce = newest.profile
+		if newest, ok := s.modelSelection.Newest(); ok && newest.Seq == pickSeq {
+			announce = newest.Profile
 		}
 	}
 	s.mu.Unlock()
@@ -278,9 +245,9 @@ func (s *Session) queueModelSwitch(target modelSwitchTarget, pickSeq uint64) err
 // enqueuePendingModelLocked partitions the session's model fallbacks for the
 // switch's target profile and records the switch for the boundary applier.
 // Callers hold s.mu.
-func (s *Session) enqueuePendingModelLocked(entry pendingModelSwitch) {
-	entry.fallbacks, _ = s.partitionModelFallbacks(entry.profile)
-	s.modelSelection.enqueue(entry)
+func (s *Session) enqueuePendingModelLocked(entry model.PendingSwitch) {
+	entry.Fallbacks, _ = s.partitionModelFallbacks(entry.Profile)
+	s.modelSelection.Enqueue(entry)
 }
 
 // applyPendingModelSwitch applies queued switches once no rounds remain. Its
@@ -322,20 +289,20 @@ func (s *Session) applyQueuedModelSwitches(inWaitingCall bool) {
 			s.mu.Unlock()
 			return
 		}
-		pending, ok := s.modelSelection.takeForValidation()
+		pending, ok := s.modelSelection.TakeForValidation()
 		s.mu.Unlock()
 		if !ok {
 			return
 		}
-		err := s.applyModelSwitch(pending.target, pending.primedInstance, pending.primedListing, modelSwitchFence{pickSeq: pending.seq})
+		err := s.applyModelSwitch(pending.Target, pending.PrimedInstance, pending.PrimedListing, modelSwitchFence{pickSeq: pending.Seq})
 		s.mu.Lock()
-		s.modelSelection.settleValidation(err == nil, s.closingOrClosedLocked())
+		s.modelSelection.SettleValidation(err == nil, s.closingOrClosedLocked())
 		s.mu.Unlock()
 		if err != nil {
 			// The metadata must stop naming the pick the session will not run.
 			s.maybeAutoSave()
 			s.emit(events.WarningData{
-				Message: "queued model switch to " + pending.target.ref() + " did not apply: " + err.Error(),
+				Message: "queued model switch to " + pending.Target.Ref() + " did not apply: " + err.Error(),
 				Source:  "model_switch",
 			})
 			// The pick's own acceptance announcement named a model the session
@@ -344,7 +311,7 @@ func (s *Session) applyQueuedModelSwitches(inWaitingCall bool) {
 			// pick; an older pick still queued announces itself when its own
 			// application settles here.
 			s.mu.Lock()
-			_, stillQueued := s.modelSelection.newest()
+			_, stillQueued := s.modelSelection.Newest()
 			s.mu.Unlock()
 			if !stillQueued {
 				s.announceNextModel(s.currentProfile())
@@ -404,14 +371,14 @@ func (s *Session) announceNextModel(profile *provider.Profile) {
 // communicate-override carry, the provider-tool reconciliation, and the
 // marker's from-claim follow the transition that actually happened, never the
 // pick-time classification.
-func (s *Session) applyModelSwitch(target modelSwitchTarget, primedInstance string, primedListing *llm.ModelListing, fence modelSwitchFence) error {
+func (s *Session) applyModelSwitch(target model.SwitchTarget, primedInstance string, primedListing *llm.ModelListing, fence modelSwitchFence) error {
 	if primedListing == nil {
 		// A named Codex model may exist only in the target instance's live
 		// roster. List it before s.mu: the strict cross-provider resolve below
 		// runs under the lock and must stay a pure registry lookup, while the
 		// live rows this applies are what let it accept a model the bundled
 		// roster lags.
-		primedInstance, primedListing = s.primeCodexRoster(target.ref())
+		primedInstance, primedListing = s.primeCodexRoster(target.Ref())
 	}
 	s.mu.Lock()
 	if s.closingOrClosedLocked() {
@@ -425,7 +392,7 @@ func (s *Session) applyModelSwitch(target modelSwitchTarget, primedInstance stri
 	}
 	// Unrepresentable-history preflight: reject before any state changes when
 	// the target can't faithfully carry content kinds already in history.
-	if kinds := unrepresentableHistoryKinds(s.history, nextProfile.Protocol()); len(kinds) > 0 {
+	if kinds := model.UnrepresentableHistoryKinds(s.history, nextProfile.Protocol()); len(kinds) > 0 {
 		s.mu.Unlock()
 		return fmt.Errorf("cannot switch to %s: history contains content unrepresentable by that target (%s)", nextProfile.ID(), formatContentKinds(kinds))
 	}
@@ -458,7 +425,7 @@ func (s *Session) applyModelSwitch(target modelSwitchTarget, primedInstance stri
 		s.mu.Unlock()
 		return nil
 	}
-	if s.modelSelection.superseded(fence.pickSeq) {
+	if s.modelSelection.Superseded(fence.pickSeq) {
 		// A newer accepted pick superseded this one while it validated; the
 		// newer choice owns the outcome, so this application drops.
 		s.mu.Unlock()
@@ -473,7 +440,7 @@ func (s *Session) applyModelSwitch(target modelSwitchTarget, primedInstance stri
 		// rejected there and must not cancel an older one in the meantime.
 		// The pop orders entries by issue, so it still applies before any
 		// older queued pick that survives.
-		s.enqueuePendingModelLocked(pendingModelSwitch{target: target, primedInstance: listedInstance, primedListing: listing, seq: fence.pickSeq, profile: nextProfile})
+		s.enqueuePendingModelLocked(model.PendingSwitch{Target: target, PrimedInstance: listedInstance, PrimedListing: listing, Seq: fence.pickSeq, Profile: nextProfile})
 		s.wakeQuotaWaitLocked()
 		s.mu.Unlock()
 		s.maybeAutoSave()
@@ -483,7 +450,7 @@ func (s *Session) applyModelSwitch(target modelSwitchTarget, primedInstance stri
 		return nil
 	}
 	// Committing accepts the pick.
-	s.modelSelection.recordAccepted(fence.pickSeq)
+	s.modelSelection.RecordAccepted(fence.pickSeq)
 	// The profile this commit actually replaces is the one the session runs
 	// right now: an earlier pick's application may have moved the session
 	// through another provider while this one validated, so every
@@ -491,7 +458,7 @@ func (s *Session) applyModelSwitch(target modelSwitchTarget, primedInstance stri
 	// provider-tool reconciliation, and the marker's from-claim - is read
 	// here, under the commit lock, never from the pick-time snapshot.
 	commitPrev := s.profile
-	if target.crossProviderFrom(commitPrev) {
+	if target.CrossProviderFrom(commitPrev) {
 		nextProfile = nextProfile.WithCommunicateOverridesFrom(commitPrev)
 	}
 	s.profile = nextProfile
@@ -602,8 +569,8 @@ func (s *Session) applyModelSwitch(target modelSwitchTarget, primedInstance stri
 	// between the two and undo it.
 	s.mu.Lock()
 	var queuedPick *provider.Profile
-	if newest, ok := s.modelSelection.newest(); ok {
-		queuedPick = newest.profile
+	if newest, ok := s.modelSelection.Newest(); ok {
+		queuedPick = newest.Profile
 	}
 	s.mu.Unlock()
 	if queuedPick != nil {

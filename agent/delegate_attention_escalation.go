@@ -116,7 +116,7 @@ type delegateAttentionWarning struct {
 // the transcript with the same line. It warns again when the error changes,
 // and after the episode ends (delegateAttentionWarningResolved, or
 // forgetSettledDelegateAttentionWarnings once the attention is no longer
-// owed). The message carries the error, bounded (warningDataFromError); the
+// owed). The message carries the error, bounded (delivery.WarningDataFromError); the
 // warning has its own code, so clients show it only at their most detailed
 // level; and the daemon log gets the whole error, recoverable wherever the
 // transcript hides it.
@@ -141,7 +141,7 @@ func (s *Session) warnDelegateAttentionFailed(action, delegateID string, err err
 		return
 	}
 	slog.Warn("delegate attention failed", "action", action, "session", s.ID(), "delegate", delegateID, "error", cause)
-	data := warningDataFromError(action, err)
+	data := delivery.WarningDataFromError(action, err)
 	data.Code = events.WarningCodeDelegateAttentionRestore
 	s.emit(data)
 }
@@ -265,7 +265,7 @@ func (s *Session) giveUpDelegateAttention(delegateID string, restoreErr error) {
 		return
 	}
 	slog.Warn("delegate attention undeliverable", "session", s.ID(), "delegate", delegateID, "restore_cause", restoreErr.Error(), "handover_cause", escalateErr.Error())
-	data := warningDataFromError("Evener stopped trying to deliver a subagent's message until the subagent has something new or Evener restarts: it could not be restored or handed to this session", escalateErr)
+	data := delivery.WarningDataFromError("Evener stopped trying to deliver a subagent's message until the subagent has something new or Evener restarts: it could not be restored or handed to this session", escalateErr)
 	data.Code = events.WarningCodeDelegateAttentionUndeliverable
 	data.DelegateID = delegateID
 	s.emit(data)

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
 )
@@ -29,8 +30,8 @@ func FuzzJobtoolsContractProgram(f *testing.F) {
 		freezeClock(s.jobManager)
 
 		jobID := "job_contract"
-		started := frozenTestTime.Add(-2 * time.Second)
-		ended := frozenTestTime.Add(-time.Second)
+		started := agenttest.ClockStart().Add(-2 * time.Second)
+		ended := agenttest.ClockStart().Add(-time.Second)
 		exitCode := r.intn(4)
 		if err := s.jobManager.appendEvents([]jobstore.Event{
 			{
@@ -90,7 +91,7 @@ func FuzzJobtoolsContractProgram(f *testing.F) {
 		output := strings.Repeat(r.str()+"\n", 1+r.intn(16))
 		ordinarySend := sendMessageResult{
 			DelegateID:               "dlg_contract",
-			Type:                     delegateResourceType,
+			Type:                     jobstore.DelegateResourceType,
 			Status:                   jobstore.StatusCompleted,
 			Reason:                   "complete",
 			Action:                   "started",
@@ -107,7 +108,7 @@ func FuzzJobtoolsContractProgram(f *testing.F) {
 		delegate := delegateCreateResult{
 			DelegateID:     "dlg_contract",
 			ChildSessionID: "child-dlg_contract",
-			Type:           delegateResourceType,
+			Type:           jobstore.DelegateResourceType,
 			Status:         string(jobstore.StatusRunning),
 			TranscriptRef:  "local:child-dlg_contract",
 			Model:          r.str(),

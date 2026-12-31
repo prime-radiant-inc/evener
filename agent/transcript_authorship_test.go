@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -346,7 +347,7 @@ func TestTranscriptAuthorshipNestedParent(t *testing.T) {
 	// above, so moving that settle after the close leaves this reading a run in
 	// flight and fails below instead of passing on a run the close stopped.
 	middleSub.mu.Lock()
-	settledBeforeClose := channelClosed(middleSub.done) && !middleSub.running
+	settledBeforeClose := supervision.ChannelClosed(middleSub.done) && !middleSub.running
 	middleSub.mu.Unlock()
 	// The budget is spent before the close begins, with no clock involved: a
 	// context cancelled up front is already done, so every join in the cascade

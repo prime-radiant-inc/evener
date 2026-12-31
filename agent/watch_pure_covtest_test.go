@@ -338,7 +338,7 @@ func TestCovLiveShellHandles(t *testing.T) {
 
 	// Non-shell job should be excluded.
 	jm.running["job_2"] = &runningJob{
-		rec: &jobstore.JobRecord{Type: jobstore.JobType(delegateResourceType)},
+		rec: &jobstore.JobRecord{Type: jobstore.JobType(jobstore.DelegateResourceType)},
 	}
 	got = jm.liveShellHandles()
 	if len(got) != 1 {

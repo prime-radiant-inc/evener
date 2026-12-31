@@ -121,7 +121,7 @@ func (r *reminderRig) reminders() []delivery.JobNotification {
 
 // listed reports whether the reminder's rendered block names jobID.
 func listed(n delivery.JobNotification, jobID string) bool {
-	return strings.Contains(formatJobNotificationBlock(n, notificationExcerpt{}, transcriptReaderAbsent), jobID)
+	return strings.Contains(delivery.FormatJobNotificationBlock(n, delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent), jobID)
 }
 
 func TestIdleSessionIsWokenWithLongRunningJobReminder(t *testing.T) {
@@ -268,7 +268,7 @@ func TestLongRunningJobReminderListsShellJobsOnly(t *testing.T) {
 	jm := r.sess.jobManager
 	const delegateID = "job_delegate_not_listed"
 	jm.mu.Lock()
-	jm.running[delegateID] = &runningJob{rec: &jobstore.JobRecord{JobID: delegateID, Type: jobstore.JobType(delegateResourceType), StartedAt: jm.now()}}
+	jm.running[delegateID] = &runningJob{rec: &jobstore.JobRecord{JobID: delegateID, Type: jobstore.JobType(jobstore.DelegateResourceType), StartedAt: jm.now()}}
 	jm.mu.Unlock()
 	defer func() {
 		jm.mu.Lock()

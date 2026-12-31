@@ -258,7 +258,7 @@ func (jm *jobManager) newDelayedShell(args shelltool.Request) (*runningJob, erro
 		}
 	}
 	startedAt := jm.now()
-	jobID, outputPath, output, err := job.CreateOutput(jm.store, jm.dir, jm.sessionID, maxJobOutputRetentionBytes, jm.newJobID, jm.createOutput)
+	jobID, outputPath, output, err := job.CreateOutput(jm.store, jm.dir, jm.sessionID, job.MaxOutputRetentionBytes, jm.newJobID, jm.createOutput)
 	if err != nil {
 		return nil, err
 	}
@@ -287,7 +287,7 @@ func (jm *jobManager) newDelayedShell(args shelltool.Request) (*runningJob, erro
 			ParentJobID:      parentJobID,
 			ParentDelegateID: parentDelegateID,
 			StartedAt:        startedAt,
-			Phase:            jobPhaseProcessRunning,
+			Phase:            job.PhaseProcessRunning,
 			LastActivity:     &startedAt,
 			OutputPath:       outputPath,
 			Provenance:       jm.currentCausalProvenance(),

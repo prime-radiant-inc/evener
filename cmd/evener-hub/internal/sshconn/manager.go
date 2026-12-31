@@ -91,6 +91,9 @@ type Options struct {
 	// the connection owner identifies before publishing the channel. A bearer
 	// token authenticates the route, not the particular peer ID.
 	SessionToolsHubID string
+	// SessionToolsHubName is this hub's display name, the one its initialize
+	// response reports. The host keeps it beside the ID to name this hub.
+	SessionToolsHubName string
 	// SessionToolsPeer answers the requests a host's hub sends back over the
 	// bridge once this hub has identified itself.
 	SessionToolsPeer func(host string) appwire.SessionHubClient

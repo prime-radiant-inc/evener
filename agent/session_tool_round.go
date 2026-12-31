@@ -3,9 +3,11 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sync"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/shelltool"
@@ -33,7 +35,7 @@ func (s *Session) applyNoToolCallsDecision(dec turn.NoToolCallsDecision, finishR
 	switch dec.Terminal {
 	case turn.NoToolCallsEmptyExhausted:
 		err := &emptyResponseExhaustedError{retries: turn.MaxEmptyRetries}
-		s.emitTurnFailureWithFinishReason(errorDataFromError(err), finishReason)
+		s.emitTurnFailureWithFinishReason(delivery.ErrorDataFromError(err), finishReason)
 		s.finishProcessingAtFailureBoundary(context.Background())
 		return false, err
 	case turn.NoToolCallsBareTextExhausted:
@@ -41,7 +43,7 @@ func (s *Session) applyNoToolCallsDecision(dec turn.NoToolCallsDecision, finishR
 			toolName: s.resultToolName(),
 			retries:  turn.MaxBareTextRetries,
 		}
-		s.emitTurnFailure(errorDataFromError(err))
+		s.emitTurnFailure(delivery.ErrorDataFromError(err))
 		s.finishProcessingAtFailureBoundary(context.Background())
 		return false, err
 	}
@@ -387,22 +389,25 @@ func terminalJobResults(call llm.ToolCallData, result tool.ExecResult) []string 
 // consumePersistedTerminalJobNotifications settles the notification of every
 // job a just-persisted tool reply told the caller had ended. Settling only
 // after the reply is durable keeps the crash case right: a reply that never
-// reached the transcript leaves the job for restore to re-arm. The durable
-// append reports success for a line it wrote but could not sync (fsync and
-// rollback both failed), so durability is established here before anything
-// settles; if it cannot be, nothing does, and a restore re-arms the jobs. (A
-// session with no transcript attached has no durability to establish.) A
-// crash after the reply is durable but before a settlement is written re-arms
-// too: a repeated notification, never a lost one. So does a kept shell whose
-// job_finished write failed and is still being retried when its reply
-// persists: the record is not yet terminal, nothing settles, and the later
-// finalization leaves it not_armed. Both are rare fault paths, and both err
-// toward telling the caller twice rather than not at all.
+// reached the transcript leaves the job for restore to re-arm. When a
+// transcript is attached, appendToolResults has just persisted this round
+// through DoorDurable or DoorSynced, so a clean sync already flushed the file
+// and cleared dirty debt; SettleUnsyncedDebt skips the redundant fsync in that
+// case while still fsyncing if the append retained an unsynced line after both
+// sync and rollback failed (leaving dirty true), and refuses to settle if that
+// sync fails or the writer is closed. (ToolsOnly sessions and sessions with no
+// transcript attached have no durability to establish.) A crash after the
+// reply is durable but before a settlement is written re-arms too: a repeated
+// notification, never a lost one. So does a kept shell whose job_finished
+// write failed and is still being retried when its reply persists: the record
+// is not yet terminal, nothing settles, and the later finalization leaves it
+// not_armed. Both are rare fault paths, and both err toward telling the caller
+// twice rather than not at all.
 func (s *Session) consumePersistedTerminalJobNotifications(calls []llm.ToolCallData, results []tool.ExecResult) {
 	if !hasTerminalJobResult(calls, results) {
 		return
 	}
-	if tw := s.attachedTranscript(); tw != nil && tw.EstablishDurability() != nil {
+	if tw := s.attachedTranscript(); tw != nil && tw.SettleUnsyncedDebt() != nil {
 		return
 	}
 	for i, call := range calls {
@@ -414,7 +419,14 @@ func (s *Session) consumePersistedTerminalJobNotifications(calls []llm.ToolCallD
 			if err != nil {
 				continue
 			}
-			consumeTerminalJobNotification(s, jm, rec)
+			markErr, forwardErr := jm.consumeTerminalJobNotification(s.id, rec)
+			if markErr != nil {
+				s.emit(events.WarningData{Message: fmt.Sprintf("job notification consume mark failed: %v", markErr)})
+				continue
+			}
+			if forwardErr != nil {
+				s.emit(events.WarningData{Message: fmt.Sprintf("job notification consume forward failed: %v", forwardErr)})
+			}
 		}
 	}
 }
@@ -461,7 +473,7 @@ func (s *Session) notifyStrategyAfterAction(ctx context.Context) error {
 	s.mu.Unlock()
 	if warn {
 		if abortErr := s.withResponseSideEffects(ctx, func() {
-			s.emit(bareWarningDataFromError("strategy AfterAction error", afterErr))
+			s.emit(delivery.BareWarningDataFromError("strategy AfterAction error", afterErr))
 		}); abortErr != nil {
 			return abortErr
 		}

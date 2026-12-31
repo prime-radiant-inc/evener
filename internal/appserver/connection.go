@@ -19,6 +19,7 @@ type admittedRequest struct {
 type Connection struct {
 	peerMu        sync.Mutex
 	peerHubID     string
+	peerHubName   string
 	peerChallenge string
 	peerKey       string
 	sessionMu     sync.Mutex

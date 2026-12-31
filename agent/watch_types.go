@@ -239,7 +239,7 @@ type watchSendDelivery struct {
 	frame                    string
 	// ownMessageHops, when set, is how many of the receiving session's own
 	// messages the event descends from, and the frame leads with
-	// ownMessageNotice.
+	// delivery.OwnMessageNotice.
 	ownMessageHops    int
 	visibleSessionID  string
 	watchTarget       string

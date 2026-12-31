@@ -52,10 +52,6 @@ func (jm *jobManager) noteJobActivity(jobID, phase string) {
 	}
 }
 
-func projectJobRecord(s *Session, rec *jobstore.JobRecord) jobListEntry {
-	return projectJobRecordForViewer(s, s, rec)
-}
-
 // LiveWatchesForDescendant returns the live watch rows visible to the descendant
 // session sessionID, so its own thread row can carry them. Today a session's
 // watches are projected only onto its own row by the daemon's status sampler;

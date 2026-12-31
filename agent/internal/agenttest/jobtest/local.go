@@ -15,6 +15,7 @@ import (
 const (
 	CurrentProject = "current-0000000001"
 	SiblingProject = "sibling-0000000002"
+	OwnerSessionID = "02wMz5TxvEMoJEDTDGOTil"
 )
 
 func Bucket(t *testing.T, stateHome, projectID string) string {

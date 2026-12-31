@@ -44,7 +44,7 @@ func (s *Session) stableJobBinding() *job.StableParent {
 				s.hasPresentedAttentionInActiveTurn(attentionID)
 		},
 		WarnForwardFailure: func(err error) {
-			s.emit(warningDataFromError("forward stable shell attention acknowledgement", err))
+			s.emit(delivery.WarningDataFromError("forward stable shell attention acknowledgement", err))
 		},
 	}
 }
@@ -93,7 +93,7 @@ func (s *Session) driveDelegateAttention(sub *subagent) bool {
 	}
 	ids, err := sub.sess.automaticDelegateAttentionIDs()
 	if err != nil {
-		s.emit(warningDataFromError("inspect delegate attention", err))
+		s.emit(delivery.WarningDataFromError("inspect delegate attention", err))
 		return true
 	}
 	if len(ids) == 0 {
@@ -185,7 +185,7 @@ func (s *Session) driveDelegateAttention(sub *subagent) bool {
 	// gone.
 	pending, err := sub.sess.automaticDelegateAttentionIDs()
 	if err != nil {
-		s.emit(warningDataFromError("inspect delegate attention", err))
+		s.emit(delivery.WarningDataFromError("inspect delegate attention", err))
 		return true
 	}
 	if len(pending) == 0 {
@@ -195,7 +195,7 @@ func (s *Session) driveDelegateAttention(sub *subagent) bool {
 	reservation, err := s.delegateController.ReserveAttention(sub.sess, ids[0])
 	if err != nil {
 		if !errors.Is(err, errDelegateTargetBusy) && !errors.Is(err, errTreeAtCapacity) {
-			s.emit(warningDataFromError("reserve delegate attention", err))
+			s.emit(delivery.WarningDataFromError("reserve delegate attention", err))
 		}
 		s.delegateController.retryDelegateAttentionLater()
 		return true
@@ -220,7 +220,7 @@ func (s *Session) driveDelegateAttention(sub *subagent) bool {
 		started, commitErr = s.delegateController.CommitStart(reservation)
 	}
 	if commitErr != nil {
-		s.emit(warningDataFromError("commit delegate attention", commitErr))
+		s.emit(delivery.WarningDataFromError("commit delegate attention", commitErr))
 		// The trigger was never consumed, so there is nothing to reopen: the
 		// row is still durably queued and the next drive selects it again. A
 		// busy commit already released the reservation; an append failure kept
@@ -259,7 +259,7 @@ func (s *Session) driveDelegateAttention(sub *subagent) bool {
 		}
 		failed.finish.endedAt = sub.sess.sclock().Now()
 		finishErr := sub.settleRun(failed)
-		s.emit(warningDataFromError("launch delegate attention", errors.Join(launchErr, finishErr)))
+		s.emit(delivery.WarningDataFromError("launch delegate attention", errors.Join(launchErr, finishErr)))
 		// The run never started, so no request presented the trigger. Drop the
 		// latch and leave the row durably queued for the next drive.
 		sub.sess.clearAcceptedDelegateTrigger()
@@ -407,7 +407,7 @@ func (s *Session) reconstructDelegateAttentionRuntime(owner *Session, started de
 		}
 	} else if restored {
 		if err := sub.sess.runDeferredRestoreSideEffects(); err != nil {
-			sub.sess.emit(warningDataFromError("restored delegate side effects incomplete", err))
+			sub.sess.emit(delivery.WarningDataFromError("restored delegate side effects incomplete", err))
 		}
 	}
 	finishRestore(sub, nil)

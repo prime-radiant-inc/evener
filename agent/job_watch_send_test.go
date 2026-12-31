@@ -183,3 +183,37 @@ func TestW2Watch_jobManagerForToken(t *testing.T) {
 		t.Fatalf("child token with no matching subagent -> %v, want nil", got)
 	}
 }
+
+// TestCovJobManagerForToken covers jobManagerForToken.
+func TestCovJobManagerForToken(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	own, err := sessionJobManager(s)
+	if err != nil {
+		t.Fatalf("sessionJobManager: %v", err)
+	}
+
+	// nil token — returns nil.
+	if s.jobManagerForToken(nil) != nil {
+		t.Fatal("nil token should return nil")
+	}
+
+	// Token with empty ChildSessionID — returns the session's own jm.
+	tok := &delivery.WatchSendToken{ChildSessionID: ""}
+	if s.jobManagerForToken(tok) != own {
+		t.Fatal("empty child session should return session's own jm")
+	}
+
+	// Token with non-existent child session — returns nil.
+	tok.ChildSessionID = "nonexistent"
+	if s.jobManagerForToken(tok) != nil {
+		t.Fatal("non-existent child should return nil")
+	}
+
+	// nil subagents — returns nil.
+	s2 := &Session{}
+	tok2 := &delivery.WatchSendToken{ChildSessionID: "child_1"}
+	if s2.jobManagerForToken(tok2) != nil {
+		t.Fatal("nil subagents should return nil")
+	}
+}

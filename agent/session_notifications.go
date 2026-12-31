@@ -482,12 +482,9 @@ func (jm *jobManager) appendJobNotificationDelivered(jobID, terminalGen string) 
 // time, so the durable-replay path stays consistent with the live path.
 func (s *Session) formatJobNotificationReminder(jobNotifs []deliverableJobNotification) string {
 	blocks := make([]string, 0, len(jobNotifs))
-	for _, n := range jobNotifs {
-		block := formatJobNotificationBlock(n.Notification, s.terminalNotificationExcerpt(n.Notification), s.transcriptReader())
-		if len(n.Notification.FinalSilenceReminderJobs) > 0 {
-			block += "\n" + longRunningJobsFinalNotice(n.Notification.FinalSilenceReminderJobs, s.canInstructTool("job_watch"))
-		}
-		blocks = append(blocks, block)
+	for _, d := range jobNotifs {
+		n := d.Notification
+		blocks = append(blocks, delivery.FormatJobReminder(n, s.terminalNotificationExcerpt(n), s.transcriptReader(), s.canInstructTool))
 	}
 	return strings.Join(blocks, "\n")
 }

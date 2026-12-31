@@ -860,8 +860,8 @@ function terminalJobTitle(status: string, reason: string, exitCode?: number): st
 
 // timerSecondaryFromProse humanizes a bare timer reason ("after"/"repeat")
 // from the prose lead's own seconds ("Timer fired after 300s." /
-// "Timer fired (every 300s).", agent/job_notify.go). Undefined when the prose
-// does not match — the caller falls back to the raw reason.
+// "Timer fired (every 300s).", agent/internal/delivery/terminal.go). If the
+// prose does not match, the caller falls back to the raw reason.
 function timerSecondaryFromProse(reason: string, prose: string | undefined): string | undefined {
   if (reason !== "after" && reason !== "repeat") return undefined;
   const seconds = /^Timer fired (?:after|\(every) (\d+)s/.exec((prose ?? "").trim())?.[1];
@@ -932,7 +932,7 @@ function notificationSecondary(
 // content (timer sentences, teardown notices, event bodies) and pass through
 // verbatim. The one exception is a job-targeted CONDITION fire: the producer's
 // non-empty-job_id path emits only the generic "Job <id> <event>." sentence
-// (formatJobNotificationBlock's fallthrough — the excerpt is ignored for watch
+// (formatJobNotificationBody's fallthrough ignores the excerpt for watch
 // frames), keeping the trigger in the escaped reason attr. For that shape the
 // card synthesizes prose from the reason so the expanded card shows what fired
 // instead of the generic sentence. The
@@ -968,7 +968,7 @@ function watchProse(attrs: Record<string, string>, bodyText: string): string {
   // Teardown notices ("watch ended:" / "watch cleared:") keep their own
   // prose when the producer emitted it — but a job-targeted teardown's body
   // is the same generic "Job <id> watch." sentence as a condition fire's
-  // (formatJobNotificationBlock's non-empty-JobID fallthrough covers every
+  // (formatJobNotificationBody's non-empty-JobID fallthrough covers every
   // reason). Only a body that already carries the reason passes through; a
   // generic body falls to the reason below. Both
   // sides are decoded here, so the comparison sees literal text.
@@ -1012,13 +1012,13 @@ function parseJobNotification(block: string): ParsedNotification | null {
   if (attrs.event === "watch" || attrs.status === "watch") type = "watch";
   if (attrs.event === "watch_send") type = "watch-send";
   // A self/parent job.notification watch delivers the completed job's own
-  // identity: jobFinishedEventIdentity (agent/job_notify.go) overwrites
+  // identity: delivery.WithJobFinishedIdentity overwrites
   // Status+Reason with the finished job's values, so the frame carries
   // event/status "completed" (or whatever the job ended as) WITH the
   // originating watch's id. The watch_id attr is only ever stamped on watch
-  // frames (OriginWatchID for fires/teardowns/diagnostics, WatchID for timers
-  // — agent/job_notify.go's two emit sites, and timer frames already carry
-  // event/status watch), so a non-empty watch_id on anything but a watch-send
+  // frames (formatJobNotificationBody uses OriginWatchID for fires, teardowns
+  // and diagnostics, and WatchID for timers, which already carry event/status
+  // watch), so a non-empty watch_id on anything but a watch-send
   // frame reclassifies it as a watch delivery. Checked after watch_send
   // (whose frames carry no watch_id) so the send rail keeps its own type.
   if (type !== "watch-send" && (attrs.watch_id ?? "").trim() !== "") type = "watch";
@@ -1032,7 +1032,7 @@ function parseJobNotification(block: string): ParsedNotification | null {
   // watch frame keeps the watch prose path below.
   const watchCompletion = type === "watch" && attrs.event !== "watch" && attrs.status !== "watch";
   // A job-targeted watch fire's body is the producer's generic "Job <id>
-  // <event>." sentence (formatJobNotificationBlock's fallthrough: the excerpt
+  // <event>." sentence (formatJobNotificationBody's fallthrough: the excerpt
   // is ignored for watch frames, so there is no matched output to carry).
   // The reason attr holds the actual trigger ("output_match: …" /
   // "event: …"), so the card synthesizes its prose from the reason instead

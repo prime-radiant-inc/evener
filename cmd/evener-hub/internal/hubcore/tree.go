@@ -197,6 +197,10 @@ type TreeProject struct {
 	// Repository is the normalized git origin remote shared by this project's
 	// sessions, or "" when no session recorded one. Projects in different
 	// directories on different hosts coalesce by this identity in navigation.
+	// Each source's sessions decide their directory's repository among
+	// themselves, and sources that share a project key join one row only when
+	// they recorded the same origin: a directory neither loses its origin to
+	// another host's conflict nor borrows that host's.
 	Repository string
 	// Members identifies each (source, project key, working directory) backing
 	// a project coalesced across hosts by Repository. Uncoalesced tree projects
@@ -691,12 +695,19 @@ func pruneLiveSubtree(node TreeNode, liveMap map[string]LiveEntry) TreeNode {
 }
 
 // BuildTree assembles the sidebar Tree from all session metas, the
-// currently-live set, explicit archive decisions, and caller-resolved project
-// identities keyed by EffectiveWorkingDir, using the current wall clock for
-// tier classification. Grouping and ordering do not perform filesystem or Git
+// currently-live set, explicit archive decisions, and the project identities
+// sessions may take (SessionProjects), using the current wall clock for tier
+// classification. Grouping and ordering do not perform filesystem or Git
 // resolution.
-func BuildTree(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool, projects map[string]identifier.Project) Tree {
-	return BuildTreeAt(metas, live, decisions, time.Now(), projects)
+func BuildTree(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool, projects SessionProjects) Tree {
+	return buildTreeAtWith(metas, live, decisions, time.Now(), projects)
+}
+
+// buildTreeAtWith is the one assembly every entry point shares: the live-only
+// sessions gain their temporary rows, then the tree is grouped and built.
+func buildTreeAtWith(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool, now time.Time, projects SessionProjects) Tree {
+	effectiveMetas, sessionIsIndexed := treeMetasWithLive(metas, live, now, projects.ByPath)
+	return buildTreeAt(effectiveMetas, live, decisions, now, projects, sessionIsIndexed)
 }
 
 // ResolveProjectMap resolves every distinct live/past working directory once
@@ -724,6 +735,10 @@ func resolveProjectMap(cache *ProjectMapCache, metas []schema.SessionMeta, live 
 // resolveProjectMapInputs is the one resolution walk every form shares.
 func resolveProjectMapInputs(cache *ProjectMapCache, inputs ProjectMapInputs, skipMissing bool) (map[string]identifier.Project, error) {
 	projects := make(map[string]identifier.Project)
+	var memo *projectMapLookupMemo
+	if cache != nil {
+		memo = newProjectMapLookupMemo()
+	}
 	// failedPaths records paths whose resolution failed and was tolerated
 	// earlier in this call, so a missing path repeated across many entries
 	// costs one resolution attempt. Successful paths are already represented
@@ -740,7 +755,7 @@ func resolveProjectMapInputs(cache *ProjectMapCache, inputs ProjectMapInputs, sk
 		if _, ok := failedPaths[path]; ok {
 			return nil
 		}
-		project, err := resolveProjectForMap(cache, path)
+		project, err := resolveProjectForMap(cache, path, memo)
 		if err != nil {
 			if skipMissing && !pathAbsentFailure(path, err) {
 				return fmt.Errorf("resolve project %q: %w", path, err)
@@ -780,11 +795,11 @@ func resolveProjectMapInputs(cache *ProjectMapCache, inputs ProjectMapInputs, sk
 
 // resolveProjectForMap resolves one working directory, through cache when one
 // is threaded and a guarded answer is stored.
-func resolveProjectForMap(cache *ProjectMapCache, path string) (identifier.Project, error) {
+func resolveProjectForMap(cache *ProjectMapCache, path string, memo *projectMapLookupMemo) (identifier.Project, error) {
 	if cache == nil {
 		return identifier.ResolveProject(path)
 	}
-	return cache.ResolveProject(path)
+	return cache.resolveProjectWithMemo(path, memo)
 }
 
 // treeMetasWithLive combines indexed metadata with live-only project sessions.
@@ -977,11 +992,19 @@ func projectKeyForPath(path string, resolvedProjects map[string]identifier.Proje
 // resolvedProjects is keyed by EffectiveWorkingDir so grouping and sorting
 // helpers perform no filesystem or Git resolution.
 func BuildTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool, now time.Time, resolvedProjects map[string]identifier.Project) Tree {
-	effectiveMetas, sessionIsIndexed := treeMetasWithLive(metas, live, now, resolvedProjects)
-	return buildTreeAt(effectiveMetas, live, decisions, now, resolvedProjects, sessionIsIndexed)
+	return BuildTreeAtWithReportedProjects(metas, live, decisions, now, resolvedProjects, nil)
 }
 
-func buildTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool, now time.Time, resolvedProjects map[string]identifier.Project, sessionIsIndexed map[string]bool) Tree {
+// BuildTreeAtWithReportedProjects is BuildTreeAt with each remote thread's
+// own project identity, keyed by session ID. resolvedProjects was resolved on
+// the controller's filesystem and serves as every path's candidate, so it says
+// which project a path names here, not on the host that reported the session.
+func BuildTreeAtWithReportedProjects(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool, now time.Time, resolvedProjects, reportedProjects map[string]identifier.Project) Tree {
+	projects := SessionProjects{Local: resolvedProjects, ByPath: resolvedProjects, Reported: reportedProjects}
+	return buildTreeAtWith(metas, live, decisions, now, projects)
+}
+
+func buildTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool, now time.Time, projects SessionProjects, sessionIsIndexed map[string]bool) Tree {
 	sortSessionMetas(metas, SessionOrderLess)
 	metas = dedupeMetasByID(metas)
 
@@ -991,12 +1014,11 @@ func buildTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions map[Arc
 	// tier-eligible there, or vice versa.
 	roots := NewRootIndex(metas)
 	b := &treeBuilder{
-		live:             live,
-		decisions:        decisions,
-		now:              now,
-		resolvedProjects: resolvedProjects,
-		lv:               newTreeLive(metas, live, sessionIsIndexed, resolvedProjects),
-		roots:            roots,
+		live:      live,
+		decisions: decisions,
+		now:       now,
+		lv:        newTreeLive(metas, live, sessionIsIndexed, projects),
+		roots:     roots,
 		// At most one entry per fork continuation, which is how many parents
 		// groupTopLevel can nest children under.
 		childrenByParent: make(map[string][]schema.SessionMeta, len(roots.forkChildren)),
@@ -1028,15 +1050,39 @@ func buildTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions map[Arc
 // treeBuilder holds the inputs and shared indexes the navigation tree is
 // assembled from; each tier of the tree is one method.
 type treeBuilder struct {
-	live             []LiveEntry
-	decisions        map[ArchiveKey]bool
-	now              time.Time
-	resolvedProjects map[string]identifier.Project
-	lv               *treeLive
-	roots            *RootIndex
+	live      []LiveEntry
+	decisions map[ArchiveKey]bool
+	now       time.Time
+	lv        *treeLive
+	roots     *RootIndex
 	// childrenByParent maps a new active fork branch to the snapshotted
 	// originals nested under it; groupTopLevel fills it.
 	childrenByParent map[string][]schema.SessionMeta
+}
+
+// sourceProjectKey identifies one source's sessions of one project: the
+// controller's own, keyed by its path resolution, or one connected host's,
+// keyed by the identity that host's hub reported for the session. The same
+// directory path on two hosts can name two different projects, so gathering
+// each source's sessions apart lets each decide its directory's repository
+// among its own.
+type sourceProjectKey struct {
+	source string
+	key    string
+}
+
+// repositoryProjectKey identifies the row that the groups sharing a project
+// key fold into: the ones whose sessions recorded one repository. A
+// directory without an origin is a project of each host that runs sessions
+// there, so groups that recorded no repository fold only within their own
+// source; a directory that recorded one stays apart from another host's that
+// recorded none or another.
+type repositoryProjectKey struct {
+	repository string
+	key        string
+	// source is set only when repository is "", keeping the repositoryless
+	// groups of different sources apart.
+	source string
 }
 
 // projectAccum gathers the sessions of one project while the tree is grouped.
@@ -1047,6 +1093,9 @@ type projectAccum struct {
 	worktrees  map[string]bool // distinct WorktreePath set
 	project    identifier.Project
 	path       string
+	// key is the canonical project ID, or the presentation path of sessions
+	// that resolved to none: what the groups folded into this row share.
+	key string
 	// sources is the set of owning sources of this project's sessions, used
 	// to resolve (source, project ID)-keyed archive decisions.
 	sources map[string]bool
@@ -1056,6 +1105,27 @@ type projectAccum struct {
 	// never absorb another host's matching checkout.
 	repository         string
 	repositoryConflict bool
+	// source is the one owning source of the group while it is gathered, before
+	// any fold; a merged row carries the union in sources.
+	source string
+}
+
+// merge folds the group of another source that shares this row's project key
+// and repository into this one: its sessions, worktrees and sources join, so
+// the row's tiers, archive vote and live filter read every source it holds.
+// A group that knows the project's canonical path hands the row its name and
+// working directory when this group's own identity carried only the ID.
+func (a *projectAccum) merge(other *projectAccum) {
+	a.topLevel = append(a.topLevel, other.topLevel...)
+	for worktree := range other.worktrees {
+		a.worktrees[worktree] = true
+	}
+	for source := range other.sources {
+		a.sources[source] = true
+	}
+	if other.project.ID != "" && other.project.CanonicalPath != "" && a.project.CanonicalPath == "" {
+		a.project, a.name, a.workingDir = other.project, other.name, other.workingDir
+	}
 }
 
 // Navigation lists top-level sessions only. A subagent is one its meta
@@ -1093,50 +1163,57 @@ func (b *treeBuilder) markArchivedTree(nodes []TreeNode, projectKeyFor func(Tree
 	walk(nodes)
 }
 
-// nodeProjectKey is a row's own canonical project identity, for the sections
-// that are not grouped under one project: Live and Needs you.
+// nodeProjectKey is a row's own project identity, for the sections that are
+// not grouped under one project: Live and Needs you. It is the identity the
+// row's project group would be keyed by, so a project archive decision stored
+// under the row's owning source and that identity marks the flat row too.
 func (b *treeBuilder) nodeProjectKey(node TreeNode) string {
+	workingDir := ""
 	if m, ok := b.lv.metaMap[node.ID]; ok {
-		return projectKeyForPath(EffectiveWorkingDir(*m), b.resolvedProjects)
+		workingDir = EffectiveWorkingDir(*m)
+	} else if entry, ok := b.lv.liveMap[node.ID]; ok {
+		workingDir = entry.WorkingDir
+	} else {
+		return "no-project"
 	}
-	if entry, ok := b.lv.liveMap[node.ID]; ok {
-		return projectKeyForPath(entry.WorkingDir, b.resolvedProjects)
+	if project := b.lv.sessionProject(node.ID, workingDir); project.ID != "" {
+		return project.ID
 	}
 	return "no-project"
 }
 
-func (b *treeBuilder) resolveProject(path string) identifier.Project {
-	if path == "" {
-		return identifier.Project{}
-	}
-	return b.resolvedProjects[path]
-}
-
 // groupTopLevel groups the top-level metas by canonical project identity while
-// preserving each record's explicit parent lineage, in first-seen order. It
-// also records, in childrenByParent, which fork originals nest under their new
-// active branch (forkChildren maps origin_id -> latest_child_id). Per spec: the
-// new active branch is top-level; the original is the dim sibling.
+// preserving each record's explicit parent lineage, in first-seen order. The
+// controller's sessions take the identity its path resolution gave their
+// directory; another host's sessions take the identity that host's hub
+// reported for them. Each source's sessions of a project are gathered on their
+// own first, so a directory's repository is decided among one host's sessions
+// only; the groups that share a project key then fold into one row when they
+// recorded the same repository. It also records, in childrenByParent, which
+// fork originals nest under their new active branch (forkChildren maps
+// origin_id -> latest_child_id). Per spec: the new active branch is top-level;
+// the original is the dim sibling.
 func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum {
 	forkChildren := b.roots.forkChildren
-	projects := make(map[string]*projectAccum) // keyed by canonical project ID or presentation path
-	var projectOrder []*projectAccum           // insertion order for stable output
+	groups := make(map[sourceProjectKey]*projectAccum) // keyed by source and canonical project ID or presentation path
+	var bySource []*projectAccum                       // insertion order for stable output
 
 	for _, m := range metas {
 		if b.isSubagent(m.ID) {
 			continue
 		}
 		path := EffectiveWorkingDir(m)
-		project := b.resolveProject(path)
+		source := sessionSourceFromID(m.ID)
+		project := b.lv.sessionProject(m.ID, path)
 		groupKey := path
 		if project.ID != "" {
 			groupKey = project.ID
 		}
-		acc := projects[groupKey]
+		acc := groups[sourceProjectKey{source: source, key: groupKey}]
 		if acc == nil {
-			acc = &projectAccum{name: projectDisplayName(path, project), worktrees: map[string]bool{}, project: project, path: path, sources: map[string]bool{}}
-			projects[groupKey] = acc
-			projectOrder = append(projectOrder, acc)
+			acc = &projectAccum{name: projectDisplayName(path, project), worktrees: map[string]bool{}, project: project, path: path, key: groupKey, sources: map[string]bool{}, source: source}
+			groups[sourceProjectKey{source: source, key: groupKey}] = acc
+			bySource = append(bySource, acc)
 		}
 		// A carried fallback identity can know the project's ID without its
 		// canonical path (the recorded working directory no longer resolves —
@@ -1161,7 +1238,18 @@ func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum 
 		if m.WorktreePath != "" {
 			acc.worktrees[m.WorktreePath] = true
 		}
-		if repository := identifier.NormalizeRepository(m.EnvInfo.GitOriginURL); repository != "" && !acc.repositoryConflict {
+		// The owning hub is the only source of a remote row's repository: it
+		// normalizes its own session's origin and sends the value on the row, and
+		// a host that sent none has a row with no repository until that hub is
+		// upgraded. This hub normalizes only its own sessions' raw origins. A
+		// remote row's sanitized origin is never normalized here: the sanitizer
+		// keeps a transport helper's arguments, which the owning hub refused to
+		// identify for exactly that reason.
+		repository := m.EnvInfo.GitRepository
+		if repository == "" && source == "" {
+			repository = identifier.NormalizeRepository(m.EnvInfo.GitOriginURL)
+		}
+		if repository != "" && !acc.repositoryConflict {
 			switch {
 			case acc.repository == "":
 				acc.repository = repository
@@ -1170,7 +1258,7 @@ func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum 
 				acc.repositoryConflict = true
 			}
 		}
-		acc.sources[sessionSourceFromID(m.ID)] = true
+		acc.sources[source] = true
 		switch {
 		case m.ForkLabel != "":
 			// This meta is the snapshotted original of a fork. The active
@@ -1188,6 +1276,25 @@ func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum 
 			// (parent set but no ForkLabel of its own).
 			acc.topLevel = append(acc.topLevel, m)
 		}
+	}
+
+	// The groups that share a project key fold into one row when their sessions
+	// recorded the same repository. A directory that recorded no origin is a
+	// project of each host that runs sessions there: its groups stay apart
+	// across sources, and apart from a directory that recorded an origin.
+	rows := make(map[repositoryProjectKey]*projectAccum, len(groups))
+	projectOrder := make([]*projectAccum, 0, len(groups))
+	for _, acc := range bySource {
+		key := repositoryProjectKey{repository: acc.repository, key: acc.key}
+		if acc.repository == "" {
+			key.source = acc.source
+		}
+		if into := rows[key]; into != nil {
+			into.merge(acc)
+			continue
+		}
+		rows[key] = acc
+		projectOrder = append(projectOrder, acc)
 	}
 	return projectOrder
 }
@@ -1632,7 +1739,7 @@ func BuildProjectTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions 
 	if len(subset) == 0 {
 		return TreeProject{}, false
 	}
-	tree := buildTreeAt(subset, live, decisions, now, resolvedProjects, sessionIsIndexed)
+	tree := buildTreeAt(subset, live, decisions, now, SessionProjects{Local: resolvedProjects, ByPath: resolvedProjects}, sessionIsIndexed)
 	for _, p := range tree.Projects {
 		if p.Key == projectID {
 			return p, true

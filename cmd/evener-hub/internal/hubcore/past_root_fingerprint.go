@@ -58,6 +58,9 @@ var notShownMetaFields = []string{
 	"EnvInfo.IsGitRepo", "EnvInfo.GitModifiedFiles",
 	"EnvInfo.GitUntrackedFiles", "EnvInfo.GitStatusUnknown", "EnvInfo.GitRecentCommitTitles",
 	"EnvInfo.GitSnapshotFailed",
+	// The hub's own saved metas record only the raw origin; GitRepository rides
+	// a remote row's in-memory meta and never reaches a past row.
+	"EnvInfo.GitRepository",
 	"EnvInfo.Workspace",
 	"EnvInfo.Resources",
 }

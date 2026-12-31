@@ -79,7 +79,7 @@ type JobNotification struct {
 	// OwnMessageHops, when set, is how many of the receiving session's own
 	// messages this fire's event descends from; the rendered notification then
 	// says the event was caused by the receiver's own message
-	// (ownMessageNotice).
+	// (OwnMessageNotice).
 	OwnMessageHops int
 	// FinalSilenceReminderJobs names the shell job IDs in a long_running_jobs
 	// reminder that just reached the per-stretch reminder cap for their
@@ -170,7 +170,7 @@ func RecordNotificationProvenance(rec *jobstore.JobRecord) *provenance.Causal {
 // renders on the web card's head line beside the title, where the command
 // would headline a failed job with its invocation instead of its purpose.
 // Identification-by-command stays with the jobs listing
-// (projectJobRecordAt's jobRecordDisplayLabel).
+// (jobview.DisplayLabel).
 func jobRecordNotificationLabel(rec *jobstore.JobRecord) string {
 	return envvars.FirstNonEmpty(rec.Description, rec.Task)
 }

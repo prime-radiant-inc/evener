@@ -28,6 +28,7 @@ import (
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/shelltool"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
@@ -1604,7 +1605,7 @@ func TestDelegateResourceSupervision_PostAcknowledgementAttentionBeforeRelease(t
 				c.mu.Unlock()
 				sub.mu.Lock()
 				childIdle := !sub.running && !sub.driving && !sub.finalizing
-				warmDoneOpen := sub.done != nil && !channelClosed(sub.done)
+				warmDoneOpen := sub.done != nil && !supervision.ChannelClosed(sub.done)
 				sub.mu.Unlock()
 				if !retained || !closedRun || !childIdle || !warmDoneOpen {
 					t.Fatalf("post-ack fence = retained:%t closedRun:%t childIdle:%t warmDoneOpen:%t", retained, closedRun, childIdle, warmDoneOpen)

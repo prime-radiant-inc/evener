@@ -1131,7 +1131,7 @@ func TestNotificationNoOpDroppedDeferredGoalContinuationDoesNotSuppressSessionEn
 	}
 	sess.jobManager = jm
 	appendPendingJobNotificationRecord(t, jm, sess.ID())
-	sess.appendTurn(schema.TurnSteering, llm.User(formatJobNotificationBlock(delivery.JobNotification{JobID: "job_X"}, notificationExcerpt{}, transcriptReaderDirect)))
+	sess.appendTurn(schema.TurnSteering, llm.User(delivery.FormatJobNotificationBlock(delivery.JobNotification{JobID: "job_X"}, delivery.NotificationExcerpt{}, delivery.TranscriptReaderDirect)))
 
 	origAppend := jm.appendEvent
 	jm.appendEvent = func(e jobstore.Event) error {

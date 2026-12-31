@@ -1,5 +1,7 @@
 package agent
 
+import "primeradiant.com/evener/agent/internal/delivery"
+
 // canInstructTool reports whether canned instruction text this session injects
 // — steering, reminders, job notifications, compaction checkpoints — may tell
 // the agent to call the named tool. The answer is no unless this session's own
@@ -33,28 +35,16 @@ func (s *Session) canInstructDirectTool(name string) bool {
 	return s.isCodeModeOnlyDirectToolLocked(name)
 }
 
-// transcriptReaderMode says how a notification's canned text can tell the
-// model to read a retained transcript: the direct read_transcript tool,
-// run_code's tools.read_transcript bridge when the code_mode_only surface
-// rejects a plain call, or nothing at all.
-type transcriptReaderMode int
-
-const (
-	transcriptReaderAbsent transcriptReaderMode = iota
-	transcriptReaderNested
-	transcriptReaderDirect
-)
-
 // transcriptReader reports how this session can read a retained transcript:
 // directly when the direct interface admits read_transcript, nested through
 // run_code's tools.* bridge when only the registry serves it, absent when
 // the session does not serve the reader at all.
-func (s *Session) transcriptReader() transcriptReaderMode {
+func (s *Session) transcriptReader() delivery.TranscriptReaderMode {
 	if !s.canInstructTool("read_transcript") {
-		return transcriptReaderAbsent
+		return delivery.TranscriptReaderAbsent
 	}
 	if s.canInstructDirectTool("read_transcript") {
-		return transcriptReaderDirect
+		return delivery.TranscriptReaderDirect
 	}
-	return transcriptReaderNested
+	return delivery.TranscriptReaderNested
 }

@@ -1399,6 +1399,65 @@ describe("anchorToEnd", () => {
     expect(scans).not.toHaveBeenCalled();
   });
 
+  test("shares one geometry check across onLayout and handle checks within a single commit", async ({
+    onTestFinished,
+  }) => {
+    const geometry = { width: 800, viewportHeight: 500, rowHeights: [50, 50, 50] };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) =>
+        element.closest<HTMLElement>("[data-shared-geometry-fixture]")?.firstElementChild as HTMLElement | undefined,
+    );
+    const ref = createRef<VirtualListHandle>();
+    let sizerReads = 0;
+    const view = render(
+      <div data-shared-geometry-fixture>
+        <VirtualList
+          ref={ref}
+          dynamic
+          count={3}
+          estimateSize={() => 50}
+          onLayout={(layout) => {
+            expect(layout.isCurrent()).toBe(true);
+            expect(ref.current?.isLayoutCurrent()).toBe(true);
+          }}
+          renderRow={(index) => <div data-row={index} />}
+        />
+      </div>,
+    );
+    onTestFinished(() => {
+      cleanup();
+      external.restore();
+    });
+    const sizer = ref.current?.getScrollElement()?.firstElementChild as HTMLElement | undefined;
+    if (!sizer) throw new Error("Expected virtual list sizer");
+    const originalRect = sizer.getBoundingClientRect.bind(sizer);
+    const rectSpy = vi.spyOn(sizer, "getBoundingClientRect").mockImplementation(() => {
+      sizerReads += 1;
+      return originalRect();
+    });
+    onTestFinished(() => rectSpy.mockRestore());
+
+    await act(async () => external.notify());
+    sizerReads = 0;
+    view.rerender(
+      <div data-shared-geometry-fixture>
+        <VirtualList
+          ref={ref}
+          dynamic
+          count={3}
+          estimateSize={() => 50}
+          onLayout={(layout) => {
+            expect(layout.isCurrent()).toBe(true);
+            expect(ref.current?.isLayoutCurrent()).toBe(true);
+          }}
+          renderRow={(index) => <div data-row={index} />}
+        />
+      </div>,
+    );
+    expect(sizerReads).toBe(1);
+  });
+
   test("a dynamic-only reader with fractional rows within a subpixel of their estimate is measurement-ready", async () => {
     const scene = await renderReadinessList({
       rowHeights: [96.4, 96.4, 96.4, 96.4, 96.4],

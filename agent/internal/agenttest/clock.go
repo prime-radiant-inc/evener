@@ -44,9 +44,14 @@ type blocker struct {
 	ch    chan struct{}
 }
 
+// ClockStart is the shared instant for frozen and advanceable test clocks.
+func ClockStart() time.Time {
+	return time.Unix(1000, 0).UTC()
+}
+
 // NewFakeClock returns a FakeClock started at a fixed, deterministic instant.
 func NewFakeClock() *FakeClock {
-	return NewFakeClockAt(time.Unix(1000, 0).UTC())
+	return NewFakeClockAt(ClockStart())
 }
 
 // NewFakeClockAt returns a FakeClock started at the given instant.

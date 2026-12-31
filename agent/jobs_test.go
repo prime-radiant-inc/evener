@@ -12,10 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/shelltool"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
@@ -31,7 +33,7 @@ func init() {
 
 func newTestJM(t *testing.T) *jobManager {
 	t.Helper()
-	jm, err := newJobManagerNoSync(t.TempDir(), testOwnerSessionID, func(delivery.JobNotification) {})
+	jm, err := newJobManagerNoSync(t.TempDir(), jobtest.OwnerSessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -365,8 +367,8 @@ func TestJobManagerRecordForReadClonesOnlyRequestedJob(t *testing.T) {
 	}
 	exit := 0
 	events = append(events, jobstore.Event{Kind: jobstore.EventJobFinished, JobID: "job_0", Status: jobstore.StatusCompleted, ExitCode: &exit})
-	path := s1cov_writeJobLog(t, dir, testOwnerSessionID, events...)
-	jm, err := newJobManagerNoSync(dir, testOwnerSessionID, nil)
+	path := s1cov_writeJobLog(t, dir, jobtest.OwnerSessionID, events...)
+	jm, err := newJobManagerNoSync(dir, jobtest.OwnerSessionID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,8 +508,8 @@ func TestJobManagerTerminalOutputValidatesRetainedSidecar(t *testing.T) {
 		Kind:             jobstore.EventJobStarted,
 		JobID:            jobID,
 		Type:             jobstore.JobShell,
-		OwnerSessionID:   testOwnerSessionID,
-		VisibleToSession: testOwnerSessionID,
+		OwnerSessionID:   jobtest.OwnerSessionID,
+		VisibleToSession: jobtest.OwnerSessionID,
 		StartedAt:        &start,
 		OutputPath:       outputPath,
 	}); err != nil {
@@ -537,7 +539,7 @@ func TestJobManagerRunningRecordOutputUsesSidecarTotal(t *testing.T) {
 	jm := newTestJM(t)
 	jobID := "job_running_forwarded"
 	outputPath := filepath.Join(jm.dir, "jobs", jobID+".log")
-	out, err := jobstore.OpenOutput(outputPath, maxJobOutputRetentionBytes)
+	out, err := jobstore.OpenOutput(outputPath, job.MaxOutputRetentionBytes)
 	if err != nil {
 		t.Fatalf("open output: %v", err)
 	}
@@ -555,7 +557,7 @@ func TestJobManagerRunningRecordOutputUsesSidecarTotal(t *testing.T) {
 		Type:             jobstore.JobShell,
 		Status:           jobstore.StatusRunning,
 		OwnerSessionID:   "child",
-		VisibleToSession: testOwnerSessionID,
+		VisibleToSession: jobtest.OwnerSessionID,
 		StartedAt:        &start,
 		OutputPath:       outputPath,
 	}); err != nil {
@@ -585,7 +587,7 @@ func TestJobOutputShellStoreEnforcesRetentionCap(t *testing.T) {
 
 func assertJobOutputRetentionCap(t *testing.T, run *runningJob) {
 	t.Helper()
-	data := bytes.Repeat([]byte("x"), maxJobOutputRetentionBytes+1)
+	data := bytes.Repeat([]byte("x"), job.MaxOutputRetentionBytes+1)
 	n, err := run.output.Append(data)
 	if err != nil {
 		t.Fatalf("append retained output: %v", err)
@@ -600,15 +602,15 @@ func assertJobOutputRetentionCap(t *testing.T, run *runningJob) {
 	if err != nil {
 		t.Fatalf("stat output: %v", err)
 	}
-	if info.Size() > 2*maxJobOutputRetentionBytes {
-		t.Fatalf("output file size = %d, want at most twice the %d-byte cap", info.Size(), maxJobOutputRetentionBytes)
+	if info.Size() > 2*job.MaxOutputRetentionBytes {
+		t.Fatalf("output file size = %d, want at most twice the %d-byte cap", info.Size(), job.MaxOutputRetentionBytes)
 	}
-	tail, total, truncated, err := run.output.Tail(2 * maxJobOutputRetentionBytes)
+	tail, total, truncated, err := run.output.Tail(2 * job.MaxOutputRetentionBytes)
 	if err != nil {
 		t.Fatalf("tail retained output: %v", err)
 	}
-	if len(tail) != maxJobOutputRetentionBytes || run.output.RetainedStart() != 1 {
-		t.Fatalf("visible output = %d bytes from %d, want the last %d", len(tail), run.output.RetainedStart(), maxJobOutputRetentionBytes)
+	if len(tail) != job.MaxOutputRetentionBytes || run.output.RetainedStart() != 1 {
+		t.Fatalf("visible output = %d bytes from %d, want the last %d", len(tail), run.output.RetainedStart(), job.MaxOutputRetentionBytes)
 	}
 	if total != int64(len(data)) || !truncated {
 		t.Fatalf("tail total=%d truncated=%v, want lifetime %d and truncated", total, truncated, len(data))
@@ -795,7 +797,7 @@ func TestJobManagerListWithErrorSurfacesLoadFailure(t *testing.T) {
 func TestJobManagerFinalize(t *testing.T) {
 	t.Parallel()
 	var queued []delivery.JobNotification
-	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(n delivery.JobNotification) {
+	jm, err := newJobManager(t.TempDir(), jobtest.OwnerSessionID, func(n delivery.JobNotification) {
 		queued = append(queued, n)
 	})
 	if err != nil {
@@ -841,7 +843,7 @@ func TestJobManagerFinalize(t *testing.T) {
 func TestJobManagerFinalizeFinishAppendFailureKeepsRuntime(t *testing.T) {
 	t.Parallel()
 	var queued []delivery.JobNotification
-	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(n delivery.JobNotification) {
+	jm, err := newJobManager(t.TempDir(), jobtest.OwnerSessionID, func(n delivery.JobNotification) {
 		queued = append(queued, n)
 	})
 	if err != nil {
@@ -894,7 +896,7 @@ func TestJobManagerFinalizeFinishAppendFailureKeepsRuntime(t *testing.T) {
 func TestJobManagerFinalizePendingAppendFailureCanRetryWithSameGeneration(t *testing.T) {
 	t.Parallel()
 	var queued []delivery.JobNotification
-	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(n delivery.JobNotification) {
+	jm, err := newJobManager(t.TempDir(), jobtest.OwnerSessionID, func(n delivery.JobNotification) {
 		queued = append(queued, n)
 	})
 	if err != nil {
@@ -980,7 +982,7 @@ func TestJobManagerFinalizePendingAppendFailureCanRetryWithSameGeneration(t *tes
 func TestJobManagerFinalizeConcurrentArmDoesNotDoubleNotify(t *testing.T) {
 	t.Parallel()
 	var queued atomic.Int32
-	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(delivery.JobNotification) {
+	jm, err := newJobManager(t.TempDir(), jobtest.OwnerSessionID, func(delivery.JobNotification) {
 		queued.Add(1)
 	})
 	if err != nil {
@@ -1073,7 +1075,7 @@ func TestJobManagerFinalizeConcurrentArmDoesNotDoubleNotify(t *testing.T) {
 func TestJobManagerFinalizeConcurrentArmWaitsForPendingFailure(t *testing.T) {
 	t.Parallel()
 	var queued atomic.Int32
-	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(delivery.JobNotification) {
+	jm, err := newJobManager(t.TempDir(), jobtest.OwnerSessionID, func(delivery.JobNotification) {
 		queued.Add(1)
 	})
 	if err != nil {
@@ -1158,7 +1160,7 @@ func TestJobManagerFinalizeConcurrentArmWaitsForPendingFailure(t *testing.T) {
 func TestJobManagerArmPendingTerminalNotificationsRecoversAfterRestart(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	jm, err := newJobManager(stateDir, testOwnerSessionID, func(delivery.JobNotification) {})
+	jm, err := newJobManager(stateDir, jobtest.OwnerSessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -1189,7 +1191,7 @@ func TestJobManagerArmPendingTerminalNotificationsRecoversAfterRestart(t *testin
 	}
 
 	var queued []delivery.JobNotification
-	restarted, err := newJobManager(stateDir, testOwnerSessionID, func(n delivery.JobNotification) {
+	restarted, err := newJobManager(stateDir, jobtest.OwnerSessionID, func(n delivery.JobNotification) {
 		queued = append(queued, n)
 	})
 	if err != nil {
@@ -1219,7 +1221,7 @@ func TestJobManagerArmPendingTerminalNotificationsRecoversAfterRestart(t *testin
 func TestJobManagerArmPendingTerminalNotificationsEnqueuesAlreadyPending(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	jm, err := newJobManager(stateDir, testOwnerSessionID, func(delivery.JobNotification) {})
+	jm, err := newJobManager(stateDir, jobtest.OwnerSessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -1240,7 +1242,7 @@ func TestJobManagerArmPendingTerminalNotificationsEnqueuesAlreadyPending(t *test
 	}
 
 	var queued []delivery.JobNotification
-	restarted, err := newJobManager(stateDir, testOwnerSessionID, func(n delivery.JobNotification) {
+	restarted, err := newJobManager(stateDir, jobtest.OwnerSessionID, func(n delivery.JobNotification) {
 		queued = append(queued, n)
 	})
 	if err != nil {
@@ -1264,7 +1266,7 @@ func TestJobManagerArmPendingTerminalNotificationsEnqueuesAlreadyPending(t *test
 func TestJobManagerArmPendingTerminalNotificationsSkipsDelivered(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	jm, err := newJobManager(stateDir, testOwnerSessionID, func(delivery.JobNotification) {})
+	jm, err := newJobManager(stateDir, jobtest.OwnerSessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -1290,7 +1292,7 @@ func TestJobManagerArmPendingTerminalNotificationsSkipsDelivered(t *testing.T) {
 	}
 
 	var queued []delivery.JobNotification
-	restarted, err := newJobManager(stateDir, testOwnerSessionID, func(n delivery.JobNotification) {
+	restarted, err := newJobManager(stateDir, jobtest.OwnerSessionID, func(n delivery.JobNotification) {
 		queued = append(queued, n)
 	})
 	if err != nil {

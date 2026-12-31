@@ -768,7 +768,7 @@ func (c *delegateTreeController) reportDelegateWakeError(err error) {
 	root := c.rootRuntime
 	c.mu.Unlock()
 	if root != nil {
-		root.emit(warningDataFromError("delegate delivery wake failed", err))
+		root.emit(delivery.WarningDataFromError("delegate delivery wake failed", err))
 	}
 }
 

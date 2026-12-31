@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
@@ -19,7 +20,7 @@ import (
 func newTimerTestJM(t *testing.T) (*jobManager, *agenttest.FakeClock, chan delivery.JobNotification) {
 	t.Helper()
 	got := make(chan delivery.JobNotification, 64)
-	jm, err := newJobManagerNoSync(t.TempDir(), testOwnerSessionID, func(n delivery.JobNotification) { got <- n })
+	jm, err := newJobManagerNoSync(t.TempDir(), jobtest.OwnerSessionID, func(n delivery.JobNotification) { got <- n })
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}

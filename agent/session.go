@@ -1179,7 +1179,7 @@ type Session struct {
 	goalInTurn bool
 	// modelSelection owns the session's model-pick ordering, queued and
 	// validating choices, and acceptance. Guarded by s.mu.
-	modelSelection modelSelection
+	modelSelection model.Selection
 	// modelSwitchPublishMu serializes a switch application's commit through
 	// its publication - the profile swap, the marker record, and the
 	// EventModelChanged emit - so publications land in the order their swaps
@@ -1569,7 +1569,7 @@ func (s *Session) deferUnleasedWatchNotices(ctx context.Context, jobNotifs []del
 		}
 		appended, err := s.persistDeferredWatchNotice(d.Notification)
 		if err != nil {
-			s.emit(warningDataFromError("persist deferred watch notice", err))
+			s.emit(delivery.WarningDataFromError("persist deferred watch notice", err))
 			if !appended {
 				// Not durable, so it must not ride this reminder. Back on the
 				// queue, owed and untouched, for the next attempt to make it
@@ -2789,13 +2789,13 @@ func (s *Session) saveSessionMetaLocked() error {
 	// Sampled before the metadata: a pick that commits in between is then named
 	// by both, never by neither.
 	s.mu.Lock()
-	pick := s.modelSelection.savedPick(s.history)
+	pick := s.modelSelection.SavedPick(s.history)
 	s.mu.Unlock()
 	meta := s.metaWithNotes(human, agentNote, urls)
 	if pick != nil {
-		meta.ProfileID, meta.Model = pick.profile.ID(), pick.profile.Model()
-		meta.ContextWindow, meta.ContextWindowSource = budgetingWindow(pick.profile)
-		meta.Config.ModelFallbacks = pick.fallbacks
+		meta.ProfileID, meta.Model = pick.Profile.ID(), pick.Profile.Model()
+		meta.ContextWindow, meta.ContextWindowSource = budgetingWindow(pick.Profile)
+		meta.Config.ModelFallbacks = pick.Fallbacks
 	}
 	if fs := s.cfg.testOnly.metaFS; fs != nil {
 		return schema.SaveSessionMetaWithFS(fs, s.stateDir, meta)

@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provider"
@@ -477,19 +478,11 @@ func liveDelegateToolResult(req llm.Request, id string) (llm.ToolResultData, boo
 
 // --- deterministic clock ---
 
-// frozenTestTime is the canonical fixed instant for tests that need a
-// deterministic job-manager clock. It matches the long-standing
-// time.Unix(1000, 0) constant the hand-rolled `jm.now = ...` patches used, so
-// freezeClock is a drop-in for them.
-var frozenTestTime = time.Unix(1000, 0).UTC()
-
-// freezeClock pins a job manager's clock to frozenTestTime and returns it, so
-// timestamps are deterministic without re-rolling the now seam by hand. Call it
-// before the job manager begins concurrent work (same point the manual
-// assignment sat), since jm.now is read from manager goroutines.
+// freezeClock pins the manager to the same instant as a new fake clock.
+// Set it before manager goroutines start reading jm.now.
 func freezeClock(jm *jobManager) time.Time {
-	jm.now = func() time.Time { return frozenTestTime }
-	return frozenTestTime
+	jm.now = agenttest.ClockStart
+	return jm.now()
 }
 
 // freezeClockAt pins a job manager's clock to a specific instant.

@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"primeradiant.com/evener/llm/registry"
@@ -281,5 +282,87 @@ func TestPricingAGoogleRouteDoesNotWalkACyclicCatalog(t *testing.T) {
 				t.Fatalf("priced a catalog this route cannot encode at %d bytes, want 0", got)
 			}
 		})
+	}
+}
+
+func TestEffectiveToolsJSONBytesCacheSemantics(t *testing.T) {
+	t.Parallel()
+	defs := schemaLosingCatalog(8, jsonSchemaSuffix)
+	catalogBytes := ToolsJSONBytes(defs)
+
+	googleRes := registry.Resolved{Protocol: registry.ProtocolGoogle}
+	chatStrict := chatRowOn(true)
+	chatRelaxed := chatRowOn(false)
+	respStrict := responsesRowOn(true)
+	respLite := responsesRowOn(true)
+	respLite.Caps.ResponsesLite = new(true)
+
+	stamped := Request{Tools: defs, ToolsJSONBytes: catalogBytes}
+	unstamped := Request{Tools: defs}
+
+	wantGoogle := EffectiveToolsJSONBytes(unstamped, googleRes, false)
+	wantChatStrict := EffectiveToolsJSONBytes(unstamped, chatStrict, false)
+	wantChatRelaxed := EffectiveToolsJSONBytes(unstamped, chatRelaxed, false)
+	wantRespStrict := EffectiveToolsJSONBytes(unstamped, respStrict, false)
+	wantRespLite := EffectiveToolsJSONBytes(unstamped, respLite, false)
+
+	// Populate and re-read across distinct capability combinations.
+	for _, tc := range []struct {
+		name string
+		res  registry.Resolved
+		want int
+	}{
+		{"google", googleRes, wantGoogle},
+		{"chat strict", chatStrict, wantChatStrict},
+		{"chat relaxed", chatRelaxed, wantChatRelaxed},
+		{"responses strict", respStrict, wantRespStrict},
+		{"responses lite", respLite, wantRespLite},
+	} {
+		if got := EffectiveToolsJSONBytes(stamped, tc.res, false); got != tc.want {
+			t.Fatalf("%s first stamped = %d, want %d", tc.name, got, tc.want)
+		}
+		if got := EffectiveToolsJSONBytes(stamped, tc.res, false); got != tc.want {
+			t.Fatalf("%s cached stamped = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+
+	// Overrides bypass cached emitted counts and bill the catalog directly.
+	if got := EffectiveToolsJSONBytes(stamped, googleRes, true); got != catalogBytes {
+		t.Fatalf("override = %d, want catalog %d", got, catalogBytes)
+	}
+
+	// Tool replacements bypass cached emitted counts.
+	replacement := []ToolDefinition{{Name: "only"}}
+	replacedReq := stamped
+	replacedReq.ProviderOptions = map[string]any{
+		registry.ProtocolGoogle: map[string]any{"tools": replacement},
+	}
+	if got, want := EffectiveToolsJSONBytes(replacedReq, googleRes, false), ToolsJSONBytes(replacement); got != want {
+		t.Fatalf("replacement = %d, want %d", got, want)
+	}
+
+	// Concurrent lookups and stores over the same stamped catalog remain consistent.
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 20 {
+				if got := EffectiveToolsJSONBytes(stamped, googleRes, false); got != wantGoogle {
+					t.Errorf("concurrent google = %d, want %d", got, wantGoogle)
+				}
+				if got := EffectiveToolsJSONBytes(stamped, respStrict, false); got != wantRespStrict {
+					t.Errorf("concurrent responses = %d, want %d", got, wantRespStrict)
+				}
+			}
+		})
+	}
+	wg.Wait()
+
+	// Unstamped calls do not consult the cache, so an in-place mutation is seen immediately.
+	mutable := schemaLosingCatalog(1, jsonSchemaSuffix)
+	before := EffectiveToolsJSONBytes(Request{Tools: mutable}, googleRes, false)
+	mutable[0].Description = "a substantially longer tool description that changes the serialized wire size"
+	after := EffectiveToolsJSONBytes(Request{Tools: mutable}, googleRes, false)
+	if after <= before {
+		t.Fatalf("unstamped mutation not observed: before=%d after=%d", before, after)
 	}
 }

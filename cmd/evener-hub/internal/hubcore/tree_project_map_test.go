@@ -528,26 +528,46 @@ func TestProjectMapCacheLeavesGitBinaryPointersUncached(t *testing.T) {
 	if err := os.MkdirAll(modulesDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// A submodule config with [include] can pull in arbitrary external files
+	// that stat guards cannot mirror, so git-binary resolution stays uncached.
+	if err := os.WriteFile(filepath.Join(modulesDir, "config"), []byte("[include]\n\tpath = external.conf\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(lane, ".git"), []byte("gitdir: "+modulesDir+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	inputs, ok := readProjectMapGuardInputs(lane)
-	if !ok || !inputs.hasPointer {
-		t.Fatal("fixture did not produce a readable pointer file")
+	cache := NewProjectMapCache()
+	var gitPointerCalls int
+	cache.resolve = func(string) (identifier.Project, error) {
+		gitPointerCalls++
+		return identifier.ProjectFromCanonicalPath(root), nil
 	}
-	if _, cached := newProjectMapCacheEntry(lane, identifier.ProjectFromCanonicalPath(root), inputs); cached {
-		t.Fatal("a git-binary pointer shape was admitted to the cache; no stat guard can mirror what git reads")
+	if _, err := cache.ResolveProject(lane); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.ResolveProject(lane); err != nil {
+		t.Fatal(err)
+	}
+	if gitPointerCalls != 2 {
+		t.Fatalf("git-binary pointer shape resolved %d times across two calls, want 2 (uncached)", gitPointerCalls)
 	}
 	worktreeLane := filepath.Join(base, "wl")
 	if err := makeLinkedWorktreeAt(worktreeLane, root, "w1"); err != nil {
 		t.Fatal(err)
 	}
-	worktreeInputs, ok := readProjectMapGuardInputs(worktreeLane)
-	if !ok || !worktreeInputs.hasPointer {
-		t.Fatal("linked-worktree fixture did not produce a readable pointer file")
+	var worktreeCalls int
+	cache.resolve = func(string) (identifier.Project, error) {
+		worktreeCalls++
+		return identifier.ProjectFromCanonicalPath(root), nil
 	}
-	if _, cached := newProjectMapCacheEntry(worktreeLane, identifier.ProjectFromCanonicalPath(root), worktreeInputs); !cached {
-		t.Fatal("linked-worktree pointer shape was refused by the cache gate")
+	if _, err := cache.ResolveProject(worktreeLane); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.ResolveProject(worktreeLane); err != nil {
+		t.Fatal(err)
+	}
+	if worktreeCalls != 1 {
+		t.Fatalf("linked-worktree pointer shape resolved %d times across two calls, want 1 (cached)", worktreeCalls)
 	}
 }
 
@@ -595,13 +615,21 @@ func TestProjectMapCacheRequiresGuardableRoot(t *testing.T) {
 	if err := makeLinkedWorktreeAt(lane, root, "w1"); err != nil {
 		t.Fatal(err)
 	}
-	inputs, ok := readProjectMapGuardInputs(lane)
-	if !ok || !inputs.hasPointer {
-		t.Fatal("fixture did not produce a readable pointer file")
-	}
 	deadRoot := identifier.ProjectFromCanonicalPath(filepath.Join(base, "gone"))
-	if _, cached := newProjectMapCacheEntry(lane, deadRoot, inputs); cached {
-		t.Fatal("an unguardable canonical root was admitted to the cache")
+	cache := NewProjectMapCache()
+	var calls int
+	cache.resolve = func(string) (identifier.Project, error) {
+		calls++
+		return deadRoot, nil
+	}
+	if _, err := cache.ResolveProject(lane); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.ResolveProject(lane); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("unguardable canonical root resolved %d times across two calls, want 2 (uncached)", calls)
 	}
 }
 

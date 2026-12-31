@@ -11,6 +11,8 @@ import (
 	"math"
 	"os"
 	"strings"
+	"sync"
+	"weak"
 
 	"primeradiant.com/evener/llm/registry"
 
@@ -166,12 +168,91 @@ func EffectiveToolsJSONBytes(req Request, res registry.Resolved, override bool) 
 	}
 	if p, ok := ProtocolFor(res.Protocol); ok {
 		if deriver, ok := p.(ToolSchemaDeriver); ok {
+			// Cache only stamped catalogs (ToolsJSONBytes > 0), whose contract
+			// forbids in-place mutation of Tools and their Parameters maps.
+			// weak.Pointer prevents GC'd backing-array reuse from serving a
+			// stale count and allows dead entries to be reclaimed.
+			if key, cacheable := emittedToolBytesKeyFor(req.Tools, req.ToolsJSONBytes, res); cacheable {
+				if cached, hit := lookupEmittedToolBytes(key); hit {
+					return cached
+				}
+				measured := req.ToolsJSONBytes
+				if emitted, changed := deriver.EmitToolSchemas(req.Tools, res); changed {
+					measured = ToolsJSONBytes(emitted)
+				}
+				storeEmittedToolBytes(key, measured)
+				return measured
+			}
 			if emitted, changed := deriver.EmitToolSchemas(req.Tools, res); changed {
 				return ToolsJSONBytes(emitted)
 			}
 		}
 	}
 	return declaredToolJSONBytes(req)
+}
+
+const maxEmittedToolBytesCacheEntries = 128
+
+// emittedToolBytesKey identifies one immutable, stamped tool catalog under the
+// exact route capability bits the built-in ToolSchemaDeriver implementations
+// read.
+type emittedToolBytesKey struct {
+	toolsPtr      weak.Pointer[ToolDefinition]
+	toolsLen      int
+	catalogBytes  int
+	protocol      string
+	strictTools   bool
+	anyOfAsOneOf  bool
+	responsesLite bool
+}
+
+var (
+	emittedToolBytesMu    sync.RWMutex
+	emittedToolBytesCache = map[emittedToolBytesKey]int{}
+)
+
+func emittedToolBytesKeyFor(tools []ToolDefinition, catalogBytes int, res registry.Resolved) (emittedToolBytesKey, bool) {
+	if len(tools) == 0 || catalogBytes <= 0 {
+		return emittedToolBytesKey{}, false
+	}
+	switch res.Protocol {
+	case registry.ProtocolOpenAIChat, registry.ProtocolOpenAIResponses,
+		registry.ProtocolAnthropic, registry.ProtocolGoogle:
+	default:
+		return emittedToolBytesKey{}, false
+	}
+	return emittedToolBytesKey{
+		toolsPtr:      weak.Make(&tools[0]),
+		toolsLen:      len(tools),
+		catalogBytes:  catalogBytes,
+		protocol:      res.Protocol,
+		strictTools:   registry.BoolValue(res.Caps.StrictTools),
+		anyOfAsOneOf:  registry.BoolValue(res.Caps.ToolSchemaAnyOfAsOneOf),
+		responsesLite: registry.BoolValue(res.Caps.ResponsesLite),
+	}, true
+}
+
+func lookupEmittedToolBytes(key emittedToolBytesKey) (int, bool) {
+	emittedToolBytesMu.RLock()
+	n, ok := emittedToolBytesCache[key]
+	emittedToolBytesMu.RUnlock()
+	return n, ok
+}
+
+func storeEmittedToolBytes(key emittedToolBytesKey, n int) {
+	emittedToolBytesMu.Lock()
+	defer emittedToolBytesMu.Unlock()
+	if len(emittedToolBytesCache) >= maxEmittedToolBytesCacheEntries {
+		for k := range emittedToolBytesCache {
+			if k.toolsPtr.Value() == nil {
+				delete(emittedToolBytesCache, k)
+			}
+		}
+		if len(emittedToolBytesCache) >= maxEmittedToolBytesCacheEntries {
+			clear(emittedToolBytesCache)
+		}
+	}
+	emittedToolBytesCache[key] = n
 }
 
 // providerToolsReplacement returns the tool list res's route writes over the

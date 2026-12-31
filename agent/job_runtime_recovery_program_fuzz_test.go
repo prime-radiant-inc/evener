@@ -15,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -827,7 +828,7 @@ func jrrpAssertStructuredValidation(t *testing.T, p jrrpProgram) {
 func jrrpAssertRestartReconciliation(t *testing.T, p jrrpProgram) {
 	t.Helper()
 	stateDir := t.TempDir()
-	original, err := newJobManagerNoSync(stateDir, testOwnerSessionID, nil)
+	original, err := newJobManagerNoSync(stateDir, jobtest.OwnerSessionID, nil)
 	if err != nil {
 		t.Fatalf("new original job manager: %v", err)
 	}
@@ -853,7 +854,7 @@ func jrrpAssertRestartReconciliation(t *testing.T, p jrrpProgram) {
 	}
 
 	var notifications []delivery.JobNotification
-	restarted, err := newJobManagerNoSync(stateDir, testOwnerSessionID, func(n delivery.JobNotification) {
+	restarted, err := newJobManagerNoSync(stateDir, jobtest.OwnerSessionID, func(n delivery.JobNotification) {
 		notifications = append(notifications, n)
 	})
 	if err != nil {

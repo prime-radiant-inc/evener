@@ -10,6 +10,10 @@ import (
 
 var errJobIDAllocationExhausted = errors.New("job ID allocation exhausted")
 
+// MaxOutputRetentionBytes caps one job's retained output bytes and bounds
+// scans over that retained output.
+const MaxOutputRetentionBytes = 8 * 1024 * 1024
+
 const jobIDAllocationAttempts = 8
 
 func CreateOutput(store *jobstore.Store, dir, sessionID string, limit int64, newJobID func(string) (string, error), createOutput func(string, int64) (*jobstore.OutputStore, error)) (string, string, *jobstore.OutputStore, error) {

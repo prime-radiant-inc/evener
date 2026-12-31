@@ -33,11 +33,13 @@ const (
 
 // SessionToolsPeerParams names the cooperating hub over an authenticated
 // bridge connection. A hub token authenticates access to the host, not the
-// peer's particular identity; HubID itself is nonsecret. PeerKey, Challenge,
-// and Proof optionally prove that two bridges in opposite directions belong to
-// the same running hub instance.
+// peer's particular identity; HubID itself is nonsecret, and HubName is the
+// display name the dialing hub reports, kept by the hub it dialed. PeerKey,
+// Challenge, and Proof optionally prove that two bridges in opposite directions
+// belong to the same running hub instance.
 type SessionToolsPeerParams struct {
 	HubID     string `json:"hubId"`
+	HubName   string `json:"hubName,omitempty"`
 	PeerKey   string `json:"peerKey,omitempty"`
 	Challenge string `json:"challenge,omitempty"`
 	Proof     string `json:"proof,omitempty"`
@@ -120,6 +122,7 @@ type SessionOperationRequest struct {
 	Peers     *SessionPeersRequest    `json:"peers,omitempty"`
 	Message   *SessionMessageRequest  `json:"message,omitempty"`
 	Spawn     *SessionSpawnRequest    `json:"spawn,omitempty"`
+	Projects  *ProjectRosterParams    `json:"projects,omitempty"`
 }
 
 // SessionSpawnRequest starts an independent top-level session from a task.
@@ -150,7 +153,7 @@ func (r SessionOperationRequest) Validate() error {
 		return InvalidParams("actor metadata is not a tool argument")
 	}
 	count := 0
-	for _, present := range []bool{r.Discover != nil, r.Read != nil, r.Turns != nil, r.Fetch != nil, r.Activity != nil, r.Tasks != nil, r.Job != nil, r.JobOutput != nil, r.Models != nil, r.Create != nil, r.Start != nil, r.Queue != nil, r.Steer != nil, r.Control != nil, r.Stop != nil, r.Schedule != nil, r.Peers != nil, r.Message != nil, r.Spawn != nil} {
+	for _, present := range []bool{r.Discover != nil, r.Read != nil, r.Turns != nil, r.Fetch != nil, r.Activity != nil, r.Tasks != nil, r.Job != nil, r.JobOutput != nil, r.Models != nil, r.Create != nil, r.Start != nil, r.Queue != nil, r.Steer != nil, r.Control != nil, r.Stop != nil, r.Schedule != nil, r.Peers != nil, r.Message != nil, r.Spawn != nil, r.Projects != nil} {
 		if present {
 			count++
 		}
@@ -324,7 +327,45 @@ type SessionOperationResponse struct {
 	Schedule  *ScheduleResponse               `json:"schedule,omitempty"`
 	Peers     *SessionPeersResponse           `json:"peers,omitempty"`
 	Message   *SessionMessageResponse         `json:"message,omitempty"`
+	Projects  *ProjectRosterResponse          `json:"projects,omitempty"`
 	FollowUps []SessionStatusFollowUp         `json:"followUps,omitempty"`
+}
+
+// ProjectRosterParams asks a hub for its own projects and running sessions.
+// Source is what the asking hub calls the answering one, as on a peers
+// listing, so session refs arrive under it; Cursor resumes the sessions
+// after a page.
+type ProjectRosterParams struct {
+	Source string `json:"source,omitempty"`
+	Cursor string `json:"cursor,omitempty"`
+}
+
+// ProjectRosterProject is one project of the answering hub's own sessions,
+// with its working directory and repository.
+type ProjectRosterProject struct {
+	Key        string `json:"key"`
+	WorkingDir string `json:"workingDir,omitempty"`
+	Repository string `json:"repository"`
+}
+
+// ProjectRosterResponse is a hub's answer. Projects ride the first page
+// alone, since they are the same on every page; Sessions are one page of the
+// running sessions, and NextCursor resumes them until it is empty.
+type ProjectRosterResponse struct {
+	Projects   []ProjectRosterProject `json:"projects"`
+	Sessions   []SessionPeer          `json:"sessions"`
+	NextCursor string                 `json:"nextCursor,omitempty"`
+}
+
+// SessionCallerScope names a caller's own project at one of its two rungs. Git
+// names it by Repository when the project's tree row records one and the hub
+// could read its tree. Otherwise Directory is the project's key, the value
+// peer rows carry as projectKey, on the caller's Host, the source the
+// caller's own session refs use.
+type SessionCallerScope struct {
+	Repository string `json:"repository,omitempty"`
+	Directory  string `json:"directory,omitempty"`
+	Host       string `json:"host,omitempty"`
 }
 
 // SessionControlRequest exposes only implemented, typed Manager controls.

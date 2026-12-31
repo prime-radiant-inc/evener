@@ -86,7 +86,7 @@ func TestManagerSessionToolsPeerBeforePublication(t *testing.T) {
 			var attached atomic.Int32
 			runner := &fakeRunner{runFn: cannedRun(nil), startFn: func(context.Context, []string, io.Writer) (Stdio, error) { return stdio, nil }}
 			manager := newTestManager(t, testRegistry(t, hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}), runner, Options{
-				SessionToolsHubID: "configured-hub", DeployDisabled: true,
+				SessionToolsHubID: "configured-hub", SessionToolsHubName: "magic-kingdom", DeployDisabled: true,
 				OnEvent: func(event Event) {
 					if event.Kind == EventAttached {
 						attached.Add(1)
@@ -111,7 +111,7 @@ func TestManagerSessionToolsPeerBeforePublication(t *testing.T) {
 				t.Fatal("peer identification not requested:", ctx.Err())
 			}
 			var params appwire.SessionToolsPeerParams
-			if err := json.Unmarshal(request.Params, &params); err != nil || params.HubID != "configured-hub" {
+			if err := json.Unmarshal(request.Params, &params); err != nil || params.HubID != "configured-hub" || params.HubName != "magic-kingdom" {
 				t.Fatalf("identify params=%+v err=%v", params, err)
 			}
 			if manager.Attached("alpha") || attached.Load() != 0 {

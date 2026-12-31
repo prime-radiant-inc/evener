@@ -1741,6 +1741,128 @@ public struct ProjectDeleteSkip: Codable, Hashable, Sendable {
     }
 }
 
+public struct ProjectRosterParams: Codable, Hashable, Sendable {
+    public var source: String
+    public var cursor: String
+
+    public init(
+        source: String = "",
+        cursor: String = ""
+    ) {
+        self.source = source
+        self.cursor = cursor
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case source
+        case cursor
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = ProjectRosterParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.source = try container.decodeIfPresent(String.self, forKey: .source) ?? ""
+        self.cursor = try container.decodeIfPresent(String.self, forKey: .cursor) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        if !self.source.isEmpty {
+            try container.encode(self.source, forKey: .source)
+        }
+        if !self.cursor.isEmpty {
+            try container.encode(self.cursor, forKey: .cursor)
+        }
+    }
+}
+
+public struct ProjectRosterProject: Codable, Hashable, Sendable {
+    public var key: String
+    public var workingDir: String
+    public var repository: String
+
+    public init(
+        key: String = "",
+        workingDir: String = "",
+        repository: String = ""
+    ) {
+        self.key = key
+        self.workingDir = workingDir
+        self.repository = repository
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case key
+        case workingDir
+        case repository
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = ProjectRosterProject()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.key = try container.decodeIfPresent(String.self, forKey: .key) ?? ""
+        self.workingDir = try container.decodeIfPresent(String.self, forKey: .workingDir) ?? ""
+        self.repository = try container.decodeIfPresent(String.self, forKey: .repository) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.key, forKey: .key)
+        if !self.workingDir.isEmpty {
+            try container.encode(self.workingDir, forKey: .workingDir)
+        }
+        try container.encode(self.repository, forKey: .repository)
+    }
+}
+
+public struct ProjectRosterResponse: Codable, Hashable, Sendable {
+    public var projects: [ProjectRosterProject]
+    public var sessions: [SessionPeer]
+    public var nextCursor: String
+
+    public init(
+        projects: [ProjectRosterProject] = [],
+        sessions: [SessionPeer] = [],
+        nextCursor: String = ""
+    ) {
+        self.projects = projects
+        self.sessions = sessions
+        self.nextCursor = nextCursor
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case projects
+        case sessions
+        case nextCursor
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = ProjectRosterResponse()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.projects = try container.decodeIfPresent([ProjectRosterProject].self, forKey: .projects) ?? []
+        self.sessions = try container.decodeIfPresent([SessionPeer].self, forKey: .sessions) ?? []
+        self.nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.projects, forKey: .projects)
+        try container.encode(self.sessions, forKey: .sessions)
+        if !self.nextCursor.isEmpty {
+            try container.encode(self.nextCursor, forKey: .nextCursor)
+        }
+    }
+}
+
 public struct ProjectsRecentParams: Codable, Hashable, Sendable {
     public var limit: Int
 

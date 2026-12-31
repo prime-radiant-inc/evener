@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
@@ -816,7 +817,7 @@ func (s *Session) abortResponseProcessing(ctx context.Context) error {
 		return context.Canceled
 	}
 	if err := ctx.Err(); err != nil {
-		s.emit(errorDataFromError(err))
+		s.emit(delivery.ErrorDataFromError(err))
 		return err
 	}
 	return nil

@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcripttool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -178,7 +179,7 @@ func TestForeignTranscriptReadDoesNotBroadenJobTools(t *testing.T) {
 	caller := newSession(t, withConfig(SessionConfig{StateDir: current, MaxSubagentDepth: 1}))
 	foreignOwner := identifier.MustNewSessionID()
 	foreignJobID := identifier.MustNewJobID(foreignOwner)
-	jobtest.SeedRecord(t, foreign, foreignOwner, foreignJobID, "/untrusted/decoy.log", "FOREIGN_MARKER\n", maxJobOutputRetentionBytes, false, 0, nil)
+	jobtest.SeedRecord(t, foreign, foreignOwner, foreignJobID, "/untrusted/decoy.log", "FOREIGN_MARKER\n", job.MaxOutputRetentionBytes, false, 0, nil)
 	var envelope transcriptview.MarkdownEnvelope
 	readBoundTranscript(t, caller.transcriptSources(), map[string]any{"transcript_ref": "job:" + foreignJobID}, &envelope)
 	if !strings.Contains(envelope.Content, "FOREIGN_MARKER") || envelope.TranscriptRef != "job:"+foreignJobID {

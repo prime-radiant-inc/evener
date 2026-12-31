@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 )
@@ -15,7 +16,7 @@ import (
 // and which the record says holds recordedBytes bytes of it.
 func journalFinishedJob(t *testing.T, jm *jobManager, jobID, path string, recordedBytes int64) {
 	t.Helper()
-	started := frozenTestTime
+	started := agenttest.ClockStart()
 	if err := jm.appendJobEvents([]jobstore.Event{
 		{Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell, OwnerSessionID: jm.sessionID, VisibleToSession: jm.sessionID, StartedAt: &started, OutputPath: path},
 		{Kind: jobstore.EventJobFinished, TS: started, JobID: jobID, Status: jobstore.StatusCompleted, EndedAt: &started, OutputBytes: recordedBytes, TerminalGen: "tg-" + jobID},
@@ -87,7 +88,7 @@ func TestJobListAppliesOffsetAndLimitNewestFirst(t *testing.T) {
 	}{
 		{"job_tied_b", 0}, {"job_tied_a", 0}, {"job_middle", time.Second}, {"job_newest", 2 * time.Second},
 	} {
-		id, started := job.id, frozenTestTime.Add(job.offset)
+		id, started := job.id, agenttest.ClockStart().Add(job.offset)
 		if err := jm.appendJobEvents([]jobstore.Event{
 			{Kind: jobstore.EventJobStarted, TS: started, JobID: id, Type: jobstore.JobShell, OwnerSessionID: jm.sessionID, VisibleToSession: jm.sessionID, StartedAt: &started},
 			{Kind: jobstore.EventJobFinished, TS: started, JobID: id, Status: jobstore.StatusCompleted, EndedAt: &started, TerminalGen: "tg-" + id},

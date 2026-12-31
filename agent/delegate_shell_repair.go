@@ -127,39 +127,39 @@ func stableShellAttentionContent(storePath string, descriptor delegatestore.Desc
 	// and the replay must stay byte-identical to the live path's wording or
 	// the durable append refuses the conflicting body under the same
 	// attention ID and the restore cannot resume.
-	reader := transcriptReaderAbsent
+	reader := delivery.TranscriptReaderAbsent
 	if hasString(descriptor.ToolNameCeiling, "read_transcript") {
-		reader = transcriptReaderDirect
+		reader = delivery.TranscriptReaderDirect
 		if hasString(descriptor.ToolNameCeiling, "run_code") &&
 			strings.EqualFold(strings.TrimSpace(descriptor.Config.ToolMode), ToolModeCodeModeOnly) {
-			reader = transcriptReaderNested
+			reader = delivery.TranscriptReaderNested
 		}
 	}
 	excerpt := stableShellNotificationExcerptWithReadTranscript(storePath, record, reader)
-	return formatJobNotificationBlock(notification, excerpt, reader)
+	return delivery.FormatJobNotificationBlock(notification, excerpt, reader)
 }
 
-func stableShellNotificationExcerptWithReadTranscript(storePath string, record *jobstore.JobRecord, reader transcriptReaderMode) notificationExcerpt {
+func stableShellNotificationExcerptWithReadTranscript(storePath string, record *jobstore.JobRecord, reader delivery.TranscriptReaderMode) delivery.NotificationExcerpt {
 	if record == nil || !record.Status.IsTerminal() {
-		return notificationExcerpt{}
+		return delivery.NotificationExcerpt{}
 	}
 	path := record.OutputPath
 	if path == "" {
 		path = filepath.Join(filepath.Dir(storePath), "jobs", record.JobID+".log")
 	}
 	if record.Type == jobstore.JobShell {
-		parts, err := jobview.ReadClosedExcerpt(path, record, terminalShellInlineMaxBytes, terminalShellHeadBytes, terminalShellTailBytes)
+		parts, err := jobview.ReadClosedExcerpt(path, record, delivery.TerminalShellInlineMaxBytes, delivery.TerminalShellHeadBytes, delivery.TerminalShellTailBytes)
 		if err != nil {
-			return notificationExcerpt{}
+			return delivery.NotificationExcerpt{}
 		}
 		n := delivery.FromRecord(record)
-		return formatShellNotificationExcerpt(parts, notificationTranscriptRef(n), reader)
+		return delivery.FormatShellNotificationExcerpt(parts, delivery.NotificationTranscriptRef(n), reader)
 	}
-	excerpt, err := jobview.ReadClosedOutput(path, record, terminalExcerptBytes, true)
+	excerpt, err := jobview.ReadClosedOutput(path, record, delivery.TerminalExcerptBytes, true)
 	if err != nil || len(excerpt.Content) == 0 {
-		return notificationExcerpt{}
+		return delivery.NotificationExcerpt{}
 	}
-	return formatTruncatedHeadExcerpt(string(excerpt.Content), excerpt.Truncated)
+	return delivery.FormatTruncatedHeadExcerpt(string(excerpt.Content), excerpt.Truncated)
 }
 
 func collectDelegateReconcileEvidence(stateDir string, requirements delegateReconcileRequirements) (delegateReconcileEvidence, error) {

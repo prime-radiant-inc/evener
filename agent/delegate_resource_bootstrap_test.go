@@ -73,7 +73,7 @@ func TestDelegateResourceBootstrap_LegacyDelegateStateIsIgnoredAndStartupProceed
 			rows := []jobstore.Event{{
 				Kind:           jobstore.EventJobStarted,
 				JobID:          "job_legacy_delegate",
-				Type:           jobstore.JobType(delegateResourceType),
+				Type:           jobstore.JobType(jobstore.DelegateResourceType),
 				OwnerSessionID: meta.ID,
 			}}
 			if withWatch {
@@ -157,7 +157,7 @@ func TestDelegateResourceBootstrap_RetiredDelegateOutputIsNotRead(t *testing.T) 
 	appendLegacyBootstrapEvents(t, jobPath, jobstore.Event{
 		Kind:           jobstore.EventJobStarted,
 		JobID:          "job_legacy_delegate",
-		Type:           jobstore.JobType(delegateResourceType),
+		Type:           jobstore.JobType(jobstore.DelegateResourceType),
 		OwnerSessionID: meta.ID,
 		OutputPath:     outputPath,
 	})
@@ -197,7 +197,7 @@ func TestDelegateResourceBootstrap_LegacyWatchFramesAreNotRestored(t *testing.T)
 		}
 	}
 	appendLegacyBootstrapEvents(t, jobPath,
-		jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "job_legacy_delegate", Type: jobstore.JobType(delegateResourceType), OwnerSessionID: meta.ID},
+		jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "job_legacy_delegate", Type: jobstore.JobType(jobstore.DelegateResourceType), OwnerSessionID: meta.ID},
 		jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "job_shell", Type: jobstore.JobShell, OwnerSessionID: meta.ID},
 		frame("delivery_legacy", "job_legacy_delegate"),
 		frame("delivery_shell", "job_shell"),

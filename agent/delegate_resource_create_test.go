@@ -242,7 +242,7 @@ func TestDelegateResourceCreate_RegisteredPostCommitFailureRetainsStableIdentity
 	if result.ChildSessionID != aggregate.Descriptor.ChildSessionID {
 		t.Fatalf("registered child_session_id = %q, durable descriptor = %q", result.ChildSessionID, aggregate.Descriptor.ChildSessionID)
 	}
-	if result.Type != delegateResourceType {
+	if result.Type != jobstore.DelegateResourceType {
 		t.Fatalf("registered type = %q, want delegate", result.Type)
 	}
 	if result.Status != string(delegateLifecycleIdle) || result.Reason != aggregate.LatestOutcome.Reason {
@@ -1704,7 +1704,7 @@ func TestDelegateResourceCreate_RegisteredToolUsesRootController(t *testing.T) {
 		t.Fatalf("registered owner session = %q, want root %q", aggregate.Descriptor.OwnerSessionID, root.ID())
 	}
 	for _, record := range root.jobManager.list(jobview.Filter{IncludeNested: true}) {
-		if string(record.Type) == delegateResourceType {
+		if string(record.Type) == jobstore.DelegateResourceType {
 			t.Fatalf("registered stable create wrote delegate JobRecord %#v", record)
 		}
 	}

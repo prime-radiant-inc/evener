@@ -82,21 +82,29 @@ public struct GitInfo: Codable, Hashable, Sendable {
     public var sha: String
     public var branch: String
     public var originUrl: String
+    /// Repository is the owning hub's normalized repository identity
+    /// (host/path, credentials and .git removed) of the session's git origin,
+    /// sent as that hub computed it so a hub relaying the row never normalizes
+    /// a foreign origin itself. Empty when the origin names no repository.
+    public var repository: String
 
     public init(
         sha: String = "",
         branch: String = "",
-        originUrl: String = ""
+        originUrl: String = "",
+        repository: String = ""
     ) {
         self.sha = sha
         self.branch = branch
         self.originUrl = originUrl
+        self.repository = repository
     }
 
     private enum CodingKeys: String, CodingKey {
         case sha
         case branch
         case originUrl
+        case repository
     }
 
     public init(from decoder: any Decoder) throws {
@@ -108,6 +116,7 @@ public struct GitInfo: Codable, Hashable, Sendable {
         self.sha = try container.decodeIfPresent(String.self, forKey: .sha) ?? ""
         self.branch = try container.decodeIfPresent(String.self, forKey: .branch) ?? ""
         self.originUrl = try container.decodeIfPresent(String.self, forKey: .originUrl) ?? ""
+        self.repository = try container.decodeIfPresent(String.self, forKey: .repository) ?? ""
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -120,6 +129,9 @@ public struct GitInfo: Codable, Hashable, Sendable {
         }
         if !self.originUrl.isEmpty {
             try container.encode(self.originUrl, forKey: .originUrl)
+        }
+        if !self.repository.isEmpty {
+            try container.encode(self.repository, forKey: .repository)
         }
     }
 }

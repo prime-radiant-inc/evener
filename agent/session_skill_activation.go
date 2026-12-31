@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -163,7 +164,7 @@ func (s *Session) admitPreparedSkillSelection(batch *skillstate.Batch) {
 			s.pendingSkillAdmissions = append(s.pendingSkillAdmissions, batch)
 		}
 		s.mu.Unlock()
-		s.emit(warningDataFromError("admitting a prepared skill selection failed", err))
+		s.emit(delivery.WarningDataFromError("admitting a prepared skill selection failed", err))
 	}
 }
 
@@ -230,7 +231,7 @@ func (s *Session) reconcilePendingSkillSelections(ctx context.Context, entries i
 		historyBefore := len(s.history)
 		batch, err := s.prepareSkillActivations(ctx, invocations)
 		if err != nil {
-			s.emit(warningDataFromError("reconciling lost skill selection failed", err))
+			s.emit(delivery.WarningDataFromError("reconciling lost skill selection failed", err))
 			continue
 		}
 		// Admission gates the next request on its own failure (it retains the
@@ -417,7 +418,7 @@ func (s *Session) mintSkillOperationID() (string, error) {
 	id := skillstate.MintOperationID(&s.skillLifecycle)
 	s.mu.Unlock()
 	if err := s.saveMeta(); err != nil {
-		s.emit(warningDataFromError("persisting skill operation identity failed", err))
+		s.emit(delivery.WarningDataFromError("persisting skill operation identity failed", err))
 		return "", err
 	}
 	return id, nil
@@ -483,7 +484,7 @@ func (s *Session) admitSkillActivationBatch(batch *skillstate.Batch) error {
 		s.mu.Lock()
 		skillstate.RollbackObligations(&s.skillLifecycle, added)
 		s.mu.Unlock()
-		s.emit(warningDataFromError("saving skill delivery obligations failed", err))
+		s.emit(delivery.WarningDataFromError("saving skill delivery obligations failed", err))
 		return err
 	}
 	for _, adm := range admissions {

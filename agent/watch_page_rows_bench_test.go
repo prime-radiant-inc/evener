@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 )
 
 // A thread LIST page resolves every row's watches in one call, so that call has
@@ -24,7 +25,7 @@ func BenchmarkLiveWatchRowsForSessions(b *testing.B) {
 		for slot := range benchWatchesPerManager {
 			target := fmt.Sprintf("job_page_%02d_%02d", index, slot)
 			child.jobManager.watches[watchKey{VisibleSessionID: child.ID(), Target: target}] = &watchConfig{
-				watchID: target, sourcePublic: "self", target: target, createdAt: frozenTestTime,
+				watchID: target, sourcePublic: "self", target: target, createdAt: agenttest.ClockStart(),
 			}
 		}
 		child.jobManager.mu.Unlock()

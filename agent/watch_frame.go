@@ -29,8 +29,8 @@ func (jm *jobManager) watchNotificationWithDelivery(cfg *watchConfig, jobID, rea
 	if cfg == nil {
 		return n
 	}
-	// Keep the note raw until withNotificationNote applies the shared body
-	// encoder, so notes and excerpts escape ampersands exactly once.
+	// Keep the note raw until delivery renders the block, so notes and
+	// excerpts escape ampersands exactly once.
 	n.Note = cfg.note
 	// The originating watch rides a display-only field, never WatchID: the
 	// session drops a non-terminal WatchID-bearing entry whose timer key no

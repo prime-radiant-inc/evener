@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -233,7 +234,7 @@ func (s *Session) maybeDiscloseGuidesForToolRound(ctx context.Context, calls []l
 				cancelErr = ctx.Err()
 				return
 			}
-			s.emit(warningDataFromError("auto-disclosing bundled guide skill failed", err))
+			s.emit(delivery.WarningDataFromError("auto-disclosing bundled guide skill failed", err))
 			return
 		}
 		_ = s.admitSkillActivationBatch(batch)

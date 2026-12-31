@@ -1089,6 +1089,16 @@ func TestNavigationManifestValuesAndProjectSummaryBounds(t *testing.T) {
 	if navigationProjectSummaryValid(oversizeWorkingDir) {
 		t.Error("an over-long working directory was accepted")
 	}
+	withRepository := summary
+	withRepository.Repository = "github.com/owner/repo"
+	if !navigationProjectSummaryValid(withRepository) {
+		t.Error("a project summary carrying its repository was refused")
+	}
+	oversizeRepository := withRepository
+	oversizeRepository.Repository = strings.Repeat("r", maxNavigationIdentityBytes+1)
+	if navigationProjectSummaryValid(oversizeRepository) {
+		t.Error("an over-long repository was accepted")
+	}
 	tooManySources := summary
 	tooManySources.Sources = make(hubapi.NavigationArray[string], maxNavigationProjectSources+1)
 	if navigationProjectSummaryValid(tooManySources) {

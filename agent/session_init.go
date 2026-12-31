@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/conversation/branch"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/installid"
 	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/modelavailability"
@@ -1086,7 +1087,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 			// A truncated doc silently drops the tail of the user's standing
 			// instructions from the prompt. Buffer the diagnostic here and let
 			// emitSessionStartEnvelope release it after SESSION_START (#1048).
-			s.pendingInstructionWarnings = append(s.pendingInstructionWarnings, overflow.Warning(sanitizeWarningText))
+			s.pendingInstructionWarnings = append(s.pendingInstructionWarnings, overflow.Warning(delivery.SanitizeWarningText))
 		}
 		warning, renderFailed = s.refreshSystemPromptCache(env)
 		// Nothing was frozen, so the header this session writes carries no prompt

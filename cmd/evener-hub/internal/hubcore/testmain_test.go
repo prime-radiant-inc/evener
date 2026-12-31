@@ -1,11 +1,13 @@
 package hubcore
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtestenv"
+	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/internal/loopbackguard"
 )
 
@@ -18,8 +20,15 @@ var testEnv *hubtestenv.Env
 // in the developer's shell configures nothing here.
 func TestMain(m *testing.M) {
 	testEnv = hubtestenv.Redirect("evener-hub-hubcore-test-env-")
+	removeGit, err := gittest.IsolateProcess()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "hubcore TestMain: %v\n", err)
+		testEnv.Discard()
+		os.Exit(1)
+	}
 	report := loopbackguard.ForTests()
 	code := report(m.Run())
+	removeGit()
 	testEnv.Discard()
 	os.Exit(code)
 }

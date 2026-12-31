@@ -40,8 +40,13 @@ import (
 // reports untouched: it has no wire form, so the builder refuses the request and
 // the catalog's own count stands.
 func toolSchema(t llm.ToolDefinition, strictCaps, anyOfAsOneOf bool) (params map[string]any, toolStrict, omit, untouched bool) {
+	return toolSchemaChecked(t, strictCaps, anyOfAsOneOf, false)
+}
+
+func toolSchemaChecked(t llm.ToolDefinition, strictCaps, anyOfAsOneOf, acyclic bool) (params map[string]any, toolStrict, omit, untouched bool) {
 	optedOut := strictCaps && t.Strict != nil && !*t.Strict
 	params = t.Parameters
+	cyclicChecked, isCyclic := acyclic, false
 	if t.DeclaresNoParameters() {
 		// Preparation put the open empty object here: the validator compiled the
 		// definition against it and the budget priced it, so the wire carries it
@@ -55,6 +60,7 @@ func toolSchema(t llm.ToolDefinition, strictCaps, anyOfAsOneOf bool) (params map
 				"properties":           map[string]any{},
 				"required":             []string{},
 			}
+			cyclicChecked, isCyclic = true, false
 		}
 	} else if params == nil {
 		// A direct call never went through preparation, so its nil is the
@@ -72,15 +78,17 @@ func toolSchema(t llm.ToolDefinition, strictCaps, anyOfAsOneOf bool) (params map
 			"properties":           map[string]any{},
 			"required":             []string{},
 		}
+		cyclicChecked, isCyclic = true, false
 	}
 	rewritten := false
-	cyclicChecked, isCyclic := false, false
 	if anyOfAsOneOf {
 		// The route rejects anyOf in a tool schema whatever strict enforcement
 		// says, so the rewrite runs before the enforcement decision. A converted
 		// schema is a copy that ships, so the caller's catalog count no longer
 		// describes it.
-		cyclicChecked, isCyclic = true, openaichat.CyclicSchema(params)
+		if !cyclicChecked {
+			cyclicChecked, isCyclic = true, openaichat.CyclicSchema(params)
+		}
 		if !isCyclic {
 			if converted, ok := openaichat.AnyOfAsOneOf(params); ok {
 				params, rewritten = converted, true
@@ -95,21 +103,17 @@ func toolSchema(t llm.ToolDefinition, strictCaps, anyOfAsOneOf bool) (params map
 		// walk a cyclic map makes unbounded.
 		return params, false, false, !rewritten
 	}
+	if !cyclicChecked {
+		isCyclic = openaichat.CyclicSchema(params)
+	}
 	if isCyclic {
 		// The builder refuses this request before it emits anything, so nothing
 		// dispatches and the catalog's own count is the only answer that
 		// describes it.
 		return params, false, false, true
 	}
-	if openaichat.StrictExpressible(params) {
+	if openaichat.StrictExpressibleAcyclic(params) {
 		return openaichat.StrictifyJSONSchema(params), true, false, false
-	}
-	if !cyclicChecked && openaichat.CyclicSchema(params) {
-		// The builder refuses this request before it emits anything, so nothing
-		// dispatches and the catalog's own count is the only answer that
-		// describes it. The copy the supply would build cuts the cycle into a
-		// finite schema no request carries.
-		return params, false, false, true
 	}
 	return openaichat.SupplyDerivedTypes(params), false, false, false
 }

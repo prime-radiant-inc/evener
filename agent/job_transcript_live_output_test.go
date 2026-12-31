@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/retainedoutput"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/identifier"
 )
@@ -33,7 +34,7 @@ func newLiveJobTranscriptFixture(t *testing.T) liveJobTranscriptFixture {
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 		t.Fatalf("create job output dir: %v", err)
 	}
-	store, err := jobstore.CreateOutput(logPath, maxJobOutputRetentionBytes)
+	store, err := jobstore.CreateOutput(logPath, job.MaxOutputRetentionBytes)
 	if err != nil {
 		t.Fatalf("create output: %v", err)
 	}
@@ -204,7 +205,7 @@ func startLiveJob(t *testing.T, stateDir string, owner *Session, line string) li
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 		t.Fatalf("create job output dir: %v", err)
 	}
-	store, err := jobstore.CreateOutput(logPath, maxJobOutputRetentionBytes)
+	store, err := jobstore.CreateOutput(logPath, job.MaxOutputRetentionBytes)
 	if err != nil {
 		t.Fatalf("create output: %v", err)
 	}

@@ -340,14 +340,6 @@ function TranscriptColumn({ children }: { children: ReactNode }) {
   return <div className={styles.transcriptContent}>{children}</div>;
 }
 
-// Mounted slots consume the current rows even when the virtual list keeps
-// the same keys. Its ResizeObserver owns any resulting change in height.
-const RowContent = createContext<(index: number) => ReactNode>(() => null);
-
-function TranscriptSlot({ index }: { index: number }) {
-  return useContext(RowContent)(index);
-}
-
 /** The disclosure a row owns, if its height depends on one. */
 function rowDisclosureId(row: TranscriptBodyRow, scope: string): string | undefined {
   switch (row.kind) {
@@ -386,6 +378,34 @@ function rowTurnId(row: TranscriptBodyRow): string | undefined {
     default:
       return row.turn.id;
   }
+}
+
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+
+function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const id of a) {
+    if (!b.has(id)) return false;
+  }
+  return true;
+}
+
+// Covers every field read by exchangeOpenersFor and exchangeClosersFor on a turn.
+function turnExchangeKey(turn: ThreadModel["turns"][number]): string {
+  const parts = [`${turn.status}\0${turn.error != null ? "1" : "0"}`];
+  for (const item of turn.items) {
+    parts.push(`${item.id}\0${item.type}\0${item.status}\0${item.text ? "1" : "0"}`);
+  }
+  return parts.join("\x01");
+}
+
+// Mounted slots consume the current rows even when the virtual list keeps
+// the same keys. Its ResizeObserver owns any resulting change in height.
+const RowContent = createContext<(index: number) => ReactNode>(() => null);
+
+function TranscriptSlot({ index }: { index: number }) {
+  return useContext(RowContent)(index);
 }
 
 // Activity refreshes update entity consumers without rebuilding the list passed
@@ -467,8 +487,56 @@ export function TranscriptBody({
     () => transcriptFullBaselineDisclosureIdsForRows(rows, projection),
     [projection, rows],
   );
-  const openers = useMemo(() => exchangeOpenersFor(hydratedModel.turns), [hydratedModel.turns]);
-  const closers = useMemo(() => exchangeClosersFor(hydratedModel.turns), [hydratedModel.turns]);
+  const exchangeCacheRef = useRef<
+    | {
+        readonly turns: ThreadModel["turns"];
+        readonly tailKey: string;
+        readonly openers: ReadonlySet<string>;
+        readonly closers: ReadonlySet<string>;
+      }
+    | undefined
+  >(undefined);
+  const { openers, closers } = useMemo(() => {
+    const turns = hydratedModel.turns;
+    if (turns.length === 0) {
+      return { openers: EMPTY_STRING_SET, closers: EMPTY_STRING_SET };
+    }
+    const previous = exchangeCacheRef.current;
+    const lastTurn = turns[turns.length - 1];
+    let prefixMatches = previous !== undefined && previous.turns.length === turns.length;
+    if (prefixMatches && previous !== undefined) {
+      for (let i = 0; i < turns.length - 1; i += 1) {
+        if (previous.turns[i] !== turns[i]) {
+          prefixMatches = false;
+          break;
+        }
+      }
+    }
+    if (prefixMatches && previous !== undefined && lastTurn !== undefined) {
+      if (previous.turns[turns.length - 1] === lastTurn) {
+        return { openers: previous.openers, closers: previous.closers };
+      }
+      const nextTailKey = turnExchangeKey(lastTurn);
+      if (nextTailKey === previous.tailKey) {
+        exchangeCacheRef.current = {
+          turns,
+          tailKey: nextTailKey,
+          openers: previous.openers,
+          closers: previous.closers,
+        };
+        return { openers: previous.openers, closers: previous.closers };
+      }
+    }
+    const computedOpeners = exchangeOpenersFor(turns);
+    const computedClosers = exchangeClosersFor(turns);
+    const nextOpeners =
+      previous !== undefined && sameStringSet(previous.openers, computedOpeners) ? previous.openers : computedOpeners;
+    const nextClosers =
+      previous !== undefined && sameStringSet(previous.closers, computedClosers) ? previous.closers : computedClosers;
+    const tailKey = lastTurn !== undefined ? turnExchangeKey(lastTurn) : "";
+    exchangeCacheRef.current = { turns, tailKey, openers: nextOpeners, closers: nextClosers };
+    return { openers: nextOpeners, closers: nextClosers };
+  }, [hydratedModel.turns]);
   const agentLabel = modelLabel(model.modelProvider, model.model);
   // Disclosure membership belongs to the provider's Full baseline. Appending
   // another disclosure does not change how a mounted item renders.
@@ -509,11 +577,6 @@ export function TranscriptBody({
   // estimator's identity and re-seed every cached offscreen row.
   const endInsetIndexRef = useRef(endInsetIndex);
   endInsetIndexRef.current = endInsetIndex;
-  const isEndInsetIndex = (index: number) => index === endInsetIndex;
-  // The trailing row is index rows.length when present: one synthetic row
-  // past every transcript row, keyed by its own stable id so the list's
-  // append-following and measurement treat it like any other row.
-  const isTrailingRowIndex = (index: number) => trailingRow !== undefined && index === rows.length;
 
   // Typography changes invalidate measured heights without resetting the reading position.
   const appearanceKey = usePrefsStore((s) => [s.fontSize, s.phoneDensity, s.transcriptMeasure].join(":"));
@@ -545,6 +608,13 @@ export function TranscriptBody({
   const reportViewport = (layoutChanged: boolean) => {
     const range = listRef?.current?.getVisibleRange();
     const port = listRef?.current?.getScrollElement();
+    let layoutCurrent: boolean | undefined;
+    const isLayoutCurrent = () => {
+      if (layoutCurrent === undefined) {
+        layoutCurrent = listRef?.current?.isLayoutCurrent() === true;
+      }
+      return layoutCurrent;
+    };
     if (onVisiblePosition === undefined) {
       reportedVisibleRangeRef.current = null;
       if (!layoutChanged) return;
@@ -570,7 +640,7 @@ export function TranscriptBody({
       }\0${boundaryKey}\0${!!readingBack}`;
       const reported = reportedVisibleRangeRef.current;
       if (!layoutChanged && reported?.positions === positions) return;
-      if (!listRef?.current?.isLayoutCurrent()) {
+      if (!isLayoutCurrent()) {
         reportedVisibleRangeRef.current = null;
         return;
       }
@@ -600,7 +670,7 @@ export function TranscriptBody({
     if (
       !holdsPlace &&
       followingBottom?.() !== true &&
-      listRef?.current?.isLayoutCurrent() === true &&
+      isLayoutCurrent() &&
       port !== null &&
       port !== undefined &&
       port.scrollTop > 0
@@ -661,7 +731,10 @@ export function TranscriptBody({
     if (disclosureless.length > 0) hydrator.requestItems(disclosureless, "visible");
     if (expanded.length > 0) hydrator.requestItems(expanded, "overscan");
   };
+  const renderToken = {};
+  const layoutRenderTokenRef = useRef<object | null>(null);
   useLayoutEffect(() => {
+    if (layoutRenderTokenRef.current === renderToken) return;
     syncEdges();
     reportViewport(false);
     requestViewportHydration();
@@ -836,7 +909,7 @@ export function TranscriptBody({
   };
 
   const renderSlot = (index: number) => {
-    if (isEndInsetIndex(index)) {
+    if (index === endInsetIndex) {
       return (
         <div
           data-testid="transcript-end-inset"
@@ -846,7 +919,7 @@ export function TranscriptBody({
         />
       );
     }
-    if (isTrailingRowIndex(index) && trailingRow) {
+    if (trailingRow !== undefined && index === rows.length) {
       return (
         <TranscriptRow id={trailingRow.id} turnId={undefined}>
           {trailingRow.content}
@@ -883,6 +956,7 @@ export function TranscriptBody({
     }
   };
   const onLayout = (layout: CommittedVirtualListLayout) => {
+    layoutRenderTokenRef.current = callbacks.current.renderToken;
     recordMeasuredHeights(layout);
     viewRegistration.restoreAfterLayout(layout);
     syncEdges();
@@ -893,9 +967,9 @@ export function TranscriptBody({
   };
   // Child layout effects run first. Make the accepted pane callbacks available
   // before those effects, without making their identity a layout input.
-  const callbacks = useRef({ onChange, onLayout });
+  const callbacks = useRef({ onChange, onLayout, renderToken });
   useInsertionEffect(() => {
-    callbacks.current = { onChange, onLayout };
+    callbacks.current = { onChange, onLayout, renderToken };
     committedKeys.current = keys;
   });
 

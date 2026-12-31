@@ -2473,6 +2473,52 @@ public struct SessionBinding: Codable, Hashable, Sendable {
     }
 }
 
+public struct SessionCallerScope: Codable, Hashable, Sendable {
+    public var repository: String
+    public var directory: String
+    public var host: String
+
+    public init(
+        repository: String = "",
+        directory: String = "",
+        host: String = ""
+    ) {
+        self.repository = repository
+        self.directory = directory
+        self.host = host
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case repository
+        case directory
+        case host
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = SessionCallerScope()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.repository = try container.decodeIfPresent(String.self, forKey: .repository) ?? ""
+        self.directory = try container.decodeIfPresent(String.self, forKey: .directory) ?? ""
+        self.host = try container.decodeIfPresent(String.self, forKey: .host) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        if !self.repository.isEmpty {
+            try container.encode(self.repository, forKey: .repository)
+        }
+        if !self.directory.isEmpty {
+            try container.encode(self.directory, forKey: .directory)
+        }
+        if !self.host.isEmpty {
+            try container.encode(self.host, forKey: .host)
+        }
+    }
+}
+
 public struct SessionControlRequest: Codable, Hashable, Sendable {
     public var action: String
     public var approval: SandboxEscalationResolveParams?
@@ -4126,6 +4172,7 @@ public struct SessionOperationRequest: Codable, Hashable, Sendable {
     public var peers: SessionPeersRequest?
     public var message: SessionMessageRequest?
     public var spawn: SessionSpawnRequest?
+    public var projects: ProjectRosterParams?
 
     public init(
         discover: ThreadListParams? = nil,
@@ -4146,7 +4193,8 @@ public struct SessionOperationRequest: Codable, Hashable, Sendable {
         schedule: ScheduleRequest? = nil,
         peers: SessionPeersRequest? = nil,
         message: SessionMessageRequest? = nil,
-        spawn: SessionSpawnRequest? = nil
+        spawn: SessionSpawnRequest? = nil,
+        projects: ProjectRosterParams? = nil
     ) {
         self.discover = discover
         self.read = read
@@ -4167,6 +4215,7 @@ public struct SessionOperationRequest: Codable, Hashable, Sendable {
         self.peers = peers
         self.message = message
         self.spawn = spawn
+        self.projects = projects
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -4189,6 +4238,7 @@ public struct SessionOperationRequest: Codable, Hashable, Sendable {
         case peers
         case message
         case spawn
+        case projects
     }
 
     public init(from decoder: any Decoder) throws {
@@ -4216,6 +4266,7 @@ public struct SessionOperationRequest: Codable, Hashable, Sendable {
         self.peers = try container.decodeIfPresent(SessionPeersRequest.self, forKey: .peers)
         self.message = try container.decodeIfPresent(SessionMessageRequest.self, forKey: .message)
         self.spawn = try container.decodeIfPresent(SessionSpawnRequest.self, forKey: .spawn)
+        self.projects = try container.decodeIfPresent(ProjectRosterParams.self, forKey: .projects)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -4239,6 +4290,7 @@ public struct SessionOperationRequest: Codable, Hashable, Sendable {
         try container.encodeIfPresent(self.peers, forKey: .peers)
         try container.encodeIfPresent(self.message, forKey: .message)
         try container.encodeIfPresent(self.spawn, forKey: .spawn)
+        try container.encodeIfPresent(self.projects, forKey: .projects)
     }
 }
 
@@ -4262,6 +4314,7 @@ public struct SessionOperationResponse: Codable, Hashable, Sendable {
     public var schedule: ScheduleResponse?
     public var peers: SessionPeersResponse?
     public var message: SessionMessageResponse?
+    public var projects: ProjectRosterResponse?
     public var followUps: [SessionStatusFollowUp]
 
     public init(
@@ -4284,6 +4337,7 @@ public struct SessionOperationResponse: Codable, Hashable, Sendable {
         schedule: ScheduleResponse? = nil,
         peers: SessionPeersResponse? = nil,
         message: SessionMessageResponse? = nil,
+        projects: ProjectRosterResponse? = nil,
         followUps: [SessionStatusFollowUp] = []
     ) {
         self.actor = actor
@@ -4305,6 +4359,7 @@ public struct SessionOperationResponse: Codable, Hashable, Sendable {
         self.schedule = schedule
         self.peers = peers
         self.message = message
+        self.projects = projects
         self.followUps = followUps
     }
 
@@ -4328,6 +4383,7 @@ public struct SessionOperationResponse: Codable, Hashable, Sendable {
         case schedule
         case peers
         case message
+        case projects
         case followUps
     }
 
@@ -4356,6 +4412,7 @@ public struct SessionOperationResponse: Codable, Hashable, Sendable {
         self.schedule = try container.decodeIfPresent(ScheduleResponse.self, forKey: .schedule)
         self.peers = try container.decodeIfPresent(SessionPeersResponse.self, forKey: .peers)
         self.message = try container.decodeIfPresent(SessionMessageResponse.self, forKey: .message)
+        self.projects = try container.decodeIfPresent(ProjectRosterResponse.self, forKey: .projects)
         self.followUps = try container.decodeIfPresent([SessionStatusFollowUp].self, forKey: .followUps) ?? []
     }
 
@@ -4380,6 +4437,7 @@ public struct SessionOperationResponse: Codable, Hashable, Sendable {
         try container.encodeIfPresent(self.schedule, forKey: .schedule)
         try container.encodeIfPresent(self.peers, forKey: .peers)
         try container.encodeIfPresent(self.message, forKey: .message)
+        try container.encodeIfPresent(self.projects, forKey: .projects)
         if !self.followUps.isEmpty {
             try container.encode(self.followUps, forKey: .followUps)
         }
@@ -4432,6 +4490,9 @@ public struct SessionPeer: Codable, Hashable, Sendable {
     public var ref: String
     public var name: String
     public var project: String
+    public var projectKey: String
+    public var repository: String
+    public var instanceId: String
     public var cwd: String
     public var branch: String
     public var status: String
@@ -4442,6 +4503,9 @@ public struct SessionPeer: Codable, Hashable, Sendable {
         ref: String = "",
         name: String = "",
         project: String = "",
+        projectKey: String = "",
+        repository: String = "",
+        instanceId: String = "",
         cwd: String = "",
         branch: String = "",
         status: String = "",
@@ -4451,6 +4515,9 @@ public struct SessionPeer: Codable, Hashable, Sendable {
         self.ref = ref
         self.name = name
         self.project = project
+        self.projectKey = projectKey
+        self.repository = repository
+        self.instanceId = instanceId
         self.cwd = cwd
         self.branch = branch
         self.status = status
@@ -4462,6 +4529,9 @@ public struct SessionPeer: Codable, Hashable, Sendable {
         case ref
         case name
         case project
+        case projectKey
+        case repository
+        case instanceId
         case cwd
         case branch
         case status
@@ -4478,6 +4548,9 @@ public struct SessionPeer: Codable, Hashable, Sendable {
         self.ref = try container.decodeIfPresent(String.self, forKey: .ref) ?? ""
         self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
         self.project = try container.decodeIfPresent(String.self, forKey: .project) ?? ""
+        self.projectKey = try container.decodeIfPresent(String.self, forKey: .projectKey) ?? ""
+        self.repository = try container.decodeIfPresent(String.self, forKey: .repository) ?? ""
+        self.instanceId = try container.decodeIfPresent(String.self, forKey: .instanceId) ?? ""
         self.cwd = try container.decodeIfPresent(String.self, forKey: .cwd) ?? ""
         self.branch = try container.decodeIfPresent(String.self, forKey: .branch) ?? ""
         self.status = try container.decodeIfPresent(String.self, forKey: .status) ?? ""
@@ -4491,6 +4564,15 @@ public struct SessionPeer: Codable, Hashable, Sendable {
         try container.encode(self.name, forKey: .name)
         if !self.project.isEmpty {
             try container.encode(self.project, forKey: .project)
+        }
+        if !self.projectKey.isEmpty {
+            try container.encode(self.projectKey, forKey: .projectKey)
+        }
+        if !self.repository.isEmpty {
+            try container.encode(self.repository, forKey: .repository)
+        }
+        if !self.instanceId.isEmpty {
+            try container.encode(self.instanceId, forKey: .instanceId)
         }
         if !self.cwd.isEmpty {
             try container.encode(self.cwd, forKey: .cwd)
@@ -4601,21 +4683,29 @@ public struct SessionPeersResponse: Codable, Hashable, Sendable {
     public var nextCursor: String
     /// Unreachable names the connected hosts whose sessions are missing.
     public var unreachable: [String]
+    /// Scope names the caller's own project, so the caller can tell which
+    /// listed rows work in that project. It is absent for a hub answering
+    /// another hub, which has no session caller, and for a caller whose
+    /// directory resolves to no project.
+    public var scope: SessionCallerScope?
 
     public init(
         peers: [SessionPeer] = [],
         nextCursor: String = "",
-        unreachable: [String] = []
+        unreachable: [String] = [],
+        scope: SessionCallerScope? = nil
     ) {
         self.peers = peers
         self.nextCursor = nextCursor
         self.unreachable = unreachable
+        self.scope = scope
     }
 
     private enum CodingKeys: String, CodingKey {
         case peers
         case nextCursor
         case unreachable
+        case scope
     }
 
     public init(from decoder: any Decoder) throws {
@@ -4627,6 +4717,7 @@ public struct SessionPeersResponse: Codable, Hashable, Sendable {
         self.peers = try container.decodeIfPresent([SessionPeer].self, forKey: .peers) ?? []
         self.nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor) ?? ""
         self.unreachable = try container.decodeIfPresent([String].self, forKey: .unreachable) ?? []
+        self.scope = try container.decodeIfPresent(SessionCallerScope.self, forKey: .scope)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -4638,6 +4729,7 @@ public struct SessionPeersResponse: Codable, Hashable, Sendable {
         if !self.unreachable.isEmpty {
             try container.encode(self.unreachable, forKey: .unreachable)
         }
+        try container.encodeIfPresent(self.scope, forKey: .scope)
     }
 }
 
@@ -5703,17 +5795,20 @@ public struct SessionToolsInput: Codable, Hashable, Sendable {
 
 public struct SessionToolsPeerParams: Codable, Hashable, Sendable {
     public var hubId: String
+    public var hubName: String
     public var peerKey: String
     public var challenge: String
     public var proof: String
 
     public init(
         hubId: String = "",
+        hubName: String = "",
         peerKey: String = "",
         challenge: String = "",
         proof: String = ""
     ) {
         self.hubId = hubId
+        self.hubName = hubName
         self.peerKey = peerKey
         self.challenge = challenge
         self.proof = proof
@@ -5721,6 +5816,7 @@ public struct SessionToolsPeerParams: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case hubId
+        case hubName
         case peerKey
         case challenge
         case proof
@@ -5733,6 +5829,7 @@ public struct SessionToolsPeerParams: Codable, Hashable, Sendable {
         }
         let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
         self.hubId = try container.decodeIfPresent(String.self, forKey: .hubId) ?? ""
+        self.hubName = try container.decodeIfPresent(String.self, forKey: .hubName) ?? ""
         self.peerKey = try container.decodeIfPresent(String.self, forKey: .peerKey) ?? ""
         self.challenge = try container.decodeIfPresent(String.self, forKey: .challenge) ?? ""
         self.proof = try container.decodeIfPresent(String.self, forKey: .proof) ?? ""
@@ -5741,6 +5838,9 @@ public struct SessionToolsPeerParams: Codable, Hashable, Sendable {
     public func encode(to encoder: any Encoder) throws {
         var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.hubId, forKey: .hubId)
+        if !self.hubName.isEmpty {
+            try container.encode(self.hubName, forKey: .hubName)
+        }
         if !self.peerKey.isEmpty {
             try container.encode(self.peerKey, forKey: .peerKey)
         }

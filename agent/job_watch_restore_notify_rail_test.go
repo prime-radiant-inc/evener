@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
@@ -77,7 +78,7 @@ func TestRestartCancelsNoSendReceiverWatchWithSystemNotification(t *testing.T) {
 		t.Fatalf("restart cancellation message = %q, want exact system notification", callbackWatchesCancelledAtRestartMessage)
 	}
 	stateDir := t.TempDir()
-	original, err := newJobManagerNoSync(stateDir, testOwnerSessionID, func(delivery.JobNotification) {})
+	original, err := newJobManagerNoSync(stateDir, jobtest.OwnerSessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("new job manager: %v", err)
 	}
@@ -97,7 +98,7 @@ func TestRestartCancelsNoSendReceiverWatchWithSystemNotification(t *testing.T) {
 	crashJobManager(t, original)
 
 	var received []delivery.JobNotification
-	restartJobManager(t, stateDir, testOwnerSessionID, func(n delivery.JobNotification) {
+	restartJobManager(t, stateDir, jobtest.OwnerSessionID, func(n delivery.JobNotification) {
 		received = append(received, n)
 	})
 

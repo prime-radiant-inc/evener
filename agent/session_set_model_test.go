@@ -447,39 +447,6 @@ func unrepresentableTargetResolver(ref string) (*provider.Profile, error) {
 	return nil, nil
 }
 
-// TestUnrepresentableContentKinds_ProtocolTable pins the per-protocol policy so
-// the switch preflight and the request builders cannot drift: every protocol
-// whose builder hard-errors or silently drops a kind must be named here.
-func TestUnrepresentableContentKinds_ProtocolTable(t *testing.T) {
-	t.Parallel()
-	doc := llm.ContentDocument
-	aud := llm.ContentAudio
-	both := map[llm.ContentKind]bool{doc: true, aud: true}
-	audioOnly := map[llm.ContentKind]bool{aud: true}
-	cases := []struct {
-		protocol string
-		want     map[llm.ContentKind]bool
-	}{
-		{registry.ProtocolAnthropic, audioOnly},
-		{registry.ProtocolGoogle, both},
-		{registry.ProtocolOpenAIChat, both},
-		{registry.ProtocolOpenAIResponses, audioOnly},
-		{"some-future-protocol", nil},
-	}
-	for _, tc := range cases {
-		got := unrepresentableContentKinds(tc.protocol)
-		if len(got) != len(tc.want) {
-			t.Errorf("unrepresentableContentKinds(%q) = %v, want %v", tc.protocol, got, tc.want)
-			continue
-		}
-		for k, v := range tc.want {
-			if got[k] != v {
-				t.Errorf("unrepresentableContentKinds(%q)[%v] = %v, want %v", tc.protocol, k, got[k], v)
-			}
-		}
-	}
-}
-
 // TestSetModel_DocumentInHistory_RejectedForNewlyClassifiedTargets is the
 // TestSetModel_DocumentInHistory_AcceptedForAnthropicBuilderTargets is the
 // counterpart of the old bricking guard: kimi-anthropic and minimax route
@@ -719,18 +686,6 @@ func TestSetModel_SameTagSwitch_KeepsValidFallbacks(t *testing.T) {
 	}
 }
 
-// TestUnrepresentableHistoryKinds_UnknownProtocol covers the early return
-// when unrepresentableContentKinds returns nil for a protocol with no
-// restricted kinds.
-func TestUnrepresentableHistoryKinds_UnknownProtocol(t *testing.T) {
-	t.Parallel()
-	history := newSetModelHistoryWithContent(llm.ContentDocument)
-	got := unrepresentableHistoryKinds(history, "unknown-protocol")
-	if got != nil {
-		t.Fatalf("expected nil for an unknown protocol, got %v", got)
-	}
-}
-
 // TestValidateModelSwitchMembership_NilClient covers the nil-client/profile
 // guard.
 func TestValidateModelSwitchMembership_NilClient(t *testing.T) {
@@ -783,20 +738,6 @@ func TestValidateModelSwitchMembership_ProfileNil(t *testing.T) {
 	client := &llm.Client{}
 	if err := validateModelSwitchMembership(client, nil, llm.ModelListing{}); err != nil {
 		t.Fatalf("expected nil for nil profile, got %v", err)
-	}
-}
-
-// Helper: create a history with a specific content kind.
-func newSetModelHistoryWithContent(kind llm.ContentKind) []schema.Turn {
-	return []schema.Turn{
-		{
-			Message: llm.Message{
-				Role: llm.RoleUser,
-				Content: []llm.ContentPart{
-					{Kind: kind, Text: "test"},
-				},
-			},
-		},
 	}
 }
 

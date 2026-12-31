@@ -20,6 +20,19 @@ import (
 // state reliably. Production only increments it.
 var durableVisits atomic.Int64
 
+// DisplayLabel identifies a job in a listing: the record's description,
+// falling back to its command, then its task.
+func DisplayLabel(rec *jobstore.JobRecord) string {
+	description := rec.Description
+	if description == "" {
+		description = rec.Command
+	}
+	if description == "" {
+		description = rec.Task
+	}
+	return description
+}
+
 // chunkRecords is how many records one List chunk
 // holds. A page skips whole chunks by their counts and scans within at most
 // one, and extending a list copies the chunk list plus each chunk the delta
@@ -287,16 +300,11 @@ const (
 	Unsupported
 )
 
-// delegateResourceType is the job type a delegate's resource row carries in
-// the journal, the same value the agent writes. Retired delegate rows are
-// ignored state kept in the journal, not unsupported records.
-const delegateResourceType = "delegate"
-
 // classify sorts a record for projection. Retired delegate rows
 // are ignored state kept in the journal, not unsupported records.
 func classify(rec *jobstore.JobRecord) Class {
 	switch {
-	case rec == nil || string(rec.Type) == delegateResourceType:
+	case rec == nil || string(rec.Type) == jobstore.DelegateResourceType:
 		return Ignored
 	case rec.Type == jobstore.JobShell:
 		return Shell

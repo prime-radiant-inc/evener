@@ -91,7 +91,7 @@ func (c *Client) IdentifySessionToolsPeer(ctx context.Context, params SessionToo
 			proof := signer.SignPeerChallenge(response.Challenge, response.HubID, response.PeerKey, req.HubID)
 			var confirmed SessionToolsPeerResponse
 			if err := c.Request(ctx, MethodHubSessionToolsIdentify, SessionToolsPeerParams{
-				HubID: req.HubID, PeerKey: req.PeerKey, Challenge: req.Challenge, Proof: proof,
+				HubID: req.HubID, HubName: req.HubName, PeerKey: req.PeerKey, Challenge: req.Challenge, Proof: proof,
 			}, &confirmed); err != nil {
 				return confirmed, err
 			}

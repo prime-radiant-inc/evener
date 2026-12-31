@@ -30,6 +30,7 @@ import (
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
@@ -3691,7 +3692,7 @@ func TestDelegateAttention_PrelaunchRecoveryDoesNotWaitForUnlaunchedRunner(t *te
 	if err := f.drain(t, 2*time.Second); err != nil {
 		t.Fatalf("prelaunch recovery waited for an unlaunched runner: %v", err)
 	}
-	if !channelClosed(f.stop.done) {
+	if !supervision.ChannelClosed(f.stop.done) {
 		t.Fatal("prelaunch recovery stop did not complete")
 	}
 	f.controller.mu.Lock()
@@ -3718,7 +3719,7 @@ func TestDelegateAttention_PrelaunchStopRetriesStrandedDeliveryAck(t *testing.T)
 	if err := f.drain(t, 2*time.Second); err != nil {
 		t.Fatalf("prelaunch stop waited for the stranded delivery acknowledgment: %v", err)
 	}
-	if !channelClosed(f.stop.done) {
+	if !supervision.ChannelClosed(f.stop.done) {
 		t.Fatal("prelaunch stop did not complete")
 	}
 	c := f.controller
@@ -3832,7 +3833,7 @@ func TestDelegateAttention_PrelaunchStopWaitsForInFlightDelivery(t *testing.T) {
 	if err := f.drainUntilParked(t); !errors.Is(err, context.Canceled) {
 		t.Fatalf("stop with an in-flight delivery = %v, want the drain to keep waiting", err)
 	}
-	if channelClosed(f.stop.done) {
+	if supervision.ChannelClosed(f.stop.done) {
 		t.Fatal("stop completed with an in-flight delivery")
 	}
 	c := f.controller
@@ -3858,7 +3859,7 @@ func TestDelegateAttention_PrelaunchStopLeavesInlineDeliveryToReply(t *testing.T
 	if err := f.drainUntilParked(t); !errors.Is(err, context.Canceled) {
 		t.Fatalf("stop with an inline delivery = %v, want the drain to keep waiting for the tool reply", err)
 	}
-	if channelClosed(f.stop.done) {
+	if supervision.ChannelClosed(f.stop.done) {
 		t.Fatal("stop completed and acknowledged an inline delivery on its own")
 	}
 	c := f.controller
@@ -3894,7 +3895,7 @@ func TestDelegateAttention_PrelaunchStopWaitsForTakenInlineCommit(t *testing.T) 
 	if err := f.drainUntilParked(t); !errors.Is(err, context.Canceled) {
 		t.Fatalf("stop with a taken inline commit = %v, want the drain to keep waiting", err)
 	}
-	if channelClosed(f.stop.done) {
+	if supervision.ChannelClosed(f.stop.done) {
 		t.Fatal("stop completed while its inline commit was still in the tool round")
 	}
 	if _, err := commits[0].commit.Complete(true); err != nil {
@@ -3903,7 +3904,7 @@ func TestDelegateAttention_PrelaunchStopWaitsForTakenInlineCommit(t *testing.T) 
 	if err := f.controller.drainStop(context.Background(), f.controller.stopForResult(f.stop), nil); err != nil {
 		t.Fatalf("stop after the taken inline commit was acknowledged = %v", err)
 	}
-	if !channelClosed(f.stop.done) {
+	if !supervision.ChannelClosed(f.stop.done) {
 		t.Fatal("stop did not complete after the taken inline commit was acknowledged")
 	}
 	if !f.acknowledged(t)[f.deliveries[0].deliveryID] {
@@ -3921,7 +3922,7 @@ func TestDelegateAttention_PrelaunchStopAbandonsInlineReceiptWithLostCommit(t *t
 	if err := f.drain(t, 2*time.Second); err != nil {
 		t.Fatalf("stop with a lost inline commit = %v, want the abandoned receipt to settle the stop", err)
 	}
-	if !channelClosed(f.stop.done) {
+	if !supervision.ChannelClosed(f.stop.done) {
 		t.Fatal("stop did not complete after abandoning the inline receipt")
 	}
 	c := f.controller
@@ -3965,7 +3966,7 @@ func TestDelegateAttention_PrelaunchStopRetriesInlineAcknowledgment(t *testing.T
 	if err := f.drain(t, 2*time.Second); err != nil {
 		t.Fatalf("stop with a retryable inline delivery = %v, want the retried acknowledgment to settle the stop", err)
 	}
-	if !channelClosed(f.stop.done) {
+	if !supervision.ChannelClosed(f.stop.done) {
 		t.Fatal("stop did not complete after retrying the inline acknowledgment")
 	}
 	c := f.controller
@@ -3996,7 +3997,7 @@ func TestDelegateAttention_PrelaunchStopAcknowledgesCallerCommittedInlineDeliver
 	if err := f.drain(t, 2*time.Second); err != nil {
 		t.Fatalf("stop with a caller-committed inline delivery = %v, want the retried acknowledgment to settle the stop", err)
 	}
-	if !channelClosed(f.stop.done) {
+	if !supervision.ChannelClosed(f.stop.done) {
 		t.Fatal("stop did not complete after retrying the caller-committed inline receipt")
 	}
 	c := f.controller
@@ -4042,7 +4043,7 @@ func TestDelegateAttention_PrelaunchStopDropsStaleDeliveryReceipt(t *testing.T) 
 	if err := f.drain(t, 2*time.Second); err != nil {
 		t.Fatalf("prelaunch stop waited for a stale delivery receipt: %v", err)
 	}
-	if !channelClosed(f.stop.done) {
+	if !supervision.ChannelClosed(f.stop.done) {
 		t.Fatal("prelaunch stop did not complete with a stale receipt")
 	}
 	c := f.controller
@@ -4129,7 +4130,7 @@ func TestDelegateAttention_PrelaunchStopRetriesAfterTransientAckFailure(t *testi
 	if drainErr != nil {
 		t.Fatalf("prelaunch stop did not finish after the append recovered: %v", drainErr)
 	}
-	if !channelClosed(f.stop.done) {
+	if !supervision.ChannelClosed(f.stop.done) {
 		t.Fatal("prelaunch stop did not complete after the retry")
 	}
 	acknowledged := f.acknowledged(t)
@@ -4164,7 +4165,7 @@ func TestDelegateAttention_PrelaunchStopReturnsClosedStoreAckError(t *testing.T)
 	if !errors.Is(err, delegatestore.ErrStoreClosed) {
 		t.Fatalf("stop drain error = %v, want the permanent closed-store error", err)
 	}
-	if channelClosed(f.stop.done) {
+	if supervision.ChannelClosed(f.stop.done) {
 		t.Fatal("stop completed despite the permanent acknowledgment failure")
 	}
 	f.requireNoRetryArmed(t)
@@ -4216,7 +4217,7 @@ func TestDelegateAttention_PrelaunchStopSurvivesDeliveryWakeFailure(t *testing.T
 	if err := f.drain(t, 3*time.Second); err != nil {
 		t.Fatalf("prelaunch stop did not survive the delivery wake failure: %v", err)
 	}
-	if !channelClosed(f.stop.done) {
+	if !supervision.ChannelClosed(f.stop.done) {
 		t.Fatal("prelaunch stop did not complete after the wake failure")
 	}
 	acknowledged := f.acknowledged(t)
@@ -4240,7 +4241,7 @@ func TestDelegateAttention_PrelaunchStopExecutesRetryPlans(t *testing.T) {
 	if err := f.drain(t, 3*time.Second); err != nil {
 		t.Fatalf("prelaunch stop waited for the stranded delivery acknowledgment: %v", err)
 	}
-	if !channelClosed(f.stop.done) {
+	if !supervision.ChannelClosed(f.stop.done) {
 		t.Fatal("prelaunch stop did not complete")
 	}
 	acknowledged := f.acknowledged(t)
@@ -4465,7 +4466,7 @@ func TestDelegateAttention_StartDeliveryReplayFailureDoesNotFailCommittedStart(t
 	if err := c.drainStop(ctx, c.stopForResult(stop), root); err != nil {
 		t.Fatalf("stop after the committed start: %v", err)
 	}
-	if !channelClosed(stop.done) {
+	if !supervision.ChannelClosed(stop.done) {
 		t.Fatal("stop after the committed start did not complete")
 	}
 	stored, err := delegatestore.ReadEvents(delegateResourceStorePath(fixture.stateDir, fixture.meta.ID))

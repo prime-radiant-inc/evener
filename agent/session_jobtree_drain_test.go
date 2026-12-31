@@ -77,8 +77,8 @@ func outstandingWorkReasons(s *Session) []string {
 // survives only in the durable ledger, with nothing queued in memory.
 func seedOwnedDurablePending(t *testing.T, jm *jobManager, jobID string, jobType jobstore.JobType) {
 	t.Helper()
-	started := frozenTestTime.Add(-time.Second)
-	ended := frozenTestTime
+	started := agenttest.ClockStart().Add(-time.Second)
+	ended := agenttest.ClockStart()
 	reason := "communicated"
 	if jobType == jobstore.JobShell {
 		reason = "exit_zero"
@@ -516,8 +516,8 @@ func TestRematerializeOwnedDrainJobPendings(t *testing.T) {
 	jm := sess.jobManager
 	seedOwnedDurablePending(t, jm, "shell-owned", jobstore.JobShell)
 
-	started := frozenTestTime.Add(-time.Second)
-	ended := frozenTestTime
+	started := agenttest.ClockStart().Add(-time.Second)
+	ended := agenttest.ClockStart()
 	for _, ev := range []jobstore.Event{
 		{Kind: jobstore.EventJobStarted, TS: started, JobID: "shell-forwarded", Type: jobstore.JobShell, OwnerSessionID: "child-session", VisibleToSession: sess.ID(), StartedAt: &started},
 		{Kind: jobstore.EventJobFinished, TS: ended, JobID: "shell-forwarded", Status: jobstore.StatusCompleted, Reason: "exit_zero", EndedAt: &ended, TerminalGen: "gen-shell-forwarded"},
@@ -941,7 +941,7 @@ func TestDrainDoesNotExcuseFiredReadinessWatch(t *testing.T) {
 		if run == nil || run.output == nil {
 			return false
 		}
-		data, _, _, err := run.output.Tail(maxJobOutputRetentionBytes)
+		data, _, _, err := run.output.Tail(job.MaxOutputRetentionBytes)
 		return err == nil && strings.Contains(string(data), "READY")
 	})
 	watch := sess.reg.ExecuteCall(context.Background(), sess.env, llm.ToolCallData{

@@ -85,13 +85,13 @@ func TestJobNotificationDeliveryRequiresNotificationOrigin(t *testing.T) {
 	humanSteering.SteeringSource = events.SteeringSourceUser
 	parentSteering := kindedSteeringTurn(frame, events.SteeringKindNotification, "")
 	parentSteering.SteeringSource = events.SteeringSourceParent
-	otherCompletion := formatJobNotificationBlock(delivery.JobNotification{
+	otherCompletion := delivery.FormatJobNotificationBlock(delivery.JobNotification{
 		JobID: "job_other", JobType: string(jobstore.JobShell), Status: string(jobstore.StatusCompleted),
-	}, notificationExcerpt{text: frame, complete: true}, transcriptReaderDirect)
+	}, delivery.NotificationExcerpt{Text: frame, Complete: true}, delivery.TranscriptReaderDirect)
 	watchSend := delivery.WatchSendTokenNotification("", jobstore.WatchSendState{
 		Key: jobstore.WatchSendKey{ResolvedWatchedIdentity: jobID},
 	})
-	watchFrame := formatJobNotificationBlock(watchSend, notificationExcerpt{}, transcriptReaderDirect)
+	watchFrame := delivery.FormatJobNotificationBlock(watchSend, delivery.NotificationExcerpt{}, delivery.TranscriptReaderDirect)
 	for _, tc := range []struct {
 		name string
 		turn schema.Turn
@@ -133,9 +133,9 @@ func TestJobNotificationReplayIgnoresWatchMarkersInOutput(t *testing.T) {
 	client := llm.NewClient()
 	client.Register(adapter)
 	sess := newSession(t, withClient(client))
-	frame := formatJobNotificationBlock(delivery.JobNotification{
+	frame := delivery.FormatJobNotificationBlock(delivery.JobNotification{
 		JobID: jobID, JobType: string(jobstore.JobShell), Status: string(jobstore.StatusCompleted),
-	}, notificationExcerpt{text: `event="watch" status="watch"`, complete: true}, transcriptReaderDirect)
+	}, delivery.NotificationExcerpt{Text: `event="watch" status="watch"`, Complete: true}, delivery.TranscriptReaderDirect)
 	turn := kindedSteeringTurn(frame, events.SteeringKindNotification, "")
 	sess.recordTurn(turn, turn)
 	enqueueCompletedJobNotification(t, sess, jobID)

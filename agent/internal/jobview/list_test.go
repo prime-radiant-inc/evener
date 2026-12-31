@@ -21,7 +21,7 @@ import (
 // job (finishes, notifications) so a fold both appends and replaces in place.
 func listTestEvents(rng *rand.Rand, n int) []jobstore.Event {
 	owners := []string{"root", "other", ""}
-	types := []jobstore.JobType{jobstore.JobShell, jobstore.JobShell, jobstore.JobType("unknown"), jobstore.JobType(delegateResourceType)}
+	types := []jobstore.JobType{jobstore.JobShell, jobstore.JobShell, jobstore.JobType("unknown"), jobstore.JobType(jobstore.DelegateResourceType)}
 	started := time.Unix(1_700_000_000, 0).UTC()
 	events := make([]jobstore.Event, 0, n)
 	for i := range n {
@@ -701,5 +701,27 @@ func TestActivityJobListLiveOverlayHasNoDuplicate(t *testing.T) {
 		if rec.JobID == "job_b" && rec.Status != jobstore.StatusRunning {
 			t.Fatalf("base list job_b = %+v, want its own running record", rec)
 		}
+	}
+}
+
+func TestDisplayLabelPrefersDescriptionThenCommandThenTask(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                       string
+		description, command, task string
+		want                       string
+	}{
+		{name: "description", description: "explicit description", command: "shell command", task: "delegate task", want: "explicit description"},
+		{name: "command fallback", command: "shell command", task: "delegate task", want: "shell command"},
+		{name: "task fallback", task: "delegate task", want: "delegate task"},
+		{name: "empty", want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rec := &jobstore.JobRecord{Description: tc.description, Command: tc.command, Task: tc.task}
+			if got := DisplayLabel(rec); got != tc.want {
+				t.Fatalf("DisplayLabel() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

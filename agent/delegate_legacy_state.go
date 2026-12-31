@@ -100,7 +100,7 @@ func firstLegacyDelegateWatch(events []jobstore.Event, delegateJobIDs map[string
 // work.
 func (jm *jobManager) retiredDelegateJobIDs() (map[string]struct{}, error) {
 	records, err := jm.store.LoadJobsWhere(func(record *jobstore.JobRecord) bool {
-		return string(record.Type) == delegateResourceType
+		return string(record.Type) == jobstore.DelegateResourceType
 	})
 	if err != nil {
 		return nil, err

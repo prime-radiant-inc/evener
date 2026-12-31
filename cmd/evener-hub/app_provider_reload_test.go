@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/internal/credentials"
+	"primeradiant.com/evener/internal/testswap"
 	"primeradiant.com/evener/llm/registry"
 )
 
@@ -594,5 +595,72 @@ func TestCopilotDeviceLoginDoesNotEchoItsOwnRecordWrite(t *testing.T) {
 	web.notices.watchRead(context.Background())
 	if got := authUpdatedCount(broadcaster); got != 0 {
 		t.Fatalf("the sweep re-announced the hub's own login: %d broadcasts", got)
+	}
+}
+
+// Not parallel: swaps providerReloadNow.
+func TestProviderFileBacksOffUnchangedFailuresAndRecoversOnEdit(t *testing.T) {
+	now := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+	testswap.Swap(t, &providerReloadNow, func() time.Time { return now })
+
+	dir := t.TempDir()
+	path := writeProvidersToml(t, dir, "[providers.work\n")
+	load := testRegistryLoader(dir, path, nil, map[string]string{})
+	var loads int
+	reg := hubcore.NewProviderRegistry(func(extra ...registry.Option) (*registry.Registry, *credentials.Store, error) {
+		loads++
+		return load(extra...)
+	})
+	if err := reg.Reload(); err == nil {
+		t.Fatal("invalid startup unexpectedly loaded")
+	}
+	ctl := &hubInstancesController{reg: reg, providersConfigPath: path}
+
+	// Initial observation sees fileChanged == true and reloads once.
+	before := loads
+	ctl.refreshProviderFile()
+	if got := loads - before; got != 1 {
+		t.Fatalf("initial observation ran %d reloads, want 1", got)
+	}
+
+	// First unchanged tick retries once and starts the 30s backoff.
+	before = loads
+	ctl.refreshProviderFile()
+	if got := loads - before; got != 1 {
+		t.Fatalf("first unchanged retry ran %d reloads, want 1", got)
+	}
+
+	// Repeated ticks before 30s skip Reload entirely.
+	now = now.Add(29 * time.Second)
+	before = loads
+	if ctl.refreshProviderFile() {
+		t.Fatal("backed-off unchanged tick announced a change")
+	}
+	if got := loads - before; got != 0 {
+		t.Fatalf("backed-off tick ran %d reloads, want 0", got)
+	}
+
+	// At 30s, retries once and extends backoff to 60s.
+	now = now.Add(time.Second)
+	before = loads
+	ctl.refreshProviderFile()
+	if got := loads - before; got != 1 {
+		t.Fatalf("tick at initial backoff ran %d reloads, want 1", got)
+	}
+	now = now.Add(59 * time.Second)
+	before = loads
+	ctl.refreshProviderFile()
+	if got := loads - before; got != 0 {
+		t.Fatalf("tick inside doubled backoff ran %d reloads, want 0", got)
+	}
+
+	// Editing providers.toml bypasses backoff immediately and clears it.
+	writeProvidersToml(t, dir, "[providers.work]\nbase = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\napi_key = \"fixture\"\n")
+	before = loads
+	if !ctl.refreshProviderFile() || reg.WritesRefused() {
+		t.Fatal("valid edit during backoff failed to recover immediately")
+	}
+	if got := loads - before; got != 1 {
+		t.Fatalf("valid edit ran %d reloads, want 1", got)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/internal/skillstate"
@@ -308,7 +309,7 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 		if err != nil {
 			s.attentionMu.Unlock()
 			if errors.Is(err, errPendingAskSourceMissing) {
-				s.emit(bareWarningDataFromError("preserve pending ask during compaction", err))
+				s.emit(delivery.BareWarningDataFromError("preserve pending ask during compaction", err))
 			}
 			return false, err
 		}
@@ -937,12 +938,12 @@ func (s *Session) steerCompactionTranscriptReminderForFold(publishedRevision int
 	// so its recipe words the bridge call instead of a plain call the
 	// direct interface rejects.
 	reader := s.transcriptReader()
-	if reader == transcriptReaderAbsent {
+	if reader == delivery.TranscriptReaderAbsent {
 		return
 	}
 	ref := bucketref.RefFor("", s.id)
 	recipe := "<SYSTEM-REMINDER>If you need the exact transcript of this session before compaction, use the transcript tool instead of reading raw transcript files directly. Default read: read_transcript({\"transcript_ref\": \"" + ref + "\", \"format\": \"markdown\"}). For long sessions, first get a turn map with read_transcript({\"transcript_ref\": \"" + ref + "\", \"format\": \"outline\"}), then read a focused range with read_transcript({\"transcript_ref\": \"" + ref + "\", \"range\": \"A-B\"}).</SYSTEM-REMINDER>"
-	if reader == transcriptReaderNested {
+	if reader == delivery.TranscriptReaderNested {
 		recipe = "<SYSTEM-REMINDER>If you need the exact transcript of this session before compaction, use the transcript reader inside run_code instead of reading raw transcript files directly. Default read: tools.read_transcript({\"transcript_ref\": \"" + ref + "\", \"format\": \"markdown\"}). For long sessions, first get a turn map with tools.read_transcript({\"transcript_ref\": \"" + ref + "\", \"format\": \"outline\"}), then read a focused range with tools.read_transcript({\"transcript_ref\": \"" + ref + "\", \"range\": \"A-B\"}).</SYSTEM-REMINDER>"
 	}
 	if err := s.steerKindForFold(recipe, events.SteeringKindTranscriptPointer, publishedRevision); err != nil {

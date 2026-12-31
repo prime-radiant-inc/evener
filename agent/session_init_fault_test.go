@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -42,7 +43,7 @@ func restoreWithInitFaultState(t *testing.T, stateDir string, deferSideEffects b
 	client := llm.NewClient()
 	client.Register(&fakeAdapter{name: "openai"})
 	meta := schema.SessionMeta{
-		ID:        testOwnerSessionID,
+		ID:        jobtest.OwnerSessionID,
 		ProfileID: "openai",
 		Model:     "gpt-5.2",
 		Config:    (SessionConfig{MaxSubagentDepth: 1}).toSnapshot(),
@@ -138,7 +139,7 @@ func TestRunDeferredRestoreSideEffects_NothingToSettleIsNoError(t *testing.T) {
 func TestRunDeferredRestoreSideEffects_PublishesRestoredWatchesBeforeReconcileError(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	original, err := newJobManagerNoSync(stateDir, testOwnerSessionID, nil)
+	original, err := newJobManagerNoSync(stateDir, jobtest.OwnerSessionID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,8 +174,8 @@ func TestRunDeferredRestoreSideEffects_PublishesRestoredWatchesBeforeReconcileEr
 	if err := sess.runDeferredRestoreSideEffects(); !errors.Is(err, injected) {
 		t.Fatalf("deferred side effects = %v, want the injected fault", err)
 	}
-	if len(atReconcile) != 1 || atReconcile[0] != testOwnerSessionID {
-		t.Fatalf("watch invalidations at reconcile = %v, want one for %s published before the fault", atReconcile, testOwnerSessionID)
+	if len(atReconcile) != 1 || atReconcile[0] != jobtest.OwnerSessionID {
+		t.Fatalf("watch invalidations at reconcile = %v, want one for %s published before the fault", atReconcile, jobtest.OwnerSessionID)
 	}
 	if remaining := drainSessionWatchInvalidations(sess); len(remaining) != 0 {
 		t.Fatalf("watch invalidations after the reconcile fault = %+v, want none beyond the publication at reconcile", remaining)

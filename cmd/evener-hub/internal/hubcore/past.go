@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -503,6 +504,7 @@ func (i *PastIndex) scanAll() ([]PastEntry, map[string]PastEntry, map[pastMetaKe
 			continue
 		}
 		indexed := make(map[string]bool, len(files))
+		var decodeErrs map[string]error
 		for _, file := range files {
 			// Ineligible entries are reported to reportUnlistedMetas through
 			// the same listing, so the scan never decodes one. Eligibility
@@ -523,8 +525,12 @@ func (i *PastIndex) scanAll() ([]PastEntry, map[string]PastEntry, map[pastMetaKe
 			// Decode one listed meta at a time: the scan holds rows, never a
 			// project's decoded batch, so peak memory stays bounded by the
 			// resident index.
-			entry, identity, prompt, decoded := i.decodeListedMeta(project, file.ID, file.Info)
-			if !decoded {
+			entry, identity, prompt, decodeErr := i.decodeListedMeta(project, file.ID, file.Info)
+			if decodeErr != nil {
+				if decodeErrs == nil {
+					decodeErrs = make(map[string]error)
+				}
+				decodeErrs[file.ID] = decodeErr
 				continue
 			}
 			byID[file.ID] = entry
@@ -534,7 +540,7 @@ func (i *PastIndex) scanAll() ([]PastEntry, map[string]PastEntry, map[pastMetaKe
 				identities[key] = pastMetaIdentity{entry: entry, info: identity}
 			}
 		}
-		if reportUnlistedMetas(project, files, indexed, skipped) {
+		if reportUnlistedMetas(project, files, indexed, decodeErrs, skipped) {
 			covered = false
 		}
 	}
@@ -568,23 +574,22 @@ func (i *PastIndex) cachedMetaIdentity(key pastMetaKey, listed os.FileInfo) (Pas
 }
 
 // decodeListedMeta reads one listed meta through the normal decode path and
-// returns the identity to record for it. decoded is false when the read or
-// decode failed. identity is nil when the
-// file moved across the read (the post-read stat no longer matches the
-// listing): the entry still serves this rebuild, but it is not memoized, so
-// the next rebuild re-reads it instead of pinning bytes that did not hold
-// still.
-func (i *PastIndex) decodeListedMeta(project, id string, listed os.FileInfo) (entry PastEntry, identity os.FileInfo, prompt string, decoded bool) {
+// returns the identity to record for it. err is non-nil when the read or
+// decode failed. identity is nil when the file moved across the read (the
+// post-read stat no longer matches the listing): the entry still serves this
+// rebuild, but it is not memoized, so the next rebuild re-reads it instead of
+// pinning bytes that did not hold still.
+func (i *PastIndex) decodeListedMeta(project, id string, listed os.FileInfo) (entry PastEntry, identity os.FileInfo, prompt string, err error) {
 	meta, err := loadSessionMetaForRebuild(project, id)
 	if err != nil {
-		return PastEntry{}, nil, "", false
+		return PastEntry{}, nil, "", err
 	}
 	entry = NewPastEntryFromMeta(meta, project)
 	after, err := statSessionMeta(i.fs, project, id)
 	if err != nil || !sameStat(listed, after) {
-		return entry, nil, meta.OriginalPrompt, true
+		return entry, nil, meta.OriginalPrompt, nil //nolint:nilerr // decoded entry remains valid; nil identity skips memoizing it
 	}
-	return entry, after, meta.OriginalPrompt, true
+	return entry, after, meta.OriginalPrompt, nil
 }
 
 // statSessionMeta stats a meta path with the listing's Lstat semantics, so a
@@ -641,6 +646,26 @@ func sessionMetaPath(project, id string) string {
 	return schema.SessionMetaPath(project, id)
 }
 
+// isDeterministicMetaError reports decode errors that cannot clear while the
+// meta file's SessionTreeStamp identity is unchanged: malformed JSON.
+// Symlink refusals on eligible regular files stay retryable because replacing
+// a symlinked sessions directory with its target preserves every meta file's
+// stamp identity; symlinked meta files rejected by listing (!file.Eligible)
+// remain covered through the stamp. OS read errors and unknown injected errors
+// also stay retryable.
+func isDeterministicMetaError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if _, ok := errors.AsType[*json.SyntaxError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
+		return true
+	}
+	return false
+}
+
 // reportUnlistedMetas records every entry in a project's meta listing that
 // this Rebuild did not index — an id that fails validation, a meta that is not
 // a regular file, or a file it could not decode.
@@ -652,13 +677,15 @@ func sessionMetaPath(project, id string) string {
 // already refused to hand it. Re-deriving the difference here is what puts the
 // seeded path and its rejection in front of whoever seeded it.
 //
-// It reports whether it refused anything. A refusal is a session the index now
-// lacks, so RebuildCoveredTree must count it against coverage: the lister read
-// the directory the stamp also read and still could not produce the meta, which
-// is precisely a failure the digest does not record.
-func reportUnlistedMetas(project string, files []schema.SessionMetaFile, indexed map[string]bool, skipped map[string]string) bool {
+// It reports whether any refusal was non-deterministic (for example a transient
+// I/O failure reading an eligible regular file). Invalid ids, non-regular
+// entries (symlinks, FIFOs, sockets), and deterministically invalid meta files
+// are folded into SessionTreeStamp by name, mode, size, mtime, inode, and
+// ctime, so keeping covered true stops an unchanged tree from forcing a full
+// rebuild every tick while any fix or replacement moves the digest and re-scans.
+func reportUnlistedMetas(project string, files []schema.SessionMetaFile, indexed map[string]bool, decodeErrs map[string]error, skipped map[string]string) bool {
 	sessionsDir := schema.SessionsDir(project)
-	dropped := false
+	transient := false
 	for _, file := range files {
 		if file.Eligible && indexed[file.ID] {
 			continue
@@ -668,11 +695,12 @@ func reportUnlistedMetas(project string, files []schema.SessionMetaFile, indexed
 			if err := identifier.ValidateSessionID(file.ID); err != nil {
 				reason = badSessionID(err)
 			}
+		} else if !isDeterministicMetaError(decodeErrs[file.ID]) {
+			transient = true
 		}
 		skipped[filepath.Join(sessionsDir, file.Info.Name())] = reason
-		dropped = true
 	}
-	return dropped
+	return transient
 }
 
 // reportSkips names the entries this Rebuild refused to index that the previous

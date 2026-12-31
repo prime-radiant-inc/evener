@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/model/vision"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/singlecall"
@@ -361,7 +362,7 @@ func (s *Session) describeImageCallFor(ctx context.Context, r tool.ExecResult, f
 			if outcome == visionSideChannelProviderFailure {
 				providerCause = visionFailureCause(err)
 			}
-			s.emit(bareWarningDataFromError("vision side-channel unavailable", err))
+			s.emit(delivery.BareWarningDataFromError("vision side-channel unavailable", err))
 			return visionSideChannelResult{elapsed: elapsed, outcome: outcome, failureCause: providerCause}
 		}
 		return visionSideChannelResult{elapsed: elapsed, outcome: outcome}

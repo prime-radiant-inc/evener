@@ -123,6 +123,28 @@ func TestAppThreadTreeEntries_CopiesManagerRole(t *testing.T) {
 	}
 }
 
+// TestAppThreadTreeEntries_CopiesGitRepository pins the repository identity a
+// remote row's saved meta carries: the owning hub's normalized value from the
+// row, copied as given, so the tree never derives one from the row's origin
+// URL (which the owner's sanitizer may have left empty).
+func TestAppThreadTreeEntries_CopiesGitRepository(t *testing.T) {
+	thread := appwire.Thread{
+		Source:    "remote",
+		ID:        "repository-thread-1",
+		SessionID: "repository-session-1",
+		Evener:    appwire.EvenerThread{Ref: "remote:repository-thread-1"},
+		GitInfo:   &appwire.GitInfo{Repository: "gitbox/~/repos/tool"},
+	}
+	meta, _, ok := appThreadTreeEntries(thread)
+	if !ok {
+		t.Fatal("appThreadTreeEntries returned ok=false for a thread with a valid ref")
+	}
+	if meta.EnvInfo.GitRepository != "gitbox/~/repos/tool" || meta.EnvInfo.GitOriginURL != "" {
+		t.Fatalf("tree meta git = repository %q origin %q, want the row's repository and no origin",
+			meta.EnvInfo.GitRepository, meta.EnvInfo.GitOriginURL)
+	}
+}
+
 func TestAppThreadTreeEntriesPreserveRemoteLineageAndKind(t *testing.T) {
 	meta, _, ok := appThreadTreeEntries(appwire.Thread{
 		ID:     "child",

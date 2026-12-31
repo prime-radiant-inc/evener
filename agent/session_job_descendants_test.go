@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 )
@@ -54,7 +55,7 @@ func TestWalkDescendantJobsOrdersAndPagesAcrossTheTree(t *testing.T) {
 	root := newSession(t)
 	child := newSession(t)
 	adoptDescendant(root, child)
-	t0 := frozenTestTime
+	t0 := agenttest.ClockStart()
 	journalJob(t, root.jobManager, "root_old", root.ID(), "", t0)
 	journalJob(t, root.jobManager, "root_new", root.ID(), "", t0.Add(time.Second))
 	journalJob(t, child.jobManager, "child_newest", child.ID(), "", t0.Add(2*time.Second))
@@ -90,8 +91,8 @@ func TestWalkDescendantJobsPrefersTheOwnersRecordOverForwardedCopy(t *testing.T)
 	root := newSession(t)
 	child := newSession(t)
 	adoptDescendant(root, child)
-	journalJob(t, root.jobManager, "shared", child.ID(), "parent_job", frozenTestTime)
-	journalJob(t, child.jobManager, "shared", child.ID(), "parent_job", frozenTestTime)
+	journalJob(t, root.jobManager, "shared", child.ID(), "parent_job", agenttest.ClockStart())
+	journalJob(t, child.jobManager, "shared", child.ID(), "parent_job", agenttest.ClockStart())
 
 	jobs, total, err := root.walkDescendantJobs(jobview.Filter{})
 	if err != nil || total != 1 || len(jobs) != 1 || jobs[0].Depth != 1 || jobs[0].OwnerSessionID != child.ID() {
@@ -109,7 +110,7 @@ func TestWalkDescendantJobsKeepsOneRowForAJobForwardedThroughSeveralLevels(t *te
 	adoptDescendant(root, child)
 	adoptDescendant(child, grandchild)
 	for _, jm := range []*jobManager{root.jobManager, child.jobManager, grandchild.jobManager} {
-		journalJob(t, jm, "deep", grandchild.ID(), "delegate_job", frozenTestTime)
+		journalJob(t, jm, "deep", grandchild.ID(), "delegate_job", agenttest.ClockStart())
 	}
 
 	jobs, total, err := root.walkDescendantJobs(jobview.Filter{})
@@ -133,17 +134,17 @@ func TestWalkDescendantJobsRefusesASessionWithoutAJobManager(t *testing.T) {
 func TestWalkDescendantJobsSurfacesOwnStoreFaultAndSkipsUnreadableDescendants(t *testing.T) {
 	t.Parallel()
 	root := newSession(t)
-	journalJob(t, root.jobManager, "root_job", root.ID(), "", frozenTestTime)
+	journalJob(t, root.jobManager, "root_job", root.ID(), "", agenttest.ClockStart())
 
 	unreadable := newSession(t)
 	adoptDescendant(root, unreadable)
-	journalJob(t, unreadable.jobManager, "unreadable_job", unreadable.ID(), "", frozenTestTime)
+	journalJob(t, unreadable.jobManager, "unreadable_job", unreadable.ID(), "", agenttest.ClockStart())
 	if err := unreadable.jobManager.store.Close(); err != nil {
 		t.Fatal(err)
 	}
 	closed := newSession(t)
 	root.subagents.track(&subagent{id: closed.ID(), sess: closed, closed: true})
-	journalJob(t, closed.jobManager, "closed_job", closed.ID(), "", frozenTestTime)
+	journalJob(t, closed.jobManager, "closed_job", closed.ID(), "", agenttest.ClockStart())
 	root.subagents.track(&subagent{id: "bare", sess: &Session{}})
 	t.Cleanup(func() {
 		// A session with no runtime cannot be torn down with the tree.
@@ -151,7 +152,7 @@ func TestWalkDescendantJobsSurfacesOwnStoreFaultAndSkipsUnreadableDescendants(t 
 		root.subagents.children.Remove("bare")
 		root.subagents.mu.Unlock()
 	})
-	journalJob(t, root.jobManager, "dead_descendant_copy", "gone_session", "parent_job", frozenTestTime.Add(-time.Second))
+	journalJob(t, root.jobManager, "dead_descendant_copy", "gone_session", "parent_job", agenttest.ClockStart().Add(-time.Second))
 
 	jobs, total, err := root.walkDescendantJobs(jobview.Filter{})
 	if err != nil || total != 2 || !slices.Equal(listedJobIDs(jobs), []string{"root_job", "dead_descendant_copy"}) {
@@ -175,8 +176,8 @@ func TestResolveDescendantJobOwnerFindsTheOwnerAtAnyDepth(t *testing.T) {
 	grandchild := newSession(t)
 	adoptDescendant(root, child)
 	adoptDescendant(child, grandchild)
-	journalJob(t, child.jobManager, "deep", grandchild.ID(), "delegate_job", frozenTestTime)
-	journalJob(t, grandchild.jobManager, "deep", grandchild.ID(), "delegate_job", frozenTestTime)
+	journalJob(t, child.jobManager, "deep", grandchild.ID(), "delegate_job", agenttest.ClockStart())
+	journalJob(t, grandchild.jobManager, "deep", grandchild.ID(), "delegate_job", agenttest.ClockStart())
 
 	jm, owner, parent, rec, ok := root.resolveDescendantJobOwner("deep")
 	if !ok || jm != grandchild.jobManager || owner != grandchild || parent != child || rec == nil || rec.OwnerSessionID != grandchild.ID() {
@@ -188,8 +189,8 @@ func TestResolveDescendantJobOwnerFindsTheOwnerAtAnyDepth(t *testing.T) {
 
 	greatGrandchild := newSession(t)
 	adoptDescendant(grandchild, greatGrandchild)
-	journalJob(t, grandchild.jobManager, "deeper", greatGrandchild.ID(), "delegate_job", frozenTestTime)
-	journalJob(t, greatGrandchild.jobManager, "deeper", greatGrandchild.ID(), "delegate_job", frozenTestTime)
+	journalJob(t, grandchild.jobManager, "deeper", greatGrandchild.ID(), "delegate_job", agenttest.ClockStart())
+	journalJob(t, greatGrandchild.jobManager, "deeper", greatGrandchild.ID(), "delegate_job", agenttest.ClockStart())
 	jm, owner, parent, _, ok = root.resolveDescendantJobOwner("deeper")
 	if !ok || jm != greatGrandchild.jobManager || owner != greatGrandchild || parent != grandchild {
 		t.Fatalf("resolve three levels down = (%p, %p, %p, %v), want the great-grandchild as owner under the grandchild", jm, owner, parent, ok)
@@ -205,8 +206,8 @@ func TestStopNestedOrLocalRefusesNonDirectDescendantJob(t *testing.T) {
 	grandchild := newSession(t)
 	adoptDescendant(root, child)
 	adoptDescendant(child, grandchild)
-	journalJob(t, child.jobManager, "deep", grandchild.ID(), "delegate_job", frozenTestTime)
-	journalJob(t, grandchild.jobManager, "deep", grandchild.ID(), "delegate_job", frozenTestTime)
+	journalJob(t, child.jobManager, "deep", grandchild.ID(), "delegate_job", agenttest.ClockStart())
+	journalJob(t, grandchild.jobManager, "deep", grandchild.ID(), "delegate_job", agenttest.ClockStart())
 	signals := runLiveJob(grandchild.jobManager, "deep", "delegate_job")
 
 	if rec, err := root.stopNestedOrLocal("deep"); err == nil {
@@ -233,12 +234,12 @@ func TestStopNestedOrLocalRefusesNonDirectDescendantJob(t *testing.T) {
 func TestStopNestedOrLocalWithOwnerRuntimeGone(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
-	journalJob(t, s.jobManager, "finished_elsewhere", "gone_session", "parent_job", frozenTestTime)
-	ended := frozenTestTime
+	journalJob(t, s.jobManager, "finished_elsewhere", "gone_session", "parent_job", agenttest.ClockStart())
+	ended := agenttest.ClockStart()
 	if err := s.jobManager.store.Append(jobstore.Event{Kind: jobstore.EventJobFinished, TS: ended, JobID: "finished_elsewhere", Status: jobstore.StatusCompleted, EndedAt: &ended, TerminalGen: "tg"}); err != nil {
 		t.Fatal(err)
 	}
-	journalJob(t, s.jobManager, "running_elsewhere", "gone_session", "parent_job", frozenTestTime)
+	journalJob(t, s.jobManager, "running_elsewhere", "gone_session", "parent_job", agenttest.ClockStart())
 
 	rec, err := s.stopNestedOrLocal("finished_elsewhere")
 	if err != nil || rec.Status != jobstore.StatusCompleted {
@@ -258,7 +259,7 @@ func TestStopChildrenStopsReachableChildrenAndReportsTheRest(t *testing.T) {
 	child := newSession(t)
 	adoptDescendant(root, child)
 	const parent = "parent_shell"
-	at := frozenTestTime
+	at := agenttest.ClockStart()
 
 	journalJob(t, root.jobManager, "reachable", child.ID(), parent, at)
 	journalJob(t, child.jobManager, "reachable", child.ID(), parent, at)
@@ -293,6 +294,64 @@ func TestStopChildrenStopsReachableChildrenAndReportsTheRest(t *testing.T) {
 	}
 }
 
+// Stopping a parent's children with none recorded reports an empty result.
+// With two live local children of the parent, both are cancelled and signalled,
+// and the exact result records carry the parent's reason and job id.
+func TestCovStopChildren(t *testing.T) {
+	t.Parallel()
+	s := newSession(t)
+
+	stopped, err := s.stopChildren("parent_nonexistent")
+	if err != nil {
+		t.Fatalf("stopChildren with no children: %v", err)
+	}
+	if stopped != nil {
+		t.Fatalf("no children should yield nil, got %+v", stopped)
+	}
+
+	const parent = "parent_job_1"
+	at := agenttest.ClockStart()
+	journalJob(t, s.jobManager, "child_1", s.ID(), parent, at)
+	child1Signals := runLiveJob(s.jobManager, "child_1", parent)
+	journalJob(t, s.jobManager, "child_2", s.ID(), parent, at)
+	child2Signals := runLiveJob(s.jobManager, "child_2", parent)
+
+	stopped, err = s.stopChildren(parent)
+	if err != nil {
+		t.Fatalf("stopChildren: %v", err)
+	}
+	if len(stopped) != 2 {
+		t.Fatalf("want 2 stopped, got %d", len(stopped))
+	}
+	stoppedByID := make(map[string]*jobstore.JobRecord, len(stopped))
+	for _, rec := range stopped {
+		stoppedByID[rec.JobID] = rec
+	}
+	for _, id := range []string{"child_1", "child_2"} {
+		got := stoppedByID[id]
+		if got == nil || got.Status != jobstore.StatusCancelled || got.Reason != "stopped_by_parent" || got.ParentJobID != parent {
+			t.Fatalf("stopped child %s = %+v, want parent-cancelled child of %s", id, got, parent)
+		}
+	}
+	if *child1Signals != 1 || *child2Signals != 1 {
+		t.Fatalf("signals child_1=%d child_2=%d, want 1 each", *child1Signals, *child2Signals)
+	}
+}
+
+// Stopping a parent's children with no job manager reports an error and no
+// stopped records.
+func TestCovStopChildren_NoJobManager(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	stopped, err := s.stopChildren("parent_1")
+	if err == nil {
+		t.Fatal("nil job manager should return error")
+	}
+	if stopped != nil {
+		t.Fatal("nil job manager should return nil stopped")
+	}
+}
+
 // A job record in the caller's journal routes to a child's job manager only
 // when that child is live, still owns the job, and (for a delegate's job) is
 // that delegate; every other case falls back to the record alone.
@@ -307,7 +366,7 @@ func TestOwnerJobManagerForRoutesOnlyToTheLiveOwningChild(t *testing.T) {
 	storeClosed := newSession(t)
 	adoptDescendant(root, storeClosed)
 
-	at := frozenTestTime
+	at := agenttest.ClockStart()
 	journal := func(jobID, owner, parentJob, parentDelegate string) {
 		t.Helper()
 		if err := root.jobManager.store.Append(jobstore.Event{
@@ -389,7 +448,7 @@ func TestStopNestedOrLocalRefusesDirectChildJobMissingFromCallerJournal(t *testi
 	root := newSession(t)
 	child := newSession(t)
 	adoptDescendant(root, child)
-	journalJob(t, child.jobManager, "child_only", child.ID(), "delegate_job", frozenTestTime)
+	journalJob(t, child.jobManager, "child_only", child.ID(), "delegate_job", agenttest.ClockStart())
 	signals := runLiveJob(child.jobManager, "child_only", "delegate_job")
 
 	if rec, err := root.stopNestedOrLocal("child_only"); err == nil {
@@ -429,8 +488,8 @@ func TestWalkDescendantJobsShowsAGoneOwnersJobOnceAtTheShallowestCopy(t *testing
 	root := newSession(t)
 	child := newSession(t)
 	adoptDescendant(root, child)
-	journalJob(t, root.jobManager, "orphan", "gone_session", "delegate_job", frozenTestTime)
-	journalJob(t, child.jobManager, "orphan", "gone_session", "delegate_job", frozenTestTime)
+	journalJob(t, root.jobManager, "orphan", "gone_session", "delegate_job", agenttest.ClockStart())
+	journalJob(t, child.jobManager, "orphan", "gone_session", "delegate_job", agenttest.ClockStart())
 
 	jobs, total, err := root.walkDescendantJobs(jobview.Filter{})
 	if err != nil || total != 1 || len(jobs) != 1 || jobs[0].Depth != 0 {
@@ -453,7 +512,7 @@ func TestStopNestedOrLocalRefusesForwardedCopyOfDeeperJob(t *testing.T) {
 			adoptDescendant(child, grandchild)
 			child.owningDelegateID = delegateID
 			for _, jm := range []*jobManager{root.jobManager, child.jobManager, grandchild.jobManager} {
-				journalJob(t, jm, "deep", grandchild.ID(), "delegate_job", frozenTestTime)
+				journalJob(t, jm, "deep", grandchild.ID(), "delegate_job", agenttest.ClockStart())
 			}
 			signals := runLiveJob(grandchild.jobManager, "deep", "delegate_job")
 

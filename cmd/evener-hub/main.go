@@ -351,15 +351,16 @@ func runMain(args []string, stderr io.Writer, deps mainDeps) error {
 	// Detached restoring children belong to the hub, not to a caller: shutdown
 	// cancels their claims and waits for each child to be reaped.
 	defer r.resumeLocks.Close()
-	closeHosts, err := r.connectHosts()
+	// The hub resolves its own name once: the sign-in origin announced below,
+	// the local source label the session-start picker shows, and the name this
+	// hub identifies with on its hosts' bridges must agree. A hostname failure
+	// is non-fatal; the picker falls back to "this host".
+	localHostName, localHostNameErr := hubHostname()
+	closeHosts, err := r.connectHosts(localHostName)
 	if err != nil {
 		return err
 	}
 	defer closeHosts()
-	// The hub resolves its own name once: the sign-in origin announced below
-	// and the local source label the session-start picker shows must agree.
-	// A hostname failure is non-fatal; the picker falls back to "this host".
-	localHostName, localHostNameErr := hubHostname()
 	web, closeWeb := r.buildWeb(appwireTrace, localHostName)
 	defer closeWeb()
 	r.wireNavigationInvalidation(web)

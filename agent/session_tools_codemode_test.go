@@ -26,7 +26,10 @@ import (
 	"primeradiant.com/evener/agent/internal/retainedoutput"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/internal/testswap"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -1975,4 +1978,212 @@ func TestRunCode_LLMQueryOutputTruncationBillsUsageAndRetriesFresh(t *testing.T)
 	if outbound != 2 {
 		t.Fatalf("outbound requests = %d, want 2 (the retry must run a fresh request)", outbound)
 	}
+}
+
+func TestCodeMode_ResolveCodeWorkerPoolReusesEnforcedSandboxFacts(t *testing.T) {
+	// Not parallel: swaps package-level probeCodeWorkerHost.
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	bwrapFacts := sandbox.HostFacts{
+		OS:           "linux",
+		Home:         t.TempDir(),
+		BwrapPath:    "/usr/bin/bwrap",
+		BwrapCapable: true,
+	}
+	seatbeltFacts := sandbox.HostFacts{
+		OS:              "darwin",
+		Home:            t.TempDir(),
+		SandboxExecPath: "/usr/bin/sandbox-exec",
+	}
+
+	makeEnforcedEnv := func(t *testing.T, facts sandbox.HostFacts) *execenv.LocalExecutionEnvironment {
+		t.Helper()
+		workDir := t.TempDir()
+		env := execenv.NewLocalExecutionEnvironment(workDir)
+		t.Cleanup(env.Cleanup)
+		net := true
+		rp, err := sandbox.ResolveNamed(sandbox.ModeReadOnly.String(), &net, facts, workDir, nil)
+		if err != nil {
+			t.Fatalf("ResolveNamed: %v", err)
+		}
+		if err := env.EnableSandbox(rp); err != nil {
+			t.Fatalf("EnableSandbox: %v", err)
+		}
+		return env
+	}
+
+	assertWrappedBackend := func(t *testing.T, cfg SessionConfig, env *execenv.LocalExecutionEnvironment, wantBin string) {
+		t.Helper()
+		facts := resolveCodeWorkerHostFacts(cfg, env)
+		wrapper, err := sandbox.NewCodeWorkerWrapper(facts, exePath)
+		if err != nil || wrapper == nil {
+			t.Fatalf("NewCodeWorkerWrapper(%+v) = (wrapper=%v err=%v), want non-nil wrapper", facts, wrapper, err)
+		}
+		name, args, err := wrapper.Wrap(cfg.CodeWorkerCommand)
+		if err != nil || name != wantBin || len(args) == 0 {
+			t.Fatalf("wrapper.Wrap(%v) = (name=%q args=%v err=%v), want (%q, non-empty args, nil)", cfg.CodeWorkerCommand, name, args, err, wantBin)
+		}
+	}
+
+	t.Run("enforced_linux_bwrap_skips_reprobe", func(t *testing.T) {
+		var probes int
+		testswap.Swap(t, &probeCodeWorkerHost, func() sandbox.HostFacts {
+			probes++
+			return bwrapFacts
+		})
+		cfg := SessionConfig{
+			CodeMode:          true,
+			CodeWorkerCommand: []string{exePath, "_code-worker"},
+		}
+		env := makeEnforcedEnv(t, bwrapFacts)
+		pool, owns := resolveCodeWorkerPool(cfg, env)
+		if pool == nil || !owns || !pool.HasSpawnFn() {
+			t.Fatalf("resolveCodeWorkerPool = (pool=%v owns=%v hasSpawn=%v), want owned pool with SpawnFn", pool, owns, pool != nil && pool.HasSpawnFn())
+		}
+		assertWrappedBackend(t, cfg, env, bwrapFacts.BwrapPath)
+		if probes != 0 {
+			t.Fatalf("probeCodeWorkerHost called %d times for enforced bwrap env, want 0", probes)
+		}
+	})
+
+	t.Run("enforced_darwin_seatbelt_skips_reprobe", func(t *testing.T) {
+		var probes int
+		testswap.Swap(t, &probeCodeWorkerHost, func() sandbox.HostFacts {
+			probes++
+			return seatbeltFacts
+		})
+		cfg := SessionConfig{
+			CodeMode:          true,
+			CodeWorkerCommand: []string{exePath, "_code-worker"},
+		}
+		env := makeEnforcedEnv(t, seatbeltFacts)
+		pool, owns := resolveCodeWorkerPool(cfg, env)
+		if pool == nil || !owns || !pool.HasSpawnFn() {
+			t.Fatalf("resolveCodeWorkerPool = (pool=%v owns=%v hasSpawn=%v), want owned pool with SpawnFn", pool, owns, pool != nil && pool.HasSpawnFn())
+		}
+		assertWrappedBackend(t, cfg, env, seatbeltFacts.SandboxExecPath)
+		if probes != 0 {
+			t.Fatalf("probeCodeWorkerHost called %d times for enforced seatbelt env, want 0", probes)
+		}
+	})
+
+	t.Run("test_prober_takes_precedence", func(t *testing.T) {
+		var defaultProbes int
+		testswap.Swap(t, &probeCodeWorkerHost, func() sandbox.HostFacts {
+			defaultProbes++
+			return bwrapFacts
+		})
+		var customProbes int
+		custom := &countingSandboxProber{
+			inner: sandboxtest.FakeProber{Facts: bwrapFacts},
+			calls: &customProbes,
+		}
+		cfg := SessionConfig{
+			CodeMode:          true,
+			CodeWorkerCommand: []string{exePath, "_code-worker"},
+			testOnly:          testConfig{sandboxProber: custom},
+		}
+		pool, owns := resolveCodeWorkerPool(cfg, makeEnforcedEnv(t, bwrapFacts))
+		if pool == nil || !owns || !pool.HasSpawnFn() {
+			t.Fatalf("resolveCodeWorkerPool = (pool=%v owns=%v), want owned pool with SpawnFn", pool, owns)
+		}
+		if customProbes != 1 || defaultProbes != 0 {
+			t.Fatalf("probes = (custom=%d default=%d), want (1, 0)", customProbes, defaultProbes)
+		}
+	})
+
+	t.Run("unsandboxed_env_probes_once", func(t *testing.T) {
+		var probes int
+		testswap.Swap(t, &probeCodeWorkerHost, func() sandbox.HostFacts {
+			probes++
+			return sandbox.HostFacts{OS: "linux"}
+		})
+		env := execenv.NewLocalExecutionEnvironment(t.TempDir())
+		t.Cleanup(env.Cleanup)
+		pool, owns := resolveCodeWorkerPool(SessionConfig{
+			CodeMode:          true,
+			CodeWorkerCommand: []string{exePath, "_code-worker"},
+		}, env)
+		if pool == nil || !owns || !pool.HasSpawnFn() {
+			t.Fatalf("resolveCodeWorkerPool = (pool=%v owns=%v), want owned pool with SpawnFn", pool, owns)
+		}
+		if probes != 1 {
+			t.Fatalf("probeCodeWorkerHost called %d times for unsandboxed env, want 1", probes)
+		}
+	})
+
+	t.Run("disabled_or_no_command_does_not_probe", func(t *testing.T) {
+		var probes int
+		testswap.Swap(t, &probeCodeWorkerHost, func() sandbox.HostFacts {
+			probes++
+			return bwrapFacts
+		})
+		env := execenv.NewLocalExecutionEnvironment(t.TempDir())
+		t.Cleanup(env.Cleanup)
+		resolveCodeWorkerPool(SessionConfig{CodeMode: false, CodeWorkerCommand: []string{exePath, "_code-worker"}}, env)
+		resolveCodeWorkerPool(SessionConfig{CodeMode: true}, env)
+		if probes != 0 {
+			t.Fatalf("probeCodeWorkerHost called %d times when disabled or missing command, want 0", probes)
+		}
+	})
+
+	t.Run("enforced_policy_without_binary_falls_back_to_probe", func(t *testing.T) {
+		var probes int
+		testswap.Swap(t, &probeCodeWorkerHost, func() sandbox.HostFacts {
+			probes++
+			return sandbox.HostFacts{OS: "linux"}
+		})
+		env := execenv.NewLocalExecutionEnvironment(t.TempDir())
+		t.Cleanup(env.Cleanup)
+		env.Sandbox = &sandbox.ResolvedPolicy{
+			Mode:    sandbox.ModeReadOnly,
+			Backend: sandbox.BackendBwrap,
+		}
+		pool, owns := resolveCodeWorkerPool(SessionConfig{
+			CodeMode:          true,
+			CodeWorkerCommand: []string{exePath, "_code-worker"},
+		}, env)
+		if pool == nil || !owns || !pool.HasSpawnFn() {
+			t.Fatalf("resolveCodeWorkerPool = (pool=%v owns=%v), want owned pool with SpawnFn", pool, owns)
+		}
+		if probes != 1 {
+			t.Fatalf("probeCodeWorkerHost called %d times for binary-less policy, want 1", probes)
+		}
+	})
+
+	t.Run("unconfirmed_bwrap_policy_falls_back_to_probe", func(t *testing.T) {
+		var probes int
+		testswap.Swap(t, &probeCodeWorkerHost, func() sandbox.HostFacts {
+			probes++
+			return sandbox.HostFacts{OS: "linux"}
+		})
+		unconfirmedFacts := sandbox.HostFacts{
+			OS:           "linux",
+			Home:         t.TempDir(),
+			BwrapPath:    "/usr/bin/bwrap",
+			BwrapRecheck: sandbox.NewBackendRecheck(func() sandbox.CheckOutcome { return sandbox.CheckFailed }),
+		}
+		pool, owns := resolveCodeWorkerPool(SessionConfig{
+			CodeMode:          true,
+			CodeWorkerCommand: []string{exePath, "_code-worker"},
+		}, makeEnforcedEnv(t, unconfirmedFacts))
+		if pool == nil || !owns || !pool.HasSpawnFn() {
+			t.Fatalf("resolveCodeWorkerPool = (pool=%v owns=%v), want owned pool with SpawnFn", pool, owns)
+		}
+		if probes != 1 {
+			t.Fatalf("probeCodeWorkerHost called %d times for unconfirmed bwrap policy, want 1", probes)
+		}
+	})
+}
+
+type countingSandboxProber struct {
+	inner sandbox.Prober
+	calls *int
+}
+
+func (c *countingSandboxProber) Probe() sandbox.HostFacts {
+	*c.calls++
+	return c.inner.Probe()
 }

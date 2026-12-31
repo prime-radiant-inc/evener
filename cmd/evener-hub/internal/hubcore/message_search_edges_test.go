@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
@@ -108,6 +109,54 @@ func TestMessageSearchRefreshFailureArms(t *testing.T) {
 		}
 		if matches, err := index.Match(context.Background(), "settle", 10); err != nil || len(matches) != 0 {
 			t.Fatalf("matches = %+v (%v), want the unlisted session gone", matches, err)
+		}
+	})
+	t.Run("unindexed failing session retry state is pruned when unlisted", func(t *testing.T) {
+		t.Parallel()
+		index := openTestMessageSearch(t)
+		session, _ := newSession(t)
+		restore := stubTranscriptReads(index, func(string, *appwire.SnapshotIdentity) (transcriptItems, error) {
+			return transcriptItems{}, transcriptindex.ErrRebuildRequired
+		})
+		defer restore()
+		if _, err := index.Refresh(context.Background(), []MessageSearchSession{session}); err != nil {
+			t.Fatal(err)
+		}
+		index.writeMu.Lock()
+		_, before := index.retries[session.ID]
+		index.writeMu.Unlock()
+		if !before {
+			t.Fatal("expected retry entry after ErrRebuildRequired")
+		}
+		if _, err := index.Refresh(context.Background(), nil); err != nil {
+			t.Fatal(err)
+		}
+		index.writeMu.Lock()
+		_, after := index.retries[session.ID]
+		index.writeMu.Unlock()
+		if after {
+			t.Fatal("expected retry entry pruned for unlisted unindexed session")
+		}
+	})
+	t.Run("concurrent Forget prevents recordRetry from resurrecting retry state", func(t *testing.T) {
+		t.Parallel()
+		index := openTestMessageSearch(t)
+		session, _ := newSession(t)
+		restore := stubTranscriptReads(index, func(string, *appwire.SnapshotIdentity) (transcriptItems, error) {
+			if err := index.Forget(context.Background(), session.ID); err != nil {
+				return transcriptItems{}, err
+			}
+			return transcriptItems{}, transcriptindex.ErrRebuildRequired
+		})
+		defer restore()
+		if _, err := index.Refresh(context.Background(), []MessageSearchSession{session}); err != nil {
+			t.Fatal(err)
+		}
+		index.writeMu.Lock()
+		_, present := index.retries[session.ID]
+		index.writeMu.Unlock()
+		if present {
+			t.Fatal("expected Forget during read to prevent resurrecting retry entry")
 		}
 	})
 	t.Run("unknown session read failure is recorded once", func(t *testing.T) {
@@ -448,4 +497,121 @@ func TestUnsupportedTranscriptHeader(t *testing.T) {
 	if err := CheckTranscriptHeader(path); err != nil {
 		t.Fatalf("a format-2 transcript failed the header check: %v", err)
 	}
+}
+
+func TestMessageSearchRefreshBackoffAndRecovery(t *testing.T) {
+	t.Parallel()
+	t.Run("rebuild-required backs off while unchanged and retries on sidecar update", func(t *testing.T) {
+		t.Parallel()
+		now := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+		index := openTestMessageSearch(t)
+		index.now = func() time.Time { return now }
+
+		path := filepath.Join(t.TempDir(), "sessions", "s1.transcript.jsonl")
+		writeTestTranscript(t, path, "s1", settleTurns()...)
+		session := MessageSearchSession{ID: "s1", TranscriptPath: path}
+
+		var asks, reads int
+		index.SetRepairAsker(func(string, string) { asks++ })
+		restore := stubTranscriptReads(index, func(string, *appwire.SnapshotIdentity) (transcriptItems, error) {
+			reads++
+			return transcriptItems{}, &transcriptindex.RebuildRequiredError{Build: "stale-build"}
+		})
+		defer restore()
+
+		if _, err := index.Refresh(context.Background(), []MessageSearchSession{session}); err != nil {
+			t.Fatal(err)
+		}
+		if reads != 1 || asks != 1 {
+			t.Fatalf("first refresh: reads=%d asks=%d, want 1 each", reads, asks)
+		}
+
+		// Before 5m backoff elapses, neither read nor repair ask runs again.
+		now = now.Add(4 * time.Minute)
+		if _, err := index.Refresh(context.Background(), []MessageSearchSession{session}); err != nil {
+			t.Fatal(err)
+		}
+		if reads != 1 || asks != 1 {
+			t.Fatalf("backed-off refresh: reads=%d asks=%d, want still 1 each", reads, asks)
+		}
+
+		// At 5m, retries once and backs off to 10m.
+		now = now.Add(time.Minute)
+		if _, err := index.Refresh(context.Background(), []MessageSearchSession{session}); err != nil {
+			t.Fatal(err)
+		}
+		if reads != 2 || asks != 2 {
+			t.Fatalf("refresh at initial backoff: reads=%d asks=%d, want 2 each", reads, asks)
+		}
+		now = now.Add(9 * time.Minute)
+		if _, err := index.Refresh(context.Background(), []MessageSearchSession{session}); err != nil {
+			t.Fatal(err)
+		}
+		if reads != 2 || asks != 2 {
+			t.Fatalf("refresh inside doubled backoff: reads=%d asks=%d, want still 2 each", reads, asks)
+		}
+
+		// Replacing the sidecar CURRENT pointer clears backoff immediately.
+		currentPath := filepath.Join(transcriptindex.DirFor(path), "CURRENT")
+		tmpPath := currentPath + ".next"
+		if err := os.WriteFile(tmpPath, []byte("new-build-id\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmpPath, currentPath); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := index.Refresh(context.Background(), []MessageSearchSession{session}); err != nil {
+			t.Fatal(err)
+		}
+		if reads != 3 || asks != 3 {
+			t.Fatalf("refresh after sidecar CURRENT update: reads=%d asks=%d, want 3 each", reads, asks)
+		}
+	})
+
+	t.Run("persistent failure on known session retries once then backs off until transcript changes", func(t *testing.T) {
+		t.Parallel()
+		now := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+		index := openTestMessageSearch(t)
+		index.now = func() time.Time { return now }
+
+		path := filepath.Join(t.TempDir(), "sessions", "s1.transcript.jsonl")
+		writeTestTranscript(t, path, "s1", settleTurns()...)
+		session := MessageSearchSession{ID: "s1", TranscriptPath: path}
+		if _, err := index.Refresh(context.Background(), []MessageSearchSession{session}); err != nil {
+			t.Fatal(err)
+		}
+
+		appendTestTranscript(t, path, schema.NewTurn(schema.TurnAssistant, llm.Assistant("extra settle message")))
+		reads := 0
+		restore := stubTranscriptReads(index, func(string, *appwire.SnapshotIdentity) (transcriptItems, error) {
+			reads++
+			return transcriptItems{}, errors.New("persistent error")
+		})
+		for range 2 {
+			failures, err := index.Refresh(context.Background(), []MessageSearchSession{session})
+			if err != nil || len(failures) != 1 {
+				t.Fatalf("initial failure pair: failures=%v err=%v", failures, err)
+			}
+		}
+		if reads != 2 {
+			t.Fatalf("initial failure pair ran %d reads, want 2", reads)
+		}
+
+		// Third call within backoff skips the read.
+		now = now.Add(4 * time.Minute)
+		failures, err := index.Refresh(context.Background(), []MessageSearchSession{session})
+		if err != nil || len(failures) != 0 || reads != 2 {
+			t.Fatalf("backed-off refresh: failures=%v err=%v reads=%d, want skipped", failures, err, reads)
+		}
+
+		// Updating the transcript clears backoff and indexes cleanly once healthy.
+		restore()
+		appendTestTranscript(t, path, schema.NewTurn(schema.TurnAssistant, llm.Assistant("recovered settle message")))
+		if failures, err := index.Refresh(context.Background(), []MessageSearchSession{session}); err != nil || len(failures) != 0 {
+			t.Fatalf("recovery refresh: failures=%v err=%v", failures, err)
+		}
+		if matches, err := index.Match(context.Background(), "recovered", 10); err != nil || matches["s1"].Count != 1 {
+			t.Fatalf("matches = %+v (%v), want recovered message indexed", matches, err)
+		}
+	})
 }

@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -143,7 +144,7 @@ func (s *Session) waitOutUsageLimit(ctx context.Context, callErr error, model st
 	// A wake that came while the request was in flight, a switch already
 	// picked, or a steer that arrived after the last steering drain began
 	// (and so may not be in this request) retries at once.
-	if s.quotaWakes != wakesBefore || s.modelSelection.hasAnyQueued() || s.inbox.SteerArrivedSinceDrain() {
+	if s.quotaWakes != wakesBefore || s.modelSelection.HasAnyQueued() || s.inbox.SteerArrivedSinceDrain() {
 		wait.wake <- struct{}{}
 	}
 	s.mu.Unlock()
@@ -277,10 +278,10 @@ func (s *Session) applyModelSwitchPickedDuringWait() {
 // when the call resumes by itself.
 func quotaWaitFailure(callErr error, model string, resetAt time.Time) appwire.ThreadFailure {
 	failure := appwire.ThreadFailure{
-		Title:     appwire.Excerpt(errorDataFromError(callErr).Title, appwire.MaxFailureTitleRunes),
+		Title:     appwire.Excerpt(delivery.ErrorDataFromError(callErr).Title, appwire.MaxFailureTitleRunes),
 		ResumesAt: resetAt.UnixMilli(),
 	}
-	if cause := providerCauseFromError(callErr, model); cause != nil {
+	if cause := delivery.ProviderCauseFromError(callErr, model); cause != nil {
 		failure.Cause = &appwire.DiagnosticCause{Kind: cause.Kind, Provider: cause.Provider, Model: cause.Model, Status: cause.Status}
 	}
 	return failure

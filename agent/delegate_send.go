@@ -11,7 +11,9 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -88,7 +90,7 @@ func (s *Session) reserveStartAfterFinalization(ctx context.Context, actor deleg
 	defer timer.Stop()
 	expired := false
 	for ok {
-		if !channelClosed(finalizing.released) {
+		if !supervision.ChannelClosed(finalizing.released) {
 			if expired {
 				return nil, finalizationOutwaited()
 			}
@@ -98,13 +100,13 @@ func (s *Session) reserveStartAfterFinalization(ctx context.Context, actor deleg
 			select {
 			case <-finalizing.released:
 			case <-ctx.Done():
-				if !channelClosed(finalizing.released) {
+				if !supervision.ChannelClosed(finalizing.released) {
 					return nil, ctx.Err()
 				}
 			case <-timer.C():
 				// The ceiling covers the whole attempt: it fires once.
 				expired = true
-				if !channelClosed(finalizing.released) {
+				if !supervision.ChannelClosed(finalizing.released) {
 					return nil, finalizationOutwaited()
 				}
 			}
@@ -133,22 +135,11 @@ func finalizationOutwaited() error {
 	return busyBecause(delegateBusyFinalizing)
 }
 
-// channelClosed reports whether ch is closed, without blocking. A nil channel
-// is never closed.
-func channelClosed(ch <-chan struct{}) bool {
-	select {
-	case <-ch:
-		return true
-	default:
-		return false
-	}
-}
-
 // releaseFinishedGeneration releases runtime's finished generation so the
 // delegate takes its next start, warning if the report fails.
 func (s *Session) releaseFinishedGeneration(lease delegateLease, runtime *Session) {
 	if err := s.delegateController.ReportFinalizationQuiesced(lease, runtime); err != nil {
-		s.emit(warningDataFromError("delegate finalization quiescence report failed", err))
+		s.emit(delivery.WarningDataFromError("delegate finalization quiescence report failed", err))
 	}
 }
 
@@ -205,7 +196,7 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 			return delegateSendOutcome{result: sendMessageResult{
 				Target:              delegateID,
 				DelegateID:          delegateID,
-				Type:                delegateResourceType,
+				Type:                jobstore.DelegateResourceType,
 				Status:              jobstore.StatusRunning,
 				Name:                name,
 				RunningInBackground: true,
@@ -396,7 +387,7 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 	bindDelegateActivity(sub.sess, s.delegateController, started.lease)
 	if restored {
 		if err := sub.sess.runDeferredRestoreSideEffects(); err != nil {
-			s.emit(warningDataFromError("restored delegate side effects incomplete", err))
+			s.emit(delivery.WarningDataFromError("restored delegate side effects incomplete", err))
 		}
 	}
 	s.mu.Lock()
@@ -416,7 +407,7 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 	// row's turn may be missing from the resident history; restore it, in
 	// transcript arrival order, before the run builds its first request.
 	if err := sub.sess.restorePendingDelegateAttentionTurns(); err != nil {
-		s.emit(warningDataFromError("restore pending delegate attention for send", err))
+		s.emit(delivery.WarningDataFromError("restore pending delegate attention for send", err))
 	}
 	if observer := s.cfg.testOnly.delegateSendStartCommitted; observer != nil {
 		observer(sub)
@@ -444,7 +435,7 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 	// receipt is answered by its tool commit, and the stop abandons it only
 	// after proving that commit is gone, recording the lost result.
 	if execErr := s.executeDelegateMutationPlans(plans); execErr != nil {
-		s.emit(warningDataFromErrorCode(events.WarningCodeDelegateStartDeliveryReplay, "delegate start delivery replay failed", execErr))
+		s.emit(delivery.WarningDataFromErrorCode(events.WarningCodeDelegateStartDeliveryReplay, "delegate start delivery replay failed", execErr))
 	}
 	runCtx, runCancel := context.WithCancel(started.ctx)
 	runCtx = context.WithValue(runCtx, delegateRunLeaseContextKey{}, started.lease)
@@ -475,7 +466,7 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 	result := sendMessageResult{
 		Target:              delegateID,
 		DelegateID:          delegateID,
-		Type:                delegateResourceType,
+		Type:                jobstore.DelegateResourceType,
 		Status:              jobstore.StatusRunning,
 		AgentType:           started.descriptor.AgentType,
 		Name:                started.descriptor.Name,
@@ -670,7 +661,7 @@ func delegateFailedSendResult(started delegateStartCommit, plans delegateMutatio
 	result := sendMessageResult{
 		Target:              started.lease.delegateID,
 		DelegateID:          started.lease.delegateID,
-		Type:                delegateResourceType,
+		Type:                jobstore.DelegateResourceType,
 		Status:              jobstore.StatusRunning,
 		AgentType:           started.descriptor.AgentType,
 		Name:                started.descriptor.Name,

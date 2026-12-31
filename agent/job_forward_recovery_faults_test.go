@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
@@ -13,7 +14,7 @@ import (
 // the given status and reason, for a job with the given owner and parent.
 func journalJobRecord(t *testing.T, jm *jobManager, jobID, owner, parent string, status jobstore.Status, reason, terminalGen string) {
 	t.Helper()
-	at := frozenTestTime
+	at := agenttest.ClockStart()
 	events := []jobstore.Event{{Kind: jobstore.EventJobStarted, TS: at, JobID: jobID, Type: jobstore.JobShell, OwnerSessionID: owner, VisibleToSession: jm.sessionID, ParentJobID: parent, StartedAt: &at}}
 	if status.IsTerminal() {
 		events = append(events, jobstore.Event{Kind: jobstore.EventJobFinished, TS: at, JobID: jobID, Status: status, Reason: reason, EndedAt: &at, TerminalGen: terminalGen})
@@ -51,7 +52,7 @@ func TestRecoverForwardedJobEventsReturnFaults(t *testing.T) {
 				return parent.forwardEvent(e)
 			}
 			finishChildJob(t, child, "job-a", "gen-a")
-			if err := child.store.Append(jobstore.Event{Kind: jobstore.EventJobNotificationPending, TS: frozenTestTime, JobID: "job-a", TerminalGen: "gen-a"}); err != nil {
+			if err := child.store.Append(jobstore.Event{Kind: jobstore.EventJobNotificationPending, TS: agenttest.ClockStart(), JobID: "job-a", TerminalGen: "gen-a"}); err != nil {
 				t.Fatal(err)
 			}
 			if err := tc.recoverFor(child); !errors.Is(err, fault) {
@@ -110,7 +111,7 @@ func TestForwardEventNotifiesOnlyForJobsTheSessionOwns(t *testing.T) {
 	journalJobRecord(t, jm, "job-own", jm.sessionID, "", jobstore.StatusCompleted, "exit_zero", "gen-own")
 	journalJobRecord(t, jm, "job-descendant", "child-session", "delegate-job", jobstore.StatusCompleted, "exit_zero", "gen-desc")
 	pending := func(jobID, gen string) jobstore.Event {
-		return jobstore.Event{Kind: jobstore.EventJobNotificationPending, TS: frozenTestTime, JobID: jobID, TerminalGen: gen}
+		return jobstore.Event{Kind: jobstore.EventJobNotificationPending, TS: agenttest.ClockStart(), JobID: jobID, TerminalGen: gen}
 	}
 
 	if err := jm.forwardEvent(pending("job-own", "gen-own")); err != nil {
@@ -150,7 +151,7 @@ func TestForwardEventReportsJournalFaultsAndRaisesNoNotice(t *testing.T) {
 	if err := jm.store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := jm.forwardEvent(jobstore.Event{Kind: jobstore.EventJobNotificationDelivered, TS: frozenTestTime, JobID: "job-a"}); !errors.Is(err, jobstore.ErrStoreClosed) {
+	if err := jm.forwardEvent(jobstore.Event{Kind: jobstore.EventJobNotificationDelivered, TS: agenttest.ClockStart(), JobID: "job-a"}); !errors.Is(err, jobstore.ErrStoreClosed) {
 		t.Fatalf("forward to a closed journal = %v, want ErrStoreClosed", err)
 	}
 
@@ -162,7 +163,7 @@ func TestForwardEventReportsJournalFaultsAndRaisesNoNotice(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { forwardEventAfterAppend = nil })
-	err := racing.forwardEvent(jobstore.Event{Kind: jobstore.EventJobNotificationPending, TS: frozenTestTime, JobID: "job-a", TerminalGen: "gen-a"})
+	err := racing.forwardEvent(jobstore.Event{Kind: jobstore.EventJobNotificationPending, TS: agenttest.ClockStart(), JobID: "job-a", TerminalGen: "gen-a"})
 	if !errors.Is(err, jobstore.ErrStoreClosed) {
 		t.Fatalf("forward whose journal closes after the append = %v, want ErrStoreClosed", err)
 	}

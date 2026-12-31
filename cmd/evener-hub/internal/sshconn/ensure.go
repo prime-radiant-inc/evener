@@ -1309,7 +1309,7 @@ func (m *Manager) attach(ctx context.Context, host hostreg.Host, facts Preflight
 	// report on.
 	ch.handshake = handshake
 	if handshake.Features.SessionTools && m.opts.SessionToolsHubID != "" {
-		if _, err := client.IdentifySessionToolsPeer(initCtx, appwire.SessionToolsPeerParams{HubID: m.opts.SessionToolsHubID}); err != nil {
+		if _, err := client.IdentifySessionToolsPeer(initCtx, appwire.SessionToolsPeerParams{HubID: m.opts.SessionToolsHubID, HubName: m.opts.SessionToolsHubName}); err != nil {
 			_ = reapBridge(transport, stdio)
 			if m.baseCtx.Err() != nil {
 				return nil, ErrManagerClosed

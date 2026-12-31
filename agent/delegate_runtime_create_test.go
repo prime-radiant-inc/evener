@@ -124,7 +124,7 @@ func TestDelegateResult(t *testing.T) {
 		{id: "dlg_1", lifecycle: delegateLifecycleIdle, resumable: true},
 	}}
 	result := startedDelegateResult(descriptor, "dlg_1", committed, delegateMutationPlans{}, nil)
-	if result.DelegateID != "dlg_1" || result.ChildSessionID != "child" || result.Type != delegateResourceType {
+	if result.DelegateID != "dlg_1" || result.ChildSessionID != "child" || result.Type != jobstore.DelegateResourceType {
 		t.Fatalf("result = %+v", result)
 	}
 	if result.Status != "idle" {

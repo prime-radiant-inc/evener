@@ -703,7 +703,7 @@ func writeFile(t *testing.T, path, content string) {
 // identity of its own, and a host whose developer never set user.email could not
 // commit at all. Everything else — includes, aliases, rerere, excludes/attributes
 // files, credential helpers — comes from the real global config.
-const realConfigGit = "git -c user.email=t@e -c user.name=t "
+const realConfigGit = "LC_ALL=C git -c user.email=t@e -c user.name=t "
 
 // unexpectedStderr returns the non-empty stderr lines of a live git assertion.
 // There is no tolerance list: a git invocation in a restricted sandbox must be
@@ -751,6 +751,89 @@ func runUnderSeatbeltSplit(t *testing.T, rp ResolvedPolicy, cwd string, command 
 	return outBuf.String(), errBuf.String(), exit
 }
 
+// skipForUnreadableHostGitConfig skips a live real-config git test when its
+// failed git invocation named only existing host paths that are not top-level
+// global or system config grants and that restricted mode denies. A top-level
+// grant missing from the policy still fails: that is the sandbox regression
+// the live tests exist to catch.
+func skipForUnreadableHostGitConfig(t *testing.T, rp ResolvedPolicy, facts HostFacts, stderr string) {
+	t.Helper()
+	if denied := hostGitConfigDeniedPaths(rp, facts, stderr); len(denied) > 0 {
+		t.Skipf("live seatbelt test: host git config references paths restricted mode denies: %s", strings.Join(denied, ", "))
+	}
+}
+
+// hostGitConfigDeniedPaths returns the existing paths a failed restricted-mode
+// git invocation named as unable to access that restricted mode denies and
+// that are not top-level global or system config grants, sorted. It returns
+// nil unless every named path is such a denied path, so a sandbox regression
+// still fails the live assertion.
+func hostGitConfigDeniedPaths(rp ResolvedPolicy, facts HostFacts, stderr string) []string {
+	if rp.Mode != ModeRestricted {
+		return nil
+	}
+	if !slices.ContainsFunc(strings.Split(stderr, "\n"), func(line string) bool {
+		return strings.HasPrefix(line, "fatal:")
+	}) {
+		return nil
+	}
+	top := slices.Concat(facts.GitGlobalConfigPaths, facts.GitSystemConfigPaths)
+	var denied []string
+	for _, rest := range strings.Split(stderr, "unable to access '")[1:] {
+		path, _, ok := strings.Cut(rest, "'")
+		if !ok || !filepath.IsAbs(path) {
+			return nil
+		}
+		if _, err := os.Stat(path); err != nil {
+			return nil
+		}
+		if slices.ContainsFunc(top, func(p string) bool {
+			return filepath.Clean(p) == filepath.Clean(path) || CanonicalPath(p) == CanonicalPath(path)
+		}) {
+			return nil
+		}
+		if restrictedReadsPath(rp, path) {
+			return nil
+		}
+		if canonical := CanonicalPath(path); !slices.Contains(denied, canonical) {
+			denied = append(denied, canonical)
+		}
+	}
+	slices.Sort(denied)
+	return denied
+}
+
+// restrictedReadsPath reports whether a restricted-mode spawned command can
+// read path under rp: it must not be masked and must fall under a spawned read
+// root under BOTH its literal and its canonical spelling, because Seatbelt
+// judges the path a process names and a symlink outside a read root stays
+// denied even when its target is inside one.
+func restrictedReadsPath(rp ResolvedPolicy, path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	paths := []string{filepath.Clean(path)}
+	if canonical := CanonicalPath(path); canonical != "" {
+		paths = append(paths, canonical)
+	}
+	if slices.ContainsFunc(paths, rp.Masks) {
+		return false
+	}
+	if rp.Spawned.Read == ReadAnywhere {
+		return true
+	}
+	roots := make([]string, 0, len(rp.Spawned.ReadRoots)*2)
+	for _, root := range rp.Spawned.ReadRoots {
+		roots = append(roots, filepath.Clean(root), CanonicalPath(root))
+	}
+	for _, p := range paths {
+		if !isUnderAnyRoot(p, roots) {
+			return false
+		}
+	}
+	return true
+}
+
 // TestSeatbeltLiveGitRunsInRestrictedMode is the RED reproduction of the
 // 2026-08-06 developer-toolchain ruling, kept as the permanent proof.
 //
@@ -769,11 +852,13 @@ func runUnderSeatbeltSplit(t *testing.T, rp ResolvedPolicy, cwd string, command 
 func TestSeatbeltLiveGitRunsInRestrictedMode(t *testing.T) {
 	requireLiveSeatbelt(t)
 	rp, cwd := liveResolve(t, ModeRestricted, true)
-	if len(RealProber{}.Probe().DeveloperToolRoots) == 0 {
+	facts := RealProber{}.Probe()
+	if len(facts.DeveloperToolRoots) == 0 {
 		t.Skip("live seatbelt test: no developer toolchain installed on this host")
 	}
 	stdout, stderr, exit := runUnderSeatbeltSplit(t, rp, cwd, "/bin/sh", "-c", realConfigGit+"--version")
 	if exit != 0 {
+		skipForUnreadableHostGitConfig(t, rp, facts, stderr)
 		t.Fatalf("restricted mode must be able to run git (exit=%d)\nstdout:\n%s\nstderr:\n%s\n\nThis test runs git against YOUR REAL global config (that is the point of the 2026-08-07 ruling), so a failure here may be your gitconfig rather than a broken sandbox. Settings known to break it: commit.gpgsign=true (gpg is not reachable in the sandbox), a core.hooksPath under $HOME, and a core.excludesfile/core.attributesfile naming a file that EXISTS under $HOME (readable config, unreadable target -> a warning on stderr). Compare with GIT_CONFIG_GLOBAL=/dev/null to tell the two apart.", exit, stdout, stderr)
 	}
 	if !strings.Contains(stdout, "git version") {
@@ -791,7 +876,8 @@ func TestSeatbeltLiveGitRunsInRestrictedMode(t *testing.T) {
 func TestSeatbeltLiveGitCommitInRestrictedMode(t *testing.T) {
 	requireLiveSeatbelt(t)
 	rp, cwd := liveResolve(t, ModeRestricted, true)
-	if len(RealProber{}.Probe().DeveloperToolRoots) == 0 {
+	facts := RealProber{}.Probe()
+	if len(facts.DeveloperToolRoots) == 0 {
 		t.Skip("live seatbelt test: no developer toolchain installed on this host")
 	}
 	writeFile(t, filepath.Join(cwd, "committed.txt"), "evener restricted commit\n")
@@ -801,6 +887,7 @@ func TestSeatbeltLiveGitCommitInRestrictedMode(t *testing.T) {
 		realConfigGit + "log -1 --format=%s"
 	stdout, stderr, exit := runUnderSeatbeltSplit(t, rp, cwd, "/bin/sh", "-c", script)
 	if exit != 0 {
+		skipForUnreadableHostGitConfig(t, rp, facts, stderr)
 		t.Fatalf("restricted mode must allow a full git commit (exit=%d)\nstdout:\n%s\nstderr:\n%s\n\nThis test runs git against YOUR REAL global config (that is the point of the 2026-08-07 ruling), so a failure here may be your gitconfig rather than a broken sandbox. Settings known to break it: commit.gpgsign=true (gpg is not reachable in the sandbox), a core.hooksPath under $HOME, and a core.excludesfile/core.attributesfile naming a file that EXISTS under $HOME (readable config, unreadable target -> a warning on stderr). Compare with GIT_CONFIG_GLOBAL=/dev/null to tell the two apart.", exit, stdout, stderr)
 	}
 	if !strings.Contains(stdout, "evener-restricted-commit") {
@@ -832,12 +919,14 @@ func TestSeatbeltLiveGlobalGitConfigReadableInRestrictedMode(t *testing.T) {
 	requireLiveSeatbelt(t)
 	paths := requireLiveGlobalGitConfig(t)
 	rp, cwd := liveResolve(t, ModeRestricted, true)
-	if len(RealProber{}.Probe().DeveloperToolRoots) == 0 {
+	facts := RealProber{}.Probe()
+	if len(facts.DeveloperToolRoots) == 0 {
 		t.Skip("live seatbelt test: no developer toolchain installed on this host")
 	}
 
 	stdout, stderr, exit := runUnderSeatbeltSplit(t, rp, cwd, "/bin/sh", "-c", realConfigGit+"config --global --list")
 	if exit != 0 {
+		skipForUnreadableHostGitConfig(t, rp, facts, stderr)
 		t.Fatalf("restricted mode must be able to read the global git config (exit=%d)\nstderr:\n%s\n\nThis test runs git against YOUR REAL global config (that is the point of the 2026-08-07 ruling), so a failure here may be your gitconfig rather than a broken sandbox. Settings known to break it: commit.gpgsign=true (gpg is not reachable in the sandbox), a core.hooksPath under $HOME, and a core.excludesfile/core.attributesfile naming a file that EXISTS under $HOME (readable config, unreadable target -> a warning on stderr). Compare with GIT_CONFIG_GLOBAL=/dev/null to tell the two apart.", exit, stderr)
 	}
 	if strings.TrimSpace(stdout) == "" {
@@ -1634,5 +1723,70 @@ func TestSeatbeltLiveLinkedHooksFolderStaysAsItIs(t *testing.T) {
 	}
 	if out, err := confineAndRun(t, w, cwd, "echo x > '"+filepath.Dir(store)+"/file'"); err != nil {
 		t.Errorf("writing beside the hooks folder: %v: %s", err, out)
+	}
+}
+
+// TestHostGitConfigDeniedPaths pins the classifier that skips a live
+// real-config git test when its failed git command named only existing host
+// config paths restricted mode denies. The fixtures are synthetic temp-home
+// paths; real host config is never read.
+func TestHostGitConfigDeniedPaths(t *testing.T) {
+	home := canonicalTempDir(t)
+	cwd := materializeWorkspace(t, MainCheckout)
+	top := filepath.Join(home, ".gitconfig")
+	writeFile(t, top, "[user]\n\tname = Synthetic\n")
+	extra := filepath.Join(home, ".config", "git", "extra.gitconfig")
+	if err := os.MkdirAll(filepath.Dir(extra), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, extra, "")
+	stderrFor := func(path string) string {
+		return fmt.Sprintf("fatal: unable to access '%s': Operation not permitted\n", path)
+	}
+	facts := darwinSeatbeltHost()
+	facts.Home = home
+	facts.GitGlobalConfigPaths = []string{top}
+	facts.GitSystemConfigPaths = nil
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted, Network: &net}, facts, cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		stderr string
+		want   []string
+	}{
+		{"denied include path", stderrFor(extra), []string{CanonicalPath(extra)}},
+		{"top-level config path", stderrFor(top), nil},
+		{"missing path", stderrFor(filepath.Join(home, "missing.gitconfig")), nil},
+		{"warning-only unable to access", fmt.Sprintf("warning: unable to access '%s': Operation not permitted\n", extra), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hostGitConfigDeniedPaths(rp, facts, tc.stderr); !slices.Equal(got, tc.want) {
+				t.Errorf("denied paths = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	// A read root is granted under its literal and canonical spellings, but a
+	// symlink outside it is still judged by the path a process names: Seatbelt
+	// denies the link even though its target sits inside the root. Only a path
+	// readable under every spelling counts as readable.
+	root := canonicalTempDir(t)
+	linkDir := canonicalTempDir(t)
+	target := filepath.Join(root, "target.gitconfig")
+	writeFile(t, target, "")
+	link := filepath.Join(linkDir, "link.gitconfig")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	rooted := rp
+	rooted.Spawned.ReadRoots = []string{root}
+	if got, want := hostGitConfigDeniedPaths(rooted, facts, stderrFor(link)), []string{CanonicalPath(target)}; !slices.Equal(got, want) {
+		t.Errorf("symlink outside read root: denied paths = %v, want %v", got, want)
+	}
+	if got := hostGitConfigDeniedPaths(rooted, facts, stderrFor(target)); got != nil {
+		t.Errorf("path inside read root: denied paths = %v, want nil", got)
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/llm"
 )
 
@@ -204,7 +205,7 @@ func TestDelegateSendEarlierUpdateRendersAsAnUpdate(t *testing.T) {
 	t.Parallel()
 	out := delegateSendResultFrom(sendMessageResult{
 		DelegateID: "dlg_1",
-		Type:       delegateResourceType,
+		Type:       jobstore.DelegateResourceType,
 		Earlier:    []delegatestore.TerminalPacket{{Kind: delegatestore.PacketUpdate, Message: json.RawMessage(`"which table?"`)}},
 	})
 	if len(out.EarlierResults) != 1 {
