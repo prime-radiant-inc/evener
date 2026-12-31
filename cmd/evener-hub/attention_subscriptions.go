@@ -68,7 +68,11 @@ func (b *attentionBroker) Subscribe(caller appwire.ManagerView) (*rosterSubscrip
 	sub := &rosterSubscription{Updates: updates, updates: updates, callerRef: caller.Ref}
 	sub.baseline = b.filtered(sub)
 	sub.missingRefs = make(map[string]bool)
-	updates <- initialRosterUpdate(b.revision, sub.baseline)
+	// An unpublished broker has no empty view to announce; its first
+	// publication supplies this subscriber's initial snapshot.
+	if b.latest != nil {
+		updates <- initialRosterUpdate(b.revision, sub.baseline)
+	}
 	if b.subscribers == nil {
 		b.subscribers = make(map[*rosterSubscription]struct{})
 	}
@@ -141,6 +145,9 @@ func (b *attentionBroker) Republish() {
 func (b *attentionBroker) Publish(entries map[string]appwire.AttentionEntry, identity func(string) (rosterIdentity, bool)) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// A broker with no published view has no authoritative empty snapshot to
+	// offer; its first publication is every existing subscriber's initial.
+	firstPublication := b.latest == nil
 	b.latest = make(map[string]appwire.AttentionEntry, len(entries))
 	b.identities = make(map[string]rosterIdentity, len(entries))
 	for id, entry := range entries {
@@ -155,6 +162,15 @@ func (b *attentionBroker) Publish(entries map[string]appwire.AttentionEntry, ide
 	b.revision++
 	for sub := range b.subscribers {
 		current := b.filtered(sub)
+		if firstPublication {
+			sub.baseline = current
+			update := initialRosterUpdate(b.revision, current)
+			select {
+			case sub.updates <- update:
+			default:
+			}
+			continue
+		}
 		update := appwire.SessionRosterUpdate{Revision: b.revision}
 		currentRefs := make(map[string]bool, len(current))
 		for _, id := range sortedRosterIDs(current) {
