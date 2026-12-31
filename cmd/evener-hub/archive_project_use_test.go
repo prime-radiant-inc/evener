@@ -307,11 +307,18 @@ func TestLiveEntriesDecideProjectUnarchive(t *testing.T) {
 					StateDir:           entryStateDir,
 					SessionID:          entry.sessionID,
 					SourceID:           entry.sourceID,
+					WorkingDir:         "/work/proj",
 					Project:            identifier.Project{ID: entry.projectID},
 					RunningSubagentIDs: entry.runningSubagentIDs,
 				})
 			}
-			unarchiveProjectsUsedSinceNewSessions(store, navigationSnapshot{live: live})
+			// A capture resolves the session's path on the controller's own map
+			// and selects the path's candidate for a host's session.
+			unarchiveProjectsUsedSinceNewSessions(store, navigationSnapshot{
+				live:          live,
+				projects:      map[string]identifier.Project{"/work/proj": {ID: "p"}},
+				localProjects: map[string]identifier.Project{"/work/proj": {ID: "p"}},
+			})
 			tc.assert(t, store, project)
 		})
 	}
