@@ -2,7 +2,6 @@ package transcript
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -107,16 +106,13 @@ func (f *failingReadFile) Read(p []byte) (int, error) {
 //     depend on completion order.
 
 // resumeScanBody builds a transcript of independent USER_INPUT entries.
-func resumeScanBody(entries int) string {
+func resumeScanBody(t *testing.T, entries int, prefix string) string {
+	t.Helper()
 	var body strings.Builder
 	body.WriteString(corpusHeader)
 	for i := range entries {
-		turn := schema.NewTurn(schema.TurnUserInput, llm.User("u"+strconv.Itoa(i)))
-		encoded, err := json.Marshal(Entry{Kind: "entry", MachineryFlagged: true, Seq: i, Turn: turn})
-		if err != nil {
-			panic(err)
-		}
-		body.WriteString(string(encoded) + "\n")
+		turn := schema.NewTurn(schema.TurnUserInput, llm.User(prefix+strconv.Itoa(i)))
+		body.WriteString(corpusLine(t, i, turn))
 	}
 	return body.String()
 }
@@ -148,10 +144,11 @@ func TestResumeScanDecodesEntriesConcurrently(t *testing.T) {
 	previousProcs := runtime.GOMAXPROCS(2)
 	t.Cleanup(func() { runtime.GOMAXPROCS(previousProcs) })
 
-	// Entries travel in batches, so only a transcript of several batches can
-	// occupy two workers. Every entry is longer than 64 bytes.
-	const entries = 4 * resumeDecodeBatchBytes / 64
-	body := resumeScanBody(entries)
+	// Workers take batches by byte size. Fill several multi-entry batches
+	// with user text rather than thousands of tiny turns.
+	const payloadBytes = 4 << 10
+	const entries = 4 * resumeDecodeBatchBytes / payloadBytes
+	body := resumeScanBody(t, entries, strings.Repeat("u", payloadBytes))
 	if len(body) < 4*resumeDecodeBatchBytes {
 		t.Fatalf("transcript is %d bytes, too short to fill several batches", len(body))
 	}
@@ -357,7 +354,7 @@ func TestResumeScanJoinsItsDecodeWorkers(t *testing.T) {
 	t.Cleanup(func() { resumeDecodeSeam = nil })
 
 	t.Run("clean transcript", func(t *testing.T) {
-		path := writeResumeScanTranscript(t, resumeScanBody(64))
+		path := writeResumeScanTranscript(t, resumeScanBody(t, 64, "u"))
 		w, got, err := OpenWriterForSession(path, "CORPUS")
 		if err != nil {
 			t.Fatalf("resume: %v", err)
@@ -375,7 +372,7 @@ func TestResumeScanJoinsItsDecodeWorkers(t *testing.T) {
 		// 512 entries is far more than one 64 KiB read of the buffer, so
 		// failing the read after 32 KiB lets a few hundred entries be
 		// submitted first and still leaves the scan unfinished.
-		body := resumeScanBody(512)
+		body := resumeScanBody(t, 512, "u")
 		base := afero.NewMemMapFs()
 		if err := base.MkdirAll(filepath.Dir(faultTranscriptPath), 0o755); err != nil {
 			t.Fatalf("mkdir: %v", err)
@@ -422,7 +419,7 @@ func TestResumeScanJoinsItsDecodeWorkers(t *testing.T) {
 	})
 
 	t.Run("header names another session", func(t *testing.T) {
-		path := writeResumeScanTranscript(t, resumeScanBody(64))
+		path := writeResumeScanTranscript(t, resumeScanBody(t, 64, "u"))
 		w, got, err := OpenWriterForSession(path, "ANOTHER-SESSION")
 		if w != nil {
 			_ = w.Close()

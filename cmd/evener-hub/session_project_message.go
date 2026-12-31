@@ -366,7 +366,7 @@ func (s *projectSend) send(ctx context.Context, d projectDelivery, delivery appw
 	if err == nil && ref.SourceID != appwire.LocalSourceID {
 		return s.o.messageAcross(ctx, ref, s.sender, delivery)
 	}
-	return s.o.deliverMessage(ctx, s.sender, delivery)
+	return s.o.deliverMessage(ctx, s.sender, "", delivery)
 }
 
 // projectRefusalReason is the receipt's reason for a receiver that refused

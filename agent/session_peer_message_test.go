@@ -189,6 +189,28 @@ func TestPeerMessageCannotForgeItsFrame(t *testing.T) {
 	}
 }
 
+// The frame names the hub that sent the message when the hub brought one,
+// and carries no such attribute otherwise.
+func TestPeerMessageFrameNamesTheSendingHub(t *testing.T) {
+	t.Parallel()
+	s := newQueuePersistTestSession(t, t.TempDir())
+	defer s.Close()
+	named := peerMessageForTest("m1", "hello")
+	named.FromHub = "magic-kingdom"
+	acceptPeerMessageForTest(t, s, named)
+	acceptPeerMessageForTest(t, s, peerMessageForTest("m2", "hello"))
+	queue := s.drainSteeringForTurn()
+	if len(queue) != 2 {
+		t.Fatalf("steering = %d entries, want 2", len(queue))
+	}
+	if !strings.Contains(queue[0].Text, `from_hub="magic-kingdom"`) {
+		t.Fatalf("named frame lacks its sending hub:\n%s", queue[0].Text)
+	}
+	if strings.Contains(queue[1].Text, "from_hub") {
+		t.Fatalf("unnamed frame carries a sending hub:\n%s", queue[1].Text)
+	}
+}
+
 func TestInterruptedPeerAcceptanceLeavesNothingUnfinished(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

@@ -3823,7 +3823,8 @@ func writeStableSubagentStopPlugin(t *testing.T, marker, decision string) string
 	return pluginDir
 }
 
-func restoreSupervisionRoot(t *testing.T, fixture coldDelegateFixture, clock *agenttest.FakeClock) *Session {
+// configure, when given, adjusts the restore config after its defaults.
+func restoreSupervisionRoot(t *testing.T, fixture coldDelegateFixture, clock *agenttest.FakeClock, configure ...func(*RestoreSessionConfig)) *Session {
 	t.Helper()
 	restore := RestoreSessionConfig{
 		StateDir:    fixture.stateDir,
@@ -3838,6 +3839,9 @@ func restoreSupervisionRoot(t *testing.T, fixture coldDelegateFixture, clock *ag
 			// default exercises.
 			disableDelegateIdleRelease: true,
 		},
+	}
+	for _, change := range configure {
+		change(&restore)
 	}
 	if clock != nil {
 		restore.clock = clock

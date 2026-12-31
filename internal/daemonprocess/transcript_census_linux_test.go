@@ -2,6 +2,7 @@ package daemonprocess
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -32,6 +33,45 @@ func TestTranscriptCensusMissingExecutable(t *testing.T) {
 	}
 }
 
+func TestTranscriptCensusDeniedExecutable(t *testing.T) {
+	uid := os.Geteuid()
+	if uid == 0 {
+		t.Skip("requires a non-root procfs observer")
+	}
+	root := t.TempDir()
+	if err := os.Mkdir(root+"/private", 0000); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(root+"/private/image", root+"/exe"); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(root+"/"+name, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const host = "         0          0 4294967295\n"
+	const privileged = "0000000800000000"
+	for _, tc := range []struct {
+		permitted, mapping, pages string
+		want                      error
+	}{
+		{privileged, host, "5729", errProtectedProcess},
+		{"0000000000000000", host, "5729", unix.EACCES},
+		{"bad", host, "5729", unix.EACCES},
+		{privileged, "0 1000 1\n", "5729", unix.EACCES},
+		{privileged, host, "0", unix.EACCES},
+	} {
+		write("status", fmt.Sprintf("Uid:\t%d\t%d\t%d\t%d\nCapPrm:\t%s\nCapBnd:\t000001ffffffffff\n", uid, uid, uid, uid, tc.permitted))
+		write("uid_map", tc.mapping)
+		write("statm", tc.pages+" 0 0 0 0 0 0\n")
+		if _, err := transcriptLinuxImageID(root); !errors.Is(err, tc.want) {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}
+
 func TestTranscriptCensusProtectedProcess(t *testing.T) {
 	if os.Getenv("EVENER_TEST_PROTECTED_PROCESS") == "1" {
 		if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
@@ -44,8 +84,8 @@ func TestTranscriptCensusProtectedProcess(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("requires a non-root procfs observer")
 	}
-	if transcriptProtectedProcess(os.Getpid()) {
-		t.Fatal("ordinary observer classified as protected")
+	if _, err := transcriptRunningID(os.Getpid()); err != nil {
+		t.Fatalf("observer executable: %v", err)
 	}
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTranscriptCensusProtectedProcess$")
 	cmd.Env = append(os.Environ(), "EVENER_TEST_PROTECTED_PROCESS=1")

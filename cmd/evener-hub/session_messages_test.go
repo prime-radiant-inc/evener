@@ -821,7 +821,7 @@ func TestSessionMessageKnownIDRefusesADifferentMessage(t *testing.T) {
 	if outcome := messageOutcome(err); err == nil || outcome != appwire.MutationOutcomeNotAccepted {
 		t.Errorf("a retry with different text: outcome %q (%v), want a definite refusal", outcome, err)
 	}
-	_, err = h.owner.deliverMessage(t.Context(), appwire.SessionMessageSender{Ref: "other:caller", Name: "other"}, appwire.SessionMessageRequest{Ref: h.receiver, ClientMutationID: "m1", Text: "hello"})
+	_, err = h.owner.deliverMessage(t.Context(), appwire.SessionMessageSender{Ref: "other:caller", Name: "other"}, "", appwire.SessionMessageRequest{Ref: h.receiver, ClientMutationID: "m1", Text: "hello"})
 	if outcome := messageOutcome(err); err == nil || outcome != appwire.MutationOutcomeNotAccepted {
 		t.Errorf("a retry from another sender: outcome %q (%v), want a definite refusal", outcome, err)
 	}
@@ -863,7 +863,7 @@ func TestProjectDeliveryNotCountedAtReceivingHub(t *testing.T) {
 	instance := strings.TrimPrefix(h.receiver, "local:")
 	const deliveries = maxSessionMessagesPerWindow + 5
 	for n := range deliveries {
-		receipt, err := h.owner.deliverMessage(t.Context(), sender, appwire.SessionMessageRequest{
+		receipt, err := h.owner.deliverMessage(t.Context(), sender, "", appwire.SessionMessageRequest{
 			Ref: h.receiver, ClientMutationID: fmt.Sprintf("delivery-%d", n), Text: "hello", ProjectDelivery: true, InstanceID: instance,
 		})
 		if err != nil || receipt.Delivery != appwire.SessionMessageWoken {
@@ -875,7 +875,7 @@ func TestProjectDeliveryNotCountedAtReceivingHub(t *testing.T) {
 	}
 	// The whole window is still the sender's: twenty direct messages fit.
 	for n := range maxSessionMessagesPerWindow {
-		if _, err := h.owner.deliverMessage(t.Context(), sender, appwire.SessionMessageRequest{
+		if _, err := h.owner.deliverMessage(t.Context(), sender, "", appwire.SessionMessageRequest{
 			Ref: h.receiver, ClientMutationID: fmt.Sprintf("direct-%d", n), Text: "hello",
 		}); err != nil {
 			t.Fatalf("direct message %d after the project deliveries: %v", n, err)
@@ -911,7 +911,7 @@ func TestProjectDeliveryDoesNotResumeAndPinsInstance(t *testing.T) {
 		h.owner.cfg.Archive = archive
 		h.owner.resolve = NewWebServer(h.owner.cfg).resolveTopLevelSessionRef
 
-		_, err := h.owner.deliverMessage(t.Context(), sender, appwire.SessionMessageRequest{
+		_, err := h.owner.deliverMessage(t.Context(), sender, "", appwire.SessionMessageRequest{
 			Ref: "local:" + sessionID, ClientMutationID: "d1", Text: "hello", ProjectDelivery: true, InstanceID: sessionID,
 		})
 		if outcome := messageOutcome(err); outcome != appwire.MutationOutcomeNotAccepted {
@@ -925,7 +925,7 @@ func TestProjectDeliveryDoesNotResumeAndPinsInstance(t *testing.T) {
 	t.Run("cleared receiver", func(t *testing.T) {
 		t.Parallel()
 		h := newMessageHub(t)
-		_, err := h.owner.deliverMessage(t.Context(), sender, appwire.SessionMessageRequest{
+		_, err := h.owner.deliverMessage(t.Context(), sender, "", appwire.SessionMessageRequest{
 			Ref: h.receiver, ClientMutationID: "d2", Text: "hello", ProjectDelivery: true, InstanceID: "listed-before-the-clear",
 		})
 		if outcome := messageOutcome(err); outcome != appwire.MutationOutcomeNotAccepted {
