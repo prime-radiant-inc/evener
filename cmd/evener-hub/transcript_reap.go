@@ -127,6 +127,9 @@ func (r *transcriptStageReaper) openTranscriptReapDir(path string) (*os.File, er
 	dir := os.NewFile(uintptr(fd), path)
 	if err := hostlock.CheckStorage(path, r.inspect); err != nil {
 		_ = dir.Close()
+		if errors.Is(err, hostlock.ErrNonlocalStorage) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	return dir, nil
