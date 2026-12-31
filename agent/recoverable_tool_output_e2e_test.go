@@ -191,10 +191,10 @@ func TestRecoverableGrepReceiptReplayEndToEnd(t *testing.T) {
 func task7RunningOutput(t *testing.T, s *Session, jobID string) *jobstore.OutputStore {
 	t.Helper()
 	run, _, _ := s.jobManager.recordForRead(jobID)
-	if run == nil || run.output == nil {
+	if run == nil || run.Output == nil {
 		t.Fatalf("running job %q has no live output store", jobID)
 	}
-	return run.output
+	return run.Output
 }
 
 // task7AwaitOutputBytes polls OutputStore.Len rather than awaiting a signal

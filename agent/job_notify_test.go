@@ -1006,7 +1006,7 @@ func TestEmitJobStartedStampsIntent(t *testing.T) {
 	}}
 	jm.emitJobStarted(
 		jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "job_A", Type: jobstore.JobShell},
-		&runningJob{rec: &jobstore.JobRecord{JobID: "job_A", Type: jobstore.JobShell, Intent: "caller's rationale"}},
+		&job.Run{Rec: &jobstore.JobRecord{JobID: "job_A", Type: jobstore.JobShell, Intent: "caller's rationale"}},
 	)
 	started, ok := got.(events.JobStartedData)
 	if !ok {

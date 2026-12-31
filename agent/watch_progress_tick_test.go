@@ -51,7 +51,7 @@ func newCoalesceHarness(t *testing.T) *coalesceHarness {
 	}
 	h.jobID = rec.JobID
 	run, _, _ := jm.recordForRead(rec.JobID)
-	h.output = run.output
+	h.output = run.Output
 
 	res, err := jm.configureWatch(watch.Request{Target: rec.JobID, ProgressIntervalMS: watch.MinProgressIntervalMS})
 	if err != nil {
@@ -242,7 +242,8 @@ func TestProgressTickSendRailCoalescesWithNoNewOutput(t *testing.T) {
 
 	// A non-same-watch provenance so the tick is not suppressed on the send path.
 	jm.mu.Lock()
-	jm.running[rec.JobID].rec.Provenance = provenance.Clone(nil)
+	run, _ := jm.runs.Get(rec.JobID)
+	run.Rec.Provenance = provenance.Clone(nil)
 	jm.mu.Unlock()
 
 	tick := func(seconds int) bool {
@@ -472,7 +473,8 @@ func TestW2Conc_FireProgressTickSendPathSnapshots(t *testing.T) {
 	// A non-same-watch provenance so the tick is not suppressed and takes the
 	// send path.
 	jm.mu.Lock()
-	jm.running[rec.JobID].rec.Provenance = provenance.Clone(nil)
+	run, _ := jm.runs.Get(rec.JobID)
+	run.Rec.Provenance = provenance.Clone(nil)
 	jm.mu.Unlock()
 
 	if !jm.fireProgressTick(key, cfg) {

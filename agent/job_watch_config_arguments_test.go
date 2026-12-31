@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -93,7 +94,8 @@ func TestWatchTargetStateOfARunningJob(t *testing.T) {
 	}
 
 	jm.mu.Lock()
-	jm.running[rec.JobID].terminal = &terminalJob{status: jobstore.StatusCompleted}
+	run, _ := jm.runs.Get(rec.JobID)
+	run.Terminal = &job.TerminalJob{Status: jobstore.StatusCompleted}
 	jm.mu.Unlock()
 	if err := jm.validateWatchTarget(rec.JobID); err == nil || !strings.HasPrefix(err.Error(), "target_terminal:") {
 		t.Fatalf("terminal runtime target error = %v, want target_terminal", err)
@@ -103,8 +105,8 @@ func TestWatchTargetStateOfARunningJob(t *testing.T) {
 	}
 
 	jm.mu.Lock()
-	jm.running[rec.JobID].terminal = nil
-	jm.running[rec.JobID].finalize = &finalizeAttempt{done: make(chan struct{})}
+	run.Terminal = nil
+	run.Finalize = &job.FinalizeAttempt{Done: make(chan struct{})}
 	jm.mu.Unlock()
 	if err := jm.validateWatchTarget(rec.JobID); err == nil || !strings.HasPrefix(err.Error(), "target_terminal:") {
 		t.Fatalf("finalizing target error = %v, want target_terminal", err)

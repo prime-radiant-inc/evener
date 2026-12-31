@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/llm"
 )
 
@@ -268,11 +269,11 @@ func TestLongRunningJobReminderListsShellJobsOnly(t *testing.T) {
 	jm := r.sess.jobManager
 	const delegateID = "job_delegate_not_listed"
 	jm.mu.Lock()
-	jm.running[delegateID] = &runningJob{rec: &jobstore.JobRecord{JobID: delegateID, Type: jobstore.JobType(jobstore.DelegateResourceType), StartedAt: jm.now()}}
+	jm.runs.Put(&job.Run{Rec: &jobstore.JobRecord{JobID: delegateID, Type: jobstore.JobType(jobstore.DelegateResourceType), StartedAt: jm.now()}})
 	jm.mu.Unlock()
 	defer func() {
 		jm.mu.Lock()
-		delete(jm.running, delegateID)
+		jm.runs.Remove(delegateID)
 		jm.mu.Unlock()
 	}()
 
@@ -439,19 +440,19 @@ func TestLongRunningReminderPullsTimerForwardAndRearmsAfterCap(t *testing.T) {
 		r.advance(time.Minute) // T=2m
 		const jobB = "job_promoted_earlier"
 		jm.mu.Lock()
-		jm.running[jobB] = &runningJob{
-			rec: &jobstore.JobRecord{
+		jm.runs.Put(&job.Run{
+			Rec: &jobstore.JobRecord{
 				JobID:        jobB,
 				Type:         jobstore.JobShell,
 				Command:      "slow-build",
 				StartedAt:    t0,
 				LastActivity: &t0,
 			},
-		}
+		})
 		jm.mu.Unlock()
 		t.Cleanup(func() {
 			jm.mu.Lock()
-			delete(jm.running, jobB)
+			jm.runs.Remove(jobB)
 			jm.mu.Unlock()
 		})
 		jm.armLongRunningReminder()
@@ -519,20 +520,20 @@ func TestLongRunningReminderPullsTimerForwardAndRearmsAfterCap(t *testing.T) {
 		earlier := t0.Add(-time.Minute)
 		jm.mu.Lock()
 		r.clock.Advance(delivery.LongRunningJobSilenceInterval)
-		jm.running[jobB] = &runningJob{
-			rec: &jobstore.JobRecord{
+		jm.runs.Put(&job.Run{
+			Rec: &jobstore.JobRecord{
 				JobID:        jobB,
 				Type:         jobstore.JobShell,
 				Command:      "slow-earlier",
 				StartedAt:    earlier,
 				LastActivity: &earlier,
 			},
-		}
+		})
 		jm.reconcileLongRunningTimerLocked(jm.now())
 		jm.mu.Unlock()
 		t.Cleanup(func() {
 			jm.mu.Lock()
-			delete(jm.running, jobB)
+			jm.runs.Remove(jobB)
 			jm.mu.Unlock()
 		})
 		r.clock.Drain()

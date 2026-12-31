@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
@@ -343,12 +344,12 @@ func TestRecordForReadSnapshotsTheLiveRecord(t *testing.T) {
 	jm := newTestJM(t)
 	// Seed the running job directly rather than launch a real command: the
 	// behavior under test is recordForRead's cloning, and a command that exits
-	// could be finalized out of jm.running before the snapshot is taken.
+	// could be finalized out of jm.runs before the snapshot is taken.
 	rec := &jobstore.JobRecord{
 		JobID: "job_live", Type: jobstore.JobShell, Status: jobstore.StatusRunning,
 		OwnerSessionID: "sess_1", StartedAt: time.Now(),
 	}
-	jm.running[rec.JobID] = &runningJob{rec: rec}
+	jm.runs.Put(&job.Run{Rec: rec})
 
 	_, got, err := jm.recordForRead(rec.JobID)
 	if err != nil || got == nil {

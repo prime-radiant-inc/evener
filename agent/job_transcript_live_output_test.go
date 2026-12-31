@@ -50,17 +50,13 @@ func newLiveJobTranscriptFixture(t *testing.T) liveJobTranscriptFixture {
 	if published == store.Len() {
 		t.Fatalf("fixture: append published at once (sidecar %d, live %d); the barrier did not hold", published, store.Len())
 	}
-	jm := &jobManager{running: map[string]*runningJob{
-		jobID: {
-			rec: &jobstore.JobRecord{
-				JobID:          jobID,
-				OwnerSessionID: owner,
-				Type:           jobstore.JobShell,
-				Status:         jobstore.StatusRunning,
-			},
-			output: store,
-		},
-	}}
+	jm := &jobManager{runs: job.NewRegistry()}
+	jm.runs.Put(job.NewRun(&jobstore.JobRecord{
+		JobID:          jobID,
+		OwnerSessionID: owner,
+		Type:           jobstore.JobShell,
+		Status:         jobstore.StatusRunning,
+	}, store, nil))
 	sess := &Session{id: owner, stateDir: stateDir, jobManager: jm}
 	return liveJobTranscriptFixture{
 		sess:  sess,
@@ -171,9 +167,9 @@ func newLiveJobTreeFixture(t *testing.T) liveJobTreeFixture {
 	rootID := identifier.MustNewSessionID()
 	coordinatorID := identifier.MustNewSessionID()
 	workerID := identifier.MustNewSessionID()
-	root := &Session{id: rootID, jobManager: &jobManager{}, subagents: newSubagentManager(nil)}
-	coordinator := &Session{id: coordinatorID, jobManager: &jobManager{}, subagents: newSubagentManager(nil)}
-	worker := &Session{id: workerID, jobManager: &jobManager{}}
+	root := &Session{id: rootID, jobManager: &jobManager{runs: job.NewRegistry()}, subagents: newSubagentManager(nil)}
+	coordinator := &Session{id: coordinatorID, jobManager: &jobManager{runs: job.NewRegistry()}, subagents: newSubagentManager(nil)}
+	worker := &Session{id: workerID, jobManager: &jobManager{runs: job.NewRegistry()}}
 	controller := &delegateTreeController{
 		rootRuntime: root,
 		live: map[string]*delegateLiveState{
@@ -221,17 +217,12 @@ func startLiveJob(t *testing.T, stateDir string, owner *Session, line string) li
 		t.Fatalf("fixture: append published at once (sidecar %d, live %d)", published, store.Len())
 	}
 	owner.jobManager.mu.Lock()
-	owner.jobManager.running = map[string]*runningJob{
-		jobID: {
-			rec: &jobstore.JobRecord{
-				JobID:          jobID,
-				OwnerSessionID: owner.id,
-				Type:           jobstore.JobShell,
-				Status:         jobstore.StatusRunning,
-			},
-			output: store,
-		},
-	}
+	owner.jobManager.runs.Put(job.NewRun(&jobstore.JobRecord{
+		JobID:          jobID,
+		OwnerSessionID: owner.id,
+		Type:           jobstore.JobShell,
+		Status:         jobstore.StatusRunning,
+	}, store, nil))
 	owner.jobManager.mu.Unlock()
 	return liveJob{id: jobID, path: logPath, store: store}
 }

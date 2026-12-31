@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
 // lostJobFixture is a job manager whose journal holds one job that the
@@ -138,7 +139,7 @@ func TestReconcileLostJobsFinishesJobWhoseOutputFileIsGone(t *testing.T) {
 func TestReconcileLostJobsLeavesLiveJobRunning(t *testing.T) {
 	t.Parallel()
 	f := newLostJobFixture(t, "")
-	f.jm.running[f.jobID] = &runningJob{rec: &jobstore.JobRecord{JobID: f.jobID, Status: jobstore.StatusRunning}}
+	f.jm.runs.Put(&job.Run{Rec: &jobstore.JobRecord{JobID: f.jobID, Status: jobstore.StatusRunning}})
 
 	if err := f.jm.reconcileLostJobs(); err != nil {
 		t.Fatalf("reconcileLostJobs: %v", err)

@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testswap"
 )
@@ -870,21 +871,17 @@ func TestLiveActivityBase_KeepsARunningJobWhoseStartWasTruncatedAway(t *testing.
 	}); err != nil {
 		t.Fatalf("append running job: %v", err)
 	}
-	run := &runningJob{
-		rec: &jobstore.JobRecord{
-			JobID: runningID, Type: jobstore.JobShell, Status: jobstore.StatusRunning,
-			OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: started,
-		},
-		done:           make(chan struct{}),
-		signal:         func() {},
-		durableStarted: true,
-	}
+	run := job.NewRun(&jobstore.JobRecord{
+		JobID: runningID, Type: jobstore.JobShell, Status: jobstore.StatusRunning,
+		OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: started,
+	}, nil, func() {})
+	run.DurableStarted = true
 	s.jobManager.mu.Lock()
-	s.jobManager.running[runningID] = run
+	s.jobManager.runs.Put(run)
 	s.jobManager.mu.Unlock()
 	t.Cleanup(func() {
 		s.jobManager.mu.Lock()
-		delete(s.jobManager.running, runningID)
+		s.jobManager.runs.Remove(runningID)
 		s.jobManager.mu.Unlock()
 	})
 	if _, err := loadLiveActivityBase(context.Background(), s); err != nil {
@@ -954,7 +951,7 @@ func TestLiveActivityBase_KeepsARunningJobWhoseStartWasTruncatedAway(t *testing.
 	// Retirement: once the job is no longer running, the fallback stops keeping
 	// it. The durable row is still gone, so nothing should report it.
 	s.jobManager.mu.Lock()
-	delete(s.jobManager.running, runningID)
+	s.jobManager.runs.Remove(runningID)
 	s.jobManager.mu.Unlock()
 	retired, err := loadLiveActivityBase(context.Background(), s)
 	if err != nil {
@@ -996,21 +993,17 @@ func TestLiveActivityBase_CompletionAfterATruncatedStartStillPagesAsShell(t *tes
 	}); err != nil {
 		t.Fatalf("append the running job: %v", err)
 	}
-	run := &runningJob{
-		rec: &jobstore.JobRecord{
-			JobID: runningID, Type: jobstore.JobShell, Status: jobstore.StatusRunning,
-			OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: started,
-		},
-		done:           make(chan struct{}),
-		signal:         func() {},
-		durableStarted: true,
-	}
+	run := job.NewRun(&jobstore.JobRecord{
+		JobID: runningID, Type: jobstore.JobShell, Status: jobstore.StatusRunning,
+		OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: started,
+	}, nil, func() {})
+	run.DurableStarted = true
 	s.jobManager.mu.Lock()
-	s.jobManager.running[runningID] = run
+	s.jobManager.runs.Put(run)
 	s.jobManager.mu.Unlock()
 	t.Cleanup(func() {
 		s.jobManager.mu.Lock()
-		delete(s.jobManager.running, runningID)
+		s.jobManager.runs.Remove(runningID)
 		s.jobManager.mu.Unlock()
 	})
 
@@ -1099,17 +1092,16 @@ func TestLiveActivityBase_WarmRefreshAfterARebuildKeepsTheStrandedJob(t *testing
 		t.Fatalf("append running job: %v", err)
 	}
 	s.jobManager.mu.Lock()
-	s.jobManager.running[runningID] = &runningJob{
-		rec: &jobstore.JobRecord{
-			JobID: runningID, Type: jobstore.JobShell, Status: jobstore.StatusRunning,
-			OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: started,
-		},
-		done: make(chan struct{}), signal: func() {}, durableStarted: true,
-	}
+	run := job.NewRun(&jobstore.JobRecord{
+		JobID: runningID, Type: jobstore.JobShell, Status: jobstore.StatusRunning,
+		OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: started,
+	}, nil, func() {})
+	run.DurableStarted = true
+	s.jobManager.runs.Put(run)
 	s.jobManager.mu.Unlock()
 	t.Cleanup(func() {
 		s.jobManager.mu.Lock()
-		delete(s.jobManager.running, runningID)
+		s.jobManager.runs.Remove(runningID)
 		s.jobManager.mu.Unlock()
 	})
 
@@ -1350,20 +1342,19 @@ func TestLiveActivityBase_EachLiveSnapshotKeepsItsOwnStrandedJobs(t *testing.T) 
 func markRunningShell(t *testing.T, s *Session, jobID string, started time.Time) {
 	t.Helper()
 	s.jobManager.mu.Lock()
-	s.jobManager.running[jobID] = &runningJob{
-		rec: &jobstore.JobRecord{
-			JobID: jobID, Type: jobstore.JobShell, Status: jobstore.StatusRunning,
-			OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: started,
-		},
-		done: make(chan struct{}), signal: func() {}, durableStarted: true,
-	}
+	run := job.NewRun(&jobstore.JobRecord{
+		JobID: jobID, Type: jobstore.JobShell, Status: jobstore.StatusRunning,
+		OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: started,
+	}, nil, func() {})
+	run.DurableStarted = true
+	s.jobManager.runs.Put(run)
 	s.jobManager.mu.Unlock()
 }
 
 // dropRunningShell retires jobID from the manager's live set.
 func dropRunningShell(s *Session, jobID string) {
 	s.jobManager.mu.Lock()
-	delete(s.jobManager.running, jobID)
+	s.jobManager.runs.Remove(jobID)
 	s.jobManager.mu.Unlock()
 }
 

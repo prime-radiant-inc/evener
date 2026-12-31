@@ -231,14 +231,14 @@ func assertJobManagerLostRuntimeRecovery(t *testing.T, p jobManagerErrorProgram)
 	if err != nil {
 		t.Fatalf("create recovery source: %v", err)
 	}
-	run := jm.running[rec.JobID]
-	if _, err := run.output.Append([]byte(p.output)); err != nil {
+	run, _ := jm.runs.Get(rec.JobID)
+	if _, err := run.Output.Append([]byte(p.output)); err != nil {
 		t.Fatalf("append recovery output: %v", err)
 	}
-	if err := run.output.Close(); err != nil {
+	if err := run.Output.Close(); err != nil {
 		t.Fatalf("close recovery output: %v", err)
 	}
-	delete(jm.running, rec.JobID)
+	jm.runs.Remove(rec.JobID)
 	if err := jm.closeStoreOnly(); err != nil {
 		t.Fatalf("close recovery source store: %v", err)
 	}

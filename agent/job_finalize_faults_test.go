@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
 // finalizeFixture is a job manager with one running shell job and a record of
@@ -70,7 +71,7 @@ func TestFinalizePrepareFaultKeepsJobRunningAndRetryable(t *testing.T) {
 	f := newFinalizeFixture(t)
 	want := errors.New("prepare fault")
 
-	err := f.jm.finalizeWithRun(f.jobID, func(*runningJob) (jobstore.Status, string, *int, error) {
+	err := f.jm.finalizeWithRun(f.jobID, func(*job.Run) (jobstore.Status, string, *int, error) {
 		return "", "", nil, want
 	})
 	if !errors.Is(err, want) {
@@ -91,7 +92,7 @@ func TestFinalizePrepareFaultKeepsJobRunningAndRetryable(t *testing.T) {
 func TestFinalizeUnknownJobIsANoOp(t *testing.T) {
 	t.Parallel()
 	f := newFinalizeFixture(t)
-	if err := f.jm.finalizeWithRun("job_missing", func(*runningJob) (jobstore.Status, string, *int, error) {
+	if err := f.jm.finalizeWithRun("job_missing", func(*job.Run) (jobstore.Status, string, *int, error) {
 		t.Fatal("prepare ran for a job that is not running")
 		return "", "", nil, nil
 	}); err != nil {
@@ -162,7 +163,7 @@ func TestFinalizeForwardFaultRetriesTheSameJobTerminalRecord(t *testing.T) {
 				if !tc.armNotice {
 					return f.jm.finalizeKeptSync(run, jobstore.StatusCompleted, "exit_zero", &code)
 				}
-				return f.jm.finalizeWithRun(f.jobID, func(*runningJob) (jobstore.Status, string, *int, error) {
+				return f.jm.finalizeWithRun(f.jobID, func(*job.Run) (jobstore.Status, string, *int, error) {
 					return jobstore.StatusCompleted, "exit_zero", &code, nil
 				})
 			}
@@ -326,7 +327,7 @@ func TestWriteFinishJobMakesOutputMetadataAgreeWithRecordedBytes(t *testing.T) {
 	t.Parallel()
 	f := newFinalizeFixture(t)
 	run := runningJobByID(t, f.jm, f.jobID)
-	if _, err := run.output.Append([]byte("kept output")); err != nil {
+	if _, err := run.Output.Append([]byte("kept output")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -336,7 +337,7 @@ func TestWriteFinishJobMakesOutputMetadataAgreeWithRecordedBytes(t *testing.T) {
 	}
 	// The sidecar itself, not a reader's fallback to the file size, must name
 	// the bytes the finish record names.
-	raw, err := os.ReadFile(run.rec.OutputPath + ".meta.json")
+	raw, err := os.ReadFile(run.Rec.OutputPath + ".meta.json")
 	if err != nil {
 		t.Fatalf("read output metadata: %v", err)
 	}
@@ -346,8 +347,8 @@ func TestWriteFinishJobMakesOutputMetadataAgreeWithRecordedBytes(t *testing.T) {
 	if err := json.Unmarshal(raw, &meta); err != nil {
 		t.Fatalf("decode output metadata: %v", err)
 	}
-	if want := int64(len("kept output")); terminal.outputBytes != want || meta.TotalBytes != want {
-		t.Fatalf("recorded bytes = %d, output metadata total = %d, want both %d", terminal.outputBytes, meta.TotalBytes, want)
+	if want := int64(len("kept output")); terminal.OutputBytes != want || meta.TotalBytes != want {
+		t.Fatalf("recorded bytes = %d, output metadata total = %d, want both %d", terminal.OutputBytes, meta.TotalBytes, want)
 	}
 }
 

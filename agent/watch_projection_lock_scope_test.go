@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
@@ -281,8 +282,8 @@ func TestActivityObservationsCollectUnderTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	jm.mu.Lock()
-	jm.running["job_pending"] = &runningJob{rec: nonDurable}
-	jm.running["job_live"] = &runningJob{rec: durable, output: out, durableStarted: true}
+	jm.runs.Put(&job.Run{Rec: nonDurable})
+	jm.runs.Put(&job.Run{Rec: durable, Output: out, DurableStarted: true})
 	jm.mu.Unlock()
 
 	row, ok := jm.observeRunningJob("job_live", "local:holder")

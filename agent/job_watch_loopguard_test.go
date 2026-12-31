@@ -388,7 +388,8 @@ func TestProgressTickDeliversSameWatchProvenanceClassified(t *testing.T) {
 	p := provenance.WithWatch(nil, cfg.watchID, cfg.generation, "wd_1", jm.sessionID, rec.JobID)
 	jm.mu.Lock()
 	jm.watches[key] = cfg
-	jm.running[rec.JobID].rec.Provenance = p
+	run, _ := jm.runs.Get(rec.JobID)
+	run.Rec.Provenance = p
 	jm.mu.Unlock()
 
 	if !jm.fireProgressTick(key, cfg) {

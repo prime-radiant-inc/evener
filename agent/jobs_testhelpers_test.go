@@ -45,13 +45,8 @@ func (jm *jobManager) createShell(opts createShellOpts) (*jobstore.JobRecord, er
 		OutputPath:       outputPath,
 		Provenance:       provenance.Clone(jobProvenance),
 	}
-	run := &runningJob{
-		rec:            rec,
-		output:         output,
-		signal:         func() {},
-		done:           make(chan struct{}),
-		durableStarted: true,
-	}
+	run := job.NewRun(rec, output, func() {})
+	run.DurableStarted = true
 
 	jm.mu.Lock()
 	if jm.closing {
@@ -70,8 +65,8 @@ func (jm *jobManager) createShell(opts createShellOpts) (*jobstore.JobRecord, er
 	if err := jm.forwardLocked(started); err != nil {
 		_ = output.Close()
 		if terminalErr := job.AppendStartForwardFailure(rec, output, jm.now, jm.appendEvent); terminalErr != nil {
-			run.forwardDisabled = true
-			jm.running[jobID] = run
+			run.ForwardDisabled = true
+			jm.runs.Put(run)
 			jm.mu.Unlock()
 			go jm.shellFinalization(jobID, jobstore.StatusFailed, "forward_failed", nil).UntilDurable(jm.clock)
 			return nil, errors.Join(err, terminalErr)
@@ -79,13 +74,13 @@ func (jm *jobManager) createShell(opts createShellOpts) (*jobstore.JobRecord, er
 		jm.mu.Unlock()
 		return nil, errors.Join(errDelayedShellStartForwardFailed, err)
 	}
-	jm.running[jobID] = run
+	jm.runs.Put(run)
 	jm.mu.Unlock()
 	jm.emitJobStarted(started, run)
 	return rec, nil
 }
 
-func runningJobByID(t *testing.T, jm *jobManager, jobID string) *runningJob {
+func runningJobByID(t *testing.T, jm *jobManager, jobID string) *job.Run {
 	t.Helper()
 	run, _, err := jm.recordForRead(jobID)
 	if err != nil || run == nil {

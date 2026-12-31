@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -303,15 +304,15 @@ func TestCovCurrentCausalProvenance(t *testing.T) {
 // TestCovRunningJobIDs covers runningJobIDs.
 func TestCovRunningJobIDs(t *testing.T) {
 	t.Parallel()
-	jm := &jobManager{running: map[string]*runningJob{}}
+	jm := &jobManager{runs: job.NewRegistry()}
 	// No running jobs.
 	if got := jm.runningJobIDs(); len(got) != 0 {
 		t.Fatalf("empty = %v", got)
 	}
 
 	// With durableStarted=true.
-	jm.running["job_1"] = &runningJob{durableStarted: true}
-	jm.running["job_2"] = &runningJob{durableStarted: false}
+	jm.runs.Put(&job.Run{Rec: &jobstore.JobRecord{JobID: "job_1"}, DurableStarted: true})
+	jm.runs.Put(&job.Run{Rec: &jobstore.JobRecord{JobID: "job_2"}, DurableStarted: false})
 	got := jm.runningJobIDs()
 	if len(got) != 1 || got[0] != "job_1" {
 		t.Fatalf("durable only = %v", got)
@@ -321,34 +322,34 @@ func TestCovRunningJobIDs(t *testing.T) {
 // TestCovLiveShellHandles covers liveShellHandles.
 func TestCovLiveShellHandles(t *testing.T) {
 	t.Parallel()
-	jm := &jobManager{running: map[string]*runningJob{}}
+	jm := &jobManager{runs: job.NewRegistry()}
 	// No running jobs.
 	if got := jm.liveShellHandles(); len(got) != 0 {
 		t.Fatalf("empty = %v", got)
 	}
 
 	// With a shell job that has working dir.
-	jm.running["job_1"] = &runningJob{
-		rec: &jobstore.JobRecord{Type: jobstore.JobShell, WorkingDir: "/work", JobID: "job_1"},
-	}
+	jm.runs.Put(&job.Run{
+		Rec: &jobstore.JobRecord{Type: jobstore.JobShell, WorkingDir: "/work", JobID: "job_1"},
+	})
 	got := jm.liveShellHandles()
 	if len(got) != 1 || got[0].dir != "/work" {
 		t.Fatalf("shell = %v", got)
 	}
 
 	// Non-shell job should be excluded.
-	jm.running["job_2"] = &runningJob{
-		rec: &jobstore.JobRecord{Type: jobstore.JobType(jobstore.DelegateResourceType)},
-	}
+	jm.runs.Put(&job.Run{
+		Rec: &jobstore.JobRecord{Type: jobstore.JobType(jobstore.DelegateResourceType), JobID: "job_2"},
+	})
 	got = jm.liveShellHandles()
 	if len(got) != 1 {
 		t.Fatalf("non-shell excluded = %v", got)
 	}
 
 	// Shell without working dir excluded.
-	jm.running["job_3"] = &runningJob{
-		rec: &jobstore.JobRecord{Type: jobstore.JobShell},
-	}
+	jm.runs.Put(&job.Run{
+		Rec: &jobstore.JobRecord{Type: jobstore.JobShell, JobID: "job_3"},
+	})
 	got = jm.liveShellHandles()
 	if len(got) != 1 {
 		t.Fatalf("no-workdir shell excluded = %v", got)

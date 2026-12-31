@@ -18,7 +18,7 @@ func newWatchManagerWithCorruptJournal(t *testing.T) *jobManager {
 	}
 	// Release the shell output without appending to the damaged journal.
 	run, _, _ := jm.recordForRead(rec.JobID)
-	output := run.output
+	output := run.Output
 	t.Cleanup(func() { closeJobJournal(t, jm.store) })
 	t.Cleanup(func() {
 		if err := output.Close(); err != nil {

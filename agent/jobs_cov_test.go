@@ -54,7 +54,7 @@ func TestReadOutputFromHeadLiveAndStorePaths(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	if _, err := jm.appendJobOutput(rec.JobID, runningJobByID(t, jm, rec.JobID).output, []byte("hello world\nsecond line\n")); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, runningJobByID(t, jm, rec.JobID).Output, []byte("hello world\nsecond line\n")); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	// Live running path.
@@ -104,7 +104,7 @@ func TestReadOutputFromHeadStorePathStatsError(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	if _, err := jm.appendJobOutput(rec.JobID, runningJobByID(t, jm, rec.JobID).output, []byte("data\n")); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, runningJobByID(t, jm, rec.JobID).Output, []byte("data\n")); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	code := 0
@@ -140,10 +140,10 @@ func TestReadOutputHeadTailReportsBytesDroppedByTheRetentionCap(t *testing.T) {
 		t.Fatalf("create unpruned job: %v", err)
 	}
 	payload := strings.Repeat("discard-", 24) + "retained\n"
-	if _, err := jm.appendJobOutput(pruned.JobID, runningJobByID(t, jm, pruned.JobID).output, []byte(payload)); err != nil {
+	if _, err := jm.appendJobOutput(pruned.JobID, runningJobByID(t, jm, pruned.JobID).Output, []byte(payload)); err != nil {
 		t.Fatalf("append pruned payload: %v", err)
 	}
-	if _, err := jm.appendJobOutput(unpruned.JobID, runningJobByID(t, jm, unpruned.JobID).output, []byte("short\n")); err != nil {
+	if _, err := jm.appendJobOutput(unpruned.JobID, runningJobByID(t, jm, unpruned.JobID).Output, []byte("short\n")); err != nil {
 		t.Fatalf("append unpruned payload: %v", err)
 	}
 	read := func(jobID string) jobview.OutputExcerpt {
@@ -180,7 +180,7 @@ func TestReadOutputWindowLivePath(t *testing.T) {
 	jm := newTestJM(t)
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	output := []byte("line one\nline two\nline three\n")
-	if _, err := jm.appendJobOutput(rec.JobID, runningJobByID(t, jm, rec.JobID).output, output); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, runningJobByID(t, jm, rec.JobID).Output, output); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	// Live running path — read tail (beforeBytes <= 0 reads tail).
@@ -203,7 +203,7 @@ func TestReadOutputWindowStorePath(t *testing.T) {
 	jm := newTestJM(t)
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	output := []byte("stored line one\nstored line two\n")
-	if _, err := jm.appendJobOutput(rec.JobID, runningJobByID(t, jm, rec.JobID).output, output); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, runningJobByID(t, jm, rec.JobID).Output, output); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	code := 0

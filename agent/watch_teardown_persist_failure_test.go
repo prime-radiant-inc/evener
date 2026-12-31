@@ -8,6 +8,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
@@ -95,7 +96,7 @@ func TestAbandonRunningJobsPersistFailureLeavesWatchLive(t *testing.T) {
 	addTeardownFailurePending(cfg, second, 2)
 	installTeardownFailureConfig(jm, key, cfg)
 	jm.mu.Lock()
-	jm.running[jobID] = &runningJob{rec: &jobstore.JobRecord{JobID: jobID}, done: make(chan struct{})}
+	jm.runs.Put(job.NewRun(&jobstore.JobRecord{JobID: jobID}, nil, nil))
 	jm.mu.Unlock()
 
 	// The first dropped frame lands durably and the second does not: the batch
