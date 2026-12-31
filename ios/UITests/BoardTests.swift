@@ -180,9 +180,9 @@ final class BoardTests: EvenerUITestCase {
     func testApprovalRowOpensTheSessionWithItsDecisionStillPending() {
         // The person must be able to scroll the decision out of sight, so the
         // conversation has to be taller than the screen while its approval
-        // card still fits on it. At the largest standard text size the
+        // card still fits on it. At the first accessibility text size the
         // demo's approval conversation is both.
-        launch("-demo", "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.extraExtraExtraLarge.rawValue)
+        launch("-demo", "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityMedium.rawValue)
         let approval = first("board.needsYou.approval", in: waitFor("board.section.needsYou"))
         approval.scrollIntoView(in: app)
         let summary = first("board.row.", in: waitFor(approval))
@@ -209,7 +209,7 @@ final class BoardTests: EvenerUITestCase {
         // flick can coast short of taking the whole decision with it, so
         // scroll back as the person would until it has gone.
         let transcript = waitFor("transcript")
-        for _ in 0..<3 where allow.isHittable { transcript.swipeDown() }
+        for _ in 0..<3 where !jump.exists { transcript.swipeDown() }
         waitUntil("the decision has scrolled out of reach") { !allow.isHittable && jump.isHittable }
 
         returnToBoard()

@@ -196,8 +196,10 @@ class EvenerUITestCase: XCTestCase {
         let frame = transcript.frame
         let bars = [element("conversation.heading"), element("conversation.status")]
         let top = bars.filter(\.exists).map(\.frame.maxY).max() ?? frame.minY
-        let cards = [element("dock.waiting"), element("dock.question")]
-        let bottom = (cards.first(where: \.exists) ?? waitFor("dock.composer")).frame.minY
+        // The question scrolls with the transcript and can fill the entire gap.
+        let waiting = element("dock.waiting")
+        let bottom = element("dock.question").exists ? keyboard.frame.minY
+            : (waiting.exists ? waiting : waitFor("dock.composer")).frame.minY
         let start = transcript.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: frame.width * 0.45, dy: (top + bottom) / 2 - frame.minY))
         let end = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.85))
