@@ -57,7 +57,9 @@ test("only the active session owns the worker and its inline and portaled surfac
   const worker = {
     error: null as string | null,
     appearance: "light",
-    configure: vi.fn(),
+    configure: vi.fn((patch: { appearance?: string }) => {
+      if (patch.appearance) worker.appearance = patch.appearance;
+    }),
     telemetry: {
       setEnabled: vi.fn(),
       subscribe(listener: (sample: unknown) => void) {

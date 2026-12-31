@@ -798,8 +798,10 @@ export function VirtualList({
       if (deferredCrossingRef.current === null && clampedScrollRef.current === null && checkCommittedGeometry()) {
         recordReadingPoint(true);
       }
-      onChange?.(virtualizer, false);
-      commitGeometryRef.current = null;
+      if (onChange) {
+        onChange(virtualizer, false);
+        commitGeometryRef.current = null;
+      }
 
       const pending = clampedScrollRef.current;
       clampedScrollRef.current = null;

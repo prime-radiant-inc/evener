@@ -4,12 +4,12 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/internal/testfs"
@@ -399,23 +399,6 @@ func TestProjectMapCacheHitReProvesTheInputChain(t *testing.T) {
 	}
 }
 
-func runTestGit(t *testing.T, dir string, args ...string) {
-	t.Helper()
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-	full := append([]string{"-c", "protocol.file.allow=always"}, args...)
-	cmd := exec.Command("git", full...)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(),
-		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t",
-		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t",
-	)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, out)
-	}
-}
-
 // TestProjectMapCacheCachesNonGitAndSubdirsAndInvalidatesOnNestedGit proves
 // that non-git directories and repository subdirectories stay warm across
 // unchanged captures (and across unrelated edits inside the directory), while
@@ -581,10 +564,10 @@ func TestProjectMapCacheCachesSubmoduleAndInvalidatesOnMetadataChange(t *testing
 	subSrc := filepath.Join(base, "sub-src")
 	super := filepath.Join(base, "super")
 	for _, dir := range []string{subSrc, super} {
-		runTestGit(t, base, "init", "-q", filepath.Base(dir))
-		runTestGit(t, dir, "commit", "-q", "--allow-empty", "-m", "seed")
+		gittest.Run(t, base, "init", "-q", filepath.Base(dir))
+		gittest.Run(t, dir, "commit", "-q", "--allow-empty", "-m", "seed")
 	}
-	runTestGit(t, super, "submodule", "add", "-q", "../sub-src", "sub")
+	gittest.Run(t, super, "submodule", "add", "-q", "../sub-src", "sub")
 
 	subPath := filepath.Join(super, "sub")
 	subDir := filepath.Join(subPath, "nested")
