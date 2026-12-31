@@ -130,6 +130,114 @@ func TestWorker_BootstrapProxyDiagnosticsAndValidation(t *testing.T) {
 		}
 	})
 
+	t.Run("llm.map guards direct llm.query from synchronous builders before host RPC", func(t *testing.T) {
+		checkBools := func(done codemodewire.CellDonePayload, want []bool) {
+			t.Helper()
+			if !done.OK {
+				t.Fatalf("cell failed: %+v", done)
+			}
+			var got []bool
+			if err := json.Unmarshal(done.Result, &got); err != nil {
+				t.Fatalf("unmarshal: %v (%s)", err, string(done.Result))
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("cell result = %v, want %v", got, want)
+			}
+		}
+		for _, builder := range []string{
+			`(item) => llm.query("inner " + item)`,
+			`(item) => { llm.query("inner " + item); return "outer " + item; }`,
+		} {
+			done, calls := evalWithRealBootstrap(t, h, nextGen(), `
+let rejected = false;
+let isTypeError = false;
+try {
+  await llm.map(["a", "b"], `+builder+`);
+} catch (err) {
+  rejected = true;
+  isTypeError = err instanceof TypeError;
+}
+return [rejected, isTypeError];
+`)
+			checkBools(done, []bool{true, true})
+			if len(calls) != 0 {
+				t.Fatalf("direct builder query %s emitted %d host RPCs, want 0: %+v", builder, len(calls), calls)
+			}
+		}
+
+		done, calls := evalWithRealBootstrap(t, h, nextGen(), `
+const entries = await llm.map(["bad", "good"], (item) => {
+  if (item === "bad") llm.query("inner " + item);
+  return "outer " + item;
+}, { concurrency: 1, on_error: "collect" });
+return [
+  entries.length === 2,
+  entries[0].ok === false,
+  entries[0].value === undefined,
+  entries[0].error instanceof TypeError,
+  entries[1].ok === true,
+  entries[1].value !== undefined,
+  !(entries[1].error instanceof TypeError),
+];
+`)
+		checkBools(done, []bool{true, true, true, true, true, true, true})
+		if len(calls) != 1 || calls[0].Method != "llm_query" {
+			t.Fatalf("collect host RPCs = %+v, want exactly one llm_query", calls)
+		}
+		var sent struct {
+			Prompt string `json:"prompt"`
+		}
+		if err := json.Unmarshal(calls[0].Args, &sent); err != nil || sent.Prompt != "outer good" {
+			t.Fatalf("collect dispatched args = %s (err=%v), want prompt outer good", calls[0].Args, err)
+		}
+
+		done, calls = evalWithRealBootstrap(t, h, nextGen(), `
+const strings = await llm.map(["a", "b"], (item, idx) => "string:" + item + ":" + idx);
+const objects = await llm.map([{ id: 7 }], (item) => ({ prompt: "object:" + item.id, model: "fast" }));
+const asyncPure = await llm.map(["x", "y"], async (item) => {
+  await Promise.resolve();
+  return "async:" + item;
+});
+const [mapped, outside] = await Promise.all([
+  llm.map(["c"], async (item) => { await Promise.resolve(); return "concurrent:" + item; }),
+  llm.query("outside concurrent"),
+]);
+return [
+  strings.map((entry) => entry.prompt).join(",") === "string:a:0,string:b:1",
+  objects[0].prompt === "object:7" && objects[0].model === "fast",
+  asyncPure.map((entry) => entry.prompt).join(",") === "async:x,async:y",
+  mapped[0].prompt === "concurrent:c",
+  outside.prompt === "outside concurrent",
+];
+`)
+		checkBools(done, []bool{true, true, true, true, true})
+		want := map[string]string{
+			"string:a:0": "", "string:b:1": "", "object:7": "fast",
+			"async:x": "", "async:y": "", "concurrent:c": "", "outside concurrent": "",
+		}
+		seen := map[string]bool{}
+		for i, c := range calls {
+			if c.Method != "llm_query" {
+				t.Fatalf("host RPC %d method = %q, want llm_query", i, c.Method)
+			}
+			var sent struct {
+				Prompt string `json:"prompt"`
+				Model  string `json:"model"`
+			}
+			if err := json.Unmarshal(c.Args, &sent); err != nil {
+				t.Fatalf("unmarshal llm_query args %d: %v", i, err)
+			}
+			wantModel, ok := want[sent.Prompt]
+			if !ok || seen[sent.Prompt] || sent.Model != wantModel {
+				t.Fatalf("host RPC %d args = %+v, want one expected prompt/model", i, sent)
+			}
+			seen[sent.Prompt] = true
+		}
+		if len(seen) != len(want) {
+			t.Fatalf("dispatched prompts = %v, want %v", seen, want)
+		}
+	})
+
 	t.Run("namespace proxies preserve enumeration and non-thenable Promise resolution", func(t *testing.T) {
 		done, calls := evalWithRealBootstrap(t, h, nextGen(), `
 const wsKeys = Object.keys(workspace).sort();

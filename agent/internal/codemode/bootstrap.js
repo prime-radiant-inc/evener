@@ -1588,8 +1588,26 @@
     return results;
   }
 
+  // The guard is held only while llm.map runs buildPrompt synchronously, so a
+  // direct llm.query fails before dispatch while awaiting the builder's return
+  // keeps unrelated queries running.
+  let __evenerMapBuilderSyncDepth = 0;
+  function __evenerCallMapBuilder__(buildPrompt, item, idx) {
+    __evenerMapBuilderSyncDepth++;
+    try {
+      return buildPrompt(item, idx);
+    } finally {
+      __evenerMapBuilderSyncDepth--;
+    }
+  }
+
   const llmTarget = {
     query(prompt, opts) {
+      if (__evenerMapBuilderSyncDepth > 0) {
+        throw new TypeError(
+          "llm.query called inside an llm.map buildPrompt: return a prompt string or { prompt: ... } options from buildPrompt and let llm.map run the query"
+        );
+      }
       let promptStr;
       let o;
       if (prompt && typeof prompt === "object" && !Array.isArray(prompt)) {
@@ -1638,7 +1656,7 @@
       }
 
       return runBoundedPool(list, concurrency, onError, async (item, idx) => {
-        const built = await buildPrompt(item, idx);
+        const built = await __evenerCallMapBuilder__(buildPrompt, item, idx);
         if (built && typeof built === "object" && !Array.isArray(built)) {
           const merged = Object.assign({}, baseOpts, built);
           return globalThis.llm.query(merged);
