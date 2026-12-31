@@ -526,13 +526,22 @@ func TestMessageSearchRefreshBackoffAndRecovery(t *testing.T) {
 			t.Fatalf("first refresh: reads=%d asks=%d, want 1 each", reads, asks)
 		}
 
+		// Allow one immediate retry on the next sweep after the first refusal
+		// (e.g. disk space freed), then enter backoff on a repeated refusal.
+		if _, err := index.Refresh(context.Background(), []MessageSearchSession{session}); err != nil {
+			t.Fatal(err)
+		}
+		if reads != 2 || asks != 2 {
+			t.Fatalf("immediate retry after first refusal: reads=%d asks=%d, want 2 each", reads, asks)
+		}
+
 		// Before 5m backoff elapses, neither read nor repair ask runs again.
 		now = now.Add(4 * time.Minute)
 		if _, err := index.Refresh(context.Background(), []MessageSearchSession{session}); err != nil {
 			t.Fatal(err)
 		}
-		if reads != 1 || asks != 1 {
-			t.Fatalf("backed-off refresh: reads=%d asks=%d, want still 1 each", reads, asks)
+		if reads != 2 || asks != 2 {
+			t.Fatalf("backed-off refresh: reads=%d asks=%d, want still 2 each", reads, asks)
 		}
 
 		// At 5m, retries once and backs off to 10m.
@@ -540,15 +549,15 @@ func TestMessageSearchRefreshBackoffAndRecovery(t *testing.T) {
 		if _, err := index.Refresh(context.Background(), []MessageSearchSession{session}); err != nil {
 			t.Fatal(err)
 		}
-		if reads != 2 || asks != 2 {
-			t.Fatalf("refresh at initial backoff: reads=%d asks=%d, want 2 each", reads, asks)
+		if reads != 3 || asks != 3 {
+			t.Fatalf("refresh at initial backoff: reads=%d asks=%d, want 3 each", reads, asks)
 		}
 		now = now.Add(9 * time.Minute)
 		if _, err := index.Refresh(context.Background(), []MessageSearchSession{session}); err != nil {
 			t.Fatal(err)
 		}
-		if reads != 2 || asks != 2 {
-			t.Fatalf("refresh inside doubled backoff: reads=%d asks=%d, want still 2 each", reads, asks)
+		if reads != 3 || asks != 3 {
+			t.Fatalf("refresh inside doubled backoff: reads=%d asks=%d, want still 3 each", reads, asks)
 		}
 
 		// Replacing the sidecar CURRENT pointer clears backoff immediately.
@@ -563,8 +572,8 @@ func TestMessageSearchRefreshBackoffAndRecovery(t *testing.T) {
 		if _, err := index.Refresh(context.Background(), []MessageSearchSession{session}); err != nil {
 			t.Fatal(err)
 		}
-		if reads != 3 || asks != 3 {
-			t.Fatalf("refresh after sidecar CURRENT update: reads=%d asks=%d, want 3 each", reads, asks)
+		if reads != 4 || asks != 4 {
+			t.Fatalf("refresh after sidecar CURRENT update: reads=%d asks=%d, want 4 each", reads, asks)
 		}
 	})
 

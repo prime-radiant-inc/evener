@@ -442,8 +442,10 @@ func (x *MessageSearch) Refresh(ctx context.Context, sessions []MessageSearchSes
 				// carries the refused build's own name, the identity the
 				// armed repair revalidates against: an ask that lands after
 				// another repair already committed must not rebuild the
-				// healthy sidecar again. Back off repeated refusals while
-				// both transcript and sidecar CURRENT stay unchanged.
+				// healthy sidecar again. Allow one immediate retry on the next
+				// sweep after the first refusal (e.g. disk space freed), then
+				// back off while both transcript and sidecar CURRENT stay
+				// unchanged.
 				if x.askRepair != nil {
 					var refusal *transcriptindex.RebuildRequiredError
 					errors.As(err, &refusal)
@@ -453,7 +455,7 @@ func (x *MessageSearch) Refresh(ctx context.Context, sessions []MessageSearchSes
 					}
 					x.askRepair(session.TranscriptPath, refused)
 				}
-				x.recordRetry(session.ID, stamp, preSidecar, false, sinceGen)
+				x.recordRetry(session.ID, stamp, preSidecar, true, sinceGen)
 				continue
 			case errors.Is(err, transcriptindex.ErrLockBusy):
 				// Contention the refusing read must not wait on: skip
