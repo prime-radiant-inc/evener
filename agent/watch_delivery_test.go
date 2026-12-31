@@ -19,7 +19,7 @@ import (
 // installCallerCommunicateWatch arms a caller-send communicate watch on a fresh
 // session. Frames carry the Communicate message, so a test tells fires apart by
 // the sentinel it sends.
-func installCallerCommunicateWatch(t *testing.T) (*Session, *jobManager, watchKey) {
+func installCallerCommunicateWatch(t *testing.T) (*Session, *jobManager, string) {
 	t.Helper()
 	s := newTestSession(t)
 	jm := s.jobManager
@@ -29,7 +29,18 @@ func installCallerCommunicateWatch(t *testing.T) (*Session, *jobManager, watchKe
 		Send:   &watch.Send{To: watch.Caller},
 	})
 	key := watchKey{VisibleSessionID: jm.sessionID, Target: watch.Caller, SendTo: watch.Caller}
-	return s, jm, key
+	var watchID string
+	matches := 0
+	for _, row := range jm.watchStatusSnapshots() {
+		if row.cfg.Target == key.Target && row.cfg.SendTo == key.SendTo {
+			watchID = row.cfg.ID
+			matches++
+		}
+	}
+	if matches != 1 {
+		watchID = ""
+	}
+	return s, jm, watchID
 }
 
 func fireCommunicate(jm *jobManager, msg string) {
@@ -54,7 +65,7 @@ func watchFrameTurns(s *Session, sentinel string) []string {
 // well past the 50 condition fires that used to end it.
 func TestWatchSurvivesBeyondFiftyDeliveries(t *testing.T) {
 	t.Parallel()
-	s, jm, key := installCallerCommunicateWatch(t)
+	s, jm, watchID := installCallerCommunicateWatch(t)
 	const fires = 60
 	for i := range fires {
 		fireCommunicate(jm, fmt.Sprintf("survive-%03d", i))
@@ -64,12 +75,7 @@ func TestWatchSurvivesBeyondFiftyDeliveries(t *testing.T) {
 	for i := range fires {
 		delivered += len(watchFrameTurns(s, fmt.Sprintf("survive-%03d", i)))
 	}
-	live := false
-	for _, row := range jm.watchStatusSnapshots() {
-		if row.cfg.Target == key.Target && row.cfg.SendTo == key.SendTo {
-			live = true
-		}
-	}
+	live := managerWatchActive(jm, watchID)
 	if delivered != fires || !live {
 		t.Fatalf("after %d fires: delivered=%d live=%t, want every fire delivered and the watch still armed", fires, delivered, live)
 	}
@@ -120,11 +126,11 @@ func TestNoSendSelfWatchLoopStopsAtTheRunawayDepth(t *testing.T) {
 		jm.onSessionEvent(events.SessionEvent{Kind: events.EventCommunicate, SessionID: jm.sessionID, Data: events.CommunicateData{Message: "reply"}, Provenance: p})
 	}
 	deliveries := func() int {
-		observed := jm.watchStatusSnapshots()
-		if len(observed) == 0 {
+		rows := jm.watchStatusSnapshots()
+		if len(rows) == 0 {
 			t.Fatal("the watch is no longer armed")
 		}
-		return observed[0].cfg.Accounting.Deliveries()
+		return rows[0].cfg.Accounting.Deliveries()
 	}
 
 	communicate(nil) // the user's own message starts the chain

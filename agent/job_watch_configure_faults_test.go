@@ -243,7 +243,7 @@ func TestW2Watch_configureWatchNewWithDetachedAppendError(t *testing.T) {
 		t.Fatalf("install error = %v after %d drop attempts, want the first drop to fail", err, attempts.Load())
 	}
 
-	if len(jm.watchStatusSnapshots()) != 0 {
+	if jm.watchCount() != 0 {
 		t.Fatal("watch registered despite the detached snapshot append failure")
 	}
 }

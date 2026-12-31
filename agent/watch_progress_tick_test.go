@@ -377,8 +377,7 @@ func TestW2Conc_FireProgressTickClearRace(t *testing.T) {
 		if jm.fireProgressTick(key, cfg) {
 			t.Fatal("a tick fired for a cleared watch")
 		}
-		observed, _ := jm.observeWatchByID(res.WatchID)
-		if observed != nil {
+		if managerWatchActive(jm, res.WatchID) {
 			t.Fatal("a racing tick reinstalled the cleared watch")
 		}
 	}
@@ -449,8 +448,7 @@ func TestW2Conc_FireProgressTickCountsDeliveryAndStaysInstalled(t *testing.T) {
 	if len(notified) != 1 {
 		t.Fatalf("notifications = %+v, want the one progress tick", notified)
 	}
-	observed, _ := jm.observeWatchByID(cfg.watchID)
-	if observed == nil {
+	if !managerWatchActive(jm, cfg.watchID) {
 		t.Fatal("a periodic tick cleared the watch")
 	}
 }

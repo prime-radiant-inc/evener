@@ -81,8 +81,7 @@ func TestOneShotTimer_FiresOnceAndEndsWithReasonFired(t *testing.T) {
 	if n.Reason != "after" || !n.Terminal || n.IntervalSeconds != 600 || n.Note != "job_x should be done" {
 		t.Fatalf("one-shot notification = %+v", n)
 	}
-	observed, _ := jm.observeWatchByID(res.WatchID)
-	if observed != nil {
+	if managerWatchActive(jm, res.WatchID) {
 		t.Fatal("one-shot must end after firing")
 	}
 	clk.Advance(600 * time.Second)
@@ -134,8 +133,7 @@ func TestPeriodicTicks_NeverEndTheWatch(t *testing.T) {
 		clk.Advance(60 * time.Second)
 		recvNotification(t, got)
 	}
-	observed, _ := jm.observeWatchByID(res.WatchID)
-	if observed == nil {
+	if !managerWatchActive(jm, res.WatchID) {
 		t.Fatal("a timer must survive any number of ticks")
 	}
 }
@@ -253,8 +251,7 @@ func TestOneShotTimer_FailedTeardownRetriesOnTheNextTick(t *testing.T) {
 	if n := recvNotification(t, got); n.Reason != "after" {
 		t.Fatalf("one-shot fire = %+v, want the single fire delivered", n)
 	}
-	observed, _ := jm.observeWatchByID(res.WatchID)
-	if observed == nil {
+	if !managerWatchActive(jm, res.WatchID) {
 		t.Fatal("a teardown that did not persist still dropped the one-shot from the live set")
 	}
 	if proven, completed := jm.observeWatchCount(res.WatchID); !proven || !completed {
@@ -268,8 +265,7 @@ func TestOneShotTimer_FailedTeardownRetriesOnTheNextTick(t *testing.T) {
 	// The retry runs on the tick this Advance just fired, so no further
 	// fake time is needed for the watch to leave the live set.
 	testwait.Until(t, "the retried one-shot teardown to end the watch", func() bool {
-		observed, _ := jm.observeWatchByID(res.WatchID)
-		return observed == nil
+		return !managerWatchActive(jm, res.WatchID)
 	})
 	select {
 	case extra := <-got:

@@ -547,12 +547,17 @@ func TestAttachScanSendArmFiresOnce(t *testing.T) {
 		t.Fatal("create result must report fired=true for a sidecar attach-scan match")
 	}
 
-	pending := jm.pendingWatchSendDeliveries()
-	pendingCount := len(pending)
+	jm.mu.Lock()
+	cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: watch.Caller}]
+	var pendingCount int
 	var lastReason string
-	for _, delivery := range pending {
-		lastReason = delivery.state.TriggerReason
+	if cfg != nil {
+		pendingCount = len(cfg.pending)
+		for _, state := range cfg.pending {
+			lastReason = state.TriggerReason
+		}
 	}
+	jm.mu.Unlock()
 	if pendingCount != 1 {
 		t.Fatalf("attach scan must record exactly one pending send; got %d", pendingCount)
 	}

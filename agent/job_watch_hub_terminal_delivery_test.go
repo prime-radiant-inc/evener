@@ -320,8 +320,7 @@ func TestHubWatchTerminalDeliverySurvivesSettlementBeforeTerminalPersistence(t *
 	if err := jm.endHubWatch(watch.WatchID, "target replaced; re-register", nil); err != nil {
 		t.Fatalf("endHubWatch with in-window prior settlement: %v", err)
 	}
-	observed, _ := jm.observeWatchByID(watch.WatchID)
-	if observed != nil {
+	if managerWatchActive(jm, watch.WatchID) {
 		t.Fatal("watch stayed active after its terminal delivery")
 	}
 	ended := 0
@@ -360,8 +359,7 @@ func TestHubWatchTerminalDeliveryAppendBatchFailureLeavesWatchActive(t *testing.
 			t.Fatal("terminal delivery became durable after AppendBatch failure")
 		}
 	}
-	observed, _ := jm.observeWatchByID(watch.WatchID)
-	if observed == nil {
+	if !managerWatchActive(jm, watch.WatchID) {
 		t.Fatal("watch config was detached after AppendBatch failure")
 	}
 	select {
@@ -394,8 +392,7 @@ func TestHubWatchTerminalDeliveryRunawayDropStillDetaches(t *testing.T) {
 	if err := jm.endHubWatch(watch.WatchID, "completed", &terminalSend); err != nil {
 		t.Fatalf("endHubWatch: %v", err)
 	}
-	observed, _ := jm.observeWatchByID(watch.WatchID)
-	if observed != nil {
+	if managerWatchActive(jm, watch.WatchID) {
 		t.Fatal("in-memory watch remained active after durable terminal drop")
 	}
 	watches, err := jm.store.LoadWatches()
