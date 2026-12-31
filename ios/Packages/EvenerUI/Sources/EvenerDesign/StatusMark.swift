@@ -131,11 +131,31 @@ enum ReduceMotionOverrideKey: EnvironmentKey {
     static let defaultValue: Bool? = nil
 }
 
+enum SteadyCursorOverrideKey: EnvironmentKey {
+    static let defaultValue: Bool? = nil
+}
+
+/// Reports whether a repeating animation is active, because SwiftUI pure-Shape
+/// animations run in RenderBox rather than attaching CAAnimation keys to CALayer.
+struct MotionAnimationActive: PreferenceKey {
+    static let defaultValue = false
+
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
 extension EnvironmentValues {
     /// Internal test seam because `accessibilityReduceMotion` is read-only.
     var reduceMotionOverride: Bool? {
         get { self[ReduceMotionOverrideKey.self] }
         set { self[ReduceMotionOverrideKey.self] = newValue }
+    }
+
+    /// Internal test seam so cursor-blink tests do not depend on simulator settings.
+    var steadyCursorOverride: Bool? {
+        get { self[SteadyCursorOverrideKey.self] }
+        set { self[SteadyCursorOverrideKey.self] = newValue }
     }
 }
 
@@ -184,6 +204,7 @@ private struct WorkingRing: View {
                 startTurn = Self.turn(at: .now)
             }
         }
+        .preference(key: MotionAnimationActive.self, value: isActive)
         .onDisappear {
             isSpinning = false
         }

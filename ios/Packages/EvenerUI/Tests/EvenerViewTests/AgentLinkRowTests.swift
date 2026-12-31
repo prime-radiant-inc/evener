@@ -1,4 +1,3 @@
-import Accessibility
 import SwiftUI
 import Testing
 import UIKit
@@ -9,6 +8,9 @@ import UIKit
 @MainActor @Observable
 fileprivate final class MotionState {
     var reduceMotion = false
+    var steadyCursor = false
+    var scenePhase: ScenePhase = .active
+    @ObservationIgnored var isAnimating = false
 }
 
 /// The row a launch or a message is drawn as: while its call is in flight
@@ -23,7 +25,9 @@ struct AgentLinkRowTests {
             content()
                 .frame(width: 44, height: 44)
                 .environment(\.reduceMotionOverride, state.reduceMotion)
-                .environment(\.scenePhase, .active)
+                .environment(\.steadyCursorOverride, state.steadyCursor)
+                .environment(\.scenePhase, state.scenePhase)
+                .onPreferenceChange(MotionAnimationActive.self) { state.isAnimating = $0 }
         }
     }
 
@@ -43,24 +47,35 @@ struct AgentLinkRowTests {
         let (window, controller) = host(state) { StatusMark(.working) }
         defer { window.isHidden = true }
 
-        #expect(try await waitUntil(controller) { hasRepeatingAnimation(in: controller.view.layer) })
+        #expect(try await waitUntil(controller) { state.isAnimating })
         state.reduceMotion = true
-        #expect(try await waitUntil(controller) { !hasRepeatingAnimation(in: controller.view.layer) })
+        #expect(try await waitUntil(controller) { !state.isAnimating })
         state.reduceMotion = false
-        #expect(try await waitUntil(controller) { hasRepeatingAnimation(in: controller.view.layer) })
+        #expect(try await waitUntil(controller) { state.isAnimating })
+        state.scenePhase = .background
+        #expect(try await waitUntil(controller) { !state.isAnimating })
+        state.scenePhase = .active
+        #expect(try await waitUntil(controller) { state.isAnimating })
     }
 
     @Test func streamingCaretAnimatesOnlyWhenMotionIsAllowed() async throws {
-        try #require(!AccessibilitySettings.prefersNonBlinkingTextInsertionIndicator)
         let state = MotionState()
         let (window, controller) = host(state) { StreamingCaret().frame(width: 8, height: 24) }
         defer { window.isHidden = true }
 
-        #expect(try await waitUntil(controller) { hasRepeatingAnimation(in: controller.view.layer) })
+        #expect(try await waitUntil(controller) { state.isAnimating })
         state.reduceMotion = true
-        #expect(try await waitUntil(controller) { !hasRepeatingAnimation(in: controller.view.layer) })
+        #expect(try await waitUntil(controller) { !state.isAnimating })
         state.reduceMotion = false
-        #expect(try await waitUntil(controller) { hasRepeatingAnimation(in: controller.view.layer) })
+        #expect(try await waitUntil(controller) { state.isAnimating })
+        state.steadyCursor = true
+        #expect(try await waitUntil(controller) { !state.isAnimating })
+        state.steadyCursor = false
+        #expect(try await waitUntil(controller) { state.isAnimating })
+        state.scenePhase = .background
+        #expect(try await waitUntil(controller) { !state.isAnimating })
+        state.scenePhase = .active
+        #expect(try await waitUntil(controller) { state.isAnimating })
     }
 
     private func host<Content: View>(
@@ -83,24 +98,10 @@ struct AgentLinkRowTests {
         let iterations = max(1, timeoutMilliseconds / 25)
         for _ in 0..<iterations {
             controller.view.layoutIfNeeded()
-            CATransaction.flush()
             if predicate() { return true }
             try await Task.sleep(for: .milliseconds(25))
         }
         return predicate()
-    }
-
-    private func hasRepeatingAnimation(in layer: CALayer) -> Bool {
-        if let keys = layer.animationKeys() {
-            for key in keys {
-                if let animation = layer.animation(forKey: key),
-                   animation.repeatCount == .infinity || animation.repeatCount > 1 || animation.repeatDuration > 0
-                {
-                    return true
-                }
-            }
-        }
-        return layer.sublayers?.contains(where: hasRepeatingAnimation) ?? false
     }
 
     private func link(status: String) throws -> AgentLink {

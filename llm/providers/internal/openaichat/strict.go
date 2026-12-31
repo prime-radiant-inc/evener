@@ -547,90 +547,64 @@ func CyclicSchema(schema map[string]any) bool {
 	// allocating a tracking map and deferring deletes at every node. Deeper
 	// graphs promote to a map so cycle detection stays O(1) per node.
 	var stack [16]containerKey
-	return containsCycleSlice(schema, stack[:0])
+	return containsCycle(schema, stack[:0], nil)
 }
 
 // ErrCyclicSchema reports a tool schema whose value contains itself. A request
 // builder refuses such a schema rather than projecting it.
 var ErrCyclicSchema = errors.New("tool schema contains a cycle")
 
-func containsCycleSlice(v any, path []containerKey) bool {
+// containsCycle walks the containers of v, tracking active ancestors in
+// stackPath for shallow graphs and promoting to mapPath once depth reaches
+// cap(stackPath).
+func containsCycle(v any, stackPath []containerKey, mapPath map[containerKey]bool) bool {
 	key, tracked := containerIdentity(v)
 	if tracked {
-		if slices.Contains(path, key) {
-			return true
-		}
-		if len(path) == cap(path) {
-			m := make(map[containerKey]bool, len(path)*2)
-			for _, k := range path {
-				m[k] = true
+		if mapPath != nil {
+			if mapPath[key] {
+				return true
 			}
-			return containsCycle(v, m)
+			mapPath[key] = true
+			defer delete(mapPath, key)
+		} else {
+			if slices.Contains(stackPath, key) {
+				return true
+			}
+			if len(stackPath) == cap(stackPath) {
+				mapPath = make(map[containerKey]bool, len(stackPath)*2)
+				for _, k := range stackPath {
+					mapPath[k] = true
+				}
+				mapPath[key] = true
+				defer delete(mapPath, key)
+				stackPath = nil
+			} else {
+				stackPath = append(stackPath, key)
+			}
 		}
-		path = append(path, key)
 	}
 	switch x := v.(type) {
 	case map[string]any:
 		for _, vv := range x {
-			if containsCycleSlice(vv, path) {
+			if containsCycle(vv, stackPath, mapPath) {
 				return true
 			}
 		}
 	case map[string]map[string]any:
 		for _, vv := range x {
-			if containsCycleSlice(vv, path) {
+			if containsCycle(vv, stackPath, mapPath) {
 				return true
 			}
 		}
 	case []any:
 		for _, vv := range x {
-			if containsCycleSlice(vv, path) {
+			if containsCycle(vv, stackPath, mapPath) {
 				return true
 			}
 		}
 	case []map[string]any:
 		for i := range x {
-			if containsCycleSlice(x[i], path) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// containsCycle walks the containers of v, with path holding the identity of
-// every ancestor currently being walked.
-func containsCycle(v any, path map[containerKey]bool) bool {
-	key, tracked := containerIdentity(v)
-	if tracked {
-		if path[key] {
-			return true
-		}
-		path[key] = true
-		defer delete(path, key)
-	}
-	switch x := v.(type) {
-	case map[string]any:
-		for _, vv := range x {
-			if containsCycle(vv, path) {
-				return true
-			}
-		}
-	case map[string]map[string]any:
-		for _, vv := range x {
-			if containsCycle(vv, path) {
-				return true
-			}
-		}
-	case []any:
-		for _, vv := range x {
-			if containsCycle(vv, path) {
-				return true
-			}
-		}
-	case []map[string]any:
-		for i := range x {
-			if containsCycle(x[i], path) {
+			if containsCycle(x[i], stackPath, mapPath) {
 				return true
 			}
 		}

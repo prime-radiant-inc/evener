@@ -450,6 +450,7 @@ func TestNavigationTypedFingerprintMatchesReflectAndDetectsEveryField(t *testing
 		Key:             "p1",
 		Name:            "Project One",
 		WorkingDir:      "/work/p1",
+		Repository:      "github.com/org/repo",
 		RollupState:     "working",
 		RollupLive:      2,
 		RollupAttn:      1,

@@ -1666,7 +1666,7 @@ func (e *navigationFingerprintEncoder) writeProjectSummary(ctx context.Context, 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	e.writeStructHeader(16)
+	e.writeStructHeader(17)
 	if err := e.writeString(ctx, value.Key); err != nil {
 		return err
 	}
@@ -1674,6 +1674,9 @@ func (e *navigationFingerprintEncoder) writeProjectSummary(ctx context.Context, 
 		return err
 	}
 	if err := e.writeString(ctx, value.WorkingDir); err != nil {
+		return err
+	}
+	if err := e.writeString(ctx, value.Repository); err != nil {
 		return err
 	}
 	if err := e.writeString(ctx, value.RollupState); err != nil {

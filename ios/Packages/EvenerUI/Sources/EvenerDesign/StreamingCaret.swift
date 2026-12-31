@@ -12,6 +12,7 @@ import SwiftUI
 public struct StreamingCaret: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.reduceMotionOverride) private var reduceMotionOverride
+    @Environment(\.steadyCursorOverride) private var steadyCursorOverride
     @Environment(\.scenePhase) private var scenePhase
     @State private var prefersSteadyCursor = AccessibilitySettings.prefersNonBlinkingTextInsertionIndicator
     @State private var isBreathing = false
@@ -23,7 +24,8 @@ public struct StreamingCaret: View {
 
     public var body: some View {
         let isReduced = reduceMotionOverride ?? reduceMotion
-        let shouldAnimate = !isReduced && !prefersSteadyCursor && scenePhase == .active
+        let isSteady = steadyCursorOverride ?? prefersSteadyCursor
+        let shouldAnimate = !isReduced && !isSteady && scenePhase == .active
         let isAnimating = isBreathing && shouldAnimate
         Capsule()
             .fill(Theme.ink)
@@ -34,6 +36,7 @@ public struct StreamingCaret: View {
                     : nil,
                 value: isAnimating
             )
+            .preference(key: MotionAnimationActive.self, value: isAnimating)
             .onDisappear {
                 isBreathing = false
             }
