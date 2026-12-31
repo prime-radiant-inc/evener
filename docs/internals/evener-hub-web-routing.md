@@ -235,9 +235,10 @@ in an open document resolves a local link against that document's own
 directory, then binds the result through the same file-reference checker
 and served roots as a message link. A sibling path, a parent path inside a
 served root, and an in-scope `file://` URL open beside the document in its
-session. Paths outside the advertised roots, custom schemes, fragments, and
-web URLs do not open a document. Modified and non-primary clicks keep their
-browser behavior.
+session. Local links that cannot bind to a served root are refused in place
+with an alert. Web URLs, custom schemes, and pure query or fragment links do
+not open a document. Modified and non-primary clicks keep their browser
+behavior.
 
 ### Which file opens
 
@@ -408,5 +409,6 @@ Evener on the session's host enables downloads.
    and VoiceOver separately.
 5. In the [document pane tests](../../cmd/evener-hub/frontend/src/panes/doc/DocPane.test.tsx),
    click a sibling, a parent path, an in-scope file URL, a root-escaping
-   path, and web and custom links in rendered Markdown from both local and
-   remote sessions.
+   relative path and outside file URL, and web and custom links in rendered
+   Markdown from both local and remote sessions. Check refused paths prevent
+   navigation and show the in-pane alert.

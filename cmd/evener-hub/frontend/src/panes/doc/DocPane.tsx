@@ -4,7 +4,6 @@ import {
   bindAttachedFilePath,
   bindFilePath,
   bindScratchPath,
-  cwdRelative,
   DOC_FILE_MAX_BYTES,
   type DocFileContent,
   type DocFileErrorKind,
@@ -18,7 +17,7 @@ import {
   type ServedRoots,
 } from "@evener/appwire-client/docContent";
 import Upload from "lucide-react/icons/upload";
-import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
+import { type MouseEvent as ReactMouseEvent, type ReactNode, useId, useLayoutEffect, useState } from "react";
 import { iPhoneHost, tellIPhoneHost } from "../../shell/iPhoneHost";
 import { PanelControls } from "../../shell/PanelControls";
 import type { PaneProps } from "../../shell/paneRegistry";
@@ -205,47 +204,60 @@ type DocFileViewProps = {
 };
 
 // Rendered Markdown links resolve against the open document's directory, then
-// bind through the served-root rules transcript file links use. Only primary
-// clicks on resolved local files become document opens; web and custom links
-// keep their own browser destinations.
-const LINK_SCHEME = /^[a-z][a-z\d+.-]*:/i;
-const LOCATION_SUFFIX = /:\d+(?::\d+)?$/u;
+// bind through the served-root rules transcript file links use. The document
+// target is decoded filesystem text while an anchor href is URI-encoded, so
+// directory segments are encoded before joining the raw href. Local links that
+// cannot bind are refused in place; web and custom links keep browser behavior.
+const LINK_SCHEME = /^([a-z][a-z\d+.-]*):/i;
+const UNSERVED_LINK_NOTICE = "This link points to a file this session can't open.";
 
 function documentDirectory(readTarget: string): string {
   const separator = readTarget.lastIndexOf("/");
   return separator <= 0 ? "/" : readTarget.slice(0, separator);
 }
 
-function resolveDocumentRelativePath(readTarget: string, pathname: string): string {
-  const segments = documentDirectory(readTarget).split("/").filter(Boolean);
-  for (const segment of pathname.split("/")) {
-    if (segment === "" || segment === ".") continue;
-    if (segment === "..") {
+function documentRelativePath(readTarget: string, href: string): string {
+  // Keep query and fragment metadata on the joined href for resolveFileLink
+  // to validate and strip; only path segments before them resolve against the
+  // document directory.
+  const metadataStart = href.search(/[?#]/u);
+  const pathname = metadataStart === -1 ? href : href.slice(0, metadataStart);
+  const suffix = metadataStart === -1 ? "" : href.slice(metadataStart);
+  const segments = documentDirectory(readTarget).split("/").filter(Boolean).map(encodeURIComponent);
+  const parts = pathname.split("/");
+  for (let index = 0; index < parts.length; index += 1) {
+    const segment = parts[index] ?? "";
+    if (segment === ".." && index < parts.length - 1) {
       segments.pop();
       continue;
     }
     segments.push(segment);
   }
-  return `/${segments.join("/")}`;
+  return `/${segments.join("/")}${suffix}`;
 }
+
+type DocumentLinkOutcome = { kind: "ignore" } | { kind: "refuse" } | { kind: "open"; reference: FileReference };
 
 function resolveDocumentLink(
   href: string,
   reference: FileReference,
   cwd: string,
   served: ServedRoots,
-): FileReference | undefined {
-  if (href === "" || href.startsWith("//") || href.startsWith("#") || href.startsWith("?")) return undefined;
-  if (LINK_SCHEME.test(href) || href.startsWith("/")) return resolveFileLink(href, cwd, served);
-  const metadataStart = href.search(/[?#]/u);
-  const pathname = (metadataStart === -1 ? href : href.slice(0, metadataStart)).replace(LOCATION_SUFFIX, "");
-  if (pathname === "" || pathname.endsWith("/") || /(?:^|\/)(?:\.|\.\.)$/u.test(pathname)) return undefined;
-  const absolute = resolveDocumentRelativePath(reference.readTarget, pathname);
-  if (reference.root === undefined && reference.provenance === "relative") {
-    const relative = cwdRelative(absolute, cwd);
-    if (relative !== undefined) return resolveFileLink(relative, cwd, served);
+): DocumentLinkOutcome {
+  if (href === "" || href.startsWith("//") || href.startsWith("#") || href.startsWith("?")) return { kind: "ignore" };
+  const scheme = LINK_SCHEME.exec(href)?.[1]?.toLowerCase();
+  if (scheme !== undefined && scheme !== "file") return { kind: "ignore" };
+  if (scheme !== undefined || href.startsWith("/")) {
+    const resolved = resolveFileLink(href, cwd, served);
+    return resolved === undefined ? { kind: "refuse" } : { kind: "open", reference: resolved };
   }
-  return resolveFileLink(absolute, cwd, served);
+  const resolved = resolveFileLink(documentRelativePath(reference.readTarget, href), cwd, served);
+  if (resolved === undefined) return { kind: "refuse" };
+  if (reference.root === undefined && reference.provenance === "relative" && resolved.root === undefined) {
+    const bound = bindFilePath(resolved.path, cwd);
+    if (bound !== undefined) return { kind: "open", reference: bound };
+  }
+  return { kind: "open", reference: resolved };
 }
 
 function DocFileView({
@@ -266,39 +278,40 @@ function DocFileView({
   // local to this document view, so a different file starts rendered while a
   // same-file refresh keeps the reader's choice.
   const [view, setView] = useState<DocView>("rendered");
+  const [linkNotice, setLinkNotice] = useState<string | undefined>(undefined);
   const path = reference.path;
   const markdown = !content.binary && isMarkdownPath(path);
   const renderedMarkdown = markdown && view === "rendered";
-  const markdownHost = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (!renderedMarkdown) return;
-    const host = markdownHost.current;
-    if (host === null) return;
-    const handleClick = (event: MouseEvent) => {
-      if (
-        cwd === undefined ||
-        cwd === "" ||
-        event.defaultPrevented ||
-        event.button !== 0 ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.shiftKey ||
-        event.altKey
-      )
-        return;
-      const anchor = (event.target as Element | null)?.closest?.("a[href]");
-      if (!anchor) return;
-      const target = resolveDocumentLink(anchor.getAttribute("href") ?? "", reference, cwd, {
-        artifactsDir,
-        scratchDir,
-      });
-      if (target === undefined) return;
-      event.preventDefault();
-      openDocBeside({ session, reference: target, sourcePaneId });
-    };
-    host.addEventListener("click", handleClick);
-    return () => host.removeEventListener("click", handleClick);
-  }, [renderedMarkdown, cwd, reference, session, sourcePaneId, artifactsDir, scratchDir]);
+  const openMarkdownLink = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (
+      cwd === undefined ||
+      cwd === "" ||
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.altKey
+    )
+      return;
+    const anchor = (event.target as Element | null)?.closest?.("a[href]");
+    if (!anchor) return;
+    const outcome = resolveDocumentLink(anchor.getAttribute("href") ?? "", reference, cwd, {
+      artifactsDir,
+      scratchDir,
+    });
+    if (outcome.kind === "ignore") {
+      setLinkNotice(undefined);
+      return;
+    }
+    event.preventDefault();
+    if (outcome.kind === "refuse") {
+      setLinkNotice(UNSERVED_LINK_NOTICE);
+      return;
+    }
+    setLinkNotice(undefined);
+    openDocBeside({ session, reference: outcome.reference, sourcePaneId });
+  };
   return (
     <>
       <DocActions
@@ -323,15 +336,24 @@ function DocFileView({
           </span>
         </div>
       )}
+      {linkNotice !== undefined && (
+        <InlineNotice tone="danger" live="alert" data-testid="doc-link-notice">
+          {linkNotice}
+        </InlineNotice>
+      )}
       {content.binary ? (
         <EmptyState
           title="Binary file not shown"
           hint={`${filenameOf(path)} (${formatDocBytes(content.totalBytes ?? content.sizeBytes)})`}
         />
       ) : renderedMarkdown ? (
-        <div ref={markdownHost} className={CLASS.markdown}>
-          <Markdown source={content.text} />
-        </div>
+        <>
+          {/* biome-ignore lint/a11y/noStaticElementInteractions: delegates clicks from the rendered Markdown anchors to the document opener */}
+          {/* biome-ignore lint/a11y/useKeyWithClickEvents: rendered Markdown anchors own keyboard activation; their clicks bubble here */}
+          <div className={CLASS.markdown} onClick={openMarkdownLink}>
+            <Markdown source={content.text} />
+          </div>
+        </>
       ) : (
         <CodeBlockPre wrap={false} className={styles.source}>
           {content.text}

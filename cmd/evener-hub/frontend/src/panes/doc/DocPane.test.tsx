@@ -277,17 +277,52 @@ test("raw HTML is neutralized", async () => {
   expect(container.querySelector("img")).toBeNull();
 });
 function clickObservingPrevented(link: HTMLElement, init?: MouseEventInit): boolean {
-  let prevented = true;
-  document.addEventListener(
-    "click",
-    (event) => {
-      prevented = event.defaultPrevented;
-      event.preventDefault(); // Observe ordinary navigation without asking jsdom to navigate.
-    },
-    { once: true },
-  );
-  fireEvent.click(link, init);
+  let observed = false;
+  let prevented = false;
+  const observe = (event: MouseEvent) => {
+    observed = true;
+    prevented = event.defaultPrevented;
+    event.preventDefault(); // Observe ordinary navigation without asking jsdom to navigate.
+  };
+  document.addEventListener("click", observe, { once: true });
+  try {
+    fireEvent.click(link, init);
+  } finally {
+    document.removeEventListener("click", observe);
+  }
+  if (!observed) throw new Error("click did not reach the document");
   return prevented;
+}
+function renderedLinkAt(index: number): HTMLElement {
+  const link = screen.getAllByRole("link")[index];
+  if (!link) throw new Error("missing rendered link");
+  return link;
+}
+function clickRenderedLink(index: number, init?: MouseEventInit): boolean {
+  return clickObservingPrevented(renderedLinkAt(index), init);
+}
+function clickIgnoredRenderedLink(index: number, init?: MouseEventInit) {
+  const panes = workspaceStore.getState().panes;
+  expect(clickRenderedLink(index, init)).toBe(false);
+  expect(workspaceStore.getState().panes).toBe(panes);
+  expect(screen.queryByRole("alert")).toBeNull();
+}
+function clickRefusedRenderedLink(index: number) {
+  const panes = workspaceStore.getState().panes;
+  expect(clickRenderedLink(index)).toBe(true);
+  expect(workspaceStore.getState().panes).toBe(panes);
+  expect(screen.getByRole("alert")).toBeTruthy();
+}
+function openedDocument(sessionRef: string, path: string, root?: DocParams["root"]) {
+  return workspaceStore
+    .getState()
+    .panes.find(
+      (pane) =>
+        pane.type === "doc" &&
+        (pane.params as Partial<DocParams>).session === sessionRef &&
+        (pane.params as Partial<DocParams>).path === path &&
+        (pane.params as Partial<DocParams>).root === root,
+    );
 }
 test.each([remoteRef, "local:034MXwo6BpPH0QQCgdICSf"])(
   "rendered Markdown links use the open document's %s host and directory",
@@ -295,74 +330,155 @@ test.each([remoteRef, "local:034MXwo6BpPH0QQCgdICSf"])(
     ref = sessionRef;
     respond(
       [
-        "[Sibling](notes.md)",
-        "[Ranking](../ranking.md)",
-        "[Report](file:///work/a/reports/report.txt)",
-        "[Escape](../../outside.md)",
-        "[Outside root](file:///etc/passwd)",
-        "[Web](https://example.com/reports/notes.md)",
-        "[Protocol relative](//example.com/reports/notes.md)",
-        "[Job](job:job_123)",
+        "[one](notes%20here.md)",
+        "[two](plain%25%23%3F.md)",
+        "[three](../ranking%20file.md)",
+        "[four](file:///work/a/my%20reports/100%25%23%3F/report.txt)",
+        "[five](../../../outside.md)",
+        "[six](file:///etc/passwd)",
+        "[seven](https://example.com/reports/notes.md)",
+        "[eight](//example.com/reports/notes.md)",
+        "[nine](?download=1)",
+        "[ten](#section)",
+        "[eleven](mailto:user@example.com)",
+        "[twelve](job:job_123)",
       ].join("\n\n"),
     );
-    const { sourcePaneId } = renderDoc("reports/README.md");
-    const openedDoc = (path: string) =>
-      workspaceStore
-        .getState()
-        .panes.find(
-          (pane) =>
-            pane.type === "doc" &&
-            (pane.params as Partial<DocParams>).session === sessionRef &&
-            (pane.params as Partial<DocParams>).path === path,
-        );
+    const specialDir = "my reports/100%#?";
+    const { container, sourcePaneId } = renderDoc(`${specialDir}/README.md`);
+    expect(await screen.findAllByRole("link")).toHaveLength(11);
 
-    expect(clickObservingPrevented(await screen.findByRole("link", { name: "Sibling" }))).toBe(true);
-    const sibling = openedDoc("reports/notes.md");
+    expect(clickRenderedLink(0)).toBe(true);
+    const sibling = openedDocument(sessionRef, `${specialDir}/notes here.md`);
     expect(sibling).toMatchObject({
-      params: { session: sessionRef, path: "reports/notes.md", kind: "file" },
+      params: { session: sessionRef, path: `${specialDir}/notes here.md`, kind: "file" },
       slot: "secondary",
     });
     expect(sibling && documentPaneState(sibling)).toMatchObject({
-      reference: { cwd: "/work/a", path: "reports/notes.md", readTarget: "/work/a/reports/notes.md" },
+      reference: {
+        cwd: "/work/a",
+        path: `${specialDir}/notes here.md`,
+        provenance: "relative",
+        readTarget: `/work/a/${specialDir}/notes here.md`,
+      },
       origin: { id: sourcePaneId, params: { ref: sessionRef } },
     });
 
-    expect(clickObservingPrevented(screen.getByRole("link", { name: "Ranking" }))).toBe(true);
-    const ranking = openedDoc("ranking.md");
-    expect(ranking && documentPaneState(ranking)?.reference).toMatchObject({
+    expect(clickRenderedLink(1)).toBe(true);
+    const punctuation = openedDocument(sessionRef, `${specialDir}/plain%#?.md`);
+    expect(punctuation && documentPaneState(punctuation)?.reference).toMatchObject({
       cwd: "/work/a",
-      path: "ranking.md",
-      readTarget: "/work/a/ranking.md",
+      path: `${specialDir}/plain%#?.md`,
+      readTarget: `/work/a/${specialDir}/plain%#?.md`,
     });
 
-    expect(clickObservingPrevented(screen.getByRole("link", { name: "Report" }))).toBe(true);
-    const report = openedDoc("reports/report.txt");
+    expect(clickRenderedLink(2)).toBe(true);
+    const parent = openedDocument(sessionRef, "my reports/ranking file.md");
+    expect(parent && documentPaneState(parent)?.reference).toMatchObject({
+      cwd: "/work/a",
+      path: "my reports/ranking file.md",
+      readTarget: "/work/a/my reports/ranking file.md",
+    });
+
+    expect(clickRenderedLink(3)).toBe(true);
+    const report = openedDocument(sessionRef, `${specialDir}/report.txt`);
     expect(report && documentPaneState(report)?.reference).toMatchObject({
       cwd: "/work/a",
-      path: "reports/report.txt",
-      readTarget: "/work/a/reports/report.txt",
+      path: `${specialDir}/report.txt`,
+      readTarget: `/work/a/${specialDir}/report.txt`,
     });
 
-    const panesBefore = workspaceStore.getState().panes;
-    expect(panesBefore.filter((pane) => pane.type === "doc")).toHaveLength(4);
-    expect(clickObservingPrevented(screen.getByRole("link", { name: "Sibling" }), { ctrlKey: true })).toBe(false);
-    expect(workspaceStore.getState().panes).toBe(panesBefore);
-    expect(clickObservingPrevented(screen.getByRole("link", { name: "Escape" }))).toBe(false);
-    expect(clickObservingPrevented(screen.getByRole("link", { name: "Outside root" }))).toBe(false);
-    const web = screen.getByRole("link", { name: "Web" });
-    expect(web.getAttribute("href")).toBe("https://example.com/reports/notes.md");
-    expect(web.getAttribute("target")).toBe("_blank");
-    expect(clickObservingPrevented(web)).toBe(false);
-    const protocolRelative = screen.getByRole("link", { name: "Protocol relative" });
-    expect(protocolRelative.getAttribute("href")).toBe("//example.com/reports/notes.md");
-    expect(clickObservingPrevented(protocolRelative)).toBe(false);
-
-    const job = screen.getByText("Job");
-    expect(screen.queryByRole("link", { name: "Job" })).toBeNull();
+    const openedPanes = workspaceStore.getState().panes;
+    expect(openedPanes.filter((pane) => pane.type === "doc")).toHaveLength(5);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(renderedLinkAt(6).getAttribute("href")).toBe("https://example.com/reports/notes.md");
+    expect(renderedLinkAt(6).getAttribute("target")).toBe("_blank");
+    clickIgnoredRenderedLink(6);
+    expect(renderedLinkAt(7).getAttribute("href")).toBe("//example.com/reports/notes.md");
+    clickIgnoredRenderedLink(7);
+    expect(renderedLinkAt(8).getAttribute("href")).toBe("?download=1");
+    clickIgnoredRenderedLink(8);
+    expect(renderedLinkAt(9).getAttribute("href")).toBe("#section");
+    clickIgnoredRenderedLink(9);
+    expect(renderedLinkAt(10).getAttribute("href")).toBe("mailto:user@example.com");
+    clickIgnoredRenderedLink(10);
+    const job = container.querySelector('[data-entity-href="job:job_123"]');
+    if (!job) throw new Error("expected inert custom-scheme link");
     fireEvent.click(job);
-    expect(workspaceStore.getState().panes).toBe(panesBefore);
+    expect(workspaceStore.getState().panes).toBe(openedPanes);
+    expect(screen.queryByRole("alert")).toBeNull();
+    clickIgnoredRenderedLink(0, { ctrlKey: true });
+
+    clickRefusedRenderedLink(4);
+    clickRefusedRenderedLink(5);
+    expect(clickRenderedLink(0)).toBe(true);
+    expect(screen.queryByRole("alert")).toBeNull();
   },
 );
+test("rendered Markdown links in a retained artifacts document stay on its root", async () => {
+  const artifactsDir = "/state/projects/example/sessions/sess_owner/artifacts";
+  client.on("thread/read", () => ({
+    thread: { ...thread(cwd), evener: { ...thread(cwd).evener, artifactsDir } },
+  }));
+  respond(["[one](notes%20here.md)", "[two](../ranking%20file.md)", "[three](../../../outside.md)"].join("\n\n"));
+  const sourcePaneId = workspaceStore.getState().openPane("session", { ref });
+  const reference = bindArtifactPath(`${artifactsDir}/my reports/100%#?/README.md`, artifactsDir);
+  if (!reference) throw new Error("expected artifact reference");
+  openDocBeside({ session: ref, reference, sourcePaneId });
+  const source = workspaceStore.getState().panes.find((pane) => pane.type === "doc");
+  if (!source) throw new Error("expected artifact document pane");
+  render(
+    <PaneVisibilityContext value={true}>
+      <DocPane params={source.params as DocParams} paneId={source.id} focused={false} />
+    </PaneVisibilityContext>,
+  );
+  expect(await screen.findAllByRole("link")).toHaveLength(3);
+
+  expect(clickRenderedLink(0)).toBe(true);
+  const siblingPath = "my reports/100%#?/notes here.md";
+  const sibling = openedDocument(ref, siblingPath, "artifacts");
+  expect(sibling).toMatchObject({
+    params: {
+      session: ref,
+      path: siblingPath,
+      root: "artifacts",
+      artifactTarget: `${artifactsDir}/${siblingPath}`,
+      kind: "file",
+    },
+  });
+  expect(sibling && documentPaneState(sibling)).toMatchObject({
+    reference: {
+      cwd: artifactsDir,
+      path: siblingPath,
+      provenance: "absolute",
+      readTarget: `${artifactsDir}/${siblingPath}`,
+      root: "artifacts",
+    },
+    origin: { id: sourcePaneId, params: { ref } },
+  });
+
+  expect(clickRenderedLink(1)).toBe(true);
+  const parentPath = "my reports/ranking file.md";
+  const parent = openedDocument(ref, parentPath, "artifacts");
+  expect(parent?.params).toMatchObject({
+    session: ref,
+    path: parentPath,
+    root: "artifacts",
+    artifactTarget: `${artifactsDir}/${parentPath}`,
+    kind: "file",
+  });
+  expect(parent && documentPaneState(parent)?.reference).toMatchObject({
+    cwd: artifactsDir,
+    path: parentPath,
+    readTarget: `${artifactsDir}/${parentPath}`,
+    root: "artifacts",
+  });
+
+  const panesBefore = workspaceStore.getState().panes;
+  expect(panesBefore.filter((pane) => pane.type === "doc")).toHaveLength(3);
+  expect(screen.queryByRole("alert")).toBeNull();
+  clickRefusedRenderedLink(2);
+});
 test("binary file preserves filename and human size notice", async () => {
   respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
   renderDoc("out/blob.bin");
