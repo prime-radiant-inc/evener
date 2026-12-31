@@ -41,9 +41,15 @@ func OpenSessionScratch(base, rootID, sessionID string) (*SessionScratch, error)
 			}
 		}
 		if err := ensureOwnedDir(tree, 0o700); err != nil {
+			if errors.Is(err, os.ErrNotExist) && attempt < openAttempts-1 {
+				continue
+			}
 			return nil, err
 		}
 		if err := ensureOwnedDir(dir, 0o700); err != nil {
+			if errors.Is(err, os.ErrNotExist) && attempt < openAttempts-1 {
+				continue
+			}
 			return nil, err
 		}
 		leasePath := filepath.Join(dir, sessionScratchLeaseName)

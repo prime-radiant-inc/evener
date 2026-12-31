@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/sandbox"
@@ -788,5 +789,68 @@ func TestDisposeOwnedChildScratchReturnsWarningOnFailure(t *testing.T) {
 
 	if warn := root.disposeOwnedChildScratch(childID, nil); warn == "" {
 		t.Fatal("expected warning when child scratch removal fails, got empty string")
+	}
+}
+
+func TestDisposeAbortedInlineWorktreeEmitsScratchWarning(t *testing.T) {
+	testperm.RequireUnwritableDirEnforced(t)
+	base := testfs.CanonicalTempDir(t)
+	t.Setenv("TMPDIR", base)
+
+	r := newWorktreeRepo(t)
+	delegateID, lanePath, _ := r.seedIsolationLane(t)
+	var childID string
+	for _, snap := range r.s.delegateController.ownedStableWorktreeSnapshots(r.s) {
+		if snap.delegateID == delegateID {
+			childID = snap.descriptor.ChildSessionID
+			break
+		}
+	}
+	if childID == "" {
+		t.Fatal("seeded lane did not record a child session ID")
+	}
+	childScratch, err := sandbox.OpenSessionScratch(base, r.s.scratchTreeRootID(), childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = childScratch.Retain()
+	tree := filepath.Dir(childScratch.Dir)
+	if err := os.Chmod(tree, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(tree, 0o700)
+		_ = os.RemoveAll(tree)
+	})
+
+	warnCh := make(chan events.WarningData, 8)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ev := range r.s.Events() {
+			if w, ok := ev.Data.(events.WarningData); ok {
+				select {
+				case warnCh <- w:
+				default:
+				}
+			}
+		}
+	}()
+
+	if surviving := r.s.disposeAbortedInlineWorktree(context.Background(), delegateID, lanePath); surviving != "" {
+		t.Fatalf("expected checkout removal to succeed, got surviving lane %q", surviving)
+	}
+	r.s.Close()
+	<-done
+
+	found := false
+	for len(warnCh) > 0 {
+		w := <-warnCh
+		if strings.Contains(w.Message, childID) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected WarningData naming %s after scratch cleanup failed during inline worktree disposal", childID)
 	}
 }

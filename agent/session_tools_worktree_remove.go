@@ -101,11 +101,13 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 	var retiredShared []retiredSharedScratch
 	if forceCascade.count() > 0 {
 		var cascaded WorktreeRemoveResult
+		var extraWarn string
 		var finished bool
-		cascaded, retiredShared, finished, err = s.disposeRetainedIdleBeforeRemove(ctx, run, rt, branch, forceCascade, cascadeWarning)
+		cascaded, retiredShared, extraWarn, finished, err = s.disposeRetainedIdleBeforeRemove(ctx, run, rt, branch, forceCascade, cascadeWarning)
 		if err != nil {
 			return WorktreeRemoveResult{}, err
 		}
+		cascadeWarning = strings.TrimSpace(cascadeWarning + " " + extraWarn)
 		if finished {
 			var scratchWarns []string
 			for _, child := range retiredShared {
@@ -289,7 +291,7 @@ type retiredSharedScratch struct {
 // returns result as is. retired lists shared-workspace children whose runtimes
 // were retired so the caller reclaims their scratch only once the checkout is
 // confirmed removed.
-func (s *Session) disposeRetainedIdleBeforeRemove(ctx context.Context, run worktree.GitRunner, rt removeTarget, branch string, cascade retainedIdleDisposal, cascadeWarning string) (result WorktreeRemoveResult, retired []retiredSharedScratch, finished bool, err error) {
+func (s *Session) disposeRetainedIdleBeforeRemove(ctx context.Context, run worktree.GitRunner, rt removeTarget, branch string, cascade retainedIdleDisposal, cascadeWarning string) (result WorktreeRemoveResult, retired []retiredSharedScratch, extraWarning string, finished bool, err error) {
 	name, target := rt.name, rt.path
 	// Force-cascade execution (deferred from step 4):
 	// steps 5-7 above are remove's OWN non-cascade refusal gates on target,
@@ -325,18 +327,24 @@ func (s *Session) disposeRetainedIdleBeforeRemove(ctx context.Context, run workt
 	// NotifyPending (armPendingTerminalNotifications) — because
 	// delegateRecordQuiescent no longer counts a session's own undelivered
 	// render as work.
+	var disposeWarnings []string
 	for _, dlg := range cascade.StableDelegateIDs {
-		if _, err := s.worktreeDispose(ctx, dlg, worktree.DisposeOptions{}); err != nil {
+		res, err := s.worktreeDispose(ctx, dlg, worktree.DisposeOptions{})
+		if err != nil {
 			// Name dispose's own force, not remove's: remove's force runs
 			// the sanctioned cascade and never widens a cascaded dispose's
 			// gates, so re-invoking remove force:true would only loop.
-			return WorktreeRemoveResult{}, nil, false, fmt.Errorf(
+			return WorktreeRemoveResult{}, nil, "", false, fmt.Errorf(
 				"manage_worktree remove: cannot first dispose retained-idle lane %s: %w. "+
 					"remove's force runs the sanctioned cascade only and never widens dispose's own gates; "+
 					"run `manage_worktree op=dispose id=%s force=true` yourself if you mean to discard that lane's work",
 				dlg, err, dlg)
 		}
+		if res.Warning != "" {
+			disposeWarnings = append(disposeWarnings, res.Warning)
+		}
 	}
+	extraWarning = strings.Join(disposeWarnings, "; ")
 	for _, childID := range cascade.SharedChildIDs {
 		var childSess *Session
 		if s.subagents != nil {
@@ -345,7 +353,7 @@ func (s *Session) disposeRetainedIdleBeforeRemove(ctx context.Context, run workt
 			}
 		}
 		if err := s.retireRetainedSharedChild(ctx, target, childID); err != nil {
-			return WorktreeRemoveResult{}, nil, false, err
+			return WorktreeRemoveResult{}, nil, "", false, err
 		}
 		retired = append(retired, retiredSharedScratch{id: childID, sess: childSess})
 	}
@@ -367,21 +375,21 @@ func (s *Session) disposeRetainedIdleBeforeRemove(ctx context.Context, run workt
 			// success, and must not fall through to steps 8-11, which
 			// would act on a lane whose sidecar/lock state dispose
 			// already re-owns (downgradeRelockKeep).
-			return WorktreeRemoveResult{}, nil, false, fmt.Errorf("manage_worktree remove: %s became dirty during the cascade and was kept by dispose, not removed; it remains resumable via delegate_send or a later remove/dispose", target)
+			return WorktreeRemoveResult{}, nil, "", false, fmt.Errorf("manage_worktree remove: %s became dirty during the cascade and was kept by dispose, not removed; it remains resumable via delegate_send or a later remove/dispose", target)
 		}
 		// The branch is deleted iff it is really gone, never asserted
 		// from the fact that a dispose ran (a failed branch delete
 		// downgrades to a warning inside dispose, keeping the branch).
-		return WorktreeRemoveResult{Path: target, Branch: branch, BranchDeleted: !worktree.BranchExists(run, branch), Warning: cascadeWarning}, retired, true, nil
+		return WorktreeRemoveResult{Path: target, Branch: branch, BranchDeleted: !worktree.BranchExists(run, branch), Warning: strings.TrimSpace(cascadeWarning + " " + extraWarning)}, retired, extraWarning, true, nil
 	}
 	// Belt and braces: a successful dispose always evicts its blocker's
 	// retained child (disposeExecute step 7) regardless of whether the
 	// lane itself was fully torn down or kept dirty, so this is normally
 	// empty; kept as a defensive re-check rather than assumed.
 	if live := s.liveWorkUnder(target); len(live) > 0 {
-		return WorktreeRemoveResult{}, nil, false, fmt.Errorf("manage_worktree remove: live work under %s: %s", target, strings.Join(live, ", "))
+		return WorktreeRemoveResult{}, nil, "", false, fmt.Errorf("manage_worktree remove: live work under %s: %s", target, strings.Join(live, ", "))
 	}
-	return WorktreeRemoveResult{}, retired, false, nil
+	return WorktreeRemoveResult{}, retired, extraWarning, false, nil
 }
 
 // retireRetainedSharedChild retires one retained-idle shared-workspace child
