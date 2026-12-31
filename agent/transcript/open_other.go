@@ -3,9 +3,11 @@
 package transcript
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/spf13/afero"
 
@@ -14,6 +16,10 @@ import (
 )
 
 const noFollowTranscript = 0
+
+func (*IdleBatch) ArchiveIdle(context.Context, string, string, time.Time, func(func() error) error) (bool, error) {
+	return false, errors.ErrUnsupported
+}
 
 func GuardRemoval(string) (func(), error) { return nil, errors.ErrUnsupported }
 

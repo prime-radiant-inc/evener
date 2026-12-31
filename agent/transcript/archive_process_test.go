@@ -20,9 +20,9 @@ import (
 	"primeradiant.com/evener/internal/testswap"
 )
 
-func TestIdleProcessRestorer(t *testing.T) {
+func TestIdleProcessPublisher(t *testing.T) {
 	op, path, phase := flag.Arg(0), flag.Arg(1), flag.Arg(2)
-	if op != "idle-restore" {
+	if op != "idle-convert" && op != "idle-restore" {
 		return
 	}
 	testswap.Swap(t, &idlePublicationBarrier, func(dir *os.File, published bool) {
@@ -36,11 +36,19 @@ func TestIdleProcessRestorer(t *testing.T) {
 		}
 	})
 	var err error
-	var w *Writer
-	w, _, err = OpenWriterForSession(path, sharedFileHeader.SessionID)
-	if w != nil {
-		_ = w.Close()
-		t.Fatal("writer returned before directory sync")
+	if op == "idle-convert" {
+		var published bool
+		published, err = new(IdleBatch).ArchiveIdle(t.Context(), path, sharedFileHeader.SessionID, time.Now(), publishIdle)
+		if !published {
+			t.Fatalf("conversion did not publish: %v", err)
+		}
+	} else {
+		var w *Writer
+		w, _, err = OpenWriterForSession(path, sharedFileHeader.SessionID)
+		if w != nil {
+			_ = w.Close()
+			t.Fatal("writer returned before directory sync")
+		}
 	}
 	if phase != "deny" || !errors.Is(err, fsatomic.ErrPublished) || !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("unexpected publication result: %v", err)
@@ -51,7 +59,7 @@ func TestIdleProcessRestorer(t *testing.T) {
 // blocks on stdin until the parent releases it or kills the process.
 func startIdleProcess(t *testing.T, op, path, phase string) func() {
 	t.Helper()
-	test := "TestIdleProcessRestorer"
+	test := "TestIdleProcessPublisher"
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+test+"$", "--", "idle-"+op, path, phase)
@@ -124,7 +132,7 @@ func TestIdleProcessRestoreFileLimit(t *testing.T) {
 		return
 	}
 	path, plain := idleProcessFixture(t)
-	seedArchive(t, path)
+	requireIdleConversion(t, path, true)
 	cold := idleStat(t, path)
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestIdleProcessRestoreFileLimit$", "--", "idle-limited", path)
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -151,64 +159,76 @@ func requireIdleRestoreRetry(t *testing.T, path string, cold os.FileInfo, plain 
 
 func TestIdleProcessPublication(t *testing.T) {
 	t.Parallel()
-	for _, phase := range []string{"before", "after", "deny"} {
-		t.Run(phase, func(t *testing.T) {
-			if phase == "deny" && os.Geteuid() == 0 {
-				t.Skip("root can open the unreadable directory")
-			}
-			path, plain := idleProcessFixture(t)
-			seedArchive(t, path)
-			finish := startIdleProcess(t, "restore", path, phase)
-			if release, err := GuardRemoval(path); !errors.Is(err, syscall.EWOULDBLOCK) {
-				if release != nil {
-					release()
+	for _, op := range []string{"convert", "restore"} {
+		for _, phase := range []string{"before", "after", "deny"} {
+			t.Run(op+"/"+phase, func(t *testing.T) {
+				if phase == "deny" && os.Geteuid() == 0 {
+					t.Skip("root can open the unreadable directory")
 				}
-				t.Fatalf("removal admitted at %s: %v", phase, err)
-			}
-			current, err := os.Open(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer current.Close()
-			if err := syscall.Flock(int(current.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
-				t.Fatalf("canonical inode not fenced at %s: %v", phase, err)
-			}
-			dir := filepath.Dir(path)
-			if phase == "deny" {
-				if err := os.Chmod(dir, 0300); err != nil {
+				path, plain := idleProcessFixture(t)
+				if op == "restore" {
+					requireIdleConversion(t, path, true)
+				}
+				finish := startIdleProcess(t, op, path, phase)
+				if release, err := GuardRemoval(path); !errors.Is(err, syscall.EWOULDBLOCK) {
+					if release != nil {
+						release()
+					}
+					t.Fatalf("removal admitted at %s: %v", phase, err)
+				}
+				current, err := os.Open(path)
+				if err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
-			}
-			finish()
-			stage := restoreStagePath(path)
-			_, err = os.Lstat(stage)
-			if phase == "before" && err != nil || phase != "before" && !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("stage after %s: %v", phase, err)
-			}
-			wantPlain := phase != "before"
-			if bytes.Equal(idleBytes(t, path), plain) != wantPlain || !bytes.Equal(idleLogicalBytes(t, path), plain) {
-				t.Fatal("unexpected canonical generation or logical bytes")
-			}
-			if phase == "deny" {
-				w, _, err := OpenWriterForSession(path, sharedFileHeader.SessionID)
-				if w != nil || !errors.Is(err, os.ErrPermission) {
-					t.Fatalf("writer admitted before directory sync: %v", err)
+				defer current.Close()
+				if err := syscall.Flock(int(current.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+					t.Fatalf("canonical inode not fenced at %s: %v", phase, err)
 				}
-				if err := os.Chmod(dir, 0700); err != nil {
+				dir := filepath.Dir(path)
+				if phase == "deny" {
+					if err := os.Chmod(dir, 0300); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+				}
+				finish()
+				stage := idleStagePath(path)
+				if op == "restore" {
+					stage = restoreStagePath(path)
+				}
+				_, err = os.Lstat(stage)
+				if phase == "before" && err != nil || phase != "before" && !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("stage after %s: %v", phase, err)
+				}
+				wantPlain := (op == "convert") == (phase == "before")
+				if bytes.Equal(idleBytes(t, path), plain) != wantPlain || !bytes.Equal(idleLogicalBytes(t, path), plain) {
+					t.Fatal("unexpected canonical generation or logical bytes")
+				}
+				if phase == "deny" {
+					w, _, err := OpenWriterForSession(path, sharedFileHeader.SessionID)
+					if w != nil || !errors.Is(err, os.ErrPermission) {
+						t.Fatalf("writer admitted before directory sync: %v", err)
+					}
+					if err := os.Chmod(dir, 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				w := openSharedFileWriter(t, path)
+				idleRecord(t, w, "late")
+				if err := w.Close(); err != nil {
 					t.Fatal(err)
 				}
-			}
-			w := openSharedFileWriter(t, path)
-			idleRecord(t, w, "late")
-			if err := w.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := os.Lstat(stage); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("abandoned stage: %v", err)
-			}
-			requireLateAppend(t, idleLogicalBytes(t, path), plain)
-		})
+				if op == "convert" && phase == "before" {
+					// The interrupted conversion stage predates this append.
+					ageIdleFile(t, path)
+					requireIdleConversion(t, path, true)
+				}
+				if _, err := os.Lstat(stage); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("abandoned stage: %v", err)
+				}
+				requireLateAppend(t, idleLogicalBytes(t, path), plain)
+			})
+		}
 	}
 }
 func pauseIdleProcess(t *testing.T) {
