@@ -1,8 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// The native roles mirror the shared Evener palette in
-/// `appwire-client/typescript/palette.ts`. Increased Contrast strengthens
+/// Native roles follow Harbor's semantic colors in the Hub's `styles/tokens.css`.
+/// Increased Contrast strengthens
 /// text, controls, and their boundaries while retaining each role's hue.
 public enum Theme {
     /// Page, surface, and inset (code or command output).
@@ -37,23 +37,24 @@ public enum Theme {
     )
     public static let wash = Color(light: Tone(0xE7EAEF), dark: Tone(0x252931))
 
-    /// The primary action uses an adaptive indigo fill and contrasting label.
+    /// The primary action uses an adaptive blue fill and contrasting label.
     public static let accent = Color(
-        light: Tone(0x4F5BF5), dark: Tone(0x8A96FF),
-        increasedContrastLight: Tone(0x3840CC), increasedContrastDark: Tone(0xAEB8FF)
+        light: Tone(0x375FAD), dark: Tone(0xA6BDFF),
+        increasedContrastLight: Tone(0x234783), increasedContrastDark: Tone(0xC9D9FF)
     )
     public static let onAccent = Color(light: Tone(0xFFFFFF), dark: Tone(0x111214))
     public static let accentInk = Color(
-        light: Tone(0x3A44D6), dark: Tone(0x96A1FF),
-        increasedContrastLight: Tone(0x2832A8), increasedContrastDark: Tone(0xBFC7FF)
+        light: Tone(0x345CA5), dark: Tone(0xA6BDFF),
+        increasedContrastLight: Tone(0x234783), increasedContrastDark: Tone(0xC9D9FF)
     )
+    public static let accentTint = Color(light: Tone(0xE0E7F5), dark: Tone(0x303548))
     /// Found text uses the web selection wash with primary ink.
-    public static let selection = Color(light: Tone(0xB1C2FF), dark: Tone(0x454C74))
+    public static let selection = Color(light: Tone(0xABC0DF), dark: Tone(0x4F5976))
 
-    /// Solid brand indigo for delivered messages and the system switch's white thumb.
+    /// Controls with fixed white labels and thumbs need a dark fill in either appearance.
     public static let accentFill = Color(
-        light: Tone(0x4F5BF5), dark: Tone(0x4F5BF5),
-        increasedContrastLight: Tone(0x3840CC), increasedContrastDark: Tone(0x3840CC)
+        light: Tone(0x375FAD), dark: Tone(0x375FAD),
+        increasedContrastLight: Tone(0x234783), increasedContrastDark: Tone(0x234783)
     )
     public static let onFill = Color.white
 
@@ -75,18 +76,19 @@ public enum Theme {
 
 /// The colors, readable text, and quiet fills for agent state.
 public enum Signal: Hashable, Sendable, CaseIterable {
-    /// A person is needed: a question, an approval, a warning. Amber.
+    /// A question or approval needs a response. A dot, distinct from the working ring.
     case needsYou
-    /// The agent is working. Green.
     case working
-    /// The session failed. Red.
+    case warning
+    case success
     case failed
 
     /// The color of the status mark itself.
     public var mark: Color {
         switch self {
-        case .needsYou: Self.needsYouMark
-        case .working: Self.workingMark
+        case .needsYou, .working: Theme.accent
+        case .warning: Self.warningInk
+        case .success: Self.successMark
         case .failed: Self.failedMark
         }
     }
@@ -96,8 +98,10 @@ public enum Signal: Hashable, Sendable, CaseIterable {
     /// appearance does not.
     public var ink: Color {
         switch self {
-        case .needsYou: Self.needsYouInk
-        case .working: Self.workingInk
+        case .needsYou: Theme.accentInk
+        case .working: Theme.accent
+        case .warning: Self.warningInk
+        case .success: Self.successInk
         case .failed: Self.failedInk
         }
     }
@@ -106,40 +110,35 @@ public enum Signal: Hashable, Sendable, CaseIterable {
     /// background.
     public var tint: Color {
         switch self {
-        case .needsYou: Self.needsYouTint
-        case .working: Self.workingTint
+        case .needsYou, .working: Theme.accentTint
+        case .warning: Self.warningTint
+        case .success: Self.successTint
         case .failed: Self.failedTint
         }
     }
 
-    private static let needsYouMark = Color(light: Tone(0xF59E0B), dark: Tone(0xF68F3C))
-    /// The rim separates the light amber mark from the page.
-    static let needsYouRim = Color(
-        light: Tone(0xB36C00), dark: Tone(0xF68F3C),
-        increasedContrastLight: Tone(0x864000), increasedContrastDark: Tone(0xFFB879)
-    )
-    private static let needsYouInk = Color(
+    private static let warningInk = Color(
         light: Tone(0x9C4908), dark: Tone(0xF68F3C),
         increasedContrastLight: Tone(0x743300), increasedContrastDark: Tone(0xFFB879)
     )
-    private static let needsYouTint = Color(light: Tone(0xFFF1E2), dark: Tone(0x3A302C))
+    private static let warningTint = Color(light: Tone(0xFFF1E2), dark: Tone(0x3A302C))
 
-    private static let workingMark = Color(
+    private static let successMark = Color(
         light: Tone(0x189A4D), dark: Tone(0x3DBB72),
         increasedContrastLight: Tone(0x08793B), increasedContrastDark: Tone(0x73D99A)
     )
-    private static let workingInk = Color(
+    private static let successInk = Color(
         light: Tone(0x0F6E36), dark: Tone(0x3DBB72),
         increasedContrastLight: Tone(0x075329), increasedContrastDark: Tone(0x73D99A)
     )
-    private static let workingTint = Color(light: Tone(0xE1F0E3), dark: Tone(0x253530))
+    private static let successTint = Color(light: Tone(0xE1F0E3), dark: Tone(0x253530))
 
     private static let failedMark = Color(
         light: Tone(0xE3474C), dark: Tone(0xEE5C61),
         increasedContrastLight: Tone(0xBC292E), increasedContrastDark: Tone(0xFF9C9F)
     )
     private static let failedInk = Color(
-        light: Tone(0xBD1B21), dark: Tone(0xF17478),
+        light: Tone(0xA91B22), dark: Tone(0xFF878B),
         increasedContrastLight: Tone(0x921319), increasedContrastDark: Tone(0xFF9C9F)
     )
     private static let failedTint = Color(light: Tone(0xFFE5E3), dark: Tone(0x3A2A2E))
@@ -184,7 +183,7 @@ extension Color {
 }
 
 extension View {
-    /// System controls, links, cursors, and selections inherit the app's indigo.
+    /// System controls, links, cursors, and selections inherit the app's accent.
     public func evenerTheme() -> some View {
         tint(Theme.accentInk)
     }

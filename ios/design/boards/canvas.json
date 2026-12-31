@@ -34,9 +34,11 @@
     "BoardLargestDark.dc.html": {"x": 11040, "y": 18515, "w": 1800, "h": 1025, "title": "27 The Board at the largest text size, dark"},
     "ComposerLargest.dc.html": {"x": 12920, "y": 13500, "w": 2160, "h": 1942, "title": "28 The message box at the largest text size"},
     "ComposerLargestDark.dc.html": {"x": 12920, "y": 18515, "w": 1740, "h": 1100, "title": "29 The message box at the largest text size, dark"},
-    "ComposerLandscape.dc.html": {"x": 15160, "y": 13500, "w": 1876, "h": 2510, "title": "30 Typing in landscape"}
+    "ComposerLandscape.dc.html": {"x": 15160, "y": 13500, "w": 1876, "h": 2510, "title": "30 Typing in landscape"},
+    "Harbor.dc.html": {"x": 0, "y": 21600, "w": 1800, "h": 3140, "title": "31 Harbor: Board and conversation"},
+    "HarborDark.dc.html": {"x": 0, "y": 24800, "w": 1800, "h": 1180, "title": "31 Harbor: Board and conversation, dark"}
   },
-  "order": ["Main.dc.html", "Foundations.dc.html", "RowsFold.dc.html", "RowsLinks.dc.html", "RowsFoldDark.dc.html", "RowsLinksDark.dc.html", "Voice.dc.html", "Decided.dc.html", "OptionA.dc.html", "OptionB.dc.html", "OptionC.dc.html", "State.dc.html", "LargestText.dc.html", "Compare.dc.html", "FoundationsTwo.dc.html", "Board.dc.html", "Composer.dc.html", "Frame.dc.html", "Evidence.dc.html", "Details.dc.html", "BoardLargest.dc.html", "BoardDark.dc.html", "ComposerDark.dc.html", "FrameDark.dc.html", "EvidenceDark.dc.html", "DetailsDark.dc.html", "BoardLargestDark.dc.html", "ComposerLargest.dc.html", "ComposerLargestDark.dc.html", "ComposerLandscape.dc.html"],
+  "order": ["Main.dc.html", "Foundations.dc.html", "RowsFold.dc.html", "RowsLinks.dc.html", "RowsFoldDark.dc.html", "RowsLinksDark.dc.html", "Voice.dc.html", "Decided.dc.html", "OptionA.dc.html", "OptionB.dc.html", "OptionC.dc.html", "State.dc.html", "LargestText.dc.html", "Compare.dc.html", "FoundationsTwo.dc.html", "Board.dc.html", "Composer.dc.html", "Frame.dc.html", "Evidence.dc.html", "Details.dc.html", "BoardLargest.dc.html", "BoardDark.dc.html", "ComposerDark.dc.html", "FrameDark.dc.html", "EvidenceDark.dc.html", "DetailsDark.dc.html", "BoardLargestDark.dc.html", "ComposerLargest.dc.html", "ComposerLargestDark.dc.html", "ComposerLandscape.dc.html", "Harbor.dc.html", "HarborDark.dc.html"],
   "notes": {
     "t1": {"x": 0, "y": -260, "text": "Diagnosis, foundations, and today beside the proposal", "kind": "title1", "maxW": 6200},
     "t2": {"x": 0, "y": 2320, "text": "The row system", "kind": "title1", "maxW": 3000},
@@ -44,7 +46,8 @@
     "t4": {"x": 0, "y": 8954, "text": "What shows when: the decision, then the three options weighed", "kind": "title1", "maxW": 5200},
     "t5": {"x": 0, "y": 11324, "text": "Largest text size", "kind": "title1", "maxW": 3000},
     "t6": {"x": 0, "y": 13240, "text": "Round two: the screens around the transcript, today beside proposed", "kind": "title1", "maxW": 9000},
-    "t7": {"x": 1640, "y": 18255, "text": "Round two in dark", "kind": "title1", "maxW": 6000}
+    "t7": {"x": 1640, "y": 18255, "text": "Round two in dark", "kind": "title1", "maxW": 6000},
+    "t8": {"x": 0, "y": 21050, "text": "Current contract: Harbor on the phone", "kind": "title1", "maxW": 6000}
   },
   "designSystems": []
 }

@@ -38,6 +38,21 @@ final class BoardTests: EvenerUITestCase {
         XCTAssertFalse(element("board.notificationOffer").exists)
     }
 
+    func testBoardLiveOrderKeepsTheSelectedChoice() {
+        launch("-demo")
+        tap("board.liveOrder")
+        let menu = waitFor(app.collectionViews.firstMatch)
+        let choices = (0..<2).map { menu.cells.element(boundBy: $0).buttons.firstMatch }
+        XCTAssertEqual(choices.map(\.isSelected), [true, false])
+        choices[1].tap()
+        waitUntilGone(menu)
+        tap("board.liveOrder")
+        waitFor(menu)
+        XCTAssertEqual(choices.map(\.isSelected), [false, true])
+        shot("harbor-live-order")
+        choices[0].tap()
+    }
+
     func testQuestionRowOpensItsConversation() {
         launch("-demo", "busy")
         let question = waitFor("board.needsYou.question")
@@ -165,9 +180,9 @@ final class BoardTests: EvenerUITestCase {
     func testApprovalRowOpensTheSessionWithItsDecisionStillPending() {
         // The person must be able to scroll the decision out of sight, so the
         // conversation has to be taller than the screen while its approval
-        // card still fits on it. At the largest standard text size the
+        // card still fits on it. At the first accessibility text size the
         // demo's approval conversation is both.
-        launch("-demo", "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.extraExtraExtraLarge.rawValue)
+        launch("-demo", "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityMedium.rawValue)
         let approval = first("board.needsYou.approval", in: waitFor("board.section.needsYou"))
         approval.scrollIntoView(in: app)
         let summary = first("board.row.", in: waitFor(approval))
@@ -183,24 +198,19 @@ final class BoardTests: EvenerUITestCase {
         let jump = element("transcript.jumpToApproval")
         waitUntil("the approval decision is in view") { allow.isHittable && !jump.exists }
         shot("board-approval-opened")
-        // The row says which session needs the person; what it wants
-        // approved is read here, where it is decided.
         // The card sets break opportunities between a path's parts.
         let target = waitFor("transcript.approval.target").label.replacingOccurrences(of: "\u{200B}", with: "")
         let fileName = (target as NSString).lastPathComponent
         XCTAssertFalse(fileName.isEmpty)
-        XCTAssertFalse(rowLabel.contains(fileName), "the Board's approval row names what it wants approved")
+        XCTAssertTrue(rowLabel.contains(fileName))
         // The conversation is only a little taller than the screen, and one
         // flick can coast short of taking the whole decision with it, so
         // scroll back as the person would until it has gone.
         let transcript = waitFor("transcript")
-        for _ in 0..<3 where allow.isHittable { transcript.swipeDown() }
+        for _ in 0..<3 where !jump.exists { transcript.swipeDown() }
         waitUntil("the decision has scrolled out of reach") { !allow.isHittable && jump.isHittable }
 
-        pressShortcut("k", modifiers: .command)
-        waitFor("palette.query").typeText("board")
-        tap("palette.board")
-        waitFor("board.title")
+        returnToBoard()
         summary.scrollIntoView(in: app)
         waitFor(summary)
         summary.tap()
@@ -337,74 +347,129 @@ final class BoardTests: EvenerUITestCase {
         waitFor("transcript")
     }
 
-    func testWorkingShortcutOpensASessionBeyondTheDeck() {
+    func testFilteringKeepsOnlyTheChosenSessionsUntilCleared() {
         launch("-demo", "steady-bands")
-        waitFor("board.section.needsYou")
-        let menu = element("board.jump.menu")
-        if menu.isHittable { menu.tap() }
-        tap("board.jump.working")
-        let working = waitFor("board.section.working")
-        let row = waitFor(first("board.row.", in: working))
-        wait(for: row, toBe: "isHittable == true")
-        row.tap()
+        let working = waitFor(first("board.row.", in: waitFor("board.section.working"))).identifier
+        let waiting = waitFor(first("board.row.", in: waitFor("board.section.waiting"))).identifier
+        let all = waitFor("board.filter.all")
+        XCTAssertTrue(all.isSelected)
+        checkFilterTargets()
+        shot("board-filters")
+
+        let filter = waitFor("board.filter.working")
+        for _ in 0..<2 {
+            filter.tap()
+            XCTAssertTrue(filter.isSelected)
+            XCTAssertFalse(all.isSelected)
+            XCTAssertTrue(element(working).exists)
+            XCTAssertFalse(element(waiting).exists)
+            for section in ["needsYou", "recent", "projects"] {
+                XCTAssertFalse(element("board.section.\(section)").exists)
+            }
+        }
+        shot("board-working-filter")
+        tap("board.filter.waiting")
+        XCTAssertFalse(element(working).exists)
+        waitFor(waiting).tap()
         waitFor("transcript")
+        returnToBoard()
+        XCTAssertTrue(waitFor("board.filter.waiting").isSelected)
+        XCTAssertTrue(element(waiting).exists)
+        XCTAssertFalse(element(working).exists)
+
+        tap("board.filter.needsYou")
+        waitFor("board.needsYou.question")
+        XCTAssertFalse(element(waiting).exists)
+        all.tap()
+        XCTAssertTrue(all.isSelected)
+        XCTAssertTrue(element(working).exists)
+        XCTAssertTrue(element(waiting).exists)
+        XCTAssertTrue(element("board.section.projects").exists)
     }
 
-    /// The jump strip carries each section's count, so the section's own
-    /// header does not repeat it.
-    func testSectionCountsAreOnTheJumpStripAlone() {
+    func testSearchFindsASessionOutsideTheFilterAndClearingRestoresIt() {
         launch("-demo", "steady-bands")
-        waitFor("board.section.needsYou")
-        for section in ["needsYou", "working", "waiting"] {
-            let count = waitFor("board.jump.\(section)").value as? String ?? ""
-            XCTAssertFalse(count.isEmpty, "the strip gives no count for \(section)")
-            let header = waitFor("board.section.\(section).header")
-            XCTAssertFalse(header.label.contains(count), "the \(section) header repeats the strip's count")
+        let waiting = waitFor(first("board.row.", in: waitFor("board.section.waiting"))).identifier
+        let ref = String(waiting.dropFirst("board.row.".count))
+        tap("board.filter.working")
+        XCTAssertFalse(element(waiting).exists)
+        let field = openSearch()
+        field.typeText(String(ref.split(separator: ":").last ?? ""))
+        waitFor("board.search.row.\(ref)")
+        field.buttons.firstMatch.tap()
+        XCTAssertTrue(waitFor("board.filter.working").isSelected)
+        XCTAssertTrue(element("board.section.working").exists)
+        XCTAssertFalse(element(waiting).exists)
+    }
+
+    func testAnEmptyFilterKeepsNewSessionAvailable() {
+        launch("-demo", "idle")
+        tap("board.filter.working")
+        waitFor("board.filter.empty")
+        XCTAssertFalse(first("board.row.").exists)
+        XCTAssertFalse(element("board.section.projects").exists)
+        tap("board.newSession")
+        waitFor("newSession.prompt")
+    }
+
+    private func checkFilterTargets() {
+        let masthead = waitFor("board.title").frame.union(waitFor("board.liveOrder").frame)
+        XCTAssertEqual(waitFor("board.filter.all").frame.minX, masthead.minX, accuracy: 1)
+        XCTAssertEqual(waitFor("board.filter.idle").frame.maxX, masthead.maxX, accuracy: 1)
+        for status in ["all", "needsYou", "working", "waiting", "idle"] {
+            let filter = waitFor("board.filter.\(status)")
+            filter.scrollIntoView(in: app)
+            XCTAssertTrue(filter.isHittable)
+            XCTAssertGreaterThanOrEqual(filter.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(filter.frame.height, 44)
+            XCTAssertFalse((filter.value as? String ?? "").isEmpty)
         }
     }
 
-    /// Every inline shortcut is a tap target of at least 44 pt each way, however
-    /// short its word.
-    func testJumpStripShortcutsAreAtLeastAsBigAsATapTarget() {
-        launch("-demo", "steady-bands")
-        waitFor("board.section.needsYou")
-        var inline = 0
-        for section in ["needsYou", "working", "waiting", "recent", "projects"] {
-            let shortcut = element("board.jump.\(section)")
-            guard shortcut.exists else { continue }
-            inline += 1
-            XCTAssertGreaterThanOrEqual(shortcut.frame.width, 44, "the \(section) shortcut is too narrow to tap")
-            XCTAssertGreaterThanOrEqual(shortcut.frame.height, 44, "the \(section) shortcut is too short to tap")
+    func testLargeTextKeepsEveryFilterAndTheLastSessionReachableOnReturn() {
+        launch("-demo", "idle", "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue)
+        checkFilterTargets()
+        shot("board-filters-largest")
+        tap("board.filter.idle")
+        let recent = waitFor("board.section.recent")
+        let rows = recent.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "board.row."))
+        waitUntil("the idle sessions are listed") { rows.count > 1 }
+        // The lazy stack only exposes the rows near the viewport. Reach
+        // the end of the section before asking for its last session.
+        let first = rows.firstMatch.identifier
+        for _ in 0..<8 {
+            app.swipeUp(velocity: .fast)
+            waitUntilStill(recent, "the idle section has stopped moving")
+            if recent.frame.maxY <= app.frame.maxY { break }
         }
-        XCTAssertGreaterThan(inline, 0, "no inline shortcut to measure")
-    }
-
-    /// At the accessibility text sizes the strip is the one Sections menu, even
-    /// when the shortcuts would fit side by side.
-    func testJumpStripIsTheSectionsMenuAtAccessibilityTextSizes() {
-        launch("-demo", "idle", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM")
-        waitFor("board.title")
-        let menu = element("board.jump.menu")
-        let shortcuts = ["needsYou", "working", "waiting", "recent", "projects"].map { element("board.jump.\($0)") }
-        waitUntil("the strip is showing") { menu.exists || shortcuts.contains { $0.exists } }
-        shot("board-strip-smallest-accessibility")
-        XCTAssertTrue(menu.exists, "the strip is not the Sections menu")
-        for shortcut in shortcuts {
-            XCTAssertFalse(shortcut.exists, "\(shortcut) shows as an inline shortcut")
+        XCTAssertLessThanOrEqual(recent.frame.maxY, app.frame.maxY)
+        let last = element(rows.element(boundBy: rows.count - 1).identifier)
+        XCTAssertNotEqual(first, last.identifier)
+        XCTAssertTrue(last.isHittable)
+        // Back restores the top bar hidden by the swipe. Keep the same
+        // sessions in view even though their screen coordinates change.
+        func visibleSessions() -> [String] {
+            let screen = app.frame
+            return rows.allElementsBoundByIndex.filter { screen.contains($0.frame) }.map(\.identifier)
         }
-    }
-
-    func testWaitingShortcutOpensAWakableSession() {
-        launch("-demo", "steady-bands")
-        waitFor("board.section.needsYou")
-        let menu = element("board.jump.menu")
-        if menu.isHittable { menu.tap() }
-        tap("board.jump.waiting")
-        let waiting = waitFor("board.section.waiting")
-        let row = waitFor(first("board.row.", in: waiting))
-        wait(for: row, toBe: "isHittable == true")
-        row.tap()
+        let before = visibleSessions()
+        XCTAssertEqual(before.last, last.identifier)
+        shot("board-idle-largest")
+        last.tap()
         waitFor("transcript")
+        returnToBoard()
+        XCTAssertTrue(waitFor("board.filter.idle").isSelected)
+        XCTAssertTrue(last.isHittable)
+        XCTAssertLessThanOrEqual(last.frame.maxY, app.frame.maxY)
+        shot("board-idle-returned-largest")
+        XCTAssertEqual(visibleSessions(), before)
+    }
+
+    private func returnToBoard() {
+        tap("BackButton")
+        let title = waitFor("board.title")
+        waitUntilGone(element("transcript"))
+        waitUntilStill(title, "the Board came to rest")
     }
 
     func testAnEmptyHubInvitesANewSession() {
@@ -435,9 +500,7 @@ final class BoardTests: EvenerUITestCase {
     private func openDemoProjects() {
         launch("-demo", "idle")
         waitFor("board.title")
-        let jumps = element("board.jump.menu")
-        if jumps.isHittable { jumps.tap() }
-        tap("board.jump.projects")
+        element("board.projects.options").scrollIntoView(in: app)
         waitUntilStill(waitFor("board.projects.options"), "the project section has stopped moving")
     }
 

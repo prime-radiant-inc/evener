@@ -3,7 +3,7 @@ import EvenerCore
 import EvenerDesign
 import SwiftUI
 
-/// One session's row, wherever the Board lists it: Working, Recent, a pinned
+/// One session's row, wherever the Board lists it: a live band, a pinned
 /// section or a project. Tapping it opens the conversation, a swipe archives
 /// it, and a long press offers session actions.
 struct BoardSessionRow: View {
@@ -15,9 +15,9 @@ struct BoardSessionRow: View {
     var isNested = false
     /// The last row of its list draws no line under itself.
     var isLast = false
-    /// The row stands in Needs you, where it says which session waits on
-    /// the person and leaves what it waits on to the conversation.
+    /// The deck owns the Needs you rows, including how a decision opens.
     var isNeedsYou = false
+    var band: BoardBand?
     /// Opens the row's session; nil opens its conversation.
     var open: (() -> Void)?
 
@@ -29,8 +29,10 @@ struct BoardSessionRow: View {
         Button {
             openSession()
         } label: {
-            BoardSessionRowLabel(row: row, isNested: isNested, isNeedsYou: isNeedsYou)
-                .equatable()
+            BoardSessionRowLabel(
+                row: row, isNested: isNested, band: isNeedsYou ? .needsYou : band,
+                hostLabel: board.manifest?.sources.first { $0.id == row.hostId }?.label)
+            .equatable()
         }
         .buttonStyle(BoardRowButtonStyle(isSelected: isSelected))
         // On the button itself, so the line drawn over it is not a second
@@ -140,81 +142,74 @@ private struct BoardMarkReadButton: View {
     }
 }
 
-/// What a row shows: the state's mark, the name, one line under it, and at
-/// the trailing edge the pulse of a working session or the age of a settled
-/// one. VoiceOver reads it as one element.
+/// Name, activity and metadata. VoiceOver reads them as one element.
 struct BoardSessionRowLabel: View, Equatable {
     let row: BoardRow
     let isNested: Bool
-    var isNeedsYou = false
+    var band: BoardBand?
+    var hostLabel: String?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.comfortableSpacing) private var comfortableSpacing
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.row == rhs.row && lhs.isNested == rhs.isNested && lhs.isNeedsYou == rhs.isNeedsYou
+        lhs.row == rhs.row && lhs.isNested == rhs.isNested && lhs.band == rhs.band && lhs.hostLabel == rhs.hostLabel
     }
 
     var body: some View {
-        // A Needs-you row's age is how long it has waited on the person.
-        if let settledAt = isNeedsYou ? row.updatedAt : row.settledAt, row.signal != .working {
+        if row.activityDate != nil {
             // An age is only true for a minute.
             TimelineView(.everyMinute) { timeline in
-                content(settledAt: settledAt, now: timeline.date)
+                content(now: timeline.date)
             }
         } else {
-            content(settledAt: nil, now: .distantPast)
+            content(now: .distantPast)
         }
     }
 
-    private func content(settledAt: Date?, now: Date) -> some View {
-        // At the accessibility sizes a line holds a few words, so the title
-        // has its line to itself, and the age and the pulse join the row's
-        // last line.
+    private var remoteHost: Text? {
+        guard !LaunchHost.isLocal(row.hostId) else { return nil }
+        return Text(verbatim: hostLabel ?? row.hostId)
+    }
+
+    private func content(now: Date) -> some View {
         let roomy = dynamicTypeSize.isAccessibilitySize
-        let age = settledAt.map { BoardWords.age(of: $0, now: now) }
-        let place = isNested || isNeedsYou || row.project.isEmpty ? nil : Text(verbatim: row.project)
+        let age = row.activityDate.map { BoardWords.age(of: $0, now: now) }
+        let project = isNested || row.project.isEmpty ? nil : Text(verbatim: row.project)
+        let manager = row.summary.manager ? Text("Manager") : nil
+        let facts = BoardWords.joined([project, remoteHost?.fontWeight(.medium), manager, age])
         return MarkedRow {
             mark
         } content: {
             VStack(alignment: .leading, spacing: roomy ? Space.xs : Space.xxs) {
                 HStack(alignment: .firstTextBaseline, spacing: Space.s) {
-                    title
+                    row.titleText
+                        .textStyle(.rowTitle)
+                        .fontWeight(row.unseen ? .semibold : .medium)
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(roomy ? 2 : 1)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if !roomy {
-                        if row.signal == .working {
-                            pulse
-                        } else if let age {
-                            fact(age)
-                        }
-                    }
+                    if !roomy, row.signal == .working { pulse }
                 }
-                // A Needs-you row's last line is the one under its title.
-                if let line = isNeedsYou ? row.needsYouLine(age: roomy ? age : nil) : row.secondLine() {
+                if let line = row.secondLine() ?? row.state.word {
                     line
                         .textStyle(.supporting)
-                        .foregroundStyle(lineInk)
-                        .lineLimit(lineLimit(roomy: roomy))
-                }
-                if row.summary.manager {
-                    Text("Manager")
-                        .textStyle(.caption)
+                        .fontWeight(.regular)
                         .foregroundStyle(Theme.inkSecondary)
+                        .lineLimit(roomy && row.state != .working ? 2 : 1)
                 }
-                if roomy {
-                    let facts = BoardWords.joined([place, isNeedsYou ? nil : age])
-                    if facts != nil || row.signal == .working {
-                        HStack(spacing: Space.m) {
-                            if let facts {
-                                fact(facts)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            if row.signal == .working { pulse }
+                if facts != nil || (roomy && row.signal == .working) {
+                    HStack(spacing: Space.m) {
+                        if let facts {
+                            facts
+                                .textStyle(.caption)
+                                .foregroundStyle(Theme.inkSecondary)
+                                .lineLimit(roomy ? nil : 1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        if roomy, row.signal == .working { pulse }
                     }
-                } else if let place {
-                    fact(place)
-                        .lineLimit(1)
                 }
             }
         }
@@ -223,16 +218,8 @@ struct BoardSessionRowLabel: View, Equatable {
         .frame(minHeight: Metrics.minimumTarget)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(
-            isNeedsYou ? row.needsYouSpokenLabel(now: now) : row.spokenLabel(now: now, includeProject: !isNested))
-    }
-
-    private var title: some View {
-        row.titleText
-            .textStyle(.rowTitle)
-            .fontWeight(isEmphasized ? .semibold : .regular)
-            .foregroundStyle(Theme.ink)
-            .lineLimit(2)
+        .accessibilityLabel(row.spokenLabel(
+            now: now, includeProject: !isNested, remoteHost: remoteHost))
     }
 
     private var pulse: some View {
@@ -240,40 +227,16 @@ struct BoardSessionRowLabel: View, Equatable {
             .opacity(row.pulse == nil ? 0 : 1)
     }
 
-    /// The age and the project, said quietly.
-    private func fact(_ text: Text) -> some View {
-        text
-            .textStyle(.caption)
-            .foregroundStyle(Theme.inkTertiary)
-    }
-
-    /// What a session is doing takes one line, cut at its end, and the preview
-    /// of its last reply two. A Needs-you line wraps at the accessibility
-    /// sizes, where it also carries the age.
-    private func lineLimit(roomy: Bool) -> Int? {
-        if isNeedsYou { return roomy ? nil : 1 }
-        switch row.state {
-        case .idle, .shutDown: return 2
-        default: return 1
-        }
-    }
-
     @ViewBuilder private var mark: some View {
         if let signal = row.signal {
-            StatusMark(signal)
+            // The section names its own signal. A failure in Needs you and
+            // work on behalf of a waiting session still need their marks.
+            if !(band == .needsYou && signal == .needsYou || band == .working && signal == .working) {
+                StatusMark(signal)
+            }
         } else if row.unseen {
             UnreadDot()
         }
-    }
-
-    /// A session with something going on, or something new, is set heavier
-    /// than one at rest.
-    private var isEmphasized: Bool {
-        row.signal != nil || row.unseen
-    }
-
-    private var lineInk: Color {
-        row.state == .working && row.reason?.asksForALook == true ? Signal.needsYou.ink : Theme.inkSecondary
     }
 }
 
@@ -286,6 +249,7 @@ enum BoardPulse {
 /// from the edges, as a sidebar marks its selection.
 struct BoardRowButtonStyle: ButtonStyle {
     let isSelected: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -294,7 +258,7 @@ struct BoardRowButtonStyle: ButtonStyle {
                     .fill(Theme.wash)
                     .padding(.horizontal, 8)
                     .opacity(isSelected || configuration.isPressed ? 1 : 0)
-                    .animation(.easeOut(duration: 0.2), value: isSelected)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: isSelected)
             }
             .accessibilityAddTraits(isSelected ? .isSelected : [])
     }

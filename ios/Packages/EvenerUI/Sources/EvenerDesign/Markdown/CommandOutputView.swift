@@ -138,8 +138,8 @@ extension AttributedString {
     private static func signal(for hue: TerminalStyle.Hue) -> Signal {
         switch hue {
         case .red: .failed
-        case .green: .working
-        case .amber: .needsYou
+        case .green: .success
+        case .amber: .warning
         }
     }
 }

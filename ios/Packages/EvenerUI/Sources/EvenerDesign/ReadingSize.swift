@@ -43,8 +43,7 @@ extension DynamicTypeSize {
     }
 }
 
-/// How large code inside text is set: SF Mono a size under the text
-/// around it, where its taller letters sit level with New York's.
+/// Set inline code in SF Mono one size under the text around it.
 enum InlineCodeSize: Sendable {
     /// Under prose: subheadline.
     case underProse

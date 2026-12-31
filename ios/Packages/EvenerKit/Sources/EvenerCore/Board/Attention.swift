@@ -199,29 +199,4 @@ enum Attention {
         return !seen || moved
     }
 
-    // MARK: Band order
-
-    /// A row's last update in ms; an unreadable one sorts as the oldest.
-    static func updated(_ row: NavigationSessionSummary) -> Int64 {
-        HubTimestamp.milliseconds(row.updatedAt) ?? 0
-    }
-
-    /// When the row's turn ended, else its last update.
-    static func ended(_ row: NavigationSessionSummary) -> Int64 {
-        HubTimestamp.milliseconds(row.turnEndedAt) ?? updated(row)
-    }
-
-    /// Failed leads, then a request for a reply or approval, then a warning
-    /// or restart need, regardless of age. A warning that also carries a
-    /// request keeps its mark but is blocked on the person, so
-    /// it reads the flags directly; a restart need outranks an approval.
-    static func needsYouRank(_ row: NavigationSessionSummary, _ state: BoardState) -> Int {
-        if state == .failed { return 0 }
-        if row.askPending || row.awaitingAnswer || approvalWaiting(state: row.state, approvalPending: row.approvalPending)
-            || state == .approval
-        {
-            return 1
-        }
-        return 2
-    }
 }

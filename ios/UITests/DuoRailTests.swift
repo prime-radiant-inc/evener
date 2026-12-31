@@ -20,7 +20,7 @@ final class DuoRailTests: EvenerUITestCase {
         XCTAssertLessThanOrEqual(
             abs(triage.frame.midX - find.frame.midX), 8, "the control is in the rail")
         tap("conversation.needsYou")
-        waitFor("transcript.retry")
+        waitFor("transcript.approval")
         shot("duo-rail-control-opened-deck-head")
     }
 }

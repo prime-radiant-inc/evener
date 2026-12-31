@@ -92,6 +92,8 @@ private struct MarksPart: View {
         VStack(alignment: .leading, spacing: 12) {
             MarkSpecimen(name: "Needs you") { StatusMark(.needsYou) }
             MarkSpecimen(name: "Working") { StatusMark(.working) }
+            MarkSpecimen(name: "Warning") { StatusMark(.warning) }
+            MarkSpecimen(name: "Success") { StatusMark(.success) }
             MarkSpecimen(name: "Failed") { StatusMark(.failed) }
             MarkSpecimen(name: "Unread") { UnreadDot() }
             MarkSpecimen(name: "Idle has no mark") { EmptyView() }
@@ -189,10 +191,10 @@ private struct CaretPart: View {
 private struct TypePart: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            TypeSpecimen(name: "Large title · New York", style: .largeTitle, sample: "Workbench")
-            TypeSpecimen(name: "Section title · New York", style: .sectionTitle, sample: "Needs you")
+            TypeSpecimen(name: "Large title · SF", style: .largeTitle, sample: "Workbench")
+            TypeSpecimen(name: "Section title · SF", style: .sectionTitle, sample: "Needs you")
             TypeSpecimen(
-                name: "Prose · New York",
+                name: "Prose · SF",
                 style: .prose,
                 sample: "The reducer is ported and I ran it against all 41 recorded fixtures. The two that fail both replay a turn that was cut off mid-stream."
             )
@@ -254,9 +256,14 @@ private struct ButtonsPart: View {
             HStack(spacing: 12) {
                 GlassIconButton("Add", systemImage: "plus") {}
                 GlassIconButton("Jump to latest", systemImage: "arrow.down") {}
-                InkIconButton("Send", systemImage: "arrow.up") {}
-                InkIconButton("Stop", systemImage: "stop.fill") {}
-                InkIconButton("Send", systemImage: "arrow.up") {}
+                InkIconButton("Send", systemImage: "paperplane.fill") {}
+                Button("Stop", systemImage: "octagon.fill") {}
+                    .labelStyle(.iconOnly)
+                    .font(.title2)
+                    .foregroundStyle(Signal.failed.ink)
+                    .frame(width: Metrics.minimumTarget, height: Metrics.minimumTarget)
+                    .buttonStyle(.plain)
+                InkIconButton("Send", systemImage: "paperplane.fill") {}
                     .disabled(true)
             }
         }
@@ -276,7 +283,7 @@ private struct ComposerPart: View {
                     Text(verbatim: "Message")
                 }
             } action: {
-                InkIconButton("Send", systemImage: "arrow.up") {}
+                InkIconButton("Send", systemImage: "paperplane.fill") {}
                     .disabled(true)
             }
             ComposerCapsule {
@@ -287,7 +294,7 @@ private struct ComposerPart: View {
                 }
                 .lineLimit(1...6)
             } action: {
-                InkIconButton("Send", systemImage: "arrow.up") {}
+                InkIconButton("Send", systemImage: "paperplane.fill") {}
             }
         }
     }
@@ -359,6 +366,8 @@ private struct ColorPart: View {
                 Swatch(name: "Hairline", color: Theme.hairline)
                 Swatch(name: "Edge", color: Theme.edge)
                 Swatch(name: "Wash", color: Theme.wash)
+                Swatch(name: "Action", color: Theme.accent)
+                Swatch(name: "Action ink", color: Theme.accentInk)
                 Swatch(name: "Diff added", color: Theme.diffAdded)
                 Swatch(name: "Diff removed", color: Theme.diffRemoved)
             }
@@ -394,13 +403,10 @@ private extension Signal {
         switch self {
         case .needsYou: "Needs you"
         case .working: "Working"
+        case .warning: "Warning"
+        case .success: "Success"
         case .failed: "Failed"
         }
-    }
-
-    /// The color that meets the ground at the mark's boundary.
-    var galleryMarkEdge: Color {
-        self == .needsYou ? Signal.needsYouRim : mark
     }
 }
 
@@ -422,7 +428,9 @@ private struct ContrastPart: View {
             ContrastRow(name: "Tertiary on inset", foreground: Theme.inkTertiary, background: Theme.inset)
             ContrastRow(name: "Paper on ink", foreground: Theme.onInk, background: Theme.ink)
             ContrastRow(name: "Primary action", foreground: Theme.onAccent, background: Theme.accent)
-            ContrastRow(name: "Delivered message", foreground: Theme.onFill, background: Theme.accentFill)
+            ContrastRow(name: "Fixed fill", foreground: Theme.onFill, background: Theme.accentFill)
+            ContrastRow(name: "Delivered message", foreground: Theme.ink, background: Theme.accentTint)
+            ContrastRow(name: "Link in a message", foreground: Theme.accentInk, background: Theme.accentTint)
             ContrastRow(name: "Link on paper", foreground: Theme.accentInk, background: Theme.paper)
             ContrastRow(name: "Link on inset", foreground: Theme.accentInk, background: Theme.inset)
             ContrastRow(name: "Found text", foreground: Theme.ink, background: Theme.selection)
@@ -435,15 +443,14 @@ private struct ContrastPart: View {
                 ContrastRow(name: "\(signal.galleryName) ink on its tint", foreground: signal.ink, background: signal.tint)
                 ContrastRow(name: "\(signal.galleryName) ink on paper", foreground: signal.ink, background: Theme.paper)
                 ContrastRow(name: "\(signal.galleryName) ink on raised", foreground: signal.ink, background: Theme.raised)
-                ContrastRow(name: "\(signal.galleryName) mark on paper", foreground: signal.galleryMarkEdge, background: Theme.paper, minimum: 3)
-                ContrastRow(name: "\(signal.galleryName) mark on raised", foreground: signal.galleryMarkEdge, background: Theme.raised, minimum: 3)
+                ContrastRow(name: "\(signal.galleryName) mark on paper", foreground: signal.mark, background: Theme.paper, minimum: 3)
+                ContrastRow(name: "\(signal.galleryName) mark on raised", foreground: signal.mark, background: Theme.raised, minimum: 3)
             }
-            PartLabel(text: "A mark is measured at its edge. In the light appearance the amber dot's edge is its rim; its fill alone is about 2 : 1 on paper.")
         }
     }
 }
 
-private struct ContrastRow: View {
+struct ContrastRow: View {
     let name: String
     let foreground: Color
     let background: Color
@@ -476,7 +483,7 @@ private struct ContrastRow: View {
     }
 
     /// The WCAG 2 contrast ratio of two opaque colors.
-    private static func ratio(_ first: Color.Resolved, _ second: Color.Resolved) -> Double {
+    static func ratio(_ first: Color.Resolved, _ second: Color.Resolved) -> Double {
         let lighter = max(luminance(first), luminance(second))
         let darker = min(luminance(first), luminance(second))
         return (lighter + 0.05) / (darker + 0.05)

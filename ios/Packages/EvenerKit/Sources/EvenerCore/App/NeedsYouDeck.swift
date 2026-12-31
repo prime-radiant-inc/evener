@@ -68,8 +68,8 @@ public final class NeedsYouCard: Identifiable {
 }
 
 /// The sessions that need the person, across the hub, as a deck of entries
-/// in the Board's order: failed first, then questions and approvals, then
-/// warnings. The Board draws a failed entry as a card and the rest as rows.
+/// in the Board's Live order. The Board draws a failed entry as a card and
+/// the rest as rows.
 ///
 /// The first few failed cards keep their session scopes open so Retry can
 /// work as soon as their threads load. A recovered failed card leaves the deck
@@ -82,26 +82,28 @@ public final class NeedsYouDeck {
 
     /// Every Needs-you row's card, resolved ones included.
     private var all: [NeedsYouCard] = []
+    /// Later Needs-you pages can insert rows anywhere in Live order.
+    public private(set) var complete = false
+
+    public var confirmedEmpty: Bool { complete && cards.isEmpty }
     @ObservationIgnored private var requested: Set<String> = []
     @ObservationIgnored var open: (@MainActor (String) -> SessionScopeHandle?)?
 
     init() {}
 
-    /// The entries to show, top first: failures, drawn as cards, then the
-    /// rows.
+    /// The entries to show, top first.
     public var cards: [NeedsYouCard] {
         all.filter { !$0.resolved }
     }
 
-    /// The session a Needs you tap opens from the conversation on screen:
-    /// the one after `ref` in the Board's order, wrapping at the end, or the
-    /// deck's head when `ref` is not in the deck. The same advance the
-    /// Next session needing you shortcut makes from the selected session.
+    /// Once every page is in, advance in the Board's order. From outside
+    /// the deck or at its end, start at the head. Never reopen `ref`.
     public func next(after ref: String?) -> String? {
+        guard complete else { return nil }
         let cards = self.cards
-        guard !cards.isEmpty else { return nil }
-        let index = (cards.firstIndex { $0.ref == ref } ?? -1) + 1
-        return cards[index % cards.count].ref
+        guard let index = cards.firstIndex(where: { $0.ref == ref }) else { return cards.first?.ref }
+        if index + 1 < cards.count { return cards[index + 1].ref }
+        return cards.count > 1 ? cards.first?.ref : nil
     }
 
     /// The session a Needs you tap opens from the conversation on screen:
@@ -114,7 +116,9 @@ public final class NeedsYouDeck {
     /// wherever the stale row sits behind it, the next row when the stale
     /// row is the head — matching what the tap does once the refresh lands
     /// and the row is gone.
-    public func next(from scope: SessionScope) -> String? {
+    public func next(from scope: SessionScope?) -> String? {
+        guard complete else { return nil }
+        guard let scope else { return next(after: nil) }
         guard let mine = cards.first(where: { $0.ref == scope.ref }) else { return next(after: scope.ref) }
         let decidedHere = scope.attention != nil
             && ((mine.row.state == .question && !scope.questions.hasPending)
@@ -134,7 +138,9 @@ public final class NeedsYouDeck {
 
     /// Takes the Board's Needs-you rows as the deck: a session already in
     /// the deck keeps its card, one that left gives its scope up.
-    func sync(with rows: [BoardRow]) {
+    func sync(with board: BoardStore) {
+        let rows = board.bands.needsYou
+        if complete != board.needsYouWalked { complete = board.needsYouWalked }
         let held = Dictionary(all.map { ($0.ref, $0) }, uniquingKeysWith: { first, _ in first })
         var next: [NeedsYouCard] = []
         for row in rows {
@@ -161,6 +167,34 @@ public final class NeedsYouDeck {
     func close() {
         for card in all { card.release() }
         all = []
+        complete = false
         requested = []
+    }
+}
+
+extension AppModel {
+    /// The reader on top of the navigation stack, including a session a
+    /// link pushed. Looking it up never opens a new subscription.
+    public var visibleSessionScope: SessionScope? {
+        guard let ref = router.visibleConversation else { return nil }
+        switch router.sheet {
+        case nil, .overview: return hub?.scopeIfOpen(ref)
+        default: return nil
+        }
+    }
+
+    public func deferDecision(from scope: SessionScope, to destination: String) {
+        guard scope.awaitsDecision else { return }
+        openWaitingSession(from: scope, to: destination)
+    }
+
+    /// Keep the destination the person picked through a reorder. If either
+    /// end has gone away, leave the current reader alone.
+    public func openWaitingSession(from scope: SessionScope, to destination: String) {
+        guard let hub, visibleSessionScope === scope, scope.presentation.find == nil,
+            destination != scope.ref, hub.deck.cards.contains(where: { $0.ref == destination }),
+            hub.board.bands.needsYou.contains(where: { $0.ref == destination })
+        else { return }
+        router.openOrPop(to: destination)
     }
 }

@@ -51,6 +51,63 @@ struct QuestionStoreTests {
         #expect(store.activeKey[batch.id] == askID("c2"))
     }
 
+    @Test func anInactiveCustomAnswerStaysOnThePhoneUntilThePersonClearsIt() throws {
+        source.thread = askingThread([("c1", false)])
+        let store = QuestionStore(source: source) { _ in nil }
+        store.reconcile()
+        let batch = try #require(store.batches.first)
+        let key = askID("c1")
+        let custom = AskResolution.free(text: "Another answer")
+        let option = AskResolution.option(labels: ["No"])
+        store.setResolution(custom, for: key)
+        store.setResolution(option, for: key)
+        let chosen = AskAnswer(resolution: option)
+        #expect(store.reply(for: batch.id) == AskQuestions.reply(to: batch.questions, answers: [key: chosen]))
+        let data = try JSONEncoder().encode(store.answers[key])
+        #expect(try JSONDecoder().decode(AskAnswer.self, from: data) == chosen)
+        store.writeOwnAnswer(for: key)
+        #expect(store.answers[key]?.resolution == custom)
+        store.setResolution(nil, for: key)
+        store.setResolution(option, for: key)
+        store.writeOwnAnswer(for: key)
+        #expect(store.answers[key]?.resolution == nil)
+    }
+
+    @Test func restoringAQuestionWaitsForItsThreadAndDropsStaleEdits() throws {
+        let original = askingThread([("c1", false), ("c2", false)])
+        source.thread = original
+        let store = QuestionStore(source: source) { _ in nil }
+        store.reconcile()
+        store.setResolution(.option(labels: ["No"]), for: askID("c1"))
+        store.setNote("keep this one", for: askID("c1"))
+        let draft = try #require(store.draft)
+
+        func reopened(_ thread: ThreadModel) -> QuestionStore {
+            source.thread = nil
+            let next = QuestionStore(source: source) { _ in nil }
+            next.savedDraft = draft
+            next.reconcile()
+            source.thread = thread
+            next.reconcile()
+            return next
+        }
+
+        let restored = reopened(original)
+        #expect(restored.answers == store.answers)
+        #expect(questionOnShow(in: restored) == askID("c2"))
+        var replacement = original
+        replacement.instanceId = "another-instance"
+        #expect(reopened(replacement).answers.isEmpty)
+        #expect(reopened(askingThread([("c1", false)], turnId: "another-turn")).answers.isEmpty)
+        let changed = askingThread([("c1", true)])
+        #expect(reopened(changed).answers == [askID("c1"): AskAnswer(resolution: .option(labels: ["Yes"]))])
+        let resolved = reopened(askingThread([("c1", false), ("c2", false)], resolvedAfter: true))
+        #expect(resolved.draft == nil)
+        source.thread = original
+        resolved.reconcile()
+        #expect(resolved.answers.isEmpty)
+    }
+
     @Test func thePersonMovesTheCardByAnsweringAndBySteppingEitherWay() throws {
         source.thread = askingThread([("c1", false), ("c2", false)])
         let store = QuestionStore(source: source) { _ in nil }

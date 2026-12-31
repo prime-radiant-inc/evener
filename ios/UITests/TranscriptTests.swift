@@ -299,16 +299,29 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor("transcript")
     }
 
-    func testSentMessageSitsAtTheTrailingReadingEdgeWithoutAnInlineTime() {
-        // The tax-rounding session fits a sent message, a short reply, and a tool call on one page.
+    func testAnExchangeSharesOneReadingEdgeAndAgentBylineWithoutAnInlineTime() throws {
+        // One request, with a tool call between the two replies, all on one page.
         launch("-demo", "-session", "local:b22fa69c10793c91ac3f60")
         let call = waitFor("transcript.step")
         let sent = waitFor("transcript.row.user")
         XCTAssertFalse(element("transcript.row.time").exists)
-        // Selectable text extends its accessibility frame just outside a bubble's visible fill.
-        XCTAssertEqual(sent.frame.maxX, call.frame.maxX, accuracy: 3)
-        XCTAssertGreaterThan(sent.frame.minX, call.frame.minX + 10)
-        shot("trailing-user-bubble", wholeScreen: true)
+        shot("exchange-reading-edge", wholeScreen: true)
+        XCTAssertEqual(sent.frame.minX, call.frame.minX, accuracy: 3)
+        let text = waitFor(sent.staticTexts.firstMatch)
+        XCTAssertFalse(text.label.isEmpty)
+        XCTAssertEqual(text.frame.minX, call.frame.minX, accuracy: 3)
+        let count = waitFor("transcript.actionGroup")
+        XCTAssertFalse(count.label.isEmpty)
+        XCTAssertEqual(count.frame.minX, call.frame.minX, accuracy: 3)
+        let replies = onScreen(NSPredicate(format: "identifier == 'transcript.row.assistant'"))
+        XCTAssertEqual(replies.count, 2)
+        for reply in replies { XCTAssertEqual(reply.frame.minX, call.frame.minX, accuracy: 3) }
+        let bylines = onScreen(NSPredicate(format: "identifier == 'transcript.byline.agent'"))
+        XCTAssertEqual(bylines.count, 1)
+        let byline = try XCTUnwrap(bylines.first)
+        XCTAssertFalse(byline.label.isEmpty)
+        XCTAssertGreaterThan(byline.frame.minY, text.frame.maxY)
+        XCTAssertLessThanOrEqual(byline.frame.maxY, try XCTUnwrap(replies.first).frame.minY)
     }
 
     /// Resolve deep targets before starting the timer. The window follows
@@ -956,8 +969,11 @@ final class TranscriptTests: EvenerUITestCase {
         let area = readableArea()
         let heading = element("conversation.heading")
         let top = max(area.minY + area.height * 0.3, heading.exists ? heading.frame.maxY + 12 : area.minY)
+        // A drag shorter than the scroll threshold taps the disclosure instead.
+        let distance = top - header.frame.minY
+        guard abs(distance) >= Self.rowSlot / 2 else { return header }
         let start = header.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
-        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: top - header.frame.minY)),
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
                     withVelocity: .slow, thenHoldForDuration: 0.2)
         waitUntilStill(header, "the group came to rest")
         return header
@@ -1613,11 +1629,15 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertEqual(warning.frame.height, Self.rowSlot, accuracy: 0.5, "the warning does not fold back to one row")
     }
 
-    /// Whether a mark framed `mark` stands on the line of a count line
-    /// framed `line`, in the column ahead of its words.
+    /// Calls and notices keep their marks ahead of their words.
     private func mark(_ mark: CGRect, isOn line: CGRect) -> Bool {
         mark.midY > line.minY && mark.midY < line.maxY
             && mark.minX >= line.minX - 0.5 && mark.maxX <= line.minX + Self.markColumn + 0.5
+    }
+
+    private func countMark(_ mark: CGRect, isOn line: CGRect) -> Bool {
+        mark.midY > line.minY && mark.midY < line.maxY
+            && mark.minX >= line.maxX - Self.markColumn - 0.5 && mark.maxX <= line.maxX + 0.5
     }
 
     /// At the largest size a count line that wraps is still one button, over
@@ -1668,18 +1688,19 @@ final class TranscriptTests: EvenerUITestCase {
         // The stretch with a failed call and a failed hook shows the failure
         // on its count line; a count line over no failure shows none.
         let failed = try XCTUnwrap(onScreen("transcript.actionGroup.failed"), "the closed count line hides its failure")
-        XCTAssertTrue(mark(failed.frame, isOn: header.frame), "the mark \(failed.frame) is off the line \(header.frame)")
+        XCTAssertEqual(header.staticTexts.firstMatch.frame.minX, header.frame.minX, accuracy: 3)
+        XCTAssertTrue(countMark(failed.frame, isOn: header.frame), "the mark \(failed.frame) is off the line \(header.frame)")
         let marks = onScreen(NSPredicate(format: "identifier == 'transcript.actionGroup.failed'"))
         let others = onScreen(NSPredicate(format: "identifier == 'transcript.actionGroup'"))
             .filter { $0.frame != header.frame }
         XCTAssertFalse(others.isEmpty, "the stretch with no failure is not on screen")
         for other in others {
-            XCTAssertFalse(marks.contains { mark($0.frame, isOn: other.frame) }, "a count line over no failure shows one")
+            XCTAssertFalse(marks.contains { countMark($0.frame, isOn: other.frame) }, "a count line over no failure shows one")
         }
         // Opened, the count line keeps its mark where it was.
         header.tap()
         waitFor(first("transcript.call.memory_write."))
-        XCTAssertTrue(mark(failed.frame, isOn: header.frame))
+        XCTAssertTrue(countMark(failed.frame, isOn: header.frame))
     }
 
     func testARunningCallIsListedUnderItsCountLineWhileItRuns() {
@@ -1703,30 +1724,29 @@ final class TranscriptTests: EvenerUITestCase {
             let marks = frames.filter { $0.identifier == "transcript.actionGroup.working" }.map(\.frame)
             let headers = frames.filter { $0.identifier == "transcript.actionGroup" }.map(\.frame)
             let calls = frames.filter { $0.identifier.hasPrefix("transcript.call.") }.map(\.frame)
-            guard let header = headers.first(where: { header in marks.contains { self.mark($0, isOn: header) } })
+            guard let header = headers.first(where: { header in marks.contains { self.countMark($0, isOn: header) } }),
+                  let ring = marks.first(where: { self.countMark($0, isOn: header) })
             else { return false }
             let nextHeader = headers.filter { $0.minY > header.minY }.map(\.minY).min() ?? .infinity
             let members = calls.filter {
                 abs($0.minX - header.minX) <= 0.5 && $0.minY >= header.maxY - 0.5 && $0.minY < nextHeader
             }
-            guard !members.isEmpty, let screen = XCUIScreen.main.screenshot().image.cgImage else { return false }
+            guard !members.isEmpty, let screen = XCUIScreen.main.screenshot().image.cgImage,
+                  let sample = self.markInk(in: ring, screen: screen), sample.accent.count >= 20 else { return false }
             return members.contains { member in
-                guard let ink = self.markInk(ofCallAt: member, in: screen) else { return false }
-                return ink.green >= 20 && ink.neutral == 0
+                let box = CGRect(x: member.minX, y: member.minY + Self.rowLineInset,
+                                 width: Self.markSide, height: Self.rowSlot - 2 * Self.rowLineInset)
+                guard let ink = self.markInk(in: box, screen: screen), ink.neutral == 0 else { return false }
+                return ink.accent.filter { sample.accent.contains($0) }.count >= 20
             }
         }
         shot("running-call-in-its-stretch")
     }
 
-    /// What the mark box on a call's first line shows in `screen`: how many
-    /// pixels are the working ring's green, and how many are a neutral ink
-    /// set off from the page, as a tool glyph's are. The ring's faint track
-    /// and the soft edges of either mark fall in neither count. Nil when the
-    /// box is off the screen.
-    private func markInk(ofCallAt call: CGRect, in screen: CGImage) -> (green: Int, neutral: Int)? {
+    /// Sample the live ring's saturated ink in the same frame as its call.
+    /// A finished call shows a neutral tool glyph instead.
+    private func markInk(in box: CGRect, screen: CGImage) -> (accent: [Int], neutral: Int)? {
         let scale = CGFloat(screen.width) / app.frame.width
-        let firstLine = Self.rowSlot - 2 * Self.rowLineInset
-        let box = CGRect(x: call.minX, y: call.minY + Self.rowLineInset, width: Self.markSide, height: firstLine)
         guard let crop = screen.cropping(to: CGRect(
             x: box.minX * scale, y: box.minY * scale, width: box.width * scale, height: box.height * scale).integral),
             crop.width > 0, crop.height > 0
@@ -1736,14 +1756,14 @@ final class TranscriptTests: EvenerUITestCase {
             (Int(pixels[$0]) + Int(pixels[$0 + 1]) + Int(pixels[$0 + 2])) / 3
         }
         let page = lumas.sorted()[lumas.count / 2]
-        var green = 0
+        var accent: [Int] = []
         var neutral = 0
         for (index, start) in stride(from: 0, to: pixels.count, by: 4).enumerated() {
             let (r, g, b) = (Int(pixels[start]), Int(pixels[start + 1]), Int(pixels[start + 2]))
-            if g - max(r, b) > 40 { green += 1 }
+            if max(r, g, b) - min(r, g, b) > 40 { accent.append(r << 16 | g << 8 | b) }
             if max(r, g, b) - min(r, g, b) <= 20 && abs(lumas[index] - page) > 60 { neutral += 1 }
         }
-        return (green, neutral)
+        return (accent, neutral)
     }
 
     /// The pixels of `image` as red, green, blue and alpha bytes.
@@ -2567,6 +2587,48 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     // MARK: Sending
+
+    func testDoubleTappingQueuedSendLeavesTheTurnRunningAndStopInReach() throws {
+        // This working session stays live until the person interrupts it.
+        launch("-demo", "approval-testing", "-session", "working")
+        waitFor("dock.stop")
+        let message = "Check the next export"
+        type(message, into: "dock.field")
+        waitForKeyboard()
+        let steer = waitFor("dock.steer")
+        let send = waitFor("dock.send")
+        let primary = send.frame
+        func checkAction(_ button: XCUIElement) {
+            XCTAssertFalse(button.label.isEmpty)
+            XCTAssertTrue(button.isEnabled)
+            XCTAssertGreaterThanOrEqual(button.frame.width, 44)
+            XCTAssertEqual(button.frame.width, button.frame.height, accuracy: 1)
+        }
+        shot("queue-or-steer")
+        checkAction(steer)
+        checkAction(send)
+        XCTAssertTrue(steer.isHittable)
+        XCTAssertTrue(send.isHittable)
+        XCTAssertLessThanOrEqual(steer.frame.maxX, primary.minX + 1)
+        XCTAssertEqual(steer.frame.midY, primary.midY, accuracy: 1)
+        send.doubleTap()
+        waitFor(element("dock.waiting.row", holding: message))
+        let stop = waitFor("dock.stop")
+        shot("queue-with-stop")
+        checkAction(stop)
+        XCTAssertEqual(count(of: "dock.waiting.row", holding: message), 1)
+        XCTAssertEqual(stop.frame.midX, primary.midX, accuracy: 1)
+        let image = try XCTUnwrap(stop.screenshot().image.cgImage)
+        let pixels = rgba(image)
+        let red = stride(from: 0, to: pixels.count, by: 4).filter { i in
+            Int(pixels[i]) - Int(max(pixels[i + 1], pixels[i + 2])) > 40
+        }
+        XCTAssertGreaterThan(red.count, image.width * image.height / 30)
+        // The queue changes the dock's accessibility bounds. Test the
+        // visible target by pressing it where the person just sent.
+        windowCoordinate(x: primary.midX, y: primary.midY).tap()
+        waitUntilGone(stop)
+    }
 
     func testSendingFollowsTheReplyToTheEnd() {
         openLongConversation()

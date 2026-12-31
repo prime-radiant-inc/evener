@@ -123,8 +123,8 @@ private struct BoardSearchNote: View {
 /// the Board has not loaded shows none. A past result's age is the hub's.
 /// An archived session says so in place of its age, since the hub's "now"
 /// for an archived live one says nothing.
-private enum BoardSearchAge {
-    /// When the session settled, from its Board row.
+enum BoardSearchAge {
+    /// When the session was last active, from its Board row.
     case since(Date)
     /// The hub's own words for a past result.
     case hub(String)
@@ -136,12 +136,7 @@ private enum BoardSearchAge {
         if result.archived {
             self = .archived
         } else if let boardRow {
-            // A working session shows no age on the Board either.
-            if boardRow.state != .working, let settledAt = boardRow.settledAt {
-                self = .since(settledAt)
-            } else {
-                self = .none
-            }
+            self = boardRow.activityDate.map(Self.since) ?? .none
         } else if !isLive, !result.age.isEmpty {
             self = .hub(result.age)
         } else {

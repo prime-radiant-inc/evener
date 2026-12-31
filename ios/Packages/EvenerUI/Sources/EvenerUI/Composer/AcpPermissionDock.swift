@@ -47,6 +47,7 @@ struct AcpPermissionDockActions: View {
                     .buttonStyle(.ink)
                     .accessibilityIdentifier("dock.acp.permission.option.\(option.optionId)")
                 }
+                SkipDecision { $0 === scope }
             }
             .disabled(permissions.inFlight != nil || permissions.refreshing)
             .dockDecisionSurface()

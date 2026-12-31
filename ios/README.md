@@ -3,7 +3,15 @@
 The native iOS client for an Evener hub, written in Swift and SwiftUI. It
 speaks AppWire to the hub directly. There is no web view.
 
-On the Board, tap a section count under the hub name to jump to its sessions.
+On the Board, tap **Needs you**, **Working**, **Waiting** or **Idle** to
+show just those sessions. **All** brings back every group, including pins
+and projects. A `+` means the count can grow as more sessions load.
+Search works across sessions regardless of the filter.
+
+Use **Live order** beside the hub name to put newly created sessions or
+recent activity first. The phone remembers this choice and uses it for
+**Needs you** too. Project lists have a separate order setting.
+
 The conversation title stays small in the navigation bar while you scroll
 or use Find. The session state or a delegate's parent conversation appears
 below the title. Tap a delegate's name to see its full identity. Look for
@@ -19,7 +27,8 @@ It uses the Board's description unless the conversation has moved on to
 a new step or retry. Tap a wait on agents to see who's running. Scroll back
 and routine activity disappears. Warnings stay visible.
 
-Your messages sit in trailing chat bubbles. Pull the transcript left to see
+Your messages sit on a light tint. Their text lines up with replies and
+the **Steps** disclosure. Pull the transcript left to see
 when you sent a message, when the agent replied, or when an action started.
 For earlier days, the date appears beside the time. In Find, the time moves from the start
 of the reply to the selected passage, including an excerpt below a code
@@ -70,7 +79,7 @@ while this conversation's own question or approval is up. The pill and the rest 
 dock's first row stop short of it, and it stays in reach with the keyboard
 up. When Duo uses its vertical rail, the button lives there with the
 conversation's other toolbar actions, level with Send when the two sit
-side by side. Recent sessions and **New session**
+side by side. Idle sessions and **New session**
 are the Board's own, and back to it is the system chevron or an edge
 swipe. Find hides the floating button and secondary toolbar actions while
 you search. Switching keeps each session's draft and reading
@@ -78,6 +87,13 @@ position. In a wide layout, opening a hub restores the most recently opened
 session when it is still available. Otherwise the detail column asks you to
 choose from the Board. The Board stays
 available, and unread replies are not opened or marked read automatically.
+
+Once **Needs you** finishes loading, **Skip for now** opens the next
+waiting session without answering the current question or granting or
+denying permission. You can open any visible Board row while you wait.
+Come back while the hub is open to finish your answer. The phone keeps your choice,
+note and custom text for that question, including text set aside while you
+try another option.
 
 Open a waiting question from the Board to see its formatted prompt, answer
 choices and any reason or fallback the agent provided. **Something else…**
@@ -407,7 +423,7 @@ something failed is red with the red diamond in the column: an error, a
 hook that failed (which opens to the hook's summary and exit status, as
 code), and a
 failed turn. A warning, where nothing has failed yet, placed in a turn or
-not, is a row with the amber needs-you dot in the column and its words in
+not, is a row with an amber warning triangle in the column and its words in
 amber; its line opens to the rest of what it says and what to do about it.
 Notes handed over open in the agent's face. A failed turn that Retry can
 still act on is a card on the replies' edge, as the Board shows it, with
@@ -713,10 +729,11 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | Identifier | Element |
 |---|---|
 | `board`, `board.title`, `board.settings`, `board.newSession` | The Board, its heading, and its toolbar buttons |
-| `board.section.needsYou`, `.working`, `.recent` | A section of the Board, as a container |
+| `board.section.needsYou`, `.working`, `.waiting`, `.recent` | Board sections, with `.recent` identifying Idle |
 | `board.section.<name>.header` | A section's header |
 | `board.row.<ref>` | A session's row; `first("board.row.", in:)` finds one in a section |
-| `board.jump.needsYou`, `.working`, `.recent`, `.projects`, `board.jump.menu` | Section shortcuts, grouped into a menu when space is tight or at the accessibility text sizes |
+| `board.filter.all`, `.needsYou`, `.working`, `.waiting`, `.idle`, `.empty` | Session filters with counts, and the empty result for a loaded Live group |
+| `board.liveOrder` | Sort Live sessions and the Needs you queue |
 | `board.section.projects`, `board.section.pin.<id>`, `board.project.<key>` | Projects, a pinned section, and a project's row |
 | `board.projectLaunch.<key>`, `board.project.archive`, `board.archive.bucket`, `board.archive.row.<ref>`, `board.archive.more` | Project launch and inline archive controls |
 | `board.card.<ref>`, `board.card.retry` | A failed session's Needs-you card and its Retry action; `board.deck.empty` is the line when nothing needs you |
@@ -757,6 +774,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `conversation.find` | Find in the transcript |
 | `conversation.agentIdentity`, `conversation.identity.name`, `conversation.identity.parent`, `conversation.identity.close` | Child transcript title (alias with the parent as its value) and its identity sheet |
 | `conversation.needsYou`, `conversation.needsYou.<ref>` | The floating triage button and the sessions its hold lists |
+| `conversation.deferDecision` | Leave the question or permission pending and open the next waiting session |
 | `conversation.heading`, `conversation.title`, `conversation.state` | Compact transcript header, session title and optional state |
 | `conversation.project` | Project name above the shortcuts in the Session details menu |
 | `board.rowAction.info`, `overview.info.actions`, `overview.info.action.<command>` | Session info from the Board and its command menu |

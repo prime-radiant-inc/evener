@@ -40,6 +40,27 @@ public final class QuestionStore {
     @ObservationIgnored private var sentAnswers: [String: [AskQuestion.ID: AskAnswer]] = [:]
     @ObservationIgnored private var mintedBatches = 0
 
+    /// Keep values, never a reader or a live thread. The whole question
+    /// guards against reusing a choice after its options changed.
+    struct Draft {
+        let target: MutationTarget
+        let answers: [AskQuestion: AskAnswer]
+        let active: AskQuestion?
+    }
+
+    @ObservationIgnored var savedDraft: Draft?
+
+    var draft: Draft? {
+        if let savedDraft { return savedDraft }
+        guard let thread = source.thread, let batch = batches.first(where: { !$0.sending }),
+            answers != AskQuestions.seeded([:], for: batch.questions) || activeKey[batch.id] != nil
+        else { return nil }
+        var edits: [AskQuestion: AskAnswer] = [:]
+        for question in batch.questions { edits[question] = answers[question.key] }
+        let active = batch.questions.first { $0.key == activeKey[batch.id] }
+        return Draft(target: MutationTarget(thread), answers: edits, active: active)
+    }
+
     /// `send` writes the composed reply as the person's own message and
     /// returns that message's id; the composer's `sendText` is the production
     /// one.
@@ -64,6 +85,15 @@ public final class QuestionStore {
             mintedBatches += 1
             return "ask-batch-\(mintedBatches)"
         }
+        if let savedDraft, let thread = source.thread {
+            self.savedDraft = nil
+            if savedDraft.target == MutationTarget(thread), let batch = next.first {
+                for question in batch.questions {
+                    answers[question.key] = savedDraft.answers[question]
+                    if question == savedDraft.active { activeKey[batch.id] = question.key }
+                }
+            }
+        }
         guard next != batches else { return }
         let tracked = Set(next.flatMap { $0.questions.map(\.key) })
         answers = AskQuestions.seeded(answers.filter { tracked.contains($0.key) }, for: next.flatMap(\.questions))
@@ -85,7 +115,11 @@ public final class QuestionStore {
     public func setResolution(_ resolution: AskResolution?, for key: AskQuestion.ID) {
         guard !isSending(key) else { return }
         let prior = answers[key] ?? AskAnswer()
-        answers[key] = AskAnswer(resolution: resolution, note: prior.note)
+        var answer = prior
+        if case .free(let text) = prior.resolution, resolution != nil { answer.freeDraft = text }
+        if case .free = resolution { answer.freeDraft = nil }
+        answer.resolution = resolution
+        answers[key] = answer
         guard let resolution, prior.resolution == nil,
             let batch = batches.first(where: { $0.questions.contains { $0.key == key } }),
             let index = batch.questions.firstIndex(where: { $0.key == key }),
@@ -94,6 +128,12 @@ public final class QuestionStore {
             let next = nextUnanswered(in: batch, after: index)
         else { return }
         activeKey[batch.id] = next
+    }
+
+    public func writeOwnAnswer(for key: AskQuestion.ID) {
+        guard let answer = answers[key] else { return }
+        if case .free = answer.resolution { return }
+        setResolution(answer.freeDraft.map { .free(text: $0) }, for: key)
     }
 
     public func setNote(_ note: String, for key: AskQuestion.ID) {

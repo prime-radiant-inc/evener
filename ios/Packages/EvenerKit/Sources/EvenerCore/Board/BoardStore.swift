@@ -29,9 +29,9 @@ public final class BoardStore {
     public private(set) var servesNavigation: Bool?
     /// The hub's sources and section counts.
     public private(set) var manifest: NavigationManifest?
-    /// Live split into Needs you, Working, and Idle, each in its order.
+    /// Needs you, Working, Waiting and Idle, each in Live order.
     public private(set) var bands = BoardBands()
-    /// Live's own pages, in the hub's order, for paging.
+    /// Live's own pages, presented in Live order.
     public private(set) var live = NavigationPageState<BoardRow>()
     /// The pinned sections, in the catalog's order.
     public private(set) var pinSections: [BoardPinSection] = []
@@ -45,6 +45,8 @@ public final class BoardStore {
     public private(set) var projectGroups: [BoardProjectGroup] = []
     /// Live has loaded once for this hub; never false again.
     public private(set) var loaded = false
+    /// A disk snapshot carries rows but no record of how many pages remain.
+    public var liveComplete: Bool { loaded && live.remaining == 0 }
     /// Needs you has loaded to its last page once for this hub; never false
     /// again. A request can stand there alone, so the Board is whole only
     /// once both have.
@@ -147,6 +149,7 @@ public final class BoardStore {
         self.session = session
         clock = session.clock
         self.persistence = persistence
+        liveOrder = (try? persistence.load(ProjectSessionOrder.self, forKey: "board.liveSessionOrder")) ?? .created
         projectOrder = (try? persistence.load(ProjectSessionOrder.self, forKey: "board.projectSessionOrder")) ?? .created
         snapshotKey = Self.snapshotKey(for: session.hub.id)
         journal = NavigationActionJournal(hubID: session.hub.id, persistence: persistence)
@@ -404,6 +407,15 @@ public final class BoardStore {
 
     private func projectSource(_ key: String) -> NavigationCatalog {
         projectSources[key] ?? visibleCatalog
+    }
+
+    public private(set) var liveOrder: ProjectSessionOrder
+
+    public func selectLiveOrder(_ next: ProjectSessionOrder) {
+        guard next != liveOrder else { return }
+        liveOrder = next
+        try? persistence.save(next, forKey: "board.liveSessionOrder")
+        derive()
     }
 
     public var supportsProjectOrder: Bool { session.features.navigationProjectSort }
@@ -1003,9 +1015,10 @@ public final class BoardStore {
             sinceRead: activity.sinceFreshRead ?? .zero
         )
         if manifest != nextManifest { manifest = nextManifest }
-        let nextBands = classifier.bands(live: liveSummaries.rows, needsYou: needsYouSummaries.rows)
+        let nextBands = classifier.bands(live: liveSummaries.rows, needsYou: needsYouSummaries.rows, order: liveOrder)
         if bands != nextBands { bands = nextBands }
-        let nextLive = liveSummaries.mapRows(classifier.row)
+        var nextLive = liveSummaries.mapRows(classifier.row)
+        nextLive.rows = liveOrder.sorted(nextLive.rows)
         if live != nextLive { live = nextLive }
         return classifier
     }
@@ -1106,7 +1119,7 @@ public final class BoardStore {
         return (page, sources)
     }
 
-    /// While a read has failed on a ready connection, rebind after a backoff
+    /// While a read has failed on a ready connection, retry after a backoff
     /// that grows with each attempt: an idle fleet sends no invalidations,
     /// so nothing else would retry it. The retry waits while another read is
     /// out, and a clean Board starts the count over.
@@ -1127,6 +1140,12 @@ public final class BoardStore {
             do { try await clock.sleep(for: delay) } catch { return }
             guard let self else { return }
             self.retry = nil
+            if let live = self.readers?.live, live.state.failed, live.state.loaded {
+                // Only this reader knows how far the failed page reached.
+                self.retries += 1
+                await live.refresh()
+                return
+            }
             let count = self.retries + 1
             if self.failed { self.bind() } else { self.retryProjectReads() }
             self.retries = count
@@ -1173,10 +1192,16 @@ public struct BoardProjectGroup: Identifiable, Hashable, Sendable {
     /// The current and recent sessions, each once.
     public var sessions: [BoardRow] {
         var seen: Set<String> = []
-        let stamped = (current.rows + recent.rows).filter { seen.insert($0.ref).inserted }.map { row in
+        return order.sorted((current.rows + recent.rows).filter { seen.insert($0.ref).inserted })
+    }
+}
+
+extension ProjectSessionOrder {
+    func sorted(_ rows: [BoardRow]) -> [BoardRow] {
+        let stamped = rows.map { row in
             let updated = row.updatedAt
             let created = row.createdAt ?? updated ?? .distantPast
-            return (row: row, created: created, stamp: order == .lastActivity ? updated ?? created : created)
+            return (row: row, created: created, stamp: self == .lastActivity ? updated ?? created : created)
         }
         return stamped.sorted { lhs, rhs in
             if lhs.stamp != rhs.stamp { return lhs.stamp > rhs.stamp }

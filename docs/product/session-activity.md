@@ -16,7 +16,8 @@ delivered message and note. When the delivery includes surrounding output,
 the notice highlights the matched bytes within it. Watch details show the
 configured rule.
 
-On iPhone, the Board's pending sandbox approval summary opens the owning
+On iPhone, the Board's pending sandbox approval summary previews the target
+when available and opens the owning
 conversation at its live approval. The live transcript groups the operation,
 its target and scope, and both decision buttons together. If the card exceeds
 the transcript viewport, the jump starts at the operation and the reader
@@ -440,6 +441,10 @@ On iPhone, Live and Needs You can arrive separately. When a Needs You row
 identifies a pending approval, its tool and target travel together into the
 Board card and alert for that session. A newer Live row that has resolved
 the approval, or a different session at the same ref, takes precedence.
+The [iPhone Board](attention-navigation.md#waiting-on-the-iphone-board)
+applies the reader's Live order after reconciliation. A blue ring marks
+work and a blue dot marks a request for the reader. Warnings use an amber
+triangle and failures a red diamond, including in the transcript.
 
 Working Live rows and their open title cards share the [session pulse
 meter](pulse-meter.md) sample for each ref. The [rail activity

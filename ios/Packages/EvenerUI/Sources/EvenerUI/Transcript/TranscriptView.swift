@@ -798,6 +798,23 @@ private struct TranscriptList: View {
         return shownPassage?.anchor
     }
 
+    /// Work, turn boundaries and subsequent paragraphs don't repeat the byline.
+    private func exchangeOpeners(in blocks: [TranscriptBlock]) -> Set<String> {
+        var openers = Set<String>()
+        var awaitingReply = false
+        for block in blocks {
+            switch block.content {
+            case .row(let row, _):
+                if case .user = row.content { awaitingReply = true }
+            case .prose where awaitingReply:
+                openers.insert(block.id)
+                awaitingReply = false
+            default: break
+            }
+        }
+        return openers
+    }
+
     var body: some View {
         let find = presentation.find
         let words = find?.query.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -872,6 +889,7 @@ private struct TranscriptList: View {
                     .id(TranscriptPage.questionID)
             }
         }
+        .environment(\.transcriptOpeners, exchangeOpeners(in: blocks))
         .multilineTextAlignment(.leading)
         .scrollTargetLayout()
         // A passage apart from its block goes back into it to be measured
@@ -939,6 +957,7 @@ private struct TranscriptList: View {
                   let parts = match.surroundingText(in: block.searchText) {
             let before = String(parts.before) + (useExactAnchor ? match.before : "")
             let after = (useExactAnchor ? match.after : "") + String(parts.after)
+            TranscriptByline(block: block)
             if !before.isEmpty {
                 fragment(before, style: splitStyle, words: words).id(block.id)
             }
@@ -1010,7 +1029,7 @@ private struct TranscriptList: View {
             let rendered = MarkdownLinks.inline(message.text, tracksSource: true)
             guard match.inlineRange(in: rendered, markdownSource: message.text) != nil else { return nil }
             return TranscriptBlockView(block: block, isFound: true, findWords: words,
-                                       keptMatch: presentation.find == nil ? match : nil,
+                                       keptMatch: match,
                                        scope: scope, shelf: shelf, openImage: openImage)
         default: return nil
         }

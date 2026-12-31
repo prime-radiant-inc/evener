@@ -23,7 +23,6 @@ struct BoardSection<Rows: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        // Which of the two a section is never changes while it shows.
         Group {
             if isLong {
                 LazyVStack(alignment: .leading, spacing: 0) { headed }
@@ -53,6 +52,7 @@ struct BoardRowList: View {
     let hub: HubScope
     let rows: [BoardRow]
     var isNested = false
+    var band: BoardBand?
 
     @Environment(AppModel.self) private var app
 
@@ -61,49 +61,36 @@ struct BoardRowList: View {
         let last = rows.last?.id
         ForEach(rows) { row in
             BoardSessionRow(
-                hub: hub, row: row, isSelected: row.ref == selected, isNested: isNested, isLast: row.id == last)
+                hub: hub, row: row, isSelected: row.ref == selected, isNested: isNested,
+                isLast: row.id == last, band: band)
         }
     }
 }
 
-/// Working or Waiting: one live band of sessions in the hub's order, the ones
-/// that may be stuck or finished last first.
+/// One live band in the hub's order. The filter strip carries the count.
 struct BoardBandSection: View {
     let hub: HubScope
-    let destination: BoardDestination
+    let band: BoardBand
     let rows: [BoardRow]
+    @Environment(\.dynamicTypeSize) private var typeSize
 
-    var body: some View {
-        if !rows.isEmpty {
-            // The jump strip carries the count.
-            BoardSection(
-                name: destination.rawValue, title: destination.title,
-                isLong: false, order: rows.map(\.id)
-            ) {
-                BoardRowList(hub: hub, rows: rows)
-            }
-            .padding(.top, BoardMetrics.sectionGap)
-        }
+    // Tall rows can shift on Back when the lazy stack revises its height.
+    // Measure a complete page, but keep multi-page lists lazy from the start.
+    private var needsLazyRows: Bool {
+        guard band == .idle else { return false }
+        let live = hub.board.live
+        return !typeSize.isAccessibilitySize || live.rows.count + live.remaining > NavigationResourceKey.sectionLimit
     }
-}
-
-/// Recent: the sessions at rest, the one that finished last first. The next
-/// page of the hub's list is read as the end of this one comes into view.
-struct BoardRecentSection: View {
-    let hub: HubScope
 
     var body: some View {
-        let board = hub.board
-        let rows = board.bands.idle
         if !rows.isEmpty {
-            BoardSection(name: "recent", title: "Recent", order: rows.map(\.id)) {
-                BoardRowList(hub: hub, rows: rows)
+            BoardSection(
+                name: band == .idle ? "recent" : band.filterName, title: band.title,
+                isLong: needsLazyRows, order: rows.map(\.id)
+            ) {
+                BoardRowList(hub: hub, rows: rows, band: band)
             }
             .padding(.top, BoardMetrics.sectionGap)
-        }
-        if board.live.remaining > 0 {
-            // The next page can hold the first recent session.
-            BoardPageEnd(progress: board.live.rows.count) { await board.loadMoreLive() }
         }
     }
 }

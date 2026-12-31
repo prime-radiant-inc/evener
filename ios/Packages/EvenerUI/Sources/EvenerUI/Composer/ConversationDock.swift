@@ -226,6 +226,32 @@ struct ConversationDock: View {
     @State private var firstRowHeight: CGFloat = 0
 }
 
+/// Leaving a decision open only changes the reader. Bind the button to the
+/// destination on screen so a reorder cannot redirect a press in progress.
+struct SkipDecision: View {
+    let belongsTo: (SessionScope) -> Bool
+
+    @Environment(AppModel.self) private var app: AppModel?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        if let app, let scope = app.visibleSessionScope, belongsTo(scope), scope.presentation.find == nil,
+            let destination = app.hub?.deck.next(from: scope) {
+            Button {
+                app.deferDecision(from: scope, to: destination)
+            } label: {
+                Text("Skip for now", comment: "Move to the next waiting session without answering this one.")
+                    .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil)
+            }
+            .buttonStyle(.quiet)
+            .accessibilityHint(Text("Leave this decision open and switch to another waiting session.",
+                                    comment: "What skipping a pending decision does."))
+            .accessibilityIdentifier("conversation.deferDecision")
+            .id(destination)
+        }
+    }
+}
+
 /// Only these values change what the button's menu shows. A Board pulse or
 /// streamed word can update the underlying models while a finger is selecting
 /// a native menu row.
@@ -236,9 +262,10 @@ struct NeedsYouEntries: Equatable, Sendable {
         let subtitle: Text?
     }
 
+    let scope: SessionScope
+
     /// Every session that needs the person, beyond the conversation on
-    /// screen, in the Board's order: failed first, then questions and
-    /// approvals, then warnings. The session selected beneath a pushed
+    /// screen, in Live order. The session selected beneath a pushed
     /// conversation is among them, so a link away never strands the person
     /// from the session that needs them.
     let needing: [Destination]
@@ -250,7 +277,12 @@ struct NeedsYouEntries: Equatable, Sendable {
     /// the deck owns; both placements share it.
     let next: String?
 
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.scope === rhs.scope && lhs.needing == rhs.needing && lhs.next == rhs.next
+    }
+
     @MainActor init(hub: HubScope, scope: SessionScope) {
+        self.scope = scope
         let cards = hub.deck.cards
         needing = cards.lazy.filter { $0.ref != scope.ref }
             .map { Destination(id: $0.ref, title: $0.row.titleText, subtitle: $0.row.state.word) }
@@ -263,9 +295,9 @@ struct NeedsYouEntries: Equatable, Sendable {
     /// the person. Placement decides the rest: the dock floats it where no
     /// rail is, the chrome's toolbar item holds it where one is.
     @MainActor static func offered(hub: HubScope?, scope: SessionScope) -> NeedsYouEntries? {
-        guard !scope.awaitsQuestionOrApproval, scope.presentation.find == nil, let hub else { return nil }
+        guard !scope.awaitsDecision, scope.presentation.find == nil, let hub else { return nil }
         let entries = NeedsYouEntries(hub: hub, scope: scope)
-        return entries.needing.isEmpty ? nil : entries
+        return entries.next == nil ? nil : entries
     }
 }
 
@@ -294,7 +326,7 @@ struct NeedsYouButton: View, Equatable {
     private var menu: some View {
         Menu {
             ForEach(entries.needing) { entry in
-                Button { app.router.openOrPop(to: entry.id) } label: {
+                Button { app.openWaitingSession(from: entries.scope, to: entry.id) } label: {
                     entry.title
                     entry.subtitle
                 }
@@ -316,7 +348,7 @@ struct NeedsYouButton: View, Equatable {
                 Label("Needs you", systemImage: "arrow.right.circle")
             }
         } primaryAction: {
-            app.router.openOrPop(to: next)
+            app.openWaitingSession(from: entries.scope, to: next)
         }
         .menuOrder(.fixed)
         .accessibilityIdentifier("conversation.needsYou")

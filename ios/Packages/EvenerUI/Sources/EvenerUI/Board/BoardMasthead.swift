@@ -13,6 +13,15 @@ struct BoardMasthead: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        HStack(spacing: Space.s) {
+            title
+            Spacer(minLength: 0)
+            liveOrder
+        }
+        .padding(.horizontal, Metrics.pageMargin)
+    }
+
+    private var title: some View {
         Menu {
             BoardHubMenu(hub: hub)
         } label: {
@@ -32,11 +41,30 @@ struct BoardMasthead: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, Metrics.pageMargin)
         .accessibilityLabel(Text(verbatim: name))
         .accessibilityHint(Text("Shows the hub menu", comment: "Accessibility hint of the Board's title, which opens the hub menu."))
         .accessibilityAddTraits(.isHeader)
         .accessibilityIdentifier("board.title")
+    }
+
+    private var liveOrder: some View {
+        let board = hub.board
+        let newest = Text("Newest created", comment: "Order live sessions by when each was created, newest first.")
+        let recent = Text("Recent activity", comment: "Order live sessions by the most recent activity first.")
+        return Menu {
+            Picker("Live order", selection: Binding(get: { board.liveOrder }, set: board.selectLiveOrder)) {
+                newest.tag(ProjectSessionOrder.created)
+                recent.tag(ProjectSessionOrder.lastActivity)
+            }
+        } label: {
+            Label("Live order", systemImage: "arrow.up.arrow.down")
+                .labelStyle(.iconOnly)
+                .frame(minWidth: Metrics.minimumTarget, minHeight: Metrics.minimumTarget)
+                .contentShape(Rectangle())
+        }
+        .menuOrder(.fixed)
+        .accessibilityValue(board.liveOrder == .created ? newest : recent)
+        .accessibilityIdentifier("board.liveOrder")
     }
 }
 

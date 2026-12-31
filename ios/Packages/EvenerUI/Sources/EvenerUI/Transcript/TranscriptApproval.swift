@@ -18,6 +18,7 @@ struct TranscriptApproval: View {
                 waiting: pending.count - 1,
                 busy: approvals.inFlight != nil || approvals.refreshing,
                 unconfirmed: approvals.unconfirmed,
+                skip: SkipDecision { $0.approvals === approvals },
                 decide: { approve in decide(request, approve: approve) }
             )
             .onGeometryChange(for: CardSight.self) { proxy in
@@ -48,6 +49,7 @@ private struct ApprovalCard: View {
     let waiting: Int
     let busy: Bool
     let unconfirmed: Bool
+    let skip: SkipDecision
     let decide: (Bool) -> Void
 
     var body: some View {
@@ -65,7 +67,7 @@ private struct ApprovalCard: View {
             ApprovalDetail(words: words)
                 .accessibilityIdentifier("transcript.approval.details")
             status
-            ApprovalButtons(words: words, busy: busy, decide: decide)
+            ApprovalButtons(words: words, busy: busy, skip: skip, decide: decide)
         }
         .padding(16)
         .dockCardSurface()
@@ -132,6 +134,7 @@ private struct ApprovalDetail: View {
 private struct ApprovalButtons: View {
     let words: ApprovalWords
     let busy: Bool
+    let skip: SkipDecision
     let decide: (Bool) -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -145,6 +148,7 @@ private struct ApprovalButtons: View {
             } else {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) {
+                        skip
                         Spacer(minLength: 0)
                         deny
                         allow
@@ -160,6 +164,7 @@ private struct ApprovalButtons: View {
         VStack(alignment: .trailing, spacing: 10) {
             allow
             deny
+            skip
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
     }

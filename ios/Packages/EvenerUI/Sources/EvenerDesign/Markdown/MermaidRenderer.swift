@@ -267,22 +267,22 @@ private final class Session: NSObject, WKNavigationDelegate {
             "lineColor": hex(Theme.inkSecondary),
             // Pie slices and their legend need colors that tell apart.
             "pie1": hex(Theme.accent),
-            "pie2": hex(Signal.working.mark),
-            "pie3": hex(Signal.needsYou.mark),
+            "pie2": hex(Signal.success.mark),
+            "pie3": hex(Signal.warning.mark),
             "pie4": hex(Signal.failed.mark),
             "pie5": hex(Theme.inkSecondary),
-            "pie6": hex(Theme.accentInk),
+            "pie6": hex(Theme.inkTertiary),
             // Labels are dark on every slice: on the light page the slices are
             // washed to 70%, and on the dark page they are full strength.
             "pieOpacity": isDark ? "1" : "0.7",
             // Mermaid's pie uses twelve slots; the second six are paler
             // versions of the first, so dark labels stay legible on them.
             "pie7": hex(Theme.accent, paler: true),
-            "pie8": hex(Signal.working.mark, paler: true),
-            "pie9": hex(Signal.needsYou.mark, paler: true),
+            "pie8": hex(Signal.success.mark, paler: true),
+            "pie9": hex(Signal.warning.mark, paler: true),
             "pie10": hex(Signal.failed.mark, paler: true),
             "pie11": hex(Theme.inkSecondary, paler: true),
-            "pie12": hex(Theme.accentInk, paler: true),
+            "pie12": hex(Theme.inkTertiary, paler: true),
             "pieSectionTextColor": hex(isDark ? Theme.onInk : Theme.ink),
             "edgeLabelBackground": hex(Theme.inset),
             "fontFamily": "-apple-system, system-ui, sans-serif",

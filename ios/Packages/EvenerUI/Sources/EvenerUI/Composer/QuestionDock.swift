@@ -49,7 +49,19 @@ struct QuestionDock: View {
                 )
                 // Each question has its own field and focus.
                 .id(active.key)
-                if !typing { actions }
+                if !typing {
+                    let skip = SkipDecision { $0 === scope }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: Space.s) {
+                            skip
+                            actions
+                        }
+                        VStack(alignment: .trailing, spacing: Space.s) {
+                            actions
+                            skip
+                        }
+                    }
+                }
             }
             .onChange(of: batch.id) { sendFailed = false }
             .disabled(batch.sending)
@@ -80,9 +92,7 @@ struct QuestionDock: View {
             }
         case .write:
             writingFor = question.key
-            if case .option? = store.answers[question.key]?.resolution {
-                store.setResolution(nil, for: question.key)
-            }
+            store.writeOwnAnswer(for: question.key)
         case .written(let text):
             let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             store.setResolution(blank ? nil : .free(text: text), for: question.key)
@@ -270,6 +280,7 @@ private struct QuestionFields: View {
     private func prompt(lines: Int) -> some View {
         Text(MarkdownLinks.inline(question.question.components(separatedBy: "\n\n")[0]))
             .textStyle(.prose)
+            .fontWeight(.semibold)
             .foregroundStyle(Theme.ink)
             .lineLimit(lines)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -325,6 +336,7 @@ struct QuestionProse: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             MarkdownView(content, compactHeadings: true)
+                .fontWeight(.semibold)
                 .task(id: question) { await content.update(question, isStreaming: false).value }
             if let why, !why.isEmpty {
                 SessionMarkdownText(why, style: .supporting)
@@ -412,7 +424,7 @@ private struct QuestionOptionButton: View {
                 }
             }
         }
-        .buttonStyle(.option)
+        .buttonStyle(OptionButtonStyle(selected: selected))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

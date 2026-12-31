@@ -2,9 +2,9 @@ import EvenerDesign
 import SwiftUI
 
 /// The app's mark: two level bars, an equals sign, with the upper bar giving
-/// up its trailing end to an amber dot.
+/// up its trailing end to a blue dot.
 ///
-/// The amber dot is the "needs you" signal, and on the first screen it means
+/// The blue dot is the "needs you" signal, and on the first screen it means
 /// just that: nothing can happen until the person pairs a hub.
 struct EvenerMark: View {
     // The mark stands over a large title and grows with it.

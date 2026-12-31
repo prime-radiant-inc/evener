@@ -85,7 +85,7 @@ struct ModelCatalogPicker<Header: View>: View {
                         }
                         ForEach(Array(model.warnings.enumerated()), id: \.offset) { _, warning in
                             Label { Text(verbatim: warning) } icon: { Image(systemName: "exclamationmark.triangle") }
-                                .textStyle(.caption).foregroundStyle(Signal.needsYou.ink)
+                                .textStyle(.caption).foregroundStyle(Signal.warning.ink)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

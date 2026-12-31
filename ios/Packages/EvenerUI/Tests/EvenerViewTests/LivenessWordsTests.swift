@@ -42,7 +42,7 @@ private func bitmapBytes(of image: UIImage, blank: Bool = false) -> Data {
         #expect(LivenessWords(board: board, live: retry) == nil)
         #expect(LivenessWords(board: row(.quiet(silence: .seconds(30))), live: retry) == nil)
         let stuck = row(.stuck(silence: .seconds(720)))
-        #expect((LivenessWords(board: stuck, live: retry) ?? LivenessWords(retry)).signal == .needsYou)
+        #expect((LivenessWords(board: stuck, live: retry) ?? LivenessWords(retry)).signal == .warning)
         for reason in [BoardReason.jobIntent("Counting"), .jobCommand("wc")] {
             #expect(LivenessWords(board: row(reason), live: retry) == nil)
             #expect(LivenessWords(board: row(reason), live: .working) != nil)
@@ -66,7 +66,7 @@ private func bitmapBytes(of image: UIImage, blank: Bool = false) -> Data {
             let live = facts.liveness(at: thread.lastFrameAt.addingTimeInterval(elapsed))
             let words = LivenessWords(board: stuck, live: live) ?? LivenessWords(live)
             let uninterrupted = LivenessWords(facts.liveness(at: thread.lastFrameAt.addingTimeInterval(longest)))
-            #expect(words.signal == .needsYou)
+            #expect(words.signal == .warning)
             #expect(try rendered(words.line) == rendered(uninterrupted.line))
             #expect(try rendered(words.spoken) == rendered(uninterrupted.spoken))
         }
@@ -101,12 +101,12 @@ private func bitmapBytes(of image: UIImage, blank: Bool = false) -> Data {
         let quiet = facts.liveness(at: thread.lastFrameAt.addingTimeInterval(360))
         #expect(LivenessWords(board: board, live: quiet) == nil)
         let stuck = row(.stuck(silence: .seconds(610)))
-        #expect(LivenessWords(board: stuck, live: quiet)?.signal == .needsYou)
+        #expect(LivenessWords(board: stuck, live: quiet)?.signal == .warning)
         let live = facts.liveness(at: thread.lastFrameAt.addingTimeInterval(660))
         for cached in [board, row(.intent("call-a")), stuck] {
             let selected = LivenessWords(board: cached, live: live)
             #expect(selected == nil)
-            #expect((selected ?? LivenessWords(live)).signal == .needsYou)
+            #expect((selected ?? LivenessWords(live)).signal == .warning)
         }
     }
 

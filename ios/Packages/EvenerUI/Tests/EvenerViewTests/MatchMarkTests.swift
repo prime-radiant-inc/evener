@@ -77,14 +77,14 @@ struct MatchMarkTests {
         #expect(painted.runs.allSatisfy { $0.inlinePresentationIntent == nil })
     }
 
-    /// The words a sent message marks, each in the reversed colours.
+    /// A sent message marks words against the same light tint as its links.
     private func markedWords(_ source: String, finding words: String, keptMatch: TranscriptMatch? = nil) -> [String] {
         let text = SessionMarkdownText.marked(source, findWords: words, keptMatch: keptMatch)
         var words: [String] = []
         for run in text.runs {
             guard let ground: Color = run.swiftUI.backgroundColor else { continue }
-            #expect(ground == Theme.onFill)
-            #expect(run.swiftUI.foregroundColor == Theme.accentFill)
+            #expect(ground == (keptMatch == nil ? Theme.selection : Theme.accent))
+            #expect(run.swiftUI.foregroundColor == (keptMatch == nil ? Theme.ink : Theme.onAccent))
             words.append(String(text[run.range].characters))
         }
         return words
@@ -92,6 +92,18 @@ struct MatchMarkTests {
 
     @Test func aSentMessageMarksEveryMatchFindCounts() {
         #expect(markedWords("ledger first, Ledger second", finding: "ledger") == ["ledger", "Ledger"])
+    }
+
+    @Test func aSentMessageDistinguishesTheCurrentFindMatchFromTheOthers() throws {
+        let source = "ledger first, Ledger second"
+        let matches = TranscriptMatch.occurrences(of: "ledger", in: source, block: "message")
+        let selected = try #require(matches.last)
+        let text = SessionMarkdownText.marked(source, findWords: "ledger", keptMatch: selected)
+        let first = try #require(text.range(of: "ledger"))
+        let current = try #require(text.range(of: "Ledger"))
+        #expect(text[first].swiftUI.backgroundColor == Theme.selection)
+        #expect(text[current].swiftUI.backgroundColor == Theme.accent)
+        #expect(text[current].swiftUI.foregroundColor == Theme.onAccent)
     }
 
     /// Find has closed, or a search on the Board led here: there are no words,
@@ -172,13 +184,20 @@ struct MatchMarkTests {
         #expect(text[range].runs.allSatisfy { $0.link == link })
     }
 
-    @Test func aSentMessagesReversedMarkInsideALinkKeepsItsInk() throws {
+    @Test func aSentCodeLinkKeepsItsDestinationAndUsesTheMarksInkOnlyOnTheMatch() throws {
         let link = try #require(URL(string: "https://example.com/ledger"))
-        let (text, range) = try styledParagraph(
-            marking: { $0.marking($1, ground: Theme.onFill, ink: Theme.accentFill) },
-            apply: { $0.link = link })
-        #expect(text[range].runs.allSatisfy { $0.swiftUI.foregroundColor == Theme.accentFill })
-        #expect(text[range].runs.allSatisfy { $0.link == link })
+        let source = "Use `git` on [`ledger.go`](\(link.absoluteString))"
+        let text = SessionMarkdownText.marked(source, findWords: "ledger")
+        let command = try #require(text.range(of: "git"))
+        #expect(text[command].inlinePresentationIntent?.contains(.code) == true)
+        let file = try #require(text.range(of: "ledger.go"))
+        #expect(text[file].link == link)
+        let match = try #require(text.range(of: "ledger"))
+        #expect(text[match].swiftUI.backgroundColor == Theme.selection)
+        #expect(text[match].swiftUI.foregroundColor == Theme.ink)
+        let rest = try #require(text.range(of: ".go"))
+        #expect(text[rest].swiftUI.backgroundColor == nil)
+        #expect(text[rest].swiftUI.foregroundColor == nil)
     }
 
     @Test func onlyTheCurrentReplyAndSessionTakeInferredFileLinks() async throws {

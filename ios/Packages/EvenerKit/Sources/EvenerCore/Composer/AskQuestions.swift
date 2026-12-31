@@ -86,6 +86,9 @@ public enum AskResolution: Hashable, Sendable, Codable {
 public struct AskAnswer: Hashable, Sendable, Codable {
     public var resolution: AskResolution?
     public var note: String
+    /// An option can cover a custom answer. Only the active answer leaves memory.
+    var freeDraft: String?
+    private enum CodingKeys: CodingKey { case resolution, note }
 
     public init(resolution: AskResolution? = nil, note: String = "") {
         self.resolution = resolution

@@ -5,15 +5,6 @@ import EvenerMarkdown
 import SwiftUI
 import UIKit
 
-// What the person wrote: an indigo bubble once the thread
-// has recorded it, and an outlined one while it still waits to get there.
-
-private enum BubbleMetrics {
-    /// The least room a bubble leaves on its leading side, so a short message
-    /// still reads as the person's bubble at the trailing edge.
-    static let leadingRoom: CGFloat = 44
-}
-
 private extension SessionActor {
     var assigningAgent: String? { kind == "agent" ? agentRef : nil }
 
@@ -64,21 +55,19 @@ struct PersonBubble: View, Equatable {
     }
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 4) {
-            SessionMarkdownText(message.text, style: .message, findWords: findWords, keptMatch: keptMatch, linkInk: Theme.onFill)
+        VStack(alignment: .leading, spacing: Space.xs) {
+            SessionMarkdownText(message.text, style: .message, findWords: findWords, keptMatch: keptMatch)
                 // Touch and hold belongs to the menu, whose Select text…
                 // opens a sheet to pick a range in.
                 .markdownSelectionDisabled()
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(Text(voiceOverLabel), isEnabled: message.actor?.managerSessionRef == nil)
+                .accessibilityIdentifier("transcript.row.user")
                 .deliveredMessageBubble()
-                .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
+                .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
                 .messageMenu(text: message.text, fork: forkAction)
             message.actor?.assignmentCaption.accessibilityHidden(true)
         }
-        .padding(.leading, BubbleMetrics.leadingRoom)
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text(voiceOverLabel), isEnabled: message.actor?.managerSessionRef == nil)
-        .accessibilityIdentifier("transcript.row.user")
         .alert("Couldn’t fork this message", isPresented: Binding(
             get: { forkError != nil }, set: { if !$0 { forkError = nil } })
         ) { Button("OK") {} } message: { Text(verbatim: forkError ?? "") }
@@ -118,10 +107,10 @@ struct PendingBubble: View, Equatable {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.block, style: .continuous)
         // Read here, in the body, so that a change draws this equatable view again.
         let canDiscard = isLocal && composer.actions(for: pending).contains(.remove)
-        VStack(alignment: .trailing, spacing: 4) {
+        VStack(alignment: .leading, spacing: Space.xs) {
             if let ref = pending.managerRef { ManagerSenderLink(ref: ref) }
             VStack(alignment: .leading, spacing: 5) {
                 if !pending.text.isEmpty {
@@ -131,9 +120,13 @@ struct PendingBubble: View, Equatable {
                 }
                 PendingAttachmentLabels(items: pending.attachmentItems, count: pending.attachmentCount, model: model)
             }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .overlay { shape.strokeBorder(Theme.edge, style: StrokeStyle(lineWidth: 1, dash: [4, 3])) }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, Space.s)
+                .overlay {
+                    shape.strokeBorder(Theme.edge, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                        .padding(.horizontal, -Space.s)
+                        .accessibilityHidden(true)
+                }
                 .contentShape(.contextMenuPreview, shape)
                 .contextMenu {
                     if canDiscard {
@@ -156,8 +149,6 @@ struct PendingBubble: View, Equatable {
             .textStyle(.caption)
             .foregroundStyle(Theme.inkTertiary)
         }
-        .padding(.leading, BubbleMetrics.leadingRoom)
-        .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: pending.managerRef == nil ? .combine : .contain)
         .accessibilityIdentifier("transcript.pending")
         .alert("Couldn't save that on this iPhone", isPresented: $notDiscarded) { Button("OK") {} }
@@ -246,14 +237,6 @@ struct NoteLine: View {
 }
 
 extension View {
-    /// The fill identifies a message the thread has recorded as delivered.
-    func deliveredMessageBubble() -> some View {
-        foregroundStyle(Theme.onFill)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(Theme.accentFill, in: RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
-    }
-
     /// Copy and Share for a message, on touch and hold. Select text… shows
     /// the words as the row draws them: `text` read as inline Markdown, or
     /// `text` itself when the row draws it verbatim.

@@ -134,20 +134,20 @@ struct LargestTextRowTests {
     private static let countLine: CGFloat = 370
 
     @Test func aCountLineThatWrapsStartsItsSecondLineWithTheFailedCount() throws {
-        // Two digits each, so the two counts do not fit one line.
-        let tally = ActionTally(count: 24, failed: 20, isRunning: false)
+        // Three digits each, so the two counts do not fit one line.
+        let tally = ActionTally(count: 240, failed: 200, isRunning: false)
         let line = try image(ActionGroupLine(tally: tally, isOpen: false, toggle: {}), width: Self.countLine)
-        // The bare number of failures, in the failed ink, on a row alone.
+        // The bare number of failures at the conversation's reading edge.
         let number = try image(
-            RowSlot { Text(verbatim: String(tally.failed)).textStyle(.row).foregroundStyle(Signal.failed.ink) },
+            Text(verbatim: String(tally.failed)).textStyle(.row).foregroundStyle(Signal.failed.ink),
             width: Self.countLine)
         let inset = Int(Metrics.rowLineInset)
-        let lineHeight = number.height - 2 * inset
-        try #require(line.height >= number.height + lineHeight)
+        let lineHeight = number.height
+        try #require(line.height >= 2 * (inset + lineHeight))
         // It starts the count line's second line.
         let width = try #require(inkedColumns(number).last) + 1
         let start = try alpha(line, CGRect(x: 0, y: inset + lineHeight, width: width, height: lineHeight))
-        #expect(try start == alpha(number, CGRect(x: 0, y: inset, width: width, height: lineHeight)))
+        #expect(try start == alpha(number, CGRect(x: 0, y: 0, width: width, height: lineHeight)))
     }
 
     @Test func aCountLineThatFitsKeepsItsDot() throws {
@@ -155,13 +155,14 @@ struct LargestTextRowTests {
         let wide: CGFloat = 2000
         let line = ActionGroupLine(tally: tally, isOpen: false, toggle: {})
         let count = ActionGroupLine.count(tally)
-        #expect(height(line, width: wide) == height(RowSlot { count.textStyle(.row) }, width: wide))
+        #expect(height(line, width: wide) == height(count.textStyle(.row), width: wide) + 2 * Metrics.rowLineInset)
         let failed = try #require(ActionGroupLine.failed(tally))
-        /// The count line's row and its failed mark around `words`.
+        /// The count starts at the reading edge, with its failed mark at the far end.
         func row(_ words: some View) -> some View {
-            ZStack(alignment: .topLeading) {
+            HStack(alignment: .top, spacing: 0) {
+                words.padding(.vertical, Metrics.rowLineInset)
+                Spacer(minLength: 0)
                 RowSlotMark(signal: .failed, identifier: "mark")
-                RowSlot { words }
             }
         }
         let drawn = try rendered(line, width: wide)

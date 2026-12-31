@@ -93,20 +93,15 @@ struct NewSessionSheet: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button {
+                    InkIconButton("Start", systemImage: "paperplane.fill") {
                         start()
-                    } label: {
-                        Label {
-                            Text("Start", comment: "Button that starts a new session.")
-                        } icon: {
-                            Image(systemName: "arrow.up")
-                        }
                     }
                     .disabled(launch.startBlockReason != nil)
                     .keyboardShortcut(.return, modifiers: .command)
                     .accessibilityHint(startHint ?? Text(verbatim: ""))
                     .accessibilityIdentifier("newSession.start")
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
         }
         .accessibilityIdentifier("sheet.newSession")
@@ -484,7 +479,7 @@ private struct SetupSection: View {
         } footer: {
             SetupFooter(launch: launch)
         }
-        // A row's glyph is never the accent: indigo is for what acts.
+        // A row's glyph is never the accent: blue is for what acts.
         .listItemTint(Theme.inkTertiary)
     }
 }

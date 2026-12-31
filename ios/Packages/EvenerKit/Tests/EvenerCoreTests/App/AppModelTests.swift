@@ -669,7 +669,7 @@ struct AppModelTests {
     @Test func retryingAFailedCardStartsWorkAndClearsIt() async throws {
         let (_, hub) = try await AppHarness.exploring()
         let card = try #require(hub.deck.cards.first { $0.row.state == .failed })
-        #expect(hub.deck.cards.first?.ref == card.ref)
+        #expect(hub.deck.cards.last?.ref == card.ref)
 
         try await settled("the card becomes answerable") { card.isAnswerable }
         #expect(card.retry())

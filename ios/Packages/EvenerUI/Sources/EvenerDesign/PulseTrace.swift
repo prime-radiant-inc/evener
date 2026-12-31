@@ -5,7 +5,7 @@ import SwiftUI
 ///
 /// Each level runs from 0 (nothing happened) to 1 (as busy as the scale
 /// goes); `PulseLevels` in EvenerCore turns the hub's activity counts into
-/// them. A level of 0 draws a quiet dot of ink, anything above it a green
+/// them. A level of 0 draws a quiet dot of ink, anything above it a blue
 /// tick that grows with the level, and older ticks fade so the eye lands on
 /// now. A working agent that has gone quiet is a flat row of dots.
 ///
@@ -56,7 +56,7 @@ private struct PulseTicks: View {
     var tick: CGFloat
     var pitch: CGFloat
 
-    // A tick is fully green by this level, so the faintest activity already
+    // A tick is fully blue by this level, so the faintest activity already
     // reads as activity.
     private static let fullColorLevel = 0.06
     private static let oldestOpacity = 0.45

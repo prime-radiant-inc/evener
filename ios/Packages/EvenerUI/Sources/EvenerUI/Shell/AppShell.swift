@@ -130,7 +130,7 @@ private struct MainSplit: View {
 
     private func palette(_ scope: SessionScope?) -> some View {
         CommandPalette(app: app, hub: hub, scope: scope, showShortcuts: { keyboardSheet = .shortcuts },
-            nextNeedsYou: { switchSession(in: hub.board.bands.needsYou.map(\.ref), by: 1) }) { action in
+            nextNeedsYou: openNextWaiting) { action in
                 afterKeyboardSheet = action
                 keyboardSheet = nil
             }
@@ -146,7 +146,7 @@ private struct MainSplit: View {
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                 keyboardSheet = .palette
             },
-            .attention: { switchSession(in: hub.board.bands.needsYou.map(\.ref), by: 1) },
+            .attention: openNextWaiting,
             .nextLive: { switchSession(in: orderedLiveRefs, by: 1) },
             .previousLive: { switchSession(in: orderedLiveRefs, by: -1) }
         ]
@@ -162,6 +162,12 @@ private struct MainSplit: View {
     private var orderedLiveRefs: [String] {
         let bands = hub.board.bands
         return (bands.needsYou + bands.working + bands.waiting + bands.idle).map(\.ref)
+    }
+
+    private func openNextWaiting() {
+        if let target = hub.deck.next(from: app.visibleSessionScope) {
+            app.router.openOrPop(to: target)
+        }
     }
 
     private func switchSession(in refs: [String], by step: Int) {

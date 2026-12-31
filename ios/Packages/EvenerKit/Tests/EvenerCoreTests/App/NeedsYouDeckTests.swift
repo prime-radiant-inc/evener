@@ -1,54 +1,112 @@
 import EvenerCore
 import Testing
 
-/// The triage deck's successor rule: the session a conversation's Needs you
-/// tap opens, proven against the busy demo world, where two failed sessions
-/// sit ahead of the sessions waiting on the person.
+/// The Board and the conversation share a queue of real waiting sessions.
 @MainActor
 @Suite(.timeLimit(.minutes(2)))
 struct NeedsYouDeckTests {
-    @Test func theDeckOffersTheSessionAfterTheConversationOnScreenNotTheQueuesHead() async throws {
-        let harness = try AppHarness()
-        await harness.app.start()
-        harness.app.exploreDemo(.busy)
-        let hub = try #require(harness.app.hub)
-        try await settled("the Board loads") { hub.board.loaded }
-        try await settled("the deck holds the Board's Needs-you rows") {
-            hub.deck.cards.map(\.ref) == hub.board.bands.needsYou.map(\.ref)
+    @Test func theBoardAndDeckStartWithTheNewestSessionIncludingFailures() async throws {
+        let (_, hub) = try await AppHarness.exploring()
+        let order = [DemoHub.ref(of: .approval), DemoHub.ref(of: .question), DemoHub.ref(of: .failed)]
+        #expect(hub.board.bands.needsYou.map(\.ref) == order)
+        #expect(hub.deck.cards.map(\.ref) == order)
+        #expect(hub.deck.next(after: order[1]) == order[2])
+    }
+
+    @Test func leavingAQuestionPendingRestoresEditsAfterTheLastScopeWasReleased() async throws {
+        let (harness, hub) = try await AppHarness.exploring()
+        let ref = DemoHub.ref(of: .question)
+        let router = harness.app.router
+        router.open(ref)
+        var scope = try #require(hub.conversation)
+        try await settled("the question arrives") { !scope.questions.questions.isEmpty }
+        let question = try #require(scope.questions.questions.first)
+        let label = try #require(question.options.last?.label)
+        let turns = scope.thread.model?.turns.map(\.id)
+        let custom = AskResolution.free(text: "Two weeks offline")
+        for resolution in [custom, .option(labels: [label])] {
+            let answer = AskAnswer(resolution: resolution, note: "Keep saved stations")
+            scope.questions.setResolution(resolution, for: question.key)
+            scope.questions.setNote(answer.note, for: question.key)
+            let destination = try #require(hub.deck.next(from: scope))
+            weak let departed = scope
+            harness.app.deferDecision(from: scope, to: destination)
+            scope = try #require(hub.conversation)
+            try #require(scope.ref == destination && scope.ref != ref)
+            #expect(scope.questions.answers.isEmpty)
+            // The Board still subscribes to this thread independently of its reader.
+            try await settled("the question reader was disposed") { departed == nil }
+            router.open(ref)
+            let reopened = try #require(hub.conversation)
+            try await settled("the same question is still open") { reopened.questions.questions.first == question }
+            #expect(reopened.thread.model?.turns.map(\.id) == turns)
+            #expect(reopened.questions.answers[question.key]?.resolution == answer.resolution)
+            #expect(reopened.questions.answers[question.key]?.note == answer.note)
+            scope = reopened
         }
+        scope.questions.writeOwnAnswer(for: question.key)
+        #expect(scope.questions.answers[question.key]?.resolution == custom)
+
+        router.open(DemoHub.ref(of: .approval))
+        let approval = try #require(hub.conversation)
+        try await settled("the approval arrives") { !approval.approvals.pending.isEmpty }
+        let pending = approval.approvals.pending
+        harness.app.deferDecision(from: approval, to: try #require(hub.deck.next(from: approval)))
+        #expect(hub.conversation?.ref == ref)
+        router.open(approval.ref)
+        let returned = try #require(hub.conversation)
+        try await settled("the same approval still waits") { returned.approvals.pending == pending }
+
+        harness.app.leaveDemo()
+        harness.app.exploreDemo()
+        let other = try #require(harness.app.hub)
+        router.open(ref)
+        let fresh = try #require(other.conversation)
+        try await settled("the new hub offers the same question") { fresh.questions.questions.first == question }
+        #expect(fresh.questions.answers[question.key] == nil)
+    }
+
+    @Test func onlyTheVisibleDecisionCanDeferAndItCanReturnToTheSessionBeneath() async throws {
+        let (harness, hub) = try await AppHarness.exploring()
+        let router = harness.app.router
+        let question = DemoHub.ref(of: .question)
+        router.open(question)
+        let approval = hub.open(DemoHub.ref(of: .approval))
+        defer { approval.release() }
+        router.push(.session(ref: approval.scope.ref))
+        try await settled("the linked session asks for approval") { !approval.scope.approvals.pending.isEmpty }
+        let next = try #require(hub.deck.next(from: approval.scope))
+        try #require(next == question)
+        router.present(.settings)
+        harness.app.deferDecision(from: approval.scope, to: next)
+        #expect(router.sheet == .settings)
+        router.dismissSheet()
+        #expect(router.visibleConversation == approval.scope.ref)
+        harness.app.deferDecision(from: approval.scope, to: next)
+        #expect(router.visibleConversation == question)
+        #expect(router.path.isEmpty)
+        #expect(!approval.scope.approvals.pending.isEmpty)
+    }
+
+    @Test func theDeckOffersTheSessionAfterTheConversationOnScreenNotTheQueuesHead() async throws {
+        let (_, hub) = try await AppHarness.exploring(.busy)
         let cards = hub.deck.cards
-        // The busy world opens with two failed sessions and four more
-        // waiting on the person, failures first in the Board's order.
         try #require(cards.count == 6)
-        try #require(cards[0].row.state == .failed)
-        try #require(cards[1].row.state == .failed)
-        // From the second failure the deck offers what follows it in the
-        // Board's order — a session waiting on the person — where a
-        // head-of-queue rule offered the first failure again, so the person
-        // ping-ponged between the two and never reached the waiting session.
-        #expect(hub.deck.next(after: cards[1].ref) == cards[2].ref)
-        #expect(hub.deck.next(after: cards[0].ref) == cards[1].ref)
+        #expect(cards.filter { $0.row.state == .failed }.count == 2)
+        for (current, next) in zip(cards, cards.dropFirst()) {
+            #expect(hub.deck.next(after: current.ref) == next.ref)
+        }
         // A conversation the deck does not hold starts at the head.
         #expect(hub.deck.next(after: DemoHub.ref(of: .working)) == cards[0].ref)
     }
 
     @Test func theDeckWrapsAtItsEndAndOffersNothingWhenItIsEmpty() async throws {
-        let harness = try AppHarness()
-        await harness.app.start()
-        harness.app.exploreDemo(.busy)
-        let hub = try #require(harness.app.hub)
-        try await settled("the deck holds the Board's Needs-you rows") {
-            !hub.deck.cards.isEmpty && hub.deck.cards.map(\.ref) == hub.board.bands.needsYou.map(\.ref)
-        }
+        let (_, hub) = try await AppHarness.exploring(.busy)
         let cards = hub.deck.cards
         #expect(hub.deck.next(after: cards[cards.count - 1].ref) == cards[0].ref)
         #expect(hub.deck.next(after: nil) == cards[0].ref)
 
-        let idle = try AppHarness()
-        await idle.app.start()
-        idle.app.exploreDemo(.empty)
-        let empty = try #require(idle.app.hub)
-        try await settled("the empty Board settles") { empty.board.loaded }
+        let (_, empty) = try await AppHarness.exploring(.empty)
         #expect(empty.deck.next(after: nil) == nil)
     }
 
@@ -56,8 +114,7 @@ struct NeedsYouDeckTests {
         let (harness, hub) = try await AppHarness.exploring(.busy)
         let cards = hub.deck.cards
         let questionIndex = try #require(cards.firstIndex { $0.ref == DemoHub.ref(of: .question) })
-        // The busy world's queue holds failures ahead of the question, and
-        // something after it, so the successor and the head differ.
+        // The successor and the head differ.
         try #require(cards[questionIndex].row.state == .question)
         try #require(questionIndex > 0 && questionIndex < cards.count - 1)
 
@@ -87,24 +144,40 @@ struct NeedsYouDeckTests {
         #expect(hub.deck.next(from: scope) == cards[0].ref)
     }
 
-    @Test func anAnsweredQuestionAtTheQueuesHeadDoesNotReopenTheConversationOnScreen() async throws {
-        let (harness, hub) = try await AppHarness.exploring()
-        // The standard world's queue opens with the failed session ahead of
-        // the question. Retrying the failure works and leaves it asking for
-        // an approval, which follows questions, so the question comes to
-        // head the queue with sessions behind it.
+    @Test func aPressKeepsItsDestinationThroughReorderingAndNeverSubstitutesADifferentSession() async throws {
+        let (harness, hub) = try await AppHarness.exploring(.busy)
+        let question = try #require(hub.deck.cards.last { $0.row.state == .question })
+        harness.app.router.open(question.ref)
+        let scope = try #require(hub.conversation)
+        try await settled("the question arrives") { scope.attention == .question }
         let failed = try #require(hub.deck.cards.first { $0.ref == DemoHub.ref(of: .failed) })
+        let pressed = try #require(hub.deck.next(from: scope))
+        try #require(pressed == failed.ref)
         try await settled("the failed card can retry") { failed.isAnswerable }
         #expect(failed.retry())
-        // The retried session ends its turn asking for an approval, which
-        // rejoins the queue behind questions: the question comes to head
-        // the deck only once that approval row has landed, so the deck the
-        // test snapshots is the settled one.
-        try await harness.advancing(until: "the question heads the settled queue") {
-            let cards = hub.deck.cards
-            return cards.first?.row.state == .question
-                && cards.contains { $0.ref == DemoHub.ref(of: .failed) && $0.row.state == .approval }
+        try await settled("retry removes the destination") { !hub.deck.cards.contains { $0.ref == pressed } }
+        harness.app.deferDecision(from: scope, to: pressed)
+        #expect(hub.conversation === scope)
+        try await harness.advancing(until: "the retried session needs an approval") {
+            hub.deck.cards.contains { $0.ref == pressed && $0.row.state == .approval }
         }
+        let waiting = try #require(hub.deck.next(from: scope))
+        hub.board.selectLiveOrder(.lastActivity)
+        try await settled("recent activity moves the retried session to the head") { hub.deck.cards.first?.ref == pressed }
+        #expect(hub.deck.next(from: scope) != waiting)
+        harness.app.deferDecision(from: scope, to: waiting)
+        #expect(hub.conversation?.ref == waiting)
+        harness.app.deferDecision(from: scope, to: DemoHub.ref(of: .approval))
+        #expect(hub.conversation?.ref == waiting)
+    }
+
+    @Test func anAnsweredQuestionAtTheQueuesHeadDoesNotReopenTheConversationOnScreen() async throws {
+        let (harness, hub) = try await AppHarness.exploring()
+        harness.app.router.open(DemoHub.ref(of: .approval))
+        let approval = try #require(hub.conversation)
+        try await settled("the approval arrives") { !approval.approvals.pending.isEmpty }
+        await approval.approvals.resolve(try #require(approval.approvals.pending.first), approve: true)
+        try await settled("the question heads the queue") { hub.deck.cards.first?.ref == DemoHub.ref(of: .question) }
         let cards = hub.deck.cards
         try #require(cards.count > 1 && cards[0].ref == DemoHub.ref(of: .question))
 

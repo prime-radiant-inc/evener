@@ -119,6 +119,7 @@ final class BoardHarness {
     /// manifest.
     func answerBoot(
         live: [NavigationSessionSummary] = [],
+        liveRemaining: Int = 0,
         needsYou: [NavigationSessionSummary] = [],
         pins: [NavigationPinSectionDescriptor] = [],
         revision: UInt = 1,
@@ -127,7 +128,7 @@ final class BoardHarness {
         let liveKey = NavigationResourceKey.section(.live, offset: 0, limit: 50)
         let needsYouKey = NavigationResourceKey.section(.needsYou, offset: 0, limit: 50)
         let pinKey = NavigationResourceKey.pinCatalog(offset: 0, limit: 100)
-        reply(await read(liveKey), NavFixture.response(liveKey, sessions: live, revision: revision))
+        reply(await read(liveKey), NavFixture.response(liveKey, sessions: live, remaining: liveRemaining, revision: revision))
         reply(await read(needsYouKey), NavFixture.response(needsYouKey, sessions: needsYou, revision: revision))
         reply(await read(pinKey), NavFixture.response(pinKey, pinSections: pins, revision: revision))
         reply(await read(.manifest), NavFixture.manifestResponse(revision: revision, testRuns: testRuns))
@@ -188,9 +189,9 @@ struct BoardStoreTests {
     let liveKey = NavigationResourceKey.section(.live, offset: 0, limit: 50)
     let needsYouKey = NavigationResourceKey.section(.needsYou, offset: 0, limit: 50)
 
-    func started(features: String = "{}") async throws -> (BoardHarness, BoardStore) {
+    func started(features: String = "{}", persistence: any Persistence = InMemoryPersistence()) async throws -> (BoardHarness, BoardStore) {
         let harness = try BoardHarness(features: features)
-        let store = BoardStore(session: harness.session)
+        let store = BoardStore(session: harness.session, persistence: persistence)
         store.start()
         try await harness.connect()
         return (harness, store)
@@ -215,6 +216,10 @@ struct BoardStoreTests {
         await until { store.loaded && !store.reading }
         #expect(store.servesNavigation == true)
         #expect(store.bands.needsYou.map(\.ref) == ["local:ask"])
+        let deck = NeedsYouDeck()
+        deck.sync(with: store)
+        #expect(deck.next(after: "local:ask") == nil)
+        #expect(deck.next(after: "local:work") == "local:ask")
         #expect(store.bands.working.map(\.ref) == ["local:work"])
         #expect(store.bands.idle.map(\.ref) == ["local:done"])
         #expect(store.manifest != nil)
@@ -262,15 +267,87 @@ struct BoardStoreTests {
         await harness.close()
     }
 
-    @Test func readsNeedsYouToCompletion() async throws {
+    @Test func liveOrderSurvivesRelaunchAndLeavesProjectsAndPageReadsAlone() async throws {
+        let persistence = InMemoryPersistence()
+        let (harness, store) = try await started(persistence: persistence)
+        let failure = row("local:failure", state: "errored") {
+            $0.createdAt = "2026-12-01T00:00:00Z"; $0.updatedAt = "2026-12-03T00:00:00Z"
+        }
+        let question = row("local:question", state: "awaiting") {
+            $0.askPending = true; $0.createdAt = "2026-12-02T00:00:00Z"; $0.updatedAt = $0.createdAt
+        }
+        await harness.answerBoot(live: [failure, question], needsYou: [failure, question])
+        await until { store.loaded && !store.reading }
+        let deck = NeedsYouDeck()
+        deck.sync(with: store)
+        let card = try #require(deck.cards.first { $0.ref == failure.ref })
+        #expect(store.live.rows.map(\.ref) == [question.ref, failure.ref])
+        #expect(deck.cards.map(\.ref) == [question.ref, failure.ref])
+        store.selectLiveOrder(.lastActivity)
+        deck.sync(with: store)
+        #expect(store.live.rows.map(\.ref) == [failure.ref, question.ref])
+        #expect(store.bands.needsYou.map(\.ref) == [failure.ref, question.ref])
+        #expect(deck.cards.map(\.ref) == [failure.ref, question.ref])
+        #expect(deck.cards.first === card)
+        #expect(await harness.sentBeforeProbe().allSatisfy { $0.navigationRead == nil })
+        store.stop()
+        let restored = BoardStore(session: harness.session, persistence: persistence)
+        #expect(restored.liveOrder == .lastActivity)
+        #expect(restored.projectOrder == .created)
+        await harness.close()
+    }
+
+    @Test func anUnreadDeckDoesNotReportAnEmptyQueue() async throws {
         let (harness, store) = try await started()
-        let first = (0..<50).map { row("local:n\($0)", state: "errored") }
+        let deck = NeedsYouDeck()
+        harness.reply(await harness.read(liveKey), NavFixture.response(liveKey, sessions: [row("local:live")]))
+        await until { !store.bands.idle.isEmpty }
+        deck.sync(with: store)
+        #expect(!deck.confirmedEmpty)
+        harness.reply(await harness.read(needsYouKey), NavFixture.response(needsYouKey))
+        await until { store.needsYouWalked }
+        deck.sync(with: store)
+        #expect(deck.confirmedEmpty)
+        store.stop()
+        await harness.close()
+    }
+
+    @Test func waitsForInterleavedNeedsYouPagesBeforeOfferingTheNextSession() async throws {
+        let (harness, store) = try await started()
+        // The hub sends failures first and questions oldest activity first.
+        // The Board's creation order puts the second page between them.
+        let failures = (0..<49).map { index in
+            row("local:n\(index)", state: "errored") {
+                $0.createdAt = "2026-12-01T00:00:00Z"; $0.updatedAt = $0.createdAt
+            }
+        }
+        let newest = row("local:newest", state: "awaiting") {
+            $0.askPending = true; $0.createdAt = "2026-12-03T00:00:00Z"; $0.updatedAt = $0.createdAt
+        }
+        let middle = row("local:middle", state: "awaiting") {
+            $0.askPending = true; $0.createdAt = "2026-12-02T00:00:00Z"; $0.updatedAt = "2026-12-04T00:00:00Z"
+        }
         harness.reply(await harness.read(liveKey), NavFixture.response(liveKey, sessions: []))
-        harness.reply(await harness.read(needsYouKey), NavFixture.response(needsYouKey, sessions: first, remaining: 1))
+        harness.reply(await harness.read(needsYouKey), NavFixture.response(needsYouKey, sessions: failures + [newest], remaining: 1))
         let second = needsYouKey.at(offset: 50)
-        harness.reply(
-            await harness.read(second), NavFixture.response(second, sessions: [row("local:last", state: "errored")]))
+        await until { store.bands.needsYou.count == 50 }
+        let deck = NeedsYouDeck()
+        deck.sync(with: store)
+        #expect(!deck.complete)
+        #expect(deck.cards.count == 50)
+        #expect(deck.next(from: nil) == nil)
+        #expect(deck.cards.first?.ref == newest.ref)
+        let last = try #require(deck.cards.last?.ref)
+        #expect(deck.next(after: nil) == nil)
+        #expect(deck.next(after: newest.ref) == nil)
+        #expect(deck.next(after: last) == nil)
+        harness.reply(await harness.read(second), NavFixture.response(second, sessions: [middle]))
         await until { store.bands.needsYou.count == 51 }
+        deck.sync(with: store)
+        #expect(deck.complete)
+        #expect(deck.next(from: nil) == newest.ref)
+        #expect(deck.next(after: newest.ref) == middle.ref)
+        #expect(deck.next(after: last) == newest.ref)
         store.stop()
         await harness.close()
     }
@@ -285,6 +362,32 @@ struct BoardStoreTests {
         let next = liveKey.at(offset: 50)
         harness.reply(await harness.read(next), NavFixture.response(next, sessions: [row("local:more")]))
         await until { store.live.rows.count == 51 }
+        store.stop()
+        await harness.close()
+    }
+
+    @Test func recoversTheFirstWorkingRowBeyondAFailedLivePage() async throws {
+        let persistence = InMemoryPersistence()
+        let (harness, store) = try await started(persistence: persistence)
+        let page = (0..<50).map { row("local:l\($0)") }
+        await harness.answerBoot(live: page, liveRemaining: 1)
+        await until { store.loaded && !store.reading }
+        let restored = BoardStore(session: harness.session, persistence: persistence)
+        #expect(restored.live.rows.count == page.count)
+        #expect(!restored.liveComplete)
+
+        let next = liveKey.at(offset: page.count)
+        Task { await store.loadMoreLive() }
+        harness.fail(await harness.read(next))
+        await until { store.failed && !store.reading }
+        await settle()
+        harness.clock.advance(by: RetryBackoff.delay(afterFailures: 1))
+        let refresh = await harness.read(liveKey)
+        #expect(store.live.rows.count == page.count)
+        harness.reply(refresh, NavFixture.response(liveKey, sessions: page, remaining: 1))
+        harness.reply(await harness.read(next), NavFixture.response(next, sessions: [row("local:more", state: "active")]))
+        await until { store.bands.working.map(\.ref) == ["local:more"] }
+        #expect(store.liveComplete)
         store.stop()
         await harness.close()
     }

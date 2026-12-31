@@ -27,7 +27,8 @@ extension BoardState {
     var signal: Signal? {
         switch self {
         case .failed: .failed
-        case .question, .approval, .awaitingAnswer, .warning, .restartNeeded: .needsYou
+        case .question, .approval, .awaitingAnswer, .restartNeeded: .needsYou
+        case .warning: .warning
         case .working: .working
         case .waiting, .idle, .shutDown: nil
         }

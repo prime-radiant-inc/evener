@@ -176,21 +176,34 @@ page arrives.
 
 ### Waiting on the iPhone Board
 
-The Board calls its idle section **Recent**. The Board omits empty
-sections. When at least two destinations have content,
-[`BoardIndex`](../../ios/Packages/EvenerUI/Sources/EvenerUI/Board/BoardIndex.swift)
-shows counts and shortcuts inline or under **Sections**. A `+` on
-Working, Waiting, or Recent means more Live pages remain. Reaching
-the end of the Live list requests the next page.
+The iPhone Board's
+[`filters`](../../ios/Packages/EvenerUI/Sources/EvenerUI/Board/BoardIndex.swift)
+show counts for All, Needs you, Working, Waiting and Idle. Choosing a band
+limits the list to that band. All restores the groups, pins and projects.
+Search is independent of the filter. A `+` means the count is a lower bound.
+Working, Waiting and Idle depend on Live pages. Needs you loads separately.
+All depends on both. Reaching the end requests the next Live page even
+when no loaded row matches. After a failed page read, the Board refreshes
+through that page automatically. Rows restored from disk remain usable,
+but Live counts stay lower bounds until a fresh read confirms the end.
 
 [`BoardClassifier.bands`](../../ios/Packages/EvenerKit/Sources/EvenerCore/Board/BoardRow.swift)
 takes the first copy per ref, Live first, with separate [approval
-reconciliation](session-activity.md#navigation-session-status). It floats
-possibly stuck rows to the top of Working and otherwise preserves input
-order there. Waiting and Recent each show the latest turn end first,
-falling back to the last update and breaking ties by ref. Unavailable
-Live rows follow the sorted Recent rows. The Needs you deck shows cards,
-so a failure that has recovered can leave the deck.
+reconciliation](session-activity.md#navigation-session-status). Within
+each band the Board uses the saved Live order: newest creation first by
+default, or most recent activity first. Unavailable Live rows appear in
+Idle. A recovered failure can leave Needs you.
+
+The [iPhone Needs you queue](../../ios/Packages/EvenerKit/Sources/EvenerCore/App/NeedsYouDeck.swift)
+follows that same order, including failures. A later Needs you page can
+insert a session anywhere in that order. The Board lets people open loaded
+rows immediately and reports an empty queue only after the last page.
+Next (including the shortcut and palette) and **Skip for now** wait for the last Needs you
+page, wrap at the end and never reopen the current session.
+**Skip for now** changes the visible conversation without
+submitting an answer, approval or external harness permission. The open
+hub retains unfinished answers for that session and question, separate
+from its message draft.
 
 Include Waiting in row lookup, previous and next navigation, and the
 [session event scan](../../ios/Packages/EvenerKit/Sources/EvenerCore/Notifications/SessionEvents.swift).
