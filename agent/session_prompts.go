@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
@@ -367,7 +368,7 @@ func sandboxPromptLine(env execenv.ExecutionEnvironment) string {
 	}
 	apps := ""
 	if le.AppsDir() != "" {
-		apps = appsPromptSegment + le.AppsDir()
+		apps = conversation.AppsPromptSegment + le.AppsDir()
 	}
 	if le.Sandbox == nil || !le.Sandbox.FileToolConfined() {
 		return apps
