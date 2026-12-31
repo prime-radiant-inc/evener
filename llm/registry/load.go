@@ -1735,12 +1735,20 @@ func (r *Registry) TemplateVarsEnv(id string) map[string]string {
 		}
 		for _, rows := range r.topGlobs {
 			for glob, row := range rows {
-				if row.Transport != nil {
-					transportGlobs = append(transportGlobs, struct {
-						glob string
-						t    Transport
-					}{glob: glob, t: *row.Transport})
+				if row.Transport == nil {
+					continue
 				}
+				t := *row.Transport
+				if expanded, err := expandPreset(t, r.presets, "models."+glob); err == nil {
+					t = expanded
+				}
+				if !transportHasTemplateVars(t) {
+					continue
+				}
+				transportGlobs = append(transportGlobs, struct {
+					glob string
+					t    Transport
+				}{glob: glob, t: t})
 			}
 		}
 		if len(transportGlobs) == 0 {
@@ -1759,12 +1767,15 @@ func (r *Registry) TemplateVarsEnv(id string) map[string]string {
 				}
 			}
 		} else {
-			// User top-level globs carry transports; inspect row IDs and
-			// transports ephemerally in one pass without pinning rec.lazy.
+			// Only top-level globs that contribute template vars reach here.
+			// Collect matches and row transports in one compact 3-field pass,
+			// then merge in the exact materialized precedence order:
+			// matched topGlobs first, row transports second, head third.
 			matchedGlobs := make([]bool, len(transportGlobs))
-			if !r.visitLazyRowTransports(rec.lazy, nil, func(rowID string, t *Transport) {
+			var rowTransports []Transport
+			if !r.visitLazyRowTransports(rec.lazy, nil, true, func(rowID string, t *Transport) {
 				if t != nil {
-					note(*t)
+					rowTransports = append(rowTransports, *t)
 				}
 				for i, tg := range transportGlobs {
 					if !matchedGlobs[i] && matchGlob(tg.glob, rowID) {
@@ -1775,7 +1786,7 @@ func (r *Registry) TemplateVarsEnv(id string) map[string]string {
 				rows := rec.getRows()
 				for _, row := range rows {
 					if row.Transport != nil {
-						note(*row.Transport)
+						rowTransports = append(rowTransports, *row.Transport)
 					}
 				}
 				for i, tg := range transportGlobs {
@@ -1791,6 +1802,9 @@ func (r *Registry) TemplateVarsEnv(id string) map[string]string {
 				if matchedGlobs[i] {
 					note(tg.t)
 				}
+			}
+			for _, t := range rowTransports {
+				note(t)
 			}
 		}
 	} else {
@@ -1831,6 +1845,13 @@ func (r *Registry) TemplateVarsEnv(id string) map[string]string {
 	return out
 }
 
+func transportHasTemplateVars(t Transport) bool {
+	if len(hostRuleAuthorityVars(t.HostRule)) > 0 || len(t.VarsEnv) > 0 {
+		return true
+	}
+	return slices.ContainsFunc([]string{t.BaseURL, t.Endpoint, t.StreamEndpoint, t.ModelsEndpoint, t.CountTokensEndpoint}, placeholderRe.MatchString)
+}
+
 // ProviderIDs lists the curated registry ids, sorted.
 func (r *Registry) ProviderIDs() []string { return sortedKeys(r.curated) }
 
@@ -1849,7 +1870,11 @@ func (r *Registry) lazyTemplateVars(lm *lazyModels) (tplVarsCache, bool) {
 			}
 			mapped = mergeStringMap(mapped, t.VarsEnv)
 		}
-		if r.visitLazyRowTransportsOnly(lm, nil, note) {
+		if r.visitLazyRowTransports(lm, nil, false, func(_ string, t *Transport) {
+			if t != nil {
+				note(*t)
+			}
+		}) {
 			lm.tplVars = tplVarsCache{
 				referenced: sortedKeys(referenced),
 				mapped:     mapped,
@@ -1860,10 +1885,11 @@ func (r *Registry) lazyTemplateVars(lm *lazyModels) (tplVarsCache, bool) {
 	return lm.tplVars, lm.tplVarsOK
 }
 
-// visitLazyRowTransportsOnly collects only row-level Transport overrides using
-// parseProviderModelTransports so providers with no per-model API/NPM overrides
-// avoid JSON decoding altogether.
-func (r *Registry) visitLazyRowTransportsOnly(lm *lazyModels, match []string, note func(Transport)) bool {
+// visitLazyRowTransports visits a lazy curated record's inherited, upstream,
+// and overlay row transports via the compact 3-field mdModelTransport decoder
+// without populating or pinning rec.lazy. When includeAllIDs is false, spans
+// with no per-model API/NPM override skip JSON decoding altogether.
+func (r *Registry) visitLazyRowTransports(lm *lazyModels, match []string, includeAllIDs bool, visit func(id string, t *Transport)) bool {
 	keep := func(id string) bool {
 		return len(match) == 0 || matchesAnyGlob(match, id)
 	}
@@ -1871,9 +1897,9 @@ func (r *Registry) visitLazyRowTransportsOnly(lm *lazyModels, match []string, no
 		if blm := lm.base.lazy; blm != nil {
 			baseMatch := lm.inheritMatch
 			if len(match) > 0 && len(baseMatch) > 0 {
-				if !r.visitLazyRowTransports(blm, baseMatch, func(id string, t *Transport) {
-					if t != nil && keep(id) {
-						note(*t)
+				if !r.visitLazyRowTransports(blm, baseMatch, includeAllIDs, func(id string, t *Transport) {
+					if keep(id) {
+						visit(id, t)
 					}
 				}) {
 					return false
@@ -1882,10 +1908,24 @@ func (r *Registry) visitLazyRowTransportsOnly(lm *lazyModels, match []string, no
 				if len(baseMatch) == 0 {
 					baseMatch = match
 				}
-				if !r.visitLazyRowTransportsOnly(blm, baseMatch, note) {
+				if !r.visitLazyRowTransports(blm, baseMatch, includeAllIDs, visit) {
 					return false
 				}
 			}
+		}
+	}
+	emit := func(id string, t *Transport) {
+		if !keep(id) {
+			return
+		}
+		if t != nil {
+			if expanded, err := expandPreset(*t, r.presets, "providers."+lm.id+".models."+id); err == nil {
+				visit(id, &expanded)
+				return
+			}
+		}
+		if t != nil || includeAllIDs {
+			visit(id, t)
 		}
 	}
 	if lm.hasUp && len(lm.upSpans) > 0 {
@@ -1893,107 +1933,17 @@ func (r *Registry) visitLazyRowTransportsOnly(lm *lazyModels, match []string, no
 		if err != nil {
 			return false
 		}
-		models, err := parseProviderModelTransports(snap.data, lm.upSpans, lm.id)
+		models, err := parseProviderModelTransports(snap.data, lm.upSpans, lm.id, includeAllIDs)
 		if err != nil {
 			return false
 		}
 		for _, m := range models {
-			if !keep(m.ID) || m.Transport == nil {
-				continue
-			}
-			if t, err := expandPreset(*m.Transport, r.presets, "providers."+lm.id+".models."+m.ID); err == nil {
-				note(t)
-			} else {
-				note(*m.Transport)
-			}
+			emit(m.ID, m.Transport)
 		}
 	}
 	if lm.hasOv {
 		for _, id := range sortedKeys(lm.ovHead.Models) {
-			if !keep(id) {
-				continue
-			}
-			m := lm.ovHead.Models[id]
-			if m.Transport == nil {
-				continue
-			}
-			if t, err := expandPreset(*m.Transport, r.presets, "providers."+lm.id+".models."+id); err == nil {
-				note(t)
-			} else {
-				note(*m.Transport)
-			}
-		}
-	}
-	return true
-}
-
-// visitLazyRowTransports visits a lazy curated record's inherited, upstream,
-// and overlay rows without populating or pinning rec.lazy. It returns false if
-// upstream JSON could not be read/parsed.
-func (r *Registry) visitLazyRowTransports(lm *lazyModels, match []string, visit func(id string, t *Transport)) bool {
-	keep := func(id string) bool {
-		return len(match) == 0 || matchesAnyGlob(match, id)
-	}
-	if lm.base != nil && (lm.ovHead.InheritModels == nil || *lm.ovHead.InheritModels) {
-		baseMatch := lm.inheritMatch
-		if len(match) > 0 && len(baseMatch) > 0 {
-			inner := baseMatch
-			// Combine base inherit_models_matching with the caller's filter.
-			if blm := lm.base.lazy; blm != nil {
-				ok := r.visitLazyRowTransports(blm, inner, func(id string, t *Transport) {
-					if keep(id) {
-						visit(id, t)
-					}
-				})
-				if !ok {
-					return false
-				}
-			}
-		} else if blm := lm.base.lazy; blm != nil {
-			if len(baseMatch) == 0 {
-				baseMatch = match
-			}
-			if !r.visitLazyRowTransports(blm, baseMatch, visit) {
-				return false
-			}
-		}
-	}
-	if lm.hasUp && len(lm.upSpans) > 0 {
-		snap, err := getEmbeddedRaw()
-		if err != nil {
-			return false
-		}
-		models, err := parseProviderModels(snap.data, lm.upSpans, lm.id)
-		if err != nil {
-			return false
-		}
-		for _, id := range sortedKeys(models) {
-			if !keep(id) {
-				continue
-			}
-			m := models[id]
-			if m.Transport != nil {
-				if t, err := expandPreset(*m.Transport, r.presets, "providers."+lm.id+".models."+id); err == nil {
-					visit(id, &t)
-					continue
-				}
-			}
-			visit(id, m.Transport)
-		}
-	}
-	if lm.hasOv {
-		for _, id := range sortedKeys(lm.ovHead.Models) {
-			if !keep(id) {
-				continue
-			}
-			m := lm.ovHead.Models[id]
-			if m.Transport != nil {
-				if t, err := expandPreset(*m.Transport, r.presets, "providers."+lm.id+".models."+id); err == nil {
-					visit(id, &t)
-					continue
-				}
-			}
-			visit(id, m.Transport)
+			emit(id, lm.ovHead.Models[id].Transport)
 		}
 	}
 	return true

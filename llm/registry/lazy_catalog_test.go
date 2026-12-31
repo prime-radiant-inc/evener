@@ -389,6 +389,11 @@ func TestLazyCatalog_TemplateVarsEnvDoesNotMaterialize(t *testing.T) {
 				VarsEnv: map[string]string{"CUSTOM_HOST": "MY_CUSTOM_HOST"},
 			},
 		},
+		// Auth-only glob contributes no template vars and must stay on the
+		// cached fast path without decoding models.
+		"*": {
+			Transport: &Transport{Auth: AuthNone},
+		},
 	}
 	eager.topGlobs[LayerConfig] = lazy.topGlobs[LayerConfig]
 	got := lazy.TemplateVarsEnv("anthropic")
@@ -398,6 +403,46 @@ func TestLazyCatalog_TemplateVarsEnvDoesNotMaterialize(t *testing.T) {
 	}
 	if lazy.curated["anthropic"].lazy.parsedRows != nil || lazy.curated["anthropic"].lazy.rows != nil {
 		t.Fatal("TemplateVarsEnv with config topGlob materialized anthropic")
+	}
+
+	// Row VarsEnv must win over top-level glob VarsEnv identically before and
+	// after materialization (google-vertex rows map GOOGLE_VERTEX_ENDPOINT).
+	vertexGlob := map[string]Model{
+		"*": {
+			Transport: &Transport{
+				BaseURL: "https://{GOOGLE_VERTEX_ENDPOINT}/v1",
+				VarsEnv: map[string]string{"GOOGLE_VERTEX_ENDPOINT": "GLOB_OVERRIDE_ENDPOINT"},
+			},
+		},
+	}
+	lazy.topGlobs[LayerConfig] = vertexGlob
+	eager.topGlobs[LayerConfig] = vertexGlob
+	gotVertex := lazy.TemplateVarsEnv("google-vertex")
+	wantVertex := eager.TemplateVarsEnv("google-vertex")
+	if !reflect.DeepEqual(gotVertex, wantVertex) {
+		t.Fatalf("TemplateVarsEnv(google-vertex) lazy/eager mismatch:\n got %#v\nwant %#v", gotVertex, wantVertex)
+	}
+	if gotVertex["GOOGLE_VERTEX_ENDPOINT"] != "GOOGLE_VERTEX_ENDPOINT" {
+		t.Fatalf("TemplateVarsEnv(google-vertex) row mapping lost to glob: %#v", gotVertex)
+	}
+	if lazy.curated["google-vertex"].lazy.parsedRows != nil || lazy.curated["google-vertex"].lazy.rows != nil {
+		t.Fatal("TemplateVarsEnv(google-vertex) with transport topGlob materialized google-vertex")
+	}
+
+	// Auth-only top-level glob alone takes the cached fast path and leaves
+	// models unmaterialized.
+	authOnly := map[string]Model{
+		"*": {Transport: &Transport{Auth: AuthNone}},
+	}
+	lazy.topGlobs[LayerConfig] = authOnly
+	eager.topGlobs[LayerConfig] = authOnly
+	gotAuth := lazy.TemplateVarsEnv("openrouter")
+	wantAuth := eager.TemplateVarsEnv("openrouter")
+	if !reflect.DeepEqual(gotAuth, wantAuth) {
+		t.Fatalf("TemplateVarsEnv(openrouter) auth-only glob mismatch:\n got %#v\nwant %#v", gotAuth, wantAuth)
+	}
+	if lazy.curated["openrouter"].lazy.parsedRows != nil || lazy.curated["openrouter"].lazy.rows != nil {
+		t.Fatal("TemplateVarsEnv(openrouter) with auth-only topGlob materialized openrouter")
 	}
 }
 

@@ -387,22 +387,25 @@ func mayHaveModelTransport(span []byte) bool {
 }
 
 // parseProviderModelTransports decodes only per-model transport overrides
-// without allocating full Model structs or capability maps. Spans that cannot
+// (and, when includeAllIDs is true, text-output model IDs without full Model
+// structs or capability maps). When includeAllIDs is false, spans that cannot
 // contain a provider "api"/"npm" key (or unicode escape) are skipped with zero
 // JSON decoding.
-func parseProviderModelTransports(data []byte, spans []jsonSpan, providerID string) ([]Model, error) {
+func parseProviderModelTransports(data []byte, spans []jsonSpan, providerID string, includeAllIDs bool) ([]Model, error) {
 	if len(spans) == 0 {
 		return nil, nil
 	}
-	possible := false
-	for _, span := range spans {
-		if span.end > span.start && mayHaveModelTransport(data[span.start:span.end]) {
-			possible = true
-			break
+	if !includeAllIDs {
+		possible := false
+		for _, span := range spans {
+			if span.end > span.start && mayHaveModelTransport(data[span.start:span.end]) {
+				possible = true
+				break
+			}
 		}
-	}
-	if !possible {
-		return nil, nil
+		if !possible {
+			return nil, nil
+		}
 	}
 	var raw map[string]mdModelTransport
 	for _, span := range spans {
@@ -415,7 +418,7 @@ func parseProviderModelTransports(data []byte, spans []jsonSpan, providerID stri
 	}
 	var out []Model
 	for key, mm := range raw {
-		if mm.Provider == nil || !slices.Contains(mm.Modalities.Output, "text") {
+		if !slices.Contains(mm.Modalities.Output, "text") {
 			continue
 		}
 		id := key
@@ -423,10 +426,16 @@ func parseProviderModelTransports(data []byte, spans []jsonSpan, providerID stri
 			id = mm.ID
 		}
 		id, _ = strings.CutSuffix(id, "@default")
-		m := Model{ID: id}
-		convertModelOverride(&m, mm.Provider)
-		if m.Transport != nil {
-			out = append(out, m)
+		if mm.Provider != nil {
+			m := Model{ID: id}
+			convertModelOverride(&m, mm.Provider)
+			if m.Transport != nil {
+				out = append(out, m)
+				continue
+			}
+		}
+		if includeAllIDs {
+			out = append(out, Model{ID: id})
 		}
 	}
 	return out, nil
