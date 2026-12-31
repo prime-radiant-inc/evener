@@ -66,10 +66,7 @@ func TestCloseRuntimeStateSettlesOnInheritedCloseBudget(t *testing.T) {
 		t.Fatal("closeRuntimeState did not settle on the inherited close budget")
 	}
 
-	jm.mu.Lock()
-	_, stillRunning := jm.running[res.JobID]
-	jm.mu.Unlock()
-	if stillRunning {
+	if _, stillRunning := jm.observeRunningJob(res.JobID, ""); stillRunning {
 		t.Fatalf("job %s was not abandoned when the inherited budget expired", res.JobID)
 	}
 }
@@ -94,10 +91,7 @@ func holdFinishingJob(t *testing.T) (*jobManager, func()) {
 	}()
 	synctest.Wait()
 
-	jm.mu.Lock()
-	_, running := jm.running[rec.JobID]
-	jm.mu.Unlock()
-	if running {
+	if _, running := jm.observeRunningJob(rec.JobID, ""); running {
 		t.Fatal("the held job is still in the running map")
 	}
 	return jm, func() { close(held) }

@@ -282,11 +282,10 @@ func jrrpRunRuntimeTimeout(t *testing.T, p jrrpProgram) jrrpRuntimeSummary {
 		t.Fatalf("runtime exit code = %v, want %d", res.ExitCode, p.exitCode)
 	}
 
-	recs, err := jm.store.Load()
+	_, rec, err := jm.recordForRead(res.JobID)
 	if err != nil {
 		t.Fatalf("load runtime record: %v", err)
 	}
-	rec := recs[res.JobID]
 	if rec == nil || rec.Status != jobstore.StatusStopped || rec.Reason != "run_timeout" || rec.OutputBytes != int64(len(p.runtimeOutput)) || rec.WorkingDir != "/virtual/runtime" {
 		t.Fatalf("durable runtime record = %+v", rec)
 	}
@@ -367,11 +366,11 @@ func jrrpAssertForegroundPromotion(t *testing.T, p jrrpProgram) {
 	if got := exec.signals.Load(); got != 1 {
 		t.Fatalf("promoted job signal count = %d, want 1", got)
 	}
-	recs, err := jm.store.Load()
+	_, rec, err := jm.recordForRead(res.JobID)
 	if err != nil {
 		t.Fatalf("load promoted job: %v", err)
 	}
-	if rec := recs[res.JobID]; rec == nil || rec.Status != jobstore.StatusCancelled || rec.Reason != "stopped_by_parent" {
+	if rec == nil || rec.Status != jobstore.StatusCancelled || rec.Reason != "stopped_by_parent" {
 		t.Fatalf("stopped promoted record = %+v", rec)
 	}
 
@@ -491,12 +490,16 @@ func jrrpAssertFinalizationRetries(t *testing.T, p jrrpProgram) {
 		t.Fatalf("kept shell enqueued duplicate owner notification: before=%d after=%d", beforeKeptNotifications, len(notifications))
 	}
 
-	recs, err := jm.store.Load()
+	recs, _, err := jm.listWithError(jobview.Filter{})
 	if err != nil {
 		t.Fatalf("load retried records: %v", err)
 	}
+	byID := make(map[string]*jobstore.JobRecord, len(recs))
+	for _, rec := range recs {
+		byID[rec.JobID] = rec
+	}
 	for _, jobID := range []string{first.JobID, second.JobID, kept.rec.JobID} {
-		rec := recs[jobID]
+		rec := byID[jobID]
 		if rec == nil || rec.Status != jobstore.StatusCompleted || rec.Reason != "exit_zero" {
 			t.Fatalf("retried record %q = %+v", jobID, rec)
 		}
@@ -644,11 +647,11 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 		if done, ok := jm.jobDone(res.JobID); ok {
 			<-done
 		}
-		recs, err := jm.store.Load()
+		_, rec, err := jm.recordForRead(res.JobID)
 		if err != nil {
 			t.Fatalf("load detached runtime record: %v", err)
 		}
-		if rec := recs[res.JobID]; rec == nil || rec.Status != jobstore.StatusStopped || rec.Reason != "run_timeout" {
+		if rec == nil || rec.Status != jobstore.StatusStopped || rec.Reason != "run_timeout" {
 			t.Fatalf("detached runtime record = %+v", rec)
 		}
 	})
@@ -683,9 +686,7 @@ func jrrpAssertSessionOutputAndStop(t *testing.T, p jrrpProgram) {
 	if err != nil {
 		t.Fatalf("create session job: %v", err)
 	}
-	jm.mu.Lock()
-	run := jm.running[rec.JobID]
-	jm.mu.Unlock()
+	run, _, _ := jm.recordForRead(rec.JobID)
 	if run == nil || run.output == nil {
 		t.Fatalf("session job %q has no runtime output store", rec.JobID)
 	}
@@ -769,9 +770,7 @@ func jrrpAssertPrunedOutputLifecycle(t *testing.T, p jrrpProgram) {
 	if err != nil {
 		t.Fatalf("create pruned-output job: %v", err)
 	}
-	jm.mu.Lock()
-	run := jm.running[rec.JobID]
-	jm.mu.Unlock()
+	run, _, _ := jm.recordForRead(rec.JobID)
 	if run == nil {
 		t.Fatalf("pruned-output job %q is not running", rec.JobID)
 	}
@@ -841,9 +840,7 @@ func jrrpAssertRestartReconciliation(t *testing.T, p jrrpProgram) {
 	if err != nil {
 		t.Fatalf("create restart job: %v", err)
 	}
-	original.mu.Lock()
-	run := original.running[rec.JobID]
-	original.mu.Unlock()
+	run, _, _ := original.recordForRead(rec.JobID)
 	if run == nil {
 		t.Fatalf("restart job %q is not running", rec.JobID)
 	}
@@ -874,11 +871,10 @@ func jrrpAssertRestartReconciliation(t *testing.T, p jrrpProgram) {
 		t.Fatalf("reconcile lost job: %v", err)
 	}
 
-	recs, err := restarted.store.Load()
+	_, recovered, err := restarted.recordForRead(rec.JobID)
 	if err != nil {
 		t.Fatalf("load reconciled job: %v", err)
 	}
-	recovered := recs[rec.JobID]
 	if recovered == nil || recovered.Status != jobstore.StatusStopped || recovered.Reason != "runtime_lost" || recovered.OutputBytes != int64(len(p.liveOutput)) {
 		t.Fatalf("reconciled record = %+v", recovered)
 	}

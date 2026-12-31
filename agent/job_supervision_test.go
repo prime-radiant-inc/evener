@@ -14,10 +14,8 @@ import (
 
 func runningJobByID(t *testing.T, jm *jobManager, jobID string) *runningJob {
 	t.Helper()
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	run := jm.running[jobID]
-	if run == nil {
+	run, _, err := jm.recordForRead(jobID)
+	if err != nil || run == nil {
 		t.Fatalf("job %q is not running", jobID)
 	}
 	return run

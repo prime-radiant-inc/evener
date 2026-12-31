@@ -176,11 +176,11 @@ func TestJobNotificationTurnDeliversPendingDurableRecord(t *testing.T) {
 		t.Fatalf("model request used stale queued job notification payload")
 	}
 
-	recs, err := jm.store.Load()
+	_, rec, err := jm.recordForRead("job_X")
 	if err != nil {
 		t.Fatalf("load jobs: %v", err)
 	}
-	if got := recs["job_X"].NotifyState; got != jobstore.NotifyDelivered {
+	if got := rec.NotifyState; got != jobstore.NotifyDelivered {
 		t.Fatalf("notify state = %q, want delivered", got)
 	}
 }
@@ -291,11 +291,11 @@ func TestJobNotificationTurnRequeuesWhenDeliveredMarkFails(t *testing.T) {
 	if !requestsContain(adapter.Requests(), "<job-notification", `job_id="job_X"`, `status="completed"`) {
 		t.Fatalf("model request did not contain durable job notification")
 	}
-	recs, err := jm.store.Load()
+	_, rec, err := jm.recordForRead("job_X")
 	if err != nil {
 		t.Fatalf("load jobs: %v", err)
 	}
-	if got := recs["job_X"].NotifyState; got != jobstore.NotifyPending {
+	if got := rec.NotifyState; got != jobstore.NotifyPending {
 		t.Fatalf("notify state = %q, want pending after delivered mark failure", got)
 	}
 
@@ -313,11 +313,11 @@ func TestJobNotificationTurnRequeuesWhenDeliveredMarkFails(t *testing.T) {
 	if got := sess.State(); got != SessionIdle {
 		t.Fatalf("state after delivered mark retry = %q, want %q", got, SessionIdle)
 	}
-	recs, err = jm.store.Load()
+	_, rec, err = jm.recordForRead("job_X")
 	if err != nil {
 		t.Fatalf("reload jobs: %v", err)
 	}
-	if got := recs["job_X"].NotifyState; got != jobstore.NotifyDelivered {
+	if got := rec.NotifyState; got != jobstore.NotifyDelivered {
 		t.Fatalf("notify state after retry = %q, want delivered", got)
 	}
 }
@@ -374,7 +374,7 @@ func TestJobNotificationTurnRequeuesWhenStoreLoadFailsThenDelivers(t *testing.T)
 		}
 	})
 	sess.enqueueJobNotification(delivery.JobNotification{JobID: "job_X"})
-	if err := jm.store.Close(); err != nil {
+	if err := jm.closeStoreOnly(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}
 
@@ -408,11 +408,11 @@ func TestJobNotificationTurnRequeuesWhenStoreLoadFailsThenDelivers(t *testing.T)
 		t.Fatalf("model request did not contain durable job notification after retry")
 	}
 
-	recs, err := reopened.store.Load()
+	_, rec, err := reopened.recordForRead("job_X")
 	if err != nil {
 		t.Fatalf("load jobs: %v", err)
 	}
-	if got := recs["job_X"].NotifyState; got != jobstore.NotifyDelivered {
+	if got := rec.NotifyState; got != jobstore.NotifyDelivered {
 		t.Fatalf("notify state = %q, want delivered", got)
 	}
 }
