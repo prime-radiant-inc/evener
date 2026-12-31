@@ -44,8 +44,13 @@ func (f *journalFolds) apply(e Event) {
 
 // maxInternedLineages bounds the FIFO cache of interned causal lineages so
 // superseded and high-cardinality lineages remain eligible for collection while
-// repeated active lineages still share pointers.
-const maxInternedLineages = 512
+// repeated active lineages still share pointers. maxInternedStrings caps the
+// string intern map so one-shot watch IDs and generations cannot grow it
+// without bound after their lineages are evicted.
+const (
+	maxInternedLineages = 512
+	maxInternedStrings  = 512
+)
 
 // repeatedJobValues lets the retained records of jobs that ran in one place,
 // for one session, under one lineage hold those values once. A journal keeps
@@ -68,7 +73,9 @@ func (v *repeatedJobValues) internString(s *string) {
 		*s = known
 		return
 	}
-	v.strings[*s] = *s
+	if len(v.strings) < maxInternedStrings {
+		v.strings[*s] = *s
+	}
 }
 
 // internCausal interns only low-cardinality fields so high-cardinality

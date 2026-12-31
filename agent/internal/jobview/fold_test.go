@@ -231,7 +231,7 @@ func TestCacheDropsProvenanceAndStructuredResult(t *testing.T) {
 	stateDir := t.TempDir()
 	sessID := "striproot"
 	started := time.Unix(5_000_000_000, 0).UTC()
-	valid := true
+	invalid := false
 	lineage := &provenance.Causal{
 		WatchKeys: []provenance.WatchKey{{WatchID: "w1", WatchGeneration: "g1"}},
 		Chain:     []provenance.Entry{{Kind: "watch", WatchID: "w1", WatchGeneration: "g1", DeliveryID: "d1"}},
@@ -268,12 +268,23 @@ func TestCacheDropsProvenanceAndStructuredResult(t *testing.T) {
 		jobstore.Event{
 			Kind: jobstore.EventJobFinished, TS: started.Add(time.Second), JobID: "job_strip",
 			Status: jobstore.StatusCompleted, TerminalGen: "t1",
-			StructuredResult: map[string]any{"ok": true}, StructuredResultValid: &valid,
+			StructuredResult: map[string]any{"ok": true}, StructuredResultValid: &invalid,
 			StructuredResultReason: "unused", Provenance: lineage,
 		},
 		jobstore.Event{
 			Kind: jobstore.EventJobNotificationPending, TS: started.Add(2 * time.Second), JobID: "job_strip",
 			TerminalGen: "t1", Provenance: lineage,
+		},
+		jobstore.Event{
+			Kind: jobstore.EventJobStarted, TS: started.Add(3 * time.Second), JobID: "job_delegate",
+			Type: jobstore.JobType("delegate"), OwnerSessionID: sessID, VisibleToSession: sessID,
+			StartedAt: &started, Provenance: lineage,
+		},
+		jobstore.Event{
+			Kind: jobstore.EventJobFinished, TS: started.Add(4 * time.Second), JobID: "job_delegate",
+			Status: jobstore.StatusCompleted, TerminalGen: "td1",
+			StructuredResult: map[string]any{"ok": false}, StructuredResultValid: &invalid,
+			StructuredResultReason: "schema_mismatch", Provenance: lineage,
 		},
 	)
 	later := before.ModTime().Add(2 * time.Second)
@@ -297,5 +308,21 @@ func TestCacheDropsProvenanceAndStructuredResult(t *testing.T) {
 	}
 	if rec.StructuredResult != nil || rec.StructuredResultValid != nil || rec.StructuredResultReason != "" {
 		t.Fatalf("cached jobview record retained structured result: %+v", rec)
+	}
+
+	var delegateRec *jobstore.JobRecord
+	for r := range list.all() {
+		if r.JobID == "job_delegate" {
+			delegateRec = r
+		}
+	}
+	if delegateRec == nil {
+		t.Fatal("cached jobview list missing legacy delegate record")
+	}
+	if delegateRec.Provenance != nil || delegateRec.NotificationProvenance != nil {
+		t.Fatalf("cached delegate record retained provenance: %+v / %+v", delegateRec.Provenance, delegateRec.NotificationProvenance)
+	}
+	if delegateRec.StructuredResult != nil || delegateRec.StructuredResultValid != nil || delegateRec.StructuredResultReason != "" {
+		t.Fatalf("cached delegate record retained structured result: %+v", delegateRec)
 	}
 }

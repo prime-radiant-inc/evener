@@ -272,18 +272,23 @@ func TestRepeatedJobValuesBoundsInternedLineages(t *testing.T) {
 		delivery := fmt.Sprintf("delivery_%d", i)
 		jobID := fmt.Sprintf("job_%d", i)
 		msgID := fmt.Sprintf("msg_%d", i)
+		watchID := fmt.Sprintf("watch_cap_%d", i)
+		watchGen := fmt.Sprintf("gen_cap_%d", i)
 		rec := &JobRecord{
 			JobID: jobID,
 			Provenance: &provenance.Causal{
-				WatchKeys:         []provenance.WatchKey{{WatchID: "watch_cap", WatchGeneration: "gen_cap"}},
-				Chain:             []provenance.Entry{{Kind: "watch", WatchID: "watch_cap", WatchGeneration: "gen_cap", DeliveryID: delivery, SessionID: "sess_cap", JobID: jobID}},
-				FireKeys:          []provenance.FireKey{{WatchID: "watch_cap", WatchGeneration: "gen_cap", DeliveryID: delivery}},
+				WatchKeys:         []provenance.WatchKey{{WatchID: watchID, WatchGeneration: watchGen}},
+				Chain:             []provenance.Entry{{Kind: "watch", WatchID: watchID, WatchGeneration: watchGen, DeliveryID: delivery, SessionID: "sess_cap", JobID: jobID}},
+				FireKeys:          []provenance.FireKey{{WatchID: watchID, WatchGeneration: watchGen, DeliveryID: delivery}},
 				SessionMessageIDs: []string{msgID},
 			},
 		}
 		repeated.share(rec)
 		if repeated.lineageCount > maxInternedLineages || len(repeated.lineages) > maxInternedLineages {
 			t.Fatalf("after %d lineages: lineageCount=%d len(lineages)=%d, want <= %d", i+1, repeated.lineageCount, len(repeated.lineages), maxInternedLineages)
+		}
+		if len(repeated.strings) > maxInternedStrings {
+			t.Fatalf("after %d lineages: len(strings)=%d, want <= %d", i+1, len(repeated.strings), maxInternedStrings)
 		}
 		for _, highCard := range []string{delivery, jobID, msgID} {
 			if _, pinned := repeated.strings[highCard]; pinned {
@@ -295,9 +300,9 @@ func TestRepeatedJobValuesBoundsInternedLineages(t *testing.T) {
 	// Oldest lineage was evicted by FIFO; newest lineage is still interned.
 	oldest := &JobRecord{
 		Provenance: &provenance.Causal{
-			WatchKeys:         []provenance.WatchKey{{WatchID: "watch_cap", WatchGeneration: "gen_cap"}},
-			Chain:             []provenance.Entry{{Kind: "watch", WatchID: "watch_cap", WatchGeneration: "gen_cap", DeliveryID: "delivery_0", SessionID: "sess_cap", JobID: "job_0"}},
-			FireKeys:          []provenance.FireKey{{WatchID: "watch_cap", WatchGeneration: "gen_cap", DeliveryID: "delivery_0"}},
+			WatchKeys:         []provenance.WatchKey{{WatchID: "watch_cap_0", WatchGeneration: "gen_cap_0"}},
+			Chain:             []provenance.Entry{{Kind: "watch", WatchID: "watch_cap_0", WatchGeneration: "gen_cap_0", DeliveryID: "delivery_0", SessionID: "sess_cap", JobID: "job_0"}},
+			FireKeys:          []provenance.FireKey{{WatchID: "watch_cap_0", WatchGeneration: "gen_cap_0", DeliveryID: "delivery_0"}},
 			SessionMessageIDs: []string{"msg_0"},
 		},
 	}
@@ -308,11 +313,13 @@ func TestRepeatedJobValuesBoundsInternedLineages(t *testing.T) {
 	newest := fmt.Sprintf("delivery_%d", total-1)
 	newestJob := fmt.Sprintf("job_%d", total-1)
 	newestMsg := fmt.Sprintf("msg_%d", total-1)
+	newestWatch := fmt.Sprintf("watch_cap_%d", total-1)
+	newestGen := fmt.Sprintf("gen_cap_%d", total-1)
 	recA := &JobRecord{
 		Provenance: &provenance.Causal{
-			WatchKeys:         []provenance.WatchKey{{WatchID: "watch_cap", WatchGeneration: "gen_cap"}},
-			Chain:             []provenance.Entry{{Kind: "watch", WatchID: "watch_cap", WatchGeneration: "gen_cap", DeliveryID: newest, SessionID: "sess_cap", JobID: newestJob}},
-			FireKeys:          []provenance.FireKey{{WatchID: "watch_cap", WatchGeneration: "gen_cap", DeliveryID: newest}},
+			WatchKeys:         []provenance.WatchKey{{WatchID: newestWatch, WatchGeneration: newestGen}},
+			Chain:             []provenance.Entry{{Kind: "watch", WatchID: newestWatch, WatchGeneration: newestGen, DeliveryID: newest, SessionID: "sess_cap", JobID: newestJob}},
+			FireKeys:          []provenance.FireKey{{WatchID: newestWatch, WatchGeneration: newestGen, DeliveryID: newest}},
 			SessionMessageIDs: []string{newestMsg},
 		},
 	}
