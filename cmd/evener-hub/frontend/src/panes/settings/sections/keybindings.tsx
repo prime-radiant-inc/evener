@@ -489,7 +489,13 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
         <Button size="sm" variant="secondary" disabled={saving} onClick={() => onCancel(true)}>
           Cancel
         </Button>
-        <Button size="sm" variant="primary" disabled={saving || !captured || !writable} onClick={save}>
+        {/* Save refuses through aria-disabled while saving or not writable: a
+            native disabled blurs the focused control, and this fieldset's
+            onBlur would cancel the capture before a rejection or hub recovery
+            could render. Button swallows the refused click and save() guards
+            the same window. An uncaptured Save is natively disabled because it
+            cannot hold focus until a chord is recorded. */}
+        <Button size="sm" variant="primary" aria-disabled={saving || !writable} disabled={!captured} onClick={save}>
           {saving ? "Saving…" : "Save"}
         </Button>
       </div>
