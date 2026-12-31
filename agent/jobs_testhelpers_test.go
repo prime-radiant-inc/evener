@@ -101,6 +101,10 @@ func journaledRecord(jm *jobManager, jobID string) (*jobstore.JobRecord, error) 
 	return jm.store.LoadJob(jobID)
 }
 
+func loadStoredJobs(jm *jobManager) (map[string]*jobstore.JobRecord, error) {
+	return jm.store.Load()
+}
+
 // shellDoneChannel returns the running job's done channel, which
 // armFinalizedJob closes only after the owner notification is enqueued, and
 // false when the job is no longer in the running map.

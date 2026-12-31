@@ -13,10 +13,6 @@ import (
 	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
-func loadStoredJobs(jm *jobManager) (map[string]*jobstore.JobRecord, error) {
-	return jm.store.Load()
-}
-
 // runShell that is refused before it launches anything reports start_failed with
 // no job id, and leaves neither a journaled job nor an output file behind.
 func TestRunShellRefusedBeforeLaunchLeavesNoJob(t *testing.T) {
