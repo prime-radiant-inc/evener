@@ -260,30 +260,27 @@ type layerThresholds struct {
 }
 
 // thresholdsFor returns the active layer thresholds for prof. An explicit
-// session compact_at_percent wins over the model row in either direction;
-// without one, a valid model CompactionThreshold governs, and otherwise the
-// base thresholds (the session default or SetCompactAt value) apply.
+// session compact_at_percent supplies the complete session triple and wins
+// over the model row in either direction; without one, a valid model
+// CompactionThreshold governs, and otherwise the base thresholds apply.
 func (cm *Manager) thresholdsFor(prof *provider.Profile) layerThresholds {
+	base := layerThresholds{
+		warn:       cm.WarnThreshold,
+		checkpoint: cm.CheckpointThreshold,
+		summarize:  cm.SummarizeThreshold,
+	}
+	if cm.explicitCompactAt > 0 {
+		return base
+	}
 	ct := prof.CompactionThreshold()
 	if ct <= 0 {
-		return layerThresholds{
-			warn:       cm.WarnThreshold,
-			checkpoint: cm.CheckpointThreshold,
-			summarize:  cm.SummarizeThreshold,
-		}
+		return base
 	}
 	cw, _ := EffectiveWindow(prof)
 	if cw <= 0 || ct >= cw {
-		return layerThresholds{
-			warn:       cm.WarnThreshold,
-			checkpoint: cm.CheckpointThreshold,
-			summarize:  cm.SummarizeThreshold,
-		}
+		return base
 	}
 	fraction := float64(ct) / float64(cw)
-	if cm.explicitCompactAt > 0 {
-		fraction = cm.explicitCompactAt
-	}
 	lead := min(nudgeLead, fraction*0.20)
 	warn := min(selfCompactNudgeAt, max(0, fraction-lead))
 	checkpoint := fraction

@@ -759,62 +759,98 @@ func TestContextManager_EstimateStatusMatchesFixtureValues(t *testing.T) {
 // TestContextManager_ExplicitCompactAtPrecedenceAndProjectedBudget pins the
 // session percentage as the effective trigger in either direction over the
 // model default, checks that unset sessions keep the model/default behaviour,
-// and requires the projected status budget to match the trigger even when the
-// model has no threshold. The window itself stays the real or assumed one.
+// requires the projected status budget to be the smallest token count whose
+// pressure reaches the trigger even when the model has no threshold, and checks
+// that an explicit session's warn/summarize layers do not change with the
+// model row. The window itself stays the real or assumed one.
 func TestContextManager_ExplicitCompactAtPrecedenceAndProjectedBudget(t *testing.T) {
 	t.Parallel()
 
 	const modelWindow = 1_000_000
+	const fractionalWindow = 1 << 20
 	modelDefault := withCompactionThreshold(testProfile("openai", "test", modelWindow), 900_000)
 	noModelDefault := testProfile("openai", "test", modelWindow)
+	fractionalDefault := testProfile("openai", "test", fractionalWindow)
 	unknownDefault := withCompactionThreshold(unknownGatewayProfile(), 250_000)
+	tinyWindow := testProfile("openai", "test", 100)
 
 	cases := []struct {
-		name                            string
-		profile                         *provider.Profile
-		explicit                        float64
-		wantBudget, wantWindow, trigger int
-		wantAssumed                     bool
+		name                                    string
+		profile                                 *provider.Profile
+		explicit                                float64
+		wantBudget, wantWindow                  int
+		wantWarn, wantCheckpoint, wantSummarize float64
+		wantAssumed                             bool
 	}{
 		{
-			name:       "unset keeps model default",
-			profile:    modelDefault,
-			wantBudget: 900_000,
-			wantWindow: modelWindow,
-			trigger:    900_000,
+			name:           "unset keeps model default",
+			profile:        modelDefault,
+			wantBudget:     900_000,
+			wantWindow:     modelWindow,
+			wantWarn:       0.75,
+			wantCheckpoint: 0.90,
+			wantSummarize:  0.95,
 		},
 		{
-			name:       "explicit above model default wins",
-			profile:    modelDefault,
-			explicit:   0.95,
-			wantBudget: 950_000,
-			wantWindow: modelWindow,
-			trigger:    950_000,
+			name:           "explicit above model default wins",
+			profile:        modelDefault,
+			explicit:       0.95,
+			wantBudget:     950_000,
+			wantWindow:     modelWindow,
+			wantWarn:       0.75,
+			wantCheckpoint: 0.95,
+			wantSummarize:  0.95,
 		},
 		{
-			name:       "explicit below model default wins",
-			profile:    modelDefault,
-			explicit:   0.60,
-			wantBudget: 600_000,
-			wantWindow: modelWindow,
-			trigger:    600_000,
+			name:           "explicit below model default wins with session layers",
+			profile:        modelDefault,
+			explicit:       0.20,
+			wantBudget:     200_000,
+			wantWindow:     modelWindow,
+			wantWarn:       0.15,
+			wantCheckpoint: 0.20,
+			wantSummarize:  0.95,
 		},
 		{
-			name:       "session only explicit projects its budget",
-			profile:    noModelDefault,
-			explicit:   0.95,
-			wantBudget: 950_000,
-			wantWindow: modelWindow,
-			trigger:    950_000,
+			name:           "session only explicit projects its budget",
+			profile:        noModelDefault,
+			explicit:       0.95,
+			wantBudget:     950_000,
+			wantWindow:     modelWindow,
+			wantWarn:       0.75,
+			wantCheckpoint: 0.95,
+			wantSummarize:  0.95,
 		},
 		{
-			name:        "unknown window with model default uses assumed denominator",
-			profile:     unknownDefault,
-			explicit:    0.60,
-			wantBudget:  166_667,
-			wantWindow:  277_778,
-			wantAssumed: true,
-			trigger:     166_667,
+			name:           "fractional session budget meets first triggering token",
+			profile:        fractionalDefault,
+			explicit:       0.70,
+			wantBudget:     734_004,
+			wantWindow:     fractionalWindow,
+			wantWarn:       0.65,
+			wantCheckpoint: 0.70,
+			wantSummarize:  0.95,
+		},
+		{
+			name:           "fractional pressure comparison keeps exact boundary",
+			profile:        tinyWindow,
+			explicit:       0.07,
+			wantBudget:     7,
+			wantWindow:     100,
+			wantWarn:       0.02,
+			wantCheckpoint: 0.07,
+			wantSummarize:  0.95,
+		},
+		{
+			name:           "unknown window with model default uses assumed denominator",
+			profile:        unknownDefault,
+			explicit:       0.60,
+			wantBudget:     166_667,
+			wantWindow:     277_778,
+			wantWarn:       0.55,
+			wantCheckpoint: 0.60,
+			wantSummarize:  0.95,
+			wantAssumed:    true,
 		},
 	}
 
@@ -830,7 +866,12 @@ func TestContextManager_ExplicitCompactAtPrecedenceAndProjectedBudget(t *testing
 				return cm
 			}
 
-			usage := newManager().EstimateUsage(nil, 0)
+			cm := newManager()
+			th := cm.thresholdsFor(tc.profile)
+			if !approxEqual(th.warn, tc.wantWarn) || !approxEqual(th.checkpoint, tc.wantCheckpoint) || !approxEqual(th.summarize, tc.wantSummarize) {
+				t.Fatalf("thresholdsFor = %+v, want warn=%v checkpoint=%v summarize=%v", th, tc.wantWarn, tc.wantCheckpoint, tc.wantSummarize)
+			}
+			usage := cm.EstimateUsage(nil, 0)
 			if usage.Window != tc.wantWindow || usage.Assumed != tc.wantAssumed || usage.CompactionThreshold != tc.wantBudget {
 				t.Fatalf("EstimateUsage = %+v, want Window=%d Assumed=%v CompactionThreshold=%d", usage, tc.wantWindow, tc.wantAssumed, tc.wantBudget)
 			}
@@ -839,8 +880,8 @@ func TestContextManager_ExplicitCompactAtPrecedenceAndProjectedBudget(t *testing
 				tokens   int
 				wantFold bool
 			}{
-				{tokens: tc.trigger - 1},
-				{tokens: tc.trigger, wantFold: true},
+				{tokens: tc.wantBudget - 1},
+				{tokens: tc.wantBudget, wantFold: true},
 			} {
 				cm := newManager()
 				history := bulkHistory(6, 100)

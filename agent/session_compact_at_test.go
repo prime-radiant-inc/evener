@@ -285,6 +285,7 @@ func TestCompactAt_SetModelEmitsThresholdContextAndMarkerWarning(t *testing.T) {
 					"model-0w-250k": {
 						Caps: registry.Caps{CompactionThreshold: new(250_000)},
 					},
+					"model-0w-none": {},
 				},
 			},
 		}),
@@ -418,6 +419,52 @@ drain2:
 		}
 		checkContextStatusInvariants(t, metrics, pressure)
 	}
+
+	// An over-budget switch to an unknown-window model with an explicit
+	// session percentage warns against the assumed window, even when the model
+	// row also sets a threshold; the session budget is not cited as the model's
+	// threshold.
+	for _, tc := range []struct {
+		ref        string
+		usedTokens int
+		wantWindow int
+		wantBudget int
+	}{
+		{ref: "work/model-0w-none", usedTokens: 125_000, wantWindow: 128_000, wantBudget: 121_600},
+		{ref: "work/model-0w-250k", usedTokens: 270_000, wantWindow: 277_778, wantBudget: 263_890},
+	} {
+		sysTokens95 := len(s95.cachedSystemPrompt) / 4
+		s95.history = []schema.Turn{
+			schema.NewTurn(schema.TurnUserInput, llm.User(strings.Repeat("x", (tc.usedTokens-sysTokens95)*4))),
+		}
+		if err := s95.SetModel("", tc.ref); err != nil {
+			t.Fatalf("SetModel(%s): %v", tc.ref, err)
+		}
+		var switched *events.ModelChangedData
+		for _, ev := range drainPendingEvents(s95) {
+			if d, ok := ev.Data.(events.ModelChangedData); ok {
+				switched = &d
+			}
+		}
+		if switched == nil {
+			t.Fatalf("no EventModelChanged emitted for %s", tc.ref)
+		}
+		if switched.CompactionThreshold != tc.wantBudget || switched.ContextWindow != tc.wantWindow || !switched.ContextAssumed {
+			t.Fatalf("EventModelChanged for %s = %+v, want CompactionThreshold=%d ContextWindow=%d ContextAssumed=true", tc.ref, *switched, tc.wantBudget, tc.wantWindow)
+		}
+		metrics, pressure := s95.ContextStatus()
+		if metrics.CompactionThreshold != tc.wantBudget || metrics.Window != tc.wantWindow || !metrics.Assumed {
+			t.Fatalf("ContextStatus for %s = %+v, want CompactionThreshold=%d Window=%d Assumed=true", tc.ref, metrics, tc.wantBudget, tc.wantWindow)
+		}
+		checkContextStatusInvariants(t, metrics, pressure)
+		marker := lastMarkerTurn(t, s95).Message.Text()
+		if !strings.Contains(marker, strconv.Itoa(metrics.Window)) {
+			t.Fatalf("marker for %s = %q, want assumed window %d disclosed", tc.ref, marker, metrics.Window)
+		}
+		if strings.Contains(marker, strconv.Itoa(metrics.CompactionThreshold)) {
+			t.Fatalf("marker for %s = %q, must not cite session budget %d as the model threshold", tc.ref, marker, metrics.CompactionThreshold)
+		}
+	}
 }
 
 func TestCompactAt_FallbackProfileGovernsNudgeAndNoteElicitation(t *testing.T) {
@@ -474,8 +521,8 @@ func TestCompactAt_ConfiguredPercentMovesTheTrigger(t *testing.T) {
 	t.Parallel()
 	s := compactAtSession(t, 70)
 	metrics, pressure := s.ContextStatus()
-	if metrics.Window != millionTokenWindow || metrics.CompactionThreshold != 734_003 {
-		t.Fatalf("session-only compact_at_percent ContextStatus = %+v, want Window=%d CompactionThreshold=734003", metrics, millionTokenWindow)
+	if metrics.Window != millionTokenWindow || metrics.CompactionThreshold != 734_004 {
+		t.Fatalf("session-only compact_at_percent ContextStatus = %+v, want Window=%d CompactionThreshold=734004", metrics, millionTokenWindow)
 	}
 	checkContextStatusInvariants(t, metrics, pressure)
 	_, after := requestRound(t, s, 0.75)
