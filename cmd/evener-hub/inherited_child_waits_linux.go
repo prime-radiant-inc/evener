@@ -24,7 +24,7 @@ func snapshotDirectChildPIDs() []int {
 
 func parseChildPIDList(data []byte, self int) []int {
 	var pids []int
-	for _, field := range strings.Fields(string(data)) {
+	for field := range strings.FieldsSeq(string(data)) {
 		pid, err := strconv.Atoi(field)
 		if err != nil || pid <= 0 || pid == self {
 			continue
@@ -52,11 +52,11 @@ func scanProcDirectChildPIDs(self int) []int {
 		// The command name can contain spaces and parentheses, so read the
 		// fields after its final ')'.
 		text := string(data)
-		end := strings.LastIndexByte(text, ')')
-		if end < 0 {
+		_, after, ok := strings.CutLast(text, ")")
+		if !ok {
 			continue
 		}
-		fields := strings.Fields(text[end+1:])
+		fields := strings.Fields(after)
 		if len(fields) < 2 {
 			continue
 		}
