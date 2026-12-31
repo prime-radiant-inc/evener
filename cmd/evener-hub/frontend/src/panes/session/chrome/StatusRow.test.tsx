@@ -829,16 +829,17 @@ test("context announces through one exposed ring meter inside identity before th
   expect(document.querySelector("meter")).toBeNull();
 });
 
-test("uses compactionThreshold as the gauge ceiling, percentage, and tone when compactionThreshold > 0", () => {
+test("scales the gauge to the compaction threshold and discloses the window separately", async () => {
+  const user = userEvent.setup();
+  const usage = { contextUsed: 200_000, compactionThreshold: 250_000 };
   const { rerender } = render(
     <StatusRow
       sessionRef="ref_a"
       model={runningModel({
-        contextUsed: 200_000,
+        ...usage,
         contextWindow: 1_000_000,
         contextPressure: 0.2,
         contextAssumed: false,
-        compactionThreshold: 250_000,
       })}
       now={1_000_000}
     />,
@@ -850,16 +851,17 @@ test("uses compactionThreshold as the gauge ceiling, percentage, and tone when c
   expect(screen.getByTestId("meter-fill").classList.contains(meterToneClass.attention)).toBe(true);
   expect(meter.getAttribute("aria-label") ?? "").toContain("1000000");
   expect(screen.queryByTestId("status-row-context-percent")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Context usage" }));
+  expect(screen.getByRole("status").textContent).toContain((1_000_000).toLocaleString());
 
   rerender(
     <StatusRow
       sessionRef="ref_a"
       model={runningModel({
-        contextUsed: 200_000,
+        ...usage,
         contextWindow: 277_778,
         contextPressure: 200_000 / 277_778,
         contextAssumed: true,
-        compactionThreshold: 250_000,
       })}
       now={1_000_000}
     />,
@@ -869,6 +871,13 @@ test("uses compactionThreshold as the gauge ceiling, percentage, and tone when c
   expect(assumedLabel).toContain("250000");
   expect(assumedLabel).not.toContain("277778");
   expect(assumedLabel).not.toContain("~");
+  const details = screen.getByRole("status");
+  expect(details.textContent).toContain(usage.compactionThreshold.toLocaleString());
+  expect(details.textContent).not.toContain((277_778).toLocaleString());
+  expect(details.textContent).not.toContain("~");
+  const windowNote = details.lastElementChild?.textContent?.trim() ?? "";
+  expect(windowNote).toMatch(/^\D+$/);
+  expect(assumedLabel.toLowerCase()).toContain(windowNote.toLowerCase());
 });
 
 test.each(["ended", "closed", "notLoaded"] as const)(

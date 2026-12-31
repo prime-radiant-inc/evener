@@ -101,7 +101,8 @@ export function StatusRow({ sessionRef, model, now, align = "start" }: StatusRow
   const queueDepth = model.queue?.depth ?? 0;
   const contextPercent = Math.round(status.pressure * 100);
   const capacityMark = status.hasCustomThreshold ? "" : assumedWindowMark(model.contextAssumed);
-  const windowSuffix = status.hasCustomThreshold && !model.contextAssumed ? ` (${model.contextWindow} window)` : "";
+  const customThresholdWindowNote = model.contextAssumed ? "window unknown" : `${model.contextWindow} window`;
+  const windowSuffix = status.hasCustomThreshold ? ` (${customThresholdWindowNote})` : "";
   const contextLabel = `Context: ${model.contextUsed} of ${capacityMark}${status.ceiling} tokens used${windowSuffix}, ${contextPercent} percent`;
 
   return (
@@ -152,7 +153,9 @@ export function StatusRow({ sessionRef, model, now, align = "start" }: StatusRow
                 {status.hasCustomThreshold && !model.contextAssumed && (
                   <span>Context window · {model.contextWindow.toLocaleString()} tokens</span>
                 )}
-                {model.contextAssumed && !status.hasCustomThreshold && <span>Estimated context window</span>}
+                {model.contextAssumed && (
+                  <span>{status.hasCustomThreshold ? "Window unknown" : "Estimated context window"}</span>
+                )}
               </div>
             </Popover>
           </span>
