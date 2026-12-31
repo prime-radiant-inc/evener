@@ -247,6 +247,8 @@ func (a *phase9RetryAdapter) Requests() []llm.Request {
 }
 
 func setPhase9ContinuationHistory(sess *Session, anchor schema.Turn) {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
 	sess.history = []schema.Turn{
 		schema.NewTurn(schema.TurnUserInput, llm.User("phase9 prior user marker")),
 		anchor,

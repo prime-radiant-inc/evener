@@ -386,6 +386,28 @@ function clickAway(target: Element): void {
   fireEvent.click(target);
 }
 
+/** Holds the store's write queue behind an unrelated in-flight write, so a
+ * save started afterwards stays in its in-flight render until the returned
+ * release runs. Clears the blocker's own call log: the test observes only what
+ * the save under test sends. */
+async function holdWriteQueue(client: FakeClient, user: ReturnType<typeof userEvent.setup>): Promise<() => void> {
+  const held = deferred<KeybindingsOverrides>();
+  client.on("evener/settings/keybindings/patch", () => held.promise);
+  await user.click(within(rowFor("Open the command palette")).getByRole("button", { name: "Unbind" }));
+  await waitFor(() => expect(patchCallsOf(client)).toHaveLength(1));
+  client.calls.length = 0;
+  return () => held.resolve(overridesPayload(2, [{ action: ACTIONS.paletteOpen, chord: null }]));
+}
+
+/** A browser blurs a focused control as soon as it becomes natively disabled;
+ * jsdom leaves focus on it. Performs that browser default action when the
+ * in-flight Save has rendered natively disabled. */
+function blurDisabledFocused(control: HTMLButtonElement): void {
+  if (control.disabled && document.activeElement === control) {
+    act(() => control.blur());
+  }
+}
+
 // Clearing a capture when hubError/hubLoading changes loses the proposal;
 // allowing Enter before the read settles can resend an uncertain mutation.
 test.each(["rejected", "response-lost"] as const)(
@@ -1992,6 +2014,10 @@ test.each([
     const client = await wireEditableClient();
     const user = userEvent.setup();
     renderEditor();
+    // Shift+/ conflicts, so this save never reaches the hub. Hold the write
+    // queue open with an unrelated write so the save's preflight rejection is
+    // delayed until its in-flight render can be inspected.
+    const releaseBlocker = code === "Slash" ? await holdWriteQueue(client, user) : undefined;
     await enterCapture("Focus the composer");
     await user.click(screen.getByRole("button", { name: "Shift" }));
     const key = screen.getByRole("combobox", { name: "Shortcut key" });
@@ -1999,8 +2025,16 @@ test.each([
     expect(within(key).queryByRole("option", { name: "+" })).toBeNull();
     await user.selectOptions(key, within(key).getByRole("option", { name: label }));
     expect(keysOf(captureBox())).toEqual(["Shift", label]);
-    await user.click(screen.getByRole("button", { name: "Save" }));
+    const box = captureBox();
+    const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
+    await user.click(save);
     if (code === "Slash") {
+      blurDisabledFocused(save);
+      releaseBlocker?.();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(captureBox()).toBe(box);
       const message = await within(rowFor("Focus the composer")).findByRole("alert");
       expect(message.textContent).toContain("already runs");
       expect(patchCallsOf(client)).toHaveLength(0);
@@ -2065,14 +2099,22 @@ test("removing Ctrl from a captured AZERTY question mark still checks the Help s
     const client = await wireEditableClient();
     const user = userEvent.setup();
     renderEditor();
+    const releaseBlocker = await holdWriteQueue(client, user);
     const box = await enterCapture("Focus the composer");
     fireEvent.keyDown(box, { key: "?", code: "KeyM", ctrlKey: true, shiftKey: true });
     await user.click(screen.getByRole("button", { name: "Ctrl" }));
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    expect(patchCallsOf(client)).toHaveLength(0);
-    expect(keysOf(box)).toEqual(["Shift", "?"]);
+    const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
+    await user.click(save);
+    blurDisabledFocused(save);
+    releaseBlocker();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(captureBox()).toBe(box);
     const message = await within(rowFor("Focus the composer")).findByRole("alert");
     expect(message.textContent).toContain("already runs");
+    expect(patchCallsOf(client)).toHaveLength(0);
+    expect(keysOf(box)).toEqual(["Shift", "?"]);
   } finally {
     vi.unstubAllGlobals();
   }
@@ -2125,6 +2167,16 @@ test.each(["during capture", "after clicking away"])(
             { action: ACTIONS.paletteOpen, chord: "Control+Shift+KeyM" },
           ]);
           expect(keysOf(rowFor("Open the command palette"))).toEqual(["Ctrl", "Shift", ","]);
+          const search = screen.getByRole("textbox", { name: "Search shortcuts" });
+          await user.type(search, "Ctrl+Shift+,");
+          expect(screen.getAllByRole("listitem").map((row) => row.getAttribute("data-action"))).toEqual([
+            ACTIONS.paletteOpen,
+          ]);
+          await user.clear(search);
+          await user.type(search, "Ctrl+Shift+KeyM");
+          expect(screen.getAllByRole("listitem").map((row) => row.getAttribute("data-action"))).toEqual([
+            ACTIONS.paletteOpen,
+          ]);
           fireEvent.keyDown(document.body, { key: "?", code: "KeyM", ctrlKey: true, shiftKey: true });
           expect(focusSpy).toHaveBeenCalledTimes(1);
         });
