@@ -255,7 +255,7 @@ type projectMapWalkInputs struct {
 }
 
 func hasGitIncludeSection(data []byte) bool {
-	for _, rawLine := range strings.Split(string(data), "\n") {
+	for rawLine := range strings.SplitSeq(string(data), "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
 			continue

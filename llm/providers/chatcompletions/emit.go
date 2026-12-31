@@ -104,7 +104,7 @@ func toolSchemaChecked(t llm.ToolDefinition, strictCaps, anyOfAsOneOf, acyclic b
 		return params, false, false, !rewritten
 	}
 	if !cyclicChecked {
-		cyclicChecked, isCyclic = true, openaichat.CyclicSchema(params)
+		isCyclic = openaichat.CyclicSchema(params)
 	}
 	if isCyclic {
 		// The builder refuses this request before it emits anything, so nothing
