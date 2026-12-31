@@ -123,10 +123,25 @@ func transcriptLinuxUser(status io.Reader, uid int) (bool, error) {
 type transcriptImageID struct{ dev, ino uint64 }
 
 func transcriptRunningID(pid int) (transcriptImageID, error) {
-	var st unix.Stat_t
-	err := unix.Stat(transcriptProc(pid)+"/exe", &st)
+	id, err := transcriptLinuxImageID(transcriptProc(pid))
 	if (err == unix.EACCES || err == unix.EPERM) && transcriptProtectedProcess(pid) {
 		return transcriptImageID{}, errProtectedProcess
+	}
+	return id, err
+}
+
+func transcriptLinuxImageID(root string) (transcriptImageID, error) {
+	var st unix.Stat_t
+	err := unix.Stat(root+"/exe", &st)
+	// Kernel threads share root's UIDs but have no executable. A missing
+	// executable alone cannot exclude a userspace writer with a dead leader.
+	if err == unix.ENOENT || err == unix.EACCES || err == unix.EPERM {
+		const linuxPFKthread = 0x00200000
+		if raw, readErr := os.ReadFile(root + "/stat"); readErr == nil {
+			if _, flags, statErr := linuxStatFacts(raw); statErr == nil && flags&linuxPFKthread != 0 {
+				return transcriptImageID{}, errProtectedProcess
+			}
+		}
 	}
 	return transcriptImageID{st.Dev, st.Ino}, err
 }

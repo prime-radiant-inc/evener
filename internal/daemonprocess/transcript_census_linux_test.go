@@ -11,6 +11,27 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestTranscriptCensusMissingExecutable(t *testing.T) {
+	root := t.TempDir()
+	for _, tc := range []struct {
+		flags string
+		want  error
+	}{
+		{"2129984", errProtectedProcess}, // kthreadd: PF_KTHREAD plus other flags
+		{"4194560", unix.ENOENT},         // userspace
+		{"4194564", unix.ENOENT},         // PF_EXITING alone is insufficient
+		{"?", unix.ENOENT},
+	} {
+		stat := "2 (kthreadd) S 0 0 0 0 -1 " + tc.flags + " 0 0 0 0 0 969 0 0 20 0 1 0 14\n"
+		if err := os.WriteFile(root+"/stat", []byte(stat), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := transcriptLinuxImageID(root); !errors.Is(err, tc.want) {
+			t.Errorf("flags=%s: got %v, want %v", tc.flags, err, tc.want)
+		}
+	}
+}
+
 func TestTranscriptCensusProtectedProcess(t *testing.T) {
 	if os.Getenv("EVENER_TEST_PROTECTED_PROCESS") == "1" {
 		if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
