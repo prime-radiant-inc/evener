@@ -70,7 +70,7 @@ var probeCodeWorkerHost = func() sandbox.HostFacts {
 // sandbox.NewCodeWorkerWrapper from an already-resolved enforcing policy,
 // avoiding a duplicate RealProber.Probe() during session startup.
 func codeWorkerFactsFromPolicy(rp *sandbox.ResolvedPolicy) (sandbox.HostFacts, bool) {
-	if rp == nil || !rp.Enforced() {
+	if rp == nil || !rp.Enforced() || rp.Unconfirmed() {
 		return sandbox.HostFacts{}, false
 	}
 	switch rp.Backend {

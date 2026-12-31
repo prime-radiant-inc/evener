@@ -1237,10 +1237,18 @@ func plainScalarJSONType(value any) (typeName string, isNull, handled bool) {
 		}
 		return "number", false, true
 	case json.Number:
-		if _, err := v.Float64(); err != nil {
-			if _, intErr := v.Int64(); intErr != nil {
+		if !json.Valid([]byte(v)) {
+			return "", false, false
+		}
+		f, err := v.Float64()
+		if err == nil {
+			if math.IsNaN(f) || math.IsInf(f, 0) {
 				return "", false, false
 			}
+			return "number", false, true
+		}
+		if _, intErr := v.Int64(); intErr != nil {
+			return "", false, false
 		}
 		return "number", false, true
 	default:

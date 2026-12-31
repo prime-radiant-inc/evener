@@ -4,11 +4,8 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
-	"runtime"
 	"slices"
-	"sync"
 	"time"
-	"weak"
 )
 
 const (
@@ -19,52 +16,26 @@ const (
 // providerReloadNow is a clock seam for deterministic backoff tests.
 var providerReloadNow = time.Now
 
-type providerReloadRetry struct {
-	unchangedFailures int
-	nextRetry         time.Time
+func (c *hubInstancesController) reloadDueLocked(now time.Time) bool {
+	return c.reloadNextRetry.IsZero() || !now.Before(c.reloadNextRetry)
 }
 
-var (
-	providerReloadRetryMu sync.Mutex
-	providerReloadRetries = map[weak.Pointer[hubInstancesController]]providerReloadRetry{}
-)
-
-func providerReloadDue(c *hubInstancesController, now time.Time) bool {
-	providerReloadRetryMu.Lock()
-	state, ok := providerReloadRetries[weak.Make(c)]
-	providerReloadRetryMu.Unlock()
-	return !ok || state.nextRetry.IsZero() || !now.Before(state.nextRetry)
+func (c *hubInstancesController) clearReloadRetryLocked() {
+	c.reloadFailures = 0
+	c.reloadNextRetry = time.Time{}
 }
 
-func clearProviderReloadRetry(c *hubInstancesController) {
-	providerReloadRetryMu.Lock()
-	delete(providerReloadRetries, weak.Make(c))
-	providerReloadRetryMu.Unlock()
-}
-
-func recordProviderReloadFailure(c *hubInstancesController, now time.Time) {
-	key := weak.Make(c)
-	providerReloadRetryMu.Lock()
-	state, existed := providerReloadRetries[key]
-	state.unchangedFailures++
+func (c *hubInstancesController) recordReloadFailureLocked(now time.Time) {
+	c.reloadFailures++
 	delay := providerReloadBackoffInitial
-	for range state.unchangedFailures - 1 {
+	for range c.reloadFailures - 1 {
 		if delay >= providerReloadBackoffMax/2 {
 			delay = providerReloadBackoffMax
 			break
 		}
 		delay *= 2
 	}
-	state.nextRetry = now.Add(delay)
-	providerReloadRetries[key] = state
-	providerReloadRetryMu.Unlock()
-	if !existed {
-		runtime.AddCleanup(c, func(k weak.Pointer[hubInstancesController]) {
-			providerReloadRetryMu.Lock()
-			delete(providerReloadRetries, k)
-			providerReloadRetryMu.Unlock()
-		}, key)
-	}
+	c.reloadNextRetry = now.Add(delay)
 }
 
 // userLayerEnabled reports whether this hub has an editable providers.toml to
@@ -109,10 +80,10 @@ func (c *hubInstancesController) refreshProviderFile() bool {
 	c.copilotAuthSignature = copilot
 	if !fileChanged && len(changedAccounts) == 0 {
 		if !c.reg.WritesRefused() {
-			clearProviderReloadRetry(c)
+			c.clearReloadRetryLocked()
 			return false
 		}
-		if !providerReloadDue(c, providerReloadNow()) {
+		if !c.reloadDueLocked(providerReloadNow()) {
 			return false
 		}
 	}
@@ -128,9 +99,9 @@ func (c *hubInstancesController) refreshProviderFile() bool {
 	// first unchanged tick still gets one immediate retry; back off only when
 	// unchanged bytes fail repeatedly.
 	if !c.reg.WritesRefused() || fileChanged || len(changedAccounts) > 0 {
-		clearProviderReloadRetry(c)
+		c.clearReloadRetryLocked()
 	} else {
-		recordProviderReloadFailure(c, providerReloadNow())
+		c.recordReloadFailureLocked(providerReloadNow())
 	}
 	return generation != c.reg.Generation() || !slices.Equal(diagnostics, c.reg.Diagnostics())
 }

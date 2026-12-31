@@ -111,6 +111,54 @@ func TestMessageSearchRefreshFailureArms(t *testing.T) {
 			t.Fatalf("matches = %+v (%v), want the unlisted session gone", matches, err)
 		}
 	})
+	t.Run("unindexed failing session retry state is pruned when unlisted", func(t *testing.T) {
+		t.Parallel()
+		index := openTestMessageSearch(t)
+		session, _ := newSession(t)
+		restore := stubTranscriptReads(index, func(string, *appwire.SnapshotIdentity) (transcriptItems, error) {
+			return transcriptItems{}, transcriptindex.ErrRebuildRequired
+		})
+		defer restore()
+		if _, err := index.Refresh(context.Background(), []MessageSearchSession{session}); err != nil {
+			t.Fatal(err)
+		}
+		index.writeMu.Lock()
+		_, before := index.retries[session.ID]
+		index.writeMu.Unlock()
+		if !before {
+			t.Fatal("expected retry entry after ErrRebuildRequired")
+		}
+		if _, err := index.Refresh(context.Background(), nil); err != nil {
+			t.Fatal(err)
+		}
+		index.writeMu.Lock()
+		_, after := index.retries[session.ID]
+		index.writeMu.Unlock()
+		if after {
+			t.Fatal("expected retry entry pruned for unlisted unindexed session")
+		}
+	})
+	t.Run("concurrent Forget prevents recordRetry from resurrecting retry state", func(t *testing.T) {
+		t.Parallel()
+		index := openTestMessageSearch(t)
+		session, _ := newSession(t)
+		restore := stubTranscriptReads(index, func(string, *appwire.SnapshotIdentity) (transcriptItems, error) {
+			if err := index.Forget(context.Background(), session.ID); err != nil {
+				return transcriptItems{}, err
+			}
+			return transcriptItems{}, transcriptindex.ErrRebuildRequired
+		})
+		defer restore()
+		if _, err := index.Refresh(context.Background(), []MessageSearchSession{session}); err != nil {
+			t.Fatal(err)
+		}
+		index.writeMu.Lock()
+		_, present := index.retries[session.ID]
+		index.writeMu.Unlock()
+		if present {
+			t.Fatal("expected Forget during read to prevent resurrecting retry entry")
+		}
+	})
 	t.Run("unknown session read failure is recorded once", func(t *testing.T) {
 		t.Parallel()
 		index := openTestMessageSearch(t)

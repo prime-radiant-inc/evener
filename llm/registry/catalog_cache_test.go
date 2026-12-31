@@ -228,6 +228,30 @@ func TestLoad_RuntimeCatalogCacheReusesAndInvalidates(t *testing.T) {
 		t.Fatalf("after in-place update: parses=%d merges=%d, want (3, 4)", parses, merges)
 	}
 
+	// Same-inode, same-size, same-mtime rewrite still invalidates via change identity (ctime).
+	prevInfo, err := os.Stat(jsonPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameSizeSample := append([]byte(" "), sampleA...)
+	if len(sameSizeSample) != len(sampleB) {
+		t.Fatalf("fixture size mismatch: %d != %d", len(sameSizeSample), len(sampleB))
+	}
+	time.Sleep(10 * time.Millisecond)
+	if err := os.WriteFile(jsonPath, sameSizeSample, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(jsonPath, prevInfo.ModTime(), prevInfo.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	r5b := load()
+	if tag, _ := r5b.Catalog(); tag != LayerCache {
+		t.Fatalf("after same-mtime in-place rewrite catalog tag = %q, want %q", tag, LayerCache)
+	}
+	if parses != 4 || merges != 5 {
+		t.Fatalf("after same-mtime in-place rewrite: parses=%d merges=%d, want (4, 5)", parses, merges)
+	}
+
 	// Corrupt replacement evicts the cache and falls back to the embedded snapshot.
 	if err := os.WriteFile(jsonPath, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
@@ -239,8 +263,8 @@ func TestLoad_RuntimeCatalogCacheReusesAndInvalidates(t *testing.T) {
 	if len(rCorrupt.Warnings()) == 0 {
 		t.Fatal("expected warning for corrupt catalog cache")
 	}
-	if parses != 4 {
-		t.Fatalf("after corrupt replacement: parses=%d, want 4", parses)
+	if parses != 5 {
+		t.Fatalf("after corrupt replacement: parses=%d, want 5", parses)
 	}
 
 	// Restoring a valid cache after corruption re-parses and repopulates cleanly.
@@ -251,11 +275,11 @@ func TestLoad_RuntimeCatalogCacheReusesAndInvalidates(t *testing.T) {
 	if tag, _ := rRecovered.Catalog(); tag != LayerCache {
 		t.Fatalf("after restore catalog tag = %q, want %q", tag, LayerCache)
 	}
-	if parses != 5 || merges != 5 {
-		t.Fatalf("after restore: parses=%d merges=%d, want (5, 5)", parses, merges)
+	if parses != 6 || merges != 6 {
+		t.Fatalf("after restore: parses=%d merges=%d, want (6, 6)", parses, merges)
 	}
 	_ = load()
-	if parses != 5 || merges != 5 {
-		t.Fatalf("after post-restore cache hit: parses=%d merges=%d, want (5, 5)", parses, merges)
+	if parses != 6 || merges != 6 {
+		t.Fatalf("after post-restore cache hit: parses=%d merges=%d, want (6, 6)", parses, merges)
 	}
 }

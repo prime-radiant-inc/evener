@@ -103,13 +103,40 @@ func runtimeCatalogKey(jsonPath string) string {
 	return filepath.Clean(jsonPath)
 }
 
+func fileChangeTimeStamp(info os.FileInfo) (sec, nsec int64, ok bool) {
+	if info == nil || info.Sys() == nil {
+		return 0, 0, false
+	}
+	value := reflect.Indirect(reflect.ValueOf(info.Sys()))
+	if !value.IsValid() || value.Kind() != reflect.Struct {
+		return 0, 0, false
+	}
+	for _, name := range []string{"Ctim", "Ctimespec"} {
+		field := value.FieldByName(name)
+		if !field.IsValid() || field.Kind() != reflect.Struct {
+			continue
+		}
+		secField := field.FieldByName("Sec")
+		nsecField := field.FieldByName("Nsec")
+		if secField.IsValid() && nsecField.IsValid() {
+			return secField.Int(), nsecField.Int(), true
+		}
+	}
+	return 0, 0, false
+}
+
 func sameRuntimeCatalogFile(cached, current os.FileInfo) bool {
-	return cached != nil &&
-		current != nil &&
-		cached.Size() == current.Size() &&
-		cached.Mode() == current.Mode() &&
-		cached.ModTime().Equal(current.ModTime()) &&
-		os.SameFile(cached, current)
+	if cached == nil ||
+		current == nil ||
+		cached.Size() != current.Size() ||
+		cached.Mode() != current.Mode() ||
+		!cached.ModTime().Equal(current.ModTime()) ||
+		!os.SameFile(cached, current) {
+		return false
+	}
+	cSec, cNsec, cOK := fileChangeTimeStamp(cached)
+	curSec, curNsec, curOK := fileChangeTimeStamp(current)
+	return cOK == curOK && cSec == curSec && cNsec == curNsec
 }
 
 func (e *runtimeCatalogEntry) matches(info os.FileInfo) bool {

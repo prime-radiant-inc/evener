@@ -628,6 +628,27 @@ func TestProjectMapCacheCachesSubmoduleAndInvalidatesOnMetadataChange(t *testing
 		t.Fatalf("resolution attempts = %d after submodule config edit, want 3", counter.attempts)
 	}
 
+	// Submodule config containing [include] / [includeIf] stays uncached so
+	// edits to external included files cannot serve stale resolutions.
+	includeFile := filepath.Join(base, "extra.cfg")
+	if err := os.WriteFile(includeFile, []byte("# empty\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, append(append([]byte(nil), origConfig...), []byte("\n[include]\n\tpath = "+includeFile+"\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for pass := 1; pass <= 2; pass++ {
+		if got := cache.ResolveProjectMapInputs(ProjectMapInputs{Dirs: []string{subPath}})[subPath]; got != want {
+			t.Fatalf("include pass %d resolved %#v, want %#v", pass, got, want)
+		}
+	}
+	if counter.attempts != 5 {
+		t.Fatalf("resolution attempts = %d with [include] in submodule config, want 5 (uncached)", counter.attempts)
+	}
+	if err := os.WriteFile(configPath, origConfig, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	// Adding a commondir file pointing back to the superproject invalidates.
 	commondirPath := filepath.Join(modulesDir, "commondir")
 	if err := os.WriteFile(commondirPath, []byte("../..\n"), 0o644); err != nil {
@@ -637,15 +658,15 @@ func TestProjectMapCacheCachesSubmoduleAndInvalidatesOnMetadataChange(t *testing
 	if wantSuper := identifier.ProjectFromCanonicalPath(super); got != wantSuper {
 		t.Fatalf("after adding commondir resolved %#v, want superproject %#v", got, wantSuper)
 	}
-	if counter.attempts != 4 {
-		t.Fatalf("resolution attempts = %d after adding submodule commondir, want 4", counter.attempts)
+	if counter.attempts != 6 {
+		t.Fatalf("resolution attempts = %d after adding submodule commondir, want 6", counter.attempts)
 	}
 	// Warm repeat stays cached with commondir present too.
 	if got := cache.ResolveProjectMapInputs(ProjectMapInputs{Dirs: []string{subPath}})[subPath]; got != identifier.ProjectFromCanonicalPath(super) {
 		t.Fatalf("warm commondir pass resolved %#v, want superproject", got)
 	}
-	if counter.attempts != 4 {
-		t.Fatalf("resolution attempts = %d on warm commondir pass, want 4", counter.attempts)
+	if counter.attempts != 6 {
+		t.Fatalf("resolution attempts = %d on warm commondir pass, want 6", counter.attempts)
 	}
 
 	// Removing the submodule gitdir invalidates and fails resolution.
@@ -655,7 +676,7 @@ func TestProjectMapCacheCachesSubmoduleAndInvalidatesOnMetadataChange(t *testing
 	if _, err := cache.ResolveProject(subPath); err == nil {
 		t.Fatal("removed submodule gitdir resolved from stale cache entry")
 	}
-	if counter.attempts != 5 {
-		t.Fatalf("resolution attempts = %d after removing submodule gitdir, want 5", counter.attempts)
+	if counter.attempts != 7 {
+		t.Fatalf("resolution attempts = %d after removing submodule gitdir, want 7", counter.attempts)
 	}
 }

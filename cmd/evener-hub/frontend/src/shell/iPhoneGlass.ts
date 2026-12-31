@@ -193,25 +193,21 @@ export function connectIPhoneGlass() {
 
   const observer = new MutationObserver((changes) => {
     if (document.visibilityState === "hidden") return;
-    if ((source && !source.isConnected) || hasDisconnectedHandle()) {
-      reconcile();
-      return;
-    }
+    let needsReconcile = (source !== undefined && !source.isConnected) || hasDisconnectedHandle();
     for (const change of changes) {
       if (change.type === "attributes") {
-        if (relevantAttributeChange(change)) {
-          reconcile();
-          return;
-        }
+        // Scan every record in the batch so an earlier attribute change never skips data-theme.
+        if (relevantAttributeChange(change)) needsReconcile = true;
         continue;
       }
+      if (needsReconcile) continue;
       // Streaming and virtual row turnover are the SDK's responsibility.
       if (source?.contains(change.target)) continue;
       if (containsControl(change.addedNodes) || containsControl(change.removedNodes)) {
-        reconcile();
-        return;
+        needsReconcile = true;
       }
     }
+    if (needsReconcile) reconcile();
   });
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
   observer.observe(body, {
@@ -225,14 +221,12 @@ export function connectIPhoneGlass() {
   motion.addEventListener("change", reconcile);
   colorScheme.addEventListener("change", handleColorSchemeChange);
   function handleVisibilityChange() {
-    if (document.visibilityState === "hidden") {
-      clear();
-      source = undefined;
+    if (document.visibilityState === "visible") {
+      failed = false;
+      reconcile();
       return;
     }
-    if (document.visibilityState !== "visible") return;
-    failed = false;
-    reconcile();
+    if (document.visibilityState === "hidden") reconcile();
   }
   document.addEventListener("visibilitychange", handleVisibilityChange);
   reconcile();

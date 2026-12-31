@@ -137,6 +137,7 @@ private struct WorkingRing: View {
     let side: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var startTurn: Double = 0
     @State private var isSpinning = false
 
@@ -145,7 +146,8 @@ private struct WorkingRing: View {
 
     var body: some View {
         let lineWidth = side * 1.8 / 11
-        let isActive = isSpinning && !reduceMotion
+        let shouldSpin = !reduceMotion && scenePhase == .active
+        let isActive = isSpinning && shouldSpin
         ZStack {
             Circle()
                 .strokeBorder(Signal.working.mark.opacity(0.3), lineWidth: lineWidth)
@@ -164,15 +166,15 @@ private struct WorkingRing: View {
                 )
         }
         .onAppear {
-            if !reduceMotion {
+            if shouldSpin {
                 startTurn = Self.turn(at: .now)
             }
         }
         .onDisappear {
             isSpinning = false
         }
-        .task(id: reduceMotion) {
-            guard !Task.isCancelled, !reduceMotion else {
+        .task(id: shouldSpin) {
+            guard !Task.isCancelled, shouldSpin else {
                 isSpinning = false
                 return
             }

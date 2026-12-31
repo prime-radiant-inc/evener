@@ -1606,7 +1606,12 @@ func TestCyclicSchemaDeepPromotionAndDerivedScalarFastPaths(t *testing.T) {
 		{"const bool", map[string]any{"const": true}, "boolean", true},
 		{"const NaN", map[string]any{"const": math.NaN()}, "", false},
 		{"const bad json.Number", map[string]any{"const": json.Number("not-a-number")}, "", false},
+		{"const NaN json.Number", map[string]any{"const": json.Number("NaN")}, "", false},
+		{"const Inf json.Number", map[string]any{"const": json.Number("Inf")}, "", false},
+		{"const plus json.Number", map[string]any{"const": json.Number("+1")}, "", false},
+		{"const underscore json.Number", map[string]any{"const": json.Number("1_000")}, "", false},
 		{"enum bad json.Number", map[string]any{"enum": []any{json.Number("bad")}}, "", false},
+		{"enum NaN json.Number", map[string]any{"enum": []any{json.Number("NaN")}}, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

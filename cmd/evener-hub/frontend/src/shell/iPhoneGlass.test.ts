@@ -127,6 +127,18 @@ test("only the active session owns the worker and its inline and portaled surfac
     document.documentElement.dataset.theme = "dark";
     await Promise.resolve();
     expect(worker.configure).toHaveBeenCalledWith({ appearance: "dark" });
+
+    worker.configure.mockClear();
+    form.dataset.iphoneComposer = "idle";
+    form.dataset.iphoneComposer = "focused";
+    reader.style.colorScheme = "light";
+    document.documentElement.dataset.theme = "light";
+    await Promise.resolve();
+    expect(worker.configure).toHaveBeenCalledWith({ appearance: "light" });
+    reader.style.colorScheme = "dark";
+    document.documentElement.dataset.theme = "dark";
+    await Promise.resolve();
+    expect(worker.configure).toHaveBeenCalledWith({ appearance: "dark" });
     worker.error = "worker unavailable";
     card.setAttribute("data-lg-fallback", "");
     await Promise.resolve();

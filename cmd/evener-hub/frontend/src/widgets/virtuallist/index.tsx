@@ -748,6 +748,7 @@ export function VirtualList({
   );
 
   const cancelPendingScroll = () => {
+    commitGeometryRef.current = null;
     const hadClampedScroll = clampedScrollRef.current !== null;
     clampedScrollRef.current = null;
     deferredScrollOffsetRef.current = null;
@@ -798,6 +799,7 @@ export function VirtualList({
         recordReadingPoint(true);
       }
       onChange?.(virtualizer, false);
+      commitGeometryRef.current = null;
 
       const pending = clampedScrollRef.current;
       clampedScrollRef.current = null;
@@ -805,7 +807,10 @@ export function VirtualList({
       let flushed = false;
       if (pending !== null && port !== null) {
         flushed = port.scrollTop === pending.clampedOffset && virtualizer.scrollOffset === pending.offset;
-        if (flushed) port.scrollTop = pending.offset;
+        if (flushed) {
+          port.scrollTop = pending.offset;
+          commitGeometryRef.current = null;
+        }
       }
       if (flushed && deferredCrossingRef.current === null && checkCommittedGeometry()) {
         recordReadingPoint(true);

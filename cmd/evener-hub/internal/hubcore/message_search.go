@@ -271,10 +271,13 @@ func (x *MessageSearch) retryDeferred(sessionID, transcriptPath string, stamp Tr
 	return currentSidecar, !retry.nextRetry.IsZero() && now.Before(retry.nextRetry)
 }
 
-func (x *MessageSearch) recordRetry(sessionID string, stamp TranscriptStamp, sidecar sidecarDirStamp, immediateFirstRetry bool) {
+func (x *MessageSearch) recordRetry(sessionID string, stamp TranscriptStamp, sidecar sidecarDirStamp, immediateFirstRetry bool, sinceGen int64) {
 	now := x.currentTime()
 	x.writeMu.Lock()
 	defer x.writeMu.Unlock()
+	if x.forgetGen[sessionID] != sinceGen {
+		return
+	}
 	if x.retries == nil {
 		x.retries = map[string]messageSearchRetry{}
 	}
@@ -450,7 +453,7 @@ func (x *MessageSearch) Refresh(ctx context.Context, sessions []MessageSearchSes
 					}
 					x.askRepair(session.TranscriptPath, refused)
 				}
-				x.recordRetry(session.ID, stamp, preSidecar, false)
+				x.recordRetry(session.ID, stamp, preSidecar, false, sinceGen)
 				continue
 			case errors.Is(err, transcriptindex.ErrLockBusy):
 				// Contention the refusing read must not wait on: skip
@@ -462,7 +465,7 @@ func (x *MessageSearch) Refresh(ctx context.Context, sessions []MessageSearchSes
 					// Advancing the stamp would suppress retries until the file
 					// changes; allow one immediate retry, then back off while
 					// transcript and sidecar remain unchanged.
-					x.recordRetry(session.ID, stamp, preSidecar, true)
+					x.recordRetry(session.ID, stamp, preSidecar, true, sinceGen)
 					continue
 				}
 				read = transcriptItems{replace: true}
@@ -480,6 +483,13 @@ func (x *MessageSearch) Refresh(ctx context.Context, sessions []MessageSearchSes
 			}
 		}
 	}
+	x.writeMu.Lock()
+	for sessionID := range x.retries {
+		if !listed[sessionID] {
+			delete(x.retries, sessionID)
+		}
+	}
+	x.writeMu.Unlock()
 	return failures, nil
 }
 

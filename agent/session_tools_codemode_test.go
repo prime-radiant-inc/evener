@@ -2133,6 +2133,30 @@ func TestCodeMode_ResolveCodeWorkerPoolReusesEnforcedSandboxFacts(t *testing.T) 
 			t.Fatalf("probeCodeWorkerHost called %d times for binary-less policy, want 1", probes)
 		}
 	})
+
+	t.Run("unconfirmed_bwrap_policy_falls_back_to_probe", func(t *testing.T) {
+		var probes int
+		testswap.Swap(t, &probeCodeWorkerHost, func() sandbox.HostFacts {
+			probes++
+			return sandbox.HostFacts{OS: "linux"}
+		})
+		unconfirmedFacts := sandbox.HostFacts{
+			OS:           "linux",
+			Home:         t.TempDir(),
+			BwrapPath:    "/usr/bin/bwrap",
+			BwrapRecheck: sandbox.NewBackendRecheck(func() sandbox.CheckOutcome { return sandbox.CheckFailed }),
+		}
+		pool, owns := resolveCodeWorkerPool(SessionConfig{
+			CodeMode:          true,
+			CodeWorkerCommand: []string{exePath, "_code-worker"},
+		}, makeEnforcedEnv(t, unconfirmedFacts))
+		if pool == nil || !owns || !pool.HasSpawnFn() {
+			t.Fatalf("resolveCodeWorkerPool = (pool=%v owns=%v), want owned pool with SpawnFn", pool, owns)
+		}
+		if probes != 1 {
+			t.Fatalf("probeCodeWorkerHost called %d times for unconfirmed bwrap policy, want 1", probes)
+		}
+	})
 }
 
 type countingSandboxProber struct {

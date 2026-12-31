@@ -254,6 +254,19 @@ type projectMapWalkInputs struct {
 	submoduleMeta  []projectMapGuard
 }
 
+func hasGitIncludeSection(data []byte) bool {
+	for _, rawLine := range strings.Split(string(data), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(line), "[include") {
+			return true
+		}
+	}
+	return false
+}
+
 func readSubmoduleMetaGuards(gitdir string) ([]projectMapGuard, bool) {
 	info, err := os.Stat(gitdir)
 	if err != nil || !info.IsDir() {
@@ -280,10 +293,10 @@ func readSubmoduleMetaGuards(gitdir string) ([]projectMapGuard, bool) {
 	if !ok {
 		return nil, false
 	}
-	if _, _, ok := addOptionalRegular(filepath.Join(gitdir, "config")); !ok {
+	if cfgBytes, hasCfg, ok := addOptionalRegular(filepath.Join(gitdir, "config")); !ok || (hasCfg && hasGitIncludeSection(cfgBytes)) {
 		return nil, false
 	}
-	if _, _, ok := addOptionalRegular(filepath.Join(gitdir, "config.worktree")); !ok {
+	if cfgBytes, hasCfg, ok := addOptionalRegular(filepath.Join(gitdir, "config.worktree")); !ok || (hasCfg && hasGitIncludeSection(cfgBytes)) {
 		return nil, false
 	}
 	if hasCommon {
@@ -298,10 +311,10 @@ func readSubmoduleMetaGuards(gitdir string) ([]projectMapGuard, bool) {
 				return nil, false
 			}
 			guards = append(guards, projectMapGuard{path: commonDir, kind: guardStat, info: commonInfo})
-			if _, _, ok := addOptionalRegular(filepath.Join(commonDir, "config")); !ok {
+			if cfgBytes, hasCfg, ok := addOptionalRegular(filepath.Join(commonDir, "config")); !ok || (hasCfg && hasGitIncludeSection(cfgBytes)) {
 				return nil, false
 			}
-			if _, _, ok := addOptionalRegular(filepath.Join(commonDir, "config.worktree")); !ok {
+			if cfgBytes, hasCfg, ok := addOptionalRegular(filepath.Join(commonDir, "config.worktree")); !ok || (hasCfg && hasGitIncludeSection(cfgBytes)) {
 				return nil, false
 			}
 		}

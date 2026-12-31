@@ -56,6 +56,9 @@ type hubInstancesController struct {
 	// copilotAuthSignature is the last Copilot record observation, guarded by
 	// mu. A hub write refreshes it so the watcher does not echo that write.
 	copilotAuthSignature map[string]string
+	// reloadFailures and reloadNextRetry pace unchanged failed reloads, guarded by mu.
+	reloadFailures  int
+	reloadNextRetry time.Time
 	// beforeCredentialLock, when set, runs after a removal's pre-lock work and
 	// just before it takes auth.credMu. A race test uses it as a barrier: the
 	// test holds the credential lock, waits for this signal, and only then
