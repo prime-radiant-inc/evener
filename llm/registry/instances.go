@@ -899,6 +899,21 @@ func (r *Registry) connectionTransport(rec *record) Transport {
 	return r.listingTransport(rec)
 }
 
+// connectionTransportEphemeral matches connectionTransport without
+// materializing lazy model catalogs on unvalidated curated records.
+func (r *Registry) connectionTransportEphemeral(rec *record) Transport {
+	if listsThroughConfiguredTransport(rec) {
+		return rec.head.Transport
+	}
+	if rec.lazy != nil && !rec.lazy.validated.Load() && rec.head.DefaultModel != "" && !isGlob(rec.head.DefaultModel) {
+		if res, ok := r.resolveDefaultRowEphemeral(rec, resolveTransport); ok {
+			return res.Transport
+		}
+		return rec.head.Transport
+	}
+	return r.listingTransport(rec)
+}
+
 // connectionProtocol is the protocol an instance's connection identity reads:
 // the account's configured head protocol for a Copilot instance (matching
 // connectionTransport and ResolveInstancePresence, which compute its endpoint
@@ -1242,7 +1257,7 @@ func (r *Registry) computeInstances() {
 		if rec.lazy != nil && !topGlobsAuth && rec.head.Transport.Auth != AuthOAuthGitHubCopilot && !r.implicitCredentialReady(rec, rec.head.Transport) {
 			continue
 		}
-		t := r.connectionTransport(rec)
+		t := r.connectionTransportEphemeral(rec)
 		autoSelectable := true
 		if t.Auth == AuthOAuthGitHubCopilot {
 			// No record means the user never signed in. The row is listed

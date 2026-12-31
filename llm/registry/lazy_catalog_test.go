@@ -515,6 +515,60 @@ func TestLazyCatalog_ResolveInstancePresenceDoesNotMaterialize(t *testing.T) {
 	}
 }
 
+func TestComputeInstances_TopGlobDoesNotMaterializeUnmatchedProviders(t *testing.T) {
+	t.Parallel()
+	snap, err := getEmbeddedRaw()
+	if err != nil {
+		t.Fatalf("getEmbeddedRaw: %v", err)
+	}
+	heads, err := scanModelsDevHeads(snap.data)
+	if err != nil {
+		t.Fatalf("scanModelsDevHeads: %v", err)
+	}
+	ov, err := loadEmbeddedOverlay()
+	if err != nil {
+		t.Fatalf("loadEmbeddedOverlay: %v", err)
+	}
+	shared, err := mergeCuratedLazy(heads, ov)
+	if err != nil {
+		t.Fatalf("mergeCuratedLazy: %v", err)
+	}
+	r := &Registry{
+		presets:      shared.presets,
+		defaultOrder: shared.defaultOrder,
+		topGlobs: map[string]map[string]Model{
+			LayerOverlay: shared.topGlobs[LayerOverlay],
+			LayerConfig: {
+				"gpt-5*": {Transport: &Transport{Auth: AuthNone}},
+			},
+		},
+		curated:    make(map[string]*record, len(shared.curated)),
+		explicit:   map[string]*record{},
+		env:        mapEnv(nil),
+		catalogTag: LayerSnapshot,
+	}
+	for id, rec := range shared.curated {
+		own := *rec
+		r.curated[id] = &own
+		r.computeHidden(&own)
+	}
+	r.computeInstances()
+
+	if _, ok := r.Instance("openrouter"); ok {
+		t.Fatal("openrouter should be excluded from Instances() without credentials")
+	}
+	if rec := r.curated["openrouter"]; rec.lazy.parsedRows != nil || rec.lazy.rows != nil {
+		t.Fatal("computeInstances materialized openrouter when a narrow top-level glob cannot match its default model")
+	}
+	openai, ok := r.Instance("openai")
+	if !ok {
+		t.Fatal("expected openai to be included when top-level glob routes its default model to auth = none")
+	}
+	if openai.Auth != AuthNone {
+		t.Fatalf("openai.Auth = %q, want %q", openai.Auth, AuthNone)
+	}
+}
+
 func TestLazyCatalog_ConcurrentMaterialization(t *testing.T) {
 	t.Parallel()
 	snap, err := getEmbeddedRaw()
