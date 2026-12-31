@@ -30,6 +30,7 @@ import (
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
@@ -225,15 +226,10 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	if err != nil {
 		return nil, err
 	}
-	store, ownsArtifactStore, workerPool, ownsCodeWorkerPool, artifactStoreErr := resolveRestoredResources(&cfg, env)
+	store, ownsArtifactStore, artifactStoreErr := resolveArtifactStore(cfg.artifactStore, cfg.artifactStoreInherited)
 	defer func() {
-		if !restoreComplete {
-			if ownsArtifactStore {
-				_ = store.Close()
-			}
-			if ownsCodeWorkerPool && workerPool != nil {
-				workerPool.Close()
-			}
+		if !restoreComplete && ownsArtifactStore {
+			_ = store.Close()
 		}
 	}()
 	clientMutations, err := loadRestoredClientMutationStore(&cfg, &meta)
@@ -250,7 +246,8 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 			_ = resumeTranscript.Close()
 		}
 	}()
-	if err := prepareRestoredSessionState(&cfg, env, &restoreCfg, &meta, transcriptEntries); err != nil {
+	probedHostFacts, err := prepareRestoredSessionState(&cfg, env, &restoreCfg, &meta, transcriptEntries)
+	if err != nil {
 		return nil, err
 	}
 
@@ -261,6 +258,23 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	}
 	defer releaseConstructorApps(env, &restoreComplete)
 	sessCtx, sessCancel, delegationAllowance := startRestoredSessionRuntime(&cfg, &meta)
+	if probedHostFacts == nil && cfg.testOnly.sandboxProber == nil {
+		if facts, ok := probedSandboxHostFacts(cfg.LifetimeContext); ok {
+			probedHostFacts = &facts
+		}
+	}
+	// Resolve the code worker pool after prepareRestoredSessionState has
+	// provisioned any persisted sandbox so CodeMode reuses the resolved policy
+	// and probed HostFacts instead of probing a second time.
+	workerPool, ownsCodeWorkerPool, probedHostFacts := resolveCodeWorkerPoolWithFacts(cfg, env, probedHostFacts)
+	if probedHostFacts != nil {
+		cfg.LifetimeContext = WithProbedSandboxHostFacts(cfg.LifetimeContext, *probedHostFacts)
+	}
+	defer func() {
+		if !restoreComplete && ownsCodeWorkerPool && workerPool != nil {
+			workerPool.Close()
+		}
+	}()
 	s := &Session{
 		id:                       meta.ID,
 		lockTracer:               &locktrace.Tracer{},
@@ -312,6 +326,9 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		subscriberCountFn:           cfg.spawn.subscriberCount,
 	}
 	s.codeAgents = newSessionCodeAgentHost(s)
+	if probedHostFacts != nil {
+		s.seedSandboxHostFacts(*probedHostFacts)
+	}
 	s.bindDescendantTranscriptPublication()
 	defer func() {
 		if !restoreComplete {
@@ -628,12 +645,6 @@ func buildRestoredSessionConfig(meta *schema.SessionMeta, restoreCfg *RestoreSes
 	return cfg, savedModelFallbacks, nil
 }
 
-func resolveRestoredResources(cfg *SessionConfig, env execenv.ExecutionEnvironment) (artifactStore, bool, *codemode.WorkerPool, bool, error) {
-	store, ownsArtifactStore, artifactStoreErr := resolveArtifactStore(cfg.artifactStore, cfg.artifactStoreInherited)
-	workerPool, ownsCodeWorkerPool := resolveCodeWorkerPool(*cfg, env)
-	return store, ownsArtifactStore, workerPool, ownsCodeWorkerPool, artifactStoreErr
-}
-
 func loadRestoredClientMutationStore(cfg *SessionConfig, meta *schema.SessionMeta) (*mutationstore.Store, error) {
 	clientMutations, err := newClientMutationStore(cfg.StateDir, meta.ID)
 	if err != nil {
@@ -666,7 +677,7 @@ func openRestoredTranscript(cfg *SessionConfig, meta *schema.SessionMeta, client
 	return resumeTranscript, transcriptEntries, resumeStored, failures, nil
 }
 
-func prepareRestoredSessionState(cfg *SessionConfig, env execenv.ExecutionEnvironment, restoreCfg *RestoreSessionConfig, meta *schema.SessionMeta, transcriptEntries *transcript.Entries) error {
+func prepareRestoredSessionState(cfg *SessionConfig, env execenv.ExecutionEnvironment, restoreCfg *RestoreSessionConfig, meta *schema.SessionMeta, transcriptEntries *transcript.Entries) (*sandbox.HostFacts, error) {
 	// After the transcript is accepted, so a resume refused for a damaged
 	// transcript leaves the state dir exactly as it found it.
 	prepareSessionStateDirs(*cfg)
@@ -678,13 +689,16 @@ func prepareRestoredSessionState(cfg *SessionConfig, env execenv.ExecutionEnviro
 	// longer enforce the mode fails closed here (a *sandbox.RefusalError) rather
 	// than resuming unconfined, and config drift can never widen an old session's
 	// box. An off/empty mode skips the probe and restores byte-identically.
+	var probedHostFacts *sandbox.HostFacts
 	if !restoreCfg.sandboxProvisioned {
-		if err := provisionRestoredSandbox(*cfg, env); err != nil {
-			return err
+		var err error
+		probedHostFacts, err = provisionRestoredSandbox(*cfg, env)
+		if err != nil {
+			return nil, err
 		}
 	}
 	if err := env.Initialize(); err != nil {
-		return fmt.Errorf("env initialize: %w", err)
+		return nil, fmt.Errorf("env initialize: %w", err)
 	}
 
 	// Reconcile the typed compaction handoff receipts from ALL decoded
@@ -696,7 +710,7 @@ func prepareRestoredSessionState(cfg *SessionConfig, env execenv.ExecutionEnviro
 	// repeat a delivered operation or attach a retired selection to another
 	// fold; nothing is inferred from old text or tool calls.
 	skillstate.Reconcile(transcriptEntries.All(), meta.Skills, meta.ID)
-	return nil
+	return probedHostFacts, nil
 }
 
 func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta *schema.SessionMeta, cfg *SessionConfig, clientMutations *mutationstore.Store, store artifactStore, resumeStored []schema.TurnStored) ([]schema.Turn, int, string, bool, map[string]string, map[string]clientMutationTranscriptItems) {

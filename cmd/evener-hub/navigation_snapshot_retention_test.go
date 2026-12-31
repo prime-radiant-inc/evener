@@ -27,6 +27,7 @@ import (
 	"runtime"
 	"slices"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -137,12 +138,14 @@ func TestWakeGateReplayMatchesDirectProjectResolution(t *testing.T) {
 	carried := missingDir(t)
 	worktreeRoot := projectDir(t)
 	sharedPath := projectDir(t)
+	missingShared := missingDir(t)
 
 	tests := []struct {
 		name               string
 		metas              []schema.SessionMeta
 		live               []hubcore.LiveEntry
 		mutate             func(t *testing.T)
+		immediateDrift     bool
 		driftAfterMutation bool
 	}{
 		{
@@ -153,6 +156,7 @@ func TestWakeGateReplayMatchesDirectProjectResolution(t *testing.T) {
 				meta("s-c", multiProject[2]),
 			},
 			mutate:             func(t *testing.T) { removeDir(t, multiProject[1]) },
+			immediateDrift:     false,
 			driftAfterMutation: true,
 		},
 		{
@@ -163,6 +167,7 @@ func TestWakeGateReplayMatchesDirectProjectResolution(t *testing.T) {
 				{ID: "grandchild", ParentSessionID: "child", IsSubagent: true, JobTreeRootSessionID: "root", EnvInfo: schema.EnvironmentInfo{WorkingDir: nestedProject}},
 			},
 			mutate:             func(t *testing.T) { removeDir(t, nestedProject) },
+			immediateDrift:     false,
 			driftAfterMutation: true,
 		},
 		{
@@ -171,6 +176,7 @@ func TestWakeGateReplayMatchesDirectProjectResolution(t *testing.T) {
 			name:               "archived project",
 			metas:              []schema.SessionMeta{meta("s-archived", archivedProject)},
 			mutate:             func(t *testing.T) { removeDir(t, archivedProject) },
+			immediateDrift:     false,
 			driftAfterMutation: true,
 		},
 		{
@@ -178,6 +184,7 @@ func TestWakeGateReplayMatchesDirectProjectResolution(t *testing.T) {
 			metas:              []schema.SessionMeta{meta("s-past", multiProject[0])},
 			live:               []hubcore.LiveEntry{live("s-live", liveOnly, identifier.Project{})},
 			mutate:             func(t *testing.T) { removeDir(t, liveOnly) },
+			immediateDrift:     true,
 			driftAfterMutation: true,
 		},
 		{
@@ -193,6 +200,7 @@ func TestWakeGateReplayMatchesDirectProjectResolution(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
+			immediateDrift:     false,
 			driftAfterMutation: false,
 		},
 		{
@@ -204,6 +212,7 @@ func TestWakeGateReplayMatchesDirectProjectResolution(t *testing.T) {
 				WorktreeRestoreRoot: worktreeRoot,
 			}},
 			mutate:             func(t *testing.T) { removeDir(t, worktreeRoot) },
+			immediateDrift:     false,
 			driftAfterMutation: true,
 		},
 		{
@@ -213,37 +222,77 @@ func TestWakeGateReplayMatchesDirectProjectResolution(t *testing.T) {
 				ID: "pc1-0123456789", CanonicalPath: sharedPath,
 			})},
 			mutate:             func(t *testing.T) { removeDir(t, sharedPath) },
+			immediateDrift:     true,
+			driftAfterMutation: true,
+		},
+		{
+			// A path in metas that initially failed to resolve fell back to
+			// the live carried identity; creating it later lets metas resolve
+			// first and win, which must be detected immediately on the live tier.
+			name:  "created meta path beats a carried live identity",
+			metas: []schema.SessionMeta{meta("s-missing-shared", missingShared)},
+			live: []hubcore.LiveEntry{live("s-missing-shared-live", missingShared, identifier.Project{
+				ID: "pcarried-012345678", CanonicalPath: missingShared,
+			})},
+			mutate: func(t *testing.T) {
+				if err := os.MkdirAll(filepath.Join(missingShared, ".git"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			immediateDrift:     true,
 			driftAfterMutation: true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			gate := &wakeRevisionGate{}
+			now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			gate := &wakeRevisionGate{now: func() time.Time { return now }}
+			resolved := web.cfg.ProjectMapCache.ResolveProjectMap(tt.metas, tt.live)
 			gate.complete(navigationSourceRevision{}, navigationSnapshot{
 				metas:            tt.metas,
 				live:             tt.live,
 				resolvedLive:     tt.live,
-				resolvedProjects: web.cfg.ProjectMapCache.ResolveProjectMap(tt.metas, tt.live),
+				resolvedProjects: resolved,
 			})
+			// The backstop retains the complete direct resolution, and the live
+			// fast-path subset contains only entries from allInputs/allResolved.
+			if !maps.Equal(gate.allResolved, resolved) {
+				t.Fatalf("backstop resolved map = %v, want direct %v", gate.allResolved, resolved)
+			}
+			for path, project := range gate.liveResolved {
+				if got, ok := resolved[path]; !ok || got != project {
+					t.Fatalf("live resolved %q = %v (ok=%t), want %v", path, project, ok, got)
+				}
+			}
+			for _, d := range gate.liveInputs.Dirs {
+				if !slices.Contains(gate.allInputs.Dirs, d) {
+					t.Fatalf("live dir %q missing from backstop allInputs.Dirs", d)
+				}
+			}
 			// The oracle is the pre-slimming decision: resolve the captured
 			// rows and live entries directly and compare them with the
 			// resolution the completed wake recorded.
 			direct := func() bool {
-				return !maps.Equal(web.cfg.ProjectMapCache.ResolveProjectMap(tt.metas, tt.live), gate.resolved)
+				return !maps.Equal(web.cfg.ProjectMapCache.ResolveProjectMap(tt.metas, tt.live), resolved)
 			}
 			check := func(label string, want bool) {
 				t.Helper()
 				if got := gate.replay(navigationSourceRevision{}, web); got != want {
-					t.Fatalf("%s: replay = %t, want %t (direct resolution drift = %t)\nretained inputs: %+v\nwake resolution: %+v\nprojection resolution: %+v\nfresh resolution: %+v",
-						label, got, want, direct(), gate.projectInputs, gate.resolved,
-						web.cfg.ProjectMapCache.ResolveProjectMapInputs(gate.projectInputs),
+					t.Fatalf("%s: replay = %t, want %t (direct resolution drift = %t)\nlive inputs: %+v\nall inputs: %+v\nwake resolution: %+v\nlive resolution: %+v\nall resolution: %+v\nfresh resolution: %+v",
+						label, got, want, direct(),
+						gate.liveInputs, gate.allInputs, resolved,
+						web.cfg.ProjectMapCache.ResolveProjectMapInputs(gate.liveInputs),
+						web.cfg.ProjectMapCache.ResolveProjectMapInputs(gate.allInputs),
 						web.cfg.ProjectMapCache.ResolveProjectMap(tt.metas, tt.live))
 				}
 			}
 			check("unchanged", true)
 			tt.mutate(t)
-			check("after mutation", !tt.driftAfterMutation)
+			now = now.Add(snapshotInterval)
+			check("after mutation on 5s tick", !tt.immediateDrift)
+			now = now.Add(historicalProjectDriftInterval)
+			check("after mutation on historical backstop", !tt.driftAfterMutation)
 		})
 	}
 }

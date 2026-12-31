@@ -19,9 +19,17 @@ var probeSandboxHost = func(env *execenv.LocalExecutionEnvironment) sandbox.Host
 }
 
 // provisionSandbox is cmdutil.ProvisionSandbox against the real host probe;
-// tests swap probeSandboxHost to control the host facts.
+// tests swap probeSandboxHost to control the host facts. Probed full host
+// facts are attached to cfg.LifetimeContext so session initialization reuses
+// them instead of probing again for CodeMode or delegate tool schemas.
 func provisionSandbox(env *execenv.LocalExecutionEnvironment, cfg *agent.SessionConfig, cwd string) error {
-	return cmdutil.ProvisionSandbox(env, cfg, cwd, probeSandboxHost)
+	return cmdutil.ProvisionSandbox(env, cfg, cwd, func(local *execenv.LocalExecutionEnvironment) sandbox.HostFacts {
+		facts := probeSandboxHost(local)
+		if cfg != nil {
+			cfg.LifetimeContext = agent.WithProbedSandboxHostFacts(cfg.LifetimeContext, facts)
+		}
+		return facts
+	})
 }
 
 // startScratchReclaim runs the reclaim on its own goroutine.

@@ -109,7 +109,7 @@ func TestRestoreOffSandboxUnchanged(t *testing.T) {
 func TestProvisionRestoredSandbox_Off(t *testing.T) {
 	t.Parallel()
 	cfg := SessionConfig{Sandbox: "off"}
-	if err := provisionRestoredSandbox(cfg, nil); err != nil {
+	if _, err := provisionRestoredSandbox(cfg, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -117,7 +117,7 @@ func TestProvisionRestoredSandbox_Off(t *testing.T) {
 func TestProvisionRestoredSandbox_NonLocalWithMode(t *testing.T) {
 	t.Parallel()
 	cfg := SessionConfig{Sandbox: "read-only"}
-	err := provisionRestoredSandbox(cfg, nil)
+	_, err := provisionRestoredSandbox(cfg, nil)
 	if err == nil {
 		t.Fatal("expected error for non-local env with non-off mode")
 	}

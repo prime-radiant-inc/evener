@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ type snapshotWakeFixture struct {
 	watcher  *hubcore.AttentionWatcher
 	inputs   *hubcore.InputsVersion
 	gate     *wakeRevisionGate
+	now      time.Time
 	builds   int
 	snapshot func() navigationSnapshot
 }
@@ -35,9 +37,10 @@ func newSnapshotWakeFixture(t *testing.T) *snapshotWakeFixture {
 	t.Helper()
 	f := &snapshotWakeFixture{
 		inputs:   &hubcore.InputsVersion{},
-		gate:     &wakeRevisionGate{},
+		now:      time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 		snapshot: func() navigationSnapshot { return navigationSnapshot{} },
 	}
+	f.gate = &wakeRevisionGate{now: func() time.Time { return f.now }}
 	oldInputs := hubNavigationInputs
 	hubNavigationInputs = func(*WebServer, context.Context) navigationSnapshot {
 		f.builds++
@@ -142,9 +145,10 @@ func TestSnapshotWakeSkippedTickStillConfirmsDisappearedRosterRows(t *testing.T)
 }
 
 // Project identity is resolved from the filesystem, and no hub store bumps
-// when a checkout moves under a live session: the retained resolution is the
-// only wake input that can drift on an unchanged revision. A replayed wake
-// re-resolves it and rebuilds when it moved.
+// when a checkout moves: the retained resolution is the only wake input that
+// can drift on an unchanged revision. Historical non-live directories are
+// skipped on 5 s ticks (zero probes when no sessions are live) and checked on
+// historicalProjectDriftInterval.
 func TestSnapshotWakeRebuildsWhenProjectIdentityDrifts(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
@@ -159,19 +163,158 @@ func TestSnapshotWakeRebuildsWhenProjectIdentityDrifts(t *testing.T) {
 	f.snapshot = func() navigationSnapshot {
 		return navigationSnapshot{metas: metas, resolvedProjects: resolved}
 	}
+	var calls []hubcore.ProjectMapInputs
+	oldResolve := hubResolveProjectMapInputs
+	hubResolveProjectMapInputs = func(cache *hubcore.ProjectMapCache, inputs hubcore.ProjectMapInputs) map[string]identifier.Project {
+		calls = append(calls, inputs)
+		return oldResolve(cache, inputs)
+	}
+	t.Cleanup(func() { hubResolveProjectMapInputs = oldResolve })
 
 	f.run(t)
 	if f.builds != 1 {
 		t.Fatalf("first wake built %d snapshots, want 1", f.builds)
 	}
-	// The checkout the session records is deleted, so fresh resolution
-	// fails where the completed wake's retained one succeeded.
+	// The checkout the historical session records is deleted; unchanged ticks
+	// must skip probing it until historicalProjectDriftInterval elapses.
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
 	}
+	for elapsed := snapshotInterval; elapsed < historicalProjectDriftInterval; elapsed += snapshotInterval {
+		f.now = f.now.Add(snapshotInterval)
+		f.run(t)
+		if f.builds != 1 {
+			t.Fatalf("wake at +%s rebuilt before historical backstop: builds=%d, want 1", elapsed, f.builds)
+		}
+		if len(calls) != 0 {
+			t.Fatalf("wake at +%s probed %d historical input set(s) with no live sessions, want 0", elapsed, len(calls))
+		}
+	}
+	f.now = f.now.Add(snapshotInterval)
 	f.run(t)
 	if f.builds != 2 {
-		t.Fatalf("wake after identity drift built %d snapshots, want 2", f.builds)
+		t.Fatalf("wake after historical backstop built %d snapshots, want 2", f.builds)
+	}
+	if len(calls) != 1 || !slices.Equal(calls[0].Dirs, []string{dir}) || len(calls[0].Live) != 0 {
+		t.Fatalf("backstop probe calls = %+v, want one historical call for %q", calls, dir)
+	}
+}
+
+// On unchanged-revision wakes with both live and historical sessions, 5 s
+// ticks probe only live paths (including shared live+meta paths) and skip
+// non-live historical paths; backstop ticks probe historical paths once
+// without double-resolving live or shared paths; live drift still rebuilds
+// immediately on the next 5 s tick.
+func TestSnapshotWakeProbesLiveAndHistoricalTiersSeparately(t *testing.T) {
+	makeRepo := func() string {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	histDir := makeRepo()
+	liveDir := makeRepo()
+	sharedDir := makeRepo()
+	crashedDir := makeRepo()
+	metas := []schema.SessionMeta{
+		{ID: "hist", EnvInfo: schema.EnvironmentInfo{WorkingDir: histDir}},
+		{ID: "shared-meta", EnvInfo: schema.EnvironmentInfo{WorkingDir: sharedDir}},
+	}
+	live := []hubcore.LiveEntry{
+		{Entry: rendezvous.Entry{WorkspaceRef: "local:live", SessionID: "live", WorkingDir: liveDir}, SessionID: "live"},
+		{Entry: rendezvous.Entry{WorkspaceRef: "local:crashed", SessionID: "crashed", WorkingDir: crashedDir}, SessionID: "crashed", Crashed: true},
+		{
+			Entry:     rendezvous.Entry{WorkspaceRef: "local:shared", SessionID: "shared", WorkingDir: sharedDir},
+			SessionID: "shared",
+			Project:   identifier.Project{ID: "pcarried-012345678", CanonicalPath: sharedDir},
+		},
+	}
+	f := newSnapshotWakeFixture(t)
+	resolved := f.web.cfg.ProjectMapCache.ResolveProjectMap(metas, live)
+	f.snapshot = func() navigationSnapshot {
+		return navigationSnapshot{metas: metas, live: live, resolvedLive: live, resolvedProjects: resolved}
+	}
+	var resolveCalls int
+	var probedDirs map[string]int
+	resetProbes := func() {
+		resolveCalls = 0
+		probedDirs = make(map[string]int)
+	}
+	resetProbes()
+	oldResolve := hubResolveProjectMapInputs
+	hubResolveProjectMapInputs = func(cache *hubcore.ProjectMapCache, inputs hubcore.ProjectMapInputs) map[string]identifier.Project {
+		resolveCalls++
+		seen := make(map[string]struct{}, len(inputs.Dirs)+len(inputs.Live))
+		for _, d := range inputs.Dirs {
+			seen[d] = struct{}{}
+		}
+		for _, le := range inputs.Live {
+			if le.WorkingDir != "" {
+				seen[le.WorkingDir] = struct{}{}
+			}
+		}
+		for d := range seen {
+			probedDirs[d]++
+		}
+		return oldResolve(cache, inputs)
+	}
+	t.Cleanup(func() { hubResolveProjectMapInputs = oldResolve })
+
+	f.run(t)
+	if f.builds != 1 {
+		t.Fatalf("first wake built %d snapshots, want 1", f.builds)
+	}
+
+	// Remove the historical-only checkout; 5 s ticks must probe only active live
+	// and shared paths, leaving historical and crashed paths untouched.
+	if err := os.RemoveAll(histDir); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		resetProbes()
+		f.now = f.now.Add(snapshotInterval)
+		f.run(t)
+		if f.builds != 1 {
+			t.Fatalf("unchanged-revision tick rebuilt before backstop: builds=%d, want 1", f.builds)
+		}
+		if probedDirs[histDir] != 0 || probedDirs[crashedDir] != 0 {
+			t.Fatalf("5 s tick probed hist=%d crashed=%d, want 0 each", probedDirs[histDir], probedDirs[crashedDir])
+		}
+		if probedDirs[liveDir] != 1 || probedDirs[sharedDir] != 1 {
+			t.Fatalf("5 s tick probed counts = %v, want live and shared once each", probedDirs)
+		}
+	}
+
+	// At the backstop interval, one full resolver call probes every path once
+	// (sharing filesystem checks across all paths), and historical drift rebuilds.
+	resetProbes()
+	f.now = f.now.Add(historicalProjectDriftInterval - 2*snapshotInterval)
+	f.run(t)
+	if f.builds != 2 {
+		t.Fatalf("backstop tick built %d snapshots, want 2", f.builds)
+	}
+	if resolveCalls != 1 {
+		t.Fatalf("backstop tick made %d resolver calls, want 1", resolveCalls)
+	}
+	if probedDirs[histDir] != 1 || probedDirs[crashedDir] != 1 || probedDirs[liveDir] != 1 || probedDirs[sharedDir] != 1 {
+		t.Fatalf("backstop tick probed counts = %v, want hist/crashed/live/shared exactly once each", probedDirs)
+	}
+
+	// Live drift still rebuilds immediately on the next 5 s tick while
+	// historical and crashed directories remain skipped.
+	if err := os.RemoveAll(liveDir); err != nil {
+		t.Fatal(err)
+	}
+	resetProbes()
+	f.now = f.now.Add(snapshotInterval)
+	f.run(t)
+	if f.builds != 3 {
+		t.Fatalf("wake after live drift built %d snapshots, want 3", f.builds)
+	}
+	if probedDirs[histDir] != 0 || probedDirs[crashedDir] != 0 {
+		t.Fatalf("5 s live-drift tick probed hist=%d crashed=%d, want 0 each", probedDirs[histDir], probedDirs[crashedDir])
 	}
 }
 

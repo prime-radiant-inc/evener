@@ -133,14 +133,32 @@ func StripDatedSuffix(id string) string {
 var modelVendorDotRe = regexp.MustCompile(`^(?:anthropic|openai|google|amazon|meta|mistral|cohere|ai21|deepseek|zai|qwen|minimax|moonshotai|xai)\.`)
 var modelSuffixRe = regexp.MustCompile(`(?:\[1m\]|@[^@]+|:(?:thinking(?::[a-z0-9_-]+)?|free|nitro|beta|extended|online|exacto|floor|latest)|-\d{8}(?:-v\d+(?::\d+)?)?|-\d{4}-\d{2}-\d{2}|-\d{2}-20\d{2}|-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])|-v\d+(?::\d+)?|-00\d)+$`)
 
+// deepseekSuffixRe strips the non-identity suffixes DeepSeek's Hugging Face
+// weights names and LunaRoute pool ids carry: a month-day snapshot
+// ("DeepSeek-V4.1-Flash-1214") and the background routing pool
+// ("deepseek-4.1-flash-background").
+var deepseekSuffixRe = regexp.MustCompile(`(?:-background|-(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))+$`)
+
 func normalizeModelIdentity(id string) string {
 	s := strings.ToLower(strings.TrimSpace(id))
 	if i := strings.LastIndexByte(s, '/'); i >= 0 && i+1 < len(s) {
 		s = s[i+1:]
 	}
 	s = modelVendorDotRe.ReplaceAllString(stripRegionPrefix(s), "")
+	// DeepSeek's Hugging Face weights names carry a "v" before the version
+	// ("DeepSeek-V4.1-Flash") where the short ids omit it
+	// ("deepseek-4.1-flash"). Normalize it before the generic suffix rule
+	// reads a bare "-v4" as a Bedrock-style version suffix.
+	if rest, ok := strings.CutPrefix(s, "deepseek-v"); ok && rest != "" && rest[0] >= '0' && rest[0] <= '9' {
+		s = "deepseek-" + rest
+	}
 	if trimmed := modelSuffixRe.ReplaceAllString(s, ""); trimmed != "" {
 		s = trimmed
+	}
+	if strings.HasPrefix(s, "deepseek-") {
+		if trimmed := deepseekSuffixRe.ReplaceAllString(s, ""); trimmed != "" {
+			s = trimmed
+		}
 	}
 	return strings.ReplaceAll(s, ".", "-")
 }

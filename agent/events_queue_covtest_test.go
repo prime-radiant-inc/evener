@@ -73,6 +73,42 @@ func TestCovRouteSystemNotification_EmptyReceiver(t *testing.T) {
 	}
 }
 
+func TestRestartCancellationRoutesThroughParentSystemNotificationQueue(t *testing.T) {
+	t.Parallel()
+	parent := newTestSession(t)
+	parent.stateDir = t.TempDir()
+	child := newTestSession(t)
+	child.cfg.spawn.parentSessionID = parent.ID()
+	child.cfg.spawn.parentSystemNotification = parent.routeSystemNotification
+	parent.subagents.track(&subagent{id: child.ID(), sess: child})
+
+	const payload = "route-system-notification-payload"
+	if !child.routeSystemNotification(parent.ID(), payload) {
+		t.Fatal("child-to-parent system notification route was rejected")
+	}
+
+	parent.mu.Lock()
+	if len(parent.inbox.SteeringSnapshot()) != 1 {
+		parent.mu.Unlock()
+		t.Fatalf("parent steering queue = %+v, want one system notification", parent.inbox.SteeringSnapshot())
+	}
+	message := parent.inbox.SteeringSnapshot()[0]
+	parent.mu.Unlock()
+	if message.Text != payload {
+		t.Errorf("system notification text = %q, want %q", message.Text, payload)
+	}
+	if message.Kind != events.SteeringKindNotification {
+		t.Errorf("system notification kind = %q, want %q", message.Kind, events.SteeringKindNotification)
+	}
+	steering, err := loadQueues(parent.stateDir, parent.ID())
+	if err != nil {
+		t.Fatalf("load persisted system notification: %v", err)
+	}
+	if len(steering) != 1 || steering[0].Text != payload || steering[0].Kind != events.SteeringKindNotification {
+		t.Fatalf("persisted steering queue = %+v, want one system notification carrying payload", steering)
+	}
+}
+
 // TestCovSteerFromUserWithImages_Empty covers the empty message+images guard.
 func TestCovSteerFromUserWithImages_Empty(t *testing.T) {
 	t.Parallel()

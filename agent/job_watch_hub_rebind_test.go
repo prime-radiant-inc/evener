@@ -30,8 +30,7 @@ func observeRecovery(t *testing.T, jm *jobManager, watchID string, updates ...ap
 // wrongly: a distinct ID must be delivered, and a repeat of the same ID must
 // still be suppressed, or the fix would simply remove dedup.
 func TestManagerWatchRebindDeliversNewQuestionAfterEarlierOne(t *testing.T) {
-	root := newMessagingRoot(t, newMessagingAdapter(), nil)
-	jm := root.jobManager
+	jm := newHubWatchManager(t)
 	const ref, instance, generation = "local:worker", "worker-instance", "7@worker"
 	watch, err := jm.configureHubWatch(ref, instance, generation, "local:manager", []string{"question"}, false)
 	if err != nil {
@@ -97,8 +96,7 @@ func TestManagerWatchRebindDeliversNewQuestionAfterEarlierOne(t *testing.T) {
 }
 
 func TestManagerWatchRecoverySnapshotDeliversReplacementQuestionInSameTurn(t *testing.T) {
-	root := newMessagingRoot(t, newMessagingAdapter(), nil)
-	jm := root.jobManager
+	jm := newHubWatchManager(t)
 	const ref, instance, generation, turn = "local:worker", "worker-instance", "7@worker", "turn-1"
 	watch, err := jm.configureHubWatch(ref, instance, generation, "local:manager", []string{"question"}, false)
 	if err != nil {
@@ -133,8 +131,7 @@ func TestManagerWatchRecoverySnapshotDeliversReplacementQuestionInSameTurn(t *te
 // resync it is not an observation loss, so it must not deliver an
 // interruption notice.
 func TestManagerWatchResyncOnFlowingObservationDeliversNoInterruptionNotice(t *testing.T) {
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	jm := root.jobManager
+	jm := newHubWatchManager(t)
 	watch, err := jm.configureHubWatch("local:worker", "worker-instance", "1", "local:manager", []string{"communicate"}, true)
 	if err != nil {
 		t.Fatal(err)
@@ -186,8 +183,7 @@ func TestManagerWatchResyncOnFlowingObservationDeliversNoInterruptionNotice(t *t
 // completion-only watch nor deliver an interruption notice, and the watch
 // must still complete on the recorded verdict the re-read replays.
 func TestManagerWatchResyncKeepsCompletionWatchArmedWithoutNotice(t *testing.T) {
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	jm := root.jobManager
+	jm := newHubWatchManager(t)
 	watch, err := jm.configureHubWatch("local:worker", "worker-instance", "1", "local:manager", nil, true)
 	if err != nil {
 		t.Fatal(err)

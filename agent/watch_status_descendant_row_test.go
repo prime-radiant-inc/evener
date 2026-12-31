@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // The thread LIST path holds every row ID before it samples any of them, so it
@@ -21,31 +21,21 @@ func TestLiveWatchRowsForSessionsAnswersThePageInOneWalk(t *testing.T) {
 	registerDescendantSession(t, root, child)
 	registerDescendantSession(t, child, grandchild)
 
-	root.jobManager.mu.Lock()
-	root.jobManager.watches[watchKey{Target: "job_root"}] = &watchConfig{
-		watchID: "watch-root", sourcePublic: "self", target: "job_root",
-		createdAt: agenttest.ClockStart(),
-	}
-	root.jobManager.mu.Unlock()
-	grandchild.jobManager.mu.Lock()
-	grandchild.jobManager.watches[watchKey{Target: "job_grandchild"}] = &watchConfig{
-		watchID: "watch-grandchild", sourcePublic: "self", target: "job_grandchild",
-		createdAt: agenttest.ClockStart(),
-	}
-	grandchild.jobManager.mu.Unlock()
+	rootWatch := installSessionWatch(t, root, "")
+	grandchildWatch := installSessionWatch(t, grandchild, "")
 
 	page := root.LiveWatchRowsForSessions([]string{root.ID(), child.ID(), grandchild.ID(), "nobody", ""})
 	if len(page) != 3 {
 		t.Fatalf("page answers = %+v, want exactly the root and its two live descendants", page)
 	}
-	if rows := page[root.ID()]; len(rows) != 1 || rows[0].ID != "watch-root" {
+	if rows := page[root.ID()]; len(rows) != 1 || rows[0].ID != rootWatch {
 		t.Fatalf("root answer = %+v, want its own watch", rows)
 	}
 	childRows, present := page[child.ID()]
 	if !present || childRows == nil || len(childRows) != 0 {
 		t.Fatalf("known descendant with no watches = %+v (present %v), want a present non-nil empty answer", childRows, present)
 	}
-	if rows := page[grandchild.ID()]; len(rows) != 1 || rows[0].ID != "watch-grandchild" {
+	if rows := page[grandchild.ID()]; len(rows) != 1 || rows[0].ID != grandchildWatch {
 		t.Fatalf("nested descendant answer = %+v, want its own watch", rows)
 	}
 	if _, present := page["nobody"]; present {
@@ -72,15 +62,10 @@ func TestLiveWatchesForDescendantReturnsChildsOwnWatch(t *testing.T) {
 	child := newDescendantWatchSession(t)
 	registerDescendantSession(t, root, child)
 
-	child.jobManager.mu.Lock()
-	child.jobManager.watches[watchKey{Target: "job_child"}] = &watchConfig{
-		watchID: "watch-child", sourcePublic: "self", target: "job_child",
-		createdAt: agenttest.ClockStart(),
-	}
-	child.jobManager.mu.Unlock()
+	childWatch := installSessionWatch(t, child, "")
 
 	got := root.LiveWatchesForDescendant(child.ID())
-	if len(got) != 1 || got[0].ID != "watch-child" {
+	if len(got) != 1 || got[0].ID != childWatch {
 		t.Fatalf("descendant watches = %+v, want the child's own watch", got)
 	}
 	// The child's watch belongs to the child: the root's row must not claim it.
@@ -104,34 +89,24 @@ func TestLiveWatchesForDescendantFindsNestedDescendant(t *testing.T) {
 	registerDescendantSession(t, root, child)
 	registerDescendantSession(t, child, grandchild)
 
-	grandchild.jobManager.mu.Lock()
-	grandchild.jobManager.watches[watchKey{Target: "job_grandchild"}] = &watchConfig{
-		watchID: "watch-grandchild", sourcePublic: "self", target: "job_grandchild",
-		createdAt: agenttest.ClockStart(),
-	}
-	grandchild.jobManager.mu.Unlock()
+	grandchildWatch := installSessionWatch(t, grandchild, "")
 
 	got := root.LiveWatchesForDescendant(grandchild.ID())
-	if len(got) != 1 || got[0].ID != "watch-grandchild" {
+	if len(got) != 1 || got[0].ID != grandchildWatch {
 		t.Fatalf("nested descendant watches = %+v, want the grandchild's own watch", got)
 	}
 }
 
-// A receiver watch targeting a descendant's job lives in that descendant's
-// manager with the root recorded as the receiver. It belongs on the root's row,
-// so the descendant accessor must not surface it on the child's row.
+// A receiver watch for a descendant's work lives in that descendant's manager
+// with the root recorded as the receiver. It belongs on the root's row, so the
+// descendant accessor must not surface it on the child's row.
 func TestLiveWatchesForDescendantExcludesRootReceiverWatch(t *testing.T) {
 	t.Parallel()
 	root := newDescendantWatchSession(t)
 	child := newDescendantWatchSession(t)
 	registerDescendantSession(t, root, child)
 
-	child.jobManager.mu.Lock()
-	child.jobManager.watches[watchKey{Target: "job_child", ReceiverSessionID: root.ID()}] = &watchConfig{
-		watchID: "watch-for-root", sourcePublic: "self", target: "job_child",
-		receiverSessionID: root.ID(), createdAt: agenttest.ClockStart(),
-	}
-	child.jobManager.mu.Unlock()
+	receiverWatch := installDescendantReceiverWatch(t, root, child)
 
 	if rows := root.LiveWatchesForDescendant(child.ID()); len(rows) != 0 {
 		t.Fatalf("descendant watches = %+v, want none (the receiver is the root)", rows)
@@ -139,7 +114,7 @@ func TestLiveWatchesForDescendantExcludesRootReceiverWatch(t *testing.T) {
 	// The root's own row is resolved from the descendant managers too, and there
 	// the receiver watch belongs.
 	rows := root.LiveWatchRowsForSessions([]string{root.ID()})[root.ID()]
-	if len(rows) != 1 || rows[0].ID != "watch-for-root" {
+	if len(rows) != 1 || rows[0].ID != receiverWatch {
 		t.Fatalf("root projection = %+v, want the root-receiver watch held by the child", rows)
 	}
 }
@@ -156,25 +131,15 @@ func TestLiveWatchesForSessionAnswersForRootAndDescendant(t *testing.T) {
 	child := newDescendantWatchSession(t)
 	registerDescendantSession(t, root, child)
 
-	root.jobManager.mu.Lock()
-	root.jobManager.watches[watchKey{Target: "job_root"}] = &watchConfig{
-		watchID: "watch-root", sourcePublic: "self", target: "job_root",
-		createdAt: agenttest.ClockStart(),
-	}
-	root.jobManager.mu.Unlock()
-	child.jobManager.mu.Lock()
-	child.jobManager.watches[watchKey{Target: "job_child"}] = &watchConfig{
-		watchID: "watch-child", sourcePublic: "self", target: "job_child",
-		createdAt: agenttest.ClockStart(),
-	}
-	child.jobManager.mu.Unlock()
+	rootWatch := installSessionWatch(t, root, "")
+	childWatch := installSessionWatch(t, child, "")
 
 	rootRows := root.LiveWatchesForSession(root.ID())
-	if len(rootRows) != 1 || rootRows[0].ID != "watch-root" {
+	if len(rootRows) != 1 || rootRows[0].ID != rootWatch {
 		t.Fatalf("root live watches = %+v, want the root's own watch", rootRows)
 	}
 	childRows := root.LiveWatchesForSession(child.ID())
-	if len(childRows) != 1 || childRows[0].ID != "watch-child" {
+	if len(childRows) != 1 || childRows[0].ID != childWatch {
 		t.Fatalf("descendant live watches = %+v, want the child's own watch", childRows)
 	}
 	if rows := root.LiveWatchesForSession("nobody"); rows != nil {
@@ -257,21 +222,11 @@ func TestDetailedStatusWatchesStayOffTheDescendantManagers(t *testing.T) {
 	child := newDescendantWatchSession(t)
 	registerDescendantSession(t, root, child)
 
-	root.jobManager.mu.Lock()
-	root.jobManager.watches[watchKey{Target: "job_root"}] = &watchConfig{
-		watchID: "watch-root", sourcePublic: "self", target: "job_root",
-		createdAt: agenttest.ClockStart(),
-	}
-	root.jobManager.mu.Unlock()
-	child.jobManager.mu.Lock()
-	child.jobManager.watches[watchKey{Target: "job_child", ReceiverSessionID: root.ID()}] = &watchConfig{
-		watchID: "watch-for-root", sourcePublic: "self", target: "job_child",
-		receiverSessionID: root.ID(), createdAt: agenttest.ClockStart(),
-	}
-	child.jobManager.mu.Unlock()
+	rootWatch := installSessionWatch(t, root, "")
+	installDescendantReceiverWatch(t, root, child)
 
 	ds := root.DetailedStatus()
-	if len(ds.Watches) != 1 || ds.Watches[0].ID != "watch-root" {
+	if len(ds.Watches) != 1 || ds.Watches[0].ID != rootWatch {
 		t.Fatalf("DetailedStatus.Watches = %+v, want only the root manager's own row", ds.Watches)
 	}
 	// The LIST path still carries the receiver row, from the same walk it always
@@ -290,16 +245,48 @@ func newDescendantWatchSession(t *testing.T) *Session {
 	}))
 }
 
+// installSessionWatch configures one real session-event watch on session's
+// manager, keyed to receiverSessionID when set, and returns its watch ID.
+func installSessionWatch(t *testing.T, session *Session, receiverSessionID string) string {
+	t.Helper()
+	res, err := session.jobManager.configureWatch(watch.Request{
+		Operation:         "create",
+		Source:            "self",
+		Target:            watch.Caller,
+		Events:            []string{"communicate"},
+		ReceiverSessionID: receiverSessionID,
+	})
+	if err != nil {
+		t.Fatalf("configure watch: %v", err)
+	}
+	return res.WatchID
+}
+
+// installDescendantReceiverWatch starts a running job in child and registers
+// the root's watch on it the way job_watch does, through the descendant owner
+// path, which places a concrete-job watch in the child's manager with the root
+// as receiver.
+func installDescendantReceiverWatch(t *testing.T, root, child *Session) string {
+	t.Helper()
+	jobID := startWatchTargetShell(t, child, "watched child job")
+	res, forwarded, err := root.configureDescendantReceiverWatch(watch.Request{
+		Operation:   "create",
+		Source:      jobID,
+		Target:      jobID,
+		OutputMatch: "READY",
+	})
+	if err != nil || !forwarded {
+		t.Fatalf("register descendant receiver watch: forwarded=%v err=%v", forwarded, err)
+	}
+	return res.WatchID
+}
+
 // registerDescendantSession installs child as a live direct child of root in the
 // manager the daemon reaches children through, removing it at cleanup.
 func registerDescendantSession(t *testing.T, root, child *Session) {
 	t.Helper()
-	root.subagents.mu.Lock()
-	root.subagents.children.Track(child.ID(), &subagent{id: child.ID(), sess: child, running: true})
-	root.subagents.mu.Unlock()
+	root.subagents.track(&subagent{id: child.ID(), sess: child, running: true})
 	t.Cleanup(func() {
-		root.subagents.mu.Lock()
-		root.subagents.children.Remove(child.ID())
-		root.subagents.mu.Unlock()
+		root.subagents.removeSession(child.ID(), child)
 	})
 }

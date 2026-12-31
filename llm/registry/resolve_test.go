@@ -1824,6 +1824,18 @@ func TestModelFamilyShifted(t *testing.T) {
 		{"openrouter dot version and route tag", "anthropic/claude-opus-5.5:nitro", "claude-opus-5-5-20260901", false},
 		{"vertex @default suffix", "claude-opus-5@default", "claude-opus-5-20260901", false},
 		{"case-insensitive match", "moonshotai/Kimi-K3", "kimi-k3", false},
+		// DeepSeek's Hugging Face weights names carry a "v" version prefix and
+		// a month-day snapshot suffix; LunaRoute's -background pool names the
+		// same model too.
+		{"deepseek hf weights name", "deepseek-4.1-flash", "deepseek-ai/DeepSeek-V4.1-Flash-1214", false},
+		{"deepseek background pool", "deepseek-4.1-flash-background", "deepseek-ai/DeepSeek-V4.1-Flash-1214", false},
+		{"deepseek requested snapshot", "deepseek-4.1-flash-1214", "deepseek-ai/DeepSeek-V4.1-Flash-1214", false},
+		{"deepseek different served snapshot", "deepseek-4.1-flash-1214", "deepseek-ai/DeepSeek-V4.1-Flash-0731", false},
+		{"deepseek snapshot background combination", "deepseek-4.1-flash-1214-background", "deepseek-ai/DeepSeek-V4.1-Flash-1214", false},
+		{"deepseek catalog v-form to hf snapshot", "deepseek-v4-flash", "deepseek-ai/DeepSeek-V4-Flash-0731", false},
+		{"deepseek bare v version to hf snapshot", "deepseek-v4", "deepseek-ai/DeepSeek-V4-0731", false},
+		{"deepseek older weights version", "deepseek-3.2", "deepseek-ai/DeepSeek-V3.2", false},
+		{"deepseek r1 snapshot", "deepseek-r1", "deepseek-ai/DeepSeek-R1-0528", false},
 		// Floating aliases and missing values.
 		{"floating latest matches same version", "claude-3-5-sonnet-latest", "claude-3-5-sonnet-20241022", false},
 		{"floating latest matches same tier", "claude-opus-latest", "claude-opus-5-20260901", false},
@@ -1840,6 +1852,16 @@ func TestModelFamilyShifted(t *testing.T) {
 		{"gpt-5.4 to gpt-5.4-mini", "gpt-5.4", "gpt-5.4-mini", true},
 		{"gpt-5 to dated gpt-4o", "gpt-5", "gpt-4o-2024-08-06", true},
 		{"ollama distinct parameter sizes", "gemma4:31b", "gemma4:12b", true},
+		// Real DeepSeek tier and version shifts still fire.
+		{"deepseek flash to pro tier", "deepseek-4.1-flash", "deepseek-ai/DeepSeek-V4.1-Pro-1214", true},
+		{"deepseek background to pro tier", "deepseek-4.1-flash-background", "deepseek-ai/DeepSeek-V4.1-Pro-1214", true},
+		{"deepseek 4.1 to 4", "deepseek-4.1-flash", "deepseek-ai/DeepSeek-V4-Flash-0731", true},
+		{"deepseek flash to vision variant", "deepseek-4.1-flash", "deepseek-ai/DeepSeek-V4.1-Flash-Vision-Exp", true},
+		{"deepseek 4.1 to 3.2", "deepseek-4.1-flash", "deepseek-ai/DeepSeek-V3.2", true},
+		{"deepseek flash to r1 family", "deepseek-4.1-flash", "deepseek-ai/DeepSeek-R1-0528", true},
+		// Unrelated model ids keep their meaning.
+		{"unrelated qwen version shift", "qwen3.8-max", "qwen3.7-max", true},
+		{"unrelated llama size shift", "llama-3.1-405b", "llama-3.1-70b", true},
 	}
 	for _, tc := range cases {
 		if got := ModelFamilyShifted(tc.requested, tc.served); got != tc.want {

@@ -327,8 +327,12 @@ func checkFrozenWatchTimeline(t *testing.T, jm *jobManager, snapshot *watch.Snap
 	jm.mu.Lock()
 	live := jm.watches[watchKey{Target: "job_one"}]
 	jm.countWatchDeliveryLocked(live)
-	count := live.accounting.Deliveries()
 	jm.mu.Unlock()
+	liveSnapshot, _ := jm.observeWatchByID(snapshot.ID)
+	if liveSnapshot == nil {
+		t.Fatalf("live watch %s is no longer installed after delivery", snapshot.ID)
+	}
+	count := liveSnapshot.Accounting.Deliveries()
 	if count != watchDeliveryTimeCap+1 || snapshot.Accounting.Deliveries() != watchDeliveryTimeCap {
 		t.Fatalf("after delivery: live count = %d, snapshot count = %d", count, snapshot.Accounting.Deliveries())
 	}
@@ -358,18 +362,12 @@ func TestWatchDeliveryTimesRingCapsOldestFirst(t *testing.T) {
 		seq.Store(int64(step))
 		feed()
 
-		jm.mu.Lock()
-		_, cfg, ok := jm.watchConfigByIDLocked(watchID)
-		var deliveries int
-		var ring []string
-		if ok && cfg != nil {
-			deliveries = cfg.accounting.Deliveries()
-			ring = cfg.accounting.DeliveryTimes()
-		}
-		jm.mu.Unlock()
-		if !ok {
+		live, _ := jm.observeWatchByID(watchID)
+		if live == nil {
 			t.Fatalf("watch %s left the live set after delivery %d", watchID, step)
 		}
+		deliveries := live.Accounting.Deliveries()
+		ring := live.Accounting.DeliveryTimes()
 		if deliveries != step {
 			t.Fatalf("after delivery %d: deliveries = %d, want the count to track every delivery", step, deliveries)
 		}
@@ -418,18 +416,12 @@ func TestWatchDeliveryTimesStampFromTheJobManagerClock(t *testing.T) {
 	jm := newTestJM(t)
 	watchID, _, feed := installOutputWatchForDeliveryTimes(t, jm)
 
-	jm.mu.Lock()
-	_, cfg, ok := jm.watchConfigByIDLocked(watchID)
-	var before []string
-	var createdAt time.Time
-	if ok && cfg != nil {
-		before = cfg.accounting.DeliveryTimes()
-		createdAt = cfg.createdAt
-	}
-	jm.mu.Unlock()
-	if !ok {
+	installed, _ := jm.observeWatchByID(watchID)
+	if installed == nil {
 		t.Fatalf("watch %s is not installed", watchID)
 	}
+	before := installed.Accounting.DeliveryTimes()
+	createdAt := installed.CreatedAt
 	if before != nil {
 		t.Fatalf("a watch with no deliveries projects %#v, want nil", before)
 	}

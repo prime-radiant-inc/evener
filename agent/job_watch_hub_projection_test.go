@@ -14,8 +14,7 @@ import (
 
 func TestManagerWatchAnswerIsNotCommunicate(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(c *SessionConfig) { c.Manager = true })
-	jm := root.jobManager
+	jm := newHubWatchManager(t)
 	const ref, instance, generation = "local:worker", "instance", "7@worker"
 	watch, err := jm.configureHubWatch(ref, instance, generation, "local:manager", []string{"communicate"}, true)
 	if err != nil {
@@ -42,8 +41,7 @@ func TestManagerWatchResyncProjectedCompletion(t *testing.T) {
 	t.Parallel()
 	for _, active := range []string{"", "C"} {
 		t.Run("resync_active_"+active, func(t *testing.T) {
-			root := newMessagingRoot(t, newMessagingAdapter(), func(c *SessionConfig) { c.Manager = true })
-			jm := root.jobManager
+			jm := newHubWatchManager(t)
 			const ref, instance, generation = "local:worker", "instance", "7@worker"
 			scope := appwire.SessionObservationMetadata{Ref: ref, InstanceID: instance, GenerationID: generation}
 			watch, err := jm.configureHubWatch(ref, instance, generation, "local:manager", nil, true)
@@ -148,8 +146,7 @@ func managerProjectedTerminalItem(t *testing.T, turnID string) appwire.ThreadIte
 
 func TestManagerWatchPagedCompletionReplay(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(c *SessionConfig) { c.Manager = true })
-	jm := root.jobManager
+	jm := newHubWatchManager(t)
 	const ref, instance, generation = "local:worker", "instance", "7@worker"
 	scope := appwire.SessionObservationMetadata{Ref: ref, InstanceID: instance, GenerationID: generation}
 	watch, err := jm.configureHubWatch(ref, instance, generation, "local:manager", nil, true)

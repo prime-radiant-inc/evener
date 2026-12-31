@@ -217,10 +217,10 @@ func delegateSandboxParentContract(t *testing.T, mode sandbox.Mode, network bool
 	if got := delegatebox.Parent(session.currentEnv()); got.Mode != mode || got.Network != wantNetwork {
 		t.Fatalf("local parent sandbox = %+v, want (%s,%v)", got, mode, wantNetwork)
 	}
-	if err := provisionRestoredSandbox(SessionConfig{}, &agenttest.DenyEnv{}); err != nil {
+	if _, err := provisionRestoredSandbox(SessionConfig{}, &agenttest.DenyEnv{}); err != nil {
 		t.Fatalf("off sandbox restore returned error: %v", err)
 	}
-	if err := provisionRestoredSandbox(SessionConfig{Sandbox: "restricted"}, &agenttest.DenyEnv{}); err == nil {
+	if _, err := provisionRestoredSandbox(SessionConfig{Sandbox: "restricted"}, &agenttest.DenyEnv{}); err == nil {
 		t.Fatal("non-local sandbox restore was accepted")
 	}
 	delegateSandboxProvisionContract(t)
@@ -242,7 +242,7 @@ func delegateSandboxProvisionContract(t *testing.T) {
 		BwrapCapable:     true,
 		OverlaySupported: true,
 	}}
-	if err := provisionRestoredSandbox(cfg, local); err != nil {
+	if _, err := provisionRestoredSandbox(cfg, local); err != nil {
 		t.Fatalf("provision restored sandbox: %v", err)
 	}
 	if local.Sandbox == nil || !local.Sandbox.Enforced() || local.Wrapper == nil {
@@ -254,14 +254,14 @@ func delegateSandboxProvisionContract(t *testing.T) {
 	}
 	badResolve := SessionConfig{Sandbox: "mistyped"}
 	badResolve.testOnly.sandboxProber = cfg.testOnly.sandboxProber
-	if err := provisionRestoredSandbox(badResolve, execenv.NewLocalExecutionEnvironment(root)); err == nil {
+	if _, err := provisionRestoredSandbox(badResolve, execenv.NewLocalExecutionEnvironment(root)); err == nil {
 		t.Fatal("invalid persisted sandbox mode was accepted")
 	}
 	badWrapper := SessionConfig{Sandbox: "restricted"}
 	badWrapper.testOnly.sandboxProber = sandboxtest.FakeProber{Facts: sandbox.HostFacts{
 		OS: "linux", Home: t.TempDir(), BwrapPath: "relative/bwrap", BwrapCapable: true,
 	}}
-	if err := provisionRestoredSandbox(badWrapper, execenv.NewLocalExecutionEnvironment(root)); err == nil {
+	if _, err := provisionRestoredSandbox(badWrapper, execenv.NewLocalExecutionEnvironment(root)); err == nil {
 		t.Fatal("relative sandbox backend path was accepted")
 	}
 }
