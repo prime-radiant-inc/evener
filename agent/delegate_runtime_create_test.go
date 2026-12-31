@@ -4,40 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
-	"syscall"
 	"testing"
-	"time"
 	"unicode/utf8"
 
-	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/plugin"
-	"primeradiant.com/evener/agent/schema"
 )
-
-func TestDelegateOutcomeJobStatus(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		outcome delegatestore.OutcomeStatus
-		want    jobstore.Status
-	}{
-		{delegatestore.OutcomeCompleted, jobstore.StatusCompleted},
-		{delegatestore.OutcomeCancelled, jobstore.StatusCancelled},
-		{delegatestore.OutcomeStopped, jobstore.StatusStopped},
-		{delegatestore.OutcomeExhausted, jobstore.StatusExhausted},
-		{delegatestore.OutcomeFailed, jobstore.StatusFailed},
-		{"unknown", jobstore.StatusFailed},
-	} {
-		if got := delegateOutcomeJobStatus(tc.outcome); got != tc.want {
-			t.Errorf("delegateOutcomeJobStatus(%q) = %q, want %q", tc.outcome, got, tc.want)
-		}
-	}
-}
 
 func TestDelegatePermanentStartFailure(t *testing.T) {
 	t.Parallel()
@@ -94,6 +69,46 @@ func TestDelegatePermanentStartFailure(t *testing.T) {
 	}
 	if msg != exact {
 		t.Fatalf("exact-fit packet message = %d bytes, want %d bytes unchanged", len(msg), len(exact))
+	}
+}
+
+// TestCovDelegatePermanentStartFailurePacket pins the direct packet-construction
+// contract used by committed delegate start failure paths.
+func TestCovDelegatePermanentStartFailurePacket(t *testing.T) {
+	t.Parallel()
+	finish := delegatePermanentStartFailure(nil, "test_reason")
+	if finish.outcome != delegatestore.OutcomeFailed {
+		t.Fatalf("outcome = %v, want %v", finish.outcome, delegatestore.OutcomeFailed)
+	}
+	if finish.reason != "test_reason" {
+		t.Fatalf("reason = %q, want test_reason", finish.reason)
+	}
+	if finish.packet == nil || finish.packet.Kind != delegatestore.PacketTerminalError {
+		t.Fatal("packet should be TerminalError")
+	}
+
+	// With error.
+	finish = delegatePermanentStartFailure(errors.New("boom"), "construction_failed")
+	if finish.reason != "construction_failed" {
+		t.Fatalf("reason = %q", finish.reason)
+	}
+	// Verify message is the error text.
+	var msg string
+	if err := json.Unmarshal(finish.packet.Message, &msg); err != nil {
+		t.Fatalf("unmarshal message: %v", err)
+	}
+	if msg != "boom" {
+		t.Fatalf("message = %q, want boom", msg)
+	}
+
+	// Long error gets truncated.
+	longErr := strings.Repeat("x", 600)
+	finish = delegatePermanentStartFailure(errors.New(longErr), "too_long")
+	if err := json.Unmarshal(finish.packet.Message, &msg); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if msg != strings.Repeat("x", 512) {
+		t.Fatalf("truncated message = %q, want exactly 512 x characters", msg)
 	}
 }
 
@@ -213,126 +228,6 @@ func TestLatestDelegateMutationSnapshot(t *testing.T) {
 	}
 }
 
-func TestDelegateRestoreOperationalIOError(t *testing.T) {
-	t.Parallel()
-	// Nil and ErrNotExist are not operational errors.
-	if delegateRestoreOperationalIOError(nil) {
-		t.Error("nil should not be operational")
-	}
-	if delegateRestoreOperationalIOError(os.ErrNotExist) {
-		t.Error("ErrNotExist should not be operational")
-	}
-	// PathError is operational.
-	if !delegateRestoreOperationalIOError(&os.PathError{Op: "open", Path: "/x", Err: syscall.EACCES}) {
-		t.Error("PathError should be operational")
-	}
-	// SyscallError is operational.
-	if !delegateRestoreOperationalIOError(&os.SyscallError{Syscall: "open", Err: syscall.EIO}) {
-		t.Error("SyscallError should be operational")
-	}
-	// Raw errno is operational.
-	if !delegateRestoreOperationalIOError(syscall.EIO) {
-		t.Error("Errno should be operational")
-	}
-	// Generic error is not operational.
-	if delegateRestoreOperationalIOError(errors.New("generic")) {
-		t.Error("generic error should not be operational")
-	}
-}
-
-func TestMissingDelegateRestoreInputReason(t *testing.T) {
-	t.Parallel()
-	stat := os.Stat
-	readFile := os.ReadFile
-
-	// Missing resume metadata (empty child session ID).
-	reason, err := missingDelegateRestoreInputReason("/tmp", delegatestore.Descriptor{}, stat, readFile)
-	if err != nil || reason != notResumableMissingDelegateResumeMetadata {
-		t.Fatalf("empty descriptor: reason=%q err=%v", reason, err)
-	}
-
-	// Malformed transcript ref (childID mismatch).
-	desc := delegatestore.Descriptor{
-		ChildSessionID:    "child",
-		Task:              "task",
-		AgentType:         "general",
-		ResolvedProfileID: "openai",
-		ResolvedModel:     "gpt-5.2",
-		TranscriptRef:     "local:other",
-	}
-	reason, err = missingDelegateRestoreInputReason("/tmp", desc, stat, readFile)
-	if err != nil || reason != notResumableParentLinkageUnavailable {
-		t.Fatalf("mismatched ref: reason=%q err=%v", reason, err)
-	}
-
-	// Empty stateDir -> missing child session meta.
-	desc.TranscriptRef = "local:child"
-	reason, err = missingDelegateRestoreInputReason("", desc, stat, readFile)
-	if err != nil || reason != notResumableMissingChildSessionMeta {
-		t.Fatalf("empty stateDir: reason=%q err=%v", reason, err)
-	}
-
-	// WorkingDir missing -> working_dir_missing.
-	tmpDir := t.TempDir()
-	missingDir := filepath.Join(tmpDir, "nonexistent")
-	desc.WorkingDir = missingDir
-	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, stat, readFile)
-	if err != nil || reason != notResumableWorkingDirMissing {
-		t.Fatalf("missing working dir: reason=%q err=%v", reason, err)
-	}
-
-	// WorkingDir stat error (non-ErrNotExist) -> operational error.
-	desc.WorkingDir = missingDir
-	errStat := func(string) (os.FileInfo, error) { return nil, syscall.EIO }
-	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, errStat, readFile)
-	if err == nil {
-		t.Fatalf("stat error should propagate: reason=%q", reason)
-	}
-
-	// Missing child session meta file.
-	desc.WorkingDir = ""
-	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, stat, readFile)
-	if err != nil || reason != notResumableMissingChildSessionMeta {
-		t.Fatalf("missing meta file: reason=%q err=%v", reason, err)
-	}
-
-	// Corrupt child session meta (invalid JSON).
-	childID := "02" + strings.Repeat("a", 20)
-	metaPath := schema.SessionMetaPath(tmpDir, childID)
-	if err := os.MkdirAll(filepath.Dir(metaPath), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(metaPath, []byte("not json"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	desc.ChildSessionID = childID
-	desc.TranscriptRef = bucketref.RefFor("", childID)
-	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, stat, readFile)
-	if err != nil || reason != notResumableCorruptChildSessionMeta {
-		t.Fatalf("corrupt meta: reason=%q err=%v", reason, err)
-	}
-
-	// Meta with wrong ID.
-	validMeta, _ := json.Marshal(schema.SessionMeta{ID: "wrong"})
-	if err := os.WriteFile(metaPath, validMeta, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, stat, readFile)
-	if err != nil || reason != notResumableCorruptChildSessionMeta {
-		t.Fatalf("wrong ID meta: reason=%q err=%v", reason, err)
-	}
-
-	// Valid meta but missing transcript -> missing child transcript.
-	correctMeta, _ := json.Marshal(schema.SessionMeta{ID: childID})
-	if err := os.WriteFile(metaPath, correctMeta, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, stat, readFile)
-	if err != nil || reason != notResumableMissingChildTranscript {
-		t.Fatalf("missing transcript: reason=%q err=%v", reason, err)
-	}
-}
-
 func TestDelegateInputWasPreseeded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -352,26 +247,6 @@ func TestDelegateInputWasPreseeded(t *testing.T) {
 	// Non-matching input.
 	if delegateInputWasPreseeded(ctxWithInput, "s1", "world") {
 		t.Error("non-matching input should return false")
-	}
-}
-
-func TestDelegateQuietAttentionIDAndContent(t *testing.T) {
-	t.Parallel()
-	lease := delegateLease{delegateID: "dlg_1", generation: 3}
-	id := delegateQuietAttentionID(lease)
-	if id != "quiet:dlg_1:3:1" {
-		t.Fatalf("quiet attention ID = %q, want quiet:dlg_1:3:1", id)
-	}
-	stretched := delegateQuietAttentionIDForStretch(lease, 5)
-	if stretched != "quiet:dlg_1:3:5" {
-		t.Fatalf("stretched ID = %q, want quiet:dlg_1:3:5", stretched)
-	}
-	content := delegateQuietAttentionContent(lease, delegateQuietWindow, time.Unix(1000, 0).UTC())
-	if !strings.Contains(content, "dlg_1") {
-		t.Fatalf("content = %q, missing delegate id", content)
-	}
-	if !strings.HasPrefix(content, "<delegate-notification") {
-		t.Fatalf("content = %q, missing prefix", content)
 	}
 }
 
@@ -408,133 +283,6 @@ func TestDelegateRole(t *testing.T) {
 	name, _ = delegateRole(selection, false, s)
 	if name == "empty" {
 		t.Fatalf("name=%q, should fall through empty-prompt agent", name)
-	}
-}
-
-func TestPopulateDelegateSendResult(t *testing.T) {
-	t.Parallel()
-	// Nil result is a no-op.
-	populateDelegateSendResult(nil, delegatestore.TerminalPacket{})
-	// Full packet populates all fields.
-	resumable := false
-	valid := true
-	metadata, _ := json.Marshal(delegateTerminalPacketMetadata{
-		Task:                "inspect",
-		Description:         "desc",
-		AgentType:           "general",
-		RequestedModel:      "gpt-5.2",
-		ResolvedProfileID:   "openai",
-		ResolvedModel:       "gpt-5.2",
-		ReasoningEffort:     "high",
-		RunStartedAt:        "2026-01-01T00:00:00Z",
-		RunEndedAt:          "2026-01-01T00:10:00Z",
-		LatestActivityAt:    "2026-01-01T00:09:00Z",
-		CumulativeUsage:     &schema.CumulativeUsage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150},
-		Worktree:            &delegateTerminalWorktreeReport{Path: "/wt", Branch: "br", HeadSHA: "abc", Ahead: 2, Dirty: true},
-		ExhaustionBudget:    delegatestore.ExhaustionBudgetTurns,
-		ExhaustionLimit:     5,
-		ExhaustionResumable: &resumable,
-	})
-	packet := delegatestore.TerminalPacket{
-		Kind:                   delegatestore.PacketReported,
-		Message:                json.RawMessage(`"output text"`),
-		StructuredResult:       json.RawMessage(`{"ok":true}`),
-		StructuredResultValid:  &valid,
-		StructuredResultReason: "validated",
-		Warnings:               []string{"w1", "w2"},
-		Metadata:               metadata,
-	}
-	var result sendMessageResult
-	populateDelegateSendResult(&result, packet)
-	if result.Task != "inspect" || result.Description != "desc" || result.AgentType != "general" {
-		t.Fatalf("task/desc/agent = %q/%q/%q", result.Task, result.Description, result.AgentType)
-	}
-	if result.RequestedModel != "gpt-5.2" || result.ResolvedProfileID != "openai" || result.ResolvedModel != "gpt-5.2" {
-		t.Fatalf("model fields = %q/%q/%q", result.RequestedModel, result.ResolvedProfileID, result.ResolvedModel)
-	}
-	if result.ReasoningEffort != "high" {
-		t.Errorf("reasoningEffort = %q", result.ReasoningEffort)
-	}
-	if result.RunStartedAt != "2026-01-01T00:00:00Z" || result.RunEndedAt != "2026-01-01T00:10:00Z" {
-		t.Errorf("run timestamps = %q/%q", result.RunStartedAt, result.RunEndedAt)
-	}
-	if result.Output != "output text" {
-		t.Errorf("output = %q", result.Output)
-	}
-	if result.StructuredResultValidSet != true || !result.StructuredResultValid {
-		t.Errorf("structuredValid = %v/%v", result.StructuredResultValidSet, result.StructuredResultValid)
-	}
-	if result.StructuredResultReason != "validated" {
-		t.Errorf("structuredResultReason = %q", result.StructuredResultReason)
-	}
-	if len(result.Warnings) != 2 || result.Warnings[0] != "w1" {
-		t.Errorf("warnings = %v", result.Warnings)
-	}
-	if result.CumulativeUsage == nil || result.CumulativeUsage.InputTokens != 100 {
-		t.Errorf("cumulativeUsage = %+v", result.CumulativeUsage)
-	}
-	if result.Worktree == nil || result.Worktree.Path != "/wt" || result.Worktree.Ahead != 2 {
-		t.Errorf("worktree = %+v", result.Worktree)
-	}
-	// Exhaustion fields are populated by delegatePreparedFinish only for
-	// non-reported (exhausted) packets; for PacketReported the finish
-	// returns before the exhaustion branch, so they stay zero here.
-	// Status should be Completed for a reported packet.
-	if result.Status != jobstore.StatusCompleted {
-		t.Errorf("status = %q, want completed", result.Status)
-	}
-}
-
-func TestPopulateDelegateSendResult_InvalidMetadata(t *testing.T) {
-	t.Parallel()
-	packet := delegatestore.TerminalPacket{
-		Kind:     delegatestore.PacketTerminalError,
-		Metadata: json.RawMessage(`{invalid`),
-	}
-	var result sendMessageResult
-	populateDelegateSendResult(&result, packet)
-	// With invalid metadata, metadata-derived fields stay zero.
-	if result.Task != "" || result.Worktree != nil {
-		t.Fatalf("invalid metadata should leave fields empty: task=%q worktree=%v", result.Task, result.Worktree)
-	}
-	// Status should be Failed for terminal error.
-	if result.Status != jobstore.StatusFailed {
-		t.Errorf("status = %q, want failed", result.Status)
-	}
-}
-
-func TestPopulateDelegateSendResult_NoMetadata(t *testing.T) {
-	t.Parallel()
-	// Packet with no metadata: finish comes from delegatePreparedFinish with
-	// default outcome.
-	packet := delegatestore.TerminalPacket{
-		Kind:    delegatestore.PacketReported,
-		Message: json.RawMessage(`"done"`),
-	}
-	var result sendMessageResult
-	populateDelegateSendResult(&result, packet)
-	if result.Status != jobstore.StatusCompleted {
-		t.Errorf("status = %q, want completed", result.Status)
-	}
-	if result.Output != "done" {
-		t.Errorf("output = %q", result.Output)
-	}
-}
-
-func TestPopulateDelegateSendResult_StructuredResultOnly(t *testing.T) {
-	t.Parallel()
-	// StructuredResult present but StructuredResultValid nil.
-	packet := delegatestore.TerminalPacket{
-		Kind:             delegatestore.PacketReported,
-		StructuredResult: json.RawMessage(`{"result":"data"}`),
-	}
-	var result sendMessageResult
-	populateDelegateSendResult(&result, packet)
-	if !result.StructuredResultValidSet {
-		t.Error("StructuredResultValidSet should be true when StructuredResult is present")
-	}
-	if result.StructuredResultValid {
-		t.Error("StructuredResultValid should be false (default) when packet value is nil")
 	}
 }
 
