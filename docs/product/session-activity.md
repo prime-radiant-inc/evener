@@ -1795,8 +1795,9 @@ hold the shared thread model for the sidebar's explicit public session ref,
 rendering the shared details body (with inline-editable Goal when the session
 supports goals) and the dedicated Links view (recency/grouped toggle, inline
 filter, hover-underlined labels, each link's relative added time under its
-label in either order, and a served local file opening beside the session
-from its own row). The Links tab count reads any already-tracked thread model
+label in either order (a link without a saved time shows none), and a served
+local file opening beside the session from its own row). The Links tab count
+reads any already-tracked thread model
 without starting a read of its own. That model owner supplies hydration,
 accounting, subscriptions and reconnect recovery. About uses the selected
 session's existing activity counts (subtree for agents, session for jobs and

@@ -203,13 +203,15 @@ export function SessionLinksSection({
           })
         : undefined;
     // A served local file opens beside the session from its own row, as a
-    // transcript file link does: the browser cannot navigate to file://, so a
-    // middle click opens nothing either.
+    // transcript file link does: a plain click or Enter opens it, while a
+    // modified or middle click stays prevented and does nothing, since the
+    // browser cannot navigate to file://.
     const fileOpen =
       reference !== undefined && sourcePaneId !== undefined
         ? {
             onClick: (event: ReactMouseEvent<HTMLAnchorElement>) => {
               event.preventDefault();
+              if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
               openDocBeside({ session: sessionRef, reference, sourcePaneId });
             },
             onAuxClick: (event: ReactMouseEvent<HTMLAnchorElement>) => {

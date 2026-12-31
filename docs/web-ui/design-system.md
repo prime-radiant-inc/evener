@@ -321,9 +321,12 @@ losing the conversation that made the evidence relevant.
   multiple rows or shortening labels or counts, scrolling horizontally when
   larger text sizes or narrow widths exceed the strip. Links has its own tab
   with a filter and Recent / Grouped switch. Default to Grouped by type.
-  Compact rows pair labels with site icons (globe fallback) or Open beside
-  for local files. Keep the URL in the native tooltip. Recent adds relative
-  timestamps via `ActivityTime` when `addedAt` is set. About omits empty groups. Its sections can include
+  Compact rows pair each label with a glyph (the globe for a web address, a
+  document for a local file) and keep the URL in the native tooltip. Every row
+  shows its relative added time under the label, in either order, via
+  `ActivityTime` when `addedAt` is set; a link without a saved time shows no
+  time line. A served local file's row opens the document beside the session
+  directly, and no row carries a separate Open control. About omits empty groups. Its sections can include
   inline-editable Goal (with a quiet empty row when the session supports goals,
   explicit Set goal or Save, Clear for an existing goal, and Cancel),
   Activity (subagent and task progress, running jobs, and watches),
@@ -1933,8 +1936,8 @@ circular `Meter` ring, Workspace with click-to-copy Directory, Session with one
 `StatusDot` and click-to-copy Session ID, and collapsed Launch settings); saved
 session links live in the dedicated Links tab (Recent or Grouped, filterable,
 hover-underlined labels, each with a glyph and its relative added time
-under the label, and a served local file opening beside the session from its
-own row) on both desktop and mobile. The overlay's header carries the
+under the label when one was saved, and a served local file opening beside
+the session from its own row) on both desktop and mobile. The overlay's header carries the
 trailing-panel Hide Overview control (while the desktop sidebar places Hide
 Overview on its inner-left seam beside the workspace); on Duo edge-gutter
 layouts (Home Screen PWA and native edge toolbar), the overlay omits its

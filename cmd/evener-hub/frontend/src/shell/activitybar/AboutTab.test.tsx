@@ -211,6 +211,10 @@ test.each([
   await findSessionId("about-owner");
   fireEvent.click(screen.getByRole("tab", { name: /^Links/ }));
   const row = await screen.findByTestId("about-link-u-file");
+  // A modified click stays with the browser, as it does for a transcript file
+  // link; only a plain click opens the document beside the session.
+  fireEvent.click(row, { metaKey: true });
+  expect(workspaceStore.getState().panes.find((pane) => pane.type === "doc")).toBeUndefined();
   fireEvent.click(row);
 
   const document = workspaceStore.getState().panes.find((pane) => pane.type === "doc");
