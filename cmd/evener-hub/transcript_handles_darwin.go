@@ -3,7 +3,6 @@
 package hub
 
 import (
-	"errors"
 	"syscall"
 	"unsafe"
 
@@ -12,7 +11,7 @@ import (
 
 func checkLegacyTranscriptFD(fd uintptr, fs *unix.Statfs_t) (bool, error) {
 	if fs.Flags&unix.MNT_LOCAL == 0 || unix.ByteSliceToString(fs.Fstypename[:]) != "apfs" {
-		return false, errors.ErrUnsupported
+		return false, nil
 	}
 	// XNU's FSIOC_FD_ONLY_OPEN_ONCE (_IOWR('A', 21, uint32_t)) checks
 	// vnode usecount against our one fresh open. Other readers also defer.

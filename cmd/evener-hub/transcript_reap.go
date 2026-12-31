@@ -22,6 +22,7 @@ import (
 // buckets can be absent from PastIndex while they still contain stages.
 type transcriptStageReaper struct {
 	projects, sessions *os.File
+	inspect            hostlock.FilesystemInspector
 }
 
 func (r *transcriptStageReaper) close() {
@@ -51,13 +52,13 @@ func (r *transcriptStageReaper) step(ctx context.Context, projectsRoot string, e
 	}
 	var err error
 	if r.projects == nil {
-		r.projects, err = openTranscriptReapDir(projectsRoot)
+		r.projects, err = r.openTranscriptReapDir(projectsRoot)
 		if r.projects == nil {
 			return false, err
 		}
 	} else if r.sessions != nil {
 		// A parked directory can move outside the project tree between wakes.
-		current, err := openTranscriptReapDir(r.sessions.Name())
+		current, err := r.openTranscriptReapDir(r.sessions.Name())
 		if current == nil {
 			_ = r.sessions.Close()
 			r.sessions = nil
@@ -101,7 +102,7 @@ func (r *transcriptStageReaper) step(ctx context.Context, projectsRoot string, e
 		name := names[0]
 		if dir == r.projects {
 			if identifier.ValidateProjectID(name) == nil {
-				r.sessions, err = openTranscriptReapDir(schema.SessionsDir(filepath.Join(projectsRoot, name)))
+				r.sessions, err = r.openTranscriptReapDir(schema.SessionsDir(filepath.Join(projectsRoot, name)))
 				if err != nil {
 					return false, err
 				}
@@ -115,7 +116,7 @@ func (r *transcriptStageReaper) step(ctx context.Context, projectsRoot string, e
 	return false, nil
 }
 
-func openTranscriptReapDir(path string) (*os.File, error) {
+func (r *transcriptStageReaper) openTranscriptReapDir(path string) (*os.File, error) {
 	fd, err := agentsandbox.OpenNoSymlinks(path, unix.O_RDONLY|unix.O_DIRECTORY, 0)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, agentsandbox.ErrSymlinkComponent) {
 		return nil, nil
@@ -124,8 +125,11 @@ func openTranscriptReapDir(path string) (*os.File, error) {
 		return nil, err
 	}
 	dir := os.NewFile(uintptr(fd), path)
-	if err := hostlock.CheckStorage(path, nil); err != nil {
+	if err := hostlock.CheckStorage(path, r.inspect); err != nil {
 		_ = dir.Close()
+		if errors.Is(err, hostlock.ErrNonlocalStorage) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	return dir, nil
