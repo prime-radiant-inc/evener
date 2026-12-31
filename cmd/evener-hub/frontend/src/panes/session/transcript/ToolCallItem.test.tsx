@@ -52,10 +52,11 @@ import "./tools/memoryTools"; // registers the real memory summaries
 import "./tools/useSkillTool"; // registers the real "use_skill" summary
 import type { ItemModel, ThreadModel, TurnModel } from "@evener/appwire-client";
 import { documentPaneState, resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
+import { navigationStore } from "../../../stores/navigation/store";
 import { resetThreadsStoreForTests, threadsStore } from "../../../stores/threads";
 import { seedCurrentDelegate } from "./tools/currentDelegate.testFixture";
 import { resetSubagentModuleStoreForTests } from "./tools/subagentModuleStore";
-import { textAround } from "./transcriptTestUtils";
+import { seedSources, textAround } from "./transcriptTestUtils";
 
 // The expand/collapse state now lives in the shared disclosureStore keyed by
 // item.id (yt2q), so it MUST be reset between tests - every test's default
@@ -66,6 +67,7 @@ afterEach(() => {
   resetSubagentModuleStoreForTests();
   resetThreadsStoreForTests();
   resetWorkspaceStoreForTests();
+  navigationStore.setState({ resources: new Map(), manifest: undefined });
 });
 
 const turn: TurnModel = { id: "turn_1", status: "inProgress", items: [] };
@@ -2076,25 +2078,44 @@ test("a delegate_send card's Open conversation control rides inline between the 
   expect(openAfter).toBe(after);
 });
 
-test("delegate_send suppresses Open control for self and foreign-hub peer sessions while keeping same-hub peers and delegates", () => {
-  const cases: { name: string; to: string; raw?: Record<string, unknown>; sessionRef: string; expectOpen: boolean }[] =
-    [
-      { name: "same-hub peer via local", to: "local:peer", sessionRef: "hub_a:me", expectOpen: true },
-      { name: "same-hub peer explicit", to: "hub_a:peer", sessionRef: "hub_a:me", expectOpen: true },
-      { name: "self peer local", to: "local:me", sessionRef: "local:me", expectOpen: false },
-      { name: "self peer qualified", to: "local:me", sessionRef: "hub_a:me", expectOpen: false },
-      { name: "self peer explicit", to: "hub_a:me", sessionRef: "hub_a:me", expectOpen: false },
-      { name: "foreign hub peer", to: "hub_b:peer", sessionRef: "hub_a:me", expectOpen: false },
-      { name: "local session foreign peer", to: "hub_b:peer", sessionRef: "local:me", expectOpen: true },
-      {
-        name: "delegate child target stays navigable",
-        to: "dlg_abc123",
-        raw: { action: "steered", running_in_background: true, transcript_ref: "local:child1" },
-        sessionRef: "hub_a:me",
-        expectOpen: true,
-      },
-    ];
+test("delegate_send suppresses Open control for self and unreachable peer sessions while keeping reachable peers and delegates", () => {
+  const cases: {
+    name: string;
+    to: string;
+    raw?: Record<string, unknown>;
+    sessionRef: string;
+    sources?: string[];
+    expectOpen: boolean;
+  }[] = [
+    { name: "same-hub peer via local", to: "local:peer", sessionRef: "hub_a:me", expectOpen: true },
+    { name: "same-hub peer explicit", to: "hub_a:peer", sessionRef: "hub_a:me", expectOpen: true },
+    { name: "self peer local", to: "local:me", sessionRef: "local:me", expectOpen: false },
+    { name: "self peer qualified", to: "local:me", sessionRef: "hub_a:me", expectOpen: false },
+    { name: "self peer explicit", to: "hub_a:me", sessionRef: "hub_a:me", expectOpen: false },
+    { name: "foreign hub peer", to: "hub_b:peer", sessionRef: "hub_a:me", expectOpen: false },
+    {
+      name: "local session peer on an unlisted hub",
+      to: "hub_b:peer",
+      sessionRef: "local:me",
+      expectOpen: false,
+    },
+    {
+      name: "local session peer on a listed host",
+      to: "hub_b:peer",
+      sessionRef: "local:me",
+      sources: ["hub_b"],
+      expectOpen: true,
+    },
+    {
+      name: "delegate child target stays navigable",
+      to: "dlg_abc123",
+      raw: { action: "steered", running_in_background: true, transcript_ref: "local:child1" },
+      sessionRef: "hub_a:me",
+      expectOpen: true,
+    },
+  ];
   for (const tc of cases) {
+    seedSources(tc.sources ?? []);
     renderTools(
       <ToolCallItem
         item={item({
@@ -2919,43 +2940,6 @@ test.each(
     }
   },
 );
-
-test("delegate_send suppresses Open control for self and foreign-hub peer sessions while keeping same-hub peers and delegates", () => {
-  const cases: { name: string; to: string; raw?: Record<string, unknown>; sessionRef: string; expectOpen: boolean }[] =
-    [
-      { name: "same-hub peer via local", to: "local:peer", sessionRef: "hub_a:me", expectOpen: true },
-      { name: "same-hub peer explicit", to: "hub_a:peer", sessionRef: "hub_a:me", expectOpen: true },
-      { name: "self peer local", to: "local:me", sessionRef: "local:me", expectOpen: false },
-      { name: "self peer qualified", to: "local:me", sessionRef: "hub_a:me", expectOpen: false },
-      { name: "self peer explicit", to: "hub_a:me", sessionRef: "hub_a:me", expectOpen: false },
-      { name: "foreign hub peer", to: "hub_b:peer", sessionRef: "hub_a:me", expectOpen: false },
-      { name: "local session foreign peer", to: "hub_b:peer", sessionRef: "local:me", expectOpen: true },
-      {
-        name: "delegate child target stays navigable",
-        to: "dlg_abc123",
-        raw: { action: "steered", running_in_background: true, transcript_ref: "local:child1" },
-        sessionRef: "hub_a:me",
-        expectOpen: true,
-      },
-    ];
-  for (const tc of cases) {
-    renderTools(
-      <ToolCallItem
-        item={item({
-          toolName: "delegate_send",
-          argumentsJSON: JSON.stringify({ to: tc.to, message: "ping" }),
-          raw: tc.raw,
-        })}
-        turn={turn}
-        live={false}
-        sessionRef={tc.sessionRef}
-      />,
-    );
-    const trailing = screen.queryByTestId("tool-row-trailing");
-    expect(trailing !== null, tc.name).toBe(tc.expectOpen);
-    cleanup();
-  }
-});
 
 test.each([
   ["write_file", "Write"],

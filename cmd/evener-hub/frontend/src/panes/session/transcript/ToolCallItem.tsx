@@ -11,6 +11,8 @@ import { DisplayBody } from "./tools/displayHtml";
 import type { ItemModel, ThreadModel } from "@evener/appwire-client";
 import { hasErrorText, parseArgs, qualifySessionRef, scopedDisclosureId, str } from "@evener/appwire-client";
 import { memo, useEffect, useId, useLayoutEffect, useState } from "react";
+import { selectSources } from "../../../stores/navigation/selectors";
+import { useNavigationStore } from "../../../stores/navigation/store";
 import { useThreadsStore } from "../../../stores/threads";
 import {
   disclosureScopeForSession,
@@ -185,6 +187,8 @@ const ToolCallContent = memo(function ToolCallContent({
   const delegateStatus =
     isDelegate && delegateKind !== "unknown" ? <StatusDot state={DELEGATE_STATUS[delegateKind].cadence} /> : undefined;
   const delegateScopeKey = turnScopeKey(sessionRef, item.turnId);
+  // A peer target on another source opens only where the hub lists that source.
+  const knownSources = useNavigationStore(selectSources).map((source) => source.id);
 
   useLayoutEffect(() => {
     if (!isDelegate) return;
@@ -219,7 +223,7 @@ const ToolCallContent = memo(function ToolCallContent({
     targetRef === undefined
       ? undefined
       : descriptor.openTranscriptIsPeerSession?.(item)
-        ? navigablePeerSessionRef(targetRef, sessionRef)
+        ? navigablePeerSessionRef(targetRef, sessionRef, undefined, knownSources)
         : sessionRef !== undefined
           ? qualifySessionRef(targetRef, sessionRef)
           : targetRef;

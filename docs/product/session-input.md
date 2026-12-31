@@ -300,9 +300,12 @@ the user's reply: it settles no question or approval and runs no command.
 A message that crossed hubs also names the hub that delivered it (`from_hub`):
 a host names the hub that dialed it by the name it identified with, and a
 controller names a configured host by its configured name. The name is set at
-delivery and the stored frame keeps it. A client opens the sender as a local
-session when the sender's hub is the one serving the client, and otherwise shows
-the sender's name and the hub's as text with no link.
+delivery and the stored frame keeps it. A client opens the sender when the
+sender's ref names the hub serving the client (its session opens as a local
+one), the source of the session being read, or a host the client's hub lists
+among its navigation sources. Any other ref, such as a hub's ID that is no
+listed host of the hub being read, shows the sender's name and the hub's as
+text with no link.
 
 | Receiver | When the message is read |
 | --- | --- |

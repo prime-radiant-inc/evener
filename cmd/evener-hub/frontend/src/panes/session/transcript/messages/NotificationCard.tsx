@@ -37,6 +37,8 @@ import {
 } from "@evener/appwire-client";
 import { Fragment, type ReactNode } from "react";
 import { useConnectionStore } from "../../../../stores/connection";
+import { selectSources } from "../../../../stores/navigation/selectors";
+import { useNavigationStore } from "../../../../stores/navigation/store";
 import { useDelegateLookupDemand, useEntityOwnerRef, useEntityViews } from "../../../../transcriptDisplay/entityViews";
 import {
   disclosureScopeForSession,
@@ -418,12 +420,14 @@ export function NotificationCard({
       : undefined;
   // The hub serving this client names its own sessions by its ID in a ref a
   // bridge delivers to a host, so a sender there opens as its local session.
+  // A sender on another source opens only where the hub lists that source.
   const servingHubId = useConnectionStore((s) => s.serverInfo?.hubId);
+  const knownSources = useNavigationStore(selectSources).map((source) => source.id);
   const transcriptRef =
     notifiedRef === undefined
       ? undefined
       : notification.type === "session"
-        ? navigablePeerSessionRef(notifiedRef, sessionRef, servingHubId)
+        ? navigablePeerSessionRef(notifiedRef, sessionRef, servingHubId, knownSources)
         : sessionRef
           ? qualifySessionRef(notifiedRef, sessionRef)
           : notifiedRef;

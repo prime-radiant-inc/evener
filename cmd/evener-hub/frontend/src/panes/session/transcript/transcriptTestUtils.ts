@@ -1,4 +1,5 @@
 import { keyID } from "@evener/appwire-client/state/navigation";
+import { manifest as navigationManifest } from "@evener/appwire-client/testing/navigation";
 import { navigationStore } from "../../../stores/navigation/store";
 
 // A location the navigation store has already fetched: the only source that
@@ -25,6 +26,26 @@ export function seedLocation(ref: string, topLevelRef: string) {
     generationID: "generation_test",
   });
   navigationStore.setState({ resources });
+}
+
+// The hosts this client's hub lists among its navigation sources, by ID: the
+// only foreign sources a transcript ref can open from here.
+export function seedSources(ids: string[]): void {
+  const sources = ids.map((id) => ({ id, label: id, kind: id === "local" ? "local" : "ssh", online: true }));
+  navigationStore.setState({
+    manifest: {
+      key: { kind: "manifest" },
+      data: navigationManifest({ sources }),
+      loadedRevision: 1,
+      targetRevision: 1,
+      forceToken: 0,
+      etag: '"manifest"',
+      loading: false,
+      stale: false,
+      error: null,
+      generationID: "test-generation",
+    },
+  });
 }
 
 // The text on either side of an inline element within its parent, walked

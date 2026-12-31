@@ -87,7 +87,7 @@ extension SessionScope {
     private var agentResolver: InlineAgentResolver {
         InlineAgentResolver(ref: ref, model: thread.model,
                             servingHubID: context.session.initializeResult?.serverInfo.hubId.nonEmpty,
-                            roster: delegates.delegates.rows)
+                            hosts: Set(context.listedHosts()), roster: delegates.delegates.rows)
     }
 
     /// Ordinary tool steps don't depend on the live delegate projection.
@@ -154,6 +154,11 @@ struct InlineAgentResolver {
     /// named it. The hub names its own sessions by that ID in what a bridge
     /// delivers to a host, and they are this client's local sessions.
     var servingHubID: String?
+    /// The source IDs the hub's navigation manifest lists. A sender on
+    /// another source opens only when its ref names one of them: a hub that
+    /// dialed this one is recorded by its hub ID, which names no host this
+    /// hub lists, and this client cannot open a session there.
+    var hosts: Set<String> = []
     /// The session's agents as its Agents list holds them, as far as they are
     /// loaded. They name an agent the record itself does not.
     var roster: [SessionDelegate] = []
@@ -195,16 +200,17 @@ struct InlineAgentResolver {
         return agent(id: notification.delegateId, ref: recordedChildRef(notification.transcriptRef), name: notification.name)
     }
 
-    /// Another session on the host that recorded `recorded`, or on a host
-    /// connected to this hub, or nil for one this conversation cannot reach.
-    /// Only the hub's own sessions name its hosts as the app does.
+    /// Another session on the host that recorded `recorded`, on a host this
+    /// hub lists, or on the serving hub's own sessions; nil for one this
+    /// conversation cannot reach.
     private func session(_ recorded: String?, name: String?) -> InlineAgent? {
         if let recorded, let hub = servingHubID, recorded.hasPrefix(hub + ":") {
             let own = "local:" + recorded.dropFirst(hub.count + 1)
             return InlineAgent(target: .session(own), name: name ?? own)
         }
-        guard let other = recordedChildRef(recorded), isValidTranscriptRef(other), other != ref,
-              ref.hasPrefix("local:") || other.prefix(while: { $0 != ":" }) == ref.prefix(while: { $0 != ":" }) else { return nil }
+        guard let other = recordedChildRef(recorded), isValidTranscriptRef(other), other != ref else { return nil }
+        let source = other.prefix { $0 != ":" }
+        guard source == ref.prefix { $0 != ":" } || hosts.contains(String(source)) else { return nil }
         return InlineAgent(target: .session(other), name: name ?? other)
     }
 
