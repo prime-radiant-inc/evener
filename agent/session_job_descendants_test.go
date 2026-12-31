@@ -139,7 +139,7 @@ func TestWalkDescendantJobsSurfacesOwnStoreFaultAndSkipsUnreadableDescendants(t 
 	unreadable := newSession(t)
 	adoptDescendant(root, unreadable)
 	journalJob(t, unreadable.jobManager, "unreadable_job", unreadable.ID(), "", agenttest.ClockStart())
-	if err := unreadable.jobManager.store.Close(); err != nil {
+	if err := unreadable.jobManager.closeStoreOnly(); err != nil {
 		t.Fatal(err)
 	}
 	closed := newSession(t)
@@ -159,7 +159,7 @@ func TestWalkDescendantJobsSurfacesOwnStoreFaultAndSkipsUnreadableDescendants(t 
 		t.Fatalf("walk = %v of %d, %v; want the caller's job and the dead descendant's forwarded copy", listedJobIDs(jobs), total, err)
 	}
 
-	if err := root.jobManager.store.Close(); err != nil {
+	if err := root.jobManager.closeStoreOnly(); err != nil {
 		t.Fatal(err)
 	}
 	if jobs, _, err := root.walkDescendantJobs(jobview.Filter{}); !errors.Is(err, jobstore.ErrStoreClosed) || jobs != nil {
@@ -282,11 +282,11 @@ func TestStopChildrenStopsReachableChildrenAndReportsTheRest(t *testing.T) {
 	if *reachableSignals != 1 || *otherSignals != 0 {
 		t.Fatalf("signals reachable=%d other_parent=%d, want 1 and 0", *reachableSignals, *otherSignals)
 	}
-	if recs, err := root.jobManager.store.Load(); err != nil || recs["already_done"].Status != jobstore.StatusCompleted {
-		t.Fatalf("finished child = %+v, %v, want it left completed", recs["already_done"], err)
+	if rec, err := root.jobManager.loadStoredJob("already_done"); err != nil || rec == nil || rec.Status != jobstore.StatusCompleted {
+		t.Fatalf("finished child = %+v, %v, want it left completed", rec, err)
 	}
 
-	if err := root.jobManager.store.Close(); err != nil {
+	if err := root.jobManager.closeStoreOnly(); err != nil {
 		t.Fatal(err)
 	}
 	if stopped, err := root.stopChildren(parent); !errors.Is(err, jobstore.ErrStoreClosed) || stopped != nil {
@@ -380,7 +380,7 @@ func TestOwnerJobManagerForRoutesOnlyToTheLiveOwningChild(t *testing.T) {
 		journalJob(t, child.jobManager, "job_"+child.ID(), child.ID(), "parent_job", at)
 		journal("job_"+child.ID(), child.ID(), "parent_job", "")
 	}
-	if err := storeClosed.jobManager.store.Close(); err != nil {
+	if err := storeClosed.jobManager.closeStoreOnly(); err != nil {
 		t.Fatal(err)
 	}
 	journal("job_own", root.ID(), "parent_job", "")
@@ -414,7 +414,7 @@ func TestOwnerJobManagerForRoutesOnlyToTheLiveOwningChild(t *testing.T) {
 		}
 	}
 
-	if err := root.jobManager.store.Close(); err != nil {
+	if err := root.jobManager.closeStoreOnly(); err != nil {
 		t.Fatal(err)
 	}
 	if owner, rec := root.ownerJobManagerFor("job_" + live.ID()); owner != nil || rec != nil {

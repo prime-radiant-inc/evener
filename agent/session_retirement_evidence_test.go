@@ -1890,11 +1890,11 @@ func TestRetirementSafetyShellRecordLifecycle(t *testing.T) {
 	if err := root.jobManager.finalizeKeptSync(runningJobByID(t, root.jobManager, rec.JobID), jobstore.StatusCompleted, "", nil); err != nil {
 		t.Fatal(err)
 	}
-	stored, err := root.jobManager.store.Load()
+	stored, err := root.jobManager.loadStoredJob(rec.JobID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := stored[rec.JobID]; got == nil || got.JobID != rec.JobID || got.Status != jobstore.StatusCompleted {
+	if got := stored; got == nil || got.JobID != rec.JobID || got.Status != jobstore.StatusCompleted {
 		t.Fatalf("original shell record not settled: %+v", got)
 	}
 	assertRetirementEvidenceEligible(t, c)
@@ -2111,9 +2111,8 @@ func TestRetirementWatchFiredOneShot(t *testing.T) {
 			go func() { done <- jm.fireProgressTick(key, cfg) }()
 			if paused {
 				<-entered
-				jm.mu.Lock()
-				_, _, live := jm.watchConfigByIDLocked(registered.WatchID)
-				jm.mu.Unlock()
+				snapshot, _ := jm.observeWatchByID(registered.WatchID)
+				live := snapshot != nil
 				claim, state, err := c.TryClaim(true)
 				close(resume)
 				if keep := <-done; keep {
@@ -2198,9 +2197,8 @@ func TestRetirementWatchTerminalPendingSend(t *testing.T) {
 	if source.Key.WatchID != registered.WatchID || source.DeliveryID == "" || source.Key.WatchGeneration == "" {
 		t.Fatalf("missing source identity: %+v", source)
 	}
-	jm.mu.Lock()
-	_, _, live := jm.watchConfigByIDLocked(registered.WatchID)
-	jm.mu.Unlock()
+	snapshot, _ := jm.observeWatchByID(registered.WatchID)
+	live := snapshot != nil
 	if live {
 		t.Fatal("terminal watch still live")
 	}
@@ -2334,12 +2332,12 @@ func retirementNotificationRetryWake(t *testing.T, attachBefore bool) {
 	if err := root.jobManager.finalize(rec.JobID, jobstore.StatusCompleted, "fixture-settled", nil); err != nil {
 		t.Fatal(err)
 	}
-	before, err := root.jobManager.store.Load()
+	before, err := root.jobManager.loadStoredJob(rec.JobID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if before[rec.JobID] == nil || before[rec.JobID].NotifyState != jobstore.NotifyPending || before[rec.JobID].TerminalGen == "" {
-		t.Fatalf("source not armed: %+v", before[rec.JobID])
+	if before == nil || before.NotifyState != jobstore.NotifyPending || before.TerminalGen == "" {
+		t.Fatalf("source not armed: %+v", before)
 	}
 	// Existing drain/requeue owner APIs retain this exact terminal source and
 	// arm its actual backoff path; no test writes retry flags or queue entries.
@@ -2380,7 +2378,7 @@ func retirementNotificationRetryWake(t *testing.T, attachBefore bool) {
 		clk.Drain()
 		t.Fatal(err)
 	}
-	settled, err := root.jobManager.store.Load()
+	settled, err := root.jobManager.loadStoredJob(rec.JobID)
 	if err != nil {
 		close(resume)
 		clk.Drain()
@@ -2395,7 +2393,7 @@ func retirementNotificationRetryWake(t *testing.T, attachBefore bool) {
 			t.Fatal(err)
 		}
 	}
-	if got := settled[rec.JobID]; got == nil || got.TerminalGen != before[rec.JobID].TerminalGen || got.NotifyState != jobstore.NotifyDelivered {
+	if got := settled; got == nil || got.TerminalGen != before.TerminalGen || got.NotifyState != jobstore.NotifyDelivered {
 		t.Fatalf("original receipt not settled: %+v", got)
 	}
 	if !requestsContain(adapter.Requests(), rec.JobID) || root.peekNotifications() != 0 {
@@ -2434,7 +2432,7 @@ func TestRetirementAutonomousNotificationRetryEmptySource(t *testing.T) {
 				return rec.JobID
 			}
 			jobID := armSource()
-			before, err := root.jobManager.store.Load()
+			before, err := root.jobManager.loadStoredJob(jobID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2452,11 +2450,11 @@ func TestRetirementAutonomousNotificationRetryEmptySource(t *testing.T) {
 			} else if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 				t.Fatal(err)
 			}
-			after, err := root.jobManager.store.Load()
+			after, err := root.jobManager.loadStoredJob(jobID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := after[jobID]; got == nil || got.TerminalGen != before[jobID].TerminalGen || got.NotifyState != wantState || root.peekNotifications() != 0 {
+			if got := after; got == nil || got.TerminalGen != before.TerminalGen || got.NotifyState != wantState || root.peekNotifications() != 0 {
 				t.Fatalf("original receipt not settled: %+v", got)
 			}
 			if settlement == "status-consume" {
@@ -2540,19 +2538,19 @@ func TestRetirementAutonomousNotificationRetryOverlap(t *testing.T) {
 		if err := root.jobManager.finalize(rec.JobID, jobstore.StatusCompleted, "fixture-settled", nil); err != nil {
 			t.Fatal(err)
 		}
-		stored, err := root.jobManager.store.Load()
+		stored, err := root.jobManager.loadStoredJob(rec.JobID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if stored[rec.JobID] == nil || stored[rec.JobID].NotifyState != jobstore.NotifyPending {
-			t.Fatalf("overlapping source not armed: %+v", stored[rec.JobID])
+		if stored == nil || stored.NotifyState != jobstore.NotifyPending {
+			t.Fatalf("overlapping source not armed: %+v", stored)
 		}
 		queued := root.drainJobNotifications()
 		if len(queued) != 1 || queued[0].JobID != rec.JobID {
 			t.Fatalf("overlapping source queue: %+v", queued)
 		}
 		root.requeueJobNotifications(queued)
-		return rec.JobID, stored[rec.JobID].TerminalGen
+		return rec.JobID, stored.TerminalGen
 	}
 	var c *RetirementController
 	for i := range 2 {
@@ -2571,11 +2569,11 @@ func TestRetirementAutonomousNotificationRetryOverlap(t *testing.T) {
 		if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 			t.Fatal(err)
 		}
-		settled, err := root.jobManager.store.Load()
+		settled, err := root.jobManager.loadStoredJob(jobID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := settled[jobID]; got == nil || got.TerminalGen != terminalGen || got.NotifyState != jobstore.NotifyDelivered || root.peekNotifications() != 0 {
+		if got := settled; got == nil || got.TerminalGen != terminalGen || got.NotifyState != jobstore.NotifyDelivered || root.peekNotifications() != 0 {
 			t.Fatalf("original overlapping receipt not settled: %+v", got)
 		}
 		if !requestsContain(adapter.Requests()[beforeRequests:], jobID) {
@@ -2625,12 +2623,12 @@ func TestRetirementAutonomousNotificationRetryRefusedRearms(t *testing.T) {
 	if err := root.jobManager.finalize(rec.JobID, jobstore.StatusCompleted, "fixture-settled", nil); err != nil {
 		t.Fatal(err)
 	}
-	before, err := root.jobManager.store.Load()
+	before, err := root.jobManager.loadStoredJob(rec.JobID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if before[rec.JobID] == nil || before[rec.JobID].NotifyState != jobstore.NotifyPending || before[rec.JobID].TerminalGen == "" {
-		t.Fatalf("source not armed: %+v", before[rec.JobID])
+	if before == nil || before.NotifyState != jobstore.NotifyPending || before.TerminalGen == "" {
+		t.Fatalf("source not armed: %+v", before)
 	}
 	queued := root.drainJobNotifications()
 	if len(queued) != 1 || queued[0].JobID != rec.JobID {
@@ -2681,11 +2679,11 @@ func TestRetirementAutonomousNotificationRetryRefusedRearms(t *testing.T) {
 	if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatal(err)
 	}
-	settled, err := root.jobManager.store.Load()
+	settled, err := root.jobManager.loadStoredJob(rec.JobID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := settled[rec.JobID]; got == nil || got.TerminalGen != before[rec.JobID].TerminalGen || got.NotifyState != jobstore.NotifyDelivered {
+	if got := settled; got == nil || got.TerminalGen != before.TerminalGen || got.NotifyState != jobstore.NotifyDelivered {
 		t.Fatalf("original receipt not settled: %+v", got)
 	}
 	if !requestsContain(adapter.Requests(), rec.JobID) || root.peekNotifications() != 0 {
@@ -2860,11 +2858,11 @@ func TestRetirementSafetyDurableShellNotification(t *testing.T) {
 	if err := jm.finalize(rec.JobID, jobstore.StatusCompleted, "fixture-settled", nil); err != nil {
 		t.Fatal(err)
 	}
-	before, err := jm.store.Load()
+	before, err := jm.loadStoredJob(rec.JobID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := before[rec.JobID]; got == nil || got.NotifyState != jobstore.NotifyPending || got.TerminalGen == "" {
+	if got := before; got == nil || got.NotifyState != jobstore.NotifyPending || got.TerminalGen == "" {
 		t.Fatalf("original receipt missing: %+v", got)
 	}
 	// The real source owner hands out a queue batch. That is not a durable
@@ -2874,7 +2872,7 @@ func TestRetirementSafetyDurableShellNotification(t *testing.T) {
 		t.Fatalf("source batch missing: %+v", batch)
 	}
 	claim, state, claimErr := c.TryClaim(true)
-	after, err := jm.store.Load()
+	after, err := jm.loadStoredJob(rec.JobID)
 	if claim != nil {
 		if err := c.Abort(claim, ""); err != nil {
 			t.Fatal(err)
@@ -2890,11 +2888,11 @@ func TestRetirementSafetyDurableShellNotification(t *testing.T) {
 	if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatal(err)
 	}
-	settled, err := jm.store.Load()
+	settled, err := jm.loadStoredJob(rec.JobID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := settled[rec.JobID]; got == nil || got.TerminalGen != before[rec.JobID].TerminalGen || got.NotifyState != jobstore.NotifyDelivered {
+	if got := settled; got == nil || got.TerminalGen != before.TerminalGen || got.NotifyState != jobstore.NotifyDelivered {
 		t.Fatalf("original receipt did not settle: %+v", got)
 	}
 	if !requestsContain(adapter.Requests(), rec.JobID) {
@@ -3109,8 +3107,8 @@ func TestRetirementEvidenceStableWatchSettlementPending(t *testing.T) {
 	fixture := newStableWatchRuntimeFixture(t, fs)
 	old, _, originalAppend := seedSupersededStableWatchAckFailure(t, fixture, fs)
 	jm := fixture.sourceJM
+	receiptHeld := jm.stableWatchReceipt(old.DeliveryID) != nil
 	jm.mu.Lock()
-	receiptHeld := jm.watchSends.Receipt(old.DeliveryID) != nil
 	retryHeld := jm.watchSends.HasRetry(old.DeliveryID)
 	jm.mu.Unlock()
 	if !receiptHeld || !retryHeld {
@@ -3120,8 +3118,8 @@ func TestRetirementEvidenceStableWatchSettlementPending(t *testing.T) {
 	if _, err := jm.clearWatchByIDMatching(cfg.watchID, func(*watchConfig) bool { return true }, true); err != nil {
 		t.Fatalf("clear watch: %v", err)
 	}
+	residual := len(jm.watchStatusSnapshots()) != 0 || jm.hasRuntimeObligations()
 	jm.mu.Lock()
-	residual := len(jm.watches) != 0 || len(jm.terminalFlush) != 0 || len(jm.running) != 0
 	stillRetrying := jm.watchSends.HasRetry(old.DeliveryID)
 	stillReceipt := jm.watchSends.HasReceipts()
 	jm.mu.Unlock()
@@ -3239,12 +3237,12 @@ func TestRetirementSafetyNotificationPinsDelegateResident(t *testing.T) {
 	if err := child.jobManager.finalize(rec.JobID, jobstore.StatusCompleted, "pin-fixture-settled", nil); err != nil {
 		t.Fatal(err)
 	}
-	recs, err := child.jobManager.store.Load()
+	recs, err := child.jobManager.loadStoredJob(rec.JobID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if recs[rec.JobID] == nil || recs[rec.JobID].NotifyState != jobstore.NotifyDelivered || recs[rec.JobID].TerminalGen == "" {
-		t.Fatalf("original shell completion not stably delivered: %+v", recs[rec.JobID])
+	if recs == nil || recs.NotifyState != jobstore.NotifyDelivered || recs.TerminalGen == "" {
+		t.Fatalf("original shell completion not stably delivered: %+v", recs)
 	}
 	retirementAwait(t, held.started)
 	sub := root.subagents.get(d.ChildSessionID)
@@ -3325,9 +3323,8 @@ func TestRetirementSafetyDescendantShellResidentRunning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	child.jobManager.mu.Lock()
-	running := child.jobManager.running[rec.JobID] != nil
-	child.jobManager.mu.Unlock()
+	runningRun, _, _ := child.jobManager.recordForRead(rec.JobID)
+	running := runningRun != nil
 	if !running {
 		t.Fatal("original shell not resident-running")
 	}
@@ -3507,11 +3504,11 @@ func TestRetirementSafetyColdJobWatchContent(t *testing.T) {
 	if restored == nil || restored.jobManager == nil {
 		t.Fatal("real restoration did not occur")
 	}
-	recs, err := restored.jobManager.store.Load()
+	recs, err := restored.jobManager.loadStoredJob(rec.JobID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := recs[rec.JobID]; got == nil || got.Status != repaired.Status || got.TerminalGen != repaired.TerminalGen {
+	if got := recs; got == nil || got.Status != repaired.Status || got.TerminalGen != repaired.TerminalGen {
 		t.Fatalf("restored original shell lost its reconciled identity: got %+v want %+v", got, repaired)
 	}
 	if _, err := restored.jobManager.clearWatchByID(registered.WatchID); err != nil {

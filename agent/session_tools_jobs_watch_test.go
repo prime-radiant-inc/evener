@@ -554,9 +554,7 @@ func TestJobWatchCanImmediatelyWatchReturnedBackgroundShellJob(t *testing.T) {
 
 	// Inject the token through the full output pipeline so watch matchers fire
 	// deterministically, without relying on the real shell process timing.
-	s.jobManager.mu.Lock()
-	run := s.jobManager.running[shellOut.JobID]
-	s.jobManager.mu.Unlock()
+	run, _, _ := s.jobManager.recordForRead(shellOut.JobID)
 	if run == nil {
 		t.Fatalf("job %s is not running after watch install", shellOut.JobID)
 	}

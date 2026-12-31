@@ -106,9 +106,8 @@ func TestDelegateShell_CompletionAttentionReachesDirectOwner(t *testing.T) {
 	if pendingRecord.NotifyState != jobstore.NotifyPending || pendingRecord.TerminalGen == "" {
 		t.Fatalf("failed shell arm = %+v, want pending with a terminal generation", pendingRecord)
 	}
-	retryTree.childJM.mu.Lock()
-	_, running := retryTree.childJM.running[jobID]
-	retryTree.childJM.mu.Unlock()
+	pendingRun, _, _ := retryTree.childJM.recordForRead(jobID)
+	running := pendingRun != nil
 	retryTree.child.laneEvidenceMu.Lock()
 	jobs := retryTree.child.laneEvidenceJobs
 	retryTree.child.laneEvidenceMu.Unlock()
@@ -203,7 +202,8 @@ func TestDelegateShell_AncestorCannotControlWithoutDirectDelegateHandle(t *testi
 	tree := newDelegateShellTree(t)
 	rec := createDelegateShell(t, tree.grandJM, "direct edge only")
 	var signals atomic.Int32
-	tree.grandJM.setShellSignal(tree.grandJM.running[rec.JobID], func() { signals.Add(1) })
+	run, _, _ := tree.grandJM.recordForRead(rec.JobID)
+	tree.grandJM.setShellSignal(run, func() { signals.Add(1) })
 
 	if _, err := tree.root.stopNestedOrLocal(rec.JobID); err == nil || !strings.Contains(err.Error(), `direct delegate "dlg_child"`) {
 		t.Fatalf("ancestor stop error = %v, want direct delegate dlg_child guidance", err)
@@ -223,8 +223,9 @@ func TestDelegateShell_OutputStatusWatchAndStopRemainJobAddressed(t *testing.T) 
 	tree := newDelegateShellTree(t)
 	rec := createDelegateShell(t, tree.childJM, "job controls")
 	var signals atomic.Int32
-	tree.childJM.setShellSignal(tree.childJM.running[rec.JobID], func() { signals.Add(1) })
-	output := tree.childJM.running[rec.JobID].output
+	run, _, _ := tree.childJM.recordForRead(rec.JobID)
+	tree.childJM.setShellSignal(run, func() { signals.Add(1) })
+	output := run.output
 	if _, err := tree.childJM.appendJobOutput(rec.JobID, output, []byte("stable shell output\n")); err != nil {
 		t.Fatalf("append shell output: %v", err)
 	}
@@ -274,7 +275,7 @@ func TestDelegateShell_OutputStatusWatchAndStopRemainJobAddressed(t *testing.T) 
 func TestDelegateShell_RestartRepairsCompletionAttentionOnce(t *testing.T) {
 	tree := newDelegateShellTree(t)
 	rec := createDelegateShell(t, tree.childJM, "repair after restart")
-	run := tree.childJM.running[rec.JobID]
+	run, _, _ := tree.childJM.recordForRead(rec.JobID)
 	if err := run.output.Close(); err != nil {
 		t.Fatalf("close crashed shell output: %v", err)
 	}
@@ -550,11 +551,10 @@ func stableShellJobRow(rows []map[string]any, jobID string) map[string]any {
 
 func loadStableShellRecord(t *testing.T, jm *jobManager, jobID string) *jobstore.JobRecord {
 	t.Helper()
-	records, err := jm.store.Load()
+	rec, err := jm.loadStoredJob(jobID)
 	if err != nil {
 		t.Fatalf("load shell records: %v", err)
 	}
-	rec := records[jobID]
 	if rec == nil {
 		t.Fatalf("shell record %q missing", jobID)
 	}

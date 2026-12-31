@@ -475,15 +475,13 @@ func TestClearedWatchStartsAFreshAnnouncementEpisode(t *testing.T) {
 		t.Fatalf("drain returned before the live watch was armed: (%q, %v)", d.res, d.err)
 	}
 
-	sess.jobManager.mu.Lock()
 	var watchID string
-	for _, cfg := range sess.jobManager.watches {
-		if cfg != nil && cfg.target == jobID {
-			watchID = cfg.watchID
+	for _, watch := range sess.jobManager.watchStatusSnapshots() {
+		if watch.cfg.Target == jobID {
+			watchID = watch.cfg.ID
 			break
 		}
 	}
-	sess.jobManager.mu.Unlock()
 	if watchID == "" {
 		t.Fatalf("live watch for %s disappeared before the clear", jobID)
 	}

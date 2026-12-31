@@ -6167,9 +6167,8 @@ func TestDelegateResourceSupervision_LiveWatchedCommandNoticeReachesTheFinalizin
 
 	// And it arrived while the watched command was still running: that is the
 	// live-command window the finding is about.
-	fixture.child.sess.jobManager.mu.Lock()
-	_, alive := fixture.child.sess.jobManager.running[fixture.shellJobID]
-	fixture.child.sess.jobManager.mu.Unlock()
+	aliveRun, _, _ := fixture.child.sess.jobManager.recordForRead(fixture.shellJobID)
+	alive := aliveRun != nil
 	if !alive {
 		t.Fatal("the watched command had already exited: this proof needs the notice delivered while it was still running")
 	}

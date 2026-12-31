@@ -654,9 +654,8 @@ func TestStoppingAQuotaWaitingDelegateIsAnOrdinaryStop(t *testing.T) {
 	if !errors.Is(runErr, context.Canceled) || fatal || delegateFatalRun(runErr) {
 		t.Fatalf("stopped quota-waiting delegate: fatal-gated=%t err=%v, want a nonfatal cancellation", fatal, runErr)
 	}
-	jm.mu.Lock()
-	_, survived := jm.running[running.JobID]
-	jm.mu.Unlock()
+	survivedRun, _, _ := jm.recordForRead(running.JobID)
+	survived := survivedRun != nil
 	if !survived {
 		t.Fatal("stopping the waiting delegate stopped a job it owned, as a fatal run would")
 	}
@@ -1073,9 +1072,8 @@ func TestStoppingADelegateWhoseDriveWaitsForQuota(t *testing.T) {
 				t.Fatal("stopping the waiting drive gated the delegate as fatally failed")
 			}
 			jm := sub.sess.jobManager
-			jm.mu.Lock()
-			_, survived := jm.running[owned.JobID]
-			jm.mu.Unlock()
+			survivedRun, _, _ := jm.recordForRead(owned.JobID)
+			survived := survivedRun != nil
 			if !survived {
 				t.Fatal("stopping the waiting drive stopped the work the delegate owns")
 			}

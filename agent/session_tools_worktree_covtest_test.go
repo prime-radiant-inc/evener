@@ -150,11 +150,10 @@ func TestCovForwardEvent(t *testing.T) {
 	if err := jm.forwardEvent(e); err != nil {
 		t.Fatalf("forwardEvent: %v", err)
 	}
-	records, err := jm.store.Load()
+	forwarded, err := jm.loadStoredJob("job_test")
 	if err != nil {
 		t.Fatalf("load forwarded start: %v", err)
 	}
-	forwarded := records["job_test"]
 	if forwarded == nil || forwarded.VisibleToSession != jm.sessionID || forwarded.OwnerSessionID != "child_session" || forwarded.Type != jobstore.JobShell || forwarded.Description != "forwarded shell" {
 		t.Fatalf("forwarded start record = %+v", forwarded)
 	}
@@ -189,11 +188,11 @@ func TestCovForwardEvent(t *testing.T) {
 	if err := jm.forwardEvent(e2); err != nil {
 		t.Fatalf("forwardEvent pending: %v", err)
 	}
-	records, err = jm.store.Load()
+	pendingRec, err := jm.loadStoredJob("job_pending")
 	if err != nil {
 		t.Fatalf("load forwarded pending event: %v", err)
 	}
-	if rec := records["job_pending"]; rec == nil || rec.VisibleToSession != jm.sessionID || rec.TerminalGen != "gen_1" || rec.NotifyState != jobstore.NotifyPending {
+	if rec := pendingRec; rec == nil || rec.VisibleToSession != jm.sessionID || rec.TerminalGen != "gen_1" || rec.NotifyState != jobstore.NotifyPending {
 		t.Fatalf("forwarded pending record = %+v", rec)
 	}
 
@@ -232,11 +231,11 @@ func TestCovForwardEvent(t *testing.T) {
 	if len(queued) != 0 {
 		t.Fatalf("parent enqueued descendant-owned forwarded notifications: %+v", queued)
 	}
-	records, err = jm.store.Load()
+	descendantRec, err := jm.loadStoredJob("job_descendant")
 	if err != nil {
 		t.Fatalf("load descendant forwarding: %v", err)
 	}
-	if rec := records["job_descendant"]; rec == nil || rec.OwnerSessionID != "child_session_3" || rec.VisibleToSession != jm.sessionID || rec.Status != jobstore.StatusCompleted || rec.NotifyState != jobstore.NotifyPending || rec.TerminalGen != "gen_2" {
+	if rec := descendantRec; rec == nil || rec.OwnerSessionID != "child_session_3" || rec.VisibleToSession != jm.sessionID || rec.Status != jobstore.StatusCompleted || rec.NotifyState != jobstore.NotifyPending || rec.TerminalGen != "gen_2" {
 		t.Fatalf("persisted descendant terminal record = %+v", rec)
 	}
 }

@@ -225,9 +225,9 @@ func TestToolsOnlySessionLifecycleAndToolDispatch(t *testing.T) {
 		t.Fatalf("expected %q carrying BG_DONE_MARKER, got %+v", events.SteeringKindNotification, notifs)
 	}
 	// Draining must settle durable job notification delivery on disk.
-	if recs, err := sess.jobManager.store.Load(); err != nil {
+	if rec, err := sess.jobManager.loadStoredJob(notifs[0].JobID); err != nil {
 		t.Fatalf("load job store: %v", err)
-	} else if rec := recs[notifs[0].JobID]; rec == nil || jobstore.ShouldDeliver(rec) {
+	} else if rec == nil || jobstore.ShouldDeliver(rec) {
 		t.Fatalf("expected delivered job notification to settle delivery state, rec=%+v", rec)
 	}
 

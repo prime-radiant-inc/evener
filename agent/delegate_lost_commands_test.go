@@ -135,7 +135,8 @@ func (d *lostDelegate) startCommands(t *testing.T, jm *jobManager) {
 			t.Fatalf("start a command: %v", err)
 		}
 		*id = rec.JobID
-		if err := jm.running[rec.JobID].output.Close(); err != nil {
+		run, _, _ := jm.recordForRead(rec.JobID)
+		if err := run.output.Close(); err != nil {
 			t.Fatalf("close a command's output: %v", err)
 		}
 	}

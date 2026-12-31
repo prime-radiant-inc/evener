@@ -24,11 +24,10 @@ import (
 // round leaves behind when the model ends the turn anyway.
 func enqueueLeftoverNotification(t *testing.T, sess *Session, jobID string) {
 	t.Helper()
-	recs, err := sess.jobManager.store.Load()
+	rec, err := sess.jobManager.loadStoredJob(jobID)
 	if err != nil {
 		t.Fatalf("load job store: %v", err)
 	}
-	rec := recs[jobID]
 	if rec == nil {
 		t.Fatalf("job %s not in store", jobID)
 	}

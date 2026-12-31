@@ -283,9 +283,7 @@ func TestDelegateWatch_EnqueueFsyncPrecedesCursorAdvance(t *testing.T) {
 		close(done)
 	}()
 	<-entered
-	fixture.sourceJM.mu.Lock()
-	pendingBeforeFsync := len(fixture.onlyWatchConfig(t).pending)
-	fixture.sourceJM.mu.Unlock()
+	pendingBeforeFsync := len(fixture.sourceJM.pendingWatchSendDeliveries())
 	if pendingBeforeFsync != 0 {
 		close(release)
 		<-done
@@ -601,9 +599,8 @@ func TestDelegateWatch_ConcurrentRedrainsClaimSupersededAckOnce(t *testing.T) {
 	fixture := newStableWatchRuntimeFixture(t, fs)
 	old, newer, originalAppend := seedSupersededStableWatchAckFailure(t, fixture, fs)
 	cfg := fixture.onlyWatchConfig(t)
-	fixture.sourceJM.mu.Lock()
-	deliveriesBefore := cfg.accounting.Deliveries()
-	fixture.sourceJM.mu.Unlock()
+	beforeSnapshot, _ := fixture.sourceJM.observeWatchByID(cfg.watchID)
+	deliveriesBefore := beforeSnapshot.Accounting.Deliveries()
 
 	oldAckEntered := make(chan struct{}, 2)
 	releaseOldAck := make(chan struct{})
@@ -656,9 +653,8 @@ func TestDelegateWatch_ConcurrentRedrainsClaimSupersededAckOnce(t *testing.T) {
 	if got := countExactWatchSendEvents(eventsLog, jobstore.EventWatchSendDelivered, old); got != 1 {
 		t.Fatalf("concurrent old source acknowledgements = %d, want exactly 1", got)
 	}
-	fixture.sourceJM.mu.Lock()
-	deliveriesAfter := cfg.accounting.Deliveries()
-	fixture.sourceJM.mu.Unlock()
+	afterSnapshot, _ := fixture.sourceJM.observeWatchByID(cfg.watchID)
+	deliveriesAfter := afterSnapshot.Accounting.Deliveries()
 	if deliveriesAfter != deliveriesBefore+1 {
 		t.Fatalf("concurrent old delivery budget = %d, want %d", deliveriesAfter, deliveriesBefore+1)
 	}
@@ -1571,17 +1567,15 @@ func TestStableWatchBoundarySettleWakesOwnerForEnvelopeRefresh(t *testing.T) {
 	onSessionEventKD(fixture.sourceJM, events.EventCommunicate, events.CommunicateData{Message: "boundary frame"})
 	cfg := fixture.onlyWatchConfig(t)
 
-	fixture.sourceJM.mu.Lock()
-	before := cfg.accounting.Deliveries()
-	fixture.sourceJM.mu.Unlock()
+	beforeSnapshot, _ := fixture.sourceJM.observeWatchByID(cfg.watchID)
+	before := beforeSnapshot.Accounting.Deliveries()
 
 	if _, err := fixture.sourceJM.drainWatchSends(""); err != nil {
 		t.Fatalf("drain stable watch send: %v", err)
 	}
 
-	fixture.sourceJM.mu.Lock()
-	after := cfg.accounting.Deliveries()
-	fixture.sourceJM.mu.Unlock()
+	afterSnapshot, _ := fixture.sourceJM.observeWatchByID(cfg.watchID)
+	after := afterSnapshot.Accounting.Deliveries()
 	if after != before+1 {
 		t.Fatalf("watch deliveries = %d, want %d after the boundary drain settled the frame", after, before+1)
 	}

@@ -49,7 +49,7 @@ func TestDelegateShellRepairLeavesALiveSiblingsForwardedJobAlone(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("forward the nested job start: %v", err)
 	}
-	if err := parentJM.store.Close(); err != nil {
+	if err := parentJM.closeStoreOnly(); err != nil {
 		t.Fatalf("close branch A job store: %v", err)
 	}
 
@@ -101,7 +101,7 @@ func TestDelegateShellRepairLeavesALiveSiblingsForwardedJobAlone(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("append the owner's job start: %v", err)
 	}
-	if err := ownerJM.store.Close(); err != nil {
+	if err := ownerJM.closeStoreOnly(); err != nil {
 		t.Fatalf("close nested job store: %v", err)
 	}
 	if reaped := reapBackgroundJournal(c.stateDir, nestedSession); reaped != 1 {

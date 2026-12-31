@@ -35,7 +35,7 @@ func TestManagerStopJobOwner(t *testing.T) {
 			parent := createManagerStopJob(t, jm, "parent", "")
 			child := createManagerStopJob(t, jm, "child", parent.JobID)
 			grandchild := createManagerStopJob(t, jm, "grandchild", child.JobID)
-			before, err := jm.store.Load()
+			before, err := loadStoredJobs(jm)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -43,7 +43,7 @@ func TestManagerStopJobOwner(t *testing.T) {
 			if err != nil || result.JobID != parent.JobID {
 				t.Fatalf("job stop=%+v err=%v", result, err)
 			}
-			after, err := jm.store.Load()
+			after, err := loadStoredJobs(jm)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -65,7 +65,7 @@ func TestManagerStopJobOwner(t *testing.T) {
 			if _, err := s.StopJobForManager(context.Background(), appwire.SessionJobStopParams{JobID: parent.JobID}); err == nil {
 				t.Fatal("terminal job accepted")
 			}
-			settled, err := jm.store.Load()
+			settled, err := loadStoredJobs(jm)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -79,7 +79,7 @@ func TestManagerStopJobOwner(t *testing.T) {
 			if _, err := s.StopJobForManager(context.Background(), appwire.SessionJobStopParams{JobID: "dlg_other"}); err == nil {
 				t.Fatal("delegate ID accepted as shell job")
 			}
-			settled, err = jm.store.Load()
+			settled, err = loadStoredJobs(jm)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -168,7 +168,7 @@ func TestManagerStopJobTerminalRace(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				jm := newTestJM(t)
-				t.Cleanup(func() { _ = jm.store.Close() })
+				t.Cleanup(func() { _ = jm.closeStoreOnly() })
 				s := &Session{jobManager: jm, id: jm.sessionID}
 				parent := createManagerStopJob(t, jm, "parent", "")
 				child := createManagerStopJob(t, jm, "child", parent.JobID)
@@ -200,7 +200,7 @@ func TestManagerStopJobTerminalRace(t *testing.T) {
 				if !bytes.Equal(before, after) {
 					t.Fatal("terminal stop appended to the job journal")
 				}
-				records, err := jm.store.Load()
+				records, err := loadStoredJobs(jm)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -212,7 +212,7 @@ func TestManagerStopJobTerminalRace(t *testing.T) {
 	}
 	t.Run("unrelated_errors", func(t *testing.T) {
 		jm := newTestJM(t)
-		t.Cleanup(func() { _ = jm.store.Close() })
+		t.Cleanup(func() { _ = jm.closeStoreOnly() })
 		s := &Session{jobManager: jm, id: jm.sessionID}
 		for _, params := range []appwire.SessionJobStopParams{
 			{JobID: "dlg_not_a_job"},
@@ -227,7 +227,7 @@ func TestManagerStopJobTerminalRace(t *testing.T) {
 		if !errors.Is(err, jobview.ErrNotFound) || appserver.WireError(err).Code != appwire.CodeInternalError {
 			t.Fatalf("unknown job should retain not-found error and InternalError wire code: %v", err)
 		}
-		if err := jm.store.Close(); err != nil {
+		if err := jm.closeStoreOnly(); err != nil {
 			t.Fatal(err)
 		}
 		_, err = s.StopJobForManager(t.Context(), appwire.SessionJobStopParams{JobID: "job_unknown"})

@@ -78,9 +78,7 @@ func startRunningRetirementShell(t *testing.T, root *Session) *jobstore.JobRecor
 // itself be evidence the transition assertions must not see.
 func finalizeRetirementShell(root *Session, jobID string) error {
 	jm := root.jobManager
-	jm.mu.Lock()
-	run := jm.running[jobID]
-	jm.mu.Unlock()
+	run, _, _ := jm.recordForRead(jobID)
 	if run == nil {
 		return nil
 	}

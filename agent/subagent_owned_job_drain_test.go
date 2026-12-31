@@ -1111,9 +1111,7 @@ func TestSubagentFatalDriveTurnStopsOwnedShellAndSuppressesRedrive(t *testing.T)
 	}
 	<-enteredFatalDrive
 	shellJobID := liveOwnedShellJobID(t, child.sess.jobManager)
-	child.sess.jobManager.mu.Lock()
-	shellDone := child.sess.jobManager.running[shellJobID].done
-	child.sess.jobManager.mu.Unlock()
+	shellDone, _ := child.sess.jobManager.jobDone(shellJobID)
 	releaseFatalDriveOnce.Do(func() { close(releaseFatalDrive) })
 	select {
 	case <-env.signaled:
@@ -1353,9 +1351,7 @@ func TestSubagentRunDrainsOwnedShellBeforeFinalizingDelegate(t *testing.T) {
 	if !running || status != SubagentRunning {
 		t.Fatalf("child state while owned shell runs = running %v, status %s; want true/running", running, status)
 	}
-	fixture.child.sess.jobManager.mu.Lock()
-	ownedShell := fixture.child.sess.jobManager.running[fixture.shellJobID]
-	fixture.child.sess.jobManager.mu.Unlock()
+	ownedShell, _, _ := fixture.child.sess.jobManager.recordForRead(fixture.shellJobID)
 	if ownedShell == nil {
 		t.Fatalf("child-owned shell %s was finalized before the stable delegate drain", fixture.shellJobID)
 	}
@@ -1651,9 +1647,8 @@ func waitForOwnedShellFinalized(t *testing.T, jm *jobManager, jobID string) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		jm.mu.Lock()
-		_, live := jm.running[jobID]
-		jm.mu.Unlock()
+		run, _, _ := jm.recordForRead(jobID)
+		live := run != nil
 		if !live {
 			break
 		}
@@ -1662,11 +1657,10 @@ func waitForOwnedShellFinalized(t *testing.T, jm *jobManager, jobID string) {
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
-	recs, err := jm.store.Load()
+	rec, err := jm.loadStoredJob(jobID)
 	if err != nil {
 		t.Fatalf("load job store after finalization: %v", err)
 	}
-	rec := recs[jobID]
 	if rec == nil || rec.NotifyState != jobstore.NotifyDelivered {
 		t.Fatalf("owned shell %s record = %+v, want NotifyDelivered after finalization", jobID, rec)
 	}
@@ -2685,9 +2679,7 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 				// returns, wake callback included, so the drive below waits for
 				// this rather than racing the automatic launch.
 				shellJobID := liveOwnedShellJobID(t, child.sess.jobManager)
-				child.sess.jobManager.mu.Lock()
-				shellDone = child.sess.jobManager.running[shellJobID].done
-				child.sess.jobManager.mu.Unlock()
+				shellDone, _ = child.sess.jobManager.jobDone(shellJobID)
 			}
 			env.releaseJob()
 			if tc.parkFinalization {

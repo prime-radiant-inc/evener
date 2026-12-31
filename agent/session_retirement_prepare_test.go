@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/llm"
 )
@@ -277,7 +278,7 @@ func TestRetirementPreparationFailureEmitsNoTerminalEventOrClose(t *testing.T) {
 	if err := c.Abort(claim, "prepare_failed"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := root.jobManager.store.Load(); err != nil {
+	if _, _, err := root.jobManager.listWithError(jobview.Filter{IncludeNested: true}); err != nil {
 		t.Fatalf("preparation failure closed the job store: %v", err)
 	}
 	if _, err := root.delegateController.store.Load(); err != nil {

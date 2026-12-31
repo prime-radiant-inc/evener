@@ -509,9 +509,7 @@ func rwlpAssertRestoreRetryLedger(t *testing.T, jm *jobManager, callerID, droppe
 
 func rwlpRunningJob(t *testing.T, jm *jobManager, jobID string) *runningJob {
 	t.Helper()
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	run := jm.running[jobID]
+	run, _, _ := jm.recordForRead(jobID)
 	if run == nil || run.output == nil {
 		t.Fatalf("running job %q is unavailable", jobID)
 	}
@@ -545,10 +543,8 @@ func rwlpWatchKey(t *testing.T, jm *jobManager, want *watchConfig) watchKey {
 }
 
 func rwlpLiveWatchExists(jm *jobManager, watchID string) bool {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	_, _, ok := jm.watchConfigByIDLocked(watchID)
-	return ok
+	snapshot, _ := jm.observeWatchByID(watchID)
+	return snapshot != nil
 }
 
 func rwlpHasWatch(view watch.ListResult, watchID string) bool {
