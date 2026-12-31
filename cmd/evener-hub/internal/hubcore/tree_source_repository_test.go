@@ -1,12 +1,14 @@
 package hubcore
 
 import (
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/rendezvous"
 )
 
 // sharedPathProjects builds the tree for one directory path that the controller
@@ -94,30 +96,56 @@ func TestGroupTopLevelMergesRepositoryWhenSourcesAgree(t *testing.T) {
 	}
 }
 
-// sharedCheckoutProjects builds the tree for the controller and the host
-// "sfo" both running a session in /work/service. The controller's checkout
-// root is /work, so its resolution walks the directory up to that project;
-// reported is the identity the host's own hub reported for its session,
-// keyed by session ID, and repository is the normalized repository that hub
-// sent on the row.
-func sharedCheckoutProjects(reported map[string]identifier.Project, repository string) []TreeProject {
+const (
+	sharedCheckoutLocalID  = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	sharedCheckoutRemoteID = "sfo:01ARZ3NDEKTSV4RRFFQ69G5FAW"
+	sharedCheckoutRootID   = "work-0123456789"
+	sharedCheckoutOwnID    = "service-0123456789"
+)
+
+// sharedCheckoutTree builds the tree for the controller and the host "sfo"
+// both running a session in /work/service. The controller's checkout root is
+// /work, so its resolution walks the directory up to that project; reported is
+// the identity the host's own hub reported for its session, keyed by session
+// ID, and repository is the normalized repository that hub sent on the row.
+// live is the live roster and decisions the archive decisions, as the tree
+// receives them.
+func sharedCheckoutTree(reported map[string]identifier.Project, repository string, live []LiveEntry, decisions map[ArchiveKey]bool) Tree {
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	resolved := map[string]identifier.Project{
-		"/work":         {ID: "work-0123456789", CanonicalPath: "/work"},
-		"/work/service": {ID: "work-0123456789", CanonicalPath: "/work"},
+		"/work":         {ID: sharedCheckoutRootID, CanonicalPath: "/work"},
+		"/work/service": {ID: sharedCheckoutRootID, CanonicalPath: "/work"},
 	}
-	remoteID := "sfo:01ARZ3NDEKTSV4RRFFQ69G5FAW"
 	metas := []schema.SessionMeta{
 		{
-			ID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", CreatedAt: now, UpdatedAt: now,
+			ID: sharedCheckoutLocalID, CreatedAt: now, UpdatedAt: now,
 			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/work/service", GitOriginURL: "git@github.com:owner/checkout.git"},
 		},
 		{
-			ID: remoteID, CreatedAt: now, UpdatedAt: now,
+			ID: sharedCheckoutRemoteID, CreatedAt: now, UpdatedAt: now,
 			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/work/service", GitRepository: repository},
 		},
 	}
-	return BuildTreeAtWithReportedProjects(metas, nil, nil, now, resolved, reported).Projects
+	for at := range live {
+		live[at].WorkingDir = "/work/service"
+		live[at].Entry = rendezvous.Entry{SessionID: live[at].SessionID, SourceID: sessionSourceFromID(live[at].SessionID), StartedAt: now, WorkingDir: "/work/service"}
+	}
+	return BuildTreeAtWithReportedProjects(metas, live, decisions, now, resolved, reported)
+}
+
+// sharedCheckoutProjects returns the shared-checkout tree's project rows with
+// no live sessions and no archive decisions.
+func sharedCheckoutProjects(reported map[string]identifier.Project, repository string) []TreeProject {
+	return sharedCheckoutTree(reported, repository, nil, nil).Projects
+}
+
+// sharedCheckoutAwaiting is a live roster in which the host's session awaits
+// a person, so it has a Needs-you row, and the controller's is idle.
+func sharedCheckoutAwaiting() []LiveEntry {
+	return []LiveEntry{
+		{SessionID: sharedCheckoutLocalID, Status: "idle"},
+		{SessionID: sharedCheckoutRemoteID, Status: "awaiting", PendingAsk: true},
+	}
 }
 
 // A host's session is grouped under the identity its own hub reported for
@@ -128,19 +156,19 @@ func sharedCheckoutProjects(reported map[string]identifier.Project, repository s
 func TestGroupTopLevelKeysRemoteSessionByReportedIdentity(t *testing.T) {
 	t.Parallel()
 	reported := map[string]identifier.Project{
-		"sfo:01ARZ3NDEKTSV4RRFFQ69G5FAW": {ID: "service-0123456789", CanonicalPath: "/work/service"},
+		sharedCheckoutRemoteID: {ID: sharedCheckoutOwnID, CanonicalPath: "/work/service"},
 	}
 	projects := sharedCheckoutProjects(reported, "github.com/owner/service")
 	if len(projects) != 2 {
 		t.Fatalf("active projects = %+v, want one row per host", projects)
 	}
 	local := singleSourceProject(t, projects, "")
-	if local.Key != "work-0123456789" || local.WorkingDir != "/work" {
+	if local.Key != sharedCheckoutRootID || local.WorkingDir != "/work" {
 		t.Errorf("controller's row = key %q working dir %q, want its own checkout root's identity /work", local.Key, local.WorkingDir)
 	}
 	remote := singleSourceProject(t, projects, "sfo")
-	if remote.Key != "service-0123456789" || remote.WorkingDir != "/work/service" || remote.Name != "service" {
-		t.Errorf("sfo row = key %q working dir %q name %q, want the reported identity service-0123456789 at /work/service", remote.Key, remote.WorkingDir, remote.Name)
+	if remote.Key != sharedCheckoutOwnID || remote.WorkingDir != "/work/service" || remote.Name != "service" {
+		t.Errorf("sfo row = key %q working dir %q name %q, want the reported identity %s at /work/service", remote.Key, remote.WorkingDir, remote.Name, sharedCheckoutOwnID)
 	}
 	if remote.Repository != "github.com/owner/service" {
 		t.Errorf("sfo row repository = %q, want the repository its hub sent", remote.Repository)
@@ -154,8 +182,8 @@ func TestGroupTopLevelFallsBackToPathResolutionWithoutReportedIdentity(t *testin
 	t.Parallel()
 	for name, reported := range map[string]map[string]identifier.Project{
 		"none":      nil,
-		"elsewhere": {"01ARZ3NDEKTSV4RRFFQ69G5FAV": {ID: "service-0123456789", CanonicalPath: "/work/service"}},
-		"malformed": {"sfo:01ARZ3NDEKTSV4RRFFQ69G5FAW": {ID: "not a project", CanonicalPath: "/work/service"}},
+		"elsewhere": {sharedCheckoutLocalID: {ID: sharedCheckoutOwnID, CanonicalPath: "/work/service"}},
+		"malformed": {sharedCheckoutRemoteID: {ID: "not a project", CanonicalPath: "/work/service"}},
 	} {
 		projects := sharedCheckoutProjects(reported, "github.com/owner/checkout")
 		if len(projects) != 1 {
@@ -202,5 +230,79 @@ func TestGroupTopLevelReadsRemoteRepositoryFromOwner(t *testing.T) {
 	}
 	if !slices.Equal(project.Sources, []string{"", "sfo"}) {
 		t.Errorf("row sources = %q, want both hosts", project.Sources)
+	}
+}
+
+// A project archive decision is stored under the owning source and the
+// project identity. A host's flat row carries the archived fact when that
+// decision is stored under the identity the host's hub reported, the identity
+// its project row is grouped under; a decision under the controller's
+// resolution of the same path is another project's and does not reach it.
+// Without a reported identity the row keeps the controller's resolution.
+func TestFlatRowCarriesArchivedFactUnderReportedIdentity(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		reported   map[string]identifier.Project
+		decisionID string
+		archived   bool
+	}{
+		{
+			name:       "decision under the reported identity",
+			reported:   map[string]identifier.Project{sharedCheckoutRemoteID: {ID: sharedCheckoutOwnID, CanonicalPath: "/work/service"}},
+			decisionID: sharedCheckoutOwnID,
+			archived:   true,
+		},
+		{
+			name:       "decision under the controller's identity",
+			reported:   map[string]identifier.Project{sharedCheckoutRemoteID: {ID: sharedCheckoutOwnID, CanonicalPath: "/work/service"}},
+			decisionID: sharedCheckoutRootID,
+			archived:   false,
+		},
+		{
+			name:       "no reported identity",
+			decisionID: sharedCheckoutRootID,
+			archived:   true,
+		},
+	} {
+		decisions := map[ArchiveKey]bool{ProjectDecisionKey("sfo", tc.decisionID): true}
+		tree := sharedCheckoutTree(tc.reported, "", sharedCheckoutAwaiting(), decisions)
+		row, ok := findNode(tree.NeedsYou, sharedCheckoutRemoteID)
+		if !ok {
+			t.Errorf("%s: the host's awaiting session has no Needs-you row", tc.name)
+			continue
+		}
+		if row.Archived != tc.archived {
+			t.Errorf("%s: Needs-you row Archived = %v, want %v", tc.name, row.Archived, tc.archived)
+		}
+	}
+}
+
+// A host's flat rows name the project by the identity its own hub reported,
+// as its project row does, rather than by the controller's resolution of the
+// same path.
+func TestFlatRowsNameRemoteSessionByReportedIdentity(t *testing.T) {
+	t.Parallel()
+	reported := map[string]identifier.Project{sharedCheckoutRemoteID: {ID: sharedCheckoutOwnID, CanonicalPath: "/work/service"}}
+	tree := sharedCheckoutTree(reported, "", sharedCheckoutAwaiting(), nil)
+	for _, tier := range []struct {
+		name string
+		rows []TreeNode
+	}{{"Live", tree.Live}, {"Needs-you", tree.NeedsYou}} {
+		remote, ok := findNode(tier.rows, sharedCheckoutRemoteID)
+		if !ok {
+			t.Errorf("the host's session has no %s row", tier.name)
+			continue
+		}
+		if remote.Project != filepath.Base("/work/service") {
+			t.Errorf("host %s row project = %q, want the reported identity's checkout name", tier.name, remote.Project)
+		}
+	}
+	local, ok := findNode(tree.Live, sharedCheckoutLocalID)
+	if !ok {
+		t.Fatal("the controller's session has no Live row")
+	}
+	if local.Project != filepath.Base("/work") {
+		t.Errorf("controller Live row project = %q, want its own checkout root's name", local.Project)
 	}
 }

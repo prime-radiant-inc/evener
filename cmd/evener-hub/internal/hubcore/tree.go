@@ -1004,13 +1004,11 @@ func buildTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions map[Arc
 	// tier-eligible there, or vice versa.
 	roots := NewRootIndex(metas)
 	b := &treeBuilder{
-		live:             live,
-		decisions:        decisions,
-		now:              now,
-		resolvedProjects: resolvedProjects,
-		reportedProjects: reportedProjects,
-		lv:               newTreeLive(metas, live, sessionIsIndexed, resolvedProjects),
-		roots:            roots,
+		live:      live,
+		decisions: decisions,
+		now:       now,
+		lv:        newTreeLive(metas, live, sessionIsIndexed, resolvedProjects, reportedProjects),
+		roots:     roots,
 		// At most one entry per fork continuation, which is how many parents
 		// groupTopLevel can nest children under.
 		childrenByParent: make(map[string][]schema.SessionMeta, len(roots.forkChildren)),
@@ -1042,15 +1040,11 @@ func buildTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions map[Arc
 // treeBuilder holds the inputs and shared indexes the navigation tree is
 // assembled from; each tier of the tree is one method.
 type treeBuilder struct {
-	live             []LiveEntry
-	decisions        map[ArchiveKey]bool
-	now              time.Time
-	resolvedProjects map[string]identifier.Project
-	// reportedProjects carries each remote thread's own project identity,
-	// keyed by session ID, as the hub that owns the thread resolved it.
-	reportedProjects map[string]identifier.Project
-	lv               *treeLive
-	roots            *RootIndex
+	live      []LiveEntry
+	decisions map[ArchiveKey]bool
+	now       time.Time
+	lv        *treeLive
+	roots     *RootIndex
 	// childrenByParent maps a new active fork branch to the snapshotted
 	// originals nested under it; groupTopLevel fills it.
 	childrenByParent map[string][]schema.SessionMeta
@@ -1151,23 +1145,23 @@ func (b *treeBuilder) markArchivedTree(nodes []TreeNode, projectKeyFor func(Tree
 	walk(nodes)
 }
 
-// nodeProjectKey is a row's own canonical project identity, for the sections
-// that are not grouped under one project: Live and Needs you.
+// nodeProjectKey is a row's own project identity, for the sections that are
+// not grouped under one project: Live and Needs you. It is the identity the
+// row's project group would be keyed by, so a project archive decision stored
+// under the row's owning source and that identity marks the flat row too.
 func (b *treeBuilder) nodeProjectKey(node TreeNode) string {
+	workingDir := ""
 	if m, ok := b.lv.metaMap[node.ID]; ok {
-		return projectKeyForPath(EffectiveWorkingDir(*m), b.resolvedProjects)
+		workingDir = EffectiveWorkingDir(*m)
+	} else if entry, ok := b.lv.liveMap[node.ID]; ok {
+		workingDir = entry.WorkingDir
+	} else {
+		return "no-project"
 	}
-	if entry, ok := b.lv.liveMap[node.ID]; ok {
-		return projectKeyForPath(entry.WorkingDir, b.resolvedProjects)
+	if project := b.lv.sessionProject(node.ID, workingDir); project.ID != "" {
+		return project.ID
 	}
 	return "no-project"
-}
-
-func (b *treeBuilder) resolveProject(path string) identifier.Project {
-	if path == "" {
-		return identifier.Project{}
-	}
-	return b.resolvedProjects[path]
 }
 
 // groupTopLevel groups the top-level metas by canonical project identity while
@@ -1192,19 +1186,7 @@ func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum 
 		}
 		path := EffectiveWorkingDir(m)
 		source := sessionSourceFromID(m.ID)
-		// A session of another host is grouped under the identity its own hub
-		// reported for it. The path resolution above resolved that host's
-		// directory on the controller's filesystem, where the same path can be
-		// the root of a different repository; a row keyed by it would launch the
-		// host's new sessions in the controller's checkout. An identity the hub
-		// did not report, or reported malformed, falls back to the path
-		// resolution.
-		project := b.resolveProject(path)
-		if source != "" {
-			if reported := b.reportedProjects[m.ID]; identifier.ValidateProjectID(reported.ID) == nil {
-				project = reported
-			}
-		}
+		project := b.lv.sessionProject(m.ID, path)
 		groupKey := path
 		if project.ID != "" {
 			groupKey = project.ID

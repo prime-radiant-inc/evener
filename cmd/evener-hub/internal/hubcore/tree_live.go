@@ -40,9 +40,12 @@ type treeLive struct {
 	metaMap               map[string]*schema.SessionMeta
 	sessionIsIndexed      map[string]bool
 	resolvedProjects      map[string]identifier.Project
+	// reportedProjects carries each remote thread's own project identity,
+	// keyed by session ID, as the hub that owns the thread resolved it.
+	reportedProjects map[string]identifier.Project
 }
 
-func newTreeLive(metas []schema.SessionMeta, live []LiveEntry, sessionIsIndexed map[string]bool, resolvedProjects map[string]identifier.Project) *treeLive {
+func newTreeLive(metas []schema.SessionMeta, live []LiveEntry, sessionIsIndexed map[string]bool, resolvedProjects, reportedProjects map[string]identifier.Project) *treeLive {
 	// Index live entries by SessionID.
 	liveMap := make(map[string]LiveEntry, len(live))
 	refs := make(map[string]string, len(live))
@@ -105,6 +108,7 @@ func newTreeLive(metas []schema.SessionMeta, live []LiveEntry, sessionIsIndexed 
 		metaMap:               metaMap,
 		sessionIsIndexed:      sessionIsIndexed,
 		resolvedProjects:      resolvedProjects,
+		reportedProjects:      reportedProjects,
 	}
 }
 
@@ -346,20 +350,39 @@ func (lv *treeLive) fieldsFor(id string) TreeNode {
 	}
 }
 
+// sessionProject is the project identity a session is grouped, keyed and named
+// under, so every row of one session names the same project. A session of
+// another host takes the identity its own hub reported for it: the controller
+// resolved working directories on its own filesystem, where the same path can
+// be the root of a different repository. The reported identity stands only
+// when well-formed; otherwise, and for the controller's own sessions, the
+// session's working directory resolves on the controller's map.
+func (lv *treeLive) sessionProject(sessionID, workingDir string) identifier.Project {
+	if sessionSourceFromID(sessionID) != "" {
+		if reported := lv.reportedProjects[sessionID]; identifier.ValidateProjectID(reported.ID) == nil {
+			return reported
+		}
+	}
+	if workingDir == "" {
+		return identifier.Project{}
+	}
+	return lv.resolvedProjects[workingDir]
+}
+
+// projectName resolves a live row's project label against the same project
+// identity the Projects section groups its session under. A malformed or
+// unresolved working directory falls back to its own basename, and an empty
+// one keeps the existing no-project label.
+func (lv *treeLive) projectName(m schema.SessionMeta) string {
+	workingDir := EffectiveWorkingDir(m)
+	return projectDisplayName(workingDir, lv.sessionProject(m.ID, workingDir))
+}
+
 // sessionNode is the flat row of a live session outside its project:
 // the Live tier's leaf for a session with no meta and the Needs-you row.
 // The live facts come from fieldsFor; identity, title and times come
 // from the session's meta when the past index has one, else from the live
 // entry itself.
-// projectName resolves a live row's project label against the same canonical
-// checkout identity the Projects section groups by. A malformed or unresolved
-// working directory falls back to its own basename, and an empty one keeps
-// the existing no-project label.
-func (lv *treeLive) projectName(m schema.SessionMeta) string {
-	workingDir := EffectiveWorkingDir(m)
-	return projectDisplayName(workingDir, lv.resolvedProjects[workingDir])
-}
-
 func (lv *treeLive) sessionNode(le LiveEntry, meta *schema.SessionMeta) TreeNode {
 	node := lv.fieldsFor(le.SessionID)
 	node.ID = le.SessionID
