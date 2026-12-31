@@ -569,7 +569,9 @@ EVENER_SEATBELT_LIVE=1 go test ./agent/sandbox/ -run TestSeatbeltLive -count=1 -
 ~~~
 
 This exercises the host Seatbelt backend, beyond what deterministic unit coverage
-reaches. It is manual, needs macOS Seatbelt, and is not required CI.
+reaches. It is manual, needs macOS Seatbelt, and is not required CI. The live
+git tests run against the real global configuration; when git fails naming
+existing host config paths restricted mode denies, they skip and name the paths.
 
 ### Launcher health checks, managed-service restart, and SDD/Kata semantics
 
