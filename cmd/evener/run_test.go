@@ -2088,6 +2088,7 @@ func TestRunVerbosePutsScratchWarningInNDJSON(t *testing.T) {
 		t.Fatalf("run: %v\n%s", err, stderr)
 	}
 	warned := false
+	started := false
 	for i, line := range strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n") {
 		var event struct {
 			Kind events.EventKind `json:"kind"`
@@ -2096,8 +2097,14 @@ func TestRunVerbosePutsScratchWarningInNDJSON(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &event); err != nil {
 			t.Fatalf("stderr line %d is not an NDJSON event: %v\nline: %s", i, err, line)
 		}
+		if event.Kind == events.EventSessionStart {
+			started = true
+		}
 		if event.Kind != events.EventWarning {
 			continue
+		}
+		if !started {
+			t.Fatalf("WARNING at stderr line %d arrived before SESSION_START:\n%s", i, stderr)
 		}
 		var warning events.WarningData
 		if err := json.Unmarshal(event.Data, &warning); err != nil {

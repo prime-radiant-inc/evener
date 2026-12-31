@@ -610,11 +610,7 @@ func run(ctx context.Context, cfg runConfig) error {
 	if base := env.TransientScratchBase(); base != "" {
 		message := fmt.Sprintf("this session's scratch is in %s, which belongs to the session that started it and is deleted when that session ends", base)
 		if cfg.verbose {
-			ev := events.New(events.WarningData{Message: message})
-			ev.SessionID = sess.ID()
-			enc := json.NewEncoder(cfg.stderr)
-			enc.SetEscapeHTML(false)
-			enc.Encode(ev) //nolint:errcheck
+			sess.EmitWarning(events.WarningData{Message: message})
 		} else {
 			fmt.Fprintf(cfg.stderr, "warning: %s\n", message) //nolint:errcheck
 		}
