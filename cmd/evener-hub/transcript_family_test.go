@@ -3,6 +3,7 @@
 package hub
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -22,6 +23,7 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testperm"
@@ -375,6 +377,113 @@ func observeTranscriptVersions(t *testing.T, lookup *transcriptFamilyLookup, tar
 		t.Fatal(err)
 	}
 	return versions
+}
+
+func TestTranscriptFamilyAfterDeletion(t *testing.T) {
+	checkTranscriptFamilyAfterDeletion(t, false)
+}
+
+func checkTranscriptFamilyAfterDeletion(t *testing.T, installed bool) {
+	for _, deleted := range []string{"parent", "delegate", "intermediate"} {
+		t.Run(deleted, func(t *testing.T) {
+			f := newTranscriptCatchupStore(t)
+			dir := f.bucket(transcriptFamilyProjectA)
+			root, child, sibling := identifier.MustNewSessionID(), identifier.MustNewSessionID(), identifier.MustNewSessionID()
+			f.idle(dir, root, schema.SessionMeta{})
+			meta := schema.SessionMeta{IsSubagent: true, ParentSessionID: root, JobTreeRootSessionID: root}
+			f.idle(dir, child, meta)
+			second := transcriptFamilyDelegateFixture{DelegateID: "second", ChildID: sibling}
+			switch deleted {
+			case "intermediate":
+				meta.ParentSessionID = child
+				second.ParentDelegateID = "first"
+			case "parent":
+				meta.JobTreeRootSessionID = ""
+			}
+			other := f.bucket(transcriptFamilyProjectB)
+			plain := f.idle(other, sibling, meta)
+			f.journal(dir, root, transcriptFamilyDelegateFixture{DelegateID: "first", ChildID: child}, second)
+			web := f.web()
+			store := web.cfg.DeletionStore
+			remove, keep := root, child
+			if deleted != "parent" {
+				remove, keep = child, root
+			}
+			response, err := dispatchSessionDelete(t, web, appwire.SessionDeleteParams{Ref: localAppRef(remove)})
+			if err != nil || len(response.Deleted) != 1 {
+				t.Fatalf("delete: %+v %v", response, err)
+			}
+			if state, ok := store.TargetState("", remove); !ok || state != hubcore.DeletionStateDeleted {
+				t.Fatalf("deletion state: %v %v", state, ok)
+			}
+			entries := f.installedEntries()
+			if len(entries) != 2 {
+				t.Fatalf("retained entries: %v", transcriptFamilyPairs(entries))
+			}
+			lookup := newTranscriptFamilyLookup(entries)
+			defer lookup.close()
+			prepareTranscriptFamilyLookup(t, lookup, 100)
+			members, err := lookup.resolve(t.Context(), entries[0])
+			requireTranscriptFamilyRefused(t, members, err)
+			pending, err := hubcore.NewDeletionStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pending.BeginSession(transcriptFamilyProjectA, hubcore.DeletionTarget{ThreadID: remove}); err != nil {
+				t.Fatal(err)
+			}
+			lookup.deletions = pending
+			members, err = lookup.resolve(t.Context(), entries[0])
+			requireTranscriptFamilyRefused(t, members, err)
+			lookup.deletions = store
+			for _, target := range entries {
+				members, versions, err := lookup.observe(t.Context(), target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				requireTranscriptFamily(t, members, transcriptFamilyMember{dir, keep}, transcriptFamilyMember{other, sibling})
+				if _, err := lookup.revalidate(t.Context(), target, versions); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !installed {
+				another := identifier.MustNewSessionID()
+				f.idle(dir, another, schema.SessionMeta{})
+				f.journal(dir, another, transcriptFamilyDelegateFixture{DelegateID: "conflict", ChildID: remove})
+				lookup.refresh(f.installedEntries())
+				prepareTranscriptFamilyLookup(t, lookup, 100)
+				members, err = lookup.resolve(t.Context(), entries[0])
+				requireTranscriptFamilyRefused(t, members, err)
+				return
+			}
+			web = f.web()
+			var worker transcriptCatchup
+			defer worker.close()
+			drop, _, err := schema.AdmitTranscript(t.Context(), dir, keep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			batch, err := worker.step(t.Context(), web)
+			drop()
+			if err != nil || batch.inspected != 2 || batch.archived != 0 {
+				t.Fatalf("busy family: %+v %v", batch, err)
+			}
+			if batch, err := worker.step(t.Context(), web); err != nil || batch.archived != 2 {
+				t.Fatalf("released family: %+v %v", batch, err)
+			}
+			path := schema.SessionTranscriptPath(other, sibling)
+			writer, _, err := transcript.OpenWriterForSession(path, sibling)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if restored, err := os.ReadFile(path); err != nil || !bytes.Equal(restored, plain) {
+				t.Fatalf("restored %d of %d bytes: %v", len(restored), len(plain), err)
+			}
+		})
+	}
 }
 
 func TestResolveTranscriptFamily(t *testing.T) {

@@ -42,6 +42,9 @@ func TestTranscriptSurvivingServe(t *testing.T) {
 		t.Fatal("later launch displaced oldest cutoff")
 	}
 	for _, entry := range entries {
+		if entry.Row().ID == child && !owners.protects([]hubcore.PastEntry{entry}) {
+			t.Fatal("resumed parent left its retained delegate unprotected")
+		}
 		members, err := families.resolve(t.Context(), entry)
 		if err != nil || owners.protects(members) != (entry.Row().ID != idle) {
 			t.Fatalf("protection for %s: %v, %v", entry.Row().ID, protected, err)

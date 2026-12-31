@@ -119,6 +119,7 @@ type transcriptFamilyPreparation struct {
 // installation. refresh (or a new lookup) starts a new pass and closes any
 // open scan handle.
 type transcriptFamilyLookup struct {
+	deletions    *hubcore.DeletionStore
 	entries      []transcriptFamilyBinding
 	byID         map[string]int // index in entries, or -1 for ambiguous or derived rows
 	subagentRefs map[string][]transcriptFamilyKey
@@ -640,6 +641,7 @@ func (l *transcriptFamilyLookup) revalidate(ctx context.Context, target hubcore.
 
 func (l *transcriptFamilyLookup) freshResolution() *transcriptFamilyLookup {
 	return &transcriptFamilyLookup{
+		deletions:    l.deletions,
 		entries:      l.entries,
 		byID:         l.byID,
 		subagentRefs: l.subagentRefs,
@@ -678,7 +680,18 @@ func (l *transcriptFamilyLookup) resolveTarget(ctx context.Context, target hubco
 	rootEntry := targetEntry
 	rootMeta := targetMeta
 	if targetMeta.IsSubagent {
-		rootEntry, rootMeta, err = l.findRoot(ctx, targetEntry.Row().ID, targetMeta)
+		rootID, err := l.findRoot(ctx, targetID, targetMeta)
+		if err != nil {
+			return nil, err
+		}
+		if l.retired(ctx, rootID) {
+			return l.retainedDelegates(ctx, rootID, targetEntry)
+		}
+		rootEntry, err = l.entryForID(ctx, rootID)
+		if err != nil {
+			return nil, err
+		}
+		rootMeta, err = l.loadMeta(ctx, rootEntry)
 		if err != nil {
 			return nil, err
 		}
@@ -729,6 +742,15 @@ func (l *transcriptFamilyLookup) entryForID(ctx context.Context, id string) (hub
 	}, binding.key.stateDir), nil
 }
 
+// A completed deletion can leave a tombstone, but never explains a live
+// metadata file, a duplicate location or an ambiguous catalog binding.
+func (l *transcriptFamilyLookup) retired(ctx context.Context, id string) bool {
+	if _, installed := l.byID[id]; installed {
+		return false
+	}
+	return l.deletions.TryDeleted(id) && l.verifyUniqueLocation(ctx, id, "") == nil
+}
+
 // verifyUniqueLocation proves that the installed row's bucket is the only
 // physical bucket that holds metadata or a deletion tombstone for id across
 // the pass's known project buckets.
@@ -767,6 +789,8 @@ func (l *transcriptFamilyLookup) verifyUniqueLocation(ctx context.Context, id, w
 	}
 	var result transcriptFamilyLocationResult
 	switch {
+	case wantDir == "" && (len(found) == 0 || len(found) == 1 && strings.HasPrefix(found[0], "tombstone:")):
+		// A retired session has no installed bucket.
 	case len(found) == 0:
 		result.err = uncertainTranscriptFamily("session %s has no metadata in any known bucket", id)
 	case len(found) > 1:
@@ -916,7 +940,7 @@ func transcriptFamilyConcreteScope(stateDir string) (string, bool) {
 	return transcriptFamilyCanonicalProjectsRoot(resolved)
 }
 
-func (l *transcriptFamilyLookup) findRoot(ctx context.Context, childID string, childMeta schema.SessionMeta) (hubcore.PastEntry, schema.SessionMeta, error) {
+func (l *transcriptFamilyLookup) findRoot(ctx context.Context, childID string, childMeta schema.SessionMeta) (string, error) {
 	declaredRoot := ""
 	recordRoot := func(meta schema.SessionMeta) error {
 		rootID := strings.TrimSpace(meta.JobTreeRootSessionID)
@@ -939,42 +963,105 @@ func (l *transcriptFamilyLookup) findRoot(ctx context.Context, childID string, c
 	currentMeta := childMeta
 	for {
 		if err := ctx.Err(); err != nil {
-			return hubcore.PastEntry{}, schema.SessionMeta{}, err
+			return "", err
 		}
 		if err := recordRoot(currentMeta); err != nil {
-			return hubcore.PastEntry{}, schema.SessionMeta{}, err
+			return "", err
 		}
 		parentID := strings.TrimSpace(currentMeta.ParentSessionID)
 		if parentID == "" {
-			return hubcore.PastEntry{}, schema.SessionMeta{}, uncertainTranscriptFamily("delegate %s has no resolvable root", childID)
+			return "", uncertainTranscriptFamily("delegate %s has no resolvable root", childID)
 		}
 		if err := identifier.ValidateSessionID(parentID); err != nil {
-			return hubcore.PastEntry{}, schema.SessionMeta{}, uncertainTranscriptFamily("invalid parent session id %q", parentID)
+			return "", uncertainTranscriptFamily("invalid parent session id %q", parentID)
 		}
 		if seen[parentID] {
-			return hubcore.PastEntry{}, schema.SessionMeta{}, uncertainTranscriptFamily("delegate %s ancestry cycles at %s", childID, parentID)
+			return "", uncertainTranscriptFamily("delegate %s ancestry cycles at %s", childID, parentID)
 		}
 		seen[parentID] = true
+		if l.retired(ctx, parentID) {
+			if declaredRoot != "" {
+				return declaredRoot, nil
+			}
+			return parentID, nil
+		}
 		parentEntry, err := l.entryForID(ctx, parentID)
 		if err != nil {
-			return hubcore.PastEntry{}, schema.SessionMeta{}, err
+			return "", err
 		}
 		parentMeta, err := l.loadMeta(ctx, parentEntry)
 		if err != nil {
-			return hubcore.PastEntry{}, schema.SessionMeta{}, err
+			return "", err
 		}
 		if !parentMeta.IsSubagent {
 			rootID := parentEntry.Row().ID
 			if declaredRoot != "" && declaredRoot != rootID {
-				return hubcore.PastEntry{}, schema.SessionMeta{}, uncertainTranscriptFamily("delegate %s declares root %s but parent chain reaches %s", childID, declaredRoot, rootID)
+				return "", uncertainTranscriptFamily("delegate %s declares root %s but parent chain reaches %s", childID, declaredRoot, rootID)
 			}
 			if metaRoot := strings.TrimSpace(parentMeta.JobTreeRootSessionID); metaRoot != "" && metaRoot != rootID {
-				return hubcore.PastEntry{}, schema.SessionMeta{}, uncertainTranscriptFamily("root %s names another job tree root %s", rootID, metaRoot)
+				return "", uncertainTranscriptFamily("root %s names another job tree root %s", rootID, metaRoot)
 			}
-			return parentEntry, parentMeta, nil
+			return rootID, nil
 		}
 		currentMeta = parentMeta
 	}
+}
+
+// Session deletion removes the root journal. Walk the reverse metadata links
+// instead, including siblings and descendants even across project buckets.
+func (l *transcriptFamilyLookup) retainedDelegates(ctx context.Context, rootID string, target hubcore.PastEntry) ([]hubcore.PastEntry, error) {
+	seen := map[string]bool{rootID: true}
+	queue := []string{rootID}
+	var members []hubcore.PastEntry
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		if l.evidence.claims[id].hasAny() {
+			return nil, uncertainTranscriptFamily("another journal claims %s", id)
+		}
+		for _, key := range l.subagentRefs[id] {
+			if seen[key.id] {
+				continue
+			}
+			entry, err := l.entryForID(ctx, key.id)
+			if err != nil {
+				return nil, err
+			}
+			meta, err := l.loadMeta(ctx, entry)
+			if err != nil {
+				return nil, err
+			}
+			if meta.JobTreeRootSessionID != "" && meta.JobTreeRootSessionID != rootID {
+				return nil, uncertainTranscriptFamily("retained delegate %s names a different root", key.id)
+			}
+			// Root references also list indirect descendants. Visit each via
+			// its immediate parent so cycles cannot establish membership.
+			parent := meta.ParentSessionID
+			if parent != id {
+				if !seen[parent] && identifier.ValidateSessionID(parent) == nil && l.retired(ctx, parent) {
+					seen[parent] = true
+					queue = append(queue, parent)
+				}
+				continue
+			}
+			seen[key.id] = true
+			queue = append(queue, key.id)
+			members = append(members, entry)
+		}
+	}
+	if !seen[target.Row().ID] {
+		return nil, uncertainTranscriptFamily("retained delegate %s is disconnected", target.Row().ID)
+	}
+	for _, key := range l.subagentRefs[rootID] {
+		if !seen[key.id] {
+			return nil, uncertainTranscriptFamily("cannot establish ancestry for %s", key.id)
+		}
+	}
+	if err := l.verifyUncertainIssues(ctx, target, members); err != nil {
+		return nil, err
+	}
+	sortTranscriptFamilyEntries(members)
+	return members, nil
 }
 
 func (l *transcriptFamilyLookup) resolveFromRoot(ctx context.Context, rootEntry hubcore.PastEntry, rootMeta schema.SessionMeta) ([]hubcore.PastEntry, error) {
@@ -1028,10 +1115,17 @@ func (l *transcriptFamilyLookup) resolveFromRoot(ctx context.Context, rootEntry 
 	}
 
 	members := []hubcore.PastEntry{rootEntry}
-	memberKeys := map[transcriptFamilyKey]bool{newTranscriptFamilyKey(rootEntry.StateDir, rootID): true}
+	rootKey := newTranscriptFamilyKey(rootEntry.StateDir, rootID)
+	memberKeys := map[transcriptFamilyKey]bool{rootKey: true}
 	for _, edge := range journal.Edges {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if l.retired(ctx, edge.ChildSessionID) {
+			if !l.evidence.claims[edge.ChildSessionID].ownsExactly(rootKey) {
+				return nil, uncertainTranscriptFamily("deleted delegate %s has conflicting journal ownership", edge.ChildSessionID)
+			}
+			continue
 		}
 		childEntry, err := l.entryForID(ctx, edge.ChildSessionID)
 		if err != nil {
@@ -1061,13 +1155,14 @@ func (l *transcriptFamilyLookup) resolveFromRoot(ctx context.Context, rootEntry 
 		members = append(members, childEntry)
 	}
 
-	for _, member := range members {
+	byChild[rootID] = struct{}{}
+	for id := range byChild {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		for _, key := range l.subagentRefs[member.Row().ID] {
+		for _, key := range l.subagentRefs[id] {
 			if !memberKeys[key] {
-				return nil, uncertainTranscriptFamily("installed subagent %s references %s without a committed delegate edge", key.id, member.Row().ID)
+				return nil, uncertainTranscriptFamily("installed subagent %s references %s without a committed delegate edge", key.id, id)
 			}
 		}
 	}

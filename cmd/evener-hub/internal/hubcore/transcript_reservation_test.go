@@ -58,7 +58,7 @@ func TestTranscriptReservationBusyState(t *testing.T) {
 	}
 	roster.mu.Unlock()
 	deletions.mu.Lock()
-	if deletions.TryUndeleted(ids) {
+	if deletions.TryUndeleted(ids) || deletions.TryDeleted(id) {
 		t.Fatal("accepted busy deletion store")
 	}
 	deletions.mu.Unlock()

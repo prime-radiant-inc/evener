@@ -55,6 +55,19 @@ func (r *Roster) TryOwnershipSnapshot() (OwnershipSnapshot, bool) {
 	return OwnershipSnapshot{RosterSnapshot: r.snapshotLocked(), Confirmed: r.confirmedLocked()}, true
 }
 
+// TryDeleted yields to foreground deletion even during family revalidation
+// under exclusive publication claims.
+func (s *DeletionStore) TryDeleted(id string) bool {
+	if s == nil || !s.mu.TryLock() {
+		return false
+	}
+	snapshot := s.state
+	s.mu.Unlock()
+	ref, _ := normalizeDeletionLookup("", id)
+	state, ok := snapshot.targetState(ref)
+	return ok && state == DeletionStateDeleted
+}
+
 // TryUndeleted checks all stable targets, including children stored outside
 // their deleting project. Records are immutable after commitLocked publishes them.
 func (s *DeletionStore) TryUndeleted(ids map[string]bool) bool {

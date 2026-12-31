@@ -134,6 +134,7 @@ func (w *transcriptCatchup) step(ctx context.Context, web *WebServer) (transcrip
 	}
 	if w.families == nil {
 		w.families = newTranscriptFamilyLookup(entries)
+		w.families.deletions = web.cfg.DeletionStore
 	}
 	ready, err := w.families.prepare(ctx, 128)
 	if err != nil {

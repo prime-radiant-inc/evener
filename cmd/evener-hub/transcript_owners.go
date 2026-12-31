@@ -158,7 +158,8 @@ func (o *transcriptOwners) before(idle time.Time) time.Time {
 func (o *transcriptOwners) protects(members []hubcore.PastEntry) bool {
 	for _, protected := range o.legacy {
 		for _, member := range members {
-			if protected[member.Row().ID] {
+			row := member.Row()
+			if protected[row.ID] || row.IsSubagent && (protected[row.ParentSessionID] || protected[row.JobTreeRootSessionID]) {
 				return true
 			}
 		}

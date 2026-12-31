@@ -313,6 +313,7 @@ func TestTranscriptCatchupInstalled(t *testing.T) {
 		t.Fatalf("restart: %+v %v", batch, err)
 	}
 	t.Run("oversized record", testTranscriptCatchupOversizedRecord)
+	t.Run("retained family", func(t *testing.T) { checkTranscriptFamilyAfterDeletion(t, true) })
 	t.Run("timer", func(t *testing.T) { synctest.Test(t, testTranscriptCatchupTimer) })
 	t.Run("sidecars", func(t *testing.T) { testTranscriptCatchupSidecars(t, false) })
 	t.Run("abandoned stages", func(t *testing.T) { testTranscriptCatchupSidecars(t, true) })

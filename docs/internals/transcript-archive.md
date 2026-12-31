@@ -34,6 +34,13 @@ within a record. A change
 during the scan discards the result for retry. Final ownership checks run
 without these pauses.
 
+A completed local deletion explains a missing family member only when no
+live metadata conflicts with it. A surviving root still supplies the journal,
+including links through deleted delegates. When deletion removes the root and
+its journal, the worker follows parent and job-tree references across project
+buckets and checks every surviving delegate together. Pending deletions,
+unexplained gaps and conflicting journal claims defer compression.
+
 Catalog entries are hints. Before replacing a file the worker checks the
 installed executable, family membership, process ownership, reservations and
 the file itself. A busy or uncertain family stays plain. The worker verifies
