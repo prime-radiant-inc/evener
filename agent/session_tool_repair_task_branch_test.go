@@ -13,6 +13,33 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
+func prepareTaskListCall(t *testing.T, call llm.ToolCallData) toolexec.PrepareResult {
+	t.Helper()
+	reg := tool.NewRegistry()
+	if err := reg.Register(regTool(tool.DefTaskList(nil))); err != nil {
+		t.Fatalf("register task_list: %v", err)
+	}
+	return prepareNamedCall(call, reg.Get("task_list"))
+}
+
+func newTaskListSession(t *testing.T, storeName string) *Session {
+	t.Helper()
+	s := newSession(t)
+	s.stateDir = t.TempDir()
+	registerTaskTools(s.reg, &toolDeps{
+		emit:           func(events.EventData) {},
+		steer:          func(string, string) error { return nil },
+		resultToolName: func() string { return "communicate" },
+		taskGuard: taskGuard{
+			getOrCreateTaskStore: func() *taskpkg.TaskStore {
+				return taskpkg.NewTaskStore(t.TempDir(), storeName)
+			},
+			markUsed: func() {},
+		},
+	})
+	return s
+}
+
 // The issue #626 failure family (update entries sent under the append
 // branch's "tasks" array, observed 17 times in a live session) is now
 // structurally unrepresentable: task_list has no action enum and no
@@ -23,12 +50,6 @@ import (
 // new schema, through the real prevalidation seam.
 func TestPrepareToolCall_OldTaskListActionShapeRejected(t *testing.T) {
 	t.Parallel()
-	reg := tool.NewRegistry()
-	if err := reg.Register(regTool(tool.DefTaskList(nil))); err != nil {
-		t.Fatalf("register task_list: %v", err)
-	}
-	rt := reg.Get("task_list")
-
 	call := llm.ToolCallData{
 		ID:   "old-shape",
 		Name: "task_list",
@@ -36,7 +57,7 @@ func TestPrepareToolCall_OldTaskListActionShapeRejected(t *testing.T) {
 		// learned the pre-rework contract) would send it.
 		Arguments: json.RawMessage(`{"action":"update","updates":[{"id":1,"status":"done"}]}`),
 	}
-	res := toolexec.PrepareToolCall(call, rt, []string{"task_list"}, "task_list", "communicate", "")
+	res := prepareTaskListCall(t, call)
 	if res.PrevalErr == "" {
 		t.Fatalf("expected prevalidation failure for action-shaped call, got none (changes: %v)", res.Changes)
 	}
@@ -50,12 +71,6 @@ func TestPrepareToolCall_OldTaskListActionShapeRejected(t *testing.T) {
 // #626 fix established, carried to the new schema.
 func TestPrepareToolCall_UpdateEntryInAddArrayExplains(t *testing.T) {
 	t.Parallel()
-	reg := tool.NewRegistry()
-	if err := reg.Register(regTool(tool.DefTaskList(nil))); err != nil {
-		t.Fatalf("register task_list: %v", err)
-	}
-	rt := reg.Get("task_list")
-
 	call := llm.ToolCallData{
 		ID:   "misfiled",
 		Name: "task_list",
@@ -63,7 +78,7 @@ func TestPrepareToolCall_UpdateEntryInAddArrayExplains(t *testing.T) {
 		// demands type/description/prompt.
 		Arguments: json.RawMessage(`{"add":[{"id":1,"status":"in_progress"}]}`),
 	}
-	res := toolexec.PrepareToolCall(call, rt, []string{"task_list"}, "task_list", "communicate", "")
+	res := prepareTaskListCall(t, call)
 	if res.PrevalErr == "" {
 		t.Fatalf("expected prevalidation failure for update entry in add, got none (changes: %v)", res.Changes)
 	}
@@ -76,19 +91,7 @@ func TestPrepareToolCall_UpdateEntryInAddArrayExplains(t *testing.T) {
 // task-list diagnostic before generic schema repair can discard its fields.
 func TestExecTool_TaskListMisfiledEntrySurfacesTargetedPrevalidation(t *testing.T) {
 	t.Parallel()
-	s := newSession(t)
-	s.stateDir = t.TempDir()
-	registerTaskTools(s.reg, &toolDeps{
-		emit:           func(events.EventData) {},
-		steer:          func(string, string) error { return nil },
-		resultToolName: func() string { return "communicate" },
-		taskGuard: taskGuard{
-			getOrCreateTaskStore: func() *taskpkg.TaskStore {
-				return taskpkg.NewTaskStore(t.TempDir(), "misfiled")
-			},
-			markUsed: func() {},
-		},
-	})
+	s := newTaskListSession(t, "misfiled")
 	res := s.execTool(context.Background(), llm.ToolCallData{
 		ID:        "misfiled-exec",
 		Name:      "task_list",
@@ -104,19 +107,7 @@ func TestExecTool_TaskListMisfiledEntrySurfacesTargetedPrevalidation(t *testing.
 
 func TestExecTool_TaskListBriefSurfacesTargetedPrevalidation(t *testing.T) {
 	t.Parallel()
-	s := newSession(t)
-	s.stateDir = t.TempDir()
-	registerTaskTools(s.reg, &toolDeps{
-		emit:           func(events.EventData) {},
-		steer:          func(string, string) error { return nil },
-		resultToolName: func() string { return "communicate" },
-		taskGuard: taskGuard{
-			getOrCreateTaskStore: func() *taskpkg.TaskStore {
-				return taskpkg.NewTaskStore(t.TempDir(), "brief-prevalidation")
-			},
-			markUsed: func() {},
-		},
-	})
+	s := newTaskListSession(t, "brief-prevalidation")
 	res := s.execTool(context.Background(), llm.ToolCallData{
 		ID:        "brief-exec",
 		Name:      "task_list",

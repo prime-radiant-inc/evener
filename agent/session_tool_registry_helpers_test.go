@@ -1,12 +1,15 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm"
 )
@@ -78,4 +81,20 @@ func TestChildSessionSharesItsSpawnedTaskStore(t *testing.T) {
 	if tasks := child.Tasks(); len(tasks) != 1 || tasks[0].Description != "shared" {
 		t.Fatalf("child tasks = %#v, want the shared store's task", tasks)
 	}
+}
+
+// regTool builds a RegisteredTool with a no-op executor so registration succeeds.
+func regTool(def llm.ToolDefinition) tool.RegisteredTool {
+	return tool.RegisteredTool{
+		Definition: def,
+		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			return "ok", nil
+		},
+	}
+}
+
+// prepareNamedCall prepares call against its own registered tool under the
+// session's ordinary result tool and empty finish reason.
+func prepareNamedCall(call llm.ToolCallData, registered *tool.RegisteredTool) toolexec.PrepareResult {
+	return toolexec.PrepareToolCall(call, registered, []string{call.Name}, call.Name, "communicate", "")
 }
