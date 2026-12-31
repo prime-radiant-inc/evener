@@ -75,6 +75,7 @@ import {
   transcriptFullBaselineDisclosureIdsForRows,
   transcriptRowsForProjection,
 } from "./transcriptRows";
+import { threadFingerprintForEntry } from "./types";
 import { useEntityView } from "./useEntityView";
 import "./messages";
 import "./tools";
@@ -388,6 +389,49 @@ function rowTurnId(row: TranscriptBodyRow): string | undefined {
   }
 }
 
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+
+function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const id of a) {
+    if (!b.has(id)) return false;
+  }
+  return true;
+}
+
+// Covers every field read by exchangeOpenersFor and exchangeClosersFor on a turn.
+function turnExchangeKey(turn: ThreadModel["turns"][number]): string {
+  const parts = [`${turn.status}\0${turn.error != null ? "1" : "0"}`];
+  for (const item of turn.items) {
+    parts.push(`${item.id}\0${item.type}\0${item.status}\0${item.text ? "1" : "0"}`);
+  }
+  return parts.join("\x01");
+}
+
+function rowThreadFingerprint(row: TranscriptBodyRow, thread: ThreadModel): string {
+  switch (row.kind) {
+    case "item":
+      return threadFingerprintForEntry(row.entry, thread);
+    case "toolRun":
+      return row.run.entries.map((entry) => threadFingerprintForEntry(entry, thread)).join("\0");
+    case "intentGroup":
+    case "quietYieldGroup":
+      return row.entries.map((entry) => threadFingerprintForEntry(entry, thread)).join("\0");
+    default:
+      return "";
+  }
+}
+
+interface CachedRenderedRow {
+  readonly index: number;
+  readonly opensExchange: boolean | undefined;
+  readonly closesExchange: boolean | undefined;
+  readonly threadRef: string | undefined;
+  readonly threadFingerprint: string;
+  readonly element: ReactNode;
+}
+
 // Activity refreshes update entity consumers without rebuilding the list passed
 // as children. The list observes actual changes to row size independently.
 function TranscriptActivityProvider(props: TranscriptRenderProviderProps & { thread: ThreadModel }) {
@@ -467,8 +511,56 @@ export function TranscriptBody({
     () => transcriptFullBaselineDisclosureIdsForRows(rows, projection),
     [projection, rows],
   );
-  const openers = useMemo(() => exchangeOpenersFor(hydratedModel.turns), [hydratedModel.turns]);
-  const closers = useMemo(() => exchangeClosersFor(hydratedModel.turns), [hydratedModel.turns]);
+  const exchangeCacheRef = useRef<
+    | {
+        readonly turns: ThreadModel["turns"];
+        readonly tailKey: string;
+        readonly openers: ReadonlySet<string>;
+        readonly closers: ReadonlySet<string>;
+      }
+    | undefined
+  >(undefined);
+  const { openers, closers } = useMemo(() => {
+    const turns = hydratedModel.turns;
+    if (turns.length === 0) {
+      return { openers: EMPTY_STRING_SET, closers: EMPTY_STRING_SET };
+    }
+    const previous = exchangeCacheRef.current;
+    const lastTurn = turns[turns.length - 1];
+    let prefixMatches = previous !== undefined && previous.turns.length === turns.length;
+    if (prefixMatches && previous !== undefined) {
+      for (let i = 0; i < turns.length - 1; i += 1) {
+        if (previous.turns[i] !== turns[i]) {
+          prefixMatches = false;
+          break;
+        }
+      }
+    }
+    if (prefixMatches && previous !== undefined && lastTurn !== undefined) {
+      if (previous.turns[turns.length - 1] === lastTurn) {
+        return { openers: previous.openers, closers: previous.closers };
+      }
+      const nextTailKey = turnExchangeKey(lastTurn);
+      if (nextTailKey === previous.tailKey) {
+        exchangeCacheRef.current = {
+          turns,
+          tailKey: nextTailKey,
+          openers: previous.openers,
+          closers: previous.closers,
+        };
+        return { openers: previous.openers, closers: previous.closers };
+      }
+    }
+    const computedOpeners = exchangeOpenersFor(turns);
+    const computedClosers = exchangeClosersFor(turns);
+    const nextOpeners =
+      previous !== undefined && sameStringSet(previous.openers, computedOpeners) ? previous.openers : computedOpeners;
+    const nextClosers =
+      previous !== undefined && sameStringSet(previous.closers, computedClosers) ? previous.closers : computedClosers;
+    const tailKey = lastTurn !== undefined ? turnExchangeKey(lastTurn) : "";
+    exchangeCacheRef.current = { turns, tailKey, openers: nextOpeners, closers: nextClosers };
+    return { openers: nextOpeners, closers: nextClosers };
+  }, [hydratedModel.turns]);
   const agentLabel = modelLabel(model.modelProvider, model.model);
   // Disclosure membership belongs to the provider's Full baseline. Appending
   // another disclosure does not change how a mounted item renders.
@@ -509,11 +601,6 @@ export function TranscriptBody({
   // estimator's identity and re-seed every cached offscreen row.
   const endInsetIndexRef = useRef(endInsetIndex);
   endInsetIndexRef.current = endInsetIndex;
-  const isEndInsetIndex = (index: number) => index === endInsetIndex;
-  // The trailing row is index rows.length when present: one synthetic row
-  // past every transcript row, keyed by its own stable id so the list's
-  // append-following and measurement treat it like any other row.
-  const isTrailingRowIndex = (index: number) => trailingRow !== undefined && index === rows.length;
 
   // Typography changes invalidate measured heights without resetting the reading position.
   const appearanceKey = usePrefsStore((s) => [s.fontSize, s.phoneDensity, s.transcriptMeasure].join(":"));
@@ -545,6 +632,13 @@ export function TranscriptBody({
   const reportViewport = (layoutChanged: boolean) => {
     const range = listRef?.current?.getVisibleRange();
     const port = listRef?.current?.getScrollElement();
+    let layoutCurrent: boolean | undefined;
+    const isLayoutCurrent = () => {
+      if (layoutCurrent === undefined) {
+        layoutCurrent = listRef?.current?.isLayoutCurrent() === true;
+      }
+      return layoutCurrent;
+    };
     if (onVisiblePosition === undefined) {
       reportedVisibleRangeRef.current = null;
       if (!layoutChanged) return;
@@ -570,7 +664,7 @@ export function TranscriptBody({
       }\0${boundaryKey}\0${!!readingBack}`;
       const reported = reportedVisibleRangeRef.current;
       if (!layoutChanged && reported?.positions === positions) return;
-      if (!listRef?.current?.isLayoutCurrent()) {
+      if (!isLayoutCurrent()) {
         reportedVisibleRangeRef.current = null;
         return;
       }
@@ -600,7 +694,7 @@ export function TranscriptBody({
     if (
       !holdsPlace &&
       followingBottom?.() !== true &&
-      listRef?.current?.isLayoutCurrent() === true &&
+      isLayoutCurrent() &&
       port !== null &&
       port !== undefined &&
       port.scrollTop > 0
@@ -661,7 +755,10 @@ export function TranscriptBody({
     if (disclosureless.length > 0) hydrator.requestItems(disclosureless, "visible");
     if (expanded.length > 0) hydrator.requestItems(expanded, "overscan");
   };
+  const renderToken = {};
+  const layoutRenderTokenRef = useRef<object | null>(null);
   useLayoutEffect(() => {
+    if (layoutRenderTokenRef.current === renderToken) return;
     syncEdges();
     reportViewport(false);
     requestViewportHydration();
@@ -835,28 +932,95 @@ export function TranscriptBody({
     );
   };
 
-  const renderSlot = (index: number) => {
-    if (isEndInsetIndex(index)) {
-      return (
-        <div
-          data-testid="transcript-end-inset"
-          data-row-id={END_INSET_ROW_ID}
-          aria-hidden="true"
-          className={styles.transcriptEndInset}
-        />
-      );
-    }
-    if (isTrailingRowIndex(index) && trailingRow) {
-      return (
-        <TranscriptRow id={trailingRow.id} turnId={undefined}>
-          {trailingRow.content}
-        </TranscriptRow>
-      );
-    }
-    const row = rows[index];
-    if (!row) throw new Error(`Transcript row ${index} out of range for ${rows.length} rows`);
-    return renderRow(row, index);
-  };
+  const renderedRowCacheRef = useRef<
+    | {
+        readonly settlement: typeof settlement;
+        readonly sessionRef: typeof sessionRef;
+        readonly itemRenderContext: typeof itemRenderContext;
+        readonly agentLabel: typeof agentLabel;
+        readonly cache: WeakMap<TranscriptBodyRow, CachedRenderedRow>;
+      }
+    | undefined
+  >(undefined);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: renderRow/isEndInsetIndex/isTrailingRowIndex are derived from the listed dependencies
+  const renderSlot = useMemo(() => {
+    const previous = renderedRowCacheRef.current;
+    const rowCache =
+      previous !== undefined &&
+      previous.settlement === settlement &&
+      previous.sessionRef === sessionRef &&
+      previous.itemRenderContext === itemRenderContext &&
+      previous.agentLabel === agentLabel
+        ? previous.cache
+        : new WeakMap<TranscriptBodyRow, CachedRenderedRow>();
+    renderedRowCacheRef.current = {
+      settlement,
+      sessionRef,
+      itemRenderContext,
+      agentLabel,
+      cache: rowCache,
+    };
+    const endInsetElement = (
+      <div
+        data-testid="transcript-end-inset"
+        data-row-id={END_INSET_ROW_ID}
+        aria-hidden="true"
+        className={styles.transcriptEndInset}
+      />
+    );
+    return (index: number) => {
+      if (index === endInsetIndex) return endInsetElement;
+      if (trailingRow !== undefined && index === rows.length) {
+        return (
+          <TranscriptRow id={trailingRow.id} turnId={undefined}>
+            {trailingRow.content}
+          </TranscriptRow>
+        );
+      }
+      const row = rows[index];
+      if (!row) throw new Error(`Transcript row ${index} out of range for ${rows.length} rows`);
+      const opensExchange = row.kind === "item" ? openers.has(row.item.id) : undefined;
+      const closesExchange = row.kind === "item" ? closers.has(row.item.id) : undefined;
+      const threadRef =
+        row.kind === "toolRun" || row.kind === "intentGroup" || row.kind === "quietYieldGroup"
+          ? hydratedModel.ref
+          : undefined;
+      const threadFingerprint = rowThreadFingerprint(row, hydratedModel);
+      const cached = rowCache.get(row);
+      if (
+        cached !== undefined &&
+        cached.index === index &&
+        cached.opensExchange === opensExchange &&
+        cached.closesExchange === closesExchange &&
+        cached.threadRef === threadRef &&
+        cached.threadFingerprint === threadFingerprint
+      ) {
+        return cached.element;
+      }
+      const element = renderRow(row, index);
+      rowCache.set(row, {
+        index,
+        opensExchange,
+        closesExchange,
+        threadRef,
+        threadFingerprint,
+        element,
+      });
+      return element;
+    };
+  }, [
+    rows,
+    trailingRow,
+    endInsetIndex,
+    settlement,
+    sessionRef,
+    itemRenderContext,
+    hydratedModel,
+    openers,
+    closers,
+    agentLabel,
+  ]);
 
   const committedKeys = useRef<readonly string[]>([]);
   const trailingId = trailingRow?.id;
@@ -883,6 +1047,7 @@ export function TranscriptBody({
     }
   };
   const onLayout = (layout: CommittedVirtualListLayout) => {
+    layoutRenderTokenRef.current = callbacks.current.renderToken;
     recordMeasuredHeights(layout);
     viewRegistration.restoreAfterLayout(layout);
     syncEdges();
@@ -893,9 +1058,9 @@ export function TranscriptBody({
   };
   // Child layout effects run first. Make the accepted pane callbacks available
   // before those effects, without making their identity a layout input.
-  const callbacks = useRef({ onChange, onLayout });
+  const callbacks = useRef({ onChange, onLayout, renderToken });
   useInsertionEffect(() => {
-    callbacks.current = { onChange, onLayout };
+    callbacks.current = { onChange, onLayout, renderToken };
     committedKeys.current = keys;
   });
 

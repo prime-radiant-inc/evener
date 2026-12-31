@@ -272,6 +272,7 @@ export function VirtualList({
 }: VirtualListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const clampedScrollRef = useRef<{ offset: number; clampedOffset: number } | null>(null);
+  const commitGeometryRef = useRef<{ result: boolean } | null>(null);
   const [, requestGeometryCommit] = useReducer((revision: number) => revision + 1, 0);
   const measuredHeightsRef = useRef(new WeakMap<Element, number>());
   const publishOffsetRef = useRef<((offset: number, isScrolling: boolean) => void) | null>(null);
@@ -381,6 +382,7 @@ export function VirtualList({
     options: { adjustments?: number; behavior?: "auto" | "smooth" | "instant" },
     instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
   ) => {
+    commitGeometryRef.current = null;
     if (options.adjustments === undefined) {
       // An absolute command supersedes any deferred compensation.
       deferredCrossingRef.current = null;
@@ -479,6 +481,7 @@ export function VirtualList({
             instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
           ) => {
             // Rounding down lets the preceding row overlap the next reading point.
+            commitGeometryRef.current = null;
             const box = entry?.borderBoxSize?.[0];
             const height = box ? Math.ceil(box.blockSize) : measureElement(node, entry, instance);
             const previous = measuredHeightsRef.current.get(node);
@@ -688,10 +691,14 @@ export function VirtualList({
     ref,
     () => ({
       scrollToIndex: (index, options) => {
+        commitGeometryRef.current = null;
         backwardMovementRef.current = false;
         virtualizer.scrollToIndex(index, options);
       },
-      scrollToOffset: (offset) => virtualizer.scrollToOffset(offset),
+      scrollToOffset: (offset) => {
+        commitGeometryRef.current = null;
+        virtualizer.scrollToOffset(offset);
+      },
       getScrollElement: () => scrollRef.current,
       isMeasurementReady: () => {
         const el = scrollRef.current;
@@ -718,7 +725,10 @@ export function VirtualList({
           })
         );
       },
-      isLayoutCurrent: () => hasCommittedGeometry(virtualizer, measuredHeightsRef.current),
+      isLayoutCurrent: () =>
+        commitGeometryRef.current !== null
+          ? commitGeometryRef.current.result
+          : hasCommittedGeometry(virtualizer, measuredHeightsRef.current),
       noteBackwardMovement: () => {
         backwardMovementRef.current = true;
       },
@@ -736,44 +746,6 @@ export function VirtualList({
     }),
     [dynamic, virtualizer],
   );
-
-  // Upstream onChange runs before React commits the new sizer and row window.
-  // Consumers restoring a measured position also need that committed geometry.
-  useLayoutEffect(() => {
-    // Row translations and the viewport commit here, after any upstream
-    // onChange already ran with the pre-commit geometry. A snapshot taken
-    // mid-compensation names a position the reader never held, so replace it
-    // with the committed one. A deferred crossing correction owns its leaf
-    // until it lands, even if this commit inserted content above the leaf.
-    if (
-      deferredCrossingRef.current === null &&
-      clampedScrollRef.current === null &&
-      hasCommittedGeometry(virtualizer, measuredHeightsRef.current)
-    ) {
-      recordReadingPoint(true);
-    }
-    onChange?.(virtualizer, false);
-  });
-
-  // Measurement writes precede the sizer commit. Complete a clamped write
-  // before its browser read-back, unless newer scrolling superseded it.
-  useLayoutEffect(() => {
-    const pending = clampedScrollRef.current;
-    clampedScrollRef.current = null;
-    const port = scrollRef.current;
-    let flushed = false;
-    if (pending !== null && port !== null) {
-      flushed = port.scrollTop === pending.clampedOffset && virtualizer.scrollOffset === pending.offset;
-      if (flushed) port.scrollTop = pending.offset;
-    }
-    if (
-      flushed &&
-      deferredCrossingRef.current === null &&
-      hasCommittedGeometry(virtualizer, measuredHeightsRef.current)
-    ) {
-      recordReadingPoint(true);
-    }
-  });
 
   const cancelPendingScroll = () => {
     const hadClampedScroll = clampedScrollRef.current !== null;
@@ -801,31 +773,73 @@ export function VirtualList({
     publishOffsetRef.current?.(beforeOffset, false);
     publishOffsetRef.current?.(afterOffset, true);
   };
+
+  // Upstream onChange runs before React commits the new sizer and row window.
+  // Measurement writes precede the sizer commit, and consumers restoring a
+  // measured position need that committed geometry. Running all three steps in
+  // one layout effect shares a single synchronous geometry check per commit
+  // while keeping mutations (writeScroll, measureElement, scrollToOffset) live.
   useLayoutEffect(() => {
-    if (!onLayout) return;
-    const committedPort = scrollRef.current;
-    const committed: CommittedVirtualListLayout = {
-      virtualizer,
-      isCurrent: () =>
-        scrollRef.current === committedPort &&
-        virtualizer.scrollElement === committedPort &&
-        hasCommittedGeometry(virtualizer, measuredHeightsRef.current),
-      scrollToOffset: (offset) => {
-        backwardMovementRef.current = false;
-        if (iosGestureActive(virtualizer)) {
-          // Native momentum owns the port until it settles; a placement
-          // written now is overwritten by the fling.
-          deferredScrollOffsetRef.current = offset;
-          return;
-        }
-        deferredScrollOffsetRef.current = null;
-        virtualizer.scrollToOffset(offset, { align: "start", behavior: "auto" });
-      },
-      cancelPendingScroll,
-      syncReaderMovement,
+    let inCommit = true;
+    const checkCommittedGeometry = () => {
+      if (!inCommit) return hasCommittedGeometry(virtualizer, measuredHeightsRef.current);
+      if (commitGeometryRef.current !== null) return commitGeometryRef.current.result;
+      const result = hasCommittedGeometry(virtualizer, measuredHeightsRef.current);
+      commitGeometryRef.current = { result };
+      return result;
     };
-    if (committed.isCurrent()) {
-      onLayout(committed);
+    try {
+      // Row translations and the viewport commit here, after any upstream
+      // onChange already ran with the pre-commit geometry. A snapshot taken
+      // mid-compensation names a position the reader never held, so replace it
+      // with the committed one. A deferred crossing correction owns its leaf
+      // until it lands, even if this commit inserted content above the leaf.
+      if (deferredCrossingRef.current === null && clampedScrollRef.current === null && checkCommittedGeometry()) {
+        recordReadingPoint(true);
+      }
+      onChange?.(virtualizer, false);
+
+      const pending = clampedScrollRef.current;
+      clampedScrollRef.current = null;
+      const port = scrollRef.current;
+      let flushed = false;
+      if (pending !== null && port !== null) {
+        flushed = port.scrollTop === pending.clampedOffset && virtualizer.scrollOffset === pending.offset;
+        if (flushed) port.scrollTop = pending.offset;
+      }
+      if (flushed && deferredCrossingRef.current === null && checkCommittedGeometry()) {
+        recordReadingPoint(true);
+      }
+
+      if (!onLayout) return;
+      const committedPort = scrollRef.current;
+      const committed: CommittedVirtualListLayout = {
+        virtualizer,
+        isCurrent: () =>
+          scrollRef.current === committedPort &&
+          virtualizer.scrollElement === committedPort &&
+          checkCommittedGeometry(),
+        scrollToOffset: (offset) => {
+          commitGeometryRef.current = null;
+          backwardMovementRef.current = false;
+          if (iosGestureActive(virtualizer)) {
+            // Native momentum owns the port until it settles; a placement
+            // written now is overwritten by the fling.
+            deferredScrollOffsetRef.current = offset;
+            return;
+          }
+          deferredScrollOffsetRef.current = null;
+          virtualizer.scrollToOffset(offset, { align: "start", behavior: "auto" });
+        },
+        cancelPendingScroll,
+        syncReaderMovement,
+      };
+      if (committed.isCurrent()) {
+        onLayout(committed);
+      }
+    } finally {
+      inCommit = false;
+      commitGeometryRef.current = null;
     }
   });
 

@@ -307,6 +307,66 @@ test("refreshes snapshot-derived renderer inputs when only ThreadModel identity 
   expect(screen.getByTestId("context-probe").getAttribute("data-delegates")).toBe("2");
 });
 
+test("keeps provider context identity when a new ThreadModel keeps every context-read field unchanged", () => {
+  const config = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
+  const delegates = [{ delegateId: "delegate-1" }];
+  const firstThread = {
+    ref: "local:s",
+    name: "Session",
+    cwd: "/workspace",
+    artifactsDir: "/artifacts",
+    scratchDir: "/scratch",
+    delegates,
+    tasks: { total: 1, done: 0, current: { id: 1, description: "active" } },
+    turns: [{ id: "t1", status: "inProgress", items: [] }],
+  } as unknown as ThreadModel;
+  const secondThread = {
+    ...firstThread,
+    tasks: { total: 2, done: 0, current: { id: 1, description: "active" } },
+    turns: [{ id: "t1", status: "inProgress", items: [{ id: "delta", type: "agentMessage" }] }],
+  } as unknown as ThreadModel;
+  const projection = { metadata: { ...metadata }, eligibleDisclosureIds: ["tool"] };
+  const { rerender } = render(
+    <TranscriptRenderProvider
+      config={config}
+      projection={projection}
+      surface="live"
+      disclosureScope="live:delta-stable"
+      thread={firstThread}
+    >
+      <ContextProbe />
+    </TranscriptRenderProvider>,
+  );
+  const firstContextValue = observedContext;
+  if (firstContextValue === undefined) throw new Error("provider probe did not render");
+
+  rerender(
+    <TranscriptRenderProvider
+      config={config}
+      projection={{ metadata: { ...metadata }, eligibleDisclosureIds: ["tool"] }}
+      surface="live"
+      disclosureScope="live:delta-stable"
+      thread={secondThread}
+    >
+      <ContextProbe />
+    </TranscriptRenderProvider>,
+  );
+  expect(observedContext).toBe(firstContextValue);
+
+  rerender(
+    <TranscriptRenderProvider
+      config={config}
+      projection={{ metadata: { ...metadata }, eligibleDisclosureIds: ["tool"] }}
+      surface="live"
+      disclosureScope="live:delta-stable"
+      thread={{ ...secondThread, name: "Renamed" } as unknown as ThreadModel}
+    >
+      <ContextProbe />
+    </TranscriptRenderProvider>,
+  );
+  expect(observedContext).not.toBe(firstContextValue);
+});
+
 test("summaryOpenByDefault returns false for chat/intent and true for tools/activity/full", () => {
   expect(summaryOpenByDefault({ content: { kind: "preset", level: "chat" } } as TranscriptDisplayConfigV1)).toBe(false);
   expect(summaryOpenByDefault({ content: { kind: "preset", level: "intent" } } as TranscriptDisplayConfigV1)).toBe(
