@@ -59,6 +59,10 @@ type sessionToolsBindingDaemon struct {
 	onThreadRead func(params appwire.ThreadReadParams, transport *scriptedAppwireTransport) (appwire.ThreadReadResponse, error)
 	onTurnStart  func(params appwire.TurnStartParams, transport *scriptedAppwireTransport) (any, error)
 	onTurnQueue  func(params appwire.TurnQueueParams, transport *scriptedAppwireTransport) (any, error)
+	// sessionMessages counts delivery requests the daemon was asked, and
+	// onSessionMessage answers one.
+	sessionMessages  atomic.Int32
+	onSessionMessage func(params appwire.SessionMessageDeliverParams, transport *scriptedAppwireTransport) (any, error)
 }
 
 func sessionToolsRelayReadResponse() appwire.ThreadReadResponse {
@@ -116,6 +120,16 @@ func (d *sessionToolsBindingDaemon) dial(context.Context, string, *http.Client, 
 				} else {
 					err = errors.New("unexpected AppWire method")
 				}
+			}
+		case appwire.MethodEvenerSessionMessage:
+			d.sessionMessages.Add(1)
+			if d.onSessionMessage != nil {
+				var params appwire.SessionMessageDeliverParams
+				if err = json.Unmarshal(request.Params, &params); err == nil {
+					response, err = d.onSessionMessage(params, transport)
+				}
+			} else {
+				err = errors.New("unexpected AppWire method")
 			}
 		default:
 			err = errors.New("unexpected AppWire method")
@@ -247,6 +261,69 @@ func TestLocalDaemonSessionToolsSupportUsesNegotiatedFeature(t *testing.T) {
 			got, known := source.SessionToolsSupported(ref)
 			if !known || got != tc.supported {
 				t.Fatalf("negotiated support = (%t, %t), want (%t, true)", got, known, tc.supported)
+			}
+		})
+	}
+}
+
+// A message to a session whose daemon negotiated its relay without session
+// tools is refused as not delivered before any delivery request reaches the
+// daemon. A daemon with the tools that loses the delivery's answer leaves the
+// outcome unknown.
+func TestSessionMessageToADaemonWithoutSessionToolsIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		sessionTools bool
+		wantRefused  bool
+		wantAsked    int32
+	}{
+		{name: "daemon without session tools", wantRefused: true},
+		{name: "answer lost", sessionTools: true, wantAsked: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			entry := sessionToolsBindingEntry()
+			source := newSessionToolsBindingSource(t, entry)
+			daemon := &sessionToolsBindingDaemon{
+				features: appwire.FeatureSet{SessionTools: tc.sessionTools},
+				onSessionMessage: func(appwire.SessionMessageDeliverParams, *scriptedAppwireTransport) (any, error) {
+					return nil, appwire.Unavailable("receipt lost")
+				},
+			}
+			source.dial = daemon.dial
+			ref, err := appwire.ParseRef("local:thread")
+			if err != nil {
+				t.Fatal(err)
+			}
+			lease, err := source.AcquireRelaySession(ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(lease.Close)
+			read, err := lease.Read(t.Context(), appwire.ThreadReadParams{Ref: ref.String()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if read.Handoff != nil {
+				read.Handoff.Commit()
+			}
+
+			_, err = source.DeliverSessionMessage(t.Context(), appwire.SessionMessageDeliverParams{
+				Ref: ref.String(), ClientMutationID: "m1", Text: "hello",
+				Proof: &appwire.SessionActorProof{CallerRef: "local:caller", Actor: appwire.SessionActor{Kind: "peer"}},
+			}, func(string) string { return entry.SessionID })
+			if err == nil {
+				t.Fatal("the delivery was accepted")
+			}
+			wire, ok := errors.AsType[appwire.WireError](err)
+			data, _ := appwire.DecodedErrorData(wire.Data)
+			refused := ok && (data.MutationOutcome == appwire.MutationOutcomeNotAccepted || data.MutationOutcome == appwire.MutationOutcomeTargetDeleted)
+			if refused != tc.wantRefused {
+				t.Errorf("definite refusal = %t for %v, want %t", refused, err, tc.wantRefused)
+			}
+			if got := daemon.sessionMessages.Load(); got != tc.wantAsked {
+				t.Errorf("the daemon was asked %d deliveries, want %d", got, tc.wantAsked)
 			}
 		})
 	}

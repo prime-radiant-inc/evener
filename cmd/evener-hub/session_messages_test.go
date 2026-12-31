@@ -783,6 +783,33 @@ func TestSessionMessageKnownDeliveryAnswersFromRecordBeforeAdmission(t *testing.
 	}
 }
 
+// A retry of a known message ID is answered from the record only when it is
+// the same message: one with different text, or from another sender, is refused
+// and the receiver sees nothing new.
+func TestSessionMessageKnownIDRefusesADifferentMessage(t *testing.T) {
+	t.Parallel()
+	h := newMessageHub(t)
+	first, err := h.send(t, appwire.SessionMessageRequest{Ref: h.receiver, ClientMutationID: "m1", Text: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.send(t, appwire.SessionMessageRequest{Ref: h.receiver, ClientMutationID: "m1", Text: "goodbye"})
+	if outcome := messageOutcome(err); err == nil || outcome != appwire.MutationOutcomeNotAccepted {
+		t.Errorf("a retry with different text: outcome %q (%v), want a definite refusal", outcome, err)
+	}
+	_, err = h.owner.deliverMessage(t.Context(), appwire.SessionMessageSender{Ref: "other:caller", Name: "other"}, appwire.SessionMessageRequest{Ref: h.receiver, ClientMutationID: "m1", Text: "hello"})
+	if outcome := messageOutcome(err); err == nil || outcome != appwire.MutationOutcomeNotAccepted {
+		t.Errorf("a retry from another sender: outcome %q (%v), want a definite refusal", outcome, err)
+	}
+	again, err := h.send(t, appwire.SessionMessageRequest{Ref: h.receiver, ClientMutationID: "m1", Text: "hello"})
+	if err != nil || *again != *first {
+		t.Fatalf("the same message again = %+v, %v, want the first answer %+v", again, err, first)
+	}
+	if len(h.delivered) != 1 {
+		t.Fatalf("delivered %+v, want the message once", h.delivered)
+	}
+}
+
 // A delivery whose outcome is unknown may have been delivered, so a retry keeps
 // that uncertainty when the receiver can no longer take it.
 func TestSessionMessageUnknownOutcomeIsNotDowngraded(t *testing.T) {

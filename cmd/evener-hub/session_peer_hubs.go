@@ -466,9 +466,14 @@ func (o *sessionOperations) messageAcross(ctx context.Context, receiver appwire.
 	response, err := send()
 	// A lost answer leaves the delivery's outcome unknown. A project delivery
 	// is sent once more under the same delivery ID: the receiving hub answers
-	// one it recorded from that record, and nothing is delivered twice.
+	// one it recorded from that record, and nothing is delivered twice. A
+	// refusal of that resend was refused before it reached the receiver and
+	// says nothing about the first attempt, so the outcome stays unknown.
 	if m.ProjectDelivery && err != nil && !refusedMessage(err) && ctx.Err() == nil {
-		response, err = send()
+		lost := err
+		if response, err = send(); refusedMessage(err) {
+			err = lost
+		}
 	}
 	if err != nil {
 		o.releaseRefusedMessageRate(sender.Ref, m.ClientMutationID, fresh, err)

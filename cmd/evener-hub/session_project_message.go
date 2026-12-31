@@ -202,7 +202,7 @@ func (s *projectSend) local(repositories map[string]string) {
 		if !s.inScope(peer.ProjectKey, peer.Repository) {
 			continue
 		}
-		s.deliver(projectDelivery{ref: ref, ownRef: ref, hubID: s.o.hubID, instance: peer.InstanceID})
+		s.deliver(projectDelivery{ref: ref, ownRef: ref, hubID: s.o.hubID, instance: peer.InstanceID}, false)
 	}
 }
 
@@ -235,7 +235,7 @@ func (s *projectSend) toHub(hub peerHub) {
 			continue
 		}
 		own := appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: ref.ThreadID}
-		s.deliver(projectDelivery{ref: ref.String(), ownRef: own.String(), hubID: hub.hubID, instance: row.InstanceID})
+		s.deliver(projectDelivery{ref: ref.String(), ownRef: own.String(), hubID: hub.hubID, instance: row.InstanceID}, false)
 	}
 }
 
@@ -254,7 +254,8 @@ func unreachableReason(err error) string {
 // recorded as unknown is attempted once more against the instance it was
 // meant for: the receiving hub answers from its own record of that delivery
 // ID, and its session keeps one copy of the message, so the repeat delivers
-// nothing twice. A receiver the first attempt ran out of time before trying
+// nothing twice, and a refusal of the attempt leaves the delivery unknown.
+// A receiver the first attempt ran out of time before trying
 // is attempted now, and each hub recorded unreachable is asked again: no
 // delivery ever went to a hub that did not answer its roster, so its
 // sessions can receive the message only now. A host recorded unreachable that
@@ -283,8 +284,12 @@ func (s *projectSend) replay(record projectSendRecord) {
 			s.refuseHub(host.Host, host.Reason)
 		}
 	}
-	for _, d := range slices.Concat(record.Unknown, record.Untried) {
-		s.deliver(d)
+	for _, d := range record.Unknown {
+		// The first attempt may have delivered, so a refusal now settles nothing.
+		s.deliver(d, true)
+	}
+	for _, d := range record.Untried {
+		s.deliver(d, false)
 	}
 	waiting.Wait()
 }
@@ -295,8 +300,10 @@ func (s *projectSend) replay(record projectSendRecord) {
 // same ID for one delivery. A delivery that could not be derived reached
 // nothing, so it is a refusal and not an unknown outcome; one whose turn
 // never came inside the send's budget also reached nothing, and a retry
-// attempts it.
-func (s *projectSend) deliver(d projectDelivery) {
+// attempts it. unsettled says an earlier attempt of this delivery ended
+// unknown: the first attempt may have delivered, so a refusal of this one
+// leaves the outcome unknown and only an acceptance settles it.
+func (s *projectSend) deliver(d projectDelivery, unsettled bool) {
 	var delivery appwire.SessionMessageDelivery
 	reason, unknown, untried := "", false, false
 	id, err := identifier.DeriveDeliveryID(s.message.ClientMutationID, d.ownRef, d.hubID)
@@ -327,8 +334,10 @@ func (s *projectSend) deliver(d projectDelivery) {
 		s.unknown = append(s.unknown, d)
 	case untried:
 		s.untried = append(s.untried, d)
-	case reason != "":
+	case reason != "" && !unsettled:
 		s.notDelivered = append(s.notDelivered, appwire.SessionProjectNotDelivered{Ref: d.ref, Reason: reason})
+	case reason != "":
+		s.unknown = append(s.unknown, d)
 	default:
 		s.delivered = append(s.delivered, appwire.SessionProjectDelivered{Ref: d.ref, Delivery: string(delivery)})
 	}

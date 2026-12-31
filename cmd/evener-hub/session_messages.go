@@ -54,11 +54,13 @@ type sentSessionMessage struct {
 }
 
 // deliveryRecord is what this hub holds for one delivery: who sent it, the
-// session instance it was meant for and how it ended. A repeated delivery ID
-// is answered from the record and delivers nothing again.
+// session instance it was meant for, the message, and how it ended. A repeated
+// delivery ID is answered from the record and delivers nothing again.
 type deliveryRecord struct {
 	ID       string
 	Sender   string
+	Receiver string
+	Text     string
 	Instance string
 	Outcome  deliveryOutcome
 	at       time.Time
@@ -245,14 +247,19 @@ func (o *sessionOperations) messageSender(caller appwire.ManagerView) appwire.Se
 // message resumes a receiver whose process has exited; a project delivery
 // reaches a running session alone and goes to the instance its listing named.
 // m.ClientMutationID is the delivery ID: one this hub has already answered
-// is answered again from its record, before any admission check. A delivery
-// recorded as unknown may have been delivered, so it is attempted once more
-// against the instance it was meant for: the daemon's own keyed replay answers
-// one it already holds and takes one it never got.
+// is answered again from its record, before any admission check, when it is
+// the same message from the same sender to the same receiver; the same ID
+// with another message is refused, since the receiver saw only the first. A
+// delivery recorded as unknown may have been delivered, so it is attempted once
+// more against the instance it was meant for: the daemon's own keyed replay
+// answers one it already holds and takes one it never got.
 func (o *sessionOperations) deliverMessage(ctx context.Context, sender appwire.SessionMessageSender, m appwire.SessionMessageRequest) (appwire.SessionMessageResponse, error) {
 	var none appwire.SessionMessageResponse
 	rec, recorded := o.messageRates.lookup(m.ClientMutationID)
 	if recorded && rec.Outcome.Kind != deliveryUnknown {
+		if rec.Sender != sender.Ref || rec.Receiver != m.Ref || rec.Text != m.Text {
+			return none, appwire.InvalidRequest("that clientMutationId was used for another message; a retry repeats its text, and new text needs a new clientMutationId").NotAccepted(m.ClientMutationID)
+		}
 		return recordedDelivery(rec)
 	}
 	if recorded {
@@ -309,7 +316,7 @@ func (o *sessionOperations) deliverMessage(ctx context.Context, sender appwire.S
 		return recordedDelivery(rec)
 	}
 	o.releaseRefusedMessageRate(sender.Ref, m.ClientMutationID, fresh, err)
-	o.messageRates.record(deliveryRecord{ID: m.ClientMutationID, Sender: sender.Ref, Instance: instance, Outcome: deliveryOutcomeOf(response, err)})
+	o.messageRates.record(deliveryRecord{ID: m.ClientMutationID, Sender: sender.Ref, Receiver: m.Ref, Text: m.Text, Instance: instance, Outcome: deliveryOutcomeOf(response, err)})
 	return response, err
 }
 

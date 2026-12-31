@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 	daemonserver "primeradiant.com/evener/server"
 )
@@ -916,6 +917,90 @@ func TestProjectMessageRetryKeepsAnAbsentHostUnreachable(t *testing.T) {
 	}
 	if local.arrived != 1 || len(local.received) != 1 {
 		t.Errorf("the local session took %d deliveries and holds %d messages, want the first attempt's alone", local.arrived, len(local.received))
+	}
+}
+
+// A receiver whose delivery ended unknown stays unknown when the retry's new
+// attempt is refused before it reaches the receiver: the first attempt may
+// have delivered, and only a confirmed acceptance settles it.
+func TestProjectMessageRetryKeepsAnUnknownDeliveryWhenRefused(t *testing.T) {
+	t.Parallel()
+	local := startProjectReceiver(t)
+	callerDir := t.TempDir()
+	o := newProjectHub(t, callerDir, map[string]string{callerDir: projectRepository, local.dir(): projectRepository}, local)
+	// The bridge to the host loses every delivery while its roster still
+	// answers, so both attempts of the host's delivery end unknown.
+	onHost := startProjectReceiver(t)
+	host := newProjectHub(t, t.TempDir(), map[string]string{onHost.dir(): projectRepository}, onHost)
+	bridge := &outageHubClient{hub: host, source: o.hubID}
+	bridge.down.Store(true)
+	lifetime, endBridge := context.WithCancel(t.Context())
+	if err := o.controllers.add(lifetime, o.hubID, bridge); err != nil {
+		t.Fatal(err)
+	}
+	onHostRef := o.hubID + ":" + onHost.id()
+
+	first := projectReceipt(t, o, "m1", "The build is red on main.")
+
+	if !slices.Equal(first.Unknown, []string{onHostRef}) || len(first.NotDelivered) != 0 {
+		t.Fatalf("the first attempt reported unknown %v and not delivered %v, want %s unknown alone", first.Unknown, first.NotDelivered, onHostRef)
+	}
+	// The bridge is gone by the retry, so no hub is asked for the receiver and
+	// the new attempt is refused before anything is sent.
+	endBridge()
+	testwait.Until(t, "the hub to stop listing the ended bridge", func() bool { return len(o.peerHubs()) == 0 })
+
+	again := projectReceipt(t, o, "m1", "")
+
+	if !again.KnownRecord {
+		t.Error("the retry reported no known record")
+	}
+	if !slices.Equal(again.Unknown, []string{onHostRef}) || len(again.NotDelivered) != 0 {
+		t.Errorf("the retry reported unknown %v and not delivered %+v, want %s still unknown and nothing refused", again.Unknown, again.NotDelivered, onHostRef)
+	}
+	if again.Counts != (appwire.SessionProjectCounts{Delivered: 1, Unknown: 1}) {
+		t.Errorf("the retry's counts = %+v, want the first attempt's delivery and one unknown receiver", again.Counts)
+	}
+	record, ok := o.messageRates.projectSend("local:caller", "m1")
+	if !ok || len(record.Unknown) != 1 || record.Unknown[0].ref != onHostRef || len(record.NotDelivered) != 0 {
+		t.Errorf("the stored record = %+v, %v, want %s still unknown and nothing refused", record, ok, onHostRef)
+	}
+}
+
+// A project delivery whose answer is lost is sent once more at once; when that
+// resend is refused, the refusal describes the resend and the delivery stays
+// unknown.
+func TestProjectMessageLostAnswerStaysUnknownWhenItsResendIsRefused(t *testing.T) {
+	t.Parallel()
+	local := startProjectReceiver(t)
+	callerDir := t.TempDir()
+	o := newProjectHub(t, callerDir, map[string]string{callerDir: projectRepository, local.dir(): projectRepository}, local)
+	receiver := identifier.MustNewSessionID()
+	roster := appwire.ProjectRosterResponse{Sessions: []appwire.SessionPeer{
+		{Ref: "peer-id:" + receiver, InstanceID: receiver + "-instance", Repository: projectRepository},
+	}}
+	var deliveries atomic.Int32
+	attachPeer(t, o, "peer-id", &scriptedHubClient{invoke: func(_ context.Context, r appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+		switch {
+		case r.Projects != nil:
+			return appwire.SessionOperationResponse{Projects: &roster}, nil
+		case r.Message != nil:
+			if deliveries.Add(1) == 1 {
+				return appwire.SessionOperationResponse{}, appwire.Unavailable("the answer was lost")
+			}
+			return appwire.SessionOperationResponse{}, appwire.InvalidRequest("that session is not running").NotAccepted(r.Message.ClientMutationID)
+		default:
+			return appwire.SessionOperationResponse{}, appwire.InvalidRequest("unexpected request")
+		}
+	}})
+
+	receipt := projectReceipt(t, o, "m1", "The build is red on main.")
+
+	if got := deliveries.Load(); got != 2 {
+		t.Errorf("the host was sent %d deliveries, want the attempt and its resend", got)
+	}
+	if !slices.Equal(receipt.Unknown, []string{"peer-id:" + receiver}) || len(receipt.NotDelivered) != 0 {
+		t.Errorf("the receipt reported unknown %v and not delivered %+v, want the receiver unknown alone", receipt.Unknown, receipt.NotDelivered)
 	}
 }
 

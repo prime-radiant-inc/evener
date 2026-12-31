@@ -1311,11 +1311,21 @@ func (s *LocalDaemonSource) ResolveSandboxEscalation(ctx context.Context, params
 // DeliverSessionMessage hands one session's message to the daemon of another. The
 // receiver's binding comes from the daemon the call reaches. pin is given that
 // daemon's session instance and names the one the message is meant for.
+//
+// A daemon that negotiated its relay without session tools has no binding to
+// deliver through, so the message is refused here as not delivered, before any
+// delivery request. A relay that has not answered yet is left to the delivery
+// attempt, whose failure may mean the message arrived.
 func (s *LocalDaemonSource) DeliverSessionMessage(ctx context.Context, params appwire.SessionMessageDeliverParams, pin func(instance string) string) (appwire.SessionMessageResponse, error) {
 	var out appwire.SessionMessageResponse
 	entry, err := s.entryForRef(params.Ref, "")
 	if err != nil {
 		return out, localDaemonMutationEntryError(params.ClientMutationID, err)
+	}
+	if ref, refErr := appwire.ParseRef(localDaemonWorkspaceRef(s.sourceID, entry, entry.SessionID)); refErr == nil {
+		if supported, known := s.SessionToolsSupported(ref); known && !supported {
+			return out, appwire.InvalidRequest("that session's daemon runs without session tools, so it cannot receive messages").NotAccepted(params.ClientMutationID)
+		}
 	}
 	err = s.withMutationClient(ctx, entry, params.ClientMutationID, func(ctx context.Context, client *appwire.Client) error {
 		proof, err := s.targetManagerProof(ctx, entry, params.Proof)

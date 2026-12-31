@@ -276,12 +276,16 @@ which can route a Full session's call to the hub.
 A native top-level session, including a Manager, can receive a message without
 peer tools. An ACP session needs a live full-mode host to receive messages.
 Traditional ACP sessions can appear in the peer list. Even with `tools = true`,
-they lack the authenticated binding the hub checks before delivery.
+they lack the authenticated binding the hub checks before delivery, so a
+message to one is refused as not delivered, with that reason, before anything
+is sent to its daemon.
 
 The hub identifies the sender from its live binding, resumes an exited receiver,
 and delivers over `evener/session/message` once the receiver has a live binding.
 The receiver journals the message once before answering, so a retry with the
-same ID cannot deliver it twice and a restart cannot lose it.
+same ID cannot deliver it twice and a restart cannot lose it. A retry with the
+same ID, sender, receiver and text is answered with the first receipt; the same
+ID carrying different text is refused, and the new text needs a new ID.
 
 The message is steering with source `peer` and kind `session-message`. The model
 reads it in a `<agent-peer-message>` frame built by the receiver, which names
@@ -336,8 +340,9 @@ and is forgotten when the hub restarts: receivers recorded as delivered or
 not delivered receive nothing again, receivers whose delivery's outcome was
 unknown and receivers the send ran out of time before trying are attempted
 once more, and each host recorded unreachable is asked again; a host no
-longer connected is still named unreachable. A retry with no text sends the
-recorded text, and one with different text is refused.
+longer connected is still named unreachable. A receiver whose new attempt is
+refused stays unknown, because the first attempt may have delivered. A retry
+with no text sends the recorded text, and one with different text is refused.
 
 A repository send lists its receivers from the sender's hub's own roster and
 from every connected hub, which answers with its own sessions of that
