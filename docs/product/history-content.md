@@ -99,7 +99,10 @@ navigation does not convert the file.
 After a hub restart, compression can continue on histories that predate the
 oldest surviving session server from another build. Sessions those servers
 resumed and their delegates stay plain. As the servers exit, the hub revisits
-the remaining histories automatically.
+the remaining histories automatically. If another hub server under the same
+account is still running a different executable, compression waits for it
+to exit. Separate state directories can still point to the same projects.
+Running both hubs from the same installed executable avoids this wait.
 
 If the hub cannot verify the installed executable or rule out a writer, it
 leaves the history alone and checks again later. Files occupying at most

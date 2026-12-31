@@ -46,8 +46,10 @@ A native livelock without a matching API log defers compression.
 
 On Linux the worker checks for open writers with a read lease on direct ext,
 XFS and Btrfs mounts. A lease on a stacked filesystem may miss writers on the
-underlying inode. The worker skips unverified mounts without delaying work
-on other volumes.
+underlying inode. On macOS the handle check requires APFS. The worker skips
+unsupported filesystems and skips nonlocal directories during stage cleanup
+without delaying work on other volumes. Unexpected inspection errors still
+trigger backoff.
 
 Each managed hub inventories surviving processes before its first conversion.
 New sessions and resumes must use the installed executable. For a surviving
@@ -55,8 +57,10 @@ session server from another image, only histories last written strictly before
 its start can qualify. This excludes fresh sessions and clear successors. An
 explicit resume also protects any family containing the selected session ID,
 even after its locks disappear. Each wake drops exited processes and recomputes
-the cutoff. An ambiguous resume or a competing hub on the same store defers
-the pass.
+the cutoff. An ambiguous resume defers the pass. So does a surviving hub
+server from another executable: its launch environment cannot establish
+which `state_glob` it loaded, and its configuration may have changed since
+startup. `hub attach` is a client and does not block compression.
 
 On Linux, older Evener processes sharing the store must run as ordinary,
 unprivileged programs without settings that hide their executable from the
