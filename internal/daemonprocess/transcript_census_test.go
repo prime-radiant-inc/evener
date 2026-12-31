@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/envvars"
 )
 
 func TestTranscriptCensusIncomplete(t *testing.T) {
@@ -68,13 +67,9 @@ func main() {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build fixture: %v\n%s", err, out)
 	}
-	home := t.TempDir()
-	t.Setenv(envvars.Home.Name, home)
-	t.Setenv(envvars.XDGStateHome.Name, "relative")
 	before := time.Now()
 	current, _ := startNativeChild(t, "locked")
 	after := time.Now()
-	t.Setenv(envvars.XDGStateHome.Name, dir)
 	log := schema.SessionAPILogPath(dir, "session")
 	if err := os.MkdirAll(filepath.Dir(log), 0700); err != nil {
 		t.Fatal(err)
@@ -115,9 +110,6 @@ func main() {
 	if unknown.IsCLI() {
 		t.Fatal("unclassified command identified as CLI")
 	}
-	if root, err := unknown.StateRoot(); err != nil || root != filepath.Join(home, ".local", "state", "evener") {
-		t.Fatalf("child home fallback failed: %v", err)
-	}
 	// Linux boot time is truncated to seconds and start ticks to 10ms.
 	started, err := unknown.StartTime()
 	if err != nil || started.Before(before.Add(-1010*time.Millisecond)) || started.After(after) {
@@ -137,9 +129,6 @@ func main() {
 	// for one set of symbol tables, plus headers and load commands.
 	if !p.IsCLI() {
 		t.Fatal("unrecognized CLI image")
-	}
-	if root, err := p.StateRoot(); err != nil || root != filepath.Join(dir, "evener") {
-		t.Fatalf("child state override failed: %v", err)
 	}
 	const limit = 8 << 20
 	probe := &transcriptReader{t.Context(), p.cli, limit}
@@ -202,9 +191,6 @@ func main() {
 	}
 	if started, err := replaced.StartTime(); err == nil || !started.IsZero() {
 		t.Fatal("accepted start time across exec")
-	}
-	if root, err := replaced.StateRoot(); err == nil || root != "" {
-		t.Fatal("accepted state root across exec")
 	}
 	if err := replaced.InspectLaunch(func([]string) { t.Fatal("observed replacement launch") }); err == nil {
 		t.Fatal("accepted replacement launch")

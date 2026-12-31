@@ -113,7 +113,7 @@ func (p *darwinProcess) inspect(t Target) (identity, error) {
 	if err != nil {
 		return identity{}, err
 	}
-	argv, _, err := darwinArguments(args)
+	argv, err := darwinArguments(args)
 	if err != nil {
 		return identity{}, err
 	}
@@ -135,31 +135,31 @@ func (p *darwinProcess) inspect(t Target) (identity, error) {
 	return identity{generation: strconv.FormatUint(p.unique, 10) + ":" + strconv.FormatUint(uint64(p.version), 10), uid: int(binary.NativeEndian.Uint32(info[20:])), startedAt: started, startedAtLower: started, argv: argv, ownsLog: owns}, nil
 }
 
-func darwinArguments(data []byte) ([]string, []byte, error) {
+func darwinArguments(data []byte) ([]string, error) {
 	if len(data) < 4 {
-		return nil, nil, errors.New("missing Darwin process arguments")
+		return nil, errors.New("missing Darwin process arguments")
 	}
 	count := int(binary.NativeEndian.Uint32(data))
 	data = data[4:]
 	end := bytes.IndexByte(data, 0)
 	if end < 0 {
-		return nil, nil, errors.New("missing Darwin executable path")
+		return nil, errors.New("missing Darwin executable path")
 	}
 	data = data[end+1:]
 	data = bytes.TrimLeft(data, "\x00")
 	if count < 1 || count > len(data) {
-		return nil, nil, errors.New("invalid Darwin argument count")
+		return nil, errors.New("invalid Darwin argument count")
 	}
 	args := make([]string, 0, count)
 	for range count {
 		end = bytes.IndexByte(data, 0)
 		if end < 0 {
-			return nil, nil, errors.New("truncated Darwin arguments")
+			return nil, errors.New("truncated Darwin arguments")
 		}
 		args = append(args, string(data[:end]))
 		data = data[end+1:]
 	}
-	return args, data, nil
+	return args, nil
 }
 
 func darwinOwnsLog(pid int, t Target) (bool, error) {

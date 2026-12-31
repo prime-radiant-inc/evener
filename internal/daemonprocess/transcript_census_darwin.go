@@ -133,19 +133,9 @@ func transcriptMachClass(r io.ReaderAt, image *macho.File) transcriptClass {
 }
 
 func transcriptArguments(pid int) ([]string, error) {
-	args, _, err := transcriptLaunchData(pid)
-	return args, err
-}
-
-func transcriptEnvironment(pid int) ([]byte, error) {
-	_, env, err := transcriptLaunchData(pid)
-	return env, err
-}
-
-func transcriptLaunchData(pid int) ([]string, []byte, error) {
 	data, err := unix.SysctlRaw("kern.procargs2", pid)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	return darwinArguments(data)
 }

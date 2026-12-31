@@ -11,6 +11,17 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
+func TestTranscriptOwnerPeerHub(t *testing.T) {
+	for _, args := range [][]string{nil, {"--config", "/other/hub.toml"}, {"--config", "attach"}} {
+		if transcriptHubIndependent(args) {
+			t.Errorf("accepted a hub that can share projects via state_glob: %q", args)
+		}
+	}
+	if !transcriptHubIndependent([]string{"attach", "--stdio"}) {
+		t.Error("attach deferred publication")
+	}
+}
+
 func TestTranscriptOwnerExplicitResume(t *testing.T) {
 	f := newTranscriptFamilyFixture(t)
 	dir := f.bucket(transcriptFamilyProjectA)

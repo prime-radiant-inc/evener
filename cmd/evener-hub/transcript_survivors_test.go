@@ -4,7 +4,6 @@ package hub
 
 import (
 	"flag"
-	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -88,20 +87,18 @@ func TestTranscriptHostSurvivors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var root string
+	var found bool
 	for _, p := range processes {
 		t.Cleanup(func() { _ = p.Close() })
 		if p.PID() == pid {
-			root, err = p.StateRoot()
-			if err != nil {
-				t.Fatal(err)
-			}
+			found = true
 		}
 	}
-	if root == "" {
+	if !found {
 		t.Fatal("outgoing hub missing")
 	}
-	past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*")))
+	// Without an installed index, explicit CLI resumes remain unverified.
+	past := closeOnCleanup(t, hubcore.NewPastIndex(""))
 	for _, p := range processes {
 		if p.PID() == pid {
 			continue
