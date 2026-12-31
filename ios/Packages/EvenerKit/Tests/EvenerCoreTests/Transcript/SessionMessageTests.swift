@@ -85,8 +85,8 @@ import Testing
     /// finds the message by its decoded name.
     @Test func aReceivedMessageIsSearchableByTheHubThatSentIt() throws {
         let message = try received(frame(from: "ctrl-hub:x", hub: "magic &amp; kingdom"))
-        #expect(message.searchableText.contains("magic & kingdom"))
-        #expect(try received(frame(from: "ctrl-hub:y", hub: "magic-kingdom")).searchableText.contains("magic-kingdom"))
+        #expect(message.searchableText?.contains("magic & kingdom") == true)
+        #expect(try received(frame(from: "ctrl-hub:y", hub: "magic-kingdom")).searchableText?.contains("magic-kingdom") == true)
     }
 
     /// A sender on the serving hub's own sessions is named by the hub's ID and
