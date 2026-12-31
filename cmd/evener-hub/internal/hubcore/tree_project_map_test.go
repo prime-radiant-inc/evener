@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/internal/testswap"
 )
 
 // TestResolveProjectMapSkippingMissingRejectsAnUnresolvableLivePath pins that
@@ -791,6 +792,120 @@ func TestProjectMapCacheOverflowKeepsWarmEntries(t *testing.T) {
 	if 4*warm >= 3*float64(cold) {
 		t.Fatalf("overflowing warm capture made %.0f allocations against %d cold, want under three quarters; admission at capacity is discarding the whole cache instead of one entry", warm, cold)
 	}
+}
+
+// TestProjectMapCacheCleanThenResolveMatchesResolver verifies that paths
+// containing a symlink followed by ".." watch the cleaned ancestor chain that
+// identifier.ResolveProject inspects, while preserving the raw path key.
+func TestProjectMapCacheCleanThenResolveMatchesResolver(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks require privilege on Windows")
+	}
+	base := testfs.CanonicalTempDir(t)
+	parent := filepath.Join(base, "parent")
+	target := filepath.Join(base, "target", "nested")
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(parent, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	rawPath := link + string(os.PathSeparator) + ".."
+	cache := NewProjectMapCache()
+	first, err := cache.ResolveProject(rawPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFirst, err := identifier.ResolveProject(rawPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != wantFirst {
+		t.Fatalf("first ResolveProject(%q) = %#v, want %#v", rawPath, first, wantFirst)
+	}
+	if err := makeRepoRootAt(parent); err != nil {
+		t.Fatal(err)
+	}
+	second, err := cache.ResolveProject(rawPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSecond, err := identifier.ResolveProject(rawPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second != wantSecond {
+		t.Fatalf("ResolveProject(%q) after git init on cleaned ancestor = %#v, want %#v", rawPath, second, wantSecond)
+	}
+}
+
+// TestProjectMapCacheLeavesForeignOwnedSubmodulesUncached verifies that a
+// submodule depending on cross-UID ownership exceptions stays uncached while an
+// ordinary submodule owned by the effective user stays cached.
+func TestProjectMapCacheLeavesForeignOwnedSubmodulesUncached(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "root")
+	if err := makeRepoRootAt(root); err != nil {
+		t.Fatal(err)
+	}
+	lane := filepath.Join(base, "lane")
+	if err := os.MkdirAll(lane, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	modulesDir := filepath.Join(root, ".git", "modules", "sub")
+	if err := os.MkdirAll(modulesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lane, ".git"), []byte("gitdir: "+modulesDir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Foreign-owned submodule: never cached.
+	testswap.Swap(t, &sameEffectiveOwnerFn, func(info os.FileInfo) bool {
+		return !samePathStat(info, modulesDir)
+	})
+	cache := NewProjectMapCache()
+	var foreignCalls int
+	cache.resolve = func(string) (identifier.Project, error) {
+		foreignCalls++
+		return identifier.ProjectFromCanonicalPath(root), nil
+	}
+	if _, err := cache.ResolveProject(lane); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.ResolveProject(lane); err != nil {
+		t.Fatal(err)
+	}
+	if foreignCalls != 2 {
+		t.Fatalf("foreign-owned submodule resolved %d times across two calls, want 2 (uncached)", foreignCalls)
+	}
+
+	// Owned submodule: cached after first resolution.
+	testswap.Swap(t, &sameEffectiveOwnerFn, func(os.FileInfo) bool { return true })
+	ownedCache := NewProjectMapCache()
+	var ownedCalls int
+	ownedCache.resolve = func(string) (identifier.Project, error) {
+		ownedCalls++
+		return identifier.ProjectFromCanonicalPath(root), nil
+	}
+	if _, err := ownedCache.ResolveProject(lane); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ownedCache.ResolveProject(lane); err != nil {
+		t.Fatal(err)
+	}
+	if ownedCalls != 1 {
+		t.Fatalf("owned submodule resolved %d times across two calls, want 1 (cached)", ownedCalls)
+	}
+}
+
+func samePathStat(info os.FileInfo, target string) bool {
+	targetInfo, err := os.Stat(target)
+	return err == nil && os.SameFile(info, targetInfo)
 }
 
 // BenchmarkProjectMapResolve measures one capture over a fleet of repository

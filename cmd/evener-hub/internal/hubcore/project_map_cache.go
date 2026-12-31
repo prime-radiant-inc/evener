@@ -245,9 +245,11 @@ func hasGitIncludeSection(data []byte) bool {
 	return false
 }
 
+var sameEffectiveOwnerFn = sameEffectiveOwner
+
 func readSubmoduleMetaGuards(gitdir string) ([]projectMapGuard, bool) {
 	info, err := os.Stat(gitdir)
-	if err != nil || !info.IsDir() {
+	if err != nil || !info.IsDir() || !sameEffectiveOwnerFn(info) {
 		return nil, false
 	}
 	guards := []projectMapGuard{{path: gitdir, kind: guardStat, info: info}}
@@ -285,7 +287,7 @@ func readSubmoduleMetaGuards(gitdir string) ([]projectMapGuard, bool) {
 			}
 			commonDir = filepath.Clean(commonDir)
 			commonInfo, err := os.Stat(commonDir)
-			if err != nil || !commonInfo.IsDir() {
+			if err != nil || !commonInfo.IsDir() || !sameEffectiveOwnerFn(commonInfo) {
 				return nil, false
 			}
 			guards = append(guards, projectMapGuard{path: commonDir, kind: guardStat, info: commonInfo})
@@ -304,11 +306,12 @@ func readProjectMapWalkInputs(path string) (projectMapWalkInputs, bool) {
 	if !filepath.IsAbs(path) {
 		return projectMapWalkInputs{}, false
 	}
-	pathInfo, err := os.Stat(path)
+	cleaned := filepath.Clean(path)
+	pathInfo, err := os.Stat(cleaned)
 	if err != nil || !pathInfo.IsDir() {
 		return projectMapWalkInputs{}, false
 	}
-	inputCanonical, ok := identifier.ResolveCleanOK(path)
+	inputCanonical, ok := identifier.ResolveCleanOK(cleaned)
 	if !ok || !filepath.IsAbs(inputCanonical) {
 		return projectMapWalkInputs{}, false
 	}
@@ -555,7 +558,7 @@ func (c *ProjectMapCache) lookup(path string, memo *projectMapLookupMemo) (proje
 	// Re-prove the input path's own chain, which the guards cannot express,
 	// then — when the answer's root is not the input's canonical form (a
 	// linked worktree, subdir, or commondir submodule) — the root's.
-	inputCanonical, ok := memo.resolveCleanOK(path)
+	inputCanonical, ok := memo.resolveCleanOK(filepath.Clean(path))
 	if !ok || inputCanonical != entry.inputCanonical {
 		return projectMapCacheEntry{}, false
 	}
@@ -650,7 +653,7 @@ func newProjectMapWalkCacheEntry(path string, project identifier.Project, inputs
 	// entry appears on path or any ancestor up to the filesystem root.
 	if inputs.anchorDir == "" {
 		guards := make([]projectMapGuard, 0, 1+len(inputs.absentDirs))
-		guards = append(guards, projectMapGuard{path: path, kind: guardDir})
+		guards = append(guards, projectMapGuard{path: filepath.Clean(path), kind: guardDir})
 		for _, dir := range inputs.absentDirs {
 			guards = append(guards, projectMapGuard{path: filepath.Join(dir, ".git"), kind: guardAbsent})
 		}
@@ -665,6 +668,9 @@ func newProjectMapWalkCacheEntry(path string, project identifier.Project, inputs
 	// its .git pointer bytes, the submodule gitdir metadata files (commondir,
 	// config, config.worktree), and the resolved canonical root and its .git.
 	if inputs.isSubmodule {
+		if !sameEffectiveOwnerFn(inputs.anchorInfo) {
+			return projectMapCacheEntry{}, false
+		}
 		guards := make([]projectMapGuard, 0, len(inputs.absentDirs)+len(inputs.submoduleMeta)+4)
 		for _, dir := range inputs.absentDirs {
 			guards = append(guards, projectMapGuard{path: filepath.Join(dir, ".git"), kind: guardAbsent})
@@ -681,7 +687,7 @@ func newProjectMapWalkCacheEntry(path string, project identifier.Project, inputs
 				}
 			}
 			info, err := os.Stat(guardPath)
-			if err != nil {
+			if err != nil || !sameEffectiveOwnerFn(info) {
 				return false
 			}
 			guards = append(guards, projectMapGuard{path: guardPath, kind: guardStat, info: info})
