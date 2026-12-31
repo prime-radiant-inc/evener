@@ -29,6 +29,7 @@ import (
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/workspace"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
@@ -837,11 +838,11 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 	// contract sits below that layer must not fork for either.
 	if !s.cfg.testOnly.skipGitSnapshot {
 		// The fork is refused when a test moved the config home the `go env`
-		// probe would write its telemetry sidecar into (session_capabilities.go).
+		// probe would write its telemetry sidecar into (config_home_fork_guard.go).
 		if err := snapshotConfigHomeForkError(); err != nil {
 			return nil, err
 		}
-		s.capabilities = probeCapabilities(env, ei.WorkingDir)
+		s.capabilities = toolcatalog.ProbeCapabilities(env, ei.WorkingDir)
 	}
 
 	// Session init whose launch cwd is already inside a managed worktree
@@ -957,7 +958,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 			return nil, err
 		}
 	} else {
-		reg, err = newProfileToolRegistry(s.profile)
+		reg, err = toolcatalog.NewProfileToolRegistry(s.profile)
 		if err != nil {
 			return nil, err
 		}

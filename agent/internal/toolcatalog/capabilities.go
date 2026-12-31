@@ -1,15 +1,11 @@
-package agent
+package toolcatalog
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -59,84 +55,13 @@ var toolProbeTimeout = 2 * time.Second
 // facts still land at their own pace.
 var gitProbeTimeout = 10 * time.Second
 
-// testSnapshotConfigHome is the config home the running test binary established
-// before any test ran. agent's TestMain points HOME and XDG_CONFIG_HOME at a
-// directory that outlives every test and then records os.UserConfigDir() here
-// (pinTestSnapshotConfigHome). Empty means no test binary pinned one — a
-// package that links agent without agent's TestMain — and the guard stands
-// down.
-var testSnapshotConfigHome string
-
-// errSnapshotConfigHomeFork is the refusal snapshotConfigHomeForkError returns.
-// A test asserts it with errors.Is, so the refusal's prose stays free to change.
-var errSnapshotConfigHomeFork = errors.New("launch snapshot refused")
-
-// snapshotConfigHomeForkError refuses the launch-time environment snapshot under
-// `go test` when the running test moved the config home away from the one the
-// test binary established.
-//
-// The snapshot forks `go env` (probeCapabilities). The go command records
-// telemetry under os.UserConfigDir()/go/telemetry — $XDG_CONFIG_HOME on Linux,
-// $HOME/Library/Application Support on macOS — and the first time it runs in a
-// config home with no upload token it daemonizes a sidecar (Setsid, never
-// waited) that keeps creating files there after `go env` has exited. When that
-// config home is a t.TempDir the sidecar races the TempDir RemoveAll cleanup and
-// a test that passed fails with "unlinkat …: directory not empty". Nothing can
-// join the sidecar, so such a test must not fork at all (#1527).
-//
-// The check reads the config home the go command would really use, at the fork
-// site, instead of inferring it from the test's source: a test that builds its
-// session with newSession and no withEnvironmentSnapshot(), or passes
-// SessionConfig{testOnly: testConfig{skipGitSnapshot: true}}, never reaches it,
-// whatever shape its options took (#6110).
-func snapshotConfigHomeForkError() error {
-	if !testing.Testing() {
-		return nil
-	}
-	current, err := os.UserConfigDir()
-	if err != nil {
-		// The go command cannot resolve a config home either, so it has no
-		// telemetry directory to write into.
-		return nil //nolint:nilerr // unresolved config home leaves go env with no telemetry dir
-	}
-	return configHomeForkRefusal(testSnapshotConfigHome, current)
-}
-
-// configHomeForkRefusal is snapshotConfigHomeForkError's decision, split out so
-// the comparison is tested with explicit homes instead of the ambient
-// environment.
-func configHomeForkRefusal(baseline, current string) error {
-	if baseline == "" || sameConfigHome(baseline, current) {
-		return nil
-	}
-	return fmt.Errorf("%w: this test moved the config home from %q to %q, so the snapshot's `go env` probe would spawn "+
-		"the Go telemetry sidecar there; the sidecar keeps writing after `go env` exits, racing the test's temp-dir "+
-		"cleanup (\"unlinkat …: directory not empty\", #1527). Build the session with newSession and no "+
-		"withEnvironmentSnapshot(), or pass SessionConfig{testOnly: testConfig{skipGitSnapshot: true}} "+
-		"(RestoreSessionConfig likewise)",
-		errSnapshotConfigHomeFork, baseline, current)
-}
-
-// sameConfigHome reports whether two config homes name the same directory,
-// comparing the cleaned paths and, when both resolve, their symlink targets
-// (macOS /var and /private/var name one directory).
-func sameConfigHome(a, b string) bool {
-	a, b = filepath.Clean(a), filepath.Clean(b)
-	if a == b {
-		return true
-	}
-	resolvedA, errA := filepath.EvalSymlinks(a)
-	resolvedB, errB := filepath.EvalSymlinks(b)
-	return errA == nil && errB == nil && resolvedA == resolvedB
-}
-
-// capabilityProbe is what the session-start probes measured. Its two halves are
-// tracked independently (gitProbed / toolsProbed) precisely so one failing does
+// CapabilityProbe is what the session-start probes measured. Its two halves are
+// tracked independently (GitProbed / ToolsProbed) precisely so one failing does
 // not erase the other. Each unset half renders "unprobed".
-type capabilityProbe struct {
-	// gitProbed reports that the git probe completed and answered.
-	gitProbed bool
-	// gitConfigReads reports that `git config --list` exited 0 inside this
+type CapabilityProbe struct {
+	// GitProbed reports that the git probe completed and answered.
+	GitProbed bool
+	// GitConfigReads reports that `git config --list` exited 0 inside this
 	// session's execution environment (the sandbox included, since the probe
 	// runs through the same spawn path every command does).
 	//
@@ -149,40 +74,40 @@ type capabilityProbe struct {
 	// It is reported as what it is — a config read — and never as "git works":
 	// a successful config read does not measure the index, object store, or
 	// worktree writes.
-	gitConfigReads bool
+	GitConfigReads bool
 
-	// toolsProbed reports that the tool probe completed AND answered for every
+	// ToolsProbed reports that the tool probe completed AND answered for every
 	// probedPathTools name. A partial reply is not partially believed: it is
 	// unprobed.
-	toolsProbed bool
-	// onPath holds one entry per probedPathTools name: whether `command -v`
+	ToolsProbed bool
+	// OnPath holds one entry per probedPathTools name: whether `command -v`
 	// found it.
-	onPath map[string]bool
-	// goCache and goModCache are the RESOLVED `go env GOCACHE` / `GOMODCACHE`
+	OnPath map[string]bool
+	// GoCache and GoModCache are the RESOLVED `go env GOCACHE` / `GOMODCACHE`
 	// values — the paths this session's builds will actually use, whether that
 	// is a sandbox redirect or a host configuration. Empty when go is absent or
 	// `go env` failed. Surfacing them is diagnostic: a host-configured GOCACHE
 	// on slow or shared storage has wedged sessions for hours, and the resolved
 	// path makes that self-evident instead of invisible.
-	goCache    string
-	goModCache string
+	GoCache    string
+	GoModCache string
 }
 
-// capabilityFacts are the inputs the preamble renders: the resolved policy (nil
+// CapabilityFacts are the inputs the preamble renders: the resolved policy (nil
 // when unsandboxed), the scratch directory already exported to spawned
 // commands, whether PATH came from the login shell, and the probes.
-type capabilityFacts struct {
-	policy     *sandbox.ResolvedPolicy
-	scratchDir string
-	loginPATH  bool
-	// loginPATHFailure names why the login-shell probe produced no PATH, when it
+type CapabilityFacts struct {
+	Policy     *sandbox.ResolvedPolicy
+	ScratchDir string
+	LoginPATH  bool
+	// LoginPATHFailure names why the login-shell probe produced no PATH, when it
 	// could not run. Empty for a probe that answered.
-	loginPATHFailure string
-	probe            capabilityProbe
+	LoginPATHFailure string
+	Probe            CapabilityProbe
 
-	// unknownEnv marks facts read from an execution environment this renderer
+	// UnknownEnv marks facts read from an execution environment this renderer
 	// cannot inspect (nil, or an implementation other than the local one). The
-	// PATH line is then omitted entirely: `loginPATH` false would otherwise
+	// PATH line is then omitted entirely: `LoginPATH` false would otherwise
 	// render "inherited process environment", a positive claim about an
 	// environment nobody measured — the same guess the whole preamble forbids.
 	//
@@ -190,7 +115,7 @@ type capabilityFacts struct {
 	// because the fallthrough that CANNOT read the env is the one place that
 	// sets it, and a default that silently claimed readability is exactly the
 	// failure mode being closed.
-	unknownEnv bool
+	UnknownEnv bool
 }
 
 // sandboxed reports whether an OS sandbox is in force — deliberately Enforced()
@@ -202,62 +127,62 @@ type capabilityFacts struct {
 // a shell that can in fact write anywhere. That box's real boundary is stated in
 // the sandbox line instead (sandboxPromptLine), which says which half is
 // enforced and which half is advisory.
-func (f capabilityFacts) sandboxed() bool {
-	return f.policy != nil && f.policy.Enforced()
+func (f CapabilityFacts) sandboxed() bool {
+	return f.Policy != nil && f.Policy.Enforced()
 }
 
-// capabilityFactsFromEnv reads the facts out of an execution environment. A
+// CapabilityFactsFromEnv reads the facts out of an execution environment. A
 // non-local env (or nil) contributes nothing beyond the probe.
-func capabilityFactsFromEnv(env execenv.ExecutionEnvironment, probe capabilityProbe) capabilityFacts {
-	facts := capabilityFacts{probe: probe}
+func CapabilityFactsFromEnv(env execenv.ExecutionEnvironment, probe CapabilityProbe) CapabilityFacts {
+	facts := CapabilityFacts{Probe: probe}
 	le, ok := env.(*execenv.LocalExecutionEnvironment)
 	if !ok || le == nil {
-		facts.unknownEnv = true
+		facts.UnknownEnv = true
 		return facts
 	}
 	if le.Sandbox != nil && le.Sandbox.Enforced() {
-		facts.policy = le.Sandbox
+		facts.Policy = le.Sandbox
 	}
-	facts.scratchDir = le.SessionScratchDir()
-	facts.loginPATH = le.LoginPATH != ""
-	facts.loginPATHFailure = le.LoginPATHProbeError
+	facts.ScratchDir = le.SessionScratchDir()
+	facts.LoginPATH = le.LoginPATH != ""
+	facts.LoginPATHFailure = le.LoginPATHProbeError
 	return facts
 }
 
-// capabilityPreambleLines renders the preamble as short "label: values" lines.
+// CapabilityPreambleLines renders the preamble as short "label: values" lines.
 // A sandboxed session gets the sandbox-derived lines (writable roots, masked
 // count, cache strategy, the mode's recorded toolchain residuals); an
 // unsandboxed one gets the same section without them.
-func capabilityPreambleLines(f capabilityFacts) []string {
+func CapabilityPreambleLines(f CapabilityFacts) []string {
 	lines := make([]string, 0, 10)
 	if f.sandboxed() {
 		lines = append(lines,
-			"Writable roots: "+writableRootsSummary(*f.policy),
-			fmt.Sprintf("Masked paths: %d", len(f.policy.MaskedPaths)),
+			"Writable roots: "+writableRootsSummary(*f.Policy),
+			fmt.Sprintf("Masked paths: %d", len(f.Policy.MaskedPaths)),
 		)
 	}
-	if !f.unknownEnv {
-		lines = append(lines, "PATH: "+pathSource(f.loginPATH, f.loginPATHFailure))
+	if !f.UnknownEnv {
+		lines = append(lines, "PATH: "+pathSource(f.LoginPATH, f.LoginPATHFailure))
 	}
-	if f.scratchDir != "" {
-		lines = append(lines, "Scratch ($"+envvars.EVENERScratchDir.Name+"): "+f.scratchDir)
+	if f.ScratchDir != "" {
+		lines = append(lines, "Scratch ($"+envvars.EVENERScratchDir.Name+"): "+f.ScratchDir)
 	}
 	if f.sandboxed() {
-		lines = append(lines, "Cache: "+f.policy.CacheStrategy.String())
+		lines = append(lines, "Cache: "+f.Policy.CacheStrategy.String())
 	}
-	if line := goCacheLine(f.probe); line != "" {
+	if line := goCacheLine(f.Probe); line != "" {
 		lines = append(lines, line)
 	}
 	// Ruled 2026-08-06 (docs/internals/sandbox-internals.md, "Known residual"): a sandboxed `go`
 	// cannot write Go's telemetry counter/token file and logs one denied-write
 	// line to stderr while exiting 0. Stated only when go was actually measured
 	// present, so the line reports a fact about a toolchain this session has.
-	if f.sandboxed() && f.probe.toolsProbed && f.probe.onPath["go"] {
+	if f.sandboxed() && f.Probe.ToolsProbed && f.Probe.OnPath["go"] {
 		lines = append(lines, "go: telemetry writes denied (harmless stderr noise)")
 	}
-	lines = append(lines, "git config read: "+gitSummary(f.probe))
+	lines = append(lines, "git config read: "+gitSummary(f.Probe))
 	lines = append(lines, gitResidualLines(f)...)
-	lines = append(lines, "On PATH: "+onPathSummary(f.probe))
+	lines = append(lines, "On PATH: "+onPathSummary(f.Probe))
 	return lines
 }
 
@@ -285,8 +210,8 @@ func capabilityPreambleLines(f capabilityFacts) []string {
 // sandboxed git is the real git, silent and fast (2026-08-07). Keeping the line
 // would have overstated the cost in the pessimistic direction, which the
 // never-overstates principle forbids just as firmly as the reassuring one.
-func gitResidualLines(f capabilityFacts) []string {
-	if !f.sandboxed() || f.policy.Mode != sandbox.ModeRestricted {
+func gitResidualLines(f CapabilityFacts) []string {
+	if !f.sandboxed() || f.Policy.Mode != sandbox.ModeRestricted {
 		return nil
 	}
 	return []string{
@@ -340,27 +265,27 @@ func pathSource(loginPATH bool, probeFailure string) string {
 // goCacheLine states the resolved Go cache paths, or "unprobed" when the tool
 // probe could not run. It renders nothing when go was measured absent: there is
 // no resolved cache to state, and the On PATH line already reports go=no.
-func goCacheLine(p capabilityProbe) string {
-	if !p.toolsProbed {
+func goCacheLine(p CapabilityProbe) string {
+	if !p.ToolsProbed {
 		return "Go cache: unprobed"
 	}
-	if !p.onPath["go"] {
+	if !p.OnPath["go"] {
 		return ""
 	}
-	if p.goCache == "" && p.goModCache == "" {
+	if p.GoCache == "" && p.GoModCache == "" {
 		return "Go cache: unprobed"
 	}
-	return fmt.Sprintf("Go cache: GOCACHE=%s %s=%s", p.goCache, envvars.GoModCache.Name, p.goModCache)
+	return fmt.Sprintf("Go cache: GOCACHE=%s %s=%s", p.GoCache, envvars.GoModCache.Name, p.GoModCache)
 }
 
 // gitSummary renders the git measurement as the exact command that was run and
 // its exit status — never as the broader claim "git works", which no single
 // probe measures.
-func gitSummary(p capabilityProbe) string {
+func gitSummary(p CapabilityProbe) string {
 	switch {
-	case !p.gitProbed:
+	case !p.GitProbed:
 		return "unprobed"
-	case p.gitConfigReads:
+	case p.GitConfigReads:
 		return "`git config --list` exit 0"
 	default:
 		return "`git config --list` failed"
@@ -368,14 +293,14 @@ func gitSummary(p capabilityProbe) string {
 }
 
 // onPathSummary renders which probed tools `command -v` found, or "unprobed".
-func onPathSummary(p capabilityProbe) string {
-	if !p.toolsProbed {
+func onPathSummary(p CapabilityProbe) string {
+	if !p.ToolsProbed {
 		return "unprobed"
 	}
 	parts := make([]string, 0, len(probedPathTools))
 	for _, tool := range probedPathTools {
 		yes := "no"
-		if p.onPath[tool] {
+		if p.OnPath[tool] {
 			yes = "yes"
 		}
 		parts = append(parts, tool+"="+yes)
@@ -383,7 +308,7 @@ func onPathSummary(p capabilityProbe) string {
 	return strings.Join(parts, " ")
 }
 
-// probeCapabilities runs the session's toolchain probes THROUGH the session's
+// ProbeCapabilities runs the session's toolchain probes THROUGH the session's
 // own execution environment, so what they measure is what a real command would
 // meet — inside the sandbox, with the session's PATH and env floor — rather than
 // what the daemon process happens to see.
@@ -396,16 +321,16 @@ func onPathSummary(p capabilityProbe) string {
 // Session start therefore waits at most the LONGER of the two, and each half
 // that errors, exits non-zero, times out, or answers partially renders
 // "unprobed" on its own.
-func probeCapabilities(env execenv.ExecutionEnvironment, cwd string) capabilityProbe {
+func ProbeCapabilities(env execenv.ExecutionEnvironment, cwd string) CapabilityProbe {
 	if env == nil {
-		return capabilityProbe{}
+		return CapabilityProbe{}
 	}
 	if strings.TrimSpace(cwd) == "" {
 		cwd = env.WorkingDirectory()
 	}
 
 	var wg sync.WaitGroup
-	var git, tools capabilityProbe
+	var git, tools CapabilityProbe
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
@@ -421,8 +346,8 @@ func probeCapabilities(env execenv.ExecutionEnvironment, cwd string) capabilityP
 	}()
 	wg.Wait()
 
-	tools.gitProbed = git.gitProbed
-	tools.gitConfigReads = git.gitConfigReads
+	tools.GitProbed = git.GitProbed
+	tools.GitConfigReads = git.GitConfigReads
 	return tools
 }
 
@@ -441,7 +366,7 @@ func runProbeScript(env execenv.ExecutionEnvironment, cwd, script string, timeou
 }
 
 // gitProbeScript measures whether git can read its config chain (see
-// capabilityProbe.gitConfigReads for why that command and not `git --version`).
+// CapabilityProbe.GitConfigReads for why that command and not `git --version`).
 func gitProbeScript() string {
 	return "git config --list >/dev/null 2>&1 && echo git=ok || echo git=no\n"
 }
@@ -467,32 +392,32 @@ func toolProbeScript() string {
 }
 
 // parseGitProbe reads the git probe's reply.
-func parseGitProbe(out string) capabilityProbe {
+func parseGitProbe(out string) CapabilityProbe {
 	values := probeValues(out)
 	got, ok := values["git"]
 	if !ok {
-		return capabilityProbe{}
+		return CapabilityProbe{}
 	}
-	return capabilityProbe{gitProbed: true, gitConfigReads: got == "ok"}
+	return CapabilityProbe{GitProbed: true, GitConfigReads: got == "ok"}
 }
 
 // parseToolProbe reads the tool probe's reply. A reply missing any expected key
 // is treated as unprobed rather than partially believed: half a measurement
 // invites the preamble to state something that was not measured.
-func parseToolProbe(out string) capabilityProbe {
+func parseToolProbe(out string) CapabilityProbe {
 	values := probeValues(out)
-	p := capabilityProbe{toolsProbed: true, onPath: map[string]bool{}}
+	p := CapabilityProbe{ToolsProbed: true, OnPath: map[string]bool{}}
 	for _, tool := range probedPathTools {
 		val, ok := values[tool]
 		if !ok {
-			return capabilityProbe{}
+			return CapabilityProbe{}
 		}
-		p.onPath[tool] = val == "yes"
+		p.OnPath[tool] = val == "yes"
 	}
 	// The cache keys are present only when go is: their absence is not a partial
 	// reply, and goCacheLine renders nothing for a measured-absent go.
-	p.goCache = values["gocache"]
-	p.goModCache = values["gomodcache"]
+	p.GoCache = values["gocache"]
+	p.GoModCache = values["gomodcache"]
 	return p
 }
 

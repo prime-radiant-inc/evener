@@ -14,36 +14,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// Every registry built for one set of definitions is its own copy, whether it
-// was the first (which fills the cache) or came from the cache.
-func TestProfileToolRegistriesForTheSameDefinitionsAreIndependent(t *testing.T) {
-	defs := []llm.ToolDefinition{{Name: "registry_isolation_probe", Parameters: map[string]any{"type": "object"}}}
-	for i := range 3 {
-		reg, err := newProfileToolRegistryForDefs(defs)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if reg.Get("registry_isolation_probe") == nil {
-			t.Fatalf("registry %d lost the tool an earlier registry removed", i)
-		}
-		reg.Remove("registry_isolation_probe")
-	}
-}
-
-// A malformed profile tool definition fails profile registry construction
-// rather than silently omitting the placeholder tool.
-func TestProfileToolRegistryRejectsInvalidDefinition(t *testing.T) {
-	t.Parallel()
-	_, err := newProfileToolRegistryForDefs([]llm.ToolDefinition{{
-		Name:        "invalid tool name",
-		Description: "invalid profile definition",
-		Parameters:  map[string]any{"type": "object"},
-	}})
-	if _, ok := errors.AsType[*llm.ConfigurationError](err); !ok {
-		t.Fatalf("newProfileToolRegistryForDefs error = %v, want *llm.ConfigurationError", err)
-	}
-}
-
 func TestSkippedToolResultCarriesTheReasonAndIdentity(t *testing.T) {
 	call := llm.ToolCallData{ID: "skipped", Name: "probe"}
 	reason := errors.New("injected-skip-reason")
