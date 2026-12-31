@@ -614,7 +614,7 @@ func buildTree(metas []schema.SessionMeta, live []LiveEntry) Tree {
 }
 
 func buildTreeResolved(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool) Tree {
-	return BuildTree(metas, live, decisions, ResolveProjectMap(metas, live))
+	return BuildTree(metas, live, decisions, ResolveProjectMap(metas, live), nil)
 }
 
 func buildTreeAtResolved(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool, now time.Time) Tree {

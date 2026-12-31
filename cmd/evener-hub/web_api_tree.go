@@ -62,7 +62,8 @@ type navigationSnapshot struct {
 	// reportedProjects carries each remote thread's own project identity,
 	// keyed by session ID. Two hosts can name the same working directory, so
 	// the path-keyed projects map cannot say which host's project a row
-	// belongs to.
+	// belongs to; the tree groups each remote session under the identity
+	// reported for it instead of resolving its path here.
 	reportedProjects    map[string]identifier.Project
 	remoteRenameable    []string
 	remoteOwnership     map[string]favoriteRemoteOwnership

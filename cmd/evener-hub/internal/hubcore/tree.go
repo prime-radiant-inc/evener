@@ -695,12 +695,13 @@ func pruneLiveSubtree(node TreeNode, liveMap map[string]LiveEntry) TreeNode {
 }
 
 // BuildTree assembles the sidebar Tree from all session metas, the
-// currently-live set, explicit archive decisions, and caller-resolved project
-// identities keyed by EffectiveWorkingDir, using the current wall clock for
-// tier classification. Grouping and ordering do not perform filesystem or Git
-// resolution.
-func BuildTree(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool, projects map[string]identifier.Project) Tree {
-	return BuildTreeAt(metas, live, decisions, time.Now(), projects)
+// currently-live set, explicit archive decisions, caller-resolved project
+// identities keyed by EffectiveWorkingDir, and the project identities each
+// remote thread's own hub reported for it keyed by session ID, using the
+// current wall clock for tier classification. Grouping and ordering do not
+// perform filesystem or Git resolution.
+func BuildTree(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool, projects map[string]identifier.Project, reportedProjects map[string]identifier.Project) Tree {
+	return BuildTreeAtWithReportedProjects(metas, live, decisions, time.Now(), projects, reportedProjects)
 }
 
 // ResolveProjectMap resolves every distinct live/past working directory once
@@ -981,11 +982,19 @@ func projectKeyForPath(path string, resolvedProjects map[string]identifier.Proje
 // resolvedProjects is keyed by EffectiveWorkingDir so grouping and sorting
 // helpers perform no filesystem or Git resolution.
 func BuildTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool, now time.Time, resolvedProjects map[string]identifier.Project) Tree {
-	effectiveMetas, sessionIsIndexed := treeMetasWithLive(metas, live, now, resolvedProjects)
-	return buildTreeAt(effectiveMetas, live, decisions, now, resolvedProjects, sessionIsIndexed)
+	return BuildTreeAtWithReportedProjects(metas, live, decisions, now, resolvedProjects, nil)
 }
 
-func buildTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool, now time.Time, resolvedProjects map[string]identifier.Project, sessionIsIndexed map[string]bool) Tree {
+// BuildTreeAtWithReportedProjects is BuildTreeAt with each remote thread's
+// own project identity, keyed by session ID. resolvedProjects was resolved on
+// the controller's filesystem, so it says which project a path names here, not
+// on the host that reported the session.
+func BuildTreeAtWithReportedProjects(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool, now time.Time, resolvedProjects, reportedProjects map[string]identifier.Project) Tree {
+	effectiveMetas, sessionIsIndexed := treeMetasWithLive(metas, live, now, resolvedProjects)
+	return buildTreeAt(effectiveMetas, live, decisions, now, resolvedProjects, reportedProjects, sessionIsIndexed)
+}
+
+func buildTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool, now time.Time, resolvedProjects, reportedProjects map[string]identifier.Project, sessionIsIndexed map[string]bool) Tree {
 	sortSessionMetas(metas, SessionOrderLess)
 	metas = dedupeMetasByID(metas)
 
@@ -999,6 +1008,7 @@ func buildTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions map[Arc
 		decisions:        decisions,
 		now:              now,
 		resolvedProjects: resolvedProjects,
+		reportedProjects: reportedProjects,
 		lv:               newTreeLive(metas, live, sessionIsIndexed, resolvedProjects),
 		roots:            roots,
 		// At most one entry per fork continuation, which is how many parents
@@ -1036,6 +1046,9 @@ type treeBuilder struct {
 	decisions        map[ArchiveKey]bool
 	now              time.Time
 	resolvedProjects map[string]identifier.Project
+	// reportedProjects carries each remote thread's own project identity,
+	// keyed by session ID, as the hub that owns the thread resolved it.
+	reportedProjects map[string]identifier.Project
 	lv               *treeLive
 	roots            *RootIndex
 	// childrenByParent maps a new active fork branch to the snapshotted
@@ -1044,9 +1057,11 @@ type treeBuilder struct {
 }
 
 // sourceProjectKey identifies one source's sessions of one project: the
-// controller's own, or one connected host's. The same directory path on two
-// hosts yields the same canonical project ID, so gathering each source's
-// sessions apart lets each decide its directory's repository among its own.
+// controller's own, keyed by its path resolution, or one connected host's,
+// keyed by the identity that host's hub reported for the session. The same
+// directory path on two hosts can name two different projects, so gathering
+// each source's sessions apart lets each decide its directory's repository
+// among its own.
 type sourceProjectKey struct {
 	source string
 	key    string
@@ -1156,13 +1171,16 @@ func (b *treeBuilder) resolveProject(path string) identifier.Project {
 }
 
 // groupTopLevel groups the top-level metas by canonical project identity while
-// preserving each record's explicit parent lineage, in first-seen order. Each
-// source's sessions of a project are gathered on their own first, so a
-// directory's repository is decided among one host's sessions only; the groups
-// that share a project key then fold into one row when they recorded the same
-// repository. It also records, in childrenByParent, which fork originals nest
-// under their new active branch (forkChildren maps origin_id -> latest_child_id).
-// Per spec: the new active branch is top-level; the original is the dim sibling.
+// preserving each record's explicit parent lineage, in first-seen order. The
+// controller's sessions take the identity its path resolution gave their
+// directory; another host's sessions take the identity that host's hub
+// reported for them. Each source's sessions of a project are gathered on their
+// own first, so a directory's repository is decided among one host's sessions
+// only; the groups that share a project key then fold into one row when they
+// recorded the same repository. It also records, in childrenByParent, which
+// fork originals nest under their new active branch (forkChildren maps
+// origin_id -> latest_child_id). Per spec: the new active branch is top-level;
+// the original is the dim sibling.
 func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum {
 	forkChildren := b.roots.forkChildren
 	groups := make(map[sourceProjectKey]*projectAccum) // keyed by source and canonical project ID or presentation path
@@ -1173,12 +1191,24 @@ func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum 
 			continue
 		}
 		path := EffectiveWorkingDir(m)
+		source := sessionSourceFromID(m.ID)
+		// A session of another host is grouped under the identity its own hub
+		// reported for it. The path resolution above resolved that host's
+		// directory on the controller's filesystem, where the same path can be
+		// the root of a different repository; a row keyed by it would launch the
+		// host's new sessions in the controller's checkout. An identity the hub
+		// did not report, or reported malformed, falls back to the path
+		// resolution.
 		project := b.resolveProject(path)
+		if source != "" {
+			if reported := b.reportedProjects[m.ID]; identifier.ValidateProjectID(reported.ID) == nil {
+				project = reported
+			}
+		}
 		groupKey := path
 		if project.ID != "" {
 			groupKey = project.ID
 		}
-		source := sessionSourceFromID(m.ID)
 		acc := groups[sourceProjectKey{source: source, key: groupKey}]
 		if acc == nil {
 			acc = &projectAccum{name: projectDisplayName(path, project), worktrees: map[string]bool{}, project: project, path: path, key: groupKey, sources: map[string]bool{}}
@@ -1705,7 +1735,7 @@ func BuildProjectTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions 
 	if len(subset) == 0 {
 		return TreeProject{}, false
 	}
-	tree := buildTreeAt(subset, live, decisions, now, resolvedProjects, sessionIsIndexed)
+	tree := buildTreeAt(subset, live, decisions, now, resolvedProjects, nil, sessionIsIndexed)
 	for _, p := range tree.Projects {
 		if p.Key == projectID {
 			return p, true

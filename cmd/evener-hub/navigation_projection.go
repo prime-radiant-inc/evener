@@ -350,6 +350,21 @@ func navigationMergeProjectBucketsWithFitContext(ctx context.Context, buckets na
 	if err := ctx.Err(); err != nil {
 		return navigationProjectBucket{}, err
 	}
+	// A directory key is shared by the tree rows that hold it, in either
+	// catalog, counted before any row coalesces: a row that coalesces into a
+	// repository row takes that row's key and no longer holds its directory
+	// key, so counting afterwards would let a host's row of that directory fall
+	// back onto the controller's bare key once the controller's row of the same
+	// directory coalesced away. Counted over the tree's rows, a split row's key
+	// does not change when another row of its directory moves between catalogs
+	// or into a repository row.
+	rowsSharingKey := make(map[string]int, len(buckets.active)+len(buckets.archived))
+	for _, project := range buckets.all() {
+		if err := ctx.Err(); err != nil {
+			return navigationProjectBucket{}, err
+		}
+		rowsSharingKey[project.Key]++
+	}
 	active, err := navigationCoalesceRepositoryProjectsContext(ctx, buckets.active, navigationResourceProjects, fits)
 	if err != nil {
 		return navigationProjectBucket{}, err
@@ -357,18 +372,6 @@ func navigationMergeProjectBucketsWithFitContext(ctx context.Context, buckets na
 	archived, err := navigationCoalesceRepositoryProjectsContext(ctx, buckets.archived, navigationResourceArchivedProjects, fits)
 	if err != nil {
 		return navigationProjectBucket{}, err
-	}
-	// A directory key is shared by the rows that still hold it after
-	// coalescing, in either catalog. Counted across both catalogs, a split
-	// row's key does not change when the other row of its directory moves
-	// between them.
-	coalesced := navigationProjectBucket{active: active, archived: archived}
-	rowsSharingKey := make(map[string]int, len(active)+len(archived))
-	for _, project := range coalesced.all() {
-		if err := ctx.Err(); err != nil {
-			return navigationProjectBucket{}, err
-		}
-		rowsSharingKey[project.Key]++
 	}
 	active, err = navigationFoldProjectRowsUnderDistinctKeysContext(ctx, active, navigationResourceProjects, rowsSharingKey)
 	if err != nil {
@@ -390,8 +393,8 @@ func navigationMergeProjectBucketsWithFitContext(ctx context.Context, buckets na
 // after the rows sharing a repository across hosts have merged take a display
 // key of their own wherever hosts recorded different repositories for one
 // directory, so the fold by key that follows cannot merge them, and only then
-// does the fold run. rowsSharingKey counts, per directory key, the coalesced
-// rows that hold it across both catalogs.
+// does the fold run. rowsSharingKey counts, per directory key, the tree rows
+// that hold it across both catalogs, before any row coalesced.
 func navigationFoldProjectRowsUnderDistinctKeysContext(ctx context.Context, rows []hubcore.TreeProject, catalog navigationResourceKind, rowsSharingKey map[string]int) ([]hubcore.TreeProject, error) {
 	merged, err := navigationDistinctKeysForRepositorySplitRowsContext(ctx, rows, catalog, rowsSharingKey)
 	if err != nil {
@@ -765,9 +768,10 @@ func navigationCoalesceRepositoryProjectsContext(ctx context.Context, projects [
 // project, so nothing could address them apart, and they fold into one row
 // as before.
 //
-// rowsSharingKey counts, per directory key, the coalesced rows that hold it
-// across both catalogs, so a row takes a key of its own whenever another row
-// still shares its directory key, whichever catalog that row is in.
+// rowsSharingKey counts, per directory key, the tree rows that hold it across
+// both catalogs, before any row coalesced, so a row takes a key of its own
+// whenever another tree row shares its directory key, even one that later
+// coalesces into a repository row.
 func navigationDistinctKeysForRepositorySplitRowsContext(ctx context.Context, projects []hubcore.TreeProject, catalog navigationResourceKind, rowsSharingKey map[string]int) ([]hubcore.TreeProject, error) {
 	out := slices.Clone(projects)
 	for at, project := range out {

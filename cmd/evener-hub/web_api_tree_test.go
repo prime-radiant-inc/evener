@@ -276,7 +276,7 @@ func TestLiveSessionGroupsBeforePastIndex(t *testing.T) {
 	)
 	web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: hubcore.NewPastIndex(""), Roster: roster})
 	_, live, projects := web.navigationTreeInputs(context.Background())
-	tree := hubBuildNavigationTree(nil, live, map[hubcore.ArchiveKey]bool{}, projects)
+	tree := hubBuildNavigationTree(nil, live, map[hubcore.ArchiveKey]bool{}, projects, nil)
 	if len(tree.Projects) != 1 {
 		t.Fatalf("projects = %d, want 1: %+v", len(tree.Projects), tree.Projects)
 	}
@@ -669,7 +669,7 @@ func TestAPITreeDeletedWorktreeSessionsStayInOriginalProject(t *testing.T) {
 	past := newRebuiltPastIndex(t, filepath.Join(stateRoot, "*"))
 	web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: past, RemoteThreadCache: &hubcore.RemoteThreadCache{}})
 	snapshot := web.navigationSnapshotInputs(t.Context())
-	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.projects)
+	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.projects, snapshot.reportedProjects)
 
 	if len(tree.Projects) != 0 {
 		t.Fatalf("all sessions archived, want no active projects, got %+v", tree.Projects)
