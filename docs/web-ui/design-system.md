@@ -340,6 +340,9 @@ URL changes, including on Back or Forward. Keep it open for history changes at t
 - Links opens grouped by type. Give web links a local globe beside a compact
   title. Opening the list must never contact a saved destination to fetch an
   icon. Keep the destination available without adding a domain line or a URL block.
+  Give local files a document icon. Open served files beside the session from
+  the row itself. In Grouped and Recent, use `ActivityTime` below the title
+  when `addedAt` is set. Omit the time line otherwise.
 - The Agents tab keeps the originating tree when the selected agent changes.
   Highlight the selected row. Let its intent use the width left by indentation
   and disclosure. Keep timestamps and branch controls usable at large sizes.
