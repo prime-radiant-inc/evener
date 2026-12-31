@@ -60,13 +60,13 @@ func TestDelegateLegacyDormancy_NoDelegateJobRecordCanBeCreated(t *testing.T) {
 			t.Fatalf("registered delegate result exposed %s: %s", field, toolResultJSON(call))
 		}
 	}
-	records, err := root.jobManager.store.Load()
+	records, err := loadStoredJobs(root.jobManager)
 	if err != nil {
 		t.Fatalf("load shell job store: %v", err)
 	}
-	for id, record := range records {
+	for _, record := range records {
 		if record != nil && string(record.Type) == "delegate" {
-			t.Fatalf("registered stable create produced delegate JobRecord %q: %+v", id, record)
+			t.Fatalf("registered stable create produced delegate JobRecord %q: %+v", record.JobID, record)
 		}
 	}
 }

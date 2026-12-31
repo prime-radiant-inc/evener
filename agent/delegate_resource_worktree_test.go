@@ -86,9 +86,8 @@ func TestDelegateWorktree_DisposeGateCatchesReceiverRoutedWatch(t *testing.T) {
 	}
 	// The watch is still registered: a refusal must not clear another
 	// component's watch registration as a side effect.
-	r.s.jobManager.mu.Lock()
-	_, stillArmed := r.s.jobManager.watches[key]
-	r.s.jobManager.mu.Unlock()
+	snapshot, _ := r.s.jobManager.observeWatchByID(cfg.watchID)
+	stillArmed := snapshot != nil
 	if !stillArmed {
 		t.Fatal("watch-gate refusal dropped the watch registration it refused on")
 	}

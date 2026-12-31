@@ -106,9 +106,8 @@ func TestDelegateShell_CompletionAttentionReachesDirectOwner(t *testing.T) {
 	if pendingRecord.NotifyState != jobstore.NotifyPending || pendingRecord.TerminalGen == "" {
 		t.Fatalf("failed shell arm = %+v, want pending with a terminal generation", pendingRecord)
 	}
-	retryTree.childJM.mu.Lock()
-	_, running := retryTree.childJM.running[jobID]
-	retryTree.childJM.mu.Unlock()
+	pendingRun, _, _ := retryTree.childJM.recordForRead(jobID)
+	running := pendingRun != nil
 	retryTree.child.laneEvidenceMu.Lock()
 	jobs := retryTree.child.laneEvidenceJobs
 	retryTree.child.laneEvidenceMu.Unlock()
@@ -550,11 +549,10 @@ func stableShellJobRow(rows []map[string]any, jobID string) map[string]any {
 
 func loadStableShellRecord(t *testing.T, jm *jobManager, jobID string) *jobstore.JobRecord {
 	t.Helper()
-	records, err := jm.store.Load()
+	rec, err := jm.loadStoredJob(jobID)
 	if err != nil {
 		t.Fatalf("load shell records: %v", err)
 	}
-	rec := records[jobID]
 	if rec == nil {
 		t.Fatalf("shell record %q missing", jobID)
 	}
