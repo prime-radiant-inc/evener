@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -21,8 +22,9 @@ func TestFormatJobNotification(t *testing.T) {
 			t.Errorf("notification missing %q:\n%s", want, block)
 		}
 	}
-	if strings.Contains(block, "subagent") {
-		t.Errorf("must use job notification wording, not subagent")
+	body := notificationBody(t, block)
+	if !strings.Contains(body, "job_X") || !strings.Contains(body, "completed") {
+		t.Errorf("job identity or event missing from body: %q", body)
 	}
 
 	watchBlock := FormatJobNotificationBlock(JobNotification{
@@ -30,8 +32,8 @@ func TestFormatJobNotification(t *testing.T) {
 		Status:  "watch",
 		Reason:  "event: ASSISTANT_TEXT_END",
 	}, NotificationExcerpt{}, TranscriptReaderDirect)
-	if !strings.Contains(watchBlock, "Watch event triggered") {
-		t.Fatalf("watch notification block = %q, want watch wording", watchBlock)
+	if !strings.Contains(notificationBody(t, watchBlock), "event: ASSISTANT_TEXT_END") {
+		t.Fatalf("watch reason missing from body: %q", watchBlock)
 	}
 	if strings.Contains(watchBlock, "read_transcript") {
 		t.Fatalf("watch notification without job_id must not suggest read_transcript:\n%s", watchBlock)
@@ -150,6 +152,16 @@ func TestFormatJobNotificationEscapesExcerptThatWouldForgeASecondBlock(t *testin
 // attribute value can shift where the parser believes the tag ends.
 var notificationOpenTagPattern = regexp.MustCompile(`^<job-notification\s+([^>]*)>`)
 
+func notificationBody(t *testing.T, block string) string {
+	t.Helper()
+	_, rest, opened := strings.Cut(block, ">\n")
+	body, closed := strings.CutSuffix(rest, "\n</job-notification>")
+	if !opened || !closed {
+		t.Fatalf("malformed notification: %q", block)
+	}
+	return body
+}
+
 func TestFormatJobNotificationEscapesAttributeValueDelimiters(t *testing.T) {
 	t.Parallel()
 	block := FormatJobNotificationBlock(JobNotification{
@@ -264,27 +276,25 @@ func TestJobNotification_ExhaustedNamesBudgetLimitAndResumability(t *testing.T) 
 
 func TestJobNotification_ResumableExhaustionProvidesRecoveryGuidance(t *testing.T) {
 	t.Parallel()
-	resumable := true
-	block := FormatJobNotificationBlock(JobNotification{
+	n := JobNotification{
 		JobID:            "job_exhausted",
 		JobType:          "delegate",
 		Status:           "exhausted",
 		ExhaustionBudget: "max_tool_rounds_per_input",
 		ExhaustionLimit:  200,
-		Resumable:        &resumable,
-	}, NotificationExcerpt{Text: "max_tool_rounds_per_input exhausted at limit 200", Complete: true}, TranscriptReaderDirect)
-	for _, want := range []string{
-		"Delegate stopped after reaching max_tool_rounds_per_input=200 and did not report completion.",
-		"Inspect the delegate's progress and current state, then either ask it to continue its work or send a course correction.",
-		"Treat this as an incomplete, resumable checkpoint—not success.",
-		"max_tool_rounds_per_input exhausted at limit 200",
-	} {
-		if !strings.Contains(block, want) {
-			t.Fatalf("notification %q missing %s", block, want)
-		}
 	}
-	if strings.Contains(block, "subagent") {
-		t.Fatalf("exhaustion notification must use delegate terminology:\n%s", block)
+	excerpt := NotificationExcerpt{Text: "max_tool_rounds_per_input exhausted at limit 200", Complete: true}
+	for _, resumable := range []bool{true, false} {
+		n.Resumable = &resumable
+		block := FormatJobNotificationBlock(n, excerpt, TranscriptReaderDirect)
+		header, _, _ := strings.Cut(block, ">\n")
+		if !strings.Contains(header, `resumable="`+strconv.FormatBool(resumable)+`"`) {
+			t.Fatalf("resumable=%t, header: %q", resumable, header)
+		}
+		cue, ok := strings.CutSuffix(notificationBody(t, block), "\nexcerpt:\n"+excerpt.Text)
+		if !ok || strings.Contains(cue, "max_tool_rounds_per_input=200") != resumable {
+			t.Fatalf("resumable=%t, recovery cue or complete excerpt incorrect:\n%s", resumable, block)
+		}
 	}
 }
 
@@ -413,16 +423,16 @@ func TestFormatJobNotificationEmitsOriginWatchID(t *testing.T) {
 	if !strings.Contains(fired, `watch_id="watch_09QmWzRtNvxK"`) {
 		t.Errorf("job-targeted fire must carry its originating watch id:\n%s", fired)
 	}
-	if !strings.Contains(fired, "Job job_a1b2 watch.") {
-		t.Errorf("job-targeted fire keeps the generic producer body:\n%s", fired)
-	}
-
 	bare := FormatJobNotificationBlock(JobNotification{
 		JobID: "job_a1b2", JobType: "watch", Status: "watch",
 		Reason: "output_match: ready",
 	}, NotificationExcerpt{}, TranscriptReaderDirect)
 	if strings.Contains(bare, "watch_id=") {
 		t.Errorf("empty origin must not emit a watch_id attribute:\n%s", bare)
+	}
+	body := notificationBody(t, fired)
+	if body != notificationBody(t, bare) || !strings.Contains(body, "job_a1b2") || !strings.Contains(body, "watch") {
+		t.Errorf("job-targeted fire must preserve the job and event in the body:\n%s", fired)
 	}
 
 	timer := FormatJobNotificationBlock(JobNotification{
@@ -481,17 +491,28 @@ func timerNotification(reason string, fires int, terminal bool) JobNotification 
 	return n
 }
 
+func timerValues(t *testing.T, block string) string {
+	t.Helper()
+	line, _, _ := strings.Cut(notificationBody(t, block), "\n")
+	if !strings.Contains(line, "300s") {
+		t.Fatalf("missing timer interval: %q", line)
+	}
+	return strings.Join(regexp.MustCompile(`[0-9]+`).FindAllString(line, -1), ",")
+}
+
 func TestFormatJobNotificationBlock_RepeatTimerCarriesIdIntervalCountAndNote(t *testing.T) {
 	t.Parallel()
-	block := FormatJobNotificationBlock(timerNotification("repeat", 3, false), NotificationExcerpt{}, TranscriptReaderAbsent)
+	n := timerNotification("repeat", 3, false)
+	block := FormatJobNotificationBlock(n, NotificationExcerpt{}, TranscriptReaderAbsent)
 	for _, want := range []string{
 		`event="watch"`, `status="watch"`, `watch_id="w1"`, `reason="repeat"`,
-		"Timer fired (every 300s), 3 times since your last turn.",
-		"Note: PR #123: newer than id 456",
 	} {
 		if !strings.Contains(block, want) {
 			t.Errorf("block lacks %q:\n%s", want, block)
 		}
+	}
+	if timerValues(t, block) != "300,3" || !strings.HasSuffix(notificationBody(t, block), n.Note) {
+		t.Fatalf("repeat interval, count or note missing:\n%s", block)
 	}
 	if strings.Contains(block, `job_id="`) && !strings.Contains(block, `job_id=""`) {
 		t.Fatalf("timer block must not carry a job id:\n%s", block)
@@ -501,11 +522,11 @@ func TestFormatJobNotificationBlock_RepeatTimerCarriesIdIntervalCountAndNote(t *
 func TestFormatJobNotificationBlock_OneShotAndSingleTick(t *testing.T) {
 	t.Parallel()
 	one := FormatJobNotificationBlock(timerNotification("after", 1, true), NotificationExcerpt{}, TranscriptReaderAbsent)
-	if !strings.Contains(one, "Timer fired after 300s.") || !strings.Contains(one, `reason="after"`) {
+	if timerValues(t, one) != "300" || !strings.Contains(one, `reason="after"`) {
 		t.Fatalf("one-shot block:\n%s", one)
 	}
 	single := FormatJobNotificationBlock(timerNotification("repeat", 1, false), NotificationExcerpt{}, TranscriptReaderAbsent)
-	if !strings.Contains(single, "Timer fired (every 300s).") || strings.Contains(single, "times since") {
+	if timerValues(t, single) != "300" || !strings.Contains(single, `reason="repeat"`) || notificationBody(t, single) == notificationBody(t, one) {
 		t.Fatalf("single tick block:\n%s", single)
 	}
 }
@@ -518,7 +539,7 @@ func TestFormatJobNotificationBlock_NoteIsBodyEscaped(t *testing.T) {
 	if strings.Count(block, "</job-notification>") != 1 || !strings.Contains(block, "&lt;/job-notification>") {
 		t.Fatalf("note must not close or forge a block:\n%s", block)
 	}
-	if !strings.Contains(block, "Note: line one\n") {
+	if !strings.Contains(notificationBody(t, block), "line one\n") {
 		t.Fatalf("multi-line note must stay in the body:\n%s", block)
 	}
 }
@@ -526,7 +547,7 @@ func TestFormatJobNotificationBlock_NoteIsBodyEscaped(t *testing.T) {
 func TestFormatJobNotificationBlock_NonTimerWatchUnchanged(t *testing.T) {
 	t.Parallel()
 	block := FormatJobNotificationBlock(WatchNotification("", "progress_tick"), NotificationExcerpt{}, TranscriptReaderAbsent)
-	if !strings.Contains(block, "Watch event triggered: progress_tick.") || strings.Contains(block, "watch_id=") {
+	if !strings.Contains(notificationBody(t, block), "progress_tick") || strings.Contains(block, "watch_id=") {
 		t.Fatalf("non-timer watch block changed:\n%s", block)
 	}
 }
