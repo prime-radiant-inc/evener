@@ -315,7 +315,8 @@ by passing `toProject` instead of a recipient ref. The project is the
 session's git repository when git names one, and otherwise the session's
 directory on its own host. The sender's hub charges the send once, as one
 message in the sender's ten-minute window, before it lists any receiver, and
-a receiving hub charges nothing.
+a receiving hub charges nothing. A send refused outright, because no other
+session of the project runs, does not use the window.
 
 Each receiver gets a peer message whose delivery ID is derived from the
 message ID, the receiver's ref as its own hub spells it, and that hub's ID,

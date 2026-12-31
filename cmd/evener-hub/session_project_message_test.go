@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -111,11 +112,19 @@ func addExitedSession(t *testing.T, o *sessionOperations, dir string) func() str
 	return func() string { return resumed }
 }
 
-// archiveSession archives a running session by its own decision.
-func archiveSession(t *testing.T, o *sessionOperations, sessionID string) {
+// archiveReceiversProject files the receivers' past entries under a project the
+// archive marks archived, so each of their running sessions is archived by its
+// project's decision while its daemon keeps running.
+func archiveReceiversProject(t *testing.T, o *sessionOperations, projectID string, receivers ...*projectReceiver) {
 	t.Helper()
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", projectID)
+	for _, r := range receivers {
+		buildRPCSessionWithWorkingDir(t, stateDir, r.id(), r.dir())
+	}
+	o.cfg.Past = newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	archive := hubcore.NewArchiveStore(filepath.Join(t.TempDir(), "archive.db"))
-	if err := archive.Set("", "session", sessionID, true, time.Now()); err != nil {
+	if err := archive.Set("", "project", projectID, true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	o.cfg.Archive = archive
@@ -283,14 +292,14 @@ func TestProjectMessagePinsTheListedInstance(t *testing.T) {
 	}
 }
 
-// A project archived while its receiver's daemon still runs: that receiver
-// is reported as not delivered and its session receives nothing.
+// A project archived while a receiver's daemon still runs: that receiver is
+// reported not delivered and its session receives nothing.
 func TestProjectMessageSkipsArchivedReceiverWithRunningDaemon(t *testing.T) {
 	t.Parallel()
 	kept, archived := startProjectReceiver(t), startProjectReceiver(t)
 	callerDir := t.TempDir()
 	o := newProjectHub(t, callerDir, map[string]string{callerDir: projectRepository, kept.dir(): projectRepository, archived.dir(): projectRepository}, kept, archived)
-	archiveSession(t, o, archived.id())
+	archiveReceiversProject(t, o, "project-archived-0000000000", archived)
 
 	receipt := projectReceipt(t, o, "m1", "Anyone else on this?")
 
@@ -299,6 +308,8 @@ func TestProjectMessageSkipsArchivedReceiverWithRunningDaemon(t *testing.T) {
 	}
 	if got := sortedReceiptRefs(receipt.NotDelivered, func(n appwire.SessionProjectNotDelivered) string { return n.Ref }); !slices.Equal(got, []string{archived.ref()}) {
 		t.Errorf("not delivered %v, want the archived %s", got, archived.ref())
+	} else if receipt.NotDelivered[0].Reason == "" {
+		t.Error("the archived receiver's refusal carries no reason")
 	}
 	if len(receipt.Unknown) != 0 || receipt.Counts != (appwire.SessionProjectCounts{Delivered: 1, NotDelivered: 1}) {
 		t.Errorf("receipt = %+v, want one delivery, one refusal and nothing unknown", receipt)
@@ -503,6 +514,59 @@ func TestProjectMessageFromDirectoryWithoutRepositoryEndsAtLocalRoster(t *testin
 	}
 	if asked.Load() != 0 {
 		t.Errorf("the peer hub was asked %d times, want a directory scope to end at the local roster", asked.Load())
+	}
+}
+
+// Two configured names that reach one hub list that hub's receiver once and
+// deliver once.
+func TestProjectMessageTwoNamesForOneHubDeliverOnce(t *testing.T) {
+	t.Parallel()
+	onHost := startProjectReceiver(t)
+	host := newProjectHub(t, t.TempDir(), map[string]string{onHost.dir(): projectRepository}, onHost)
+	callerDir := t.TempDir()
+	controller := newProjectHub(t, callerDir, map[string]string{callerDir: projectRepository})
+	upstream := hostPeerServer(t, host, "alpha-id")
+	dialController(t, controller, "controller-id", "alpha", "", upstream)
+	dialController(t, controller, "controller-id", "beta", "", upstream)
+
+	receipt := projectReceipt(t, controller, "m1", "The build is red on main.")
+
+	refs := sortedReceiptRefs(receipt.Delivered, func(d appwire.SessionProjectDelivered) string { return d.Ref })
+	if len(refs) != 1 || !strings.HasSuffix(refs[0], ":"+onHost.id()) {
+		t.Fatalf("delivered %v, want the host session %s once", refs, onHost.id())
+	}
+	if len(receipt.Unreachable)+len(receipt.NotDelivered)+len(receipt.Unknown) != 0 || receipt.Counts != (appwire.SessionProjectCounts{Delivered: 1}) {
+		t.Errorf("receipt = %+v, want one delivery and nothing else", receipt)
+	}
+	if len(onHost.received) != 1 {
+		t.Errorf("the host session received %d messages, want one", len(onHost.received))
+	}
+}
+
+// A send refused outright, because no other session of its project runs,
+// leaves the sender's rate window: a session alone can keep trying and is
+// never rate limited, while an accepted send counts once, also when a host
+// could not be reached.
+func TestProjectMessageRefusedSendLeavesTheSendersWindow(t *testing.T) {
+	t.Parallel()
+	callerDir := t.TempDir()
+	alone := newProjectHub(t, callerDir, map[string]string{callerDir: projectRepository})
+	const attempts = maxSessionMessagesPerWindow + 5
+	for i := range attempts {
+		_, err := sendProject(t, alone, fmt.Sprintf("m%d", i), "Anyone?")
+		if outcome := messageOutcome(err); err == nil || outcome != appwire.MutationOutcomeNotAccepted {
+			t.Fatalf("send %d: err = %v (outcome %q), want the empty send refused", i, err, outcome)
+		}
+	}
+	if n := len(alone.messageRates.sent["local:caller"]); n != 0 {
+		t.Errorf("after %d refused sends the caller's window holds %d messages, want none", attempts, n)
+	}
+
+	unanswered := newProjectHub(t, callerDir, map[string]string{callerDir: projectRepository})
+	addRemoteHost(unanswered, "alpha", nil)
+	projectReceipt(t, unanswered, "m1", "Anyone?")
+	if n := len(unanswered.messageRates.sent["local:caller"]); n != 1 {
+		t.Errorf("an accepted send left %d messages in the caller's window, want one", n)
 	}
 }
 

@@ -26,22 +26,32 @@ const (
 // that repository's sessions on this hub and on every connected hub. With no
 // repository the project is the caller's directory on this hub alone, and no
 // other hub is asked. The send is charged once, here, before any receiver is
-// listed, and no delivery resumes a session.
+// listed, and a send refused outright leaves the sender's window; no delivery
+// resumes a session.
 func (o *sessionOperations) messageProject(ctx context.Context, caller appwire.ManagerView, m appwire.SessionMessageRequest) (appwire.SessionMessageResponse, error) {
 	var none appwire.SessionMessageResponse
 	if err := o.validateSessionMessageContent(m); err != nil {
 		return none, err
 	}
-	if _, err := o.admitSenderMessageRate(caller.Ref, m.ClientMutationID); err != nil {
+	fresh, err := o.admitSenderMessageRate(caller.Ref, m.ClientMutationID)
+	if err != nil {
+		return none, err
+	}
+	// A refusal after the charge reached no receiver, so it does not use the
+	// sender's window; an accepted send keeps its charge.
+	refused := func(err error) (appwire.SessionMessageResponse, error) {
+		if fresh {
+			o.messageRates.release(caller.Ref, m.ClientMutationID)
+		}
 		return none, err
 	}
 	_, repositories, err := o.ownProjects(ctx)
 	if err != nil {
-		return none, err
+		return refused(err)
 	}
 	scope := o.callerScope(caller.Ref, repositories)
 	if scope == nil {
-		return none, appwire.InvalidRequest("a session with neither a directory nor a repository has no project to message").NotAccepted(m.ClientMutationID)
+		return refused(appwire.InvalidRequest("a session with neither a directory nor a repository has no project to message").NotAccepted(m.ClientMutationID))
 	}
 	s := &projectSend{o: o, ctx: ctx, scope: *scope, message: m, sender: o.messageSender(caller)}
 	// Each hub is asked and delivered to on its own, so one hub's deliveries
@@ -53,7 +63,11 @@ func (o *sessionOperations) messageProject(ctx context.Context, caller appwire.M
 	}
 	s.local(repositories)
 	waiting.Wait()
-	return s.receipt(m.ClientMutationID)
+	response, err := s.receipt(m.ClientMutationID)
+	if err != nil {
+		return refused(err)
+	}
+	return response, nil
 }
 
 // projectSend is one project message on its way to the receivers in scope.
