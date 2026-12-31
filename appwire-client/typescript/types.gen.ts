@@ -4212,7 +4212,6 @@ export interface ProjectRosterParams {
 
 export interface ProjectRosterProject {
   key: string;
-  source?: string;
   workingDir?: string;
   repository: string;
 }

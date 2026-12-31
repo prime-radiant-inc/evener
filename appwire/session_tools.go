@@ -340,12 +340,10 @@ type ProjectRosterParams struct {
 	Cursor string `json:"cursor,omitempty"`
 }
 
-// ProjectRosterProject is one project of the answering hub, a member of its
-// repository index: the source names which of that hub's sources owns the
-// project, empty for its own sessions.
+// ProjectRosterProject is one project of the answering hub's own sessions,
+// with its working directory and repository.
 type ProjectRosterProject struct {
 	Key        string `json:"key"`
-	Source     string `json:"source,omitempty"`
 	WorkingDir string `json:"workingDir,omitempty"`
 	Repository string `json:"repository"`
 }

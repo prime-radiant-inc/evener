@@ -1781,25 +1781,21 @@ public struct ProjectRosterParams: Codable, Hashable, Sendable {
 
 public struct ProjectRosterProject: Codable, Hashable, Sendable {
     public var key: String
-    public var source: String
     public var workingDir: String
     public var repository: String
 
     public init(
         key: String = "",
-        source: String = "",
         workingDir: String = "",
         repository: String = ""
     ) {
         self.key = key
-        self.source = source
         self.workingDir = workingDir
         self.repository = repository
     }
 
     private enum CodingKeys: String, CodingKey {
         case key
-        case source
         case workingDir
         case repository
     }
@@ -1811,7 +1807,6 @@ public struct ProjectRosterProject: Codable, Hashable, Sendable {
         }
         let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
         self.key = try container.decodeIfPresent(String.self, forKey: .key) ?? ""
-        self.source = try container.decodeIfPresent(String.self, forKey: .source) ?? ""
         self.workingDir = try container.decodeIfPresent(String.self, forKey: .workingDir) ?? ""
         self.repository = try container.decodeIfPresent(String.self, forKey: .repository) ?? ""
     }
@@ -1819,9 +1814,6 @@ public struct ProjectRosterProject: Codable, Hashable, Sendable {
     public func encode(to encoder: any Encoder) throws {
         var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.key, forKey: .key)
-        if !self.source.isEmpty {
-            try container.encode(self.source, forKey: .source)
-        }
         if !self.workingDir.isEmpty {
             try container.encode(self.workingDir, forKey: .workingDir)
         }

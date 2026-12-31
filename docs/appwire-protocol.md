@@ -4215,7 +4215,6 @@ Underlying Go kind: `string` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `key` | string |  |  |
-| `source` | string | yes |  |
 | `workingDir` | string | yes |  |
 | `repository` | string |  |  |
 

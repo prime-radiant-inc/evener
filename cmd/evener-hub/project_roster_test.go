@@ -83,7 +83,7 @@ func TestProjectRosterReportsProjectsAndRunningSessions(t *testing.T) {
 	sharedKey, aloneKey := resolvedProject(t, shared).ID, resolvedProject(t, alone).ID
 	projects := map[string]appwire.ProjectRosterProject{}
 	for _, project := range roster.Projects {
-		if project.WorkingDir == "" || project.Source != "" {
+		if project.WorkingDir == "" {
 			t.Errorf("project row = %+v, want this hub's own row with its directory", project)
 		}
 		projects[project.Key] = project
