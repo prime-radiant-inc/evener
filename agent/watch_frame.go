@@ -1,9 +1,7 @@
 package agent
 
 import (
-	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
-	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -50,14 +48,6 @@ func (jm *jobManager) watchNotificationWithDelivery(cfg *watchConfig, jobID, rea
 		n.ReceiverHoldWake = cfg.receiverHoldWake
 	}
 	return n
-}
-
-// Only watches with a send target need a delivery frame.
-func (jm *jobManager) buildWatchFrame(cfg *watchConfig, jobID string, trigger string, deliveryID string, ev events.SessionEvent, p *provenance.Causal, observation *watch.HubObservation) string {
-	if cfg == nil || cfg.send == nil {
-		return ""
-	}
-	return watch.Frame(cfg.watchID, cfg.note, jobID, trigger, deliveryID, ev, p, observation)
 }
 
 func (jm *jobManager) enqueueWatchNotifications(notifications []delivery.JobNotification) {

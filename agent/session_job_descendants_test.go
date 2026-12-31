@@ -354,6 +354,32 @@ func TestOwnerJobManagerForRoutesOnlyToTheLiveOwningChild(t *testing.T) {
 			t.Fatalf("%s: ownerJobManagerFor = (%p, %v), want owner %p and record %v", tc.jobID, owner, rec != nil, tc.wantOwner, tc.wantRec)
 		}
 	}
+
+	if err := root.jobManager.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if owner, rec := root.ownerJobManagerFor("job_" + live.ID()); owner != nil || rec != nil {
+		t.Fatalf("closed caller store: ownerJobManagerFor = (%p, %v), want nil nil", owner, rec != nil)
+	}
+}
+
+func TestStopDelegateSubtreeReachesThroughIdleChild(t *testing.T) {
+	t.Parallel()
+	root, child, grandchild := newSession(t), newSession(t), newSession(t)
+	adoptDescendant(root, child)
+	adoptDescendant(child, grandchild)
+	jobID, release := startControlledBackgroundShell(t, grandchild, "printf running")
+	stopped, receipts, err := root.stopDelegateSubtreeWithReceipts(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stopped) != 1 || stopped[0].JobID != jobID || stopped[0].Status != jobstore.StatusCancelled || len(receipts) != 1 {
+		t.Fatalf("stopped = %+v receipts = %d, want the grandchild job %s", stopped, len(receipts), jobID)
+	}
+	release()
+	if err := receipts[0].wait(); err != nil {
+		t.Fatalf("waiting for the grandchild stop: %v", err)
+	}
 }
 
 // A job a direct child owns, that the caller's own journal does not hold, is

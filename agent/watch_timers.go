@@ -192,7 +192,13 @@ func (jm *jobManager) endTimerHoldLocked(cfg *watchConfig) {
 // timer the session armed for itself. A resting session's timer fires only
 // while its runtime is resident.
 func (s *Session) holdsRuntimeForOwnTimer() bool {
-	return s.jobManager != nil && s.jobManager.timerHolds.Load() > 0
+	return s.jobManager != nil && s.jobManager.holdsRuntimeForTimer()
+}
+
+// holdsRuntimeForTimer reports whether this manager holds its runtime for an
+// armed timer or a notice from one still in flight.
+func (jm *jobManager) holdsRuntimeForTimer() bool {
+	return jm.timerHolds.Load() > 0
 }
 
 // endOwnTimers ends every timer this session armed for itself. A Stop of a
@@ -205,7 +211,20 @@ func (s *Session) endOwnTimers() {
 		return
 	}
 	jm := s.jobManager
+	if !jm.endOwnTimerWatches() {
+		return
+	}
+	jm.publishWatchActivity()
+	if err := jm.recordOwedTimerEnds(); err != nil {
+		s.emit(warningDataFromError("record the end of a stopped delegate's timer", err))
+	}
+}
+
+// endOwnTimerWatches detaches every timer this session armed for itself and
+// queues its end record as owed. It reports whether any timer ended in memory.
+func (jm *jobManager) endOwnTimerWatches() bool {
 	jm.mu.Lock()
+	defer jm.mu.Unlock()
 	ended := false
 	for key, cfg := range jm.watches {
 		if !cfg.timer {
@@ -216,14 +235,7 @@ func (s *Session) endOwnTimers() {
 		jm.owedTimerEnds = append(jm.owedTimerEnds, target)
 		ended = true
 	}
-	jm.mu.Unlock()
-	if !ended {
-		return
-	}
-	jm.publishWatchActivity()
-	if err := jm.recordOwedTimerEnds(); err != nil {
-		s.emit(warningDataFromError("record the end of a stopped delegate's timer", err))
-	}
+	return ended
 }
 
 // recordOwedTimerEnds writes the end records of timers that already ended in

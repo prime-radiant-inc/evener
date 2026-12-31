@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/skillstate"
@@ -3759,6 +3760,6 @@ func (a *subagent) resultSnapshotLocked() subagentResult {
 		Output:        output,
 		Success:       a.status == SubagentCompleted,
 		TurnsUsed:     a.turnsUsed,
-		TranscriptRef: encodeRef("", a.sess.ID()),
+		TranscriptRef: bucketref.RefFor("", a.sess.ID()),
 	}
 }

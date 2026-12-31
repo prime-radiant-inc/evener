@@ -17,6 +17,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
@@ -1568,7 +1569,7 @@ func TestDelegateResourceCreate_RegisteredToolReturnsOnlyDelegateIdentity(t *tes
 	if err := identifier.ValidateSessionID(childSessionID); err != nil {
 		t.Fatalf("registered child_session_id = %q: %v", childSessionID, err)
 	}
-	if transcriptRef, _ := result["transcript_ref"].(string); transcriptRef != encodeRef("", childSessionID) {
+	if transcriptRef, _ := result["transcript_ref"].(string); transcriptRef != bucketref.RefFor("", childSessionID) {
 		t.Fatalf("registered transcript_ref = %q, want child transcript reference", transcriptRef)
 	}
 	if got := result["type"]; got != "delegate" {

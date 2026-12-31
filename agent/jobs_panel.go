@@ -71,7 +71,7 @@ func (s *Session) JobOutputPage(jobID string, beforeBytes *int64, maxBytes int64
 		// manager sets OutputBytes at settlement), but the page this rider rides
 		// just measured the log, so the projection states that count — a card
 		// showing "N bytes" agrees with its own page.
-		job := projectActivityJob(jobRecordForProjection(rec), appwire.Ref{SourceID: "local", ThreadID: rec.OwnerSessionID}.String())
+		job := jobview.ActivityJob(jobRecordForProjection(rec), appwire.Ref{SourceID: "local", ThreadID: rec.OwnerSessionID}.String())
 		if !rec.Status.IsTerminal() {
 			job.OutputBytes = wirePage.TotalBytes
 		}
@@ -827,7 +827,7 @@ func LoadSessionJobOutputPage(stateDir, sessionID, jobID string, beforeBytes *in
 	// that landed stay readable, and a fragment of a record is not a basis for
 	// asserting the job is running.
 	if err == nil && found && !statusUnreadable(read) {
-		job := projectActivityJob(jobRecordForProjection(read.record), appwire.Ref{SourceID: "local", ThreadID: sessionID}.String())
+		job := jobview.ActivityJob(jobRecordForProjection(read.record), appwire.Ref{SourceID: "local", ThreadID: sessionID}.String())
 		job.OwnerSessionID = retainedJobOwnerSession(jobID, read)
 		wirePage.Job = &job
 	}
@@ -850,7 +850,7 @@ func (s *Session) JobGet(jobID string) (JobActivityJob, bool, error) {
 		return JobActivityJob{}, false, nil
 	}
 	ownerRef := appwire.Ref{SourceID: "local", ThreadID: rec.OwnerSessionID}.String()
-	return projectActivityJob(rec, ownerRef), true, nil
+	return jobview.ActivityJob(rec, ownerRef), true, nil
 }
 
 // LoadSessionJobGet reads one local session's durable job history and projects
@@ -888,7 +888,7 @@ func LoadSessionJobGet(stateDir, sessionID, jobID string, fence OwnerDeletionFen
 		return JobActivityJob{}, false, jobReadError(jobID, ErrJobStatusUnresolved)
 	}
 	ownerRef := appwire.Ref{SourceID: "local", ThreadID: sessionID}.String()
-	job := projectActivityJob(jobRecordForProjection(read.record), ownerRef)
+	job := jobview.ActivityJob(jobRecordForProjection(read.record), ownerRef)
 	// The fold states no owner for a finish-only journal and a contradictory one
 	// for a fallback start; the validated identifier states the truth.
 	job.OwnerSessionID = retainedJobOwnerSession(jobID, read)

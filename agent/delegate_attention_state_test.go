@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -156,8 +157,8 @@ func TestReconcileEvidenceDecodesAnUnchangedChildTranscriptOnce(t *testing.T) {
 	collect := func() map[string][]string {
 		t.Helper()
 		evidence, err := collectDelegateReconcileEvidence(stateDir, delegateReconcileRequirements{attentionTranscripts: map[string]string{
-			"dlg_child":   encodeRef("", childID),
-			"dlg_missing": encodeRef("", "child-missing"),
+			"dlg_child":   bucketref.RefFor("", childID),
+			"dlg_missing": bucketref.RefFor("", "child-missing"),
 		}})
 		if err != nil {
 			t.Fatal(err)

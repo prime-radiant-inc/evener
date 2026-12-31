@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
@@ -27,7 +28,7 @@ func delegateCreatedBySession(delegateID, parentID, ownerSessionID, visibleSessi
 		DelegateID: delegateID,
 		Created: &delegatestore.DelegateCreated{Descriptor: delegatestore.Descriptor{
 			ChildSessionID:   childSessionID,
-			TranscriptRef:    encodeRef("", childSessionID),
+			TranscriptRef:    bucketref.RefFor("", childSessionID),
 			ParentDelegateID: parentID,
 			OwnerSessionID:   ownerSessionID,
 			VisibleSessionID: visibleSessionID,

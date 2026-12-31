@@ -483,7 +483,7 @@ Fork and subagent are **distinct relations** sharing lineage fields, kept explic
   `kind` discriminator; results are scoped to the parent's project and gated on a
   readable transcript. A missing parent reference is a diagnostic, not a crash.
 - **Parents reference children, not inline their bodies** — delegate results carry a
-  `transcript_ref` (`encodeRef`), and child transcripts are read explicitly and bounded
+  `transcript_ref` (`bucketref.RefFor`), and child transcripts are read explicitly and bounded
   via the transcript tools.
 
 Not built (proposed/assessed, not committed): the session-**tree** API (`ListSessionTree`

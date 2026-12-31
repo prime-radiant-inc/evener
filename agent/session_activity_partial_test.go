@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
 )
@@ -22,7 +23,7 @@ func TestSessionActivityUnavailableBranchPreservesHealthyResources(t *testing.T)
 			var intact []byte
 			for _, delegateID := range []string{"dlg_healthy", "dlg_unavailable"} {
 				ownerID, store := newSessionActivityChildJournal(t, s, delegateID, at)
-				ownerRefs = append(ownerRefs, encodeRef("", ownerID))
+				ownerRefs = append(ownerRefs, bucketref.RefFor("", ownerID))
 				event := jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "job_equal", Type: jobstore.JobShell, Background: true, OwnerSessionID: ownerID, TS: at, StartedAt: &at}
 				if resource == "watches" {
 					event = jobstore.Event{Kind: jobstore.EventWatchRegistered, WatchID: "watch_equal", TS: at, Watch: &jobstore.WatchEvent{
@@ -65,7 +66,7 @@ func TestSessionActivityUnavailableBranchPreservesHealthyResources(t *testing.T)
 				}
 				return owners, page.Page, err
 			}
-			params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree, Limit: 1}
+			params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID()), Scope: appwire.SessionActivityScopeSubtree, Limit: 1}
 			seen := make(map[string]bool)
 			var last appwire.SessionActivityPage
 			for range 4 {
@@ -138,7 +139,7 @@ func TestSessionActivityFailedScansShareInputBudget(t *testing.T) {
 			}
 		}
 	}
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID()), Scope: appwire.SessionActivityScopeSubtree}
 	for call := range 3 {
 		page, err := s.ListActivityJobs(t.Context(), params)
 		if err != nil {
@@ -174,7 +175,7 @@ func TestSessionActivityUnavailableBranchInvalidatesWarmCounts(t *testing.T) {
 					badPath = filepath.Join(jobsDir(s.stateDir, owner), "jobs.jsonl")
 				}
 			}
-			params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree}
+			params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID()), Scope: appwire.SessionActivityScopeSubtree}
 			warm, err := s.ListActivityJobs(t.Context(), params)
 			if err != nil || len(warm.Jobs) != 2 || !warm.Page.Complete {
 				t.Fatalf("warm fixture: %+v error=%v", warm, err)

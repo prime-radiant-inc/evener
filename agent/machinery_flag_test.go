@@ -1,10 +1,12 @@
 package agent
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -76,7 +78,7 @@ func TestSteeringMessageToLLMFlagsNotificationText(t *testing.T) {
 // textFromParts, which joins separate text parts with an extra newline.
 func TestSkillDeliveryMessageKeepsNoteAndBodyInOneFlaggedPart(t *testing.T) {
 	t.Parallel()
-	note := systemNotificationf("Skill %q changed on disk since its earlier activation; the complete current instructions follow.", "brioche")
+	note := sysmsg.Notification(fmt.Sprintf("Skill %q changed on disk since its earlier activation; the complete current instructions follow.", "brioche"))
 	body := "# Brioche skill\nButter the pan."
 	msg := skillDeliveryMessage(note, body)
 	if len(msg.Content) != 1 {

@@ -24,24 +24,12 @@ func (jm *jobManager) snapshotWatchSendFrame(d watchSendDelivery) watchSendDeliv
 	if d.send == nil {
 		return d
 	}
-	watchID := ""
-	generation := ""
-	note := ""
+	var watchID, note string
 	if d.cfg != nil {
-		watchID = d.cfg.watchID
-		generation = d.cfg.generation
-		note = d.cfg.note
+		watchID, note = d.cfg.watchID, d.cfg.note
 	}
-	d.frame = jm.buildWatchFrame(&watchConfig{
-		watchID:    watchID,
-		generation: generation,
-		note:       note,
-		send:       d.send,
-	}, d.watchedIdentity, d.trigger, d.deliveryID, events.SessionEvent{
-		Kind:      d.eventKind,
-		SessionID: jm.sessionID,
-		Data:      d.eventData,
-	}, d.triggerProvenance, d.hubObservation)
+	ev := events.SessionEvent{Kind: d.eventKind, SessionID: jm.sessionID, Data: d.eventData}
+	d.frame = watch.Frame(watchID, note, d.watchedIdentity, d.trigger, d.deliveryID, ev, d.triggerProvenance, d.hubObservation)
 	d.frame += d.rosterPayload
 	if notice := selfInfluenceNotice(d.selfInfluence, d.gradientDepth, d.truncated); notice != "" {
 		d.frame = notice + "\n" + d.frame
@@ -107,7 +95,7 @@ func (jm *jobManager) recordWatchSend(d watchSendDelivery, terminalEvents ...[]j
 		notificationJobID = jobID
 		_ = delegateID
 	}
-	state = jm.watchSendState(d, target)
+	state = d.pendingState(target)
 	state.NotificationJobID = notificationJobID
 	// Coalescing (planWatchSendPending) unions the superseded pending's
 	// provenance into the survivor and recomputes the self-influence depth on
@@ -201,10 +189,9 @@ func (jm *jobManager) recordWatchSends(deliveries []watchSendDelivery) (tokens [
 	return tokens, recorded, err
 }
 
-func (jm *jobManager) watchSendState(d watchSendDelivery, resolvedSendTo string) jobstore.WatchSendState {
-	deliveryID := d.deliveryID
-	if deliveryID == "" {
-		deliveryID = jobstore.NewWatchSendDeliveryID()
+func (d watchSendDelivery) pendingState(resolvedSendTo string) jobstore.WatchSendState {
+	if d.deliveryID == "" {
+		d.deliveryID = jobstore.NewWatchSendDeliveryID()
 	}
 	return jobstore.WatchSendState{
 		Key: jobstore.WatchSendKey{
@@ -215,11 +202,11 @@ func (jm *jobManager) watchSendState(d watchSendDelivery, resolvedSendTo string)
 			ResolvedSendTo:          resolvedSendTo,
 			WatchGeneration:         d.generation,
 		},
-		DeliveryID:               deliveryID,
+		DeliveryID:               d.deliveryID,
 		UpdateSeq:                d.updateSeq,
-		Frame:                    d.frame,
 		TriggerIdentity:          d.watchedIdentity,
 		TriggerReason:            d.trigger,
+		Frame:                    d.frame,
 		Provenance:               provenance.Clone(d.provenance),
 		ReceiverSessionID:        d.cfg.receiverSessionID,
 		ReceiverDelegateID:       d.cfg.receiverDelegateID,

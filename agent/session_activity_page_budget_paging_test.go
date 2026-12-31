@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/activitybound"
 	"primeradiant.com/evener/agent/internal/activityquery"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
@@ -23,7 +24,7 @@ func TestSessionActivityPageBudgetEscapedRowsRemainReachable(t *testing.T) {
 		t.Run(resource, func(t *testing.T) {
 			stateDir := t.TempDir()
 			root := "escapedbudget"
-			ref := encodeRef("", root)
+			ref := bucketref.RefFor("", root)
 			savePastActivityMeta(t, stateDir, root, "Root")
 			prose := strings.Repeat("<>&界\"\\\n", 600)
 			prefix := ""
@@ -168,7 +169,7 @@ func TestSessionActivityIntentDenseDelegateJournalPagesUnderTheColdBudget(t *tes
 	t.Parallel()
 	stateDir := t.TempDir()
 	root := "intentsdense"
-	ref := encodeRef("", root)
+	ref := bucketref.RefFor("", root)
 	savePastActivityMeta(t, stateDir, root, "Root")
 	const total = 5
 	const calls = 2_000
@@ -290,7 +291,7 @@ func TestSessionActivityReportCaptureBudgetPreservesPageContinuation(t *testing.
 			t.Fatal(err)
 		}
 	}
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID()), Limit: count}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID()), Limit: count}
 	read, err := s.activityRead(t.Context(), appwire.SessionActivityReadParams{Ref: params.Ref})
 	if err != nil {
 		t.Fatal(err)
@@ -363,7 +364,7 @@ func TestSessionActivityReportPreviewPreservesPageMembership(t *testing.T) {
 		descriptor := stableToolDescriptor(s, id, "")
 		seedStableReadonlyFinish(t, s, id, descriptor, at, delegateFinish{outcome: delegatestore.OutcomeCompleted, disposition: delegatestore.DispositionReported, endedAt: at.Add(time.Second), packet: &packet}, true)
 	}
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID()), Limit: 200}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID()), Limit: 200}
 	seen := make(map[string]bool)
 	complete := false
 	for pageNumber := range 10 {

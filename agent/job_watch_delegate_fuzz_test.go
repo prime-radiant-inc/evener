@@ -537,7 +537,7 @@ func watchdel_driveRecordPending(t *testing.T, r *watchdel_reader, jm *jobManage
 	}
 	n := r.intn(40) + 1
 	for i := 0; i < n; i++ {
-		st := jm.watchSendState(d, cfg.send.To)
+		st := d.pendingState(cfg.send.To)
 		st.Key.ResolvedWatchedIdentity = fmt.Sprintf("job_%d", r.intn(48))
 		st.UpdateSeq = uint64(r.intn(2000))
 		if r.boolean() {

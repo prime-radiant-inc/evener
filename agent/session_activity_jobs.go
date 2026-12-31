@@ -10,7 +10,9 @@ import (
 	"primeradiant.com/evener/agent/activitybound"
 
 	"primeradiant.com/evener/agent/internal/activityquery"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -226,7 +228,7 @@ func (read *sessionActivityRead) refreshWarmSources(ctx context.Context, owners 
 		// this source is actually unavailable. The cursor stays at the last
 		// attempted owner so the next pass starts with the unvisited source.
 		candidate := *pageBudget
-		issue := appwire.SessionActivityIssue{Ref: encodeRef("", owner), Code: "unavailable"}
+		issue := appwire.SessionActivityIssue{Ref: bucketref.RefFor("", owner), Code: "unavailable"}
 		if !candidate.Fits(issue, nil) {
 			if pageBudget.Empty() {
 				return false, nil, appwire.Unavailable("session activity summary context and issue exceed response budget")
@@ -290,20 +292,14 @@ func (read *sessionActivityRead) jobsPage(ctx context.Context, params appwire.Se
 			token.After = key
 			continue
 		}
-		// OwnerRef names the journal that answers for the row, which for a
-		// forwarded copy is its holder; OwnerSessionID names who ran the job.
-		row := projectActivityJob(record, encodeRef("", owner))
+		ownerRef := bucketref.RefFor("", owner)
+		var row appwire.JobActivityJob
+		var live bool
 		if runtime := read.runtime(owner); runtime != nil && runtime.jobManager != nil {
-			jm := runtime.jobManager
-			jm.mu.Lock()
-			if running := jm.running[key.ID]; running != nil && running.durableStarted {
-				row = projectActivityJob(running.rec, encodeRef("", owner))
-				if running.output != nil {
-					row.OutputBytes = running.output.Len()
-					row.HasOutput = row.OutputBytes > 0 || row.HasOutput
-				}
-			}
-			jm.mu.Unlock()
+			row, live = runtime.jobManager.observeRunningJob(key.ID, ownerRef)
+		}
+		if !live {
+			row = jobview.ActivityJob(record, ownerRef)
 		}
 		row.OwnerSessionID = cmp.Or(row.OwnerSessionID, owner)
 		row.Description = activitybound.Truncate(row.Description, activityMaxDelegateProseRunes)

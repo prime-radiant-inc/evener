@@ -12,13 +12,7 @@ func (s *Session) flushLiveJobOutput(jobID string) error {
 	if holder == nil || holder.jobManager == nil {
 		return nil
 	}
-	holder.jobManager.mu.Lock()
-	run := holder.jobManager.running[jobID]
-	holder.jobManager.mu.Unlock()
-	if run == nil || run.output == nil {
-		return nil
-	}
-	return run.output.Flush()
+	return holder.jobManager.flushLiveJobOutput(jobID)
 }
 
 // jobOwnerSession finds the live session a job ID's encoded owner names, when

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
@@ -28,7 +29,7 @@ func TestSessionActivitySubtreeJobsPreserveEqualKeysAcrossOwners(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		owner := encodeRef("", ownerID)
+		owner := bucketref.RefFor("", ownerID)
 		owners[owner] = true
 		direct, err := s.ListActivityJobs(t.Context(), appwire.SessionActivityListParams{Ref: owner})
 		if err != nil || len(direct.Jobs) != 1 || direct.Jobs[0].OwnerRef != owner || direct.Jobs[0].JobID != "job_equal" {
@@ -39,7 +40,7 @@ func TestSessionActivitySubtreeJobsPreserveEqualKeysAcrossOwners(t *testing.T) {
 			t.Fatalf("direct counts include excluded jobs or siblings: counts=%+v error=%v", summary.Jobs, err)
 		}
 	}
-	ref := encodeRef("", s.ID())
+	ref := bucketref.RefFor("", s.ID())
 	direct, err := s.ListActivityJobs(t.Context(), appwire.SessionActivityListParams{Ref: ref})
 	if err != nil || len(direct.Jobs) != 0 || !direct.Page.Complete {
 		t.Fatalf("root direct scope includes child jobs: %+v error=%v", direct, err)
@@ -146,7 +147,7 @@ func TestSessionActivityForwardedJobsBelongToTheirOwner(t *testing.T) {
 
 			savePastActivityMetaWithTreeRevision(t, s.stateDir, child, "Child", s.ID(), 0)
 
-			rootRef, childRef := encodeRef("", s.ID()), encodeRef("", child)
+			rootRef, childRef := bucketref.RefFor("", s.ID()), bucketref.RefFor("", child)
 			own := map[forwardedJobRow]bool{
 				{"job_parent", s.ID(), rootRef}:    true,
 				{"job_ownerless", s.ID(), rootRef}: true,
@@ -238,20 +239,32 @@ func TestSessionActivityWatchesPreserveEqualKeysAcrossReceivers(t *testing.T) {
 	for i := range 2 {
 		ownerID, store := newSessionActivityChildJournal(t, s, fmt.Sprintf("dlg_watch_owner_%d", i), at)
 		if err := store.Append(jobstore.Event{Kind: jobstore.EventWatchRegistered, WatchID: "watch_equal", TS: at, Watch: &jobstore.WatchEvent{
-			Generation: "g", OwnerSessionID: ownerID, VisibleSessionID: ownerID, Target: "timer", ConfigHash: "hash",
-			Config: &jobstore.WatchConfigSnapshot{Target: "timer", ReceiverSessionID: ownerID},
+			Generation: "g", OwnerSessionID: ownerID, VisibleSessionID: ownerID, Target: "self", ConfigHash: "hash",
+			Config: &jobstore.WatchConfigSnapshot{
+				Target: "self", ReceiverSessionID: ownerID, Note: "event watch",
+				Events: []string{"assistant.tool"}, Every: 2,
+				EventFilter: &jobstore.WatchEventFilterSnapshot{ToolName: "shell", Status: "ok"},
+			},
 		}}); err != nil {
 			t.Fatal(err)
 		}
-		receivers[encodeRef("", ownerID)] = true
+		receivers[bucketref.RefFor("", ownerID)] = true
 	}
 	for receiver := range receivers {
 		direct, err := s.ListActivityWatches(t.Context(), appwire.SessionActivityListParams{Ref: receiver})
 		if err != nil || len(direct.Watches) != 1 || direct.Watches[0].ReceiverRef != receiver || direct.Watches[0].Watch.ID != "watch_equal" {
 			t.Errorf("selected receiver %s lost its own watch: rows=%+v error=%v", receiver, direct.Watches, err)
 		}
+		if err == nil && len(direct.Watches) == 1 {
+			watch := direct.Watches[0].Watch
+			if watch.Note != "event watch" || watch.WildcardEvents || len(watch.Events) != 1 || watch.Events[0] != "assistant.tool" ||
+				len(watch.Cadence) != 1 || watch.Cadence[0].Kind != "events" || watch.Cadence[0].Every != 2 ||
+				watch.Cadence[0].Filter != "tool_name=shell, status=ok" || watch.Active || watch.CreatedAt == "" {
+				t.Errorf("selected receiver %s lost retained watch condition: watch=%+v", receiver, watch)
+			}
+		}
 	}
-	ref := encodeRef("", s.ID())
+	ref := bucketref.RefFor("", s.ID())
 	for _, limit := range []int{1, 2} {
 		t.Run(fmt.Sprintf("limit_%d", limit), func(t *testing.T) {
 			params := appwire.SessionActivityListParams{Ref: ref, Scope: appwire.SessionActivityScopeSubtree, Limit: limit}
@@ -327,11 +340,14 @@ func TestSessionActivityWatchSourceRemainsPhysicalWithParentReceiver(t *testing.
 	sourceID, store := newSessionActivityChildJournal(t, s, "dlg_watch_source", at)
 	if err := store.Append(jobstore.Event{Kind: jobstore.EventWatchRegistered, WatchID: "watch_source", TS: at, Watch: &jobstore.WatchEvent{
 		Generation: "g", OwnerSessionID: sourceID, VisibleSessionID: s.ID(), Target: "job_equal", ConfigHash: "hash",
-		Config: &jobstore.WatchConfigSnapshot{Target: "job_equal", ReceiverSessionID: s.ID(), OutputMatch: "ready"},
+		Config: &jobstore.WatchConfigSnapshot{
+			Target: "job_equal", ReceiverSessionID: s.ID(), OutputMatch: "ready",
+			ProgressIntervalMS: 45000, Note: "deploy gate",
+		},
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID())}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID())}
 	live, err := s.ListActivityWatches(t.Context(), params)
 	if err != nil {
 		t.Fatal(err)
@@ -359,15 +375,22 @@ func TestSessionActivityWatchSourceRemainsPhysicalWithParentReceiver(t *testing.
 		if err := json.Unmarshal(fields["sourceRef"], &source); err != nil {
 			t.Fatalf("missing physical source reference: %v", err)
 		}
-		if source != encodeRef("", sourceID) || row.OwnerRef != params.Ref || row.ReceiverRef != params.Ref || row.Watch.Target != "job_equal" {
+		if source != bucketref.RefFor("", sourceID) || row.OwnerRef != params.Ref || row.ReceiverRef != params.Ref || row.Watch.Target != "job_equal" {
 			t.Fatalf("source/receiver authority lost: source=%s row=%+v", source, row)
+		}
+		watch := row.Watch
+		if watch.OutputMatch != "ready" || watch.Note != "deploy gate" || len(watch.Cadence) != 2 ||
+			watch.Cadence[0].Kind != "output" || watch.Cadence[1].Kind != "progress" ||
+			watch.Cadence[1].Seconds != 45 || watch.Cadence[1].DerivedNextFireAt != "" ||
+			watch.Active || watch.CreatedAt == "" {
+			t.Fatalf("retained condition lost: watch=%+v", watch)
 		}
 	}
 }
 
 func TestSessionActivityRoutedWatchPreservesPhysicalSource(t *testing.T) {
 	fixture := newStableWatchRuntimeFixture(t, nil)
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", fixture.root.ID())}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", fixture.root.ID())}
 	live, err := fixture.root.ListActivityWatches(t.Context(), params)
 	if err != nil {
 		t.Fatal(err)
@@ -376,7 +399,7 @@ func TestSessionActivityRoutedWatchPreservesPhysicalSource(t *testing.T) {
 		t.Fatalf("routed watch missing: %+v", live)
 	}
 	row := live.Watches[0]
-	if row.SourceRef != encodeRef("", fixture.source.ID()) || row.ReceiverRef != params.Ref || row.OwnerRef != params.Ref {
+	if row.SourceRef != bucketref.RefFor("", fixture.source.ID()) || row.ReceiverRef != params.Ref || row.OwnerRef != params.Ref {
 		t.Fatalf("routed watch authority lost: %+v", row)
 	}
 }

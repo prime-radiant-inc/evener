@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/skillstate"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -939,7 +940,7 @@ func (s *Session) steerCompactionTranscriptReminderForFold(publishedRevision int
 	if reader == transcriptReaderAbsent {
 		return
 	}
-	ref := encodeRef("", s.id)
+	ref := bucketref.RefFor("", s.id)
 	recipe := "<SYSTEM-REMINDER>If you need the exact transcript of this session before compaction, use the transcript tool instead of reading raw transcript files directly. Default read: read_transcript({\"transcript_ref\": \"" + ref + "\", \"format\": \"markdown\"}). For long sessions, first get a turn map with read_transcript({\"transcript_ref\": \"" + ref + "\", \"format\": \"outline\"}), then read a focused range with read_transcript({\"transcript_ref\": \"" + ref + "\", \"range\": \"A-B\"}).</SYSTEM-REMINDER>"
 	if reader == transcriptReaderNested {
 		recipe = "<SYSTEM-REMINDER>If you need the exact transcript of this session before compaction, use the transcript reader inside run_code instead of reading raw transcript files directly. Default read: tools.read_transcript({\"transcript_ref\": \"" + ref + "\", \"format\": \"markdown\"}). For long sessions, first get a turn map with tools.read_transcript({\"transcript_ref\": \"" + ref + "\", \"format\": \"outline\"}), then read a focused range with tools.read_transcript({\"transcript_ref\": \"" + ref + "\", \"range\": \"A-B\"}).</SYSTEM-REMINDER>"

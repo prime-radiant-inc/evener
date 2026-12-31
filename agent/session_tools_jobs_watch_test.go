@@ -1189,7 +1189,7 @@ func TestSession_TimerWatchIsLive_PublicSourceSelf(t *testing.T) {
 		t.Fatal("timer create returned empty watch_id")
 	}
 
-	if !s.timerWatchIsLive(created.WatchID) {
+	if !s.jobManager.timerWatchIsLive(created.WatchID) {
 		t.Fatalf("timerWatchIsLive(%q) = false, want true for timer created via public job_watch source=self", created.WatchID)
 	}
 
@@ -1207,6 +1207,25 @@ func TestSession_TimerWatchIsLive_PublicSourceSelf(t *testing.T) {
 	}
 	if len(survivors) != 1 {
 		t.Fatalf("filterDeliverableJobNotifications dropped live timer tick: %+v", survivors)
+	}
+
+	clearRes := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
+		ID:        "clear_timer",
+		Name:      "job_watch",
+		Arguments: json.RawMessage(fmt.Sprintf(`{"operation":"clear","watch_id":%q}`, created.WatchID)),
+	})
+	if clearRes.IsError {
+		t.Fatalf("job_watch clear timer: %s", clearRes.Output)
+	}
+	if s.jobManager.timerWatchIsLive(created.WatchID) {
+		t.Fatalf("timerWatchIsLive(%q) = true after public clear, want false", created.WatchID)
+	}
+	survivors, err, _ = s.filterDeliverableJobNotifications([]delivery.JobNotification{tick})
+	if err != nil {
+		t.Fatalf("filterDeliverableJobNotifications after clear: %v", err)
+	}
+	if len(survivors) != 0 {
+		t.Fatalf("filterDeliverableJobNotifications kept a tick from the cleared timer: %+v", survivors)
 	}
 }
 

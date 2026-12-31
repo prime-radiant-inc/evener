@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/activitybound"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/activityquery"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appprojector"
@@ -19,7 +20,7 @@ import (
 
 func captureActivityDelegate(t *testing.T, s *Session, id string, limit int) activityquery.DelegateCandidate {
 	t.Helper()
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSession, Limit: limit}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID()), Scope: appwire.SessionActivityScopeSession, Limit: limit}
 	read, err := s.activityRead(t.Context(), appwire.SessionActivityReadParams{Ref: params.Ref, Scope: params.Scope})
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +39,7 @@ func captureActivityDelegate(t *testing.T, s *Session, id string, limit int) act
 
 func liveAndRetainedDelegatePages(t *testing.T, s *Session) []appwire.SessionDelegatesResponse {
 	t.Helper()
-	params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID())}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID())}
 	live, err := s.ListActivityDelegates(t.Context(), params)
 	if err != nil {
 		t.Fatal(err)
@@ -214,7 +215,7 @@ func TestSessionActivityOpenGenerationOmitsPriorOutcome(t *testing.T) {
 			assertRows := func(stage string, generation uint64, phase delegatestore.Phase, want ending) {
 				t.Helper()
 				for _, scope := range []appwire.SessionActivityScope{appwire.SessionActivityScopeSession, appwire.SessionActivityScopeSubtree} {
-					params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID()), Scope: scope}
+					params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID()), Scope: scope}
 					live, err := s.ListActivityDelegates(t.Context(), params)
 					if err != nil {
 						t.Fatalf("%s scope=%s live: %v", stage, scope, err)
@@ -249,7 +250,7 @@ func TestSessionActivityOpenGenerationOmitsPriorOutcome(t *testing.T) {
 					}
 				}
 				data := delegateUpdatedDataFromStatus(delegateFrameStatusInfo(at, s.ID(), snapshot))
-				projector := appprojector.NewAppEventProjector(s.ID(), encodeRef("", s.ID()))
+				projector := appprojector.NewAppEventProjector(s.ID(), bucketref.RefFor("", s.ID()))
 				notifications := projector.Project(events.SessionEvent{Kind: events.EventDelegateUpdated, SessionID: s.ID(), Data: data})
 				if len(notifications) != 1 {
 					t.Fatalf("%s projected notifications=%+v, want one", stage, notifications)
@@ -266,7 +267,7 @@ func TestSessionActivityOpenGenerationOmitsPriorOutcome(t *testing.T) {
 				if got != want {
 					t.Fatalf("%s projected generation=%d ending=%+v, want %+v; frame=%+v", stage, generation, got, want, frame)
 				}
-				fresh, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSession})
+				fresh, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID()), Scope: appwire.SessionActivityScopeSession})
 				if err != nil || len(fresh.Delegates) != 1 {
 					t.Fatalf("%s fresh parity read rows=%d err=%v", stage, len(fresh.Delegates), err)
 				}
@@ -310,7 +311,7 @@ func TestSessionActivityReportPreviewMatchesProjectedFrame(t *testing.T) {
 	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Message: message}
 	seedStableReadonlyFinish(t, s, id, stableToolDescriptor(s, id, ""), at, delegateFinish{outcome: delegatestore.OutcomeCompleted, disposition: delegatestore.DispositionReported, endedAt: at.Add(time.Second), packet: &packet}, true)
 
-	page, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree})
+	page, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID()), Scope: appwire.SessionActivityScopeSubtree})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +338,7 @@ func TestSessionActivityReportPreviewMatchesProjectedFrame(t *testing.T) {
 	if data.PacketKind != string(delegatestore.PacketReported) || !data.Terminal {
 		t.Fatalf("fixture is not a settled reported packet: kind=%q terminal=%v", data.PacketKind, data.Terminal)
 	}
-	projector := appprojector.NewAppEventProjector(s.ID(), encodeRef("", s.ID()))
+	projector := appprojector.NewAppEventProjector(s.ID(), bucketref.RefFor("", s.ID()))
 	out := projector.Project(events.SessionEvent{Kind: events.EventDelegateUpdated, SessionID: s.ID(), Data: data})
 	if len(out) != 1 {
 		t.Fatalf("projector notifications = %+v, want 1", out)
@@ -366,7 +367,7 @@ func TestDelegateFrameCarriesReadRowChildRef(t *testing.T) {
 	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Message: json.RawMessage(`"fixed"`)}
 	seedStableReadonlyFinish(t, s, id, stableToolDescriptor(s, id, ""), at, delegateFinish{outcome: delegatestore.OutcomeCompleted, disposition: delegatestore.DispositionReported, endedAt: at.Add(time.Second), packet: &packet}, true)
 
-	page, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree})
+	page, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID()), Scope: appwire.SessionActivityScopeSubtree})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +375,7 @@ func TestDelegateFrameCarriesReadRowChildRef(t *testing.T) {
 		t.Fatalf("rows = %d, want 1", len(page.Delegates))
 	}
 	row := page.Delegates[0]
-	if row.ChildRef != encodeRef("", "child-"+id) {
+	if row.ChildRef != bucketref.RefFor("", "child-"+id) {
 		t.Fatalf("read row childRef = %q, want the descriptor child's ref", row.ChildRef)
 	}
 
@@ -386,8 +387,8 @@ func TestDelegateFrameCarriesReadRowChildRef(t *testing.T) {
 	}
 	status := delegateFrameStatusInfo(at, s.ID(), snapshotRow)
 	data := delegateUpdatedDataFromStatus(status)
-	if data.ChildRef != encodeRef("", data.ChildSessionID) {
-		t.Fatalf("frame child ref = %q, want encodeRef of child session %q", data.ChildRef, data.ChildSessionID)
+	if data.ChildRef != bucketref.RefFor("", data.ChildSessionID) {
+		t.Fatalf("frame child ref = %q, want local ref of child session %q", data.ChildRef, data.ChildSessionID)
 	}
 	if data.ChildRef != row.ChildRef {
 		t.Fatalf("frame child ref = %q, read row childRef = %q", data.ChildRef, row.ChildRef)
@@ -397,7 +398,7 @@ func TestDelegateFrameCarriesReadRowChildRef(t *testing.T) {
 	if roster := status.AppwireInfo(); roster.ChildRef != row.ChildRef {
 		t.Fatalf("roster child ref = %q, read row childRef = %q", roster.ChildRef, row.ChildRef)
 	}
-	projector := appprojector.NewAppEventProjector(s.ID(), encodeRef("", s.ID()))
+	projector := appprojector.NewAppEventProjector(s.ID(), bucketref.RefFor("", s.ID()))
 	out := projector.Project(events.SessionEvent{Kind: events.EventDelegateUpdated, SessionID: s.ID(), Data: data})
 	if len(out) != 1 {
 		t.Fatalf("projector notifications = %+v, want 1", out)
@@ -495,7 +496,7 @@ func TestSessionActivityDelegateNameSurvivesRetainedRead(t *testing.T) {
 			descriptor.Task = "Inspect the complete cache ownership and repair plan"
 			at := time.Unix(100, 0).UTC()
 			seedStableReadonlyFinish(t, s, "dlg_named", descriptor, at, delegateFinishFromRun(delegateTerminalRunInputs{descriptor: descriptor, result: "Report remains available", communicated: true, startedAt: at, endedAt: at.Add(time.Second)}), true)
-			params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID())}
+			params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID())}
 			live, err := s.ListActivityDelegates(t.Context(), params)
 			if err != nil {
 				t.Fatal(err)

@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appprojector"
@@ -82,7 +83,7 @@ func TestSubagentOutcomeWireFixtures(t *testing.T) {
 		seedStableReadonlyFinish(t, s, run.id, descriptor, started, delegateFinishFromRun(inputs), true)
 	}
 
-	delegates, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree})
+	delegates, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID()), Scope: appwire.SessionActivityScopeSubtree})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +132,7 @@ func TestSubagentOutcomeWireFixtures(t *testing.T) {
 	projectedNotification := func(row delegateSnapshot) (json.RawMessage, appwire.EvenerDelegateInfo) {
 		t.Helper()
 		data := delegateUpdatedDataFromStatus(delegateFrameStatusInfo(wireFixtureStart, s.ID(), row))
-		projector := appprojector.NewAppEventProjector(s.ID(), encodeRef("", s.ID()))
+		projector := appprojector.NewAppEventProjector(s.ID(), bucketref.RefFor("", s.ID()))
 		notifications := projector.Project(events.SessionEvent{Kind: events.EventDelegateUpdated, SessionID: s.ID(), Data: data})
 		if len(notifications) != 1 {
 			t.Fatalf("projected notifications = %+v, want one", notifications)
@@ -199,7 +200,7 @@ func TestSubagentOutcomeWireFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resumedOpen, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree})
+	resumedOpen, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID()), Scope: appwire.SessionActivityScopeSubtree})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +220,7 @@ func TestSubagentOutcomeWireFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resumed, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree})
+	resumed, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID()), Scope: appwire.SessionActivityScopeSubtree})
 	if err != nil {
 		t.Fatal(err)
 	}

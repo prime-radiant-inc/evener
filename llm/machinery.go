@@ -4,7 +4,7 @@ import "strings"
 
 // The faux-XML tags wrapping one-way machinery notifications to the model
 // (e.g. a stored-attachment path note). This package is the single source of
-// the spelling: the producer (agent's systemNotification helper) builds blocks
+// the spelling: the producer (sysmsg.Notification) builds blocks
 // from these constants, and the consumers — transcript's decode-time
 // inference for entries written before the Machinery flag existed — match the
 // same tags, so they cannot drift apart.

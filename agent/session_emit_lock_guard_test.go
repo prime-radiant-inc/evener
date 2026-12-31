@@ -309,31 +309,54 @@ func TestJobManagerEmitIsWiredToTheGuardedPath(t *testing.T) {
 			"the job tree wrapper has bypassed the jobManager.mu self-deadlock guard")
 	}
 
-	wirings := 0
+	ownerWirings := 0
+	assignWirings := 0
 	for _, file := range files {
 		ast.Inspect(file, func(n ast.Node) bool {
-			assign, ok := n.(*ast.AssignStmt)
-			if !ok {
-				return true
-			}
-			for i, lhs := range assign.Lhs {
-				sel, ok := lhs.(*ast.SelectorExpr)
-				if !ok || sel.Sel.Name != "emit" {
-					continue
+			switch node := n.(type) {
+			case *ast.CompositeLit:
+				ident, ok := node.Type.(*ast.Ident)
+				if !ok || ident.Name != "jobManagerBinding" {
+					return true
 				}
-				if recv, ok := sel.X.(*ast.Ident); !ok || recv.Name != "jm" {
-					continue
+				for _, elt := range node.Elts {
+					kv, ok := elt.(*ast.KeyValueExpr)
+					if !ok {
+						continue
+					}
+					key, ok := kv.Key.(*ast.Ident)
+					if !ok || key.Name != "emit" {
+						continue
+					}
+					ownerWirings++
+					if got := exprText(kv.Value); got != "s.emitWithProvenance" && got != "s.emitWithJobTreeRevision" {
+						t.Errorf("jobManagerBinding.emit is wired to %s, want s.emitWithProvenance or its guarded s.emitWithJobTreeRevision wrapper: "+
+							"a job emit that skips onSessionEvent skips the jobManager.mu self-deadlock guard", got)
+					}
 				}
-				wirings++
-				if got := exprText(assign.Rhs[i]); got != "s.emitWithProvenance" && got != "s.emitWithJobTreeRevision" {
-					t.Errorf("jm.emit is wired to %s, want s.emitWithProvenance or its guarded s.emitWithJobTreeRevision wrapper: "+
-						"a job emit that skips onSessionEvent skips the jobManager.mu self-deadlock guard", got)
+			case *ast.AssignStmt:
+				for i, lhs := range node.Lhs {
+					sel, ok := lhs.(*ast.SelectorExpr)
+					if !ok || sel.Sel.Name != "emit" {
+						continue
+					}
+					if recv, ok := sel.X.(*ast.Ident); !ok || recv.Name != "jm" {
+						continue
+					}
+					assignWirings++
+					if got := exprText(node.Rhs[i]); got != "binding.emit" {
+						t.Errorf("jm.emit is wired to %s, want binding.emit from the guarded jobManagerBinding: "+
+							"a job emit that skips onSessionEvent skips the jobManager.mu self-deadlock guard", got)
+					}
 				}
 			}
 			return true
 		})
 	}
-	if wirings == 0 {
+	if ownerWirings == 0 {
+		t.Fatal("found no jobManagerBinding.emit wiring in agent/*.go; this test has stopped checking anything")
+	}
+	if assignWirings == 0 {
 		t.Fatal("found no jm.emit assignment in agent/*.go; this test has stopped checking anything")
 	}
 }

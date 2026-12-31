@@ -2,6 +2,7 @@ package agent
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -450,5 +451,60 @@ func TestCovJobStopReceiptWait_Abandoned(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "without durable completion") {
 		t.Fatalf("error = %v, want durable completion error", err)
+	}
+}
+
+// stopRunningWithReceipts captures only durably-started runs, signals them
+// after releasing the manager lock, and runs the after-capture hook after the
+// signals and outside the lock.
+func TestManagerStopRunningWithReceiptsSignalsThenRunsAfterCaptureHook(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	var order []string
+	var signals, hooks int
+	var signalUnlocked, hookUnlocked bool
+	jm.running["job_durable"] = &runningJob{
+		rec:            &jobstore.JobRecord{JobID: "job_durable", Type: jobstore.JobShell, Status: jobstore.StatusRunning},
+		done:           make(chan struct{}),
+		durableStarted: true,
+		signal: func() {
+			signalUnlocked = jm.mu.TryLock()
+			if signalUnlocked {
+				jm.mu.Unlock()
+			}
+			signals++
+			order = append(order, "signal")
+		},
+	}
+	jm.running["job_not_durable"] = &runningJob{
+		rec:            &jobstore.JobRecord{JobID: "job_not_durable", Type: jobstore.JobShell, Status: jobstore.StatusRunning},
+		done:           make(chan struct{}),
+		durableStarted: false,
+		signal:         func() { t.Error("non-durable run was signalled") },
+	}
+	jm.stopReceiptsAfterCapture = func() {
+		hookUnlocked = jm.mu.TryLock()
+		if hookUnlocked {
+			jm.mu.Unlock()
+		}
+		hooks++
+		order = append(order, "hook")
+	}
+
+	stopped, receipts, err := jm.stopRunningWithReceipts()
+	if err != nil {
+		t.Fatalf("stopRunningWithReceipts: %v", err)
+	}
+	if len(stopped) != 1 || stopped[0].JobID != "job_durable" || stopped[0].Status != jobstore.StatusCancelled || stopped[0].Reason != "stopped_by_parent" {
+		t.Fatalf("stopped = %+v, want only the durable run parent-cancelled", stopped)
+	}
+	if len(receipts) != 1 || receipts[0].jobID != "job_durable" || receipts[0].run == nil {
+		t.Fatalf("receipts = %+v, want one receipt for the durable run", receipts)
+	}
+	if signals != 1 || hooks != 1 || !signalUnlocked || !hookUnlocked || !slices.Equal(order, []string{"signal", "hook"}) {
+		t.Fatalf("signals = %d hooks = %d signalUnlocked = %t hookUnlocked = %t order = %v, want 1 signal then 1 unlocked hook", signals, hooks, signalUnlocked, hookUnlocked, order)
+	}
+	if jm.running["job_not_durable"] == nil {
+		t.Fatal("non-durable run was removed from running")
 	}
 }

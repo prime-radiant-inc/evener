@@ -14,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/memoryview"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/memorypages"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
@@ -559,7 +560,7 @@ func (s *Session) appendMemoryContext(sections []memoryContextSection) {
 	if len(texts) == 0 {
 		return
 	}
-	msg := llm.UserMachinery(systemNotification(apptranscript.MemoryContextBody(texts)))
+	msg := llm.UserMachinery(sysmsg.Notification(apptranscript.MemoryContextBody(texts)))
 	s.appendTurnWithTranscriptMessage(schema.TurnMemoryContext, msg, msg)
 }
 

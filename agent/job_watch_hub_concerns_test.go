@@ -210,7 +210,7 @@ func TestManagerWatchOverflowRebindPreservesPendingCompletion(t *testing.T) {
 	case <-t.Context().Done():
 		t.Fatal("original watch did not rebind")
 	}
-	if !managerHubWatchPresent(jm, id) {
+	if !jm.hubWatchPresent(id) {
 		t.Fatal("rebind replaced original durable registration")
 	}
 	accepted := true
@@ -222,7 +222,7 @@ func TestManagerWatchOverflowRebindPreservesPendingCompletion(t *testing.T) {
 	// Consumer cancellation follows its completion send, not just the earlier
 	// registration removal, so journal assertions cannot outrun that send.
 	awaitSignal(t, reboundCtx.Done(), "rebound consumer completion")
-	if managerHubWatchPresent(jm, id) {
+	if jm.hubWatchPresent(id) {
 		t.Fatal("completed watch remains active")
 	}
 	after := loadWatchSendRecord(t, jm)

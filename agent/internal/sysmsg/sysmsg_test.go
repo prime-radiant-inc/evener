@@ -1,6 +1,7 @@
-package agent
+package sysmsg
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -10,19 +11,25 @@ import (
 
 func TestSystemNotification(t *testing.T) {
 	t.Parallel()
-	got := systemNotification("hello")
+	got := Notification("hello")
 	want := "<system-notification>hello</system-notification>"
 	if got != want {
-		t.Fatalf("systemNotification = %q, want %q", got, want)
+		t.Fatalf("Notification = %q, want %q", got, want)
+	}
+	if got, want := Notification(""), "<system-notification></system-notification>"; got != want {
+		t.Fatalf("Notification(empty) = %q, want %q", got, want)
+	}
+	if got, want := Notification(`<x a="b">&`), `<system-notification><x a="b">&</system-notification>`; got != want {
+		t.Fatalf("Notification(raw) = %q, want %q", got, want)
 	}
 }
 
 func TestSystemNotificationf(t *testing.T) {
 	t.Parallel()
-	got := systemNotificationf("dir: %q", "/tmp/skill")
+	got := Notification(fmt.Sprintf("dir: %q", "/tmp/skill"))
 	want := `<system-notification>dir: "/tmp/skill"</system-notification>`
 	if got != want {
-		t.Fatalf("systemNotificationf = %q, want %q", got, want)
+		t.Fatalf("Notification(Sprintf) = %q, want %q", got, want)
 	}
 }
 
@@ -38,9 +45,9 @@ func TestSystemNotificationf(t *testing.T) {
 // to the transcript migration for entries written before the flag existed.
 func TestSystemNotificationFilteredByApptranscriptRoundTrip(t *testing.T) {
 	t.Parallel()
-	notification := systemNotificationf("stored at %q", "/state/attachments/shot.png")
+	notification := Notification(fmt.Sprintf("stored at %q", "/state/attachments/shot.png"))
 	if !llm.IsMachineryNotificationText(notification) {
-		t.Fatalf("systemNotificationf output %q must stay recognizable machinery text for the pre-flag transcript migration", notification)
+		t.Fatalf("Notification output %q must stay recognizable machinery text for the pre-flag transcript migration", notification)
 	}
 	prose := "check this screenshot"
 	msg := llm.Message{Content: []llm.ContentPart{
@@ -58,53 +65,69 @@ func TestSystemNotificationFilteredByApptranscriptRoundTrip(t *testing.T) {
 
 func TestSystemReminder(t *testing.T) {
 	t.Parallel()
-	got := systemReminder("nudge")
+	got := Reminder("nudge")
 	want := "<system-reminder>nudge</system-reminder>"
 	if got != want {
-		t.Fatalf("systemReminder = %q, want %q", got, want)
+		t.Fatalf("Reminder = %q, want %q", got, want)
+	}
+	if got, want := Reminder(""), "<system-reminder></system-reminder>"; got != want {
+		t.Fatalf("Reminder(empty) = %q, want %q", got, want)
+	}
+	if got, want := Reminder(`<x a="b">&`), `<system-reminder><x a="b">&</system-reminder>`; got != want {
+		t.Fatalf("Reminder(raw) = %q, want %q", got, want)
 	}
 }
 
 func TestSystemReminderf(t *testing.T) {
 	t.Parallel()
-	got := systemReminderf("depth ~%d", 3)
+	got := Reminder(fmt.Sprintf("depth ~%d", 3))
 	want := "<system-reminder>depth ~3</system-reminder>"
 	if got != want {
-		t.Fatalf("systemReminderf = %q, want %q", got, want)
+		t.Fatalf("Reminder(Sprintf) = %q, want %q", got, want)
 	}
 }
 
 func TestSystemReminderBlock(t *testing.T) {
 	t.Parallel()
-	got := systemReminderBlock("inner content")
-	if !strings.HasPrefix(got, "<SYSTEM-REMINDER>\n") {
+	got := ReminderBlock("inner content")
+	if !strings.HasPrefix(got, reminderOpen) {
 		t.Fatalf("missing opening tag+newline: %q", got)
 	}
-	if !strings.HasSuffix(got, "</SYSTEM-REMINDER>") {
+	if !strings.HasSuffix(got, reminderClose) {
 		t.Fatalf("missing closing tag: %q", got)
 	}
 	if !strings.Contains(got, "inner content") {
 		t.Fatalf("missing inner content: %q", got)
+	}
+	if got, want := ReminderBlock(""), "<SYSTEM-REMINDER>\n\n</SYSTEM-REMINDER>"; got != want {
+		t.Fatalf("ReminderBlock(empty) = %q, want %q", got, want)
+	}
+	if got, want := ReminderBlock(`<x a="b">&`), "<SYSTEM-REMINDER>\n<x a=\"b\">&\n</SYSTEM-REMINDER>"; got != want {
+		t.Fatalf("ReminderBlock(raw) = %q, want %q", got, want)
 	}
 }
 
 func TestSystemReminderBlock_TrailingNewline(t *testing.T) {
 	t.Parallel()
 	// Inner content that already ends with \n should not get a doubled newline.
-	got := systemReminderBlock("line1\n")
+	got := ReminderBlock("line1\n")
 	want := "<SYSTEM-REMINDER>\nline1\n</SYSTEM-REMINDER>"
 	if got != want {
-		t.Fatalf("systemReminderBlock = %q, want %q", got, want)
+		t.Fatalf("ReminderBlock = %q, want %q", got, want)
 	}
 }
 
 func TestSystemReminderBlockBuilder(t *testing.T) {
 	t.Parallel()
-	b := systemReminderBlockBuilder()
-	b.WriteString("task: do thing\n")
-	got := finishSystemReminderBlock(b)
-	want := "<SYSTEM-REMINDER>\ntask: do thing\n</SYSTEM-REMINDER>"
-	if got != want {
-		t.Fatalf("builder result = %q, want %q", got, want)
+	const task = "task: do thing"
+	block := ReminderBlock(task)
+	if block != "<SYSTEM-REMINDER>\n"+task+"\n</SYSTEM-REMINDER>" || block != ReminderBlock(task+"\n") {
+		t.Fatalf("unexpected reminder framing: %q", block)
+	}
+	if !IsReminderBlock(block) || !IsReminderBlock("<SYSTEM-REMINDER>\n"+task+"</SYSTEM-REMINDER>") {
+		t.Fatal("a single task reminder was not recognized")
+	}
+	if IsReminderBlock(block + "\n" + block) {
+		t.Fatal("two reminders were recognized as one block")
 	}
 }

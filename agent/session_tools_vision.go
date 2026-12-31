@@ -240,7 +240,7 @@ func (s *Session) runVisionSideChannelForResult(ctx context.Context, path string
 		described := sysmsg.EscapeModelAuthoredFrames(label + ": " + vision.description)
 		var steerErr error
 		if abortErr := s.withResponseSideEffects(ctx, func() {
-			steerErr = s.steerKind(described+"\n"+formatVisionSideChannelStats(vision)+"\n"+systemReminder(visionConsumerReminder),
+			steerErr = s.steerKind(described+"\n"+formatVisionSideChannelStats(vision)+"\n"+sysmsg.Reminder(visionConsumerReminder),
 				events.SteeringKindImageDescription)
 		}); abortErr != nil {
 			return abortErr

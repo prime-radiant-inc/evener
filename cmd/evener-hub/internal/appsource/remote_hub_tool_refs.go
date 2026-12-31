@@ -11,7 +11,7 @@ import (
 // Tool names whose item payloads carry a hub-authored child-session handle.
 // A delegate launch result names the child it started; a delegate_send, its
 // job_send_message form, or a job_status on a delegate names the same child for
-// navigation. The handle is written by agent code with encodeRef("", childID),
+// navigation. The handle is written by agent code with bucketref.RefFor("", childID),
 // so it is a remote-local ref that a controller client cannot route without
 // translation.
 const (

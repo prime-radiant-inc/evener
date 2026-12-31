@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision"
@@ -78,29 +79,6 @@ func TestActivityChildSessionForStableRejectsMalformedLinks(t *testing.T) {
 				t.Fatalf("malformed row accepted: %#v", test.row)
 			}
 		})
-	}
-}
-
-func TestActivityOutcome(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		status   jobstore.Status
-		terminal bool
-		outcome  string
-	}{
-		{status: jobstore.StatusRunning},
-		{status: jobstore.StatusFailed, terminal: true, outcome: "failure"},
-		{status: jobstore.StatusCommandExitedNonzero, terminal: true, outcome: "failure"},
-		{status: jobstore.StatusCommandKilled, terminal: true, outcome: "failure"},
-		{status: jobstore.StatusExhausted, terminal: true, outcome: "failure"},
-		{status: jobstore.StatusCompleted, terminal: true, outcome: "success"},
-		{status: jobstore.StatusCancelled, terminal: true, outcome: "neutral"},
-		{status: jobstore.StatusStopped, terminal: true, outcome: "neutral"},
-	} {
-		terminal, outcome := activityOutcome(test.status)
-		if terminal != test.terminal || outcome != test.outcome {
-			t.Fatalf("activityOutcome(%q) = (%t,%q), want (%t,%q)", test.status, terminal, outcome, test.terminal, test.outcome)
-		}
 	}
 }
 
@@ -181,18 +159,6 @@ func TestDecodeActivityContinuation_Validation(t *testing.T) {
 	}
 }
 
-func TestProjectActivityJobStampsLastOutputAt(t *testing.T) {
-	t.Parallel()
-	last := time.Date(2026, 8, 5, 15, 2, 11, 0, time.UTC)
-	job := projectActivityJob(&jobstore.JobRecord{
-		JobID: "job_live", Type: jobstore.JobShell, Status: jobstore.StatusRunning,
-		Description: "make test-web", StartedAt: last.Add(-4 * time.Minute), LastActivity: &last,
-	}, "ref_root")
-	if job.LastOutputAt != "2026-08-05T15:02:11Z" {
-		t.Fatalf("LastOutputAt=%q", job.LastOutputAt)
-	}
-}
-
 func TestProjectStableActivityDelegateCopiesChildUsage(t *testing.T) {
 	t.Parallel()
 	want := &appwire.EvenerUsage{InputTokens: 41200, OutputTokens: 6100}
@@ -216,7 +182,7 @@ func stableActivitySnapshot(id, ownerSessionID, childSessionID, task string) del
 		resumable: true,
 		descriptor: delegatestore.Descriptor{
 			ChildSessionID: childSessionID,
-			TranscriptRef:  encodeRef("", childSessionID),
+			TranscriptRef:  bucketref.RefFor("", childSessionID),
 			OwnerSessionID: ownerSessionID,
 			Task:           task,
 			AgentType:      "general",

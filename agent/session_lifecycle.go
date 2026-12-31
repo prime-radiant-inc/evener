@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provenance"
@@ -219,9 +220,7 @@ func (s *Session) discardRestoredCandidate() {
 		s.stopLaneResidueSweepTimer()
 		s.stopLaneReLockRetryTimer()
 
-		if s.jobManager != nil && s.jobManager.store != nil {
-			_ = s.jobManager.store.Close()
-		}
+		_ = s.jobManager.closeStoreOnly()
 		for _, sub := range subs {
 			sub.sess.discardRestoredCandidate()
 		}
@@ -600,7 +599,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 					// the model includes the interrupt notice in history.
 					// This is the user-visible "interrupted here" marker
 					// in the transcript that consumers (TUI / hub) render.
-					interruptMsg := systemReminderBlock("The user interrupted the previous turn before it completed. Any partial tool output above is incomplete. Wait for the user's next message before continuing.")
+					interruptMsg := sysmsg.ReminderBlock("The user interrupted the previous turn before it completed. Any partial tool output above is incomplete. Wait for the user's next message before continuing.")
 					if markerErr := s.appendSteeringTurnDurablyForOwner(interruptMsg, events.SteeringKindInterrupted, interruptedTurnOwner); markerErr != nil {
 						interruptMarkerRejected = true
 						// The cancellation is still the original turn error, but a

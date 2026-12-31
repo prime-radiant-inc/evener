@@ -11,14 +11,14 @@ import (
 // The agent attaches machinery notes for the model to user-input and
 // steering messages as extra text parts — e.g. the image-attachment
 // persistence note, wrapped as "<system-notification>…</system-notification>"
-// by the agent's systemNotification helper and flagged on the part
+// by sysmsg.Notification and flagged on the part
 // (llm.ContentPart.Machinery). Those parts must reach the model, but the
 // live stream keeps them out of the user bubble, so the reload projection
 // must not paste them back into a reloaded bubble either. Filtering matches
 // the flag alone — never the text shape — so a user pasting the exact block
 // verbatim keeps their own words.
 
-// notificationNote mirrors the shape the agent's systemNotification helper
+// notificationNote mirrors the shape sysmsg.Notification
 // produces for the image persistence note: one text part that is exactly the
 // faux-XML block.
 const notificationNote = "<system-notification>attachment screenshot.png saved to /state/sessions/s1/attachments/abcdef0123456789-screenshot.png; the model can read it back later with read_file</system-notification>"

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
@@ -1004,7 +1005,7 @@ func TestLoadSessionJobActivityTree_OversizedDelegateJournalLineDegradesWithDiag
 func pastStableDescriptor(ownerSessionID, childSessionID, task string) delegatestore.Descriptor {
 	return delegatestore.Descriptor{
 		ChildSessionID:   childSessionID,
-		TranscriptRef:    encodeRef("", childSessionID),
+		TranscriptRef:    bucketref.RefFor("", childSessionID),
 		OwnerSessionID:   ownerSessionID,
 		VisibleSessionID: ownerSessionID,
 		Task:             task,

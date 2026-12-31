@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
@@ -85,7 +86,7 @@ func TestDelegateOwnTimer_StopHoldsWhileTheDiskRefuses(t *testing.T) {
 					t.Errorf("the owed record keeps the daemon busy: %+v", blockers)
 				}
 				// The list read establishes the source the summary counts from.
-				ref := encodeRef("", d.ChildSessionID)
+				ref := bucketref.RefFor("", d.ChildSessionID)
 				page, err := f.root.ListActivityWatches(t.Context(), appwire.SessionActivityListParams{Ref: ref})
 				if err != nil {
 					t.Fatal(err)

@@ -104,6 +104,23 @@ func watchEverDelivered(cfg *watchConfig) bool {
 	return cfg != nil && (cfg.accounting.Deliveries() > 0 || cfg.nextUpdateSeq > 0)
 }
 
+// publishRestoredWatchActivity invalidates the receivers of the watches this
+// restore ended (watchesLostAtRestore). The caller runs it once the restored
+// runtime is installed, so a read made on the invalidation shows those watches
+// ended. It notes every lost watch's receiver before publishing one batch;
+// the flush still runs when no watch was lost, so any receiver already noted
+// publishes now. The lost records stay intact for noticeUnrestoredWatchEnds
+// later in the restore sequence.
+func (jm *jobManager) publishRestoredWatchActivity() {
+	if jm == nil {
+		return
+	}
+	for _, watch := range jm.watchesLostAtRestore {
+		jm.noteWatchActivity(watch.ReceiverSessionID)
+	}
+	jm.publishWatchActivity()
+}
+
 // noticeUnrestoredWatchEnds is the restart-side half of the watch teardown
 // contract completeExpiredJobWatchesLocked keeps on the live path. A no-send
 // callback watch is process-local, so restore cancels it and tells its receiver

@@ -15,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
@@ -301,7 +302,7 @@ func TestDelegateResourceBootstrap_RestartIsProviderFreeAndLazy(t *testing.T) {
 			DelegateID: delegateID,
 			Created: &delegatestore.DelegateCreated{Descriptor: delegatestore.Descriptor{
 				ChildSessionID:    childID,
-				TranscriptRef:     encodeRef("", childID),
+				TranscriptRef:     bucketref.RefFor("", childID),
 				OwnerSessionID:    meta.ID,
 				Task:              "resume lazily",
 				AgentType:         "default",
@@ -472,7 +473,7 @@ func newIdleDelegateRestoreInputFixture(t *testing.T) idleDelegateRestoreInputFi
 		DelegateID: delegateID,
 		Created: &delegatestore.DelegateCreated{Descriptor: delegatestore.Descriptor{
 			ChildSessionID:    childID,
-			TranscriptRef:     encodeRef("", childID),
+			TranscriptRef:     bucketref.RefFor("", childID),
 			OwnerSessionID:    meta.ID,
 			VisibleSessionID:  meta.ID,
 			Task:              "remain resumable across operational I/O failure",

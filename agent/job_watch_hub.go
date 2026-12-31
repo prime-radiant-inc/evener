@@ -727,7 +727,7 @@ func (jm *jobManager) endHubWatchUntilPersisted(watchID, reason string, completi
 		if err == nil {
 			return nil
 		}
-		if jm.isClosing() || !managerHubWatchPresent(jm, watchID) {
+		if jm.isClosing() || !jm.hubWatchPresent(watchID) {
 			return err
 		}
 		delay := hubWatchRetryDelay
@@ -847,25 +847,13 @@ func (s *Session) configureHubWatchRuntime(ctx context.Context, args map[string]
 	var rosterHandoffDone <-chan struct{}
 	defer func() {
 		if rosterHandoffID != "" {
-			rosterManager.mu.Lock()
-			_, cfg, ok := rosterManager.watchConfigByIDLocked(rosterHandoffID)
-			owns := ok && cfg.rosterConsumerDone == rosterHandoffDone
-			rosterManager.mu.Unlock()
-			if owns {
+			if rosterManager.ownsRosterConsumer(rosterHandoffID, rosterHandoffDone) {
 				_ = rosterManager.endHubWatchUntilPersisted(rosterHandoffID, "roster replacement subscription failed", nil)
 			}
 		}
 	}()
 	if rosterManager != nil {
-		jm := rosterManager
-		jm.mu.Lock()
-		cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: hubRosterWatchKey, SendTo: watch.Caller}]
-		var id string
-		var done <-chan struct{}
-		if cfg != nil {
-			id, done = cfg.watchID, cfg.rosterConsumerDone
-		}
-		jm.mu.Unlock()
+		id, done := rosterManager.rosterConsumer()
 		if done != nil {
 			rosterHandoffID, rosterHandoffDone = id, done
 			s.cancelHubWatch(id)
@@ -971,25 +959,21 @@ func (s *Session) installHubWatchSubscription(jm *jobManager, id string, cancel 
 	}
 	// A concurrent create can replace this registration before its transport
 	// is installed. Never resurrect that transport or cancel the winner's.
-	if !managerHubWatchPresent(jm, id) || s.hubWatchCancels[id] != nil {
+	if !jm.hubWatchPresent(id) || s.hubWatchCancels[id] != nil {
 		s.mu.Unlock()
 		cancel()
 		return false
 	}
 	var retired []context.CancelFunc
 	for id, stop := range s.hubWatchCancels {
-		if !managerHubWatchPresent(jm, id) {
+		if !jm.hubWatchPresent(id) {
 			delete(s.hubWatchCancels, id)
 			retired = append(retired, stop)
 		}
 	}
 	s.hubWatchCancels[id] = cancel
 	if len(done) != 0 && done[0] != nil {
-		jm.mu.Lock()
-		if _, cfg, ok := jm.watchConfigByIDLocked(id); ok {
-			cfg.rosterConsumerDone = done[0]
-		}
-		jm.mu.Unlock()
+		jm.recordRosterConsumerDone(id, done[0])
 	}
 	s.mu.Unlock()
 	for _, stop := range retired {
@@ -1072,7 +1056,7 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 					return false, ctx.Err()
 				case <-time.After(hubWatchRetryDelay):
 				}
-				if !managerHubWatchPresent(jm, id) {
+				if !jm.hubWatchPresent(id) {
 					return false, context.Canceled
 				}
 			}
@@ -1086,7 +1070,7 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 			endWatch("observation snapshot failed: " + err.Error())
 			return
 		}
-		if !managerHubWatchPresent(jm, id) {
+		if !jm.hubWatchPresent(id) {
 			return
 		}
 		jm.resumeHubWatch(id)
@@ -1110,18 +1094,18 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 					endWatch("observation failed: " + err.Error())
 					return
 				}
-				if !managerHubWatchPresent(jm, id) {
+				if !jm.hubWatchPresent(id) {
 					return
 				}
 			}
 		}
-		if ctx.Err() != nil || !managerHubWatchPresent(jm, id) {
+		if ctx.Err() != nil || !jm.hubWatchPresent(id) {
 			return
 		}
 		// Quiet: the rebind loop's outcome decides whether this loss is
 		// noticed at all (job-control.md).
 		jm.suspendHubWatchQuiet(id)
-		for ctx.Err() == nil && managerHubWatchPresent(jm, id) {
+		for ctx.Err() == nil && jm.hubWatchPresent(id) {
 			s.mu.Lock()
 			client, signal := s.hubClient, s.hubWatchSignal
 			s.mu.Unlock()
@@ -1239,7 +1223,7 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 			case <-time.After(next):
 			}
 		}
-		if ctx.Err() != nil || !managerHubWatchPresent(jm, id) {
+		if ctx.Err() != nil || !jm.hubWatchPresent(id) {
 			return
 		}
 	}
@@ -1286,7 +1270,38 @@ func permanentHubWatchError(err error) bool {
 	}
 }
 
-func managerHubWatchPresent(jm *jobManager, id string) bool {
+// rosterConsumer returns the roster watch's ID and the done signal of the
+// transport consuming it, when a roster watch is registered.
+func (jm *jobManager) rosterConsumer() (string, <-chan struct{}) {
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: hubRosterWatchKey, SendTo: watch.Caller}]
+	if cfg == nil {
+		return "", nil
+	}
+	return cfg.watchID, cfg.rosterConsumerDone
+}
+
+// ownsRosterConsumer reports whether id still names the roster watch whose
+// transport completion signal is done.
+func (jm *jobManager) ownsRosterConsumer(id string, done <-chan struct{}) bool {
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	_, cfg, ok := jm.watchConfigByIDLocked(id)
+	return ok && cfg.rosterConsumerDone == done
+}
+
+// recordRosterConsumerDone records the transport completion signal on the
+// roster watch registration id, when it is still present.
+func (jm *jobManager) recordRosterConsumerDone(id string, done chan struct{}) {
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	if _, cfg, ok := jm.watchConfigByIDLocked(id); ok {
+		cfg.rosterConsumerDone = done
+	}
+}
+
+func (jm *jobManager) hubWatchPresent(id string) bool {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	_, cfg, ok := jm.watchConfigByIDLocked(id)

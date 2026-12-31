@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
@@ -244,7 +245,7 @@ func TestHubWatchCompletionWakeQueuedBeforeEndedPublished(t *testing.T) {
 	go func() { finished <- jm.onHubObservation(watch.WatchID, terminal) }()
 	awaitWithin(t, 10*time.Second, "completion ending its watch", func() { <-atEnded })
 
-	page, err := root.ListActivityWatches(t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", root.ID())})
+	page, err := root.ListActivityWatches(t.Context(), appwire.SessionActivityListParams{Ref: bucketref.RefFor("", root.ID())})
 	if err != nil {
 		t.Fatal(err)
 	}

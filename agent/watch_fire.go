@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -208,7 +209,7 @@ func (jm *jobManager) watchReceiverSession(cfg *watchConfig) string {
 // ownMessageNotice marks a delivery whose event was directly caused by the
 // receiving session's own message, hops of them in this back-and-forth.
 func ownMessageNotice(hops int) string {
-	return systemNotificationf("This event was directly caused by your own message (exchange %d of this back-and-forth).", hops)
+	return sysmsg.Notification(fmt.Sprintf("This event was directly caused by your own message (exchange %d of this back-and-forth).", hops))
 }
 
 func (jm *jobManager) watchSendBackstopFires(cfg *watchConfig, state jobstore.WatchSendState) int {
@@ -243,7 +244,7 @@ func (cfg *watchConfig) pendingDeliveryLocked(deliveryID string) bool {
 // watchBackstopNotice is the hourly backstop's notice for watchID, which has
 // delivered fires times within the last hour.
 func watchBackstopNotice(watchID string, fires int) string {
-	return systemNotificationf("Watch %s has delivered %d times in the last hour. Its deliveries continue. To get fewer, re-create it with a higher `every`; to stop them, clear it with job_watch(operation=\"clear\", watch_id=%q).", watchID, fires, watchID)
+	return sysmsg.Notification(fmt.Sprintf("Watch %s has delivered %d times in the last hour. Its deliveries continue. To get fewer, re-create it with a higher `every`; to stop them, clear it with job_watch(operation=\"clear\", watch_id=%q).", watchID, fires, watchID))
 }
 
 // ownWatchFires returns the distinct delivery ids of watchID's own fires in
@@ -292,11 +293,11 @@ func selfInfluenceNotice(self bool, gradientDepth int, truncated bool) string {
 	}
 	switch {
 	case truncated:
-		return systemReminder("↳ you're many exchanges deep responding to your own influence — consider disengaging.")
+		return sysmsg.Reminder("↳ you're many exchanges deep responding to your own influence — consider disengaging.")
 	case gradientDepth >= 2:
-		return systemReminderf("↳ you're ~%d exchanges deep responding to your own influence — consider disengaging.", gradientDepth)
+		return sysmsg.Reminder(fmt.Sprintf("↳ you're ~%d exchanges deep responding to your own influence — consider disengaging.", gradientDepth))
 	default:
-		return systemReminder("↳ this turn responded to your last message.")
+		return sysmsg.Reminder("↳ this turn responded to your last message.")
 	}
 }
 

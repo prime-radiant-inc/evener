@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/plugin"
@@ -305,7 +306,7 @@ func TestMissingDelegateRestoreInputReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	desc.ChildSessionID = childID
-	desc.TranscriptRef = encodeRef("", childID)
+	desc.TranscriptRef = bucketref.RefFor("", childID)
 	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, stat, readFile)
 	if err != nil || reason != notResumableCorruptChildSessionMeta {
 		t.Fatalf("corrupt meta: reason=%q err=%v", reason, err)
