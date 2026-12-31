@@ -398,7 +398,13 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		cfg.VisionModel = "off"
 	}
 	store, ownsArtifactStore, artifactStoreErr := resolveArtifactStore(cfg.artifactStore, cfg.artifactStoreInherited)
-	workerPool, ownsCodeWorkerPool := resolveCodeWorkerPool(cfg, env)
+	var preProbedHostFacts *sandbox.HostFacts
+	if cfg.testOnly.sandboxProber == nil {
+		if facts, ok := probedSandboxHostFacts(cfg.LifetimeContext); ok {
+			preProbedHostFacts = &facts
+		}
+	}
+	workerPool, ownsCodeWorkerPool, probedHostFacts := resolveCodeWorkerPoolWithFacts(cfg, env, preProbedHostFacts)
 
 	owner := cfg.LifetimeContext
 	if owner == nil {
@@ -479,6 +485,9 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		subscriberCountFn:   cfg.spawn.subscriberCount,
 	}
 	s.codeAgents = newSessionCodeAgentHost(s)
+	if probedHostFacts != nil {
+		s.seedSandboxHostFacts(*probedHostFacts)
+	}
 	s.bindDescendantTranscriptPublication()
 	defer func() {
 		if !initComplete {

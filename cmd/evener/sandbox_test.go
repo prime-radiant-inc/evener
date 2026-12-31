@@ -12,9 +12,11 @@ import (
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/llm"
 )
 
 // TestConfigureSandboxOffIsNoop: --sandbox off (the default) leaves the config's
@@ -583,5 +585,76 @@ func TestDefaultSandboxHostProbeDescribesThisHost(t *testing.T) {
 	}
 	if facts.Home != home {
 		t.Errorf("probed home = %q, want %q", facts.Home, home)
+	}
+}
+
+func TestProvisionSandboxAttachesProbedFactsForSession(t *testing.T) {
+	home := t.TempDir()
+	worktree := t.TempDir()
+	stateDir := t.TempDir()
+	exePath := filepath.Join(t.TempDir(), "evener")
+	if err := os.WriteFile(exePath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	probes := 0
+	old := probeSandboxHost
+	probeSandboxHost = func(*execenv.LocalExecutionEnvironment) sandbox.HostFacts {
+		probes++
+		return sandbox.HostFacts{
+			OS:           "linux",
+			Home:         home,
+			BwrapPath:    "/usr/bin/bwrap",
+			BwrapCapable: true,
+		}
+	}
+	t.Cleanup(func() { probeSandboxHost = old })
+
+	env := execenv.NewLocalExecutionEnvironment(worktree)
+	t.Cleanup(env.Cleanup)
+	net := true
+	cfg := agent.SessionConfig{
+		StateDir:          stateDir,
+		Sandbox:           "restricted",
+		SandboxNet:        &net,
+		CodeMode:          true,
+		CodeWorkerCommand: []string{exePath, "_code-worker"},
+		MaxSubagentDepth:  1,
+	}
+	if err := provisionSandbox(env, &cfg, worktree); err != nil {
+		t.Fatalf("provisionSandbox: %v", err)
+	}
+	if probes != 1 {
+		t.Fatalf("probeSandboxHost called %d times after provision, want 1", probes)
+	}
+	// Clear PATH before NewSession so a fallback RealProber call cannot find
+	// bwrap; delegate only advertises sandbox when NewSession reuses the
+	// pre-probed facts attached by provisionSandbox.
+	t.Setenv("PATH", t.TempDir())
+	client := llm.NewClient()
+	client.Register(serveLoggingAdapter{})
+	prof := provider.NewOpenAIProfile("gpt-5.2")
+	sess, err := agent.NewSession(client, prof, env, cfg)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(sess.Close)
+	if probes != 1 {
+		t.Fatalf("probeSandboxHost called %d times after NewSession, want 1", probes)
+	}
+	var foundDelegate, hasSandboxProp bool
+	for _, def := range sess.ToolDefinitions() {
+		if def.Name != "delegate" {
+			continue
+		}
+		foundDelegate = true
+		props, _ := def.Parameters["properties"].(map[string]any)
+		_, hasSandboxProp = props["sandbox"]
+		break
+	}
+	if !foundDelegate {
+		t.Fatal("expected delegate tool definition")
+	}
+	if !hasSandboxProp {
+		t.Fatal("expected delegate tool definition to advertise sandbox from reused pre-probed facts")
 	}
 }

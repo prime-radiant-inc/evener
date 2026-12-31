@@ -93,16 +93,29 @@ func codeWorkerFactsFromPolicy(rp *sandbox.ResolvedPolicy) (sandbox.HostFacts, b
 	return sandbox.HostFacts{}, false
 }
 
-func resolveCodeWorkerHostFacts(cfg SessionConfig, env execenv.ExecutionEnvironment) sandbox.HostFacts {
+func probeSandboxHostForEnv(env execenv.ExecutionEnvironment) sandbox.HostFacts {
+	if local, ok := env.(*execenv.LocalExecutionEnvironment); ok && local.LoginPATH != "" {
+		return sandbox.RealProber{CommandPATH: local.LoginPATH}.Probe()
+	}
+	return probeCodeWorkerHost()
+}
+
+func resolveCodeWorkerHostFacts(cfg SessionConfig, env execenv.ExecutionEnvironment, preProbed *sandbox.HostFacts) (sandbox.HostFacts, bool) {
+	if preProbed != nil {
+		return *preProbed, true
+	}
 	if cfg.testOnly.sandboxProber != nil {
-		return cfg.testOnly.sandboxProber.Probe()
+		return cfg.testOnly.sandboxProber.Probe(), true
+	}
+	if facts, ok := probedSandboxHostFacts(cfg.LifetimeContext); ok {
+		return facts, true
 	}
 	if le, ok := env.(*execenv.LocalExecutionEnvironment); ok {
 		if facts, ok := codeWorkerFactsFromPolicy(le.Sandbox); ok {
-			return facts
+			return facts, false
 		}
 	}
-	return probeCodeWorkerHost()
+	return probeSandboxHostForEnv(env), true
 }
 
 // resolveCodeWorkerPool resolves the shared root-tree code worker pool for a
@@ -115,18 +128,31 @@ func resolveCodeWorkerHostFacts(cfg SessionConfig, env execenv.ExecutionEnvironm
 // test usage without an injected pool SpawnFn, SpawnFn stays nil so run_code is
 // omitted rather than launching the host embedding binary.
 func resolveCodeWorkerPool(cfg SessionConfig, env execenv.ExecutionEnvironment) (pool *codemode.WorkerPool, owns bool) {
+	pool, owns, _ = resolveCodeWorkerPoolWithFacts(cfg, env, nil)
+	return pool, owns
+}
+
+// resolveCodeWorkerPoolWithFacts is resolveCodeWorkerPool that reuses full
+// pre-probed HostFacts when supplied and returns full probed facts (never a
+// partial policy projection) so the session can seed sandboxHostFactsForEnv.
+func resolveCodeWorkerPoolWithFacts(cfg SessionConfig, env execenv.ExecutionEnvironment, preProbed *sandbox.HostFacts) (pool *codemode.WorkerPool, owns bool, fullFacts *sandbox.HostFacts) {
+	fullFacts = preProbed
 	if cfg.codeWorkerPoolInherited {
-		return cfg.codeWorkerPool, false
+		return cfg.codeWorkerPool, false, fullFacts
 	}
 	if cfg.codeWorkerPool != nil {
-		return cfg.codeWorkerPool, true
+		return cfg.codeWorkerPool, true, fullFacts
 	}
 	poolCfg := codemode.PoolConfig{Clock: cfg.clock}
 	if cfg.CodeMode && len(cfg.CodeWorkerCommand) > 0 {
 		if pipeExec, ok := env.(execenv.PipeArgvExecutor); ok {
 			exePath := strings.TrimSpace(cfg.CodeWorkerCommand[0])
 			if exePath != "" {
-				facts := resolveCodeWorkerHostFacts(cfg, env)
+				facts, isFull := resolveCodeWorkerHostFacts(cfg, env, preProbed)
+				if isFull {
+					fullCopy := facts
+					fullFacts = &fullCopy
+				}
 				wrapper, err := sandbox.NewCodeWorkerWrapper(facts, exePath)
 				if err == nil {
 					argv := append([]string(nil), cfg.CodeWorkerCommand...)
@@ -140,7 +166,7 @@ func resolveCodeWorkerPool(cfg SessionConfig, env execenv.ExecutionEnvironment) 
 			}
 		}
 	}
-	return codemode.NewWorkerPool(poolCfg), true
+	return codemode.NewWorkerPool(poolCfg), true, fullFacts
 }
 
 // canRunCode reports whether run_code is enabled AND backed by a configured
