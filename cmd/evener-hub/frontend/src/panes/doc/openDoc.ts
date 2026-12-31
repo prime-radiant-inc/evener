@@ -151,19 +151,13 @@ export function openSnapshotBeside(params: SnapshotParams, sourcePaneId: string)
 function openBesideInPlace(params: DocPaneParams, sourcePaneId: string, reference: FileReference | undefined): void {
   const workspace = workspaceStore.getState();
   const presented = presentedPanes(workspace.panes);
-  const requestedOrigin = presented.find((pane) => pane.id === sourcePaneId);
-  const requestedDocumentOrigin =
-    requestedOrigin?.type === "doc" ? documentPaneState(requestedOrigin)?.origin : undefined;
-  const sourceOwner =
-    requestedOrigin && paneOwnsSession(requestedOrigin, params.session)
-      ? requestedOrigin
-      : requestedDocumentOrigin !== undefined &&
-          presented.includes(requestedDocumentOrigin) &&
-          paneOwnsSession(requestedDocumentOrigin, params.session)
-        ? requestedDocumentOrigin
-        : undefined;
+  let requestedOrigin = presented.find((pane) => pane.id === sourcePaneId);
+  if (requestedOrigin?.type === "doc") {
+    const owner = documentPaneState(requestedOrigin)?.origin;
+    requestedOrigin = owner && presented.includes(owner) ? owner : undefined;
+  }
   const origin =
-    sourceOwner ??
+    (requestedOrigin && paneOwnsSession(requestedOrigin, params.session) ? requestedOrigin : undefined) ??
     presented.find((pane) => pane.type === "session" && paneOwnsSession(pane, params.session)) ??
     presented.find((pane) => pane.type === "transcript" && paneOwnsSession(pane, params.session));
   const existingDocument = presented.find((pane) => isRequestedDocument(pane, params));

@@ -342,10 +342,10 @@ test.each([remoteRef, "local:034MXwo6BpPH0QQCgdICSf"])(
       "?download=1",
       "#section",
       "mailto:user@example.com",
-      "notes here.md",
+      "<notes here.md>",
       "job:job_123",
     ];
-    respond(hrefs.map((href, index) => `[${index}](${href.includes(" ") ? `<${href}>` : href})`).join("\n\n"));
+    respond(hrefs.map((href, index) => `[${index}](${href})`).join("\n\n"));
     const specialDir = "my reports/100%#?";
     const { container, sourcePaneId } = renderDoc(`${specialDir}/README.md`);
     expect(await screen.findAllByRole("link")).toHaveLength(hrefs.length - 1);

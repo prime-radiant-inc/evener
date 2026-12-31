@@ -211,21 +211,7 @@ type DocFileViewProps = {
 const LINK_SCHEME = /^([a-z][a-z\d+.-]*):/i;
 const UNSERVED_LINK_NOTICE = "This link points to a file this session can't open.";
 
-function encodeLocalPathSpaces(href: string): string {
-  const metadataStart = href.search(/[?#]/u);
-  const pathname = metadataStart === -1 ? href : href.slice(0, metadataStart);
-  const suffix = metadataStart === -1 ? "" : href.slice(metadataStart);
-  return `${pathname.replaceAll(" ", "%20")}${suffix}`;
-}
-
-function documentRelativePath(readTarget: string, href: string): string {
-  // Keep query and fragment metadata on the joined href for resolveFileLink
-  // to validate and strip; only path segments before them resolve against the
-  // document directory.
-  const encoded = encodeLocalPathSpaces(href);
-  const metadataStart = encoded.search(/[?#]/u);
-  const pathname = metadataStart === -1 ? encoded : encoded.slice(0, metadataStart);
-  const suffix = metadataStart === -1 ? "" : encoded.slice(metadataStart);
+function documentRelativePath(readTarget: string, pathname: string): string {
   const segments = parentOf(readTarget).split("/").filter(Boolean).map(encodeURIComponent);
   const parts = pathname.split("/");
   for (let index = 0; index < parts.length; index += 1) {
@@ -238,7 +224,7 @@ function documentRelativePath(readTarget: string, href: string): string {
     }
     segments.push(segment);
   }
-  return `/${segments.join("/")}${suffix}`;
+  return `/${segments.join("/")}`;
 }
 
 type DocumentLinkOutcome = { kind: "ignore" } | { kind: "refuse" } | { kind: "open"; reference: FileReference };
@@ -252,13 +238,16 @@ function resolveDocumentLink(
   if (href === "" || href.startsWith("//") || href.startsWith("#") || href.startsWith("?")) return { kind: "ignore" };
   const scheme = LINK_SCHEME.exec(href)?.[1]?.toLowerCase();
   if (scheme !== undefined && scheme !== "file") return { kind: "ignore" };
-  if (scheme !== undefined || href.startsWith("/")) {
-    const resolved = resolveFileLink(encodeLocalPathSpaces(href), cwd, served);
-    return resolved === undefined ? { kind: "refuse" } : { kind: "open", reference: resolved };
-  }
-  const resolved = resolveFileLink(documentRelativePath(reference.readTarget, href), cwd, served);
+  // Angle-bracket destinations can contain literal spaces. Preserve existing
+  // escapes and leave query and fragment validation to the shared resolver.
+  const metadataStart = href.search(/[?#]/u);
+  const pathname = (metadataStart === -1 ? href : href.slice(0, metadataStart)).replaceAll(" ", "%20");
+  const suffix = metadataStart === -1 ? "" : href.slice(metadataStart);
+  const relative = scheme === undefined && !href.startsWith("/");
+  const path = relative ? documentRelativePath(reference.readTarget, pathname) : pathname;
+  const resolved = resolveFileLink(path + suffix, cwd, served);
   if (resolved === undefined) return { kind: "refuse" };
-  if (reference.root === undefined && reference.provenance === "relative" && resolved.root === undefined) {
+  if (relative && reference.root === undefined && reference.provenance === "relative" && resolved.root === undefined) {
     const bound = bindFilePath(resolved.path, cwd);
     if (bound !== undefined) return { kind: "open", reference: bound };
   }
