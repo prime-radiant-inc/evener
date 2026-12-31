@@ -772,6 +772,11 @@ func hostGitConfigDeniedPaths(rp ResolvedPolicy, facts HostFacts, stderr string)
 	if rp.Mode != ModeRestricted {
 		return nil
 	}
+	if !slices.ContainsFunc(strings.Split(stderr, "\n"), func(line string) bool {
+		return strings.HasPrefix(line, "fatal:")
+	}) {
+		return nil
+	}
 	top := slices.Concat(facts.GitGlobalConfigPaths, facts.GitSystemConfigPaths)
 	var denied []string
 	for _, rest := range strings.Split(stderr, "unable to access '")[1:] {
@@ -800,31 +805,33 @@ func hostGitConfigDeniedPaths(rp ResolvedPolicy, facts HostFacts, stderr string)
 
 // restrictedReadsPath reports whether a restricted-mode spawned command can
 // read path under rp: it must not be masked and must fall under a spawned read
-// root, under either its literal or its canonical spelling.
+// root under BOTH its literal and its canonical spelling, because Seatbelt
+// judges the path a process names and a symlink outside a read root stays
+// denied even when its target is inside one.
 func restrictedReadsPath(rp ResolvedPolicy, path string) bool {
 	if strings.TrimSpace(path) == "" {
 		return false
-	}
-	if rp.Spawned.Read == ReadAnywhere {
-		return !rp.Masks(path)
-	}
-	if rp.Masks(path) {
-		return false
-	}
-	roots := make([]string, 0, len(rp.Spawned.ReadRoots)*2)
-	for _, root := range rp.Spawned.ReadRoots {
-		roots = append(roots, filepath.Clean(root), CanonicalPath(root))
 	}
 	paths := []string{filepath.Clean(path)}
 	if canonical := CanonicalPath(path); canonical != "" {
 		paths = append(paths, canonical)
 	}
+	if slices.ContainsFunc(paths, rp.Masks) {
+		return false
+	}
+	if rp.Spawned.Read == ReadAnywhere {
+		return true
+	}
+	roots := make([]string, 0, len(rp.Spawned.ReadRoots)*2)
+	for _, root := range rp.Spawned.ReadRoots {
+		roots = append(roots, filepath.Clean(root), CanonicalPath(root))
+	}
 	for _, p := range paths {
-		if isUnderAnyRoot(p, roots) {
-			return true
+		if !isUnderAnyRoot(p, roots) {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // TestSeatbeltLiveGitRunsInRestrictedMode is the RED reproduction of the
@@ -1753,11 +1760,33 @@ func TestHostGitConfigDeniedPaths(t *testing.T) {
 		{"denied include path", stderrFor(extra), []string{CanonicalPath(extra)}},
 		{"top-level config path", stderrFor(top), nil},
 		{"missing path", stderrFor(filepath.Join(home, "missing.gitconfig")), nil},
+		{"warning-only unable to access", fmt.Sprintf("warning: unable to access '%s': Operation not permitted\n", extra), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := hostGitConfigDeniedPaths(rp, facts, tc.stderr); !slices.Equal(got, tc.want) {
 				t.Errorf("denied paths = %v, want %v", got, tc.want)
 			}
 		})
+	}
+
+	// A read root is granted under its literal and canonical spellings, but a
+	// symlink outside it is still judged by the path a process names: Seatbelt
+	// denies the link even though its target sits inside the root. Only a path
+	// readable under every spelling counts as readable.
+	root := canonicalTempDir(t)
+	linkDir := canonicalTempDir(t)
+	target := filepath.Join(root, "target.gitconfig")
+	writeFile(t, target, "")
+	link := filepath.Join(linkDir, "link.gitconfig")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	rooted := rp
+	rooted.Spawned.ReadRoots = []string{root}
+	if got, want := hostGitConfigDeniedPaths(rooted, facts, stderrFor(link)), []string{CanonicalPath(target)}; !slices.Equal(got, want) {
+		t.Errorf("symlink outside read root: denied paths = %v, want %v", got, want)
+	}
+	if got := hostGitConfigDeniedPaths(rooted, facts, stderrFor(target)); got != nil {
+		t.Errorf("path inside read root: denied paths = %v, want nil", got)
 	}
 }
