@@ -12,7 +12,7 @@ package agent
 // This test is the corpus that closes that gap. Every case builds its frame
 // with the real producer (delegateNotificationContent over the packet
 // delegateFinishFromRun settles, delegateQuietAttentionContent,
-// formatJobNotificationBlock), wraps it in a steering turn the way the
+// delivery.FormatJobNotificationBlock), wraps it in a steering turn the way the
 // producers append it, and projects that turn through apptranscript the way
 // history reaches the wire. The AppWire package's steeringNotifications tests
 // and the phone's transcript row tests read the file this test pins.
@@ -183,13 +183,13 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 		ExitCode: new(1),
 	})
 	unreachableFailedChild.Reason = "child unreachable: " + unreachableFailedChild.Reason
-	completedExcerpt := notificationExcerpt{text: "ok  \tprimeradiant.com/evener/agent\t12.3s", complete: true}
-	failedExcerpt := notificationExcerpt{
-		text:     "--- FAIL: TestTreeSettle (0.02s)\n    tree_test.go:88: drain ran before settle\nFAIL",
-		complete: true,
+	completedExcerpt := delivery.NotificationExcerpt{Text: "ok  \tprimeradiant.com/evener/agent\t12.3s", Complete: true}
+	failedExcerpt := delivery.NotificationExcerpt{
+		Text:     "--- FAIL: TestTreeSettle (0.02s)\n    tree_test.go:88: drain ran before settle\nFAIL",
+		Complete: true,
 	}
-	frame := func(n delivery.JobNotification, excerpt notificationExcerpt) string {
-		return formatJobNotificationBlock(n, excerpt, transcriptReaderDirect)
+	frame := func(n delivery.JobNotification, excerpt delivery.NotificationExcerpt) string {
+		return delivery.FormatJobNotificationBlock(n, excerpt, delivery.TranscriptReaderDirect)
 	}
 	const entityText = `& < &lt; &amp; &amp;lt; " > ' &quot; &gt; &#39;`
 	entityMessage, err := json.Marshal(entityText)
@@ -206,7 +206,7 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 		{
 			name: "job-literal-entities",
 			note: "Literal sender entities survive a real job excerpt body round trip.",
-			turn: notificationWireReminder(frame(shellCompleted, notificationExcerpt{text: entityText, complete: true})),
+			turn: notificationWireReminder(frame(shellCompleted, delivery.NotificationExcerpt{Text: entityText, Complete: true})),
 		},
 		{
 			name: "delegate-update-literal-entities",
@@ -216,7 +216,7 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 		{
 			name: "watch-note-literal-entities",
 			note: "Condition watch notes pass through the central body encoder exactly once.",
-			turn: notificationWireReminder(frame(entityWatch, notificationExcerpt{})),
+			turn: notificationWireReminder(frame(entityWatch, delivery.NotificationExcerpt{})),
 		},
 		{
 			name: "delegate-reported",
@@ -307,27 +307,27 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 		{
 			name: "job-shell-killed",
 			note: "A background shell job whose command a signal killed.",
-			turn: notificationWireReminder(frame(shellKilled, notificationExcerpt{})),
+			turn: notificationWireReminder(frame(shellKilled, delivery.NotificationExcerpt{})),
 		},
 		{
 			name: "job-shell-cancelled",
 			note: "A background shell job that was cancelled.",
-			turn: notificationWireReminder(frame(shellCancelled, notificationExcerpt{})),
+			turn: notificationWireReminder(frame(shellCancelled, delivery.NotificationExcerpt{})),
 		},
 		{
 			name: "job-shell-attention",
 			note: "A stable shell job a subagent started, delivered to its owner through the attention path: no steering kind.",
-			turn: notificationWireAttention(job.ShellAttentionID("job_10", "gen_1"), frame(shellUnderDelegate, notificationExcerpt{})),
+			turn: notificationWireAttention(job.ShellAttentionID("job_10", "gen_1"), frame(shellUnderDelegate, delivery.NotificationExcerpt{})),
 		},
 		{
 			name: "job-pair",
 			note: "Two notifications delivered in one steering turn, joined the way formatJobNotificationReminder joins them.",
-			turn: notificationWireReminder(frame(shellStopped, notificationExcerpt{}), frame(timerFired, notificationExcerpt{})),
+			turn: notificationWireReminder(frame(shellStopped, delivery.NotificationExcerpt{}), frame(timerFired, delivery.NotificationExcerpt{})),
 		},
 		{
 			name: "job-watch-send",
 			note: "A watch's send frame delivered on its trigger.",
-			turn: notificationWireReminder(frame(watchSend, notificationExcerpt{})),
+			turn: notificationWireReminder(frame(watchSend, delivery.NotificationExcerpt{})),
 		},
 		{
 			name: "job-watch-exit-nonzero",
@@ -337,32 +337,32 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 		{
 			name: "job-watch-send-failed",
 			note: "A send-rail diagnostic: the watch's delivery failed, so the frame names a failure reason rather than a trigger.",
-			turn: notificationWireReminder(frame(watchSendFailed, notificationExcerpt{})),
+			turn: notificationWireReminder(frame(watchSendFailed, delivery.NotificationExcerpt{})),
 		},
 		{
 			name: "job-watch-output-dropped",
 			note: "The feed guard dropped a watch's output, so the frame names a failed delivery.",
-			turn: notificationWireReminder(frame(watchOutputDropped, notificationExcerpt{})),
+			turn: notificationWireReminder(frame(watchOutputDropped, delivery.NotificationExcerpt{})),
 		},
 		{
 			name: "job-watch-attach-scan-skipped",
 			note: "The attach scan could not install the watch's level-trigger, so the frame names a failed delivery.",
-			turn: notificationWireReminder(frame(watchAttachScanSkipped, notificationExcerpt{})),
+			turn: notificationWireReminder(frame(watchAttachScanSkipped, delivery.NotificationExcerpt{})),
 		},
 		{
 			name: "job-watch-child-unreachable",
 			note: "The runtime fallback drop for an unreachable child, carried on a send-rail diagnostic frame.",
-			turn: notificationWireReminder(frame(watchChildUnreachable, notificationExcerpt{})),
+			turn: notificationWireReminder(frame(watchChildUnreachable, delivery.NotificationExcerpt{})),
 		},
 		{
 			name: "job-watch-runaway-dropped",
 			note: "The runaway guard dropped a condition fire's notification: a send-rail diagnostic, never a trigger.",
-			turn: notificationWireReminder(frame(watchRunawayDropped, notificationExcerpt{})),
+			turn: notificationWireReminder(frame(watchRunawayDropped, delivery.NotificationExcerpt{})),
 		},
 		{
 			name: "job-record-child-unreachable-failed",
 			note: "The restart drain renders a pending failed job record itself, prefixed child unreachable: a failed job frame, not a watch.",
-			turn: notificationWireReminder(frame(unreachableFailedChild, notificationExcerpt{})),
+			turn: notificationWireReminder(frame(unreachableFailedChild, delivery.NotificationExcerpt{})),
 		},
 	}
 

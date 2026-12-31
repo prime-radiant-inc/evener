@@ -515,7 +515,7 @@ func projectJobRecordAt(viewer *Session, assessor *Session, rec *jobstore.JobRec
 		Status:             string(rec.Status),
 		Phase:              statusView.Phase,
 		Reason:             stringPtrOrNil(rec.Reason),
-		Description:        jobRecordDisplayLabel(rec),
+		Description:        jobview.DisplayLabel(rec),
 		ParentJobID:        stringPtrOrNil(rec.ParentJobID),
 		ParentDelegateID:   stringPtrOrNil(rec.ParentDelegateID),
 		OwnerSessionID:     rec.OwnerSessionID,

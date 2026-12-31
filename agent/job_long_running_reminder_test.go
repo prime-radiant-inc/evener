@@ -121,7 +121,7 @@ func (r *reminderRig) reminders() []delivery.JobNotification {
 
 // listed reports whether the reminder's rendered block names jobID.
 func listed(n delivery.JobNotification, jobID string) bool {
-	return strings.Contains(formatJobNotificationBlock(n, notificationExcerpt{}, transcriptReaderAbsent), jobID)
+	return strings.Contains(delivery.FormatJobNotificationBlock(n, delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent), jobID)
 }
 
 func TestIdleSessionIsWokenWithLongRunningJobReminder(t *testing.T) {

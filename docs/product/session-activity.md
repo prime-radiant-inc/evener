@@ -1372,7 +1372,7 @@ integer range. Preserve invalid values only in the raw frame.
 | `completed` or `done` | Success unless a nonzero exit contradicts it. |
 | Missing or unknown status | Neutral unless a nonzero exit establishes failure. |
 
-The [producer](../../agent/job_notify.go) sends intent separately
+The [frame formatter](../../agent/internal/delivery/terminal.go) sends intent separately
 from description. The ordinary secondary label prefers intent,
 then description, then a specific job type. On error, the parser
 can fall back to description only when the frame includes the intent

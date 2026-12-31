@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -134,7 +135,7 @@ func (s *Session) persistSkillToolObligations(state *schema.SkillTurnState) erro
 		s.mu.Lock()
 		skillstate.RollbackObligations(&s.skillLifecycle, state.Obligations)
 		s.mu.Unlock()
-		s.emit(warningDataFromError("saving skill delivery obligations failed", err))
+		s.emit(delivery.WarningDataFromError("saving skill delivery obligations failed", err))
 		return err
 	}
 	return nil
@@ -158,7 +159,7 @@ func (s *Session) recordSkillCarrierDurably(live, persisted schema.Turn) error {
 		func() { s.history = append(s.history, live) },
 	)
 	if err != nil {
-		s.emit(warningDataFromError("recording a skill carrier turn failed", err))
+		s.emit(delivery.WarningDataFromError("recording a skill carrier turn failed", err))
 	}
 	return err
 }
@@ -334,7 +335,7 @@ func (s *Session) prepareSkillDelivery(ctx context.Context, profile *provider.Pr
 		// Obligation identity corrections and failure finalizations must be
 		// durable before a retry or restart can lose them.
 		if err := s.saveMeta(); err != nil {
-			s.emit(warningDataFromError("saving skill delivery state failed", err))
+			s.emit(delivery.WarningDataFromError("saving skill delivery state failed", err))
 			return req, commit, err
 		}
 	}
@@ -392,7 +393,7 @@ func (s *Session) commitSkillDelivery(ctx context.Context, commit skillstate.Del
 		s.mu.Lock()
 		admission.Rollback(&s.skillLifecycle)
 		s.mu.Unlock()
-		s.emit(warningDataFromError("saving skill delivery admission failed", err))
+		s.emit(delivery.WarningDataFromError("saving skill delivery admission failed", err))
 		return true, err
 	}
 	for _, name := range admission.NewBodies {

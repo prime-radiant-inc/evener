@@ -18,11 +18,12 @@ func (jm *jobManager) onSessionEvent(ev events.SessionEvent) {
 	jm.mu.Lock()
 	notifications, deliveries, emitting := jm.evaluateWatchesLocked(ev)
 	jm.mu.Unlock()
-	jm.finishWatchEvaluation(noBound, notifications, deliveries, emitting)
+	jm.finishWatchEvaluation(delivery.NoBound{}, notifications, deliveries, emitting)
 }
 
 // onSessionEventContext is onSessionEvent on the bound of the caller that sent
-// the event. noBound is the ordinary path and keeps today's behavior exactly.
+// the event. delivery.NoBound is the ordinary path and keeps today's behavior
+// exactly.
 //
 // The bound matters because the flush is SYNCHRONOUS with the send that caused
 // it. A close drain's bounded warning can take the last slot in a full
@@ -86,7 +87,8 @@ func (jm *jobManager) evaluateWatchesLocked(ev events.SessionEvent) (notificatio
 }
 
 // finishWatchEvaluation persists the sends and wakes, and publishes the watch
-// activity that moved, on the caller's bound (noBound on the ordinary path).
+// activity that moved, on the caller's bound (delivery.NoBound on the ordinary
+// path).
 //
 // Called from Session.emit; only persist + wake here so watch delivery does not
 // re-enter session event emission (spec §3).
@@ -206,12 +208,6 @@ func (jm *jobManager) watchReceiverSession(cfg *watchConfig) string {
 	return jm.sessionID
 }
 
-// ownMessageNotice marks a delivery whose event was directly caused by the
-// receiving session's own message, hops of them in this back-and-forth.
-func ownMessageNotice(hops int) string {
-	return sysmsg.Notification(fmt.Sprintf("This event was directly caused by your own message (exchange %d of this back-and-forth).", hops))
-}
-
 func (jm *jobManager) watchSendBackstopFires(cfg *watchConfig, state jobstore.WatchSendState) int {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
@@ -239,12 +235,6 @@ func (cfg *watchConfig) pendingDeliveryLocked(deliveryID string) bool {
 		state := cfg.pending[key]
 		return state != nil && state.DeliveryID == deliveryID
 	})
-}
-
-// watchBackstopNotice is the hourly backstop's notice for watchID, which has
-// delivered fires times within the last hour.
-func watchBackstopNotice(watchID string, fires int) string {
-	return sysmsg.Notification(fmt.Sprintf("Watch %s has delivered %d times in the last hour. Its deliveries continue. To get fewer, re-create it with a higher `every`; to stop them, clear it with job_watch(operation=\"clear\", watch_id=%q).", watchID, fires, watchID))
 }
 
 // ownWatchFires returns the distinct delivery ids of watchID's own fires in

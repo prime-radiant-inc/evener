@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/provider"
@@ -336,7 +337,7 @@ func (s *Session) prepareCompactedSkillReloads(ctx context.Context) (*skillstate
 					skillstate.ConsumeReminder(&s.skillLifecycle, publicationID)
 				},
 			); err != nil {
-				s.emit(warningDataFromError("recording the post-compaction skill reminder failed", err))
+				s.emit(delivery.WarningDataFromError("recording the post-compaction skill reminder failed", err))
 				return nil, nil, 0, fmt.Errorf("recording the post-compaction skill reminder: %w", err)
 			}
 			stagedTokens += skillstate.ReloadTurnTokens(content)
@@ -359,7 +360,7 @@ func (s *Session) prepareCompactedSkillReloads(ctx context.Context) (*skillstate
 // turn (skillstate.Reconcile).
 func (s *Session) persistSkillReloadReminderConsumption() error {
 	if err := s.saveMeta(); err != nil {
-		s.emit(warningDataFromError("persisting the compaction skill reminder consumption failed", err))
+		s.emit(delivery.WarningDataFromError("persisting the compaction skill reminder consumption failed", err))
 		return err
 	}
 	return nil
@@ -458,7 +459,7 @@ func (s *Session) admitCompactedSkillReloads(ctx context.Context, profile *provi
 		}
 		return err
 	}(); err != nil {
-		s.emit(warningDataFromError("persisting the compacted skill reload admission failed", err))
+		s.emit(delivery.WarningDataFromError("persisting the compacted skill reload admission failed", err))
 		return err
 	}
 	for _, carrier := range plan.Carriers {

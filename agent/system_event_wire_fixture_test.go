@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
@@ -231,7 +232,7 @@ func TestSystemEventWireFixtures(t *testing.T) {
 // turn carries turn.error (StampTurnFailure) and the error systemMessage.
 func systemEventWireFailedTurn(t *testing.T) appwire.Turn {
 	t.Helper()
-	data := enrichErrorData(events.ErrorData{Error: "Provider exploded: 529 overloaded"})
+	data := delivery.EnrichErrorData(events.ErrorData{Error: "Provider exploded: 529 overloaded"})
 	info := schema.TurnFailureInfo{Message: data.Error, Source: data.Source, Title: data.Title, Hint: data.Hint}
 	failure := schema.NewTurn(schema.TurnFailure, llm.System(info.Message))
 	failure.Error = &info
@@ -291,7 +292,7 @@ func systemEventWireFailedTurnWithOtherError(t *testing.T) appwire.Turn {
 	t.Helper()
 	turn := systemEventWireFailedTurn(t)
 	message := "MCP server github disconnected"
-	data := enrichErrorData(events.ErrorData{Error: message})
+	data := delivery.EnrichErrorData(events.ErrorData{Error: message})
 	other, ok := apptranscript.SystemMessage(apptranscript.NoticeAnnouncement{
 		EventKind:   appwire.ThreadItemEventKindError,
 		Description: data.Title,

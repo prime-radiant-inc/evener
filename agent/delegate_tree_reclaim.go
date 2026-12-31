@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 )
 
 // delegateIdleReleaseDelayDefault is how long a stable delegate stays warm
@@ -707,7 +708,7 @@ func (s *Session) releaseIdleRuntimeAfterFinalize() bool {
 			// back up.
 			s.rescheduleIdleRuntimeReleaseRetry()
 		default:
-			s.emit(warningDataFromError("idle runtime release claim failed", err))
+			s.emit(delivery.WarningDataFromError("idle runtime release claim failed", err))
 		}
 		return false
 	}
@@ -777,7 +778,7 @@ func (s *Session) releaseIdleRuntimeAfterFinalize() bool {
 		unhookReclaimedRuntimeRecord(entry)
 	}
 	if err := s.delegateController.CompleteRuntimeReclamation(claim, closed); err != nil {
-		s.emit(warningDataFromError("idle runtime release completion failed", err))
+		s.emit(delivery.WarningDataFromError("idle runtime release completion failed", err))
 		return false
 	}
 	completed = true

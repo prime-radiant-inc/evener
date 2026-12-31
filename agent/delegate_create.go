@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
@@ -851,7 +852,7 @@ func (runtime delegateRuntime) retainFailedStartCandidate(prepared *preparedSuba
 // report to the delegate's owner. A delivery that cannot land yet stays queued.
 func (s *Session) announceSettledGeneration(plans delegateMutationPlans) {
 	if err := s.executeDelegateMutationPlans(plans); err != nil {
-		s.emit(warningDataFromError("delegate result delivery incomplete", err))
+		s.emit(delivery.WarningDataFromError("delegate result delivery incomplete", err))
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/provenance"
@@ -148,7 +149,7 @@ func channelClosed(ch <-chan struct{}) bool {
 // delegate takes its next start, warning if the report fails.
 func (s *Session) releaseFinishedGeneration(lease delegateLease, runtime *Session) {
 	if err := s.delegateController.ReportFinalizationQuiesced(lease, runtime); err != nil {
-		s.emit(warningDataFromError("delegate finalization quiescence report failed", err))
+		s.emit(delivery.WarningDataFromError("delegate finalization quiescence report failed", err))
 	}
 }
 
@@ -396,7 +397,7 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 	bindDelegateActivity(sub.sess, s.delegateController, started.lease)
 	if restored {
 		if err := sub.sess.runDeferredRestoreSideEffects(); err != nil {
-			s.emit(warningDataFromError("restored delegate side effects incomplete", err))
+			s.emit(delivery.WarningDataFromError("restored delegate side effects incomplete", err))
 		}
 	}
 	s.mu.Lock()
@@ -416,7 +417,7 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 	// row's turn may be missing from the resident history; restore it, in
 	// transcript arrival order, before the run builds its first request.
 	if err := sub.sess.restorePendingDelegateAttentionTurns(); err != nil {
-		s.emit(warningDataFromError("restore pending delegate attention for send", err))
+		s.emit(delivery.WarningDataFromError("restore pending delegate attention for send", err))
 	}
 	if observer := s.cfg.testOnly.delegateSendStartCommitted; observer != nil {
 		observer(sub)
@@ -444,7 +445,7 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 	// receipt is answered by its tool commit, and the stop abandons it only
 	// after proving that commit is gone, recording the lost result.
 	if execErr := s.executeDelegateMutationPlans(plans); execErr != nil {
-		s.emit(warningDataFromErrorCode(events.WarningCodeDelegateStartDeliveryReplay, "delegate start delivery replay failed", execErr))
+		s.emit(delivery.WarningDataFromErrorCode(events.WarningCodeDelegateStartDeliveryReplay, "delegate start delivery replay failed", execErr))
 	}
 	runCtx, runCancel := context.WithCancel(started.ctx)
 	runCtx = context.WithValue(runCtx, delegateRunLeaseContextKey{}, started.lease)

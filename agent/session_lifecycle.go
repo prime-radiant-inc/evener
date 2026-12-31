@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/sysmsg"
@@ -1121,7 +1122,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			err = errors.Join(err, finishErr)
 			return
 		}
-		s.emit(warningDataFromError("mid-turn delegate attention consumption failed; left pending for its wake", finishErr))
+		s.emit(delivery.WarningDataFromError("mid-turn delegate attention consumption failed; left pending for its wake", finishErr))
 	}()
 	// Flush meta.json on every exit from this function — normal return, error
 	// return, ctx cancellation, retry-budget exhaustion, or panic. Without
@@ -1322,7 +1323,7 @@ func (s *Session) beginInputProcessing(ctx context.Context, run *turnRun) error 
 
 	select {
 	case <-ctx.Done():
-		s.emit(errorDataFromError(ctx.Err()))
+		s.emit(delivery.ErrorDataFromError(ctx.Err()))
 		// Leave the processing boundary for the outer cancellation handler. It
 		// must first admit the interrupt marker, then settle Awaiting when a
 		// pending ask survives a rejected marker; settling Idle here would make
@@ -1523,13 +1524,13 @@ func (s *Session) admitInputTurn(ctx context.Context, run *turnRun) (bool, error
 		// A known but failed skill route is a visible failed input: the
 		// original request is recorded above for correction and explicit
 		// retry, and no dependent model work dispatches.
-		s.emitTurnFailure(errorDataFromError(run.skillRouteErr))
+		s.emitTurnFailure(delivery.ErrorDataFromError(run.skillRouteErr))
 		s.finishProcessingAtBoundary(ctx, SessionIdle)
 		return false, nil //nolint:nilerr // a failed skill route is emitted as a visible failed input and settled at the idle boundary
 	}
 	if run.skillBatch != nil {
 		if err := s.admitSkillActivationBatch(run.skillBatch); err != nil {
-			s.emitTurnFailure(errorDataFromError(err))
+			s.emitTurnFailure(delivery.ErrorDataFromError(err))
 			s.finishProcessingAtBoundary(ctx, SessionIdle)
 			return false, nil
 		}
@@ -1885,7 +1886,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 				StableTurnID:     queuedIdentity.StableTurnID,
 				Turn:             s.recordedUserInputTurn(userInputTurn),
 			})
-			s.emit(errorDataFromError(failure))
+			s.emit(delivery.ErrorDataFromError(failure))
 			return failure
 		}
 		s.setClientMutationAskEvidence(&turn, queuedIdentity.ClientMutationID, "")
@@ -2142,9 +2143,9 @@ func (s *Session) acceptSteeringCarrierInput(ctx context.Context, identity queue
 		// askPending set, so its failure must not be a resolution boundary
 		// either, or restore would diverge from live.
 		if s.steeringCarrierClaimAnswersAsk(identity) {
-			s.emitSteeringCarrierTurnFailure(errorDataFromError(err), identity.ClientMutationID)
+			s.emitSteeringCarrierTurnFailure(delivery.ErrorDataFromError(err), identity.ClientMutationID)
 		} else {
-			s.emitTurnFailure(errorDataFromError(err))
+			s.emitTurnFailure(delivery.ErrorDataFromError(err))
 		}
 		return err
 	case carrierSteerFailed:

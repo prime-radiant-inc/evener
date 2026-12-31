@@ -1569,7 +1569,7 @@ func (s *Session) deferUnleasedWatchNotices(ctx context.Context, jobNotifs []del
 		}
 		appended, err := s.persistDeferredWatchNotice(d.Notification)
 		if err != nil {
-			s.emit(warningDataFromError("persist deferred watch notice", err))
+			s.emit(delivery.WarningDataFromError("persist deferred watch notice", err))
 			if !appended {
 				// Not durable, so it must not ride this reminder. Back on the
 				// queue, owed and untouched, for the next attempt to make it

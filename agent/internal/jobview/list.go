@@ -20,6 +20,19 @@ import (
 // state reliably. Production only increments it.
 var durableVisits atomic.Int64
 
+// DisplayLabel identifies a job in a listing: the record's description,
+// falling back to its command, then its task.
+func DisplayLabel(rec *jobstore.JobRecord) string {
+	description := rec.Description
+	if description == "" {
+		description = rec.Command
+	}
+	if description == "" {
+		description = rec.Task
+	}
+	return description
+}
+
 // chunkRecords is how many records one List chunk
 // holds. A page skips whole chunks by their counts and scans within at most
 // one, and extending a list copies the chunk list plus each chunk the delta

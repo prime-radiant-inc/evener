@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 )
 
 // errDelegateGenerationMismatch is returned by StopSubtreeGeneration when the
@@ -1197,7 +1198,7 @@ func (c *delegateTreeController) runStopReconcileDriver(stop *delegateStopState,
 	err := c.drainStopAbandonable(driver.ctx, stop, root, driver.ctx.Done(), false)
 	if c.publishStopDriverDone(stop, driver, root, release, err) {
 		// The one warning about this stop: the retries stay silent.
-		root.emit(warningDataFromError("delegate stop incomplete", err))
+		root.emit(delivery.WarningDataFromError("delegate stop incomplete", err))
 	}
 }
 

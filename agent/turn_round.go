@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/turn"
@@ -160,7 +161,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.R
 			InteractionID: reply.ID,
 			Status:        reply.Finish.Raw,
 		}
-		errData := errorDataFromError(settlementErr)
+		errData := delivery.ErrorDataFromError(settlementErr)
 		errData.Cause = &events.ErrorCause{
 			Kind:     "provider",
 			Provider: run.accepted.usedProfile.ID(),

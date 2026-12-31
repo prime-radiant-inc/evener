@@ -1474,7 +1474,7 @@ extension DemoWorld {
     }
 
     /// A background job's ending as it reaches its owner, with its whole
-    /// output as the excerpt (agent/job_notify.go, formatJobNotificationBody).
+    /// output as the excerpt (agent/internal/delivery/terminal.go, formatJobNotificationBody).
     static func jobEnded(_ job: DemoJob) -> ThreadItem {
         let row = job.row
         let attributes = [

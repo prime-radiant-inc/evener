@@ -122,7 +122,7 @@ func TestHubRosterWatchDeliveredFrame(t *testing.T) {
 	if len(entries) != 1 || !equalRosterEvent(entries[0], want) {
 		t.Fatalf("delivered entries=%+v, want %+v", entries, want)
 	}
-	if block := formatJobNotificationBlock(n, notificationExcerpt{}, transcriptReaderAbsent); len(rosterFrameEntries(t, block)) != 1 || !equalRosterEvent(rosterFrameEntries(t, block)[0], want) {
+	if block := delivery.FormatJobNotificationBlock(n, delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent); len(rosterFrameEntries(t, block)) != 1 || !equalRosterEvent(rosterFrameEntries(t, block)[0], want) {
 		t.Fatalf("model-visible frame=%s", block)
 	}
 }
@@ -215,7 +215,7 @@ func TestHubRosterWatchPendingAppendFailureRecoversFullSnapshot(t *testing.T) {
 	if len(delivered) != 1 {
 		t.Fatalf("recovery delivered=%d, want one authoritative full snapshot", len(delivered))
 	}
-	frame := formatJobNotificationBlock(delivered[0].Notification, notificationExcerpt{}, transcriptReaderAbsent)
+	frame := delivery.FormatJobNotificationBlock(delivered[0].Notification, delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent)
 	entries := rosterFrameEntries(t, frame)
 	if len(entries) != 2 || !equalRosterEvent(entries[0], a) || !equalRosterEvent(entries[1], b) {
 		t.Fatalf("recovery entries=%+v, want A and B", entries)
@@ -259,7 +259,7 @@ func TestHubRosterWatchRecoveryInitialReplacesDeltaAfterSettledResync(t *testing
 	if len(delivered) != 1 {
 		t.Fatalf("recovery delivered=%d, want one authoritative empty snapshot", len(delivered))
 	}
-	frame := formatJobNotificationBlock(delivered[0].Notification, notificationExcerpt{}, transcriptReaderAbsent)
+	frame := delivery.FormatJobNotificationBlock(delivered[0].Notification, delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent)
 	if entries := rosterFrameEntries(t, frame); len(entries) != 0 {
 		t.Fatalf("pending delta survived authoritative empty recovery: %+v", entries)
 	}
@@ -306,7 +306,7 @@ func TestHubRosterWatchPendingInitialMarkerSurvivesDelta(t *testing.T) {
 			if len(delivered) != 1 {
 				t.Fatalf("delivered=%d, want one coalesced initial", len(delivered))
 			}
-			frame := formatJobNotificationBlock(delivered[0].Notification, notificationExcerpt{}, transcriptReaderAbsent)
+			frame := delivery.FormatJobNotificationBlock(delivered[0].Notification, delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent)
 			entries := rosterFrameEntries(t, frame)
 			if len(entries) != 2 || !equalRosterEvent(entries[0], a) || !equalRosterEvent(entries[1], b) {
 				t.Fatalf("coalesced initial entries=%+v, want A and B", entries)
@@ -340,7 +340,7 @@ func TestHubRosterWatchWorkerClearBaseline(t *testing.T) {
 	if len(delivered) != 1 {
 		t.Fatalf("delivered=%d, want one coalesced frame", len(delivered))
 	}
-	entries := rosterFrameEntries(t, formatJobNotificationBlock(delivered[0].Notification, notificationExcerpt{}, transcriptReaderAbsent))
+	entries := rosterFrameEntries(t, delivery.FormatJobNotificationBlock(delivered[0].Notification, delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent))
 	if len(entries) != 1 || entries[0].Ref != entry.Ref || entries[0].Kind != "new" {
 		t.Fatalf("worker Clear delivered entries=%+v", entries)
 	}
@@ -369,7 +369,7 @@ func TestHubRosterWatchEmptyInitial(t *testing.T) {
 	if len(delivered) != 1 {
 		t.Fatalf("empty initial delivered=%d, want one authoritative snapshot", len(delivered))
 	}
-	frame := formatJobNotificationBlock(delivered[0].Notification, notificationExcerpt{}, transcriptReaderAbsent)
+	frame := delivery.FormatJobNotificationBlock(delivered[0].Notification, delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent)
 	if rosterFrameField(frame, "roster_initial: ") != "true" || rosterFrameField(frame, "roster_events: ") != "[]" || len(rosterFrameEntries(t, frame)) != 0 {
 		t.Fatalf("empty initial frame=%s", frame)
 	}
@@ -433,7 +433,7 @@ func TestHubRosterWatchEmptyResyncRecovery(t *testing.T) {
 			if len(delivered) != 1 {
 				t.Fatalf("empty recovery delivered=%d, want authoritative snapshot", len(delivered))
 			}
-			frame := formatJobNotificationBlock(delivered[0].Notification, notificationExcerpt{}, transcriptReaderAbsent)
+			frame := delivery.FormatJobNotificationBlock(delivered[0].Notification, delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent)
 			if rosterFrameField(frame, "roster_initial: ") != "true" || rosterFrameField(frame, "roster_events: ") != "[]" || rosterFrameField(frame, "roster_resync: ") != "" {
 				t.Fatalf("empty recovery frame=%s", frame)
 			}
@@ -504,7 +504,7 @@ func TestHubRosterWatchCoalescesUndeliveredChanges(t *testing.T) {
 	if len(delivered) != 1 {
 		t.Fatalf("delivered=%d, want one coalesced frame", len(delivered))
 	}
-	entries := rosterFrameEntries(t, formatJobNotificationBlock(delivered[0].Notification, notificationExcerpt{}, transcriptReaderAbsent))
+	entries := rosterFrameEntries(t, delivery.FormatJobNotificationBlock(delivered[0].Notification, delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent))
 	if len(entries) != 2 || entries[0].Ref != a.Ref || entries[1].Ref != b.Ref {
 		t.Fatalf("undelivered entries=%+v", entries)
 	}
@@ -551,7 +551,7 @@ func TestHubRosterWatchPreservesResyncAcrossQueuedDelta(t *testing.T) {
 	if len(delivered) != 1 {
 		t.Fatalf("delivered=%d, want one coalesced frame", len(delivered))
 	}
-	frame := formatJobNotificationBlock(delivered[0].Notification, notificationExcerpt{}, transcriptReaderAbsent)
+	frame := delivery.FormatJobNotificationBlock(delivered[0].Notification, delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent)
 	if len(rosterFrameEntries(t, frame)) != 1 || rosterFrameEntries(t, frame)[0].Ref != "local:b" || !strings.Contains(frame, "roster_resync: true") {
 		t.Fatalf("recovery lost in surviving frame: %s", frame)
 	}
@@ -579,7 +579,7 @@ func TestHubRosterWatchLargeRecoveryFrame(t *testing.T) {
 	if len(delivered) != 1 {
 		t.Fatalf("delivered=%d, want one recovered snapshot", len(delivered))
 	}
-	frame := formatJobNotificationBlock(delivered[0].Notification, notificationExcerpt{}, transcriptReaderAbsent)
+	frame := delivery.FormatJobNotificationBlock(delivered[0].Notification, delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent)
 	got := rosterFrameEntries(t, frame)
 	frameBytes := len([]byte(frame))
 	if frameBytes <= watch.FrameMaxChars || frameBytes >= 64*1024 {

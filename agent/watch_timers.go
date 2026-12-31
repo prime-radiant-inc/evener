@@ -216,7 +216,7 @@ func (s *Session) endOwnTimers() {
 	}
 	jm.publishWatchActivity()
 	if err := jm.recordOwedTimerEnds(); err != nil {
-		s.emit(warningDataFromError("record the end of a stopped delegate's timer", err))
+		s.emit(delivery.WarningDataFromError("record the end of a stopped delegate's timer", err))
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/bucketref"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
 )
@@ -14,7 +15,7 @@ import (
 // Activity invalidations travel through the existing bridge without becoming
 // model-facing watch observations. Publication happens outside domain locks.
 func (s *Session) emitSessionActivityChanged(owner string, resource appwire.SessionActivityResource) {
-	s.emitSessionActivityChangedBounded(noBound, owner, resource)
+	s.emitSessionActivityChangedBounded(delivery.NoBound{}, owner, resource)
 }
 
 // emitSessionActivityChangedBounded is emitSessionActivityChanged on the bound
@@ -33,7 +34,7 @@ func (s *Session) emitSessionActivityChangedBounded(ctx context.Context, owner s
 	} else if s.cfg.ToolsOnlyTreeRootID != "" && s.cfg.ToolsOnlyTreeRootID != owner {
 		targets = append(targets, s.cfg.ToolsOnlyTreeRootID)
 	}
-	if !suppliedCallerBound(ctx) {
+	if !delivery.SuppliedCallerBound(ctx) {
 		s.publishSessionActivityChanged(owner, targets, resource)
 		return true
 	}
@@ -51,7 +52,7 @@ func (s *Session) publishSessionActivityChanged(owner string, targets []string, 
 // whether it reached the stream. An unmarked context keeps the session's own
 // publication path exactly as sendEventOnContext has it.
 func (s *Session) sendActivityInvalidation(ctx context.Context, data events.EventData) bool {
-	if !suppliedCallerBound(ctx) {
+	if !delivery.SuppliedCallerBound(ctx) {
 		ctx = context.Background()
 	}
 	_, _, delivered := s.sendEventContext(ctx, data, nil)
@@ -134,13 +135,13 @@ func (jm *jobManager) noteWatchActivity(receiver string) {
 	jm.watchActivityMu.Unlock()
 }
 func (jm *jobManager) publishWatchActivity() {
-	jm.publishWatchActivityContext(noBound)
+	jm.publishWatchActivityContext(delivery.NoBound{})
 }
 
 // publishWatchActivityContext flushes the receivers whose watch activity moved,
-// on the bound of the caller that caused the move. noBound is the ordinary path
-// and keeps today's behavior exactly: the session's published close budget when
-// there is one, and no caller deadline otherwise.
+// on the bound of the caller that caused the move. delivery.NoBound is the
+// ordinary path and keeps today's behavior exactly: the session's published
+// close budget when there is one, and no caller deadline otherwise.
 //
 // It exists because the flush is SYNCHRONOUS with the send that triggered it.
 // A close drain publishing a lost-result warning can take the last slot in a

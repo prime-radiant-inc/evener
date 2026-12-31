@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -25,9 +26,9 @@ func TestStableShellNotificationExcerptWithReadTranscript_OutputPathError(t *tes
 		OutputPath:  "/nonexistent/path/output.log",
 		OutputBytes: 0,
 	}
-	got := stableShellNotificationExcerptWithReadTranscript("/some/store/jobs.jsonl", rec, transcriptReaderAbsent)
+	got := stableShellNotificationExcerptWithReadTranscript("/some/store/jobs.jsonl", rec, delivery.TranscriptReaderAbsent)
 	// readClosedJobOutput fails to open the nonexistent path.
-	if got.text != "" {
+	if got.Text != "" {
 		t.Fatalf("expected empty excerpt for stat error, got %#v", got)
 	}
 }
@@ -46,8 +47,8 @@ func TestStableShellNotificationExcerptWithReadTranscript_OutputBytesMismatch(t 
 		OutputPath:  outputPath,
 		OutputBytes: 999, // mismatch with actual file size
 	}
-	got := stableShellNotificationExcerptWithReadTranscript("/some/store/jobs.jsonl", rec, transcriptReaderAbsent)
-	if got.text != "" {
+	got := stableShellNotificationExcerptWithReadTranscript("/some/store/jobs.jsonl", rec, delivery.TranscriptReaderAbsent)
+	if got.Text != "" {
 		t.Fatalf("expected empty excerpt for bytes mismatch, got %#v", got)
 	}
 }
@@ -67,11 +68,11 @@ func TestStableShellNotificationExcerptWithReadTranscript_ValidOutput(t *testing
 		OutputPath:  outputPath,
 		OutputBytes: int64(len(content)),
 	}
-	got := stableShellNotificationExcerptWithReadTranscript("/some/store/jobs.jsonl", rec, transcriptReaderAbsent)
-	if got.text == "" {
+	got := stableShellNotificationExcerptWithReadTranscript("/some/store/jobs.jsonl", rec, delivery.TranscriptReaderAbsent)
+	if got.Text == "" {
 		t.Fatalf("expected non-empty excerpt, got %#v", got)
 	}
-	if !got.complete {
+	if !got.Complete {
 		t.Fatal("expected complete excerpt")
 	}
 }
@@ -90,8 +91,8 @@ func TestStableShellNotificationExcerptWithReadTranscript_EmptyOutputFile(t *tes
 		OutputPath:  outputPath,
 		OutputBytes: 0,
 	}
-	got := stableShellNotificationExcerptWithReadTranscript("/some/store/jobs.jsonl", rec, transcriptReaderAbsent)
-	if got.text != "" {
+	got := stableShellNotificationExcerptWithReadTranscript("/some/store/jobs.jsonl", rec, delivery.TranscriptReaderAbsent)
+	if got.Text != "" {
 		t.Fatalf("expected empty excerpt for empty file, got %#v", got)
 	}
 }
@@ -116,8 +117,8 @@ func TestStableShellNotificationExcerptWithReadTranscript_DefaultPath(t *testing
 		Type:        jobstore.JobShell,
 		OutputBytes: int64(len(content)),
 	}
-	got := stableShellNotificationExcerptWithReadTranscript(storePath, rec, transcriptReaderAbsent)
-	if got.text == "" {
+	got := stableShellNotificationExcerptWithReadTranscript(storePath, rec, delivery.TranscriptReaderAbsent)
+	if got.Text == "" {
 		t.Fatalf("expected non-empty excerpt from default path, got %#v", got)
 	}
 }

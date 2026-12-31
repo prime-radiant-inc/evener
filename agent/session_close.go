@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/sessionlog"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -271,7 +272,7 @@ func closeBudgetWarningHint(logPath string, logErr error) string {
 	case errors.Is(logErr, errSessionLogAppendTimeout):
 		return hint + " The close warning's session log entry is unconfirmed at the deadline; check the session log at " + logPath + "."
 	case logErr != nil:
-		if reason := sanitizeWarningText(logErr.Error()); reason != "" {
+		if reason := delivery.SanitizeWarningText(logErr.Error()); reason != "" {
 			return hint + " The close warning has no session log entry. The session log write failed: " + reason + "."
 		}
 		return hint + " The close warning has no session log entry."
@@ -795,7 +796,7 @@ func (s *Session) closeDelegateRuntimeTree(ctx context.Context) bool {
 	if err == nil {
 		return false
 	}
-	if suppliedCallerBound(ctx) {
+	if delivery.SuppliedCallerBound(ctx) {
 		s.warnIncompleteCloseBeforeDisposal(ctx, "delegate tree", err)
 	} else {
 		s.warnIncompleteClose("delegate tree", err)

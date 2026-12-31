@@ -703,3 +703,25 @@ func TestActivityJobListLiveOverlayHasNoDuplicate(t *testing.T) {
 		}
 	}
 }
+
+func TestDisplayLabelPrefersDescriptionThenCommandThenTask(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                       string
+		description, command, task string
+		want                       string
+	}{
+		{name: "description", description: "explicit description", command: "shell command", task: "delegate task", want: "explicit description"},
+		{name: "command fallback", command: "shell command", task: "delegate task", want: "shell command"},
+		{name: "task fallback", task: "delegate task", want: "delegate task"},
+		{name: "empty", want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rec := &jobstore.JobRecord{Description: tc.description, Command: tc.command, Task: tc.task}
+			if got := DisplayLabel(rec); got != tc.want {
+				t.Fatalf("DisplayLabel() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

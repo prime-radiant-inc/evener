@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/readhistory"
@@ -1184,7 +1185,7 @@ func (s *Session) commitToolResultsSynced(liveTurn, persistedTurn schema.Turn, c
 			s.rollbackCodeWorkspace()
 		}
 		if hasSkillState {
-			s.emit(warningDataFromError("recording a skill carrier turn failed", err))
+			s.emit(delivery.WarningDataFromError("recording a skill carrier turn failed", err))
 		} else if len(commits) == 0 {
 			s.emit(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
 		}

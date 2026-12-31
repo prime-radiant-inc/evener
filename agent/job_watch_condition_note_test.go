@@ -54,7 +54,7 @@ func TestConditionWatchNote_RidesTheFiredNotification(t *testing.T) {
 	if notified[0].Note != "deploy gate" {
 		t.Fatalf("notification note = %q, want %q", notified[0].Note, "deploy gate")
 	}
-	block := formatJobNotificationBlock(notified[0], notificationExcerpt{}, transcriptReaderAbsent)
+	block := delivery.FormatJobNotificationBlock(notified[0], delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent)
 	if !strings.Contains(block, "Note: deploy gate") {
 		t.Fatalf("block lacks the note:\n%s", block)
 	}
@@ -81,7 +81,7 @@ func TestConditionWatchNote_LiteralEntityTextSurvivesTheBodyCodec(t *testing.T) 
 	if len(notified) != 1 {
 		t.Fatalf("match must fire once; got %d: %+v", len(notified), notified)
 	}
-	block := formatJobNotificationBlock(notified[0], notificationExcerpt{}, transcriptReaderAbsent)
+	block := delivery.FormatJobNotificationBlock(notified[0], delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent)
 	// The literal "&lt;" must ride double-escaped ("&amp;lt;"): a single decode
 	// then restores the literal text instead of collapsing it to "<".
 	if !strings.Contains(block, "Note: watch for &amp;lt;tag&amp;gt; &amp;amp; &amp;quot;q&amp;quot;") {
@@ -109,7 +109,7 @@ func TestSessionConditionWatchNote_RidesTheFiredNotification(t *testing.T) {
 	if notified[0].Note != "tool audit" {
 		t.Fatalf("notification note = %q, want %q", notified[0].Note, "tool audit")
 	}
-	block := formatJobNotificationBlock(notified[0], notificationExcerpt{}, transcriptReaderAbsent)
+	block := delivery.FormatJobNotificationBlock(notified[0], delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent)
 	if !strings.Contains(block, "Watch event triggered:") || !strings.Contains(block, "Note: tool audit") {
 		t.Fatalf("session watch block lacks the note:\n%s", block)
 	}

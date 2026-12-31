@@ -293,6 +293,64 @@ func TestStopChildrenStopsReachableChildrenAndReportsTheRest(t *testing.T) {
 	}
 }
 
+// Stopping a parent's children with none recorded reports an empty result.
+// With two live local children of the parent, both are cancelled and signalled,
+// and the exact result records carry the parent's reason and job id.
+func TestCovStopChildren(t *testing.T) {
+	t.Parallel()
+	s := newSession(t)
+
+	stopped, err := s.stopChildren("parent_nonexistent")
+	if err != nil {
+		t.Fatalf("stopChildren with no children: %v", err)
+	}
+	if stopped != nil {
+		t.Fatalf("no children should yield nil, got %+v", stopped)
+	}
+
+	const parent = "parent_job_1"
+	at := frozenTestTime
+	journalJob(t, s.jobManager, "child_1", s.ID(), parent, at)
+	child1Signals := runLiveJob(s.jobManager, "child_1", parent)
+	journalJob(t, s.jobManager, "child_2", s.ID(), parent, at)
+	child2Signals := runLiveJob(s.jobManager, "child_2", parent)
+
+	stopped, err = s.stopChildren(parent)
+	if err != nil {
+		t.Fatalf("stopChildren: %v", err)
+	}
+	if len(stopped) != 2 {
+		t.Fatalf("want 2 stopped, got %d", len(stopped))
+	}
+	stoppedByID := make(map[string]*jobstore.JobRecord, len(stopped))
+	for _, rec := range stopped {
+		stoppedByID[rec.JobID] = rec
+	}
+	for _, id := range []string{"child_1", "child_2"} {
+		got := stoppedByID[id]
+		if got == nil || got.Status != jobstore.StatusCancelled || got.Reason != "stopped_by_parent" || got.ParentJobID != parent {
+			t.Fatalf("stopped child %s = %+v, want parent-cancelled child of %s", id, got, parent)
+		}
+	}
+	if *child1Signals != 1 || *child2Signals != 1 {
+		t.Fatalf("signals child_1=%d child_2=%d, want 1 each", *child1Signals, *child2Signals)
+	}
+}
+
+// Stopping a parent's children with no job manager reports an error and no
+// stopped records.
+func TestCovStopChildren_NoJobManager(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	stopped, err := s.stopChildren("parent_1")
+	if err == nil {
+		t.Fatal("nil job manager should return error")
+	}
+	if stopped != nil {
+		t.Fatal("nil job manager should return nil stopped")
+	}
+}
+
 // A job record in the caller's journal routes to a child's job manager only
 // when that child is live, still owns the job, and (for a delegate's job) is
 // that delegate; every other case falls back to the record alone.

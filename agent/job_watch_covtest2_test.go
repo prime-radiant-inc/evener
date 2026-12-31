@@ -484,37 +484,6 @@ func TestCovWatchSendTokenNotification(t *testing.T) {
 	}
 }
 
-// TestCovJobManagerForToken covers jobManagerForToken.
-func TestCovJobManagerForToken(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	s := &Session{jobManager: jm}
-
-	// nil token — returns nil.
-	if s.jobManagerForToken(nil) != nil {
-		t.Fatal("nil token should return nil")
-	}
-
-	// Token with empty ChildSessionID — returns the session's own jm.
-	tok := &delivery.WatchSendToken{ChildSessionID: ""}
-	if s.jobManagerForToken(tok) != jm {
-		t.Fatal("empty child session should return session's own jm")
-	}
-
-	// Token with non-existent child session — returns nil.
-	tok.ChildSessionID = "nonexistent"
-	if s.jobManagerForToken(tok) != nil {
-		t.Fatal("non-existent child should return nil")
-	}
-
-	// nil subagents — returns nil.
-	s2 := &Session{}
-	tok2 := &delivery.WatchSendToken{ChildSessionID: "child_1"}
-	if s2.jobManagerForToken(tok2) != nil {
-		t.Fatal("nil subagents should return nil")
-	}
-}
-
 // TestCovResolveWatchSendToken covers resolveWatchSendToken.
 func TestCovResolveWatchSendToken(t *testing.T) {
 	t.Parallel()
@@ -618,24 +587,5 @@ func TestCovWaitForJobDone_ContextCancel(t *testing.T) {
 		// If the job finalized first, true is also acceptable — but it shouldn't.
 		// The job is still running, so this should be false.
 		t.Fatal("running job with canceled context should return false")
-	}
-}
-
-// TestCovProjectJobRecord covers projectJobRecord.
-func TestCovProjectJobRecord(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	s := &Session{jobManager: jm, clock: jm.clock}
-	rec := &jobstore.JobRecord{
-		JobID:  "job_proj",
-		Type:   jobstore.JobShell,
-		Status: jobstore.StatusRunning,
-	}
-	entry := projectJobRecord(s, rec)
-	if entry.JobID != "job_proj" {
-		t.Fatalf("entry.JobID = %q, want job_proj", entry.JobID)
-	}
-	if entry.Type != string(jobstore.JobShell) {
-		t.Fatalf("entry.Type = %q, want %q", entry.Type, jobstore.JobShell)
 	}
 }

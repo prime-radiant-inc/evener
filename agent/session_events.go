@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -369,7 +369,7 @@ func (s *Session) recordTurnFailureWithAsk(data events.ErrorData, steeringCarrie
 // normalized provider finish reason stored on the TurnFailure entry's response
 // metadata only; the live error payload is unchanged.
 func (s *Session) recordTurnFailureWithFinishReason(data events.ErrorData, steeringCarrier bool, resolution *schema.AskResolution, finishReason string) transcript.Record {
-	enriched := enrichErrorData(data)
+	enriched := delivery.EnrichErrorData(data)
 	info := schema.TurnFailureInfo{
 		Message:         strings.TrimSpace(enriched.Error),
 		Source:          enriched.Source,
@@ -430,7 +430,7 @@ func (s *Session) emitHookCompletedBounded(bound context.Context, data events.Ho
 // recordHookCompletion writes the completion turn shared by both publication
 // paths above.
 func (s *Session) recordHookCompletion(data events.HookEndData) {
-	s.recordHookCompletionTurn(noBound, func(w events.WarningData) { s.emit(w) }, data)
+	s.recordHookCompletionTurn(delivery.NoBound{}, func(w events.WarningData) { s.emit(w) }, data)
 }
 
 // recordHookCompletionOn writes the completion turn, reporting a recording
@@ -519,25 +519,6 @@ func (s *Session) sendEventOnContext(ctx context.Context, data events.EventData,
 	return data, ev
 }
 
-// noBound is the explicit "no caller supplied a stall budget" value for the
-// publication path. It is a real context rather than nil so a caller that has no
-// bound and a caller that forgot to pass one are distinguishable at the seam
-// that decides whether a send may be dropped.
-var noBound context.Context = unboundedContext{}
-
-type unboundedContext struct{}
-
-func (unboundedContext) Deadline() (time.Time, bool) { return time.Time{}, false }
-func (unboundedContext) Done() <-chan struct{}       { return nil }
-func (unboundedContext) Err() error                  { return nil }
-func (unboundedContext) Value(key any) any           { return nil }
-
-// suppliedCallerBound reports whether bound is anything other than one of the
-// two encodings of "no bound": a nil context and noBound.
-func suppliedCallerBound(bound context.Context) bool {
-	return bound != nil && bound != noBound
-}
-
 // publicationBoundKey marks a hook dispatch whose lifecycle and output
 // publications are made on the bound carried in the context, rather than on the
 // session's own delivery path.
@@ -568,11 +549,11 @@ func withPublicationBound(ctx, publication context.Context) context.Context {
 // whether the dispatcher supplied one at all. A mark carrying no usable context
 // is "no bound", so an unmarked dispatch keeps the ordinary path.
 func publicationBound(ctx context.Context) (context.Context, bool) {
-	if !suppliedCallerBound(ctx) {
+	if !delivery.SuppliedCallerBound(ctx) {
 		return nil, false
 	}
 	bound, _ := ctx.Value(publicationBoundKey{}).(context.Context)
-	if !suppliedCallerBound(bound) {
+	if !delivery.SuppliedCallerBound(bound) {
 		return nil, false
 	}
 	return bound, true
@@ -661,7 +642,7 @@ var ObserveCloseDrainRetryBudget func(live bool)
 // a delivered envelope's stamp. A caller holding a value anything else can read
 // or mutate passes provenance.Clone of it instead.
 func (s *Session) sendEventContext(ctx context.Context, data events.EventData, p *provenance.Causal) (events.EventData, events.SessionEvent, bool) {
-	data = enrichDiagnosticData(data)
+	data = delivery.EnrichDiagnosticData(data)
 	ev := events.New(data)
 	ev.SessionID = s.id
 	ev.Provenance = p
