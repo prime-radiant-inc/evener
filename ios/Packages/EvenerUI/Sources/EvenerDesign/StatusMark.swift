@@ -129,38 +129,60 @@ private struct FailedDiamond: View {
 
 /// The app's heartbeat: a short arc turning on a faint track.
 ///
-/// The angle comes from the clock, not from when the view appeared, so every
-/// ring on screen turns in step and a ring scrolled back into view is where
-/// it would have been. Under Reduce Motion the arc rests at twelve o'clock:
-/// still, and still an open ring.
+/// Each ring seeds its starting angle from the wall clock on appear, then
+/// turns continuously on the render server so rings stay in step without
+/// waking SwiftUI every frame. Under Reduce Motion the arc rests at twelve
+/// o'clock: still, and still an open ring.
 private struct WorkingRing: View {
     let side: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var startTurn: Double = 0
+    @State private var isSpinning = false
 
     private static let secondsPerTurn: TimeInterval = 2.4
     private static let arc: CGFloat = 0.3
-    // The arc's tip moves a fraction of a point per frame at this rate, so
-    // the higher refresh rates would buy nothing.
-    private static let frameInterval: TimeInterval = 1.0 / 60
 
     var body: some View {
         let lineWidth = side * 1.8 / 11
-        TimelineView(.animation(minimumInterval: Self.frameInterval, paused: reduceMotion)) { timeline in
-            let turn = reduceMotion ? 0 : Self.turn(at: timeline.date)
-            ZStack {
-                Circle()
-                    .strokeBorder(Signal.working.mark.opacity(0.3), lineWidth: lineWidth)
-                Circle()
-                    .inset(by: lineWidth / 2)
-                    .trim(from: 0, to: Self.arc)
-                    .stroke(Signal.working.mark, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-                    .rotationEffect(.degrees(360 * turn - 90))
+        let isActive = isSpinning && !reduceMotion
+        ZStack {
+            Circle()
+                .strokeBorder(Signal.working.mark.opacity(0.3), lineWidth: lineWidth)
+            Circle()
+                .inset(by: lineWidth / 2)
+                .trim(from: 0, to: Self.arc)
+                .stroke(Signal.working.mark, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(reduceMotion ? -90 : 360 * startTurn - 90))
+                .transaction { $0.animation = nil }
+                .rotationEffect(.degrees(isActive ? 360 : 0))
+                .animation(
+                    isActive
+                        ? .linear(duration: Self.secondsPerTurn).repeatForever(autoreverses: false)
+                        : nil,
+                    value: isActive
+                )
+        }
+        .onAppear {
+            if !reduceMotion {
+                startTurn = Self.turn(at: .now)
             }
+        }
+        .onDisappear {
+            isSpinning = false
+        }
+        .task(id: reduceMotion) {
+            guard !Task.isCancelled, !reduceMotion else {
+                isSpinning = false
+                return
+            }
+            startTurn = Self.turn(at: .now)
+            isSpinning = true
         }
     }
 
     private static func turn(at date: Date) -> Double {
-        (date.timeIntervalSinceReferenceDate / secondsPerTurn).truncatingRemainder(dividingBy: 1)
+        let remainder = (date.timeIntervalSinceReferenceDate / secondsPerTurn).truncatingRemainder(dividingBy: 1)
+        return remainder < 0 ? remainder + 1 : remainder
     }
 }
