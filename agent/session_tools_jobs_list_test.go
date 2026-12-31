@@ -403,10 +403,13 @@ func TestJobListFiltersWithoutReDecodingUnchangedHistoricalJobs(t *testing.T) {
 		slices.Sort(ids)
 		return ids
 	}
+	// Average allocations over many calls so incidental allocations dilute
+	// well below the per-call growth bound.
+	const allocRuns = 50
 	measureFiltered := func(args map[string]any, wantIDs []string) float64 {
 		t.Helper()
 		var got jobListResult
-		allocs := testing.AllocsPerRun(5, func() {
+		allocs := testing.AllocsPerRun(allocRuns, func() {
 			got = jobListState(t, s, args)
 		})
 		if got.Total != len(wantIDs) || !slices.Equal(itemIDs(got.Items), wantIDs) {
