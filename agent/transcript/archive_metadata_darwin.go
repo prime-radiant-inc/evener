@@ -1,7 +1,6 @@
 package transcript
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -15,9 +14,9 @@ func idleChangeTime(st *syscall.Stat_t) syscall.Timespec { return st.Ctimespec }
 
 // The attribute operations must follow the open inode across rename. Go's
 // libSystem wrappers only expose the path-based variants.
-func checkIdleFlags(fd int, st *syscall.Stat_t) error {
+func checkIdleFlags(fd int, st *syscall.Stat_t, refusal error) error {
 	if st.Flags != 0 {
-		return fmt.Errorf("idle archive file flags: %w", errors.ErrUnsupported)
+		return fmt.Errorf("idle archive file flags: %w", refusal)
 	}
 	// Darwin keeps ACLs outside the xattr list. Request the result size and
 	// attrreference_t only: any security payload is unsupported, even if it
@@ -34,7 +33,7 @@ func checkIdleFlags(fd int, st *syscall.Stat_t) error {
 		return errno
 	}
 	if result.Size != uint32(unsafe.Sizeof(result)) || result.Length != 0 {
-		return fmt.Errorf("idle archive ACL: %w", errors.ErrUnsupported)
+		return fmt.Errorf("idle archive ACL: %w", refusal)
 	}
 	return nil
 }

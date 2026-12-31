@@ -159,7 +159,7 @@ func TestIdleMetadataRefusesUnsupportedPolicy(t *testing.T) {
 				t.Fatalf("%v: %v: %s", tc.args, err, out)
 			}
 			dst := metadataFile(t, dir)
-			if err := prepareIdleMetadata(src, dst, metadataStat(t, src)); !errors.Is(err, errors.ErrUnsupported) {
+			if err := prepareIdleMetadata(src, dst, metadataStat(t, src)); !errors.Is(err, errors.ErrUnsupported) || errors.Is(err, ErrIdleSourceMetadata) != (target == src.Name()) {
 				t.Fatalf("unsupported policy: %v", err)
 			}
 		})

@@ -2,8 +2,12 @@ package transcript
 
 import (
 	"errors"
+	"fmt"
 	"os"
 )
+
+// ErrIdleSourceMetadata identifies a source policy that prevents replacement.
+var ErrIdleSourceMetadata = fmt.Errorf("unsupported transcript metadata: %w", errors.ErrUnsupported)
 
 var errArchiveSourceChanged = errors.New("transcript source changed during staging")
 
