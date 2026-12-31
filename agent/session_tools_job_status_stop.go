@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
@@ -31,7 +32,7 @@ func jobStatusTool(s *Session, args map[string]any, maxChars int) (any, error) {
 	if err != nil {
 		return "", err
 	}
-	if string(rec.Type) == delegateResourceType {
+	if string(rec.Type) == jobstore.DelegateResourceType {
 		return "", fmt.Errorf("legacy_delegate_activation: %s is a retired delegate activation alias; use its stable delegate_id", target)
 	}
 	if live, liveErr := jm.findJobRecord(target); liveErr == nil {
@@ -148,7 +149,7 @@ func jobStopTool(ctx context.Context, s *Session, args map[string]any, maxChars 
 
 	targetJM := jm
 	if routed, rec, err := s.nestedOrLocalJobManager(target); err == nil {
-		if string(rec.Type) == delegateResourceType {
+		if string(rec.Type) == jobstore.DelegateResourceType {
 			return "", fmt.Errorf("legacy_delegate_activation: %s is a retired delegate activation alias; use its stable delegate_id", target)
 		}
 		targetJM = routed
@@ -532,7 +533,7 @@ func defaultJobPhase(rec *jobstore.JobRecord) string {
 	}
 	switch rec.Type {
 	case jobstore.JobShell:
-		return jobPhaseProcessRunning
+		return job.PhaseProcessRunning
 	default:
 		return ""
 	}

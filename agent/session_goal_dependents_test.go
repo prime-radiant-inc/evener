@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -239,7 +240,7 @@ func seedProgressWatchState(t *testing.T, sess *Session, jobID string, tickFired
 func seedJobOutputBytes(t *testing.T, sess *Session, jobID string, n int) {
 	t.Helper()
 	jm := sess.jobManager
-	output, err := jobstore.OpenOutputNoSync(filepath.Join(t.TempDir(), jobID+".log"), maxJobOutputRetentionBytes)
+	output, err := jobstore.OpenOutputNoSync(filepath.Join(t.TempDir(), jobID+".log"), job.MaxOutputRetentionBytes)
 	if err != nil {
 		t.Fatalf("open output for %s: %v", jobID, err)
 	}

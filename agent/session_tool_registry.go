@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/singlecall"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/internal/transcripttool"
@@ -293,7 +294,7 @@ func (s *Session) transcriptSources() *transcripttool.Sources {
 		StateDir:       s.stateDir,
 		SessionID:      s.id,
 		CurrentMeta:    s.Meta,
-		JobOutputBytes: maxJobOutputRetentionBytes,
+		JobOutputBytes: job.MaxOutputRetentionBytes,
 		FlushJobOutput: s.flushLiveJobOutput,
 		OpenArtifact: func(ref string) (*os.File, error) {
 			if s.artifactStore == nil {

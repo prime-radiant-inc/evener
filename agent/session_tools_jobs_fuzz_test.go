@@ -11,6 +11,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -169,7 +170,7 @@ func FuzzJobtoolsExec(f *testing.F) {
 
 		// Deterministic clock so seeded timestamps and any now() reads are stable.
 		freezeClock(jm)
-		now := frozenTestTime
+		now := agenttest.ClockStart()
 
 		// Seed 0..4 jobs from fuzzed events. Each is a started (+ maybe finished)
 		// record owned by and visible to this session, with an optional on-disk

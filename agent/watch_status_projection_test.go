@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
@@ -36,7 +37,7 @@ func TestLiveWatchStatuses_StructuredFields(t *testing.T) {
 					Note:   "wake me",
 					Cadence: []WatchCadenceInfo{{
 						Kind: "after", Seconds: 600,
-						DerivedNextFireAt: frozenTestTime.Add(600 * time.Second).UTC().Format(time.RFC3339Nano),
+						DerivedNextFireAt: agenttest.ClockStart().Add(600 * time.Second).UTC().Format(time.RFC3339Nano),
 					}},
 					Active:     true,
 					Deliveries: 0,
@@ -58,7 +59,7 @@ func TestLiveWatchStatuses_StructuredFields(t *testing.T) {
 					Target: watch.Caller,
 					Cadence: []WatchCadenceInfo{{
 						Kind: "every", Seconds: 300,
-						DerivedNextFireAt: frozenTestTime.Add(300 * time.Second).UTC().Format(time.RFC3339Nano),
+						DerivedNextFireAt: agenttest.ClockStart().Add(300 * time.Second).UTC().Format(time.RFC3339Nano),
 					}},
 					Active: true,
 				}
@@ -89,7 +90,7 @@ func TestLiveWatchStatuses_StructuredFields(t *testing.T) {
 			install: func(t *testing.T, jm *jobManager) (string, WatchStatusInfo) {
 				res, err := jm.configureWatch(watch.Request{
 					Operation: "create", Source: "self", Target: watch.Caller,
-					Events: []string{"assistant.tool"},
+					Events: []string{"communicate", "assistant.tool", "communicate"},
 				})
 				if err != nil {
 					t.Fatalf("configure event watch: %v", err)
@@ -98,7 +99,7 @@ func TestLiveWatchStatuses_StructuredFields(t *testing.T) {
 					Source:  "self",
 					Target:  watch.Caller,
 					Cadence: []WatchCadenceInfo{{Kind: "events"}},
-					Events:  []string{"assistant.tool"},
+					Events:  []string{"assistant.tool", "communicate"},
 					Active:  true,
 				}
 			},
@@ -110,7 +111,7 @@ func TestLiveWatchStatuses_StructuredFields(t *testing.T) {
 			jm := newTestJM(t)
 			watchID, want := tc.install(t, jm)
 			want.ID = watchID
-			want.CreatedAt = frozenTestTime.UTC().Format(time.RFC3339Nano)
+			want.CreatedAt = agenttest.ClockStart().UTC().Format(time.RFC3339Nano)
 
 			got := formatWatchStatuses(jm.visibleWatchConfigSnapshots(jm.sessionID))
 			if len(got) != 1 {
@@ -167,7 +168,7 @@ func TestWatchConditionSummaryAndListUnchanged(t *testing.T) {
 		Source:     "self",
 		Condition:  "after_seconds: 600; note: wake me",
 		Deliveries: 0,
-		CreatedAt:  frozenTestTime.UTC().Format(time.RFC3339Nano),
+		CreatedAt:  agenttest.ClockStart().UTC().Format(time.RFC3339Nano),
 	}
 	if len(live) != 1 || live[0] != wantEntry {
 		t.Fatalf("liveWatchSummaries = %+v, want [%+v]", live, wantEntry)
@@ -316,7 +317,7 @@ func fullWatchTimeline() watch.Accounting {
 	var a watch.Accounting
 	for i := range watchDeliveryTimeCap {
 		a.CountDelivery()
-		a.StampDelivery(frozenTestTime.Add(time.Duration(i) * time.Second))
+		a.StampDelivery(agenttest.ClockStart().Add(time.Duration(i) * time.Second))
 	}
 	return a
 }
@@ -332,7 +333,7 @@ func checkFrozenWatchTimeline(t *testing.T, jm *jobManager, snapshot *watch.Snap
 		t.Fatalf("after delivery: live count = %d, snapshot count = %d", count, snapshot.Accounting.Deliveries())
 	}
 	times := snapshot.Accounting.DeliveryTimes()
-	if len(times) != watchDeliveryTimeCap || times[0] != frozenTestTime.Format(time.RFC3339Nano) {
+	if len(times) != watchDeliveryTimeCap || times[0] != agenttest.ClockStart().Format(time.RFC3339Nano) {
 		t.Fatalf("snapshot timeline after live overwrite = %v", times)
 	}
 }
@@ -347,7 +348,7 @@ func TestWatchDeliveryTimesRingCapsOldestFirst(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	var seq atomic.Int64
-	jm.now = func() time.Time { return frozenTestTime.Add(time.Duration(seq.Load()) * time.Second) }
+	jm.now = func() time.Time { return agenttest.ClockStart().Add(time.Duration(seq.Load()) * time.Second) }
 
 	watchID, _, feed := installOutputWatchForDeliveryTimes(t, jm)
 
@@ -376,7 +377,7 @@ func TestWatchDeliveryTimesRingCapsOldestFirst(t *testing.T) {
 			t.Fatalf("after delivery %d: deliveryTimes holds %d instants, want %d", step, len(ring), want)
 		}
 		newest := ring[len(ring)-1]
-		if want := frozenTestTime.Add(time.Duration(step) * time.Second).Format(time.RFC3339Nano); newest != want {
+		if want := agenttest.ClockStart().Add(time.Duration(step) * time.Second).Format(time.RFC3339Nano); newest != want {
 			t.Fatalf("after delivery %d: newest instant = %s, want the job manager clock's %s", step, newest, want)
 		}
 	}
@@ -394,7 +395,7 @@ func TestWatchDeliveryTimesRingCapsOldestFirst(t *testing.T) {
 	}
 	prev := time.Time{}
 	for i, stamp := range got {
-		want := frozenTestTime.Add(time.Duration(dropped+i+1) * time.Second).Format(time.RFC3339Nano)
+		want := agenttest.ClockStart().Add(time.Duration(dropped+i+1) * time.Second).Format(time.RFC3339Nano)
 		if stamp != want {
 			t.Fatalf("DeliveryTimes[%d] = %q, want %q (oldest-first, oldest %d dropped)", i, stamp, want, dropped)
 		}
@@ -433,7 +434,7 @@ func TestWatchDeliveryTimesStampFromTheJobManagerClock(t *testing.T) {
 		t.Fatalf("a watch with no deliveries projects %#v, want nil", before)
 	}
 
-	deliveredAt := frozenTestTime.Add(90 * time.Second)
+	deliveredAt := agenttest.ClockStart().Add(90 * time.Second)
 	jm.now = func() time.Time { return deliveredAt }
 	feed()
 
@@ -445,8 +446,8 @@ func TestWatchDeliveryTimesStampFromTheJobManagerClock(t *testing.T) {
 	if !reflect.DeepEqual(statuses[0].DeliveryTimes, want) {
 		t.Fatalf("DeliveryTimes = %#v, want %#v", statuses[0].DeliveryTimes, want)
 	}
-	if statuses[0].CreatedAt == want[0] || !createdAt.Equal(frozenTestTime) {
-		t.Fatalf("createdAt = %s, want the distinct install time %s (a delivery must not re-stamp it)", statuses[0].CreatedAt, frozenTestTime)
+	if statuses[0].CreatedAt == want[0] || !createdAt.Equal(agenttest.ClockStart()) {
+		t.Fatalf("createdAt = %s, want the distinct install time %s (a delivery must not re-stamp it)", statuses[0].CreatedAt, agenttest.ClockStart())
 	}
 }
 
@@ -611,11 +612,11 @@ func TestAppendWatchStatusesByRowKeepsRowKeysAndFormatterOutput(t *testing.T) {
 	jm.mu.Lock()
 	jm.watches[watchKey{Target: "job_own"}] = &watchConfig{
 		watchID: "watch-own", sourcePublic: "self", target: "job_own",
-		createdAt: frozenTestTime,
+		createdAt: agenttest.ClockStart(),
 	}
 	jm.watches[watchKey{Target: "job_receiver", ReceiverSessionID: receiver.ID()}] = &watchConfig{
 		watchID: "watch-receiver", sourcePublic: "self", target: "job_receiver",
-		receiverSessionID: receiver.ID(), createdAt: frozenTestTime,
+		receiverSessionID: receiver.ID(), createdAt: agenttest.ClockStart(),
 	}
 	jm.mu.Unlock()
 
@@ -629,7 +630,7 @@ func TestAppendWatchStatusesByRowKeepsRowKeysAndFormatterOutput(t *testing.T) {
 		if len(got) != 1 || got[0].ID != wantID {
 			t.Fatalf("rows[%q] = %+v, want the single %s watch", row, got, wantID)
 		}
-		if got[0].Source != "self" || got[0].CreatedAt != frozenTestTime.Format(time.RFC3339Nano) || !got[0].Active {
+		if got[0].Source != "self" || got[0].CreatedAt != agenttest.ClockStart().Format(time.RFC3339Nano) || !got[0].Active {
 			t.Fatalf("rows[%q][0] = %+v, want the watch's projected row", row, got[0])
 		}
 	}
@@ -648,7 +649,7 @@ func TestWatchProjectionCollectsUnderTheLockAndFormatsWithoutIt(t *testing.T) {
 	jm.mu.Lock()
 	jm.watches[watchKey{Target: "job_one"}] = &watchConfig{
 		watchID: "watch-one", sourcePublic: "self", target: "job_one",
-		createdAt: frozenTestTime, accounting: fullWatchTimeline(),
+		createdAt: agenttest.ClockStart(), accounting: fullWatchTimeline(),
 	}
 	jm.mu.Unlock()
 
@@ -672,7 +673,7 @@ func TestWatchProjectionCollectsUnderTheLockAndFormatsWithoutIt(t *testing.T) {
 
 	checkFrozenWatchTimeline(t, jm, &cfgs[0])
 	times := pending[0].cfg.Accounting.DeliveryTimes()
-	if pending[0].cfg.Accounting.Deliveries() != watchDeliveryTimeCap || len(times) != watchDeliveryTimeCap || times[0] != frozenTestTime.Format(time.RFC3339Nano) {
+	if pending[0].cfg.Accounting.Deliveries() != watchDeliveryTimeCap || len(times) != watchDeliveryTimeCap || times[0] != agenttest.ClockStart().Format(time.RFC3339Nano) {
 		t.Fatalf("watchStatusSnapshots copy = deliveries %d, timeline %v, want the detached %d-entry cap",
 			pending[0].cfg.Accounting.Deliveries(), times, watchDeliveryTimeCap)
 	}

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
@@ -27,7 +28,7 @@ func addDrainChild(t *testing.T, root *Session) *Session {
 func stopGateChild(t *testing.T, root, child *Session) {
 	t.Helper()
 	const delegateID = "dlg_drain_stop_gate"
-	started := frozenTestTime.Add(-time.Second)
+	started := agenttest.ClockStart().Add(-time.Second)
 	descriptor := stableToolDescriptor(root, delegateID, "")
 	descriptor.ChildSessionID = child.ID()
 	lease := delegateLease{delegateID: delegateID, generation: 1}
@@ -38,7 +39,7 @@ func stopGateChild(t *testing.T, root, child *Session) {
 		delegatestore.Event{Kind: delegatestore.EventDelegateCreated, DelegateID: delegateID, Created: &delegatestore.DelegateCreated{Descriptor: descriptor}},
 		delegateControllerRunStartedEvent(delegateID, lease.generation, delegatestore.TriggerInitial, started),
 		delegatestore.Event{Kind: delegatestore.EventDelegateSubtreeStopRequested, DelegateID: delegateID, SubtreeStopRequested: &delegatestore.SubtreeStopRequested{TargetDelegateID: delegateID}},
-		delegateRunFinishedEvent(lease, delegatestore.OutcomeStopped, delegatestore.DispositionTerminalError, "stopped_by_parent", frozenTestTime, delegateDeliveryID(delegateID, lease.generation), &packet),
+		delegateRunFinishedEvent(lease, delegatestore.OutcomeStopped, delegatestore.DispositionTerminalError, "stopped_by_parent", agenttest.ClockStart(), delegateDeliveryID(delegateID, lease.generation), &packet),
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +85,7 @@ func TestWaitDrainWakeReportsWhatReleasedTheWait(t *testing.T) {
 	}
 	queuedRecheck := func() chan time.Time {
 		recheck := make(chan time.Time, 1)
-		recheck <- frozenTestTime
+		recheck <- agenttest.ClockStart()
 		return recheck
 	}
 	for _, tc := range []struct {

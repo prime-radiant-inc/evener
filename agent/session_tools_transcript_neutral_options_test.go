@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/identifier"
@@ -26,7 +27,7 @@ func TestSessionPreToolUseUpdatedInputNormalizesRetainedDefaultsAtExecution(t *t
 		testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
 	}))
 	jobID := identifier.MustNewJobID(sess.ID())
-	jobtest.SeedRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
+	jobtest.SeedRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", job.MaxOutputRetentionBytes, true, int64(len("ready\n")), nil)
 	hookClient := llm.NewClient()
 	hookClient.Register(&agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response {
 		return llm.Response{Message: llm.Assistant(`{"hookSpecificOutput":{"updatedInput":{"range":"","expand_turn":"0","format":"","output_match":"","context_lines":"0"}}}`)}
@@ -57,7 +58,7 @@ func TestSessionRetainedReadNormalizationTelemetrySurvivesFinalSchemaFailure(t *
 		testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
 	}))
 	jobID := identifier.MustNewJobID(sess.ID())
-	jobtest.SeedRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
+	jobtest.SeedRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", job.MaxOutputRetentionBytes, true, int64(len("ready\n")), nil)
 	eventsCh := make(chan retainedReadEventCapture, 1)
 	go func() {
 		var captured retainedReadEventCapture
@@ -116,7 +117,7 @@ func TestSessionSecondPassRetainedNormalizationTelemetryAppliesFinalArgs(t *test
 		testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
 	}))
 	jobID := identifier.MustNewJobID(sess.ID())
-	jobtest.SeedRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
+	jobtest.SeedRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", job.MaxOutputRetentionBytes, true, int64(len("ready\n")), nil)
 	eventsCh := make(chan retainedReadEventCapture, 1)
 	go func() {
 		var captured retainedReadEventCapture
@@ -181,7 +182,7 @@ func TestSessionExecToolRepairsMaterializedRetainedReadDefaults(t *testing.T) {
 			},
 		}))
 		jobID := identifier.MustNewJobID(sess.ID())
-		jobtest.SeedRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
+		jobtest.SeedRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", job.MaxOutputRetentionBytes, true, int64(len("ready\n")), nil)
 		repairedCh := drainRepairedEvents(sess)
 
 		result := execReadTranscriptThroughSession(t, sess, "job-defaults", map[string]any{
@@ -285,7 +286,7 @@ func TestSessionExecToolNormalizesCoercedRetainedReadDefaults(t *testing.T) {
 			},
 		}))
 		jobID := identifier.MustNewJobID(sess.ID())
-		jobtest.SeedRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
+		jobtest.SeedRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", job.MaxOutputRetentionBytes, true, int64(len("ready\n")), nil)
 		ref := "job:" + jobID
 		repairedCh := drainRepairedEvents(sess)
 

@@ -21,7 +21,7 @@ import (
 // job (finishes, notifications) so a fold both appends and replaces in place.
 func listTestEvents(rng *rand.Rand, n int) []jobstore.Event {
 	owners := []string{"root", "other", ""}
-	types := []jobstore.JobType{jobstore.JobShell, jobstore.JobShell, jobstore.JobType("unknown"), jobstore.JobType(delegateResourceType)}
+	types := []jobstore.JobType{jobstore.JobShell, jobstore.JobShell, jobstore.JobType("unknown"), jobstore.JobType(jobstore.DelegateResourceType)}
 	started := time.Unix(1_700_000_000, 0).UTC()
 	events := make([]jobstore.Event, 0, n)
 	for i := range n {

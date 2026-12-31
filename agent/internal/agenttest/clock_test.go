@@ -9,6 +9,9 @@ import (
 func TestFakeClockNowAdvance(t *testing.T) {
 	c := NewFakeClock()
 	t0 := c.Now()
+	if want := time.Unix(1000, 0).UTC(); t0 != want || ClockStart() != want {
+		t.Fatalf("initial clock = %v, fixed start = %v, want %v", t0, ClockStart(), want)
+	}
 	c.Advance(5 * time.Second)
 	if got := c.Now().Sub(t0); got != 5*time.Second {
 		t.Fatalf("Now advanced by %v, want 5s", got)

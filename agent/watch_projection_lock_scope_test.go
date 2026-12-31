@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
@@ -14,11 +15,11 @@ import (
 func seedWatchProjectionState(jm *jobManager) {
 	live := &watchConfig{
 		watchID: "watch-one", sourcePublic: "self", target: "job_one",
-		createdAt: frozenTestTime, accounting: fullWatchTimeline(),
+		createdAt: agenttest.ClockStart(), accounting: fullWatchTimeline(),
 	}
 	detached := &watchConfig{
 		watchID: "watch-two", sourcePublic: "self", target: "job_two",
-		createdAt: frozenTestTime, accounting: watchAccounting(1, frozenTestTime),
+		createdAt: agenttest.ClockStart(), accounting: watchAccounting(1, agenttest.ClockStart()),
 	}
 	jm.mu.Lock()
 	if jm.terminalFlush == nil {
@@ -27,7 +28,7 @@ func seedWatchProjectionState(jm *jobManager) {
 	jm.watches[watchKey{Target: "job_one"}] = live
 	jm.watches[watchKey{Target: "job_recv", ReceiverSessionID: "RS", ReceiverDelegateID: "RD"}] = &watchConfig{
 		watchID: "watch-recv", sourcePublic: "self", target: "job_recv",
-		receiverSessionID: "RS", receiverDelegateID: "RD", createdAt: frozenTestTime,
+		receiverSessionID: "RS", receiverDelegateID: "RD", createdAt: agenttest.ClockStart(),
 	}
 	jm.terminalFlush[detached] = true
 	// A live watch takes precedence over a detached copy with the same ID.
@@ -35,7 +36,7 @@ func seedWatchProjectionState(jm *jobManager) {
 	jm.watchHistory = append(jm.watchHistory, watchHistoryEntry{
 		id: "watch-old", source: "self", target: "self",
 		condition: "after_seconds: 600", deliveries: 1,
-		endReason: "fired", endedAt: frozenTestTime,
+		endReason: "fired", endedAt: agenttest.ClockStart(),
 	})
 	jm.mu.Unlock()
 }
@@ -183,7 +184,7 @@ func TestVisibleWatchHistorySnapshotsCollectsUnderTheLock(t *testing.T) {
 	jm.mu.Lock()
 	jm.watchHistory = append(jm.watchHistory, watchHistoryEntry{
 		id: "watch-hidden", source: "self", target: "job_hidden",
-		receiverSessionID: "somebody_else", endReason: "cleared", endedAt: frozenTestTime,
+		receiverSessionID: "somebody_else", endReason: "cleared", endedAt: agenttest.ClockStart(),
 	})
 	jm.mu.Unlock()
 
@@ -226,7 +227,7 @@ func TestActivityObservationsCollectUnderTheLock(t *testing.T) {
 	live, history = jm.observeWatchByID("watch-old")
 	assertUnlocked("observeWatchByID(watch-old)")
 	if live != nil || history == nil || history.ID != "watch-old" || history.Deliveries != 1 ||
-		history.EndReason != "fired" || !history.EndedAt.Equal(frozenTestTime) {
+		history.EndReason != "fired" || !history.EndedAt.Equal(agenttest.ClockStart()) {
 		t.Fatalf("observeWatchByID(watch-old) = %+v, %+v, want only the ended timer", live, history)
 	}
 	if missing, absent := jm.observeWatchByID("missing"); missing != nil || absent != nil {

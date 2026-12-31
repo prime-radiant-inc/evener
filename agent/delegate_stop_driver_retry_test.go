@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -132,8 +133,8 @@ func TestDelegateStopDriverGoesOnOnceItsFailurePasses(t *testing.T) {
 
 			stop := stopUnsettledDelegate(t, u)
 			failed := stopDriverEnd(t, c)
-			if failed.err == nil || channelClosed(stop.done) {
-				t.Fatalf("driver error = %v, stop done = %t; want the failure and a pending stop", failed.err, channelClosed(stop.done))
+			if failed.err == nil || supervision.ChannelClosed(stop.done) {
+				t.Fatalf("driver error = %v, stop done = %t; want the failure and a pending stop", failed.err, supervision.ChannelClosed(stop.done))
 			}
 			t.Logf("the driver failed with %v", failed.err)
 			var warnings int
@@ -165,8 +166,8 @@ func TestDelegateStopDriverGoesOnOnceItsFailurePasses(t *testing.T) {
 
 			heal()
 			u.retry()
-			if driver := stopDriverEnd(t, c); driver.err != nil || !channelClosed(stop.done) {
-				t.Fatalf("driver error = %v, stop done = %t; want the stop complete", driver.err, channelClosed(stop.done))
+			if driver := stopDriverEnd(t, c); driver.err != nil || !supervision.ChannelClosed(stop.done) {
+				t.Fatalf("driver error = %v, stop done = %t; want the stop complete", driver.err, supervision.ChannelClosed(stop.done))
 			}
 			if got := u.finishes(t); len(got) != 1 || got[0].Outcome.Status != delegatestore.OutcomeStopped {
 				t.Fatalf("finishes = %#v, want the stop's alone", got)
@@ -185,7 +186,7 @@ func TestDelegateStopDriverGoesOnOnceItsFailurePasses(t *testing.T) {
 			if err != nil {
 				t.Fatalf("another delegate's stop afterwards: %v", err)
 			}
-			if driver := stopDriverEnd(t, c); driver.err != nil || !channelClosed(result.done) {
+			if driver := stopDriverEnd(t, c); driver.err != nil || !supervision.ChannelClosed(result.done) {
 				t.Fatalf("another delegate's stop did not complete: %v", driver.err)
 			}
 		})
@@ -217,7 +218,7 @@ func TestDelegateStopDriverRetryEndsWithItsSession(t *testing.T) {
 	heal()
 
 	u.s.Close()
-	if !channelClosed(stop.done) {
+	if !supervision.ChannelClosed(stop.done) {
 		t.Fatal("the close left the stop pending")
 	}
 	u.retry()

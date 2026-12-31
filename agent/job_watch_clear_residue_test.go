@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
@@ -20,7 +22,7 @@ func TestHasWatchIDSeesAWatchWhoseFinalFramesAreStillFlushing(t *testing.T) {
 		want     bool
 	}{
 		{"watch with no receiver session", "", true},
-		{"watch received by this session", testOwnerSessionID, true},
+		{"watch received by this session", jobtest.OwnerSessionID, true},
 		{"watch received by another session", "other-session", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -31,7 +33,7 @@ func TestHasWatchIDSeesAWatchWhoseFinalFramesAreStillFlushing(t *testing.T) {
 				sourcePublic:      "self",
 				target:            "job_history",
 				receiverSessionID: tc.receiver,
-				createdAt:         frozenTestTime,
+				createdAt:         agenttest.ClockStart(),
 			}
 			jm.mu.Lock()
 			jm.terminalFlush = map[*watchConfig]bool{cfg: true}

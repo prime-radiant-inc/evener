@@ -211,7 +211,7 @@ func TestNormalDrainStillWaitsOnWatchSendResidue(t *testing.T) {
 	// An unbuffered recheck send completes only when waitDrainWake is actually
 	// parked on the drain's production select. The second kick proves the drain
 	// woke and began another pass without returning.
-	recheck <- frozenTestTime
+	recheck <- agenttest.ClockStart()
 	<-secondKick
 	select {
 	case got := <-done:

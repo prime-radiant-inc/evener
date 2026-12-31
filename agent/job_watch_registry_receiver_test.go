@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
@@ -124,8 +125,8 @@ func TestFoldWatchesToleratesRegistryRowWithoutConfigSnapshot(t *testing.T) {
 		WatchID: "w1",
 		Watch: &jobstore.WatchEvent{
 			Generation:       "g1",
-			OwnerSessionID:   testOwnerSessionID,
-			VisibleSessionID: testOwnerSessionID,
+			OwnerSessionID:   jobtest.OwnerSessionID,
+			VisibleSessionID: jobtest.OwnerSessionID,
 			Target:           "job_x",
 			ConfigHash:       "sha256:old",
 		},

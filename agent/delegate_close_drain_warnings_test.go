@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision"
 )
 
 // Once the inline receipt is gone, no later pass can rediscover its warning.
@@ -172,7 +173,7 @@ func TestDelegateCloseDrainReportsLostInlineResult(t *testing.T) {
 	if err := f.controller.drainStopForClose(tripwireCtx(t), f.controller.stopForResult(f.stop)); err != nil {
 		t.Fatalf("close-driven drain with a lost inline commit = %v, want the abandoned receipt to settle the stop", err)
 	}
-	if !channelClosed(f.stop.done) {
+	if !supervision.ChannelClosed(f.stop.done) {
 		t.Fatal("the close-driven drain did not complete the stop after abandoning the inline receipt")
 	}
 	f.controller.mu.Lock()

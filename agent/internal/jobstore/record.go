@@ -16,6 +16,11 @@ const (
 	JobShell JobType = "shell"
 )
 
+// DelegateResourceType is the job type historical delegate resource rows carry
+// in the journal. Stable delegates use their own store; these rows are ignored
+// historical metadata, not a supported job type.
+const DelegateResourceType = "delegate"
+
 // Status identifies the lifecycle state of a job. It is the declared job
 // machine in appwire, so the store, the activity projections and the client
 // unions name the same closed set. IsTerminal comes from that declaration.

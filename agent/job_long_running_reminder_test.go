@@ -268,7 +268,7 @@ func TestLongRunningJobReminderListsShellJobsOnly(t *testing.T) {
 	jm := r.sess.jobManager
 	const delegateID = "job_delegate_not_listed"
 	jm.mu.Lock()
-	jm.running[delegateID] = &runningJob{rec: &jobstore.JobRecord{JobID: delegateID, Type: jobstore.JobType(delegateResourceType), StartedAt: jm.now()}}
+	jm.running[delegateID] = &runningJob{rec: &jobstore.JobRecord{JobID: delegateID, Type: jobstore.JobType(jobstore.DelegateResourceType), StartedAt: jm.now()}}
 	jm.mu.Unlock()
 	defer func() {
 		jm.mu.Lock()

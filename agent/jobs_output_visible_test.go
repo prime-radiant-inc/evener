@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -29,7 +30,7 @@ func TestReadOutputRefusesASymlinkedOutputFile(t *testing.T) {
 	start := time.Unix(1, 0).UTC()
 	if err := jm.store.Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, JobID: jobID, Type: jobstore.JobShell, Status: jobstore.StatusRunning,
-		OwnerSessionID: testOwnerSessionID, VisibleToSession: testOwnerSessionID, StartedAt: &start, OutputPath: outputPath,
+		OwnerSessionID: jobtest.OwnerSessionID, VisibleToSession: jobtest.OwnerSessionID, StartedAt: &start, OutputPath: outputPath,
 	}); err != nil {
 		t.Fatal(err)
 	}

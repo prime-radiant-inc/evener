@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -89,7 +90,7 @@ func (s *Session) reserveStartAfterFinalization(ctx context.Context, actor deleg
 	defer timer.Stop()
 	expired := false
 	for ok {
-		if !channelClosed(finalizing.released) {
+		if !supervision.ChannelClosed(finalizing.released) {
 			if expired {
 				return nil, finalizationOutwaited()
 			}
@@ -99,13 +100,13 @@ func (s *Session) reserveStartAfterFinalization(ctx context.Context, actor deleg
 			select {
 			case <-finalizing.released:
 			case <-ctx.Done():
-				if !channelClosed(finalizing.released) {
+				if !supervision.ChannelClosed(finalizing.released) {
 					return nil, ctx.Err()
 				}
 			case <-timer.C():
 				// The ceiling covers the whole attempt: it fires once.
 				expired = true
-				if !channelClosed(finalizing.released) {
+				if !supervision.ChannelClosed(finalizing.released) {
 					return nil, finalizationOutwaited()
 				}
 			}
@@ -132,17 +133,6 @@ func withBusyReason(err error) error {
 
 func finalizationOutwaited() error {
 	return busyBecause(delegateBusyFinalizing)
-}
-
-// channelClosed reports whether ch is closed, without blocking. A nil channel
-// is never closed.
-func channelClosed(ch <-chan struct{}) bool {
-	select {
-	case <-ch:
-		return true
-	default:
-		return false
-	}
 }
 
 // releaseFinishedGeneration releases runtime's finished generation so the
@@ -206,7 +196,7 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 			return delegateSendOutcome{result: sendMessageResult{
 				Target:              delegateID,
 				DelegateID:          delegateID,
-				Type:                delegateResourceType,
+				Type:                jobstore.DelegateResourceType,
 				Status:              jobstore.StatusRunning,
 				Name:                name,
 				RunningInBackground: true,
@@ -476,7 +466,7 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 	result := sendMessageResult{
 		Target:              delegateID,
 		DelegateID:          delegateID,
-		Type:                delegateResourceType,
+		Type:                jobstore.DelegateResourceType,
 		Status:              jobstore.StatusRunning,
 		AgentType:           started.descriptor.AgentType,
 		Name:                started.descriptor.Name,
@@ -671,7 +661,7 @@ func delegateFailedSendResult(started delegateStartCommit, plans delegateMutatio
 	result := sendMessageResult{
 		Target:              started.lease.delegateID,
 		DelegateID:          started.lease.delegateID,
-		Type:                delegateResourceType,
+		Type:                jobstore.DelegateResourceType,
 		Status:              jobstore.StatusRunning,
 		AgentType:           started.descriptor.AgentType,
 		Name:                started.descriptor.Name,

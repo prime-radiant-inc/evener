@@ -400,7 +400,7 @@ func TestGoalNoProgressBreakerIgnoresDelegateSendConstructionFailures(t *testing
 			return marshalDelegateSendResult(sendMessageResult{
 				Target:     "dlg_stub",
 				DelegateID: "dlg_stub",
-				Type:       delegateResourceType,
+				Type:       jobstore.DelegateResourceType,
 				Status:     jobstore.StatusFailed,
 				Reason:     "construction_failed",
 			}, 0)

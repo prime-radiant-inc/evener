@@ -10,6 +10,14 @@ import (
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 )
 
+// Each level needs a distinct valid session ID for job ID generation.
+const (
+	testRootSessionID        = "02wMz5Txv47YP64RR3B9YJ"
+	testChildSessionID       = "02wMz5Txv2enqVTitaig6F"
+	testCoordinatorSessionID = "02wMz5Txv5aIxgf9yVdd0N"
+	testWorkerSessionID      = "02wMz5Txv733WHFsVy66SR"
+)
+
 // newWatchTreeSession builds one live session node for a descendant watch
 // journey: a job manager with its own store and a subagent manager, closed at
 // cleanup.

@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
@@ -484,7 +485,7 @@ func TestJobNotificationRetryResetDoesNotCancelPendingRetry(t *testing.T) {
 // succeeds. Returns the output path.
 func writeFinishedJobWithOutput(t *testing.T, jm *jobManager, jobID string, jobType jobstore.JobType, content string) string {
 	t.Helper()
-	return writeFinishedJobWithResult(t, jm, jobID, jobType, content, maxJobOutputRetentionBytes, jobstore.StatusCompleted, "exit_zero", nil)
+	return writeFinishedJobWithResult(t, jm, jobID, jobType, content, job.MaxOutputRetentionBytes, jobstore.StatusCompleted, "exit_zero", nil)
 }
 
 // writeFinishedJobWithResult is writeFinishedJobWithOutput for a job that
@@ -621,7 +622,7 @@ func TestTerminalNotificationFailedShellJobNestedReaderRoutesThroughRunCode(t *t
 	tail := strings.Repeat("t", 4000) + "_TAIL_MARKER"
 	content := head + middle + tail
 	exit := 1
-	writeFinishedJobWithResult(t, sess.jobManager, "job_cmode", jobstore.JobShell, content, maxJobOutputRetentionBytes, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &exit)
+	writeFinishedJobWithResult(t, sess.jobManager, "job_cmode", jobstore.JobShell, content, job.MaxOutputRetentionBytes, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &exit)
 
 	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
@@ -690,7 +691,7 @@ func TestTerminalNotificationFailedShellJobInstructsOutputMatch(t *testing.T) {
 	tail := strings.Repeat("t", 4000) + "_TAIL_MARKER"
 	content := head + middle + tail
 	exit := 1
-	writeFinishedJobWithResult(t, sess.jobManager, "job_fmatch", jobstore.JobShell, content, maxJobOutputRetentionBytes, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &exit)
+	writeFinishedJobWithResult(t, sess.jobManager, "job_fmatch", jobstore.JobShell, content, job.MaxOutputRetentionBytes, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &exit)
 
 	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
@@ -737,7 +738,7 @@ func TestTerminalNotificationKilledShellJobKeepsNeutralAvailabilityNotSearchCue(
 	tail := strings.Repeat("t", 4000) + "_TAIL_MARKER"
 	content := head + middle + tail
 	killed := -1
-	writeFinishedJobWithResult(t, sess.jobManager, "job_killed", jobstore.JobShell, content, maxJobOutputRetentionBytes, jobstore.StatusCommandKilled, "killed_by_signal: SIGSEGV", &killed)
+	writeFinishedJobWithResult(t, sess.jobManager, "job_killed", jobstore.JobShell, content, job.MaxOutputRetentionBytes, jobstore.StatusCommandKilled, "killed_by_signal: SIGSEGV", &killed)
 
 	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
@@ -759,7 +760,7 @@ func TestTerminalNotificationFailedShellJobEmptyOutputHasNoSearchCue(t *testing.
 	t.Parallel()
 	sess, adapter := newNotificationExcerptSession(t)
 	exit := 1
-	writeFinishedJobWithResult(t, sess.jobManager, "job_empty", jobstore.JobShell, "", maxJobOutputRetentionBytes, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &exit)
+	writeFinishedJobWithResult(t, sess.jobManager, "job_empty", jobstore.JobShell, "", job.MaxOutputRetentionBytes, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &exit)
 
 	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
@@ -856,7 +857,7 @@ func TestTerminalNotificationShellExcerptUTF8TagsAndDelegateHead(t *testing.T) {
 	}
 
 	delegateContent := "DELEGATE_HEAD_" + strings.Repeat("d", delivery.TerminalExcerptBytes+500) + "_DELEGATE_TAIL"
-	writeFinishedJobWithOutput(t, sess.jobManager, "job_dlg", jobstore.JobType(delegateResourceType), delegateContent)
+	writeFinishedJobWithOutput(t, sess.jobManager, "job_dlg", jobstore.JobType(jobstore.DelegateResourceType), delegateContent)
 	dlgExcerpt := sess.terminalNotificationExcerpt(delivery.JobNotification{JobID: "job_dlg", JobType: "delegate", Status: "completed"})
 	if dlgExcerpt.Complete {
 		t.Fatal("truncated delegate excerpt must report complete=false")

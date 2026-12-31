@@ -21,11 +21,6 @@ import (
 )
 
 const (
-	// hubWatchRetryDelay bounds how long a suspended watch waits before trying
-	// its binding again. The cost of an unnecessary retry is one state read
-	// against a healthy connection; the cost of waiting only for a rebind is an
-	// observation that never resumes.
-	hubWatchRetryDelay = 2 * time.Second
 	// hubWatchStateOutageBudget bounds how long the rebind loop keeps a watch
 	// armed through failed state reads or retryable rebind attempts, before
 	// connection recovery counts as exhausted and the watch ends durably with
@@ -730,7 +725,7 @@ func (jm *jobManager) endHubWatchUntilPersisted(watchID, reason string, completi
 		if jm.isClosing() || !jm.hubWatchPresent(watchID) {
 			return err
 		}
-		delay := hubWatchRetryDelay
+		delay := watch.HubWatchRetryDelay
 		if jm.testOnlyTerminalSendRetryDelay > 0 {
 			delay = jm.testOnlyTerminalSendRetryDelay
 		}
@@ -1054,7 +1049,7 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 				select {
 				case <-ctx.Done():
 					return false, ctx.Err()
-				case <-time.After(hubWatchRetryDelay):
+				case <-time.After(watch.HubWatchRetryDelay):
 				}
 				if !jm.hubWatchPresent(id) {
 					return false, context.Canceled
@@ -1234,7 +1229,7 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 // and capped at hubWatchStateRetryCeiling. The testOnly seam shrinks the base
 // for deterministic tests; zero keeps the production base.
 func (s *Session) hubWatchStateRetryDelay(failures int) time.Duration {
-	base := hubWatchRetryDelay
+	base := watch.HubWatchRetryDelay
 	if s.cfg.testOnly.hubWatchRetryDelay > 0 {
 		base = s.cfg.testOnly.hubWatchRetryDelay
 	}

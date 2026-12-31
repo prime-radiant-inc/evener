@@ -19,6 +19,10 @@ const (
 	MaxBlockTimeoutMS     = 600000
 )
 
+// PhaseProcessRunning is the running shell job's supervision phase while its
+// process runs.
+const PhaseProcessRunning = "process_running"
+
 type WaitResult struct {
 	ExitCode   int
 	SignalName string
