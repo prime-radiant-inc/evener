@@ -83,19 +83,29 @@ func lastToolResults(t *testing.T, s *Session) map[string]*llm.ToolResultData {
 
 func TestApplyNoToolCallsDecisionExhaustedBudgetReturnsTheTypedErrorAndRecordsTheFailure(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		terminal turn.NoToolCallsTerminal
-		want     error
+		name         string
+		terminal     turn.NoToolCallsTerminal
+		finishReason string
+		want         error
 	}{
-		{"empty responses", turn.NoToolCallsEmptyExhausted, errEmptyResponseExhausted},
-		{"bare text", turn.NoToolCallsBareTextExhausted, errBareTextWithoutResultTool},
+		{"empty responses", turn.NoToolCallsEmptyExhausted, llm.FinishReasonLength, errEmptyResponseExhausted},
+		{"bare text", turn.NoToolCallsBareTextExhausted, "", errBareTextWithoutResultTool},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newToolRoundSession(t)
 			collect := drainEventsLossless(s)
-			retry, err := s.applyNoToolCallsDecision(turn.NoToolCallsDecision{Terminal: tc.terminal})
+			retry, err := s.applyNoToolCallsDecision(turn.NoToolCallsDecision{Terminal: tc.terminal}, tc.finishReason)
 			if retry || !errors.Is(err, tc.want) {
 				t.Fatalf("exhausted decision = retry %v err %v, want %v", retry, err, tc.want)
+			}
+			s.mu.Lock()
+			last := s.history[len(s.history)-1]
+			s.mu.Unlock()
+			if last.Kind != schema.TurnFailure {
+				t.Fatalf("last turn kind = %v, want TurnFailure", last.Kind)
+			}
+			if last.ResponseFinishReason != tc.finishReason {
+				t.Fatalf("failure finish reason = %q, want %q", last.ResponseFinishReason, tc.finishReason)
 			}
 			s.Close()
 			failures := 0

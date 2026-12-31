@@ -111,6 +111,7 @@ func delegateConversationEntries(entries []transcript.Entry) []transcript.Entry 
 			ResponseModel:        t.ResponseModel,
 			ResponseRequestModel: t.ResponseRequestModel,
 			ResponseProtocol:     t.ResponseProtocol,
+			ResponseFinishReason: t.ResponseFinishReason,
 		}
 		position[uint64(i)] = len(out)
 		if t.OriginalOrdinal != nil {

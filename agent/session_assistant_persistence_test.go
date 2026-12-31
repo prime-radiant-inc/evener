@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -16,6 +17,8 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -318,5 +321,224 @@ func TestSession_TranscriptAppendFailureEmitsOneWarning(t *testing.T) {
 				t.Fatalf("warning events = %d, want 1", warnings)
 			}
 		})
+	}
+}
+
+func TestSession_AssistantTurnPersistsNormalizedFinishReason(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return llm.Response{
+				Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{
+					Kind: llm.ContentToolCall,
+					ToolCall: &llm.ToolCallData{
+						ID:        "record_call",
+						Name:      "record_marker",
+						Arguments: json.RawMessage(`{}`),
+						Type:      "function",
+					},
+				}}},
+				Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls, Raw: "tool_use"},
+			}
+		},
+		func(llm.Request) llm.Response {
+			return llm.Response{
+				Message: llm.Message{
+					Role: llm.RoleAssistant,
+					Content: []llm.ContentPart{{
+						Kind:  llm.ContentText,
+						Phase: "final_answer",
+					}},
+				},
+				Finish: llm.FinishReason{Reason: llm.FinishReasonStop},
+			}
+		},
+		func(llm.Request) llm.Response {
+			return wrapCommunicateResponse(llm.Response{
+				Message: llm.Assistant("done"),
+				Finish:  llm.FinishReason{Reason: llm.FinishReasonStop},
+			})
+		},
+		func(llm.Request) llm.Response {
+			return wrapCommunicateResponse(llm.Response{
+				Message: llm.Assistant("again"),
+				Finish:  llm.FinishReason{Reason: llm.FinishReasonStop},
+			})
+		},
+	)
+	client := llm.NewClient()
+	client.Register(adapter)
+	sess := newSession(t, withClient(client), withStateDir(stateDir))
+	drainEvents(sess)
+	sess.registerTool("record_marker", "record a marker", map[string]any{"type": "object"}, func(context.Context, any) (any, error) {
+		return "ok", nil
+	})
+
+	if out, err := sess.ProcessInput(context.Background(), "first", nil); err != nil || out != "done" {
+		t.Fatalf("first ProcessInput = %q, %v; want %q, nil", out, err, "done")
+	}
+	if _, err := os.Stat(schema.SessionAPILogPath(stateDir, sess.ID())); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("API log stat = %v, want not-exist with API logging off", err)
+	}
+
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), sess.TranscriptPath(), "")
+	if err != nil {
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
+	}
+	var assistantReasons []string
+	foundPhased := false
+	for _, entry := range data.Entries {
+		if entry.Turn.Kind != schema.TurnAssistant {
+			continue
+		}
+		assistantReasons = append(assistantReasons, entry.Turn.ResponseFinishReason)
+		for _, part := range entry.Turn.Message.Content {
+			if part.Phase == "final_answer" && entry.Turn.ResponseFinishReason == llm.FinishReasonStop {
+				foundPhased = true
+			}
+		}
+	}
+	if want := []string{llm.FinishReasonToolCalls, llm.FinishReasonStop, llm.FinishReasonStop}; !reflect.DeepEqual(assistantReasons, want) {
+		t.Fatalf("persisted assistant finish reasons = %q, want %q", assistantReasons, want)
+	}
+	if !foundPhased {
+		t.Fatal("phased empty assistant turn lost its finish reason in the persisted transcript")
+	}
+
+	if out, err := sess.ProcessInput(context.Background(), "second", nil); err != nil || out != "again" {
+		t.Fatalf("second ProcessInput = %q, %v; want %q, nil", out, err, "again")
+	}
+	requests := adapter.Requests()
+	if len(requests) != 4 {
+		t.Fatalf("model requests = %d, want 4", len(requests))
+	}
+	assistantMessages := 0
+	phaseReplayed := false
+	for _, message := range requests[3].Messages {
+		if message.Role == llm.RoleAssistant {
+			assistantMessages++
+			for _, part := range message.Content {
+				if part.Phase == "final_answer" {
+					phaseReplayed = true
+				}
+			}
+		}
+	}
+	if assistantMessages != 3 {
+		t.Fatalf("second input request carries %d assistant messages, want the 3 visible assistant turns", assistantMessages)
+	}
+	if !phaseReplayed {
+		t.Fatal("phased empty assistant turn missing from replayed request")
+	}
+}
+
+func TestSession_EmptyResponseExhaustionPersistsFinalFinishReason(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	emptyWithFinish := func(reason string) func(llm.Request) llm.Response {
+		return func(llm.Request) llm.Response {
+			return llm.Response{
+				Message: llm.Message{Role: llm.RoleAssistant},
+				Finish:  llm.FinishReason{Reason: reason},
+			}
+		}
+	}
+	steps := make([]func(llm.Request) llm.Response, turn.MaxEmptyRetries+1)
+	for i := range turn.MaxEmptyRetries {
+		steps[i] = emptyWithFinish(llm.FinishReasonStop)
+	}
+	steps[turn.MaxEmptyRetries] = emptyWithFinish(llm.FinishReasonLength)
+	adapter := newFakeAdapter("openai", steps...)
+	client := llm.NewClient()
+	client.Register(adapter)
+	sess := newSession(t, withClient(client), withStateDir(stateDir))
+	drainEvents(sess)
+
+	if _, err := sess.ProcessInput(context.Background(), "first", nil); !errors.Is(err, errEmptyResponseExhausted) {
+		t.Fatalf("ProcessInput error = %v, want empty-response exhaustion", err)
+	}
+	if _, err := os.Stat(schema.SessionAPILogPath(stateDir, sess.ID())); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("API log stat = %v, want not-exist with API logging off", err)
+	}
+
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), sess.TranscriptPath(), "")
+	if err != nil {
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
+	}
+	var failureReasons []string
+	for _, entry := range data.Entries {
+		switch entry.Turn.Kind {
+		case schema.TurnAssistant:
+			t.Fatalf("empty no-phase reply entered transcript as an assistant turn: %+v", entry.Turn)
+		case schema.TurnFailure:
+			failureReasons = append(failureReasons, entry.Turn.ResponseFinishReason)
+		}
+	}
+	if want := []string{llm.FinishReasonLength}; !reflect.DeepEqual(failureReasons, want) {
+		t.Fatalf("persisted failure finish reasons = %q, want %q", failureReasons, want)
+	}
+
+	adapter.appendSteps(func(llm.Request) llm.Response {
+		return wrapCommunicateResponse(llm.Response{
+			Message: llm.Assistant("recovered"),
+			Finish:  llm.FinishReason{Reason: llm.FinishReasonStop},
+		})
+	})
+	if out, err := sess.ProcessInput(context.Background(), "second", nil); err != nil || out != "recovered" {
+		t.Fatalf("second ProcessInput = %q, %v; want %q, nil", out, err, "recovered")
+	}
+	requests := adapter.Requests()
+	if len(requests) != 5 {
+		t.Fatalf("model requests = %d, want 5", len(requests))
+	}
+	systemMessages := 0
+	for _, message := range requests[4].Messages {
+		if message.Role == llm.RoleAssistant {
+			t.Fatalf("skipped empty reply replayed into a later request: %+v", message)
+		}
+		if message.Role == llm.RoleSystem {
+			systemMessages++
+		}
+	}
+	if systemMessages != 1 {
+		t.Fatalf("second input request carries %d system messages, want only the system prompt", systemMessages)
+	}
+}
+
+func TestDelegateSession_AssistantTurnPersistsNormalizedFinishReason(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
+		resp := agenttest.CommunicateResponse(true, "delegate report")
+		resp.Finish = llm.FinishReason{Reason: llm.FinishReasonStop}
+		return resp
+	})
+	client := llm.NewClient()
+	client.Register(adapter)
+	cfg := minimalTestSessionConfig(t)
+	cfg.spawn.parentSessionID = "parent-session"
+	cfg.spawn.depth = 1
+	cfg.AgentsDocPath = filepath.Join(t.TempDir(), "no-personal-AGENTS.md")
+	sess := newSession(t, withClient(client), withStateDir(stateDir), withConfig(cfg))
+	drainEvents(sess)
+	if out, err := sess.ProcessInput(context.Background(), "do the assigned task", nil); err != nil || out != "delegate report" {
+		t.Fatalf("delegate ProcessInput = %q, %v; want %q, nil", out, err, "delegate report")
+	}
+	if _, err := os.Stat(schema.SessionAPILogPath(stateDir, sess.ID())); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("API log stat = %v, want not-exist with API logging off", err)
+	}
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), sess.TranscriptPath(), "")
+	if err != nil {
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
+	}
+	var assistantReasons []string
+	for _, entry := range data.Entries {
+		if entry.Turn.Kind == schema.TurnAssistant {
+			assistantReasons = append(assistantReasons, entry.Turn.ResponseFinishReason)
+		}
+	}
+	if want := []string{llm.FinishReasonStop}; !reflect.DeepEqual(assistantReasons, want) {
+		t.Fatalf("delegate persisted assistant finish reasons = %q, want %q", assistantReasons, want)
 	}
 }

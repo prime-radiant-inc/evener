@@ -60,6 +60,7 @@ func releaseSupersededEntry(resultToolName string, failures *transcript.FailureC
 		turn.Model, turn.ResultToolName, turn.RoundID, turn.AttemptGroupID = "", "", "", ""
 		turn.ResponseContextBoundary, turn.ResponseContextMarker = "", ""
 		turn.ResponseEndpoint, turn.ResponseEndpointFamily = "", ""
+		turn.ResponseFinishReason = ""
 		turn.ResponseID, turn.ResponseIDHash = "", ""
 		turn.ResponseModel, turn.ResponseProtocol, turn.ResponseProvider = "", "", ""
 		turn.ResponseRequestFingerprint, turn.ResponseRequestModel = "", ""

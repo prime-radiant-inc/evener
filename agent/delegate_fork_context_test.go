@@ -39,6 +39,7 @@ func TestDelegateForkContext_OptInHistory(t *testing.T) {
 			root.appendTurn(schema.TurnUserInput, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{{Kind: llm.ContentImage, Image: &llm.ImageData{Data: []byte("image-sentinel"), MediaType: "image/png"}}}})
 			completed := schema.NewTurn(schema.TurnAssistant, forkContextToolCall("completed", "read_file"))
 			completed.ResponseID = "parent-response-anchor"
+			completed.ResponseFinishReason = llm.FinishReasonToolCalls
 			completed.Usage = llm.Usage{TotalTokens: 999}
 			root.recordTurn(completed, completed)
 			root.appendTurn(schema.TurnTool, llm.ToolResult("completed", "parent-result-sentinel", true))
@@ -116,10 +117,17 @@ func TestDelegateForkContext_OptInHistory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			foundInheritedFinishReason := false
 			for _, entry := range data.Entries {
 				if entry.Turn.ResponseID == "parent-response-anchor" {
 					t.Error("parent continuation anchor copied into child")
 				}
+				if entry.Turn.ResponseFinishReason == llm.FinishReasonToolCalls {
+					foundInheritedFinishReason = true
+				}
+			}
+			if foundInheritedFinishReason != wantHistory {
+				t.Errorf("fork_context=%v inherited finish reason = %v, want %v", option, foundInheritedFinishReason, wantHistory)
 			}
 		})
 	}
