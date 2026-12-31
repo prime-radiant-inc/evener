@@ -941,6 +941,8 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(SessionActorProof.self, from: json)
     case "SessionBinding":
         return try reencode(SessionBinding.self, from: json)
+    case "SessionCallerScope":
+        return try reencode(SessionCallerScope.self, from: json)
     case "SessionControlRequest":
         return try reencode(SessionControlRequest.self, from: json)
     case "SessionControlResponse":
@@ -1023,8 +1025,6 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(SessionRuntimeObservation.self, from: json)
     case "SessionRuntimeRequest":
         return try reencode(SessionRuntimeRequest.self, from: json)
-    case "SessionScope":
-        return try reencode(SessionScope.self, from: json)
     case "SessionSeenMark":
         return try reencode(SessionSeenMark.self, from: json)
     case "SessionSeenSetParams":
@@ -2763,6 +2763,7 @@ func generatedTypeNamesAreUnambiguous() {
     let _: SessionActor? = nil
     let _: SessionActorProof? = nil
     let _: SessionBinding? = nil
+    let _: SessionCallerScope? = nil
     let _: SessionControlRequest? = nil
     let _: SessionControlResponse? = nil
     let _: SessionDelegate? = nil
@@ -2804,7 +2805,6 @@ func generatedTypeNamesAreUnambiguous() {
     let _: SessionRuntimeCancel? = nil
     let _: SessionRuntimeObservation? = nil
     let _: SessionRuntimeRequest? = nil
-    let _: SessionScope? = nil
     let _: SessionSeenMark? = nil
     let _: SessionSeenSetParams? = nil
     let _: SessionSeenSetResponse? = nil

@@ -4965,6 +4965,12 @@ export interface SessionBinding {
   bindingId: string;
 }
 
+export interface SessionCallerScope {
+  repository?: string;
+  directory?: string;
+  host?: string;
+}
+
 export interface SessionControlRequest {
   action: string;
   approval?: SandboxEscalationResolveParams;
@@ -5397,7 +5403,7 @@ export interface SessionPeersResponse {
    * another hub, which has no session caller, and for a caller whose
    * directory resolves to no project.
    */
-  scope?: SessionScope;
+  scope?: SessionCallerScope;
 }
 
 export interface SessionPinAssignParams {
@@ -5457,12 +5463,6 @@ export interface SessionRuntimeRequest {
   operation?: SessionOperationRequest;
   watch?: SessionWatchRequest;
   watchId?: string;
-}
-
-export interface SessionScope {
-  repository?: string;
-  directory?: string;
-  host?: string;
 }
 
 export interface SessionSeenMark {

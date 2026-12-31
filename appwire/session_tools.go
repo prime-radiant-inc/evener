@@ -359,12 +359,12 @@ type ProjectRosterResponse struct {
 	NextCursor string                 `json:"nextCursor,omitempty"`
 }
 
-// SessionScope names a caller's own project at one of its two rungs. Git
+// SessionCallerScope names a caller's own project at one of its two rungs. Git
 // names it by Repository when the project's tree row records one and the hub
 // could read its tree. Otherwise Directory is the project's key, the value
 // peer rows carry as projectKey, on the caller's Host, the source the
 // caller's own session refs use.
-type SessionScope struct {
+type SessionCallerScope struct {
 	Repository string `json:"repository,omitempty"`
 	Directory  string `json:"directory,omitempty"`
 	Host       string `json:"host,omitempty"`

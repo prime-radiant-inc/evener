@@ -100,7 +100,7 @@ func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerVie
 // its last session exits. repositories is the tree's repository index, empty
 // when the tree could not be read; scope is the scope the page leaves room
 // for.
-func (o *sessionOperations) localPeers(ctx context.Context, caller string, p appwire.SessionPeersRequest, repositories map[string]string, scope *appwire.SessionScope) (appwire.SessionPeersResponse, error) {
+func (o *sessionOperations) localPeers(ctx context.Context, caller string, p appwire.SessionPeersRequest, repositories map[string]string, scope *appwire.SessionCallerScope) (appwire.SessionPeersResponse, error) {
 	response := appwire.SessionPeersResponse{Peers: []appwire.SessionPeer{}}
 	if !o.cfg.PeerMessaging {
 		return response, errPeerMessagingOff
@@ -215,13 +215,13 @@ func (o *sessionOperations) peerFromEntry(ref string, entry hubcore.LiveEntry, r
 // its tree row recorded; otherwise the project is its key, the one rows carry
 // as projectKey, on the caller's host, the source its own session refs use.
 // A caller with no directory has no project to name.
-func (o *sessionOperations) callerScope(caller string, repositories map[string]string) *appwire.SessionScope {
+func (o *sessionOperations) callerScope(caller string, repositories map[string]string) *appwire.SessionCallerScope {
 	callerEntry, _ := o.liveEntry(caller)
 	project, ok := o.liveProject(callerEntry)
 	if !ok {
 		return nil
 	}
-	scope := appwire.SessionScope{Repository: repositories[project.ID]}
+	scope := appwire.SessionCallerScope{Repository: repositories[project.ID]}
 	if scope.Repository == "" {
 		scope.Directory, scope.Host = project.ID, appwire.LocalSourceID
 	}

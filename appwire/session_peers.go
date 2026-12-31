@@ -46,5 +46,5 @@ type SessionPeersResponse struct {
 	// listed rows work in that project. It is absent for a hub answering
 	// another hub, which has no session caller, and for a caller whose
 	// directory resolves to no project.
-	Scope *SessionScope `json:"scope,omitempty"`
+	Scope *SessionCallerScope `json:"scope,omitempty"`
 }

@@ -195,7 +195,7 @@ func TestPeersCarriesCallerScopeAndRepositoryFields(t *testing.T) {
 	o := projectRosterHub(t, map[string]string{shared: "repo-one", alone: "repo-two"}, caller, sibling, elsewhere, loose)
 
 	got := listPeers(t, o, appwire.SessionPeersRequest{})
-	if got.Scope == nil || *got.Scope != (appwire.SessionScope{Repository: "repo-one"}) {
+	if got.Scope == nil || *got.Scope != (appwire.SessionCallerScope{Repository: "repo-one"}) {
 		t.Fatalf("scope = %+v, want the caller's directory project named by its repository", got.Scope)
 	}
 	rows := map[string]appwire.SessionPeer{}
@@ -225,7 +225,7 @@ func TestPeersScopeNamesAProjectWithoutARepository(t *testing.T) {
 	sibling.WorkingDir = dir
 	key := resolvedProject(t, dir).ID
 	got := listPeers(t, projectRosterHub(t, nil, caller, sibling), appwire.SessionPeersRequest{})
-	want := appwire.SessionScope{Directory: key, Host: appwire.LocalSourceID}
+	want := appwire.SessionCallerScope{Directory: key, Host: appwire.LocalSourceID}
 	if got.Scope == nil || *got.Scope != want {
 		t.Fatalf("scope = %+v, want the caller's project key on its hub %+v", got.Scope, want)
 	}
@@ -275,7 +275,7 @@ func TestPeersKeepsProjectKeysWithoutATree(t *testing.T) {
 	key := resolvedProject(t, shared).ID
 
 	got := listPeers(t, o, appwire.SessionPeersRequest{})
-	want := appwire.SessionScope{Directory: key, Host: appwire.LocalSourceID}
+	want := appwire.SessionCallerScope{Directory: key, Host: appwire.LocalSourceID}
 	if got.Scope == nil || *got.Scope != want {
 		t.Fatalf("scope = %+v, want the caller's directory rung %+v without a tree", got.Scope, want)
 	}
