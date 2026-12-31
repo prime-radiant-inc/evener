@@ -162,8 +162,9 @@ func (s *SessionScratch) Cleanup() error {
 
 // SweepCrashedSessionScratch reclaims what sessions left behind: the disposable
 // scratch, in every base scratch can live in, that a crashed session never
-// removed or a live ownership move released; the session temp directories in
-// the world temp bases whose lock is free; and legacy evener-sandbox-<digits>
+// removed or a live ownership move released; aged, unlocked, empty named
+// scratch directories and their emptied root trees; the session temp directories
+// in the world temp bases whose lock is free; and legacy evener-sandbox-<digits>
 // directories (with an allocator lease) left directly in those bases or the
 // user cache directory by earlier versions. It reports only the failures an
 // operator can act on — an unreadable directory, a per-user directory it
@@ -173,7 +174,7 @@ func SweepCrashedSessionScratch() error {
 	var failures []error
 	var legacyBases []string
 	for _, base := range SessionScratchTreeBases() {
-		failures = append(failures, sweepDisposableSessionScratch(base))
+		failures = append(failures, sweepDisposableSessionScratch(base), sweepEmptyNamedSessionScratch(base))
 	}
 	for _, base := range olderScratchBases() {
 		legacyBases = appendUnique(legacyBases, base)

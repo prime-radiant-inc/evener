@@ -19,7 +19,7 @@ The global `launch.toml` sandbox mode is a floor for hub sessions: a per-launch 
 
 ## Modes
 
-Every session, sandboxed or not, has a private scratch directory (`EVENER_SCRATCH_DIR`), kept until the root session is archived or deleted, and a temp directory (`TMPDIR`), removed when the session ends. Other local users can read the temp directory, so secrets belong in scratch. Both are writable in every mode. In a sandboxed session neither is inside another writable root; the session does not start, or a move to another directory is refused, when that cannot be met.
+Every session, sandboxed or not, has a private scratch directory (`EVENER_SCRATCH_DIR`) and a temp directory (`TMPDIR`). Nothing in scratch survives the end of session life: a permanently disposed delegate removes its own scratch immediately, a root's scratch is deleted when archived or deleted, and `TMPDIR` is removed when the session ends. Other local users can read the temp directory, so secrets belong in scratch. Both are writable in every mode. In a sandboxed session neither is inside another writable root; the session does not start, or a move to another directory is refused, when that cannot be met.
 
 Every sandboxed mode has the masked paths below, read-only git config and hooks, and the environment scrubbing below.
 

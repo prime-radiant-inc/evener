@@ -184,12 +184,17 @@ func (s *Session) disposeOneDelegateLane(ctx context.Context, local *execenv.Loc
 		return lane.delegateID + " at " + lanePath + " (" + err.Error() + ")", true
 	}
 
-	_, _, plans, closeErr := s.delegateController.closeStableWorktreeResumability(s, lane.delegateID, stableWorktreeDisposalReason, true)
+	closedState, _, plans, closeErr := s.delegateController.closeStableWorktreeResumability(s, lane.delegateID, stableWorktreeDisposalReason, true)
 	if closeErr != nil {
 		s.emit(events.WarningData{Message: fmt.Sprintf("delegate lane resumability closure failed for %s: %v", lane.delegateID, closeErr)})
 		return lane.delegateID + " at " + lanePath + " (resumability closure failed; retained intact)", true
 	}
 	s.delegateController.emitDelegateUpdates(plans)
+	runtime := closedState.runtime
+	if runtime == nil {
+		runtime = delegate.runtime
+	}
+	s.disposeOwnedChildScratch(closedState.descriptor.ChildSessionID, runtime)
 	outcome, cleanupNote := s.disposeUnchangedLaneMechanics(laneRun, removalControl, st, lane, metaDir, downgradeUnlockKeep, false)
 	if outcome == laneKept {
 		return cleanupNote + " (resumability closed; retained residue)", true

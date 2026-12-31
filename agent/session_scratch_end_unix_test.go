@@ -554,3 +554,159 @@ func TestResumeReopensTheScratchInTheRecordedBase(t *testing.T) {
 		t.Errorf("the restored delegate's scratch is %s (%v), its files are in %s", got, err, childScratch)
 	}
 }
+
+func TestDisposeOwnedChildScratchRespectsOwnershipAndColdMeta(t *testing.T) {
+	base := testfs.CanonicalTempDir(t)
+	otherBase := testfs.CanonicalTempDir(t)
+	t.Setenv("TMPDIR", base)
+
+	stateDir := t.TempDir()
+	rootID := artifactRestoreMeta(t).ID
+	root := newQueuePersistTestSession(t, stateDir)
+	rootScratch := mintRootScratch(t, root)
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(rootScratch)) })
+
+	// Warm owned child: removed while root's scratch stays.
+	ownedChildID := artifactRestoreMeta(t).ID
+	ownedScratch, err := sandbox.OpenSessionScratch(base, root.scratchTreeRootID(), ownedChildID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ownedScratch.Dir, "tmp.txt"), []byte("owned"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = ownedScratch.Retain()
+	root.disposeOwnedChildScratch(ownedChildID, nil)
+	if _, err := os.Lstat(ownedScratch.Dir); !os.IsNotExist(err) {
+		t.Errorf("owned child scratch %s survived disposal: %v", ownedScratch.Dir, err)
+	}
+	if _, err := os.Stat(filepath.Join(rootScratch, "notes.md")); err != nil {
+		t.Errorf("disposing owned child removed parent scratch: %v", err)
+	}
+
+	// Cold owned child whose scratch lives in a different recorded TMPDIR.
+	coldChildID := artifactRestoreMeta(t).ID
+	coldScratch, err := sandbox.OpenSessionScratch(otherBase, rootID, coldChildID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = coldScratch.Retain()
+	coldMeta := schema.SessionMeta{
+		ID:                coldChildID,
+		IsSubagent:        true,
+		ScratchTreeRootID: rootID,
+		ScratchTempDir:    otherBase,
+	}
+	if err := schema.SaveSessionMeta(stateDir, coldMeta); err != nil {
+		t.Fatal(err)
+	}
+	root.disposeOwnedChildScratch(coldChildID, nil)
+	if _, err := os.Lstat(coldScratch.Dir); !os.IsNotExist(err) {
+		t.Errorf("cold owned child scratch %s survived disposal: %v", coldScratch.Dir, err)
+	}
+
+	// Shared-scratch child (ScratchDirSessionID points to parent): parent's
+	// scratch must NOT be touched.
+	sharedChildID := artifactRestoreMeta(t).ID
+	sharedMeta := schema.SessionMeta{
+		ID:                  sharedChildID,
+		IsSubagent:          true,
+		ScratchTreeRootID:   root.scratchTreeRootID(),
+		ScratchDirSessionID: root.ID(),
+		ScratchTempDir:      base,
+	}
+	if err := schema.SaveSessionMeta(stateDir, sharedMeta); err != nil {
+		t.Fatal(err)
+	}
+	root.disposeOwnedChildScratch(sharedChildID, nil)
+	if _, err := os.Stat(filepath.Join(rootScratch, "notes.md")); err != nil {
+		t.Errorf("shared-scratch child disposal removed parent scratch: %v", err)
+	}
+
+	// Even passing the parent's own id never removes the parent scratch.
+	root.disposeOwnedChildScratch(root.ID(), nil)
+	if _, err := os.Stat(filepath.Join(rootScratch, "notes.md")); err != nil {
+		t.Errorf("disposeOwnedChildScratch(parentID) removed parent scratch: %v", err)
+	}
+
+	// Live wrapperless child whose EndSessionScratch already cleared its live
+	// base: persisted ScratchTempDir still locates and removes its directory.
+	endedChildMeta := artifactRestoreMeta(t)
+	endedChildMeta.IsSubagent = true
+	endedChildMeta.ScratchTreeRootID = root.scratchTreeRootID()
+	endedChildMeta.ScratchTempDir = otherBase
+	endedScratch, err := sandbox.OpenSessionScratch(otherBase, root.scratchTreeRootID(), endedChildMeta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(endedScratch.Dir, "gone.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = endedScratch.Retain()
+	endedEnv := execenv.NewLocalExecutionEnvironment(t.TempDir())
+	endedEnv.SetScratchIdentity(root.scratchTreeRootID(), endedChildMeta.ID)
+	endedChild, err := NewSession(newArtifactTestClient(), NewOpenAIProfile("gpt-5.2"), endedEnv, SessionConfig{
+		StateDir: stateDir,
+		spawn:    spawnConfig{sessionID: endedChildMeta.ID, parentSessionID: root.ID()},
+		testOnly: testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(endedChild.Close)
+	// Persist the recorded base after NewSession initializes the session so the
+	// test models a wrapperless child whose prior run allocated scratch in
+	// otherBase before EndSessionScratch cleared the live env's scratch fields.
+	if err := schema.SaveSessionMeta(stateDir, endedChildMeta); err != nil {
+		t.Fatal(err)
+	}
+	_ = endedEnv.EndSessionScratch()
+	root.disposeOwnedChildScratch(endedChildMeta.ID, endedChild)
+	if _, err := os.Lstat(endedScratch.Dir); !os.IsNotExist(err) {
+		t.Errorf("ended wrapperless child scratch %s survived disposal: %v", endedScratch.Dir, err)
+	}
+}
+
+func TestDisposeDelegateLanesAtCloseRemovesChildScratch(t *testing.T) {
+	base := testfs.CanonicalTempDir(t)
+	t.Setenv("TMPDIR", base)
+
+	r := newWorktreeRepo(t)
+	delegateID, _, _ := r.seedIsolationLane(t)
+	snaps := r.s.delegateController.ownedStableWorktreeSnapshots(r.s)
+	var childID string
+	for _, snap := range snaps {
+		if snap.delegateID == delegateID {
+			childID = snap.descriptor.ChildSessionID
+			break
+		}
+	}
+	if childID == "" {
+		t.Fatal("seeded lane did not record a child session ID")
+	}
+
+	parentScratch, err := sandbox.OpenSessionScratch(base, r.s.scratchTreeRootID(), r.s.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = parentScratch.Retain()
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(parentScratch.Dir)) })
+
+	childScratch, err := sandbox.OpenSessionScratch(base, r.s.scratchTreeRootID(), childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(childScratch.Dir, "work.txt"), []byte("child"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = childScratch.Retain()
+
+	r.s.disposeDelegateLanesAtClose(context.Background())
+
+	if _, err := os.Lstat(childScratch.Dir); !os.IsNotExist(err) {
+		t.Errorf("disposed lane child scratch %s survived close disposal: %v", childScratch.Dir, err)
+	}
+	if _, err := os.Stat(parentScratch.Dir); err != nil {
+		t.Errorf("parent scratch %s removed when lane disposed: %v", parentScratch.Dir, err)
+	}
+}

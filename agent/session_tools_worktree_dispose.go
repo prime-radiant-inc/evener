@@ -277,6 +277,15 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 		// No removal record means the disposal died before settling the branch.
 		if opts.KeepBranch && !sc.WorktreeRemoved {
 			result, err := s.keepHalfRemovedBranch(run, removalControl, laneGone, metaDir)
+			if err == nil {
+				var subSess *Session
+				if sub != nil {
+					subSess = sub.sess
+				} else {
+					subSess = state.runtime
+				}
+				s.disposeOwnedChildScratch(state.descriptor.ChildSessionID, subSess)
+			}
 			result.AlreadyDisposed, result.Warning = true, warning
 			return result, err
 		}
@@ -284,6 +293,13 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 			return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s: %w", id, err)
 		}
 		result := s.disposeAlreadyDisposedRemnants(run, id, lanePath, metaDir, sc)
+		var subSess *Session
+		if sub != nil {
+			subSess = sub.sess
+		} else {
+			subSess = state.runtime
+		}
+		s.disposeOwnedChildScratch(state.descriptor.ChildSessionID, subSess)
 		result.Warning = warning
 		return result, nil
 	}
@@ -314,6 +330,7 @@ func (s *Session) disposeStableExecute(ctx context.Context, run worktree.GitRunn
 	}
 	s.delegateController.detachReleasedLaneRuntime(id, runtime)
 	s.publishReleasedWatchActivity(runtime)
+	s.disposeOwnedChildScratch(state.descriptor.ChildSessionID, runtime)
 	lane := isolationLane{delegateID: id, path: lanePath, branch: branch, keepBranch: opts.KeepBranch}
 	if branch == "" {
 		// A lane record that reaches disposal without a resolved branch (a

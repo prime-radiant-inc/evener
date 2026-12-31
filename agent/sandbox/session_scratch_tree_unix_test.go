@@ -12,6 +12,7 @@ import (
 	"slices"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestOpenSessionScratchIsPerSessionAndReopensTheSamePath(t *testing.T) {
@@ -481,5 +482,200 @@ func TestSessionScratchTreeRootIDsStopsDuringRealDirectoryEnumeration(t *testing
 	openScratchTreeDirectory = previous
 	if got := SessionScratchTreeRootIDs(t.Context()); len(got) != trees {
 		t.Errorf("later uninterrupted listing returned %d of %d trees", len(got), trees)
+	}
+}
+
+func TestRemoveSessionScratchRemovesOnlyTargetChildAndPrunesEmptyTree(t *testing.T) {
+	base := isolateSessionScratchTreeBase(t)
+	root, err := OpenSessionScratch("", "ROOT_SINGLE", "ROOT_SINGLE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child1, err := OpenSessionScratch("", "ROOT_SINGLE", "CHILD1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child2, err := OpenSessionScratch("", "ROOT_SINGLE", "CHILD2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []*SessionScratch{root, child1, child2} {
+		if err := os.WriteFile(filepath.Join(s.Dir, "note.txt"), []byte("data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Reject unsafe and dot-prefixed session IDs.
+	for _, bad := range []string{"", ".", "..", ".removing-CHILD1", "a/b"} {
+		if err := RemoveSessionScratch("ROOT_SINGLE", bad); err == nil {
+			t.Errorf("RemoveSessionScratch with bad sessionID %q succeeded, want error", bad)
+		}
+	}
+
+	// Symlink entry with target name is left alone.
+	symTarget := t.TempDir()
+	symPath := filepath.Join(scratchTreePath(base, "ROOT_SINGLE"), "SYMCHILD")
+	if err := os.Symlink(symTarget, symPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveSessionScratch("ROOT_SINGLE", "SYMCHILD"); err != nil {
+		t.Fatalf("RemoveSessionScratch(symlink): %v", err)
+	}
+	if _, err := os.Lstat(symPath); err != nil {
+		t.Errorf("symlink was removed: %v", err)
+	}
+	_ = os.Remove(symPath)
+
+	// Live leased child is skipped.
+	if err := RemoveSessionScratch("ROOT_SINGLE", "CHILD1"); err != nil {
+		t.Fatalf("RemoveSessionScratch(live): %v", err)
+	}
+	if _, err := os.Stat(child1.Dir); err != nil {
+		t.Errorf("live child scratch removed: %v", err)
+	}
+
+	// Released child is removed while sibling and root stay intact.
+	_ = child1.Retain()
+	if err := RemoveSessionScratch("ROOT_SINGLE", "CHILD1"); err != nil {
+		t.Fatalf("RemoveSessionScratch(released): %v", err)
+	}
+	if _, err := os.Lstat(child1.Dir); !os.IsNotExist(err) {
+		t.Errorf("released child scratch still exists: %v", err)
+	}
+	for _, keep := range []string{root.Dir, child2.Dir} {
+		if _, err := os.Stat(filepath.Join(keep, "note.txt")); err != nil {
+			t.Errorf("sibling/root scratch %s lost: %v", keep, err)
+		}
+	}
+
+	// Removing the remaining released entries prunes the empty root tree.
+	_ = child2.Retain()
+	_ = root.Retain()
+	if err := RemoveSessionScratch("ROOT_SINGLE", "CHILD2"); err != nil {
+		t.Fatalf("RemoveSessionScratch(CHILD2): %v", err)
+	}
+	if _, err := os.Stat(scratchTreePath(base, "ROOT_SINGLE")); err != nil {
+		t.Errorf("root tree pruned while root still exists: %v", err)
+	}
+	if err := RemoveSessionScratch("ROOT_SINGLE", "ROOT_SINGLE"); err != nil {
+		t.Fatalf("RemoveSessionScratch(ROOT_SINGLE): %v", err)
+	}
+	if _, err := os.Lstat(scratchTreePath(base, "ROOT_SINGLE")); !os.IsNotExist(err) {
+		t.Errorf("empty root tree survived last scratch removal: %v", err)
+	}
+}
+
+func TestSweepCrashedSessionScratchReclaimsAgedEmptyNamedScratch(t *testing.T) {
+	base := isolateSessionScratchTreeBase(t)
+	aged := time.Now().Add(-2 * crashedSessionScratchMaxAge)
+	ageDir := func(dir string) {
+		t.Helper()
+		if err := os.Chtimes(dir, aged, aged); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// (a) fresh empty named scratch — must stay.
+	fresh, err := OpenSessionScratch("", "ROOT_FRESH", "ROOT_FRESH")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = fresh.Retain()
+
+	// (b) aged empty named scratch — must be removed along with its empty tree.
+	emptyOld, err := OpenSessionScratch("", "ROOT_EMPTY_OLD", "ROOT_EMPTY_OLD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = emptyOld.Retain()
+	ageDir(emptyOld.Dir)
+
+	// (c) aged non-empty named scratch — must stay.
+	nonEmptyOld, err := OpenSessionScratch("", "ROOT_NONEMPTY_OLD", "ROOT_NONEMPTY_OLD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nonEmptyOld.Dir, "keep.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = nonEmptyOld.Retain()
+	ageDir(nonEmptyOld.Dir)
+
+	// (d) aged empty named scratch with a live lease — must stay.
+	liveOld, err := OpenSessionScratch("", "ROOT_LIVE_OLD", "ROOT_LIVE_OLD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = liveOld.Retain() })
+	ageDir(liveOld.Dir)
+
+	// (e) aged truly empty named scratch with no lease file — must be removed on first sweep.
+	noLeaseOld := filepath.Join(scratchTreePath(base, "ROOT_NOLEASE_OLD"), "ROOT_NOLEASE_OLD")
+	if err := os.MkdirAll(noLeaseOld, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ageDir(noLeaseOld)
+
+	// (f) aged directory containing a subdirectory — must stay.
+	subDirOld := filepath.Join(scratchTreePath(base, "ROOT_SUBDIR_OLD"), "ROOT_SUBDIR_OLD")
+	if err := os.MkdirAll(filepath.Join(subDirOld, "nested"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ageDir(subDirOld)
+
+	// (g) aged directory containing a FIFO named like the lease — must not hang and must stay.
+	fifoOld := filepath.Join(scratchTreePath(base, "ROOT_FIFO_OLD"), "ROOT_FIFO_OLD")
+	if err := os.MkdirAll(fifoOld, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(fifoOld, sessionScratchLeaseName), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ageDir(fifoOld)
+
+	// (h) aged tombstone (removed) vs fresh tombstone (kept).
+	tombTree := scratchTreePath(base, "ROOT_TOMB")
+	agedTomb := filepath.Join(tombTree, sessionScratchTombstonePrefix+"OLD")
+	freshTomb := filepath.Join(tombTree, sessionScratchTombstonePrefix+"FRESH")
+	for _, d := range []string{agedTomb, freshTomb} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ageDir(agedTomb)
+
+	if err := SweepCrashedSessionScratch(); err != nil {
+		t.Fatalf("SweepCrashedSessionScratch: %v", err)
+	}
+
+	if _, err := os.Stat(fresh.Dir); err != nil {
+		t.Errorf("fresh empty named scratch removed: %v", err)
+	}
+	if _, err := os.Lstat(emptyOld.Dir); !os.IsNotExist(err) {
+		t.Errorf("aged empty named scratch survived sweep: %v", err)
+	}
+	if _, err := os.Lstat(scratchTreePath(base, "ROOT_EMPTY_OLD")); !os.IsNotExist(err) {
+		t.Errorf("empty root tree survived sweep: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(nonEmptyOld.Dir, "keep.txt")); err != nil {
+		t.Errorf("aged non-empty named scratch removed: %v", err)
+	}
+	if _, err := os.Stat(liveOld.Dir); err != nil {
+		t.Errorf("aged live-leased named scratch removed: %v", err)
+	}
+	if _, err := os.Lstat(noLeaseOld); !os.IsNotExist(err) {
+		t.Errorf("aged empty dir without lease survived sweep: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(subDirOld, "nested")); err != nil {
+		t.Errorf("aged dir with subdirectory removed: %v", err)
+	}
+	if _, err := os.Lstat(fifoOld); err != nil {
+		t.Errorf("aged dir with FIFO lease removed: %v", err)
+	}
+	if _, err := os.Lstat(agedTomb); !os.IsNotExist(err) {
+		t.Errorf("aged tombstone survived sweep: %v", err)
+	}
+	if _, err := os.Stat(freshTomb); err != nil {
+		t.Errorf("fresh tombstone removed: %v", err)
 	}
 }

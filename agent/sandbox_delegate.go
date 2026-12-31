@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/agent/schema"
 )
 
 type delegatePreparedEnvironment struct {
@@ -155,6 +156,40 @@ func (s *Session) CloseDiscardingScratch() {
 	if s.cfg.spawn.parentSessionID == "" {
 		_ = sandbox.RemoveSessionScratchTree(s.scratchTreeRootID())
 	}
+}
+
+// disposeOwnedChildScratch removes a permanently disposed child session's own
+// named scratch directory (leaving any shared parent scratch untouched). It
+// inspects both runtime metadata (when resident) and persisted SessionMeta so
+// a wrapperless child whose EndSessionScratch already cleared its live base
+// still locates its recorded scratch base and tree root.
+func (s *Session) disposeOwnedChildScratch(childSessionID string, runtime *Session) {
+	if s == nil || childSessionID == "" || childSessionID == s.id {
+		return
+	}
+	var metas []schema.SessionMeta
+	if runtime != nil {
+		metas = append(metas, runtime.Meta())
+	}
+	if stateDir := s.currentStateDir(); stateDir != "" {
+		if loaded, err := schema.LoadSessionMeta(stateDir, childSessionID); err == nil {
+			metas = append(metas, loaded)
+		}
+	}
+	treeRoot := s.scratchTreeRootID()
+	var extraBases []string
+	for _, meta := range metas {
+		if meta.ScratchDirSessionID != "" && meta.ScratchDirSessionID != childSessionID {
+			return
+		}
+		if treeRoot == s.scratchTreeRootID() && meta.ScratchTreeRootID != "" {
+			treeRoot = meta.ScratchTreeRootID
+		}
+		if meta.ScratchTempDir != "" {
+			extraBases = append(extraBases, meta.ScratchTempDir)
+		}
+	}
+	_ = sandbox.RemoveSessionScratch(treeRoot, childSessionID, extraBases...)
 }
 
 func (s *Session) readOnlyDelegateSandbox() (*sandbox.SandboxPolicy, error) {

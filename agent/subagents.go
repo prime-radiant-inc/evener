@@ -3501,9 +3501,10 @@ type delegateTerminalPacketMetadata struct {
 	// ScratchPath is the delegate's absolute per-session scratch directory
 	// (SessionScratchDir), reported for the same reason Worktree is: it is
 	// partial evidence a parent needs to recover after an externally cancelled
-	// run (kata tpb0). It is kept until the root session is archived or
-	// deleted. Empty when the delegate never
-	// provisioned one (unsandboxed and no tool spawned yet).
+	// run (kata tpb0). It survives idle release and turn end until the
+	// delegate lane is permanently disposed or the root session is archived or
+	// deleted. Empty when the delegate never provisioned one (unsandboxed and
+	// no tool spawned yet).
 	ScratchPath         string                         `json:"scratch_path,omitempty"`
 	ExhaustionBudget    delegatestore.ExhaustionBudget `json:"exhaustion_budget,omitempty"`
 	ExhaustionLimit     int                            `json:"exhaustion_limit,omitempty"`
