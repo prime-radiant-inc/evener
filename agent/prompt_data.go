@@ -78,7 +78,7 @@ type promptData struct {
 	// facts, and the session-start toolchain probe. Every line states a resolved
 	// policy fact or a measurement; an unrunnable probe renders "unprobed". An
 	// unsandboxed session gets this same block without the sandbox-derived lines
-	// (session_capabilities.go).
+	// (toolcatalog.CapabilityPreambleLines).
 	Capabilities []string
 
 	// Git

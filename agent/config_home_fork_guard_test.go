@@ -126,7 +126,7 @@ func TestSnapshotConfigHomeForkAllowsAGatedFixtureWithAMovedHome(t *testing.T) {
 func TestSnapshotConfigHomeForkAllowsThePinnedConfigHome(t *testing.T) {
 	t.Parallel()
 	sess := newSession(t, withEnvironmentSnapshot())
-	if !sess.capabilities.toolsProbed || !sess.capabilities.onPath["go"] {
+	if !sess.capabilities.ToolsProbed || !sess.capabilities.OnPath["go"] {
 		t.Fatalf("the snapshot in the pinned config home must still measure the toolchain: %+v", sess.capabilities)
 	}
 	mode, err := os.ReadFile(filepath.Join(testSnapshotConfigHome, "go", "telemetry", "mode"))
