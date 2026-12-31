@@ -724,6 +724,10 @@ func resolveProjectMap(cache *ProjectMapCache, metas []schema.SessionMeta, live 
 // resolveProjectMapInputs is the one resolution walk every form shares.
 func resolveProjectMapInputs(cache *ProjectMapCache, inputs ProjectMapInputs, skipMissing bool) (map[string]identifier.Project, error) {
 	projects := make(map[string]identifier.Project)
+	var memo *projectMapLookupMemo
+	if cache != nil {
+		memo = newProjectMapLookupMemo()
+	}
 	// failedPaths records paths whose resolution failed and was tolerated
 	// earlier in this call, so a missing path repeated across many entries
 	// costs one resolution attempt. Successful paths are already represented
@@ -740,7 +744,7 @@ func resolveProjectMapInputs(cache *ProjectMapCache, inputs ProjectMapInputs, sk
 		if _, ok := failedPaths[path]; ok {
 			return nil
 		}
-		project, err := resolveProjectForMap(cache, path)
+		project, err := resolveProjectForMap(cache, path, memo)
 		if err != nil {
 			if skipMissing && !pathAbsentFailure(path, err) {
 				return fmt.Errorf("resolve project %q: %w", path, err)
@@ -780,11 +784,11 @@ func resolveProjectMapInputs(cache *ProjectMapCache, inputs ProjectMapInputs, sk
 
 // resolveProjectForMap resolves one working directory, through cache when one
 // is threaded and a guarded answer is stored.
-func resolveProjectForMap(cache *ProjectMapCache, path string) (identifier.Project, error) {
+func resolveProjectForMap(cache *ProjectMapCache, path string, memo *projectMapLookupMemo) (identifier.Project, error) {
 	if cache == nil {
 		return identifier.ResolveProject(path)
 	}
-	return cache.ResolveProject(path)
+	return cache.resolveProjectWithMemo(path, memo)
 }
 
 // treeMetasWithLive combines indexed metadata with live-only project sessions.

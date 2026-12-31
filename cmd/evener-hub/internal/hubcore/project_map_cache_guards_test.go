@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"syscall"
 	"testing"
@@ -395,5 +396,266 @@ func TestProjectMapCacheHitReProvesTheInputChain(t *testing.T) {
 	}
 	if counter.attempts != 2 {
 		t.Fatalf("resolution attempts = %d for two calls after the input path re-resolved, want 2", counter.attempts)
+	}
+}
+
+func runTestGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	full := append([]string{"-c", "protocol.file.allow=always"}, args...)
+	cmd := exec.Command("git", full...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t",
+		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t",
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, out)
+	}
+}
+
+// TestProjectMapCacheCachesNonGitAndSubdirsAndInvalidatesOnNestedGit proves
+// that non-git directories and repository subdirectories stay warm across
+// unchanged captures (and across unrelated edits inside the directory), while
+// creating a .git entry on the directory or an ancestor invalidates the hit.
+func TestProjectMapCacheCachesNonGitAndSubdirsAndInvalidatesOnNestedGit(t *testing.T) {
+	t.Run("non-git directory", func(t *testing.T) {
+		base := testfs.CanonicalTempDir(t)
+		ancestor := filepath.Join(base, "ancestor")
+		plain := filepath.Join(ancestor, "nested", "plain")
+		if err := os.MkdirAll(plain, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cache := NewProjectMapCache()
+		counter := &resolveCounter{}
+		counter.install(cache)
+
+		for pass := 1; pass <= 2; pass++ {
+			project, err := cache.ResolveProject(plain)
+			if err != nil {
+				t.Fatalf("warm pass %d: %v", pass, err)
+			}
+			if want := identifier.ProjectFromCanonicalPath(plain); project != want {
+				t.Fatalf("warm pass %d resolved %#v, want %#v", pass, project, want)
+			}
+		}
+		if counter.attempts != 1 {
+			t.Fatalf("resolution attempts = %d for two warm non-git calls, want 1", counter.attempts)
+		}
+		if err := os.WriteFile(filepath.Join(plain, "note.txt"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cache.ResolveProject(plain); err != nil {
+			t.Fatalf("after unrelated file write: %v", err)
+		}
+		if counter.attempts != 1 {
+			t.Fatalf("resolution attempts = %d after unrelated file write, want 1", counter.attempts)
+		}
+		if err := makeRepoRootAt(ancestor); err != nil {
+			t.Fatal(err)
+		}
+		project, err := cache.ResolveProject(plain)
+		if err != nil {
+			t.Fatalf("after ancestor gained .git: %v", err)
+		}
+		if want := identifier.ProjectFromCanonicalPath(ancestor); project != want {
+			t.Fatalf("after ancestor gained .git resolved %#v, want %#v", project, want)
+		}
+		if counter.attempts != 2 {
+			t.Fatalf("resolution attempts = %d after ancestor gained .git, want 2", counter.attempts)
+		}
+	})
+
+	t.Run("repository subdirectory", func(t *testing.T) {
+		base := testfs.CanonicalTempDir(t)
+		root := filepath.Join(base, "repo")
+		subdir := filepath.Join(root, "a", "b")
+		if err := makeRepoRootAt(root); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(subdir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cache := NewProjectMapCache()
+		counter := &resolveCounter{}
+		counter.install(cache)
+
+		for pass := 1; pass <= 2; pass++ {
+			project, err := cache.ResolveProject(subdir)
+			if err != nil {
+				t.Fatalf("warm pass %d: %v", pass, err)
+			}
+			if want := identifier.ProjectFromCanonicalPath(root); project != want {
+				t.Fatalf("warm pass %d resolved %#v, want %#v", pass, project, want)
+			}
+		}
+		if counter.attempts != 1 {
+			t.Fatalf("resolution attempts = %d for two warm subdir calls, want 1", counter.attempts)
+		}
+		if err := os.WriteFile(filepath.Join(subdir, "file.go"), []byte("package p\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cache.ResolveProject(subdir); err != nil {
+			t.Fatalf("after unrelated file write in subdir: %v", err)
+		}
+		if counter.attempts != 1 {
+			t.Fatalf("resolution attempts = %d after unrelated edit in subdir, want 1", counter.attempts)
+		}
+		if err := makeRepoRootAt(subdir); err != nil {
+			t.Fatal(err)
+		}
+		project, err := cache.ResolveProject(subdir)
+		if err != nil {
+			t.Fatalf("after subdir gained .git: %v", err)
+		}
+		if want := identifier.ProjectFromCanonicalPath(subdir); project != want {
+			t.Fatalf("after subdir gained .git resolved %#v, want %#v", project, want)
+		}
+		if counter.attempts != 2 {
+			t.Fatalf("resolution attempts = %d after subdir gained .git, want 2", counter.attempts)
+		}
+	})
+}
+
+// TestProjectMapCacheCachesRelativeWorktreeAndInvalidatesOnRelocation proves
+// a relative linked-worktree pointer stays cached while its input symlink
+// chain holds, and invalidates immediately if its parent moves behind a
+// symlink or its pointer changes.
+func TestProjectMapCacheCachesRelativeWorktreeAndInvalidatesOnRelocation(t *testing.T) {
+	base := testfs.CanonicalTempDir(t)
+	main := filepath.Join(base, "main")
+	lane := filepath.Join(base, "trees", "lane")
+	if err := makeRepoRootAt(main); err != nil {
+		t.Fatal(err)
+	}
+	if err := makeLinkedWorktreeAt(lane, main, "lane"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lane, ".git"), []byte("gitdir: ../../main/.git/worktrees/lane\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cache := NewProjectMapCache()
+	counter := &resolveCounter{}
+	counter.install(cache)
+	want := identifier.ProjectFromCanonicalPath(main)
+
+	for pass := 1; pass <= 2; pass++ {
+		project, err := cache.ResolveProject(lane)
+		if err != nil {
+			t.Fatalf("warm pass %d: %v", pass, err)
+		}
+		if project != want {
+			t.Fatalf("warm pass %d resolved %#v, want %#v", pass, project, want)
+		}
+	}
+	if counter.attempts != 1 {
+		t.Fatalf("resolution attempts = %d for two warm relative-worktree calls, want 1", counter.attempts)
+	}
+
+	if err := os.MkdirAll(filepath.Join(base, "deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(base, "trees"), filepath.Join(base, "deep", "trees")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(base, "deep", "trees"), filepath.Join(base, "trees")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.ResolveProject(lane); err == nil {
+		t.Fatal("relocated relative worktree resolved from stale cache entry")
+	}
+	if counter.attempts != 2 {
+		t.Fatalf("resolution attempts = %d after relative-worktree relocation, want 2", counter.attempts)
+	}
+}
+
+// TestProjectMapCacheCachesSubmoduleAndInvalidatesOnMetadataChange proves that
+// unchanged captures over a real git submodule never re-invoke resolution (and
+// therefore never fork git rev-parse), while mutating its gitdir config,
+// adding commondir, rewriting its .git pointer, or removing its gitdir all
+// invalidate the cached entry.
+func TestProjectMapCacheCachesSubmoduleAndInvalidatesOnMetadataChange(t *testing.T) {
+	base := testfs.CanonicalTempDir(t)
+	subSrc := filepath.Join(base, "sub-src")
+	super := filepath.Join(base, "super")
+	for _, dir := range []string{subSrc, super} {
+		runTestGit(t, base, "init", "-q", filepath.Base(dir))
+		runTestGit(t, dir, "commit", "-q", "--allow-empty", "-m", "seed")
+	}
+	runTestGit(t, super, "submodule", "add", "-q", "../sub-src", "sub")
+
+	subPath := filepath.Join(super, "sub")
+	subDir := filepath.Join(subPath, "nested")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	modulesDir := filepath.Join(super, ".git", "modules", "sub")
+	want := identifier.ProjectFromCanonicalPath(subPath)
+
+	cache := NewProjectMapCache()
+	counter := &resolveCounter{}
+	counter.install(cache)
+
+	inputs := ProjectMapInputs{Dirs: []string{subPath, subDir}}
+	for pass := 1; pass <= 2; pass++ {
+		projects := cache.ResolveProjectMapInputs(inputs)
+		if got := projects[subPath]; got != want {
+			t.Fatalf("warm pass %d submodule root = %#v, want %#v", pass, got, want)
+		}
+		if got := projects[subDir]; got != want {
+			t.Fatalf("warm pass %d submodule subdir = %#v, want %#v", pass, got, want)
+		}
+	}
+	if counter.attempts != 2 {
+		t.Fatalf("resolution attempts = %d for two warm passes over submodule root + subdir, want 2 (1 each)", counter.attempts)
+	}
+
+	// Mutating the submodule gitdir config invalidates the entry.
+	configPath := filepath.Join(modulesDir, "config")
+	origConfig, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, append(origConfig, []byte("\n# probe\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := cache.ResolveProjectMapInputs(ProjectMapInputs{Dirs: []string{subPath}})[subPath]; got != want {
+		t.Fatalf("after config edit resolved %#v, want %#v", got, want)
+	}
+	if counter.attempts != 3 {
+		t.Fatalf("resolution attempts = %d after submodule config edit, want 3", counter.attempts)
+	}
+
+	// Adding a commondir file pointing back to the superproject invalidates.
+	commondirPath := filepath.Join(modulesDir, "commondir")
+	if err := os.WriteFile(commondirPath, []byte("../..\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := cache.ResolveProjectMapInputs(ProjectMapInputs{Dirs: []string{subPath}})[subPath]
+	if wantSuper := identifier.ProjectFromCanonicalPath(super); got != wantSuper {
+		t.Fatalf("after adding commondir resolved %#v, want superproject %#v", got, wantSuper)
+	}
+	if counter.attempts != 4 {
+		t.Fatalf("resolution attempts = %d after adding submodule commondir, want 4", counter.attempts)
+	}
+	// Warm repeat stays cached with commondir present too.
+	if got := cache.ResolveProjectMapInputs(ProjectMapInputs{Dirs: []string{subPath}})[subPath]; got != identifier.ProjectFromCanonicalPath(super) {
+		t.Fatalf("warm commondir pass resolved %#v, want superproject", got)
+	}
+	if counter.attempts != 4 {
+		t.Fatalf("resolution attempts = %d on warm commondir pass, want 4", counter.attempts)
+	}
+
+	// Removing the submodule gitdir invalidates and fails resolution.
+	if err := os.RemoveAll(modulesDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.ResolveProject(subPath); err == nil {
+		t.Fatal("removed submodule gitdir resolved from stale cache entry")
+	}
+	if counter.attempts != 5 {
+		t.Fatalf("resolution attempts = %d after removing submodule gitdir, want 5", counter.attempts)
 	}
 }

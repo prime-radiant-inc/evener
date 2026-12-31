@@ -175,6 +175,125 @@ func TestSnapshotWakeRebuildsWhenProjectIdentityDrifts(t *testing.T) {
 	}
 }
 
+// Live filesystem drift shapes — symlink retarget, worktree pointer rewrite,
+// and pruned admin directory — must invalidate an unchanged-revision wake so
+// the next tick rebuilds from fresh project identity.
+func TestSnapshotWakeRebuildsWhenLiveCheckoutMoves(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, base string) (cwd string, mutate func(t *testing.T))
+	}{
+		{
+			name: "symlink retarget",
+			setup: func(t *testing.T, base string) (string, func(t *testing.T)) {
+				t.Helper()
+				repoA := filepath.Join(base, "repo-a")
+				repoB := filepath.Join(base, "repo-b")
+				for _, r := range []string{repoA, repoB} {
+					if err := os.MkdirAll(filepath.Join(r, ".git"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				link := filepath.Join(base, "link")
+				if err := os.Symlink(repoA, link); err != nil {
+					t.Fatal(err)
+				}
+				return link, func(t *testing.T) {
+					t.Helper()
+					if err := os.Remove(link); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(repoB, link); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+		},
+		{
+			name: "worktree pointer rewrite",
+			setup: func(t *testing.T, base string) (string, func(t *testing.T)) {
+				t.Helper()
+				repoA := filepath.Join(base, "wt-repo-a")
+				repoB := filepath.Join(base, "wt-repo-b")
+				lane := filepath.Join(base, "wt-lane")
+				for _, r := range []string{repoA, repoB} {
+					if err := os.MkdirAll(filepath.Join(r, ".git", "worktrees", "w1"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.MkdirAll(lane, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(lane, ".git"), []byte("gitdir: "+filepath.Join(repoA, ".git", "worktrees", "w1")+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return lane, func(t *testing.T) {
+					t.Helper()
+					if err := os.WriteFile(filepath.Join(lane, ".git"), []byte("gitdir: "+filepath.Join(repoB, ".git", "worktrees", "w1")+"\n"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+		},
+		{
+			name: "worktree admin dir pruned",
+			setup: func(t *testing.T, base string) (string, func(t *testing.T)) {
+				t.Helper()
+				repo := filepath.Join(base, "prune-repo")
+				admin := filepath.Join(repo, ".git", "worktrees", "w1")
+				lane := filepath.Join(base, "prune-lane")
+				if err := os.MkdirAll(admin, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(lane, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(lane, ".git"), []byte("gitdir: "+admin+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return lane, func(t *testing.T) {
+					t.Helper()
+					if err := os.RemoveAll(admin); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cwd, mutate := tc.setup(t, t.TempDir())
+			live := []hubcore.LiveEntry{{
+				Entry:     rendezvous.Entry{WorkspaceRef: "local:s", SessionID: "s", WorkingDir: cwd},
+				SessionID: "s",
+			}}
+			f := newSnapshotWakeFixture(t)
+			resolved := f.web.cfg.ProjectMapCache.ResolveProjectMap(nil, live)
+			if len(resolved) == 0 {
+				t.Fatalf("fixture %q did not resolve to a project identity", cwd)
+			}
+			f.snapshot = func() navigationSnapshot {
+				return navigationSnapshot{live: live, resolvedLive: live, resolvedProjects: resolved}
+			}
+
+			f.run(t)
+			if f.builds != 1 {
+				t.Fatalf("first wake built %d snapshots, want 1", f.builds)
+			}
+			f.run(t)
+			if f.builds != 1 {
+				t.Fatalf("unchanged wake built %d snapshots, want 1", f.builds)
+			}
+			mutate(t)
+			f.run(t)
+			if f.builds != 2 {
+				t.Fatalf("wake after %s built %d snapshots, want 2", tc.name, f.builds)
+			}
+		})
+	}
+}
+
 // Two hosts can report sessions at the same working directory with different
 // canonical projects, and the capture's project merge picks one identity for
 // the shared path. The drift probe must re-run the resolution over the rows
