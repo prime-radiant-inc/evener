@@ -1388,8 +1388,8 @@ const (
 )
 
 var (
-	navigationTimeType             = reflect.TypeFor[time.Time]()
-	navigationFingerprintEncoders  = sync.Pool{New: func() any { return newNavigationFingerprintEncoder() }}
+	navigationTimeType            = reflect.TypeFor[time.Time]()
+	navigationFingerprintEncoders = sync.Pool{New: func() any { return newNavigationFingerprintEncoder() }}
 )
 
 // navigationFingerprintEncoder writes the canonical structural fingerprint into

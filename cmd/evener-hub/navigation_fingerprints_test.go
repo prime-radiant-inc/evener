@@ -532,23 +532,103 @@ func TestNavigationTypedFingerprintMatchesReflectAndDetectsEveryField(t *testing
 
 	// Verify nested pointer struct fields also flip fingerprints.
 	for name, pair := range map[string][2]hubapi.NavigationSessionSummary{
-		"Question.Text":       {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary { q := *s.Question; q.Text = "x"; s.Question = &q; return s }(summary)},
-		"Question.Options":    {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary { q := *s.Question; q.Options = []string{"only"}; s.Question = &q; return s }(summary)},
-		"Question.Count":      {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary { q := *s.Question; q.Count = 9; s.Question = &q; return s }(summary)},
-		"Failure.Title":       {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary { f := *s.Failure; f.Title = "x"; s.Failure = &f; return s }(summary)},
-		"Failure.CauseKind":   {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary { f := *s.Failure; f.CauseKind = "x"; s.Failure = &f; return s }(summary)},
-		"Failure.Provider":    {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary { f := *s.Failure; f.Provider = "x"; s.Failure = &f; return s }(summary)},
-		"Failure.Status":      {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary { f := *s.Failure; f.Status = 500; s.Failure = &f; return s }(summary)},
-		"Failure.ResumesAt":   {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary { f := *s.Failure; f.ResumesAt = nil; s.Failure = &f; return s }(summary)},
-		"Subagents.Running":   {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary { st := *s.Subagents; st.Running = 9; s.Subagents = &st; return s }(summary)},
-		"Subagents.Failed":    {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary { st := *s.Subagents; st.Failed = 9; s.Subagents = &st; return s }(summary)},
-		"Subagents.Done":      {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary { st := *s.Subagents; st.Done = 9; s.Subagents = &st; return s }(summary)},
-		"Tasks.Total":         {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary { tp := *s.Tasks; tp.Total = 9; s.Tasks = &tp; return s }(summary)},
-		"Tasks.Done":          {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary { tp := *s.Tasks; tp.Done = 9; s.Tasks = &tp; return s }(summary)},
-		"Tasks.Cancelled":     {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary { tp := *s.Tasks; tp.Cancelled = 9; s.Tasks = &tp; return s }(summary)},
-		"Tasks.CurrentID":     {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary { tp := *s.Tasks; tp.CurrentID = 9; s.Tasks = &tp; return s }(summary)},
-		"Tasks.Current":       {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary { tp := *s.Tasks; tp.Current = "x"; s.Tasks = &tp; return s }(summary)},
-		"Children":            {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary { s.Children = nil; return s }(summary)},
+		"Question.Text": {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary {
+			q := *s.Question
+			q.Text = "x"
+			s.Question = &q
+			return s
+		}(summary)},
+		"Question.Options": {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary {
+			q := *s.Question
+			q.Options = []string{"only"}
+			s.Question = &q
+			return s
+		}(summary)},
+		"Question.Count": {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary {
+			q := *s.Question
+			q.Count = 9
+			s.Question = &q
+			return s
+		}(summary)},
+		"Failure.Title": {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary {
+			f := *s.Failure
+			f.Title = "x"
+			s.Failure = &f
+			return s
+		}(summary)},
+		"Failure.CauseKind": {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary {
+			f := *s.Failure
+			f.CauseKind = "x"
+			s.Failure = &f
+			return s
+		}(summary)},
+		"Failure.Provider": {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary {
+			f := *s.Failure
+			f.Provider = "x"
+			s.Failure = &f
+			return s
+		}(summary)},
+		"Failure.Status": {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary {
+			f := *s.Failure
+			f.Status = 500
+			s.Failure = &f
+			return s
+		}(summary)},
+		"Failure.ResumesAt": {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary {
+			f := *s.Failure
+			f.ResumesAt = nil
+			s.Failure = &f
+			return s
+		}(summary)},
+		"Subagents.Running": {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary {
+			st := *s.Subagents
+			st.Running = 9
+			s.Subagents = &st
+			return s
+		}(summary)},
+		"Subagents.Failed": {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary {
+			st := *s.Subagents
+			st.Failed = 9
+			s.Subagents = &st
+			return s
+		}(summary)},
+		"Subagents.Done": {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary {
+			st := *s.Subagents
+			st.Done = 9
+			s.Subagents = &st
+			return s
+		}(summary)},
+		"Tasks.Total": {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary {
+			tp := *s.Tasks
+			tp.Total = 9
+			s.Tasks = &tp
+			return s
+		}(summary)},
+		"Tasks.Done": {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary {
+			tp := *s.Tasks
+			tp.Done = 9
+			s.Tasks = &tp
+			return s
+		}(summary)},
+		"Tasks.Cancelled": {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary {
+			tp := *s.Tasks
+			tp.Cancelled = 9
+			s.Tasks = &tp
+			return s
+		}(summary)},
+		"Tasks.CurrentID": {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary {
+			tp := *s.Tasks
+			tp.CurrentID = 9
+			s.Tasks = &tp
+			return s
+		}(summary)},
+		"Tasks.Current": {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary {
+			tp := *s.Tasks
+			tp.Current = "x"
+			s.Tasks = &tp
+			return s
+		}(summary)},
+		"Children": {summary, func(s hubapi.NavigationSessionSummary) hubapi.NavigationSessionSummary { s.Children = nil; return s }(summary)},
 	} {
 		a, err := navigationLogicalFingerprintContext(context.Background(), pair[0])
 		if err != nil {
