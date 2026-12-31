@@ -53,6 +53,7 @@ func TestNormalizeRepository(t *testing.T) {
 		{"external transport helper command", "ext::sh -c curl -s https://example.com/?token=SECRET", ""},
 		{"external transport file descriptor", "fd::17", ""},
 		{"external transport punctuated helper name", "helper.v2-test::sh -c 'git-upload-pack /srv/git/tool' --token SECRET", ""},
+		{"external transport digit-leading helper name", "1off::sh -c 'git-upload-pack /srv/git/tool' --token SECRET", ""},
 		{"host only", "https://github.com/", ""},
 		{"localhost ssh url", "ssh://git@localhost:2222/srv/git/project.git", ""},
 		{"localhost scp", "git@localhost:repos/tool.git", ""},

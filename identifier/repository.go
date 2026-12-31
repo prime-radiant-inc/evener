@@ -38,7 +38,7 @@ func NormalizeRepository(raw string) string {
 
 // gitTransportRemote matches Git's "<transport>::<address>" remote syntax: a
 // transport name followed by two colons, as in ext::sh -c ... or fd::17.
-var gitTransportRemote = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*::`)
+var gitTransportRemote = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+.-]*::`)
 
 // hasURIScheme reports whether raw begins with a known URL scheme and colon
 // even without the "//" that makes it an authority-bearing URL. Treating such
