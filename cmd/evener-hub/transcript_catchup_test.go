@@ -76,6 +76,36 @@ func (f *transcriptFamilyFixture) web() *WebServer {
 	})
 }
 
+func TestTranscriptCatchupSourceMetadata(t *testing.T) {
+	f := newTranscriptCatchupStore(t)
+	dir, id := f.bucket(transcriptFamilyProjectA), identifier.MustNewSessionID()
+	f.idle(dir, id, schema.SessionMeta{})
+	path := schema.SessionTranscriptPath(dir, id)
+	if err := os.Chmod(path, 0o600|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	var codec transcript.IdleBatch
+	published, refusal := codec.ArchiveIdle(t.Context(), path, id, time.Now(), func(publish func() error) error { return publish() })
+	if published || !errors.Is(refusal, errors.ErrUnsupported) {
+		t.Fatalf("transcript with sticky bit: published=%v err=%v", published, refusal)
+	}
+	if err := transcriptAttemptError(errors.Join(refusal, schema.ErrTranscriptBusy)); err != nil {
+		t.Errorf("joined local refusals deferred catch-up: %v", err)
+	}
+	if err := transcriptAttemptError(refusal); err != nil {
+		t.Errorf("one ineligible transcript deferred catch-up: %v", err)
+	}
+	if err := transcriptAttemptError(errors.ErrUnsupported); !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("lost unsupported filesystem operation: %v", err)
+	}
+	for _, failure := range []error{unix.ENOTSUP, unix.EIO, unix.ENOSPC, unix.EDQUOT, unix.EROFS} {
+		joined := &os.PathError{Op: "archive", Path: path, Err: errors.Join(refusal, schema.ErrTranscriptBusy, failure)}
+		if err := transcriptAttemptError(joined); !errors.Is(err, failure) {
+			t.Errorf("lost %v in joined error: %v", failure, err)
+		}
+	}
+}
+
 func TestTranscriptCatchupUninstalled(t *testing.T) {
 	f := newTranscriptCatchupStore(t)
 	dir, id := f.bucket(transcriptFamilyProjectA), identifier.MustNewSessionID()

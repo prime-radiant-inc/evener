@@ -203,10 +203,20 @@ func canonicalTranscriptEntry(projects string, entry hubcore.PastEntry) bool {
 // Contention, deletion and eligibility refusals affect one key.
 // Keep unexpected I/O and verification failures.
 func transcriptAttemptError(err error) error {
+	// A local refusal can share a wrapped join with a failed cleanup.
+	var joined interface{ Unwrap() []error }
+	if errors.As(err, &joined) {
+		for _, cause := range joined.Unwrap() {
+			if transcriptAttemptError(cause) != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	if errors.Is(err, errTranscriptOwner) || errors.Is(err, errTranscriptFamilyUncertain) ||
 		errors.Is(err, schema.ErrTranscriptBusy) || errors.Is(err, schema.ErrSessionDeleted) ||
 		errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.EWOULDBLOCK) ||
-		errors.Is(err, transcript.ErrIdleRecordTooLarge) {
+		errors.Is(err, transcript.ErrIdleRecordTooLarge) || errors.Is(err, transcript.ErrIdleSourceMetadata) {
 		return nil
 	}
 	return err
