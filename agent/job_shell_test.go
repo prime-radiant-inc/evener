@@ -45,13 +45,7 @@ func newFakeClockShellTestRig(t *testing.T) (*jobManager, execenv.StreamingExecu
 // armFinalizedJob closes only after the owner notification is enqueued, and
 // false when the job is no longer in the running map.
 func shellDoneChannel(jm *jobManager, jobID string) (<-chan struct{}, bool) {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	run := jm.running[jobID]
-	if run == nil {
-		return nil, false
-	}
-	return run.done, true
+	return jm.jobDone(jobID)
 }
 
 // waitForShellDone blocks until jobID has finished. Finalization removes the
@@ -401,7 +395,7 @@ func TestRunShellBackgroundCarriesTheJournalsRefusal(t *testing.T) {
 			if !formatted.IsError || !strings.Contains(formatted.Output, refusal.Error()) || !ok || state.Output == nil || !strings.Contains(*state.Output, refusal.Error()) {
 				t.Fatalf("tool result = %+v, want an error that carries the journal's refusal to the model and the person", formatted)
 			}
-			if records, err := jm.store.Load(); err != nil || len(records) != 0 {
+			if records, _, err := jm.listWithError(jobview.Filter{}); err != nil || len(records) != 0 {
 				t.Fatalf("recorded jobs = %+v, %v, want none", records, err)
 			}
 		})

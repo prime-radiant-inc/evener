@@ -334,14 +334,8 @@ var errFuzzShellStart = shfzShellError("start failed")
 // done signal so the manager can be closed without abandoning a live job.
 func shfz_drainBackground(t *testing.T, jm *jobManager, jobID string) {
 	t.Helper()
-	jm.mu.Lock()
-	run := jm.running[jobID]
-	var done chan struct{}
-	if run != nil {
-		done = run.done
-	}
-	jm.mu.Unlock()
-	if done == nil {
+	done, live := jm.jobDone(jobID)
+	if !live || done == nil {
 		return // already finalized and reaped
 	}
 	select {

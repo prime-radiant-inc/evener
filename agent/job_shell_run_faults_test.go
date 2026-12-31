@@ -9,15 +9,20 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
 func loadStoredJobs(t *testing.T, jm *jobManager) map[string]*jobstore.JobRecord {
 	t.Helper()
-	recs, err := jm.store.Load()
+	records, _, err := jm.listWithError(jobview.Filter{})
 	if err != nil {
 		t.Fatal(err)
+	}
+	recs := make(map[string]*jobstore.JobRecord, len(records))
+	for _, rec := range records {
+		recs[rec.JobID] = rec
 	}
 	return recs
 }
@@ -170,8 +175,8 @@ func assertSoleJobEndsForwardFailed(t *testing.T, jm *jobManager) {
 			t.Fatalf("record = %+v, want failed/forward_failed", rec)
 		}
 	}
-	if n := runningJobCount(jm); n != 0 {
-		t.Fatalf("running jobs = %d, want none", n)
+	if jm.hasLiveRuns() {
+		t.Fatal("running jobs remain, want none")
 	}
 }
 
@@ -269,7 +274,7 @@ func TestFinalizeKeptSyncUntilDurableRetriesAndStopsOnClosedStore(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := jm.store.Close(); err != nil {
+		if err := jm.closeStoreOnly(); err != nil {
 			t.Fatal(err)
 		}
 		returned := make(chan struct{})

@@ -12,13 +12,11 @@ import (
 // Journal assertions independently check its durable counterpart.
 func liveShellBackground(t *testing.T, jm *jobManager, jobID string) bool {
 	t.Helper()
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	run := jm.running[jobID]
-	if run == nil || run.rec == nil {
+	row, live := jm.observeRunningJob(jobID, "")
+	if !live {
 		t.Fatalf("job %s is not in the running map", jobID)
 	}
-	return run.rec.Background
+	return row.Background
 }
 
 // TestRunShellPromotionMarksRecordBackground pins that a foreground command

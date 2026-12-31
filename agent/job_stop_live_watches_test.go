@@ -289,15 +289,11 @@ func TestJobWatchClearNestedParent(t *testing.T) {
 // onlyWatchIDIn returns the single watch ID installed in a job manager.
 func onlyWatchIDIn(t *testing.T, jm *jobManager) string {
 	t.Helper()
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	if len(jm.watches) != 1 {
-		t.Fatalf("expected exactly one watch, have %d", len(jm.watches))
+	rows := jm.watchStatusSnapshots()
+	if len(rows) != 1 {
+		t.Fatalf("expected exactly one watch, have %d", len(rows))
 	}
-	for _, cfg := range jm.watches {
-		return cfg.watchID
-	}
-	return ""
+	return rows[0].cfg.ID
 }
 
 // TestFormatJobStopLiveWatchesCap pins the render cap: at most 5 rows, then a
