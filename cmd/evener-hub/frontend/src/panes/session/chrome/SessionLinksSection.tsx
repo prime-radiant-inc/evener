@@ -196,14 +196,15 @@ export function SessionLinksSection({
 
     const web = isWebHref(entry.url);
     const reference =
-      !web && isFileHref(entry.url) && sourcePaneId !== undefined
+      isFileHref(entry.url) && sourcePaneId !== undefined
         ? fileBesideReference(fileURLToPath(entry.url), model.cwd, {
             artifactsDir: model.artifactsDir,
             scratchDir: model.scratchDir,
           })
         : undefined;
     // A served local file opens beside the session from its own row, as a
-    // transcript file link does; the browser cannot navigate to file://.
+    // transcript file link does: the browser cannot navigate to file://, so a
+    // middle click opens nothing either.
     const fileOpen =
       reference !== undefined && sourcePaneId !== undefined
         ? {
@@ -211,8 +212,6 @@ export function SessionLinksSection({
               event.preventDefault();
               openDocBeside({ session: sessionRef, reference, sourcePaneId });
             },
-            // The browser cannot open file:// in a tab, so a middle click opens
-            // nothing rather than a blocked tab.
             onAuxClick: (event: ReactMouseEvent<HTMLAnchorElement>) => {
               if (event.button === 1) event.preventDefault();
             },
