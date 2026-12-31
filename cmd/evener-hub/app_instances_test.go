@@ -5127,6 +5127,27 @@ func TestProviderSetup_AuthoredOverrideIsSafeResolvedView(t *testing.T) {
 	requireNoProviderSecrets(t, list, key, header, stored, envKey, "user-sentinel", "password-sentinel", "query-sentinel", "fragment-sentinel")
 }
 
+func TestProviderSetup_DiscoveryOmitsInventoryAndKeepsRevision(t *testing.T) {
+	f := newInstancesFixture(t, nil)
+	list := f.ctl.List()
+	p := providerSetup(t, list, "anthropic")
+	if p.Setup == nil {
+		t.Fatal("missing discovery setup for anthropic")
+	}
+	if p.Setup.EndpointFingerprint == "" {
+		t.Fatal("discovery setup missing EndpointFingerprint")
+	}
+	if p.Setup.ConfigRevision == "" {
+		t.Fatal("discovery setup missing ConfigRevision")
+	}
+	if p.Setup.Models != nil {
+		t.Fatalf("discovery setup unexpectedly populated Models (%d entries)", len(p.Setup.Models))
+	}
+	if p.Setup.RenameLeavesRow {
+		t.Fatal("discovery setup unexpectedly computed RenameLeavesRow")
+	}
+}
+
 func TestProviderSetup_EnvironmentDestinationIsSanitized(t *testing.T) {
 	f := newInstancesFixture(t, map[string]string{
 		"ANTHROPIC_BASE_URL": "https://user-sentinel:password-sentinel@proxy.test/v1?token=query-sentinel#fragment-sentinel",

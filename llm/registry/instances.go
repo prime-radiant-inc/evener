@@ -283,10 +283,23 @@ func (r *Registry) effectiveAPIKeyEnv(rec *record) []string {
 // ResolveInstance's model-less path, judged row-less on both sides.
 // TestResolve_WebSearchEndpointGate and TestResolve_WebSearchCanonicalGate
 // pin the case catalog this has to get right.
-func (r *Registry) firstPartyEndpoint(rec *record, transport Transport, proto, rowID, ref, altID string) bool {
+func (r *Registry) firstPartyEndpointEphemeral(rec *record, transport Transport, proto, rowID, ref, altID string, ephemeral map[string]*record) bool {
 	base, ok := r.curated[rec.providerID]
 	if !ok {
 		return false
+	}
+	if ephemeral != nil && base.lazy != nil && !base.lazy.validated.Load() {
+		if cached, found := ephemeral[rec.providerID]; found {
+			base = cached
+		} else {
+			tmp, err := base.lazy.buildParsed(ephemeral)
+			if err != nil {
+				return false
+			}
+			tmp.head = base.head
+			ephemeral[rec.providerID] = tmp
+			base = tmp
+		}
 	}
 	var row Model
 	if rowID != "" || ref != "" {
@@ -316,9 +329,10 @@ func (r *Registry) firstPartyEndpoint(rec *record, transport Transport, proto, r
 // LayerConfig contribution - the channel the gate exists to judge - can
 // reach the result.
 func (r *Registry) canonicalRow(base *record, ref, altID, rowID string) Model {
+	baseRows, baseLayers := base.modelState()
 	var row Model
 	if rowID != "" {
-		if m, ok := base.rows[rowID]; ok {
+		if m, ok := baseRows[rowID]; ok {
 			row = cloneRow(m).model()
 		}
 	}
@@ -328,7 +342,7 @@ func (r *Registry) canonicalRow(base *record, ref, altID, rowID string) Model {
 	caps := Caps{}
 	prov := map[string]string{}
 	seenTag := map[string]bool{}
-	for _, layer := range base.layers {
+	for _, layer := range baseLayers {
 		if !seenTag[layer.tag] {
 			seenTag[layer.tag] = true
 			r.applyGlobs(&caps, &row, r.topGlobs[layer.tag], layer.tag, ref, altID, prov, nil)
@@ -885,6 +899,21 @@ func (r *Registry) connectionTransport(rec *record) Transport {
 	return r.listingTransport(rec)
 }
 
+// connectionTransportEphemeral matches connectionTransport without
+// materializing lazy model catalogs on unvalidated curated records.
+func (r *Registry) connectionTransportEphemeral(rec *record) Transport {
+	if listsThroughConfiguredTransport(rec) {
+		return rec.head.Transport
+	}
+	if rec.lazy != nil && !rec.lazy.validated.Load() && rec.head.DefaultModel != "" && !isGlob(rec.head.DefaultModel) {
+		if res, ok := r.resolveDefaultRowEphemeral(rec, resolveTransport); ok {
+			return res.Transport
+		}
+		return rec.head.Transport
+	}
+	return r.listingTransport(rec)
+}
+
 // connectionProtocol is the protocol an instance's connection identity reads:
 // the account's configured head protocol for a Copilot instance (matching
 // connectionTransport and ResolveInstancePresence, which compute its endpoint
@@ -1209,6 +1238,7 @@ func (r *Registry) computeInstances() {
 		}
 		r.instances[name] = &instance{name: name, rec: rec, implicit: rec.implicitShadow, rank: pos, autoSelectable: autoSelectable}
 	}
+	topGlobsAuth := r.topGlobsOverrideAuth()
 	for id, rec := range r.curated {
 		if rec.head.Implicit == nil || !*rec.head.Implicit || rec.head.Hidden {
 			continue
@@ -1219,7 +1249,15 @@ func (r *Registry) computeInstances() {
 		if _, broken := r.broken[id]; broken {
 			continue
 		}
-		t := r.connectionTransport(rec)
+		// Skip providers whose head transport has no credential without
+		// materializing their lazy model catalogs, unless a top-level glob
+		// can override transport auth or preset for the default row.
+		// GitHub Copilot keeps its configured-default sign-in listing rule
+		// below rather than using the generic credential check.
+		if rec.lazy != nil && !topGlobsAuth && rec.head.Transport.Auth != AuthOAuthGitHubCopilot && !r.implicitCredentialReady(rec, rec.head.Transport) {
+			continue
+		}
+		t := r.connectionTransportEphemeral(rec)
 		autoSelectable := true
 		if t.Auth == AuthOAuthGitHubCopilot {
 			// No record means the user never signed in. The row is listed
@@ -1242,6 +1280,17 @@ func (r *Registry) computeInstances() {
 		}
 		r.instances[id] = &instance{name: id, rec: rec, implicit: true, rank: pos, autoSelectable: autoSelectable}
 	}
+}
+
+func (r *Registry) topGlobsOverrideAuth() bool {
+	for _, rows := range r.topGlobs {
+		for _, m := range rows {
+			if m.Transport != nil && (m.Transport.Auth != "" || m.Transport.Preset != "") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // rankedInstances orders instances by spec §5.1: default_order position

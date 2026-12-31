@@ -369,7 +369,7 @@ func (c *hubInstancesController) listLocked(key []byte, keyErr error) appwire.In
 			entries = append(entries, c.brokenEntryFor(name, broken[name], authored))
 		}
 		for _, id := range r.ProviderIDs() {
-			p, ok := r.Provider(id)
+			p, ok := r.ProviderHead(id)
 			if !ok {
 				continue
 			}
@@ -391,7 +391,7 @@ func (c *hubInstancesController) listLocked(key []byte, keyErr error) appwire.In
 					if ap, ok := r.AuthoredProvider(id); ok {
 						authored = &ap
 					}
-					entry := c.entryFor(r, inst, authored, key)
+					entry := c.entryForMode(r, inst, authored, key, false)
 					setup = &entry
 				}
 			}
@@ -473,6 +473,10 @@ func resolvedInstanceFor(r *registry.Registry, id string, hidden bool) (registry
 // another, and a credential write asserting that pair would describe a
 // destination that never existed.
 func (c *hubInstancesController) entryFor(r *registry.Registry, inst registry.Instance, authored *registry.Provider, key []byte) appwire.InstanceEntry {
+	return c.entryForMode(r, inst, authored, key, true)
+}
+
+func (c *hubInstancesController) entryForMode(r *registry.Registry, inst registry.Instance, authored *registry.Provider, key []byte, includeInventory bool) appwire.InstanceEntry {
 	// Resolve the row's instance once: the endpoint fingerprint and the
 	// credential-configuration revision both describe this one generation of
 	// providers.toml, and instanceStatus derives the revision from this
@@ -508,11 +512,13 @@ func (c *hubInstancesController) entryFor(r *registry.Registry, inst registry.In
 		EnvVar:              status.EnvVar,
 		ShadowedEnvVar:      status.ShadowedEnvVar,
 		ConfigRevision:      status.ConfigRevision,
-		RenameLeavesRow:     c.renameLeavesRow(r, inst),
 		StoredEmail:         status.StoredEmail,
 		CredentialRequired:  !keylessScheme(inst.Auth),
 		Warnings:            inst.Warnings,
-		Models:              instanceModels(r, inst.Name),
+	}
+	if includeInventory {
+		entry.RenameLeavesRow = c.renameLeavesRow(r, inst)
+		entry.Models = instanceModels(r, inst.Name)
 	}
 	if authored != nil {
 		populateAuthoredEntryFields(&entry, authored)

@@ -692,6 +692,33 @@ func TestMaybeCompact_CompactionThresholdUnknownWindow(t *testing.T) {
 		t.Fatalf("at 250000 tokens: assumed-window disclosures = %d, want 0", n)
 	}
 
+	// A session compact_at_percent overrides the model threshold, and the
+	// effective window is still the assumption. The notice must fire even
+	// though the model row also sets a threshold, naming the effective
+	// assumed window; the tripwire stays suppressed so the session trigger
+	// keeps precedence.
+	explicitCM := NewManager(prof, nil, newAuxCaller(nil))
+	explicitCM.PreserveRecentTurns = 2
+	explicitCM.SetExplicitCompactAt(0.95)
+	if usage := explicitCM.EstimateUsage(nil, 0); usage.Window != 277_778 || !usage.Assumed || usage.CompactionThreshold != 263_890 {
+		t.Fatalf("with SetExplicitCompactAt(0.95), EstimateUsage = %+v, want Window=277778 Assumed=true CompactionThreshold=263890", usage)
+	}
+	hist210Explicit := bulkHistory(6, 100)
+	explicitCM.RecordInputTokens(210_000, len(hist210Explicit), "")
+	spy210Explicit := &emitSpy{}
+	explicitCM.MaybeCompact(context.Background(), &hist210Explicit, 0, spy210Explicit.fn)
+	if len(spy210Explicit.compaction) != 0 {
+		t.Fatalf("at 210000 tokens with explicit fraction: got %d compactions, want 0", len(spy210Explicit.compaction))
+	}
+	if n := spy210Explicit.disclosures(); n != 1 {
+		t.Fatalf("at 210000 tokens with explicit fraction: assumed-window disclosures = %d, want 1", n)
+	}
+	for _, warning := range spy210Explicit.warnings {
+		if warning.Code == events.WarningCodeContextWindowAssumed && warning.ContextWindowSize != 277_778 {
+			t.Fatalf("assumed-window notice ContextWindowSize = %d, want 277778", warning.ContextWindowSize)
+		}
+	}
+
 	// Toggling CompactionThreshold on the same unknown-window target resets assumedWindowDisclosed.
 	cm.mu.Lock()
 	cm.assumedWindowDisclosed = true

@@ -326,7 +326,11 @@ func TestLoad_EmbeddedSourcesSupportConcurrentLoads(t *testing.T) {
 
 func embeddedParsedSources(t *testing.T) []byte {
 	t.Helper()
-	catalog, err := loadEmbeddedCatalog()
+	raw, meta, err := EmbeddedSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	providers, err := FromModelsDev(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,8 +338,8 @@ func embeddedParsedSources(t *testing.T) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	notes := make([][]string, len(catalog.providers))
-	for i, provider := range catalog.providers {
+	notes := make([][]string, len(providers))
+	for i, provider := range providers {
 		notes[i] = slices.Clone(provider.notes)
 	}
 	data, err := json.Marshal(struct {
@@ -343,7 +347,7 @@ func embeddedParsedSources(t *testing.T) []byte {
 		Notes     [][]string `json:"provider_notes"`
 		Meta      Meta       `json:"meta"`
 		Overlay   *Layer     `json:"overlay"`
-	}{catalog.providers, notes, catalog.meta, overlay})
+	}{providers, notes, meta, overlay})
 	if err != nil {
 		t.Fatal(err)
 	}

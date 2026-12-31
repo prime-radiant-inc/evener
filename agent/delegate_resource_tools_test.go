@@ -507,16 +507,23 @@ func TestDelegateTools_ListPreservesOffsetLimitCountTotal(t *testing.T) {
 
 func TestDelegateTools_ListPreservesTurnSlotsAllowanceAndWatchDiagnostics(t *testing.T) {
 	t.Parallel()
-	s := newSession(t)
-	s.treeCounter = newTreeCounter(7)
+	s := newSession(t, withConfig(SessionConfig{
+		StateDir:                   t.TempDir(),
+		MaxConcurrentDelegateTurns: 7,
+	}))
 	s.driveCounter = newTreeCounter(3)
-	if !s.treeCounter.reserve(slotKindJob) || !s.driveCounter.reserve(slotKindDrive) {
-		t.Fatal("reserve diagnostic slots")
-	}
 	t.Cleanup(func() {
-		s.treeCounter.releaseKind(slotKindJob)
+		s.delegateController.mu.Lock()
+		s.delegateController.releaseCapacityLocked(delegateTurnCapacity)
+		s.delegateController.mu.Unlock()
 		s.driveCounter.releaseKind(slotKindDrive)
 	})
+	s.delegateController.mu.Lock()
+	reserved := s.delegateController.reserveCapacityLocked(delegateTurnCapacity)
+	s.delegateController.mu.Unlock()
+	if !reserved || !s.driveCounter.reserve(slotKindDrive) {
+		t.Fatal("reserve diagnostic slots")
+	}
 	s.mu.Lock()
 	s.delegationAllowance = 4
 	s.mu.Unlock()
