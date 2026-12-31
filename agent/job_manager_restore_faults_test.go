@@ -61,7 +61,7 @@ func TestJobRestoreStepsReturnClosedStoreFault(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			jm := newTestJM(t)
-			if err := jm.store.Close(); err != nil {
+			if err := jm.closeStoreOnly(); err != nil {
 				t.Fatal(err)
 			}
 			if err := step(jm); !errors.Is(err, jobstore.ErrStoreClosed) {

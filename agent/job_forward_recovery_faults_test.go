@@ -75,7 +75,7 @@ func TestRecoverForwardedJobEventsReturnFaults(t *testing.T) {
 	t.Run("closed_store", func(t *testing.T) {
 		t.Parallel()
 		_, child := forwardingChild(t)
-		if err := child.store.Close(); err != nil {
+		if err := child.closeStoreOnly(); err != nil {
 			t.Fatal(err)
 		}
 		if err := child.recoverForwardedTerminalEvents(); !errors.Is(err, jobstore.ErrStoreClosed) {
@@ -129,7 +129,7 @@ func TestForwardEventNotifiesOnlyForJobsTheSessionOwns(t *testing.T) {
 	if !slices.Equal(notified, []string{"job-own"}) {
 		t.Fatalf("notified %v, want only the owned job", notified)
 	}
-	if err := jm.store.Close(); err != nil {
+	if err := jm.closeStoreOnly(); err != nil {
 		t.Fatal(err)
 	}
 	if err := jm.forwardEvent(pending("job-own", "gen-own-2")); !errors.Is(err, jobstore.ErrStoreClosed) {
@@ -148,7 +148,7 @@ func TestForwardEventReportsJournalFaultsAndRaisesNoNotice(t *testing.T) {
 	jm := newTestJM(t)
 	var notified int
 	jm.enqueue = func(delivery.JobNotification) { notified++ }
-	if err := jm.store.Close(); err != nil {
+	if err := jm.closeStoreOnly(); err != nil {
 		t.Fatal(err)
 	}
 	if err := jm.forwardEvent(jobstore.Event{Kind: jobstore.EventJobNotificationDelivered, TS: agenttest.ClockStart(), JobID: "job-a"}); !errors.Is(err, jobstore.ErrStoreClosed) {
@@ -159,7 +159,7 @@ func TestForwardEventReportsJournalFaultsAndRaisesNoNotice(t *testing.T) {
 	racing.enqueue = func(delivery.JobNotification) { notified++ }
 	forwardEventAfterAppend = func(got *jobManager) {
 		if got == racing {
-			_ = got.store.Close()
+			_ = got.closeStoreOnly()
 		}
 	}
 	t.Cleanup(func() { forwardEventAfterAppend = nil })
