@@ -2,7 +2,6 @@ package agent
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -22,7 +21,6 @@ import (
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
-	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestSessionActivityBackgroundEligibilityMatchesPagesAndCounts(t *testing.T) {
@@ -94,48 +92,33 @@ func TestSessionActivityJobsDescriptionSurvivesRefresh(t *testing.T) {
 		StateDir: t.TempDir(), AgentsDocPath: filepath.Join(t.TempDir(), "no-AGENTS.md"),
 		testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
 	}))
-	jm := s.jobManager
-	result := runShell(context.Background(), jm, s.env.(execenv.StreamingExecutor), shelltool.Request{
-		Command: "echo held; sleep 2", Description: "hold the door", Background: true,
+	executor := newDelayedExitStreamingExecutor()
+	t.Cleanup(func() {
+		close(executor.release)
+		waitForAllJobsSettled(t, s.jobManager)
 	})
+	request := shelltool.Request{Command: "printf running", Description: "hold the door", Background: true}
+	result := runShell(t.Context(), s.jobManager, executor, request)
 	if result.JobID == "" || !result.RunningInBackground {
 		t.Fatalf("background start = %+v", result)
 	}
 	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID())}
-	readRow := func(read int) appwire.JobActivityJob {
-		page, err := s.ListActivityJobs(context.Background(), params)
+	for read := 1; read <= 2; read++ {
+		page, err := s.ListActivityJobs(t.Context(), params)
 		if err != nil {
 			t.Fatalf("read %d: %v", read, err)
 		}
-		for _, job := range page.Jobs {
-			if job.JobID == result.JobID {
-				return job
-			}
+		if len(page.Jobs) != 1 {
+			t.Fatalf("read %d: got %d jobs, want one", read, len(page.Jobs))
 		}
-		t.Fatalf("read %d: job %s missing from the activity page", read, result.JobID)
-		return appwire.JobActivityJob{}
+		job := page.Jobs[0]
+		if job.JobID != result.JobID || job.OwnerSessionID != s.ID() || job.Command != request.Command || job.Description != request.Description {
+			t.Fatalf("read %d: launch facts changed: %+v", read, job)
+		}
+		if job.Status != string(jobstore.StatusRunning) || job.Terminal || !job.HasOutput || job.OutputBytes != int64(len("running")) {
+			t.Fatalf("read %d: missing live output: %+v", read, job)
+		}
 	}
-	first := readRow(1)
-	if first.Description == "" {
-		t.Fatalf("initial read carries no description: %+v", first)
-	}
-	second := readRow(2)
-	if second.Description != first.Description {
-		t.Fatalf("refresh changed the description: first=%q second=%q", first.Description, second.Description)
-	}
-	var withOutput appwire.JobActivityJob
-	testwait.Until(t, "live job output to reach the activity row", func() bool {
-		withOutput = readRow(3)
-		return withOutput.HasOutput && withOutput.OutputBytes > 0
-	})
-	if got, want := withOutput.OutputBytes, int64(len("held\n")); got != want {
-		t.Fatalf("live output bytes = %d, want %d", got, want)
-	}
-	refreshed := readRow(4)
-	if refreshed.Description != first.Description || refreshed.HasOutput != withOutput.HasOutput || refreshed.OutputBytes != withOutput.OutputBytes {
-		t.Fatalf("refresh changed live description or output: first=%+v output=%+v refreshed=%+v", first, withOutput, refreshed)
-	}
-	waitForShellDone(t, jm, result.JobID)
 }
 
 func TestSessionActivityBackgroundExcludedGapHasBoundedContinuation(t *testing.T) {
