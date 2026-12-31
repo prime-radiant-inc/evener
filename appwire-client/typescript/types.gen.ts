@@ -5242,16 +5242,31 @@ export interface SessionMessageRequest {
   ref: string;
   clientMutationId: string;
   text: string;
+  /**
+   * ToProject sends to the other running sessions of the caller's project
+   * in place of one receiver. Ref must then be empty.
+   */
+  toProject?: boolean;
   provenance?: Causal;
   /**
    * From is set only between hubs, by the sender's own hub.
    */
   from?: SessionMessageSender;
+  /**
+   * ProjectDelivery and InstanceID are set only between hubs, for a
+   * delivery the hub sends on a listed receiver's behalf. ProjectDelivery
+   * marks it as one delivery of a project send, and InstanceID is the
+   * session instance the listing named, since a Clear keeps a ref and
+   * changes the session behind it.
+   */
+  projectDelivery?: boolean;
+  instanceId?: string;
 }
 
 export interface SessionMessageResponse {
   delivery: string;
   messageId: string;
+  project?: SessionProjectReceipt;
 }
 
 export interface SessionMessageSender {
@@ -5436,6 +5451,39 @@ export interface SessionPinUnpinResponse {
   changed: boolean;
   assignment: SessionPinUnpinAssignment;
   navigation: NavigationMutation;
+}
+
+export interface SessionProjectCounts {
+  delivered: number;
+  notDelivered: number;
+  unknown: number;
+  unreachable: number;
+}
+
+export interface SessionProjectDelivered {
+  ref: string;
+  delivery: string;
+}
+
+export interface SessionProjectNotDelivered {
+  ref: string;
+  reason: string;
+}
+
+export interface SessionProjectReceipt {
+  delivered?: SessionProjectDelivered[];
+  notDelivered?: SessionProjectNotDelivered[];
+  unknown?: string[];
+  unreachable?: SessionProjectUnreachable[];
+  counts: SessionProjectCounts;
+  scope: SessionScope;
+  messageId: string;
+  knownRecord: boolean;
+}
+
+export interface SessionProjectUnreachable {
+  host: string;
+  reason: string;
 }
 
 export interface SessionRosterUpdate {
