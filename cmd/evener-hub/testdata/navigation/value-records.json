@@ -69,6 +69,7 @@
     "key": "evener-0123456789",
     "name": "evener",
     "working_dir": "/Users/jesse/git/evener",
+    "repository": "github.com/prime-radiant/evener",
     "rollup_state": "working",
     "rollup_live": 2,
     "rollup_attn": 1,

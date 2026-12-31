@@ -350,19 +350,34 @@ func navigationMergeProjectBucketsWithFitContext(ctx context.Context, buckets na
 	if err := ctx.Err(); err != nil {
 		return navigationProjectBucket{}, err
 	}
-	active, err := navigationMergeProjectGroupsContext(ctx, buckets.active)
+	// A directory key is shared by the tree rows that hold it, in either
+	// catalog, counted before any row coalesces: a row that coalesces into a
+	// repository row takes that row's key and no longer holds its directory
+	// key, so counting afterwards would let a host's row of that directory fall
+	// back onto the controller's bare key once the controller's row of the same
+	// directory coalesced away. Counted over the tree's rows, a split row's key
+	// does not change when another row of its directory moves between catalogs
+	// or into a repository row.
+	rowsSharingKey := make(map[string]int, len(buckets.active)+len(buckets.archived))
+	for _, project := range buckets.all() {
+		if err := ctx.Err(); err != nil {
+			return navigationProjectBucket{}, err
+		}
+		rowsSharingKey[project.Key]++
+	}
+	active, err := navigationCoalesceRepositoryProjectsContext(ctx, buckets.active, navigationResourceProjects, fits)
 	if err != nil {
 		return navigationProjectBucket{}, err
 	}
-	archived, err := navigationMergeProjectGroupsContext(ctx, buckets.archived)
+	archived, err := navigationCoalesceRepositoryProjectsContext(ctx, buckets.archived, navigationResourceArchivedProjects, fits)
 	if err != nil {
 		return navigationProjectBucket{}, err
 	}
-	active, err = navigationCoalesceRepositoryProjectsContext(ctx, active, navigationResourceProjects, fits)
+	active, err = navigationFoldProjectRowsUnderDistinctKeysContext(ctx, active, navigationResourceProjects, rowsSharingKey)
 	if err != nil {
 		return navigationProjectBucket{}, err
 	}
-	archived, err = navigationCoalesceRepositoryProjectsContext(ctx, archived, navigationResourceArchivedProjects, fits)
+	archived, err = navigationFoldProjectRowsUnderDistinctKeysContext(ctx, archived, navigationResourceArchivedProjects, rowsSharingKey)
 	if err != nil {
 		return navigationProjectBucket{}, err
 	}
@@ -371,6 +386,21 @@ func navigationMergeProjectBucketsWithFitContext(ctx context.Context, buckets na
 	navigationSortProjectsByName(active)
 	navigationSortProjectsByName(archived)
 	return navigationProjectBucket{active: active, archived: archived}, nil
+}
+
+// navigationFoldProjectRowsUnderDistinctKeysContext turns one catalog's
+// coalesced rows into the rows it serves, in two steps. The rows that remain
+// after the rows sharing a repository across hosts have merged take a display
+// key of their own wherever hosts recorded different repositories for one
+// directory, so the fold by key that follows cannot merge them, and only then
+// does the fold run. rowsSharingKey counts, per directory key, the tree rows
+// that hold it across both catalogs, before any row coalesced.
+func navigationFoldProjectRowsUnderDistinctKeysContext(ctx context.Context, rows []hubcore.TreeProject, catalog navigationResourceKind, rowsSharingKey map[string]int) ([]hubcore.TreeProject, error) {
+	merged, err := navigationDistinctKeysForRepositorySplitRowsContext(ctx, rows, catalog, rowsSharingKey)
+	if err != nil {
+		return nil, err
+	}
+	return navigationMergeProjectGroupsContext(ctx, merged)
 }
 
 // navigationSortProjectsByName orders projects by name, matching hubcore's
@@ -460,6 +490,16 @@ func navigationMergeProjectGroupsContext(ctx context.Context, projects []hubcore
 //   - Sources is the distinct union, sorted like hubcore's own
 //     sortedDecisionSources, because archive and favorite decisions are keyed by
 //     (source, Key) and the read path must consult every contributing source.
+//   - Repository is the one origin every group recorded, and "" once any group
+//     recorded none or a different one. The tree decides a directory's
+//     repository among its own host's sessions only, so a merged row speaks for
+//     every host only when they agree; otherwise it carries none, and nothing
+//     coalesces the directory by an origin one host lent the other. Rows the
+//     tree kept apart at a shared directory key never reach this fold:
+//     navigationDistinctKeysForRepositorySplitRowsContext keys apart every
+//     such row except the controller's own, which is alone under the bare key.
+//     The rule therefore folds the "no-project" rows, whose directories were
+//     never resolved.
 //   - Expanded is the OR, matching its own "RollupLive > 0 || RollupAttn > 0"
 //     rule.
 //   - Worktrees adds: the delete confirmation's distinct-worktree count can only
@@ -493,8 +533,8 @@ func navigationMergeProjectContext(ctx context.Context, first hubcore.TreeProjec
 		worktrees += group.Worktrees
 		expanded = expanded || group.Expanded
 		sources = navigationMergeProjectSources(sources, group.Sources)
-		if repository == "" {
-			repository = group.Repository
+		if group.Repository != first.Repository {
+			repository = ""
 		}
 	}
 	current, err := navigationMergeProjectTierContext(ctx, first, next, "current")
@@ -622,52 +662,58 @@ func navigationProjectRowFitsV3Snapshot(catalog navigationResourceKind, generati
 	return len(encoded) <= navigationV3ResponseLimit(catalog)
 }
 
+// navigationProjectRowFitsCatalog reports whether one project row fits alone
+// in its catalog's v3 snapshot response: the budget the rail applies before
+// it coalesces rows across hosts, probed with a generation of its own so a
+// caller without a projection (project delete) applies the same budget.
+func navigationProjectRowFitsCatalog(catalog navigationResourceKind, project hubcore.TreeProject) bool {
+	const probeGeneration = "00112233445566778899aabbccddeeff"
+	probe := navigationProjection{inputs: navigationBuildInputs{GenerationID: probeGeneration}}
+	return navigationProjectRowFitsV3Snapshot(catalog, probeGeneration, probe.projectSummary(project))
+}
+
 // navigationCoalesceRepositoryProjectsContext merges projects in one bucket
 // whose sessions recorded the same normalized git repository when their owners
-// span more than one host. Projects in one directory already share a canonical
-// key and were folded by navigationMergeProjectGroupsContext; different paths
-// on different hosts arrive as separate keys and become one repository row.
-// A repository with only one host's projects is left alone, as is one whose
-// member list would exceed maxNavigationProjectMembers. The unresolved
-// "no-project" catch-all is never coalesced: its key cannot address a
-// project mutation, so it stays browseable under its existing row.
+// span more than one host. It runs on the rows the tree emits, each still
+// holding only its own sources' sessions, and takes each repository's members
+// from hubcore.BuildRepositoryIndex built from those same rows, so a merged row
+// lists exactly the members a project action addresses. Projects in one
+// directory already share a canonical key and were folded by the tree;
+// different paths on different hosts arrive as separate keys and become one
+// repository row. A repository that one row already holds is left alone, as is
+// one whose member list would exceed maxNavigationProjectMembers. The
+// unresolved "no-project" catch-all is never coalesced: its key cannot address
+// a project mutation, so it stays browseable under its existing row.
 func navigationCoalesceRepositoryProjectsContext(ctx context.Context, projects []hubcore.TreeProject, catalog navigationResourceKind, fits func(navigationResourceKind, hubcore.TreeProject) bool) ([]hubcore.TreeProject, error) {
-	byRepository := make(map[string][]int)
-	for index := range projects {
+	index := hubcore.BuildRepositoryIndex(projects)
+	rowsByRepository := make(map[string][]int, len(index))
+	for at, project := range projects {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		project := projects[index]
 		if repository := project.Repository; repository != "" && project.Key != "no-project" {
-			byRepository[repository] = append(byRepository[repository], index)
+			rowsByRepository[repository] = append(rowsByRepository[repository], at)
 		}
 	}
-	if len(byRepository) == 0 {
+	if len(rowsByRepository) == 0 {
 		return projects, nil
 	}
 	replaced := make(map[int]hubcore.TreeProject)
 	skipped := make(map[int]bool)
-	visited := make(map[string]bool)
-	for _, project := range projects {
+	for repository, indices := range rowsByRepository {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		repository := project.Repository
-		if repository == "" || project.Key == "no-project" || visited[repository] {
+		if len(indices) < 2 {
 			continue
 		}
-		visited[repository] = true
-		indices := byRepository[repository]
-		if len(indices) < 2 {
+		members := index[repository]
+		if len(members) > maxNavigationProjectMembers || !navigationMembersSpanHosts(members) {
 			continue
 		}
 		group := make([]hubcore.TreeProject, 0, len(indices))
 		for _, at := range indices {
 			group = append(group, projects[at])
-		}
-		members := navigationCollectProjectMembers(group)
-		if len(members) > maxNavigationProjectMembers || !navigationMembersSpanHosts(members) {
-			continue
 		}
 		merged, err := navigationMergeProjectContext(ctx, group[0], group[1:])
 		if err != nil {
@@ -698,18 +744,66 @@ func navigationCoalesceRepositoryProjectsContext(ctx context.Context, projects [
 		}
 	}
 	out := make([]hubcore.TreeProject, 0, len(projects))
-	for index, project := range projects {
+	for at, project := range projects {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if skipped[index] {
+		if skipped[at] {
 			continue
 		}
-		if merged, ok := replaced[index]; ok {
+		if merged, ok := replaced[at]; ok {
 			out = append(out, merged)
 			continue
 		}
 		out = append(out, project)
+	}
+	return out, nil
+}
+
+// navigationDistinctKeysForRepositorySplitRowsContext gives a row that
+// shares its key with another row a display key of its own, so the fold by
+// key cannot merge them. The tree keeps such rows apart because the hosts
+// sharing that directory recorded different repositories for it, or none at
+// all, and has already folded the rows that share a key and recorded equal
+// repositories, so no two rows reach this step with the same repository and
+// the same original directory key. A row of another host takes a key scoped by
+// its repository, the catalog and the directory, and lists one member per
+// source it holds, so a project action still addresses its source and
+// directory key. The controller's own row keeps its directory key untouched:
+// a client holding the bare key, such as a saved location or per-key UI state,
+// must still find the controller's own project there, and a bare key cannot
+// address a remote row. A row that recorded no repository has none to scope
+// by, so its key is scoped by the catalog, its directory key and its sources
+// instead. The "no-project" rows are left alone: their key addresses no
+// project, so nothing could address them apart, and they fold into one row
+// as before.
+//
+// rowsSharingKey counts, per directory key, the tree rows that hold it across
+// both catalogs, before any row coalesced, so a row takes a key of its own
+// whenever another tree row shares its directory key, even one that later
+// coalesces into a repository row.
+func navigationDistinctKeysForRepositorySplitRowsContext(ctx context.Context, projects []hubcore.TreeProject, catalog navigationResourceKind, rowsSharingKey map[string]int) ([]hubcore.TreeProject, error) {
+	out := slices.Clone(projects)
+	for at, project := range out {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if project.Key == "no-project" || rowsSharingKey[project.Key] < 2 || navigationProjectHasLocalOwner(project) {
+			continue
+		}
+		// Sources is sorted and distinct, as the tree and the merge leave it,
+		// so the members come out in the index's source, key, directory order.
+		members := make([]hubcore.TreeProjectMember, 0, len(project.Sources))
+		for _, source := range project.Sources {
+			members = append(members, hubcore.TreeProjectMember{Key: project.Key, Source: source, WorkingDir: project.WorkingDir})
+		}
+		project.Members = members
+		if project.Repository == "" {
+			project.Key = identifier.SourceProjectIDForScope(project.Key, project.Sources, string(catalog))
+		} else {
+			project.Key = identifier.RepositoryProjectIDForScope(project.Repository, string(catalog)+"\x00"+project.Key)
+		}
+		out[at] = project
 	}
 	return out, nil
 }
@@ -722,49 +816,11 @@ func navigationMembersSpanHosts(members []hubcore.TreeProjectMember) bool {
 	return len(sources) > 1
 }
 
+// navigationProjectHasLocalOwner reports whether the controller's own sessions
+// own a share of the project: a row the tree built names the controller among
+// its sources as "", and a row built without sources is the controller's own.
 func navigationProjectHasLocalOwner(project hubcore.TreeProject) bool {
-	for _, member := range navigationCollectProjectMembers([]hubcore.TreeProject{project}) {
-		if member.Source == "" {
-			return true
-		}
-	}
-	return false
-}
-
-// navigationCollectProjectMembers flattens tree projects to their addressable
-// (source, key, working directory) members, deduplicated and ordered local
-// first, then by source, key and directory. It runs on the pre-coalescing
-// inputs, whose member metadata is derived from their owning sources.
-func navigationCollectProjectMembers(projects []hubcore.TreeProject) []hubcore.TreeProjectMember {
-	seen := make(map[string]bool)
-	members := make([]hubcore.TreeProjectMember, 0)
-	add := func(member hubcore.TreeProjectMember) {
-		key := member.Source + "\x00" + member.Key
-		if seen[key] {
-			return
-		}
-		seen[key] = true
-		members = append(members, member)
-	}
-	for _, project := range projects {
-		sources := project.Sources
-		if len(sources) == 0 {
-			sources = []string{""}
-		}
-		for _, source := range sources {
-			add(hubcore.TreeProjectMember{Key: project.Key, Source: source, WorkingDir: project.WorkingDir})
-		}
-	}
-	slices.SortStableFunc(members, func(a, b hubcore.TreeProjectMember) int {
-		if c := cmp.Compare(a.Source, b.Source); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(a.Key, b.Key); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.WorkingDir, b.WorkingDir)
-	})
-	return members
+	return len(project.Sources) == 0 || slices.Contains(project.Sources, "")
 }
 
 // navigationMergeProjectSources is the distinct, sorted union of two projects'
@@ -1570,7 +1626,16 @@ func (p navigationProjection) projectSummary(project hubcore.TreeProject) hubapi
 			})
 		}
 	}
-	return hubapi.NavigationProjectSummary{Key: project.Key, Name: truncateNavigationRunes(project.Name, maxNavigationLabelRunes), WorkingDir: truncateNavigationBytes(project.WorkingDir, maxNavigationWorkingDirBytes), RollupState: project.RollupState, RollupLive: project.RollupLive, RollupAttn: project.RollupAttn, DefaultExpanded: project.Expanded, MoreCurrent: project.MoreCurrent, MoreRecent: project.MoreRecent, MoreArchived: archivedCount(project), Worktrees: project.Worktrees, IsArchived: project.IsArchived, Favorite: projectFavoriteForSources(p.inputs.ProjectFavorite, project), Sources: navigationProjectSources(project.Sources), Members: members, SessionCount: project.TotalSessionCount()}
+	summary := hubapi.NavigationProjectSummary{Key: project.Key, Name: truncateNavigationRunes(project.Name, maxNavigationLabelRunes), WorkingDir: truncateNavigationBytes(project.WorkingDir, maxNavigationWorkingDirBytes), RollupState: project.RollupState, RollupLive: project.RollupLive, RollupAttn: project.RollupAttn, DefaultExpanded: project.Expanded, MoreCurrent: project.MoreCurrent, MoreRecent: project.MoreRecent, MoreArchived: archivedCount(project), Worktrees: project.Worktrees, IsArchived: project.IsArchived, Favorite: projectFavoriteForSources(p.inputs.ProjectFavorite, project), Sources: navigationProjectSources(project.Sources), Members: members, SessionCount: project.TotalSessionCount()}
+	// A repository is an identity, so it is carried whole or not at all: one
+	// beyond the identity bound is dropped here rather than failing the page
+	// it would make invalid. The "no-project" catch-all never carries one: its
+	// key addresses no project, so the origins its sessions recorded name no
+	// project of its own.
+	if project.Key != "no-project" && navigationSchemaIdentity(project.Repository, true) {
+		summary.Repository = project.Repository
+	}
+	return summary
 }
 
 // navigationProjectSources spells a tree project's owning sources for the wire.

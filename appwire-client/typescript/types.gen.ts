@@ -1583,6 +1583,13 @@ export interface GitInfo {
   sha?: string;
   branch?: string;
   originUrl?: string;
+  /**
+   * Repository is the owning hub's normalized repository identity
+   * (host/path, credentials and .git removed) of the session's git origin,
+   * sent as that hub computed it so a hub relaying the row never normalizes
+   * a foreign origin itself. Empty when the origin names no repository.
+   */
+  repository?: string;
 }
 
 export interface GoalSetParams {
@@ -3440,6 +3447,13 @@ export interface NavigationProjectSummary {
   key: string;
   name: string;
   working_dir?: string;
+  /**
+   * Repository is the normalized git origin remote the project's sessions
+   * recorded, absent when none did. Each host decides its own directory's
+   * repository, so a row merged across hosts carries one only when every
+   * member agrees.
+   */
+  repository?: string;
   rollup_state?: string;
   rollup_live?: number;
   rollup_attn?: number;
@@ -3463,9 +3477,11 @@ export interface NavigationProjectSummary {
    */
   sources?: string[];
   /**
-   * Members lists the per-source projects folded into this row when it was
-   * coalesced by git repository across hosts. Absent on an ordinary project,
-   * whose Key, Sources and WorkingDir address every owner directly.
+   * Members lists the per-source projects a row whose Key is not a directory's
+   * own address presents itself under: a project coalesced by git repository
+   * across hosts, or one kept apart from another host's sessions in the same
+   * directory by a different repository. Absent on an ordinary project, whose
+   * Key, Sources and WorkingDir address every owner directly.
    */
   members?: NavigationProjectMember[];
   session_count: number;

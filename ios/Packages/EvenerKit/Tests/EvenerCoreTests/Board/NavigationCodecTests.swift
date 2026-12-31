@@ -297,6 +297,26 @@ import Testing
         }
     }
 
+    // A project's repository is an identity the hub carries whole or omits:
+    // when present it is non-empty and at most 1024 UTF-8 bytes. The generated
+    // type cannot tell an absent one from an empty one, so only the bound is
+    // checked here, in bytes rather than code points.
+    @Test func holdsAProjectRepositoryToTheIdentityBound() throws {
+        let catalog = NavigationResourceKey.catalog(.projects, offset: 0, limit: 100)
+        func project(repository: String) -> NavigationProjectSummary {
+            NavigationProjectSummary(key: "evener", name: "evener", workingDir: "/src", repository: repository)
+        }
+        for repository in [String(repeating: "r", count: 1025), String(repeating: "😀", count: 257)] {
+            rejects(catalog, NavFixture.response(catalog, projects: [project(repository: repository)]))
+        }
+        let bounded = project(repository: String(repeating: "r", count: 1024))
+        guard case .snapshot(_, let graph) = try decode(catalog, NavFixture.response(catalog, projects: [bounded])) else {
+            Issue.record("not a snapshot")
+            return
+        }
+        #expect(NavigationCodec.projects(graph).rows == [bounded])
+    }
+
     @Test func keepsValuesAtTheirBounds() throws {
         let row = NavFixture.session("local:a") { row in
             row.title = String(repeating: "😀", count: 200)

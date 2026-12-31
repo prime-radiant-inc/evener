@@ -536,6 +536,12 @@ func navigationProjectSummaryValid(value hubapi.NavigationProjectSummary) bool {
 	if len(value.Members) > maxNavigationProjectMembers {
 		return false
 	}
+	// A repository is a normalized git origin remote, so it is held to the
+	// identity bound like every other key the summary carries, and may be
+	// absent.
+	if !navigationSchemaIdentity(value.Repository, true) {
+		return false
+	}
 	seenMembers := make(map[string]bool, len(value.Members))
 	for _, member := range value.Members {
 		if !navigationSchemaIdentity(member.Key, false) || !navigationSchemaIdentity(member.Source, false) ||

@@ -259,14 +259,15 @@ func TestSnapshotWakeRetriesWhenTheUnarchiveWriteFails(t *testing.T) {
 	// An eligible session: created after the decision, resolving into the
 	// archived project. Its directory does not exist locally, so the
 	// identity rides the state-dir fallback the way a real capture of a
-	// moved checkout would.
+	// moved checkout would, on both of a capture's path maps.
 	snapshot := navigationSnapshot{
 		metas: []schema.SessionMeta{{
 			ID:        "s-new",
 			CreatedAt: decided.Add(time.Hour),
 			EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/work/proj"},
 		}},
-		projects: map[string]identifier.Project{"/work/proj": {ID: "p"}},
+		projects:      map[string]identifier.Project{"/work/proj": {ID: "p"}},
+		localProjects: map[string]identifier.Project{"/work/proj": {ID: "p"}},
 	}
 	dbPath := filepath.Join(t.TempDir(), "index.db")
 	archive := closeOnCleanup(t, hubcore.NewArchiveStore(dbPath))
@@ -326,6 +327,10 @@ func TestSnapshotWakeReconcileContinuesPastAnUnreadableSession(t *testing.T) {
 			Project: identifier.Project{ID: "p1-0123456789"},
 		}},
 		projects: map[string]identifier.Project{
+			"/work/p1": {ID: "p1-0123456789"},
+			"/work/p2": {ID: "p2-0123456789"},
+		},
+		localProjects: map[string]identifier.Project{
 			"/work/p1": {ID: "p1-0123456789"},
 			"/work/p2": {ID: "p2-0123456789"},
 		},

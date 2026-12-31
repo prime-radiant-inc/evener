@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -39,10 +40,10 @@ type navigationSnapshot struct {
 	ownershipErr error
 	metas        []schema.SessionMeta
 	live         []hubcore.LiveEntry
-	// resolvedLive is the live slice as project resolution saw it: each row
-	// still carrying its own reported project, before the selected winner
-	// overwrote it. The snapshot wake's drift probe re-runs the resolution
-	// over these rows.
+	// resolvedLive is the live slice as the remote rows arrived: each row still
+	// carrying the project its own hub reported, before the entries take the
+	// session's project identity (the reported one, else the path candidate).
+	// The snapshot wake's drift probe re-runs the resolution over these rows.
 	resolvedLive []hubcore.LiveEntry
 	// acpThreadIDs names the threads a foreign harness owns, keyed by session
 	// ID: neither the saved archive nor the live owner accepts their rename,
@@ -56,14 +57,18 @@ type navigationSnapshot struct {
 	// candidates merge into projects. The snapshot wake retains it to detect
 	// identity drift: resolution reads the filesystem, and no hub store
 	// bumps when a checkout moves under a live session.
-	resolvedProjects  map[string]identifier.Project
-	projectIdentities map[string][]identifier.Project
-	projectConflicts  map[string]bool
+	resolvedProjects map[string]identifier.Project
 	// reportedProjects carries each remote thread's own project identity,
 	// keyed by session ID. Two hosts can name the same working directory, so
 	// the path-keyed projects map cannot say which host's project a row
-	// belongs to.
-	reportedProjects    map[string]identifier.Project
+	// belongs to; the tree groups each remote session under the identity
+	// reported for it instead of resolving its path here.
+	reportedProjects map[string]identifier.Project
+	// localProjects is the controller's own view of each path: its fresh
+	// resolution plus the saved fallback for a path that no longer resolves.
+	// projects, by contrast, holds per path whichever candidate sorted first,
+	// which may be one a host reported.
+	localProjects       map[string]identifier.Project
 	remoteRenameable    []string
 	remoteOwnership     map[string]favoriteRemoteOwnership
 	remoteRoots         *hubcore.RootIndex
@@ -270,6 +275,14 @@ func (b navigationProjectBucket) all() []hubcore.TreeProject {
 
 func (s *WebServer) navigationSnapshot(ctx context.Context) navigationSnapshot {
 	return hubNavigationInputs(s, ctx)
+}
+
+// sessionProjects is the identity set the tree decides a session's project
+// from: the controller's own sessions read the controller's own view of their
+// path, a host's sessions the identity its hub reported, else the path's
+// selected candidate.
+func (snapshot navigationSnapshot) sessionProjects() hubcore.SessionProjects {
+	return hubcore.SessionProjects{Local: snapshot.localProjects, ByPath: snapshot.projects, Reported: snapshot.reportedProjects}
 }
 
 // navigationBuildInputsFromTreeSnapshot is the handoff from request-owned
@@ -550,6 +563,13 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 	for path, project := range resolvedProjects {
 		addNavigationProjectCandidate(projectCandidates, path, project)
 	}
+	// localProjects is the controller's own view of each path: its fresh
+	// resolution plus the saved fallback, never an identity a host reported.
+	// The controller's own sessions take their project from it alone. It is the
+	// fresh resolution itself until a path needs the fallback, and only then a
+	// copy that adds it, so a capture with no such path allocates nothing here.
+	localProjects := resolvedProjects
+	localProjectsCopied := false
 	// A session whose recorded working directory no longer resolves (its
 	// worktree or checkout was deleted after the session ended) would
 	// otherwise group under the dead path with an empty identity: named after
@@ -568,6 +588,14 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 			continue
 		}
 		if project, ok := pastEntryProject(entry, resolvedProjects); ok {
+			if !localProjectsCopied {
+				localProjects = maps.Clone(resolvedProjects)
+				if localProjects == nil {
+					localProjects = make(map[string]identifier.Project)
+				}
+				localProjectsCopied = true
+			}
+			localProjects[path] = project
 			addNavigationProjectCandidate(projectCandidates, path, project)
 		}
 	}
@@ -576,11 +604,19 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 			addNavigationProjectCandidate(projectCandidates, path, project)
 		}
 	}
-	projects, projectIdentities, projectConflicts := selectNavigationProjects(projectCandidates)
+	projects := selectNavigationProjects(projectCandidates)
+	// sessionProjects is the identity set the tree and the live entries decide
+	// a session's project from: the controller's own sessions read the
+	// controller's own view of their path, a host's sessions the identity its
+	// hub reported, else the path's candidate.
+	sessionProjects := hubcore.SessionProjects{Local: localProjects, ByPath: projects, Reported: reportedProjects}
 	resolvedLive := live
 	live = slices.Clone(live)
 	for i := range live {
-		if project, ok := projects[live[i].WorkingDir]; ok {
+		// The live entry carries the identity its sessions are grouped under, so
+		// the flat tiers and the attention summary archive it by the same
+		// project the tree does.
+		if project := sessionProjects.For(live[i].SessionID, live[i].WorkingDir); project.ID != "" {
 			live[i].Project = project
 		}
 	}
@@ -598,9 +634,8 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		acpThreadIDs:        acpThreadIDs,
 		deletesChildren:     deletesChildren,
 		projects:            projects,
+		localProjects:       localProjects,
 		resolvedProjects:    resolvedProjects,
-		projectIdentities:   projectIdentities,
-		projectConflicts:    projectConflicts,
 		reportedProjects:    reportedProjects,
 		remoteRenameable:    remoteRenameable,
 		remoteOwnership:     favoriteRemoteOwnerships(fetch.threads),
@@ -682,28 +717,25 @@ func pastEntryProject(entry hubcore.PastEntry, resolvedProjects map[string]ident
 	return identifier.Project{ID: id}, true
 }
 
-func selectNavigationProjects(candidates map[string]map[string]identifier.Project) (map[string]identifier.Project, map[string][]identifier.Project, map[string]bool) {
+// selectNavigationProjects picks each path's candidate: the identity whose key
+// sorts first among the controller's resolution and the identities hosts
+// reported for their sessions there. The tree groups a host's session under the
+// identity its own hub reported, so a path's candidate only names a host
+// session whose hub reported no well-formed identity.
+func selectNavigationProjects(candidates map[string]map[string]identifier.Project) map[string]identifier.Project {
 	projects := make(map[string]identifier.Project, len(candidates))
-	identities := make(map[string][]identifier.Project, len(candidates))
-	conflicts := make(map[string]bool)
 	for path, byKey := range candidates {
 		keys := make([]string, 0, len(byKey))
 		for key := range byKey {
 			keys = append(keys, key)
 		}
 		slices.Sort(keys)
-		for _, key := range keys {
-			identities[path] = append(identities[path], byKey[key])
-		}
 		if len(keys) == 0 {
 			continue
 		}
 		projects[path] = byKey[keys[0]]
-		if len(keys) > 1 {
-			conflicts[path] = true
-		}
 	}
-	return projects, identities, conflicts
+	return projects
 }
 
 // remoteThreadFetch returns the remote-source thread list the tree walk
@@ -1140,6 +1172,7 @@ func appThreadTreeEntries(thread appwire.Thread) (schema.SessionMeta, hubcore.Li
 	if thread.GitInfo != nil {
 		meta.EnvInfo.GitBranch = thread.GitInfo.Branch
 		meta.EnvInfo.GitOriginURL = thread.GitInfo.OriginURL
+		meta.EnvInfo.GitRepository = thread.GitInfo.Repository
 	}
 	entry := hubcore.LiveEntry{
 		Entry: rendezvous.Entry{
@@ -1478,87 +1511,53 @@ func uniqueStrings(values []string) []string {
 	return out
 }
 
+// favoriteProjectAuthorities claims each project favorite under the source
+// whose sessions hold that project, with the identity the tree groups each of
+// those sessions under. A directory that two sources resolve to different
+// projects is one claim per source, not a conflict that dims either: the
+// controller's sessions claim the controller's resolution and a host's
+// sessions claim the identity their hub reported. A source whose snapshot is
+// incomplete claims incompletely, so its favorites stay dormant until the
+// snapshot is complete.
 func favoriteProjectAuthorities(snapshot navigationSnapshot) []hubcore.FavoriteProjectAuthority {
+	sessionProjects := snapshot.sessionProjects()
 	claims := make(map[string]hubcore.FavoriteProjectAuthority)
-	projectIdentities := snapshot.projectIdentities
-	if projectIdentities == nil {
-		projectIdentities = make(map[string][]identifier.Project, len(snapshot.projects))
-		for path, project := range snapshot.projects {
-			projectIdentities[path] = []identifier.Project{project}
+	claim := func(id, workingDir string) {
+		project := sessionProjects.For(id, workingDir)
+		if project.ID == "" {
+			return
+		}
+		canonicalPath := project.CanonicalPath
+		if canonicalPath == "" {
+			canonicalPath = workingDir
+		}
+		source := favoriteProjectSourceClaim(id, snapshot)
+		quality := favoriteSessionSourceQuality(id, snapshot.remoteOwnership, snapshot.remoteMembers, snapshot.remoteIncompleteIDs)
+		claimKey := canonicalPath + "\x00" + source
+		key := project.ID + "\x00" + claimKey
+		if previous, ok := claims[key]; ok {
+			previous.Quality = mergeFavoriteAuthorityQuality(previous.Quality, quality)
+			claims[key] = previous
+			return
+		}
+		claims[key] = hubcore.FavoriteProjectAuthority{
+			ID:       project.ID,
+			Quality:  quality,
+			ClaimKey: claimKey,
+			Source:   hubcore.NormalizeDecisionSource(source),
 		}
 	}
-	// Group session IDs by working directory once; each project then reads
-	// its own group instead of rescanning every session.
-	idsByDir := make(map[string][]string)
 	for _, meta := range snapshot.metas {
-		dir := hubcore.EffectiveWorkingDir(meta)
-		idsByDir[dir] = append(idsByDir[dir], meta.ID)
+		claim(meta.ID, hubcore.EffectiveWorkingDir(meta))
 	}
 	for _, entry := range snapshot.live {
-		idsByDir[entry.WorkingDir] = append(idsByDir[entry.WorkingDir], entry.SessionID)
-	}
-	for path, projects := range projectIdentities {
-		owners := make(map[string]favoriteProjectOwnerEvidence)
-		for _, id := range idsByDir[path] {
-			favoriteProjectOwnerEvidenceAdd(owners, id, snapshot)
-		}
-		if len(owners) == 0 {
-			owners["local"] = favoriteProjectOwnerEvidence{quality: hubcore.FavoriteAuthorityIncomplete}
-		}
-		for _, project := range projects {
-			if project.ID == "" {
-				continue
-			}
-			canonicalPath := project.CanonicalPath
-			if canonicalPath == "" {
-				canonicalPath = path
-			}
-			for source, evidence := range owners {
-				quality := evidence.quality
-				if !evidence.hasIdentity || snapshot.projectConflicts[path] {
-					quality = mergeFavoriteAuthorityQuality(quality, hubcore.FavoriteAuthorityIncomplete)
-				}
-				claimKey := canonicalPath + "\x00" + source
-				key := project.ID + "\x00" + claimKey
-				if previous, ok := claims[key]; ok {
-					previous.Quality = mergeFavoriteAuthorityQuality(previous.Quality, quality)
-					claims[key] = previous
-				} else {
-					claims[key] = hubcore.FavoriteProjectAuthority{
-						ID:       project.ID,
-						Quality:  quality,
-						ClaimKey: claimKey,
-						Source:   hubcore.NormalizeDecisionSource(source),
-					}
-				}
-			}
-		}
+		claim(entry.SessionID, entry.WorkingDir)
 	}
 	projects := make([]hubcore.FavoriteProjectAuthority, 0, len(claims))
-	for _, claim := range claims {
-		projects = append(projects, claim)
+	for _, project := range claims {
+		projects = append(projects, project)
 	}
 	return projects
-}
-
-type favoriteProjectOwnerEvidence struct {
-	quality     hubcore.FavoriteAuthorityQuality
-	hasEvidence bool
-	hasIdentity bool
-}
-
-func favoriteProjectOwnerEvidenceAdd(owners map[string]favoriteProjectOwnerEvidence, id string, snapshot navigationSnapshot) {
-	source := favoriteProjectSourceClaim(id, snapshot)
-	evidence := owners[source]
-	quality := favoriteSessionSourceQuality(id, snapshot.remoteOwnership, snapshot.remoteMembers, snapshot.remoteIncompleteIDs)
-	if evidence.hasEvidence {
-		evidence.quality = mergeFavoriteAuthorityQuality(evidence.quality, quality)
-	} else {
-		evidence.quality = quality
-		evidence.hasEvidence = true
-	}
-	evidence.hasIdentity = evidence.hasIdentity || strings.TrimSpace(id) != ""
-	owners[source] = evidence
 }
 
 func mergeFavoriteAuthorityQuality(left, right hubcore.FavoriteAuthorityQuality) hubcore.FavoriteAuthorityQuality {

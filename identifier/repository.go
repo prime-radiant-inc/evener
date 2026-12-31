@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/url"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -23,15 +24,42 @@ func NormalizeRepository(raw string) string {
 	if trimmed == "" {
 		return ""
 	}
-	if strings.Contains(trimmed, "://") {
+	// A "<transport>::<address>" remote runs a helper whose command line
+	// follows the two colons. Nothing in it names a host or repository path,
+	// and its arguments can hold a credential, so none of it is published.
+	if gitTransportRemote.MatchString(trimmed) {
+		return ""
+	}
+	if strings.Contains(trimmed, "://") || hasURIScheme(trimmed) {
 		return normalizeRepositoryURL(trimmed)
 	}
 	return normalizeRepositorySCP(trimmed)
 }
 
+// gitTransportRemote matches Git's "<transport>::<address>" remote syntax: a
+// transport name followed by two colons, as in ext::sh -c ... or fd::17.
+var gitTransportRemote = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+.-]*::`)
+
+// hasURIScheme reports whether raw begins with a known URL scheme and colon
+// even without the "//" that makes it an authority-bearing URL. Treating such
+// a value as an scp remote would keep an opaque component, such as a
+// credential, in the repository identity.
+func hasURIScheme(raw string) bool {
+	scheme, _, found := strings.Cut(raw, ":")
+	if !found {
+		return false
+	}
+	switch strings.ToLower(scheme) {
+	case "file", "ftp", "ftps", "git", "http", "https", "sftp", "ssh":
+		return true
+	default:
+		return false
+	}
+}
+
 func normalizeRepositoryURL(raw string) string {
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Opaque != "" {
+	if err != nil || parsed.Host == "" || parsed.Opaque != "" {
 		return ""
 	}
 	scheme := strings.ToLower(parsed.Scheme)
@@ -68,6 +96,9 @@ func normalizeRepositoryURL(raw string) string {
 }
 
 func normalizeRepositorySCP(raw string) string {
+	if cut := strings.IndexAny(raw, "?#"); cut >= 0 {
+		raw = raw[:cut]
+	}
 	colon := strings.IndexByte(raw, ':')
 	if colon <= 0 || strings.ContainsAny(raw[:colon], "/\\") {
 		return ""
@@ -80,6 +111,12 @@ func normalizeRepositorySCP(raw string) string {
 			return ""
 		}
 		hostPart = hostPart[at+1:]
+	} else if strings.ContainsRune(raw[colon+1:], '@') {
+		// A userless remote's path that holds "@" may be a credential rather
+		// than a path segment, and nothing here can tell which: the sanitizer
+		// omits such an origin's URL for the same reason, so the identity
+		// must not publish the path on its own.
+		return ""
 	}
 	hostPart = strings.TrimSpace(hostPart)
 	if len(hostPart) == 1 && isASCIIAlphaNumeric(hostPart[0]) {
@@ -111,6 +148,7 @@ func RepositoryPathFoldsCase(host string) bool {
 // different servers), so they never coalesce projects across hosts.
 func isLocalRepositoryHost(host string) bool {
 	host = strings.ToLower(strings.TrimSpace(strings.Trim(host, "[]")))
+	host = strings.TrimSuffix(host, ".")
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return true
 	}
@@ -209,6 +247,16 @@ func RepositoryProjectIDForScope(repository, scope string) string {
 		seed = "repository\x00" + scope + "\x00" + repository
 	}
 	return projectIDFromReadable(readableProjectPath(repository), seed)
+}
+
+// SourceProjectIDForScope is the navigation key for a project row that
+// recorded no repository and shares its directory key with a row that
+// recorded one. With no repository to tell the rows apart, the key hashes the
+// directory key and the row's owning sources with the catalog scope, so it
+// equals neither the bare directory key nor a repository's key.
+func SourceProjectIDForScope(directoryKey string, sources []string, scope string) string {
+	seed := "sources\x00" + scope + "\x00" + directoryKey + "\x00" + strings.Join(sources, "\x00")
+	return projectIDFromReadable(readableProjectPath(directoryKey), seed)
 }
 
 func validRepositoryPort(port string) bool {
