@@ -185,6 +185,37 @@ func TestPeersSearchMatchesRefsAsTheyAreShown(t *testing.T) {
 	}
 }
 
+// A connected hub's rows arrive through the cross-hub listing with the same
+// project facts as the caller's own rows, and the listing keeps naming the
+// caller's project beside them.
+func TestPeersRowsFromAConnectedHubCarryProjectFacts(t *testing.T) {
+	t.Parallel()
+	shared, own := t.TempDir(), t.TempDir()
+	caller := peerEntry(1, "caller")
+	caller.WorkingDir = own
+	remote := peerEntry(2, "remote")
+	remote.WorkingDir = shared
+	controller := newMessageOperations(t, nil, caller)
+	controller.navigation = projectsNavigation(t, map[string]string{own: "repo-own"})
+	host := projectRosterHub(t, map[string]string{shared: "repo-one"}, remote)
+	connectHubs(t, controller, "controller-id", host, "alpha")
+
+	_, page := listedRefs(t, controller, "local:caller", appwire.SessionPeersRequest{})
+	if page.Scope == nil || page.Scope.Repository != "repo-own" {
+		t.Fatalf("scope = %+v, want the caller's repository beside a connected hub's rows", page.Scope)
+	}
+	for _, row := range page.Peers {
+		if row.Ref != "alpha:remote" {
+			continue
+		}
+		if row.ProjectKey != resolvedProject(t, shared).ID || row.Repository != "repo-one" || row.InstanceID != "remote" {
+			t.Fatalf("remote row = %+v, want the project facts the host's tree holds", row)
+		}
+		return
+	}
+	t.Fatalf("rows = %+v, want the host's session under the host's name", page.Peers)
+}
+
 // Clear keeps a session's ref and gives it a new session ID.
 func TestPeersNameAClearedSessionByItsReplyAddress(t *testing.T) {
 	t.Parallel()

@@ -192,9 +192,19 @@ With [peer tools](session-input.md#messages-from-other-sessions), `job_list`
 with `peers` lists other running top-level sessions. Local sessions come first,
 then directly connected hubs by host name or controller hub ID. Within each hub,
 sessions sort by process start time, newest first, with ties broken by session
-ref. Search matches the text the rows show. A page holds up to 25 whole rows
-within the tool result limit. Pass `nextCursor` as `peers.cursor` to continue.
-Like Manager discovery, this opens no activity rows and marks nothing seen.
+ref. Search matches the text the rows show, including a row's repository. A page
+holds up to 25 whole rows within the tool result limit. Pass `nextCursor` as
+`peers.cursor` to continue. Like Manager discovery, this opens no activity rows
+and marks nothing seen.
+
+Each row carries the facts a project message addresses a receiver by:
+`projectKey` is the project's canonical key, `repository` is the repository
+that project recorded (absent when it recorded none) and `instanceId` names
+the session instance running now. Beside the rows, `scope` names the caller's
+own project so the caller can tell which rows share it: by `repository` when
+the project recorded one, otherwise by its `directory` and `host`. The scope is
+absent when the caller's directory belongs to no project. A hub that cannot
+read its tree refuses the listing rather than answer without these facts.
 
 Roster question notices carry the bounded excerpt, exact composite identities,
 the boot/revision pair, instance identity, composite total and call-less count.

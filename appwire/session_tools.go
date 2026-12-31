@@ -359,6 +359,16 @@ type ProjectRosterResponse struct {
 	NextCursor string                 `json:"nextCursor,omitempty"`
 }
 
+// SessionScope names a caller's own project at one of its two rungs. Git
+// names it by Repository when the project's tree row recorded one. Otherwise
+// it is that Directory on the caller's Host, the source the caller's own
+// session refs use.
+type SessionScope struct {
+	Repository string `json:"repository,omitempty"`
+	Directory  string `json:"directory,omitempty"`
+	Host       string `json:"host,omitempty"`
+}
+
 // SessionControlRequest exposes only implemented, typed Manager controls.
 type SessionControlRequest struct {
 	Action          string                          `json:"action"`

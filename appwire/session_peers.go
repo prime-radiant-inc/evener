@@ -40,4 +40,9 @@ type SessionPeersResponse struct {
 	NextCursor string        `json:"nextCursor,omitempty"`
 	// Unreachable names the connected hosts whose sessions are missing.
 	Unreachable []string `json:"unreachable,omitempty"`
+	// Scope names the caller's own project, so the caller can tell which
+	// listed rows work in that project. It is absent for a hub answering
+	// another hub, which has no session caller, and for a caller whose
+	// directory resolves to no project.
+	Scope *SessionScope `json:"scope,omitempty"`
 }

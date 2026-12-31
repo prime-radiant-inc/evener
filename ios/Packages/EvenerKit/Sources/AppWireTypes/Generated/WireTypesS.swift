@@ -4637,21 +4637,29 @@ public struct SessionPeersResponse: Codable, Hashable, Sendable {
     public var nextCursor: String
     /// Unreachable names the connected hosts whose sessions are missing.
     public var unreachable: [String]
+    /// Scope names the caller's own project, so the caller can tell which
+    /// listed rows work in that project. It is absent for a hub answering
+    /// another hub, which has no session caller, and for a caller whose
+    /// directory resolves to no project.
+    public var scope: SessionScope?
 
     public init(
         peers: [SessionPeer] = [],
         nextCursor: String = "",
-        unreachable: [String] = []
+        unreachable: [String] = [],
+        scope: SessionScope? = nil
     ) {
         self.peers = peers
         self.nextCursor = nextCursor
         self.unreachable = unreachable
+        self.scope = scope
     }
 
     private enum CodingKeys: String, CodingKey {
         case peers
         case nextCursor
         case unreachable
+        case scope
     }
 
     public init(from decoder: any Decoder) throws {
@@ -4663,6 +4671,7 @@ public struct SessionPeersResponse: Codable, Hashable, Sendable {
         self.peers = try container.decodeIfPresent([SessionPeer].self, forKey: .peers) ?? []
         self.nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor) ?? ""
         self.unreachable = try container.decodeIfPresent([String].self, forKey: .unreachable) ?? []
+        self.scope = try container.decodeIfPresent(SessionScope.self, forKey: .scope)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -4674,6 +4683,7 @@ public struct SessionPeersResponse: Codable, Hashable, Sendable {
         if !self.unreachable.isEmpty {
             try container.encode(self.unreachable, forKey: .unreachable)
         }
+        try container.encodeIfPresent(self.scope, forKey: .scope)
     }
 }
 
@@ -5077,6 +5087,52 @@ public struct SessionRuntimeRequest: Codable, Hashable, Sendable {
         try container.encodeIfPresent(self.watch, forKey: .watch)
         if !self.watchId.isEmpty {
             try container.encode(self.watchId, forKey: .watchId)
+        }
+    }
+}
+
+public struct SessionScope: Codable, Hashable, Sendable {
+    public var repository: String
+    public var directory: String
+    public var host: String
+
+    public init(
+        repository: String = "",
+        directory: String = "",
+        host: String = ""
+    ) {
+        self.repository = repository
+        self.directory = directory
+        self.host = host
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case repository
+        case directory
+        case host
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = SessionScope()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.repository = try container.decodeIfPresent(String.self, forKey: .repository) ?? ""
+        self.directory = try container.decodeIfPresent(String.self, forKey: .directory) ?? ""
+        self.host = try container.decodeIfPresent(String.self, forKey: .host) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        if !self.repository.isEmpty {
+            try container.encode(self.repository, forKey: .repository)
+        }
+        if !self.directory.isEmpty {
+            try container.encode(self.directory, forKey: .directory)
+        }
+        if !self.host.isEmpty {
+            try container.encode(self.host, forKey: .host)
         }
     }
 }

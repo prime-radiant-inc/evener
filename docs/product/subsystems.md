@@ -804,11 +804,12 @@ visible.
 
 `job_list` with `peers` lists other running sessions on the caller's hub and
 on [connected hubs](remote-sessions.md#messages-between-hosts): ref, name,
-project, directory, branch, status, task progress and whiteboard. S05
-authenticates the caller by its daemon binding, and S06 answers from its
-roster without opening a transcript. Rows are the other sessions' own
-descriptions of their work and carry no authority. See
-[peer listing](session-activity.md) and
+project, project key, repository, instance, directory, branch, status, task
+progress and whiteboard, beside a `scope` that names the caller's own project.
+S05 authenticates the caller by its daemon binding, and S06 answers from its
+roster and the repository index of its tree without opening a transcript. Rows
+are the other sessions' own descriptions of their work and carry no authority.
+See [peer listing](session-activity.md) and
 [messages from other sessions](session-input.md#messages-from-other-sessions).
 
 S14 [tool disclosure](../developing-evener/system-prompting.md#tool-surface-design-progressive-disclosure-and-kv-cache-invariance)

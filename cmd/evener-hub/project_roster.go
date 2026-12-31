@@ -1,7 +1,6 @@
 package hub
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/identifier"
 )
 
 // treeProjects returns the project rows of the current tree, active and
@@ -38,28 +38,13 @@ func (o *sessionOperations) projectRoster(ctx context.Context, params appwire.Pr
 	if !o.cfg.PeerMessaging {
 		return response, errPeerMessagingOff
 	}
-	if o.navigation == nil {
-		return response, appwire.Unavailable("navigation unavailable")
-	}
-	rows, err := o.navigation.treeProjects(ctx)
+	// A project key names one project on this hub, so its repository is
+	// looked up by key when the session rows are built.
+	projects, repositories, err := o.ownProjects(ctx)
 	if err != nil {
 		return response, err
 	}
-	// A project key names one project on this hub, so its repository is
-	// looked up by key when the session rows are built.
-	repositories := map[string]string{}
-	index := hubcore.BuildRepositoryIndex(rows)
-	for _, repository := range slices.Sorted(maps.Keys(index)) {
-		for _, member := range index[repository] {
-			if member.Source != "" {
-				continue
-			}
-			response.Projects = append(response.Projects, appwire.ProjectRosterProject{
-				Key: member.Key, WorkingDir: member.WorkingDir, Repository: repository,
-			})
-			repositories[member.Key] = repository
-		}
-	}
+	response.Projects = projects
 	if params.Cursor != "" {
 		// The project rows are the same on every page; the first page carries them.
 		response.Projects = []appwire.ProjectRosterProject{}
@@ -87,11 +72,8 @@ func (o *sessionOperations) projectRoster(ctx context.Context, params appwire.Pr
 	resume := ""
 	for _, row := range sessions {
 		entry := entries[row.Evener.Ref]
-		peer := o.peerFromEntry(row.Evener.Ref, entry)
+		peer := o.peerFromEntry(row.Evener.Ref, entry, repositories)
 		peer.Whiteboard = ""
-		peer.InstanceID = cmp.Or(entry.RosterInstanceID, entry.SessionID)
-		peer.ProjectKey = o.liveProjectKey(entry)
-		peer.Repository = repositories[peer.ProjectKey]
 		cursor := encodeDiscoveryCursor(row)
 		page := appwire.ProjectRosterResponse{
 			Projects: response.Projects, Sessions: slices.Concat(response.Sessions, []appwire.SessionPeer{peer}), NextCursor: cursor,
@@ -110,6 +92,36 @@ func (o *sessionOperations) projectRoster(ctx context.Context, params appwire.Pr
 	return response, nil
 }
 
+// ownProjects reads the current tree through the repository index and returns
+// this hub's own projects: the rows a roster lists, each with the repository
+// its tree row recorded, and the same by project key. A project the hub holds
+// for one of its hosts belongs to that host's own answer, so those rows are
+// not read.
+func (o *sessionOperations) ownProjects(ctx context.Context) ([]appwire.ProjectRosterProject, map[string]string, error) {
+	if o.navigation == nil {
+		return nil, nil, appwire.Unavailable("navigation unavailable")
+	}
+	rows, err := o.navigation.treeProjects(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	projects := []appwire.ProjectRosterProject{}
+	repositories := map[string]string{}
+	index := hubcore.BuildRepositoryIndex(rows)
+	for _, repository := range slices.Sorted(maps.Keys(index)) {
+		for _, member := range index[repository] {
+			if member.Source != "" {
+				continue
+			}
+			projects = append(projects, appwire.ProjectRosterProject{
+				Key: member.Key, WorkingDir: member.WorkingDir, Repository: repository,
+			})
+			repositories[member.Key] = repository
+		}
+	}
+	return projects, repositories, nil
+}
+
 // projectRosterPageFits holds a roster page to the bounds the bridge holds a
 // session listing to: a count of sessions and a size in bytes, the project
 // rows of the first page included.
@@ -118,11 +130,21 @@ func projectRosterPageFits(page appwire.ProjectRosterResponse) (bool, error) {
 	return len(page.Sessions) <= peersPageLimit && len(raw) <= peersPageMaxJSONBytes, err
 }
 
+// liveProject is the project the tree keys a running session by: the one its
+// working directory resolves to, or none.
+func (o *sessionOperations) liveProject(entry hubcore.LiveEntry) (identifier.Project, bool) {
+	project, err := threadProjectResolver(o.cfg)(entry.WorkingDir)
+	if err != nil || project.ID == "" {
+		return identifier.Project{}, false
+	}
+	return project, true
+}
+
 // liveProjectKey is the key the tree gives a running session: its project's
 // canonical identity, or the shared no-project key when its directory
 // resolves to none.
 func (o *sessionOperations) liveProjectKey(entry hubcore.LiveEntry) string {
-	if project, err := threadProjectResolver(o.cfg)(entry.WorkingDir); err == nil && project.ID != "" {
+	if project, ok := o.liveProject(entry); ok {
 		return project.ID
 	}
 	return "no-project"

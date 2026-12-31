@@ -5391,6 +5391,13 @@ export interface SessionPeersResponse {
    * Unreachable names the connected hosts whose sessions are missing.
    */
   unreachable?: string[];
+  /**
+   * Scope names the caller's own project, so the caller can tell which
+   * listed rows work in that project. It is absent for a hub answering
+   * another hub, which has no session caller, and for a caller whose
+   * directory resolves to no project.
+   */
+  scope?: SessionScope;
 }
 
 export interface SessionPinAssignParams {
@@ -5450,6 +5457,12 @@ export interface SessionRuntimeRequest {
   operation?: SessionOperationRequest;
   watch?: SessionWatchRequest;
   watchId?: string;
+}
+
+export interface SessionScope {
+  repository?: string;
+  directory?: string;
+  host?: string;
 }
 
 export interface SessionSeenMark {

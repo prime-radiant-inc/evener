@@ -13,10 +13,10 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
-// projectRosterHub is a hub whose tree holds one own project row per directory
-// in repositories, keyed the way the tree keys a session working there, and
-// whose roster lists entries.
-func projectRosterHub(t *testing.T, repositories map[string]string, entries ...hubcore.LiveEntry) *sessionOperations {
+// projectsNavigation is a navigation service whose tree holds one own project
+// row per directory in repositories, keyed the way the tree keys a session
+// working there.
+func projectsNavigation(t *testing.T, repositories map[string]string) *NavigationService {
 	t.Helper()
 	source := newTestNavigationSource(peerEpoch)
 	rows := make([]hubcore.TreeProject, 0, len(repositories))
@@ -27,8 +27,16 @@ func projectRosterHub(t *testing.T, repositories map[string]string, entries ...h
 		})
 	}
 	source.inputs.Tree = hubcore.Tree{Projects: rows}
+	return newTestNavigationService(t, source)
+}
+
+// projectRosterHub is a hub whose tree holds one own project row per directory
+// in repositories, keyed the way the tree keys a session working there, and
+// whose roster lists entries.
+func projectRosterHub(t *testing.T, repositories map[string]string, entries ...hubcore.LiveEntry) *sessionOperations {
+	t.Helper()
 	o := peerOperations(t, entries...)
-	o.navigation = newTestNavigationService(t, source)
+	o.navigation = projectsNavigation(t, repositories)
 	return o
 }
 

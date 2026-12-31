@@ -5322,6 +5322,7 @@ Underlying Go kind: `string` (no struct fields).
 | `peers` | [][appwire.SessionPeer](#sessionpeer) |  |  |
 | `nextCursor` | string | yes |  |
 | `unreachable` | []string | yes |  |
+| `scope` | \*[appwire.SessionScope](#sessionscope) | yes |  |
 
 
 ### `SessionPinAssignParams`
@@ -5411,6 +5412,15 @@ Underlying Go kind: `string` (no struct fields).
 | `operation` | \*[appwire.SessionOperationRequest](#sessionoperationrequest) | yes |  |
 | `watch` | \*[appwire.SessionWatchRequest](#sessionwatchrequest) | yes |  |
 | `watchId` | string | yes |  |
+
+
+### `SessionScope`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `repository` | string | yes |  |
+| `directory` | string | yes |  |
+| `host` | string | yes |  |
 
 
 ### `SessionSeenMark`

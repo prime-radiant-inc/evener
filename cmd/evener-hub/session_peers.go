@@ -43,6 +43,8 @@ func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerVie
 			return response, err
 		}
 		response.Peers = page.Peers
+		// The listing names the caller's own project on every page.
+		response.Scope = page.Scope
 		if page.NextCursor != "" {
 			response.NextCursor, err = peersCursor{Cursor: page.NextCursor}.encode()
 			return response, err
@@ -71,7 +73,9 @@ func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerVie
 		if err != nil {
 			return response, err
 		}
-		merged := appwire.SessionPeersResponse{Peers: append(slices.Clip(response.Peers), page.Peers...), Unreachable: response.Unreachable, NextCursor: restart}
+		merged := response
+		merged.Peers = append(slices.Clip(response.Peers), page.Peers...)
+		merged.NextCursor = restart
 		fits, err := peersPageFits(merged)
 		if err != nil {
 			return response, err
@@ -91,11 +95,16 @@ func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerVie
 
 // localPeers answers from the roster alone: only a running session has a row.
 // Rows borrow discovery's order and cursor, so a page resumes in place after
-// its last session exits.
+// its last session exits. A session caller also learns its own project, which
+// lets it tell which rows share that project.
 func (o *sessionOperations) localPeers(ctx context.Context, caller string, p appwire.SessionPeersRequest) (appwire.SessionPeersResponse, error) {
 	response := appwire.SessionPeersResponse{Peers: []appwire.SessionPeer{}}
 	if !o.cfg.PeerMessaging {
 		return response, errPeerMessagingOff
+	}
+	_, repositories, err := o.ownProjects(ctx)
+	if err != nil {
+		return response, err
 	}
 	source := cmp.Or(p.Source, appwire.LocalSourceID)
 	var rows []appwire.Thread
@@ -108,6 +117,10 @@ func (o *sessionOperations) localPeers(ctx context.Context, caller string, p app
 		ref, _ = requalifyRef(ref, appwire.LocalSourceID, source)
 		entries[ref] = entry
 		rows = append(rows, appwire.Thread{CreatedAt: entry.StartedAt.UnixMilli(), Evener: appwire.EvenerThread{Ref: ref}})
+	}
+	if caller != "" {
+		callerEntry, _ := o.liveEntry(caller)
+		response.Scope = o.callerScope(callerEntry, repositories)
 	}
 	rows = sortDiscoveryThreads(rows)
 	if p.Cursor != "" {
@@ -122,7 +135,7 @@ func (o *sessionOperations) localPeers(ctx context.Context, caller string, p app
 	// resume continues after the last row on the page.
 	resume := ""
 	for _, row := range rows {
-		peer := o.peerFromEntry(row.Evener.Ref, entries[row.Evener.Ref])
+		peer := o.peerFromEntry(row.Evener.Ref, entries[row.Evener.Ref], repositories)
 		branch, known := branches[peer.CWD]
 		if !known {
 			branch = o.peerBranch(ctx, peer)
@@ -133,7 +146,7 @@ func (o *sessionOperations) localPeers(ctx context.Context, caller string, p app
 			continue
 		}
 		cursor := encodeDiscoveryCursor(row)
-		fits, err := peersPageFits(appwire.SessionPeersResponse{Peers: slices.Concat(response.Peers, []appwire.SessionPeer{peer}), NextCursor: cursor})
+		fits, err := peersPageFits(appwire.SessionPeersResponse{Peers: slices.Concat(response.Peers, []appwire.SessionPeer{peer}), Scope: response.Scope, NextCursor: cursor})
 		if err != nil {
 			return response, err
 		}
@@ -165,7 +178,12 @@ func (o *sessionOperations) peerBranch(ctx context.Context, peer appwire.Session
 	return hubGitHead(ctx, o.cfg, appwire.GitHeadParams{CWD: peer.CWD}).Head
 }
 
-func (o *sessionOperations) peerFromEntry(ref string, entry hubcore.LiveEntry) appwire.SessionPeer {
+// peerFromEntry is the row for one running session. Name, Tasks and
+// Whiteboard are that session's own words. The project facts are what a
+// project message addresses it by: the instance running now, its project's
+// key and the repository that project's tree row recorded, which
+// repositories holds by key.
+func (o *sessionOperations) peerFromEntry(ref string, entry hubcore.LiveEntry, repositories map[string]string) appwire.SessionPeer {
 	id := cmp.Or(entry.SessionID, entry.ThreadID)
 	peer := appwire.SessionPeer{
 		Ref:        ref,
@@ -173,7 +191,10 @@ func (o *sessionOperations) peerFromEntry(ref string, entry hubcore.LiveEntry) a
 		CWD:        cmp.Or(entry.CurrentWorkingDir, entry.WorkingDir),
 		Status:     entry.Status,
 		Whiteboard: truncateNavigationRunes(entry.AgentNote, peerWhiteboardMaxRunes),
+		InstanceID: cmp.Or(entry.RosterInstanceID, entry.SessionID),
 	}
+	peer.ProjectKey = o.liveProjectKey(entry)
+	peer.Repository = repositories[peer.ProjectKey]
 	if peer.CWD != "" {
 		peer.Project = filepath.Base(peer.CWD)
 		if project, err := threadProjectResolver(o.cfg)(peer.CWD); err == nil {
@@ -195,8 +216,24 @@ func (o *sessionOperations) peerFromEntry(ref string, entry hubcore.LiveEntry) a
 	return peer
 }
 
+// callerScope is the caller's own project. Git names it by the repository
+// its tree row recorded; a project that recorded none is its directory on
+// the caller's host, the source its own session refs use. A caller with no
+// directory has no project to name.
+func (o *sessionOperations) callerScope(caller hubcore.LiveEntry, repositories map[string]string) *appwire.SessionScope {
+	project, ok := o.liveProject(caller)
+	if !ok {
+		return nil
+	}
+	scope := appwire.SessionScope{Repository: repositories[project.ID]}
+	if scope.Repository == "" {
+		scope.Directory, scope.Host = project.CanonicalPath, appwire.LocalSourceID
+	}
+	return &scope
+}
+
 func peerMatches(peer appwire.SessionPeer, search string) bool {
-	text := []string{peer.Ref, peer.Name, peer.Project, peer.CWD, peer.Branch, peer.Status, peer.Whiteboard}
+	text := []string{peer.Ref, peer.Name, peer.Project, peer.Repository, peer.CWD, peer.Branch, peer.Status, peer.Whiteboard}
 	if peer.Tasks != nil {
 		text = append(text, peer.Tasks.Current)
 	}

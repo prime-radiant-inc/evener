@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -30,11 +31,14 @@ func peerEntry(n int, id string) hubcore.LiveEntry {
 	}
 }
 
+// peerOperations is a hub with a tree and a roster listing entries.
 func peerOperations(t *testing.T, entries ...hubcore.LiveEntry) *sessionOperations {
 	t.Helper()
-	return &sessionOperations{cfg: testWebConfig(t, hubcore.WebConfig{
+	o := &sessionOperations{cfg: testWebConfig(t, hubcore.WebConfig{
 		HubID: "hub-test", PeerMessaging: true, Roster: hubcore.NewRosterWithEntries(entries...),
 	})}
+	o.navigation = newTestNavigationService(t, newTestNavigationSource(peerEpoch))
+	return o
 }
 
 func listPeers(t *testing.T, o *sessionOperations, request appwire.SessionPeersRequest) appwire.SessionPeersResponse {
@@ -172,6 +176,92 @@ func TestPeersNameTheMainCheckoutsProject(t *testing.T) {
 	entry.WorkingDir = linked
 	if got := listPeers(t, peerOperations(t, entry), appwire.SessionPeersRequest{}); got.Peers[0].Project != "serpent" {
 		t.Fatalf("project = %q, want the main checkout's name", got.Peers[0].Project)
+	}
+}
+
+// A row carries the project facts a project message addresses a session by,
+// and the listing names the caller's own project: its repository when its
+// tree row recorded one.
+func TestPeersCarriesCallerScopeAndRepositoryFields(t *testing.T) {
+	t.Parallel()
+	shared, alone, unversioned := t.TempDir(), t.TempDir(), t.TempDir()
+	caller := peerEntry(0, "caller")
+	caller.WorkingDir = shared
+	sibling := peerEntry(1, "sibling")
+	sibling.WorkingDir = shared
+	elsewhere := peerEntry(2, "elsewhere")
+	elsewhere.WorkingDir = alone
+	loose := peerEntry(3, "loose")
+	loose.WorkingDir = unversioned
+	o := projectRosterHub(t, map[string]string{shared: "repo-one", alone: "repo-two"}, caller, sibling, elsewhere, loose)
+
+	got := listPeers(t, o, appwire.SessionPeersRequest{})
+	if got.Scope == nil || *got.Scope != (appwire.SessionScope{Repository: "repo-one"}) {
+		t.Fatalf("scope = %+v, want the caller's directory project named by its repository", got.Scope)
+	}
+	rows := map[string]appwire.SessionPeer{}
+	for _, row := range got.Peers {
+		rows[row.Ref] = row
+	}
+	if row := rows["local:sibling"]; row.ProjectKey != resolvedProject(t, shared).ID || row.Repository != "repo-one" || row.InstanceID != "sibling" {
+		t.Fatalf("sibling row = %+v, want its project's key and repository and its running instance", row)
+	}
+	if row := rows["local:elsewhere"]; row.ProjectKey != resolvedProject(t, alone).ID || row.Repository != "repo-two" || row.InstanceID != "elsewhere" {
+		t.Fatalf("elsewhere row = %+v, want its own project's facts", row)
+	}
+	if row := rows["local:loose"]; row.ProjectKey != resolvedProject(t, unversioned).ID || row.Repository != "" {
+		t.Fatalf("unversioned row = %+v, want its project's key and no repository", row)
+	}
+}
+
+// A project that recorded no repository is named by its directory on the
+// caller's hub, and a caller with no directory has no project to name.
+func TestPeersScopeNamesAProjectWithoutARepository(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	caller := peerEntry(0, "caller")
+	caller.WorkingDir = dir
+	o := projectRosterHub(t, nil, caller, peerEntry(1, "other"))
+	want := appwire.SessionScope{Directory: resolvedProject(t, dir).CanonicalPath, Host: appwire.LocalSourceID}
+	if got := listPeers(t, o, appwire.SessionPeersRequest{}); got.Scope == nil || *got.Scope != want {
+		t.Fatalf("scope = %+v, want the caller's directory on its hub %+v", got.Scope, want)
+	}
+
+	caller.WorkingDir = ""
+	if got := listPeers(t, projectRosterHub(t, nil, caller, peerEntry(1, "other")), appwire.SessionPeersRequest{}); got.Scope != nil {
+		t.Fatalf("scope = %+v, want none for a caller with no directory", got.Scope)
+	}
+}
+
+// A repository is where two clones agree while their directory names differ,
+// so search reads it.
+func TestPeersSearchMatchesARepository(t *testing.T) {
+	t.Parallel()
+	one, two := t.TempDir(), t.TempDir()
+	first, second := peerEntry(1, "first"), peerEntry(2, "second")
+	first.WorkingDir, second.WorkingDir = one, two
+	o := projectRosterHub(t, map[string]string{one: "forge/first", two: "forge/second"}, first, second)
+	for search, want := range map[string][]string{
+		"forge/first":  {"local:first"},
+		"FORGE/SECOND": {"local:second"},
+		"forge/third":  {},
+	} {
+		if refs := peerRefs(listPeers(t, o, appwire.SessionPeersRequest{Search: search})); !slices.Equal(refs, want) {
+			t.Errorf("search %q = %v, want %v", search, refs, want)
+		}
+	}
+}
+
+// A hub that cannot read its tree cannot say which project a listing covers,
+// so it refuses the listing rather than listing rows without their project facts.
+func TestPeersRefusedWithoutNavigation(t *testing.T) {
+	t.Parallel()
+	o := peerOperations(t, peerEntry(1, "other"))
+	o.navigation = nil
+	_, err := o.Invoke(t.Context(), appwire.ManagerView{Ref: "local:caller"}, appwire.SessionOperationRequest{Peers: &appwire.SessionPeersRequest{}})
+	wire, ok := errors.AsType[appwire.WireError](err)
+	if !ok || wire.Code != appwire.CodeUnavailable {
+		t.Fatalf("got %v, want the listing unavailable without navigation", err)
 	}
 }
 
