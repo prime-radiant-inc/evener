@@ -2495,7 +2495,7 @@ func (s webNavigationSource) Capture(ctx context.Context, generation string, now
 	// Keep the legacy adapter on the exact same seam as the established endpoint;
 	// in particular, test and compatibility fixtures replace these functions.
 	phaseStart = time.Now()
-	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, decisions, snapshot.projects)
+	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, decisions, snapshot.sessionProjects())
 	stats.Tree = time.Since(phaseStart)
 	stats.countNavigationSessions(snapshot.metas, snapshot.live, tree)
 	// The adapter keeps the tree and inputs seams for fixture injection;

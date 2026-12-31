@@ -135,7 +135,7 @@ func requireListedGitOrigin(t *testing.T, cfg hubcore.WebConfig) (appwire.GitInf
 func TestThreadListCarriesSanitizedGitOriginForNavigation(t *testing.T) {
 	cfg, meta := seedPastGitOrigin(t, "main", "https://user:secret@github.com/Owner/Repo.git?token=hidden#fragment")
 	got, treeOrigin := requireListedGitOrigin(t, cfg)
-	want := appwire.GitInfo{Branch: "main", OriginURL: "https://github.com/Owner/Repo.git"}
+	want := appwire.GitInfo{Branch: "main", OriginURL: "https://github.com/Owner/Repo.git", Repository: "github.com/owner/repo"}
 	if got != want {
 		t.Fatalf("thread list git info = %+v, want %+v", got, want)
 	}

@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/internal/acpdiag/diagwire"
@@ -2227,8 +2228,10 @@ func pastRowThreadBase(row hubcore.PastRow) appwire.Thread {
 			AcceptedInputTurns: row.AcceptedInputTurns,
 		},
 	}
-	if branch, origin := row.GitBranch, sanitizeGitRemote(row.GitOriginURL); branch != "" || origin != "" {
-		thread.GitInfo = &appwire.GitInfo{Branch: branch, OriginURL: origin}
+	branch, origin := row.GitBranch, sanitizeGitRemote(row.GitOriginURL)
+	repository := identifier.NormalizeRepository(row.GitOriginURL)
+	if branch != "" || origin != "" || repository != "" {
+		thread.GitInfo = &appwire.GitInfo{Branch: branch, OriginURL: origin, Repository: repository}
 	}
 	return thread
 }
@@ -2531,8 +2534,9 @@ func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	row := entry.Row()
 	thread.Preview, thread.Name = pastThreadTitleFromMeta(row, meta)
 	branch, origin := row.GitBranch, sanitizeGitRemote(meta.EnvInfo.GitOriginURL)
-	if branch != "" || origin != "" {
-		thread.GitInfo = &appwire.GitInfo{Branch: branch, OriginURL: origin}
+	repository := identifier.NormalizeRepository(meta.EnvInfo.GitOriginURL)
+	if branch != "" || origin != "" || repository != "" {
+		thread.GitInfo = &appwire.GitInfo{Branch: branch, OriginURL: origin, Repository: repository}
 	}
 	if projection.tasks {
 		thread.Evener.Tasks = persistedTaskAggregate(entry.StateDir, row.ID)

@@ -1631,6 +1631,7 @@ Underlying Go kind: `string` (no struct fields).
 | `sha` | string | yes |  |
 | `branch` | string | yes |  |
 | `originUrl` | string | yes |  |
+| `repository` | string | yes |  |
 
 
 ### `GoalSetParams`

@@ -194,16 +194,13 @@ resolve:
 	// remote threads say whether a host shares the project (round-2 A11: never
 	// invert the lossy slug on a destructive path).
 	//
-	// A merged project — the controller's own rows plus a host's under the same
-	// canonical ID and path — is not deletable here. The rail refuses it before
-	// the confirmation dialog opens, and the wire must refuse it too: a request
+	// A merged project — the controller's own rows plus a host's under one
+	// repository — is not deletable here. The rail refuses it before the
+	// confirmation dialog opens, and the wire must refuse it too: a request
 	// that named no source would otherwise remove the controller's sessions of
-	// a project a host also owns, leaving one project half-deleted and the UI
-	// and the API disagreeing about the same row.
-	if hosts := s.remoteProjectHosts(ctx, project); len(hosts) > 0 {
-		return appwire.ProjectDeleteResponse{}, appwire.InvalidParams(
-			"project delete is local-only; this project also belongs to " + strings.Join(hosts, ", "))
-	}
+	// a project a host also holds, leaving one project half-deleted and the UI
+	// and the API disagreeing about the same row. Which hosts share the row is
+	// decided below, after the controller's sessions of the project are known.
 
 	// Resolve every distinct candidate path before deleting anything. This uses
 	// the same canonical identity map as tree building, but fails closed on any
@@ -225,6 +222,14 @@ resolve:
 	})
 	if err != nil {
 		return appwire.ProjectDeleteResponse{}, appwire.InternalError("expand project deletion set: " + err.Error())
+	}
+	hosts, err := s.remoteProjectHosts(ctx, project)
+	if err != nil {
+		return appwire.ProjectDeleteResponse{}, appwire.InternalError("decide project ownership: " + err.Error())
+	}
+	if len(hosts) > 0 {
+		return appwire.ProjectDeleteResponse{}, appwire.InvalidParams(
+			"project delete is local-only; this project also belongs to " + strings.Join(hosts, ", "))
 	}
 
 	// Whole-project fast path: refuse when anything is live at entry.
@@ -405,28 +410,81 @@ func deferSkippedChildOwners(entries []hubcore.PastEntry, owned []hubcore.Deleti
 	return ready, skipped
 }
 
-// remoteProjectHosts names the hosts whose threads carry this project's
-// identity, sorted. The controller's own rows are not listed.
-func (s *WebServer) remoteProjectHosts(ctx context.Context, project identifier.Project) []string {
-	seen := make(map[string]bool)
-	for _, thread := range s.remoteThreadFetch(ctx).threads {
-		ref, ok := appThreadTreeRef(thread)
-		if !ok {
+// remoteProjectHosts names the hosts navigation lists among the owners of the
+// row that holds the controller's sessions of project, sorted; the
+// controller's own rows are not listed. The row is the one the tree groups
+// those sessions into, coalesced within its catalog under the rail's response
+// budget:
+// a host's sessions join it only when they share its repository within that
+// catalog. A clone of the repository that has aged into the archived catalog
+// is a row of its own, and a delegate joins no row, so neither makes the
+// controller's project shared. A host whose sessions in the same directory
+// record another repository keep a row of their own as well. When the
+// controller has no sessions in the project, a host's row of that directory
+// is the project, whether the row is keyed by the directory or coalesced by
+// repository with a clone of it elsewhere.
+func (s *WebServer) remoteProjectHosts(ctx context.Context, project identifier.Project) ([]string, error) {
+	snapshot := s.navigationSnapshot(ctx)
+	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, s.archiveDecisions(), snapshot.sessionProjects())
+	// Rows coalesce under the same catalog budget the rail applies, so a
+	// repository the rail keeps in separate rows is separate here too.
+	fits := navigationProjectRowFitsCatalog
+	active, err := navigationCoalesceRepositoryProjectsContext(ctx, tree.Projects, navigationResourceProjects, fits)
+	if err != nil {
+		return nil, err
+	}
+	archived, err := navigationCoalesceRepositoryProjectsContext(ctx, tree.ArchivedProjects, navigationResourceArchivedProjects, fits)
+	if err != nil {
+		return nil, err
+	}
+	rows := append(slices.Clone(active), archived...)
+	var local, foreign []string
+	held := false
+	for _, row := range rows {
+		if !namesProject(row, project) {
 			continue
 		}
-		_, entry, _ := appThreadTreeEntries(thread)
-		if entry.Project.ID != project.ID || entry.Project.CanonicalPath != project.CanonicalPath {
+		hosts := remoteProjectSources(row.Sources)
+		if !navigationProjectHasLocalOwner(row) {
+			foreign = append(foreign, hosts...)
 			continue
 		}
-		if source := hubcore.NormalizeDecisionSource(ref.SourceID); source != "" {
-			seen[source] = true
+		local, held = hosts, true
+	}
+	if !held {
+		local = foreign
+	}
+	slices.Sort(local)
+	return slices.Compact(local), nil
+}
+
+// namesProject reports whether a project row stands for the directory
+// project: keyed by it; listing the controller's sessions of it as a member
+// of a row coalesced by repository; or listing a host's sessions of that same
+// directory as such a member, by the directory's key and path as the host
+// reported them.
+func namesProject(row hubcore.TreeProject, project identifier.Project) bool {
+	if row.Key == project.ID {
+		return true
+	}
+	return slices.ContainsFunc(row.Members, func(member hubcore.TreeProjectMember) bool {
+		if member.Key != project.ID {
+			return false
+		}
+		return member.Source == "" || member.WorkingDir == project.CanonicalPath
+	})
+}
+
+// remoteProjectSources lists the hosts among a row's owning sources, the way
+// the rail reads them: the controller's own source, however spelled, is left
+// out.
+func remoteProjectSources(sources []string) []string {
+	var hosts []string
+	for _, source := range sources {
+		if host := hubcore.NormalizeDecisionSource(source); host != "" {
+			hosts = append(hosts, host)
 		}
 	}
-	hosts := make([]string, 0, len(seen))
-	for host := range seen {
-		hosts = append(hosts, host)
-	}
-	slices.Sort(hosts)
 	return hosts
 }
 

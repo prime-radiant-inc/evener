@@ -68,13 +68,46 @@ func TestNewTopLevelSessionUnarchivesItsProject(t *testing.T) {
 			CreatedAt: decided.Add(time.Hour),
 			EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/work/proj"},
 		}},
-		projects: map[string]identifier.Project{"/work/proj": {ID: project.ID}},
+		projects:      map[string]identifier.Project{"/work/proj": {ID: project.ID}},
+		localProjects: map[string]identifier.Project{"/work/proj": {ID: project.ID}},
 	})
 
 	assertProjectUnarchived(t, store, project)
 	if archived, ok := archiveDecision(t, store, session); !ok || !archived {
 		t.Fatalf("session decision = (%t, present=%t), want the explicit archive kept", archived, ok)
 	}
+}
+
+// A host's reported identity for the controller's path can be the path's
+// winning candidate, but navigation files the controller's new session under
+// the controller's own project, so that project's archive decision is the one
+// cleared. The host's decision, which no new host session touched, stays.
+func TestNewControllerSessionUnarchivesItsOwnProjectBesideAHostIdentity(t *testing.T) {
+	decided := time.Date(2026, 8, 19, 16, 51, 56, 0, time.UTC)
+	store := newArchiveDecisionStore(t)
+	const path = "/work/service"
+	controllerProject := hubcore.ProjectDecisionKey("", "work-0123456789")
+	hostProject := hubcore.ProjectDecisionKey("host-a", "0-0000000000")
+	for _, key := range []hubcore.ArchiveKey{controllerProject, hostProject} {
+		if err := store.Set(key.Source, key.Kind, key.ID, true, decided); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hostIdentity := identifier.Project{ID: "0-0000000000", CanonicalPath: "/opt/service"}
+
+	unarchiveProjectsUsedSinceNewSessions(store, navigationSnapshot{
+		metas: []schema.SessionMeta{{
+			ID:        "s-new",
+			CreatedAt: decided.Add(time.Hour),
+			EnvInfo:   schema.EnvironmentInfo{WorkingDir: path},
+		}},
+		projects:         map[string]identifier.Project{path: hostIdentity},
+		localProjects:    map[string]identifier.Project{path: {ID: "work-0123456789", CanonicalPath: "/work"}},
+		reportedProjects: map[string]identifier.Project{"host-a:s-old": hostIdentity},
+	})
+
+	assertProjectUnarchived(t, store, controllerProject)
+	assertProjectArchived(t, store, hostProject)
 }
 
 // A fork continuation is a new top-level session, so launching one after the
@@ -88,7 +121,8 @@ func TestForkContinuationLaunchedAfterTheArchiveUnarchivesItsProject(t *testing.
 			{ID: "s-parent", CreatedAt: decided.Add(-time.Hour), EnvInfo: schema.EnvironmentInfo{WorkingDir: "/work/proj"}},
 			{ID: "s-fork", CreatedAt: decided.Add(time.Hour), ParentSessionID: "s-parent", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/work/proj"}},
 		},
-		projects: map[string]identifier.Project{"/work/proj": {ID: project.ID}},
+		projects:      map[string]identifier.Project{"/work/proj": {ID: project.ID}},
+		localProjects: map[string]identifier.Project{"/work/proj": {ID: project.ID}},
 	})
 	assertProjectUnarchived(t, store, project)
 }
@@ -131,8 +165,9 @@ func TestPreDecisionOrNestedSessionKeepsTheProjectArchive(t *testing.T) {
 				tc.metas[i].EnvInfo.WorkingDir = "/work/proj"
 			}
 			unarchiveProjectsUsedSinceNewSessions(store, navigationSnapshot{
-				metas:    tc.metas,
-				projects: map[string]identifier.Project{"/work/proj": {ID: project.ID}},
+				metas:         tc.metas,
+				projects:      map[string]identifier.Project{"/work/proj": {ID: project.ID}},
+				localProjects: map[string]identifier.Project{"/work/proj": {ID: project.ID}},
 			})
 			assertProjectArchived(t, store, project)
 		})
@@ -153,10 +188,37 @@ func TestNewSessionUnarchivesOnlyItsOwningSource(t *testing.T) {
 			CreatedAt: decided.Add(time.Hour),
 			EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/work/proj"},
 		}},
-		projects: map[string]identifier.Project{"/work/proj": {ID: "p"}},
+		projects:      map[string]identifier.Project{"/work/proj": {ID: "p"}},
+		localProjects: map[string]identifier.Project{"/work/proj": {ID: "p"}},
 	})
 	assertProjectUnarchived(t, store, remote)
 	assertProjectArchived(t, store, local)
+}
+
+// A roster-only launch, a live session the past index has not folded yet, is
+// reconciled by the project the snapshot assigned its entry, which is the
+// project navigation files the session under. The entry's own identity is
+// enough: the reconcile does not re-derive it from the snapshot's path maps.
+func TestRosterOnlyLaunchClearsItsCarriedProjectsArchive(t *testing.T) {
+	decided := time.Date(2026, 8, 19, 16, 51, 56, 0, time.UTC)
+	store := newArchiveDecisionStore(t)
+	project := archiveProject(t, store, "", decided)
+	stateDir := t.TempDir()
+	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
+		ID:        "s-live",
+		CreatedAt: decided.Add(time.Hour),
+		EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/work/proj"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	unarchiveProjectsUsedSinceNewSessions(store, navigationSnapshot{live: []hubcore.LiveEntry{{
+		StateDir:  stateDir,
+		SessionID: "s-live",
+		Project:   identifier.Project{ID: project.ID},
+	}}})
+
+	assertProjectUnarchived(t, store, project)
 }
 
 func TestLiveEntriesDecideProjectUnarchive(t *testing.T) {
@@ -271,11 +333,18 @@ func TestLiveEntriesDecideProjectUnarchive(t *testing.T) {
 					StateDir:           entryStateDir,
 					SessionID:          entry.sessionID,
 					SourceID:           entry.sourceID,
+					WorkingDir:         "/work/proj",
 					Project:            identifier.Project{ID: entry.projectID},
 					RunningSubagentIDs: entry.runningSubagentIDs,
 				})
 			}
-			unarchiveProjectsUsedSinceNewSessions(store, navigationSnapshot{live: live})
+			// A capture resolves the session's path on the controller's own map
+			// and selects the path's candidate for a host's session.
+			unarchiveProjectsUsedSinceNewSessions(store, navigationSnapshot{
+				live:          live,
+				projects:      map[string]identifier.Project{"/work/proj": {ID: "p"}},
+				localProjects: map[string]identifier.Project{"/work/proj": {ID: "p"}},
+			})
 			tc.assert(t, store, project)
 		})
 	}
@@ -335,7 +404,8 @@ func TestSnapshotWakeUnarchivesProjectUsedByANewSession(t *testing.T) {
 			CreatedAt: decided.Add(time.Hour),
 			EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/work/proj"},
 		}},
-		projects: map[string]identifier.Project{"/work/proj": {ID: "p"}},
+		projects:      map[string]identifier.Project{"/work/proj": {ID: "p"}},
+		localProjects: map[string]identifier.Project{"/work/proj": {ID: "p"}},
 	}
 	old := hubNavigationInputs
 	hubNavigationInputs = func(*WebServer, context.Context) navigationSnapshot { return snapshot }

@@ -206,7 +206,7 @@ func TestNavigationRemoteLiveRowCarriesTurnEndAndUnseen(t *testing.T) {
 	web.sources = registry
 
 	snapshot := web.navigationSnapshotInputs(t.Context())
-	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.projects)
+	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.sessionProjects())
 	inputs := navigationBuildInputsFromTreeSnapshot("generation", 1, tree, web.apiTreeSources(), hubapi.AttentionSummary{}, snapshot.live, nil, nil, nil, nil, nil)
 	inputs.SessionSeen = hubcore.SessionSeenSnapshot{Epoch: ended.Add(-time.Hour)}
 	projection, err := buildNavigationProjection(t.Context(), inputs)

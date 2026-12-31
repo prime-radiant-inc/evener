@@ -93,9 +93,14 @@ type NavigationProjectMember struct {
 
 // NavigationProjectSummary is the bounded project header exposed by a catalog.
 type NavigationProjectSummary struct {
-	Key             string `json:"key"`
-	Name            string `json:"name"`
-	WorkingDir      string `json:"working_dir,omitempty"`
+	Key        string `json:"key"`
+	Name       string `json:"name"`
+	WorkingDir string `json:"working_dir,omitempty"`
+	// Repository is the normalized git origin remote the project's sessions
+	// recorded, absent when none did. Each host decides its own directory's
+	// repository, so a row merged across hosts carries one only when every
+	// member agrees.
+	Repository      string `json:"repository,omitempty"`
 	RollupState     string `json:"rollup_state,omitempty"`
 	RollupLive      int    `json:"rollup_live,omitempty"`
 	RollupAttn      int    `json:"rollup_attn,omitempty"`
@@ -116,9 +121,11 @@ type NavigationProjectSummary struct {
 	// owner — a delete, or a per-source favorite/archive decision — can refuse
 	// or address each owner instead of guessing which host a mutation means.
 	Sources NavigationArray[string] `json:"sources,omitempty"`
-	// Members lists the per-source projects folded into this row when it was
-	// coalesced by git repository across hosts. Absent on an ordinary project,
-	// whose Key, Sources and WorkingDir address every owner directly.
+	// Members lists the per-source projects a row whose Key is not a directory's
+	// own address presents itself under: a project coalesced by git repository
+	// across hosts, or one kept apart from another host's sessions in the same
+	// directory by a different repository. Absent on an ordinary project, whose
+	// Key, Sources and WorkingDir address every owner directly.
 	Members      NavigationArray[NavigationProjectMember] `json:"members,omitempty"`
 	SessionCount int                                      `json:"session_count"`
 }

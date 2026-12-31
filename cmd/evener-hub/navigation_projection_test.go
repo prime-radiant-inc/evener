@@ -1442,6 +1442,43 @@ func TestNavigationMergeProjectKeepsFirstGroupIdentity(t *testing.T) {
 	}
 }
 
+// A merged row carries a repository only when every group recorded the same
+// non-empty origin. One group with a different origin, or with none beside
+// one that has some, leaves the merged row without a repository, so a
+// directory that shares a key with another host never borrows that host's
+// origin for coalescing.
+func TestMergeProjectRepositoryRequiresAgreement(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	for _, tc := range []struct {
+		name         string
+		repositories []string
+		want         string
+	}{
+		{name: "agreement", repositories: []string{"github.com/owner/repo", "github.com/owner/repo"}, want: "github.com/owner/repo"},
+		{name: "disagreement", repositories: []string{"github.com/owner/one", "github.com/owner/two"}, want: ""},
+		{name: "first group without an origin", repositories: []string{"", "github.com/owner/repo"}, want: ""},
+		{name: "later group without an origin", repositories: []string{"github.com/owner/repo", ""}, want: ""},
+		{name: "one of three disagrees", repositories: []string{"github.com/owner/repo", "github.com/owner/other", "github.com/owner/repo"}, want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			groups := make([]hubcore.TreeProject, 0, len(tc.repositories))
+			for index, repository := range tc.repositories {
+				groups = append(groups, hubcore.TreeProject{
+					Key: "shared", Name: "shared", Repository: repository, LastActivity: now,
+					Current: []hubcore.TreeNode{{ID: fmt.Sprintf("s%d", index), Title: "t", Project: "shared", Kind: "session", State: "idle"}},
+				})
+			}
+			merged, err := navigationMergeProjectContext(t.Context(), groups[0], groups[1:])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if merged.Repository != tc.want {
+				t.Fatalf("merged repository = %q, want %q", merged.Repository, tc.want)
+			}
+		})
+	}
+}
+
 // A project's default order is newest-created first. Opting into lastActivity
 // orders the same tier by most recent update (creation time when no update is
 // recorded), and a page request under it continues from offset 0 through the
