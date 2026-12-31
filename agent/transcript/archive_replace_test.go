@@ -359,19 +359,16 @@ func TestIdleLargeHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	want := sha256.New()
-	dst := io.MultiWriter(f, want)
+	// Cross the header and entry boundaries separately. Short blank lines
+	// carry the history past frame 16 without growing six more giant lines.
 	padding := bytes.Repeat([]byte{' '}, 8<<20)
-	for _, part := range [][]byte{padding, header, {'\n'}, padding, record} {
-		if _, err := dst.Write(part); err != nil {
-			t.Fatal(err)
-		}
-	}
+	parts := [][]byte{padding, header, {'\n'}, padding, record}
+	filler := bytes.Repeat(append(padding[:4095:4095], '\n'), 2048)
 	for range 6 {
-		if _, err := dst.Write(padding); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := dst.Write([]byte{'\n'}); err != nil {
+		parts = append(parts, filler)
+	}
+	for _, part := range parts {
+		if _, err := f.Write(part); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -388,9 +385,20 @@ func TestIdleLargeHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Close()
-	got := sha256.Sum256(idleBytes(t, path))
-	if !bytes.Equal(got[:], want.Sum(nil)) {
-		t.Fatal("restored history differs from source")
+	restored, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	buf := make([]byte, len(padding))
+	for i, part := range parts {
+		got := buf[:len(part)]
+		if _, err := io.ReadFull(restored, got); err != nil || !bytes.Equal(got, part) {
+			t.Fatalf("restored part %d differs: %v", i, err)
+		}
+	}
+	if n, err := restored.Read(buf); n != 0 || err != io.EOF {
+		t.Fatalf("unexpected restored tail: %d bytes, %v", n, err)
 	}
 }
 
