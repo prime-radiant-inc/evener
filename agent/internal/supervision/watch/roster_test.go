@@ -74,7 +74,8 @@ func TestHubRosterSegmentWholeEntryBoundary(t *testing.T) {
 			t.Fatalf("recovery ladder=%s", recovery)
 		}
 		next, segment := frameFor("replacement-token")
-		if current := next + segment; MergeRosterFrames(body+over, current) != current {
+		current := next + segment
+		if merged, _ := MergeRosterFrames(body+over, current, 1); merged != current {
 			t.Fatal("authoritative initial retained predecessor entries or dropped markers")
 		}
 	}
@@ -100,7 +101,7 @@ func TestHubRosterSegmentWholeEntryBoundary(t *testing.T) {
 			body, segment := rosterFrameForTest(t, appwire.SessionRosterUpdate{Events: rows})
 			return body + segment
 		}
-		merged := MergeRosterFrames(batch("local:"), batch("remote:"))
+		merged, _ := MergeRosterFrames(batch("local:"), batch("remote:"), 0)
 		refs := rosterJSONForTest[[]string](t, rosterFrameField(merged, "roster_dropped_refs: "))
 		recovery := rosterJSONForTest[map[string]json.RawMessage](t, rosterFrameField(merged, "roster_recovery: "))
 		kept := rosterJSONForTest[[]appwire.RosterEvent](t, rosterFrameField(merged, "roster_events: "))
@@ -123,14 +124,17 @@ func TestHubRosterMergeCountsCoalescedChanges(t *testing.T) {
 	previousBody, previousSegment := rosterFrameForTest(t, appwire.SessionRosterUpdate{Revision: 4, Events: batch("local", 0, 17)})
 	previous := previousBody + previousSegment
 	currentBody, currentSegment := rosterFrameForTest(t, appwire.SessionRosterUpdate{Revision: 5, Events: batch("sfo", 0, 12)})
-	merged := MergeRosterFrames(previous, currentBody+currentSegment)
+	merged, trigger := MergeRosterFrames(previous, currentBody+currentSegment, 5)
+	if trigger != rosterFrameField(merged, "trigger: ") {
+		t.Fatalf("merged trigger=%q frame trigger=%q", trigger, rosterFrameField(merged, "trigger: "))
+	}
 	revision, changes := rosterTriggerNumbersForTest(t, merged)
 	rows := rosterJSONForTest[[]appwire.RosterEvent](t, rosterFrameField(merged, "roster_events: "))
 	if revision != 5 || len(rows) != 29 || changes != len(rows) {
 		t.Fatalf("distinct merge trigger revision=%d changes=%d coalesced events=%d", revision, changes, len(rows))
 	}
 	currentBody, currentSegment = rosterFrameForTest(t, appwire.SessionRosterUpdate{Revision: 6, Events: append(batch("local", 10, 7), batch("sfo", 0, 5)...)})
-	merged = MergeRosterFrames(previous, currentBody+currentSegment)
+	merged, _ = MergeRosterFrames(previous, currentBody+currentSegment, 6)
 	revision, changes = rosterTriggerNumbersForTest(t, merged)
 	rows = rosterJSONForTest[[]appwire.RosterEvent](t, rosterFrameField(merged, "roster_events: "))
 	if revision != 6 || len(rows) != 22 || changes != len(rows) {
@@ -144,20 +148,26 @@ func TestHubRosterMergePreservesCurrentBody(t *testing.T) {
 	body, segment := rosterFrameForTest(t, appwire.SessionRosterUpdate{Revision: 1, Events: []appwire.RosterEvent{row}})
 	frame := body + segment
 	current := "message-token\n\n" + frame
-	if merged := MergeRosterFrames(frame, current); merged != current {
+	if merged, _ := MergeRosterFrames(frame, current, 1); merged != current {
 		t.Fatalf("coalescing changed the current frame: got=%q want=%q", merged, current)
 	}
 	malformed := body + "roster_events: [{\n"
-	if MergeRosterFrames(malformed, current) != current || MergeRosterFrames(frame, malformed) != malformed {
+	fromMalformed, _ := MergeRosterFrames(malformed, current, 1)
+	toMalformed, _ := MergeRosterFrames(frame, malformed, 1)
+	if fromMalformed != current || toMalformed != malformed {
 		t.Fatal("invalid roster JSON did not fall back to the current frame")
 	}
 	resync, markers := rosterFrameForTest(t, appwire.SessionRosterUpdate{Initial: true, Resync: true, Events: []appwire.RosterEvent{row}})
-	if rosterFrameField(markers, "roster_initial: ") != "true" || rosterFrameField(markers, "roster_resync: ") != "true" || rosterFrameField(markers, "roster_events: ") != "" || MergeRosterFrames(frame, resync+markers) != resync+markers {
+	resyncMerged, _ := MergeRosterFrames(frame, resync+markers, 1)
+	if rosterFrameField(markers, "roster_initial: ") != "true" || rosterFrameField(markers, "roster_resync: ") != "true" || rosterFrameField(markers, "roster_events: ") != "" || resyncMerged != resync+markers {
 		t.Fatal("resync lost markers or retained events")
 	}
-	retained := MergeRosterFrames(resync+markers, current)
+	retained, retainedTrigger := MergeRosterFrames(resync+markers, current, 1)
 	if rosterFrameField(retained, "roster_initial: ") != "" || rosterFrameField(retained, "roster_resync: ") != "true" || rosterFrameField(retained, "roster_events: ") != rosterFrameField(current, "roster_events: ") {
 		t.Fatal("delta did not preserve resync precedence")
+	}
+	if retainedTrigger != rosterFrameField(retained, "trigger: ") {
+		t.Fatalf("retained trigger=%q frame trigger=%q", retainedTrigger, rosterFrameField(retained, "trigger: "))
 	}
 	if revision, changes := rosterTriggerNumbersForTest(t, retained); revision != 1 || changes != 1 {
 		t.Fatalf("retained resync trigger revision=%d changes=%d", revision, changes)
@@ -165,7 +175,7 @@ func TestHubRosterMergePreservesCurrentBody(t *testing.T) {
 	other := appwire.RosterEvent{Ref: "remote:body-token", Kind: "new"}
 	row.ID, row.Kind = "replacement-token", "new"
 	next, delta := rosterFrameForTest(t, appwire.SessionRosterUpdate{Revision: 2, Events: []appwire.RosterEvent{other, {}, row}})
-	merged := MergeRosterFrames(frame, next+delta)
+	merged, _ := MergeRosterFrames(frame, next+delta, 2)
 	rows := rosterJSONForTest[[]appwire.RosterEvent](t, rosterFrameField(merged, "roster_events: "))
 	if len(rows) != 2 || rows[0].Ref != row.Ref || rows[0].ID != row.ID || rows[0].Kind != row.Kind || rows[1].Ref != other.Ref {
 		t.Fatalf("merged entries=%+v", rows)
@@ -173,6 +183,48 @@ func TestHubRosterMergePreservesCurrentBody(t *testing.T) {
 	if revision, changes := rosterTriggerNumbersForTest(t, merged); revision != 2 || changes != len(rows) {
 		t.Fatalf("merged trigger revision=%d changes=%d coalesced events=%d", revision, changes, len(rows))
 	}
+
+	t.Run("body bound", func(t *testing.T) {
+		previousRows := make([]appwire.RosterEvent, 5)
+		for i := range previousRows {
+			previousRows[i] = appwire.RosterEvent{Ref: fmt.Sprintf("local:body-%02d", i), Kind: "new"}
+		}
+		currentRows := make([]appwire.RosterEvent, 7)
+		for i := range currentRows {
+			currentRows[i] = appwire.RosterEvent{Ref: fmt.Sprintf("sfo:body-%02d", i), Kind: "new"}
+		}
+		previousBody, previousSegment := rosterFrameForTest(t, appwire.SessionRosterUpdate{Revision: 3, Events: previousRows})
+		trigger, segment, err := RosterSegment(appwire.SessionRosterUpdate{Revision: 4, Events: currentRows})
+		if err != nil {
+			t.Fatal(err)
+		}
+		empty := Frame("watch-token", "", "hub:roster", trigger, "delivery-token", events.SessionEvent{}, nil, nil)
+		// A note reaching the message bound can expand across lines to fill the
+		// frame body exactly; growing the change count by a digit must not pass
+		// the separate body bound.
+		expanded := FrameMaxChars - utf8.RuneCountInString(empty) - len("note: ") - 1
+		newlines := expanded / 3
+		note := strings.Repeat("\n", newlines) + strings.Repeat("x", expanded-3*newlines)
+		if utf8.RuneCountInString(note) > messageMaxChars {
+			t.Fatalf("note fixture=%d runes, exceeds the message bound %d", utf8.RuneCountInString(note), messageMaxChars)
+		}
+		currentBody := Frame("watch-token", note, "hub:roster", trigger, "delivery-token", events.SessionEvent{}, nil, nil)
+		if got := utf8.RuneCountInString(currentBody); got != FrameMaxChars {
+			t.Fatalf("note fixture body=%d runes, want %d", got, FrameMaxChars)
+		}
+		merged, _ := MergeRosterFrames(previousBody+previousSegment, currentBody+segment, 4)
+		segmentAt := strings.Index(merged, "roster_events: ")
+		if segmentAt < 0 {
+			t.Fatal("merged frame lost the roster segment")
+		}
+		if body := utf8.RuneCountInString(merged[:segmentAt]); body > FrameMaxChars {
+			t.Fatalf("merged body=%d runes, want <= %d", body, FrameMaxChars)
+		}
+		rows := rosterJSONForTest[[]appwire.RosterEvent](t, rosterFrameField(merged, "roster_events: "))
+		if revision, changes := rosterTriggerNumbersForTest(t, merged); revision != 4 || len(rows) != 12 || changes != len(rows) {
+			t.Fatalf("bounded merge trigger revision=%d changes=%d coalesced events=%d", revision, changes, len(rows))
+		}
+	})
 }
 
 func TestHubRosterQuestionListUsesCompositeCountAndCapability(t *testing.T) {

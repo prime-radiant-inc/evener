@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -98,23 +99,25 @@ func hubRosterFrameDropped(frame string) hubRosterDropped {
 	return hubRosterDropped{count: count, refs: refs}
 }
 
-// MergeRosterFrames coalesces a roster update with its undelivered predecessor.
-// Resync and authoritative initials replace earlier pending entries. Deltas,
-// including ordinary rebind changes, retain pending entries and initial markers.
-// The merged trigger keeps the current revision and counts the coalesced
-// changes, including entries the roster budget drops.
-func MergeRosterFrames(previous, current string) string {
+// MergeRosterFrames coalesces a roster update at revision with its undelivered
+// predecessor, returning the merged frame and trigger. Resync and authoritative
+// initials replace earlier pending entries. Deltas, including ordinary rebind
+// changes, retain pending entries and initial markers. The merged trigger
+// formats the revision and counts the coalesced changes, including entries the
+// roster budget drops.
+func MergeRosterFrames(previous, current string, revision uint64) (string, string) {
+	currentTrigger := rosterFrameField(current, "trigger: ")
 	if strings.Contains(current, "\nroster_resync: true\n") ||
 		strings.Contains(current, "\nroster_initial: true\n") {
-		return current
+		return current, currentTrigger
 	}
 	var old, next []json.RawMessage
 	oldPayload := rosterFrameField(previous, "roster_events: ")
 	if oldPayload != "" && json.Unmarshal([]byte(oldPayload), &old) != nil {
-		return current
+		return current, currentTrigger
 	}
 	if json.Unmarshal([]byte(rosterFrameField(current, "roster_events: ")), &next) != nil {
-		return current
+		return current, currentTrigger
 	}
 	positions := make(map[string]int, len(old))
 	merged := make([]json.RawMessage, 0, len(old)+len(next))
@@ -133,33 +136,32 @@ func MergeRosterFrames(previous, current string) string {
 	dropped, newDropped := hubRosterFrameDropped(previous), hubRosterFrameDropped(current)
 	dropped.count += newDropped.count
 	dropped.refs = append(dropped.refs, newDropped.refs...)
-	trigger, ok := rosterTriggerChanges(rosterFrameField(current, "trigger: "), len(merged)+dropped.count)
-	if !ok {
-		return current
-	}
+	trigger := rosterTrigger(revision, len(merged)+dropped.count)
 	markers := ""
 	if strings.Contains(previous, "\nroster_resync: true\n") {
 		markers = rosterRecoveryFrame
 	} else if strings.Contains(previous, "\nroster_initial: true\n") {
 		markers = "roster_initial: true\n"
 	}
-	var out strings.Builder
+	var body strings.Builder
 	for line := range strings.SplitAfterSeq(current, "\n") {
 		if strings.HasPrefix(line, "trigger: ") {
-			out.WriteString("trigger: ")
-			out.WriteString(trigger)
-			out.WriteByte('\n')
+			body.WriteString("trigger: ")
+			body.WriteString(trigger)
+			body.WriteByte('\n')
 		} else if !strings.HasPrefix(line, "roster_") {
-			out.WriteString(line)
+			body.WriteString(line)
 		}
 	}
+	frameBody := body.String()
+	if utf8.RuneCountInString(frameBody) > FrameMaxChars {
+		// Keep the separately bounded roster segment on its own line.
+		frameBody = delivery.LimitWatchText(frameBody, FrameMaxChars-1) + "\n"
+	}
+	var out strings.Builder
+	out.WriteString(frameBody)
 	out.WriteString(boundHubRosterSegment(merged, dropped, markers))
-	return out.String()
-}
-
-// RosterTrigger returns the trigger field of a rendered roster frame.
-func RosterTrigger(frame string) string {
-	return rosterFrameField(frame, "trigger: ")
+	return out.String(), trigger
 }
 
 func rosterFrameField(frame, field string) string {
@@ -173,30 +175,6 @@ func rosterFrameField(frame, field string) string {
 
 func rosterTrigger(revision uint64, changes int) string {
 	return fmt.Sprintf("roster revision %d, %d changes", revision, changes)
-}
-
-func rosterTriggerChanges(trigger string, changes int) (string, bool) {
-	rest, ok := strings.CutPrefix(trigger, "roster revision ")
-	if !ok {
-		return "", false
-	}
-	revisionText, rest, ok := strings.Cut(rest, ", ")
-	if !ok {
-		return "", false
-	}
-	previousText, ok := strings.CutSuffix(rest, " changes")
-	if !ok {
-		return "", false
-	}
-	revision, err := strconv.ParseUint(revisionText, 10, 64)
-	if err != nil {
-		return "", false
-	}
-	previous, err := strconv.Atoi(previousText)
-	if err != nil || rosterTrigger(revision, previous) != trigger {
-		return "", false
-	}
-	return rosterTrigger(revision, changes), true
 }
 
 // RosterSegment returns the trigger and separately bounded roster suffix for
