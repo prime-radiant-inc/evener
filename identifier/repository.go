@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/url"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -23,11 +24,21 @@ func NormalizeRepository(raw string) string {
 	if trimmed == "" {
 		return ""
 	}
+	// A "<transport>::<address>" remote runs a helper whose command line
+	// follows the two colons. Nothing in it names a host or repository path,
+	// and its arguments can hold a credential, so none of it is published.
+	if gitTransportRemote.MatchString(trimmed) {
+		return ""
+	}
 	if strings.Contains(trimmed, "://") || hasURIScheme(trimmed) {
 		return normalizeRepositoryURL(trimmed)
 	}
 	return normalizeRepositorySCP(trimmed)
 }
+
+// gitTransportRemote matches Git's "<transport>::<address>" remote syntax: a
+// transport name followed by two colons, as in ext::sh -c ... or fd::17.
+var gitTransportRemote = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*::`)
 
 // hasURIScheme reports whether raw begins with a known URL scheme and colon
 // even without the "//" that makes it an authority-bearing URL. Treating such

@@ -120,6 +120,15 @@ func TestThreadRowCarriesOwnerNormalizedRepository(t *testing.T) {
 	want = appwire.GitInfo{Branch: "work/ambiguous-origin"}
 	requireGitInfo(t, "listed", listed, want)
 	requireGitInfo(t, "read", read, want)
+
+	// An external transport remote runs a helper command whose arguments can
+	// hold a credential, so it names no repository: the sanitizer omits its
+	// URL for the same reason.
+	cfg, meta = seedPastGitOrigin(t, "work/helper-origin", `ext::sh -c "git-upload-pack /srv/git/tool" --token SECRET`)
+	listed, read = listedAndReadGitInfo(t, cfg, meta.ID)
+	want = appwire.GitInfo{Branch: "work/helper-origin"}
+	requireGitInfo(t, "listed", listed, want)
+	requireGitInfo(t, "read", read, want)
 }
 
 // A short-host origin the sanitizer cannot turn into a link still names a
