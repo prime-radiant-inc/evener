@@ -318,13 +318,12 @@ func formatJobNotificationBody(n JobNotification, excerpt NotificationExcerpt, r
 		// JavaScript so the reader receives the original backslashes.
 		searchable := ref != "" && n.Status == string(jobstore.StatusCommandExitedNonzero) && n.OutputBytes > 0
 		switch call := transcriptReadCall(reader, ref, searchable); {
-		case reader == TranscriptReaderAbsent:
+		case call == "":
+			// The receiver has no transcript reader, so say nothing about reading.
 		case searchable:
 			instruction = fmt.Sprintf("The retained output is searchable; search failures with %s instead of paging the whole log.", call)
-		case ref != "":
-			instruction = fmt.Sprintf("Output is available through %s if needed.", call)
 		default:
-			instruction = "Output is available through " + call + " if needed."
+			instruction = fmt.Sprintf("Output is available through %s if needed.", call)
 		}
 	}
 	body := withNotificationNote(strings.TrimSpace(fmt.Sprintf("Job %s %s. %s", n.JobID, event, instruction)), n.Note)
