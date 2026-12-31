@@ -2251,6 +2251,10 @@ func TestCodeModeSandboxProbeReuse(t *testing.T) {
 		if got.SessionStateDir != wantStateDir || got.EvenerRunDir != runDir {
 			t.Fatalf("session dirs = (state=%q run=%q), want (%q, %q)", got.SessionStateDir, got.EvenerRunDir, wantStateDir, runDir)
 		}
+		inherited, ok := probedSandboxHostFacts(sess.cfg.LifetimeContext)
+		if !ok || inherited.Home != home || inherited.SessionStateDir != "" || inherited.EvenerRunDir != "" {
+			t.Fatalf("root LifetimeContext facts = (%+v, ok=%t), want raw facts for home=%q without session dirs", inherited, ok, home)
+		}
 	})
 
 	t.Run("fresh_session_reuses_preprobed_facts_and_skips_probe", func(t *testing.T) {
@@ -2403,6 +2407,10 @@ func TestCodeModeSandboxProbeReuse(t *testing.T) {
 		wantStateDir := schematest.ResolvedPath(t, stateDir)
 		if got.SessionStateDir != wantStateDir || got.EvenerRunDir != runDir {
 			t.Fatalf("session dirs = (state=%q run=%q), want (%q, %q)", got.SessionStateDir, got.EvenerRunDir, wantStateDir, runDir)
+		}
+		inherited, ok := probedSandboxHostFacts(sess.cfg.LifetimeContext)
+		if !ok || inherited.Home != home || inherited.SessionStateDir != "" || inherited.EvenerRunDir != "" {
+			t.Fatalf("restored root LifetimeContext facts = (%+v, ok=%t), want raw facts for home=%q without session dirs", inherited, ok, home)
 		}
 	})
 

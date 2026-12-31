@@ -267,6 +267,9 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// provisioned any persisted sandbox so CodeMode reuses the resolved policy
 	// and probed HostFacts instead of probing a second time.
 	workerPool, ownsCodeWorkerPool, probedHostFacts := resolveCodeWorkerPoolWithFacts(cfg, env, probedHostFacts)
+	if probedHostFacts != nil {
+		cfg.LifetimeContext = WithProbedSandboxHostFacts(cfg.LifetimeContext, *probedHostFacts)
+	}
 	defer func() {
 		if !restoreComplete && ownsCodeWorkerPool && workerPool != nil {
 			workerPool.Close()

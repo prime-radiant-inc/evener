@@ -405,6 +405,9 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		}
 	}
 	workerPool, ownsCodeWorkerPool, probedHostFacts := resolveCodeWorkerPoolWithFacts(cfg, env, preProbedHostFacts)
+	if probedHostFacts != nil {
+		cfg.LifetimeContext = WithProbedSandboxHostFacts(cfg.LifetimeContext, *probedHostFacts)
+	}
 
 	owner := cfg.LifetimeContext
 	if owner == nil {
