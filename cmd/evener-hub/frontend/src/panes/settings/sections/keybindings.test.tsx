@@ -1658,6 +1658,21 @@ test("support recovery retains the proposal and Escape cancels it with focus res
   expect(captureState(captureBox())).toBe("idle");
 });
 
+// A press on something that cannot take focus moves focus off the box with
+// nowhere to go, which must not read as leaving the editor.
+test("pressing the space around the controls keeps the recorded shortcut and the keyboard", async () => {
+  await wireEditableClient();
+  renderEditor();
+  const box = await enterCapture("Open the command palette");
+  fireEvent.keyDown(box, { key: "y", ctrlKey: true });
+
+  await userEvent.setup().click(screen.getByRole("group", { name: "Edit shortcut for Open the command palette" }));
+
+  expect(captureBox()).toBe(box);
+  expect(keysOf(box)).toEqual(["Ctrl", "Y"]);
+  expect(document.activeElement).toBe(box);
+});
+
 // Reset availability derives from the hub's RAW rules: a persisted rule
 // validation skips (reserved here) never reaches the validated set, but
 // dropping it is exactly the meaningful action - so the row must offer
