@@ -95,9 +95,7 @@ func (jm *jobManager) shellTerminal(run *runningJob, exitCode int, timedOut bool
 }
 
 func (jm *jobManager) watchCount() int {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	return len(jm.watches)
+	return len(jm.watchStatusSnapshots())
 }
 
 // resolveLiveModelProfile fills profile's live model metadata (context window,

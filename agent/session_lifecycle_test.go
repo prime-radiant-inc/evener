@@ -1603,16 +1603,17 @@ func TestSession_TerminalBoundaryReachesNoJobWatch(t *testing.T) {
 		t.Fatalf("terminal boundary was delivered %d times; the full-buffer drop this test is about did not happen", terminal)
 	}
 
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	if !jm.closing {
+	if !jm.isClosing() {
 		t.Fatal("job manager is not closing after the session closed")
 	}
-	if len(jm.watches) != 0 {
-		t.Fatalf("job manager still holds %d watch(es) after close; the terminal boundary's fan-out would have had a registry to reach", len(jm.watches))
+	if watches := jm.watchStatusSnapshots(); len(watches) != 0 {
+		t.Fatalf("job manager still holds %d watch(es) after close; the terminal boundary's fan-out would have had a registry to reach", len(watches))
 	}
-	if watched.accounting.Matches() != firesBefore {
-		t.Fatalf("watch fires = %d, want %d unchanged: the terminal boundary reached job-tree projection after all", watched.accounting.Matches(), firesBefore)
+	jm.mu.Lock()
+	fires := watched.accounting.Matches()
+	jm.mu.Unlock()
+	if fires != firesBefore {
+		t.Fatalf("watch fires = %d, want %d unchanged: the terminal boundary reached job-tree projection after all", fires, firesBefore)
 	}
 }
 

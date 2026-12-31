@@ -597,7 +597,7 @@ func TestSubagentBareTextFallback(t *testing.T) {
 		)
 		s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
 		s.cfg.spawn.parentSessionID = "parent"
-		if err := s.jobManager.store.Close(); err != nil {
+		if err := s.jobManager.closeStoreOnly(); err != nil {
 			t.Fatalf("close job store: %v", err)
 		}
 		got, err := s.ProcessInputKind(tripwireCtx(t), "Question", nil, EntryUserInput)

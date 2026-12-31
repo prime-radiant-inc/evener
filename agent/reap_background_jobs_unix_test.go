@@ -192,11 +192,11 @@ func TestReconcileLostJobsReapsTheSurvivingGroup(t *testing.T) {
 	} else if !signalledExit(exitErr) {
 		t.Fatalf("reaped process ended without a signal: %v", exitErr)
 	}
-	recs, err := jm.store.Load()
+	rec, err := jm.loadStoredJob("job_restore_reap")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec := recs["job_restore_reap"]; rec == nil || rec.Status != jobstore.StatusStopped || rec.Reason != "runtime_lost" {
+	if rec == nil || rec.Status != jobstore.StatusStopped || rec.Reason != "runtime_lost" {
 		t.Fatalf("restored record = %+v, want stopped/runtime_lost", rec)
 	}
 }
