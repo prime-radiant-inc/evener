@@ -43,6 +43,9 @@ type sentSessionMessage struct {
 	// until a delivery is attempted. A Clear gives the same ref a new instance,
 	// which never saw the message ID.
 	receiver string
+	// project is the hub's record of the project send made under id, kept once
+	// that send is answered. A direct message has none.
+	project *projectSendRecord
 }
 
 // deliveryRecord is what this hub holds for one delivery: who sent it, the
@@ -149,6 +152,32 @@ func (r *sessionMessageRates) release(sender, id string) {
 	r.sent[sender] = slices.DeleteFunc(r.sent[sender], func(m sentSessionMessage) bool { return m.id == id })
 }
 
+// projectSend returns the hub's record of the project send made under id, for
+// as long as the sender's rate window holds the message.
+func (r *sessionMessageRates) projectSend(sender, id string) (projectSendRecord, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.clock()
+	for _, m := range r.sent[sender] {
+		if m.id == id && now.Sub(m.at) <= sessionMessageWindow && m.project != nil {
+			return *m.project, true
+		}
+	}
+	return projectSendRecord{}, false
+}
+
+// recordProjectSend keeps the outcome of the project send made under id.
+func (r *sessionMessageRates) recordProjectSend(sender, id string, record projectSendRecord) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.sent[sender] {
+		if m := &r.sent[sender][i]; m.id == id {
+			m.project = &record
+			return
+		}
+	}
+}
+
 // message sends one session's text to another, here or on a connected hub.
 // Every fact about the sender comes from its authenticated binding and the
 // roster.
@@ -184,15 +213,27 @@ func (o *sessionOperations) messageSender(caller appwire.ManagerView) appwire.Se
 // deliverMessage hands a message to one of this hub's own sessions. A direct
 // message resumes a receiver whose process has exited; a project delivery
 // reaches a running session alone and goes to the instance its listing named.
-// m.ClientMutationID is the delivery ID: one this hub has already answered is
-// answered again from its record, before any admission check.
+// m.ClientMutationID is the delivery ID: one this hub has already answered
+// is answered again from its record, before any admission check. A delivery
+// recorded as unknown may have been delivered, so it is attempted once more
+// against the instance it was meant for: the daemon's own keyed replay answers
+// one it already holds and takes one it never got.
 func (o *sessionOperations) deliverMessage(ctx context.Context, sender appwire.SessionMessageSender, m appwire.SessionMessageRequest) (appwire.SessionMessageResponse, error) {
 	var none appwire.SessionMessageResponse
-	if rec, ok := o.messageRates.lookup(m.ClientMutationID); ok {
+	rec, recorded := o.messageRates.lookup(m.ClientMutationID)
+	if recorded && rec.Outcome.Kind != deliveryUnknown {
 		return recordedDelivery(rec)
+	}
+	if recorded {
+		m.InstanceID = rec.Instance
 	}
 	proof := &appwire.SessionActorProof{CallerRef: sender.Ref, Actor: appwire.SessionActor{Kind: "peer"}}
 	fresh, err := o.admitSessionMessage(ctx, appwire.ManagerView{Ref: sender.Ref}, m)
+	// A refusal of the second attempt does not replace the unknown outcome:
+	// the first attempt may have delivered, and the record keeps saying so.
+	if recorded && refusedMessage(err) {
+		return recordedDelivery(rec)
+	}
 	if err != nil {
 		return none, err
 	}
@@ -232,6 +273,9 @@ func (o *sessionOperations) deliverMessage(ctx context.Context, sender appwire.S
 	}
 	if wire, ok := errors.AsType[appwire.WireError](err); ok && wire.Code == appwire.CodeMethodNotFound {
 		err = appwire.InvalidRequest("that session runs an older Evener and must restart before it can receive messages").NotAccepted(m.ClientMutationID)
+	}
+	if recorded && refusedMessage(err) {
+		return recordedDelivery(rec)
 	}
 	o.releaseRefusedMessageRate(sender.Ref, m.ClientMutationID, fresh, err)
 	o.messageRates.record(deliveryRecord{ID: m.ClientMutationID, Sender: sender.Ref, Instance: instance, Outcome: deliveryOutcomeOf(response, err)})
@@ -278,12 +322,21 @@ func (o *sessionOperations) liveEntry(ref string) (hubcore.LiveEntry, bool) {
 	return hubcore.LiveEntry{}, false
 }
 
-func (o *sessionOperations) validateSessionMessageContent(m appwire.SessionMessageRequest) error {
+// validateSessionMessage checks what every session message needs before its
+// text is judged: a client mutation ID, and peer messaging switched on.
+func (o *sessionOperations) validateSessionMessage(m appwire.SessionMessageRequest) error {
 	if m.ClientMutationID == "" {
 		return appwire.InvalidParams("a session message needs a clientMutationId")
 	}
 	if !o.cfg.PeerMessaging {
 		return errPeerMessagingOff.NotAccepted(m.ClientMutationID)
+	}
+	return nil
+}
+
+func (o *sessionOperations) validateSessionMessageContent(m appwire.SessionMessageRequest) error {
+	if err := o.validateSessionMessage(m); err != nil {
+		return err
 	}
 	if strings.TrimSpace(m.Text) == "" {
 		return appwire.InvalidRequest("the message has no text").NotAccepted(m.ClientMutationID)

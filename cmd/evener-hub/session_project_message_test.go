@@ -24,11 +24,19 @@ import (
 const projectRepository = "github.com/example/evener"
 
 // projectReceiver is one real session behind its daemon, with the messages
-// its session has received.
+// its session holds and a count of the deliveries its daemon was asked to
+// take. Like a session's journal, it keeps one message per delivery ID and
+// answers a repeated ID from that acceptance.
 type projectReceiver struct {
-	daemon     messageDaemon
+	daemon messageDaemon
+	// arrived counts every delivery the daemon was asked to take, a
+	// repeated ID included.
+	arrived    int
 	received   []agent.PeerMessage
 	onAccepted func() // runs in the session once it has recorded a message
+	// answer is what the session answers instead of a receipt, after it has
+	// recorded the message.
+	answer error
 }
 
 // startProjectReceiver starts a session that accepts every message it is
@@ -37,11 +45,15 @@ func startProjectReceiver(t *testing.T) *projectReceiver {
 	t.Helper()
 	r := &projectReceiver{}
 	r.daemon = startMessageDaemon(t, &peersCallingAdapter{}, func(_ *agent.Session, m agent.PeerMessage) (appwire.SessionMessageDelivery, error) {
+		r.arrived++
+		if slices.ContainsFunc(r.received, func(kept agent.PeerMessage) bool { return kept.ID == m.ID }) {
+			return appwire.SessionMessageWoken, nil
+		}
 		r.received = append(r.received, m)
 		if r.onAccepted != nil {
 			r.onAccepted()
 		}
-		return appwire.SessionMessageWoken, nil
+		return appwire.SessionMessageWoken, r.answer
 	})
 	return r
 }
@@ -587,5 +599,224 @@ func TestProjectDeliveryHoldsDeletionFence(t *testing.T) {
 	}
 	if len(receiver.received) != 0 {
 		t.Errorf("the deleting session received %d messages, want none", len(receiver.received))
+	}
+}
+
+// withdrawReceiver takes a receiver's session out of the hub's roster, as a
+// daemon that exited is, or one that has not started yet.
+func withdrawReceiver(t *testing.T, o *sessionOperations, gone *projectReceiver) {
+	t.Helper()
+	var kept []hubcore.LiveEntry
+	for _, entry := range o.cfg.Roster.Listing() {
+		if peerRef(entry) != gone.ref() {
+			kept = append(kept, entry)
+		}
+	}
+	o.cfg.Roster = hubcore.NewRosterWithEntries(kept...)
+}
+
+// listReceiver puts a receiver's running session into the hub's roster, as a
+// session that started since the hub came up is listed once it runs.
+func listReceiver(t *testing.T, o *sessionOperations, started *projectReceiver) {
+	t.Helper()
+	entry := hubcore.LiveEntry{Entry: started.daemon.entry, SessionID: started.daemon.entry.SessionID, Status: appwire.ThreadStatusIdle}
+	o.cfg.Roster = hubcore.NewRosterWithEntries(append(o.cfg.Roster.Listing(), entry)...)
+}
+
+// outageHubClient stands in for a bridge to a real hub that loses every
+// message while down: the far hub still answers its roster, so a send lists
+// its sessions, but no delivery reaches it until the outage ends.
+type outageHubClient struct {
+	hub    *sessionOperations
+	source string
+	down   atomic.Bool
+}
+
+func (c *outageHubClient) State(ctx context.Context) (appwire.ManagerView, error) {
+	return (&scriptedHubClient{}).State(ctx)
+}
+
+func (c *outageHubClient) Watch(ctx context.Context, request appwire.SessionWatchRequest) (<-chan appwire.SessionWatchUpdate, error) {
+	return (&scriptedHubClient{}).Watch(ctx, request)
+}
+
+func (c *outageHubClient) Invoke(ctx context.Context, request appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+	if request.Message != nil && c.down.Load() {
+		return appwire.SessionOperationResponse{}, appwire.Unavailable("the bridge dropped the message")
+	}
+	return c.hub.answerHub(withHostRoutingOrigin(ctx, hostRoutingOriginBridge), c.source, request)
+}
+
+// After the first attempt's answer is lost, the same message ID is answered
+// from the hub's record of that send: a receiver that exited since is still
+// reported delivered, a receiver whose delivery ended unknown is attempted
+// once more and reported from that attempt, and no session that accepted the
+// message sees it twice.
+func TestProjectMessageRetryAnswersFromRecords(t *testing.T) {
+	t.Parallel()
+	exited, unsettled := startProjectReceiver(t), startProjectReceiver(t)
+	// The session records the message and loses the receipt it should answer.
+	unsettled.answer = appwire.InternalError("receipt lost")
+	callerDir := t.TempDir()
+	o := newProjectHub(t, callerDir, map[string]string{
+		callerDir: projectRepository, exited.dir(): projectRepository, unsettled.dir(): projectRepository,
+	}, exited, unsettled)
+
+	first := projectReceipt(t, o, "m1", "The build is red on main.")
+
+	if got := sortedReceiptRefs(first.Delivered, func(d appwire.SessionProjectDelivered) string { return d.Ref }); !slices.Equal(got, []string{exited.ref()}) {
+		t.Fatalf("first attempt delivered %v, want %s alone", got, exited.ref())
+	}
+	if !slices.Equal(first.Unknown, []string{unsettled.ref()}) {
+		t.Fatalf("first attempt left %v unknown, want %s", first.Unknown, unsettled.ref())
+	}
+	if first.KnownRecord {
+		t.Error("a first attempt reported a known record")
+	}
+	withdrawReceiver(t, o, exited)
+
+	again := projectReceipt(t, o, "m1", "")
+
+	if !again.KnownRecord {
+		t.Error("the retry reported no known record")
+	}
+	want := []string{exited.ref(), unsettled.ref()}
+	if got := sortedReceiptRefs(again.Delivered, func(d appwire.SessionProjectDelivered) string { return d.Ref }); !slices.Equal(got, want) {
+		t.Errorf("the retry delivered %v, want %v", got, want)
+	}
+	if len(again.NotDelivered)+len(again.Unknown)+len(again.Unreachable) != 0 || again.Counts != (appwire.SessionProjectCounts{Delivered: 2}) {
+		t.Errorf("the retry's receipt = %+v, want two deliveries and nothing else", again)
+	}
+	for _, r := range []*projectReceiver{exited, unsettled} {
+		if len(r.received) != 1 {
+			t.Errorf("%s holds %d messages, want one", r.ref(), len(r.received))
+		}
+	}
+	if exited.arrived != 1 || unsettled.arrived != 2 {
+		t.Errorf("the exited receiver's daemon took %d deliveries and the unsettled one's %d, want the first attempt's alone and one more", exited.arrived, unsettled.arrived)
+	}
+	if n := len(o.messageRates.sent["local:caller"]); n != 1 {
+		t.Errorf("the caller's window holds %d messages after the retry, want the first attempt's charge alone", n)
+	}
+}
+
+// A hub restart forgets every record, so a retry that carries the original
+// text is a first attempt of its ID: it lists the sessions running then,
+// repeats nothing to a receiver that accepted the first attempt, reaches a
+// session that started since and reports that it found no record. Each
+// daemon keeps its own record of a delivery, which is what stops the repeat.
+func TestProjectMessageRetryAfterRestartIsFirstAttempt(t *testing.T) {
+	t.Parallel()
+	accepted, startedSince := startProjectReceiver(t), startProjectReceiver(t)
+	callerDir := t.TempDir()
+	o := newProjectHub(t, callerDir, map[string]string{
+		callerDir: projectRepository, accepted.dir(): projectRepository, startedSince.dir(): projectRepository,
+	}, accepted, startedSince)
+	withdrawReceiver(t, o, startedSince)
+	const text = "The build is red on main."
+	if first := projectReceipt(t, o, "m1", text); len(first.Delivered) != 1 {
+		t.Fatalf("the first attempt delivered %+v, want the one running session", first.Delivered)
+	}
+	// The hub restarts, and the second session starts.
+	o.messageRates = sessionMessageRates{}
+	listReceiver(t, o, startedSince)
+
+	again := projectReceipt(t, o, "m1", text)
+
+	if again.KnownRecord {
+		t.Error("the retry after a restart reported a known record")
+	}
+	want := []string{accepted.ref(), startedSince.ref()}
+	if got := sortedReceiptRefs(again.Delivered, func(d appwire.SessionProjectDelivered) string { return d.Ref }); !slices.Equal(got, want) {
+		t.Errorf("the retry delivered %v, want %v", got, want)
+	}
+	if len(again.NotDelivered)+len(again.Unknown)+len(again.Unreachable) != 0 {
+		t.Errorf("the retry's receipt = %+v, want nothing refused, unknown or unreachable", again)
+	}
+	for _, r := range []*projectReceiver{accepted, startedSince} {
+		if len(r.received) != 1 || r.received[0].Text != text {
+			t.Errorf("%s holds %+v, want the text once", r.ref(), r.received)
+		}
+	}
+	if accepted.arrived != 2 {
+		t.Errorf("the accepted session's daemon took %d deliveries, want the first attempt's and the retry's", accepted.arrived)
+	}
+	if id, err := identifier.DeriveDeliveryID("m1", accepted.ref(), o.hubID); err != nil || accepted.received[0].ID != id {
+		t.Errorf("the accepted session holds the message under %q, want the first attempt's delivery %s", accepted.received[0].ID, id)
+	}
+}
+
+// A retry by an ID the hub has no record of, carrying no text, is refused
+// before any receiver is listed: nothing is sent, no host is asked, and the
+// sender's window does not pay for it.
+func TestProjectMessageRetryWithoutRecordOrTextIsRefused(t *testing.T) {
+	t.Parallel()
+	receiver := startProjectReceiver(t)
+	callerDir := t.TempDir()
+	o := newProjectHub(t, callerDir, map[string]string{callerDir: projectRepository, receiver.dir(): projectRepository}, receiver)
+	var asked atomic.Int32
+	attachPeer(t, o, "peer-id", &scriptedHubClient{invoke: func(ctx context.Context, r appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+		asked.Add(1)
+		return emptyRoster(ctx, r)
+	}})
+
+	_, err := sendProject(t, o, "never-sent", "")
+
+	if outcome := messageOutcome(err); err == nil || outcome != appwire.MutationOutcomeNotAccepted {
+		t.Fatalf("a retry with no record and no text: err = %v (outcome %q), want it refused", err, outcome)
+	}
+	if asked.Load() != 0 {
+		t.Errorf("the peer hub was asked %d times, want no receiver listed", asked.Load())
+	}
+	if len(receiver.received) != 0 {
+		t.Errorf("the receiver holds %+v, want nothing sent", receiver.received)
+	}
+	if n := len(o.messageRates.sent["local:caller"]); n != 0 {
+		t.Errorf("the caller's window holds %d messages, want none", n)
+	}
+}
+
+// A retry that carries no text replays the envelope the hub recorded for its
+// message ID, and a retry with different text is refused without reaching a
+// receiver.
+func TestProjectMessageRetryReplaysRecordedText(t *testing.T) {
+	t.Parallel()
+	onHost := startProjectReceiver(t)
+	host := newProjectHub(t, t.TempDir(), map[string]string{onHost.dir(): projectRepository}, onHost)
+	callerDir := t.TempDir()
+	o := newProjectHub(t, callerDir, map[string]string{callerDir: projectRepository})
+	bridge := &outageHubClient{hub: host, source: o.hubID}
+	bridge.down.Store(true)
+	attachPeer(t, o, "host-id", bridge)
+	remoteRef := "host-id:" + onHost.id()
+	const text = "The build is red on main."
+
+	first := projectReceipt(t, o, "m1", text)
+
+	if !slices.Equal(first.Unknown, []string{remoteRef}) {
+		t.Fatalf("the first attempt left %v unknown, want %s alone while the bridge is down", first.Unknown, remoteRef)
+	}
+	bridge.down.Store(false)
+
+	replayed := projectReceipt(t, o, "m1", "")
+
+	if !replayed.KnownRecord {
+		t.Error("the retry reported no known record")
+	}
+	if got := sortedReceiptRefs(replayed.Delivered, func(d appwire.SessionProjectDelivered) string { return d.Ref }); !slices.Equal(got, []string{remoteRef}) {
+		t.Fatalf("the retry delivered %v, want %s from the attempted delivery", got, remoteRef)
+	}
+	if len(onHost.received) != 1 || onHost.received[0].Text != text || onHost.arrived != 1 {
+		t.Fatalf("the host session holds %+v after %d deliveries, want the recorded text once", onHost.received, onHost.arrived)
+	}
+
+	if _, err := sendProject(t, o, "m1", "A different text"); messageOutcome(err) != appwire.MutationOutcomeNotAccepted {
+		t.Fatalf("a retry with different text: err = %v (outcome %q), want it refused", err, messageOutcome(err))
+	}
+	if len(onHost.received) != 1 {
+		t.Errorf("the host session holds %d messages after the refused retry, want one", len(onHost.received))
+	}
+	if again := projectReceipt(t, o, "m1", ""); again.Counts != (appwire.SessionProjectCounts{Delivered: 1}) {
+		t.Errorf("after the refused retry a replay answered %+v, want the recorded delivery alone", again)
 	}
 }

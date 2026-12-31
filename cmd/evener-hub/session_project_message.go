@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
 )
@@ -28,10 +29,33 @@ const (
 // other hub is asked. The send is charged once, here, before any receiver is
 // listed, and a send refused outright leaves the sender's window; no delivery
 // resumes a session.
+//
+// m.ClientMutationID names the send. A message ID the hub holds a record of is
+// a retry: it is answered from that record, with the recorded text when the
+// request carries none, and only its deliveries recorded as unknown are
+// attempted again. An ID with no record is a first attempt, which needs its
+// text: the hub has nothing to replay and cannot say how an earlier attempt
+// of that ID ended. The records live in memory, so a hub restart makes every
+// retry a first attempt.
 func (o *sessionOperations) messageProject(ctx context.Context, caller appwire.ManagerView, m appwire.SessionMessageRequest) (appwire.SessionMessageResponse, error) {
 	var none appwire.SessionMessageResponse
-	if err := o.validateSessionMessageContent(m); err != nil {
+	if err := o.validateSessionMessage(m); err != nil {
 		return none, err
+	}
+	record, known := o.messageRates.projectSend(caller.Ref, m.ClientMutationID)
+	switch {
+	case known && m.Text == "":
+		// The retry carries no text of its own, so the hub sends the one it
+		// recorded for this message ID.
+		m.Text, m.Provenance = record.Text, record.Provenance
+	case known && m.Text != record.Text:
+		return none, appwire.InvalidRequest("a message with that ID was sent with different text; retry it with no text to send the original again, or send the new text under a new message ID").NotAccepted(m.ClientMutationID)
+	case !known && strings.TrimSpace(m.Text) == "":
+		return none, appwire.InvalidRequest("no message with that ID is recorded here, so an earlier attempt of it may have been delivered and its outcome is unresolved; a fresh attempt needs the original text").NotAccepted(m.ClientMutationID)
+	case !known:
+		if err := o.validateSessionMessageContent(m); err != nil {
+			return none, err
+		}
 	}
 	fresh, err := o.admitSenderMessageRate(caller.Ref, m.ClientMutationID)
 	if err != nil {
@@ -45,29 +69,61 @@ func (o *sessionOperations) messageProject(ctx context.Context, caller appwire.M
 		}
 		return none, err
 	}
-	_, repositories, err := o.ownProjects(ctx)
+	s := &projectSend{o: o, ctx: ctx, sender: o.messageSender(caller), message: m, known: known}
+	if known {
+		s.replay(record)
+	} else {
+		_, repositories, err := o.ownProjects(ctx)
+		if err != nil {
+			return refused(err)
+		}
+		scope := o.callerScope(caller.Ref, repositories)
+		if scope == nil {
+			return refused(appwire.InvalidRequest("a session with neither a directory nor a repository has no project to message").NotAccepted(m.ClientMutationID))
+		}
+		s.scope = *scope
+		// Each hub is asked and delivered to on its own, so one hub's deliveries
+		// go one after another within its bridge's in-flight capacity while the
+		// hubs go together.
+		var waiting sync.WaitGroup
+		for _, hub := range s.askedHubs() {
+			waiting.Go(func() { s.toHub(hub) })
+		}
+		s.local(repositories)
+		waiting.Wait()
+	}
+	settled := s.settled()
+	response, err := settled.receipt(m.ClientMutationID, known)
 	if err != nil {
 		return refused(err)
 	}
-	scope := o.callerScope(caller.Ref, repositories)
-	if scope == nil {
-		return refused(appwire.InvalidRequest("a session with neither a directory nor a repository has no project to message").NotAccepted(m.ClientMutationID))
-	}
-	s := &projectSend{o: o, ctx: ctx, scope: *scope, message: m, sender: o.messageSender(caller)}
-	// Each hub is asked and delivered to on its own, so one hub's deliveries
-	// go one after another within its bridge's in-flight capacity while the
-	// hubs go together.
-	var waiting sync.WaitGroup
-	for _, hub := range s.askedHubs() {
-		waiting.Go(func() { s.toHub(hub) })
-	}
-	s.local(repositories)
-	waiting.Wait()
-	response, err := s.receipt(m.ClientMutationID)
-	if err != nil {
-		return refused(err)
-	}
+	o.messageRates.recordProjectSend(caller.Ref, m.ClientMutationID, settled)
 	return response, nil
+}
+
+// projectSendRecord is what the hub keeps for one project send under the
+// caller's message ID: the envelope it sent, and how each delivery ended.
+// Deliveries recorded as delivered, refused or on an unreachable hub are
+// answered as they were; each one recorded as unknown is attempted again.
+type projectSendRecord struct {
+	Text       string
+	Provenance *provenance.Causal
+	Scope      appwire.SessionScope
+
+	Delivered    []appwire.SessionProjectDelivered
+	NotDelivered []appwire.SessionProjectNotDelivered
+	Unknown      []projectDelivery
+	Unreachable  []appwire.SessionProjectUnreachable
+}
+
+// projectDelivery is one delivery of a project send that ended unknown, kept
+// so a retry can attempt it again against the instance it was meant for.
+type projectDelivery struct {
+	// ref is the receiver as the sender spells it, and ownRef as its own hub
+	// does; the delivery ID derives from ownRef and that hub's ID.
+	ref, ownRef string
+	hubID       string
+	instance    string
 }
 
 // projectSend is one project message on its way to the receivers in scope.
@@ -76,14 +132,17 @@ type projectSend struct {
 	o      *sessionOperations
 	ctx    context.Context
 	sender appwire.SessionMessageSender
-	// message is the caller's send: its text, lineage and message ID.
+	// message is the send: its text, lineage and message ID. A retry's text
+	// and lineage are the recorded ones.
 	message appwire.SessionMessageRequest
-	scope   appwire.SessionScope
+	// known says this send was answered from the hub's record.
+	known bool
+	scope appwire.SessionScope
 
 	mu           sync.Mutex
 	delivered    []appwire.SessionProjectDelivered
 	notDelivered []appwire.SessionProjectNotDelivered
-	unknown      []string
+	unknown      []projectDelivery
 	unreachable  []appwire.SessionProjectUnreachable
 }
 
@@ -133,9 +192,7 @@ func (s *projectSend) local(repositories map[string]string) {
 		if !s.inScope(peer.ProjectKey, peer.Repository) {
 			continue
 		}
-		s.deliver(ref, ref, s.o.hubID, peer.InstanceID, func(delivery appwire.SessionMessageRequest) (appwire.SessionMessageResponse, error) {
-			return s.o.deliverMessage(s.ctx, s.sender, delivery)
-		})
+		s.deliver(projectDelivery{ref: ref, ownRef: ref, hubID: s.o.hubID, instance: peer.InstanceID})
 	}
 }
 
@@ -161,23 +218,34 @@ func (s *projectSend) toHub(hub peerHub) {
 			continue
 		}
 		own := appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: ref.ThreadID}
-		s.deliver(ref.String(), own.String(), hub.hubID, row.InstanceID, func(delivery appwire.SessionMessageRequest) (appwire.SessionMessageResponse, error) {
-			return s.o.messageAcross(s.ctx, ref, s.sender, delivery)
-		})
+		s.deliver(projectDelivery{ref: ref.String(), ownRef: own.String(), hubID: hub.hubID, instance: row.InstanceID})
+	}
+}
+
+// replay answers a retry from the hub's record of the send. Every delivery
+// recorded as delivered, refused or on an unreachable host is reported as it
+// was, and receives nothing again. Each delivery recorded as unknown is
+// attempted once more, against the instance it was meant for: the receiving
+// hub answers from its own record of that delivery ID, and its session keeps
+// one copy of the message, so the repeat delivers nothing twice.
+func (s *projectSend) replay(record projectSendRecord) {
+	s.scope = record.Scope
+	s.delivered, s.notDelivered, s.unreachable = record.Delivered, record.NotDelivered, record.Unreachable
+	for _, d := range record.Unknown {
+		s.deliver(d)
 	}
 }
 
 // deliver attempts one delivery to the session instance the listing named and
-// records how it ended. The delivery ID is derived from the receiver's ref as
-// its own hub spells it (ownRef) and that hub's ID, so every hub along the way
-// derives the same ID for one delivery. ref is the receiver as the sender
-// spells it. A delivery that could not be derived, or whose turn never came
-// inside the send's budget, reached nothing, so it is a refusal and not an
-// unknown outcome.
-func (s *projectSend) deliver(ref, ownRef, hubID, instance string, attempt func(appwire.SessionMessageRequest) (appwire.SessionMessageResponse, error)) {
+// records how it ended. The delivery ID derives from the receiver's ref as its
+// own hub spells it and that hub's ID, so every hub along the way derives the
+// same ID for one delivery. A delivery that could not be derived, or whose
+// turn never came inside the send's budget, reached nothing, so it is a
+// refusal and not an unknown outcome.
+func (s *projectSend) deliver(d projectDelivery) {
 	var delivery appwire.SessionMessageDelivery
 	reason, unknown := "", false
-	id, err := identifier.DeriveDeliveryID(s.message.ClientMutationID, ownRef, hubID)
+	id, err := identifier.DeriveDeliveryID(s.message.ClientMutationID, d.ownRef, d.hubID)
 	switch {
 	case err != nil:
 		reason = err.Error()
@@ -185,9 +253,9 @@ func (s *projectSend) deliver(ref, ownRef, hubID, instance string, attempt func(
 		reason = untriedReason
 	default:
 		var response appwire.SessionMessageResponse
-		response, err := attempt(appwire.SessionMessageRequest{
-			Ref: ownRef, ClientMutationID: id, Text: s.message.Text, Provenance: s.message.Provenance,
-			ProjectDelivery: true, InstanceID: instance,
+		response, err = s.send(d, appwire.SessionMessageRequest{
+			Ref: d.ownRef, ClientMutationID: id, Text: s.message.Text, Provenance: s.message.Provenance,
+			ProjectDelivery: true, InstanceID: d.instance,
 		})
 		switch {
 		case err == nil:
@@ -202,12 +270,22 @@ func (s *projectSend) deliver(ref, ownRef, hubID, instance string, attempt func(
 	defer s.mu.Unlock()
 	switch {
 	case unknown:
-		s.unknown = append(s.unknown, ref)
+		s.unknown = append(s.unknown, d)
 	case reason != "":
-		s.notDelivered = append(s.notDelivered, appwire.SessionProjectNotDelivered{Ref: ref, Reason: reason})
+		s.notDelivered = append(s.notDelivered, appwire.SessionProjectNotDelivered{Ref: d.ref, Reason: reason})
 	default:
-		s.delivered = append(s.delivered, appwire.SessionProjectDelivered{Ref: ref, Delivery: string(delivery)})
+		s.delivered = append(s.delivered, appwire.SessionProjectDelivered{Ref: d.ref, Delivery: string(delivery)})
 	}
+}
+
+// send takes one delivery to its receiver: this hub delivers to its own
+// session, and a session of another hub goes to that hub over the bridge.
+func (s *projectSend) send(d projectDelivery, delivery appwire.SessionMessageRequest) (appwire.SessionMessageResponse, error) {
+	ref, err := appwire.ParseRef(d.ref)
+	if err == nil && ref.SourceID != appwire.LocalSourceID {
+		return s.o.messageAcross(s.ctx, ref, s.sender, delivery)
+	}
+	return s.o.deliverMessage(s.ctx, s.sender, delivery)
 }
 
 // projectRefusalReason is the receipt's reason for a receiver that refused
@@ -226,34 +304,48 @@ func (s *projectSend) refuseHub(host, reason string) {
 	s.unreachable = append(s.unreachable, appwire.SessionProjectUnreachable{Host: host, Reason: reason})
 }
 
+// settled is the send's record once every delivery has been attempted.
+func (s *projectSend) settled() projectSendRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return projectSendRecord{
+		Text: s.message.Text, Provenance: s.message.Provenance, Scope: s.scope,
+		Delivered: s.delivered, NotDelivered: s.notDelivered, Unknown: s.unknown, Unreachable: s.unreachable,
+	}
+}
+
 // receipt assembles the send's receipt with its lists first and its summary
 // last, so a result cut at the end still carries exact counts. A send that
 // found no receiver is refused as empty only when every source in scope
 // answered: a hub that could not be asked leaves the send accepted and that
-// hub named, because an outage is never an empty project.
-func (s *projectSend) receipt(messageID string) (appwire.SessionMessageResponse, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r := appwire.SessionProjectReceipt{
-		Delivered: s.delivered, NotDelivered: s.notDelivered, Unknown: s.unknown, Unreachable: s.unreachable,
-		Counts: appwire.SessionProjectCounts{
-			Delivered: len(s.delivered), NotDelivered: len(s.notDelivered), Unknown: len(s.unknown), Unreachable: len(s.unreachable),
-		},
-		Scope: s.scope, MessageID: messageID,
+// hub named, because an outage is never an empty project. known says the
+// hub answered from its record of the message ID; a first attempt says it
+// found none.
+func (r projectSendRecord) receipt(messageID string, known bool) (appwire.SessionMessageResponse, error) {
+	unknown := make([]string, len(r.Unknown))
+	for i, d := range r.Unknown {
+		unknown[i] = d.ref
 	}
-	if r.Counts.Delivered+r.Counts.NotDelivered+r.Counts.Unknown+r.Counts.Unreachable == 0 {
+	receipt := appwire.SessionProjectReceipt{
+		Delivered: r.Delivered, NotDelivered: r.NotDelivered, Unknown: unknown, Unreachable: r.Unreachable,
+		Counts: appwire.SessionProjectCounts{
+			Delivered: len(r.Delivered), NotDelivered: len(r.NotDelivered), Unknown: len(unknown), Unreachable: len(r.Unreachable),
+		},
+		Scope: r.Scope, MessageID: messageID, KnownRecord: known,
+	}
+	if receipt.Counts.Delivered+receipt.Counts.NotDelivered+receipt.Counts.Unknown+receipt.Counts.Unreachable == 0 {
 		empty := "no other session of this repository is running"
-		if s.scope.Repository == "" {
+		if r.Scope.Repository == "" {
 			empty = "no other session in this directory is running"
 		}
 		return appwire.SessionMessageResponse{}, appwire.InvalidRequest(empty).NotAccepted(messageID)
 	}
 	byRef := strings.Compare
-	slices.SortFunc(r.Delivered, func(a, b appwire.SessionProjectDelivered) int { return byRef(a.Ref, b.Ref) })
-	slices.SortFunc(r.NotDelivered, func(a, b appwire.SessionProjectNotDelivered) int { return byRef(a.Ref, b.Ref) })
-	slices.SortFunc(r.Unknown, byRef)
-	slices.SortFunc(r.Unreachable, func(a, b appwire.SessionProjectUnreachable) int { return byRef(a.Host, b.Host) })
-	return appwire.SessionMessageResponse{Project: &r}, nil
+	slices.SortFunc(receipt.Delivered, func(a, b appwire.SessionProjectDelivered) int { return byRef(a.Ref, b.Ref) })
+	slices.SortFunc(receipt.NotDelivered, func(a, b appwire.SessionProjectNotDelivered) int { return byRef(a.Ref, b.Ref) })
+	slices.Sort(receipt.Unknown)
+	slices.SortFunc(receipt.Unreachable, func(a, b appwire.SessionProjectUnreachable) int { return byRef(a.Host, b.Host) })
+	return appwire.SessionMessageResponse{Project: &receipt}, nil
 }
 
 // roster asks a hub for all of its own projects and running sessions, from the

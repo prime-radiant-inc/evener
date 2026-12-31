@@ -62,9 +62,14 @@ func (s *Session) sendToPeer(ctx context.Context, args map[string]any) (any, err
 		case <-timer.C:
 		}
 		// Only a receipt settles the first attempt. A refusal describes the
-		// receiver now, not when the first copy reached it.
+		// receiver now, not when the first copy reached it, so the first
+		// attempt's outcome stays unresolved beside it.
 		if retried, again := client.Invoke(ctx, request); again == nil {
 			response, err = retried, nil
+		} else if definiteRefusal(again) {
+			// The refusal stays plain text: wrapped, it would read as the
+			// send's definite outcome and hide the first attempt's uncertainty.
+			return nil, fmt.Errorf("the retry was refused, but the first attempt may have delivered the message; ask before relying on it: refusal: %v; first attempt: %w", again, err) //nolint:errorlint // the refusal is deliberately not wrapped
 		}
 	}
 	if err != nil {

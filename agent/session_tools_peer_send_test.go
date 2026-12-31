@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 
@@ -145,6 +146,35 @@ func TestDelegateSendStaysUncertainWhenItsRetryIsRefused(t *testing.T) {
 				_, err := s.sendToPeer(t.Context(), map[string]any{"to": "alpha:other", "content": "hello"})
 				if err == nil || definiteRefusal(err) {
 					t.Fatalf("err = %v, want an uncertain outcome", err)
+				}
+			})
+		})
+	}
+}
+
+// When the first attempt's answer is lost and the retry is refused, the tool
+// result carries the hub's refusal and keeps the first attempt uncertain.
+func TestPeerSendReportsUncertainFirstAttempt(t *testing.T) {
+	t.Parallel()
+	lost := appwire.Unavailable("bridge closed")
+	for name, refusal := range map[string]error{
+		"receiver refused": appwire.InvalidRequest("that session is archived").NotAccepted("m"),
+		"no receiver":      appwire.InvalidRequest("no other session is running").NotAccepted("m"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := peerMessagingSession(t, nil)
+				hub := &peersHubClient{sendErrs: []error{lost, refusal}}
+				s.SetHubClient(hub)
+				call := callDelegateSend(s, `{"to":"local:other","content":"hello"}`)
+				if !call.IsError || len(hub.messages) != 2 {
+					t.Fatalf("error %v after %d sends: %s", call.IsError, len(hub.messages), call.Output)
+				}
+				if !strings.Contains(call.Output, refusal.Error()) || !strings.Contains(call.Output, lost.Error()) {
+					t.Fatalf("result %q carries neither the refusal %q nor the first failure %q", call.Output, refusal, lost)
+				}
+				if definiteRefusal(call.Err) {
+					t.Fatalf("result %q is a definite refusal, want the first attempt left uncertain", call.Output)
 				}
 			})
 		})
