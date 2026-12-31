@@ -7,7 +7,9 @@ import (
 	"slices"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/agent/provenance"
 )
 
 type delegateWatchSourceBinding struct {
@@ -74,6 +76,39 @@ func (c *delegateTreeController) ResolveParentWatchSource(actor delegateActor) (
 	lease := live.binding.Lease()
 	return delegateWatchSourceBinding{lease: &lease, runtime: live.binding.Runtime()}, nil
 }
+
+func (c *delegateTreeController) ReserveWatch(state jobstore.WatchSendState) (watch.Reservation, error) {
+	receipt, err := c.BeginWatchEnqueue(state.SourceDelegateID, state.SourceDelegateGeneration, state.ReceiverDelegateID, state.DeliveryID, state.UpdateSeq, state.EndNotice)
+	if err != nil {
+		return nil, err
+	}
+	return receipt, nil
+}
+
+func (c *delegateTreeController) AcquireWatch(state jobstore.WatchSendState) (watch.Receipt, error) {
+	receipt, err := c.AcquireWatchDelivery(state.SourceDelegateID, state.SourceDelegateGeneration, state.ReceiverDelegateID, state.DeliveryID, state.UpdateSeq, state.EndNotice)
+	if err != nil {
+		return nil, err
+	}
+	return receipt, nil
+}
+
+func (r *delegateWatchReceipt) Abort() {
+	r.controller.AbortWatchEnqueue(r)
+}
+
+func (r *delegateWatchReceipt) Promote() (watch.Receipt, error) {
+	delivery, err := r.controller.CompleteWatchEnqueue(r)
+	if err != nil {
+		return nil, err
+	}
+	return delivery, nil
+}
+
+func (r *delegateWatchReceipt) Complete() error {
+	return r.controller.CompleteWatchDelivery(r)
+}
+
 func (c *delegateTreeController) BeginWatchEnqueue(sourceID string, sourceGeneration uint64, receiverID, deliveryID string, updateSeq uint64, terminalSource bool) (*delegateWatchReceipt, error) {
 	retirementRelease, retirementErr := c.beginRetirementMutation()
 	if retirementErr != nil {
@@ -189,6 +224,41 @@ func (c *delegateTreeController) CompleteWatchDelivery(receipt *delegateWatchRec
 	}
 	c.evidenceVersion++
 	c.signalStopProgressLocked()
+	return nil
+}
+
+type delegateWatchTarget struct {
+	controller  *delegateTreeController
+	receiver    delegateDeliveryReceiver
+	delegateID  string
+	attentionID string
+}
+
+func (c *delegateTreeController) ResolveWatchTarget(sessionID, delegateID, attentionID string) (watch.FrameTarget, error) {
+	receiver, err := c.stableWatchReceiver(sessionID, delegateID)
+	if err != nil {
+		return nil, err
+	}
+	return &delegateWatchTarget{controller: c, receiver: receiver, delegateID: delegateID, attentionID: attentionID}, nil
+}
+
+func (c *delegateTreeController) ForgetWatchCause(attentionID string) {
+	c.attentionCauses.forget(attentionID)
+}
+
+func (t *delegateWatchTarget) Append(content string, cause *provenance.Causal) error {
+	t.controller.attentionCauses.remember(t.attentionID, cause)
+	_, err := t.receiver.appendDelegateNotificationDurably(t.attentionID, content)
+	return err
+}
+
+func (t *delegateWatchTarget) Arm() error {
+	switch receiver := t.receiver.(type) {
+	case *Session:
+		return receiver.armDelegateAttention(t.attentionID)
+	case coldDelegateDeliveryReceiver:
+		return t.controller.armColdDelegateAttention(t.delegateID, t.attentionID)
+	}
 	return nil
 }
 

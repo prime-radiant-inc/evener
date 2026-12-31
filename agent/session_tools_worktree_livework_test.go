@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
@@ -54,7 +55,7 @@ func TestWorktreeRemove_LiveWorkGuardRefusesRealBackgroundShellJob(t *testing.T)
 	if !ok {
 		t.Fatal("session env does not support streaming")
 	}
-	shellRes := runShell(context.Background(), r.s.jobManager, se, shellArgs{
+	shellRes := runShell(context.Background(), r.s.jobManager, se, shelltool.Request{
 		Command:    "sleep 30",
 		Background: true,
 		WorkingDir: env.WorkingDirectory(),
@@ -162,7 +163,7 @@ func TestWorktreeRemove_LiveWorkGuardIgnoresUnrelatedWork(t *testing.T) {
 	if !ok {
 		t.Fatal("session env does not support streaming")
 	}
-	shellRes := runShell(context.Background(), r.s.jobManager, se, shellArgs{
+	shellRes := runShell(context.Background(), r.s.jobManager, se, shelltool.Request{
 		Command:    "sleep 30",
 		Background: true,
 		WorkingDir: env.WorkingDirectory(),
@@ -389,7 +390,7 @@ func TestWorktreeRemove_RunningBlocker_NoDisposeHint(t *testing.T) {
 	if !ok {
 		t.Fatal("session env does not support streaming")
 	}
-	shellRes := runShell(context.Background(), r.s.jobManager, se, shellArgs{
+	shellRes := runShell(context.Background(), r.s.jobManager, se, shelltool.Request{
 		Command:    "sleep 30",
 		Background: true,
 		WorkingDir: env.WorkingDirectory(),
@@ -655,7 +656,7 @@ func TestWorktreeSweep_Sweep1_SkipsLiveRealBackgroundShellJob(t *testing.T) {
 	if !ok {
 		t.Fatal("session env does not support streaming")
 	}
-	shellRes := runShell(context.Background(), r.s.jobManager, se, shellArgs{
+	shellRes := runShell(context.Background(), r.s.jobManager, se, shelltool.Request{
 		Command:    "sleep 30",
 		Background: true,
 		WorkingDir: env.WorkingDirectory(),

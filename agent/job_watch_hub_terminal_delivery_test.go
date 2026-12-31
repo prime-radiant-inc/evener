@@ -125,22 +125,22 @@ func TestHubWatchTerminalDeliverySurvivesPriorLastNoticeSettlement(t *testing.T)
 			if len(pending) != 1 || pending[0].state.Key.WatchID != watch.WatchID || pending[0].state.DeliveryID != finalState.DeliveryID {
 				t.Fatalf("reopened terminal pending sends = %#v, want one final send", pending)
 			}
-			restoredSession := &Session{jobManager: restored}
 			restoredToken := delivery.WatchSendToken{Key: finalState.Key, UpdateSeq: finalState.UpdateSeq, DeliveryID: finalState.DeliveryID}
-			owner, restoredCfg, restoredState, ok := restoredSession.resolveWatchSendToken(&restoredToken)
-			if !ok || owner != restored {
+			send, ok := restored.resolveWatchSendToken(&restoredToken)
+			if !ok {
 				t.Fatal("reopened terminal token did not resolve")
 			}
-			if restoredState.Frame != finalState.Frame {
-				t.Fatalf("restored terminal frame differs from persisted frame: got %q, want %q", restoredState.Frame, finalState.Frame)
+			n := delivery.JobNotification{WatchSend: &restoredToken}
+			if render, err := send.prepare(&n); err != nil || !render || n.WatchSendFrame != finalState.Frame {
+				t.Fatalf("restored terminal frame = %q, want %q (render=%t err=%v)", n.WatchSendFrame, finalState.Frame, render, err)
 			}
-			if err := owner.settleWatchSendDelivered(restoredCfg, restoredState); err != nil {
+			if err := send.settle(); err != nil {
 				t.Fatalf("drain restored terminal send: %v", err)
 			}
 			if pending := restored.pendingWatchSendDeliveries(); len(pending) != 0 {
 				t.Fatalf("pending sends after restored delivery = %d, want 0", len(pending))
 			}
-			if _, _, _, ok := restoredSession.resolveWatchSendToken(&restoredToken); ok {
+			if _, ok := restored.resolveWatchSendToken(&restoredToken); ok {
 				t.Fatal("restored terminal token resolved again after delivery")
 			}
 			delivered := 0
@@ -273,22 +273,20 @@ func TestHubWatchCompletionWakeQueuedBeforeEndedPublished(t *testing.T) {
 		}
 	})
 
-	owner, cfg, state, ok := root.resolveWatchSendToken(completion.WatchSend)
+	send, ok := jm.resolveWatchSendToken(completion.WatchSend)
 	if !ok {
 		t.Fatal("queued completion token did not resolve after the watch ended")
 	}
-	// The terminal observation's own identity, not the model-facing reason
-	// copy, is what the token must carry.
-	identity := hubObservationIdentity(terminal.Metadata) + ":communicate:completed"
-	if state.TriggerIdentity != identity {
-		t.Fatalf("completion token identity = %q, want %q", state.TriggerIdentity, identity)
-	}
-	if err := owner.settleWatchSendDelivered(cfg, state); err != nil {
+	if err := send.settle(); err != nil {
 		t.Fatalf("settle completion wake: %v", err)
 	}
+	identity := hubObservationIdentity(terminal.Metadata) + ":communicate:completed"
 	receipts := 0
 	for _, event := range loadJobStoreEvents(t, jm) {
-		if event.Kind == jobstore.EventWatchSendDelivered && event.WatchSend != nil && event.WatchSend.DeliveryID == state.DeliveryID {
+		if event.Kind == jobstore.EventWatchSendDelivered && event.WatchSend != nil && event.WatchSend.DeliveryID == completion.WatchSend.DeliveryID {
+			if event.WatchSend.TriggerIdentity != identity {
+				t.Fatalf("completion token identity = %q, want %q", event.WatchSend.TriggerIdentity, identity)
+			}
 			receipts++
 		}
 	}

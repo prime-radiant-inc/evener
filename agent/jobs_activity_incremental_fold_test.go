@@ -812,7 +812,7 @@ func TestLiveActivityBase_TruncationRenumbersAPagePinsTheEpoch(t *testing.T) {
 	// Resuming is fenced on two things: the epochs and, for a live root, the
 	// clock's revision. Both tokens below carry the CURRENT revision, so only
 	// the epoch separates them.
-	revision := activityCurrentRootRevision(s.jobActivityClock)
+	revision := s.jobActivityClock.Revision()
 	mint := func(jobsEpoch uint64) string {
 		return encodeActivityContinuation(activityContinuation{
 			Version:   activityContinuationVersion,

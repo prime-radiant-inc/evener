@@ -26,10 +26,10 @@ func closeBudgetWarnings(captured []events.SessionEvent) []events.WarningData {
 	return warnings
 }
 
-// expireCloseAndReadCloseBudgetWarning closes sess with an already-spent
-// close budget while all three event-stream joins are held, then returns the
-// single close-budget warning the close produced.
-func expireCloseAndReadCloseBudgetWarning(t *testing.T, sess *Session) events.WarningData {
+// closeWithExpiredBudgetAndHeldJoins closes sess with a budget that expired
+// spentBy ago while all three event-stream joins are held, returning the
+// close-budget warnings the close emitted.
+func closeWithExpiredBudgetAndHeldJoins(t *testing.T, sess *Session, spentBy time.Duration) []events.WarningData {
 	t.Helper()
 	eventsDone := captureSessionEvents(sess)
 
@@ -44,11 +44,19 @@ func expireCloseAndReadCloseBudgetWarning(t *testing.T, sess *Session) events.Wa
 		sess.frontierEmitterWG.Done()
 	})
 
-	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-100*time.Millisecond))
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-spentBy))
 	defer cancel()
 	sess.close(ctx, closeOptions{})
 
-	warnings := closeBudgetWarnings(<-eventsDone)
+	return closeBudgetWarnings(<-eventsDone)
+}
+
+// expireCloseAndReadCloseBudgetWarning closes sess with an already-spent
+// close budget while all three event-stream joins are held, then returns the
+// single close-budget warning the close produced.
+func expireCloseAndReadCloseBudgetWarning(t *testing.T, sess *Session) events.WarningData {
+	t.Helper()
+	warnings := closeWithExpiredBudgetAndHeldJoins(t, sess, 100*time.Millisecond)
 	if len(warnings) != 1 {
 		t.Fatalf("close-budget warnings = %d, want exactly one: %+v", len(warnings), warnings)
 	}
@@ -321,20 +329,8 @@ func TestCloseBudgetWarningSkippedAfterSharedCutoff(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	sess := newSession(t, withStateDir(stateDir))
-	eventsDone := captureSessionEvents(sess)
-	sess.toolEventsWG.Add(1)
-	sess.sendersWG.Add(1)
-	sess.frontierEmitterWG.Add(1)
-	t.Cleanup(func() {
-		sess.toolEventsWG.Done()
-		sess.sendersWG.Done()
-		sess.frontierEmitterWG.Done()
-	})
-	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-2*time.Second))
-	defer cancel()
-	sess.close(ctx, closeOptions{})
 
-	warnings := closeBudgetWarnings(<-eventsDone)
+	warnings := closeWithExpiredBudgetAndHeldJoins(t, sess, 2*time.Second)
 	if len(warnings) != 1 {
 		t.Fatalf("close-budget warnings = %d, want one: %+v", len(warnings), warnings)
 	}

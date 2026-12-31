@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -57,13 +58,13 @@ func TestIdleLifecycleJobsHooksAndCloseExport(t *testing.T) {
 
 	runJob := func(s *Session, env *execenv.LocalExecutionEnvironment, output string) string {
 		t.Helper()
-		result := runShell(t.Context(), s.jobManager, env, shellArgs{
-			Command: "printf %s " + shellquote.Literal(output), Mode: shellModeForeground, WorkingDir: work,
+		result := runShell(t.Context(), s.jobManager, env, shelltool.Request{
+			Command: "printf %s " + shellquote.Literal(output), Mode: shelltool.Foreground, WorkingDir: work,
 		})
-		if result.ExitCode == nil || *result.ExitCode != 0 || result.settle == nil {
+		if result.ExitCode == nil || *result.ExitCode != 0 || result.Settle == nil {
 			t.Fatalf("shell job: %+v", result)
 		}
-		return result.settle(true)
+		return result.Settle(true)
 	}
 	checkOutput := func(job, want string) string {
 		t.Helper()

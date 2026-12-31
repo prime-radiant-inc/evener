@@ -13,6 +13,8 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 )
@@ -50,7 +52,7 @@ func TestDelegateShell_CompletionAttentionReachesDirectOwner(t *testing.T) {
 	finishDelegateShell(t, tree.childJM, rec.JobID)
 
 	stored := loadStableShellRecord(t, tree.childJM, rec.JobID)
-	attentionID := stableShellAttentionID(rec.JobID, stored.TerminalGen)
+	attentionID := job.ShellAttentionID(rec.JobID, stored.TerminalGen)
 	childFold, err := attentionfold.Read(transcriptPath(tree.controller.stateDir, tree.child.ID()), tree.child.ID())
 	if err != nil {
 		t.Fatalf("read direct owner attention: %v", err)
@@ -79,7 +81,7 @@ func TestDelegateShell_CompletionAttentionReachesDirectOwner(t *testing.T) {
 
 	retryTree := newDelegateShellTree(t)
 	retryTree.child.sessionCtx = t.Context()
-	run, err := retryTree.childJM.newDelayedShell(shellArgs{Command: "true", Description: "retry direct owner arm"})
+	run, err := retryTree.childJM.newDelayedShell(shelltool.Request{Command: "true", Description: "retry direct owner arm"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +123,7 @@ func TestDelegateShell_CompletionAttentionReachesDirectOwner(t *testing.T) {
 	}
 	finishDelegateShell(t, retryTree.childJM, jobID)
 	retryStored := loadStableShellRecord(t, retryTree.childJM, jobID)
-	retryAttentionID := stableShellAttentionID(jobID, pendingRecord.TerminalGen)
+	retryAttentionID := job.ShellAttentionID(jobID, pendingRecord.TerminalGen)
 	entries := countAttentionEntries(t, transcriptPath(retryTree.controller.stateDir, retryTree.child.ID()), retryAttentionID)
 	if retryStored.NotifyState != jobstore.NotifyDelivered || retryStored.TerminalGen != pendingRecord.TerminalGen || entries != 1 || retryTree.child.peekNotifications() != 0 {
 		t.Fatalf("retried shell = %+v, entries=%d, want one direct delivery of %s", retryStored, entries, retryAttentionID)
@@ -296,7 +298,7 @@ func TestDelegateShell_RestartRepairsCompletionAttentionOnce(t *testing.T) {
 		t.Fatalf("reopen child job manager: %v", err)
 	}
 	t.Cleanup(func() { _ = restoredJM.closeStoreOnly() })
-	restoredJM.delegateController = tree.controller
+	restoredJM.watchTree = tree.controller
 	tree.child.jobManager = restoredJM
 	bindDelegateActivity(tree.child, tree.controller, delegateLease{delegateID: "dlg_child", generation: 1})
 	if err := restoredJM.recoverForwardedTerminalEvents(); err != nil {
@@ -328,7 +330,7 @@ func TestDelegateShell_RestartRepairsCompletionAttentionOnce(t *testing.T) {
 	if finished != 1 || pending != 1 {
 		t.Fatalf("repaired shell durable events = finished:%d pending:%d, want 1/1", finished, pending)
 	}
-	attentionID := stableShellAttentionID(rec.JobID, loadStableShellRecord(t, restoredJM, rec.JobID).TerminalGen)
+	attentionID := job.ShellAttentionID(rec.JobID, loadStableShellRecord(t, restoredJM, rec.JobID).TerminalGen)
 	fold, err := attentionfold.Read(transcriptPath(tree.controller.stateDir, tree.child.ID()), tree.child.ID())
 	if err != nil {
 		t.Fatalf("read repaired shell attention: %v", err)
@@ -401,7 +403,7 @@ func TestDelegateShell_ColdRestartRearmsExactCompletionAttention(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = restoredJM.closeStoreOnly() })
 	stored := loadStableShellRecord(t, restoredJM, rec.JobID)
-	attentionID := stableShellAttentionID(rec.JobID, stored.TerminalGen)
+	attentionID := job.ShellAttentionID(rec.JobID, stored.TerminalGen)
 	sub := root.subagents.get(fixture.childID)
 	if sub == nil {
 		t.Fatalf("cold shell child %q was not tracked", fixture.childID)
@@ -441,7 +443,7 @@ func newDelegateShellTree(t *testing.T) *delegateShellTree {
 		jm.newJobID = func(string) (string, error) {
 			return "job_" + strings.ReplaceAll(sessionID, "-", "_"), nil
 		}
-		jm.delegateController = controller
+		jm.watchTree = controller
 		return jm
 	}
 	rootJM := newManager("root-session")

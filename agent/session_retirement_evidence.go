@@ -28,8 +28,11 @@ func (s *Session) retirementEvidence() ([]RetirementBlocker, error) {
 		blockers = append(blockers, RetirementBlocker{Category: "autonomous", SessionID: s.id})
 	}
 	if s.jobManager != nil {
-		local, err := s.jobManager.retirementEvidence(s.id)
-		blockers = append(blockers, local...)
+		jobs := s.jobManager.retirementObservation(false)
+		local, err := jobs.Evidence(s.id)
+		for _, blocker := range local {
+			blockers = append(blockers, RetirementBlocker(blocker))
+		}
 		if err != nil {
 			return blockers, err
 		}
@@ -40,8 +43,7 @@ func (s *Session) retirementEvidence() ([]RetirementBlocker, error) {
 // retirementNonBlockingEvidenceWithNaming reads this Session's obligations
 // whose owner locks cannot be held across admitted durable I/O, so a claim
 // attempt may call it while work is admitted without ever waiting on one of
-// those locks. It may do bounded filesystem I/O: the job journal is read
-// through retirement.BoundedPendingNotification. It is the subset
+// those locks. It may do a bounded read of the job journal. It is the subset
 // of retirementEvidence that omits retirementDelegateBlockers (the delivery and
 // child-manager locks) and the shared tree's durable-member validation; the
 // attention registry and the job manager's counters are read through their own
@@ -70,7 +72,10 @@ func (s *Session) retirementNonBlockingEvidenceWithNaming(includeNaming bool) []
 		blockers = append(blockers, RetirementBlocker{Category: "autonomous", SessionID: s.id})
 	}
 	if s.jobManager != nil {
-		blockers = append(blockers, s.jobManager.retirementNonBlockingEvidence(s.id, includeNaming)...)
+		jobs := s.jobManager.retirementObservation(true)
+		for _, blocker := range jobs.NonBlockingEvidence(s.id, includeNaming) {
+			blockers = append(blockers, RetirementBlocker(blocker))
+		}
 	}
 	return blockers
 }
@@ -157,63 +162,23 @@ func (s *Session) retirementLocalBlockersWithNaming(includeNaming bool) []Retire
 	return blockers
 }
 
-func (jm *jobManager) retirementEvidence(sessionID string) ([]RetirementBlocker, error) {
-	var blockers []RetirementBlocker
-	jm.mu.Lock()
-	if len(jm.running) != 0 {
-		blockers = append(blockers, RetirementBlocker{Category: "job", SessionID: sessionID})
-	}
-	if jm.watchRetirementPendingLocked() {
-		blockers = append(blockers, RetirementBlocker{Category: "watch", SessionID: sessionID})
-	}
-	jm.mu.Unlock()
-	pending, err := retirement.PendingNotification(jm.dir, sessionID)
-	if err != nil {
-		blockers = append(blockers, RetirementBlocker{Category: "unsupported", SessionID: sessionID})
-		return blockers, err
-	}
-	if pending {
-		blockers = append(blockers, RetirementBlocker{Category: "notification", SessionID: sessionID})
-	}
-	return blockers, nil
-}
-
-// retirementNonBlockingEvidence reads this manager's lease-free job and watch
-// obligations without waiting on admitted work. The running map and the watch
-// counters live under jm.mu, which rematerializeDurablePendings also holds
-// across jm.store.Load() (session_jobtree_drain.go), so the read takes
-// TryLock: a busy manager contributes no counter evidence to the wait
-// pre-check, which keeps the retire waiting, and reportUnreadable adds the
-// shape-honest "job" caution the diagnostic snapshot uses. No job ID is
-// invented: RetirementBlocker carries none for a run that was never read. The
-// journal read below runs independently of jm.mu.
-func (jm *jobManager) retirementNonBlockingEvidence(sessionID string, reportUnreadable bool) []RetirementBlocker {
-	if jm == nil {
-		return nil
-	}
-	var blockers []RetirementBlocker
-	if jm.mu.TryLock() {
-		if len(jm.running) != 0 {
-			blockers = append(blockers, RetirementBlocker{Category: "job", SessionID: sessionID})
+// rematerializeDurablePendings can hold jm.mu across a store load, so a
+// non-blocking read must try the lock. The journal directory is immutable;
+// retirement can check it independently after the live observation returns.
+func (jm *jobManager) retirementObservation(nonBlocking bool) retirement.JobObservation {
+	if nonBlocking {
+		if !jm.mu.TryLock() {
+			return retirement.JobObservation{Dir: jm.dir, Busy: true}
 		}
-		if jm.watchRetirementPendingLocked() {
-			blockers = append(blockers, RetirementBlocker{Category: "watch", SessionID: sessionID})
-		}
-		jm.mu.Unlock()
-	} else if reportUnreadable {
-		// The unread state is job or watch counters; "job" names the manager's
-		// unread process-local work, not a specific run, because none was read.
-		blockers = append(blockers, RetirementBlocker{Category: "job", SessionID: sessionID})
+	} else {
+		jm.mu.Lock()
 	}
-	// The pre-check needs one blocker to skip the wait, so the journal scan is
-	// skipped when the in-memory counters already supplied one. The diagnostic
-	// snapshot keeps every source.
-	if reportUnreadable || len(blockers) == 0 {
-		if retirement.BoundedPendingNotification(jm.dir, sessionID) {
-			blockers = append(blockers, RetirementBlocker{Category: "notification", SessionID: sessionID})
-		}
+	defer jm.mu.Unlock()
+	return retirement.JobObservation{
+		Dir:          jm.dir,
+		Running:      len(jm.running) != 0,
+		WatchPending: jm.watchRetirementPendingLocked(),
 	}
-	return blockers
 }
 
 // watchRetirementPendingLocked reports whether this manager holds watch work

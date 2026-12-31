@@ -13,16 +13,16 @@ func (jm *jobManager) observeWatchReceiptBoundary() {
 	}
 }
 
-func (jm *jobManager) rememberStableWatchReceipt(receipt *delegateWatchReceipt) {
+func (jm *jobManager) rememberStableWatchReceipt(deliveryID string, receipt watch.Receipt) {
 	if receipt == nil {
 		return
 	}
 	jm.mu.Lock()
-	jm.watchSends.RememberReceipt(receipt.deliveryID, receipt)
+	jm.watchSends.RememberReceipt(deliveryID, receipt)
 	jm.mu.Unlock()
 }
 
-func (jm *jobManager) stableWatchReceipt(deliveryID string) *delegateWatchReceipt {
+func (jm *jobManager) stableWatchReceipt(deliveryID string) watch.Receipt {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	return jm.watchSends.Receipt(deliveryID)
@@ -34,7 +34,7 @@ func (jm *jobManager) releaseStableWatchReceipt(deliveryID string) {
 	jm.mu.Unlock()
 	if receipt != nil {
 		jm.observeWatchReceiptBoundary()
-		_ = receipt.controller.CompleteWatchDelivery(receipt)
+		_ = receipt.Complete()
 	}
 }
 
@@ -83,20 +83,20 @@ func (jm *jobManager) retryStableWatchSettlements() (bool, error) {
 	}()
 	for {
 		for _, retry := range retries {
-			controller := jm.delegateController
-			if controller == nil {
+			tree := jm.watchTree
+			if tree == nil {
 				return true, errors.New("stable watch controller is unavailable")
 			}
-			receiver, err := controller.stableWatchReceiver(retry.State.ReceiverSessionID, retry.State.ReceiverDelegateID)
+			attentionID := watch.StableAttentionID(retry.State)
+			receiver, err := tree.ResolveWatchTarget(retry.State.ReceiverSessionID, retry.State.ReceiverDelegateID, attentionID)
 			if err != nil {
 				return true, err
 			}
-			attentionID := watch.StableAttentionID(retry.State)
 			// A frame whose arm failed is armed before it is acknowledged:
 			// acknowledging releases its receipt and its retry, after which
 			// nothing would arm it.
 			if retry.Unarmed {
-				if err := jm.armStableWatchFrame(controller, receiver, retry.State.ReceiverDelegateID, attentionID); err != nil {
+				if err := jm.armStableWatchFrame(receiver, attentionID); err != nil {
 					return true, err
 				}
 			}
@@ -107,7 +107,7 @@ func (jm *jobManager) retryStableWatchSettlements() (bool, error) {
 			if retry.Unarmed {
 				continue
 			}
-			if err := jm.armStableWatchFrame(controller, receiver, retry.State.ReceiverDelegateID, attentionID); err != nil {
+			if err := jm.armStableWatchFrame(receiver, attentionID); err != nil {
 				return true, err
 			}
 		}

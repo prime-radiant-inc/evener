@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -67,7 +68,7 @@ func (s *Session) stageToolOutputFold(call llm.ToolCallData, res *tool.ExecResul
 					interventionSuffix = res.FullOutput[len(res.RecoverableOutput):]
 				}
 				footer := artifactTranscriptFooter(navRef) + interventionSuffix
-				res.EphemeralPostFold = jobview.InlineDigest(raw, int64(len(raw)), 0, 0, shellToolResultDefaultMaxChars, navRef) + "\n" + footer
+				res.EphemeralPostFold = jobview.InlineDigest(raw, int64(len(raw)), 0, 0, shelltool.DefaultMaxChars, navRef) + "\n" + footer
 				res.UncachedTurnOutput = jobview.OneTurnPreview(raw, int64(len(raw)), 0, navRef, footer)
 			}
 		}
@@ -359,9 +360,9 @@ func foldTranscriptGrepResults(
 			}
 			var digest string
 			if cleanBody, artRef, artSize, live := extractLiveArtifactRef(raw, store); live {
-				digest = jobview.InlineDigest(cleanBody, artSize, 0, 0, shellToolResultDefaultMaxChars, artRef) + "\n" + artifactTranscriptFooter(artRef)
+				digest = jobview.InlineDigest(cleanBody, artSize, 0, 0, shelltool.DefaultMaxChars, artRef) + "\n" + artifactTranscriptFooter(artRef)
 			} else {
-				digest = jobview.TranscriptTurnDigest(raw, pubSeq, shellToolResultDefaultMaxChars)
+				digest = jobview.TranscriptTurnDigest(raw, pubSeq, shelltool.DefaultMaxChars)
 				if firstColdDigestRewrite < 0 {
 					firstColdDigestRewrite = i
 				}

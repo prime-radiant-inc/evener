@@ -608,6 +608,9 @@ func TestRedeliveryDoesNotResurrectAResolvedCause(t *testing.T) {
 	if !jm.hasUnsettledWatchSend(first.DeliveryID) {
 		t.Fatal("the taken frame was not noted as unsettled, so this test is not exercising a redelivery")
 	}
+	if fixture.controller.attentionCauses.union([]string{attentionID}) == nil {
+		t.Fatal("the receiver did not record the first delivery's cause")
+	}
 	// The receiver resolves the attention, which drops its cause.
 	fixture.controller.attentionCauses.forget(attentionID)
 	if got := fixture.controller.attentionCauses.union([]string{attentionID}); got != nil {

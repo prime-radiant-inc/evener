@@ -290,7 +290,7 @@ func rwlpRunStableDeliveryProgram(t *testing.T, r *rwlpReader) {
 	if !pending.state.StableReceiver || pending.state.SourceDelegateID != "dlg_source" {
 		t.Fatalf("stable watch route = %+v", pending.state)
 	}
-	if _, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, ""); err != nil {
+	if _, err := fixture.sourceJM.drainWatchSends(""); err != nil {
 		t.Fatalf("drain stable watch delivery: %v", err)
 	}
 	if got := fixture.sourceJM.pendingWatchSendDeliveries(); len(got) != 0 {
@@ -646,8 +646,8 @@ func FuzzRootParentObserverLifecycleProgram(f *testing.F) {
 			delegateController: controller, delegateRootSessionID: "root-session",
 			jobManager: childJM, state: SessionIdle,
 		}
-		parentJM.delegateController = controller
-		childJM.delegateController = controller
+		parentJM.watchTree = controller
+		childJM.watchTree = controller
 		descriptor := stableToolDescriptor(parent, "dlg_observer", "")
 		descriptor.ParentWatchGranted = true
 		lease := delegateLease{delegateID: "dlg_observer", generation: 1}

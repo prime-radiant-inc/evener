@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/activitybound"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
@@ -403,33 +404,19 @@ func (s *Session) JobActivityTree(ctx context.Context, params appwire.JobsListPa
 	})
 }
 
-func projectStableLiveActivityTreeAt(clock *jobActivityClock, rootID string, now time.Time, load func() (*activitySessionSnapshot, int, int, error)) (appwire.JobActivityTree, error) {
+func projectStableLiveActivityTreeAt(clock *supervision.JobActivityClock, rootID string, now time.Time, load func() (*activitySessionSnapshot, int, int, error)) (appwire.JobActivityTree, error) {
 	for range 8 {
-		before := activityCurrentRootRevision(clock)
+		before := clock.Revision()
 		snapshot, startDepth, resumeIndex, err := load()
 		if err != nil {
 			return appwire.JobActivityTree{}, err
 		}
-		after := activityCurrentRootRevision(clock)
+		after := clock.Revision()
 		if before == after {
 			return projectBoundedActivityTree(*snapshot, rootID, startDepth, resumeIndex, after, now)
 		}
 	}
 	return appwire.JobActivityTree{}, errors.New("activity tree changed while snapshot was being built; retry")
-}
-
-func activityCurrentRootRevision(clock *jobActivityClock) uint64 {
-	if clock == nil {
-		return 0
-	}
-	return clock.revision.Load()
-}
-
-func activityCurrentRootID(clock *jobActivityClock, fallback string) string {
-	if clock != nil && strings.TrimSpace(clock.rootSessionID) != "" {
-		return clock.rootSessionID
-	}
-	return strings.TrimSpace(fallback)
 }
 
 // loadActivitySnapshotForParams builds a fresh historicalActivityCache for
@@ -453,7 +440,7 @@ func loadActivitySnapshotForParams(ctx context.Context, root activitySessionLoca
 		// including a first historical child whose own meta is missing. Seed
 		// it so that child's creator-indexed rows still resolve to the shared
 		// delegate journal instead of a per-child one named by the fallback.
-		cache.rootID = activityCurrentRootID(root.live.jobActivityClock, root.live.ID())
+		cache.rootID = root.live.jobActivityClock.RootID(root.live.ID())
 	}
 	if strings.TrimSpace(params.Continuation) == "" {
 		visited := map[string]bool{root.sessionID: true}
@@ -505,7 +492,7 @@ func loadActivitySnapshotForParams(ctx context.Context, root activitySessionLoca
 	// so any mutation between mint and resume — not just one within a
 	// single request — is caught here.
 	if root.live != nil {
-		if current := activityCurrentRootRevision(root.live.jobActivityClock); cont.Revision != current {
+		if current := root.live.jobActivityClock.Revision(); cont.Revision != current {
 			return nil, 0, 0, activityStaleContinuationError("the live session changed")
 		}
 	}
@@ -703,8 +690,8 @@ func loadLiveActivityBase(ctx context.Context, s *Session) (activityLoadedBase, 
 		SessionID: s.ID(),
 		Ref:       encodeRef("", s.ID()),
 		Label:     liveActivitySessionLabel(s),
-		RootID:    activityCurrentRootID(s.jobActivityClock, s.ID()),
-		Revision:  activityCurrentRootRevision(s.jobActivityClock),
+		RootID:    s.jobActivityClock.RootID(s.ID()),
+		Revision:  s.jobActivityClock.Revision(),
 		Delegates: map[string]delegateSnapshot{},
 	}
 	if s.delegateController != nil {

@@ -158,20 +158,7 @@ func (jm *jobManager) outstandingDrainJobIDsByBackground() (all, background []st
 	// drain recheck can also present an uncommitted row queued by
 	// appendDelegateNotificationDurably before the arm commits, so active-turn
 	// coverage of that attention ID already hands the completion off too.
-	if parent != nil && len(finalizing) > 0 {
-		kept := ids[:0]
-		for _, id := range ids {
-			if generation, ok := finalizing[id]; ok {
-				attentionID := stableShellAttentionID(id, generation)
-				if parent.coversShellAttention(parentDelegateID, attentionID) {
-					continue
-				}
-			}
-			kept = append(kept, id)
-		}
-		ids = kept
-	}
-	return ids, background, nil
+	return parent.Uncovered(parentDelegateID, ids, finalizing), background, nil
 }
 
 // hasRunningDrainJob reports whether any managed job is still in the running

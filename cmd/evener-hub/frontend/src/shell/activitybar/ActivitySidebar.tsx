@@ -181,7 +181,9 @@ function ActivitySidebarFrame({
 function agentTreeTarget(panel: HTMLElement | null) {
   const tree = panel?.querySelector("[data-agent-tree]");
   return (
-    tree?.querySelector<HTMLButtonElement>("button[aria-current]") ?? tree?.querySelector<HTMLButtonElement>("button")
+    tree?.querySelector<HTMLButtonElement>("button[aria-current]") ??
+    tree?.querySelector<HTMLButtonElement>("button") ??
+    tree?.querySelector<HTMLElement>("summary")
   );
 }
 

@@ -3,20 +3,13 @@
 package agent
 
 import (
-	"context"
-	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/supervision/job"
-	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provenance"
-	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/llm"
 )
 
 // FuzzShellNotificationRenderProgram exercises durable-record projection,
@@ -112,96 +105,5 @@ func FuzzShellNotificationRenderProgram(f *testing.F) {
 		if mode&8 != 0 && n.WatchSend == nil && !strings.Contains(block, `event="running"`) {
 			t.Fatalf("empty status did not render the default running event: %q", block)
 		}
-	})
-}
-
-// FuzzShellMarshalProgram drives result marshaling and the start-only context
-// adapter. Settlement is a local recorder, so this target cannot create a job.
-func FuzzShellMarshalProgram(f *testing.F) {
-	f.Add(uint8(0), "ok", 0, 30000)
-	f.Add(uint8(1), strings.Repeat("x", shellRideWholeBytes+1), 1, 30000)
-	f.Add(uint8(2), "unicode-世界", 2, 800)
-	f.Add(uint8(3), "", 3, 0)
-
-	f.Fuzz(func(t *testing.T, flags uint8, output string, exitCode, maxChars int) {
-		if len(output) > shellRideWholeBytes*2 {
-			output = output[:shellRideWholeBytes*2]
-		}
-		maxChars %= 40000
-		settles := make([]bool, 0, 1)
-		res := shellResult{
-			Type: string(jobstore.JobShell), Status: string(jobstore.StatusCompleted),
-			Reason: "exit_zero", ExitCode: &exitCode, Output: output,
-			TotalBytes: int64(len(output)), DroppedBytes: int64(flags >> 5),
-		}
-		if flags&1 != 0 {
-			res.settle = func(keep bool) string {
-				settles = append(settles, keep)
-				if keep {
-					return "job_kept"
-				}
-				return ""
-			}
-		} else {
-			res.JobID = "job_running"
-			res.RunningInBackground = flags&2 != 0
-			res.Truncated = flags&4 != 0
-			res.TimedOut = flags&8 != 0
-		}
-		got, err := marshalShellToolResult(res, maxChars, 0, flags&16 != 0, "")
-		if err != nil {
-			t.Fatalf("marshalShellToolResult: %v", err)
-		}
-		state, ok := got.State.(shellToolResult)
-		if !ok {
-			t.Fatalf("state type = %T", got.State)
-		}
-		if got.Output != formatShellResult(state) {
-			t.Fatalf("render/state mismatch: %q %#v", got.Output, state)
-		}
-		if utf8.ValidString(output) && !utf8.ValidString(got.Output) {
-			t.Fatalf("valid UTF-8 shell output rendered invalid UTF-8: %q", got.Output)
-		}
-		if res.settle != nil && len(settles) != 1 {
-			t.Fatalf("settle calls = %v", settles)
-		}
-
-		reg := tool.NewRegistry()
-		if err := reg.Register(tool.RegisteredTool{
-			Tool:  llm.Tool{Definition: tool.DefShell()},
-			Limit: schema.ToolOutputLimit{MaxChars: maxChars},
-			Exec:  func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) { return "", nil },
-		}); err != nil {
-			t.Fatalf("register shell limit probe: %v", err)
-		}
-		enforceShellToolJSONLimit(reg)
-		if got := shellToolResultMaxChars(reg); got < shellToolResultMinJSONChars {
-			t.Fatalf("max chars = %d", got)
-		}
-		enforceShellToolJSONLimit(nil)
-		emptyReg := tool.NewRegistry()
-		enforceShellToolJSONLimit(emptyReg)
-		_ = shellToolResultMaxChars(emptyReg)
-		_ = shellToolResultMaxChars(nil)
-		_ = jsonCharLen([]byte(output))
-		_ = job.ClampBlockTimeoutMS(exitCode)
-		_ = job.FinalizeBackoff(exitCode & 15)
-
-		key := struct{ name string }{"key"}
-		parent := context.WithValue(context.Background(), key, "value")
-		ctx, detach := job.NewStartOnlyContext(parent)
-		if ctx.Value(key) != "value" {
-			t.Fatal("context value not forwarded")
-		}
-		_, _ = ctx.Deadline()
-		_ = ctx.Done()
-		_ = ctx.Err()
-		if flags&0x10 != 0 {
-			ctx.Cancel(fmt.Errorf("scripted cancel"))
-		} else {
-			ctx.DetachAfterStart()
-		}
-		detach()
-		_ = ctx.Err()
 	})
 }

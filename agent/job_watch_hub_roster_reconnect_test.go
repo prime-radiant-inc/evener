@@ -38,11 +38,10 @@ func (w rosterRebindWatch) deliver(t *testing.T, update appwire.SessionWatchUpda
 
 func (w rosterRebindWatch) settleAndReset(t *testing.T, initial deliverableJobNotification) {
 	t.Helper()
-	jm := w.root.jobManager
-	if err := jm.settleWatchSendDelivered(initial.Watch.cfg, initial.Watch.state); err != nil {
+	if err := initial.Watch.settle(); err != nil {
 		t.Fatal(err)
 	}
-	jm.resetHubRosterRevision(w.id)
+	w.root.jobManager.resetHubRosterRevision(w.id)
 }
 
 func (w rosterRebindWatch) retains(want ...appwire.RosterEvent) bool {

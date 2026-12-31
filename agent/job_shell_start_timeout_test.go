@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 )
 
 // neverStartingExecutor is a command whose sandbox is still being set up when its
@@ -26,7 +27,7 @@ func TestRunShellTimeoutCoversTheStart(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			jm := newTestJM(t)
-			res := runShell(t.Context(), jm, neverStartingExecutor{}, shellArgs{Command: "x", MaxRuntimeMS: 20, Background: background})
+			res := runShell(t.Context(), jm, neverStartingExecutor{}, shelltool.Request{Command: "x", MaxRuntimeMS: 20, Background: background})
 			if res.Status != string(jobstore.StatusStopped) || res.Reason != "run_timeout" || res.RunningInBackground {
 				t.Fatalf("result = %+v, want a stopped job that ran out of time", res)
 			}

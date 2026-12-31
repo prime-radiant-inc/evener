@@ -67,6 +67,39 @@ func completionsOf(turns []schema.Turn, turnID string) []schema.TurnCompletionSt
 	return out
 }
 
+// crashFailedStart drives a live client-mutation start through admission and
+// its failed pre-append turn, then crashes at recoveryPoint so the start and
+// its open execution are left for restore recovery. It returns the session
+// and the accepted turn's id.
+func crashFailedStart(t *testing.T, dir, clientMutationID, inputText, recoveryPoint string) (*Session, string) {
+	t.Helper()
+	sess := newQueuePersistTestSession(t, dir)
+	started, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: clientMutationID,
+		Input:            []appwire.InputItem{{Type: "text", Text: inputText}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, ok, err := sess.claimClientMutationStart()
+	if err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	failure := errors.New("deterministic pre-append failure")
+	crash := errors.New("simulated crash")
+	sess.clientMutationPreAppendFailure = func(schema.Turn) error { return failure }
+	sess.clientMutationFailureRecoveryFault = func(point string) error {
+		if point == recoveryPoint {
+			return crash
+		}
+		return nil
+	}
+	if err := sess.acceptUserInput(withQueuedClientMutation(context.Background(), claimed), claimed.Text, claimed.Images, nil, false); !errors.Is(err, crash) {
+		t.Fatalf("acceptUserInput = %v, want the simulated crash", err)
+	}
+	return sess, started.Turn.ID
+}
+
 // A crash leaves an execution with entries and no completion. Resume records
 // it interrupted, once: a second restore finds it complete.
 func TestResumeClosesAnExecutionACrashLeftOpen(t *testing.T) {
@@ -155,39 +188,16 @@ func TestResumeLeavesOpenTheTurnsPendingWorkWillRunAgain(t *testing.T) {
 // leaving it for a later restart to call interrupted.
 func TestRecoveredFailedStartCompletesItsOpenExecution(t *testing.T) {
 	dir := t.TempDir()
-	sess := newQueuePersistTestSession(t, dir)
+	sess, turnID := crashFailedStart(t, dir, "start-crashed-before-completion", "fails, then the process dies", "after_failure")
 	id := sess.ID()
-	started, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
-		ClientMutationID: "start-crashed-before-completion",
-		Input:            []appwire.InputItem{{Type: "text", Text: "fails, then the process dies"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	claimed, ok, err := sess.claimClientMutationStart()
-	if err != nil || !ok {
-		t.Fatalf("claim: %v %v", ok, err)
-	}
-	failure := errors.New("deterministic pre-append failure")
-	crash := errors.New("simulated crash after the failure entry")
-	sess.clientMutationPreAppendFailure = func(schema.Turn) error { return failure }
-	sess.clientMutationFailureRecoveryFault = func(point string) error {
-		if point == "after_failure" {
-			return crash
-		}
-		return nil
-	}
-	if err := sess.acceptUserInput(withQueuedClientMutation(context.Background(), claimed), claimed.Text, claimed.Images, nil, false); !errors.Is(err, crash) {
-		t.Fatalf("acceptUserInput = %v, want the simulated crash", err)
-	}
 	sess.Close()
-	if last := transcriptTurnsOf(t, sess); last[len(last)-1].Kind != schema.TurnFailure || last[len(last)-1].TurnID != started.Turn.ID {
+	if last := transcriptTurnsOf(t, sess); last[len(last)-1].Kind != schema.TurnFailure || last[len(last)-1].TurnID != turnID {
 		t.Fatalf("setup: the transcript ends with %s in %q, want its own uncompleted FAILURE entry", last[len(last)-1].Kind, last[len(last)-1].TurnID)
 	}
 
 	restored := restoreQueuePersistTestSessionWith(t, dir, id, RestoreSessionConfig{})
 	defer restored.Close()
-	if got := completionsOf(transcriptTurnsOf(t, restored), started.Turn.ID); len(got) != 1 || got[0] != schema.TurnFailed {
+	if got := completionsOf(transcriptTurnsOf(t, restored), turnID); len(got) != 1 || got[0] != schema.TurnFailed {
 		t.Fatalf("completions of the recovered turn = %v, want one failed", got)
 	}
 }
@@ -219,37 +229,14 @@ func TestRestoreClosesAnOpenExecutionItsPendingWorkAbandoned(t *testing.T) {
 // is still in openPendingExecutions.
 func TestRecoverClientMutationFailuresKeepsTheMarkerWhenTheRecordFails(t *testing.T) {
 	dir := t.TempDir()
-	sess := newQueuePersistTestSession(t, dir)
-	started, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
-		ClientMutationID: "start-marker-loss",
-		Input:            []appwire.InputItem{{Type: "text", Text: "fails, then the process dies"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	claimed, ok, err := sess.claimClientMutationStart()
-	if err != nil || !ok {
-		t.Fatalf("claim: %v %v", ok, err)
-	}
-	failure := errors.New("deterministic pre-append failure")
-	crash := errors.New("simulated crash after both entries are recorded")
-	sess.clientMutationPreAppendFailure = func(schema.Turn) error { return failure }
-	sess.clientMutationFailureRecoveryFault = func(point string) error {
-		if point == "after_failure" {
-			return crash
-		}
-		return nil
-	}
-	if err := sess.acceptUserInput(withQueuedClientMutation(context.Background(), claimed), claimed.Text, claimed.Images, nil, false); !errors.Is(err, crash) {
-		t.Fatalf("acceptUserInput = %v, want the simulated crash", err)
-	}
+	sess, turnID := crashFailedStart(t, dir, "start-marker-loss", "fails, then the process dies", "after_failure")
 	sess.clientMutationFailureRecoveryFault = nil
 
 	// A restart's closeCrashedExecutions would find the turn open (both
 	// entries recorded, no completion) and pending client work, and mark it
 	// exactly this way.
 	sess.mu.Lock()
-	sess.openPendingExecutions = map[string]bool{started.Turn.ID: true}
+	sess.openPendingExecutions = map[string]bool{turnID: true}
 	sess.mu.Unlock()
 
 	// The next attempt to record the failure (recoverClientMutationFailures,
@@ -263,7 +250,7 @@ func TestRecoverClientMutationFailuresKeepsTheMarkerWhenTheRecordFails(t *testin
 	sess.clientMutations.Faults.BeforeEffectSnapshotRename = nil
 
 	sess.mu.Lock()
-	stillOpen := sess.openPendingExecutions[started.Turn.ID]
+	stillOpen := sess.openPendingExecutions[turnID]
 	sess.mu.Unlock()
 	if !stillOpen {
 		t.Fatal("the open-pending marker was consumed although the failure was never recorded; closeAbandonedExecutions can never close this turn now")
@@ -278,37 +265,14 @@ func TestRecoverClientMutationFailuresKeepsTheMarkerWhenTheRecordFails(t *testin
 // the turn interrupted instead of failed.
 func TestRecoverClientMutationFailuresKeepsTheMarkerWhenTheCompletionWriteFails(t *testing.T) {
 	dir := t.TempDir()
-	sess := newQueuePersistTestSession(t, dir)
-	started, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
-		ClientMutationID: "start-marker-loss-completion",
-		Input:            []appwire.InputItem{{Type: "text", Text: "fails, then the process dies"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	claimed, ok, err := sess.claimClientMutationStart()
-	if err != nil || !ok {
-		t.Fatalf("claim: %v %v", ok, err)
-	}
-	failure := errors.New("deterministic pre-append failure")
-	crash := errors.New("simulated crash after both entries are recorded")
-	sess.clientMutationPreAppendFailure = func(schema.Turn) error { return failure }
-	sess.clientMutationFailureRecoveryFault = func(point string) error {
-		if point == "after_failure" {
-			return crash
-		}
-		return nil
-	}
-	if err := sess.acceptUserInput(withQueuedClientMutation(context.Background(), claimed), claimed.Text, claimed.Images, nil, false); !errors.Is(err, crash) {
-		t.Fatalf("acceptUserInput = %v, want the simulated crash", err)
-	}
+	sess, turnID := crashFailedStart(t, dir, "start-marker-loss-completion", "fails, then the process dies", "after_failure")
 	sess.clientMutationFailureRecoveryFault = nil
 
 	// A restart's closeCrashedExecutions would find the turn open (both
 	// entries recorded, no completion) and pending client work, and mark it
 	// exactly this way.
 	sess.mu.Lock()
-	sess.openPendingExecutions = map[string]bool{started.Turn.ID: true}
+	sess.openPendingExecutions = map[string]bool{turnID: true}
 	sess.mu.Unlock()
 
 	// A real restart reopens the transcript through a brand-new process, so
@@ -331,7 +295,7 @@ func TestRecoverClientMutationFailuresKeepsTheMarkerWhenTheCompletionWriteFails(
 	}
 
 	sess.mu.Lock()
-	stillOpen := sess.openPendingExecutions[started.Turn.ID]
+	stillOpen := sess.openPendingExecutions[turnID]
 	sess.mu.Unlock()
 	if !stillOpen {
 		t.Fatal("the open-pending marker was consumed although the completion was never recorded; closeAbandonedExecutions can never close this turn now")
@@ -345,34 +309,11 @@ func TestRecoverClientMutationFailuresKeepsTheMarkerWhenTheCompletionWriteFails(
 // with nothing ever failing it closed.
 func TestRecoverClientMutationFailuresRetriesADurabilityDebtOnTheRecoveredCompletion(t *testing.T) {
 	dir := t.TempDir()
-	sess := newQueuePersistTestSession(t, dir)
-	started, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
-		ClientMutationID: "start-retained-completion",
-		Input:            []appwire.InputItem{{Type: "text", Text: "fails, then the process dies"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	claimed, ok, err := sess.claimClientMutationStart()
-	if err != nil || !ok {
-		t.Fatalf("claim: %v %v", ok, err)
-	}
-	failure := errors.New("deterministic pre-append failure")
-	crash := errors.New("simulated crash after both entries are recorded")
-	sess.clientMutationPreAppendFailure = func(schema.Turn) error { return failure }
-	sess.clientMutationFailureRecoveryFault = func(point string) error {
-		if point == "after_failure" {
-			return crash
-		}
-		return nil
-	}
-	if err := sess.acceptUserInput(withQueuedClientMutation(context.Background(), claimed), claimed.Text, claimed.Images, nil, false); !errors.Is(err, crash) {
-		t.Fatalf("acceptUserInput = %v, want the simulated crash", err)
-	}
+	sess, turnID := crashFailedStart(t, dir, "start-retained-completion", "fails, then the process dies", "after_failure")
 	sess.clientMutationFailureRecoveryFault = nil
 
 	sess.mu.Lock()
-	sess.openPendingExecutions = map[string]bool{started.Turn.ID: true}
+	sess.openPendingExecutions = map[string]bool{turnID: true}
 	sess.mu.Unlock()
 
 	// Fresh idle tail, as a real restart would have (see the comment on the
@@ -411,39 +352,16 @@ func TestRecoverClientMutationFailuresRetriesADurabilityDebtOnTheRecoveredComple
 // completed failed.
 func TestRecoveredFailedStartAfterUserEntryGetsExactlyOneCompletion(t *testing.T) {
 	dir := t.TempDir()
-	sess := newQueuePersistTestSession(t, dir)
+	sess, turnID := crashFailedStart(t, dir, "start-crashed-before-failure-entry", "fails before its failure entry, then the process dies", "before_failure")
 	id := sess.ID()
-	started, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
-		ClientMutationID: "start-crashed-before-failure-entry",
-		Input:            []appwire.InputItem{{Type: "text", Text: "fails before its failure entry, then the process dies"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	claimed, ok, err := sess.claimClientMutationStart()
-	if err != nil || !ok {
-		t.Fatalf("claim: %v %v", ok, err)
-	}
-	failure := errors.New("deterministic pre-append failure")
-	crash := errors.New("simulated crash before the failure entry")
-	sess.clientMutationPreAppendFailure = func(schema.Turn) error { return failure }
-	sess.clientMutationFailureRecoveryFault = func(point string) error {
-		if point == "before_failure" {
-			return crash
-		}
-		return nil
-	}
-	if err := sess.acceptUserInput(withQueuedClientMutation(context.Background(), claimed), claimed.Text, claimed.Images, nil, false); !errors.Is(err, crash) {
-		t.Fatalf("acceptUserInput = %v, want the simulated crash", err)
-	}
 	sess.Close()
-	if last := transcriptTurnsOf(t, sess); last[len(last)-1].Kind != schema.TurnUserInput || last[len(last)-1].TurnID != started.Turn.ID {
+	if last := transcriptTurnsOf(t, sess); last[len(last)-1].Kind != schema.TurnUserInput || last[len(last)-1].TurnID != turnID {
 		t.Fatalf("setup: the transcript ends with %s in %q, want its own uncompleted USER_INPUT entry", last[len(last)-1].Kind, last[len(last)-1].TurnID)
 	}
 
 	restored := restoreQueuePersistTestSessionWith(t, dir, id, RestoreSessionConfig{})
 	defer restored.Close()
-	if got := completionsOf(transcriptTurnsOf(t, restored), started.Turn.ID); len(got) != 1 || got[0] != schema.TurnFailed {
+	if got := completionsOf(transcriptTurnsOf(t, restored), turnID); len(got) != 1 || got[0] != schema.TurnFailed {
 		t.Fatalf("completions of the recovered turn = %v, want exactly one failed", got)
 	}
 }

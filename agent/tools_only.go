@@ -187,9 +187,7 @@ func (s *Session) DrainExternalNotifications(deliver func(ExternalNotification) 
 		if failed := s.markJobNotificationsDelivered([]deliverableJobNotification{d}); len(failed) > 0 {
 			s.requeueJobNotifications(failed)
 		}
-		if d.Watch.jm != nil {
-			s.settleDeliveredWatchNotification(s.sessionCtx, d)
-		}
+		s.settleDeliveredWatchNotification(s.sessionCtx, d)
 	}
 	var retrySteering []steeringMessage
 	for _, msg := range s.drainSteering() {
@@ -267,9 +265,7 @@ func (s *Session) DrainExternalNotificationsBatch(deliver func([]ExternalNotific
 			s.requeueJobNotifications(failed)
 		}
 		for _, d := range deliverable {
-			if d.Watch.jm != nil {
-				s.settleDeliveredWatchNotification(s.sessionCtx, d)
-			}
+			s.settleDeliveredWatchNotification(s.sessionCtx, d)
 		}
 	}
 	return nil

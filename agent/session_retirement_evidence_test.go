@@ -28,6 +28,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/naming"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
@@ -3054,11 +3055,11 @@ func TestRetirementEvidenceStableWatchSettlementPending(t *testing.T) {
 	if !stillRetrying || !stillReceipt {
 		t.Fatalf("watch clear erased settlement state: retries=%v receipts=%v", stillRetrying, stillReceipt)
 	}
-	blockers, err := jm.retirementEvidence(fixture.source.ID())
+	blockers, err := fixture.source.retirementEvidence()
 	if err != nil {
 		t.Fatalf("collect evidence over pending settlement: %v", err)
 	}
-	if !slices.ContainsFunc(blockers, func(b RetirementBlocker) bool { return b.Category == "watch" }) {
+	if !slices.Equal(blockers, []RetirementBlocker{{Category: "watch", SessionID: fixture.source.ID()}}) {
 		t.Fatalf("claimed watch delivery and settlement retry escaped evidence: %+v", blockers)
 	}
 	// Real settlement: the original acknowledgement append succeeds now, the
@@ -3077,7 +3078,7 @@ func TestRetirementEvidenceStableWatchSettlementPending(t *testing.T) {
 	if receiptsLeft {
 		t.Fatal("settlement left receipts behind")
 	}
-	blockers, err = jm.retirementEvidence(fixture.source.ID())
+	blockers, err = fixture.source.retirementEvidence()
 	if err != nil {
 		t.Fatalf("collect evidence after settlement: %v", err)
 	}
@@ -3379,7 +3380,7 @@ func TestRetirementSafetyColdJobWatchContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending := attn.PendingIDs()
-	wantAttention := stableShellAttentionID(rec.JobID, repaired.TerminalGen)
+	wantAttention := job.ShellAttentionID(rec.JobID, repaired.TerminalGen)
 	if len(pending) != 1 || pending[0] != wantAttention {
 		t.Fatalf("restart attention fold = %v, want exactly %q", pending, wantAttention)
 	}

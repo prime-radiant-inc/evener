@@ -1563,7 +1563,7 @@ public struct ThreadItem: Codable, Hashable, Sendable {
     ///   - a shell tool call's process, promoted onto the settled
     ///     commandExecution item from the ToolState JSON snapshot the
     ///     projector/transcript already hold (the "exit_code" field of
-    ///     shellToolResult, agent/session_tools_shell.go:483; wire-honesty
+    ///     shelltool.State, agent/internal/shelltool/format.go; wire-honesty
     ///     spec Part A);
     ///   - a hook's process, on a systemMessage item with EventKind
     ///     ThreadItemEventKindHookCompleted, from events.HookEndData.ExitCode.

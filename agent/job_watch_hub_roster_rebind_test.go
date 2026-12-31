@@ -129,7 +129,7 @@ func rosterDeliveryFixture(t *testing.T) (*Session, *jobManager, string, appwire
 		t.Fatal(err)
 	}
 	initial := rosterFrameNotification(t, root)
-	if err := jm.settleWatchSendDelivered(initial.Watch.cfg, initial.Watch.state); err != nil {
+	if err := initial.Watch.settle(); err != nil {
 		t.Fatal(err)
 	}
 	return root, jm, result.WatchID, a, b

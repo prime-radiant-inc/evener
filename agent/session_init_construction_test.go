@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
@@ -36,6 +37,10 @@ type constructionFacts struct {
 
 func factsOf(s *Session) constructionFacts {
 	jm := s.jobManager
+	var tree watch.Tree
+	if s.delegateController != nil {
+		tree = s.delegateController
+	}
 	return constructionFacts{
 		delegationAllowance: s.delegationAllowance,
 		treeLimit:           s.treeCounter.limit,
@@ -56,7 +61,7 @@ func factsOf(s *Session) constructionFacts {
 			"currentProvenance":  jm.currentProvenance != nil,
 			"clock":              jm.clock != nil,
 			"now":                jm.now != nil,
-			"delegateController": jm.delegateController == s.delegateController,
+			"delegateController": jm.watchTree == tree,
 		},
 	}
 }
@@ -126,7 +131,7 @@ func TestNewSessionAndRestoreAgreeOnSharedConstruction(t *testing.T) {
 		t.Parallel()
 		stateDir := t.TempDir()
 		tree, drive := newTreeCounter(3), newTreeCounter(2)
-		clk := newJobActivityClock("01PARENTCONSTRUCT00000001")
+		clk := supervision.NewJobActivityClock("01PARENTCONSTRUCT00000001")
 		spawn := spawnConfig{
 			parentSessionID:     "01PARENTCONSTRUCT00000001",
 			parentDelegateID:    "delegate-1",

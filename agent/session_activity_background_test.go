@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/transcripttool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/appwire"
@@ -92,7 +93,7 @@ func TestSessionActivityJobsDescriptionSurvivesRefresh(t *testing.T) {
 		testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
 	}))
 	jm := s.jobManager
-	result := runShell(context.Background(), jm, s.env.(execenv.StreamingExecutor), shellArgs{
+	result := runShell(context.Background(), jm, s.env.(execenv.StreamingExecutor), shelltool.Request{
 		Command: "sleep 2", Description: "hold the door", Background: true,
 	})
 	if result.JobID == "" || !result.RunningInBackground {
@@ -235,14 +236,14 @@ func TestSessionActivityRealForegroundProducersStayDiagnosticOnly(t *testing.T) 
 			}))
 			jm := s.jobManager
 			se := s.env.(execenv.StreamingExecutor)
-			args := shellArgs{Command: "printf actual-foreground-output", BlockTimeoutMS: 5000}
-			var result shellResult
+			args := shelltool.Request{Command: "printf actual-foreground-output", BlockTimeoutMS: 5000}
+			var result shelltool.Result
 			if runtimeLimit {
 				clk := agenttest.NewFakeClock()
 				jm.clock = clk
 				args.Command = "printf actual-foreground-output; touch ready; sleep 30"
 				args.MaxRuntimeMS = 500
-				results := make(chan shellResult, 1)
+				results := make(chan shelltool.Result, 1)
 				go func() { results <- runShell(t.Context(), jm, se, args) }()
 				clk.BlockUntil(2)
 				awaitShellReady(t, se)
@@ -253,10 +254,10 @@ func TestSessionActivityRealForegroundProducersStayDiagnosticOnly(t *testing.T) 
 				}
 			} else {
 				result = runShell(t.Context(), jm, se, args)
-				if result.Status != string(jobstore.StatusCompleted) || result.settle == nil {
+				if result.Status != string(jobstore.StatusCompleted) || result.Settle == nil {
 					t.Fatalf("inline outcome: %+v", result)
 				}
-				result.JobID = result.settle(true)
+				result.JobID = result.Settle(true)
 			}
 			if result.JobID == "" || result.RunningInBackground {
 				t.Fatalf("foreground producer: %+v", result)

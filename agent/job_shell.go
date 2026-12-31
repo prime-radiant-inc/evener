@@ -8,16 +8,12 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/execsupport/procgroup"
 )
 
 const (
-	// shellRideWholeBytes is the ride-whole threshold: completed output at or below
-	// this rides back inline (ephemeral, no durable job); above it the output
-	// becomes a navigable handle (job_id + a small peek tail). Kept small so the
-	// tool manages the agent's context instead of auto-injecting large output.
-	shellRideWholeBytes = 6 * 1024
 	// shellDefaultTailBytes is the small peek tail shown inline when output
 	// exceeds the ride-whole budget, and for running-job snapshots. The full
 	// output stays in the OutputStore, reachable via the job transcript_ref.
@@ -30,77 +26,15 @@ const (
 var errDelayedShellStartForwardFailed = errors.New("delayed shell start forward failed")
 var errDelayedShellStartForwardTerminalFailed = errors.New("delayed shell start forward terminal append failed")
 
-type shellMode string
-
-const (
-	shellModeForeground shellMode = "foreground"
-	shellModeBackground shellMode = "background"
-	shellModeDetached   shellMode = "detached"
-)
-
-type shellArgs struct {
-	Command     string
-	Description string
-	// Intent is the tool call's `intent` argument (see ctxToolCallIntent):
-	// Intent is the tool call's `intent` argument (see tool.IntentFromContext):
-	// why the model says it is running the command. Stamped onto the job
-	// record so job surfaces can show it with the command.
-	Intent                 string
-	Mode                   shellMode
-	Background             bool
-	BlockTimeoutMS         int
-	MaxRuntimeMS           int
-	WaitForRuntimeDeadline bool
-	// NotifyOnKeptSync arms the normal owner terminal notification for a
-	// retained foreground shell job (used by nested run_code calls whose outer
-	// cell output may omit the job_id, letting outer-round settlement consume
-	// the notification only when surfaced). Direct shell calls leave this false
-	// so finalizeKeptSync avoids duplicate inline notifications.
-	NotifyOnKeptSync bool
-	// WorkingDir is the resolved, validated absolute directory the command
-	// runs in: env.WorkingDirectory() by default, or the shell tool's
-	// optional model-supplied `cwd` argument once resolved and checked against
-	// the active command policy (resolveShellWorkingDir). It rides onto the
-	// job record so manage_worktree remove/sweep's live-work guard can see
-	// which worktree, if any, a background shell job is running under (spec
-	// §5 remove step 4, §7 liveWorkUnder).
-	WorkingDir string
-}
-
-type shellResult struct {
-	JobID               string
-	Type                string
-	Status              string
-	Reason              string
-	RunningInBackground bool
-	TimedOut            bool
-	// WaitElapsedMS is the measured foreground wait for a promoted command:
-	// how long the tool actually blocked before the wait bound expired and the
-	// command became a durable background job. Zero for every non-promoted
-	// result. It lets the model's pacing arithmetic use the real wait
-	// (~max_wait_ms) rather than the command's intended duration (#501).
-	WaitElapsedMS int64
-	ExitCode      *int
-	Output        string
-	Truncated     bool
-	TotalBytes    int64
-	DroppedBytes  int64
-	// settle is non-nil when the command finished within its max_wait_ms bound.
-	// Calling settle(true) commits the delayed job (making it durable) and
-	// finalizes it, returning its job_id. Calling settle(false) discards the
-	// delayed job (ephemeral result). See complete-or-handle invariant (spec §0.6).
-	settle func(keep bool) string
-}
-
 // shellNotStarted is the result of a command Evener could not start. Its text is
 // all that tells the model and the person why.
-func shellNotStarted(err error) shellResult {
+func shellNotStarted(err error) shelltool.Result {
 	return shellStartFailure(fmt.Sprintf("shell start failed: %v", err))
 }
 
 // shellNotRecorded settles run, whose start commitDelayedShell could not record
 // for err, and is its result. The command is not kept, but what it did stands.
-func (jm *jobManager) shellNotRecorded(run *runningJob, err error) shellResult {
+func (jm *jobManager) shellNotRecorded(run *runningJob, err error) shelltool.Result {
 	if errors.Is(err, errDelayedShellStartForwardTerminalFailed) {
 		go jm.shellFinalization(run.rec.JobID, jobstore.StatusFailed, "forward_failed", nil).UntilDurable(jm.clock)
 	} else if !errors.Is(err, errDelayedShellStartForwardFailed) {
@@ -109,21 +43,13 @@ func (jm *jobManager) shellNotRecorded(run *runningJob, err error) shellResult {
 	return shellStartFailure(fmt.Sprintf("The command started, but Evener could not record its job and stopped it: %v\nIt may already have changed something: check before you run it again.", err))
 }
 
-func shellStartFailure(text string) shellResult {
-	return shellResult{
+func shellStartFailure(text string) shelltool.Result {
+	return shelltool.Result{
 		Type:   string(jobstore.JobShell),
 		Status: string(jobstore.StatusFailed),
 		Reason: "start_failed",
 		Output: text,
 	}
-}
-
-type shellAdmission func(jobID string) (shellReceipt, error)
-
-type shellReceipt interface {
-	commit(context.CancelFunc) error
-	abort()
-	finish()
 }
 
 type shellOutputWriter struct {
@@ -136,7 +62,7 @@ func (w shellOutputWriter) Write(b []byte) (int, error) {
 	return w.jm.appendJobOutput(w.jobID, w.output, b)
 }
 
-func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor, args shellArgs) shellResult {
+func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor, args shelltool.Request) shelltool.Result {
 	blockTimeout := time.Duration(job.ClampBlockTimeoutMS(args.BlockTimeoutMS)) * time.Millisecond
 	if ctx != nil {
 		select {
@@ -171,7 +97,7 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 		}
 		jm.armLongRunningReminder()
 		go jm.finalizeShellWhenDone(run, process)
-		return shellResult{
+		return shelltool.Result{
 			JobID:               run.rec.JobID,
 			Type:                string(run.rec.Type),
 			Status:              string(jobstore.StatusRunning),
@@ -192,7 +118,7 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 		}
 		status, reason, exitCode := jm.shellTerminalWithSignal(run, wait.ExitCode, wait.SignalName, process.TimedOut.Load(), wait.Err)
 		output, total, truncated, _ := job.FullOutput(run.output)
-		// complete-or-handle (spec §0.6): defer keep/discard so marshalShellToolResult
+		// complete-or-handle (spec §0.6): defer keep/discard so shelltool.Render
 		// can apply both layers (embed budget + tool-result char bound) before deciding.
 		settle := func(keep bool) string {
 			if !keep {
@@ -220,7 +146,7 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 			}
 			return run.rec.JobID
 		}
-		return shellResult{
+		return shelltool.Result{
 			Type:                string(run.rec.Type),
 			Status:              string(status),
 			Reason:              reason,
@@ -231,7 +157,7 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 			Truncated:           truncated,
 			TotalBytes:          total,
 			DroppedBytes:        run.output.RetainedStart(),
-			settle:              settle,
+			Settle:              settle,
 		}
 	case job.RuntimeDeadline:
 		return jm.finishForegroundRuntimeTimeout(run, wait)
@@ -252,7 +178,7 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 		output, total, truncated, _ := job.TailOutput(run.output, shellDefaultTailBytes)
 		jm.armLongRunningReminder()
 		go jm.finalizeShellWhenDone(run, process)
-		return shellResult{
+		return shelltool.Result{
 			JobID:               run.rec.JobID,
 			Type:                string(run.rec.Type),
 			Status:              string(jobstore.StatusRunning),
@@ -268,7 +194,7 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 	case job.Cancelled:
 		output, total, truncated, _ := job.FullOutput(run.output)
 		jm.discardDelayedShell(run)
-		return shellResult{
+		return shelltool.Result{
 			Type:                string(run.rec.Type),
 			Status:              string(jobstore.StatusStopped),
 			Reason:              "cancelled",
@@ -284,7 +210,7 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 	panic("unknown foreground wake reason")
 }
 
-func (jm *jobManager) finishForegroundRuntimeTimeout(run *runningJob, wait job.WaitResult) shellResult {
+func (jm *jobManager) finishForegroundRuntimeTimeout(run *runningJob, wait job.WaitResult) shelltool.Result {
 	status, reason, exitCode := jm.shellTerminalWithSignal(run, wait.ExitCode, wait.SignalName, true, wait.Err)
 	if err := jm.commitDelayedShell(run); err != nil {
 		return jm.shellNotRecorded(run, err)
@@ -294,7 +220,7 @@ func (jm *jobManager) finishForegroundRuntimeTimeout(run *runningJob, wait job.W
 	finalize := jm.shellFinalization(run.rec.JobID, status, reason, exitCode)
 	if err := finalize.WithRetry(jm.clock); err != nil {
 		go finalize.UntilDurable(jm.clock)
-		return shellResult{
+		return shelltool.Result{
 			JobID:               run.rec.JobID,
 			Type:                string(run.rec.Type),
 			Status:              string(jobstore.StatusFailed),
@@ -308,7 +234,7 @@ func (jm *jobManager) finishForegroundRuntimeTimeout(run *runningJob, wait job.W
 			DroppedBytes:        dropped,
 		}
 	}
-	return shellResult{
+	return shelltool.Result{
 		JobID:               run.rec.JobID,
 		Type:                string(run.rec.Type),
 		Status:              string(status),
@@ -323,7 +249,7 @@ func (jm *jobManager) finishForegroundRuntimeTimeout(run *runningJob, wait job.W
 	}
 }
 
-func (jm *jobManager) newDelayedShell(args shellArgs) (*runningJob, error) {
+func (jm *jobManager) newDelayedShell(args shelltool.Request) (*runningJob, error) {
 	if args.Background {
 		// A background command owes its record as soon as it runs, so a journal
 		// that cannot take one keeps the command from running at all.
@@ -337,7 +263,7 @@ func (jm *jobManager) newDelayedShell(args shellArgs) (*runningJob, error) {
 		return nil, err
 	}
 	parentJobID, parentDelegateID, begin := jm.currentJobParent()
-	var receipt shellReceipt
+	var receipt *job.ShellReceipt
 	if begin != nil {
 		receipt, err = begin(jobID)
 		if err != nil {
@@ -376,7 +302,7 @@ func (jm *jobManager) newDelayedShell(args shellArgs) (*runningJob, error) {
 	if jm.closing {
 		jm.mu.Unlock()
 		if receipt != nil {
-			receipt.abort()
+			receipt.Abort()
 		}
 		_ = output.Close()
 		_ = jobstore.RemoveOutputArtifacts(outputPath)
@@ -389,7 +315,7 @@ func (jm *jobManager) newDelayedShell(args shellArgs) (*runningJob, error) {
 	// activity evidence from its start until the last running job ends —
 	// the child may settle with this job still live.
 	if parent != nil {
-		parent.started()
+		parent.Started()
 	}
 	return run, nil
 }
@@ -473,7 +399,7 @@ func (jm *jobManager) commitDelayedShell(run *runningJob) error {
 			finished()
 		}
 		if run.delegateShell != nil {
-			run.delegateShell.abort()
+			run.delegateShell.Abort()
 		}
 		run.closeDone()
 		return err
@@ -484,7 +410,7 @@ func (jm *jobManager) commitDelayedShell(run *runningJob) error {
 	}
 	jm.mu.Unlock()
 	if run.delegateShell != nil {
-		if err := run.delegateShell.commit(run.signal); err != nil {
+		if err := run.delegateShell.Commit(run.signal); err != nil {
 			return err
 		}
 	}
@@ -504,7 +430,7 @@ func (jm *jobManager) discardDelayedShell(run *runningJob) {
 	}
 
 	if run.delegateShell != nil {
-		run.delegateShell.abort()
+		run.delegateShell.Abort()
 	}
 	_ = run.output.Close()
 	_ = jobstore.RemoveOutputArtifacts(run.rec.OutputPath)

@@ -217,7 +217,7 @@ func TestACPHubRestartReattachesOwner(t *testing.T) {
 	if err := hub.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = hub.Process.Kill(); _ = hub.Wait() })
+	t.Cleanup(func() { stopProcessGracefully(hub) })
 	stack.addr = awaitHubListening(t, log.Name())
 	client = stack.dialRPC(ctx, t)
 	if got := pending(); got.RequestID != offer.RequestID || !slices.Equal(got.Options, offer.Options) {

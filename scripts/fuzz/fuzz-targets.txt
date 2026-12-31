@@ -223,7 +223,7 @@ native:agent:./internal/model:FuzzResponsesContinuationEligibility
 native:agent:.:FuzzSessionMetadataHelpers
 native:agent:.:FuzzSessionGoalCompactState
 native:agent:.:FuzzShellNotificationRenderProgram
-native:agent:.:FuzzShellMarshalProgram
+native:agent:./internal/shelltool:FuzzShellMarshalProgram
 native:agent:.:FuzzSessionQueueLifecycleProgram
 native:.:./cmd/evener-hub:FuzzAppWireDispatch
 native:agent:.:FuzzToolExecution:./internal/tool,./internal/filetool,.
@@ -377,7 +377,7 @@ native:agent:.:FuzzWvQuietWatchdogTick
 native:agent:.:FuzzWvSelfInfluenceNotice
 native:agent:./internal/turn:FuzzLfClassifyRoundContent
 native:agent:./internal/admission:FuzzLfSelectDrainNextAction
-native:agent:.:FuzzCtShellResultDisposition
+native:agent:./internal/shelltool:FuzzCtShellResultDisposition
 native:agent:.:FuzzCtClampJobBlockTimeout
 native:agent:./internal/toolcatalog:FuzzCtCanonicalizeToolNames
 native:agent:./internal/toolcatalog:FuzzCtProviderVisibleToolNames

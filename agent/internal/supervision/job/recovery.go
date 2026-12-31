@@ -12,6 +12,20 @@ import (
 	"primeradiant.com/evener/agent/provenance"
 )
 
+// RearmTerminalNotification selects owned, undelivered terminal generations
+// on restore. Only a not-yet-armed record needs a fresh pending event.
+func RearmTerminalNotification(rec *jobstore.JobRecord, sessionID string) (rearm, appendEvent bool) {
+	if rec.OwnerSessionID != "" && rec.OwnerSessionID != sessionID {
+		return false, false
+	}
+	terminalPending := rec.Status.IsTerminal() && rec.TerminalGen != "" &&
+		(rec.NotifyState == jobstore.NotifyNotArmed || rec.NotifyState == jobstore.NotifyPending)
+	if !terminalPending {
+		return false, false
+	}
+	return true, rec.NotifyState == jobstore.NotifyNotArmed
+}
+
 // ChildJournal identifies the records a child owns for one parent. Its journal
 // may also contain copies forwarded by descendants.
 type ChildJournal struct {

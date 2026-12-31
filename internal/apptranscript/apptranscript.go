@@ -466,8 +466,8 @@ func HTMLDisplayMetadata(raw json.RawMessage) json.RawMessage {
 }
 
 // ExitCodeFromToolState extracts a shell tool call's process exit code from
-// its raw ToolState JSON snapshot (the "exit_code" field of shellToolResult,
-// agent/session_tools_shell.go:483), so the live projector and transcript
+// its raw ToolState JSON snapshot (the "exit_code" field of shelltool.State,
+// agent/internal/shelltool/format.go), so the live projector and transcript
 // reload can both promote it onto the settled commandExecution item's typed
 // ExitCode field (wire-honesty spec Part A). Returns nil when the snapshot is
 // empty, unparseable, or simply omits the field (any non-shell tool) — the

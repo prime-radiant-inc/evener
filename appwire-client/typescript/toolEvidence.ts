@@ -28,7 +28,7 @@ export function paintedJSONText(text: string): string {
 }
 
 // The shell tool's footer is one bracketed line of " · "-joined segments
-// (agent/session_tools_shell.go's formatShellResult): the exit code, a
+// (agent/internal/shelltool/format.go's shelltool.State.Format): the exit code, a
 // timeout, a windowed output's pointer, a job still running. Its first
 // segment is always one of these. A system reminder may precede it on the
 // same line, and the registry may append an intervention after it, set off

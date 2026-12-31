@@ -103,7 +103,7 @@ func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget
 		if record == nil || record.Type != jobstore.JobShell || record.ParentDelegateID != target.delegateID || !record.Status.IsTerminal() || record.TerminalGen == "" || record.NotifyState != jobstore.NotifyPending {
 			continue
 		}
-		attentionID := stableShellAttentionID(record.JobID, record.TerminalGen)
+		attentionID := job.ShellAttentionID(record.JobID, record.TerminalGen)
 		content := stableShellAttentionContent(target.storePath, target.descriptor, record)
 		if _, err := delivery.AppendColdNotification(path, sessionID, attentionID, content, now(), open); err != nil {
 			return err
@@ -255,7 +255,7 @@ func collectShellRuntimeLossEvidence(path string) (shellRuntimeLossEvidence, err
 // exists only because its output could not ride inline; the live path settles
 // its notification only after the tool reply is durable
 // (consumePersistedTerminalJobNotifications). A background shell always owes a
-// notification. The existing restore contract, rearmTerminalNotificationDecision,
+// notification. The restore contract, job.RearmTerminalNotification,
 // re-arms every owned terminal not_armed record for the same reason: a record
 // still at not_armed has no durable evidence that the caller learned the
 // outcome, and a repeated notification is preferred to a lost one.

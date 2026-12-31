@@ -82,10 +82,7 @@ func TestEndpointJourneyDefaultConfigRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
-			if cmd.ProcessState == nil {
-				_ = cmd.Process.Kill()
-				_ = cmd.Wait()
-			}
+			stopProcessGracefully(cmd)
 			_ = log.Close()
 		})
 		_ = awaitHubListening(t, logPath)
@@ -134,7 +131,7 @@ func TestEndpointJourneyDefaultConfigRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		client := appwire.NewClient(appwire.NewStreamTransport(&endpointJourneyStdio{ReadCloser: output, WriteCloser: input}))
-		defer func() { _ = client.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+		defer func() { _ = client.Close(); stopProcessGracefully(cmd) }()
 		client.Start(ctx)
 		if _, err := client.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
 			t.Fatalf("attach initialize: %v", err)

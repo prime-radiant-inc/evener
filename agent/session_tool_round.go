@@ -8,6 +8,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/toolexec"
@@ -367,7 +368,7 @@ func terminalJobResult(call llm.ToolCallData, result tool.ExecResult) (string, b
 	if err := json.Unmarshal(result.ToolState, &reply); err != nil || reply.JobID == "" || !jobstore.Status(reply.Status).IsTerminal() {
 		return "", false
 	}
-	if call.Name == "shell" && reply.Mode != string(shellModeForeground) {
+	if call.Name == "shell" && reply.Mode != string(shelltool.Foreground) {
 		return "", false
 	}
 	return reply.JobID, true

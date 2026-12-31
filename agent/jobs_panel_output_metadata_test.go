@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -33,7 +34,7 @@ func TestJobOutputPageLiveCarriesJobMetadata(t *testing.T) {
 			close(executor.release)
 		}
 	})
-	result := runShell(context.Background(), jm, executor, shellArgs{Command: "printf running", Background: true})
+	result := runShell(context.Background(), jm, executor, shelltool.Request{Command: "printf running", Background: true})
 	if result.JobID == "" || !result.RunningInBackground {
 		t.Fatalf("background start = %+v", result)
 	}

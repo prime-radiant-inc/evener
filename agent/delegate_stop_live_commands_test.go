@@ -20,7 +20,7 @@ func startDelegateCommand(t *testing.T, jm *jobManager, jobID string) *runningJo
 	if err != nil {
 		t.Fatalf("begin the receipt of %s: %v", jobID, err)
 	}
-	if err := receipt.commit(func() {}); err != nil {
+	if err := receipt.Commit(func() {}); err != nil {
 		t.Fatalf("commit the receipt of %s: %v", jobID, err)
 	}
 	jm.mu.Lock()
@@ -203,7 +203,7 @@ func TestStoppingAHelperWaitsForACommandThatIsStarting(t *testing.T) {
 	if after := delegateJournalEvents(t, tree.childJM); !reflect.DeepEqual(after, before) {
 		t.Fatalf("the stop settled a command that is starting: %+v", after[len(before):])
 	}
-	receipt.abort()
+	receipt.Abort()
 }
 
 func TestStoppingAHelperKeepsTheOneWriterOfALiveJournal(t *testing.T) {

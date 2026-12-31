@@ -357,6 +357,84 @@ test("a fresh sidebar case starts with inactive delegates folded after a prior r
   expect(activitySidebarStore.getState().open).toBe(false);
 });
 
+function foldedAgentsClient(current: boolean) {
+  const client = activityClient();
+  const context = (value: string) =>
+    current && value === "remote:child"
+      ? {
+          ...activityContext(value),
+          rootRef: ref,
+          parentRef: ref,
+          ancestors: [{ ref, sessionId: "owner", title: "Root" }],
+        }
+      : activityContext(value);
+  const delegates = [
+    ...(current ? [activityDelegate({ ownerRef: ref, rootRef: ref, childRef: "remote:child" })] : []),
+    ...Array.from({ length: 6 }, (_, index) =>
+      activityDelegate({
+        ownerRef: ref,
+        rootRef: ref,
+        delegateId: `completed-${index}`,
+        childRef: `remote:completed-${index}`,
+        terminal: true,
+        status: "completed",
+        phase: "done",
+        lifecycle: "idle",
+      }),
+    ),
+  ];
+  client.on("evener/thread/activity/read", ({ ref: asked, scope }) => ({
+    ...activitySummary(asked, scope),
+    context: context(asked),
+    delegates: { known: true, active: Number(current), total: delegates.length, failed: 0, completed: 6 },
+  }));
+  client.on("evener/thread/delegates/list", ({ ref: asked, scope }) => ({
+    context: context(asked),
+    scope: scope ?? "session",
+    delegates: asked === ref ? delegates : [],
+    page: { complete: true, issues: [] },
+  }));
+  return client;
+}
+
+test.each([
+  ["arrow", false],
+  ["arrow", true],
+  ["shortcut", false],
+  ["shortcut", true],
+] as const)(
+  "keyboard entry into folded Agents focuses the visible target without opening history (%s, current %s)",
+  async (entry, current) => {
+    connectionStore.getState().connect(foldedAgentsClient(current));
+    installFocusedScope(current ? "remote:child" : ref);
+    if (entry === "arrow") {
+      activitySidebarStore.getState().openWith("agents");
+      mount();
+    } else {
+      mount();
+      fireEvent.keyDown(window, { key: "A", code: "KeyA", altKey: true, shiftKey: true });
+    }
+    const { tree, details } = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-agent-tree]");
+      const folded = found?.querySelector<HTMLDetailsElement>("details");
+      expect(folded?.querySelector(":scope > summary")).toBeTruthy();
+      if (!found || !folded) throw new Error("Missing folded Agents history");
+      return { tree: found, details: folded };
+    });
+    const target = current
+      ? tree.querySelector<HTMLElement>("button[aria-current]")
+      : details.querySelector<HTMLElement>(":scope > summary");
+    if (!target) throw new Error("Missing visible Agents target");
+    if (entry === "arrow") {
+      const tab = screen.getByRole("tab", { selected: true });
+      tab.focus();
+      fireEvent.keyDown(tab, { key: "ArrowDown" });
+    }
+    await waitFor(() => expect(document.activeElement).toBe(target));
+    expect(details.open).toBe(false);
+  },
+);
+
 test("exact child focus switches demand without sibling leakage or a navigation activity reader", async () => {
   const client = activityClient();
   client.on("evener/thread/delegates/list", ({ ref, scope }) => ({

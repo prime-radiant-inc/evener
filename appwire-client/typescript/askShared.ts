@@ -131,6 +131,26 @@ export function parseAskAnswerLine(line: string): { ordinal: number; header: str
   return { ordinal: Number(m[1]), header, rest: m[4] ?? "" };
 }
 
+// The composer quotes every answer value and note with Go's %q escaping, so a
+// literal " — note: " inside an answer is always inside a quoted run. Only an
+// occurrence outside quotes, honoring backslash escapes, is a note separator.
+function noteSeparatorAt(rest: string): number {
+  const marker = " — note: ";
+  let quoted = false;
+  for (let i = 0; i < rest.length; i += 1) {
+    const ch = rest[i];
+    if (quoted) {
+      if (ch === "\\") i += 1;
+      else if (ch === '"') quoted = false;
+    } else if (ch === '"') {
+      quoted = true;
+    } else if (rest.startsWith(marker, i)) {
+      return i;
+    }
+  }
+  return -1;
+}
+
 // parseAskAnswerLines reads a composed [answers] reply's text back into a
 // header -> resolution-text map. The optional trailing " — note: ..." is
 // stripped: a note is supplementary context for the model, not part of the
@@ -140,7 +160,7 @@ function parseAskAnswerLines(text: string): Map<string, string> {
   for (const line of text.split("\n")) {
     const answer = parseAskAnswerLine(line);
     if (!answer) continue;
-    const noteAt = answer.rest.indexOf(" — note: ");
+    const noteAt = noteSeparatorAt(answer.rest);
     map.set(answer.header, noteAt === -1 ? answer.rest : answer.rest.slice(0, noteAt));
   }
   return map;
@@ -187,7 +207,7 @@ function composedReplyCoversCall(
     if (!askedHeaders.has(answer.header)) return false;
     if (seen.has(answer.header)) return false;
     seen.add(answer.header);
-    if (answer.rest.includes(" — note: ")) return false;
+    if (noteSeparatorAt(answer.rest) !== -1) return false;
   }
   // Every question this call asked must have an answer line, or the recap
   // would restate fewer answers than the call had.

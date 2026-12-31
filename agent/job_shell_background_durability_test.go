@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -32,7 +33,7 @@ func TestRunShellImmediateBackgroundRetainsEligibility(t *testing.T) {
 	t.Parallel()
 	jm, env := newShellTestRig(t)
 	t.Cleanup(func() { _ = jm.close() })
-	result := runShell(t.Context(), jm, env, shellArgs{
+	result := runShell(t.Context(), jm, env, shelltool.Request{
 		Command: "printf 'background evidence\\n'", Background: true,
 	})
 	if result.JobID == "" || !result.RunningInBackground {
@@ -51,11 +52,11 @@ func TestRunShellForegroundRetentionIsNotBackground(t *testing.T) {
 	t.Parallel()
 	jm, env := newShellTestRig(t)
 	t.Cleanup(func() { _ = jm.close() })
-	result := runShell(t.Context(), jm, env, shellArgs{Command: "printf retained-output", BlockTimeoutMS: 5000})
-	if result.RunningInBackground || result.Status != string(jobstore.StatusCompleted) || result.settle == nil {
+	result := runShell(t.Context(), jm, env, shelltool.Request{Command: "printf retained-output", BlockTimeoutMS: 5000})
+	if result.RunningInBackground || result.Status != string(jobstore.StatusCompleted) || result.Settle == nil {
 		t.Fatalf("foreground result: %+v", result)
 	}
-	id := result.settle(true)
+	id := result.Settle(true)
 	if id == "" || backgroundFromJournal(t, jm, id) {
 		t.Fatalf("retained foreground output is missing or claimed background evidence: %q", id)
 	}
@@ -76,14 +77,14 @@ func awaitShellReady(t *testing.T, env execenv.StreamingExecutor) {
 	})
 }
 
-func receiveShellResult(t *testing.T, results <-chan shellResult) shellResult {
+func receiveShellResult(t *testing.T, results <-chan shelltool.Result) shelltool.Result {
 	t.Helper()
 	select {
 	case result := <-results:
 		return result
 	case <-time.After(30 * time.Second):
 		t.Fatal("shell did not return after staged transition")
-		return shellResult{}
+		return shelltool.Result{}
 	}
 }
 
@@ -91,9 +92,9 @@ func TestRunShellForegroundRuntimeLimitIsNotBackground(t *testing.T) {
 	t.Parallel()
 	jm, env, clk := newFakeClockShellTestRig(t)
 	t.Cleanup(func() { _ = jm.close() })
-	results := make(chan shellResult, 1)
+	results := make(chan shelltool.Result, 1)
 	go func() {
-		results <- runShell(t.Context(), jm, env, shellArgs{
+		results <- runShell(t.Context(), jm, env, shelltool.Request{
 			Command: "printf runtime-output; touch ready; sleep 30", BlockTimeoutMS: 5000, MaxRuntimeMS: 500,
 		})
 	}()
@@ -119,9 +120,9 @@ func TestRunShellForegroundCancellationIsNotBackground(t *testing.T) {
 	t.Cleanup(func() { _ = jm.close() })
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	results := make(chan shellResult, 1)
+	results := make(chan shelltool.Result, 1)
 	go func() {
-		results <- runShell(ctx, jm, env, shellArgs{Command: "printf cancelled-output; touch ready; sleep 30", BlockTimeoutMS: 5000})
+		results <- runShell(ctx, jm, env, shelltool.Request{Command: "printf cancelled-output; touch ready; sleep 30", BlockTimeoutMS: 5000})
 	}()
 	clk.BlockUntil(1)
 	awaitShellReady(t, env)
@@ -152,7 +153,7 @@ func TestRunShellBackgroundOutcomesRetainEligibility(t *testing.T) {
 			t.Parallel()
 			jm, env, clk := newFakeClockShellTestRig(t)
 			t.Cleanup(func() { _ = jm.close() })
-			args := shellArgs{Command: test.command, Background: true}
+			args := shelltool.Request{Command: test.command, Background: true}
 			if test.reason == "run_timeout" {
 				args.MaxRuntimeMS = 500
 			}
@@ -186,7 +187,7 @@ func TestRunShellBackgroundStartFailureDoesNotAcknowledge(t *testing.T) {
 	jm, env := newShellTestRig(t)
 	t.Cleanup(func() { _ = jm.close() })
 	attempts := failAppendN(jm, jobstore.EventJobStarted, 1)
-	result := runShell(t.Context(), jm, env, shellArgs{Command: "sleep 30", Background: true})
+	result := runShell(t.Context(), jm, env, shelltool.Request{Command: "sleep 30", Background: true})
 	if result.Status != string(jobstore.StatusFailed) || result.Reason != "start_failed" || result.JobID != "" || result.RunningInBackground || attempts.Load() != 1 {
 		t.Fatalf("start failure result: %+v, attempts %d", result, attempts.Load())
 	}
@@ -202,7 +203,7 @@ func TestRunShellBackgroundForwardFailureDoesNotAcknowledge(t *testing.T) {
 	t.Cleanup(func() { _ = jm.close() })
 	jm.parentJobID = "parent"
 	jm.forward = func(jobstore.Event) error { return errors.New("transport unavailable") }
-	result := runShell(t.Context(), jm, env, shellArgs{Command: "sleep 30", Background: true})
+	result := runShell(t.Context(), jm, env, shelltool.Request{Command: "sleep 30", Background: true})
 	if result.Status != string(jobstore.StatusFailed) || result.Reason != "start_failed" || result.JobID != "" || result.RunningInBackground {
 		t.Fatalf("forward failure acknowledged background handoff: %+v", result)
 	}
@@ -238,7 +239,7 @@ func TestRunShellBackgroundForwardedAndReopenedEvidence(t *testing.T) {
 	t.Cleanup(func() { _ = parent.Close() })
 	jm.parentDelegateID = "parent-delegate"
 	jm.forward = parent.Append
-	result := runShell(t.Context(), jm, env, shellArgs{Command: "printf forwarded-output", Background: true})
+	result := runShell(t.Context(), jm, env, shelltool.Request{Command: "printf forwarded-output", Background: true})
 	if result.JobID == "" || !result.RunningInBackground {
 		t.Fatalf("forwarded launch: %+v", result)
 	}
@@ -290,7 +291,7 @@ func TestRunShellBackgroundTerminalRetryPreservesEligibility(t *testing.T) {
 	jm, env, clk := newFakeClockShellTestRig(t)
 	t.Cleanup(func() { _ = jm.close() })
 	attempts := failAppendN(jm, jobstore.EventJobFinished, 1)
-	result := runShell(t.Context(), jm, env, shellArgs{Command: "printf retry-output", Background: true})
+	result := runShell(t.Context(), jm, env, shelltool.Request{Command: "printf retry-output", Background: true})
 	if result.JobID == "" || !result.RunningInBackground {
 		t.Fatalf("background retry launch: %+v", result)
 	}
@@ -331,7 +332,7 @@ func TestShellDetachedLeavesNoDurableBackgroundJob(t *testing.T) {
 	if result.IsError {
 		t.Fatalf("detached shell: %s", result.Output)
 	}
-	var detached detachedShellToolResult
+	var detached shelltool.DetachedState
 	if err := json.Unmarshal(toolResultJSON(result), &detached); err != nil {
 		t.Fatal(err)
 	}

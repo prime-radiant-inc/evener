@@ -19,7 +19,9 @@ import (
 
 	"primeradiant.com/evener/agent/internal/model/replay"
 
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -355,5 +357,78 @@ func TestProjectToolResultMediaForCopiesWhenPayloadDrops(t *testing.T) {
 	dropped := history[1].Content[0].ToolResult
 	if dropped == nil || len(dropped.ImageData) == 0 || dropped.ImageMediaType != "image/png" {
 		t.Fatalf("projection mutated the untrimmed source's media: %+v", dropped)
+	}
+}
+
+func TestSession_PersistsImageToolResultFromExecResult(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai"})
+	sess, err := NewSession(c, NewOpenAIProfile("test-model"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		AgentName: "explorer", // skip vision side-channel; this test only covers tool-result persistence.
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer sess.Close()
+	drainSessionEvents(sess)
+
+	const toolName = "image_fixture"
+	imageBytes := agenttest.PNG(t)
+	if err := sess.reg.Register(tool.RegisteredTool{
+		Definition: llm.ToolDefinition{
+			Name:        toolName,
+			Description: "returns deterministic image bytes",
+			Parameters:  map[string]any{"type": "object"},
+		},
+		Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+			return tool.ImageResult{Text: "read image", Data: imageBytes, MediaType: "image/png"}, nil
+		},
+	}); err != nil {
+		t.Fatalf("Register image fixture tool: %v", err)
+	}
+
+	call := llm.ToolCallData{
+		ID:        "call_img",
+		Name:      toolName,
+		Arguments: json.RawMessage(`{}`),
+		Type:      "function",
+	}
+	res := sess.execTool(context.Background(), call, "")
+	if len(res.ImageData) == 0 || res.ImageMediaType != "image/png" {
+		t.Fatalf("execTool image data/media=%q/%q, want image/png with bytes", res.ImageMediaType, res.ImageData)
+	}
+	if err := sess.persistToolResults(context.Background(), []llm.ToolCallData{call}, []tool.ExecResult{res}); err != nil {
+		t.Fatalf("persistToolResults: %v", err)
+	}
+
+	sess.mu.Lock()
+	history := append([]schema.Turn(nil), sess.history...)
+	sess.mu.Unlock()
+	got, ok := findToolResultInHistory(history, "call_img")
+	if !ok {
+		t.Fatalf("persisted history missing tool result for call_img: %s", turnKinds(history))
+	}
+	if got.ImageMediaType != "image/png" || len(got.ImageData) == 0 {
+		t.Fatalf("persisted image data/media=%q/%q, want image/png with bytes", got.ImageMediaType, got.ImageData)
+	}
+}
+
+func TestExpandHistoryEmitsEnvironmentTurnAsUserMessage(t *testing.T) {
+	t.Parallel()
+	turns := []schema.Turn{
+		schema.NewTurn(schema.TurnEnvironment, llm.User("<environment_context>\ncwd: \"/w\"\n</environment_context>")),
+		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
+	}
+	got := replay.Expand(turns, replay.Scope{})
+	if len(got) != 2 {
+		t.Fatalf("expanded %d messages, want 2: %+v", len(got), got)
+	}
+	if got[0].Role != llm.RoleUser || got[0].Text() == "" {
+		t.Fatalf("environment message: %+v", got[0])
+	}
+	if got[1].Text() != "hello" {
+		t.Fatalf("user input must follow environment context: %+v", got[1])
 	}
 }

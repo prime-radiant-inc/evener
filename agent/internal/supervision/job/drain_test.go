@@ -65,6 +65,17 @@ func TestOutstandingJobCountCoversPendingNotifyWindow(t *testing.T) {
 	if !slices.Equal(ids, []string{"window"}) || len(background) != 0 || !maps.Equal(attention, map[string]string{"window": "gen-window"}) {
 		t.Fatalf("after removal: outstanding = %v, background = %v, attention = %v", ids, background, attention)
 	}
+	var parent *StableParent
+	if rec, err := parent.ArmCompletion(store, "delegate", "window"); err != nil || rec != nil {
+		t.Fatalf("unbound completion = (%v, %v)", rec, err)
+	}
+	if got := parent.Uncovered("delegate", ids, attention); !slices.Equal(got, []string{"window"}) {
+		t.Fatalf("outstanding without a parent = %v", got)
+	}
+	parent = &StableParent{}
+	if rec, err := parent.ArmCompletion(store, "other", "window"); err == nil || rec != nil {
+		t.Fatalf("foreign parent completion = (%v, %v)", rec, err)
+	}
 
 	for _, tt := range []struct {
 		name, parent, generation string

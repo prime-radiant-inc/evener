@@ -10,6 +10,30 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
+func TestCovRearmTerminalNotificationDecision(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		owner, gen         string
+		status             jobstore.Status
+		state              jobstore.NotifyState
+		rearm, appendEvent bool
+	}{
+		{owner, "gen", jobstore.StatusRunning, jobstore.NotifyNotArmed, false, false},
+		{owner, "", jobstore.StatusCompleted, jobstore.NotifyNotArmed, false, false},
+		{owner, "gen", jobstore.StatusCompleted, jobstore.NotifyNotArmed, true, true},
+		{owner, "gen", jobstore.StatusCompleted, jobstore.NotifyPending, true, false},
+		{owner, "gen", jobstore.StatusCompleted, jobstore.NotifyDelivered, false, false},
+		{"other", "gen", jobstore.StatusCompleted, jobstore.NotifyNotArmed, false, false},
+		{"", "gen", jobstore.StatusCompleted, jobstore.NotifyNotArmed, true, true},
+	} {
+		rec := &jobstore.JobRecord{OwnerSessionID: tc.owner, TerminalGen: tc.gen, Status: tc.status, NotifyState: tc.state}
+		rearm, appendEvent := RearmTerminalNotification(rec, owner)
+		if rearm != tc.rearm || appendEvent != tc.appendEvent {
+			t.Errorf("rearm(%+v) = (%t, %t)", tc, rearm, appendEvent)
+		}
+	}
+}
+
 func TestCovShouldRecoverForwardedTerminalRecord(t *testing.T) {
 	t.Parallel()
 	child := ChildJournal{OwnerSessionID: owner, ParentJobID: "parent"}

@@ -220,7 +220,7 @@ function ForegroundShellBody({
   // shape for exactly that gap - display-only, like the truncated-tail notice
   // below, so Copy output keeps the raw evidence. Two guards keep the
   // synthesis honest: the -1 sentinel of a signalled job (job-control.md:1012
-  // - "not a shell code"; formatShellResult omits it from the footer for the
+  // - "not a shell code"; shelltool.State.Format omits it from the footer for the
   // same reason) never fabricates an exit line, and an output trailer only
   // suppresses the synthesis when its code AGREES with the typed value, so a
   // trailer that disagrees leaves the authoritative typed footer standing

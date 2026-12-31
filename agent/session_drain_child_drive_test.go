@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -81,8 +80,7 @@ func TestDrainJobManagerWatchSendsRetokensOnlyTheOwnersCallerSends(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s := newSession(t)
-			jm := s.jobManager
+			jm := newSession(t).jobManager
 			var tokens []delivery.JobNotification
 			jm.enqueue = func(n delivery.JobNotification) { tokens = append(tokens, n) }
 			appendForwardedChildCallerWatchSend(t, jm, jm.sessionID, "job_caller_watch")
@@ -90,7 +88,7 @@ func TestDrainJobManagerWatchSendsRetokensOnlyTheOwnersCallerSends(t *testing.T)
 				t.Fatal(err)
 			}
 
-			if _, err := s.drainJobManagerWatchSends(context.Background(), jm, tc.childSessionID); err != nil {
+			if _, err := jm.drainWatchSends(tc.childSessionID); err != nil {
 				t.Fatalf("drain: %v", err)
 			}
 			if len(tokens) != tc.wantTokens {

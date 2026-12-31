@@ -4122,7 +4122,7 @@ func TestAskUser_LiveStateAfterObserverYieldMatchesRestore(t *testing.T) {
 	sess.delegateController = fixture.controller
 	sess.delegateRootSessionID = fixture.root.ID()
 	sess.owningDelegateID = "dlg_source"
-	sess.jobManager.delegateController = fixture.controller
+	sess.jobManager.watchTree = fixture.controller
 	fixture.controller.mu.Lock()
 	fixture.controller.live["dlg_source"].bindFixtureRuntime(sess)
 	fixture.controller.mu.Unlock()

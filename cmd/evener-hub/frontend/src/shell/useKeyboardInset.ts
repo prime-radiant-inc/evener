@@ -61,12 +61,19 @@ export function useKeyboardInset(shellRef?: RefObject<HTMLElement | null>): void
     // Guard covers both null (stubbed) and undefined (jsdom, old browsers).
     if (!vv) return undefined;
     const root = document.documentElement;
+    const shell = shellRef?.current;
     let lastValue: string | null = null;
     const apply = (): void => {
       // Scroll events fire per-frame with an almost-always-unchanged value;
       // skip the layout read while pinch-zoomed and only write on
       // a real change so redundant events earn no style recalc.
-      const inset = isPinchZoomed(vv) ? 0 : keyboardInset(vv, layoutViewportHeight(root, shellRef?.current));
+      const zoomed = isPinchZoomed(vv);
+      const inset = zoomed ? 0 : keyboardInset(vv, layoutViewportHeight(root, shell));
+      // Safari can pan the whole document to reveal the composer even when
+      // the resized shell already fits. Only inner panes scroll on mobile.
+      if (shell && !zoomed && vv.height > 0 && vv.offsetTop > 0 && inset === 0 && root.scrollTop > 0) {
+        root.scrollTop = 0;
+      }
       const next = `${inset}px`;
       if (next === lastValue) return;
       lastValue = next;
@@ -78,7 +85,12 @@ export function useKeyboardInset(shellRef?: RefObject<HTMLElement | null>): void
     // A layout-viewport resize under interactive-widget=resizes-content can
     // commit after visualViewport.resize without firing a second vv resize.
     window.addEventListener("resize", apply);
+    // WebKit can commit the fixed shell even later, without a window resize.
+    // Observe its border box so writing padding doesn't trigger another pass.
+    const observer = shell && typeof ResizeObserver !== "undefined" ? new ResizeObserver(apply) : null;
+    if (shell) observer?.observe(shell, { box: "border-box" });
     return () => {
+      observer?.disconnect();
       vv.removeEventListener("resize", apply);
       vv.removeEventListener("scroll", apply);
       window.removeEventListener("resize", apply);

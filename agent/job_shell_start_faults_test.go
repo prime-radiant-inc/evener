@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 )
 
 // A background shell whose start cannot be forwarded to its parent is recorded
@@ -15,7 +16,7 @@ func TestJobCommitDelayedShellForwardFaultRecordsFailedStart(t *testing.T) {
 	jm.parentJobID = "parent"
 	want := errors.New("forward fault")
 	jm.forward = func(jobstore.Event) error { return want }
-	run, err := jm.newDelayedShell(shellArgs{Command: "true", Background: true})
+	run, err := jm.newDelayedShell(shelltool.Request{Command: "true", Background: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +57,7 @@ func TestJobCommitDelayedShellDoubleStartFaultLeavesJobForDurableRetry(t *testin
 		}
 		return realAppend(e)
 	}
-	run, err := jm.newDelayedShell(shellArgs{Command: "true", Background: true})
+	run, err := jm.newDelayedShell(shelltool.Request{Command: "true", Background: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +118,7 @@ func TestJobCommitDelayedShellStartSaveFaultReportsFailureAndStartsNothing(t *te
 		}
 		return nil
 	}
-	run, err := jm.newDelayedShell(shellArgs{Command: "true", Background: true})
+	run, err := jm.newDelayedShell(shelltool.Request{Command: "true", Background: true})
 	if err != nil {
 		t.Fatal(err)
 	}

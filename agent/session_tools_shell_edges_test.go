@@ -36,34 +36,8 @@ func TestSessionRaisesAShellOutputLimitBelowTheJSONMinimum(t *testing.T) {
 	cfg := minimalTestSessionConfig(t)
 	cfg.ToolOutputLimits = map[string]schema.ToolOutputLimit{"shell": {MaxChars: 1}}
 	s := newSession(t, withConfig(cfg))
-	if got := s.reg.Get("shell").Limit.MaxChars; got != shellToolResultMinJSONChars {
-		t.Fatalf("shell limit = %d, want %d", got, shellToolResultMinJSONChars)
-	}
-}
-
-func TestOutputWindowStatusReportsEvictionOverTruncation(t *testing.T) {
-	for _, tc := range []struct {
-		dropped   int64
-		truncated bool
-		want      string
-	}{
-		{dropped: 1, truncated: true, want: "evicted"},
-		{dropped: 1, truncated: false, want: "evicted"},
-		{dropped: 0, truncated: true, want: "windowed"},
-		{dropped: 0, truncated: false, want: "all_retained"},
-	} {
-		if got := outputWindowStatus(10, tc.dropped, tc.truncated); got != tc.want {
-			t.Errorf("outputWindowStatus(dropped=%d, truncated=%v) = %q, want %q", tc.dropped, tc.truncated, got, tc.want)
-		}
-	}
-}
-
-func TestShellStringPtrOrNilDropsEmptyStrings(t *testing.T) {
-	if shellStringPtrOrNil("") != nil {
-		t.Fatal("empty string was retained")
-	}
-	if got := shellStringPtrOrNil("x"); got == nil || *got != "x" {
-		t.Fatalf("non-empty string = %v", got)
+	if got := s.reg.Get("shell").Limit.MaxChars; got != 800 {
+		t.Fatalf("shell limit = %d, want %d", got, 800)
 	}
 }
 

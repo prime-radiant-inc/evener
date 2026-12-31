@@ -261,6 +261,51 @@ func TestHeldDeliveryStaysWithAStopThatCoversItsOwner(t *testing.T) {
 	}
 }
 
+// A delivery whose flush fails is requeued on the session that will deliver
+// it. When that session is the plan's own receiver and still mid-turn, the
+// requeue must hold the claim exactly as acceptDelegateDeliveryPlan's deferred
+// branch does: the owner's next inline wait to the same child carries only a
+// held head, and without the hold the reply strands the wait until its ceiling
+// (#3906).
+func TestDelegateRequeueWhileReceiverProcessingHoldsTheHead(t *testing.T) {
+	c, _ := newDelegateControllerTestHarness(t, 3, 1)
+	seedDelegateControllerIdle(t, c, "dlg_target", "")
+	// A processing receiver with no transcript writer: the first delivery
+	// fails its durable append, so the flush requeues it while the receiver is
+	// still mid-turn.
+	root := &Session{id: "root-session", stateDir: c.stateDir, delegateController: c, state: SessionProcessing}
+	c.rootRuntime = root
+
+	firstLease, _ := startDelegateDeliveryGeneration(t, c, "dlg_target", false)
+	first := finishDelegateDeliveryGeneration(t, c, firstLease, "first").deliveries
+	if len(first) != 1 {
+		t.Fatalf("first generation's plans = %#v, want one report", first)
+	}
+	root.enqueueDelegateDelivery(first[0])
+	if err := root.flushPendingDelegateDeliveries(); err == nil {
+		t.Fatal("the flush delivered a report with no transcript writer")
+	}
+	if !root.hasPendingDelegateDeliveries() {
+		t.Fatal("the failed delivery was not requeued on its mid-turn receiver")
+	}
+
+	// The owner now sends to the same child with an inline wait in that turn:
+	// the reply must carry the requeued report instead of leaving the wait to
+	// run to its ceiling.
+	secondLease, waiter := startDelegateDeliveryGeneration(t, c, "dlg_target", true)
+	plans := finishDelegateDeliveryGeneration(t, c, secondLease, "second")
+	if len(plans.deliveries) != 1 || len(plans.deliveries[0].carried) != 1 {
+		t.Fatalf("second generation's plans = %#v, want one carrying the requeued head", plans.deliveries)
+	}
+	if _, err := deliverDelegatePacket(plans.deliveries[0], nil); err != nil {
+		t.Fatalf("deliver the reply: %v", err)
+	}
+	resolution := waitedResolution(t, waiter)
+	if resolution.fallback || resolution.commit == nil || len(resolution.earlier) != 1 {
+		t.Fatalf("resolution = %#v, want the requeued report carried ahead of the reply", resolution)
+	}
+}
+
 // twoHeldDeliveriesFixture finishes a delegate's first generation and has its
 // receiver hold that result, then finishes a second generation, which queues
 // unplanned behind the held head, then a third with an inline waiter: the

@@ -19,6 +19,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -1095,7 +1096,7 @@ func TestJobActivityTree_LiveContinuationRejectedAfterRevisionChanges(t *testing
 		Version:   activityContinuationVersion,
 		RootID:    s.ID(),
 		SessionID: s.ID(),
-		Revision:  activityCurrentRootRevision(s.jobActivityClock),
+		Revision:  s.jobActivityClock.Revision(),
 	}
 	token := encodeActivityContinuation(cont)
 	if token == "" {
@@ -1105,7 +1106,7 @@ func TestJobActivityTree_LiveContinuationRejectedAfterRevisionChanges(t *testing
 	// A real mutation on the live tree (the shape a job-started/finished
 	// event actually produces) bumps the clock's revision, making the
 	// continuation minted above stale.
-	s.jobActivityClock.nextRevision()
+	s.jobActivityClock.NextRevision()
 
 	if _, err := s.JobActivityTree(t.Context(), appwire.JobsListParams{Continuation: token}); err == nil {
 		t.Fatal("expected the stale live continuation to be rejected")
@@ -1119,7 +1120,7 @@ func TestJobActivityTree_LiveContinuationRejectedAfterRevisionChanges(t *testing
 		Version:   activityContinuationVersion,
 		RootID:    s.ID(),
 		SessionID: s.ID(),
-		Revision:  activityCurrentRootRevision(s.jobActivityClock),
+		Revision:  s.jobActivityClock.Revision(),
 	}
 	if _, err := s.JobActivityTree(t.Context(), appwire.JobsListParams{Continuation: encodeActivityContinuation(fresh)}); err != nil {
 		t.Fatalf("continuation minted against the current revision was rejected: %v", err)
@@ -1221,7 +1222,7 @@ func TestJobActivityTree_LiveRootChildContinuationSurvivesHistoricalEpochs(t *te
 		Path:           []string{delegateID},
 		JobsEpoch:      childBase.snapshot.JobsEpoch,
 		DelegatesEpoch: childBase.snapshot.DelegatesEpoch,
-		Revision:       activityCurrentRootRevision(s.jobActivityClock),
+		Revision:       s.jobActivityClock.Revision(),
 	})
 	if _, err := s.JobActivityTree(t.Context(), appwire.JobsListParams{Continuation: token}); err != nil {
 		t.Fatalf("live root's own continuation into its untouched closed child was rejected: %v", err)
@@ -1279,7 +1280,7 @@ func TestJobActivityTree_LiveRootChildContinuationRejectedAfterTheChildIsRewritt
 		Path:           []string{delegateID},
 		JobsEpoch:      childBase.snapshot.JobsEpoch,
 		DelegatesEpoch: childBase.snapshot.DelegatesEpoch,
-		Revision:       activityCurrentRootRevision(s.jobActivityClock),
+		Revision:       s.jobActivityClock.Revision(),
 	})
 
 	// The child's journal is replaced — the case a ResumeIndex is unsafe to
@@ -1347,7 +1348,7 @@ func TestJobActivityTree_LiveContinuationRejectedAfterADelegateAppears(t *testin
 		RootID:      s.ID(),
 		SessionID:   s.ID(),
 		ResumeIndex: 1,
-		Revision:    activityCurrentRootRevision(s.jobActivityClock),
+		Revision:    s.jobActivityClock.Revision(),
 	})
 
 	// A delegate created now sorts ahead of dlg_b and shifts it by one.
@@ -1382,12 +1383,12 @@ func TestJobTreeShapeChange_SurvivesARestart(t *testing.T) {
 		withConfig(SessionConfig{StateDir: stateDir}),
 	)
 	s.maybeAutoSave()
-	before := activityCurrentRootRevision(s.jobActivityClock)
+	before := s.jobActivityClock.Revision()
 
 	// What appending a delegate_created event does, and what the commit that
 	// appended it does once it is off the delegate tree's lock.
 	s.noteJobTreeShapeChange()
-	moved := activityCurrentRootRevision(s.jobActivityClock)
+	moved := s.jobActivityClock.Revision()
 	if moved <= before {
 		t.Fatalf("revision = %d, want it past %d", moved, before)
 	}
@@ -1403,10 +1404,10 @@ func TestJobTreeShapeChange_SurvivesARestart(t *testing.T) {
 
 	// A restore reads that number back, so the continuation minted before the
 	// delegate appeared stays refused.
-	restored := newJobActivityClock(s.ID())
-	restored.ensureAtLeast(meta.JobTreeRevision)
-	if activityCurrentRootRevision(restored) < moved {
-		t.Fatalf("restored revision = %d, want at least %d", activityCurrentRootRevision(restored), moved)
+	restored := supervision.NewJobActivityClock(s.ID())
+	restored.EnsureAtLeast(meta.JobTreeRevision)
+	if restored.Revision() < moved {
+		t.Fatalf("restored revision = %d, want at least %d", restored.Revision(), moved)
 	}
 }
 

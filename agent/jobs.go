@@ -89,7 +89,7 @@ type jobManager struct {
 	// retries. Its state is private to it; every transition runs under jm.mu,
 	// and the receipt, wake and count effects it hands back run outside that
 	// lock.
-	watchSends watch.Ledger[*watchConfig, *delegateWatchReceipt]
+	watchSends watch.Ledger[*watchConfig, watch.Receipt]
 	// watchesLostAtRestore holds the durable records of the watches this restore
 	// ended (clearUnrestoredActiveWatches), owed a callback-cancellation or send
 	// end notice by noticeUnrestoredWatchEnds. Written once at construction, read
@@ -212,10 +212,10 @@ type jobManager struct {
 	// closeGrace bounds how long closeRuntimeState waits for each still-running
 	// job to finalize before abandoning it. Seeded from defaultCloseGrace at
 	// construction so tests can shrink the graceful-shutdown window.
-	closeGrace         time.Duration
-	delegateController *delegateTreeController // watch supervision
-	beginShell         shellAdmission
-	stableParent       *stableJobBinding
+	closeGrace   time.Duration
+	watchTree    watch.Tree
+	beginShell   job.ShellAdmission
+	stableParent *job.StableParent
 }
 
 // defaultCloseGrace is the graceful-shutdown window closeRuntimeState gives a
@@ -293,18 +293,18 @@ func SetLaneClosePassBudget(d time.Duration) (restore func()) {
 	})
 }
 
-func (jm *jobManager) bindDelegateParent(controller *delegateTreeController, delegateID string, begin shellAdmission, forward func(jobstore.Event) error, parent *stableJobBinding) {
+func (jm *jobManager) bindDelegateParent(tree watch.Tree, delegateID string, begin job.ShellAdmission, forward func(jobstore.Event) error, parent *job.StableParent) {
 	jm.mu.Lock()
 	jm.parentJobID = ""
 	jm.parentDelegateID = delegateID
 	jm.forward = forward
-	jm.delegateController = controller
+	jm.watchTree = tree
 	jm.beginShell = begin
 	jm.stableParent = parent
 	jm.mu.Unlock()
 }
 
-func (jm *jobManager) currentJobParent() (jobID, delegateID string, begin shellAdmission) {
+func (jm *jobManager) currentJobParent() (jobID, delegateID string, begin job.ShellAdmission) {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	return jm.parentJobID, jm.parentDelegateID, jm.beginShell
@@ -447,7 +447,7 @@ type runningJob struct {
 	completion atomic.Uint32
 	// delegateShell is the exact process receipt for a shell owned by a stable
 	// delegate generation. It remains nil for root-owned shells.
-	delegateShell shellReceipt
+	delegateShell *job.ShellReceipt
 	// reminders is guarded by jm.mu along with rec.LastActivity.
 	reminders job.Reminders
 }
@@ -574,7 +574,7 @@ type jobRuntimeHandle struct {
 	done      chan struct{}
 	closeDone func()
 	output    *jobstore.OutputStore
-	shell     shellReceipt
+	shell     *job.ShellReceipt
 }
 
 // jobsDir is the session work dir the job stores, delegate journal, and
@@ -896,7 +896,7 @@ func (jm *jobManager) abandonRunningJobs() {
 			_ = run.output.Close()
 		}
 		if run.shell != nil {
-			run.shell.finish()
+			run.shell.Finish()
 		}
 		if run.closeDone != nil {
 			run.closeDone()
@@ -1484,7 +1484,7 @@ func (jm *jobManager) leaveRunningLocked(run *runningJob) func() {
 	jm.finishing = slices.DeleteFunc(jm.finishing, func(done chan struct{}) bool { return channelClosed(done) })
 	jm.finishing = append(jm.finishing, run.done)
 	if jm.stableParent != nil {
-		return jm.stableParent.finished
+		return jm.stableParent.Finished
 	}
 	return nil
 }
@@ -1544,7 +1544,7 @@ func (jm *jobManager) finalizeKeptSync(run *runningJob, status jobstore.Status, 
 	}
 	_ = run.output.Close()
 	if run.delegateShell != nil {
-		run.delegateShell.finish()
+		run.delegateShell.Finish()
 	}
 	run.closeDoneDurable()
 	return nil
@@ -1833,14 +1833,10 @@ func (jm *jobManager) armFinalizedJob(run *runningJob, terminal *terminalJob) er
 	}
 	flushNotices()
 	if run.delegateShell != nil {
-		run.delegateShell.finish()
+		run.delegateShell.Finish()
 	}
 	run.closeDoneDurable()
 	return nil
-}
-
-func stableShellAttentionID(jobID, terminalGeneration string) string {
-	return "shell:" + jobID + ":" + terminalGeneration
 }
 
 // persistStableShellAttention reports whether the sampled parent owns the
@@ -1850,24 +1846,12 @@ func (jm *jobManager) persistStableShellAttention(jobID string) (bool, error) {
 	parent := jm.stableParent
 	parentDelegateID := jm.parentDelegateID
 	jm.mu.Unlock()
-	if parent == nil || parentDelegateID == "" {
-		return false, nil
-	}
-	record, err := jm.store.LoadJob(jobID)
+	record, err := parent.ArmCompletion(jm.store, parentDelegateID, jobID)
 	if err != nil {
 		return true, err
 	}
-	if record == nil || record.Type != jobstore.JobShell || record.ParentDelegateID != parentDelegateID || record.TerminalGen == "" || !record.Status.IsTerminal() {
-		return true, errors.New("stable shell attention source is incomplete")
-	}
-	attentionID := stableShellAttentionID(record.JobID, record.TerminalGen)
-	// Arm before acknowledging delivery: a failed arm must leave the record
-	// NotifyPending so retry and recovery know the wake did not publish. Once
-	// the arm returns, the receiver can wake and ask whether this job is still
-	// drainable work; outstandingDrainJobIDsByBackground reads the committed
-	// attention row rather than waiting for the acknowledgement below.
-	if err := parent.armShellAttention(attentionID, delivery.FromRecord(record)); err != nil {
-		return true, err
+	if record == nil {
+		return false, nil
 	}
 	if hook := jm.testOnlyAfterStableAttentionArm; hook != nil {
 		hook(record.JobID)
@@ -1883,7 +1867,7 @@ func (jm *jobManager) persistStableShellAttention(jobID string) (bool, error) {
 			return true, err
 		}
 		if err := jm.forwardSnapshot(delivered); err != nil {
-			parent.warnForwardFailure(err)
+			parent.WarnForwardFailure(err)
 		}
 	}
 	return true, nil
@@ -1913,24 +1897,6 @@ func (jm *jobManager) forwardDisabled(run *runningJob) bool {
 	return run != nil && run.forwardDisabled
 }
 
-// rearmTerminalNotificationDecision is the pure per-record decision lifted out
-// of armPendingTerminalNotifications: on restore a session re-arms only its own
-// terminal records that still carry a terminal generation and have not yet
-// delivered (spec §3 settle). rearm reports whether the record is re-armed and
-// enqueued; appendEvent reports whether a fresh pending event must first be
-// persisted (only for a not-yet-armed record). appendEvent implies rearm.
-func rearmTerminalNotificationDecision(rec *jobstore.JobRecord, sessionID string) (rearm, appendEvent bool) {
-	if rec.OwnerSessionID != "" && rec.OwnerSessionID != sessionID {
-		return false, false
-	}
-	terminalPending := rec.Status.IsTerminal() && rec.TerminalGen != "" &&
-		(rec.NotifyState == jobstore.NotifyNotArmed || rec.NotifyState == jobstore.NotifyPending)
-	if !terminalPending {
-		return false, false
-	}
-	return true, rec.NotifyState == jobstore.NotifyNotArmed
-}
-
 func (jm *jobManager) armPendingTerminalNotifications() error {
 	recs, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
 		// Restore re-arm filters to OWNED records (spec §3 settle). A forwarded
@@ -1939,7 +1905,7 @@ func (jm *jobManager) armPendingTerminalNotifications() error {
 		// the parent's rail would wake-storm the parent about jobs it does not own
 		// at every restart. The child's own ledger re-arms in the child's own
 		// restore and renders in the child's own turn; the parent drives it.
-		rearm, _ := rearmTerminalNotificationDecision(rec, jm.sessionID)
+		rearm, _ := job.RearmTerminalNotification(rec, jm.sessionID)
 		return rearm
 	})
 	if err != nil {
@@ -1953,7 +1919,7 @@ func (jm *jobManager) armPendingTerminalNotifications() error {
 			TerminalGen: rec.TerminalGen,
 			Provenance:  provenance.Clone(rec.Provenance),
 		}
-		if _, appendEvent := rearmTerminalNotificationDecision(rec, jm.sessionID); appendEvent {
+		if _, appendEvent := job.RearmTerminalNotification(rec, jm.sessionID); appendEvent {
 			if err := jm.appendEvent(pending); err != nil {
 				return err
 			}

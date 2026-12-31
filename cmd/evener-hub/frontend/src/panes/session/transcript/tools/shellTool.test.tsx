@@ -73,7 +73,7 @@ function expectSummaryEndsWithCommand(summary: string, command: string) {
 
 test("summary: leads with the command, no result suffix on a clean run", () => {
   const d = toolRendererFor("shell");
-  // agent/session_tools_shell.go formatShellResult's own footer shape.
+  // agent/internal/shelltool/format.go shelltool.State.Format's own footer shape.
   const out = "ok  \tagent/... 0.4s\n[exit 0]";
   expectSummaryEndsWithCommand(d.summary(withCommand("go test ./...", { output: out })), "go test ./...");
   // A typed clean exit adds no suffix either.
@@ -159,7 +159,7 @@ test("body's synthesized exit footer is display-only - Copy output keeps the raw
 });
 
 // job-control.md:1012 - a signalled job (cancelled/stopped/run_timeout) carries
-// exit_code -1 as a SENTINEL, "not a shell code", and formatShellResult
+// exit_code -1 as a SENTINEL, "not a shell code", and shelltool.State.Format
 // deliberately omits it from the footer for exactly that reason. The synthesis
 // must respect the same line: a runtime-limited stop is told by its own footer
 // words, never fabricated as an ordinary exit.
