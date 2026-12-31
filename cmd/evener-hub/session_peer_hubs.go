@@ -242,7 +242,7 @@ func (o *sessionOperations) registerPeerHubs() {
 		if hostRoutingOrigin(ctx) != hostRoutingOriginBridge || o.hubID == "" {
 			return out, appwire.InvalidRequest("authenticated hub bridge required for peer identity")
 		}
-		if err := appserver.IdentifySessionToolsPeer(ctx, params.HubID); err != nil {
+		if err := appserver.IdentifySessionToolsPeer(ctx, params.HubID, params.HubName); err != nil {
 			return out, err
 		}
 		serverChallenge := appserver.SessionToolsPeerChallenge(ctx)

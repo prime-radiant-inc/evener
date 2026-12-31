@@ -17,10 +17,12 @@ import (
 const sessionToolsAuthorityConflict = "runtime binding and identified peer cannot share a connection"
 
 // IdentifySessionToolsPeer records an honest cooperating peer's persisted ID
-// only on this initialized authenticated connection. The caller must first
-// verify bridge origin and negotiated support. A token alone authenticates
-// access, not the particular hub named by this nonsecret ID.
-func IdentifySessionToolsPeer(ctx context.Context, id string) error {
+// and display name only on this initialized authenticated connection. A name
+// the peer sends is recorded; an identify that omits it keeps the name already
+// recorded on this connection. The caller must first verify bridge origin and
+// negotiated support. A token alone authenticates access, not the particular
+// hub named by this nonsecret ID.
+func IdentifySessionToolsPeer(ctx context.Context, id, name string) error {
 	c, ok := ctx.Value(connectionContextKey{}).(*Connection)
 	if !ok || !c.isInitialized() {
 		return appwire.InvalidRequest("initialized peer connection is required")
@@ -29,6 +31,7 @@ func IdentifySessionToolsPeer(ctx context.Context, id string) error {
 		return appwire.InvalidParams("hub identity is required")
 	}
 	if SessionToolsPeerID(ctx) == id {
+		c.setPeerHubName(name)
 		return nil
 	}
 	c.sessionMu.Lock()
@@ -45,6 +48,7 @@ func IdentifySessionToolsPeer(ctx context.Context, id string) error {
 		return appwire.Conflict("connection already identified as another hub")
 	}
 	c.peerHubID = id
+	c.peerHubName = name
 	if c.sessionLifetime != nil {
 		ctx = context.WithValue(c.sessionLifetime, connectionContextKey{}, c)
 	}
@@ -79,6 +83,29 @@ func SessionToolsPeerID(ctx context.Context) string {
 	c.peerMu.Lock()
 	defer c.peerMu.Unlock()
 	return c.peerHubID
+}
+
+// SessionToolsPeerName reads the display name the identified hub sent on the
+// current connection, or empty when it sent none.
+func SessionToolsPeerName(ctx context.Context) string {
+	c, ok := ctx.Value(connectionContextKey{}).(*Connection)
+	if !ok {
+		return ""
+	}
+	c.peerMu.Lock()
+	defer c.peerMu.Unlock()
+	return c.peerHubName
+}
+
+// setPeerHubName records the display name an identified peer sent. An identify
+// that omits the name leaves the recorded one.
+func (c *Connection) setPeerHubName(name string) {
+	if name == "" {
+		return
+	}
+	c.peerMu.Lock()
+	defer c.peerMu.Unlock()
+	c.peerHubName = name
 }
 
 // SessionToolsPeerChallenge returns a connection-scoped random challenge for

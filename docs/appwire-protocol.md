@@ -5519,6 +5519,7 @@ Underlying Go kind: `string` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `hubId` | string |  |  |
+| `hubName` | string | yes |  |
 | `peerKey` | string | yes |  |
 | `challenge` | string | yes |  |
 | `proof` | string | yes |  |

@@ -54,7 +54,7 @@ func TestSessionToolsConcurrentBindsStayExclusive(t *testing.T) {
 
 	// The pending bind already owns the single slot, before it is routable.
 	localCtx := context.WithValue(context.Background(), connectionContextKey{}, conn)
-	err := IdentifySessionToolsPeer(localCtx, "hub-a")
+	err := IdentifySessionToolsPeer(localCtx, "hub-a", "")
 	var wire appwire.WireError
 	if !errors.As(err, &wire) || wire.Code != appwire.CodeConflict {
 		t.Fatalf("identify during local binding installation = %v, want conflict", err)

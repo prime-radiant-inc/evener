@@ -5703,17 +5703,20 @@ public struct SessionToolsInput: Codable, Hashable, Sendable {
 
 public struct SessionToolsPeerParams: Codable, Hashable, Sendable {
     public var hubId: String
+    public var hubName: String
     public var peerKey: String
     public var challenge: String
     public var proof: String
 
     public init(
         hubId: String = "",
+        hubName: String = "",
         peerKey: String = "",
         challenge: String = "",
         proof: String = ""
     ) {
         self.hubId = hubId
+        self.hubName = hubName
         self.peerKey = peerKey
         self.challenge = challenge
         self.proof = proof
@@ -5721,6 +5724,7 @@ public struct SessionToolsPeerParams: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case hubId
+        case hubName
         case peerKey
         case challenge
         case proof
@@ -5733,6 +5737,7 @@ public struct SessionToolsPeerParams: Codable, Hashable, Sendable {
         }
         let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
         self.hubId = try container.decodeIfPresent(String.self, forKey: .hubId) ?? ""
+        self.hubName = try container.decodeIfPresent(String.self, forKey: .hubName) ?? ""
         self.peerKey = try container.decodeIfPresent(String.self, forKey: .peerKey) ?? ""
         self.challenge = try container.decodeIfPresent(String.self, forKey: .challenge) ?? ""
         self.proof = try container.decodeIfPresent(String.self, forKey: .proof) ?? ""
@@ -5741,6 +5746,9 @@ public struct SessionToolsPeerParams: Codable, Hashable, Sendable {
     public func encode(to encoder: any Encoder) throws {
         var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.hubId, forKey: .hubId)
+        if !self.hubName.isEmpty {
+            try container.encode(self.hubName, forKey: .hubName)
+        }
         if !self.peerKey.isEmpty {
             try container.encode(self.peerKey, forKey: .peerKey)
         }

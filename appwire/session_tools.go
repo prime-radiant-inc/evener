@@ -33,11 +33,13 @@ const (
 
 // SessionToolsPeerParams names the cooperating hub over an authenticated
 // bridge connection. A hub token authenticates access to the host, not the
-// peer's particular identity; HubID itself is nonsecret. PeerKey, Challenge,
-// and Proof optionally prove that two bridges in opposite directions belong to
-// the same running hub instance.
+// peer's particular identity; HubID itself is nonsecret, and HubName is the
+// display name the dialing hub reports, kept by the hub it dialed. PeerKey,
+// Challenge, and Proof optionally prove that two bridges in opposite directions
+// belong to the same running hub instance.
 type SessionToolsPeerParams struct {
 	HubID     string `json:"hubId"`
+	HubName   string `json:"hubName,omitempty"`
 	PeerKey   string `json:"peerKey,omitempty"`
 	Challenge string `json:"challenge,omitempty"`
 	Proof     string `json:"proof,omitempty"`

@@ -20,7 +20,7 @@ func TestSessionToolsIdentifiedPeerRefusesRuntimeBindings(t *testing.T) {
 		return nil
 	})
 	HandleTyped(server.Router(), appwire.MethodHubSessionToolsIdentify, func(ctx context.Context, params appwire.SessionToolsPeerParams) (appwire.SessionToolsPeerResponse, error) {
-		return appwire.SessionToolsPeerResponse{HubID: "hub-server"}, IdentifySessionToolsPeer(ctx, params.HubID)
+		return appwire.SessionToolsPeerResponse{HubID: "hub-server"}, IdentifySessionToolsPeer(ctx, params.HubID, params.HubName)
 	})
 	endpoint := serveWebSocketHTTP(t, server)
 	for range 2 { // Reconnect must repeat identification without inheriting a binding.
@@ -99,7 +99,7 @@ func TestSessionToolsRemoteBindingAuthorityOrdering(t *testing.T) {
 		if result := bind(conn, ctx, "local-one", "local:one", "hub-b"); result.Error != nil {
 			t.Fatalf("local binding: %+v", result.Error)
 		}
-		if err := IdentifySessionToolsPeer(ctx, "hub-a"); err == nil {
+		if err := IdentifySessionToolsPeer(ctx, "hub-a", ""); err == nil {
 			t.Fatal("identified peer after local binding")
 		} else if wire, ok := errors.AsType[appwire.WireError](err); !ok {
 			t.Fatalf("identify error = %T: %v", err, err)
@@ -109,7 +109,7 @@ func TestSessionToolsRemoteBindingAuthorityOrdering(t *testing.T) {
 	})
 	t.Run("identify then local", func(t *testing.T) {
 		conn, ctx := newConnection()
-		if err := IdentifySessionToolsPeer(ctx, "hub-a"); err != nil {
+		if err := IdentifySessionToolsPeer(ctx, "hub-a", ""); err != nil {
 			t.Fatal(err)
 		}
 		result := bind(conn, ctx, "local-one", "local:one", "hub-b")
@@ -138,7 +138,7 @@ func TestIdentifiedPeerAnswersRequestsOverItsOwnConnection(t *testing.T) {
 	}
 	peers := make(chan identified, 1)
 	HandleTyped(server.Router(), appwire.MethodHubSessionToolsIdentify, func(ctx context.Context, params appwire.SessionToolsPeerParams) (appwire.SessionToolsPeerResponse, error) {
-		if err := IdentifySessionToolsPeer(ctx, params.HubID); err != nil {
+		if err := IdentifySessionToolsPeer(ctx, params.HubID, params.HubName); err != nil {
 			return appwire.SessionToolsPeerResponse{}, err
 		}
 		client, lifetime := SessionToolsPeerClient(ctx)
@@ -183,5 +183,56 @@ func TestIdentifiedPeerAnswersRequestsOverItsOwnConnection(t *testing.T) {
 	_, silent := dial(nil)
 	if _, err := silent.client.Invoke(ctx, request); err == nil || ctx.Err() != nil {
 		t.Fatalf("a hub that serves no reverse requests returned %v", err)
+	}
+}
+
+// signingPeerOwner stands in for a dialing hub in the signed peer exchange.
+// The signatures are fixed strings: the exchange's cryptography belongs to the
+// hub, and what matters here is which requests the client sends.
+type signingPeerOwner struct{ answeringPeerOwner }
+
+func (signingPeerOwner) PeerPublicKey() string { return "dialing-key" }
+func (signingPeerOwner) SignPeerChallenge(challenge, peerHubID, peerPublicKey, selfHubID string) string {
+	return "dialing-proof"
+}
+func (signingPeerOwner) VerifyPeerProof(challenge, selfHubID, selfPublicKey, peerHubID, peerPublicKey, proof string) bool {
+	return proof == "host-proof"
+}
+
+// A dialing hub names itself in identify, and the hub it dialed keeps that
+// name on the connection: the signed confirmation carries the name too, and a
+// later identify from the same hub that omits it changes nothing.
+func TestIdentifyStoresDialerHubName(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	server := NewServer(ServerConfig{Features: appwire.FeatureSet{SessionTools: true}})
+	var identifies []appwire.SessionToolsPeerParams
+	HandleTyped(server.Router(), appwire.MethodHubSessionToolsIdentify, func(ctx context.Context, params appwire.SessionToolsPeerParams) (appwire.SessionToolsPeerResponse, error) {
+		identifies = append(identifies, params)
+		return appwire.SessionToolsPeerResponse{HubID: "hub-server", PeerKey: "host-key", Challenge: "host-challenge", Proof: "host-proof"}, IdentifySessionToolsPeer(ctx, params.HubID, params.HubName)
+	})
+	client := appwire.NewClient(dialRawAppWire(t, serveWebSocketHTTP(t, server)))
+	t.Cleanup(func() { _ = client.Close() })
+	client.SetSessionTools(appwire.SessionBinding{HubID: "hub-peer", BindingID: "hub-peer"}, &signingPeerOwner{})
+	client.Start(ctx)
+	if _, err := client.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.IdentifySessionToolsPeer(ctx, appwire.SessionToolsPeerParams{HubID: "hub-peer", HubName: "magic-kingdom"}); err != nil {
+		t.Fatal(err)
+	}
+	peerCtx := context.WithValue(ctx, connectionContextKey{}, registeredConnection(t, server))
+	if got := SessionToolsPeerName(peerCtx); got != "magic-kingdom" {
+		t.Fatalf("after the signed exchange the peer name is %q", got)
+	}
+	if len(identifies) != 2 || identifies[1].Proof == "" || identifies[1].HubName != "magic-kingdom" {
+		t.Fatalf("identify requests = %+v, want a signed confirmation that carries the name", identifies)
+	}
+	var confirmed appwire.SessionToolsPeerResponse
+	if err := client.Request(ctx, appwire.MethodHubSessionToolsIdentify, appwire.SessionToolsPeerParams{HubID: "hub-peer"}, &confirmed); err != nil {
+		t.Fatal(err)
+	}
+	if got := SessionToolsPeerName(peerCtx); got != "magic-kingdom" {
+		t.Fatalf("an identify without a name changed the peer name to %q", got)
 	}
 }

@@ -27,8 +27,10 @@ func connectHubs(t *testing.T, controller *sessionOperations, controllerID strin
 	return connectHubReporting(t, controller, controllerID, host, name, name+"-id")
 }
 
-// connectHubReporting is connectHubs with the ID the host's hub reports.
-func connectHubReporting(t *testing.T, controller *sessionOperations, controllerID string, host *sessionOperations, name, hostID string) *appwire.Client {
+// hostPeerServer serves the host's hub where a controller's bridge reaches it,
+// under the ID the host reports. Handlers a test reads through are registered
+// on host.server before the bridge dials.
+func hostPeerServer(t *testing.T, host *sessionOperations, hostID string) *httptest.Server {
 	t.Helper()
 	server := appserver.NewServer(appserver.ServerConfig{Features: appwire.FeatureSet{SessionTools: true}})
 	host.server, host.hubID = server, hostID
@@ -37,6 +39,19 @@ func connectHubReporting(t *testing.T, controller *sessionOperations, controller
 		server.ServeWebSocket(w, r.WithContext(withHostRoutingOrigin(r.Context(), hostRoutingOriginBridge)))
 	}))
 	t.Cleanup(upstream.Close)
+	return upstream
+}
+
+// connectHubReporting is connectHubs with the ID the host's hub reports.
+func connectHubReporting(t *testing.T, controller *sessionOperations, controllerID string, host *sessionOperations, name, hostID string) *appwire.Client {
+	t.Helper()
+	return dialController(t, controller, controllerID, name, "", hostPeerServer(t, host, hostID))
+}
+
+// dialController dials a host's hub as a controller's bridge does, identifying
+// as controllerID and under the display name hubName when it has one.
+func dialController(t *testing.T, controller *sessionOperations, controllerID, name, hubName string, upstream *httptest.Server) *appwire.Client {
+	t.Helper()
 	transport, err := appwire.DialWebSocketWithHeaders(t.Context(), "ws"+strings.TrimPrefix(upstream.URL, "http"), nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +63,7 @@ func connectHubReporting(t *testing.T, controller *sessionOperations, controller
 	if _, err := client.Initialize(t.Context(), appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.IdentifySessionToolsPeer(t.Context(), appwire.SessionToolsPeerParams{HubID: controllerID}); err != nil {
+	if _, err := client.IdentifySessionToolsPeer(t.Context(), appwire.SessionToolsPeerParams{HubID: controllerID, HubName: hubName}); err != nil {
 		t.Fatal(err)
 	}
 	addRemoteHost(controller, name, client)
@@ -60,6 +75,36 @@ func addRemoteHost(controller *sessionOperations, name string, client *appwire.C
 	source := appsource.NewRemoteHubSource(name, nil, nil)
 	source.SetHostClientIfAttached(func(string) (*appwire.Client, bool) { return client, client != nil })
 	controller.sources.Add(source)
+}
+
+// A controller names itself when it identifies on a host's hub, and the host
+// keeps that name for the bridge: a later identify that omits the name, as a
+// confirmation without one, changes nothing.
+func TestIdentifiedBridgeKeepsTheControllersName(t *testing.T) {
+	t.Parallel()
+	controller, host := newMessageHub(t), newMessageHub(t)
+	upstream := hostPeerServer(t, host.owner, "alpha-id")
+	appserver.HandleTyped(host.owner.server.Router(), "test/peer-name", func(ctx context.Context, _ struct{}) (string, error) {
+		return appserver.SessionToolsPeerName(ctx), nil
+	})
+	client := dialController(t, controller.owner, "controller-id", "alpha", "magic-kingdom", upstream)
+	peerName := func() string {
+		t.Helper()
+		var name string
+		if err := client.Request(t.Context(), "test/peer-name", nil, &name); err != nil {
+			t.Fatal(err)
+		}
+		return name
+	}
+	if got := peerName(); got != "magic-kingdom" {
+		t.Fatalf("the host holds the controller's name as %q", got)
+	}
+	if _, err := client.IdentifySessionToolsPeer(t.Context(), appwire.SessionToolsPeerParams{HubID: "controller-id"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := peerName(); got != "magic-kingdom" {
+		t.Fatalf("an identify without a name changed the controller's name to %q", got)
+	}
 }
 
 func listedRefs(t *testing.T, owner *sessionOperations, caller string, request appwire.SessionPeersRequest) ([]string, appwire.SessionPeersResponse) {

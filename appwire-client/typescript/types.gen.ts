@@ -5524,6 +5524,7 @@ export interface SessionToolsInput {
 
 export interface SessionToolsPeerParams {
   hubId: string;
+  hubName?: string;
   peerKey?: string;
   challenge?: string;
   proof?: string;
