@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/notes"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -35,15 +37,6 @@ func (s *Session) commitNotesLocked(humanOverride *string) {
 // after a notes mutator's metadata save returned nil.
 func (s *Session) publishCommittedNotesLocked() {
 	s.commitNotesLocked(nil)
-}
-
-// publishCommittedHumanNoteLocked publishes the mutation store's committed
-// canonical human note as the cut's human field. SetHumanNote is the only writer
-// of the committed human note, and every notes publisher holds notesUpdateMu, so
-// the carried fields cannot move underneath this publish.
-func (s *Session) publishCommittedHumanNoteLocked() {
-	human := clientMutationCommittedHumanNote(s.clientMutations)
-	s.commitNotesLocked(&human)
 }
 
 // seedCommittedNotes installs the first published cut during session
@@ -94,6 +87,26 @@ func (s *Session) notesProjectionSnapshot() (human, agent string, urls []schema.
 		return cut.Values()
 	}
 	return s.notesLiveSnapshot()
+}
+
+// notesContextBlock renders the current notes plus URL list for agent context
+// injection: beside the goal continuation-prompt rendering at turn start and
+// on resume, refreshed from note events before the next round. Empty state
+// renders the explicit cleared marker (see replay.NotesClearedBlock), except that a
+// session whose store was NEVER non-empty this process renders nothing, so a
+// fresh session's context is byte-identical to today.
+func (s *Session) notesContextBlock() string {
+	return notes.ContextBlock(s.notesProjectionSnapshot())
+}
+
+// notesContextBlockForModel renders the model-facing copy of the block: the
+// framing tags stay literal and everything between them is escaped, so a note or
+// label carrying the closing tag cannot terminate the block and make the model
+// read attacker-chosen text as harness-authored context (persistent indirect
+// prompt injection). Only this copy escapes — the raw block is what persists,
+// displays, and feeds tool output, so real URLs and text survive.
+func (s *Session) notesContextBlockForModel() string {
+	return replay.EscapeNotesContextBlock(s.notesContextBlock())
 }
 
 // maybeAppendNotesContext records a NOTES_CONTEXT turn carrying the current

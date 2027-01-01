@@ -328,3 +328,8 @@ func (s *Session) createMissingTranscript() error {
 	}
 	return err
 }
+
+// transcriptPath builds the path to a transcript JSONL file.
+func transcriptPath(bucketDir, sessionID string) string {
+	return schema.SessionTranscriptPath(bucketDir, sessionID)
+}

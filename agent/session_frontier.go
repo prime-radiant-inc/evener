@@ -32,6 +32,31 @@ func (s *Session) LatestExecutionFrontier() events.ExecutionFrontier {
 	return s.announcements.Snapshot()
 }
 
+// transcriptFrontierBinding belongs to one runtime, not its durable session ID.
+// The closures are fixed before attach and retain the server's registration
+// identity across reclamation, replacement and duplicate teardown.
+type transcriptFrontierBinding struct {
+	register func(func() events.ExecutionFrontier)
+	publish  func(string)
+	release  func()
+}
+
+// registerTranscriptFrontier runs outside Session.mu before attach flushes any
+// held records. Reopens reinstall the writer hook without registering again.
+func (s *Session) registerTranscriptFrontier() {
+	if register := s.transcriptFrontier.register; register != nil {
+		register(s.LatestExecutionFrontier)
+	}
+}
+
+// releaseTranscriptFrontier retires this runtime's registration through the
+// closures it was bound with. A replacement runtime registers anew.
+func (s *Session) releaseTranscriptFrontier() {
+	if release := s.transcriptFrontier.release; release != nil {
+		release()
+	}
+}
+
 // installTranscriptRecordedLocked preserves the internal listener across every
 // external callback replacement and writer attach. Callers hold s.mu.
 func (s *Session) installTranscriptRecordedLocked() {
