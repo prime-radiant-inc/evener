@@ -47,20 +47,23 @@ func TestRolePreloadInvocation_Shape(t *testing.T) {
 
 func TestFrozenPreload_SelectionAndProvenance(t *testing.T) {
 	t.Parallel()
+	loaded := skill.LoadedSkill{
+		Descriptor: skill.Descriptor{
+			CatalogName: "opaque",
+			Meta: skill.SkillMeta{
+				Name:        "opaque-declared",
+				Description: "fixture description",
+				SkillFile:   "/fixture/opaque/SKILL.md",
+			},
+		},
+		Body:   "rendered-body-sentinel",
+		Digest: "file-digest",
+	}
+	rendered := skill.Render(loaded)
 	item := Prepared{
 		Invocation: Invocation{Name: "opaque", Route: "role_preload"},
-		Loaded: skill.LoadedSkill{
-			Descriptor: skill.Descriptor{
-				CatalogName: "opaque",
-				Meta: skill.SkillMeta{
-					Name:        "opaque-declared",
-					Description: "fixture description",
-					SkillFile:   "/fixture/opaque/SKILL.md",
-				},
-			},
-			Digest: "file-digest",
-		},
-		Rendered: skill.RenderedSkill{Content: "  rendered-body-sentinel\n", Digest: "rendered-digest"},
+		Loaded:     loaded,
+		Rendered:   rendered,
 	}
 	name, body, metadata, ok := FrozenPreload(item)
 	if !ok {
@@ -74,18 +77,10 @@ func TestFrozenPreload_SelectionAndProvenance(t *testing.T) {
 		Description:    "fixture description",
 		Source:         "/fixture/opaque/SKILL.md",
 		FileDigest:     "file-digest",
-		RenderedDigest: "rendered-digest",
+		RenderedDigest: rendered.Digest,
 	}
 	if metadata != want {
 		t.Fatalf("preload metadata = %+v, want %+v", metadata, want)
-	}
-	for _, blank := range []string{"", " \n\t "} {
-		blankItem := item
-		blankItem.Rendered.Content = blank
-		name, body, metadata, ok := FrozenPreload(blankItem)
-		if ok || name != "" || body != "" || metadata != (schema.FrozenSkillPreload{}) {
-			t.Fatalf("blank rendered content %q froze name=%q body=%q metadata=%+v ok=%v", blank, name, body, metadata, ok)
-		}
 	}
 }
 

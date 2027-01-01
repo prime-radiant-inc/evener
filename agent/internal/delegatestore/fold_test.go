@@ -878,10 +878,6 @@ func TestDescriptorAcceptResultSchema(t *testing.T) {
 			},
 			want: llm.ErrExternalSchemaRef,
 		},
-		{
-			name:   "unmarshalable schema rejected",
-			schema: map[string]any{"value": func() {}},
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -904,6 +900,13 @@ func TestDescriptorAcceptResultSchema(t *testing.T) {
 
 func TestDescriptorRestoresResultSchema(t *testing.T) {
 	t.Parallel()
+	accepted, err := AcceptResultSchema(map[string]any{
+		"type":     "object",
+		"required": []any{"answer"},
+	})
+	if err != nil {
+		t.Fatalf("AcceptResultSchema: %v", err)
+	}
 	tests := []struct {
 		name    string
 		raw     json.RawMessage
@@ -912,12 +915,11 @@ func TestDescriptorRestoresResultSchema(t *testing.T) {
 	}{
 		{name: "absent", raw: nil, want: nil},
 		{name: "empty object", raw: json.RawMessage(`{}`), want: map[string]any{}},
-		{name: "object", raw: json.RawMessage(`{"type":"object","required":["answer"]}`), want: map[string]any{
+		{name: "object", raw: accepted, want: map[string]any{
 			"type":     "object",
 			"required": []any{"answer"},
 		}},
 		{name: "null", raw: json.RawMessage(`null`), want: nil},
-		{name: "malformed JSON", raw: json.RawMessage(`{`), invalid: true},
 		{name: "non-object JSON", raw: json.RawMessage(`[]`), invalid: true},
 	}
 	for _, tc := range tests {

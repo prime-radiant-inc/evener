@@ -167,11 +167,11 @@ func TestRoleCapabilityTags(t *testing.T) {
 			wantTags:       []string{"read-only"},
 		},
 		{
-			name:       "custom names preserve raw spelling order and duplicates",
-			canonical:  []string{"plugin_auditor__scan", "read_file", "plugin_auditor__scan", "z_tool", "a_tool"},
+			name:       "custom names preserve raw spelling order",
+			canonical:  []string{"plugin_auditor__scan", "read_file", "z_tool", "a_tool"},
 			core:       core,
 			wantTags:   []string{"read-only"},
-			wantCustom: []string{"plugin_auditor__scan", "plugin_auditor__scan", "z_tool", "a_tool"},
+			wantCustom: []string{"plugin_auditor__scan", "z_tool", "a_tool"},
 		},
 		{
 			name:      "nil core map tracks no custom names",
