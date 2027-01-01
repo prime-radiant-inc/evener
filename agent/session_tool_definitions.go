@@ -597,6 +597,5 @@ func (s *Session) hasGoalConfigured() bool {
 	if s == nil {
 		return false
 	}
-	_, ok := s.getOrCreateGoalStore().Snapshot()
-	return ok
+	return s.goal.HasConfigured()
 }

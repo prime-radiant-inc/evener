@@ -365,7 +365,7 @@ func (s *Session) recordOwedCompletionLocked() error {
 // An input admitted since backs the goal itself.
 func (s *Session) settleGoalAfterStop() {
 	s.mu.Lock()
-	inTurn := s.goalInTurn
+	inTurn := s.goal.InTurnLocked()
 	s.mu.Unlock()
 	if !inTurn {
 		s.settleGoalOnIdle()

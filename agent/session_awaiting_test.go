@@ -45,7 +45,7 @@ func TestSettleGoalOnIdle_ReportsKick(t *testing.T) {
 	}
 	<-kickCh // drain the SetGoal idle-kick itself
 	sess.mu.Lock()
-	sess.goalInTurn = true // simulate the turn-tail window
+	sess.goal.SetInTurnLocked(true) // simulate the turn-tail window
 	sess.mu.Unlock()
 	if kicked := sess.settleGoalOnIdle(); !kicked {
 		t.Fatal("settleGoalOnIdle with an active goal did not report kicked=true")
