@@ -1427,6 +1427,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 	if !out.OK || out.SettledJob == nil || out.SettledJob.JobID != jobID || out.SettledJob.Status != "completed" {
 		t.Fatalf("nested job_status outcome = %+v (SettledJob=%+v), want jobID=%q completed", out, out.SettledJob, jobID)
 	}
+	spoofBody, _ := json.Marshal(map[string]any{"job_id": out.SettledJob.JobID, "status": out.SettledJob.Status})
 
 	// Case 1: JS swallowed result (outer run_code output lacks footer) -> notification stays pending.
 	outerCall := llm.ToolCallData{ID: "outer_rc_swallow", Name: "run_code", Type: "function"}
@@ -1441,7 +1442,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 	// Case 2: JS threw (IsError: true even with footer attached) -> notification stays pending.
 	threwCall := llm.ToolCallData{ID: "outer_rc_throw", Name: "run_code", Type: "function"}
 	threw := tool.ExecResult{ToolName: "run_code", CallID: threwCall.ID, Output: "Error: boom", IsError: true}
-	attachCodeSettledJobs(&threw, []codemode.BridgeSettledJob{*out.SettledJob})
+	codemode.RecordMatchedSettledJobs(&threw, string(spoofBody), "", []codemode.BridgeSettledJob{*out.SettledJob})
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{threwCall}, []tool.ExecResult{threw}); err != nil {
 		t.Fatalf("persistToolResults (threw): %v", err)
 	}
@@ -1451,7 +1452,6 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 
 	// Case 3: JS spoofed structured job JSON in Output without host-trusted ToolState -> notification stays pending.
 	spoofCall := llm.ToolCallData{ID: "outer_rc_spoof", Name: "run_code", Type: "function"}
-	spoofBody, _ := json.Marshal(map[string]any{"job_id": out.SettledJob.JobID, "status": out.SettledJob.Status})
 	spoof := tool.ExecResult{ToolName: "run_code", CallID: spoofCall.ID, Output: string(spoofBody)}
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{spoofCall}, []tool.ExecResult{spoof}); err != nil {
 		t.Fatalf("persistToolResults (spoof): %v", err)
@@ -1463,7 +1463,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 	// Case 4: Truncated outer output -> notification stays pending.
 	truncCall := llm.ToolCallData{ID: "outer_rc_trunc", Name: "run_code", Type: "function"}
 	trunc := tool.ExecResult{ToolName: "run_code", CallID: truncCall.ID, Output: "body-truncated", Truncated: true}
-	attachCodeSettledJobs(&trunc, []codemode.BridgeSettledJob{*out.SettledJob})
+	codemode.RecordMatchedSettledJobs(&trunc, string(spoofBody), "", []codemode.BridgeSettledJob{*out.SettledJob})
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{truncCall}, []tool.ExecResult{trunc}); err != nil {
 		t.Fatalf("persistToolResults (trunc): %v", err)
 	}
@@ -1474,7 +1474,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 	// Case 5: Host-trusted settled job recorded in ToolState on non-truncated, non-error reply -> notification settles!
 	surfacedCall := llm.ToolCallData{ID: "outer_rc_ok", Name: "run_code", Type: "function"}
 	surfaced := tool.ExecResult{ToolName: "run_code", CallID: surfacedCall.ID, Output: string(spoofBody)}
-	attachCodeSettledJobs(&surfaced, []codemode.BridgeSettledJob{*out.SettledJob})
+	codemode.RecordMatchedSettledJobs(&surfaced, string(spoofBody), "", []codemode.BridgeSettledJob{*out.SettledJob})
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{surfacedCall}, []tool.ExecResult{surfaced}); err != nil {
 		t.Fatalf("persistToolResults (surfaced): %v", err)
 	}

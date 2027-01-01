@@ -335,9 +335,7 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 		applyForwardedMedia(&outerRes, cellRes.ForwardedMedia)
 	}
 	if cellRes.OK && !cellRes.Truncated && len(cellRes.SettledJobs) > 0 {
-		if matched := matchedStructuredSettledJobs(cellRes.Output, cellRes.WorkspaceManifest, cellRes.SettledJobs); len(matched) > 0 {
-			attachCodeSettledJobs(&outerRes, matched)
-		}
+		codemode.RecordMatchedSettledJobs(&outerRes, cellRes.Output, cellRes.WorkspaceManifest, cellRes.SettledJobs)
 	}
 	return outerRes, nil
 }
