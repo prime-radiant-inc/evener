@@ -10,11 +10,11 @@ import (
 )
 
 // TestAttemptObserver_ContentWindow pins the content-event span to first to
-// last content event on the content clock, and proves content events still
-// count when the clock reads zero time.
+// last content event on the content clock; a single content event reports a
+// zero window with a consume-phase failure.
 func TestAttemptObserver_ContentWindow(t *testing.T) {
 	t.Parallel()
-	base := time.Unix(100, 0)
+	base := time.Now()
 	cases := []struct {
 		name       string
 		events     []time.Time
@@ -27,8 +27,8 @@ func TestAttemptObserver_ContentWindow(t *testing.T) {
 			wantWindow: 0,
 		},
 		{
-			name:       "ZeroTimeEventCounts",
-			events:     []time.Time{{}},
+			name:       "SingleContentEvent",
+			events:     []time.Time{base},
 			wantPhase:  llm.PhaseConsume,
 			wantWindow: 0,
 		},

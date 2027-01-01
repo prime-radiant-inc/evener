@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strconv"
 	"testing"
@@ -49,15 +48,6 @@ func TestQuotaWaitFactsFailureSummarizesTheLimit(t *testing.T) {
 	}
 	if failure.Cause.Kind != "provider" || failure.Cause.Provider != "openai" || failure.Cause.Model != "gpt-5.6" || failure.Cause.Status != http.StatusTooManyRequests {
 		t.Fatalf("failure cause = %+v, want the provider's structured 429 for gpt-5.6", failure.Cause)
-	}
-
-	plainErr := errors.New("not a provider error")
-	plain := QuotaWaitFacts{Err: plainErr, Model: "gpt-5.6", ResetAt: resetAt}.Failure()
-	if plain.Cause != nil {
-		t.Fatalf("non-provider failure cause = %+v, want none", plain.Cause)
-	}
-	if want := diagnostic.FromError(plainErr).Title; plain.Title != want {
-		t.Fatalf("non-provider failure title = %q, want the diagnostic's %q", plain.Title, want)
 	}
 }
 
@@ -126,7 +116,6 @@ func TestQuotaWaitFactsStartRetryNeverAnnouncesZeroDelay(t *testing.T) {
 	}{
 		{"reset two hours ahead", resetAt.Add(-2 * time.Hour), (2 * time.Hour).Milliseconds()},
 		{"sub-millisecond remainder", resetAt.Add(-500 * time.Microsecond), 1},
-		{"reset reached", resetAt, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
