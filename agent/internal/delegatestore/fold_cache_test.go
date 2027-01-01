@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeFoldCacheJournal(t *testing.T, path string, events ...Event) {
@@ -25,6 +26,15 @@ func writeFoldCacheJournal(t *testing.T, path string, events ...Event) {
 	}
 }
 
+// setFoldCacheMTime pins real journal writes to deterministic timestamps so
+// incremental replay does not depend on filesystem clock granularity.
+func setFoldCacheMTime(t *testing.T, path string, at time.Time) {
+	t.Helper()
+	if err := os.Chtimes(path, at, at); err != nil {
+		t.Fatalf("set journal mtime: %v", err)
+	}
+}
+
 func TestFoldCacheExtendsAppendedEvents(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "delegates.jsonl")
 	store, err := Open(path)
@@ -36,6 +46,8 @@ func TestFoldCacheExtendsAppendedEvents(t *testing.T) {
 	if _, state, err = store.AppendBatch(state, []Event{createdEvent("dlg_a", "")}); err != nil {
 		t.Fatalf("AppendBatch create: %v", err)
 	}
+	firstMTime := time.Unix(1_700_000_000, 0).UTC()
+	setFoldCacheMTime(t, path, firstMTime)
 
 	cache := NewFoldCache(4)
 	var offsets []int64
@@ -63,6 +75,7 @@ func TestFoldCacheExtendsAppendedEvents(t *testing.T) {
 	if _, _, err := store.AppendBatch(state, []Event{startedEvent("dlg_a", 1, TriggerInitial)}); err != nil {
 		t.Fatalf("AppendBatch start: %v", err)
 	}
+	setFoldCacheMTime(t, path, firstMTime.Add(2*time.Second))
 	second, err := cache.Load(context.Background(), path, scan)
 	if err != nil {
 		t.Fatalf("second Load: %v", err)
@@ -94,6 +107,8 @@ func TestFoldCacheKeepsPriorSnapshotIndependent(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AppendBatch create: %v", err)
 	}
+	firstMTime := time.Unix(1_700_000_000, 0).UTC()
+	setFoldCacheMTime(t, path, firstMTime)
 
 	cache := NewFoldCache(4)
 	first, err := cache.Load(context.Background(), path, ScanEventsFrom)
@@ -111,6 +126,7 @@ func TestFoldCacheKeepsPriorSnapshotIndependent(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AppendBatch extend: %v", err)
 	}
+	setFoldCacheMTime(t, path, firstMTime.Add(2*time.Second))
 	second, err := cache.Load(context.Background(), path, ScanEventsFrom)
 	if err != nil {
 		t.Fatalf("second Load: %v", err)
@@ -213,9 +229,23 @@ func TestFoldCacheReportsTornTail(t *testing.T) {
 func TestFoldCacheRejectsSequenceGapAfterExtension(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "delegates.jsonl")
 	writeFoldCacheJournal(t, path, createdEvent("dlg_a", ""))
+	firstMTime := time.Unix(1_700_000_000, 0).UTC()
+	setFoldCacheMTime(t, path, firstMTime)
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var offsets []int64
+	scan := func(ctx context.Context, path string, fromOffset int64, limits ScanLimits) ([]Event, int64, ReadDiagnostics, error) {
+		offsets = append(offsets, fromOffset)
+		return ScanEventsFrom(ctx, path, fromOffset, limits)
+	}
 	cache := NewFoldCache(4)
-	if _, err := cache.Load(context.Background(), path, ScanEventsFrom); err != nil {
+	if _, err := cache.Load(context.Background(), path, scan); err != nil {
 		t.Fatalf("first Load: %v", err)
+	}
+	if len(offsets) != 1 || offsets[0] != 0 {
+		t.Fatalf("first Load offsets = %v, want one scan from byte 0", offsets)
 	}
 
 	event := createdEvent("dlg_b", "")
@@ -235,8 +265,11 @@ func TestFoldCacheRejectsSequenceGapAfterExtension(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatalf("close journal: %v", err)
 	}
-
-	got, err := cache.Load(context.Background(), path, ScanEventsFrom)
+	setFoldCacheMTime(t, path, firstMTime.Add(2*time.Second))
+	got, err := cache.Load(context.Background(), path, scan)
+	if len(offsets) != 2 || offsets[1] != before.Size() {
+		t.Fatalf("gap Load scan offsets = %v, want second scan from incremental offset %d", offsets, before.Size())
+	}
 	if err == nil {
 		t.Fatalf("Load accepted a delta starting at sequence %d after one folded event", event.Seq)
 	}
