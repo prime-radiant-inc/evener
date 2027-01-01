@@ -5,6 +5,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 )
 
@@ -22,20 +23,57 @@ func visionRouteRefusal(provider string) error {
 	return llm.ErrorFromHTTPStatus(provider, 400, "The provided model identifier is invalid.", nil, nil)
 }
 
-func newVisionSession(t *testing.T, cfg SessionConfig, step func(req llm.Request) llm.Response) *Session {
+// newVisionClientSession builds a vision session over a fresh client with
+// adapters registered in order. Callers own cleanup and event draining where
+// their lifecycle needs it.
+func newVisionClientSession(t *testing.T, dir string, cfg SessionConfig, profile *provider.Profile, adapters ...llm.ProviderAdapter) *Session {
 	t.Helper()
-	dir := t.TempDir()
+	if dir == "" {
+		dir = t.TempDir()
+	}
 	if cfg.StateDir == "" {
 		cfg.StateDir = dir
 	}
 	c := llm.NewClient()
-	c.Register(newFakeAdapter("openai", step))
-	profile := NewOpenAIProfile("o3-mini")
+	for _, adapter := range adapters {
+		c.Register(adapter)
+	}
 	sess, err := NewSession(c, profile, execenv.NewLocalExecutionEnvironment(dir), cfg)
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
+	return sess
+}
+
+func newVisionSession(t *testing.T, cfg SessionConfig, step func(req llm.Request) llm.Response) *Session {
+	t.Helper()
+	sess := newVisionClientSession(t, "", cfg, NewOpenAIProfile("o3-mini"), newFakeAdapter("openai", step))
 	t.Cleanup(func() { sess.Close() })
 	drainSessionEvents(sess)
 	return sess
+}
+
+// chatRequestCarriesPart reports whether a chat-completions body's user
+// content holds any part of partType, the shape that proves media bytes
+// reached the provider on this protocol.
+func chatRequestCarriesPart(body map[string]any, partType string) bool {
+	messages, _ := body["messages"].([]any)
+	for _, m := range messages {
+		message, _ := m.(map[string]any)
+		if content, ok := message["content"].([]any); ok {
+			for _, part := range content {
+				entry, _ := part.(map[string]any)
+				if entry["type"] == partType {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// chatRequestCarriesImage reports whether a chat-completions body's user
+// content holds any image_url part.
+func chatRequestCarriesImage(body map[string]any) bool {
+	return chatRequestCarriesPart(body, "image_url")
 }

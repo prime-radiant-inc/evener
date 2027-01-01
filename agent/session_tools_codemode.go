@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -21,7 +20,6 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/codemode"
-	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/retainedoutput"
 	"primeradiant.com/evener/agent/internal/runetrim"
@@ -42,11 +40,9 @@ const (
 	// maxArtifactReadBytes caps one artifacts.read page at 512 KiB so even worst-case
 	// 6x JSON escaping (\u003c on every byte) stays at 3 MiB, safely under the 4 MiB
 	// bridge wire frame cap without a separate JSON page-fitting binary search.
-	maxArtifactReadBytes         = 512 << 10
-	defaultArtifactLineCount     = 500
-	maxArtifactLineCount         = 5000
-	maxArtifactLineBytes         = 512 << 10
-	maxArtifactLinesEncodedBytes = 2 << 20
+	maxArtifactReadBytes     = 512 << 10
+	defaultArtifactLineCount = 500
+	maxArtifactLineCount     = 5000
 )
 
 // codeAgentHost is the optional inline-delegate host seam populated by
@@ -956,7 +952,7 @@ func (s *Session) searchResolvedArtifact(
 		}
 		if startOff > meta.RetainedStart {
 			rAt := &jobRetainedReaderAt{source: target, base: meta.RetainedStart, total: meta.TotalBytes}
-			baseLine, err = countNewlinesBefore(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(rAt, 0, startOff-meta.RetainedStart)})
+			baseLine, err = codemode.CountNewlinesBefore(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(rAt, 0, startOff-meta.RetainedStart)})
 			if err != nil {
 				return nil, artifactReadHostError(err)
 			}
@@ -978,7 +974,7 @@ func (s *Session) searchResolvedArtifact(
 		}
 		startOff = req.OffsetBytes
 		if startOff > 0 {
-			baseLine, err = countNewlinesBefore(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(reader, 0, startOff)})
+			baseLine, err = codemode.CountNewlinesBefore(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(reader, 0, startOff)})
 			if err != nil {
 				return nil, artifactReadHostError(err)
 			}
@@ -1075,7 +1071,7 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 
 	switch req.Op {
 	case "stat":
-		linesCount, err := countReaderLines(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(ctxReaderAt{ctx: ctx, r: reader}, 0, total)})
+		linesCount, err := codemode.CountReaderLines(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(ctxReaderAt{ctx: ctx, r: reader}, 0, total)})
 		if err != nil {
 			return nil, artifactReadHostError(err)
 		}
@@ -1097,7 +1093,7 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 		if count > maxArtifactLineCount {
 			count = maxArtifactLineCount
 		}
-		selected, totalLines, clippedLines, eof, err := readArtifactLineWindow(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(ctxReaderAt{ctx: ctx, r: reader}, 0, total)}, startLine, count)
+		selected, totalLines, clippedLines, eof, err := codemode.ReadArtifactLineWindow(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(ctxReaderAt{ctx: ctx, r: reader}, 0, total)}, startLine, count)
 		if err != nil {
 			return nil, artifactReadHostError(err)
 		}
@@ -1117,161 +1113,6 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 	default:
 		return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: fmt.Sprintf("invalid_request: unsupported artifact op %q", req.Op)}
 	}
-}
-
-func countNewlinesBefore(ctx context.Context, r io.Reader) (int, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	br := bufio.NewReaderSize(r, 32<<10)
-	count := 0
-	for {
-		if err := ctx.Err(); err != nil {
-			return 0, err
-		}
-		chunk, err := br.ReadSlice('\n')
-		if len(chunk) > 0 && chunk[len(chunk)-1] == '\n' {
-			count++
-		}
-		if errors.Is(err, bufio.ErrBufferFull) {
-			continue
-		}
-		if errors.Is(err, io.EOF) {
-			return count, nil
-		}
-		if err != nil {
-			return 0, err
-		}
-	}
-}
-
-func countReaderLines(ctx context.Context, r io.Reader) (int, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	br := bufio.NewReaderSize(r, 32<<10)
-	lines := 0
-	var lastByte byte
-	sawAny := false
-	for {
-		if err := ctx.Err(); err != nil {
-			return 0, err
-		}
-		chunk, err := br.ReadSlice('\n')
-		if len(chunk) > 0 {
-			sawAny = true
-			lastByte = chunk[len(chunk)-1]
-			if lastByte == '\n' {
-				lines++
-			}
-		}
-		if errors.Is(err, bufio.ErrBufferFull) {
-			continue
-		}
-		if errors.Is(err, io.EOF) {
-			if sawAny && lastByte != '\n' {
-				lines++
-			}
-			return lines, nil
-		}
-		if err != nil {
-			return 0, err
-		}
-	}
-}
-
-func readArtifactLineWindow(ctx context.Context, r io.Reader, startLine, count int) (lines []string, totalLines int, clippedLines []int, eof bool, err error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	br := bufio.NewReaderSize(r, 32<<10)
-	lines = make([]string, 0, min(count, 64))
-	endLine := startLine + count - 1
-	usedBytes := len(`{"lines":[],"startLine":0,"totalLines":0,"eof":false,"truncated":true,"clippedLines":[],"hint":""}`) + 256
-	budgetFull := false
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, 0, nil, false, err
-		}
-		// Once past the requested window or out of frame budget, count the
-		// remaining lines with zero per-line string allocations.
-		if totalLines >= endLine || budgetFull {
-			rem, countErr := countReaderLines(ctx, br)
-			if countErr != nil {
-				return nil, 0, nil, false, countErr
-			}
-			totalLines += rem
-			break
-		}
-		// Skip lines before startLine with ReadSlice to avoid allocating strings.
-		if totalLines+1 < startLine {
-			sawAny := false
-			for {
-				if err := ctx.Err(); err != nil {
-					return nil, 0, nil, false, err
-				}
-				chunk, sliceErr := br.ReadSlice('\n')
-				if len(chunk) > 0 {
-					sawAny = true
-				}
-				if errors.Is(sliceErr, bufio.ErrBufferFull) {
-					continue
-				}
-				if errors.Is(sliceErr, io.EOF) {
-					if sawAny {
-						totalLines++
-					}
-					eof = startLine+len(lines)-1 >= totalLines || totalLines == 0
-					return lines, totalLines, clippedLines, eof, nil
-				}
-				if sliceErr != nil {
-					return nil, 0, nil, false, sliceErr
-				}
-				if sawAny {
-					totalLines++
-				}
-				break
-			}
-			continue
-		}
-		line, readErr := br.ReadString('\n')
-		if len(line) > 0 {
-			totalLines++
-			trimmed := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
-			clipped := false
-			if len(trimmed) > maxArtifactLineBytes {
-				trimmed = runetrim.Cut(trimmed, maxArtifactLineBytes)
-				clipped = true
-			}
-			lineDelta := filetool.JSONEncodedBytes(trimmed) + 1
-			if len(lines) == 0 && usedBytes+lineDelta > maxArtifactLinesEncodedBytes {
-				for len(trimmed) > 0 && usedBytes+lineDelta > maxArtifactLinesEncodedBytes {
-					trimmed = runetrim.Cut(trimmed, len(trimmed)/2)
-					lineDelta = filetool.JSONEncodedBytes(trimmed) + 1
-				}
-				clipped = true
-				budgetFull = true
-			}
-			if usedBytes+lineDelta > maxArtifactLinesEncodedBytes {
-				budgetFull = true
-			} else {
-				lines = append(lines, trimmed)
-				usedBytes += lineDelta
-				if clipped {
-					clippedLines = append(clippedLines, totalLines)
-					usedBytes += 12
-				}
-			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			break
-		}
-		if readErr != nil {
-			return nil, 0, nil, false, readErr
-		}
-	}
-	eof = startLine+len(lines)-1 >= totalLines || totalLines == 0
-	return lines, totalLines, clippedLines, eof, nil
 }
 
 type artifactSearchMatch struct {
