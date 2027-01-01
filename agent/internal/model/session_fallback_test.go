@@ -58,6 +58,16 @@ func withFallbackTestNamer(client *llm.Client, profile *provider.Profile) *provi
 	return provider.WithCheapModel(profile, fallbackTestNamerProvider+"/namer")
 }
 
+// openFallbackSession builds the session over the test's workspace directory.
+func openFallbackSession(t *testing.T, dir string, client *llm.Client, profile *provider.Profile, cfg agent.SessionConfig) *agent.Session {
+	t.Helper()
+	sess, err := agent.NewSession(client, profile, execenv.NewLocalExecutionEnvironment(dir), cfg)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	return sess
+}
+
 // kata cxw8: when the primary model returns a Permanent class error
 // (403/404/...) and ModelFallbacks is configured, the session must try each
 // fallback in order before giving up.
@@ -66,6 +76,7 @@ func withFallbackTestNamer(client *llm.Client, profile *provider.Profile) *provi
 // first fallback succeeds, the second fallback is never called.
 func TestFallbackChain_PermanentErrorTriesNextModel(t *testing.T) {
 	t.Parallel()
+	dir := t.TempDir()
 	c := llm.NewClient()
 
 	permErr := llm.ErrorFromHTTPStatus("openai", 403, "access denied", nil, nil)
@@ -89,10 +100,15 @@ func TestFallbackChain_PermanentErrorTriesNextModel(t *testing.T) {
 	c.Register(f)
 
 	policy := llm.RetryPolicy{MaxRetries: 0}
-	sess := newSession(t, c, withFallbackTestNamer(c, provider.NewOpenAIProfile("primary")), agent.SessionConfig{
+	sess := openFallbackSession(t, dir, c, withFallbackTestNamer(c, provider.NewOpenAIProfile("primary")), agent.SessionConfig{
 		LLMRetryPolicy: &policy,
 		ModelFallbacks: []string{"fallback-b", "fallback-c"},
 	})
+	defer sess.Close()
+	go func() {
+		for range sess.Events() {
+		}
+	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -124,6 +140,7 @@ func TestFallbackChain_PermanentErrorTriesNextModel(t *testing.T) {
 // panicking inside the model-call fallback chain.
 func TestFallbackChain_SkipsEntryWhoseResolverFails(t *testing.T) {
 	t.Parallel()
+	dir := t.TempDir()
 	c := llm.NewClient()
 
 	permErr := llm.ErrorFromHTTPStatus("openai", 403, "access denied", nil, nil)
@@ -158,11 +175,16 @@ func TestFallbackChain_SkipsEntryWhoseResolverFails(t *testing.T) {
 	}
 
 	policy := llm.RetryPolicy{MaxRetries: 0}
-	sess := newSession(t, c, provider.NewOpenAIProfile("primary"), agent.SessionConfig{
+	sess := openFallbackSession(t, dir, c, provider.NewOpenAIProfile("primary"), agent.SessionConfig{
 		LLMRetryPolicy: &policy,
 		ResolveProfile: resolver,
 		ModelFallbacks: []string{"work/gpt-4.1-mini", "gpt-4o-mini"},
 	})
+	defer sess.Close()
+	go func() {
+		for range sess.Events() {
+		}
+	}()
 	resolverFails.Store(true)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -188,6 +210,7 @@ func TestFallbackChain_SkipsEntryWhoseResolverFails(t *testing.T) {
 
 func TestFallbackChain_EndpointFallbackErrorTriesNextModel(t *testing.T) {
 	t.Parallel()
+	dir := t.TempDir()
 	c := llm.NewClient()
 
 	endpointFallbackErr := llm.ErrorFromHTTPStatus("openai", 404, "responses.create(stream) failed: model not found", nil, nil)
@@ -208,10 +231,15 @@ func TestFallbackChain_EndpointFallbackErrorTriesNextModel(t *testing.T) {
 	c.Register(f)
 
 	policy := llm.RetryPolicy{MaxRetries: 0}
-	sess := newSession(t, c, withFallbackTestNamer(c, provider.NewOpenAIProfile("primary")), agent.SessionConfig{
+	sess := openFallbackSession(t, dir, c, withFallbackTestNamer(c, provider.NewOpenAIProfile("primary")), agent.SessionConfig{
 		LLMRetryPolicy: &policy,
 		ModelFallbacks: []string{"fallback-b"},
 	})
+	defer sess.Close()
+	go func() {
+		for range sess.Events() {
+		}
+	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -275,12 +303,17 @@ func TestFallbackChain_UsesSnapshotEffortClampedToFallback(t *testing.T) {
 
 	policy := llm.RetryPolicy{MaxRetries: 0}
 	profile := withEffortLevels(provider.NewOpenAIProfile("primary"), "low", "medium", "high")
-	sess = newSession(t, c, withFallbackTestNamer(c, profile), agent.SessionConfig{
+	sess = openFallbackSession(t, dir, c, withFallbackTestNamer(c, profile), agent.SessionConfig{
 		StateDir:        dir,
 		LLMRetryPolicy:  &policy,
 		ModelFallbacks:  []string{"fallback-b"},
 		ReasoningEffort: "high",
 	})
+	defer sess.Close()
+	go func() {
+		for range sess.Events() {
+		}
+	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -299,6 +332,7 @@ func TestFallbackChain_UsesSnapshotEffortClampedToFallback(t *testing.T) {
 // 403; the error returned to the caller is the LAST attempt's error.
 func TestFallbackChain_ExhaustionReturnsLastError(t *testing.T) {
 	t.Parallel()
+	dir := t.TempDir()
 	c := llm.NewClient()
 
 	errPrimary := llm.ErrorFromHTTPStatus("openai", 403, "primary denied", nil, nil)
@@ -322,10 +356,15 @@ func TestFallbackChain_ExhaustionReturnsLastError(t *testing.T) {
 	c.Register(f)
 
 	policy := llm.RetryPolicy{MaxRetries: 0}
-	sess := newSession(t, c, withFallbackTestNamer(c, provider.NewOpenAIProfile("primary")), agent.SessionConfig{
+	sess := openFallbackSession(t, dir, c, withFallbackTestNamer(c, provider.NewOpenAIProfile("primary")), agent.SessionConfig{
 		LLMRetryPolicy: &policy,
 		ModelFallbacks: []string{"fallback-b", "fallback-c"},
 	})
+	defer sess.Close()
+	go func() {
+		for range sess.Events() {
+		}
+	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -356,6 +395,7 @@ func TestFallbackChain_ExhaustionReturnsLastError(t *testing.T) {
 // The retry budget is burned on the primary; fallbacks are never touched.
 func TestFallbackChain_RetryableSkipsFallback(t *testing.T) {
 	t.Parallel()
+	dir := t.TempDir()
 	c := llm.NewClient()
 
 	rateLimit := llm.ErrorFromHTTPStatus("openai", 429, "rate limited", nil, nil)
@@ -374,11 +414,16 @@ func TestFallbackChain_RetryableSkipsFallback(t *testing.T) {
 	// Burn budget quickly: 1 retry = 2 primary attempts total, no sleeps.
 	policy := llm.RetryPolicy{MaxRetries: 1, BaseDelay: time.Millisecond, MaxDelay: time.Millisecond}
 	sleep := func(ctx context.Context, d time.Duration) error { return nil }
-	sess := newSession(t, c, withFallbackTestNamer(c, provider.NewOpenAIProfile("primary")), agent.SessionConfig{
+	sess := openFallbackSession(t, dir, c, withFallbackTestNamer(c, provider.NewOpenAIProfile("primary")), agent.SessionConfig{
 		LLMRetryPolicy: &policy,
 		LLMSleep:       sleep,
 		ModelFallbacks: []string{"fallback-b"},
 	})
+	defer sess.Close()
+	go func() {
+		for range sess.Events() {
+		}
+	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -429,6 +474,7 @@ func TestFallbackChain_RejectsCrossSurfaceFallbacks(t *testing.T) {
 // empty — behavior matches today: single attempt, error returned.
 func TestFallbackChain_EmptyFallbacksNoEffect(t *testing.T) {
 	t.Parallel()
+	dir := t.TempDir()
 	c := llm.NewClient()
 
 	permErr := llm.ErrorFromHTTPStatus("openai", 403, "denied", nil, nil)
@@ -442,10 +488,15 @@ func TestFallbackChain_EmptyFallbacksNoEffect(t *testing.T) {
 	c.Register(f)
 
 	policy := llm.RetryPolicy{MaxRetries: 0}
-	sess := newSession(t, c, withFallbackTestNamer(c, provider.NewOpenAIProfile("primary")), agent.SessionConfig{
+	sess := openFallbackSession(t, dir, c, withFallbackTestNamer(c, provider.NewOpenAIProfile("primary")), agent.SessionConfig{
 		LLMRetryPolicy: &policy,
 		// ModelFallbacks left nil — empty chain.
 	})
+	defer sess.Close()
+	go func() {
+		for range sess.Events() {
+		}
+	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -469,6 +520,7 @@ func TestFallbackChain_EmptyFallbacksNoEffect(t *testing.T) {
 // the next one is exactly what the fallback chain is for.
 func TestFallbackChain_RetryAfterBeyondMaxDelayFallsBack(t *testing.T) {
 	t.Parallel()
+	dir := t.TempDir()
 	c := llm.NewClient()
 
 	// The server asks for 90s; the policy's cap is 60s, so Retry is not allowed
@@ -489,11 +541,16 @@ func TestFallbackChain_RetryAfterBeyondMaxDelayFallsBack(t *testing.T) {
 
 	policy := llm.RetryPolicy{MaxRetries: 5, BaseDelay: time.Millisecond, MaxDelay: 60 * time.Second}
 	sleep := func(ctx context.Context, d time.Duration) error { return nil }
-	sess := newSession(t, c, withFallbackTestNamer(c, provider.NewOpenAIProfile("primary")), agent.SessionConfig{
+	sess := openFallbackSession(t, dir, c, withFallbackTestNamer(c, provider.NewOpenAIProfile("primary")), agent.SessionConfig{
 		LLMRetryPolicy: &policy,
 		LLMSleep:       sleep,
 		ModelFallbacks: []string{"fallback-b"},
 	})
+	defer sess.Close()
+	go func() {
+		for range sess.Events() {
+		}
+	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
