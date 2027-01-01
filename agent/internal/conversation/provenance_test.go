@@ -1,13 +1,90 @@
 package conversation
 
 import (
+	"maps"
 	"slices"
 	"testing"
 
+	"github.com/spf13/afero"
+
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
+
+func TestClientMutationSteeringOrigins_ReadsCommittedJournalProvenance(t *testing.T) {
+	t.Parallel()
+	const sessionID = "conversation-steering-origins"
+	stateDir := t.TempDir()
+	store, err := mutationstore.New(afero.NewOsFs(), stateDir, sessionID, mutationstore.Faults{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := ClientMutationSteeringOrigins(nil); got != nil {
+		t.Fatalf("nil store origins = %#v, want nil", got)
+	}
+	if got := ClientMutationSteeringOrigins(store); got != nil {
+		t.Fatalf("empty journal origins = %#v, want nil", got)
+	}
+
+	record := func(id, method, kind string) mutationstore.Record {
+		return mutationstore.Record{
+			ClientMutationID:  id,
+			Method:            method,
+			SteeringKind:      kind,
+			PayloadHash:       "payload-" + id,
+			OperationState:    mutationstore.OperationTerminal,
+			ExecutionState:    "incorporated",
+			ProjectionState:   appwire.MutationProjectionReflected,
+			AttemptGeneration: 1,
+		}
+	}
+	if err := store.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.Journal["cm-note-method"] = record("cm-note-method", mutationstore.MethodNotesHumanSet, "")
+		snapshot.Journal["cm-typed-steer"] = record("cm-typed-steer", mutationstore.MethodSteer, "")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string]SteeringOrigin{
+		"cm-note-method": {Method: mutationstore.MethodNotesHumanSet},
+		"cm-typed-steer": {Method: mutationstore.MethodSteer},
+	}
+	if got := ClientMutationSteeringOrigins(store); !maps.Equal(got, want) {
+		t.Fatalf("journal origins = %#v, want %#v", got, want)
+	}
+
+	// A record that persisted both fields keeps the recorded kind as well as
+	// the writing method, even when they disagree, and a reopened store reads
+	// the same committed generation.
+	if err := store.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.Journal["cm-kind-and-method"] = record("cm-kind-and-method", mutationstore.MethodSteer, events.SteeringKindHumanNote)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want["cm-kind-and-method"] = SteeringOrigin{Kind: events.SteeringKindHumanNote, Method: mutationstore.MethodSteer}
+	reopened, err := mutationstore.New(afero.NewOsFs(), stateDir, sessionID, mutationstore.Faults{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	origins := ClientMutationSteeringOrigins(reopened)
+	if !maps.Equal(origins, want) {
+		t.Fatalf("reloaded journal origins = %#v, want %#v", origins, want)
+	}
+
+	recorded := SteeringOriginForTurn(schema.Turn{ClientMutationID: "cm-kind-and-method"}, origins)
+	if recorded.Kind != events.SteeringKindHumanNote || !recorded.IsHumanNoteSteer("ordinary steer") {
+		t.Fatalf("recorded kind did not decide note origin over method: %#v", recorded)
+	}
+	steer := SteeringOriginForTurn(schema.Turn{ClientMutationID: "cm-typed-steer"}, origins)
+	if steer.Method != mutationstore.MethodSteer || steer.IsHumanNoteSteer(HumanNoteSteerPrefix+" text") {
+		t.Fatalf("recorded steer method did not decide ordinary steering: %#v", steer)
+	}
+}
 
 func TestConversationProvenance_IndependentStagingKeepsFirstAttemptCoverage(t *testing.T) {
 	t.Parallel()
