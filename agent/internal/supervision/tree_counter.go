@@ -5,27 +5,14 @@ import (
 	"sync/atomic"
 )
 
-// SlotKind identifies what holds a tree-counter slot: a running delegate job
-// turn (spawn/resume) or a drive-down notification turn. The split exists for
-// diagnostics: a saturated tree with zero running jobs is visibly drive-held.
-type SlotKind int
-
-const (
-	SlotKindJob SlotKind = iota
-	SlotKindDrive
-)
-
-// TreeCounter is a tree-wide running count of active delegate turns. It is
-// created once by the root session and handed down through spawnConfig so
-// every session in the tree shares the same atomic counter.
-//
-// The cap is configured per root session. Reserve and Release are called by
-// the paths that create or terminate running delegate turns.
+// TreeCounter owns a tree-wide resident reservation count for drive-down
+// notification turns, its release wake signal, and its occupancy. The root
+// session creates it and hands it down through spawnConfig so every session
+// in the tree shares the same atomic counter. The delegate controller owns
+// job-turn admission and attention-drive admission separately.
 type TreeCounter struct {
-	n      atomic.Int64
-	jobs   atomic.Int64
-	drives atomic.Int64
-	limit  int64
+	n     atomic.Int64
+	limit int64
 
 	// freedMu guards freed, which is closed at the next release so a turn
 	// waiting to retake a slot wakes on it instead of polling.
@@ -39,29 +26,27 @@ func NewTreeCounter(limit int64) *TreeCounter {
 	return &TreeCounter{limit: limit}
 }
 
-// Reserve atomically increments the counter if below cap, attributing the
-// slot to kind. It returns nil when the tree is already at capacity; otherwise
-// the returned reservation returns the slot at most once.
-func (c *TreeCounter) Reserve(kind SlotKind) *TreeReservation {
+// Reserve atomically increments the counter if below cap. It returns nil when
+// the tree is already at capacity; otherwise the returned reservation returns
+// the slot at most once.
+func (c *TreeCounter) Reserve() *TreeReservation {
 	for {
 		cur := c.n.Load()
 		if cur >= c.limit {
 			return nil
 		}
 		if c.n.CompareAndSwap(cur, cur+1) {
-			c.kindCounter(kind).Add(1)
-			return &TreeReservation{counter: c, kind: kind}
+			return &TreeReservation{counter: c}
 		}
 	}
 }
 
-// releaseKind decrements the counter and its per-kind tally, returning a slot
-// to the tree budget. Both floors clamp at zero so a stray double release
-// cannot drive occupancy negative. The freed channel closes after the counts
-// drop, so a waiter that wakes observes the returned slot.
-func (c *TreeCounter) releaseKind(kind SlotKind) {
+// release decrements the counter, returning a slot to the tree budget. The
+// floor clamps at zero so a stray double release cannot drive occupancy
+// negative. The freed channel closes after the count drops, so a waiter that
+// wakes observes the returned slot.
+func (c *TreeCounter) release() {
 	decClamped(&c.n)
-	decClamped(c.kindCounter(kind))
 	c.freedMu.Lock()
 	if c.freed != nil {
 		close(c.freed)
@@ -82,13 +67,6 @@ func (c *TreeCounter) NextRelease() <-chan struct{} {
 	return c.freed
 }
 
-func (c *TreeCounter) kindCounter(kind SlotKind) *atomic.Int64 {
-	if kind == SlotKindDrive {
-		return &c.drives
-	}
-	return &c.jobs
-}
-
 func decClamped(v *atomic.Int64) {
 	for {
 		cur := v.Load()
@@ -101,20 +79,18 @@ func decClamped(v *atomic.Int64) {
 	}
 }
 
-// Occupancy reports the current slot usage split by holder kind plus the cap.
-// Reads are approximate under concurrent reserve/release; the tuple is
-// diagnostic, not authoritative.
-func (c *TreeCounter) Occupancy() (total, jobs, drives, limit int64) {
-	return c.n.Load(), c.jobs.Load(), c.drives.Load(), c.limit
+// Occupancy reports the current resident count plus the cap. Reads are
+// approximate under concurrent reserve/release; the tuple is diagnostic, not
+// authoritative.
+func (c *TreeCounter) Occupancy() (inUse, limit int64) {
+	return c.n.Load(), c.limit
 }
 
-// TreeReservation is a single tree-counter slot held by a running delegate
-// turn. Release is once-only so a slot is never returned twice even when
-// multiple teardown paths (finalize, abandon, abandon-all) race on the same
-// run.
+// TreeReservation is a single resident drive-turn reservation. Release is
+// once-only so a slot is never returned twice even when multiple teardown
+// paths (finalize, abandon, abandon-all) race on the same run.
 type TreeReservation struct {
 	counter  *TreeCounter
-	kind     SlotKind
 	released atomic.Bool
 }
 
@@ -125,6 +101,6 @@ func (r *TreeReservation) Release() {
 		return
 	}
 	if r.released.CompareAndSwap(false, true) {
-		r.counter.releaseKind(r.kind)
+		r.counter.release()
 	}
 }

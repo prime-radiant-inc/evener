@@ -290,7 +290,6 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		delegationAllowance:      delegationAllowance,
 		jobActivityClock:         cfg.spawn.jobActivityClock,
 		hubWatchSignal:           make(chan struct{}),
-		treeCounter:              cfg.spawn.treeCounter,
 		driveCounter:             cfg.spawn.driveCounter,
 		env:                      env,
 		clock:                    cfg.clock,
@@ -781,7 +780,7 @@ func startRestoredSessionRuntime(cfg *SessionConfig, meta *schema.SessionMeta) (
 		owner = context.Background()
 	}
 	sessCtx, sessCancel := context.WithCancel(owner)
-	delegationAllowance, _, _ := cfg.bindSpawnCounters()
+	delegationAllowance, _ := cfg.bindSpawnCounters()
 	// A restore without the parent's live tree carrier is a new root runtime.
 	// Persisted ancestor identity remains useful to durable history traversal,
 	// but must not route new lifecycle notifications to that old tree.

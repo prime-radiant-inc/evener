@@ -12,7 +12,7 @@ func TestTreeCounterReserveRelease(t *testing.T) {
 	// Reserve up to cap (16) — all must succeed.
 	held := make([]*TreeReservation, 0, 16)
 	for i := range 16 {
-		reservation := c.Reserve(SlotKindJob)
+		reservation := c.Reserve()
 		if reservation == nil {
 			t.Fatalf("reserve %d: expected a reservation (under cap), got nil", i+1)
 		}
@@ -20,7 +20,7 @@ func TestTreeCounterReserveRelease(t *testing.T) {
 	}
 
 	// 17th reservation must fail — at cap.
-	if reservation := c.Reserve(SlotKindJob); reservation != nil {
+	if reservation := c.Reserve(); reservation != nil {
 		t.Fatal("reserve 17: expected nil (at cap), got a reservation")
 	}
 
@@ -28,40 +28,42 @@ func TestTreeCounterReserveRelease(t *testing.T) {
 	held[0].Release()
 
 	// Now one reservation should succeed again.
-	if reservation := c.Reserve(SlotKindJob); reservation == nil {
+	if reservation := c.Reserve(); reservation == nil {
 		t.Fatal("reserve after release: expected a reservation, got nil")
 	}
 }
 
-// TestTreeCounterOccupancyByKind pins the per-kind occupancy accounting: job
-// and drive reservations are counted separately, release decrements only its
-// own kind, and release stays idempotent.
+// TestTreeCounterOccupancyByKind pins the resident occupancy accounting:
+// reservations are counted, release decrements only its own reservation, and
+// release stays idempotent.
 func TestTreeCounterOccupancyByKind(t *testing.T) {
 	t.Parallel()
 	c := NewTreeCounter(4)
-	job := c.Reserve(SlotKindJob)
-	if job == nil {
-		t.Fatal("job reserve failed")
+	first := c.Reserve()
+	if first == nil {
+		t.Fatal("first reserve failed")
 	}
-	drive := c.Reserve(SlotKindDrive)
-	if drive == nil {
-		t.Fatal("drive reserve failed")
+	second := c.Reserve()
+	if second == nil {
+		t.Fatal("second reserve failed")
 	}
-	total, jobs, drives, limit := c.Occupancy()
-	if total != 2 || jobs != 1 || drives != 1 || limit != 4 {
-		t.Fatalf("occupancy = (%d, %d, %d, %d), want (2, 1, 1, 4)", total, jobs, drives, limit)
+	inUse, limit := c.Occupancy()
+	if inUse != 2 || limit != 4 {
+		t.Fatalf("occupancy = (%d, %d), want (2, 4)", inUse, limit)
 	}
-	job.Release()
-	job.Release() // a stray double release must not drive jobs negative
-	total, jobs, drives, _ = c.Occupancy()
-	if total != 1 {
-		t.Fatalf("total = %d after job release, want 1", total)
+	first.Release()
+	first.Release() // a stray double release must not drive occupancy negative
+	inUse, limit = c.Occupancy()
+	if inUse != 1 {
+		t.Fatalf("in use = %d after release, want 1", inUse)
 	}
-	if jobs != 0 {
-		t.Fatalf("jobs = %d after release, want 0", jobs)
+	if limit != 4 {
+		t.Fatalf("limit = %d after release, want 4", limit)
 	}
-	if drives != 1 {
-		t.Fatalf("drives = %d after job release, want 1", drives)
+	second.Release()
+	inUse, _ = c.Occupancy()
+	if inUse != 0 {
+		t.Fatalf("in use = %d after final release, want 0", inUse)
 	}
 }
 
@@ -75,26 +77,26 @@ func TestCovTreeReservationRelease(t *testing.T) {
 
 	// Normal release.
 	counter := NewTreeCounter(1)
-	held := counter.Reserve(SlotKindJob)
+	held := counter.Reserve()
 	if held == nil {
 		t.Fatal("failed to reserve available job slot")
 	}
-	total, jobs, _, _ := counter.Occupancy()
-	if total != 1 || jobs != 1 {
-		t.Fatalf("occupied counter = (total=%d, jobs=%d), want (1, 1)", total, jobs)
+	inUse, limit := counter.Occupancy()
+	if inUse != 1 || limit != 1 {
+		t.Fatalf("occupied counter = (inUse=%d, limit=%d), want (1, 1)", inUse, limit)
 	}
 	held.Release()
 	// The slot should have been released (counter back to available).
-	total, jobs, _, _ = counter.Occupancy()
-	if total != 0 || jobs != 0 {
-		t.Fatalf("after release = (total=%d, jobs=%d), want (0, 0)", total, jobs)
+	inUse, _ = counter.Occupancy()
+	if inUse != 0 {
+		t.Fatalf("after release inUse = %d, want 0", inUse)
 	}
 
 	// Double release — should not release twice.
 	held.Release()
-	total, jobs, _, _ = counter.Occupancy()
-	if total != 0 || jobs != 0 {
-		t.Fatalf("after double release = (total=%d, jobs=%d), want (0, 0)", total, jobs)
+	inUse, _ = counter.Occupancy()
+	if inUse != 0 {
+		t.Fatalf("after double release inUse = %d, want 0", inUse)
 	}
 }
 
@@ -104,11 +106,11 @@ func TestCovTreeReservationRelease(t *testing.T) {
 func TestTreeCounterNextReleaseClosesOnRelease(t *testing.T) {
 	t.Parallel()
 	c := NewTreeCounter(1)
-	held := c.Reserve(SlotKindJob)
+	held := c.Reserve()
 	if held == nil {
 		t.Fatal("reserve failed below cap")
 	}
-	if c.Reserve(SlotKindJob) != nil {
+	if c.Reserve() != nil {
 		t.Fatal("reserve succeeded at cap")
 	}
 	released := c.NextRelease()
@@ -123,8 +125,8 @@ func TestTreeCounterNextReleaseClosesOnRelease(t *testing.T) {
 	default:
 		t.Fatal("next-release channel did not close on release")
 	}
-	if total, _, _, _ := c.Occupancy(); total != 0 {
-		t.Fatalf("occupancy after release = %d, want 0", total)
+	if inUse, _ := c.Occupancy(); inUse != 0 {
+		t.Fatalf("occupancy after release = %d, want 0", inUse)
 	}
 	if next := c.NextRelease(); next == released {
 		t.Fatal("NextRelease reused a channel already closed by release")

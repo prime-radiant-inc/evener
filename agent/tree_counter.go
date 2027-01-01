@@ -54,6 +54,6 @@ func (s *Session) reserveDriveSlot() (*supervision.TreeReservation, bool) {
 	if s == nil || s.driveCounter == nil {
 		return nil, true
 	}
-	reservation := s.driveCounter.Reserve(supervision.SlotKindDrive)
+	reservation := s.driveCounter.Reserve()
 	return reservation, reservation != nil
 }

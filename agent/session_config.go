@@ -585,15 +585,10 @@ type spawnConfig struct {
 	delegationAllowance int
 
 	// driveCounter is the tree-wide drive-down notification-turn counter,
-	// minted and inherited exactly like treeCounter but budgeted separately
-	// (defaultMaxConcurrentDriveTurns) so drives can never starve spawns.
+	// minted by the root session and inherited by all child sessions via
+	// spawnConfig (defaultMaxConcurrentDriveTurns), budgeted separately from
+	// delegate controller job admission so drives can never starve spawns.
 	driveCounter *supervision.TreeCounter
-
-	// treeCounter is the tree-wide running delegate-turn counter. Created once
-	// by the root session (when parentSessionID == "") and inherited by all
-	// child sessions via spawnConfig. Its occupancy backs turn-slot reporting;
-	// driveCounter is budgeted separately.
-	treeCounter *supervision.TreeCounter
 
 	// jobActivityClock is inherited explicitly by descendants and orders only
 	// shell-job activity projections across the live tree.
