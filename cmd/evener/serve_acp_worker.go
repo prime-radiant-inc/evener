@@ -64,7 +64,8 @@ type acpWorker struct {
 	// MCP surface reads it from its HTTP goroutines, which can serve calls
 	// before the install, so both sides go through the atomic pointer and an
 	// early emit just sees nil.
-	srv atomic.Pointer[server.Server]
+	srv        atomic.Pointer[server.Server]
+	retirement atomic.Pointer[agent.RetirementController]
 	// delegates is the delegate lifecycle controller this worker hosts, and
 	// driver the runtime it drives. Both are published once setup binds them.
 	delegates               atomic.Pointer[acpdelegate.Controller]

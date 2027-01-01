@@ -499,6 +499,9 @@ func TestSendResumeDoesNotHoldTheControllerLock(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Send never reached the resume path for a child from an earlier controller")
 	}
+	if !controller.RetirementBlocked() {
+		t.Fatal("retirement admitted during child rebind")
+	}
 
 	readDone := make(chan struct{})
 	go func() {

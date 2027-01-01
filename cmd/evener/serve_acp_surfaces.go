@@ -369,6 +369,7 @@ type acpMCPService struct {
 	inflight   sync.WaitGroup
 	finished   chan struct{}
 	committed  atomic.Bool
+	retirement *agent.RetirementController
 	// policy records the surface and delegation opt-in / revocation flags for
 	// this binding. Revocation refuses calls without hiding advertised tools.
 	policy acpMCPPolicy
@@ -511,10 +512,21 @@ func (s *acpMCPService) answerCall(w http.ResponseWriter, r *http.Request) {
 	// Drain any trailing bytes to EOF so net/http starts its background read
 	// and propagates client disconnect / cancellation to r.Context().
 	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 1<<10))
-	switch {
-	case !s.committed.Load():
+	if !s.committed.Load() {
 		writeMCPRefusal(w, acpMCPBindingRefusalCode)
-	case call.Tool == "delegate_start" || (call.Tool == "delegate_send" && s.routeDelegateSendToACP(call.Arguments)):
+		return
+	}
+	delegateRun := call.Tool == "delegate_start" || (call.Tool == "delegate_send" && s.routeDelegateSendToACP(call.Arguments))
+	if s.retirement != nil && (delegateRun || call.Tool == "delegate_stop" || (!s.policy.fullEver && acpMCPCallMutates(call.Tool, call.Arguments))) {
+		release, err := s.retirement.BeginMutation(s.sessionID, "admission")
+		if err != nil {
+			writeMCPRefusal(w, acpMCPBindingRefusalCode)
+			return
+		}
+		defer release()
+	}
+	switch {
+	case delegateRun:
 		turnID := s.activeParentTurn()
 		switch {
 		case !s.policy.delegationEver || s.policy.delegationRevoked:
@@ -665,10 +677,25 @@ func (s *acpMCPService) answerFullTool(ctx context.Context, w http.ResponseWrite
 		writeMCPRefusal(w, acpMCPBindingRefusalCode)
 		return
 	}
+	// A disconnected HTTP caller can leave the tool running. Transfer its
+	// admission lease with the inflight slot to the execution goroutine.
+	finish := s.inflight.Done
+	if s.retirement != nil && acpFullToolMutates(call.Tool, call.Arguments) {
+		release, err := s.retirement.BeginMutation(s.sessionID, "admission")
+		if err != nil {
+			s.inflight.Done()
+			writeMCPRefusal(w, acpMCPBindingRefusalCode)
+			return
+		}
+		finish = func() {
+			release()
+			s.inflight.Done()
+		}
+	}
 	handedOff := false
 	defer func() {
 		if !handedOff {
-			s.inflight.Done()
+			finish()
 		}
 	}()
 	var auditJournal, auditOp, auditPage string
@@ -700,7 +727,7 @@ func (s *acpMCPService) answerFullTool(ctx context.Context, w http.ResponseWrite
 	doneCh := make(chan execOutcome, 1)
 	handedOff = true
 	go func() {
-		defer s.inflight.Done()
+		defer finish()
 		res, err := host.InvokeExternalTool(execCtx, callID, call.Tool, call.Arguments)
 		if auditJournal != "" {
 			outcome := "ok"

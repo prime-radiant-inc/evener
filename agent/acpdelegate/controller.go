@@ -370,6 +370,19 @@ func (c *Controller) Start(ctx context.Context, req StartRequest) (Receipt, erro
 	return receipt, nil
 }
 
+// RetirementBlocked includes the gaps before a resumed run opens and after
+// a stopped run settles but before its teardown completes.
+func (c *Controller) RetirementBlocked() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, id := range c.order {
+		if c.resuming[id] || c.stopPendingLocked(id, c.children[id]) || c.pendingStopSeqLocked(id) != 0 {
+			return true
+		}
+	}
+	return c.runningLocked() != 0
+}
+
 // runningLocked counts the children whose current generation is still inside
 // its run. The caller holds the mutex.
 func (c *Controller) runningLocked() int {
