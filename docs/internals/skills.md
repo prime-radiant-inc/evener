@@ -88,8 +88,8 @@ can supply new bytes.
 [directory check](../../agent/skill/candidate.go). Use the former
 for diagnostics. The latter silently skips unreadable or invalid
 candidates and writes valid metadata into a map. Test discovery
-with real [links](../../agent/skill/directory_links_test.go) and
-[headers](../../agent/skill/description_test.go). Compare the
+with real [links](../../agent/skill/discovery_load_test.go) and
+[headers](../../agent/skill/skills_test.go). Compare the
 delivered body with the expected text and the digest with the
 original bytes. Keep a healthy sibling beside the broken source.
 Check the restored link both by loading a saved descriptor and
@@ -845,8 +845,7 @@ the model's tool calls and the user-input hook for a typed command.
   returns an error, the typed route emits a warning and leaves the
   original input unexpanded. Explicit selections can fail the input.
 
-Exercise [discovery](../../agent/plugin/evenerwide_test.go),
-[ambiguity](../../agent/plugin/commands_test.go),
+Exercise [discovery and ambiguity](../../agent/plugin/plugin_test.go),
 [expansion](../../agent/command/expand_test.go), and
 [session routing](../../agent/session_slash_command_test.go) together.
 Check the [launch catalog](../../cmd/evener-hub/app_spawn_slashcatalog_test.go)

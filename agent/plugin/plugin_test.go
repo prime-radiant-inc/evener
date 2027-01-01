@@ -3,15 +3,26 @@ package plugin
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/mcpconfig"
+	"primeradiant.com/evener/agent/sandbox/sandboxtest"
+	"primeradiant.com/evener/agent/skill"
+	"primeradiant.com/evener/agent/task"
+	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/execsupport/valueexpr"
 	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/internal/testperm"
 )
 
 func TestValidatePluginName(t *testing.T) {
@@ -1191,4 +1202,1877 @@ func TestManifestName_FilesystemFaultsFail(t *testing.T) {
 			t.Fatalf("ManifestName = %q, %v, want an error and no name", name, err)
 		}
 	})
+}
+
+func TestDiscoverPluginAgents(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_PLUGIN_ROOT", "/other-plugin")
+	t.Setenv("PLUGIN_ROOT", "/other-plugin")
+	t.Setenv("OTHER_VAR", "private")
+
+	agentsDir := filepath.Join(dir, "agents")
+	if err := os.MkdirAll(agentsDir, 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	writeAgent := func(name, content string) {
+		if err := os.WriteFile(filepath.Join(agentsDir, name+".md"), []byte(content), 0644); err != nil {
+			t.Fatalf("write agent %s: %v", name, err)
+		}
+	}
+
+	writeAgent("agent-a", `---
+name: agent-a
+description: Agent A
+---
+${CLAUDE_PLUGIN_ROOT}/references/a.md
+${PLUGIN_ROOT}/references/b.md
+${OTHER_VAR}
+`)
+	writeAgent("agent-b", `---
+name: agent-b
+description: Agent B
+model: sonnet
+color: green
+---
+# B
+`)
+
+	agents, _, err := discoverPluginAgents(dir, nil, "my-plugin", nil)
+	if err != nil {
+		t.Fatalf("discoverPluginAgents error: %v", err)
+	}
+	if len(agents) != 2 {
+		t.Fatalf("expected 2 agents, got %d: %v", len(agents), agents)
+	}
+
+	a, ok := agents["my-plugin:agent-a"]
+	if !ok {
+		t.Fatalf("missing my-plugin:agent-a")
+	}
+	if a.Name != "agent-a" || a.Description != "Agent A" {
+		t.Errorf("agent-a = %+v", a)
+	}
+	want := dir + "/references/a.md\n" + dir + "/references/b.md\n${OTHER_VAR}\n"
+	if a.SystemPrompt != want {
+		t.Errorf("agent-a SystemPrompt = %q, want %q", a.SystemPrompt, want)
+	}
+
+	b, ok := agents["my-plugin:agent-b"]
+	if !ok {
+		t.Fatalf("missing my-plugin:agent-b")
+	}
+	if b.Name != "agent-b" || b.Model != "sonnet" || b.Color != "green" {
+		t.Errorf("agent-b = %+v", b)
+	}
+}
+
+func TestParseAgent(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		data       string
+		pluginName string
+		want       Agent
+	}{
+		{
+			name:       "full_frontmatter",
+			pluginName: "test-plugin",
+			data: `---
+name: code-reviewer
+description: Reviews code for quality and correctness
+model: sonnet
+color: green
+tools:
+  - read_file
+  - shell
+skills:
+  - brainstorming
+tasks:
+  - title: Review
+    prompt: Review this code
+    reasoning_effort: high
+    type: verify
+    insert: parent_tasks
+---
+# System Prompt
+You are a code reviewer.
+`,
+			want: Agent{
+				Name: "code-reviewer", Description: "Reviews code for quality and correctness", Model: "sonnet", Color: "green",
+				Tools: []string{"read_file", "shell"}, Skills: []string{"brainstorming"},
+				Tasks:        []task.TaskTemplate{{Title: "Review", Prompt: "Review this code", ReasoningEffort: "high", Type: "verify", Insert: "parent_tasks"}},
+				SystemPrompt: "# System Prompt\nYou are a code reviewer.\n", PluginName: "test-plugin",
+			},
+		},
+		{
+			name:       "minimal_defaults",
+			pluginName: "p",
+			data: `---
+name: minimal-agent
+description: Does the minimum
+---
+Body here.
+`,
+			want: Agent{Name: "minimal-agent", Description: "Does the minimum", Model: "inherit", Color: "blue",
+				SystemPrompt: "Body here.\n", PluginName: "p"},
+		},
+		{
+			name:       "crlf_line_endings",
+			pluginName: "p",
+			data:       "---\r\nname: crlf-agent\r\ndescription: Saved with CRLF\r\n---\r\nBody here.\r\n",
+			want: Agent{Name: "crlf-agent", Description: "Saved with CRLF", Model: "inherit", Color: "blue",
+				SystemPrompt: "Body here.\n", PluginName: "p"},
+		},
+		{
+			name:       "tools_all",
+			pluginName: "p",
+			data: `---
+name: all-tools
+description: all
+tools: all
+---
+Body.
+`,
+			want: Agent{Name: "all-tools", Description: "all", Model: "inherit", Color: "blue", AllTools: true,
+				SystemPrompt: "Body.\n", PluginName: "p"},
+		},
+		{
+			name:       "tools_list",
+			pluginName: "p",
+			data: `---
+name: list-tools
+description: list
+tools:
+  - read_file
+  - shell
+---
+Body.
+`,
+			want: Agent{Name: "list-tools", Description: "list", Model: "inherit", Color: "blue", Tools: []string{"read_file", "shell"},
+				SystemPrompt: "Body.\n", PluginName: "p"},
+		},
+		{
+			name:       "tools_claude_names",
+			pluginName: "p",
+			data: `---
+name: claude-tools
+description: claude
+tools:
+  - Read
+  - Bash
+  - " Skill "
+  - " mcp__my-srv__my-tool "
+---
+Body.
+`,
+			want: Agent{Name: "claude-tools", Description: "claude", Model: "inherit", Color: "blue",
+				Tools: []string{"read_file", "shell", "use_skill", "my_srv__my_tool"}, SystemPrompt: "Body.\n", PluginName: "p"},
+		},
+		{
+			name:       "tools_comma_string",
+			pluginName: "p",
+			data: `---
+name: comma-tools
+description: comma
+tools: Read, Grep, Glob, Skill, mcp__plugin_superpowers-chrome_chrome__use_browser
+---
+Body.
+`,
+			want: Agent{Name: "comma-tools", Description: "comma", Model: "inherit", Color: "blue",
+				Tools:        []string{"read_file", "grep", "glob", "use_skill", "plugin_superpowers_chrome_chrome__use_browser"},
+				SystemPrompt: "Body.\n", PluginName: "p"},
+		},
+		{
+			name:       "block_scalar_description",
+			pluginName: "p",
+			data: `---
+name: block-description
+description: |
+  Use this agent when reviewing.
+
+  <example>
+  Context: a change just landed
+  </example>
+tools: Read, Grep
+---
+Body.
+`,
+			want: Agent{Name: "block-description", Description: "Use this agent when reviewing.\n\n<example>\nContext: a change just landed\n</example>\n",
+				Model: "inherit", Color: "blue", Tools: []string{"read_file", "grep"}, SystemPrompt: "Body.\n", PluginName: "p"},
+		},
+		{
+			name:       "tools_single_string",
+			pluginName: "p",
+			data: `---
+name: single-tool
+description: single
+tools: Read
+---
+Body.
+`,
+			want: Agent{Name: "single-tool", Description: "single", Model: "inherit", Color: "blue",
+				Tools: []string{"read_file"}, SystemPrompt: "Body.\n", PluginName: "p"},
+		},
+		{
+			name:       "tools_comma_string_messy",
+			pluginName: "p",
+			data: `---
+name: messy-tools
+description: messy
+tools: "Read ,  Bash,, shell , "
+---
+Body.
+`,
+			want: Agent{Name: "messy-tools", Description: "messy", Model: "inherit", Color: "blue",
+				Tools: []string{"read_file", "shell", "shell"}, SystemPrompt: "Body.\n", PluginName: "p"},
+		},
+		{
+			name:       "skills_string",
+			pluginName: "p",
+			data: `---
+name: string-skills
+description: skills
+skills: superpowers-chrome:browsing
+---
+Body.
+`,
+			want: Agent{Name: "string-skills", Description: "skills", Model: "inherit", Color: "blue",
+				Skills: []string{"superpowers-chrome:browsing"}, SystemPrompt: "Body.\n", PluginName: "p"},
+		},
+		{
+			name:       "skills_comma_string",
+			pluginName: "p",
+			data: `---
+name: comma-skills
+description: skills
+skills: "a:one, b:two, "
+---
+Body.
+`,
+			want: Agent{Name: "comma-skills", Description: "skills", Model: "inherit", Color: "blue",
+				Skills: []string{"a:one", "b:two"}, SystemPrompt: "Body.\n", PluginName: "p"},
+		},
+		{
+			name:       "skills_list",
+			pluginName: "p",
+			data: `---
+name: skills
+description: skills
+skills:
+  - brainstorming
+  - research
+---
+Body.
+`,
+			want: Agent{Name: "skills", Description: "skills", Model: "inherit", Color: "blue",
+				Skills: []string{"brainstorming", "research"}, SystemPrompt: "Body.\n", PluginName: "p"},
+		},
+		{
+			name:       "tasks_list",
+			pluginName: "p",
+			data: `---
+name: tasks
+description: tasks
+tasks:
+  - title: T
+    prompt: P
+  - title: U
+    prompt: Q
+    insert: parent_tasks
+  - title: V
+    prompt: R
+---
+Body.
+`,
+			want: Agent{Name: "tasks", Description: "tasks", Model: "inherit", Color: "blue",
+				Tasks: []task.TaskTemplate{
+					{Title: "T", Prompt: "P"},
+					{Title: "U", Prompt: "Q", Insert: "parent_tasks"},
+					{Title: "V", Prompt: "R"},
+				}, SystemPrompt: "Body.\n", PluginName: "p"},
+		},
+		{
+			name:       "model_override",
+			pluginName: "p",
+			data: `---
+name: model-test
+description: model
+model: opus
+---
+Body.
+`,
+			want: Agent{Name: "model-test", Description: "model", Model: "opus", Color: "blue",
+				SystemPrompt: "Body.\n", PluginName: "p"},
+		},
+		{
+			name:       "color_override",
+			pluginName: "p",
+			data: `---
+name: color-test
+description: color
+color: red
+---
+Body.
+`,
+			want: Agent{Name: "color-test", Description: "color", Model: "inherit", Color: "red",
+				SystemPrompt: "Body.\n", PluginName: "p"},
+		},
+		{
+			name:       "system_prompt_from_body",
+			pluginName: "p",
+			data: `---
+name: sys
+description: sys
+---
+# Heading
+Some text.
+More text.
+`,
+			want: Agent{Name: "sys", Description: "sys", Model: "inherit", Color: "blue",
+				SystemPrompt: "# Heading\nSome text.\nMore text.\n", PluginName: "p"},
+		},
+		{
+			name:       "unknown_tool_and_blank_skill",
+			pluginName: "p",
+			data:       "---\nname: a\ndescription: d\ntools: unknown\nskills:\n  - '  '\n  - real\n---\n",
+			want: Agent{Name: "a", Description: "d", Model: "inherit", Color: "blue",
+				Tools: []string{"unknown"}, Skills: []string{"real"}, PluginName: "p"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseAgent([]byte(tc.data), tc.pluginName)
+			if err != nil {
+				t.Fatalf("ParseAgent error: %v", err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("ParseAgent = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseAgentRejects(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		data        string
+		wantField   string
+		wantMissing bool
+		errContains []string
+	}{
+		{
+			name:        "missing_name",
+			data:        "---\ndescription: No name here\n---\nBody.\n",
+			wantField:   "name",
+			wantMissing: true,
+		},
+		{
+			name:        "missing_description",
+			data:        "---\nname: no-desc\n---\nBody.\n",
+			wantField:   "description",
+			wantMissing: true,
+		},
+		{
+			name:      "empty_name",
+			data:      "---\nname: \"\"\ndescription: desc\n---\nBody.\n",
+			wantField: "name",
+		},
+		{
+			name:      "empty_description",
+			data:      "---\nname: name\ndescription: \"\"\n---\nBody.\n",
+			wantField: "description",
+		},
+		{
+			name: "comma_tools_all_element",
+			data: "---\nname: comma-all\ndescription: bad\ntools: \"Read, all\"\n---\nBody.\n",
+		},
+		{
+			name: "comma_tools_star_element",
+			data: "---\nname: comma-all\ndescription: bad\ntools: \"Read, *\"\n---\nBody.\n",
+		},
+		{
+			name: "tools_star_scalar",
+			data: "---\nname: star\ndescription: star\ntools: \"*\"\n---\nBody.\n",
+		},
+		{
+			name: "tools_list_all",
+			data: "---\nname: list-all\ndescription: bad\ntools:\n  - all\n---\nBody.\n",
+		},
+		{
+			name: "tools_list_star",
+			data: "---\nname: list-star\ndescription: bad\ntools:\n  - \"*\"\n---\nBody.\n",
+		},
+		{
+			name: "tools_invalid_type",
+			data: "---\nname: bad-tools\ndescription: bad\ntools: 123\n---\nBody.\n",
+		},
+		{
+			name: "skills_invalid_type",
+			data: "---\nname: bad-skills\ndescription: bad\nskills: 123\n---\nBody.\n",
+		},
+		{
+			name: "tasks_invalid_type",
+			data: "---\nname: bad-tasks\ndescription: bad\ntasks: not-a-list\n---\nBody.\n",
+		},
+		{
+			name: "task_invalid_reasoning_effort",
+			data: `---
+name: bad-effort
+description: bad effort
+tasks:
+  - title: Review
+    prompt: Review this code
+    reasoning_effort: ultra
+---
+Body.
+`,
+			errContains: []string{"Review", "ultra"},
+		},
+		{
+			name: "invalid_frontmatter",
+			data: "---\nnot yaml: [}\n---\nBody.\n",
+		},
+		{
+			name: "blank_name_rejected_shape",
+			data: "---\nname: \ndescription: d\n---\nbody\n",
+		},
+		{
+			name: "tools_star_string_rejected_shape",
+			data: "---\nname: a\ndescription: d\ntools: \"*\"\n---\nbody\n",
+		},
+		{
+			name: "non_string_tool_entry",
+			data: "---\nname: a\ndescription: d\ntools:\n  - Read\n  - 7\n---\nbody\n",
+		},
+		{
+			name: "non_list_tools",
+			data: "---\nname: a\ndescription: d\ntools: 7\n---\nbody\n",
+		},
+		{
+			name: "non_string_skill_entry",
+			data: "---\nname: a\ndescription: d\nskills:\n  - 7\n---\nbody\n",
+		},
+		{
+			name: "non_list_skills",
+			data: "---\nname: a\ndescription: d\nskills: 7\n---\nbody\n",
+		},
+		{
+			name: "scalar_tasks",
+			data: "---\nname: a\ndescription: d\ntasks: one\n---\nbody\n",
+		},
+		{
+			name: "non_object_task_entry",
+			data: "---\nname: a\ndescription: d\ntasks:\n  - one\n---\nbody\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseAgent([]byte(tc.data), "p")
+			if err == nil {
+				t.Fatal("expected ParseAgent to fail")
+			}
+			if !reflect.DeepEqual(got, Agent{}) {
+				t.Errorf("ParseAgent = %+v, want the zero Agent", got)
+			}
+			if tc.wantField != "" {
+				if fieldErr, ok := errors.AsType[*AgentFieldError](err); !ok {
+					t.Errorf("error %v is not *AgentFieldError, want field %q", err, tc.wantField)
+				} else if fieldErr.Field != tc.wantField || fieldErr.Missing != tc.wantMissing {
+					t.Errorf("field error = %+v, want field %q missing=%v", fieldErr, tc.wantField, tc.wantMissing)
+				}
+			}
+			for _, want := range tc.errContains {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not mention %q", err.Error(), want)
+				}
+			}
+		})
+	}
+}
+
+func TestDiscoverPluginAgents_Cases(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		files           map[string]string
+		want            []string
+		wantSkippedKind string
+	}{
+		{
+			name: "no_agents_directory",
+		},
+		{
+			name: "ignores_non_markdown_files",
+			files: map[string]string{
+				"reviewer.md": "---\nname: reviewer\ndescription: Agent\n---\nBody.\n",
+				"notes.txt":   "---\nname: from-text\ndescription: Agent\n---\nBody.\n",
+			},
+			want: []string{"p:reviewer"},
+		},
+		{
+			name:            "malformed_agent_file_skipped",
+			files:           map[string]string{"bad.md": "---\nnot yaml: [}\n---\n"},
+			wantSkippedKind: "agent",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range tc.files {
+				writeAgentFile(t, dir, "agents", name, content)
+			}
+			agents, skipped, err := discoverPluginAgents(dir, nil, "p", nil)
+			if err != nil {
+				t.Fatalf("discoverPluginAgents error: %v", err)
+			}
+			if len(agents) != len(tc.want) {
+				t.Fatalf("expected %d agents, got %d: %v", len(tc.want), len(agents), agents)
+			}
+			for _, key := range tc.want {
+				if _, ok := agents[key]; !ok {
+					t.Fatalf("missing %s", key)
+				}
+			}
+			if tc.wantSkippedKind == "" {
+				if len(skipped) != 0 {
+					t.Fatalf("skipped = %v, want none", skipped)
+				}
+				return
+			}
+			if len(skipped) != 1 || skipped[0].Kind != tc.wantSkippedKind {
+				t.Fatalf("skipped = %v, want one %s file", skipped, tc.wantSkippedKind)
+			}
+		})
+	}
+}
+
+func TestMergeCommands(t *testing.T) {
+	t.Parallel()
+	instances := []Instance{
+		{Commands: map[string]Command{
+			"p:review": {Name: "review", PluginName: "p", Source: "plugin"},
+		}},
+	}
+	evenerwide := map[string]Command{
+		"review": {Name: "review", Source: "user"},
+	}
+	got := MergeCommands(instances, evenerwide)
+	if len(got) != 2 {
+		t.Fatalf("got %d entries, want 2: %v", len(got), maps.Keys(got))
+	}
+	if got["review"].Source != "user" || got["p:review"].Source != "plugin" {
+		t.Errorf("got %+v, want bare key = user command, namespaced key = plugin command", got)
+	}
+	// Nil inputs are safe.
+	if merged := MergeCommands(nil, nil); len(merged) != 0 {
+		t.Errorf("MergeCommands(nil, nil) = %v, want empty", merged)
+	}
+}
+
+func TestDiscoverPluginCommands_RelativePluginDirSetsAbsoluteFile(t *testing.T) {
+	t.Parallel()
+	dir, err := os.MkdirTemp(".", "commands-relative-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	commandsDir := filepath.Join(dir, "commands")
+	if err := os.MkdirAll(commandsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(commandsDir, "hello.md")
+	if err := os.WriteFile(file, []byte("body"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	commands, _, err := discoverPluginCommands(dir, nil, "p", nil)
+	if err != nil {
+		t.Fatalf("discoverPluginCommands: %v", err)
+	}
+	cmd := commands["p:hello"]
+	if !filepath.IsAbs(cmd.File) {
+		t.Errorf("File = %q, want absolute path", cmd.File)
+	}
+	absFile, err := filepath.Abs(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.File != absFile {
+		t.Errorf("File = %q, want %q", cmd.File, absFile)
+	}
+}
+
+// TestDiscoverPluginCommands_Override covers discoverPluginCommands's override
+// branch: a manifest-declared custom commands path supplements the default
+// commands/ dir (mirrors TestDiscoverPluginAgents_Override).
+func TestDiscoverPluginCommands_Override(t *testing.T) {
+	dir := t.TempDir()
+	customDir := filepath.Join(dir, "extra-commands")
+	if err := os.MkdirAll(customDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(customDir, "extra.md"), []byte(`---
+description: Extra command
+---
+Body.
+`), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	override, err := json.Marshal("extra-commands")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commands, _, err := discoverPluginCommands(dir, override, "p", nil)
+	if err != nil {
+		t.Fatalf("discoverPluginCommands error: %v", err)
+	}
+	if _, ok := commands["p:extra"]; !ok {
+		t.Fatalf("expected override dir command to be discovered, got %v", commands)
+	}
+}
+
+func TestParseCommand(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		data       string
+		cmdName    string
+		pluginName string
+		want       Command
+	}{
+		{
+			name:       "full_frontmatter",
+			cmdName:    "commit",
+			pluginName: "test-plugin",
+			data: `---
+description: Create a git commit
+argument-hint: "[message]"
+allowed-tools:
+  - Bash(git add:*)
+  - Bash(git commit:*)
+model: sonnet
+---
+# Commit
+Create a commit with message: $ARGUMENTS
+`,
+			want: Command{
+				Name: "commit", Description: "Create a git commit", ArgumentHint: "[message]", Model: "sonnet",
+				AllowedTools: []string{"Bash(git add:*)", "Bash(git commit:*)"},
+				Body:         "# Commit\nCreate a commit with message: $ARGUMENTS\n", PluginName: "test-plugin",
+			},
+		},
+		{
+			name:       "minimal_frontmatter",
+			cmdName:    "minimal-cmd",
+			pluginName: "p",
+			data: `---
+description: Does the minimum
+---
+Body here.
+`,
+			want: Command{Name: "minimal-cmd", Description: "Does the minimum", Body: "Body here.\n", PluginName: "p"},
+		},
+		{
+			name:       "no_frontmatter",
+			cmdName:    "bare",
+			pluginName: "p",
+			data:       "Just do the thing, no frontmatter at all.\n",
+			want:       Command{Name: "bare", Body: "Just do the thing, no frontmatter at all.\n", PluginName: "p"},
+		},
+		{
+			name:       "frontmatter_name_ignored",
+			cmdName:    "real-name",
+			pluginName: "p",
+			data: `---
+name: something-else-entirely
+description: d
+---
+Body.
+`,
+			want: Command{Name: "real-name", Description: "d", Body: "Body.\n", PluginName: "p"},
+		},
+		{
+			name:       "allowed_tools_not_a_list",
+			cmdName:    "bad-tools",
+			pluginName: "p",
+			data: `---
+description: bad
+allowed-tools: "not-a-list"
+---
+Body.
+`,
+			want: Command{Name: "bad-tools", Description: "bad", Body: "Body.\n", PluginName: "p"},
+		},
+		{
+			name:       "allowed_tools_non_string_skipped",
+			cmdName:    "mixed-tools",
+			pluginName: "p",
+			data: `---
+description: bad
+allowed-tools:
+  - Bash
+  - 123
+  - Read
+---
+Body.
+`,
+			want: Command{Name: "mixed-tools", Description: "bad", AllowedTools: []string{"Bash", "Read"},
+				Body: "Body.\n", PluginName: "p"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseCommand([]byte(tc.data), tc.cmdName, tc.pluginName)
+			if err != nil {
+				t.Fatalf("ParseCommand error: %v", err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("ParseCommand = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseCommandRejects(t *testing.T) {
+	got, err := ParseCommand([]byte("---\nnot yaml: [}\n---\nBody.\n"), "bad", "p")
+	if err == nil {
+		t.Fatal("expected ParseCommand to fail")
+	}
+	if !reflect.DeepEqual(got, Command{}) {
+		t.Errorf("ParseCommand = %+v, want the zero Command", got)
+	}
+}
+
+func TestDiscoverPluginCommands_Cases(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		pluginName      string
+		files           map[string]string
+		dirs            []string
+		want            map[string]Command
+		wantSkippedKind string
+	}{
+		{
+			name:       "sets_source_and_file",
+			pluginName: "p",
+			files:      map[string]string{"hello.md": "body"},
+			want: map[string]Command{
+				"p:hello": {Name: "hello", Body: "body", PluginName: "p", Source: "plugin", File: "hello.md"},
+			},
+		},
+		{
+			name:       "discovers_commands_with_metadata",
+			pluginName: "my-plugin",
+			files: map[string]string{
+				"cmd-a.md": "---\ndescription: Command A\n---\n# A\n",
+				"cmd-b.md": "---\ndescription: Command B\nmodel: opus\n---\n# B\n",
+			},
+			want: map[string]Command{
+				"my-plugin:cmd-a": {Name: "cmd-a", Description: "Command A", Body: "# A\n", PluginName: "my-plugin", Source: "plugin", File: "cmd-a.md"},
+				"my-plugin:cmd-b": {Name: "cmd-b", Description: "Command B", Model: "opus", Body: "# B\n", PluginName: "my-plugin", Source: "plugin", File: "cmd-b.md"},
+			},
+		},
+		{
+			name:       "frontmatter_less_file",
+			pluginName: "p",
+			files:      map[string]string{"par.md": "Assign two subagents to review adversarially.\n"},
+			want: map[string]Command{
+				"p:par": {Name: "par", Body: "Assign two subagents to review adversarially.\n", PluginName: "p", Source: "plugin", File: "par.md"},
+			},
+		},
+		{
+			name:       "no_commands_directory",
+			pluginName: "p",
+		},
+		{
+			name:            "malformed_command_file_skipped",
+			pluginName:      "p",
+			files:           map[string]string{"bad.md": "---\nnot yaml: [}\n---\n"},
+			wantSkippedKind: "command",
+		},
+		{
+			name:       "ignores_non_markdown_files_and_subdirectories",
+			pluginName: "p",
+			dirs:       []string{"subdir"},
+			files:      map[string]string{"notes.txt": "not a command"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			commandsDir := filepath.Join(dir, "commands")
+			for _, sub := range tc.dirs {
+				if err := os.MkdirAll(filepath.Join(commandsDir, sub), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for name, content := range tc.files {
+				writeAgentFile(t, dir, "commands", name, content)
+			}
+			commands, skipped, err := discoverPluginCommands(dir, nil, tc.pluginName, nil)
+			if err != nil {
+				t.Fatalf("discoverPluginCommands error: %v", err)
+			}
+			want := make(map[string]Command, len(tc.want))
+			for key, cmd := range tc.want {
+				if cmd.File != "" {
+					cmd.File = filepath.Join(commandsDir, cmd.File)
+				}
+				want[key] = cmd
+			}
+			if !reflect.DeepEqual(commands, want) {
+				t.Errorf("commands = %+v, want %+v", commands, want)
+			}
+			if tc.wantSkippedKind == "" {
+				if len(skipped) != 0 {
+					t.Errorf("skipped = %v, want none", skipped)
+				}
+				return
+			}
+			if len(skipped) != 1 || skipped[0].Kind != tc.wantSkippedKind {
+				t.Errorf("skipped = %v, want one %s file", skipped, tc.wantSkippedKind)
+			}
+		})
+	}
+}
+
+func TestResolveCommand(t *testing.T) {
+	fooA := Command{Name: "foo", PluginName: "plugin-a"}
+	fooB := Command{Name: "foo", PluginName: "plugin-b"}
+	for _, tc := range []struct {
+		name     string
+		commands map[string]Command
+		lookup   string
+		want     Command
+		wantErr  error
+		repeat   int
+	}{
+		{
+			name:     "exact_match",
+			commands: map[string]Command{"plugin-a:foo": fooA},
+			lookup:   "plugin-a:foo",
+			want:     fooA,
+		},
+		{
+			name:     "unqualified_match",
+			commands: map[string]Command{"plugin-a:foo": fooA},
+			lookup:   "foo",
+			want:     fooA,
+		},
+		{
+			name:     "not_found",
+			commands: map[string]Command{"plugin-a:foo": fooA},
+			lookup:   "bar",
+			wantErr:  ErrCommandNotFound,
+		},
+		{
+			name:     "ambiguous_unqualified_name",
+			commands: map[string]Command{"plugin-a:foo": fooA, "plugin-b:foo": fooB},
+			lookup:   "foo",
+			wantErr:  ErrAmbiguousCommand,
+			repeat:   50,
+		},
+		{
+			name:     "qualified_name_disambiguates",
+			commands: map[string]Command{"plugin-a:foo": fooA, "plugin-b:foo": fooB},
+			lookup:   "plugin-b:foo",
+			want:     fooB,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repeat := tc.repeat
+			if repeat == 0 {
+				repeat = 1
+			}
+			for range repeat {
+				got, err := ResolveCommand(tc.commands, tc.lookup)
+				if tc.wantErr != nil {
+					if !errors.Is(err, tc.wantErr) {
+						t.Fatalf("ResolveCommand(%q) error = %v, want %v", tc.lookup, err, tc.wantErr)
+					}
+					if !reflect.DeepEqual(got, Command{}) {
+						t.Errorf("ResolveCommand(%q) = %+v, want the zero Command", tc.lookup, got)
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatalf("ResolveCommand(%q) error = %v", tc.lookup, err)
+				}
+				if !reflect.DeepEqual(got, tc.want) {
+					t.Errorf("ResolveCommand(%q) = %+v, want %+v", tc.lookup, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestDiscoverPluginHooks_Cases(t *testing.T) {
+	const hooksJSON = `{"hooks":{"PreToolUse":[{"matcher":"Write","hooks":[{"type":"command","command":"echo hi","timeout":10}]}]}}`
+	for _, tc := range []struct {
+		name          string
+		files         map[string]string
+		dirs          []string
+		manifestHooks json.RawMessage
+		wantErr       bool
+		wantHooks     int
+		wantSource    bool
+	}{
+		{
+			name:          "string_path_to_hooks_file",
+			files:         map[string]string{"hooks.json": hooksJSON},
+			manifestHooks: json.RawMessage(`"hooks.json"`),
+			wantHooks:     1,
+			wantSource:    true,
+		},
+		{
+			name:          "inline_object",
+			manifestHooks: json.RawMessage(hooksJSON),
+			wantHooks:     1,
+		},
+		{
+			name:          "missing_hooks_file_errors",
+			manifestHooks: json.RawMessage(`"nonexistent.json"`),
+			wantErr:       true,
+		},
+		{
+			name:          "unterminated_hooks_path_errors",
+			manifestHooks: json.RawMessage(`"unterminated`),
+			wantErr:       true,
+		},
+		{
+			name:    "default_hooks_path_is_directory_errors",
+			dirs:    []string{"hooks/hooks.json"},
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			loadFixtureFiles(t, dir, tc.files)
+			for _, rel := range tc.dirs {
+				mustMkdirAll(t, filepath.Join(dir, rel))
+			}
+			hooks, _, _, err := discoverPluginHooksDiag(dir, tc.manifestHooks, "p", nil)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("err = nil, want an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("discoverPluginHooksDiag: %v", err)
+			}
+			got := hooks[HookPreToolUse]
+			if len(got) != tc.wantHooks {
+				t.Fatalf("PreToolUse = %d, want %d", len(got), tc.wantHooks)
+			}
+			if tc.wantSource && got[0].SourcePath == "" {
+				t.Error("SourcePath empty, want the resolved hooks file path")
+			}
+		})
+	}
+}
+
+func TestDiscoverPluginOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		kind     string
+		files    map[string]string
+		override string
+		wantKeys []string
+		wantErr  bool
+	}{
+		{
+			name:     "agents_dir_override",
+			kind:     "agents",
+			files:    map[string]string{"extra/other.md": "---\nname: other\ndescription: d\n---\nx\n"},
+			override: `["extra"]`,
+			wantKeys: []string{"p:other"},
+		},
+		{
+			name:     "agents_single_file_override",
+			kind:     "agents",
+			files:    map[string]string{"agents/browser-user.md": "---\nname: browser-user\ndescription: d\ntools: Read, Grep\n---\nx\n"},
+			override: `["./agents/browser-user.md"]`,
+			wantKeys: []string{"p:browser-user"},
+		},
+		{
+			name:     "agents_malformed_override_errors",
+			kind:     "agents",
+			override: `{bad`,
+			wantErr:  true,
+		},
+		{
+			name:     "commands_single_file_override",
+			kind:     "commands",
+			files:    map[string]string{"extra/solo.md": "---\ndescription: Solo\n---\n# S\n"},
+			override: `["./extra/solo.md"]`,
+			wantKeys: []string{"p:solo"},
+		},
+		{
+			name:     "commands_malformed_override_errors",
+			kind:     "commands",
+			override: `{bad`,
+			wantErr:  true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			loadFixtureFiles(t, dir, tc.files)
+			override := json.RawMessage(tc.override)
+			var keysFound map[string]bool
+			var err error
+			switch tc.kind {
+			case "agents":
+				agents, _, discoverErr := discoverPluginAgents(dir, override, "p", nil)
+				err = discoverErr
+				keysFound = make(map[string]bool, len(agents))
+				for key := range agents {
+					keysFound[key] = true
+				}
+			case "commands":
+				commands, _, discoverErr := discoverPluginCommands(dir, override, "p", nil)
+				err = discoverErr
+				keysFound = make(map[string]bool, len(commands))
+				for key := range commands {
+					keysFound[key] = true
+				}
+			default:
+				t.Fatalf("unknown component kind %q", tc.kind)
+			}
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("err = nil, want a %s-override parse error", tc.kind)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("discoverPlugin%s: %v", tc.kind, err)
+			}
+			for _, key := range tc.wantKeys {
+				if !keysFound[key] {
+					t.Fatalf("%s = %v, want %s", tc.kind, keysFound, key)
+				}
+			}
+		})
+	}
+}
+
+// An override that names a missing directory, or is not a path at all, adds
+// nothing and leaves the default directory's components in place.
+func TestDiscoverPluginComponents_UnusableOverrideKeepsDefaults(t *testing.T) {
+	dir := t.TempDir()
+	writeAgentFile(t, dir, "agents", "helper.md", "---\nname: helper\ndescription: d\n---\nx\n")
+	writeAgentFile(t, dir, "commands", "hello.md", "hello\n")
+	for _, override := range []string{`"missing-dir"`, `["missing-dir"]`, `7`, `{"dir": "x"}`, `[7]`} {
+		t.Run(override, func(t *testing.T) {
+			agents, skipped, err := discoverPluginAgents(dir, json.RawMessage(override), "p", nil)
+			if err != nil || len(agents) != 1 || len(skipped) != 0 {
+				t.Fatalf("agents = %v, skipped = %v, err = %v, want only the default dir's agent", agents, skipped, err)
+			}
+			commands, skipped, err := discoverPluginCommands(dir, json.RawMessage(override), "p", nil)
+			if err != nil || len(commands) != 1 || len(skipped) != 0 {
+				t.Fatalf("commands = %v, skipped = %v, err = %v, want only the default dir's command", commands, skipped, err)
+			}
+		})
+	}
+}
+
+// Only Markdown files directly inside a component directory are components.
+func TestDiscoverPluginComponents_IgnoresSubdirectoriesAndOtherFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, kind := range []string{"agents", "commands"} {
+		writeAgentFile(t, dir, filepath.Join(kind, "nested"), "inner.md", "---\nname: inner\ndescription: d\n---\nx\n")
+		writeAgentFile(t, dir, filepath.Join(kind, "directory.md"), "inner.md", "---\nname: inner\ndescription: d\n---\nx\n")
+		writeAgentFile(t, dir, kind, "notes.txt", "---\nname: notes\ndescription: d\n---\nx\n")
+	}
+	if agents, skipped, err := discoverPluginAgents(dir, nil, "p", nil); err != nil || len(agents) != 0 || len(skipped) != 0 {
+		t.Fatalf("agents = %v, skipped = %v, err = %v, want nothing", agents, skipped, err)
+	}
+	if commands, skipped, err := discoverPluginCommands(dir, nil, "p", nil); err != nil || len(commands) != 0 || len(skipped) != 0 {
+		t.Fatalf("commands = %v, skipped = %v, err = %v, want nothing", commands, skipped, err)
+	}
+}
+
+// A stat or directory-read failure other than "not found" is an error, not an
+// empty component set.
+func TestDiscoverPluginComponents_FilesystemFaultsPropagate(t *testing.T) {
+	fault := errors.New("scripted filesystem fault")
+	dir := t.TempDir()
+	writeAgentFile(t, dir, "agents", "helper.md", "---\nname: helper\ndescription: d\n---\nx\n")
+	writeAgentFile(t, dir, "commands", "hello.md", "hello\n")
+
+	t.Run("stat fault", func(t *testing.T) {
+		stubForTest(t, &pluginStat, func(string) (os.FileInfo, error) { return nil, fault })
+		if files, err := componentMarkdownFilesWithReadSet([]string{"component"}, nil); err == nil {
+			t.Fatalf("componentMarkdownFilesWithReadSet = %v, want the stat fault", files)
+		}
+		if _, _, err := discoverPluginAgents(dir, json.RawMessage(`"component"`), "p", nil); err == nil {
+			t.Fatal("agent discovery swallowed the stat fault")
+		}
+		if _, _, err := discoverPluginCommands(dir, json.RawMessage(`"component"`), "p", nil); err == nil {
+			t.Fatal("command discovery swallowed the stat fault")
+		}
+	})
+	t.Run("directory read fault", func(t *testing.T) {
+		stubForTest(t, &pluginReadDir, func(string) ([]os.DirEntry, error) { return nil, fault })
+		if files, err := componentMarkdownFilesWithReadSet([]string{dir}, nil); err == nil {
+			t.Fatalf("componentMarkdownFilesWithReadSet = %v, want the directory read fault", files)
+		}
+		if _, _, err := discoverPluginAgents(dir, nil, "p", nil); err == nil {
+			t.Fatal("agent discovery swallowed the directory read fault")
+		}
+		if _, _, err := discoverPluginCommands(dir, nil, "p", nil); err == nil {
+			t.Fatal("command discovery swallowed the directory read fault")
+		}
+	})
+}
+
+func writeAgentFile(t *testing.T, pluginDir, sub, name, content string) {
+	t.Helper()
+	dir := filepath.Join(pluginDir, sub)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// freshXDGCommandsDir points XDG_CONFIG_HOME at a fresh temp directory and
+// returns the user-global commands directory inside it.
+func freshXDGCommandsDir(t *testing.T) string {
+	t.Helper()
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	return filepath.Join(xdg, "evener", "commands")
+}
+
+type evenerWideWant struct{ source, body string }
+
+type evenerWideScan struct {
+	files map[string]string
+	want  map[string]evenerWideWant
+}
+
+type evenerWideProject struct {
+	gitRoot bool
+	cwd     string
+	files   map[string]string
+}
+
+type evenerWideCase struct {
+	name           string
+	noUserSkills   bool
+	emptyWorkdir   bool
+	project        *evenerWideProject
+	scans          []evenerWideScan
+	wantWarnings   int
+	wantWarningDir bool
+	wantCompatCode bool
+	wantEmptyCode  bool
+}
+
+func singleEvenerWideScan(files map[string]string, want map[string]evenerWideWant) []evenerWideScan {
+	return []evenerWideScan{{files: files, want: want}}
+}
+
+func TestDiscoverEvenerWideCommands(t *testing.T) {
+	for _, tc := range []evenerWideCase{
+		{
+			name:  "user_global_only",
+			scans: singleEvenerWideScan(map[string]string{"review.md": "global body"}, map[string]evenerWideWant{"review": {"user", "global body"}}),
+		},
+		{
+			name:    "project_shadows_user",
+			scans:   singleEvenerWideScan(map[string]string{"review.md": "global body"}, map[string]evenerWideWant{"review": {"project", "project body"}}),
+			project: &evenerWideProject{files: map[string]string{".evener/commands/review.md": "project body"}},
+		},
+		{
+			name: "project_git_root_to_cwd_ordering",
+			scans: singleEvenerWideScan(map[string]string{"review.md": "global body"}, map[string]evenerWideWant{
+				"review":    {"project", "cwd body"},
+				"root-only": {"project", "root-only body"},
+			}),
+			project: &evenerWideProject{gitRoot: true, cwd: "one/two", files: map[string]string{
+				".evener/commands/review.md":         "root body",
+				".evener/commands/root-only.md":      "root-only body",
+				"one/.evener/commands/review.md":     "one body",
+				"one/two/.evener/commands/review.md": "cwd body",
+			}},
+		},
+		{
+			name:         "empty_working_directory_still_scans_user",
+			emptyWorkdir: true,
+			scans:        singleEvenerWideScan(map[string]string{"review.md": "global body"}, map[string]evenerWideWant{"review": {"user", "global body"}}),
+		},
+		{
+			name:  "ignores_non_markdown",
+			scans: singleEvenerWideScan(map[string]string{"review.md": "body", "notes.txt": "x"}, map[string]evenerWideWant{"review": {"user", "body"}}),
+		},
+		{
+			name: "isolated_xdg_config_home",
+			scans: []evenerWideScan{
+				{files: map[string]string{"first.md": "first body"}, want: map[string]evenerWideWant{"first": {"user", "first body"}}},
+				{files: map[string]string{"second.md": "second body"}, want: map[string]evenerWideWant{"second": {"user", "second body"}}},
+			},
+		},
+		{
+			// EVENER_NO_USER_SKILLS pins #3487: the tool-fluency harness sets
+			// EVENER_NO_USER_SKILLS so an eval round depends only on the
+			// revision under test, and the operator's user-global commands are
+			// one source that must not reach it. Project commands stay, so a
+			// probe still sees the commands its own fixture declares.
+			name:         "hides_user_global_when_no_user_skills",
+			noUserSkills: true,
+			scans:        singleEvenerWideScan(map[string]string{"operator-cmd.md": "operator body"}, map[string]evenerWideWant{"project-cmd": {"project", "project body"}}),
+			project:      &evenerWideProject{files: map[string]string{".evener/commands/project-cmd.md": "project body"}},
+		},
+		{
+			name: "rejects_bad_names",
+			scans: singleEvenerWideScan(map[string]string{
+				"ok.md":         "body",
+				"p:forge.md":    "body", // colon: namespace forgery
+				"my command.md": "body", // whitespace: uninvokable
+				".md":           "body", // file named exactly ".md"
+			}, map[string]evenerWideWant{"ok": {"user", "body"}}),
+			wantWarnings: 3,
+		},
+		{
+			name:          "malformed_frontmatter_skipped",
+			scans:         singleEvenerWideScan(map[string]string{"broken.md": "---\n[unclosed\n---\nbody"}, nil),
+			wantWarnings:  1,
+			wantEmptyCode: true,
+		},
+		{
+			name: "unenforced_frontmatter_is_compatibility_advisory",
+			scans: singleEvenerWideScan(
+				map[string]string{"front.md": "---\nmodel: gpt-5.2\nallowed-tools:\n  - shell\n---\nbody"},
+				map[string]evenerWideWant{"front": {"user", "body"}},
+			),
+			wantWarnings:   1,
+			wantCompatCode: true,
+		},
+		{
+			name: "advisories",
+			scans: singleEvenerWideScan(map[string]string{
+				"exec.md":  "run !`git status` here",
+				"front.md": "---\nmodel: gpt-5.2\nallowed-tools:\n  - shell\n---\nbody",
+			}, map[string]evenerWideWant{
+				"exec":  {"user", "run !`git status` here"},
+				"front": {"user", "body"},
+			}),
+			wantWarnings:   2,
+			wantWarningDir: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.noUserSkills {
+				t.Setenv(envvars.EVENERNoUserSkills.Name, "1")
+			}
+			var env execenv.ExecutionEnvironment
+			if tc.emptyWorkdir {
+				env = execenv.NewLocalExecutionEnvironment("")
+			}
+			if tc.project != nil {
+				root := t.TempDir()
+				loadFixtureFiles(t, root, tc.project.files)
+				if tc.project.gitRoot {
+					mustMkdirAll(t, filepath.Join(root, ".git"))
+				}
+				cwd := root
+				if tc.project.cwd != "" {
+					cwd = filepath.Join(root, tc.project.cwd)
+				}
+				env = execenv.NewLocalExecutionEnvironment(cwd)
+			}
+			for _, scan := range tc.scans {
+				userDir := freshXDGCommandsDir(t)
+				loadFixtureFiles(t, userDir, scan.files)
+				got, warnings := DiscoverEvenerWideCommands(env)
+				checkEvenerwideWarnings(t, warnings, userDir, tc)
+				gotWants := make(map[string]evenerWideWant, len(got))
+				for name, cmd := range got {
+					gotWants[name] = evenerWideWant{source: cmd.Source, body: cmd.Body}
+				}
+				if !maps.Equal(gotWants, scan.want) {
+					t.Errorf("commands = %v, want %v", gotWants, scan.want)
+				}
+			}
+		})
+	}
+}
+
+func checkEvenerwideWarnings(t *testing.T, warnings []events.WarningData, userDir string, tc evenerWideCase) {
+	t.Helper()
+	if len(warnings) != tc.wantWarnings {
+		t.Fatalf("warnings = %v, want %d", warnings, tc.wantWarnings)
+	}
+	if tc.wantEmptyCode && warnings[0].Code != "" {
+		t.Errorf("malformed warning code = %q, want empty", warnings[0].Code)
+	}
+	for _, w := range warnings {
+		if tc.wantWarningDir && !strings.Contains(w.Message, userDir) {
+			t.Errorf("warning %q does not name the file under %s", w.Message, userDir)
+		}
+	}
+	if tc.wantCompatCode && warnings[0].Code != events.WarningCodePluginCompatibility {
+		t.Errorf("warning code = %q, want %q", warnings[0].Code, events.WarningCodePluginCompatibility)
+	}
+}
+
+func TestScanEvenerwideDir_Unreadable(t *testing.T) {
+	for _, unreadableDir := range []bool{true, false} {
+		name := "unreadable_file"
+		if unreadableDir {
+			name = "unreadable_dir"
+		}
+		t.Run(name, func(t *testing.T) {
+			testperm.RequireUnreadablePathEnforced(t)
+			dir := t.TempDir()
+			scanDir := dir
+			target := filepath.Join(dir, "secret.md")
+			restoreMode := os.FileMode(0o644)
+			if unreadableDir {
+				scanDir = filepath.Join(dir, "unreadable")
+				mustMkdirAll(t, scanDir)
+				target = filepath.Join(scanDir, "x.md")
+				restoreMode = 0o755
+			}
+			if err := os.WriteFile(target, []byte("body"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			chmodPath := target
+			if unreadableDir {
+				chmodPath = scanDir
+			}
+			if err := os.Chmod(chmodPath, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(chmodPath, restoreMode) })
+
+			out := map[string]Command{}
+			var warnings []events.WarningData
+			scanEvenerwideDir(scanDir, "user", out, &warnings)
+			if len(warnings) == 0 {
+				t.Errorf("expected %s warning, got none", name)
+			}
+		})
+	}
+}
+
+func TestDiscoverEvenerWideCommands_HomeFallback(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", home)
+	loadFixtureFiles(t, filepath.Join(home, ".config", "evener", "commands"), map[string]string{
+		"home.md": "home body",
+	})
+	got, warnings := DiscoverEvenerWideCommands(nil)
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", warnings)
+	}
+	cmd, ok := got["home"]
+	if !ok || cmd.Source != "user" || cmd.Body != "home body" {
+		t.Fatalf("commands = %+v, want user command 'home' with body 'home body'", got)
+	}
+
+	orig := evenerwideUserHomeDir
+	t.Cleanup(func() { evenerwideUserHomeDir = orig })
+	evenerwideUserHomeDir = func() (string, error) { return "", os.ErrNotExist }
+	if dir := globalCommandsDir(); dir != "" {
+		t.Fatalf("globalCommandsDir() with UserHomeDir error = %q, want empty", dir)
+	}
+}
+
+// fixtureRoot is t.TempDir() with symlinks resolved, for a fixture whose
+// expectations are built from a plugin directory this package reports back.
+//
+// SkillSources resolves and absolutizes every directory it is given, because
+// a symlinked plugin and its target have to collide under one name rather
+// than load twice, so the source and the diagnostics it returns carry the
+// resolved spelling.
+//
+// The step itself is internal/testfs.CanonicalTempDir, whose doc carries the
+// macOS symlink mechanics; this name only keeps the package's existing
+// fixtures readable.
+func fixtureRoot(t *testing.T) string {
+	t.Helper()
+	return testfs.CanonicalTempDir(t)
+}
+
+// The manifest decoder inherits encoding/json's nesting limit of 10000: deeper
+// arrays and objects are refused without a panic or stack overflow, while the
+// same manifest with shallow nesting parses. The nesting sits in a field the
+// manifest ignores, so nothing but its depth refuses it.
+func TestParseManifestSurvivesDeepNesting(t *testing.T) {
+	arrays := func(depth int) string { return strings.Repeat("[", depth) + strings.Repeat("]", depth) }
+	objects := func(depth int) string { return strings.Repeat(`{"a":`, depth) + "1" + strings.Repeat("}", depth) }
+	for name, nested := range map[string]func(int) string{"array": arrays, "object": objects} {
+		t.Run(name, func(t *testing.T) {
+			manifest := func(depth int) []byte {
+				return []byte(`{"name":"deep","ignored":` + nested(depth) + `}`)
+			}
+			if _, err := ParseManifest(manifest(50)); err != nil {
+				t.Fatalf("shallow nesting must parse: %v", err)
+			}
+			m, err := ParseManifest(manifest(100000))
+			if err == nil {
+				t.Fatal("a manifest nested past the limit parsed")
+			}
+			if !manifestIsZero(m) {
+				t.Fatalf("rejected input did not return the zero Manifest: %#v", m)
+			}
+		})
+	}
+}
+
+func TestDiscoverPluginMCPConfigsLogoutInlineDecodeFailureShadowsFile(t *testing.T) {
+	pluginDir := t.TempDir()
+	pluginDir, err := filepath.EvalSymlinks(pluginDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, ".mcp.json"),
+		[]byte(`{"mcpServers":{"alpha":{"type":"http","url":"https://plugin-file.example.test/mcp"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inline := json.RawMessage(`{"alpha":{"type":"http","url":123}}`)
+
+	strictConfigs, _, err := discoverPluginMCPConfigsWithLaunchEnvMode(pluginDir, inline, "plug", nil, mcpconfig.StrictDiscovery)
+	if err != nil {
+		t.Fatalf("strict discovery: %v", err)
+	}
+	if len(strictConfigs) != 1 || strictConfigs[0].Name != "plugin_plug_alpha" ||
+		strictConfigs[0].URL != "https://plugin-file.example.test/mcp" || strictConfigs[0].EndpointUnresolved {
+		t.Fatalf("strict configs = %+v, want lower .mcp.json entry after skipped inline layer", strictConfigs)
+	}
+
+	logoutConfigs, _, err := discoverPluginMCPConfigsWithLaunchEnvMode(pluginDir, inline, "plug", nil, mcpconfig.LogoutDiscovery)
+	if err != nil {
+		t.Fatalf("logout discovery: %v", err)
+	}
+	if len(logoutConfigs) != 1 || logoutConfigs[0].Name != "plugin_plug_alpha" || !logoutConfigs[0].EndpointUnresolved {
+		t.Fatalf("logout configs = %+v, want undecodable inline override retained unresolved", logoutConfigs)
+	}
+}
+
+func TestDiscoverPluginMCPConfigsLogoutFileDecodeFailureErrors(t *testing.T) {
+	t.Run("malformed .mcp.json", func(t *testing.T) {
+		pluginDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(pluginDir, ".mcp.json"), []byte(`{invalid`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		strictConfigs, warnings, err := discoverPluginMCPConfigsWithLaunchEnvMode(pluginDir, nil, "plug", nil, mcpconfig.StrictDiscovery)
+		if err != nil || len(strictConfigs) != 0 || len(warnings) != 1 {
+			t.Fatalf("strict = (%+v, %v, %v), want skipped layer with one warning", strictConfigs, warnings, err)
+		}
+		if _, _, err := discoverPluginMCPConfigsWithLaunchEnvMode(pluginDir, nil, "plug", nil, mcpconfig.LogoutDiscovery); !errors.Is(err, ErrLogoutMCPConfig) {
+			t.Fatalf("logout error = %v, want ErrLogoutMCPConfig", err)
+		}
+	})
+
+	t.Run("malformed inline manifest", func(t *testing.T) {
+		pluginDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(pluginDir, ".mcp.json"),
+			[]byte(`{"mcpServers":{"alpha":{"type":"http","url":"https://plugin-file.example.test/mcp"}}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		inline := json.RawMessage(`"not-an-object"`)
+		strictConfigs, warnings, err := discoverPluginMCPConfigsWithLaunchEnvMode(pluginDir, inline, "plug", nil, mcpconfig.StrictDiscovery)
+		if err != nil || len(strictConfigs) != 1 || len(warnings) != 1 {
+			t.Fatalf("strict = (%+v, %v, %v), want lower file layer with one warning", strictConfigs, warnings, err)
+		}
+		if _, _, err := discoverPluginMCPConfigsWithLaunchEnvMode(pluginDir, inline, "plug", nil, mcpconfig.LogoutDiscovery); !errors.Is(err, ErrLogoutMCPConfig) {
+			t.Fatalf("logout error = %v, want ErrLogoutMCPConfig", err)
+		}
+	})
+}
+
+func TestResolveLogoutServerMalformedLowerFileWithManifestTarget(t *testing.T) {
+	pluginDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(pluginDir, ".mcp.json"), []byte(`{invalid`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inline := json.RawMessage(`{"alpha":{"type":"http","url":"https://plugin-manifest.example.test/mcp"}}`)
+
+	strictConfigs, warnings, err := discoverPluginMCPConfigsWithLaunchEnvMode(pluginDir, inline, "plug", nil, mcpconfig.StrictDiscovery)
+	if err != nil || len(strictConfigs) != 1 || strictConfigs[0].Name != "plugin_plug_alpha" ||
+		strictConfigs[0].URL != "https://plugin-manifest.example.test/mcp" || len(warnings) != 1 {
+		t.Fatalf("strict = (%+v, %v, %v), want manifest server and one lower-file warning", strictConfigs, warnings, err)
+	}
+
+	instance := Instance{Dir: pluginDir, Manifest: Manifest{Name: "plug", MCPServers: inline}}
+	logoutConfig, found, err := ResolveLogoutServer(instance, nil, "alpha")
+	if err != nil {
+		t.Fatalf("logout discovery for manifest target: %v", err)
+	}
+	if !found || logoutConfig.Name != "plugin_plug_alpha" ||
+		logoutConfig.URL != "https://plugin-manifest.example.test/mcp" || logoutConfig.EndpointUnresolved {
+		t.Fatalf("logout config = (%+v, %v), want resolved manifest target", logoutConfig, found)
+	}
+
+	if _, found, err := ResolveLogoutServer(instance, nil, "beta"); !errors.Is(err, ErrLogoutMCPConfig) || found {
+		t.Fatalf("logout discovery target missing from manifest error = %v, want ErrLogoutMCPConfig", err)
+	}
+}
+
+func TestResolveLogoutServerMalformedLowerFileWithUnresolvedManifestTarget(t *testing.T) {
+	const missingEnv = "EVENER_TEST_UNSET_MANIFEST_LOGOUT_ENDPOINT"
+	t.Setenv(missingEnv, "")
+	if err := os.Unsetenv(missingEnv); err != nil {
+		t.Fatalf("Unsetenv(%s): %v", missingEnv, err)
+	}
+	pluginDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(pluginDir, ".mcp.json"), []byte(`{invalid`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inline := json.RawMessage(`{"alpha":{"type":"http","url":"https://${` + missingEnv + `}.example.test/mcp"}}`)
+	instance := Instance{Dir: pluginDir, Manifest: Manifest{Name: "plug", MCPServers: inline}}
+	logoutConfig, found, err := ResolveLogoutServer(instance, nil, "alpha")
+	if err != nil {
+		t.Fatalf("logout discovery for unresolved manifest target: %v", err)
+	}
+	if !found || logoutConfig.Name != "plugin_plug_alpha" || !logoutConfig.EndpointUnresolved {
+		t.Fatalf("logout config = (%+v, %v), want unresolved manifest target retained", logoutConfig, found)
+	}
+}
+
+// TestLoadRefusesAManifestOverTheWholeFileCap pins the cap the shared reader
+// brings to every plugin load: a manifest past the cap fails the load instead
+// of being pulled into memory whole.
+func TestLoadRefusesAManifestOverTheWholeFileCap(t *testing.T) {
+	dir := makePluginDir(t, "oversize-manifest")
+	orig := execenv.MaxWholeFileReadBytes
+	execenv.MaxWholeFileReadBytes = 8
+	t.Cleanup(func() { execenv.MaxWholeFileReadBytes = orig })
+
+	if _, err := Load(dir); err == nil {
+		t.Fatal("a manifest over the whole-file cap loaded")
+	}
+}
+
+// Validation reads manifest-declared agents and commands and hook configs
+// wherever they resolve, including outside the plugin directory through
+// overrides, ${CLAUDE_PLUGIN_ROOT} expansion, and symlinks. LoadWithReadSet
+// records those paths; MCP warnings and skill discovery cannot change Broken,
+// so their inputs are deliberately absent from the read set.
+func TestLoadWithReadSetRecordsOutsideValidationReads(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pluginDir := filepath.Join(root, "installed")
+	shared := filepath.Join(root, "shared")
+	if err := os.MkdirAll(filepath.Join(pluginDir, ".claude-plugin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(shared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	helper := filepath.Join(shared, "helper.md")
+	validHelper := []byte("---\nname: helper\ndescription: helps\n---\nbody\n")
+	if err := os.WriteFile(helper, validHelper, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hooks := filepath.Join(shared, "hooks.json")
+	if err := os.WriteFile(hooks, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mcpConfig := filepath.Join(pluginDir, ".mcp.json")
+	if err := os.WriteFile(mcpConfig, []byte(`{"mcpServers":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	skillDir := filepath.Join(shared, "skills", "s")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	skillFile := filepath.Join(skillDir, "SKILL.md")
+	if err := os.WriteFile(skillFile, []byte("---\nname: s\ndescription: d\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(shared, "skills"), filepath.Join(pluginDir, "skills")); err != nil {
+		t.Fatal(err)
+	}
+
+	relHelper, err := filepath.Rel(pluginDir, helper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(shared, "missing.md")
+	relMissing, err := filepath.Rel(pluginDir, missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := fmt.Sprintf(`{"name":"widget","version":"1.0.0","agents":[%q],"commands":[%q],"hooks":"${CLAUDE_PLUGIN_ROOT}/../shared/hooks.json"}`, relHelper, relMissing)
+	if err := os.WriteFile(filepath.Join(pluginDir, ".claude-plugin", "plugin.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, reads, err := LoadWithReadSet(pluginDir)
+	if err != nil {
+		t.Fatalf("LoadWithReadSet: %v", err)
+	}
+	byPath := map[string]ReadStamp{}
+	for _, read := range reads {
+		byPath[read.Path] = read
+	}
+	wantPaths := []string{
+		helper,
+		pluginDir + "/../shared/hooks.json",
+	}
+	for _, path := range wantPaths {
+		stamp, ok := byPath[path]
+		if !ok || !stamp.Exists {
+			t.Fatalf("read set lacks existing outside path %q: %+v", path, reads)
+		}
+	}
+	if stamp := byPath[missing]; stamp.Exists || stamp.StatError != "not-exist" {
+		t.Fatalf("missing path stamp = %+v, want a missing identity", stamp)
+	}
+	if _, ok := byPath[mcpConfig]; ok {
+		t.Fatalf("read set recorded MCP config %q, whose warnings cannot change Broken: %+v", mcpConfig, reads)
+	}
+	if _, ok := byPath[filepath.Join(pluginDir, "skills", "s", "SKILL.md")]; ok {
+		t.Fatalf("read set recorded a skill path, whose discovery cannot change Broken: %+v", reads)
+	}
+
+	// A broken outside component fails validation but still returns the read
+	// set naming that path, so the gate can cache and later clear the broken
+	// answer when the file changes.
+	if err := os.WriteFile(helper, []byte("not an agent\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	brokenInstance, brokenReads, err := LoadWithReadSet(pluginDir)
+	if err != nil {
+		t.Fatalf("LoadWithReadSet: %v", err)
+	}
+	if len(brokenInstance.SkippedComponents) == 0 {
+		t.Fatal("LoadWithReadSet did not skip a broken outside agent")
+	}
+	var found bool
+	for _, read := range brokenReads {
+		if read.Path == helper && read.Exists {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("broken LoadWithReadSet error read set = %+v, want the outside helper path", brokenReads)
+	}
+}
+
+func TestLoadWithReadSetReturnsReadSetOnLoadError(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pluginDir := filepath.Join(root, "installed")
+	if err := os.MkdirAll(filepath.Join(pluginDir, ".claude-plugin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hooks := filepath.Join(root, "hooks.json")
+	if err := os.WriteFile(hooks, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"name":"widget","version":"1.0.0","hooks":"${CLAUDE_PLUGIN_ROOT}/../hooks.json"}`
+	if err := os.WriteFile(filepath.Join(pluginDir, ".claude-plugin", "plugin.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, reads, err := LoadWithReadSet(pluginDir)
+	if err == nil {
+		t.Fatal("LoadWithReadSet accepted a malformed hooks file")
+	}
+	var found bool
+	for _, read := range reads {
+		if read.Path == pluginDir+"/../hooks.json" && read.Exists {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("LoadWithReadSet error read set = %+v, want the failing hooks path", reads)
+	}
+}
+
+func TestLoadWithReadSetRecordsManifestFallback(t *testing.T) {
+	dir := t.TempDir()
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(resolved, ".codex-plugin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codexManifest := filepath.Join(resolved, ".codex-plugin", "plugin.json")
+	if err := os.WriteFile(codexManifest, []byte(`{"name":"widget","version":"1.0.0"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	instance, reads, err := LoadWithReadSet(resolved)
+	if err != nil {
+		t.Fatalf("LoadWithReadSet: %v", err)
+	}
+	if instance.ManifestFlavor != "codex" || instance.ManifestPath != codexManifest {
+		t.Fatalf("LoadWithReadSet manifest = flavor %q path %q, want codex at %q", instance.ManifestFlavor, instance.ManifestPath, codexManifest)
+	}
+	byPath := map[string]ReadStamp{}
+	for _, read := range reads {
+		byPath[read.Path] = read
+	}
+	claudeManifest := filepath.Join(resolved, ".claude-plugin", "plugin.json")
+	if stamp := byPath[claudeManifest]; stamp.Exists || stamp.StatError != "not-exist" {
+		t.Fatalf("missing Claude manifest stamp = %+v, want a missing identity", stamp)
+	}
+	if stamp := byPath[codexManifest]; !stamp.Exists {
+		t.Fatalf("Codex manifest stamp = %+v, want an existing identity", stamp)
+	}
+}
+
+func TestLoadWithReadSetRecordsStatErrorClasses(t *testing.T) {
+	root := t.TempDir()
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pluginDir := filepath.Join(resolvedRoot, "installed")
+	if err := os.MkdirAll(filepath.Join(pluginDir, ".claude-plugin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(resolvedRoot, "blocked", "helper.md")
+	rel, err := filepath.Rel(pluginDir, outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := fmt.Sprintf(`{"name":"widget","version":"1.0.0","agents":[%q]}`, rel)
+	if err := os.WriteFile(filepath.Join(pluginDir, ".claude-plugin", "plugin.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stampForOutside := func() ReadStamp {
+		t.Helper()
+		_, reads, _ := LoadWithReadSet(pluginDir)
+		for _, read := range reads {
+			if read.Path == outside {
+				return read
+			}
+		}
+		t.Fatalf("read set lacks %q: %+v", outside, reads)
+		return ReadStamp{}
+	}
+
+	if stamp := stampForOutside(); stamp.Exists || stamp.StatError != "not-exist" {
+		t.Fatalf("missing outside component stamp = %+v, want not-exist", stamp)
+	}
+
+	if err := os.WriteFile(filepath.Join(resolvedRoot, "blocked"), []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if stamp := stampForOutside(); stamp.Exists || stamp.StatError != "not-directory" {
+		t.Fatalf("ENOTDIR outside component stamp = %+v, want not-directory", stamp)
+	}
+	if err := os.Remove(filepath.Join(resolvedRoot, "blocked")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Mkdir(filepath.Dir(outside), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, outside); err != nil {
+		t.Fatal(err)
+	}
+	if stamp := stampForOutside(); stamp.Exists || stamp.StatError != "loop" {
+		t.Fatalf("ELOOP outside component stamp = %+v, want loop", stamp)
+	}
+}
+
+func TestStatErrorClass(t *testing.T) {
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{nil, ""},
+		{fs.ErrNotExist, "not-exist"},
+		{fs.ErrPermission, "permission"},
+		{syscall.ENOTDIR, "not-directory"},
+		{syscall.ELOOP, "loop"},
+		{errors.New("other"), "error"},
+	}
+	for _, tc := range cases {
+		if got := StatErrorClass(tc.err); got != tc.want {
+			t.Errorf("StatErrorClass(%v) = %q, want %q", tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestSkillSourcesMetadataOnlyFirstManifestReservation(t *testing.T) {
+	// SkillSources reports these back resolved, so the fixture builds its
+	// expectations from the resolved spelling.
+	first, second := fixtureRoot(t), fixtureRoot(t)
+	for _, dir := range []string{first, second} {
+		if err := os.MkdirAll(filepath.Join(dir, ".claude-plugin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".claude-plugin", "plugin.json"), []byte(`{"name":"probe"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "skills", "selected"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "skills", "selected", "SKILL.md"), []byte("---\nname: selected\ndescription: fixture\n---\nSELECTED_1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(first, "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(first, "hooks", "hooks.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(first); err == nil {
+		t.Fatal("fixture must fail full component loading")
+	}
+	missing := filepath.Join(t.TempDir(), "absent")
+	sources, diagnostics := SkillSources([]string{first, second, missing})
+	if len(sources) != 1 || sources[0].Name != "probe" || sources[0].Dir != first {
+		t.Fatalf("sources=%+v", sources)
+	}
+	if len(diagnostics) != 2 || diagnostics[0].Category != "collision" || diagnostics[0].Source != first || diagnostics[0].OtherSource != second || diagnostics[1].Category != "unreadable_source" {
+		t.Fatalf("diagnostics=%+v", diagnostics)
+	}
+	c := skill.Discover(nil, skill.DiscoverOptions{HomeDir: t.TempDir(), Plugins: sources})
+	if d, err := c.ResolveExact("probe:selected"); err != nil || d.Meta.SkillFile != filepath.Join(first, "skills", "selected", "SKILL.md") {
+		t.Fatalf("selected=%+v err=%v", d, err)
+	}
+}
+
+func TestSkillSourcesSelectsASymlinkedPluginByItsRealDirectory(t *testing.T) {
+	root := fixtureRoot(t)
+	target := filepath.Join(root, "revision")
+	if err := os.MkdirAll(filepath.Join(target, ".claude-plugin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, ".claude-plugin", "plugin.json"), []byte(`{"name":"probe"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(target, "skills", "selected"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "skills", "selected", "SKILL.md"), []byte("---\nname: selected\ndescription: fixture\n---\nBODY\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "current")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	sources, diagnostics := SkillSources([]string{link})
+	if len(diagnostics) != 0 || len(sources) != 1 || sources[0].Dir != target {
+		t.Fatalf("sources=%+v diagnostics=%+v, want the target directory %q", sources, diagnostics, target)
+	}
+	c := skill.Discover(nil, skill.DiscoverOptions{HomeDir: t.TempDir(), Plugins: sources})
+	if d, err := c.ResolveExact("probe:selected"); err != nil || d.Meta.SkillFile != filepath.Join(target, "skills", "selected", "SKILL.md") {
+		t.Fatalf("selected=%+v err=%v", d, err)
+	}
+}
+
+// TestMain keeps the bundled-skills cache these tests publish, which is shared
+// by every Evener process of this user and deliberately outlives each one (in
+// the temp dir, or the user cache dir on Windows), inside a root of the run's
+// own that is removed when the run ends. It also drops any ambient
+// EVENER_NO_USER_SKILLS, which would otherwise flip DiscoverEvenerWideCommands
+// away from the user-global commands dir the tests deliberately cover (#3487).
+func TestMain(m *testing.M) {
+	_ = os.Unsetenv(envvars.EVENERNoUserSkills.Name)
+	os.Exit(sandboxtest.Run(m, "evener-plugin-test-"))
 }
