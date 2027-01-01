@@ -141,6 +141,7 @@ type delegateTreeController struct {
 	idleReleaseArmSeq uint64
 	watchEnqueues     map[uint64]*delegateWatchReceipt
 	watchDeliveries   map[uint64]*delegateWatchReceipt
+	watchRunEnds      map[string]*delegateWatchRunEnd
 	// attentionCauses carries provenance across the delegate hop; it has its
 	// own lock.
 	attentionCauses delivery.DelegateAttentionCauses
@@ -507,6 +508,7 @@ func openDelegateTreeController(cfg delegateTreeControllerConfig) (*delegateTree
 		idleReleaseTimers:   make(map[string]idleReleaseTimerHandle),
 		watchEnqueues:       make(map[uint64]*delegateWatchReceipt),
 		watchDeliveries:     make(map[uint64]*delegateWatchReceipt),
+		watchRunEnds:        make(map[string]*delegateWatchRunEnd),
 		reclamations:        make(map[uint64]*delegateRuntimeReclamationClaim),
 		reclaiming:          make(map[string]uint64),
 		releasing:           make(map[string]*Session),

@@ -513,7 +513,17 @@ func delegateFinishMetadataEvents(events []delegatestore.Event, lease delegateLe
 func (c *delegateTreeController) generationFinishedPlansLocked(lease delegateLease, deliveryID string) (delegateMutationPlans, context.CancelFunc) {
 	c.releaseSettlementClaimsForLeaseLocked(lease)
 	untrackStopLocked(c, func(s *delegateStopState) map[delegateLease]struct{} { return s.active }, lease)
+	handoff := c.reserveWatchRunEndLocked(lease)
 	cancel := c.releaseGenerationLocked(lease)
+	if handoff != nil {
+		release := cancel
+		cancel = func() {
+			handoff()
+			if release != nil {
+				release()
+			}
+		}
+	}
 	c.evidenceVersion++
 	plan := c.capturedPlanLocked(lease.delegateID)
 	plans := delegateMutationPlans{updates: []delegateUpdatePlan{plan}}
