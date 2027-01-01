@@ -60,6 +60,34 @@ func TestFallbackChain_ClampsToFallbackModelLevels(t *testing.T) {
 			want:          "medium",
 			wantEffortMsg: "fallback effort = %q, want medium (the default, within opus-4-5's levels)",
 		},
+		{
+			name:          "ConfiguredLow",
+			fallback:      "claude-opus-4-5",
+			sessionEffort: "low",
+			want:          "low",
+			wantEffortMsg: "fallback effort = %q, want low (a configured low effort is within opus-4-5's levels)",
+		},
+		{
+			name:          "ConfiguredMedium",
+			fallback:      "claude-opus-4-5",
+			sessionEffort: "medium",
+			want:          "medium",
+			wantEffortMsg: "fallback effort = %q, want medium (a configured medium effort is within opus-4-5's levels)",
+		},
+		{
+			name:          "ConfiguredHigh",
+			fallback:      "claude-opus-4-5",
+			sessionEffort: "high",
+			want:          "high",
+			wantEffortMsg: "fallback effort = %q, want high (a configured high effort is within opus-4-5's levels)",
+		},
+		{
+			name:          "ConfiguredXhighClamps",
+			fallback:      "claude-opus-4-5",
+			sessionEffort: "xhigh",
+			want:          "high",
+			wantEffortMsg: "fallback effort = %q, want high (xhigh clamped to opus-4-5's levels)",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
