@@ -99,7 +99,7 @@ public final class SessionScope {
     @ObservationIgnored private var madeDelegates = false
     @ObservationIgnored private var madeNotes = false
     @ObservationIgnored private var madePresentation = false
-    @ObservationIgnored private var closed = false
+    @ObservationIgnored private(set) var closed = false
     @ObservationIgnored private(set) var openedForReading = false
     @ObservationIgnored private var deleted = false
     @ObservationIgnored private var checkpointRead: Task<Void, Never>?
@@ -522,6 +522,7 @@ public final class SessionScope {
     /// subscription is released.
     func close() {
         guard !closed else { return }
+        composer.flushDraft()
         saveConversation(forcing: true)
         closed = true
         checkpointRead?.cancel()
@@ -554,6 +555,7 @@ struct SessionScopeContext {
     let persistence: any Persistence
     let cache: ConversationCache
     let cacheAccess: ConversationCache.Access
+    let open: @MainActor (String) -> SessionScopeHandle?
     let reach: @MainActor () -> HubReach
     let boardRow: @MainActor (String) -> BoardRow?
     let hostSource: @MainActor (String) -> Source?

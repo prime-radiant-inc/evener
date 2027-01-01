@@ -115,6 +115,23 @@ struct ComposerStoreTests {
         return (composer, runtime)
     }
 
+    @Test func typingSavesOffTheMainThreadAndSendClearsTheLatestDraft() async throws {
+        let storage = FlakyPersistence { value in
+            guard let draft = value as? ComposerDraft else { return false }
+            return draft.pendingSubmission == nil && Thread.isMainThread
+        }
+        let (composer, _) = try makeComposer(using: storage)
+        try composer.setText("first", replacing: NSRange(location: 0, length: 0), typing: true)
+        try await settled("the typed draft reached storage") {
+            (try? storage.load(ComposerDraft.self, forKey: "draft:local:s1"))?.text == "first"
+        }
+        for i in 1...10 { try composer.setText("edit \(i)", typing: true) }
+        let sent = try composer.send()
+        #expect(sent.displayInput?.first?.text == "edit 10")
+        let (reopened, _) = try makeComposer(using: storage)
+        #expect(reopened.draft.isEmpty)
+    }
+
     enum DraftSource: CaseIterable { case typed, earlierCopy, share }
 
     @Test(arguments: DraftSource.allCases)

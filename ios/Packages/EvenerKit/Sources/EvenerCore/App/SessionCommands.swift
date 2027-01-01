@@ -66,8 +66,11 @@ extension SessionScope {
             try composer.send()
             return nil
         }
-        guard supports(action) else { throw SessionCommandError.unavailable }
+        guard !closed, supports(action) else { throw SessionCommandError.unavailable }
         guard !runningComposerCommand else { return nil }
+        // A return to this conversation must edit the same draft the reply checks.
+        let handle = context.open(ref)
+        defer { handle?.release() }
         runningComposerCommand = true
         defer { runningComposerCommand = false }
         let argument = words.dropFirst().first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -91,7 +94,7 @@ extension SessionScope {
         case .clear, .aside:
             return action
         }
-        if composer.draft == draft { try composer.setText("") }
+        if !closed, composer.draft == draft { try composer.setText("") }
         return nil
     }
 

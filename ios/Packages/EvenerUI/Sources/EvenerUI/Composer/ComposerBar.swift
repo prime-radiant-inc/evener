@@ -24,7 +24,7 @@ struct ComposerBar: View {
     /// What the composer could not do, said once above it.
     @State private var problem: ComposerProblem?
     @State private var focused = false
-    @State private var selection: TextSelection?
+    @State private var selection = ComposerSelection()
     @State private var invoked: SessionCommand?
     @State private var invocationDraft: ComposerDraft?
     @State private var restoreFocusAfterPicker = false
@@ -41,7 +41,7 @@ struct ComposerBar: View {
                 }
                 .padding(.bottom, 6)
             } else {
-                ComposerNotice(scope: scope, problem: problem)
+                ComposerNotice(scope: scope, problem: problem ?? (scope.composer.draftSaveFailed ? .draftNotSaved : nil))
             }
             ComposerCapsule(stacksField: isComposing) {
                 AddMenu(count: scope.composer.draft.attachments.count, acceptsFiles: scope.thread.model?.capabilities.fileInput == true,
@@ -151,7 +151,7 @@ struct ComposerBar: View {
                     // which limit a pick breaks.
                     let text = composer.draft.text
                     let range: Range<String.Index>
-                    if let selection, case .selection(let chosen) = selection.indices,
+                    if let current = selection.current, case .selection(let chosen) = current.indices,
                        chosen.lowerBound >= text.startIndex, chosen.upperBound <= text.endIndex,
                        Range(NSRange(chosen, in: text), in: text) != nil {
                         range = chosen
@@ -165,7 +165,7 @@ struct ComposerBar: View {
                        let inserted = anchor.range(in: updated, attachment: item) {
                         let end = inserted.upperBound
                         let caret = end != updated.endIndex && updated[end].isWhitespace ? updated.index(after: end) : end
-                        selection = TextSelection(insertionPoint: caret)
+                        selection.target = TextSelection(insertionPoint: caret)
                     }
                 } catch ComposerSubmitError.attachments(let rejection) {
                     problem = .attachment(rejection, prepared.kind)
@@ -336,7 +336,7 @@ private struct ComposerField: View {
     let scope: SessionScope
     let preparing: Bool
     var focused: Binding<Bool>
-    @Binding var selection: TextSelection?
+    @Binding var selection: ComposerSelection
     @Binding var problem: ComposerProblem?
     let send: () -> Void
 
@@ -360,7 +360,7 @@ private struct DraftField: View {
     let sends: Bool
     let steers: Bool
     var focused: Binding<Bool>
-    @Binding var selection: TextSelection?
+    @Binding var selection: ComposerSelection
     @Binding var problem: ComposerProblem?
     let send: () -> Void
 
@@ -369,13 +369,13 @@ private struct DraftField: View {
     @Environment(\.quoteFocus) private var quoteFocus
 
     var body: some View {
-        CompletionStrip(target: .session(scope), selection: $selection, focused: focused.wrappedValue, problem: $problem)
+        CompletionStrip(target: .session(scope), selection: $selection.target, focused: focused.wrappedValue, problem: $problem)
         ComposerTextView(
             text: { composer.draft.text },
             didEdit: { text, range in
                     guard text != composer.draft.text else { return }
                     do {
-                        try composer.setText(text, replacing: range)
+                        try composer.setText(text, replacing: range, typing: true)
                         // A line about the draft as it was has been read
                         // once the person types on.
                         problem = nil
@@ -405,7 +405,7 @@ private struct DraftField: View {
         .focusedValue(\.evenerDraftHasText, !composer.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         .onChange(of: quoteFocus.wrappedValue, initial: true) {
             guard quoteFocus.wrappedValue else { return }
-            selection = TextSelection(insertionPoint: composer.draft.text.endIndex)
+            selection.target = TextSelection(insertionPoint: composer.draft.text.endIndex)
             focused.wrappedValue = true
             problem = nil
             quoteFocus.wrappedValue = false

@@ -126,7 +126,9 @@ import Testing
         let key = try #require(TranscriptRows.unrolled(timeline).last?.key)
         try #require(live.transcript.row(forKey: key) != nil)
         let draft = UUID().uuidString
-        try live.composer.setText(draft)
+        let prompt = UUID().uuidString
+        try live.composer.setText(draft, typing: true)
+        first.hub?.launch.setPrompt(prompt, typing: true)
         await first.sceneChanged(to: .background)
         connected.withLock { $0 = false }
         let next = AppModel(dependencies: dependencies)
@@ -144,6 +146,7 @@ import Testing
         #expect(!offline.composer.actions.stop.isAvailable)
         #expect(!offline.composer.actions.steer.isAvailable)
         #expect(offline.composer.draft.text == draft)
+        #expect(next.hub?.launch.prompt == prompt)
         // The Board's other sessions may be saved too.
         #expect(await next.hub?.savedConversations().map(\.ref).contains(ref) == true)
 

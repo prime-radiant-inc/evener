@@ -50,6 +50,43 @@ func startParams(_ request: LaunchHub.Request) throws -> ThreadStartParams {
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct LaunchStoreTests {
+    @Test func typingSavesOffTheMainThreadAndRetiringFencesTheLastPrompt() async throws {
+        let hub = try LaunchHub()
+        let entered = DispatchSemaphore(value: 0)
+        let resume = DispatchSemaphore(value: 0)
+        defer { resume.signal() }
+        let storage = FlakyPersistence { value in
+            guard let record = value as? SavedLaunchDraft, record.importedAttachments == nil else { return false }
+            if record.draft.prompt == "edit 1" {
+                entered.signal()
+                #expect(resume.wait(timeout: .now() + 5) == .success)
+            }
+            return Thread.isMainThread
+        }
+        let store = makeStore(hub, persistence: storage)
+        let image = ComposerAttachment(marker: 1, kind: .image, mediaType: "image/png", data: Data([1, 2]), name: "sample.png")
+        try store.acceptShare(id: UUID(), text: "", attachments: [image])
+        store.setPrompt("first", replacing: NSRange(location: 0, length: 0), typing: true)
+        try #require(store.storageProblem == nil)
+        let key = LaunchStore.draftKey(hubID: hub.session.hub.id)
+        try await settled("the typed prompt reached storage") {
+            (try? storage.load(SavedLaunchDraft.self, forKey: key))?.draft.prompt == "first"
+        }
+        store.setPrompt("edit 1", typing: true)
+        try await settled("a prompt write is in progress") { entered.wait(timeout: .now()) == .success }
+        // A form update that leaves the snapshot unchanged must not join the write.
+        store.setAccessMode(store.accessMode)
+        for i in 2...10 { store.setPrompt("edit \(i)", typing: true) }
+        #expect(store.prompt == "edit 10")
+        store.setPrompt("first", typing: true)
+        resume.signal()
+        store.retire()
+        let reopened = makeStore(hub, persistence: storage)
+        #expect(reopened.prompt == "first")
+        #expect(reopened.attachments.map(\.data) == [image.data])
+        await hub.shutDown()
+    }
+
     // MARK: Starting
 
     @Test func aReopenedLaunchSendsOnlyTheSelectedOccurrenceAndTranslatesOnlyTheStagedAnchor() async throws {
@@ -934,11 +971,18 @@ struct LaunchStoreTests {
     func takesTheHubsMostRecentProjectWhenNothingWasEverStartedHere(shared: Bool) async throws {
         let hub = try LaunchHub()
         await hub.connect()
-        let store = makeStore(hub)
+        let storage = FlakyPersistence { value in
+            if let record = value as? SavedLaunchDraft, record.draft.prompt == "typing" {
+                #expect(!Thread.isMainThread)
+            }
+            return false
+        }
+        let store = makeStore(hub, persistence: storage)
         if shared { try store.acceptShare(id: UUID(), text: "Review this", attachments: []) }
         await store.open()
         #expect(store.cwd == "")
         let metadata = Task { await store.loadMetadata() }
+        if !shared { store.setPrompt("typing", typing: true) }
         try await hub.answer("evener/projects/recent", projectList(["/home/jesse/git/evener", "/home/jesse/git/docs"]))
         // The project's own models are read, not the ones for no project.
         let models = try await hub.request("model/list")
@@ -946,6 +990,10 @@ struct LaunchStoreTests {
         hub.reply(models, try modelList([]))
         await metadata.value
         #expect(store.cwd == "/home/jesse/git/evener")
+        store.retire()
+        let restored = makeStore(hub, persistence: storage)
+        #expect(restored.cwd == store.cwd)
+        #expect(restored.prompt == store.prompt)
         await hub.shutDown()
     }
 
@@ -1003,8 +1051,8 @@ struct LaunchStoreTests {
         let persistence = InMemoryPersistence()
         let store = makeStore(hub, persistence: persistence)
         await store.setCwd("/project", refresh: false)
-        store.setPrompt("throw me away")
         store.setAccessMode(.readOnly)
+        store.setPrompt("throw me away", typing: true)
         store.discard()
         #expect(store.source == LaunchHost.local)
         #expect(store.cwd == "")
@@ -1082,8 +1130,9 @@ struct LaunchStoreTests {
         let store = makeStore(hub, persistence: persistence)
         await store.setCwd("/project", refresh: false)
         persistence.failSaves(true)
-        store.setPrompt("go")
-        #expect(store.storageProblem == .cannotSave)
+        store.setPrompt("go", typing: true)
+        try await settled("the launch draft save failed") { store.storageProblem == .cannotSave }
+        #expect(store.prompt == "go")
         #expect(await store.start() == .blocked)
         #expect(!store.unconfirmedCreation)
         persistence.failSaves(false)
@@ -1133,7 +1182,7 @@ struct LaunchStoreTests {
         let persistence = InMemoryPersistence()
         let store = makeStore(hub, persistence: persistence)
         await store.setCwd("/project", refresh: false)
-        store.setPrompt("fix the flaky test")
+        store.setPrompt("fix the flaky test", typing: true)
         let starting = Task { await store.start() }
         try await hub.answer("thread/start", startedThread())
         #expect(createdRef(await starting.value) == "local:t")
