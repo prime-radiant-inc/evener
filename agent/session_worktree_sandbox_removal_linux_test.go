@@ -301,7 +301,7 @@ func TestLossCheckReadsNoIgnoredDirectory(t *testing.T) {
 	}
 	defer done()
 	entry := strings.TrimSpace(wtGit(t, lane, "rev-parse", "--absolute-git-dir"))
-	if err := requireNothingToLose(run, lane, entry); err != nil {
+	if err := worktree.RequireNothingToLose(run, lane, entry); err != nil {
 		t.Fatalf("a clean lane is not removable: %v", err)
 	}
 }

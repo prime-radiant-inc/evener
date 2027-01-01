@@ -219,7 +219,7 @@ func (s *Session) collectRegisteredLanes(ctx context.Context, run worktree.GitRu
 			continue
 		}
 		sc := *e.Record
-		if err := laneOutOfReach(sc, e.Path); err != nil {
+		if err := worktree.LaneOutOfReach(sc, e.Path); err != nil {
 			skipped = append(skipped, WorktreeSweepEntry{Name: e.Name, Path: e.Path, Reason: err.Error()})
 			continue
 		}
@@ -496,7 +496,7 @@ func (s *Session) reconcileOrphanSidecars(ctx context.Context, run worktree.GitR
 		}
 		if !sc.WorktreeRemoved {
 			lanePath := sc.LanePath(filepath.Dir(metaDir))
-			err := laneOutOfReach(sc, lanePath)
+			err := worktree.LaneOutOfReach(sc, lanePath)
 			if err == nil {
 				err = worktree.RequireLaneNotMoved(run, sc, lanePath)
 			}
@@ -627,7 +627,7 @@ func (s *Session) pruneGitRegistry(run worktree.GitRunner, control *execenv.Loca
 			return false, fmt.Sprintf("prunable entry %s is still on disk (%s); git worktree repair, run without a path in the main checkout, can restore it", e.Path, e.PrunableReason), nil
 		}
 		if record != nil {
-			if err := laneOutOfReach(*record, e.Path); err != nil {
+			if err := worktree.LaneOutOfReach(*record, e.Path); err != nil {
 				return false, fmt.Sprintf("prunable entry %s: %v", e.Path, err), nil
 			}
 		}
