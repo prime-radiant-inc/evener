@@ -126,21 +126,12 @@ func newBackgroundHoldSession(t *testing.T, jobID string) (*Session, *int) {
 	return sess, kicks
 }
 
-// newStateQuietYieldSession builds a state-backed quiet-yield session with the
-// verification job running and the serve-loop callbacks wired.
-func newStateQuietYieldSession(t *testing.T, stateDir string, steps ...func(llm.Request) llm.Response) (*Session, *int) {
+// newQuietYieldSession builds a quiet-yield session with the verification job
+// running and the serve-loop callbacks wired. A non-empty stateDir persists
+// session metadata there; empty leaves the session without durable state.
+func newQuietYieldSession(t *testing.T, stateDir string, steps ...func(llm.Request) llm.Response) (*Session, *int) {
 	t.Helper()
 	sess := newSession(t, withDir(t.TempDir()), withStateDir(stateDir), withSteps(steps...))
-	kicks := wireKickAndNotify(sess)
-	seedRunningBackgroundJob(t, sess, "job_verify")
-	return sess, kicks
-}
-
-// newInterleavedBackgroundSession builds a quiet-yield session with an
-// interleaved notification and the verification job running.
-func newInterleavedBackgroundSession(t *testing.T, steps ...func(llm.Request) llm.Response) (*Session, *int) {
-	t.Helper()
-	sess := newSession(t, withDir(t.TempDir()), withSteps(steps...))
 	kicks := wireKickAndNotify(sess)
 	seedRunningBackgroundJob(t, sess, "job_verify")
 	return sess, kicks
@@ -693,7 +684,7 @@ func TestGoalHoldQuietYieldParksActiveGoal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			stateDir := t.TempDir()
-			sess, kicks := newStateQuietYieldSession(t, stateDir, tc.makeSteps(t)...)
+			sess, kicks := newQuietYieldSession(t, stateDir, tc.makeSteps(t)...)
 			sess.getOrCreateGoalStore().Set("verify the patch", time.Now())
 			if tc.enqueueNotif {
 				sess.enqueueJobNotification(delivery.WatchNotification("job_prev", "output_match: done"))
@@ -740,7 +731,7 @@ func TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation(t *t
 	t.Run("empty wake preserves hold until real loud notification resumes goal", func(t *testing.T) {
 		t.Parallel()
 		var sess *Session
-		sess, kicks := newInterleavedBackgroundSession(t,
+		sess, kicks := newQuietYieldSession(t, "",
 			func(llm.Request) llm.Response {
 				return agenttest.ToolCallResponse(writeFileCall("w1", "work.txt", "step 1"))
 			},
@@ -793,7 +784,7 @@ func TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation(t *t
 	t.Run("empty wake kicks once dependents have drained", func(t *testing.T) {
 		t.Parallel()
 		var sess *Session
-		sess, kicks := newInterleavedBackgroundSession(t,
+		sess, kicks := newQuietYieldSession(t, "",
 			func(llm.Request) llm.Response {
 				return agenttest.ToolCallResponse(writeFileCall("w1", "work.txt", "step 1"))
 			},
@@ -876,7 +867,7 @@ func TestGoalHoldInterleavedNotificationNormalReplyRearmsAfterQuietYield(t *test
 	t.Run("admitted loud notification reply clears hold and rearms", func(t *testing.T) {
 		t.Parallel()
 		var sess *Session
-		sess, kicks := newInterleavedBackgroundSession(t,
+		sess, kicks := newQuietYieldSession(t, "",
 			func(llm.Request) llm.Response {
 				sess.enqueueJobNotification(delivery.WatchNotification("job_prev", "output_match: done"))
 				return quietYieldResponse("q1", quietArgs)
@@ -901,7 +892,7 @@ func TestGoalHoldInterleavedNotificationNormalReplyRearmsAfterQuietYield(t *test
 	t.Run("filtered cleared-timer notification preserves hold", func(t *testing.T) {
 		t.Parallel()
 		var sess *Session
-		sess, kicks := newInterleavedBackgroundSession(t,
+		sess, kicks := newQuietYieldSession(t, "",
 			func(llm.Request) llm.Response {
 				staleTick := delivery.WatchNotification("self", "timer")
 				staleTick.WatchID = "watch_cleared_timer"
@@ -979,7 +970,7 @@ func TestGoalExternalProgressResetsNoProgressStreak(t *testing.T) {
 			steps = append(steps, func(llm.Request) llm.Response {
 				return quietYieldResponse("q1", quietArgs)
 			})
-			sess, _ := newStateQuietYieldSession(t, stateDir, steps...)
+			sess, _ := newQuietYieldSession(t, stateDir, steps...)
 
 			store := sess.getOrCreateGoalStore()
 			now := time.Now()
