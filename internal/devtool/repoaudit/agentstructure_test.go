@@ -9,16 +9,6 @@ import (
 	"primeradiant.com/evener/internal/testfs"
 )
 
-func TestAgentStructureRatchetsAreRegistered(t *testing.T) {
-	t.Parallel()
-	for _, c := range checks {
-		if c.name == "agent-structure-ratchets" {
-			return
-		}
-	}
-	t.Errorf("agent-structure-ratchets is not in checks")
-}
-
 func TestAgentStructureRuleReportContract(t *testing.T) {
 	t.Parallel()
 	rule := agentStructureRule{
@@ -217,6 +207,19 @@ var _ = tinyone.F
 }
 
 func TestAgentStructureRatchetsEndToEnd(t *testing.T) {
+	var registered check
+	found := false
+	for _, c := range checks {
+		if c.name == "agent-structure-ratchets" {
+			registered = c
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("agent-structure-ratchets is not registered in checks")
+	}
+
 	root := writeAgentFixture(t, nil)
 	t.Chdir(root)
 
@@ -240,7 +243,7 @@ func TestAgentStructureRatchetsEndToEnd(t *testing.T) {
 	// Exact ceilings: pass with no notes and no findings.
 	setCeilings(exact)
 	var out strings.Builder
-	if status := runChecks([]check{{"agent-structure-ratchets", agentStructureRatchets}}, &out); status != 0 {
+	if status := runChecks([]check{registered}, &out); status != 0 {
 		t.Fatalf("at exact ceilings status = %d, want 0:\n%s", status, out.String())
 	}
 	if strings.Contains(out.String(), "NOTE ") || strings.Contains(out.String(), "FAIL ") {
@@ -252,7 +255,7 @@ func TestAgentStructureRatchetsEndToEnd(t *testing.T) {
 	lowered[2] = 4 // sessionStructFields
 	setCeilings(lowered)
 	out.Reset()
-	if status := runChecks([]check{{"agent-structure-ratchets", agentStructureRatchets}}, &out); status != 1 {
+	if status := runChecks([]check{registered}, &out); status != 1 {
 		t.Fatalf("above ceiling status = %d, want 1:\n%s", status, out.String())
 	}
 	if !strings.Contains(out.String(), "FAIL agent-structure-ratchets: sessionStructFields") {
@@ -264,7 +267,7 @@ func TestAgentStructureRatchetsEndToEnd(t *testing.T) {
 	raised[6] = 2 // tinySingleCallerInternalPkgs
 	setCeilings(raised)
 	out.Reset()
-	if status := runChecks([]check{{"agent-structure-ratchets", agentStructureRatchets}}, &out); status != 0 {
+	if status := runChecks([]check{registered}, &out); status != 0 {
 		t.Fatalf("below ceiling status = %d, want 0:\n%s", status, out.String())
 	}
 	if !strings.Contains(out.String(), "NOTE agent-structure-ratchets: tinySingleCallerInternalPkgs") {
