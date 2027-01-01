@@ -197,10 +197,6 @@ func (s *Session) setAgentNote(note string) (stored string, changed bool) {
 	return s.notes.SetAgentNote(s.notesHost(), note)
 }
 
-func (s *Session) removeSessionURL(id string) bool {
-	return s.notes.RemoveURL(s.notesHost(), id)
-}
-
 // sessionURLsForTest returns a copy of the session's URL list.
 func (s *Session) sessionURLsForTest() []schema.SessionURL {
 	return s.notes.StagedURLs(s.notesHost())
