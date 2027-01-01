@@ -76,8 +76,8 @@ func TestJobStatusTerminalReadResetsPollState(t *testing.T) {
 		{
 			name:     "shell job",
 			target:   "job-terminal",
-			running:  jobStatusResult{Status: "running", Phase: "working", RunningForMS: &runningMS},
-			terminal: jobStatusResult{Status: "completed"},
+			running:  jobview.JobStatus{Status: "running", Phase: "working", RunningForMS: &runningMS},
+			terminal: jobview.JobStatus{Status: "completed"},
 		},
 		{
 			name:     "delegate",

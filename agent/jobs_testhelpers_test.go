@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -40,7 +41,7 @@ func (jm *jobManager) createShell(opts createShellOpts) (*jobstore.JobRecord, er
 		ParentJobID:      parentJobID,
 		ParentDelegateID: parentDelegateID,
 		StartedAt:        startedAt,
-		Phase:            job.PhaseProcessRunning,
+		Phase:            jobview.PhaseProcessRunning,
 		LastActivity:     &startedAt,
 		OutputPath:       outputPath,
 		Provenance:       provenance.Clone(jobProvenance),

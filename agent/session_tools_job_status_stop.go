@@ -10,7 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/supervision/job"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
@@ -37,7 +37,7 @@ func jobStatusTool(s *Session, args map[string]any, maxChars int) (any, error) {
 	if live, liveErr := jm.findJobRecord(target); liveErr == nil {
 		rec = live
 	}
-	out := projectJobStatus(jm.now(), rec)
+	out := jobview.ProjectJobStatus(jm.now(), rec)
 	rendered, err := marshalBoundedJSON(out, maxChars)
 	if err != nil {
 		return "", err
@@ -185,7 +185,7 @@ func jobStopTool(ctx context.Context, s *Session, args map[string]any, maxChars 
 		JobID:          rec.JobID,
 		Type:           string(rec.Type),
 		Status:         string(rec.Status),
-		Reason:         stringPtrOrNil(rec.Reason),
+		Reason:         jobview.OptionalString(rec.Reason),
 		PreviousStatus: string(previousStatus),
 		Outcome:        classifyStopOutcome(previousStatus, rec),
 	}
@@ -295,28 +295,6 @@ func delegateStopJobResult(result delegateStopResult, completed bool, requestedB
 		Outcome:        outcome,
 		RequestedBy:    requestedBy,
 	}
-}
-
-type jobStatusResult struct {
-	ID               string  `json:"id"`
-	JobID            string  `json:"job_id"`
-	Type             string  `json:"type"`
-	Kind             string  `json:"kind"`
-	Status           string  `json:"status"`
-	Description      string  `json:"description"`
-	Phase            string  `json:"phase,omitempty"`
-	Reason           *string `json:"reason,omitempty"`
-	ExhaustionBudget string  `json:"exhaustion_budget,omitempty"`
-	ExhaustionLimit  int     `json:"exhaustion_limit,omitempty"`
-	Resumable        *bool   `json:"resumable,omitempty"`
-	RunningForMS     *int64  `json:"running_for_ms,omitempty"`
-	DurationMS       *int64  `json:"duration_ms,omitempty"`
-	QuietForMS       *int64  `json:"quiet_for_ms,omitempty"`
-	StartedAt        string  `json:"started_at"`
-	EndedAt          *string `json:"ended_at,omitempty"`
-	LastEventAt      *string `json:"last_event_at,omitempty"`
-	TranscriptRef    string  `json:"transcript_ref"`
-	ExitCode         *int    `json:"exit_code,omitempty"`
 }
 
 type delegateStatusResult struct {
@@ -515,80 +493,4 @@ func classifyStopOutcome(previous jobstore.Status, rec *jobstore.JobRecord) stri
 		return "cancelled_by_request"
 	}
 	return "completed_during_stop"
-}
-
-//go:fix inline
-func publicJobKind(t jobstore.JobType) string {
-	_ = t
-	return jobKindShell
-}
-
-func defaultJobPhase(rec *jobstore.JobRecord) string {
-	if rec == nil || rec.Status.IsTerminal() {
-		return ""
-	}
-	if rec.Phase != "" {
-		return rec.Phase
-	}
-	switch rec.Type {
-	case jobstore.JobShell:
-		return job.PhaseProcessRunning
-	default:
-		return ""
-	}
-}
-
-func projectJobStatus(now time.Time, rec *jobstore.JobRecord) jobStatusResult {
-	last := rec.StartedAt
-	if rec.LastActivity != nil {
-		last = *rec.LastActivity
-	} else if rec.EndedAt != nil {
-		last = *rec.EndedAt
-	}
-
-	out := jobStatusResult{
-		ID:               rec.JobID,
-		JobID:            rec.JobID,
-		Type:             string(rec.Type),
-		Kind:             publicJobKind(rec.Type),
-		Status:           string(rec.Status),
-		Description:      jobstore.DisplayLabel(rec),
-		Phase:            defaultJobPhase(rec),
-		Reason:           stringPtrOrNil(rec.Reason),
-		ExhaustionBudget: rec.ExhaustionBudget,
-		ExhaustionLimit:  rec.ExhaustionLimit,
-		StartedAt:        rec.StartedAt.Format(time.RFC3339Nano),
-		EndedAt:          timePtrOrNil(rec.EndedAt),
-		LastEventAt:      timePtrOrNil(&last),
-		TranscriptRef:    jobstore.JobTranscriptRef(rec),
-		ExitCode:         rec.ExitCode,
-	}
-	if rec.Status.IsTerminal() {
-		end := now
-		if rec.EndedAt != nil {
-			end = *rec.EndedAt
-		}
-		out.DurationMS = new(end.Sub(rec.StartedAt).Milliseconds())
-		out.Phase = ""
-	} else {
-		out.RunningForMS = new(now.Sub(rec.StartedAt).Milliseconds())
-		out.QuietForMS = new(now.Sub(last).Milliseconds())
-	}
-	return out
-}
-
-// lastActivityProjection renders a record's last_activity timestamp. A running
-// job carries a live LastActivity stamp. A terminal record reloaded from the
-// store has no stamp (LastActivity is in-memory only, never folded), so it
-// falls back to the most recent activity it can attest: EndedAt, then
-// StartedAt.
-func lastActivityProjection(rec *jobstore.JobRecord) *string {
-	if rec.LastActivity != nil {
-		return timePtrOrNil(rec.LastActivity)
-	}
-	if rec.EndedAt != nil {
-		return timePtrOrNil(rec.EndedAt)
-	}
-	started := rec.StartedAt
-	return timePtrOrNil(&started)
 }

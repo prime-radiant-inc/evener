@@ -3,10 +3,8 @@ package agent
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
 // TestMarshalBoundedJSON covers marshalBoundedJSON including the error and bounds-exceeded paths.
@@ -26,31 +24,6 @@ func TestMarshalBoundedJSON(t *testing.T) {
 	got, err = marshalBoundedJSON("short", 100)
 	if err != nil || got == "" {
 		t.Fatalf("within bounds: got=%q err=%v", got, err)
-	}
-}
-
-// TestDefaultJobPhase covers defaultJobPhase.
-func TestDefaultJobPhase(t *testing.T) {
-	t.Parallel()
-	// Nil record.
-	if got := defaultJobPhase(nil); got != "" {
-		t.Fatalf("nil: %q", got)
-	}
-	// Terminal record.
-	if got := defaultJobPhase(&jobstore.JobRecord{Status: jobstore.StatusCompleted, Type: jobstore.JobShell, Phase: "custom"}); got != "" {
-		t.Fatalf("terminal: %q", got)
-	}
-	// Non-terminal with explicit phase.
-	if got := defaultJobPhase(&jobstore.JobRecord{Status: jobstore.StatusRunning, Phase: "custom"}); got != "custom" {
-		t.Fatalf("explicit phase: %q", got)
-	}
-	// Non-terminal shell, no phase.
-	if got := defaultJobPhase(&jobstore.JobRecord{Status: jobstore.StatusRunning, Type: jobstore.JobShell}); got != job.PhaseProcessRunning {
-		t.Fatalf("shell no phase: %q", got)
-	}
-	// Non-terminal, non-shell.
-	if got := defaultJobPhase(&jobstore.JobRecord{Status: jobstore.StatusRunning, Type: jobstore.JobType("other")}); got != "" {
-		t.Fatalf("non-shell: %q", got)
 	}
 }
 
@@ -93,76 +66,6 @@ func TestClassifyStopOutcome(t *testing.T) {
 	// Completed during stop.
 	if got := classifyStopOutcome(jobstore.StatusRunning, &jobstore.JobRecord{Status: jobstore.StatusCompleted}); got != "completed_during_stop" {
 		t.Fatalf("completed: %q", got)
-	}
-}
-
-// TestPublicJobKind covers publicJobKind.
-func TestPublicJobKind(t *testing.T) {
-	t.Parallel()
-	if got := publicJobKind(jobstore.JobShell); got != jobKindShell {
-		t.Fatalf("shell: %q", got)
-	}
-}
-
-// TestProjectJobStatus covers projectJobStatus for both terminal and non-terminal records.
-func TestProjectJobStatus(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 1, 15, 10, 30, 0, 0, time.UTC)
-	started := now.Add(-5 * time.Minute)
-
-	// Terminal record with EndedAt.
-	endedAt := now.Add(-1 * time.Minute)
-	result := projectJobStatus(now, &jobstore.JobRecord{
-		JobID:     "job_1",
-		Type:      jobstore.JobShell,
-		Status:    jobstore.StatusCompleted,
-		StartedAt: started,
-		EndedAt:   &endedAt,
-		Reason:    "exit_zero",
-		ExitCode:  new(0),
-	})
-	if result.JobID != "job_1" || result.Status != "completed" {
-		t.Fatalf("terminal result = %+v", result)
-	}
-	if result.DurationMS == nil || *result.DurationMS != int64(4*60*1000) {
-		t.Fatalf("duration = %v, want 4 min", result.DurationMS)
-	}
-	if result.Phase != "" {
-		t.Fatalf("terminal phase should be empty: %q", result.Phase)
-	}
-	if result.TranscriptRef != "job:job_1" {
-		t.Fatalf("transcript ref = %q", result.TranscriptRef)
-	}
-
-	// Non-terminal record with LastActivity.
-	lastActivity := now.Add(-30 * time.Second)
-	result = projectJobStatus(now, &jobstore.JobRecord{
-		JobID:        "job_2",
-		Type:         jobstore.JobShell,
-		Status:       jobstore.StatusRunning,
-		StartedAt:    started,
-		LastActivity: &lastActivity,
-	})
-	if result.RunningForMS == nil || *result.RunningForMS != int64(5*60*1000) {
-		t.Fatalf("running for = %v, want 5 min", result.RunningForMS)
-	}
-	if result.QuietForMS == nil || *result.QuietForMS != int64(30*1000) {
-		t.Fatalf("quiet for = %v, want 30s", result.QuietForMS)
-	}
-	if result.Phase != job.PhaseProcessRunning {
-		t.Fatalf("non-terminal shell phase = %q, want %q", result.Phase, job.PhaseProcessRunning)
-	}
-
-	// Non-terminal without LastActivity uses EndedAt for "last".
-	result = projectJobStatus(now, &jobstore.JobRecord{
-		JobID:     "job_3",
-		Type:      jobstore.JobShell,
-		Status:    jobstore.StatusRunning,
-		StartedAt: started,
-		EndedAt:   &endedAt,
-	})
-	if result.QuietForMS == nil {
-		t.Fatal("quiet for should not be nil")
 	}
 }
 

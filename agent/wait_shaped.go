@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/tool"
 )
 
@@ -29,7 +30,7 @@ func (s *Session) waitRefusal(what string) error {
 // (a finished target is always worth reading).
 func jobStatusPollState(state any) string {
 	switch st := state.(type) {
-	case jobStatusResult:
+	case jobview.JobStatus:
 		if st.RunningForMS == nil {
 			return ""
 		}

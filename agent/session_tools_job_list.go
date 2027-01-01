@@ -227,29 +227,29 @@ func projectDelegateListItem(now time.Time, visible delegateVisibleRow, nameMap 
 		Description:          snapshot.descriptor.Description,
 		OwnerSessionID:       snapshot.descriptor.OwnerSessionID,
 		VisibleToSessionID:   snapshot.descriptor.VisibleSessionID,
-		TranscriptRef:        stringPtrOrNil(snapshot.transcriptRef),
+		TranscriptRef:        jobview.OptionalString(snapshot.transcriptRef),
 		Resumable:            &resumable,
-		NotResumableReason:   stringPtrOrNil(snapshot.notResumableReason),
+		NotResumableReason:   jobview.OptionalString(snapshot.notResumableReason),
 		StartedAt:            status.RunStartedAt,
 		RunningForMS:         status.RunningForMS,
 		DurationMS:           status.DurationMS,
 		QuietForMS:           status.QuietForMS,
-		LastActivity:         stringPtrOrNil(status.LatestActivityAt),
+		LastActivity:         jobview.OptionalString(status.LatestActivityAt),
 		Depth:                visible.depth,
 		Task:                 snapshot.descriptor.Task,
 		AgentType:            snapshot.descriptor.AgentType,
 		Tools:                tools,
 		Model:                snapshot.descriptor.ResolvedModel,
 		ReasoningEffort:      snapshot.descriptor.Config.ReasoningEffort,
-		ParentDelegateID:     stringPtrOrNil(snapshot.parentID),
+		ParentDelegateID:     jobview.OptionalString(snapshot.parentID),
 		LatestActivitySortAt: snapshot.latestActivityAt,
 	}
 	if snapshot.lastOutcome != nil {
-		item.Reason = stringPtrOrNil(snapshot.lastOutcome.Reason)
+		item.Reason = jobview.OptionalString(snapshot.lastOutcome.Reason)
 		item.ExhaustionBudget = string(snapshot.lastOutcome.ExhaustionBudget)
 		item.ExhaustionLimit = snapshot.lastOutcome.ExhaustionLimit
 		endedAt := snapshot.lastOutcome.EndedAt
-		item.EndedAt = timePtrOrNil(&endedAt)
+		item.EndedAt = jobview.OptionalTime(&endedAt)
 	}
 	return item
 }

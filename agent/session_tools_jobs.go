@@ -29,7 +29,6 @@ const (
 	jobToolResultMinJSONChars   = 800
 	jobManagerUnavailableReason = "job manager is not available"
 	jobKindAgent                = "agent"
-	jobKindShell                = "shell"
 	jobPhaseStarting            = "starting"
 	jobPhaseAwaitingModel       = "awaiting_model"
 	jobPhaseModelStreaming      = "model_streaming"
@@ -504,7 +503,7 @@ func projectJobRecordForViewer(viewer *Session, assessor *Session, rec *jobstore
 func projectJobRecordAt(viewer *Session, assessor *Session, rec *jobstore.JobRecord, now time.Time) jobListEntry {
 	_ = viewer
 	_ = assessor
-	statusView := projectJobStatus(now, rec)
+	statusView := jobview.ProjectJobStatus(now, rec)
 	return jobListEntry{
 		ID:                 rec.JobID,
 		JobID:              rec.JobID,
@@ -512,25 +511,25 @@ func projectJobRecordAt(viewer *Session, assessor *Session, rec *jobstore.JobRec
 		Type:               string(rec.Type),
 		Status:             string(rec.Status),
 		Phase:              statusView.Phase,
-		Reason:             stringPtrOrNil(rec.Reason),
+		Reason:             jobview.OptionalString(rec.Reason),
 		Description:        jobstore.DisplayLabel(rec),
-		ParentJobID:        stringPtrOrNil(rec.ParentJobID),
-		ParentDelegateID:   stringPtrOrNil(rec.ParentDelegateID),
+		ParentJobID:        jobview.OptionalString(rec.ParentJobID),
+		ParentDelegateID:   jobview.OptionalString(rec.ParentDelegateID),
 		OwnerSessionID:     rec.OwnerSessionID,
 		VisibleToSessionID: rec.VisibleToSession,
-		TranscriptRef:      stringPtrOrNil(statusView.TranscriptRef),
+		TranscriptRef:      jobview.OptionalString(statusView.TranscriptRef),
 		ExhaustionBudget:   rec.ExhaustionBudget,
 		ExhaustionLimit:    rec.ExhaustionLimit,
 		StartedAt:          rec.StartedAt.Format(time.RFC3339Nano),
-		EndedAt:            timePtrOrNil(rec.EndedAt),
+		EndedAt:            jobview.OptionalTime(rec.EndedAt),
 		RunningForMS:       statusView.RunningForMS,
 		DurationMS:         statusView.DurationMS,
 		QuietForMS:         statusView.QuietForMS,
 		LastEventAt:        statusView.LastEventAt,
-		LastActivity:       lastActivityProjection(rec),
+		LastActivity:       jobview.LastActivityProjection(rec),
 		ExitCode:           rec.ExitCode,
 		TotalBytes:         rec.OutputBytes,
-		Command:            stringPtrOrNil(rec.Command),
+		Command:            jobview.OptionalString(rec.Command),
 	}
 }
 
@@ -597,19 +596,4 @@ func enforceJobToolJSONLimits(reg *tool.Registry) {
 	if len(overrides) > 0 {
 		reg.OverrideLimits(overrides)
 	}
-}
-
-func stringPtrOrNil(value string) *string {
-	if value == "" {
-		return nil
-	}
-	return &value
-}
-
-func timePtrOrNil(value *time.Time) *string {
-	if value == nil {
-		return nil
-	}
-	formatted := value.Format(time.RFC3339Nano)
-	return &formatted
 }
