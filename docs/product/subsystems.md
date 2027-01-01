@@ -598,6 +598,9 @@ stay with that generation even if the manager rebinds. The tree shares
 and counts drive turns separately. S13 checks [worktree owner liveness](../../agent/internal/worktree/owner_liveness.go)
 separately: a free lock can mean an idle, resumable root and alone grants
 no authority to unlock or collect a lane.
+[Creation](../../agent/internal/worktree/creation.go) prepares a reserved lane
+using the session's control environment. If Git reports a failed add, the
+session reconciles the result before discarding a newly created empty lane.
 [Removal checks](../../agent/internal/worktree/removal.go) distinguish a
 deleted lane from an unavailable directory and protect nested worktrees,
 uncommitted changes and initialized submodules. The session supplies the Git
