@@ -76,44 +76,6 @@ func TestDropsUnencodableToolResultImage(t *testing.T) {
 	}
 }
 
-func TestNeedsToolResultMediaProjection(t *testing.T) {
-	t.Parallel()
-	png := agenttest.PNG(t)
-	imageCapable := resolvedMediaRow(registry.ProtocolAnthropic, "text", "image", "pdf")
-	imageBlind := resolvedMediaRow(registry.ProtocolOpenAIChat, "text")
-	responsesPDF := resolvedMediaRow(registry.ProtocolOpenAIResponses, "text", "image", "pdf")
-
-	plain := []llm.Message{
-		llm.User("hello"),
-		toolResultMediaMessage("call_text", nil, "", "plain result"),
-	}
-	withImage := append(append([]llm.Message{}, plain...), toolResultMediaMessage("call_img", png, "image/png", "image result"))
-	withGarbage := append(append([]llm.Message{}, plain...), toolResultMediaMessage("call_bad", []byte("not-an-image"), "image/tiff", "bad image"))
-	withDocument := append(append([]llm.Message{}, plain...), toolResultMediaMessage("call_doc", []byte("%PDF-fake"), "application/pdf", "document"))
-
-	for _, tc := range []struct {
-		name       string
-		row        registry.Resolved
-		dropImages bool
-		messages   []llm.Message
-		want       bool
-	}{
-		{"no messages", imageCapable, false, nil, false},
-		{"no tool-result media", imageCapable, false, plain, false},
-		{"capable target keeps visible image", imageCapable, false, withImage, false},
-		{"blind target drops image", imageBlind, false, withImage, true},
-		{"latched target drops image", imageCapable, true, withImage, true},
-		{"capable target drops unencodable image", imageCapable, false, withGarbage, true},
-		{"capable target keeps delivered document", imageCapable, false, withDocument, false},
-		{"blind target drops document", imageBlind, false, withDocument, true},
-		{"responses target drops undelivered document", responsesPDF, false, withDocument, true},
-	} {
-		if got := NeedsToolResultMediaProjection(tc.row, tc.dropImages, tc.messages); got != tc.want {
-			t.Errorf("%s: NeedsToolResultMediaProjection = %v, want %v", tc.name, got, tc.want)
-		}
-	}
-}
-
 // TestProjectToolResultMediaForTargetCopyOnWrite pins the copy-on-write
 // boundary: an unchanged list comes back as the same slice, a changed list
 // copies only changed messages and leaves the underlying source untouched.

@@ -142,16 +142,14 @@ func TestProjectUserImagesForTargetPreservesOpeningAndSteeringImages(t *testing.
 	}
 }
 
-// TestProjectUserImagesForTargetCarriesGate checks the turn-input flag: a
-// turn whose own input carried no images keeps no earlier prompt attachment.
-func TestProjectUserImagesForTargetCarriesGate(t *testing.T) {
+// Steering can introduce an image after a text-only opening prompt.
+func TestProjectUserImagesForTargetKeepsSteeringAfterTextPrompt(t *testing.T) {
 	t.Parallel()
 	oldImage := []byte("old-png")
-	promptImage := []byte("prompt-png")
 	steerImage := []byte("steer-png")
 	turns := []schema.Turn{
 		schema.NewTurn(schema.TurnUserInput, imageAttachmentUserMessage("old question", oldImage)),
-		schema.NewTurn(schema.TurnUserInput, imageAttachmentUserMessage("opening prompt", promptImage)),
+		schema.NewTurn(schema.TurnUserInput, llm.User("opening prompt")),
 		schema.NewTurn(schema.TurnSteering, imageAttachmentUserMessage("steer", steerImage)),
 	}
 	scope := Scope{Boundaries: Boundaries{Image: 2}}
@@ -314,15 +312,6 @@ func TestProjectUserImagesForRetryChecks(t *testing.T) {
 		t.Fatal("recovery copied an unchanged system message")
 	}
 
-	// A turn whose own input carried images must not retry without them.
-	same, recovered := ProjectUserImagesForRetry(messages, historicalTurns, scope, true)
-	if recovered {
-		t.Fatal("turn carrying input images reported recoverable")
-	}
-	if &same[0] != &messages[0] {
-		t.Fatal("unrecoverable retry copied its request messages")
-	}
-
 	// A steering image admitted after the turn started belongs to this request.
 	promptTurns := []schema.Turn{
 		schema.NewTurn(schema.TurnUserInput, llm.User("opening")),
@@ -330,7 +319,7 @@ func TestProjectUserImagesForRetryChecks(t *testing.T) {
 	}
 	promptScope := Scope{Boundaries: Boundaries{Image: 1}}
 	promptMessages := Expand(promptTurns, promptScope)
-	same, recovered = ProjectUserImagesForRetry(promptMessages, promptTurns, promptScope, false)
+	same, recovered := ProjectUserImagesForRetry(promptMessages, promptTurns, promptScope, false)
 	if recovered {
 		t.Fatal("request with a steering image reported recoverable")
 	}
@@ -345,7 +334,11 @@ func TestProjectUserImagesForRetryChecks(t *testing.T) {
 	}
 	openingScope := Scope{Boundaries: Boundaries{Image: 1}}
 	openingMessages := Expand(openingTurns, openingScope)
-	if _, recovered := ProjectUserImagesForRetry(openingMessages, openingTurns, openingScope, true); recovered {
+	same, recovered = ProjectUserImagesForRetry(openingMessages, openingTurns, openingScope, true)
+	if recovered {
 		t.Fatal("opening prompt image was treated as recoverable historical media")
+	}
+	if &same[0] != &openingMessages[0] {
+		t.Fatal("unrecoverable retry copied its request messages")
 	}
 }

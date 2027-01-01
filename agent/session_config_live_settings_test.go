@@ -50,7 +50,7 @@ func TestLiveSettingsMayChangeWhileATurnReadsTheConfig(t *testing.T) {
 		"image replay": func(t *testing.T, change func(*Session)) {
 			s := newTestSession(t)
 			change(s)
-			s.latchedImageDropAnnotation()
+			s.shouldAnnotateLatchedImageDrop()
 		},
 		"continuation plan": func(t *testing.T, change func(*Session)) {
 			client := llm.NewClient()

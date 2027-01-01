@@ -1060,27 +1060,25 @@ func (s *Session) attachFullHistoryInputEstimate(req llm.Request, profile *provi
 	return req
 }
 
+func (s *Session) shouldAnnotateLatchedImageDrop() bool {
+	return !vision.Disabled(s.VisionModel())
+}
+
 // latchedImageDropAnnotation returns the outbound note for an undescribed
-// raster payload dropped for a target latched native-image-unsupported. A nil
-// return leaves such drops unannotated.
-func (s *Session) latchedImageDropAnnotation() func(*llm.ToolResultData) string {
-	if s == nil || vision.Disabled(s.VisionModel()) {
-		return nil
+// raster payload dropped for a target latched native-image-unsupported.
+func (s *Session) latchedImageDropAnnotation(tr *llm.ToolResultData) string {
+	if tr == nil || !llm.IsImageMediaType(tr.ImageMediaType) {
+		return ""
 	}
-	return func(tr *llm.ToolResultData) string {
-		if tr == nil || !llm.IsImageMediaType(tr.ImageMediaType) {
+	if tr.ToolCallID != "" {
+		s.mu.Lock()
+		described := s.mediaReplay.IsToolResultImageDescribed(tr.ToolCallID)
+		s.mu.Unlock()
+		if described {
 			return ""
 		}
-		if tr.ToolCallID != "" {
-			s.mu.Lock()
-			described := s.mediaReplay.IsToolResultImageDescribed(tr.ToolCallID)
-			s.mu.Unlock()
-			if described {
-				return ""
-			}
-		}
-		return visionUnavailableSteering("")
 	}
+	return visionUnavailableSteering("")
 }
 
 // projectToolResultMediaFor returns messages with tool-result media bytes the
@@ -1092,18 +1090,12 @@ func (s *Session) projectToolResultMediaFor(profile *provider.Profile, messages 
 	if profile == nil {
 		return messages
 	}
-	res := profile.Resolved()
 	dropImages := s.isNativeImageUnsupported(profile)
-	// Check without allocating closures or a copied slice: most turns carry no
-	// tool-result media that drops (#6448). An unchanged list returns as-is.
-	if !replay.NeedsToolResultMediaProjection(res, dropImages, messages) {
-		return messages
-	}
 	var annotate func(*llm.ToolResultData) string
-	if dropImages {
-		annotate = s.latchedImageDropAnnotation()
+	if dropImages && s.shouldAnnotateLatchedImageDrop() {
+		annotate = s.latchedImageDropAnnotation
 	}
-	return replay.ProjectToolResultMediaForTarget(res, dropImages, annotate, messages)
+	return replay.ProjectToolResultMediaForTarget(profile.Resolved(), dropImages, annotate, messages)
 }
 
 // projectUserImagesForTarget omits historical images from the outbound copy
