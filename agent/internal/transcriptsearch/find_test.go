@@ -3,14 +3,19 @@ package transcriptsearch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
+	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
 )
 
@@ -631,3 +636,306 @@ func TestMakeSnippet(t *testing.T) {
 // project requires positive evidence naming it. The strict form is kept anyway,
 // because it states the rule where the parent is read rather than relying on a
 // different guard to cover it.
+
+const (
+	cleanBreakProjectID = "Users-jesse-evener-0123456789"
+	cleanBreakSessionID = "02wMz5TxvEMoJEDTDGOTil"
+)
+
+// bucketDirForProject returns the state directory the runtime derives for a
+// resolved project under stateHome. It mirrors the root package's
+// RuntimeDirForProjectWithStateHome so tests can place a bucket where the
+// search finds it without importing the root package.
+func bucketDirForProject(stateHome string, project identifier.Project) (string, error) {
+	root, err := userdirs.StateRoot(stateHome, userdirs.HomeDir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, "projects", project.ID), nil
+}
+
+// findHost carries what a stored search needs from its caller: the state
+// directory holding the buckets, the live session's ID ("" when no live
+// session is in play) and the live session's in-memory metadata.
+type findHost struct {
+	stateDir    string
+	sessionID   string
+	currentMeta func() schema.SessionMeta
+}
+
+func (h findHost) find(ctx context.Context, req Request) (Envelope, error) {
+	return Find(ctx, h.stateDir, h.sessionID, h.currentMeta, req)
+}
+
+// tempDirUnder makes a uniquely named directory under a canonical temp root,
+// so paths a test records exist behind no host symlink.
+func tempDirUnder(t testing.TB, pattern string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp(testfs.CanonicalTempDir(t), pattern)
+	if err != nil {
+		t.Fatalf("MkdirTemp %s: %v", pattern, err)
+	}
+	return dir
+}
+
+func TestTranscriptRef_RejectsMalformed(t *testing.T) {
+	t.Parallel()
+	for _, bad := range []string{"", "01JABC", "local:", "local:../etc", "proj:onlyonepart", "weird:01J"} {
+		if _, _, err := DecodeRef(bad); err == nil {
+			t.Errorf("expected error for %q", bad)
+		}
+	}
+}
+
+// findOne runs the search and returns the envelope, failing the test on error.
+func findOne(t *testing.T, deps findHost, req Request) Envelope {
+	t.Helper()
+	env, err := deps.find(context.Background(), req)
+	if err != nil {
+		t.Fatalf("find %+v: %v", req, err)
+	}
+	return env
+}
+
+// TestFind_MetadataHitOnIDHasNoSnippet pins that a metadata match on the
+// session ID alone yields no snippet: the title branch uses the name field (not
+// SessionDisplayName, which falls back to the ID) and the prompt branch needs a
+// prompt, so an ID-only hit stays context-free rather than mislabelling the ID
+// as a title.
+func TestFind_MetadataHitOnIDHasNoSnippet(t *testing.T) {
+	t.Parallel()
+	dir := transcripttest.NewBucket(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	id := identifier.MustNewSessionID()
+	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{ID: id, UpdatedAt: now}, "unrelated body")
+	env := findOne(t, findHost{stateDir: dir}, Request{Query: id})
+	if len(env.Matches) != 1 {
+		t.Fatalf("matches = %d, want 1", len(env.Matches))
+	}
+	if snips := env.Matches[0].Snippets; len(snips) != 0 {
+		t.Fatalf("id-only metadata hit snippets = %v, want none", snips)
+	}
+}
+
+// TestFind_MetadataHitHasPromptSnippet pins the ranked-evidence fix for a
+// metadata-only match: instead of a context-free record, a prompt/title match
+// carries a bounded snippet so two sessions that share a long prompt are told
+// apart.
+func TestFind_MetadataHitHasPromptSnippet(t *testing.T) {
+	t.Parallel()
+	dir := transcripttest.NewBucket(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	id := identifier.MustNewSessionID()
+	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{
+		ID:             id,
+		Name:           "mux session",
+		OriginalPrompt: "summarize the mux provider comparison",
+		UpdatedAt:      now,
+	}, "unrelated body")
+
+	env := findOne(t, findHost{stateDir: dir}, Request{Query: "mux"})
+	if len(env.Matches) != 1 {
+		t.Fatalf("matches = %d, want 1", len(env.Matches))
+	}
+	snips := env.Matches[0].Snippets
+	if len(snips) != 1 {
+		t.Fatalf("metadata hit snippets = %v, want one prompt snippet", snips)
+	}
+	if snips[0].Role != "user" {
+		t.Fatalf("metadata snippet role = %q, want user", snips[0].Role)
+	}
+	if snips[0].Seq != metadataSnippetSeq {
+		t.Fatalf("metadata snippet seq = %d, want the sentinel %d (not a turn address)", snips[0].Seq, metadataSnippetSeq)
+	}
+	if !strings.Contains(snips[0].Snippet, "mux") {
+		t.Fatalf("metadata snippet = %q, want the prompt text", snips[0].Snippet)
+	}
+}
+
+// TestFind_ContentSnippetsRankedByRole pins the per-session snippet ranking: a
+// user match outranks an assistant match even when the assistant match sits at
+// an earlier sequence, with sequence as the tie-break.
+func TestFind_ContentSnippetsRankedByRole(t *testing.T) {
+	t.Parallel()
+	dir := transcripttest.NewBucket(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	id := identifier.MustNewSessionID()
+	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: id, CreatedAt: now},
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("needle spoken by assistant")),
+		schema.NewTurn(schema.TurnUserInput, llm.User("needle asked by user")),
+	)
+	transcripttest.SaveSessionSpec(t, dir, transcripttest.SessionSpec{ID: id, Name: "ranked", UpdatedAt: now})
+
+	env := findOne(t, findHost{stateDir: dir}, Request{Query: "needle"})
+	if len(env.Matches) != 1 {
+		t.Fatalf("matches = %d, want 1", len(env.Matches))
+	}
+	snips := env.Matches[0].Snippets
+	if len(snips) != 2 {
+		t.Fatalf("snippets = %v, want two matches", snips)
+	}
+	if snips[0].Role != "user" {
+		t.Fatalf("first snippet role = %q, want user ranked ahead of assistant", snips[0].Role)
+	}
+	if snips[0].Seq <= snips[1].Seq {
+		t.Fatalf("snippet order %v is still seq order, not role-ranked", snips)
+	}
+}
+
+// cancelAfterErrChecks is a context that reports cancellation from its nth
+// Err call on, so a test can cancel at a precise point inside a call.
+type cancelAfterErrChecks struct {
+	context.Context
+	remaining int
+}
+
+func (c *cancelAfterErrChecks) Err() error {
+	if c.remaining > 0 {
+		c.remaining--
+		return nil
+	}
+	return context.Canceled
+}
+
+// A cancellation that lands while the only candidate's transcript is being
+// read fails the call instead of returning the empty result as complete.
+func TestFindSessionTranscriptsCancelDuringLastCandidateRead(t *testing.T) {
+	dir := transcripttest.NewBucket(t)
+	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
+	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{ID: sessionID}, "semantic turn")
+	deps := findHost{stateDir: dir, sessionID: sessionID}
+
+	// The scan loop's own check passes; the transcript read then sees the cancel.
+	ctx := &cancelAfterErrChecks{Context: t.Context(), remaining: 1}
+	if _, err := deps.find(ctx, Request{Query: "semantic"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("find error = %v, want context.Canceled", err)
+	}
+}
+
+func findRefs(t *testing.T, deps findHost, req Request) []string {
+	t.Helper()
+	var refs []string
+	for _, m := range matchesFromEnvelope(t, decodeEnvelope(t, marshalFind(t, deps, req))) {
+		ref, _ := m["transcript_ref"].(string)
+		refs = append(refs, ref)
+	}
+	return refs
+}
+
+func TestFindOrdersNewestFirstWithIDTieBreakAndTheCurrentSessionLast(t *testing.T) {
+	dir := transcripttest.NewBucket(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	const (
+		oldest  = "02wMz5Txv1C3Hut0M8GCeB"
+		current = "02wMz5TxvEMoJEDTDGOTil"
+	)
+	tied := []string{identifier.MustNewSessionID(), identifier.MustNewSessionID()}
+	slices.Sort(tied)
+	tieLow, tieHigh := tied[0], tied[1]
+	for _, spec := range []transcripttest.SessionSpec{
+		{ID: oldest, UpdatedAt: now.Add(-2 * time.Hour)},
+		{ID: tieHigh, UpdatedAt: now.Add(-time.Hour)},
+		{ID: tieLow, UpdatedAt: now.Add(-time.Hour)},
+		{ID: current, UpdatedAt: now},
+	} {
+		transcripttest.SeedSessionSpec(t, dir, spec, "text")
+	}
+	deps := findHost{stateDir: dir, sessionID: current}
+	want := []string{"local:" + tieLow, "local:" + tieHigh, "local:" + oldest, "local:" + current}
+
+	if got := findRefs(t, deps, Request{}); !slices.Equal(got, want) {
+		t.Fatalf("order = %v, want %v", got, want)
+	}
+	// The limit keeps the first matches of that order, so the current session
+	// is the first one cut.
+	if got := findRefs(t, deps, Request{Limit: 3}); !slices.Equal(got, want[:3]) {
+		t.Fatalf("limited order = %v, want %v", got, want[:3])
+	}
+}
+
+func TestFindFlagsAScanThatHitItsTranscriptBudget(t *testing.T) {
+	dir := transcripttest.NewBucket(t)
+	spec := transcripttest.SessionSpec{ID: "02wMz5Txv1C3Hut0M8GCeB", UpdatedAt: time.Now().UTC()}
+	transcripttest.SeedSessionSpec(t, dir, spec, "needle in the transcript")
+	c := findCandidate{meta: schema.SessionMeta{ID: spec.ID}, bucketDir: dir}
+
+	scanned, truncated := maxContentScan, false
+	if snips, ok := matchCandidate(context.Background(), c, "needle", "needle", &scanned, &truncated); ok || len(snips) != 0 || !truncated {
+		t.Fatalf("scan past the budget = %v %v truncated=%v, want no match and a truncation flag", snips, ok, truncated)
+	}
+	scanned, truncated = 0, false
+	if snips, ok := matchCandidate(context.Background(), c, "needle", "needle", &scanned, &truncated); !ok || len(snips) == 0 || truncated || scanned != 1 {
+		t.Fatalf("scan within the budget = %v %v truncated=%v scanned=%d, want a match that spent one scan", snips, ok, truncated, scanned)
+	}
+	scanned, truncated = 0, false
+	if snips, ok := matchCandidate(context.Background(), c, "absent", "absent", &scanned, &truncated); ok || len(snips) != 0 || scanned != 1 {
+		t.Fatalf("scan without a match = %v %v scanned=%d", snips, ok, scanned)
+	}
+	// A candidate whose transcript is missing costs no scan budget.
+	scanned, truncated = 0, false
+	missing := findCandidate{meta: schema.SessionMeta{ID: "02wMz5Txv2enqVTitaig6F"}, bucketDir: dir}
+	if _, ok := matchCandidate(context.Background(), missing, "needle", "needle", &scanned, &truncated); ok || scanned != 0 {
+		t.Fatalf("missing transcript matched=%v scanned=%d, want no match and no scan spent", ok, scanned)
+	}
+}
+
+func TestCollectCandidatesSkipsBucketsItCannotList(t *testing.T) {
+	root := t.TempDir()
+	good := filepath.Join(root, "good")
+	transcripttest.SeedSessionSpec(t, good, transcripttest.SessionSpec{ID: "02wMz5Txv1C3Hut0M8GCeB", UpdatedAt: time.Now().UTC()}, "text")
+	// A sessions "directory" that is a file cannot be listed.
+	unlistable := filepath.Join(root, "unlistable")
+	if err := os.MkdirAll(unlistable, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(schema.SessionsDir(unlistable), []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	candidates, metas := collectCandidates([]string{unlistable, good}, good)
+	if len(candidates) != 1 || candidates[0].bucketDir != good {
+		t.Fatalf("candidates = %#v, want only the listable bucket's session", candidates)
+	}
+	if _, ok := metas[unlistable]; ok {
+		t.Fatalf("bucket metas include the unlistable bucket: %v", metas)
+	}
+}
+
+func TestFindBucketsFallsBackToTheCurrentProjectWhenEnumerationFails(t *testing.T) {
+	current := filepath.Join(t.TempDir(), "home", "evener", "projects", "current-abcdefghij")
+	for _, tc := range []struct {
+		name      string
+		enumerate func(string) ([]string, error)
+	}{
+		{"enumeration error", func(string) ([]string, error) { return nil, errors.New("enumerate") }},
+		{"no sibling buckets", func(string) ([]string, error) { return nil, nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			buckets, scope, err := findBucketsWithEnumerate(current, scopeAllProjects, tc.enumerate)
+			if err != nil || !slices.Equal(buckets, []string{current}) || scope != scopeCurrentProject {
+				t.Fatalf("buckets = %v scope = %q err = %v, want the current bucket alone", buckets, scope, err)
+			}
+		})
+	}
+
+	_, _, err := findBucketsWithEnumerate(current, scopeAllProjects, func(string) ([]string, error) { return nil, errSymlinkedLayoutPrefix })
+	if !errors.Is(err, errSymlinkedLayoutPrefix) {
+		t.Fatalf("a symlinked layout prefix returned %v, want it surfaced", err)
+	}
+}
+
+func TestMetaMatchesEveryIdentifyingField(t *testing.T) {
+	m := schema.SessionMeta{
+		ID: "idfield", Name: "namefield", OriginalPrompt: "promptfield", Model: "modelfield",
+		ProfileID: "profilefield", ParentSessionID: "parentfield",
+		EnvInfo: schema.EnvironmentInfo{WorkingDir: "/work/dirfield"},
+	}
+	for _, needle := range []string{"idfield", "namefield", "promptfield", "modelfield", "profilefield", "parentfield", "dirfield"} {
+		if !metaMatches(m, needle) {
+			t.Errorf("metaMatches(%q) = false", needle)
+		}
+	}
+	if metaMatches(m, "absent") {
+		t.Error("metaMatches matched a needle no field holds")
+	}
+}
