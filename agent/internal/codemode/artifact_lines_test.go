@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -14,6 +15,24 @@ import (
 
 func TestArtifactLineReadsAndCounts(t *testing.T) {
 	t.Parallel()
+
+	scanOps := []struct {
+		name string
+		scan func(context.Context, io.Reader) error
+	}{
+		{"countNewlinesBefore", func(ctx context.Context, r io.Reader) error {
+			_, err := CountNewlinesBefore(ctx, r)
+			return err
+		}},
+		{"countReaderLines", func(ctx context.Context, r io.Reader) error {
+			_, err := CountReaderLines(ctx, r)
+			return err
+		}},
+		{"readArtifactLineWindow", func(ctx context.Context, r io.Reader) error {
+			_, _, _, _, err := ReadArtifactLineWindow(ctx, r, 1, 100000)
+			return err
+		}},
+	}
 
 	t.Run("counts newlines and lines across empty and partial trailing lines", func(t *testing.T) {
 		t.Parallel()
@@ -46,15 +65,10 @@ func TestArtifactLineReadsAndCounts(t *testing.T) {
 	t.Run("returns reader errors unchanged", func(t *testing.T) {
 		t.Parallel()
 		errBoom := errors.New("reader failed")
-		reader := failingReader{err: errBoom}
-		if _, err := CountNewlinesBefore(context.Background(), reader); !errors.Is(err, errBoom) {
-			t.Fatalf("CountNewlinesBefore err = %v, want %v", err, errBoom)
-		}
-		if _, err := CountReaderLines(context.Background(), reader); !errors.Is(err, errBoom) {
-			t.Fatalf("CountReaderLines err = %v, want %v", err, errBoom)
-		}
-		if _, _, _, _, err := ReadArtifactLineWindow(context.Background(), reader, 1, 1); !errors.Is(err, errBoom) {
-			t.Fatalf("ReadArtifactLineWindow err = %v, want %v", err, errBoom)
+		for _, op := range scanOps {
+			if err := op.scan(context.Background(), failingReader{err: errBoom}); !errors.Is(err, errBoom) {
+				t.Errorf("%s err = %v, want %v", op.name, err, errBoom)
+			}
 		}
 	})
 
@@ -111,30 +125,17 @@ func TestArtifactLineReadsAndCounts(t *testing.T) {
 		})
 	})
 
-	t.Run("countReaderLines mid-scan cancellation aborts promptly without scanning to EOF", func(t *testing.T) {
+	t.Run("mid-scan cancellation aborts promptly without scanning to EOF", func(t *testing.T) {
 		t.Parallel()
-		cCtx, cCancel := context.WithCancel(context.Background())
-		cCR := newCancelingChunkReader(cCancel)
-		if _, err := CountReaderLines(cCtx, cCR); !errors.Is(err, context.Canceled) {
-			t.Fatalf("countReaderLines mid-scan cancel err = %v (reads=%d), want context.Canceled", err, cCR.reads)
-		}
-	})
-
-	t.Run("countNewlinesBefore mid-scan cancellation aborts promptly without scanning to EOF", func(t *testing.T) {
-		t.Parallel()
-		nCtx, nCancel := context.WithCancel(context.Background())
-		nCR := newCancelingChunkReader(nCancel)
-		if _, err := CountNewlinesBefore(nCtx, nCR); !errors.Is(err, context.Canceled) {
-			t.Fatalf("countNewlinesBefore mid-scan cancel err = %v (reads=%d), want context.Canceled", err, nCR.reads)
-		}
-	})
-
-	t.Run("readArtifactLineWindow mid-scan cancellation aborts promptly without scanning to EOF", func(t *testing.T) {
-		t.Parallel()
-		lCtx, lCancel := context.WithCancel(context.Background())
-		lCR := newCancelingChunkReader(lCancel)
-		if _, _, _, _, err := ReadArtifactLineWindow(lCtx, lCR, 1, 100000); !errors.Is(err, context.Canceled) {
-			t.Fatalf("readArtifactLineWindow mid-scan cancel err = %v (reads=%d), want context.Canceled", err, lCR.reads)
+		for _, op := range scanOps {
+			t.Run(op.name, func(t *testing.T) {
+				t.Parallel()
+				ctx, cancel := context.WithCancel(context.Background())
+				cr := newCancelingChunkReader(cancel)
+				if err := op.scan(ctx, cr); !errors.Is(err, context.Canceled) {
+					t.Fatalf("%s mid-scan cancel err = %v (reads=%d), want context.Canceled", op.name, err, cr.reads)
+				}
+			})
 		}
 	})
 
