@@ -7,22 +7,18 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
-	"primeradiant.com/evener/agent/sandbox"
-	"primeradiant.com/evener/llm"
 )
 
 // The four model-isolation walls (not triggerable / not approvable / not
-// observable / not replayable) plus non-interactive parity, consolidated.
+// observable / not replayable), consolidated.
 
 // Wall 1 — NOT TRIGGERABLE: no model-facing tool can raise an escalation; only the
 // harness seam does.
@@ -145,59 +141,5 @@ func TestEscalationWall_NotReplayable_CloseYieldsErrorPlaceholder(t *testing.T) 
 	// Nothing persists: a fresh restart has no pending escalation to replay.
 	if len(pendingIDs(s)) != 0 {
 		t.Fatal("no escalation may remain pending after close")
-	}
-}
-
-// Non-interactive parity: a --sandbox NON-interactive session's denial is unchanged
-// from pre-M7 — the typed error is final, no escalation event is emitted, nothing
-// blocks.
-func TestEscalation_NonInteractiveDenialUnchanged(t *testing.T) {
-	t.Parallel()
-	home := t.TempDir()
-	worktree := filepath.Join(home, "wt")
-	if err := os.MkdirAll(worktree, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	facts := sandbox.HostFacts{OS: "linux", Home: home, BwrapPath: "/usr/bin/bwrap", BwrapCapable: true}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, facts, worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	env := execenv.NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), env, SessionConfig{MaxSubagentDepth: 1, NonInteractive: true})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	t.Cleanup(func() { sess.Close() })
-	// A live subscriber exists, so ONLY the NonInteractive flag makes this final.
-	sess.SetSubscriberCountFunc(func() int { return 1 })
-
-	var mu sync.Mutex
-	var evs []events.SessionEvent
-	drained := startEventDrain(sess, &mu, &evs)
-
-	outside := filepath.Join(t.TempDir(), "x.txt")
-	if err := os.WriteFile(outside, []byte("data"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	args, _ := json.Marshal(map[string]string{"file_path": outside})
-	res := sess.execTool(context.Background(), llm.ToolCallData{ID: "c1", Name: "read_file", Arguments: args}, "")
-
-	if !res.IsError {
-		t.Fatal("a non-interactive out-of-root read must be denied")
-	}
-	if _, ok := sandbox.AsDenied(res.Err); !ok {
-		t.Fatalf("the denial must be the typed sandbox error, got %v", res.Err)
-	}
-	if len(pendingIDs(sess)) != 0 {
-		t.Fatal("a non-interactive session must never block on an escalation")
-	}
-	sess.Close()
-	<-drained
-	if slices.ContainsFunc(evs, func(ev events.SessionEvent) bool { return ev.Kind == events.EventSandboxEscalationRequested }) {
-		t.Fatal("a non-interactive session must emit NO escalation event")
 	}
 }

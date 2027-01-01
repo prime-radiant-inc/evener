@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -44,10 +43,7 @@ func TestEscalation_RecordsTheHumansDecision(t *testing.T) {
 		t.Run(fmt.Sprintf("approve=%v", approve), func(t *testing.T) {
 			s := recordingEscalationSession(t)
 			res, denied := deniedResult("/etc/hosts")
-			done := make(chan tool.ExecResult, 1)
-			go func() {
-				done <- s.escalateOnSandboxDenial(context.Background(), "write_file", res, func(context.Context) tool.ExecResult { return succeededResult() })
-			}()
+			done := startEscalation(s, context.Background(), "write_file", res, rerunSucceeds)
 			ids := awaitPending(t, s, 1)
 			if err := s.ResolveSandboxEscalation(ids[0], approve); err != nil {
 				t.Fatalf("resolve: %v", err)
@@ -90,8 +86,7 @@ func TestEscalation_RecordsNoDecisionWithoutAHuman(t *testing.T) {
 		s := recordingEscalationSession(t)
 		res, _ := deniedResult("/etc/hosts")
 		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan tool.ExecResult, 1)
-		go func() { done <- s.escalateOnSandboxDenial(ctx, "write_file", res, noRerun(t)) }()
+		done := startEscalation(s, ctx, "write_file", res, noRerun(t))
 		awaitPending(t, s, 1)
 		cancel()
 		<-done
@@ -102,8 +97,7 @@ func TestEscalation_RecordsNoDecisionWithoutAHuman(t *testing.T) {
 	t.Run("session closed", func(t *testing.T) {
 		s := recordingEscalationSession(t)
 		res, _ := deniedResult("/etc/hosts")
-		done := make(chan tool.ExecResult, 1)
-		go func() { done <- s.escalateOnSandboxDenial(context.Background(), "write_file", res, noRerun(t)) }()
+		done := startEscalation(s, context.Background(), "write_file", res, noRerun(t))
 		awaitPending(t, s, 1)
 		s.Close()
 		select {
