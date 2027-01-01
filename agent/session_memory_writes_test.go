@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -307,6 +309,64 @@ func TestMemoryReadRendersTheIndex(t *testing.T) {
 	}
 }
 
+// The size note never reports a long page as no bigger than the limit: sizes
+// round up to the next KB.
+func TestMemoryPageSizeNoteRoundsUp(t *testing.T) {
+	t.Parallel()
+	for size, want := range map[int]string{memoryPageSizeLimit + 1: "(5 KB)", 5 * 1024: "(5 KB)", 5*1024 + 1: "(6 KB)"} {
+		for _, withSkill := range []bool{true, false} {
+			if note := memoryPageSizeNote(size, withSkill); !strings.Contains(note, want) {
+				t.Errorf("memoryPageSizeNote(%d, %t) = %q, want %s", size, withSkill, note, want)
+			}
+		}
+	}
+}
+
+// memory_read of a page longer than 4096 bytes ends with the size note the
+// session builds for it; a shorter page and the index never get one. The note
+// points at the gardening-memory skill only while the session can use it.
+func TestMemoryReadNotesALongPage(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("opaque-long-page-line\n", 230) // 5060 bytes
+	for _, tc := range []struct {
+		name      string
+		file      string
+		body      string
+		withSkill bool
+		noted     bool
+	}{
+		{"long-page", "opaque-long.md", long, true, true},
+		{"long-page-without-skills", "opaque-long.md", long, false, true},
+		{"short-page", "opaque-short.md", "opaque-short-page\n", true, false},
+		// The index never gets a page's size note. memory_read does not
+		// render the index yet, so this reads a raw root MEMORY.md.
+		{"long-index", "MEMORY.md", long, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			seedMemoryIndexBaseline(t, root)
+			writeMemoryPage(t, root, tc.file, tc.body)
+			s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}))
+			if !tc.withSkill {
+				s.reg.Remove("use_skill")
+			}
+			res := memoryExec(t, s, "memory_read", map[string]any{"scope": "personal", "file_path": tc.file})
+			if res.IsError {
+				t.Fatal(res.Output)
+			}
+			out := res.Output
+			note := memoryPageSizeNote(len(tc.body), tc.withSkill)
+			if strings.HasSuffix(out, note) != tc.noted {
+				t.Fatalf("result ends with the size note=%t, want %t: %.300s", !tc.noted, tc.noted, out[max(0, len(out)-300):])
+			}
+			if tc.noted && strings.Contains(note, "gardening-memory") != tc.withSkill {
+				t.Fatalf("note names gardening-memory=%t, want %t: %q", !tc.withSkill, tc.withSkill, note)
+			}
+		})
+	}
+}
+
 // memory_edit applies its edit and sets the stamps in one write, and notes a
 // page the edit leaves with no when.
 func TestMemoryEditStampsInItsOwnWrite(t *testing.T) {
@@ -353,6 +413,75 @@ func TestMemoryEditStampsACRLFPageInPlace(t *testing.T) {
 	want := "---\ndescription: 'Rule 7: whole numbers'\n" + memoryOwnStamps(s) + "---\n# Rule\nnew body\n"
 	if raw, _ := os.ReadFile(page); string(raw) != want {
 		t.Fatalf("got %q\nwant %q", raw, want)
+	}
+}
+
+// Two sessions share a memory root. After B changes the first line of a
+// two-line target, A's stale edit still shows the actual lines and their first
+// difference, and A can merge them without another read.
+func TestMemoryEditShowsInterveningText(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	seedMemoryIndexBaseline(t, root)
+	page := writeMemoryPage(t, root, "opaque-stale-page.md",
+		"---\ndescription: stale-edit-page\nupdated: 2026-10-01\n---\nowner: old\nship Friday\nbody line\n")
+	a := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}))
+	b := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}))
+
+	if res := memoryExec(t, a, "memory_read", map[string]any{"scope": "personal", "file_path": "opaque-stale-page.md"}); res.IsError {
+		t.Fatalf("A memory_read: %s", res.Output)
+	}
+	if res := memoryExec(t, b, "memory_edit", map[string]any{
+		"scope": "personal", "file_path": "opaque-stale-page.md",
+		"edits": []any{map[string]any{"old_string": "owner: old", "new_string": "owner: new"}},
+	}); res.IsError {
+		t.Fatalf("B memory_edit: %s", res.Output)
+	}
+	postB, err := os.ReadFile(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := string(postB); !strings.Contains(body, "owner: new\nship Friday\nbody line\n") || !strings.Contains(body, memoryOwnStamps(b)) {
+		t.Fatalf("B's edit did not leave its body and stamp:\n%s", body)
+	}
+	before, _, ok := bytes.Cut(postB, []byte("owner: new"))
+	if !ok {
+		t.Fatal("B's edit did not write owner: new")
+	}
+	ownerLine := 1 + bytes.Count(before, []byte("\n"))
+
+	res := memoryExec(t, a, "memory_edit", map[string]any{
+		"scope": "personal", "file_path": "opaque-stale-page.md",
+		"edits": []any{map[string]any{"old_string": "owner: old\nship Friday", "new_string": "owner: old\nship Saturday"}},
+	})
+	if !res.IsError {
+		t.Fatal("expected A's stale memory_edit to fail")
+	}
+	wantDetail := fmt.Sprintf("first difference at L%d, column 8: wanted 'o', got 'n'", ownerLine)
+	wantRegion := fmt.Sprintf("L%d:\nowner: new\nship Friday", ownerLine)
+	prompt := "nearest text in the file (check the target and preserve intervening edits):\n" + wantRegion
+	if !strings.Contains(res.Output, wantDetail) || !strings.Contains(res.Output, prompt) {
+		t.Fatalf("A's stale edit output missing detail %q or region %q:\n%s", wantDetail, prompt, res.Output)
+	}
+	afterMiss, err := os.ReadFile(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(afterMiss, postB) {
+		t.Fatalf("failed edit changed the page: got %q, want %q", afterMiss, postB)
+	}
+	if res := memoryExec(t, a, "memory_edit", map[string]any{
+		"scope": "personal", "file_path": "opaque-stale-page.md",
+		"edits": []any{map[string]any{"old_string": "owner: new\nship Friday", "new_string": "owner: new\nship Saturday"}},
+	}); res.IsError {
+		t.Fatalf("A merged memory_edit: %s", res.Output)
+	}
+	final, err := os.ReadFile(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := string(final); !strings.Contains(body, "owner: new\nship Saturday\nbody line\n") || !strings.Contains(body, memoryOwnStamps(a)) {
+		t.Fatalf("A's merge did not preserve the intervening edit:\n%s", body)
 	}
 }
 
@@ -840,6 +969,194 @@ func TestMemoryFreeFormOperations(t *testing.T) {
 	if want := "---\nwhen: w\n" + memoryOwnStamps(s) + "---\n\nopaque-index-94\n"; err != nil || string(got) != want {
 		t.Fatalf("unrelated=%q err=%v", got, err)
 	}
+}
+
+func TestMemoryPreservation(t *testing.T) {
+	t.Parallel()
+	t.Run("interrupted-page-and-uncertain-write", func(t *testing.T) {
+		root := t.TempDir()
+		index := memorySeedPage(t, root, "memory", "fact.md", "opaque-index-original-201")
+		seeded, err := os.ReadFile(index)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var writes atomic.Int32
+		s := newSession(t, withConfig(SessionConfig{MemoryStateRoot: root, StateDir: t.TempDir(), testOnly: testConfig{memoryBeforeIO: func(scope, op string) error {
+			if op == "write" && writes.Add(1) == 2 {
+				// Interrupt only at the real second write boundary, after the page
+				// has committed. No storage result is supplied by the observer.
+				cancel()
+				return ctx.Err()
+			}
+			return nil
+		}}}), withSteps(
+			func(llm.Request) llm.Response {
+				return memoryCallResponse("memory_write", map[string]any{"scope": "personal", "file_path": "page", "when": "w", "content": "opaque-page-202"})
+			},
+			func(llm.Request) llm.Response {
+				return memoryCallResponse("memory_write", map[string]any{"scope": "personal", "file_path": "fact.md", "when": "w", "content": "opaque-page-replacement-203"})
+			},
+		))
+		_, err = s.ProcessInput(ctx, "write one page then another", nil)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("interrupt error=%v", err)
+		}
+		if writes.Load() != 2 {
+			t.Fatalf("write boundaries=%d", writes.Load())
+		}
+		if got, err := os.ReadFile(index); err != nil || !bytes.Equal(got, seeded) {
+			t.Fatalf("interrupted page=%q err=%v", got, err)
+		}
+		if res := memoryExec(t, s, "memory_read", map[string]any{"scope": "personal", "file_path": "page"}); res.IsError || !strings.Contains(res.Output, "opaque-page-202") {
+			t.Fatalf("page read=%+v", res)
+		}
+
+		// Drop the returned response after the ordinary single-file executor
+		// committed. Reconciliation uses a fresh read, not a replay receipt.
+		if _, err := s.reg.Get("memory_write").Exec(context.Background(), s.currentEnv(), map[string]any{"scope": "personal", "file_path": "uncertain", "when": "w", "content": "opaque-committed-204"}); err != nil {
+			t.Fatal(err)
+		}
+		if res := memoryExec(t, s, "memory_read", map[string]any{"scope": "personal", "file_path": "uncertain"}); res.IsError || strings.Count(res.Output, "opaque-committed-204") != 1 {
+			t.Fatalf("reconciled=%+v", res)
+		}
+		if got, err := os.ReadFile(filepath.Join(filepath.Dir(index), "uncertain")); err != nil || string(got) != memoryWhenBlock+"opaque-committed-204" {
+			t.Fatalf("committed=%q err=%v", got, err)
+		}
+	})
+
+	t.Run("shared-missing-denied-error", func(t *testing.T) {
+		root, outside := t.TempDir(), t.TempDir()
+		index := memorySeedPage(t, root, "memory", "fact.md", "opaque-preserved-205")
+		seeded, err := os.ReadFile(index)
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(outside, "target")
+		if err := os.WriteFile(target, []byte("opaque-denied-206"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(filepath.Dir(index), "denied")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(filepath.Dir(index), "directory"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		s := newSession(t, withConfig(SessionConfig{MemoryStateRoot: root}))
+		for _, name := range []string{"memory_read", "memory_edit", "memory_delete"} {
+			for _, path := range []string{"absent", "denied", "directory"} {
+				res := memoryExec(t, s, name, map[string]any{"scope": "personal", "file_path": path, "old_string": "opaque", "new_string": "bad"})
+				if name == "memory_delete" && path == "absent" {
+					if res.IsError {
+						t.Fatal(res.Output)
+					}
+					continue
+				}
+				if !res.IsError {
+					t.Fatalf("%s %s unexpectedly succeeded", name, path)
+				}
+			}
+		}
+		if res := memoryExec(t, s, "memory_write", map[string]any{"scope": "personal", "file_path": "denied", "when": "w", "content": "bad"}); !res.IsError {
+			t.Fatal("denied bytes replaced")
+		}
+		if got, err := os.ReadFile(target); err != nil || string(got) != "opaque-denied-206" {
+			t.Fatalf("denied target=%q err=%v", got, err)
+		}
+		if got, err := os.ReadFile(index); err != nil || !bytes.Equal(got, seeded) {
+			t.Fatalf("page=%q err=%v", got, err)
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(index), "absent")); !os.IsNotExist(err) {
+			t.Fatalf("missing file created err=%v", err)
+		}
+	})
+
+	t.Run("logical-correction-and-removal", func(t *testing.T) {
+		root, history := t.TempDir(), t.TempDir()
+		index := memorySeedPage(t, root, "memory", "fact.md", "opaque-wrong-207 opaque-keep-index-208")
+		wiki := filepath.Dir(index)
+		original := map[string]string{"topic": "opaque-wrong-207\nopaque-keep-topic-209\n", "log.md": "opaque-wrong-207\nopaque-keep-log-210\n", "duplicate": "opaque-wrong-207\n", "unrelated": "opaque-unrelated-211\n"}
+		for name, body := range original {
+			if err := os.WriteFile(filepath.Join(wiki, name), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		other := memorySeedPage(t, root, "projects/fixture-project/memory", "fact.md", "opaque-other-212")
+		otherSeeded, err := os.ReadFile(other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls := []struct {
+			name string
+			args map[string]any
+		}{
+			{"memory_search", map[string]any{"scope": "personal", "pattern": "opaque-wrong-207"}},
+			{"memory_edit", map[string]any{"scope": "personal", "file_path": "fact.md", "edits": []any{map[string]any{"old_string": "opaque-wrong-207", "new_string": "opaque-correct-213"}}}},
+			{"memory_edit", map[string]any{"scope": "personal", "file_path": "topic", "edits": []any{map[string]any{"old_string": "opaque-wrong-207", "new_string": "opaque-correct-213"}}}},
+			{"memory_edit", map[string]any{"scope": "personal", "file_path": "log.md", "edits": []any{map[string]any{"old_string": "opaque-wrong-207\n", "new_string": ""}}}},
+			{"memory_delete", map[string]any{"scope": "personal", "file_path": "duplicate"}},
+			{"memory_search", map[string]any{"scope": "personal", "pattern": "opaque-wrong-207"}},
+		}
+		stage := 0
+		step := func(req llm.Request) llm.Response {
+			if stage > 0 {
+				var result *llm.ToolResultData
+				for _, msg := range req.Messages {
+					for _, part := range msg.Content {
+						if part.ToolResult != nil {
+							result = part.ToolResult
+						}
+					}
+				}
+				if result == nil || result.IsError {
+					t.Fatalf("correction result=%+v", result)
+				}
+				if stage == 1 && strings.Count(fmt.Sprint(result.Content), "opaque-wrong-207") != 4 {
+					t.Fatalf("search did not find all four fixture copies: %+v", result)
+				}
+				if stage == len(calls) && strings.Contains(fmt.Sprint(result.Content), "opaque-wrong-207") {
+					t.Fatalf("removed fact still found: %+v", result)
+				}
+			}
+			if stage == len(calls) {
+				return agenttest.FinalResponse("correction completed")
+			}
+			call := calls[stage]
+			stage++
+			return memoryCallResponse(call.name, call.args)
+		}
+		steps := make([]func(llm.Request) llm.Response, len(calls)+1)
+		for i := range steps {
+			steps[i] = step
+		}
+		s := newSession(t, withConfig(SessionConfig{StateDir: history, MemoryStateRoot: root, MemoryProjectID: "fixture-project"}), withSteps(steps...))
+		s.appendTurnWithTranscriptMessage(schema.TurnUserInput, llm.User("opaque-original-transcript-214 opaque-wrong-207"), llm.User("opaque-original-transcript-214 opaque-wrong-207"))
+		before, err := os.ReadFile(transcriptPath(history, s.id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.ProcessInput(context.Background(), "correct fixture fact", nil); err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range map[string]string{"fact.md": "---\ndescription: opaque-correct-213 opaque-keep-index-208\n" + memoryOwnStamps(s) + "---\n", "topic": "opaque-correct-213\nopaque-keep-topic-209\n", "log.md": "---\n" + memoryOwnStamps(s) + "---\nopaque-keep-log-210\n", "unrelated": original["unrelated"]} {
+			got, err := os.ReadFile(filepath.Join(wiki, name))
+			if err != nil || string(got) != want {
+				t.Fatalf("%s=%q want=%q err=%v", name, got, want, err)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(wiki, "duplicate")); !os.IsNotExist(err) {
+			t.Fatalf("duplicate remains err=%v", err)
+		}
+		if got, err := os.ReadFile(other); err != nil || !bytes.Equal(got, otherSeeded) {
+			t.Fatalf("other=%q err=%v", got, err)
+		}
+		s.Close()
+		after, err := os.ReadFile(transcriptPath(history, s.id))
+		if err != nil || !bytes.HasPrefix(after, before) || !bytes.Contains(after, []byte("opaque-original-transcript-214 opaque-wrong-207")) {
+			t.Fatalf("original transcript changed err=%v", err)
+		}
+	})
 }
 
 func TestMemoryPathAuthority(t *testing.T) {

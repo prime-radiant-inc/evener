@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,156 +11,8 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
 )
-
-// TestLoadSessionJobOutputPageRejectsUnsafeSessionID is a kata 1gc4 sibling
-// site: LoadSessionJobOutputPage joins sessionID into a jobsDir path with no
-// validation on the call, so a traversal-shaped ID must be refused before
-// that join.
-func TestLoadSessionJobOutputPageRejectsUnsafeSessionID(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	_, found, err := LoadSessionJobOutputPage(dir, "../escaped", "job_x", nil, 4, nil)
-	if !errors.Is(err, schema.ErrInvalidSessionID) {
-		t.Fatalf("LoadSessionJobOutputPage(%q) error = %v, want schema.ErrInvalidSessionID", "../escaped", err)
-	}
-	if found {
-		t.Errorf("LoadSessionJobOutputPage(%q) found = true, want false", "../escaped")
-	}
-}
-
-// Paging ends at beforeBytes; the page offset is distinct from the storage floor.
-func TestLoadSessionJobOutputPagePagesBackwards(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	sessionID := identifier.MustNewSessionID()
-	logDir := filepath.Join(jobsDir(dir, sessionID), "jobs")
-	if err := os.MkdirAll(logDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	outPath := filepath.Join(logDir, "job_x.log")
-	if err := os.WriteFile(outPath, []byte("0123456789"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	st, err := jobstore.Open(filepath.Join(jobsDir(dir, sessionID), "jobs.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	if err := st.Append(jobstore.Event{Kind: jobstore.EventJobStarted, TS: now, JobID: "job_x", Type: jobstore.JobShell, Status: jobstore.StatusRunning, OwnerSessionID: sessionID, VisibleToSession: sessionID, StartedAt: &now, OutputPath: outPath}); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Append(jobstore.Event{Kind: jobstore.EventJobFinished, TS: now, JobID: "job_x", Status: jobstore.StatusCompleted, OutputBytes: 10, TerminalGen: "tg-1"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	page, found, err := LoadSessionJobOutputPage(dir, sessionID, "job_x", nil, 4, nil)
-	if err != nil || !found {
-		t.Fatalf("tail: found=%v err=%v", found, err)
-	}
-	if page.Data != "6789" || page.OffsetBytes != 6 || page.BytesReturned != 4 || page.RetainedStartBytes != 0 {
-		t.Fatalf("tail page: %+v, want 6789 at 6 with earlier pages", page)
-	}
-
-	page, found, err = LoadSessionJobOutputPage(dir, sessionID, "job_x", &page.OffsetBytes, 4, nil)
-	if err != nil || !found {
-		t.Fatalf("middle page: found=%v err=%v", found, err)
-	}
-	if page.Data != "2345" || page.OffsetBytes != 2 || page.BytesReturned != 4 || page.RetainedStartBytes != 0 {
-		t.Fatalf("middle page: %+v, want 2345 at 2 with earlier pages", page)
-	}
-
-	page, found, err = LoadSessionJobOutputPage(dir, sessionID, "job_x", &page.OffsetBytes, 4, nil)
-	if err != nil || !found {
-		t.Fatalf("head page: found=%v err=%v", found, err)
-	}
-	if page.Data != "01" || page.OffsetBytes != 0 || page.BytesReturned != 2 || page.RetainedStartBytes != 0 {
-		t.Fatalf("head page: %+v, want 01 at 0 with no earlier pages", page)
-	}
-}
-
-// Raw pages preserve a split scalar; encoding must not alter source-byte counts.
-func TestLoadSessionJobOutputPagePreservesMultiByteWindow(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	sessionID := identifier.MustNewSessionID()
-	logDir := filepath.Join(jobsDir(dir, sessionID), "jobs")
-	if err := os.MkdirAll(logDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// Three 4-byte emoji: a 6-byte window opens 2 bytes into the second one.
-	outPath := filepath.Join(logDir, "job_e.log")
-	if err := os.WriteFile(outPath, []byte("😀😀😀"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	st, err := jobstore.OpenNoSync(filepath.Join(jobsDir(dir, sessionID), "jobs.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	if err := st.Append(jobstore.Event{Kind: jobstore.EventJobStarted, TS: now, JobID: "job_e", Type: jobstore.JobShell, Status: jobstore.StatusRunning, OwnerSessionID: sessionID, VisibleToSession: sessionID, StartedAt: &now, OutputPath: outPath}); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Append(jobstore.Event{Kind: jobstore.EventJobFinished, TS: now, JobID: "job_e", Status: jobstore.StatusCompleted, OutputBytes: 12, TerminalGen: "tg-1"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-	tail, found, err := LoadSessionJobOutputPage(dir, sessionID, "job_e", nil, 6, nil)
-	if err != nil || !found {
-		t.Fatalf("tail: found=%v err=%v", found, err)
-	}
-	if !bytes.Equal(rawPageBytes(t, tail), []byte{0x98, 0x80, 0xf0, 0x9f, 0x98, 0x80}) || tail.TotalBytes != 12 || tail.Encoding != "base64" {
-		t.Errorf("tail: %+v", tail)
-	}
-	if tail.OffsetBytes != 6 || tail.BytesReturned != 6 || tail.RetainedStartBytes != 0 {
-		t.Errorf("caption math: %+v carries 6 source bytes", tail)
-	}
-}
-
-func TestLoadSessionJobOutputPageMissingOutputFile(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	sessionID := identifier.MustNewSessionID()
-	logDir := filepath.Join(jobsDir(dir, sessionID), "jobs")
-	if err := os.MkdirAll(logDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	st, err := jobstore.OpenNoSync(filepath.Join(jobsDir(dir, sessionID), "jobs.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	if err := st.Append(jobstore.Event{Kind: jobstore.EventJobStarted, TS: now, JobID: "job_y", Type: jobstore.JobShell, Status: jobstore.StatusRunning, OwnerSessionID: sessionID, VisibleToSession: sessionID, StartedAt: &now}); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-	// No output file was ever written: the default <jobs>/<id>.log is absent.
-	tail, found, err := LoadSessionJobOutputPage(dir, sessionID, "job_y", nil, 0, nil)
-	var wire appwire.WireError
-	if !errors.As(err, &wire) || wire.Code != appwire.CodeUnavailable || !found {
-		t.Fatalf("missing output file: found=%v err=%v", found, err)
-	}
-	if tail != (appwire.JobOutputPage{}) {
-		t.Errorf("unavailable output fabricated a success page: %+v", tail)
-	}
-}
-
-func TestSessionJobOutputPageNilManager(t *testing.T) {
-	t.Parallel()
-	var s *Session
-	if _, found, err := s.JobOutputPage("job_1", nil, 0); err != nil || found {
-		t.Errorf("nil session JobOutputPage: found=%v err=%v", found, err)
-	}
-}
 
 // Session.JobGet resolves a live session's own job record and projects it into
 // the activity-tree job shape, so the web UI can render the untruncated command
@@ -220,15 +71,8 @@ func TestSessionJobGetNilManager(t *testing.T) {
 // past-session fallback and projects the record's untruncated command.
 func TestLoadSessionJobGetReturnsUntruncatedCommand(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	sessionID := identifier.MustNewSessionID()
-	if err := os.MkdirAll(jobsDir(dir, sessionID), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	st, err := jobstore.OpenNoSync(filepath.Join(jobsDir(dir, sessionID), "jobs.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir, sessionID := t.TempDir(), identifier.MustNewSessionID()
+	st := openJobJournal(t, jobsDir(dir, sessionID))
 	now := time.Now()
 	if err := st.Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: now, JobID: "job_x",
@@ -257,15 +101,8 @@ func TestLoadSessionJobGetReturnsUntruncatedCommand(t *testing.T) {
 
 func TestLoadSessionJobGetNotFound(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	sessionID := identifier.MustNewSessionID()
-	if err := os.MkdirAll(jobsDir(dir, sessionID), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	st, err := jobstore.OpenNoSync(filepath.Join(jobsDir(dir, sessionID), "jobs.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir, sessionID := t.TempDir(), identifier.MustNewSessionID()
+	st := openJobJournal(t, jobsDir(dir, sessionID))
 	now := time.Now()
 	if err := st.Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: now, JobID: "job_other",

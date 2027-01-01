@@ -115,7 +115,7 @@ var sessionFieldOwners = map[string]string{
 	"quotaWaitStamps": "execution", "questions": "ask",
 	"bootGeneration": "identity", "steeringCarrierClaimClientMutationID": "steering", "steeringCarrierStoodDowns": "steering",
 	"pendingEscalations": "ask", "idleBlocked": "ask", "subscriberCountFn": "ask", "depth": "delegation",
-	"delegationAllowance": "delegation", "jobActivityClock": "jobs", "treeCounter": "delegation", "driveCounter": "delegation",
+	"delegationAllowance": "delegation", "jobActivityClock": "jobs", "driveCounter": "delegation",
 	"subagents": "delegation", "delegateRestoreBeforeSideEffects": "delegation", "delegateRestoreAfterCommit": "delegation", "restoredMetaIsSubagent": "delegation",
 	"restoredMetaParentSessionID": "delegation", "restoredScratchTreeRoot": "delegation", "pendingJobNotifsMu": "jobs", "jobNotifs": "jobs",
 	"jobStatusPolls": "jobs", "notifyWakeHolds": "jobs",

@@ -122,10 +122,10 @@ func TestRestoredDelegateChildConfigMatchesFreshChild(t *testing.T) {
 			if len(diffs) != 0 {
 				t.Fatalf("restored child config differs from the fresh child's at:\n%v", diffs)
 			}
-			// The tree's counters are shared by identity, not copied: the budget
-			// only holds if the restored child draws on its root's counters.
-			if restoredCfg.spawn.treeCounter != restoredRoot.treeCounter || restoredCfg.spawn.driveCounter != restoredRoot.driveCounter {
-				t.Fatal("restored child does not share its root's tree counters")
+			// The tree's drive counter is shared by identity, not copied: the
+			// budget only holds if the restored child draws on its root's counter.
+			if restoredCfg.spawn.driveCounter != restoredRoot.driveCounter {
+				t.Fatal("restored child does not share its root's drive counter")
 			}
 		})
 	}

@@ -29,6 +29,17 @@ func drainWarnings(t *testing.T, sess *Session) []events.WarningData {
 	return warnings
 }
 
+// newPluginHookSession builds a session that loads pluginDirs and runs hook
+// commands in workDir.
+func newPluginHookSession(t *testing.T, workDir string, pluginDirs ...string) *Session {
+	t.Helper()
+	sess, err := NewSession(llm.NewClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{PluginDirs: pluginDirs})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	return sess
+}
+
 // TestNewSession_InvalidMatcherNotificationHookDoesNotRecurse is the regression
 // gate for the stack-overflow crash. A plugin arms the cycle with a Notification
 // hook whose matcher is an invalid regex "(", and triggers it with a typo'd event
@@ -107,12 +118,7 @@ func TestNewSession_HookConfigWarningDoesNotRunNotificationHook(t *testing.T) {
 		}
 	}`)
 
-	client := llm.NewClient()
-	cfg := SessionConfig{PluginDirs: []string{dir}}
-	sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(workDir), cfg)
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess := newPluginHookSession(t, workDir, dir)
 
 	// The Notification command hook must not have run at session start.
 	if _, err := os.Stat(marker); err == nil {
@@ -187,12 +193,7 @@ func TestEmitWarning_ConcurrentIndependentWarningsEachFireNotificationHook(t *te
 		}
 	}`, started, counter))
 
-	client := llm.NewClient()
-	cfg := SessionConfig{PluginDirs: []string{dir}}
-	sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), cfg)
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess := newPluginHookSession(t, t.TempDir(), dir)
 	var wg sync.WaitGroup
 	defer wg.Wait() // join the emitters even if UntilSeen gives up first
 	defer sess.Close()
@@ -255,12 +256,7 @@ func TestNewSession_InvalidMatcherWarnsOnce(t *testing.T) {
 		}
 	}`)
 
-	client := llm.NewClient()
-	cfg := SessionConfig{PluginDirs: []string{dir}}
-	sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), cfg)
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess := newPluginHookSession(t, t.TempDir(), dir)
 
 	// Dispatch the invalid-matcher event several times; this must NOT add warnings.
 	for range 3 {
@@ -301,12 +297,7 @@ func TestNotificationHook_SystemMessageOutputDoesNotRecurse(t *testing.T) {
 		}
 	}`)
 
-	client := llm.NewClient()
-	cfg := SessionConfig{PluginDirs: []string{dir}}
-	sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), cfg)
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess := newPluginHookSession(t, t.TempDir(), dir)
 	defer sess.Close()
 	drainEvents(sess)
 

@@ -39,20 +39,56 @@ func delegateCreatedBySession(delegateID, parentID, ownerSessionID, visibleSessi
 	}
 }
 
-func TestLiveActivityBaseAttributesNestedDelegateToCreator(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
+func attachLiveDelegateController(t *testing.T, s *Session) *delegateTreeController {
+	t.Helper()
 	controller, _ := newDelegateControllerTestHarness(t, 10, 10)
 	controller.rootRuntime = s
 	s.delegateController = controller
+	return controller
+}
+
+func appendLiveDelegateEvents(controller *delegateTreeController, events ...delegatestore.Event) error {
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
+	_, err := controller.appendLocked(events...)
+	return err
+}
+
+func nestedCreatorDelegates(rootID, middleID, leafID string) (delegatestore.Descriptor, delegatestore.Descriptor) {
+	middle := pastStableDescriptor(rootID, middleID, "middle task")
+	leaf := pastStableDescriptor(rootID, leafID, "leaf task")
+	leaf.ParentDelegateID = "dlg_" + strings.TrimPrefix(middleID, "child")
+	leaf.VisibleSessionID = middleID
+	return middle, leaf
+}
+
+func seedNestedCreatorJournals(t *testing.T, stateDir, rootID, middleID, leafID string, started time.Time) {
+	t.Helper()
+	middle, leaf := nestedCreatorDelegates(rootID, middleID, leafID)
+	writePastDelegates(t, stateDir, rootID, middle, leaf)
+	s1cov_writeJobLog(t, stateDir, rootID, jobstore.Event{
+		Kind: jobstore.EventJobStarted, TS: started, JobID: "job_root", Type: jobstore.JobShell,
+		OwnerSessionID: rootID, VisibleToSession: rootID, StartedAt: &started,
+	})
+	s1cov_writeJobLog(t, stateDir, leafID, jobstore.Event{
+		Kind: jobstore.EventJobStarted, TS: started, JobID: "job_leaf", Type: jobstore.JobShell,
+		OwnerSessionID: leafID, VisibleToSession: leafID, StartedAt: &started,
+	})
+	savePastActivityMeta(t, stateDir, rootID, "Root")
+	savePastActivityMetaWithTreeRevision(t, stateDir, middleID, "Middle", rootID, 0)
+	savePastActivityMetaWithTreeRevision(t, stateDir, leafID, "Leaf", rootID, 0)
+}
+
+func TestLiveActivityBaseAttributesNestedDelegateToCreator(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	controller := attachLiveDelegateController(t, s)
 	rootID := s.ID()
 
-	controller.mu.Lock()
-	_, err := controller.appendLocked(
+	err := appendLiveDelegateEvents(controller,
 		delegateCreatedBySession("dlg_middle", "", rootID, rootID, "child-middle"),
 		delegateCreatedBySession("dlg_leaf", "dlg_middle", rootID, "child-middle", "child-leaf"),
 	)
-	controller.mu.Unlock()
 	if err != nil {
 		t.Fatalf("seed delegates: %v", err)
 	}
@@ -169,27 +205,10 @@ func TestHistoricalActivityTreeKeepsNestedDelegatesWhenCreatorSessionUnavailable
 			rootID := "unreadablecreatorroot"
 			middleID := "childmiddleunreadable"
 			leafID := "childleafreadable"
-			middle := pastStableDescriptor(rootID, middleID, "middle task")
-			leaf := pastStableDescriptor(rootID, leafID, "leaf task")
-			leaf.ParentDelegateID = "dlg_" + strings.TrimPrefix(middleID, "child")
-			leaf.VisibleSessionID = middleID
-			writePastDelegates(t, stateDir, rootID, middle, leaf)
-
-			started := time.Unix(9_000, 0).UTC()
-			s1cov_writeJobLog(t, stateDir, rootID, jobstore.Event{
-				Kind: jobstore.EventJobStarted, TS: started, JobID: "job_root", Type: jobstore.JobShell,
-				OwnerSessionID: rootID, VisibleToSession: rootID, StartedAt: &started,
-			})
-			s1cov_writeJobLog(t, stateDir, leafID, jobstore.Event{
-				Kind: jobstore.EventJobStarted, TS: started, JobID: "job_leaf", Type: jobstore.JobShell,
-				OwnerSessionID: leafID, VisibleToSession: leafID, StartedAt: &started,
-			})
-			savePastActivityMeta(t, stateDir, rootID, "Root")
+			seedNestedCreatorJournals(t, stateDir, rootID, middleID, leafID, time.Unix(9_000, 0).UTC())
 			// The middle session exists (meta and transcript) but its own jobs
 			// journal does not load. Its nested delegate row still lives in the
 			// root journal.
-			savePastActivityMetaWithTreeRevision(t, stateDir, middleID, "Middle", rootID, 0)
-			savePastActivityMetaWithTreeRevision(t, stateDir, leafID, "Leaf", rootID, 0)
 			tc.makeUnavailable(t, stateDir, middleID)
 
 			tree, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
@@ -265,10 +284,7 @@ func TestLiveActivityTreeKeepsNestedDelegatesWhenFirstHistoricalChildMetaMissing
 	leafID := "childliveleaf"
 	middleDelegateID := "dlg_" + strings.TrimPrefix(middleID, "child")
 	leafDelegateID := "dlg_" + strings.TrimPrefix(leafID, "child")
-	middle := pastStableDescriptor(rootID, middleID, "middle task")
-	leaf := pastStableDescriptor(rootID, leafID, "leaf task")
-	leaf.ParentDelegateID = middleDelegateID
-	leaf.VisibleSessionID = middleID
+	middle, leaf := nestedCreatorDelegates(rootID, middleID, leafID)
 	writePastDelegates(t, stateDir, rootID, middle, leaf)
 
 	started := time.Unix(9_100, 0).UTC()
@@ -278,14 +294,10 @@ func TestLiveActivityTreeKeepsNestedDelegatesWhenFirstHistoricalChildMetaMissing
 	})
 	savePastActivityMetaWithTreeRevision(t, stateDir, leafID, "Leaf", rootID, 0)
 
-	controller, _ := newDelegateControllerTestHarness(t, 10, 10)
-	controller.rootRuntime = s
-	s.delegateController = controller
-	controller.mu.Lock()
-	_, err := controller.appendLocked(
+	controller := attachLiveDelegateController(t, s)
+	err := appendLiveDelegateEvents(controller,
 		delegateCreatedBySession(middleDelegateID, "", rootID, rootID, middleID),
 	)
-	controller.mu.Unlock()
 	if err != nil {
 		t.Fatalf("seed live delegate: %v", err)
 	}
@@ -336,24 +348,8 @@ func TestHistoricalActivityContinuationRejectsPositionAfterJobsJournalRecovers(t
 	rootID := "continuationdegraderoot"
 	middleID := "childcontinuationdegraded"
 	leafID := "childcontinuationleaf"
-	middle := pastStableDescriptor(rootID, middleID, "middle task")
-	leaf := pastStableDescriptor(rootID, leafID, "leaf task")
-	leaf.ParentDelegateID = "dlg_" + strings.TrimPrefix(middleID, "child")
-	leaf.VisibleSessionID = middleID
-	writePastDelegates(t, stateDir, rootID, middle, leaf)
-
 	started := time.Unix(9_001, 0).UTC()
-	s1cov_writeJobLog(t, stateDir, rootID, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: "job_root", Type: jobstore.JobShell,
-		OwnerSessionID: rootID, VisibleToSession: rootID, StartedAt: &started,
-	})
-	s1cov_writeJobLog(t, stateDir, leafID, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: "job_leaf", Type: jobstore.JobShell,
-		OwnerSessionID: leafID, VisibleToSession: leafID, StartedAt: &started,
-	})
-	savePastActivityMeta(t, stateDir, rootID, "Root")
-	savePastActivityMetaWithTreeRevision(t, stateDir, middleID, "Middle", rootID, 0)
-	savePastActivityMetaWithTreeRevision(t, stateDir, leafID, "Leaf", rootID, 0)
+	seedNestedCreatorJournals(t, stateDir, rootID, middleID, leafID, started)
 
 	journalPath := filepath.Join(jobsDir(stateDir, middleID), "jobs.jsonl")
 	if err := os.MkdirAll(journalPath, 0o755); err != nil {

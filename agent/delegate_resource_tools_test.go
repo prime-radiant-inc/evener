@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/fuzz/reflectfill"
@@ -511,19 +512,23 @@ func TestDelegateTools_ListPreservesTurnSlotsAllowanceAndWatchDiagnostics(t *tes
 		StateDir:                   t.TempDir(),
 		MaxConcurrentDelegateTurns: 7,
 	}))
-	s.driveCounter = newTreeCounter(3)
+	s.driveCounter = supervision.NewTreeCounter(3)
 	t.Cleanup(func() {
 		s.delegateController.mu.Lock()
 		s.delegateController.releaseCapacityLocked(delegateTurnCapacity)
 		s.delegateController.mu.Unlock()
-		s.driveCounter.releaseKind(slotKindDrive)
 	})
 	s.delegateController.mu.Lock()
 	reserved := s.delegateController.reserveCapacityLocked(delegateTurnCapacity)
 	s.delegateController.mu.Unlock()
-	if !reserved || !s.driveCounter.reserve(slotKindDrive) {
+	if !reserved {
 		t.Fatal("reserve diagnostic slots")
 	}
+	slot, ok := s.reserveDriveSlot()
+	if !ok {
+		t.Fatal("reserve diagnostic slots")
+	}
+	t.Cleanup(slot.Release)
 	s.mu.Lock()
 	s.delegationAllowance = 4
 	s.mu.Unlock()

@@ -6,14 +6,18 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appprojector"
+	"primeradiant.com/evener/llm"
 )
 
 // boundaryRecorder collects the events a served session emits. Registering a
@@ -73,6 +77,71 @@ func indexOf(kinds []events.EventKind, k events.EventKind) int {
 	return -1
 }
 
+// notificationTurnSession builds a served session whose pending notification
+// steering drives a wake that carries no job notifications.
+func notificationTurnSession(t *testing.T) (*Session, *boundaryRecorder) {
+	t.Helper()
+	s := newTestSessionForEnvctx(t)
+	rec := serveAndRecord(t, s)
+	s.steerKind("look at this", events.SteeringKindNotification)
+	return s, rec
+}
+
+// jobNotificationWakeSession builds a served session with one durable
+// completed job notification queued for its wake.
+func jobNotificationWakeSession(t *testing.T) (*Session, *boundaryRecorder) {
+	t.Helper()
+	dir := t.TempDir()
+	s := newTestSessionForEnvctx(t, withDir(dir))
+	rec := serveAndRecord(t, s)
+
+	jm, err := newJobManager(dir, s.ID(), s.enqueueJobNotification)
+	if err != nil {
+		t.Fatalf("newJobManager: %v", err)
+	}
+	s.jobManager = jm
+	appendPendingJobNotificationRecord(t, jm, s.ID())
+	s.enqueueJobNotification(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
+	return s, rec
+}
+
+// seedActiveTurnID gives the session a durable ActiveTurnID, as a client
+// turn/start leaves it. With pendingStart, it also records the accepted turn
+// execution the serve loop runs to release that name.
+func seedActiveTurnID(t *testing.T, s *Session, pendingStart bool) {
+	t.Helper()
+	if err := s.ensureClientMutationStore(); err != nil {
+		t.Fatalf("ensureClientMutationStore: %v", err)
+	}
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.NextTurnSequence++
+		turnID := appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
+		snapshot.ActiveTurnID = turnID
+		if pendingStart {
+			snapshot.PendingExecutions["cm-user"] = appwire.PendingMutation{
+				ClientMutationID: "cm-user",
+				Method:           mutationstore.MethodStart,
+				ExecutionState:   "accepted",
+				TurnID:           turnID,
+				ProjectionState:  appwire.MutationProjectionPending,
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed a claimed user turn: %v", err)
+	}
+}
+
+// armRootAttentionWake records a pending attention wake that a stood-down
+// notification turn must leave untouched and re-arm.
+func armRootAttentionWake(t *testing.T, s *Session) {
+	t.Helper()
+	s.attentionMu.Lock()
+	s.rootAttentionWakeIDs = map[string]struct{}{"att_1": {}}
+	s.rootAttentionWake = true
+	s.attentionMu.Unlock()
+}
+
 // TestNotificationTurnAnnouncesOneNamedBoundary covers the wake shape that
 // carries NO job notifications — it proceeds on pending steering alone, emits
 // no reminder, and so had no event of its own at all. Without a boundary its
@@ -80,9 +149,7 @@ func indexOf(kinds []events.EventKind, k events.EventKind) int {
 // Steer, Send and Stop aimed at it fails silently (kata 7vmd).
 func TestNotificationTurnAnnouncesOneNamedBoundary(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
-	rec := serveAndRecord(t, s)
-	s.steerKind("look at this", events.SteeringKindNotification)
+	s, rec := notificationTurnSession(t)
 
 	if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
@@ -110,9 +177,7 @@ func TestNotificationTurnAnnouncesOneNamedBoundary(t *testing.T) {
 // that block skips entirely.
 func TestNotificationBoundaryPrecedesTheTurnsContent(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
-	rec := serveAndRecord(t, s)
-	s.steerKind("look at this", events.SteeringKindNotification)
+	s, rec := notificationTurnSession(t)
 
 	if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
@@ -143,17 +208,7 @@ func TestNotificationBoundaryPrecedesTheTurnsContent(t *testing.T) {
 // notification as undeliverable and refuses the wake.
 func TestNotificationBoundaryPrecedesItsJobReminder(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	s := newTestSessionForEnvctx(t, withDir(dir))
-	rec := serveAndRecord(t, s)
-
-	jm, err := newJobManager(dir, s.ID(), s.enqueueJobNotification)
-	if err != nil {
-		t.Fatalf("newJobManager: %v", err)
-	}
-	s.jobManager = jm
-	appendPendingJobNotificationRecord(t, jm, s.ID())
-	s.enqueueJobNotification(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
+	s, rec := jobNotificationWakeSession(t)
 
 	if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
@@ -179,9 +234,7 @@ func TestNotificationBoundaryPrecedesItsJobReminder(t *testing.T) {
 // held past its turn wedges the session for the life of the process.
 func TestNotificationTurnReleasesItsTurnID(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
-	serveAndRecord(t, s)
-	s.steerKind("look at this", events.SteeringKindNotification)
+	s, _ := notificationTurnSession(t)
 
 	if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
@@ -224,17 +277,7 @@ func TestRefusedNotificationWakeAnnouncesNoBoundary(t *testing.T) {
 // finishNotificationNoop's sessionEndEmitted then suppresses.
 func TestRefusedDurableAppendAnnouncesNoBoundary(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	s := newTestSessionForEnvctx(t, withDir(dir))
-	rec := serveAndRecord(t, s)
-
-	jm, err := newJobManager(dir, s.ID(), s.enqueueJobNotification)
-	if err != nil {
-		t.Fatalf("newJobManager: %v", err)
-	}
-	s.jobManager = jm
-	appendPendingJobNotificationRecord(t, jm, s.ID())
-	s.enqueueJobNotification(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
+	s, rec := jobNotificationWakeSession(t)
 
 	ctx := context.WithValue(context.Background(), sessionLifecycleFaultsKey{},
 		map[string]error{"append_notification": errors.New("append failed")})
@@ -269,37 +312,10 @@ func TestRefusedDurableAppendAnnouncesNoBoundary(t *testing.T) {
 // names itself. Nothing is lost, and no turn ever runs unnameable.
 func TestWakeStandsDownWhileAUserTurnIsClaimed(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	s := newTestSessionForEnvctx(t, withDir(dir))
-	rec := serveAndRecord(t, s)
-
-	jm, err := newJobManager(dir, s.ID(), s.enqueueJobNotification)
-	if err != nil {
-		t.Fatalf("newJobManager: %v", err)
-	}
-	s.jobManager = jm
-	appendPendingJobNotificationRecord(t, jm, s.ID())
-	s.enqueueJobNotification(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
+	s, rec := jobNotificationWakeSession(t)
 
 	// A turn/start the client has been told exists, accepted but not yet run.
-	if err := s.ensureClientMutationStore(); err != nil {
-		t.Fatalf("ensureClientMutationStore: %v", err)
-	}
-	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		snapshot.NextTurnSequence++
-		turnID := appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
-		snapshot.ActiveTurnID = turnID
-		snapshot.PendingExecutions["cm-user"] = appwire.PendingMutation{
-			ClientMutationID: "cm-user",
-			Method:           mutationstore.MethodStart,
-			ExecutionState:   "accepted",
-			TurnID:           turnID,
-			ProjectionState:  appwire.MutationProjectionPending,
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("seed a claimed user turn: %v", err)
-	}
+	seedActiveTurnID(t, s, true)
 
 	if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
@@ -328,22 +344,10 @@ func TestStandDownConsumesNoWakeState(t *testing.T) {
 	s := newTestSessionForEnvctx(t)
 	serveSession(t, s)
 
-	s.attentionMu.Lock()
-	s.rootAttentionWakeIDs = map[string]struct{}{"att_1": {}}
-	s.rootAttentionWake = true
-	s.attentionMu.Unlock()
+	armRootAttentionWake(t, s)
 
 	// A user's turn/start already owns the durable name.
-	if err := s.ensureClientMutationStore(); err != nil {
-		t.Fatalf("ensureClientMutationStore: %v", err)
-	}
-	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		snapshot.NextTurnSequence++
-		snapshot.ActiveTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
-		return nil
-	}); err != nil {
-		t.Fatalf("seed a claimed user turn: %v", err)
-	}
+	seedActiveTurnID(t, s, false)
 
 	if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
@@ -372,16 +376,7 @@ func TestStandDownSettlesTheProcessingTransition(t *testing.T) {
 	s := newTestSessionForEnvctx(t)
 	serveSession(t, s)
 
-	if err := s.ensureClientMutationStore(); err != nil {
-		t.Fatalf("ensureClientMutationStore: %v", err)
-	}
-	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		snapshot.NextTurnSequence++
-		snapshot.ActiveTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
-		return nil
-	}); err != nil {
-		t.Fatalf("seed a claimed user turn: %v", err)
-	}
+	seedActiveTurnID(t, s, false)
 
 	if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
@@ -424,32 +419,12 @@ func TestStandDownReArmsTheWake(t *testing.T) {
 		woken <- struct{}{}
 	})
 
-	s.attentionMu.Lock()
-	s.rootAttentionWakeIDs = map[string]struct{}{"att_1": {}}
-	s.rootAttentionWake = true
-	s.attentionMu.Unlock()
+	armRootAttentionWake(t, s)
 
-	if err := s.ensureClientMutationStore(); err != nil {
-		t.Fatalf("ensureClientMutationStore: %v", err)
-	}
-	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		snapshot.NextTurnSequence++
-		turnID := appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
-		snapshot.ActiveTurnID = turnID
-		// The pending execution is what makes this name temporary: the serve
-		// loop runs that turn next and releases it. Without it there would be
-		// nothing to wait for -- see TestStandDownDoesNotSpinOnAStaleName.
-		snapshot.PendingExecutions["cm-user"] = appwire.PendingMutation{
-			ClientMutationID: "cm-user",
-			Method:           mutationstore.MethodStart,
-			ExecutionState:   "accepted",
-			TurnID:           turnID,
-			ProjectionState:  appwire.MutationProjectionPending,
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("seed a claimed user turn: %v", err)
-	}
+	// The pending execution is what makes this name temporary: the serve
+	// loop runs that turn next and releases it. Without it there would be
+	// nothing to wait for -- see TestStandDownDoesNotSpinOnAStaleName.
+	seedActiveTurnID(t, s, true)
 
 	timersBefore := clk.BlockedCount()
 	if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
@@ -497,16 +472,7 @@ func TestStandDownDoesNotSpinOnAStaleName(t *testing.T) {
 
 	// A name left behind by a turn that died, with no pending execution to run
 	// and release it.
-	if err := s.ensureClientMutationStore(); err != nil {
-		t.Fatalf("ensureClientMutationStore: %v", err)
-	}
-	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		snapshot.NextTurnSequence++
-		snapshot.ActiveTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
-		return nil
-	}); err != nil {
-		t.Fatalf("seed a stale name: %v", err)
-	}
+	seedActiveTurnID(t, s, false)
 
 	if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
@@ -528,28 +494,9 @@ func TestStandDownDoesNotSpinOnAStaleName(t *testing.T) {
 // and runs -- which is what the serve loop's tail gate provokes for real.
 func TestWakeResumesOnceTheUserTurnReleasesTheName(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	s := newTestSessionForEnvctx(t, withDir(dir))
-	rec := serveAndRecord(t, s)
+	s, rec := jobNotificationWakeSession(t)
 
-	jm, err := newJobManager(dir, s.ID(), s.enqueueJobNotification)
-	if err != nil {
-		t.Fatalf("newJobManager: %v", err)
-	}
-	s.jobManager = jm
-	appendPendingJobNotificationRecord(t, jm, s.ID())
-	s.enqueueJobNotification(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
-
-	if err := s.ensureClientMutationStore(); err != nil {
-		t.Fatalf("ensureClientMutationStore: %v", err)
-	}
-	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		snapshot.NextTurnSequence++
-		snapshot.ActiveTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
-		return nil
-	}); err != nil {
-		t.Fatalf("seed a claimed user turn: %v", err)
-	}
+	seedActiveTurnID(t, s, false)
 
 	if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification) while claimed: %v", err)
@@ -654,4 +601,81 @@ func TestUnservedSessionAnnouncesBoundary(t *testing.T) {
 		}
 	}
 	t.Fatalf("the descendant event stream never projected status %q: %v", appwire.ThreadStatusActive, kinds)
+}
+
+// A turn's end is stamped at the processing boundary with the session's own
+// clock. The Board's Finished band measures from it (S4): unlike UpdatedAt it
+// never moves on a rename or a mid-turn meta write.
+func TestLastTurnEndedAt_StampedWhenATurnEnds(t *testing.T) {
+	t.Parallel()
+	clk := agenttest.NewFakeClock()
+	sess := newSession(t, withConfig(SessionConfig{clock: clk}), withSteps(
+		func(req llm.Request) llm.Response {
+			clk.Advance(2 * time.Second)
+			return agenttest.FinalResponse("ok")
+		},
+	))
+	if got := sess.Meta().LastTurnEndedAt; !got.IsZero() {
+		t.Fatalf("a session that has not run a turn reports %v", got)
+	}
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if got, want := sess.Meta().LastTurnEndedAt, clk.Now().UTC(); !got.Equal(want) {
+		t.Fatalf("LastTurnEndedAt = %v, want the boundary's %v", got, want)
+	}
+}
+
+// A restored session still knows when its last turn ended, so a daemon restart
+// neither turns a seen session unseen nor the reverse (S4).
+func TestRestoreSeedsLastTurnEndedAt(t *testing.T) {
+	t.Parallel()
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai"})
+	ended := time.Date(2026, 9, 26, 12, 0, 0, 123_000_000, time.UTC)
+	meta := schema.SessionMeta{
+		ID:              "01RESTOREENDEDTIME000001",
+		ProfileID:       "openai",
+		Model:           "gpt-5.2",
+		CreatedAt:       ended.Add(-time.Hour),
+		LastTurnEndedAt: ended,
+	}
+	sess, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, "")
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMeta: %v", err)
+	}
+	defer sess.Close()
+	if got := sess.Meta().LastTurnEndedAt; !got.Equal(ended) {
+		t.Fatalf("restored LastTurnEndedAt = %v, want %v", got, ended)
+	}
+}
+
+// Close ends a turn that is still in flight without passing the processing
+// boundary. That turn's end is stamped too, and Close's autosave persists it,
+// so a daemon shut down mid-turn restores knowing when the turn ended (S4).
+func TestLastTurnEndedAt_StampedWhenCloseEndsATurn(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	clk := agenttest.NewFakeClock()
+	sess := newSession(t, withConfig(SessionConfig{clock: clk, StateDir: dir}))
+	sess.mu.Lock()
+	sess.state = SessionProcessing
+	sess.turnStartedAt = clk.Now()
+	sess.mu.Unlock()
+	clk.Advance(3 * time.Second)
+
+	sess.Close()
+
+	want := clk.Now().UTC()
+	if got := sess.Meta().LastTurnEndedAt; !got.Equal(want) {
+		t.Fatalf("LastTurnEndedAt after Close = %v, want the close's %v", got, want)
+	}
+	reloaded, err := schema.LoadSessionMeta(dir, sess.ID())
+	if err != nil {
+		t.Fatalf("LoadSessionMeta: %v", err)
+	}
+	if !reloaded.LastTurnEndedAt.Equal(want) {
+		t.Fatalf("on-disk LastTurnEndedAt after Close = %v, want %v", reloaded.LastTurnEndedAt, want)
+	}
 }

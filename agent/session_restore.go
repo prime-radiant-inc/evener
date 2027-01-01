@@ -290,7 +290,6 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		delegationAllowance:      delegationAllowance,
 		jobActivityClock:         cfg.spawn.jobActivityClock,
 		hubWatchSignal:           make(chan struct{}),
-		treeCounter:              cfg.spawn.treeCounter,
 		driveCounter:             cfg.spawn.driveCounter,
 		env:                      env,
 		clock:                    cfg.clock,
@@ -666,7 +665,7 @@ func openRestoredTranscript(cfg *SessionConfig, meta *schema.SessionMeta, client
 	if cfg.StateDir != "" {
 		tpath := schema.SessionTranscriptPath(cfg.StateDir, meta.ID)
 		var openErr error
-		resumeTranscript, transcriptEntries, resumeStored, openErr = transcript.OpenWriterForRestore(tpath, meta.ID, releaseSupersededEntry(cfg.ResultToolName, failures))
+		resumeTranscript, transcriptEntries, resumeStored, openErr = transcript.OpenWriterForRestore(tpath, meta.ID, conversation.ReleaseSupersededEntry(cfg.ResultToolName, failures))
 		if openErr != nil && !errors.Is(openErr, os.ErrNotExist) {
 			return nil, nil, nil, nil, fmt.Errorf("open transcript for resume: %w", openErr)
 		}
@@ -781,7 +780,7 @@ func startRestoredSessionRuntime(cfg *SessionConfig, meta *schema.SessionMeta) (
 		owner = context.Background()
 	}
 	sessCtx, sessCancel := context.WithCancel(owner)
-	delegationAllowance, _, _ := cfg.bindSpawnCounters()
+	delegationAllowance, _ := cfg.bindSpawnCounters()
 	// A restore without the parent's live tree carrier is a new root runtime.
 	// Persisted ancestor identity remains useful to durable history traversal,
 	// but must not route new lifecycle notifications to that old tree.
@@ -1235,7 +1234,7 @@ func (s *Session) restoreDerivedSessionState(meta *schema.SessionMeta, divergenc
 	// restores the answer pause; it shares SessionAwaiting with an ask round.
 	// Read from the full durable transcript so compaction can reclaim later
 	// quiet wakes without losing the paused turn identity.
-	awaitingAnswer, awaitingAnswerTurnID := admission.DeriveRestoredAwaitingAnswer(transcriptEntries, communicateToolMatcher(s.resultToolName()), meta.DivergenceTurn, steeringProvenance)
+	awaitingAnswer, awaitingAnswerTurnID := admission.DeriveRestoredAwaitingAnswer(transcriptEntries, conversation.CommunicateToolMatcher(s.resultToolName()), meta.DivergenceTurn, steeringProvenance)
 	if awaitingAnswer {
 		restoredState = SessionAwaiting
 	}

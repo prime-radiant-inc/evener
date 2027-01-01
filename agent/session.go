@@ -565,7 +565,7 @@ type Session struct {
 	// model request was prepared from. recordResponseUsage records the
 	// provider's input count against it, so a reply that settles after a rewrite
 	// cannot charge its count to history it never sent. Guarded by mu.
-	requestMeasurement requestMeasurement
+	requestMeasurement contextmgr.RequestMeasurement
 
 	// currentRoundRecorder is the in-flight round's salvage recorder: per retry
 	// group, every attempt's stats and the best partial that group streamed.
@@ -941,8 +941,7 @@ type Session struct {
 	depth                            int
 	delegationAllowance              int                           // mu-guarded; allowance to grant further sub-agent delegation levels
 	jobActivityClock                 *supervision.JobActivityClock // explicitly inherited projection-ordering clock
-	treeCounter                      *treeCounter                  // tree-wide running delegate-turn counter (spec §4)
-	driveCounter                     *treeCounter                  // tree-wide drive-down turn counter, budgeted separately from spawns
+	driveCounter                     *supervision.TreeCounter      // tree-wide drive-down turn counter, budgeted separately from job admission
 	subagents                        *subagentManager
 	lockTracer                       *locktrace.Tracer // shared by the root session and its descendants
 	delegateRestoreBeforeSideEffects func(*Session)

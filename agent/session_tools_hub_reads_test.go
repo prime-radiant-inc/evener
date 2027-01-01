@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
+	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appserver"
@@ -452,5 +454,84 @@ func TestManagerReadContractOrdinarySession(t *testing.T) {
 				t.Fatalf("ordinary session admitted Manager read: error=%v, hub requests=%d", result.IsError, len(requests))
 			}
 		})
+	}
+}
+
+func newModelBoundSession(t *testing.T, manager bool) *Session {
+	t.Helper()
+	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = manager })
+	snapshot := modelavailability.Capture(t.Context(), []string{"provider"}, "provider", func(context.Context, string) ([]string, error) {
+		return []string{"a", "b"}, nil
+	}, 30*time.Second)
+	root.modelSnapshot = &snapshot
+	return root
+}
+
+func TestOrdinaryModelListKeepsFloatDependentBounds(t *testing.T) {
+	t.Parallel()
+	for _, manager := range []bool{false, true} {
+		t.Run(strconv.FormatBool(manager), func(t *testing.T) {
+			root := newModelBoundSession(t, manager)
+			for _, prepare := range []bool{false, true} {
+				t.Run("prepared_"+strconv.FormatBool(prepare), func(t *testing.T) {
+					call := llm.ToolCallData{ID: "ordinary-model-bound", Name: "model_list", Arguments: []byte(`{"max_count":1}`)}
+					execute := root.reg.ExecuteCall
+					if prepare {
+						prepared := toolexec.PrepareToolCall(call, root.reg.Get(call.Name), []string{call.Name}, call.Name, "communicate", "")
+						if prepared.PrevalErr != "" {
+							if manager {
+								return
+							}
+							t.Fatal(prepared.PrevalErr)
+						}
+						if manager {
+							t.Fatal("Manager-only profile prepared an unavailable ordinary call")
+						}
+						call = prepared.Call
+						execute = root.reg.ExecutePreparedCall
+					}
+					result := execute(t.Context(), root.currentEnv(), call)
+					if manager {
+						if !result.IsError {
+							t.Fatal("Manager-only profile executed an unavailable ordinary call")
+						}
+						return
+					}
+					var page modelavailability.Page
+					if err := json.Unmarshal([]byte(result.Output), &page); err != nil || result.IsError {
+						t.Fatalf("ordinary model-list result=%+v: %v", result, err)
+					}
+					if !reflect.DeepEqual(page.Choices, []string{"provider/a"}) || page.Next == "" || page.Terminal {
+						t.Errorf("ordinary max_count=1 was not applied: %+v", page)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestManagerQuestionPrevalidationOrdinaryRepair(t *testing.T) {
+	t.Parallel()
+	root := newModelBoundSession(t, false)
+	registered := root.reg.Get("model_list")
+	if registered.PreValidate != nil || registered.UnmarshalArgs != nil {
+		t.Fatal("ordinary model_list opted into Manager numeric handling")
+	}
+	call := llm.ToolCallData{ID: "ordinary-healed-model-bound", Name: "model_list", Arguments: []byte(`{"max_count":"1"}`)}
+	prepared := toolexec.PrepareToolCall(call, registered, []string{call.Name}, call.Name, "communicate", "")
+	if prepared.PrevalErr != "" || len(prepared.Changes) == 0 {
+		t.Fatalf("ordinary numeric string was not healed: %+v", prepared)
+	}
+	var args map[string]any
+	if err := registered.UnmarshalArguments(prepared.Call.Arguments, &args); err != nil || args["max_count"] != float64(1) {
+		t.Fatalf("ordinary repaired value/type changed: args=%#v error=%v", args, err)
+	}
+	result := root.reg.ExecutePreparedCall(t.Context(), root.currentEnv(), prepared.Call)
+	var page modelavailability.Page
+	if err := json.Unmarshal([]byte(result.Output), &page); err != nil || result.IsError {
+		t.Fatalf("ordinary repaired dispatch failed: result=%+v error=%v", result, err)
+	}
+	if !reflect.DeepEqual(page.Choices, []string{"provider/a"}) || page.Next == "" || page.Terminal {
+		t.Errorf("ordinary float-dependent repaired bound was not applied: %+v", page)
 	}
 }

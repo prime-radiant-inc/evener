@@ -248,7 +248,7 @@ chooses before sandbox setup, worktree creation, and child startup.
    alone can still allow this explicit choice.
 3. With no explicit fallback, inherit the current profile.
 
-For a role preference, `resolvePluginAgentRef` passes a slash reference
+For a role preference, [model selection](../../agent/internal/model/selection.go) passes a slash reference
 with a known instance prefix to the session resolver. A slash can also
 belong to a model ID the current instance serves. See
 [profile resolution](../../agent/provider/profile.go) before assuming

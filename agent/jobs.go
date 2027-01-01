@@ -378,24 +378,6 @@ func watchGuaranteesFutureWakeLocked(cfg *watchConfig, run *job.Run) bool {
 		cfg.clock.HasNewOutput(runOutputBytesLocked(run))
 }
 
-// treeReservation is a single tree-counter slot held by a running delegate turn.
-// release is once-only so a slot is never returned twice even when multiple
-// teardown paths (finalize, abandon, abandon-all) race on the same run.
-type treeReservation struct {
-	counter  *treeCounter
-	kind     slotKind
-	released atomic.Bool
-}
-
-func (r *treeReservation) release() {
-	if r == nil {
-		return
-	}
-	if r.released.CompareAndSwap(false, true) {
-		r.counter.releaseKind(r.kind)
-	}
-}
-
 // stampLastActivityLocked records now() as the running job's most recent
 // parent-observable activity. Callers must hold jm.mu. A stamp replaces the
 // LastActivity pointer wholesale, so a record clone that shares the pointer is
