@@ -593,9 +593,9 @@ is published outside the stream lock so a waiting sender can observe it.
 
 S12 binds a [shell start](../../agent/delegate_tree_work.go) to the delegate
 generation that admitted it. The [shell receipt and parent accounting](../../agent/internal/supervision/job/parent.go)
-stay with that generation even if the manager rebinds. Delegates share one
-[turn counter](../../agent/internal/supervision/tree_counter.go) per tree.
-Job and drive turns draw from the same limit but report separate counts.
+stay with that generation even if the manager rebinds. The [root session](../../agent/session_init.go)
+creates two [turn counters](../../agent/internal/supervision/tree_counter.go)
+that all delegates inherit. Jobs and drive turns have separate limits.
 S13 checks [worktree owner liveness](../../agent/internal/worktree/owner_liveness.go)
 separately: a free lock can mean an idle, resumable root and alone grants
 no authority to unlock or collect a lane.
