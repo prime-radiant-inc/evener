@@ -564,6 +564,10 @@ replay. A tool can keep private evidence in the model context while writing
 a different message to disk. Only an exact
 match lets history drop the message and read it back later. [Pair publication](../../agent/session_recording.go)
 holds the attention lock across both updates so a fold cannot split them.
+During compaction, [fold replay](../../agent/internal/contextmgr/fold_replay.go)
+selects the recorded pairs, retained turns and pending questions in one scan.
+The [session](../../agent/session_compaction.go) publishes the fold and checks
+for questions that arrived during the scan.
 [Transcript writes](../../agent/session_transcript.go) release the session lock
 during I/O, retry refused results in order, and leave recorded entries that
 still need sync in place.

@@ -1,4 +1,4 @@
-package agent
+package contextmgr
 
 import (
 	"context"
@@ -172,15 +172,15 @@ func TestSelectFoldReplayEntries_RetainedTailParity(t *testing.T) {
 	}
 
 	want := referenceRetainedFoldReplayTail(entries, folded)
-	sel, err := selectFoldReplayEntries(context.Background(), path, dir, nil, folded, nil)
+	sel, err := SelectFoldReplayEntries(context.Background(), path, dir, nil, folded, nil)
 	if err != nil {
-		t.Fatalf("selectFoldReplayEntries: %v", err)
+		t.Fatalf("SelectFoldReplayEntries: %v", err)
 	}
-	if !slices.Equal(turnIdentities(sel.retainedTail), turnIdentities(want)) {
-		t.Fatalf("retained tail mismatch:\n got:  %+v\n want: %+v", turnIdentities(sel.retainedTail), turnIdentities(want))
+	if !slices.Equal(turnIdentities(sel.RetainedTail), turnIdentities(want)) {
+		t.Fatalf("retained tail mismatch:\n got:  %+v\n want: %+v", turnIdentities(sel.RetainedTail), turnIdentities(want))
 	}
-	if sel.pendingAsk != nil {
-		t.Fatalf("expected nil pendingAsk when no IDs requested, got %d turns", len(sel.pendingAsk))
+	if sel.PendingAsk != nil {
+		t.Fatalf("expected nil pendingAsk when no IDs requested, got %d turns", len(sel.PendingAsk))
 	}
 }
 
@@ -214,12 +214,12 @@ func TestSelectFoldReplayEntries_PendingAskAndPairTail(t *testing.T) {
 	rec.DiscardPair()
 	pairTail := rec.Tail(0)
 
-	sel, err := selectFoldReplayEntries(context.Background(), path, dir, pairTail, nil, []string{"pending-b", "pending-a", "pending-a"})
+	sel, err := SelectFoldReplayEntries(context.Background(), path, dir, pairTail, nil, []string{"pending-b", "pending-a", "pending-a"})
 	if err != nil {
-		t.Fatalf("selectFoldReplayEntries: %v", err)
+		t.Fatalf("SelectFoldReplayEntries: %v", err)
 	}
 	var gotAsk []uint64
-	for _, turn := range sel.pendingAsk {
+	for _, turn := range sel.PendingAsk {
 		if turn.OriginalOrdinal == nil {
 			t.Fatal("pending ask turn missing OriginalOrdinal")
 		}
@@ -228,19 +228,19 @@ func TestSelectFoldReplayEntries_PendingAskAndPairTail(t *testing.T) {
 	if !slices.Equal(gotAsk, []uint64{1, 2, 6, 7, 8}) {
 		t.Fatalf("pendingAsk ordinals = %v, want [1 2 6 7 8]", gotAsk)
 	}
-	if got, ok := sel.pairEntries[recs[8].Ordinal]; !ok || got.Message.Text() != "pair-recorded" {
+	if got, ok := sel.PairEntries[recs[8].Ordinal]; !ok || got.Message.Text() != "pair-recorded" {
 		t.Fatalf("pairEntries[%d] = (%v, %q), want pair-recorded", recs[8].Ordinal, ok, got.Message.Text())
 	}
-	if len(sel.pairEntries) != 1 {
-		t.Fatalf("len(pairEntries) = %d, want 1", len(sel.pairEntries))
+	if len(sel.PairEntries) != 1 {
+		t.Fatalf("len(pairEntries) = %d, want 1", len(sel.PairEntries))
 	}
 
 	// Missing pending ask source (including TurnID with only TurnToolResults and no TurnAssistant) is refused.
-	if _, err := selectFoldReplayEntries(context.Background(), path, dir, nil, nil, []string{"missing-id"}); !errors.Is(err, errPendingAskSourceMissing) {
-		t.Fatalf("missing pending ask err = %v, want %v", err, errPendingAskSourceMissing)
+	if _, err := SelectFoldReplayEntries(context.Background(), path, dir, nil, nil, []string{"missing-id"}); !errors.Is(err, ErrPendingAskSourceMissing) {
+		t.Fatalf("missing pending ask err = %v, want %v", err, ErrPendingAskSourceMissing)
 	}
-	if _, err := selectFoldReplayEntries(context.Background(), path, dir, nil, nil, []string{"tool-only"}); !errors.Is(err, errPendingAskSourceMissing) {
-		t.Fatalf("tool-only pending ask err = %v, want %v", err, errPendingAskSourceMissing)
+	if _, err := SelectFoldReplayEntries(context.Background(), path, dir, nil, nil, []string{"tool-only"}); !errors.Is(err, ErrPendingAskSourceMissing) {
+		t.Fatalf("tool-only pending ask err = %v, want %v", err, ErrPendingAskSourceMissing)
 	}
 
 	// Missing recorded pair ordinal is refused.
@@ -249,8 +249,88 @@ func TestSelectFoldReplayEntries_PendingAskAndPairTail(t *testing.T) {
 	missingRec.BeginWrite()
 	missingRec.NoteRecord(transcript.Record{Recorded: true, Ordinal: uint64(len(turns))})
 	missingRec.SettlePair()
-	if _, err := selectFoldReplayEntries(context.Background(), path, dir, missingRec.Tail(0), nil, nil); !errors.Is(err, errFoldPairEntryMissing) {
-		t.Fatalf("missing pair entry err = %v, want %v", err, errFoldPairEntryMissing)
+	if _, err := SelectFoldReplayEntries(context.Background(), path, dir, missingRec.Tail(0), nil, nil); !errors.Is(err, ErrFoldPairEntryMissing) {
+		t.Fatalf("missing pair entry err = %v, want %v", err, ErrFoldPairEntryMissing)
+	}
+}
+
+func TestHasNewPendingAskID(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		before, after []string
+		want          bool
+	}{
+		{name: "unchanged", before: []string{"a", "b"}, after: []string{"a", "b"}},
+		{name: "added", before: []string{"a"}, after: []string{"a", "b"}, want: true},
+		{name: "replaced", before: []string{"a"}, after: []string{"b"}, want: true},
+		{name: "removed only", before: []string{"a", "b"}, after: []string{"a"}},
+		{name: "empty before", after: []string{"a"}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := HasNewPendingAskID(tc.before, tc.after); got != tc.want {
+				t.Fatalf("HasNewPendingAskID(%q, %q) = %v, want %v", tc.before, tc.after, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMergeFoldReplayTail(t *testing.T) {
+	t.Parallel()
+	turns := func(ordinals ...uint64) []schema.Turn {
+		out := make([]schema.Turn, 0, len(ordinals))
+		for _, ordinal := range ordinals {
+			ord := ordinal
+			out = append(out, schema.Turn{OriginalOrdinal: &ord})
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name       string
+		retained   []uint64
+		pending    []uint64
+		concurrent []uint64
+		want       []uint64
+	}{
+		{
+			name:     "pending goes before its next shared retained record or at the end",
+			retained: []uint64{4, 2, 6},
+			pending:  []uint64{1, 2, 3, 4, 5, 6, 7},
+			want:     []uint64{3, 4, 1, 2, 5, 6, 7},
+		},
+		{
+			name:       "concurrent pairs stay out of the pre-steering tail",
+			retained:   []uint64{4, 2, 6},
+			pending:    []uint64{1, 2, 3, 4, 5, 6, 7},
+			concurrent: []uint64{2, 5},
+			want:       []uint64{1, 3, 4, 6, 7},
+		},
+		{
+			name:     "duplicate retained records collapse to one",
+			retained: []uint64{3, 3, 1},
+			pending:  []uint64{2, 3},
+			want:     []uint64{2, 3, 1},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			concurrent := make(map[uint64]bool, len(tc.concurrent))
+			for _, ordinal := range tc.concurrent {
+				concurrent[ordinal] = true
+			}
+			got := MergeFoldReplayTail(turns(tc.retained...), turns(tc.pending...), concurrent)
+			gotOrdinals := make([]uint64, 0, len(got))
+			for _, turn := range got {
+				if turn.OriginalOrdinal == nil {
+					t.Fatalf("merged turn has no original ordinal: %+v", turn)
+				}
+				gotOrdinals = append(gotOrdinals, *turn.OriginalOrdinal)
+			}
+			if !slices.Equal(gotOrdinals, tc.want) {
+				t.Fatalf("merged ordinals = %v, want %v", gotOrdinals, tc.want)
+			}
+		})
 	}
 }
 
@@ -280,11 +360,11 @@ func TestSelectFoldReplayEntries_StreamErrorAndTornTail(t *testing.T) {
 	rec.BeginWrite()
 	rec.NoteRecord(tornRecs[0])
 	rec.SettlePair()
-	sel, err := selectFoldReplayEntries(context.Background(), tornPath, dir, rec.Tail(0), nil, nil)
+	sel, err := SelectFoldReplayEntries(context.Background(), tornPath, dir, rec.Tail(0), nil, nil)
 	if err != nil {
 		t.Fatalf("torn tail should be skipped, got err: %v", err)
 	}
-	if got := sel.pairEntries[0].Message.Text(); got != "ok" {
+	if got := sel.PairEntries[0].Message.Text(); got != "ok" {
 		t.Fatalf("pairEntries[0] = %q, want ok", got)
 	}
 
@@ -297,7 +377,7 @@ func TestSelectFoldReplayEntries_StreamErrorAndTornTail(t *testing.T) {
 	if err := os.WriteFile(corruptPath, []byte(headerAndCorrupt), 0o600); err != nil {
 		t.Fatalf("write corrupt transcript: %v", err)
 	}
-	if _, err := selectFoldReplayEntries(context.Background(), corruptPath, dir, nil, nil, nil); err == nil {
+	if _, err := SelectFoldReplayEntries(context.Background(), corruptPath, dir, nil, nil, nil); err == nil {
 		t.Fatal("expected corrupt complete line to fail scan")
 	}
 
@@ -306,8 +386,18 @@ func TestSelectFoldReplayEntries_StreamErrorAndTornTail(t *testing.T) {
 	if err := os.WriteFile(emptyPath, nil, 0o600); err != nil {
 		t.Fatalf("write empty transcript: %v", err)
 	}
-	if _, err := selectFoldReplayEntries(context.Background(), emptyPath, dir, nil, nil, nil); !errors.Is(err, transcript.ErrUnsupportedFormat) {
+	if _, err := SelectFoldReplayEntries(context.Background(), emptyPath, dir, nil, nil, nil); !errors.Is(err, transcript.ErrUnsupportedFormat) {
 		t.Fatalf("empty transcript err = %v, want ErrUnsupportedFormat", err)
+	}
+
+	// A canceled context stops either scan with its cancellation error.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := SelectFoldReplayEntries(canceled, tornPath, dir, rec.Tail(0), nil, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled fold replay err = %v, want context.Canceled", err)
+	}
+	if _, err := SelectPendingAskEntries(canceled, tornPath, dir, []string{"pending"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled pending ask err = %v, want context.Canceled", err)
 	}
 }
 
@@ -391,19 +481,19 @@ func TestSelectFoldReplayEntries_RetainedHeapBoundedByHistorySize(t *testing.T) 
 	dirSmall, pathSmall, pairsSmall, foldedSmall := build(20, "heap-small")
 	dirLarge, pathLarge, pairsLarge, foldedLarge := build(500, "heap-large")
 
-	var gotSmall, gotLarge foldReplaySelection
+	var gotSmall, gotLarge FoldReplaySelection
 	midSmall := measureMidScan(func() {
 		var err error
-		gotSmall, err = selectFoldReplayEntries(context.Background(), pathSmall, dirSmall, pairsSmall, foldedSmall, nil)
+		gotSmall, err = SelectFoldReplayEntries(context.Background(), pathSmall, dirSmall, pairsSmall, foldedSmall, nil)
 		if err != nil {
-			t.Fatalf("small selectFoldReplayEntries: %v", err)
+			t.Fatalf("small SelectFoldReplayEntries: %v", err)
 		}
 	})
 	midLarge := measureMidScan(func() {
 		var err error
-		gotLarge, err = selectFoldReplayEntries(context.Background(), pathLarge, dirLarge, pairsLarge, foldedLarge, nil)
+		gotLarge, err = SelectFoldReplayEntries(context.Background(), pathLarge, dirLarge, pairsLarge, foldedLarge, nil)
 		if err != nil {
-			t.Fatalf("large selectFoldReplayEntries: %v", err)
+			t.Fatalf("large SelectFoldReplayEntries: %v", err)
 		}
 	})
 	midFullLarge := measureMidScan(func() {
@@ -415,11 +505,11 @@ func TestSelectFoldReplayEntries_RetainedHeapBoundedByHistorySize(t *testing.T) 
 	})
 
 	t.Logf("mid-scan live bytes: stream(20)=%d stream(500)=%d full(500)=%d", midSmall, midLarge, midFullLarge)
-	if len(gotSmall.retainedTail) != 2 || len(gotLarge.retainedTail) != 2 {
-		t.Fatalf("retained tail sizes = (%d, %d), want (2, 2)", len(gotSmall.retainedTail), len(gotLarge.retainedTail))
+	if len(gotSmall.RetainedTail) != 2 || len(gotLarge.RetainedTail) != 2 {
+		t.Fatalf("retained tail sizes = (%d, %d), want (2, 2)", len(gotSmall.RetainedTail), len(gotLarge.RetainedTail))
 	}
-	if len(gotLarge.pairEntries) != 1 {
-		t.Fatalf("pairEntries len = %d, want 1", len(gotLarge.pairEntries))
+	if len(gotLarge.PairEntries) != 1 {
+		t.Fatalf("pairEntries len = %d, want 1", len(gotLarge.PairEntries))
 	}
 	const maxMidScanBytes = 512 * 1024
 	if midLarge > maxMidScanBytes {
@@ -427,5 +517,45 @@ func TestSelectFoldReplayEntries_RetainedHeapBoundedByHistorySize(t *testing.T) 
 	}
 	if midFullLarge > 0 && midLarge*4 >= midFullLarge {
 		t.Fatalf("streaming selector held %d bytes mid-scan vs full read %d bytes", midLarge, midFullLarge)
+	}
+}
+
+func TestVoicePendingAsk_ReplayTailUsesOriginalRecords(t *testing.T) {
+	t.Parallel()
+	ordinal := uint64(1)
+	entries := []transcript.Entry{
+		{Turn: schema.Turn{Kind: schema.TurnAssistant, TurnID: "older"}},
+		{Turn: schema.Turn{Kind: schema.TurnAssistant, TurnID: "pending-a"}},
+		{Turn: schema.Turn{Kind: schema.TurnToolResults, TurnID: "pending-a"}},
+		{Turn: schema.Turn{Kind: schema.TurnSummary}},
+		{Turn: schema.Turn{Kind: schema.TurnAssistant, TurnID: "pending-a", OriginalOrdinal: &ordinal}},
+		{Turn: schema.Turn{Kind: schema.TurnAssistant, TurnID: "pending-b"}},
+	}
+	selectPending := func(ids []string) ([]schema.Turn, error) {
+		sel := newPendingAskReplaySelector(ids)
+		if sel == nil {
+			return nil, nil
+		}
+		for i, entry := range entries {
+			sel.observe(uint64(i), entry.Turn)
+		}
+		return sel.finish()
+	}
+	tail, err := selectPending([]string{"pending-b", "pending-a", "pending-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []uint64
+	for _, turn := range tail {
+		if turn.OriginalOrdinal == nil {
+			t.Fatal("copy has no original identity")
+		}
+		got = append(got, *turn.OriginalOrdinal)
+	}
+	if !slices.Equal(got, []uint64{1, 2, 5}) {
+		t.Fatalf("replayed duplicate, marker or wrong tail: %v", got)
+	}
+	if tail, err := selectPending([]string{"missing"}); !errors.Is(err, ErrPendingAskSourceMissing) || tail != nil {
+		t.Fatalf("missing source fabricated tail: %+v err=%v", tail, err)
 	}
 }
