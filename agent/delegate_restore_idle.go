@@ -144,7 +144,6 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 			descendantEvent:               inherited.descendantEvent,
 			descendantRecorded:            inherited.descendantRecorded,
 			descendantPublication:         inherited.descendantPublication,
-			treeCounter:                   s.cfg.spawn.treeCounter,
 			driveCounter:                  s.cfg.spawn.driveCounter,
 			parentSteer:                   s.steerWithProvenance,
 			parentSystemNotification:      s.routeSystemNotification,

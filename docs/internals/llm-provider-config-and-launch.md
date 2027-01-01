@@ -1385,9 +1385,9 @@ the nearest level the model advertises. The vocabulary and its helpers
 live in `llm/types.go`; `none` and its aliases (`off`, `null`, `false`, `0`)
 are the explicit off, which is distinct from leaving the knob unset.
 
-**What a request carries.** One rule in `agent`
-(`resolveRequestEffort`, `agent/session_model_call.go`) decides it for the
-primary request and every fallback:
+**What a request carries.**
+[`model.ResolveRequestEffort`](../../agent/internal/model/effort.go) sets
+the rule for the primary request and every fallback:
 
 | configured | model | on the request |
 |---|---|---|

@@ -590,7 +590,7 @@ func TestModelSwitchLiveListingAttribution(t *testing.T) {
 	// fails (resolvePluginAgentModel returns a non-empty reason), and an
 	// explicit override model is also supplied. The plugin's requested model
 	// ("gpt-9.9-plugin-unavailable") names nothing any instance serves, so
-	// resolvePluginAgentRef rejects it before any listing (reason
+	// model.ResolvePluginAgentRef rejects it before any listing (reason
 	// "unavailable", mirroring TestSelectSubagentModel_PluginAvailabilityPrecedence's
 	// "unservable plugin model is refused without listing" case) — the only
 	// live listing this subtest drives is the explicit override's, at :74.

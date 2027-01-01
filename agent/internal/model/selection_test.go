@@ -266,3 +266,90 @@ func selectionDocumentTurn() schema.Turn {
 		},
 	})
 }
+
+// pluginAgentRefFixture loads a real registry with the given instances and
+// resolves baseRef on it for plugin agent reference resolution tests.
+func pluginAgentRefFixture(
+	t *testing.T,
+	instances map[string]registry.Provider,
+	baseRef string,
+) (*registry.Registry, *provider.Profile) {
+	t.Helper()
+	r, err := registry.Load(
+		registry.WithOffline(true),
+		registry.WithoutCache(),
+		registry.WithNoUserLayer(),
+		registry.WithStateRoot(t.TempDir()),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(instances),
+	)
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+	base, err := provider.Resolve(r, baseRef)
+	if err != nil {
+		t.Fatalf("resolve %s: %v", baseRef, err)
+	}
+	return r, base
+}
+
+// TestResolvePluginAgentRef covers spec §7.5's four outcomes for a plugin
+// agent's model string, against a registry that knows two instances.
+func TestResolvePluginAgentRef(t *testing.T) {
+	t.Parallel()
+
+	r, base := pluginAgentRefFixture(t, map[string]registry.Provider{
+		"alpha": {Base: "openai", APIKey: "k", Models: map[string]registry.Model{
+			"shared-model": {},
+			"alpha-only":   {},
+		}},
+		"work": {Base: "openai", APIKey: "k", Models: map[string]registry.Model{
+			"shared-model": {},
+			"work-only":    {},
+		}},
+	}, "work/shared-model")
+
+	tests := []struct {
+		name       string
+		requested  string
+		wantRef    string
+		wantReason string
+	}{
+		{name: "qualified ref naming an instance", requested: "alpha/alpha-only", wantRef: "alpha/alpha-only"},
+		{name: "bare id the session instance serves", requested: "shared-model", wantRef: "shared-model"},
+		{name: "bare id only another instance serves", requested: "alpha-only", wantRef: "alpha/alpha-only"},
+		{name: "id nobody serves", requested: "nowhere-model", wantReason: "unavailable"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ref, reason := ResolvePluginAgentRef(r, base, tc.requested)
+			if ref != tc.wantRef || reason != tc.wantReason {
+				t.Fatalf("ResolvePluginAgentRef(%q) = (%q, %q), want (%q, %q)", tc.requested, ref, reason, tc.wantRef, tc.wantReason)
+			}
+		})
+	}
+}
+
+func TestResolvePluginAgentRefUsesHubOffSessionInstance(t *testing.T) {
+	t.Parallel()
+	r, base := pluginAgentRefFixture(t, map[string]registry.Provider{
+		"alpha": {Base: "openai", APIKey: "k", Models: map[string]registry.Model{"shared-model": {}}},
+		"work":  {Base: "openai", APIKey: "k", Disabled: new(true), Models: map[string]registry.Model{"shared-model": {}}},
+	}, "work/shared-model")
+	ref, reason := ResolvePluginAgentRef(r, base, "shared-model")
+	if ref != "shared-model" || reason != "" {
+		t.Fatalf("hub-off session's plugin model = (%q, %q), want its own shared-model", ref, reason)
+	}
+}
+
+func TestResolvePluginAgentRefUsesHubOffSessionInstanceNamespacedID(t *testing.T) {
+	t.Parallel()
+	const namespaced = "anthropic/claude-opus-5"
+	r, base := pluginAgentRefFixture(t, map[string]registry.Provider{
+		"openrouter": {Base: "openai", APIKey: "k", Disabled: new(true), Models: map[string]registry.Model{namespaced: {}}},
+	}, "openrouter/"+namespaced)
+	ref, reason := ResolvePluginAgentRef(r, base, namespaced)
+	if ref != namespaced || reason != "" {
+		t.Fatalf("hub-off session's namespaced plugin model = (%q, %q), want its own %q", ref, reason, namespaced)
+	}
+}

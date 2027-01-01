@@ -182,25 +182,22 @@ func requireSessionDeps(client *llm.Client, profile *provider.Profile, env exece
 	return nil
 }
 
-// bindSpawnCounters returns the delegation allowance and tree-wide counters a
-// session starts with and mirrors the counters onto cfg.spawn, so
-// s.cfg.spawn.treeCounter always reflects the live counter. Root sessions
+// bindSpawnCounters returns the delegation allowance and tree-wide drive
+// counter a session starts with and mirrors the counter onto cfg.spawn, so
+// s.cfg.spawn.driveCounter always reflects the live counter. Root sessions
 // derive their allowance from the resolved MaxSubagentDepth and mint the
-// counters; children inherit the spawn carrier's.
-// prepareSubagentRun threads the pointers to children via subCfg := s.cfg, so
-// the mirror is what carries the root's minted counters down the tree.
-func (cfg *SessionConfig) bindSpawnCounters() (delegationAllowance int, tc, dc *treeCounter) {
+// counter; children inherit the spawn carrier's.
+// prepareSubagentRun threads the pointer to children via subCfg := s.cfg, so
+// the mirror is what carries the root's minted counter down the tree.
+func (cfg *SessionConfig) bindSpawnCounters() (delegationAllowance int, dc *supervision.TreeCounter) {
 	delegationAllowance = cfg.spawn.delegationAllowance
-	tc = cfg.spawn.treeCounter
 	dc = cfg.spawn.driveCounter
 	if cfg.spawn.parentSessionID == "" {
 		delegationAllowance = cfg.MaxSubagentDepth
-		tc = newTreeCounter(int64(cfg.MaxConcurrentDelegateTurns))
-		dc = newTreeCounter(defaultMaxConcurrentDriveTurns)
+		dc = supervision.NewTreeCounter(defaultMaxConcurrentDriveTurns)
 	}
-	cfg.spawn.treeCounter = tc
 	cfg.spawn.driveCounter = dc
-	return delegationAllowance, tc, dc
+	return delegationAllowance, dc
 }
 
 // bindJobActivityClock returns the clock ordering this session's job
@@ -426,7 +423,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 			}
 		}
 	}()
-	delegationAllowance, tc, dc := cfg.bindSpawnCounters()
+	delegationAllowance, dc := cfg.bindSpawnCounters()
 	if !knownID {
 		sessionID, err = identifier.NewSessionID()
 		if err != nil {
@@ -467,7 +464,6 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		resolveProfile:      cfg.ResolveProfile,
 		depth:               cfg.spawn.depth,
 		delegationAllowance: delegationAllowance,
-		treeCounter:         tc,
 		driveCounter:        dc,
 		env:                 env,
 		clock:               cfg.clock,
