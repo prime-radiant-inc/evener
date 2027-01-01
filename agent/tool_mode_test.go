@@ -739,7 +739,7 @@ func TestAutoDisclosure_UsingCodeModeTriggersOnLargeArtifactAnd15MCPTools(t *tes
 		hasObligation := func(name string) bool {
 			sess.mu.Lock()
 			defer sess.mu.Unlock()
-			return slices.ContainsFunc(sess.skillLifecycle.Obligations, func(o schema.SkillDeliveryObligation) bool {
+			return slices.ContainsFunc(sess.skills.Lifecycle().Obligations, func(o schema.SkillDeliveryObligation) bool {
 				return o.Identity.Name == name && o.Route == "auto_disclosure"
 			})
 		}

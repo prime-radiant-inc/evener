@@ -465,7 +465,7 @@ func (s *Session) applyPendingForceCompact(ctx context.Context) {
 	s.forceRequested = false
 	s.pendingInstructions = ""
 	var captured *schema.SkillCompactionOperation
-	if op := s.skillLifecycle.PendingCompaction; op != nil && op.Origin == skillstate.OriginForced && op.Phase == skillstate.PhasePending {
+	if op := s.skills.Lifecycle().PendingCompaction; op != nil && op.Origin == skillstate.OriginForced && op.Phase == skillstate.PhasePending {
 		// The persisted owner snapshot wins over the transient copy.
 		instructions = op.Instructions
 		captured = &schema.SkillCompactionOperation{

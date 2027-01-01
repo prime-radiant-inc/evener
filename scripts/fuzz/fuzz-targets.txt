@@ -155,8 +155,8 @@ native:agent:./internal/goal:FuzzGoalStoreTerminalPersistence
 native:agent:./internal/installid:FuzzLoadOrCreateInstallationIDWithFS
 native:agent:./internal/globpattern:FuzzExpand
 native:agent:./internal/runetrim:FuzzRuneTrim
-native:agent:./internal/pdfslice:FuzzParsePageRange
-native:agent:./internal/liveeval:FuzzLiveEvalPaths
+native:agent:./internal/filetool:FuzzParsePageRange
+native:agent:./internal/contextmgr:FuzzLiveEvalPaths
 native:agent:./internal/tool/repair:FuzzRepairJSON
 native:agent:./internal/tool/repair:FuzzRepairArgs
 native:agent:./internal/tool/repair:FuzzRepairDiagnostics

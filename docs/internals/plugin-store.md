@@ -188,7 +188,7 @@ Startup and skill invocation take different paths.
   count (`len(p.Skills)`). A bad hook can leave skills readable.
   An absent directory can generate both a skill diagnostic and an uncoded
   plugin warning. Healthy sources and ordinary conversation can continue.
-- A [fresh invocation](../../agent/session_skill_source.go) with an
+- A [fresh invocation](../../agent/internal/skillstate/source.go) with an
   existing descriptor tries the recorded file first. Only a missing file
   (`fs.ErrNotExist`) for a qualified plugin skill with the expected
   `skills/<directory>/SKILL.md` layout permits another lookup. An
@@ -200,7 +200,7 @@ Startup and skill invocation take different paths.
   qualifies. No search across renamed marketplaces, network fetch, or
   package installation takes place.
 - Validate the replacement manifest name, rediscover the exact qualified
-  skill, and reparse its metadata. The [activation path](../../agent/session_skill_activation.go)
+  skill, and reparse its metadata. The [activation path](../../agent/internal/skillstate/activation.go)
   checks invocation controls and authorization against the loaded source.
   This recovers a read. It does not repair the saved selection, regenerate
   old bytes, or redirect other components. A continuation with an explicit

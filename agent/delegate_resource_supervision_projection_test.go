@@ -766,11 +766,11 @@ func TestDelegateResourceSupervision_SkillRebuildWithholdsAPendingWatchRow(t *te
 	// An obligation with no recorded identity cannot be re-prepared, so the
 	// delivery path records a typed notification and sets appendedNotifications.
 	sub.sess.mu.Lock()
-	sub.sess.skillLifecycle.Obligations = append(sub.sess.skillLifecycle.Obligations, schema.SkillDeliveryObligation{
+	sub.sess.skills.Lifecycle().Obligations = append(sub.sess.skills.Lifecycle().Obligations, schema.SkillDeliveryObligation{
 		InvocationID: "inv-rebuild-withhold",
 		Route:        "model_tool",
 	})
-	sub.sess.skillLifecycle.Revision++
+	sub.sess.skills.Lifecycle().Revision++
 	sub.sess.mu.Unlock()
 
 	// Both rows land after this request's snapshot and are appended as-is by the

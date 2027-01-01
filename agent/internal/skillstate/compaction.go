@@ -160,3 +160,156 @@ func CompletePublication(lifecycle *schema.SkillLifecycleSnapshot, receipt schem
 		receipts(lifecycle).markDelivered(receipt.Operation.PublicationID)
 	}
 }
+
+// PendingCompactionSnapshot returns a detached copy of the operation owning
+// the current compaction cycle, or nil when none is outstanding.
+func (r *Runtime) PendingCompactionSnapshot(host Host) *schema.SkillCompactionOperation {
+	host.Lock()
+	defer host.Unlock()
+	if r.lifecycle.PendingCompaction == nil {
+		return nil
+	}
+	op := *r.lifecycle.PendingCompaction
+	op.Selection.Names = slices.Clone(op.Selection.Names)
+	return &op
+}
+
+// CapturableAutomaticCompaction returns a detached copy of the pending
+// AUTOMATIC operation the per-request fold may claim.
+func (r *Runtime) CapturableAutomaticCompaction(host Host) *schema.SkillCompactionOperation {
+	host.Lock()
+	defer host.Unlock()
+	op := r.lifecycle.PendingCompaction
+	if op == nil || op.Origin != OriginAutomatic || op.Phase != PhasePending {
+		return nil
+	}
+	captured := *op
+	captured.Selection.Names = slices.Clone(op.Selection.Names)
+	return &captured
+}
+
+func emitCompactionCancelNotice(host Host, op schema.SkillCompactionOperation, reason string) {
+	lostSelection := ""
+	if op.Selection.State != "absent" {
+		lostSelection = fmt.Sprintf("; its reload selection (%s) was discarded", op.Selection.State)
+	}
+	host.EmitWarningMessage(fmt.Sprintf("compaction intent retired (generation %d, origin %s, reason %s)%s — retiring the intent does not undo any compaction that already ran",
+		op.Generation, op.Origin, reason, lostSelection))
+}
+
+// CancelCompaction retires the pending compaction operation with the given
+// generation for the given reason, emits the visible retirement notice, and
+// persists the cancellation.
+func (r *Runtime) CancelCompaction(host Host, generation uint64, reason string) error {
+	host.Lock()
+	cancelled := CancelCompaction(&r.lifecycle, host.SessionID(), generation, reason)
+	host.Unlock()
+	if cancelled == nil {
+		return nil
+	}
+	emitCompactionCancelNotice(host, *cancelled, reason)
+	if err := host.SaveMeta(); err != nil {
+		host.EmitWarning("persisting compaction cancellation failed", err)
+		return err
+	}
+	return nil
+}
+
+// RequestCompaction records the compact tool's intent as a generation-owned
+// compaction operation, atomically with the note it carries.
+func (r *Runtime) RequestCompaction(host Host, note, instructions string, selection schema.SkillReloadSelection) (uint64, error) {
+	clearOnly := note == "" && instructions == "" && selection.State == "absent"
+	host.Lock()
+	noteGen := host.PinnedNoteGenLocked()
+	gen, cancelled, err := RequestCompaction(&r.lifecycle, host.SessionID(), noteGen, clearOnly, instructions, selection)
+	if err != nil {
+		host.Unlock()
+		return 0, err
+	}
+	if clearOnly {
+		host.SetPinnedNoteLocked(note, noteGen+1)
+	} else {
+		host.SetPinnedNoteLocked(note, r.lifecycle.PendingCompaction.NoteGeneration)
+		host.SetForceCompactLocked(true, instructions)
+	}
+	host.Unlock()
+	if cancelled != nil {
+		emitCompactionCancelNotice(host, *cancelled, CancelSupersededNote)
+	}
+	if clearOnly {
+		if err := host.SaveMeta(); err != nil {
+			if cancelled != nil {
+				return 0, &CompactionSaveError{Generation: cancelled.Generation, Reason: CancelSaveFailed, Err: err}
+			}
+			host.EmitWarning("persisting compaction note clear failed", err)
+			return 0, fmt.Errorf("persisting compaction note clear failed: %w", err)
+		}
+		return 0, nil
+	}
+	if err := host.SaveMeta(); err != nil {
+		host.Lock()
+		host.SetForceCompactLocked(false, "")
+		host.Unlock()
+		_ = r.CancelCompaction(host, gen, CancelSaveFailed)
+		return gen, &CompactionSaveError{Generation: gen, Reason: CancelSaveFailed, Err: err}
+	}
+	return gen, nil
+}
+
+// AcceptAutomatic records an elicited compaction response as a pending
+// automatic operation, atomically with the note it pinned.
+func (r *Runtime) AcceptAutomatic(host Host, capturedNoteGen uint64, note string, selection schema.SkillReloadSelection) (bool, error) {
+	host.Lock()
+	gen, accepted := AcceptAutomatic(&r.lifecycle, host.PinnedNoteGenLocked(), capturedNoteGen, selection)
+	if !accepted {
+		host.Unlock()
+		return false, nil
+	}
+	host.SetPinnedNoteLocked(note, r.lifecycle.PendingCompaction.NoteGeneration)
+	host.Unlock()
+	if err := host.SaveMeta(); err != nil {
+		_ = r.CancelCompaction(host, gen, CancelSaveFailed)
+		return false, &CompactionSaveError{Generation: gen, Reason: CancelSaveFailed, Err: err}
+	}
+	return true, nil
+}
+
+// RetireCancellations retires the terminal cancellation receipts and persists
+// the result.
+func (r *Runtime) RetireCancellations(host Host) {
+	host.Lock()
+	removed := RetireCancellations(&r.lifecycle)
+	host.Unlock()
+	if !removed {
+		return
+	}
+	if err := host.SaveMeta(); err != nil {
+		host.EmitWarning("retiring compaction cancellation receipts failed", err)
+	}
+}
+
+// CompletePublication finishes a winning fold's compaction handoff and
+// persists the result.
+func (r *Runtime) CompletePublication(host Host, receipt *schema.SkillCompactionReceipt) {
+	if receipt == nil {
+		return
+	}
+	host.Lock()
+	CompletePublication(&r.lifecycle, *receipt)
+	host.Unlock()
+	if err := host.SaveMeta(); err != nil {
+		host.EmitWarning("persisting the published compaction handoff failed", err)
+	}
+}
+
+// ResumeCompaction restores a persisted compaction operation's transient
+// runtime side effects after a restart.
+func (r *Runtime) ResumeCompaction(host Host) {
+	host.Lock()
+	defer host.Unlock()
+	op := r.lifecycle.PendingCompaction
+	if op == nil || op.Phase != PhasePending || op.Origin != OriginForced {
+		return
+	}
+	host.SetForceCompactLocked(true, op.Instructions)
+}
