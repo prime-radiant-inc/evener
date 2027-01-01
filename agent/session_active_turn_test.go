@@ -11,7 +11,6 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/mutationstore"
-	"primeradiant.com/evener/appwire"
 )
 
 // serveSession marks the session as one a daemon is actually draining, which
@@ -31,20 +30,6 @@ func serveSessionWithMutationStore(t *testing.T, s *Session) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-}
-
-// seedClientMutationTurn reserves the active turn slot the way an accepted
-// client turn/start does, returning the turn id it claimed.
-func seedClientMutationTurn(t *testing.T, s *Session) string {
-	t.Helper()
-	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		snapshot.NextTurnSequence++
-		snapshot.ActiveTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
-		return nil
-	}); err != nil {
-		t.Fatalf("seed a client mutation turn: %v", err)
-	}
-	return s.clientMutations.Snapshot().ActiveTurnID
 }
 
 // TestGoalContinuationTurnCarriesItsNameOnTheOpeningEvent is the wiring test:
@@ -157,7 +142,7 @@ func TestReleaseRunningTurnIDLeavesAnotherOwnersTurnAlone(t *testing.T) {
 		t.Fatal("mintRunningTurnID returned empty; the test needs a minted id to release")
 	}
 	// The interrupt clears the slot mid-unwind, and a client turn/start claims it.
-	theirs := seedClientMutationTurn(t, s)
+	theirs := seedRunningTurn(t, s)
 
 	s.releaseRunningTurnID(mine)
 
@@ -176,7 +161,7 @@ func TestMintRunningTurnIDRefusesWhenATurnIsAlreadyNamed(t *testing.T) {
 	t.Parallel()
 	s := newTestSessionForEnvctx(t)
 	serveSessionWithMutationStore(t, s)
-	owned := seedClientMutationTurn(t, s)
+	owned := seedRunningTurn(t, s)
 
 	got, refusal := s.mintRunningTurnID()
 	if got != "" {
