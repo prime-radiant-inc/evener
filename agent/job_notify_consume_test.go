@@ -18,7 +18,6 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/shelltool"
-	"primeradiant.com/evener/agent/internal/tool"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -1273,8 +1272,8 @@ func TestConsumePersistedTerminalJobNotificationsReportsManagerFailures(t *testi
 			if err != nil {
 				t.Fatalf("marshal job_status state: %v", err)
 			}
-			result := tool.ExecResult{ToolName: "job_status", CallID: call.ID, ToolState: state}
-			s.consumePersistedTerminalJobNotifications([]llm.ToolCallData{call}, []tool.ExecResult{result})
+			result := tooldefs.ExecResult{ToolName: "job_status", CallID: call.ID, ToolState: state}
+			s.consumePersistedTerminalJobNotifications([]llm.ToolCallData{call}, []tooldefs.ExecResult{result})
 			if durable := loadShellRecord(t, jm, jobID); durable.NotifyState != tc.wantState {
 				t.Fatalf("terminal_notification_state = %q, want %q", durable.NotifyState, tc.wantState)
 			}

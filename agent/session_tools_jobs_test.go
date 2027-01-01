@@ -7,7 +7,6 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/tool"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 )
 
@@ -158,7 +157,7 @@ func TestS3Cov_JobToolResultMaxChars(t *testing.T) {
 	if got := jobToolResultMaxChars(nil, "job_status"); got != jobToolResultDefaultMaxChar {
 		t.Fatalf("nil reg => %d", got)
 	}
-	reg := tool.NewRegistry()
+	reg := tooldefs.NewRegistry()
 	// Unregistered tool → default.
 	if got := jobToolResultMaxChars(reg, "nope"); got != jobToolResultDefaultMaxChar {
 		t.Fatalf("unregistered => %d", got)

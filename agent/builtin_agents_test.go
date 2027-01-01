@@ -15,7 +15,6 @@ import (
 	"primeradiant.com/evener/agent/internal/toolname"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/task"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
@@ -858,7 +857,7 @@ func TestCovBuiltinAgents(t *testing.T) {
 			Name:   "worker",
 			Tools:  []string{"read_file", "exec_command"},
 			Skills: []string{"review", "testing"},
-			Tasks:  []task.TaskTemplate{{Title: "inspect", Prompt: "inspect code"}, {Title: "verify", Prompt: "run tests"}},
+			Tasks:  []taskpkg.TaskTemplate{{Title: "inspect", Prompt: "inspect code"}, {Title: "verify", Prompt: "run tests"}},
 		},
 	}
 	cloned := cloneBuiltinAgents(source)
