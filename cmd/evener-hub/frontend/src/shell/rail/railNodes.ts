@@ -563,14 +563,16 @@ function projectHostLabel(p: RailProject, sources: readonly Source[]): string {
  * project.key: the bare name, except within a same-named group (2+ projects
  * sharing a name), where every member gets the name plus what tells it apart
  * from its siblings - otherwise two different projects render as identical
- * rows. That is its distinguishing path segment, or, when siblings also share
- * that segment (the same path on two hosts holds two different repositories),
- * its host. Computed over exactly the list a caller is about to render (a
- * Projects section, an archived stub list, ...), never globally, so a
- * collision in one section can't decorate an unrelated one. */
+ * rows. That is its distinguishing path segment or, when the display sources
+ * are given and siblings also share that segment (the same path on two
+ * hosts holds two different repositories), its host. A caller that passes no
+ * sources, or whose rows each sit under a heading that names their host,
+ * keeps directory labels. Computed over exactly the list a caller is about
+ * to render (a Projects section, an archived stub list, ...), never globally,
+ * so a collision in one section can't decorate an unrelated one. */
 export function projectDisplayLabels(
   projects: readonly RailProject[],
-  sources: readonly Source[] = [],
+  sources?: readonly Source[],
 ): Map<string, string> {
   const byName = new Map<string, RailProject[]>();
   for (const p of projects) {
@@ -591,7 +593,8 @@ export function projectDisplayLabels(
     }
     for (const p of group) {
       const segment = distinguishingSegment(p);
-      const apart = siblingsPerSegment.get(segment) === 1 ? segment : projectHostLabel(p, sources);
+      const apart =
+        siblingsPerSegment.get(segment) === 1 || sources === undefined ? segment : projectHostLabel(p, sources);
       labels.set(p.key, `${p.name} (${apart})`);
     }
   }
@@ -837,7 +840,9 @@ export function hostProjectNodes(
   isExpanded: IsExpanded,
   unreadOf: RailUnreadOf = nothingUnread,
 ): HostRailNode[] {
-  const labels = projectDisplayLabels(projects, sources);
+  // A copy sits under its host's heading, which already names the host, so
+  // copies keep directory labels rather than repeating or misattributing one.
+  const labels = projectDisplayLabels(projects);
   const projectsByHost = new Map<string, RailProject[]>();
   // The host whose copy carries the project-level overflow: the FIRST in
   // the rail order the copies render in that has loaded active rows. The

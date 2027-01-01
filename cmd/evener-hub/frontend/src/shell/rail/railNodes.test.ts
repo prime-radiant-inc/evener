@@ -421,6 +421,25 @@ describe("host grouping (organize by)", () => {
     expect(nodes.map((node) => node.id)).toEqual(["host:local", "host:devbox", "host:render-farm", "host:ci-runner"]);
   });
 
+  test("hostProjectNodes keeps a copy's directory label, since its host heading names the host", () => {
+    const here = project({
+      key: "here",
+      name: "evener",
+      working_dir: "/Users/jesse/src/evener",
+      sources: ["local"],
+    });
+    const there = project({
+      key: "there",
+      name: "evener",
+      working_dir: "/Users/jesse/src/evener",
+      sources: ["devbox"],
+    });
+    const copies = hostProjectNodes([here, there], sources, closed)
+      .flatMap((node) => node.children)
+      .filter((child) => child.kind === "project");
+    expect(copies.map((copy) => copy.displayName)).toEqual(["evener (src)", "evener (src)"]);
+  });
+
   test("hostProjectNodes nests a copy of each project under every owning host, holding only that host's sessions", () => {
     const evener = project({
       key: "evener",
