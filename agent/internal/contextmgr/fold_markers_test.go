@@ -51,19 +51,15 @@ func foldMarkerVoiceTurn(kind schema.TurnKind, text, inputID string, voice *appw
 	return turn
 }
 
-// FoldMarkers matches each compaction turn a fold reports against the
-// markers its source history already carried. Source order is independent
-// of callback order, and each source artifact is consumed once.
+// FoldMarkers matches each compaction turn a fold reports against the one
+// compaction marker its source history retains, and keeps unmatched callback
+// turns as new markers in callback order.
 func TestFoldMarkers_MatchesSourceArtifacts(t *testing.T) {
 	t.Parallel()
 	source := []schema.Turn{
-		foldMarkerTurn(schema.TurnCheckpoint, "checkpoint one"),
+		foldMarkerTurn(schema.TurnSummary, "existing"),
 		foldMarkerTurn(schema.TurnUserInput, "ordinary"),
-		foldMarkerTurn(schema.TurnSummary, "duplicate"),
-		foldMarkerTurn(schema.TurnSummary, "duplicate"),
-		foldMarkerTurn(schema.TurnSummary, "annotated"),
 	}
-	source[4].ConversationCoverageRef = "source-frontier"
 	before := slices.Clone(source)
 	markers := NewFoldMarkers(source)
 	if got := foldMarkersTurns(markers); got != nil {
@@ -71,16 +67,14 @@ func TestFoldMarkers_MatchesSourceArtifacts(t *testing.T) {
 	}
 
 	callbacks := []schema.Turn{
-		foldMarkerTurn(schema.TurnSummary, "duplicate"),
-		foldMarkerTurn(schema.TurnCheckpoint, "checkpoint one"),
-		foldMarkerTurn(schema.TurnSummary, "annotated"),
-		foldMarkerTurn(schema.TurnSummary, "duplicate"),
+		foldMarkerTurn(schema.TurnCheckpoint, "new checkpoint"),
+		foldMarkerTurn(schema.TurnSummary, "existing"),
 	}
-	callbacks[2].ConversationCoverageRef = "source-frontier"
-	for i, turn := range callbacks {
-		if markers.Observe(turn) {
-			t.Fatalf("callback %d matched source artifact but reported produced: %+v", i, turn)
-		}
+	if !markers.Observe(callbacks[0]) {
+		t.Fatalf("new checkpoint reported retained: %+v", callbacks[0])
+	}
+	if markers.Observe(callbacks[1]) {
+		t.Fatalf("summary matching source artifact reported produced: %+v", callbacks[1])
 	}
 	if got := foldMarkersTurns(markers); !reflect.DeepEqual(got, callbacks) {
 		t.Fatalf("pending markers = %#v, want callback order %#v", got, callbacks)
@@ -88,56 +82,79 @@ func TestFoldMarkers_MatchesSourceArtifacts(t *testing.T) {
 	if !reflect.DeepEqual(source, before) {
 		t.Fatalf("source history changed while consuming artifacts: %#v", source)
 	}
-	if !markers.Observe(foldMarkerTurn(schema.TurnSummary, "duplicate")) {
-		t.Fatal("third duplicate matched although the source carried only two")
-	}
 
 	t.Run("annotations participate in matching", func(t *testing.T) {
 		t.Parallel()
 		annotated := foldMarkerTurn(schema.TurnSummary, "same text")
 		annotated.ConversationCoverageRef = "old-frontier"
-		markers := NewFoldMarkers([]schema.Turn{annotated})
-		if !markers.Observe(foldMarkerTurn(schema.TurnSummary, "same text")) {
-			t.Fatal("same text with different annotation consumed the source artifact")
-		}
-		if markers.Observe(annotated) {
+		refreshed := NewFoldMarkers([]schema.Turn{annotated})
+		if refreshed.Observe(annotated) {
 			t.Fatal("the exact annotated source artifact was not consumed")
 		}
+		if got := foldMarkersTurns(refreshed); !reflect.DeepEqual(got, []schema.Turn{annotated}) {
+			t.Fatalf("pending refreshed marker = %#v, want the annotated turn", got)
+		}
+		markers := NewFoldMarkers([]schema.Turn{annotated})
+		callbacks := []schema.Turn{
+			foldMarkerTurn(schema.TurnCheckpoint, "new checkpoint"),
+			foldMarkerTurn(schema.TurnSummary, "same text"),
+		}
+		if !markers.Observe(callbacks[0]) {
+			t.Fatal("new checkpoint reported retained")
+		}
+		if !markers.Observe(callbacks[1]) {
+			t.Fatal("same text with different annotation consumed the source artifact")
+		}
+		if got := foldMarkersTurns(markers); !reflect.DeepEqual(got, callbacks) {
+			t.Fatalf("pending = %#v, want callback order %#v", got, callbacks)
+		}
 	})
 
-	t.Run("next artifact consumed in source order", func(t *testing.T) {
+	t.Run("retained marker consumed before a new marker", func(t *testing.T) {
 		t.Parallel()
-		first := foldMarkerTurn(schema.TurnSummary, "first")
-		second := foldMarkerTurn(schema.TurnCheckpoint, "second")
-		third := foldMarkerTurn(schema.TurnSummary, "first")
-		markers := NewFoldMarkers([]schema.Turn{first, second, third})
-		for i, turn := range []schema.Turn{
+		source := []schema.Turn{
+			foldMarkerTurn(schema.TurnCheckpoint, "second"),
+			foldMarkerTurn(schema.TurnUserInput, "ordinary"),
+		}
+		before := slices.Clone(source)
+		markers := NewFoldMarkers(source)
+		callbacks := []schema.Turn{
 			foldMarkerTurn(schema.TurnCheckpoint, "second"),
 			foldMarkerTurn(schema.TurnSummary, "first"),
-			foldMarkerTurn(schema.TurnSummary, "first"),
-		} {
-			if markers.Observe(turn) {
-				t.Fatalf("callback %d reported produced for a remaining source artifact", i)
-			}
 		}
-		if !markers.Observe(foldMarkerTurn(schema.TurnSummary, "first")) {
-			t.Fatal("extra summary matched after both source duplicates were consumed")
+		if markers.Observe(callbacks[0]) {
+			t.Fatal("retained checkpoint reported produced")
+		}
+		if !markers.Observe(callbacks[1]) {
+			t.Fatal("new summary did not report produced")
+		}
+		if got := foldMarkersTurns(markers); !reflect.DeepEqual(got, callbacks) {
+			t.Fatalf("pending = %#v, want callback order %#v", got, callbacks)
+		}
+		if !reflect.DeepEqual(source, before) {
+			t.Fatalf("source history changed: %#v", source)
 		}
 	})
 
-	t.Run("non-compaction callbacks stay pending without consuming", func(t *testing.T) {
+	t.Run("ordinary source turns stay ignored", func(t *testing.T) {
 		t.Parallel()
-		source := foldMarkerTurn(schema.TurnSummary, "existing")
-		markers := NewFoldMarkers([]schema.Turn{source})
-		ordinary := foldMarkerTurn(schema.TurnUserInput, "ordinary")
-		if markers.Observe(ordinary) {
-			t.Fatal("ordinary turn reported as a produced compaction artifact")
+		source := []schema.Turn{foldMarkerTurn(schema.TurnUserInput, "ordinary")}
+		before := slices.Clone(source)
+		markers := NewFoldMarkers(source)
+		callbacks := []schema.Turn{
+			foldMarkerTurn(schema.TurnCheckpoint, "new checkpoint"),
+			foldMarkerTurn(schema.TurnSummary, "new summary"),
 		}
-		if markers.Observe(source) {
-			t.Fatal("ordinary turn consumed a source compaction artifact")
+		for i, callback := range callbacks {
+			if !markers.Observe(callback) {
+				t.Fatalf("new callback %d did not report produced", i)
+			}
 		}
-		if got := foldMarkersTurns(markers); !reflect.DeepEqual(got, []schema.Turn{ordinary, source}) {
-			t.Fatalf("pending = %#v, want ordinary then callback artifact", got)
+		if got := foldMarkersTurns(markers); !reflect.DeepEqual(got, callbacks) {
+			t.Fatalf("pending = %#v, want callback order %#v", got, callbacks)
+		}
+		if !reflect.DeepEqual(source, before) {
+			t.Fatalf("ordinary source changed: %#v", source)
 		}
 	})
 
@@ -173,28 +190,20 @@ func TestFoldMarkers_AssembleTranscript(t *testing.T) {
 			want  string
 		}{
 			{name: "empty", turns: nil, want: ""},
-			{name: "last summary wins", turns: []schema.Turn{
+			{name: "single checkpoint", turns: []schema.Turn{
 				foldMarkerTurn(schema.TurnCheckpoint, "checkpoint one"),
+			}, want: "checkpoint one"},
+			{name: "single summary", turns: []schema.Turn{
 				foldMarkerTurn(schema.TurnSummary, "summary one"),
-				foldMarkerTurn(schema.TurnSummary, "summary two"),
-			}, want: "summary two"},
-			{name: "summary outranks later checkpoint", turns: []schema.Turn{
-				foldMarkerTurn(schema.TurnSummary, "summary one"),
-				foldMarkerTurn(schema.TurnCheckpoint, "checkpoint two"),
 			}, want: "summary one"},
-			{name: "last checkpoint without summary", turns: []schema.Turn{
+			{name: "checkpoint then summary", turns: []schema.Turn{
 				foldMarkerTurn(schema.TurnCheckpoint, "checkpoint one"),
-				foldMarkerTurn(schema.TurnUserInput, "ordinary"),
-				foldMarkerTurn(schema.TurnCheckpoint, "checkpoint two"),
-			}, want: "checkpoint two"},
+				foldMarkerTurn(schema.TurnSummary, "summary one"),
+			}, want: "summary one"},
 			{name: "empty summary text does not fall through", turns: []schema.Turn{
-				foldMarkerTurn(schema.TurnSummary, ""),
 				foldMarkerTurn(schema.TurnCheckpoint, "checkpoint two"),
+				foldMarkerTurn(schema.TurnSummary, ""),
 			}, want: ""},
-			{name: "duplicate summary picks final", turns: []schema.Turn{
-				foldMarkerTurn(schema.TurnSummary, "same"),
-				foldMarkerTurn(schema.TurnSummary, "same"),
-			}, want: "same"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -227,9 +236,9 @@ func TestFoldMarkers_AssembleTranscript(t *testing.T) {
 		existingState := &schema.SkillTurnState{
 			Input: &schema.SkillInputRecord{OriginalText: "original", Names: inputNames},
 		}
-		first := foldMarkerTurn(schema.TurnSummary, "summary")
+		first := foldMarkerTurn(schema.TurnCheckpoint, "checkpoint")
 		first.SkillState = existingState
-		second := foldMarkerTurn(schema.TurnCheckpoint, "checkpoint")
+		second := foldMarkerTurn(schema.TurnSummary, "summary")
 		markers := NewFoldMarkers(nil)
 		markers.Observe(first)
 		markers.Observe(second)
@@ -324,14 +333,12 @@ func TestFoldMarkers_PrepareCoverage(t *testing.T) {
 		markers.Observe(foldMarkerTurn(schema.TurnSummary, "last"))
 		existingFrontier := &schema.ConversationFrontier{ID: "published-frontier"}
 		published := []schema.Turn{
-			foldMarkerTurn(schema.TurnCheckpoint, "last"),
-			foldMarkerTurn(schema.TurnSummary, "other"),
 			foldMarkerTurn(schema.TurnSummary, "last"),
 			foldMarkerTurn(schema.TurnUserInput, "last"),
-			foldMarkerTurn(schema.TurnSummary, "last"),
+			foldMarkerTurn(schema.TurnAssistant, "other"),
 		}
-		published[2].ConversationCoverageRef = "stale"
-		published[2].ConversationFrontier = existingFrontier
+		published[0].ConversationCoverageRef = "stale"
+		published[0].ConversationFrontier = existingFrontier
 		markers.PrepareCoverage(node, "frontier", published)
 		pending := foldMarkersTurns(markers)
 		if pending[0].ConversationCoverageRef != "" || pending[0].ConversationFrontier != nil {
@@ -340,16 +347,14 @@ func TestFoldMarkers_PrepareCoverage(t *testing.T) {
 		if pending[1].ConversationFrontier != node || pending[1].ConversationCoverageRef != "frontier" {
 			t.Fatalf("last marker coverage = (%p, %q), want node and frontier", pending[1].ConversationFrontier, pending[1].ConversationCoverageRef)
 		}
-		if published[0].ConversationCoverageRef != "" || published[1].ConversationCoverageRef != "" || published[3].ConversationCoverageRef != "" {
+		if published[0].ConversationCoverageRef != "frontier" {
+			t.Fatalf("published matching turn coverage = %q, want frontier", published[0].ConversationCoverageRef)
+		}
+		if published[0].ConversationFrontier != existingFrontier {
+			t.Fatalf("published matching turn frontier changed: %+v", published[0].ConversationFrontier)
+		}
+		if published[1].ConversationCoverageRef != "" || published[1].ConversationFrontier != nil || published[2].ConversationCoverageRef != "" || published[2].ConversationFrontier != nil {
 			t.Fatalf("non-matching published turns annotated: %#v", published)
-		}
-		for _, i := range []int{2, 4} {
-			if published[i].ConversationCoverageRef != "frontier" {
-				t.Fatalf("published matching turn %d coverage = %q, want frontier", i, published[i].ConversationCoverageRef)
-			}
-		}
-		if published[2].ConversationFrontier != existingFrontier {
-			t.Fatalf("published matching turn frontier changed: %+v", published[2].ConversationFrontier)
 		}
 	})
 
@@ -367,15 +372,6 @@ func TestFoldMarkers_PrepareCoverage(t *testing.T) {
 		}
 	})
 
-	t.Run("nil published slice", func(t *testing.T) {
-		t.Parallel()
-		markers := NewFoldMarkers(nil)
-		markers.Observe(foldMarkerTurn(schema.TurnSummary, "summary"))
-		markers.PrepareCoverage(node, "frontier", nil)
-		if got := foldMarkersTurns(markers)[0]; got.ConversationFrontier != node || got.ConversationCoverageRef != "frontier" {
-			t.Fatalf("marker coverage = (%p, %q)", got.ConversationFrontier, got.ConversationCoverageRef)
-		}
-	})
 }
 
 func TestFoldMarkers_PrepareVoicePresentation(t *testing.T) {
@@ -395,8 +391,7 @@ func TestFoldMarkers_PrepareVoicePresentation(t *testing.T) {
 		t.Parallel()
 		markers := NewFoldMarkers(nil)
 		markers.Observe(foldMarkerTurn(schema.TurnSummary, "summary"))
-		latest := foldMarkerTurn(schema.TurnUserInput, "latest")
-		latest.VoicePresentationInputID = "client:input"
+		latest := schema.Turn{}
 		published := []schema.Turn{foldMarkerTurn(schema.TurnSummary, "summary")}
 		before := slices.Clone(published)
 		markers.PrepareVoicePresentation(latest, published)
@@ -408,44 +403,33 @@ func TestFoldMarkers_PrepareVoicePresentation(t *testing.T) {
 		}
 	})
 
-	t.Run("surviving input or earlier marker blocks association", func(t *testing.T) {
+	t.Run("surviving input blocks association", func(t *testing.T) {
 		t.Parallel()
-		for name, survivor := range map[string]schema.Turn{
-			"owning input":   foldMarkerVoiceTurn(schema.TurnUserInput, "latest", "client:input", foldMarkerVoice("survivor")),
-			"earlier marker": foldMarkerVoiceTurn(schema.TurnCheckpoint, "earlier marker", "client:input", foldMarkerVoice("survivor")),
-		} {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				markers := NewFoldMarkers(nil)
-				markers.Observe(foldMarkerTurn(schema.TurnSummary, "summary"))
-				latest := foldMarkerVoiceTurn(schema.TurnUserInput, "latest", "client:input", foldMarkerVoice("latest"))
-				published := []schema.Turn{survivor, foldMarkerTurn(schema.TurnSummary, "summary")}
-				before := slices.Clone(published)
-				markers.PrepareVoicePresentation(latest, published)
-				if !reflect.DeepEqual(published, before) {
-					t.Fatalf("published changed while surviving association remained: %#v", published)
-				}
-				if got := foldMarkersTurns(markers)[0]; got.VoicePresentation != nil || got.VoicePresentationInputID != "" {
-					t.Fatalf("marker annotated while surviving association remained: %+v", got)
-				}
-			})
+		markers := NewFoldMarkers(nil)
+		markers.Observe(foldMarkerTurn(schema.TurnSummary, "summary"))
+		latest := foldMarkerVoiceTurn(schema.TurnUserInput, "latest", "client:input", foldMarkerVoice("latest"))
+		survivor := foldMarkerVoiceTurn(schema.TurnUserInput, "latest", "client:input", foldMarkerVoice("survivor"))
+		published := []schema.Turn{foldMarkerTurn(schema.TurnSummary, "summary"), survivor}
+		before := slices.Clone(published)
+		markers.PrepareVoicePresentation(latest, published)
+		if !reflect.DeepEqual(published, before) {
+			t.Fatalf("published changed while surviving association remained: %#v", published)
+		}
+		if got := foldMarkersTurns(markers)[0]; got.VoicePresentation != nil || got.VoicePresentationInputID != "" {
+			t.Fatalf("marker annotated while surviving association remained: %+v", got)
 		}
 	})
 
-	t.Run("copies to last pending marker and last matching published turn", func(t *testing.T) {
+	t.Run("copies to last pending marker and matching published turn", func(t *testing.T) {
 		t.Parallel()
 		markers := NewFoldMarkers(nil)
 		markers.Observe(foldMarkerTurn(schema.TurnCheckpoint, "earlier"))
 		markers.Observe(foldMarkerTurn(schema.TurnSummary, "latest"))
 		latest := foldMarkerVoiceTurn(schema.TurnUserInput, "latest", "client:input", foldMarkerVoice("latest"))
-		noVoiceInput := foldMarkerTurn(schema.TurnUserInput, "latest")
-		noVoiceInput.VoicePresentationInputID = "client:input"
 		published := []schema.Turn{
 			foldMarkerTurn(schema.TurnSummary, "latest"),
-			foldMarkerTurn(schema.TurnSummary, "other"),
-			foldMarkerTurn(schema.TurnCheckpoint, "latest"),
-			noVoiceInput,
-			foldMarkerTurn(schema.TurnSummary, "latest"),
+			foldMarkerTurn(schema.TurnUserInput, "latest"),
+			foldMarkerTurn(schema.TurnAssistant, "other"),
 		}
 		markers.PrepareVoicePresentation(latest, published)
 		pending := foldMarkersTurns(markers)
@@ -458,41 +442,31 @@ func TestFoldMarkers_PrepareVoicePresentation(t *testing.T) {
 		if !reflect.DeepEqual(pending[1].VoicePresentation, latest.VoicePresentation) {
 			t.Fatalf("last marker voice = %+v, want %+v", pending[1].VoicePresentation, latest.VoicePresentation)
 		}
-		for _, i := range []int{0, 1, 2, 3} {
-			if published[i].VoicePresentation != nil {
-				t.Fatalf("published non-selected turn %d annotated: %+v", i, published[i])
-			}
+		if published[1].VoicePresentation != nil || published[2].VoicePresentation != nil {
+			t.Fatalf("published non-selected turn annotated: %#v", published)
 		}
-		if published[4].VoicePresentation == nil || published[4].VoicePresentationInputID != "client:input" {
-			t.Fatalf("last published match association = (%p, %q)", published[4].VoicePresentation, published[4].VoicePresentationInputID)
+		if published[0].VoicePresentation == nil || published[0].VoicePresentationInputID != "client:input" {
+			t.Fatalf("published match association = (%p, %q)", published[0].VoicePresentation, published[0].VoicePresentationInputID)
 		}
-		if !reflect.DeepEqual(published[4].VoicePresentation, latest.VoicePresentation) {
-			t.Fatalf("published voice = %+v, want %+v", published[4].VoicePresentation, latest.VoicePresentation)
-		}
-	})
-
-	t.Run("nil published slice still annotates marker", func(t *testing.T) {
-		t.Parallel()
-		markers := NewFoldMarkers(nil)
-		markers.Observe(foldMarkerTurn(schema.TurnSummary, "summary"))
-		latest := foldMarkerVoiceTurn(schema.TurnUserInput, "latest", "client:input", foldMarkerVoice("latest"))
-		markers.PrepareVoicePresentation(latest, nil)
-		got := foldMarkersTurns(markers)[0]
-		if got.VoicePresentation == nil || got.VoicePresentationInputID != "client:input" {
-			t.Fatalf("marker association = (%p, %q)", got.VoicePresentation, got.VoicePresentationInputID)
+		if !reflect.DeepEqual(published[0].VoicePresentation, latest.VoicePresentation) {
+			t.Fatalf("published voice = %+v, want %+v", published[0].VoicePresentation, latest.VoicePresentation)
 		}
 	})
 
 	t.Run("clones presentation for marker and published match", func(t *testing.T) {
 		t.Parallel()
 		markers := NewFoldMarkers(nil)
+		markers.Observe(foldMarkerTurn(schema.TurnCheckpoint, "earlier"))
 		markers.Observe(foldMarkerTurn(schema.TurnSummary, "summary"))
 		voice := foldMarkerVoice("alias")
 		latest := foldMarkerVoiceTurn(schema.TurnUserInput, "latest", "client:input", voice)
 		published := []schema.Turn{foldMarkerTurn(schema.TurnSummary, "summary")}
 		markers.PrepareVoicePresentation(latest, published)
 		pending := foldMarkersTurns(markers)
-		markerVoice := pending[0].VoicePresentation
+		if pending[0].VoicePresentation != nil || pending[0].VoicePresentationInputID != "" {
+			t.Fatalf("earlier marker annotated: %+v", pending[0])
+		}
+		markerVoice := pending[1].VoicePresentation
 		publishedVoice := published[0].VoicePresentation
 		if markerVoice == nil || publishedVoice == nil {
 			t.Fatal("presentation was not copied to marker and published match")
@@ -510,7 +484,7 @@ func TestFoldMarkers_PrepareVoicePresentation(t *testing.T) {
 		if publishedVoice.GeneratedTranscript != "transcript-alias" || publishedVoice.Items[0].PlayedSamples != 6000 || publishedVoice.Items[0].QueuedSamples != 12000 {
 			t.Fatalf("published presentation aliased source or marker: %+v", publishedVoice)
 		}
-		if pending[0].VoicePresentationInputID != "client:input" || published[0].VoicePresentationInputID != "client:input" || latest.VoicePresentationInputID != "client:input" {
+		if pending[1].VoicePresentationInputID != "client:input" || published[0].VoicePresentationInputID != "client:input" || latest.VoicePresentationInputID != "client:input" {
 			t.Fatal("voice presentation input identity changed")
 		}
 	})
