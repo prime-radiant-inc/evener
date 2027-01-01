@@ -74,10 +74,10 @@ var fsErrnoMap = []struct {
 	{os.ErrPermission, "EACCES", "permission denied"},
 }
 
-// FSHostErr maps one environment failure onto Node's errno shape so the cell
+// fsHostErr maps one environment failure onto Node's errno shape so the cell
 // sees err.code (ENOENT, ENOTDIR, EACCES, ...); sandbox denials become EACCES
 // and the whole-file read cap becomes EFBIG.
-func FSHostErr(op, path string, err error) error {
+func fsHostErr(op, path string, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -201,13 +201,18 @@ func fsReaddirEncoding(enc string) (string, error) {
 	return "", &FSHostError{Code: "EINVAL", Message: "EINVAL: unsupported encoding '" + enc + "' (use utf8 or buffer)"}
 }
 
-// EncodeFSResult marshals an fs op result once without HTML escaping and
-// verifies it fits a single wire frame with headroom, so oversized replies
-// fail before PostToolUse, read tracking, or "completed" activity events run.
-func EncodeFSResult(op, path string, val any) (json.RawMessage, error) {
+// FSResult maps one filesystem operation outcome to a pre-encoded JSON reply.
+// Environment errors take Node's errno shape, and a result value is marshaled
+// once without HTML escaping and checked for a single wire frame with headroom,
+// so oversized replies fail before PostToolUse, read tracking, or "completed"
+// activity events run.
+func FSResult(op, path string, val any, err error) (json.RawMessage, error) {
+	if err != nil {
+		return nil, fsHostErr(op, path, err)
+	}
 	encoded, err := codemodewire.MarshalNoEscapeHTML(val)
 	if err != nil {
-		return nil, FSHostErr(op, path, err)
+		return nil, fsHostErr(op, path, err)
 	}
 	if len(encoded)+4096 > codemodewire.MaxFrameBytes {
 		return nil, &FSHostError{
@@ -233,7 +238,7 @@ func FSReadOp(ctx context.Context, env execenv.ExecutionEnvironment, req codemod
 		if st, ok := env.(execenv.FileStater); ok {
 			if info, err := st.StatPath(path); err == nil {
 				if info.IsDir {
-					return nil, FSHostErr(req.Op, path, syscall.EISDIR)
+					return nil, fsHostErr(req.Op, path, syscall.EISDIR)
 				}
 				if info.Size > fsMaxReadBytes {
 					return nil, fsReadTooBig(info.Size)
@@ -246,7 +251,7 @@ func FSReadOp(ctx context.Context, env execenv.ExecutionEnvironment, req codemod
 		}
 		data, err := reader.ReadNodeFileCtx(ctx, path)
 		if err != nil {
-			return nil, FSHostErr(req.Op, path, err)
+			return nil, fsHostErr(req.Op, path, err)
 		}
 		// The stat pre-check above can miss a file that grew between stat and
 		// read (or an environment without FileStater); refuse here so a reply
@@ -266,7 +271,7 @@ func FSReadOp(ctx context.Context, env execenv.ExecutionEnvironment, req codemod
 		// The reply must fit a single host-response frame: JSON string escapes
 		// can expand text well past the raw cap, so the encoded result is
 		// sized before the read is credited anywhere.
-		return EncodeFSResult(req.Op, path, result)
+		return FSResult(req.Op, path, result, nil)
 
 	case "readdir":
 		enc, encErr := fsReaddirEncoding(req.Encoding)
@@ -283,7 +288,7 @@ func FSReadOp(ctx context.Context, env execenv.ExecutionEnvironment, req codemod
 		budget := execenv.NewDirListBudget(0, fsMaxReaddirEntries, 0)
 		entries, err := lister.ListDirectoryWithBudget(ctx, path, 1, budget)
 		if err != nil {
-			return nil, FSHostErr(req.Op, path, err)
+			return nil, fsHostErr(req.Op, path, err)
 		}
 		// Bound the listing before serializing entries. With fsMaxReaddirEntries
 		// below DirListBudget's 10,000 retention clamp, the single walk's +1
@@ -302,7 +307,7 @@ func FSReadOp(ctx context.Context, env execenv.ExecutionEnvironment, req codemod
 			}
 			out = append(out, d)
 		}
-		return EncodeFSResult(req.Op, path, map[string]any{"entries": out})
+		return FSResult(req.Op, path, map[string]any{"entries": out}, nil)
 
 	case "stat", "lstat":
 		st, ok := env.(execenv.FileStater)
@@ -317,18 +322,18 @@ func FSReadOp(ctx context.Context, env execenv.ExecutionEnvironment, req codemod
 			info, err = st.LstatPath(path)
 		}
 		if err != nil {
-			return nil, FSHostErr(req.Op, path, err)
+			return nil, fsHostErr(req.Op, path, err)
 		}
 		kind := fsKind(info)
-		return EncodeFSResult(req.Op, path, map[string]any{
+		return FSResult(req.Op, path, map[string]any{
 			"size":    float64(info.Size),
 			"mode":    float64(fsModeBits(kind, info.Mode)),
 			"kind":    kind,
 			"mtimeMs": float64(info.ModTime.UnixMilli()),
-		})
+		}, nil)
 
 	case "exists":
-		return EncodeFSResult(req.Op, path, map[string]any{"exists": env.FileExists(path)})
+		return FSResult(req.Op, path, map[string]any{"exists": env.FileExists(path)}, nil)
 
 	case "realpath":
 		st, ok := env.(execenv.FileStater)
@@ -337,12 +342,12 @@ func FSReadOp(ctx context.Context, env execenv.ExecutionEnvironment, req codemod
 		}
 		rp, err := st.RealpathPath(path)
 		if err != nil {
-			return nil, FSHostErr(req.Op, path, err)
+			return nil, fsHostErr(req.Op, path, err)
 		}
-		return EncodeFSResult(req.Op, path, map[string]any{"path": rp})
+		return FSResult(req.Op, path, map[string]any{"path": rp}, nil)
 
 	case "cwd":
-		return EncodeFSResult(req.Op, path, map[string]any{"path": env.WorkingDirectory(), "platform": env.Platform()})
+		return FSResult(req.Op, path, map[string]any{"path": env.WorkingDirectory(), "platform": env.Platform()}, nil)
 
 	default:
 		return nil, &FSHostError{Code: "EINVAL", Message: "EINVAL: unknown fs operation " + req.Op}

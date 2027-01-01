@@ -1825,7 +1825,7 @@ func TestCodeFSOpReadBeforeWriteRailEdgeCases(t *testing.T) {
 		t.Fatalf("rename of read src must transfer read bit to dst, got warning %q", warn)
 	}
 
-	// Additional errno mappings in fsHostErr.
+	// Additional errno mappings in FSResult.
 	for _, tc := range []struct {
 		err  error
 		want string
@@ -1837,8 +1837,9 @@ func TestCodeFSOpReadBeforeWriteRailEdgeCases(t *testing.T) {
 		{syscall.EINVAL, "EINVAL"},
 	} {
 		var fe *codemode.FSHostError
-		if !errors.As(codemode.FSHostErr("rm", "x", tc.err), &fe) || fe.Code != tc.want {
-			t.Fatalf("fsHostErr(%v) = %v, want code %s", tc.err, fe, tc.want)
+		_, err := codemode.FSResult("rm", "x", nil, tc.err)
+		if !errors.As(err, &fe) || fe.Code != tc.want {
+			t.Fatalf("FSResult(%v) = %v, want code %s", tc.err, err, tc.want)
 		}
 	}
 }

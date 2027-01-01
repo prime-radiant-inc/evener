@@ -133,7 +133,7 @@ func (h *sessionCodeBridgeHost) FSOp(ctx context.Context, req codemode.BridgeFSR
 	}
 	class, known := codemodewire.FSClass(payload.Op)
 	if !known {
-		return nil, &codemode.FSHostError{Code: "EINVAL", Message: "EINVAL: unknown fs operation " + payload.Op}
+		return nil, codemode.FSCodeErr("EINVAL", "unknown fs operation "+payload.Op)
 	}
 	// An empty or whitespace-only path names no entry at all: exists answers
 	// false and every other op reports it missing, before hooks or any
@@ -143,7 +143,8 @@ func (h *sessionCodeBridgeHost) FSOp(ctx context.Context, req codemode.BridgeFSR
 		if payload.Op == "exists" {
 			return json.RawMessage(`{"exists":false}`), nil
 		}
-		return nil, codemode.FSHostErr(payload.Op, "", os.ErrNotExist)
+		_, err := codemode.FSResult(payload.Op, "", nil, os.ErrNotExist)
+		return nil, err
 	}
 
 	checkFence := func() error {
@@ -194,7 +195,7 @@ func (h *sessionCodeBridgeHost) FSOp(ctx context.Context, req codemode.BridgeFSR
 	}
 	if class != "" {
 		if err := s.admitToolExecution(h.outerCtx()); err != nil {
-			return nil, &codemode.FSHostError{Code: "ECANCELED", Message: "ECANCELED: " + err.Error()}
+			return nil, codemode.FSCodeErr("ECANCELED", err.Error())
 		}
 	}
 
@@ -370,12 +371,12 @@ func (s *Session) execFSWriteOp(env execenv.ExecutionEnvironment, req codemodewi
 		}
 	}
 	if err != nil {
-		return nil, codemode.FSHostErr(req.Op, path, err)
+		return codemode.FSResult(req.Op, path, nil, err)
 	}
 	if warn != "" {
-		return codemode.EncodeFSResult(req.Op, path, map[string]any{"warning": warn})
+		return codemode.FSResult(req.Op, path, map[string]any{"warning": warn}, nil)
 	}
-	return codemode.EncodeFSResult(req.Op, path, map[string]any{})
+	return codemode.FSResult(req.Op, path, map[string]any{}, nil)
 }
 
 // execFSOp performs req's filesystem operation on the session's current
@@ -384,7 +385,7 @@ func (s *Session) execFSWriteOp(env execenv.ExecutionEnvironment, req codemodewi
 func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, path string, writePrep preparedFSWrite) (json.RawMessage, error) {
 	env := s.currentEnv()
 	if env == nil {
-		return nil, &codemode.FSHostError{Code: "EACCES", Message: "EACCES: execution environment unavailable for fs." + req.Op}
+		return nil, codemode.FSCodeErr("EACCES", "execution environment unavailable for fs."+req.Op)
 	}
 	switch req.Op {
 	case "writeFile", "appendFile", "mkdir", "unlink", "rm", "rename":
