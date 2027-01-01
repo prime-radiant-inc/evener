@@ -344,6 +344,35 @@ func ReconcileLostJobs(stateDir, sessionID string) error {
 	return jm.reconcileLostJobs()
 }
 
+// resumeToolsOnly reloads a resumed ToolsOnly session's durable queues and
+// recovers its job and watch state once the job manager is wired. Steering
+// reloads before watch recovery, and lost jobs reconcile before watch end
+// notices name their target's outcome. A queue reload failure warns without
+// stopping recovery; every job or watch recovery failure stops construction.
+func (s *Session) resumeToolsOnly(jm *jobManager) error {
+	if steering, err := loadQueues(s.stateDir, s.id); err != nil {
+		s.emit(events.WarningData{Message: fmt.Sprintf("restore: queue reload failed: %v", err)})
+	} else {
+		s.inbox.ReplaceSteering(admission.DaemonSourced[ImageAttachment](steering))
+	}
+	if err := jm.reconcileLostJobs(); err != nil {
+		return fmt.Errorf("job reconcile: %w", err)
+	}
+	if err := jm.recoverForwardedTerminalEvents(); err != nil {
+		return fmt.Errorf("nested job recovery: %w", err)
+	}
+	if err := jm.noticeUnrestoredWatchEnds(); err != nil {
+		return fmt.Errorf("watch end notices: %w", err)
+	}
+	if err := jm.retryRestoredPendingWatchSends(); err != nil {
+		return fmt.Errorf("watch send retry: %w", err)
+	}
+	if err := jm.armPendingTerminalNotifications(); err != nil {
+		return fmt.Errorf("job notifications: %w", err)
+	}
+	return nil
+}
+
 type externalTurnIDKey struct{}
 
 // WithExternalTurnID attaches the owning ACP turn ID to ctx so ToolsOnly

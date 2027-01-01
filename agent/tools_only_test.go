@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -19,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -801,4 +803,223 @@ func TestToolsOnlyCodeModeOnlySurfaceAndNonInteractiveAgentPlan(t *testing.T) {
 	if len(contexts) == 0 || !strings.Contains(strings.Join(contexts, "\n"), "PLAN_STEP_SENTINEL_77") {
 		t.Fatalf("expected TakeExternalStartupContext to carry agent task plan, got %q", contexts)
 	}
+}
+
+type toolsOnlyRecoveryFixture struct {
+	stateDir  string
+	sessionID string
+}
+
+// droppedWatchSendsForTarget reads the dropped watch-send frames the jobs
+// journal recorded for one watch target.
+func droppedWatchSendsForTarget(t *testing.T, store *jobstore.Store, target string) []jobstore.Event {
+	t.Helper()
+	dropped, err := store.LoadEventsWhere(func(event *jobstore.Event) bool {
+		return event.Kind == jobstore.EventWatchSendDropped &&
+			event.WatchSend != nil && event.WatchSend.Key.WatchTarget == target
+	})
+	if err != nil {
+		t.Fatalf("load dropped watch sends for %s: %v", target, err)
+	}
+	return dropped
+}
+
+// newToolsOnlyRecoveryFixture seeds a crashed ToolsOnly session's durable
+// work: a lost running job, an unarmed terminal job, a lost callback watch,
+// and a loose pending watch send.
+func newToolsOnlyRecoveryFixture(t *testing.T) *toolsOnlyRecoveryFixture {
+	t.Helper()
+	start := time.Unix(1, 0).UTC()
+	end := time.Unix(2, 0).UTC()
+	now := time.Unix(100, 0).UTC()
+	exitZero := 0
+	f := &toolsOnlyRecoveryFixture{
+		stateDir:  t.TempDir(),
+		sessionID: identifier.MustNewSessionID(),
+	}
+	workDir := schema.SessionWorkDir(f.stateDir, f.sessionID)
+	if err := os.MkdirAll(filepath.Join(workDir, "jobs"), 0o755); err != nil {
+		t.Fatalf("mkdir session work dir: %v", err)
+	}
+	store := openJobJournal(t, workDir)
+	seeded := []jobstore.Event{
+		{
+			Kind: jobstore.EventJobStarted, TS: start, JobID: "job_lost_resume",
+			Type: jobstore.JobShell, Command: "sleep 1", Background: true,
+			OwnerSessionID: f.sessionID, VisibleToSession: f.sessionID, StartedAt: &start,
+		},
+		{
+			Kind: jobstore.EventJobStarted, TS: start, JobID: "job_terminal_resume",
+			Type: jobstore.JobShell, Command: "true", Background: true,
+			OwnerSessionID: f.sessionID, VisibleToSession: f.sessionID, StartedAt: &start,
+		},
+		{
+			Kind: jobstore.EventJobFinished, TS: end, JobID: "job_terminal_resume",
+			Status: jobstore.StatusCompleted, Reason: "exit_zero", ExitCode: &exitZero,
+			EndedAt: &end, TerminalGen: "tg_terminal_resume",
+		},
+		{
+			Kind: jobstore.EventWatchRegistered, WatchID: "watch_lost_resume",
+			Watch: &jobstore.WatchEvent{
+				Generation: "wg_lost_resume", OwnerSessionID: f.sessionID,
+				VisibleSessionID: f.sessionID, Target: "job_lost_resume",
+				ConfigHash: "hash_lost_resume",
+			},
+		},
+	}
+	seeded = append(seeded, restoredWatchSendPendingEvents(f.sessionID, "job_loose_resume", "loose_receiver_session", now)...)
+	for _, event := range seeded {
+		if err := store.Append(event); err != nil {
+			_ = store.Close()
+			t.Fatalf("seed job %s event %s: %v", event.JobID, event.Kind, err)
+		}
+	}
+	closeJobJournal(t, store)
+	return f
+}
+
+func (f *toolsOnlyRecoveryFixture) newSession(t *testing.T, resume bool) *Session {
+	t.Helper()
+	cfg := SessionConfig{
+		ToolsOnly:       true,
+		ToolsOnlyResume: resume,
+		SessionID:       f.sessionID,
+		StateDir:        f.stateDir,
+		testOnly:        testConfig{skipGitSnapshot: true},
+	}
+	sess, err := NewSession(nil,
+		provider.NewExternalHarnessProfile(provider.ExternalHarnessProfileOptions{HarnessID: "claude"}),
+		execenv.NewLocalExecutionEnvironment(t.TempDir()),
+		cfg,
+	)
+	if err != nil {
+		t.Fatalf("NewSession(ToolsOnly resume=%v): %v", resume, err)
+	}
+	t.Cleanup(func() { sess.Close() })
+	return sess
+}
+
+func TestToolsOnlyResumeRecoversDurableRecoveryState(t *testing.T) {
+	t.Parallel()
+
+	t.Run("resumed session reloads and recovers its durable work", func(t *testing.T) {
+		t.Parallel()
+		f := newToolsOnlyRecoveryFixture(t)
+		if err := saveQueues(f.stateDir, f.sessionID, []steeringMessage{{
+			Text: "RESTORED_QUEUE_MARKER", Kind: events.SteeringKindNoteHandoff,
+		}}); err != nil {
+			t.Fatalf("seed queue: %v", err)
+		}
+
+		sess := f.newSession(t, true)
+
+		_, lost, err := sess.jobManager.recordForRead("job_lost_resume")
+		if err != nil {
+			t.Fatalf("read lost job: %v", err)
+		}
+		if lost.Status != jobstore.StatusStopped || lost.Reason != "runtime_lost" {
+			t.Fatalf("lost job = %+v, want stopped/runtime_lost", lost)
+		}
+		_, terminal, err := sess.jobManager.recordForRead("job_terminal_resume")
+		if err != nil {
+			t.Fatalf("read terminal job: %v", err)
+		}
+		if terminal.NotifyState != jobstore.NotifyPending {
+			t.Fatalf("terminal job notify state = %q, want pending", terminal.NotifyState)
+		}
+
+		dropped := droppedWatchSendsForTarget(t, sess.jobManager.store, "job_loose_resume")
+		if len(dropped) != 1 {
+			t.Fatalf("dropped watch sends = %d, want 1", len(dropped))
+		}
+
+		var delivered []ExternalNotification
+		sess.DrainExternalNotifications(func(n ExternalNotification) error {
+			delivered = append(delivered, n)
+			return nil
+		})
+		deliveredJobs := map[string]bool{}
+		var steering []ExternalNotification
+		for _, notification := range delivered {
+			if notification.JobID != "" {
+				deliveredJobs[notification.JobID] = true
+				continue
+			}
+			steering = append(steering, notification)
+		}
+		for _, jobID := range []string{"job_lost_resume", "job_terminal_resume"} {
+			if !deliveredJobs[jobID] {
+				t.Fatalf("delivered notifications missing %s: %+v", jobID, delivered)
+			}
+		}
+		if len(steering) < 2 || steering[0].Text != "RESTORED_QUEUE_MARKER" || steering[0].Kind != events.SteeringKindNoteHandoff {
+			t.Fatalf("steering notifications = %+v, want restored queue entry first", steering)
+		}
+		var sawWatchNotice bool
+		for _, notification := range steering[1:] {
+			if notification.Kind == events.SteeringKindNotification {
+				sawWatchNotice = true
+			}
+		}
+		if !sawWatchNotice {
+			t.Fatalf("steering notifications after restored queue = %+v, want the lost watch notice", steering[1:])
+		}
+	})
+
+	t.Run("corrupt queue warns and recovery still runs", func(t *testing.T) {
+		t.Parallel()
+		f := newToolsOnlyRecoveryFixture(t)
+		path := queuesFilePath(f.stateDir, f.sessionID)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("mkdir queue dir: %v", err)
+		}
+		if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+			t.Fatalf("write corrupt queue: %v", err)
+		}
+
+		sess := f.newSession(t, true)
+		if warnings := drainSessionWarnings(sess); len(warnings) == 0 {
+			t.Fatal("corrupt queue reload emitted no warning")
+		}
+		_, lost, err := sess.jobManager.recordForRead("job_lost_resume")
+		if err != nil {
+			t.Fatalf("read lost job: %v", err)
+		}
+		if lost.Status != jobstore.StatusStopped || lost.Reason != "runtime_lost" {
+			t.Fatalf("lost job = %+v, want stopped/runtime_lost", lost)
+		}
+	})
+
+	t.Run("non-resumed session skips durable recovery", func(t *testing.T) {
+		t.Parallel()
+		f := newToolsOnlyRecoveryFixture(t)
+		if err := saveQueues(f.stateDir, f.sessionID, []steeringMessage{{
+			Text: "RESTORED_QUEUE_MARKER", Kind: events.SteeringKindNoteHandoff,
+		}}); err != nil {
+			t.Fatalf("seed queue: %v", err)
+		}
+
+		sess := f.newSession(t, false)
+		if got := sess.SteeringQueueSnapshot(); len(got) != 0 {
+			t.Fatalf("steering queue = %+v, want empty without ToolsOnlyResume", got)
+		}
+		_, running, err := sess.jobManager.recordForRead("job_lost_resume")
+		if err != nil {
+			t.Fatalf("read running job: %v", err)
+		}
+		if running.Status != jobstore.StatusRunning {
+			t.Fatalf("non-resumed job = %+v, want running", running)
+		}
+		_, terminal, err := sess.jobManager.recordForRead("job_terminal_resume")
+		if err != nil {
+			t.Fatalf("read terminal job: %v", err)
+		}
+		if terminal.NotifyState == jobstore.NotifyPending {
+			t.Fatalf("non-resumed terminal job notify state = %q, want unarmed", terminal.NotifyState)
+		}
+		dropped := droppedWatchSendsForTarget(t, sess.jobManager.store, "job_loose_resume")
+		if len(dropped) != 0 {
+			t.Fatalf("non-resumed dropped watch sends = %d, want 0", len(dropped))
+		}
+	})
 }
