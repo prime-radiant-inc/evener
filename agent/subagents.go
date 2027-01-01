@@ -2588,16 +2588,15 @@ func (a *subagent) deliverCommunicateNudge(ctx context.Context, inputProvenance 
 	return a.sess.processRuntimeInput(ctx, a.followUpProvenance(inputProvenance))
 }
 
-// supervisionBoundary resolves the controller's pending-steer and stop
+// supervisionBoundary asks the controller for pending-steer and stop
 // precedence at one supervision point. Every boundary failure except the busy
-// latch ordinary settlement retries joins the run error, and it reports
-// whether pending steering continues the run or supervision is suppressed.
-func (a *subagent) supervisionBoundary(lease delegateLease, mode delegateSettlementMode, runErr error) (continueSteering, suppress bool, joinedErr error) {
+// latch ordinary settlement retries joins the run error.
+func (a *subagent) supervisionBoundary(lease delegateLease, mode delegateSettlementMode, runErr error) (delegateSupervisionBoundary, error) {
 	boundary, boundaryErr := a.sess.delegateController.SupervisionBoundary(lease, mode)
 	if boundaryErr != nil && !errors.Is(boundaryErr, errDelegateTargetBusy) {
 		runErr = errors.Join(runErr, boundaryErr)
 	}
-	return boundary == delegateSupervisionContinue, boundary == delegateSupervisionSuppress, runErr
+	return boundary, runErr
 }
 
 func (a *subagent) run(ctx context.Context, input string, inputProvenance *provenance.Causal) {
@@ -2664,13 +2663,16 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 		cancelRequested := a.cancelRequested
 		a.mu.Unlock()
 		settlementMode := delegateSettlementModeForRun(err, cancelRequested)
-		if stableRun && a.sess.delegateController != nil {
-			continueSteering, suppress, joinedErr := a.supervisionBoundary(lease, settlementMode, err)
+		applyBoundary := func(mode delegateSettlementMode) bool {
+			boundary, joinedErr := a.supervisionBoundary(lease, mode, err)
 			err = joinedErr
-			if suppress {
+			if boundary == delegateSupervisionSuppress {
 				cancelRequested = true
 			}
-			if continueSteering {
+			return boundary == delegateSupervisionContinue
+		}
+		if stableRun && a.sess.delegateController != nil {
+			if applyBoundary(settlementMode) {
 				input = steeringContinuationPrompt
 				kind = EntryContinuation
 				continue
@@ -2752,12 +2754,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 				cancelRequested = cancelRequested || a.cancelRequested
 				a.mu.Unlock()
 				settlementMode = delegateSettlementModeForRun(err, cancelRequested)
-				continueSteering, suppress, joinedErr := a.supervisionBoundary(lease, settlementMode, err)
-				err = joinedErr
-				if suppress {
-					cancelRequested = true
-				}
-				if continueSteering {
+				if applyBoundary(settlementMode) {
 					input = steeringContinuationPrompt
 					kind = EntryContinuation
 					continue
@@ -2773,12 +2770,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 			a.mu.Unlock()
 			if stableRun && a.sess.delegateController != nil {
 				settlementMode = delegateSettlementModeForRun(err, cancelRequested)
-				continueSteering, suppress, joinedErr := a.supervisionBoundary(lease, settlementMode, err)
-				err = joinedErr
-				if suppress {
-					cancelRequested = true
-				}
-				if continueSteering {
+				if applyBoundary(settlementMode) {
 					reinstateAfterDrain(false)
 					input = steeringContinuationPrompt
 					kind = EntryContinuation
