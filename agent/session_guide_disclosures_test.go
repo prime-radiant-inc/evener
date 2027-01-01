@@ -203,7 +203,7 @@ func TestGuideDisclosures_RunCodeInlineAgentDisclosesWorkflowGuide(t *testing.T)
 		AgentsDocPath:  filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 	}))
 	defer sess.Close()
-	sess.codeAgents = stubCodeAgentHost{}
+	sess.codeMode.SetAgentHost(stubCodeAgentHost{})
 
 	if _, err := sess.ProcessInput(tripwireCtx(t), "run an inline agent", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)

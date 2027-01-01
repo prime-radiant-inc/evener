@@ -175,7 +175,7 @@ func (f *ownTimerFixture) spawnAtRest(t *testing.T, watch string) delegateResult
 	f.adapter.mu.Lock()
 	f.adapter.watch = watch
 	f.adapter.mu.Unlock()
-	spawned, err := f.root.codeAgents.Spawn(t.Context(), t.Context(), "outer", "cell", codemode.BridgeAgentRunRequest{Prompt: "rest"})
+	spawned, err := f.root.codeMode.AgentHost().Spawn(t.Context(), t.Context(), "outer", "cell", codemode.BridgeAgentRunRequest{Prompt: "rest"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -510,12 +510,12 @@ func TestDelegateOwnTimer_StopEndsIt(t *testing.T) {
 	}
 	for name, stop := range map[string]func(*testing.T, *ownTimerFixture, delegateResult){
 		"script stop": func(t *testing.T, f *ownTimerFixture, d delegateResult) {
-			if _, err := f.root.codeAgents.Stop(t.Context(), d.DelegateID); err != nil {
+			if _, err := f.root.codeMode.AgentHost().Stop(t.Context(), d.DelegateID); err != nil {
 				t.Error(err)
 			}
 		},
 		"cell teardown": func(t *testing.T, f *ownTimerFixture, _ delegateResult) {
-			f.root.codeAgents.TeardownCell(t.Context(), "cell")
+			f.root.codeMode.AgentHost().TeardownCell(t.Context(), "cell")
 		},
 	} {
 		t.Run(name+" at rest", func(t *testing.T) {
@@ -645,10 +645,10 @@ func TestDelegateOwnTimer_OutlivesTheCellThatAwaitedItsAgent(t *testing.T) {
 	t.Parallel()
 	f := newOwnTimerFixture(t)
 	d := f.spawnAtRest(t, `{"operation":"create","after_seconds":60}`)
-	if _, err := f.root.codeAgents.Wait(t.Context(), d.DelegateID); err != nil {
+	if _, err := f.root.codeMode.AgentHost().Wait(t.Context(), d.DelegateID); err != nil {
 		t.Fatal(err)
 	}
-	f.root.codeAgents.TeardownCell(t.Context(), "cell")
+	f.root.codeMode.AgentHost().TeardownCell(t.Context(), "cell")
 	settled := f.adapter.requestCount()
 
 	f.clock.Advance(time.Minute)

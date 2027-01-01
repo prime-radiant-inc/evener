@@ -1,4 +1,4 @@
-package agent
+package codemode
 
 import (
 	"bytes"
@@ -14,38 +14,23 @@ import (
 	"github.com/oklog/ulid/v2"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolexec"
-	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
 
-// Typed error codes surfaced on nestedToolOutcome.ErrorCode and
-// schema.CodeToolCallRecord.ErrorCode.
-const (
-	codeErrRejected      = "rejected"
-	codeErrValidation    = "validation"
-	codeErrBreakerParked = "breaker_parked"
-	codeErrSandboxDenied = "sandbox_denied"
-	codeErrHookStopped   = "hook_stopped"
-	codeErrCanceled      = "canceled"
-	codeErrToolError     = "tool_error"
-)
-
-// nestedCallScheduler enforces arrival-ordered FIFO read/write barriers across
-// concurrent nested tool calls within one code cell (and doubles as the
-// session's environment-switch RW barrier for manage_worktree vs agents.*):
-// consecutive readOnly admissions execute concurrently; any non-readOnly
-// admission waits for all earlier admitted calls to settle, runs exclusively,
-// and blocks later admissions until it completes.
-type nestedCallScheduler struct {
+// NestedCallScheduler enforces arrival-ordered FIFO read/write barriers across
+// concurrent nested tool calls within one code cell: consecutive readOnly
+// admissions execute concurrently; any non-readOnly admission waits for all
+// earlier admitted calls to settle, runs exclusively, and blocks later
+// admissions until it completes.
+type NestedCallScheduler struct {
 	mu          sync.Mutex
 	activeReads int
 	activeWrite bool
@@ -57,10 +42,10 @@ type nestedCallWaiter struct {
 	ready    chan struct{}
 }
 
-// nestedCallTicket holds a pre-enqueued FIFO slot in a nestedCallScheduler so
+// NestedCallTicket holds a pre-enqueued FIFO slot in a NestedCallScheduler so
 // frame arrival order is captured synchronously before spawning tool goroutines.
-type nestedCallTicket struct {
-	sched       *nestedCallScheduler
+type NestedCallTicket struct {
+	sched       *NestedCallScheduler
 	readOnly    bool
 	waiter      *nestedCallWaiter
 	releaseOnce sync.Once
@@ -69,7 +54,7 @@ type nestedCallTicket struct {
 // Enqueue reserves a read (shared) or write (exclusive) position in strict FIFO
 // arrival order without blocking. Callers must always pair Enqueue with Release
 // (directly or via defer) even if Await is never reached.
-func (s *nestedCallScheduler) Enqueue(readOnly bool) *nestedCallTicket {
+func (s *NestedCallScheduler) Enqueue(readOnly bool) *NestedCallTicket {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.queue) == 0 && !s.activeWrite && (readOnly || s.activeReads == 0) {
@@ -78,19 +63,19 @@ func (s *nestedCallScheduler) Enqueue(readOnly bool) *nestedCallTicket {
 		} else {
 			s.activeWrite = true
 		}
-		return &nestedCallTicket{sched: s, readOnly: readOnly}
+		return &NestedCallTicket{sched: s, readOnly: readOnly}
 	}
 	waiter := &nestedCallWaiter{
 		readOnly: readOnly,
 		ready:    make(chan struct{}),
 	}
 	s.queue = append(s.queue, waiter)
-	return &nestedCallTicket{sched: s, readOnly: readOnly, waiter: waiter}
+	return &NestedCallTicket{sched: s, readOnly: readOnly, waiter: waiter}
 }
 
 // Await blocks until the enqueued slot is granted or ctx cancels. On error it
 // releases the ticket automatically.
-func (t *nestedCallTicket) Await(ctx context.Context) error {
+func (t *NestedCallTicket) Await(ctx context.Context) error {
 	if t == nil {
 		return nil
 	}
@@ -119,7 +104,7 @@ func (t *nestedCallTicket) Await(ctx context.Context) error {
 
 // Release frees the ticket's queue position or active slot and wakes eligible
 // waiters. Idempotent.
-func (t *nestedCallTicket) Release() {
+func (t *NestedCallTicket) Release() {
 	if t == nil || t.sched == nil {
 		return
 	}
@@ -147,7 +132,7 @@ func (t *nestedCallTicket) Release() {
 // Admit acquires a read (shared) or write (exclusive) slot in strict FIFO
 // arrival order. It returns an idempotent release function on success, or ctx's
 // error if ctx cancels before the slot is granted.
-func (s *nestedCallScheduler) Admit(ctx context.Context, readOnly bool) (func(), error) {
+func (s *NestedCallScheduler) Admit(ctx context.Context, readOnly bool) (func(), error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -161,7 +146,7 @@ func (s *nestedCallScheduler) Admit(ctx context.Context, readOnly bool) (func(),
 	return t.Release, nil
 }
 
-func (s *nestedCallScheduler) dispatchLocked() {
+func (s *NestedCallScheduler) dispatchLocked() {
 	for len(s.queue) > 0 {
 		head := s.queue[0]
 		if head.readOnly {
@@ -190,23 +175,23 @@ type NestedToolRequest struct {
 	Tool          string
 	Args          json.RawMessage
 	Phase         string
-	Scheduler     *nestedCallScheduler
-	Ticket        *nestedCallTicket
+	Scheduler     *NestedCallScheduler
+	Ticket        *NestedCallTicket
 	EscalationMu  *sync.Mutex
 	ExtendTimeout func(minRemaining time.Duration)
 	OnHookStop    func(reason string)
 }
 
-// nestedToolOutcome holds the structured result and the codemode bridge result
-// produced by one Session.execNestedTool call.
-type nestedToolOutcome struct {
+// NestedToolOutcome holds the structured result and the codemode bridge result
+// produced by one Runtime.ExecNestedTool call.
+type NestedToolOutcome struct {
 	Result tool.ExecResult
-	codemode.BridgeToolResult
+	BridgeToolResult
 }
 
-// isCodeForbiddenTool reports whether a canonical tool name must never execute
+// IsForbiddenTool reports whether a canonical tool name must never execute
 // inside a run_code cell.
-func isCodeForbiddenTool(canonical, resultToolName string) bool {
+func IsForbiddenTool(canonical, resultToolName string) bool {
 	switch canonical {
 	case "run_code", "communicate", "ask_user", "update_goal", "use_skill", "compact_context", "display_html":
 		return true
@@ -214,68 +199,12 @@ func isCodeForbiddenTool(canonical, resultToolName string) bool {
 	return resultToolName != "" && canonical == resultToolName
 }
 
-func (s *Session) isToolHookStopped() bool {
-	if s == nil {
-		return false
-	}
-	s.mu.Lock()
-	stopped := s.toolHookStop
-	s.mu.Unlock()
-	return stopped
-}
-
-// emitCodeCallActivity emits a live nested code-cell activity event and, when
-// an activity starts with a non-empty intent, forwards that intent line to the
-// session's live LatestIntent channel.
-func (s *Session) emitCodeCallActivity(ev events.CodeCallActivityData) {
-	if s == nil {
-		return
-	}
-	s.emit(ev)
-	if ev.Status == "started" && ev.Intent != "" {
-		if intentLine := appwire.Excerpt(ev.Intent, appwire.MaxIntentRunes); intentLine != "" {
-			s.noteParentJobIntent(intentLine)
-		}
-	}
-}
-
-// notifyNestedToolWatch feeds a completed nested run_code tool call directly
-// into the session's watch matcher as an assistant.tool event without emitting
-// a top-level EventToolCallEnd onto the session stream or creating transcript
-// rows. Preserves watch event_filter (canonical tool_name, ok/error status),
-// every-Nth throttling, target matching, causal provenance rules, and the same
-// watch-frame argument/output bounding as direct tool calls.
-func (s *Session) notifyNestedToolWatch(toolName, callID string, args json.RawMessage, output, errText string, toolState json.RawMessage) {
-	if s == nil || s.jobManager == nil || toolName == "" {
-		return
-	}
-	data := events.ToolCallEndData{
-		ToolName:      toolName,
-		CallID:        callID,
-		ArgumentsJSON: strings.TrimSpace(string(args)),
-		ToolState:     toolState,
-	}
-	if errText != "" {
-		data.Error, data.ErrorBytes = events.BoundToolField(errText)
-	} else {
-		data.Output, data.OutputBytes = events.BoundToolField(output)
-	}
-	ev := events.SessionEvent{
-		Kind:       events.EventToolCallEnd,
-		Timestamp:  s.sclock().Now(),
-		SessionID:  s.id,
-		Data:       data,
-		Provenance: provenance.Clone(s.activeCausalProvenance()),
-	}
-	s.jobManager.onSessionEvent(ev)
-}
-
-// execNestedTool dispatches one nested host tool call on behalf of a run_code
+// ExecNestedTool dispatches one nested host tool call on behalf of a run_code
 // cell while preserving arrival-ordered read/write barriers, PreToolUse and
 // PostToolUse/PostToolUseFailure hook parity, dual call IDs for delegate_send,
 // serialized sandbox escalation paused against cell timers, conservative
 // terminal job extraction, media capture, and live nested activity reporting.
-func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCallID, cellID string, pauseTimer func(bool), req NestedToolRequest) nestedToolOutcome {
+func (r *Runtime) ExecNestedTool(cellCtx, outerTurnCtx context.Context, outerCallID, cellID string, pauseTimer func(bool), req NestedToolRequest) NestedToolOutcome {
 	if outerTurnCtx == nil {
 		outerTurnCtx = context.Background()
 	}
@@ -287,7 +216,7 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 		innerCallID = "code-" + ulid.Make().String()
 	}
 
-	canonical := s.canonicalToolName(req.Tool)
+	canonical := r.host.CanonicalToolName(req.Tool)
 	rawArgs := req.Args
 	if len(bytes.TrimSpace(rawArgs)) == 0 {
 		rawArgs = json.RawMessage("{}")
@@ -301,7 +230,7 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 	intent := resolveNestedToolIntent(canonical, argsMap)
 	argsPreview := nestedToolArgsPreview(rawArgs)
 
-	failOutcome := func(code, msg string, res tool.ExecResult) nestedToolOutcome {
+	failOutcome := func(code, msg string, res tool.ExecResult) NestedToolOutcome {
 		if res.CallID == "" {
 			res.CallID = innerCallID
 		}
@@ -315,7 +244,7 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 			res.FullOutput = msg
 		}
 		res.IsError = true
-		return nestedToolOutcome{
+		return NestedToolOutcome{
 			Result:       res,
 			OK:           false,
 			ErrorCode:    code,
@@ -333,57 +262,57 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 		}
 	}
 
-	if s.isToolHookStopped() {
-		return failOutcome(codeErrHookStopped, "tool call fenced after post-tool hook requested stop", tool.ExecResult{})
+	if r.host.IsToolHookStopped() {
+		return failOutcome(CodeErrHookStopped, "tool call fenced after post-tool hook requested stop", tool.ExecResult{})
 	}
-	if err := s.abortIfClosing(outerTurnCtx); err != nil {
-		return failOutcome(codeErrCanceled, err.Error(), tool.ExecResult{Err: err})
+	if err := r.host.AbortIfClosing(outerTurnCtx); err != nil {
+		return failOutcome(CodeErrCanceled, err.Error(), tool.ExecResult{Err: err})
 	}
 	if err := cellCtx.Err(); err != nil {
-		return failOutcome(codeErrCanceled, err.Error(), tool.ExecResult{Err: err})
+		return failOutcome(CodeErrCanceled, err.Error(), tool.ExecResult{Err: err})
 	}
 
-	registered := s.reg.Get(canonical)
-	if isCodeForbiddenTool(canonical, s.resultToolName()) {
-		return failOutcome(codeErrRejected, fmt.Sprintf("tool %q is not callable from run_code", canonical), tool.ExecResult{Rejected: true})
+	registered, exists := r.host.LookupTool(canonical)
+	if IsForbiddenTool(canonical, r.host.ResultToolName()) {
+		return failOutcome(CodeErrRejected, fmt.Sprintf("tool %q is not callable from run_code", canonical), tool.ExecResult{Rejected: true})
 	}
-	if registered == nil {
-		return failOutcome(codeErrRejected, fmt.Sprintf("unknown tool %q", canonical), tool.ExecResult{Rejected: true})
+	if !exists {
+		return failOutcome(CodeErrRejected, fmt.Sprintf("unknown tool %q", canonical), tool.ExecResult{Rejected: true})
 	}
 	if rawErr != nil {
-		return failOutcome(codeErrValidation, rawErr.Error(), tool.ExecResult{PrevalOnly: true, Err: rawErr})
+		return failOutcome(CodeErrValidation, rawErr.Error(), tool.ExecResult{PrevalOnly: true, Err: rawErr})
 	}
 
 	if canonical == "shell" && argsMap != nil {
 		var tErr error
-		argsMap, rawArgs, tErr = shelltool.PrepareNestedArgs(argsMap, rawArgs, codemode.MaxTimeoutMS)
+		argsMap, rawArgs, tErr = shelltool.PrepareNestedArgs(argsMap, rawArgs, MaxTimeoutMS)
 		if tErr != nil {
-			return failOutcome(codeErrValidation, tErr.Error(), tool.ExecResult{Err: tErr})
+			return failOutcome(CodeErrValidation, tErr.Error(), tool.ExecResult{Err: tErr})
 		}
 	}
 
 	// Arrival-ordered FIFO scheduling across nested calls within the cell.
 	if req.Ticket != nil {
 		if err := req.Ticket.Await(cellCtx); err != nil {
-			return failOutcome(codeErrCanceled, err.Error(), tool.ExecResult{Err: err})
+			return failOutcome(CodeErrCanceled, err.Error(), tool.ExecResult{Err: err})
 		}
 	} else if req.Scheduler != nil {
 		releaseSched, err := req.Scheduler.Admit(cellCtx, registered.ReadOnly)
 		if err != nil {
-			return failOutcome(codeErrCanceled, err.Error(), tool.ExecResult{Err: err})
+			return failOutcome(CodeErrCanceled, err.Error(), tool.ExecResult{Err: err})
 		}
 		defer releaseSched()
 	}
 
 	// Re-check fences after waiting in the scheduler.
-	if s.isToolHookStopped() {
-		return failOutcome(codeErrHookStopped, "tool call fenced after post-tool hook requested stop", tool.ExecResult{})
+	if r.host.IsToolHookStopped() {
+		return failOutcome(CodeErrHookStopped, "tool call fenced after post-tool hook requested stop", tool.ExecResult{})
 	}
 	if err := cellCtx.Err(); err != nil {
-		return failOutcome(codeErrCanceled, err.Error(), tool.ExecResult{Err: err})
+		return failOutcome(CodeErrCanceled, err.Error(), tool.ExecResult{Err: err})
 	}
-	if err := s.admitToolExecution(outerTurnCtx); err != nil {
-		return failOutcome(codeErrCanceled, err.Error(), tool.ExecResult{Err: err})
+	if err := r.host.AdmitToolExecution(outerTurnCtx); err != nil {
+		return failOutcome(CodeErrCanceled, err.Error(), tool.ExecResult{Err: err})
 	}
 
 	call := llm.ToolCallData{
@@ -396,13 +325,18 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 		Call: call,
 	}
 
-	dispatchCtx := nestedDispatchContext(cellCtx, outerTurnCtx, outerCallID, innerCallID)
+	dispatchCtx := r.host.NestedDispatchContext(cellCtx, NestedCallContext{
+		OuterTurnCtx: outerTurnCtx,
+		OuterCallID:  outerCallID,
+		InnerCallID:  innerCallID,
+		CellID:       cellID,
+	})
 
-	if early, changed := s.runPreToolHooks(dispatchCtx, &call, prep); early != nil {
-		return failOutcome(codeErrRejected, early.Output, *early)
+	if early, changed := r.host.RunPreToolHooks(dispatchCtx, &call, prep); early != nil {
+		return failOutcome(CodeErrRejected, early.Output, *early)
 	} else if changed {
 		if err := tool.ValidateRawArguments(call.Arguments); err != nil {
-			return failOutcome(codeErrValidation, err.Error(), tool.ExecResult{PrevalOnly: true, Err: err})
+			return failOutcome(CodeErrValidation, err.Error(), tool.ExecResult{PrevalOnly: true, Err: err})
 		}
 		var updatedArgs map[string]any
 		if json.Unmarshal(call.Arguments, &updatedArgs) == nil {
@@ -412,23 +346,23 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 		argsPreview = nestedToolArgsPreview(call.Arguments)
 	}
 
-	if s.isToolHookStopped() {
-		return failOutcome(codeErrHookStopped, "tool call fenced after post-tool hook requested stop", tool.ExecResult{})
+	if r.host.IsToolHookStopped() {
+		return failOutcome(CodeErrHookStopped, "tool call fenced after post-tool hook requested stop", tool.ExecResult{})
 	}
-	if err := s.abortIfClosing(outerTurnCtx); err != nil {
-		return failOutcome(codeErrCanceled, err.Error(), tool.ExecResult{Err: err})
+	if err := r.host.AbortIfClosing(outerTurnCtx); err != nil {
+		return failOutcome(CodeErrCanceled, err.Error(), tool.ExecResult{Err: err})
 	}
 	if err := cellCtx.Err(); err != nil {
-		return failOutcome(codeErrCanceled, err.Error(), tool.ExecResult{Err: err})
+		return failOutcome(CodeErrCanceled, err.Error(), tool.ExecResult{Err: err})
 	}
 
 	dispatchCall := call
 	var effectiveShellTimeoutMS int
 	if canonical == "shell" {
 		var tErr error
-		effectiveShellTimeoutMS, dispatchCall.Arguments, tErr = shelltool.FinalizeNestedRuntime(call.Arguments, codemode.MaxTimeoutMS)
+		effectiveShellTimeoutMS, dispatchCall.Arguments, tErr = shelltool.FinalizeNestedRuntime(call.Arguments, MaxTimeoutMS)
 		if tErr != nil {
-			return failOutcome(codeErrValidation, tErr.Error(), tool.ExecResult{Err: tErr})
+			return failOutcome(CodeErrValidation, tErr.Error(), tool.ExecResult{Err: tErr})
 		}
 		if effectiveShellTimeoutMS > 0 {
 			dispatchCtx = shelltool.WithNestedTimeoutMS(dispatchCtx, effectiveShellTimeoutMS)
@@ -443,7 +377,7 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 		req.ExtendTimeout(time.Duration(effectiveShellTimeoutMS)*time.Millisecond + 10*time.Second)
 	}
 
-	s.emitCodeCallActivity(events.CodeCallActivityData{
+	r.host.EmitCodeCallActivity(events.CodeCallActivityData{
 		OuterCallID: outerCallID,
 		InnerCallID: innerCallID,
 		CellID:      cellID,
@@ -454,34 +388,34 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 		Status:      "started",
 	})
 
-	res := s.dispatchToolCall(dispatchCtx, dispatchCall, false)
+	res := r.host.DispatchToolCall(dispatchCtx, dispatchCall, false)
 
 	// Serialize sandbox escalations to at most 1 pending card per cell, pause the
 	// cell wall-clock timer while awaiting the human so human latency never trips
 	// the cell timeout, and wait on dispatchCtx (derived from cellCtx) so cell
 	// cancellation or sibling failure unblocks the waiter and clears the card.
-	if denied, ok := sandbox.AsDenied(res.Err); ok && s.escalationAllowed(call.Name, denied) {
+	if denied, ok := sandbox.AsDenied(res.Err); ok && r.host.EscalationAllowed(call.Name, denied) {
 		escMu := req.EscalationMu
 		if escMu == nil {
-			escMu = &s.codeEscalationMu
+			escMu = &r.escMu
 		}
-		res = s.escalateNestedSandboxDenial(dispatchCtx, escMu, pauseTimer, outerCallID, call, res)
+		res = r.escalateNestedSandboxDenial(dispatchCtx, escMu, pauseTimer, outerCallID, call, res)
 	}
 
 	var artifactRef string
 	if !hasJobTranscriptRef(res.StructuredValue) {
-		artifactRef = s.retainToolArtifact(&res)
+		artifactRef = r.host.RetainToolArtifact(&res)
 		if artifactRef == "" && structuredValueTruncated(res.StructuredValue) && len(res.RecoverableOutput) > 0 {
-			if ref, err := s.putArtifact(res.RecoverableOutput); err == nil {
+			if ref, err := r.host.PutArtifact(res.RecoverableOutput); err == nil {
 				artifactRef = ref
 			}
 		}
 	}
-	settledJob := codemode.ExtractSettledJob(canonical, res)
+	settledJob := ExtractSettledJob(canonical, res)
 	launchedHandle := extractNestedLaunchedHandle(canonical, argsMap, res)
 	media := extractNestedMedia(argsMap, res)
 
-	earlyPost, hookStopped, hookStopReason := s.runPostToolHooksWithStatus(dispatchCtx, call, res)
+	earlyPost, hookStopped, hookStopReason := r.host.RunPostToolHooksWithStatus(dispatchCtx, call, res)
 	if earlyPost != nil {
 		res = *earlyPost
 	}
@@ -495,10 +429,10 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 	if res.IsError {
 		endStatus = "error"
 		endErr = appwire.Excerpt(res.Output, appwire.MaxIntentRunes)
-		errCode = classifyNestedToolErrorCode(res)
+		errCode = ClassifyNestedToolErrorCode(res)
 	}
 
-	s.emitCodeCallActivity(events.CodeCallActivityData{
+	r.host.EmitCodeCallActivity(events.CodeCallActivityData{
 		OuterCallID:    outerCallID,
 		InnerCallID:    innerCallID,
 		CellID:         cellID,
@@ -520,9 +454,9 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 		watchErr = watchOut
 		watchOut = ""
 	}
-	s.notifyNestedToolWatch(canonical, innerCallID, call.Arguments, watchOut, watchErr, res.ToolState)
+	r.host.NotifyNestedToolWatch(canonical, innerCallID, call.Arguments, watchOut, watchErr, res.ToolState)
 
-	return nestedToolOutcome{
+	return NestedToolOutcome{
 		Result:         res,
 		OK:             !res.IsError,
 		ErrorCode:      errCode,
@@ -547,49 +481,38 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 	}
 }
 
-func nestedDispatchContext(cellCtx, outerTurnCtx context.Context, outerCallID, innerCallID string) context.Context {
-	ctx := context.WithValue(cellCtx, ctxToolCallID, innerCallID)
-	if outerCallID != "" {
-		ctx = context.WithValue(ctx, ctxOuterToolCallID, outerCallID)
-	}
-	if outerTurnCtx != nil && ctx.Value(delegateRunLeaseContextKey{}) == nil {
-		if lease, ok := outerTurnCtx.Value(delegateRunLeaseContextKey{}).(delegateLease); ok {
-			ctx = context.WithValue(ctx, delegateRunLeaseContextKey{}, lease)
-		}
-	}
-	return ctx
-}
-
-func (s *Session) escalateNestedSandboxDenial(dispatchCtx context.Context, escMu *sync.Mutex, pauseTimer func(bool), outerCallID string, call llm.ToolCallData, res tool.ExecResult) tool.ExecResult {
+func (r *Runtime) escalateNestedSandboxDenial(dispatchCtx context.Context, escMu *sync.Mutex, pauseTimer func(bool), outerCallID string, call llm.ToolCallData, res tool.ExecResult) tool.ExecResult {
 	escMu.Lock()
 	defer escMu.Unlock()
-	if dispatchCtx.Err() != nil || s.isClosingOrClosed() {
+	if dispatchCtx.Err() != nil || r.host.IsClosingOrClosed() {
 		return res
 	}
 	if pauseTimer != nil {
 		pauseTimer(true)
 		defer pauseTimer(false)
 	}
-	return s.escalateOnSandboxDenialWithIDs(dispatchCtx, call.Name, outerCallID, call.ID, res, toolCallRerunner{session: s, call: call}.run)
+	return r.host.EscalateSandboxDenial(dispatchCtx, outerCallID, call, res)
 }
 
-func classifyNestedToolErrorCode(res tool.ExecResult) string {
+// ClassifyNestedToolErrorCode maps a failed nested tool execution result onto
+// its stable CodeErr* classification.
+func ClassifyNestedToolErrorCode(res tool.ExecResult) string {
 	if _, ok := sandbox.AsDenied(res.Err); ok {
-		return codeErrSandboxDenied
+		return CodeErrSandboxDenied
 	}
 	if res.PrevalOnly || res.ValidationRejected {
-		return codeErrValidation
+		return CodeErrValidation
 	}
 	if res.Rejected {
 		if res.BreakerParked || res.BreakerHint != "" {
-			return codeErrBreakerParked
+			return CodeErrBreakerParked
 		}
-		return codeErrRejected
+		return CodeErrRejected
 	}
 	if errors.Is(res.Err, context.Canceled) || errors.Is(res.Err, context.DeadlineExceeded) {
-		return codeErrCanceled
+		return CodeErrCanceled
 	}
-	return codeErrToolError
+	return CodeErrToolError
 }
 
 func nestedErrorMessage(res tool.ExecResult) string {
@@ -623,8 +546,10 @@ func hasJobTranscriptRef(v any) bool {
 }
 
 func resolveNestedToolIntent(canonical string, args map[string]any) string {
-	if d := strings.TrimSpace(toolStartDescription(args)); d != "" {
-		return d
+	if v, ok := args["intent"].(string); ok && v != "" {
+		if d := strings.TrimSpace(v); d != "" {
+			return d
+		}
 	}
 	for _, key := range []string{"file_path", "path", "pattern", "command", "to", "job_id", "operation", "url", "query", "prompt"} {
 		if v, ok := args[key].(string); ok {
@@ -680,7 +605,7 @@ func extractNestedLaunchedHandle(canonical string, args map[string]any, result t
 	return ""
 }
 
-func extractNestedMedia(args map[string]any, result tool.ExecResult) *codemode.BridgeMedia {
+func extractNestedMedia(args map[string]any, result tool.ExecResult) *BridgeMedia {
 	if result.IsError || len(result.ImageData) == 0 {
 		return nil
 	}
@@ -688,7 +613,7 @@ func extractNestedMedia(args map[string]any, result tool.ExecResult) *codemode.B
 	if sourcePath == "" {
 		sourcePath, _ = args["file_path"].(string)
 	}
-	return &codemode.BridgeMedia{
+	return &BridgeMedia{
 		Data:       slices.Clone(result.ImageData),
 		MediaType:  result.ImageMediaType,
 		Prompt:     result.ImagePrompt,
@@ -696,11 +621,11 @@ func extractNestedMedia(args map[string]any, result tool.ExecResult) *codemode.B
 	}
 }
 
-// applyForwardedMedia attaches at most one image or PDF payload onto an outer
+// ApplyForwardedMedia attaches at most one image or PDF payload onto an outer
 // run_code ExecResult, preserving ImageSourcePath for downstream vision
 // descriptions. It returns false without modifying outer when media is empty or
 // outer already carries an image attachment.
-func applyForwardedMedia(outer *tool.ExecResult, media *codemode.BridgeMedia) bool {
+func ApplyForwardedMedia(outer *tool.ExecResult, media *BridgeMedia) bool {
 	if outer == nil || media == nil || len(media.Data) == 0 || len(outer.ImageData) > 0 {
 		return false
 	}

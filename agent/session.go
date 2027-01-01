@@ -217,29 +217,18 @@ type Session struct {
 	// a cross-package test that needs to tell two sessions' tally seams apart
 	// (SubagentTallyForTest) has no real value to seed short of running a
 	// whole delegate tree; this gives it one.
-	subagentTallyForTest *appwire.SubagentTally
-	artifactStore        artifactStore
-	ownsArtifactStore    bool
-	codeWorkerPool       *codemode.WorkerPool
-	ownsCodeWorkerPool   bool
-	// outerToolResultHistory is the bounded newest-last window of settled
-	// outer tool calls retained for transparent artifacts.* access from code
-	// cells (call:/last refs). Guarded by mu.
-	outerToolResultHistory    codemode.ResultHistory
-	codeWorkspace             *codemode.WorkspaceStore
-	lastCodeWorkspaceGenID    string
-	lastCodeWorkspaceManifest string
-	codeEscalationMu          sync.Mutex
-	codeCellSeq               atomic.Uint64
-	codeAgents                codeAgentHost
-	hasMutated                atomic.Bool
-	client                    *llm.Client
-	auxLLM                    *singlecall.Caller
-	profile                   *provider.Profile
-	resolveProfile            func(ref string) (*provider.Profile, error) // cross-provider resolver; may be nil
-	savedModelFallbacks       bool                                        // true when cfg.ModelFallbacks came from persisted SessionMeta (not explicit CLI override)
-	delegateModelDescription  string
-	modelSnapshot             *modelavailability.Snapshot
+	subagentTallyForTest     *appwire.SubagentTally
+	artifactStore            artifactStore
+	ownsArtifactStore        bool
+	codeMode                 *codemode.Runtime
+	hasMutated               atomic.Bool
+	client                   *llm.Client
+	auxLLM                   *singlecall.Caller
+	profile                  *provider.Profile
+	resolveProfile           func(ref string) (*provider.Profile, error) // cross-provider resolver; may be nil
+	savedModelFallbacks      bool                                        // true when cfg.ModelFallbacks came from persisted SessionMeta (not explicit CLI override)
+	delegateModelDescription string
+	modelSnapshot            *modelavailability.Snapshot
 	// lastDroppedModelFallbacks records the cfg.ModelFallbacks entries dropped
 	// by the most recent SetModel's post-switch revalidation (entries that no
 	// longer validate against the new profile). Nil until a switch drops any.
@@ -2677,25 +2666,6 @@ func (s *Session) resetEnvContextTrackerLocked() bool {
 	s.armEnvContext()                   // the fold took the last block out of history
 	s.envContextFoldRemoved.Store(true) // and this request owes the restatement
 	return true
-}
-
-// codeWorkspaceStore returns this session's generation-pinned code_workspace
-// store, lazily rooted at <stateDir>/sessions/<sessionID>/code_workspace/ (or
-// in-memory when stateDir is empty).
-func (s *Session) codeWorkspaceStore() *codemode.WorkspaceStore {
-	if s == nil {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.codeWorkspace == nil {
-		sessionDir := ""
-		if strings.TrimSpace(s.stateDir) != "" && strings.TrimSpace(s.id) != "" {
-			sessionDir = schema.SessionWorkDir(s.stateDir, s.id)
-		}
-		s.codeWorkspace = codemode.NewWorkspaceStore(sessionDir)
-	}
-	return s.codeWorkspace
 }
 
 // sclock returns the session's injected clock. Production always sets s.clock
