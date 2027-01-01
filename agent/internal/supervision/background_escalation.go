@@ -77,18 +77,13 @@ func (e *BackgroundEscalation) Observe(undisposed, background []string, sole, al
 	}
 }
 
-// RecordAnnouncement charges an announcement turn to setKey before delivery.
+// RecordAnnouncement charges an admitted announcement to setKey before its
+// notification turn.
 func (e *BackgroundEscalation) RecordAnnouncement(setKey string) {
 	if e.announced == nil {
 		e.announced = make(map[string]int)
 	}
 	e.announced[setKey]++
-}
-
-// RollbackAnnouncement restores setKey's count after admission refused the
-// announcement before any turn ran.
-func (e *BackgroundEscalation) RollbackAnnouncement(setKey string) {
-	e.announced[setKey]--
 }
 
 // Wake clears the armed set after a wake cut a park short. Counts, watch

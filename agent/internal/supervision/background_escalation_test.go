@@ -154,25 +154,3 @@ func TestBackgroundEscalationResetsOnWatchEndAndWatchLoss(t *testing.T) {
 		}
 	})
 }
-
-func TestBackgroundEscalationRollbackKeepsFirstAnnouncement(t *testing.T) {
-	t.Parallel()
-	var e BackgroundEscalation
-	jobs := []string{"job_a"}
-	if action, _ := e.Observe(jobs, jobs, true, false, false); action != BackgroundWait {
-		t.Fatalf("first sighting = %v, want wait", action)
-	}
-	action, key := e.Observe(jobs, jobs, true, false, false)
-	if action != BackgroundAnnounce || key != "job_a" {
-		t.Fatalf("after full park = (%v, %q), want first announcement", action, key)
-	}
-	e.RecordAnnouncement(key)
-	e.RollbackAnnouncement(key)
-	if action, key := e.Observe(jobs, jobs, true, false, false); action != BackgroundAnnounce || key != "job_a" {
-		t.Fatalf("after admission rollback = (%v, %q), want first announcement again", action, key)
-	}
-	e.RecordAnnouncement(key)
-	if action, key := e.Observe(jobs, jobs, true, false, false); action != BackgroundFinalWarning || key != "job_a" {
-		t.Fatalf("after recorded announcement = (%v, %q), want final warning", action, key)
-	}
-}

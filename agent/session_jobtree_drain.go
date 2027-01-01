@@ -1110,7 +1110,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 		// it below turns "I looked and saw nothing" into "I looked and saw nothing,
 		// and nothing moved while I looked" — the only claim that justifies letting
 		// Close() cancel the subtree.
-		woke := progress.ObserveWake(takeDrainWake(wake))
+		progress.ObserveWake(takeDrainWake(wake))
 		// A quiet yield enters the drain unarmed because the root is waiting on
 		// managed work, not declaring it over. A later notification turn can
 		// accept a terminal communicate, and from that point the root HAS
@@ -1146,7 +1146,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 		// each re-kicks once when its pass skipped, then re-evaluates, so no
 		// return trusts a verdict assembled without this pass's kick. Skipping
 		// otherwise only delays drive-down of already-known stranded work.
-		skipKick := progress.SkipKick(woke)
+		skipKick := progress.SkipKick()
 		if !skipKick {
 			if err := kick(ctx); err != nil {
 				return lastResult, err
@@ -1344,17 +1344,16 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 				} else {
 					text = undisposedBackgroundJobsFinalWarning(undisposed, canDetach)
 				}
-				backgroundEscalation.RecordAnnouncement(setKey)
 				// EntryNotification, not the steering carrier: Steer enqueues
 				// DAEMON-sourced steering, and the carrier's entry gate counts
 				// only user-sourced steering, so a carrier turn stands down
 				// before any model call — which is exactly how an earlier
 				// attempt at this shipped inert.
 				if err := s.steerKind(text, events.SteeringKindNotification); err != nil {
-					backgroundEscalation.RollbackAnnouncement(setKey)
 					s.emitDiagnosticWarning(events.WarningData{Message: fmt.Sprintf("job announcement admission failed: %v", err)})
 					return lastResult, err
 				}
+				backgroundEscalation.RecordAnnouncement(setKey)
 				deliveredBefore := s.jobNotificationsDelivered()
 				res, perr := process(ctx, "", nil, EntryNotification)
 				if perr != nil {

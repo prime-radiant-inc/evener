@@ -56,10 +56,10 @@ const drainIdleBackoffDeepEvery = 20
 // re-kicking a flap is exactly the backstop behavior to keep.
 //
 // wakePending carries a wake edge that waitDrainWake consumed at the bottom
-// of the previous pass into this pass's skip decision. Without it the edge
-// would vanish inside waitDrainWake and the next pass could read woke==false
-// and skip the kick the wake arrived to trigger. It is consumed once, at the
-// top of the loop, so a single wake buys exactly one full-rate pass.
+// of the previous pass into this pass's wake observation. Without it the edge
+// would vanish inside waitDrainWake and the next pass would miss the wake and
+// keep a throttled streak. It is consumed once, at the top of the loop, so a
+// single wake buys exactly one full-rate pass.
 type DrainProgress struct {
 	quietPasses     int
 	prevOutstanding bool
@@ -67,22 +67,19 @@ type DrainProgress struct {
 }
 
 // ObserveWake consumes the wake edge carried into this pass alongside the
-// channel wake already sampled for it, and reports whether the pass woke. A
-// wake resets the quiet streak.
-func (p *DrainProgress) ObserveWake(channelWoke bool) bool {
+// channel wake already sampled for it. Either wake resets the quiet streak.
+func (p *DrainProgress) ObserveWake(channelWoke bool) {
 	woke := channelWoke || p.wakePending
 	p.wakePending = false
 	if woke {
 		p.quietPasses = 0
 	}
-	return woke
 }
 
 // SkipKick reports whether this pass may skip its kickDriveTree fan-out. A
-// woken pass always runs at full rate; otherwise the quiet streak throttles
-// its cadence.
-func (p *DrainProgress) SkipKick(woke bool) bool {
-	if woke || p.quietPasses < drainIdleBackoffFullRatePasses {
+// wake already reset the quiet streak, so throttling follows that streak.
+func (p *DrainProgress) SkipKick() bool {
+	if p.quietPasses < drainIdleBackoffFullRatePasses {
 		return false
 	}
 	every := drainIdleBackoffSlowEvery
