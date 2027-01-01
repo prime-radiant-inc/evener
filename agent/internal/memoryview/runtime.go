@@ -981,11 +981,6 @@ func Search(ctx context.Context, env *execenv.LocalExecutionEnvironment, pagePat
 	return env.GrepConfinedFiles(ctx, g.Pattern, g.Path, g.Glob, g.CaseInsensitive, g.MaxResults, g.OutputMode, g.ContextLines, skip)
 }
 
-// DecodeEdits decodes a memory_edit call's edits array into file edits.
-func DecodeEdits(args map[string]any) ([]execenv.FileEdit, error) {
-	return filetool.ParseFileEdits(args)
-}
-
 // ExecDelete executes memory_delete.
 func (r *Runtime) ExecDelete(host Host, args map[string]any) (any, error) {
 	return r.execOwnWrite(host, args, "delete", func(env *execenv.LocalExecutionEnvironment, forwarded map[string]any, _ func([]byte) []byte) (any, error) {

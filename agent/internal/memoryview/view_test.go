@@ -1,6 +1,7 @@
 package memoryview
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -585,7 +586,7 @@ func TestWriteAndStampPages(t *testing.T) {
 	if _, err := execRegistered(t, reg, "memory_edit", map[string]any{"scope": "personal", "file_path": "cents.md", "edits": []any{map[string]any{"old_string": "absent", "new_string": "y"}}}); err == nil {
 		t.Fatal("edit of absent string succeeded")
 	}
-	if after, _ := os.ReadFile(filepath.Join(scope, "cents.md")); string(after) != string(before) {
+	if after, _ := os.ReadFile(filepath.Join(scope, "cents.md")); !bytes.Equal(after, before) {
 		t.Fatalf("failed edit changed page: %q", after)
 	}
 }
@@ -934,12 +935,9 @@ func TestSearchSkipsLegacyIndexAndFormatsPaths(t *testing.T) {
 		}
 	}
 
-	// ReadIsMedia / DecodeEdits / RegisterTools disabled no-op.
+	// ReadIsMedia / RegisterTools disabled no-op.
 	if ReadIsMedia("note.md", "plain text") {
 		t.Fatal("plain text classified as media")
-	}
-	if _, err := DecodeEdits(map[string]any{"edits": []any{map[string]any{"old_string": "a", "new_string": "b"}}}); err != nil {
-		t.Fatalf("DecodeEdits: %v", err)
 	}
 	h.disabled = true
 	disabledReg := newToolRegistry(t, &r, h)

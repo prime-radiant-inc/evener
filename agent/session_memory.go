@@ -77,7 +77,7 @@ func MemorySearch(ctx context.Context, env *execenv.LocalExecutionEnvironment, p
 
 // DecodeMemoryEdits decodes a memory_edit call's edits array into file edits.
 func DecodeMemoryEdits(args map[string]any) ([]execenv.FileEdit, error) {
-	return memoryview.DecodeEdits(args)
+	return filetool.ParseFileEdits(args)
 }
 
 // PruneEmptyMemoryDirectories removes empty directories above file up to, but
@@ -133,10 +133,6 @@ func (h sessionMemoryHost) BeforeIO(scope, operation string) error {
 }
 
 func (s *Session) memoryHost() memoryview.Host { return sessionMemoryHost{s} }
-
-func (s *Session) memoryScopeBinding(scope string) (string, error) {
-	return MemoryScopeBinding(s.cfg.MemoryProjectID, scope)
-}
 
 // homeMemoryProjectID binds a session saved before project memory the way
 // launch binds a new one, resolving its own home directory rather than
