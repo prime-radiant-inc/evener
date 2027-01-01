@@ -800,7 +800,14 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			}
 		}
 		hasQueued := queued.Runnable()
-		notificationsPending := false
+		drainInputs := admission.DrainInputs{
+			RanNotification:  ranKind == EntryNotification,
+			HaveDeferredCont: haveDeferredCont,
+			Queued:           hasQueued,
+			Awaiting:         awaiting,
+			AwaitingAnswer:   awaitingAnswer,
+			StartWaiting:     startWaiting,
+		}
 		// After a terminal communicate, notification work is left to the one-shot
 		// drain rather than run here: a completion the model was never shown is
 		// delivered there, so its reply REPLACES the run's answer instead of
@@ -808,8 +815,8 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// one-shot turn path is followed by DrainJobTree (cmd/evener run,
 		// drainForFinalization), and the drain's own turn gate reads the same
 		// two signals.
-		if !hasQueued && !awaiting && ranKind != EntryNotification {
-			notificationsPending = s.hasInlineDrainableNotification()
+		if drainInputs.ConsultsNotifications() {
+			drainInputs.NotificationsPending = s.hasInlineDrainableNotification()
 		}
 		// A hook stop (prompt continue:false, Stop continue:false, or a
 		// PostToolBatch/PostToolUse round stop) owns this input: no autonomous
@@ -817,19 +824,11 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// asks, and the active goal stay intact for the user to resume.
 		hookStoppedInput := s.hookStoppedTheInput() || s.stopHookReplacedReplyNow() || s.batchHookStoppedTurnNow()
 		steeringParked := s.steeringParkedNow()
-		action, skipGoalGate := admission.SelectDrainNextAction(admission.DrainInputs{
-			RanNotification:      ranKind == EntryNotification,
-			HaveDeferredCont:     haveDeferredCont,
-			Queued:               hasQueued,
-			NotificationsPending: notificationsPending,
-			Awaiting:             awaiting,
-			AwaitingAnswer:       awaitingAnswer,
-			SteeringParked:       steeringParked,
-			HookStoppedInput:     hookStoppedInput,
-			StartWaiting:         startWaiting,
-		})
+		drainInputs.HookStoppedInput = hookStoppedInput
+		drainInputs.SteeringParked = steeringParked
+		decision := admission.SelectDrainNextAction(drainInputs)
 
-		if action == admission.RunQueued {
+		if decision.Action == admission.RunQueued {
 			next = queued.Text
 			nextImages = queued.Images
 			processCtx = s.claimedInputContext(processCtx, queued)
@@ -837,14 +836,12 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			continue
 		}
 
-		canHoldQuietYield := !awaiting && !awaitingAnswer && !hookStoppedInput && !steeringParked
-
 		// News for a delegate takes no turn of this session, so it goes out here
 		// rather than through a notification input: that one waits behind a goal
 		// for as long as the goal keeps this input going, and its wake may have
 		// been turned away already. A notification input passed it on itself. A
 		// hook that stopped this input does not hold it back either.
-		if ranKind != EntryNotification && action != admission.RunNotification && !awaiting && !steeringParked && s.delegateAttentionWakeOwed() {
+		if decision.DriveDelegateAttention && s.delegateAttentionWakeOwed() {
 			s.drivePendingDelegateAttention()
 		}
 
@@ -857,7 +854,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		//
 		// The decided next continuation is DEFERRED (not run yet) so a pending
 		// notification can interleave ahead of it; it is then run inline below.
-		// skipGoalGate is true when the turn that just ran was a notification (a
+		// The goal gate is skipped when the turn that just ran was a notification (a
 		// notification must neither advance nor terminate the goal — it already folded
 		// at its own gate), while a continuation is already deferred (one fold per
 		// turn), or when the turn that just ran rests SessionAwaiting (spec §5.3: arm,
@@ -867,7 +864,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// because both are reached even when this fold is skipped). On a
 		// terminal/stop decision the gate emits the terminal report and leaves
 		// haveDeferredCont false, so we fall through to EventSessionEnd (idle).
-		if !skipGoalGate {
+		if !decision.SkipGoalGate {
 			// The gate's fold + prefetched progress assessment + terminal-report
 			// side effects happen here; the rendered prompt it returns is discarded
 			// because the inline-run site below re-renders the current objective
@@ -876,7 +873,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			if _, ok := s.armGoalContinuation(progressed, ranKind.isContinuation()); ok {
 				haveDeferredCont = true
 			}
-		} else if canHoldQuietYield && s.holdGoalForQuietYield() {
+		} else if decision.HoldGoalOnQuietYield && s.holdGoalForQuietYield() {
 			// A skipped-gate turn (such as an EntryNotification turn) explicitly
 			// yielded quietly while wake-pending dependents run: drop any stale
 			// deferred continuation and let settleGoalOnIdle park on the armed hold.
@@ -889,7 +886,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// acceptNotificationInput when the EntryNotification turn runs. After a
 		// notification turn this rung is skipped (selector gate) because notification
 		// work may have been requeued.
-		if action == admission.RunNotification {
+		if decision.Action == admission.RunNotification {
 			next = ""
 			nextImages = nil
 			nextKind = EntryNotification
@@ -899,7 +896,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// a question. Conversely, the fold or a quiet yield can leave no work
 		// even when admission allows it. Run inline so one-shot callers without
 		// an idle kick can advance the goal.
-		if haveDeferredCont && (action == admission.ArmGoalGate || action == admission.RunDeferredContInline) {
+		if haveDeferredCont && decision.RunContinuationInline {
 			haveDeferredCont = false
 			// Re-validate against the goal store before running: the user may have
 			// cleared (/goal clear) or retargeted (/goal <new>) the goal during the
