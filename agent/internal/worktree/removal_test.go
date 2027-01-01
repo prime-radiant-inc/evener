@@ -19,20 +19,6 @@ func newRemovalLane(t *testing.T) (main, lane string) {
 	return CanonicalOrClean(main), CanonicalOrClean(lane)
 }
 
-// commitLaneFile writes content to name inside lane and commits it.
-func commitLaneFile(t *testing.T, lane, name, content string) {
-	t.Helper()
-	path := filepath.Join(lane, name)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatalf("mkdir for %s: %v", name, err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatalf("write %s: %v", name, err)
-	}
-	gittest.Run(t, lane, "add", name)
-	gittest.Run(t, lane, "commit", "-q", "-m", "track "+name)
-}
-
 // REAL git: a lane's .git file must name the registry entry git has for it,
 // because git does not remove a worktree whose .git file names another place.
 func TestRequireLaneNamesItsEntry(t *testing.T) {
@@ -159,7 +145,7 @@ func TestRequireNoNestedWorktree(t *testing.T) {
 	})
 	t.Run("registry read error", func(t *testing.T) {
 		t.Parallel()
-		_, lane := newRemovalLane(t)
+		lane := "/lane"
 		sentinel := errors.New("scripted porcelain failure")
 		run := func(...string) (string, error) { return "", sentinel }
 		if err := RequireNoNestedWorktree(run, lane); !errors.Is(err, sentinel) {
@@ -271,7 +257,7 @@ func TestLaneOutOfReach(t *testing.T) {
 func newLosingLane(t *testing.T) (main, lane string, run GitRunner, entry string) {
 	t.Helper()
 	main, lane = newRemovalLane(t)
-	commitLaneFile(t, lane, "tracked.txt", "base\n")
+	commitFile(t, lane, "tracked.txt", "base\n", "track tracked.txt")
 	run = makeGitRunner(t, main)
 	entry = strings.TrimSpace(gittest.Run(t, lane, "rev-parse", "--absolute-git-dir"))
 	return main, lane, run, entry
@@ -311,7 +297,7 @@ func TestRequireNothingToLose(t *testing.T) {
 	})
 	t.Run("status failure", func(t *testing.T) {
 		t.Parallel()
-		_, lane, _, entry := newLosingLane(t)
+		lane, entry := "/lane", "/entry"
 		sentinel := errors.New("scripted status failure")
 		run := func(...string) (string, error) { return "", sentinel }
 		if err := RequireNothingToLose(run, lane, entry); !errors.Is(err, sentinel) {
