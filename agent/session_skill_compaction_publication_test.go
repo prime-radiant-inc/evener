@@ -141,6 +141,16 @@ func restoreForPublication(t *testing.T, stateDir, id, provider string, responde
 	return restored
 }
 
+// restoreForPublicationWithoutFold resumes the persisted session expecting no
+// fold; any provider call during recovery fails the test with failureMessage.
+func restoreForPublicationWithoutFold(t *testing.T, stateDir, id, provider, failureMessage string) *Session {
+	t.Helper()
+	return restoreForPublication(t, stateDir, id, provider, func(llm.Request) llm.Response {
+		t.Error(failureMessage)
+		return llm.Response{}
+	})
+}
+
 // TestSkillCompaction_CheckpointOnly pins that a checkpoint-only actual
 // compaction counts as a real claim: an automatic operation accepted by this
 // round's elicitation is claimed by the round's own fold even when only the
@@ -772,10 +782,7 @@ func TestSkillCompaction_FinalSummary(t *testing.T) {
 	// Restart preserves the final handoff after the final checkpoint/summary:
 	// the (already current) metadata is not duplicated by reconciliation.
 	s.Close()
-	restored := restoreForPublication(t, stateDir, id, "final-summary-cheap", func(llm.Request) llm.Response {
-		t.Error("restored session must not fold")
-		return llm.Response{}
-	})
+	restored := restoreForPublicationWithoutFold(t, stateDir, id, "final-summary-cheap", "restored session must not fold")
 	if op := restored.pendingSkillCompactionSnapshot(); op != nil {
 		t.Fatalf("delivered generation %d must stay consumed across restart, got %+v", forced, op)
 	}
@@ -879,10 +886,7 @@ func TestSkillCompaction_RestartAfterPublish(t *testing.T) {
 		t.Fatalf("rewind metadata to the stale snapshot: %v", err)
 	}
 
-	restored := restoreForPublication(t, stateDir, id, "restart-after-cheap", func(llm.Request) llm.Response {
-		t.Error("a recovered publication must not fold again")
-		return llm.Response{}
-	})
+	restored := restoreForPublicationWithoutFold(t, stateDir, id, "restart-after-cheap", "a recovered publication must not fold again")
 	// The transcript receipts reconciled the stale snapshot and COMPLETED the
 	// interrupted delivery: the live transaction defines
 	// delivery-complete as the slot cleared, the selection consumed, and the
@@ -988,10 +992,7 @@ func TestSkillCompaction_StaleSnapshot(t *testing.T) {
 			t.Fatalf("rewind metadata to the stale snapshot: %v", err)
 		}
 
-		restored := restoreForPublication(t, stateDir, id, "stale-snap-cheap", func(llm.Request) llm.Response {
-			t.Error("the restored session must not fold")
-			return llm.Response{}
-		})
+		restored := restoreForPublicationWithoutFold(t, stateDir, id, "stale-snap-cheap", "the restored session must not fold")
 		// The FIRST (delivered) generation is not resurrected into the slot,
 		// and the SECOND's interrupted delivery is COMPLETED by
 		// reconciliation: a crash before its delivery save must not
@@ -1056,10 +1057,7 @@ func TestSkillCompaction_StaleSnapshot(t *testing.T) {
 		if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
 			t.Fatalf("save stale metadata: %v", err)
 		}
-		restored := restoreForPublication(t, stateDir, id, "stale-cancelled-cheap", func(llm.Request) llm.Response {
-			t.Error("the restored session must not fold")
-			return llm.Response{}
-		})
+		restored := restoreForPublicationWithoutFold(t, stateDir, id, "stale-cancelled-cheap", "the restored session must not fold")
 		// Generation 8's pending intent and its selection are untouched by
 		// generation 7's cancellation: a retired selection never attaches to
 		// another fold.
@@ -1112,10 +1110,7 @@ func TestSkillCompaction_StaleSnapshot(t *testing.T) {
 		if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
 			t.Fatalf("save stale metadata: %v", err)
 		}
-		restored := restoreForPublication(t, stateDir, id, "stale-delivered-cheap", func(llm.Request) llm.Response {
-			t.Error("the restored session must not fold")
-			return llm.Response{}
-		})
+		restored := restoreForPublicationWithoutFold(t, stateDir, id, "stale-delivered-cheap", "the restored session must not fold")
 		if op := restored.pendingSkillCompactionSnapshot(); op != nil {
 			t.Fatalf("a delivered operation cannot be repeated into the slot, got %+v", op)
 		}
@@ -1235,10 +1230,7 @@ func TestSkillCompaction_IntermediateSaveWindowRestore(t *testing.T) {
 		t.Fatalf("rewind metadata to the window save: %v", err)
 	}
 
-	restored := restoreForPublication(t, stateDir, id, "intermediate-save-cheap", func(llm.Request) llm.Response {
-		t.Error("a recovered publication must not fold again")
-		return llm.Response{}
-	})
+	restored := restoreForPublicationWithoutFold(t, stateDir, id, "intermediate-save-cheap", "a recovered publication must not fold again")
 	// The completed delivery: the window artifact's published slot is
 	// completed at restore, not resumed delivery-only.
 	op := restored.pendingSkillCompactionSnapshot()
