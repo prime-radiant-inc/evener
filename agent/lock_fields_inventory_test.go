@@ -73,7 +73,7 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{agentPackagePath, "Session", "queueEventsMu"}:         lockOrder, // queueEventsMu > queuePersistMu and mu
 	{agentPackagePath, "Session", "queuePersistMu"}:        lockOrder, // queuePersistMu then briefly mu; never the reverse
 	{agentPackagePath, "Session", "modelSwitchPublishMu"}:  lockOrder, // before mu, attentionMu, executionAnnouncements.mu, metaSaveMu and jm.mu; never under mu
-	{agentPackagePath, "jobManager", "mu"}:                 lockOrder, // watchNotifyMu > jm.mu; controller.mu > jm.mu; never under sub.mu; guards the watch registry and its configs
+	{agentPackagePath, "jobManager", "mu"}:                 lockOrder, // watchNotifyMu > jm.mu; controller.mu > jm.mu; never under sub.mu
 	{agentPackagePath, "jobManager", "watchNotifyMu"}:      lockOrder, // watchNotifyMu > jm.mu and > the receiving session's pendingJobNotifsMu (forwarded watches)
 	{agentPackagePath, "delegateTreeController", "mu"}:     lockOrder, // subagentManager.mu > controller.mu > jm.mu
 	{agentPackagePath, "Session", "pendingJobNotifsMu"}:    lockOrder, // jm.watchNotifyMu > pendingJobNotifsMu for forwarded watches; never under sub.mu
