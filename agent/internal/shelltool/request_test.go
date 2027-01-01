@@ -76,3 +76,56 @@ func TestParseShellToolArgsRejectsNegativeMaxRuntime(t *testing.T) {
 		t.Fatal("Parse with max_runtime_ms=-1: want error, got nil")
 	}
 }
+
+func TestSleepOnlyCommand(t *testing.T) {
+	t.Parallel()
+	sleepOnly := []string{
+		"sleep 30",
+		"sleep 1.5",
+		"sleep 5m",
+		"sleep infinity",
+		"  sleep   30  ",
+		"exec sleep 30",
+		"command sleep 30",
+		"/bin/sleep 30",
+		"/usr/bin/sleep 30",
+		"sleep 30 && echo done",
+		"sleep 10 && sleep 10",
+		"sleep 30\nsleep 10",
+		"echo waiting; sleep 30",
+		"while true; do sleep 60; done",
+		"for i in 1 2 3; do sleep 10; done",
+	}
+	for _, cmd := range sleepOnly {
+		t.Run("sleep-only/"+cmd, func(t *testing.T) {
+			t.Parallel()
+			if !IsSleepOnlyCommand(cmd) {
+				t.Fatalf("IsSleepOnlyCommand(%q) = false, want true", cmd)
+			}
+		})
+	}
+	allowed := []string{
+		"true",
+		"printf ok",
+		"sleep 0.01 && ls",
+		"sleep 0.01; ls",
+		"until true; do sleep 0.01; done",
+		"while true; do sleep 60; echo waiting; done",
+		"sleep 30 &",
+		"sleep 0.01 | cat",
+		"sleep 30 > out.txt",
+		"echo 'first;sleep 30;echo last'",
+		`printf "%s\n" "a; sleep 30"`,
+		"sleep $(printf 0.01)",
+		"sleep 1.2.3",
+		"sleep 0.01s extra",
+	}
+	for _, cmd := range allowed {
+		t.Run("allowed/"+cmd, func(t *testing.T) {
+			t.Parallel()
+			if IsSleepOnlyCommand(cmd) {
+				t.Fatalf("IsSleepOnlyCommand(%q) = true, want false", cmd)
+			}
+		})
+	}
+}
