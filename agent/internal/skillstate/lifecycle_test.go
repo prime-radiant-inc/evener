@@ -35,6 +35,60 @@ func TestSkillActivation_PolicyMatrix(t *testing.T) {
 	}
 }
 
+func TestRolePreloadInvocation_Shape(t *testing.T) {
+	t.Parallel()
+	invocation := RolePreloadInvocation("opaque", "skill-op-7")
+	if invocation.Name != "opaque" || invocation.Route != "role_preload" ||
+		invocation.InvocationID != "skill-op-7" || invocation.AtomicGroupID != "skill-op-7" ||
+		invocation.ToolCallID != "" || invocation.ClientMutationID != "" || invocation.Source != nil {
+		t.Fatalf("role preload invocation = %+v", invocation)
+	}
+}
+
+func TestFrozenPreload_SelectionAndProvenance(t *testing.T) {
+	t.Parallel()
+	item := Prepared{
+		Invocation: Invocation{Name: "opaque", Route: "role_preload"},
+		Loaded: skill.LoadedSkill{
+			Descriptor: skill.Descriptor{
+				CatalogName: "opaque",
+				Meta: skill.SkillMeta{
+					Name:        "opaque-declared",
+					Description: "fixture description",
+					SkillFile:   "/fixture/opaque/SKILL.md",
+				},
+			},
+			Digest: "file-digest",
+		},
+		Rendered: skill.RenderedSkill{Content: "  rendered-body-sentinel\n", Digest: "rendered-digest"},
+	}
+	name, body, metadata, ok := FrozenPreload(item)
+	if !ok {
+		t.Fatal("non-blank rendered preload was not selected")
+	}
+	if name != item.Loaded.Descriptor.CatalogName || body != item.Rendered.Content {
+		t.Fatalf("preload name/body = %q/%q, want catalog name and exact rendered bytes", name, body)
+	}
+	want := schema.FrozenSkillPreload{
+		Name:           "opaque",
+		Description:    "fixture description",
+		Source:         "/fixture/opaque/SKILL.md",
+		FileDigest:     "file-digest",
+		RenderedDigest: "rendered-digest",
+	}
+	if metadata != want {
+		t.Fatalf("preload metadata = %+v, want %+v", metadata, want)
+	}
+	for _, blank := range []string{"", " \n\t "} {
+		blankItem := item
+		blankItem.Rendered.Content = blank
+		name, body, metadata, ok := FrozenPreload(blankItem)
+		if ok || name != "" || body != "" || metadata != (schema.FrozenSkillPreload{}) {
+			t.Fatalf("blank rendered content %q froze name=%q body=%q metadata=%+v ok=%v", blank, name, body, metadata, ok)
+		}
+	}
+}
+
 // TestSkillReloadReminder_ConsumingAnEmptyPublicationRetiresNoCancellation: a
 // terminal cancellation receipt carries no publication identity. Consuming a
 // reminder whose receipt also names none must not sweep those cancellations

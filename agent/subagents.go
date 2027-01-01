@@ -1815,21 +1815,19 @@ func (s *Session) applyChildSkillPreloads(ctx context.Context, subCfg *SessionCo
 				// configured role preloads, silently, so the parent must see it.
 				return fmt.Errorf("persisting the skill operation identity for role preload %q: %w", skillName, err)
 			}
-			batch, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{{
-				Name: skillName, Route: "role_preload",
-				InvocationID: invocationID, AtomicGroupID: invocationID,
-			}})
+			batch, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{
+				skillstate.RolePreloadInvocation(skillName, invocationID),
+			})
 			if fault := s.subagentPrepareFault("skill_resolve"); fault != nil {
 				err = fault
 			}
 			if err != nil || len(batch.Items) == 0 {
 				continue
 			}
-			item := batch.Items[0]
-			if strings.TrimSpace(item.Rendered.Content) != "" {
-				subCfg.spawn.activatedSkillNames = append(subCfg.spawn.activatedSkillNames, item.Loaded.Descriptor.CatalogName)
-				subCfg.spawn.activatedSkillBodies = append(subCfg.spawn.activatedSkillBodies, item.Rendered.Content)
-				subCfg.spawn.frozenSkillMetadata = append(subCfg.spawn.frozenSkillMetadata, skillstate.FrozenPreload(item))
+			if preloadName, body, metadata, ok := skillstate.FrozenPreload(batch.Items[0]); ok {
+				subCfg.spawn.activatedSkillNames = append(subCfg.spawn.activatedSkillNames, preloadName)
+				subCfg.spawn.activatedSkillBodies = append(subCfg.spawn.activatedSkillBodies, body)
+				subCfg.spawn.frozenSkillMetadata = append(subCfg.spawn.frozenSkillMetadata, metadata)
 			}
 		}
 	}

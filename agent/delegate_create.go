@@ -420,18 +420,16 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 				// descriptor whose role preloads are silently missing.
 				return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("persisting the skill operation identity for role preload %q: %w", name, err)
 			}
-			batch, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{{
-				Name: name, Route: "role_preload",
-				InvocationID: invocationID, AtomicGroupID: invocationID,
-			}})
+			batch, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{
+				skillstate.RolePreloadInvocation(name, invocationID),
+			})
 			if err != nil || len(batch.Items) == 0 {
 				continue
 			}
-			item := batch.Items[0]
-			if strings.TrimSpace(item.Rendered.Content) != "" {
-				frozenSkillNames = append(frozenSkillNames, item.Loaded.Descriptor.CatalogName)
-				frozenSkillBodies = append(frozenSkillBodies, item.Rendered.Content)
-				frozenSkillMetadata = append(frozenSkillMetadata, skillstate.FrozenPreload(item))
+			if preloadName, body, metadata, ok := skillstate.FrozenPreload(batch.Items[0]); ok {
+				frozenSkillNames = append(frozenSkillNames, preloadName)
+				frozenSkillBodies = append(frozenSkillBodies, body)
+				frozenSkillMetadata = append(frozenSkillMetadata, metadata)
 			}
 		}
 	}
