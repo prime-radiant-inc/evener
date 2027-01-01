@@ -323,6 +323,7 @@ sender has been told it was delivered.
 
 The hub refuses a message over 16 KiB and a sender's twenty-first in ten
 minutes. A receiver holds at most 20 unread. Each refusal names its limit.
+No other limit applies to a conversation between sessions.
 
 Between hubs, the sender's hub names the sender and checks message bounds and
 the sender's ten-minute rate window before forwarding, and the receiver's hub
@@ -334,9 +335,15 @@ applies every rule above. See
 A session can message every other running session of its project in one send
 by passing `toProject` instead of a recipient ref. The project is the
 session's git repository when git names one, and otherwise the session's
-directory on its own host. The sender's hub charges the send once, as one
-message in the sender's ten-minute window, before it lists any receiver, and
-a receiving hub charges nothing. A send refused outright leaves the window:
+directory on its own host. Two clones of one repository on the same host are
+one project for a send, though the rail lists each clone separately. Evener
+takes the origin a session's checkout records and does not check that the
+checkout belongs to the repository that origin names, so a checkout that
+names another repository as its origin joins that repository's sessions. The
+sender's hub charges the send once, as one message in the sender's ten-minute
+window, before it lists any receiver, and a receiving hub charges nothing. A
+send has no cap on receivers and no per-hub limit. A send refused outright
+leaves the window:
 no other session of the project runs, the hub cannot read the tree that names
 the caller's project, or the caller has neither a directory nor a repository
 to name a project.
@@ -361,6 +368,12 @@ longer connected is still named unreachable. A retry sends the message as it
 was first sent, whichever turn asks for it. A receiver whose new attempt is
 refused stays unknown, because the first attempt may have delivered. A retry
 with no text sends the recorded text, and one with different text is refused.
+When the hub no longer holds the record, a retry that carries the original
+text is a first attempt: it lists the sessions running then, each receiving
+hub's own record keeps a receiver that accepted before from seeing the message
+twice, and a session that started since may receive it. A retry with no text
+and no record is refused, because the first attempt's outcome is unresolved
+and there is nothing to send.
 
 A repository send lists its receivers from the sender's hub's own roster and
 from every connected hub, which answers with its own sessions of that

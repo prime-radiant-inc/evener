@@ -54,9 +54,12 @@ Traditional sessions can appear in the list but cannot receive messages, even
 with `tools = true`.
 
 The controller opens the bridge and identifies itself, then either hub can send
-requests over it. The controller answers a host's hub for two operations only:
-listing sessions and messaging one. Each hub answers for its own sessions, so
-two hosts of the same controller cannot reach each other through it. A slow
+requests over it. The controller answers a host's hub for three operations only:
+listing sessions, messaging one and reading its project roster. Each hub
+answers for its own sessions, so two hosts of the same controller cannot reach
+each other through it, and a hub fans out only for its own sessions: a
+[project send](session-input.md#sending-to-a-project) reaches another hub as
+one single-target message per receiver. A slow
 listing or a message that resumes a session does not hold other requests on the
 bridge.
 

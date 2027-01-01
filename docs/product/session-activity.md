@@ -2150,6 +2150,21 @@ without a usable network origin and single-host projects stay separate, and
 coalescing is per catalog so active and archived rows never merge across the
 Projects and Archived catalogs.
 
+A project is one repository wherever git names one, and otherwise is its
+directory on its own host. Project memory, history, state, favorites and
+archive stay keyed by directory; the repository only groups and addresses
+projects. Two origins are one repository when `identifier.NormalizeRepository`
+returns the same value for both: it removes credentials, query strings,
+fragments, default ports and a trailing `.git`, and returns nothing for a
+local path, a loopback host or a git transport helper, so a repository value
+never carries a credential and such remotes never merge projects. A
+directory's repository is decided among the sessions of that directory on one
+host, so sessions that record different repositories leave it without one,
+and the same path on two hosts is two projects unless both record the same
+repository. No hub probes a session for an origin it did not record. A
+session whose working directory was deleted keeps the project its hub
+recorded for it.
+
 Navigation carries own-session running-job and watch counts plus bounded running
 command text for rail status lines. It carries no job or watch detail arrays and no
 separate `subagents` resource. Session activity reads supply those details.
