@@ -1566,9 +1566,10 @@ func (s *Session) prepareSubagentRunFromSelection(
 		}
 	}
 
-	// Inherited effort is evidence about the parent's model; the child's own
-	// ladder decides what survives, and a level it does not vouch for drops
-	// to the default rather than failing the spawn.
+	// A fresh descriptor's effort was vouched against the child's ladder when
+	// it froze; a restored one predates the ladder the child resolves now, so
+	// it is re-judged here and a level the ladder no longer vouches for drops
+	// to the default rather than failing the restore.
 	effort := llm.NormalizeReasoningEffort(subCfg.ReasoningEffort)
 	if llm.ValidateReasoningEffortForLadder(effort, subProfile.ReasoningEffortLevels()) != nil {
 		effort = ""

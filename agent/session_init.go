@@ -343,12 +343,9 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		return nil, fmt.Errorf("env initialize: %w", err)
 	}
 	// Normalize before validating so a mixed-case level or disable alias is
-	// stored canonically rather than reaching a provider verbatim. The fixed
-	// vocabulary plus the resolved model's own ladder decides what is valid.
+	// stored canonically rather than reaching a provider verbatim; the ladder
+	// check follows the startup model resolution below.
 	cfg.ReasoningEffort = llm.NormalizeReasoningEffort(cfg.ReasoningEffort)
-	if err := llm.ValidateReasoningEffortForLadder(cfg.ReasoningEffort, profile.ReasoningEffortLevels()); err != nil {
-		return nil, err
-	}
 	// A durable delegate or an explicitly named root can attribute its
 	// startup listing to an existing ID. Fresh listings stay unattributed.
 	sessionID := strings.TrimSpace(cfg.spawn.sessionID)
@@ -390,6 +387,13 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		}
 		profile = resolvedProfile
 		selectedModels = listed
+	}
+	// The fixed vocabulary plus the model's ladder as the startup resolution
+	// settled it decides what is valid: a level only the live listing
+	// advertises (the Codex roster's supported_reasoning_levels) is accepted
+	// here, while a typo or another provider's level fails construction.
+	if err := llm.ValidateReasoningEffortForLadder(cfg.ReasoningEffort, profile.ReasoningEffortLevels()); err != nil {
+		return nil, err
 	}
 	cfg.applyDefaults()
 	if cfg.ToolsOnly && strings.TrimSpace(cfg.VisionModel) == "" {

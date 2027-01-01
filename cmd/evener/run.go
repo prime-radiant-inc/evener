@@ -405,10 +405,11 @@ func run(ctx context.Context, cfg runConfig) error {
 		profileCtx = llm.WithAPILogContext(ctx, meta.ID)
 	}
 	profile, startupListing, err := buildInitialProfile(profileCtx, client, modelRef, cfg.outputSchema, profileLaunch{
-		resuming:       meta != nil,
-		selectedModel:  strings.TrimSpace(cfg.model) != "",
-		resumeProvider: resumeProvider,
-		resumeModel:    resumeModel,
+		resuming:        meta != nil,
+		selectedModel:   strings.TrimSpace(cfg.model) != "",
+		resumeProvider:  resumeProvider,
+		resumeModel:     resumeModel,
+		reasoningEffort: effort.Value,
 	})
 	if err != nil {
 		return err

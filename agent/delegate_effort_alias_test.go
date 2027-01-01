@@ -201,3 +201,38 @@ func TestDelegateSpawnInheritsEffortVouchedByTheChildModel(t *testing.T) {
 		})
 	}
 }
+
+// The committed descriptor carries the effort the child will really run
+// with: an inherited level is vouched against the child's ladder before the
+// descriptor freezes, so the journal, the reports, and the child's own
+// configuration agree.
+func TestDelegateDescriptorCarriesTheEffortTheChildVouchesFor(t *testing.T) {
+	t.Parallel()
+	astra := withEffortLevels(NewOpenAIProfile("gpt-6.3-astra"), "persistent", "low", "medium", "high")
+	cases := []struct {
+		name string
+		// child is the model the delegate is spawned on; the parent runs on
+		// astra at persistent.
+		child *provider.Profile
+		want  string
+	}{
+		{name: "a child model without the level", child: NewOpenAIProfile("gpt-5.2"), want: ""},
+		{name: "the advertising model", child: astra, want: "persistent"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			parent := newSession(t, withProfile(astra), withStateDir(t.TempDir()), withConfig(SessionConfig{ReasoningEffort: "persistent"}))
+			descriptor, _, err := (delegateRuntime{owner: parent}).describe(
+				context.Background(), delegateArgs{Task: "task"}, "brief", "", nil,
+				subagentModelSelection{profile: tc.child}, nil,
+			)
+			if err != nil {
+				t.Fatalf("describe: %v", err)
+			}
+			if got := descriptor.Config.ReasoningEffort; got != tc.want {
+				t.Fatalf("descriptor ReasoningEffort = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

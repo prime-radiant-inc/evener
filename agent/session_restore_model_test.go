@@ -7,10 +7,12 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
 )
 
 // A restored meta.json is untrusted input: a pre-normalization file may carry
@@ -84,6 +86,64 @@ func TestRestoreSession_SanitizesReasoningEffort(t *testing.T) {
 				t.Fatalf("ReasoningEffort = %q, want %q", got, tc.wantEffort)
 			}
 		})
+	}
+}
+
+// The saved effort is judged against the restored model's ladder as the
+// launcher's live listing resolved it, so a level only that listing
+// advertises survives a restart instead of being cleared.
+func TestRestoreSession_KeepsEffortTheLiveListingAdvertises(t *testing.T) {
+	t.Parallel()
+	const protocolID = "test-proto-agent-restore-live-effort-ladder"
+	stagedCodexProtocol(protocolID)
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(t.TempDir()),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(map[string]registry.Provider{
+			"codex-plan": {Base: "openai-codex", Protocol: protocolID},
+		}),
+	)
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+	client := llm.NewClient(llm.WithRegistry(r))
+	for _, inst := range r.Instances() {
+		if inst.Name != "codex-plan" {
+			client.Register(&fakeAdapter{name: inst.Name})
+		}
+	}
+	profile, err := provider.Resolve(r, "codex-plan/gpt-6-astra")
+	if err != nil {
+		t.Fatalf("profile: %v", err)
+	}
+	// The launcher's listing applied a ladder the catalog row lacks.
+	r.ApplyLive("codex-plan", []registry.Model{{ID: "gpt-6-astra", Caps: registry.Caps{EffortValues: []string{"persistent", "low", "medium", "high"}}}})
+	res, err := r.Resolve("codex-plan/gpt-6-astra")
+	if err != nil {
+		t.Fatalf("resolve row: %v", err)
+	}
+	meta := schema.SessionMeta{
+		ID:        identifier.MustNewSessionID(),
+		ProfileID: "codex-plan",
+		Model:     "gpt-reserve",
+		Config:    schema.ConfigSnapshot{ReasoningEffort: "persistent"},
+	}
+	sess, err := RestoreSessionFromMetaWithConfig(client, withTestSessionNamer(client, profile), execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, RestoreSessionConfig{
+		StartupModelListing: &StartupModelListing{
+			Instance: "codex-plan",
+			Listing:  llm.ModelListing{Live: true, Usable: true, Models: []registry.Resolved{res}},
+		},
+		ResolveProfile: func(ref string) (*provider.Profile, error) {
+			return provider.Resolve(r, ref)
+		},
+	})
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	defer sess.Close()
+	if got := sess.ReasoningEffort(); got != "persistent" {
+		t.Fatalf("restored reasoning effort = %q, want the level the live listing advertises", got)
 	}
 }
 

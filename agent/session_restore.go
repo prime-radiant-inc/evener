@@ -222,7 +222,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		}
 	}()
 
-	cfg, savedModelFallbacks, err := buildRestoredSessionConfig(&meta, &restoreCfg, env, profile)
+	cfg, savedModelFallbacks, err := buildRestoredSessionConfig(&meta, &restoreCfg, env)
 	if err != nil {
 		return nil, err
 	}
@@ -362,6 +362,13 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	profile, modelChanged, err := s.resolveRestoredModel(client, profile, &meta, &restoreCfg)
 	if err != nil {
 		return nil, err
+	}
+	// The saved effort is judged against the restored model's ladder as the
+	// startup resolution settled it: a level that ladder does not vouch for
+	// (a hand-edited file, a level a future release retired) falls back to
+	// unset, while one only the live listing advertises survives.
+	if llm.ValidateReasoningEffortForLadder(s.cfg.ReasoningEffort, profile.ReasoningEffortLevels()) != nil {
+		s.cfg.ReasoningEffort = ""
 	}
 	jm, err := s.createRestoredJobManager()
 	if err != nil {
@@ -531,7 +538,7 @@ func acquireRestoredSessionOwnership(client *llm.Client, env execenv.ExecutionEn
 	return current, ownershipAcquired, nil
 }
 
-func buildRestoredSessionConfig(meta *schema.SessionMeta, restoreCfg *RestoreSessionConfig, env execenv.ExecutionEnvironment, profile *provider.Profile) (SessionConfig, bool, error) {
+func buildRestoredSessionConfig(meta *schema.SessionMeta, restoreCfg *RestoreSessionConfig, env execenv.ExecutionEnvironment) (SessionConfig, bool, error) {
 	cfg := configFromSnapshot(meta.Config)
 	cfg.MemoryStateRoot = restoreCfg.MemoryStateRoot
 	cfg.DisableMemory = cfg.DisableMemory || restoreCfg.DisableMemory
@@ -550,15 +557,9 @@ func buildRestoredSessionConfig(meta *schema.SessionMeta, restoreCfg *RestoreSes
 	}
 	// A pre-normalization meta.json may carry a mixed-case level or disable
 	// alias; canonicalize so the loop detector's and request builder's
-	// comparisons hold on restored sessions too. A level the restored model
-	// itself advertises survives; anything else outside the vocabulary (a
-	// hand-edited file, a level a future release retired) falls back to
-	// unset — resuming with the default beats bricking the session or
-	// letting garbage reach a provider.
+	// comparisons hold on restored sessions too. Whether the level is one the
+	// restored model offers is decided after restore resolves that model.
 	cfg.ReasoningEffort = llm.NormalizeReasoningEffort(cfg.ReasoningEffort)
-	if llm.ValidateReasoningEffortForLadder(cfg.ReasoningEffort, profile.ReasoningEffortLevels()) != nil {
-		cfg.ReasoningEffort = ""
-	}
 	cfg.LifetimeContext = restoreCfg.LifetimeContext
 	cfg.StateDir = schema.CanonicalStateDir(restoreCfg.StateDir)
 	cfg.MCPOAuthStoreRoot = mcpauth.CleanStoreRoot(restoreCfg.MCPOAuthStoreRoot)
