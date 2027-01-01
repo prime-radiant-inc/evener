@@ -1,7 +1,9 @@
 package replay
 
 import (
+	"context"
 	"crypto/sha256"
+	"maps"
 	"slices"
 
 	"primeradiant.com/evener/agent/schema"
@@ -121,6 +123,61 @@ func OmitOldestToolImages(messages []llm.Message, count int) ([]llm.Message, Omi
 		}
 	}
 	return out, omitted
+}
+
+// imageByteRetryLimit bounds the smaller requests after one aggregate image
+// byte rejection.
+const imageByteRetryLimit = 3
+
+// ImageByteRetry owns the state of the bounded smaller requests after a
+// provider rejects a request for exceeding its image byte budget: the
+// measured batch, cumulative dropped count and tool images omitted from the
+// primary request.
+type ImageByteRetry struct {
+	batch    ImageBatch
+	omitted  OmittedToolImages
+	dropped  int
+	attempts int
+}
+
+// NewImageByteRetry measures messages once and starts the retry sequence.
+// omitted carries the tool images already omitted from the primary request.
+func NewImageByteRetry(protocol string, messages []llm.Message, omitted OmittedToolImages) *ImageByteRetry {
+	return &ImageByteRetry{batch: MeasureImages(protocol, messages), omitted: omitted}
+}
+
+// Next projects the next smaller request for a rejection reporting used image
+// bytes against limit. It reports whether a retry is due and the cumulative
+// omissions for the primary request. Only a primary request merges newly
+// omitted images with its earlier omissions; the previous map stays intact.
+// The request is left untouched when no further tool image can be dropped, the
+// retry limit is reached, or ctx is canceled.
+func (r *ImageByteRetry) Next(ctx context.Context, request *llm.Request, used, limit int, primary bool) (OmittedToolImages, bool) {
+	if r.attempts >= imageByteRetryLimit {
+		return r.omitted, false
+	}
+	next := r.batch.DropCount(r.dropped, used-limit)
+	if next == r.dropped || ctx.Err() != nil {
+		return r.omitted, false
+	}
+	var newlyOmitted OmittedToolImages
+	request.Messages, newlyOmitted = OmitOldestToolImages(request.Messages, next-r.dropped)
+	r.dropped = next
+	r.attempts++
+	if primary {
+		maps.Copy(newlyOmitted, r.omitted)
+		r.omitted = newlyOmitted
+	}
+	return r.omitted, true
+}
+
+// RememberImageBudget records the cutoff that succeeded for target. The
+// caller holds the session lock and calls it only after the reduced request
+// succeeds, so a failed retry never narrows the recorded budget. It returns
+// the cumulative count of tool images omitted from the request.
+func (r *ImageByteRetry) RememberImageBudget(m *Media, target registry.Resolved, limit int) int {
+	m.RememberImageBudget(target, r.batch, r.dropped, limit)
+	return r.dropped
 }
 
 // Price appended turns with the same results the model will see.
