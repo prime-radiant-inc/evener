@@ -30,8 +30,7 @@ func managerWatchSnapshot(ref, instance, generation string) appwire.SessionWatch
 type outageWatchOptions struct {
 	retryDelay   time.Duration
 	outageBudget time.Duration
-	streams      int
-	watches      int
+	capacity     int
 	client       func(*managerRecoverClient) SessionHubClient
 }
 
@@ -58,8 +57,8 @@ func newOutageWatchFixture(t *testing.T, ref, instance, generation string, opts 
 	first <- snapshot
 	base := &managerRecoverClient{
 		view:         appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true},
-		streams:      make(chan chan appwire.SessionWatchUpdate, opts.streams),
-		watches:      make(chan struct{}, opts.watches),
+		streams:      make(chan chan appwire.SessionWatchUpdate, opts.capacity),
+		watches:      make(chan struct{}, opts.capacity),
 		offlineReads: make(chan struct{}, 16),
 		ended:        make(chan struct{}, 2),
 	}
@@ -91,8 +90,7 @@ func TestManagerWatchSurvivesBindingOutageUntilConnectionRestores(t *testing.T) 
 	fx := newOutageWatchFixture(t, ref, instance, generation, outageWatchOptions{
 		retryDelay:   time.Millisecond,
 		outageBudget: 5 * time.Second,
-		streams:      2,
-		watches:      2,
+		capacity:     2,
 	})
 	root, base, jm, watchID := fx.root, fx.base, fx.jm, fx.watchID
 
@@ -153,8 +151,7 @@ func TestManagerWatchOutagePastBudgetEndsDurably(t *testing.T) {
 	fx := newOutageWatchFixture(t, ref, instance, generation, outageWatchOptions{
 		retryDelay:   time.Millisecond,
 		outageBudget: 50 * time.Millisecond,
-		streams:      1,
-		watches:      1,
+		capacity:     1,
 	})
 	base, jm, watchID := fx.base, fx.jm, fx.watchID
 
@@ -201,8 +198,7 @@ func TestManagerWatchRetryableRebindFailuresExhaustTheOutageBudget(t *testing.T)
 	fx := newOutageWatchFixture(t, ref, instance, generation, outageWatchOptions{
 		retryDelay:   time.Millisecond,
 		outageBudget: 50 * time.Millisecond,
-		streams:      1,
-		watches:      1,
+		capacity:     1,
 		client: func(base *managerRecoverClient) SessionHubClient {
 			return &failingRebindClient{managerRecoverClient: base}
 		},
@@ -250,8 +246,7 @@ func TestManagerWatchBindingAnsweredInsideBudgetRetainsWatch(t *testing.T) {
 	fx := newOutageWatchFixture(t, ref, instance, generation, outageWatchOptions{
 		retryDelay:   100 * time.Millisecond,
 		outageBudget: 2500 * time.Millisecond,
-		streams:      2,
-		watches:      2,
+		capacity:     2,
 	})
 	root, base, jm, watchID := fx.root, fx.base, fx.jm, fx.watchID
 
