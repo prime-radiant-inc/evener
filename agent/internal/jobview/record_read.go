@@ -11,22 +11,12 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
-// OwnerDeletionFence reports whether the session whose journal and output log a
-// retained read would resolve by identifier is already fenced for deletion.
-//
-// It exists because deletion is recorded in two places at two different times.
-// A hub's deletion store knows about a generation the moment it begins, before
-// any file on disk changes, and the tombstone a removed session leaves beside
-// its metadata outlives the session itself. A reader that consulted only one of
-// them would either open a session that is going away or miss one that is gone.
-type OwnerDeletionFence func(sessionID string) bool
-
 // OwnerSessionFenced reports whether sessionID's retained state must not be
 // read. An empty session names nothing to resolve, so it is never fenced. The
 // callback answers first — a deletion in flight is known to the store before
 // any marker lands — and the durable tombstone answers when no callback was
 // supplied.
-func OwnerSessionFenced(stateDir, sessionID string, fence OwnerDeletionFence) bool {
+func OwnerSessionFenced(stateDir, sessionID string, fence func(string) bool) bool {
 	if sessionID == "" {
 		return false
 	}
@@ -521,7 +511,7 @@ func hintIsSessionID(hint string) bool {
 // journal is not this read's to open, so the scoped copy stands as the answer.
 // The fence is checked BEFORE the read for the same reason scope is proven
 // before data is served — opening the journal is the act being refused.
-func LoadSessionJobRecord(stateDir, sessionID, jobID string, fence OwnerDeletionFence) (JobRecordRead, error) {
+func LoadSessionJobRecord(stateDir, sessionID, jobID string, fence func(string) bool) (JobRecordRead, error) {
 	if err := schema.ValidateSessionID(sessionID); err != nil {
 		return JobRecordRead{}, err
 	}
@@ -684,21 +674,29 @@ func RetainedJobOwnerSession(jobID string, read JobRecordRead) string {
 	return read.sourceSessionID
 }
 
-// JobRecordOutputPath resolves the log a record's bytes were written to. An
-// explicit OutputPath is a LAUNCH FACT and is honored only when the record is a
+// JobOutputTarget resolves the log a record's bytes were written to and the
+// record whose terminal byte count may validate that log. An explicit
+// OutputPath is a LAUNCH FACT and is honored only when the record is a
 // statement about this job: a start naming a session the job ID contradicts
 // described some other session's launch, and its path reaches that job's bytes —
-// or a stale file that happens to still exist. That is the counterpart of
-// preserveLaunchFields, not a second rule: that guard stops a contradiction
-// being COPIED into another record, this one stops it being HONORED.
+// or a stale file that happens to still exist. Such a record supplies NEITHER
+// its explicit path NOR its byte count: its count describes the same foreign
+// log, so the default log under the validated owner is paired with a nil record
+// for the total check. That is the counterpart of preserveLaunchFields, not a
+// second rule: that guard stops a contradiction being COPIED into another
+// record, this one stops it being HONORED.
 //
 // The default lives beside the journal of the session that ran the job, which
 // after owner-authoritative resolution need not be the session that was asked.
-func JobRecordOutputPath(stateDir, jobID, logOwner string, rec *jobstore.JobRecord) string {
-	if rec != nil && rec.OutputPath != "" && !OwnerClaimContradicts(rec) {
-		return rec.OutputPath
+func JobOutputTarget(stateDir, jobID, logOwner string, rec *jobstore.JobRecord) (path string, recordForOutputCheck *jobstore.JobRecord) {
+	path = filepath.Join(schema.SessionWorkDir(stateDir, logOwner), "jobs", jobID+".log")
+	if rec == nil || OwnerClaimContradicts(rec) {
+		return path, nil
 	}
-	return filepath.Join(schema.SessionWorkDir(stateDir, logOwner), "jobs", jobID+".log")
+	if rec.OutputPath != "" {
+		return rec.OutputPath, rec
+	}
+	return path, rec
 }
 
 // KeepIncomingDescendantRow decides whether an incoming record replaces the row

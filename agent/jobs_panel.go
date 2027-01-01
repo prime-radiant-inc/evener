@@ -27,7 +27,7 @@ type JobActivityJob = appwire.JobActivityJob
 // any file on disk changes, and the tombstone a removed session leaves beside
 // its metadata outlives the session itself. A reader that consulted only one of
 // them would either open a session that is going away or miss one that is gone.
-type OwnerDeletionFence = jobview.OwnerDeletionFence
+type OwnerDeletionFence func(sessionID string) bool
 
 // JobOutputPage reads lossless output from the live owner or its durable log.
 // found=false means the job does not exist; unreadable output is an error.
@@ -151,15 +151,7 @@ func LoadSessionJobOutputPage(stateDir, sessionID, jobID string, beforeBytes *in
 	if logOwner != "" && logOwner != sessionID && jobview.OwnerSessionFenced(stateDir, logOwner, fence) {
 		return JobOutputPage{}, false, nil
 	}
-	outPath := jobview.JobRecordOutputPath(stateDir, jobID, logOwner, read.Record())
-	// The terminal byte count describes ONE log. A record whose owner claim the
-	// job ID contradicts states a path this read discards above, so its count
-	// belongs to a file that is never opened here; enforcing it against the
-	// default log under the validated owner would refuse this job's own bytes.
-	recordForOutputCheck := read.Record()
-	if jobview.OwnerClaimContradicts(recordForOutputCheck) {
-		recordForOutputCheck = nil
-	}
+	outPath, recordForOutputCheck := jobview.JobOutputTarget(stateDir, jobID, logOwner, read.Record())
 	page, err := jobview.ReadOutputPage(outPath, recordForOutputCheck, beforeBytes, jobview.ClampPageBytes(maxBytes))
 	wirePage, found, err := jobview.OutputPageResult(page, true, err)
 	// The rider is the get read's projection under the same two rules it applies:

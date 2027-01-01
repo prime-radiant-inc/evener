@@ -65,8 +65,7 @@ func writeSessionTombstone(t *testing.T, stateDir, sessionID string) {
 	if err := os.MkdirAll(sessionsDir, 0o755); err != nil {
 		t.Fatalf("create sessions dir: %v", err)
 	}
-	path := filepath.Join(sessionsDir, sessionID+schema.SessionMetaTombstoneSuffix)
-	if err := os.WriteFile(path, []byte("{}"), 0o644); err != nil {
+	if err := schema.TombstoneSessionMeta(stateDir, sessionID, nil); err != nil {
 		t.Fatalf("write session tombstone: %v", err)
 	}
 }

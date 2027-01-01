@@ -61,8 +61,7 @@ func writeSessionTombstone(t *testing.T, stateDir, sessionID string) {
 	if err := os.MkdirAll(sessionsDir, 0o755); err != nil {
 		t.Fatalf("create sessions dir: %v", err)
 	}
-	path := filepath.Join(sessionsDir, sessionID+schema.SessionMetaTombstoneSuffix)
-	if err := os.WriteFile(path, []byte("{}"), 0o644); err != nil {
+	if err := schema.TombstoneSessionMeta(stateDir, sessionID, nil); err != nil {
 		t.Fatalf("write session tombstone: %v", err)
 	}
 }
@@ -299,5 +298,40 @@ func TestKeepIncomingDescendantRowDecision(t *testing.T) {
 		if got := KeepIncomingDescendantRow(tc.seen, tc.existingIsOwner, tc.incomingIsOwner); got != tc.want {
 			t.Errorf("%s: KeepIncomingDescendantRow = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestJobOutputTargetPairsPathAndCountRecord pins that the log path and the
+// record whose terminal byte count validates it are chosen together: a
+// contradictory record contributes neither its explicit path nor its byte count.
+func TestJobOutputTargetPairsPathAndCountRecord(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	ownerSession := identifier.MustNewSessionID()
+	jobID := identifier.MustNewJobID(ownerSession)
+	defaultPath := filepath.Join(schema.SessionWorkDir(stateDir, ownerSession), "jobs", jobID+".log")
+	explicitPath := filepath.Join(t.TempDir(), "explicit.log")
+
+	agreeing := &jobstore.JobRecord{JobID: jobID, OwnerSessionID: ownerSession, OutputPath: explicitPath}
+	path, checked := JobOutputTarget(stateDir, jobID, ownerSession, agreeing)
+	if path != explicitPath || checked != agreeing {
+		t.Fatalf("agreeing explicit target = (%q, %p), want (%q, %p)", path, checked, explicitPath, agreeing)
+	}
+
+	defaulted := &jobstore.JobRecord{JobID: jobID, OwnerSessionID: ownerSession}
+	path, checked = JobOutputTarget(stateDir, jobID, ownerSession, defaulted)
+	if path != defaultPath || checked != defaulted {
+		t.Fatalf("agreeing default target = (%q, %p), want (%q, %p)", path, checked, defaultPath, defaulted)
+	}
+
+	contradictory := &jobstore.JobRecord{JobID: jobID, OwnerSessionID: identifier.MustNewSessionID(), OutputPath: explicitPath, OutputBytes: 999}
+	path, checked = JobOutputTarget(stateDir, jobID, ownerSession, contradictory)
+	if path != defaultPath || checked != nil {
+		t.Fatalf("contradictory target = (%q, %p), want (%q, nil): neither path nor byte count may come from another job's launch", path, checked, defaultPath)
+	}
+
+	path, checked = JobOutputTarget(stateDir, jobID, ownerSession, nil)
+	if path != defaultPath || checked != nil {
+		t.Fatalf("nil record target = (%q, %p), want (%q, nil)", path, checked, defaultPath)
 	}
 }

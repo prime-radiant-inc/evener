@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -360,5 +361,15 @@ func TestRecordForReadSnapshotsTheLiveRecord(t *testing.T) {
 	}
 	if got.JobID != rec.JobID {
 		t.Errorf("snapshot JobID = %q, want %q", got.JobID, rec.JobID)
+	}
+}
+
+// OwnerDeletionFence is agent's defined public callback type, not an alias for
+// another package's type: callers depend on its public type identity.
+func TestOwnerDeletionFenceKeepsAgentTypeIdentity(t *testing.T) {
+	t.Parallel()
+	typ := reflect.TypeOf(OwnerDeletionFence(nil))
+	if got := typ.PkgPath() + "." + typ.Name(); got != "primeradiant.com/evener/agent.OwnerDeletionFence" {
+		t.Fatalf("OwnerDeletionFence type = %s, want primeradiant.com/evener/agent.OwnerDeletionFence", got)
 	}
 }
