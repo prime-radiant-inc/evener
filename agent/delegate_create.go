@@ -227,7 +227,7 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 		if artifactsDir == "" {
 			return
 		}
-		if err := removeDelegateArtifacts(s.stateDir, started.descriptor.ChildSessionID); err != nil {
+		if err := delegatestore.RemoveArtifactsDir(s.stateDir, started.descriptor.ChildSessionID); err != nil {
 			artifactsCleanupWarning = "delegate artifacts directory cleanup failed: " + err.Error()
 			return
 		}
@@ -256,7 +256,7 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 	}
 	// ReserveCreate always mints a child session id, so an empty one is a bug:
 	// fail closed rather than silently skip the per-delegation artifacts dir.
-	artifactsDir, err = ensureDelegateArtifactsDir(s.stateDir, started.descriptor.ChildSessionID)
+	artifactsDir, err = delegatestore.EnsureArtifactsDir(s.stateDir, started.descriptor.ChildSessionID)
 	if err != nil {
 		withdrawInline()
 		return createResult(runtime.failCommittedStart(started, isolation, nil, false, err, "artifacts_dir_failed"))

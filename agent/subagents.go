@@ -349,7 +349,7 @@ func disposeUnadoptedSubagentSession(sess *Session) {
 	// stream, so a cleanup failure can still be surfaced as a warning.
 	if sess != nil {
 		sess.releaseTranscriptFrontier()
-		if err := removeDelegateArtifacts(sess.stateDir, sess.id); err != nil {
+		if err := delegatestore.RemoveArtifactsDir(sess.stateDir, sess.id); err != nil {
 			sess.emit(events.WarningData{Message: "delegate artifacts directory cleanup failed: " + err.Error()})
 		}
 		// The child never became a delegate, so the scratch it was given — named
