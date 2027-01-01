@@ -212,6 +212,34 @@ func TestRetirementDelegateRealIdleSource(t *testing.T) {
 	}
 }
 
+func TestRetirementAfterSharedLaneRemoval(t *testing.T) {
+	root, tree, c := newRetirementDelegateController(t)
+	defer root.Close()
+	d := retirementIdleDelegate(t, root)
+	child := tree.residentDelegateRuntime(d.DelegateID)
+	if err := root.retireRetainedSharedChild(t.Context(), child.currentEnv().WorkingDirectory(), d.ChildSessionID); err != nil {
+		t.Fatal(err)
+	}
+	f := retirementPreservationFixture{t: t, root: root, controller: c}
+	f.retire()
+}
+
+func TestRetirementAfterWatchedDelegateRelease(t *testing.T) {
+	f := newReleasedWatchFixture(t, "", true)
+	c := retirementEvidenceController(t, f.root)
+	f.root.client.Register(&retirementDelegateAdapter{name: "openai"})
+	if _, err := f.root.ProcessInput(t.Context(), "settle", nil); err != nil {
+		t.Fatal(err)
+	}
+	joinRetirementTreeEmitters(f.root)
+	assertRetirementEvidenceBlocked(t, c, "watch")
+	if !f.runtime.releaseIdleRuntimeAfterFinalize() {
+		t.Fatal("idle release refused the settled watched delegate")
+	}
+	owner := retirementPreservationFixture{t: t, root: f.root, controller: c}
+	owner.retire()
+}
+
 // TestRetirementAfterIdleReleaseCoversReleasedMember: whole-tree retirement
 // must claim and commit over a member whose runtime the idle release already
 // released — production's shape after the grace period, which the fixtures

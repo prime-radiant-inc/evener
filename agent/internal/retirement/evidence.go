@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/spf13/afero"
 
@@ -164,9 +165,20 @@ func ColdEvidence(stateDir, sessionID, delegateID string) ([]Blocker, error) {
 	}
 	watchPending := len(jobstore.FoldWatchSends(events).Pending) != 0
 	for _, watch := range jobstore.FoldWatches(events) {
-		if watch.Active && (watch.OwnerSessionID == "" || watch.OwnerSessionID == sessionID) {
-			watchPending = true
+		if !watch.Active || watch.OwnerSessionID != "" && watch.OwnerSessionID != sessionID {
+			continue
 		}
+		// A released delegate has no event source or timer goroutine. Restore
+		// ends these registrations rather than rearming them. Any unsettled
+		// send still blocks independently of the registration that produced it.
+		if watch.StableReceiver && watch.SourceDelegateID == delegateID && delegateID != "" {
+			continue
+		}
+		if watch.Source == "self" && !watch.OneShotDeadline.IsZero() && !time.Now().Before(watch.OneShotDeadline) {
+			continue
+		}
+		watchPending = true
+		break
 	}
 	if watchPending {
 		blockers = append(blockers, Blocker{Category: "watch", SessionID: sessionID, DelegateID: delegateID})

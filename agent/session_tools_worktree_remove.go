@@ -442,6 +442,7 @@ func (s *Session) retireRetainedSharedChild(ctx context.Context, lanePath, child
 		return fmt.Errorf("manage_worktree remove: retiring retained shared-workspace subagent %s: %w", childID, err)
 	}
 	s.subagents.removeSession(childID, sub.sess)
+	s.delegateController.detachReleasedLaneRuntime(sub.sess.owningDelegateID, sub.sess)
 	// The child is gone; leave the gate set so any stale pointer to it cannot
 	// start a drive during the rest of the removal.
 	gateHeld = false

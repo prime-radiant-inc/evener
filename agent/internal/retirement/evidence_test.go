@@ -85,6 +85,55 @@ func TestRetirementColdEvidenceValidatesRestoreCriticalStores(t *testing.T) {
 	}
 }
 
+func TestColdDelegateTimerEvidence(t *testing.T) {
+	const sessionID = "cold-timer"
+	now := time.Now()
+	for _, tc := range []struct {
+		name       string
+		registered time.Time
+		pending    bool
+		blocked    bool
+	}{
+		{"elapsed", now.Add(-time.Hour), false, false},
+		{"elapsed with pending send", now.Add(-time.Hour), true, true},
+		{"future", now, false, true},
+		{"unknown", time.Time{}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			store, err := jobstore.OpenNoSync(coldJournalPath(t, dir, sessionID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			if err := store.Append(jobstore.Event{
+				Kind: jobstore.EventWatchRegistered, TS: tc.registered, WatchID: "watch_timer",
+				Watch: &jobstore.WatchEvent{
+					Generation: "gen", OwnerSessionID: sessionID, VisibleSessionID: sessionID,
+					Target: "self", ConfigHash: "timer",
+					Config: &jobstore.WatchConfigSnapshot{Target: "self", Source: "self", AfterSeconds: 600},
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.pending {
+				key := jobstore.WatchSendKey{VisibleSessionID: sessionID, WatchTarget: "self", WatchGeneration: "gen"}
+				if err := store.Append(jobstore.Event{Kind: jobstore.EventWatchSendPending, WatchSend: &jobstore.WatchSendState{Key: key, DeliveryID: "send"}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			blockers, err := ColdEvidence(dir, sessionID, "dlg_timer")
+			var want []Blocker
+			if tc.blocked {
+				want = []Blocker{{Category: "watch", SessionID: sessionID, DelegateID: "dlg_timer"}}
+			}
+			if err != nil || !slices.Equal(blockers, want) {
+				t.Fatalf("cold timer: %+v %v, want watch blocker=%t", blockers, err, tc.blocked)
+			}
+		})
+	}
+}
+
 // A missing cold journal is empty only if the member never materialized a
 // job manager. The output directory proves it once had a journal.
 func TestRetirementColdEvidenceMissingJobJournalIsEligible(t *testing.T) {
