@@ -315,12 +315,11 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 	sub, restored, finishRestore, err := runtime.restoreIdleForSend(started)
 	adopted := false
 	fail := func(cause error) delegateSendOutcome {
-		if adopted {
-			return runtime.failStableSendStartAfterDispatch(ctx, started, delegateID, waiter, maxWaitMS, cause, func() {
-				finishRestore(sub, nil)
-			})
-		}
 		return runtime.failStableSendStartAfterDispatch(ctx, started, delegateID, waiter, maxWaitMS, cause, func() {
+			if adopted {
+				finishRestore(sub, nil)
+				return
+			}
 			finishRestore(nil, cause)
 		})
 	}

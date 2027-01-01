@@ -484,3 +484,110 @@ func holdDelegateReleasedByTheController(t *testing.T) finalizingDelegate {
 	ready = true
 	return held
 }
+
+// A send failure publishes the adopted runtime to waiting rebuilders, while an
+// earlier restore failure publishes its cause.
+func TestDelegateSendFailurePublishesRestoredRuntimeAfterAdoption(t *testing.T) {
+	type restored struct {
+		sub *subagent
+		err error
+	}
+	t.Run("unadopted restore failure publishes the cause", func(t *testing.T) {
+		fixture := newColdDelegateFixture(t, "")
+		root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
+		if err != nil {
+			t.Fatalf("restore root: %v", err)
+		}
+		defer root.Close()
+		wantErr := errors.New("injected cold restore failure")
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		root.cfg.testOnly.sessionInitFault = func(point string) error {
+			if point == "builtin_agents" {
+				close(entered)
+				<-release
+				return wantErr
+			}
+			return nil
+		}
+		sendDone := make(chan delegateSendOutcome, 1)
+		go func() {
+			sendDone <- (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "unadopted failure", 0)
+		}()
+		<-entered
+		_, pending, leader, err := root.subagents.beginReconstruction(fixture.childID)
+		if err != nil || leader || pending == nil {
+			close(release)
+			t.Fatalf("join pending reconstruction = pending:%v leader:%v err:%v, want waiter", pending, leader, err)
+		}
+		waitDone := make(chan restored, 1)
+		go func() {
+			sub, waitErr := pending.Wait()
+			waitDone <- restored{sub: sub, err: waitErr}
+		}()
+		close(release)
+		outcome := <-sendDone
+		got := <-waitDone
+		if outcome.result.Err == nil || !errors.Is(outcome.result.Err, wantErr) {
+			t.Fatalf("send outcome error = %v, want restore failure", outcome.result.Err)
+		}
+		if got.sub != nil || !errors.Is(got.err, wantErr) {
+			t.Fatalf("waiter publication = child:%v err:%v, want restore failure", got.sub, got.err)
+		}
+	})
+	t.Run("adopted execution failure publishes the runtime", func(t *testing.T) {
+		fixture := newColdDelegateFixture(t, "")
+		root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
+		if err != nil {
+			t.Fatalf("restore root: %v", err)
+		}
+		defer root.Close()
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		root.delegateRestoreBeforeSideEffects = func(*Session) {
+			close(entered)
+			<-release
+		}
+		updateSessionTestConfig(root, func(cfg *testConfig) {
+			cfg.delegateSendChildResolved = func(sub *subagent) {
+				sub.mu.Lock()
+				sub.driving = true
+				sub.mu.Unlock()
+			}
+		})
+		sendDone := make(chan delegateSendOutcome, 1)
+		go func() {
+			sendDone <- (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "adopted failure", 0)
+		}()
+		<-entered
+		adopted := root.subagents.get(fixture.childID)
+		if adopted == nil || adopted.sess == nil {
+			close(release)
+			t.Fatal("restored runtime was not admitted before the failure")
+		}
+		defer func() {
+			adopted.mu.Lock()
+			adopted.driving = false
+			adopted.mu.Unlock()
+		}()
+		_, pending, leader, err := root.subagents.beginReconstruction(fixture.childID)
+		if err != nil || leader || pending == nil {
+			close(release)
+			t.Fatalf("join pending reconstruction = pending:%v leader:%v err:%v, want waiter", pending, leader, err)
+		}
+		waitDone := make(chan restored, 1)
+		go func() {
+			sub, waitErr := pending.Wait()
+			waitDone <- restored{sub: sub, err: waitErr}
+		}()
+		close(release)
+		outcome := <-sendDone
+		got := <-waitDone
+		if outcome.result.Err == nil {
+			t.Fatal("adopted failure send reported no error")
+		}
+		if got.sub != adopted || got.err != nil {
+			t.Fatalf("waiter publication = child:%p err:%v, want adopted runtime", got.sub, got.err)
+		}
+	})
+}
