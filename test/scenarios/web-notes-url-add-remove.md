@@ -189,8 +189,10 @@ ref off the resulting `/s/local:<SID>` path, and wait for `idle` (poll `thread/r
    (or find the `NOTES_CONTEXT` turns in the transcript JSONL and read one
    `user` message body). **Expected:** while both links were set, the block
    rendered each as a `Link:` line — `Link: spec
-   (https://example.com/notes-spec)` (`agent/session_notes_context.go` formatNotesLinkLine,
-   pinned by `TestNotesContextBlockContainsNotesAndURLs`) — and after the
+   (https://example.com/notes-spec)` (`agent/internal/notes/context.go`
+   `FormatLinkLine`, rendered by `agent/session_notes_projection.go`
+   `notesContextBlock`, pinned by `TestNotesContextBlockContainsNotesAndURLs`)
+   — and after the
    removals the next block (if any turn runs after them) no longer carries
    the removed URL. Human URL removals reach the agent even though the wire
    pushes travel hub-ward, because the block is re-rendered from the store
