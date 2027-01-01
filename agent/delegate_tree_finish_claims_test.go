@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/attentionfold"
@@ -49,6 +50,57 @@ func TestSupervisionBoundary_NotRunning(t *testing.T) {
 	_, err := c.SupervisionBoundary(delegateLease{delegateID: "dlg_target", generation: 1}, delegateSettlementOrdinary)
 	if !errors.Is(err, errDelegateTargetBusy) {
 		t.Fatalf("err = %v, want errDelegateTargetBusy", err)
+	}
+}
+
+// TestSubagentSupervisionBoundaryAppliesControllerPrecedence pins the run's
+// boundary transition: pending steering continues an ordinary run but not a
+// terminal settlement, suppression cancels, and every failure except the busy
+// latch joins the run error.
+func TestSubagentSupervisionBoundaryAppliesControllerPrecedence(t *testing.T) {
+	t.Parallel()
+	runErr := errors.New("run failure")
+	lease := delegateLease{delegateID: "dlg_target", generation: 1}
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+	sub := &subagent{sess: &Session{delegateController: c}}
+
+	boundary, joinedErr := sub.supervisionBoundary(lease, delegateSettlementOrdinary, nil)
+	if boundary != delegateSupervisionProceed || joinedErr != nil {
+		t.Fatalf("running boundary = %v, %v, want proceed", boundary, joinedErr)
+	}
+	c.mu.Lock()
+	c.live["dlg_target"].pendingSteers = []delegateSteeringAdmission{{entryID: "steer"}}
+	c.mu.Unlock()
+	boundary, joinedErr = sub.supervisionBoundary(lease, delegateSettlementOrdinary, nil)
+	if boundary != delegateSupervisionContinue || joinedErr != nil {
+		t.Fatalf("ordinary pending steer = %v, %v, want continue", boundary, joinedErr)
+	}
+	boundary, joinedErr = sub.supervisionBoundary(lease, delegateSettlementTerminal, nil)
+	if boundary != delegateSupervisionProceed || joinedErr != nil {
+		t.Fatalf("terminal pending steer = %v, %v, want proceed", boundary, joinedErr)
+	}
+
+	closingLease := delegateLease{delegateID: "dlg_closing", generation: 1}
+	closing, _ := newControllerWithRunningDelegate(t, "dlg_closing")
+	closing.mu.Lock()
+	closing.closing = true
+	closing.mu.Unlock()
+	boundary, joinedErr = (&subagent{sess: &Session{delegateController: closing}}).supervisionBoundary(closingLease, delegateSettlementOrdinary, nil)
+	if boundary != delegateSupervisionSuppress || joinedErr != nil {
+		t.Fatalf("closing boundary = %v, %v, want suppress", boundary, joinedErr)
+	}
+
+	busyLease := delegateLease{delegateID: "dlg_busy", generation: 1}
+	busy, _ := newControllerWithRunningDelegate(t, "dlg_busy")
+	setDelegatePhase(busy, "dlg_busy", delegatestore.PhaseSettling)
+	boundary, joinedErr = (&subagent{sess: &Session{delegateController: busy}}).supervisionBoundary(busyLease, delegateSettlementOrdinary, runErr)
+	if boundary != delegateSupervisionSuppress || !reflect.ValueOf(joinedErr).Equal(reflect.ValueOf(runErr)) {
+		t.Fatalf("busy boundary = %v, %v, want original run error with suppression", boundary, joinedErr)
+	}
+
+	boundary, joinedErr = sub.supervisionBoundary(delegateLease{delegateID: "dlg_missing", generation: 1}, delegateSettlementOrdinary, runErr)
+	if boundary != delegateSupervisionSuppress || !errors.Is(joinedErr, errDelegateStaleLease) || !errors.Is(joinedErr, runErr) {
+		t.Fatalf("stale boundary = %v, %v, want suppression and joined stale failure", boundary, joinedErr)
 	}
 }
 
