@@ -678,7 +678,7 @@ credentials through sign-in so they stay out of transcript history.
 - `agent/internal/admission/restore_questions.go`: transcript evidence for restored waits.
 - `agent/session_client_mutation_ask.go`: captures the live question at admission.
 - `agent/internal/admission/transform.go`: transfers that capture when queued input becomes steering.
-- `agent/session_compaction_ask.go`: existing transcript tail replay.
+- `agent/internal/contextmgr/fold_replay.go`: selects pending questions for transcript tail replay.
 - `agent/internal/contextmgr`: pending-tail retention during folding.
 - `server/thread_envelope.go`: atomic, generation-fenced ask projection.
 - `server/appwire_thread_projection.go`: bounded row references.
