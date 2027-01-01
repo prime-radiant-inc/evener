@@ -569,8 +569,14 @@ replay. A tool can keep private evidence in the model context while writing
 a different message to disk. Only an exact
 match lets history drop the message and read it back later. [Pair publication](../../agent/session_recording.go)
 holds the attention lock across both updates so a fold cannot split them.
+The [history sweep](../../agent/internal/contextmgr/history_stub.go) prices
+older turns it can reload exactly. The measured anchor, newest checkpoint
+and newest summary stay resident.
 During compaction, [fold replay](../../agent/internal/contextmgr/fold_replay.go)
 selects the recorded pairs, retained turns and pending questions in one scan.
+[Fold markers](../../agent/internal/contextmgr/fold_markers.go) match each
+source marker once, copy skill receipts and carry coverage forward. The fold
+preserves the latest [voice association](../../agent/internal/conversation/voice.go).
 The [session](../../agent/session_compaction.go) publishes the fold and checks
 for questions that arrived during the scan.
 [Transcript writes](../../agent/session_transcript.go) release the session lock
@@ -584,7 +590,12 @@ turns and write child lineage without opening a live session. The branch owns
 [canonical state directory](../../agent/schema/session_layout.go).
 For [forked delegates](../../agent/internal/conversation/branch/delegate_context.go),
 the branch stops before an unfinished tool round, remaps fold references and
-leaves the parent's execution receipts behind.
+leaves the parent's execution receipts behind. It records the prefix at the
+child's transcript offsets before pinning inherited displays without drafts.
+Conversation [stamps input authors](../../agent/internal/conversation/authorship.go)
+and [recovers steering provenance](../../agent/internal/conversation/steering.go)
+from journal records. The [delegate store](../../agent/internal/delegatestore/transcript_author.go)
+identifies the logical parent from durable lineage.
 
 S09's [event stream](../../agent/event_stream.go) serializes sends with close.
 A full queue can drop local events until a lossless consumer registers;
