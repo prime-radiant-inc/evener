@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -17,11 +16,9 @@ import (
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/conversation/branch"
-	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/installid"
 	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/model/replay"
@@ -559,25 +556,8 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	}()
 	s.wireJobManager(jm)
 	if s.cfg.ToolsOnly && s.cfg.ToolsOnlyResume {
-		if steering, err := loadQueues(s.stateDir, s.id); err != nil {
-			s.emit(events.WarningData{Message: fmt.Sprintf("restore: queue reload failed: %v", err)})
-		} else {
-			s.inbox.ReplaceSteering(admission.DaemonSourced[ImageAttachment](steering))
-		}
-		if err := jm.reconcileLostJobs(); err != nil {
-			return nil, fmt.Errorf("job reconcile: %w", err)
-		}
-		if err := jm.recoverForwardedTerminalEvents(); err != nil {
-			return nil, fmt.Errorf("nested job recovery: %w", err)
-		}
-		if err := jm.noticeUnrestoredWatchEnds(); err != nil {
-			return nil, fmt.Errorf("watch end notices: %w", err)
-		}
-		if err := jm.retryRestoredPendingWatchSends(); err != nil {
-			return nil, fmt.Errorf("watch send retry: %w", err)
-		}
-		if err := jm.armPendingTerminalNotifications(); err != nil {
-			return nil, fmt.Errorf("job notifications: %w", err)
+		if err := s.resumeToolsOnly(); err != nil {
+			return nil, err
 		}
 	}
 
@@ -779,11 +759,6 @@ func (s *Session) hasConfiguredDelegateCapability() bool {
 // The Session struct fields (client, profile, env, cfg) must already be set.
 // Returns the prompt sources so the caller can emit events after SessionStart.
 func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, runSessionStartHooks bool, restoredPrompt string) ([]promptSource, error) {
-	// A failed render leaves prose in the cache, not a prompt, so the caller's
-	// resolution over two saved fields can land on either one. Clearing it here
-	// keeps the render below the only way such a session gets a prompt, and keeps
-	// the --system-prompt read asked for below.
-	restoredPrompt = schema.ValidSavedSystemPrompt(restoredPrompt)
 	s.auxLLM = singlecall.New(singlecall.Config{
 		Client:         s.client,
 		Profile:        s.currentProfile,
@@ -852,12 +827,9 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 	}
 	s.pluginAgents = builtins
 
-	if s.cfg.SystemPromptFile != "" && !s.isSubagentSession() && restoredPrompt == "" {
-		b, err := os.ReadFile(s.cfg.SystemPromptFile)
-		if err != nil {
-			return nil, fmt.Errorf("reading system prompt override %s: %w", s.cfg.SystemPromptFile, err)
-		}
-		s.systemPromptOverride = string(b)
+	restoredPrompt, err = s.prepareLaunchSystemPrompt(restoredPrompt)
+	if err != nil {
+		return nil, err
 	}
 
 	// Select skills from manifests independently of full plugin component loading.
@@ -1065,29 +1037,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 	s.setRosterExclusion(s.probeCLIEvidenceFresh(startupFreshCtx, env))
 	cancelStartupFresh()
 	s.rebuildToolDefsCache()
-	warning, renderFailed := "", false
-	if restoredPrompt != "" {
-		s.cachedSystemPrompt, s.systemPromptFrozen = restoredPrompt, true
-		s.promptSourceLog = []promptSource{{Label: restoredSystemPromptLabel, Size: len(restoredPrompt)}}
-	} else {
-		// Load instruction docs only when rendering a fresh launch prompt.
-		path := workspace.PersonalDocPath(s.cfg.AgentsDocPath, UserDocFile)
-		docs, overflow := workspace.LoadInstructionDocs(s.currentEnv(), path, s.profile.ProjectDocFiles()...)
-		s.projectDocs = projectDocs(docs)
-		if overflow != nil {
-			s.projectDocsTruncated = true
-			// A truncated doc silently drops the tail of the user's standing
-			// instructions from the prompt. Buffer the diagnostic here and let
-			// emitSessionStartEnvelope release it after SESSION_START (#1048).
-			s.pendingInstructionWarnings = append(s.pendingInstructionWarnings, overflow.Warning(delivery.SanitizeWarningText))
-		}
-		warning, renderFailed = s.refreshSystemPromptCache(env)
-		// Nothing was frozen, so the header this session writes carries no prompt
-		// and meta is the only place a later successful render survives a restart.
-		if renderFailed {
-			s.persistFallbackPrompt = true
-		}
-	}
+	warning, renderFailed := s.installLaunchSystemPrompt(env, restoredPrompt)
 	if warning != "" {
 		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings,
 			events.WarningData{Message: warning})

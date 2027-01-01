@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/execsupport/shellquote"
+	"primeradiant.com/evener/internal/commitprovenance"
 	"primeradiant.com/evener/llm"
 )
 
@@ -1882,6 +1883,32 @@ func TestPluginSelectionSnapshotRoundTrip(t *testing.T) {
 		if !slices.Equal(want, got) {
 			t.Fatalf("PluginDirs round trip = %v, want %v", got, want)
 		}
+	}
+}
+
+func TestSessionConfigCommitProvenanceSnapshotRoundTrip(t *testing.T) {
+	t.Parallel()
+	cfg := SessionConfig{CommitProvenance: commitprovenance.ModeOff}
+	snap := cfg.toSnapshot()
+	if snap.CommitProvenance != commitprovenance.ModeOff {
+		t.Fatalf("snapshot = %q, want off", snap.CommitProvenance)
+	}
+	if got := configFromSnapshot(snap).CommitProvenance; got != commitprovenance.ModeOff {
+		t.Fatalf("round trip = %q, want off", got)
+	}
+}
+
+func TestSessionConfigCommitProvenanceApplyDefaults(t *testing.T) {
+	t.Parallel()
+	cfg := SessionConfig{CommitProvenance: " off "}
+	cfg.applyDefaults()
+	if cfg.CommitProvenance != commitprovenance.ModeOff {
+		t.Fatalf("normalized mode = %q, want off", cfg.CommitProvenance)
+	}
+	empty := SessionConfig{}
+	empty.applyDefaults()
+	if empty.CommitProvenance != "" {
+		t.Fatalf("unset mode = %q, want empty default", empty.CommitProvenance)
 	}
 }
 

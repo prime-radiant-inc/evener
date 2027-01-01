@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 )
@@ -39,42 +40,6 @@ var DrainStallTimeout = 2 * time.Minute
 // kept well above the completion-wake rate to avoid re-scanning the durable log
 // under jm.mu more often than necessary.
 const drainRecheckInterval = 250 * time.Millisecond
-
-// drainIdleBackoffFullRatePasses bounds how many consecutive quiet drain passes
-// run the full kick before the loop throttles it. A quiet pass is one that
-// consumed its top-of-loop wake edge clear, ran no notification turn, and saw
-// no newly-appeared outstanding work; every one of those resets the streak
-// (see the loop). The ticker itself is NEVER reset or removed: it stays the
-// 250ms lost-wake backstop, every tick is still consumed, and only the
-// kickDriveTree fan-out (per-session rematerialize loads, watch-send delivery,
-// delegate flushes, subtree recursion) is skipped on throttled passes. All
-// clock-driven verdicts — abandonment windows, the stall watchdog, the
-// undisposed-background escalation — still run every pass, so their timing is
-// unchanged.
-//
-// The prefix is deliberately generous: deterministic drivers single-step the
-// loop with a handful of recheck ticks (the stall/grace drivers send at most
-// about half a dozen), and every one of those ticks must still kick, so the
-// full-rate window covers them with wide margin. Only a drain that sits quiet
-// for seconds — a long build, a wedged delegate — reaches the throttled tiers:
-// every 4th pass (~1s cadence), then every 20th (~5s). Any real work (a wake
-// edge, a turn, newly-appeared outstanding work) drops back to full rate, so a
-// completion never waits out a backoff to be noticed: wakes still wake
-// immediately through waitDrainWake.
-const drainIdleBackoffFullRatePasses = 16
-
-// drainIdleBackoffSlowEvery is the kick cadence once a drain has been quiet
-// past the full-rate prefix: every 4th 250ms pass, about 1s between kicks.
-const drainIdleBackoffSlowEvery = 4
-
-// drainIdleBackoffDeepAfter is the quiet-pass count past which the loop drops
-// to its slowest kick cadence.
-const drainIdleBackoffDeepAfter = 48
-
-// drainIdleBackoffDeepEvery is the slowest kick cadence: every 20th 250ms
-// pass, about 5s between kicks. The ticker still fires at 250ms — this only
-// spaces out the expensive fan-out while nothing is changing.
-const drainIdleBackoffDeepEvery = 20
 
 // outstandingDrainJobCount reports how many managed jobs still owe this session
 // a completion notification turn. A managed job counts while it is either still
@@ -1099,48 +1064,11 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 	// delegate nobody stopped. A quiet yield waits for managed work instead
 	// of declaring it over, so it leaves this unarmed.
 	drainStartedAt := s.drainAbandonmentReference(s.sclock().Now())
-	// bgAnnounced counts undisposed-background-job announcements per job SET
-	// (sorted ids joined). Keying on the set, not a bool, is what lets a job
-	// started during an announcement turn get its own full escalation instead of
-	// inheriting a spent count — and what stops a stop-and-relaunch from being
-	// nagged as if it had already been warned.
-	//
-	// bgArmed is the set observed by the previous pass that went on to block in
-	// waitDrainWake: the FIRST announcement fires only when the condition
-	// survives one whole park. A park that a wake cut short does not count,
-	// whatever raised the wake. A job that is finishing right now — the ordinary
-	// launch-background-and-end-turn handoff — finalizes during that park and
-	// its completion wake delivers a notification turn instead, so it is never
-	// announced; a job that is genuinely not finishing meets the next recheck
-	// tick still running. No new constant: the park is the drain's existing
-	// wake/recheck cadence.
-	bgAnnounced := make(map[string]int)
-	bgArmed := ""
-	watchSuppressed := ""
+	// backgroundEscalation owns the per-set announcement state and watch
+	// suppression for undisposed background jobs.
+	var backgroundEscalation supervision.BackgroundEscalation
 	watchHistorySeen := s.jobManager.watchHistoryIDs()
-	// quietPasses counts consecutive passes that changed nothing: the wake edge
-	// was clear at the top, no notification turn ran, and the outstanding scan
-	// found nothing the pass had not already seen. Once the streak passes the
-	// full-rate prefix above, the loop skips the kickDriveTree fan-out on idle
-	// ticks (the ticker and every verdict below still run every pass). Any sign
-	// of work resets the streak: a wake edge (top of loop or mid-pass), a queued
-	// turn (notification or announcement), or newly-appeared outstanding work.
-	// Abandonment and grace-window verdicts need no reset: they are computed
-	// from fresh reads every pass regardless of the kick, so throttling never
-	// delays them.
-	quietPasses := 0
-	// prevOutstanding remembers the previous pass's outstanding verdict so the
-	// loop can tell "still waiting on the same stalled set" (streak grows) from
-	// "new work appeared" (streak resets). It tracks only the boolean — a flap
-	// between two non-empty sets still shows outstanding on both passes, and
-	// re-kicking a flap is exactly the backstop behavior to keep.
-	prevOutstanding := false
-	// wakePending carries a wake edge that waitDrainWake consumed at the bottom
-	// of the previous pass into this pass's skip decision. Without it the edge
-	// would vanish inside waitDrainWake and the next pass could read woke==false
-	// and skip the kick the wake arrived to trigger. It is consumed once, at the
-	// top of the loop, so a single wake buys exactly one full-rate pass.
-	wakePending := false
+	var progress supervision.DrainProgress
 	// rekick runs the one unthrottled kick owed by a pass that skipped its own
 	// kick and is about to trust a verdict assembled without it. Such a verdict
 	// reads pre-flush state (pending delegate deliveries, durable pendings,
@@ -1150,7 +1078,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 	// pass kicks at full rate, then returns or runs a turn, so verdict timing
 	// for abandonment, grace, and stall paths is unchanged.
 	rekick := func() error {
-		quietPasses = 0
+		progress.NoteWork()
 		return kick(ctx)
 	}
 	// treeMoved takes the wake edge raised since this pass took its own. A
@@ -1163,7 +1091,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 		if !takeDrainWake(wake) {
 			return false
 		}
-		quietPasses = 0
+		progress.NoteWork()
 		return true
 	}
 	for {
@@ -1182,11 +1110,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 		// it below turns "I looked and saw nothing" into "I looked and saw nothing,
 		// and nothing moved while I looked" — the only claim that justifies letting
 		// Close() cancel the subtree.
-		woke := takeDrainWake(wake) || wakePending
-		wakePending = false
-		if woke {
-			quietPasses = 0
-		}
+		progress.ObserveWake(takeDrainWake(wake))
 		// A quiet yield enters the drain unarmed because the root is waiting on
 		// managed work, not declaring it over. A later notification turn can
 		// accept a terminal communicate, and from that point the root HAS
@@ -1222,14 +1146,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 		// each re-kicks once when its pass skipped, then re-evaluates, so no
 		// return trusts a verdict assembled without this pass's kick. Skipping
 		// otherwise only delays drive-down of already-known stranded work.
-		skipKick := false
-		if !woke && quietPasses >= drainIdleBackoffFullRatePasses {
-			every := drainIdleBackoffSlowEvery
-			if quietPasses >= drainIdleBackoffDeepAfter {
-				every = drainIdleBackoffDeepEvery
-			}
-			skipKick = quietPasses%every != 0
-		}
+		skipKick := progress.SkipKick()
 		if !skipKick {
 			if err := kick(ctx); err != nil {
 				return lastResult, err
@@ -1299,8 +1216,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 			// episode punctuated by deliveries.
 			stallStart = time.Time{}
 			// A turn ran: real work, back to full kick rate.
-			quietPasses = 0
-			prevOutstanding = true
+			progress.TurnRan()
 			continue
 		}
 		if hook := s.cfg.testOnly.jobTreeDrainBeforeOutstanding; hook != nil {
@@ -1311,10 +1227,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 			return lastResult, err
 		}
 		if !outstanding {
-			// This pass saw nothing outstanding: forget the previous verdict
-			// so a set that appears later reads as newly-appeared and resets
-			// the streak below instead of extending it.
-			prevOutstanding = false
+			progress.ObserveOutstanding(false)
 			// Nothing pending and nothing outstanding anywhere in the subtree — but the
 			// scan above is not a snapshot: if the tree moved while it ran, re-run the
 			// pass instead of trusting the verdict.
@@ -1341,11 +1254,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 		}
 		// Outstanding work remains but this pass queued no turn. A newly-appeared
 		// set resets the streak; the same set waiting quietly extends it.
-		if !prevOutstanding {
-			quietPasses = 0
-		}
-		prevOutstanding = true
-		quietPasses++
+		progress.ObserveOutstanding(true)
 		// Terminal disposition (issue #329): the model has explicitly ended the
 		// process-ending turn, and nothing in the subtree can still PRODUCE a
 		// deliverable — the outstanding work is residue (pending watch sends,
@@ -1411,104 +1320,72 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 			if err != nil {
 				return lastResult, err
 			}
-			backgroundSetKey := strings.Join(background, ",")
 			watchCleared := len(background) > 0 && s.jobManager.hasNewWatchEndOnTargets(background, watchHistorySeen)
-			if watchCleared {
-				if watchSuppressed != "" {
-					delete(bgAnnounced, watchSuppressed)
-					if bgArmed == watchSuppressed {
-						bgArmed = ""
-					}
+			action, setKey := backgroundEscalation.Observe(undisposed, background, sole, allWatched, watchCleared)
+			switch action {
+			case supervision.BackgroundWait:
+				// Nothing to announce on this pass. An unannounced set with no
+				// other work falls through to waitDrainWake so a completion in
+				// flight beats the recheck tick and is delivered instead of
+				// announced.
+			case supervision.BackgroundAnnounce, supervision.BackgroundFinalWarning:
+				// The verdict above was assembled across sequential reads. A
+				// wake raised since this pass took its edge means a completion
+				// finalized meanwhile and is deliverable now: re-run the pass
+				// so it is delivered instead of announced.
+				if treeMoved() {
+					continue
+				}
+				canDetach := s.detachedShellAvailable()
+				var text string
+				if action == supervision.BackgroundAnnounce {
+					text = undisposedBackgroundJobsAnnouncement(
+						undisposed, s.providerVisibleToolName("shell"), canDetach)
 				} else {
-					delete(bgAnnounced, backgroundSetKey)
-					if bgArmed == backgroundSetKey {
-						bgArmed = ""
-					}
+					text = undisposedBackgroundJobsFinalWarning(undisposed, canDetach)
 				}
-				watchSuppressed = ""
-			}
-			// A live watch excuses a background set for an entire escalation
-			// episode. Once any watch in that set is cleared, forget the old
-			// escalation so the next episode starts with the first warning.
-			if watchSuppressed != "" && (backgroundSetKey != watchSuppressed || !allWatched) {
-				delete(bgAnnounced, watchSuppressed)
-				if bgArmed == watchSuppressed {
-					bgArmed = ""
+				// EntryNotification, not the steering carrier: Steer enqueues
+				// DAEMON-sourced steering, and the carrier's entry gate counts
+				// only user-sourced steering, so a carrier turn stands down
+				// before any model call — which is exactly how an earlier
+				// attempt at this shipped inert.
+				if err := s.steerKind(text, events.SteeringKindNotification); err != nil {
+					s.emitDiagnosticWarning(events.WarningData{Message: fmt.Sprintf("job announcement admission failed: %v", err)})
+					return lastResult, err
 				}
-				watchSuppressed = ""
-			}
-			if allWatched {
-				watchSuppressed = backgroundSetKey
-			}
-			if !sole {
-				bgArmed = ""
-			} else if setKey := strings.Join(undisposed, ","); bgArmed != setKey && bgAnnounced[setKey] == 0 {
-				// First sighting of this set: arm, and let the pass fall through
-				// to waitDrainWake. A completion in flight beats the recheck tick
-				// and is delivered instead of announced.
-				bgArmed = setKey
-			} else {
-				switch bgAnnounced[setKey] {
-				case 0, 1:
-					// The verdict above was assembled across sequential reads. A
-					// wake raised since this pass took its edge means a completion
-					// finalized meanwhile and is deliverable now: re-run the pass
-					// so it is delivered instead of announced.
-					if treeMoved() {
-						continue
-					}
-					canDetach := s.detachedShellAvailable()
-					var text string
-					if bgAnnounced[setKey] == 0 {
-						text = undisposedBackgroundJobsAnnouncement(
-							undisposed, s.providerVisibleToolName("shell"), canDetach)
-					} else {
-						text = undisposedBackgroundJobsFinalWarning(undisposed, canDetach)
-					}
-					bgAnnounced[setKey]++
-					// EntryNotification, not the steering carrier: Steer enqueues
-					// DAEMON-sourced steering, and the carrier's entry gate counts
-					// only user-sourced steering, so a carrier turn stands down
-					// before any model call — which is exactly how an earlier
-					// attempt at this shipped inert.
-					if err := s.steerKind(text, events.SteeringKindNotification); err != nil {
-						bgAnnounced[setKey]--
-						s.emitDiagnosticWarning(events.WarningData{Message: fmt.Sprintf("job announcement admission failed: %v", err)})
+				backgroundEscalation.RecordAnnouncement(setKey)
+				deliveredBefore := s.jobNotificationsDelivered()
+				res, perr := process(ctx, "", nil, EntryNotification)
+				if perr != nil {
+					s.emit(events.WarningData{Message: fmt.Sprintf(
+						"undisposed-background-job announcement turn failed: %v", perr)})
+				} else if res != "" && s.jobNotificationsDelivered() != deliveredBefore {
+					// A completion rode this request: the model answered it,
+					// so this reply is the run's answer (see above).
+					lastResult = res
+				}
+				stallStart = time.Time{}
+				// A housekeeping turn ran: real work, back to full kick rate.
+				progress.TurnRan()
+				continue
+			case supervision.BackgroundGiveUp:
+				// Told twice, declined twice. Same wake-edge protocol as every
+				// other return that lets Close() cancel the subtree: a wake
+				// raised mid-scan means the tree moved, so re-run the pass
+				// rather than killing work that armed while this pass looked.
+				if treeMoved() {
+					continue
+				}
+				if skipKick {
+					if err := rekick(); err != nil {
 						return lastResult, err
 					}
-					deliveredBefore := s.jobNotificationsDelivered()
-					res, perr := process(ctx, "", nil, EntryNotification)
-					if perr != nil {
-						s.emit(events.WarningData{Message: fmt.Sprintf(
-							"undisposed-background-job announcement turn failed: %v", perr)})
-					} else if res != "" && s.jobNotificationsDelivered() != deliveredBefore {
-						// A completion rode this request: the model answered it,
-						// so this reply is the run's answer (see above).
-						lastResult = res
-					}
-					stallStart = time.Time{}
-					// A housekeeping turn ran: real work, back to full kick rate.
-					quietPasses = 0
 					continue
-				default:
-					// Told twice, declined twice. Same wake-edge protocol as every
-					// other return that lets Close() cancel the subtree: a wake
-					// raised mid-scan means the tree moved, so re-run the pass
-					// rather than killing work that armed while this pass looked.
-					if treeMoved() {
-						continue
-					}
-					if skipKick {
-						if err := rekick(); err != nil {
-							return lastResult, err
-						}
-						continue
-					}
-					s.emit(events.WarningData{Message: fmt.Sprintf(
-						"exiting with %d undisposed background job(s) after two declined announcements; they die with the process: %s",
-						len(undisposed), s.jobManager.describeUndisposedJobs(undisposed))})
-					return lastResult, nil
 				}
+				s.emit(events.WarningData{Message: fmt.Sprintf(
+					"exiting with %d undisposed background job(s) after two declined announcements; they die with the process: %s",
+					len(undisposed), s.jobManager.describeUndisposedJobs(undisposed))})
+				return lastResult, nil
 			}
 		}
 		// Defense-in-depth stall watchdog. Outstanding work with NO live or
@@ -1563,9 +1440,9 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 		if err != nil {
 			return lastResult, err
 		}
-		wakePending = wokeByWait
+		progress.WaitReturned(wokeByWait)
 		if wokeByWait {
-			bgArmed = ""
+			backgroundEscalation.Wake()
 		}
 	}
 }

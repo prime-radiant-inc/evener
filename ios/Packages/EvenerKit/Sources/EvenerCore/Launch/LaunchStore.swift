@@ -2,6 +2,7 @@ import AppWire
 import AppWireTypes
 import Foundation
 import Observation
+import Synchronization
 
 /// What the person put in the New session form, as the device saves it.
 public struct LaunchDraft: Codable, Hashable, Sendable {
@@ -127,6 +128,7 @@ public final class LaunchStore {
 
     @ObservationIgnored private let session: HubSession
     @ObservationIgnored private let persistence: any Persistence
+    @ObservationIgnored private let draftWrites = DraftWriter()
     @ObservationIgnored private let encodeFirstMessage: @MainActor (ComposerDraft) -> [InputItem]
     @ObservationIgnored private let memory: LaunchMemory
     @ObservationIgnored private let clock: any SessionClock
@@ -311,12 +313,13 @@ public final class LaunchStore {
     private var sourcesGeneration: Int?
     private var clientMutationId: String?
     private var lastStartBlocked = false
-    private var lastSaved: SavedLaunchDraft?
+    /// The latest queued or saved snapshot. Explicit handoffs flush before comparing.
+    private var lastSnapshot: SavedLaunchDraft?
     private var receivedShares: Set<UUID>?
     private var needsInitialPlacement = false
     /// The attachment record on the device, as this store last read or
     /// wrote it.
-    private var savedAttachments: SavedLaunchAttachments?
+    @ObservationIgnored private nonisolated let savedAttachments = Mutex<SavedLaunchAttachments?>(nil)
     /// The form opened empty with nothing remembered: it takes the host's
     /// most recent project when the hub lists one, unless a project is
     /// chosen first.
@@ -567,6 +570,7 @@ public final class LaunchStore {
     /// The hub was removed: nothing in flight lands, nothing is saved, and
     /// nothing starts again.
     public func retire() {
+        flushDraft()
         retired = true
         invalidateAttachmentPicks()
         bind()
@@ -654,11 +658,11 @@ public final class LaunchStore {
         stagedAttachments = draft.attachments
     }
 
-    public func setPrompt(_ value: String, replacing edit: NSRange? = nil) {
+    public func setPrompt(_ value: String, replacing edit: NSRange? = nil, typing: Bool = false) {
         guard editable else { return }
         var draft = promptDraft
         draft.replaceText(value, replacing: edit)
-        update { adoptPrompt(draft) }
+        update(background: typing) { adoptPrompt(draft) }
     }
 
     public func insertSelection(_ selection: CatalogSelection, replacing range: Range<String.Index>, with replacement: String) {
@@ -689,11 +693,12 @@ public final class LaunchStore {
         record.importedAttachments = message.attachments
         record.receivedShares = (receivedShares ?? []).intersection(pending).union([id])
         if !hasLaunchChoices && !hasFirstMessage { record.needsInitialPlacement = true }
+        flushDraft()
         try persistence.save(record, forKey: draftKey)
         adoptPrompt(message)
         receivedShares = record.receivedShares
         needsInitialPlacement = record.needsInitialPlacement == true
-        lastSaved = snapshot()
+        lastSnapshot = snapshot()
         storageProblem = nil
     }
 
@@ -780,6 +785,10 @@ public final class LaunchStore {
     /// Places the draft on the project owner before opening the form.
     @discardableResult
     public func selectProject(_ value: String, on host: String) -> Bool {
+        selectProject(value, on: host, background: false)
+    }
+
+    private func selectProject(_ value: String, on host: String, background: Bool) -> Bool {
         guard editable else { return false }
         if host == source, trimmed(value) == trimmed(cwd) { return true }
         let hostChanged = host != source
@@ -787,7 +796,7 @@ public final class LaunchStore {
         loadedContext = nil
         catalog += 1
         refreshingModels = false
-        update {
+        update(background: background) {
             if hostChanged {
                 problem = problem?.withoutDiagnostic
                 source = host
@@ -977,7 +986,7 @@ public final class LaunchStore {
         do {
             try removeSavedDraft()
             emptyForm(save: false)
-            lastSaved = snapshot()
+            lastSnapshot = snapshot()
         } catch {
             // The empty form saves over the draft instead, or says it couldn't.
             emptyForm(save: true)
@@ -1011,7 +1020,7 @@ public final class LaunchStore {
             }
             if takesRecentProject, trimmed(cwd).isEmpty, let first = recent.first {
                 takesRecentProject = false
-                await setCwd(first)
+                if selectProject(first, on: source, background: true) { await loadModels() }
             }
         } catch {
             // A read given up on, as when the sheet closes, did not fail.
@@ -1335,7 +1344,7 @@ public final class LaunchStore {
             }
             try removeSavedDraft()
             emptyForm(save: false)
-            lastSaved = snapshot()
+            lastSnapshot = snapshot()
         } catch {
             lastStartBlocked = true
             problem = .createdButDraftKept
@@ -1357,12 +1366,12 @@ public final class LaunchStore {
 
     /// Applies a change the person or the hub made, then does what every
     /// change does: an edit voids the idempotency key, and the draft saves.
-    private func update(_ change: () -> Void) {
+    private func update(background: Bool = false, _ change: () -> Void) {
         change()
-        stateChanged()
+        stateChanged(background: background)
     }
 
-    private func stateChanged() {
+    private func stateChanged(background: Bool) {
         let content = draftFields()
         if !isUnconfirmedDraft(content) {
             clientMutationId = nil
@@ -1370,9 +1379,20 @@ public final class LaunchStore {
         }
         if !trimmed(cwd).isEmpty { takesRecentProject = false }
         if currentPlace != factsPlace { readPlaceFacts(defaults: true, branch: true) }
-        guard storageLoaded else { return }
+        guard storageLoaded, !retired else { return }
         let next = snapshot(content)
-        if next != lastSaved { saveDraft(next) }
+        guard next != lastSnapshot else { return }
+        if background {
+            lastSnapshot = next
+            draftWrites.enqueue { [self, stagedAttachments] in
+                try writeDraft(next, attachments: stagedAttachments)
+            } completion: { [weak self] saved in
+                if !saved { self?.lastSnapshot = nil }
+                self?.storageProblem = saved ? nil : .cannotSave
+            }
+        } else {
+            saveDraft(next)
+        }
     }
 
     /// The form moves: to another host or project, a setup, or an empty form.
@@ -1466,19 +1486,21 @@ public final class LaunchStore {
         )
     }
 
+    func flushDraft() {
+        draftWrites.flush()
+    }
+
     @discardableResult
     private func saveDraft(_ draft: SavedLaunchDraft? = nil) -> Bool {
         // A removed hub's store writes nothing back.
         if retired { return true }
         if !storageLoaded { return false }
+        flushDraft()
         let draft = draft ?? snapshot()
-        if draft == lastSaved, storageProblem == nil { return true }
+        if draft == lastSnapshot, storageProblem == nil { return true }
         do {
-            var record = draft
-            record.draft = Self.textOnly(draft.draft)
-            record.attachmentsID = try saveAttachments()
-            try persistence.save(record, forKey: draftKey)
-            lastSaved = draft
+            try writeDraft(draft, attachments: stagedAttachments)
+            lastSnapshot = draft
             storageProblem = nil
             return true
         } catch {
@@ -1487,10 +1509,20 @@ public final class LaunchStore {
         }
     }
 
+    private nonisolated func writeDraft(_ draft: SavedLaunchDraft, attachments: [ComposerAttachment]) throws {
+        var record = draft
+        record.draft = Self.textOnly(draft.draft)
+        record.attachmentsID = try savedAttachments.withLock { saved in
+            try saveAttachments(attachments, saved: &saved)
+        }
+        try persistence.save(record, forKey: draftKey)
+    }
+
     /// Brings the attachment record in line with the staged attachments
     /// before the text that names it is saved, and returns its id; nil when
     /// nothing is staged. Writes only when the attachments changed.
-    private func saveAttachments() throws -> String? {
+    private nonisolated func saveAttachments(_ stagedAttachments: [ComposerAttachment],
+                                             saved savedAttachments: inout SavedLaunchAttachments?) throws -> String? {
         if stagedAttachments.isEmpty {
             if savedAttachments != nil {
                 try persistence.remove(forKey: attachmentsKey)
@@ -1509,6 +1541,7 @@ public final class LaunchStore {
     /// between the two deletions holds at most attachments with no draft
     /// that may have started.
     private func removeSavedDraft() throws {
+        flushDraft()
         if let receivedShares {
             var cleared = SavedLaunchDraft(draft: LaunchDraft(source: LaunchHost.local, cwd: "", prompt: "", attachments: [],
                                                               reasoning: ""), unconfirmed: false)
@@ -1519,10 +1552,10 @@ public final class LaunchStore {
             try persistence.remove(forKey: draftKey)
         }
         try persistence.remove(forKey: attachmentsKey)
-        savedAttachments = nil
+        savedAttachments.withLock { $0 = nil }
     }
 
-    private static func textOnly(_ draft: LaunchDraft) -> LaunchDraft {
+    private nonisolated static func textOnly(_ draft: LaunchDraft) -> LaunchDraft {
         var text = draft
         text.attachments = []
         return text
@@ -1532,15 +1565,19 @@ public final class LaunchStore {
     /// saved before the text that names them, so a record the text does not
     /// name is newer than the text: it is what the person last staged, and
     /// the draft is no longer one a start may have sent.
-    private func restoreDraft() {
+    func restoreDraft(recovering previous: LaunchStore? = nil) {
         do {
-            let saved = try persistence.load(SavedLaunchDraft.self, forKey: draftKey)
+            let saved = try previous?.snapshot() ?? persistence.load(SavedLaunchDraft.self, forKey: draftKey)
             receivedShares = saved?.receivedShares
             needsInitialPlacement = saved?.needsInitialPlacement == true
-            let attachmentRecord = try persistence.load(SavedLaunchAttachments.self, forKey: attachmentsKey)
-            let consistent = saved?.attachmentsID == attachmentRecord?.id
-            savedAttachments = attachmentRecord
-            stagedAttachments = saved?.importedAttachments ?? attachmentRecord?.attachments ?? []
+            let attachmentRecord = if let previous {
+                previous.savedAttachments.withLock { $0 }
+            } else {
+                try persistence.load(SavedLaunchAttachments.self, forKey: attachmentsKey)
+            }
+            let consistent = previous != nil || saved?.attachmentsID == attachmentRecord?.id
+            savedAttachments.withLock { $0 = attachmentRecord }
+            stagedAttachments = previous?.stagedAttachments ?? saved?.importedAttachments ?? attachmentRecord?.attachments ?? []
             if let saved {
                 let unconfirmed = saved.unconfirmed && consistent
                 clientMutationId = unconfirmed ? saved.clientMutationId : nil
@@ -1563,13 +1600,13 @@ public final class LaunchStore {
                 problem = unconfirmed
                     ? (clientMutationId != nil ? .uncertain(hubMessage: nil, retrySafe: true) : .earlierUnconfirmed)
                     : nil
-                if unconfirmed { unconfirmedContent = draftFields() }
+                unconfirmedContent = unconfirmed ? draftFields() : nil
             }
             storageLoaded = true
-            storageProblem = nil
+            storageProblem = previous?.storageProblem
             // Text that predates the attachments is saved again to say what
             // the form now holds.
-            lastSaved = saved != nil && !consistent && saved?.importedAttachments == nil ? nil : snapshot()
+            lastSnapshot = saved != nil && !consistent && saved?.importedAttachments == nil ? nil : snapshot()
             saveDraft()
         } catch {
             storageLoaded = false

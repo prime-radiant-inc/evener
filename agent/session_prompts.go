@@ -10,7 +10,9 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
+	"primeradiant.com/evener/agent/internal/workspace"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
@@ -53,6 +55,61 @@ func prependSystemPromptToUserMessage(systemPrompt string, user llm.Message) llm
 }
 
 const restoredSystemPromptLabel = "transcript:system_prompt" // PROMPT_LOADED source of a restored prompt
+
+// prepareLaunchSystemPrompt applies the launch prompt selection rule a
+// constructing session asks before initialization hooks: a valid restored
+// prompt answers selection verbatim, so it suppresses the --system-prompt
+// read; a missing or rejected prompt renders fresh and asks for the configured
+// override. It returns the validated restored prompt ("" when the session must
+// render fresh).
+func (s *Session) prepareLaunchSystemPrompt(restoredPrompt string) (string, error) {
+	// A failed render leaves prose in the cache, not a prompt, so the caller's
+	// resolution over two saved fields can land on either one. Clearing it here
+	// keeps installLaunchSystemPrompt's render the only way such a session gets
+	// a prompt, and keeps the --system-prompt read asked for here.
+	restoredPrompt = schema.ValidSavedSystemPrompt(restoredPrompt)
+	if s.cfg.SystemPromptFile == "" || s.isSubagentSession() || restoredPrompt != "" {
+		return restoredPrompt, nil
+	}
+	b, err := os.ReadFile(s.cfg.SystemPromptFile)
+	if err != nil {
+		return "", fmt.Errorf("reading system prompt override %s: %w", s.cfg.SystemPromptFile, err)
+	}
+	s.systemPromptOverride = string(b)
+	return restoredPrompt, nil
+}
+
+// installLaunchSystemPrompt selects the system prompt a constructing session
+// runs with: a validated restored prompt verbatim, or a fresh render from the
+// current environment. It owns the launch failed-render policy (nothing frozen,
+// meta records the fallback) and the PROMPT_LOADED provenance for whichever
+// prompt is selected: restored prompts report their single saved source, and
+// fresh renders report every input source renderSystemPrompt read.
+func (s *Session) installLaunchSystemPrompt(env execenv.ExecutionEnvironment, restoredPrompt string) (warning string, renderFailed bool) {
+	if restoredPrompt != "" {
+		s.cachedSystemPrompt, s.systemPromptFrozen = restoredPrompt, true
+		s.promptSourceLog = []promptSource{{Label: restoredSystemPromptLabel, Size: len(restoredPrompt)}}
+		return "", false
+	}
+	// Load instruction docs only when rendering a fresh launch prompt.
+	path := workspace.PersonalDocPath(s.cfg.AgentsDocPath, UserDocFile)
+	docs, overflow := workspace.LoadInstructionDocs(s.currentEnv(), path, s.profile.ProjectDocFiles()...)
+	s.projectDocs = projectDocs(docs)
+	if overflow != nil {
+		s.projectDocsTruncated = true
+		// A truncated doc silently drops the tail of the user's standing
+		// instructions from the prompt. Buffer the diagnostic here and let
+		// emitSessionStartEnvelope release it after SESSION_START (#1048).
+		s.pendingInstructionWarnings = append(s.pendingInstructionWarnings, overflow.Warning(delivery.SanitizeWarningText))
+	}
+	warning, renderFailed = s.refreshSystemPromptCache(env)
+	// Nothing was frozen, so the header this session writes carries no prompt
+	// and meta is the only place a later successful render survives a restart.
+	if renderFailed {
+		s.persistFallbackPrompt = true
+	}
+	return warning, renderFailed
+}
 
 // rebuildPromptCache caches system prompt components that don't change between
 // renders. env is the execution environment to render against: callers that

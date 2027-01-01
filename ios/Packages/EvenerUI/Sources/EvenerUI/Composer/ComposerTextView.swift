@@ -4,12 +4,27 @@ import EvenerDesign
 import SwiftUI
 import UIKit
 
+/// UIKit reports the current range as the person types. Only an explicit
+/// move (quote, completion or attachment) asks UIKit to set it back.
+struct ComposerSelection {
+    var current: TextSelection?
+    private(set) var move = 0
+
+    var target: TextSelection? {
+        get { current }
+        set {
+            current = newValue
+            move += 1
+        }
+    }
+}
+
 /// The focused text input owns Return. A command on an ancestor can lose
 /// to UIKit's multiline editing and input-method confirmation commands.
 struct ComposerTextView: UIViewRepresentable {
     let text: () -> String
     let didEdit: (String, NSRange?) -> Void
-    @Binding var selection: TextSelection?
+    @Binding var selection: ComposerSelection
     var focused: Binding<Bool>
     let mentions: () -> [InputMention]
     let attachmentRanges: () -> [NSRange]
@@ -62,18 +77,17 @@ struct ComposerTextView: UIViewRepresentable {
             let text = text()
             let replaced = !coordinator.publishingEdit && coordinator.lastModelText != text && view.text != text
             if replaced { view.text = text }
-            if view.text == text {
-                coordinator.lastModelText = text
-            }
-            view.updatePills(mentions: mentions(), attachmentRanges: view.text == text ? attachmentRanges() : [], repaint: replaced)
-            // Quoting can move the caret one update after the text arrives,
-            // with or without focus.
-            let moved = selection != coordinator.lastSelection
-            if replaced || ((gainingFocus || moved) && view.text == text), let selection, case .selection(let range) = selection.indices,
+            let matchesModel = view.text == text
+            if matchesModel { coordinator.lastModelText = text }
+            view.updatePills(mentions: mentions(), attachmentRanges: matchesModel ? attachmentRanges() : [], repaint: replaced)
+            // SwiftUI may deliver an old caret after newer native edits, or
+            // deliver a quote's move one update after the text itself.
+            if matchesModel, replaced || selection.move > coordinator.appliedMove,
+               let current = selection.current, case .selection(let range) = current.indices,
                range.lowerBound >= text.startIndex, range.upperBound <= text.endIndex {
                 let desired = view.snappingSelection(NSRange(range, in: text))
                 if view.selectedRange != desired { view.selectedRange = desired }
-                coordinator.lastSelection = selection
+                coordinator.appliedMove = selection.move
             }
         }
         // Moving focus during a view update reenters SwiftUI's responder graph.
@@ -98,14 +112,10 @@ struct ComposerTextView: UIViewRepresentable {
         private(set) var publishingEdit = false
         // An unchanged binding does not replace UIKit's uncommitted text.
         var lastModelText: String?
-        // The selection last reported to the binding or applied from it. The
-        // binding can be older than the person's own caret, so only a value
-        // that differs from this one moves the caret.
-        var lastSelection: TextSelection?
+        var appliedMove = 0
         private var pendingEdit: (result: String, range: NSRange)?
         init(_ field: ComposerTextView) {
             self.field = field
-            lastSelection = field.selection
         }
 
         func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText replacement: String) -> Bool {
@@ -145,9 +155,7 @@ struct ComposerTextView: UIViewRepresentable {
                 updating = false
             }
             guard let range = Range(view.selectedRange, in: field.text()) else { return }
-            let reported = TextSelection(range: range)
-            lastSelection = reported
-            field.selection = reported
+            field.selection.current = TextSelection(range: range)
         }
         func textViewDidBeginEditing(_ view: UITextView) { field.focused.wrappedValue = true }
         func textViewDidEndEditing(_ view: UITextView) { field.focused.wrappedValue = false }

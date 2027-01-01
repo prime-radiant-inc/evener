@@ -1,12 +1,10 @@
-package jobview
+package jobstore
 
 import (
 	"context"
 	"errors"
 	"maps"
 	"sync"
-
-	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
 // LiveFold is one live session's own jobs.jsonl folded incrementally, owned
@@ -156,7 +154,7 @@ type liveScan struct {
 	// that gained a torn tail during the read enters tail recovery, which
 	// stops on a canceled context. Closing over the starting caller's context
 	// would let a canceled request decide a surviving one's answer.
-	validate func(context.Context) (jobstore.CommittedJournalState, error)
+	validate func(context.Context) (CommittedJournalState, error)
 	// scan reads the journal's bytes. It travels with the scan because the
 	// scan outlives the request that started it, and the parameter is where
 	// the caller's own observation of reads attaches.
@@ -273,7 +271,7 @@ func (r LiveFoldResult) durableRowAt(jobID string) (durableRow, bool) {
 // publishes nothing re-asks only about IDs the memo has not answered, so it
 // costs the live set rather than the history — and each caller asks about its
 // own snapshot rather than inheriting another caller's.
-func (f *LiveFold) OverlayLive(result LiveFoldResult, live map[string]*jobstore.JobRecord) *List {
+func (f *LiveFold) OverlayLive(result LiveFoldResult, live map[string]*JobRecord) *List {
 	if !result.Rebuilt || len(live) == 0 {
 		return result.Jobs.withLive(live)
 	}
@@ -313,7 +311,7 @@ func (f *LiveFold) OverlayLive(result LiveFoldResult, live map[string]*jobstore.
 // is answered by asking result.Jobs itself, which is always correct, and is
 // never written back. That split is what keeps a slot answer from being applied
 // to a list it does not describe, which is a panic rather than a stale row.
-func (f *LiveFold) liveRows(result LiveFoldResult, live map[string]*jobstore.JobRecord) map[string]durableRow {
+func (f *LiveFold) liveRows(result LiveFoldResult, live map[string]*JobRecord) map[string]durableRow {
 	want := make(map[string]struct{}, len(live))
 	for jobID := range live {
 		if jobID != "" {
@@ -406,7 +404,7 @@ func (f *LiveFold) liveRows(result LiveFoldResult, live map[string]*jobstore.Job
 // records calls it with THIS caller's ctx, because every one of those reads and
 // retries is this caller's own. The shared scan validates with the scan's
 // context instead; see liveScan.validate.
-func (f *LiveFold) Records(ctx context.Context, path string, committed jobstore.CommittedJournalState, resample func(context.Context) (jobstore.CommittedJournalState, error), scan Scan) (LiveFoldResult, error) {
+func (f *LiveFold) Records(ctx context.Context, path string, committed CommittedJournalState, resample func(context.Context) (CommittedJournalState, error), scan Scan) (LiveFoldResult, error) {
 	for {
 		f.mu.Lock()
 		obsolete := f.built && committed.Generation < f.gen
@@ -689,7 +687,7 @@ func (f *LiveFold) run(ctx context.Context, scan *liveScan, path string) {
 	}
 	f.mu.Unlock()
 
-	next, toOffset, reordered, err := extendFoldAt(ctx, path, fromOffset, prior, jobstore.ScanLimits{EndOffset: scan.attempted, Bounded: true}, scan.scan)
+	next, toOffset, reordered, err := extendFoldAt(ctx, path, fromOffset, prior, ScanLimits{EndOffset: scan.attempted, Bounded: true}, scan.scan)
 
 	// Validate BEFORE this fold becomes cache-visible.
 	//

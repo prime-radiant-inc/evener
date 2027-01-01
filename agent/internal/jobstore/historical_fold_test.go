@@ -1,4 +1,4 @@
-package jobview
+package jobstore
 
 import (
 	"context"
@@ -12,21 +12,20 @@ import (
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 )
 
 // writeJobLog appends events to sessionID's jobs.jsonl under stateDir through
 // a real store and returns the journal's path.
-func writeJobLog(t *testing.T, stateDir, sessionID string, events ...jobstore.Event) string {
+func writeJobLog(t *testing.T, stateDir, sessionID string, events ...Event) string {
 	t.Helper()
 	dir := schema.SessionWorkDir(stateDir, sessionID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "jobs.jsonl")
-	store, err := jobstore.OpenNoSync(path)
+	store, err := OpenNoSync(path)
 	if err != nil {
 		t.Fatalf("open jobstore: %v", err)
 	}
@@ -49,8 +48,8 @@ type scanCall struct {
 }
 
 func countingScan(calls *[]scanCall) Scan {
-	return func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
-		events, toOffset, err := jobstore.ScanEventsFrom(ctx, path, fromOffset, limits)
+	return func(ctx context.Context, path string, fromOffset int64, limits ScanLimits) ([]Event, int64, error) {
+		events, toOffset, err := ScanEventsFrom(ctx, path, fromOffset, limits)
 		*calls = append(*calls, scanCall{fromOffset: fromOffset, eventsRead: len(events)})
 		return events, toOffset, err
 	}
@@ -66,8 +65,8 @@ func TestLoadCachedJobRecords_SecondRequestReadsOnlyTheAppendedDelta(t *testing.
 	sessID := "deltaroot"
 	started := time.Unix(2_000_000_000, 0).UTC()
 	writeJobLog(t, stateDir, sessID,
-		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_a", Type: jobstore.JobShell, OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &started},
-		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_b", Type: jobstore.JobShell, OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &started},
+		Event{Kind: EventJobStarted, TS: started, JobID: "job_a", Type: JobShell, OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &started},
+		Event{Kind: EventJobStarted, TS: started, JobID: "job_b", Type: JobShell, OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &started},
 	)
 	jobsPath := filepath.Join(schema.SessionWorkDir(stateDir, sessID), "jobs.jsonl")
 	cache := NewCache(16)
@@ -94,7 +93,7 @@ func TestLoadCachedJobRecords_SecondRequestReadsOnlyTheAppendedDelta(t *testing.
 		t.Fatal(err)
 	}
 	writeJobLog(t, stateDir, sessID,
-		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started.Add(time.Second), JobID: "job_c", Type: jobstore.JobShell, OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &started},
+		Event{Kind: EventJobStarted, TS: started.Add(time.Second), JobID: "job_c", Type: JobShell, OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &started},
 	)
 	later := before.ModTime().Add(2 * time.Second)
 	if err := os.Chtimes(jobsPath, later, later); err != nil {
@@ -129,14 +128,14 @@ func TestLoadCachedJobRecords_RewrittenJournalForcesFullRescanWithCorrectResult(
 	sessID := "rewriteroot"
 	started := time.Unix(3_000_000_000, 0).UTC()
 	writeJobLog(t, stateDir, sessID,
-		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_old_a", Type: jobstore.JobShell, OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &started},
-		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_old_b", Type: jobstore.JobShell, OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &started},
-		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_old_c", Type: jobstore.JobShell, OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &started},
+		Event{Kind: EventJobStarted, TS: started, JobID: "job_old_a", Type: JobShell, OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &started},
+		Event{Kind: EventJobStarted, TS: started, JobID: "job_old_b", Type: JobShell, OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &started},
+		Event{Kind: EventJobStarted, TS: started, JobID: "job_old_c", Type: JobShell, OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &started},
 	)
 	jobsPath := filepath.Join(schema.SessionWorkDir(stateDir, sessID), "jobs.jsonl")
 	cache := NewCache(16)
 
-	first, firstEpoch, _, err := cache.Load(context.Background(), jobsPath, jobstore.ScanEventsFrom)
+	first, firstEpoch, _, err := cache.Load(context.Background(), jobsPath, ScanEventsFrom)
 	if err != nil {
 		t.Fatalf("first load: %v", err)
 	}
@@ -156,14 +155,14 @@ func TestLoadCachedJobRecords_RewrittenJournalForcesFullRescanWithCorrectResult(
 	}
 	newStarted := started.Add(time.Hour)
 	writeJobLog(t, stateDir, sessID,
-		jobstore.Event{Kind: jobstore.EventJobStarted, TS: newStarted, JobID: "job_new_x", Type: jobstore.JobShell, OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &newStarted},
+		Event{Kind: EventJobStarted, TS: newStarted, JobID: "job_new_x", Type: JobShell, OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &newStarted},
 	)
 	later := before.ModTime().Add(2 * time.Second)
 	if err := os.Chtimes(jobsPath, later, later); err != nil {
 		t.Fatal(err)
 	}
 
-	second, secondEpoch, _, err := cache.Load(context.Background(), jobsPath, jobstore.ScanEventsFrom)
+	second, secondEpoch, _, err := cache.Load(context.Background(), jobsPath, ScanEventsFrom)
 	if err != nil {
 		t.Fatalf("second load: %v", err)
 	}
@@ -182,11 +181,11 @@ func TestLoadCachedJobRecords_ConcurrentRequestsShareOneFullScan(t *testing.T) {
 	stateDir := t.TempDir()
 	sessID := "raceroot"
 	started := time.Unix(4_000_000_000, 0).UTC()
-	events := make([]jobstore.Event, 0, 50)
+	events := make([]Event, 0, 50)
 	for i := range 50 {
 		jobID := fmt.Sprintf("job_race_%d", i)
-		events = append(events, jobstore.Event{
-			Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
+		events = append(events, Event{
+			Kind: EventJobStarted, TS: started, JobID: jobID, Type: JobShell,
 			OwnerSessionID: sessID, VisibleToSession: sessID, StartedAt: &started,
 		})
 	}
@@ -195,9 +194,9 @@ func TestLoadCachedJobRecords_ConcurrentRequestsShareOneFullScan(t *testing.T) {
 	cache := NewCache(16)
 
 	var scanCalls atomic.Int32
-	scan := func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	scan := func(ctx context.Context, path string, fromOffset int64, limits ScanLimits) ([]Event, int64, error) {
 		scanCalls.Add(1)
-		return jobstore.ScanEventsFrom(ctx, path, fromOffset, limits)
+		return ScanEventsFrom(ctx, path, fromOffset, limits)
 	}
 
 	const n = 20
@@ -237,15 +236,15 @@ func TestCacheDropsProvenanceAndStructuredResult(t *testing.T) {
 		Chain:     []provenance.Entry{{Kind: "watch", WatchID: "w1", WatchGeneration: "g1", DeliveryID: "d1"}},
 	}
 	writeJobLog(t, stateDir, sessID,
-		jobstore.Event{
-			Kind: jobstore.EventJobStarted, TS: started, JobID: "job_strip",
-			Type: jobstore.JobShell, OwnerSessionID: sessID, VisibleToSession: sessID,
+		Event{
+			Kind: EventJobStarted, TS: started, JobID: "job_strip",
+			Type: JobShell, OwnerSessionID: sessID, VisibleToSession: sessID,
 			StartedAt: &started, Command: "echo hi", Provenance: lineage,
 		},
 	)
 	jobsPath := filepath.Join(schema.SessionWorkDir(stateDir, sessID), "jobs.jsonl")
 	cache := NewCache(4)
-	runningList, _, _, err := cache.Load(context.Background(), jobsPath, jobstore.ScanEventsFrom)
+	runningList, _, _, err := cache.Load(context.Background(), jobsPath, ScanEventsFrom)
 	if err != nil {
 		t.Fatalf("load running: %v", err)
 	}
@@ -253,11 +252,11 @@ func TestCacheDropsProvenanceAndStructuredResult(t *testing.T) {
 	if len(running) != 1 {
 		t.Fatalf("running load got %d records, want 1", len(running))
 	}
-	if running[0].JobID != "job_strip" || running[0].Command != "echo hi" || running[0].Status != jobstore.StatusRunning {
+	if running[0].JobID != "job_strip" || running[0].Command != "echo hi" || running[0].Status != StatusRunning {
 		t.Fatalf("unexpected running projected fields: %+v", running[0])
 	}
 	if running[0].Provenance != nil || running[0].NotificationProvenance != nil {
-		t.Fatalf("cached running jobview record retained provenance: %+v / %+v", running[0].Provenance, running[0].NotificationProvenance)
+		t.Fatalf("cached running job record retained provenance: %+v / %+v", running[0].Provenance, running[0].NotificationProvenance)
 	}
 
 	before, err := os.Stat(jobsPath)
@@ -265,24 +264,24 @@ func TestCacheDropsProvenanceAndStructuredResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeJobLog(t, stateDir, sessID,
-		jobstore.Event{
-			Kind: jobstore.EventJobFinished, TS: started.Add(time.Second), JobID: "job_strip",
-			Status: jobstore.StatusCompleted, TerminalGen: "t1",
+		Event{
+			Kind: EventJobFinished, TS: started.Add(time.Second), JobID: "job_strip",
+			Status: StatusCompleted, TerminalGen: "t1",
 			StructuredResult: map[string]any{"ok": true}, StructuredResultValid: &invalid,
 			StructuredResultReason: "unused", Provenance: lineage,
 		},
-		jobstore.Event{
-			Kind: jobstore.EventJobNotificationPending, TS: started.Add(2 * time.Second), JobID: "job_strip",
+		Event{
+			Kind: EventJobNotificationPending, TS: started.Add(2 * time.Second), JobID: "job_strip",
 			TerminalGen: "t1", Provenance: lineage,
 		},
-		jobstore.Event{
-			Kind: jobstore.EventJobStarted, TS: started.Add(3 * time.Second), JobID: "job_delegate",
-			Type: jobstore.JobType("delegate"), OwnerSessionID: sessID, VisibleToSession: sessID,
+		Event{
+			Kind: EventJobStarted, TS: started.Add(3 * time.Second), JobID: "job_delegate",
+			Type: JobType("delegate"), OwnerSessionID: sessID, VisibleToSession: sessID,
 			StartedAt: &started, Provenance: lineage,
 		},
-		jobstore.Event{
-			Kind: jobstore.EventJobFinished, TS: started.Add(4 * time.Second), JobID: "job_delegate",
-			Status: jobstore.StatusCompleted, TerminalGen: "td1",
+		Event{
+			Kind: EventJobFinished, TS: started.Add(4 * time.Second), JobID: "job_delegate",
+			Status: StatusCompleted, TerminalGen: "td1",
 			StructuredResult: map[string]any{"ok": false}, StructuredResultValid: &invalid,
 			StructuredResultReason: "schema_mismatch", Provenance: lineage,
 		},
@@ -291,7 +290,7 @@ func TestCacheDropsProvenanceAndStructuredResult(t *testing.T) {
 	if err := os.Chtimes(jobsPath, later, later); err != nil {
 		t.Fatal(err)
 	}
-	list, _, _, err := cache.Load(context.Background(), jobsPath, jobstore.ScanEventsFrom)
+	list, _, _, err := cache.Load(context.Background(), jobsPath, ScanEventsFrom)
 	if err != nil {
 		t.Fatalf("load terminal: %v", err)
 	}
@@ -300,24 +299,24 @@ func TestCacheDropsProvenanceAndStructuredResult(t *testing.T) {
 		t.Fatalf("got %d records, want 1", len(records))
 	}
 	rec := records[0]
-	if rec.JobID != "job_strip" || rec.Command != "echo hi" || rec.Status != jobstore.StatusCompleted {
+	if rec.JobID != "job_strip" || rec.Command != "echo hi" || rec.Status != StatusCompleted {
 		t.Fatalf("unexpected projected fields: %+v", rec)
 	}
 	if rec.Provenance != nil || rec.NotificationProvenance != nil {
-		t.Fatalf("cached jobview record retained provenance: %+v / %+v", rec.Provenance, rec.NotificationProvenance)
+		t.Fatalf("cached job record retained provenance: %+v / %+v", rec.Provenance, rec.NotificationProvenance)
 	}
 	if rec.StructuredResult != nil || rec.StructuredResultValid != nil || rec.StructuredResultReason != "" {
-		t.Fatalf("cached jobview record retained structured result: %+v", rec)
+		t.Fatalf("cached job record retained structured result: %+v", rec)
 	}
 
-	var delegateRec *jobstore.JobRecord
+	var delegateRec *JobRecord
 	for r := range list.all() {
 		if r.JobID == "job_delegate" {
 			delegateRec = r
 		}
 	}
 	if delegateRec == nil {
-		t.Fatal("cached jobview list missing legacy delegate record")
+		t.Fatal("cached job list missing legacy delegate record")
 	}
 	if delegateRec.Provenance != nil || delegateRec.NotificationProvenance != nil {
 		t.Fatalf("cached delegate record retained provenance: %+v / %+v", delegateRec.Provenance, delegateRec.NotificationProvenance)

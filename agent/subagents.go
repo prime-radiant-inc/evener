@@ -34,7 +34,6 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
-	"primeradiant.com/evener/llm"
 )
 
 const delegateSalvagedDraftNote = "partial draft salvaged in the child transcript — resume it with delegate_send rather than re-dispatching"
@@ -1353,14 +1352,12 @@ func (s *Session) prepareDelegateRun(ctx context.Context, descriptor delegatesto
 		}
 		return nil, fmt.Errorf("committed delegate profile %s/%s is unavailable from frozen selection %s", descriptor.ResolvedProfileID, descriptor.ResolvedModel, actual)
 	}
-	if len(descriptor.ResultSchema) > 0 {
-		var resultSchema map[string]any
-		if err := json.Unmarshal(descriptor.ResultSchema, &resultSchema); err != nil {
-			return nil, fmt.Errorf("decode committed delegate result schema: %w", err)
-		}
-		if len(resultSchema) > 0 {
-			ctx = context.WithValue(ctx, ctxCommunicateOutputSchema, resultSchema)
-		}
+	resultSchema, err := descriptor.RestoreResultSchema()
+	if err != nil {
+		return nil, err
+	}
+	if len(resultSchema) > 0 {
+		ctx = context.WithValue(ctx, ctxCommunicateOutputSchema, resultSchema)
 	}
 	if watchParent {
 		ctx = context.WithValue(ctx, ctxWatchParent, true)
@@ -1815,21 +1812,19 @@ func (s *Session) applyChildSkillPreloads(ctx context.Context, subCfg *SessionCo
 				// configured role preloads, silently, so the parent must see it.
 				return fmt.Errorf("persisting the skill operation identity for role preload %q: %w", skillName, err)
 			}
-			batch, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{{
-				Name: skillName, Route: "role_preload",
-				InvocationID: invocationID, AtomicGroupID: invocationID,
-			}})
+			batch, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{
+				skillstate.RolePreloadInvocation(skillName, invocationID),
+			})
 			if fault := s.subagentPrepareFault("skill_resolve"); fault != nil {
 				err = fault
 			}
 			if err != nil || len(batch.Items) == 0 {
 				continue
 			}
-			item := batch.Items[0]
-			if strings.TrimSpace(item.Rendered.Content) != "" {
-				subCfg.spawn.activatedSkillNames = append(subCfg.spawn.activatedSkillNames, item.Loaded.Descriptor.CatalogName)
-				subCfg.spawn.activatedSkillBodies = append(subCfg.spawn.activatedSkillBodies, item.Rendered.Content)
-				subCfg.spawn.frozenSkillMetadata = append(subCfg.spawn.frozenSkillMetadata, skillstate.FrozenPreload(item))
+			if preloadName, body, metadata, ok := skillstate.FrozenPreload(batch.Items[0]); ok {
+				subCfg.spawn.activatedSkillNames = append(subCfg.spawn.activatedSkillNames, preloadName)
+				subCfg.spawn.activatedSkillBodies = append(subCfg.spawn.activatedSkillBodies, body)
+				subCfg.spawn.frozenSkillMetadata = append(subCfg.spawn.frozenSkillMetadata, metadata)
 			}
 		}
 	}
@@ -2551,6 +2546,10 @@ func communicateUpdateNudge(toolName string) string {
 // boundary, shared by both strings the delegate sees in the recovery turn.
 const delegateContinueAuthorized = "Continue the work you were already authorized to do"
 
+// steeringContinuationPrompt is the neutral input for the turn that delivers
+// steering accepted while the run was settling.
+const steeringContinuationPrompt = "Continue with the newly received steering before settling."
+
 // delegateNudgeText selects the reminder for a delegate that ended its turn
 // without a terminal result: the update-aware one when it already sent its
 // parent a send_and_continue update, else the one for a delegate that never
@@ -2583,9 +2582,19 @@ func (a *subagent) deliverCommunicateNudge(ctx context.Context, inputProvenance 
 	return a.sess.processRuntimeInput(ctx, a.followUpProvenance(inputProvenance))
 }
 
+// supervisionBoundary asks the controller for pending-steer and stop
+// precedence at one supervision point. Every boundary failure except the busy
+// latch ordinary settlement retries joins the run error.
+func (a *subagent) supervisionBoundary(lease delegateLease, mode delegateSettlementMode, runErr error) (delegateSupervisionBoundary, error) {
+	boundary, boundaryErr := a.sess.delegateController.SupervisionBoundary(lease, mode)
+	if boundaryErr != nil && !errors.Is(boundaryErr, errDelegateTargetBusy) {
+		runErr = errors.Join(runErr, boundaryErr)
+	}
+	return boundary, runErr
+}
+
 func (a *subagent) run(ctx context.Context, input string, inputProvenance *provenance.Causal) {
-	runDiagnostics := &delegateRunDiagnostics{}
-	ctx = context.WithValue(ctx, delegateRunDiagnosticsKey{}, runDiagnostics)
+	ctx, runDiagnostics := children.WithRunDiagnostics(ctx)
 	kind := EntryUserInput
 	_, attentionRun := ctx.Value(delegateAttentionRunContextKey{}).(struct{})
 	if attentionRun {
@@ -2609,9 +2618,22 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 	var res string
 	var err error
 	var restoreParentDriveNotify func()
-	var finish delegateFinish
-	var noActionClaim *delegateSettlementClaim
-	var settlementErr error
+	// reinstateAfterDrain gives notification ownership back to the parent
+	// drive and clears the finalization fence set while owned work drained.
+	// releaseClaim also releases the settlement admission latch when
+	// finalization handed the run back before claiming it.
+	reinstateAfterDrain := func(releaseClaim bool) {
+		if restoreParentDriveNotify != nil {
+			a.sess.SetNotifyFunc(restoreParentDriveNotify)
+			restoreParentDriveNotify = nil
+		}
+		a.mu.Lock()
+		a.finalizing = false
+		if releaseClaim {
+			a.settlementClaimed = false
+		}
+		a.mu.Unlock()
+	}
 	iteration := 0
 	for {
 		iteration++
@@ -2631,18 +2653,19 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 		cancelRequested := a.cancelRequested
 		a.mu.Unlock()
 		settlementMode := delegateSettlementModeForRun(err, cancelRequested)
-		if stableRun && a.sess.delegateController != nil {
-			boundary, boundaryErr := a.sess.delegateController.SupervisionBoundary(lease, settlementMode)
-			if boundaryErr != nil && !errors.Is(boundaryErr, errDelegateTargetBusy) {
-				err = errors.Join(err, boundaryErr)
+		applyBoundary := func(mode delegateSettlementMode) bool {
+			boundary, joinedErr := a.supervisionBoundary(lease, mode, err)
+			err = joinedErr
+			if boundary == delegateSupervisionSuppress {
+				cancelRequested = true
 			}
-			switch boundary {
-			case delegateSupervisionContinue:
-				input = "Continue with the newly received steering before settling."
+			return boundary == delegateSupervisionContinue
+		}
+		if stableRun && a.sess.delegateController != nil {
+			if applyBoundary(settlementMode) {
+				input = steeringContinuationPrompt
 				kind = EntryContinuation
 				continue
-			case delegateSupervisionSuppress:
-				cancelRequested = true
 			}
 		}
 		var needsNudge bool
@@ -2679,7 +2702,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 		}
 		if shouldNudge {
 			nudgeAvailable = false
-			runDiagnostics.markReminderDelivered(err)
+			runDiagnostics.MarkReminderDelivered(errors.Is(err, errEmptyResponseExhausted))
 			res, err = a.deliverCommunicateNudge(ctx, inputProvenance)
 			_, budgetExhausted = budgetExhaustionFromError(err)
 		}
@@ -2713,31 +2736,18 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 				err = errors.Join(err, decisionErr)
 			} else if decision == children.NeedsNudge {
 				nudgeAvailable = false
-				runDiagnostics.markReminderDelivered(err)
-				if restoreParentDriveNotify != nil {
-					a.sess.SetNotifyFunc(restoreParentDriveNotify)
-					restoreParentDriveNotify = nil
-				}
-				a.mu.Lock()
-				a.finalizing = false
-				a.mu.Unlock()
+				runDiagnostics.MarkReminderDelivered(errors.Is(err, errEmptyResponseExhausted))
+				reinstateAfterDrain(false)
 				res, err = a.deliverCommunicateNudge(ctx, inputProvenance)
 				_, budgetExhausted = budgetExhaustionFromError(err)
 				a.mu.Lock()
 				cancelRequested = cancelRequested || a.cancelRequested
 				a.mu.Unlock()
 				settlementMode = delegateSettlementModeForRun(err, cancelRequested)
-				boundary, boundaryErr := a.sess.delegateController.SupervisionBoundary(lease, settlementMode)
-				if boundaryErr != nil && !errors.Is(boundaryErr, errDelegateTargetBusy) {
-					err = errors.Join(err, boundaryErr)
-				}
-				switch boundary {
-				case delegateSupervisionContinue:
-					input = "Continue with the newly received steering before settling."
+				if applyBoundary(settlementMode) {
+					input = steeringContinuationPrompt
 					kind = EntryContinuation
 					continue
-				case delegateSupervisionSuppress:
-					cancelRequested = true
 				}
 				if err == nil && !a.hookStoppedRun() && !a.sess.stopHookReplacedReplyNow() && !a.sess.hookStoppedTheInput() {
 					res, restoreParentDriveNotify, err = a.drainForFinalization(ctx, res)
@@ -2750,35 +2760,16 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 			a.mu.Unlock()
 			if stableRun && a.sess.delegateController != nil {
 				settlementMode = delegateSettlementModeForRun(err, cancelRequested)
-				boundary, boundaryErr := a.sess.delegateController.SupervisionBoundary(lease, settlementMode)
-				if boundaryErr != nil && !errors.Is(boundaryErr, errDelegateTargetBusy) {
-					err = errors.Join(err, boundaryErr)
-				}
-				switch boundary {
-				case delegateSupervisionContinue:
-					if restoreParentDriveNotify != nil {
-						a.sess.SetNotifyFunc(restoreParentDriveNotify)
-						restoreParentDriveNotify = nil
-					}
-					a.mu.Lock()
-					a.finalizing = false
-					a.mu.Unlock()
-					input = "Continue with the newly received steering before settling."
+				if applyBoundary(settlementMode) {
+					reinstateAfterDrain(false)
+					input = steeringContinuationPrompt
 					kind = EntryContinuation
 					continue
-				case delegateSupervisionSuppress:
-					cancelRequested = true
 				}
 			}
 			if !cancelRequested && !budgetExhausted && a.stopHookOwed(ctx, attentionRow, reportBefore, err) {
 				hookAvailable = false
-				if restoreParentDriveNotify != nil {
-					a.sess.SetNotifyFunc(restoreParentDriveNotify)
-					restoreParentDriveNotify = nil
-				}
-				a.mu.Lock()
-				a.finalizing = false
-				a.mu.Unlock()
+				reinstateAfterDrain(false)
 				res, err = a.runSubagentStopHook(ctx, res, err, a.followUpProvenance(inputProvenance))
 				if err == nil && !a.hookStoppedRun() && !a.sess.stopHookReplacedReplyNow() && !a.sess.hookStoppedTheInput() {
 					res, restoreParentDriveNotify, err = a.drainForFinalization(ctx, res)
@@ -2788,118 +2779,123 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 		if observer := a.sess.cfg.testOnly.subagentBeforeSettlement; observer != nil {
 			observer(a)
 		}
-		a.mu.Lock()
-		cancelRequested = a.cancelRequested
-		if stableRun && a.sess.delegateController != nil {
-			a.settlementClaimed = true
-		}
-		a.mu.Unlock()
-		if cancelRequested && err == nil {
-			err = context.Canceled
-		}
-		settlementMode = delegateSettlementModeForRun(err, cancelRequested)
-		if !stableRun || a.sess.delegateController == nil {
-			if err != nil {
-				err = a.gateFatalRunError(err)
-			}
-			finish = a.buildDelegateFinish(res, err, runDiagnostics)
-			break
-		}
-		settlementClaim, continueRun, settleErr := a.sess.delegateController.BeginRunFinalization(lease, settlementMode, err)
-		if settleErr != nil {
-			if !errors.Is(settleErr, errDelegateTargetBusy) {
-				err = errors.Join(err, settleErr)
-			}
-			if settlementMode == delegateSettlementTerminal {
-				if delegateFatalRun(err) {
-					err = a.gateFatalRunError(err)
-				}
-			} else if err != nil {
-				err = a.gateFatalRunError(err)
-			}
-			finish = a.buildDelegateFinish(res, err, runDiagnostics)
-			break
-		}
-		if continueRun {
-			if restoreParentDriveNotify != nil {
-				a.sess.SetNotifyFunc(restoreParentDriveNotify)
-			}
-			a.mu.Lock()
-			a.finalizing = false
-			a.settlementClaimed = false
-			a.mu.Unlock()
-			input = "Continue with the newly received steering before settling."
+		finalize, continueSteering := a.settleRunBeforeFinalize(subagentFinalize{
+			result:                   res,
+			err:                      err,
+			lease:                    lease,
+			stableRun:                stableRun,
+			attentionRun:             attentionRun,
+			restoreParentDriveNotify: restoreParentDriveNotify,
+			inputProvenance:          inputProvenance,
+		}, runDiagnostics)
+		if continueSteering {
+			reinstateAfterDrain(true)
+			input = steeringContinuationPrompt
 			kind = EntryContinuation
 			continue
 		}
-		<-settlementClaim.ready
-		attentionPlans, attentionErr := a.sess.delegateController.AttentionResolutionsForFinalization(settlementClaim)
-		if executeErr := a.sess.executeDelegateMutationPlans(attentionPlans); attentionErr == nil {
-			attentionErr = executeErr
-		}
-		if attentionErr != nil {
-			err = errors.Join(err, attentionErr)
-		}
-		if settlementClaim.mode == delegateSettlementTerminal {
-			if delegateFatalRun(err) {
-				err = a.gateFatalRunError(err)
-			}
-			finish = a.buildDelegateFinish(res, err, runDiagnostics)
-			break
-		}
-		if attentionErr != nil {
-			if err != nil {
-				err = a.gateFatalRunError(err)
-			}
-			finish = a.buildDelegateFinish(res, err, runDiagnostics)
-			break
-		}
-		if err != nil {
-			err = a.gateFatalRunError(err)
-		}
-		finish = a.buildDelegateFinish(res, err, runDiagnostics)
-		decision, decisionErr := a.sess.delegateController.completionDecision(lease)
-		if decisionErr != nil {
-			err = errors.Join(err, decisionErr)
-		} else if err == nil && decision == children.FinishNoAction {
-			prepared, prepareErr := a.sess.delegateController.prepareNoAction(settlementClaim, finish)
-			if prepareErr != nil {
-				err = errors.Join(err, prepareErr)
-			} else if prepared {
-				noActionClaim = settlementClaim
-				break
-			}
-		}
-		plans, settleErr := a.sess.delegateController.CompleteSettlement(settlementClaim, finish.packet)
-		if executeErr := a.sess.executeDelegateMutationPlans(plans); settleErr == nil {
-			settleErr = executeErr
-		}
-		settlementErr = settleErr
-		// A journal that cannot take the result yet is not the run's failure:
-		// the finish keeps the run's own outcome for the retry.
-		if settleErr != nil && !a.sess.delegateController.finalizationRetryOwed(lease, settleErr) {
-			if !errors.Is(settleErr, errDelegateTargetBusy) {
-				err = errors.Join(err, settleErr)
-			}
-			if err != nil {
-				err = a.gateFatalRunError(err)
-			}
-			finish = a.buildDelegateFinish(res, err, runDiagnostics)
-		}
+		a.finalizeRun(finalize)
 		break
 	}
-	a.finalizeRun(subagentFinalize{
-		result:                   res,
-		err:                      err,
-		finish:                   finish,
-		lease:                    lease,
-		stableRun:                stableRun,
-		attentionRun:             attentionRun,
-		settlementErr:            settlementErr,
-		noActionClaim:            noActionClaim,
-		restoreParentDriveNotify: restoreParentDriveNotify,
-		inputProvenance:          inputProvenance,
-	})
+}
+
+// settleRunBeforeFinalize owns a run's post-observer settlement phase. It
+// samples cancellation, closes cancellation admission for a stable generation,
+// and drives finalization through its claim, attention resolutions, completion
+// decision, and settlement. It returns the populated finalize input when the
+// run settles, or reports continueSteering when finalization hands the run back
+// before claiming it so the caller re-enters the loop.
+func (a *subagent) settleRunBeforeFinalize(f subagentFinalize, runDiagnostics *children.RunDiagnostics) (final subagentFinalize, continueSteering bool) {
+	a.mu.Lock()
+	cancelRequested := a.cancelRequested
+	if f.stableRun && a.sess.delegateController != nil {
+		a.settlementClaimed = true
+	}
+	a.mu.Unlock()
+	if cancelRequested && f.err == nil {
+		f.err = context.Canceled
+	}
+	settlementMode := delegateSettlementModeForRun(f.err, cancelRequested)
+	if !f.stableRun || a.sess.delegateController == nil {
+		if f.err != nil {
+			f.err = a.gateFatalRunError(f.err)
+		}
+		f.finish = a.buildDelegateFinish(f.result, f.err, runDiagnostics)
+		return f, false
+	}
+	settlementClaim, continueRun, settleErr := a.sess.delegateController.BeginRunFinalization(f.lease, settlementMode, f.err)
+	if settleErr != nil {
+		if !errors.Is(settleErr, errDelegateTargetBusy) {
+			f.err = errors.Join(f.err, settleErr)
+		}
+		if settlementMode == delegateSettlementTerminal {
+			if delegateFatalRun(f.err) {
+				f.err = a.gateFatalRunError(f.err)
+			}
+		} else if f.err != nil {
+			f.err = a.gateFatalRunError(f.err)
+		}
+		f.finish = a.buildDelegateFinish(f.result, f.err, runDiagnostics)
+		return f, false
+	}
+	if continueRun {
+		return f, true
+	}
+	<-settlementClaim.ready
+	attentionPlans, attentionErr := a.sess.delegateController.AttentionResolutionsForFinalization(settlementClaim)
+	if executeErr := a.sess.executeDelegateMutationPlans(attentionPlans); attentionErr == nil {
+		attentionErr = executeErr
+	}
+	if attentionErr != nil {
+		f.err = errors.Join(f.err, attentionErr)
+	}
+	if settlementClaim.mode == delegateSettlementTerminal {
+		if delegateFatalRun(f.err) {
+			f.err = a.gateFatalRunError(f.err)
+		}
+		f.finish = a.buildDelegateFinish(f.result, f.err, runDiagnostics)
+		return f, false
+	}
+	if attentionErr != nil {
+		if f.err != nil {
+			f.err = a.gateFatalRunError(f.err)
+		}
+		f.finish = a.buildDelegateFinish(f.result, f.err, runDiagnostics)
+		return f, false
+	}
+	if f.err != nil {
+		f.err = a.gateFatalRunError(f.err)
+	}
+	f.finish = a.buildDelegateFinish(f.result, f.err, runDiagnostics)
+	decision, decisionErr := a.sess.delegateController.completionDecision(f.lease)
+	if decisionErr != nil {
+		f.err = errors.Join(f.err, decisionErr)
+	} else if f.err == nil && decision == children.FinishNoAction {
+		prepared, prepareErr := a.sess.delegateController.prepareNoAction(settlementClaim, f.finish)
+		if prepareErr != nil {
+			f.err = errors.Join(f.err, prepareErr)
+		} else if prepared {
+			f.noActionClaim = settlementClaim
+			return f, false
+		}
+	}
+	plans, settleErr := a.sess.delegateController.CompleteSettlement(settlementClaim, f.finish.packet)
+	if executeErr := a.sess.executeDelegateMutationPlans(plans); settleErr == nil {
+		settleErr = executeErr
+	}
+	f.settlementErr = settleErr
+	// A journal that cannot take the result yet is not the run's failure:
+	// the finish keeps the run's own outcome for the retry.
+	if settleErr != nil && !a.sess.delegateController.finalizationRetryOwed(f.lease, settleErr) {
+		if !errors.Is(settleErr, errDelegateTargetBusy) {
+			f.err = errors.Join(f.err, settleErr)
+		}
+		if f.err != nil {
+			f.err = a.gateFatalRunError(f.err)
+		}
+		f.finish = a.buildDelegateFinish(f.result, f.err, runDiagnostics)
+	}
+	return f, false
 }
 
 // subagentFinalize is everything a finished child run hands to finalizeRun:
@@ -3286,7 +3282,7 @@ func buildDelegateFinish(sess *Session, result string, runErr error) delegateFin
 // the run's per-run evidence: a silent finish reports its final attempt and
 // reminder facts, while a reported, exhausted or errored finish keeps the
 // existing packet.
-func (a *subagent) buildDelegateFinish(result string, runErr error, runDiagnostics *delegateRunDiagnostics) delegateFinish {
+func (a *subagent) buildDelegateFinish(result string, runErr error, runDiagnostics *children.RunDiagnostics) delegateFinish {
 	if a == nil || a.sess == nil {
 		return buildDelegateFinish(nil, result, runErr)
 	}
@@ -3449,7 +3445,7 @@ type delegateTerminalRunInputs struct {
 	stoppedByUser bool
 	// silentFailure is the run's evidence for an ended_without_report
 	// terminal record; delegateFinishFromRun attaches it only to that outcome.
-	silentFailure *delegateRunDiagnostics
+	silentFailure *children.RunDiagnostics
 }
 
 // captureCommunicateReport keeps the accepted human report and structured value
@@ -3500,16 +3496,7 @@ type delegateTerminalPacketMetadata struct {
 	ExhaustionBudget    delegatestore.ExhaustionBudget `json:"exhaustion_budget,omitempty"`
 	ExhaustionLimit     int                            `json:"exhaustion_limit,omitempty"`
 	ExhaustionResumable *bool                          `json:"resumable,omitempty"`
-	SilentFailure       *delegateRunDiagnostics        `json:"silent_failure,omitempty"`
-}
-
-// delegateLastModelAttempt is the last provider response the run accepted:
-// its normalized finish reason, whether it had no text and no tool calls, and
-// that attempt's own lossy token snapshot (not the run's cumulative usage).
-type delegateLastModelAttempt struct {
-	FinishReason string                 `json:"finish_reason,omitempty"`
-	EmptyContent bool                   `json:"empty_content"`
-	AttemptUsage schema.CumulativeUsage `json:"attempt_usage,omitzero"`
+	SilentFailure       *children.RunDiagnostics       `json:"silent_failure,omitempty"`
 }
 
 type delegateTerminalWorktreeReport struct {
@@ -3627,45 +3614,6 @@ func delegateTerminalMetadataFromRun(inputs delegateTerminalRunInputs) delegateT
 	}
 	metadata.ScratchPath = inputs.scratchPath
 	return metadata
-}
-
-type delegateRunDiagnosticsKey struct{}
-
-// delegateRunDiagnostics is the evidence one delegate run collects for a
-// silent ended_without_report finish. It travels in the run's context: the
-// round response owner records each final provider attempt and subagent.run
-// records the runtime reminder, so no later generation can inherit it. Older
-// packets and every other outcome omit it.
-type delegateRunDiagnostics struct {
-	LastModelAttempt            *delegateLastModelAttempt `json:"last_model_attempt,omitempty"`
-	ReminderDelivered           bool                      `json:"reminder_delivered"`
-	PriorTurnHitEmptyRetryLimit bool                      `json:"prior_turn_hit_empty_retry_limit"`
-}
-
-func delegateRunDiagnosticsFromContext(ctx context.Context) *delegateRunDiagnostics {
-	diagnostics, _ := ctx.Value(delegateRunDiagnosticsKey{}).(*delegateRunDiagnostics)
-	return diagnostics
-}
-
-// recordAttempt replaces the run's final provider attempt with the response
-// the round owner just accepted.
-func (d *delegateRunDiagnostics) recordAttempt(finishReason string, emptyContent bool, usage llm.Usage) {
-	if d.LastModelAttempt == nil {
-		d.LastModelAttempt = &delegateLastModelAttempt{}
-	}
-	d.LastModelAttempt.FinishReason = finishReason
-	d.LastModelAttempt.EmptyContent = emptyContent
-	d.LastModelAttempt.AttemptUsage = cumulativeUsageSnapshot(usage)
-}
-
-// markReminderDelivered records the runtime's one missing-report reminder and
-// whether the turn it replied to had already hit the in-turn empty-response
-// retry limit (an error the reminder's recovery turn masks).
-func (d *delegateRunDiagnostics) markReminderDelivered(priorErr error) {
-	d.ReminderDelivered = true
-	if errors.Is(priorErr, errEmptyResponseExhausted) {
-		d.PriorTurnHitEmptyRetryLimit = true
-	}
 }
 
 // stopHookOwed reports whether this generation reached a stop the SubagentStop

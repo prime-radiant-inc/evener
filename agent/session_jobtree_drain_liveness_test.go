@@ -572,7 +572,7 @@ func TestDrainStallGiveUpOnAThrottledPassKicksBeforeReturning(t *testing.T) {
 	d := newStallDriver(t.Context(), sess)
 	// Pass 0 and the full-rate prefix kick on every pass.
 	d.releaseKick(t)
-	for range drainIdleBackoffFullRatePasses {
+	for range drainBackoffFullRatePasses {
 		d.wake(t)
 		d.releaseKick(t)
 	}

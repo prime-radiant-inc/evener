@@ -2,12 +2,14 @@ package delegatestore
 
 import (
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/llm"
 )
 
 type State map[string]*Aggregate
@@ -171,6 +173,39 @@ type Descriptor struct {
 	ParentWatchGranted            bool                  `json:"parent_watch_granted,omitempty"`
 	Provenance                    *provenance.Causal    `json:"provenance,omitempty"`
 	Resumable                     bool                  `json:"resumable"`
+}
+
+// AcceptResultSchema validates schema as a JSON Schema document and untrusted
+// schema input, then returns its marshaled bytes. A nil or empty schema is a
+// no-op.
+func AcceptResultSchema(schema map[string]any) (json.RawMessage, error) {
+	if len(schema) == 0 {
+		return nil, nil
+	}
+	if err := llm.ValidateSchemaDocument(schema); err != nil {
+		return nil, fmt.Errorf("invalid result schema: %w", err)
+	}
+	raw, err := json.Marshal(schema)
+	if err != nil {
+		return nil, fmt.Errorf("invalid result schema: %w", err)
+	}
+	if _, err := llm.CompileUntrustedJSONSchema("urn:evener:delegate-result-schema", raw); err != nil {
+		return nil, fmt.Errorf("invalid result schema: %w", err)
+	}
+	return raw, nil
+}
+
+// RestoreResultSchema decodes the descriptor's committed result schema. A nil
+// or empty schema restores as nil, and each call returns an independent map.
+func (d Descriptor) RestoreResultSchema() (map[string]any, error) {
+	if len(d.ResultSchema) == 0 {
+		return nil, nil
+	}
+	var resultSchema map[string]any
+	if err := json.Unmarshal(d.ResultSchema, &resultSchema); err != nil {
+		return nil, fmt.Errorf("decode committed delegate result schema: %w", err)
+	}
+	return resultSchema, nil
 }
 
 type SandboxSnapshot struct {

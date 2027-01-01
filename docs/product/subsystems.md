@@ -308,7 +308,11 @@ inspected session, including when opened from the Board. Returning to the Board 
 wide stays on the Board; if the Board is selected when the window widens from
 compact, the most recent session reopens. Session input and drafts persist per
 hub on the device. New Session and the conversation composer share an editor
-for inline catalog commands, skills and attachment markers. The [native launch
+for inline catalog commands, skills and attachment markers. UIKit owns the
+caret while typing. Quotes, completions and attachments can request a move;
+delayed selection updates leave newer typing in place. Both editors
+[save typing in the background](message-recovery.md#persistence-and-reconnection)
+and finish pending writes before handing off the draft. The [native launch
 form](../../ios/Packages/EvenerUI/Sources/EvenerUI/NewSession/NewSessionSheet.swift)
 returns to the draft after model selection and offers effort separately when
 the model supports it. While the
@@ -704,8 +708,10 @@ records, pending-turn settlement, persisted recovery outcomes and selected
 command preparation evidence.
 S11 builds [two views](../../agent/internal/admission/projection.go) from one
 snapshot: the queue in arrival order and pending input in mutation ID order.
-After each turn, S11 [chooses the next action](../../agent/internal/admission/drain.go).
-Claimed input takes priority over notifications and goal continuations.
+After each turn, S11 [chooses the next action and tail permissions](../../agent/internal/admission/drain.go).
+Claimed input takes priority over notifications and goal continuations; the
+same decision gates notification consultation, quiet-yield goal holds,
+delegate attention drives, and inline continuations.
 [Admission](../../agent/internal/admission/carrier.go) owns steering carrier
 priority, the open rail and whether waiting steering precedes a start or queued
 message. [Recovered steering](../../agent/internal/admission/stop.go) and
@@ -724,7 +730,8 @@ recorded user-input turn from prose, images, materialized files and typed skill
 or command selections, and
 [validates staged attachment paths](../../agent/internal/admission/input.go)
 before the session appends the turn.
-The loop owns queue claims and evaluates the goal when admission allows it.
+The loop owns queue claims, lock lifetimes, effects and ordering, and
+evaluates the goal when admission allows it.
 One [native run](../../agent/turn_run.go) lasts for one input. Its
 [round driver](../../agent/internal/turn/rounds.go) tracks tool progress and
 pending previews across rounds. It times each round, passes tool calls from
@@ -800,9 +807,22 @@ model-facing copy of restored and inherited notes. The transcript retains the
 original text for display.
 
 S12 uses the same [role grant](../../agent/subagents.go) to list delegate
-tools and start a child. The [live drain](../../agent/session_jobtree_drain.go)
+tools and start a child. [Delegate capability tags](../../agent/internal/supervision/delegatebox/role.go)
+use fixed summary order, with custom tool names kept in the role ceiling's
+order and the Session mapping provider-visible names. [Role preloads](../../agent/internal/skillstate/activation.go)
+use one invocation shape and freeze only non-blank rendered content, while the
+Session mints operation identities, prepares the activations and keeps their
+order and errors. The [descriptor record](../../agent/internal/delegatestore/record.go)
+accepts and encodes a result schema before describe reads sandbox, environment,
+profile or provenance state, and restores committed result-schema bytes into
+an independent map for idle restore and prepared runs. The [live drain](../../agent/session_jobtree_drain.go)
 uses [child grace windows](../../agent/internal/supervision/children/drain.go)
-to stop waiting for a stalled run without skipping its successor.
+to stop waiting for a stalled run without skipping its successor. Its
+[drain progress](../../agent/internal/supervision/drain_progress.go) owns the
+quiet-pass backoff cadence, wake carry and outstanding verdict, and
+[background escalation](../../agent/internal/supervision/background_escalation.go)
+owns per-set announcement counts, full-park arming and watch suppression; the
+session keeps its wake probes, lock lifetimes and turn effects.
 
 On restore, [`delegatestore.State`](../../agent/internal/delegatestore/attention_ancestor.go)
 finds the nearest idle, resumable ancestor with no pending stop. The session

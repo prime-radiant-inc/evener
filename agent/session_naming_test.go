@@ -943,7 +943,7 @@ func TestSuppressSessionNamerIfQuotaExhausted_NonQuota(t *testing.T) {
 	if s.suppressSessionNamerIfQuotaExhausted(nil) {
 		t.Fatal("expected false for nil error")
 	}
-	if s.suppressSessionNamerIfQuotaExhausted(abortError("some error")) {
+	if s.suppressSessionNamerIfQuotaExhausted(errors.New("some error")) {
 		t.Fatal("expected false for non-quota error")
 	}
 }

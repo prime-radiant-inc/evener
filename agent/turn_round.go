@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/model"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -100,8 +101,8 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.R
 	}
 	content, calls := run.rounds.ReadReply(reply)
 	text := run.rounds.LastText
-	if diagnostics := delegateRunDiagnosticsFromContext(ctx); diagnostics != nil {
-		diagnostics.recordAttempt(reply.Finish.Reason, content.NoContent, reply.Usage)
+	if diagnostics := children.RunDiagnosticsFromContext(ctx); diagnostics != nil {
+		diagnostics.RecordAttempt(reply.Finish.Reason, content.NoContent, cumulativeUsageSnapshot(reply.Usage))
 	}
 	pauseTurn := reply.Finish.Reason == llm.FinishReasonPauseTurn
 	// Keep partial provider state (such as a server-side web search) and

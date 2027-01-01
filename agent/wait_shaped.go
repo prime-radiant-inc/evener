@@ -3,7 +3,9 @@ package agent
 import (
 	"errors"
 
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/shelltool"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/tool"
 )
 
@@ -28,8 +30,8 @@ func (s *Session) waitRefusal(what string) error {
 // (a finished target is always worth reading).
 func jobStatusPollState(state any) string {
 	switch st := state.(type) {
-	case jobStatusResult:
-		return st.jobStatusPollState()
+	case jobview.JobStatus:
+		return supervision.JobStatusPollState(st.Status, st.Phase, st.RunningForMS)
 	case delegateStatusResult:
 		return st.jobStatusPollState()
 	}

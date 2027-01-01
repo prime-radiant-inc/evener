@@ -76,8 +76,8 @@ func TestJobStatusTerminalReadResetsPollState(t *testing.T) {
 		{
 			name:     "shell job",
 			target:   "job-terminal",
-			running:  jobStatusResult{Status: "running", Phase: "working", RunningForMS: &runningMS},
-			terminal: jobStatusResult{Status: "completed"},
+			running:  jobview.JobStatus{Status: "running", Phase: "working", RunningForMS: &runningMS},
+			terminal: jobview.JobStatus{Status: "completed"},
 		},
 		{
 			name:     "delegate",
@@ -116,9 +116,9 @@ func TestJobStatusPollStateForProducedResults(t *testing.T) {
 		state any
 		want  string
 	}{
-		{name: "job running", state: jobStatusResult{Status: "running", Phase: "working", RunningForMS: &running}, want: "running/working"},
-		{name: "job stopped", state: jobStatusResult{Status: "completed"}, want: ""},
-		{name: "job zero running clock", state: jobStatusResult{Status: "running", Phase: "working", RunningForMS: &zero}, want: "running/working"},
+		{name: "job running", state: jobview.JobStatus{Status: "running", Phase: "working", RunningForMS: &running}, want: "running/working"},
+		{name: "job stopped", state: jobview.JobStatus{Status: "completed"}, want: ""},
+		{name: "job zero running clock", state: jobview.JobStatus{Status: "running", Phase: "working", RunningForMS: &zero}, want: "running/working"},
 		{name: "delegate running", state: delegateStatusResult{Status: "running", Phase: "tool_running", activityReports: 1, RunningForMS: &running}, want: "running/tool_running/false/1"},
 		{name: "delegate stopped", state: delegateStatusResult{Status: "idle", Phase: "idle", NeedsAttention: true, activityReports: 1}, want: ""},
 	} {

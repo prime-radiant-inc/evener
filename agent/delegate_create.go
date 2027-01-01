@@ -421,37 +421,22 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 				// descriptor whose role preloads are silently missing.
 				return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("persisting the skill operation identity for role preload %q: %w", name, err)
 			}
-			batch, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{{
-				Name: name, Route: "role_preload",
-				InvocationID: invocationID, AtomicGroupID: invocationID,
-			}})
+			batch, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{
+				skillstate.RolePreloadInvocation(name, invocationID),
+			})
 			if err != nil || len(batch.Items) == 0 {
 				continue
 			}
-			item := batch.Items[0]
-			if strings.TrimSpace(item.Rendered.Content) != "" {
-				frozenSkillNames = append(frozenSkillNames, item.Loaded.Descriptor.CatalogName)
-				frozenSkillBodies = append(frozenSkillBodies, item.Rendered.Content)
-				frozenSkillMetadata = append(frozenSkillMetadata, skillstate.FrozenPreload(item))
+			if preloadName, body, metadata, ok := skillstate.FrozenPreload(batch.Items[0]); ok {
+				frozenSkillNames = append(frozenSkillNames, preloadName)
+				frozenSkillBodies = append(frozenSkillBodies, body)
+				frozenSkillMetadata = append(frozenSkillMetadata, metadata)
 			}
 		}
 	}
-	var resultSchema []byte
-	if len(args.ResultSchema) != 0 {
-		// An invalid result_schema spliced into the child's communicate tool
-		// makes its first model call a provider 400 about tool schemas (issue
-		// #6298); reject it here, at the call the model can repair.
-		if err := llm.ValidateSchemaDocument(args.ResultSchema); err != nil {
-			return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("invalid result schema: %w", err)
-		}
-		var err error
-		resultSchema, err = json.Marshal(args.ResultSchema)
-		if err != nil {
-			return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("invalid result schema: %w", err)
-		}
-		if _, err := llm.CompileUntrustedJSONSchema("urn:evener:delegate-result-schema", resultSchema); err != nil {
-			return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("invalid result schema: %w", err)
-		}
+	resultSchema, err := delegatestore.AcceptResultSchema(args.ResultSchema)
+	if err != nil {
+		return delegatestore.Descriptor{}, identifier.Project{}, err
 	}
 	sandboxSnapshot := delegatebox.Snapshot(requestedSandbox)
 	if requestedSandbox == nil {

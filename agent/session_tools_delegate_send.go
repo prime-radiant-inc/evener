@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -76,7 +77,7 @@ func delegateSendResultFrom(res sendMessageResult, nameMap ...map[string]string)
 		DelegateID:          res.DelegateID,
 		Type:                res.Type,
 		Status:              string(res.Status),
-		Reason:              stringPtrOrNil(res.Reason),
+		Reason:              jobview.OptionalString(res.Reason),
 		ExhaustionBudget:    res.ExhaustionBudget,
 		ExhaustionLimit:     res.ExhaustionLimit,
 		Resumable:           res.Resumable,

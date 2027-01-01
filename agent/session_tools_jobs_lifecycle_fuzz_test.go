@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
@@ -59,7 +60,7 @@ func FuzzJobtoolsLifecycleProgram(f *testing.F) {
 		if statusCall.IsError {
 			t.Fatalf("job_status(%q) failed: %s", shell.JobID, statusCall.Output)
 		}
-		var status jobStatusResult
+		var status jobview.JobStatus
 		jtlpDecode(t, statusCall, &status)
 		if status.JobID != shell.JobID || status.Status == "" || !utf8.ValidString(status.TranscriptRef) {
 			t.Fatalf("job_status(%q) = %+v", shell.JobID, status)

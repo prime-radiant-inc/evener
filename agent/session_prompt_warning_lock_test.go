@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
@@ -339,5 +341,141 @@ func TestRefreshSystemPromptCacheKeepsValidPromptOnRenderFailure(t *testing.T) {
 	}
 	if sess.cachedSystemPrompt != cachedSentinel {
 		t.Fatalf("cached prompt after a failed refresh = %q, want the previous valid prompt", sess.cachedSystemPrompt)
+	}
+}
+
+func TestPrepareLaunchSystemPromptSelection(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	overridePath := filepath.Join(dir, "override.md")
+	const overrideSentinel = "PREPARE_LAUNCH_OVERRIDE_SENTINEL"
+	writeTestFile(t, overridePath, overrideSentinel)
+	missing := filepath.Join(dir, "does-not-exist.md")
+	const restoredSentinel = "PREPARE_LAUNCH_RESTORED_SENTINEL"
+	failedRender := schema.RenderFailureSystemPrompt(errors.New("forced render failure"))
+	for _, tc := range []struct {
+		name         string
+		file         string
+		restored     string
+		subagent     bool
+		wantRestored string
+		wantOverride string
+		wantReadErr  bool
+	}{
+		{name: "fresh root reads configured override", file: overridePath, wantOverride: overrideSentinel},
+		{name: "restored prompt suppresses override read", file: missing, restored: restoredSentinel, wantRestored: restoredSentinel},
+		{name: "failed render prose asks for override", file: overridePath, restored: failedRender, wantOverride: overrideSentinel},
+		{name: "subagent skips root-only override read", file: overridePath, subagent: true},
+		{name: "missing override fails fresh root", file: missing, wantReadErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := promptWarningSession(t)
+			s.cfg.SystemPromptFile = tc.file
+			if tc.subagent {
+				s.cfg.spawn.parentSessionID = "prepare-launch-parent"
+			}
+			restored, err := s.prepareLaunchSystemPrompt(tc.restored)
+			if tc.wantReadErr {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("prepareLaunchSystemPrompt error = %v, want os.ErrNotExist", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("prepareLaunchSystemPrompt: %v", err)
+			}
+			if restored != tc.wantRestored {
+				t.Fatalf("restored prompt = %q, want %q", restored, tc.wantRestored)
+			}
+			if s.systemPromptOverride != tc.wantOverride {
+				t.Fatalf("override = %q, want %q", s.systemPromptOverride, tc.wantOverride)
+			}
+		})
+	}
+}
+
+func TestInstallLaunchSystemPromptSelection(t *testing.T) {
+	t.Parallel()
+	t.Run("restored prompt installs verbatim with its source", func(t *testing.T) {
+		t.Parallel()
+		s := newSession(t)
+		const restoredSentinel = "INSTALL_RESTORED_PROMPT_SENTINEL"
+		s.cachedSystemPrompt, s.systemPromptFrozen, s.promptSourceLog, s.persistFallbackPrompt = "", false, nil, false
+		s.projectDocs = nil
+
+		warning, failed := s.installLaunchSystemPrompt(s.env, restoredSentinel)
+		if warning != "" || failed {
+			t.Fatalf("install restored: warning=%q failed=%v", warning, failed)
+		}
+		if s.cachedSystemPrompt != restoredSentinel || !s.systemPromptFrozen || s.persistFallbackPrompt {
+			t.Fatalf("restored install: prompt=%q frozen=%v persistFallback=%v",
+				s.cachedSystemPrompt, s.systemPromptFrozen, s.persistFallbackPrompt)
+		}
+		wantSources := []promptSource{{Label: restoredSystemPromptLabel, Size: len(restoredSentinel)}}
+		if !slices.Equal(s.promptSourceLog, wantSources) {
+			t.Fatalf("restored sources = %+v, want %+v", s.promptSourceLog, wantSources)
+		}
+		if s.projectDocs != nil {
+			t.Fatalf("restored install loaded instruction docs: %+v", s.projectDocs)
+		}
+	})
+	t.Run("fresh launch renders the prompt and reports every source", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		appendPath := filepath.Join(dir, "append.md")
+		const appendSentinel = "INSTALL_FRESH_APPEND_SENTINEL"
+		writeTestFile(t, appendPath, appendSentinel)
+		s := newSession(t, withConfig(SessionConfig{
+			MaxSubagentDepth:   1,
+			SystemPromptAppend: []string{appendPath},
+			testOnly:           testConfig{skipGitSnapshot: true},
+		}))
+		s.cachedSystemPrompt, s.systemPromptFrozen, s.promptSourceLog, s.persistFallbackPrompt = "", false, nil, false
+		wantPrompt, wantWarning, wantFailed := s.renderSystemPrompt(s.env)
+		if wantWarning != "" || wantFailed {
+			t.Fatalf("reference render: warning=%q failed=%v", wantWarning, wantFailed)
+		}
+		wantSources := append([]promptSource(nil), s.promptSourceLog...)
+		if !strings.Contains(wantPrompt, appendSentinel) {
+			t.Fatalf("reference render missing append sentinel:\n%s", wantPrompt)
+		}
+		s.cachedSystemPrompt, s.systemPromptFrozen, s.promptSourceLog, s.persistFallbackPrompt = "", false, nil, false
+
+		warning, failed := s.installLaunchSystemPrompt(s.env, "")
+		if warning != "" || failed {
+			t.Fatalf("install fresh: warning=%q failed=%v", warning, failed)
+		}
+		if s.cachedSystemPrompt != wantPrompt {
+			t.Fatal("fresh install rendered different bytes than renderSystemPrompt")
+		}
+		if !slices.Equal(s.promptSourceLog, wantSources) {
+			t.Fatalf("fresh sources = %+v, want %+v", s.promptSourceLog, wantSources)
+		}
+		if !s.systemPromptFrozen || s.persistFallbackPrompt {
+			t.Fatalf("fresh install state: frozen=%v persistFallback=%v", s.systemPromptFrozen, s.persistFallbackPrompt)
+		}
+	})
+}
+
+// Not parallel: forceSystemPromptRenderFailure replaces the package-wide
+// template renderer.
+func TestInstallLaunchSystemPromptRenderFailureFallback(t *testing.T) {
+	s := newSession(t)
+	s.cachedSystemPrompt, s.systemPromptFrozen, s.promptSourceLog, s.persistFallbackPrompt = "", false, nil, false
+	forceSystemPromptRenderFailure(t)
+
+	warning, failed := s.installLaunchSystemPrompt(s.env, "")
+	if !failed || warning == "" {
+		t.Fatalf("failed launch render: warning=%q failed=%v", warning, failed)
+	}
+	if s.cachedSystemPrompt == "" {
+		t.Fatal("a failed launch render with an empty cache installed no diagnostic prose")
+	}
+	if s.systemPromptFrozen || !s.persistFallbackPrompt {
+		t.Fatalf("failed launch state: frozen=%v persistFallback=%v", s.systemPromptFrozen, s.persistFallbackPrompt)
+	}
+	if len(s.promptSourceLog) != 0 {
+		t.Fatalf("failed launch render recorded sources %+v, want none", s.promptSourceLog)
 	}
 }

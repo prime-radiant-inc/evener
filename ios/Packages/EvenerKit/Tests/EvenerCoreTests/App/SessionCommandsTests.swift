@@ -455,6 +455,36 @@ struct SessionCommandsTests {
         #expect(scope.composer.pendingInputs.isEmpty)
     }
 
+    @Test(arguments: [true, false])
+    func aCommandReplyKeepsNewTypingAfterReopeningTheConversation(canSave: Bool) async throws {
+        let storage = FlakyPersistence { !canSave && $0 is ComposerDraft }
+        let harness = try AppHarness(saved: [.standard], persistence: storage)
+        await harness.app.start()
+        let hub = try #require(harness.app.hub)
+        defer { hub.shutDown() }
+        let ref = DemoHub.ref(of: .long)
+        let other = DemoHub.ref(of: .working)
+        let router = harness.app.router
+        router.open(ref)
+        let first = try #require(hub.conversation)
+        try await settled("the command is available") { first.supports(.effort) }
+        try first.composer.setText("/effort default", typing: true)
+        let reply = Task.immediate { @MainActor in try await first.submitComposer() }
+        try #require(first.runningComposerCommand)
+        router.open(other)
+        router.open(ref)
+        let editor = try #require(hub.conversation?.composer)
+        try editor.setText("newer draft", typing: true)
+        editor.flushDraft()
+        try #require(editor.draftSaveFailed == !canSave)
+        _ = try await reply.value
+        #expect(editor.draftSaveFailed == !canSave)
+        router.open(other)
+        #expect(hub.scopeIfOpen(ref) == nil)
+        router.open(ref)
+        #expect(hub.conversation?.composer.draft.text == "newer draft")
+    }
+
     @Test func historyForkStopsBeforeTheChosenMessageAndOffersItsOriginalText() async throws {
         let (harness, hub) = try await AppHarness.exploring()
         harness.app.router.open(DemoHub.ref(of: .long))
@@ -462,7 +492,8 @@ struct SessionCommandsTests {
         try await settled("the transcript loads") { scope.transcript.loaded }
         let row = try #require(scope.transcript.rows.last { if case .user = $0.content { true } else { false } })
         guard case .user(let message) = row.content else { return }
-        let fork = try await scope.fork(sourceItemKey: try #require(row.transcriptKey))
+        let sourceItemKey = try #require(row.transcriptKey)
+        let fork = try await scope.fork(sourceItemKey: sourceItemKey)
         #expect(fork.originalInput == message.text)
         #expect(fork.thread.evener.ref != scope.ref)
         let child = hub.open(fork.thread.evener.ref)

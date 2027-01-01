@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,9 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
-	"primeradiant.com/evener/agent/internal/foldcache"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -38,7 +35,7 @@ var activityUsageCache = apptranscript.NewTurnCache()
 // historicalJobFoldCache/historicalDelegateFoldCache below, which always
 // resumes from a byte offset (0 on first touch).
 var scanJobJournal = jobstore.ScanEventsFrom
-var scanDelegateJournal = delegatestore.ScanEventsFrom
+var scanDelegateJournal delegatestore.Scan = delegatestore.ScanEventsFrom
 
 // historicalJobFoldCacheEntries and historicalDelegateFoldCacheEntries bound
 // the two fold caches below by NUMBER OF DISTINCT JOURNALS retained, not by
@@ -76,58 +73,14 @@ const (
 // historicalJobFoldCache retains each session's folded job list by journal
 // path, so an activity-tree fetch folds only the events appended since the
 // last visit.
-var historicalJobFoldCache = jobview.NewCache(historicalJobFoldCacheEntries)
+var historicalJobFoldCache = jobstore.NewCache(historicalJobFoldCacheEntries)
 
-// historicalDelegateFold is delegatestore's fold-cache payload. Like
-// jobview's durable fold, this retains the FOLDED delegatestore.State directly
-// (not raw events), extended incrementally via delegatestore.Apply for each
-// new event, so a request folds only the events appended since the cached
-// state instead of re-folding a growing root's full event history from
+// historicalDelegateFoldCache retains each delegate root's folded state by
+// journal path, shared across every visited session under that root and
+// across traversals, so a request folds only the events appended since the
+// cached state instead of re-folding a growing root's full event history from
 // scratch.
-// eventCount tracks how many events have been applied so far, so a delta can
-// still be checked for sequence continuity (event.Seq must equal
-// eventCount+1 as each is applied) the same way delegatestore.Fold checks a
-// from-scratch scan, even though Fold itself cannot be called on a
-// non-1-based delta (see delegatestore.ScanEventsFrom's doc comment).
-type historicalDelegateFold struct {
-	state      delegatestore.State
-	eventCount int
-	tornTail   bool
-}
-
-var historicalDelegateFoldCache = foldcache.New[historicalDelegateFold](historicalDelegateFoldCacheEntries)
-
-// extendHistoricalDelegateFold is historicalDelegateFoldCache's
-// foldcache.Extend. maps.Clone(prior.state) before Apply is load-bearing,
-// not defensive boilerplate: Apply mutates the map it is given in place
-// (agent/internal/delegatestore/fold.go), and foldcache.Cache may still be
-// holding prior.state as another caller's already-returned Result.Value —
-// mutating it in place would race that caller. Apply clones each *Aggregate
-// an event touches before writing to it and leaves the rest shared, so a
-// SHALLOW maps.Clone here (copying the map's pointers, not each Aggregate)
-// is sufficient: the clone becomes Apply's write target, the original
-// prior.state and its aggregates are never touched.
-func extendHistoricalDelegateFold(ctx context.Context, path string, fromOffset int64, prior historicalDelegateFold) (historicalDelegateFold, int64, bool, error) {
-	delta, toOffset, readDiagnostics, err := scanDelegateJournal(ctx, path, fromOffset, delegatestore.ScanLimits{})
-	if err != nil {
-		return historicalDelegateFold{}, 0, false, err
-	}
-	state := maps.Clone(prior.state)
-	if state == nil {
-		state = make(delegatestore.State)
-	}
-	count := prior.eventCount
-	for _, event := range delta {
-		count++
-		if event.Seq != uint64(count) {
-			return historicalDelegateFold{}, 0, false, fmt.Errorf("delegatestore: delegate event sequence %d, want %d", event.Seq, count)
-		}
-		if err := delegatestore.Apply(state, event); err != nil {
-			return historicalDelegateFold{}, 0, false, fmt.Errorf("delegate event %d: %w", event.Seq, err)
-		}
-	}
-	return historicalDelegateFold{state: state, eventCount: count, tornTail: readDiagnostics.TornTail}, toOffset, false, nil
-}
+var historicalDelegateFoldCache = delegatestore.NewFoldCache(historicalDelegateFoldCacheEntries)
 
 // rootDelegateIndex is one root's delegates.jsonl folded via the shared
 // cache, then indexed by creator session so every visited session in the
@@ -216,7 +169,7 @@ type activityJournalState struct {
 
 func scanRootDelegateState(ctx context.Context, stateDir, rootSessionID string) (delegatestore.State, activityJournalState, []string, error) {
 	path := schema.SessionDelegateJournalPath(stateDir, rootSessionID)
-	result, err := historicalDelegateFoldCache.Get(ctx, path, extendHistoricalDelegateFold)
+	result, err := historicalDelegateFoldCache.Load(ctx, path, scanDelegateJournal)
 	if err != nil {
 		if errors.Is(err, delegatestore.ErrLineTooLong) {
 			// This journal is shared by every session under rootSessionID,
@@ -243,10 +196,10 @@ func scanRootDelegateState(ctx context.Context, stateDir, rootSessionID string) 
 		return nil, activityJournalState{}, nil, err
 	}
 	var diagnostics []string
-	if result.Value.tornTail {
+	if result.TornTail {
 		diagnostics = append(diagnostics, "delegate_journal_torn_tail: ignored unterminated trailing batch")
 	}
-	return result.Value.state, activityJournalState{epoch: result.Epoch, absent: result.Absent}, diagnostics, nil
+	return result.State, activityJournalState{epoch: result.Epoch, absent: result.Absent}, diagnostics, nil
 }
 
 // rootDelegates returns rootSessionID's delegate index, folding

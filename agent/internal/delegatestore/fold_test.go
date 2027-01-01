@@ -1,6 +1,7 @@
 package delegatestore
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -15,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/task"
+	"primeradiant.com/evener/llm"
 )
 
 func TestApplyAndFoldCloneCreatedDescriptor(t *testing.T) {
@@ -783,6 +785,183 @@ func TestDescriptorNameRoundTripAndLegacyTolerance(t *testing.T) {
 	}
 }
 
+// Descriptor result schemas are accepted only when valid draft 2020-12
+// documents within untrusted bounds, and serialize to their marshaled bytes.
+func TestDescriptorAcceptResultSchema(t *testing.T) {
+	t.Parallel()
+	valid := map[string]any{
+		"type": "object",
+		"$defs": map[string]any{
+			"row": map[string]any{"type": "string"},
+		},
+		"properties": map[string]any{
+			"rows": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/$defs/row"}},
+		},
+	}
+	validBytes, err := json.Marshal(valid)
+	if err != nil {
+		t.Fatalf("marshal valid schema: %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		schema map[string]any
+		want   json.RawMessage
+	}{
+		{name: "nil schema returns no bytes"},
+		{name: "empty schema returns no bytes", schema: map[string]any{}},
+		{name: "valid schema returns marshaled bytes", schema: valid, want: validBytes},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := AcceptResultSchema(tc.schema)
+			if err != nil {
+				t.Fatalf("AcceptResultSchema: %v", err)
+			}
+			if tc.want == nil {
+				if got != nil {
+					t.Fatalf("AcceptResultSchema = %s, want nil", got)
+				}
+				return
+			}
+			if !bytes.Equal(got, tc.want) {
+				t.Fatalf("AcceptResultSchema = %s, want %s", got, tc.want)
+			}
+		})
+	}
+	secret := filepath.Join(t.TempDir(), "secret.json")
+	oversized := strings.Repeat("x", llm.MaxUntrustedSchemaBytes)
+	deep := map[string]any{"type": "string"}
+	for range llm.MaxUntrustedSchemaDepth + 2 {
+		deep = map[string]any{"not": deep}
+	}
+	for _, tc := range []struct {
+		name   string
+		schema map[string]any
+		want   error
+		forbid error
+	}{
+		{
+			name: "invalid document rejected before closed compiler",
+			schema: map[string]any{
+				"type":       "object",
+				"$ref":       "file://" + secret,
+				"properties": map[string]any{"rows": "array"},
+			},
+			forbid: llm.ErrExternalSchemaRef,
+		},
+		{
+			name: "oversized document rejected before byte cap",
+			schema: map[string]any{
+				"type":        "object",
+				"description": oversized,
+				"properties":  map[string]any{"rows": "array"},
+			},
+			forbid: llm.ErrSchemaTooLarge,
+		},
+		{
+			name:   "schema exceeds untrusted byte cap",
+			schema: map[string]any{"type": "object", "description": oversized},
+			want:   llm.ErrSchemaTooLarge,
+		},
+		{
+			name:   "schema exceeds untrusted depth cap",
+			schema: deep,
+			want:   llm.ErrSchemaTooDeep,
+		},
+		{
+			name: "schema contains external file ref",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"secret": map[string]any{"$ref": "file://" + secret},
+				},
+			},
+			want: llm.ErrExternalSchemaRef,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := AcceptResultSchema(tc.schema)
+			if err == nil {
+				t.Fatal("AcceptResultSchema succeeded, want error")
+			}
+			if tc.want != nil && !errors.Is(err, tc.want) {
+				t.Fatalf("AcceptResultSchema error = %v, want errors.Is(%v)", err, tc.want)
+			}
+			if tc.forbid != nil && errors.Is(err, tc.forbid) {
+				t.Fatalf("AcceptResultSchema error = %v, must not match %v", err, tc.forbid)
+			}
+			if got != nil {
+				t.Fatalf("AcceptResultSchema = %s after rejection, want nil", got)
+			}
+		})
+	}
+}
+
+func TestDescriptorRestoresResultSchema(t *testing.T) {
+	t.Parallel()
+	accepted, err := AcceptResultSchema(map[string]any{
+		"type":     "object",
+		"required": []any{"answer"},
+	})
+	if err != nil {
+		t.Fatalf("AcceptResultSchema: %v", err)
+	}
+	tests := []struct {
+		name    string
+		raw     json.RawMessage
+		want    map[string]any
+		invalid bool
+	}{
+		{name: "absent", raw: nil, want: nil},
+		{name: "empty object", raw: json.RawMessage(`{}`), want: map[string]any{}},
+		{name: "object", raw: accepted, want: map[string]any{
+			"type":     "object",
+			"required": []any{"answer"},
+		}},
+		{name: "null", raw: json.RawMessage(`null`), want: nil},
+		{name: "non-object JSON", raw: json.RawMessage(`[]`), invalid: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			descriptor := Descriptor{ResultSchema: tc.raw}
+			got, err := descriptor.RestoreResultSchema()
+			if tc.invalid {
+				if err == nil {
+					t.Fatal("RestoreResultSchema accepted an invalid committed result schema")
+				}
+				if got != nil {
+					t.Fatalf("RestoreResultSchema returned %#v alongside %v", got, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("RestoreResultSchema: %v", err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("RestoreResultSchema = %#v, want %#v", got, tc.want)
+			}
+		})
+	}
+	t.Run("each restored schema is independent", func(t *testing.T) {
+		t.Parallel()
+		descriptor := Descriptor{ResultSchema: json.RawMessage(`{"type":"object"}`)}
+		first, err := descriptor.RestoreResultSchema()
+		if err != nil {
+			t.Fatalf("RestoreResultSchema: %v", err)
+		}
+		first["type"] = "changed"
+		second, err := descriptor.RestoreResultSchema()
+		if err != nil {
+			t.Fatalf("RestoreResultSchema second call: %v", err)
+		}
+		if second["type"] != "object" {
+			t.Fatalf("second RestoreResultSchema = %#v, want the committed schema", second)
+		}
+	})
+}
+
 func TestStateTranscriptAuthor(t *testing.T) {
 	t.Parallel()
 	unknown := schema.TranscriptAuthor{Kind: schema.TranscriptAuthorUnknown}
@@ -1009,7 +1188,7 @@ func stateJSON(t *testing.T, state State) string {
 }
 
 // TestApplyLeavesUntouchedAggregatesShared pins the contract
-// extendHistoricalDelegateFold (agent/jobs_activity_past.go) relies on: Apply
+// FoldCache.Load (fold_cache.go) relies on: Apply
 // may be handed a shallow maps.Clone of a state another reader still holds,
 // so it must never mutate an aggregate in place. Every aggregate an event
 // changes is replaced by a fresh clone, and every aggregate the event leaves

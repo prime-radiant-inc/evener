@@ -440,27 +440,27 @@ func SessionOwnsDelegate(ctx context.Context, stateDir, parentSessionID, childSe
 		return false, err
 	}
 	path := schema.SessionDelegateJournalPath(stateDir, rootID)
-	result, err := historicalDelegateFoldCache.Get(ctx, path, extendHistoricalDelegateFold)
+	result, err := historicalDelegateFoldCache.Load(ctx, path, scanDelegateJournal)
 	if err != nil {
 		return false, err
 	}
 	parentDelegateID := ""
 	parentFound := parentSessionID == rootID
 	if !parentFound {
-		for delegateID, aggregate := range result.Value.state {
+		for delegateID, aggregate := range result.State {
 			if aggregate != nil && aggregate.Descriptor.OwnerSessionID == rootID && aggregate.Descriptor.ChildSessionID == parentSessionID {
 				parentDelegateID, parentFound = delegateID, true
 				break
 			}
 		}
 	}
-	for _, aggregate := range result.Value.state {
+	for _, aggregate := range result.State {
 		if parentFound && aggregate != nil && aggregate.Descriptor.OwnerSessionID == rootID &&
 			aggregate.Descriptor.ChildSessionID == childSessionID && aggregate.Descriptor.ParentDelegateID == parentDelegateID {
 			return true, nil
 		}
 	}
-	if result.Value.tornTail {
+	if result.TornTail {
 		return false, fmt.Errorf("delegate ownership journal has an incomplete trailing batch: %s", path)
 	}
 	return false, nil
@@ -485,7 +485,7 @@ func SessionOwnedDelegateIDs(ctx context.Context, stateDir, sessionID string) ([
 		return nil, err
 	}
 	path := schema.SessionDelegateJournalPath(stateDir, rootID)
-	result, err := historicalDelegateFoldCache.Get(ctx, path, extendHistoricalDelegateFold)
+	result, err := historicalDelegateFoldCache.Load(ctx, path, scanDelegateJournal)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -496,8 +496,8 @@ func SessionOwnedDelegateIDs(ctx context.Context, stateDir, sessionID string) ([
 	// A killed daemon may leave an incomplete trailing batch; it is not replayed.
 	// Only rows the root owns count, so a row outside that ownership, and any
 	// row whose parentage runs through one, is in no session's subtree here.
-	rootOwned := make(delegatestore.State, len(result.Value.state))
-	for delegateID, aggregate := range result.Value.state {
+	rootOwned := make(delegatestore.State, len(result.State))
+	for delegateID, aggregate := range result.State {
 		if aggregate != nil && aggregate.Descriptor.OwnerSessionID == rootID {
 			rootOwned[delegateID] = aggregate
 		}
