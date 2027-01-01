@@ -39,3 +39,42 @@ func TestTurn_UsageAlwaysShipsOnWire(t *testing.T) {
 		t.Fatalf("expected usage key present even on a non-assistant turn, got %s", data)
 	}
 }
+
+func TestHookInfoAnnouncement(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		info HookInfo
+		want string
+	}{
+		{
+			name: "all labels",
+			info: HookInfo{
+				Event:      "pre",
+				PluginName: "myplugin",
+				Matcher:    "exec_command",
+				HookType:   "pre",
+				ExitCode:   0,
+			},
+			want: "pre hook myplugin exec_command pre exit 0",
+		},
+		{
+			name: "default event label",
+			info: HookInfo{ExitCode: 1},
+			want: "hook hook exit 1",
+		},
+		{
+			name: "trim and omit empty labels",
+			info: HookInfo{Event: "  post  ", PluginName: "  ", ExitCode: 2},
+			want: "post hook exit 2",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.info.Announcement(); got != tc.want {
+				t.Fatalf("Announcement() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

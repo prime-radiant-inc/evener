@@ -1320,7 +1320,7 @@ clients. Older running daemons keep their work and require an explicit restart
 for current live reads. There is no tail-parser compatibility path.
 
 Test [explicit zero on the wire](../../appwire/job_output_page_test.go),
-[store boundaries](../../agent/internal/jobstore/output_page_test.go),
+[store boundaries](../../agent/internal/jobstore/output_faults_test.go),
 [saved reads](../../agent/jobs_panel_page_test.go), and
 [hub routing](../../cmd/evener-hub/app_jobs_page_test.go).
 Use literal producer bytes, including a split character. For
