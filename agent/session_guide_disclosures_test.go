@@ -848,11 +848,11 @@ func TestGuideDisclosures_PromotedShellTriggersBothOnce(t *testing.T) {
 		testwait.Until(t, label, func() bool {
 			sess.jobManager.mu.Lock()
 			defer sess.jobManager.mu.Unlock()
-			for id, run := range sess.jobManager.running {
-				if seen[id] || run == nil || run.rec == nil || run.rec.Background {
+			for id, run := range sess.jobManager.runs.All() {
+				if seen[id] || run == nil || run.Rec == nil || run.Rec.Background {
 					continue
 				}
-				if run.output.Len() > shellDefaultTailBytes {
+				if run.Output.Len() > shellDefaultTailBytes {
 					jobID = id
 					return true
 				}

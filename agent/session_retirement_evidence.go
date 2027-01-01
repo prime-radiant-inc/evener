@@ -176,7 +176,7 @@ func (jm *jobManager) retirementObservation(nonBlocking bool) retirement.JobObse
 	defer jm.mu.Unlock()
 	return retirement.JobObservation{
 		Dir:          jm.dir,
-		Running:      len(jm.running) != 0,
+		Running:      jm.runs.Len() != 0,
 		WatchPending: jm.watchRetirementPendingLocked(),
 	}
 }

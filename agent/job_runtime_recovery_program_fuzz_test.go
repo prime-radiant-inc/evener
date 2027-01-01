@@ -382,12 +382,12 @@ func jrrpAssertForegroundPromotion(t *testing.T, p jrrpProgram) {
 	}
 	jm.abandonRunningJobs()
 	select {
-	case <-delayed.done:
+	case <-delayed.Done():
 	default:
 		t.Fatal("abandoned delayed shell left its done channel open")
 	}
-	if _, ok := jm.jobDone(delayed.rec.JobID); ok {
-		t.Fatalf("abandoned delayed shell %q is still running", delayed.rec.JobID)
+	if _, ok := jm.jobDone(delayed.Rec.JobID); ok {
+		t.Fatalf("abandoned delayed shell %q is still running", delayed.Rec.JobID)
 	}
 }
 
@@ -494,7 +494,7 @@ func jrrpAssertFinalizationRetries(t *testing.T, p jrrpProgram) {
 	if err != nil {
 		t.Fatalf("load retried records: %v", err)
 	}
-	for _, jobID := range []string{first.JobID, second.JobID, kept.rec.JobID} {
+	for _, jobID := range []string{first.JobID, second.JobID, kept.Rec.JobID} {
 		rec := recs[jobID]
 		if rec == nil || rec.Status != jobstore.StatusCompleted || rec.Reason != "exit_zero" {
 			t.Fatalf("retried record %q = %+v", jobID, rec)
@@ -683,10 +683,10 @@ func jrrpAssertSessionOutputAndStop(t *testing.T, p jrrpProgram) {
 		t.Fatalf("create session job: %v", err)
 	}
 	run, _, _ := jm.recordForRead(rec.JobID)
-	if run == nil || run.output == nil {
+	if run == nil || run.Output == nil {
 		t.Fatalf("session job %q has no runtime output store", rec.JobID)
 	}
-	if n, err := jm.appendJobOutput(rec.JobID, run.output, []byte(p.liveOutput)); err != nil || n != len(p.liveOutput) {
+	if n, err := jm.appendJobOutput(rec.JobID, run.Output, []byte(p.liveOutput)); err != nil || n != len(p.liveOutput) {
 		t.Fatalf("append session job output = %d, %v", n, err)
 	}
 
@@ -713,7 +713,7 @@ func jrrpAssertSessionOutputAndStop(t *testing.T, p jrrpProgram) {
 	// Stop drives the public Session wrapper, its bounded done wait, and the
 	// shell terminal precedence rule. The signal completes only the scripted run.
 	var finalizeOnce sync.Once
-	run.signal = func() {
+	run.Signal = func() {
 		finalizeOnce.Do(func() {
 			go func() {
 				terminalStatus, terminalReason, exitCode := jm.shellTerminal(run, p.exitCode, false, nil)
@@ -774,7 +774,7 @@ func jrrpAssertPrunedOutputLifecycle(t *testing.T, p jrrpProgram) {
 	if len(payload) <= 64 {
 		t.Fatalf("pruned-output payload is too small: %d", len(payload))
 	}
-	if n, err := jm.appendJobOutput(rec.JobID, run.output, []byte(payload)); err != nil || n != len(payload) {
+	if n, err := jm.appendJobOutput(rec.JobID, run.Output, []byte(payload)); err != nil || n != len(payload) {
 		t.Fatalf("append pruned-output payload = %d, %v", n, err)
 	}
 	code := 0
@@ -840,7 +840,7 @@ func jrrpAssertRestartReconciliation(t *testing.T, p jrrpProgram) {
 	if run == nil {
 		t.Fatalf("restart job %q is not running", rec.JobID)
 	}
-	if _, err := original.appendJobOutput(rec.JobID, run.output, []byte(p.liveOutput)); err != nil {
+	if _, err := original.appendJobOutput(rec.JobID, run.Output, []byte(p.liveOutput)); err != nil {
 		t.Fatalf("append restart output: %v", err)
 	}
 	// Simulate a process restart: runtime state disappears without a terminal

@@ -149,7 +149,7 @@ func TestConfigureWatchOnARunningJobWithAClosedStoreInstallsNothing(t *testing.T
 	}
 	t.Cleanup(func() {
 		jm.mu.Lock()
-		delete(jm.running, rec.JobID)
+		jm.runs.Remove(rec.JobID)
 		jm.mu.Unlock()
 	})
 	if err := jm.closeStoreOnly(); err != nil {

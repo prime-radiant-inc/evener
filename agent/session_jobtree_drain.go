@@ -78,7 +78,7 @@ const drainIdleBackoffDeepEvery = 20
 
 // outstandingDrainJobCount reports how many managed jobs still owe this session
 // a completion notification turn. A managed job counts while it is either still
-// in the running map (not yet finalized) or recorded terminal with an owner
+// in the run registry (not yet finalized) or recorded terminal with an owner
 // notification that is pending but not yet delivered. A finalizing job has
 // handed its completion to the owner once its record reads NotifyDelivered or
 // NotifyConsumed, or, for a stable delegate owner, once its exact completion
@@ -91,15 +91,15 @@ const drainIdleBackoffDeepEvery = 20
 // (jobs.go armFinalizedJob): the running-map membership covers the window from
 // EventJobFinished until the durable EventJobNotificationPending is written; the
 // NotifyPending record covers the later window after the job is deleted from the
-// running map but before its in-memory notification is enqueued. A suppressed
+// run registry but before its in-memory notification is enqueued. A suppressed
 // (watch-origin) notification never reaches NotifyPending, so it correctly stops
-// counting once the job leaves the running map — the drain must not wait on a
+// counting once the job leaves the run registry — the drain must not wait on a
 // notification that will never arrive.
 //
 // The durable snapshot and the running-map read are taken under the SAME jm.mu
-// hold. armFinalizedJob deletes from the running map under jm.mu and appends
+// hold. armFinalizedJob deletes from the run registry under jm.mu and appends
 // EventJobNotificationPending before that delete, so while this holds jm.mu a
-// finalizing managed job is either still in the running map (delete blocked) or its
+// finalizing managed job is either still in the run registry (delete blocked) or its
 // NotifyPending record is already durable (delete done, its earlier append
 // visible to Load). Loading the store outside the lock would reopen the
 // stale-snapshot window. Store never acquires jm.mu, so jm.mu -> store.mu is a
@@ -116,7 +116,7 @@ func (jm *jobManager) outstandingDrainJobCount() (int, error) {
 }
 
 // outstandingDrainJobIDs lists the job ids outstandingDrainJobCount counts: this
-// session's own managed jobs still in the running map, plus its own managed jobs
+// session's own managed jobs still in the run registry, plus its own managed jobs
 // recorded terminal with a NotifyPending owner notification. The stall watchdog
 // uses the ids to name the stuck managed job(s) in its warning; the count is just
 // len() of this list, so the two can never disagree.
@@ -136,19 +136,18 @@ func (jm *jobManager) outstandingDrainJobIDsByBackground() (all, background []st
 		parentDelegateID = jm.parentDelegateID
 	}
 	drain, err := job.LoadDrain(jm.store, jm.sessionID, parentDelegateID, func(id string) bool {
-		_, running := jm.running[id]
-		return running
+		return jm.runs.Get(id) != nil
 	})
 	if err != nil {
 		jm.mu.Unlock()
 		return nil, nil, err
 	}
-	for id, run := range jm.running {
+	for id, run := range jm.runs.All() {
 		var terminalGen *string
-		if run.terminal != nil {
-			terminalGen = &run.terminal.generation
+		if run.Terminal != nil {
+			terminalGen = &run.Terminal.Generation
 		}
-		drain.AddRunning(id, run.rec, run.stopStatus, terminalGen)
+		drain.AddRunning(id, run.Rec, run.StopStatus, terminalGen)
 	}
 	ids, background, finalizing := drain.Outstanding()
 	jm.mu.Unlock()
@@ -168,8 +167,8 @@ func (jm *jobManager) outstandingDrainJobIDsByBackground() (all, background []st
 func (jm *jobManager) hasRunningDrainJob() bool {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	for _, run := range jm.running {
-		if job.OwnedShell(run.rec, jm.sessionID) {
+	for _, run := range jm.runs.All() {
+		if job.OwnedShell(run.Rec, jm.sessionID) {
 			return true
 		}
 	}
@@ -177,7 +176,7 @@ func (jm *jobManager) hasRunningDrainJob() bool {
 }
 
 // runningOwnedShellJobs reports how many of this session's own managed shell
-// jobs are still in the running map, and when the oldest of them started. It is
+// jobs are still in the run registry, and when the oldest of them started. It is
 // the same set hasRunningDrainJob tests, counted instead of tested, so a row
 // that says a delegate waits names exactly the jobs holding it open.
 //
@@ -190,12 +189,12 @@ func (jm *jobManager) runningOwnedShellJobs() (int, time.Time) {
 	defer jm.mu.Unlock()
 	count := 0
 	var oldest time.Time
-	for _, run := range jm.running {
-		if !job.OwnedShell(run.rec, jm.sessionID) {
+	for _, run := range jm.runs.All() {
+		if !job.OwnedShell(run.Rec, jm.sessionID) {
 			continue
 		}
 		count++
-		started := run.rec.StartedAt
+		started := run.Rec.StartedAt
 		if started.IsZero() {
 			continue
 		}
@@ -207,17 +206,17 @@ func (jm *jobManager) runningOwnedShellJobs() (int, time.Time) {
 }
 
 // ManagedJobsFinalizedForTest reports whether none of this session's own
-// managed jobs is still inside finalization: the running map is clear of them,
+// managed jobs is still inside finalization: the run registry is clear of them,
 // which — because armFinalizedJob (jobs.go) appends the durable
 // EventJobNotificationPending BEFORE it deletes the running entry — means every
 // completion this drain owes the model is already recorded as a pending owner
 // notification.
 //
 // Test-only seam. cmd/evener's drain tests hold the drain until the shell they
-// launched has left the running map, so their scripted provider steps start
+// launched has left the run registry, so their scripted provider steps start
 // from the state a real run reaches after the completion wake: the owner
 // notification durable and on its way to the queue. A drain that starts
-// earlier does not announce a finished shell — a job still in the running map
+// earlier does not announce a finished shell — a job still in the run registry
 // with its terminal record written is excluded from the background set
 // (outstandingDrainJobIDsByBackground), and after the delete the NotifyPending
 // record is deliverable work both the sole-reason test and
@@ -276,7 +275,7 @@ func (s *Session) treeHasOutstandingWork() (bool, error) {
 //
 // treeHasOutstandingWork runs BEFORE reading automatic delegate attention:
 // armFinalizedJob persists stable shell attention before deleting the job from
-// jm.running, so checking running/pending first and persisted attention second
+// jm.runs, so checking running/pending first and persisted attention second
 // closes the handoff window between them. Attention rows already presented in
 // the currently active turn's coverage are excluded because the model already
 // read them and finishAttentionTurn resolves them on turn exit.
@@ -550,17 +549,17 @@ func (jm *jobManager) describeUndisposedJobs(ids []string) string {
 	now := jm.clock.Now()
 	parts := make([]string, 0, len(ids))
 	for _, id := range ids {
-		run := jm.running[id]
-		if run == nil || run.rec == nil {
+		run := jm.runs.Get(id)
+		if run == nil || run.Rec == nil {
 			parts = append(parts, id)
 			continue
 		}
-		quiet := now.Sub(run.rec.StartedAt)
-		if run.rec.LastActivity != nil {
-			quiet = now.Sub(*run.rec.LastActivity)
+		quiet := now.Sub(run.Rec.StartedAt)
+		if run.Rec.LastActivity != nil {
+			quiet = now.Sub(*run.Rec.LastActivity)
 		}
 		parts = append(parts, fmt.Sprintf("%s (%q, ran %s, quiet %s)",
-			id, run.rec.Command, now.Sub(run.rec.StartedAt).Round(time.Second), quiet.Round(time.Second)))
+			id, run.Rec.Command, now.Sub(run.Rec.StartedAt).Round(time.Second), quiet.Round(time.Second)))
 	}
 	return strings.Join(parts, ", ")
 }
@@ -573,7 +572,7 @@ func (jm *jobManager) describeUndisposedJobs(ids []string) string {
 //
 // The six live/deliverable components — any of them anywhere in the subtree
 // means NOT stalled — are:
-//   - a managed job still in some jm.running (hasRunningDrainJob): live work such
+//   - a managed job still in some jm.runs (hasRunningDrainJob): live work such
 //     as a long build produces no drain progress for minutes yet is not wedged;
 //   - a running or finalizing stable delegate: live work that no longer has a
 //     delegate JobRecord after the stable-resource cutover;
@@ -1618,8 +1617,7 @@ func (jm *jobManager) enqueueStrandedShellNotifications() error {
 		if rec.TerminalGen == "" || !job.PendingShell(rec, jm.sessionID) {
 			return false
 		}
-		_, running := jm.running[rec.JobID]
-		return !running
+		return jm.runs.Get(rec.JobID) == nil
 	})
 	if err != nil {
 		jm.mu.Unlock()

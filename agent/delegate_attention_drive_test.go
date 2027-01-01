@@ -172,7 +172,7 @@ func TestColdDelegateRestoreLeavesTheChildToTheGenerationAWakeStarted(t *testing
 			jm := root.subagents.get(fixture.childID).sess.jobManager
 			run, err := jm.newDelayedShell(shelltool.Request{Command: "true"})
 			if err == nil {
-				if run.delegateShell == nil {
+				if run.DelegateShell == nil {
 					t.Error("cold shell started without a reservation")
 				}
 				jm.discardDelayedShell(run)
@@ -226,7 +226,7 @@ func TestDelegateRestoreLeavesAResidentChildsBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer jm.discardDelayedShell(run)
-	if run.delegateShell == nil || run.rec.ParentDelegateID != lease.delegateID {
+	if run.DelegateShell == nil || run.Rec.ParentDelegateID != lease.delegateID {
 		t.Fatal("resident shell started without a reservation for its parent")
 	}
 }

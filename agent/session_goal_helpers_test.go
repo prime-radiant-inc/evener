@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -113,7 +114,7 @@ func countGoalContinuations(evs []events.SessionEvent) int {
 }
 
 // seedRunningBackgroundJob registers one live owned background shell job in the
-// job manager. Detached processes deliberately stay out of jm.running, so any
+// job manager. Detached processes deliberately stay out of jm.runs, so any
 // background entry here carries both automatic silence reminders and a
 // guaranteed terminal notification.
 func seedRunningBackgroundJob(t *testing.T, sess *Session, jobID string) {
@@ -121,17 +122,14 @@ func seedRunningBackgroundJob(t *testing.T, sess *Session, jobID string) {
 	jm := sess.jobManager
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	jm.running[jobID] = &runningJob{
-		rec: &jobstore.JobRecord{
-			JobID:          jobID,
-			Type:           jobstore.JobShell,
-			Status:         jobstore.StatusRunning,
-			Background:     true,
-			OwnerSessionID: sess.ID(),
-			StartedAt:      jm.now(),
-		},
-		done: make(chan struct{}),
-	}
+	jm.runs.Put(job.NewRun(&jobstore.JobRecord{
+		JobID:          jobID,
+		Type:           jobstore.JobShell,
+		Status:         jobstore.StatusRunning,
+		Background:     true,
+		OwnerSessionID: sess.ID(),
+		StartedAt:      jm.now(),
+	}, nil, nil))
 }
 
 // seedProgressWatch installs an active progress-interval watch on a job, the

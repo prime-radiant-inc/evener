@@ -374,11 +374,11 @@ func TestDrainJobTreeReturnsOnContextCancel(t *testing.T) {
 			jm := sess.jobManager
 			rec := &jobstore.JobRecord{JobID: "stuck-" + tt.name, Type: tt.typ, Status: jobstore.StatusRunning, OwnerSessionID: sess.ID()}
 			jm.mu.Lock()
-			jm.running[rec.JobID] = &runningJob{rec: rec}
+			jm.runs.Put(&job.Run{Rec: rec})
 			jm.mu.Unlock()
 			defer func() {
 				jm.mu.Lock()
-				delete(jm.running, rec.JobID)
+				jm.runs.Remove(rec.JobID)
 				jm.mu.Unlock()
 			}()
 

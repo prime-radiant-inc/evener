@@ -251,7 +251,7 @@ func watchdel_sessionFlow(t *testing.T, data []byte) {
 		}
 		chunk := append([]byte(prefix), r.take(r.intn(16))...)
 		chunk = append(chunk, '\n')
-		if _, err := jm.appendJobOutput(rec.JobID, run.output, chunk); err != nil {
+		if _, err := jm.appendJobOutput(rec.JobID, run.Output, chunk); err != nil {
 			t.Fatalf("watchdel append output: %v", err)
 		}
 		watchdel_checkSessionState(t, jm, monotonic)
@@ -371,8 +371,8 @@ func watchdel_checkSessionState(t *testing.T, jm *jobManager, terminal map[strin
 	}
 	livePending := map[jobstore.WatchSendKey]jobstore.WatchSendState{}
 	jm.mu.Lock()
-	for id, run := range jm.running {
-		if run == nil || run.rec == nil {
+	for id, run := range jm.runs.All() {
+		if run == nil || run.Rec == nil {
 			jm.mu.Unlock()
 			t.Fatalf("watchdel: nil running job %q", id)
 		}
@@ -381,9 +381,9 @@ func watchdel_checkSessionState(t *testing.T, jm *jobManager, terminal map[strin
 			jm.mu.Unlock()
 			t.Fatalf("watchdel: running job %q missing from durable fold", id)
 		}
-		if folded.Type != run.rec.Type || folded.Status != run.rec.Status || folded.Reason != run.rec.Reason || folded.TerminalGen != run.rec.TerminalGen {
+		if folded.Type != run.Rec.Type || folded.Status != run.Rec.Status || folded.Reason != run.Rec.Reason || folded.TerminalGen != run.Rec.TerminalGen {
 			jm.mu.Unlock()
-			t.Fatalf("watchdel: durable/live job mismatch for %q: durable=%+v live=%+v", id, folded, run.rec)
+			t.Fatalf("watchdel: durable/live job mismatch for %q: durable=%+v live=%+v", id, folded, run.Rec)
 		}
 	}
 	collect := func(cfg *watchConfig) {

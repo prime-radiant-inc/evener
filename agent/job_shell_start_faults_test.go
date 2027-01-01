@@ -29,7 +29,7 @@ func TestJobCommitDelayedShellForwardFaultRecordsFailedStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := recs[run.rec.JobID]
+	got := recs[run.Rec.JobID]
 	if got == nil || got.Status != jobstore.StatusFailed || got.Reason != "forward_failed" {
 		t.Fatalf("journaled job = %+v, want failed/forward_failed", got)
 	}
@@ -66,27 +66,27 @@ func TestJobCommitDelayedShellDoubleStartFaultLeavesJobForDurableRetry(t *testin
 	if !errors.Is(err, errDelayedShellStartForwardTerminalFailed) || !errors.Is(err, forwardFault) || !errors.Is(err, appendFault) {
 		t.Fatalf("commitDelayedShell = %v, want the terminal failure wrapping both faults", err)
 	}
-	if _, live := jm.jobDone(run.rec.JobID); !live {
+	if _, live := jm.jobDone(run.Rec.JobID); !live {
 		t.Fatal("job left the running set although its failure was never recorded")
 	}
 	recs, err := loadStoredJobs(jm)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := recs[run.rec.JobID]
+	got := recs[run.Rec.JobID]
 	if got == nil || got.Status != jobstore.StatusRunning {
 		t.Fatalf("journaled job = %+v, want the start recorded and still running", got)
 	}
 
 	failingTerminal = false
-	if err := jm.finalize(run.rec.JobID, jobstore.StatusFailed, "forward_failed", nil); err != nil {
+	if err := jm.finalize(run.Rec.JobID, jobstore.StatusFailed, "forward_failed", nil); err != nil {
 		t.Fatalf("durable retry: %v", err)
 	}
 	recs, err = loadStoredJobs(jm)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got = recs[run.rec.JobID]
+	got = recs[run.Rec.JobID]
 	if got.Status != jobstore.StatusFailed || got.Reason != "forward_failed" {
 		t.Fatalf("job after retry = %+v, want failed/forward_failed", got)
 	}
@@ -129,7 +129,7 @@ func TestJobCommitDelayedShellStartSaveFaultReportsFailureAndStartsNothing(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if recs[run.rec.JobID] != nil {
-		t.Fatalf("journaled %+v for a start that was never saved", recs[run.rec.JobID])
+	if recs[run.Rec.JobID] != nil {
+		t.Fatalf("journaled %+v for a start that was never saved", recs[run.Rec.JobID])
 	}
 }

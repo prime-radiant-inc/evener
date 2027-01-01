@@ -251,7 +251,7 @@ func TestFinalizeKeptSyncUntilDurableRetriesAndStopsOnClosedStore(t *testing.T) 
 		}
 		clk.Advance(job.FinalizeBackoff(0))
 		waitForTestSignal(t, done, "the retried finish to be recorded")
-		if rec := loadShellRecord(t, jm, run.rec.JobID); rec.Status != jobstore.StatusFailed || rec.Reason != "retry" {
+		if rec := loadShellRecord(t, jm, run.Rec.JobID); rec.Status != jobstore.StatusFailed || rec.Reason != "retry" {
 			t.Fatalf("record = %+v, want failed/retry", rec)
 		}
 	})

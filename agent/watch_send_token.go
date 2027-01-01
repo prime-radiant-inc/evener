@@ -266,8 +266,8 @@ func jobProvenanceForWatch(jm *jobManager, jobID string) *provenance.Causal {
 		return nil
 	}
 	jm.mu.Lock()
-	if run := jm.running[jobID]; run != nil && run.rec != nil {
-		p := provenance.Clone(run.rec.Provenance)
+	if run := jm.runs.Get(jobID); run != nil {
+		p := provenance.Clone(run.Rec.Provenance)
 		jm.mu.Unlock()
 		return p
 	}

@@ -763,7 +763,7 @@ hold is the documented contract, not a stall), but during it `latestIntent` and 
 both stop moving, so the row used to be indistinguishable from a delegate
 still working on a model turn. The row carries `drainHeldByJobs` and
 `drainHeldBySubagents`: this delegate's finalization drain is holding its run
-open on managed shells still in its own child session's running map or on open
+open on managed shells still in its own child session's live run registry or on open
 descendant subagents below it, matched with the drain's own ownership
 predicates. `runningJobCount`, `oldestRunningJobStartedAt`, and
 `runningSubagentCount` come from the same join and only phrase that wait. The

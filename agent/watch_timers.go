@@ -8,6 +8,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
@@ -41,11 +42,11 @@ func (jm *jobManager) startProgressTimer(key watchKey, cfg *watchConfig, stop <-
 // job's OutputBytes. The store's mutex is independent of jm.mu and takes no
 // callback into the manager, so reading it under jm.mu cannot invert a lock
 // order. The caller must hold jm.mu.
-func runOutputBytesLocked(run *runningJob) int64 {
-	if run == nil || run.output == nil {
+func runOutputBytesLocked(run *job.Run) int64 {
+	if run == nil || run.Output == nil {
 		return 0
 	}
-	return run.output.Len()
+	return run.Output.Len()
 }
 
 func (jm *jobManager) fireProgressTick(key watchKey, cfg *watchConfig) bool {
@@ -62,7 +63,7 @@ func (jm *jobManager) fireProgressTick(key watchKey, cfg *watchConfig) bool {
 
 	root := events.SessionEvent{SessionID: jm.sessionID, Provenance: jobProvenanceForWatch(jm, cfg.target)}
 	jm.mu.Lock()
-	run := jm.running[cfg.target]
+	run := jm.runs.Get(cfg.target)
 	snap := watch.Tick{
 		Closing:             jm.closing,
 		StillRegistered:     jm.watches[key] == cfg,
@@ -73,7 +74,7 @@ func (jm *jobManager) fireProgressTick(key watchKey, cfg *watchConfig) bool {
 		Timer:               cfg.timer,
 		TargetOutputBytes:   runOutputBytesLocked(run),
 		Target:              cfg.target,
-		TargetTransitioning: run.isTransitioningLocked(),
+		TargetTransitioning: run.IsTransitioningLocked(),
 	}
 	dec := cfg.clock.DecideTick(snap)
 	if dec.Fire || dec.Coalesce {

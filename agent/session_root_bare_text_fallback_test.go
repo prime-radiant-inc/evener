@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provenance"
@@ -136,19 +137,16 @@ func TestRootBareTextFallback(t *testing.T) {
 			if tc.liveJob {
 				jobID := "job_live_owned"
 				s.jobManager.mu.Lock()
-				s.jobManager.running[jobID] = &runningJob{
-					rec: &jobstore.JobRecord{
-						JobID:          jobID,
-						Type:           jobstore.JobShell,
-						Status:         jobstore.StatusRunning,
-						OwnerSessionID: s.ID(),
-					},
-					done: make(chan struct{}),
-				}
+				s.jobManager.runs.Put(job.NewRun(&jobstore.JobRecord{
+					JobID:          jobID,
+					Type:           jobstore.JobShell,
+					Status:         jobstore.StatusRunning,
+					OwnerSessionID: s.ID(),
+				}, nil, nil))
 				s.jobManager.mu.Unlock()
 				t.Cleanup(func() {
 					s.jobManager.mu.Lock()
-					delete(s.jobManager.running, jobID)
+					s.jobManager.runs.Remove(jobID)
 					s.jobManager.mu.Unlock()
 				})
 			}

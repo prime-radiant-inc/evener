@@ -899,12 +899,12 @@ func drainJobNotificationTurns(sess *Session) {
 }
 
 // runningJobDones snapshots the done channel of every currently-running job.
-func runningJobDones(jm *jobManager) []chan struct{} {
+func runningJobDones(jm *jobManager) []<-chan struct{} {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	out := make([]chan struct{}, 0, len(jm.running))
-	for _, run := range jm.running {
-		out = append(out, run.done)
+	out := make([]<-chan struct{}, 0, jm.runs.Len())
+	for _, run := range jm.runs.All() {
+		out = append(out, run.Done())
 	}
 	return out
 }

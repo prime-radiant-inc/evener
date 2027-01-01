@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
 // Closing the runtime cancels every running job and signals it, and a watch
@@ -27,15 +28,10 @@ func TestCloseRuntimeStateCancelsRunningJobsAndReportsTeardownFault(t *testing.T
 			if tc.fault != nil {
 				jm.appendTeardown = func([]watchSendTerminalSnapshot, []watchConfigTerminalSnapshot) error { return tc.fault }
 			}
-			done := make(chan struct{})
-			close(done)
 			signals := 0
-			run := &runningJob{
-				rec:    &jobstore.JobRecord{JobID: "closing", Status: jobstore.StatusRunning},
-				done:   done,
-				signal: func() { signals++ },
-			}
-			jm.running[run.rec.JobID] = run
+			run := job.NewRun(&jobstore.JobRecord{JobID: "closing", Status: jobstore.StatusRunning}, nil, func() { signals++ })
+			run.CloseDone()
+			jm.runs.Put(run)
 
 			err := jm.closeRuntimeState(context.Background())
 			if tc.fault == nil && err != nil {
@@ -44,8 +40,8 @@ func TestCloseRuntimeStateCancelsRunningJobsAndReportsTeardownFault(t *testing.T
 			if tc.fault != nil && !errors.Is(err, tc.fault) {
 				t.Fatalf("closeRuntimeState = %v, want the teardown fault", err)
 			}
-			if run.stopStatus != jobstore.StatusCancelled || run.stopReason != "stopped_by_parent" || signals != 1 {
-				t.Fatalf("running job stop = %q/%q after %d signals, want cancelled/stopped_by_parent after 1", run.stopStatus, run.stopReason, signals)
+			if run.StopStatus != jobstore.StatusCancelled || run.StopReason != "stopped_by_parent" || signals != 1 {
+				t.Fatalf("running job stop = %q/%q after %d signals, want cancelled/stopped_by_parent after 1", run.StopStatus, run.StopReason, signals)
 			}
 		})
 	}
@@ -72,11 +68,11 @@ func TestAbandonRunningJobsReleasesWaitersAndReportsCleanupFault(t *testing.T) {
 			if tc.fault != nil {
 				jm.appendAbandonSnapshots = func([]watchSendTerminalSnapshot) ([]watchSendTerminalSnapshot, error) { return nil, tc.fault }
 			}
-			var waiters []chan struct{}
+			var waiters []<-chan struct{}
 			for _, id := range []string{"abandoned-a", "abandoned-b"} {
-				done := make(chan struct{})
-				waiters = append(waiters, done)
-				jm.running[id] = &runningJob{rec: &jobstore.JobRecord{JobID: id}, done: done}
+				run := job.NewRun(&jobstore.JobRecord{JobID: id}, nil, nil)
+				waiters = append(waiters, run.Done())
+				jm.runs.Put(run)
 			}
 
 			jm.abandonRunningJobs()

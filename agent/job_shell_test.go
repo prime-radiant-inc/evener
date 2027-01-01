@@ -42,8 +42,8 @@ func newFakeClockShellTestRig(t *testing.T) (*jobManager, execenv.StreamingExecu
 }
 
 // waitForShellDone blocks until jobID has finished. Finalization removes the
-// job from jm.running before it resolves the stable-delegate receipt, enqueues
-// the owner notification and closes done, so absence from the running map is
+// job from jm.runs before it resolves the stable-delegate receipt, enqueues
+// the owner notification and closes done, so absence from the run registry is
 // not a finish signal: a job that has already left it settles on its shell
 // receipt and on the end of its notice emission instead. The emission spans
 // the output's close, which can still write into the job's directory.
@@ -74,13 +74,13 @@ func waitForAllJobsSettled(t *testing.T, jm *jobManager) {
 		return
 	}
 	jm.mu.Lock()
-	dones := make([]<-chan struct{}, 0, len(jm.running)+len(jm.finishing))
-	for _, run := range jm.running {
-		if run != nil && run.done != nil {
-			dones = append(dones, run.done)
+	dones := make([]<-chan struct{}, 0, jm.runs.Len())
+	for _, run := range jm.runs.All() {
+		if run != nil && run.Done() != nil {
+			dones = append(dones, run.Done())
 		}
 	}
-	for _, done := range jm.finishing {
+	for done := range jm.runs.Finishing() {
 		if done != nil && !supervision.ChannelClosed(done) {
 			dones = append(dones, done)
 		}
@@ -92,9 +92,9 @@ func waitForAllJobsSettled(t *testing.T, jm *jobManager) {
 	}
 	testwait.Until(t, "all background jobs and notice emissions to settle", func() bool {
 		jm.mu.Lock()
-		busy := len(jm.running) > 0
+		busy := jm.runs.Len() > 0
 		if !busy {
-			for _, done := range jm.finishing {
+			for done := range jm.runs.Finishing() {
 				if !supervision.ChannelClosed(done) {
 					busy = true
 					break
@@ -600,12 +600,12 @@ func TestCommitDelayedShellAfterCloseAbandonmentFails(t *testing.T) {
 	}
 	jm.mu.Lock()
 	jm.closing = true
-	delete(jm.running, run.rec.JobID)
+	jm.runs.Remove(run.Rec.JobID)
 	jm.mu.Unlock()
 	defer func() {
-		_ = run.output.Close()
-		_ = jobstore.RemoveOutputArtifacts(run.rec.OutputPath)
-		run.closeDone()
+		_ = run.Output.Close()
+		_ = jobstore.RemoveOutputArtifacts(run.Rec.OutputPath)
+		run.CloseDone()
 	}()
 
 	if err := jm.commitDelayedShell(run); !errors.Is(err, errJobManagerClosing) {
@@ -620,7 +620,7 @@ func TestDiscardDelayedShellAfterAbandonDoesNotPanic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newDelayedShell: %v", err)
 	}
-	done := run.done
+	done := run.Done()
 
 	jm.abandonRunningJobs()
 

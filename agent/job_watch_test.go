@@ -269,7 +269,7 @@ func installCallerSendWatchWithCurrentFrame(t *testing.T, jm *jobManager, frame 
 
 // terminalShellWithOutput creates a shell job, writes output to it, finalizes it
 // completed, and returns the (now store-only) job_id. After finalize the job has
-// been removed from jm.running, so a watch attached afterward must resolve its
+// been removed from jm.runs, so a watch attached afterward must resolve its
 // terminal status from the store and scan retained output via readOutput.
 func terminalShellWithOutput(t *testing.T, jm *jobManager, output string) string {
 	t.Helper()
@@ -278,7 +278,7 @@ func terminalShellWithOutput(t *testing.T, jm *jobManager, output string) string
 		t.Fatalf("createShell: %v", err)
 	}
 	if output != "" {
-		if _, err := jm.appendJobOutput(rec.JobID, jm.running[rec.JobID].output, []byte(output)); err != nil {
+		if _, err := jm.appendJobOutput(rec.JobID, runningJobByID(t, jm, rec.JobID).Output, []byte(output)); err != nil {
 			t.Fatalf("append output: %v", err)
 		}
 	}
@@ -287,10 +287,10 @@ func terminalShellWithOutput(t *testing.T, jm *jobManager, output string) string
 		t.Fatalf("finalize: %v", err)
 	}
 	jm.mu.Lock()
-	_, stillRunning := jm.running[rec.JobID]
+	stillRunning := jm.runs.Get(rec.JobID) != nil
 	jm.mu.Unlock()
 	if stillRunning {
-		t.Fatalf("job %q still in jm.running after finalize; terminal catch-up tests assume store-only", rec.JobID)
+		t.Fatalf("job %q still in jm.runs after finalize; terminal catch-up tests assume store-only", rec.JobID)
 	}
 	return rec.JobID
 }

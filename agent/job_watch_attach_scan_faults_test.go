@@ -166,7 +166,7 @@ func TestAttachScanSendFireCountsAsAFireAndKeepsTheWatchLive(t *testing.T) {
 	}
 	t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
 	run, _, _ := jm.recordForRead(rec.JobID)
-	if _, err := jm.appendJobOutput(rec.JobID, run.output, []byte("ready\n")); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, run.Output, []byte("ready\n")); err != nil {
 		t.Fatal(err)
 	}
 

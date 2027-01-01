@@ -6,6 +6,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -90,7 +91,7 @@ func (s *Session) completeClientMutationInterruptedTurn(clientMutationID string)
 	return err
 }
 
-func (jm *jobManager) shellTerminal(run *runningJob, exitCode int, timedOut bool, waitErr error) (jobstore.Status, string, *int) {
+func (jm *jobManager) shellTerminal(run *job.Run, exitCode int, timedOut bool, waitErr error) (jobstore.Status, string, *int) {
 	return jm.shellTerminalWithSignal(run, exitCode, "", timedOut, waitErr)
 }
 

@@ -31,7 +31,7 @@ func TestReadTranscriptReadsShellJobRef(t *testing.T) {
 	}
 	t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
 	run := runningJobByID(t, jm, rec.JobID)
-	if _, err := jm.appendJobOutput(rec.JobID, run.output, []byte("hello\n")); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, run.Output, []byte("hello\n")); err != nil {
 		t.Fatalf("appendJobOutput: %v", err)
 	}
 
@@ -92,7 +92,7 @@ func TestReadTranscriptReadsUnpersistedShellJobRef(t *testing.T) {
 	}
 
 	run := runningJobByID(t, jm, rec.JobID)
-	if _, err := jm.appendJobOutput(rec.JobID, run.output, []byte("hello\n")); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, run.Output, []byte("hello\n")); err != nil {
 		t.Fatalf("appendJobOutput: %v", err)
 	}
 

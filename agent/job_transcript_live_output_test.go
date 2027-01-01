@@ -50,17 +50,13 @@ func newLiveJobTranscriptFixture(t *testing.T) liveJobTranscriptFixture {
 	if published == store.Len() {
 		t.Fatalf("fixture: append published at once (sidecar %d, live %d); the barrier did not hold", published, store.Len())
 	}
-	jm := &jobManager{running: map[string]*runningJob{
-		jobID: {
-			rec: &jobstore.JobRecord{
-				JobID:          jobID,
-				OwnerSessionID: owner,
-				Type:           jobstore.JobShell,
-				Status:         jobstore.StatusRunning,
-			},
-			output: store,
-		},
-	}}
+	jm := &jobManager{}
+	jm.runs.Put(job.NewRun(&jobstore.JobRecord{
+		JobID:          jobID,
+		OwnerSessionID: owner,
+		Type:           jobstore.JobShell,
+		Status:         jobstore.StatusRunning,
+	}, store, nil))
 	sess := &Session{id: owner, stateDir: stateDir, jobManager: jm}
 	return liveJobTranscriptFixture{
 		sess:  sess,
@@ -221,17 +217,12 @@ func startLiveJob(t *testing.T, stateDir string, owner *Session, line string) li
 		t.Fatalf("fixture: append published at once (sidecar %d, live %d)", published, store.Len())
 	}
 	owner.jobManager.mu.Lock()
-	owner.jobManager.running = map[string]*runningJob{
-		jobID: {
-			rec: &jobstore.JobRecord{
-				JobID:          jobID,
-				OwnerSessionID: owner.id,
-				Type:           jobstore.JobShell,
-				Status:         jobstore.StatusRunning,
-			},
-			output: store,
-		},
-	}
+	owner.jobManager.runs.Put(job.NewRun(&jobstore.JobRecord{
+		JobID:          jobID,
+		OwnerSessionID: owner.id,
+		Type:           jobstore.JobShell,
+		Status:         jobstore.StatusRunning,
+	}, store, nil))
 	owner.jobManager.mu.Unlock()
 	return liveJob{id: jobID, path: logPath, store: store}
 }

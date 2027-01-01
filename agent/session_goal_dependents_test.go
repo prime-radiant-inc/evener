@@ -98,12 +98,12 @@ func exhaustSilenceReminders(t *testing.T, sess *Session, jobID string) {
 	jm := sess.jobManager
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	run := jm.running[jobID]
+	run := jm.runs.Get(jobID)
 	if run == nil {
 		t.Fatalf("precondition: job %s is not running", jobID)
 	}
 	reminders := jm.reminderRunLocked(run)
-	at := run.rec.StartedAt
+	at := run.Rec.StartedAt
 	for range delivery.LongRunningJobMaxRemindersPerStretch {
 		at = at.Add(delivery.LongRunningJobSilenceInterval)
 		if !reminders.Fire(at).Fired {
@@ -192,7 +192,7 @@ func TestGoalHoldIdleDelegateDoesNotHold(t *testing.T) {
 }
 
 // TestGoalHoldRunningBackgroundJobHolds pins the job half of the predicate: a
-// live jm.running entry covered by a progress-interval watch keeps waking the
+// live jm.runs entry covered by a progress-interval watch keeps waking the
 // session with periodic ticks even if the job never exits, so holding the
 // goal on it is liveness-safe.
 func TestGoalHoldRunningBackgroundJobHolds(t *testing.T) {
@@ -248,12 +248,12 @@ func seedJobOutputBytes(t *testing.T, sess *Session, jobID string, n int) {
 		t.Fatalf("append %d bytes to %s: %v", n, jobID, err)
 	}
 	jm.mu.Lock()
-	run := jm.running[jobID]
+	run := jm.runs.Get(jobID)
 	if run == nil {
 		jm.mu.Unlock()
 		t.Fatalf("precondition: job %s is not running", jobID)
 	}
-	run.output = output
+	run.Output = output
 	jm.mu.Unlock()
 }
 
@@ -329,7 +329,8 @@ func TestGoalHoldStoppingTargetStillHolds(t *testing.T) {
 	seedProgressWatchState(t, sess, "job_stopping", true, 0)
 	jm := sess.jobManager
 	jm.mu.Lock()
-	jm.running["job_stopping"].stopStatus = jobstore.StatusCancelled
+	run := jm.runs.Get("job_stopping")
+	run.StopStatus = jobstore.StatusCancelled
 	jm.mu.Unlock()
 
 	if !sess.jobManager.hasSupervisedRunningJobs() {
@@ -791,7 +792,7 @@ func TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation(t *t
 		}
 
 		sess.jobManager.mu.Lock()
-		delete(sess.jobManager.running, "job_verify")
+		sess.jobManager.runs.Remove("job_verify")
 		sess.jobManager.mu.Unlock()
 
 		if _, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {

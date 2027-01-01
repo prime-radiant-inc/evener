@@ -242,11 +242,11 @@ func jtlpSeedTerminalShell(t *testing.T, s *Session, r *jtlpReader) *jobstore.Jo
 		t.Fatalf("create shell: %v", err)
 	}
 	run, _, _ := s.jobManager.recordForRead(rec.JobID)
-	if run == nil || run.output == nil {
+	if run == nil || run.Output == nil {
 		t.Fatalf("missing shell runtime for %q", rec.JobID)
 	}
 	output := []byte("first line\nneedle " + jtlpMessage(r) + "\nlast line\n")
-	if _, err := s.jobManager.appendJobOutput(rec.JobID, run.output, output); err != nil {
+	if _, err := s.jobManager.appendJobOutput(rec.JobID, run.Output, output); err != nil {
 		t.Fatalf("append shell output: %v", err)
 	}
 	if err := s.jobManager.finalize(rec.JobID, jobstore.StatusCompleted, "jtlp_done", nil); err != nil {

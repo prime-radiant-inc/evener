@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
@@ -117,7 +118,7 @@ func rwlpRunManagerProgram(t *testing.T, r *rwlpReader) {
 		t.Fatalf("create terminal shell: %v", err)
 	}
 	liveRun := rwlpRunningJob(t, jm, live.JobID)
-	if _, err := jm.appendJobOutput(live.JobID, liveRun.output, []byte("booting\nready before install\n")); err != nil {
+	if _, err := jm.appendJobOutput(live.JobID, liveRun.Output, []byte("booting\nready before install\n")); err != nil {
 		t.Fatalf("seed live output: %v", err)
 	}
 
@@ -191,7 +192,7 @@ func rwlpRunManagerProgram(t *testing.T, r *rwlpReader) {
 		},
 	})
 
-	if _, err := jm.appendJobOutput(live.JobID, liveRun.output, []byte("ready after install\n")); err != nil {
+	if _, err := jm.appendJobOutput(live.JobID, liveRun.Output, []byte("ready after install\n")); err != nil {
 		t.Fatalf("append watched output: %v", err)
 	}
 
@@ -248,7 +249,7 @@ func rwlpRunManagerProgram(t *testing.T, r *rwlpReader) {
 	}
 
 	terminalRun := rwlpRunningJob(t, jm, terminal.JobID)
-	if _, err := jm.appendJobOutput(terminal.JobID, terminalRun.output, []byte("terminal ready tail")); err != nil {
+	if _, err := jm.appendJobOutput(terminal.JobID, terminalRun.Output, []byte("terminal ready tail")); err != nil {
 		t.Fatalf("append terminal output: %v", err)
 	}
 	if err := jm.finalize(terminal.JobID, jobstore.StatusCompleted, "rwlp terminal", nil); err != nil {
@@ -361,7 +362,7 @@ func rwlpRunRestoreRetryProgram(t *testing.T, r *rwlpReader) {
 	if err != nil || !result.Watching {
 		t.Fatalf("configure restore caller watch = (%+v, %v)", result, err)
 	}
-	if _, err := jm.appendJobOutput(rec.JobID, run.output, []byte("rwlp ready before restore\n")); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, run.Output, []byte("rwlp ready before restore\n")); err != nil {
 		t.Fatalf("append restore source output: %v", err)
 	}
 	pending, err := jm.store.LoadWatchSends()
@@ -507,10 +508,10 @@ func rwlpAssertRestoreRetryLedger(t *testing.T, jm *jobManager, callerID, droppe
 	}
 }
 
-func rwlpRunningJob(t *testing.T, jm *jobManager, jobID string) *runningJob {
+func rwlpRunningJob(t *testing.T, jm *jobManager, jobID string) *job.Run {
 	t.Helper()
 	run, _, _ := jm.recordForRead(jobID)
-	if run == nil || run.output == nil {
+	if run == nil || run.Output == nil {
 		t.Fatalf("running job %q is unavailable", jobID)
 	}
 	return run

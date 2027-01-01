@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
 // TestCovFinalizeKeptSync covers finalizeKeptSync: the finalize path a within-bound
@@ -59,7 +60,7 @@ func TestCovFinalizeWithRun_AlreadyFinalized(t *testing.T) {
 		t.Fatalf("first finalize: %v", err)
 	}
 	// Second finalize — should not error (already finalized).
-	prepare := func(run *runningJob) (jobstore.Status, string, *int, error) {
+	prepare := func(run *job.Run) (jobstore.Status, string, *int, error) {
 		return jobstore.StatusCompleted, "done", &code, nil
 	}
 	// The job is already removed from running, so finalizeWithRun returns nil.
@@ -72,7 +73,7 @@ func TestCovFinalizeWithRun_AlreadyFinalized(t *testing.T) {
 func TestCovFinalizeWithRun_NilRun(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	prepare := func(run *runningJob) (jobstore.Status, string, *int, error) {
+	prepare := func(run *job.Run) (jobstore.Status, string, *int, error) {
 		t.Fatal("prepare should not be called for nil run")
 		return "", "", nil, nil
 	}
@@ -189,13 +190,13 @@ func TestCovForwardDisabled(t *testing.T) {
 	}
 
 	// Run with forwardDisabled=false.
-	run := &runningJob{forwardDisabled: false}
+	run := &job.Run{ForwardDisabled: false}
 	if jm.forwardDisabled(run) {
 		t.Fatal("forwardDisabled=false should return false")
 	}
 
 	// Run with forwardDisabled=true.
-	run.forwardDisabled = true
+	run.ForwardDisabled = true
 	if !jm.forwardDisabled(run) {
 		t.Fatal("forwardDisabled=true should return true")
 	}
@@ -236,16 +237,16 @@ func TestCovTreeReservationRelease(t *testing.T) {
 // TestCovRunningJobCloseDone covers the closeDone variants.
 func TestCovRunningJobCloseDone(t *testing.T) {
 	t.Parallel()
-	run := &runningJob{done: make(chan struct{})}
-	run.closeDone()
+	run := job.NewRun(nil, nil, nil)
+	run.CloseDone()
 	select {
-	case <-run.done:
+	case <-run.Done():
 	default:
 		t.Fatal("closeDone should close the done channel")
 	}
 
 	// Verify completion type is Unknown for closeDone.
-	if runningJobCompletion(run.completion.Load()) != runningJobCompletionUnknown {
+	if job.RunCompletion(run.Completion.Load()) != job.RunCompletionUnknown {
 		t.Fatal("closeDone should set completion to Unknown")
 	}
 }
@@ -253,9 +254,9 @@ func TestCovRunningJobCloseDone(t *testing.T) {
 // TestCovRunningJobCloseDoneDurable covers closeDoneDurable.
 func TestCovRunningJobCloseDoneDurable(t *testing.T) {
 	t.Parallel()
-	run := &runningJob{done: make(chan struct{})}
-	run.closeDoneDurable()
-	if runningJobCompletion(run.completion.Load()) != runningJobCompletionDurable {
+	run := job.NewRun(nil, nil, nil)
+	run.CloseDoneDurable()
+	if job.RunCompletion(run.Completion.Load()) != job.RunCompletionDurable {
 		t.Fatal("closeDoneDurable should set completion to Durable")
 	}
 }
@@ -263,9 +264,9 @@ func TestCovRunningJobCloseDoneDurable(t *testing.T) {
 // TestCovRunningJobCloseDoneAbandoned covers closeDoneAbandoned.
 func TestCovRunningJobCloseDoneAbandoned(t *testing.T) {
 	t.Parallel()
-	run := &runningJob{done: make(chan struct{})}
-	run.closeDoneAbandoned()
-	if runningJobCompletion(run.completion.Load()) != runningJobCompletionAbandoned {
+	run := job.NewRun(nil, nil, nil)
+	run.CloseDoneAbandoned()
+	if job.RunCompletion(run.Completion.Load()) != job.RunCompletionAbandoned {
 		t.Fatal("closeDoneAbandoned should set completion to Abandoned")
 	}
 }
@@ -273,12 +274,12 @@ func TestCovRunningJobCloseDoneAbandoned(t *testing.T) {
 // TestCovRunningJobCloseDoneOnce covers that closeDone is idempotent.
 func TestCovRunningJobCloseDoneOnce(t *testing.T) {
 	t.Parallel()
-	run := &runningJob{done: make(chan struct{})}
-	run.closeDoneDurable()
+	run := job.NewRun(nil, nil, nil)
+	run.CloseDoneDurable()
 	// Second call should not panic.
-	run.closeDoneAbandoned()
+	run.CloseDoneAbandoned()
 	// The completion should still be Durable (first call wins).
-	if runningJobCompletion(run.completion.Load()) != runningJobCompletionDurable {
+	if job.RunCompletion(run.Completion.Load()) != job.RunCompletionDurable {
 		t.Fatal("first closeDoneDurable should win")
 	}
 }
@@ -356,7 +357,7 @@ func TestCovJobStopReceiptWait_Durable(t *testing.T) {
 	run := runningJobByID(t, jm, rec.JobID)
 	r := jobStopReceipt{manager: jm, jobID: rec.JobID, run: run}
 	// Close done as durable immediately (deterministic, no sleep).
-	run.closeDoneDurable()
+	run.CloseDoneDurable()
 	if err := r.wait(); err != nil {
 		t.Fatalf("durable wait: %v", err)
 	}
@@ -372,7 +373,7 @@ func TestCovJobStopReceiptWait_Abandoned(t *testing.T) {
 	}
 	run := runningJobByID(t, jm, rec.JobID)
 	r := jobStopReceipt{manager: jm, jobID: rec.JobID, run: run}
-	run.closeDoneAbandoned()
+	run.CloseDoneAbandoned()
 	err = r.wait()
 	if err == nil {
 		t.Fatal("abandoned completion should return error")
@@ -391,25 +392,19 @@ func TestManagerStopRunningWithReceiptsSignalsThenRunsAfterCaptureHook(t *testin
 	var order []string
 	var signals, hooks int
 	var signalUnlocked, hookUnlocked bool
-	jm.running["job_durable"] = &runningJob{
-		rec:            &jobstore.JobRecord{JobID: "job_durable", Type: jobstore.JobShell, Status: jobstore.StatusRunning},
-		done:           make(chan struct{}),
-		durableStarted: true,
-		signal: func() {
-			signalUnlocked = jm.mu.TryLock()
-			if signalUnlocked {
-				jm.mu.Unlock()
-			}
-			signals++
-			order = append(order, "signal")
-		},
-	}
-	jm.running["job_not_durable"] = &runningJob{
-		rec:            &jobstore.JobRecord{JobID: "job_not_durable", Type: jobstore.JobShell, Status: jobstore.StatusRunning},
-		done:           make(chan struct{}),
-		durableStarted: false,
-		signal:         func() { t.Error("non-durable run was signalled") },
-	}
+	runDurable := job.NewRun(&jobstore.JobRecord{JobID: "job_durable", Type: jobstore.JobShell, Status: jobstore.StatusRunning}, nil, func() {
+		signalUnlocked = jm.mu.TryLock()
+		if signalUnlocked {
+			jm.mu.Unlock()
+		}
+		signals++
+		order = append(order, "signal")
+	})
+	runDurable.DurableStarted = true
+	jm.runs.Put(runDurable)
+	runNotDurable := job.NewRun(&jobstore.JobRecord{JobID: "job_not_durable", Type: jobstore.JobShell, Status: jobstore.StatusRunning}, nil, func() { t.Error("non-durable run was signalled") })
+	runNotDurable.DurableStarted = false
+	jm.runs.Put(runNotDurable)
 	jm.stopReceiptsAfterCapture = func() {
 		hookUnlocked = jm.mu.TryLock()
 		if hookUnlocked {

@@ -190,7 +190,7 @@ func TestJobListReportsLiveOutputBytesForRunningJob(t *testing.T) {
 	t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
 
 	payload := []byte("live output so far\n")
-	if _, err := jm.appendJobOutput(rec.JobID, jm.running[rec.JobID].output, payload); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, runningJobByID(t, jm, rec.JobID).Output, payload); err != nil {
 		t.Fatalf("append output: %v", err)
 	}
 
@@ -226,19 +226,19 @@ func TestListingOverlaysAJobThatStartsDuringSelection(t *testing.T) {
 	}
 
 	const phase = "phase only the live record knows"
-	run := &runningJob{rec: stored.Clone(), done: make(chan struct{})}
+	run := job.NewRun(stored.Clone(), nil, nil)
 	jm.mu.Lock()
-	jm.running[jobID] = run
+	jm.runs.Put(run)
 	jm.mu.Unlock()
 	jobs, err := jm.selectListedJobs(jobview.Filter{}, func(jobs []*jobstore.JobRecord) []*jobstore.JobRecord {
 		// This test owns the only goroutine using run. Publish the durable
 		// start between snapshots without taking jm.mu under the store lock.
-		run.rec.Phase = phase
-		run.durableStarted = true
+		run.Rec.Phase = phase
+		run.DurableStarted = true
 		return jobs
 	})
 	jm.mu.Lock()
-	delete(jm.running, jobID)
+	jm.runs.Remove(jobID)
 	jm.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)
@@ -312,7 +312,7 @@ func TestJobManagerReadOutput(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	_, _ = jm.running[rec.JobID].output.Append([]byte("hello\n"))
+	_, _ = runningJobByID(t, jm, rec.JobID).Output.Append([]byte("hello\n"))
 	content, total, truncated, err := jm.readOutput(rec.JobID, 1024)
 	if err != nil {
 		t.Fatalf("read: %v", err)
@@ -326,7 +326,7 @@ func TestJobManagerReadOutputPagePagesBackwards(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	_, _ = jm.running[rec.JobID].output.Append([]byte("0123456789"))
+	_, _ = runningJobByID(t, jm, rec.JobID).Output.Append([]byte("0123456789"))
 
 	// An omitted selector reads the latest window.
 	w, _, found, err := jm.readOutputPage(rec.JobID, nil, 4)
@@ -410,7 +410,7 @@ func TestJobManagerReadOutputPageTerminalLog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if _, err := jm.running[rec.JobID].output.Append([]byte("hello\nworld\n")); err != nil {
+	if _, err := runningJobByID(t, jm, rec.JobID).Output.Append([]byte("hello\nworld\n")); err != nil {
 		t.Fatalf("append output: %v", err)
 	}
 	if err := jm.finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", nil); err != nil {
@@ -439,7 +439,7 @@ func TestJobManagerReadOutputTerminalLog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if _, err := jm.running[rec.JobID].output.Append([]byte("hello\nworld\n")); err != nil {
+	if _, err := runningJobByID(t, jm, rec.JobID).Output.Append([]byte("hello\nworld\n")); err != nil {
 		t.Fatalf("append output: %v", err)
 	}
 	if err := jm.finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", nil); err != nil {
@@ -462,7 +462,7 @@ func TestJobManagerReadOutputMissingTerminalLogReturnsError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if _, err := jm.running[rec.JobID].output.Append([]byte("hello\n")); err != nil {
+	if _, err := runningJobByID(t, jm, rec.JobID).Output.Append([]byte("hello\n")); err != nil {
 		t.Fatalf("append output: %v", err)
 	}
 	if err := jm.finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", nil); err != nil {
@@ -582,13 +582,13 @@ func TestJobOutputShellStoreEnforcesRetentionCap(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
-	assertJobOutputRetentionCap(t, jm.running[rec.JobID])
+	assertJobOutputRetentionCap(t, runningJobByID(t, jm, rec.JobID))
 }
 
-func assertJobOutputRetentionCap(t *testing.T, run *runningJob) {
+func assertJobOutputRetentionCap(t *testing.T, run *job.Run) {
 	t.Helper()
 	data := bytes.Repeat([]byte("x"), job.MaxOutputRetentionBytes+1)
-	n, err := run.output.Append(data)
+	n, err := run.Output.Append(data)
 	if err != nil {
 		t.Fatalf("append retained output: %v", err)
 	}
@@ -598,19 +598,19 @@ func assertJobOutputRetentionCap(t *testing.T, run *runningJob) {
 
 	// Compaction waits until the file holds twice the cap, so the file may keep
 	// older bytes; readers see exactly the last cap bytes.
-	info, err := os.Stat(run.rec.OutputPath)
+	info, err := os.Stat(run.Rec.OutputPath)
 	if err != nil {
 		t.Fatalf("stat output: %v", err)
 	}
 	if info.Size() > 2*job.MaxOutputRetentionBytes {
 		t.Fatalf("output file size = %d, want at most twice the %d-byte cap", info.Size(), job.MaxOutputRetentionBytes)
 	}
-	tail, total, truncated, err := run.output.Tail(2 * job.MaxOutputRetentionBytes)
+	tail, total, truncated, err := run.Output.Tail(2 * job.MaxOutputRetentionBytes)
 	if err != nil {
 		t.Fatalf("tail retained output: %v", err)
 	}
-	if len(tail) != job.MaxOutputRetentionBytes || run.output.RetainedStart() != 1 {
-		t.Fatalf("visible output = %d bytes from %d, want the last %d", len(tail), run.output.RetainedStart(), job.MaxOutputRetentionBytes)
+	if len(tail) != job.MaxOutputRetentionBytes || run.Output.RetainedStart() != 1 {
+		t.Fatalf("visible output = %d bytes from %d, want the last %d", len(tail), run.Output.RetainedStart(), job.MaxOutputRetentionBytes)
 	}
 	if total != int64(len(data)) || !truncated {
 		t.Fatalf("tail total=%d truncated=%v, want lifetime %d and truncated", total, truncated, len(data))
@@ -629,7 +629,7 @@ func TestJobManagerStopMarksLiveJobCancelled(t *testing.T) {
 		t.Fatalf("stop: %v", err)
 	}
 
-	run := jm.running[rec.JobID]
+	run := runningJobByID(t, jm, rec.JobID)
 	if run == nil {
 		t.Fatal("running job missing after stop")
 	}
@@ -655,8 +655,8 @@ func TestJobManagerCloseMarksRunningJobsCancelled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	run := jm.running[rec.JobID]
-	run.signal = func() {
+	run := runningJobByID(t, jm, rec.JobID)
+	run.Signal = func() {
 		status, reason, exitCode := jm.shellTerminal(run, 143, false, nil)
 		_ = jm.finalize(rec.JobID, status, reason, exitCode)
 	}
@@ -720,8 +720,8 @@ func TestJobManagerCloseContinuesAfterWatchSendCleanupFailure(t *testing.T) {
 		Frame:      "observe",
 	}
 	jm.mu.Unlock()
-	run := jm.running[rec.JobID]
-	run.signal = func() {
+	run := runningJobByID(t, jm, rec.JobID)
+	run.Signal = func() {
 		status, reason, exitCode := jm.shellTerminal(run, 143, false, nil)
 		_ = jm.finalize(rec.JobID, status, reason, exitCode)
 	}
@@ -809,8 +809,8 @@ func TestJobManagerFinalize(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	done := jm.running[rec.JobID].done
-	_, _ = jm.running[rec.JobID].output.Append([]byte("hello\n"))
+	done := runningJobByID(t, jm, rec.JobID).Done()
+	_, _ = runningJobByID(t, jm, rec.JobID).Output.Append([]byte("hello\n"))
 
 	if err := jm.finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", nil); err != nil {
 		t.Fatalf("finalize: %v", err)
@@ -821,7 +821,7 @@ func TestJobManagerFinalize(t *testing.T) {
 	default:
 		t.Fatal("done was not closed")
 	}
-	if _, ok := jm.running[rec.JobID]; ok {
+	if jm.runs.Get(rec.JobID) != nil {
 		t.Fatal("job still running")
 	}
 	recs, err := jm.store.Load()
@@ -854,7 +854,7 @@ func TestJobManagerFinalizeFinishAppendFailureKeepsRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	done := jm.running[rec.JobID].done
+	done := runningJobByID(t, jm, rec.JobID).Done()
 
 	appendErr := errors.New("finish append failed")
 	origAppend := jm.appendEvent
@@ -872,10 +872,10 @@ func TestJobManagerFinalizeFinishAppendFailureKeepsRuntime(t *testing.T) {
 		t.Fatal("done closed after failed terminal append")
 	default:
 	}
-	if _, ok := jm.running[rec.JobID]; !ok {
+	if jm.runs.Get(rec.JobID) == nil {
 		t.Fatal("job removed after failed terminal append")
 	}
-	if _, err := jm.running[rec.JobID].output.Append([]byte("still running\n")); err != nil {
+	if _, err := runningJobByID(t, jm, rec.JobID).Output.Append([]byte("still running\n")); err != nil {
 		t.Fatalf("output append after failed terminal append: %v", err)
 	}
 	if len(queued) != 0 {
@@ -907,7 +907,7 @@ func TestJobManagerFinalizePendingAppendFailureCanRetryWithSameGeneration(t *tes
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	done := jm.running[rec.JobID].done
+	done := runningJobByID(t, jm, rec.JobID).Done()
 
 	appendErr := errors.New("pending append failed")
 	origAppend := jm.appendEvent
@@ -925,7 +925,7 @@ func TestJobManagerFinalizePendingAppendFailureCanRetryWithSameGeneration(t *tes
 		t.Fatal("done closed after failed notification-pending append")
 	default:
 	}
-	if _, ok := jm.running[rec.JobID]; !ok {
+	if jm.runs.Get(rec.JobID) == nil {
 		t.Fatal("job removed after failed notification-pending append")
 	}
 	if len(queued) != 0 {
@@ -960,7 +960,7 @@ func TestJobManagerFinalizePendingAppendFailureCanRetryWithSameGeneration(t *tes
 	default:
 		t.Fatal("done was not closed after retry")
 	}
-	if _, ok := jm.running[rec.JobID]; ok {
+	if jm.runs.Get(rec.JobID) != nil {
 		t.Fatal("job still running after retry")
 	}
 	if len(queued) != 1 || queued[0].JobID != rec.JobID {
@@ -993,7 +993,7 @@ func TestJobManagerFinalizeConcurrentArmDoesNotDoubleNotify(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	done := jm.running[rec.JobID].done
+	done := runningJobByID(t, jm, rec.JobID).Done()
 
 	pendingStarted := make(chan struct{})
 	releasePending := make(chan struct{})
@@ -1054,7 +1054,7 @@ func TestJobManagerFinalizeConcurrentArmDoesNotDoubleNotify(t *testing.T) {
 	default:
 		t.Fatal("done was not closed")
 	}
-	if _, ok := jm.running[rec.JobID]; ok {
+	if jm.runs.Get(rec.JobID) != nil {
 		t.Fatal("job still running")
 	}
 	if got := pendingAppends.Load(); got != 1 {
@@ -1086,7 +1086,7 @@ func TestJobManagerFinalizeConcurrentArmWaitsForPendingFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	done := jm.running[rec.JobID].done
+	done := runningJobByID(t, jm, rec.JobID).Done()
 
 	appendErr := errors.New("pending append failed")
 	pendingStarted := make(chan struct{})
@@ -1146,7 +1146,7 @@ func TestJobManagerFinalizeConcurrentArmWaitsForPendingFailure(t *testing.T) {
 		t.Fatal("done closed after failed notification-pending append")
 	default:
 	}
-	if _, ok := jm.running[rec.JobID]; !ok {
+	if jm.runs.Get(rec.JobID) == nil {
 		t.Fatal("job removed after failed notification-pending append")
 	}
 	if got := pendingAppends.Load(); got != 1 {
@@ -1309,11 +1309,8 @@ func TestJobManagerArmPendingTerminalNotificationsSkipsDelivered(t *testing.T) {
 func TestJobManagerCloseClosesStoreAfterRuntimeWaitTimeout(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	run := &runningJob{
-		rec:  &jobstore.JobRecord{JobID: "job_hung"},
-		done: make(chan struct{}),
-	}
-	jm.running[run.rec.JobID] = run
+	run := job.NewRun(&jobstore.JobRecord{JobID: "job_hung"}, nil, nil)
+	jm.runs.Put(run)
 
 	start := time.Now()
 	err := jm.close()
@@ -1323,8 +1320,8 @@ func TestJobManagerCloseClosesStoreAfterRuntimeWaitTimeout(t *testing.T) {
 	if time.Since(start) > 6*time.Second {
 		t.Fatal("close waited longer than expected")
 	}
-	if len(jm.running) != 0 {
-		t.Fatalf("running jobs after timed-out close = %d, want 0", len(jm.running))
+	if jm.runs.Len() != 0 {
+		t.Fatalf("running jobs after timed-out close = %d, want 0", jm.runs.Len())
 	}
 	if _, loadErr := jm.store.Load(); !errors.Is(loadErr, jobstore.ErrStoreClosed) {
 		t.Fatalf("store.Load after timed-out close err = %v, want ErrStoreClosed", loadErr)

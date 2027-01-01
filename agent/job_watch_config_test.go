@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
@@ -482,7 +483,8 @@ func TestConfigureWatchRejectsTerminalizingConcreteJob(t *testing.T) {
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 
 	jm.mu.Lock()
-	jm.running[rec.JobID].finalize = &finalizeAttempt{done: make(chan struct{})}
+	run := jm.runs.Get(rec.JobID)
+	run.Finalize = &job.FinalizeAttempt{Done: make(chan struct{})}
 	jm.mu.Unlock()
 
 	_, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"})
@@ -503,7 +505,7 @@ func TestJobWatchRejectsConcreteJobWithoutRunningRuntime(t *testing.T) {
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 
 	jm.mu.Lock()
-	delete(jm.running, rec.JobID)
+	jm.runs.Remove(rec.JobID)
 	jm.mu.Unlock()
 
 	_, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"})
@@ -1029,7 +1031,7 @@ func TestKeptSyncTerminalWatchAppendFailureKeepsRetryState(t *testing.T) {
 		t.Fatalf("install: %v", err)
 	}
 	jm.mu.Lock()
-	run := jm.running[rec.JobID]
+	run := jm.runs.Get(rec.JobID)
 	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID}
 	cfg := jm.watches[key]
 	jm.mu.Unlock()
@@ -1069,7 +1071,8 @@ func TestKeptSyncTerminalWatchAppendFailureKeepsRetryState(t *testing.T) {
 		t.Fatalf("finalizeKeptSync error = %v, want append failure", err)
 	}
 	jm.mu.Lock()
-	stillRunning := jm.running[rec.JobID] == run
+	cur := jm.runs.Get(rec.JobID)
+	stillRunning := cur == run
 	stillWatching := jm.watches[key] == cfg
 	jm.mu.Unlock()
 	if !stillRunning {
@@ -1167,7 +1170,7 @@ func TestKeptSyncTerminalWatchAppendFailureDefersNotification(t *testing.T) {
 	}
 	// Non-matching output: the watch ends without ever having fired, so the one
 	// notification at stake is the teardown frame the durable clear gates.
-	if _, err := jm.appendJobOutput(rec.JobID, run.output, []byte("still working")); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, run.Output, []byte("still working")); err != nil {
 		t.Fatalf("append output: %v", err)
 	}
 
@@ -1232,7 +1235,7 @@ func TestWatchHistoryCountsTerminalFlushDeliveries(t *testing.T) {
 	// scanner never waits for a terminator — and that fire must be counted in
 	// recent_watches after the job goes terminal.
 	run, _, _ := jm.recordForRead(rec.JobID)
-	if _, err := jm.appendJobOutput(rec.JobID, run.output, []byte("server ready")); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, run.Output, []byte("server ready")); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	code := 0
