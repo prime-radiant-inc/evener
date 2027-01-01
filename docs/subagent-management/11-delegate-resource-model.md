@@ -1673,7 +1673,7 @@ If the queue resolution fails, the runtime warns, remembers the
 presented IDs in `attentionCov.awaitingResolution`, and retries the journal
 write before another drive. That protection lives in the process.
 After a crash the journal can still show an unresolved row. Test
-[the failed append and retry](../../agent/delegate_attention_consume_on_present_test.go)
+[the failed append and retry](../../agent/delegate_attention_delivery_test.go)
 separately from a failed start.
 
 Root consumption follows different rules. A successful root turn writes
