@@ -703,6 +703,10 @@ across rounds of that input. It counts tool rounds, server continuations and
 empty or bare-text retries separately. A
 [provider attempt](../../agent/turn_attempt.go) uses the model selected for
 that attempt, so a quota retry can switch models within the same turn.
+Primary and fallback requests use the same [effort rule](../../agent/internal/model/effort.go)
+with the chosen model's capabilities. Before the session records a reply or
+runs its tools, the [response guard](../../agent/internal/model/live_rollover.go)
+cuts off any turn the model invented after a forged turn boundary.
 The [prepared call](../../agent/prepared_model_call.go) carries that attempt's
 priced request and original inputs for fallback. The [model round](../../agent/internal/model/round.go)
 keeps retry evidence across routes and selects the best partial reply.
