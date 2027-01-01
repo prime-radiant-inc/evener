@@ -591,8 +591,8 @@ type spawnConfig struct {
 
 	// treeCounter is the tree-wide running delegate-turn counter. Created once
 	// by the root session (when parentSessionID == "") and inherited by all
-	// child sessions via spawnConfig. reserve/release are wired into the
-	// spawn/resume/drive paths (reserveTreeSlot) and the finalize/abandon paths.
+	// child sessions via spawnConfig. Its occupancy backs turn-slot reporting;
+	// driveCounter is budgeted separately.
 	treeCounter *supervision.TreeCounter
 
 	// jobActivityClock is inherited explicitly by descendants and orders only

@@ -46,47 +46,14 @@ func (e *treeCapacityError) Error() string {
 // Is lets errors.Is(err, errTreeAtCapacity) match the formatted error.
 func (e *treeCapacityError) Is(target error) bool { return target == errTreeAtCapacity }
 
-// reserveTreeSlot claims a tree-counter slot for a running delegate turn on this
-// session's tree (spec §4), attributed to kind (job turn vs drive turn). It
-// returns a reservation and true on success, or nil and false when the tree
-// is at capacity. A session with no counter (never minted) is unbounded and
-// always succeeds with a nil reservation that releases to a no-op.
-func (s *Session) reserveTreeSlot(kind supervision.SlotKind) (*supervision.TreeReservation, bool) {
-	if s == nil || s.treeCounter == nil {
-		return nil, true
-	}
-	reservation := s.treeCounter.Reserve(kind)
-	if reservation == nil {
-		return nil, false
-	}
-	return reservation, true
-}
-
-// treeCapacityErrorFor formats the capacity failure for this session's tree
-// from the counters' live occupancy: jobs holding spawn-budget slots, and
-// drive turns in flight on the separate drive budget. Reading the drive
-// counter (not the spawn counter's per-kind tally, which drive turns no
-// longer touch) keeps the tuple honest — a drive-saturated tree is visible.
-func (s *Session) treeCapacityErrorFor() error {
-	_, jobs, _, limit := s.treeCounter.Occupancy()
-	var drives int64
-	if s.driveCounter != nil {
-		drives, _, _, _ = s.driveCounter.Occupancy()
-	}
-	return &treeCapacityError{cap: limit, jobs: jobs, drives: drives}
-}
-
 // reserveDriveSlot claims a drive-budget slot for a drive-down notification
-// turn, mirroring reserveTreeSlot against the session's driveCounter. A
-// session with no drive counter (never minted) is unbounded and always
-// succeeds with a nil reservation that releases to a no-op.
+// turn against the session's driveCounter. A session with no drive counter
+// (never minted) is unbounded and always succeeds with a nil reservation that
+// releases to a no-op.
 func (s *Session) reserveDriveSlot() (*supervision.TreeReservation, bool) {
 	if s == nil || s.driveCounter == nil {
 		return nil, true
 	}
 	reservation := s.driveCounter.Reserve(supervision.SlotKindDrive)
-	if reservation == nil {
-		return nil, false
-	}
-	return reservation, true
+	return reservation, reservation != nil
 }

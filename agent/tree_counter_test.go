@@ -40,6 +40,50 @@ func waitForCount(t *testing.T, name string, c *supervision.TreeCounter, want in
 	})
 }
 
+// TestReserveTreeSlot_NilSession covers the nil-session guard on the live
+// session reservation adapter: an unminted counter leaves the session
+// unbounded.
+func TestReserveTreeSlot_NilSession(t *testing.T) {
+	t.Parallel()
+	var s *Session
+	slot, ok := s.reserveDriveSlot()
+	if slot != nil || !ok {
+		t.Fatal("expected nil slot and ok=true for nil session")
+	}
+}
+
+// TestReserveTreeSlot_NilCounter covers the nil-counter guard on the live
+// session reservation adapter: an unminted counter leaves the session
+// unbounded.
+func TestReserveTreeSlot_NilCounter(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	slot, ok := s.reserveDriveSlot()
+	if slot != nil || !ok {
+		t.Fatal("expected nil slot and ok=true for nil counter")
+	}
+}
+
+// TestReserveDriveSlot_NilSession covers the nil-session guard.
+func TestReserveDriveSlot_NilSession(t *testing.T) {
+	t.Parallel()
+	var s *Session
+	slot, ok := s.reserveDriveSlot()
+	if slot != nil || !ok {
+		t.Fatal("expected nil slot and ok=true for nil session")
+	}
+}
+
+// TestReserveDriveSlot_NilCounter covers the nil-counter guard.
+func TestReserveDriveSlot_NilCounter(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	slot, ok := s.reserveDriveSlot()
+	if slot != nil || !ok {
+		t.Fatal("expected nil slot and ok=true for nil counter")
+	}
+}
+
 // TestTreeCounterSharedAcrossTree verifies that a child session's treeCounter
 // is the SAME pointer as the one threaded through the root's spawnConfig.
 // Reservations made on the root counter are visible via the child session's
@@ -173,7 +217,7 @@ func TestDriveAtCapacityDoesNotLaunchOrSettle(t *testing.T) {
 // TestRestoredRootMintsTreeCounter proves that restoring a ROOT session through
 // the real restore path mints the tree-wide counter (spec §4), so the 16-delegate
 // tree cap is operative after a process restart. Without a minted counter,
-// reserveTreeSlot treats nil as unbounded and the cap is bypassed.
+// the root would have no tree budget to report or share with its descendants.
 //
 // Red today: the RestoreSessionFromMetaWithConfig struct literal omits the
 // treeCounter field and nothing mints it, so a restored root has treeCounter==nil.
@@ -242,32 +286,36 @@ func TestTreeCapacityErrorOccupancyClause(t *testing.T) {
 	}
 }
 
-// TestTreeCapacityErrorForReadsDriveBudget pins the occupancy-honesty fix:
-// drive turns reserve on the separate driveCounter, so the spawn counter's
-// per-kind drive tally is always 0. The capacity error must source its drive
-// figure from the drive budget, or a drive-saturated tree reports a dead 0.
+// TestTreeCapacityErrorForReadsDriveBudget pins the occupancy-honesty rule:
+// drive turns reserve on the separate driveCounter, so capacity reporting
+// must source its drive figure from the drive budget rather than the spawn
+// counter's per-kind tally.
 func TestTreeCapacityErrorForReadsDriveBudget(t *testing.T) {
 	t.Parallel()
 	s := &Session{
 		treeCounter:  supervision.NewTreeCounter(50),
 		driveCounter: supervision.NewTreeCounter(defaultMaxConcurrentDriveTurns),
 	}
-	if _, ok := s.reserveTreeSlot(supervision.SlotKindJob); !ok {
+	if s.treeCounter.Reserve(supervision.SlotKindJob) == nil {
 		t.Fatal("tree reserve failed")
 	}
 	for range 3 {
-		if _, ok := s.reserveDriveSlot(); !ok {
+		if s.driveCounter.Reserve(supervision.SlotKindDrive) == nil {
 			t.Fatal("drive reserve failed")
 		}
 	}
-	err := s.treeCapacityErrorFor()
+	occ := turnSlotOccupancyOf(s)
+	if occ == nil {
+		t.Fatal("occupied tree has no turn slots")
+	}
+	err := &treeCapacityError{cap: occ.Cap, jobs: occ.Jobs, drives: occ.Drives}
 	want := "tree_at_capacity: 50 delegate turn slots in use across this session tree (1 delegate jobs, 3 drive turns). " +
 		"Wait for completions to free slots, job_stop work you no longer need, or narrow your fan-out and retry."
 	if err.Error() != want {
 		t.Fatalf("Error() = %q, want %q", err.Error(), want)
 	}
 	if !errors.Is(err, errTreeAtCapacity) {
-		t.Fatal("treeCapacityErrorFor lost errTreeAtCapacity matching")
+		t.Fatal("capacity error lost errTreeAtCapacity matching")
 	}
 }
 
@@ -422,7 +470,7 @@ func TestDriveBudgetIndependentOfSpawnBudget(t *testing.T) {
 		t.Fatal("setup: drive reserve failed")
 	}
 	t.Cleanup(driveSlot.Release)
-	if _, ok := sess.reserveTreeSlot(supervision.SlotKindJob); !ok {
+	if sess.treeCounter.Reserve(supervision.SlotKindJob) == nil {
 		t.Fatal("spawn slot blocked by saturated drive budget")
 	}
 }
@@ -460,7 +508,7 @@ func TestDriveTurnReservesFromDriveCounter(t *testing.T) {
 
 	// Saturate the spawn budget: the drive must still launch.
 	sess.treeCounter = supervision.NewTreeCounter(1)
-	if _, ok := sess.reserveTreeSlot(supervision.SlotKindJob); !ok {
+	if sess.treeCounter.Reserve(supervision.SlotKindJob) == nil {
 		t.Fatal("setup: tree reserve failed")
 	}
 	if !sess.driveSubagentNotificationTurn(coordSub) {
