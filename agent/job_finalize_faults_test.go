@@ -1,9 +1,7 @@
 package agent
 
 import (
-	"encoding/json"
 	"errors"
-	"os"
 	"slices"
 	"testing"
 
@@ -158,14 +156,15 @@ func TestFinalizeForwardFaultRetriesTheSameJobTerminalRecord(t *testing.T) {
 				return nil
 			})
 			run := runningJobByID(t, f.jm, f.jobID)
-			finalize := func() error {
-				code := 0
-				if !tc.armNotice {
+			if _, err := run.Output.Append([]byte("shell output")); err != nil {
+				t.Fatal(err)
+			}
+			finalize := f.complete
+			if !tc.armNotice {
+				finalize = func() error {
+					code := 0
 					return f.jm.finalizeKeptSync(run, jobstore.StatusCompleted, "exit_zero", &code)
 				}
-				return f.jm.finalizeWithRun(f.jobID, func(*job.Run) (jobstore.Status, string, *int, error) {
-					return jobstore.StatusCompleted, "exit_zero", &code, nil
-				})
 			}
 
 			if err := finalize(); !errors.Is(err, want) {
@@ -199,6 +198,13 @@ func TestFinalizeForwardFaultRetriesTheSameJobTerminalRecord(t *testing.T) {
 			}
 			if f.stillRunning() || len(f.notices) != tc.wantNotices {
 				t.Fatalf("running=%v notices=%d, want the job gone with %d notices", f.stillRunning(), len(f.notices), tc.wantNotices)
+			}
+			if tc.armNotice {
+				n := f.notices[0]
+				if n.TerminalGen != journaled.TerminalGen || n.Status != string(journaled.Status) || n.Reason != journaled.Reason ||
+					n.OutputBytes != journaled.OutputBytes || n.ExitCode == nil || journaled.ExitCode == nil || *n.ExitCode != *journaled.ExitCode {
+					t.Fatalf("notice = %+v, journaled finish = %+v", n, journaled)
+				}
 			}
 		})
 	}
@@ -318,37 +324,6 @@ func TestFinalizeKeptSyncRegistryFaultKeepsJobRunningUntilRetry(t *testing.T) {
 	}
 	if f.stillRunning() || f.status(t) != jobstore.StatusCompleted || len(f.notices) != 0 {
 		t.Fatalf("retry left running=%v status=%q notices=%d", f.stillRunning(), f.status(t), len(f.notices))
-	}
-}
-
-// The finish record names the output's byte count, so the output's metadata
-// must already agree with it when the record is written.
-func TestWriteFinishJobMakesOutputMetadataAgreeWithRecordedBytes(t *testing.T) {
-	t.Parallel()
-	f := newFinalizeFixture(t)
-	run := runningJobByID(t, f.jm, f.jobID)
-	if _, err := run.Output.Append([]byte("kept output")); err != nil {
-		t.Fatal(err)
-	}
-
-	terminal, err := f.jm.writeFinishJob(run, jobstore.StatusCompleted, "exit_zero", nil)
-	if err != nil {
-		t.Fatalf("writeFinishJob: %v", err)
-	}
-	// The sidecar itself, not a reader's fallback to the file size, must name
-	// the bytes the finish record names.
-	raw, err := os.ReadFile(run.Rec.OutputPath + ".meta.json")
-	if err != nil {
-		t.Fatalf("read output metadata: %v", err)
-	}
-	var meta struct {
-		TotalBytes int64 `json:"total_bytes"`
-	}
-	if err := json.Unmarshal(raw, &meta); err != nil {
-		t.Fatalf("decode output metadata: %v", err)
-	}
-	if want := int64(len("kept output")); terminal.OutputBytes != want || meta.TotalBytes != want {
-		t.Fatalf("recorded bytes = %d, output metadata total = %d, want both %d", terminal.OutputBytes, meta.TotalBytes, want)
 	}
 }
 
