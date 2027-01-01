@@ -58,9 +58,8 @@ func (scratch *IdleBatch) ArchiveIdle(ctx context.Context, path, session string,
 	return replaceIdle(ctx, f, info, nil, digest.Sum(nil), admit, scratch)
 }
 
-// IdleCandidate screens scheduled work without scanning records. Defer files
-// with at most 4 KiB allocated to save attempts for larger histories.
-// ArchiveIdle independently checks eligibility and measures actual savings.
+// IdleCandidate screens scheduled work without scanning records.
+// ArchiveIdle independently checks eligibility and compares allocations.
 func IdleCandidate(path string, before time.Time) (bool, error) {
 	// A path observation can only skip work. The opened file must still
 	// qualify independently if the name changes during the inspection.
@@ -68,10 +67,8 @@ func IdleCandidate(path string, before time.Time) (bool, error) {
 	if err := unix.Lstat(path, &st); err != nil {
 		return false, &os.PathError{Op: "lstat", Path: path, Err: err}
 	}
-	if st.Mode&unix.S_IFMT == unix.S_IFREG {
-		if st.Blocks <= 4096/512 || !time.Unix(st.Mtim.Unix()).Before(before) {
-			return false, nil
-		}
+	if st.Mode&unix.S_IFMT == unix.S_IFREG && !time.Unix(st.Mtim.Unix()).Before(before) {
+		return false, nil
 	}
 	f, err := identifier.OpenRegularNoFollow(path)
 	if err != nil {
@@ -240,7 +237,7 @@ func replaceIdle(ctx context.Context, f *os.File, source os.FileInfo, cold *arch
 	if err != nil {
 		return false, err
 	}
-	if !restore && stage.Sys().(*syscall.Stat_t).Blocks >= source.Sys().(*syscall.Stat_t).Blocks {
+	if !restore && stage.Sys().(*syscall.Stat_t).Blocks > source.Sys().(*syscall.Stat_t).Blocks {
 		return false, nil
 	}
 	if err := verifyIdleMetadata(f, dst, source); err != nil {

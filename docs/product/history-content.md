@@ -105,9 +105,9 @@ to exit. Separate state directories can still point to the same projects.
 Running both hubs from the same installed executable avoids this wait.
 
 If the hub cannot verify the installed executable or rule out a writer, it
-leaves the history alone and checks again later. Files occupying at most
-4 KiB stay plain. Larger histories have no size cutoff. No migration command
-is needed.
+leaves the history alone and checks again later. The hub considers idle
+histories of every size and keeps the verified archive if it uses no more
+disk blocks than the original. No migration command is needed.
 
 If your store contains archives, roll back only to a release that can read,
 resume, restore and delete them with compression off. The reader must support
