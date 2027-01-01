@@ -73,6 +73,10 @@ Work that resets the interval:
   operations) that are not yet settled;
 - persistence that is unsaved, unflushable or unreadable.
 
+Recorded `SessionStart` startup reminders are history, so an idle native root
+can retire before its first prompt. Unrecorded reminders and a pending
+`continue: false` stop still block retirement until consumed.
+
 Passive viewing is ignored. Discovery, status, transcript/history reads, list
 calls, subscriptions and polling a mounted Settings → Hub section never extend
 residency. A long-lived subscription receives closure when retirement commits;

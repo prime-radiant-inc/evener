@@ -401,6 +401,37 @@ func (s *Session) deliverHookContext(text string) error {
 	return s.steerKind(wrapHookContext(text), events.SteeringKindHookContext)
 }
 
+// persistStartupHookContext runs before the session accepts input. Only the
+// leading startup reminders can move to history without overtaking other work.
+// Hook context is excluded from the queue snapshot, so keep every unrecorded
+// reminder queued for the first turn if a write fails.
+func (s *Session) persistStartupHookContext() {
+	s.attentionMu.Lock()
+	defer s.attentionMu.Unlock()
+	s.mu.Lock()
+	prefix := s.inbox.DaemonSteeringPrefix()
+	s.mu.Unlock()
+	for _, msg := range prefix {
+		if msg.Kind != events.SteeringKindHookContext {
+			break
+		}
+		turn := kindedSteeringTurn(msg.Text, msg.Kind, "")
+		err := s.appendTurnAfterTranscriptWriteLocked(turn,
+			func() error { return s.writeTranscriptSyncedLocked(turn) },
+			func() {
+				s.history = append(s.history, turn)
+				s.inbox.PopSteering(admission.Holds{})
+			})
+		if err != nil {
+			s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
+			break
+		}
+	}
+	s.drainTranscriptWarnings(func(w events.WarningData) {
+		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, w)
+	})
+}
+
 // deliverHookUserMessage surfaces a hook's user-visible message via the
 // diagnostic-warning channel (CLI/TUI/hub), WITHOUT firing the Notification hook
 // (plain emit would re-enter it and recurse).
