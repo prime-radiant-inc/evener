@@ -211,7 +211,7 @@ func TestRetirementAfterWatchedDelegateRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	joinRetirementTreeEmitters(f.root)
-	assertRetirementEvidenceBlocked(t, c, "watch")
+	assertRetirementEvidenceEligible(t, c)
 	if !f.runtime.releaseIdleRuntimeAfterFinalize() {
 		t.Fatal("idle release refused the settled watched delegate")
 	}

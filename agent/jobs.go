@@ -590,6 +590,9 @@ func (jm *jobManager) closeRuntimeState(ctx context.Context) error {
 	markWatchConfigSnapshotsRejectingLocked(targets)
 	dropped := terminalSnapshots(targets)
 	for cfg := range jm.watches.Detached() {
+		if cfg.boundToDelegateRun() {
+			continue
+		}
 		dropped = append(dropped, watchSendTerminalSnapshotsLocked(cfg, jobstore.EventWatchSendDropped, "job manager closed", jm.now()))
 	}
 	running := make([]jobRuntimeHandle, 0, jm.runs.Len())
@@ -1112,7 +1115,11 @@ func (jm *jobManager) clearUnrestoredActiveWatches() error {
 	if err != nil {
 		return err
 	}
-	cleared := watchClearEventsForRecords(watches, jm.now(), "runtime_lost", includeAllWatchRecords)
+	// Only the delegate controller can prove a bound run ended. Reloading its
+	// source manager alone says nothing about the run.
+	cleared := watchClearEventsForRecords(watches, jm.now(), "runtime_lost", func(w *jobstore.WatchRecord) bool {
+		return !w.StableReceiver || w.SourceDelegateID == "" || w.SourceDelegateGeneration == 0
+	})
 	if err := jm.appendJobEvents(cleared); err != nil {
 		return err
 	}
@@ -1129,8 +1136,6 @@ func (jm *jobManager) clearUnrestoredActiveWatches() error {
 	}
 	return nil
 }
-
-func includeAllWatchRecords(*jobstore.WatchRecord) bool { return true }
 
 func watchClearEventsForRecords(watches map[string]*jobstore.WatchRecord, ts time.Time, endReason string, include func(*jobstore.WatchRecord) bool) []jobstore.Event {
 	if len(watches) == 0 {

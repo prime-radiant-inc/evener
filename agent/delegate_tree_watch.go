@@ -25,6 +25,7 @@ type delegateWatchReceipt struct {
 	receiverDelegateID string
 	deliveryID         string
 	updateSeq          uint64
+	parked             bool
 }
 
 func (c *delegateTreeController) ResolveStableWatchSource(actor delegateActor, sourceID string) (delegateWatchSourceBinding, error) {
@@ -87,6 +88,9 @@ func (c *delegateTreeController) ReserveWatch(state jobstore.WatchSendState) (wa
 
 func (c *delegateTreeController) AcquireWatch(state jobstore.WatchSendState) (watch.Receipt, error) {
 	receipt, err := c.AcquireWatchDelivery(state.SourceDelegateID, state.SourceDelegateGeneration, state.ReceiverDelegateID, state.DeliveryID, state.UpdateSeq, state.EndNotice)
+	if errors.Is(err, errDelegateTargetBusy) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -109,6 +113,16 @@ func (r *delegateWatchReceipt) Complete() error {
 	return r.controller.CompleteWatchDelivery(r)
 }
 
+func (r *delegateWatchReceipt) Park() {
+	c := r.controller
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.watchDeliveries[r.token] == r {
+		r.parked = true
+		c.signalStopProgressLocked()
+	}
+}
+
 func (c *delegateTreeController) BeginWatchEnqueue(sourceID string, sourceGeneration uint64, receiverID, deliveryID string, updateSeq uint64, terminalSource bool) (*delegateWatchReceipt, error) {
 	retirementRelease, retirementErr := c.beginRetirementMutation()
 	if retirementErr != nil {
@@ -123,6 +137,10 @@ func (c *delegateTreeController) BeginWatchEnqueue(sourceID string, sourceGenera
 	if c.stopIntersectsWatchLocked(sourceID, receiverID) {
 		return nil, errDelegateTargetBusy
 	}
+	return c.beginWatchEnqueueLocked(sourceID, sourceGeneration, receiverID, deliveryID, updateSeq), nil
+}
+
+func (c *delegateTreeController) beginWatchEnqueueLocked(sourceID string, sourceGeneration uint64, receiverID, deliveryID string, updateSeq uint64) *delegateWatchReceipt {
 	c.nextToken++
 	receipt := &delegateWatchReceipt{
 		controller: c, token: c.nextToken,
@@ -131,7 +149,7 @@ func (c *delegateTreeController) BeginWatchEnqueue(sourceID string, sourceGenera
 	}
 	c.watchEnqueues[receipt.token] = receipt
 	c.evidenceVersion++
-	return receipt, nil
+	return receipt
 }
 
 func (c *delegateTreeController) CompleteWatchEnqueue(receipt *delegateWatchReceipt) (*delegateWatchReceipt, error) {
@@ -175,6 +193,47 @@ func (c *delegateTreeController) AbortWatchEnqueue(receipt *delegateWatchReceipt
 	c.signalStopProgressLocked()
 }
 
+func (c *delegateTreeController) watchBlockedByResultLocked(sourceID string, generation uint64, receiverID string) bool {
+	if agg := c.durable[sourceID]; agg != nil {
+		for _, p := range agg.PendingDeliveries {
+			if !p.InlineOnly && p.Generation == generation && p.OwnerDelegateID == receiverID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (c *delegateTreeController) CheckWatchReplay(store *jobstore.Store, state jobstore.WatchSendState) (watch.ReplayAction, error) {
+	c.mu.Lock()
+	source, receiver := c.durable[state.SourceDelegateID], c.durable[state.ReceiverDelegateID]
+	blocked := c.closing || c.stopIntersectsWatchLocked(state.SourceDelegateID, state.ReceiverDelegateID) ||
+		state.EndNotice && c.watchBlockedByResultLocked(state.SourceDelegateID, state.SourceDelegateGeneration, state.ReceiverDelegateID)
+	ref, receiverID := "local:"+c.rootSessionID, c.rootSessionID
+	if receiver != nil {
+		ref, receiverID = receiver.Descriptor.TranscriptRef, receiver.Descriptor.ChildSessionID
+	}
+	invalidSource := state.SourceDelegateID != "" && (source == nil || state.SourceDelegateGeneration == 0 ||
+		source.Generation < state.SourceDelegateGeneration || source.Descriptor.ChildSessionID != state.Key.VisibleSessionID)
+	advanced := source != nil && source.Generation > state.SourceDelegateGeneration
+	c.mu.Unlock()
+	if blocked {
+		return watch.Defer, nil
+	}
+	if invalidSource {
+		return watch.Defer, errDelegateStaleLease
+	}
+	if state.ReceiverDelegateID != "" && receiver == nil || receiverID != state.ReceiverSessionID {
+		return watch.Defer, errDelegateDeliveryReceiverUnavailable
+	}
+	if advanced && state.EndNotice {
+		return watch.AdvancedNotice(store, state, c.stateDir, ref)
+	}
+	return watch.Publish, nil
+}
+
+// Acquisition fences publication of an existing durable head. Only enqueue
+// requires a current source lease. A stop takes precedence over a cached token.
 func (c *delegateTreeController) AcquireWatchDelivery(sourceID string, sourceGeneration uint64, receiverID, deliveryID string, updateSeq uint64, terminalSource bool) (*delegateWatchReceipt, error) {
 	retirementRelease, retirementErr := c.beginRetirementMutation()
 	if retirementErr != nil {
@@ -183,19 +242,26 @@ func (c *delegateTreeController) AcquireWatchDelivery(sourceID string, sourceGen
 	defer retirementRelease()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := c.validateWatchReceiptLocked(sourceID, sourceGeneration, receiverID, terminalSource); err != nil {
-		return nil, err
+	if c.closing || c.stopIntersectsWatchLocked(sourceID, receiverID) || terminalSource && c.watchBlockedByResultLocked(sourceID, sourceGeneration, receiverID) {
+		return nil, errDelegateTargetBusy
+	}
+	if sourceID != "" {
+		source := c.durable[sourceID]
+		if source == nil || sourceGeneration == 0 || sourceGeneration > source.Generation {
+			return nil, errDelegateStaleLease
+		}
+	}
+	if receiverID != "" && c.durable[receiverID] == nil {
+		return nil, errDelegateNotControllable
 	}
 	for _, receipt := range c.watchDeliveries {
 		if receipt != nil && receipt.deliveryID == deliveryID && receipt.updateSeq == updateSeq {
 			if receipt.sourceDelegateID != sourceID || receipt.sourceGeneration != sourceGeneration || receipt.receiverDelegateID != receiverID {
 				return nil, errDelegateStaleLease
 			}
+			receipt.parked = false
 			return receipt, nil
 		}
-	}
-	if c.stopIntersectsWatchLocked(sourceID, receiverID) {
-		return nil, errDelegateTargetBusy
 	}
 	c.nextToken++
 	receipt := &delegateWatchReceipt{
@@ -369,6 +435,7 @@ func (c *delegateTreeController) stableWatchBootstrapSnapshot() watch.BootstrapS
 	slices.Sort(storePaths)
 	return watch.BootstrapSnapshot{
 		StateDir:      c.stateDir,
+		CheckReplay:   c.CheckWatchReplay,
 		StorePaths:    storePaths,
 		ReceiverByID:  receivers,
 		AttentionOpen: c.attentionOpen,

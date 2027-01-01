@@ -348,6 +348,15 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 		return plans, nil
 	}
 	stop := c.stop
+	// A pending journal entry outlives its enqueue receipt. Only an admitted
+	// publisher can still touch the receiver while this stop is in force.
+	for token := range stop.watchDeliveries {
+		if receipt := c.watchDeliveries[token]; receipt != nil && receipt.parked {
+			delete(c.watchDeliveries, token)
+			delete(stop.watchDeliveries, token)
+			c.evidenceVersion++
+		}
+	}
 	if len(stop.active) != 0 || len(stop.starts) != 0 || len(stop.work) != 0 || len(stop.quietClaims) != 0 || len(stop.steeringClaims) != 0 || len(stop.modelClaims) != 0 || len(stop.settlementClaims) != 0 || len(stop.watchEnqueues) != 0 || len(stop.watchDeliveries) != 0 {
 		return plans, nil
 	}

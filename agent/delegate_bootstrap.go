@@ -80,6 +80,10 @@ func (s *Session) bootstrapDelegateResources() error {
 		_ = store.Close()
 		return fmt.Errorf("close delegates with missing restore inputs: %w", err)
 	}
+	if err := controller.repairWatchRunEnds(); err != nil {
+		_ = store.Close()
+		return fmt.Errorf("repair delegate watch endings: %w", err)
+	}
 	if err := repairPermanentlyUnreachableDelegateAttention(controller); err != nil {
 		_ = store.Close()
 		return fmt.Errorf("repair unreachable delegate attention: %w", err)
@@ -91,6 +95,12 @@ func (s *Session) bootstrapDelegateResources() error {
 	if err != nil {
 		_ = store.Close()
 		return fmt.Errorf("replay committed delegate deliveries: %w", err)
+	}
+	if len(controller.watchRunEnds) != 0 {
+		if err := repairStableWatchDeliveriesForBootstrap(controller); err != nil {
+			_ = store.Close()
+			return fmt.Errorf("replay closed delegate watches: %w", err)
+		}
 	}
 	s.delegateController = controller
 	s.delegateRootSessionID = s.id

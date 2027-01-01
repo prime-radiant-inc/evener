@@ -88,7 +88,7 @@ func TestInFlightSupersededStableWatchFrameStandsDown(t *testing.T) {
 	if got := stableWatchDeliveryReceiptIDs(fixture.controller); len(got) != 2 {
 		t.Fatalf("the in-flight first frame lost its receipt at the supersede: %v", got)
 	}
-	delivered, err := fixture.sourceJM.deliverStableWatchSend(fixture.onlyWatchConfig(t), first)
+	delivered, err := fixture.sourceJM.deliverStableWatchSend(fixture.onlyWatchConfig(t), first, false)
 	fixture.sourceJM.releaseWatchSendDeliveryClaim(first.DeliveryID)
 	if delivered || err != nil {
 		t.Fatalf("superseded deliverer: delivered=%t err=%v, want a quiet stand-down", delivered, err)
@@ -132,7 +132,7 @@ func TestSupersededStableWatchDelivererAfterReplacementDelivered(t *testing.T) {
 	if delivered, err := fixture.sourceJM.deliverPendingWatchSend(cfg, second, false); !delivered || err != nil {
 		t.Fatalf("deliver replacement: delivered=%t err=%v", delivered, err)
 	}
-	delivered, err := fixture.sourceJM.deliverStableWatchSend(cfg, first)
+	delivered, err := fixture.sourceJM.deliverStableWatchSend(cfg, first, false)
 	fixture.sourceJM.releaseWatchSendDeliveryClaim(first.DeliveryID)
 	if delivered || err != nil {
 		t.Fatalf("superseded deliverer: delivered=%t err=%v, want a quiet stand-down", delivered, err)
@@ -164,7 +164,7 @@ func TestSupersededStableWatchDelivererBeforeRuntimeCommit(t *testing.T) {
 		if !ranInWindow && event.Kind == jobstore.EventWatchSendPending && event.WatchSend != nil && event.WatchSend.DeliveryID != first.DeliveryID {
 			ranInWindow = true
 			var delivered bool
-			delivered, standDown = jm.deliverStableWatchSend(cfg, first)
+			delivered, standDown = jm.deliverStableWatchSend(cfg, first, false)
 			if delivered {
 				standDown = errors.New("superseded frame was delivered")
 			}
@@ -390,7 +390,7 @@ func TestSupersededAcceptedFrameRetriesItsAcknowledgement(t *testing.T) {
 		}
 		return originalAppend(event)
 	}
-	_, err := jm.deliverStableWatchSend(cfg, first)
+	_, err := jm.deliverStableWatchSend(cfg, first, false)
 	jm.appendEvent = originalAppend
 	jm.releaseWatchSendDeliveryClaim(first.DeliveryID)
 	if !errors.Is(err, ackFailure) {
@@ -564,7 +564,7 @@ func TestAcceptedFrameKeepsItsRetryThroughAFailedSupersededRedelivery(t *testing
 		onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: "second"})
 	}
 	rootFS.mu.Unlock()
-	_, err := jm.deliverStableWatchSend(cfg, first)
+	_, err := jm.deliverStableWatchSend(cfg, first, false)
 	jm.releaseWatchSendDeliveryClaim(first.DeliveryID)
 	if !errors.Is(err, appendFailure) {
 		t.Fatalf("redelivery: err = %v, want the receiver append failure", err)

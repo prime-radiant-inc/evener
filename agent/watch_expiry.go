@@ -204,22 +204,7 @@ func (jm *jobManager) noticeUnrestoredWatchEnds() error {
 				trigger = watchEndedUnfiredMessage(watch.Target, rec.Status, rec.Reason, rec.OutputBytes)
 			}
 		}
-		// A detached config, like the one restoreWatchSendPending rebuilds for
-		// a pending frame: enough identity for the send rail to route and settle
-		// this one frame, and never registered in the active set.
-		cfg := &watchConfig{
-			watchID:            watch.WatchID,
-			sourcePublic:       watchpkg.PublicSource(watch.Source, watch.Target),
-			receiverSessionID:  watch.ReceiverSessionID,
-			receiverDelegateID: watch.ReceiverDelegateID,
-			target:             watch.Target,
-			send:               &watchpkg.Send{To: watch.SendTo},
-			generation:         watch.Generation,
-			pending:            make(map[jobstore.WatchSendKey]*jobstore.WatchSendState),
-			sourceDelegateID:   watch.SourceDelegateID,
-			sourceGeneration:   watch.SourceDelegateGeneration,
-			stableReceiver:     watch.StableReceiver,
-		}
+		cfg := detachedWatchConfig(watch)
 		root := events.SessionEvent{SessionID: jm.sessionID, Provenance: jobProvenanceForWatch(jm, watch.Target)}
 		jm.mu.Lock()
 		delivery := jm.watchSendSnapshot(cfg, watch.Target, trigger, root)
@@ -232,6 +217,23 @@ func (jm *jobManager) noticeUnrestoredWatchEnds() error {
 		jm.recordWatchSendsAndKick([]watchSendDelivery{delivery})
 	}
 	return nil
+}
+
+// A detached config routes and settles an owed frame without matching events.
+func detachedWatchConfig(watch *jobstore.WatchRecord) *watchConfig {
+	return &watchConfig{
+		watchID:            watch.WatchID,
+		sourcePublic:       watchpkg.PublicSource(watch.Source, watch.Target),
+		receiverSessionID:  watch.ReceiverSessionID,
+		receiverDelegateID: watch.ReceiverDelegateID,
+		target:             watch.Target,
+		send:               &watchpkg.Send{To: watch.SendTo},
+		generation:         watch.Generation,
+		pending:            make(map[jobstore.WatchSendKey]*jobstore.WatchSendState),
+		sourceDelegateID:   watch.SourceDelegateID,
+		sourceGeneration:   watch.SourceDelegateGeneration,
+		stableReceiver:     watch.StableReceiver,
+	}
 }
 
 func (jm *jobManager) notifyRestartCancelledCallbackWatches() error {

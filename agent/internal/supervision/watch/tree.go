@@ -9,6 +9,7 @@ import (
 type Tree interface {
 	ReserveWatch(jobstore.WatchSendState) (Reservation, error)
 	AcquireWatch(jobstore.WatchSendState) (Receipt, error)
+	CheckWatchReplay(*jobstore.Store, jobstore.WatchSendState) (ReplayAction, error)
 	ResolveWatchTarget(sessionID, delegateID, attentionID string) (FrameTarget, error)
 	ForgetWatchCause(attentionID string)
 }
@@ -21,6 +22,9 @@ type Reservation interface {
 
 // Receipt releases the original tree's delivery fence after settlement.
 type Receipt interface {
+	// Park ends active use. A stop may reclaim a parked receipt; the next
+	// attempt must reacquire publication authority before touching a receiver.
+	Park()
 	Complete() error
 }
 

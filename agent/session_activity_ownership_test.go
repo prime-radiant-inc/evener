@@ -895,24 +895,21 @@ func (f *releasedWatchFixture) manageLane(t *testing.T, operation string) {
 	}
 }
 
-func TestSessionActivityWatchesFollowTheHoldersRuntime(t *testing.T) {
+func TestSessionActivityWatchesEndBeforeHolderRelease(t *testing.T) {
 	t.Parallel()
-	unproven := appwire.SessionActivityCounts{Total: 1}
 	ended := appwire.SessionActivityCounts{Known: true, Total: 1, Completed: 1}
 	for _, tt := range []struct {
 		name      string
 		isolation string
 		release   func(*testing.T, *releasedWatchFixture)
-		want      appwire.SessionActivityCounts
-		state     appwire.SessionWatchState
 		restores  bool
 	}{
-		{name: "idle", want: unproven, state: appwire.SessionWatchStateUnknown, restores: true, release: func(t *testing.T, f *releasedWatchFixture) {
+		{name: "idle", restores: true, release: func(t *testing.T, f *releasedWatchFixture) {
 			if !f.runtime.releaseIdleRuntimeAfterFinalize() {
 				t.Fatal("idle release refused")
 			}
 		}},
-		{name: "capacity", want: unproven, state: appwire.SessionWatchStateUnknown, restores: true, release: func(t *testing.T, f *releasedWatchFixture) {
+		{name: "capacity", restores: true, release: func(t *testing.T, f *releasedWatchFixture) {
 			c := f.root.delegateController
 			c.mu.Lock()
 			c.maxRetainedTerminal = 1
@@ -921,24 +918,25 @@ func TestSessionActivityWatchesFollowTheHoldersRuntime(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{name: "lane unlock", isolation: "worktree", want: unproven, state: appwire.SessionWatchStateUnknown, release: func(t *testing.T, f *releasedWatchFixture) {
+		{name: "lane unlock", isolation: "worktree", release: func(t *testing.T, f *releasedWatchFixture) {
 			f.manageLane(t, "unlock")
 		}},
-		{name: "lane disposal", isolation: "worktree", want: ended, state: appwire.SessionWatchStateEnded, release: func(t *testing.T, f *releasedWatchFixture) {
+		{name: "lane disposal", isolation: "worktree", release: func(t *testing.T, f *releasedWatchFixture) {
 			f.manageLane(t, "dispose")
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			f := newReleasedWatchFixture(t, tt.isolation, true)
+			f.awaitCounts(t, ended)
 
 			tt.release(t, f)
 			if f.root.delegateController.residentDelegateRuntime(f.delegateID) != nil {
 				t.Fatal("release left the runtime resident")
 			}
-			f.awaitCounts(t, tt.want)
-			if state := f.onlyWatchState(t); state != tt.state {
-				t.Fatalf("watch state after the release = %q, want %q", state, tt.state)
+			f.requireFreshCounts(t, ended)
+			if state := f.onlyWatchState(t); state != appwire.SessionWatchStateEnded {
+				t.Fatalf("watch state after the release = %q", state)
 			}
 			if !tt.restores {
 				return
@@ -947,7 +945,7 @@ func TestSessionActivityWatchesFollowTheHoldersRuntime(t *testing.T) {
 			if _, _, err := f.root.restoreColdDelegateAttentionRuntime(f.delegateID); err != nil {
 				t.Fatal(err)
 			}
-			f.awaitCounts(t, ended)
+			f.requireFreshCounts(t, ended)
 			if state := f.onlyWatchState(t); state != appwire.SessionWatchStateEnded {
 				t.Fatalf("watch state after the restore = %q", state)
 			}

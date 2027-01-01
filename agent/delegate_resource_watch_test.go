@@ -752,7 +752,7 @@ func TestDelegateWatch_RetryAddedDuringClaimSettlesBeforeCurrentCursor(t *testin
 	fs.rearm()
 	staleBDone := make(chan error, 1)
 	go func() {
-		_, err := fixture.sourceJM.deliverStableWatchSend(cfg, staleB)
+		_, err := fixture.sourceJM.deliverStableWatchSend(cfg, staleB, false)
 		staleBDone <- err
 	}()
 	<-fs.syncEntered
@@ -1067,9 +1067,6 @@ func TestDelegateWatch_StopFencesAndDrainsBothReceiptClasses(t *testing.T) {
 		}
 		onSessionEventKD(fixture.sourceJM, events.EventCommunicate, events.CommunicateData{Message: "stop cleanup"})
 		pending := fixture.requireOnePending(t)
-		if _, _, _, err := fixture.controller.StopSubtree(rootDelegateActor(fixture.root.ID()), "dlg_source"); err != nil {
-			t.Fatalf("StopSubtree: %v", err)
-		}
 		ackFailure := errors.New("stop cleanup source ack failed")
 		originalAppend := fixture.sourceJM.appendEvent
 		fixture.sourceJM.appendEvent = func(event jobstore.Event) error {
@@ -1080,6 +1077,9 @@ func TestDelegateWatch_StopFencesAndDrainsBothReceiptClasses(t *testing.T) {
 		}
 		if _, err := fixture.sourceJM.drainWatchSends(""); !errors.Is(err, ackFailure) {
 			t.Fatalf("deliver before crash = %v, want %v", err, ackFailure)
+		}
+		if _, _, _, err := fixture.controller.StopSubtree(rootDelegateActor(fixture.root.ID()), "dlg_source"); err != nil {
+			t.Fatalf("StopSubtree: %v", err)
 		}
 		attentionID := watch.StableAttentionID(pending.state)
 		fixture.sourceJM.releaseStableWatchReceipt(pending.state.DeliveryID)
@@ -1145,6 +1145,134 @@ func TestDelegateWatch_StopFencesAndDrainsBothReceiptClasses(t *testing.T) {
 	})
 }
 
+func TestStableWatchPendingRunReplay(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"live", "bootstrap"} {
+		for _, tc := range []struct {
+			name                           string
+			ordinary, lost, accepted, busy bool
+		}{
+			{name: "old ordinary head", ordinary: true, lost: true},
+			{name: "old restart notice", lost: true},
+			{name: "accepted restart notice", lost: true, accepted: true},
+			{name: "notice behind result", busy: true},
+			{name: "notice beside later result"},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				f := newStableWatchRuntimeFixture(t, nil)
+				jm, c := f.sourceJM, f.controller
+				cfg := f.onlyWatchConfig(t)
+				d := jm.watchSendSnapshot(cfg, watch.Caller, "opaque", events.SessionEvent{SessionID: jm.sessionID, Kind: events.EventCommunicate, Data: events.CommunicateData{Message: "opaque"}})
+				d.endNotice = !tc.ordinary
+				if err := jm.recordWatchSendsAndKickErr([]watchSendDelivery{d}); err != nil {
+					t.Fatal(err)
+				}
+				state := f.requireOnePending(t).state
+				attentionID := watch.StableAttentionID(state)
+				if tc.accepted {
+					if _, err := f.root.appendDelegateNotificationDurably(attentionID, watch.NotificationContent(state.Frame)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				clearReason := "auto_removed_terminal"
+				if tc.lost {
+					clearReason = "runtime_lost"
+				}
+				later := watchRegisteredEvent(jm, cfg)
+				later.Watch.Generation = jobstore.NewWatchGeneration()
+				if err := jm.store.AppendBatch([]jobstore.Event{watchClearedEvent(jm, cfg, clearReason, 0), later}); err != nil {
+					t.Fatal(err)
+				}
+				lease := delegateLease{delegateID: state.SourceDelegateID, generation: state.SourceDelegateGeneration}
+				deliveryID := delegateDeliveryID(lease.delegateID, lease.generation)
+				appendController := func(rows ...delegatestore.Event) {
+					t.Helper()
+					c.mu.Lock()
+					defer c.mu.Unlock()
+					if _, err := c.appendLocked(rows...); err != nil {
+						t.Fatal(err)
+					}
+				}
+				appendController(delegatestore.Event{Kind: delegatestore.EventDelegateTerminalPrepared, DelegateID: lease.delegateID,
+					TerminalPrepared: &delegatestore.TerminalPrepared{Generation: lease.generation, Packet: delegateControllerReportedPacket("result")}},
+					delegateRunFinishedEvent(lease, delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "", c.now(), deliveryID, nil))
+				ack := delegatestore.Event{Kind: delegatestore.EventDelegateDeliveryAcknowledged, DelegateID: lease.delegateID,
+					DeliveryAcknowledged: &delegatestore.DeliveryAcknowledged{DeliveryID: deliveryID}}
+				if !tc.busy {
+					appendController(ack)
+					seedDelegateControllerDelivery(t, c, lease.delegateID)
+				}
+				if !tc.busy || mode == "bootstrap" {
+					jm.releaseStableWatchReceipt(state.DeliveryID)
+				}
+				if mode == "bootstrap" {
+					if err := errors.Join(jm.closeStoreOnly(), f.root.closeAttachedTranscript()); err != nil {
+						t.Fatal(err)
+					}
+					c = reopenDelegateController(t, c, f.controllerStorePath)
+				}
+				drain := func() {
+					t.Helper()
+					var err error
+					if mode == "bootstrap" {
+						err = repairStableWatchDeliveriesForBootstrap(c)
+					} else {
+						_, err = jm.drainWatchSends("")
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					if receipts := stableWatchDeliveryReceiptIDs(c); len(receipts) > 0 {
+						t.Fatalf("retained receipts: %v", receipts)
+					}
+				}
+				drain()
+				if tc.busy {
+					if countAttentionEntries(t, f.rootTranscriptPath, attentionID) != 0 || len(jobstore.FoldWatchSends(loadJobStoreEvents(t, jm)).Pending) != 1 {
+						t.Fatal("pending notice passed its unacknowledged result")
+					}
+					appendController(ack)
+					drain()
+				}
+				wantKind, wantAttention := jobstore.EventWatchSendDelivered, 1
+				if tc.lost && !tc.ordinary && !tc.accepted {
+					wantKind, wantAttention = jobstore.EventWatchSendDropped, 0
+				}
+				log := loadJobStoreEvents(t, jm)
+				if got := countAttentionEntries(t, f.rootTranscriptPath, attentionID); got != wantAttention || countExactWatchSendEvents(log, wantKind, state) != 1 || len(jobstore.FoldWatchSends(log).Pending) != 0 {
+					t.Fatalf("attention count = %d, want %d and one %s at %s:%d", got, wantAttention, wantKind, state.DeliveryID, state.UpdateSeq)
+				}
+			})
+		}
+	}
+}
+
+func TestStableWatchCachedDeliveryRechecksAuthority(t *testing.T) {
+	t.Parallel()
+	for _, stop := range []bool{true, false} {
+		f := newStableWatchRuntimeFixture(t, nil)
+		onSessionEventKD(f.sourceJM, events.EventCommunicate, events.CommunicateData{Message: "opaque"})
+		state := f.requireOnePending(t).state
+		requireOnlyStableWatchReceipts(t, f, state.DeliveryID)
+		if stop {
+			if _, _, _, err := f.controller.StopSubtree(rootDelegateActor(f.root.ID()), state.SourceDelegateID); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			changed := state
+			changed.ReceiverSessionID = "another-session"
+			if err := f.sourceJM.store.Append(jobstore.Event{Kind: jobstore.EventWatchSendPending, TS: f.sourceJM.now(), WatchSend: &changed}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err := f.sourceJM.drainWatchSends("")
+		if (err != nil) == stop || countAttentionEntries(t, f.rootTranscriptPath, watch.StableAttentionID(state)) != 0 || len(jobstore.FoldWatchSends(loadJobStoreEvents(t, f.sourceJM)).Pending) != 1 {
+			t.Errorf("cached delivery bypassed authority (stop=%v): %v", stop, err)
+		}
+		requireOnlyStableWatchReceipts(t, f)
+	}
+}
+
 func TestDelegateWatch_TerminalFrameIsDurableAsPendingSend(t *testing.T) {
 	jm := newStableWatchTestJobManager(t)
 	installWatchBelowValidation(t, jm, watch.Request{
@@ -1167,41 +1295,19 @@ func TestDelegateWatch_TerminalFrameIsDurableAsPendingSend(t *testing.T) {
 	}
 }
 
-func TestDelegateWatch_RestartCancellationEmitsEndNotice(t *testing.T) {
-	stateDir := t.TempDir()
-	jm, err := newJobManagerNoSync(stateDir, "source-session", func(delivery.JobNotification) {})
-	if err != nil {
-		t.Fatalf("new source job manager: %v", err)
-	}
-	result, err := jm.configureWatch(watch.Request{
-		Source:               "dlg_source",
-		Target:               watch.Caller,
-		Events:               []string{"communicate"},
-		ReceiverSessionID:    "receiver-session",
-		ReceiverDelegateID:   "dlg_receiver",
-		StableReceiver:       true,
-		ReceiverSendInternal: true,
-		SourceDelegateID:     "dlg_source",
-		SourceGeneration:     1,
-	})
-	if err != nil {
-		t.Fatalf("configure stable watch: %v", err)
-	}
-	if err := jm.closeStoreOnly(); err != nil {
+func TestDelegateWatch_ManagerRestartDefersBoundWatchToController(t *testing.T) {
+	t.Parallel()
+	f := newStableWatchRuntimeFixture(t, nil)
+	cfg := f.onlyWatchConfig(t)
+	if err := f.sourceJM.closeStoreOnly(); err != nil {
 		t.Fatalf("close source job manager: %v", err)
 	}
-	restarted, err := newJobManagerNoSync(stateDir, "source-session", func(delivery.JobNotification) {})
+	restarted, err := newJobManagerNoSync(f.controller.stateDir, f.sourceJM.sessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("restart source job manager: %v", err)
 	}
 	t.Cleanup(func() { _ = restarted.closeStoreOnly() })
-	controller, _ := newDelegateControllerTestHarness(t, 2, 1)
-	seedDelegateControllerRunning(t, controller, "dlg_source", "")
-	seedDelegateControllerRunning(t, controller, "dlg_receiver", "")
-	if _, err := controller.FinishGeneration(delegateLease{delegateID: "dlg_source", generation: 1}, delegateFinish{}); err != nil {
-		t.Fatalf("finish watched generation before restart notice: %v", err)
-	}
-	restarted.watchTree = controller
+	restarted.watchTree = f.controller
 	if err := restarted.noticeUnrestoredWatchEnds(); err != nil {
 		t.Fatalf("notice unrestored watch end: %v", err)
 	}
@@ -1209,16 +1315,15 @@ func TestDelegateWatch_RestartCancellationEmitsEndNotice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load restart end notice: %v", err)
 	}
-	if len(record.Pending) != 1 {
-		t.Fatalf("restart end notices = %#v, want one", record.Pending)
+	if len(record.Pending) != 0 {
+		t.Fatalf("restart end notices = %#v", record.Pending)
 	}
-	for _, pending := range record.Pending {
-		if !pending.EndNotice || !strings.Contains(pending.Frame, "watch ended") || !strings.Contains(pending.Frame, "dlg_source") {
-			t.Fatalf("restart end notice for %s = %#v", result.WatchID, pending)
-		}
-		if !pending.StableReceiver || pending.ReceiverSessionID != "receiver-session" || pending.ReceiverDelegateID != "dlg_receiver" || pending.SourceDelegateID != "dlg_source" || pending.SourceDelegateGeneration != 1 {
-			t.Fatalf("restart end notice lost stable routing identity: %#v", pending)
-		}
+	watches, err := restarted.store.LoadWatches()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := watches[cfg.watchID]; w == nil || !w.Active || w.Generation != cfg.generation {
+		t.Fatalf("manager ended an open run's watch: %+v", w)
 	}
 }
 

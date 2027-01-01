@@ -210,16 +210,13 @@ func (jm *jobManager) deliverPendingWatchSend(cfg *watchConfig, state jobstore.W
 	if !jm.isCurrentPendingWatchSend(cfg, state) {
 		return false, nil
 	}
+	if state.StableReceiver {
+		return jm.deliverStableWatchSend(cfg, state, ensurePending)
+	}
 	if ensurePending {
 		if err := jm.appendWatchSendPendingState(cfg, state); err != nil {
-			jm.enqueueWatchNotifications([]delivery.JobNotification{
-				watchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, "watch send pending state failed: "+delivery.LimitWatchText(err.Error(), watchReadErrorMaxChars)),
-			})
 			return false, err
 		}
-	}
-	if state.StableReceiver {
-		return jm.deliverStableWatchSend(cfg, state)
 	}
 	return false, jm.dropWatchSend(state, cfg, "retired loose watch receiver")
 }
@@ -256,24 +253,21 @@ func (jm *jobManager) dropWatchSendWithLineage(state jobstore.WatchSendState, cf
 	return nil
 }
 
-func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.WatchSendState) (bool, error) {
+func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.WatchSendState, ensurePending bool) (bool, error) {
 	tree := jm.watchTree
 	if tree == nil {
 		return false, errors.New("stable watch controller is unavailable")
 	}
-	receipt := jm.stableWatchReceipt(state.DeliveryID)
-	acquiredReceipt := false
-	if receipt == nil {
-		var err error
-		receipt, err = tree.AcquireWatch(state)
-		if err != nil {
-			return false, err
-		}
-		jm.rememberStableWatchReceipt(state.DeliveryID, receipt)
-		acquiredReceipt = true
+	receipt, err := tree.AcquireWatch(state)
+	if err != nil || receipt == nil {
+		jm.releaseStableWatchReceipt(state.DeliveryID)
+		return false, err
 	}
+	jm.rememberStableWatchReceipt(state.DeliveryID, receipt)
+	defer receipt.Park()
 	folded, err := jm.store.LoadWatchSends()
 	if err != nil {
+		jm.releaseStableWatchReceipt(state.DeliveryID)
 		return false, err
 	}
 	pending := folded.Pending[state.Key]
@@ -284,9 +278,7 @@ func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.Wa
 		// path would escalate to exit 1 (#327). Reserve the hard error for
 		// genuine staleness.
 		if jm.watchSendDelivered(state.DeliveryID) {
-			if acquiredReceipt {
-				jm.releaseStableWatchReceipt(state.DeliveryID)
-			}
+			jm.releaseStableWatchReceipt(state.DeliveryID)
 			return false, nil
 		}
 		// A newer frame for the same key coalesced over this one while it was
@@ -299,7 +291,28 @@ func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.Wa
 		if jm.watchSendSuperseded(state.DeliveryID) || (pending != nil && pending.UpdateSeq > state.UpdateSeq) {
 			return false, nil
 		}
+		jm.releaseStableWatchReceipt(state.DeliveryID)
 		return false, errors.New("stable watch delivery is not the durable pending head")
+	}
+	if !pending.StableReceiver || pending.ReceiverSessionID != state.ReceiverSessionID || pending.ReceiverDelegateID != state.ReceiverDelegateID ||
+		pending.SourceDelegateID != state.SourceDelegateID || pending.SourceDelegateGeneration != state.SourceDelegateGeneration || pending.EndNotice != state.EndNotice {
+		jm.releaseStableWatchReceipt(state.DeliveryID)
+		return false, errDelegateStaleLease
+	}
+	action, err := tree.CheckWatchReplay(jm.store, state)
+	if err != nil || action == watch.Defer {
+		jm.releaseStableWatchReceipt(state.DeliveryID)
+		return false, err
+	}
+	if action == watch.DropObsolete {
+		return false, jm.dropWatchSend(state, cfg, watch.ObsoleteReason)
+	}
+	// Refresh the verified journal head, never an unvalidated cached copy.
+	state = *pending
+	if ensurePending && !state.EndNotice {
+		if err := jm.appendWatchSendPendingState(cfg, state); err != nil {
+			return false, err
+		}
 	}
 	attentionID := watch.StableAttentionID(state)
 	receiver, err := tree.ResolveWatchTarget(state.ReceiverSessionID, state.ReceiverDelegateID, attentionID)
@@ -600,6 +613,7 @@ func (jm *jobManager) verifyStableWatchEnqueue(enqueueReceipt watch.Reservation,
 		return false, err
 	}
 	jm.rememberStableWatchReceipt(persisted.DeliveryID, deliveryReceipt)
+	defer deliveryReceipt.Park()
 	folded, err := jm.store.LoadWatchSends()
 	if err != nil {
 		jm.enqueueWatchNotifications([]delivery.JobNotification{
@@ -972,11 +986,13 @@ func watchSendTerminalSnapshotsLocked(cfg *watchConfig, kind jobstore.EventKind,
 	return snapshot
 }
 
+// A detached delegate frame belongs to its finished run. Neither a successor
+// using the same public key nor a later clear owns its delivery.
 func (jm *jobManager) detachedWatchSendTerminalSnapshotsLocked(key watchKey, kind jobstore.EventKind, reason string, now time.Time) ([]*watchConfig, []watchSendTerminalSnapshot) {
 	var cfgs []*watchConfig
 	var snapshots []watchSendTerminalSnapshot
 	for cfg := range jm.watches.Detached() {
-		if !watchConfigMatchesWatchKey(cfg, key) {
+		if cfg.boundToDelegateRun() || !watchConfigMatchesWatchKey(cfg, key) {
 			continue
 		}
 		snapshot := watchSendTerminalSnapshotMatchingKeyLocked(cfg, key, kind, reason, now)
@@ -1000,7 +1016,7 @@ func (jm *jobManager) detachedWatchSendTerminalSnapshotsByWatchIDLocked(watchID 
 	var snapshots []watchSendTerminalSnapshot
 	hidden := false
 	for cfg := range jm.watches.Detached() {
-		if cfg == nil || cfg.watchID != watchID {
+		if cfg == nil || cfg.watchID != watchID || cfg.boundToDelegateRun() {
 			continue
 		}
 		if allow != nil && !allow(cfg) {
@@ -1194,11 +1210,17 @@ func (jm *jobManager) appendWatchSendPendingState(cfg *watchConfig, state jobsto
 		return nil
 	}
 	pending := state
-	return jm.appendWatchSendEvents([]jobstore.Event{{
+	err := jm.appendWatchSendEvents([]jobstore.Event{{
 		Kind:      jobstore.EventWatchSendPending,
 		TS:        jm.now(),
 		WatchSend: &pending,
 	}})
+	if err != nil {
+		jm.enqueueWatchNotifications([]delivery.JobNotification{
+			watchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, "watch send pending state failed: "+delivery.LimitWatchText(err.Error(), watchReadErrorMaxChars)),
+		})
+	}
+	return err
 }
 
 type pendingWatchSendDelivery struct {

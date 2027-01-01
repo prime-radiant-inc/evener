@@ -18,8 +18,12 @@ func (jm *jobManager) rememberStableWatchReceipt(deliveryID string, receipt watc
 		return
 	}
 	jm.mu.Lock()
+	prior := jm.watchSends.Receipt(deliveryID)
 	jm.watchSends.RememberReceipt(deliveryID, receipt)
 	jm.mu.Unlock()
+	if prior != nil && prior != receipt {
+		_ = prior.Complete()
+	}
 }
 
 func (jm *jobManager) stableWatchReceipt(deliveryID string) watch.Receipt {

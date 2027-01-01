@@ -549,6 +549,14 @@ func (c *delegateTreeController) appendLocked(events ...delegatestore.Event) ([]
 	}
 	c.durable = next
 	for _, event := range appended {
+		if event.DeliveryAcknowledged != nil {
+			if end := c.watchRunEnds[event.DelegateID]; end != nil && end.released == nil && !end.ready {
+				end.ready = true
+				if c.rootRuntime != nil {
+					go c.rootRuntime.notify()
+				}
+			}
+		}
 		if event.RunStarted != nil {
 			c.runStarts[leaseForRun(event.DelegateID, event.RunStarted.Generation)] = event.RunStarted.Trigger
 		}

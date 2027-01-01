@@ -18,6 +18,7 @@ import (
 type BootstrapSnapshot struct {
 	StateDir      string
 	StorePaths    []string
+	CheckReplay   func(*jobstore.Store, jobstore.WatchSendState) (ReplayAction, error)
 	ReceiverByID  map[string]ReceiverSnapshot
 	AttentionOpen delivery.AttentionWriterOpener
 	Now           func() time.Time
@@ -26,6 +27,43 @@ type BootstrapSnapshot struct {
 type ReceiverSnapshot struct {
 	SessionID     string
 	TranscriptRef string
+}
+
+type ReplayAction uint8
+
+const (
+	Publish ReplayAction = iota
+	Defer
+	DropObsolete
+	ObsoleteReason = "restart notice superseded by a later delegate run"
+)
+
+// AdvancedNotice resolves only notices from an earlier run. A later install
+// can hide the original clear in the current watch fold. The receiver may
+// already have accepted that attention before its source acknowledgement.
+func AdvancedNotice(store *jobstore.Store, state jobstore.WatchSendState, stateDir, ref string) (ReplayAction, error) {
+	clears, err := store.LoadEventsWhere(func(event *jobstore.Event) bool {
+		return event.Kind == jobstore.EventWatchCleared && event.WatchID == state.Key.WatchID && event.Watch != nil &&
+			event.Watch.Generation == state.Key.WatchGeneration && event.Watch.EndReason == "runtime_lost"
+	})
+	if err != nil || len(clears) == 0 {
+		return Publish, err
+	}
+	path, id, err := delivery.DelegateTranscriptPathFromRef(stateDir, ref)
+	if err != nil {
+		return Defer, err
+	}
+	if id != state.ReceiverSessionID {
+		return Defer, fmt.Errorf("stable watch receiver transcript session %q does not match %q", id, state.ReceiverSessionID)
+	}
+	fold, err := attentionfold.Read(path, id)
+	if err != nil {
+		return Defer, err
+	}
+	if _, accepted := fold.Content[StableAttentionID(state)]; accepted {
+		return Publish, nil
+	}
+	return DropObsolete, nil
 }
 
 type deliveryIdentity struct {
@@ -103,11 +141,12 @@ func (snapshot BootstrapSnapshot) repairStore(storePath string) (err error) {
 	if len(eventsLog) == 0 && !diagnostics.TornTail {
 		return nil
 	}
-	store, err := jobstore.Open(storePath)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, store.Close()) }()
+	return jobstore.WithStore(storePath, func(store *jobstore.Store) error {
+		return snapshot.repairPending(store, eventsLog)
+	})
+}
+
+func (snapshot BootstrapSnapshot) repairPending(store *jobstore.Store, eventsLog []jobstore.Event) error {
 	folded := jobstore.FoldWatchSends(eventsLog)
 	pending := make([]jobstore.WatchSendState, 0, len(folded.Pending))
 	current := make(map[deliveryIdentity]struct{}, len(folded.Pending))
@@ -167,6 +206,23 @@ func (snapshot BootstrapSnapshot) repairStore(storePath string) (err error) {
 		exact := current.Pending[state.Key]
 		if exact == nil || exact.DeliveryID != state.DeliveryID || exact.UpdateSeq != state.UpdateSeq {
 			continue
+		}
+		state = *exact
+		if snapshot.CheckReplay != nil {
+			action, err := snapshot.CheckReplay(store, state)
+			if err != nil {
+				return err
+			}
+			switch action {
+			case Defer:
+				continue
+			case DropObsolete:
+				state.DiagnosticReason = ObsoleteReason
+				if err := store.Append(jobstore.Event{Kind: jobstore.EventWatchSendDropped, TS: snapshot.Now(), WatchSend: &state}); err != nil {
+					return err
+				}
+				continue
+			}
 		}
 		receiver, ok := snapshot.ReceiverByID[state.ReceiverDelegateID]
 		if !ok || receiver.SessionID == "" || receiver.TranscriptRef == "" || receiver.SessionID != state.ReceiverSessionID {
