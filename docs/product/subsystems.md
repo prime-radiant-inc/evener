@@ -593,6 +593,10 @@ stay with that generation even if the manager rebinds. The tree shares
 and counts drive turns separately. S13 checks [worktree owner liveness](../../agent/internal/worktree/owner_liveness.go)
 separately: a free lock can mean an idle, resumable root and alone grants
 no authority to unlock or collect a lane.
+[Removal checks](../../agent/internal/worktree/removal.go) distinguish a
+deleted lane from an unavailable directory and protect nested worktrees,
+uncommitted changes and initialized submodules. The session supplies the Git
+runner and orders the checks for each operation.
 
 S12 binds the [job manager](../../agent/jobs.go) to its session before
 publishing it. The manager reads its live journal and captures
