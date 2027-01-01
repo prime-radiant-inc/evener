@@ -1,6 +1,7 @@
 package jobstore
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -1096,5 +1098,36 @@ func TestAdvanceCursorLocked_UnterminatedLine(t *testing.T) {
 	}
 	if got := s.cursor.folds.jobs["j1"]; got == nil || got.Status != StatusRunning {
 		t.Errorf("folded job = %+v, want the complete line's running start", got)
+	}
+}
+
+func TestAdvanceCursorLocked_NonexistentFile(t *testing.T) {
+	s := &Store{fs: afero.NewMemMapFs(), path: "/nonexistent/jobs.jsonl"}
+	if tail, err := s.advanceCursorLocked(); err != nil || tail != nil {
+		t.Fatalf("advanceCursorLocked on nonexistent file = (%v, %v), want (nil, nil)", tail, err)
+	}
+}
+
+func TestAppendJournalLine_KeepsTerminatorsAndGrowsPastTheReadBuffer(t *testing.T) {
+	wide := strings.Repeat("w", 100)
+	reader := bufio.NewReaderSize(strings.NewReader("a\n"+wide+"\npartial"), 16)
+	var got []string
+	var buf []byte
+	for {
+		var err error
+		buf, err = appendJournalLine(reader, buf[:0])
+		if len(buf) > 0 {
+			got = append(got, string(buf))
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("appendJournalLine: %v", err)
+		}
+	}
+	want := []string{"a\n", wide + "\n", "partial"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("lines = %q, want %q", got, want)
 	}
 }

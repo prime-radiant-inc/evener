@@ -2706,6 +2706,64 @@ func TestReadValidPendingOutputMeta_ExactAndErrors(t *testing.T) {
 	if _, _, err := readValidPendingOutputMeta(fs, pendingPath, finalPath, outPath, 5); err == nil {
 		t.Fatalf("expected missing-final-meta error")
 	}
+
+	// Suffix-hash open error when output file is missing.
+	if _, err := outputFileHasSuffixSHA256(fs, "missing", 0, 4, "x"); err == nil {
+		t.Fatalf("expected suffix open error for missing output")
+	}
+}
+
+func TestReadValidPendingOutputMeta_DeepReconcile(t *testing.T) {
+	fs := afero.NewMemMapFs()
+	outPath, pendingPath, finalPath := w3subSeedPendingScenario(t, fs)
+	meta, ok, err := readValidPendingOutputMeta(fs, pendingPath, finalPath, outPath, 10)
+	if !ok || err != nil {
+		t.Fatalf("deep reconcile: ok=%v err=%v", ok, err)
+	}
+	if meta.RetainedStart != 10 || meta.RetainedSHA256 != outputBytesSHA256([]byte("0123456789")) {
+		t.Fatalf("reconciled pending meta = %+v", meta)
+	}
+}
+
+func TestReadValidOutputMetaFs_RejectionCases(t *testing.T) {
+	const content = "0123456789"
+	fullHash := outputBytesSHA256([]byte(content))
+	for _, tc := range []struct {
+		name     string
+		retained int64
+		meta     *outputMeta
+		raw      string
+		wantErr  bool
+	}{
+		{name: "absent", retained: 10},
+		{name: "sha mismatch", retained: 10, meta: &outputMeta{TotalBytes: 10, RetainedSHA256: "deadbeef"}, wantErr: true},
+		{name: "retained mismatch", retained: 5, meta: &outputMeta{TotalBytes: 10, RetainedSHA256: fullHash}, wantErr: true},
+		{name: "invalid retained bytes", retained: 10, meta: &outputMeta{TotalBytes: 1, RetainedStart: 5, RetainedSHA256: fullHash}, wantErr: true},
+		{name: "corrupt json", retained: 10, raw: "{not json", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := afero.NewMemMapFs()
+			const outPath = "job.out"
+			metaPath := outputMetaPath(outPath)
+			if err := afero.WriteFile(fs, outPath, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if tc.meta != nil {
+				writeTestOutputMeta(t, fs, metaPath, *tc.meta)
+			} else if tc.raw != "" {
+				if err := afero.WriteFile(fs, metaPath, []byte(tc.raw), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, ok, err := readValidOutputMetaFs(fs, metaPath, outPath, tc.retained)
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+			if !tc.wantErr && (ok || err != nil) {
+				t.Fatalf("got ok=%v err=%v, want (false, nil)", ok, err)
+			}
+		})
+	}
 }
 
 func TestWriteOutputMetaFileFs_EmptyPathAndError(t *testing.T) {

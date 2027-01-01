@@ -250,4 +250,11 @@ func TestDiscoverEvenerWideCommands_HomeFallback(t *testing.T) {
 	if !ok || cmd.Source != "user" || cmd.Body != "home body" {
 		t.Fatalf("commands = %+v, want user command 'home' with body 'home body'", got)
 	}
+
+	orig := evenerwideUserHomeDir
+	t.Cleanup(func() { evenerwideUserHomeDir = orig })
+	evenerwideUserHomeDir = func() (string, error) { return "", os.ErrNotExist }
+	if dir := globalCommandsDir(); dir != "" {
+		t.Fatalf("globalCommandsDir() with UserHomeDir error = %q, want empty", dir)
+	}
 }

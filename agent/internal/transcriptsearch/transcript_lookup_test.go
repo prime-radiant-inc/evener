@@ -1627,6 +1627,21 @@ func TestResolveTranscript_CurrentInvalidSessionID(t *testing.T) {
 	}
 }
 
+func TestResolveTranscript_CurrentSessionBeforeFileExists(t *testing.T) {
+	t.Parallel()
+	const sid = "02wMz5Txv2enqVTitaig6F"
+	path, ref, err := Resolve("", t.TempDir(), sid)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.HasSuffix(path, sid+".transcript.jsonl") {
+		t.Fatalf("path = %q", path)
+	}
+	if ref != "local:"+sid {
+		t.Fatalf("ref = %q, want local:%s", ref, sid)
+	}
+}
+
 func TestEnumerateBuckets_RejectsMalformedGlobRoot(t *testing.T) {
 	t.Parallel()
 	if _, err := enumerateBuckets("["); err == nil {

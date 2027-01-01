@@ -481,6 +481,22 @@ func TestFindBuckets(t *testing.T) {
 			t.Fatalf("got buckets=%v scope=%q", buckets, scope)
 		}
 	})
+
+	t.Run("all-projects returns sibling project buckets", func(t *testing.T) {
+		t.Parallel()
+		projects := filepath.Join(t.TempDir(), "evener", "projects")
+		current := filepath.Join(projects, "project-a-0123456789")
+		sibling := filepath.Join(projects, "project-b-0123456789")
+		for _, d := range []string{current, sibling} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		buckets, scope, _ := findBuckets(current, scopeAllProjects)
+		if scope != scopeAllProjects || len(buckets) != 2 {
+			t.Fatalf("got buckets=%v scope=%q, want 2 buckets and all_projects", buckets, scope)
+		}
+	})
 }
 
 func TestClampFindLimit(t *testing.T) {
