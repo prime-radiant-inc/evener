@@ -1769,6 +1769,11 @@ func newStableWatchRuntimeBase(t *testing.T, rootFS afero.Fs) *stableWatchRuntim
 	t.Helper()
 	controller, controllerStorePath := newDelegateControllerTestHarness(t, 2, 1)
 	seedDelegateControllerRunning(t, controller, "dlg_source", "")
+	return bindStableWatchRuntime(t, rootFS, controller, controllerStorePath)
+}
+
+func bindStableWatchRuntime(t *testing.T, rootFS afero.Fs, controller *delegateTreeController, controllerStorePath string) *stableWatchRuntimeFixture {
+	t.Helper()
 	rootID := "root-session"
 	sourceID := "child-dlg_source"
 	rootJM, err := newJobManager(controller.stateDir, rootID, func(delivery.JobNotification) {})
