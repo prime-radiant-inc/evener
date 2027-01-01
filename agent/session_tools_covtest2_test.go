@@ -53,19 +53,31 @@ func TestMarshalDelegateCreateResult_DropsOptionalFieldsInOrder(t *testing.T) {
 	}
 }
 
+// assertResultToolName checks the result tool name selected by cfg.
+func assertResultToolName(t *testing.T, cfg SessionConfig, want string) {
+	t.Helper()
+	if got := (&Session{cfg: cfg}).resultToolName(); got != want {
+		t.Fatalf("resultToolName = %q, want %q", got, want)
+	}
+}
+
+func TestResultToolName_Default(t *testing.T) {
+	t.Parallel()
+	assertResultToolName(t, SessionConfig{}, "communicate")
+}
+
+func TestResultToolName_Custom(t *testing.T) {
+	t.Parallel()
+	assertResultToolName(t, SessionConfig{ResultToolName: "custom_result"}, "custom_result")
+}
+
 // TestResultToolName covers the resultToolName helper.
 func TestResultToolName(t *testing.T) {
 	t.Parallel()
 	t.Run("default", func(t *testing.T) {
-		s := &Session{}
-		if got := s.resultToolName(); got != "communicate" {
-			t.Fatalf("expected 'communicate', got %q", got)
-		}
+		assertResultToolName(t, SessionConfig{}, "communicate")
 	})
 	t.Run("custom", func(t *testing.T) {
-		s := &Session{cfg: SessionConfig{ResultToolName: "custom_tool"}}
-		if got := s.resultToolName(); got != "custom_tool" {
-			t.Fatalf("expected 'custom_tool', got %q", got)
-		}
+		assertResultToolName(t, SessionConfig{ResultToolName: "custom_tool"}, "custom_tool")
 	})
 }
