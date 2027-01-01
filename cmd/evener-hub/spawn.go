@@ -575,8 +575,7 @@ func buildSpawnArgs(req hubcore.SpawnRequest) []string {
 		args = append(args, "--run-dir", req.RunDir)
 	}
 	if req.ACPHarness != "" {
-		args = append(args, "--acp-harness", req.ACPHarness)
-		args = append(args, "--daemon-idle-timeout", req.Resolved.DaemonIdleTimeout.String())
+		args = append(args, "--acp-harness", req.ACPHarness, "--daemon-idle-timeout", req.Resolved.DaemonIdleTimeout.String())
 		for _, choice := range req.ConfigOptions {
 			args = append(args, "--acp-config-option", choice.ConfigID+"="+choice.Value)
 		}
@@ -610,8 +609,7 @@ func buildResumeArgs(req hubcore.ResumeRequest) []string {
 		args = append(args, "--run-dir", req.RunDir)
 	}
 	if req.ACPHarness != "" {
-		args = append(args, "--acp-harness", req.ACPHarness)
-		args = append(args, "--daemon-idle-timeout", req.Resolved.DaemonIdleTimeout.String())
+		args = append(args, "--acp-harness", req.ACPHarness, "--daemon-idle-timeout", req.Resolved.DaemonIdleTimeout.String())
 		if req.Resolved.PeerMessaging {
 			args = append(args, "--peer-messaging")
 		}

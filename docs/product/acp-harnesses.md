@@ -30,7 +30,9 @@ vendor state. A failed restore leaves history available.
 The Hub's idle timeout applies to ACP workers that can resume. If a
 harness cannot resume, Evener keeps its live conversation open while
 the session is unarchived. Archiving lets the idle worker stop after
-one minute, even for that harness. You can still read the transcript,
+at most one minute of idle time, once the Hub confirms the session is
+still archived. If the Hub is unavailable, the worker stays open and
+tries again. You can still read the transcript,
 but unarchiving after exit cannot bring back the vendor conversation.
 
 ### Separate admission from delivery

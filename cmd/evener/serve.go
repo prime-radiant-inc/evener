@@ -27,6 +27,7 @@ import (
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	hubcmd "primeradiant.com/evener/cmd/evener-hub"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars"
@@ -251,6 +252,7 @@ type serveDeps struct {
 	// Nil means agent.RealRetirementClock(); tests inject a fake to drive the
 	// idle deadline deterministically.
 	retirementClock agent.RetirementClock
+	confirmArchive  func(context.Context, string, string) bool
 	// retirementObserve reports the retirement pipeline's observable beats —
 	// root_published, claim_consumed, prepared, committed, released — with
 	// the root session id each beat belongs to. Nil in production; invoked
@@ -295,8 +297,9 @@ func (d serveDeps) serveDiagnosticOut() io.Writer {
 
 func defaultServeDeps() serveDeps {
 	return serveDeps{
-		newFlagSet: flag.NewFlagSet,
-		getwd:      os.Getwd, ensureConfigDirs: cmdutil.EnsureUserConfigDirs,
+		confirmArchive: hubcmd.ConfirmDaemonArchive,
+		newFlagSet:     flag.NewFlagSet,
+		getwd:          os.Getwd, ensureConfigDirs: cmdutil.EnsureUserConfigDirs,
 		resolveMeta: cmdutil.ResolveSessionMeta, newClient: newUnloggedServeLLMClient,
 		attachAPILogger: serveAttachSessionAPILogger,
 		buildProfile:    buildInitialProfile, applyCheap: cmdutil.ApplyFastCheapModel,

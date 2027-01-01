@@ -7,13 +7,15 @@ import (
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
+	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/rendezvous"
 	"primeradiant.com/evener/server"
 )
 
 // ACP roots never clear into a new identity. The registration and the vendor
 // binding belong to this worker until its store closes.
-func (w *acpWorker) installRetirement(srv *server.Server, registration *rvreg.Registration, cancel context.CancelFunc) (func(), error) {
+func (w *acpWorker) installRetirement(srv *server.Server, registration *rvreg.Registration, cancel context.CancelFunc, confirmArchive func(context.Context, string, string) bool) (func(), error) {
 	c := w.retirement.Load()
 	var root *agent.Session
 	if w.fullHost != nil {
@@ -21,7 +23,7 @@ func (w *acpWorker) installRetirement(srv *server.Server, registration *rvreg.Re
 	}
 	// A short configured timeout is not consent to lose a vendor conversation.
 	// Publish the archive decision and deadline together. Once a claim enters
-	// preparation Retarget refuses writes, so the evidence cannot go stale.
+	// preparation Retarget refuses writes, but the Hub can still save an unarchive.
 	var policy sync.Mutex
 	archived := false
 	evidence := func() []agent.RetirementBlocker {
@@ -45,6 +47,15 @@ func (w *acpWorker) installRetirement(srv *server.Server, registration *rvreg.Re
 		return server.DaemonLifecycleFromSnapshot(snap)
 	}
 	retire := func(ctx context.Context, claim *agent.RetirementClaim) error {
+		// The claim fences new work. Check whether releasing this root or a
+		// child actually depends on permission to lose a live conversation.
+		if w.retirementBlocker(false) != "" {
+			entry, ok := registration.Entry()
+			if !ok || !confirmArchive(ctx, envvars.EVENERHubStateRoot.Getenv(), rendezvous.OwnershipFingerprint(entry)) {
+				_ = c.Abort(claim, "prepare_failed")
+				return appwire.Unavailable("cannot confirm that the session is still archived")
+			}
+		}
 		if err := c.Commit(claim); err != nil {
 			_ = c.Abort(claim, "prepare_failed")
 			return err

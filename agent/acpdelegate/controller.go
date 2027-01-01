@@ -379,11 +379,14 @@ func (c *Controller) RetirementBlocked() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, id := range c.order {
+		if aggregate := c.state[id]; aggregate != nil && aggregate.CurrentRunOpen {
+			return true
+		}
 		if c.resuming[id] || c.stopPendingLocked(id, c.children[id]) || c.pendingStopSeqLocked(id) != 0 {
 			return true
 		}
 	}
-	return c.runningLocked() != 0
+	return false
 }
 
 // runningLocked counts the children whose current generation is still inside

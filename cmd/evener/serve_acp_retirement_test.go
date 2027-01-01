@@ -3,10 +3,13 @@
 package main
 
 import (
+	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -50,7 +53,21 @@ func TestACPIdleRetirementResumesVendorConversation(t *testing.T) {
 }
 
 func TestACPIdleRetirementRequiresArchiveWithoutResume(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv(envvars.EVENERHubStateRoot.Name, root)
 	r, clock := acpRetirementRun(t)
+	var savedGeneration atomic.Value
+	configure := r.depsHook
+	r.depsHook = func(deps serveDeps) serveDeps {
+		confirm := deps.confirmArchive
+		deps.confirmArchive = func(ctx context.Context, dir, generation string) bool {
+			if saved := savedGeneration.Load(); saved != nil {
+				return dir == root && generation == saved
+			}
+			return confirm(ctx, dir, generation)
+		}
+		return configure(deps)
+	}
 	r.registerWirePeer(t)
 	entry, done, stop := r.startRegisteredBySignal(t, "--acp-harness", "fixture", "--daemon-idle-timeout=1m")
 	defer stop()
@@ -87,6 +104,24 @@ func TestACPIdleRetirementRequiresArchiveWithoutResume(t *testing.T) {
 	if d := clock.awaitArm(t); d != time.Minute {
 		t.Fatalf("archive deadline: %s", d)
 	}
+	refused, err = client.DaemonRetire(t.Context(), appwire.DaemonRetireParams{Identity: identity})
+	if err == nil && refused.Accepted {
+		t.Fatal("lost the vendor conversation without confirming the saved archive decision")
+	}
+	testwait.Until(t, "manual refusal restores idle deadline", func() bool {
+		status, err := client.DaemonStatus(t.Context(), appwire.DaemonStatusParams{})
+		return err == nil && status.Lifecycle.Deadline != ""
+	})
+	clock.Advance(time.Minute)
+	clock.fire(t)
+	testwait.Until(t, "automatic refusal restores idle deadline", func() bool {
+		status, err := client.DaemonStatus(t.Context(), appwire.DaemonStatusParams{})
+		return err == nil && status.Lifecycle.LastAttempt != nil && status.Lifecycle.LastAttempt.Error != "" && status.Lifecycle.Deadline != ""
+	})
+	if row := readOwnerThread(t, client, entry); !row.Evener.Capabilities.Send {
+		t.Fatal("conversation unavailable after failed archive confirmation")
+	}
+	savedGeneration.Store(identity.Generation)
 	clock.Advance(time.Minute)
 	clock.fire(t)
 	awaitACPExit(t, done)
@@ -100,13 +135,8 @@ func TestACPIdleRetirementRequiresArchiveWithoutResume(t *testing.T) {
 
 func awaitACPExit(t *testing.T, done <-chan error) {
 	t.Helper()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(testwait.Budget(t)):
-		t.Fatal("idle worker did not exit")
+	if err := testwait.Receive(t, "idle worker exit", done); err != nil {
+		t.Fatal(err)
 	}
 }
 

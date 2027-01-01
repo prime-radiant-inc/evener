@@ -843,7 +843,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	entry := serveOwnerEntry(listener, id, ref, cwd, stateDir, token)
 	entry.Agent = profileID
 	registration := &rvreg.Registration{}
-	runRetirement, err := w.installRetirement(srv, registration, cancel)
+	runRetirement, err := w.installRetirement(srv, registration, cancel, deps.confirmArchive)
 	if err != nil {
 		return err
 	}

@@ -10,7 +10,10 @@ identity.
 admission rules and ownership checks. An unarchived live vendor session
 requires advertised resume support and a saved vendor ID to retire. The
 Hub sends the archive decision with the timeout update. Only an explicit
-archive decision lifts that requirement; unarchiving restores it. Turns,
+archive decision lifts that requirement; unarchiving restores it. Before
+giving up a live root or child that cannot resume, the worker verifies its
+exact generation against the Hub's saved archive decision. A missing or
+unconfirmed decision reopens admission and rearms the idle timer. Turns,
 queued input, questions and unfinished delegate work still block retirement.
 Retirement preserves the journal for resume or history-only access.
 

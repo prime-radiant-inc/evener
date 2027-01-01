@@ -29,11 +29,12 @@ func (w *acpWorker) delegateRetirementBlocked(archived bool) bool {
 	}
 	// Archive permits releasing a resident that cannot resume, but never
 	// interrupts an active turn, job, watch or pending teardown.
-	if !archived {
-		for _, child := range d.children {
-			if child.live() && (!child.store.SupportsResumeRecorded() || child.store.VendorID() == "") {
-				return true
-			}
+	if archived {
+		return false
+	}
+	for _, child := range d.children {
+		if child.live() && (!child.store.SupportsResumeRecorded() || child.store.VendorID() == "") {
+			return true
 		}
 	}
 	return false
