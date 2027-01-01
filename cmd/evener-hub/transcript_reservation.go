@@ -148,19 +148,8 @@ func reserveTranscriptOwner(member hubcore.PastEntry) (*os.File, error) {
 	path := schema.SessionAPILogPath(dir, row.ID)
 	before, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		if row.ACPHarness != "" {
-			return nil, nil
-		}
-		// Saving a native fork writes neither owner file. A resume holds
-		// transcript admission even if its API log is later unlinked.
-		if exists || row.IsSubagent || row.ParentSessionID == "" {
-			return nil, errTranscriptOwner
-		}
-		meta, err := transcriptFamilyLoadMeta(dir, row.ID)
-		if err != nil || meta.ACPHarness != "" || meta.IsSubagent ||
-			meta.ParentSessionID != row.ParentSessionID || meta.DivergenceTurn < 1 {
-			return nil, errTranscriptOwner
-		}
+		// API logs are optional. A native writer holds transcript admission
+		// even if its log is unlinked while open.
 		return nil, nil
 	}
 	if err != nil || !before.Mode().IsRegular() {

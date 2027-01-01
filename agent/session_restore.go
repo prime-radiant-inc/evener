@@ -751,7 +751,7 @@ func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta *schema.
 	if transcriptEntries.Len() > 0 {
 		divergenceTurn = recovered.Divergence(divergenceTurn)
 	}
-	recovered.Turns = escapeHistoryWithSessionProvenance(recovered.Turns, divergenceTurn, clientMutationSteeringOrigins(clientMutations))
+	recovered.Turns = escapeHistoryWithSessionProvenance(recovered.Turns, divergenceTurn, conversation.ClientMutationSteeringOrigins(clientMutations))
 	if transcriptEntries.Len() > 0 {
 		recovered.Turns = foldTranscriptGrepResults(recovered, false, cfg.ToolOutputLimits, store)
 	}
@@ -1228,7 +1228,7 @@ func (s *Session) runPostInitRestoreSideEffects(jm *jobManager, restoreCfg *Rest
 func (s *Session) restoreDerivedSessionState(meta *schema.SessionMeta, divergenceTurn int, transcriptEntries *transcript.Entries, restoreCfg *RestoreSessionConfig) {
 	// Only an unanswered ask can restore awaiting. The divergence scopes
 	// steering provenance to this session's own turns, never its inherited prefix.
-	steeringProvenance := clientMutationSteeringOrigins(s.clientMutations)
+	steeringProvenance := conversation.ClientMutationSteeringOrigins(s.clientMutations)
 	restoredState, restoredAskPending, isAskRound := admission.DeriveRestoredState(s.history, divergenceTurn, steeringProvenance)
 	// Only a turn that accepted send_and_await_answer (and no later reply)
 	// restores the answer pause; it shares SessionAwaiting with an ask round.

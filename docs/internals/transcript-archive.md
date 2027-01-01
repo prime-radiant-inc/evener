@@ -52,9 +52,10 @@ missing `.meta.json.lock` in the existing sessions directory. It never replaces
 a lock or recreates session metadata. It yields to a busy writer and rechecks
 the family under both metadata writer locks before publication.
 
-A saved native fork can compress before its first send, when neither owner file
-exists. The worker verifies the fork metadata and reserves any existing API log.
-A native livelock without a matching API log defers compression.
+The worker reserves every existing API log in the family. It never creates a
+missing log. A native writer holds transcript admission even if its open log
+is unlinked. A held livelock defers compression, and ACP sessions require a
+livelock file even when idle.
 
 On Linux the worker checks for open writers with a read lease on direct ext,
 XFS and Btrfs mounts. A lease on a stacked filesystem may miss writers on the

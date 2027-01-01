@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/activitybound"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/task"
@@ -957,6 +958,94 @@ func TestDescriptorRestoresResultSchema(t *testing.T) {
 			t.Fatalf("second RestoreResultSchema = %#v, want the committed schema", second)
 		}
 	})
+}
+
+func TestStateTranscriptAuthor(t *testing.T) {
+	t.Parallel()
+	unknown := schema.TranscriptAuthor{Kind: schema.TranscriptAuthorUnknown}
+	cleanPath := filepath.Join(t.TempDir(), "delegates.jsonl")
+	cleanStore, err := Open(cleanPath)
+	if err != nil {
+		t.Fatalf("Open clean journal: %v", err)
+	}
+	if err := cleanStore.Close(); err != nil {
+		t.Fatalf("Close clean journal: %v", err)
+	}
+	cleanEvents, err := ReadEvents(cleanPath)
+	if err != nil {
+		t.Fatalf("ReadEvents clean journal: %v", err)
+	}
+	empty, err := Fold(cleanEvents)
+	if err != nil {
+		t.Fatalf("Fold clean journal: %v", err)
+	}
+	if got := empty.TranscriptAuthor("dlg_missing", "root-logical"); got != unknown {
+		t.Fatalf("missing delegate author = %+v, want unknown", got)
+	}
+
+	longName := strings.Repeat("界", activitybound.MaxLabelRunes+1)
+	path := filepath.Join(t.TempDir(), "delegates.jsonl")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open journal: %v", err)
+	}
+	parent := createdEvent("dlg_parent", "")
+	parent.Created.Descriptor.Name = "Parent Label"
+	child := createdEvent("dlg_child", "dlg_parent")
+	child.Created.Descriptor.Name = longName
+	if _, _, err := store.AppendBatch(make(State), []Event{parent, child}); err != nil {
+		_ = store.Close()
+		t.Fatalf("AppendBatch: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close journal: %v", err)
+	}
+	events, err := ReadEvents(path)
+	if err != nil {
+		t.Fatalf("ReadEvents: %v", err)
+	}
+	state, err := Fold(events)
+	if err != nil {
+		t.Fatalf("Fold: %v", err)
+	}
+	for id, aggregate := range state {
+		if aggregate == nil {
+			t.Fatalf("folded delegate %s has nil aggregate", id)
+		}
+	}
+	wantParent := schema.TranscriptAuthor{
+		Kind:           schema.TranscriptAuthorAgent,
+		SessionID:      "session_dlg_parent",
+		OwnerSessionID: "root-logical",
+		DelegateID:     "dlg_parent",
+		DelegateName:   "Parent Label",
+	}
+	if got := state.TranscriptAuthor("dlg_parent", "root-logical"); got != wantParent {
+		t.Fatalf("root delegate author = %+v, want %+v", got, wantParent)
+	}
+	wantChild := schema.TranscriptAuthor{
+		Kind:           schema.TranscriptAuthorAgent,
+		SessionID:      "session_dlg_child",
+		OwnerSessionID: "session_dlg_parent",
+		DelegateID:     "dlg_child",
+		DelegateName:   strings.Repeat("界", activitybound.MaxLabelRunes-1) + "…",
+	}
+	if got := state.TranscriptAuthor("dlg_child", "root-logical"); got != wantChild {
+		t.Fatalf("child delegate author = %+v, want %+v", got, wantChild)
+	}
+
+	orphanPath := filepath.Join(t.TempDir(), "delegates.jsonl")
+	orphanStore, err := Open(orphanPath)
+	if err != nil {
+		t.Fatalf("Open orphan journal: %v", err)
+	}
+	if _, _, err := orphanStore.AppendBatch(make(State), []Event{createdEvent("dlg_orphan", "dlg_missing")}); !errors.Is(err, ErrDelegateNotFound) {
+		_ = orphanStore.Close()
+		t.Fatalf("orphan delegate append = %v, want %v", err, ErrDelegateNotFound)
+	}
+	if err := orphanStore.Close(); err != nil {
+		t.Fatalf("Close orphan journal: %v", err)
+	}
 }
 
 func createdEventWithReferenceDescriptor(id string) Event {
