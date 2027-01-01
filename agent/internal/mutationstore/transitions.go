@@ -191,19 +191,20 @@ func SettlePendingTurnFromCompletion(
 			executionState = "interrupted"
 		}
 	}
-	SettlePendingTurnRecord(snapshot, id, pending, snapshot.Journal[id], executionState)
+	SettlePendingTurnRecord(snapshot, id, pending, executionState)
 }
 
-// SettlePendingTurnRecord retires a pending execution's journal record,
-// releases its budget reservation, and clears the active slot when this turn
-// owns it.
+// SettlePendingTurnRecord looks up the journal record for id, retires the
+// pending execution, releases its budget reservation, and clears the active
+// slot when this turn owns it. pending is the snapshot's PendingExecutions
+// entry for id; the owner reads and updates the journal record itself.
 func SettlePendingTurnRecord(
 	snapshot *Snapshot,
 	id string,
 	pending appwire.PendingMutation,
-	record Record,
 	executionState string,
 ) {
+	record := snapshot.Journal[id]
 	record.OperationState = OperationTerminal
 	record.ExecutionState = executionState
 	record.ProjectionState = appwire.MutationProjectionReflected

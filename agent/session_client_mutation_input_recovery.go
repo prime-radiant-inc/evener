@@ -52,6 +52,20 @@ type HeadlessRecovery struct {
 	Outcomes []HeadlessRecoveredOutcome
 }
 
+func (index HeadlessTranscriptIndex) recordedSteering(id string) string {
+	turn, ok := index.Turns[id]
+	if !ok {
+		return ""
+	}
+	if turn.Failure {
+		return "failed"
+	}
+	if turn.Steering {
+		return "incorporated"
+	}
+	return ""
+}
+
 // appendSteeringOutcomes adds one outcome for each steering transcript row
 // that no existing outcome, dispatched turn or recorded completion accounts
 // for. Mutations are visited in id order, and once a turn has an outcome or
@@ -104,15 +118,7 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 		for _, outcome := range snapshot.RecoveryOutcomes {
 			recovery.Outcomes = append(recovery.Outcomes, HeadlessRecoveredOutcome(outcome))
 		}
-		recordedSteering := make(map[string]string, len(index.Turns))
-		for id, turn := range index.Turns {
-			switch {
-			case turn.Failure:
-				recordedSteering[id] = "failed"
-			case turn.Steering:
-				recordedSteering[id] = "incorporated"
-			}
-		}
+		recordedSteering := index.recordedSteering
 		admission.ReconcileRecoveredSteering(snapshot, recordedSteering)
 		// A Stop fence left by the previous owner resolves each pending target
 		// from the transcript first: a recorded completion wins over the Stop,
@@ -137,7 +143,7 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 					// entry to the queue rather than retiring it.
 					continue
 				}
-				mutationstore.SettlePendingTurnRecord(snapshot, id, pending, snapshot.Journal[id], "interrupted")
+				mutationstore.SettlePendingTurnRecord(snapshot, id, pending, "interrupted")
 				outcome := HeadlessRecoveredOutcome{
 					TurnID:           pending.TurnID,
 					ClientMutationID: id,
@@ -158,7 +164,7 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 					claimedRecorded[id] = true
 				}
 			}
-			if _, err := admission.FinalizeInterrupt(snapshot, s.store.SessionID(), func(id string) string { return recordedSteering[id] }, claimedRecorded); err != nil {
+			if _, err := admission.FinalizeInterrupt(snapshot, s.store.SessionID(), recordedSteering, claimedRecorded); err != nil {
 				return err
 			}
 		}
@@ -203,8 +209,7 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 				mutationstore.SettlePendingTurnFromCompletion(snapshot, id, pending, completion.Status, completion.Uncertain)
 				continue
 			}
-			record := snapshot.Journal[id]
-			mutationstore.SettlePendingTurnRecord(snapshot, id, pending, record, "uncertain")
+			mutationstore.SettlePendingTurnRecord(snapshot, id, pending, "uncertain")
 			outcome := HeadlessRecoveredOutcome{
 				TurnID:           pending.TurnID,
 				ClientMutationID: id,

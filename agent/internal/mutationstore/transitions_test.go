@@ -294,7 +294,7 @@ func TestSettlePendingTurnRecord(t *testing.T) {
 			},
 			ActiveTurnID: turnID,
 		}
-		SettlePendingTurnRecord(&snapshot, id, snapshot.PendingExecutions[id], snapshot.Journal[id], "terminal")
+		SettlePendingTurnRecord(&snapshot, id, snapshot.PendingExecutions[id], "terminal")
 		record := snapshot.Journal[id]
 		if record.OperationState != OperationTerminal || record.ExecutionState != "terminal" ||
 			record.ProjectionState != appwire.MutationProjectionReflected || record.Payload != nil {
@@ -335,12 +335,36 @@ func TestSettlePendingTurnRecord(t *testing.T) {
 			BudgetReservations: map[string]BudgetReservation{},
 			ActiveTurnID:       "turn_active",
 		}
-		SettlePendingTurnRecord(&snapshot, id, snapshot.PendingExecutions[id], snapshot.Journal[id], "interrupted")
+		SettlePendingTurnRecord(&snapshot, id, snapshot.PendingExecutions[id], "interrupted")
 		if snapshot.ActiveTurnID != "turn_active" {
 			t.Fatalf("active turn = %q, want the unrelated active turn kept", snapshot.ActiveTurnID)
 		}
 		if snapshot.Journal[id].ExecutionState != "interrupted" {
 			t.Fatalf("execution state = %q, want interrupted", snapshot.Journal[id].ExecutionState)
+		}
+	})
+	t.Run("settles a missing journal entry through the owner", func(t *testing.T) {
+		t.Parallel()
+		const id, turnID = "cm_missing", "turn_missing"
+		snapshot := Snapshot{
+			Journal: map[string]Record{},
+			PendingExecutions: PendingExecutions{
+				id: {TurnID: turnID, Method: MethodStart, ExecutionState: "incorporated"},
+			},
+			BudgetReservations: map[string]BudgetReservation{
+				id: {TurnID: turnID, Slots: 1},
+			},
+			ActiveTurnID: turnID,
+		}
+		SettlePendingTurnRecord(&snapshot, id, snapshot.PendingExecutions[id], "uncertain")
+		record := snapshot.Journal[id]
+		if record.OperationState != OperationTerminal || record.ExecutionState != "uncertain" ||
+			record.ProjectionState != appwire.MutationProjectionReflected || record.Payload != nil {
+			t.Fatalf("settled missing record = %+v, want terminal uncertain reflected record", record)
+		}
+		if len(snapshot.PendingExecutions) != 0 || len(snapshot.BudgetReservations) != 0 || snapshot.ActiveTurnID != "" {
+			t.Fatalf("settled missing entry left pending=%+v budget=%+v active=%q",
+				snapshot.PendingExecutions, snapshot.BudgetReservations, snapshot.ActiveTurnID)
 		}
 	})
 }

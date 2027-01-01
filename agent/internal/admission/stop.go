@@ -350,23 +350,23 @@ func ReconcileSteering(snapshot *mutationstore.Snapshot, recorded func(clientMut
 // ReconcileRecoveredSteering applies transcript steering evidence to a
 // recovered snapshot: an order entry with no pending execution is dropped, a
 // pending steer whose evidence records a terminal state is finalized, and
-// daemon steering whose entry the transcript records is removed. recorded maps
-// each mutation or daemon steering id to its recorded state ("failed" or
-// "incorporated"); an absent or empty state leaves it pending. Holds are left
+// daemon steering whose entry the transcript records is removed. recorded
+// returns the terminal state ("failed" or "incorporated") for a mutation or
+// daemon steering id; an absent or empty state leaves it pending. Holds are left
 // as they were. Daemon steering has no journal record: a transcript row proves
 // it reached the harness, so it is not delivered a second time.
-func ReconcileRecoveredSteering(snapshot *mutationstore.Snapshot, recorded map[string]string) {
+func ReconcileRecoveredSteering(snapshot *mutationstore.Snapshot, recorded func(string) string) {
 	for _, id := range slices.Clone(snapshot.SteeringOrder) {
 		if _, ok := snapshot.PendingExecutions[id]; !ok {
 			RemoveSteeringOrder(snapshot, id)
 			continue
 		}
-		if state := recorded[id]; state != "" {
+		if state := recorded(id); state != "" {
 			FinalizeSteering(snapshot, id, state)
 		}
 	}
 	snapshot.DaemonSteering = slices.DeleteFunc(snapshot.DaemonSteering, func(entry mutationstore.DaemonSteering) bool {
-		return recorded[entry.ID] != ""
+		return recorded(entry.ID) != ""
 	})
 }
 

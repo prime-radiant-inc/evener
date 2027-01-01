@@ -138,11 +138,12 @@ func TestReconcileRecoveredSteering(t *testing.T) {
 		{ID: "daemon-waiting", TurnID: "turn_daemon_waiting", Text: "waiting"},
 	}
 
-	ReconcileRecoveredSteering(&snapshot, map[string]string{
+	recorded := map[string]string{
 		"steer-incorporated": "incorporated",
 		"steer-failed":       "failed",
 		"daemon-recorded":    "incorporated",
-	})
+	}
+	ReconcileRecoveredSteering(&snapshot, func(id string) string { return recorded[id] })
 
 	if !snapshot.SteeringHeld {
 		t.Fatal("recovered steering reconciliation changed the hold")

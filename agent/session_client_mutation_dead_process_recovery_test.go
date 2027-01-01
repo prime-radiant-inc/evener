@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -1024,4 +1025,44 @@ func TestHeadlessRecoverySteeringOutcomePass(t *testing.T) {
 			}
 		}
 	})
+	t.Run("looks up steering evidence lazily with failure first", func(t *testing.T) {
+		t.Parallel()
+		index := HeadlessTranscriptIndex{Turns: map[string]HeadlessTranscriptTurn{
+			"failed":   {Failure: true, Steering: true},
+			"steering": {Steering: true},
+			"user":     {User: true},
+		}}
+		for id, want := range map[string]string{
+			"failed":   "failed",
+			"steering": "incorporated",
+			"user":     "",
+			"missing":  "",
+		} {
+			if got := index.recordedSteering(id); got != want {
+				t.Fatalf("recordedSteering(%q) = %q, want %q", id, got, want)
+			}
+		}
+	})
+}
+
+func BenchmarkHeadlessRecoveryLargeTranscriptIndex(b *testing.B) {
+	store, err := NewHeadlessClientMutationStore(b.TempDir(), headlessSessionID, HeadlessClientMutationConfig{})
+	if err != nil {
+		b.Fatalf("NewHeadlessClientMutationStore: %v", err)
+	}
+	index := HeadlessTranscriptIndex{
+		Turns:       make(map[string]HeadlessTranscriptTurn, 4096),
+		Completions: map[string]HeadlessCompletion{},
+	}
+	for i := 0; i < 4096; i++ {
+		id := fmt.Sprintf("turn_%05d", i)
+		index.Turns[id] = HeadlessTranscriptTurn{TurnID: id, User: true}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := store.RecoverTranscribed(index); err != nil {
+			b.Fatal(err)
+		}
+	}
 }
