@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -51,6 +52,18 @@ func retirementIdleDelegate(t *testing.T, root *Session) delegateResult {
 	}
 	retirementSettleDelegate(t, root, result)
 	return result
+}
+
+// retirementColdIdleDelegate creates a settled idle delegate, then reclaims
+// its runtime through production capacity reclamation including actual child
+// teardown, leaving a durable-only member.
+func retirementColdIdleDelegate(t *testing.T, root *Session, tree *delegateTreeController) delegateResult {
+	t.Helper()
+	d := retirementIdleDelegate(t, root)
+	if err := root.reclaimDelegateRuntimeCapacity(tree.maxRetainedTerminal); err != nil {
+		t.Fatal(err)
+	}
+	return d
 }
 
 // retirementRunnerCompletionTripwire bounds retirementSettleDelegate's wait for
@@ -259,4 +272,15 @@ func retirementPauseColdClaim(t *testing.T, c *RetirementController, path string
 	}
 	t.Cleanup(finish)
 	return finish
+}
+
+func retirementDelegateDurableState(t *testing.T, tree *delegateTreeController) []byte {
+	t.Helper()
+	tree.mu.Lock()
+	state, err := json.Marshal(tree.durable)
+	tree.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
 }

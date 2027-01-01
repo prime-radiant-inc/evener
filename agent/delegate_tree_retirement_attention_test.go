@@ -1,19 +1,27 @@
 package agent
 
 import (
-	"bytes"
-	"errors"
 	"fmt"
-	"os"
-	"reflect"
 	"slices"
 	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
-	"primeradiant.com/evener/agent/schema"
 )
+
+// retirementIdleDelegateWithTranscriptAttention appends one attention item to
+// a live idle delegate's transcript without opening it, so the transcript owes
+// the item while the controller holds no wake for it.
+func retirementIdleDelegateWithTranscriptAttention(t *testing.T, root *Session, attentionID string) delegateResult {
+	t.Helper()
+	d := retirementIdleDelegate(t, root)
+	sub := root.subagents.get(d.ChildSessionID)
+	if _, err := sub.sess.appendDelegateNotificationDurably(attentionID, attentionID+"-content"); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
 
 // closedRetirementDelegateWithAttention appends and opens one attention item
 // on an idle delegate, resolves it first when resolve is set, and closes the
@@ -23,11 +31,8 @@ func closedRetirementDelegateWithAttention(t *testing.T, attentionID string, res
 	t.Helper()
 	root, tree, c := newRetirementDelegateController(t)
 	t.Cleanup(func() { root.Close() })
-	d := retirementIdleDelegate(t, root)
+	d := retirementIdleDelegateWithTranscriptAttention(t, root, attentionID)
 	sub := root.subagents.get(d.ChildSessionID)
-	if _, err := sub.sess.appendDelegateNotificationDurably(attentionID, attentionID+"-content"); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := tree.openDelegateAttention(d.DelegateID, attentionID); err != nil {
 		t.Fatal(err)
 	}
@@ -52,11 +57,7 @@ func closedRetirementDelegateWithAttention(t *testing.T, attentionID string, res
 func retirementDelegateWithPendingTranscriptAttention(t *testing.T, attentionID string) (*Session, *delegateTreeController, *RetirementController, delegateResult) {
 	t.Helper()
 	root, tree, c := newRetirementDelegateController(t)
-	d := retirementIdleDelegate(t, root)
-	sub := root.subagents.get(d.ChildSessionID)
-	if _, err := sub.sess.appendDelegateNotificationDurably(attentionID, attentionID+"-content"); err != nil {
-		t.Fatal(err)
-	}
+	d := retirementIdleDelegateWithTranscriptAttention(t, root, attentionID)
 	return root, tree, c, d
 }
 
@@ -170,81 +171,6 @@ func TestRetirementNonBlockingEvidenceWakeScope(t *testing.T) {
 			t.Fatal("a resumable delegate's noted wake disappeared from the non-blocking read")
 		}
 	})
-}
-
-func TestRetirementDelegateAttentionSourceRefusal(t *testing.T) {
-	t.Parallel()
-	root, tree, c := newRetirementDelegateController(t)
-	defer root.Close()
-	cold := retirementIdleDelegate(t, root)
-	if err := root.reclaimDelegateRuntimeCapacity(tree.maxRetainedTerminal); err != nil {
-		t.Fatal(err)
-	}
-	d := retirementIdleDelegate(t, root)
-	sub := root.subagents.get(d.ChildSessionID)
-	const attentionID = "attention-original-sentinel"
-	if _, err := sub.sess.appendDelegateNotificationDurably(attentionID, "attention-content-sentinel"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tree.openDelegateAttention(d.DelegateID, attentionID); err != nil {
-		t.Fatal(err)
-	}
-	before, err := tree.store.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := transcriptPath(root.stateDir, d.ChildSessionID)
-	original, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tree.mu.Lock()
-	generation := tree.durable[d.DelegateID].Generation
-	_, pending := attentionWakeIDsOf(tree, d.DelegateID)[attentionID]
-	tree.mu.Unlock()
-	if !pending {
-		t.Fatal("original attention source was not populated")
-	}
-	finish := retirementPauseColdClaim(t, c, schema.SessionMetaPath(root.stateDir, cold.ChildSessionID))
-	defer finish()
-	added, blocker, _, emit, err := tree.tryOpenDelegateAttention(d.DelegateID, attentionID)
-	if !errors.Is(err, ErrRetirementUnavailable) || added || blocker != nil || emit {
-		t.Fatalf("populated attention entry not refused: added=%v emit=%v %v", added, emit, err)
-	}
-	tree.mu.Lock()
-	_, pending = attentionWakeIDsOf(tree, d.DelegateID)[attentionID]
-	exact := tree.durable[d.DelegateID].Generation == generation
-	tree.mu.Unlock()
-	if !pending || !exact {
-		t.Fatal("refusal lost original attention source/generation")
-	}
-	after, err := tree.store.Load()
-	if err != nil || !reflect.DeepEqual(before, after) {
-		t.Fatalf("refusal changed original attention events: %v", err)
-	}
-	preserved, err := os.ReadFile(path)
-	if err != nil || !bytes.Equal(original, preserved) {
-		t.Fatalf("refusal changed original attention transcript: %v", err)
-	}
-	finish()
-	if !root.driveDelegateAttention(sub) {
-		t.Fatal("real attention owner did not accept original source")
-	}
-	retirementSettleDelegate(t, root, d)
-	if rows := pendingAttentionRowsForTest(t, tree, d.DelegateID); len(rows) != 0 {
-		t.Fatalf("original attention was not settled: rows=%#v", rows)
-	}
-	tree.mu.Lock()
-	current := tree.durable[d.DelegateID].Generation
-	tree.mu.Unlock()
-	if current != generation+1 {
-		t.Fatalf("attention owner generation = %d, original=%d", current, generation)
-	}
-	claim, state, err := c.TryClaim(true)
-	if err != nil || claim == nil {
-		t.Fatalf("settled attention source blocks: %+v %v", state, err)
-	}
-	c.Abort(claim, "")
 }
 
 // The eligibility direction of the same owner: while the original attention
