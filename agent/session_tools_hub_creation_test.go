@@ -25,9 +25,7 @@ type managerCreationClient struct {
 func newManagerCreation(t *testing.T, adapter *messagingAdapter) (*Session, *managerCreationClient) {
 	t.Helper()
 	client := &managerCreationClient{worker: newTestSession(t)}
-	root := newMessagingRoot(t, adapter, func(cfg *SessionConfig) { cfg.Manager = true })
-	root.SetHubClient(client)
-	return root, client
+	return newManagerHubRoot(t, adapter, client), client
 }
 
 func (*managerCreationClient) State(context.Context) (appwire.ManagerView, error) {
