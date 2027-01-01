@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -351,26 +350,6 @@ func canonicalClientMutationPayload(payload any, input *[]appwire.InputItem, fil
 // cloneAttachedFiles returns a copy that shares no mutable state with files.
 func cloneAttachedFiles(files []schema.AttachedFile) []schema.AttachedFile {
 	return slices.Clone(files)
-}
-
-// missingScratchAttachment reports the first recorded attachment whose
-// materialized file is gone or is no longer a regular file. A path is the
-// authority: the display name is the sanitized original and need not match the
-// on-disk entry after a name collision.
-func missingScratchAttachment(files []schema.AttachedFile) error {
-	for _, file := range files {
-		if file.Path == "" {
-			continue
-		}
-		info, err := os.Stat(file.Path)
-		if err != nil {
-			return fmt.Errorf("attachment %q is no longer available: %w", file.Name, err)
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("attachment %q is no longer a regular file", file.Name)
-		}
-	}
-	return nil
 }
 
 // ClientMutationStatus reports the durable state of the named mutations, for a

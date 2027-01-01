@@ -1197,7 +1197,7 @@ func (s *Session) recordClientMutationFailure(
 		// idempotent by content, so a first attempt that already wrote the
 		// bytes rewrites the same path.
 		queued.Images = s.persistInputImages(queued.Images)
-		turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(queued.Text, queued.Images, s.modelFacingFiles(queued.Files), queued.SkillNames))
+		turn := schema.NewTurn(schema.TurnUserInput, admission.BuildSelectedUserInputMessage(queued.Text, admissionImages(queued.Images), s.modelFacingFiles(queued.Files), queued.SkillNames))
 		turn.CommandInput = commandInputRecordFromQueued(queued)
 		turn.ClientMutationID = clientMutationID
 		attachVoicePresentation(&turn, queued.VoicePresentation, clientMutationID)

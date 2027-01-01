@@ -1019,7 +1019,7 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 	// whose scratch entry vanished (a host reboot clears /tmp) would otherwise
 	// be announced to the model as a readable path that nothing can read.
 	// Retire the steer with a failure record instead of retrying forever.
-	if err := missingScratchAttachment(msg.Files); err != nil {
+	if err := admission.ValidateScratchAttachments(msg.Files); err != nil {
 		if !s.recordFailedSteeringSelection(msg, err) {
 			return steeringAppendFailed
 		}
@@ -1057,7 +1057,7 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 	msg.Images = s.persistInputImages(msg.Images)
 	t := schema.NewTurn(schema.TurnSteering, s.steeringMessageToLLM(msg))
 	t.CommandInput = commandInput
-	t.Message = appendSelectedCommands(t.Message, commandInput, commandBodies)
+	t.Message = admission.AppendSelectedCommands(t.Message, commandInput, commandBodies)
 	t.SteeringSource = msg.Source
 	if msg.Source == events.SteeringSourceUser {
 		t.Authorship = conversation.HumanTranscriptAuthorship()
@@ -1442,11 +1442,11 @@ func (s *Session) prependSteering(entries []steeringMessage) {
 // steeringMessageToLLM converts a steeringMessage to an llm.Message
 // (User-role) suitable for appendTurn(TurnSteering, ...). Text-only
 // entries become llm.User(text); image-bearing entries become a
-// multi-part message via buildUserInputMessage. A selection-only entry
+// multi-part user message. A selection-only entry
 // renders the bracketed selection marker so the steering turn is never
 // an empty user message.
 func (s *Session) steeringMessageToLLM(entry steeringMessage) llm.Message {
-	msg := buildSelectedUserInputMessage(entry.Text, entry.Images, s.modelFacingFiles(entry.Files), entry.SkillNames)
+	msg := admission.BuildSelectedUserInputMessage(entry.Text, admissionImages(entry.Images), s.modelFacingFiles(entry.Files), entry.SkillNames)
 	if keys := schemaKeysForPart(entry.SchemaDisclosureKeys); keys != nil {
 		msg.Content[0].SchemaDisclosureKeys = keys // keyed notices are text-only
 	}

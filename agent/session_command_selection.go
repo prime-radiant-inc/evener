@@ -4,12 +4,10 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	"primeradiant.com/evener/agent/command"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/llm"
 )
 
 func clientMutationCommandPreparations(store *mutationstore.Store, id string) []mutationstore.CommandPreparation {
@@ -119,21 +117,4 @@ func (s *Session) prepareSelectedCommands(ctx context.Context, names []string) (
 		bodies = append(bodies, body)
 	}
 	return bodies, nil
-}
-
-// appendSelectedCommands keeps original input in its own content part. Bodies
-// are recorded on the same turn, so restore delivers data, not new invocations.
-func appendSelectedCommands(message llm.Message, input *schema.CommandInputRecord, bodies []string) llm.Message {
-	if input == nil {
-		return message
-	}
-	for _, body := range bodies {
-		if strings.TrimSpace(body) != "" {
-			message.Content = append(message.Content, llm.ContentPart{Kind: llm.ContentText, Text: "\n\n" + body})
-		}
-	}
-	if strings.TrimSpace(message.Text()) == "" {
-		message.Content = append(message.Content, llm.ContentPart{Kind: llm.ContentText, Text: "[command selection: " + strings.Join(input.Names, ", ") + "]"})
-	}
-	return message
 }

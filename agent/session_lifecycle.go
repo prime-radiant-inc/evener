@@ -1809,21 +1809,20 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 	// Persist attachments before the turn is built so the message can name
 	// their durable paths (agent/attachment_persist.go).
 	images = s.persistInputImages(images)
+	var commandInput *schema.CommandInputRecord
+	var commandBodies []string
+	if selected := durableSkillSelectionFromContext(ctx); selected != nil {
+		commandInput = selected.CommandInput
+		commandBodies = selected.CommandBodies
+	}
 
 	var taskActor *schema.SessionActor
 	if queuedIdentity.ClientMutationID == "" {
 		if !preseededInput {
-			turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(input, images, s.modelFacingFiles(queuedIdentity.Files), skillInputNames(skillInput)))
+			turn := admission.BuildUserInputTurn(input, admissionImages(images), s.modelFacingFiles(queuedIdentity.Files), skillInput, commandInput, commandBodies)
 			turn.ConversationInputIDs = s.conversationInputIDs("")
 			if internal, _ := ctx.Value(internalTranscriptInputKey{}).(bool); !internal {
 				turn.Authorship = conversation.HumanTranscriptAuthorship()
-			}
-			if selected := durableSkillSelectionFromContext(ctx); selected != nil {
-				turn.CommandInput = selected.CommandInput
-				turn.Message = appendSelectedCommands(turn.Message, selected.CommandInput, selected.CommandBodies)
-			}
-			if skillInput != nil {
-				turn.SkillState = &schema.SkillTurnState{Input: skillInput}
 			}
 			if err := s.appendUserInputTurnRefusingPoison(turn); err != nil {
 				if returnErr := s.returnAcceptedUserTurn(queuedIdentity); returnErr != nil {
@@ -1833,12 +1832,8 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 			}
 		}
 	} else {
-		turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(input, images, s.modelFacingFiles(queuedIdentity.Files), skillInputNames(skillInput)))
+		turn := admission.BuildUserInputTurn(input, admissionImages(images), s.modelFacingFiles(queuedIdentity.Files), skillInput, commandInput, commandBodies)
 		turn.ConversationInputIDs = s.conversationInputIDs(queuedIdentity.ClientMutationID)
-		if selected := durableSkillSelectionFromContext(ctx); selected != nil {
-			turn.CommandInput = selected.CommandInput
-			turn.Message = appendSelectedCommands(turn.Message, selected.CommandInput, selected.CommandBodies)
-		}
 		turn.ClientMutationID = queuedIdentity.ClientMutationID
 		attachVoicePresentation(&turn, queuedIdentity.VoicePresentation, queuedIdentity.ClientMutationID)
 		turn.StableTurnID = queuedIdentity.StableTurnID
@@ -1847,9 +1842,6 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 			taskActor = turn.Actor
 		}
 		turn.Files = cloneAttachedFiles(queuedIdentity.Files)
-		if skillInput != nil {
-			turn.SkillState = &schema.SkillTurnState{Input: skillInput}
-		}
 		pending := s.clientMutations.Committed().PendingExecutions[queuedIdentity.ClientMutationID]
 		// A start or queued input whose attachment bytes vanished from the
 		// scratch fails here, before any turn records the missing path, and the
@@ -1860,7 +1852,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 			preAppendFailure = s.clientMutationPreAppendFailure(turn)
 		}
 		if preAppendFailure == nil {
-			preAppendFailure = missingScratchAttachment(queuedIdentity.Files)
+			preAppendFailure = admission.ValidateScratchAttachments(queuedIdentity.Files)
 		}
 		if (pending.Method == mutationstore.MethodStart || pending.Method == mutationstore.MethodQueue) && preAppendFailure != nil {
 			failure := preAppendFailure

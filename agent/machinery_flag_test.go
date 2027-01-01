@@ -2,7 +2,6 @@ package agent
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
@@ -17,32 +16,6 @@ import (
 // alone, so an unflagged machinery note would leak into reloaded bubbles —
 // and an unflagged exact-block part is indistinguishable from a user pasting
 // the same block verbatim. These tests pin each producer site.
-
-// TestBuildUserInputMessageFlagsPersistedAttachmentNote: the stored-path
-// note appended to an image-bearing input is session machinery, while the
-// user's prose and the image itself are not.
-func TestBuildUserInputMessageFlagsPersistedAttachmentNote(t *testing.T) {
-	t.Parallel()
-	images := []ImageAttachment{{
-		MediaType: "image/png",
-		Data:      []byte{0x89, 0x50, 0x4e, 0x47},
-		Name:      "shot.png",
-		Path:      "/state/sessions/s1/attachments/abcdef0123456789-shot.png",
-	}}
-	msg := buildUserInputMessage("what is in this picture?", images, nil)
-	if len(msg.Content) != 3 {
-		t.Fatalf("parts=%+v, want prose, image, note", msg.Content)
-	}
-	if msg.Content[0].Machinery {
-		t.Fatal("user prose must not carry the machinery flag")
-	}
-	if msg.Content[2].Kind != llm.ContentText || !strings.Contains(msg.Content[2].Text, "shot.png") {
-		t.Fatalf("note part=%+v, want the stored-path notification", msg.Content[2])
-	}
-	if !msg.Content[2].Machinery {
-		t.Fatalf("stored-path note part must be flagged as machinery: %+v", msg.Content[2])
-	}
-}
 
 // TestSteeringMessageToLLMFlagsNotificationText: notification-kind steering
 // (e.g. the cancelled-callback-watches restart notice) is session machinery;

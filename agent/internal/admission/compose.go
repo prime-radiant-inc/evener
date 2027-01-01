@@ -21,6 +21,10 @@ type InputImage struct {
 	Data      []byte
 	Name      string
 	Marker    int
+	// Path is the session's materialized upload path when its file tools can
+	// read it back. Hydrated wire items leave it empty; recorded-input
+	// rendering names it in the attachment manifest.
+	Path string
 }
 
 // HydrateInput decodes stored wire items into one folded input entry. Text
