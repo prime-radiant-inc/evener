@@ -14,7 +14,6 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
-	"primeradiant.com/evener/agent/internal/tool"
 )
 
 // The four model-isolation walls (not triggerable / not approvable / not
@@ -101,10 +100,7 @@ func TestEscalationWall_SnapshotIsHumanOnlyNotInHistory(t *testing.T) {
 	t.Parallel()
 	s := escalatableSession(t)
 	res, _ := deniedResult("/secret/path/xyz")
-	done := make(chan tool.ExecResult, 1)
-	go func() {
-		done <- s.escalateOnSandboxDenial(context.Background(), "read_file", res, func(context.Context) tool.ExecResult { return succeededResult() })
-	}()
+	done := startEscalation(s, context.Background(), "read_file", res, rerunSucceeds)
 	awaitPending(t, s, 1)
 
 	snap := s.PendingEscalations()
@@ -128,10 +124,7 @@ func TestEscalationWall_NotReplayable_CloseYieldsErrorPlaceholder(t *testing.T) 
 	t.Parallel()
 	s := escalatableSession(t)
 	res, _ := deniedResult("/etc/hosts")
-	done := make(chan tool.ExecResult, 1)
-	go func() {
-		done <- s.escalateOnSandboxDenial(context.Background(), "read_file", res, noRerun(t))
-	}()
+	done := startEscalation(s, context.Background(), "read_file", res, noRerun(t))
 	awaitPending(t, s, 1)
 	s.Close() // interrupt mid-wait
 	got := <-done

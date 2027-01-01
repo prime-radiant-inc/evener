@@ -642,8 +642,7 @@ func TestSkillReloadReceiptLedger_RestoreAndSnapshotMutationsStayIsolated(t *tes
 // for restart round trips.
 func newRestorableStateDirSession(t *testing.T) (*Session, string, string) {
 	t.Helper()
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
+	s, stateDir := newStateDirSkillSession(t)
 	return s, stateDir, s.Meta().ID
 }
 
