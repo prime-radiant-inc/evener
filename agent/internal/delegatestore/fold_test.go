@@ -919,7 +919,7 @@ func stateJSON(t *testing.T, state State) string {
 }
 
 // TestApplyLeavesUntouchedAggregatesShared pins the contract
-// extendHistoricalDelegateFold (agent/jobs_activity_past.go) relies on: Apply
+// FoldCache.Load (fold_cache.go) relies on: Apply
 // may be handed a shallow maps.Clone of a state another reader still holds,
 // so it must never mutate an aggregate in place. Every aggregate an event
 // changes is replaced by a fresh clone, and every aggregate the event leaves

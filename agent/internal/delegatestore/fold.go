@@ -61,7 +61,7 @@ func Apply(state State, event Event) error {
 	// Only the aggregates the event can reach are cloned, diffed and, on a
 	// rejected event, restored; every other aggregate keeps its pointer.
 	// Callers may hand Apply a shallow copy of a state another reader still
-	// holds (extendHistoricalDelegateFold), so an aggregate is never written
+	// holds (FoldCache.Load), so an aggregate is never written
 	// through the pointer the caller's state shares.
 	touched := touchedDelegates(state, event)
 	previous := make(map[string]*Aggregate, len(touched))

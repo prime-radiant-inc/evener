@@ -670,7 +670,7 @@ func scanEventsFrom(ctx context.Context, path string, f io.ReadSeeker, fromOffse
 
 	// No internal Fold call here — independently true for a delta too:
 	// callers each own folding at whatever point makes
-	// sense for them instead. extendHistoricalDelegateFold
+	// sense for them instead. FoldCache.Load
 	// (a fromOffset > 0 delta, or the first fromOffset-0 call for a path)
 	// already validates sequence continuity and folds each event itself via
 	// delegatestore.Apply as it extends the cached state; ReadEventsWithDiagnostics
