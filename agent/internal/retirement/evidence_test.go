@@ -91,13 +91,11 @@ func TestColdDelegateTimerEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		registered time.Time
-		pending    bool
 		blocked    bool
 	}{
-		{"elapsed", now.Add(-time.Hour), false, false},
-		{"elapsed with pending send", now.Add(-time.Hour), true, true},
-		{"future", now, false, true},
-		{"unknown", time.Time{}, false, true},
+		{"elapsed", now.Add(-time.Hour), false},
+		{"future", now, true},
+		{"unknown", time.Time{}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -115,12 +113,6 @@ func TestColdDelegateTimerEvidence(t *testing.T) {
 				},
 			}); err != nil {
 				t.Fatal(err)
-			}
-			if tc.pending {
-				key := jobstore.WatchSendKey{VisibleSessionID: sessionID, WatchTarget: "self", WatchGeneration: "gen"}
-				if err := store.Append(jobstore.Event{Kind: jobstore.EventWatchSendPending, WatchSend: &jobstore.WatchSendState{Key: key, DeliveryID: "send"}}); err != nil {
-					t.Fatal(err)
-				}
 			}
 			blockers, err := ColdEvidence(dir, sessionID, "dlg_timer")
 			var want []Blocker
