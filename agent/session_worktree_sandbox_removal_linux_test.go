@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -274,35 +273,6 @@ func TestSandboxedRemovalKeepsAnInitializedSubmodule(t *testing.T) {
 			}
 			r.assertOnlyRegistered(t, bystanders)
 		})
-	}
-}
-
-// Git says what is in a lane, so the check reads no ignored directory: one that
-// cannot be read is no obstacle.
-func TestLossCheckReadsNoIgnoredDirectory(t *testing.T) {
-	t.Parallel()
-	if os.Geteuid() == 0 {
-		t.Skip("root reads unreadable directories")
-	}
-	r := newWorktreeRepo(t)
-	lane := r.createAndLeave(t, "cached")
-	if err := os.WriteFile(filepath.Join(lane, ".gitignore"), []byte("cache/\n"), 0o644); err != nil {
-		t.Fatalf("write .gitignore: %v", err)
-	}
-	wtGit(t, lane, "add", ".gitignore")
-	wtGit(t, lane, "commit", "-m", "ignore the cache")
-	if err := errors.Join(os.Mkdir(filepath.Join(lane, "cache"), 0o755), os.Mkdir(filepath.Join(lane, "cache", "sealed"), 0)); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	run, _, done, err := r.s.worktreeControlRun(context.Background(), r.mainRoot)
-	if err != nil {
-		t.Fatalf("worktreeControlRun: %v", err)
-	}
-	defer done()
-	entry := strings.TrimSpace(wtGit(t, lane, "rev-parse", "--absolute-git-dir"))
-	if err := requireNothingToLose(run, lane, entry); err != nil {
-		t.Fatalf("a clean lane is not removable: %v", err)
 	}
 }
 

@@ -201,7 +201,7 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 	}
 
 	if !laneDirPresent && !opts.ForceDirty {
-		if err := laneOutOfReach(sc, lanePath); err != nil {
+		if err := worktree.LaneOutOfReach(sc, lanePath); err != nil {
 			return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s: %w (pass force_dirty to dispose of it anyway)", id, err)
 		}
 	}
