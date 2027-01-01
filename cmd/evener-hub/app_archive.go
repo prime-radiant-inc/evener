@@ -199,6 +199,7 @@ func nudgeResidentDaemonIdleTimeout(ctx context.Context, cfg hubcore.WebConfig, 
 	_, _ = local.SetDaemonIdleTimeoutAtEntry(ctx, entry.Entry, appwire.DaemonIdleTimeoutSetParams{
 		Identity:      daemonIdentity(entry.Entry),
 		TimeoutMillis: appwire.DurationMillis(timeout),
+		Archived:      archived,
 	})
 }
 

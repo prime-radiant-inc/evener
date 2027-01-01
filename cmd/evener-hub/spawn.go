@@ -271,6 +271,7 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 		}
 		req.RunDir = h.RunDir
 		req.Env = h.acpOwnerEnvironment(profile, children, req.StateDir)
+		req.Resolved.DaemonIdleTimeout = h.Cfg.DaemonIdleTimeout
 		req.Resolved.PeerMessaging = h.Cfg.PeerMessaging
 		preExec = false
 		return spawnDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, nil)
@@ -405,6 +406,7 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 		}
 		req.RunDir = h.RunDir
 		req.Env = h.acpOwnerEnvironment(profile, children, req.StateDir)
+		req.Resolved.DaemonIdleTimeout = h.Cfg.DaemonIdleTimeout
 		req.Resolved.PeerMessaging = h.Cfg.PeerMessaging
 		return resumeDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, nil)
 	}
@@ -574,6 +576,7 @@ func buildSpawnArgs(req hubcore.SpawnRequest) []string {
 	}
 	if req.ACPHarness != "" {
 		args = append(args, "--acp-harness", req.ACPHarness)
+		args = append(args, "--daemon-idle-timeout", req.Resolved.DaemonIdleTimeout.String())
 		for _, choice := range req.ConfigOptions {
 			args = append(args, "--acp-config-option", choice.ConfigID+"="+choice.Value)
 		}
@@ -608,6 +611,7 @@ func buildResumeArgs(req hubcore.ResumeRequest) []string {
 	}
 	if req.ACPHarness != "" {
 		args = append(args, "--acp-harness", req.ACPHarness)
+		args = append(args, "--daemon-idle-timeout", req.Resolved.DaemonIdleTimeout.String())
 		if req.Resolved.PeerMessaging {
 			args = append(args, "--peer-messaging")
 		}

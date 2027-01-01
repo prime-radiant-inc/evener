@@ -557,6 +557,7 @@ export interface DaemonIdentity {
 export interface DaemonIdleTimeoutSetParams {
   identity: DaemonIdentity;
   timeoutMillis: number;
+  archived?: boolean;
 }
 
 export interface DaemonIdleTimeoutSetResponse {

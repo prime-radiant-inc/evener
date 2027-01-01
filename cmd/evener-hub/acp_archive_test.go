@@ -343,7 +343,7 @@ func TestSavedACPLossAndExplicitResume(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cfg.Spawner = &HubSpawner{EvenerBinary: bin, RunDir: cfg.RunDir}
+			cfg.Spawner = &HubSpawner{Cfg: Config{DaemonIdleTimeout: 23 * time.Second}, EvenerBinary: bin, RunDir: cfg.RunDir}
 			hub := newHubRPCTestServer(t, cfg)
 			defer hub.Close()
 			client := dialHubRPCInitialized(t, hub)
@@ -378,7 +378,7 @@ func TestSavedACPLossAndExplicitResume(t *testing.T) {
 				t.Fatal(err)
 			}
 			args := strings.Fields(string(b))
-			want := []string{"serve", "--addr", rendezvous.UnixListenAddr, "--resume", id, "--dir", cwd, "--state-dir", filepath.Join(cfg.StateDir, "projects", "project-past-0000000000"), "--run-dir", cfg.RunDir, "--acp-harness", "fixture"}
+			want := []string{"serve", "--addr", rendezvous.UnixListenAddr, "--resume", id, "--dir", cwd, "--state-dir", filepath.Join(cfg.StateDir, "projects", "project-past-0000000000"), "--run-dir", cfg.RunDir, "--acp-harness", "fixture", "--daemon-idle-timeout", "23s"}
 			if !slices.Equal(args, want) {
 				t.Fatalf("resume argv = %q", args)
 			}
