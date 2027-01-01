@@ -330,6 +330,32 @@ func TestSubagentStatusExhaustedIsTerminal(t *testing.T) {
 	}
 }
 
+// TestMarkSalvagedTurnPersistedAndHasSalvageFromFinalRound covers
+// markSalvagedTurnPersisted and hasSalvageFromFinalRound.
+func TestMarkSalvagedTurnPersistedAndHasSalvageFromFinalRound(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	// Fresh session: no salvage.
+	if s.hasSalvageFromFinalRound() {
+		t.Fatal("fresh session should not have salvage")
+	}
+	// Simulate a salvage in round 1.
+	s.mu.Lock()
+	s.totalRounds = 1
+	s.mu.Unlock()
+	s.markSalvagedTurnPersisted()
+	if !s.hasSalvageFromFinalRound() {
+		t.Fatal("should have salvage from final round after marking in current round")
+	}
+	// Advance to round 2: salvage is stale.
+	s.mu.Lock()
+	s.totalRounds = 2
+	s.mu.Unlock()
+	if s.hasSalvageFromFinalRound() {
+		t.Fatal("should not have salvage from final round after advancing rounds")
+	}
+}
+
 // TestJobFinishedData_JSONShape verifies JOB_FINISHED carries the job terminal
 // notification fields under the wire keys used by appwire/UI consumers.
 func TestJobFinishedData_JSONShape(t *testing.T) {
@@ -450,6 +476,26 @@ func TestDelegate_StopRunningChildThenResume(t *testing.T) {
 	}
 	if outcome.result.Status != jobstore.StatusCompleted {
 		t.Fatalf("resumed status = %q, want %q (result: %+v)", outcome.result.Status, jobstore.StatusCompleted, outcome.result)
+	}
+}
+
+// A nil session and one with no parent report nothing, and a bound one reports
+// the phase it was given.
+func TestNoteParentJobActivity(t *testing.T) {
+	t.Parallel()
+	var s *Session
+	s.noteParentJobActivity("phase") // must not panic
+	bound := newTestSession(t)
+	bound.noteParentJobActivity("before any binding") // must not panic
+
+	var got []string
+	bound.parentReports.Store(&parentReportBinding{
+		activity: func(phase string) { got = append(got, phase) },
+		intent:   func(string) { t.Error("a phase reached the intent channel") },
+	})
+	bound.noteParentJobActivity("running")
+	if len(got) != 1 || got[0] != "running" {
+		t.Fatalf("reported phases = %q, want the given one", got)
 	}
 }
 
