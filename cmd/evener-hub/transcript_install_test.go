@@ -82,6 +82,7 @@ func testTranscriptInstallChild(t *testing.T, mode string) {
 	if mode != "linked" {
 		return
 	}
+	t.Run("missing metadata lock", testTranscriptCatchupMissingMetadataLock)
 	root, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)

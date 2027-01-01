@@ -47,6 +47,11 @@ the file itself. A busy or uncertain family stays plain. The worker verifies
 the staged archive against the original and keeps it only if it occupies no more
 blocks after sync. A reader that already holds the old inode can finish its read.
 
+After reserving the family of an existing transcript, the worker creates a
+missing `.meta.json.lock` in the existing sessions directory. It never replaces
+a lock or recreates session metadata. It yields to a busy writer and rechecks
+the family under both metadata writer locks before publication.
+
 A saved native fork can compress before its first send, when neither owner file
 exists. The worker verifies the fork metadata and reserves any existing API log.
 A native livelock without a matching API log defers compression.
