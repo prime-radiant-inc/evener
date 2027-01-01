@@ -71,15 +71,7 @@ func TestSessionJobGetNilManager(t *testing.T) {
 // past-session fallback and projects the record's untruncated command.
 func TestLoadSessionJobGetReturnsUntruncatedCommand(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	sessionID := identifier.MustNewSessionID()
-	if err := os.MkdirAll(jobsDir(dir, sessionID), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	st, err := jobstore.OpenNoSync(filepath.Join(jobsDir(dir, sessionID), "jobs.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir, sessionID, _, st := newPageJobSession(t)
 	now := time.Now()
 	if err := st.Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: now, JobID: "job_x",
@@ -108,15 +100,7 @@ func TestLoadSessionJobGetReturnsUntruncatedCommand(t *testing.T) {
 
 func TestLoadSessionJobGetNotFound(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	sessionID := identifier.MustNewSessionID()
-	if err := os.MkdirAll(jobsDir(dir, sessionID), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	st, err := jobstore.OpenNoSync(filepath.Join(jobsDir(dir, sessionID), "jobs.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir, sessionID, _, st := newPageJobSession(t)
 	now := time.Now()
 	if err := st.Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: now, JobID: "job_other",

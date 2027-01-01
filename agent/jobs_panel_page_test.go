@@ -442,19 +442,10 @@ func TestLoadSessionJobOutputPagePagesBackwards(t *testing.T) {
 // Raw pages preserve a split scalar; encoding must not alter source-byte counts.
 func TestLoadSessionJobOutputPagePreservesMultiByteWindow(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	sessionID := identifier.MustNewSessionID()
-	logDir := filepath.Join(jobsDir(dir, sessionID), "jobs")
-	if err := os.MkdirAll(logDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	// Three 4-byte emoji: a 6-byte window opens 2 bytes into the second one.
+	dir, sessionID, logDir, st := newPageJobSession(t)
 	outPath := filepath.Join(logDir, "job_e.log")
 	if err := os.WriteFile(outPath, []byte("😀😀😀"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	st, err := jobstore.OpenNoSync(filepath.Join(jobsDir(dir, sessionID), "jobs.jsonl"))
-	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
@@ -481,16 +472,7 @@ func TestLoadSessionJobOutputPagePreservesMultiByteWindow(t *testing.T) {
 
 func TestLoadSessionJobOutputPageMissingOutputFile(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	sessionID := identifier.MustNewSessionID()
-	logDir := filepath.Join(jobsDir(dir, sessionID), "jobs")
-	if err := os.MkdirAll(logDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	st, err := jobstore.OpenNoSync(filepath.Join(jobsDir(dir, sessionID), "jobs.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir, sessionID, _, st := newPageJobSession(t)
 	now := time.Now()
 	if err := st.Append(jobstore.Event{Kind: jobstore.EventJobStarted, TS: now, JobID: "job_y", Type: jobstore.JobShell, Status: jobstore.StatusRunning, OwnerSessionID: sessionID, VisibleToSession: sessionID, StartedAt: &now}); err != nil {
 		t.Fatal(err)
