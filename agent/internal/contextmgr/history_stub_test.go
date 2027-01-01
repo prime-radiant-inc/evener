@@ -3,7 +3,6 @@ package contextmgr
 import (
 	"encoding/json"
 	"reflect"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/provider"
@@ -66,55 +65,6 @@ func stubSweepManager() (*Manager, *provider.Profile) {
 // stubSweepCutoff is the index where the recent tail starts for plain turns.
 func stubSweepCutoff(cm *Manager, history []schema.Turn) int {
 	return len(history) - cm.PreserveRecentTurns
-}
-
-// TestStubSweep_PinsTheMeasurementAnchor pins the one turn the API count is
-// anchored to: stubbing it would break the measurement the next pressure
-// reading stands on. A stale anchor pins nothing.
-func TestStubSweep_PinsTheMeasurementAnchor(t *testing.T) {
-	t.Parallel()
-	const measuredLen = 4
-	profile := testProfile("openai", "gpt-5.2", 1_000_000)
-	// recorded builds the same history in a fresh manager and records the
-	// count against anchor; sweep decides whether the processed boundary runs.
-	recorded := func(t *testing.T, anchor string, sweep bool) (*Manager, []schema.Turn) {
-		t.Helper()
-		cm := NewManager(profile, nil, newAuxCaller(nil))
-		history := stubHistoryTurns(12)
-		cm.RecordInputTokens(500, measuredLen, anchor)
-		if sweep {
-			cm.StubResidentHistory(history, stubSweepCutoff(cm, history), profile.Resolved(), profile)
-		}
-		return cm, history
-	}
-
-	_, full := recorded(t, "", false)
-	anchor := PrefixAnchor(full, measuredLen)
-	if anchor == "" {
-		t.Fatal("the fixture history has no prefix anchor")
-	}
-
-	pinned, history := recorded(t, anchor, true)
-	if history[measuredLen-1].BodyStub != nil {
-		t.Fatal("the measured anchor turn was stubbed")
-	}
-	if history[measuredLen-2].BodyStub == nil {
-		t.Fatal("the turn before the anchor stayed resident")
-	}
-	if history[measuredLen].BodyStub == nil {
-		t.Fatal("the turn after the anchor stayed resident")
-	}
-	if got := PrefixAnchor(history, measuredLen); got != anchor {
-		t.Fatalf("anchor after the sweep = %q, want %q", got, anchor)
-	}
-	if _, _, want, _ := pinned.LastInputMeasurement(profile); want != anchor {
-		t.Fatalf("recorded measurement anchor = %q, want %q", want, anchor)
-	}
-
-	_, stale := recorded(t, "not-the-anchor", true)
-	if stale[measuredLen-1].BodyStub == nil {
-		t.Fatal("a measurement whose anchor no longer holds still pinned its turn")
-	}
 }
 
 // TestStubSweep_KeepsIdentityAndSkeletons pins what a stub keeps: the turn's
@@ -302,50 +252,6 @@ func TestStubSweep_StoresTheProjectsAnswer(t *testing.T) {
 	want := EstimateTokenPartsFor(profile.Resolved(), []schema.Turn{before})
 	if after.BodyStub.Parts != want || want.Chars == 0 {
 		t.Fatalf("stored parts = %+v, want %+v with nonzero chars", after.BodyStub.Parts, want)
-	}
-}
-
-// TestStubSweep_DropsExactlyThePayloadBytes uses a tool result larger than
-// the transcript's ordinary payloads. The sweep must drop the result bytes
-// themselves while the stored token parts keep exactly the pricing the turn
-// had before the drop.
-func TestStubSweep_DropsExactlyThePayloadBytes(t *testing.T) {
-	t.Parallel()
-	cm, profile := stubSweepManager()
-	const payloadBytes = 4 << 20
-	payload := strings.Repeat("x", payloadBytes)
-	turns := stampStored(append([]schema.Turn{stubHistoryToolResultTurn("call-big", payload)}, stubHistoryTurns(6)...))
-	before := turns[0]
-	if len(before.Message.Content) != 1 || before.Message.Content[0].ToolResult == nil {
-		t.Fatalf("fixture tool result content = %+v, want one tool result", before.Message.Content)
-	}
-	if got := len(before.Message.Content[0].ToolResult.Content.(string)); got != payloadBytes {
-		t.Fatalf("recorded tool result = %d bytes, want %d", got, payloadBytes)
-	}
-	want := EstimateTokenPartsFor(profile.Resolved(), []schema.Turn{before})
-	if want.Chars == 0 {
-		t.Fatal("pre-sweep estimate priced no characters")
-	}
-
-	if got := cm.StubResidentHistory(turns, stubSweepCutoff(cm, turns), profile.Resolved(), profile); got != 1 {
-		t.Fatalf("sweep stubbed %d turns, want 1", got)
-	}
-	after := turns[0]
-	if after.BodyStub == nil {
-		t.Fatal("4 MiB tool result stayed resident")
-	}
-	if after.BodyStub.Parts.Chars != want.Chars {
-		t.Fatalf("stored chars = %d, want the pre-sweep count %d", after.BodyStub.Parts.Chars, want.Chars)
-	}
-	if len(after.Message.Content) != 1 {
-		t.Fatalf("swept content has %d parts, want 1", len(after.Message.Content))
-	}
-	result := after.Message.Content[0].ToolResult
-	if result == nil {
-		t.Fatal("swept tool-result part is missing")
-	}
-	if result.Content != nil {
-		t.Fatal("swept tool result kept its payload")
 	}
 }
 

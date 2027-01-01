@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"io"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/contextmgr"
@@ -43,6 +44,57 @@ func TestStubSweep_LeavesPreserveRecentResident(t *testing.T) {
 		if history[i].Message.Text() != turns[i].Message.Text() {
 			t.Fatalf("recent turn %d lost its text", i)
 		}
+	}
+}
+
+// TestStubSweep_PinsTheMeasurementAnchor pins the one turn the API count is
+// anchored to: stubbing it would break the measurement the next pressure
+// reading stands on. A stale anchor pins nothing.
+func TestStubSweep_PinsTheMeasurementAnchor(t *testing.T) {
+	t.Parallel()
+	const measuredLen = 4
+	// recorded builds the same history in a fresh session and records the
+	// count against anchor; sweep decides whether the processed boundary runs.
+	recorded := func(t *testing.T, anchor string, sweep bool) *Session {
+		t.Helper()
+		s := newHistoryStubTestSession(t)
+		recordResidentTurns(t, s, plainTurns(12)...)
+		s.contextMgr.RecordInputTokens(500, measuredLen, anchor)
+		if sweep {
+			sweepResidentHistory(t, s)
+		}
+		return s
+	}
+
+	full := recorded(t, "", false)
+	full.mu.Lock()
+	anchor := contextmgr.PrefixAnchor(full.history, measuredLen)
+	full.mu.Unlock()
+	if anchor == "" {
+		t.Fatal("the fixture history has no prefix anchor")
+	}
+
+	pinned := recorded(t, anchor, true)
+	history := residentHistoryCopy(pinned)
+	if history[measuredLen-1].BodyStub != nil {
+		t.Fatal("the measured anchor turn was stubbed")
+	}
+	if history[measuredLen-2].BodyStub == nil {
+		t.Fatal("the turn before the anchor stayed resident")
+	}
+	if history[measuredLen].BodyStub == nil {
+		t.Fatal("the turn after the anchor stayed resident")
+	}
+	if got := contextmgr.PrefixAnchor(history, measuredLen); got != anchor {
+		t.Fatalf("anchor after the sweep = %q, want %q", got, anchor)
+	}
+	if _, _, want, _ := pinned.contextMgr.LastInputMeasurement(pinned.profile); want != anchor {
+		t.Fatalf("recorded measurement anchor = %q, want %q", want, anchor)
+	}
+
+	stale := residentHistoryCopy(recorded(t, "not-the-anchor", true))
+	if stale[measuredLen-1].BodyStub == nil {
+		t.Fatal("a measurement whose anchor no longer holds still pinned its turn")
 	}
 }
 
@@ -298,5 +350,48 @@ func TestStubSweep_StatelessSessionNeverStubs(t *testing.T) {
 		if turn.BodyStub != nil {
 			t.Fatalf("stateless turn %d was stubbed", i)
 		}
+	}
+}
+
+// TestStubSweep_DropsExactlyThePayloadBytes uses a tool result larger than
+// the transcript's ordinary payloads. The sweep must drop the result bytes
+// themselves while the stored token parts keep exactly the pricing the turn
+// had before the drop.
+func TestStubSweep_DropsExactlyThePayloadBytes(t *testing.T) {
+	t.Parallel()
+	s := newHistoryStubTestSession(t)
+	const payloadBytes = 4 << 20
+	payload := strings.Repeat("x", payloadBytes)
+	recordResidentTurns(t, s, stringToolResultTurn("call-big", payload))
+	recordResidentTurns(t, s, plainTurns(6)...)
+	before := residentHistoryCopy(s)[0]
+	if len(before.Message.Content) != 1 || before.Message.Content[0].ToolResult == nil {
+		t.Fatalf("fixture tool result content = %+v, want one tool result", before.Message.Content)
+	}
+	if got := len(before.Message.Content[0].ToolResult.Content.(string)); got != payloadBytes {
+		t.Fatalf("recorded tool result = %d bytes, want %d", got, payloadBytes)
+	}
+	want := contextmgr.EstimateTokenPartsFor(s.profile.Resolved(), []schema.Turn{before})
+	if want.Chars == 0 {
+		t.Fatal("pre-sweep estimate priced no characters")
+	}
+
+	sweepResidentHistory(t, s)
+	after := residentHistoryCopy(s)[0]
+	if after.BodyStub == nil {
+		t.Fatal("4 MiB tool result stayed resident")
+	}
+	if after.BodyStub.Parts.Chars != want.Chars {
+		t.Fatalf("stored chars = %d, want the pre-sweep count %d", after.BodyStub.Parts.Chars, want.Chars)
+	}
+	if len(after.Message.Content) != 1 {
+		t.Fatalf("swept content has %d parts, want 1", len(after.Message.Content))
+	}
+	result := after.Message.Content[0].ToolResult
+	if result == nil {
+		t.Fatal("swept tool-result part is missing")
+	}
+	if result.Content != nil {
+		t.Fatal("swept tool result kept its payload")
 	}
 }
