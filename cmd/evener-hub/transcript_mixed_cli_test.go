@@ -151,7 +151,8 @@ func testTranscriptMixedCLI(t *testing.T, legacyBinary, awareBinary, coordinated
 	env := append(tutorialChildEnvironment(t, home), proxy.env()...)
 	env = append(env, "GOMAXPROCS=2", "PATH=/usr/bin:/bin")
 	// Each serve resolves its project's only history before the CLI families
-	// and idle neighbors exist. Only the legacy server overrides the run dir.
+	// and idle neighbors exist. The legacy server overrides the run dir and
+	// passes an explicit ID that --resume-last must supersede.
 	ctx, stop := context.WithTimeout(t.Context(), time.Minute)
 	defer stop()
 	serve := func(binary, cwd, dir, run string, h *mixedHistory) (rendezvous.Entry, <-chan error) {
@@ -159,7 +160,7 @@ func testTranscriptMixedCLI(t *testing.T, legacyBinary, awareBinary, coordinated
 		server := exec.CommandContext(ctx, binary, "serve", "--addr", rendezvous.UnixListenAddr,
 			"--state-dir", dir, "--resume-last", "--disable-memory", "--model", "fake/"+fakellm.ModelID)
 		if run != "" {
-			server.Args = append(server.Args, "--run-dir", run)
+			server.Args = append(server.Args, "--run-dir", run, "--resume", coordinated.id)
 		} else {
 			var err error
 			run, err = rendezvous.DefaultDir()

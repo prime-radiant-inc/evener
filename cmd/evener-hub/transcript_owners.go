@@ -166,6 +166,7 @@ func protectTranscriptServe(args []string, entry rendezvous.Entry, protected map
 			protected[id] = true
 		}
 	}
+	var resume string
 	var resumeLast bool
 	for i, arg := range args {
 		flag, value, inline := strings.Cut(arg, "=")
@@ -182,16 +183,20 @@ func protectTranscriptServe(args []string, entry rendezvous.Entry, protected map
 				}
 				value = args[i+1]
 			}
-			if value == "" {
-				continue
-			}
-			if identifier.ValidateSessionID(value) != nil {
-				return false
-			}
-			protected[value] = true
+			resume = value
 		}
 	}
-	return !resumeLast || len(protected) != 0
+	// ResolveSessionMeta gives --resume-last precedence over any explicit ID.
+	if resumeLast {
+		return len(protected) != 0
+	}
+	if resume != "" {
+		if identifier.ValidateSessionID(resume) != nil {
+			return false
+		}
+		protected[resume] = true
+	}
+	return true
 }
 
 func (o *transcriptOwners) protects(members []hubcore.PastEntry) bool {

@@ -87,14 +87,15 @@ func TestTranscriptServeCapabilityBelongsToCurrentProcess(t *testing.T) {
 
 func TestTranscriptServeSelectors(t *testing.T) {
 	id := identifier.MustNewSessionID()
-	for _, args := range [][]string{{"--resume-last"}, {"-resume-last=true"}, {"--resume"}, {"--resume-with", id}, {"-resume=../bad"}} {
+	for _, args := range [][]string{{"--resume-last"}, {"-resume-last=true"}, {"--resume", id, "--resume-last"}, {"--resume"}, {"--resume-with", id}, {"-resume=../bad"}} {
 		if protectTranscriptServe(args, rendezvous.Entry{}, make(map[string]bool)) {
 			t.Fatalf("accepted ambiguous selector %q", args)
 		}
 	}
 	protected := make(map[string]bool)
-	if !protectTranscriptServe([]string{"--resume-last"}, rendezvous.Entry{SessionID: id}, protected) || !protected[id] {
-		t.Fatal("a bound implicit resume did not protect its registered session")
+	args := []string{"--resume-last", "--resume", identifier.MustNewSessionID()}
+	if !protectTranscriptServe(args, rendezvous.Entry{SessionID: id}, protected) || !protected[id] || len(protected) != 1 {
+		t.Fatalf("unexpected claims for a bound implicit resume: %v", protected)
 	}
 	for _, args := range [][]string{{"--resume="}, {"--resume", ""}, {"--resume-last=false"}} {
 		if !protectTranscriptServe(args, rendezvous.Entry{}, make(map[string]bool)) {
