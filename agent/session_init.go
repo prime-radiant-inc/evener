@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/installid"
 	"primeradiant.com/evener/agent/internal/locktrace"
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/singlecall"
@@ -89,8 +90,8 @@ func resolveInstallationID(cfg SessionConfig, stateDir string) string {
 // compacted fork keeps its own turns' provenance.
 func escapeHistoryWithSessionProvenance(history []schema.Turn, divergenceTurn int, origins map[string]conversation.SteeringOrigin) []schema.Turn {
 	inherited := conversation.InheritedTurns(divergenceTurn, len(history))
-	out := escapeNotesHistoryTurns(history[:inherited], nil)
-	return append(out, escapeNotesHistoryTurns(history[inherited:], origins)...)
+	out := replay.EscapeNotesHistoryTurns(history[:inherited], nil)
+	return append(out, replay.EscapeNotesHistoryTurns(history[inherited:], origins)...)
 }
 
 // escapeInheritedHistory escapes a forked session's inherited prefix for the
@@ -106,7 +107,7 @@ func escapeInheritedHistory(inherited []transcript.Entry) []schema.Turn {
 func escapeInheritedHistoryWithLimits(inherited []transcript.Entry, limits map[string]schema.ToolOutputLimit, store artifactStore) []schema.Turn {
 	entries := transcript.EntriesOf(inherited)
 	recovered := conversation.Resume(entries, verifiedAttention(entries))
-	recovered.Turns = escapeNotesHistoryTurns(recovered.Turns, nil)
+	recovered.Turns = replay.EscapeNotesHistoryTurns(recovered.Turns, nil)
 	return foldTranscriptGrepResults(recovered, true, limits, store)
 }
 
