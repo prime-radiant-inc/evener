@@ -188,7 +188,7 @@ type BridgeToolRequest struct {
 	Name          string
 	Args          json.RawMessage
 	Phase         string
-	OrderTicket   any
+	OrderTicket   *NestedCallTicket
 	PauseTimer    func(bool)
 	ExtendTimeout func(minRemaining time.Duration)
 	OnHookStop    func(reason string)
@@ -197,7 +197,7 @@ type BridgeToolRequest struct {
 // ToolOrderEnqueuer may optionally be implemented by a BridgeHost to reserve
 // FIFO read/write scheduling slots synchronously in host_call frame arrival order.
 type ToolOrderEnqueuer interface {
-	EnqueueTool(canonicalName string) any
+	EnqueueTool(canonicalName string) *NestedCallTicket
 }
 
 // BridgeToolResult holds the settled outcome of one nested tool invocation.
@@ -262,7 +262,7 @@ type BridgeArtifactRequest struct {
 	IgnoreCase   bool
 	ContextLines int
 	Phase        string
-	OrderTicket  any
+	OrderTicket  *NestedCallTicket
 	OnHookStop   func(reason string)
 }
 
@@ -299,7 +299,7 @@ func (r *BridgeArtifactRequest) ApplyHookUpdatedInput(backingRef *string, initia
 				return fmt.Errorf("invalid_request: transcript_ref rewrite cannot be honored by artifacts.%s", r.Op)
 			}
 			s = NormalizeArtifactsRef(s)
-			if backingRef != nil && *backingRef == "" && IsCallResultRef(initialHookRef) && s == initialHookRef {
+			if backingRef != nil && *backingRef == "" && isCallResultRef(initialHookRef) && s == initialHookRef {
 				continue
 			}
 			if !IsConcreteArtifactsRef(s) {
@@ -409,22 +409,22 @@ func IsConcreteArtifactsRef(ref string) bool {
 	return transcripttool.ValidArtifactRef(ref) || IsCanonicalJobRef(ref)
 }
 
-// IsCallResultRef reports whether ref is a non-empty call:<tool_call_id> reference.
-func IsCallResultRef(ref string) bool {
+// isCallResultRef reports whether ref is a non-empty call:<tool_call_id> reference.
+func isCallResultRef(ref string) bool {
 	rest, ok := strings.CutPrefix(ref, "call:")
 	return ok && strings.TrimSpace(rest) != ""
 }
 
 // IsSelectorArtifactsRef reports whether ref selects an outer tool result.
 func IsSelectorArtifactsRef(ref string) bool {
-	return ref == "last" || strings.HasPrefix(ref, "last:") || IsCallResultRef(ref)
+	return ref == "last" || strings.HasPrefix(ref, "last:") || isCallResultRef(ref)
 }
 
 // BridgeFSRequest describes one confined Node fs.* host RPC.
 type BridgeFSRequest struct {
 	CallID      string
 	Payload     codemodewire.FSCallPayload
-	OrderTicket any
+	OrderTicket *NestedCallTicket
 	OnHookStop  func(reason string)
 }
 
@@ -1750,15 +1750,6 @@ func (r *cellRun) sendToolReply(reqID, toolName, artifactRef string, payload cod
 	r.sendHostReply(hostReply{reqID: reqID, toolName: toolName, artifactRef: artifactRef, payload: payload})
 }
 
-// Hold a call's FIFO order ticket until its reply is queued, not merely
-// until the host call returns: otherwise the next ordered call can execute
-// and enqueue its reply ahead of this one.
-func releaseOrderTicket(ticket any) {
-	if releaser, ok := ticket.(interface{ Release() }); ok {
-		releaser.Release()
-	}
-}
-
 func (r *cellRun) writeHostResponse(rep hostReply) error {
 	if !r.req.Lease.HasCPUPermit() {
 		if err := r.req.Lease.AcquireCPUPermit(r.reacquireCtx); err != nil {
@@ -2026,7 +2017,7 @@ func (r *cellRun) handleToolHostCall(frame codemodewire.Frame, hc codemodewire.H
 			resolvedInCatalog = true
 		}
 	}
-	var orderTicket any
+	var orderTicket *NestedCallTicket
 	if enqueuer, ok := r.req.Host.(ToolOrderEnqueuer); ok {
 		orderTicket = enqueuer.EnqueueTool(canonical)
 	}
@@ -2051,7 +2042,10 @@ func (r *cellRun) handleToolHostCall(frame codemodewire.Frame, hc codemodewire.H
 	r.hostCallWG.Go(func() {
 		untrack := r.trackInFlight(frame.ReqID, "tool:"+canonical)
 		defer untrack()
-		defer releaseOrderTicket(orderTicket)
+		// Hold a call's FIFO order ticket until its reply is queued, not merely
+		// until the host call returns: otherwise the next ordered call can execute
+		// and enqueue its reply ahead of this one.
+		defer orderTicket.Release()
 		out := r.req.Host.ExecTool(r.cellCtx, BridgeToolRequest{
 			CallID:        frame.ReqID,
 			Name:          canonical,
@@ -2152,7 +2146,7 @@ func (r *cellRun) handleArtifactHostCall(frame codemodewire.Frame, hc codemodewi
 		})
 		return
 	}
-	var orderTicket any
+	var orderTicket *NestedCallTicket
 	if enqueuer, ok := r.req.Host.(ToolOrderEnqueuer); ok {
 		orderTicket = enqueuer.EnqueueTool("read_transcript")
 	}
@@ -2161,7 +2155,10 @@ func (r *cellRun) handleArtifactHostCall(frame codemodewire.Frame, hc codemodewi
 	r.hostCallWG.Go(func() {
 		untrack := r.trackInFlight(frame.ReqID, "artifact:"+raw.Op)
 		defer untrack()
-		defer releaseOrderTicket(orderTicket)
+		// Hold a call's FIFO order ticket until its reply is queued, not merely
+		// until the host call returns: otherwise the next ordered call can execute
+		// and enqueue its reply ahead of this one.
+		defer orderTicket.Release()
 		artStart := r.clk.Now()
 		var offsetBytes int64
 		if raw.OffsetBytes != nil {
@@ -2507,7 +2504,7 @@ func (r *cellRun) handleFSHostCall(frame codemodewire.Frame, hc codemodewire.Hos
 		})
 		return
 	}
-	var orderTicket any
+	var orderTicket *NestedCallTicket
 	if fsClass, ok := codemodewire.FSClass(fsReq.Op); ok && fsClass != "" {
 		if enqueuer, ok := r.req.Host.(ToolOrderEnqueuer); ok {
 			orderTicket = enqueuer.EnqueueTool(fsClass)
@@ -2517,7 +2514,10 @@ func (r *cellRun) handleFSHostCall(frame codemodewire.Frame, hc codemodewire.Hos
 	r.hostCallWG.Go(func() {
 		untrack := r.trackInFlight(frame.ReqID, "fs:"+fsReq.Op)
 		defer untrack()
-		defer releaseOrderTicket(orderTicket)
+		// Hold a call's FIFO order ticket until its reply is queued, not merely
+		// until the host call returns: otherwise the next ordered call can execute
+		// and enqueue its reply ahead of this one.
+		defer orderTicket.Release()
 		val, err := r.req.Host.FSOp(r.cellCtx, BridgeFSRequest{
 			CallID:      frame.ReqID,
 			Payload:     fsReq,

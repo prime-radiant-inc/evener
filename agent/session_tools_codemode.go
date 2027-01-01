@@ -498,7 +498,7 @@ func (h *sessionCodeBridgeHost) checkCellFence(ctx context.Context, checkHookSto
 // synchronously upon host_call arrival so concurrent Promise.all tool calls
 // preserve arrival-ordered read-after-write barriers regardless of Go goroutine
 // scheduling order.
-func (h *sessionCodeBridgeHost) EnqueueTool(name string) any {
+func (h *sessionCodeBridgeHost) EnqueueTool(name string) *codemode.NestedCallTicket {
 	if h == nil || h.session == nil || h.scheduler == nil || h.session.reg == nil {
 		return nil
 	}
@@ -511,14 +511,13 @@ func (h *sessionCodeBridgeHost) EnqueueTool(name string) any {
 }
 
 func (h *sessionCodeBridgeHost) ExecTool(ctx context.Context, req codemode.BridgeToolRequest) codemode.BridgeToolResult {
-	ticket, _ := req.OrderTicket.(*codemode.NestedCallTicket)
 	out := h.session.execNestedTool(ctx, h.outerTurnCtx, h.outerCallID, h.cellID, req.PauseTimer, NestedToolRequest{
 		CallID:        req.CallID,
 		Tool:          req.Name,
 		Args:          req.Args,
 		Phase:         req.Phase,
 		Scheduler:     h.scheduler,
-		Ticket:        ticket,
+		Ticket:        req.OrderTicket,
 		ExtendTimeout: req.ExtendTimeout,
 		OnHookStop:    req.OnHookStop,
 	})
@@ -547,7 +546,7 @@ func (h *sessionCodeBridgeHost) ExecTool(ctx context.Context, req codemode.Bridg
 // hooks under canonical tool name "read_transcript", and ref validation) so
 // policies denying or rewriting read_transcript apply identically.
 func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.BridgeArtifactRequest) (any, error) {
-	ticket, _ := req.OrderTicket.(*codemode.NestedCallTicket)
+	ticket := req.OrderTicket
 	s := h.session
 	if s == nil {
 		return nil, &codemode.ArtifactHostError{Code: codeErrRejected, Message: "session unavailable"}

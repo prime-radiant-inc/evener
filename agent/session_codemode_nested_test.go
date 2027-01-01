@@ -38,10 +38,9 @@ import (
 
 func enqueueNestedToolTicket(t *testing.T, host *sessionCodeBridgeHost, name string) *codemode.NestedCallTicket {
 	t.Helper()
-	raw := host.EnqueueTool(name)
-	ticket, ok := raw.(*codemode.NestedCallTicket)
-	if !ok || ticket == nil {
-		t.Fatalf("EnqueueTool(%q) = %T (%v), want non-nil *codemode.NestedCallTicket", name, raw, raw)
+	ticket := host.EnqueueTool(name)
+	if ticket == nil {
+		t.Fatalf("EnqueueTool(%q) = nil, want non-nil *codemode.NestedCallTicket", name)
 	}
 	return ticket
 }
