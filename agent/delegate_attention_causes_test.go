@@ -40,7 +40,7 @@ func TestResolvingDelegateAttentionForgetsItsCause(t *testing.T) {
 		if !c.noteDelegateAttentionForTest(delegateID, attentionID) {
 			t.Fatalf("seed the queued attention row %q", attentionID)
 		}
-		c.attentionCauses.remember(attentionID, provenance.WithMessage(nil, "child-session", attentionID))
+		c.attentionCauses.Remember(attentionID, provenance.WithMessage(nil, "child-session", attentionID))
 	}
 
 	appendErr := errors.New("test: resolution append failure")
@@ -57,7 +57,7 @@ func TestResolvingDelegateAttentionForgetsItsCause(t *testing.T) {
 	if err := c.forgetDelegateAttention(delegateID, consumedID); !errors.Is(err, appendErr) {
 		t.Fatalf("failed resolution append = %v, want %v", err, appendErr)
 	}
-	if got := c.attentionCauses.union([]string{consumedID}); got == nil {
+	if got := c.attentionCauses.Union([]string{consumedID}); got == nil {
 		t.Fatal("a resolution that never landed dropped the row's cause")
 	}
 	c.mu.Lock()
@@ -66,7 +66,7 @@ func TestResolvingDelegateAttentionForgetsItsCause(t *testing.T) {
 	if err := c.forgetDelegateAttention(delegateID, consumedID); err != nil {
 		t.Fatalf("retry the attention resolution: %v", err)
 	}
-	if got := c.attentionCauses.union([]string{consumedID}); got != nil {
+	if got := c.attentionCauses.Union([]string{consumedID}); got != nil {
 		t.Fatal("consumed attention kept its cause, so a later turn could re-adopt spent lineage")
 	}
 
@@ -76,7 +76,7 @@ func TestResolvingDelegateAttentionForgetsItsCause(t *testing.T) {
 	if err != nil {
 		t.Fatalf("discard the queued attention: %v", err)
 	}
-	if got := c.attentionCauses.union([]string{discardedID}); got != nil {
+	if got := c.attentionCauses.Union([]string{discardedID}); got != nil {
 		t.Fatal("discarded attention kept its cause")
 	}
 	for _, attentionID := range []string{consumedID, discardedID} {
@@ -97,7 +97,7 @@ func TestEscalatedDelegateAttentionKeepsItsCauseForTheRoot(t *testing.T) {
 	// The grandchild's update remembered this cause when it was delivered; the
 	// transfer must carry it to the root without the source resolution dropping
 	// it first.
-	root.delegateController.attentionCauses.remember(fenced.attentionID, provenance.WithMessage(nil, "grandchild-session", fenced.attentionID))
+	root.delegateController.attentionCauses.Remember(fenced.attentionID, provenance.WithMessage(nil, "grandchild-session", fenced.attentionID))
 
 	plans := root.delegateController.permanentlyFencedDelegateAttention()
 	if len(plans) != 1 {
@@ -106,13 +106,13 @@ func TestEscalatedDelegateAttentionKeepsItsCauseForTheRoot(t *testing.T) {
 	if err := root.escalateOneUnreachableDelegateAttention(plans[0], attentionfold.Read); err != nil {
 		t.Fatalf("escalate unreachable delegate attention: %v", err)
 	}
-	if got := root.delegateController.attentionCauses.union([]string{fenced.attentionID}); got == nil {
+	if got := root.delegateController.attentionCauses.Union([]string{fenced.attentionID}); got == nil {
 		t.Fatal("the transfer resolved the source row before the root's receiving turn could adopt its cause")
 	}
 	if err := root.resolveAttentionDurably([]string{fenced.attentionID}, attentionfold.Consumed); err != nil {
 		t.Fatalf("root resolves the transferred attention: %v", err)
 	}
-	if got := root.delegateController.attentionCauses.union([]string{fenced.attentionID}); got != nil {
+	if got := root.delegateController.attentionCauses.Union([]string{fenced.attentionID}); got != nil {
 		t.Fatal("the root's own resolution kept the transferred cause")
 	}
 }
@@ -133,12 +133,14 @@ func TestDelegateUpdateCarriesItsCauseToTheParentTurn(t *testing.T) {
 	})
 	root := restoreSupervisionRoot(t, fixture, nil)
 	warmDelegateUnservedRoot(t, root, fixture)
-	if pending := rootPendingAttention(root); len(pending) != 1 {
+	pending := rootPendingAttention(root)
+	if len(pending) != 1 {
 		t.Fatalf("root attention = %v, want the delegate's update alone", pending)
 	}
+	attentionID := pending[0]
 	causes := &root.delegateController.attentionCauses
-	if causes.size() != 1 {
-		t.Fatalf("causes held = %d, want the update's", causes.size())
+	if cause := causes.Union([]string{attentionID}); cause == nil {
+		t.Fatalf("queued update %q registered no cause", attentionID)
 	}
 
 	if _, err := root.ProcessInputKind(tripwireCtx(t), "", nil, EntryNotification); err != nil {
@@ -147,8 +149,8 @@ func TestDelegateUpdateCarriesItsCauseToTheParentTurn(t *testing.T) {
 	if got := provenance.MessagesFrom(root.completedCausalProvenance(), fixture.childID); got != 1 {
 		t.Fatalf("the parent turn's lineage holds %d messages from the delegate, want its update", got)
 	}
-	if causes.size() != 0 {
-		t.Fatalf("causes held after the update was consumed = %d, want none", causes.size())
+	if cause := causes.Union([]string{attentionID}); cause != nil {
+		t.Fatalf("consumed update %q kept its cause: %v", attentionID, cause)
 	}
 }
 
@@ -164,15 +166,23 @@ func TestDelegateAttentionCausesClearOnClose(t *testing.T) {
 	})
 	root := restoreSupervisionRoot(t, fixture, nil)
 	warmDelegateUnservedRoot(t, root, fixture)
+	pending := rootPendingAttention(root)
+	if len(pending) != 1 {
+		t.Fatalf("root attention = %v, want the delegate's update alone", pending)
+	}
 	causes := &root.delegateController.attentionCauses
-	if causes.size() != 1 {
-		t.Fatalf("causes held = %d, want the update's", causes.size())
+	for _, attentionID := range pending {
+		if cause := causes.Union([]string{attentionID}); cause == nil {
+			t.Fatalf("queued update %q registered no cause", attentionID)
+		}
 	}
 	if err := root.delegateController.Close(tripwireCtx(t)); err != nil {
 		t.Fatalf("close controller: %v", err)
 	}
-	if causes.size() != 0 {
-		t.Fatalf("causes held after close = %d, want none", causes.size())
+	for _, attentionID := range pending {
+		if cause := causes.Union([]string{attentionID}); cause != nil {
+			t.Fatalf("closed controller kept the cause of %q: %v", attentionID, cause)
+		}
 	}
 }
 
@@ -201,7 +211,7 @@ func TestDelegateParentPingPongIsMarkedAndStoppedByTheRunawayGuard(t *testing.T)
 		_, cfg, _ := parent.watchConfigByIDLocked(res.WatchID)
 		return cfg.accounting.Deliveries()
 	}
-	var causes delegateAttentionCauses
+	var causes delivery.DelegateAttentionCauses
 	var parentTurn *provenance.Causal
 	var marks []int
 	for exchange := range 4 * runawaySelfInfluenceDepth {
@@ -216,9 +226,9 @@ func TestDelegateParentPingPongIsMarkedAndStoppedByTheRunawayGuard(t *testing.T)
 			t.Fatalf("exchange %d: a fire caused by the delegate's own message carries no system notification", exchange)
 		}
 		attentionID := delegateAttentionID(fmt.Sprintf("dlg_x/update/%d", exchange))
-		causes.remember(attentionID, provenance.WithMessage(fire.Provenance, delegateSession, attentionID))
-		parentTurn = causes.union([]string{attentionID})
-		causes.forget(attentionID)
+		causes.Remember(attentionID, provenance.WithMessage(fire.Provenance, delegateSession, attentionID))
+		parentTurn = causes.Union([]string{attentionID})
+		causes.Forget(attentionID)
 	}
 	want := make([]int, runawaySelfInfluenceDepth)
 	for i := range want {
@@ -277,7 +287,7 @@ func TestPresentedAttentionCauseJoinsTheRunningTurn(t *testing.T) {
 	fixture := newStableWatchRuntimeFixture(t, nil)
 	root := fixture.root
 	const attentionID = "delegate:dlg_x/update/7"
-	root.delegateController.attentionCauses.remember(attentionID, provenance.WithMessage(nil, "child-session", attentionID))
+	root.delegateController.attentionCauses.Remember(attentionID, provenance.WithMessage(nil, "child-session", attentionID))
 	presentAttentionIDsForTest(root, attentionID)
 	if got := provenance.MessagesFrom(root.activeCausalProvenance(), "child-session"); got != 1 {
 		t.Fatalf("the running turn's lineage holds %d messages from the delegate, want the presented update", got)
@@ -292,10 +302,10 @@ func TestAcceptedTriggerCauseReachesTheGenerationItLaunches(t *testing.T) {
 	root := fixture.root
 	const trigger = "watch:frame/1"
 	causes := &root.delegateController.attentionCauses
-	causes.remember(trigger, provenance.WithMessage(nil, "child-session", trigger))
+	causes.Remember(trigger, provenance.WithMessage(nil, "child-session", trigger))
 
 	root.holdAcceptedTrigger(trigger) // accept latches the trigger, then resolves it
-	causes.forget(trigger)            // resolution drops the controller's copy
+	causes.Forget(trigger)            // resolution drops the controller's copy
 	presentAttentionIDsForTest(root, trigger)
 
 	if got := provenance.MessagesFrom(root.activeCausalProvenance(), "child-session"); got != 1 {
@@ -313,10 +323,10 @@ func TestAcceptedTriggerCauseSurvivesTheStickyCommitRetry(t *testing.T) {
 	root := fixture.root
 	causes := &root.delegateController.attentionCauses
 	const trigger = "watch:frame/1"
-	causes.remember(trigger, provenance.WithMessage(nil, "child-session", trigger))
+	causes.Remember(trigger, provenance.WithMessage(nil, "child-session", trigger))
 
 	root.holdAcceptedTrigger(trigger) // the accept latches the trigger
-	causes.forget(trigger)            // its resolution drops the controller's copy
+	causes.Forget(trigger)            // its resolution drops the controller's copy
 	root.holdAcceptedTrigger(trigger) // the sticky retry re-holds the same trigger
 
 	presentAttentionIDsForTest(root, trigger)
@@ -348,14 +358,14 @@ func TestParentDelegateExchangesWithTwoUpdatesKeepTheRunawayFuseVisible(t *testi
 			fmt.Sprintf("delegate:dlg_x/update/%d-b", n),
 		}
 		for _, update := range updates {
-			causes.remember(update, provenance.WithMessage(fired, delegateSession, update))
+			causes.Remember(update, provenance.WithMessage(fired, delegateSession, update))
 		}
 		root.replaceActiveProvenance(nil)
 		root.resetAttentionCoverage()
 		for _, update := range updates {
 			presentAttentionIDsForTest(root, update)
 		}
-		causes.forget(updates...)
+		causes.Forget(updates...)
 		return root.activeCausalProvenance()
 	}
 	var turn *provenance.Causal
@@ -375,7 +385,7 @@ func TestParentDelegateExchangesWithTwoUpdatesKeepTheRunawayFuseVisible(t *testi
 // cap.
 func TestTerminalReportsCarryTheParentLoopToTheRunawayGuard(t *testing.T) {
 	fixture := newColdDelegateFixture(t, "")
-	var causes *delegateAttentionCauses
+	var causes *delivery.DelegateAttentionCauses
 	const exchanges = 4 * runawaySelfInfluenceDepth
 	steps := make([]func(llm.Request) llm.Response, 0, 2*exchanges+1)
 	steps = append(steps, func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") })
@@ -436,7 +446,7 @@ func TestTerminalReportsCarryTheParentLoopToTheRunawayGuard(t *testing.T) {
 			continue // this reply's fire was refused; the loop drains and ends
 		}
 		depths = append(depths, fires[k].depth)
-		causes.remember(frameID(k+1), fires[k].notification.Provenance)
+		causes.Remember(frameID(k+1), fires[k].notification.Provenance)
 		armStableSupervisionAttention(t, sub, frameID(k+1), "answer the frame")
 		root.drivePendingDelegateAttention()
 		waitForStableSupervisionRun(t, root, fixture.childID)
@@ -480,7 +490,7 @@ func TestHeldReportCarriesItsCauseWithoutADeliveryPlan(t *testing.T) {
 	// and that fire is the lineage its report must carry onward.
 	const watchID, watchGeneration = "watch_held_report", "wg_held_report"
 	const frameID = "attention:frame-0"
-	root.delegateController.attentionCauses.remember(frameID, provenance.WithWatch(nil, watchID, watchGeneration, jobstore.NewWatchSendDeliveryID(), root.ID(), ""))
+	root.delegateController.attentionCauses.Remember(frameID, provenance.WithWatch(nil, watchID, watchGeneration, jobstore.NewWatchSendDeliveryID(), root.ID(), ""))
 	armStableSupervisionAttention(t, sub, frameID, "begin")
 	root.drivePendingDelegateAttention()
 	waitForStableSupervisionRun(t, root, fixture.childID)
@@ -493,7 +503,7 @@ func TestHeldReportCarriesItsCauseWithoutADeliveryPlan(t *testing.T) {
 		t.Fatalf("the queued second delivery is an update, not the report: %#v", pending)
 	}
 	reportID := delegateAttentionID(pending[1].DeliveryID)
-	cause := root.delegateController.attentionCauses.union([]string{reportID})
+	cause := root.delegateController.attentionCauses.Union([]string{reportID})
 	if cause == nil {
 		t.Fatalf("queued report %q registered no cause", reportID)
 	}
@@ -524,13 +534,13 @@ func TestParentDelegateExchangesWithRepeatedSettledRequestsKeepTheFuseVisible(t 
 	exchange := func(turn *provenance.Causal, n int) *provenance.Causal {
 		fired := provenance.WithWatch(turn, watchID, watchGeneration, jobstore.NewWatchSendDeliveryID(), delegateSession, "")
 		update := fmt.Sprintf("delegate:dlg_x/update/%d", n)
-		causes.remember(update, provenance.WithMessage(fired, delegateSession, update))
+		causes.Remember(update, provenance.WithMessage(fired, delegateSession, update))
 		root.replaceActiveProvenance(nil)
 		root.resetAttentionCoverage()
 		for range 4 {
 			presentAttentionIDsForTest(root, update)
 		}
-		causes.forget(update)
+		causes.Forget(update)
 		return root.activeCausalProvenance()
 	}
 	var turn *provenance.Causal
@@ -553,11 +563,11 @@ func TestLaterArrivingUpdateCauseStillJoinsTheTurn(t *testing.T) {
 	const first = "delegate:dlg_x/update/1"
 	const late = "delegate:dlg_x/update/2"
 	root.resetAttentionCoverage()
-	causes.remember(first, provenance.WithMessage(nil, "child-session", first))
+	causes.Remember(first, provenance.WithMessage(nil, "child-session", first))
 	presentAttentionIDsForTest(root, first)
 
 	// The second update arrives mid-turn; a later request presents both.
-	causes.remember(late, provenance.WithMessage(nil, "child-session", late))
+	causes.Remember(late, provenance.WithMessage(nil, "child-session", late))
 	presentAttentionIDsForTest(root, first, late)
 
 	if got := provenance.MessagesFrom(root.activeCausalProvenance(), "child-session"); got != 2 {
@@ -579,7 +589,7 @@ func TestRepresentingAnItemInTheSameTurnMergesItsCauseOnce(t *testing.T) {
 	causes := &root.delegateController.attentionCauses
 	const update = "delegate:dlg_x/update/1"
 	root.resetAttentionCoverage()
-	causes.remember(update, provenance.WithMessage(nil, "child-session", update))
+	causes.Remember(update, provenance.WithMessage(nil, "child-session", update))
 
 	// Four settled requests of one turn present the same item, the way one
 	// delegate update surfaces on more than one request.
@@ -629,7 +639,7 @@ func TestInlineHeldReportJoinsTheTurnAndRetiresItsCause(t *testing.T) {
 	}
 	deliveryID := plan.deliveryID
 	reportID := delegateAttentionID(deliveryID)
-	c.attentionCauses.remember(reportID, provenance.WithWatch(nil, watchID, watchGeneration, deliveryID, "child-session", ""))
+	c.attentionCauses.Remember(reportID, provenance.WithWatch(nil, watchID, watchGeneration, deliveryID, "child-session", ""))
 	sess := newDelegateToolResultPersistenceSession(t, c, afero.NewMemMapFs())
 	sess.queueDelegateDeliveryCommit("send", resolution.commit)
 	if err := appendDelegateToolResultFixture(sess, "send"); err != nil {
@@ -647,7 +657,7 @@ func TestInlineHeldReportJoinsTheTurnAndRetiresItsCause(t *testing.T) {
 		{HistoryMode: llm.HistoryModeResponsesDelta},
 	} {
 		sess.replaceActiveProvenance(nil)
-		c.attentionCauses.remember(reportID, provenance.WithWatch(nil, watchID, watchGeneration, deliveryID, "child-session", ""))
+		c.attentionCauses.Remember(reportID, provenance.WithWatch(nil, watchID, watchGeneration, deliveryID, "child-session", ""))
 		sess.resetAttentionCoverage()
 		sess.stagePresentedAttentionCoverage(context.Background(), presented, presented)
 		sess.promoteStagedAttentionCoverage(settled)
@@ -656,7 +666,7 @@ func TestInlineHeldReportJoinsTheTurnAndRetiresItsCause(t *testing.T) {
 		if depth := provenance.SelfInfluenceDepth(turn, watchID, watchGeneration, func(string) bool { return true }); depth != 1 {
 			t.Fatalf("%s: the turn that consumed the held report exposes its watch fire at depth %d, want 1: %#v", settled.HistoryMode, depth, turn)
 		}
-		if cause := c.attentionCauses.union([]string{reportID}); cause != nil {
+		if cause := c.attentionCauses.Union([]string{reportID}); cause != nil {
 			t.Fatalf("%s: the consumed report's cause is still registered after incorporation: %#v", settled.HistoryMode, cause)
 		}
 	}
@@ -711,7 +721,7 @@ func TestDeltaDoesNotAdoptInlineDeliveryItDidNotCarry(t *testing.T) {
 	}
 
 	sess.replaceActiveProvenance(nil)
-	c.attentionCauses.remember(reportID, provenance.WithWatch(nil, watchID, watchGeneration, deliveryID, "child-session", ""))
+	c.attentionCauses.Remember(reportID, provenance.WithWatch(nil, watchID, watchGeneration, deliveryID, "child-session", ""))
 	sess.resetAttentionCoverage()
 	sess.stagePresentedAttentionCoverage(context.Background(), presented, deltaTurns)
 	sess.promoteStagedAttentionCoverage(llm.Request{HistoryMode: llm.HistoryModeResponsesDelta})
@@ -721,7 +731,7 @@ func TestDeltaDoesNotAdoptInlineDeliveryItDidNotCarry(t *testing.T) {
 			t.Fatalf("the delta adopted the watch fire of an inline delivery it never carried (depth %d): %#v", depth, turn)
 		}
 	}
-	if cause := c.attentionCauses.union([]string{reportID}); cause == nil {
+	if cause := c.attentionCauses.Union([]string{reportID}); cause == nil {
 		t.Fatal("the delta spent an inline delivery it never carried: its cause is gone, so no later full-history round can present it")
 	}
 
@@ -736,7 +746,7 @@ func TestDeltaDoesNotAdoptInlineDeliveryItDidNotCarry(t *testing.T) {
 	} else if depth := provenance.SelfInfluenceDepth(turn, watchID, watchGeneration, func(string) bool { return true }); depth != 1 {
 		t.Fatalf("the full-history round that carried the inline delivery exposes its watch fire at depth %d, want 1: %#v", depth, turn)
 	}
-	if cause := c.attentionCauses.union([]string{reportID}); cause != nil {
+	if cause := c.attentionCauses.Union([]string{reportID}); cause != nil {
 		t.Fatalf("the full-history round left the consumed report's cause registered: %#v", cause)
 	}
 }

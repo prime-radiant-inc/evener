@@ -79,7 +79,7 @@ func TestDelegateControllerPostUpdateRegistersTheCauseItQueues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PostUpdate first: %v", err)
 	}
-	firstCause := causes.union([]string{delegateAttentionID(first)})
+	firstCause := causes.Union([]string{delegateAttentionID(first)})
 	if firstCause == nil {
 		t.Fatalf("the head update %q returned without its cause registered", first)
 	}
@@ -97,7 +97,7 @@ func TestDelegateControllerPostUpdateRegistersTheCauseItQueues(t *testing.T) {
 	if len(secondPlans.deliveries) != 0 {
 		t.Fatalf("second update planned behind the first: %#v", secondPlans.deliveries)
 	}
-	if causes.union([]string{delegateAttentionID(second)}) == nil {
+	if causes.Union([]string{delegateAttentionID(second)}) == nil {
 		t.Fatalf("second update %q queued with no plan and no cause, want its cause registered by the queue", second)
 	}
 }

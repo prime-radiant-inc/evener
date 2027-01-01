@@ -876,7 +876,7 @@ func TestDelegateWatch_RestartRepairsReceiverDurableSourceUnacked(t *testing.T) 
 			t.Fatalf("retried cold watch source remained pending: %#v", got)
 		}
 		requireOnlyStableWatchReceipts(t, fixture)
-		if got := restarted.attentionCauses.union([]string{watch.StableAttentionID(pending.state)}); got != nil {
+		if got := restarted.attentionCauses.Union([]string{watch.StableAttentionID(pending.state)}); got != nil {
 			t.Fatalf("cold retry re-registered an accepted frame's cause: %+v", got)
 		}
 		restarted.mu.Lock()
