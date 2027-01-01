@@ -121,19 +121,46 @@ import Testing
         first.router.open(ref)
         let live = try #require(first.hub?.conversation)
         try await settled("recorded history arrived") { live.transcript.loaded && !live.transcript.rows.isEmpty }
+        let board = try #require(first.hub?.board)
+        try await settled("the first Board is on disk") { board.loaded && !board.reading }
         let recorded = try #require(live.thread.conversationCheckpoint)
         let timeline = TranscriptTimelineCache().timeline(turns: recorded.turns, cwd: recorded.cwd)
         let key = try #require(TranscriptRows.unrolled(timeline).last?.key)
         try #require(live.transcript.row(forKey: key) != nil)
+        live.transcript.readingAnchor = key
+        let uncached = try #require(board.bands.idle.first { $0.ref != ref })
         let draft = UUID().uuidString
         let prompt = UUID().uuidString
         try live.composer.setText(draft, typing: true)
         first.hub?.launch.setPrompt(prompt, typing: true)
         await first.sceneChanged(to: .background)
+        let seed = ConversationCache(directory: historyDirectory)
+        let extra = ConversationFixtures.checkpoint("local:outside-first-page")
+        let access = seed.bind(demo.savedHub)
+        await seed.forget(uncached.ref, for: access)
+        #expect(await seed.save(extra, for: access))
         connected.withLock { $0 = false }
         let next = AppModel(dependencies: dependencies)
         await next.start()
-        next.router.open(ref)
+        let paired = try #require(next.hub)
+        let saved = await paired.savedConversations()
+        let recent = paired.board.recentConversations(in: saved)
+        let knownOnly = try #require(paired.board.bands.idle.first { $0.ref == uncached.ref })
+        #expect(!saved.contains { $0.ref == knownOnly.ref })
+        next.router.open(knownOnly.ref)
+        #expect(paired.conversation?.ref == knownOnly.ref)
+        #expect(paired.conversation?.thread.model == nil)
+        let outside = try #require(recent.first { $0.ref == extra.ref })
+        next.router.open(outside.ref)
+        try await settled("the saved row opens through the Board route") {
+            paired.conversation?.transcript.showingSavedHistory == true
+        }
+        #expect(paired.conversation?.ref == outside.ref)
+        #expect(paired.conversation?.attention == nil)
+        let rows = BoardBand.allCases.flatMap { paired.board.bands[$0] }
+        let known = try #require(rows.first { $0.ref == ref })
+        #expect(!recent.contains { $0.ref == known.ref })
+        next.router.open(known.ref)
         let offline = try #require(next.hub?.conversation)
         try await settled("the saved passage is readable") {
             offline.transcript.row(forKey: key) != nil
@@ -141,6 +168,7 @@ import Testing
         #expect(offline.thread.model == nil)
         #expect(offline.attention == nil)
         #expect(offline.transcript.showingSavedHistory)
+        #expect(offline.transcript.readingAnchor == key)
         // The draft can be sent now: it waits on the phone for the hub's read.
         #expect(offline.composer.actions.send.isAvailable)
         #expect(!offline.composer.actions.stop.isAvailable)
@@ -150,7 +178,6 @@ import Testing
         // The Board's other sessions may be saved too.
         #expect(await next.hub?.savedConversations().map(\.ref).contains(ref) == true)
 
-        let paired = try #require(next.hub)
         let pending = try paired.mutations.store.enqueue(textIntent(UUID().uuidString, target: ref))
         try await paired.clearDownloadedHistory()
         #expect(await paired.savedConversations().isEmpty)
@@ -172,6 +199,9 @@ import Testing
         #expect(offline.composer.draft.text == draft)
         let active = try #require(next.hub)
         try await settled("the Board refreshes") { active.board.loaded && !active.board.retained && !active.board.reading }
+        #expect(next.router.selectedSession == ref)
+        #expect(next.hub?.conversation === offline)
+        #expect(offline.transcript.readingAnchor == key)
         #expect(!active.board.bands.idle.isEmpty)
         try await next.hubs.remove(active.hub.id, discarding: next.hubs.removalWork(for: active.hub.id))
         #expect(await next.hub?.savedConversations().isEmpty != false)

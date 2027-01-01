@@ -58,6 +58,24 @@ public final class BoardStore {
     /// Some rows shown were read over an earlier connection and the current
     /// one has not replaced them yet.
     public private(set) var retained = false
+
+    /// A connected socket does not mean this connection's Board has arrived.
+    public var needsSavedConversations: Bool {
+        !session.isConnectionReady || boundGeneration != session.generation || !loaded || !needsYouWalked || retained
+    }
+
+    /// Saved titles can open history, but say nothing about attention, current
+    /// state or project membership. Give the Board's own rows precedence.
+    public func recentConversations(in saved: [SavedConversation]) -> [SavedConversation] {
+        guard needsSavedConversations, !saved.isEmpty else { return [] }
+        var listed = Set(BoardBand.allCases.flatMap { bands[$0].map(\.ref) })
+        for section in pinSections { listed.formUnion(section.page.rows.map(\.ref)) }
+        for group in projectGroups where group.expanded {
+            listed.formUnion(group.sessions.map(\.ref))
+        }
+        return saved.filter { listed.insert($0.ref).inserted }
+    }
+
     /// One of the Board's reads is out.
     public private(set) var reading = false
     /// One of the Board's reads failed; it is being retried.

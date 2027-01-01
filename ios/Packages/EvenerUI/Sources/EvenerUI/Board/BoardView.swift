@@ -181,7 +181,7 @@ private struct BoardBarTitle: View {
 /// The Board itself, under its masthead.
 private struct BoardContent: View {
     private struct SavedListRead: Equatable {
-        let reach: HubReach
+        let needed: Bool
         let revision: Int
     }
 
@@ -194,6 +194,7 @@ private struct BoardContent: View {
     var body: some View {
         let board = hub.board
         let bands = board.bands
+        let recent = board.recentConversations(in: saved)
         let hasLive = !(bands.needsYou.isEmpty && bands.working.isEmpty && bands.waiting.isEmpty
             && bands.idle.isEmpty)
         let catalogs = board.manifest?.catalogs
@@ -202,31 +203,11 @@ private struct BoardContent: View {
         VStack(alignment: .leading, spacing: 0) {
             BoardMasthead(hub: hub, name: name)
                 .padding(.bottom, 8)
-            if filter == nil, hub.reach == .unreachable, !saved.isEmpty {
-                DisclosureGroup {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(saved) { conversation in
-                            Button {
-                                app.router.open(conversation.ref)
-                            } label: {
-                                Text(verbatim: conversation.title.isEmpty ? conversation.ref : conversation.title)
-                                    .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                } label: {
-                    LabeledContent("On this iPhone") { Text(saved.count, format: .number) }
-                }
-                .padding(.horizontal, Metrics.pageMargin)
-                .accessibilityIdentifier("board.savedConversations")
-            }
             // Rows kept from an earlier connection show before this one's
             // first read lands; a first load shows the name and no more.
-            if board.loaded || hasLive {
+            if board.loaded || hasLive || !recent.isEmpty {
                 BoardIndex(
-                    needsYou: hub.deck.cards.count, bands: bands,
+                    needsYou: hub.deck.cards.count, bands: bands, recent: recent.count,
                     hasMoreLiveSessions: !board.liveComplete, hasMoreNeedsYou: !hub.deck.complete,
                     selection: $filter)
                 if filter == nil || filter == .needsYou {
@@ -237,7 +218,7 @@ private struct BoardContent: View {
                     }
                     BoardDeck(hub: hub, saysWhenEmpty: hasLive || filter == .needsYou)
                 }
-                if filter == nil, !hasLive {
+                if filter == nil, !hasLive, recent.isEmpty {
                     BoardInvitation(hasEarlierSessions: projectCount > 0)
                 }
                 if filter != .needsYou {
@@ -270,6 +251,10 @@ private struct BoardContent: View {
                         BoardProjectsSection(hub: hub)
                             .padding(.top, BoardMetrics.sectionGap)
                     }
+                    if !recent.isEmpty {
+                        BoardRecentSection(conversations: recent)
+                            .padding(.top, BoardMetrics.sectionGap)
+                    }
                 }
             } else {
                 BoardFirstLoadNote(board: board)
@@ -279,11 +264,9 @@ private struct BoardContent: View {
         // starts at the leading edge whatever it holds.
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.bottom, 32)
-        .task(id: SavedListRead(reach: hub.reach, revision: hub.downloadedHistoryRevision)) {
-            if hub.reach == .unreachable {
-                let conversations = await hub.savedConversations()
-                if !Task.isCancelled { saved = conversations }
-            }
+        .task(id: SavedListRead(needed: board.needsSavedConversations, revision: hub.downloadedHistoryRevision)) {
+            let conversations = board.needsSavedConversations ? await hub.savedConversations() : []
+            if !Task.isCancelled { saved = conversations }
         }
     }
 }

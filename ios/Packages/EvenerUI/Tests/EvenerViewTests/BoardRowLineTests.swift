@@ -15,11 +15,14 @@ struct BoardRowLineTests {
 
     @Test func filterTotalsStayLowerBoundsUntilTheirOwnPagesArrive() throws {
         func index(live: Bool = false, needsYou: Bool = false) -> BoardIndex {
-            BoardIndex(needsYou: 50, bands: BoardBands(), hasMoreLiveSessions: live,
+            BoardIndex(needsYou: 50, bands: BoardBands(), recent: 2, hasMoreLiveSessions: live,
                        hasMoreNeedsYou: needsYou, selection: .constant(nil))
         }
         let live = index(live: true)
         let decisions = index(needsYou: true)
+        #expect(live.total(in: nil) == 52)
+        #expect(live.total(in: .needsYou) == 50)
+        #expect(live.total(in: .idle) == 0)
         for spoken in [false, true] {
             func rendered(_ index: BoardIndex, _ band: BoardBand?) throws -> Data {
                 let image = try drawnPicture(of: index.count(50, in: band, spoken: spoken))

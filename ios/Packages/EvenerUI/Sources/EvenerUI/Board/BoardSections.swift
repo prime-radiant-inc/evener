@@ -116,6 +116,47 @@ struct BoardPageEnd: View {
     }
 }
 
+/// Conversations outside the known Board can be opened without a live status
+/// or a project. Only the hub's rows offer actions that change a session.
+struct BoardRecentSection: View {
+    let conversations: [SavedConversation]
+    @Environment(AppModel.self) private var app
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        BoardSection(name: "conversations", title: "Recent", order: conversations.map(\.ref)) {
+            ForEach(conversations) { conversation in
+                let ref = conversation.ref
+                Button {
+                    app.router.open(ref)
+                } label: {
+                    MarkedRow {} content: {
+                        VStack(alignment: .leading, spacing: Space.xxs) {
+                            Text(verbatim: conversation.title.isEmpty ? ref : conversation.title)
+                                .textStyle(.rowTitle).fontWeight(.medium).foregroundStyle(Theme.ink)
+                                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                            let host = String(ref.prefix { $0 != ":" })
+                            if host != ref, !LaunchHost.isLocal(host) {
+                                Text(verbatim: host)
+                                    .textStyle(.caption).foregroundStyle(Theme.inkSecondary)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.vertical, 8)
+                    .frame(minHeight: Metrics.minimumTarget)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(BoardRowButtonStyle(isSelected: app.router.selectedSession == ref))
+                .accessibilityIdentifier("board.row.\(ref)")
+                .overlay(alignment: .bottom) {
+                    if ref != conversations.last?.ref { RowSeparator() }
+                }
+            }
+        }
+    }
+}
+
 /// The sections the person pinned on the hub, each with its sessions.
 struct BoardPinnedSections: View {
     let hub: HubScope

@@ -400,6 +400,9 @@ struct BoardStoreTests {
         await until { store.pinSections.first?.page.loaded == true }
         #expect(store.pinSections.map(\.id) == ["release"])
         #expect(store.pinSections.first?.page.rows.map(\.ref) == ["local:pinned"])
+        await harness.drop()
+        let pinned = SavedConversation(ref: "local:pinned", title: "")
+        #expect(store.recentConversations(in: [pinned]).isEmpty)
         store.stop()
         await harness.close()
     }
@@ -439,21 +442,41 @@ struct BoardStoreTests {
 
     // The rows stay until the new connection's read of them lands.
     @Test func keepsTheRowsAcrossAReconnectUntilTheNewReadsLand() async throws {
-        let (harness, store) = try await started()
-        await harness.answerBoot(live: [row("local:old")])
+        let storage = InMemoryPersistence()
+        let (harness, store) = try await started(persistence: storage)
+        let cache = ConversationCache(persistence: storage)
+        let access = cache.bind(harness.session.hub)
+        for ref in ["local:old", "remote:old", "local:new"] {
+            #expect(await cache.save(ConversationFixtures.checkpoint(ref), for: access))
+        }
+        let saved = await cache.list(access)
+        let known = row("local:uncached", state: "active") { $0.project = "project" }
+        await harness.answerBoot(live: [row("local:old"), known])
         await until { store.loaded && !store.reading }
+        #expect(store.recentConversations(in: saved).isEmpty)
         await harness.drop()
+        let restored = BoardStore(session: harness.session, persistence: storage)
+        let extras = saved.filter { $0.ref != "local:old" }
+        for board in [store, restored] {
+            #expect(board.bands.working.map(\.summary) == [known])
+            #expect(board.recentConversations(in: saved) == extras)
+            #expect(board.bands.needsYou.isEmpty)
+            #expect(board.fleetRow("local:new") == nil)
+        }
         try await harness.connect()
         let read = await harness.read(liveKey)
         await until { store.retained }
         #expect(store.bands.idle.map(\.ref) == ["local:old"])
+        #expect(store.recentConversations(in: saved) == extras)
         #expect(store.reading)
         harness.reply(read, NavFixture.response(liveKey, sessions: [row("local:new")]))
         await until { store.bands.idle.map(\.ref) == ["local:new"] }
+        #expect(!store.recentConversations(in: saved).contains { $0.ref == "local:new" })
         harness.reply(await harness.read(needsYouKey), NavFixture.response(needsYouKey))
         harness.reply(await harness.read(.pinCatalog(offset: 0, limit: 100)), NavFixture.response(.pinCatalog(offset: 0, limit: 100)))
         harness.reply(await harness.read(.manifest), NavFixture.manifestResponse())
         await until { !store.retained }
+        #expect(store.recentConversations(in: saved).isEmpty)
         store.stop()
         await harness.close()
     }
@@ -517,8 +540,11 @@ struct BoardStoreTests {
         let group = try #require(store.projectGroups.first)
         #expect(group.expanded)
         #expect(group.sessions.map(\.ref) == ["local:today", "local:older"])
+        let saved = group.sessions.map { SavedConversation(ref: $0.ref, title: $0.summary.title) }
+        #expect(store.recentConversations(in: saved).isEmpty)
         store.collapse(projectKey: "evener")
         #expect(store.projectGroups.first?.expanded == false)
+        #expect(store.recentConversations(in: saved) == saved)
         store.stop()
         await harness.close()
     }

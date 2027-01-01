@@ -164,9 +164,10 @@ wait while you read a document or edit a message.
 
 Opening a conversation saves the recorded messages and tool results you loaded,
 including earlier pages you read. Recently opened conversations across all hubs
-share 100 MB on this iPhone. When the hub is unreachable, **On this iPhone** on
-the Board opens saved conversations and you can keep writing a draft. On
-reconnect, Evener subscribes to live updates with the saved snapshot identity.
+share 100 MB on this iPhone. When the hub is unreachable, open conversations
+from their usual Board rows and keep writing a draft. Under **All**, **Recent**
+also lists saved conversations missing from the last Board until the next
+one arrives. Evener resubscribes with the saved snapshot identity on reconnect.
 An unchanged transcript needs no message bodies. On a hub with outline support,
 the phone reads the outline first. Scrolling, opening evidence and searching
 fetch the bodies those actions need. Unchanged items keep their existing files
