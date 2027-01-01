@@ -2,12 +2,14 @@ package delegatestore
 
 import (
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/llm"
 )
 
 type State map[string]*Aggregate
@@ -171,6 +173,27 @@ type Descriptor struct {
 	ParentWatchGranted            bool                  `json:"parent_watch_granted,omitempty"`
 	Provenance                    *provenance.Causal    `json:"provenance,omitempty"`
 	Resumable                     bool                  `json:"resumable"`
+}
+
+// AcceptResultSchema validates schema as a JSON Schema document and untrusted
+// schema input, then stores its marshaled bytes on the descriptor. A nil or
+// empty schema is a no-op.
+func (d *Descriptor) AcceptResultSchema(schema map[string]any) error {
+	if len(schema) == 0 {
+		return nil
+	}
+	if err := llm.ValidateSchemaDocument(schema); err != nil {
+		return fmt.Errorf("invalid result schema: %w", err)
+	}
+	raw, err := json.Marshal(schema)
+	if err != nil {
+		return fmt.Errorf("invalid result schema: %w", err)
+	}
+	if _, err := llm.CompileUntrustedJSONSchema("urn:evener:delegate-result-schema", raw); err != nil {
+		return fmt.Errorf("invalid result schema: %w", err)
+	}
+	d.ResultSchema = raw
+	return nil
 }
 
 type SandboxSnapshot struct {
