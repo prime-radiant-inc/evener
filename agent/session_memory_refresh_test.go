@@ -398,9 +398,7 @@ func (r *stalledMemoryRefresh) stalledBoundary(t *testing.T) *memoryview.IndexFl
 	// waiting on the parked read and the bound below is where the break shows.
 	r.clk.Advance(250 * time.Millisecond)
 	awaitWithin(t, stalledRefreshTripwire, "the turn-start memory boundary returning over the stalled personal index read (memoryBoundaryBudget no longer expires)", func() { <-done })
-	r.s.memoryMu.Lock()
-	defer r.s.memoryMu.Unlock()
-	flight, _ := r.s.memoryView.Flight("personal")
+	flight, _ := r.s.memory.Flight("personal")
 	return flight
 }
 
@@ -683,7 +681,7 @@ func TestMemoryRefreshTracksAtMostTheMostRecentlyReadPages(t *testing.T) {
 			t.Fatal(res.Output)
 		}
 	}
-	if got := len(r.s.memoryReadPagesFor("personal")); got != memoryview.ReadPageLimit {
+	if got := len(r.s.memory.ReadPagesFor("personal")); got != memoryview.ReadPageLimit {
 		t.Fatalf("tracked %d pages, want %d", got, memoryview.ReadPageLimit)
 	}
 	writeMemoryPage(t, root, "opaque-capped-00.md", "opaque-capped-body-2\n")
@@ -739,10 +737,8 @@ func TestMemoryRefreshUnreadablePageStaysUntracked(t *testing.T) {
 	root := t.TempDir()
 	seedMemoryIndexBaseline(t, root)
 	s := newMemoryRefreshSession(t, root)
-	s.memoryMu.Lock()
-	s.memoryView.RecordContent("personal", "opaque-unreadable.md", nil, os.ErrPermission, true)
-	s.memoryMu.Unlock()
-	if got := s.memoryReadPagesFor("personal"); len(got) != 0 {
+	s.memory.RecordContent("personal", "opaque-unreadable.md", nil, os.ErrPermission, true)
+	if got := s.memory.ReadPagesFor("personal"); len(got) != 0 {
 		t.Fatalf("tracked %v, want nothing", got)
 	}
 }
@@ -760,7 +756,7 @@ func TestMemoryRefreshPageNoticeNotAppendedAfterClose(t *testing.T) {
 	}
 	before := memoryContextCount(s)
 	s.Close()
-	s.appendMemoryContext([]memoryContextSection{s.memoryPageChangesSection("personal", map[string]memoryview.PageRecord{"opaque-closing-page.md": {Absent: true}})})
+	s.appendMemoryContext([]memoryContextSection{s.memory.PageChangesSection("personal", map[string]memoryview.PageRecord{"opaque-closing-page.md": {Absent: true}})})
 	if got := memoryContextCount(s); got != before {
 		t.Fatalf("closed session appended %d page notices", got-before)
 	}
@@ -1174,7 +1170,7 @@ func TestMemoryScopeRootRecovery(t *testing.T) {
 			}
 			wantState, wantBody = "current", memoryExpectedIndex(t, root, dirs[scope])
 			run()
-			result, err := s.execMemoryRead(context.Background(), s.env, map[string]any{"scope": scope, "file_path": "fact.md"})
+			result, err := s.memory.ExecRead(context.Background(), s.memoryHost(), map[string]any{"scope": scope, "file_path": "fact.md"})
 			if err != nil || !strings.Contains(fmt.Sprint(result), wantRead) {
 				t.Fatalf("native recovered read=%v err=%v", result, err)
 			}
@@ -1240,9 +1236,7 @@ func TestMemoryScopeRootRecoveryDeleteLease(t *testing.T) {
 	if !reflect.ValueOf(env).Elem().FieldByName("sbfs").IsNil() {
 		t.Fatal("native delete did not drain its environment lease")
 	}
-	s.memoryMu.Lock()
-	remaining := len(s.memoryEnvUsers)
-	s.memoryMu.Unlock()
+	remaining := s.memory.Stats().EnvUsers
 	if remaining != 0 {
 		t.Fatalf("native delete left lease entries=%d", remaining)
 	}
@@ -1286,7 +1280,7 @@ func TestMemoryScopeRootRecoveryRetirement(t *testing.T) {
 					done <- observation{body: p.Content}
 					return
 				}
-				result, err := s.execMemoryRead(context.Background(), s.env, map[string]any{"scope": "personal", "file_path": "fact.md"})
+				result, err := s.memory.ExecRead(context.Background(), s.memoryHost(), map[string]any{"scope": "personal", "file_path": "fact.md"})
 				done <- observation{body: fmt.Sprint(result), err: err}
 			}()
 			<-started
@@ -1299,7 +1293,7 @@ func TestMemoryScopeRootRecoveryRetirement(t *testing.T) {
 			if err := os.WriteFile(path, []byte("opaque-replacement-712"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			result, err := s.execMemoryRead(context.Background(), s.env, map[string]any{"scope": "personal", "file_path": "fact.md"})
+			result, err := s.memory.ExecRead(context.Background(), s.memoryHost(), map[string]any{"scope": "personal", "file_path": "fact.md"})
 			if err != nil || !strings.Contains(fmt.Sprint(result), "opaque-replacement-712") {
 				t.Fatalf("replacement read=%v err=%v", result, err)
 			}
@@ -1320,9 +1314,8 @@ func TestMemoryScopeRootRecoveryRetirement(t *testing.T) {
 			if !reflect.ValueOf(old).Elem().FieldByName("sbfs").IsNil() {
 				t.Fatal("replaced environment was not retired after its last admitted operation")
 			}
-			s.memoryMu.Lock()
-			remaining := len(s.memoryEnvUsers) + len(s.memoryRoots) + len(s.memoryEnvs) + len(s.memoryIndexReaders)
-			s.memoryMu.Unlock()
+			stats := s.memory.Stats()
+			remaining := stats.EnvUsers + stats.Roots + stats.Envs + stats.IndexReaders
 			if remaining != 0 {
 				t.Fatalf("memory lifetime entries after drain=%d", remaining)
 			}
@@ -1750,9 +1743,7 @@ func TestMemoryStorageWaitAndRecovery(t *testing.T) {
 					<-started
 				}
 				<-healthyStarted
-				s.memoryMu.Lock()
 				healthyFlight := s.memoryFlightOf("project")
-				s.memoryMu.Unlock()
 				<-healthyFlight.Done
 				armed := make(chan struct{})
 				go func() { clk.BlockUntil(1); close(armed) }()
@@ -1779,9 +1770,7 @@ func TestMemoryStorageWaitAndRecovery(t *testing.T) {
 				}
 			}
 			// The completion barrier is the actual flight, not the pre-read hook.
-			s.memoryMu.Lock()
 			flight := s.memoryFlightOf("personal")
-			s.memoryMu.Unlock()
 			unblock()
 			<-flight.Done
 			// The late read completed, so recovery publishes it rather than
@@ -1826,16 +1815,14 @@ func TestMemoryStorageSharedWaitAndClose(t *testing.T) {
 			go func() { s.maybeAppendMemoryContext(ctx, true); close(done) }()
 			<-started
 			<-started
-			s.memoryMu.Lock()
 			personal, project := s.memoryFlightOf("personal"), s.memoryFlightOf("project")
 			var heldEnvs []*execenv.LocalExecutionEnvironment
 			if mode == "close-index_read" {
-				for _, env := range s.memoryEnvs {
+				for _, env := range s.memory.ActiveEnvs() {
 					heldEnvs = append(heldEnvs, env)
 					t.Cleanup(env.Cleanup)
 				}
 			}
-			s.memoryMu.Unlock()
 			switch mode {
 			case "shared-deadline":
 				clk.Advance(250 * time.Millisecond)
@@ -1873,9 +1860,8 @@ func TestMemoryStorageSharedWaitAndClose(t *testing.T) {
 				t.Fatalf("worker appended late context=%d", got)
 			}
 			if strings.HasPrefix(mode, "close-") {
-				s.memoryMu.Lock()
-				remaining := len(s.memoryEnvs) + len(s.memoryEnvFlights) + len(s.memoryIndexReaders)
-				s.memoryMu.Unlock()
+				stats := s.memory.Stats()
+				remaining := stats.Envs + stats.EnvFlights + stats.IndexReaders
 				if remaining != 0 {
 					t.Fatalf("late environment leaked=%d", remaining)
 				}

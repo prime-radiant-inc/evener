@@ -85,16 +85,16 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{agentPackagePath + "/internal/conversation", "ExecutionAnnouncements", "mu"}: lockOrder, // leaf under mu for sampling; under attentionMu, modelSwitchPublishMu, notesUpdateMu and responseSideEffectsMu for publication
 
 	// Exclusion rules.
-	{agentPackagePath, "Session", "delegateExclusionsMu"}:   lockExclusion, // nothing takes s.mu while held
-	{agentPackagePath, "Session", "evidenceProbesMu"}:       lockExclusion, // no other lock, I/O, emit, or channel wait under it
-	{agentPackagePath, "Session", "laneEvidenceMu"}:         lockExclusion, // leaf: nothing is taken under it
-	{agentPackagePath, "Session", "childCommittedSendMu"}:   lockExclusion, // leaf: nothing is taken under it
-	{agentPackagePath, "Session", "uploadsInitMu"}:          lockExclusion, // no staging while the sweep holds it
-	{agentPackagePath, "Session", "externalSessionStartMu"}: lockExclusion, // taken outside any worker lock
-	{agentPackagePath, "Session", "codeEscalationMu"}:       lockExclusion, // at most one pending escalation card per cell
-	{agentPackagePath, "Session", "memoryMu"}:               lockExclusion, // no host I/O under it; shared through the pre-read window
-	{agentPackagePath, "Session", "turnNameRetryMu"}:        lockExclusion, // never held across notify, which takes s.mu
-	{agentPackagePath, "Session", "releaseRetryMu"}:         lockExclusion, // never held across notify, which takes s.mu
+	{agentPackagePath, "Session", "delegateExclusionsMu"}:        lockExclusion, // nothing takes s.mu while held
+	{agentPackagePath, "Session", "evidenceProbesMu"}:            lockExclusion, // no other lock, I/O, emit, or channel wait under it
+	{agentPackagePath, "Session", "laneEvidenceMu"}:              lockExclusion, // leaf: nothing is taken under it
+	{agentPackagePath, "Session", "childCommittedSendMu"}:        lockExclusion, // leaf: nothing is taken under it
+	{agentPackagePath, "Session", "uploadsInitMu"}:               lockExclusion, // no staging while the sweep holds it
+	{agentPackagePath, "Session", "externalSessionStartMu"}:      lockExclusion, // taken outside any worker lock
+	{agentPackagePath, "Session", "codeEscalationMu"}:            lockExclusion, // at most one pending escalation card per cell
+	{agentPackagePath + "/internal/memoryview", "Runtime", "mu"}: lockExclusion, // no host I/O under it; shared through the pre-read window
+	{agentPackagePath, "Session", "turnNameRetryMu"}:             lockExclusion, // never held across notify, which takes s.mu
+	{agentPackagePath, "Session", "releaseRetryMu"}:              lockExclusion, // never held across notify, which takes s.mu
 
 	{agentPackagePath + "/internal/supervision/children", "Drain", "Mutex"}: lockExclusion, // leaf: nothing is taken under it
 
