@@ -1,6 +1,7 @@
 package contextmgr
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,10 +22,10 @@ func TestRequestMeasurementOwnerPinsTheDispatchedPrefix(t *testing.T) {
 		toolDefsGen  = 9
 	)
 	anchor := PrefixAnchor(history, len(history))
-	appended := append(append([]schema.Turn{}, history...), textHistory(2, 40)...)
-	rewritten := append([]schema.Turn{}, history...)
+	appended := slices.Concat(history, textHistory(2, 40))
+	rewritten := slices.Clone(history)
 	rewritten[0] = schema.NewTurn(schema.TurnUserInput, llm.User(strings.Repeat("y", 40)))
-	rewrittenBoundary := append([]schema.Turn{}, history...)
+	rewrittenBoundary := slices.Clone(history)
 	rewrittenBoundary[len(history)-1] = schema.NewTurn(schema.TurnUserInput, llm.User(strings.Repeat("y", 40)))
 
 	t.Run("no capture measures resident history", func(t *testing.T) {

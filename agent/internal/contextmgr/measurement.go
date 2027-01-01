@@ -34,12 +34,9 @@ func (m *RequestMeasurement) Capture(history []schema.Turn, revision int, system
 	}
 }
 
-// Advance moves the pending capture forward to a later resident prefix the
-// request now presents, whose turns the provider's count will cover. It
-// refuses unless the captured history is still the one it captured — the
-// revision is unchanged and the captured prefix still holds at its length —
-// leaving the stale capture for settlement to drop. The caller serializes the
-// snapshot with history publication.
+// Advance extends the capture to include later turns sent with this request.
+// If the revision or prefix changed, Settle must still see the stale capture.
+// The caller serializes the snapshot with history publication.
 func (m *RequestMeasurement) Advance(history []schema.Turn, revision, to int) {
 	if !m.ok || to < m.length || to > len(history) || !m.holds(history, revision) {
 		return
@@ -66,8 +63,8 @@ func (m RequestMeasurement) holds(history []schema.Turn, revision int) bool {
 // prompt, tool list) means the count describes a request this session no
 // longer sends, so it is dropped instead of being paired with the new shape.
 // History that only grew keeps the captured prefix, and the reader prices the
-// appended turns as a delta. A session with no capture — a caller outside the
-// round loop — measures what is resident now. The caller serializes this check
+// appended turns as a delta. Without a capture, callers outside the round
+// loop measure the resident history. The caller serializes this check
 // and the recording with history publication, so a publication cannot
 // interleave between them.
 func (m *RequestMeasurement) Settle(history []schema.Turn, revision int, systemPrompt string, toolDefsGen int) (length int, anchor string, ok bool) {
@@ -86,12 +83,10 @@ func (m *RequestMeasurement) Settle(history []schema.Turn, revision int, systemP
 	return captured.length, captured.anchor, true
 }
 
-// EffectiveRecordedInputTokens is the pure decision core lifted out of
-// recordResponseUsage: it computes the input token count to record for pressure
-// (real input + cache reads/writes, floored by the full-history shadow estimate for
-// continuation delta requests) and whether to record it at all. A response carrying
-// server-side web search is never recorded (its inflated baseline would corrupt the
-// previous value), and a non-positive count is not recorded.
+// EffectiveRecordedInputTokens includes cache reads and writes and uses the
+// full-history estimate as a floor for continuation requests. Non-positive
+// counts and inflated server-side web search counts leave the previous
+// measurement intact.
 func EffectiveRecordedInputTokens(usage llm.Usage, fullHistoryEstimate int, hasServerWebSearch bool) (tokens int, record bool) {
 	if hasServerWebSearch {
 		return 0, false

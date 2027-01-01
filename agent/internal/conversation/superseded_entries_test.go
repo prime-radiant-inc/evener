@@ -3,6 +3,7 @@ package conversation_test
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/admission"
@@ -128,6 +129,7 @@ func TestReleaseSupersededEntryKeepsPauseInputs(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			entry := transcript.Entry{Turn: tc.turn}
+			entry.Turn.Message.Content = slices.Clone(tc.turn.Message.Content)
 			conversation.ReleaseSupersededEntry("finish", transcript.NewFailureCounter(0))(&entry)
 			if !reflect.DeepEqual(entry.Turn, tc.turn) {
 				t.Errorf("released turn = %#v, want %#v", entry.Turn, tc.turn)

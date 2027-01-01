@@ -402,8 +402,7 @@ func TestPreparationKeepsTheInputMeasurement(t *testing.T) {
 		t.Fatal("settlement accepted a stale revision: preparation left no request measurement to settle against")
 	}
 	appended := append(resident, schema.NewTurn(schema.TurnUserInput, llm.User("turn appended after preparation")))
-	settled := measurement
-	length, _, ok := settled.Settle(appended, currentRevision, currentSystemPrompt, currentToolDefsGen)
+	length, _, ok := measurement.Settle(appended, currentRevision, currentSystemPrompt, currentToolDefsGen)
 	if !ok {
 		t.Fatalf("a second preparation of the same history invalidated the first request's input measurement: revision %d, historyRevision %d", revision, currentRevision)
 	}
