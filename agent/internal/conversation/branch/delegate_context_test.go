@@ -1,20 +1,32 @@
 package branch_test
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/spf13/afero"
+
 	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/htmlapps"
 	"primeradiant.com/evener/agent/internal/conversation/branch"
+	"primeradiant.com/evener/agent/internal/displaytool"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/schema/schematest"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
 )
@@ -270,4 +282,282 @@ func TestTranscriptAuthorshipForkCopies(t *testing.T) {
 	if _, ok := source["authorship"]; ok {
 		t.Fatal("copy mutated source")
 	}
+}
+
+const (
+	seedDisplayCallID  = "call-publish"
+	seedDisplayPath    = "a/b.html"
+	seedDisplayContent = "<p>inherited display</p>"
+)
+
+// newDelegateSeedWriter opens the fresh child transcript a delegate prefix
+// seeds.
+func newDelegateSeedWriter(t *testing.T, stateDir, parentID, childID string) *transcript.Writer {
+	t.Helper()
+	return newDelegateSeedWriterWithFS(t, afero.NewOsFs(), stateDir, parentID, childID)
+}
+
+func newDelegateSeedWriterWithFS(t *testing.T, fs afero.Fs, stateDir, parentID, childID string) *transcript.Writer {
+	t.Helper()
+	tw, err := transcript.NewWriterWithFS(fs, schema.SessionTranscriptPath(stateDir, childID), transcript.Header{
+		SessionID: childID, ParentSessionID: parentID, ProfileID: "openai", Model: "gpt-5.2",
+		WorkingDir: t.TempDir(), CreatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tw
+}
+
+type delegateSeedFixture struct {
+	stateDir string
+	parentID string
+	childID  string
+	display  htmlapps.Display
+	entries  []transcript.Entry
+}
+
+// newDelegateSeedFixture builds inherited context through the production
+// producers: a display_html tool result recorded in the parent transcript and
+// read back through restore, then selected in parent order for the child.
+func newDelegateSeedFixture(t *testing.T) delegateSeedFixture {
+	t.Helper()
+	stateDir := t.TempDir()
+	parentID, childID := identifier.MustNewSessionID(), identifier.MustNewSessionID()
+	env := execenv.NewLocalExecutionEnvironment(t.TempDir())
+	t.Cleanup(env.Cleanup)
+	if err := env.BindAppsDir(stateDir, "sessions/"+parentID+"/apps"); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(env.AppsDir(), seedDisplayPath)
+	if err := os.MkdirAll(filepath.Dir(src), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(src, []byte(seedDisplayContent), 0600); err != nil {
+		t.Fatal(err)
+	}
+	published, err := displaytool.Tool(stateDir, parentID, func(context.Context) string { return seedDisplayCallID }).
+		Exec(t.Context(), env, map[string]any{"path": seedDisplayPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := published.(tool.StateResult)
+	if result.IsError {
+		t.Fatalf("display_html failed: %+v", result)
+	}
+	display := result.State.(htmlapps.Display)
+	turns := []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("inherited-user-sentinel")),
+		schema.NewTurn(schema.TurnAssistant, llm.Message{
+			Role: llm.RoleAssistant,
+			Content: []llm.ContentPart{{
+				Kind:     llm.ContentToolCall,
+				ToolCall: &llm.ToolCallData{ID: seedDisplayCallID, Name: "display_html", Arguments: []byte(`{"path":"a/b.html"}`), Type: "function"},
+			}},
+		}),
+		schema.NewTurn(schema.TurnToolResults, llm.Message{
+			Role: llm.RoleTool,
+			Content: []llm.ContentPart{{
+				Kind:       llm.ContentToolResult,
+				ToolResult: &llm.ToolResultData{Name: "display_html", ToolCallID: seedDisplayCallID, ToolState: json.RawMessage(result.Output)},
+			}},
+		}),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("inherited-assistant-sentinel")),
+	}
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{
+		ID: parentID, CreatedAt: time.Now().UTC(), ProfileID: "openai", Model: "gpt-5.2",
+	}, turns...)
+	parent := transcripttest.ReadPersistedEntries(t, stateDir, parentID)
+	entries := branch.DelegateConversationEntries(branch.CompletedDelegateContext(parent))
+	if len(entries) != len(turns) {
+		t.Fatalf("fixture inherited %d entries, want %d", len(entries), len(turns))
+	}
+	return delegateSeedFixture{stateDir: stateDir, parentID: parentID, childID: childID, display: display, entries: entries}
+}
+
+// RecordDelegateContext records the inherited conversation as the child's
+// prelude in order, stamps each recorded entry with the exact seed-line range,
+// and pins the displays it carries without seeding drafts.
+func TestRecordDelegateContextSeedsPrefixAndPinsDisplays(t *testing.T) {
+	t.Parallel()
+	fx := newDelegateSeedFixture(t)
+	path := schema.SessionTranscriptPath(fx.stateDir, fx.childID)
+	tw := newDelegateSeedWriter(t, fx.stateDir, fx.parentID, fx.childID)
+	if err := branch.RecordDelegateContext(tw, fx.stateDir, fx.parentID, fx.childID, fx.entries); err != nil {
+		_ = tw.Close()
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := transcriptview.ReadTranscriptFull(t.Context(), path, fx.stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data.Entries) != len(fx.entries) {
+		t.Fatalf("recorded %d inherited entries, want %d", len(data.Entries), len(fx.entries))
+	}
+	for i, entry := range data.Entries {
+		if entry.Turn.TurnID != appwire.SystemPreludeTurnID {
+			t.Fatalf("recorded entry %d turn id = %q, want the prelude", i, entry.Turn.TurnID)
+		}
+		if i == 0 && entry.Turn.TurnKind != schema.TurnSpanPrelude {
+			t.Fatalf("first recorded entry kind = %q, want prelude", entry.Turn.TurnKind)
+		}
+		stored := fx.entries[i].Turn.Stored
+		if stored == nil {
+			t.Fatalf("inherited entry %d carries no seed-line range", i)
+		}
+		if i > 0 && stored.Offset <= fx.entries[i-1].Turn.Stored.Offset {
+			t.Fatalf("seed-line range %d at %d does not follow entry %d at %d", i, stored.Offset, i-1, fx.entries[i-1].Turn.Stored.Offset)
+		}
+		decoded, err := transcriptview.ReadTranscriptEntryAt(t.Context(), path, fx.stateDir, stored.Offset, stored.Length)
+		if err != nil {
+			t.Fatalf("read seed line %d: %v", i, err)
+		}
+		if decoded.Seq != data.Entries[i].Seq || decoded.Turn.Kind != fx.entries[i].Turn.Kind || !reflect.DeepEqual(decoded.Turn.Message, fx.entries[i].Turn.Message) {
+			t.Fatalf("seed line %d = seq %d %s %+v, want entry seq %d %s %+v",
+				i, decoded.Seq, decoded.Turn.Kind, decoded.Turn.Message, data.Entries[i].Seq, fx.entries[i].Turn.Kind, fx.entries[i].Turn.Message)
+		}
+	}
+	pinned, b, err := htmlapps.ReadRecorded(t.Context(), fx.stateDir, fx.childID, fx.display.DisplayID)
+	if err != nil || pinned != fx.display || !bytes.Equal(b, []byte(seedDisplayContent)) {
+		t.Fatalf("child display pin = %+v %q %v, want %+v %q", pinned, b, err, fx.display, seedDisplayContent)
+	}
+	if _, err := os.Stat(filepath.Join(schema.SessionWorkDir(fx.stateDir, fx.childID), "apps")); !os.IsNotExist(err) {
+		t.Fatalf("inherited display seeded an editable draft: %v", err)
+	}
+}
+
+// A nil context is a no-op even without a transcript writer. An empty non-nil
+// context is still a fork-context delegate prelude: it requires a writable
+// child transcript and records no entries.
+func TestRecordDelegateContextNilAndEmptyContext(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	parentID, childID := identifier.MustNewSessionID(), identifier.MustNewSessionID()
+	if err := branch.RecordDelegateContext(nil, stateDir, parentID, childID, nil); err != nil {
+		t.Fatalf("nil inherited context = %v, want no-op", err)
+	}
+	if err := branch.RecordDelegateContext((*transcript.Writer)(nil), stateDir, parentID, childID, nil); err != nil {
+		t.Fatalf("nil inherited context with typed nil writer = %v, want no-op", err)
+	}
+	empty := branch.DelegateConversationEntries(nil)
+	if empty == nil || len(empty) != 0 {
+		t.Fatalf("empty inherited context = %#v, want a non-nil empty selection", empty)
+	}
+	if err := branch.RecordDelegateContext(nil, stateDir, parentID, childID, empty); err == nil {
+		t.Fatal("empty inherited context accepted a missing transcript writer")
+	}
+	if err := branch.RecordDelegateContext((*transcript.Writer)(nil), stateDir, parentID, childID, empty); err == nil {
+		t.Fatal("empty inherited context accepted a typed nil transcript writer")
+	}
+	path := schema.SessionTranscriptPath(stateDir, childID)
+	tw := newDelegateSeedWriter(t, stateDir, parentID, childID)
+	if err := branch.RecordDelegateContext(tw, stateDir, parentID, childID, empty); err != nil {
+		_ = tw.Close()
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := transcriptview.ReadTranscriptFull(t.Context(), path, stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data.Entries) != 0 {
+		t.Fatalf("empty inherited context recorded %d entries", len(data.Entries))
+	}
+}
+
+var errInjectedDelegateSeed = errors.New("injected delegate seed write failure")
+
+// writeFaultFS fails one deterministic Write on the transcript file: the
+// header is the first write, each seeded entry the next.
+type writeFaultFS struct {
+	afero.Fs
+	failOn int
+	err    error
+}
+
+func (fs *writeFaultFS) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	f, err := fs.Fs.OpenFile(name, flag, perm)
+	if err != nil {
+		return nil, err
+	}
+	return &writeFaultFile{File: f, failOn: fs.failOn, err: fs.err}, nil
+}
+
+type writeFaultFile struct {
+	afero.File
+	writes int
+	failOn int
+	err    error
+}
+
+func (f *writeFaultFile) Write(p []byte) (int, error) {
+	f.writes++
+	if f.writes == f.failOn {
+		return 0, f.err
+	}
+	return f.File.Write(p)
+}
+
+// A record failure returns its wrapped cause, leaves unrecorded entries
+// unstamped, closes the writer, and never reaches display pinning. A display
+// pin failure closes the writer after the seed lines were recorded.
+func TestRecordDelegateContextClosesWriterOnFailure(t *testing.T) {
+	t.Parallel()
+	t.Run("record failure", func(t *testing.T) {
+		t.Parallel()
+		fx := newDelegateSeedFixture(t)
+		fs := &writeFaultFS{Fs: afero.NewMemMapFs(), failOn: 3, err: errInjectedDelegateSeed}
+		tw := newDelegateSeedWriterWithFS(t, fs, fx.stateDir, fx.parentID, fx.childID)
+		err := branch.RecordDelegateContext(tw, fx.stateDir, fx.parentID, fx.childID, fx.entries)
+		if !errors.Is(err, errInjectedDelegateSeed) {
+			_ = tw.Close()
+			t.Fatalf("record failure = %v, want %v", err, errInjectedDelegateSeed)
+		}
+		if !tw.Closed() {
+			t.Fatal("writer stayed open after a record failure")
+		}
+		if fx.entries[0].Turn.Stored == nil {
+			t.Fatal("entry recorded before the failure lost its seed-line range")
+		}
+		if fx.entries[1].Turn.Stored != nil {
+			t.Fatal("unrecorded entry gained a seed-line range")
+		}
+		if _, _, err := htmlapps.Read(t.Context(), fx.stateDir, fx.childID, fx.display.DisplayID); err == nil {
+			t.Fatal("display was pinned after the prefix record failed")
+		}
+	})
+	t.Run("pin failure", func(t *testing.T) {
+		t.Parallel()
+		fx := newDelegateSeedFixture(t)
+		if err := htmlapps.ReleaseSession(t.Context(), fx.stateDir, fx.parentID); err != nil {
+			t.Fatal(err)
+		}
+		replacement := filepath.Join(t.TempDir(), "replacement.html")
+		if err := os.WriteFile(replacement, []byte("<p>different display</p>"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := htmlapps.Publish(t.Context(), fx.stateDir, fx.parentID, seedDisplayCallID, "other.html", func(string) (*os.File, error) {
+			return os.Open(replacement)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		tw := newDelegateSeedWriter(t, fx.stateDir, fx.parentID, fx.childID)
+		err := branch.RecordDelegateContext(tw, fx.stateDir, fx.parentID, fx.childID, fx.entries)
+		if !errors.Is(err, htmlapps.ErrInvalid) {
+			_ = tw.Close()
+			t.Fatalf("pin failure = %v, want %v", err, htmlapps.ErrInvalid)
+		}
+		if !tw.Closed() {
+			t.Fatal("writer stayed open after a display pin failure")
+		}
+		if fx.entries[0].Turn.Stored == nil {
+			t.Fatal("recorded entry lost its seed-line range on a display pin failure")
+		}
+	})
 }

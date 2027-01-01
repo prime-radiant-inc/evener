@@ -1835,9 +1835,9 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		turn := admission.BuildUserInputTurn(input, admissionImages(images), s.modelFacingFiles(queuedIdentity.Files), skillInput, commandInput, commandBodies)
 		turn.ConversationInputIDs = s.conversationInputIDs(queuedIdentity.ClientMutationID)
 		turn.ClientMutationID = queuedIdentity.ClientMutationID
-		attachVoicePresentation(&turn, queuedIdentity.VoicePresentation, queuedIdentity.ClientMutationID)
+		conversation.AttachVoicePresentation(&turn, queuedIdentity.VoicePresentation, queuedIdentity.ClientMutationID)
 		turn.StableTurnID = queuedIdentity.StableTurnID
-		setInputAuthor(&turn, s.clientMutationActor(queuedIdentity.ClientMutationID))
+		conversation.SetInputAuthor(&turn, s.clientMutationActor(queuedIdentity.ClientMutationID))
 		if conversation.IsAgentAuthoredInput(turn) {
 			taskActor = turn.Actor
 		}

@@ -21,9 +21,9 @@ func (s *Session) projectImageByteBudget(target registry.Resolved, messages []ll
 	return budget.Project(target.Protocol, messages)
 }
 
-func (s *Session) rememberImageBudget(target registry.Resolved, batch replay.ImageBatch, dropped, used, limit int) {
+func (s *Session) rememberImageBudget(target registry.Resolved, retry *replay.ImageByteRetry, used, limit int) {
 	s.mu.Lock()
-	s.mediaReplay.RememberImageBudget(target, batch, dropped, limit)
+	dropped := retry.RememberImageBudget(&s.mediaReplay, target, limit)
 	s.mu.Unlock()
 	s.emit(events.WarningData{
 		Source: string(diagnostic.SourceProvider), Code: "image_byte_budget",

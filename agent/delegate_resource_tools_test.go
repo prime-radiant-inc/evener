@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/fuzz/reflectfill"
 	"primeradiant.com/evener/llm"
 )
@@ -430,6 +432,279 @@ func TestDelegateTools_LiveSteerRejectsIgnoredWait(t *testing.T) {
 	}
 }
 
+func busyErrorOf(t *testing.T, err error) delegateBusyError {
+	t.Helper()
+	if !errors.Is(err, errDelegateTargetBusy) {
+		t.Fatalf("error = %v, want target busy", err)
+	}
+	busy, ok := errors.AsType[delegateBusyError](err)
+	if !ok {
+		t.Fatalf("target busy error %v carries no reason", err)
+	}
+	return busy
+}
+
+// Every reachable refusal says why, so the model can choose between waiting
+// and changing course.
+func TestDelegateSendTargetBusyCarriesReason(t *testing.T) {
+	t.Parallel()
+
+	t.Run("finalizing carries a retry-after", func(t *testing.T) {
+		t.Parallel()
+		held := holdDelegateFinalizing(t)
+		defer held.release()
+		ceiling := 50 * time.Millisecond
+		updateSessionTestConfig(held.s, func(cfg *testConfig) { cfg.delegateFinalizationWaitCeiling = &ceiling })
+		outcome := (delegateRuntime{owner: held.s}).send(context.Background(), held.delegateID, "ping", 60_000)
+		busy := busyErrorOf(t, outcome.result.Err)
+		if busy.reason != delegateBusyFinalizing {
+			t.Fatalf("reason = %q, want %q", busy.reason, delegateBusyFinalizing)
+		}
+		if busy.guidance() != delegateBusyRetryShortly || busy.retryAfter <= 0 {
+			t.Fatalf("guidance = %v retryAfter = %v, want a delayed retry", busy.guidance(), busy.retryAfter)
+		}
+	})
+
+	t.Run("concurrent send", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newDelegateControllerTestHarness(t, 2, 2)
+		seedDelegateControllerIdle(t, c, "dlg_target", "")
+		actor := rootDelegateActor(c.rootSessionID)
+		first, err := c.ReserveStart(actor, "dlg_target")
+		if err != nil {
+			t.Fatalf("first ReserveStart: %v", err)
+		}
+		defer func() { _ = c.AbortStart(first) }()
+		_, err = c.ReserveStart(actor, "dlg_target")
+		if busy := busyErrorOf(t, err); busy.reason != delegateBusyConcurrentSend {
+			t.Fatalf("reason = %q, want %q", busy.reason, delegateBusyConcurrentSend)
+		}
+	})
+
+	t.Run("busy child the controller cannot see", func(t *testing.T) {
+		t.Parallel()
+		held := holdDelegateReleasedByTheController(t)
+		defer held.release()
+		held.child.mu.Lock()
+		held.child.driving = true
+		held.child.mu.Unlock()
+		defer func() {
+			held.child.mu.Lock()
+			held.child.driving = false
+			held.child.mu.Unlock()
+		}()
+		outcome := (delegateRuntime{owner: held.s}).send(context.Background(), held.delegateID, "ping", 0)
+		if busy := busyErrorOf(t, outcome.result.Err); busy.reason != delegateBusyConcurrentSend {
+			t.Fatalf("reason = %q, want %q", busy.reason, delegateBusyConcurrentSend)
+		}
+	})
+
+	t.Run("stopping", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newDelegateControllerTestHarness(t, 2, 2)
+		seedDelegateControllerIdle(t, c, "dlg_target", "")
+		c.mu.Lock()
+		c.durable["dlg_target"].PendingStopSeq = 1
+		c.mu.Unlock()
+		_, err := c.ReserveStart(rootDelegateActor(c.rootSessionID), "dlg_target")
+		if busy := busyErrorOf(t, err); busy.reason != delegateBusyStopping {
+			t.Fatalf("reason = %q, want %q", busy.reason, delegateBusyStopping)
+		}
+	})
+
+	t.Run("reclaiming is a delayed retry, not a wait for notification", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newDelegateControllerTestHarness(t, 2, 2)
+		seedDelegateControllerIdle(t, c, "dlg_target", "")
+		c.mu.Lock()
+		c.reclaiming["dlg_target"] = 1
+		c.mu.Unlock()
+		_, err := c.ReserveStart(rootDelegateActor(c.rootSessionID), "dlg_target")
+		busy := busyErrorOf(t, err)
+		if busy.reason != delegateBusyReclaiming {
+			t.Fatalf("reason = %q, want %q", busy.reason, delegateBusyReclaiming)
+		}
+		if busy.guidance() != delegateBusyRetryShortly || busy.retryAfter <= 0 {
+			t.Fatalf("guidance = %v retryAfter = %v, want a delayed retry", busy.guidance(), busy.retryAfter)
+		}
+	})
+
+	t.Run("not resumable is permanent", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newDelegateControllerTestHarness(t, 2, 2)
+		seedDelegateControllerIdle(t, c, "dlg_target", "")
+		c.mu.Lock()
+		c.durable["dlg_target"].Resumable = false
+		c.mu.Unlock()
+		_, err := c.ReserveStart(rootDelegateActor(c.rootSessionID), "dlg_target")
+		busy := busyErrorOf(t, err)
+		if busy.reason != delegateBusyNotResumable {
+			t.Fatalf("reason = %q, want %q", busy.reason, delegateBusyNotResumable)
+		}
+		if busy.guidance() != delegateBusyDoNotRetry || busy.retryAfter != 0 {
+			t.Fatalf("guidance = %v retryAfter = %v, want no retry", busy.guidance(), busy.retryAfter)
+		}
+	})
+
+	t.Run("running delegate is a delayed retry", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newDelegateControllerTestHarness(t, 2, 2)
+		seedDelegateControllerRunning(t, c, "dlg_target", "")
+		_, err := c.ReserveStart(rootDelegateActor(c.rootSessionID), "dlg_target")
+		busy := busyErrorOf(t, err)
+		if busy.reason != delegateBusyConcurrentSend || busy.guidance() != delegateBusyRetryShortly || busy.retryAfter <= 0 {
+			t.Fatalf("reason = %q guidance = %v retryAfter = %v, want concurrent_send delayed retry", busy.reason, busy.guidance(), busy.retryAfter)
+		}
+	})
+
+	t.Run("lane handoff is a delayed retry", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newDelegateControllerTestHarness(t, 2, 2)
+		seedDelegateControllerIdle(t, c, "dlg_target", "")
+		c.mu.Lock()
+		if c.laneHandoffs == nil {
+			c.laneHandoffs = map[string]struct{}{}
+		}
+		c.laneHandoffs["dlg_target"] = struct{}{}
+		c.mu.Unlock()
+		_, err := c.ReserveStart(rootDelegateActor(c.rootSessionID), "dlg_target")
+		busy := busyErrorOf(t, err)
+		if busy.reason != delegateBusyLaneHandoff || busy.guidance() != delegateBusyRetryShortly || busy.retryAfter <= 0 {
+			t.Fatalf("reason = %q guidance = %v retryAfter = %v, want lane_handoff delayed retry", busy.reason, busy.guidance(), busy.retryAfter)
+		}
+	})
+
+	t.Run("closing", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newDelegateControllerTestHarness(t, 2, 2)
+		seedDelegateControllerIdle(t, c, "dlg_target", "")
+		c.mu.Lock()
+		c.closing = true
+		c.mu.Unlock()
+		_, err := c.ReserveStart(rootDelegateActor(c.rootSessionID), "dlg_target")
+		busy := busyErrorOf(t, err)
+		if busy.reason != delegateBusyClosing || busy.guidance() != delegateBusyDoNotRetry {
+			t.Fatalf("reason = %q guidance = %v, want closing with no retry", busy.reason, busy.guidance())
+		}
+	})
+}
+
+func TestWithBusyReasonTypesOnlyUntypedBusy(t *testing.T) {
+	t.Parallel()
+	if busy := busyErrorOf(t, withBusyReason(errDelegateTargetBusy)); busy.reason != delegateBusyConcurrentSend {
+		t.Fatalf("untyped busy reason = %q, want %q", busy.reason, delegateBusyConcurrentSend)
+	}
+	stopping := busyBecause(delegateBusyStopping)
+	if busy := busyErrorOf(t, withBusyReason(stopping)); busy.reason != delegateBusyStopping {
+		t.Fatalf("typed busy reason = %q, want it kept", busy.reason)
+	}
+	other := errors.New("boom")
+	if got := withBusyReason(other); !errors.Is(got, other) {
+		t.Fatalf("non-busy error = %v, want it unchanged", got)
+	}
+}
+
+// Only a finalizing delegate is guaranteed to notify the parent when the
+// refusal clears; every other reason is a delayed retry.
+func TestDelegateBusyGuidanceMatchesWhatHappensNext(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []delegateBusyReason{delegateBusyStopping, delegateBusyConcurrentSend, delegateBusyReclaiming, delegateBusyLaneHandoff} {
+		busy := busyErrorOf(t, busyBecause(reason))
+		if busy.guidance() != delegateBusyRetryShortly || busy.retryAfter <= 0 {
+			t.Fatalf("%s: guidance = %v retryAfter = %v, want a delayed retry", reason, busy.guidance(), busy.retryAfter)
+		}
+	}
+	finalizing := busyErrorOf(t, finalizationOutwaited())
+	if finalizing.guidance() != delegateBusyRetryShortly || finalizing.retryAfter <= 0 {
+		t.Fatalf("finalizing guidance = %v retryAfter = %v, want a delayed retry", finalizing.guidance(), finalizing.retryAfter)
+	}
+	for _, reason := range []delegateBusyReason{delegateBusyClosing, delegateBusyNotResumable} {
+		busy := busyErrorOf(t, busyBecause(reason))
+		if busy.guidance() != delegateBusyDoNotRetry || busy.retryAfter != 0 {
+			t.Fatalf("%s: guidance = %v retryAfter = %v, want no retry", reason, busy.guidance(), busy.retryAfter)
+		}
+	}
+}
+
+// delegate_send reaches only a session's own delegates. Naming the parent with
+// to="caller" gets an invalid_request error that points at communicate, and
+// nothing reaches the parent. A root session gets the same error.
+func TestDelegateSendRejectsTheCallerRoute(t *testing.T) {
+	t.Parallel()
+	const wantOutput = `invalid_request: delegate_send reaches only your own delegates; to message your parent, call communicate with next="send_and_continue"`
+
+	t.Run("delegate", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newDelegateControllerTestHarness(t, 2, 2)
+		seedDelegateControllerRunning(t, c, "dlg_parent", "")
+		seedDelegateControllerRunning(t, c, "dlg_child", "dlg_parent")
+		parentFS := afero.NewMemMapFs()
+		attachDelegateSteerRuntime(t, c, "dlg_parent", parentFS)
+		child := attachDelegateSteerRuntime(t, c, "dlg_child", afero.NewMemMapFs())
+		child.id = "child-dlg_child"
+		child.stateDir = t.TempDir()
+		child.delegateController = c
+		child.delegateRootSessionID = "root-session"
+		child.owningDelegateID = "dlg_child"
+		child.reg = toolpkg.NewRegistry()
+		if err := registerDelegateTool(child.reg, child); err != nil {
+			t.Fatalf("register stable delegate tool: %v", err)
+		}
+		ctx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, delegateLease{delegateID: "dlg_child", generation: 1})
+		call := executeCallerSend(ctx, t, child)
+		if !call.IsError || call.Output != wantOutput {
+			t.Fatalf("caller send = error:%v output:%q, want error %q", call.IsError, call.Output, wantOutput)
+		}
+		if entries := decodeTranscriptEntries(t, parentFS, "/dlg_parent.jsonl"); len(entries) != 0 {
+			t.Fatalf("parent transcript = %#v, want nothing delivered", entries)
+		}
+		c.mu.Lock()
+		steers := len(c.live["dlg_parent"].pendingSteers)
+		c.mu.Unlock()
+		if steers != 0 {
+			t.Fatalf("parent pending steers = %d, want none", steers)
+		}
+	})
+
+	t.Run("root", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newDelegateControllerTestHarness(t, 2, 2)
+		writer, err := transcript.NewWriterWithFS(afero.NewMemMapFs(), "/root.jsonl", transcript.Header{SessionID: "root-session"})
+		if err != nil {
+			t.Fatalf("create root transcript: %v", err)
+		}
+		t.Cleanup(func() { _ = writer.Close() })
+		root := &Session{
+			id:                    "root-session",
+			stateDir:              t.TempDir(),
+			delegateController:    c,
+			delegateRootSessionID: "root-session",
+			reg:                   toolpkg.NewRegistry(),
+		}
+		root.attachTranscript(writer, nil)
+		c.rootRuntime = root
+		if err := registerDelegateTool(root.reg, root); err != nil {
+			t.Fatalf("register root stable delegate tool: %v", err)
+		}
+		call := executeCallerSend(context.Background(), t, root)
+		if !call.IsError || call.Output != wantOutput {
+			t.Fatalf("root caller send = error:%v output:%q, want error %q", call.IsError, call.Output, wantOutput)
+		}
+		if queue := root.SteeringQueueSnapshot(); len(queue) != 0 {
+			t.Fatalf("root steering queue = %#v, want nothing queued", queue)
+		}
+	})
+}
+
+func executeCallerSend(ctx context.Context, t *testing.T, s *Session) toolpkg.ExecResult {
+	t.Helper()
+	args, err := json.Marshal(map[string]any{"to": watch.Caller, "content": "need the schema"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.reg.ExecuteCall(ctx, s.env, llm.ToolCallData{ID: "caller-send", Name: "delegate_send", Arguments: args})
+}
+
 func TestDelegateTools_ListUnifiesShellAndDelegateCandidates(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
@@ -723,6 +998,24 @@ func TestDelegateTools_SendReplyCarriesEarlierResults(t *testing.T) {
 	text := value.(toolpkg.StateResult).Output
 	if !strings.HasPrefix(text, "earlier result 1 of 1, not delivered before:\nFIRST\n") || !strings.Contains(text, "\nlatest result:\nSECOND\n") {
 		t.Fatalf("delegate_send text = %q, want the numbered earlier result, then the latest", text)
+	}
+}
+
+// An update a delegate_send reply carries ahead of the newest result reads
+// as an update: its message is the output and nothing claims it finished.
+func TestDelegateSendEarlierUpdateRendersAsAnUpdate(t *testing.T) {
+	t.Parallel()
+	out := delegateSendResultFrom(sendMessageResult{
+		DelegateID: "dlg_1",
+		Type:       jobstore.DelegateResourceType,
+		Earlier:    []delegatestore.TerminalPacket{{Kind: delegatestore.PacketUpdate, Message: json.RawMessage(`"which table?"`)}},
+	})
+	if len(out.EarlierResults) != 1 {
+		t.Fatalf("earlier results = %#v, want one", out.EarlierResults)
+	}
+	earlier := out.EarlierResults[0]
+	if earlier.Action != "update" || earlier.Output == nil || *earlier.Output != "which table?" || earlier.Status != "" || earlier.DelegateID != "dlg_1" {
+		t.Fatalf("earlier update = %#v, want action update, the message as output and no status", earlier)
 	}
 }
 

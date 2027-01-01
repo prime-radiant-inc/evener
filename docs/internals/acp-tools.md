@@ -62,8 +62,9 @@ includes the agent note and link list.
 Keep agent-note and link changes under
 [`Store.UpdateMeta`](../../internal/acpbridge/store.go) with turn
 settlement and title updates. It compares a shallow copy before
-saving. [Replace the URL slice](../../agent/session_notes_apply.go)
-so a label edit cannot change both sides of that comparison.
+saving. [`ApplySessionURLAdd`](../../agent/session_notes_mutations.go)
+replaces the URL slice so a label edit cannot change both sides of that
+comparison.
 `urls_add` validates against the working directory and session
 artifacts. A new canonical URL gets a fresh ID and `addedBy` of
 `agent`. Adding the same URL again replaces its label and preserves
