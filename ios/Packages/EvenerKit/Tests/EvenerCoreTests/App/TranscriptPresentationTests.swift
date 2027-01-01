@@ -18,6 +18,18 @@ private func isProse(_ block: TranscriptBlock) -> Bool {
     return false
 }
 
+private let denseFindPhrase = "The request needs a response from the server before proceeding. "
+
+private func denseFindItems() -> [ThreadItem] {
+    let text = String(repeating: denseFindPhrase, count: 8)
+    return (0..<64).map { ordinal in
+        Kit.item("dense", UInt(ordinal)) { item in
+            item.type = "userMessage"
+            item.text = text
+        }
+    }
+}
+
 private func stepIsOpen(_ block: TranscriptBlock) -> Bool? {
     if case .step(_, let open) = block.content { return open }
     return nil
@@ -169,6 +181,9 @@ struct TranscriptPresentationTests {
         let (block, token) = try #require(target, "no tool step has a unique output token")
         presentation.beginFind()
         presentation.setFindQuery(token, near: nil)
+        try await settled("the matching tool step is found") {
+            presentation.find?.matches.contains(block.id) == true
+        }
 
         #expect(presentation.find?.matches.contains(block.id) == true)
         let targetNow = try #require(presentation.blocks.first { $0.id == block.id })
@@ -204,6 +219,7 @@ struct TranscriptPresentationTests {
 
         presentation.beginFind()
         presentation.setFindQuery("BUDGET", near: nil)
+        try await settled("the budget matches land") { presentation.find?.results.isEmpty == false }
 
         let find = try #require(presentation.find)
         #expect(find.matches.count > 1)
@@ -223,6 +239,7 @@ struct TranscriptPresentationTests {
         #expect(presentation.find?.current == 0)
 
         presentation.setFindQuery("no such words anywhere", near: nil)
+        try await settled("the empty scan finishes") { !presentation.findSearching }
         #expect(presentation.find?.matches.isEmpty == true)
         #expect(presentation.find?.current == nil)
 
@@ -230,15 +247,175 @@ struct TranscriptPresentationTests {
         #expect(presentation.find == nil)
     }
 
+    /// Typing a common word over a dense conversation gives the query back
+    /// immediately. The scan and its passages land later.
+    @Test func findBindsTheQueryBeforeADenseScanLands() async throws {
+        let (_, hub, handle) = try await indexedSearchConversation(
+            latestTurn: Kit.turn("dense", 31, denseFindItems()))
+        defer { handle.release(); hub.shutDown() }
+        let presentation = handle.scope.presentation
+        presentation.beginFind()
+
+        presentation.setFindQuery("e", near: nil)
+
+        #expect(presentation.find?.query == "e")
+        #expect(
+            presentation.find?.results.isEmpty == true,
+            "setFindQuery returned only after scanning the dense transcript")
+        try await settled("the dense scan publishes its matches") {
+            presentation.find?.results.count == 7168
+        }
+    }
+
+    @Test func findBindsTheLatestQueryAndDropsAnEarlierScansMatches() async throws {
+        let (_, hub, handle) = try await indexedSearchConversation(
+            latestTurn: Kit.turn("dense", 31, denseFindItems()))
+        defer { handle.release(); hub.shutDown() }
+        let presentation = handle.scope.presentation
+        presentation.beginFind()
+        presentation.setFindQuery("e", near: nil)
+        #expect(presentation.findPending)
+        #expect(presentation.find?.results.isEmpty == true)
+
+        presentation.setFindQuery("no such words", near: nil)
+        #expect(presentation.find?.query == "no such words")
+        #expect(presentation.findPending)
+        try await settled("the latest query settles") {
+            presentation.find?.query == "no such words" && !presentation.findPending
+                && !presentation.findSearching
+        }
+        for _ in 0..<20 { await Task.yield() }
+        #expect(presentation.find?.query == "no such words")
+        #expect(presentation.find?.results.isEmpty == true)
+        #expect(presentation.find?.current == nil)
+    }
+
+    @Test func endingOrClosingFindDropsAPendingDenseScan() async throws {
+        let (_, hub, handle) = try await indexedSearchConversation(
+            latestTurn: Kit.turn("dense", 31, denseFindItems()))
+        defer { handle.release(); hub.shutDown() }
+        let presentation = handle.scope.presentation
+        presentation.beginFind()
+        presentation.setFindQuery("e", near: nil)
+        #expect(presentation.findPending)
+        presentation.endFind()
+        #expect(presentation.find == nil)
+        #expect(!presentation.findPending)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(presentation.find == nil)
+
+        presentation.beginFind()
+        presentation.setFindQuery("e", near: nil)
+        #expect(presentation.findPending)
+        presentation.close()
+        #expect(!presentation.findPending)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(presentation.find?.query == "e")
+        #expect(presentation.find?.results.isEmpty == true)
+    }
+
+    @Test func findRapidNavigationWhileTheFirstScanRunsLandsOnPublishedMatches() async throws {
+        let (_, hub, handle) = try await indexedSearchConversation(
+            latestTurn: Kit.turn("dense", 31, denseFindItems()))
+        defer { handle.release(); hub.shutDown() }
+        let presentation = handle.scope.presentation
+        presentation.beginFind()
+        presentation.setFindQuery("e", near: nil)
+        #expect(presentation.find?.results.isEmpty == true)
+        presentation.findPrevious()
+        presentation.findPrevious()
+        #expect(presentation.findPending)
+
+        try await settled("the scan publishes and both moves land") {
+            presentation.find?.results.count == 7168 && !presentation.findPending
+                && presentation.find?.current == 7165
+        }
+        #expect(presentation.find?.current == 7165)
+    }
+
+    @Test func findKeepsItsMatchesAndFindsAStreamingRowDuringARefresh() async throws {
+        let (_, hub, handle) = try await indexedSearchConversation(
+            latestTurn: Kit.turn("dense", 31, denseFindItems()))
+        defer { handle.release(); hub.shutDown() }
+        let scope = handle.scope
+        let presentation = scope.presentation
+        presentation.beginFind()
+        presentation.setFindQuery("e", near: nil)
+        try await settled("the first dense scan lands") {
+            presentation.find?.results.count == 7168 && !presentation.findPending
+        }
+        let before = try #require(presentation.find?.results)
+        let selected = try #require(presentation.find?.selected?.id)
+
+        let item = Kit.item("dense", 64) { item in
+            item.type = "userMessage"
+            item.text = "streamneedle arrives while Find refreshes"
+        }
+        scope.thread.receive(Kit.updated([item], [Kit.turn("dense", 65)], length: 100))
+        try await settled("the streaming row is arranged") {
+            presentation.blocks.contains { $0.searchText.contains("streamneedle") }
+        }
+        #expect(!presentation.findPending)
+        #expect((presentation.find?.results.count ?? 0) >= before.count)
+        try await settled("the streaming row is searchable") {
+            presentation.find?.results.contains { match in
+                presentation.blocks.first { $0.id == match.id.block }?.searchText.contains("streamneedle") == true
+            } == true && !presentation.findSearching
+        }
+        #expect(presentation.find?.selected?.id == selected)
+    }
+
+    @Test func findDropsItsMatchesWhenTheHistoryIncarnationChanges() async throws {
+        let old = Kit.turn("old", 1, [Kit.item("old", 0) {
+            $0.type = "userMessage"
+            $0.text = "oldtoken stays in the old incarnation"
+        }])
+        let (wire, hub, handle) = try await indexedSearchConversation(latestTurn: old)
+        defer { handle.release(); hub.shutDown() }
+        let scope = handle.scope
+        let presentation = scope.presentation
+        presentation.beginFind()
+        presentation.setFindQuery("oldtoken", near: nil)
+        #expect(presentation.findPending)
+
+        scope.thread.receive(Kit.updated([], [], incarnation: "inc_b"))
+        let frame = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
+        let params = try frame.params(as: ThreadReadParams.self)
+        let fresh = Kit.turn("fresh", 2, [Kit.item("fresh", 1) {
+            $0.type = "userMessage"
+            $0.text = "fresh words"
+        }])
+        var read = Kit.read([fresh], incarnation: "inc_b", requestGeneration: params.requestGeneration)
+        read.thread.evener.ref = Kit.ref
+        wire.reply(frame, read)
+        try await settled("the new incarnation is arranged") {
+            presentation.blocks.contains { $0.turnId == "fresh" }
+        }
+        try await settled("the query settles on the new incarnation") {
+            presentation.find?.query == "oldtoken" && !presentation.findPending
+                && !presentation.findSearching
+        }
+        for _ in 0..<20 { await Task.yield() }
+        #expect(presentation.find?.results.isEmpty == true)
+        #expect(presentation.find?.current == nil)
+
+        presentation.setFindQuery("fresh", near: nil)
+        try await settled("the new incarnation is searchable") {
+            presentation.find?.results.count == 1 && !presentation.findPending
+        }
+    }
+
     @Test func findStartsAtTheMatchNearestWhereThePersonIsReading() async throws {
         let (_, scope) = try await longConversation()
         let presentation = scope.presentation
         presentation.beginFind()
         presentation.setFindQuery("budget", near: nil)
+        try await settled("the budget matches land") { (presentation.find?.matches.count ?? 0) > 1 }
         let matches = try #require(presentation.find?.matches)
         try #require(matches.count > 1)
 
         presentation.setFindQuery("budget", near: matches[0])
+        try await settled("the search starts from the chosen match") { presentation.find?.current == 0 }
 
         #expect(presentation.find?.current == 0)
     }
@@ -248,6 +425,7 @@ struct TranscriptPresentationTests {
         let presentation = scope.presentation
         presentation.beginFind()
         presentation.setFindQuery("rotateKeys", near: nil)
+        try await settled("the notification match lands") { presentation.find?.selected != nil }
 
         let match = try #require(presentation.find?.selected)
         let block = try #require(presentation.blocks.first { $0.id == match.id.block })
@@ -280,15 +458,20 @@ struct TranscriptPresentationTests {
         presentation.beginFind()
 
         presentation.setFindQuery("xcrun simctl launch", near: nil)
+        try await settled("the first notification query lands") { presentation.find?.selected != nil }
         let second = try #require(presentation.find?.selected)
         let block = try #require(presentation.blocks.first { $0.id == second.id.block })
         presentation.setFindQuery("Launch_Tidewater", near: nil)
+        try await settled("the notification body match lands") {
+            presentation.find?.results.contains { $0.id.block == block.id } == true
+        }
         let first = try #require(presentation.find?.results.first { $0.id.block == block.id })
         // Two notifications in one steer hold different Find rows.
         #expect(first.sourceAnchor != second.sourceAnchor)
         #expect((second.before + second.matched + second.after).contains("xcrun simctl launch"))
 
         presentation.setFindQuery("xcrun simctl launch", near: nil)
+        try await settled("the second notification query lands") { presentation.find?.selected != nil }
         let selected = try #require(presentation.find?.selected)
         presentation.selectMatch(selected.id)
         presentation.settled(on: selected.sourceAnchor)
@@ -303,6 +486,7 @@ struct TranscriptPresentationTests {
         let presentation = scope.presentation
         presentation.beginFind()
         presentation.setFindQuery("cmd/harbor", near: nil)
+        try await settled("the first search finishes") { !presentation.findSearching }
         #expect(!presentation.canSearchEarlier)
         presentation.findPrevious()
         #expect(!presentation.searchingEarlier)
@@ -315,6 +499,7 @@ struct TranscriptPresentationTests {
         let before = try #require(scope.thread.model?.olderCursor)
         presentation.beginFind()
         presentation.setFindQuery("cmd/harbor", near: nil)
+        try await settled("the first search finishes") { !presentation.findSearching }
         #expect(presentation.find?.currentBlockID == nil)
         presentation.findPrevious()
         try await settled("a match is found in older history") {
@@ -348,6 +533,7 @@ struct TranscriptPresentationTests {
 
         presentation.beginFind()
         presentation.setFindQuery(needle, near: nil)
+        try await settled("the needle match lands") { presentation.find?.selected != nil }
         let passage = try #require(presentation.find?.selected)
         let block = try #require(presentation.blocks.first { $0.id == passage.id.block })
         #expect(block.searchText == message)
@@ -625,6 +811,7 @@ struct TranscriptPresentationTests {
         presentation.beginFind()
         presentation.setFindQuery("free space", near: nil)
         let id = try #require(warning()?.id)
+        try await settled("the warning match lands") { presentation.find?.matches.contains(id) == true }
         #expect(warning()?.isOpen == true)
         #expect(presentation.find?.matches.contains(id) == true)
 
@@ -873,6 +1060,11 @@ struct TranscriptPresentationTests {
 
         presentation.beginFind()
         presentation.setFindQuery("far side needle", near: nil)
+        try await settled("the group match lands") {
+            presentation.find?.matches.contains { match in
+                presentation.blocks.first { $0.id == match }?.memberOf == far.id
+            } == true
+        }
 
         #expect(group(far.id)?.isOpen == true)
         #expect(group(near.id)?.isOpen == false)
@@ -1211,6 +1403,7 @@ struct TranscriptPresentationTests {
         try await settled("two downloaded items are ready") { presentation.isReady }
         presentation.beginFind()
         presentation.setFindQuery("entry", near: nil)
+        try await settled("the downloaded matches land") { presentation.find?.results.count == 2 }
         try #require(presentation.find?.results.count == 2)
         let pages = scope.thread.olderPages
         let leave = pages.activate("reader")
@@ -1232,6 +1425,9 @@ struct TranscriptPresentationTests {
         presentation.findNext()
         #expect(presentation.find?.current == 0)
         presentation.setFindQuery("undownloaded phrase", near: nil)
+        try await settled("the undownloaded phrase finishes") {
+            presentation.find?.query == "undownloaded phrase" && !presentation.findSearching
+        }
         presentation.searchEntireConversation()
         #expect(presentation.find?.current == nil)
         #expect(presentation.earlierSearchIncomplete)
@@ -1239,6 +1435,7 @@ struct TranscriptPresentationTests {
         #expect(pages.state.pending == anotherReader)
 
         presentation.setFindQuery("entry", near: nil)
+        try await settled("the entry matches return") { presentation.find?.results.count == 2 }
         try await wire.connect()
         try await answerLatest()
         try await settled("whole conversation search is available again") { presentation.canSearchEarlier && !scope.thread.isReading }
@@ -1266,6 +1463,7 @@ struct TranscriptPresentationTests {
         let needle = try #require(activity.thought)
         presentation.beginFind()
         presentation.setFindQuery(needle, near: thought.id)
+        try await settled("the thought is the current match") { presentation.find?.currentBlockID == thought.id }
         #expect(presentation.find?.currentBlockID == thought.id)
         #expect(presentation.blocks.first { $0.id == thought.id }?.searchText == needle)
         let passage = try #require(presentation.find?.selected)
@@ -1309,6 +1507,9 @@ struct TranscriptPresentationTests {
 
         presentation.beginFind()
         presentation.setFindQuery(needle, near: group)
+        try await settled("the thought inside the group is the current match") {
+            presentation.find?.currentBlockID == member.id
+        }
 
         #expect(isOpen(group) == true)
         #expect(isOpen(member.id) == true)
@@ -1374,6 +1575,7 @@ struct TranscriptPresentationTests {
         let presentation = scope.presentation
         presentation.beginFind()
         presentation.setFindQuery("signature", near: nil)
+        try await settled("the signature match lands") { presentation.find?.selected != nil }
         let last = try #require(presentation.find?.selected)
         let match = try #require(presentation.find?.results.first { match in
             presentation.blocks.contains { $0.id == match.id.block && isProse($0) }
@@ -1390,8 +1592,11 @@ struct TranscriptPresentationTests {
         case .theMatch: match.anchor
         case .aCardBelowTheBlocks: "card"
         }
-        presentation.setFindQuery("signature", near: id)
         let start = named == .aCardBelowTheBlocks ? last : match
+        presentation.setFindQuery("signature", near: id)
+        try await settled("the search starts from the named place") {
+            presentation.find?.selected?.id.block == start.id.block
+        }
         #expect(presentation.find?.selected?.id.block == start.id.block)
     }
 

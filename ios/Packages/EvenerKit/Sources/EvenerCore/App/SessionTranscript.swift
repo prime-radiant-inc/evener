@@ -47,7 +47,7 @@ public final class SessionTranscript {
         savedCheckpoint?.olderCursor != nil || savedCheckpoint?.omittedOlder == true
     }
     private(set) var savedCheckpoint: ConversationCheckpoint?
-    struct DisplayIdentity: Equatable {
+    struct DisplayIdentity: Equatable, Sendable {
         let thread: String
         let instance: String?
         let session: String?

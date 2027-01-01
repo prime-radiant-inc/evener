@@ -111,7 +111,8 @@ struct FindBar: View {
                     }
                 }
                 .overlay {
-                    if presentation.find?.results.isEmpty == true && !presentation.canSearchEarlier && !presentation.earlierSearchIncomplete {
+                    if presentation.find?.results.isEmpty == true && !presentation.findPending
+                        && !presentation.canSearchEarlier && !presentation.earlierSearchIncomplete {
                         ContentUnavailableView.search(text: presentation.find?.query ?? "")
                     }
                 }
@@ -178,6 +179,9 @@ struct FindBar: View {
 
     private func count(_ find: TranscriptFind) -> Text {
         if presentation.searchingEarlier { return Text("Searching earlier…") }
+        if presentation.findPending {
+            return Text("Searching…", comment: "In Find's bar: the words are being searched for.")
+        }
         guard let current = find.current else {
             if presentation.earlierSearchIncomplete { return Text("Search incomplete") }
             if presentation.canSearchEarlier { return Text("Search earlier ↑") }

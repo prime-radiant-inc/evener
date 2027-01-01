@@ -240,6 +240,7 @@ struct BoardSearchTests {
         harness.app.openSearchResult(ref: ref, hit: hit, query: query)
         let presentation = try #require(hub.conversation?.presentation)
         try await settled("Find explains the unavailable indexed hit") { presentation.boardHitUnavailable }
+        try await settled("the fallback matches land") { presentation.find?.results.isEmpty == false }
         #expect(presentation.find?.query == query)
         #expect(presentation.find?.results.isEmpty == false)
         #expect(presentation.find?.selected == nil)

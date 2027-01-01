@@ -1,3 +1,4 @@
+import AppWireTypes
 import Foundation
 import Testing
 @testable import EvenerCore
@@ -13,12 +14,61 @@ import Testing
 struct TranscriptBenchmarks {
     static let turnCount = 100
     static let frames = 15
+    static let denseFindPhrase = "The request needs a response from the server before proceeding. "
 
     @Test func longTranscriptWithAStreamingLastTurn() throws {
         let corpus = try BenchmarkCorpus(turns: Self.turnCount)
         measure("uncached", corpus) { TranscriptRows.timeline(turns: $0) }
         let cache = TranscriptTimelineCache()
         measure("cached", corpus) { cache.timeline(turns: $0) }
+    }
+
+    @Test @MainActor func denseFind() async throws {
+        let text = String(repeating: Self.denseFindPhrase, count: 8)
+        let clock = ContinuousClock()
+        for query in ["z", "the", "e"] {
+            var hits = 0
+            let elapsed = clock.measure {
+                for index in 0..<64 {
+                    hits += TranscriptMatch.occurrences(of: query, in: text, block: "block-\(index)").count
+                }
+            }
+            print("BENCHMARK find occurrences \(query): \(hits) hits, \(elapsed)")
+        }
+
+        let wire = try BoardHarness()
+        let storage = InMemoryPersistence()
+        let hub = HubScope(
+            hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
+            settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
+        try await wire.connect()
+        let handle = hub.open(Kit.ref)
+        defer { handle.release(); hub.shutDown() }
+        let frame = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
+        let params = try frame.params(as: ThreadReadParams.self)
+        let items = (0..<64).map { ordinal in
+            Kit.item("dense", UInt(ordinal)) {
+                $0.type = "userMessage"
+                $0.text = text
+            }
+        }
+        wire.reply(frame, Kit.read([Kit.turn("dense", 31, items)], requestGeneration: params.requestGeneration))
+        try await settled("the dense transcript is arranged") { handle.scope.presentation.isReady }
+        let presentation = handle.scope.presentation
+        presentation.beginFind()
+        for query in ["z", "the", "e"] {
+            let start = clock.now
+            let call = clock.measure { presentation.setFindQuery(query, near: nil) }
+            let immediate = presentation.find?.results.count ?? -1
+            let expected = query == "e" ? 7168 : query == "the" ? 1024 : 0
+            if immediate != expected {
+                try await settled("the \(query) search lands") { presentation.find?.results.count == expected }
+            }
+            let total = start.duration(to: clock.now)
+            print(
+                "BENCHMARK find presentation \(query): immediate \(immediate) of \(expected) hits, "
+                    + "setFindQuery \(call), total \(total)")
+        }
     }
 
     /// Times each frame's rows (`timeline` then `session`) and the check a

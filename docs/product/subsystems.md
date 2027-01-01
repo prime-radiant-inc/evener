@@ -352,7 +352,11 @@ phone’s transcript copies across hubs and preserves drafts, queued input and
 the open conversation. After a clear, the Board’s sessions are not saved again
 until the app next returns to the screen or launches; a conversation the person
 opens is saved as before. Find can continue through every page of
-the conversation and navigate between occurrences in one tool result. Find
+the conversation and navigate between occurrences in one tool result. Its scan,
+match and passage work stays off the main actor while the typed words bind at
+once; same-query refreshes keep current matches, streaming rows stay searchable,
+and replacing words, closing Find, changing sessions or rebuilding the
+transcript discards older scans. Find
 and historical search open more room for the transcript by hiding the idle
 composer. Closing Find restores the draft and keeps the reading place.
 Board search marks the match in its surrounding passage. A historical
