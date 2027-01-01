@@ -88,7 +88,7 @@ func (s *Session) appendDelegateAttentionMessageDurably(attentionID string, mess
 	}
 	// An attention report about a delegate is news: the agent's next status
 	// check on a delegate is not a repeat.
-	s.jobStatusPolls.forgetDelegates()
+	s.jobStatusPolls.ForgetDelegates()
 	if message.Role != llm.RoleUser || len(message.Content) == 0 {
 		return false, errors.New("delegate attention message is invalid")
 	}
