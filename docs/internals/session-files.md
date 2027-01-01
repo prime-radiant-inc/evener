@@ -69,7 +69,7 @@ independently (project memory, managed worktree checkouts).
         ├── acp.json                    ACP session journal (harness-owned sessions)
         ├── artifacts/
         ├── code_workspace/
-        ├── worktrees/<delegate-id>/    delegate isolation lanes
+        ├── worktrees/<delegate-id>/    delegate lanes (controller fallback)
         └── apps/                       HTML authoring (root sessions)
 ```
 
@@ -101,9 +101,10 @@ independently (project memory, managed worktree checkouts).
 | `acp.json` | The ACP session journal of a session an external harness owns: harness identity, vendor session ID, and mutation receipts. It travels with the transcript and metadata; a hosted child can rebuild a lost journal, a root never adopts native history. |
 | `acp-harness-failure.json` | The thread's harness failure diagnostic, saved beside `acp.json` and never inside it: a diagnostic write must never fault a healthy session. |
 | `acp-vendor-group.json` | The harness worker's process-group record, for recovering processes running in the workspace. |
+| `mcp-memory-audit.jsonl` | The MCP memory-mutation audit journal an ACP harness session appends through its MCP tools; it lives and expires with the session. See [ACP tool calls](acp-tools.md). |
 | `artifacts/` | The per-delegation artifacts directory, created when this session is spawned as a delegate: where the delegate writes the files it reports. It lives with the delegation's own state, never under a `/tmp` scratch base. Distinct from the retained tool-output artifact store below. |
 | `code_workspace/` | The Code Mode workspace store: `head.json`, generation records, and the `blobs/` content-addressed store it pins. |
-| `worktrees/<delegate-id>/` | Worktree isolation lanes this session's delegates run in; the controller's root unless a descriptor names its own working directory. See [worktrees](../worktrees.md). |
+| `worktrees/<delegate-id>/` | The controller's fallback isolation lanes: a worktree-isolated delegate runs in the descriptor's working directory — normally a checkout inside a managed worktree, wherever `worktree_dir` points — and only here when the descriptor names none. See [worktrees](../worktrees.md). |
 | `apps/` | The HTML authoring directory of an interactive, project-bound root session, exported as `EVENER_APPS_DIR` and carried across workspace changes and restore. `display_html` publishes from here into the bucket's `html-apps.git`. See [HTML app storage](../product/html-app-storage.md). |
 
 ## Project-level files, `<state dir>/`
