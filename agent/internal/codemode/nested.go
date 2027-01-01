@@ -245,21 +245,19 @@ func (r *Runtime) ExecNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 		}
 		res.IsError = true
 		return NestedToolOutcome{
-			Result: res,
-			BridgeToolResult: BridgeToolResult{
-				OK:           false,
-				ErrorCode:    code,
-				ErrorMessage: msg,
-				Record: schema.CodeToolCallRecord{
-					CallID:      innerCallID,
-					Tool:        canonical,
-					Intent:      intent,
-					Phase:       req.Phase,
-					ArgsPreview: argsPreview,
-					OK:          false,
-					DurationMS:  res.DurationMS,
-					ErrorCode:   code,
-				},
+			Result:       res,
+			OK:           false,
+			ErrorCode:    code,
+			ErrorMessage: msg,
+			Record: schema.CodeToolCallRecord{
+				CallID:      innerCallID,
+				Tool:        canonical,
+				Intent:      intent,
+				Phase:       req.Phase,
+				ArgsPreview: argsPreview,
+				OK:          false,
+				DurationMS:  res.DurationMS,
+				ErrorCode:   code,
 			},
 		}
 	}
@@ -459,28 +457,26 @@ func (r *Runtime) ExecNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 	r.host.NotifyNestedToolWatch(canonical, innerCallID, call.Arguments, watchOut, watchErr, res.ToolState)
 
 	return NestedToolOutcome{
-		Result: res,
-		BridgeToolResult: BridgeToolResult{
+		Result:         res,
+		OK:             !res.IsError,
+		ErrorCode:      errCode,
+		ErrorMessage:   nestedErrorMessage(res),
+		ArtifactRef:    artifactRef,
+		SettledJob:     settledJob,
+		LaunchedHandle: launchedHandle,
+		Media:          media,
+		HookStopped:    hookStopped,
+		HookStopReason: hookStopReason,
+		Record: schema.CodeToolCallRecord{
+			CallID:         innerCallID,
+			Tool:           canonical,
+			Intent:         intent,
+			Phase:          req.Phase,
+			ArgsPreview:    argsPreview,
 			OK:             !res.IsError,
+			DurationMS:     res.DurationMS,
 			ErrorCode:      errCode,
-			ErrorMessage:   nestedErrorMessage(res),
-			ArtifactRef:    artifactRef,
-			SettledJob:     settledJob,
 			LaunchedHandle: launchedHandle,
-			Media:          media,
-			HookStopped:    hookStopped,
-			HookStopReason: hookStopReason,
-			Record: schema.CodeToolCallRecord{
-				CallID:         innerCallID,
-				Tool:           canonical,
-				Intent:         intent,
-				Phase:          req.Phase,
-				ArgsPreview:    argsPreview,
-				OK:             !res.IsError,
-				DurationMS:     res.DurationMS,
-				ErrorCode:      errCode,
-				LaunchedHandle: launchedHandle,
-			},
 		},
 	}
 }

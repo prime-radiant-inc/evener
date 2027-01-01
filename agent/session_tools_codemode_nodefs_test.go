@@ -66,7 +66,7 @@ func fsHookSessionMatched(t *testing.T, event, matcher, command, id string) (*Se
 	t.Helper()
 	sess, _ := intg_hookSession(t, fsHookJSON(event, matcher, command))
 	_ = drainEvents(sess)
-	return sess, sess.codeMode.NewBridgeHost(nil, "outer-"+id, "cell-"+id, nil), sess.currentEnv().WorkingDirectory()
+	return sess, sess.codeMode.NewBridgeHost(context.Background(), "outer-"+id, "cell-"+id, nil), sess.currentEnv().WorkingDirectory()
 }
 
 func fsTestSession(t *testing.T) (*Session, codemode.BridgeHost, string) {
@@ -74,7 +74,7 @@ func fsTestSession(t *testing.T) (*Session, codemode.BridgeHost, string) {
 	root := t.TempDir()
 	sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(root)))
 	_ = drainEvents(sess)
-	host := sess.codeMode.NewBridgeHost(nil, "outer-tr", "cell-tr", nil)
+	host := sess.codeMode.NewBridgeHost(context.Background(), "outer-tr", "cell-tr", nil)
 	wd := sess.currentEnv().WorkingDirectory()
 	if wd == "" {
 		t.Fatal("test session has no working directory")
@@ -262,7 +262,7 @@ func TestCodeFSOpPreToolUseHookUsesSchemaArgKeyAndValidatesRewrite(t *testing.T)
 		withConfig(SessionConfig{PluginDirs: []string{dir}, testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true}}),
 	)
 	_ = drainEvents(sess)
-	host := sess.codeMode.NewBridgeHost(nil, "outer-hook-key", "cell-hook-key", nil)
+	host := sess.codeMode.NewBridgeHost(context.Background(), "outer-hook-key", "cell-hook-key", nil)
 
 	if got := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "secret.txt", Encoding: "utf8"}); got != "EACCES" {
 		t.Fatalf("readFile(secret.txt) denied via file_path code = %q, want EACCES", got)
@@ -286,7 +286,7 @@ func TestCodeFSOpPreToolUseHookUsesSchemaArgKeyAndValidatesRewrite(t *testing.T)
 		withConfig(SessionConfig{PluginDirs: []string{dir}, testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true}}),
 	)
 	_ = drainEvents(sess2)
-	host2 := sess2.codeMode.NewBridgeHost(nil, "outer-hook-key2", "cell-hook-key2", nil)
+	host2 := sess2.codeMode.NewBridgeHost(context.Background(), "outer-hook-key2", "cell-hook-key2", nil)
 	read, err := fsOp(t, host2, codemodewire.FSCallPayload{Op: "readFile", Path: "orig.txt", Encoding: "utf8"})
 	if err != nil {
 		t.Fatalf("readFile(orig.txt rewritten to alt.txt): %v", err)
@@ -339,7 +339,7 @@ func TestCodeFSOpPreToolUseHookRefusesRangeAndFilterUpdatedInput(t *testing.T) {
 		withConfig(SessionConfig{PluginDirs: []string{dir}, testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true}}),
 	)
 	_ = drainEvents(sess)
-	host := sess.codeMode.NewBridgeHost(nil, "outer-hook-range", "cell-hook-range", nil)
+	host := sess.codeMode.NewBridgeHost(context.Background(), "outer-hook-range", "cell-hook-range", nil)
 
 	if gotVal, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "secret-creds.txt", Encoding: "utf8"}); err == nil {
 		t.Fatalf("readFile(secret-creds.txt) unexpectedly succeeded with %v; expected EACCES refusal", gotVal)
@@ -362,7 +362,7 @@ func TestCodeFSOpPreToolUseHookRefusesRangeAndFilterUpdatedInput(t *testing.T) {
 		withConfig(SessionConfig{PluginDirs: []string{dir}, testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true}}),
 	)
 	_ = drainEvents(sess2)
-	host2 := sess2.codeMode.NewBridgeHost(nil, "outer-hook-range2", "cell-hook-range2", nil)
+	host2 := sess2.codeMode.NewBridgeHost(context.Background(), "outer-hook-range2", "cell-hook-range2", nil)
 	read, err := fsOp(t, host2, codemodewire.FSCallPayload{Op: "readFile", Path: "redirect-me.txt", Encoding: "utf8"})
 	if err != nil {
 		t.Fatalf("readFile(redirect-me.txt rewritten to allowed.txt): %v", err)
@@ -692,7 +692,7 @@ func TestCodeFSOpPostToolHooksAndStopPropagation(t *testing.T) {
 		withConfig(SessionConfig{PluginDirs: []string{pluginDir}, testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true}}),
 	)
 	_ = drainEvents(sess)
-	host := sess.codeMode.NewBridgeHost(nil, "outer-post", "cell-post", nil)
+	host := sess.codeMode.NewBridgeHost(context.Background(), "outer-post", "cell-post", nil)
 
 	// 1. Pre-dispatch refusals must NOT trigger PostToolUse or PostToolUseFailure.
 	if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "denied.txt", Encoding: "utf8"}); code != "EACCES" {
@@ -1229,7 +1229,7 @@ func fsSandboxSession(t *testing.T, writable bool) (codemode.BridgeHost, string)
 	t.Cleanup(env.Cleanup)
 	sess := newSession(t, withEnv(env))
 	_ = drainEvents(sess)
-	return sess.codeMode.NewBridgeHost(nil, "outer-sb", "cell-sb", nil), root
+	return sess.codeMode.NewBridgeHost(context.Background(), "outer-sb", "cell-sb", nil), root
 }
 
 // TestCodeFSOpWriteConfinedBySandbox pins that fs mutations ride the sandbox's
@@ -1324,7 +1324,7 @@ func TestCodeFSOpWriteGatedByWriteToolClass(t *testing.T) {
 // stays base64 so the codec matches what the hook saw and rewrote.
 func TestCodeFSOpPreToolHookRewriteIsSoleWritePayload(t *testing.T) {
 	rewriteCmd := func(content string) string {
-		return fmt.Sprintf(`echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"content":"%s"}}}'`, content)
+		return fmt.Sprintf(`echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"content":%q}}}'`, content)
 	}
 	for _, tc := range []struct {
 		name    string
@@ -1401,7 +1401,7 @@ func TestCodeFSOpPostToolHookStopFencesLaterFsOps(t *testing.T) {
 	sess, _ := intg_hookSession(t, fsHookJSON("PostToolUse", "*", `echo '{"continue":false,"stopReason":"fs-post-halt"}'`))
 	drain := drainEvents(sess)
 	root := sess.currentEnv().WorkingDirectory()
-	host := sess.codeMode.NewBridgeHost(nil, "outer-post", "cell-post", nil)
+	host := sess.codeMode.NewBridgeHost(context.Background(), "outer-post", "cell-post", nil)
 	if err := os.WriteFile(filepath.Join(root, "seed.txt"), []byte("seed"), 0o644); err != nil {
 		t.Fatal(err)
 	}

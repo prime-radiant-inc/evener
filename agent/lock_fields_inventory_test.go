@@ -32,7 +32,7 @@ const (
 const (
 	// classifiedLockCountPin is the exact number of lock fields whose rule
 	// class is recorded.
-	classifiedLockCountPin = 35
+	classifiedLockCountPin = 36
 	// unclassifiedLockCountPin is the exact number of lock fields still waiting
 	// for a rule class. The count may go down in a change that lowers this pin;
 	// it never goes up.
@@ -95,6 +95,8 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{agentPackagePath, "Session", "turnNameRetryMu"}:        lockExclusion, // never held across notify, which takes s.mu
 	{agentPackagePath, "Session", "releaseRetryMu"}:         lockExclusion, // never held across notify, which takes s.mu
 
+	{agentPackagePath + "/internal/codemode", "Runtime", "escMu"}:           lockExclusion, // leaf exclusion: at most one pending escalation card per cell
+	{agentPackagePath + "/internal/codemode", "Runtime", "mu"}:              lockExclusion, // leaf lock: never calls back into host
 	{agentPackagePath + "/internal/supervision/children", "Drain", "Mutex"}: lockExclusion, // leaf: nothing is taken under it
 
 	// Mode rules.
@@ -139,17 +141,15 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	// primeradiant.com/evener/agent/internal/artifactstore
 	{"primeradiant.com/evener/agent/internal/artifactstore", "Store", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/codemode
-	{"primeradiant.com/evener/agent/internal/codemode", "NestedCallScheduler", "mu"}:        lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "NestedCallScheduler", "mu"}:         lockUnclassified,
 	{"primeradiant.com/evener/agent/internal/codemode", "NestedToolRequest", "EscalationMu"}: lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "Runtime", "escMu"}:                 lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "Runtime", "mu"}:                    lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "WorkerLease", "mu"}:                lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "WorkerPool", "mu"}:            lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "WorkspaceStore", "mu"}:        lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "pauseableTimer", "mu"}:        lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "cellRun", "hookStopReasonMu"}: lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "cellRun", "stateMu"}:          lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "workerEntry", "writeMu"}:      lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "WorkerLease", "mu"}:                 lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "WorkerPool", "mu"}:                  lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "WorkspaceStore", "mu"}:              lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "pauseableTimer", "mu"}:              lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "cellRun", "hookStopReasonMu"}:       lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "cellRun", "stateMu"}:                lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "workerEntry", "writeMu"}:            lockUnclassified,
 	// primeradiant.com/evener/agent/internal/contextmgr
 	{"primeradiant.com/evener/agent/internal/contextmgr", "Manager", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/delegatestore

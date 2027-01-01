@@ -217,18 +217,18 @@ type Session struct {
 	// a cross-package test that needs to tell two sessions' tally seams apart
 	// (SubagentTallyForTest) has no real value to seed short of running a
 	// whole delegate tree; this gives it one.
-	subagentTallyForTest *appwire.SubagentTally
-	artifactStore        artifactStore
-	ownsArtifactStore    bool
-	codeMode             *codemode.Runtime
-	hasMutated           atomic.Bool
-	client                    *llm.Client
-	auxLLM                    *singlecall.Caller
-	profile                   *provider.Profile
-	resolveProfile            func(ref string) (*provider.Profile, error) // cross-provider resolver; may be nil
-	savedModelFallbacks       bool                                        // true when cfg.ModelFallbacks came from persisted SessionMeta (not explicit CLI override)
-	delegateModelDescription  string
-	modelSnapshot             *modelavailability.Snapshot
+	subagentTallyForTest     *appwire.SubagentTally
+	artifactStore            artifactStore
+	ownsArtifactStore        bool
+	codeMode                 *codemode.Runtime
+	hasMutated               atomic.Bool
+	client                   *llm.Client
+	auxLLM                   *singlecall.Caller
+	profile                  *provider.Profile
+	resolveProfile           func(ref string) (*provider.Profile, error) // cross-provider resolver; may be nil
+	savedModelFallbacks      bool                                        // true when cfg.ModelFallbacks came from persisted SessionMeta (not explicit CLI override)
+	delegateModelDescription string
+	modelSnapshot            *modelavailability.Snapshot
 	// lastDroppedModelFallbacks records the cfg.ModelFallbacks entries dropped
 	// by the most recent SetModel's post-switch revalidation (entries that no
 	// longer validate against the new profile). Nil until a switch drops any.
