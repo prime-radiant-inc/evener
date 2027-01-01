@@ -14,7 +14,10 @@ daemon runs with `EVENER_STATE_DIR` set to its project's bucket,
 `$XDG_STATE_HOME/evener` or `~/.local/state/evener` and `<project-id>` is
 the workspace identity the [`identifier`](../../identifier) package derives
 from the workspace's canonical path. A one-shot `evener` run uses the same
-bucket, or the directory given by `--state-dir`/`EVENER_STATE_DIR`. A
+bucket, or the directory given by `--state-dir`/`EVENER_STATE_DIR`; a launch
+configuration can override a hub-spawned daemon's state directory the same
+way, since the hub honors `EVENER_STATE_DIR` in the launch environment
+([`resolveStateDirForProject`](../../cmd/evener-hub/spawn.go)). A
 session with no state directory keeps its work dir under a private
 per-process temporary root, so no path resolves against the process working
 directory ([`SessionStateRoot`](../../agent/schema/session_layout.go)).
@@ -30,6 +33,10 @@ the packages under `agent/internal`. Search for an existing helper there
 before introducing a new file name.
 
 ## Layout
+
+The tree shows the default bucket. A state-directory override moves the
+whole layout except the entries whose rows below say they resolve
+independently (project memory, managed worktree checkouts).
 
 ```text
 <state dir>/
@@ -92,6 +99,8 @@ before introducing a new file name.
 | `jobs/<job-id>.log` | Retained job output, capped. The sibling `<job-id>.log.meta.json` is the validated metadata readers use; a `.pending` beside it is a batched metadata write in flight. |
 | `delegates.jsonl` | The delegate journal, the lifecycle authority every reader of this session's delegate subtree folds. See [delegates](subagent-runtime-contracts.md). |
 | `acp.json` | The ACP session journal of a session an external harness owns: harness identity, vendor session ID, and mutation receipts. It travels with the transcript and metadata; a hosted child can rebuild a lost journal, a root never adopts native history. |
+| `acp-harness-failure.json` | The thread's harness failure diagnostic, saved beside `acp.json` and never inside it: a diagnostic write must never fault a healthy session. |
+| `acp-vendor-group.json` | The harness worker's process-group record, for recovering processes running in the workspace. |
 | `artifacts/` | The per-delegation artifacts directory, created when this session is spawned as a delegate: where the delegate writes the files it reports. It lives with the delegation's own state, never under a `/tmp` scratch base. Distinct from the retained tool-output artifact store below. |
 | `code_workspace/` | The Code Mode workspace store: `head.json`, generation records, and the `blobs/` content-addressed store it pins. |
 | `worktrees/<delegate-id>/` | Worktree isolation lanes this session's delegates run in; the controller's root unless a descriptor names its own working directory. See [worktrees](../worktrees.md). |
@@ -104,6 +113,7 @@ before introducing a new file name.
 | `installation_id` | Per-project installation identity, created once under a sibling `.lock`, sent as Codex client metadata. |
 | `continuation/local_scope_secret` | The OpenAI Responses continuation local-scope secret (mode `0600`). Loaded when present, created only when missing: a move that preserves the file keeps the scope, and a missing or replaced secret invalidates continuation anchors. |
 | `html-apps.git/` | Bare repository of published HTML displays, one create-only ref per display under `refs/evener/displays/<session>/<display>`, each a tree of `display.json` and `source.html`. See [HTML app storage](../product/html-app-storage.md). |
+| `inline-prompts-*/` | A hub launch with an inline system prompt: `system-prompt.md` and `system-prompt-append.md` (mode `0600`), written at spawn. They stay after the launch RPC because the daemon reuses the resolved session config. |
 | `memory/` | The project memory wiki (memory scope `project`), bound to the host's state root: `<state root>/projects/<project-id>/memory/`, which is this directory for a standard bucket and stays at the default root when `--state-dir` points elsewhere. Personal memory is host-wide, at `<state root>/memory/`. See [memory](../product/memory.md). |
 | `mutations/<session>.json` | The durable client-mutation journal: queued input, steering, receipts and their outcomes. |
 | `queues/<session>.json` | The steering-queue snapshot, removed when the queue is empty so "nothing pending" is absence, not noise. |
@@ -148,16 +158,19 @@ at all: commands run with the user's access and nothing is masked. See
 
 ## Lifetimes
 
-[`SessionArtifactSuffixes`](../../agent/schema/session_layout.go) is the
-flat-file set the session's own close and branch cleanup remove: meta, meta
-lock, transcript, attention checkpoint, API log, action log, and livelock.
-The hub's deletion sweep removes more — every `<id>.`-prefixed flat file
-under `sessions/` (the boot counter included), then the work directory, the
-transcript-index sidecars, the per-session `mutations/`, `queues/` and
-`tasks/` stores, and the run-directory entries. The tombstone outlives the
-removal, and the hidden `.<id>.history-lock` survives the sweep. The hub
-owns deletion, archiving and compression of these files; see
-[hub files](hub-files.md) and
+[`SessionArtifactSuffixes`](../../agent/schema/session_layout.go) names the
+flat files a session owns: meta, meta lock, transcript, attention
+checkpoint, API log, action log, and livelock. A normal close preserves all
+of them for resume — only the work directory of a session with no state
+directory is removed at close, since nothing there can be resumed. The
+suffix set's removal caller is branch rollback, which discards an
+unpublished fork child. The hub's deletion sweep removes more — every
+`<id>.`-prefixed flat file under `sessions/` (the boot counter included),
+then the work directory, the transcript-index sidecars, the per-session
+`mutations/`, `queues/` and `tasks/` stores, and the run-directory entries.
+The tombstone outlives the removal, and the hidden `.<id>.history-lock`
+survives the sweep. The hub owns deletion, archiving and compression of
+these files; see [hub files](hub-files.md) and
 [transcript archives](transcript-archive.md). Scratch and the session temp
 directory follow the rules in
 [environment variables](../developing-evener/environment.md); worktree lanes

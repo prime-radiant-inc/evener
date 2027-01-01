@@ -25,16 +25,18 @@ machine-generated layer. Startup creates a missing default root with mode
 Three further knobs name paths that do not follow `hub_state_root`:
 `run_dir` (default `<state root>/run`), `state_glob` (default
 `<state root>/projects/*`), and `past_index_db` (default
-`<state root>/index.db`).
+`<state root>/index.db`). With `run_dir` or `past_index_db` pointed
+elsewhere, the run directory and the past index (with its search mirror)
+live at those selected paths, not under the hub state root.
 
 ## Config root
 
 | Path | What it is |
 | --- | --- |
-| `hub.toml` | The hub's configuration ([`Config`](../../cmd/evener-hub/config.go)): listener, public URL, state knobs, daemon and scheduling policy, `[[hosts]]` entries. The host-management surface rewrites it in place (adding and editing hosts, pruning tombstones past `host_tombstone_retention`); a rewrite is validated by the same decoder that reads it. |
+| `hub.toml` | The hub's configuration ([`Config`](../../cmd/evener-hub/config.go)): listener, public URL, state knobs, daemon and scheduling policy, `[[hosts]]` entries; read from the config root, or the path the `--config` flag names. The host-management surface rewrites it in place (adding and editing hosts, pruning tombstones past `host_tombstone_retention`); a rewrite is validated by the same decoder that reads it. |
 | `hub.toml.pre-records` | The one-time copy of `hub.toml` kept when machine records moved out of its reserved sections into the host-operations store, so a bad import or a downgrade is recoverable by hand. |
 | `hub.toml.stash.<16 hex>` | Per-commit stashes the host-management path leaves. Only one whose name encodes the commit it came from is this hub's to read back. |
-| `providers.toml` | Provider configuration, shared with sessions and the CLI. When one stops loading, the hub leaves it in place and gives each spawned child a private copy of the last good content, under the same file name in a `retained-providers-*` directory beside it. |
+| `providers.toml` | Provider configuration, shared with sessions and the CLI — or the path `EVENER_PROVIDERS_CONFIG` names (present but empty means no user layer at all). When one stops loading, the hub leaves it in place and gives each spawned child a private copy of the last good content, under the same file name in a `retained-providers-*` directory beside it. |
 | `credentials.toml` | Provider secrets, the sibling of `providers.toml` (or the path `EVENER_CREDENTIALS_CONFIG` names). |
 | `launch.toml` | User-wide launch layer, forwarded to spawned sessions. The legacy per-project `<config root>/projects/<id>/launch.toml` applies only while no trusted `launch.local.toml` exists. |
 | `projects/<id>/meta.toml` | Per-project trust record under the launch config root: the hashes that approve a project's launch layers and MCP configuration, written when a project is marked trusted. |
@@ -42,7 +44,7 @@ Three further knobs name paths that do not follow `hub_state_root`:
 | `AGENTS.md` | User agent instructions, provisioned to hosts and read by sessions. |
 | `skills/` | The user's own skills (`EVENER_NO_USER_SKILLS=1` omits them). |
 | `commands/` | Evener-wide slash commands. |
-| `plugins/` | The plugin store: installed plugins under `cache/` and `bundled/`, marketplace clones under `marketplaces/`, and private areas (`publishing/`, `clone-locks/`, `managed-git-archive/`) the manager maintains. See [plugins](plugins.md). |
+| `plugins/` | The plugin store: installed plugins under `cache/` and `bundled/`, marketplace clones under `marketplaces/`, private areas (`publishing/`, `clone-locks/`, `managed-git-archive/`) the manager maintains, and the registries `installed_plugins.json` and `known_marketplaces.json`. See [plugins](plugins.md). |
 
 ## Hub state root
 
@@ -71,6 +73,7 @@ Three further knobs name paths that do not follow `hub_state_root`:
 | `transcript-display/state.json` | Saved transcript display preferences and their revision. |
 | `hostops/operations.json` | The host-operations journal, with companions: `operations.json.custody-*.json`, `operations.json.quarantined-*` payloads, `operations.json.quarantine-epoch.json`, and a `operations.json.quarantine-intent.json` that must settle before a relocation copies anything. See [operations](evener-hub-operations.md). |
 | `speech.json` | The persisted speech selection (provider and model for voice input). |
+| `voice/journal.db` | The voice journal: voice-session bindings and speech delivery records, in a SQLite database the hub creates under `voice/`. |
 | `schedules/*.toml` | One scheduled job per file (the filename minus `.toml` is the job ID), with a `state.json` beside them for run state. See the [schedules reference](../../internal/bundled/skills/operating-evener/references/schedules.md). |
 
 ### Derived
@@ -97,6 +100,7 @@ child never see.
 | `mcp-oauth/` | The MCP OAuth credential store ([`mcpauth.DefaultStoreRoot`](../../agent/mcpauth/store.go)). The hub resolves the root, pins it outside the launch environment overlay, and passes it to sessions as `EVENER_MCP_OAUTH_STORE_ROOT`. |
 | `catalog/` | The model catalog cache (`models.dev.json`, `models.dev.meta.json`), written by whichever process loads the provider registry, this hub included. |
 | `acp-harnesses.toml`, `acp-harnesses-managed.toml` | The ACP harness registry and the manager's list of enabled harnesses, read and rewritten through the hub's harness admin surface. |
+| `harnesses/`, `harness-options/`, `harness-diagnostics/` | Managed harness installations (`harnesses/<id>/`), the cached advertised options of harnesses (`harness-options/`), and their diagnostics (`harness-diagnostics/<id>.json`). |
 | `endpoint-fingerprint.key` | The key behind the endpoint fingerprints the hub shows clients, kept with the auth records and published through a hard link so a second hub cannot silently replace the first's key. A sibling `.lock` guards its creation. |
 | `memory/` | Personal memory. The hub does not write it; sessions do, through their memory tools ([session files](session-files.md)). |
 | `projects/*` | The session buckets matched by `state_glob`: the hub indexes them, spawns their daemons, and performs archive, deletion, compression and scratch cleanup in them; the sessions own the files ([session files](session-files.md)). |
@@ -120,7 +124,7 @@ entry; the hub watches the directory
 
 | Path | What it is |
 | --- | --- |
-| `<pid>.json` | One live daemon's rendezvous entry: PID, address, protocol, endpoint, session and workspace identity, and the bearer token the daemon took from the hub or minted at startup — the daemon's own credential. Written atomically at startup, removed under a per-PID ownership lock at exit; stale cleanup leaves a replacement's entry alone. |
+| `<pid>.json` | One live daemon's rendezvous entry: PID, address, protocol, endpoint, session and workspace identity, and the bearer token the daemon minted at startup — its own credential; the hub strips `EVENER_HUB_TOKEN` from launch environments, so a hub-spawned daemon never inherits one (a directly launched daemon accepts a token from `EVENER_HUB_TOKEN`). Written atomically at startup, removed under a per-PID ownership lock at exit; stale cleanup leaves a replacement's entry alone. |
 | `<pid>.lock` | The persistent per-PID flock inode guarding `<pid>.json`. Never garbage-collected: deleting a lock inode lets a concurrent opener take a second, non-mutual lock. The bound is the host's PID space. |
 | `<pid>.sock` | The daemon's AppWire Unix socket, in `run/` when the directory can hold one; a path too long for a socket address or a filesystem without Unix sockets puts it in a private fallback directory instead (the rendezvous entry carries the address). The hub spawns every daemon with `--addr unix`, so session traffic stays on Unix sockets, off TCP. |
 | `logs/daemon-<session-id>.log` | Where the hub redirects a spawned daemon's stdout and stderr. Sensitive; not reconstructed authority. |
