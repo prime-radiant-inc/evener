@@ -17,18 +17,17 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func prepareToolCallForTest(t *testing.T, def llm.ToolDefinition, call llm.ToolCallData) toolexec.PrepareResult {
+func registerRepairTool(t *testing.T, def llm.ToolDefinition) *tool.RegisteredTool {
 	t.Helper()
 	reg := tool.NewRegistry()
 	if err := reg.Register(regTool(def)); err != nil {
 		t.Fatal(err)
 	}
-	return prepareNamedCall(call, reg.Get(def.Name))
+	return reg.Get(def.Name)
 }
 
-func prepareToolArgs(t *testing.T, def llm.ToolDefinition, callID, args string) toolexec.PrepareResult {
-	t.Helper()
-	return prepareToolCallForTest(t, def, llm.ToolCallData{ID: callID, Name: def.Name, Arguments: json.RawMessage(args)})
+func prepareToolArgs(registered *tool.RegisteredTool, callID, args string) toolexec.PrepareResult {
+	return prepareNamedCall(llm.ToolCallData{ID: callID, Name: registered.Definition.Name, Arguments: json.RawMessage(args)}, registered)
 }
 
 // Models sometimes send the intuitive argument name in place of the
@@ -67,7 +66,7 @@ func TestPrepareToolCall_RenamesIntuitiveArgNames(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res := prepareToolArgs(t, tc.def, "alias-"+tc.name, tc.args)
+			res := prepareToolArgs(registerRepairTool(t, tc.def), "alias-"+tc.name, tc.args)
 			if res.PrevalErr != "" {
 				t.Fatalf("alias call still refused: %s", res.PrevalErr)
 			}
@@ -98,7 +97,7 @@ func TestPrepareToolCall_RenamesIntuitiveArgNames(t *testing.T) {
 func TestPrepareToolCall_JobWatchCanonicalSourceWins(t *testing.T) {
 	t.Parallel()
 	def := tool.DefJobWatchNamed([]string{"job.notification"}, "communicate")
-	res := prepareToolArgs(t, def, "alias-jw-canonical", `{"operation":"create","source":"job_1","job_id":"job_2"}`)
+	res := prepareToolArgs(registerRepairTool(t, def), "alias-jw-canonical", `{"operation":"create","source":"job_1","job_id":"job_2"}`)
 	if res.PrevalErr != "" {
 		t.Fatalf("call refused: %s", res.PrevalErr)
 	}
@@ -149,7 +148,7 @@ func TestPrepareToolCall_JobWatchRefusedKeysSurviveHealing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			def := tool.DefJobWatchNamed([]string{"job.notification"}, "communicate")
-			res := prepareToolArgs(t, def, "refused-"+tc.name, tc.args)
+			res := prepareToolArgs(registerRepairTool(t, def), "refused-"+tc.name, tc.args)
 			if res.PrevalErr == "" {
 				t.Fatalf("call healed into a watch instead of being refused: %+v", res.Changes)
 			}
@@ -175,7 +174,7 @@ func TestPrepareToolCall_JobWatchNeutralReceiverValuesPass(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			def := hubtool.WatchDefinition(tool.DefJobWatchNamed([]string{"job.notification"}, "communicate"))
-			res := prepareToolArgs(t, def, "neutral-"+tc.name, tc.args)
+			res := prepareToolArgs(registerRepairTool(t, def), "neutral-"+tc.name, tc.args)
 			if res.PrevalErr != "" {
 				t.Fatalf("neutral receiver value refused: %s", res.PrevalErr)
 			}
@@ -190,7 +189,8 @@ func TestPrepareToolCall_JobWatchNeutralReceiverValuesPass(t *testing.T) {
 func TestPrepareToolCall_JobToolsJobIdIsCanonical(t *testing.T) {
 	t.Parallel()
 	for _, def := range []llm.ToolDefinition{tool.DefJobStatus(), tool.DefJobStop()} {
-		res := prepareToolArgs(t, def, "jid-"+def.Name, `{"job_id":"job_1"}`)
+		registered := registerRepairTool(t, def)
+		res := prepareToolArgs(registered, "jid-"+def.Name, `{"job_id":"job_1"}`)
 		if res.PrevalErr != "" {
 			t.Fatalf("%s: canonical job_id refused: %s", def.Name, res.PrevalErr)
 		}
@@ -199,7 +199,7 @@ func TestPrepareToolCall_JobToolsJobIdIsCanonical(t *testing.T) {
 				t.Fatalf("%s: canonical job_id renamed: %+v", def.Name, res.Changes)
 			}
 		}
-		res2 := prepareToolArgs(t, def, "old-"+def.Name, `{"target":"job_1"}`)
+		res2 := prepareToolArgs(registered, "old-"+def.Name, `{"target":"job_1"}`)
 		if res2.PrevalErr == "" {
 			t.Fatalf("%s: old target spelling must be a clean break, not healed: %+v", def.Name, res2.Changes)
 		}
@@ -221,7 +221,7 @@ func TestPrepareToolCall_JobToolsRefuseRetiredTarget(t *testing.T) {
 		{name: "job_stop target alone", def: tool.DefJobStop(), args: `{"target":"job_a"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res := prepareToolArgs(t, tc.def, "retired-"+tc.name, tc.args)
+			res := prepareToolArgs(registerRepairTool(t, tc.def), "retired-"+tc.name, tc.args)
 			if res.PrevalErr == "" {
 				t.Fatalf("retired target ran instead of refusing: %+v", res.Changes)
 			}
@@ -270,7 +270,8 @@ func TestPrepareToolCall_ContentFamilyCanonical(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res := prepareToolArgs(t, tc.def, "cf-"+tc.name, tc.valid)
+			registered := registerRepairTool(t, tc.def)
+			res := prepareToolArgs(registered, "cf-"+tc.name, tc.valid)
 			if res.PrevalErr != "" {
 				t.Fatalf("%s: canonical content refused: %s", tc.name, res.PrevalErr)
 			}
@@ -279,7 +280,7 @@ func TestPrepareToolCall_ContentFamilyCanonical(t *testing.T) {
 					t.Fatalf("%s: canonical content renamed: %+v", tc.name, res.Changes)
 				}
 			}
-			res2 := prepareToolArgs(t, tc.def, "old-"+tc.name, tc.old)
+			res2 := prepareToolArgs(registered, "old-"+tc.name, tc.old)
 			if res2.PrevalErr == "" {
 				t.Fatalf("%s: old spelling must be a clean break, not healed: %+v", tc.name, res2.Changes)
 			}
@@ -315,7 +316,7 @@ func TestPrepareToolCall_ArrayValuedPluralArgsAreNotRenamed(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res := prepareToolArgs(t, tc.def, "noalias-"+tc.name, tc.args)
+			res := prepareToolArgs(registerRepairTool(t, tc.def), "noalias-"+tc.name, tc.args)
 			if res.PrevalErr == "" {
 				t.Fatalf("array-valued call unexpectedly healed: %+v", res.Changes)
 			}
@@ -338,7 +339,7 @@ func TestPrepareToolCall_ArrayValuedPluralArgsAreNotRenamed(t *testing.T) {
 // happy path where repair never runs.
 func TestPrepareToolCall_KeepsRealQueryParamOnToolSearch(t *testing.T) {
 	t.Parallel()
-	res := prepareToolArgs(t, tool.DefToolSearch(), "ts", `{"intent":"Finding job tools","query":"job","path":"x"}`)
+	res := prepareToolArgs(registerRepairTool(t, tool.DefToolSearch()), "ts", `{"intent":"Finding job tools","query":"job","path":"x"}`)
 	if res.PrevalErr != "" {
 		t.Fatalf("tool_search call refused: %s", res.PrevalErr)
 	}
@@ -384,7 +385,7 @@ func TestPrepareToolCall_DelegateLegacySandboxNetRefused(t *testing.T) {
 		Arguments: json.RawMessage(`{"prompt":"ping","agent_type":"subagent","isolation":"worktree",` +
 			`"sandbox":"off","sandbox_net":true,"reasoning_effort":"low","delegation_allowance":0}`),
 	}
-	res := prepareToolCallForTest(t, delegateSandboxDefinition(), call)
+	res := prepareNamedCall(call, registerRepairTool(t, delegateSandboxDefinition()))
 	// sandbox_net is not a parameter on this surface: it must be refused with
 	// enum guidance, not silently dropped by repair.
 	if res.PrevalErr == "" {
@@ -485,7 +486,7 @@ func TestExecTool_DelegateOffPlusNonetRejectedByHandler(t *testing.T) {
 
 func prepareTaskListCall(t *testing.T, call llm.ToolCallData) toolexec.PrepareResult {
 	t.Helper()
-	return prepareToolCallForTest(t, tool.DefTaskList(nil), call)
+	return prepareNamedCall(call, registerRepairTool(t, tool.DefTaskList(nil)))
 }
 
 func newTaskListSession(t *testing.T, storeName string) *Session {
