@@ -721,7 +721,9 @@ S12 refuses wait-shaped actions at the tool boundary: a repeat `job_status` on
 an unchanged running target and a sleep-only `shell` command return a
 park-prefixed refusal, and the refusal text, tool descriptions and system prompt all
 say to end the turn so the completion wakes the agent. The session keeps no
-wait primitive. See [job control](../internals/job-control.md).
+wait primitive. [Supervision](../../agent/internal/supervision/job_status_polls.go)
+remembers the last observation per target across turns. A terminal read clears
+that target's entry. See [job control](../internals/job-control.md).
 
 S06 requires local `hub_state_root` storage with best-effort OS classification,
 not an exhaustive filesystem allowlist. Hub startup, session construction, session
