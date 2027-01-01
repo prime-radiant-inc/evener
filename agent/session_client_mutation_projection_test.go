@@ -269,55 +269,6 @@ func TestClientMutationReceiptsSkipsInFlightAndRejected(t *testing.T) {
 	}
 }
 
-func TestQueueResponseFromRecord(t *testing.T) {
-	t.Parallel()
-	t.Run("with result", func(t *testing.T) {
-		resultJSON := `{"receipt":{"client_mutation_id":"cm_1"}}`
-		record := mutationstore.Record{
-			ClientMutationID:    "cm_1",
-			StableQueueEntryIDs: []string{"queue_1"},
-			Result:              json.RawMessage(resultJSON),
-			ProjectionState:     appwire.MutationProjectionPending,
-		}
-		resp, err := queueResponseFromRecord("thread_1", record, appwire.MutationDispositionReplayed)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if resp.Receipt.ClientMutationID != "cm_1" {
-			t.Fatalf("cmID = %q", resp.Receipt.ClientMutationID)
-		}
-		if resp.Receipt.Disposition != appwire.MutationDispositionReplayed {
-			t.Fatalf("disposition = %v", resp.Receipt.Disposition)
-		}
-		if resp.Receipt.ThreadID != "thread_1" {
-			t.Fatalf("threadID = %q", resp.Receipt.ThreadID)
-		}
-		if len(resp.Receipt.QueueEntryIDs) != 1 || resp.Receipt.QueueEntryIDs[0] != "queue_1" {
-			t.Fatalf("queueEntryIDs = %v", resp.Receipt.QueueEntryIDs)
-		}
-		if resp.Receipt.ProjectionState != appwire.MutationProjectionPending {
-			t.Fatalf("projectionState = %v", resp.Receipt.ProjectionState)
-		}
-	})
-	t.Run("empty result", func(t *testing.T) {
-		record := mutationstore.Record{ClientMutationID: "cm_2"}
-		resp, err := queueResponseFromRecord("t", record, appwire.MutationDispositionApplied)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if resp.Receipt.ClientMutationID != "cm_2" {
-			t.Fatalf("cmID = %q", resp.Receipt.ClientMutationID)
-		}
-	})
-	t.Run("invalid result json", func(t *testing.T) {
-		record := mutationstore.Record{Result: json.RawMessage(`invalid`)}
-		_, err := queueResponseFromRecord("t", record, appwire.MutationDispositionApplied)
-		if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
-			t.Fatalf("expected decode error, got %v", err)
-		}
-	})
-}
-
 func TestClientMutationProjectionNilSession(t *testing.T) {
 	t.Parallel()
 	var s *Session

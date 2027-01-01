@@ -102,13 +102,26 @@ func (l *Ledger[C, R]) ReleaseClaim(deliveryID string) (kickRetry, releaseReceip
 	return kickRetry, !l.HasRetry(deliveryID)
 }
 
-// MarkSuperseded records that a coalesced frame replaced the claimed
-// deliveryID while it was being delivered.
-func (l *Ledger[C, R]) MarkSuperseded(deliveryID string) {
-	if l.superseded == nil {
-		l.superseded = make(map[string]struct{})
+// ReplacePending retires the predecessor when a coalesced frame is published.
+// A claim or a settlement retry keeps the receipt. Otherwise the caller can
+// release it after unlocking and must count a transcribed frame now: the
+// receiver already has it and its stale token can no longer settle it.
+func (l *Ledger[C, R]) ReplacePending(deliveryID string) (countDelivery, releaseReceipt bool) {
+	if l.Claimed(deliveryID) {
+		if l.superseded == nil {
+			l.superseded = make(map[string]struct{})
+		}
+		l.superseded[deliveryID] = struct{}{}
+		return false, false
 	}
-	l.superseded[deliveryID] = struct{}{}
+	if l.HandUnsettledToRetry(deliveryID) {
+		return false, false
+	}
+	if l.Transcribed(deliveryID) {
+		l.MarkDelivered(deliveryID)
+		return true, true
+	}
+	return false, true
 }
 
 // SupersededClaim reports whether a coalesced frame replaced the claimed
@@ -184,17 +197,6 @@ func (l *Ledger[C, R]) NoteTranscribedSettleFailure(deliveryID string) int {
 	}
 	l.transcribed[deliveryID]++
 	return l.transcribed[deliveryID]
-}
-
-// MarkReplacedTranscribed records a transcribed caller frame delivered once a
-// newer frame replaced its pending state, and reports whether the frame was
-// transcribed. Its token is stale from then on, so nothing else can record it.
-func (l *Ledger[C, R]) MarkReplacedTranscribed(deliveryID string) bool {
-	if _, transcribed := l.transcribed[deliveryID]; !transcribed {
-		return false
-	}
-	l.MarkDelivered(deliveryID)
-	return true
 }
 
 // RememberReceipt holds the receipt of the stable frame deliveryID.

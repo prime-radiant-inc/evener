@@ -278,7 +278,7 @@ func TestRetirementPreparationFailureEmitsNoTerminalEventOrClose(t *testing.T) {
 	if err := c.Abort(claim, "prepare_failed"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := root.jobManager.listWithError(jobview.Filter{IncludeNested: true}); err != nil {
+	if _, _, err := root.jobManager.listing().ListPage(jobview.Filter{IncludeNested: true}); err != nil {
 		t.Fatalf("preparation failure closed the job store: %v", err)
 	}
 	if _, err := root.delegateController.store.Load(); err != nil {

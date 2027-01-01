@@ -718,7 +718,7 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		// entries and repair insertions) before consulting journal provenance.
 		divergence = recovered.Divergence(divergence)
 	}
-	origins := clientMutationSteeringOrigins(s.clientMutations)
+	origins := conversation.ClientMutationSteeringOrigins(s.clientMutations)
 	if recovered.Turns == nil {
 		// Without a readable transcript there is no confirmed replacement for
 		// the live history. Preserve the existing pending-aware failure rule.
@@ -731,7 +731,7 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		return
 	}
 	state, pending, isAskRound := admission.DeriveRestoredState(recovered.Turns, divergence, origins)
-	awaitingAnswer, awaitingAnswerTurnID := admission.DeriveRestoredAwaitingAnswer(restoredEntries, communicateToolMatcher(s.resultToolName()), s.fork.divergence, origins)
+	awaitingAnswer, awaitingAnswerTurnID := admission.DeriveRestoredAwaitingAnswer(restoredEntries, conversation.CommunicateToolMatcher(s.resultToolName()), s.fork.divergence, origins)
 	if awaitingAnswer {
 		state = SessionAwaiting
 	}

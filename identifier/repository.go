@@ -99,7 +99,7 @@ func normalizeRepositorySCP(raw string) string {
 	if cut := strings.IndexAny(raw, "?#"); cut >= 0 {
 		raw = raw[:cut]
 	}
-	colon := strings.IndexByte(raw, ':')
+	colon := scpPathColon(raw)
 	if colon <= 0 || strings.ContainsAny(raw[:colon], "/\\") {
 		return ""
 	}
@@ -125,11 +125,44 @@ func normalizeRepositorySCP(raw string) string {
 	if hostPart == "." || hostPart == ".." || strings.HasPrefix(hostPart, ".") {
 		return ""
 	}
+	// A bracketed IPv6 literal holds colons of its own, so its brackets are
+	// dropped and never read as part of the host; every other bracketed value
+	// names no host.
 	host := strings.ToLower(hostPart)
-	if host == "" || strings.ContainsAny(host, " \t\r\n/\\@") || isLocalRepositoryHost(host) {
+	if literal, bracketed := strings.CutPrefix(host, "["); bracketed {
+		literal, closed := strings.CutSuffix(literal, "]")
+		if !closed || !strings.Contains(literal, ":") || net.ParseIP(literal) == nil {
+			return ""
+		}
+		host = literal
+	}
+	if host == "" || strings.ContainsAny(host, " \t\r\n/\\@[]") || isLocalRepositoryHost(host) {
 		return ""
 	}
 	return normalizeSSHRepositoryIdentity(user, host, host, raw[colon+1:])
+}
+
+// scpPathColon returns the offset of the colon separating an scp-like
+// remote's host from its path, or -1 when the remote has none. Git brackets an
+// IPv6 literal the way a URL does, as in git@[2001:db8::1]:repo.git, so for
+// that form the separator is the colon after the closing bracket. A bracket
+// that follows a colon is part of the path, as in
+// gitbox.example:[archive]/tool.git.
+func scpPathColon(raw string) int {
+	first := strings.IndexByte(raw, ':')
+	open := strings.IndexByte(raw, '[')
+	if open < 0 || first >= 0 && first < open || strings.ContainsAny(raw[:open], "/\\") {
+		return first
+	}
+	end := strings.IndexByte(raw[open:], ']')
+	if end < 0 {
+		return -1
+	}
+	colon := open + end + 1
+	if colon >= len(raw) || raw[colon] != ':' {
+		return -1
+	}
+	return colon
 }
 
 // RepositoryPathFoldsCase reports whether a git host's repository paths are

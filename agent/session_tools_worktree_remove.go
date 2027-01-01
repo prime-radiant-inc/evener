@@ -230,7 +230,7 @@ func guardRemoveDirty(run worktree.GitRunner, sc worktree.Sidecar, target string
 	// anything yet, so a refusal here leaves s.env unchanged (spec §5 remove
 	// step 6). A folder that was deleted holds nothing to lose.
 	if !forceDirty {
-		if err := laneOutOfReach(sc, target); err != nil {
+		if err := worktree.LaneOutOfReach(sc, target); err != nil {
 			return fmt.Errorf("manage_worktree remove: %w (use force_dirty to remove anyway)", err)
 		}
 		if _, err := os.Lstat(target); os.IsNotExist(err) {
@@ -442,6 +442,7 @@ func (s *Session) retireRetainedSharedChild(ctx context.Context, lanePath, child
 		return fmt.Errorf("manage_worktree remove: retiring retained shared-workspace subagent %s: %w", childID, err)
 	}
 	s.subagents.removeSession(childID, sub.sess)
+	s.delegateController.detachReleasedLaneRuntime(sub.sess.owningDelegateID, sub.sess)
 	// The child is gone; leave the gate set so any stale pointer to it cannot
 	// start a drive during the rest of the removal.
 	gateHeld = false

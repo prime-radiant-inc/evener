@@ -36,7 +36,7 @@ func TestHasWatchIDSeesAWatchWhoseFinalFramesAreStillFlushing(t *testing.T) {
 				createdAt:         agenttest.ClockStart(),
 			}
 			jm.mu.Lock()
-			jm.terminalFlush = map[*watchConfig]bool{cfg: true}
+			jm.watches.MarkDetached(cfg)
 			jm.mu.Unlock()
 
 			got, err := jm.hasWatchID(cfg.watchID)
@@ -108,7 +108,8 @@ func TestW2Watch_clearWatchByIDMatchingTeardownAppendError(t *testing.T) {
 
 	jm.mu.Lock()
 	key, cfg, found := jm.watchConfigByIDLocked(watchID)
-	stillLive := found && jm.watches[key] == cfg
+	live := jm.watches.Get(key)
+	stillLive := found && live == cfg
 	rejecting := stillLive && cfg.rejectingDelivery
 	jm.mu.Unlock()
 	if !stillLive {
@@ -136,7 +137,7 @@ func TestW2Watch_clearWatchByIDMatchingDetachedAppendError(t *testing.T) {
 	}
 
 	jm.mu.Lock()
-	reachable := jm.terminalFlush[detached]
+	reachable := jm.watches.IsDetached(detached)
 	rejecting := detached.rejectingDelivery
 	jm.mu.Unlock()
 	if !reachable {

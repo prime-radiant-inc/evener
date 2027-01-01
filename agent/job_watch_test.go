@@ -72,7 +72,7 @@ func installWatchBelowValidation(t *testing.T, jm *jobManager, a watch.Request) 
 	key := watchKey{VisibleSessionID: jm.sessionID, Target: a.Target, SendTo: sendTo}
 	jm.mu.Lock()
 	stop := cfg.initProgressStop()
-	jm.watches[key] = cfg
+	jm.watches.Put(key, cfg)
 	jm.mu.Unlock()
 	jm.startProgressTimer(key, cfg, stop)
 }
@@ -225,7 +225,7 @@ func installCallerSendWatchWithPending(t *testing.T, jm *jobManager) *watchConfi
 		Target:           watch.Caller,
 		SendTo:           watch.Caller,
 	}
-	cfg := jm.watches[key]
+	cfg := jm.watches.Get(key)
 	if cfg == nil {
 		t.Fatal("installCallerSendWatchWithPending: watch config not found")
 	}
@@ -269,7 +269,7 @@ func installCallerSendWatchWithCurrentFrame(t *testing.T, jm *jobManager, frame 
 
 // terminalShellWithOutput creates a shell job, writes output to it, finalizes it
 // completed, and returns the (now store-only) job_id. After finalize the job has
-// been removed from jm.running, so a watch attached afterward must resolve its
+// been removed from jm.runs, so a watch attached afterward must resolve its
 // terminal status from the store and scan retained output via readOutput.
 func terminalShellWithOutput(t *testing.T, jm *jobManager, output string) string {
 	t.Helper()
@@ -278,7 +278,7 @@ func terminalShellWithOutput(t *testing.T, jm *jobManager, output string) string
 		t.Fatalf("createShell: %v", err)
 	}
 	if output != "" {
-		if _, err := jm.appendJobOutput(rec.JobID, jm.running[rec.JobID].output, []byte(output)); err != nil {
+		if _, err := jm.appendJobOutput(rec.JobID, runningJobByID(t, jm, rec.JobID).Output, []byte(output)); err != nil {
 			t.Fatalf("append output: %v", err)
 		}
 	}
@@ -287,10 +287,10 @@ func terminalShellWithOutput(t *testing.T, jm *jobManager, output string) string
 		t.Fatalf("finalize: %v", err)
 	}
 	jm.mu.Lock()
-	_, stillRunning := jm.running[rec.JobID]
+	stillRunning := jm.runs.Get(rec.JobID) != nil
 	jm.mu.Unlock()
 	if stillRunning {
-		t.Fatalf("job %q still in jm.running after finalize; terminal catch-up tests assume store-only", rec.JobID)
+		t.Fatalf("job %q still in jm.runs after finalize; terminal catch-up tests assume store-only", rec.JobID)
 	}
 	return rec.JobID
 }
@@ -303,10 +303,10 @@ func onlyWatchConfigForTest(t *testing.T, jm *jobManager) *watchConfig {
 	t.Helper()
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	if len(jm.watches) != 1 {
-		t.Fatalf("watch count = %d, want 1", len(jm.watches))
+	if jm.watches.Len() != 1 {
+		t.Fatalf("watch count = %d, want 1", jm.watches.Len())
 	}
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		return cfg
 	}
 	panic("unreachable")

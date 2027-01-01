@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/conversation/branch"
 	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
@@ -91,27 +92,6 @@ func TestTranscriptAuthorshipParentInputs(t *testing.T) {
 			t.Fatalf("inputs = %d", inputs)
 		}
 	})
-}
-
-func TestTranscriptAuthorshipForkCopies(t *testing.T) {
-	t.Parallel()
-	// Legacy records supply no author evidence, even when they look human.
-	input := schema.NewTurn(schema.TurnUserInput, llm.User("legacy-human-shaped-input"))
-	answer := schema.NewTurn(schema.TurnAssistant, llm.Assistant("legacy-answer"))
-	original := []transcript.Entry{{Turn: input}, {Turn: answer}}
-	copied := delegateConversationEntries(completedDelegateContext(original))
-	if len(copied) != 2 {
-		t.Fatalf("copied = %d", len(copied))
-	}
-	for _, e := range copied {
-		assertTranscriptAuthor(t, e.Turn, map[string]any{"kind": "unknown"}, true)
-	}
-	b, _ := json.Marshal(original[0].Turn)
-	var source map[string]any
-	_ = json.Unmarshal(b, &source)
-	if _, ok := source["authorship"]; ok {
-		t.Fatal("copy mutated source")
-	}
 }
 
 func TestTranscriptAuthorshipNestedParent(t *testing.T) {
@@ -456,7 +436,7 @@ func TestTranscriptAuthorshipForkCopiesKnown(t *testing.T) {
 		}
 		if opt {
 			assertNotes(data.Entries, 1)
-			nested := delegateConversationEntries(completedDelegateContext(data.Entries))
+			nested := branch.DelegateConversationEntries(branch.CompletedDelegateContext(data.Entries))
 			assertNotes(nested, 1)
 			for _, e := range nested {
 				if e.Turn.Message.Text() == "original-answer" {

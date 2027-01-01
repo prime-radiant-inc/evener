@@ -258,6 +258,84 @@ describe("resource projection semantics", () => {
       id: projectRowId("a", "old-a"),
     });
   });
+  test("labels same-named projects that also share a path with their host", () => {
+    const sources: Source[] = [
+      { id: "local", label: "this host", kind: "local", online: true },
+      { id: "devbox", label: "devbox", kind: "appwire", online: true },
+    ];
+    const here = project({
+      key: "here",
+      name: "evener",
+      working_dir: "/Users/jesse/src/evener",
+      sources: ["local"],
+    });
+    const there = project({
+      key: "there",
+      name: "evener",
+      working_dir: "/Users/jesse/src/evener",
+      sources: ["devbox"],
+    });
+    const elsewhere = project({
+      key: "elsewhere",
+      name: "evener",
+      working_dir: "/tmp/evener",
+      sources: ["local"],
+    });
+    expect(projectNodes([here, there, elsewhere], closed, sources).map((row) => row.displayName)).toEqual([
+      "evener (this host)",
+      "evener (devbox)",
+      "evener (tmp)",
+    ]);
+  });
+  test("keeps two directories apart when each host holds both", () => {
+    const sources: Source[] = [
+      { id: "local", label: "this host", kind: "local", online: true },
+      { id: "devbox", label: "devbox", kind: "appwire", online: true },
+    ];
+    const at = (key: string, working_dir: string, host: string) =>
+      project({ key, name: "frontend", working_dir, sources: [host] });
+    const rows = [
+      at("a-here", "/work/app-a/frontend", "local"),
+      at("a-there", "/work/app-a/frontend", "devbox"),
+      at("b-here", "/work/app-b/frontend", "local"),
+      at("b-there", "/work/app-b/frontend", "devbox"),
+    ];
+    expect(projectNodes(rows, closed, sources).map((row) => row.displayName)).toEqual([
+      "frontend (app-a on this host)",
+      "frontend (app-a on devbox)",
+      "frontend (app-b on this host)",
+      "frontend (app-b on devbox)",
+    ]);
+  });
+  test("the rail filter still finds a host-labelled project by its path", () => {
+    const sources: Source[] = [
+      { id: "local", label: "this host", kind: "local", online: true },
+      { id: "devbox", label: "devbox", kind: "appwire", online: true },
+    ];
+    const here = project({
+      key: "here",
+      name: "evener",
+      working_dir: "/Users/jesse/src/evener",
+      sources: ["local"],
+    });
+    const there = project({
+      key: "there",
+      name: "evener",
+      working_dir: "/Users/jesse/src/evener",
+      sources: ["devbox"],
+    });
+    const nodes = projectNodes([here, there], closed, sources);
+    const filtered = filterRailNodes(nodes, createRailFilterContext("src", sources, new Map())!);
+    expect(filtered.map((row) => row.id)).toEqual(nodes.map((row) => row.id));
+    const withSession = projectNodes(
+      [{ ...here, sessions: [session({ title: "Refactor parser" })] }, there],
+      closed,
+      sources,
+    );
+    const byPathAndTitle = filterRailNodes(withSession, createRailFilterContext("src refactor", sources, new Map())!);
+    expect(byPathAndTitle.map((row) => row.id)).toEqual(["projectnode:here"]);
+    expect(byPathAndTitle[0]?.children?.map((row) => row.id)).toEqual(withSession[0]?.children?.map((row) => row.id));
+  });
   test("counts archived rows plus archived remainder in active and test projects", () => {
     const active = project({ sessions: [session({ tier: "archived" })], more_archived: 4 });
     expect(archivedCount([], [active])).toBe(5);
@@ -390,6 +468,25 @@ describe("host grouping (organize by)", () => {
     const home = project({ key: "home", sources: ["local"], sessions: [on("local", "h1")] });
     const nodes = hostProjectNodes([render, ci, dev, home], sources, closed);
     expect(nodes.map((node) => node.id)).toEqual(["host:local", "host:devbox", "host:render-farm", "host:ci-runner"]);
+  });
+
+  test("hostProjectNodes keeps a copy's directory label, since its host heading names the host", () => {
+    const here = project({
+      key: "here",
+      name: "evener",
+      working_dir: "/Users/jesse/src/evener",
+      sources: ["local"],
+    });
+    const there = project({
+      key: "there",
+      name: "evener",
+      working_dir: "/Users/jesse/src/evener",
+      sources: ["devbox"],
+    });
+    const copies = hostProjectNodes([here, there], sources, closed)
+      .flatMap((node) => node.children)
+      .filter((child) => child.kind === "project");
+    expect(copies.map((copy) => copy.displayName)).toEqual(["evener (src)", "evener (src)"]);
   });
 
   test("hostProjectNodes nests a copy of each project under every owning host, holding only that host's sessions", () => {

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -8,18 +9,10 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/provenance"
 )
 
-// ---------------------------------------------------------------------------
-// delegateSalvagedDraftNote constant
-// ---------------------------------------------------------------------------
-
-func TestDelegateSalvagedDraftNote(t *testing.T) {
-	t.Parallel()
-	if delegateSalvagedDraftNote == "" {
-		t.Fatalf("expected non-empty constant")
-	}
-}
+// Launch: tool policy, ceilings and configuration.
 
 // ---------------------------------------------------------------------------
 // hasString
@@ -36,6 +29,20 @@ func TestHasString(t *testing.T) {
 	}
 	if hasString(nil, "a") {
 		t.Fatalf("expected false for nil slice")
+	}
+}
+
+// TestCovHasString2 covers hasString.
+func TestCovHasString2(t *testing.T) {
+	t.Parallel()
+	if !hasString([]string{"a", "b", "c"}, "b") {
+		t.Fatal("should find b")
+	}
+	if hasString([]string{"a", "b"}, "x") {
+		t.Fatal("should not find x")
+	}
+	if hasString(nil, "x") {
+		t.Fatal("nil should not find")
 	}
 }
 
@@ -111,6 +118,31 @@ func TestRemoveStrings(t *testing.T) {
 	})
 }
 
+// TestCovRemoveStrings2 covers removeStrings.
+func TestCovRemoveStrings2(t *testing.T) {
+	t.Parallel()
+	// No removals — copy of input.
+	original := []string{"a", "b"}
+	got := removeStrings(original, nil)
+	if len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Fatalf("no removals: %+v", got)
+	}
+	got[0] = "mutated"
+	if original[0] != "a" {
+		t.Fatalf("no-removal result shares storage with input: input=%v", original)
+	}
+	// Remove some.
+	got = removeStrings([]string{"a", "b", "c"}, []string{"b"})
+	if len(got) != 2 || got[0] != "a" || got[1] != "c" {
+		t.Fatalf("remove b: %+v", got)
+	}
+	// Remove nothing matching.
+	got = removeStrings([]string{"a"}, []string{"x"})
+	if len(got) != 1 || got[0] != "a" {
+		t.Fatalf("no match: %+v", got)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // ensureRecoveryReader
 // ---------------------------------------------------------------------------
@@ -134,6 +166,23 @@ func TestEnsureRecoveryReaderNoRecoveryNeeded(t *testing.T) {
 	}
 }
 
+// TestCovEnsureRecoveryReader covers ensureRecoveryReader.
+func TestCovEnsureRecoveryReader(t *testing.T) {
+	t.Parallel()
+	// nil registry — returns names unchanged.
+	got := ensureRecoveryReader([]string{"read_file", "exec_command"}, nil)
+	if !slices.Equal(got, []string{"read_file", "exec_command"}) {
+		t.Fatalf("nil registry tools = %v, want [read_file exec_command]", got)
+	}
+
+	// Non-nil registry without recovery requirement — unchanged.
+	reg := tool.NewRegistry()
+	got = ensureRecoveryReader([]string{"read_file"}, reg)
+	if !slices.Equal(got, []string{"read_file"}) {
+		t.Fatalf("no recovery needed: got %+v", got)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // removeRootOnlySubagentTools
 // ---------------------------------------------------------------------------
@@ -144,6 +193,46 @@ func TestRemoveRootOnlySubagentTools(t *testing.T) {
 	result := removeRootOnlySubagentTools(input)
 	if want := []string{"read_file", "exec_command"}; !slices.Equal(result, want) {
 		t.Fatalf("tools after root-only removal = %v, want %v", result, want)
+	}
+}
+
+// TestCovRootOnlySubagentTools covers rootOnlySubagentTools.
+func TestCovRootOnlySubagentTools(t *testing.T) {
+	t.Parallel()
+	tools := rootOnlySubagentTools()
+	if want := []string{"delegate", "manage_worktree"}; !slices.Equal(tools, want) {
+		t.Fatalf("root-only tools = %v, want exact ordered list %v", tools, want)
+	}
+}
+
+// TestCovIsRootOnlySubagentTool covers isRootOnlySubagentTool.
+func TestCovIsRootOnlySubagentTool(t *testing.T) {
+	t.Parallel()
+	if !isRootOnlySubagentTool("delegate") {
+		t.Fatal("delegate should be root-only")
+	}
+	if !isRootOnlySubagentTool("manage_worktree") {
+		t.Fatal("manage_worktree should be root-only")
+	}
+	if isRootOnlySubagentTool("read_file") {
+		t.Fatal("read_file should not be root-only")
+	}
+}
+
+// TestCovProtectedGrantTools covers protectedGrantTools and isProtectedGrantTool.
+func TestCovProtectedGrantTools(t *testing.T) {
+	t.Parallel()
+	tools := protectedGrantTools()
+	if want := []string{"ask_user", "urls_add", "urls_remove", startSessionToolName}; !slices.Equal(tools, want) {
+		t.Fatalf("protected grant tools = %v, want exact ordered list %v", tools, want)
+	}
+	for _, name := range []string{"ask_user", "urls_add", "urls_remove", startSessionToolName} {
+		if !isProtectedGrantTool(name) {
+			t.Fatalf("%s should be protected", name)
+		}
+	}
+	if isProtectedGrantTool("exec_command") {
+		t.Fatal("exec_command should not be protected")
 	}
 }
 
@@ -253,6 +342,36 @@ func TestFrozenSubagentToolNamesEmpty(t *testing.T) {
 	}
 }
 
+// TestCovFrozenSubagentToolNames covers frozenSubagentToolNames.
+func TestCovFrozenSubagentToolNames(t *testing.T) {
+	t.Parallel()
+	// allTools=true.
+	got := frozenSubagentToolNames(true, nil, nil)
+	if len(got) != 1 || got[0] != "*" {
+		t.Fatalf("allTools: %+v", got)
+	}
+	// Has allowed list.
+	allowed := []string{"read_file", "exec_command"}
+	got = frozenSubagentToolNames(false, allowed, nil)
+	if !slices.Equal(got, []string{"read_file", "exec_command"}) {
+		t.Fatalf("allowed frozen names = %v, want [read_file exec_command]", got)
+	}
+	got[0] = "mutated"
+	if allowed[0] != "read_file" {
+		t.Fatalf("frozen tool names share storage with allowed input: %v", allowed)
+	}
+	// Only denied (non-empty).
+	got = frozenSubagentToolNames(false, nil, []string{"delegate"})
+	if got != nil {
+		t.Fatalf("denied only: should be nil, got %+v", got)
+	}
+	// All empty.
+	got = frozenSubagentToolNames(false, nil, nil)
+	if got != nil {
+		t.Fatalf("empty: should be nil, got %+v", got)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // frozenDelegateSandboxMatches
 // ---------------------------------------------------------------------------
@@ -279,6 +398,106 @@ func TestLocalEnvPolicyNameNonLocal(t *testing.T) {
 	t.Parallel()
 	if localEnvPolicyName(nil) != "" {
 		t.Fatalf("expected empty for non-local env")
+	}
+}
+
+// TestCovLocalEnvPolicyName2 covers localEnvPolicyName.
+func TestCovLocalEnvPolicyName2(t *testing.T) {
+	t.Parallel()
+	// nil env (not a LocalExecutionEnvironment) — empty string.
+	if got := localEnvPolicyName(nil); got != "" {
+		t.Fatalf("nil env: got %q", got)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// cloneMap
+// ---------------------------------------------------------------------------
+
+// TestCovCloneMap2 covers cloneMap.
+func TestCovCloneMap2(t *testing.T) {
+	t.Parallel()
+	// Empty/nil — nil.
+	if cloneMap(nil) != nil {
+		t.Fatal("nil should return nil")
+	}
+	if cloneMap(map[string]any{}) != nil {
+		t.Fatal("empty should return nil")
+	}
+
+	// Valid map.
+	original := map[string]any{
+		"key": "value",
+		"num": 42.0,
+		"nested": map[string]any{
+			"items": []any{"first", "second"},
+		},
+	}
+	cloned := cloneMap(original)
+	if cloned["key"] != "value" || cloned["num"] != 42.0 {
+		t.Fatalf("clone mismatch: %+v", cloned)
+	}
+	// Mutating both the outer and nested clone must not affect the source.
+	cloned["key"] = "changed"
+	clonedNested := cloned["nested"].(map[string]any)
+	clonedNested["items"].([]any)[0] = "changed"
+	originalNested := original["nested"].(map[string]any)
+	if original["key"] != "value" || originalNested["items"].([]any)[0] != "first" {
+		t.Fatalf("mutating deep clone changed source: %+v", original)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// cloneShallowMap
+// ---------------------------------------------------------------------------
+
+// TestCovCloneShallowMap covers cloneShallowMap.
+func TestCovCloneShallowMap(t *testing.T) {
+	t.Parallel()
+	// Empty/nil — nil.
+	if cloneShallowMap(nil) != nil {
+		t.Fatal("nil should return nil")
+	}
+	if cloneShallowMap(map[string]any{}) != nil {
+		t.Fatal("empty should return nil")
+	}
+
+	// Valid map.
+	original := map[string]any{"key": "value"}
+	cloned := cloneShallowMap(original)
+	if cloned["key"] != "value" {
+		t.Fatalf("clone mismatch: %+v", cloned)
+	}
+	cloned["key"] = "changed"
+	if original["key"] != "value" {
+		t.Fatalf("mutating shallow clone changed source map: %+v", original)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// sharedWorkspaceDelegateWarning
+// ---------------------------------------------------------------------------
+
+// TestCovSharedWorkspaceDelegateWarning_NilSession covers
+// sharedWorkspaceDelegateWarning.
+func TestCovSharedWorkspaceDelegateWarning_NilSession(t *testing.T) {
+	t.Parallel()
+	var s *Session
+	if s.sharedWorkspaceDelegateWarning("") != "" {
+		t.Fatal("nil session should return empty")
+	}
+}
+
+// TestCovSharedWorkspaceDelegateWarning_NilSubagents covers with nil subagents.
+func TestCovSharedWorkspaceDelegateWarning_NilSubagents(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	if s.sharedWorkspaceDelegateWarning("") != "" {
+		t.Fatal("nil subagents should return empty")
+	}
+	// With isolation set — should return empty (non-empty isolation skips).
+	if s.sharedWorkspaceDelegateWarning("worktree") != "" {
+		t.Fatal("non-empty isolation should return empty")
 	}
 }
 
@@ -309,84 +528,13 @@ func TestSubagentNeedsCommunicateNudgeOtherAgent(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// restoreFrozenSkillBodies
-// ---------------------------------------------------------------------------
-
-func TestRestoreFrozenSkillBodiesEmptyNamesEmptyBodies(t *testing.T) {
+// TestCovSubagentNeedsCommunicateNudge covers subagentNeedsCommunicateNudge.
+func TestCovSubagentNeedsCommunicateNudge(t *testing.T) {
 	t.Parallel()
-	bodies, err := restoreFrozenSkillBodies(nil, nil)
-	if err != nil || bodies != nil {
-		t.Fatalf("expected nil/nil for empty input")
+	// nil agent — true (default subagent).
+	if !subagentNeedsCommunicateNudge(nil) {
+		t.Fatal("nil agent should need nudge")
 	}
-}
-
-func TestRestoreFrozenSkillBodiesNamesWithBodiesMismatch(t *testing.T) {
-	t.Parallel()
-	_, err := restoreFrozenSkillBodies(nil, []string{"body1"})
-	if err == nil {
-		t.Fatalf("expected error for bodies without names")
-	}
-}
-
-func TestRestoreFrozenSkillBodiesNamesWithoutBodies(t *testing.T) {
-	t.Parallel()
-	_, err := restoreFrozenSkillBodies([]string{"skill1"}, nil)
-	if err == nil {
-		t.Fatalf("expected error for names without bodies")
-	}
-}
-
-func TestRestoreFrozenSkillBodiesCountMismatch(t *testing.T) {
-	t.Parallel()
-	_, err := restoreFrozenSkillBodies([]string{"s1", "s2"}, []string{"body1"})
-	if err == nil {
-		t.Fatalf("expected error for count mismatch")
-	}
-}
-
-func TestRestoreFrozenSkillBodiesEmptyBody(t *testing.T) {
-	t.Parallel()
-	_, err := restoreFrozenSkillBodies([]string{"s1"}, []string{"  "})
-	if err == nil {
-		t.Fatalf("expected error for empty body")
-	}
-}
-
-func TestRestoreFrozenSkillBodiesValid(t *testing.T) {
-	t.Parallel()
-	bodies, err := restoreFrozenSkillBodies([]string{"s1", "s2"}, []string{"body1", "body2"})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(bodies) != 2 || bodies[0] != "body1" || bodies[1] != "body2" {
-		t.Fatalf("bodies = %v", bodies)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// preparedSubagentRun.disposeUnadopted
-// ---------------------------------------------------------------------------
-
-func TestPreparedSubagentRunDisposeUnadoptedNil(t *testing.T) {
-	t.Parallel()
-	var p *preparedSubagentRun
-	p.disposeUnadopted() // should be a no-op for nil
-}
-
-func TestPreparedSubagentRunDisposeUnadoptedNilSub(t *testing.T) {
-	t.Parallel()
-	p := &preparedSubagentRun{sub: nil}
-	p.disposeUnadopted() // should be a no-op for nil sub
-}
-
-// ---------------------------------------------------------------------------
-// disposeUnadoptedSubagentSession
-// ---------------------------------------------------------------------------
-
-func TestDisposeUnadoptedSubagentSessionNil(t *testing.T) {
-	t.Parallel()
-	disposeUnadoptedSubagentSession(nil) // should be a no-op
 }
 
 // ---------------------------------------------------------------------------
@@ -434,6 +582,194 @@ func TestDelegateToolNameCeilingNilRegistry(t *testing.T) {
 	grant := newSubagentToolGrant(nil, false, "", nil, nil, "communicate")
 	if grant.ceiling(nil, nil) != nil {
 		t.Fatalf("expected nil for nil registry")
+	}
+}
+
+// Control: disposal and delegate supervision guards.
+
+// ---------------------------------------------------------------------------
+// subagent dispose gate
+// ---------------------------------------------------------------------------
+
+// TestTrySetDisposeGate covers trySetDisposeGate:
+// returns false when running or driving, true and sets gate when quiescent.
+func TestTrySetDisposeGate(t *testing.T) {
+	t.Parallel()
+	sub := &subagent{id: "sub_1"}
+	// Quiescent subagent -> gate set, returns true.
+	if !sub.trySetDisposeGate() {
+		t.Fatal("quiescent subagent should set gate")
+	}
+	if !sub.disposeGated {
+		t.Fatal("disposeGated should be true after trySetDisposeGate")
+	}
+	// Running subagent -> gate refused.
+	sub2 := &subagent{id: "sub_2", running: true}
+	if sub2.trySetDisposeGate() {
+		t.Fatal("running subagent should not set gate")
+	}
+	if sub2.disposeGated {
+		t.Fatal("disposeGated should not be set on running subagent")
+	}
+	// Driving subagent -> gate refused.
+	sub3 := &subagent{id: "sub_3", driving: true}
+	if sub3.trySetDisposeGate() {
+		t.Fatal("driving subagent should not set gate")
+	}
+}
+
+// TestClearDisposeGate covers clearDisposeGate:
+// reverses the dispose gate set by trySetDisposeGate.
+func TestClearDisposeGate(t *testing.T) {
+	t.Parallel()
+	sub := &subagent{id: "sub_1", disposeGated: true}
+	sub.clearDisposeGate()
+	if sub.disposeGated {
+		t.Fatal("disposeGated should be false after clearDisposeGate")
+	}
+	// Clearing an already-cleared gate is a no-op.
+	sub.clearDisposeGate()
+	if sub.disposeGated {
+		t.Fatal("disposeGated should still be false")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// preparedSubagentRun.disposeUnadopted
+// ---------------------------------------------------------------------------
+
+func TestPreparedSubagentRunDisposeUnadoptedNil(t *testing.T) {
+	t.Parallel()
+	var p *preparedSubagentRun
+	p.disposeUnadopted() // should be a no-op for nil
+}
+
+func TestPreparedSubagentRunDisposeUnadoptedNilSub(t *testing.T) {
+	t.Parallel()
+	p := &preparedSubagentRun{sub: nil}
+	p.disposeUnadopted() // should be a no-op for nil sub
+}
+
+// ---------------------------------------------------------------------------
+// disposeUnadoptedSubagentSession
+// ---------------------------------------------------------------------------
+
+func TestDisposeUnadoptedSubagentSessionNil(t *testing.T) {
+	t.Parallel()
+	disposeUnadoptedSubagentSession(nil) // should be a no-op
+}
+
+// ---------------------------------------------------------------------------
+// Session delegate supervision guards
+// ---------------------------------------------------------------------------
+
+// TestCovHasPendingDelegateAttentionArmRetry_NilSession covers
+// hasPendingDelegateAttentionArmRetry.
+func TestCovHasPendingDelegateAttentionArmRetry_NilSession(t *testing.T) {
+	t.Parallel()
+	var s *Session
+	if s.hasPendingDelegateAttentionArmRetry() {
+		t.Fatal("nil session should return false")
+	}
+}
+
+// TestCovHasPendingDelegateAttentionArmRetry_NoArms covers with no arms.
+func TestCovHasPendingDelegateAttentionArmRetry_NoArms(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	if s.hasPendingDelegateAttentionArmRetry() {
+		t.Fatal("no arms should return false")
+	}
+}
+
+// TestCovPendingDelegateAttentionIDs_NilSession covers
+// pendingDelegateAttentionIDs.
+func TestCovPendingDelegateAttentionIDs_NilSession(t *testing.T) {
+	t.Parallel()
+	var s *Session
+	ids, err := s.pendingDelegateAttentionIDs()
+	if err != nil {
+		t.Fatalf("nil session: %v", err)
+	}
+	if ids != nil {
+		t.Fatal("nil session should return nil ids")
+	}
+}
+
+// TestCovDelegateRowsForSession_NilSession covers
+// delegateRowsForSession.
+func TestCovDelegateRowsForSession_NilSession(t *testing.T) {
+	t.Parallel()
+	if got := delegateRowsForSession(nil, false); got != nil {
+		t.Fatal("nil session should return nil")
+	}
+	// No controller.
+	s := &Session{}
+	if got := delegateRowsForSession(s, false); got != nil {
+		t.Fatal("no controller should return nil")
+	}
+}
+
+// Completion: salvage and follow-up projections.
+
+// ---------------------------------------------------------------------------
+// delegateSalvagedDraftNote constant
+// ---------------------------------------------------------------------------
+
+func TestDelegateSalvagedDraftNote(t *testing.T) {
+	t.Parallel()
+	if delegateSalvagedDraftNote == "" {
+		t.Fatalf("expected non-empty constant")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// followUpProvenance
+// ---------------------------------------------------------------------------
+
+// TestCovFollowUpProvenance covers followUpProvenance: nil subagent and nil session.
+func TestCovFollowUpProvenance(t *testing.T) {
+	t.Parallel()
+	// nil subagent — returns clone of input.
+	var a *subagent
+	input := &provenance.Causal{
+		WatchKeys:      []provenance.WatchKey{{WatchID: "watch_original", WatchGeneration: "generation_original"}},
+		Chain:          []provenance.Entry{{Kind: "watch", DeliveryID: "delivery_original"}},
+		ChainTruncated: true,
+	}
+	wantInput := &provenance.Causal{
+		WatchKeys:      []provenance.WatchKey{{WatchID: "watch_original", WatchGeneration: "generation_original"}},
+		Chain:          []provenance.Entry{{Kind: "watch", DeliveryID: "delivery_original"}},
+		ChainTruncated: true,
+	}
+	got := a.followUpProvenance(input)
+	if got == nil || !reflect.DeepEqual(got, wantInput) {
+		t.Fatalf("nil-subagent provenance = %#v, want %#v", got, wantInput)
+	}
+	got.WatchKeys[0].WatchID = "watch_mutated"
+	got.Chain[0].DeliveryID = "delivery_mutated"
+	got.ChainTruncated = false
+	if !reflect.DeepEqual(input, wantInput) {
+		t.Fatalf("nil-subagent result shares storage with input: got %#v, want %#v", input, wantInput)
+	}
+
+	// Non-nil subagent with nil sess — returns clone of input.
+	a = &subagent{}
+	got = a.followUpProvenance(input)
+	if got == nil || !reflect.DeepEqual(got, wantInput) {
+		t.Fatalf("nil-session provenance = %#v, want %#v", got, wantInput)
+	}
+	got.WatchKeys[0].WatchGeneration = "generation_mutated"
+	got.Chain[0].Kind = "mutated"
+	got.ChainTruncated = false
+	if !reflect.DeepEqual(input, wantInput) {
+		t.Fatalf("nil-session result shares storage with input: got %#v, want %#v", input, wantInput)
+	}
+
+	// nil input — nil result (Clone(nil) is nil).
+	got = a.followUpProvenance(nil)
+	if got != nil {
+		t.Fatal("nil input should return nil")
 	}
 }
 

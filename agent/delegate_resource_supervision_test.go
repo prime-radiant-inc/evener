@@ -1143,6 +1143,184 @@ func TestDelegateResourceSupervision_CommittedSendStartContentionRefusesSecondSe
 	}
 }
 
+// A busy child the controller can't see (here: the controller has released
+// the finalization, and the child is marked driving, standing in for a drive
+// in flight on an idle child) is refused before anything is committed, by
+// the send's own look at the child.
+func TestDelegateSendToABusyChildTheControllerCantSeeIsARefusal(t *testing.T) {
+	t.Parallel()
+	held := holdDelegateReleasedByTheController(t)
+	defer held.release()
+	// The controller no longer holds the delegate, so a refusal can only
+	// come from the send's own look at the child.
+	assertStartAdmitted(t, held.s.delegateController, held.delegateID, "once the controller has released the finalization")
+	held.child.mu.Lock()
+	held.child.driving = true
+	held.child.mu.Unlock()
+	defer func() {
+		held.child.mu.Lock()
+		held.child.driving = false
+		held.child.mu.Unlock()
+	}()
+	before := delegateAggregateSnapshot(t, held.s.delegateController, held.delegateID)
+	res := executeDelegateTool(context.Background(), held.s, "call_send", "delegate_send", map[string]any{"to": held.delegateID, "content": "Is drain ordering fine?"})
+	if !res.IsError || !strings.Contains(res.Output, "target_busy") {
+		t.Fatalf("a send to a busy child = %q (error %v), want a target_busy refusal", res.Output, res.IsError)
+	}
+	assertDelegateUnchanged(t, held.s.delegateController, held.delegateID, before, "the refused send")
+}
+
+// A send whose child turns busy after the send resolved it is refused as
+// target_busy with nothing written: the send takes the child's drive guard
+// before it commits its start, so no start is committed that the child then
+// can't take. The hook stands in for a real racer that doesn't check the
+// send's claim, such as trySetDisposeGate gating the child for disposal.
+func TestDelegateSendToAChildThatTurnsBusyCommitsNothing(t *testing.T) {
+	t.Parallel()
+	held := holdDelegateReleasedByTheController(t)
+	defer held.release()
+	updateSessionTestConfig(held.s, func(cfg *testConfig) {
+		cfg.delegateSendChildResolved = func(sub *subagent) {
+			sub.mu.Lock()
+			sub.driving = true
+			sub.mu.Unlock()
+		}
+	})
+	defer func() {
+		held.child.mu.Lock()
+		held.child.driving = false
+		held.child.mu.Unlock()
+	}()
+	before := delegateAggregateSnapshot(t, held.s.delegateController, held.delegateID)
+	res := executeDelegateTool(context.Background(), held.s, "call_send", "delegate_send", map[string]any{"to": held.delegateID, "content": "Is drain ordering fine?"})
+	if !res.IsError || !strings.Contains(res.Output, "target_busy") {
+		t.Fatalf("a send to a child that turned busy = %q (error %v), want a target_busy refusal", res.Output, res.IsError)
+	}
+	assertDelegateUnchanged(t, held.s.delegateController, held.delegateID, before, "the refused send")
+}
+
+// A resident child's drive guard is held from before the send commits its
+// start until the run takes it over. A disposal that races the commit
+// (trySetDisposeGate, which refuses only a running or driving child) is
+// refused, so it can't gate a child that has just been handed a generation.
+func TestDelegateSendHoldsAResidentChildsGuardThroughItsCommit(t *testing.T) {
+	t.Parallel()
+	held := holdDelegateReleasedByTheController(t)
+	defer held.release()
+	c := held.s.delegateController
+	var guardTaken, probed, disposalWon atomic.Bool
+	updateSessionTestConfig(held.s, func(cfg *testConfig) {
+		cfg.delegateSendChildResolved = func(*subagent) { guardTaken.Store(true) }
+	})
+	// The controller reads its clock inside CommitStart, which is where the
+	// probe races the commit.
+	c.mu.Lock()
+	now := c.now
+	c.now = func() time.Time {
+		if guardTaken.Load() && probed.CompareAndSwap(false, true) {
+			if held.child.trySetDisposeGate() {
+				disposalWon.Store(true)
+				held.child.clearDisposeGate()
+			}
+		}
+		return now()
+	}
+	c.mu.Unlock()
+	res := executeDelegateTool(context.Background(), held.s, "call_send", "delegate_send", map[string]any{"to": held.delegateID, "content": "Is drain ordering fine?"})
+	if !probed.Load() {
+		t.Fatal("the probe never ran during the send's commit")
+	}
+	if disposalWon.Load() {
+		t.Fatal("a disposal gated the child while the send committed its start: the send wasn't holding its drive guard")
+	}
+	if !sendTaken(res) {
+		t.Fatalf("send = %q (error %v), want it taken", res.Output, res.IsError)
+	}
+}
+
+// If a different subagent replaces the resident child between the send's
+// guard and its commit, the send gives the resident's guard back before it
+// guards the replacement: the resident is never left marked driving, which
+// would keep every later drive off it.
+func TestDelegateSendReleasesAResidentReplacedAfterItsCommit(t *testing.T) {
+	t.Parallel()
+	held := holdDelegateReleasedByTheController(t)
+	defer held.release()
+	resident := held.child
+	// The replacement is busy, so the send refuses it after the commit and
+	// nothing runs on either.
+	replacement := &subagent{id: resident.id, sess: resident.sess, driving: true}
+	manager := held.s.subagents
+	var swapped atomic.Bool
+	updateSessionTestConfig(held.s, func(cfg *testConfig) {
+		cfg.delegateSendChildResolved = func(sub *subagent) {
+			if sub == resident && swapped.CompareAndSwap(false, true) {
+				manager.track(replacement)
+			}
+		}
+	})
+	// Cleanups run last-registered first: the resident goes back before the
+	// session closes.
+	t.Cleanup(func() {
+		manager.track(resident)
+	})
+	executeDelegateTool(context.Background(), held.s, "call_send", "delegate_send", map[string]any{"to": held.delegateID, "content": "Is drain ordering fine?"})
+	if !swapped.Load() {
+		t.Fatal("the resident was never replaced")
+	}
+	resident.mu.Lock()
+	driving := resident.driving
+	resident.mu.Unlock()
+	if driving {
+		t.Fatal("the replaced resident was left marked driving")
+	}
+}
+
+// A delegate_send that asks to wait, whose committed start a covering stop
+// ends before the send hands the start to a run, is answered with the stopped
+// outcome at once. Closing the start settles the generation, so the send must
+// not sit out its whole max_wait waiting for an inline delivery the covering
+// stop will never hand it (#3502).
+func TestDelegateSendStartAStopEndedIsReportedStopped(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "")
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
+	})
+	root := restoreSupervisionRoot(t, fixture, nil)
+	warmStableSupervisionDelegate(t, root, fixture)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+
+	// A covering stop lands in the send's committed-start window, between the
+	// commit and the start-input hand-off, so the send's own BeginStartInput
+	// finds the generation already Stopping.
+	var stopMu sync.Mutex
+	var stopErr error
+	updateSessionTestConfig(root, func(cfg *testConfig) {
+		cfg.delegateSendStartCommitted = func(*subagent) {
+			_, _, _, err := root.delegateController.StopSubtree(rootDelegateActor(root.ID()), fixture.delegateID)
+			stopMu.Lock()
+			stopErr = err
+			stopMu.Unlock()
+		}
+	})
+	start := time.Now()
+	outcome := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "send into a stop", 5_000)
+	elapsed := time.Since(start)
+
+	stopMu.Lock()
+	err := stopErr
+	stopMu.Unlock()
+	if err != nil {
+		t.Fatalf("stop the delegate in the send's committed-start window: %v", err)
+	}
+	if got := string(outcome.result.Status); got != "stopped" {
+		t.Fatalf("send whose start a stop ended reported status %q, want stopped: %+v", got, outcome.result)
+	}
+	if elapsed >= 2*time.Second {
+		t.Fatalf("send whose start a stop ended waited %s, want it answered as soon as the start closed", elapsed)
+	}
+}
+
 func TestDelegateResourceSupervision_AttentionGoalContinuationRequiresReport(t *testing.T) {
 	fixture := newColdDelegateFixture(t, "")
 	bare := func(llm.Request) llm.Response {
@@ -1339,7 +1517,7 @@ func TestDelegateResourceSupervision_CompletionGateRecoversEveryCleanExit(t *tes
 					Send:   &watch.Send{To: receiver},
 				})
 				key := watchKey{VisibleSessionID: jm.sessionID, Target: watch.Caller, SendTo: receiver}
-				cfg := jm.watches[key]
+				cfg := jm.watches.Get(key)
 				state := jobstore.WatchSendState{
 					Key: jobstore.WatchSendKey{
 						VisibleSessionID:        jm.sessionID,
@@ -1915,7 +2093,7 @@ func TestDelegateResourceSupervision_LateOrdinarySteerPreservesOwnedWorkForConti
 	releaseContinuation := make(chan struct{})
 	lateSteer := make(chan sendMessageResult, 1)
 	var child *subagent
-	var ownedShell *runningJob
+	var ownedShell *job.Run
 	bare := func(llm.Request) llm.Response {
 		return llm.Response{Message: llm.Assistant("bare text without communicate")}
 	}
@@ -1954,28 +2132,25 @@ func TestDelegateResourceSupervision_LateOrdinarySteerPreservesOwnedWorkForConti
 	if child == nil || child.sess == nil || child.sess.jobManager == nil {
 		t.Fatalf("stable child %q has no managed-work runtime", fixture.childID)
 	}
-	ownedShell = &runningJob{
-		rec: &jobstore.JobRecord{
-			JobID:          "job_late_nudge_owned_shell",
-			Type:           jobstore.JobShell,
-			Status:         jobstore.StatusRunning,
-			OwnerSessionID: child.sess.ID(),
-		},
-		signal: func() {
-			ownedWorkStopped <- struct{}{}
-			ownedShell.closeDone()
-		},
-		done:           make(chan struct{}),
-		durableStarted: true,
+	ownedShell = job.NewRun(&jobstore.JobRecord{
+		JobID:          "job_late_nudge_owned_shell",
+		Type:           jobstore.JobShell,
+		Status:         jobstore.StatusRunning,
+		OwnerSessionID: child.sess.ID(),
+	}, nil, nil)
+	ownedShell.Signal = func() {
+		ownedWorkStopped <- struct{}{}
+		ownedShell.CloseDone()
 	}
+	ownedShell.DurableStarted = true
 	child.sess.jobManager.mu.Lock()
-	child.sess.jobManager.running[ownedShell.rec.JobID] = ownedShell
+	child.sess.jobManager.runs.Put(ownedShell)
 	child.sess.jobManager.mu.Unlock()
 	t.Cleanup(func() {
 		child.sess.jobManager.mu.Lock()
-		delete(child.sess.jobManager.running, ownedShell.rec.JobID)
+		child.sess.jobManager.runs.Remove(ownedShell.Rec.JobID)
 		child.sess.jobManager.mu.Unlock()
-		ownedShell.closeDone()
+		ownedShell.CloseDone()
 	})
 	var steerOnce sync.Once
 	updateSessionTestConfig(child.sess, func(cfg *testConfig) {
@@ -1996,9 +2171,9 @@ func TestDelegateResourceSupervision_LateOrdinarySteerPreservesOwnedWorkForConti
 	select {
 	case stopped = <-stoppedBeforeContinuation:
 		child.sess.jobManager.mu.Lock()
-		delete(child.sess.jobManager.running, ownedShell.rec.JobID)
+		child.sess.jobManager.runs.Remove(ownedShell.Rec.JobID)
 		child.sess.jobManager.mu.Unlock()
-		ownedShell.closeDone()
+		ownedShell.CloseDone()
 		close(releaseContinuation)
 		<-done
 	case <-done:
@@ -2340,25 +2515,22 @@ func TestDelegateResourceSupervision_FatalCleanupFailureIsObservable(t *testing.
 	if sub == nil || sub.sess == nil || sub.sess.jobManager == nil {
 		t.Fatalf("stable child %q has no managed-work runtime", fixture.childID)
 	}
-	ownedShell := &runningJob{
-		rec: &jobstore.JobRecord{
-			JobID:          "job_owned_cleanup_failure",
-			Type:           jobstore.JobShell,
-			Status:         jobstore.StatusRunning,
-			OwnerSessionID: sub.sess.ID(),
-		},
-		done:           make(chan struct{}),
-		durableStarted: true,
-	}
-	ownedShell.signal = func() { ownedShell.closeDoneAbandoned() }
-	cleanupErr := "owned job " + ownedShell.rec.JobID + " ended without durable completion"
+	ownedShell := job.NewRun(&jobstore.JobRecord{
+		JobID:          "job_owned_cleanup_failure",
+		Type:           jobstore.JobShell,
+		Status:         jobstore.StatusRunning,
+		OwnerSessionID: sub.sess.ID(),
+	}, nil, nil)
+	ownedShell.DurableStarted = true
+	ownedShell.Signal = func() { ownedShell.CloseDoneAbandoned() }
+	cleanupErr := "owned job " + ownedShell.Rec.JobID + " ended without durable completion"
 	jm := sub.sess.jobManager
 	jm.mu.Lock()
-	jm.running[ownedShell.rec.JobID] = ownedShell
+	jm.runs.Put(ownedShell)
 	jm.mu.Unlock()
 	t.Cleanup(func() {
 		jm.mu.Lock()
-		delete(jm.running, ownedShell.rec.JobID)
+		jm.runs.Remove(ownedShell.Rec.JobID)
 		jm.mu.Unlock()
 	})
 	close(release)
@@ -2509,25 +2681,22 @@ func TestDelegateResourceSupervision_OrdinaryCleanupFailureIsObservable(t *testi
 	if sub == nil || sub.sess == nil || sub.sess.jobManager == nil {
 		t.Fatalf("stable child %q has no managed-work runtime", fixture.childID)
 	}
-	ownedShell := &runningJob{
-		rec: &jobstore.JobRecord{
-			JobID:          "job_ordinary_cleanup_failure",
-			Type:           jobstore.JobShell,
-			Status:         jobstore.StatusRunning,
-			OwnerSessionID: sub.sess.ID(),
-		},
-		done:           make(chan struct{}),
-		durableStarted: true,
-	}
-	ownedShell.signal = func() { ownedShell.closeDoneAbandoned() }
-	cleanupErr := "owned job " + ownedShell.rec.JobID + " ended without durable completion"
+	ownedShell := job.NewRun(&jobstore.JobRecord{
+		JobID:          "job_ordinary_cleanup_failure",
+		Type:           jobstore.JobShell,
+		Status:         jobstore.StatusRunning,
+		OwnerSessionID: sub.sess.ID(),
+	}, nil, nil)
+	ownedShell.DurableStarted = true
+	ownedShell.Signal = func() { ownedShell.CloseDoneAbandoned() }
+	cleanupErr := "owned job " + ownedShell.Rec.JobID + " ended without durable completion"
 	jm := sub.sess.jobManager
 	jm.mu.Lock()
-	jm.running[ownedShell.rec.JobID] = ownedShell
+	jm.runs.Put(ownedShell)
 	jm.mu.Unlock()
 	t.Cleanup(func() {
 		jm.mu.Lock()
-		delete(jm.running, ownedShell.rec.JobID)
+		jm.runs.Remove(ownedShell.Rec.JobID)
 		jm.mu.Unlock()
 	})
 	close(release)
@@ -2777,7 +2946,7 @@ func TestDelegateResourceSupervision_FinalRoundFailedSalvageAddsResumeHint(t *te
 		t.Fatalf("persist final salvage: %v", err)
 	}
 	sub := &subagent{sess: child}
-	packet := sub.buildDelegateFinish("", errors.New("provider failed after partial stream")).packet
+	packet := sub.buildDelegateFinish("", errors.New("provider failed after partial stream"), nil).packet
 	if packet == nil || !containsDelegateSalvageWarning(packet.Warnings) {
 		t.Fatalf("failed final-round warnings = %#v", packetWarnings(packet))
 	}
@@ -2812,7 +2981,7 @@ func TestDelegateResourceSupervision_SuccessExhaustionCancellationStopAndStaleSa
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			packet := tc.sub.buildDelegateFinish("done", tc.err).packet
+			packet := tc.sub.buildDelegateFinish("done", tc.err, nil).packet
 			if packet != nil && containsDelegateSalvageWarning(packet.Warnings) {
 				t.Fatalf("unexpected salvage hint for %s: %#v", tc.name, packet.Warnings)
 			}

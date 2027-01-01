@@ -1457,7 +1457,7 @@ func TestInlineTeardownBetweenAdmissionAndResolutionLetsConcurrentWaitComplete(t
 	testwait.Until(t, "Wait to enter the inline waiter", func() bool {
 		handle.state.mu.Lock()
 		defer handle.state.mu.Unlock()
-		return handle.state.waiting
+		return handle.state.wait.Active() != nil
 	})
 	stop := abortInlineTeardownHandle(t, c, host, handle)
 

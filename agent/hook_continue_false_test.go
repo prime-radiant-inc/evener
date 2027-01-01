@@ -156,7 +156,7 @@ func TestSubagentStop_ContinueFalseEndsTheRunWithNoContinuation(t *testing.T) {
 	subSess.comm.phase = commBoundarySettled
 	subSess.comm.reply = "the earlier report"
 	subSess.mu.Unlock()
-	finish := sub.buildDelegateFinish(got, nil)
+	finish := sub.buildDelegateFinish(got, nil, nil)
 	if finish.packet == nil {
 		t.Fatal("the hook-stopped run built no terminal packet")
 	}
@@ -179,6 +179,9 @@ func TestSessionStart_ContinueFalseDoesNotLeakPastAFailedAdmission(t *testing.T)
 	sess, adapter := postHookFixture(t, "SessionStart", cmd, func(_ int, _ llm.Request) llm.Response {
 		return agenttest.FinalResponse("second prompt answered")
 	})
+	if blockers := sess.retirementInputBlockers(); len(blockers) != 1 || blockers[0].Category != "input" {
+		t.Fatalf("pending startup stop blockers = %+v", blockers)
+	}
 	// Fail exactly the first input, before its user turn is recorded. The seam
 	// is the pre-incorporation failure a SessionStart stop can be recorded
 	// across; nil in production.
@@ -201,6 +204,9 @@ func TestSessionStart_ContinueFalseDoesNotLeakPastAFailedAdmission(t *testing.T)
 		t.Fatalf("model requests after the failed admission = %d, want 0", got)
 	}
 	awaitWarningNaming(t, warnings, "startup hook stopped the session")
+	if blockers := sess.retirementInputBlockers(); len(blockers) != 0 {
+		t.Fatalf("consumed startup stop blockers = %+v", blockers)
+	}
 
 	text, err := sess.ProcessInput(ctx, "second prompt", nil)
 	if err != nil {

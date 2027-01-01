@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -56,26 +57,28 @@ func TestCovNoteJobActivity_NilAndEmpty(t *testing.T) {
 	var jm *jobManager
 	jm.noteJobActivity("job1", "phase") // nil manager — no panic
 
-	jm = &jobManager{running: map[string]*runningJob{}, now: time.Now}
+	jm = &jobManager{now: time.Now}
 	jm.noteJobActivity("", "phase")            // empty jobID — no panic
 	jm.noteJobActivity("  ", "phase")          // whitespace jobID — no panic
 	jm.noteJobActivity("nonexistent", "phase") // no running job — no panic
 
 	// With a running job but nil rec.
-	jm.running["job1"] = &runningJob{}
+	nilRec := &job.Run{Rec: &jobstore.JobRecord{JobID: "job1"}}
+	jm.runs.Put(nilRec)
+	nilRec.Rec = nil
 	jm.noteJobActivity("job1", "phase") // nil rec — no panic
 
 	// With a running job and terminal rec — should be no-op.
-	rec := &jobstore.JobRecord{Status: jobstore.StatusCompleted}
-	jm.running["job2"] = &runningJob{rec: rec}
+	rec := &jobstore.JobRecord{JobID: "job2", Status: jobstore.StatusCompleted}
+	jm.runs.Put(&job.Run{Rec: rec})
 	jm.noteJobActivity("job2", "running")
 	if rec.Phase != "" {
 		t.Fatalf("phase should not be set on terminal rec, got %q", rec.Phase)
 	}
 
 	// With a running job and non-terminal rec — should set phase.
-	rec2 := &jobstore.JobRecord{Status: jobstore.StatusRunning}
-	jm.running["job3"] = &runningJob{rec: rec2}
+	rec2 := &jobstore.JobRecord{JobID: "job3", Status: jobstore.StatusRunning}
+	jm.runs.Put(&job.Run{Rec: rec2})
 	jm.noteJobActivity("job3", "working")
 	if rec2.Phase != "working" {
 		t.Fatalf("phase should be set to 'working', got %q", rec2.Phase)

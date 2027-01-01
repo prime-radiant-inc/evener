@@ -52,35 +52,6 @@ func TestS5Cov_LocalEnvPolicyName(t *testing.T) {
 	}
 }
 
-func TestS5Cov_RestoreFrozenSkillBodies(t *testing.T) {
-	t.Parallel()
-	// No names, no bodies → (nil, nil).
-	if bodies, err := restoreFrozenSkillBodies(nil, nil); err != nil || bodies != nil {
-		t.Errorf("empty → %v, %v", bodies, err)
-	}
-	// Names without bodies → error.
-	if _, err := restoreFrozenSkillBodies([]string{"tdd"}, nil); err == nil {
-		t.Error("names without bodies should error")
-	}
-	// Bodies without names → error.
-	if _, err := restoreFrozenSkillBodies(nil, []string{"body"}); err == nil {
-		t.Error("bodies without names should error")
-	}
-	// Count mismatch → error.
-	if _, err := restoreFrozenSkillBodies([]string{"a", "b"}, []string{"body"}); err == nil {
-		t.Error("count mismatch should error")
-	}
-	// A blank body → error.
-	if _, err := restoreFrozenSkillBodies([]string{"a"}, []string{"  "}); err == nil {
-		t.Error("blank body should error")
-	}
-	// Success.
-	bodies, err := restoreFrozenSkillBodies([]string{"a", "b"}, []string{"ba", "bb"})
-	if err != nil || len(bodies) != 2 {
-		t.Errorf("success case failed: %v %v", bodies, err)
-	}
-}
-
 func TestS5Cov_SubagentNeedsCommunicateNudge(t *testing.T) {
 	t.Parallel()
 	if !subagentNeedsCommunicateNudge(nil) {

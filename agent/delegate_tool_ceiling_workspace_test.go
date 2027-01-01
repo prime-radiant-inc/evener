@@ -152,14 +152,7 @@ func TestNoUserSkillsSuppressionKeepsCLIExclusionWorking(t *testing.T) {
 // project-only value that could never verify.
 func workspaceCLIEvidenceFixture(t *testing.T) (execenv.ExecutionEnvironment, string, mcpconfig.ConfigEvidence) {
 	t.Helper()
-	root := realTempDirForTest(t)
-	runInfraGit(t, root, "init", "-q")
-	projectPath := writeInfraFile(t, filepath.Join(root, ".evener", "mcp.json"),
-		`{"mcpServers":{"svc":{"command":"/bin/a"}}}`, 0o644)
-	env := execenv.NewLocalExecutionEnvironment(root)
-	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false, approveAll)
-	if err != nil {
-		t.Fatalf("discover: %v", err)
-	}
-	return env, projectPath, evidence
+	env := newFreshnessWorkspace(t, `{"mcpServers":{"svc":{"command":"/bin/a"}}}`)
+	projectPath := filepath.Join(env.RootDir, ".evener", "mcp.json")
+	return env, projectPath, evidenceFor(t, env)
 }

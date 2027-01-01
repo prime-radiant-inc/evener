@@ -77,6 +77,18 @@ storage limits, and preview bounds still apply. This contract neither changes
 notification timing nor reconstructs detailed reports absent from historical
 packets.
 
+A failed generation with reason `ended_without_report` carries a
+`silent_failure` object in its terminal packet metadata
+(`delegateRunDiagnostics`, `agent/subagents.go`). It records the final accepted
+provider attempt's normalized finish reason, whether that response had no text
+and no tool calls, that attempt's own token usage snapshot (distinct from the
+run's cumulative usage), whether the runtime delivered its one missing-report
+reminder, and whether an earlier turn exhausted the in-turn empty-response
+retry budget before the reminder masked that error. Reporting, exhausted,
+cancelled, and `run_error` finishes, and packets written before the field
+existed, omit it. Completed provider responses expose no HTTP status at this
+layer, so the record carries none.
+
 ## Effective capability policy
 
 The roster and delegate creation use the same
@@ -236,7 +248,7 @@ chooses before sandbox setup, worktree creation, and child startup.
    alone can still allow this explicit choice.
 3. With no explicit fallback, inherit the current profile.
 
-For a role preference, `resolvePluginAgentRef` passes a slash reference
+For a role preference, [model selection](../../agent/internal/model/selection.go) passes a slash reference
 with a known instance prefix to the session resolver. A slash can also
 belong to a model ID the current instance serves. See
 [profile resolution](../../agent/provider/profile.go) before assuming

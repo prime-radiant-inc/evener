@@ -78,10 +78,7 @@ func TestClearReceiverWatchByIDTerminalFlushLookup(t *testing.T) {
 	}
 
 	jm.mu.Lock()
-	if jm.terminalFlush == nil {
-		jm.terminalFlush = make(map[*watchConfig]bool)
-	}
-	jm.terminalFlush[cfg] = true
+	jm.watches.MarkDetached(cfg)
 	jm.mu.Unlock()
 
 	// Clearing with matching receiver should find it in terminalFlush and

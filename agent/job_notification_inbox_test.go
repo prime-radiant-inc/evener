@@ -31,13 +31,13 @@ func TestJobNotificationInboxRequeueResetsPollsAndFoldsTheWholeRebuiltQueue(t *t
 	t.Parallel()
 	sess := newSession(t, withConfig(SessionConfig{}))
 	sess.enqueueJobNotification(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, JobID: "job-pending", WatchID: "timer-pending"})
-	sess.jobStatusPolls.repeatsWithoutNews("job-pending", "running")
-	sess.jobStatusPolls.repeatsWithoutNews("job-back", "running")
+	sess.jobStatusPolls.RepeatsWithoutNews("job-pending", "running")
+	sess.jobStatusPolls.RepeatsWithoutNews("job-back", "running")
 	sess.requeueJobNotifications([]delivery.JobNotification{
 		{Kind: delivery.JobNotificationKindWatch, JobID: "job-back", WatchID: "timer-back", Fires: 1},
 		{Kind: delivery.JobNotificationKindWatch, JobID: "job-back", WatchID: "timer-back", Fires: 1},
 	})
-	if sess.jobStatusPolls.repeatsWithoutNews("job-pending", "running") || sess.jobStatusPolls.repeatsWithoutNews("job-back", "running") {
+	if sess.jobStatusPolls.RepeatsWithoutNews("job-pending", "running") || sess.jobStatusPolls.RepeatsWithoutNews("job-back", "running") {
 		t.Fatal("a job_status poll after the requeue was refused as a repeat: the requeue did not reset the poll evidence of every notice in the rebuilt queue")
 	}
 	queued := sess.drainJobNotifications()

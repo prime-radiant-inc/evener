@@ -93,21 +93,23 @@ Each persisted history has one authoritative file at
 At rest the same path can hold a [seekable archive](../internals/transcript-archive.md)
 of those exact bytes. The installed hub automatically compresses eligible
 histories after at least an hour without writes. It revisits older sessions
-and skips families that may still have a writer. Archiving a session in
-navigation does not convert the file.
+and skips families that may still have a writer. A missing API log does not
+block compression. Archiving a session in navigation does not convert the file.
 
-After a hub restart, compression can continue on histories that predate the
-oldest surviving session server from another build. Sessions those servers
-resumed and their delegates stay plain. As the servers exit, the hub revisits
-the remaining histories automatically. If another hub server under the same
-account is still running a different executable, compression waits for it
-to exit. Separate state directories can still point to the same projects.
-Running both hubs from the same installed executable avoids this wait.
+After a hub restart, an older session server keeps the sessions it names or
+registers and their delegates plain until it exits. Unrelated idle histories
+can compress even if they were created after that server started. Servers
+that advertise coordinated transcript writes use the usual writer locks
+across versions. The hub revisits skipped histories automatically.
+
+If the same account runs another hub from a different executable, compression
+waits for it to exit. Separate state directories can still point to the same
+projects. Running both hubs from the same installed executable avoids this wait.
 
 If the hub cannot verify the installed executable or rule out a writer, it
-leaves the history alone and checks again later. Files occupying at most
-4 KiB stay plain. Larger histories have no size cutoff. No migration command
-is needed.
+leaves the history alone and checks again later. The hub considers idle
+histories of every size and keeps the verified archive if it uses no more
+disk blocks than the original. No migration command is needed.
 
 If your store contains archives, roll back only to a release that can read,
 resume, restore and delete them with compression off. The reader must support

@@ -266,12 +266,17 @@ func TestRosterNewErrorAndDisappeared(t *testing.T) {
 	t.Parallel()
 	b := &attentionBroker{}
 	identity := func(string) (rosterIdentity, bool) { return rosterIdentity{Ref: "local:worker"}, true }
+	// Establish the published empty view before subscribing: an unpublished
+	// broker has no authoritative snapshot to offer.
+	b.Publish(nil, identity)
 	sub, err := b.Subscribe(appwire.ManagerView{Ref: "local:caller"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sub.Cancel()
-	<-sub.Updates
+	if initial := <-sub.Updates; !initial.Initial || initial.Revision != 1 || len(initial.Events) != 0 {
+		t.Fatalf("published empty snapshot = %+v, want an authoritative empty initial", initial)
+	}
 	entry := appwire.AttentionEntry{ID: "worker", Level: "working"}
 	b.Publish(map[string]appwire.AttentionEntry{"worker": entry}, identity)
 	if update := <-sub.Updates; len(update.Events) != 1 || update.Events[0].Kind != "new" {
@@ -287,6 +292,60 @@ func TestRosterNewErrorAndDisappeared(t *testing.T) {
 	b.Publish(nil, identity)
 	if update := <-sub.Updates; len(update.Events) != 1 || update.Events[0].Kind != "disappeared" || update.Events[0].Ref != "local:worker" {
 		t.Fatalf("disappeared delta = %+v", update)
+	}
+}
+
+// An unpublished broker has no view to declare empty. Its first publication,
+// populated or empty, is the authoritative initial snapshot, so a subscriber
+// that reconnects before it keeps comparing against its prior baseline instead
+// of seeing a premature empty roster.
+func TestRosterUnpublishedSubscriptionAwaitsFirstPublication(t *testing.T) {
+	t.Parallel()
+	b := &attentionBroker{}
+	identity := func(id string) (rosterIdentity, bool) {
+		return rosterIdentity{Ref: "local:" + id, InstanceID: "instance-" + id}, true
+	}
+	sub, err := b.Subscribe(appwire.ManagerView{Ref: "local:manager", Manager: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Cancel()
+	requireNoRosterUpdate(t, sub, "unpublished subscription delivered %+v")
+	entries := map[string]appwire.AttentionEntry{
+		"stable": {ID: "stable", Level: "working", PublishedAt: 100},
+		"asking": {ID: "asking", Level: "needs_you", AskPending: true, AskRevision: 5, PublishedAt: 100},
+	}
+	b.Publish(entries, identity)
+	update := testwait.Receive(t, "the first published roster snapshot", sub.Updates)
+	if !update.Initial || update.Revision != 1 || len(update.Events) != 2 {
+		t.Fatalf("first published snapshot = %+v, want initial revision 1 with two rows", update)
+	}
+	events := map[string]appwire.RosterEvent{}
+	for _, event := range update.Events {
+		events[event.Ref] = event
+	}
+	if got := events["local:stable"]; got.Kind != "idle" || got.Level != "working" {
+		t.Fatalf("first published stable row = %+v, want idle working snapshot", got)
+	}
+	if got := events["local:asking"]; got.Kind != "needs_you" || !got.AskPending || got.AskRevision != 5 {
+		t.Fatalf("first published asking row = %+v, want its current pending ask", got)
+	}
+	entries["stable"] = appwire.AttentionEntry{ID: "stable", Level: "working", PublishedAt: 200}
+	entries["asking"] = appwire.AttentionEntry{ID: "asking", Level: "needs_you", AskPending: true, AskRevision: 5, PublishedAt: 200}
+	b.Publish(entries, identity)
+	requireNoRosterUpdate(t, sub, "unchanged publication after the first snapshot delivered %+v")
+
+	empty := &attentionBroker{}
+	emptySub, err := empty.Subscribe(appwire.ManagerView{Ref: "local:manager", Manager: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer emptySub.Cancel()
+	requireNoRosterUpdate(t, emptySub, "unpublished empty subscription delivered %+v")
+	empty.Publish(nil, identity)
+	snapshot := testwait.Receive(t, "the first published empty roster snapshot", emptySub.Updates)
+	if !snapshot.Initial || snapshot.Revision != 1 || len(snapshot.Events) != 0 {
+		t.Fatalf("first published empty snapshot = %+v, want authoritative empty initial", snapshot)
 	}
 }
 

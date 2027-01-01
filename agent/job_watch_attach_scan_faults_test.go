@@ -128,9 +128,9 @@ func TestCompleteExpiredJobWatchesLeavesAReplacementInstalled(t *testing.T) {
 	replacement := &watchConfig{target: "job_x", watchID: "wch_replacement"}
 
 	jm.mu.Lock()
-	jm.watches[key] = replacement
+	jm.watches.Put(key, replacement)
 	notices, deliveries := jm.completeExpiredJobWatchesLocked("job_x", []expiredJobWatch{{key: key, cfg: expired}}, nil)
-	live := jm.watches[key]
+	live := jm.watches.Get(key)
 	recorded := len(jm.watchHistory)
 	jm.mu.Unlock()
 
@@ -143,9 +143,9 @@ func TestCompleteExpiredJobWatchesLeavesAReplacementInstalled(t *testing.T) {
 
 	// The same call tears the watch down when it is still the one installed.
 	jm.mu.Lock()
-	jm.watches[key] = expired
+	jm.watches.Put(key, expired)
 	notices, _ = jm.completeExpiredJobWatchesLocked("job_x", []expiredJobWatch{{key: key, cfg: expired}}, nil)
-	live = jm.watches[key]
+	live = jm.watches.Get(key)
 	recorded = len(jm.watchHistory)
 	jm.mu.Unlock()
 	if live != nil || recorded != 1 || len(notices) != 1 {
@@ -166,7 +166,7 @@ func TestAttachScanSendFireCountsAsAFireAndKeepsTheWatchLive(t *testing.T) {
 	}
 	t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
 	run, _, _ := jm.recordForRead(rec.JobID)
-	if _, err := jm.appendJobOutput(rec.JobID, run.output, []byte("ready\n")); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, run.Output, []byte("ready\n")); err != nil {
 		t.Fatal(err)
 	}
 

@@ -2,19 +2,15 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
-	"strconv"
-	"strings"
-	"unicode/utf16"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -76,82 +72,8 @@ func (s *Session) ClientMutationProjectionSnapshot() (appwire.QueueState, []appw
 		return appwire.QueueState{}, nil, 0
 	}
 	snapshot := s.clientMutations.Committed()
-	queue, pending := clientMutationProjection(snapshot)
+	queue, pending := admission.QueueProjection(snapshot)
 	return queue, pending, snapshot.ConversationRevision
-}
-
-// clientMutationProjection projects one committed client-mutation generation
-// into the queue and pending-input view every owner reports. Native sessions
-// and the headless ACP input store both call it, so the projection cannot
-// drift between them.
-func clientMutationProjection(snapshot mutationstore.Snapshot) (appwire.QueueState, []appwire.PendingMutation) {
-	queue := appwire.QueueState{
-		Depth:    len(snapshot.InputQueue),
-		Revision: snapshot.QueueRevision,
-		Actors:   clientMutationQueueActors(snapshot.InputQueue),
-	}
-	if len(snapshot.InputQueue) > 0 {
-		queue.Preview = make([]string, len(snapshot.InputQueue))
-		queue.IDs = make([]string, len(snapshot.InputQueue))
-		queue.ClientMutationIDs = make([]string, len(snapshot.InputQueue))
-		queue.Texts = make([]string, len(snapshot.InputQueue))
-		queue.SkillNames = make([][]string, len(snapshot.InputQueue))
-		queue.CommandNames = make([][]string, len(snapshot.InputQueue))
-		queue.Mentions = make([][]appwire.InputMention, len(snapshot.InputQueue))
-		queue.ImageCounts = make([]int, len(snapshot.InputQueue))
-		queue.FileCounts = make([]int, len(snapshot.InputQueue))
-	}
-	pendingByID := make(map[string]appwire.PendingMutation, len(snapshot.PendingExecutions)+len(snapshot.InputQueue))
-	for id, pending := range snapshot.PendingExecutions {
-		if pending.ExecutionState == "incorporated" &&
-			(pending.Method == mutationstore.MethodStart || pending.Method == mutationstore.MethodQueue) {
-			continue
-		}
-		// Clients render this projection as the user's own unsent input.
-		if pending.Method == mutationstore.MethodSessionMessage {
-			continue
-		}
-		pending.Input = mutationstore.CloneInput(pending.Input)
-		pendingFileInputMetadata(pending.Input, snapshot.Journal[id].Files)
-		pending.QueueEntryIDs = append([]string(nil), pending.QueueEntryIDs...)
-		pendingByID[id] = pending
-	}
-	for i, entry := range snapshot.InputQueue {
-		queued := queuedInputFromClientMutation(entry)
-		queue.Preview[i] = queued.PreviewLine()
-		queue.IDs[i] = entry.ID
-		queue.ClientMutationIDs[i] = entry.ClientMutationID
-		queue.Texts[i] = queued.Text
-		queue.SkillNames[i] = slices.Clone(queued.SkillNames)
-		queue.CommandNames[i] = slices.Clone(queued.CommandNames)
-		queue.Mentions[i] = slices.Clone(queued.Mentions)
-		queue.ImageCounts[i] = len(queued.Images)
-		queue.FileCounts[i] = len(queued.Files)
-		if _, exists := pendingByID[entry.ClientMutationID]; exists {
-			continue
-		}
-		record := snapshot.Journal[entry.ClientMutationID]
-		input := mutationstore.CloneInput(entry.Input)
-		pendingFileInputMetadata(input, record.Files)
-		pendingByID[entry.ClientMutationID] = appwire.PendingMutation{
-			Actor:            admission.WireActor(record.Actor),
-			ClientMutationID: entry.ClientMutationID,
-			Method:           record.Method,
-			Input:            input,
-			ExecutionState:   record.ExecutionState,
-			QueueEntryIDs:    []string{entry.ID},
-			ProjectionState:  record.ProjectionState,
-		}
-	}
-	queue.FileCounts = admission.NonZeroFileCounts(queue.FileCounts)
-	pending := make([]appwire.PendingMutation, 0, len(pendingByID))
-	for _, mutation := range pendingByID {
-		pending = append(pending, mutation)
-	}
-	slices.SortFunc(pending, func(a, b appwire.PendingMutation) int {
-		return strings.Compare(a.ClientMutationID, b.ClientMutationID)
-	})
-	return queue, pending
 }
 
 func (s *Session) ensureClientMutationStore() error {
@@ -204,7 +126,7 @@ func (s *Session) AcceptClientMutationQueueAs(params appwire.TurnQueueParams, ac
 		// idempotent in the store; the wake is what makes it idempotent in
 		// effect.
 		s.wakeForPendingQueuedInput()
-		return queueResponseFromRecord(s.ID(), lookup.Record, appwire.MutationDispositionReplayed)
+		return admission.QueueResponseFromRecord(s.ID(), lookup.Record, appwire.MutationDispositionReplayed)
 	}
 	s.reflectDurableInputQueue()
 	// A model call waiting out a usage limit tries once more: the user may
@@ -678,21 +600,6 @@ func (s *Session) returnClaimedDirectClientMutationTurn() error {
 	})
 }
 
-func queueResponseFromRecord(threadID string, record mutationstore.Record, disposition appwire.MutationDisposition) (appwire.TurnQueueResponse, error) {
-	var response appwire.TurnQueueResponse
-	if len(record.Result) != 0 {
-		if err := json.Unmarshal(record.Result, &response); err != nil {
-			return appwire.TurnQueueResponse{}, fmt.Errorf("decode queue mutation result: %w", err)
-		}
-	}
-	response.Receipt.ClientMutationID = record.ClientMutationID
-	response.Receipt.Disposition = disposition
-	response.Receipt.ThreadID = threadID
-	response.Receipt.QueueEntryIDs = append([]string(nil), record.StableQueueEntryIDs...)
-	response.Receipt.ProjectionState = record.ProjectionState
-	return response, nil
-}
-
 // reflectDurableInputQueue publishes the durable queue's current state as a
 // QUEUE_CHANGED event. consumedClientMutationIDs names entries a caller's own
 // transition just consumed (a drain folding the queue into steering) so the
@@ -716,65 +623,41 @@ func (s *Session) reflectDurableInputQueue(consumedClientMutationIDs ...string) 
 	data.Revision = snapshot.QueueRevision
 	data.ClientMutationIDs = admission.QueueMutationIDs(snapshot.InputQueue)
 	s.mu.Unlock()
-	data.Actors = clientMutationQueueActors(snapshot.InputQueue)
+	data.Actors = admission.QueueActors(snapshot.InputQueue)
 	data.ConsumedClientMutationIDs = consumedClientMutationIDs
 	s.emit(data)
 }
 
 func queuedInputFromClientMutation(entry mutationstore.QueueEntry) queuedInput {
-	queued := queuedInput{Files: cloneAttachedFiles(entry.Files)}
-	queued.ID = entry.ID
-	for _, item := range entry.Input {
-		switch item.Type {
-		case "text":
-			queued.VoicePresentation = appwire.CloneVoicePresentation(item.VoicePresentation)
-			if len(item.Mentions) > 0 {
-				offset := len(utf16.Encode([]rune(queued.Text)))
-				for _, mention := range item.Mentions {
-					mention.Offset += offset
-					queued.Mentions = append(queued.Mentions, mention)
-				}
-			}
-			queued.Text += item.Text
-		case "image":
-			queued.Images = append(queued.Images, ImageAttachment{MediaType: item.MediaType, Data: append([]byte(nil), item.Data...), Name: item.Name, Marker: attachmentMarker(item.Metadata)})
-		case "skill":
-			// Canonical identities only: bodies load from the recorded sources
-			// at actual consumption, never from the input wire.
-			queued.SkillNames = append(queued.SkillNames, item.Name)
-		case "command":
-			queued.CommandNames = append(queued.CommandNames, item.Name)
-		}
+	content := admission.HydrateInput(entry.Input)
+	var images []ImageAttachment
+	for _, image := range content.Images {
+		images = append(images, ImageAttachment{MediaType: image.MediaType, Data: image.Data, Name: image.Name, Marker: image.Marker})
 	}
-	return queued
+	return queuedInput{
+		VoicePresentation: content.VoicePresentation,
+		ID:                entry.ID,
+		Text:              content.Text,
+		Images:            images,
+		SkillNames:        content.SkillNames,
+		CommandNames:      content.CommandNames,
+		Mentions:          content.Mentions,
+		Files:             cloneAttachedFiles(entry.Files),
+	}
 }
 
 func clientMutationInputWithMentions(text string, images []ImageAttachment, skillNames []string, mentions []appwire.InputMention, commandNames ...[]string) []appwire.InputItem {
-	input := make([]appwire.InputItem, 0, 1+len(images)+len(skillNames))
-	if text != "" {
-		input = append(input, appwire.InputItem{Type: "text", Text: text, Mentions: slices.Clone(mentions)})
+	contentImages := make([]admission.InputImage, len(images))
+	for i, image := range images {
+		contentImages[i] = admission.InputImage{MediaType: image.MediaType, Data: image.Data, Name: image.Name, Marker: image.Marker}
 	}
-	for _, image := range images {
-		item := appwire.InputItem{
-			Type:      "image",
-			MediaType: image.MediaType,
-			Data:      append([]byte(nil), image.Data...),
-			Name:      image.Name,
-		}
-		if image.Marker > 0 {
-			item.Metadata = map[string]string{"marker": strconv.Itoa(image.Marker)}
-		}
-		input = append(input, item)
-	}
-	for _, name := range skillNames {
-		input = append(input, appwire.InputItem{Type: "skill", Name: name})
-	}
-	for _, names := range commandNames {
-		for _, name := range names {
-			input = append(input, appwire.InputItem{Type: "command", Name: name})
-		}
-	}
-	return input
+	return admission.BuildInput(admission.Input[admission.InputImage]{
+		Text:         text,
+		Mentions:     slices.Clone(mentions),
+		Images:       contentImages,
+		SkillNames:   skillNames,
+		CommandNames: slices.Concat(commandNames...),
+	})
 }
 
 // AcceptClientMutationSteer durably accepts or replays one client-authored
@@ -900,7 +783,7 @@ func (s *Session) AcceptClientMutationDrainAsSteerAs(params appwire.TurnDrainAsS
 	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
 		return admission.PrepareDrainAsSteer(snapshot, record, &params)
 	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
-		return admission.ApplyDrainAsSteer(s.ID(), snapshot, record, &params, &response, &consumedClientMutationIDs, combineClientMutationInputsWithFiles)
+		return admission.ApplyDrainAsSteer(s.ID(), snapshot, record, &params, &response, &consumedClientMutationIDs)
 	})
 	if err != nil {
 		return appwire.TurnDrainAsSteerResponse{}, err
@@ -930,273 +813,6 @@ func (s *Session) AcceptClientMutationDrainAsSteerAs(params appwire.TurnDrainAsS
 	s.wakeQuotaWaitForSteer()
 	s.wakeForPendingSteering()
 	return response, nil
-}
-
-func combineClientMutationInputs(entries []mutationstore.QueueEntry, extra []appwire.InputItem) []appwire.InputItem {
-	input, _ := combineClientMutationInputsWithFiles(entries, extra, nil)
-	return input
-}
-
-var attachedRefPattern = regexp.MustCompile(`\(attached (image|file) ([1-9][0-9]*)([:)])`)
-
-type markerKey struct {
-	kind   string
-	marker int
-}
-
-// combineClientMutationInputsWithFiles folds FIFO-ordered queued entries and an
-// optional extra draft into one steering input and attachment list. When two
-// folded drafts used the same attachment marker number, the later draft's
-// colliding markers are renumbered to distinct monotonic numbers across its
-// prose references, pending input items, and durable schema.AttachedFile
-// descriptors while preserving UTF-16 mention offsets.
-func combineClientMutationInputsWithFiles(entries []mutationstore.QueueEntry, extra []appwire.InputItem, extraFiles []schema.AttachedFile) ([]appwire.InputItem, []schema.AttachedFile) {
-	texts := make([]string, 0, len(entries)+1)
-	var images []ImageAttachment
-	var skillNames []string
-	var commandNames []string
-	var mentions []appwire.InputMention
-	var fileItems []appwire.InputItem
-	var combinedFiles []schema.AttachedFile
-	var textOffset int
-	usedMarkers := make(map[int]bool)
-	maxMarker := 0
-
-	allocMarker := func(current int) int {
-		if current <= 0 {
-			return 0
-		}
-		if !usedMarkers[current] {
-			usedMarkers[current] = true
-			if current > maxMarker {
-				maxMarker = current
-			}
-			return current
-		}
-		next := maxMarker + 1
-		for usedMarkers[next] {
-			next++
-		}
-		usedMarkers[next] = true
-		maxMarker = next
-		return next
-	}
-
-	appendSegment := func(queued queuedInput, segmentFiles []schema.AttachedFile, segmentFileItems []appwire.InputItem) {
-		remap := make(map[markerKey]int)
-
-		// Assign distinct markers to this segment's images first.
-		for i := range queued.Images {
-			oldM := queued.Images[i].Marker
-			if oldM > 0 {
-				newM := allocMarker(oldM)
-				if newM != oldM {
-					remap[markerKey{kind: "image", marker: oldM}] = newM
-					queued.Images[i].Marker = newM
-				}
-			}
-		}
-
-		// Assign distinct markers to this segment's files, keeping durable
-		// schema.AttachedFile descriptors and pending {type:"file"} items paired.
-		filesOut := cloneAttachedFiles(segmentFiles)
-		itemsOut := make([]appwire.InputItem, len(segmentFileItems))
-		copy(itemsOut, segmentFileItems)
-		count := max(len(filesOut), len(itemsOut))
-		for i := range count {
-			oldM := 0
-			if i < len(filesOut) {
-				oldM = filesOut[i].Marker
-			}
-			if oldM == 0 && i < len(itemsOut) {
-				oldM = attachmentMarker(itemsOut[i].Metadata)
-			}
-			if oldM <= 0 {
-				continue
-			}
-			newM := allocMarker(oldM)
-			if newM != oldM {
-				remap[markerKey{kind: "file", marker: oldM}] = newM
-				if i < len(filesOut) {
-					filesOut[i].Marker = newM
-				}
-				if i < len(itemsOut) {
-					meta := maps.Clone(itemsOut[i].Metadata)
-					if meta == nil {
-						meta = make(map[string]string, 1)
-					}
-					meta["marker"] = strconv.Itoa(newM)
-					itemsOut[i].Metadata = meta
-				}
-			}
-		}
-
-		if len(remap) > 0 && queued.Text != "" {
-			queued.Text, queued.Mentions = rewriteAttachedMarkersInText(queued.Text, queued.Mentions, remap)
-		}
-
-		if strings.TrimSpace(queued.Text) != "" {
-			if len(texts) > 0 {
-				textOffset += 2 // The retained text entries are joined by "\n\n".
-			}
-			for _, mention := range queued.Mentions {
-				mention.Offset += textOffset
-				mentions = append(mentions, mention)
-			}
-			texts = append(texts, queued.Text)
-			textOffset += len(utf16.Encode([]rune(queued.Text)))
-		}
-		images = append(images, queued.Images...)
-		skillNames = append(skillNames, queued.SkillNames...)
-		commandNames = append(commandNames, queued.CommandNames...)
-		combinedFiles = append(combinedFiles, filesOut...)
-		fileItems = append(fileItems, itemsOut...)
-	}
-
-	for _, entry := range entries {
-		appendSegment(queuedInputFromClientMutation(entry), entry.Files, clientMutationFileInputItems(entry.Files))
-	}
-	if len(extra) > 0 {
-		appendSegment(queuedInputFromClientMutation(mutationstore.QueueEntry{Input: extra}), extraFiles, sanitizedFileInputItems(extra))
-	}
-	input := clientMutationInputWithMentions(strings.Join(texts, "\n\n"), images, skillNames, mentions, commandNames)
-	return append(input, fileItems...), combinedFiles
-}
-
-// rewriteAttachedMarkersInText rewrites every "(attached <kind> <old>:" or
-// "(attached <kind> <old>)" span whose (kind, old) is in remap in one left-to-
-// right pass and shifts UTF-16 mention offsets past each changed span.
-func rewriteAttachedMarkersInText(text string, mentions []appwire.InputMention, remap map[markerKey]int) (string, []appwire.InputMention) {
-	matches := attachedRefPattern.FindAllStringSubmatchIndex(text, -1)
-	if len(matches) == 0 {
-		return text, mentions
-	}
-	outMentions := slices.Clone(mentions)
-	var b strings.Builder
-	b.Grow(len(text))
-	lastByte := 0
-	deltaUTF16 := 0
-	for _, loc := range matches {
-		kind := text[loc[2]:loc[3]]
-		oldStr := text[loc[4]:loc[5]]
-		oldNum, err := strconv.Atoi(oldStr)
-		if err != nil {
-			continue
-		}
-		newNum, ok := remap[markerKey{kind: kind, marker: oldNum}]
-		if !ok {
-			continue
-		}
-		newStr := strconv.Itoa(newNum)
-		b.WriteString(text[lastByte:loc[4]])
-		b.WriteString(newStr)
-		lastByte = loc[5]
-
-		diff := len(utf16.Encode([]rune(newStr))) - len(utf16.Encode([]rune(oldStr)))
-		if diff != 0 && len(outMentions) > 0 {
-			// Mentions sit in original UTF-16 coordinates; compare against the
-			// end of the original marker digits before accumulating deltaUTF16.
-			spanEndOrigUTF16 := len(utf16.Encode([]rune(text[:loc[5]])))
-			for i := range outMentions {
-				if mentions[i].Offset >= spanEndOrigUTF16 {
-					outMentions[i].Offset += diff
-				}
-			}
-			deltaUTF16 += diff
-		}
-	}
-	_ = deltaUTF16
-	if lastByte == 0 {
-		return text, mentions
-	}
-	b.WriteString(text[lastByte:])
-	return b.String(), outMentions
-}
-
-// clientMutationFileInputItems describes the given attachments as the
-// {type:"file"} items a stored pending input carries: name, media type, and
-// marker only, never bytes. The projection states each attachment's size,
-// serving-host path, and content hash from the durable record.
-func clientMutationFileInputItems(files []schema.AttachedFile) []appwire.InputItem {
-	if len(files) == 0 {
-		return nil
-	}
-	items := make([]appwire.InputItem, 0, len(files))
-	for _, file := range files {
-		item := appwire.InputItem{Type: "file", Name: file.Name, MediaType: file.MediaType}
-		if file.Marker > 0 {
-			item.Metadata = map[string]string{"marker": strconv.Itoa(file.Marker)}
-		}
-		items = append(items, item)
-	}
-	return items
-}
-
-// pendingFileInputMetadata states each durable attachment's staged byte size,
-// serving-host path (its existing attachment reference), and content hash on
-// the pending {type:"file"} item that describes it. A client's own wire input
-// drops size and local identity, so a projection echoing that input would
-// leave another client's pending chip without the identity needed to fetch
-// its bytes on demand. Items and attachments pair in the order they were
-// staged.
-func pendingFileInputMetadata(input []appwire.InputItem, files []schema.AttachedFile) {
-	next := 0
-	for i := range input {
-		if input[i].Type != "file" {
-			continue
-		}
-		if next == len(files) {
-			break
-		}
-		file := files[next]
-		if file.Path != "" {
-			input[i].Path = file.Path
-		}
-		if input[i].Metadata == nil {
-			input[i].Metadata = make(map[string]string, 3)
-		}
-		input[i].Metadata["size"] = strconv.FormatInt(file.Size, 10)
-		if file.SHA != "" {
-			input[i].Metadata["sha"] = file.SHA
-		}
-		next++
-	}
-}
-
-// sanitizedFileInputItems returns copies of the {type:"file"} items in input
-// with the byte and path fields cleared, so an input rebuilt from a canonical
-// payload still names its attachments without carrying their bytes.
-func sanitizedFileInputItems(input []appwire.InputItem) []appwire.InputItem {
-	var items []appwire.InputItem
-	for _, item := range input {
-		if item.Type != "file" {
-			continue
-		}
-		item.Data = nil
-		item.Path = ""
-		items = append(items, item)
-	}
-	return items
-}
-
-// userInputFilesFromAttachments converts recorded attachments into the
-// UserInputFile payload shape, returning nil when there are none.
-func userInputFilesFromAttachments(files []schema.AttachedFile) []events.UserInputFile {
-	if len(files) == 0 {
-		return nil
-	}
-	out := make([]events.UserInputFile, 0, len(files))
-	for _, file := range files {
-		out = append(out, events.UserInputFile{
-			Name:      file.Name,
-			MediaType: file.MediaType,
-			Size:      file.Size,
-			SHA:       file.SHA,
-			Path:      file.Path,
-			Marker:    file.Marker,
-		})
-	}
-	return out
 }
 
 // AcceptClientMutationPromoteQueuedAsSteer durably accepts or replays one
@@ -1283,17 +899,6 @@ func (s *Session) AcceptClientMutationCancelQueued(params appwire.TurnCancelQueu
 	return response, nil
 }
 
-func clientMutationQueueActors(entries []mutationstore.QueueEntry) []appwire.SessionActor {
-	if !slices.ContainsFunc(entries, func(entry mutationstore.QueueEntry) bool { return entry.Actor.Kind == "manager" }) {
-		return nil
-	}
-	actors := make([]appwire.SessionActor, len(entries))
-	for i, entry := range entries {
-		actors[i] = admission.WireActor(entry.Actor)
-	}
-	return actors
-}
-
 func (s *Session) reflectDurableClientSteering() {
 	s.queueEventsMu.Lock()
 	defer s.queueEventsMu.Unlock()
@@ -1331,7 +936,7 @@ func clientSteeringFromSnapshot(snapshot mutationstore.Snapshot) []steeringMessa
 			// while ordinary steering keeps the bytes the user typed. The record's
 			// method decides a kindless record, so a normal steer whose text
 			// imitates the note prefix is not mistaken for a note update.
-			Text:         rebuiltSteeringText(origin, queued.Text),
+			Text:         replay.RebuiltSteeringText(origin, queued.Text),
 			Images:       queued.Images,
 			SkillNames:   queued.SkillNames,
 			CommandNames: queued.CommandNames,
@@ -1386,7 +991,7 @@ func (s *Session) restoreDurableClientMutationQueues() {
 		if snapshot.AcceptedTurns < uint64(s.turns) {
 			snapshot.AcceptedTurns = uint64(s.turns)
 		}
-		return reconcileClientMutationsWithTranscript(snapshot, incorporated, steeringOutcome)
+		return admission.ReconcileTranscript(snapshot, incorporated, steeringOutcome)
 	}); err != nil {
 		s.emit(events.WarningData{Message: fmt.Sprintf("restore client mutations failed: %v", err)})
 	}
@@ -1400,85 +1005,6 @@ func (s *Session) restoreDurableClientMutationQueues() {
 	for _, entry := range clientSteeringFromSnapshot(snapshot) {
 		s.inbox.AppendSteering(entry)
 	}
-}
-
-// reconcileClientMutationsWithTranscript settles a snapshot whose process is
-// gone against what the transcript holds: an execution it recorded is
-// incorporated, and a claim it does not hold never ran and waits again.
-// incorporated maps each recorded mutation to its stable turn; steeringOutcome
-// holds the terminal state of the recorded steers.
-//
-// It is a pure function of its arguments. Restore commits its result, and a
-// read of a session no daemon runs projects it without saving, so both answer
-// the same waiting input.
-func reconcileClientMutationsWithTranscript(snapshot *mutationstore.Snapshot, incorporated, steeringOutcome map[string]string) error {
-	for id, pending := range snapshot.PendingExecutions {
-		record := snapshot.Journal[id]
-		if pending.ExecutionState == "failureRecording" {
-			continue
-		}
-		if pending.Method != mutationstore.MethodQueue && pending.Method != mutationstore.MethodStart {
-			// Client steering: the table below, not this loop.
-			continue
-		}
-		if stableTurnID, ok := incorporated[id]; ok && stableTurnID == pending.TurnID {
-			record.ExecutionState = "incorporated"
-			record.ProjectionState = appwire.MutationProjectionReflected
-			pending.ExecutionState = "incorporated"
-			pending.ProjectionState = appwire.MutationProjectionReflected
-			snapshot.PendingExecutions[id] = pending
-			snapshot.Journal[id] = record
-			continue
-		}
-		if pending.ExecutionState != "claimed" {
-			continue
-		}
-		if pending.Method == mutationstore.MethodQueue {
-			if err := admission.ReturnClaimedQueued(snapshot, id, pending, &record); err != nil {
-				return err
-			}
-			record.ExecutionState = "accepted"
-			snapshot.Journal[id] = record
-		} else {
-			admission.ReturnClaimedStart(snapshot, id, pending, &record)
-		}
-	}
-	// Compatibility, and the only such rule: a store written before steers
-	// were accepted until recorded can hold a steer the old popSteeringHead
-	// marked "claimed". It is accepted again here, so the table below
-	// decides it like any other: recorded, it is finalized; unrecorded, it
-	// never landed and is queued once.
-	for _, id := range snapshot.SteeringOrder {
-		if pending, ok := snapshot.PendingExecutions[id]; ok && pending.ExecutionState == "claimed" {
-			pending.ExecutionState = "accepted"
-			snapshot.PendingExecutions[id] = pending
-			record := snapshot.Journal[id]
-			record.ExecutionState = "accepted"
-			snapshot.Journal[id] = record
-		}
-	}
-	// Client steering: the transcript is the record of delivery. A steer
-	// it holds (by id and reserved turn) was delivered by a turn that died
-	// before the store's incorporation write and is finalized; one it does
-	// not hold is still queued, accepted. A hold naming nothing (a snapshot
-	// written before #710 could park steering unconditionally at Stop, and
-	// the finalization can retire the last steer a Stop parked) is released
-	// by rule H; release only, never arm, since restore is not a Stop
-	// (TestRestoredSteeringWakesWhenTheDaemonAttaches).
-	admission.ReconcileSteering(snapshot, func(id string) string {
-		if stableTurnID, ok := incorporated[id]; !ok || stableTurnID != snapshot.PendingExecutions[id].TurnID {
-			return ""
-		}
-		// A steer the transcript holds under its reserved turn is
-		// recorded whatever the entry's kind; a match never reads as
-		// unrecorded.
-		if state := steeringOutcome[id]; state != "" {
-			return state
-		}
-		return "incorporated"
-	}, false)
-	snapshot.QueueRevision++
-	return nil
 }
 
 // markClaimedUserTranscriptIncorporated records in the store that the
@@ -1674,8 +1200,8 @@ func (s *Session) recordClientMutationFailure(
 		turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(queued.Text, queued.Images, s.modelFacingFiles(queued.Files), queued.SkillNames))
 		turn.CommandInput = commandInputRecordFromQueued(queued)
 		turn.ClientMutationID = clientMutationID
-		attachVoicePresentation(&turn, queued.VoicePresentation, clientMutationID)
-		setInputAuthor(&turn, s.clientMutationActor(clientMutationID))
+		conversation.AttachVoicePresentation(&turn, queued.VoicePresentation, clientMutationID)
+		conversation.SetInputAuthor(&turn, s.clientMutationActor(clientMutationID))
 		turn.StableTurnID = pending.TurnID
 		turn.Files = cloneAttachedFiles(queued.Files)
 		s.setClientMutationAskEvidence(&turn, clientMutationID, "")

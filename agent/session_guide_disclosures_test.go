@@ -616,7 +616,7 @@ func TestGuideDisclosures_BackgroundShellFiresOnceAndPreservesSystemPrefix(t *te
 		}
 		requireSkillInventoryOrdinary(t, oneShot, skill.RunningJobsSkillName, "auto_disclosure")
 
-		jobs := oneShot.jobManager.list(jobview.Filter{})
+		jobs := oneShot.jobManager.listing().List(jobview.Filter{})
 		if len(jobs) == 0 {
 			t.Fatal("expected running background shell job in one-shot session")
 		}
@@ -848,11 +848,11 @@ func TestGuideDisclosures_PromotedShellTriggersBothOnce(t *testing.T) {
 		testwait.Until(t, label, func() bool {
 			sess.jobManager.mu.Lock()
 			defer sess.jobManager.mu.Unlock()
-			for id, run := range sess.jobManager.running {
-				if seen[id] || run == nil || run.rec == nil || run.rec.Background {
+			for id, run := range sess.jobManager.runs.All() {
+				if seen[id] || run == nil || run.Rec == nil || run.Rec.Background {
 					continue
 				}
-				if run.output.Len() > shellDefaultTailBytes {
+				if run.Output.Len() > shellDefaultTailBytes {
 					jobID = id
 					return true
 				}

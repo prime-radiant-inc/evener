@@ -34,7 +34,7 @@ func seedLiveWatches(t *testing.T, jm *jobManager, count int) {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	for _, row := range rows {
-		jm.watches[row.key] = row.cfg
+		jm.watches.Put(row.key, row.cfg)
 	}
 }
 

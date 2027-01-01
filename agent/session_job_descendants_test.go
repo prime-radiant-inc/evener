@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
 // adoptDescendant tracks child as a live direct subagent of parent.
@@ -31,12 +32,9 @@ func journalJob(t *testing.T, jm *jobManager, jobID, ownerSessionID, parentJobID
 // runLiveJob puts jobID in jm's running set with a signal counter.
 func runLiveJob(jm *jobManager, jobID, parentJobID string) *int {
 	signals := new(int)
-	jm.running[jobID] = &runningJob{
-		rec:            &jobstore.JobRecord{JobID: jobID, Type: jobstore.JobShell, Status: jobstore.StatusRunning, ParentJobID: parentJobID},
-		done:           make(chan struct{}),
-		signal:         func() { *signals++ },
-		durableStarted: true,
-	}
+	run := job.NewRun(&jobstore.JobRecord{JobID: jobID, Type: jobstore.JobShell, Status: jobstore.StatusRunning, ParentJobID: parentJobID}, nil, func() { *signals++ })
+	run.DurableStarted = true
+	jm.runs.Put(run)
 	return signals
 }
 
@@ -456,28 +454,6 @@ func TestStopNestedOrLocalRefusesDirectChildJobMissingFromCallerJournal(t *testi
 	}
 	if *signals != 0 {
 		t.Fatalf("refused stop still signalled the job %d times", *signals)
-	}
-}
-
-// An owner's record replaces a forwarded copy; a forwarded copy never replaces
-// an owner's record; between records of equal authority the one already merged
-// stays.
-func TestKeepIncomingDescendantRowDecision(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name                                   string
-		seen, existingIsOwner, incomingIsOwner bool
-		want                                   bool
-	}{
-		{name: "first_sight", want: true},
-		{name: "owner_replaces_forwarded_copy", seen: true, incomingIsOwner: true, want: true},
-		{name: "forwarded_copy_keeps_owner", seen: true, existingIsOwner: true},
-		{name: "second_owner_record_keeps_first", seen: true, existingIsOwner: true, incomingIsOwner: true},
-		{name: "second_forwarded_copy_keeps_first", seen: true},
-	} {
-		if got := keepIncomingDescendantRow(tc.seen, tc.existingIsOwner, tc.incomingIsOwner); got != tc.want {
-			t.Errorf("%s: keepIncomingDescendantRow = %v, want %v", tc.name, got, tc.want)
-		}
 	}
 }
 

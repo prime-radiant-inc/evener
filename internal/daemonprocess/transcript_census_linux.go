@@ -124,11 +124,7 @@ func transcriptLinuxUser(status io.Reader, uid int) (bool, error) {
 type transcriptImageID struct{ dev, ino uint64 }
 
 func transcriptRunningID(pid int) (transcriptImageID, error) {
-	id, err := transcriptLinuxImageID(transcriptProc(pid))
-	if errors.Is(err, os.ErrPermission) && transcriptProtectedProcess(pid) {
-		return transcriptImageID{}, errProtectedProcess
-	}
-	return id, err
+	return transcriptLinuxImageID(transcriptProc(pid))
 }
 
 func transcriptLinuxImageID(root string) (transcriptImageID, error) {
@@ -144,6 +140,9 @@ func transcriptLinuxImageID(root string) (transcriptImageID, error) {
 			}
 		}
 	}
+	if errors.Is(err, os.ErrPermission) && transcriptProtectedProcess(root) {
+		return transcriptImageID{}, errProtectedProcess
+	}
 	return transcriptImageID{st.Dev, st.Ino}, err
 }
 
@@ -151,13 +150,13 @@ func transcriptLinuxImageID(root string) (transcriptImageID, error) {
 // ordinary launches. Root ownership can also mean the thread leader has
 // lost its address space, so require a live mm after observing the link.
 // The caller brackets this observation with UID checks and a final pidfd poll.
-func transcriptProtectedProcess(pid int) bool {
+func transcriptProtectedProcess(root string) bool {
+	uid := os.Geteuid()
 	var link unix.Stat_t
-	if os.Geteuid() == 0 || unix.Lstat(transcriptProc(pid)+"/exe", &link) != nil ||
-		link.Mode&unix.S_IFMT != unix.S_IFLNK || link.Uid != 0 {
+	if uid == 0 || unix.Lstat(root+"/exe", &link) != nil || link.Mode&unix.S_IFMT != unix.S_IFLNK {
 		return false
 	}
-	data, err := os.ReadFile(transcriptProc(pid) + "/statm")
+	data, err := os.ReadFile(root + "/statm")
 	if err != nil {
 		return false
 	}
@@ -166,8 +165,32 @@ func transcriptProtectedProcess(pid int) bool {
 	if !ok || err != nil || pages == 0 {
 		return false
 	}
-	local, err := transcriptLocalUser(pid)
-	return err == nil && local
+	status, err := os.ReadFile(root + "/status")
+	if err != nil {
+		return false
+	}
+	local, err := transcriptLinuxUser(bytes.NewReader(status), uid)
+	if err != nil || !local {
+		return false
+	}
+	return link.Uid == 0 || (int(link.Uid) == uid && transcriptPrivilegedTask(root, status))
+}
+
+// Linux can deny access to a dumpable task whose permitted capabilities
+// exceed the observer's. Only count privileges with a full identity UID map:
+// ordinary users can gain capabilities inside a restricted user namespace.
+func transcriptPrivilegedTask(root string, status []byte) bool {
+	mapping, err := os.ReadFile(root + "/uid_map")
+	if err != nil || strings.Join(strings.Fields(string(mapping)), " ") != "0 0 4294967295" {
+		return false
+	}
+	_, rest, ok := strings.Cut(string(status), "\nCapPrm:\t")
+	mask, _, complete := strings.Cut(rest, "\n")
+	if !ok || !complete || len(mask) != 16 {
+		return false
+	}
+	permitted, err := strconv.ParseUint(mask, 16, 64)
+	return err == nil && permitted != 0
 }
 
 func transcriptOpenImage(pid int, id transcriptImageID) (*os.File, error) {

@@ -109,3 +109,66 @@ func ReturnClaimedInput(snapshot *mutationstore.Snapshot, id string, pending app
 	snapshot.Journal[id] = *record
 	return nil
 }
+
+// ReconcileTranscript settles claims after the owning process exits. Only a
+// matching mutation and stable turn prove delivery. Restore commits the result;
+// stopped-session readers project the same waiting input without saving it.
+func ReconcileTranscript(snapshot *mutationstore.Snapshot, incorporated, steeringOutcome map[string]string) error {
+	for id, pending := range snapshot.PendingExecutions {
+		record := snapshot.Journal[id]
+		if pending.ExecutionState == "failureRecording" {
+			continue
+		}
+		if pending.Method != mutationstore.MethodQueue && pending.Method != mutationstore.MethodStart {
+			// Steering has its own delivery rules below.
+			continue
+		}
+		if stableTurnID, ok := incorporated[id]; ok && stableTurnID == pending.TurnID {
+			record.ExecutionState = "incorporated"
+			record.ProjectionState = appwire.MutationProjectionReflected
+			pending.ExecutionState = "incorporated"
+			pending.ProjectionState = appwire.MutationProjectionReflected
+			snapshot.PendingExecutions[id] = pending
+			snapshot.Journal[id] = record
+			continue
+		}
+		if pending.ExecutionState != "claimed" {
+			continue
+		}
+		if pending.Method == mutationstore.MethodQueue {
+			if err := ReturnClaimedQueued(snapshot, id, pending, &record); err != nil {
+				return err
+			}
+			record.ExecutionState = "accepted"
+			snapshot.Journal[id] = record
+		} else {
+			ReturnClaimedStart(snapshot, id, pending, &record)
+		}
+	}
+	// A legacy claimed steer is still accepted until the transcript proves
+	// delivery. Recover it in place so an unrecorded steer waits exactly once.
+	for _, id := range snapshot.SteeringOrder {
+		if pending, ok := snapshot.PendingExecutions[id]; ok && pending.ExecutionState == "claimed" {
+			pending.ExecutionState = "accepted"
+			snapshot.PendingExecutions[id] = pending
+			record := snapshot.Journal[id]
+			record.ExecutionState = "accepted"
+			snapshot.Journal[id] = record
+		}
+	}
+	// Restore can release an empty hold, but only a Stop can arm one.
+	ReconcileSteering(snapshot, func(id string) string {
+		if stableTurnID, ok := incorporated[id]; !ok || stableTurnID != snapshot.PendingExecutions[id].TurnID {
+			return ""
+		}
+		// A steer the transcript holds under its reserved turn is
+		// recorded whatever the entry's kind; a match never reads as
+		// unrecorded.
+		if state := steeringOutcome[id]; state != "" {
+			return state
+		}
+		return "incorporated"
+	}, false)
+	snapshot.QueueRevision++
+	return nil
+}

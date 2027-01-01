@@ -156,7 +156,7 @@ func (n *State) ResetAfterCompaction() {
 // LastProjection returns the raw block of the last NOTES_CONTEXT turn in a
 // restored history and whether any such turn was present. The projection record
 // holds the raw render, because that is what a fresh render is compared against
-// to gate the next append, so this must be read before escapeNotesHistoryTurns
+// to gate the next append, so this must be read before replay.EscapeNotesHistoryTurns
 // rewrites those turns for model context. Any NOTES_CONTEXT turn at all marks the
 // store as having been projected (the transition-to-empty rule), even when the
 // current store is empty.

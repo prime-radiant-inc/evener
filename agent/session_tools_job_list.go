@@ -92,7 +92,7 @@ func stableJobListCandidates(s *Session, jm *jobManager, filter jobview.Filter, 
 			shellItems = append(shellItems, row)
 		}
 	} else {
-		records, _, err := jm.listWithError(shellFilter)
+		records, _, err := jm.listing().ListPage(shellFilter)
 		if err != nil {
 			return nil, err
 		}
@@ -126,30 +126,31 @@ func stableJobListCandidates(s *Session, jm *jobManager, filter jobview.Filter, 
 // turnSlotOccupancyOf snapshots the live tree turn-slot occupancy for the
 // job_list footer and DetailedStatus, or nil when nothing is held (the common
 // idle case — no noise). Jobs/InUse/Cap come from the delegate controller that
-// admits and releases delegate turns; a session without a controller falls back
-// to its spawn counter. Drives sums the controller's attention-drive admissions
-// and the separate legacy drive budget (driveCounter) so a drive-saturated
-// tree with zero running jobs is visible rather than reporting a dead 0.
+// admits and releases delegate turns; a session without a controller reports
+// its resolved configured turn cap and only drive occupancy. Drives sums the
+// controller's attention-drive admissions and the separate notification-drive
+// budget (driveCounter) so a drive-saturated tree with zero running jobs is
+// visible rather than reporting a dead 0.
 func turnSlotOccupancyOf(s *Session) *turnSlotOccupancy {
 	if s == nil {
 		return nil
 	}
 	var total, jobs, limit int64
-	switch {
-	case s.delegateController != nil:
+	if s.delegateController != nil {
 		total, limit = s.delegateController.admittedTurns()
 		jobs = total
-	case s.treeCounter != nil:
-		total, jobs, _, limit = s.treeCounter.occupancy()
-	default:
-		return nil
+	} else {
+		limit = int64(s.cfg.MaxConcurrentDelegateTurns)
+		if limit <= 0 {
+			limit = defaultMaxConcurrentDelegateTurns
+		}
 	}
 	var drives int64
 	if s.delegateController != nil {
 		drives = s.delegateController.admittedDrives()
 	}
 	if s.driveCounter != nil {
-		legacyDrives, _, _, _ := s.driveCounter.occupancy()
+		legacyDrives, _ := s.driveCounter.Occupancy()
 		drives += legacyDrives
 	}
 	if total == 0 && drives == 0 {
@@ -422,8 +423,9 @@ type TurnSlotOccupancy struct {
 	InUse int64 `json:"in_use"`
 	Cap   int64 `json:"cap"`
 	Jobs  int64 `json:"jobs"`
-	// Drives is the live occupancy of the separate drive-turn budget
-	// (driveCounter); drive turns do not hold spawn-budget slots.
+	// Drives is the live occupancy of drive turns on the delegate controller
+	// and the separate notification-drive budget (driveCounter); drive turns
+	// do not hold job-admission slots.
 	Drives int64 `json:"drive_turns"`
 }
 

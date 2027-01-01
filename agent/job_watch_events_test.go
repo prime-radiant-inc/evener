@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
@@ -325,7 +326,7 @@ func TestOutputMatchWatchFiresOnAppendedBytes(t *testing.T) {
 		t.Fatalf("configure: %v", err)
 	}
 	run, _, _ := jm.recordForRead(rec.JobID)
-	if _, err := jm.appendJobOutput(rec.JobID, run.output, []byte("booting\nserver READY\n")); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, run.Output, []byte("booting\nserver READY\n")); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 
@@ -349,7 +350,7 @@ func TestOutputMatchHonorsScanOffsetThroughFeedPath(t *testing.T) {
 	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "(?i)ready"}); err != nil {
 		t.Fatalf("configure: %v", err)
 	}
-	cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: ""}]
+	cfg := jm.watches.Get(watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: ""})
 	if cfg == nil || cfg.outputMatcher == nil {
 		t.Fatal("output_match watch not installed")
 	}
@@ -395,7 +396,7 @@ func TestOutputMatchEndToEndOffsetThreadsFromStore(t *testing.T) {
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	run, _, _ := jm.recordForRead(rec.JobID)
-	output := run.output
+	output := run.Output
 
 	// Pre-watch output: 100 lifetime bytes the matcher never sees. appendJobOutput
 	// feeds only installed watches, and none exists yet, so the store advances while
@@ -417,7 +418,7 @@ func TestOutputMatchEndToEndOffsetThreadsFromStore(t *testing.T) {
 	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "(?i)ready"}); err != nil {
 		t.Fatalf("configure: %v", err)
 	}
-	cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: ""}]
+	cfg := jm.watches.Get(watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: ""})
 	if cfg == nil || cfg.outputMatcher == nil {
 		t.Fatal("output_match watch not installed")
 	}
@@ -498,7 +499,7 @@ func TestAttachScanFiresOnceForAlreadyPrintedToken(t *testing.T) {
 	// Three matching lines retained BEFORE the watch is configured. No watch exists,
 	// so appendJobOutput advances the store but fires nothing.
 	run, _, _ := jm.recordForRead(rec.JobID)
-	if _, err := jm.appendJobOutput(rec.JobID, run.output, []byte("ready\nready\nready\n")); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, run.Output, []byte("ready\nready\nready\n")); err != nil {
 		t.Fatalf("pre-watch append: %v", err)
 	}
 	if len(notified) != 0 {
@@ -531,7 +532,7 @@ func TestAttachScanSendArmFiresOnce(t *testing.T) {
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	run, _, _ := jm.recordForRead(rec.JobID)
-	if _, err := jm.appendJobOutput(rec.JobID, run.output, []byte("ready one\nready two\nready three\n")); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, run.Output, []byte("ready one\nready two\nready three\n")); err != nil {
 		t.Fatalf("pre-watch append: %v", err)
 	}
 
@@ -548,7 +549,7 @@ func TestAttachScanSendArmFiresOnce(t *testing.T) {
 	}
 
 	jm.mu.Lock()
-	cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: watch.Caller}]
+	cfg := jm.watches.Get(watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: watch.Caller})
 	var pendingCount int
 	var lastReason string
 	if cfg != nil {
@@ -580,7 +581,7 @@ func TestAttachScanTokenStraddlingBoundaryFiresOnce(t *testing.T) {
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	run, _, _ := jm.recordForRead(rec.JobID)
-	output := run.output
+	output := run.Output
 	// Partial token with no newline retained before attach.
 	if _, err := jm.appendJobOutput(rec.JobID, output, []byte("rea")); err != nil {
 		t.Fatalf("partial append: %v", err)
@@ -624,7 +625,7 @@ func TestAttachScanNoMatchThenLiveFires(t *testing.T) {
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	run, _, _ := jm.recordForRead(rec.JobID)
-	output := run.output
+	output := run.Output
 
 	res, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "(?i)ready"})
 	if err != nil {
@@ -656,7 +657,7 @@ func TestAttachScanIdempotentReinstallDoesNotRefire(t *testing.T) {
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	run, _, _ := jm.recordForRead(rec.JobID)
-	if _, err := jm.appendJobOutput(rec.JobID, run.output, []byte("ready\n")); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, run.Output, []byte("ready\n")); err != nil {
 		t.Fatalf("pre-watch append: %v", err)
 	}
 
@@ -727,7 +728,7 @@ func TestConcreteWatchFlushesBeforeTerminalNotification(t *testing.T) {
 		t.Fatalf("configure: %v", err)
 	}
 	run, _, _ := jm.recordForRead(rec.JobID)
-	if _, err := jm.appendJobOutput(rec.JobID, run.output, []byte("server ready")); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, run.Output, []byte("server ready")); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 
@@ -797,7 +798,7 @@ func TestProgressTimerStopsOnClose(t *testing.T) {
 	// restart the goroutine directly at 10 ms after installation.
 	key := watchKey{VisibleSessionID: jm.sessionID, Target: "caller"}
 	jm.mu.Lock()
-	cfg := jm.watches[key]
+	cfg := jm.watches.Get(key)
 	closeWatchConfig(cfg)          // stop the slow goroutine; resets cfg.progressStop
 	cfg.progressIntervalMS = 10    // 10 ms test-scoped interval
 	stop := cfg.initProgressStop() // close() will close this via closeWatchConfig
@@ -1132,7 +1133,8 @@ func TestTerminalCatchupProgressOnlyRespectsValidationBoundaries(t *testing.T) {
 			t.Fatalf("createShell: %v", err)
 		}
 		jm.mu.Lock()
-		jm.running[rec.JobID].finalize = &finalizeAttempt{done: make(chan struct{})}
+		run := jm.runs.Get(rec.JobID)
+		run.Finalize = &job.FinalizeAttempt{Done: make(chan struct{})}
 		jm.mu.Unlock()
 
 		res, err := jm.configureWatch(watch.Request{Target: rec.JobID, ProgressIntervalMS: 5000})
@@ -1224,7 +1226,7 @@ func TestOutputMatchFiresInsideOneEnormousLine(t *testing.T) {
 		t.Fatalf("configure: %v", err)
 	}
 	run, _, _ := jm.recordForRead(rec.JobID)
-	output := run.output
+	output := run.Output
 	blob := strings.Repeat("=", 5000) + "BUILD_DONE" + strings.Repeat("=", 5000)
 	for off := 0; off < len(blob); off += 1024 {
 		end := min(off+1024, len(blob))
@@ -1281,7 +1283,7 @@ func TestOutputMatchFiresOnceAcrossAttachStreamAndTerminal(t *testing.T) {
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	run, _, _ := jm.recordForRead(rec.JobID)
-	output := run.output
+	output := run.Output
 	// Pre-watch output holding the match, inside a line longer than the window
 	// and with no terminator — every trap at once.
 	if _, err := jm.appendJobOutput(rec.JobID, output, []byte(strings.Repeat("=", 5000)+"BUILD_DONE")); err != nil {
@@ -1320,7 +1322,7 @@ func TestOutputMatchFiresOnceAcrossAttachStreamAndTerminal(t *testing.T) {
 // TestOutputMatchWatchOnJobWithNoOutputStoreIsLoud covers Step 3: a watchable
 // running job whose output store is missing cannot be level-checked at all.
 // isWatchableConcreteJobLocked only requires the job to be live and non-terminal,
-// so run.output == nil is reachable — and it used to be a silent no-fire, leaving
+// so run.Output == nil is reachable — and it used to be a silent no-fire, leaving
 // a watch that looks armed but can never see the output already produced. It now
 // tells the caller.
 func TestOutputMatchWatchOnJobWithNoOutputStoreIsLoud(t *testing.T) {
@@ -1331,14 +1333,15 @@ func TestOutputMatchWatchOnJobWithNoOutputStoreIsLoud(t *testing.T) {
 
 	rec, _ := jm.createShell(createShellOpts{Command: "sleep 30"})
 	jm.mu.Lock()
-	output := jm.running[rec.JobID].output
-	jm.running[rec.JobID].output = nil
+	run := jm.runs.Get(rec.JobID)
+	output := run.Output
+	run.Output = nil
 	jm.mu.Unlock()
 	// Put the store back before teardown: the job still has to finalize normally.
 	t.Cleanup(func() {
 		jm.mu.Lock()
-		if run := jm.running[rec.JobID]; run != nil {
-			run.output = output
+		if run := jm.runs.Get(rec.JobID); run != nil {
+			run.Output = output
 		}
 		jm.mu.Unlock()
 		finishRunningTestJob(t, jm, rec.JobID)

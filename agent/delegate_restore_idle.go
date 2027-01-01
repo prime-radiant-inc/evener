@@ -86,7 +86,7 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 	if wantDir != "" && filepath.Clean(childEnv.WorkingDirectory()) != filepath.Clean(wantDir) {
 		return nil, false, fmt.Errorf("committed delegate environment is rooted at %s, want %s", childEnv.WorkingDirectory(), wantDir)
 	}
-	activatedSkillBodies, err := restoreFrozenSkillBodies(descriptor.FrozenSkillNames, descriptor.FrozenSkillBodies)
+	activatedSkillBodies, err := descriptor.RestoreFrozenSkillBodies()
 	if err != nil {
 		return nil, false, err
 	}
@@ -144,7 +144,6 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 			descendantEvent:               inherited.descendantEvent,
 			descendantRecorded:            inherited.descendantRecorded,
 			descendantPublication:         inherited.descendantPublication,
-			treeCounter:                   s.cfg.spawn.treeCounter,
 			driveCounter:                  s.cfg.spawn.driveCounter,
 			parentSteer:                   s.steerWithProvenance,
 			parentSystemNotification:      s.routeSystemNotification,

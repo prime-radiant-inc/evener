@@ -224,8 +224,9 @@ type watchConfig struct {
 	// createdAt is the install time of this live watch config, stamped from
 	// jm.now() in newWatchConfig and surfaced by job_list (spec §4 F2). A
 	// replacement config is a new watch, so it gets a fresh timestamp. Configs
-	// reconstructed into terminalFlush on restore are never built via
-	// newWatchConfig and so are intentionally left zero (they are not live).
+	// reconstructed into the detached terminal-flush set on restore are never
+	// built via newWatchConfig and so are intentionally left zero (they are not
+	// live).
 	createdAt time.Time
 }
 type watchSendDelivery struct {

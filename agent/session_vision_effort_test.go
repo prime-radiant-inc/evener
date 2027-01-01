@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/afero"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -28,18 +30,9 @@ const (
 
 func newVisionEffortSession(t *testing.T, levels ...string) (*Session, *fakeAdapter) {
 	t.Helper()
-	dir := t.TempDir()
 	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response { return llm.Response{Message: llm.Assistant(visionOutputSentinel)} })
-	c := llm.NewClient()
-	c.Register(adapter)
 	profile := withEffortLevels(NewOpenAIProfile("o3-mini"), levels...)
-	sess, err := NewSession(c, profile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir:        dir,
-		ReasoningEffort: "max",
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess := newVisionClientSession(t, "", SessionConfig{ReasoningEffort: "max"}, profile, adapter)
 	t.Cleanup(func() { sess.Close() })
 	drainSessionEvents(sess)
 	return sess, adapter
@@ -61,6 +54,37 @@ func TestDescribeImage_ClampsEffortToProfileLevels(t *testing.T) {
 	requests := adapter.Requests()
 	if len(requests) != 1 || requests[0].ReasoningEffort == nil || *requests[0].ReasoningEffort != "low" {
 		t.Fatalf("vision request effort = %#v, want low", requests)
+	}
+}
+
+// The vision side-channel (describeImage) builds its request manually rather
+// than via buildModelRequest, so it needs its own SupportsReasoning guard —
+// covered separately here since it has its own bug-prone code path.
+func TestDescribeImage_OmitsEffortWhenProfileDoesNotSupportReasoning(t *testing.T) {
+	t.Parallel()
+	var sawEffort bool
+	adapter := newFakeAdapter("lunaroute", func(req llm.Request) llm.Response {
+		sawEffort = req.ReasoningEffort != nil
+		return llm.Response{Message: llm.Assistant("an image of a cat")}
+	})
+	profile := nonReasoningProfile(t, "tiny-chat")
+	sess := newVisionClientSession(t, "", SessionConfig{
+		ReasoningEffort: "high",
+		testOnly:        testConfig{metaFS: afero.NewMemMapFs()},
+	}, profile, adapter)
+	t.Cleanup(func() { sess.Close() })
+	drainSessionEvents(sess)
+
+	desc := sess.describeImage(context.Background(), tool.ExecResult{
+		ImageData:      []byte("fake-png-bytes"),
+		ImageMediaType: "image/png",
+		ImagePrompt:    "what is in this image",
+	})
+	if desc == "" {
+		t.Fatal("describeImage returned empty description")
+	}
+	if sawEffort {
+		t.Fatal("vision request set ReasoningEffort, want nil (profile declared non-reasoning)")
 	}
 }
 

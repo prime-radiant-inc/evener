@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 )
@@ -77,58 +78,61 @@ func TestReadJobOutputRefusesUnreadableOrUnvouchedOutput(t *testing.T) {
 	}
 }
 
-// Listing applies the offset and then the limit to the newest-first order, with
-// jobs that started together in id order, and still reports how many matched.
-func TestJobListAppliesOffsetAndLimitNewestFirst(t *testing.T) {
-	t.Parallel()
+// Closed job output is read through one opened regular file, never through a
+// symlink planted at the output path.
+func TestReadOutputRefusesASymlinkedOutputFile(t *testing.T) {
 	jm := newTestJM(t)
-	for _, job := range []struct {
-		id     string
-		offset time.Duration
-	}{
-		{"job_tied_b", 0}, {"job_tied_a", 0}, {"job_middle", time.Second}, {"job_newest", 2 * time.Second},
-	} {
-		id, started := job.id, agenttest.ClockStart().Add(job.offset)
-		if err := jm.appendJobEvents([]jobstore.Event{
-			{Kind: jobstore.EventJobStarted, TS: started, JobID: id, Type: jobstore.JobShell, OwnerSessionID: jm.sessionID, VisibleToSession: jm.sessionID, StartedAt: &started},
-			{Kind: jobstore.EventJobFinished, TS: started, JobID: id, Status: jobstore.StatusCompleted, EndedAt: &started, TerminalGen: "tg-" + id},
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, tc := range []struct {
-		name   string
-		filter jobview.Filter
-		want   []string
-	}{
-		{name: "limit", filter: jobview.Filter{Limit: 1}, want: []string{"job_newest"}},
-		{name: "offset_and_limit", filter: jobview.Filter{Offset: 1, Limit: 1}, want: []string{"job_middle"}},
-		{name: "same_start_time_in_id_order", filter: jobview.Filter{Offset: 2}, want: []string{"job_tied_a", "job_tied_b"}},
-		{name: "offset_past_end", filter: jobview.Filter{Offset: 5}, want: nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			jobs, total, err := jm.listWithError(tc.filter)
-			if err != nil || total != 4 {
-				t.Fatalf("listWithError = (%d jobs of %d, %v), want a total of 4", len(jobs), total, err)
-			}
-			var got []string
-			for _, rec := range jobs {
-				got = append(got, rec.JobID)
-			}
-			if len(got) != len(tc.want) {
-				t.Fatalf("listed %v, want %v", got, tc.want)
-			}
-			for i := range got {
-				if got[i] != tc.want[i] {
-					t.Fatalf("listed %v, want %v", got, tc.want)
-				}
-			}
-		})
-	}
-	if err := jm.closeStoreOnly(); err != nil {
+	t.Cleanup(func() { _ = jm.close() })
+	const jobID = "job_symlinked_output"
+	target := filepath.Join(t.TempDir(), "elsewhere.log")
+	if err := os.WriteFile(target, []byte("not this job's output\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := jm.listWithError(jobview.Filter{}); !errors.Is(err, jobstore.ErrStoreClosed) {
-		t.Fatalf("listWithError on a closed store = %v, want ErrStoreClosed", err)
+	outputPath := filepath.Join(jm.dir, "jobs", jobID+".log")
+	if err := os.MkdirAll(filepath.Dir(outputPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, outputPath); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Unix(1, 0).UTC()
+	if err := jm.store.Append(jobstore.Event{
+		Kind: jobstore.EventJobStarted, JobID: jobID, Type: jobstore.JobShell, Status: jobstore.StatusRunning,
+		OwnerSessionID: jobtest.OwnerSessionID, VisibleToSession: jobtest.OwnerSessionID, StartedAt: &start, OutputPath: outputPath,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if content, _, _, err := jm.readOutput(jobID, 1024); err == nil {
+		t.Fatalf("readOutput through a symlink = %q, nil; want an error", content)
+	}
+	if content, _, _, err := jm.readOutputFromHead(jobID, 1024); err == nil {
+		t.Fatalf("readOutputFromHead through a symlink = %q, nil; want an error", content)
+	}
+}
+
+// A finished job's output file that grew past the lifetime total its record
+// pins is refused rather than served with the extra bytes.
+func TestReadOutputRefusesAClosedFileThatGrewPastItsRecord(t *testing.T) {
+	jm := newTestJM(t)
+	t.Cleanup(func() { _ = jm.close() })
+	const jobID = "job_grown_output"
+	outputPath := writeFinishedJobWithOutput(t, jm, jobID, jobstore.JobShell, "done\n")
+	f, err := os.OpenFile(outputPath, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("later\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if content, _, _, err := jm.readOutput(jobID, 1024); err == nil {
+		t.Fatalf("readOutput of a grown closed file = %q, nil; want an error", content)
+	}
+	if content, _, _, err := jm.readOutputFromHead(jobID, 1024); err == nil {
+		t.Fatalf("readOutputFromHead of a grown closed file = %q, nil; want an error", content)
 	}
 }

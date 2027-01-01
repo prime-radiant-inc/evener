@@ -765,7 +765,7 @@ After successful input, the [CLI](../../cmd/evener/run.go) asks
 work before closing. Under the job manager lock,
 [`job.Drain`](../../agent/internal/supervision/job/drain.go) counts live shells
 and durable owner notices together so a completion cannot slip through when
-its process leaves the running map. The manager releases its lock before
+its process leaves the live run registry. The manager releases its lock before
 checking whether delegate attention covers that exact terminal generation.
 Check queued notices, pending watch sends, delegate attention and active
 children throughout the live tree. A forwarded record alone cannot keep an
@@ -1424,7 +1424,9 @@ watch another session receives does not hold the delegate it observes.
   still wakes the session. A watch that has not fired its first tick, one
   whose target has new output since the last fire, and a target that is stopping or
   finalizing all still hold.
-- Under the job manager lock, each watch's
+- Under the job manager lock, the
+  [watch registry](../../agent/internal/supervision/watch/registry.go)
+  owns active and detached watches without a lock of its own, and each watch's
   [`watch.Accounting`](../../agent/internal/supervision/watch/accounting.go)
   counts matches separately from deliveries. Only delivered conditions count
   toward the hourly backstop. A send frame counts once at settlement, even
@@ -1667,6 +1669,12 @@ delegate aggregates, optionally filtered by status/type. For each job ID,
 before filtering. If the live record no longer matches, its stored copy stays
 hidden. The tool applies the offset and limit once, after combining and
 sorting shell and delegate rows.
+
+[`job.Listing`](../../agent/internal/supervision/job/listing.go) snapshots
+live jobs before selecting journal rows. If a running job started after
+that snapshot, the listing refreshes its live fields after releasing the
+store lock. A page read reports a journal error to its caller. Detailed
+status can still show live jobs when the journal is unreadable.
 
 Target shape:
 

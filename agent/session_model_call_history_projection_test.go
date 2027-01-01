@@ -282,18 +282,26 @@ func TestTargetProjectionsSkipUnchangedList(t *testing.T) {
 		t.Fatal("test premise: the chat fixture target must drop replayed thinking")
 	}
 
+	var empty, latched Session
+	latched.latchNativeImageUnsupported(keepsEverything.ID(), keepsEverything.Model())
+	if !latched.isNativeImageUnsupported(keepsEverything) {
+		t.Fatal("test premise: the image rejection must be latched")
+	}
 	for _, tc := range []struct {
 		name    string
 		project func([]llm.Message) []llm.Message
 	}{
 		{
 			name: "tool-result media",
-			project: func() func([]llm.Message) []llm.Message {
-				var empty Session
-				return func(messages []llm.Message) []llm.Message {
-					return empty.projectToolResultMediaFor(keepsEverything, messages)
-				}
-			}(),
+			project: func(messages []llm.Message) []llm.Message {
+				return empty.projectToolResultMediaFor(keepsEverything, messages)
+			},
+		},
+		{
+			name: "latched tool-result media",
+			project: func(messages []llm.Message) []llm.Message {
+				return latched.projectToolResultMediaFor(keepsEverything, messages)
+			},
 		},
 		{
 			name: "thinking",
@@ -357,6 +365,27 @@ func TestProjectToolResultMediaForCopiesWhenPayloadDrops(t *testing.T) {
 	dropped := history[1].Content[0].ToolResult
 	if dropped == nil || len(dropped.ImageData) == 0 || dropped.ImageMediaType != "image/png" {
 		t.Fatalf("projection mutated the untrimmed source's media: %+v", dropped)
+	}
+}
+
+// Decoding a kept image is expensive. Dropping a later document must not
+// make projection decode that image again. Measure serially, as above.
+func TestProjectToolResultMediaForKeptImageBeforeDroppedDocument(t *testing.T) {
+	profile := namedOpenAIInstanceProfile("work", "gpt-5.4")
+	image, document := imageToolResultMessage(), documentToolResultMessage("call_pdf")
+	image.Content[0].ToolResult.ImageData = agenttest.PNG(t)
+	document.Content[0].ToolResult.ImageData = agenttest.PDF(t)
+	history := []llm.Message{image, document}
+	var s Session
+	projected := s.projectToolResultMediaFor(profile, history)
+	if &projected[0].Content[0] != &image.Content[0] || len(projected[1].Content[0].ToolResult.ImageData) != 0 || len(document.Content[0].ToolResult.ImageData) == 0 {
+		t.Fatal("expected only the copy of the document to lose its media")
+	}
+	allocs := func(messages []llm.Message) float64 {
+		return testing.AllocsPerRun(10, func() { s.projectToolResultMediaFor(profile, messages) })
+	}
+	if together, separate := allocs(history), allocs(history[:1])+allocs(history[1:]); together > separate {
+		t.Fatalf("projecting a PNG then a PDF allocated %v times, projecting them separately took %v", together, separate)
 	}
 }
 

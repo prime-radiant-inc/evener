@@ -51,8 +51,8 @@ func (jm *jobManager) configureHubRosterWatch(ctx context.Context, caller, note 
 		jm.mu.Unlock()
 		return watch.Result{}, err
 	}
-	existing := jm.watches[key]
-	if existing == nil && len(jm.watches) >= maxLiveWatches {
+	existing := jm.watches.Get(key)
+	if existing == nil && jm.watches.Len() >= maxLiveWatches {
 		jm.mu.Unlock()
 		return watch.Result{}, errors.New("invalid_request: too many live watches")
 	}
@@ -68,7 +68,7 @@ func (jm *jobManager) configureHubRosterWatch(ctx context.Context, caller, note 
 			jm.recordWatchEndedLocked(key, existing, "replaced")
 			closeWatchConfig(existing)
 		}
-		jm.watches[key] = cfg
+		jm.watches.Put(key, cfg)
 	}
 	result := watchResultFromConfig(cfg, existing != nil && !equal)
 	jm.mu.Unlock()
@@ -218,8 +218,8 @@ func (jm *jobManager) configureHubWatchContext(ctx context.Context, ref, instanc
 		jm.mu.Unlock()
 		return watch.Result{}, err
 	}
-	existing := jm.watches[key]
-	if existing == nil && len(jm.watches) >= maxLiveWatches {
+	existing := jm.watches.Get(key)
+	if existing == nil && jm.watches.Len() >= maxLiveWatches {
 		jm.mu.Unlock()
 		return watch.Result{}, errors.New("invalid_request: too many live watches")
 	}
@@ -235,7 +235,7 @@ func (jm *jobManager) configureHubWatchContext(ctx context.Context, ref, instanc
 			jm.recordWatchEndedLocked(key, existing, "replaced")
 			closeWatchConfig(existing)
 		}
-		jm.watches[key] = cfg
+		jm.watches.Put(key, cfg)
 	}
 	result := watchResultFromConfig(cfg, existing != nil && !equal)
 	jm.mu.Unlock()
@@ -662,7 +662,7 @@ func (jm *jobManager) endHubWatch(watchID, reason string, completion *watchSendD
 		jm.mu.Lock()
 		cfg.rejectingDelivery = false
 		cfg.terminalDeliveryPending = false
-		delete(jm.terminalFlush, cfg)
+		jm.watches.UnmarkDetached(cfg)
 		jm.mu.Unlock()
 		if err == nil {
 			err = errors.New("terminal watch send was not persisted")
@@ -687,13 +687,13 @@ func (jm *jobManager) endHubWatch(watchID, reason string, completion *watchSendD
 		}
 	}
 	jm.mu.Lock()
-	if jm.watches[key] != cfg {
+	if jm.watches.Get(key) != cfg {
 		cfg.terminalDeliveryPending = false
 		jm.forgetTerminalFlushIfEmptyLocked(cfg)
 		jm.mu.Unlock()
 		return nil
 	}
-	delete(jm.watches, key)
+	jm.watches.Remove(key)
 	jm.recordWatchEndedLocked(key, cfg, reason)
 	cfg.rejectingDelivery = false
 	jm.rememberDetachedPendingLocked(cfg)
@@ -1271,7 +1271,7 @@ func permanentHubWatchError(err error) bool {
 func (jm *jobManager) rosterConsumer() (string, <-chan struct{}) {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: hubRosterWatchKey, SendTo: watch.Caller}]
+	cfg := jm.watches.Get(watchKey{VisibleSessionID: jm.sessionID, Target: hubRosterWatchKey, SendTo: watch.Caller})
 	if cfg == nil {
 		return "", nil
 	}

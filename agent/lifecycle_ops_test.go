@@ -172,7 +172,7 @@ func TestLifecycleBackgroundShellQuiesces(t *testing.T) {
 	if running := sess.jobManager.runningJobIDs(); len(running) != 0 {
 		t.Fatalf("after quiesce, %d jobs still running, want 0", len(running))
 	}
-	jobs := sess.jobManager.list(jobview.Filter{})
+	jobs := sess.jobManager.listing().List(jobview.Filter{})
 	var shellJobs int
 	for _, rec := range jobs {
 		if rec.Type == jobstore.JobShell {

@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -99,7 +100,7 @@ func HeadlessUserInputTurn(clientMutationID, stableTurnID, text string, actor sc
 	turn := schema.NewTurn(schema.TurnUserInput, llm.User(text))
 	turn.ClientMutationID = clientMutationID
 	turn.StableTurnID = stableTurnID
-	setInputAuthor(&turn, actor)
+	conversation.SetInputAuthor(&turn, actor)
 	if clientMutationID != "" {
 		turn.ConversationInputIDs = []string{"client:" + clientMutationID}
 	}
@@ -115,7 +116,7 @@ func HeadlessSteeringTurn(steer HeadlessSteeringInput, owningTurnID string) sche
 	turn.ClientMutationID = steer.ClientMutationID
 	turn.StableTurnID = steer.StableTurnID
 	turn.OwningTurnID = owningTurnID
-	turn.Actor = turnActor(steer.Actor)
+	turn.Actor = conversation.TurnActor(steer.Actor)
 	if steer.Source == events.SteeringSourceUser {
 		ids := slices.Clone(steer.ConversationInputIDs)
 		if len(ids) == 0 && steer.ClientMutationID != "" {
@@ -204,7 +205,7 @@ func headlessSteeringInputs(snapshot *mutationstore.Snapshot, askPending bool) [
 		out = append(out, HeadlessSteeringInput{
 			ClientMutationID:     id,
 			StableTurnID:         pending.TurnID,
-			Text:                 rebuiltSteeringText(origin, queued.Text),
+			Text:                 replay.RebuiltSteeringText(origin, queued.Text),
 			Actor:                pendingSteeringActor(pending),
 			Source:               origin.Source(),
 			SteeringKind:         origin.SteeringKind(),

@@ -7,6 +7,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -81,12 +82,12 @@ func (w watchSendSettlement) settle() error {
 // watchConfigForKeyLocked returns the live or terminal-flush watch config that
 // currently holds a pending entry for key, or nil. Caller holds jm.mu.
 func (jm *jobManager) watchConfigForKeyLocked(key jobstore.WatchSendKey) *watchConfig {
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		if cfg.pending[key] != nil {
 			return cfg
 		}
 	}
-	for cfg := range jm.terminalFlush {
+	for cfg := range jm.watches.Detached() {
 		if cfg.pending[key] != nil {
 			return cfg
 		}
@@ -266,8 +267,8 @@ func jobProvenanceForWatch(jm *jobManager, jobID string) *provenance.Causal {
 		return nil
 	}
 	jm.mu.Lock()
-	if run := jm.running[jobID]; run != nil && run.rec != nil {
-		p := provenance.Clone(run.rec.Provenance)
+	if run := jm.runs.Get(jobID); run != nil {
+		p := provenance.Clone(run.Rec.Provenance)
 		jm.mu.Unlock()
 		return p
 	}
@@ -292,13 +293,13 @@ func (jm *jobManager) restoreWatchSendPending() error {
 	if len(rec.Pending) == 0 {
 		return nil
 	}
-	retired, err := jm.retiredDelegateJobIDs()
+	retired, err := job.RetiredDelegateJobIDs(jm.store)
 	if err != nil {
 		return err
 	}
 	states := make([]*jobstore.WatchSendState, 0, len(rec.Pending))
 	for _, state := range rec.Pending {
-		if state == nil || addressedThroughRetiredDelegate(state.Key, retired) {
+		if state == nil || job.AddressedThroughRetiredDelegate(state.Key, retired) {
 			continue
 		}
 		copied := *state
@@ -349,12 +350,9 @@ func (jm *jobManager) restoreWatchSendPending() error {
 			cfg.nextUpdateSeq = pending.UpdateSeq
 		}
 	}
-	if jm.terminalFlush == nil {
-		jm.terminalFlush = make(map[*watchConfig]bool)
-	}
 	for _, cfg := range cfgs {
 		if len(cfg.pending) != 0 {
-			jm.terminalFlush[cfg] = true
+			jm.watches.MarkDetached(cfg)
 		}
 	}
 	return nil

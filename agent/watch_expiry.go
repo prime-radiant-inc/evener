@@ -25,15 +25,15 @@ func (jm *jobManager) expireJobWatchesLocked(jobID string) ([]jobstore.Event, []
 	var registryEvents []jobstore.Event
 	var expired []expiredJobWatch
 
-	// The terminal job's record is still in jm.running here (the caller deletes it
+	// The terminal job's record is still in jm.runs here (the caller removes it
 	// after this returns), so its provenance is readable under the held lock
 	// without the store fallback jobProvenanceForWatch would otherwise need.
 	root := events.SessionEvent{SessionID: jm.sessionID}
-	if run := jm.running[jobID]; run != nil && run.rec != nil {
-		root.Provenance = provenance.Clone(run.rec.Provenance)
+	if run := jm.runs.Get(jobID); run != nil {
+		root.Provenance = provenance.Clone(run.Rec.Provenance)
 	}
 
-	for key, cfg := range jm.watches {
+	for key, cfg := range jm.watches.All() {
 		if key.Target != jobID {
 			continue
 		}
@@ -53,7 +53,7 @@ func (jm *jobManager) completeExpiredJobWatchesLocked(jobID string, expired []ex
 	root := events.SessionEvent{SessionID: jm.sessionID, Provenance: provenance.Clone(rootProvenance)}
 	endStatus, endReason, endOutputBytes := jm.terminalJobFactsLocked(jobID)
 	for _, e := range expired {
-		if jm.watches[e.key] != e.cfg {
+		if jm.watches.Get(e.key) != e.cfg {
 			continue
 		}
 		cfg := e.cfg
@@ -90,7 +90,7 @@ func (jm *jobManager) completeExpiredJobWatchesLocked(jobID string, expired []ex
 		}
 		jm.recordWatchEndedLocked(e.key, e.cfg, e.endReason)
 		closeWatchConfig(e.cfg)
-		delete(jm.watches, e.key)
+		jm.watches.Remove(e.key)
 	}
 	return notifications, deliveries
 }
@@ -206,7 +206,7 @@ func (jm *jobManager) noticeUnrestoredWatchEnds() error {
 		}
 		// A detached config, like the one restoreWatchSendPending rebuilds for
 		// a pending frame: enough identity for the send rail to route and settle
-		// this one frame, and never registered in jm.watches.
+		// this one frame, and never registered in the active set.
 		cfg := &watchConfig{
 			watchID:            watch.WatchID,
 			sourcePublic:       watchpkg.PublicSource(watch.Source, watch.Target),
@@ -340,9 +340,9 @@ func watchGenerationsThatSpoke(stored []jobstore.Event) map[watchFrameOrigin]boo
 // end-notice text. The caller holds jm.mu and runs inside the finalize path,
 // before the run record is deleted, so the terminal is still reachable.
 func (jm *jobManager) terminalJobFactsLocked(jobID string) (status jobstore.Status, reason string, outputBytes int64) {
-	run := jm.running[jobID]
-	if run == nil || run.terminal == nil {
+	run := jm.runs.Get(jobID)
+	if run == nil || run.Terminal == nil {
 		return "", "", 0
 	}
-	return run.terminal.status, run.terminal.reason, run.terminal.outputBytes
+	return run.Terminal.Status, run.Terminal.Reason, run.Terminal.OutputBytes
 }

@@ -74,7 +74,7 @@ func (s *Session) maybeElicitNoteBeforeCompaction(ctx context.Context, history [
 		if !s.contextMgr.HasClient() {
 			return // no elicitor available (no client) — skip silently
 		}
-		raw, err = s.contextMgr.ElicitNote(ctx, foldable, skillInventorySummaries(inventory))
+		raw, err = s.contextMgr.ElicitNote(ctx, foldable, skillstate.InventorySummaries(inventory))
 	}
 	if err != nil {
 		s.emit(delivery.BareWarningDataFromError("note elicitation failed", err))
@@ -86,7 +86,7 @@ func (s *Session) maybeElicitNoteBeforeCompaction(ctx context.Context, history [
 	// that appeared mid-elicitation) records nothing, so a losing attempt
 	// writes no metadata. A whitespace-only elicited note pins nothing — the
 	// same visible note behavior the pre-persistence elicitor had.
-	note, selection := parseSkillReloadElicitation(raw, inventory)
+	note, selection := skillstate.ParseReloadElicitation(raw, inventory)
 	if strings.TrimSpace(note) == "" {
 		note = ""
 	}
@@ -257,7 +257,7 @@ func (s *Session) fireWarnCompactNudge() bool {
 	s.nudgedSinceCompact = true
 	s.mu.Unlock()
 	canCompact := s.canInstructTool("compact_context")
-	nudge := selfCompactNudge(canCompact, skillInventoryNames(s.advertisedSkillInventory()))
+	nudge := selfCompactNudge(canCompact, skillstate.InventoryNames(s.advertisedSkillInventory()))
 	if !s.steerCompactNotice(nudge, canCompact, "compact nudge admission failed") {
 		s.mu.Lock()
 		s.nudgedSinceCompact = false
@@ -275,7 +275,7 @@ func (s *Session) fireEarlyCompactDisclosure(usedTokens int) bool {
 	}
 	s.earlyCompactDisclosedSinceCompact = true
 	s.mu.Unlock()
-	msg := earlyCompactDisclosure(usedTokens, skillInventoryNames(s.advertisedSkillInventory()))
+	msg := earlyCompactDisclosure(usedTokens, skillstate.InventoryNames(s.advertisedSkillInventory()))
 	if !s.steerCompactNotice(msg, true, "early compact disclosure admission failed") {
 		s.mu.Lock()
 		s.earlyCompactDisclosedSinceCompact = false

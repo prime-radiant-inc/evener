@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -283,6 +284,53 @@ func TestRetirementTimerBlockedDurationNeverAccruesEligibility(t *testing.T) {
 	clk.fire(t)
 	h.awaitCall(t)
 	h.awaitPhase(t, "retiring")
+}
+
+func TestRetirementTimerIdleReleaseCheckFencesWithoutRenewal(t *testing.T) {
+	t.Parallel()
+	for _, work := range []bool{false, true} {
+		t.Run(fmt.Sprintf("overlappingWork=%v", work), func(t *testing.T) {
+			ctrl, clk := newAckRetirementController(t)
+			h := startRetirementRun(t, ctrl, commitClaim(ctrl))
+			root := newQueuePersistTestSession(t, t.TempDir())
+			if err := ctrl.AttachRoot(root); err != nil {
+				t.Fatal(err)
+			}
+			clk.awaitArm(t)
+			check, err := ctrl.beginLease(root.ID(), "delegate", retirementIdleReleaseCheck)
+			if err != nil {
+				t.Fatal(err)
+			}
+			clk.awaitDisarm(t)
+			clk.Advance(time.Hour)
+			for _, manual := range []bool{true, false} {
+				if claim, snapshot, err := ctrl.TryClaim(manual); err != nil || claim != nil || len(snapshot.Blockers) == 0 || !snapshot.Deadline.Equal(clk.Now()) {
+					t.Fatalf("claim during idle check (manual=%v): %+v, %v", manual, snapshot, err)
+				}
+			}
+			if !work {
+				check()
+				if d := clk.awaitArm(t); d != 0 {
+					t.Fatalf("overdue timer armed for %v", d)
+				}
+				clk.fire(t)
+				h.awaitCall(t)
+				h.awaitPhase(t, "retiring")
+				return
+			}
+			// An overlapping mutation still starts a new full interval, even
+			// when it finishes before the idle check.
+			finish, err := ctrl.BeginMutation(root.ID(), "turn")
+			if err != nil {
+				t.Fatal(err)
+			}
+			finish()
+			check()
+			if d := clk.awaitArm(t); d != time.Hour {
+				t.Fatalf("arm after work = %v, want full interval", d)
+			}
+		})
+	}
 }
 
 // TestRetirementTimerStatusTrafficLeavesDeadlineUnchanged proves reads —

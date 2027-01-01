@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -32,10 +33,10 @@ func (r *turnRun) finishRounds(goalLive bool) (finished turn.Outcome, err error)
 
 // stripLiveRollover cuts the response at a forged boundary and clears its
 // continuation anchor, returning what the session announces.
-func (r *turnRun) stripLiveRollover() (strip liveRolloverStrip, anchor string, stripped bool) {
-	strip, stripped = stripLiveRollover(&r.accepted.reply)
+func (r *turnRun) stripLiveRollover() (strip model.LiveRolloverStrip, anchor string, stripped bool) {
+	strip, stripped = model.StripLiveRollover(&r.accepted.reply)
 	if !stripped {
-		return liveRolloverStrip{}, "", false
+		return model.LiveRolloverStrip{}, "", false
 	}
 	if r.accepted.reply.ID != "" {
 		anchor = r.accepted.reply.ID
@@ -99,6 +100,9 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.R
 	}
 	content, calls := run.rounds.ReadReply(reply)
 	text := run.rounds.LastText
+	if diagnostics := delegateRunDiagnosticsFromContext(ctx); diagnostics != nil {
+		diagnostics.recordAttempt(reply.Finish.Reason, content.NoContent, reply.Usage)
+	}
 	pauseTurn := reply.Finish.Reason == llm.FinishReasonPauseTurn
 	// Keep partial provider state (such as a server-side web search) and
 	// terminal settlements even when they have no text or client tool calls.

@@ -13,9 +13,9 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func managerDelegateRegistration(t *testing.T, hubOnly bool) *tool.RegisteredTool {
+func managerDelegateSession(t *testing.T, hubOnly bool) (*Session, *tool.RegisteredTool) {
 	t.Helper()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
+	root := newManagerHubRoot(t, newMessagingAdapter(), nil)
 	if hubOnly {
 		root.mu.Lock()
 		root.profile = &provider.Profile{}
@@ -26,6 +26,12 @@ func managerDelegateRegistration(t *testing.T, hubOnly bool) *tool.RegisteredToo
 	if registered == nil {
 		t.Fatal("Manager delegate tool not registered")
 	}
+	return root, registered
+}
+
+func managerDelegateRegistration(t *testing.T, hubOnly bool) *tool.RegisteredTool {
+	t.Helper()
+	_, registered := managerDelegateSession(t, hubOnly)
 	return registered
 }
 
@@ -95,11 +101,7 @@ func TestManagerDelegateHubCallNamesEveryRejectedArgument(t *testing.T) {
 // repair can drop the extra.
 func TestManagerDelegateHubExtraRefusedAtRegistryDispatch(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	registered := root.reg.Get("delegate")
-	if registered == nil {
-		t.Fatal("Manager delegate tool not registered")
-	}
+	root, _ := managerDelegateSession(t, false)
 	res := root.reg.ExecuteCall(context.Background(), nil, llm.ToolCallData{
 		ID:        "dispatch-hub-extra",
 		Name:      "delegate",
@@ -197,7 +199,7 @@ func TestManagerDelegateHubOnlyEmptyEnumPlaceholderIsNotRefused(t *testing.T) {
 // invariant actually says.
 func TestHubDelegateSchemaCarriesTheCurrentRoster(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
+	root := newManagerHubRoot(t, newMessagingAdapter(), nil)
 
 	// A role whose default tools include a tool the session registers, so its
 	// roster entry is neither empty nor trivially stable.
@@ -275,7 +277,7 @@ func TestHubDelegateSchemaCarriesTheCurrentRoster(t *testing.T) {
 // Manager composition put there, untouched.
 func TestHubRosterWriteLeavesThePublishedSchemaAlone(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
+	root := newManagerHubRoot(t, newMessagingAdapter(), nil)
 	root.mu.Lock()
 	root.pluginAgents["schema-probe"] = plugin.Agent{
 		Name:       "schema-probe",
@@ -376,7 +378,7 @@ func TestManagerAndOrdinaryDelegateSchemasAgreeOnTheRoster(t *testing.T) {
 	// every rebuild, so a decoration that appended to the PREVIOUS composed
 	// description instead of composing from the base would grow the text without
 	// bound — and the roster is a sentence a model reads, not a set it dedupes.
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
+	root := newManagerHubRoot(t, newMessagingAdapter(), nil)
 	root.mu.Lock()
 	defer root.mu.Unlock()
 	root.pluginAgents["schema-probe"] = plugin.Agent{Name: "schema-probe", Tools: []string{"read_file"}, PluginName: "test"}

@@ -134,12 +134,13 @@ func (jm *jobManager) appendWatchRegistryEvents(events []jobstore.Event) error {
 	return nil
 }
 
-// liveWatchSummaries snapshots the session's active watch configs (jm.watches
-// only; terminalFlush is drain-only residue and excluded) into model-facing
-// rows for job_list. One row per live config, ordered by source for stable
-// output. The visibility walk runs under jm.mu; the formatting and ordering it
-// feeds run outside it, so job_list's read no longer holds the lock the delivery
-// path needs for work that reads no shared state.
+// liveWatchSummaries snapshots the session's active watch configs (active
+// registry entries only; detached terminal-flush configs are drain-only residue
+// and excluded) into model-facing rows for job_list. One row per live config,
+// ordered by source for stable output. The visibility walk runs under jm.mu;
+// the formatting and ordering it feeds run outside it, so job_list's read no
+// longer holds the lock the delivery path needs for work that reads no shared
+// state.
 // watchHistoryCap bounds the recent-watch ring surfaced by job_list. Old entries
 // are trimmed; the ring is a debugging aid, not a durable audit log.
 const watchHistoryCap = 16

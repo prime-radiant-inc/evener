@@ -31,6 +31,13 @@ import (
 // round steers vision unavailable for the file instead of blaming a provider
 // that was handed nothing.
 
+type chatVisionFixture struct {
+	providerID      string
+	inputModalities []string
+	mediaPart       string
+	description     string
+}
+
 // chatVisionSession builds the #5472 session: an openai-compatible provider
 // with a real chat-completions transport behind an httptest server, a row
 // that declares image input the way a gateway vision model does, and a live
@@ -41,72 +48,12 @@ import (
 // produced for the stripped PDF describe.
 func chatVisionSession(t *testing.T) (*Session, *[]map[string]any) {
 	t.Helper()
-	var mu sync.Mutex
-	var requests []map[string]any
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.Method == http.MethodGet {
-			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"vision-model","object":"model"}]}`))
-			return
-		}
-		var body map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Error(err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		mu.Lock()
-		requests = append(requests, body)
-		mu.Unlock()
-		if !chatRequestCarriesImage(body) {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":{"message":"no document provided","type":"invalid_request_error"}}`))
-			return
-		}
-		if stream, _ := body["stream"].(bool); stream {
-			w.Header().Set("Content-Type", "text/event-stream")
-			chunk := map[string]any{"id": "describe", "object": "chat.completion.chunk", "model": "vision-model", "choices": []any{
-				map[string]any{"index": 0, "delta": map[string]any{"role": "assistant", "content": "image-result-5472"}, "finish_reason": "stop"},
-			}}
-			fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", mustJSON(t, chunk))
-			return
-		}
-		_, _ = w.Write([]byte(`{"id":"describe","object":"chat.completion","model":"vision-model","choices":[{"index":0,"message":{"role":"assistant","content":"image-result-5472"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`))
-	}))
-	t.Cleanup(srv.Close)
-	dir := t.TempDir()
-	client := registryClientAt(t, dir, map[string]registry.Provider{
-		"chatvision": {
-			Base: "openai-compatible", APIKey: "test", DefaultModel: "vision-model", InheritModels: new(false),
-			Transport: registry.Transport{BaseURL: srv.URL},
-			Models: map[string]registry.Model{"vision-model": {Caps: registry.Caps{
-				InputModalities: []string{"text", "image"},
-			}}},
-		},
-	}, []string{"chatvision"})
-	sess := newSession(t, withClient(client),
-		withProfile(resolveClientProfile(t, client, "chatvision/vision-model")),
-		withConfig(SessionConfig{StateDir: dir}))
-	return sess, &requests
-}
-
-// chatRequestCarriesImage reports whether a chat-completions body's user
-// content holds any image_url part — the one shape that proves media bytes
-// reached the provider on this protocol.
-func chatRequestCarriesImage(body map[string]any) bool {
-	messages, _ := body["messages"].([]any)
-	for _, m := range messages {
-		message, _ := m.(map[string]any)
-		if content, ok := message["content"].([]any); ok {
-			for _, part := range content {
-				entry, _ := part.(map[string]any)
-				if entry["type"] == "image_url" {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	return newChatVisionSession(t, chatVisionFixture{
+		providerID:      "chatvision",
+		inputModalities: []string{"text", "image"},
+		mediaPart:       "image_url",
+		description:     "image-result-5472",
+	})
 }
 
 // chatFileVisionSession mirrors chatVisionSession with the one difference
@@ -116,6 +63,16 @@ func chatRequestCarriesImage(body map[string]any) bool {
 // without one with the document-less error — a gateway that implements the
 // file part but was handed nothing.
 func chatFileVisionSession(t *testing.T) (*Session, *[]map[string]any) {
+	t.Helper()
+	return newChatVisionSession(t, chatVisionFixture{
+		providerID:      "chatdocvision",
+		inputModalities: []string{"text", "image", "pdf"},
+		mediaPart:       "file",
+		description:     "file-result-5472",
+	})
+}
+
+func newChatVisionSession(t *testing.T, fixture chatVisionFixture) (*Session, *[]map[string]any) {
 	t.Helper()
 	var mu sync.Mutex
 	var requests []map[string]any
@@ -134,7 +91,7 @@ func chatFileVisionSession(t *testing.T) (*Session, *[]map[string]any) {
 		mu.Lock()
 		requests = append(requests, body)
 		mu.Unlock()
-		if !chatRequestCarriesFile(body) {
+		if !chatRequestCarriesPart(body, fixture.mediaPart) {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":{"message":"no document provided","type":"invalid_request_error"}}`))
 			return
@@ -142,47 +99,28 @@ func chatFileVisionSession(t *testing.T) (*Session, *[]map[string]any) {
 		if stream, _ := body["stream"].(bool); stream {
 			w.Header().Set("Content-Type", "text/event-stream")
 			chunk := map[string]any{"id": "describe", "object": "chat.completion.chunk", "model": "vision-model", "choices": []any{
-				map[string]any{"index": 0, "delta": map[string]any{"role": "assistant", "content": "file-result-5472"}, "finish_reason": "stop"},
+				map[string]any{"index": 0, "delta": map[string]any{"role": "assistant", "content": fixture.description}, "finish_reason": "stop"},
 			}}
 			fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", mustJSON(t, chunk))
 			return
 		}
-		_, _ = w.Write([]byte(`{"id":"describe","object":"chat.completion","model":"vision-model","choices":[{"index":0,"message":{"role":"assistant","content":"file-result-5472"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`))
+		fmt.Fprintf(w, `{"id":"describe","object":"chat.completion","model":"vision-model","choices":[{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`, fixture.description)
 	}))
 	t.Cleanup(srv.Close)
 	dir := t.TempDir()
 	client := registryClientAt(t, dir, map[string]registry.Provider{
-		"chatdocvision": {
+		fixture.providerID: {
 			Base: "openai-compatible", APIKey: "test", DefaultModel: "vision-model", InheritModels: new(false),
 			Transport: registry.Transport{BaseURL: srv.URL},
 			Models: map[string]registry.Model{"vision-model": {Caps: registry.Caps{
-				InputModalities: []string{"text", "image", "pdf"},
+				InputModalities: fixture.inputModalities,
 			}}},
 		},
-	}, []string{"chatdocvision"})
+	}, []string{fixture.providerID})
 	sess := newSession(t, withClient(client),
-		withProfile(resolveClientProfile(t, client, "chatdocvision/vision-model")),
+		withProfile(resolveClientProfile(t, client, fixture.providerID+"/vision-model")),
 		withConfig(SessionConfig{StateDir: dir}))
 	return sess, &requests
-}
-
-// chatRequestCarriesFile reports whether a chat-completions body's user
-// content holds any file part — the shape that proves document bytes reached
-// the provider on this protocol.
-func chatRequestCarriesFile(body map[string]any) bool {
-	messages, _ := body["messages"].([]any)
-	for _, m := range messages {
-		message, _ := m.(map[string]any)
-		if content, ok := message["content"].([]any); ok {
-			for _, part := range content {
-				entry, _ := part.(map[string]any)
-				if entry["type"] == "file" {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 // The composed world the file part enables: a chat route whose row declares

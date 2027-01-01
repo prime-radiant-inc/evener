@@ -83,6 +83,9 @@ when a turn can take that work. Native and headless sessions use the same
 [queue and steering commands](../../agent/internal/admission/commands.go)
 and [claims](../../agent/internal/admission/claims.go). The mutation journal
 keeps accepted client input recoverable across restarts.
+Recovery matches both the mutation ID and the reserved turn ID before treating
+claimed input as delivered. A stopped session shows the same waiting input
+without writing the recovery result to disk.
 
 A steer that reaches a session whose daemon has died wakes it, as a sent or
 queued message does: a client may still show a turn whose daemon has just died,
@@ -323,6 +326,7 @@ sender has been told it was delivered.
 
 The hub refuses a message over 16 KiB and a sender's twenty-first in ten
 minutes. A receiver holds at most 20 unread. Each refusal names its limit.
+No other limit applies to a conversation between sessions.
 
 Between hubs, the sender's hub names the sender and checks message bounds and
 the sender's ten-minute rate window before forwarding, and the receiver's hub
@@ -333,10 +337,18 @@ applies every rule above. See
 
 A session can message every other running session of its project in one send
 by passing `toProject` instead of a recipient ref. The project is the
-session's git repository when git names one, and otherwise the session's
-directory on its own host. The sender's hub charges the send once, as one
+session's git repository when git names one, and otherwise the directory its
+working directory resolves to on its own host, as the
+[Navigation boundary](session-activity.md#navigation-boundary) defines it.
+Two clones of one repository on the same host are one project for a send,
+however the rail groups their rows. Evener takes the origin a session's
+checkout records and does not check that the checkout belongs to the
+repository that origin names. A checkout that names another repository as
+its origin joins that repository's sessions. A directory whose sessions
+record different repositories has none, and its sends stay in that directory. The sender's hub charges the send once, as one
 message in the sender's ten-minute window, before it lists any receiver, and
-a receiving hub charges nothing. A send refused outright leaves the window:
+a receiving hub charges nothing. A send has no cap on receivers and no per-hub
+limit. A send refused outright leaves the window:
 no other session of the project runs, the hub cannot read the tree that names
 the caller's project, or the caller has neither a directory nor a repository
 to name a project.
@@ -361,6 +373,12 @@ longer connected is still named unreachable. A retry sends the message as it
 was first sent, whichever turn asks for it. A receiver whose new attempt is
 refused stays unknown, because the first attempt may have delivered. A retry
 with no text sends the recorded text, and one with different text is refused.
+When the hub no longer holds the record, a retry that carries the original
+text is a first attempt: it lists the sessions running then, a receiver that
+accepted before sees nothing twice because its own journal already holds the
+message, and a session that started since may receive it. A retry with no text
+and no record is refused, because the first attempt's outcome is unresolved
+and there is nothing to send.
 
 A repository send lists its receivers from the sender's hub's own roster and
 from every connected hub, which answers with its own sessions of that

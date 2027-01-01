@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -255,11 +254,6 @@ func inputHasFileItems(input []appwire.InputItem) bool {
 	})
 }
 
-func attachmentMarker(metadata map[string]string) int {
-	marker, _ := strconv.Atoi(metadata["marker"])
-	return marker
-}
-
 // canonicalFilesFromStaged builds the journal's hash-matched file descriptors
 // from already-staged files so accepted mutations hash and sniff bytes once.
 func canonicalFilesFromStaged(staged attachments.Batch) []mutationstore.CanonicalFile {
@@ -288,7 +282,7 @@ func canonicalClientMutationFiles(input []appwire.InputItem) []mutationstore.Can
 		if item.Type != "file" {
 			continue
 		}
-		file := attachments.Describe(item.Data, item.Name, item.MediaType, attachmentMarker(item.Metadata))
+		file := attachments.Describe(item.Data, item.Name, item.MediaType, admission.AttachmentMarker(item.Metadata))
 		files = append(files, canonicalFile(file))
 	}
 	return files
@@ -316,7 +310,7 @@ func (s *Session) stageClientMutationFiles(input []appwire.InputItem) (attachmen
 		if item.Type != "file" {
 			continue
 		}
-		file, err := attachments.Stage(uploadsDir, item.Data, item.Name, item.MediaType, attachmentMarker(item.Metadata))
+		file, err := attachments.Stage(uploadsDir, item.Data, item.Name, item.MediaType, admission.AttachmentMarker(item.Metadata))
 		if err != nil {
 			staged.Discard()
 			return nil, err

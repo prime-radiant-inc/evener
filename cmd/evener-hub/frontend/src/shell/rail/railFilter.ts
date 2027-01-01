@@ -10,6 +10,9 @@ export interface RailFilterContext {
   expanded: ReadonlyMap<string, boolean>;
   now: number;
   projectName?: string;
+  /** The project's working directory, searched for its session rows too, since
+   * a project's label may name a host in place of its path. */
+  projectPath?: string;
   hostName?: string;
 }
 
@@ -31,7 +34,15 @@ function matchesSession(node: SessionRailNode, ctx: RailFilterContext): boolean 
   const { session } = node;
   const { query } = ctx;
   const directMatch =
-    matchesSessionIdentity(query, session, ctx.hostLabel, ctx.projectName, node.liveHost?.label, ctx.hostName) ||
+    matchesSessionIdentity(
+      query,
+      session,
+      ctx.hostLabel,
+      ctx.projectName,
+      ctx.projectPath,
+      node.liveHost?.label,
+      ctx.hostName,
+    ) ||
     hasMatch(query, session.question?.text, session.tasks?.current, session.last_message, session.failure?.title) ||
     hasMatch(query, session.running_job_intent, session.running_job_command, session.approval_tool) ||
     hasMatch(query, session.approval_target);
@@ -72,13 +83,15 @@ export function filterRailNodes(nodes: readonly RailNode[], ctx: RailFilterConte
       continue;
     }
     const projectName = node.kind === "project" ? (node.displayName ?? node.project.name) : undefined;
+    // A label may name a host in place of the project's path, so the path is
+    // matched on its own.
     const projectMatches =
       node.kind === "project" &&
-      (hasMatch(ctx.query, projectName) ||
+      (hasMatch(ctx.query, projectName, node.project.working_dir) ||
         node.project.members?.some((member) => hasMatch(ctx.query, member.working_dir)) === true);
-    const nextCtx =
-      projectName !== undefined
-        ? { ...ctx, projectName }
+    const nextCtx: RailFilterContext =
+      node.kind === "project"
+        ? { ...ctx, projectName, projectPath: node.project.working_dir }
         : node.kind === "host"
           ? { ...ctx, hostName: node.host.label }
           : ctx;

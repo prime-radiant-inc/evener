@@ -7,26 +7,35 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
-// newGoalMethodSession builds an idle session and leaves event collection to the caller.
-func newGoalMethodSession(t *testing.T, steps ...func(llm.Request) llm.Response) *Session {
+// newGoalTestSession builds a session with the scripted "openai" adapter and
+// the supplied config. Callers own event collection and session Close.
+func newGoalTestSession(t *testing.T, cfg SessionConfig, steps ...func(llm.Request) llm.Response) *Session {
 	t.Helper()
 	dir := t.TempDir()
 	c := llm.NewClient()
 	c.Register(newFakeAdapter("openai", steps...))
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{testOnly: sharingHostProbe(testConfig{})})
+	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), cfg)
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
 	return sess
+}
+
+// newGoalMethodSession builds an idle session and leaves event collection to the caller.
+func newGoalMethodSession(t *testing.T, steps ...func(llm.Request) llm.Response) *Session {
+	t.Helper()
+	return newGoalTestSession(t, SessionConfig{testOnly: sharingHostProbe(testConfig{})}, steps...)
 }
 
 // newGateSession builds a session with a fake "openai" adapter and starts
@@ -113,7 +122,7 @@ func countGoalContinuations(evs []events.SessionEvent) int {
 }
 
 // seedRunningBackgroundJob registers one live owned background shell job in the
-// job manager. Detached processes deliberately stay out of jm.running, so any
+// job manager. Detached processes deliberately stay out of jm.runs, so any
 // background entry here carries both automatic silence reminders and a
 // guaranteed terminal notification.
 func seedRunningBackgroundJob(t *testing.T, sess *Session, jobID string) {
@@ -121,17 +130,14 @@ func seedRunningBackgroundJob(t *testing.T, sess *Session, jobID string) {
 	jm := sess.jobManager
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	jm.running[jobID] = &runningJob{
-		rec: &jobstore.JobRecord{
-			JobID:          jobID,
-			Type:           jobstore.JobShell,
-			Status:         jobstore.StatusRunning,
-			Background:     true,
-			OwnerSessionID: sess.ID(),
-			StartedAt:      jm.now(),
-		},
-		done: make(chan struct{}),
-	}
+	jm.runs.Put(job.NewRun(&jobstore.JobRecord{
+		JobID:          jobID,
+		Type:           jobstore.JobShell,
+		Status:         jobstore.StatusRunning,
+		Background:     true,
+		OwnerSessionID: sess.ID(),
+		StartedAt:      jm.now(),
+	}, nil, nil))
 }
 
 // seedProgressWatch installs an active progress-interval watch on a job, the
@@ -142,10 +148,10 @@ func seedProgressWatch(t *testing.T, sess *Session, jobID string) {
 	jm := sess.jobManager
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	jm.watches[watchKey{VisibleSessionID: sess.ID(), Target: jobID}] = &watchConfig{
+	jm.watches.Put(watchKey{VisibleSessionID: sess.ID(), Target: jobID}, &watchConfig{
 		target:             jobID,
 		progressIntervalMS: 120000,
-	}
+	})
 }
 
 // wireKickAndNotify mirrors serve.go's bridgeSession pairing: the idle kick and
@@ -165,6 +171,39 @@ func goalSnapshot(t *testing.T, sess *Session) goal.Snapshot {
 		t.Fatal("precondition: a goal should be set")
 	}
 	return snap
+}
+
+// goalRestoreMeta builds a persisted goal snapshot record for restore journeys.
+func goalRestoreMeta(id, objective, status string, now time.Time) schema.SessionMeta {
+	return schema.SessionMeta{
+		ID:        id,
+		ProfileID: "openai",
+		Model:     "gpt-5.2",
+		Config:    (SessionConfig{}).toSnapshot(),
+		Goal: &schema.GoalSnapshot{
+			Objective: objective,
+			Status:    status,
+			CreatedAt: now,
+			UpdatedAt: now,
+		},
+	}
+}
+
+// restoreGoalMetaSession restores a session from its persisted meta with the
+// scripted "openai" adapter, leaving Close to the caller.
+func restoreGoalMetaSession(t *testing.T, meta schema.SessionMeta) (*Session, error) {
+	t.Helper()
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai"})
+	return RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, t.TempDir())
+}
+
+// goalRootShutdownTurn returns a turn context whose daemon root has already
+// shut down and canceled the turn, the signature terminateGoalOnError reads.
+func goalRootShutdownTurn() context.Context {
+	rootCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return WithQueuedInputDrainOnInterrupt(context.Background(), rootCtx)
 }
 
 func goalEvalVerdictJSON(status goal.ProgressStatus, evidence, nextStep, key string) string {

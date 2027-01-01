@@ -176,7 +176,7 @@ func (jm *jobManager) retirementObservation(nonBlocking bool) retirement.JobObse
 	defer jm.mu.Unlock()
 	return retirement.JobObservation{
 		Dir:          jm.dir,
-		Running:      len(jm.running) != 0,
+		Running:      jm.runs.Len() != 0,
 		WatchPending: jm.watchRetirementPendingLocked(),
 	}
 }
@@ -184,8 +184,8 @@ func (jm *jobManager) retirementObservation(nonBlocking bool) retirement.JobObse
 // watchRetirementPendingLocked reports whether this manager holds watch work
 // retirement must refuse over. Caller holds jm.mu.
 func (jm *jobManager) watchRetirementPendingLocked() bool {
-	watchPending := len(jm.watches) != 0
-	for cfg := range jm.terminalFlush {
+	watchPending := jm.watches.Len() != 0
+	for cfg := range jm.watches.Detached() {
 		watchPending = watchPending || len(cfg.pending) != 0
 	}
 	// Claimed stable deliveries (receipts awaiting commit) and retained

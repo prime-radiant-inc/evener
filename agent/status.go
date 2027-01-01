@@ -25,7 +25,7 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
-var detailedStatusMCPServers = func(s *Session) []mcpconfig.ServerInfo { return s.mcpMgr.Servers() }
+func detailedStatusMCPServers(s *Session) []mcpconfig.ServerInfo { return s.mcpMgr.Servers() }
 
 // ToolInfo describes a registered tool and its source.
 type ToolInfo struct {
@@ -394,7 +394,7 @@ func (s *Session) DetailedStatus() DetailedStatus {
 
 	// Jobs.
 	if s.jobManager != nil {
-		ds.Jobs = projectJobStatusInfos(s.jobManager.statusJobs())
+		ds.Jobs = projectJobStatusInfos(s.jobManager.listing().StatusJobs())
 		// This manager's own rows only. Aggregating descendants here would reach
 		// into other sessions' job-manager locks from inside the envelope-sampling
 		// surface, which the sampling contract forbids (session_envelope_sampling.go:
@@ -689,30 +689,16 @@ func delegateUpdatedDataFromStatus(info DelegateStatusInfo) events.DelegateUpdat
 func (jm *jobManager) observeRunningJob(jobID, ownerRef string) (appwire.JobActivityJob, bool) {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	run := jm.running[jobID]
-	if run == nil || !run.durableStarted {
+	run := jm.runs.Get(jobID)
+	if run == nil || !run.DurableStarted {
 		return appwire.JobActivityJob{}, false
 	}
-	row := jobview.ActivityJob(run.rec, ownerRef)
-	if run.output != nil {
-		row.OutputBytes = run.output.Len()
+	row := jobview.ActivityJob(run.Rec, ownerRef)
+	if run.Output != nil {
+		row.OutputBytes = run.Output.Len()
 		row.HasOutput = row.OutputBytes > 0 || row.HasOutput
 	}
 	return row, true
-}
-
-// statusJobs returns the job rows a status snapshot shows, preserving live
-// running jobs from memory when the store cannot be read.
-func (jm *jobManager) statusJobs() []*jobstore.JobRecord {
-	jobs, err := jm.selectListedJobs(jobview.Filter{}, jobview.DetailedStatus)
-	if err == nil {
-		return jobs
-	}
-	liveMap := jm.liveJobRecords()
-	if len(liveMap) == 0 {
-		return nil
-	}
-	return jobview.DetailedStatus(jobview.Filter{}.Records(nil, liveMap, jm.sessionID))
 }
 
 func projectJobStatusInfos(records []*jobstore.JobRecord) []JobStatusInfo {

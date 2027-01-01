@@ -17,6 +17,8 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
@@ -636,11 +638,11 @@ func TestStoppingAQuotaWaitingDelegateIsAnOrdinaryStop(t *testing.T) {
 	jm := sub.sess.jobManager
 	running := &jobstore.JobRecord{JobID: "job_descendant", Type: jobstore.JobShell, Status: jobstore.StatusRunning, Background: true, OwnerSessionID: sub.sess.ID()}
 	jm.mu.Lock()
-	jm.running[running.JobID] = &runningJob{rec: running}
+	jm.runs.Put(&job.Run{Rec: running})
 	jm.mu.Unlock()
 	t.Cleanup(func() {
 		jm.mu.Lock()
-		delete(jm.running, running.JobID)
+		jm.runs.Remove(running.JobID)
 		jm.mu.Unlock()
 	})
 
@@ -676,11 +678,11 @@ func TestDelegateFinalizationTurnWaitsForQuota(t *testing.T) {
 	jm := s.jobManager
 	running := &jobstore.JobRecord{JobID: "job_owned", Type: jobstore.JobShell, Status: jobstore.StatusRunning, Background: true, OwnerSessionID: s.ID()}
 	jm.mu.Lock()
-	jm.running[running.JobID] = &runningJob{rec: running}
+	jm.runs.Put(&job.Run{Rec: running})
 	jm.mu.Unlock()
 	t.Cleanup(func() {
 		jm.mu.Lock()
-		delete(jm.running, running.JobID)
+		jm.runs.Remove(running.JobID)
 		jm.mu.Unlock()
 	})
 
@@ -700,12 +702,12 @@ func TestDelegateFinalizationTurnWaitsForQuota(t *testing.T) {
 	})
 
 	// The job finishes; its completion's notification turn meets the limit.
-	// Enqueue the completion before the job leaves the running map, the order
+	// Enqueue the completion before the job leaves the run registry, the order
 	// armFinalizedJob uses: a drain pass that lands between the two must see
 	// the pending notification, never neither signal.
 	enqueueCompletedJobNotification(t, s, "job_owned_done")
 	jm.mu.Lock()
-	delete(jm.running, running.JobID)
+	jm.runs.Remove(running.JobID)
 	jm.mu.Unlock()
 	s.notify()
 	testwait.Until(t, "the finalization turn waits for quota", func() bool {
@@ -841,7 +843,10 @@ func TestWaitingDriveGivesBackItsDriveSlot(t *testing.T) {
 	adapter := &limitedForAdapter{streamingAdapter: base, marker: "job_on_limited_account", limit: usageLimitError(t, "openai", quotaResetAt)}
 	adapter.limited.Store(true)
 	root, clk := newQuotaDelegateRoot(t, adapter)
-	root.driveCounter.limit = 1
+	root.driveCounter = supervision.NewTreeCounter(1)
+	root.mu.Lock()
+	root.cfg.spawn.driveCounter = root.driveCounter
+	root.mu.Unlock()
 	limited, _ := startQuotaDelegate(t, root)
 	healthy, _ := startQuotaDelegate(t, root)
 	testwait.Until(t, "both delegates finish their first runs", func() bool { return subagentDone(limited) && subagentDone(healthy) })
@@ -1014,11 +1019,11 @@ func waitingDrive(t *testing.T, adapter *streamingAdapter) (*Session, *agenttest
 	jm := sub.sess.jobManager
 	owned := &jobstore.JobRecord{JobID: "job_owned_by_driven", Type: jobstore.JobShell, Status: jobstore.StatusRunning, Background: true, OwnerSessionID: sub.sess.ID()}
 	jm.mu.Lock()
-	jm.running[owned.JobID] = &runningJob{rec: owned}
+	jm.runs.Put(&job.Run{Rec: owned})
 	jm.mu.Unlock()
 	t.Cleanup(func() {
 		jm.mu.Lock()
-		delete(jm.running, owned.JobID)
+		jm.runs.Remove(owned.JobID)
 		jm.mu.Unlock()
 	})
 	enqueueCompletedJobNotification(t, sub.sess, "job_for_drive")

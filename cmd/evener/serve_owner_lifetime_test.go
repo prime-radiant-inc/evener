@@ -19,6 +19,18 @@ import (
 	"primeradiant.com/evener/rendezvous"
 )
 
+func TestServeOwnerAdvertisesCoordinatedTranscriptWrites(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	entry := serveOwnerEntry(listener, "session", "", "", t.TempDir(), "")
+	if !entry.CoordinatesTranscriptWrites {
+		t.Fatal("serve owner did not advertise transcript coordination")
+	}
+}
+
 func TestServeOwnerHTTPHoldsListenerLockThroughDrain(t *testing.T) {
 	const sessionID = "serve-owner-lifetime"
 	stateDir := t.TempDir()

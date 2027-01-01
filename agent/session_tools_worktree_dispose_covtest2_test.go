@@ -10,14 +10,10 @@ import (
 // TestWatchesTargeting_SendMatch covers the cfg.send.To == id branch (lines 422-424).
 func TestWatchesTargeting_SendMatch(t *testing.T) {
 	t.Parallel()
-	jm := &jobManager{
-		watches: map[watchKey]*watchConfig{
-			{Target: "job_1"}: {
-				send: &watch.Send{To: "dlg_target"},
-			},
-		},
-		terminalFlush: map[*watchConfig]bool{},
-	}
+	jm := &jobManager{}
+	jm.watches.Put(watchKey{Target: "job_1"}, &watchConfig{
+		send: &watch.Send{To: "dlg_target"},
+	})
 	if !jm.watchesTargeting("dlg_target", "") {
 		t.Fatal("expected true for send.To match")
 	}
@@ -26,16 +22,12 @@ func TestWatchesTargeting_SendMatch(t *testing.T) {
 // TestWatchesTargeting_PendingMatch covers the cfg.pending match branch (lines 425-428).
 func TestWatchesTargeting_PendingMatch(t *testing.T) {
 	t.Parallel()
-	jm := &jobManager{
-		watches: map[watchKey]*watchConfig{
-			{Target: "job_1"}: {
-				pending: map[jobstore.WatchSendKey]*jobstore.WatchSendState{
-					{ResolvedSendTo: "dlg_target"}: {},
-				},
-			},
+	jm := &jobManager{}
+	jm.watches.Put(watchKey{Target: "job_1"}, &watchConfig{
+		pending: map[jobstore.WatchSendKey]*jobstore.WatchSendState{
+			{ResolvedSendTo: "dlg_target"}: {},
 		},
-		terminalFlush: map[*watchConfig]bool{},
-	}
+	})
 	if !jm.watchesTargeting("dlg_target", "") {
 		t.Fatal("expected true for pending match")
 	}
@@ -49,10 +41,8 @@ func TestWatchesTargeting_TerminalFlushMatch(t *testing.T) {
 			{ResolvedSendTo: "dlg_target"}: {},
 		},
 	}
-	jm := &jobManager{
-		watches:       map[watchKey]*watchConfig{},
-		terminalFlush: map[*watchConfig]bool{cfg: true},
-	}
+	jm := &jobManager{}
+	jm.watches.MarkDetached(cfg)
 	if !jm.watchesTargeting("dlg_target", "") {
 		t.Fatal("expected true for terminalFlush match")
 	}
@@ -61,17 +51,13 @@ func TestWatchesTargeting_TerminalFlushMatch(t *testing.T) {
 // TestWatchesTargeting_NoMatch covers the false return (line 438).
 func TestWatchesTargeting_NoMatch(t *testing.T) {
 	t.Parallel()
-	jm := &jobManager{
-		watches: map[watchKey]*watchConfig{
-			{Target: "job_1"}: {
-				send: &watch.Send{To: "dlg_other"},
-				pending: map[jobstore.WatchSendKey]*jobstore.WatchSendState{
-					{ResolvedSendTo: "dlg_other"}: {},
-				},
-			},
+	jm := &jobManager{}
+	jm.watches.Put(watchKey{Target: "job_1"}, &watchConfig{
+		send: &watch.Send{To: "dlg_other"},
+		pending: map[jobstore.WatchSendKey]*jobstore.WatchSendState{
+			{ResolvedSendTo: "dlg_other"}: {},
 		},
-		terminalFlush: map[*watchConfig]bool{},
-	}
+	})
 	if jm.watchesTargeting("dlg_target", "") {
 		t.Fatal("expected false for no match")
 	}
@@ -80,15 +66,11 @@ func TestWatchesTargeting_NoMatch(t *testing.T) {
 // TestWatchesTargeting_SendNil covers the nil-send skip within the watches loop.
 func TestWatchesTargeting_SendNil(t *testing.T) {
 	t.Parallel()
-	jm := &jobManager{
-		watches: map[watchKey]*watchConfig{
-			{Target: "job_1"}: {
-				send:    nil,
-				pending: map[jobstore.WatchSendKey]*jobstore.WatchSendState{},
-			},
-		},
-		terminalFlush: map[*watchConfig]bool{},
-	}
+	jm := &jobManager{}
+	jm.watches.Put(watchKey{Target: "job_1"}, &watchConfig{
+		send:    nil,
+		pending: map[jobstore.WatchSendKey]*jobstore.WatchSendState{},
+	})
 	if jm.watchesTargeting("dlg_target", "") {
 		t.Fatal("expected false for nil send and empty pending")
 	}
@@ -120,14 +102,10 @@ func TestSubtreeWatchesTargeting_NilSubagents(t *testing.T) {
 // TestSubtreeWatchesTargeting_JobManagerMatch covers the jobManager match path (line 404-405).
 func TestSubtreeWatchesTargeting_JobManagerMatch(t *testing.T) {
 	t.Parallel()
-	jm := &jobManager{
-		watches: map[watchKey]*watchConfig{
-			{Target: "job_1"}: {
-				send: &watch.Send{To: "dlg_target"},
-			},
-		},
-		terminalFlush: map[*watchConfig]bool{},
-	}
+	jm := &jobManager{}
+	jm.watches.Put(watchKey{Target: "job_1"}, &watchConfig{
+		send: &watch.Send{To: "dlg_target"},
+	})
 	s := &Session{
 		jobManager: jm,
 		subagents:  &subagentManager{},
@@ -143,16 +121,12 @@ func TestSubtreeWatchesTargeting_JobManagerMatch(t *testing.T) {
 // receiver-identity matching catches it.
 func TestWatchesTargeting_ReceiverMatch(t *testing.T) {
 	t.Parallel()
-	jm := &jobManager{
-		watches: map[watchKey]*watchConfig{
-			{Target: "job_1"}: {
-				send:               &watch.Send{To: watch.StableReceiverTarget},
-				receiverSessionID:  "child-session",
-				receiverDelegateID: "dlg_target",
-			},
-		},
-		terminalFlush: map[*watchConfig]bool{},
-	}
+	jm := &jobManager{}
+	jm.watches.Put(watchKey{Target: "job_1"}, &watchConfig{
+		send:               &watch.Send{To: watch.StableReceiverTarget},
+		receiverSessionID:  "child-session",
+		receiverDelegateID: "dlg_target",
+	})
 	if !jm.watchesTargeting("dlg_target", "child-session") {
 		t.Fatal("expected true for receiver-identity match despite sentinel send.To")
 	}
@@ -163,16 +137,12 @@ func TestWatchesTargeting_ReceiverMatch(t *testing.T) {
 // alone, with the wrong session, must not count as targeting.
 func TestWatchesTargeting_ReceiverSessionMismatch(t *testing.T) {
 	t.Parallel()
-	jm := &jobManager{
-		watches: map[watchKey]*watchConfig{
-			{Target: "job_1"}: {
-				send:               &watch.Send{To: watch.StableReceiverTarget},
-				receiverSessionID:  "other-session",
-				receiverDelegateID: "dlg_target",
-			},
-		},
-		terminalFlush: map[*watchConfig]bool{},
-	}
+	jm := &jobManager{}
+	jm.watches.Put(watchKey{Target: "job_1"}, &watchConfig{
+		send:               &watch.Send{To: watch.StableReceiverTarget},
+		receiverSessionID:  "other-session",
+		receiverDelegateID: "dlg_target",
+	})
 	if jm.watchesTargeting("dlg_target", "child-session") {
 		t.Fatal("expected false: receiverDelegateID matches but receiverSessionID does not")
 	}
@@ -186,10 +156,8 @@ func TestWatchesTargeting_TerminalFlushReceiverMatch(t *testing.T) {
 		receiverSessionID:  "child-session",
 		receiverDelegateID: "dlg_target",
 	}
-	jm := &jobManager{
-		watches:       map[watchKey]*watchConfig{},
-		terminalFlush: map[*watchConfig]bool{cfg: true},
-	}
+	jm := &jobManager{}
+	jm.watches.MarkDetached(cfg)
 	if !jm.watchesTargeting("dlg_target", "child-session") {
 		t.Fatal("expected true for terminalFlush receiver-identity match")
 	}
@@ -201,16 +169,12 @@ func TestWatchesTargeting_TerminalFlushReceiverMatch(t *testing.T) {
 // found from the ancestor's subtree scan.
 func TestSubtreeWatchesTargeting_ReceiverMatchInSubagent(t *testing.T) {
 	t.Parallel()
-	childJM := &jobManager{
-		watches: map[watchKey]*watchConfig{
-			{Target: "job_1"}: {
-				send:               &watch.Send{To: watch.StableReceiverTarget},
-				receiverSessionID:  "child-session",
-				receiverDelegateID: "dlg_target",
-			},
-		},
-		terminalFlush: map[*watchConfig]bool{},
-	}
+	childJM := &jobManager{}
+	childJM.watches.Put(watchKey{Target: "job_1"}, &watchConfig{
+		send:               &watch.Send{To: watch.StableReceiverTarget},
+		receiverSessionID:  "child-session",
+		receiverDelegateID: "dlg_target",
+	})
 	child := &Session{
 		jobManager: childJM,
 		subagents:  &subagentManager{},
@@ -239,15 +203,11 @@ func TestSubtreeWatchesTargeting_ReceiverMatchInSubagent(t *testing.T) {
 // this assertion.
 func TestWatchesTargeting_DescendantReceiverClassDoesNotMatch(t *testing.T) {
 	t.Parallel()
-	jm := &jobManager{
-		watches: map[watchKey]*watchConfig{
-			{Target: "job_1"}: {
-				receiverSessionID:  "child-session",
-				receiverDelegateID: "", // configureDescendantReceiverWatch's actual shape
-			},
-		},
-		terminalFlush: map[*watchConfig]bool{},
-	}
+	jm := &jobManager{}
+	jm.watches.Put(watchKey{Target: "job_1"}, &watchConfig{
+		receiverSessionID:  "child-session",
+		receiverDelegateID: "", // configureDescendantReceiverWatch's actual shape
+	})
 	if jm.watchesTargeting("dlg_target", "child-session") {
 		t.Fatal("expected false: the descendant-receiver class always carries an empty receiverDelegateID and cannot match here today")
 	}

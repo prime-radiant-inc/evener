@@ -307,6 +307,10 @@ func TestReapIdleStage(t *testing.T) {
 		}
 		for _, live := range []bool{true, false} {
 			if !live {
+				keepForkCopies(t, stage)
+				if err := lockTranscript(f, unix.LOCK_UN); err != nil {
+					t.Fatal(err)
+				}
 				if err := f.Close(); err != nil {
 					t.Fatal(err)
 				}

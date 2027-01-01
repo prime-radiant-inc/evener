@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
-	"time"
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/model/replay"
@@ -18,7 +16,6 @@ import (
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/conversation"
-	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -293,7 +290,7 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 		// no read happens. Only matching entries are retained.
 		askIDs := s.pendingAskTurnIDs()
 		path := transcriptPath(s.stateDir, s.id)
-		selected, err := selectFoldReplayEntries(
+		selected, err := contextmgr.SelectFoldReplayEntries(
 			context.Background(),
 			path,
 			s.stateDir,
@@ -302,20 +299,20 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 			askIDs,
 		)
 		if err == nil {
-			if updatedAskIDs := s.pendingAskTurnIDs(); hasNewPendingAskID(askIDs, updatedAskIDs) {
-				selected.pendingAsk, err = selectPendingAskEntries(context.Background(), path, s.stateDir, updatedAskIDs)
+			if updatedAskIDs := s.pendingAskTurnIDs(); contextmgr.HasNewPendingAskID(askIDs, updatedAskIDs) {
+				selected.PendingAsk, err = contextmgr.SelectPendingAskEntries(context.Background(), path, s.stateDir, updatedAskIDs)
 			}
 		}
 		if err != nil {
 			s.attentionMu.Unlock()
-			if errors.Is(err, errPendingAskSourceMissing) {
+			if errors.Is(err, contextmgr.ErrPendingAskSourceMissing) {
 				s.emit(delivery.BareWarningDataFromError("preserve pending ask during compaction", err))
 			}
 			return false, err
 		}
-		retainedTail = selected.retainedTail
-		pendingAskTail = selected.pendingAsk
-		pairEntries = selected.pairEntries
+		retainedTail = selected.RetainedTail
+		pendingAskTail = selected.PendingAsk
+		pairEntries = selected.PairEntries
 	}
 	// A fold may summarize away the turn behind a pending attention item.
 	// Attention turns are not folded content: the item stays pending until a
@@ -341,7 +338,7 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	}
 	s.mu.Lock()
 	previousEnvironmentIDs := environmentTurnIDs(s.history)
-	voiceBefore := latestVoicePresentationTurn(s.history)
+	voiceBefore := conversation.LatestVoicePresentationTurn(s.history)
 	conversationBefore := s.conversation.InputsForTurns(s.history[:min(snapLen, len(s.history))], nil)
 	published, publishedOK := s.publishFoldedHistory(snapLen, snapRevision, folded)
 	if !publishedOK {
@@ -399,7 +396,7 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 			concurrentOrdinals[ref.Ordinal()] = true
 		}
 	}
-	retainedTail = mergeFoldReplayTail(retainedTail, pendingAskTail, concurrentOrdinals)
+	retainedTail = contextmgr.MergeFoldReplayTail(retainedTail, pendingAskTail, concurrentOrdinals)
 	pendingByOrdinal := make(map[uint64]schema.Turn, len(pendingAskTail))
 	for _, turn := range pendingAskTail {
 		pendingByOrdinal[*turn.OriginalOrdinal] = turn
@@ -532,256 +529,6 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	// receipt's phase advances, and the metadata save persists the result.
 	s.commitSkillCompactionPublication(commit)
 	return true, nil
-}
-
-var errFoldPairEntryMissing = errors.New("transcript is missing pair entry")
-
-type foldReplaySelection struct {
-	pairEntries  map[uint64]schema.Turn
-	retainedTail []schema.Turn
-	pendingAsk   []schema.Turn
-}
-
-func hasNewPendingAskID(before, after []string) bool {
-	for _, id := range after {
-		if !slices.Contains(before, id) {
-			return true
-		}
-	}
-	return false
-}
-
-// selectFoldReplayEntries streams the transcript once and retains only the
-// entries needed for pair re-appends, the retained fold tail, and (when
-// pendingAskIDs is non-empty) pending-ask replay custody.
-func selectFoldReplayEntries(ctx context.Context, path, root string, pairTail []conversation.PairRef, folded []schema.Turn, pendingAskIDs []string) (foldReplaySelection, error) {
-	pairNeed := make(map[uint64]bool, len(pairTail))
-	for _, ref := range pairTail {
-		if ref.Recorded() {
-			pairNeed[ref.Ordinal()] = true
-		}
-	}
-	pairEntries := make(map[uint64]schema.Turn, len(pairNeed))
-	retainedSel := newRetainedFoldReplaySelector(folded)
-	pendingSel := newPendingAskReplaySelector(pendingAskIDs)
-	_, _, err := transcriptview.ScanTranscript(ctx, path, root, func(ordinal uint64, entry transcript.Entry) error {
-		if pairNeed[ordinal] {
-			pairEntries[ordinal] = entry.Turn
-		}
-		retainedSel.observe(ordinal, entry.Turn)
-		if pendingSel != nil {
-			pendingSel.observe(ordinal, entry.Turn)
-		}
-		return nil
-	})
-	if err != nil {
-		return foldReplaySelection{}, fmt.Errorf("read retained compaction tail: %w", err)
-	}
-	// Every recorded pair this fold can re-append must be present in the
-	// snapshot, checked before any publication happens: a missing ordinal
-	// means the transcript lost an entry its own write reported, the damage
-	// class refuseOnUnhealthyTranscript gates, and the rewrite cannot
-	// proceed without the forms.
-	for _, ref := range pairTail {
-		if ref.Recorded() {
-			if _, ok := pairEntries[ref.Ordinal()]; !ok {
-				return foldReplaySelection{}, fmt.Errorf("%w %d for the fold rewrite tail", errFoldPairEntryMissing, ref.Ordinal())
-			}
-		}
-	}
-	var pendingAsk []schema.Turn
-	if pendingSel != nil {
-		pendingAsk, err = pendingSel.finish()
-		if err != nil {
-			return foldReplaySelection{}, err
-		}
-	}
-	return foldReplaySelection{
-		pairEntries:  pairEntries,
-		retainedTail: retainedSel.finish(),
-		pendingAsk:   pendingAsk,
-	}, nil
-}
-
-type retainedFoldKey struct {
-	kind, mutation string
-	timestamp      time.Time
-}
-
-func retainedFoldKeyOf(turn schema.Turn) retainedFoldKey {
-	// Persisted timestamps have no monotonic reading. Canonicalizing the
-	// location and stripping that reading preserves Timestamp.Equal matching.
-	return retainedFoldKey{string(turn.Kind), turn.ClientMutationID, turn.Timestamp.Round(0).UTC()}
-}
-
-type retainedCandidate struct {
-	ordinal uint64
-	turn    schema.Turn
-}
-
-// retainedCandidateRing keeps at most limit most-recently observed candidates
-// in arrival order. push overwrites evicted slots immediately and popNewest
-// clears popped slots so dropped turns become unreachable for GC. All push
-// calls must complete before popNewest is called.
-type retainedCandidateRing struct {
-	buf   []retainedCandidate
-	start int
-	count int
-}
-
-func (r *retainedCandidateRing) push(cand retainedCandidate, limit int) {
-	if limit <= 0 {
-		return
-	}
-	if len(r.buf) < limit {
-		r.buf = append(r.buf, cand)
-		r.count++
-		return
-	}
-	r.buf[r.start] = cand
-	r.start = (r.start + 1) % limit
-}
-
-func (r *retainedCandidateRing) popNewest() (retainedCandidate, bool) {
-	if r.count == 0 {
-		return retainedCandidate{}, false
-	}
-	idx := (r.start + r.count - 1) % len(r.buf)
-	cand := r.buf[idx]
-	r.buf[idx] = retainedCandidate{}
-	r.count--
-	return cand, true
-}
-
-// retainedFoldReplaySelector selects persisted forms in the fold's published
-// order while retaining only explicitly requested ordinals and at most the
-// newest matching original per fallback key. Never serialize live tool results:
-// they can contain private evidence absent from the durable form. An original
-// ordinal is identity, not chronology.
-type retainedFoldReplaySelector struct {
-	folded        []schema.Turn
-	reserved      map[uint64]bool // true = explicitly needed, false = reserved only
-	explicitTurns map[uint64]schema.Turn
-	fallbackNeed  map[retainedFoldKey]int
-	fallback      map[retainedFoldKey]*retainedCandidateRing
-}
-
-func newRetainedFoldReplaySelector(folded []schema.Turn) *retainedFoldReplaySelector {
-	reserved := make(map[uint64]bool)
-	fallbackNeed := make(map[retainedFoldKey]int)
-	// Reserve explicit identities before fallback matching equal timestamps.
-	// When an ordinal appears on both a retained turn and a skipped turn,
-	// true (explicitly needed) wins.
-	for _, live := range folded {
-		keep := !live.Kind.TranscriptOnly() && !live.Kind.IsCompaction()
-		if live.OriginalOrdinal != nil {
-			ord := *live.OriginalOrdinal
-			if keep {
-				reserved[ord] = true
-			} else if _, exists := reserved[ord]; !exists {
-				reserved[ord] = false
-			}
-			continue
-		}
-		if keep {
-			fallbackNeed[retainedFoldKeyOf(live)]++
-		}
-	}
-	return &retainedFoldReplaySelector{
-		folded:        folded,
-		reserved:      reserved,
-		explicitTurns: make(map[uint64]schema.Turn),
-		fallbackNeed:  fallbackNeed,
-		fallback:      make(map[retainedFoldKey]*retainedCandidateRing, len(fallbackNeed)),
-	}
-}
-
-func (r *retainedFoldReplaySelector) observe(ordinal uint64, turn schema.Turn) {
-	if need, isReserved := r.reserved[ordinal]; isReserved {
-		if need {
-			r.explicitTurns[ordinal] = turn
-		}
-		return
-	}
-	if turn.OriginalOrdinal != nil {
-		return
-	}
-	k := retainedFoldKeyOf(turn)
-	if limit := r.fallbackNeed[k]; limit > 0 {
-		ring := r.fallback[k]
-		if ring == nil {
-			ring = &retainedCandidateRing{}
-			r.fallback[k] = ring
-		}
-		ring.push(retainedCandidate{ordinal: ordinal, turn: turn}, limit)
-	}
-}
-
-func (r *retainedFoldReplaySelector) finish() []schema.Turn {
-	var tail []schema.Turn
-	for _, live := range slices.Backward(r.folded) {
-		if live.Kind.TranscriptOnly() || live.Kind.IsCompaction() {
-			continue
-		}
-		if live.OriginalOrdinal != nil {
-			original := *live.OriginalOrdinal
-			if persisted, ok := r.explicitTurns[original]; ok {
-				persisted.OriginalOrdinal = &original
-				tail = append(tail, persisted)
-			}
-			continue
-		}
-		ring := r.fallback[retainedFoldKeyOf(live)]
-		if ring == nil {
-			continue
-		}
-		if cand, ok := ring.popNewest(); ok {
-			original := cand.ordinal
-			persisted := cand.turn
-			persisted.OriginalOrdinal = &original
-			tail = append(tail, persisted)
-		}
-	}
-	slices.Reverse(tail)
-	return tail
-}
-
-// mergeFoldReplayTail keeps retained records in published order. Pending-only
-// custody records go before their next shared retained record, or at the end.
-// Concurrent pairs belong after new steering, never in this pre-steering tail.
-func mergeFoldReplayTail(retained, pending []schema.Turn, concurrent map[uint64]bool) []schema.Turn {
-	shared := make(map[uint64]bool, len(retained))
-	for _, turn := range retained {
-		shared[*turn.OriginalOrdinal] = true
-	}
-	before := make(map[uint64][]schema.Turn)
-	var extra []schema.Turn
-	seen := make(map[uint64]bool)
-	for _, turn := range pending {
-		id := *turn.OriginalOrdinal
-		if concurrent[id] || seen[id] {
-			continue
-		}
-		seen[id] = true
-		if shared[id] {
-			before[id] = extra
-			extra = nil
-		} else {
-			extra = append(extra, turn)
-		}
-	}
-	var merged []schema.Turn
-	seen = make(map[uint64]bool)
-	for _, turn := range retained {
-		id := *turn.OriginalOrdinal
-		if concurrent[id] || seen[id] {
-			continue
-		}
-		seen[id] = true
-		merged = append(merged, before[id]...)
-		merged = append(merged, turn)
-	}
-	return append(merged, extra...)
 }
 
 // foldWithForceCompact snapshots s.history, runs ForceCompact with the given
@@ -1091,14 +838,11 @@ type foldInjection = replay.Boundaries
 func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.Turn, trigger compactionTrigger, instructions string) (context.Context, func(events.EventKind, events.EventData), *foldCommit, func() (foldInjection, bool)) {
 	preCompactRan := false
 	artifactProduced := false
-	var existingArtifacts []schema.Turn
+	var historySnapshot []schema.Turn
 	if history != nil {
-		for _, turn := range *history {
-			if turn.Kind.IsCompaction() {
-				existingArtifacts = append(existingArtifacts, turn)
-			}
-		}
+		historySnapshot = *history
 	}
+	markers := contextmgr.NewFoldMarkers(historySnapshot)
 	var pendingSteering []steeringTurnRecord
 	strategyInjected := foldInjection{}
 	strategyReported := false
@@ -1125,18 +869,15 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	var noteClaim pinnedNoteClaim
 	ctx = withNoteClaimRegistrar(ctx, func(claim pinnedNoteClaim) { noteClaim = claim })
 
-	// pendingCompactionTurns records checkpoint/summary turns the fold
-	// produced; handleCompactionTurn's own side effects (transcript write,
-	// EventCompactionTurn, session-naming launch, task-list steering) are
-	// deferred into flush() below rather than run here, mid-fold. A losing
-	// fold attempt must not have already written a transcript entry or
-	// renamed the session for a compaction that gets discarded on conflict;
-	// artifactProduced tracking itself is pure (compares against a snapshot,
-	// no side effect) and stays inline.
-	var pendingCompactionTurns []schema.Turn
+	// Markers the fold reports are staged on markers; handleCompactionTurn's
+	// own side effects (transcript write, EventCompactionTurn, session-naming
+	// launch, task-list steering) are deferred into flush() below rather than
+	// run here, mid-fold. A losing fold attempt must not have already written
+	// a transcript entry or renamed the session for a compaction that gets
+	// discarded on conflict; artifactProduced tracking itself is pure
+	// (compares against a snapshot, no side effect).
 	ctx = contextmgr.WithCompactionTurnCallback(ctx, func(turn schema.Turn) {
-		pendingCompactionTurns = append(pendingCompactionTurns, turn)
-		if turn.Kind.IsCompaction() && !consumeMatchingCompactionArtifact(&existingArtifacts, turn) {
+		if markers.Observe(turn) {
 			artifactProduced = true
 		}
 	})
@@ -1216,68 +957,32 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	// carries the typed record a restart reconciles from.
 	commit := &foldCommit{}
 	var compactSummary string
-	commit.prepareVoicePresentationLocked = func(latest schema.Turn, published []schema.Turn) {
-		if len(pendingCompactionTurns) == 0 || latest.VoicePresentation == nil {
-			return
-		}
-		for _, turn := range published {
-			if turn.VoicePresentation != nil && turn.VoicePresentationInputID == latest.VoicePresentationInputID {
-				return // The owning input or an earlier marker survived the fold.
-			}
-		}
-		last := len(pendingCompactionTurns) - 1
-		marker := &pendingCompactionTurns[last]
-		copyVoicePresentationAssociation(marker, latest)
-		for i := len(published) - 1; i >= 0; i-- {
-			if published[i].Kind == marker.Kind && published[i].Message.Text() == marker.Message.Text() {
-				copyVoicePresentationAssociation(&published[i], latest)
-				break
-			}
-		}
-	}
+	var stagedCompactionTurns []schema.Turn
+	commit.prepareVoicePresentationLocked = markers.PrepareVoicePresentation
 	commit.prepareConversationLocked = func(before []string, published []schema.Turn) {
-		if len(pendingCompactionTurns) == 0 {
+		if !markers.HasPending() {
 			return
 		}
 		conversationNode, conversationRef := s.conversation.FoldTransition(before, published)
 		if conversationNode != nil {
 			commit.frontier = conversationNode
 		}
-		last := len(pendingCompactionTurns) - 1
-		pendingCompactionTurns[last].ConversationFrontier = conversationNode
-		pendingCompactionTurns[last].ConversationCoverageRef = conversationRef
-		marker := pendingCompactionTurns[last]
-		for i := range published {
-			if published[i].Kind == marker.Kind && published[i].Message.Text() == marker.Message.Text() {
-				published[i].ConversationCoverageRef = conversationRef
-			}
-		}
+		markers.PrepareCoverage(conversationNode, conversationRef, published)
 	}
 	commit.stageTranscriptLocked = func() (artifacts, steering []schema.Turn) {
 		// The text PostCompact reports as compact_summary: the fold's last
 		// summary turn, else its last checkpoint, else empty. Read here, at the
 		// transcript commit, because every layer has reported by now; flush only
 		// ever reads the stored value.
-		compactSummary = lastCompactionTurnText(pendingCompactionTurns)
-		if commit.receipt != nil {
-			for i := range pendingCompactionTurns {
-				state := pendingCompactionTurns[i].SkillState.Clone()
-				if state == nil {
-					state = &schema.SkillTurnState{}
-				}
-				receipt := *commit.receipt
-				receipt.Operation.Selection.Names = slices.Clone(commit.receipt.Operation.Selection.Names)
-				state.Compaction = &receipt
-				pendingCompactionTurns[i].SkillState = state
-			}
-		}
+		artifacts, compactSummary = markers.AssembleTranscript(commit.receipt)
+		stagedCompactionTurns = artifacts
 		for _, record := range pendingSteering {
 			steering = append(steering, record.turn)
 		}
-		return pendingCompactionTurns, steering
+		return artifacts, steering
 	}
 	commit.resetEnvContextTrackerLocked = func(removed bool) {
-		if removed && len(pendingCompactionTurns) > 0 {
+		if removed && markers.HasPending() {
 			s.resetEnvContextTrackerLocked()
 		}
 	}
@@ -1302,7 +1007,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 		for _, ccd := range pendingCompactionEvents {
 			s.emit(ccd)
 		}
-		for _, turn := range pendingCompactionTurns {
+		for _, turn := range stagedCompactionTurns {
 			// A withheld marker announces nothing — no event, no session
 			// naming — but the fold-dependent effects still run inside
 			// handleCompactionTurnEffects: the in-memory fold stands.
@@ -1418,32 +1123,6 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	}
 	commit.flush = flush
 	return ctx, emitFn, commit, foldInjected
-}
-
-func consumeMatchingCompactionArtifact(existing *[]schema.Turn, turn schema.Turn) bool {
-	for i, candidate := range *existing {
-		if reflect.DeepEqual(candidate, turn) {
-			*existing = append((*existing)[:i], (*existing)[i+1:]...)
-			return true
-		}
-	}
-	return false
-}
-
-// lastCompactionTurnText is the compact_summary PostCompact reports: the text of
-// the fold's last summary turn, else its last checkpoint turn, else empty. Kind
-// outranks position: any summary wins over any checkpoint, even one that
-// arrives later, because the summarize layer runs after the checkpoint layer
-// and a fold that reports both still reports the summary as its result.
-func lastCompactionTurnText(turns []schema.Turn) string {
-	for _, want := range []schema.TurnKind{schema.TurnSummary, schema.TurnCheckpoint} {
-		for _, turn := range slices.Backward(turns) {
-			if turn.Kind == want {
-				return turn.Message.Text()
-			}
-		}
-	}
-	return ""
 }
 
 // foldHookContext is the base context for a fold's hooks. base is the fold's own

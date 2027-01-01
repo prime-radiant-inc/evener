@@ -77,7 +77,7 @@ func TestDelegateWorktree_DisposeGateCatchesReceiverRoutedWatch(t *testing.T) {
 		stableReceiver:     true,
 	}
 	r.s.jobManager.mu.Lock()
-	r.s.jobManager.watches[key] = cfg
+	r.s.jobManager.watches.Put(key, cfg)
 	r.s.jobManager.mu.Unlock()
 
 	_, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{})
@@ -95,7 +95,7 @@ func TestDelegateWorktree_DisposeGateCatchesReceiverRoutedWatch(t *testing.T) {
 	// succeeds. That is what makes this the watch gate's refusal and not some
 	// other refusal that also leaves the lane in place.
 	r.s.jobManager.mu.Lock()
-	delete(r.s.jobManager.watches, key)
+	r.s.jobManager.watches.Remove(key)
 	r.s.jobManager.mu.Unlock()
 	if _, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{}); err != nil {
 		t.Fatalf("dispose after clearing the watch = %v, want success", err)

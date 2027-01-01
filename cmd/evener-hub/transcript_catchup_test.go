@@ -147,6 +147,72 @@ func TestTranscriptCatchupPastIndex(t *testing.T) {
 	checkReader(false)
 }
 
+func testTranscriptCatchupMissingMetadataLock(t *testing.T) {
+	legacyHandleTestDir(t)
+	f := newTranscriptCatchupStore(t)
+	dir, id := f.bucket(transcriptFamilyProjectA), identifier.MustNewSessionID()
+	plain := f.idle(dir, id, schema.SessionMeta{})
+	lock := filepath.Join(schema.SessionsDir(dir), id+schema.SessionMetaLockSuffix)
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	web := f.web()
+	entries, _ := web.cfg.Past.Installed()
+	worker := transcriptCatchup{families: newTranscriptFamilyLookup(entries)}
+	defer worker.close()
+	prepareTranscriptFamilyLookup(t, worker.families, 100)
+	attempt := func() (bool, error) {
+		return worker.archive(t.Context(), web, entries[0], time.Now(), new(transcript.IdleBatch))
+	}
+	deferWithoutRepair := func() {
+		t.Helper()
+		if published, err := attempt(); published || transcriptAttemptError(err) != nil {
+			t.Fatalf("published=%v err=%v", published, err)
+		}
+		if _, err := os.Lstat(lock); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unexpected lock: %v", err)
+		}
+	}
+	meta := schema.SessionMetaPath(dir, id)
+	if err := os.Rename(meta, meta+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	deferWithoutRepair()
+	if err := os.Rename(meta+".saved", meta); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(schema.SessionsDir(dir), id+schema.SessionMetaTombstoneSuffix)
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deferWithoutRepair()
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	release, _, err := schema.AdmitTranscript(t.Context(), dir, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deferWithoutRepair()
+	release()
+	if published, err := attempt(); err != nil || !published {
+		t.Fatalf("published=%v err=%v", published, err)
+	}
+	assertLogicalHistory(t, pastTranscriptPath(entries[0]), plain)
+}
+
+func assertLogicalHistory(t *testing.T, path string, plain []byte) {
+	t.Helper()
+	h, err := transcript.OpenHistory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logical, err := io.ReadAll(h)
+	if err := errors.Join(err, h.Close()); err != nil || !bytes.Equal(logical, plain) {
+		t.Fatalf("logical bytes changed: %v", err)
+	}
+}
+
 func TestTranscriptCatchupSourceMetadata(t *testing.T) {
 	f := newTranscriptCatchupStore(t)
 	dir, id := f.bucket(transcriptFamilyProjectA), identifier.MustNewSessionID()
@@ -224,6 +290,10 @@ func TestTranscriptCatchupInstalled(t *testing.T) {
 		}
 		contents[schema.SessionTranscriptPath(dir, id)] = f.idle(dir, id, meta)
 	}
+	childLog := schema.SessionAPILogPath(b, ids[3])
+	if err := os.Remove(childLog); err != nil {
+		t.Fatal(err)
+	}
 	f.journal(a, ids[0], transcriptFamilyDelegateFixture{DelegateID: "worker", ChildID: ids[3]})
 	f.longJournal(b, identifier.MustNewSessionID(), identifier.MustNewSessionID())
 	hubRoot := testfs.CanonicalTempDir(t)
@@ -282,14 +352,7 @@ func TestTranscriptCatchupInstalled(t *testing.T) {
 			if err != nil || (len(raw) < len(plain)) != want[path] {
 				t.Fatalf("%s: %d -> %d, want archived=%v: %v", path, len(plain), len(raw), want[path], err)
 			}
-			h, err := transcript.OpenHistory(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			logical, err := io.ReadAll(h)
-			if err := errors.Join(err, h.Close()); err != nil || !bytes.Equal(logical, plain) {
-				t.Fatalf("logical bytes changed: %v", err)
-			}
+			assertLogicalHistory(t, path, plain)
 		}
 	}
 	pass(2, 4)
@@ -306,12 +369,16 @@ func TestTranscriptCatchupInstalled(t *testing.T) {
 	admit()
 	admit = nil
 	pass(0, 1, 2, 3, 4)
+	if _, err := os.Lstat(childLog); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected delegate API log: %v", err)
+	}
 	worker.close()
 	worker = transcriptCatchup{}
 	batch, err := worker.step(t.Context(), web)
 	if err != nil || batch.inspected != 5 || batch.attempted != 0 || !batch.wrapped {
 		t.Fatalf("restart: %+v %v", batch, err)
 	}
+	t.Run("missing metadata lock", testTranscriptCatchupMissingMetadataLock)
 	t.Run("oversized record", testTranscriptCatchupOversizedRecord)
 	t.Run("retained family", func(t *testing.T) { checkTranscriptFamilyAfterDeletion(t, true) })
 	t.Run("timer", func(t *testing.T) { synctest.Test(t, testTranscriptCatchupTimer) })

@@ -88,7 +88,7 @@ func TestDelegateShell_CompletionAttentionReachesDirectOwner(t *testing.T) {
 	if err := retryTree.childJM.commitDelayedShell(run); err != nil {
 		t.Fatal(err)
 	}
-	jobID := run.rec.JobID
+	jobID := run.Rec.JobID
 	injected := errors.New("injected stable shell arm failure")
 	faulted := false
 	retryTree.child.cfg.testOnly.delegateAttentionArmFault = func() error {
@@ -225,7 +225,7 @@ func TestDelegateShell_OutputStatusWatchAndStopRemainJobAddressed(t *testing.T) 
 	var signals atomic.Int32
 	run, _, _ := tree.childJM.recordForRead(rec.JobID)
 	tree.childJM.setShellSignal(run, func() { signals.Add(1) })
-	output := run.output
+	output := run.Output
 	if _, err := tree.childJM.appendJobOutput(rec.JobID, output, []byte("stable shell output\n")); err != nil {
 		t.Fatalf("append shell output: %v", err)
 	}
@@ -276,7 +276,7 @@ func TestDelegateShell_RestartRepairsCompletionAttentionOnce(t *testing.T) {
 	tree := newDelegateShellTree(t)
 	rec := createDelegateShell(t, tree.childJM, "repair after restart")
 	run, _, _ := tree.childJM.recordForRead(rec.JobID)
-	if err := run.output.Close(); err != nil {
+	if err := run.Output.Close(); err != nil {
 		t.Fatalf("close crashed shell output: %v", err)
 	}
 	if err := tree.childJM.closeStoreOnly(); err != nil {
@@ -493,8 +493,8 @@ func newDelegateShellTree(t *testing.T) *delegateShellTree {
 	t.Cleanup(func() {
 		for _, jm := range []*jobManager{grandJM, childJM, rootJM} {
 			jm.mu.Lock()
-			ids := make([]string, 0, len(jm.running))
-			for id := range jm.running {
+			ids := make([]string, 0, jm.runs.Len())
+			for id := range jm.runs.All() {
 				ids = append(ids, id)
 			}
 			jm.mu.Unlock()

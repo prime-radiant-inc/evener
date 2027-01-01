@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -308,7 +307,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// when the reply settles: a fold or repair that publishes while the reply
 	// streams rewrites history, and a turn accepted after this point was never
 	// sent. recordResponseUsage validates and records against this capture.
-	s.requestMeasurement.capture(historyTurns, s.historyRevision, sys, toolDefsGen)
+	s.requestMeasurement.Capture(historyTurns, s.historyRevision, sys, toolDefsGen)
 	// A request's coverage belongs to its history snapshot. A later fold may
 	// replace a retracted frontier before this request stages its inputs.
 	historyCoverage := s.conversation.SnapshotCoverage(historyTurns)
@@ -425,7 +424,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		// prefix; a rewrite in between refuses the move, and settlement then
 		// drops the pre-rewrite count.
 		s.mu.Lock()
-		s.requestMeasurement.advance(s.history, s.historyRevision, presentedBoundary)
+		s.requestMeasurement.Advance(s.history, s.historyRevision, presentedBoundary)
 		s.mu.Unlock()
 		// A test can land a steer between the completed claim and the rebuild (#7205).
 		s.mu.Lock()
@@ -562,7 +561,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 			// request: left on the pre-rebuild prefix, the reader prices them a
 			// second time as a delta. A rewrite since the capture refuses the
 			// move, and settlement drops the count instead.
-			s.requestMeasurement.advance(s.history, s.historyRevision, presentedBoundary)
+			s.requestMeasurement.Advance(s.history, s.historyRevision, presentedBoundary)
 		}
 		historyTurns = append([]schema.Turn{}, s.history...)
 		s.mu.Unlock()
@@ -1060,36 +1059,25 @@ func (s *Session) attachFullHistoryInputEstimate(req llm.Request, profile *provi
 	return req
 }
 
-func dropsToolResultMediaForResolved(res registry.Resolved, mediaType string, dropImages bool) bool {
-	return !llm.RowSeesToolResultMedia(res, mediaType) || (dropImages && llm.IsImageMediaType(mediaType))
+func (s *Session) shouldAnnotateLatchedImageDrop() bool {
+	return !vision.Disabled(s.VisionModel())
 }
 
-func (s *Session) toolResultMediaReplayScope(res registry.Resolved, dropImages bool) replay.Scope {
-	scope := replay.Scope{
-		DropsToolResultMedia: func(mediaType string) bool {
-			return dropsToolResultMediaForResolved(res, mediaType, dropImages)
-		},
-		DropsUnencodableToolResultImage: func(data []byte, mediaType string) bool {
-			return llm.IsImageMediaType(mediaType) && !llm.ToolResultImageEncodable(res.Protocol, data, mediaType)
-		},
+// latchedImageDropAnnotation returns the outbound note for an undescribed
+// raster payload dropped for a target latched native-image-unsupported.
+func (s *Session) latchedImageDropAnnotation(tr *llm.ToolResultData) string {
+	if tr == nil || !llm.IsImageMediaType(tr.ImageMediaType) {
+		return ""
 	}
-	if dropImages && s != nil && !vision.Disabled(s.VisionModel()) {
-		scope.AnnotateLatchedImageDrop = func(tr *llm.ToolResultData) string {
-			if tr == nil || !llm.IsImageMediaType(tr.ImageMediaType) {
-				return ""
-			}
-			if tr.ToolCallID != "" {
-				s.mu.Lock()
-				described := s.mediaReplay.IsToolResultImageDescribed(tr.ToolCallID)
-				s.mu.Unlock()
-				if described {
-					return ""
-				}
-			}
-			return visionUnavailableSteering("")
+	if tr.ToolCallID != "" {
+		s.mu.Lock()
+		described := s.mediaReplay.IsToolResultImageDescribed(tr.ToolCallID)
+		s.mu.Unlock()
+		if described {
+			return ""
 		}
 	}
-	return scope
+	return visionUnavailableSteering("")
 }
 
 // projectToolResultMediaFor returns messages with tool-result media bytes the
@@ -1101,35 +1089,12 @@ func (s *Session) projectToolResultMediaFor(profile *provider.Profile, messages 
 	if profile == nil {
 		return messages
 	}
-	res := profile.Resolved()
 	dropImages := s.isNativeImageUnsupported(profile)
-	// Check without allocating closures or a copied slice: most turns carry no
-	// tool-result media that drops (#6448). An unchanged list returns as-is.
-	needsCopy := false
-	for _, m := range messages {
-		for _, p := range m.Content {
-			if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 {
-				continue
-			}
-			if dropsToolResultMediaForResolved(res, p.ToolResult.ImageMediaType, dropImages) ||
-				(llm.IsImageMediaType(p.ToolResult.ImageMediaType) && !llm.ToolResultImageEncodable(res.Protocol, p.ToolResult.ImageData, p.ToolResult.ImageMediaType)) {
-				needsCopy = true
-				break
-			}
-		}
-		if needsCopy {
-			break
-		}
+	var annotate func(*llm.ToolResultData) string
+	if dropImages && s.shouldAnnotateLatchedImageDrop() {
+		annotate = s.latchedImageDropAnnotation
 	}
-	if !needsCopy {
-		return messages
-	}
-	scope := s.toolResultMediaReplayScope(res, dropImages)
-	out := append([]llm.Message(nil), messages...)
-	for i := range out {
-		out[i] = scope.ProjectToolResultMedia(out[i])
-	}
-	return out
+	return replay.ProjectToolResultMediaForTarget(profile.Resolved(), dropImages, annotate, messages)
 }
 
 // projectUserImagesForTarget omits historical images from the outbound copy
@@ -1143,45 +1108,7 @@ func (s *Session) projectUserImagesForTarget(profile *provider.Profile, messages
 	rejected := s.mediaReplay.UserImagesRejected(replay.NativeImageUnsupportedKey{Provider: profile.ID(), Model: profile.Model()})
 	carries := s.turnInputCarriesImages
 	s.mu.Unlock()
-	if !rejected && !llm.RowRulesOutImages(profile.Resolved()) {
-		return messages
-	}
-	if !slices.ContainsFunc(messages, model.MessageHasUserImage) {
-		return messages
-	}
-	// from is the message index just past the opening prompt of the in-flight
-	// turn. scope.Boundaries.Image, unlike scope.Boundaries.InFlight, stays at
-	// the opening turn across a model switch picked during a quota wait
-	// (#7719): the opening prompt itself sits before it and is retained by
-	// keep below, while steering images after it stay at i >= from.
-	from := len(replay.Expand(turns[:min(max(scope.Boundaries.Image, 0), len(turns))], scope))
-	keep := -1
-	if carries {
-		for i := from - 1; i >= 0; i-- {
-			if model.MessageHasUserImage(messages[i]) {
-				keep = i
-				break
-			}
-		}
-	}
-	return withoutHistoricalUserImages(messages, from, keep)
-}
-
-func withoutHistoricalUserImages(messages []llm.Message, from, keep int) []llm.Message {
-	var out []llm.Message
-	for i := range messages {
-		if i >= from || i == keep || !model.MessageHasUserImage(messages[i]) {
-			continue
-		}
-		if out == nil {
-			out = slices.Clone(messages)
-		}
-		out[i] = withoutUserImageParts(messages[i])
-	}
-	if out == nil {
-		return messages
-	}
-	return out
+	return replay.ProjectUserImagesForTarget(profile, messages, turns, scope, rejected, carries)
 }
 
 func (s *Session) recoverUserImageHistory(err error, req *llm.Request, target registry.Resolved, source roundFallbackSource) bool {
@@ -1195,30 +1122,12 @@ func (s *Session) recoverUserImageHistory(err error, req *llm.Request, target re
 	s.mu.Unlock()
 	// The opening prompt and steering admitted since it started belong to
 	// this request. A retry without either would answer a different question.
-	from := min(max(source.scope.Boundaries.Image, 0), len(source.turns))
-	if carries || slices.ContainsFunc(source.turns[from:], func(t schema.Turn) bool { return model.MessageHasUserImage(t.Message) }) {
+	messages, recovered := replay.ProjectUserImagesForRetry(req.Messages, source.turns, source.scope, carries)
+	if !recovered {
 		return false
 	}
-	req.Messages = withoutHistoricalUserImages(req.Messages, len(req.Messages), -1)
+	req.Messages = messages
 	return true
-}
-
-// withoutUserImageParts copies m without its image payloads. A message that
-// held nothing else keeps one machinery note naming the omission, so the
-// outbound conversation never carries an empty user message.
-func withoutUserImageParts(m llm.Message) llm.Message {
-	kept := make([]llm.ContentPart, 0, len(m.Content))
-	for _, p := range m.Content {
-		if p.Kind == llm.ContentImage && p.Image != nil {
-			continue
-		}
-		kept = append(kept, p)
-	}
-	if len(kept) == 0 {
-		kept = append(kept, llm.MachineryText("[attachment omitted: the selected model does not accept image input]"))
-	}
-	m.Content = kept
-	return m
 }
 
 func (s *Session) responsesContinuationSupportRegistry() map[llm.ResponsesEndpointFamily]llm.ResponsesContinuationSupport {
@@ -1461,7 +1370,7 @@ func (s *Session) recordResponseUsage(resp llm.Response, req llm.Request, answer
 	}
 	s.contextMgr.AddUsage(resp.Usage)
 
-	tokens, record := effectiveRecordedInputTokens(
+	tokens, record := contextmgr.EffectiveRecordedInputTokens(
 		resp.Usage,
 		req.FullHistoryInputTokensEstimate,
 		replay.ResponseHasServerWebSearch(resp.Message.Content) || req.UncachedTailMessages > 0,
@@ -1474,7 +1383,7 @@ func (s *Session) recordResponseUsage(resp llm.Response, req llm.Request, answer
 		// clear.
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		hLen, anchor, ok := s.requestMeasurement.settle(s.history, s.historyRevision, s.cachedSystemPrompt, s.toolAdvert.Generation)
+		hLen, anchor, ok := s.requestMeasurement.Settle(s.history, s.historyRevision, s.cachedSystemPrompt, s.toolAdvert.Generation)
 		if !ok {
 			return
 		}
@@ -1485,108 +1394,6 @@ func (s *Session) recordResponseUsage(resp llm.Response, req llm.Request, answer
 			s.mediaReplay.RecordMeasuredImages(sent)
 		}
 	}
-}
-
-// requestMeasurement is the history and request shape a model request was built
-// from. length and anchor name the resident prefix the provider's input count
-// covers, revision is the historyRevision at that snapshot (an ordinary append
-// never bumps it), and systemPrompt/toolDefsGen name the non-history overhead
-// the builder sent.
-type requestMeasurement struct {
-	ok           bool
-	length       int
-	anchor       string
-	revision     int
-	systemPrompt string
-	toolDefsGen  int
-}
-
-// capture records the history and request shape a model request is built from.
-// Callers hold s.mu across the snapshot so the capture and its history
-// snapshot cannot diverge.
-func (m *requestMeasurement) capture(history []schema.Turn, revision int, systemPrompt string, toolDefsGen int) {
-	length := len(history)
-	*m = requestMeasurement{
-		ok:           true,
-		length:       length,
-		anchor:       contextmgr.PrefixAnchor(history, length),
-		revision:     revision,
-		systemPrompt: systemPrompt,
-		toolDefsGen:  toolDefsGen,
-	}
-}
-
-// advance moves the pending capture forward to a later resident prefix the
-// request now presents, whose turns the provider's count
-// will cover. It refuses unless the captured history is still the one it
-// captured — the revision is unchanged and the captured prefix still holds at
-// its length — leaving the stale capture for settlement to drop. Callers hold
-// s.mu.
-func (m *requestMeasurement) advance(history []schema.Turn, revision, to int) {
-	if !m.ok || to < m.length || to > len(history) || !m.holds(history, revision) {
-		return
-	}
-	m.length = to
-	m.anchor = contextmgr.PrefixAnchor(history, to)
-}
-
-// holds reports whether the captured history is still the one
-// the capture describes: no rewrite since it was taken (same revision) and the
-// captured prefix still holds at its length. Callers hold s.mu.
-func (m requestMeasurement) holds(history []schema.Turn, revision int) bool {
-	if m.revision != revision || len(history) < m.length {
-		return false
-	}
-	return m.length == 0 || contextmgr.PrefixAnchor(history, m.length) == m.anchor
-}
-
-// settle returns the prefix a response's input count may be recorded against
-// and clears the pending capture. A rewrite while the reply streamed (the
-// revision changed, history shrank below the captured prefix, or the prefix
-// itself was rewritten) or a request shape that changed under it (system
-// prompt, tool list) means the count describes a request this session no
-// longer sends, so it is dropped instead of being paired with the new shape.
-// History that only grew keeps the captured prefix, and the reader prices the
-// appended turns as a delta. A session with no capture — a caller outside the
-// round loop — measures what is resident now. The caller holds s.mu across this
-// check and the recording, so a publication cannot interleave between them.
-func (m *requestMeasurement) settle(history []schema.Turn, revision int, systemPrompt string, toolDefsGen int) (length int, anchor string, ok bool) {
-	captured := *m
-	*m = requestMeasurement{}
-	if !captured.ok {
-		length = len(history)
-		return length, contextmgr.PrefixAnchor(history, length), true
-	}
-	if !captured.holds(history, revision) {
-		return 0, "", false
-	}
-	if captured.systemPrompt != systemPrompt || captured.toolDefsGen != toolDefsGen {
-		return 0, "", false
-	}
-	return captured.length, captured.anchor, true
-}
-
-// effectiveRecordedInputTokens is the pure decision core lifted out of
-// recordResponseUsage: it computes the input token count to record for pressure
-// (real input + cache reads/writes, floored by the full-history shadow estimate for
-// continuation delta requests) and whether to record it at all. A response carrying
-// server-side web search is never recorded (its inflated baseline would corrupt the
-// previous value), and a non-positive count is not recorded.
-func effectiveRecordedInputTokens(usage llm.Usage, fullHistoryEstimate int, hasServerWebSearch bool) (tokens int, record bool) {
-	if hasServerWebSearch {
-		return 0, false
-	}
-	totalInput := usage.InputTokens
-	if usage.CacheReadTokens != nil {
-		totalInput += *usage.CacheReadTokens
-	}
-	if usage.CacheWriteTokens != nil {
-		totalInput += *usage.CacheWriteTokens
-	}
-	if fullHistoryEstimate > totalInput {
-		totalInput = fullHistoryEstimate
-	}
-	return totalInput, totalInput > 0
 }
 
 // emitAssistantResponse emits the assistant text lifecycle events for a round (start
@@ -1709,14 +1516,10 @@ func (s *Session) buildModelRequest(profile *provider.Profile, sys string, histo
 	if mt := profile.MaxOutputTokens(); mt > 0 {
 		req.MaxTokens = &mt
 	}
-	req.ReasoningEffort = resolveRequestEffort(reasoningEffort, profile.SupportsReasoning(), profile.ReasoningEffortLevels(), profile.DefaultReasoningEffort())
+	req.ReasoningEffort = model.ResolveRequestEffort(reasoningEffort, profile.SupportsReasoning(), profile.ReasoningEffortLevels(), profile.DefaultReasoningEffort())
 	s.applyModelRequestMetadata(&req)
 	return req
 }
-
-// defaultReasoningEffort is what a reasoning model runs at when nothing
-// configured it and no model data states a better default.
-const defaultReasoningEffort = "medium"
 
 // requestMessages lays out a request's system prompt and expanded history into
 // the message slice buildModelRequest dispatches. It is the only part of a
@@ -1744,7 +1547,7 @@ func (s *Session) requestMessages(sys string, history []llm.Message) []llm.Messa
 
 // DefaultReasoningEffort is the tier a session actually runs at while nothing
 // configured one, so a client can name the tier behind its "(default)" readout
-// instead of guessing. It starts from resolveRequestEffort's unset branch, then
+// instead of guessing. It starts from the request effort rule's unset branch, then
 // answers the one question a readout must not get wrong: whether that tier
 // reaches the provider at all. A dialect that only spells level names drops one
 // its row's ladder cannot vouch for, leaving the provider's own default in
@@ -1755,7 +1558,7 @@ func (s *Session) requestMessages(sys string, history []llm.Message) []llm.Messa
 // does not reason, which carries no effort at all.
 func DefaultReasoningEffort(res registry.Resolved) string {
 	modelDefault := llm.StatedDefaultEffort(res.Caps)
-	level := resolveRequestEffort("", !res.Caps.ReasoningDisabled(), res.Caps.EffortValues, modelDefault)
+	level := model.ResolveRequestEffort("", !res.Caps.ReasoningDisabled(), res.Caps.EffortValues, modelDefault)
 	if level == nil {
 		return ""
 	}
@@ -1774,57 +1577,6 @@ func DefaultReasoningEffort(res registry.Resolved) string {
 // profileDefaultReasoningEffort is DefaultReasoningEffort over profile's row.
 func profileDefaultReasoningEffort(profile *provider.Profile) string {
 	return DefaultReasoningEffort(profile.Resolved())
-}
-
-// resolveRequestEffort is the one rule for the effort a request carries, shared
-// by the primary and fallback paths:
-//
-//   - A model that does not reason (catalog, live /models, or providers.toml
-//     reasoning=false) never gets an effort, even if one is configured;
-//     ClampReasoningEffort would pass it through an empty level list and the
-//     provider would 400.
-//   - An explicit off ("none") is carried on every reasoning model, never
-//     replaced by a default and never clamped into a tier. Which models can
-//     be told off, and how it is spelled, is the adapters' call (spec §8.4):
-//     they send it where the row's ladder lists an off level and the dialect
-//     has a value for one, and omit the control otherwise. Carrying it is
-//     also what keeps it distinguishable from "nothing configured", without
-//     which a mandatory-thinking row's builder default reads an off as unset
-//     and switches thinking back on.
-//   - A configured effort is clamped to the model's levels so loop-detector
-//     escalation, the --reasoning-effort flag, and the UI selector never send
-//     a tier the model rejects.
-//   - Nothing configured: the model's own stated default (adaptive Claude runs
-//     at high), else medium, clamped. Leaving the field out lets the provider
-//     pick, and a gateway-fronted glm-5.3 spent 25k reasoning tokens on one
-//     turn that way; mandatory-thinking models reject a reasoning-less
-//     request outright.
-func resolveRequestEffort(configured string, supportsReasoning bool, levels []string, modelDefault string) *string {
-	if !supportsReasoning {
-		return nil
-	}
-	// Normalize here too: config entry points normalize on the way in, but a
-	// value that slipped past them ("None", a stored alias) must still be an
-	// off, not an unknown level a provider 400s on.
-	effort := llm.NormalizeReasoningEffort(configured)
-	if effort == "" {
-		effort = modelDefault
-	}
-	if effort == "" {
-		effort = defaultReasoningEffort
-	}
-	if effort == llm.ReasoningEffortNone {
-		// Off, whether the user or the model's data said so, carried as the
-		// canonical lowercase "none" whatever the model's ladder holds. The
-		// adapters decide the wire: the dialects with a real off value send
-		// it for a model whose ladder lists the off level, everything else
-		// omits the control. Carrying it rather than returning nil is what
-		// keeps a mandatory-thinking row's backstop from reading the off as
-		// "nothing configured" and switching thinking back on.
-		return &effort
-	}
-	v := llm.ClampReasoningEffort(effort, levels)
-	return &v
 }
 
 // callModelWithFallback issues the model call for one round and, on a
@@ -1908,29 +1660,23 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 		if !rejected {
 			return resp, err
 		}
-		batch := replay.MeasureImages(route.Resolved().Protocol, request.Messages)
-		omitted := prepared.omitted
-		dropped := 0
-		for range 3 {
-			next := batch.DropCount(dropped, used-limit)
-			if next == dropped || callCtx.Err() != nil {
+		retry := replay.NewImageByteRetry(route.Resolved().Protocol, request.Messages, prepared.omitted)
+		primary := request.Provider == prepared.request.Provider && request.Model == prepared.request.Model
+		for {
+			omitted, smaller := retry.Next(callCtx, request, used, limit, primary)
+			if !smaller {
 				break
 			}
-			var newlyOmitted replay.OmittedToolImages
-			request.Messages, newlyOmitted = replay.OmitOldestToolImages(request.Messages, next-dropped)
-			dropped = next
 			// Tool images require full history. Reprice the smaller request,
 			// including the primary's measured prefix and only its visible tail.
 			*request = route.WithFullHistoryInputEstimate(*request)
-			if request.Provider == prepared.request.Provider && request.Model == prepared.request.Model {
-				maps.Copy(newlyOmitted, omitted)
-				omitted = newlyOmitted
+			if primary {
 				*request = s.attachFullHistoryInputEstimate(*request, profile, fallbackSource.turns, omitted, len(prepared.systemPrompt))
 			}
 			resetGroup()
 			resp, err = send()
 			if err == nil {
-				s.rememberImageBudget(route.Resolved(), batch, dropped, used, limit)
+				s.rememberImageBudget(route.Resolved(), retry, used, limit)
 				break
 			}
 			if used, limit, rejected = model.ImageByteRejection(err); !rejected {
@@ -2157,7 +1903,7 @@ func (s *Session) responsesContinuationFallbackRequest(profile *provider.Profile
 	// The same effort rule as the primary path, against the FALLBACK model's own
 	// facts: profile was resolved from the fallback reference, so its ladder and
 	// stated default are the fallback model's, not the primary's.
-	fbReq.ReasoningEffort = resolveRequestEffort(requestedEffort, profile.SupportsReasoning(), profile.ReasoningEffortLevels(), profile.DefaultReasoningEffort())
+	fbReq.ReasoningEffort = model.ResolveRequestEffort(requestedEffort, profile.SupportsReasoning(), profile.ReasoningEffortLevels(), profile.DefaultReasoningEffort())
 	fbReq.WebSearch = s.providerNativeWebSearchEnabled(profile)
 	fbReq.ProviderOptions = profile.ProviderOptions()
 	s.applyModelRequestMetadata(&fbReq)

@@ -79,11 +79,11 @@ func (o *sessionOperations) messageProject(ctx context.Context, caller appwire.M
 	if known {
 		s.replay(record)
 	} else {
-		_, repositories, err := o.ownProjects(ctx)
+		_, index, err := o.ownProjects(ctx)
 		if err != nil {
 			return refused(err)
 		}
-		scope := o.callerScope(caller.Ref, repositories)
+		scope := o.callerScope(caller.Ref, index)
 		if scope == nil {
 			return refused(appwire.InvalidRequest("a session with neither a directory nor a repository has no project to message").NotAccepted(m.ClientMutationID))
 		}
@@ -95,7 +95,7 @@ func (o *sessionOperations) messageProject(ctx context.Context, caller appwire.M
 		for _, hub := range s.askedHubs() {
 			waiting.Go(func() { s.toHub(hub) })
 		}
-		s.local(repositories)
+		s.local(index)
 		waiting.Wait()
 	}
 	settled := s.settled()
@@ -196,13 +196,13 @@ func (s *projectSend) inScope(key, repository string) bool {
 // local delivers to this hub's running sessions in scope. The roster alone
 // lists them, so an exited session is never addressed or resumed, and each
 // delivery goes to the instance the listing named.
-func (s *projectSend) local(repositories map[string]string) {
+func (s *projectSend) local(index treeIndex) {
 	for _, entry := range s.o.cfg.Roster.Listing() {
 		ref := peerRef(entry)
 		if entry.Crashed || ref == s.sender.Ref {
 			continue
 		}
-		peer := s.o.peerFromEntry(ref, entry, repositories)
+		peer := s.o.peerFromEntry(ref, entry, index)
 		if !s.inScope(peer.ProjectKey, peer.Repository) {
 			continue
 		}

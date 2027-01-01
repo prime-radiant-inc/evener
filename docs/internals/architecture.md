@@ -256,7 +256,8 @@ captures which inputs each history summary covers alongside the copied
 turns. Each provider attempt freezes the input IDs it presents. Later
 steering or compaction cannot change which inputs that attempt saw.
 
-`requestMeasurement` ties the answering model's input count to the history
+[`contextmgr.RequestMeasurement`](../../agent/internal/contextmgr/measurement.go)
+ties the answering model's input count to the history
 prefix sent with the request. The session records which tool images that
 count includes. When a new image displaces one of them, admission replaces
 the old image's estimated cost with the cost of its omission note. Appended
@@ -274,18 +275,28 @@ captured turns for that model and protocol. A model switch during a quota
 wait can change which prior reasoning the provider can use. The opening
 user turn still owns the same images.
 
-The session keeps [media replay decisions](../../agent/internal/model/replay/media.go)
-across calls. A retry can omit a suspect document provisionally. Success
-confirms the omission; an unrelated failure rolls it back. Each request
-also captures one [tool advertisement](../../agent/internal/toolcatalog/advertisement.go),
+Replay owns [media replay decisions](../../agent/internal/model/replay/media.go)
+across calls; the session retains that state and applies omission and rollback
+effects. A retry can omit a suspect document provisionally. Success confirms
+the omission; an unrelated failure rolls it back. A tool-image
+[byte retry](../../agent/internal/model/replay/image_budget.go) owns up to
+three smaller requests in the same round, their cumulative omissions and
+successful cutoff; the session reprices and sends each request and emits the
+warning. Each request also captures one
+[tool advertisement](../../agent/internal/toolcatalog/advertisement.go),
 so the list sent to the model and the byte count used for admission agree.
 
 `session_model_call.go` builds and dispatches the request and `session_stream.go`
-routes stream events. The [preview decoder](../../agent/internal/model/preview.go)
-and [partial response reader](../../agent/internal/model/salvage.go) share a
+routes stream events. Each [stream attempt](../../agent/internal/model/attempt.go)
+owns its content-event window, phase and salvage observation. The
+[preview decoder](../../agent/internal/model/preview.go) and
+[partial response reader](../../agent/internal/model/salvage.go) share a
 scanner for strings split across argument fragments.
 The [model round](../../agent/internal/model/round.go)
-keeps evidence from the primary, continuation recovery and fallbacks. If
+keeps evidence from the primary, continuation recovery and fallbacks.
+[Quota-wait delivery](../../agent/internal/delivery/quota_wait.go) owns the
+wait's failure summary and paired retry announcements; the session owns its
+lifecycle, switch, steering and emission effects. If
 the round fails, [settlement](../../agent/internal/model/settlement.go) considers
 all those attempts so a short fallback cannot displace a longer partial reply.
 `session_tool_round.go` and `session_tools_*.go` execute tools. The native run

@@ -48,7 +48,7 @@ func (jm *jobManager) onSessionEventContext(ctx context.Context, ev events.Sessi
 // satisfy the behaviour and fail the specification.
 func (jm *jobManager) evaluateWatchesLocked(ev events.SessionEvent) (notifications []delivery.JobNotification, deliveries []watchSendDelivery, emitting bool) {
 	kind := ev.Kind
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		// A watch never wakes its receiver with the receiver's own event.
 		if cfg.receiverSessionID != "" && ev.SessionID == cfg.receiverSessionID {
 			continue
@@ -296,7 +296,8 @@ func isActiveWatchTargetLocked(jm *jobManager, target string) bool {
 	if watch.IsSessionTarget(target) {
 		return true
 	}
-	return isWatchableConcreteJobLocked(jm.running[target])
+	run := jm.runs.Get(target)
+	return isWatchableConcreteJobLocked(run)
 }
 
 // feedJobOutputWithProvenance level-triggers output_match watches on a freshly
@@ -317,19 +318,19 @@ func (jm *jobManager) feedJobOutputWithProvenance(jobID string, chunk []byte, en
 	jm.mu.Lock()
 	// The offset guard lives on the run: an exited job has no run to guard, so
 	// a late feed from a draining pump simply proceeds.
-	if run := jm.running[jobID]; run != nil {
-		if endOffset < run.lastFedOffset {
-			last := run.lastFedOffset
+	if run := jm.runs.Get(jobID); run != nil {
+		if endOffset < run.LastFedOffset {
+			last := run.LastFedOffset
 			jm.mu.Unlock()
 			jm.enqueueWatchNotifications([]delivery.JobNotification{
 				delivery.WatchNotification(jobID, fmt.Sprintf("output dropped: feed offset regressed from %d to %d", last, endOffset)),
 			})
 			return
 		}
-		run.lastFedOffset = endOffset
+		run.LastFedOffset = endOffset
 	}
 	jm.stampLastActivityLocked(jobID)
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		if cfg.target != jobID || cfg.outputMatcher == nil {
 			continue
 		}
@@ -373,21 +374,21 @@ func (jm *jobManager) feedJobOutputWithProvenance(jobID string, chunk []byte, en
 // not a quiet no-fire: it is reported to the caller as an unable-to-scan warning
 // by way of the error return, so a watch that can never see its target's
 // already-produced output says so instead of looking armed.
-func (jm *jobManager) prepareAttachScanLocked(cfg *watchConfig, run *runningJob) (data []byte, scan bool, err error) {
+func (jm *jobManager) prepareAttachScanLocked(cfg *watchConfig, run *job.Run) (data []byte, scan bool, err error) {
 	if cfg == nil || cfg.outputMatcher == nil {
 		return nil, false, nil
 	}
 	if !isWatchableConcreteJobLocked(run) {
 		return nil, false, nil
 	}
-	if run.output == nil {
+	if run.Output == nil {
 		return nil, false, errors.New("job has no readable output store")
 	}
 	// truncated is discarded: a pruned prefix can't be level-checked (its bytes
 	// are gone), but SetScanOffset(total) uses the full lifetime count, so the
 	// live FeedAt path still treats those already-produced bytes as covered (no
 	// double-fire).
-	buf, total, _, err := run.output.Tail(job.MaxOutputRetentionBytes)
+	buf, total, _, err := run.Output.Tail(job.MaxOutputRetentionBytes)
 	if err != nil {
 		return nil, false, err
 	}
@@ -470,7 +471,7 @@ func (jm *jobManager) fireAttachScan(cfg *watchConfig, jobID string, data []byte
 //
 // A matched catch-up with a send has no home in the live pending machinery (no
 // watch is installed), so it mints a one-shot DETACHED config registered in
-// terminalFlush via rememberDetachedPendingLocked — exactly how
+// the detached set via rememberDetachedPendingLocked — exactly how
 // expireJobWatchesLocked parks a terminal output_match send — so drains, restore,
 // and pendingWatchSendDeliveries can see and settle it.
 func (jm *jobManager) runTerminalCatchup(a watch.Request, key watchKey, status jobstore.Status, terminalReason string) (watch.Result, error) {

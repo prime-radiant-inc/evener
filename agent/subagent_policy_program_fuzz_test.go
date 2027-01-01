@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/sandbox"
 )
@@ -67,8 +68,10 @@ func FuzzSubagentPolicyProgram(f *testing.F) {
 			if result.Err == nil {
 				t.Fatalf("selector %d: create succeeded, want a rejection", selector)
 			}
-			if parent.treeCounter.n.Load() != 0 {
-				t.Fatalf("selector %d: rejected create leaked %d tree slots", selector, parent.treeCounter.n.Load())
+			turns, _ := parent.delegateController.admittedTurns()
+			drives := parent.delegateController.admittedDrives()
+			if turns != 0 || drives != 0 {
+				t.Fatalf("selector %d: rejected create leaked %d turn slots (%d jobs, %d drives)", selector, turns+drives, turns, drives)
 			}
 			return
 		}
@@ -171,16 +174,16 @@ func assertSubagentPolicyHelpers(t *testing.T, selector byte) {
 	if cloned["channel"] != unmarshalable {
 		t.Fatal("cloneMap marshal fallback did not preserve shallow value")
 	}
-	if _, err := restoreFrozenSkillBodies(nil, []string{"orphan"}); err == nil {
+	if _, err := (delegatestore.Descriptor{FrozenSkillBodies: []string{"orphan"}}).RestoreFrozenSkillBodies(); err == nil {
 		t.Fatal("orphan frozen skill body was accepted")
 	}
-	if _, err := restoreFrozenSkillBodies([]string{"skill"}, nil); err == nil {
+	if _, err := (delegatestore.Descriptor{FrozenSkillNames: []string{"skill"}}).RestoreFrozenSkillBodies(); err == nil {
 		t.Fatal("missing frozen skill body was accepted")
 	}
-	if _, err := restoreFrozenSkillBodies([]string{"a", "b"}, []string{"body"}); err == nil {
+	if _, err := (delegatestore.Descriptor{FrozenSkillNames: []string{"a", "b"}, FrozenSkillBodies: []string{"body"}}).RestoreFrozenSkillBodies(); err == nil {
 		t.Fatal("misaligned frozen skill descriptor was accepted")
 	}
-	if _, err := restoreFrozenSkillBodies([]string{"skill"}, []string{"  "}); err == nil {
+	if _, err := (delegatestore.Descriptor{FrozenSkillNames: []string{"skill"}, FrozenSkillBodies: []string{"  "}}).RestoreFrozenSkillBodies(); err == nil {
 		t.Fatal("blank frozen skill body was accepted")
 	}
 }

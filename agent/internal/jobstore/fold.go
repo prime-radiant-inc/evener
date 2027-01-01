@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/identifier"
@@ -267,6 +268,10 @@ func applyWatchEvent(watches map[string]*WatchRecord, e Event) {
 			rec.SourceDelegateGeneration = e.Watch.Config.SourceDelegateGeneration
 			rec.StableReceiver = e.Watch.Config.StableReceiver
 			rec.Note = e.Watch.Config.Note
+			cfg := e.Watch.Config
+			if cfg.AfterSeconds >= 60 && cfg.AfterSeconds <= 86400 && cfg.RepeatSeconds == 0 && !e.TS.IsZero() {
+				rec.OneShotDeadline = e.TS.Add(time.Duration(cfg.AfterSeconds) * time.Second)
+			}
 		}
 		watches[e.WatchID] = rec
 	case EventWatchCleared:

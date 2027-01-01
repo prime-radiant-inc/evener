@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -414,7 +413,7 @@ func sessionRunningJobIDs(s *Session) []string {
 	if err != nil {
 		return nil
 	}
-	recs := jm.list(jobview.Filter{Status: jobstore.StatusRunning})
+	recs := jm.listing().List(jobview.Filter{Status: jobstore.StatusRunning})
 	if len(recs) == 0 {
 		return nil
 	}
@@ -532,31 +531,6 @@ func projectJobRecordAt(viewer *Session, assessor *Session, rec *jobstore.JobRec
 		TotalBytes:         rec.OutputBytes,
 		Command:            stringPtrOrNil(rec.Command),
 	}
-}
-
-func marshalBoundedJSON(v any, maxChars int) (string, error) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return "", err
-	}
-	if maxChars > 0 && jsonCharLen(b) > maxChars {
-		return "", fmt.Errorf("job tool JSON output exceeds %d characters after bounding", maxChars)
-	}
-	return string(b), nil
-}
-
-// marshalBoundedJSONWithFit marshals v and returns (json, true, nil) when it fits
-// maxChars, or ("", false, nil) when it does not — letting the caller progressively
-// drop fields to fit. Used by the delegate result path, which keeps JSON output.
-func marshalBoundedJSONWithFit(v any, maxChars int) (string, bool, error) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return "", false, err
-	}
-	if maxChars <= 0 || jsonCharLen(b) <= maxChars {
-		return string(b), true, nil
-	}
-	return "", false, nil
 }
 
 func jobListOutputMaxChars(reg *tool.Registry) int {

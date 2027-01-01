@@ -158,7 +158,7 @@ func steeringInjectedDataFromMessage(msg steeringMessage) events.SteeringInjecte
 	return events.SteeringInjectedData{
 		Text:             msg.Text,
 		Images:           userInputImagesFromAttachments(msg.Images),
-		Files:            userInputFilesFromAttachments(msg.Files),
+		Files:            admission.UserInputFilesFromAttachments(msg.Files),
 		ClientMutationID: msg.ClientMutationID,
 		StableTurnID:     msg.StableTurnID,
 		Source:           msg.Source,
@@ -401,6 +401,43 @@ func (s *Session) deliverHookContext(text string) error {
 	return s.steerKind(wrapHookContext(text), events.SteeringKindHookContext)
 }
 
+// persistStartupHookContext runs before the session accepts input. Only the
+// leading startup reminders can move to history without overtaking other work.
+// Hook context is excluded from the queue snapshot, so keep every unrecorded
+// reminder queued for the first turn if a write fails.
+func (s *Session) persistStartupHookContext() {
+	s.attentionMu.Lock()
+	defer s.attentionMu.Unlock()
+	s.mu.Lock()
+	// A pending stop already pins the session. Keep its context available
+	// to drive a notification without consuming the stop for the user.
+	if s.sessionStartHookStop != "" {
+		s.mu.Unlock()
+		return
+	}
+	prefix := s.inbox.DaemonSteeringPrefix()
+	s.mu.Unlock()
+	for _, msg := range prefix {
+		if msg.Kind != events.SteeringKindHookContext {
+			break
+		}
+		turn := kindedSteeringTurn(msg.Text, msg.Kind, "")
+		err := s.appendTurnAfterTranscriptWriteLocked(turn,
+			func() error { return s.writeTranscriptSyncedLocked(turn) },
+			func() {
+				s.history = append(s.history, turn)
+				s.inbox.PopSteering(admission.Holds{})
+			})
+		if err != nil {
+			s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
+			break
+		}
+	}
+	s.drainTranscriptWarnings(func(w events.WarningData) {
+		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, w)
+	})
+}
+
 // deliverHookUserMessage surfaces a hook's user-visible message via the
 // diagnostic-warning channel (CLI/TUI/hub), WITHOUT firing the Notification hook
 // (plain emit would re-enter it and recurse).
@@ -641,7 +678,7 @@ func (s *Session) pushQueueHead(entry queuedInput) error {
 			snapshot.Journal[entry.ClientMutationID] = record
 			delete(snapshot.PendingExecutions, entry.ClientMutationID)
 			input := clientMutationInputWithMentions(entry.Text, entry.Images, entry.SkillNames, entry.Mentions, entry.CommandNames)
-			input = append(input, clientMutationFileInputItems(record.Files)...)
+			input = append(input, admission.ClientMutationFileInputItems(record.Files)...)
 			snapshot.InputQueue = append([]mutationstore.QueueEntry{{
 				// Promotion reads the queue entry's author, so a claim
 				// returned to the queue must keep it (journal record is the
@@ -1028,11 +1065,11 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 	t.SteeringKind = msg.Kind
 	t.ClientMutationID = msg.ClientMutationID
 	t.Files = cloneAttachedFiles(msg.Files)
-	attachVoicePresentation(&t, msg.VoicePresentation, msg.ClientMutationID)
+	conversation.AttachVoicePresentation(&t, msg.VoicePresentation, msg.ClientMutationID)
 	if msg.Source == events.SteeringSourceUser || (msg.ClientMutationID != "" && msg.Source != events.SteeringSourcePeer) {
 		t.ConversationInputIDs = s.conversationInputIDs(msg.ClientMutationID)
 	}
-	t.Actor = turnActor(msg.Actor)
+	t.Actor = conversation.TurnActor(msg.Actor)
 	t.StableTurnID = msg.StableTurnID
 	if admission.SteeringAnswersAsk(msg.Source, conversation.SteeringOrigin{Kind: msg.Kind}, "") {
 		t.AskResolution = s.clientMutationAskResolution(msg.ClientMutationID)

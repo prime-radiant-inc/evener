@@ -644,7 +644,7 @@ func TestActivityJobListLiveOverlay(t *testing.T) {
 		t.Fatalf("job_2 = %+v, want running from the live overlay", rec)
 	}
 	// The overlay hands back the live record, not a copy of it: the caller
-	// owns the live snapshot (jobManager.liveJobRecords already cloned it).
+	// owns the live snapshot (job.Listing.Live already cloned it).
 	if got := byID["job_2"]; got != live["job_2"] {
 		t.Fatalf("job_2 = %p, want the live record %p", got, live["job_2"])
 	}

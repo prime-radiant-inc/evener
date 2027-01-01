@@ -763,7 +763,7 @@ hold is the documented contract, not a stall), but during it `latestIntent` and 
 both stop moving, so the row used to be indistinguishable from a delegate
 still working on a model turn. The row carries `drainHeldByJobs` and
 `drainHeldBySubagents`: this delegate's finalization drain is holding its run
-open on managed shells still in its own child session's running map or on open
+open on managed shells still in its own child session's live run registry or on open
 descendant subagents below it, matched with the drain's own ownership
 predicates. `runningJobCount`, `oldestRunningJobStartedAt`, and
 `runningSubagentCount` come from the same join and only phrase that wait. The
@@ -883,7 +883,7 @@ one work unit under the journal's record-size limit; cancellation is checked
 between events. These are input and work bounds, not a hard CPU or wall-clock
 deadline. A failed job-journal scan yields the remaining allowance because no
 accepted cursor reports its attempted usage; other sources continue on the next
-page. Healthy reads do not incur that extra continuation. See the [domain behavior tests](../../agent/session_activity_test.go)
+page. Healthy reads do not incur that extra continuation. See the [cold-read budget tests](../../agent/session_activity_page_budget_paging_test.go)
 and the [job](../../agent/internal/jobstore/read_page.go) and
 [delegate](../../agent/internal/delegatestore/read_page.go) journal scanners.
 
@@ -1080,7 +1080,7 @@ so recovery can continue without accepting changed source data as cached history
 Confirmed absence, source replacement and corrupt terminated records retain
 their distinct missing, stale or unavailable results. The
 [source-incarnation checks](../../agent/internal/activityquery/source.go) and
-[public recovery tests](../../agent/session_activity_test.go) pin this boundary.
+[public recovery tests](../../agent/session_activity_partial_test.go) pin this boundary.
 
 A workspace alias can resolve to a replacement session. Resync fences pending
 responses, and a changed resolved session ID retires the former session's summary,
@@ -2149,6 +2149,26 @@ member for each host and launch with the member's working directory. Projects
 without a usable network origin and single-host projects stay separate, and
 coalescing is per catalog so active and archived rows never merge across the
 Projects and Archived catalogs.
+
+A project is one repository wherever git names one, and otherwise is the
+canonical directory its working directory resolves to on its own host: the
+root of the main checkout for a Git session, which a session in a
+subdirectory or a linked worktree shares, or the working directory itself
+outside Git.
+Project memory, history, state, favorites and archive stay keyed by that
+directory; the repository only groups and addresses projects. Two origins are
+one repository when `identifier.NormalizeRepository` returns the same
+nonempty value for both: it removes credentials, query strings, fragments,
+default ports and a trailing `.git`, and returns nothing for a local path, a
+loopback host or a git transport helper, so a repository value never carries
+a credential and such remotes never merge projects. A directory's repository
+is decided among the sessions of that directory on one host, so sessions that
+record different repositories leave it without one, and the same path on two
+hosts is two projects unless both record the same repository. Project
+identity reads only the origins a session records; no hub probes a session for
+a missing one, although the About view still reads a local checkout's Git
+details for display. A session whose working directory was deleted keeps the
+project its hub recorded for it.
 
 Navigation carries own-session running-job and watch counts plus bounded running
 command text for rail status lines. It carries no job or watch detail arrays and no

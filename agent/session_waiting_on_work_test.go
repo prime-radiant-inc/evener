@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -120,7 +121,7 @@ func TestSessionHasWakeableWork(t *testing.T) {
 			seed: func(_ *testing.T, s *Session) {
 				jm := s.jobManager
 				jm.mu.Lock()
-				jm.running["job_finalizing"] = &runningJob{}
+				jm.runs.Put(&job.Run{Rec: &jobstore.JobRecord{JobID: "job_finalizing"}})
 				jm.mu.Unlock()
 			},
 		},
@@ -320,7 +321,7 @@ func TestSessionHasWakeableWorkJobFinalizationHandoff(t *testing.T) {
 		}
 		enqueue(n)
 	}
-	if err := jm.finalizeWithRun(rec.JobID, func(*runningJob) (jobstore.Status, string, *int, error) {
+	if err := jm.finalizeWithRun(rec.JobID, func(*job.Run) (jobstore.Status, string, *int, error) {
 		return jobstore.StatusCompleted, "", nil, nil
 	}); err != nil {
 		t.Fatal(err)

@@ -34,6 +34,7 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/llm"
 )
 
 const delegateSalvagedDraftNote = "partial draft salvaged in the child transcript — resume it with delegate_send rather than re-dispatching"
@@ -348,7 +349,7 @@ func disposeUnadoptedSubagentSession(sess *Session) {
 	// stream, so a cleanup failure can still be surfaced as a warning.
 	if sess != nil {
 		sess.releaseTranscriptFrontier()
-		if err := removeDelegateArtifacts(sess.stateDir, sess.id); err != nil {
+		if err := delegatestore.RemoveArtifactsDir(sess.stateDir, sess.id); err != nil {
 			sess.emit(events.WarningData{Message: "delegate artifacts directory cleanup failed: " + err.Error()})
 		}
 		// The child never became a delegate, so the scratch it was given — named
@@ -1201,29 +1202,6 @@ func subagentNeedsCommunicateNudge(agent *plugin.Agent) bool {
 	return agent.PluginName == "builtin" && agent.Name == "subagent"
 }
 
-func restoreFrozenSkillBodies(skillNames, skillBodies []string) ([]string, error) {
-	if len(skillNames) == 0 {
-		if len(skillBodies) != 0 {
-			return nil, errors.New("restore frozen skills: descriptor has skill bodies without skill names")
-		}
-		return nil, nil
-	}
-	if len(skillBodies) == 0 {
-		return nil, errors.New("restore frozen skills: descriptor missing frozen skill bodies")
-	}
-	if len(skillBodies) != len(skillNames) {
-		return nil, fmt.Errorf("restore frozen skills: descriptor has %d skill bodies for %d skill names", len(skillBodies), len(skillNames))
-	}
-	bodies := make([]string, 0, len(skillBodies))
-	for i, body := range skillBodies {
-		if strings.TrimSpace(body) == "" {
-			return nil, fmt.Errorf("restore frozen skill %q: skill body unavailable", skillNames[i])
-		}
-		bodies = append(bodies, body)
-	}
-	return bodies, nil
-}
-
 // liveShellsUnderTree collects the handles of every live background-shell job
 // rooted at or under path, across THIS session and every retained descendant
 // session in its subagent tree (spec §P1 step 3). It exists because each
@@ -1431,7 +1409,6 @@ func subagentConfigFromFrozenDescriptor(frozenConfig schema.ConfigSnapshot, pare
 	subCfg.spawn.descendantRecorded = parentCfg.spawn.descendantRecorded
 	subCfg.spawn.descendantPublication = parentCfg.spawn.descendantPublication
 	subCfg.spawn.driveCounter = parentCfg.spawn.driveCounter
-	subCfg.spawn.treeCounter = parentCfg.spawn.treeCounter
 	subCfg.spawn.jobActivityClock = parentCfg.spawn.jobActivityClock
 	return subCfg
 }
@@ -1812,7 +1789,7 @@ func (s *Session) applyChildSkillPreloads(ctx context.Context, subCfg *SessionCo
 		// Frozen restoration uses the saved names/bodies exactly — never a
 		// disk reload of legacy frozen bytes. The typed metadata is optional:
 		// a legacy descriptor without it keeps unknown provenance.
-		bodies, err := restoreFrozenSkillBodies(frozen.FrozenSkillNames, frozen.FrozenSkillBodies)
+		bodies, err := frozen.RestoreFrozenSkillBodies()
 		if err != nil {
 			return err
 		}
@@ -2607,6 +2584,8 @@ func (a *subagent) deliverCommunicateNudge(ctx context.Context, inputProvenance 
 }
 
 func (a *subagent) run(ctx context.Context, input string, inputProvenance *provenance.Causal) {
+	runDiagnostics := &delegateRunDiagnostics{}
+	ctx = context.WithValue(ctx, delegateRunDiagnosticsKey{}, runDiagnostics)
 	kind := EntryUserInput
 	_, attentionRun := ctx.Value(delegateAttentionRunContextKey{}).(struct{})
 	if attentionRun {
@@ -2700,6 +2679,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 		}
 		if shouldNudge {
 			nudgeAvailable = false
+			runDiagnostics.markReminderDelivered(err)
 			res, err = a.deliverCommunicateNudge(ctx, inputProvenance)
 			_, budgetExhausted = budgetExhaustionFromError(err)
 		}
@@ -2733,6 +2713,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 				err = errors.Join(err, decisionErr)
 			} else if decision == children.NeedsNudge {
 				nudgeAvailable = false
+				runDiagnostics.markReminderDelivered(err)
 				if restoreParentDriveNotify != nil {
 					a.sess.SetNotifyFunc(restoreParentDriveNotify)
 					restoreParentDriveNotify = nil
@@ -2821,7 +2802,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 			if err != nil {
 				err = a.gateFatalRunError(err)
 			}
-			finish = a.buildDelegateFinish(res, err)
+			finish = a.buildDelegateFinish(res, err, runDiagnostics)
 			break
 		}
 		settlementClaim, continueRun, settleErr := a.sess.delegateController.BeginRunFinalization(lease, settlementMode, err)
@@ -2836,7 +2817,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 			} else if err != nil {
 				err = a.gateFatalRunError(err)
 			}
-			finish = a.buildDelegateFinish(res, err)
+			finish = a.buildDelegateFinish(res, err, runDiagnostics)
 			break
 		}
 		if continueRun {
@@ -2863,20 +2844,20 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 			if delegateFatalRun(err) {
 				err = a.gateFatalRunError(err)
 			}
-			finish = a.buildDelegateFinish(res, err)
+			finish = a.buildDelegateFinish(res, err, runDiagnostics)
 			break
 		}
 		if attentionErr != nil {
 			if err != nil {
 				err = a.gateFatalRunError(err)
 			}
-			finish = a.buildDelegateFinish(res, err)
+			finish = a.buildDelegateFinish(res, err, runDiagnostics)
 			break
 		}
 		if err != nil {
 			err = a.gateFatalRunError(err)
 		}
-		finish = a.buildDelegateFinish(res, err)
+		finish = a.buildDelegateFinish(res, err, runDiagnostics)
 		decision, decisionErr := a.sess.delegateController.completionDecision(lease)
 		if decisionErr != nil {
 			err = errors.Join(err, decisionErr)
@@ -2903,7 +2884,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 			if err != nil {
 				err = a.gateFatalRunError(err)
 			}
-			finish = a.buildDelegateFinish(res, err)
+			finish = a.buildDelegateFinish(res, err, runDiagnostics)
 		}
 		break
 	}
@@ -3301,7 +3282,11 @@ func buildDelegateFinish(sess *Session, result string, runErr error) delegateFin
 	return finish
 }
 
-func (a *subagent) buildDelegateFinish(result string, runErr error) delegateFinish {
+// buildDelegateFinish constructs the run's terminal finish. runDiagnostics is
+// the run's per-run evidence: a silent finish reports its final attempt and
+// reminder facts, while a reported, exhausted or errored finish keeps the
+// existing packet.
+func (a *subagent) buildDelegateFinish(result string, runErr error, runDiagnostics *delegateRunDiagnostics) delegateFinish {
 	if a == nil || a.sess == nil {
 		return buildDelegateFinish(nil, result, runErr)
 	}
@@ -3336,6 +3321,7 @@ func (a *subagent) buildDelegateFinish(result string, runErr error) delegateFini
 	}
 	inputs := a.delegateTerminalRunInputs(result, runErr)
 	inputs.captureCommunicateReport(a.sess)
+	inputs.silentFailure = runDiagnostics
 	finish := delegateFinishFromRun(inputs)
 	if finish.outcome == delegatestore.OutcomeFailed && a.sess.hasSalvageFromFinalRound() && finish.packet != nil {
 		finish.packet.Warnings = appendUniqueStrings(finish.packet.Warnings, delegateSalvagedDraftNote)
@@ -3461,6 +3447,9 @@ type delegateTerminalRunInputs struct {
 	// stoppedByUser: the run was cancelled on request (requestRunCancel), so a
 	// cancelled run with nothing to report tells its coordinator so.
 	stoppedByUser bool
+	// silentFailure is the run's evidence for an ended_without_report
+	// terminal record; delegateFinishFromRun attaches it only to that outcome.
+	silentFailure *delegateRunDiagnostics
 }
 
 // captureCommunicateReport keeps the accepted human report and structured value
@@ -3511,6 +3500,16 @@ type delegateTerminalPacketMetadata struct {
 	ExhaustionBudget    delegatestore.ExhaustionBudget `json:"exhaustion_budget,omitempty"`
 	ExhaustionLimit     int                            `json:"exhaustion_limit,omitempty"`
 	ExhaustionResumable *bool                          `json:"resumable,omitempty"`
+	SilentFailure       *delegateRunDiagnostics        `json:"silent_failure,omitempty"`
+}
+
+// delegateLastModelAttempt is the last provider response the run accepted:
+// its normalized finish reason, whether it had no text and no tool calls, and
+// that attempt's own lossy token snapshot (not the run's cumulative usage).
+type delegateLastModelAttempt struct {
+	FinishReason string                 `json:"finish_reason,omitempty"`
+	EmptyContent bool                   `json:"empty_content"`
+	AttemptUsage schema.CumulativeUsage `json:"attempt_usage,omitzero"`
 }
 
 type delegateTerminalWorktreeReport struct {
@@ -3578,6 +3577,9 @@ func delegateFinishFromRun(inputs delegateTerminalRunInputs) delegateFinish {
 		firstLine, _, _ := strings.Cut(strings.TrimSpace(inputs.runErr.Error()), "\n")
 		finish.errorText = boundedFinishText(firstLine)
 	}
+	if finish.reason == "ended_without_report" {
+		metadata.SilentFailure = inputs.silentFailure
+	}
 	metadata.Outcome = finish.outcome
 	metadata.Reason = finish.reason
 	metadata.Error = finish.errorText
@@ -3625,6 +3627,45 @@ func delegateTerminalMetadataFromRun(inputs delegateTerminalRunInputs) delegateT
 	}
 	metadata.ScratchPath = inputs.scratchPath
 	return metadata
+}
+
+type delegateRunDiagnosticsKey struct{}
+
+// delegateRunDiagnostics is the evidence one delegate run collects for a
+// silent ended_without_report finish. It travels in the run's context: the
+// round response owner records each final provider attempt and subagent.run
+// records the runtime reminder, so no later generation can inherit it. Older
+// packets and every other outcome omit it.
+type delegateRunDiagnostics struct {
+	LastModelAttempt            *delegateLastModelAttempt `json:"last_model_attempt,omitempty"`
+	ReminderDelivered           bool                      `json:"reminder_delivered"`
+	PriorTurnHitEmptyRetryLimit bool                      `json:"prior_turn_hit_empty_retry_limit"`
+}
+
+func delegateRunDiagnosticsFromContext(ctx context.Context) *delegateRunDiagnostics {
+	diagnostics, _ := ctx.Value(delegateRunDiagnosticsKey{}).(*delegateRunDiagnostics)
+	return diagnostics
+}
+
+// recordAttempt replaces the run's final provider attempt with the response
+// the round owner just accepted.
+func (d *delegateRunDiagnostics) recordAttempt(finishReason string, emptyContent bool, usage llm.Usage) {
+	if d.LastModelAttempt == nil {
+		d.LastModelAttempt = &delegateLastModelAttempt{}
+	}
+	d.LastModelAttempt.FinishReason = finishReason
+	d.LastModelAttempt.EmptyContent = emptyContent
+	d.LastModelAttempt.AttemptUsage = cumulativeUsageSnapshot(usage)
+}
+
+// markReminderDelivered records the runtime's one missing-report reminder and
+// whether the turn it replied to had already hit the in-turn empty-response
+// retry limit (an error the reminder's recovery turn masks).
+func (d *delegateRunDiagnostics) markReminderDelivered(priorErr error) {
+	d.ReminderDelivered = true
+	if errors.Is(priorErr, errEmptyResponseExhausted) {
+		d.PriorTurnHitEmptyRetryLimit = true
+	}
 }
 
 // stopHookOwed reports whether this generation reached a stop the SubagentStop

@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
@@ -22,17 +23,14 @@ func seedWatchProjectionState(jm *jobManager) {
 		createdAt: agenttest.ClockStart(), accounting: watchAccounting(1, agenttest.ClockStart()),
 	}
 	jm.mu.Lock()
-	if jm.terminalFlush == nil {
-		jm.terminalFlush = make(map[*watchConfig]bool)
-	}
-	jm.watches[watchKey{Target: "job_one"}] = live
-	jm.watches[watchKey{Target: "job_recv", ReceiverSessionID: "RS", ReceiverDelegateID: "RD"}] = &watchConfig{
+	jm.watches.Put(watchKey{Target: "job_one"}, live)
+	jm.watches.Put(watchKey{Target: "job_recv", ReceiverSessionID: "RS", ReceiverDelegateID: "RD"}, &watchConfig{
 		watchID: "watch-recv", sourcePublic: "self", target: "job_recv",
 		receiverSessionID: "RS", receiverDelegateID: "RD", createdAt: agenttest.ClockStart(),
-	}
-	jm.terminalFlush[detached] = true
+	})
+	jm.watches.MarkDetached(detached)
 	// A live watch takes precedence over a detached copy with the same ID.
-	jm.terminalFlush[&watchConfig{watchID: live.watchID}] = true
+	jm.watches.MarkDetached(&watchConfig{watchID: live.watchID})
 	jm.watchHistory = append(jm.watchHistory, watchHistoryEntry{
 		id: "watch-old", source: "self", target: "self",
 		condition: "after_seconds: 600", deliveries: 1,
@@ -281,8 +279,8 @@ func TestActivityObservationsCollectUnderTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	jm.mu.Lock()
-	jm.running["job_pending"] = &runningJob{rec: nonDurable}
-	jm.running["job_live"] = &runningJob{rec: durable, output: out, durableStarted: true}
+	jm.runs.Put(&job.Run{Rec: nonDurable})
+	jm.runs.Put(&job.Run{Rec: durable, Output: out, DurableStarted: true})
 	jm.mu.Unlock()
 
 	row, ok := jm.observeRunningJob("job_live", "local:holder")

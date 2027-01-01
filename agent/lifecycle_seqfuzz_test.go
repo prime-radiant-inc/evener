@@ -769,7 +769,7 @@ func checkLifecycleOracles(sess *Session, m *lifecycleModel, op opRecord, art li
 	// jobs are checked, so eviction is not a violation; a reappearing-changed
 	// record is.
 	if jm := sess.jobManager; jm != nil {
-		for _, rec := range jm.list(jobview.Filter{}) {
+		for _, rec := range jm.listing().List(jobview.Filter{}) {
 			if prev, seen := m.terminalJobs[rec.JobID]; seen {
 				if !rec.Status.IsTerminal() {
 					return lifecycleFailure(promoter.Invariant, art, step,
@@ -820,7 +820,7 @@ func checkJobsQuiesced(sess *Session, art lifecycleArtifact, step int) *promoter
 	if running := jm.runningJobIDs(); len(running) != 0 {
 		return lifecycleFailure(promoter.Invariant, art, step, fmt.Sprintf("background-job-not-quiesced:%d-running", len(running)))
 	}
-	for _, rec := range jm.list(jobview.Filter{}) {
+	for _, rec := range jm.listing().List(jobview.Filter{}) {
 		if !rec.Status.IsTerminal() {
 			return lifecycleFailure(promoter.Invariant, art, step, "job-nonterminal-after-quiesce:"+string(rec.Status))
 		}
@@ -899,12 +899,12 @@ func drainJobNotificationTurns(sess *Session) {
 }
 
 // runningJobDones snapshots the done channel of every currently-running job.
-func runningJobDones(jm *jobManager) []chan struct{} {
+func runningJobDones(jm *jobManager) []<-chan struct{} {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	out := make([]chan struct{}, 0, len(jm.running))
-	for _, run := range jm.running {
-		out = append(out, run.done)
+	out := make([]<-chan struct{}, 0, jm.runs.Len())
+	for _, run := range jm.runs.All() {
+		out = append(out, run.Done())
 	}
 	return out
 }

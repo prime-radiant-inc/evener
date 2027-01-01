@@ -109,11 +109,8 @@ func TestSubtreeWatchesTargetingNoJobManager(t *testing.T) {
 
 func TestWatchesTargetingEmpty(t *testing.T) {
 	t.Parallel()
-	jm := &jobManager{
-		watches:       map[watchKey]*watchConfig{},
-		terminalFlush: map[*watchConfig]bool{},
-	}
-	// Call watchesTargeting — it will lock jm.mu and iterate empty maps
+	jm := &jobManager{}
+	// Call watchesTargeting — it will lock jm.mu and iterate the empty watch registry
 	if jm.watchesTargeting("dlg_test", "") {
 		t.Fatalf("expected false with empty watches")
 	}

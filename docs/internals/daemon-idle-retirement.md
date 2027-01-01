@@ -73,10 +73,22 @@ Work that resets the interval:
   operations) that are not yet settled;
 - persistence that is unsaved, unflushable or unreadable.
 
+Recorded `SessionStart` startup reminders are history, so an idle native root
+can retire before its first prompt. Unrecorded reminders and a pending
+`continue: false` stop still block retirement until consumed.
+
 Passive viewing is ignored. Discovery, status, transcript/history reads, list
 calls, subscriptions and polling a mounted Settings → Hub section never extend
 residency. A long-lived subscription receives closure when retirement commits;
 it does not pin the daemon.
+
+Automatic checks for idle delegate runtimes block retirement while they inspect
+the subtree. A refused check, including one that aborts a provisional claim,
+keeps the original idle deadline. For example, an ended watch can reserve a
+delegate runtime for a terminal flush without having any sends pending.
+Retirement still checks the whole tree for work, including pending watch sends,
+at expiry. Releasing a runtime or accepting other work starts a fresh interval
+once work settles.
 
 Delegate attention a Stop parked does not count. A Stop parks the root's
 delegate attention until you send your next message; nothing in the process
@@ -90,6 +102,12 @@ Questions and watches **can** pin the daemon indefinitely. An unanswered
 `ask_user` question is a human-decision blocker, and an active watch is a watch
 blocker; neither is a timeout that expires on its own. That is deliberate: the
 session has work a person asked for, so it is not idle.
+
+When a delegate releases its runtime, a stable watch on that delegate's events
+can remain in the journal without a live source. This registration and elapsed
+one-shot self timers on a cold delegate do not block retirement. Restore ends
+them rather than rearming them. Pending sends still block, as do live watches,
+future timers, repeating timers and registrations with uncertain timing.
 
 Idle delegates and worktrees are preserved. An idle, resumable delegate does not
 block retirement once its whole subtree is settled and its descriptor,

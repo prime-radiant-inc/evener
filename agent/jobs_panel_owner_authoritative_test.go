@@ -65,8 +65,7 @@ func writeSessionTombstone(t *testing.T, stateDir, sessionID string) {
 	if err := os.MkdirAll(sessionsDir, 0o755); err != nil {
 		t.Fatalf("create sessions dir: %v", err)
 	}
-	path := filepath.Join(sessionsDir, sessionID+schema.SessionMetaTombstoneSuffix)
-	if err := os.WriteFile(path, []byte("{}"), 0o644); err != nil {
+	if err := schema.TombstoneSessionMeta(stateDir, sessionID, nil); err != nil {
 		t.Fatalf("write session tombstone: %v", err)
 	}
 }
@@ -145,49 +144,6 @@ func TestLoadSessionJobGetPreferOwnerCompletedOverForwardedRunning(t *testing.T)
 	}
 }
 
-// TestRetainedJobAuthorityKeysOnTheEncodedOwner pins the rule itself: authority
-// is a fact about the journal a record was read from against the owner the job
-// ID encodes, never a fact about what the row claims.
-//
-// The two records here are byte-identical in every field. The only difference is
-// which journal each was read from, and that difference is the whole answer —
-// which is why ranking on the row's own claim cannot express this rule.
-func TestRetainedJobAuthorityKeysOnTheEncodedOwner(t *testing.T) {
-	t.Parallel()
-	ownerSession := identifier.MustNewSessionID()
-	ancestorSession := identifier.MustNewSessionID()
-	jobID := identifier.MustNewJobID(ownerSession)
-	rec := &jobstore.JobRecord{JobID: jobID, OwnerSessionID: ownerSession}
-
-	if !retainedJobAuthority(jobID, ownerSession, rec) {
-		t.Fatal("the owner journal's record is not authoritative")
-	}
-	if retainedJobAuthority(jobID, ancestorSession, rec) {
-		t.Fatal("a forwarded copy read from an ancestor is authoritative; the field it carries is the owner's own, so only the journal can separate them")
-	}
-	if retainedJobAuthority(jobID, ownerSession, nil) {
-		t.Fatal("a nil record is authoritative")
-	}
-
-	// A row whose claim the identifier contradicts is never authoritative, even
-	// read from the encoded owner's own journal: the contradiction means the
-	// record was folded from a start that described some other session's launch.
-	contradictory := &jobstore.JobRecord{JobID: jobID, OwnerSessionID: ancestorSession}
-	if retainedJobAuthority(jobID, ownerSession, contradictory) {
-		t.Fatal("a record naming an owner the job ID contradicts is authoritative")
-	}
-
-	// An empty claim states nothing to contradict, and a job ID encoding no owner
-	// leaves nothing to rank against.
-	claimless := &jobstore.JobRecord{JobID: jobID}
-	if !retainedJobAuthority(jobID, ownerSession, claimless) {
-		t.Fatal("a pre-owner record read from the encoded owner's journal is not authoritative")
-	}
-	if retainedJobAuthority("job_x", ownerSession, claimless) {
-		t.Fatal("a job ID encoding no owner gave its record authority")
-	}
-}
-
 // TestLoadSessionJobRecordContradictoryAncestorRowIsNotAuthoritative pins the
 // round-two medium: a stale ancestor row that DECLARES the ancestor as its owner
 // while the job ID encodes the descendant. The fold flags the contradiction, and
@@ -238,45 +194,6 @@ func TestLoadSessionJobRecordContradictoryAncestorRowIsNotAuthoritative(t *testi
 	}
 	if job.ExitCode == nil || *job.ExitCode != exit {
 		t.Fatalf("exitCode = %v, want %d from the owner journal", job.ExitCode, exit)
-	}
-}
-
-// TestLoadSessionJobRecordFallsBackToForwardedCopyWhenOwnerUnavailable pins the
-// other half of the rule: when the owner's journal holds nothing, the forwarded
-// copy is the answer rather than a not-found. Authoritative records are
-// preferred, but they are not required — a dead descendant's only surviving row
-// is the copy an ancestor forwarded, and dropping it would lose the job.
-func TestLoadSessionJobRecordFallsBackToForwardedCopyWhenOwnerUnavailable(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
-	ancestorSession := identifier.MustNewSessionID()
-	ownerSession := identifier.MustNewSessionID()
-	jobID := identifier.MustNewJobID(ownerSession)
-	started := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
-
-	// No journal at all for the owner: the descendant never ran, or its state is
-	// gone. The ancestor's forwarded copy is the only surviving evidence.
-	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
-	appendJobEvent(t, ancestorStore, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
-		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ancestorSession,
-		StartedAt: &started,
-	})
-	closeJobJournal(t, ancestorStore)
-
-	read, err := loadSessionJobRecord(stateDir, ancestorSession, jobID, nil)
-	if err != nil {
-		t.Fatalf("loadSessionJobRecord: %v", err)
-	}
-	if !read.found || read.record == nil {
-		t.Fatal("found = false, want the forwarded copy as fallback evidence")
-	}
-	if read.sourceSessionID != ancestorSession {
-		t.Fatalf("sourceSessionID = %q, want %q: the copy came from this journal because the owner's held nothing",
-			read.sourceSessionID, ancestorSession)
-	}
-	if read.record.OwnerSessionID != ownerSession {
-		t.Fatalf("ownerSessionID = %q, want the owner %q the forwarded event names", read.record.OwnerSessionID, ownerSession)
 	}
 }
 
@@ -931,63 +848,6 @@ func TestLoadSessionJobOutputPageReadsOwnerLogWhenAncestorSuppliedTheStatus(t *t
 	}
 }
 
-// TestLoadSessionJobRecordOwnerJournalTornTailIsReported pins the diagnostic the
-// issue asks for on the owner branch: a torn append in the owner's journal is
-// reported even though the read still answers.
-func TestLoadSessionJobRecordOwnerJournalTornTailIsReported(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
-	ancestorSession := identifier.MustNewSessionID()
-	ownerSession := identifier.MustNewSessionID()
-	jobID := identifier.MustNewJobID(ownerSession)
-	started := time.Date(2026, 11, 18, 22, 0, 0, 0, time.UTC)
-
-	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
-	appendJobEvent(t, ancestorStore, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
-		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ancestorSession,
-		StartedAt: &started,
-	})
-	closeJobJournal(t, ancestorStore)
-
-	writeJobJournalLines(t, jobsDir(stateDir, ownerSession),
-		jobStartedLine(jobID, ownerSession, started)+"\n",
-		`{"kind":"job_finished","seq":2,"job_id":"`+jobID+`"`,
-	)
-
-	read, err := loadSessionJobRecord(stateDir, ancestorSession, jobID, nil)
-	if err != nil {
-		t.Fatalf("loadSessionJobRecord: %v", err)
-	}
-	if !read.diagnostics.TornTail {
-		t.Fatal("tornTail = false, want the owner journal's unterminated append reported")
-	}
-}
-
-// TestLoadSessionJobRecordOrphanFinishIsReported pins the lifecycle diagnostic:
-// a finish with no preceding start does not describe a whole job, and a reader
-// that reported it as complete would present a fragment as history.
-func TestLoadSessionJobRecordOrphanFinishIsReported(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
-	sessionID := identifier.MustNewSessionID()
-	jobID := identifier.MustNewJobID(sessionID)
-	ended := time.Date(2026, 11, 18, 23, 0, 0, 0, time.UTC)
-
-	writeJobJournalLines(t, jobsDir(stateDir, sessionID),
-		`{"kind":"job_finished","seq":1,"ts":"`+ended.Format(time.RFC3339)+
-			`","job_id":"`+jobID+`","status":"completed","terminal_generation":"gen_orphan"}`+"\n",
-	)
-
-	read, err := loadSessionJobRecord(stateDir, sessionID, jobID, nil)
-	if err != nil {
-		t.Fatalf("loadSessionJobRecord: %v", err)
-	}
-	if !read.diagnostics.IncompleteLifecycle {
-		t.Fatal("incompleteLifecycle = false, want the orphan finish reported")
-	}
-}
-
 // TestLoadSessionJobGetReportsCorruptStatusAsUnavailable pins what a corrupt
 // finish line means for a caller. The decoded prefix proves the job exists and
 // what it ran, but the finish may be the very line that failed to decode, so the
@@ -1371,45 +1231,6 @@ func TestLoadSessionJobGetPrefersRowThatEstablishesStateOnAuthorityTie(t *testin
 	}
 }
 
-// TestRetainedJobReadOutranksOnAuthorityTie pins the tie-break as a rule, so
-// the behavior above cannot pass by accident of one fixture. Equal authority
-// keeps the row already held unless the incoming row is the only one that
-// establishes state; a read that finds nothing never wins.
-func TestRetainedJobReadOutranksOnAuthorityTie(t *testing.T) {
-	t.Parallel()
-	running := func(command string) sessionJobRecordRead {
-		return sessionJobRecordRead{
-			record: &jobstore.JobRecord{JobID: "job_x", Status: jobstore.StatusRunning, Command: command},
-			found:  true,
-		}
-	}
-	terminal := sessionJobRecordRead{
-		record: &jobstore.JobRecord{JobID: "job_x", Status: jobstore.StatusCompleted},
-		found:  true,
-	}
-	statusless := sessionJobRecordRead{
-		record: &jobstore.JobRecord{JobID: "job_x"},
-		found:  true,
-	}
-	missing := sessionJobRecordRead{}
-
-	if retainedJobReadOutranks(false, running("kept"), false, running("incoming")) {
-		t.Fatal("equal authority and equal evidence replaced the row already held: the tie keeps the scoped copy")
-	}
-	if !retainedJobReadOutranks(false, statusless, false, terminal) {
-		t.Fatal("a settled incoming row lost the tie to a statusless one, discarding the only statement of how the job ended")
-	}
-	if retainedJobReadOutranks(false, terminal, false, running("incoming")) {
-		t.Fatal("an unestablished incoming row displaced a settled one on a tie")
-	}
-	if retainedJobReadOutranks(true, running("owner"), false, terminal) {
-		t.Fatal("a non-owner row displaced the owner's row: authority is consulted before evidence")
-	}
-	if !retainedJobReadOutranks(false, missing, true, running("owner")) {
-		t.Fatal("the owner's row lost to an absent one")
-	}
-}
-
 // TestLoadSessionJobGetConsultsTheFenceCallback pins the callback half of
 // the deletion fence. A hub's in-memory deletion store knows about a deletion
 // that has not yet left a tombstone on disk, so the reader takes the answer
@@ -1480,31 +1301,5 @@ func TestLoadSessionJobGetConsultsTheFenceCallback(t *testing.T) {
 	}
 	if pageFound {
 		t.Fatalf("found = true (page %+v), want false: the log belongs to a fenced owner", page)
-	}
-}
-
-// TestOwnerSessionFencedPrecedence pins the predicate's own order: an empty
-// session is never fenced (there is nothing to look up), the callback answers
-// before the disk is consulted, and the durable tombstone answers when no
-// callback was supplied.
-func TestOwnerSessionFencedPrecedence(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
-	ownerSession := identifier.MustNewSessionID()
-	writeSessionTombstone(t, stateDir, ownerSession)
-
-	if ownerSessionFenced(stateDir, "", func(string) bool { return true }) {
-		t.Fatal("an empty session id was fenced: there is no owner to resolve")
-	}
-	if !ownerSessionFenced(stateDir, ownerSession, nil) {
-		t.Fatal("the tombstoned owner was not fenced: the durable marker outlives the session")
-	}
-	if ownerSessionFenced(stateDir, identifier.MustNewSessionID(), nil) {
-		t.Fatal("a session with no tombstone was fenced by a nil callback")
-	}
-	// The callback is consulted even when no tombstone exists, because a
-	// deletion in flight is known to the store before the marker lands.
-	if !ownerSessionFenced(stateDir, identifier.MustNewSessionID(), func(string) bool { return true }) {
-		t.Fatal("the callback's answer was ignored when no tombstone existed")
 	}
 }

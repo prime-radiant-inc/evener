@@ -51,7 +51,7 @@ func newCoalesceHarness(t *testing.T) *coalesceHarness {
 	}
 	h.jobID = rec.JobID
 	run, _, _ := jm.recordForRead(rec.JobID)
-	h.output = run.output
+	h.output = run.Output
 
 	res, err := jm.configureWatch(watch.Request{Target: rec.JobID, ProgressIntervalMS: watch.MinProgressIntervalMS})
 	if err != nil {
@@ -106,7 +106,8 @@ func (h *coalesceHarness) deliveries() int {
 func (h *coalesceHarness) installed() bool {
 	h.jm.mu.Lock()
 	defer h.jm.mu.Unlock()
-	return h.jm.watches[h.key] == h.cfg
+	live := h.jm.watches.Get(h.key)
+	return live == h.cfg
 }
 
 func (h *coalesceHarness) nextFire() (time.Time, bool) {
@@ -242,7 +243,8 @@ func TestProgressTickSendRailCoalescesWithNoNewOutput(t *testing.T) {
 
 	// A non-same-watch provenance so the tick is not suppressed on the send path.
 	jm.mu.Lock()
-	jm.running[rec.JobID].rec.Provenance = provenance.Clone(nil)
+	run := jm.runs.Get(rec.JobID)
+	run.Rec.Provenance = provenance.Clone(nil)
 	jm.mu.Unlock()
 
 	tick := func(seconds int) bool {
@@ -327,7 +329,7 @@ func TestW2Conc_FireProgressTickClosingBails(t *testing.T) {
 	}
 	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID}
 	jm.mu.Lock()
-	jm.watches[key] = cfg
+	jm.watches.Put(key, cfg)
 	jm.closing = true
 	jm.mu.Unlock()
 
@@ -351,7 +353,7 @@ func TestW2Conc_FireProgressTickClearRace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("configureWatch: %v", err)
 		}
-		cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: "self", Slot: res.WatchID}]
+		cfg := jm.watches.Get(watchKey{VisibleSessionID: jm.sessionID, Target: "self", Slot: res.WatchID})
 		key := watchKey{VisibleSessionID: jm.sessionID, Target: "self", Slot: res.WatchID}
 
 		ticking, done, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -411,7 +413,7 @@ func TestW2Conc_FireProgressTickJobTargetGoneBails(t *testing.T) {
 	}
 	key := watchKey{VisibleSessionID: jm.sessionID, Target: "job_gone"}
 	jm.mu.Lock()
-	jm.watches[key] = cfg
+	jm.watches.Put(key, cfg)
 	jm.mu.Unlock()
 
 	if jm.fireProgressTick(key, cfg) {
@@ -436,7 +438,7 @@ func TestW2Conc_FireProgressTickCountsDeliveryAndStaysInstalled(t *testing.T) {
 	}
 	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID}
 	jm.mu.Lock()
-	jm.watches[key] = cfg
+	jm.watches.Put(key, cfg)
 	jm.mu.Unlock()
 
 	if !jm.fireProgressTick(key, cfg) {
@@ -472,7 +474,8 @@ func TestW2Conc_FireProgressTickSendPathSnapshots(t *testing.T) {
 	// A non-same-watch provenance so the tick is not suppressed and takes the
 	// send path.
 	jm.mu.Lock()
-	jm.running[rec.JobID].rec.Provenance = provenance.Clone(nil)
+	run := jm.runs.Get(rec.JobID)
+	run.Rec.Provenance = provenance.Clone(nil)
 	jm.mu.Unlock()
 
 	if !jm.fireProgressTick(key, cfg) {

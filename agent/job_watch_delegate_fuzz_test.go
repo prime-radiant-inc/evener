@@ -122,10 +122,10 @@ func watchdel_checkWatchInvariants(t *testing.T, jm *jobManager) {
 			}
 		}
 	}
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		check(cfg, "watches")
 	}
-	for cfg := range jm.terminalFlush {
+	for cfg := range jm.watches.Detached() {
 		check(cfg, "terminalFlush")
 	}
 }
@@ -251,7 +251,7 @@ func watchdel_sessionFlow(t *testing.T, data []byte) {
 		}
 		chunk := append([]byte(prefix), r.take(r.intn(16))...)
 		chunk = append(chunk, '\n')
-		if _, err := jm.appendJobOutput(rec.JobID, run.output, chunk); err != nil {
+		if _, err := jm.appendJobOutput(rec.JobID, run.Output, chunk); err != nil {
 			t.Fatalf("watchdel append output: %v", err)
 		}
 		watchdel_checkSessionState(t, jm, monotonic)
@@ -371,8 +371,8 @@ func watchdel_checkSessionState(t *testing.T, jm *jobManager, terminal map[strin
 	}
 	livePending := map[jobstore.WatchSendKey]jobstore.WatchSendState{}
 	jm.mu.Lock()
-	for id, run := range jm.running {
-		if run == nil || run.rec == nil {
+	for id, run := range jm.runs.All() {
+		if run == nil || run.Rec == nil {
 			jm.mu.Unlock()
 			t.Fatalf("watchdel: nil running job %q", id)
 		}
@@ -381,9 +381,9 @@ func watchdel_checkSessionState(t *testing.T, jm *jobManager, terminal map[strin
 			jm.mu.Unlock()
 			t.Fatalf("watchdel: running job %q missing from durable fold", id)
 		}
-		if folded.Type != run.rec.Type || folded.Status != run.rec.Status || folded.Reason != run.rec.Reason || folded.TerminalGen != run.rec.TerminalGen {
+		if folded.Type != run.Rec.Type || folded.Status != run.Rec.Status || folded.Reason != run.Rec.Reason || folded.TerminalGen != run.Rec.TerminalGen {
 			jm.mu.Unlock()
-			t.Fatalf("watchdel: durable/live job mismatch for %q: durable=%+v live=%+v", id, folded, run.rec)
+			t.Fatalf("watchdel: durable/live job mismatch for %q: durable=%+v live=%+v", id, folded, run.Rec)
 		}
 	}
 	collect := func(cfg *watchConfig) {
@@ -396,10 +396,10 @@ func watchdel_checkSessionState(t *testing.T, jm *jobManager, terminal map[strin
 			}
 		}
 	}
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		collect(cfg)
 	}
-	for cfg := range jm.terminalFlush {
+	for cfg := range jm.watches.Detached() {
 		collect(cfg)
 	}
 	jm.mu.Unlock()
@@ -510,7 +510,7 @@ func watchdel_drawWatchArgs(r *watchdel_reader, watchedJobID, observerJobID stri
 func watchdel_driveRecordPending(t *testing.T, r *watchdel_reader, jm *jobManager, watchedJobID string) {
 	jm.mu.Lock()
 	var cfg *watchConfig
-	for _, c := range jm.watches {
+	for c := range jm.watches.Values() {
 		if c != nil && c.send != nil {
 			cfg = c
 			break
@@ -524,10 +524,7 @@ func watchdel_driveRecordPending(t *testing.T, r *watchdel_reader, jm *jobManage
 	d := jm.watchSendSnapshot(cfg, watchedJobID, "fuzz-trigger", root)
 	if r.boolean() {
 		jm.mu.Lock()
-		if jm.terminalFlush == nil {
-			jm.terminalFlush = make(map[*watchConfig]bool)
-		}
-		jm.terminalFlush[cfg] = true
+		jm.watches.MarkDetached(cfg)
 		jm.mu.Unlock()
 		d.allowAfterTerminalExpiry = true
 	}
@@ -627,7 +624,7 @@ func FuzzWatchdelWatchOps(f *testing.F) {
 			jm.appendEvent = origAppend
 			jm.appendEvents = origAppends
 			jm.mu.Lock()
-			for _, cfg := range jm.watches {
+			for cfg := range jm.watches.Values() {
 				closeWatchConfig(cfg)
 			}
 			jm.mu.Unlock()

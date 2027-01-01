@@ -70,17 +70,16 @@ func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalE
 
 	// Control env rooted at the main repo root; every lifecycle git command runs
 	// through it (spec §2 "Git control environment").
-	controlEnv, cerr := s.worktreeControlEnv(mr)
+	run, controlEnv, done, cerr := s.worktreeControlRun(ctx, mr)
 	if cerr != nil {
 		return worktreeCreateCoreResult{}, cerr
 	}
-	run := s.newWorktreeGitRunner(ctx, controlEnv)
 	// The control env's lifetime is the caller's on success (Done) and this
 	// function's on every failure below.
 	handedOff := false
 	defer func() {
 		if !handedOff {
-			endEnvironmentScratch(controlEnv)
+			done()
 		}
 	}()
 
@@ -93,12 +92,10 @@ func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalE
 		return worktreeCreateCoreResult{}, fmt.Errorf("%s: %w", errPrefix, err)
 	}
 	owned := worktree.ReadIndex(run, recordsRoot, project, s.cfg.WorktreeDir)
-	worktreePath := filepath.Join(owned.CreateDir, filepath.FromSlash(name))
+	worktreePath := owned.CreationPath(name)
 	metaDir := owned.MetaDir
-	if s.cfg.WorktreeDir != "" && !owned.InCheckout {
-		if err := owned.RequireCreateDirInReach(); err != nil {
-			return worktreeCreateCoreResult{}, fmt.Errorf("%s: %w", errPrefix, err)
-		}
+	if err := owned.RequireCreateDirInReach(); err != nil {
+		return worktreeCreateCoreResult{}, fmt.Errorf("%s: %w", errPrefix, err)
 	}
 
 	// Step 4: validate name (regex, pure — spec §8: "name fails validation ->
@@ -197,37 +194,11 @@ func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalE
 		return worktreeCreateCoreResult{}, fmt.Errorf("%s: write sidecar: %w", errPrefix, werr)
 	}
 
-	if s.cfg.WorktreeDir != "" && owned.InCheckout {
-		if err := prepareCheckoutDir(controlEnv, owned, mr, worktreePath); err != nil {
-			_ = s.deleteWorktreeSidecar(metaDir, name)
-			return worktreeCreateCoreResult{}, fmt.Errorf("%s: prepare worktree_dir: %w", errPrefix, err)
-		}
-	}
-
-	// Step 6: MkdirAll the worktree parent (nested for slash names), then create
-	// AND lock in one atomic command (spec §3 step 6; §9 step 1; Decide gates
-	// the action).
-	if worktree.Decide(ev, worktree.Unlocked) != worktree.ActAtomicAddLock {
-		// Coverage note: unreachable with the current two call sites. Both
-		// worktreeCreate and createDelegateWorktree pass ev as a compile-time
-		// constant (EvCreate / EvDelegateCreate respectively), and Decide's
-		// table maps BOTH of those to ActAtomicAddLock for Unlocked (the only
-		// state reachable here — mr/name/branch have already been validated
-		// not to exist), proven exhaustively by
-		// agent/internal/worktree/lockstate_test.go's TestDecideEveryCell.
-		// Kept as a guard against a future caller passing an unexpected
-		// LockEvent rather than trusting every call site forever.
+	// Prepare the reserved name, then add and lock in one atomic command.
+	discardLane, err := owned.PrepareCreation(controlEnv, name, ev)
+	if err != nil {
 		_ = s.deleteWorktreeSidecar(metaDir, name)
-		return worktreeCreateCoreResult{}, fmt.Errorf("%s: internal error: create is not an atomic-add-lock event", errPrefix)
-	}
-	if mkErr := os.MkdirAll(filepath.Dir(worktreePath), 0o755); mkErr != nil {
-		_ = s.deleteWorktreeSidecar(metaDir, name)
-		return worktreeCreateCoreResult{}, fmt.Errorf("%s: create worktree parent dir: %w", errPrefix, mkErr)
-	}
-	discardLane, grantErr := grantWorktreeCreation(controlEnv, mr, owned, name)
-	if grantErr != nil {
-		_ = s.deleteWorktreeSidecar(metaDir, name)
-		return worktreeCreateCoreResult{}, fmt.Errorf("%s: %w", errPrefix, grantErr)
+		return worktreeCreateCoreResult{}, fmt.Errorf("%s: %w", errPrefix, err)
 	}
 	if _, addErr := run("worktree", "add", "--lock", "--reason", lockReason, "-b", branch, "--", worktreePath, baseSHA); addErr != nil {
 		addErr = fmt.Errorf("%s: git worktree add failed: %w", errPrefix, addErr)
@@ -247,7 +218,7 @@ func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalE
 		MetaDir:  metaDir,
 		Project:  project,
 		Run:      run,
-		Done:     func() { endEnvironmentScratch(controlEnv) },
+		Done:     done,
 	}, nil
 }
 

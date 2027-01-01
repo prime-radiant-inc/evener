@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/provenance"
 )
 
 type ledgerConfig struct{ watchID string }
@@ -21,6 +22,101 @@ func settlement(id string, seq uint64) Settlement[*ledgerConfig] {
 	return Settlement[*ledgerConfig]{
 		Config: &ledgerConfig{watchID: id},
 		State:  jobstore.WatchSendState{DeliveryID: id, UpdateSeq: seq},
+	}
+}
+
+func TestLedgerPendingPlanRejectsStaleUpdates(t *testing.T) {
+	t.Parallel()
+	l := newTestLedger()
+	key := jobstore.WatchSendKey{WatchID: "w", WatchGeneration: "g"}
+	current := jobstore.WatchSendState{Key: key, DeliveryID: "wd_current", UpdateSeq: 4}
+	queue := PendingQueue{
+		Frames:  map[jobstore.WatchSendKey]*jobstore.WatchSendState{key: &current},
+		Settled: map[jobstore.WatchSendKey]uint64{key: 2},
+		Limit:   1,
+	}
+	next := jobstore.WatchSendState{Key: key, DeliveryID: "wd_next", UpdateSeq: 3}
+	if _, ok := l.PlanPending(queue, next, nil, time.Time{}); ok || l.Claimed(current.DeliveryID) {
+		t.Fatal("an older frame must not replace or reserve the current one")
+	}
+	delete(queue.Frames, key)
+	next.UpdateSeq = 2
+	if _, ok := l.PlanPending(queue, next, nil, time.Time{}); ok {
+		t.Fatal("a settled update must not re-enter the queue")
+	}
+	next.Key.WatchGeneration = "other"
+	if _, ok := l.PlanPending(queue, next, nil, time.Time{}); !ok {
+		t.Fatal("a different generation must not inherit the settled cursor")
+	}
+}
+
+func TestLedgerPendingPlanOrdersEvictionsAfterTeardown(t *testing.T) {
+	t.Parallel()
+	l := newTestLedger()
+	now := time.Unix(100, 0)
+	first := jobstore.WatchSendState{Key: jobstore.WatchSendKey{ResolvedSendTo: "z"}, DeliveryID: "wd_first"}
+	second := jobstore.WatchSendState{Key: jobstore.WatchSendKey{ResolvedSendTo: "a"}, DeliveryID: "wd_second"}
+	queue := PendingQueue{
+		Frames: map[jobstore.WatchSendKey]*jobstore.WatchSendState{first.Key: &first, second.Key: &second},
+		Order:  []jobstore.WatchSendKey{first.Key, {ResolvedSendTo: "removed"}, second.Key},
+		Limit:  1,
+	}
+	next := jobstore.WatchSendState{Key: jobstore.WatchSendKey{ResolvedSendTo: "b"}, DeliveryID: "wd_next"}
+	plan, ok := l.PlanPending(queue, next, nil, now)
+	if !ok || plan.State.CreatedAt != now || plan.State.UpdatedAt != now {
+		t.Fatalf("new pending frame: %+v, ok=%t", plan, ok)
+	}
+	teardown := jobstore.Event{Kind: jobstore.EventWatchCleared, WatchID: "w"}
+	group := plan.Events([]jobstore.Event{teardown})
+	if len(group) != 4 || group[0].Kind != jobstore.EventWatchSendPending || group[0].TS != now || *group[0].WatchSend != plan.State {
+		t.Fatalf("the pending frame must lead the group: %+v", group)
+	}
+	if group[1].Kind != teardown.Kind || group[1].WatchID != teardown.WatchID {
+		t.Fatalf("the teardown must precede evictions: %+v", group)
+	}
+	for i, want := range []*jobstore.WatchSendState{&first, &second} {
+		event := group[i+2]
+		if event.Kind != jobstore.EventWatchSendEvicted || event.TS != now || event.WatchSend.DeliveryID != want.DeliveryID || event.WatchSend.Key != want.Key {
+			t.Fatalf("eviction %d: %+v, published frame: %+v", i, event, want)
+		}
+		if want.DiagnosticReason != "" || event.WatchSend.DiagnosticReason == "" {
+			t.Fatal("only the terminal copy must carry the diagnostic")
+		}
+	}
+}
+
+func TestLedgerPendingPlanPrunesOnlyAnUnheldPredecessor(t *testing.T) {
+	t.Parallel()
+	l := newTestLedger()
+	key := jobstore.WatchSendKey{WatchID: "w", WatchGeneration: "g"}
+	prior := provenance.WithWatch(nil, "w", "previous", "wd_prior", "", "")
+	current := jobstore.WatchSendState{
+		Key: key, DeliveryID: "wd_current", UpdateSeq: 2, CreatedAt: time.Unix(50, 0),
+		Provenance: provenance.WithWatch(prior, "w", "g", "wd_current", "", ""),
+	}
+	queue := PendingQueue{
+		WatchID: key.WatchID, Limit: 1, Order: []jobstore.WatchSendKey{key},
+		Frames: map[jobstore.WatchSendKey]*jobstore.WatchSendState{key: &current},
+	}
+	l.MarkDelivered("wd_prior")
+	l.MarkDelivered("wd_other")
+	l.RememberReceipt(current.DeliveryID, &ledgerReceipt{})
+	next := jobstore.WatchSendState{Key: key, DeliveryID: "wd_next", UpdateSeq: 3, Provenance: provenance.WithWatch(nil, "w", "g", "wd_other", "", "")}
+	plan, ok := l.PlanPending(queue, next, nil, time.Unix(100, 0))
+	if !ok || plan.ReservedDelivery != current.DeliveryID || !l.Claimed(current.DeliveryID) {
+		t.Fatal("the plan must reserve the predecessor until publication or rollback")
+	}
+	if plan.State.CoalescedCount != 1 || plan.State.CreatedAt != current.CreatedAt || len(plan.Evictions) != 0 {
+		t.Fatalf("coalescing must reuse the old slot: %+v", plan)
+	}
+	if plan.State.SelfInfluenceDepth != 2 || len(plan.State.Provenance.FireKeys) != 2 || len(current.Provenance.FireKeys) != 2 {
+		t.Fatalf("wanted both delivered priors and an intact published frame: %+v, %+v", plan.State, current.Provenance)
+	}
+	l.ReleaseClaim(plan.ReservedDelivery)
+	l.NoteTranscribed(current.DeliveryID)
+	plan, ok = l.PlanPending(queue, next, nil, time.Unix(101, 0))
+	if !ok || plan.ReservedDelivery != "" || len(plan.State.Provenance.FireKeys) != 3 {
+		t.Fatalf("a transcribed predecessor must keep its fire: %+v", plan)
 	}
 }
 
@@ -58,7 +154,9 @@ func TestLedgerSupersededClaimKeepsReceiptForExistingRetry(t *testing.T) {
 		l := newTestLedger()
 		l.RememberReceipt("wd_one", &ledgerReceipt{controller: "tree"})
 		l.Claim("wd_one")
-		l.MarkSuperseded("wd_one")
+		if count, release := l.ReplacePending("wd_one"); count || release {
+			t.Fatalf("claimed replacement: count=%v release=%v", count, release)
+		}
 		if retrying {
 			l.RememberRetry(settlement("wd_one", 2))
 		}
@@ -75,7 +173,7 @@ func TestLedgerSupersededClaimHandsItsUnsettledFrameToTheRetry(t *testing.T) {
 	receipt := &ledgerReceipt{controller: "tree"}
 	l.RememberReceipt("wd_one", receipt)
 	l.Claim("wd_one")
-	l.MarkSuperseded("wd_one")
+	l.ReplacePending("wd_one")
 	if l.Receipt("wd_one") != receipt {
 		t.Fatal("a remembered receipt must read back for its delivery")
 	}
@@ -104,6 +202,23 @@ func TestLedgerSupersededClaimHandsItsUnsettledFrameToTheRetry(t *testing.T) {
 	}
 	if !l.Held("wd_one") {
 		t.Fatal("a frame in the settlement retry must read as held")
+	}
+}
+
+func TestLedgerReplacedUnarmedFrameKeepsItsReceiptForRetry(t *testing.T) {
+	t.Parallel()
+	l := newTestLedger()
+	receipt := &ledgerReceipt{controller: "tree"}
+	frame := settlement("wd_one", 2)
+	frame.Unarmed = true
+	l.RememberReceipt("wd_one", receipt)
+	l.NoteUnsettled(frame)
+	if count, release := l.ReplacePending("wd_one"); count || release || l.Receipt("wd_one") != receipt {
+		t.Fatalf("unacknowledged replacement: count=%v release=%v", count, release)
+	}
+	batch, owned := l.ClaimRetries()
+	if !owned || len(batch) != 1 || batch[0] != frame || l.Unsettled("wd_one") {
+		t.Fatalf("retry must own the exact unarmed settlement: %+v", batch)
 	}
 }
 
@@ -175,17 +290,17 @@ func TestLedgerTranscribedSettleFailureCountKeepsGrowing(t *testing.T) {
 func TestLedgerReplacedTranscribedFrameIsRecordedDeliveredOnce(t *testing.T) {
 	t.Parallel()
 	l := newTestLedger()
-	if l.MarkReplacedTranscribed("wd_untranscribed") || l.Delivered("wd_untranscribed") {
+	if count, release := l.ReplacePending("wd_untranscribed"); count || !release || l.Delivered("wd_untranscribed") {
 		t.Fatal("a frame the receiver never transcribed must not be recorded delivered by a replacement")
 	}
 	l.NoteTranscribed("wd_one")
-	if !l.MarkReplacedTranscribed("wd_one") {
+	if count, release := l.ReplacePending("wd_one"); !count || !release {
 		t.Fatal("a transcribed frame replaced in the pending map must be recorded delivered")
 	}
 	if !l.Delivered("wd_one") || l.Transcribed("wd_one") {
 		t.Fatal("the replaced transcribed frame must read delivered and no longer transcribed")
 	}
-	if l.MarkReplacedTranscribed("wd_one") {
+	if count, _ := l.ReplacePending("wd_one"); count {
 		t.Fatal("a frame recorded delivered once must not be recorded again")
 	}
 }

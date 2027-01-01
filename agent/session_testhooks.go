@@ -556,7 +556,7 @@ type testConfig struct {
 	notesAutoSaveFault func() error
 
 	// contentWindowClock, when non-nil, is the clock consumeModelStream reads
-	// to measure an attempt's content-event window (attemptObservation.
+	// to measure an attempt's content-event window (model.AttemptObservation.
 	// ContentWindow). The cap early-stop rule keys on a window of 60 seconds or
 	// more, so reproducing a cap-shaped round against the real clock would cost
 	// a test a real minute per attempt; a stepped clock reproduces one in

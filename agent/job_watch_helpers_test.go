@@ -18,7 +18,7 @@ func newWatchManagerWithCorruptJournal(t *testing.T) *jobManager {
 	}
 	// Release the shell output without appending to the damaged journal.
 	run, _, _ := jm.recordForRead(rec.JobID)
-	output := run.output
+	output := run.Output
 	t.Cleanup(func() { closeJobJournal(t, jm.store) })
 	t.Cleanup(func() {
 		if err := output.Close(); err != nil {
@@ -60,10 +60,7 @@ func w2watch_seedDetachedPending(t *testing.T, jm *jobManager, watchID, target, 
 		pendingOrder: []jobstore.WatchSendKey{pendingKey},
 	}
 	jm.mu.Lock()
-	if jm.terminalFlush == nil {
-		jm.terminalFlush = make(map[*watchConfig]bool)
-	}
-	jm.terminalFlush[detached] = true
+	jm.watches.MarkDetached(detached)
 	jm.mu.Unlock()
 	return detached
 }

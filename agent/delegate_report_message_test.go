@@ -183,7 +183,7 @@ func TestDelegateReportMessagePreservesAcceptedCommunicate(t *testing.T) {
 			}
 			var finish delegateFinish
 			if method {
-				finish = (&subagent{sess: sess}).buildDelegateFinish(reply, nil)
+				finish = (&subagent{sess: sess}).buildDelegateFinish(reply, nil, nil)
 			} else {
 				finish = buildDelegateFinish(sess, reply, nil)
 			}
@@ -222,7 +222,7 @@ func TestDelegateReportMessageShapes(t *testing.T) {
 				descriptor.ResultSchema = mustMarshalJSON(t, tc.schema)
 			}
 			reply, _ := sess.communicatedReply()
-			finish := (&subagent{sess: sess, stableDescriptor: &descriptor}).buildDelegateFinish(reply, nil)
+			finish := (&subagent{sess: sess, stableDescriptor: &descriptor}).buildDelegateFinish(reply, nil, nil)
 			var expected any
 			if tc.present {
 				expected = tc.output
@@ -266,7 +266,7 @@ func TestDelegateReportMessageNonReportOutcomes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sess := newCompetingCommunicateSession(t, nil)
 			execCommunicateCall(t, sess, "report", communicateArgsFor(nil, "Earlier human report", communicateDefaultEnvelope("Earlier summary", nil)))
-			for _, finish := range []delegateFinish{buildDelegateFinish(sess, "Run diagnostic", tc.err), (&subagent{sess: sess}).buildDelegateFinish("Run diagnostic", tc.err)} {
+			for _, finish := range []delegateFinish{buildDelegateFinish(sess, "Run diagnostic", tc.err), (&subagent{sess: sess}).buildDelegateFinish("Run diagnostic", tc.err, nil)} {
 				assertDelegateReportMessage(t, finish, "Run diagnostic", nil)
 				if finish.outcome != tc.outcome {
 					t.Fatalf("outcome = %s, want %s", finish.outcome, tc.outcome)
@@ -303,7 +303,7 @@ func TestDelegateReportMessageReusedRuntime(t *testing.T) {
 	waitForStableSupervisionRun(t, root, fixture.childID)
 	runtime := sub.sess
 	reply, _ := runtime.communicatedReply()
-	assertDelegateReportMessage(t, sub.buildDelegateFinish(reply, nil), "First human report", output)
+	assertDelegateReportMessage(t, sub.buildDelegateFinish(reply, nil, nil), "First human report", output)
 	for index, input := range []string{"Next generation without report", "Next generation with provider error"} {
 		sendAndAcknowledge(t, root, fixture.delegateID, input)
 		waitForStableSupervisionRun(t, root, fixture.childID)
@@ -324,7 +324,7 @@ func TestDelegateReportMessageReusedRuntime(t *testing.T) {
 		if !errors.Is(runErr, wantErr) {
 			t.Fatalf("generation %d error = %v, want %v", index+2, runErr, wantErr)
 		}
-		finish := current.buildDelegateFinish(result, runErr)
+		finish := current.buildDelegateFinish(result, runErr, nil)
 		if finish.outcome != delegatestore.OutcomeFailed {
 			t.Fatalf("outcome = %s, want failed", finish.outcome)
 		}

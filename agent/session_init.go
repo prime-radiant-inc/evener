@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/installid"
 	"primeradiant.com/evener/agent/internal/locktrace"
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/singlecall"
@@ -89,8 +90,8 @@ func resolveInstallationID(cfg SessionConfig, stateDir string) string {
 // compacted fork keeps its own turns' provenance.
 func escapeHistoryWithSessionProvenance(history []schema.Turn, divergenceTurn int, origins map[string]conversation.SteeringOrigin) []schema.Turn {
 	inherited := conversation.InheritedTurns(divergenceTurn, len(history))
-	out := escapeNotesHistoryTurns(history[:inherited], nil)
-	return append(out, escapeNotesHistoryTurns(history[inherited:], origins)...)
+	out := replay.EscapeNotesHistoryTurns(history[:inherited], nil)
+	return append(out, replay.EscapeNotesHistoryTurns(history[inherited:], origins)...)
 }
 
 // escapeInheritedHistory escapes a forked session's inherited prefix for the
@@ -106,7 +107,7 @@ func escapeInheritedHistory(inherited []transcript.Entry) []schema.Turn {
 func escapeInheritedHistoryWithLimits(inherited []transcript.Entry, limits map[string]schema.ToolOutputLimit, store artifactStore) []schema.Turn {
 	entries := transcript.EntriesOf(inherited)
 	recovered := conversation.Resume(entries, verifiedAttention(entries))
-	recovered.Turns = escapeNotesHistoryTurns(recovered.Turns, nil)
+	recovered.Turns = replay.EscapeNotesHistoryTurns(recovered.Turns, nil)
 	return foldTranscriptGrepResults(recovered, true, limits, store)
 }
 
@@ -182,25 +183,22 @@ func requireSessionDeps(client *llm.Client, profile *provider.Profile, env exece
 	return nil
 }
 
-// bindSpawnCounters returns the delegation allowance and tree-wide counters a
-// session starts with and mirrors the counters onto cfg.spawn, so
-// s.cfg.spawn.treeCounter always reflects the live counter. Root sessions
+// bindSpawnCounters returns the delegation allowance and tree-wide drive
+// counter a session starts with and mirrors the counter onto cfg.spawn, so
+// s.cfg.spawn.driveCounter always reflects the live counter. Root sessions
 // derive their allowance from the resolved MaxSubagentDepth and mint the
-// counters; children inherit the spawn carrier's.
-// prepareSubagentRun threads the pointers to children via subCfg := s.cfg, so
-// the mirror is what carries the root's minted counters down the tree.
-func (cfg *SessionConfig) bindSpawnCounters() (delegationAllowance int, tc, dc *treeCounter) {
+// counter; children inherit the spawn carrier's.
+// prepareSubagentRun threads the pointer to children via subCfg := s.cfg, so
+// the mirror is what carries the root's minted counter down the tree.
+func (cfg *SessionConfig) bindSpawnCounters() (delegationAllowance int, dc *supervision.TreeCounter) {
 	delegationAllowance = cfg.spawn.delegationAllowance
-	tc = cfg.spawn.treeCounter
 	dc = cfg.spawn.driveCounter
 	if cfg.spawn.parentSessionID == "" {
 		delegationAllowance = cfg.MaxSubagentDepth
-		tc = newTreeCounter(int64(cfg.MaxConcurrentDelegateTurns))
-		dc = newTreeCounter(defaultMaxConcurrentDriveTurns)
+		dc = supervision.NewTreeCounter(defaultMaxConcurrentDriveTurns)
 	}
-	cfg.spawn.treeCounter = tc
 	cfg.spawn.driveCounter = dc
-	return delegationAllowance, tc, dc
+	return delegationAllowance, dc
 }
 
 // bindJobActivityClock returns the clock ordering this session's job
@@ -426,7 +424,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 			}
 		}
 	}()
-	delegationAllowance, tc, dc := cfg.bindSpawnCounters()
+	delegationAllowance, dc := cfg.bindSpawnCounters()
 	if !knownID {
 		sessionID, err = identifier.NewSessionID()
 		if err != nil {
@@ -467,7 +465,6 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		resolveProfile:      cfg.ResolveProfile,
 		depth:               cfg.spawn.depth,
 		delegationAllowance: delegationAllowance,
-		treeCounter:         tc,
 		driveCounter:        dc,
 		env:                 env,
 		clock:               cfg.clock,
@@ -661,32 +658,10 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 			s.recorder.CreateFailed(hdr)
 		}
 	}
+	if err := branch.RecordDelegateContext(tw, s.stateDir, s.fork.parentID, s.id, inheritedContext); err != nil {
+		return nil, err
+	}
 	if inheritedContext != nil {
-		if tw == nil {
-			return nil, errors.New("fork delegate context requires a writable child transcript")
-		}
-		for i, entry := range inheritedContext {
-			// The inherited context is conversation only, stripped of the
-			// parent's identity (delegateConversationEntries): the fresh child
-			// records it as its prelude.
-			rec, err := tw.Record(entry.Turn, transcript.RecordOptions{Door: transcript.DoorBuffered, Place: transcript.PlaceSession})
-			if err != nil {
-				_ = tw.Close()
-				return nil, fmt.Errorf("persist inherited delegate context: %w", err)
-			}
-			if rec.Recorded {
-				// Stored is not serialized, so the seed line carries no
-				// provenance; attach the write's range to the entry itself
-				// and the conversion below copies it onto the turn.
-				inheritedContext[i].Turn.Stored = &schema.TurnStored{Offset: rec.Offset, Length: rec.Length}
-			}
-		}
-		// The recorded displays must stay readable as this child's: pin them
-		// without seeding drafts, which only eligible authoring roots get.
-		if err := branch.InheritHTMLDisplays(s.stateDir, s.fork.parentID, s.id, inheritedContext, false); err != nil {
-			_ = tw.Close()
-			return nil, fmt.Errorf("pin inherited HTML displays: %w", err)
-		}
 		// Build the model-facing inherited prefix once, from the entries the
 		// seed writes recorded, then append the synthetic boundary. The
 		// boundary carries no range, so the sweep leaves it resident.
@@ -696,6 +671,10 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		s.restoreMemoryProjection(s.history)
 	}
 	s.attachTranscript(tw, nil)
+	if tw != nil && !s.isSubagentSession() && inheritedContext == nil &&
+		(cfg.SessionStartKind == "" || cfg.SessionStartKind == plugin.SessionStartKindStartup) {
+		s.persistStartupHookContext()
+	}
 	if !s.cfg.ToolsOnly {
 		if err := s.flushPendingDelegateDeliveries(); err != nil {
 			return nil, fmt.Errorf("replay delegate deliveries: %w", err)
@@ -1290,6 +1269,9 @@ func (s *Session) conversationSignals() (historyTurns, modelResponses int) {
 	defer s.mu.Unlock()
 	for _, t := range s.history {
 		if t.Kind == schema.TurnHookCompleted || t.Kind.HarnessContext() {
+			continue
+		}
+		if t.Kind == schema.TurnSteering && t.SteeringKind == events.SteeringKindHookContext {
 			continue
 		}
 		if t.Kind.TranscriptOnly() {

@@ -177,5 +177,5 @@ func seedRestartFuzzHistory(t *testing.T, c *delegateTreeController, program []b
 	if err != nil {
 		t.Fatalf("Load seeded history: %v", err)
 	}
-	c.reconcileOrder = delegateOpenRunOrder(events, c.durable)
+	_, c.reconcileOrder = delegatestore.RecoverRuns(events, c.durable, leaseForRun)
 }

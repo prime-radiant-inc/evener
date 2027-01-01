@@ -44,12 +44,18 @@ unexplained gaps and conflicting journal claims defer compression.
 Catalog entries are hints. Before replacing a file the worker checks the
 installed executable, family membership, process ownership, reservations and
 the file itself. A busy or uncertain family stays plain. The worker verifies
-the staged archive against the original and keeps it only if it occupies fewer
+the staged archive against the original and keeps it only if it occupies no more
 blocks after sync. A reader that already holds the old inode can finish its read.
 
-A saved native fork can compress before its first send, when neither owner file
-exists. The worker verifies the fork metadata and reserves any existing API log.
-A native livelock without a matching API log defers compression.
+After reserving the family of an existing transcript, the worker creates a
+missing `.meta.json.lock` in the existing sessions directory. It never replaces
+a lock or recreates session metadata. It yields to a busy writer and rechecks
+the family under both metadata writer locks before publication.
+
+The worker reserves every existing API log in the family. It never creates a
+missing log. A native writer holds transcript admission even if its open log
+is unlinked. A held livelock defers compression, and ACP sessions require a
+livelock file even when idle.
 
 On Linux the worker checks for open writers with a read lease on direct ext,
 XFS and Btrfs mounts. A lease on a stacked filesystem may miss writers on the
@@ -59,12 +65,20 @@ without delaying work on other volumes. Unexpected inspection errors still
 trigger backoff.
 
 Each managed hub inventories surviving processes before its first conversion.
-New sessions and resumes must use the installed executable. For a surviving
-session server from another image, only histories last written strictly before
-its start can qualify. This excludes fresh sessions and clear successors. An
-explicit resume also protects any family containing the selected session ID,
-even after its locks disappear. Each wake drops exited processes and recomputes
-the cutoff. An ambiguous resume defers the pass. So does a surviving hub
+New sessions and resumes must use the installed executable. A surviving
+session server can advertise `coordinates_transcript_writes` in its rendezvous
+entry. The hub looks in the server's explicit absolute `--run-dir` when set,
+otherwise in its own run directory. It cannot resolve a relative override
+from another process's launch directory. It checks the PID and start time
+before relying on that capability and the normal transcript locks, regardless
+of build.
+
+For other session servers, the hub remembers explicit resume IDs and session
+IDs observed in registrations. Those families stay plain until the process
+exits, even if its registration and locks disappear. An unrelated history's
+age relative to the server does not matter. The hub cannot reconstruct earlier
+sessions hidden by a clear before it observed the server. A resume with an
+unresolved implicit target defers the pass. So does a surviving hub
 server from another executable: its launch environment cannot establish
 which `state_glob` it loaded, and its configuration may have changed since
 startup. `hub attach` is a client and does not block compression.
@@ -72,9 +86,12 @@ startup. `hub attach` is a client and does not block compression.
 On Linux, older Evener processes sharing the store must run as ordinary,
 unprivileged programs without settings that hide their executable from the
 same user. A non-root hub excludes setuid helpers with root effective, saved
-and filesystem IDs. It can exclude a same-user process denied executable access only
-when the kernel reports a root-owned `exe` link, a live address space and
-matching user IDs. Ambiguous evidence defers compression. The hub retries
+and filesystem IDs. When Linux denies executable access for a same-user process,
+the hub requires a live address space and matching user IDs. It excludes the
+process only if the `exe` link belongs to root or the link belongs to the user
+and the process has nonzero permitted capabilities with a full identity UID map.
+Process names and service managers play no role. Ambiguous evidence defers
+compression. The hub retries
 automatically and keeps protecting older writers until they exit.
 
 ## Version 1 encoding

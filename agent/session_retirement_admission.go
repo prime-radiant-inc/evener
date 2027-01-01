@@ -28,7 +28,8 @@ func (s *Session) retirementInputBlockers() []RetirementBlocker {
 	if s.state == SessionProcessing || s.goalInTurn || !s.turnStartedAt.IsZero() {
 		blockers = append(blockers, RetirementBlocker{Category: "turn", SessionID: s.id})
 	}
-	if s.inbox.HasQueued() {
+	// Tools-only workers consume their own external startup state.
+	if s.inbox.HasQueued() || (!s.cfg.ToolsOnly && s.sessionStartHookStop != "") {
 		blockers = append(blockers, RetirementBlocker{Category: "input", SessionID: s.id})
 	}
 	s.mu.Unlock()

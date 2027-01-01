@@ -3,170 +3,18 @@ package agent
 import (
 	"context"
 	"errors"
+	"io"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/job"
+	"primeradiant.com/evener/internal/testwait"
 )
-
-// runShell that is refused before it launches anything reports start_failed with
-// no job id, and leaves neither a journaled job nor an output file behind.
-func TestRunShellRefusedBeforeLaunchLeavesNoJob(t *testing.T) {
-	t.Parallel()
-	canceled, cancel := context.WithCancel(context.Background())
-	cancel()
-	cases := []struct {
-		name    string
-		ctx     context.Context
-		prepare func(*jobManager)
-	}{
-		{name: "canceled context", ctx: canceled},
-		{name: "output store cannot be created", ctx: context.Background(), prepare: func(jm *jobManager) {
-			jm.createOutput = func(string, int64) (*jobstore.OutputStore, error) { return nil, errors.New("open output") }
-		}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			jm := newTestJM(t)
-			if tc.prepare != nil {
-				tc.prepare(jm)
-			}
-			res := runShell(tc.ctx, jm, &scriptedShellExecutor{}, shelltool.Request{Command: "x"})
-			if res.Status != string(jobstore.StatusFailed) || res.Reason != "start_failed" || res.JobID != "" || res.RunningInBackground {
-				t.Fatalf("result = %+v, want failed/start_failed with no job", res)
-			}
-			assertNoShellJobArtifacts(t, jm)
-			recs, err := loadStoredJobs(jm)
-			if err != nil || len(recs) != 0 {
-				t.Fatalf("journaled jobs = %+v, error = %v, want none", recs, err)
-			}
-		})
-	}
-}
-
-// Committing a delayed shell twice journals its start once, and a run that was
-// discarded is not committed afterwards.
-func TestCommitDelayedShellJournalsTheStartOnce(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	run, err := jm.newDelayedShell(shelltool.Request{Command: "idempotent-commit"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		if err := jm.commitDelayedShell(run); err != nil {
-			t.Fatal(err)
-		}
-	}
-	jm.discardDelayedShell(run)
-	if err := jm.commitDelayedShell(run); err != nil {
-		t.Fatalf("commit of a discarded run: %v", err)
-	}
-	if n := countEventKind(storeEventKinds(t, jm), jobstore.EventJobStarted); n != 1 {
-		t.Fatalf("journaled %d starts, want one", n)
-	}
-}
-
-// A foreground shell that has to become a durable job (it hit its runtime limit
-// or its block timeout) reports start_failed when its start cannot be recorded,
-// and the journal ends in the state each fault leaves behind: nothing when the
-// start append failed, a failed job when only forwarding failed, and a job that
-// a durable retry still moves to failed when the failure record itself failed.
-func TestRunShellForegroundStartRecordFaultsReportStartFailed(t *testing.T) {
-	t.Parallel()
-	paths := []struct {
-		name  string
-		args  shelltool.Request
-		timer int
-	}{
-		{name: "runtime limit", args: shelltool.Request{Command: "x", MaxRuntimeMS: 1, BlockTimeoutMS: 5000}, timer: 2},
-		{name: "block timeout", args: shelltool.Request{Command: "x", BlockTimeoutMS: 1}, timer: 1},
-	}
-	for _, path := range paths {
-		for _, mode := range []string{"start append", "forward", "failure record"} {
-			t.Run(path.name+"/"+mode, func(t *testing.T) {
-				t.Parallel()
-				jm := newTestJM(t)
-				clk := agenttest.NewFakeClock()
-				jm.clock = clk
-				jm.closeGrace = 0
-				t.Cleanup(func() { _ = jm.close() })
-				switch mode {
-				case "start append":
-					failAppendN(jm, jobstore.EventJobStarted, 1)
-				default:
-					jm.parentJobID = "parent"
-					jm.forward = func(jobstore.Event) error { return errors.New("forward fault") }
-					if mode == "failure record" {
-						failAppendN(jm, jobstore.EventJobFinished, 1)
-					}
-				}
-
-				result := make(chan shelltool.Result, 1)
-				go func() {
-					result <- runShell(context.Background(), jm, newSignalCompletesStreamingExecutor(), path.args)
-				}()
-				clk.BlockUntil(path.timer)
-				clk.Advance(time.Second)
-				res := receiveShellResult(t, result)
-				if res.Status != string(jobstore.StatusFailed) || res.Reason != "start_failed" || res.JobID != "" {
-					t.Fatalf("result = %+v, want failed/start_failed with no job", res)
-				}
-				switch mode {
-				case "start append":
-					assertNoShellJobArtifacts(t, jm)
-					recs, err := loadStoredJobs(jm)
-					if err != nil || len(recs) != 0 {
-						t.Fatalf("journaled jobs = %+v, error = %v, want none", recs, err)
-					}
-				default:
-					assertSoleJobEndsForwardFailed(t, jm)
-				}
-			})
-		}
-	}
-}
-
-// A background shell whose failure to start cannot be recorded or forwarded
-// reports start_failed and is moved to failed by a durable retry.
-func TestRunShellBackgroundTerminalForwardFaultReportsStartFailed(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	t.Cleanup(func() { _ = jm.close() })
-	jm.parentJobID = "parent"
-	jm.forward = func(jobstore.Event) error { return errors.New("forward fault") }
-	failAppendN(jm, jobstore.EventJobFinished, 1)
-
-	res := runShell(context.Background(), jm, &scriptedShellExecutor{}, shelltool.Request{Command: "x", Background: true})
-	if res.Status != string(jobstore.StatusFailed) || res.Reason != "start_failed" || res.JobID != "" || res.RunningInBackground {
-		t.Fatalf("result = %+v, want failed/start_failed with no job", res)
-	}
-	assertSoleJobEndsForwardFailed(t, jm)
-}
-
-// assertSoleJobEndsForwardFailed waits for the one journaled job to finish and
-// checks that it was recorded as failed to forward and is no longer running.
-func assertSoleJobEndsForwardFailed(t *testing.T, jm *jobManager) {
-	t.Helper()
-	recs, err := loadStoredJobs(jm)
-	if err != nil || len(recs) != 1 {
-		t.Fatalf("journaled jobs = %+v, error = %v, want one", recs, err)
-	}
-	for jobID := range recs {
-		waitForShellDone(t, jm, jobID)
-		if rec := loadShellRecord(t, jm, jobID); rec.Status != jobstore.StatusFailed || rec.Reason != "forward_failed" {
-			t.Fatalf("record = %+v, want failed/forward_failed", rec)
-		}
-	}
-	if jm.hasLiveRuns() {
-		t.Fatal("running jobs remain, want none")
-	}
-}
 
 // A process exit and the runtime limit can land together. Whichever order the
 // select sees them in, the run is a runtime-limit stop that is recorded as a
@@ -251,7 +99,7 @@ func TestFinalizeKeptSyncUntilDurableRetriesAndStopsOnClosedStore(t *testing.T) 
 		}
 		clk.Advance(job.FinalizeBackoff(0))
 		waitForTestSignal(t, done, "the retried finish to be recorded")
-		if rec := loadShellRecord(t, jm, run.rec.JobID); rec.Status != jobstore.StatusFailed || rec.Reason != "retry" {
+		if rec := loadShellRecord(t, jm, run.Rec.JobID); rec.Status != jobstore.StatusFailed || rec.Reason != "retry" {
 			t.Fatalf("record = %+v, want failed/retry", rec)
 		}
 	})
@@ -273,4 +121,149 @@ func TestFinalizeKeptSyncUntilDurableRetriesAndStopsOnClosedStore(t *testing.T) 
 		waitForTestSignal(t, returned, "the retry to stop on a closed store")
 		jm.discardDelayedShell(run)
 	})
+}
+
+type waitErrorStreamingExecutor struct{}
+
+func (waitErrorStreamingExecutor) StreamCommand(_ context.Context, _ string, _ string, _ map[string]string, out io.Writer) (*execenv.StreamHandle, error) {
+	_, _ = out.Write([]byte("partial"))
+	return &execenv.StreamHandle{
+		Wait:   func() (int, error) { return 0, errors.New("wait failed") },
+		Signal: func() {},
+	}, nil
+}
+
+func TestRunShellForegroundWaitErrorFailsJob(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	res := runShell(context.Background(), jm, waitErrorStreamingExecutor{}, shelltool.Request{Command: "x", BlockTimeoutMS: 5000})
+	if res.Status != string(jobstore.StatusFailed) || res.Reason != "wait_failed" || res.RunningInBackground {
+		t.Fatalf("res = %+v, want failed/wait_failed foreground", res)
+	}
+	if res.Output != "partial" {
+		t.Fatalf("output = %q, want partial", res.Output)
+	}
+}
+
+func TestRunShellBackgroundWaitErrorFinalizesFailed(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	res := runShell(context.Background(), jm, waitErrorStreamingExecutor{}, shelltool.Request{Command: "x", Background: true})
+	if res.JobID == "" || !res.RunningInBackground {
+		t.Fatalf("res = %+v, want background job", res)
+	}
+	waitForShellDone(t, jm, res.JobID)
+	rec := loadShellRecord(t, jm, res.JobID)
+	if rec.Status != jobstore.StatusFailed || rec.Reason != "wait_failed" {
+		t.Fatalf("record = %+v, want failed/wait_failed", rec)
+	}
+}
+
+// immediateSleepClock is a fake clock whose sleeps return at once, so retry
+// backoff needs no advancing while timers still wait for the test.
+type immediateSleepClock struct{ *agenttest.FakeClock }
+
+func (immediateSleepClock) Sleep(time.Duration) {}
+
+func TestRunShellForegroundMaxRuntimeFinalizerFailureConvergesDetached(t *testing.T) {
+	t.Parallel()
+	jm, se, clk := newFakeClockShellTestRig(t)
+	// Nothing advances the clock after a failure, so closing must not wait on it.
+	jm.closeGrace = 0
+	t.Cleanup(func() { _ = jm.close() })
+	jm.clock = immediateSleepClock{clk}
+	appendErr := errors.New("temporary append failure")
+	var finishAttempts atomic.Int32
+	var pendingAttempts atomic.Int32
+	failuresBeforeSuccess := int32(job.FinalizeAttempts + 2)
+	origAppend := jm.appendEvent
+	jm.appendEvent = func(e jobstore.Event) error {
+		switch e.Kind {
+		case jobstore.EventJobFinished:
+			if finishAttempts.Add(1) <= failuresBeforeSuccess {
+				return appendErr
+			}
+		case jobstore.EventJobNotificationPending:
+			if pendingAttempts.Add(1) <= failuresBeforeSuccess {
+				return appendErr
+			}
+		}
+		return origAppend(e)
+	}
+
+	results := make(chan shelltool.Result, 1)
+	go func() {
+		results <- runShell(context.Background(), jm, se, shelltool.Request{
+			Command:        "printf timeout-retry; touch ready; sleep 30",
+			BlockTimeoutMS: 5000,
+			MaxRuntimeMS:   100,
+		})
+	}()
+	awaitShellReady(t, se)
+	testwait.Until(t, "the runtime limit and the foreground wait to be armed", func() bool {
+		return clk.BlockedCount() >= 2
+	})
+	clk.Advance(100 * time.Millisecond)
+	res := receiveShellResult(t, results)
+	if res.JobID == "" {
+		t.Fatal("max runtime finalize failure must still return the durable job_id")
+	}
+	if res.Status != string(jobstore.StatusFailed) || res.Reason != "finalize_failed" || res.TimedOut || !res.RunningInBackground {
+		t.Fatalf("res = %+v, want failed/finalize_failed/not_timed_out/background", res)
+	}
+	if finishAttempts.Load() < job.FinalizeAttempts {
+		t.Fatalf("finish attempts = %d, want bounded attempts exhausted", finishAttempts.Load())
+	}
+
+	waitForShellDone(t, jm, res.JobID)
+	rec := loadShellRecord(t, jm, res.JobID)
+	if rec.Status != jobstore.StatusStopped || rec.Reason != "run_timeout" {
+		t.Fatalf("record after detached convergence = %+v, want stopped/run_timeout", rec)
+	}
+	if pendingAttempts.Load() <= failuresBeforeSuccess {
+		t.Fatalf("pending attempts = %d, want detached notification retries past %d", pendingAttempts.Load(), failuresBeforeSuccess)
+	}
+	output, _, _, err := jm.readOutput(res.JobID, 1024)
+	if err != nil {
+		t.Fatalf("readOutput: %v", err)
+	}
+	if output != "timeout-retry" {
+		t.Fatalf("output = %q, want preserved runtime log", output)
+	}
+}
+
+func TestRunShellDetachedFinalizerRetriesUntilDurable(t *testing.T) {
+	t.Parallel()
+	jm, se := newShellTestRig(t)
+	appendErr := errors.New("temporary append failure")
+	var finishAttempts atomic.Int32
+	var pendingAttempts atomic.Int32
+	failuresBeforeSuccess := int32(job.FinalizeAttempts + 2)
+	origAppend := jm.appendEvent
+	jm.appendEvent = func(e jobstore.Event) error {
+		switch e.Kind {
+		case jobstore.EventJobFinished:
+			if finishAttempts.Add(1) <= failuresBeforeSuccess {
+				return appendErr
+			}
+		case jobstore.EventJobNotificationPending:
+			if pendingAttempts.Add(1) <= failuresBeforeSuccess {
+				return appendErr
+			}
+		}
+		return origAppend(e)
+	}
+
+	res := runShell(context.Background(), jm, se, shelltool.Request{Command: "printf retry", Background: true})
+	if res.JobID == "" {
+		t.Fatal("background shell must return a job_id")
+	}
+	waitForShellDone(t, jm, res.JobID)
+	rec := loadShellRecord(t, jm, res.JobID)
+	if rec.Status != jobstore.StatusCompleted || rec.Reason != "exit_zero" {
+		t.Fatalf("record after retry = %+v, want completed/exit_zero", rec)
+	}
+	if finishAttempts.Load() <= failuresBeforeSuccess || pendingAttempts.Load() <= failuresBeforeSuccess {
+		t.Fatalf("attempts finish=%d pending=%d, want retries past %d", finishAttempts.Load(), pendingAttempts.Load(), failuresBeforeSuccess)
+	}
 }

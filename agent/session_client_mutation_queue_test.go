@@ -139,14 +139,10 @@ func TestClientMutation_DrainPreservesMessageBoundaries(t *testing.T) {
 	}
 }
 
-// TestClientMutation_DrainEmitsConsumedClientMutationIDs (issue #1704) verifies
-// the drain's own QueueChanged push names the client mutation ids it consumed,
-// so a client can settle those optimistic records by positive evidence instead
-// of inferring consumption from sequence order.
-func TestClientMutation_DrainEmitsConsumedClientMutationIDs(t *testing.T) {
-	t.Parallel()
-	sess := newTestSession(t)
-	setTestClientMutationActiveTurn(t, sess, "turn-1")
+// enqueueConsumedDrainMessages queues alpha and bravo behind an active turn and
+// returns their client mutation IDs and resulting queue revision.
+func enqueueConsumedDrainMessages(t *testing.T, sess *Session) ([]string, uint64) {
+	t.Helper()
 	if err := sess.Enqueue(context.Background(), "alpha"); err != nil {
 		t.Fatalf("Enqueue alpha: %v", err)
 	}
@@ -158,11 +154,23 @@ func TestClientMutation_DrainEmitsConsumedClientMutationIDs(t *testing.T) {
 	for i, entry := range snapshot.InputQueue {
 		wantConsumed[i] = entry.ClientMutationID
 	}
+	return wantConsumed, snapshot.QueueRevision
+}
+
+// TestClientMutation_DrainEmitsConsumedClientMutationIDs (issue #1704) verifies
+// the drain's own QueueChanged push names the client mutation ids it consumed,
+// so a client can settle those optimistic records by positive evidence instead
+// of inferring consumption from sequence order.
+func TestClientMutation_DrainEmitsConsumedClientMutationIDs(t *testing.T) {
+	t.Parallel()
+	sess := newTestSession(t)
+	setTestClientMutationActiveTurn(t, sess, "turn-1")
+	wantConsumed, revision := enqueueConsumedDrainMessages(t, sess)
 
 	evs, stop := captureEvents(sess)
 	_, err := sess.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
 		ClientMutationID:      "drain-consumed",
-		ExpectedQueueRevision: snapshot.QueueRevision,
+		ExpectedQueueRevision: revision,
 	})
 	stop()
 	if err != nil {
@@ -194,20 +202,10 @@ func TestClientMutation_DrainReplayCarriesConsumedClientMutationIDs(t *testing.T
 	t.Parallel()
 	sess := newTestSession(t)
 	setTestClientMutationActiveTurn(t, sess, "turn-1")
-	if err := sess.Enqueue(context.Background(), "alpha"); err != nil {
-		t.Fatalf("Enqueue alpha: %v", err)
-	}
-	if err := sess.Enqueue(context.Background(), "bravo"); err != nil {
-		t.Fatalf("Enqueue bravo: %v", err)
-	}
-	snapshot := sess.clientMutations.Snapshot()
-	wantConsumed := make([]string, len(snapshot.InputQueue))
-	for i, entry := range snapshot.InputQueue {
-		wantConsumed[i] = entry.ClientMutationID
-	}
+	wantConsumed, revision := enqueueConsumedDrainMessages(t, sess)
 	params := appwire.TurnDrainAsSteerParams{
 		ClientMutationID:      "drain-replay-consumed",
-		ExpectedQueueRevision: snapshot.QueueRevision,
+		ExpectedQueueRevision: revision,
 	}
 
 	first, err := sess.AcceptClientMutationDrainAsSteer(params)

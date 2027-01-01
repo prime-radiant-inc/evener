@@ -112,8 +112,11 @@ func TestResume_DualFlavorPlugin_DoesNotReinject(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 	// Fresh startup fires the Claude bootstrap exactly once.
-	if got := fresh.SteeringQueueSnapshot(); len(got) != 1 || got[0].Text != "<SYSTEM-REMINDER>claude-bootstrap</SYSTEM-REMINDER>" {
-		t.Fatalf("fresh bootstrap steering = %+v, want claude-bootstrap (Claude flavor must load)", got)
+	if got := fresh.SteeringQueueSnapshot(); len(got) != 0 {
+		t.Fatalf("bootstrap still queued: %+v", got)
+	}
+	if got := fresh.delegateModelHistorySnapshot(); len(got) != 2 || got[0].Kind != schema.TurnHookCompleted || got[1].Kind != schema.TurnSteering || !strings.Contains(got[1].Message.Text(), "claude-bootstrap") {
+		t.Fatal("expected Claude bootstrap after hook completion")
 	}
 	fresh.appendTurn(schema.TurnUserInput, llm.User("hello"))
 	fresh.Close()
@@ -132,10 +135,15 @@ func TestResume_DualFlavorPlugin_DoesNotReinject(t *testing.T) {
 	if len(requests) == 0 {
 		t.Fatal("the resumed turn made no request")
 	}
+	var count int
 	for _, msg := range requests[0].Messages {
-		if strings.Contains(msg.Text(), "-bootstrap") {
-			t.Fatalf("resume re-fired a SessionStart hook (re-injection): %q", msg.Text())
+		count += strings.Count(msg.Text(), "claude-bootstrap")
+		if strings.Contains(msg.Text(), "codex-bootstrap") {
+			t.Fatalf("unexpected Codex bootstrap: %q", msg.Text())
 		}
+	}
+	if count != 1 {
+		t.Fatalf("resumed Claude bootstrap count = %d, want 1", count)
 	}
 }
 

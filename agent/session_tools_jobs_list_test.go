@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
@@ -228,19 +229,23 @@ func TestJobListOffsetWindowing(t *testing.T) {
 func TestJobListShowsTurnSlotOccupancy(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	s.driveCounter = newTreeCounter(defaultMaxConcurrentDriveTurns)
+	s.driveCounter = supervision.NewTreeCounter(defaultMaxConcurrentDriveTurns)
 	t.Cleanup(func() {
 		s.delegateController.mu.Lock()
 		s.delegateController.releaseCapacityLocked(delegateTurnCapacity)
 		s.delegateController.mu.Unlock()
-		s.driveCounter.releaseKind(slotKindDrive)
 	})
 	s.delegateController.mu.Lock()
 	reserved := s.delegateController.reserveCapacityLocked(delegateTurnCapacity)
 	s.delegateController.mu.Unlock()
-	if !reserved || !s.driveCounter.reserve(slotKindDrive) {
+	if !reserved {
 		t.Fatal("setup reserves failed")
 	}
+	slot, ok := s.reserveDriveSlot()
+	if !ok {
+		t.Fatal("setup reserves failed")
+	}
+	t.Cleanup(slot.Release)
 	output := callJobListText(t, s, `{}`)
 	if !strings.Contains(output, "delegate turn slots: 1/50 in use (1 jobs, 1 drive turns).") {
 		t.Fatalf("occupancy line missing: %q", output)
@@ -382,7 +387,7 @@ func TestJobListFiltersWithoutReDecodingUnchangedHistoricalJobs(t *testing.T) {
 	journalJob(t, s.jobManager, liveJobID, s.ID(), "", liveStarted)
 	_ = runLiveJob(s.jobManager, liveJobID, "")
 	liveRun, _, _ := s.jobManager.recordForRead(liveJobID)
-	liveRec := liveRun.rec
+	liveRec := liveRun.Rec
 	liveRec.OwnerSessionID = s.ID()
 	liveRec.VisibleToSession = s.ID()
 	liveRec.StartedAt = liveStarted
@@ -393,7 +398,7 @@ func TestJobListFiltersWithoutReDecodingUnchangedHistoricalJobs(t *testing.T) {
 	seedStableToolRunningDelegate(t, s, "dlg_running", "", dlgStarted)
 	seedStableToolDelegate(t, s, "dlg_completed", "", dlgStarted, dlgStarted.Add(time.Second))
 
-	if _, _, err := s.jobManager.listWithError(jobview.Filter{}); err != nil {
+	if _, _, err := s.jobManager.listing().ListPage(jobview.Filter{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -444,7 +449,7 @@ func TestJobListFiltersWithoutReDecodingUnchangedHistoricalJobs(t *testing.T) {
 	// allocations with nonmatching historical rows.
 	jobstore.DecodeJournalEvent = oldDecode
 	appendCompletedShellBatch(smallHistory, largeHistory)
-	if _, _, err := s.jobManager.listWithError(jobview.Filter{}); err != nil {
+	if _, _, err := s.jobManager.listing().ListPage(jobview.Filter{}); err != nil {
 		t.Fatal(err)
 	}
 	decoded.Store(0)

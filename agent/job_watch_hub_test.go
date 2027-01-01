@@ -167,7 +167,7 @@ func TestManagerWatchRuntimeRebindAndCallerReplacement(t *testing.T) {
 			}
 			jm.mu.Lock()
 			var watchID string
-			for _, cfg := range jm.watches {
+			for cfg := range jm.watches.Values() {
 				if cfg.hubRef == ref {
 					watchID = cfg.watchID
 					if !cfg.hubSuspended {
@@ -905,7 +905,7 @@ func TestManagerWatchUnknownCausalityReplay(t *testing.T) {
 func (jm *jobManager) endHubWatches(reason string) error {
 	jm.mu.Lock()
 	ids := []string{}
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		if cfg.hubRef != "" {
 			ids = append(ids, cfg.watchID)
 		}

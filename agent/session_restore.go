@@ -290,7 +290,6 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		delegationAllowance:      delegationAllowance,
 		jobActivityClock:         cfg.spawn.jobActivityClock,
 		hubWatchSignal:           make(chan struct{}),
-		treeCounter:              cfg.spawn.treeCounter,
 		driveCounter:             cfg.spawn.driveCounter,
 		env:                      env,
 		clock:                    cfg.clock,
@@ -666,7 +665,7 @@ func openRestoredTranscript(cfg *SessionConfig, meta *schema.SessionMeta, client
 	if cfg.StateDir != "" {
 		tpath := schema.SessionTranscriptPath(cfg.StateDir, meta.ID)
 		var openErr error
-		resumeTranscript, transcriptEntries, resumeStored, openErr = transcript.OpenWriterForRestore(tpath, meta.ID, releaseSupersededEntry(cfg.ResultToolName, failures))
+		resumeTranscript, transcriptEntries, resumeStored, openErr = transcript.OpenWriterForRestore(tpath, meta.ID, conversation.ReleaseSupersededEntry(cfg.ResultToolName, failures))
 		if openErr != nil && !errors.Is(openErr, os.ErrNotExist) {
 			return nil, nil, nil, nil, fmt.Errorf("open transcript for resume: %w", openErr)
 		}
@@ -752,7 +751,7 @@ func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta *schema.
 	if transcriptEntries.Len() > 0 {
 		divergenceTurn = recovered.Divergence(divergenceTurn)
 	}
-	recovered.Turns = escapeHistoryWithSessionProvenance(recovered.Turns, divergenceTurn, clientMutationSteeringOrigins(clientMutations))
+	recovered.Turns = escapeHistoryWithSessionProvenance(recovered.Turns, divergenceTurn, conversation.ClientMutationSteeringOrigins(clientMutations))
 	if transcriptEntries.Len() > 0 {
 		recovered.Turns = foldTranscriptGrepResults(recovered, false, cfg.ToolOutputLimits, store)
 	}
@@ -781,7 +780,7 @@ func startRestoredSessionRuntime(cfg *SessionConfig, meta *schema.SessionMeta) (
 		owner = context.Background()
 	}
 	sessCtx, sessCancel := context.WithCancel(owner)
-	delegationAllowance, _, _ := cfg.bindSpawnCounters()
+	delegationAllowance, _ := cfg.bindSpawnCounters()
 	// A restore without the parent's live tree carrier is a new root runtime.
 	// Persisted ancestor identity remains useful to durable history traversal,
 	// but must not route new lifecycle notifications to that old tree.
@@ -1229,13 +1228,13 @@ func (s *Session) runPostInitRestoreSideEffects(jm *jobManager, restoreCfg *Rest
 func (s *Session) restoreDerivedSessionState(meta *schema.SessionMeta, divergenceTurn int, transcriptEntries *transcript.Entries, restoreCfg *RestoreSessionConfig) {
 	// Only an unanswered ask can restore awaiting. The divergence scopes
 	// steering provenance to this session's own turns, never its inherited prefix.
-	steeringProvenance := clientMutationSteeringOrigins(s.clientMutations)
+	steeringProvenance := conversation.ClientMutationSteeringOrigins(s.clientMutations)
 	restoredState, restoredAskPending, isAskRound := admission.DeriveRestoredState(s.history, divergenceTurn, steeringProvenance)
 	// Only a turn that accepted send_and_await_answer (and no later reply)
 	// restores the answer pause; it shares SessionAwaiting with an ask round.
 	// Read from the full durable transcript so compaction can reclaim later
 	// quiet wakes without losing the paused turn identity.
-	awaitingAnswer, awaitingAnswerTurnID := admission.DeriveRestoredAwaitingAnswer(transcriptEntries, communicateToolMatcher(s.resultToolName()), meta.DivergenceTurn, steeringProvenance)
+	awaitingAnswer, awaitingAnswerTurnID := admission.DeriveRestoredAwaitingAnswer(transcriptEntries, conversation.CommunicateToolMatcher(s.resultToolName()), meta.DivergenceTurn, steeringProvenance)
 	if awaitingAnswer {
 		restoredState = SessionAwaiting
 	}

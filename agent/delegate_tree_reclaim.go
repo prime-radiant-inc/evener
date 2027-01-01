@@ -587,14 +587,35 @@ func (s *Session) reclaimDelegateRuntimeCapacity(required int) (err error) {
 // delegate missing, not terminal-idle, already released, or a shared task
 // store owner — wait for the next finalize or the capacity backstop.
 func (c *delegateTreeController) ClaimIdleRuntimeRelease(delegateID string) (*delegateRuntimeReclamationClaim, bool, error) {
-	retirementRelease, retirementErr := c.beginRetirementMutation()
-	if retirementErr != nil {
-		return nil, false, retirementErr
-	}
-	defer retirementRelease()
 	if c == nil {
 		return nil, false, errors.New("delegate controller is unavailable")
 	}
+	// Fence the provisional claim through its abort without counting a
+	// periodic check as activity. Admission precedes every owner lock.
+	if root := c.rootRuntime; root != nil {
+		if outer := root.retirementController.Load(); outer != nil {
+			release, err := outer.beginLease(root.id, "delegate", retirementIdleReleaseCheck)
+			if err != nil {
+				return nil, false, err
+			}
+			defer release()
+		}
+	}
+	claim, retryable, err := c.claimIdleSubtree(delegateID)
+	if claim == nil {
+		return nil, retryable, err
+	}
+	// Gate every member outside the tree lock before unhooking any. Local
+	// residue settles when its consumer runs, so retry after another grace.
+	for _, entry := range claim.entries {
+		if !entry.runtime.idleReleasePregatesClear() {
+			return nil, true, c.AbortRuntimeReclamation(claim)
+		}
+	}
+	return claim, false, nil
+}
+
+func (c *delegateTreeController) claimIdleSubtree(delegateID string) (*delegateRuntimeReclamationClaim, bool, error) {
 	if delegateID == "" {
 		return nil, false, nil
 	}
@@ -733,24 +754,12 @@ func (s *Session) releaseIdleRuntimeAfterFinalize() bool {
 		}
 	}()
 
-	// Gate EVERY member before unhooking or tearing ANY: these are the
-	// conditions releaseQuiescentRuntime refuses on mid-release (running jobs,
-	// pending terminal flush) plus the session-local residue a released
-	// runtime could strand — queued notifications, pending watch sends,
-	// delegate-delivery parcels, a closing manager, and settling restore
-	// side effects. Claim entries are resident by construction —
-	// claimableRuntimeSubtreeLocked admits only live runtimes — so no member
-	// needs a nil skip.
-	for _, entry := range claim.entries {
-		if !entry.runtime.idleReleasePregatesClear() {
-			// The residue a pre-gate refuses on is transient by definition —
-			// it settles when its consumer runs — so one more grace window
-			// bounds the retry instead of leaving the runtime warm until an
-			// unrelated finalize or capacity pressure.
-			s.rescheduleIdleRuntimeReleaseRetry()
-			return false
-		}
+	retirementRelease, err := s.delegateController.beginRetirementMutation()
+	if err != nil {
+		s.rescheduleIdleRuntimeReleaseRetry()
+		return false
 	}
+	defer retirementRelease()
 
 	// The unhook and pointer clear below happen BEFORE teardown, so record the
 	// in-flight window first: a lane handoff that starts during the teardown

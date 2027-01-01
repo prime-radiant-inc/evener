@@ -8,6 +8,14 @@ import (
 	"primeradiant.com/evener/agent/schema"
 )
 
+// newAttentionSelectionController builds the delegate controller the head-of-line
+// selection tests share, with turn budget for several delegates to take turns.
+func newAttentionSelectionController(t *testing.T) *delegateTreeController {
+	t.Helper()
+	c, _ := newDelegateControllerTestHarness(t, 4, 2)
+	return c
+}
+
 // pickDelegateAttention runs one drive selection and releases its restore
 // hold, returning the delegate picked.
 func pickDelegateAttention(t *testing.T, c *delegateTreeController) string {
@@ -25,7 +33,7 @@ func pickDelegateAttention(t *testing.T, c *delegateTreeController) string {
 // restore keeps failing cannot hold every sibling's attention behind it.
 func TestAFailingDelegateDoesNotStarveItsSiblings(t *testing.T) {
 	t.Parallel()
-	c, _ := newDelegateControllerTestHarness(t, 4, 2)
+	c := newAttentionSelectionController(t)
 	for _, id := range []string{"dlg_a", "dlg_b", "dlg_c"} {
 		seedDelegateControllerIdle(t, c, id, "")
 		if !c.noteDelegateAttention(id, "delegate:"+id) {
@@ -76,7 +84,7 @@ func TestAFailedRestoreTakesTheDelegatesTurn(t *testing.T) {
 // of the line, so eligible delegates take turns whatever each pass did.
 func TestEverySelectionTakesItsTurnSoNoDelegateMonopolizesTheDrive(t *testing.T) {
 	t.Parallel()
-	c, _ := newDelegateControllerTestHarness(t, 4, 2)
+	c := newAttentionSelectionController(t)
 	for _, id := range []string{"dlg_a", "dlg_b"} {
 		seedDelegateControllerIdle(t, c, id, "")
 		if !c.noteDelegateAttention(id, "delegate:"+id) {
@@ -105,7 +113,7 @@ func TestEverySelectionTakesItsTurnSoNoDelegateMonopolizesTheDrive(t *testing.T)
 // runnable but still pending, until its parent is resident or idle.
 func TestAChildWaitsWhileItsParentIsRunningWithoutARuntime(t *testing.T) {
 	t.Parallel()
-	c, _ := newDelegateControllerTestHarness(t, 4, 2)
+	c := newAttentionSelectionController(t)
 	seedDelegateControllerRunning(t, c, "dlg_parent", "")
 	seedDelegateControllerIdle(t, c, "dlg_child", "dlg_parent")
 	if !c.noteDelegateAttention("dlg_child", "delegate:dlg_child") {
@@ -135,7 +143,7 @@ func TestAChildWaitsWhileItsParentIsRunningWithoutARuntime(t *testing.T) {
 // first.
 func TestAChildUnderAnIdleColdParentIsSelected(t *testing.T) {
 	t.Parallel()
-	c, _ := newDelegateControllerTestHarness(t, 4, 2)
+	c := newAttentionSelectionController(t)
 	seedDelegateControllerIdle(t, c, "dlg_parent", "")
 	seedDelegateControllerIdle(t, c, "dlg_child", "dlg_parent")
 	if !c.noteDelegateAttention("dlg_child", "delegate:dlg_child") {
@@ -152,7 +160,7 @@ func TestAChildUnderAnIdleColdParentIsSelected(t *testing.T) {
 // grandparent is resident, the chain restores and the grandchild is selected.
 func TestAGrandchildWaitsWhileItsGrandparentIsRunningWithoutARuntime(t *testing.T) {
 	t.Parallel()
-	c, _ := newDelegateControllerTestHarness(t, 4, 2)
+	c := newAttentionSelectionController(t)
 	seedDelegateControllerRunning(t, c, "dlg_grandparent", "")
 	seedDelegateControllerIdle(t, c, "dlg_parent", "dlg_grandparent")
 	seedDelegateControllerIdle(t, c, "dlg_child", "dlg_parent")

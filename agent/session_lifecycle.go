@@ -1840,9 +1840,9 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 			turn.Message = appendSelectedCommands(turn.Message, selected.CommandInput, selected.CommandBodies)
 		}
 		turn.ClientMutationID = queuedIdentity.ClientMutationID
-		attachVoicePresentation(&turn, queuedIdentity.VoicePresentation, queuedIdentity.ClientMutationID)
+		conversation.AttachVoicePresentation(&turn, queuedIdentity.VoicePresentation, queuedIdentity.ClientMutationID)
 		turn.StableTurnID = queuedIdentity.StableTurnID
-		setInputAuthor(&turn, s.clientMutationActor(queuedIdentity.ClientMutationID))
+		conversation.SetInputAuthor(&turn, s.clientMutationActor(queuedIdentity.ClientMutationID))
 		if conversation.IsAgentAuthoredInput(turn) {
 			taskActor = turn.Actor
 		}
@@ -1881,7 +1881,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 			s.emit(events.UserInputData{
 				Text:             input,
 				Images:           userInputImagesFromAttachments(images),
-				Files:            userInputFilesFromAttachments(queuedIdentity.Files),
+				Files:            admission.UserInputFilesFromAttachments(queuedIdentity.Files),
 				ClientMutationID: queuedIdentity.ClientMutationID,
 				StableTurnID:     queuedIdentity.StableTurnID,
 				Turn:             s.recordedUserInputTurn(userInputTurn),
@@ -1919,7 +1919,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 	s.emit(events.UserInputData{
 		Text:             input,
 		Images:           userInputImagesFromAttachments(images),
-		Files:            userInputFilesFromAttachments(queuedIdentity.Files),
+		Files:            admission.UserInputFilesFromAttachments(queuedIdentity.Files),
 		ClientMutationID: queuedIdentity.ClientMutationID,
 		StableTurnID:     queuedIdentity.StableTurnID,
 		Turn:             s.recordedUserInputTurn(userInputTurn),

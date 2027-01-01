@@ -49,11 +49,10 @@ import (
 //     clientMutationStore.stateMu, the MCP connection's, and the sync.Once
 //     guards around the lazily built stores.
 //
-// One correction worth keeping, because it is the kind of detail that makes an
-// inventory worse than useless: the jobs.jsonl read behind DetailedStatus runs
-// under jobstore.Store.mu, NOT jobManager.mu — listWithError calls store.Load()
-// BEFORE taking jm.mu (agent/jobs.go). An earlier version of this comment named
-// the lock that does not do the I/O.
+// For DetailedStatus, job.Listing snapshots live runs under jobManager.mu,
+// releases it, then selects journal rows under jobstore.Store.mu. It can
+// refresh running rows missing from the snapshot only after SelectJobs
+// releases the store lock.
 //
 // `go vet` cannot see any of this and no fixture reaches it: the default
 // suite's scripted provider never fills the buffer. What DOES catch a violation

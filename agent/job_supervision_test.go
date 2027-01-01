@@ -159,7 +159,7 @@ func TestJobListLastActivityAdvancesWithShellOutput(t *testing.T) {
 
 	clk.Advance(5 * time.Minute)
 	run := runningJobByID(t, jm, rec.JobID)
-	if _, err := jm.appendJobOutput(rec.JobID, run.output, []byte("progress\n")); err != nil {
+	if _, err := jm.appendJobOutput(rec.JobID, run.Output, []byte("progress\n")); err != nil {
 		t.Fatalf("appendJobOutput: %v", err)
 	}
 

@@ -251,8 +251,8 @@ func liveOwnedShellJobID(t *testing.T, manager *jobManager) string {
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
 	var shellJobID string
-	for jobID, run := range manager.running {
-		if run == nil || run.rec == nil || run.rec.Type != jobstore.JobShell {
+	for jobID, run := range manager.runs.All() {
+		if run == nil || run.Rec == nil || run.Rec.Type != jobstore.JobShell {
 			continue
 		}
 		if shellJobID != "" {
@@ -1550,7 +1550,7 @@ func TestSubagentFinalizationDrainReenqueueRaceDeterministic(t *testing.T) {
 // documented on outstandingDrainJobIDs: the durable snapshot and the running-map
 // read that rematerializeDurablePendings bases its re-enqueue decision on must be
 // taken under the SAME jm.mu hold. A pass that loads the durable records first
-// and snapshots the running map afterwards can straddle a finalization: the load
+// and snapshots the run registry afterwards can straddle a finalization: the load
 // observes the still-NotifyPending record, armFinalizedJob then appends
 // NotifyDelivered and deletes the run, and the late snapshot no longer shows the
 // job as live — so the stale pending is re-enqueued after its delivery, driving
@@ -1583,7 +1583,7 @@ func TestSubagentFinalizationRematerializeLoadSnapshotStraddle(t *testing.T) {
 	var loadOnce sync.Once
 
 	// Complete the owned shell; armFinalizedJob parks with the record durably
-	// NotifyPending and the run still in the running map.
+	// NotifyPending and the run still in the run registry.
 	fixture.env.releaseJob()
 	select {
 	case <-windowOpen:
@@ -1611,7 +1611,7 @@ func TestSubagentFinalizationRematerializeLoadSnapshotStraddle(t *testing.T) {
 	}
 
 	// Let finalization run to completion: NotifyDelivered is appended and the run
-	// leaves the running map while the rematerialize pass is still parked.
+	// leaves the run registry while the rematerialize pass is still parked.
 	windowReleaseOnce.Do(func() { close(windowRelease) })
 	waitForOwnedShellFinalized(t, jm, fixture.shellJobID)
 
@@ -1640,7 +1640,7 @@ func TestSubagentFinalizationRematerializeLoadSnapshotStraddle(t *testing.T) {
 }
 
 // waitForOwnedShellFinalized waits until armFinalizedJob has finished the owned
-// shell's finalization: the run has left the running map (which happens strictly
+// shell's finalization: the run has left the run registry (which happens strictly
 // after the stable path appends NotifyDelivered) and the durable record reads
 // NotifyDelivered.
 func waitForOwnedShellFinalized(t *testing.T, jm *jobManager, jobID string) {
@@ -1653,7 +1653,7 @@ func waitForOwnedShellFinalized(t *testing.T, jm *jobManager, jobID string) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("owned shell %s did not leave the running map after its finalization window was released", jobID)
+			t.Fatalf("owned shell %s did not leave the run registry after its finalization window was released", jobID)
 		}
 		time.Sleep(2 * time.Millisecond)
 	}

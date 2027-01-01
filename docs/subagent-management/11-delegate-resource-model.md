@@ -1116,9 +1116,13 @@ the need to reconstruct a delivery by searching for the last communicate call.
 A communicate packet preserves the accepted raw message/output value,
 structured-result validation, warnings, and applicable bounded operational
 metadata. A terminal_error packet preserves the outcome, stable reason, and
-safe diagnostic text. Scalar, array, object, and explicit-null structured
-values remain distinct. Formatting a packet for a tool result, notification,
-event, TUI, or web card must not change its semantic value.
+safe diagnostic text. An `ended_without_report` terminal_error packet also
+carries bounded `silent_failure` metadata: the final accepted provider attempt's
+normalized finish reason, empty-content flag, and own token usage snapshot,
+whether the runtime reminder was delivered, and whether an earlier turn
+exhausted empty-response retries. Scalar, array, object, and explicit-null
+structured values remain distinct. Formatting a packet for a tool result,
+notification, event, TUI, or web card must not change its semantic value.
 
 Structured-output presence is independent from the decoded value. A bounded
 json.RawMessage containing null is present, valid output and must survive every

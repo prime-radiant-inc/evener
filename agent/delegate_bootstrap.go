@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/provenance"
@@ -31,7 +32,7 @@ func (s *Session) bootstrapDelegateResources() error {
 		s.owningDelegateID = s.cfg.spawn.owningDelegateID
 		return nil
 	}
-	if warning, ok := legacyDelegateStateWarning(s.stateDir, s.id); ok {
+	if warning, ok := job.LegacyDelegateStateWarning(filepath.Join(jobsDir(s.stateDir, s.id), "jobs.jsonl")); ok {
 		s.pendingHookWarnings = append(s.pendingHookWarnings, warning)
 	}
 	path := schema.SessionDelegateJournalPath(s.stateDir, s.id)

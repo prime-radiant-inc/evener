@@ -103,7 +103,7 @@ func (jm *jobManager) watchConfigByIDWithFlushLocked(watchID string) (*watchConf
 	if _, cfg, ok := jm.watchConfigByIDLocked(watchID); ok {
 		return cfg, true
 	}
-	for cfg := range jm.terminalFlush {
+	for cfg := range jm.watches.Detached() {
 		if cfg != nil && cfg.watchID == watchID {
 			return cfg, true
 		}
@@ -132,7 +132,7 @@ func (jm *jobManager) hasWatchID(watchID string) (bool, error) {
 		jm.mu.Unlock()
 		return watchConfigVisibleToSession(cfg, jm.sessionID), nil
 	}
-	for cfg := range jm.terminalFlush {
+	for cfg := range jm.watches.Detached() {
 		if cfg != nil && cfg.watchID == watchID {
 			jm.mu.Unlock()
 			return watchConfigVisibleToSession(cfg, jm.sessionID), nil
@@ -158,7 +158,7 @@ func (jm *jobManager) clearReceiverWatchByID(watchID, receiverSessionID, receive
 	jm.mu.Lock()
 	_, cfg, ok := jm.watchConfigByIDLocked(watchID)
 	if !ok {
-		for terminalCfg := range jm.terminalFlush {
+		for terminalCfg := range jm.watches.Detached() {
 			if terminalCfg != nil && terminalCfg.watchID == watchID {
 				cfg = terminalCfg
 				ok = true
@@ -216,7 +216,7 @@ func (jm *jobManager) countWatchDeliveryLocked(cfg *watchConfig) {
 // liveTimerCountLocked counts installed timer watches. Caller holds jm.mu.
 func (jm *jobManager) liveTimerCountLocked() int {
 	n := 0
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		if cfg.timer {
 			n++
 		}
@@ -238,7 +238,7 @@ func (jm *jobManager) hasArmedWatch() bool {
 // spent one-shot no longer fires, so only the not-yet-fired ones count. Caller
 // holds jm.mu.
 func (jm *jobManager) hasArmedWatchLocked() bool {
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		if !watchOneShotHasFired(cfg) {
 			return true
 		}
@@ -247,7 +247,7 @@ func (jm *jobManager) hasArmedWatchLocked() bool {
 }
 
 func (jm *jobManager) watchConfigByIDLocked(watchID string) (watchKey, *watchConfig, bool) {
-	for key, cfg := range jm.watches {
+	for key, cfg := range jm.watches.All() {
 		if cfg != nil && cfg.watchID == watchID {
 			return key, cfg, true
 		}
@@ -257,7 +257,7 @@ func (jm *jobManager) watchConfigByIDLocked(watchID string) (watchKey, *watchCon
 
 func (jm *jobManager) pruneWatchedTargetWatchesLocked(jobID, reason string, now time.Time) []watchConfigTerminalSnapshot {
 	var targets []watchConfigTerminalSnapshot
-	for key, cfg := range jm.watches {
+	for key, cfg := range jm.watches.All() {
 		if key.Target != jobID {
 			continue
 		}

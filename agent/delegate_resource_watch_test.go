@@ -1183,19 +1183,6 @@ func TestDelegateWatch_RestartCancellationEmitsEndNotice(t *testing.T) {
 	}
 }
 
-func TestDelegateWatch_LegacyDelegateJobRowFailsClosed(t *testing.T) {
-	t.Parallel()
-	events := []jobstore.Event{
-		{Kind: jobstore.EventJobStarted, JobID: "job_legacy", Type: jobstore.JobType(jobstore.DelegateResourceType)},
-		{Kind: jobstore.EventWatchRegistered, WatchID: "watch_legacy", Watch: &jobstore.WatchEvent{Target: "job_legacy"}},
-	}
-	legacy := map[string]struct{}{"job_legacy": {}}
-	watchID, found := firstLegacyDelegateWatch(events, legacy)
-	if !found || watchID != "watch_legacy" {
-		t.Fatalf("legacy delegate watch preflight = %q/%t", watchID, found)
-	}
-}
-
 // A stable frame that carries the hourly backstop notice renders content its
 // durable pending state does not hold. The exact delivered content must be
 // durable before the receiver sees it, so a restart between the transcript
@@ -1464,7 +1451,7 @@ func seedBootstrapControllerJournal(t *testing.T, fixture *stableWatchRuntimeFix
 
 func (f *stableWatchRuntimeFixture) onlyWatchConfig(t *testing.T) *watchConfig {
 	t.Helper()
-	for _, cfg := range f.sourceJM.watches {
+	for cfg := range f.sourceJM.watches.Values() {
 		return cfg
 	}
 	t.Fatal("stable watch config missing")
