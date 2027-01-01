@@ -255,10 +255,17 @@ func foldTranscriptGrepResults(
 	if len(turns) == 0 || hasExplicitToolOutputLimitInMap(limits, "grep") {
 		return turns
 	}
+	lastConsuming := len(turns)
+	if !foldAll {
+		lastConsuming = contextmgr.LastConsumingTurnIndex(turns)
+		if lastConsuming <= 0 {
+			return turns
+		}
+	}
 	return contextmgr.FoldTranscriptGrepResults(
 		turns,
 		recovered.PublicOrdinals(),
-		foldAll,
+		lastConsuming,
 		func(raw string, publicOrdinal int) (string, bool) {
 			if cleanBody, artRef, artSize, live := extractLiveArtifactRef(raw, store); live {
 				return jobview.InlineDigest(cleanBody, artSize, 0, 0, shelltool.DefaultMaxChars, artRef) + "\n" + artifactTranscriptFooter(artRef), false

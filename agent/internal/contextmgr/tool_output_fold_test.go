@@ -76,7 +76,7 @@ func TestFoldTranscriptGrepResultsFoldsConsumedGrepWithoutMutatingInputs(t *test
 		ord int
 	}
 	var calls []call
-	got := FoldTranscriptGrepResults(turns, ordinals, false, func(raw string, publicOrdinal int) (string, bool) {
+	got := FoldTranscriptGrepResults(turns, ordinals, LastConsumingTurnIndex(turns), func(raw string, publicOrdinal int) (string, bool) {
 		calls = append(calls, call{raw: raw, ord: publicOrdinal})
 		return "COMPACT_GREP_BODY", false
 	})
@@ -121,7 +121,7 @@ func TestFoldTranscriptGrepResultsColdDigestInvalidatesLaterResponseAnchors(t *t
 	ordinals := []int{0, 1, 2, 3}
 
 	coldTurns := makeTurns()
-	cold := FoldTranscriptGrepResults(coldTurns, ordinals, true, func(string, int) (string, bool) {
+	cold := FoldTranscriptGrepResults(coldTurns, ordinals, len(coldTurns), func(string, int) (string, bool) {
 		return "EXPAND_TURN_DIGEST", true
 	})
 	if cold[3].ResponseID != "" || cold[3].ResponseIDHash != "" {
@@ -132,7 +132,7 @@ func TestFoldTranscriptGrepResultsColdDigestInvalidatesLaterResponseAnchors(t *t
 	}
 
 	liveTurns := makeTurns()
-	live := FoldTranscriptGrepResults(liveTurns, ordinals, true, func(string, int) (string, bool) {
+	live := FoldTranscriptGrepResults(liveTurns, ordinals, len(liveTurns), func(string, int) (string, bool) {
 		return "LIVE_ARTIFACT_DIGEST", false
 	})
 	if live[3].ResponseID != "resp_anchor" || live[3].ResponseIDHash != "hash_anchor" {
@@ -244,7 +244,11 @@ func TestFoldTranscriptGrepResultsSkipsIneligibleResultsAndUnconsumedHistory(t *
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			calls := 0
-			got := FoldTranscriptGrepResults(tc.turns, tc.ordinals, tc.foldAll, func(string, int) (string, bool) {
+			lastConsuming := len(tc.turns)
+			if !tc.foldAll {
+				lastConsuming = LastConsumingTurnIndex(tc.turns)
+			}
+			got := FoldTranscriptGrepResults(tc.turns, tc.ordinals, lastConsuming, func(string, int) (string, bool) {
 				calls++
 				return "SHOULD_NOT_FOLD", false
 			})

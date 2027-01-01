@@ -13,8 +13,10 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -2002,6 +2004,40 @@ func TestToolOutputFold_MeasuredBaselineHeadroomDeclinesPreview(t *testing.T) {
 		if artifactRefTokenRe.FindString(delivered) == "" && jobRefTokenRe.FindString(delivered) == "" {
 			t.Fatalf("request %d (%s) declined preview left no recoverable digest ref:\n%s", check.reqIdx, check.callID, delivered)
 		}
+	}
+}
+
+// TestToolOutputFold_NoConsumingTurnSkipsOrdinalProjection pins the restored-history
+// work boundary: history that stops before the consuming-turn check returns
+// without projecting public transcript ordinals. Each projection allocates a
+// per-entry ordinal table and retained-history slice, so zero allocations
+// proves the early exit still precedes the scan.
+//
+// Not parallel: testing.AllocsPerRun reads the process-wide allocator counters.
+func TestToolOutputFold_NoConsumingTurnSkipsOrdinalProjection(t *testing.T) {
+	const entryCount = 256
+	entries := make([]transcript.Entry, entryCount)
+	for i := range entries {
+		entries[i].Turn = schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("run")}
+	}
+	recovered := conversation.Resume(transcript.EntriesOf(entries), conversation.VerifiedAttention{})
+	if len(recovered.Turns) != entryCount {
+		t.Fatalf("fixture recovered turns = %d, want %d", len(recovered.Turns), entryCount)
+	}
+	if ordinals := recovered.PublicOrdinals(); len(ordinals) != entryCount {
+		t.Fatalf("fixture public ordinals = %d, want %d", len(ordinals), entryCount)
+	}
+	var wrongLength bool
+	allocs := testing.AllocsPerRun(20, func() {
+		if got := foldTranscriptGrepResults(recovered, false, nil, nil); len(got) != entryCount {
+			wrongLength = true
+		}
+	})
+	if wrongLength {
+		t.Fatalf("foldTranscriptGrepResults did not return the %d recovered turns", entryCount)
+	}
+	if allocs != 0 {
+		t.Fatalf("foldTranscriptGrepResults allocated %.0f times before the consuming-turn early exit, want 0", allocs)
 	}
 }
 

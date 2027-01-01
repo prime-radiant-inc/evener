@@ -43,30 +43,25 @@ func LastConsumingTurnIndex(turns []schema.Turn) int {
 // rebuilt from persisted transcript entries onto compact digests, preserving
 // live artifact:<id> references when still readable (e.g. fork_context) and
 // otherwise using read_transcript(transcript_ref="current", expand_turn=N).
+// lastConsuming is the exclusive end of history eligible to fold: len(turns)
+// when folding all history, otherwise the index of the last consuming turn.
 // digest renders one oversized grep result's replacement text and reports
 // whether it lost its live artifact link.
 func FoldTranscriptGrepResults(
 	turns []schema.Turn,
 	publicOrdinals []int,
-	foldAll bool,
+	lastConsuming int,
 	digest func(raw string, publicOrdinal int) (replacement string, cold bool),
 ) []schema.Turn {
-	if len(turns) == 0 {
+	if len(turns) == 0 || lastConsuming <= 0 {
 		return turns
-	}
-	lastConsuming := len(turns)
-	if !foldAll {
-		lastConsuming = LastConsumingTurnIndex(turns)
-		if lastConsuming <= 0 {
-			return turns
-		}
 	}
 	if len(publicOrdinals) != len(turns) {
 		return turns
 	}
 	var out []schema.Turn
 	firstColdDigestRewrite := -1
-	for i := range lastConsuming {
+	for i := range min(lastConsuming, len(turns)) {
 		if turns[i].Kind != schema.TurnToolResults {
 			continue
 		}
