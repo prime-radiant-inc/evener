@@ -1276,28 +1276,6 @@ func TestDelegateSendReleasesAResidentReplacedAfterItsCommit(t *testing.T) {
 	}
 }
 
-// holdDelegateReleasedByTheController holds a delegate finalizing, with its
-// child published, and reports the tail done to the controller: the
-// controller admits a start while the child's own finalize tail is still
-// held. The caller defers release.
-func holdDelegateReleasedByTheController(t *testing.T) finalizingDelegate {
-	t.Helper()
-	held := holdDelegateFinalizing(t)
-	ready := false
-	defer func() {
-		if !ready {
-			held.release()
-		}
-	}()
-	if held.child == nil {
-		t.Fatal("the held delegate's child was never published")
-	}
-	lease := delegateLease{delegateID: held.delegateID, generation: delegateAggregateSnapshot(t, held.s.delegateController, held.delegateID).Generation}
-	reportFinalizeTailDone(t, held.s.delegateController, lease, held.child.sess)
-	ready = true
-	return held
-}
-
 // A delegate_send that asks to wait, whose committed start a covering stop
 // ends before the send hands the start to a run, is answered with the stopped
 // outcome at once. Closing the start settles the generation, so the send must

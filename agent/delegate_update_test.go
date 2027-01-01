@@ -383,7 +383,11 @@ func TestDelegateSendWaitAnswersWhileAnEarlierResultIsDeferred(t *testing.T) {
 	var releaseOnce, deferredOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(releaseFirstGeneration) }) }
 	t.Cleanup(release)
-	sendReply, nextRequest := make(chan string, 1), make(chan string, 1)
+	type deferredHeadEvidence struct {
+		sendResult  string
+		nextRequest string
+	}
+	evidence := make(chan deferredHeadEvidence, 1)
 	var (
 		mu         sync.Mutex
 		delegateID string
@@ -403,8 +407,10 @@ func TestDelegateSendWaitAnswersWhileAnEarlierResultIsDeferred(t *testing.T) {
 			return delegateSendResponse("send", id, "Do the second part.", 60_000)
 		},
 		func(req llm.Request) llm.Response {
-			sendReply <- lastToolResultText(req.Messages)
-			nextRequest <- deferredHeadToolResults(req.Messages) + messagesText(req.Messages)
+			evidence <- deferredHeadEvidence{
+				sendResult:  lastToolResultText(req.Messages),
+				nextRequest: deferredHeadToolResults(req.Messages) + messagesText(req.Messages),
+			}
 			return agenttest.FinalResponse("Root done.")
 		},
 	)
@@ -443,12 +449,18 @@ func TestDelegateSendWaitAnswersWhileAnEarlierResultIsDeferred(t *testing.T) {
 	default:
 		t.Fatal("the first generation's result was not deferred behind the parent's turn; the test did not force the interleaving")
 	}
-	sendResult := <-sendReply
+	var observed deferredHeadEvidence
+	select {
+	case observed = <-evidence:
+	default:
+		t.Fatal("the parent made no final response carrying the delegate_send reply")
+	}
+	sendResult := observed.sendResult
 	first, second := strings.Index(sendResult, "FIRST_GENERATION_DONE"), strings.Index(sendResult, "SECOND_GENERATION_DONE")
 	if first < 0 || second < first {
 		t.Fatalf("delegate_send result = %q, want the held first result and then the second, in order", sendResult)
 	}
-	next := <-nextRequest
+	next := observed.nextRequest
 	if n := strings.Count(next, "FIRST_GENERATION_DONE"); n != 1 {
 		t.Fatalf("the parent's next request carries the first result %d times, want once (in the send's reply, never again as a notification):\n%s", n, next)
 	}

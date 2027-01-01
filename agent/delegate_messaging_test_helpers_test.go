@@ -310,3 +310,144 @@ func executeDelegateTool(ctx context.Context, s *Session, id, name string, args 
 	ctx = context.WithValue(ctx, ctxToolCallID, id)
 	return s.reg.ExecuteCall(ctx, s.currentEnv(), llm.ToolCallData{ID: id, Name: name, Arguments: raw})
 }
+
+// newRealDelegateRoot starts a root session against a real state directory and
+// workspace, with its provider answering every request with a final response.
+func newRealDelegateRoot(t *testing.T, clock *agenttest.FakeClock, configure func(*SessionConfig)) *Session {
+	t.Helper()
+	client := llm.NewClient()
+	client.Register(&agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response {
+		return agenttest.FinalResponse("done")
+	}})
+	workspace := realTempDirForTest(t)
+	cfg := SessionConfig{
+		StateDir:         realTempDirForTest(t),
+		MaxSubagentDepth: 2,
+		ForceRealIO:      true,
+		testOnly: testConfig{
+			skipGitSnapshot:     true,
+			minimalSystemPrompt: true,
+			sandboxProber:       bwrapCapableProber(workspace),
+		},
+	}
+	if clock != nil {
+		cfg.clock = clock
+	}
+	if configure != nil {
+		configure(&cfg)
+	}
+	s, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(workspace), cfg)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(s.Close)
+	return s
+}
+
+// createRealDelegate starts the first delegate through the root's tool and
+// returns its create receipt.
+func createRealDelegate(t *testing.T, s *Session, prompt, name string) delegateCreateResult {
+	t.Helper()
+	create := executeDelegateTool(context.Background(), s, "call_create", "delegate", map[string]any{"prompt": prompt, "name": name})
+	var receipt delegateCreateResult
+	if err := json.Unmarshal([]byte(create.Output), &receipt); err != nil || receipt.DelegateID == "" {
+		t.Fatalf("delegate receipt %q names no delegate: %v", create.Output, err)
+	}
+	return receipt
+}
+
+// finalizingDelegate is a stable delegate whose first generation is held
+// part-way through its finalize tail: its result is being handed to its
+// parent and the controller has not yet released the delegate for a start.
+// release lets it finish.
+type finalizingDelegate struct {
+	s          *Session
+	delegateID string
+	child      *subagent
+	release    func()
+}
+
+// holdDelegateFinalizing starts a delegate and holds its first generation in
+// that window: the parent's delivery hook runs while the tail announces the
+// generation, before it releases the finalization, so holding it there pins
+// the window with no timing.
+func holdDelegateFinalizing(t *testing.T) finalizingDelegate {
+	t.Helper()
+	return holdDelegateTail(t, holdAtResultDelivery)
+}
+
+// tailHoldPoint is where holdDelegateTail pins a delegate's finalize tail.
+type tailHoldPoint int
+
+const (
+	// holdAtResultDelivery pins the tail while it hands the result to the
+	// parent.
+	holdAtResultDelivery tailHoldPoint = iota
+	// holdBeforeAnnouncement pins the tail after the child stopped
+	// finalizing locally, before it announces anything.
+	holdBeforeAnnouncement
+)
+
+// holdDelegateTail starts a delegate and holds its first generation's
+// finalize tail at the given point, with no timing.
+func holdDelegateTail(t *testing.T, at tailHoldPoint) finalizingDelegate {
+	t.Helper()
+	held, hold := make(chan struct{}), make(chan struct{})
+	var holdOnce, releaseOnce sync.Once
+	var childMu sync.Mutex
+	var child *subagent
+	pin := func() {
+		holdOnce.Do(func() {
+			close(held)
+			<-hold
+		})
+	}
+	s := newRealDelegateRoot(t, nil, func(cfg *SessionConfig) {
+		cfg.testOnly.subagentAfterFinalStatePublish = func(a *subagent) {
+			childMu.Lock()
+			child = a
+			childMu.Unlock()
+		}
+		switch at {
+		case holdAtResultDelivery:
+			cfg.testOnly.delegateDeliveryClassified = func(*Session, bool) { pin() }
+		case holdBeforeAnnouncement:
+			cfg.testOnly.subagentBeforeGenerationAnnounced = func(*subagent) { pin() }
+		}
+	})
+	release := func() { releaseOnce.Do(func() { close(hold) }) }
+	// Cleanups run last-registered first: the held finalize path is let go
+	// before the session closes.
+	t.Cleanup(release)
+	receipt := createRealDelegate(t, s, "Find the race.", "settle-race")
+	select {
+	case <-held:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the delegate never reached its finalize path")
+	}
+	childMu.Lock()
+	defer childMu.Unlock()
+	return finalizingDelegate{s: s, delegateID: receipt.DelegateID, child: child, release: release}
+}
+
+// holdDelegateReleasedByTheController holds a delegate finalizing, with its
+// child published, and reports the tail done to the controller: the
+// controller admits a start while the child's own finalize tail is still
+// held. The caller defers release.
+func holdDelegateReleasedByTheController(t *testing.T) finalizingDelegate {
+	t.Helper()
+	held := holdDelegateFinalizing(t)
+	ready := false
+	defer func() {
+		if !ready {
+			held.release()
+		}
+	}()
+	if held.child == nil {
+		t.Fatal("the held delegate's child was never published")
+	}
+	lease := delegateLease{delegateID: held.delegateID, generation: delegateAggregateSnapshot(t, held.s.delegateController, held.delegateID).Generation}
+	reportFinalizeTailDone(t, held.s.delegateController, lease, held.child.sess)
+	ready = true
+	return held
+}
