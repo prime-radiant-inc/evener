@@ -1008,6 +1008,35 @@ func TestGlob_RelativeAndAbsoluteBase(t *testing.T) {
 			t.Fatalf("Glob(base=%q) = %v, %v; want [%s]", base, got, err, target)
 		}
 	}
+
+	t.Run("default base orders newest first then path", func(t *testing.T) {
+		orderDir := t.TempDir()
+		older := time.Date(2025, 1, 1, 10, 0, 0, 0, time.UTC)
+		newer := time.Date(2025, 1, 1, 11, 0, 0, 0, time.UTC)
+		for _, tc := range []struct {
+			name  string
+			mtime time.Time
+		}{
+			{"aaa.go", older},
+			{"bbb.go", older},
+			{"zzz.go", newer},
+		} {
+			p := filepath.Join(orderDir, tc.name)
+			writeTestFile(t, p, "package x\n")
+			if err := os.Chtimes(p, tc.mtime, tc.mtime); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := NewLocalExecutionEnvironment(orderDir).Glob(t.Context(), "*.go", "")
+		want := []string{
+			filepath.Join(orderDir, "zzz.go"),
+			filepath.Join(orderDir, "aaa.go"),
+			filepath.Join(orderDir, "bbb.go"),
+		}
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("Glob(default base) = %v, %v; want %v", got, err, want)
+		}
+	})
 }
 
 // --- filteredEnv / filteredEnvWithPolicy ---------------------------------
