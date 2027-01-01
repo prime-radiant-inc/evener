@@ -584,7 +584,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 				provisionSandbox:   deps.provisionSandbox,
 			}
 		}
-		return serveACP(ctx, cancel, deps, *acpHarness, resumedMeta.ID, wd, sd, runDir, *addr, *appReplaySize, acpConfigOptions, envvars.EVENERACPDiagnosticFile.Getenv(), fullCfg)
+		return serveACP(ctx, cancel, deps, *acpHarness, resumedMeta.ID, wd, sd, runDir, *addr, *appReplaySize, acpConfigOptions, envvars.EVENERACPDiagnosticFile.Getenv(), fullCfg, *daemonIdleTimeout)
 	}
 	configuredHubToken := envvars.EVENERHubToken.Getenv()
 	resolvePlugins := deps.resolvePlugins

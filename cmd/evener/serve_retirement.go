@@ -123,8 +123,8 @@ func (r *serveRetirement) consumeClaim(reqCtx context.Context, claim *agent.Reti
 // it again between TryManualClaim and the claim's prepare so a thread/clear
 // that swapped ownership under an uncommitted claim cannot be retired by its
 // predecessor's stale row.
-func (r *serveRetirement) requireExactOwnership(generation string) error {
-	entry, ok := r.rvRegistration.Entry()
+func requireExactOwnership(registration *rvreg.Registration, generation string) error {
+	entry, ok := registration.Entry()
 	if !ok {
 		return appwire.Unavailable("daemon rendezvous not registered")
 	}
@@ -139,7 +139,7 @@ func (r *serveRetirement) requireExactOwnership(generation string) error {
 // holding a stale generation (same PID, drifted identity) gets a conflict
 // and no claim is consumed.
 func (r *serveRetirement) requestRetirement(ctx context.Context, params appwire.DaemonRetireParams) (appwire.DaemonRetireResponse, error) {
-	if err := r.requireExactOwnership(params.Identity.Generation); err != nil {
+	if err := requireExactOwnership(r.rvRegistration, params.Identity.Generation); err != nil {
 		return appwire.DaemonRetireResponse{}, err
 	}
 	// claim_attempted marks the instant between the pre-claim identity check
@@ -167,7 +167,7 @@ func (r *serveRetirement) requestRetirement(ctx context.Context, params appwire.
 	// the caller proved. Re-read ownership and abort the uncommitted claim if
 	// it moved, so a stale request can never retire its replacement. The
 	// abort is essential: a claim left in "preparing" wedges the daemon.
-	if err := r.requireExactOwnership(params.Identity.Generation); err != nil {
+	if err := requireExactOwnership(r.rvRegistration, params.Identity.Generation); err != nil {
 		_ = r.retirement.Abort(claim, "prepare_failed")
 		return appwire.DaemonRetireResponse{}, err
 	}
@@ -189,19 +189,12 @@ func (r *serveRetirement) requestRetirement(ctx context.Context, params appwire.
 // caller holding a stale generation (same PID, drifted identity) gets a
 // conflict and no deadline moves.
 func (r *serveRetirement) requestIdleTimeoutSet(_ context.Context, params appwire.DaemonIdleTimeoutSetParams) (appwire.DaemonIdleTimeoutSetResponse, error) {
-	if err := r.requireExactOwnership(params.Identity.Generation); err != nil {
+	if err := requireExactOwnership(r.rvRegistration, params.Identity.Generation); err != nil {
 		return appwire.DaemonIdleTimeoutSetResponse{}, err
 	}
-	if params.TimeoutMillis < 0 {
-		return appwire.DaemonIdleTimeoutSetResponse{}, appwire.InvalidParams("timeoutMillis must not be negative")
-	}
-	// maxIdleTimeoutMillis is the largest value whose nanosecond conversion
-	// cannot overflow time.Duration: larger values would wrap — 1<<58 millis
-	// lands on exactly zero, a success response that silently disabled
-	// automatic retirement.
-	const maxIdleTimeoutMillis = math.MaxInt64 / int64(time.Millisecond)
-	if params.TimeoutMillis > maxIdleTimeoutMillis {
-		return appwire.DaemonIdleTimeoutSetResponse{}, appwire.InvalidParams("timeoutMillis exceeds the maximum representable duration")
+	timeout, err := daemonIdleDuration(params.TimeoutMillis)
+	if err != nil {
+		return appwire.DaemonIdleTimeoutSetResponse{}, err
 	}
 	// idle_timeout_attempted marks the instant between the pre-retarget
 	// identity check and the controller write: the caller's generation has
@@ -210,7 +203,7 @@ func (r *serveRetirement) requestIdleTimeoutSet(_ context.Context, params appwir
 	// in production) so a test can interleave a thread/clear into exactly
 	// the window the revalidation below must still defend.
 	r.observe("idle_timeout_attempted", r.live.session().ID())
-	prev, token, err := r.retirement.Retarget(time.Duration(params.TimeoutMillis) * time.Millisecond)
+	prev, token, err := r.retirement.Retarget(timeout)
 	if err != nil {
 		return appwire.DaemonIdleTimeoutSetResponse{}, err
 	}
@@ -238,11 +231,21 @@ func (r *serveRetirement) requestIdleTimeoutSet(_ context.Context, params appwir
 	// retire path does after its claim. The undo is best-effort: a
 	// controller that is no longer resident never restores (the process is
 	// preparing or retiring and its deadline no longer matters).
-	if err := r.requireExactOwnership(params.Identity.Generation); err != nil {
+	if err := requireExactOwnership(r.rvRegistration, params.Identity.Generation); err != nil {
 		r.retirement.UndoRetarget(token, prev)
 		return appwire.DaemonIdleTimeoutSetResponse{}, err
 	}
 	return appwire.DaemonIdleTimeoutSetResponse{Lifecycle: server.DaemonLifecycleFromSnapshot(r.retirement.Snapshot())}, nil
+}
+
+func daemonIdleDuration(millis int64) (time.Duration, error) {
+	if millis < 0 {
+		return 0, appwire.InvalidParams("timeoutMillis must not be negative")
+	}
+	if millis > math.MaxInt64/int64(time.Millisecond) {
+		return 0, appwire.InvalidParams("timeoutMillis exceeds the maximum representable duration")
+	}
+	return time.Duration(millis) * time.Millisecond, nil
 }
 
 // setupRetirement builds the retirement controller, attaches it to the root
@@ -281,6 +284,11 @@ func setupRetirement(ctx context.Context, deps serveDeps, live *liveSession, srv
 		return server.DaemonLifecycleFromSnapshot(retirement.Snapshot())
 	}, retiring.requestRetirement)
 	srv.SetDaemonIdleTimeoutSet(retiring.requestIdleTimeoutSet)
+	installRetirementAdmission(srv, retirement, func() string { return live.session().ID() })
+	return retiring, nil
+}
+
+func installRetirementAdmission(srv serveServer, retirement *agent.RetirementController, rootID func() string) {
 	// Install the retirement admission boundary on the router. Every routed
 	// handler is classified by access kind (server/appwire_retirement_admission.go):
 	// a mutation holds a lease for the handler's duration and is refused while
@@ -295,7 +303,6 @@ func setupRetirement(ctx context.Context, deps serveDeps, live *liveSession, srv
 		if kind == "read" {
 			return retirement.Borrow()
 		}
-		return retirement.BeginMutation(live.session().ID(), "admission")
+		return retirement.BeginMutation(rootID(), "admission")
 	})
-	return retiring, nil
 }

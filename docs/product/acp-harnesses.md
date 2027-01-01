@@ -27,6 +27,12 @@ support and accept `session/resume` with the saved vendor ID. The
 transcript records what the worker observed. It cannot restore
 vendor state. A failed restore leaves history available.
 
+The Hub's idle timeout applies to ACP workers that can resume. If a
+harness cannot resume, Evener keeps its live conversation open while
+the session is unarchived. Archiving lets the idle worker stop after
+one minute, even for that harness. You can still read the transcript,
+but unarchiving after exit cannot bring back the vendor conversation.
+
 ### Separate admission from delivery
 
 [The input worker](../../cmd/evener/serve_acp_input.go) records the

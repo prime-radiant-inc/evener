@@ -26,6 +26,7 @@ import (
 )
 
 type acpRun struct {
+	release            func()
 	id                 string
 	claim              agent.HeadlessInputClaim
 	updates            *acpUpdates
@@ -234,6 +235,9 @@ func (w *acpWorker) settleLocked(run *acpRun, result acpclient.PromptResult) {
 	w.emit(events.New(events.ExecutionEndedData{TurnID: run.id, Status: acpWireTurnStatus(status)}))
 	if w.pendingCompaction != nil && w.pendingCompaction.TurnID == run.id {
 		w.pendingCompaction = nil
+	}
+	if run.release != nil {
+		defer run.release()
 	}
 	w.active = nil
 	close(run.done)

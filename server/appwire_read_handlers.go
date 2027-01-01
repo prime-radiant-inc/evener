@@ -32,6 +32,9 @@ func (s *Server) registerAppWireHandlers() {
 	appserver.HandleTyped(router, appwire.MethodTurnInterrupt, s.handleAppTurnInterrupt)
 	appserver.HandleTyped(router, appwire.MethodThreadShutdown, s.handleAppThreadShutdown)
 	appserver.HandleTyped(router, appwire.MethodEvenerMutationStatus, s.handleAppMutationStatus)
+	appserver.HandleTyped(router, appwire.MethodEvenerDaemonStatus, s.handleAppDaemonStatus)
+	appserver.HandleTyped(router, appwire.MethodEvenerDaemonRetire, s.handleAppDaemonRetire)
+	appserver.HandleTyped(router, appwire.MethodEvenerDaemonIdleTimeoutSet, s.handleAppDaemonIdleTimeoutSet)
 	if s.acpHarness != "" {
 		// An ACP root has no native Session, so only the verbs its own
 		// headless handlers serve are registered on it. Human input control
@@ -74,9 +77,6 @@ func (s *Server) registerAppWireHandlers() {
 	appserver.HandleTyped(router, appwire.MethodUrlsRemove, s.handleAppUrlsRemove)
 	appserver.HandleTyped(router, appwire.MethodEvenerSessionMessage, s.handleAppSessionMessage)
 	appserver.HandleTyped(router, appwire.MethodThreadCompactStart, s.handleAppThreadCompactStart)
-	appserver.HandleTyped(router, appwire.MethodEvenerDaemonStatus, s.handleAppDaemonStatus)
-	appserver.HandleTyped(router, appwire.MethodEvenerDaemonRetire, s.handleAppDaemonRetire)
-	appserver.HandleTyped(router, appwire.MethodEvenerDaemonIdleTimeoutSet, s.handleAppDaemonIdleTimeoutSet)
 	appserver.HandleTyped(router, appwire.MethodThreadClear, s.handleAppThreadClear)
 	appserver.HandleTyped(router, appwire.MethodThreadModelSet, s.handleAppThreadModelSet)
 	appserver.HandleTyped(router, appwire.MethodThreadVisionModelSet, s.handleAppThreadVisionModelSet)
