@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -144,6 +145,59 @@ func TestRestoreSession_KeepsEffortTheLiveListingAdvertises(t *testing.T) {
 	defer sess.Close()
 	if got := sess.ReasoningEffort(); got != "persistent" {
 		t.Fatalf("restored reasoning effort = %q, want the level the live listing advertises", got)
+	}
+}
+
+// A saved level only the live listing advertises outlives a failed listing
+// lookup: the catalog row that stands in cannot rule it out, so the choice is
+// kept for the next healthy start (requests run at the model's default
+// meanwhile) instead of being cleared and persisted for good.
+func TestRestoreSession_KeepsAnUnverifiedEffortWhenTheListingLookupFails(t *testing.T) {
+	t.Parallel()
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(t.TempDir()),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(map[string]registry.Provider{
+			"codex-plan": {Base: "openai-codex"},
+		}),
+	)
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+	client := llm.NewClient(llm.WithRegistry(r))
+	for _, inst := range r.Instances() {
+		adapter := &fakeAdapter{name: inst.Name}
+		if inst.Name == "codex-plan" {
+			// The instance's listing lookup fails transiently, so restore
+			// continues on the catalog row, which cannot judge the saved level.
+			adapter.liveModels = func(context.Context) ([]registry.Model, error) {
+				return nil, errors.New("listing unavailable")
+			}
+		}
+		client.Register(adapter)
+	}
+	profile, err := provider.Resolve(r, "codex-plan/gpt-6-astra")
+	if err != nil {
+		t.Fatalf("profile: %v", err)
+	}
+	meta := schema.SessionMeta{
+		ID:        identifier.MustNewSessionID(),
+		ProfileID: "codex-plan",
+		Model:     "gpt-6-astra",
+		Config:    schema.ConfigSnapshot{ReasoningEffort: "persistent"},
+	}
+	sess, err := RestoreSessionFromMetaWithConfig(client, withTestSessionNamer(client, profile), execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, RestoreSessionConfig{
+		ResolveProfile: func(ref string) (*provider.Profile, error) {
+			return provider.Resolve(r, ref)
+		},
+	})
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	defer sess.Close()
+	if got := sess.ReasoningEffort(); got != "persistent" {
+		t.Fatalf("restored reasoning effort = %q, want the saved level kept for the next healthy listing", got)
 	}
 }
 

@@ -359,15 +359,22 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// have dropped it — and the hub's launch preflight cannot run that
 	// judgment without executing a command-backed credential. An ordinary
 	// resume that supplies no model keeps the fail-open restore behavior.
-	profile, modelChanged, err := s.resolveRestoredModel(client, profile, &meta, &restoreCfg)
+	profile, modelChanged, selectedModels, err := s.resolveRestoredModel(client, profile, &meta, &restoreCfg)
 	if err != nil {
 		return nil, err
 	}
 	// The saved effort is judged against the restored model's ladder as the
-	// startup resolution settled it: a level that ladder does not vouch for
+	// startup resolution settled it: a level the ladder does not vouch for
 	// (a hand-edited file, a level a future release retired) falls back to
-	// unset, while one only the live listing advertises survives.
-	if llm.ValidateReasoningEffortForLadder(s.cfg.ReasoningEffort, profile.ReasoningEffortLevels()) != nil {
+	// unset, while one only the live listing advertises survives. Only a
+	// ladder the provider could state may rule the level out: a failed
+	// lookup leaves the catalog row standing in, and the saved choice is kept
+	// for the next healthy start (requests run at the model's default
+	// meanwhile) instead of being cleared and persisted for good. A model
+	// whose listing is unsupported has no other ladder, so its catalog row
+	// decides.
+	lookupFailed := selectedModels.err != nil && !errors.Is(selectedModels.err, llm.ErrModelListingUnsupported)
+	if !lookupFailed && llm.ValidateReasoningEffortForLadder(s.cfg.ReasoningEffort, profile.ReasoningEffortLevels()) != nil {
 		s.cfg.ReasoningEffort = ""
 	}
 	jm, err := s.createRestoredJobManager()
@@ -854,20 +861,20 @@ func (s *Session) restoreEnvironmentContext(meta *schema.SessionMeta, restoreCfg
 	return restoredPrompt, persistFallbackPrompt
 }
 
-func (s *Session) resolveRestoredModel(client *llm.Client, profile *provider.Profile, meta *schema.SessionMeta, restoreCfg *RestoreSessionConfig) (*provider.Profile, bool, error) {
+func (s *Session) resolveRestoredModel(client *llm.Client, profile *provider.Profile, meta *schema.SessionMeta, restoreCfg *RestoreSessionConfig) (*provider.Profile, bool, liveModelEnumeration, error) {
 	modelChanged := meta.ProfileID != profile.ID() || meta.Model != profile.Model()
 	var selectedModels liveModelEnumeration
 	if restoreCfg.SelectedModel || modelChanged {
 		var resolveErr error
 		profile, selectedModels, resolveErr = resolveStartupModelProfile(client, profile, s.id, *s.providerAdapterTimeout(), restoreCfg.StartupModelListing)
 		if resolveErr != nil {
-			return nil, false, resolveErr
+			return nil, false, selectedModels, resolveErr
 		}
 	} else {
 		profile, selectedModels = resolveStartupModelProfileWithReuse(client, profile, s.id, *s.providerAdapterTimeout(), restoreCfg.StartupModelListing)
 	}
 	if err := validateVertexInteractionsModel(client, profile); err != nil {
-		return nil, false, err
+		return nil, false, selectedModels, err
 	}
 	s.profile = profile
 	// Restore the cheap/fast model routing from the persisted meta, pruning any
@@ -896,7 +903,7 @@ func (s *Session) resolveRestoredModel(client *llm.Client, profile *provider.Pro
 		s.cfg.ModelFallbacks = kept
 	}
 	s.captureModelAvailability(selectedModels)
-	return profile, modelChanged, nil
+	return profile, modelChanged, selectedModels, nil
 }
 
 func (s *Session) createRestoredJobManager() (*jobManager, error) {

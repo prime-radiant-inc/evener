@@ -38,6 +38,13 @@ func TestResolveRequestEffort(t *testing.T) {
 		{"unset falls back to medium", "", true, levels, "", str("medium")},
 		{"fallback medium is clamped to the model's levels", "", true, []string{"high", "max"}, "", str("high")},
 		{"unset with unknown levels still sends medium", "", true, nil, "", str("medium")},
+		// A provider-only level is this model's only when its ladder lists it;
+		// one kept from another model runs at this model's default instead of
+		// reaching a provider that never advertised it.
+		{"a provider-only level the model lists is carried", "persistent", true, []string{"persistent", "low", "high"}, "", str("persistent")},
+		{"a provider-only level kept from another model runs at the stated default", "persistent", true, levels, "high", str("high")},
+		{"a provider-only level kept from another model runs at medium by default", "persistent", true, levels, "", str("medium")},
+		{"a budget-shaped row with no ladder still sizes from the requested level", "persistent", true, nil, "", str("persistent")},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

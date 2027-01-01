@@ -1397,7 +1397,11 @@ usually arrives through the live layer (the Codex roster's
 consult the instance's live listing once when the catalog row does not vouch
 the explicit level, session construction and restore judge after the live
 listing has applied, and a restored level the ladder does not vouch for falls
-back to unset. The vocabulary and its helpers
+back to unset. Restore clears a saved level only when a ladder the provider
+could state rules it out: a failed listing lookup leaves the catalog row
+standing in, and the saved choice survives for the next healthy start. A
+provider-only level the request's model does not list never reaches the wire;
+the request runs at that model's default. The vocabulary and its helpers
 (`ClampReasoningEffort`, `NormalizeReasoningEffort`, `ReasoningEffortRank`)
 live in `llm/types.go`; `none` and its aliases (`off`, `null`, `false`, `0`)
 are the explicit off, which is distinct from leaving the knob unset.

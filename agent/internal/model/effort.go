@@ -53,6 +53,16 @@ func ResolveRequestEffort(configured string, supportsReasoning bool, levels []st
 		// "nothing configured" and switching thinking back on.
 		return &effort
 	}
+	if llm.ReasoningEffortRank(effort) == 0 && len(levels) > 0 && llm.VouchedEffort(effort, levels) == "" {
+		// A provider-only level is this model's only when its ladder lists it:
+		// one kept from another model runs at this model's default instead of
+		// reaching a provider that never advertised it. A row with no ladder
+		// sizes its budget from the requested level and keeps it.
+		effort = llm.NormalizeReasoningEffort(modelDefault)
+		if effort == "" {
+			effort = defaultReasoningEffort
+		}
+	}
 	v := llm.ClampReasoningEffort(effort, levels)
 	return &v
 }
