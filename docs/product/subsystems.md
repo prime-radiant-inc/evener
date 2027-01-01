@@ -760,6 +760,9 @@ On restore, [`delegatestore.State`](../../agent/internal/delegatestore/attention
 finds the nearest idle, resumable ancestor with no pending stop. The session
 transfers attention. The [descriptor](../../agent/internal/delegatestore/frozen_skills.go)
 validates saved skill bodies and returns a copy in the saved order.
+[Delegate recovery](../../agent/internal/delegatestore/recovery.go) indexes
+start triggers by delegate and generation and returns open runs in journal
+order. It reconstructs a subtree stop from the state just before the request.
 
 S12 [captures a child's structured result](../../agent/internal/supervision/children/structured_result.go)
 before validating it. A result within the size limit stays on the terminal
