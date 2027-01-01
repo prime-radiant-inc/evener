@@ -336,9 +336,8 @@ A session can message every other running session of its project in one send
 by passing `toProject` instead of a recipient ref. The project is the
 session's git repository when git names one, and otherwise the session's
 directory on its own host. Two clones of one repository on the same host are
-one project for a send; the rail keeps them as separate projects, or shows
-them as one row when that repository also has a project on another host.
-Evener takes the origin a session's checkout records and does not check that
+one project for a send, however the rail groups their rows (see the
+[Navigation boundary](session-activity.md#navigation-boundary)). Evener takes the origin a session's checkout records and does not check that
 the checkout belongs to the repository that origin names, so a checkout that
 names another repository as its origin joins that repository's sessions. A
 directory whose sessions record different repositories has none, and its
