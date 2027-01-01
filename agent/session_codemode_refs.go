@@ -151,32 +151,6 @@ func lastRefLabel(filter string) string {
 	return "last:" + filter
 }
 
-func normalizeArtifactsRef(ref string) string {
-	ref = strings.TrimSpace(ref)
-	if strings.HasPrefix(ref, "job_") {
-		return "job:" + ref
-	}
-	return ref
-}
-
-func isCanonicalJobRef(ref string) bool {
-	rest, ok := strings.CutPrefix(ref, "job:")
-	return ok && strings.TrimSpace(rest) != ""
-}
-
-func isConcreteArtifactsRef(ref string) bool {
-	return transcripttool.ValidArtifactRef(ref) || isCanonicalJobRef(ref)
-}
-
-func isCallResultRef(ref string) bool {
-	rest, ok := strings.CutPrefix(ref, "call:")
-	return ok && strings.TrimSpace(rest) != ""
-}
-
-func isSelectorArtifactsRef(ref string) bool {
-	return ref == "last" || strings.HasPrefix(ref, "last:") || isCallResultRef(ref)
-}
-
 func (s *Session) resolveSelectorForArtifactOp(op, ref string) (*codemode.ResultEntry, string, error) {
 	switch {
 	case op == "last":
@@ -187,13 +161,13 @@ func (s *Session) resolveSelectorForArtifactOp(op, ref string) (*codemode.Result
 				Message: fmt.Sprintf("invalid_request: no captured non-error outer tool result matches %q", lastRefLabel(ref)),
 			}
 		}
-		return &entry, normalizeArtifactsRef(entry.Ref), nil
-	case op != "list" && isSelectorArtifactsRef(ref):
+		return &entry, codemode.NormalizeArtifactsRef(entry.Ref), nil
+	case op != "list" && codemode.IsSelectorArtifactsRef(ref):
 		entry, err := s.resolveOuterToolResultRef(ref)
 		if err != nil {
 			return nil, "", err
 		}
-		return &entry, normalizeArtifactsRef(entry.Ref), nil
+		return &entry, codemode.NormalizeArtifactsRef(entry.Ref), nil
 	}
 	return nil, "", nil
 }
@@ -245,7 +219,7 @@ func (s *Session) openArtifactsReader(deps *transcripttool.Sources, ref string) 
 		}
 		return reader, total, nil
 	}
-	if norm := normalizeArtifactsRef(ref); isCanonicalJobRef(norm) {
+	if norm := codemode.NormalizeArtifactsRef(ref); codemode.IsCanonicalJobRef(norm) {
 		rAt, window, err := s.openJobRetainedReader(deps, norm)
 		if err != nil {
 			return nil, 0, err
@@ -289,7 +263,7 @@ func (s *Session) openJobRetainedTarget(deps *transcripttool.Sources, ref string
 	if deps == nil {
 		return "", jobview.RetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrToolError, Message: "job transcript unavailable: session state is not readable"}
 	}
-	jobID, err := transcripttool.ParseJobID(normalizeArtifactsRef(ref))
+	jobID, err := transcripttool.ParseJobID(codemode.NormalizeArtifactsRef(ref))
 	if err != nil {
 		return "", jobview.RetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrValidation, Message: err.Error()}
 	}
