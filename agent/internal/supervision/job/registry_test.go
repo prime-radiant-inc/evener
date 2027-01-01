@@ -1,6 +1,7 @@
 package job
 
 import (
+	"maps"
 	"slices"
 	"testing"
 
@@ -9,77 +10,93 @@ import (
 
 func TestRegistryPutGetRemoveReplace(t *testing.T) {
 	t.Parallel()
-	reg := NewRegistry()
+	var reg Registry
+	if reg.Len() != 0 || reg.Get("job_1") != nil {
+		t.Fatal("zero registry contains a run")
+	}
 	first := &Run{Rec: &jobstore.JobRecord{JobID: "job_1"}}
 	second := &Run{Rec: &jobstore.JobRecord{JobID: "job_2"}}
 	reg.Put(first)
 	reg.Put(second)
-	if got, ok := reg.Get("job_1"); !ok || got != first {
-		t.Fatalf("Get(job_1) = (%p, %t), want first run", got, ok)
+	if got := reg.Get("job_1"); got != first {
+		t.Fatalf("Get(job_1) = %p, want first run", got)
 	}
 	if got := reg.Len(); got != 2 {
 		t.Fatalf("Len() = %d, want 2", got)
 	}
 	replacement := &Run{Rec: &jobstore.JobRecord{JobID: "job_1"}}
 	reg.Put(replacement)
-	if got, ok := reg.Get("job_1"); !ok || got != replacement {
-		t.Fatalf("Get(job_1) after replace = (%p, %t), want replacement", got, ok)
+	if got := reg.Get("job_1"); got != replacement {
+		t.Fatalf("Get(job_1) after replace = %p, want replacement", got)
 	}
 	if got := reg.Len(); got != 2 {
 		t.Fatalf("Len() after replace = %d, want 2", got)
 	}
-	if removed, ok := reg.Remove("job_1"); !ok || removed != replacement {
-		t.Fatalf("Remove(job_1) = (%p, %t), want replacement", removed, ok)
-	}
-	if _, ok := reg.Get("job_1"); ok {
+	reg.Remove("job_1")
+	if reg.Get("job_1") != nil {
 		t.Fatal("removed run is still registered")
 	}
-	if removed, ok := reg.Remove("job_1"); ok || removed != nil {
-		t.Fatalf("second Remove(job_1) = (%p, %t), want absent", removed, ok)
+	reg.Remove("job_1")
+	if runs := maps.Collect(reg.All()); len(runs) != 1 || runs["job_2"] != second {
+		t.Fatalf("All() = %v, want only job_2", runs)
 	}
-	if ids := reg.IDs(); !slices.Equal(ids, []string{"job_2"}) {
-		t.Fatalf("IDs() = %v, want [job_2]", ids)
-	}
-	if runs := reg.List(); len(runs) != 1 || runs[0] != second {
-		t.Fatalf("List() = %v, want [second]", runs)
+	if got := slices.Collect(reg.Finishing()); len(got) != 0 {
+		t.Fatalf("removing a run left finishing channels: %v", got)
 	}
 }
 
-func TestRegistryListSnapshotIsolation(t *testing.T) {
+func TestRegistryCompletionSurvivesReplacement(t *testing.T) {
 	t.Parallel()
-	reg := NewRegistry()
-	run := &Run{Rec: &jobstore.JobRecord{JobID: "job_1"}}
+	var reg Registry
+	run := NewRun(&jobstore.JobRecord{JobID: "job_1"}, nil, nil)
 	reg.Put(run)
-	snapshot := reg.List()
-	snapshot[0] = &Run{Rec: &jobstore.JobRecord{JobID: "other"}}
-	if got, ok := reg.Get("job_1"); !ok || got != run {
-		t.Fatalf("mutating List snapshot changed registry: Get(job_1) = (%p, %t)", got, ok)
+	reg.Finish(run)
+	if reg.Len() != 0 || reg.Get("job_1") != nil {
+		t.Fatal("finishing run is still live")
 	}
-	if got := reg.Len(); got != 1 {
-		t.Fatalf("Len() = %d, want 1", got)
+	waiting := slices.Collect(reg.Finishing())
+	replacement := NewRun(run.Rec, nil, nil)
+	reg.Put(replacement)
+	if len(waiting) != 1 || waiting[0] != run.Done() || reg.Get("job_1") != replacement {
+		t.Fatal("the replacement displaced the pending completion")
+	}
+	run.CloseDoneDurable()
+	select {
+	case <-waiting[0]:
+	default:
+		t.Fatal("original completion did not release the waiter")
+	}
+	select {
+	case <-replacement.Done():
+		t.Fatal("original completion released the replacement")
+	default:
 	}
 }
 
 func TestRegistryFinishingTracking(t *testing.T) {
 	t.Parallel()
-	reg := NewRegistry()
-	first := make(chan struct{})
-	second := make(chan struct{})
-	reg.AddFinishing(first)
-	reg.AddFinishing(second)
-	if got := reg.Finishing(); len(got) != 2 || got[0] != first || got[1] != second {
+	var reg Registry
+	finish := func(id string) *Run {
+		run := NewRun(&jobstore.JobRecord{JobID: id}, nil, nil)
+		reg.Put(run)
+		reg.Finish(run)
+		return run
+	}
+	first := finish("job_1")
+	second := finish("job_2")
+	if got := slices.Collect(reg.Finishing()); len(got) != 2 || got[0] != first.Done() || got[1] != second.Done() {
 		t.Fatalf("Finishing() = %v, want [first second]", got)
 	}
-	close(first)
-	third := make(chan struct{})
-	reg.AddFinishing(third)
-	got := reg.Finishing()
-	if len(got) != 2 || got[0] != second || got[1] != third {
+	first.CloseDoneDurable()
+	third := finish("job_3")
+	got := slices.Collect(reg.Finishing())
+	if len(got) != 2 || got[0] != second.Done() || got[1] != third.Done() {
 		t.Fatalf("Finishing() after prune = %v, want [second third]", got)
 	}
-	got[0] = nil
-	if refreshed := reg.Finishing(); len(refreshed) != 2 || refreshed[0] != second {
-		t.Fatalf("mutating Finishing snapshot changed registry: %v", refreshed)
+	second.CloseDoneDurable()
+	finish("job_4")
+	if got[0] != second.Done() || got[1] != third.Done() {
+		t.Fatal("pruning changed captured completion channels")
 	}
 }
 

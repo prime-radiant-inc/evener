@@ -17,7 +17,6 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/shelltool"
-	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/internal/testwait"
 
@@ -47,15 +46,9 @@ var lockOrderRules = []lockOrderRule{
 	{outer: "subagentManager.mu", inner: "delegateTreeController.mu"},
 	// routeWatchNotifications, closeRuntimeState and releaseQuiescentRuntime take watchNotifyMu first.
 	{outer: "jobManager.watchNotifyMu", inner: "jobManager.mu"},
-	// jobManager methods hold jm.mu while calling the registry's leaf mutex.
-	{outer: "jobManager.mu", inner: "job.Registry.mu"},
-	// closeRuntimeState holds watchNotifyMu while snapshotting the registry.
-	{outer: "jobManager.watchNotifyMu", inner: "job.Registry.mu"},
 	// publishDelegateHold and drainHoldForDelegateLocked call sampleDrainHoldLocked
 	// to read a descendant's job manager while holding the controller mutex.
 	{outer: "delegateTreeController.mu", inner: "jobManager.mu"},
-	// sampleDrainHoldLocked reads the descendant manager's live shells under the controller mutex.
-	{outer: "delegateTreeController.mu", inner: "job.Registry.mu"},
 	// routeWatchNotifications holds watchNotifyMu while forwarding to the receiving
 	// session's holdJobNotificationWake and enqueueJobNotificationAndNotify callbacks.
 	{outer: "jobManager.watchNotifyMu", inner: "Session.pendingJobNotifsMu"},
@@ -131,8 +124,6 @@ var lockOrderRules = []lockOrderRule{
 	{outer: "Session.responseSideEffectsMu", inner: "delegateTreeController.mu"},
 	// Response events pass through emitWithProvenance to onSessionEvent.
 	{outer: "Session.responseSideEffectsMu", inner: "jobManager.mu"},
-	// Response side effects consult the job manager's registry under the same lock.
-	{outer: "Session.responseSideEffectsMu", inner: "job.Registry.mu"},
 	// appendToolResults calls recordToolResults and recordTurnVia.
 	{outer: "Session.responseSideEffectsMu", inner: "Session.attentionMu"},
 	// appendToolResults calls takeDelegateDeliveryCommits.
@@ -1179,7 +1170,7 @@ func TestLockOrderRecorderObservesNestingAcrossParentAndChild(t *testing.T) {
 	t.Parallel()
 	rec := newLockRecorder()
 	parent := newObservedSession(t, rec, "parent")
-	childJobs := jobManager{runs: job.NewRegistry()}
+	var childJobs jobManager
 	childJobs.nameLocks(parent.lockTracer)
 	sample := func() {
 		parent.subagents.mu.Lock()
@@ -1191,26 +1182,19 @@ func TestLockOrderRecorderObservesNestingAcrossParentAndChild(t *testing.T) {
 
 	snap := rec.snapshot()
 	snap.requireClean(t)
-	if snap.acquired["subagentManager.mu"] != 1 || snap.acquired["jobManager.mu"] != 2 || snap.acquired["job.Registry.mu"] != 2 {
-		t.Errorf("acquisitions = %v, want one parent and two child manager and registry acquisitions", snap.acquired)
+	if snap.acquired["subagentManager.mu"] != 1 || snap.acquired["jobManager.mu"] != 2 {
+		t.Errorf("acquisitions = %v, want one parent and two child acquisitions", snap.acquired)
 	}
-	// The observation key carries the caller frames, so one lock pair observed
-	// from two call sites counts as two paths; compare by pair instead.
-	want := map[lockOrderRule]int{
-		{outer: "subagentManager.mu", inner: "jobManager.mu"}:   1,
-		{outer: "subagentManager.mu", inner: "job.Registry.mu"}: 1,
-		{outer: "jobManager.mu", inner: "job.Registry.mu"}:      2,
+	if len(snap.observed) != 1 {
+		t.Fatalf("observed %d nesting paths, want 1: %v", len(snap.observed), snap.observed)
 	}
-	got := map[lockOrderRule]int{}
 	for edge, n := range snap.observed {
-		got[lockOrderRule{outer: edge.outer.Rule, inner: edge.inner.Rule}] += n
-		if !strings.HasPrefix(edge.frames[0], "(*jobManager).runningOwnedShellJobs") && !strings.HasPrefix(edge.frames[1], "(*jobManager).runningOwnedShellJobs") ||
-			!strings.HasPrefix(edge.frames[2], t.Name()) {
-			t.Errorf("observed %v from %v, want the job sample through the test", edge, edge.frames)
+		if n != 1 || edge.outer.Rule != "subagentManager.mu" || edge.inner.Rule != "jobManager.mu" {
+			t.Errorf("observed %v %d times, want the child job manager under the parent manager once", edge, n)
 		}
-	}
-	if !maps.Equal(got, want) {
-		t.Errorf("observed nesting = %v, want %v", got, want)
+		if !strings.HasPrefix(edge.frames[0], "(*jobManager).runningOwnedShellJobs") || !strings.HasPrefix(edge.frames[2], t.Name()) {
+			t.Errorf("callers = %v, want the job sample through the test", edge.frames)
+		}
 	}
 }
 

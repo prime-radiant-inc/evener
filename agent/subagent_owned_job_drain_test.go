@@ -251,8 +251,7 @@ func liveOwnedShellJobID(t *testing.T, manager *jobManager) string {
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
 	var shellJobID string
-	for _, jobID := range manager.runs.IDs() {
-		run, _ := manager.runs.Get(jobID)
+	for jobID, run := range manager.runs.All() {
 		if run == nil || run.Rec == nil || run.Rec.Type != jobstore.JobShell {
 			continue
 		}

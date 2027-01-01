@@ -26,7 +26,7 @@ func startDelegateCommand(t *testing.T, jm *jobManager, jobID string) *job.Run {
 	}
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	run, _ := jm.runs.Get(jobID)
+	run := jm.runs.Get(jobID)
 	run.DelegateShell = receipt
 	return run
 }

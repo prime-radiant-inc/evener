@@ -57,7 +57,7 @@ func TestCovNoteJobActivity_NilAndEmpty(t *testing.T) {
 	var jm *jobManager
 	jm.noteJobActivity("job1", "phase") // nil manager — no panic
 
-	jm = &jobManager{runs: job.NewRegistry(), now: time.Now}
+	jm = &jobManager{now: time.Now}
 	jm.noteJobActivity("", "phase")            // empty jobID — no panic
 	jm.noteJobActivity("  ", "phase")          // whitespace jobID — no panic
 	jm.noteJobActivity("nonexistent", "phase") // no running job — no panic

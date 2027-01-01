@@ -186,7 +186,9 @@ func toolWireWorkspace(t *testing.T) (string, *Session) {
 	jm := s.jobManager
 	jm.shellBeforeBlockTimeoutDecision = func(*atomic.Bool) {
 		testwait.Until(t, "output from the command whose foreground wait ended", func() bool {
-			for _, run := range jm.runs.List() {
+			jm.mu.Lock()
+			defer jm.mu.Unlock()
+			for _, run := range jm.runs.All() {
 				if run.Output.Len() > 0 {
 					return true
 				}

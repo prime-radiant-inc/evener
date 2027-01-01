@@ -371,8 +371,7 @@ func watchdel_checkSessionState(t *testing.T, jm *jobManager, terminal map[strin
 	}
 	livePending := map[jobstore.WatchSendKey]jobstore.WatchSendState{}
 	jm.mu.Lock()
-	for _, id := range jm.runs.IDs() {
-		run, _ := jm.runs.Get(id)
+	for id, run := range jm.runs.All() {
 		if run == nil || run.Rec == nil {
 			jm.mu.Unlock()
 			t.Fatalf("watchdel: nil running job %q", id)

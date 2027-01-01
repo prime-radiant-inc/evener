@@ -492,7 +492,12 @@ func newDelegateShellTree(t *testing.T) *delegateShellTree {
 	}
 	t.Cleanup(func() {
 		for _, jm := range []*jobManager{grandJM, childJM, rootJM} {
-			ids := jm.runs.IDs()
+			jm.mu.Lock()
+			ids := make([]string, 0, jm.runs.Len())
+			for id := range jm.runs.All() {
+				ids = append(ids, id)
+			}
+			jm.mu.Unlock()
 			for _, id := range ids {
 				code := 0
 				_ = jm.finalize(id, jobstore.StatusCompleted, "test_cleanup", &code)

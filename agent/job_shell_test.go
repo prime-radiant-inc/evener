@@ -73,31 +73,35 @@ func waitForAllJobsSettled(t *testing.T, jm *jobManager) {
 	if jm == nil {
 		return
 	}
-	dones := make([]<-chan struct{}, 0, jm.runs.Len()+len(jm.runs.Finishing()))
-	for _, run := range jm.runs.List() {
+	jm.mu.Lock()
+	dones := make([]<-chan struct{}, 0, jm.runs.Len())
+	for _, run := range jm.runs.All() {
 		if run != nil && run.Done() != nil {
 			dones = append(dones, run.Done())
 		}
 	}
-	for _, done := range jm.runs.Finishing() {
+	for done := range jm.runs.Finishing() {
 		if done != nil && !supervision.ChannelClosed(done) {
 			dones = append(dones, done)
 		}
 	}
+	jm.mu.Unlock()
 
 	for _, done := range dones {
 		testwait.Receive(t, "released background job to finish", done)
 	}
 	testwait.Until(t, "all background jobs and notice emissions to settle", func() bool {
+		jm.mu.Lock()
 		busy := jm.runs.Len() > 0
 		if !busy {
-			for _, done := range jm.runs.Finishing() {
+			for done := range jm.runs.Finishing() {
 				if !supervision.ChannelClosed(done) {
 					busy = true
 					break
 				}
 			}
 		}
+		jm.mu.Unlock()
 		return !busy && !jm.hasNoticeEmissionInFlight()
 	})
 }

@@ -242,7 +242,7 @@ func TestProgressTickSendRailCoalescesWithNoNewOutput(t *testing.T) {
 
 	// A non-same-watch provenance so the tick is not suppressed on the send path.
 	jm.mu.Lock()
-	run, _ := jm.runs.Get(rec.JobID)
+	run := jm.runs.Get(rec.JobID)
 	run.Rec.Provenance = provenance.Clone(nil)
 	jm.mu.Unlock()
 
@@ -473,7 +473,7 @@ func TestW2Conc_FireProgressTickSendPathSnapshots(t *testing.T) {
 	// A non-same-watch provenance so the tick is not suppressed and takes the
 	// send path.
 	jm.mu.Lock()
-	run, _ := jm.runs.Get(rec.JobID)
+	run := jm.runs.Get(rec.JobID)
 	run.Rec.Provenance = provenance.Clone(nil)
 	jm.mu.Unlock()
 

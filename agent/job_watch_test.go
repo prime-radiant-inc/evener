@@ -286,7 +286,9 @@ func terminalShellWithOutput(t *testing.T, jm *jobManager, output string) string
 	if err := jm.finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
 		t.Fatalf("finalize: %v", err)
 	}
-	_, stillRunning := jm.runs.Get(rec.JobID)
+	jm.mu.Lock()
+	stillRunning := jm.runs.Get(rec.JobID) != nil
+	jm.mu.Unlock()
 	if stillRunning {
 		t.Fatalf("job %q still in jm.runs after finalize; terminal catch-up tests assume store-only", rec.JobID)
 	}

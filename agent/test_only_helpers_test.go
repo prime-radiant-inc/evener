@@ -42,7 +42,7 @@ func (jm *jobManager) noteJobActivity(jobID, phase string) {
 	now := jm.now()
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	run, _ := jm.runs.Get(jobID)
+	run := jm.runs.Get(jobID)
 	if run == nil || run.Rec == nil || run.Rec.Status.IsTerminal() {
 		return
 	}

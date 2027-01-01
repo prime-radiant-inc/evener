@@ -734,11 +734,13 @@ func TestDelegateResourceStop_TimeoutRaceCannotLeakStopMembership(t *testing.T) 
 	// Capture the exact completion before cancellation. Finalization removes the
 	// job from jm.runs before it resolves the stable-delegate receipt and
 	// closes done, so a lookup after the race can mistake "removed" for "done".
+	jm.mu.Lock()
 	runningJobs := jm.runs.Len()
 	var shellDone <-chan struct{}
-	for _, run := range jm.runs.List() {
+	for _, run := range jm.runs.All() {
 		shellDone = run.Done()
 	}
+	jm.mu.Unlock()
 	if runningJobs != 1 || shellDone == nil {
 		t.Fatalf("running shells before stop = %d, want one completion signal", runningJobs)
 	}

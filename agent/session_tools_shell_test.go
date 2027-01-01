@@ -515,7 +515,9 @@ func TestShellToolStreamingPathHonorsSessionTimeouts(t *testing.T) {
 			clk.BlockUntil(1)
 			if tc.wantPreviewBytes > 0 {
 				testwait.Until(t, "shell preview output before promotion", func() bool {
-					for _, run := range s.jobManager.runs.List() {
+					s.jobManager.mu.Lock()
+					defer s.jobManager.mu.Unlock()
+					for _, run := range s.jobManager.runs.All() {
 						if run.Output.Len() >= tc.wantPreviewBytes {
 							if tc.outputCapBytes > 0 && run.Output.RetainedStart() <= 0 {
 								continue
@@ -1616,7 +1618,9 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 		}()
 		promoClk.BlockUntil(1)
 		testwait.Until(t, "streaming shell output before foreground promotion", func() bool {
-			for _, run := range sPromo.jobManager.runs.List() {
+			sPromo.jobManager.mu.Lock()
+			defer sPromo.jobManager.mu.Unlock()
+			for _, run := range sPromo.jobManager.runs.All() {
 				if run.Output.Len() >= 2048 {
 					return true
 				}
@@ -1678,7 +1682,9 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 		}()
 		clk.BlockUntil(2)
 		testwait.Until(t, "streaming shell output before max_runtime_ms timeout", func() bool {
-			for _, run := range sStream.jobManager.runs.List() {
+			sStream.jobManager.mu.Lock()
+			defer sStream.jobManager.mu.Unlock()
+			for _, run := range sStream.jobManager.runs.All() {
 				if run.Output.Len() >= 2048 {
 					return true
 				}

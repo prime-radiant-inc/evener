@@ -689,8 +689,8 @@ func delegateUpdatedDataFromStatus(info DelegateStatusInfo) events.DelegateUpdat
 func (jm *jobManager) observeRunningJob(jobID, ownerRef string) (appwire.JobActivityJob, bool) {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	run, ok := jm.runs.Get(jobID)
-	if !ok || !run.DurableStarted {
+	run := jm.runs.Get(jobID)
+	if run == nil || !run.DurableStarted {
 		return appwire.JobActivityJob{}, false
 	}
 	row := jobview.ActivityJob(run.Rec, ownerRef)

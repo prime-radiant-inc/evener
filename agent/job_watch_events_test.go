@@ -1133,7 +1133,7 @@ func TestTerminalCatchupProgressOnlyRespectsValidationBoundaries(t *testing.T) {
 			t.Fatalf("createShell: %v", err)
 		}
 		jm.mu.Lock()
-		run, _ := jm.runs.Get(rec.JobID)
+		run := jm.runs.Get(rec.JobID)
 		run.Finalize = &job.FinalizeAttempt{Done: make(chan struct{})}
 		jm.mu.Unlock()
 
@@ -1333,14 +1333,14 @@ func TestOutputMatchWatchOnJobWithNoOutputStoreIsLoud(t *testing.T) {
 
 	rec, _ := jm.createShell(createShellOpts{Command: "sleep 30"})
 	jm.mu.Lock()
-	run, _ := jm.runs.Get(rec.JobID)
+	run := jm.runs.Get(rec.JobID)
 	output := run.Output
 	run.Output = nil
 	jm.mu.Unlock()
 	// Put the store back before teardown: the job still has to finalize normally.
 	t.Cleanup(func() {
 		jm.mu.Lock()
-		if run, _ := jm.runs.Get(rec.JobID); run != nil {
+		if run := jm.runs.Get(rec.JobID); run != nil {
 			run.Output = output
 		}
 		jm.mu.Unlock()

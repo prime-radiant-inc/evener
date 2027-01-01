@@ -848,8 +848,7 @@ func TestGuideDisclosures_PromotedShellTriggersBothOnce(t *testing.T) {
 		testwait.Until(t, label, func() bool {
 			sess.jobManager.mu.Lock()
 			defer sess.jobManager.mu.Unlock()
-			for _, id := range sess.jobManager.runs.IDs() {
-				run, _ := sess.jobManager.runs.Get(id)
+			for id, run := range sess.jobManager.runs.All() {
 				if seen[id] || run == nil || run.Rec == nil || run.Rec.Background {
 					continue
 				}

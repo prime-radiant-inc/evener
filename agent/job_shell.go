@@ -318,7 +318,7 @@ func (jm *jobManager) newDelayedShell(args shelltool.Request) (*job.Run, error) 
 func (jm *jobManager) setShellSignal(run *job.Run, signal func()) {
 	var signalNow func()
 	jm.mu.Lock()
-	if cur, _ := jm.runs.Get(run.Rec.JobID); cur == run {
+	if jm.runs.Get(run.Rec.JobID) == run {
 		run.Signal = signal
 		if run.StopStatus != "" {
 			signalNow = signal
@@ -343,7 +343,7 @@ func (jm *jobManager) setShellProcessIdentity(run *job.Run, pid int) {
 		return
 	}
 	jm.mu.Lock()
-	if cur, _ := jm.runs.Get(run.Rec.JobID); cur == run {
+	if jm.runs.Get(run.Rec.JobID) == run {
 		run.Rec.ProcessGroupID = pid
 		run.Rec.ProcessStartTime = &started
 	}
@@ -352,7 +352,7 @@ func (jm *jobManager) setShellProcessIdentity(run *job.Run, pid int) {
 
 func (jm *jobManager) commitDelayedShell(run *job.Run) error {
 	jm.mu.Lock()
-	if cur, _ := jm.runs.Get(run.Rec.JobID); cur != run {
+	if jm.runs.Get(run.Rec.JobID) != run {
 		if jm.closing {
 			jm.mu.Unlock()
 			return errJobManagerClosing
@@ -386,7 +386,7 @@ func (jm *jobManager) commitDelayedShell(run *job.Run) error {
 		}
 		err = errors.Join(errDelayedShellStartForwardFailed, err)
 		var finished func()
-		if cur, _ := jm.runs.Get(run.Rec.JobID); cur == run {
+		if jm.runs.Get(run.Rec.JobID) == run {
 			finished = jm.leaveRunningLocked(run)
 		}
 		jm.mu.Unlock()
@@ -400,7 +400,7 @@ func (jm *jobManager) commitDelayedShell(run *job.Run) error {
 		return err
 	}
 
-	if cur, _ := jm.runs.Get(run.Rec.JobID); cur == run {
+	if jm.runs.Get(run.Rec.JobID) == run {
 		run.DurableStarted = true
 	}
 	jm.mu.Unlock()
@@ -416,7 +416,7 @@ func (jm *jobManager) commitDelayedShell(run *job.Run) error {
 func (jm *jobManager) discardDelayedShell(run *job.Run) {
 	jm.mu.Lock()
 	var finished func()
-	if cur, _ := jm.runs.Get(run.Rec.JobID); cur == run {
+	if jm.runs.Get(run.Rec.JobID) == run {
 		finished = jm.leaveRunningLocked(run)
 	}
 	jm.mu.Unlock()

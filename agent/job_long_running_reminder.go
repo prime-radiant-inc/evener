@@ -57,7 +57,7 @@ func (jm *jobManager) reconcileLongRunningTimerLocked(now time.Time) {
 		return
 	}
 	var earliest time.Time
-	for _, run := range jm.runs.List() {
+	for _, run := range jm.runs.All() {
 		earliest = jm.reminderRunLocked(run).Earliest(earliest)
 	}
 	if earliest.IsZero() {
@@ -107,7 +107,7 @@ func (jm *jobManager) fireLongRunningReminder() {
 	var finalJobIDs []string
 	var goalHoldJobIDs map[string]bool
 	var stillSilent map[string]delivery.SilentReminderSnapshot
-	for _, run := range jm.runs.List() {
+	for _, run := range jm.runs.All() {
 		decision := jm.reminderRunLocked(run).Fire(now)
 		if decision.StillSilent {
 			if stillSilent == nil {
@@ -160,7 +160,7 @@ func (jm *jobManager) refreshLongRunningReminder(n delivery.JobNotification) (de
 	var finalJobIDs []string
 	var goalHoldJobIDs map[string]bool
 	for id, snap := range n.LongRunningReminder.Listed {
-		run, _ := jm.runs.Get(id)
+		run := jm.runs.Get(id)
 		keep, final := jm.reminderRunLocked(run).Revalidate(snap)
 		if !keep {
 			continue

@@ -29,7 +29,7 @@ func (jm *jobManager) expireJobWatchesLocked(jobID string) ([]jobstore.Event, []
 	// after this returns), so its provenance is readable under the held lock
 	// without the store fallback jobProvenanceForWatch would otherwise need.
 	root := events.SessionEvent{SessionID: jm.sessionID}
-	if run, _ := jm.runs.Get(jobID); run != nil {
+	if run := jm.runs.Get(jobID); run != nil {
 		root.Provenance = provenance.Clone(run.Rec.Provenance)
 	}
 
@@ -340,7 +340,7 @@ func watchGenerationsThatSpoke(stored []jobstore.Event) map[watchFrameOrigin]boo
 // end-notice text. The caller holds jm.mu and runs inside the finalize path,
 // before the run record is deleted, so the terminal is still reachable.
 func (jm *jobManager) terminalJobFactsLocked(jobID string) (status jobstore.Status, reason string, outputBytes int64) {
-	run, _ := jm.runs.Get(jobID)
+	run := jm.runs.Get(jobID)
 	if run == nil || run.Terminal == nil {
 		return "", "", 0
 	}

@@ -296,7 +296,7 @@ func isActiveWatchTargetLocked(jm *jobManager, target string) bool {
 	if watch.IsSessionTarget(target) {
 		return true
 	}
-	run, _ := jm.runs.Get(target)
+	run := jm.runs.Get(target)
 	return isWatchableConcreteJobLocked(run)
 }
 
@@ -318,7 +318,7 @@ func (jm *jobManager) feedJobOutputWithProvenance(jobID string, chunk []byte, en
 	jm.mu.Lock()
 	// The offset guard lives on the run: an exited job has no run to guard, so
 	// a late feed from a draining pump simply proceeds.
-	if run, _ := jm.runs.Get(jobID); run != nil {
+	if run := jm.runs.Get(jobID); run != nil {
 		if endOffset < run.LastFedOffset {
 			last := run.LastFedOffset
 			jm.mu.Unlock()

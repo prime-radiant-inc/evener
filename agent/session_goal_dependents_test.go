@@ -98,7 +98,7 @@ func exhaustSilenceReminders(t *testing.T, sess *Session, jobID string) {
 	jm := sess.jobManager
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	run, _ := jm.runs.Get(jobID)
+	run := jm.runs.Get(jobID)
 	if run == nil {
 		t.Fatalf("precondition: job %s is not running", jobID)
 	}
@@ -248,7 +248,7 @@ func seedJobOutputBytes(t *testing.T, sess *Session, jobID string, n int) {
 		t.Fatalf("append %d bytes to %s: %v", n, jobID, err)
 	}
 	jm.mu.Lock()
-	run, _ := jm.runs.Get(jobID)
+	run := jm.runs.Get(jobID)
 	if run == nil {
 		jm.mu.Unlock()
 		t.Fatalf("precondition: job %s is not running", jobID)
@@ -329,7 +329,7 @@ func TestGoalHoldStoppingTargetStillHolds(t *testing.T) {
 	seedProgressWatchState(t, sess, "job_stopping", true, 0)
 	jm := sess.jobManager
 	jm.mu.Lock()
-	run, _ := jm.runs.Get("job_stopping")
+	run := jm.runs.Get("job_stopping")
 	run.StopStatus = jobstore.StatusCancelled
 	jm.mu.Unlock()
 

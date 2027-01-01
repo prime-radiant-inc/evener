@@ -332,14 +332,14 @@ func TestUndisposedJobsSuppressesStopPendingAnnouncement(t *testing.T) {
 	// real shell after this test's synthetic stop-pending state is removed.
 	t.Cleanup(func() {
 		sess.jobManager.mu.Lock()
-		if run, _ := sess.jobManager.runs.Get(jobID); run != nil {
+		if run := sess.jobManager.runs.Get(jobID); run != nil {
 			run.StopStatus = ""
 			run.StopReason = ""
 		}
 		sess.jobManager.mu.Unlock()
 	})
 	sess.jobManager.mu.Lock()
-	run, _ := sess.jobManager.runs.Get(jobID)
+	run := sess.jobManager.runs.Get(jobID)
 	if run == nil {
 		sess.jobManager.mu.Unlock()
 		t.Fatalf("running job %s disappeared before stop-pending setup", jobID)

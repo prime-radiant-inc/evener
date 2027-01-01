@@ -231,7 +231,7 @@ func assertJobManagerLostRuntimeRecovery(t *testing.T, p jobManagerErrorProgram)
 	if err != nil {
 		t.Fatalf("create recovery source: %v", err)
 	}
-	run, _ := jm.runs.Get(rec.JobID)
+	run := jm.runs.Get(rec.JobID)
 	if _, err := run.Output.Append([]byte(p.output)); err != nil {
 		t.Fatalf("append recovery output: %v", err)
 	}

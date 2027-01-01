@@ -122,7 +122,7 @@ func (jm *jobManager) validateWatchRequest(a watch.Request, key watchKey) (resul
 // a detached one, and runs the level-trigger attach scan. It takes jm.mu itself.
 func (jm *jobManager) installWatch(a watch.Request, key watchKey, cfg *watchConfig, hooks watchConfigureHooks) (watch.Result, error) {
 	jm.mu.Lock()
-	run, _ := jm.runs.Get(key.Target)
+	run := jm.runs.Get(key.Target)
 	if !watch.IsSessionTarget(key.Target) && !isWatchableConcreteJobLocked(run) {
 		jm.mu.Unlock()
 		if hooks.beforeTargetRevalidate != nil {
@@ -135,7 +135,7 @@ func (jm *jobManager) installWatch(a watch.Request, key watchKey, cfg *watchConf
 			return watch.Result{}, err
 		}
 		jm.mu.Lock()
-		run, _ = jm.runs.Get(key.Target)
+		run = jm.runs.Get(key.Target)
 		if !isWatchableConcreteJobLocked(run) {
 			jm.mu.Unlock()
 			return watch.Result{}, watch.TargetNotFoundError(key.Target)
@@ -190,7 +190,7 @@ func (jm *jobManager) installWatch(a watch.Request, key watchKey, cfg *watchConf
 	jm.watches[key] = cfg
 	jm.holdRuntimeForTimerLocked(cfg)
 	result := watchResultFromConfig(cfg, false)
-	run, _ = jm.runs.Get(key.Target)
+	run = jm.runs.Get(key.Target)
 	scanData, scan, prepErr := jm.prepareAttachScanLocked(cfg, run)
 	jm.mu.Unlock()
 	jm.startProgressTimer(key, cfg, stop)
@@ -219,7 +219,7 @@ func (jm *jobManager) replaceWatch(key watchKey, existing, cfg *watchConfig) (wa
 	stop := cfg.initProgressStop()
 	jm.watches[key] = cfg
 	result := watchResultFromConfig(cfg, true)
-	run, _ := jm.runs.Get(key.Target)
+	run := jm.runs.Get(key.Target)
 	scanData, scan, prepErr := jm.prepareAttachScanLocked(cfg, run)
 	jm.mu.Unlock()
 	jm.removeWatchSendTerminalSnapshots(dropped)
@@ -291,7 +291,7 @@ func (jm *jobManager) validateWatchTarget(target string) error {
 	}
 
 	jm.mu.Lock()
-	run, _ := jm.runs.Get(target)
+	run := jm.runs.Get(target)
 	if isWatchableConcreteJobLocked(run) {
 		jm.mu.Unlock()
 		return nil
@@ -369,7 +369,7 @@ func (jm *jobManager) terminalWatchTargetStatus(target string) (status jobstore.
 		return "", "", false, nil
 	}
 	jm.mu.Lock()
-	run, _ := jm.runs.Get(target)
+	run := jm.runs.Get(target)
 	if run != nil && run.Terminal != nil {
 		s := run.Terminal.Status
 		jm.mu.Unlock()

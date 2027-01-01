@@ -1,19 +1,19 @@
 package job
 
 import (
+	"iter"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/supervision"
 )
 
-// Run is one job run registered with a Registry. Its exported fields are
-// guarded by the owning job manager's mu; the registry mutex guards only
-// membership in the registry and its finishing list.
+// Run holds one job's live state. The job manager's lock guards its mutable
+// fields except for completion, which waiters observe after unlocking.
 type Run struct {
 	Rec             *jobstore.JobRecord
 	Output          *jobstore.OutputStore
@@ -133,103 +133,36 @@ func (run *Run) CloseDoneWith(completion RunCompletion) {
 	})
 }
 
-// Registry owns the runs currently registered by one job manager and the
-// completion channels of runs that left the live set but may still be closing.
-// Its zero value is not usable; construct one with NewRegistry.
-//
-// LOCK RULE: the registry's mutex is a leaf. Registry methods never call
-// manager, session or callback code and never take the job manager's mu.
-// Production writers hold the manager's mu while calling Put, Remove and the
-// finishing methods, so a reader that holds the manager's mu still observes
-// runs and watches atomically. Readers that need only membership call the
-// registry without the manager's mu; Run fields stay guarded by the manager's
-// mu.
+// Registry tracks one manager's live runs and outstanding completions.
+// Callers hold the manager's lock throughout each operation, including
+// iteration, and release it before waiting. The zero value is ready to use.
 type Registry struct {
-	mu        locktrace.Mutex
 	runs      map[string]*Run
 	finishing []<-chan struct{}
 }
 
-// NewRegistry returns an empty registry.
-func NewRegistry() *Registry {
-	return &Registry{runs: make(map[string]*Run)}
-}
+func (r *Registry) Len() int { return len(r.runs) }
 
-// Name installs rule and tracer on the registry mutex. Call it once before the
-// registry is shared.
-func (r *Registry) Name(rule string, tracer *locktrace.Tracer) {
-	r.mu.Name(rule, tracer)
-}
+func (r *Registry) Get(id string) *Run { return r.runs[id] }
 
-// Put registers run under its record's job id, replacing any existing entry
-// without touching the finishing list.
+func (r *Registry) All() iter.Seq2[string, *Run] { return maps.All(r.runs) }
+
 func (r *Registry) Put(run *Run) {
-	id := run.Rec.JobID
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.runs[id] = run
-}
-
-// Get returns the registered run for id.
-func (r *Registry) Get(id string) (*Run, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	run, ok := r.runs[id]
-	return run, ok
-}
-
-// Remove deletes id from the registry and returns the removed run.
-func (r *Registry) Remove(id string) (*Run, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	run, ok := r.runs[id]
-	if ok {
-		delete(r.runs, id)
+	if r.runs == nil {
+		r.runs = make(map[string]*Run)
 	}
-	return run, ok
+	r.runs[run.Rec.JobID] = run
 }
 
-// Len returns the number of registered runs.
-func (r *Registry) Len() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.runs)
-}
+func (r *Registry) Remove(id string) { delete(r.runs, id) }
 
-// IDs returns a snapshot of the registered run ids.
-func (r *Registry) IDs() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	ids := make([]string, 0, len(r.runs))
-	for id := range r.runs {
-		ids = append(ids, id)
-	}
-	return ids
-}
-
-// List returns a snapshot of the registered runs.
-func (r *Registry) List() []*Run {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	runs := make([]*Run, 0, len(r.runs))
-	for _, run := range r.runs {
-		runs = append(runs, run)
-	}
-	return runs
-}
-
-// AddFinishing records a run's completion channel as finishing, pruning
-// channels that have already closed.
-func (r *Registry) AddFinishing(done <-chan struct{}) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+// Finish removes the current run from live counts but keeps it visible to
+// teardown until the caller closes its output and notifies its owner.
+func (r *Registry) Finish(run *Run) {
+	r.Remove(run.Rec.JobID)
 	r.finishing = slices.DeleteFunc(r.finishing, supervision.ChannelClosed)
-	r.finishing = append(r.finishing, done)
+	r.finishing = append(r.finishing, run.Done())
 }
 
-// Finishing returns a snapshot of the finishing completion channels.
-func (r *Registry) Finishing() []<-chan struct{} {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.finishing)
-}
+// Finishing includes channels closed since the last Finish.
+func (r *Registry) Finishing() iter.Seq[<-chan struct{}] { return slices.Values(r.finishing) }

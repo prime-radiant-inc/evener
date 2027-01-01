@@ -52,7 +52,7 @@ func TestRepeatedJobStatusOnUnchangedRunningJobIsRefused(t *testing.T) {
 	}
 
 	s.jobManager.mu.Lock()
-	run, _ := s.jobManager.runs.Get(jobID)
+	run := s.jobManager.runs.Get(jobID)
 	run.Rec.Phase = "stalled"
 	s.jobManager.mu.Unlock()
 	third := callTool(s, "job_status", map[string]any{"job_id": jobID})

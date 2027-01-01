@@ -304,7 +304,7 @@ func TestCovCurrentCausalProvenance(t *testing.T) {
 // TestCovRunningJobIDs covers runningJobIDs.
 func TestCovRunningJobIDs(t *testing.T) {
 	t.Parallel()
-	jm := &jobManager{runs: job.NewRegistry()}
+	jm := &jobManager{}
 	// No running jobs.
 	if got := jm.runningJobIDs(); len(got) != 0 {
 		t.Fatalf("empty = %v", got)
@@ -322,7 +322,7 @@ func TestCovRunningJobIDs(t *testing.T) {
 // TestCovLiveShellHandles covers liveShellHandles.
 func TestCovLiveShellHandles(t *testing.T) {
 	t.Parallel()
-	jm := &jobManager{runs: job.NewRegistry()}
+	jm := &jobManager{}
 	// No running jobs.
 	if got := jm.liveShellHandles(); len(got) != 0 {
 		t.Fatalf("empty = %v", got)

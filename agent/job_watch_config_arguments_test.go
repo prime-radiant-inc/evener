@@ -94,7 +94,7 @@ func TestWatchTargetStateOfARunningJob(t *testing.T) {
 	}
 
 	jm.mu.Lock()
-	run, _ := jm.runs.Get(rec.JobID)
+	run := jm.runs.Get(rec.JobID)
 	run.Terminal = &job.TerminalJob{Status: jobstore.StatusCompleted}
 	jm.mu.Unlock()
 	if err := jm.validateWatchTarget(rec.JobID); err == nil || !strings.HasPrefix(err.Error(), "target_terminal:") {

@@ -136,15 +136,13 @@ func (jm *jobManager) outstandingDrainJobIDsByBackground() (all, background []st
 		parentDelegateID = jm.parentDelegateID
 	}
 	drain, err := job.LoadDrain(jm.store, jm.sessionID, parentDelegateID, func(id string) bool {
-		_, running := jm.runs.Get(id)
-		return running
+		return jm.runs.Get(id) != nil
 	})
 	if err != nil {
 		jm.mu.Unlock()
 		return nil, nil, err
 	}
-	for _, run := range jm.runs.List() {
-		id := run.Rec.JobID
+	for id, run := range jm.runs.All() {
 		var terminalGen *string
 		if run.Terminal != nil {
 			terminalGen = &run.Terminal.Generation
@@ -169,7 +167,7 @@ func (jm *jobManager) outstandingDrainJobIDsByBackground() (all, background []st
 func (jm *jobManager) hasRunningDrainJob() bool {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	for _, run := range jm.runs.List() {
+	for _, run := range jm.runs.All() {
 		if job.OwnedShell(run.Rec, jm.sessionID) {
 			return true
 		}
@@ -191,7 +189,7 @@ func (jm *jobManager) runningOwnedShellJobs() (int, time.Time) {
 	defer jm.mu.Unlock()
 	count := 0
 	var oldest time.Time
-	for _, run := range jm.runs.List() {
+	for _, run := range jm.runs.All() {
 		if !job.OwnedShell(run.Rec, jm.sessionID) {
 			continue
 		}
@@ -551,7 +549,7 @@ func (jm *jobManager) describeUndisposedJobs(ids []string) string {
 	now := jm.clock.Now()
 	parts := make([]string, 0, len(ids))
 	for _, id := range ids {
-		run, _ := jm.runs.Get(id)
+		run := jm.runs.Get(id)
 		if run == nil || run.Rec == nil {
 			parts = append(parts, id)
 			continue
@@ -1619,8 +1617,7 @@ func (jm *jobManager) enqueueStrandedShellNotifications() error {
 		if rec.TerminalGen == "" || !job.PendingShell(rec, jm.sessionID) {
 			return false
 		}
-		_, running := jm.runs.Get(rec.JobID)
-		return !running
+		return jm.runs.Get(rec.JobID) == nil
 	})
 	if err != nil {
 		jm.mu.Unlock()

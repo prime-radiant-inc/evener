@@ -63,7 +63,7 @@ func (jm *jobManager) fireProgressTick(key watchKey, cfg *watchConfig) bool {
 
 	root := events.SessionEvent{SessionID: jm.sessionID, Provenance: jobProvenanceForWatch(jm, cfg.target)}
 	jm.mu.Lock()
-	run, _ := jm.runs.Get(cfg.target)
+	run := jm.runs.Get(cfg.target)
 	snap := watch.Tick{
 		Closing:             jm.closing,
 		StillRegistered:     jm.watches[key] == cfg,

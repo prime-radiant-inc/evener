@@ -821,7 +821,7 @@ func TestJobManagerFinalize(t *testing.T) {
 	default:
 		t.Fatal("done was not closed")
 	}
-	if _, ok := jm.runs.Get(rec.JobID); ok {
+	if jm.runs.Get(rec.JobID) != nil {
 		t.Fatal("job still running")
 	}
 	recs, err := jm.store.Load()
@@ -872,7 +872,7 @@ func TestJobManagerFinalizeFinishAppendFailureKeepsRuntime(t *testing.T) {
 		t.Fatal("done closed after failed terminal append")
 	default:
 	}
-	if _, ok := jm.runs.Get(rec.JobID); !ok {
+	if jm.runs.Get(rec.JobID) == nil {
 		t.Fatal("job removed after failed terminal append")
 	}
 	if _, err := runningJobByID(t, jm, rec.JobID).Output.Append([]byte("still running\n")); err != nil {
@@ -925,7 +925,7 @@ func TestJobManagerFinalizePendingAppendFailureCanRetryWithSameGeneration(t *tes
 		t.Fatal("done closed after failed notification-pending append")
 	default:
 	}
-	if _, ok := jm.runs.Get(rec.JobID); !ok {
+	if jm.runs.Get(rec.JobID) == nil {
 		t.Fatal("job removed after failed notification-pending append")
 	}
 	if len(queued) != 0 {
@@ -960,7 +960,7 @@ func TestJobManagerFinalizePendingAppendFailureCanRetryWithSameGeneration(t *tes
 	default:
 		t.Fatal("done was not closed after retry")
 	}
-	if _, ok := jm.runs.Get(rec.JobID); ok {
+	if jm.runs.Get(rec.JobID) != nil {
 		t.Fatal("job still running after retry")
 	}
 	if len(queued) != 1 || queued[0].JobID != rec.JobID {
@@ -1054,7 +1054,7 @@ func TestJobManagerFinalizeConcurrentArmDoesNotDoubleNotify(t *testing.T) {
 	default:
 		t.Fatal("done was not closed")
 	}
-	if _, ok := jm.runs.Get(rec.JobID); ok {
+	if jm.runs.Get(rec.JobID) != nil {
 		t.Fatal("job still running")
 	}
 	if got := pendingAppends.Load(); got != 1 {
@@ -1146,7 +1146,7 @@ func TestJobManagerFinalizeConcurrentArmWaitsForPendingFailure(t *testing.T) {
 		t.Fatal("done closed after failed notification-pending append")
 	default:
 	}
-	if _, ok := jm.runs.Get(rec.JobID); !ok {
+	if jm.runs.Get(rec.JobID) == nil {
 		t.Fatal("job removed after failed notification-pending append")
 	}
 	if got := pendingAppends.Load(); got != 1 {
