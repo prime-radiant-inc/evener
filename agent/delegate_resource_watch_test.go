@@ -1118,6 +1118,152 @@ func TestDelegateWatch_RestartRepairsSupersededReceiverDurableSourceUnacked(t *t
 	}
 }
 
+func TestDelegateWatch_StopBoundEndpoints(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		sourceOnly   bool
+		receiverOnly bool
+		publishing   bool
+		restart      bool
+	}{
+		{name: "source only", sourceOnly: true},
+		{name: "interrupted source only", sourceOnly: true, restart: true},
+		{name: "receiver only", receiverOnly: true},
+		{name: "interrupted receiver only", receiverOnly: true, restart: true},
+		{name: "subtree with publisher", publishing: true},
+		{name: "interrupted stop", restart: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newStableWatchRuntimeBase(t, nil)
+			c := f.controller
+			receiverID, sessionID := "", f.root.ID()
+			if !tc.sourceOnly {
+				receiverID = "dlg_receiver"
+				seedDelegateControllerRunning(t, c, receiverID, "dlg_source")
+				sessionID = c.durable[receiverID].Descriptor.ChildSessionID
+				transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: sessionID})
+			}
+			if _, err := f.sourceJM.configureWatch(watch.Request{
+				Source: "dlg_source", Target: watch.Caller, Events: []string{"communicate"},
+				ReceiverSessionID: sessionID, ReceiverDelegateID: receiverID, StableReceiver: true,
+				ReceiverSendInternal: true, SourceDelegateID: "dlg_source", SourceGeneration: 1,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			onSessionEventKD(f.sourceJM, events.EventCommunicate, events.CommunicateData{Message: "before stop"})
+			head := f.requireOnePending(t).state
+			if tc.restart {
+				// These old rows carry no run-end promise. Only the bound one
+				// belongs to receiver cleanup, even when neither owes a frame.
+				for _, id := range []string{"watch_bound", "watch_unbound"} {
+					config := &jobstore.WatchConfigSnapshot{ReceiverDelegateID: receiverID, ReceiverSessionID: sessionID, StableReceiver: true}
+					if id == "watch_bound" {
+						config.SourceDelegateID, config.SourceDelegateGeneration = "dlg_source", 1
+					}
+					if err := f.sourceJM.store.Append(jobstore.Event{
+						Kind: jobstore.EventWatchRegistered, WatchID: id, TS: c.now(),
+						Watch: &jobstore.WatchEvent{Generation: "old", OwnerSessionID: f.source.ID(), VisibleSessionID: f.source.ID(), Target: "self", ConfigHash: id, Config: config},
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			var publisher watch.Receipt
+			if tc.publishing {
+				var err error
+				publisher, err = c.AcquireWatch(head)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			actor, target := rootDelegateActor(f.root.ID()), "dlg_source"
+			if tc.receiverOnly {
+				actor, target = delegateActor{lease: &delegateLease{delegateID: "dlg_source", generation: 1}}, receiverID
+			}
+			if _, _, _, err := c.StopSubtree(actor, target); err != nil {
+				t.Fatal(err)
+			}
+			store := f.sourceJM.store
+			if tc.restart {
+				if err := f.sourceJM.closeStoreOnly(); err != nil {
+					t.Fatal(err)
+				}
+				f.sourceJM = nil
+				c = reopenDelegateController(t, c, f.controllerStorePath)
+				if _, err := reconcileDelegateResourcesForBootstrap(c); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				for id := range c.stop.members {
+					if _, err := c.FinishGeneration(delegateLease{delegateID: id, generation: 1}, delegateFinish{}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if tc.publishing {
+				if _, err := c.Reconcile(emptyDelegateReconcileEvidence(c)); err != nil {
+					t.Fatal(err)
+				}
+				if c.stop == nil || f.requireOnePending(t).state.DeliveryID != head.DeliveryID {
+					t.Fatal("stop retired an active publisher")
+				}
+				if err := publisher.Complete(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Allow all available progress, but no wait for a later consumer.
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if err := c.drainStop(ctx, c.stop, nil); err != nil {
+				t.Fatalf("stop blocked while draining idle watch heads: %v", err)
+			}
+			if tc.restart {
+				var err error
+				store, err = jobstore.Open(filepath.Join(jobsDir(c.stateDir, f.source.ID()), "jobs.jsonl"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer store.Close()
+			}
+			registrations, err := store.LoadWatches()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reg := registrations[head.Key.WatchID]; reg == nil || reg.Active || reg.Generation != head.Key.WatchGeneration {
+				t.Errorf("registration after stop = %+v", reg)
+			}
+			if tc.restart && (registrations["watch_bound"] == nil || registrations["watch_unbound"] == nil || registrations["watch_bound"].Active || !registrations["watch_unbound"].Active) {
+				t.Errorf("legacy registrations: bound=%+v unbound=%+v", registrations["watch_bound"], registrations["watch_unbound"])
+			}
+			journal, err := store.LoadEvents()
+			if err != nil {
+				t.Fatal(err)
+			}
+			dropped := countExactWatchSendEvents(journal, jobstore.EventWatchSendDropped, head)
+			sends := jobstore.FoldWatchSends(journal)
+			if tc.sourceOnly {
+				pending := sends.Pending[head.Key]
+				preserved := pending != nil && pending.DeliveryID == head.DeliveryID && pending.UpdateSeq == head.UpdateSeq
+				delivered := countExactWatchSendEvents(journal, jobstore.EventWatchSendDelivered, head) == 1
+				if dropped != 0 || preserved == delivered {
+					t.Fatal("source stop discarded the root's pending frame")
+				}
+				return
+			}
+			if len(sends.Pending) != 0 || dropped != 1 {
+				t.Fatalf("dropped=%d pending=%+v", dropped, sends.Pending)
+			}
+			if f.sourceJM != nil && (len(f.sourceJM.pendingWatchSendDeliveries()) != 0 || f.sourceJM.watches.Len() != 0) {
+				t.Fatal("stopped receiver still has a live watch or frame")
+			}
+			if c.durable[receiverID].NeedsAttention || countAttentionEntries(t, transcriptPath(c.stateDir, sessionID), watch.StableAttentionID(head)) != 0 {
+				t.Fatal("discard woke the stopped receiver")
+			}
+		})
+	}
+}
+
 func TestDelegateWatch_StopFencesAndDrainsBothReceiptClasses(t *testing.T) {
 	t.Run("live receipts", func(t *testing.T) {
 		c, _ := newDelegateControllerTestHarness(t, 1, 1)

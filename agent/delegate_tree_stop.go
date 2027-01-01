@@ -42,6 +42,8 @@ type delegateStopState struct {
 	settlementClaims  map[uint64]struct{}
 	watchEnqueues     map[uint64]struct{}
 	watchDeliveries   map[uint64]struct{}
+	cleaningWatches   bool
+	watchesCleaned    bool
 	waiters           []*delegateInlineWaiter
 	done              chan struct{}
 	progress          chan struct{}
