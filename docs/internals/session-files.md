@@ -129,6 +129,7 @@ independently (project memory, managed worktree checkouts).
 | `<base>/evener-<uid>/tmp/<id>` | The session temp directory (`TMPDIR`, mode `1777`), including the private `.evener-cache/` redirected tool caches. |
 | `evener-artifacts-pid-<pid>-<suffix>/` | The retained tool-output artifact store (`artifact:` refs), created under the process temp directory, else the user cache directory. Mode `0700`, files `0600`; closed at root shutdown; creation reclaims stores whose owner PID is dead. |
 | `<state root>/memory/` | Personal memory, read and written through the memory tools like project memory. |
+| `<caller-chosen path>` | The ATIF v1.7 trajectory export `--export-atif` writes when the session closes. It lives wherever the caller pointed it, outside every Evener root, so hub deletion leaves it in place. |
 
 ## Host files a session consults
 

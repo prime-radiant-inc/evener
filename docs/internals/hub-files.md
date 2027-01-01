@@ -91,12 +91,13 @@ These resolve from the default state root —
 `$XDG_STATE_HOME/evener` or `~/.local/state/evener` — whatever
 `hub_state_root` says, so they coincide with the hub state root only when
 the hub uses the default one. The hub loads its registry there; a login kept
-anywhere else is one the registry, the credential probe and every spawned
-child never see.
+anywhere else is one the registry, the credential probe and any session
+resolving this same root never see (a launch environment can repoint a
+daemon's registry through `XDG_STATE_HOME`).
 
 | Path | What it is |
 | --- | --- |
-| `auth/` | Provider OAuth records (`<instance>.json`, `github-copilot/`), read through the hub's registry for provider availability. Written by `evener login` and sessions ([session files](session-files.md)). |
+| `auth/` | Provider OAuth records (`<instance>.json`, `github-copilot/`), read through the hub's registry for provider availability. Written by `evener openai login`, `evener github-copilot login`, the hub's own provider sign-in flow, and sessions ([session files](session-files.md)). |
 | `mcp-oauth/` | The MCP OAuth credential store ([`mcpauth.DefaultStoreRoot`](../../agent/mcpauth/store.go)); an absolute `EVENER_MCP_OAUTH_STORE_ROOT` in the hub's own environment overrides it. The hub resolves the root, pins it outside the launch environment overlay, and passes it to sessions as `EVENER_MCP_OAUTH_STORE_ROOT`. |
 | `catalog/` | The model catalog cache (`models.dev.json`, `models.dev.meta.json`), written by whichever process loads the provider registry, this hub included. |
 | `acp-harnesses.toml`, `acp-harnesses-managed.toml` | The ACP harness registry and the manager's list of enabled harnesses, read and rewritten through the hub's harness admin surface. |
