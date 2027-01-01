@@ -12,6 +12,71 @@ import (
 	"primeradiant.com/evener/agent/internal/clock"
 )
 
+func TestRetirementExternalClaimFencesEvidence(t *testing.T) {
+	t.Parallel()
+	c, _ := newAckRetirementController(t)
+	blocked := []RetirementBlocker{{Category: "turn"}}
+	if err := c.AttachExternalRoot(nil, func() []RetirementBlocker {
+		if _, err := c.BeginMutation("", "input"); !errors.Is(err, ErrRetirementUnavailable) {
+			t.Fatalf("mutation during evidence: %v", err)
+		}
+		return blocked
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if snapshot := c.Snapshot(); len(snapshot.Blockers) != 0 {
+		t.Fatalf("snapshot before claim: %+v", snapshot)
+	}
+	if claim, snapshot, err := c.TryClaim(true); err != nil || claim != nil || !reflect.DeepEqual(snapshot.Blockers, blocked) {
+		t.Fatalf("blocked claim = %p, %+v, %v", claim, snapshot, err)
+	}
+	blocked = nil
+	release, err := c.BeginMutation("", "input")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claim, _, err := c.TryClaim(true); err != nil || claim != nil {
+		t.Fatalf("claim during mutation = %p, %v", claim, err)
+	}
+	release()
+	claim, _, err := c.TryClaim(true)
+	if err != nil || claim == nil {
+		t.Fatalf("idle claim = %p, %v", claim, err)
+	}
+	if _, err := c.Prepare(t.Context(), claim); !errors.Is(err, ErrRetirementUnavailable) {
+		t.Fatalf("native preparation of a sessionless claim: %v", err)
+	}
+	if err := c.Abort(claim, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Commit(claim); !errors.Is(err, ErrRetirementUnavailable) {
+		t.Fatalf("commit after abort: %v", err)
+	}
+}
+
+func TestRetirementExternalClaimIncludesSessionEvidence(t *testing.T) {
+	t.Parallel()
+	c, _ := newAckRetirementController(t)
+	root := newQueuePersistTestSession(t, t.TempDir())
+	defer root.Close()
+	root.getOrCreateGoalStore().Set("finish the job", time.Now())
+	if err := c.AttachExternalRoot(root, func() []RetirementBlocker {
+		return []RetirementBlocker{{Category: "turn", SessionID: root.ID()}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := []RetirementBlocker{{Category: "autonomous", SessionID: root.ID()}, {Category: "turn", SessionID: root.ID()}}
+	if claim, snapshot, err := c.TryClaim(true); err != nil || claim != nil || !reflect.DeepEqual(snapshot.Blockers, want) {
+		t.Fatalf("combined evidence = %p, %+v, %v", claim, snapshot, err)
+	}
+	if err := c.AttachRoot(root); err != nil {
+		t.Fatal(err)
+	}
+	if claim, snapshot, err := c.TryClaim(true); err != nil || claim != nil || !reflect.DeepEqual(snapshot.Blockers, want[:1]) {
+		t.Fatalf("native evidence = %p, %+v, %v", claim, snapshot, err)
+	}
+}
+
 // Removing the active-operation barrier would let a claim overtake admitted input.
 func TestRetirementAdmissionWinsWithoutWaiting(t *testing.T) {
 	c, err := NewRetirementController(0, clock.Real())
@@ -764,6 +829,9 @@ func TestRetirementRootAttachmentFailsClosed(t *testing.T) {
 	}
 	if err := c.AttachRoot(nil); err == nil {
 		t.Fatal("accepted nil root")
+	}
+	if err := c.AttachExternalRoot(nil, nil); err == nil {
+		t.Fatal("accepted external root without evidence")
 	}
 	owner, root := retirementTestController(t)
 	if err := c.AttachRoot(root); err == nil {

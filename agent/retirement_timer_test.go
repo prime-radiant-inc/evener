@@ -248,6 +248,24 @@ func TestRetirementTimerFirstSettledStateArmsFullInterval(t *testing.T) {
 	h.awaitPhase(t, "retiring")
 }
 
+func TestRetirementTimerCommitsExternalClaimWithoutSession(t *testing.T) {
+	t.Parallel()
+	ctrl, clk := newAckRetirementController(t)
+	h := startRetirementRun(t, ctrl, func(_ context.Context, claim *RetirementClaim) error {
+		return ctrl.Commit(claim)
+	})
+	if err := ctrl.AttachExternalRoot(nil, func() []RetirementBlocker { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if d := clk.awaitArm(t); d != time.Hour {
+		t.Fatalf("first arm = %v", d)
+	}
+	clk.Advance(time.Hour)
+	clk.fire(t)
+	h.awaitCall(t)
+	h.awaitPhase(t, "retiring")
+}
+
 // TestRetirementTimerBlockedDurationNeverAccruesEligibility proves an
 // admission lease freezes the interval: held time does not count, a stale
 // tick delivered while leased retires nothing, and release starts a fresh

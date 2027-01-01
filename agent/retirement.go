@@ -65,6 +65,7 @@ type RetirementAttempt struct {
 type RetirementController struct {
 	mu                sync.Mutex
 	root              *Session
+	externalEvidence  func() []RetirementBlocker
 	generation        uint64
 	phase             string
 	active            map[uint64]RetirementBlocker
@@ -138,16 +139,36 @@ func (c *RetirementController) AttachRoot(root *Session) error {
 	if root == nil {
 		return errors.New("retirement root is required")
 	}
+	return c.attachRoot(root, nil)
+}
+
+// AttachExternalRoot publishes an externally managed runtime. A tools host
+// supplies its Session too; a thin runtime has none. TryClaim calls evidence
+// with mutation admission closed and no controller lock held. The external
+// owner handles preparation and calls Commit or Abort directly.
+func (c *RetirementController) AttachExternalRoot(root *Session, evidence func() []RetirementBlocker) error {
+	if evidence == nil {
+		return errors.New("external retirement evidence is required")
+	}
+	return c.attachRoot(root, evidence)
+}
+
+func (c *RetirementController) hasRootLocked() bool {
+	return c.root != nil || c.externalEvidence != nil
+}
+
+func (c *RetirementController) attachRoot(root *Session, evidence func() []RetirementBlocker) error {
 	c.mu.Lock()
 	if c.phase != "resident" {
 		c.mu.Unlock()
 		return ErrRetirementUnavailable
 	}
-	if !root.retirementController.CompareAndSwap(nil, c) && root.retirementController.Load() != c {
+	if root != nil && !root.retirementController.CompareAndSwap(nil, c) && root.retirementController.Load() != c {
 		c.mu.Unlock()
 		return ErrRetirementUnavailable
 	}
 	c.root = root
+	c.externalEvidence = evidence
 	c.generation++
 	c.eligibleSince = time.Time{}
 	c.timeout = c.configuredTimeout
@@ -472,8 +493,7 @@ func (c *RetirementController) snapshotLocked() RetirementSnapshot {
 // settled obligation as current and cannot wait on an owner lock admitted work
 // holds; the read itself may do bounded filesystem I/O. root and
 // generation are the controller identity captured under c.mu; a nil root yields no
-// Session evidence (the snapshot's own root check reports the missing root
-// instead). The automatic (manual=false) path skips the read: Run records only
+// Session evidence. The automatic (manual=false) path skips the read: Run records only
 // the refusal's blockers, and an early return carries the leases that refused
 // it, which explain the refusal on their own. The manual response at
 // cmd/evener/serve.go renders the full read.
@@ -538,7 +558,7 @@ func (c *RetirementController) snapshotWithBlockersLocked(extra []RetirementBloc
 		attempt.Blockers = slices.Clone(attempt.Blockers)
 		state.LastAttempt = &attempt
 	}
-	if c.root == nil {
+	if !c.hasRootLocked() {
 		state.Blockers = append(state.Blockers, RetirementBlocker{Category: "unsupported"})
 	}
 	if c.timeout > 0 && !c.eligibleSince.IsZero() {
@@ -582,7 +602,7 @@ func (c *RetirementController) TryClaim(manual bool) (*RetirementClaim, Retireme
 		c.mu.Unlock()
 		return nil, c.claimSnapshotCurrent(root, generation, manual), ErrRetirementUnavailable
 	}
-	if len(c.active) != 0 || c.root == nil {
+	if len(c.active) != 0 || !c.hasRootLocked() {
 		root, generation := c.root, c.generation
 		// Capture the leases under this lock, the one the predicate above read:
 		// claimSnapshotCurrent re-reads c.active when it assembles the snapshot,
@@ -602,8 +622,12 @@ func (c *RetirementController) TryClaim(manual bool) (*RetirementClaim, Retireme
 		return nil, c.claimSnapshotCurrent(root, generation, manual), nil
 	}
 	c.phase = "preparing"
-	c.claim = &RetirementClaim{controller: c, root: c.root, generation: c.generation, tree: c.root.delegateController}
-	claim := c.claim
+	claim := &RetirementClaim{controller: c, root: c.root, generation: c.generation}
+	if c.root != nil {
+		claim.tree = c.root.delegateController
+	}
+	c.claim = claim
+	externalEvidence := c.externalEvidence
 	c.mu.Unlock()
 	var blockers []RetirementBlocker
 	var evidenceErr error
@@ -614,8 +638,11 @@ func (c *RetirementController) TryClaim(manual bool) (*RetirementClaim, Retireme
 			treeBlockers, _, evidenceErr = claim.tree.retirementEvidence()
 			blockers = append(blockers, treeBlockers...)
 		}
-	} else {
+	} else if claim.root != nil {
 		blockers, evidenceErr = claim.root.retirementEvidence()
+	}
+	if externalEvidence != nil {
+		blockers = append(blockers, externalEvidence()...)
 	}
 	if evidenceErr != nil || len(blockers) != 0 {
 		if claim.tree != nil {
@@ -743,7 +770,7 @@ func (c *RetirementController) Run(ctx context.Context, retire func(context.Cont
 		// The injected clock is a callback boundary; never call it under mu.
 		now := c.clock.Now()
 		c.mu.Lock()
-		resident := c.root != nil && c.phase == "resident"
+		resident := c.hasRootLocked() && c.phase == "resident"
 		if !resident {
 			c.eligibleSince = time.Time{}
 		}

@@ -64,7 +64,7 @@ func (jm *jobManager) checkRetirementReady() error {
 // allocates a lane. On any failure the claim is left intact for Abort.
 func (c *RetirementController) Prepare(ctx context.Context, claim *RetirementClaim) (*RetirementPreparation, error) {
 	c.mu.Lock()
-	if !c.validClaimLocked(claim) {
+	if !c.validClaimLocked(claim) || claim.root == nil {
 		c.mu.Unlock()
 		return nil, ErrRetirementUnavailable
 	}

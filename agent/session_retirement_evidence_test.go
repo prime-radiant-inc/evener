@@ -1885,6 +1885,9 @@ func TestRetirementSafetyShellRecordLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRetirementEvidenceBlocked(t, c, "job")
+	if !root.RetirementBlocked() {
+		t.Fatal("external host ignored a running job")
+	}
 	// This is the owner's terminal-read settlement path: a result consumed
 	// synchronously owes no asynchronous completion notification.
 	if err := root.jobManager.finalizeKeptSync(runningJobByID(t, root.jobManager, rec.JobID), jobstore.StatusCompleted, "", nil); err != nil {
@@ -1898,9 +1901,13 @@ func TestRetirementSafetyShellRecordLifecycle(t *testing.T) {
 		t.Fatalf("original shell record not settled: %+v", got)
 	}
 	assertRetirementEvidenceEligible(t, c)
+	if root.RetirementBlocked() {
+		t.Fatal("settled job still blocks the external host")
+	}
 }
 
 func TestRetirementWatchActiveRegistration(t *testing.T) {
+	t.Parallel()
 	for _, trigger := range []string{"event", "one-shot", "repeating"} {
 		for _, claimFirst := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/claim-first-%t", trigger, claimFirst), func(t *testing.T) {
@@ -1940,6 +1947,9 @@ func TestRetirementWatchActiveRegistration(t *testing.T) {
 					t.Fatal(err)
 				}
 				assertRetirementEvidenceBlocked(t, c, "watch")
+				if !root.RetirementBlocked() {
+					t.Fatal("external host ignored a registered watch")
+				}
 				if _, err := root.jobManager.clearWatchByID(registered.WatchID); err != nil {
 					t.Fatal(err)
 				}

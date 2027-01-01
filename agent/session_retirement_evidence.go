@@ -5,6 +5,13 @@ import (
 	"primeradiant.com/evener/agent/internal/retirement"
 )
 
+// RetirementBlocked reports this host's local obligations, including jobs and
+// watches. The external owner fences admission and checks each host separately.
+func (s *Session) RetirementBlocked() bool {
+	blockers, err := s.retirementEvidence()
+	return err != nil || len(blockers) != 0
+}
+
 // retirementEvidence reads only this Session's owners. The shared delegate
 // controller invokes it once per exact resident, outside its mutex and before
 // revalidating the captured tree version and pointers. It never scans that tree.
