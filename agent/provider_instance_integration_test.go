@@ -88,6 +88,19 @@ func newInstanceSession(t *testing.T, c *llm.Client, profile *provider.Profile, 
 	return newSession(t, withClient(c), withProfile(profile), withDir(dir), withConfig(SessionConfig{}))
 }
 
+// newResolvingInstanceSession builds a session over c and profile whose model
+// switches resolve through resolve.
+func newResolvingInstanceSession(t *testing.T, c *llm.Client, profile *provider.Profile, dir string, resolve func(string) (*provider.Profile, error)) *Session {
+	t.Helper()
+	sess, err := NewSession(c, profile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		ResolveProfile: resolve,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	return sess
+}
+
 // instanceTestResolver maps "work/<model>" → renamed openai "work",
 // "work2/<model>" → renamed openai "work2", "google/<model>" → gemini "google".
 // Unknown prefixes return (nil, nil), falling through to WithModel.
@@ -380,12 +393,7 @@ func TestPhase1b_SetModel_Work2_PreservesOutputSchema(t *testing.T) {
 	// cmdutil.BuildResolveProfile).
 	resolver := resolvePhase1bProfile
 
-	sess, err := NewSession(c, startProfile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		ResolveProfile: resolver,
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess := newResolvingInstanceSession(t, c, startProfile, dir, resolver)
 	defer sess.Close()
 
 	// Verify initial state.
@@ -449,12 +457,7 @@ func TestProviderInstance_CrossInstanceSwitch_PreservesOverrideAndIdentity(t *te
 		customSchema,
 	)
 
-	sess, err := NewSession(c, startProfile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		ResolveProfile: instanceTestResolver,
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess := newResolvingInstanceSession(t, c, startProfile, dir, instanceTestResolver)
 	defer sess.Close()
 
 	// Verify initial state.
@@ -510,12 +513,7 @@ func TestProviderInstance_GoogleSwitchDoesNotWireWebSearch(t *testing.T) {
 
 	startProfile := namedOpenAIInstanceProfile("work", "gpt-5.4")
 
-	sess, err := NewSession(c, startProfile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		ResolveProfile: instanceTestResolver,
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess := newResolvingInstanceSession(t, c, startProfile, dir, instanceTestResolver)
 	defer sess.Close()
 
 	hasWireTool := func(name string) bool {

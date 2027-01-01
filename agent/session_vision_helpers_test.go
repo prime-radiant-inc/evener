@@ -7,7 +7,25 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
 )
+
+// visionScriptedRegistry loads an offline registry holding instances with no
+// user layer, cache, or environment, so scripted-adapter tests resolve only
+// their declared rows.
+func visionScriptedRegistry(t *testing.T, stateDir string, instances map[string]registry.Provider) *registry.Registry {
+	t.Helper()
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(stateDir),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(instances),
+	)
+	if err != nil {
+		t.Fatalf("registry.Load: %v", err)
+	}
+	return r
+}
 
 func visionImageResult() tool.ExecResult {
 	return tool.ExecResult{ImageData: []byte("fake-png"), ImageMediaType: "image/png", ImagePrompt: "describe it"}

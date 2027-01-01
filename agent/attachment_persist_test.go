@@ -6,7 +6,6 @@ package agent
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -78,9 +77,7 @@ func TestProcessInput_SymlinkedAttachmentPath_NotFollowed(t *testing.T) {
 		t.Fatalf("plant symlink: %v", err)
 	}
 
-	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
+	processImageInput(t, sess, "look at this", img)
 
 	if got, err := os.ReadFile(canary); err != nil || string(got) != "canary" {
 		t.Fatalf("canary was followed or disturbed: content=%q err=%v", got, err)
@@ -115,9 +112,7 @@ func TestProcessInput_PlantedAttachmentFile_NotReplaced(t *testing.T) {
 		t.Fatalf("plant file: %v", err)
 	}
 
-	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
+	processImageInput(t, sess, "look at this", img)
 
 	if got, err := os.ReadFile(primary); err != nil || string(got) != "planted" {
 		t.Fatalf("planted file was replaced: content=%q err=%v", got, err)
@@ -151,9 +146,7 @@ func TestProcessInput_SameBytesSymlink_NotReused(t *testing.T) {
 		t.Fatalf("plant same-bytes symlink: %v", err)
 	}
 
-	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
+	processImageInput(t, sess, "look at this", img)
 
 	wantPath := collisionPathFor(t, uploadsDir, "shot.png", png)
 	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
@@ -320,11 +313,7 @@ func TestProcessInput_PlantedUploadsDirSymlink_Refused(t *testing.T) {
 	}
 	warnCh := collectWarnings(sess)
 
-	png := agenttest.PNG(t)
-	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
-	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
+	processPNGInput(t, sess, "look at this", "shot.png")
 
 	entries, err := os.ReadDir(outside)
 	if err != nil {
@@ -357,11 +346,7 @@ func TestProcessInput_TightensPreexistingUploadsDirMode(t *testing.T) {
 		t.Fatalf("Chmod: %v", err)
 	}
 
-	png := agenttest.PNG(t)
-	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
-	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
+	processPNGInput(t, sess, "look at this", "shot.png")
 
 	if info, err := os.Stat(dir); err != nil {
 		t.Fatalf("stat uploads dir: %v", err)

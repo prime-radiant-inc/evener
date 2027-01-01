@@ -28,13 +28,7 @@ func TestDescribeImage_SkipsCallWhenSessionModelSeesImagesNatively(t *testing.T)
 	openai := newFakeErrAdapter("openai", nil)
 	sess := newSession(t, withClient(newEmbeddedVisionClient(openai)), withProfile(NewOpenAIProfile("gpt-5.2")))
 
-	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelSuccess || result.description != "" {
-		t.Fatalf("native-vision result = %+v, want success with no description", result)
-	}
-	if len(openai.Requests()) != 0 {
-		t.Fatalf("side-channel fired %d calls for a session model that sees images natively", len(openai.Requests()))
-	}
+	assertNativeVisionSkip(t, sess, openai)
 }
 
 // The skip is per-media and per-protocol: the Responses tool-result shape
@@ -93,13 +87,7 @@ func TestDescribeImage_FallbackThatCannotSeeImagesDoesNotPreventNativeSkip(t *te
 	sess := newSession(t, withClient(newEmbeddedVisionClient(openai)), withProfile(NewOpenAIProfile("gpt-5.2")),
 		withConfig(SessionConfig{ModelFallbacks: []string{"openai/gpt-5.2-codex"}}))
 
-	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelSuccess || result.description != "" {
-		t.Fatalf("native-vision result = %+v, want success with no description despite text-only fallback", result)
-	}
-	if len(openai.Requests()) != 0 {
-		t.Fatalf("side-channel fired %d calls, want 0 when active primary sees images inline", len(openai.Requests()))
-	}
+	assertNativeVisionSkip(t, sess, openai)
 }
 
 // When the active primary model is text-only, the side-channel runs.
@@ -124,13 +112,7 @@ func TestDescribeImage_FallbacksThatSeeImagesKeepTheNativeSkip(t *testing.T) {
 	sess := newSession(t, withClient(newEmbeddedVisionClient(openai)), withProfile(NewOpenAIProfile("gpt-5.2")),
 		withConfig(SessionConfig{ModelFallbacks: []string{"openai/o4-mini", "openai/gpt-5.2"}}))
 
-	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelSuccess || result.description != "" {
-		t.Fatalf("capable-chain result = %+v, want the native skip with no description", result)
-	}
-	if len(openai.Requests()) != 0 {
-		t.Fatalf("side-channel fired %d calls though every serving model sees images natively", len(openai.Requests()))
-	}
+	assertNativeVisionSkip(t, sess, openai)
 }
 
 // An explicitly configured vision model stays a deliberate instruction even
@@ -340,13 +322,7 @@ func TestDescribeImage_UncataloguedFallbackDoesNotPreventNativeSkip(t *testing.T
 	sess := newSession(t, withClient(newEmbeddedVisionClient(openai)), withProfile(NewOpenAIProfile("gpt-5.2")),
 		withConfig(SessionConfig{ModelFallbacks: []string{"openai/gpt-5.2-not-in-catalog"}}))
 
-	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelSuccess || result.description != "" {
-		t.Fatalf("uncatalogued-fallback result = %+v, want native skip with no description", result)
-	}
-	if len(openai.Requests()) != 0 {
-		t.Fatalf("side-channel calls = %d, want 0", len(openai.Requests()))
-	}
+	assertNativeVisionSkip(t, sess, openai)
 }
 
 // When the active primary model is uncatalogued (unknown modalities), it tries
@@ -356,13 +332,7 @@ func TestDescribeImage_UncataloguedPrimaryModelTriesNativeImageOnce(t *testing.T
 	openai := newFakeErrAdapter("openai", nil)
 	sess := newSession(t, withClient(newEmbeddedVisionClient(openai)), withProfile(NewOpenAIProfile("gpt-5.2-not-in-catalog")))
 
-	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelSuccess || result.description != "" {
-		t.Fatalf("uncatalogued-primary result = %+v, want native skip with no description", result)
-	}
-	if len(openai.Requests()) != 0 {
-		t.Fatalf("side-channel calls = %d, want 0", len(openai.Requests()))
-	}
+	assertNativeVisionSkip(t, sess, openai)
 }
 
 // The unservable-route reroute never hands media to a session model that
@@ -399,13 +369,7 @@ func TestDescribeImage_UnresolvableFallbackDoesNotPreventNativeSkip(t *testing.T
 			},
 		}))
 
-	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelSuccess || result.description != "" {
-		t.Fatalf("unresolvable-fallback result = %+v, want native skip with no description", result)
-	}
-	if len(openai.Requests()) != 0 {
-		t.Fatalf("side-channel calls = %d, want 0", len(openai.Requests()))
-	}
+	assertNativeVisionSkip(t, sess, openai)
 	if got := resolves.Load(); got != 1 {
 		t.Fatalf("resolver calls after describe = %d, want init validation's 1 only", got)
 	}
@@ -430,21 +394,14 @@ func TestDescribeImage_NativeVisionCheckRunsNoCommandCredentials(t *testing.T) {
 			},
 		},
 	}
-	r, err := registry.Load(
-		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
-		registry.WithStateRoot(t.TempDir()),
-		registry.WithEnv(func(string) (string, bool) { return "", false }),
-		registry.WithInstances(instances),
-	)
-	if err != nil {
-		t.Fatalf("fixture registry: %v", err)
-	}
+	r := visionScriptedRegistry(t, t.TempDir(), instances)
 	sessionProfile, err := provider.Resolve(r, "openai/gpt-5.2")
 	if err != nil {
 		t.Fatalf("resolve session profile: %v", err)
 	}
 	client := llm.NewClient(llm.WithRegistry(r))
-	client.Register(newFakeErrAdapter("openai", nil))
+	openai := newFakeErrAdapter("openai", nil)
+	client.Register(openai)
 	var resolves atomic.Int32
 	sess := newSession(t, withClient(client), withProfile(sessionProfile),
 		withConfig(SessionConfig{
@@ -459,10 +416,7 @@ func TestDescribeImage_NativeVisionCheckRunsNoCommandCredentials(t *testing.T) {
 	}
 	os.Remove(marker)
 
-	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelSuccess || result.description != "" {
-		t.Fatalf("capable-fallback result = %+v, want the native skip with no description", result)
-	}
+	assertNativeVisionSkip(t, sess, openai)
 	if got := resolves.Load(); got != 1 {
 		t.Fatalf("resolver calls after describe = %d, want the init validation's 1 only", got)
 	}
@@ -476,28 +430,20 @@ func TestDescribeImage_NativeVisionCheckRunsNoCommandCredentials(t *testing.T) {
 func TestDescribeImage_NamespacedFallbackOnAGatewayDoesNotBreakTheNativeSkip(t *testing.T) {
 	t.Parallel()
 	gw := newFakeErrAdapter("gw", nil)
-	r, err := registry.Load(
-		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
-		registry.WithStateRoot(t.TempDir()),
-		registry.WithEnv(func(string) (string, bool) { return "", false }),
-		registry.WithInstances(map[string]registry.Provider{
-			"gw": {
-				Surface:       registry.SurfaceOpenAI,
-				Protocol:      registry.ProtocolOpenAIResponses,
-				APIKey:        "k",
-				DefaultModel:  "vis-1",
-				Transport:     registry.Transport{BaseURL: "http://gw.test.invalid/v1"},
-				InheritModels: new(false),
-				Models: map[string]registry.Model{
-					"vis-1":                     {Caps: registry.Caps{InputModalities: []string{"text", "image"}}},
-					"anthropic/claude-opus-4-5": {Caps: registry.Caps{InputModalities: []string{"text"}}},
-				},
+	r := visionScriptedRegistry(t, t.TempDir(), map[string]registry.Provider{
+		"gw": {
+			Surface:       registry.SurfaceOpenAI,
+			Protocol:      registry.ProtocolOpenAIResponses,
+			APIKey:        "k",
+			DefaultModel:  "vis-1",
+			Transport:     registry.Transport{BaseURL: "http://gw.test.invalid/v1"},
+			InheritModels: new(false),
+			Models: map[string]registry.Model{
+				"vis-1":                     {Caps: registry.Caps{InputModalities: []string{"text", "image"}}},
+				"anthropic/claude-opus-4-5": {Caps: registry.Caps{InputModalities: []string{"text"}}},
 			},
-		}),
-	)
-	if err != nil {
-		t.Fatalf("fixture registry: %v", err)
-	}
+		},
+	})
 	sessionProfile, err := provider.Resolve(r, "gw/vis-1")
 	if err != nil {
 		t.Fatalf("resolve session profile: %v", err)
@@ -507,13 +453,7 @@ func TestDescribeImage_NamespacedFallbackOnAGatewayDoesNotBreakTheNativeSkip(t *
 	sess := newSession(t, withClient(client), withProfile(sessionProfile),
 		withConfig(SessionConfig{ModelFallbacks: []string{"anthropic/claude-opus-4-5"}}))
 
-	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelSuccess || result.description != "" {
-		t.Fatalf("namespaced-fallback result = %+v, want native skip with no description", result)
-	}
-	if len(gw.Requests()) != 0 {
-		t.Fatalf("side-channel calls = %d, want 0", len(gw.Requests()))
-	}
+	assertNativeVisionSkip(t, sess, gw)
 }
 
 // A profile renamed through withModelID inherits its source row's input
@@ -549,43 +489,35 @@ func TestDescribeImage_DisabledGatewayRowFallbackDoesNotBreakTheNativeSkip(t *te
 	// starts, and no fake adapter answers for the second one.
 	second := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(second.Close)
-	r, err := registry.Load(
-		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
-		registry.WithStateRoot(t.TempDir()),
-		registry.WithEnv(func(string) (string, bool) { return "", false }),
-		registry.WithInstances(map[string]registry.Provider{
-			"gw": {
-				Surface:       registry.SurfaceOpenAI,
-				Protocol:      registry.ProtocolOpenAIResponses,
-				APIKey:        "k",
-				DefaultModel:  "vis-1",
-				Transport:     registry.Transport{BaseURL: "http://gw.test.invalid/v1"},
-				InheritModels: new(false),
-				Models: map[string]registry.Model{
-					"vis-1": {Caps: registry.Caps{InputModalities: []string{"text", "image"}}},
-					// Image-capable on a delivering protocol, but disabled —
-					// serving never uses this row.
-					"anthropic/claude-opus-4-5": {Caps: registry.Caps{InputModalities: []string{"text", "image"}}, Disabled: new(true)},
-				},
+	r := visionScriptedRegistry(t, t.TempDir(), map[string]registry.Provider{
+		"gw": {
+			Surface:       registry.SurfaceOpenAI,
+			Protocol:      registry.ProtocolOpenAIResponses,
+			APIKey:        "k",
+			DefaultModel:  "vis-1",
+			Transport:     registry.Transport{BaseURL: "http://gw.test.invalid/v1"},
+			InheritModels: new(false),
+			Models: map[string]registry.Model{
+				"vis-1": {Caps: registry.Caps{InputModalities: []string{"text", "image"}}},
+				// Image-capable on a delivering protocol, but disabled —
+				// serving never uses this row.
+				"anthropic/claude-opus-4-5": {Caps: registry.Caps{InputModalities: []string{"text", "image"}}, Disabled: new(true)},
 			},
-			// The prefix's instance serves the ref through chat completions,
-			// which strips tool-result images.
-			"anthropic": {
-				Surface:       registry.SurfaceOpenAI,
-				Protocol:      registry.ProtocolOpenAIChat,
-				APIKey:        "k",
-				DefaultModel:  "claude-opus-4-5",
-				Transport:     registry.Transport{BaseURL: second.URL + "/v1"},
-				InheritModels: new(false),
-				Models: map[string]registry.Model{
-					"claude-opus-4-5": {Caps: registry.Caps{InputModalities: []string{"text", "image"}}},
-				},
+		},
+		// The prefix's instance serves the ref through chat completions,
+		// which strips tool-result images.
+		"anthropic": {
+			Surface:       registry.SurfaceOpenAI,
+			Protocol:      registry.ProtocolOpenAIChat,
+			APIKey:        "k",
+			DefaultModel:  "claude-opus-4-5",
+			Transport:     registry.Transport{BaseURL: second.URL + "/v1"},
+			InheritModels: new(false),
+			Models: map[string]registry.Model{
+				"claude-opus-4-5": {Caps: registry.Caps{InputModalities: []string{"text", "image"}}},
 			},
-		}),
-	)
-	if err != nil {
-		t.Fatalf("fixture registry: %v", err)
-	}
+		},
+	})
 	sessionProfile, err := provider.Resolve(r, "gw/vis-1")
 	if err != nil {
 		t.Fatalf("resolve session profile: %v", err)
@@ -602,13 +534,7 @@ func TestDescribeImage_DisabledGatewayRowFallbackDoesNotBreakTheNativeSkip(t *te
 			},
 		}))
 
-	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelSuccess || result.description != "" {
-		t.Fatalf("disabled-gateway-row result = %+v, want native skip with no description", result)
-	}
-	if len(gw.Requests()) != 0 {
-		t.Fatalf("side-channel calls = %d, want 0", len(gw.Requests()))
-	}
+	assertNativeVisionSkip(t, sess, gw)
 }
 
 // A session whose profile was resolved on a different registry than its
@@ -623,29 +549,20 @@ func TestDescribeImage_MismatchedRegistriesKeepTheSideChannel(t *testing.T) {
 		if !imageFallback {
 			mods = []string{"text"}
 		}
-		r, err := registry.Load(
-			registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
-			registry.WithStateRoot(t.TempDir()),
-			registry.WithEnv(func(string) (string, bool) { return "", false }),
-			registry.WithInstances(map[string]registry.Provider{
-				"gw": {
-					Surface:       registry.SurfaceOpenAI,
-					Protocol:      registry.ProtocolOpenAIResponses,
-					APIKey:        "k",
-					DefaultModel:  "vis-1",
-					Transport:     registry.Transport{BaseURL: "http://gw.test.invalid/v1"},
-					InheritModels: new(false),
-					Models: map[string]registry.Model{
-						"vis-1": {Caps: registry.Caps{InputModalities: []string{"text", "image"}}},
-						"fb-1":  {Caps: registry.Caps{InputModalities: mods}},
-					},
+		return visionScriptedRegistry(t, t.TempDir(), map[string]registry.Provider{
+			"gw": {
+				Surface:       registry.SurfaceOpenAI,
+				Protocol:      registry.ProtocolOpenAIResponses,
+				APIKey:        "k",
+				DefaultModel:  "vis-1",
+				Transport:     registry.Transport{BaseURL: "http://gw.test.invalid/v1"},
+				InheritModels: new(false),
+				Models: map[string]registry.Model{
+					"vis-1": {Caps: registry.Caps{InputModalities: []string{"text", "image"}}},
+					"fb-1":  {Caps: registry.Caps{InputModalities: mods}},
 				},
-			}),
-		)
-		if err != nil {
-			t.Fatalf("fixture registry: %v", err)
-		}
-		return r
+			},
+		})
 	}
 	// The profile's registry vouches for the fallback; the client's registry,
 	// the one serving answers from, does not.
@@ -680,28 +597,19 @@ func TestDescribeImage_MismatchedRegistryProfileDoesNotSkipForThePrimaryAlone(t 
 	t.Parallel()
 	gwAdapter := visionReplyAdapter("gw", "a png")
 	registryFor := func(protocol string) *registry.Registry {
-		r, err := registry.Load(
-			registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
-			registry.WithStateRoot(t.TempDir()),
-			registry.WithEnv(func(string) (string, bool) { return "", false }),
-			registry.WithInstances(map[string]registry.Provider{
-				"gw": {
-					Surface:       registry.SurfaceOpenAI,
-					Protocol:      protocol,
-					APIKey:        "k",
-					DefaultModel:  "vis-1",
-					Transport:     registry.Transport{BaseURL: "http://gw.test.invalid/v1"},
-					InheritModels: new(false),
-					Models: map[string]registry.Model{
-						"vis-1": {Caps: registry.Caps{InputModalities: []string{"text", "image"}}},
-					},
+		return visionScriptedRegistry(t, t.TempDir(), map[string]registry.Provider{
+			"gw": {
+				Surface:       registry.SurfaceOpenAI,
+				Protocol:      protocol,
+				APIKey:        "k",
+				DefaultModel:  "vis-1",
+				Transport:     registry.Transport{BaseURL: "http://gw.test.invalid/v1"},
+				InheritModels: new(false),
+				Models: map[string]registry.Model{
+					"vis-1": {Caps: registry.Caps{InputModalities: []string{"text", "image"}}},
 				},
-			}),
-		)
-		if err != nil {
-			t.Fatalf("fixture registry: %v", err)
-		}
-		return r
+			},
+		})
 	}
 	// The profile's registry says Responses — the primary sees tool-result
 	// images natively; the client's registry says chat completions, which
@@ -846,6 +754,19 @@ func visionModelOf(reqs []llm.Request) string {
 		return ""
 	}
 	return reqs[0].Model
+}
+
+// assertNativeVisionSkip drives the side channel through sess and requires the
+// native skip: success with no description and no provider adapter call.
+func assertNativeVisionSkip(t *testing.T, sess *Session, adapter *fakeErrAdapter) {
+	t.Helper()
+	result := sess.describeImageCall(context.Background(), visionImageResult())
+	if result.outcome != visionSideChannelSuccess || result.description != "" {
+		t.Fatalf("native-vision result = %+v, want success with no description", result)
+	}
+	if len(adapter.Requests()) != 0 {
+		t.Fatalf("side-channel fired %d calls, want 0", len(adapter.Requests()))
+	}
 }
 
 // newEmbeddedVisionClient is the one-registry production shape: the client

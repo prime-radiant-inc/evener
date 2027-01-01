@@ -29,6 +29,41 @@ func newVisionMetaSession(t *testing.T, initial string) (*Session, string) {
 	return sess, dir
 }
 
+// assertVisionModelPersisted asserts the live setting and persisted session
+// metadata both hold want.
+func assertVisionModelPersisted(t *testing.T, sess *Session, dir, want string) {
+	t.Helper()
+	if got := sess.VisionModel(); got != want {
+		t.Fatalf("VisionModel() = %q, want %q", got, want)
+	}
+	persisted, err := schema.LoadSessionMeta(dir, sess.ID())
+	if err != nil {
+		t.Fatalf("LoadSessionMeta: %v", err)
+	}
+	if persisted.VisionModel != want {
+		t.Fatalf("persisted VisionModel = %q, want %q", persisted.VisionModel, want)
+	}
+}
+
+// visionModelTransitions closes sess and returns the vision-model change
+// events collected from collect.
+func visionModelTransitions(t *testing.T, sess *Session, collect func() []events.SessionEvent) []events.VisionModelChangedData {
+	t.Helper()
+	sess.Close()
+	var changes []events.VisionModelChangedData
+	for _, ev := range collect() {
+		if ev.Kind != events.EventVisionModelChanged {
+			continue
+		}
+		data, ok := ev.Data.(events.VisionModelChangedData)
+		if !ok {
+			t.Fatalf("EventVisionModelChanged data is %T, want events.VisionModelChangedData", ev.Data)
+		}
+		changes = append(changes, data)
+	}
+	return changes
+}
+
 func TestDescribeImage_OffMakesNoCall(t *testing.T) {
 	t.Parallel()
 	called := false
@@ -105,7 +140,6 @@ func TestSetVisionModelCanonicalizesOffAndSuppressesSemanticNoopEvent(t *testing
 	t.Parallel()
 	sess, dir := newVisionMetaSession(t, "")
 
-	var changes []events.VisionModelChangedData
 	collect := drainEventsLossless(sess)
 
 	if err := sess.SetVisionModel("OFF"); err != nil {
@@ -114,22 +148,8 @@ func TestSetVisionModelCanonicalizesOffAndSuppressesSemanticNoopEvent(t *testing
 	if err := sess.SetVisionModel("OfF"); err != nil {
 		t.Fatalf("SetVisionModel(OfF): %v", err)
 	}
-	if got := sess.VisionModel(); got != "off" {
-		t.Fatalf("VisionModel() = %q, want canonical off", got)
-	}
-	persisted, err := schema.LoadSessionMeta(dir, sess.ID())
-	if err != nil {
-		t.Fatalf("LoadSessionMeta: %v", err)
-	}
-	if persisted.VisionModel != "off" {
-		t.Fatalf("persisted VisionModel = %q, want canonical off", persisted.VisionModel)
-	}
-	sess.Close()
-	for _, ev := range collect() {
-		if ev.Kind == events.EventVisionModelChanged {
-			changes = append(changes, ev.Data.(events.VisionModelChangedData))
-		}
-	}
+	assertVisionModelPersisted(t, sess, dir, "off")
+	changes := visionModelTransitions(t, sess, collect)
 	if len(changes) != 1 || changes[0] != (events.VisionModelChangedData{OldVisionModel: "", NewVisionModel: "off"}) {
 		t.Fatalf("vision events = %#v, want one canonical off transition", changes)
 	}
@@ -139,30 +159,14 @@ func TestSetVisionModelCanonicalizesLegacyOffSpellingWithoutEvent(t *testing.T) 
 	t.Parallel()
 	sess, dir := newVisionMetaSession(t, "OFF")
 
-	var changes int
 	collect := drainEventsLossless(sess)
 
 	if err := sess.SetVisionModel("OfF"); err != nil {
 		t.Fatalf("SetVisionModel(OfF): %v", err)
 	}
-	if got := sess.VisionModel(); got != "off" {
-		t.Fatalf("VisionModel() = %q, want canonical off", got)
-	}
-	persisted, err := schema.LoadSessionMeta(dir, sess.ID())
-	if err != nil {
-		t.Fatalf("LoadSessionMeta: %v", err)
-	}
-	if persisted.VisionModel != "off" {
-		t.Fatalf("persisted VisionModel = %q, want canonical off", persisted.VisionModel)
-	}
-	sess.Close()
-	for _, ev := range collect() {
-		if ev.Kind == events.EventVisionModelChanged {
-			changes++
-		}
-	}
-	if changes != 0 {
-		t.Fatalf("legacy off canonicalization emitted %d events, want none", changes)
+	assertVisionModelPersisted(t, sess, dir, "off")
+	if changes := visionModelTransitions(t, sess, collect); len(changes) != 0 {
+		t.Fatalf("legacy off canonicalization emitted %d events, want none", len(changes))
 	}
 }
 
@@ -193,26 +197,15 @@ func TestSetVisionModelStoresAndEmitsEvent(t *testing.T) {
 	if err := sess.SetVisionModel("off"); err != nil {
 		t.Fatalf("SetVisionModel(off): %v", err)
 	}
-	if got := sess.VisionModel(); got != "off" {
-		t.Fatalf("VisionModel() = %q, want off", got)
-	}
+	assertVisionModelPersisted(t, sess, dir, "off")
 	if got := sess.cfg.toSnapshot().VisionModel; got != "off" {
 		t.Fatalf("snapshot VisionModel = %q, want off (persistence rides the snapshot)", got)
 	}
-	persisted, err := schema.LoadSessionMeta(dir, sess.ID())
-	if err != nil {
-		t.Fatalf("LoadSessionMeta: %v", err)
-	}
-	if persisted.VisionModel != "off" {
-		t.Fatalf("persisted VisionModel = %q, want off before Close", persisted.VisionModel)
-	}
-	sess.Close()
+	changes := visionModelTransitions(t, sess, collect)
 	var sawEvent bool
-	for _, ev := range collect() {
-		if ev.Kind == events.EventVisionModelChanged {
-			if d, ok := ev.Data.(events.VisionModelChangedData); ok && d.NewVisionModel == "off" && d.OldVisionModel == "" {
-				sawEvent = true
-			}
+	for _, d := range changes {
+		if d.NewVisionModel == "off" && d.OldVisionModel == "" {
+			sawEvent = true
 		}
 	}
 	if !sawEvent {

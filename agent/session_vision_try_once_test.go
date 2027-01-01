@@ -25,23 +25,6 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
-// visionScriptedRegistry loads an offline registry holding instances with no
-// user layer, cache, or environment, so scripted-adapter tests resolve only
-// their declared rows.
-func visionScriptedRegistry(t *testing.T, stateDir string, instances map[string]registry.Provider) *registry.Registry {
-	t.Helper()
-	r, err := registry.Load(
-		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
-		registry.WithStateRoot(stateDir),
-		registry.WithEnv(func(string) (string, bool) { return "", false }),
-		registry.WithInstances(instances),
-	)
-	if err != nil {
-		t.Fatalf("registry.Load: %v", err)
-	}
-	return r
-}
-
 // visionChatProvider is a chat-completions gateway row with the named default
 // model and declared model rows, reachable through a scripted adapter.
 func visionChatProvider(name, defaultModel string, models map[string]registry.Model) registry.Provider {
@@ -60,6 +43,15 @@ func visionScriptedClient(r *registry.Registry, adapters ...llm.ProviderAdapter)
 		c.Register(a)
 	}
 	return c
+}
+
+// newSessionWithToolResultImage builds a session over client and profile with
+// one tool-result image turn already in history.
+func newSessionWithToolResultImage(t *testing.T, client *llm.Client, profile *provider.Profile, cfg SessionConfig) *Session {
+	t.Helper()
+	sess := newSession(t, withClient(client), withProfile(profile), withConfig(cfg))
+	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
+	return sess
 }
 
 // TestNativeVisionTryOnce_UnknownModalityChatModelSucceedsNatively verifies
@@ -357,8 +349,7 @@ func TestNativeVisionTryOnce_NonImage400DoesNotLatchSession(t *testing.T) {
 	}
 	client := visionScriptedClient(r, adapter)
 	prof := resolveClientProfile(t, client, "gw/mystery-1")
-	sess := newSession(t, withClient(client), withProfile(prof), withConfig(SessionConfig{StateDir: dir}))
-	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
+	sess := newSessionWithToolResultImage(t, client, prof, SessionConfig{StateDir: dir})
 
 	ctx := t.Context()
 	if _, err := sess.ProcessInput(ctx, "first", nil); err == nil {
@@ -402,8 +393,7 @@ func TestNativeVisionTryOnce_TextOnlyRowSkipsImagesUpFront(t *testing.T) {
 	}
 	client := visionScriptedClient(r, adapter)
 	prof := resolveClientProfile(t, client, "gw/text-only")
-	sess := newSession(t, withClient(client), withProfile(prof), withConfig(SessionConfig{StateDir: dir}))
-	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
+	sess := newSessionWithToolResultImage(t, client, prof, SessionConfig{StateDir: dir})
 
 	ctx := t.Context()
 	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
@@ -451,9 +441,7 @@ func TestNativeVisionTryOnce_DistinctVisionFallbackDescribesOnReject(t *testing.
 	}
 	client := visionScriptedClient(r, gwAdapter, visAdapter)
 	prof := resolveClientProfile(t, client, "gw/blind-unknown")
-	sess := newSession(t, withClient(client), withProfile(prof),
-		withConfig(SessionConfig{StateDir: dir, VisionModel: "vis/v1"}))
-	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
+	sess := newSessionWithToolResultImage(t, client, prof, SessionConfig{StateDir: dir, VisionModel: "vis/v1"})
 
 	ctx := t.Context()
 	if _, err := sess.ProcessInput(ctx, "what is in the chart?", nil); err != nil {
@@ -513,13 +501,12 @@ func TestNativeVisionTryOnce_PrimaryRejectWithModelFallbackLatchesAndRetriesPrim
 	client := visionScriptedClient(r, gwAdapter)
 	prof := resolveClientProfile(t, client, "gw/primary-blind")
 	noRetry := llm.RetryPolicy{MaxRetries: 0}
-	sess := newSession(t, withClient(client), withProfile(prof),
-		withConfig(SessionConfig{
+	sess := newSessionWithToolResultImage(t, client, prof,
+		SessionConfig{
 			StateDir:       dir,
 			LLMRetryPolicy: &noRetry,
 			ModelFallbacks: []string{"backup"},
-		}))
-	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
+		})
 
 	ctx := t.Context()
 	if _, err := sess.ProcessInput(ctx, "inspect first image", nil); err != nil {
@@ -593,13 +580,12 @@ func TestNativeVisionTryOnce_FallbackImageRejectLatchesFallbackNotPrimary(t *tes
 	prof := resolveClientProfile(t, client, "gw/primary")
 	fbProf := resolveClientProfile(t, client, "gw/blind-fb")
 	noRetry := llm.RetryPolicy{MaxRetries: 0}
-	sess := newSession(t, withClient(client), withProfile(prof),
-		withConfig(SessionConfig{
+	sess := newSessionWithToolResultImage(t, client, prof,
+		SessionConfig{
 			StateDir:       dir,
 			LLMRetryPolicy: &noRetry,
 			ModelFallbacks: []string{"blind-fb"},
-		}))
-	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
+		})
 
 	ctx := t.Context()
 	if _, err := sess.ProcessInput(ctx, "fallback handles image rejection", nil); err != nil {

@@ -162,6 +162,24 @@ func newImagePersistenceSessionWithUploads(t *testing.T) (*Session, string, []by
 	return sess, uploadsDir, png, ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 }
 
+// processImageInput feeds one image attachment into sess as a user turn.
+func processImageInput(t *testing.T, sess *Session, prompt string, img ImageAttachment) {
+	t.Helper()
+	if _, err := sess.ProcessInput(context.Background(), prompt, []ImageAttachment{img}); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+}
+
+// processPNGInput builds a PNG attachment named name, feeds it into sess as a
+// user turn with prompt, and returns the fixture bytes and attachment used.
+func processPNGInput(t *testing.T, sess *Session, prompt, name string) ([]byte, ImageAttachment) {
+	t.Helper()
+	png := agenttest.PNG(t)
+	img := ImageAttachment{MediaType: "image/png", Data: png, Name: name}
+	processImageInput(t, sess, prompt, img)
+	return png, img
+}
+
 // findSystemNotificationPart returns the first text part wrapped in the
 // <system-notification> machinery tag, if any.
 func findSystemNotificationPart(msg llm.Message) (string, bool) {
@@ -270,12 +288,7 @@ func TestProcessInput_PersistsImageAttachmentToDisk(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	sess := newImagePersistenceSession(t, stateDir, replyStep("first reply"), replyStep("second reply"))
-	png := agenttest.PNG(t)
-	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
-
-	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
+	png, img := processPNGInput(t, sess, "look at this", "shot.png")
 
 	wantPath := expectedAttachmentPath(t, sess, img)
 	if !strings.HasPrefix(wantPath, filepath.Join(sessionScratchDir(t, sess), "uploads")+string(filepath.Separator)) {
@@ -312,9 +325,7 @@ func TestProcessInput_PersistsImageAttachmentToDisk(t *testing.T) {
 	}
 
 	// The same bytes pasted again reuse the same path (dedupe).
-	if _, err := sess.ProcessInput(context.Background(), "same shot again", []ImageAttachment{img}); err != nil {
-		t.Fatalf("second ProcessInput: %v", err)
-	}
+	processImageInput(t, sess, "same shot again", img)
 	entries, err := os.ReadDir(filepath.Dir(wantPath))
 	if err != nil {
 		t.Fatalf("ReadDir uploads: %v", err)
@@ -381,9 +392,7 @@ func TestProcessInput_StoredNameFollowsEncodedMediaType(t *testing.T) {
 			jpeg := agenttest.JPEG(t)
 			img := ImageAttachment{MediaType: tc.mediaType, Data: jpeg, Name: tc.fileName}
 
-			if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-				t.Fatalf("ProcessInput: %v", err)
-			}
+			processImageInput(t, sess, "look at this", img)
 
 			uploads := expectedUploadsDir(t, sess)
 			wantPath := filepath.Join(uploads, tc.wantFile)
@@ -454,12 +463,7 @@ func TestPersistInputImagesPersistsScratchMeta(t *testing.T) {
 func TestProcessInput_NoStateDir_LeavesImageUnpersisted(t *testing.T) {
 	t.Parallel()
 	sess := newImagePersistenceSession(t, "", replyStep("reply"))
-	png := agenttest.PNG(t)
-	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
-
-	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
+	processPNGInput(t, sess, "look at this", "shot.png")
 
 	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
 	if !hasImagePart(turn.Message) {
@@ -477,12 +481,7 @@ func TestProcessInput_NoStateDir_LeavesImageUnpersisted(t *testing.T) {
 func TestProcessInput_RestrictedSandbox_AnnouncesScratchUploadPath(t *testing.T) {
 	t.Parallel()
 	sess := newSandboxedImagePersistenceSession(t, t.TempDir(), sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, replyStep("reply"))
-	png := agenttest.PNG(t)
-	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
-
-	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
+	png, img := processPNGInput(t, sess, "look at this", "shot.png")
 
 	wantPath := expectedAttachmentPath(t, sess, img)
 	got, err := os.ReadFile(wantPath)
@@ -509,12 +508,7 @@ func TestProcessInput_RestrictedSandbox_AnnouncesScratchUploadPath(t *testing.T)
 func TestProcessInput_ReadOnlySandbox_AnnouncesScratchUploadPath(t *testing.T) {
 	t.Parallel()
 	sess := newSandboxedImagePersistenceSession(t, t.TempDir(), sandbox.SandboxPolicy{Mode: sandbox.ModeReadOnly}, replyStep("reply"))
-	png := agenttest.PNG(t)
-	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
-
-	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
+	png, img := processPNGInput(t, sess, "look at this", "shot.png")
 
 	wantPath := expectedAttachmentPath(t, sess, img)
 	if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, png) {
@@ -542,11 +536,7 @@ func TestProcessInput_UnwritableUploadsDir_DegradesWithoutAnnotation(t *testing.
 	}
 	warnCh := collectWarnings(sess)
 
-	png := agenttest.PNG(t)
-	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
-	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-		t.Fatalf("ProcessInput with unwritable uploads dir: %v", err)
-	}
+	processPNGInput(t, sess, "look at this", "shot.png")
 
 	assertDegradedImageTurn(t, sess, warnCh, wantDir)
 }
@@ -571,9 +561,7 @@ func TestProcessInput_BlockedAttachmentFile_DegradesWithoutAnnotation(t *testing
 	}
 	warnCh := collectWarnings(sess)
 
-	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-		t.Fatalf("ProcessInput with blocked attachment file: %v", err)
-	}
+	processImageInput(t, sess, "look at this", img)
 
 	assertDegradedImageTurn(t, sess, warnCh, "shot.png")
 }
@@ -707,11 +695,7 @@ func TestFailedClientMutationStart_PersistsAttachmentOnRecordedTurn(t *testing.T
 func TestLiveActivitySessionLabelExcludesMachineryNote(t *testing.T) {
 	t.Parallel()
 	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
-	png := agenttest.PNG(t)
-	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
-	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
+	processPNGInput(t, sess, "look at this", "shot.png")
 
 	label := liveActivitySessionLabel(sess)
 	if strings.Contains(label, llm.SystemNotificationOpenTag) || strings.Contains(label, "read_file") {
@@ -731,12 +715,7 @@ func TestProcessInput_WithoutReadFileTool_OmitsAttachmentNote(t *testing.T) {
 	t.Parallel()
 	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
 	sess.reg.Remove("read_file")
-	png := agenttest.PNG(t)
-	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
-
-	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
+	png, img := processPNGInput(t, sess, "look at this", "shot.png")
 
 	wantPath := expectedAttachmentPath(t, sess, img)
 	if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, png) {
@@ -758,11 +737,7 @@ func TestProcessInput_WithoutReadFileTool_OmitsAttachmentNote(t *testing.T) {
 func TestExtractOriginalPromptExcludesMachineryNote(t *testing.T) {
 	t.Parallel()
 	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
-	png := agenttest.PNG(t)
-	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
-	if _, err := sess.ProcessInput(context.Background(), "look at this picture", []ImageAttachment{img}); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
+	processPNGInput(t, sess, "look at this picture", "shot.png")
 
 	if got, want := sess.extractOriginalPrompt(), "look at this picture"; got != want {
 		t.Fatalf("extractOriginalPrompt()=%q, want %q (the machinery note must not reach session metadata)", got, want)
