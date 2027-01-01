@@ -3,52 +3,113 @@ package agent
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
 
+// restoredJobFixture seeds a real session jobs journal, opens the manager
+// over it so restore steps see the durable records, and captures every
+// notification the manager enqueues.
+type restoredJobFixture struct {
+	jm     *jobManager
+	queued []delivery.JobNotification
+}
+
+func newRestoredJobFixture(t *testing.T, stateDir, sessionID string, events ...jobstore.Event) *restoredJobFixture {
+	t.Helper()
+	s1cov_writeJobLog(t, stateDir, sessionID, events...)
+	f := &restoredJobFixture{}
+	jm, err := newJobManager(stateDir, sessionID, func(n delivery.JobNotification) {
+		f.queued = append(f.queued, n)
+	})
+	if err != nil {
+		t.Fatalf("newJobManager: %v", err)
+	}
+	t.Cleanup(func() { _ = jm.close() })
+	f.jm = jm
+	return f
+}
+
+// lostJobFixture is a job manager whose journal holds one job that the
+// manager's own runtime no longer owns, plus the notifications the manager
+// enqueued for it.
+type lostJobFixture struct {
+	jm            *jobManager
+	jobID         string
+	notifications []delivery.JobNotification
+}
+
+func newLostJobFixture(t *testing.T, outputPath string) *lostJobFixture {
+	t.Helper()
+	f := &lostJobFixture{jm: newTestJM(t), jobID: "job_lost"}
+	f.jm.enqueue = func(n delivery.JobNotification) { f.notifications = append(f.notifications, n) }
+	started := agenttest.ClockStart()
+	if err := f.jm.appendEvent(jobstore.Event{
+		Kind:             jobstore.EventJobStarted,
+		TS:               started,
+		JobID:            f.jobID,
+		Type:             jobstore.JobShell,
+		Status:           jobstore.StatusRunning,
+		OwnerSessionID:   f.jm.sessionID,
+		VisibleToSession: f.jm.sessionID,
+		StartedAt:        &started,
+		OutputPath:       outputPath,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// assertUntouched checks that reconcile left the job running in the journal
+// and told nobody it was lost.
+func (f *lostJobFixture) assertUntouched(t *testing.T) {
+	t.Helper()
+	rec, err := f.jm.loadStoredJob(f.jobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.Status; got != jobstore.StatusRunning {
+		t.Fatalf("job status = %q, want it still running", got)
+	}
+	if len(f.notifications) != 0 {
+		t.Fatalf("notifications = %+v, want none", f.notifications)
+	}
+}
+
 func TestReconcileOnRestoreFinalizesLostJob(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	if err := os.MkdirAll(dir+"/sessions/S1/jobs", 0o755); err != nil {
-		t.Fatal(err)
-	}
-	st, err := jobstore.OpenNoSync(dir + "/sessions/S1/jobs.jsonl")
-	if err != nil {
-		t.Fatal(err)
-	}
 	start := time.Unix(1, 0).UTC()
-	if err := st.Append(jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "job_lost", Type: jobstore.JobShell, OwnerSessionID: "S1", VisibleToSession: "S1", StartedAt: &start}); err != nil {
+	f := newRestoredJobFixture(t, dir, "S1", jobstore.Event{
+		Kind:             jobstore.EventJobStarted,
+		JobID:            "job_lost",
+		Type:             jobstore.JobShell,
+		OwnerSessionID:   "S1",
+		VisibleToSession: "S1",
+		StartedAt:        &start,
+	})
+	if err := os.WriteFile(filepath.Join(jobsDir(dir, "S1"), "jobs", "job_lost.log"), []byte("lost output\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(dir+"/sessions/S1/jobs/job_lost.log", []byte("lost output\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	f.jm.now = func() time.Time { return time.Unix(100, 0).UTC() }
 
-	var queued []delivery.JobNotification
-	jm, err := newJobManager(dir, "S1", func(n delivery.JobNotification) { queued = append(queued, n) })
-	if err != nil {
-		t.Fatal(err)
-	}
-	jm.now = func() time.Time { return time.Unix(100, 0).UTC() }
-
-	if err := jm.reconcileLostJobs(); err != nil {
+	if err := f.jm.reconcileLostJobs(); err != nil {
 		t.Fatalf("reconcile lost jobs: %v", err)
 	}
 
-	_, rec, err := jm.recordForRead("job_lost")
+	_, rec, err := f.jm.recordForRead("job_lost")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,61 +119,206 @@ func TestReconcileOnRestoreFinalizesLostJob(t *testing.T) {
 	if rec.OutputBytes != int64(len("lost output\n")) {
 		t.Fatalf("job_lost output bytes = %d, want %d", rec.OutputBytes, len("lost output\n"))
 	}
-	if len(queued) != 1 || queued[0].JobID != "job_lost" || queued[0].OutputBytes != int64(len("lost output\n")) {
-		t.Fatalf("expected one queued runtime_lost notification, got %+v", queued)
+	if len(f.queued) != 1 || f.queued[0].JobID != "job_lost" || f.queued[0].OutputBytes != int64(len("lost output\n")) {
+		t.Fatalf("expected one queued runtime_lost notification, got %+v", f.queued)
+	}
+}
+
+func TestReconcileOnRestoreUsesPrunedOutputLifetimeBytes(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	start := time.Unix(1, 0).UTC()
+	f := newRestoredJobFixture(t, dir, "S1", jobstore.Event{
+		Kind:             jobstore.EventJobStarted,
+		JobID:            "job_lost",
+		Type:             jobstore.JobShell,
+		OwnerSessionID:   "S1",
+		VisibleToSession: "S1",
+		StartedAt:        &start,
+	})
+	out, err := jobstore.OpenOutput(filepath.Join(jobsDir(dir, "S1"), "jobs", "job_lost.log"), int64(len("keep\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := out.Append([]byte("drop\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := out.Append([]byte("keep\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.jm.now = func() time.Time { return time.Unix(100, 0).UTC() }
+
+	if err := f.jm.reconcileLostJobs(); err != nil {
+		t.Fatalf("reconcile lost jobs: %v", err)
+	}
+
+	_, rec, err := f.jm.recordForRead("job_lost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBytes := int64(len("drop\nkeep\n"))
+	if rec.OutputBytes != wantBytes {
+		t.Fatalf("job_lost output bytes = %d, want lifetime %d", rec.OutputBytes, wantBytes)
+	}
+	if len(f.queued) != 1 || f.queued[0].OutputBytes != wantBytes {
+		t.Fatalf("queued notifications = %+v, want lifetime output bytes %d", f.queued, wantBytes)
+	}
+}
+
+// A job whose output file is gone is still recorded as lost, with no output.
+func TestReconcileLostJobsFinishesJobWhoseOutputFileIsGone(t *testing.T) {
+	t.Parallel()
+	f := newLostJobFixture(t, filepath.Join(t.TempDir(), "gone.log"))
+
+	if err := f.jm.reconcileLostJobs(); err != nil {
+		t.Fatalf("reconcileLostJobs: %v", err)
+	}
+	got, err := f.jm.loadStoredJob(f.jobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != jobstore.StatusStopped || got.Reason != "runtime_lost" || got.OutputBytes != 0 {
+		t.Fatalf("job = %+v, want stopped/runtime_lost with no output", got)
+	}
+	if len(f.notifications) != 1 || f.notifications[0].JobID != f.jobID {
+		t.Fatalf("notifications = %+v, want one for the lost job", f.notifications)
+	}
+}
+
+// A job whose output metadata cannot be read is not recorded as lost with a
+// guessed byte count: reconcile stops and the next restore retries it.
+func TestReconcileLostJobsRefusesUnreadableOutputMetadata(t *testing.T) {
+	t.Parallel()
+	output := filepath.Join(t.TempDir(), "output.log")
+	if err := os.WriteFile(output, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(output+".meta.json", []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := newLostJobFixture(t, output)
+
+	if err := f.jm.reconcileLostJobs(); err == nil {
+		t.Fatal("reconcileLostJobs accepted unreadable output metadata")
+	}
+	f.assertUntouched(t)
+}
+
+func TestReconcileLostJobsReturnsAppendFaultAndKeepsJobRunning(t *testing.T) {
+	t.Parallel()
+	f := newLostJobFixture(t, "")
+	want := errors.New("journal append fault")
+	w2watch_failAppendEventsOnKind(f.jm, jobstore.EventJobFinished, want)
+
+	if err := f.jm.reconcileLostJobs(); !errors.Is(err, want) {
+		t.Fatalf("reconcileLostJobs = %v, want the append fault", err)
+	}
+	f.assertUntouched(t)
+}
+
+func TestReconcileLostJobsReturnsWatchLoadFaultAndKeepsJobRunning(t *testing.T) {
+	t.Parallel()
+	f := newLostJobFixture(t, "")
+	want := errors.New("watch load fault")
+	loadRunning := func() (map[string]*jobstore.JobRecord, error) {
+		return f.jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool { return rec.Status == jobstore.StatusRunning })
+	}
+	loadWatches := func() (map[string]*jobstore.WatchRecord, error) { return nil, want }
+
+	if err := f.jm.reconcileLostJobsWithLoad(loadRunning, loadWatches); !errors.Is(err, want) {
+		t.Fatalf("reconcileLostJobsWithLoad = %v, want the watch load fault", err)
+	}
+	f.assertUntouched(t)
+}
+
+func TestReconcileLostJobsReturnsJobLoadFaultFromClosedStore(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	if err := jm.closeStoreOnly(); err != nil {
+		t.Fatal(err)
+	}
+	if err := jm.reconcileLostJobs(); !errors.Is(err, jobstore.ErrStoreClosed) {
+		t.Fatalf("reconcileLostJobs on a closed store = %v, want ErrStoreClosed", err)
+	}
+}
+
+// A job this manager is still running is not lost.
+func TestReconcileLostJobsLeavesLiveJobRunning(t *testing.T) {
+	t.Parallel()
+	f := newLostJobFixture(t, "")
+	f.jm.runs.Put(&job.Run{Rec: &jobstore.JobRecord{JobID: f.jobID, Status: jobstore.StatusRunning}})
+
+	if err := f.jm.reconcileLostJobs(); err != nil {
+		t.Fatalf("reconcileLostJobs: %v", err)
+	}
+	f.assertUntouched(t)
+}
+
+func TestReconcileOnRestoreSkipsForwardedChildOwnedJob(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	start := time.Unix(1, 0).UTC()
+	f := newRestoredJobFixture(t, dir, "PARENT", jobstore.Event{
+		Kind:             jobstore.EventJobStarted,
+		JobID:            "job_child_owned",
+		Type:             jobstore.JobShell,
+		OwnerSessionID:   "CHILD",
+		VisibleToSession: "PARENT",
+		ParentJobID:      "job_parent_shell",
+		StartedAt:        &start,
+	})
+	f.jm.now = func() time.Time { return time.Unix(100, 0).UTC() }
+
+	if err := f.jm.reconcileLostJobs(); err != nil {
+		t.Fatalf("reconcile lost jobs: %v", err)
+	}
+
+	_, rec, err := f.jm.recordForRead("job_child_owned")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Status != jobstore.StatusRunning {
+		t.Fatalf("job_child_owned = %+v, want still running for child owner recovery", rec)
+	}
+	if len(f.queued) != 0 {
+		t.Fatalf("queued notifications = %+v, want none for forwarded child-owned job", f.queued)
 	}
 }
 
 func TestNewJobManagerClearsUnrestoredActiveWatches(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	if err := os.MkdirAll(dir+"/sessions/S1/jobs", 0o755); err != nil {
-		t.Fatal(err)
-	}
-	st, err := jobstore.OpenNoSync(dir + "/sessions/S1/jobs.jsonl")
-	if err != nil {
-		t.Fatal(err)
-	}
 	start := time.Unix(1, 0).UTC()
-	if err := st.Append(jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "job_lost", Type: jobstore.JobShell, OwnerSessionID: "S1", VisibleToSession: "S1", StartedAt: &start}); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Append(jobstore.Event{
-		Kind:    jobstore.EventWatchRegistered,
-		WatchID: "watch_lost",
-		Watch: &jobstore.WatchEvent{
-			Generation:       "wg_lost",
-			OwnerSessionID:   "S1",
-			VisibleSessionID: "S1",
-			Target:           "job_lost",
-			ConfigHash:       "hash_lost",
+	f := newRestoredJobFixture(t, dir, "S1",
+		jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "job_lost", Type: jobstore.JobShell, OwnerSessionID: "S1", VisibleToSession: "S1", StartedAt: &start},
+		jobstore.Event{
+			Kind:    jobstore.EventWatchRegistered,
+			WatchID: "watch_lost",
+			Watch: &jobstore.WatchEvent{
+				Generation:       "wg_lost",
+				OwnerSessionID:   "S1",
+				VisibleSessionID: "S1",
+				Target:           "job_lost",
+				ConfigHash:       "hash_lost",
+			},
 		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Append(jobstore.Event{
-		Kind:    jobstore.EventWatchRegistered,
-		WatchID: "watch_other",
-		Watch: &jobstore.WatchEvent{
-			Generation:       "wg_other",
-			OwnerSessionID:   "S1",
-			VisibleSessionID: "S1",
-			Target:           "job_other",
-			ConfigHash:       "hash_other",
+		jobstore.Event{
+			Kind:    jobstore.EventWatchRegistered,
+			WatchID: "watch_other",
+			Watch: &jobstore.WatchEvent{
+				Generation:       "wg_other",
+				OwnerSessionID:   "S1",
+				VisibleSessionID: "S1",
+				Target:           "job_other",
+				ConfigHash:       "hash_other",
+			},
 		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
+	)
 
-	jm, err := newJobManager(dir, "S1", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	watches, err := jm.store.LoadWatches()
+	watches, err := f.jm.store.LoadWatches()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,110 +408,6 @@ func drainSessionWatchInvalidations(sess *Session) []events.SessionActivityChang
 	}
 }
 
-func TestReconcileOnRestoreSkipsForwardedChildOwnedJob(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	if err := os.MkdirAll(dir+"/sessions/PARENT/jobs", 0o755); err != nil {
-		t.Fatal(err)
-	}
-	st, err := jobstore.OpenNoSync(dir + "/sessions/PARENT/jobs.jsonl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	start := time.Unix(1, 0).UTC()
-	if err := st.Append(jobstore.Event{
-		Kind:             jobstore.EventJobStarted,
-		JobID:            "job_child_owned",
-		Type:             jobstore.JobShell,
-		OwnerSessionID:   "CHILD",
-		VisibleToSession: "PARENT",
-		ParentJobID:      "job_parent_shell",
-		StartedAt:        &start,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	var queued []delivery.JobNotification
-	jm, err := newJobManager(dir, "PARENT", func(n delivery.JobNotification) { queued = append(queued, n) })
-	if err != nil {
-		t.Fatal(err)
-	}
-	jm.now = func() time.Time { return time.Unix(100, 0).UTC() }
-
-	if err := jm.reconcileLostJobs(); err != nil {
-		t.Fatalf("reconcile lost jobs: %v", err)
-	}
-
-	_, rec, err := jm.recordForRead("job_child_owned")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rec.Status != jobstore.StatusRunning {
-		t.Fatalf("job_child_owned = %+v, want still running for child owner recovery", rec)
-	}
-	if len(queued) != 0 {
-		t.Fatalf("queued notifications = %+v, want none for forwarded child-owned job", queued)
-	}
-}
-
-func TestReconcileOnRestoreUsesPrunedOutputLifetimeBytes(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	if err := os.MkdirAll(dir+"/sessions/S1/jobs", 0o755); err != nil {
-		t.Fatal(err)
-	}
-	st, err := jobstore.OpenNoSync(dir + "/sessions/S1/jobs.jsonl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	start := time.Unix(1, 0).UTC()
-	if err := st.Append(jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "job_lost", Type: jobstore.JobShell, OwnerSessionID: "S1", VisibleToSession: "S1", StartedAt: &start}); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-	out, err := jobstore.OpenOutput(dir+"/sessions/S1/jobs/job_lost.log", int64(len("keep\n")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := out.Append([]byte("drop\n")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := out.Append([]byte("keep\n")); err != nil {
-		t.Fatal(err)
-	}
-	if err := out.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	var queued []delivery.JobNotification
-	jm, err := newJobManager(dir, "S1", func(n delivery.JobNotification) { queued = append(queued, n) })
-	if err != nil {
-		t.Fatal(err)
-	}
-	jm.now = func() time.Time { return time.Unix(100, 0).UTC() }
-
-	if err := jm.reconcileLostJobs(); err != nil {
-		t.Fatalf("reconcile lost jobs: %v", err)
-	}
-
-	_, rec, err := jm.recordForRead("job_lost")
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantBytes := int64(len("drop\nkeep\n"))
-	if rec.OutputBytes != wantBytes {
-		t.Fatalf("job_lost output bytes = %d, want lifetime %d", rec.OutputBytes, wantBytes)
-	}
-	if len(queued) != 1 || queued[0].OutputBytes != wantBytes {
-		t.Fatalf("queued notifications = %+v, want lifetime output bytes %d", queued, wantBytes)
-	}
-}
-
 func TestReconcileOnRestoreRequeuesTerminalNotifications(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -318,29 +420,16 @@ func TestReconcileOnRestoreRequeuesTerminalNotifications(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			sessionID := "S1"
-			if err := os.MkdirAll(dir+"/sessions/"+sessionID+"/jobs", 0o755); err != nil {
-				t.Fatal(err)
-			}
-			st, err := jobstore.OpenNoSync(dir + "/sessions/" + sessionID + "/jobs.jsonl")
-			if err != nil {
-				t.Fatal(err)
-			}
 			start := time.Unix(1, 0).UTC()
 			end := time.Unix(2, 0).UTC()
-			if err := st.Append(jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "job_done", Type: jobstore.JobShell, OwnerSessionID: sessionID, VisibleToSession: sessionID, StartedAt: &start}); err != nil {
-				t.Fatal(err)
-			}
-			if err := st.Append(jobstore.Event{Kind: jobstore.EventJobFinished, JobID: "job_done", Status: jobstore.StatusCompleted, Reason: "exit_zero", EndedAt: &end, OutputBytes: 12, TerminalGen: "GEN1"}); err != nil {
-				t.Fatal(err)
+			events := []jobstore.Event{
+				{Kind: jobstore.EventJobStarted, JobID: "job_done", Type: jobstore.JobShell, OwnerSessionID: sessionID, VisibleToSession: sessionID, StartedAt: &start},
+				{Kind: jobstore.EventJobFinished, JobID: "job_done", Status: jobstore.StatusCompleted, Reason: "exit_zero", EndedAt: &end, OutputBytes: 12, TerminalGen: "GEN1"},
 			}
 			if tc.alreadyPending {
-				if err := st.Append(jobstore.Event{Kind: jobstore.EventJobNotificationPending, JobID: "job_done", TerminalGen: "GEN1"}); err != nil {
-					t.Fatal(err)
-				}
+				events = append(events, jobstore.Event{Kind: jobstore.EventJobNotificationPending, JobID: "job_done", TerminalGen: "GEN1"})
 			}
-			if err := st.Close(); err != nil {
-				t.Fatal(err)
-			}
+			s1cov_writeJobLog(t, dir, sessionID, events...)
 
 			c := llm.NewClient()
 			c.Register(&fakeAdapter{name: "openai"})
@@ -373,6 +462,39 @@ func TestReconcileOnRestoreRequeuesTerminalNotifications(t *testing.T) {
 				t.Fatalf("notify state = %q, want pending", got)
 			}
 		})
+	}
+}
+
+// A finished job whose completion notice was never journaled keeps its journal
+// as it was, and no notice is queued, when the notice cannot be journaled.
+func TestArmPendingJobTerminalNotificationsReturnsAppendFault(t *testing.T) {
+	t.Parallel()
+	f := newLostJobFixture(t, "")
+	ended := agenttest.ClockStart()
+	if err := f.jm.appendEvent(jobstore.Event{Kind: jobstore.EventJobFinished, TS: ended, JobID: f.jobID, Status: jobstore.StatusCompleted, EndedAt: &ended, TerminalGen: "tg-rearm"}); err != nil {
+		t.Fatal(err)
+	}
+	want := errors.New("pending append fault")
+	realAppend := f.jm.appendEvent
+	f.jm.appendEvent = func(e jobstore.Event) error {
+		if e.Kind == jobstore.EventJobNotificationPending {
+			return want
+		}
+		return realAppend(e)
+	}
+
+	if err := f.jm.armPendingTerminalNotifications(); !errors.Is(err, want) {
+		t.Fatalf("armPendingTerminalNotifications = %v, want the append fault", err)
+	}
+	if len(f.notifications) != 0 {
+		t.Fatalf("notifications = %+v, want none before the notice is journaled", f.notifications)
+	}
+	rec, err := f.jm.loadStoredJob(f.jobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.NotifyState; got != jobstore.NotifyNotArmed {
+		t.Fatalf("notify state = %q, want not armed so the next restore retries", got)
 	}
 }
 

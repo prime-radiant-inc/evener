@@ -1,14 +1,31 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/llm"
 )
+
+func jobStatusState(t *testing.T, s *Session, jobID string) map[string]any {
+	t.Helper()
+	status, err := jobStatusTool(s, map[string]any{"job_id": jobID}, 1<<20)
+	if err != nil {
+		t.Fatalf("job_status: %v", err)
+	}
+	var state map[string]any
+	if err := json.Unmarshal(handlerJSON(t, status), &state); err != nil {
+		t.Fatalf("decode job_status: %v", err)
+	}
+	return state
+}
 
 func TestJobStatusConsistentKeysShell(t *testing.T) {
 	t.Parallel()
@@ -19,14 +36,7 @@ func TestJobStatusConsistentKeysShell(t *testing.T) {
 	}
 	t.Cleanup(func() { finishRunningTestJob(t, s.jobManager, rec.JobID) })
 
-	status, err := jobStatusTool(s, map[string]any{"job_id": rec.JobID}, 1<<20)
-	if err != nil {
-		t.Fatalf("job_status: %v", err)
-	}
-	var state map[string]any
-	if err := json.Unmarshal(handlerJSON(t, status), &state); err != nil {
-		t.Fatalf("decode job_status: %v", err)
-	}
+	state := jobStatusState(t, s, rec.JobID)
 
 	if state["id"] != rec.JobID {
 		t.Errorf("shell job_status id = %v, want %q", state["id"], rec.JobID)
@@ -49,14 +59,7 @@ func TestJobStatusConsistentKeysDelegate(t *testing.T) {
 	started := time.Unix(100, 0).UTC()
 	seedStableToolDelegate(t, s, id, "", started, started.Add(time.Second))
 
-	status, err := jobStatusTool(s, map[string]any{"job_id": id}, 1<<20)
-	if err != nil {
-		t.Fatalf("job_status: %v", err)
-	}
-	var state map[string]any
-	if err := json.Unmarshal(handlerJSON(t, status), &state); err != nil {
-		t.Fatalf("decode job_status: %v", err)
-	}
+	state := jobStatusState(t, s, id)
 
 	if state["id"] != id {
 		t.Errorf("delegate job_status id = %v, want %q", state["id"], id)
@@ -94,14 +97,7 @@ func TestJobStatusDelegatePromptDeduplication(t *testing.T) {
 	}
 	id := receipt.DelegateID
 
-	status, err := jobStatusTool(s, map[string]any{"job_id": id}, 1<<20)
-	if err != nil {
-		t.Fatalf("job_status: %v", err)
-	}
-	var state map[string]any
-	if err := json.Unmarshal(handlerJSON(t, status), &state); err != nil {
-		t.Fatalf("decode job_status: %v", err)
-	}
+	state := jobStatusState(t, s, id)
 
 	if state["task"] != promptText {
 		t.Errorf("task = %v, want %q", state["task"], promptText)
@@ -119,7 +115,7 @@ func TestJobStatusDelegatePromptDeduplication(t *testing.T) {
 	c := s.delegateController
 	c.mu.Lock()
 	started := time.Unix(100, 0).UTC()
-	_, err = c.appendLocked(
+	_, err := c.appendLocked(
 		delegatestore.Event{Kind: delegatestore.EventDelegateCreated, DelegateID: id2, Created: &delegatestore.DelegateCreated{Descriptor: descriptor2}},
 		delegateControllerRunStartedEvent(id2, 1, delegatestore.TriggerInitial, started),
 	)
@@ -128,14 +124,7 @@ func TestJobStatusDelegatePromptDeduplication(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	status2, err := jobStatusTool(s, map[string]any{"job_id": id2}, 1<<20)
-	if err != nil {
-		t.Fatalf("job_status distinct: %v", err)
-	}
-	var state2 map[string]any
-	if err := json.Unmarshal(handlerJSON(t, status2), &state2); err != nil {
-		t.Fatalf("decode job_status distinct: %v", err)
-	}
+	state2 := jobStatusState(t, s, id2)
 	if state2["description"] != "Short distinct summary" {
 		t.Errorf("distinct description = %v, want 'Short distinct summary'", state2["description"])
 	}
@@ -155,5 +144,125 @@ func TestCovProjectJobRecord(t *testing.T) {
 	}
 	if entry.Type != string(jobstore.JobShell) {
 		t.Fatalf("entry.Type = %q, want %q", entry.Type, jobstore.JobShell)
+	}
+}
+
+func TestProjectDelegateStatus_EnvironmentFields(t *testing.T) {
+	t.Parallel()
+	netDisabled := false
+	snapshot := delegateSnapshot{
+		id:        "dlg_test_env",
+		lifecycle: "running",
+		descriptor: delegatestore.Descriptor{
+			Task:            "test task",
+			AgentType:       "subagent",
+			WorkingDir:      "/home/user/project",
+			Isolation:       "worktree",
+			ToolNameCeiling: []string{"read_file", "write_file"},
+			Sandbox: &delegatestore.SandboxSnapshot{
+				Mode:    "workspace-write",
+				Network: &netDisabled,
+			},
+		},
+	}
+
+	now := time.Date(2026, 9, 2, 19, 10, 7, 0, time.UTC)
+	result := projectDelegateStatus(now, snapshot)
+
+	if result.Cwd != "/home/user/project" {
+		t.Errorf("Cwd = %q, want %q", result.Cwd, "/home/user/project")
+	}
+	if result.Isolation != "worktree" {
+		t.Errorf("Isolation = %q, want %q", result.Isolation, "worktree")
+	}
+	if result.SandboxMode != "workspace-write" {
+		t.Errorf("SandboxMode = %q, want %q", result.SandboxMode, "workspace-write")
+	}
+	if result.SandboxNetwork == nil {
+		t.Fatal("SandboxNetwork is nil, want false")
+	}
+	if *result.SandboxNetwork != false {
+		t.Errorf("SandboxNetwork = %v, want false", *result.SandboxNetwork)
+	}
+}
+
+func TestProjectDelegateStatus_NilSandboxNetworkDefaultsToTrue(t *testing.T) {
+	t.Parallel()
+	snapshot := delegateSnapshot{
+		id:        "dlg_test_net",
+		lifecycle: "running",
+		descriptor: delegatestore.Descriptor{
+			Task:      "test task",
+			AgentType: "subagent",
+			Sandbox: &delegatestore.SandboxSnapshot{
+				Mode: "read-only",
+				// Network is nil — should default to true (enabled)
+			},
+		},
+	}
+
+	result := projectDelegateStatus(time.Now(), snapshot)
+
+	if result.SandboxNetwork == nil {
+		t.Fatal("SandboxNetwork is nil, want true (effective default for nil network)")
+	}
+	if *result.SandboxNetwork != true {
+		t.Errorf("SandboxNetwork = %v, want true (nil network means enabled)", *result.SandboxNetwork)
+	}
+}
+
+func TestProjectDelegateStatus_NoSandboxOmitsFields(t *testing.T) {
+	t.Parallel()
+	snapshot := delegateSnapshot{
+		id:        "dlg_test_nosandbox",
+		lifecycle: "running",
+		descriptor: delegatestore.Descriptor{
+			Task:      "test task",
+			AgentType: "subagent",
+			// Sandbox is nil
+		},
+	}
+
+	result := projectDelegateStatus(time.Now(), snapshot)
+
+	if result.SandboxMode != "" {
+		t.Errorf("SandboxMode = %q, want empty (no sandbox)", result.SandboxMode)
+	}
+	if result.SandboxNetwork != nil {
+		t.Errorf("SandboxNetwork = %v, want nil (no sandbox)", *result.SandboxNetwork)
+	}
+}
+
+func TestJobStatusReportsRunTimeoutAttribution(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	executor, ok := s.env.(execenv.StreamingExecutor)
+	if !ok {
+		t.Fatal("test environment does not support streaming")
+	}
+	result := runShell(context.Background(), s.jobManager, executor, shelltool.Request{
+		Command:        "sleep 5",
+		BlockTimeoutMS: 5000,
+		MaxRuntimeMS:   1000,
+	})
+	if result.JobID == "" || result.Status != string(jobstore.StatusStopped) || result.Reason != "run_timeout" {
+		t.Fatalf("shell result = %#v, want stopped/run_timeout", result)
+	}
+	waitForShellDone(t, s.jobManager, result.JobID)
+	status := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
+		ID: "status", Name: "job_status", Arguments: json.RawMessage(fmt.Sprintf(`{"job_id":%q}`, result.JobID)),
+	})
+	if status.IsError {
+		t.Fatalf("job_status: %s", status.Output)
+	}
+	var decoded struct {
+		Status string `json:"status"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(toolResultJSON(status), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Status != string(jobstore.StatusStopped) || decoded.Reason != "run_timeout" {
+		t.Fatalf("job_status = %#v, want stopped/run_timeout", decoded)
 	}
 }
