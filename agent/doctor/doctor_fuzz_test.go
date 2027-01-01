@@ -5,6 +5,7 @@ package doctor
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"math"
 	"os"
@@ -21,6 +22,156 @@ import (
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/apilog"
 )
+
+// FuzzParseRunbook drives the runbook parser, which was entirely unreached by
+// fuzzing despite being a decode seam twice over: markdown structure on the
+// outside, YAML on the inside, over a document a human (or a model) wrote.
+//
+// The parser's own doc states it fails LOUD rather than degrading, because a
+// malformed runbook is a defect in the doctor's own machinery and must never
+// silently become "no findings". These oracles hold it to that:
+//
+//   - Error and result are exclusive. A failed parse returns the zero Runbook,
+//     never a half-built one a caller might run.
+//   - A successful parse is audit-executable: at least one check or one manual
+//     step, which is exactly the condition the parser promises to reject.
+//   - Every parsed check carries a title, because normalizeCheck rejects a
+//     titleless one and auditSignature keys on it.
+//   - Category+title pairs are unique. addCheck refuses duplicates precisely
+//     because two checks sharing that pair collapse into a single Finding, so a
+//     survivor set containing a duplicate means a check silently disappeared.
+//   - Parsing is deterministic and the name is passed through untouched.
+//
+// Pure function over bytes: no filesystem, no subprocess.
+func FuzzParseRunbook(f *testing.F) {
+	f.Add("rb", "## CLASSIFY\n- judge this by hand\n")
+	f.Add("rb", "## CLASSIFY\n```\naudit:\n  - title: t\n    severity: warn\n    metric: apilog.errors\n    gt: 0\n```\n")
+	f.Add("rb", "```\naudit:\n  - title: outside\n```\n")
+	f.Add("rb", "## CLASSIFY\n- one\n  wrapped continuation\n- two\n")
+	f.Add("rb", "")
+	f.Add("rb", "## CLASSIFY\n```\nnot: yaml: at: all\n```\n")
+	f.Add("rb", "## classify\n- case insensitive heading\n")
+	f.Add("rb", "```\n```\n```\n")
+	f.Add("rb", "## CLASSIFY\n- \n")
+
+	f.Fuzz(func(t *testing.T, name, content string) {
+		if len(content) > 32<<10 || len(name) > 512 {
+			t.Skip()
+		}
+
+		rb, err := ParseRunbook(name, []byte(content))
+		if err != nil {
+			if rb.Name != "" || len(rb.Checks) != 0 || len(rb.ManualSteps) != 0 {
+				t.Fatalf("failed parse returned a non-zero runbook %+v alongside %v", rb, err)
+			}
+			return
+		}
+
+		if rb.Name != name {
+			t.Fatalf("parsed runbook name = %q, want %q", rb.Name, name)
+		}
+		if len(rb.Checks) == 0 && len(rb.ManualSteps) == 0 {
+			t.Fatal("parse succeeded with neither a check nor a manual step, which it promises to reject")
+		}
+
+		seen := map[string]bool{}
+		for _, check := range rb.Checks {
+			if strings.TrimSpace(check.Title) == "" {
+				t.Fatalf("parsed a check with an empty title: %+v", check)
+			}
+			key := check.Category + "\x00" + check.Title
+			if seen[key] {
+				t.Fatalf("parsed duplicate category+title %q/%q; the two collapse into one Finding",
+					check.Category, check.Title)
+			}
+			seen[key] = true
+		}
+
+		again, againErr := ParseRunbook(name, []byte(content))
+		if againErr != nil {
+			t.Fatalf("second parse of the same document failed: %v", againErr)
+		}
+		if len(again.Checks) != len(rb.Checks) || len(again.ManualSteps) != len(rb.ManualSteps) {
+			t.Fatalf("parse is not deterministic: %d/%d checks, %d/%d steps",
+				len(rb.Checks), len(again.Checks), len(rb.ManualSteps), len(again.ManualSteps))
+		}
+	})
+}
+
+func FuzzInspectAssistantFabrication(f *testing.F) {
+	f.Add("Normal clean prose.", "", false, false)
+	f.Add("Checked PRs.\n\n<delegate-notification delegate_id=\"dlg_1\">merged</delegate-notification>", "extra", true, false)
+	f.Add("Waiting.\r\n[answers]\r\n1. [q] -> \"yes\"", "", true, true)
+	f.Add("Sending.\n<delegate_send>\n<｜DSML｜ parameter name=\"message\">hi", "", false, false)
+	f.Add("Starting.<|DSML|function_calls>\n<|DSML|invoke name=\"shell\">", "<job-notification>", false, false)
+	f.Add("```xml\n<delegate-notification>\n<｜DSML｜>\n```\nClean.", "<job-notification>", true, true)
+	f.Add("- ~~~\n  <system-notification>\n  ~~~\n  <delegate-notification>in list</delegate-notification>", "`` `<invoke>` ``", false, true)
+	f.Add("    raw := \"`\"\nHere `<｜DSML｜>` is documented inline.", "[answers]\n1.`a`text", false, false)
+	f.Add("[answers]\nfoo <｜DSML｜>\n1. [x]", "</parameter>\n</invoke>", true, false)
+
+	f.Fuzz(func(t *testing.T, text1, text2 string, hasToolCall, hasMachinery bool) {
+		k1, ok1 := inspectAssistantText(text1)
+		if !ok1 && k1 != "" {
+			t.Fatalf("inspectAssistantText(text1) returned non-empty kind %q with ok=false", k1)
+		}
+		if ok1 && k1 != fabricationKindHarnessEnvelope && k1 != fabricationKindToolMarkup {
+			t.Fatalf("inspectAssistantText(text1) returned unexpected kind %q", k1)
+		}
+		if k1Again, ok1Again := inspectAssistantText(text1); k1Again != k1 || ok1Again != ok1 {
+			t.Fatalf("inspectAssistantText nondeterministic: (%q, %v) vs (%q, %v)", k1, ok1, k1Again, ok1Again)
+		}
+
+		k2, ok2 := inspectAssistantText(text2)
+		if !ok2 && k2 != "" {
+			t.Fatalf("inspectAssistantText(text2) returned non-empty kind %q with ok=false", k2)
+		}
+		if ok2 && k2 != fabricationKindHarnessEnvelope && k2 != fabricationKindToolMarkup {
+			t.Fatalf("inspectAssistantText(text2) returned unexpected kind %q", k2)
+		}
+
+		// Thinking and Machinery parts carry fabricated markers that must always be ignored.
+		parts := []llm.ContentPart{
+			{
+				Kind:     llm.ContentThinking,
+				Thinking: &llm.ThinkingData{Text: "<delegate-notification>thinking</delegate-notification>\n<｜DSML｜>"},
+			},
+		}
+		if hasMachinery {
+			parts = append(parts, llm.ContentPart{
+				Kind:      llm.ContentText,
+				Text:      "<system-notification>machinery</system-notification>\n<invoke name=\"x\">",
+				Machinery: true,
+			})
+		}
+		parts = append(parts, llm.ContentPart{Kind: llm.ContentText, Text: text1})
+		if text2 != "" {
+			parts = append(parts, llm.ContentPart{Kind: llm.ContentText, Text: text2})
+		}
+		if hasToolCall {
+			parts = append(parts, llm.ContentPart{
+				Kind:     llm.ContentToolCall,
+				ToolCall: &llm.ToolCallData{ID: "c1", Name: "shell", Arguments: json.RawMessage(`{}`)},
+			})
+		}
+
+		msg := llm.Message{Role: llm.RoleAssistant, Content: parts}
+		gotKind, gotOK := inspectAssistantFabrication(msg)
+		if gotKind2, gotOK2 := inspectAssistantFabrication(msg); gotKind2 != gotKind || gotOK2 != gotOK {
+			t.Fatalf("inspectAssistantFabrication nondeterministic: (%q, %v) vs (%q, %v)", gotKind, gotOK, gotKind2, gotOK2)
+		}
+
+		wantKind, wantOK := "", false
+		switch {
+		case k1 == fabricationKindHarnessEnvelope || (text2 != "" && k2 == fabricationKindHarnessEnvelope):
+			wantKind, wantOK = fabricationKindHarnessEnvelope, true
+		case ok1 || (text2 != "" && ok2):
+			wantKind, wantOK = fabricationKindToolMarkup, true
+		}
+		if gotOK != wantOK || gotKind != wantKind {
+			t.Fatalf("inspectAssistantFabrication = (%q, %v), want (%q, %v)", gotKind, gotOK, wantKind, wantOK)
+		}
+	})
+}
 
 const doctorFilesystemAbsentSID = "02wLIRxqmq3AUo6vl2OW3A"
 
