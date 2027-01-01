@@ -30,8 +30,11 @@ import (
 // messageHub is a hub whose roster holds a sender and one receiver with a real
 // daemon and session behind it.
 type messageHub struct {
-	owner     *sessionOperations
-	receiver  string
+	owner    *sessionOperations
+	receiver string
+	// caller is the session the hub sends as; an empty value is the test
+	// caller.
+	caller    string
 	delivered []agent.PeerMessage
 	answer    error // what the receiving session returns instead of a receipt
 }
@@ -58,9 +61,16 @@ type messageDaemon struct {
 
 func startMessageDaemon(t *testing.T, adapter llm.ProviderAdapter, accept func(*agent.Session, agent.PeerMessage) (appwire.SessionMessageDelivery, error)) messageDaemon {
 	t.Helper()
+	return startMessageDaemonIn(t, adapter, accept, t.TempDir())
+}
+
+// startMessageDaemonIn is startMessageDaemon for a session that works in
+// workDir.
+func startMessageDaemonIn(t *testing.T, adapter llm.ProviderAdapter, accept func(*agent.Session, agent.PeerMessage) (appwire.SessionMessageDelivery, error), workDir string) messageDaemon {
+	t.Helper()
 	client := llm.NewClient()
 	client.Register(adapter)
-	stateDir, workDir := t.TempDir(), t.TempDir()
+	stateDir := t.TempDir()
 	session, err := agent.NewSession(client, provider.NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(workDir), agent.SessionConfig{StateDir: stateDir, Sandbox: "off", MaxSubagentDepth: 2, PeerMessaging: true})
 	if err != nil {
 		t.Fatal(err)
@@ -406,8 +416,13 @@ func (h *messageHub) send(t *testing.T, request appwire.SessionMessageRequest) (
 // sendInContext sends a request under a context the caller controls, so a
 // test can end the send before every receiver was tried.
 func (h *messageHub) sendInContext(ctx context.Context, request appwire.SessionMessageRequest) (*appwire.SessionMessageResponse, error) {
-	ctx = context.WithValue(ctx, sessionBindingContextKey{}, appwire.SessionBinding{Ref: "local:caller", InstanceID: "caller", BindingID: "caller-binding"})
-	response, err := h.owner.Invoke(ctx, appwire.ManagerView{Ref: "local:caller"}, appwire.SessionOperationRequest{Message: &request})
+	caller := h.caller
+	if caller == "" {
+		caller = "local:caller"
+	}
+	callerID := strings.TrimPrefix(caller, "local:")
+	ctx = context.WithValue(ctx, sessionBindingContextKey{}, appwire.SessionBinding{Ref: caller, InstanceID: callerID, BindingID: callerID + "-binding"})
+	response, err := h.owner.Invoke(ctx, appwire.ManagerView{Ref: caller}, appwire.SessionOperationRequest{Message: &request})
 	return response.Message, err
 }
 

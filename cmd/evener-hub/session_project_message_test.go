@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
@@ -45,8 +47,15 @@ type projectReceiver struct {
 // sent.
 func startProjectReceiver(t *testing.T) *projectReceiver {
 	t.Helper()
+	return startProjectReceiverIn(t, t.TempDir())
+}
+
+// startProjectReceiverIn is startProjectReceiver for a session that works in
+// workDir.
+func startProjectReceiverIn(t *testing.T, workDir string) *projectReceiver {
+	t.Helper()
 	r := &projectReceiver{}
-	r.daemon = startMessageDaemon(t, &peersCallingAdapter{}, func(_ *agent.Session, m agent.PeerMessage) (appwire.SessionMessageDelivery, error) {
+	r.daemon = startMessageDaemonIn(t, &peersCallingAdapter{}, func(_ *agent.Session, m agent.PeerMessage) (appwire.SessionMessageDelivery, error) {
 		r.arrived++
 		if slices.ContainsFunc(r.received, func(kept agent.PeerMessage) bool { return kept.ID == m.ID }) {
 			return appwire.SessionMessageWoken, nil
@@ -56,7 +65,7 @@ func startProjectReceiver(t *testing.T) *projectReceiver {
 			r.onAccepted()
 		}
 		return appwire.SessionMessageWoken, r.answer
-	})
+	}, workDir)
 	return r
 }
 
@@ -536,6 +545,58 @@ func TestProjectMessageFromDirectoryWithoutRepositoryEndsAtLocalRoster(t *testin
 	}
 	if asked.Load() != 0 {
 		t.Errorf("the peer hub was asked %d times, want a directory scope to end at the local roster", asked.Load())
+	}
+}
+
+// A session whose working directory was deleted keeps the project navigation
+// filed it under, as the rail does: a send from it reaches the other running
+// sessions of that project instead of being refused for a missing directory.
+// The hub's own capture supplies that project, from the entry its index saved
+// while the directory still existed.
+func TestProjectMessageFromDeletedDirectoryReachesRecordedProject(t *testing.T) {
+	t.Parallel()
+	// One checkout: the receiver works at its root and the caller worked in a
+	// directory of it that has since been removed.
+	root := t.TempDir()
+	gittest.Run(t, root, "init", "-q")
+	neighbor := startProjectReceiverIn(t, root)
+	gone := filepath.Join(root, "gone")
+	if err := os.Mkdir(gone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	project := resolvedProject(t, root)
+	caller := peerEntry(900, "02wMz5Txv1C3Hut0M8GCeB")
+	caller.WorkingDir = gone
+	o := newMessageOperations(t, []messageDaemon{neighbor.daemon}, caller)
+	// The index filed the caller under the project in the state directory the
+	// project's ID names, as it does for every saved session.
+	stateRoot := t.TempDir()
+	buildRPCSessionWithWorkingDir(t, filepath.Join(stateRoot, "projects", project.ID), caller.SessionID, gone)
+	o.cfg.Past = newRebuiltPastIndex(t, filepath.Join(stateRoot, "projects", "*"))
+	web := NewWebServer(o.cfg)
+	o.navigation = newNavigationService(navigationServiceConfig{Source: webNavigationSource{web: web}})
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+
+	hub := &messageHub{owner: o, caller: "local:" + caller.SessionID}
+	response, err := hub.send(t, appwire.SessionMessageRequest{ClientMutationID: "m1", Text: "Anyone still here?", ToProject: true})
+	if err != nil {
+		t.Fatalf("project send: %v", err)
+	}
+	if response == nil || response.Project == nil {
+		t.Fatalf("receipt = %+v, want a project receipt", response)
+	}
+	receipt := response.Project
+
+	if got := sortedReceiptRefs(receipt.Delivered, func(d appwire.SessionProjectDelivered) string { return d.Ref }); !slices.Equal(got, []string{neighbor.ref()}) {
+		t.Errorf("delivered %v, want the session beside the caller %s", got, neighbor.ref())
+	}
+	if receipt.Scope != (appwire.SessionCallerScope{Directory: project.ID, Host: appwire.LocalSourceID}) {
+		t.Errorf("scope = %+v, want the caller's recorded project", receipt.Scope)
+	}
+	if len(neighbor.received) != 1 {
+		t.Errorf("the neighbor received %d messages, want one", len(neighbor.received))
 	}
 }
 
