@@ -176,6 +176,9 @@ public final class TranscriptPresentation {
         var streaming = false
         /// Parses of a settled source that have not landed yet.
         var parsing = 0
+        /// A streamed update whose parsed rows have not been reported to Find yet.
+        var pendingRowsParse: Task<Void, Never>?
+        var rowsWait: Task<Void, Never>?
     }
 
     init(transcript: SessionTranscript, thread: ThreadStore) {
@@ -844,24 +847,21 @@ public final class TranscriptPresentation {
         } else {
             trailing = .refresh
         }
-        if stale, !pendingFindNavigation.isEmpty, !findNavigationDeferred {
+        if stale, !searchingEarlier, !pendingFindNavigation.isEmpty, !findNavigationDeferred {
             findNavigationDeferred = true
             scheduleFindSearch(query: updated.query, words: words, selection: trailing)
             return
         }
-        let navigation = pendingFindNavigation
-        pendingFindNavigation = []
         findNavigationDeferred = false
-        if navigation.isEmpty {
+        if searchingEarlier {
+            continueSearchingEarlier()
             if stale {
                 scheduleFindSearch(query: updated.query, words: words, selection: trailing)
-                return
             }
-            continueSearchingEarlier()
             return
         }
-        for action in navigation {
-            guard !searchingEarlier else { break }
+        while !searchingEarlier, !pendingFindNavigation.isEmpty {
+            let action = pendingFindNavigation.removeFirst()
             startSearch(direction: action.direction, all: action.all)
         }
         if stale {
@@ -934,6 +934,15 @@ public final class TranscriptPresentation {
         continueSearchingEarlier()
     }
 
+    /// Applies Find navigation queued while an earlier page was being searched.
+    private func resumePendingFindNavigation() {
+        guard !findPending, !findSearching else { return }
+        while !searchingEarlier, !pendingFindNavigation.isEmpty {
+            let action = pendingFindNavigation.removeFirst()
+            startSearch(direction: action.direction, all: action.all)
+        }
+    }
+
     public func stopSearchingEarlier() {
         guard searchingEarlier else { return }
         thread.olderPages.cancel("find")
@@ -959,6 +968,7 @@ public final class TranscriptPresentation {
                 self.find = find
             }
             stopSearchingEarlier()
+            resumePendingFindNavigation()
             return
         }
         if bodySearch != nil { return }
@@ -995,6 +1005,7 @@ public final class TranscriptPresentation {
             find.current = next
             self.find = find
             stopSearchingEarlier()
+            resumePendingFindNavigation()
         } else if !seekingAll, searchDirection > 0, thread.model?.olderCursor != nil {
             // The next hit after the newest is the oldest hit in the whole
             // conversation, which may still be several outline pages away.
@@ -1008,6 +1019,7 @@ public final class TranscriptPresentation {
                 self.find = find
             }
             stopSearchingEarlier()
+            resumePendingFindNavigation()
         } else if let cursor = thread.model?.olderCursor, cursor != searchedCursor {
             searchedCursor = cursor
             thread.olderPages.request("find")
@@ -1087,6 +1099,14 @@ public final class TranscriptPresentation {
         if findSearch != nil { return }
         if findPublishedVersion == blocksVersion, pendingFindSelection == nil { return }
         scheduleFindSearch(query: find.query, words: words, selection: pendingFindSelection ?? .refresh)
+    }
+
+    /// A reply's parsed words changed without changing its blocks, so Find's
+    /// snapshot is stale even though the block list is equal.
+    private func findTextChanged() {
+        guard !closed, find != nil else { return }
+        blocksVersion += 1
+        refreshFind()
     }
 
     // MARK: Following the transcript
@@ -1380,12 +1400,27 @@ public final class TranscriptPresentation {
             reply.source = message.markdown
             reply.streaming = message.streaming
             let parse = reply.content.update(message.markdown, isStreaming: message.streaming)
-            guard !message.streaming else { continue }
+            if message.streaming {
+                reply.pendingRowsParse = parse
+                if reply.rowsWait == nil {
+                    reply.rowsWait = Task { [weak self, weak reply] in
+                        defer { reply?.rowsWait = nil }
+                        while let parse = reply?.pendingRowsParse {
+                            reply?.pendingRowsParse = nil
+                            await parse.value
+                            guard let self, !self.closed else { return }
+                            self.findTextChanged()
+                        }
+                    }
+                }
+                continue
+            }
             reply.parsing += 1
             Task { [weak self] in
                 await parse.value
                 reply.parsing -= 1
                 guard let self, !self.closed, reply.parsing == 0 else { return }
+                self.findTextChanged()
                 self.arrange()
             }
         }
