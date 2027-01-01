@@ -53,6 +53,25 @@ func disableSessionNaming(s *Session) {
 	s.nameSessionFromTextFunc = func(context.Context, string, string) error { return nil }
 }
 
+// summaryFoldResponder returns a scripted summarizer that ends its fold with summary.
+func summaryFoldResponder(summary string) func(llm.Request) llm.Response {
+	return func(llm.Request) llm.Response {
+		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\n" + summary + "\n[END SUMMARY]")}
+	}
+}
+
+// requestProbeForcedCompaction requests a forced compaction with the probe
+// reload selection and returns its generation.
+func requestProbeForcedCompaction(t *testing.T, s *Session, note, instructions string) uint64 {
+	t.Helper()
+	forced, err := s.requestSkillCompaction(context.Background(), note, instructions,
+		schema.SkillReloadSelection{State: "valid", Names: []string{"scope:probe"}})
+	if err != nil {
+		t.Fatalf("requestSkillCompaction: %v", err)
+	}
+	return forced
+}
+
 // historyContainsSubstring reports whether any turn's text contains substr.
 // The summarize layer wraps the model's reply in its own [CONTEXT SUMMARY]
 // envelope, so fold results are matched by content substring, never exact
@@ -503,11 +522,7 @@ func TestSkillCompaction_LosingAttempt(t *testing.T) {
 	id := s.Meta().ID
 	evs, evMu, done := collectEvents(s)
 
-	forced, err := s.requestSkillCompaction(context.Background(), "keep", "opaque-instructions",
-		schema.SkillReloadSelection{State: "valid", Names: []string{"scope:probe"}})
-	if err != nil {
-		t.Fatalf("requestSkillCompaction: %v", err)
-	}
+	forced := requestProbeForcedCompaction(t, s, "keep", "opaque-instructions")
 	s.applyPendingForceCompact(context.Background())
 
 	if n := summarizeCalls.Load(); n != 2 {
@@ -578,11 +593,7 @@ func TestSkillCompaction_CompetingForced(t *testing.T) {
 	id := s.Meta().ID
 	evs, evMu, done := collectEvents(s)
 
-	forced, err := s.requestSkillCompaction(context.Background(), "", "opaque-instructions",
-		schema.SkillReloadSelection{State: "valid", Names: []string{"scope:probe"}})
-	if err != nil {
-		t.Fatalf("requestSkillCompaction: %v", err)
-	}
+	forced := requestProbeForcedCompaction(t, s, "", "opaque-instructions")
 
 	// An unrelated manual fold publishes a real compaction in the window
 	// before the forced operation's own dispatch. It must not adopt the
@@ -677,11 +688,7 @@ func TestSkillCompaction_ConcurrentSteering(t *testing.T) {
 		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nSUMMARY_f1e9\n[END SUMMARY]")}
 	})
 	id := s.Meta().ID
-	forced, err := s.requestSkillCompaction(context.Background(), "steer-note", "opaque-instructions",
-		schema.SkillReloadSelection{State: "valid", Names: []string{"scope:probe"}})
-	if err != nil {
-		t.Fatalf("requestSkillCompaction: %v", err)
-	}
+	forced := requestProbeForcedCompaction(t, s, "steer-note", "opaque-instructions")
 
 	dispatch := make(chan struct{})
 	go func() {
@@ -745,11 +752,7 @@ func TestSkillCompaction_FinalSummary(t *testing.T) {
 		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nSUMMARY_f1e9\n[END SUMMARY]")}
 	})
 	id := s.Meta().ID
-	forced, err := s.requestSkillCompaction(context.Background(), "final-note", "opaque-instructions",
-		schema.SkillReloadSelection{State: "valid", Names: []string{"scope:probe"}})
-	if err != nil {
-		t.Fatalf("requestSkillCompaction: %v", err)
-	}
+	forced := requestProbeForcedCompaction(t, s, "final-note", "opaque-instructions")
 	s.applyPendingForceCompact(context.Background())
 
 	if n := summarizeCalls.Load(); n != 1 {
@@ -799,24 +802,16 @@ func TestSkillCompaction_FinalSummary(t *testing.T) {
 // then claims and delivers it — the reopened flow proven across a restart.
 func TestSkillCompaction_RestartBeforePublish(t *testing.T) {
 	t.Parallel()
-	s, stateDir := newSkillPublicationSession(t, "restart-before-cheap", func(llm.Request) llm.Response {
-		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nSUMMARY_f1e9\n[END SUMMARY]")}
-	})
+	s, stateDir := newSkillPublicationSession(t, "restart-before-cheap", summaryFoldResponder("SUMMARY_f1e9"))
 	id := s.Meta().ID
-	forced, err := s.requestSkillCompaction(context.Background(), "restart-note", "restart-instructions",
-		schema.SkillReloadSelection{State: "valid", Names: []string{"scope:probe"}})
-	if err != nil {
-		t.Fatalf("requestSkillCompaction: %v", err)
-	}
+	forced := requestProbeForcedCompaction(t, s, "restart-note", "restart-instructions")
 	if receipts := publicationReceiptsFromTranscript(t, stateDir, id); len(receipts) != 0 {
 		t.Fatalf("before any publication there must be no receipts, got %+v", receipts)
 	}
 	// Crash before the round tail ever dispatched the fold.
 	s.Close()
 
-	restored := restoreForPublication(t, stateDir, id, "restart-before-cheap", func(llm.Request) llm.Response {
-		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nSUMMARY_f1e9\n[END SUMMARY]")}
-	})
+	restored := restoreForPublication(t, stateDir, id, "restart-before-cheap", summaryFoldResponder("SUMMARY_f1e9"))
 	disableSessionNaming(restored)
 	op := restored.pendingSkillCompactionSnapshot()
 	if op == nil || op.Generation != forced || op.Phase != "pending" {
@@ -863,15 +858,9 @@ func TestSkillCompaction_RestartBeforePublish(t *testing.T) {
 // publication identity, never re-armed, and the final handoff is preserved.
 func TestSkillCompaction_RestartAfterPublish(t *testing.T) {
 	t.Parallel()
-	s, stateDir := newSkillPublicationSession(t, "restart-after-cheap", func(llm.Request) llm.Response {
-		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nSUMMARY_f1e9\n[END SUMMARY]")}
-	})
+	s, stateDir := newSkillPublicationSession(t, "restart-after-cheap", summaryFoldResponder("SUMMARY_f1e9"))
 	id := s.Meta().ID
-	forced, err := s.requestSkillCompaction(context.Background(), "crash-note", "crash-instructions",
-		schema.SkillReloadSelection{State: "valid", Names: []string{"scope:probe"}})
-	if err != nil {
-		t.Fatalf("requestSkillCompaction: %v", err)
-	}
+	forced := requestProbeForcedCompaction(t, s, "crash-note", "crash-instructions")
 	// Snapshot the pre-publication metadata bytes — the stale state a crash
 	// between the winning publication and its metadata save would leave.
 	metaPath := schema.SessionMetaPath(stateDir, id)
@@ -955,9 +944,7 @@ func TestSkillCompaction_RestartAfterPublish(t *testing.T) {
 func TestSkillCompaction_StaleSnapshot(t *testing.T) {
 	t.Run("real two-cycle rewind", func(t *testing.T) {
 		t.Parallel()
-		s, stateDir := newSkillPublicationSession(t, "stale-snap-cheap", func(llm.Request) llm.Response {
-			return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nSUMMARY_f1e9\n[END SUMMARY]")}
-		})
+		s, stateDir := newSkillPublicationSession(t, "stale-snap-cheap", summaryFoldResponder("SUMMARY_f1e9"))
 		id := s.Meta().ID
 
 		// Cycle 1: its forced operation is claimed and delivered by its own
@@ -1130,9 +1117,7 @@ func TestSkillCompaction_StaleSnapshot(t *testing.T) {
 // both final handoffs instead of silently overwriting the restored one.
 func TestSkillCompaction_RestartHandoffIdentity(t *testing.T) {
 	t.Parallel()
-	summary := func(llm.Request) llm.Response {
-		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nSUMMARY_9d2f\n[END SUMMARY]")}
-	}
+	summary := summaryFoldResponder("SUMMARY_9d2f")
 	s, stateDir := newSkillPublicationSession(t, "handoff-id-cheap", summary)
 	id := s.Meta().ID
 	first, err := s.requestSkillCompaction(context.Background(), "first-note", "first-instructions",
@@ -1189,9 +1174,7 @@ func TestSkillCompaction_RestartHandoffIdentity(t *testing.T) {
 // COMPLETED delivery.
 func TestSkillCompaction_IntermediateSaveWindowRestore(t *testing.T) {
 	t.Parallel()
-	s, stateDir := newSkillPublicationSession(t, "intermediate-save-cheap", func(llm.Request) llm.Response {
-		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nSUMMARY_4b7c\n[END SUMMARY]")}
-	})
+	s, stateDir := newSkillPublicationSession(t, "intermediate-save-cheap", summaryFoldResponder("SUMMARY_4b7c"))
 	id := s.Meta().ID
 	metaPath := schema.SessionMetaPath(stateDir, id)
 	var windowBytes []byte
@@ -1214,11 +1197,7 @@ func TestSkillCompaction_IntermediateSaveWindowRestore(t *testing.T) {
 			windowBytes = b
 		}
 	})
-	forced, err := s.requestSkillCompaction(context.Background(), "window-note", "window-instructions",
-		schema.SkillReloadSelection{State: "valid", Names: []string{"scope:probe"}})
-	if err != nil {
-		t.Fatalf("requestSkillCompaction: %v", err)
-	}
+	forced := requestProbeForcedCompaction(t, s, "window-note", "window-instructions")
 	s.applyPendingForceCompact(context.Background())
 	if n := windowSaves.Load(); n != 1 {
 		t.Fatalf("test setup: the window save must have fired exactly once, got %d", n)

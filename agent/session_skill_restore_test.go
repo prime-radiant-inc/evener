@@ -1149,6 +1149,13 @@ func installedSkillRevision(t *testing.T, store, revision, directory, controls, 
 	return root, source
 }
 
+// installOldSkillPlugin installs the updated-plugin fixture's old alpha
+// revision into store.
+func installOldSkillPlugin(t *testing.T, store string) (string, string) {
+	t.Helper()
+	return installedSkillRevision(t, store, "old-revision", "alpha", "", "opaque-old")
+}
+
 func installedSkillCatalog(t *testing.T, root string) skill.Catalog {
 	t.Helper()
 	sources, diagnostics := plugin.SkillSources([]string{root})
@@ -1200,7 +1207,7 @@ func TestSkillActivation_UpdatedPluginRevision(t *testing.T) {
 				}
 				store = alias
 			}
-			oldRoot, _ := installedSkillRevision(t, store, "old-revision", "alpha", "", "opaque-old")
+			oldRoot, _ := installOldSkillPlugin(t, store)
 			pointInstalledSkill(t, store, oldRoot)
 			adapter := &fakeAdapter{name: "openai"}
 			if tc.route == "model_tool" {
@@ -1254,7 +1261,7 @@ func TestSkillActivation_UpdatedPluginGuards(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := t.TempDir()
-			oldRoot, _ := installedSkillRevision(t, store, "old-revision", "alpha", "", "opaque-old")
+			oldRoot, _ := installOldSkillPlugin(t, store)
 			s := newTestSession(t)
 			s.skills = installedSkillCatalog(t, oldRoot)
 			descriptor, err := s.skills.ResolveExact("scope:alpha")
@@ -1286,7 +1293,7 @@ func TestSkillActivation_UpdatedPluginUnavailable(t *testing.T) {
 	for _, change := range []string{"removed skill", "renamed skill", "renamed plugin", "removed install", "unreadable original", "unrelated broken hooks"} {
 		t.Run(change, func(t *testing.T) {
 			store := t.TempDir()
-			oldRoot, oldSource := installedSkillRevision(t, store, "old-revision", "alpha", "", "opaque-old")
+			oldRoot, oldSource := installOldSkillPlugin(t, store)
 			s := newTestSession(t)
 			s.skills = installedSkillCatalog(t, oldRoot)
 			newRoot, newSource := replaceInstalledSkillRevision(t, store, oldRoot, "alpha", "", "opaque-new", false)

@@ -428,10 +428,14 @@ func parkMidRoundSteer(t *testing.T, sess *Session, stopID string) {
 }
 
 // newServedQueuePersistSession returns a persisted queue session in dir with a
-// running consumer, the starting state of the durable steering cases.
+// running consumer, the starting state of the durable steering cases. Close is
+// registered before the consumer starts so a failing caller setup still tears
+// the session down; callers keep their defer Close for the established
+// teardown order, and Close is idempotent.
 func newServedQueuePersistSession(t *testing.T, dir string) *Session {
 	t.Helper()
 	sess := newQueuePersistTestSession(t, dir)
+	t.Cleanup(sess.Close)
 	serveSession(t, sess)
 	return sess
 }
