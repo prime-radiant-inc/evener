@@ -4,27 +4,35 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/schema/schematest"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
-func respond(resp llm.Response) func(context.Context) (llm.Response, error) {
-	return func(context.Context) (llm.Response, error) { return resp, nil }
+func TestConversationSignalsIgnoreTranscriptOnlyEntries(t *testing.T) {
+	plain := []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User("u")), schema.NewTurn(schema.TurnAssistant, llm.Assistant("a"))}
+	want, _ := (&Session{history: plain}).conversationSignals()
+	if got, _ := (&Session{history: schematest.InterleaveTranscriptOnly(plain)}).conversationSignals(); got != want {
+		t.Fatalf("history turns = %d, want %d", got, want)
+	}
 }
 
-func entriesOfKind(turns []schema.Turn, kind schema.TurnKind) []schema.Turn {
-	var out []schema.Turn
-	for _, turn := range turns {
-		if turn.Kind == kind {
-			out = append(out, turn)
-		}
+func TestExpandHistoryPassesOverTranscriptOnlyEntries(t *testing.T) {
+	plain := ResumeHistory(transcripttest.Entries(schematest.TurnsWithOrphanedCall()))
+	want := replay.Expand(plain, replay.Scope{})
+	if got := replay.Expand(schematest.InterleaveTranscriptOnly(plain), replay.Scope{}); !reflect.DeepEqual(got, want) {
+		gotJSON, _ := json.Marshal(got)
+		wantJSON, _ := json.Marshal(want)
+		t.Fatalf("wire messages differ:\n got %s\nwant %s", gotJSON, wantJSON)
 	}
-	return out
 }
 
 // communicate records its message before it announces it: when the event

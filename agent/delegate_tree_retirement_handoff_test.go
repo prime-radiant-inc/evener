@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm/registry"
@@ -558,24 +559,24 @@ func retirementCreateListingBarrier(t *testing.T, beforeReservation bool) {
 	entered, resume := make(chan struct{}), make(chan struct{})
 	var release sync.Once
 	defer release.Do(func() { close(resume) })
-	model := root.currentProfile().Model()
+	barrierModel := root.currentProfile().Model()
 	if beforeReservation {
 		// A different catalog model lists during selection; the same model takes
 		// the selection fast path and first lists during child initialization.
-		model = "gpt-4.1-nano"
+		barrierModel = "gpt-4.1-nano"
 	}
 	var listing sync.Once
 	adapter := &retirementDelegateAdapter{name: "openai", liveModels: func(context.Context) ([]registry.Model, error) {
 		listing.Do(func() { close(entered); <-resume })
-		return listedModels(model), nil
+		return listedModels(barrierModel), nil
 	}}
 	root.client = registryClient(t, map[string]registry.Provider{
 		"openai": {Base: "openai", APIKey: "fixture-key", Models: modelRows(root.currentProfile().Model(), "gpt-4.1-nano")},
 	}, adapter)
-	if _, reason := resolvePluginAgentRef(root.client.Registry(), root.currentProfile(), model); reason != "" {
+	if _, reason := model.ResolvePluginAgentRef(root.client.Registry(), root.currentProfile(), barrierModel); reason != "" {
 		t.Fatalf("barrier model is not selectable: %s", reason)
 	}
-	root.pluginAgents["retirement-list"] = plugin.Agent{Model: model}
+	root.pluginAgents["retirement-list"] = plugin.Agent{Model: barrierModel}
 	result := make(chan delegateResult, 1)
 	go func() {
 		result <- root.createDelegate(context.Background(), delegateArgs{Task: "before-reservation-sentinel", AgentType: "retirement-list"})

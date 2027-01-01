@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -129,6 +130,12 @@ func installFrontierTestWriter(t *testing.T, s *Session) *frontierTestFS {
 	return fs
 }
 
+func newFrontierWriterSession(t *testing.T) (*Session, *frontierTestFS) {
+	t.Helper()
+	s, _ := newExecutionSession(t)
+	return s, installFrontierTestWriter(t, s)
+}
+
 func awaitFrontierGate(t *testing.T, gate *frontierFileGate) {
 	t.Helper()
 	select {
@@ -140,8 +147,7 @@ func awaitFrontierGate(t *testing.T, gate *frontierFileGate) {
 
 func TestGoalContinuationEventFollowsItsRecord(t *testing.T) {
 	t.Parallel()
-	s, _ := newExecutionSession(t)
-	fs := installFrontierTestWriter(t, s)
+	s, fs := newFrontierWriterSession(t)
 	s.beginExecution("turn_m401")
 	gate := newFrontierFileGate(t)
 	fs.mu.Lock()
@@ -175,8 +181,7 @@ func TestGoalContinuationEventFollowsItsRecord(t *testing.T) {
 
 func TestExecutionFirstRecordSignalPrecedesRecoverySync(t *testing.T) {
 	t.Parallel()
-	s, _ := newExecutionSession(t)
-	fs := installFrontierTestWriter(t, s)
+	s, fs := newFrontierWriterSession(t)
 	s.beginExecution("turn_m402")
 	gate := newFrontierFileGate(t)
 	fs.mu.Lock()
@@ -227,8 +232,7 @@ func TestExecutionFrontierRetainedRecordsThroughEveryDoor(t *testing.T) {
 	t.Parallel()
 	for _, door := range []transcript.Door{transcript.DoorBuffered, transcript.DoorDurable, transcript.DoorSynced} {
 		t.Run([]string{"buffered", "durable", "synced"}[door], func(t *testing.T) {
-			s, _ := newExecutionSession(t)
-			fs := installFrontierTestWriter(t, s)
+			s, fs := newFrontierWriterSession(t)
 			w := s.attachedTranscript()
 			w.SyncInterval = 0
 			s.beginExecution("turn_m403")
@@ -286,8 +290,7 @@ func TestExecutionFrontierIgnoresUnrecordedWriterOutcomes(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"nil", "closed", "rollback"} {
 		t.Run(mode, func(t *testing.T) {
-			s, _ := newExecutionSession(t)
-			fs := installFrontierTestWriter(t, s)
+			s, fs := newFrontierWriterSession(t)
 			w := s.attachedTranscript()
 			s.beginExecution("turn_m404")
 			switch mode {
@@ -520,5 +523,177 @@ func TestExecutionFrontierAutomaticCompactionFirstPersist(t *testing.T) {
 		case <-time.After(30 * time.Second):
 			t.Fatal("automatic checkpoint emitted no first-record signal")
 		}
+	}
+}
+
+func TestExecutionFrontierAdvancesAtFirstRecordedEntry(t *testing.T) {
+	t.Parallel()
+	s, _ := newExecutionSession(t)
+	s.beginExecution("turn_m101")
+	if got := s.LatestExecutionTurnID(); got != "" {
+		t.Fatalf("unrecorded execution frontier = %q", got)
+	}
+	rec, err := s.attachedTranscript().Record(schema.Turn{Kind: schema.TurnSteering}, transcript.RecordOptions{Place: transcript.PlaceAsync})
+	if err != nil || !rec.Recorded || rec.Turn.TurnKind != schema.TurnSpanExecution {
+		t.Fatalf("first async record = %+v, %v", rec, err)
+	}
+	if got := s.LatestExecutionTurnID(); got != rec.Turn.TurnID {
+		t.Fatalf("recorded frontier = %q, want committed execution %q", got, rec.Turn.TurnID)
+	}
+}
+
+func TestExecutionFirstRecordSignalOncePerExecution(t *testing.T) {
+	t.Parallel()
+	for _, door := range []transcript.Door{transcript.DoorBuffered, transcript.DoorDurable, transcript.DoorSynced} {
+		t.Run([]string{"buffered", "durable", "synced"}[door], func(t *testing.T) {
+			s, _ := newExecutionSession(t)
+			s.beginExecution("turn_m102")
+			w := s.attachedTranscript()
+			for i := range 2 {
+				rec, err := w.Record(schema.Turn{Kind: schema.TurnCheckpoint}, transcript.RecordOptions{Door: door, Place: transcript.PlaceSession})
+				if err != nil || !rec.Recorded {
+					t.Fatalf("record %d = %+v, %v", i, rec, err)
+				}
+			}
+			s.completeExecution(schema.TurnCompleted)
+			s.Close()
+			var signals int
+			for ev := range s.Events() {
+				if ev.Kind == events.EventExecutionFirstRecorded {
+					signals++
+				}
+			}
+			if signals != 1 {
+				t.Fatalf("first-record signals = %d, want 1", signals)
+			}
+			if got := s.LatestExecutionTurnID(); got != "turn_m102" {
+				t.Fatalf("completed execution frontier = %q", got)
+			}
+		})
+	}
+}
+
+func TestExecutionFrontierPreservesInternalListenerOnHookReplacement(t *testing.T) {
+	t.Parallel()
+	s, _ := newExecutionSession(t)
+	var oldCalls, newCalls int
+	s.SetTranscriptRecordedFunc(func(transcript.Record) { oldCalls++ })
+	s.SetTranscriptRecordedFunc(func(transcript.Record) { newCalls++ })
+	s.beginExecution("turn_m103")
+	if rec, err := s.attachedTranscript().Record(schema.Turn{Kind: schema.TurnSteering}, transcript.RecordOptions{Place: transcript.PlaceAsync}); err != nil || !rec.Recorded {
+		t.Fatalf("record = %+v, %v", rec, err)
+	}
+	if oldCalls != 0 || newCalls != 1 {
+		t.Fatalf("replaced hook calls = %d, current calls = %d", oldCalls, newCalls)
+	}
+	s.SetTranscriptRecordedFunc(nil)
+	s.completeExecution(schema.TurnCompleted)
+	s.beginExecution("turn_m104")
+	if rec, err := s.attachedTranscript().Record(schema.Turn{Kind: schema.TurnSteering}, transcript.RecordOptions{Place: transcript.PlaceAsync}); err != nil || !rec.Recorded {
+		t.Fatalf("record = %+v, %v", rec, err)
+	}
+	if got := s.LatestExecutionTurnID(); got != "turn_m104" || newCalls != 1 {
+		t.Fatalf("frontier after removing external hook = %q, calls = %d", got, newCalls)
+	}
+}
+
+func TestExecutionFrontierIgnoresPreservedFirstEntryCopies(t *testing.T) {
+	t.Parallel()
+	s, _ := newExecutionSession(t)
+	s.beginExecution("turn_m105")
+	w := s.attachedTranscript()
+	if rec, err := w.Record(schema.Turn{Kind: schema.TurnCheckpoint}, transcript.RecordOptions{Place: transcript.PlaceSession}); err != nil || !rec.Recorded {
+		t.Fatalf("first record = %+v, %v", rec, err)
+	}
+	ordinal := uint64(1)
+	preserved := schema.Turn{Kind: schema.TurnSteering, TurnID: "turn_m99", TurnKind: schema.TurnSpanExecution, OriginalOrdinal: &ordinal}
+	if rec, err := w.Record(preserved, transcript.RecordOptions{Place: transcript.PlaceVerbatim}); err != nil || !rec.Recorded {
+		t.Fatalf("preserved record = %+v, %v", rec, err)
+	}
+	if got := s.LatestExecutionTurnID(); got != "turn_m105" {
+		t.Fatalf("frontier after preserved copy = %q", got)
+	}
+}
+
+func TestExecutionFrontierPairSeedAndCommitOrder(t *testing.T) {
+	t.Parallel()
+	s, _ := newExecutionSession(t)
+	seed := []transcript.Entry{{Turn: schema.Turn{TurnID: "turn_m501", TurnKind: schema.TurnSpanExecution}}}
+	s.announcements.Seed(transcript.EntriesOf(seed))
+	want := events.ExecutionFrontier{TurnID: "turn_m501", Sequence: 1}
+	if got := s.LatestExecutionFrontier(); got != want {
+		t.Fatalf("seed pair=%+v want=%+v", got, want)
+	}
+	s.announcements.Seed(transcript.EntriesOf([]transcript.Entry{{Turn: schema.Turn{TurnID: "stale-seed", TurnKind: schema.TurnSpanExecution}}}))
+	fs := installFrontierTestWriter(t, s)
+	s.beginExecution("turn_m502")
+	fs.mu.Lock()
+	fs.failSyncs = 1 // Successful rollback, so no whole line is recorded.
+	fs.mu.Unlock()
+	w := s.attachedTranscript()
+	rec, err := w.Record(schema.Turn{Kind: schema.TurnSteering}, transcript.RecordOptions{Door: transcript.DoorSynced, Place: transcript.PlaceAsync})
+	if rec.Recorded || !errors.Is(err, errFrontierFileFault) {
+		t.Fatalf("failed record did not exercise rollback: rec=%+v err=%v", rec, err)
+	}
+	if got := s.LatestExecutionFrontier(); got != want {
+		t.Fatalf("seed retry, unrecorded execution or rollback advanced pair: got=%+v want=%+v", got, want)
+	}
+	rec, err = w.Record(schema.Turn{Kind: schema.TurnSteering}, transcript.RecordOptions{Place: transcript.PlaceAsync})
+	if err != nil || !rec.Recorded || rec.Turn.TurnKind != schema.TurnSpanExecution {
+		t.Fatalf("retry first record=%+v err=%v", rec, err)
+	}
+	want = events.ExecutionFrontier{TurnID: "turn_m502", Sequence: 2}
+	if got := s.LatestExecutionFrontier(); got != want {
+		t.Fatalf("commit pair=%+v want=%+v", got, want)
+	}
+	ordinal := uint64(1)
+	for _, turn := range []schema.Turn{
+		{Kind: schema.TurnSteering},
+		{Kind: schema.TurnSteering, TurnID: "copied-old", TurnKind: schema.TurnSpanExecution, OriginalOrdinal: &ordinal},
+		{Kind: schema.TurnSteering, TurnID: "gap", TurnKind: schema.TurnSpanGap},
+	} {
+		if rec, err := w.Record(turn, transcript.RecordOptions{Place: transcript.PlaceVerbatim}); err != nil || !rec.Recorded {
+			t.Fatalf("non-first record=%+v err=%v", rec, err)
+		}
+	}
+	s.completeExecution(schema.TurnCompleted)
+	s.beginExecution("turn_m503")
+	s.announcements.Seed(transcript.EntriesOf(seed))
+	if got := s.LatestExecutionFrontier(); got != want {
+		t.Fatalf("copy, gap, completion, unrecorded start or stale seed changed pair: got=%+v want=%+v", got, want)
+	}
+}
+
+func TestExecutionFrontierPairConcurrentCommits(t *testing.T) {
+	t.Parallel()
+	s, _ := newExecutionSession(t)
+	w := s.attachedTranscript()
+	for round := 1; round <= 4; round++ {
+		id := fmt.Sprintf("turn_m%d", 510+round)
+		s.beginExecution(id)
+		start := make(chan struct{})
+		errors := make(chan error, 8)
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				<-start
+				rec, err := w.Record(schema.Turn{Kind: schema.TurnSteering}, transcript.RecordOptions{Place: transcript.PlaceAsync})
+				if err != nil || !rec.Recorded {
+					errors <- fmt.Errorf("record=%+v err=%w", rec, err)
+					return
+				}
+				want := events.ExecutionFrontier{TurnID: id, Sequence: uint64(round)}
+				if got := s.LatestExecutionFrontier(); got != want {
+					errors <- fmt.Errorf("atomic pair=%+v want=%+v", got, want)
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+		close(errors)
+		for err := range errors {
+			t.Error(err)
+		}
+		s.completeExecution(schema.TurnCompleted)
 	}
 }

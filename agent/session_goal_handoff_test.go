@@ -237,6 +237,8 @@ func setObjective(t *testing.T, sess *Session, objective string) {
 	sess.getOrCreateGoalStore().Set(objective, sess.sclock().Now())
 }
 
+// --- Reminder cadence and continuation handoff ---
+
 // After a user turn makes progress, the drain hands off to a steering turn.
 // Completing the goal on that turn stops the loop and reports completion once.
 func TestGoalLoopRunsContinuationToComplete(t *testing.T) {
@@ -477,6 +479,8 @@ func TestGoalHandoffInterleaving(t *testing.T) {
 		runHandoffCase(t, tc)
 	}
 }
+
+// --- Live assessment, supplied input and retargeting ---
 
 // wireBlockingClassifier registers a scripted evaluator whose one step blocks
 // until the test releases it, so the goal can be replaced while the assessment
@@ -722,6 +726,8 @@ func TestGoalHandoffRetargetBeforeInterventionPublish(t *testing.T) {
 	}
 	requireGoalEnded(t, evs, "complete")
 }
+
+// --- Durable delivery and supervision handoff ---
 
 // TestGoalHandoffUncommittedDeliveryDoesNotArmSilentResume pins that a typed
 // delivery whose transcript write recorded nothing must not arm the silent

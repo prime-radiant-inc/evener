@@ -6,8 +6,14 @@ import (
 	"path/filepath"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/providers/anthropic"
+	"primeradiant.com/evener/llm/providers/chatcompletions"
+	"primeradiant.com/evener/llm/providers/google"
+	"primeradiant.com/evener/llm/providers/responses"
+	"primeradiant.com/evener/llm/registry"
 )
 
 func findToolDef(defs []llm.ToolDefinition, name string) (llm.ToolDefinition, bool) {
@@ -292,4 +298,73 @@ func TestSessionReadFileSchema_RegistryValidationAcceptsVisionPromptInAllRegimes
 	if err := memTool.Schema.Validate(memArgs); err != nil {
 		t.Fatalf("s.reg schema rejected memory_read vision_prompt in Regime 1: %v", err)
 	}
+}
+
+func TestDefEditFile_ProviderSchemaEmission(t *testing.T) {
+	t.Parallel()
+	defs := []llm.ToolDefinition{tool.DefEditFile()}
+
+	t.Run("anthropic", func(t *testing.T) {
+		emitted := defs
+		if sent, changed := (&anthropic.Protocol{}).EmitToolSchemas(defs, registry.Resolved{Protocol: registry.ProtocolAnthropic}); changed {
+			emitted = sent
+		}
+		if len(emitted) != 1 || emitted[0].Name != "edit_file" {
+			t.Fatalf("anthropic emitted = %+v", emitted)
+		}
+		props := emitted[0].Parameters["properties"].(map[string]any)
+		if _, ok := props["edits"]; !ok {
+			t.Fatalf("anthropic emitted missing edits: %+v", props)
+		}
+	})
+
+	t.Run("google", func(t *testing.T) {
+		emitted := defs
+		if sent, changed := (&google.Protocol{}).EmitToolSchemas(defs, registry.Resolved{Protocol: registry.ProtocolGoogle}); changed {
+			emitted = sent
+		}
+		if len(emitted) != 1 || emitted[0].Name != "edit_file" {
+			t.Fatalf("google emitted = %+v", emitted)
+		}
+		props := emitted[0].Parameters["properties"].(map[string]any)
+		if _, ok := props["edits"]; !ok {
+			t.Fatalf("google emitted missing edits: %+v", props)
+		}
+	})
+
+	t.Run("openai chatcompletions", func(t *testing.T) {
+		for _, strict := range []bool{false, true} {
+			row := registry.Resolved{Protocol: registry.ProtocolOpenAIChat}
+			row.Caps.StrictTools = new(strict)
+			emitted := defs
+			if sent, changed := (&chatcompletions.Protocol{}).EmitToolSchemas(defs, row); changed {
+				emitted = sent
+			}
+			if len(emitted) != 1 || emitted[0].Name != "edit_file" {
+				t.Fatalf("chatcompletions strict=%v emitted = %+v", strict, emitted)
+			}
+			props := emitted[0].Parameters["properties"].(map[string]any)
+			if _, ok := props["edits"]; !ok {
+				t.Fatalf("chatcompletions strict=%v missing edits: %+v", strict, props)
+			}
+		}
+	})
+
+	t.Run("openai responses", func(t *testing.T) {
+		for _, strict := range []bool{false, true} {
+			row := registry.Resolved{Protocol: registry.ProtocolOpenAIResponses}
+			row.Caps.StrictTools = new(strict)
+			emitted := defs
+			if sent, changed := (&responses.Protocol{}).EmitToolSchemas(defs, row); changed {
+				emitted = sent
+			}
+			if len(emitted) != 1 || emitted[0].Name != "edit_file" {
+				t.Fatalf("responses strict=%v emitted = %+v", strict, emitted)
+			}
+			props := emitted[0].Parameters["properties"].(map[string]any)
+			if _, ok := props["edits"]; !ok {
+				t.Fatalf("responses strict=%v missing edits: %+v", strict, props)
+			}
+		}
+	})
 }

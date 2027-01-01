@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcripttool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -123,4 +126,80 @@ func renderedToolCardLine(t *testing.T, name, argsJSON string) string {
 	}
 	t.Fatalf("no card line for %s in:\n%s", name, out)
 	return ""
+}
+
+// readTranscriptLines reads all non-empty lines from a JSONL transcript file.
+func readTranscriptLines(t *testing.T, path string) []string {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("open transcript file: %v", err)
+	}
+	defer f.Close()
+
+	var lines []string
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line == "" {
+			t.Fatal("unexpected blank line in transcript")
+		}
+		lines = append(lines, line)
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("scan transcript file: %v", err)
+	}
+	return lines
+}
+
+func transcriptEntries(t *testing.T, s *Session) []transcript.Entry {
+	t.Helper()
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), s.TranscriptPath(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return entries
+}
+
+// withoutRecordedIdentity is turn as a session appended it, before the writer
+// stamped the identity and model it records every entry with.
+func withoutRecordedIdentity(turn schema.Turn) schema.Turn {
+	turn.Format, turn.TurnID, turn.TurnKind, turn.Model = 0, "", "", ""
+	return turn
+}
+
+func respond(resp llm.Response) func(context.Context) (llm.Response, error) {
+	return func(context.Context) (llm.Response, error) { return resp, nil }
+}
+
+func entriesOfKind(turns []schema.Turn, kind schema.TurnKind) []schema.Turn {
+	var out []schema.Turn
+	for _, turn := range turns {
+		if turn.Kind == kind {
+			out = append(out, turn)
+		}
+	}
+	return out
+}
+
+func readBoundTranscript(t *testing.T, sources *transcripttool.Sources, args map[string]any, dest any) {
+	t.Helper()
+	reg := tool.NewRegistry()
+	for _, registered := range transcripttool.Tools(sources) {
+		if err := reg.Register(registered); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := callRegisteredTool(t, reg, nil, "read_transcript", string(raw))
+	if res.IsError || res.Truncated {
+		t.Fatalf("read_transcript: %+v", res)
+	}
+	if err := json.Unmarshal([]byte(res.Output), dest); err != nil {
+		t.Fatalf("decode read_transcript: %v (output: %s)", err, res.Output)
+	}
 }
