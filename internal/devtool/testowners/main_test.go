@@ -12,6 +12,7 @@ func fixture(t *testing.T) string {
 	t.Helper()
 	t.Setenv("GOWORK", "off")
 	t.Setenv("GOPROXY", "off")
+	t.Setenv("GOENV", "off")
 	t.Setenv("GOFLAGS", "")
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "peer"), 0o755); err != nil {
