@@ -522,20 +522,9 @@ func (h *sessionCodeBridgeHost) ExecTool(ctx context.Context, req codemode.Bridg
 		ExtendTimeout: req.ExtendTimeout,
 		OnHookStop:    req.OnHookStop,
 	})
-	res := codemode.BridgeToolResult{
-		OK:              out.OK,
-		ErrorCode:       out.ErrorCode,
-		ErrorMessage:    out.ErrorMessage,
-		StructuredError: out.Result.StructuredValue,
-		ArtifactRef:     out.ArtifactRef,
-		BreakerHint:     out.Result.BreakerHint,
-		SettledJob:      out.SettledJob,
-		LaunchedHandle:  out.LaunchedHandle,
-		Media:           out.Media,
-		HookStopped:     out.HookStopped,
-		HookStopReason:  out.HookStopReason,
-		Record:          out.Record,
-	}
+	res := out.BridgeToolResult
+	res.StructuredError = out.Result.StructuredValue
+	res.BreakerHint = out.Result.BreakerHint
 	if out.OK {
 		if out.Result.StructuredValue != nil {
 			res.Value = attachArtifactRefToStructuredValue(out.Result.StructuredValue, out.ArtifactRef)

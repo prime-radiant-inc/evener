@@ -53,20 +53,11 @@ type NestedToolRequest struct {
 	OnHookStop    func(reason string)
 }
 
-// nestedToolOutcome holds the structured result, audit record, and side-channel
-// observations produced by one Session.execNestedTool call.
+// nestedToolOutcome holds the structured result and the codemode bridge result
+// produced by one Session.execNestedTool call.
 type nestedToolOutcome struct {
-	Result         tool.ExecResult
-	Record         schema.CodeToolCallRecord
-	OK             bool
-	ErrorCode      string
-	ErrorMessage   string
-	ArtifactRef    string
-	SettledJob     *codemode.BridgeSettledJob
-	LaunchedHandle string
-	Media          *codemode.BridgeMedia
-	HookStopped    bool
-	HookStopReason string
+	Result tool.ExecResult
+	codemode.BridgeToolResult
 }
 
 // isCodeForbiddenTool reports whether a canonical tool name must never execute
@@ -181,19 +172,21 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 		}
 		res.IsError = true
 		return nestedToolOutcome{
-			Result:       res,
-			OK:           false,
-			ErrorCode:    code,
-			ErrorMessage: msg,
-			Record: schema.CodeToolCallRecord{
-				CallID:      innerCallID,
-				Tool:        canonical,
-				Intent:      intent,
-				Phase:       req.Phase,
-				ArgsPreview: argsPreview,
-				OK:          false,
-				DurationMS:  res.DurationMS,
-				ErrorCode:   code,
+			Result: res,
+			BridgeToolResult: codemode.BridgeToolResult{
+				OK:           false,
+				ErrorCode:    code,
+				ErrorMessage: msg,
+				Record: schema.CodeToolCallRecord{
+					CallID:      innerCallID,
+					Tool:        canonical,
+					Intent:      intent,
+					Phase:       req.Phase,
+					ArgsPreview: argsPreview,
+					OK:          false,
+					DurationMS:  res.DurationMS,
+					ErrorCode:   code,
+				},
 			},
 		}
 	}
@@ -388,26 +381,28 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 	s.notifyNestedToolWatch(canonical, innerCallID, call.Arguments, watchOut, watchErr, res.ToolState)
 
 	return nestedToolOutcome{
-		Result:         res,
-		OK:             !res.IsError,
-		ErrorCode:      errCode,
-		ErrorMessage:   nestedErrorMessage(res),
-		ArtifactRef:    artifactRef,
-		SettledJob:     settledJob,
-		LaunchedHandle: launchedHandle,
-		Media:          media,
-		HookStopped:    hookStopped,
-		HookStopReason: hookStopReason,
-		Record: schema.CodeToolCallRecord{
-			CallID:         innerCallID,
-			Tool:           canonical,
-			Intent:         intent,
-			Phase:          req.Phase,
-			ArgsPreview:    argsPreview,
+		Result: res,
+		BridgeToolResult: codemode.BridgeToolResult{
 			OK:             !res.IsError,
-			DurationMS:     res.DurationMS,
 			ErrorCode:      errCode,
+			ErrorMessage:   nestedErrorMessage(res),
+			ArtifactRef:    artifactRef,
+			SettledJob:     settledJob,
 			LaunchedHandle: launchedHandle,
+			Media:          media,
+			HookStopped:    hookStopped,
+			HookStopReason: hookStopReason,
+			Record: schema.CodeToolCallRecord{
+				CallID:         innerCallID,
+				Tool:           canonical,
+				Intent:         intent,
+				Phase:          req.Phase,
+				ArgsPreview:    argsPreview,
+				OK:             !res.IsError,
+				DurationMS:     res.DurationMS,
+				ErrorCode:      errCode,
+				LaunchedHandle: launchedHandle,
+			},
 		},
 	}
 }
