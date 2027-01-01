@@ -17,7 +17,7 @@ import (
 // can recover it. The recorded displays are pinned for the child without
 // seeding drafts, which only eligible authoring roots get. Any failure closes
 // the writer and returns the wrapped cause.
-func RecordDelegateContext(tw transcriptWriter, stateDir, parent, child string, entries []transcript.Entry) error {
+func RecordDelegateContext(tw *transcript.Writer, stateDir, parent, child string, entries []transcript.Entry) error {
 	if entries == nil {
 		return nil
 	}
@@ -28,7 +28,7 @@ func RecordDelegateContext(tw transcriptWriter, stateDir, parent, child string, 
 		// The inherited context is conversation only, stripped of the
 		// parent's identity (DelegateConversationEntries): the fresh child
 		// records it as its prelude.
-		rec, err := recordSeedTurn(tw, entry.Turn, transcript.PlaceSession)
+		rec, err := tw.Record(entry.Turn, transcript.RecordOptions{Door: transcript.DoorBuffered, Place: transcript.PlaceSession})
 		if err != nil {
 			_ = tw.Close()
 			return fmt.Errorf("persist inherited delegate context: %w", err)

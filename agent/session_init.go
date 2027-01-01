@@ -658,9 +658,6 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 			s.recorder.CreateFailed(hdr)
 		}
 	}
-	if inheritedContext != nil && tw == nil {
-		return nil, errors.New("fork delegate context requires a writable child transcript")
-	}
 	if err := branch.RecordDelegateContext(tw, s.stateDir, s.fork.parentID, s.id, inheritedContext); err != nil {
 		return nil, err
 	}

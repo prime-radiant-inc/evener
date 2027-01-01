@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/afero"
+
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/htmlapps"
@@ -292,7 +294,12 @@ const (
 // seeds.
 func newDelegateSeedWriter(t *testing.T, stateDir, parentID, childID string) *transcript.Writer {
 	t.Helper()
-	tw, err := transcript.NewWriter(schema.SessionTranscriptPath(stateDir, childID), transcript.Header{
+	return newDelegateSeedWriterWithFS(t, afero.NewOsFs(), stateDir, parentID, childID)
+}
+
+func newDelegateSeedWriterWithFS(t *testing.T, fs afero.Fs, stateDir, parentID, childID string) *transcript.Writer {
+	t.Helper()
+	tw, err := transcript.NewWriterWithFS(fs, schema.SessionTranscriptPath(stateDir, childID), transcript.Header{
 		SessionID: childID, ParentSessionID: parentID, ProfileID: "openai", Model: "gpt-5.2",
 		WorkingDir: t.TempDir(), CreatedAt: time.Now().UTC(),
 	})
@@ -433,12 +440,18 @@ func TestRecordDelegateContextNilAndEmptyContext(t *testing.T) {
 	if err := branch.RecordDelegateContext(nil, stateDir, parentID, childID, nil); err != nil {
 		t.Fatalf("nil inherited context = %v, want no-op", err)
 	}
+	if err := branch.RecordDelegateContext((*transcript.Writer)(nil), stateDir, parentID, childID, nil); err != nil {
+		t.Fatalf("nil inherited context with typed nil writer = %v, want no-op", err)
+	}
 	empty := branch.DelegateConversationEntries(nil)
 	if empty == nil || len(empty) != 0 {
 		t.Fatalf("empty inherited context = %#v, want a non-nil empty selection", empty)
 	}
 	if err := branch.RecordDelegateContext(nil, stateDir, parentID, childID, empty); err == nil {
 		t.Fatal("empty inherited context accepted a missing transcript writer")
+	}
+	if err := branch.RecordDelegateContext((*transcript.Writer)(nil), stateDir, parentID, childID, empty); err == nil {
+		t.Fatal("empty inherited context accepted a typed nil transcript writer")
 	}
 	path := schema.SessionTranscriptPath(stateDir, childID)
 	tw := newDelegateSeedWriter(t, stateDir, parentID, childID)
@@ -460,23 +473,36 @@ func TestRecordDelegateContextNilAndEmptyContext(t *testing.T) {
 
 var errInjectedDelegateSeed = errors.New("injected delegate seed write failure")
 
-type failingSeedWriter struct {
-	inner   *transcript.Writer
-	failAt  int
-	records int
+// writeFaultFS fails one deterministic Write on the transcript file: the
+// header is the first write, each seeded entry the next.
+type writeFaultFS struct {
+	afero.Fs
+	failOn int
+	err    error
 }
 
-func (w *failingSeedWriter) Record(turn schema.Turn, opts transcript.RecordOptions) (transcript.Record, error) {
-	n := w.records
-	w.records++
-	if n == w.failAt {
-		return transcript.Record{}, errInjectedDelegateSeed
+func (fs *writeFaultFS) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	f, err := fs.Fs.OpenFile(name, flag, perm)
+	if err != nil {
+		return nil, err
 	}
-	return w.inner.Record(turn, opts)
+	return &writeFaultFile{File: f, failOn: fs.failOn, err: fs.err}, nil
 }
 
-func (w *failingSeedWriter) Stat() (os.FileInfo, error) { return w.inner.Stat() }
-func (w *failingSeedWriter) Close() error               { return w.inner.Close() }
+type writeFaultFile struct {
+	afero.File
+	writes int
+	failOn int
+	err    error
+}
+
+func (f *writeFaultFile) Write(p []byte) (int, error) {
+	f.writes++
+	if f.writes == f.failOn {
+		return 0, f.err
+	}
+	return f.File.Write(p)
+}
 
 // A record failure returns its wrapped cause, leaves unrecorded entries
 // unstamped, closes the writer, and never reaches display pinning. A display
@@ -486,9 +512,9 @@ func TestRecordDelegateContextClosesWriterOnFailure(t *testing.T) {
 	t.Run("record failure", func(t *testing.T) {
 		t.Parallel()
 		fx := newDelegateSeedFixture(t)
-		tw := newDelegateSeedWriter(t, fx.stateDir, fx.parentID, fx.childID)
-		failing := &failingSeedWriter{inner: tw, failAt: 1}
-		err := branch.RecordDelegateContext(failing, fx.stateDir, fx.parentID, fx.childID, fx.entries)
+		fs := &writeFaultFS{Fs: afero.NewMemMapFs(), failOn: 3, err: errInjectedDelegateSeed}
+		tw := newDelegateSeedWriterWithFS(t, fs, fx.stateDir, fx.parentID, fx.childID)
+		err := branch.RecordDelegateContext(tw, fx.stateDir, fx.parentID, fx.childID, fx.entries)
 		if !errors.Is(err, errInjectedDelegateSeed) {
 			_ = tw.Close()
 			t.Fatalf("record failure = %v, want %v", err, errInjectedDelegateSeed)
