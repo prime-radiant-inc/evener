@@ -16,7 +16,6 @@ import (
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/conversation/branch"
@@ -557,25 +556,8 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	}()
 	s.wireJobManager(jm)
 	if s.cfg.ToolsOnly && s.cfg.ToolsOnlyResume {
-		if steering, err := loadQueues(s.stateDir, s.id); err != nil {
-			s.emit(events.WarningData{Message: fmt.Sprintf("restore: queue reload failed: %v", err)})
-		} else {
-			s.inbox.ReplaceSteering(admission.DaemonSourced[ImageAttachment](steering))
-		}
-		if err := jm.reconcileLostJobs(); err != nil {
-			return nil, fmt.Errorf("job reconcile: %w", err)
-		}
-		if err := jm.recoverForwardedTerminalEvents(); err != nil {
-			return nil, fmt.Errorf("nested job recovery: %w", err)
-		}
-		if err := jm.noticeUnrestoredWatchEnds(); err != nil {
-			return nil, fmt.Errorf("watch end notices: %w", err)
-		}
-		if err := jm.retryRestoredPendingWatchSends(); err != nil {
-			return nil, fmt.Errorf("watch send retry: %w", err)
-		}
-		if err := jm.armPendingTerminalNotifications(); err != nil {
-			return nil, fmt.Errorf("job notifications: %w", err)
+		if err := s.resumeToolsOnly(); err != nil {
+			return nil, err
 		}
 	}
 

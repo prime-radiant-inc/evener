@@ -793,7 +793,11 @@ The hold states the wait, not the drain's whole span. The drain also runs turns
 to handle a job completion, child update, or its own announcement, and during one the delegate
 is working: the hold is suspended for that turn and restored as the drain parks
 again, so a read in that window reports the work the delegate is doing instead
-of a wait it is not in.
+of a wait it is not in. The [drain progress](../../agent/internal/supervision/drain_progress.go)
+owns quiet-pass and wake bookkeeping, and
+[background escalation](../../agent/internal/supervision/background_escalation.go)
+owns per-set announcement counts and watch suppression; the session keeps its
+wake probes, lock lifetimes and turn effects.
 
 A subagent row's leading mark is the session status dot on every surface. On the
 web, `SubagentDot` keeps `StatusDot`'s turning alive ring on every open run

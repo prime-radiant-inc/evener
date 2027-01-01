@@ -708,8 +708,10 @@ records, pending-turn settlement, persisted recovery outcomes and selected
 command preparation evidence.
 S11 builds [two views](../../agent/internal/admission/projection.go) from one
 snapshot: the queue in arrival order and pending input in mutation ID order.
-After each turn, S11 [chooses the next action](../../agent/internal/admission/drain.go).
-Claimed input takes priority over notifications and goal continuations.
+After each turn, S11 [chooses the next action and tail permissions](../../agent/internal/admission/drain.go).
+Claimed input takes priority over notifications and goal continuations; the
+same decision gates notification consultation, quiet-yield goal holds,
+delegate attention drives, and inline continuations.
 [Admission](../../agent/internal/admission/carrier.go) owns steering carrier
 priority, the open rail and whether waiting steering precedes a start or queued
 message. [Recovered steering](../../agent/internal/admission/stop.go) and
@@ -723,7 +725,8 @@ Command selection resolves catalog keys and expands bodies in
 preparation evidence in [mutationstore](../../agent/internal/mutationstore/store.go),
 and [admission](../../agent/internal/admission/commands.go) appends the selected
 bodies beside the original input.
-The loop owns queue claims and evaluates the goal when admission allows it.
+The loop owns queue claims, lock lifetimes, effects and ordering, and
+evaluates the goal when admission allows it.
 One [native run](../../agent/turn_run.go) lasts for one input. Its
 [round driver](../../agent/internal/turn/rounds.go) tracks tool progress and
 pending previews across rounds. It times each round, passes tool calls from
@@ -809,7 +812,12 @@ accepts and encodes a result schema before describe reads sandbox, environment,
 profile or provenance state, and restores committed result-schema bytes into
 an independent map for idle restore and prepared runs. The [live drain](../../agent/session_jobtree_drain.go)
 uses [child grace windows](../../agent/internal/supervision/children/drain.go)
-to stop waiting for a stalled run without skipping its successor.
+to stop waiting for a stalled run without skipping its successor. Its
+[drain progress](../../agent/internal/supervision/drain_progress.go) owns the
+quiet-pass backoff cadence, wake carry and outstanding verdict, and
+[background escalation](../../agent/internal/supervision/background_escalation.go)
+owns per-set announcement counts, full-park arming and watch suppression; the
+session keeps its wake probes, lock lifetimes and turn effects.
 
 On restore, [`delegatestore.State`](../../agent/internal/delegatestore/attention_ancestor.go)
 finds the nearest idle, resumable ancestor with no pending stop. The session
