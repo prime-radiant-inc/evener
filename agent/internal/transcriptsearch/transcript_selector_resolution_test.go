@@ -133,6 +133,7 @@ func TestParentBucketAndIDSelectors(t *testing.T) {
 		{"bad token", false, "", "", "", true},
 		{"local:", false, "", "", "", true},
 		{"local:not-a-session-id", false, "", "", "", true},
+		{"proj:legacyproject:" + l.local, false, "", "", "", true},
 		{"proj:" + selectorOtherProject + ":" + l.local, true, "", "", "", true},
 	} {
 		dir := l.current

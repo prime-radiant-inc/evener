@@ -1668,11 +1668,4 @@ func TestParentBucketAndID(t *testing.T) {
 			t.Fatalf("got (%q,%q,%q)", bucket, id, scope)
 		}
 	})
-
-	t.Run("proj ref invalid project ID", func(t *testing.T) {
-		t.Parallel()
-		if _, _, _, err := parentBucketAndID("proj:../bad:02wMz5Txv2enqVTitaig6F", t.TempDir(), "02wMz5Txv2enqVTitaig6F"); err == nil {
-			t.Fatal("expected error for invalid project ID in ref")
-		}
-	})
 }
