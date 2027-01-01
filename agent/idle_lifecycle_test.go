@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -67,15 +68,15 @@ func TestIdleLifecycleJobsHooksAndCloseExport(t *testing.T) {
 	}
 	checkOutput := func(job, want string) string {
 		t.Helper()
-		read, err := loadSessionJobRecord(root, id, job, nil)
-		if err != nil || !read.found || !filepath.IsAbs(read.record.OutputPath) {
-			t.Fatalf("absolute output reference for %s: %+v, %v", job, read.record, err)
+		read, err := jobview.LoadSessionJobRecord(root, id, job, nil)
+		if err != nil || !read.Found() || !filepath.IsAbs(read.Record().OutputPath) {
+			t.Fatalf("absolute output reference for %s: %+v, %v", job, read.Record(), err)
 		}
 		page, ok, err := LoadSessionJobOutputPage(root, id, job, nil, 1024, nil)
 		if err != nil || !ok || page.Data != want {
 			t.Fatalf("job %s output: %q, found=%v, err=%v", job, page.Data, ok, err)
 		}
-		return read.record.OutputPath
+		return read.Record().OutputPath
 	}
 	oldJob := runJob(s, env, "one")
 	oldOutput := checkOutput(oldJob, "one")
