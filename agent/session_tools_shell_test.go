@@ -2369,3 +2369,117 @@ func TestShellTimeoutPolicyOneShotDefaults(t *testing.T) {
 		}
 	})
 }
+
+// s1cov_instantExitExecutor completes synchronously so the foreground runShell
+// path settles through the returned settle closure.
+type s1cov_instantExitExecutor struct{}
+
+func (s1cov_instantExitExecutor) StreamCommand(_ context.Context, _ string, _ string, _ map[string]string, out io.Writer) (*execenv.StreamHandle, error) {
+	_, _ = out.Write([]byte("done output\n"))
+	return &execenv.StreamHandle{
+		Wait:   func() (int, error) { return 0, nil },
+		Signal: func() {},
+	}, nil
+}
+
+// A closing job manager can't stand up the delayed shell, so runShell fails to
+// start.
+func TestS1Cov_runShell_ClosingFailsToStart(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	jm.mu.Lock()
+	jm.closing = true
+	jm.mu.Unlock()
+	res := runShell(context.Background(), jm, s1cov_instantExitExecutor{}, shelltool.Request{Command: "x", BlockTimeoutMS: 5000})
+	if res.Status != string(jobstore.StatusFailed) || res.Reason != "start_failed" {
+		t.Fatalf("res = %+v, want failed/start_failed", res)
+	}
+}
+
+// The foreground settle closure discards the job when its deferred durable start
+// commit fails.
+func TestS1Cov_runShell_SettleCommitFailureDiscards(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	res := runShell(context.Background(), jm, s1cov_instantExitExecutor{}, shelltool.Request{Command: "x", BlockTimeoutMS: 5000})
+	if res.Settle == nil {
+		t.Fatalf("foreground completion must return a settle closure; res = %+v", res)
+	}
+	// The deferred start-event commit fails: settle keeps=true → commit error →
+	// discard → empty job id.
+	failAppendN(jm, jobstore.EventJobStarted, 1)
+	if id := res.Settle(true); id != "" {
+		t.Fatalf("settle after commit failure = %q, want empty", id)
+	}
+}
+
+// The foreground settle closure still returns the job id when the terminal write
+// fails, handing the retry to a durable finalize goroutine.
+func TestS1Cov_runShell_SettleFinalizeFailureRetries(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	res := runShell(context.Background(), jm, s1cov_instantExitExecutor{}, shelltool.Request{Command: "x", BlockTimeoutMS: 5000})
+	if res.Settle == nil {
+		t.Fatalf("foreground completion must return a settle closure; res = %+v", res)
+	}
+	// Commit (start event) succeeds; the terminal finalize append fails once, so
+	// settle spawns the durable retry and still reports the kept job id.
+	failAppendN(jm, jobstore.EventJobFinished, 1)
+	id := res.Settle(true)
+	if id == "" {
+		t.Fatal("settle after finalize failure must still report the kept job id")
+	}
+	// Let the durable-retry goroutine reach quiescence on the healed seam.
+	waitForShellDone(t, jm, id)
+}
+
+// TestW2Conc_RunShellForegroundBlockTimeoutCommitFails pins the foreground
+// block-timeout promotion arm where committing the delayed job to durable
+// background fails: the block timer fires while the process is still running
+// (no runtime timeout), commitDelayedShell's durable EventJobStarted append is
+// injected to fail, and runShell must signal the process and return
+// failed/start_failed. Virtual time (jm.clock FakeClock) fires the block timer
+// deterministically while the real subprocess stays alive.
+func TestW2Conc_RunShellForegroundBlockTimeoutCommitFails(t *testing.T) {
+	t.Parallel()
+	jm, se := newShellTestRig(t)
+	clk := agenttest.NewFakeClock()
+	jm.clock = clk
+
+	// Fail the first durable EventJobStarted append; for a foreground delayed
+	// shell that first append happens inside commitDelayedShell.
+	failAppendN(jm, jobstore.EventJobStarted, 1)
+
+	resCh := make(chan shelltool.Result, 1)
+	go func() {
+		resCh <- runShell(context.Background(), jm, se, shelltool.Request{
+			Command:        "sleep 30",
+			BlockTimeoutMS: 1000,
+		})
+	}()
+
+	clk.BlockUntil(1) // block timer armed
+	clk.Advance(time.Second)
+
+	select {
+	case res := <-resCh:
+		if res.Status != string(jobstore.StatusFailed) || res.Reason != "start_failed" {
+			t.Fatalf("res = %+v, want failed/start_failed on commit failure", res)
+		}
+		if res.JobID != "" || res.RunningInBackground {
+			t.Fatalf("res = %+v, want no durable/background job on commit failure", res)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("runShell did not return after the block timer fired")
+	}
+}
+
+// A configured shell limit too small to hold the result's JSON is raised.
+func TestSessionRaisesAShellOutputLimitBelowTheJSONMinimum(t *testing.T) {
+	cfg := minimalTestSessionConfig(t)
+	cfg.ToolOutputLimits = map[string]schema.ToolOutputLimit{"shell": {MaxChars: 1}}
+	s := newSession(t, withConfig(cfg))
+	if got := s.reg.Get("shell").Limit.MaxChars; got != 800 {
+		t.Fatalf("shell limit = %d, want %d", got, 800)
+	}
+}
