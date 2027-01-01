@@ -327,6 +327,14 @@ describe("resource projection semantics", () => {
     const nodes = projectNodes([here, there], closed, sources);
     const filtered = filterRailNodes(nodes, createRailFilterContext("src", sources, new Map())!);
     expect(filtered.map((row) => row.id)).toEqual(nodes.map((row) => row.id));
+    const withSession = projectNodes(
+      [{ ...here, sessions: [session({ title: "Refactor parser" })] }, there],
+      closed,
+      sources,
+    );
+    const byPathAndTitle = filterRailNodes(withSession, createRailFilterContext("src refactor", sources, new Map())!);
+    expect(byPathAndTitle.map((row) => row.id)).toEqual(["projectnode:here"]);
+    expect(byPathAndTitle[0]?.children?.map((row) => row.id)).toEqual(withSession[0]?.children?.map((row) => row.id));
   });
   test("counts archived rows plus archived remainder in active and test projects", () => {
     const active = project({ sessions: [session({ tier: "archived" })], more_archived: 4 });
