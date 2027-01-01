@@ -557,8 +557,8 @@ final class DockTests: EvenerUITestCase {
             "the question's scroll view holds no transcript rows")
         XCTAssertTrue(card.buttons["dock.question.send"].exists)
         XCTAssertFalse(element("dock.field").exists)
-        tap("dock.question.other")
-        waitFor(first("dock.question.otherField", in: card))
+        XCTAssertTrue(waitFor(first("dock.question.otherField", in: card)).isHittable)
+        XCTAssertFalse(element("dock.question.other").exists)
         XCTAssertTrue(card.buttons["dock.question.send"].exists)
         XCTAssertFalse(element("dock.field").exists)
     }
@@ -570,7 +570,6 @@ final class DockTests: EvenerUITestCase {
         shot("harbor-approval-defer")
         tap("conversation.deferDecision")
         waitFor("dock.question")
-        tap("dock.question.other")
         let custom = "Two weeks offline"
         waitFor("dock.question.otherField").typeText(custom)
         // In a short window the keyboard leaves room for just the prompt,
@@ -579,7 +578,7 @@ final class DockTests: EvenerUITestCase {
         dismissTranscriptKeyboard()
         waitUntilStill(waitFor("dock.question.option.2"), "the question's option came to rest")
         tap("dock.question.option.2")
-        waitUntilGone(element("dock.question.otherField"))
+        waitUntilGone(element("dock.question.note"))
         XCTAssertTrue(element("dock.question.option.2").isSelected)
         let note = "Keep saved stations"
         type(note, into: "dock.question.note")
@@ -598,7 +597,7 @@ final class DockTests: EvenerUITestCase {
         XCTAssertEqual(waitFor("dock.question.note").value as? String, note)
         XCTAssertTrue(element("dock.question.send").isEnabled)
         shot("harbor-question-returned")
-        tap("dock.question.other")
+        // The own-words draft the option set aside is still the field's.
         XCTAssertEqual(waitFor("dock.question.otherField").value as? String, custom)
         shot("harbor-custom-returned")
     }
@@ -699,32 +698,69 @@ final class DockTests: EvenerUITestCase {
         waitUntilGone(element("dock.question"))
     }
 
-    /// The other answer is one of the choices, so the note on a choice comes
-    /// after it.
+    /// The answer field is the composer: the add menu, the field and Send
+    /// in one capsule, with the same rest and typing poses as the
+    /// conversation's own. The note on a choice sits above the composer.
+    func testTheAnswerFieldIsAComposerWithSendBesideIt() {
+        launch("-demo", "-session", "question")
+        let card = waitFor("dock.question").frame
+        let field = waitFor("dock.question.otherField")
+        let send = waitFor("dock.question.send")
+        let add = waitFor("dock.add")
+        XCTAssertFalse(element("dock.question.other").exists, "a separate own-words button remains")
+        XCTAssertTrue(card.contains(field.frame))
+        for control in [add, send] {
+            XCTAssertTrue(card.contains(control.frame), "\(control.identifier) left the card")
+            XCTAssertGreaterThanOrEqual(min(control.frame.width, control.frame.height), 44)
+        }
+        // The capsule's two poses: at rest the actions sit on the row under
+        // the field, the add menu at its leading edge and Send at its
+        // trailing corner. Typing keeps that arrangement and keeps Send in
+        // reach above the keyboard.
+        XCTAssertLessThanOrEqual(field.frame.maxY, send.frame.minY + 1, "Send is not under the field")
+        XCTAssertLessThan(add.frame.midX, send.frame.midX, "Send is not at the trailing edge")
+        XCTAssertLessThan(add.frame.minX, field.frame.minX + 1)
+        XCTAssertFalse(send.isEnabled)
+        field.tap()
+        field.typeText("Keep a week")
+        XCTAssertTrue(send.isEnabled)
+        let keyboard = waitForKeyboard()
+        XCTAssertLessThanOrEqual(send.frame.maxY, keyboard.frame.minY + 1, "Send is under the keyboard")
+        shot("dock-question-composer")
+        tap("dock.question.send")
+        waitUntilGone(element("dock.question"))
+        waitFor(element("transcript.row.user", holding: "Keep a week"))
+    }
+
+    /// Choosing an option keeps the answer field as the place a note goes.
     func testTheNoteFieldFollowsTheOtherAnswer() {
         launch("-demo", "-session", "question")
         tap("dock.question.option.0")
         let note = waitFor("dock.question.note")
-        XCTAssertLessThanOrEqual(element("dock.question.other").frame.maxY, note.frame.minY)
+        let field = waitFor("dock.question.otherField")
+        XCTAssertFalse(element("dock.question.other").exists)
+        XCTAssertGreaterThanOrEqual(field.frame.minY, note.frame.maxY, "the field is above the note")
+        // A chosen option, so Send is ready and the note stays optional.
+        XCTAssertTrue(element("dock.question.send").isEnabled)
     }
 
     func testAQuestionIsAnsweredInThePersonsOwnWords() {
         launch("-demo", "-session", "question")
-        tap("dock.question.other")
         let field = waitFor("dock.question.otherField")
         XCTAssertFalse(element("dock.question.send").isEnabled)
         let answer = "Keep a week and ask again later"
+        field.tap()
         field.typeText(answer)
         XCTAssertTrue(element("dock.question.send").isEnabled)
         shot("dock-question-own-words")
 
-        // An option taken instead puts the field away.
+        // An option taken instead puts the own-words draft away.
         waitForKeyboard()
         dismissTranscriptKeyboard()
         waitUntilStill(waitFor("dock.question.option.2"), "the question's option came to rest")
         tap("dock.question.option.2")
-        waitUntilGone(element("dock.question.otherField"))
-        tap("dock.question.other")
+        waitUntilGone(element("dock.question.note").exists ? element("dock.question.note") : element("dock.question.otherField"))
+        tap("dock.question.otherField")
         XCTAssertEqual(waitFor("dock.question.otherField").value as? String, answer)
         tap("dock.question.send")
         waitUntilGone(element("dock.question"))

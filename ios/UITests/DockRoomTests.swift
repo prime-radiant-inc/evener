@@ -72,13 +72,13 @@ final class DockRoomTests: EvenerUITestCase {
 
     func testTheOwnWordsFieldStaysAboveTheKeyboard() {
         launch("-demo", "-session", "question")
-        tap("dock.question.other")
         let field = waitFor("dock.question.otherField")
+        field.tap()
         field.typeText("Keep a week")
         settle()
         shot("room-own-words-keyboard")
         XCTAssertTrue(
-            element("dock.question.option.2").isHittable, "the question's card is not readable above Send")
+            element("dock.question.option.2").isHittable, "the question's card is not readable above the composer")
         sendAnswer(under: field)
         waitFor(element("transcript.row.user", holding: "Keep a week"))
     }
@@ -92,11 +92,14 @@ final class DockRoomTests: EvenerUITestCase {
         sendAnswer(under: field)
     }
 
+    /// Send sits under the field at the capsule's trailing corner, above
+    /// the keyboard and in reach.
     private func sendAnswer(under field: XCUIElement) {
         assertAboveKeyboard(field)
         let send = element("dock.question.send")
         XCTAssertFalse(element("dock.field").exists)
-        XCTAssertGreaterThanOrEqual(send.frame.minY, field.frame.maxY)
+        assertAboveKeyboard(send)
+        XCTAssertGreaterThanOrEqual(send.frame.minY, field.frame.maxY - 1)
         XCTAssertTrue(inSightClearOfThePill(send) && send.isHittable)
         send.tap()
         waitUntilGone(element("dock.question"))
@@ -204,10 +207,9 @@ final class DockRoomTests: EvenerUITestCase {
         waitFor("dock.question")
         addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
         rotate(to: .landscapeLeft)
-        let other = waitFor("dock.question.other")
-        scrollToControl(other, in: element("transcript"))
-        other.tap()
         let field = waitFor("dock.question.otherField")
+        scrollToControl(field, in: element("transcript"))
+        field.tap()
         typeOnTheKeys("Per", in: field)
         let next = waitFor("dock.question.continue")
         waitUntilStill(next, "the answer came to rest above the keyboard")
@@ -223,7 +225,11 @@ final class DockRoomTests: EvenerUITestCase {
             // The Duo cover stays portrait and keeps its toolbar beside the answer.
             XCTAssertLessThanOrEqual(waitFor("conversation.heading").frame.height, 44)
         }
-        XCTAssertFalse(element("dock.question.option.0").exists)
+        // The composer stays a composer while typing: Send sits under the
+        // field at its trailing corner, above the keyboard.
+        let send = element("dock.question.send")
+        assertAboveKeyboard(send)
+        XCTAssertGreaterThanOrEqual(send.frame.minY, field.frame.maxY - 1)
 
         next.tap()
         let keyboard = app.keyboards.firstMatch
@@ -238,10 +244,9 @@ final class DockRoomTests: EvenerUITestCase {
     private func assertNextRevealsTheNextPrompt(
         shot name: String, wholeScreen: Bool = false, file: StaticString = #filePath, line: UInt = #line
     ) {
-        let other = waitFor("dock.question.other", file: file, line: line)
-        scrollToControl(other, in: element("transcript"))
-        other.tap()
         let field = waitFor("dock.question.otherField", file: file, line: line)
+        scrollToControl(field, in: element("transcript"))
+        field.tap()
         typeOnTheKeys("Per", in: field, file: file, line: line)
         let next = waitFor("dock.question.continue", file: file, line: line)
         waitUntilStill(next, "the answer came to rest above the keyboard", file: file, line: line)
