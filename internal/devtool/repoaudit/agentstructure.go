@@ -2,17 +2,22 @@ package repoaudit
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/knobtable"
 )
 
@@ -36,15 +41,21 @@ type agentStructureCounts struct {
 	tinySingleCallerInternalPkgs int
 }
 
-// countAgentStructure measures every agent structure metric from the files git
-// inventories under root (tracked plus untracked non-ignored, excluding
-// testdata) using Go AST parsing for declarations, methods, and imports.
+// countAgentStructure measures every agent structure metric under root
+// (excluding testdata) using Go AST parsing for declarations, methods, and
+// imports.
 //
-// For tinySingleCallerInternalPkgs, every tracked non-testdata .go file across
-// the entire repository (including test files, excluding self-imports from the
-// package itself) counts as a potential importer of an agent/internal/* package.
-// Only packages under agent/internal/* with at least one non-test .go file and
-// fewer than 200 non-test Go lines are eligible.
+// File counts, non-test package line counts, struct field counts, and method
+// counts use knobtable.RepoFiles(root, "*.go") (tracked plus untracked
+// non-ignored files), matching the other repo-audit ratchets so new worktree
+// files are caught before staging.
+//
+// For tinySingleCallerInternalPkgs, importers are collected only from tracked
+// non-testdata .go files (git ls-files, including tracked test files and
+// excluding self-imports from the package itself), so an untracked sibling
+// test cannot emit a false note suggesting a lower ceiling. Only packages under
+// agent/internal/* with at least one non-test .go file and fewer than 200
+// non-test Go lines are eligible.
 func countAgentStructure(root string) (agentStructureCounts, error) {
 	rels, err := knobtable.RepoFiles(root, "*.go")
 	if err != nil {
@@ -59,7 +70,6 @@ func countAgentStructure(root string) (agentStructureCounts, error) {
 		internalImporters = map[string]map[string]bool{}
 	)
 
-	fset := token.NewFileSet()
 	for _, rel := range rels {
 		if knobtable.UnderTestdata(rel) {
 			continue
@@ -89,7 +99,16 @@ func countAgentStructure(root string) (agentStructureCounts, error) {
 				internalPkgLines[dir] += countLines(data)
 			}
 		}
+	}
 
+	trackedRels, err := trackedGoFiles(root)
+	if err != nil {
+		return agentStructureCounts{}, err
+	}
+	fset := token.NewFileSet()
+	for _, rel := range trackedRels {
+		abs := filepath.Join(root, filepath.FromSlash(rel))
+		dir := path.Dir(rel)
 		file, err := parser.ParseFile(fset, abs, nil, parser.ImportsOnly)
 		if err != nil {
 			return agentStructureCounts{}, fmt.Errorf("parse imports in %s: %w", rel, err)
@@ -123,7 +142,7 @@ func countAgentStructure(root string) (agentStructureCounts, error) {
 	}
 
 	if !tracked["agent/session.go"] {
-		return agentStructureCounts{}, fmt.Errorf("agent/session.go not found in repository inventory")
+		return agentStructureCounts{}, errors.New("agent/session.go not found in repository inventory")
 	}
 	sessionFields, err := countStructFields(filepath.Join(root, "agent", "session.go"), "Session")
 	if err != nil {
@@ -132,7 +151,7 @@ func countAgentStructure(root string) (agentStructureCounts, error) {
 	counts.sessionStructFields = sessionFields
 
 	if !tracked["agent/session_testhooks.go"] {
-		return agentStructureCounts{}, fmt.Errorf("agent/session_testhooks.go not found in repository inventory")
+		return agentStructureCounts{}, errors.New("agent/session_testhooks.go not found in repository inventory")
 	}
 	testHooks, err := countStructFields(filepath.Join(root, "agent", "session_testhooks.go"), "testConfig")
 	if err != nil {
@@ -193,6 +212,26 @@ func countStructFields(filePath, typeName string) (int, error) {
 	return 0, fmt.Errorf("%s: type %s not found", filePath, typeName)
 }
 
+func trackedGoFiles(root string) ([]string, error) {
+	cmd := exec.CommandContext(context.Background(), "git", "-C", root, "ls-files", "-z", "--", "*.go")
+	cmd.Env = identifier.FilteredGitEnvironment(os.Environ())
+	raw, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git ls-files in %s: %w", root, err)
+	}
+	var out []string
+	for rel := range strings.SplitSeq(string(raw), "\x00") {
+		if rel == "" || knobtable.UnderTestdata(rel) {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		out = append(out, rel)
+	}
+	return out, nil
+}
+
 func countMethodsOnType(paths []string, typeName string) (int, error) {
 	fset := token.NewFileSet()
 	count := 0
@@ -202,25 +241,12 @@ func countMethodsOnType(paths []string, typeName string) (int, error) {
 			return 0, fmt.Errorf("parse %s: %w", filePath, err)
 		}
 		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if ok && hasReceiverNamed(fn, typeName) {
+			if fn, ok := decl.(*ast.FuncDecl); ok && scenarioReceiverName(fn.Recv) == typeName {
 				count++
 			}
 		}
 	}
 	return count, nil
-}
-
-func hasReceiverNamed(fn *ast.FuncDecl, name string) bool {
-	if fn.Recv == nil || len(fn.Recv.List) != 1 {
-		return false
-	}
-	expr := ast.Unparen(fn.Recv.List[0].Type)
-	if star, ok := expr.(*ast.StarExpr); ok {
-		expr = ast.Unparen(star.X)
-	}
-	ident, ok := expr.(*ast.Ident)
-	return ok && ident.Name == name
 }
 
 // agentStructureRule is a ceiling-only ratchet: exceeding the ceiling fails

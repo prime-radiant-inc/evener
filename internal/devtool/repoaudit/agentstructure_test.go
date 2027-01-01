@@ -1,8 +1,12 @@
 package repoaudit
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 func TestAgentStructureRatchetsAreRegistered(t *testing.T) {
@@ -159,9 +163,19 @@ func F() { other.F() }
 	}
 }
 
+func writeAgentFixture(t *testing.T, extraUntracked map[string]string) string {
+	t.Helper()
+	root := writeTestTree(t, syntheticAgentFixture())
+	gittest.Run(t, root, "add", "-A")
+	for rel, content := range extraUntracked {
+		testfs.WriteFile(t, filepath.Join(root, filepath.FromSlash(rel)), content)
+	}
+	return root
+}
+
 func TestCountAgentStructureSyntheticFixture(t *testing.T) {
 	t.Parallel()
-	root := writeTestTree(t, syntheticAgentFixture())
+	root := writeAgentFixture(t, nil)
 	got, err := countAgentStructure(root)
 	if err != nil {
 		t.Fatal(err)
@@ -181,8 +195,29 @@ func TestCountAgentStructureSyntheticFixture(t *testing.T) {
 	}
 }
 
+func TestCountAgentStructureIgnoresUntrackedImporters(t *testing.T) {
+	t.Parallel()
+	root := writeAgentFixture(t, map[string]string{
+		"agent/internal/other/untracked_tmp_test.go": `package other
+import "primeradiant.com/evener/agent/internal/tinyone"
+var _ = tinyone.F
+`,
+	})
+	got, err := countAgentStructure(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.tinySingleCallerInternalPkgs != 1 {
+		t.Fatalf("tinySingleCallerInternalPkgs = %d, want 1 (untracked test importer must not disqualify tinyone)", got.tinySingleCallerInternalPkgs)
+	}
+	// Make sure git config/env isolation didn't hide the file from RepoFiles.
+	if got.totalAgentGoFiles != 20 {
+		t.Fatalf("totalAgentGoFiles = %d, want 20 (worktree inventory includes untracked non-ignored file)", got.totalAgentGoFiles)
+	}
+}
+
 func TestAgentStructureRatchetsEndToEnd(t *testing.T) {
-	root := writeTestTree(t, syntheticAgentFixture())
+	root := writeAgentFixture(t, nil)
 	t.Chdir(root)
 
 	saved := make([]int, len(agentStructureRules))
