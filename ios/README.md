@@ -795,7 +795,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `dock.harness.failure` | The explanation a failed harness generation leaves in place of the composer |
 | `harness.diagnostic`, `harness.diagnostic.details` | Why a harness failed, and the disclosure holding the hub's full report: under New session's problem; in `dock.harness.reconnect`, the failed Resume's, else the thread's harness failure; in `dock.harness.failure`, the thread's harness failure |
 | `dock.decisions` | The options for a harness permission choice |
-| `dock.question`, `dock.question.text`, `dock.question.option.<n>`, `.note`, `.other`, `.otherField`, `.previous`, `.next`, `.count`, `.continue`, `.send` | The question form in the transcript |
+| `dock.question`, `dock.question.text`, `dock.question.option.<n>`, `.note`, `.otherField`, `.previous`, `.next`, `.count`, `.continue`, `.send` | The question form in the transcript. Its answer field, Next question and Send sit in the composer capsule, with the conversation's `dock.add`, `dock.model` and `dock.effort` controls |
 | `sheet.overview`, `sheet.overview.done`, `overview.directory.<section>` | Session details and its category destinations |
 | `overview.sections`, `overview.jump.<section>`, `overview.more.agents`, `.jobs`, `.watches` | Section navigation and additional activity pages |
 | `overview.agent`, `overview.agent.stop`, `overview.agent.stop.confirm`, `overview.job`, `overview.watch`, `overview.task` | Overview rows; Stop on a running agent and its confirmation |

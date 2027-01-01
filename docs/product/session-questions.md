@@ -254,6 +254,19 @@ use Alt+Page Down or Alt+Page Up to move between groups. Check the
 conversation before sending again. An earlier reply can clear a new
 question even if the reply never mentioned it.
 
+## Answer a question on the iPhone
+
+The question is a card in the conversation, and it ends in the same
+composer the conversation uses: the "+" menu, a field, the model and
+effort, and the paper plane that sends. The field is always there for
+an answer in your own words. Typing in it replaces a chosen option, and
+choosing an option brings the typed answer back when you tap the
+field again. A note added before choosing stays with the options
+above. With several questions, **Next question** sits in the composer
+until each one has an answer; then the paper plane sends the group.
+The card keeps its height while you type, so the options stay in
+reach above the keyboard.
+
 ### Which questions appear
 
 The session's [pending questions](../../agent/internal/admission/pending_questions.go) track
