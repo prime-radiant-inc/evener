@@ -3,6 +3,7 @@ package delegatestore
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -22,12 +23,10 @@ func (d Descriptor) RestoreFrozenSkillBodies() ([]string, error) {
 	if len(d.FrozenSkillBodies) != len(d.FrozenSkillNames) {
 		return nil, fmt.Errorf("restore frozen skills: descriptor has %d skill bodies for %d skill names", len(d.FrozenSkillBodies), len(d.FrozenSkillNames))
 	}
-	bodies := make([]string, 0, len(d.FrozenSkillBodies))
 	for i, body := range d.FrozenSkillBodies {
 		if strings.TrimSpace(body) == "" {
 			return nil, fmt.Errorf("restore frozen skill %q: skill body unavailable", d.FrozenSkillNames[i])
 		}
-		bodies = append(bodies, body)
 	}
-	return bodies, nil
+	return slices.Clone(d.FrozenSkillBodies), nil
 }

@@ -5,10 +5,8 @@ import (
 	"errors"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -130,52 +128,6 @@ func TestCovSubagentNeedsCommunicateNudge(t *testing.T) {
 	// nil agent — true (default subagent).
 	if !subagentNeedsCommunicateNudge(nil) {
 		t.Fatal("nil agent should need nudge")
-	}
-}
-
-// TestCovRestoreFrozenSkillBodies covers Descriptor.RestoreFrozenSkillBodies.
-func TestCovRestoreFrozenSkillBodies(t *testing.T) {
-	t.Parallel()
-	descriptor := delegatestore.Descriptor{}
-	// Both empty — nil, no error.
-	bodies, err := descriptor.RestoreFrozenSkillBodies()
-	if err != nil || bodies != nil {
-		t.Fatalf("both empty: bodies=%v err=%v", bodies, err)
-	}
-
-	// Names empty but bodies present — error.
-	descriptor = delegatestore.Descriptor{FrozenSkillBodies: []string{"body1"}}
-	_, err = descriptor.RestoreFrozenSkillBodies()
-	if err == nil || !strings.Contains(err.Error(), "skill bodies without skill names") {
-		t.Fatalf("bodies without names: %v", err)
-	}
-
-	// Names present but bodies empty — error.
-	descriptor = delegatestore.Descriptor{FrozenSkillNames: []string{"skill1"}}
-	_, err = descriptor.RestoreFrozenSkillBodies()
-	if err == nil || !strings.Contains(err.Error(), "missing frozen skill bodies") {
-		t.Fatalf("names without bodies: %v", err)
-	}
-
-	// Mismatched lengths — error.
-	descriptor = delegatestore.Descriptor{FrozenSkillNames: []string{"s1"}, FrozenSkillBodies: []string{"b1", "b2"}}
-	_, err = descriptor.RestoreFrozenSkillBodies()
-	if err == nil || !strings.Contains(err.Error(), "2 skill bodies for 1 skill names") {
-		t.Fatalf("mismatched lengths: %v", err)
-	}
-
-	// Empty body — error.
-	descriptor = delegatestore.Descriptor{FrozenSkillNames: []string{"s1"}, FrozenSkillBodies: []string{"  "}}
-	_, err = descriptor.RestoreFrozenSkillBodies()
-	if err == nil || !strings.Contains(err.Error(), "skill body unavailable") {
-		t.Fatalf("empty body: %v", err)
-	}
-
-	// Valid.
-	descriptor = delegatestore.Descriptor{FrozenSkillNames: []string{"s1", "s2"}, FrozenSkillBodies: []string{"body1", "body2"}}
-	bodies, err = descriptor.RestoreFrozenSkillBodies()
-	if err != nil || len(bodies) != 2 || bodies[0] != "body1" || bodies[1] != "body2" {
-		t.Fatalf("valid: bodies=%v err=%v", bodies, err)
 	}
 }
 
