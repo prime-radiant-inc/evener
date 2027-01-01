@@ -1,4 +1,4 @@
-package liveeval
+package contextmgr
 
 import (
 	"os"
@@ -51,8 +51,8 @@ func FuzzLiveEvalPaths(f *testing.F) {
 		// exactly "1". No other truthy spelling ("true", "yes", "01")
 		// counts — the opt-in is deliberately narrow so a stray env value
 		// never silently enables live provider calls.
-		if got, want := Enabled(enabledValue), enabledValue == "1"; got != want {
-			t.Fatalf("Enabled(%q) = %v, want %v", enabledValue, got, want)
+		if got, want := LiveEvalEnabled(enabledValue), enabledValue == "1"; got != want {
+			t.Fatalf("LiveEvalEnabled(%q) = %v, want %v", enabledValue, got, want)
 		}
 
 		// t.Setenv always leaves the variable present, so the tri-state's
@@ -66,7 +66,7 @@ func FuzzLiveEvalPaths(f *testing.F) {
 		}
 		t.Setenv(envvars.XDGConfigHome.Name, configHomeEnv)
 
-		gotStateHome, gotProviders, gotNoUserLayer := Paths(stateHome, userHome)
+		gotStateHome, gotProviders, gotNoUserLayer := LiveEvalPaths(stateHome, userHome)
 
 		trimmedStateHome := strings.TrimSpace(stateHome)
 		trimmedUserHome := strings.TrimSpace(userHome)
@@ -78,7 +78,7 @@ func FuzzLiveEvalPaths(f *testing.F) {
 			wantStateHome = filepath.Join(trimmedUserHome, ".local", "state")
 		}
 		if gotStateHome != wantStateHome {
-			t.Fatalf("Paths(%q, %q) state home = %q, want %q", stateHome, userHome, gotStateHome, wantStateHome)
+			t.Fatalf("LiveEvalPaths(%q, %q) state home = %q, want %q", stateHome, userHome, gotStateHome, wantStateHome)
 		}
 
 		// The tri-state, per the doc comment: EVENER_PROVIDERS_CONFIG present
@@ -99,7 +99,7 @@ func FuzzLiveEvalPaths(f *testing.F) {
 			wantProviders = filepath.Join(trimmedUserHome, ".config", "evener", "providers.toml")
 		}
 		if gotProviders != wantProviders || gotNoUserLayer != wantNoUserLayer {
-			t.Fatalf("Paths(%q, %q) with EVENER_PROVIDERS_CONFIG=%q (set=%v) XDG_CONFIG_HOME=%q = %q/%v, want %q/%v",
+			t.Fatalf("LiveEvalPaths(%q, %q) with EVENER_PROVIDERS_CONFIG=%q (set=%v) XDG_CONFIG_HOME=%q = %q/%v, want %q/%v",
 				stateHome, userHome, providersConfigEnv, providersConfigSet, configHomeEnv, gotProviders, gotNoUserLayer, wantProviders, wantNoUserLayer)
 		}
 	})

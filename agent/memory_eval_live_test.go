@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/internal/liveeval"
+	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/auth/openai"
@@ -67,7 +67,7 @@ var memoryEvalStartupSources *struct {
 }
 
 func memoryEvalCaptureSources() {
-	if !liveeval.Enabled(os.Getenv(liveeval.OptInEnv)) {
+	if !contextmgr.LiveEvalEnabled(os.Getenv(contextmgr.LiveEvalOptInEnv)) {
 		return
 	}
 	config, auth, err := memoryEvalSelectSources()
@@ -97,7 +97,7 @@ func memoryEvalSelectSources() (string, string, error) {
 	return config, openai.AuthFilePath(root, "codex-jesse-at-pr"), nil
 }
 func TestMemoryEvalLivePairs(t *testing.T) {
-	memoryEvalLivePairs(t, liveeval.Enabled(os.Getenv(liveeval.OptInEnv)), memoryEvalDiscover)
+	memoryEvalLivePairs(t, contextmgr.LiveEvalEnabled(os.Getenv(contextmgr.LiveEvalOptInEnv)), memoryEvalDiscover)
 }
 func memoryEvalLivePairs(t *testing.T, enabled bool, discover func() (string, string, error)) {
 	t.Helper()
@@ -329,14 +329,14 @@ func TestMemoryEvalStartupDiscovery(t *testing.T) {
 			for _, entry := range os.Environ() {
 				key, _, _ := strings.Cut(entry, "=")
 				switch key {
-				case "HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "EVENER_PROVIDERS_CONFIG", liveeval.OptInEnv:
+				case "HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "EVENER_PROVIDERS_CONFIG", contextmgr.LiveEvalOptInEnv:
 					continue
 				}
 				cmd.Env = append(cmd.Env, entry)
 			}
 			cmd.Env = append(cmd.Env, "HOME="+root, "MEMORY_EVAL_STARTUP_MODE="+mode, "MEMORY_EVAL_STARTUP_CONFIG="+config, "MEMORY_EVAL_STARTUP_AUTH="+auth)
 			if mode != "no-opt-in" {
-				cmd.Env = append(cmd.Env, liveeval.OptInEnv+"=1")
+				cmd.Env = append(cmd.Env, contextmgr.LiveEvalOptInEnv+"=1")
 			}
 			if mode == "xdg" {
 				cmd.Env = append(cmd.Env, "XDG_CONFIG_HOME="+configRoot, "XDG_STATE_HOME="+stateRoot)
