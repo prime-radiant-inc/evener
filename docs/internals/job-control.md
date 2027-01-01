@@ -1277,16 +1277,24 @@ Rules:
 - A notification-armed shell job or a queued delegate packet supplies
   typed owner attention, subject to duplicate suppression. An inline
   result goes to its waiter. Neither delivery requires `job_watch`.
-- `job_watch` only adds extra notifications or frames while the watched source is active/visible.
+- An `armed` watch matches events. An `ended` watch cannot match again, but
+  delivery of a frame already recorded in the journal can outlive the watch.
 - For an already-terminal owned concrete shell job, two pure watch shapes support terminal catch-up instead of installing a live watch: an `output_match`-only `job_watch` (no `events`, `every`, or `progress_interval_ms`) performs a one-shot catch-up scan of retained output (the same windowed scan and window bound as a live watch's attach scan), returning `terminal_catchup=true`, `watching=false`, `fired=true` with a frame/notification on a match or `fired=false` on none, the terminal `status`/`reason`, and `transcript_ref`; a pure `progress_interval_ms` `job_watch` (no `output_match`, `events`, `every`, `event_filter`, or timer fields) returns a non-error terminal catch-up with `terminal_catchup=true`, `watching=false`, `fired=false`, the terminal `status`/`reason`, and `transcript_ref`, without emitting a progress tick. Finalizing jobs, forbidden nested-owned terminal jobs, and any other condition or mixed trigger shape on a terminal target still fail synchronously with `target_terminal`. Unknown or no-longer-retained concrete job targets still fail synchronously with `target_not_found`.
 - `job_watch(operation="clear", watch_id=...)` does not stop the watched job. Clearing is by `watch_id`, is idempotent, and returns a no-op success (`watching:false`) when the watch is already inactive, unknown, or was auto-removed because the source reached terminal state. The caller never has to reconstruct the original source/condition identity.
 - `job_watch` fails synchronously with `source_not_watchable` or `target_not_watchable` for sources the caller is not allowed to observe. A concrete descendant job can be watched by forwarding the watch install to the live owning descendant while keeping the ancestor as receiver. Parent, sibling, unrelated, closed, or non-live sources are not watchable unless explicitly granted.
 - A watcher may observe the events it generates itself. A `self` source on a self-generated kind (`assistant.tool`, `communicate`, including via `["*"]`), delivering back to the same session, installs and returns `watching:true`; nothing is rejected at creation for being a potential feedback loop. The loop is bounded at runtime instead, by three mechanisms: a self-influenced frame is prefixed with a gradient notice telling the receiving turn how deep it stands in its own influence (`↳ this turn responded to your last message.`, sharpening to `↳ you're ~N exchanges deep responding to your own influence — consider disengaging.`); a send descending from too many delivered self-influenced priors is dropped as `runaway` instead of delivered, and a no-send fire descending from as many of the watch's own fires is dropped the same way: on either rail the first drop queues one runaway notice, which carries the triggering lineage and is not itself a fire, and every later fire descending from that stopped chain drops silently however long its lineage grows (the watch stays armed, and a fire from outside the chain delivers again); and while the receiver has not taken a send watch's frame, a newer frame for the same watched identity replaces it, so a watch that keeps firing at a busy receiver leaves one frame per identity rather than a backlog. Parent-source sidecars are cross-session and are not self-influenced by this rule at all.
-- Within a live runtime, watches expire when a concrete watched shell reaches
-  terminal. A stable delegate watch ends with the exact generation it bound; its
-  terminal frame is ordered before the end notice. Session-level watches remain
-  active until their configured scope ends or the session closes. Restore follows
-  the separate journal and restart rules below.
+- A shell watch ends when its job finishes. A delegate watch follows one run,
+  including when `parent` names a delegate. Register a new watch for a later
+  run. A root `parent` has no delegate run. Session-level watches last until
+  their configured scope ends or the session closes.
+- When a delegate run succeeds, fails or ends without a reply, a watch that
+  delivered a frame or still owes one ends quietly. A final or coalesced
+  frame counts. Otherwise the original receiver gets one
+  watch-end notice identifying the watch, delegate and run. A filtered or
+  suppressed event can leave the watch silent. Clearing or replacing the watch
+  before the run ends cancels this promise.
+- The notice follows the run's ordinary result to that receiver, even if the
+  receiver is busy. It adds no callback or result.
 - A structured terminal shell notification names `read_transcript(transcript_ref="job:<job_id>")`. Delegate attention names `delegate_id` and the child session transcript ref, never a job read. References do not widen list/status/stop/watch scope.
 - `SessionMeta.ObservedBy` can retain historical observer IDs.
   Doctor reads them for `tree --observers`. Do not infer an active
@@ -1294,15 +1302,12 @@ Rules:
   needs neither a grant record nor an observer link.
 - The watch journal preserves registration configuration, pending/coalesced send
   deliveries, acknowledgements, and end records. On job-manager restore, pending
-  sends are recovered, but active watch registrations end with `runtime_lost`;
-  future observation and timer ticks require a new registration. This includes
-  saved declarative repeating timers. Callback closures remain process-local.
+  sends are recovered. Active registrations without a delegate run binding end
+  with `runtime_lost`. Future observation and timer ticks require a new
+  registration, including for saved repeating timers. Callback closures remain
+  process-local.
   A send generation that has already spoken can omit an individual restart-end
   notice; its pending deliveries still follow the durable-send recovery path.
-  Journal durability does not imply that an active watch is rearmed. An agreed
-  recovery outcome exists but is not implemented: a restart does not yet
-  re-establish an active watch, and the owner is told the watch ended rather
-  than left to assume it still runs.
 - Already-fired parent-watch frames are durable until delivered, replaced by a newer frame for the same durable key, evicted by watch cleanup, or dropped with a caller-visible diagnostic on hard/non-resumable failure. The durable key includes the `watch_id`, visible session, configured watch source/target, receiver identity, resolved watched identity, and watch generation.
 - `job_watch(operation="clear", watch_id=...)` is the model-facing unwatch operation; there is no separate unwatch tool.
 
@@ -1783,7 +1788,7 @@ ref (`job:` for shell, session ref for delegate).
 
 - `delegation_allowance` reports the calling session's current recursive-delegation budget: the largest value it may grant a child is one less (see Delegation allowance). It is reported exactly when some legal grant lets the child delegate — the default grant `max(0, own-1)` is positive — and omitted otherwise (a leaf with no `delegate` tool, or a budget that can only grant `0`, a no-op knob), so an agent sees a meaningful budget without re-reading its system prompt and the field's presence matches the roster and the delegate schema.
 - `watches` enumerates the session's currently active watch configurations (the same set `job_watch` installs), so an agent can re-orient on what it is already watching without re-deriving it. Each entry carries a stable `id` (preserved across an idempotent re-configure; a replacement gets a fresh `id`), the public `source`, a one-line `condition` summary of the watch's trigger (`output_match: <regex>`, `progress_interval_ms`, `after_seconds: N` or `repeat_seconds: N`, or `events` with an optional `every N`, plus a `note:` part for any watch that carries one; `inspect` and `list` render the note through that summary, which bounds the note at the same 2,048 characters storage keeps, so a stored note always shows in full), `deliveries` (model-facing deliveries so far), and `created_at`. Receiver-owned watches are visible to the receiver, not to the descendant manager that physically observes the source. Drain-only residue from already-terminal watched jobs is not listed. `watches` rides with the result when non-empty (omitted from the lean scan when there are none); it is not subject to the job list's size bounding.
-- `recent_watches` is a bounded, latest-first ring of watches that have left the active set, so a watch that fired and then disappeared stays legible (it is not a watch vanishing into ambiguity). Each entry carries the same `id`/`source`/`condition`/`deliveries` plus `end_reason` — `auto_removed_terminal` (the watched job went terminal), `cleared` (`job_watch(operation="clear", watch_id=...)`), `replaced` (a different configuration superseded it), `fired` (a one-shot timer retired by its only fire), `budget_exhausted` (it hit the per-watch delivery budget), or `job_manager_closed` (the owning job manager shut down — session teardown — while the watch was still installed) — and `ended_at`. `runtime_lost` is a durable end reason too, written at restart for active watches that were not restored, but it never reaches this ring. Combined with `deliveries`, this distinguishes a watch that fired before it was removed from one that never fired, and both from a watch that was never installed (absent from both lists). Receiver-owned history is visible to the receiver, not the physical source owner. It is omitted from the lean scan when empty. The ring is a debugging aid, not a durable audit log; cleared and completed watches in `jobs.jsonl` rehydrate into the bounded ring across session restore (`runtime_lost` excluded).
+- `recent_watches` is a bounded, latest-first ring of watches that have left the active set, so a watch that fired and then disappeared stays legible (it is not a watch vanishing into ambiguity). Each entry carries the same `id`/`source`/`condition`/`deliveries` plus `end_reason` — `auto_removed_terminal` (the watched shell job or delegate run ended), `cleared` (`job_watch(operation="clear", watch_id=...)`), `replaced` (a different configuration superseded it), `fired` (a one-shot timer retired by its only fire), `budget_exhausted` (it hit the per-watch delivery budget), or `job_manager_closed` (the owning job manager shut down — session teardown — while the watch was still installed) — and `ended_at`. `runtime_lost` is a durable end reason too, written at restart for unrestored watches without a delegate run binding, but it never reaches this ring. Combined with `deliveries`, this distinguishes a watch that fired before it was removed from one that never fired, and both from a watch that was never installed (absent from both lists). Receiver-owned history is visible to the receiver, not the physical source owner. It is omitted from the lean scan when empty. The ring is a debugging aid, not a durable audit log; cleared and completed watches in `jobs.jsonl` rehydrate into the bounded ring across session restore (`runtime_lost` excluded).
 
 `description` is optional display metadata. For shell jobs it comes from the shell tool's `description` argument. Delegate descriptions derive from the stable descriptor/task; `description` is omitted when identical to `task` (when omitted, `job_list` label preview falls back to `task`).
 
@@ -1835,8 +1840,14 @@ Semantics:
   each agent it did not await, unless the agent has since started a newer run.
   An agent that was awaited and settled keeps its timers when the script ends.
   The user's Stop of one delegate ends that delegate's own timers and leaves
-  those of its descendants. Watches that other sessions hold and that deliver to
-  a stopped delegate stay armed, and the result lists them.
+  those of its descendants. `job_stop` lists surviving watches that deliver to
+  the stopped subtree, including watches on an unbound root `parent`.
+- `job_watch(operation="clear", watch_id=...)` ends just the watch.
+  For a run-bound watch, stopping only the source stops matching immediately.
+  After stop completes, the receiver keeps any pending frame or gets the usual
+  notice on silence, naming the stop. If stop covers the receiver, it clears
+  the watch and discards pending delivery without waking the stopped subtree,
+  even if the source keeps running.
 - If graceful stop needs internal forceful cleanup after timeout, that is an implementation detail of `job_stop`; there is no separate model-facing `job_kill`.
 - Implementations may continue escalation asynchronously after returning `running/stop_pending`; terminal notification remains armed and must report the eventual final state. If an implementation completes escalation before returning, it must still stay within the caller-visible wait budget or return `running/stop_pending`.
 - `job_stop` must actually signal/abort the runtime before finalizing as stopped/cancelled.
@@ -2373,6 +2384,16 @@ restart. Reconciliation is provider-free:
 2. Finalize a stable delegate's lost running generation as
    `failed/runtime_lost`, leaving the resource idle and resumable when its
    durable descriptor and transcript still permit restore.
+   Reconcile run-bound watches only when the delegate journal proves the run
+   ended or a later run superseded it. A missing runtime alone proves neither.
+   Recovery finishes interrupted cleanup even if the source never runs again:
+   it records any promised notice before clearing, reuses an existing notice,
+   and retries pending delivery without rearming the watch or repeating a
+   settled send. Historical registrations without the promise close silently
+   and retain any pending frames. If the source has advanced, recovery drops
+   an obsolete `runtime_lost` restart notice only after confirming it never
+   reached the receiver. This exception excludes ordinary frames and promised
+   run-end notices.
 3. Finalize shell records still marked running as `stopped/runtime_lost` once, in
    the journal of the session that ran them, deepest delegate first.
    [`job.EndsRecordedByOwners`](../../agent/internal/supervision/job/recovery.go)
