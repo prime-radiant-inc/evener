@@ -25,6 +25,43 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
+// visionScriptedRegistry loads an offline registry holding instances with no
+// user layer, cache, or environment, so scripted-adapter tests resolve only
+// their declared rows.
+func visionScriptedRegistry(t *testing.T, stateDir string, instances map[string]registry.Provider) *registry.Registry {
+	t.Helper()
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(stateDir),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(instances),
+	)
+	if err != nil {
+		t.Fatalf("registry.Load: %v", err)
+	}
+	return r
+}
+
+// visionChatProvider is a chat-completions gateway row with the named default
+// model and declared model rows, reachable through a scripted adapter.
+func visionChatProvider(name, defaultModel string, models map[string]registry.Model) registry.Provider {
+	return registry.Provider{
+		Surface: registry.SurfaceGeneric, Protocol: registry.ProtocolOpenAIChat,
+		APIKey: "k", DefaultModel: defaultModel, InheritModels: new(false),
+		Transport: registry.Transport{BaseURL: "http://" + name + ".test.invalid/v1"},
+		Models:    models,
+	}
+}
+
+// visionScriptedClient builds a client over r with adapters registered.
+func visionScriptedClient(r *registry.Registry, adapters ...llm.ProviderAdapter) *llm.Client {
+	c := llm.NewClient(llm.WithRegistry(r))
+	for _, a := range adapters {
+		c.Register(a)
+	}
+	return c
+}
+
 // TestNativeVisionTryOnce_UnknownModalityChatModelSucceedsNatively verifies
 // that an unknown-modality Chat Completions model (no InputModalities declared)
 // skips the preemptive describeImageCall side-channel, delivers the tool-result
@@ -163,25 +200,12 @@ func TestNativeVisionTryOnce_RejectLatchesRecoversAndFreshOnModelSwitch(t *testi
 
 func testNativeVisionRejection(t *testing.T, rejection string) {
 	dir := t.TempDir()
-	r, err := registry.Load(
-		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
-		registry.WithStateRoot(dir),
-		registry.WithEnv(func(string) (string, bool) { return "", false }),
-		registry.WithInstances(map[string]registry.Provider{
-			"gw": {
-				Surface: registry.SurfaceGeneric, Protocol: registry.ProtocolOpenAIChat,
-				APIKey: "k", DefaultModel: "blind-unknown", InheritModels: new(false),
-				Transport: registry.Transport{BaseURL: "http://gw.test.invalid/v1"},
-				Models: map[string]registry.Model{
-					"blind-unknown":  {},
-					"vision-unknown": {},
-				},
-			},
+	r := visionScriptedRegistry(t, dir, map[string]registry.Provider{
+		"gw": visionChatProvider("gw", "blind-unknown", map[string]registry.Model{
+			"blind-unknown":  {},
+			"vision-unknown": {},
 		}),
-	)
-	if err != nil {
-		t.Fatalf("registry.Load: %v", err)
-	}
+	})
 
 	var calls atomic.Int32
 	var rejectedModelImageCalls atomic.Int32
@@ -235,12 +259,8 @@ func testNativeVisionRejection(t *testing.T, rejection string) {
 		}
 	}
 
-	client := llm.NewClient(llm.WithRegistry(r))
-	client.Register(adapter)
-	prof, err := provider.Resolve(r, "gw/blind-unknown")
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := visionScriptedClient(r, adapter)
+	prof := resolveClientProfile(t, client, "gw/blind-unknown")
 	sess := newSession(t,
 		withClient(client),
 		withProfile(prof),
@@ -317,22 +337,11 @@ func testNativeVisionRejection(t *testing.T, rejection string) {
 func TestNativeVisionTryOnce_NonImage400DoesNotLatchSession(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	r, err := registry.Load(
-		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
-		registry.WithStateRoot(dir),
-		registry.WithEnv(func(string) (string, bool) { return "", false }),
-		registry.WithInstances(map[string]registry.Provider{
-			"gw": {
-				Surface: registry.SurfaceGeneric, Protocol: registry.ProtocolOpenAIChat,
-				APIKey: "k", DefaultModel: "mystery-1", InheritModels: new(false),
-				Transport: registry.Transport{BaseURL: "http://gw.test.invalid/v1"},
-				Models:    map[string]registry.Model{"mystery-1": {}},
-			},
+	r := visionScriptedRegistry(t, dir, map[string]registry.Provider{
+		"gw": visionChatProvider("gw", "mystery-1", map[string]registry.Model{
+			"mystery-1": {},
 		}),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	})
 	var calls atomic.Int32
 	adapter := &agenttest.ScriptedAdapter{
 		Provider: "gw",
@@ -346,12 +355,8 @@ func TestNativeVisionTryOnce_NonImage400DoesNotLatchSession(t *testing.T) {
 			return agenttest.FinalResponse("ok")
 		},
 	}
-	client := llm.NewClient(llm.WithRegistry(r))
-	client.Register(adapter)
-	prof, err := provider.Resolve(r, "gw/mystery-1")
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := visionScriptedClient(r, adapter)
+	prof := resolveClientProfile(t, client, "gw/mystery-1")
 	sess := newSession(t, withClient(client), withProfile(prof), withConfig(SessionConfig{StateDir: dir}))
 	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
 
@@ -378,24 +383,11 @@ func TestNativeVisionTryOnce_NonImage400DoesNotLatchSession(t *testing.T) {
 func TestNativeVisionTryOnce_TextOnlyRowSkipsImagesUpFront(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	r, err := registry.Load(
-		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
-		registry.WithStateRoot(dir),
-		registry.WithEnv(func(string) (string, bool) { return "", false }),
-		registry.WithInstances(map[string]registry.Provider{
-			"gw": {
-				Surface: registry.SurfaceGeneric, Protocol: registry.ProtocolOpenAIChat,
-				APIKey: "k", DefaultModel: "text-only", InheritModels: new(false),
-				Transport: registry.Transport{BaseURL: "http://gw.test.invalid/v1"},
-				Models: map[string]registry.Model{
-					"text-only": {Caps: registry.Caps{InputModalities: []string{"text"}}},
-				},
-			},
+	r := visionScriptedRegistry(t, dir, map[string]registry.Provider{
+		"gw": visionChatProvider("gw", "text-only", map[string]registry.Model{
+			"text-only": {Caps: registry.Caps{InputModalities: []string{"text"}}},
 		}),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	})
 	adapter := &agenttest.ScriptedAdapter{
 		Provider: "gw",
 		FaultResponder: func(req llm.Request) error {
@@ -408,12 +400,8 @@ func TestNativeVisionTryOnce_TextOnlyRowSkipsImagesUpFront(t *testing.T) {
 			return agenttest.FinalResponse("ok")
 		},
 	}
-	client := llm.NewClient(llm.WithRegistry(r))
-	client.Register(adapter)
-	prof, err := provider.Resolve(r, "gw/text-only")
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := visionScriptedClient(r, adapter)
+	prof := resolveClientProfile(t, client, "gw/text-only")
 	sess := newSession(t, withClient(client), withProfile(prof), withConfig(SessionConfig{StateDir: dir}))
 	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
 
@@ -438,28 +426,14 @@ func TestNativeVisionTryOnce_TextOnlyRowSkipsImagesUpFront(t *testing.T) {
 func TestNativeVisionTryOnce_DistinctVisionFallbackDescribesOnReject(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	r, err := registry.Load(
-		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
-		registry.WithStateRoot(dir),
-		registry.WithEnv(func(string) (string, bool) { return "", false }),
-		registry.WithInstances(map[string]registry.Provider{
-			"gw": {
-				Surface: registry.SurfaceGeneric, Protocol: registry.ProtocolOpenAIChat,
-				APIKey: "k", DefaultModel: "blind-unknown", InheritModels: new(false),
-				Transport: registry.Transport{BaseURL: "http://gw.test.invalid/v1"},
-				Models:    map[string]registry.Model{"blind-unknown": {}},
-			},
-			"vis": {
-				Surface: registry.SurfaceGeneric, Protocol: registry.ProtocolOpenAIChat,
-				APIKey: "k", DefaultModel: "v1", InheritModels: new(false),
-				Transport: registry.Transport{BaseURL: "http://vis.test.invalid/v1"},
-				Models:    map[string]registry.Model{"v1": {Caps: registry.Caps{InputModalities: []string{"text", "image"}}}},
-			},
+	r := visionScriptedRegistry(t, dir, map[string]registry.Provider{
+		"gw": visionChatProvider("gw", "blind-unknown", map[string]registry.Model{
+			"blind-unknown": {},
 		}),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
+		"vis": visionChatProvider("vis", "v1", map[string]registry.Model{
+			"v1": {Caps: registry.Caps{InputModalities: []string{"text", "image"}}},
+		}),
+	})
 	gwAdapter := &agenttest.ScriptedAdapter{
 		Provider: "gw",
 		FaultResponder: func(req llm.Request) error {
@@ -475,13 +449,8 @@ func TestNativeVisionTryOnce_DistinctVisionFallbackDescribesOnReject(t *testing.
 		Provider:  "vis",
 		Responder: func(llm.Request) llm.Response { return llm.Response{Message: llm.Assistant(sentinelDescription)} },
 	}
-	client := llm.NewClient(llm.WithRegistry(r))
-	client.Register(gwAdapter)
-	client.Register(visAdapter)
-	prof, err := provider.Resolve(r, "gw/blind-unknown")
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := visionScriptedClient(r, gwAdapter, visAdapter)
+	prof := resolveClientProfile(t, client, "gw/blind-unknown")
 	sess := newSession(t, withClient(client), withProfile(prof),
 		withConfig(SessionConfig{StateDir: dir, VisionModel: "vis/v1"}))
 	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
@@ -521,25 +490,12 @@ func TestNativeVisionTryOnce_DistinctVisionFallbackDescribesOnReject(t *testing.
 func TestNativeVisionTryOnce_PrimaryRejectWithModelFallbackLatchesAndRetriesPrimary(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	r, err := registry.Load(
-		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
-		registry.WithStateRoot(dir),
-		registry.WithEnv(func(string) (string, bool) { return "", false }),
-		registry.WithInstances(map[string]registry.Provider{
-			"gw": {
-				Surface: registry.SurfaceGeneric, Protocol: registry.ProtocolOpenAIChat,
-				APIKey: "k", DefaultModel: "primary-blind", InheritModels: new(false),
-				Transport: registry.Transport{BaseURL: "http://gw.test.invalid/v1"},
-				Models: map[string]registry.Model{
-					"primary-blind": {},
-					"backup":        {Caps: registry.Caps{InputModalities: []string{"text", "image"}}},
-				},
-			},
+	r := visionScriptedRegistry(t, dir, map[string]registry.Provider{
+		"gw": visionChatProvider("gw", "primary-blind", map[string]registry.Model{
+			"primary-blind": {},
+			"backup":        {Caps: registry.Caps{InputModalities: []string{"text", "image"}}},
 		}),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	})
 	var failPrimaryWith404 atomic.Bool
 	gwAdapter := &agenttest.ScriptedAdapter{
 		Provider: "gw",
@@ -554,12 +510,8 @@ func TestNativeVisionTryOnce_PrimaryRejectWithModelFallbackLatchesAndRetriesPrim
 		},
 		Responder: func(req llm.Request) llm.Response { return agenttest.FinalResponse(req.Model + " answered") },
 	}
-	client := llm.NewClient(llm.WithRegistry(r))
-	client.Register(gwAdapter)
-	prof, err := provider.Resolve(r, "gw/primary-blind")
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := visionScriptedClient(r, gwAdapter)
+	prof := resolveClientProfile(t, client, "gw/primary-blind")
 	noRetry := llm.RetryPolicy{MaxRetries: 0}
 	sess := newSession(t, withClient(client), withProfile(prof),
 		withConfig(SessionConfig{
@@ -618,25 +570,12 @@ func TestNativeVisionTryOnce_PrimaryRejectWithModelFallbackLatchesAndRetriesPrim
 func TestNativeVisionTryOnce_FallbackImageRejectLatchesFallbackNotPrimary(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	r, err := registry.Load(
-		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
-		registry.WithStateRoot(dir),
-		registry.WithEnv(func(string) (string, bool) { return "", false }),
-		registry.WithInstances(map[string]registry.Provider{
-			"gw": {
-				Surface: registry.SurfaceGeneric, Protocol: registry.ProtocolOpenAIChat,
-				APIKey: "k", DefaultModel: "primary", InheritModels: new(false),
-				Transport: registry.Transport{BaseURL: "http://gw.test.invalid/v1"},
-				Models: map[string]registry.Model{
-					"primary":  {Caps: registry.Caps{InputModalities: []string{"text", "image"}}},
-					"blind-fb": {},
-				},
-			},
+	r := visionScriptedRegistry(t, dir, map[string]registry.Provider{
+		"gw": visionChatProvider("gw", "primary", map[string]registry.Model{
+			"primary":  {Caps: registry.Caps{InputModalities: []string{"text", "image"}}},
+			"blind-fb": {},
 		}),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	})
 	gwAdapter := &agenttest.ScriptedAdapter{
 		Provider: "gw",
 		FaultResponder: func(req llm.Request) error {
@@ -650,16 +589,9 @@ func TestNativeVisionTryOnce_FallbackImageRejectLatchesFallbackNotPrimary(t *tes
 		},
 		Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("fallback recovered stripped") },
 	}
-	client := llm.NewClient(llm.WithRegistry(r))
-	client.Register(gwAdapter)
-	prof, err := provider.Resolve(r, "gw/primary")
-	if err != nil {
-		t.Fatal(err)
-	}
-	fbProf, err := provider.Resolve(r, "gw/blind-fb")
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := visionScriptedClient(r, gwAdapter)
+	prof := resolveClientProfile(t, client, "gw/primary")
+	fbProf := resolveClientProfile(t, client, "gw/blind-fb")
 	noRetry := llm.RetryPolicy{MaxRetries: 0}
 	sess := newSession(t, withClient(client), withProfile(prof),
 		withConfig(SessionConfig{
