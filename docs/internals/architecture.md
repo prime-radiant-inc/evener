@@ -256,7 +256,8 @@ captures which inputs each history summary covers alongside the copied
 turns. Each provider attempt freezes the input IDs it presents. Later
 steering or compaction cannot change which inputs that attempt saw.
 
-`requestMeasurement` ties the answering model's input count to the history
+[`contextmgr.RequestMeasurement`](../../agent/internal/contextmgr/measurement.go)
+ties the answering model's input count to the history
 prefix sent with the request. The session records which tool images that
 count includes. When a new image displaces one of them, admission replaces
 the old image's estimated cost with the cost of its omission note. Appended
