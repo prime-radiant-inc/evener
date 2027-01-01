@@ -1517,14 +1517,10 @@ func (s *Session) buildModelRequest(profile *provider.Profile, sys string, histo
 	if mt := profile.MaxOutputTokens(); mt > 0 {
 		req.MaxTokens = &mt
 	}
-	req.ReasoningEffort = resolveRequestEffort(reasoningEffort, profile.SupportsReasoning(), profile.ReasoningEffortLevels(), profile.DefaultReasoningEffort())
+	req.ReasoningEffort = model.ResolveRequestEffort(reasoningEffort, profile.SupportsReasoning(), profile.ReasoningEffortLevels(), profile.DefaultReasoningEffort())
 	s.applyModelRequestMetadata(&req)
 	return req
 }
-
-// defaultReasoningEffort is what a reasoning model runs at when nothing
-// configured it and no model data states a better default.
-const defaultReasoningEffort = "medium"
 
 // requestMessages lays out a request's system prompt and expanded history into
 // the message slice buildModelRequest dispatches. It is the only part of a
@@ -1552,7 +1548,7 @@ func (s *Session) requestMessages(sys string, history []llm.Message) []llm.Messa
 
 // DefaultReasoningEffort is the tier a session actually runs at while nothing
 // configured one, so a client can name the tier behind its "(default)" readout
-// instead of guessing. It starts from resolveRequestEffort's unset branch, then
+// instead of guessing. It starts from the request effort rule's unset branch, then
 // answers the one question a readout must not get wrong: whether that tier
 // reaches the provider at all. A dialect that only spells level names drops one
 // its row's ladder cannot vouch for, leaving the provider's own default in
@@ -1563,7 +1559,7 @@ func (s *Session) requestMessages(sys string, history []llm.Message) []llm.Messa
 // does not reason, which carries no effort at all.
 func DefaultReasoningEffort(res registry.Resolved) string {
 	modelDefault := llm.StatedDefaultEffort(res.Caps)
-	level := resolveRequestEffort("", !res.Caps.ReasoningDisabled(), res.Caps.EffortValues, modelDefault)
+	level := model.ResolveRequestEffort("", !res.Caps.ReasoningDisabled(), res.Caps.EffortValues, modelDefault)
 	if level == nil {
 		return ""
 	}
@@ -1582,57 +1578,6 @@ func DefaultReasoningEffort(res registry.Resolved) string {
 // profileDefaultReasoningEffort is DefaultReasoningEffort over profile's row.
 func profileDefaultReasoningEffort(profile *provider.Profile) string {
 	return DefaultReasoningEffort(profile.Resolved())
-}
-
-// resolveRequestEffort is the one rule for the effort a request carries, shared
-// by the primary and fallback paths:
-//
-//   - A model that does not reason (catalog, live /models, or providers.toml
-//     reasoning=false) never gets an effort, even if one is configured;
-//     ClampReasoningEffort would pass it through an empty level list and the
-//     provider would 400.
-//   - An explicit off ("none") is carried on every reasoning model, never
-//     replaced by a default and never clamped into a tier. Which models can
-//     be told off, and how it is spelled, is the adapters' call (spec §8.4):
-//     they send it where the row's ladder lists an off level and the dialect
-//     has a value for one, and omit the control otherwise. Carrying it is
-//     also what keeps it distinguishable from "nothing configured", without
-//     which a mandatory-thinking row's builder default reads an off as unset
-//     and switches thinking back on.
-//   - A configured effort is clamped to the model's levels so loop-detector
-//     escalation, the --reasoning-effort flag, and the UI selector never send
-//     a tier the model rejects.
-//   - Nothing configured: the model's own stated default (adaptive Claude runs
-//     at high), else medium, clamped. Leaving the field out lets the provider
-//     pick, and a gateway-fronted glm-5.3 spent 25k reasoning tokens on one
-//     turn that way; mandatory-thinking models reject a reasoning-less
-//     request outright.
-func resolveRequestEffort(configured string, supportsReasoning bool, levels []string, modelDefault string) *string {
-	if !supportsReasoning {
-		return nil
-	}
-	// Normalize here too: config entry points normalize on the way in, but a
-	// value that slipped past them ("None", a stored alias) must still be an
-	// off, not an unknown level a provider 400s on.
-	effort := llm.NormalizeReasoningEffort(configured)
-	if effort == "" {
-		effort = modelDefault
-	}
-	if effort == "" {
-		effort = defaultReasoningEffort
-	}
-	if effort == llm.ReasoningEffortNone {
-		// Off, whether the user or the model's data said so, carried as the
-		// canonical lowercase "none" whatever the model's ladder holds. The
-		// adapters decide the wire: the dialects with a real off value send
-		// it for a model whose ladder lists the off level, everything else
-		// omits the control. Carrying it rather than returning nil is what
-		// keeps a mandatory-thinking row's backstop from reading the off as
-		// "nothing configured" and switching thinking back on.
-		return &effort
-	}
-	v := llm.ClampReasoningEffort(effort, levels)
-	return &v
 }
 
 // callModelWithFallback issues the model call for one round and, on a
@@ -1965,7 +1910,7 @@ func (s *Session) responsesContinuationFallbackRequest(profile *provider.Profile
 	// The same effort rule as the primary path, against the FALLBACK model's own
 	// facts: profile was resolved from the fallback reference, so its ladder and
 	// stated default are the fallback model's, not the primary's.
-	fbReq.ReasoningEffort = resolveRequestEffort(requestedEffort, profile.SupportsReasoning(), profile.ReasoningEffortLevels(), profile.DefaultReasoningEffort())
+	fbReq.ReasoningEffort = model.ResolveRequestEffort(requestedEffort, profile.SupportsReasoning(), profile.ReasoningEffortLevels(), profile.DefaultReasoningEffort())
 	fbReq.WebSearch = s.providerNativeWebSearchEnabled(profile)
 	fbReq.ProviderOptions = profile.ProviderOptions()
 	s.applyModelRequestMetadata(&fbReq)

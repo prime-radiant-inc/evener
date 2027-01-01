@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
@@ -37,27 +36,7 @@ import (
 
 func sbxRestrictedTurnSession(t *testing.T, steps ...func(llm.Request) llm.Response) (*Session, string) {
 	t.Helper()
-	home := t.TempDir()
-	worktree := filepath.Join(home, "wt")
-	if err := os.MkdirAll(worktree, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	facts := sandbox.HostFacts{OS: "linux", Home: home, BwrapPath: "/usr/bin/bwrap", BwrapCapable: true}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, facts, worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	env := execenv.NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	c := llm.NewClient()
-	c.Register(newFakeAdapter("openai", steps...))
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), env, SessionConfig{MaxSubagentDepth: 1})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	t.Cleanup(func() { sess.Close() })
-	sess.SetSubscriberCountFunc(func() int { return 1 })
-	return sess, worktree
+	return sbxEscalationSession(t, sandbox.ModeRestricted, SessionConfig{MaxSubagentDepth: 1}, steps...)
 }
 
 // watchAndResolve drains the session event stream and answers the FIRST escalation

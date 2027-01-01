@@ -24,6 +24,22 @@ func newMetadataBackedStore(t *testing.T) (*HeadlessClientMutationStore, string,
 	return store, stateDir, &persisted
 }
 
+func testSessionURLs() []schema.SessionURL {
+	return []schema.SessionURL{
+		{ID: "u1", URL: "https://example.test/a"},
+		{ID: "u2", URL: "https://example.test/b"},
+	}
+}
+
+// newURLRemovalStore backs a headless store with two persisted URLs so removal
+// and retry journeys project onto the same authoritative list.
+func newURLRemovalStore(t *testing.T) (*HeadlessClientMutationStore, string, *schema.SessionMeta) {
+	t.Helper()
+	store, stateDir, persisted := newMetadataBackedStore(t)
+	persisted.SessionURLs = testSessionURLs()
+	return store, stateDir, persisted
+}
+
 // A human-note save on a headless store arms the same pending steering a
 // native note change does; the receipt stays pending until the worker consumes
 // it at a turn boundary.
@@ -137,10 +153,7 @@ func TestHeadlessClientMutationPersistenceFailureLeavesURLRemoveInFlight(t *test
 	injected := errors.New("metadata save failed")
 	failWrite := true
 	var persisted schema.SessionMeta
-	persisted.SessionURLs = []schema.SessionURL{
-		{ID: "u1", URL: "https://example.test/a"},
-		{ID: "u2", URL: "https://example.test/b"},
-	}
+	persisted.SessionURLs = testSessionURLs()
 	seamCalls := 0
 	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
 		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
@@ -195,12 +208,7 @@ func TestHeadlessClientMutationPersistenceFailureLeavesURLRemoveInFlight(t *test
 // journals nothing.
 func TestHeadlessClientMutationURLRemoveIsReflectedWithoutSteering(t *testing.T) {
 	t.Parallel()
-	store, stateDir, persisted := newMetadataBackedStore(t)
-	urls := []schema.SessionURL{
-		{ID: "u1", URL: "https://example.test/a"},
-		{ID: "u2", URL: "https://example.test/b"},
-	}
-	persisted.SessionURLs = urls
+	store, stateDir, persisted := newURLRemovalStore(t)
 
 	removed, err := store.RemoveSessionURL("urls-rm", "u1")
 	if err != nil || !removed {
@@ -220,13 +228,7 @@ func TestHeadlessClientMutationURLRemoveIsReflectedWithoutSteering(t *testing.T)
 	if _, err := store.RemoveSessionURL("urls-missing", "nope"); err == nil {
 		t.Fatal("unknown URL id was accepted")
 	} else {
-		var wire appwire.WireError
-		if !errors.As(err, &wire) {
-			t.Fatalf("unknown URL id error = %v, want a structured wire error", err)
-		}
-		if wire.Code != appwire.CodeInvalidParams {
-			t.Fatalf("unknown URL id error code = %d, want InvalidParams %d", wire.Code, appwire.CodeInvalidParams)
-		}
+		requireWireCode(t, err, appwire.CodeInvalidParams)
 	}
 	snapshot = loadHeadlessSnapshot(t, stateDir)
 	if _, ok := snapshot.Journal["urls-missing"]; ok {
@@ -240,12 +242,7 @@ func TestHeadlessClientMutationURLRemoveIsReflectedWithoutSteering(t *testing.T)
 // ID still owns a completed removal.
 func TestHeadlessClientMutationURLRemoveRetryReplaysSuccess(t *testing.T) {
 	t.Parallel()
-	store, stateDir, persisted := newMetadataBackedStore(t)
-	urls := []schema.SessionURL{
-		{ID: "u1", URL: "https://example.test/a"},
-		{ID: "u2", URL: "https://example.test/b"},
-	}
-	persisted.SessionURLs = urls
+	store, stateDir, persisted := newURLRemovalStore(t)
 
 	removed, err := store.RemoveSessionURL("urls-retry", "u1")
 	if err != nil || !removed {
@@ -276,10 +273,7 @@ func TestHeadlessClientMutationURLRemoveRetryReplaysSuccess(t *testing.T) {
 // a snapshot read earlier.
 func TestHeadlessClientMutationURLRemoveKeepsConcurrentAddition(t *testing.T) {
 	t.Parallel()
-	persisted := schema.SessionMeta{SessionURLs: []schema.SessionURL{
-		{ID: "u1", URL: "https://example.test/a"},
-		{ID: "u2", URL: "https://example.test/b"},
-	}}
+	persisted := schema.SessionMeta{SessionURLs: testSessionURLs()}
 	updates := 0
 	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
 		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
@@ -310,12 +304,7 @@ func TestHeadlessClientMutationURLRemoveKeepsConcurrentAddition(t *testing.T) {
 // native daemon's TestRemoveSessionURLReusedIDWithDifferentInputConflicts.
 func TestHeadlessClientMutationURLRemoveReusedIDWithDifferentIDConflicts(t *testing.T) {
 	t.Parallel()
-	store, _, persisted := newMetadataBackedStore(t)
-	urls := []schema.SessionURL{
-		{ID: "u1", URL: "https://example.test/a"},
-		{ID: "u2", URL: "https://example.test/b"},
-	}
-	persisted.SessionURLs = urls
+	store, _, persisted := newURLRemovalStore(t)
 
 	removed, err := store.RemoveSessionURL("urls-reuse", "u1")
 	if err != nil || !removed {
@@ -326,10 +315,7 @@ func TestHeadlessClientMutationURLRemoveReusedIDWithDifferentIDConflicts(t *test
 	if conflicted || err == nil {
 		t.Fatalf("reused ID with a different entry = %t, %v, want a conflict", conflicted, err)
 	}
-	var wire appwire.WireError
-	if !errors.As(err, &wire) || wire.Code != appwire.CodeInvalidRequest {
-		t.Fatalf("reused ID error = %v, want an invalid-request wire error", err)
-	}
+	requireWireCode(t, err, appwire.CodeInvalidRequest)
 	if len(persisted.SessionURLs) != 1 || persisted.SessionURLs[0].ID != "u2" {
 		t.Fatalf("urls after conflict = %+v, want only u2", persisted.SessionURLs)
 	}
@@ -343,10 +329,7 @@ func TestHeadlessClientMutationURLRemoveReusedIDWithDifferentIDConflicts(t *test
 func TestHeadlessClientMutationURLRemoveReflectsOnlyAfterMetadataWrite(t *testing.T) {
 	t.Parallel()
 	var persisted schema.SessionMeta
-	persisted.SessionURLs = []schema.SessionURL{
-		{ID: "u1", URL: "https://example.test/a"},
-		{ID: "u2", URL: "https://example.test/b"},
-	}
+	persisted.SessionURLs = testSessionURLs()
 	var stateDir string
 	sawDuringWrite := false
 	var statusDuringWrite []appwire.MutationReceipt
@@ -392,10 +375,7 @@ func TestHeadlessClientMutationURLRemoveReflectsOnlyAfterMetadataWrite(t *testin
 func TestHeadlessClientMutationURLRemoveRetryFinishesAfterReceiptWriteFailure(t *testing.T) {
 	t.Parallel()
 	var persisted schema.SessionMeta
-	persisted.SessionURLs = []schema.SessionURL{
-		{ID: "u1", URL: "https://example.test/a"},
-		{ID: "u2", URL: "https://example.test/b"},
-	}
+	persisted.SessionURLs = testSessionURLs()
 	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
 		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
 			mutate(&persisted)

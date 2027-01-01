@@ -9,7 +9,9 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -33,15 +35,6 @@ func newIdentitySession(t *testing.T) *Session {
 			MaxSubagentDepth: 1,
 			testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
 		}))
-}
-
-func transcriptEntries(t *testing.T, s *Session) []transcript.Entry {
-	t.Helper()
-	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), s.TranscriptPath(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return entries
 }
 
 func TestSessionWritesCarryIdentityAndModel(t *testing.T) {
@@ -102,13 +95,6 @@ func TestColdAttentionIsADeliveryTurn(t *testing.T) {
 	}
 }
 
-// withoutRecordedIdentity is turn as a session appended it, before the writer
-// stamped the identity and model it records every entry with.
-func withoutRecordedIdentity(turn schema.Turn) schema.Turn {
-	turn.Format, turn.TurnID, turn.TurnKind, turn.Model = 0, "", "", ""
-	return turn
-}
-
 // A resident session's attention resolutions carry its model, like every
 // other entry it records.
 func TestResidentAttentionResolutionCarriesTheModel(t *testing.T) {
@@ -144,5 +130,33 @@ func TestHighestClientMutationTurnSequence(t *testing.T) {
 		if got := highestClientMutationTurnSequence(slices.All(entries)); got != tc.want {
 			t.Errorf("highest = %d, want %d", got, tc.want)
 		}
+	}
+}
+
+func TestTranscriptRef_RoundTripLocal(t *testing.T) {
+	t.Parallel()
+	ref := bucketref.RefFor("", "01JABC")
+	if ref != "local:01JABC" {
+		t.Fatalf("got %q", ref)
+	}
+	bucket, id, err := transcriptsearch.DecodeRef(ref)
+	if err != nil || bucket != "" || id != "01JABC" {
+		t.Fatalf("bucket=%q id=%q err=%v", bucket, id, err)
+	}
+}
+
+func TestTranscriptRef_RoundTripCrossBucket(t *testing.T) {
+	t.Parallel()
+	ref := bucketref.RefFor("myproj-a1b2c3d4e5", "01JABC")
+	if ref != "proj:myproj-a1b2c3d4e5:01JABC" {
+		t.Fatalf("got %q", ref)
+	}
+	bucket, id, err := transcriptsearch.DecodeRef(ref)
+	if err != nil || bucket != "myproj-a1b2c3d4e5" || id != "01JABC" {
+		t.Fatalf("ref=%q bucket=%q id=%q err=%v", ref, bucket, id, err)
+	}
+	bucket, id, err = transcriptsearch.DecodeRef("proj:a1b2c3d4e5f60718:01JABC")
+	if err != nil || bucket != "a1b2c3d4e5f60718" || id != "01JABC" {
+		t.Fatalf("legacy ref bucket=%q id=%q err=%v", bucket, id, err)
 	}
 }

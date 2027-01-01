@@ -3,7 +3,7 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
-	"path/filepath"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -35,22 +35,6 @@ func captureActivityDelegate(t *testing.T, s *Session, id string, limit int) act
 		t.Fatalf("capture %s: candidates=%d complete=%v err=%v", id, len(candidates), complete, err)
 	}
 	return candidates[0]
-}
-
-func liveAndRetainedDelegatePages(t *testing.T, s *Session) []appwire.SessionDelegatesResponse {
-	t.Helper()
-	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID())}
-	live, err := s.ListActivityDelegates(t.Context(), params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Drop only this test's disposable index to prove a fresh journal replay.
-	dropSessionActivityIndexCache(s.stateDir, s.ID())
-	retained, err := LoadSessionActivityDelegates(t.Context(), s.stateDir, s.ID(), params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return []appwire.SessionDelegatesResponse{live, retained}
 }
 
 func TestSessionActivityReportPreviewFollowsSettledGeneration(t *testing.T) {
@@ -486,54 +470,137 @@ func TestSessionActivityDelegateReadJoinsLiveOverFolded(t *testing.T) {
 	}
 }
 
-func TestSessionActivityDelegateNameSurvivesRetainedRead(t *testing.T) {
+func TestSessionActivityReportCaptureBudgetPreservesPageContinuation(t *testing.T) {
+	s := newActivitySession(t, "no-AGENTS.md")
+	const count = 200
+	at := time.Unix(100, 0).UTC()
+	message := json.RawMessage(`"` + strings.Repeat(`\ud83d\ude00`, 5000) + `"`)
+	packet := &delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Message: message}
+	for i := range count {
+		id := fmt.Sprintf("dlg_report_budget_%03d", i)
+		descriptor := stableToolDescriptor(s, id, "")
+		// Wide facts force response admission to exclude a later captured row.
+		descriptor.Description = strings.Repeat("😀", activityMaxDelegateProseRunes)
+		descriptor.Task = descriptor.Description
+		started := at.Add(time.Duration(i) * time.Second)
+		s.delegateController.mu.Lock()
+		_, err := s.delegateController.appendLocked(
+			delegatestore.Event{Kind: delegatestore.EventDelegateCreated, DelegateID: id, Created: &delegatestore.DelegateCreated{Descriptor: descriptor}},
+			delegateControllerRunStartedEvent(id, 1, delegatestore.TriggerInitial, started),
+			delegateRunFinishedEvent(delegateLease{delegateID: id, generation: 1}, delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "", started.Add(time.Second), delegateDeliveryID(id, 1), packet),
+		)
+		s.delegateController.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID()), Limit: count}
+	read, err := s.activityRead(t.Context(), appwire.SessionActivityReadParams{Ref: params.Ref})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, walk, err := read.index.Token(params, appwire.SessionActivityResourceDelegates, s.ID(), activityMaxTokenBytes)
+	if err != nil {
+		read.index.release()
+		t.Fatal(err)
+	}
+	candidates, complete, err := read.captureDelegateCandidates(t.Context(), params, token, walk)
+	read.index.release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every report fills the entire prefix. Capture stops at the first row
+	// that reaches the byte allowance, before response admission trims it.
+	const window = activitybound.MaxReportPreviewBytes
+	const wantCandidates = (activityquery.PageBytes + window - 1) / window
+	if complete || len(candidates) != wantCandidates {
+		t.Fatalf("capture complete=%v candidates=%d, want %d", complete, len(candidates), wantCandidates)
+	}
+	seen := make(map[string]bool)
+	for pages := 0; pages <= count; pages++ {
+		page, err := s.ListActivityDelegates(t.Context(), params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.Marshal(page)
+		if err != nil || len(encoded) > activityquery.PageBytes {
+			t.Fatalf("page bytes=%d error=%v", len(encoded), err)
+		}
+		if pages == 0 && len(page.Delegates) >= len(candidates) {
+			t.Fatal("fixture did not exercise later captured-row response exclusion")
+		}
+		for _, row := range page.Delegates {
+			if seen[row.DelegateID] {
+				t.Fatalf("duplicate delegate %s", row.DelegateID)
+			}
+			seen[row.DelegateID] = true
+			if row.RunGeneration != 1 || row.ReportPreview != strings.Repeat("😀", activityMaxDelegateProseRunes-1)+"…" || !row.ReportPreviewTruncated {
+				t.Fatalf("lost settled report facts for %s", row.DelegateID)
+			}
+		}
+		if page.Page.Complete {
+			if len(seen) != count {
+				t.Fatalf("terminal page retained %d of %d delegates", len(seen), count)
+			}
+			return
+		}
+		if page.Page.NextCursor == "" || page.Page.NextCursor == params.Cursor {
+			t.Fatal("report-budget page did not advance its opaque cursor")
+		}
+		params.Cursor = page.Page.NextCursor
+	}
+	t.Fatal("delegate walk did not reach completion")
+}
+
+func TestSessionActivityReportPreviewPreservesPageMembership(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"inspect-cache", strings.Repeat("界", 220), ""} {
-		t.Run(name[:min(len(name), 24)], func(t *testing.T) {
-			s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 1, AgentsDocPath: filepath.Join(t.TempDir(), "absent-AGENTS.md")}))
-			descriptor := stableReadonlyDescriptor(s, "dlg_named")
-			descriptor.Name = name
-			descriptor.Task = "Inspect the complete cache ownership and repair plan"
-			at := time.Unix(100, 0).UTC()
-			seedStableReadonlyFinish(t, s, "dlg_named", descriptor, at, delegateFinishFromRun(delegateTerminalRunInputs{descriptor: descriptor, result: "Report remains available", communicated: true, startedAt: at, endedAt: at.Add(time.Second)}), true)
-			params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID())}
-			live, err := s.ListActivityDelegates(t.Context(), params)
-			if err != nil {
-				t.Fatal(err)
+	s := newActivitySession(t, "no-personal-AGENTS.md")
+	at := time.Unix(100, 0).UTC()
+	report := strings.Repeat("\x01", activityMaxDelegateProseRunes+1)
+	message, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Message: message}
+	for i := range 50 {
+		id := fmt.Sprintf("dlg_report_%02d", i)
+		descriptor := stableToolDescriptor(s, id, "")
+		seedStableReadonlyFinish(t, s, id, descriptor, at, delegateFinish{outcome: delegatestore.OutcomeCompleted, disposition: delegatestore.DispositionReported, endedAt: at.Add(time.Second), packet: &packet}, true)
+	}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID()), Limit: 200}
+	seen := make(map[string]bool)
+	complete := false
+	for pageNumber := range 10 {
+		page, err := s.ListActivityDelegates(t.Context(), params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pageNumber == 0 && (page.Page.Complete || len(page.Delegates) == 0 || len(page.Delegates) >= 50) {
+			t.Fatalf("byte admission must retain excluded candidates for continuation: rows=%d complete=%v", len(page.Delegates), page.Page.Complete)
+		}
+		encoded, err := json.Marshal(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(encoded) > activityquery.PageBytes {
+			t.Fatalf("page bytes=%d exceeds cap", len(encoded))
+		}
+		for _, row := range page.Delegates {
+			if seen[row.DelegateID] || row.ReportPreview == "" || !row.ReportPreviewTruncated {
+				t.Fatalf("lost bounded report or duplicated row: %+v", row)
 			}
-			dropSessionActivityIndexCache(s.stateDir, s.ID())
-			retained, err := LoadSessionActivityDelegates(t.Context(), s.stateDir, s.ID(), params)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, page := range []appwire.SessionDelegatesResponse{live, retained} {
-				if len(page.Delegates) != 1 {
-					t.Fatalf("rows=%d", len(page.Delegates))
-				}
-				row := page.Delegates[0]
-				raw, err := json.Marshal(row)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var fields map[string]any
-				if err := json.Unmarshal(raw, &fields); err != nil {
-					t.Fatal(err)
-				}
-				want := name
-				if len([]rune(name)) > 200 {
-					want = strings.Repeat("界", 199) + "…"
-				}
-				if name == "" {
-					if _, exists := fields["name"]; exists {
-						t.Fatal("unnamed descriptor acquired a display name")
-					}
-				} else if fields["name"] != want {
-					t.Fatalf("name=%v, want %q", fields["name"], want)
-				}
-				if row.Task != descriptor.Task || row.RunGeneration != 1 || row.ReportPreview != "Report remains available" {
-					t.Fatalf("name changed delegate facts: %+v", row)
-				}
-			}
-		})
+			seen[row.DelegateID] = true
+		}
+		if page.Page.Complete {
+			complete = true
+			break
+		}
+		if page.Page.NextCursor == "" || params.Cursor == page.Page.NextCursor {
+			t.Fatal("page did not advance")
+		}
+		params.Cursor = page.Page.NextCursor
+	}
+	if !complete || len(seen) != 50 {
+		t.Fatalf("page membership=%d complete=%v", len(seen), complete)
 	}
 }

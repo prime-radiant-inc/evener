@@ -7,12 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
-	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
@@ -24,13 +22,7 @@ func TestSetGoalIdleKicks(t *testing.T) {
 	sess := newGoalMethodSession(t)
 	defer sess.Close()
 
-	var mu sync.Mutex
-	var kicks []string
-	sess.SetKickFunc(func(prompt string) {
-		mu.Lock()
-		kicks = append(kicks, prompt)
-		mu.Unlock()
-	})
+	kicks := collectGoalKicks(sess)
 
 	started, err := sess.SetGoal(context.Background(), "ship the feature")
 	if err != nil {
@@ -48,13 +40,12 @@ func TestSetGoalIdleKicks(t *testing.T) {
 		t.Fatalf("stored goal = {Objective:%q Status:%q}, want {ship the feature, active}", snap.Objective, snap.Status)
 	}
 
-	mu.Lock()
-	defer mu.Unlock()
-	if len(kicks) != 1 {
-		t.Fatalf("kick count = %d, want exactly 1", len(kicks))
+	gotKicks := kicks()
+	if len(gotKicks) != 1 {
+		t.Fatalf("kick count = %d, want exactly 1", len(gotKicks))
 	}
-	if kicks[0] != goal.Render("ship the feature") {
-		t.Fatalf("kick prompt = %q, want the rendered continuation prompt", kicks[0])
+	if gotKicks[0] != goal.Render("ship the feature") {
+		t.Fatalf("kick prompt = %q, want the rendered continuation prompt", gotKicks[0])
 	}
 }
 
@@ -258,13 +249,29 @@ func settleGoalAfterReply(sess *Session) {
 	sess.settleGoalOnIdle()
 }
 
+// collectGoalKicks wires a kick callback that records prompts behind a mutex
+// and returns a snapshot function.
+func collectGoalKicks(sess *Session) func() []string {
+	var mu sync.Mutex
+	var kicks []string
+	sess.SetKickFunc(func(prompt string) {
+		mu.Lock()
+		kicks = append(kicks, prompt)
+		mu.Unlock()
+	})
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), kicks...)
+	}
+}
+
 func TestGoalHoldsAwaiting_SetGoalArmsWithoutKick(t *testing.T) {
 	t.Parallel()
 	sess := newGoalMethodSession(t)
 	defer sess.Close()
 
-	var kicked []string
-	sess.SetKickFunc(func(prompt string) { kicked = append(kicked, prompt) })
+	kicks := collectGoalKicks(sess)
 
 	holdGoalForQuestion(sess)
 
@@ -275,8 +282,8 @@ func TestGoalHoldsAwaiting_SetGoalArmsWithoutKick(t *testing.T) {
 	if started {
 		t.Fatal("SetGoal with a pending ask should report started=false (arm, don't kick)")
 	}
-	if len(kicked) != 0 {
-		t.Fatalf("SetGoal with a pending ask must NOT kick, got %d kicks", len(kicked))
+	if got := kicks(); len(got) != 0 {
+		t.Fatalf("SetGoal with a pending ask must NOT kick, got %d kicks", len(got))
 	}
 	snap, ok := sess.getOrCreateGoalStore().Snapshot()
 	if !ok || snap.Status != goal.StatusActive || snap.Objective != "ship the feature" {
@@ -285,11 +292,12 @@ func TestGoalHoldsAwaiting_SetGoalArmsWithoutKick(t *testing.T) {
 
 	settleGoalAfterReply(sess)
 
-	if len(kicked) != 1 {
-		t.Fatalf("kick count at the post-reply boundary = %d, want exactly 1 (the armed goal resumes)", len(kicked))
+	gotKicks := kicks()
+	if len(gotKicks) != 1 {
+		t.Fatalf("kick count at the post-reply boundary = %d, want exactly 1 (the armed goal resumes)", len(gotKicks))
 	}
-	if kicked[0] != goal.Render("ship the feature") {
-		t.Fatalf("kick prompt = %q, want the rendered continuation prompt", kicked[0])
+	if gotKicks[0] != goal.Render("ship the feature") {
+		t.Fatalf("kick prompt = %q, want the rendered continuation prompt", gotKicks[0])
 	}
 }
 
@@ -297,22 +305,9 @@ func TestGoalHoldsAwaiting_SetGoalArmsWithoutKick(t *testing.T) {
 // Idle settlement still respects a pending question after wiring.
 func TestGoalHoldsAwaiting_RestoredActiveGoalNoStartupKick(t *testing.T) {
 	t.Parallel()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
 	now := time.Now()
-	meta := schema.SessionMeta{
-		ID:        "resume-goal-awaiting",
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-		Config:    (SessionConfig{}).toSnapshot(),
-		Goal: &schema.GoalSnapshot{
-			Objective: "finish the migration",
-			Status:    string(goal.StatusActive),
-			CreatedAt: now,
-			UpdatedAt: now,
-		},
-	}
-	sess, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, t.TempDir())
+	meta := goalRestoreMeta("resume-goal-awaiting", "finish the migration", string(goal.StatusActive), now)
+	sess, err := restoreGoalMetaSession(t, meta)
 	if err != nil {
 		t.Fatalf("RestoreSessionFromMeta: %v", err)
 	}
@@ -406,8 +401,7 @@ func TestSetGoal_KicksOnAwaitingProjectionWithoutPendingAsk(t *testing.T) {
 	f := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.FinalResponse("here is my answer") })
 	sess := newSession(t, withAdapter(f))
 
-	var kicked []string
-	sess.SetKickFunc(func(prompt string) { kicked = append(kicked, prompt) })
+	kicks := collectGoalKicks(sess)
 
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
@@ -428,11 +422,12 @@ func TestSetGoal_KicksOnAwaitingProjectionWithoutPendingAsk(t *testing.T) {
 	if !started {
 		t.Fatal("SetGoal on an awaiting projection with nothing pending must report started=true and kick immediately (the arm-don't-kick hold is for a genuine pending question, not this needs_response rest)")
 	}
-	if len(kicked) != 1 {
-		t.Fatalf("kick count = %d, want exactly 1", len(kicked))
+	gotKicks := kicks()
+	if len(gotKicks) != 1 {
+		t.Fatalf("kick count = %d, want exactly 1", len(gotKicks))
 	}
-	if kicked[0] != goal.Render("ship it") {
-		t.Fatalf("kick prompt = %q, want the rendered continuation prompt", kicked[0])
+	if gotKicks[0] != goal.Render("ship it") {
+		t.Fatalf("kick prompt = %q, want the rendered continuation prompt", gotKicks[0])
 	}
 }
 
