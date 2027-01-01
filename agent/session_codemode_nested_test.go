@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/agent/codemodewire"
@@ -35,6 +36,16 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
+func enqueueNestedToolTicket(t *testing.T, host *sessionCodeBridgeHost, name string) *codemode.NestedCallTicket {
+	t.Helper()
+	raw := host.EnqueueTool(name)
+	ticket, ok := raw.(*codemode.NestedCallTicket)
+	if !ok || ticket == nil {
+		t.Fatalf("EnqueueTool(%q) = %T (%v), want non-nil *codemode.NestedCallTicket", name, raw, raw)
+	}
+	return ticket
+}
+
 func TestNestedScheduler_SerializesEditsAndOrdersReadAfterWrite(t *testing.T) {
 	t.Parallel()
 
@@ -46,7 +57,7 @@ func TestNestedScheduler_SerializesEditsAndOrdersReadAfterWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 		sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)))
-		var sched nestedCallScheduler
+		var sched codemode.NestedCallScheduler
 
 		args1, _ := json.Marshal(map[string]any{
 			"file_path": target,
@@ -104,203 +115,207 @@ func TestNestedScheduler_SerializesEditsAndOrdersReadAfterWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 		sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)))
-		var sched nestedCallScheduler
+		synctest.Test(t, func(t *testing.T) {
+			var sched codemode.NestedCallScheduler
+			host := sess.newCodeBridgeHost(context.Background(), "outer_2", "cell_2", &sched)
 
-		// Prove consecutive reads overlap: two read-only calls rendezvous on a barrier.
-		readEntered := make(chan struct{}, 2)
-		releaseReads := make(chan struct{})
-		if err := sess.reg.Register(tool.RegisteredTool{
-			Definition: llm.ToolDefinition{Name: "probe_read", Description: "probe read", Parameters: map[string]any{"type": "object"}},
-			ReadOnly:   true,
-			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-				readEntered <- struct{}{}
-				<-releaseReads
-				return "ok", nil
-			},
-		}); err != nil {
-			t.Fatal(err)
-		}
+			// Prove consecutive reads overlap: two read-only calls rendezvous on a barrier.
+			readEntered := make(chan struct{}, 2)
+			releaseReads := make(chan struct{})
+			if err := sess.reg.Register(tool.RegisteredTool{
+				Definition: llm.ToolDefinition{Name: "probe_read", Description: "probe read", Parameters: map[string]any{"type": "object"}},
+				ReadOnly:   true,
+				Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+					readEntered <- struct{}{}
+					<-releaseReads
+					return "ok", nil
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
 
-		// Write tool holds until signaled, then writes "after" to target.
-		writeEntered := make(chan struct{})
-		releaseWrite := make(chan struct{})
-		if err := sess.reg.Register(tool.RegisteredTool{
-			Definition: llm.ToolDefinition{Name: "probe_write", Description: "probe write", Parameters: map[string]any{"type": "object"}},
-			ReadOnly:   false,
-			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-				close(writeEntered)
-				<-releaseWrite
-				if err := os.WriteFile(target, []byte("after"), 0o644); err != nil {
-					return nil, err
-				}
-				return "written", nil
-			},
-		}); err != nil {
-			t.Fatal(err)
-		}
+			// Write tool holds until signaled, then writes "after" to target.
+			writeEntered := make(chan struct{})
+			releaseWrite := make(chan struct{})
+			if err := sess.reg.Register(tool.RegisteredTool{
+				Definition: llm.ToolDefinition{Name: "probe_write", Description: "probe write", Parameters: map[string]any{"type": "object"}},
+				ReadOnly:   false,
+				Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+					close(writeEntered)
+					<-releaseWrite
+					if err := os.WriteFile(target, []byte("after"), 0o644); err != nil {
+						return nil, err
+					}
+					return "written", nil
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
 
-		var wg sync.WaitGroup
-		// Admit two concurrent reads.
-		wg.Add(2)
-		for i := range 2 {
-			go func(idx int) {
-				defer wg.Done()
-				out := sess.execNestedTool(context.Background(), context.Background(), "outer_2", "cell_2", nil, NestedToolRequest{
-					CallID:    "read_" + string(rune('a'+idx)),
-					Tool:      "probe_read",
+			var wg sync.WaitGroup
+			outcomes := make([]nestedToolOutcome, 2)
+			// Admit two concurrent reads.
+			wg.Add(2)
+			for i := range 2 {
+				go func(idx int) {
+					defer wg.Done()
+					outcomes[idx] = sess.execNestedTool(context.Background(), context.Background(), "outer_2", "cell_2", nil, NestedToolRequest{
+						CallID:    "read_" + string(rune('a'+idx)),
+						Tool:      "probe_read",
+						Args:      json.RawMessage(`{}`),
+						Scheduler: &sched,
+					})
+				}(i)
+			}
+			// Both reads must enter concurrently before releaseReads is closed.
+			<-readEntered
+			<-readEntered
+
+			// Queue a write behind the two active reads, then a read behind that write.
+			writeTicket := enqueueNestedToolTicket(t, host, "probe_write")
+			writeDone := make(chan nestedToolOutcome, 1)
+			go func() {
+				defer writeTicket.Release()
+				writeDone <- sess.execNestedTool(context.Background(), context.Background(), "outer_2", "cell_2", nil, NestedToolRequest{
+					CallID:    "write_1",
+					Tool:      "probe_write",
 					Args:      json.RawMessage(`{}`),
 					Scheduler: &sched,
+					Ticket:    writeTicket,
 				})
+			}()
+
+			readAfterWriteTicket := enqueueNestedToolTicket(t, host, "read_file")
+			readAfterWriteDone := make(chan nestedToolOutcome, 1)
+			readArgs, _ := json.Marshal(map[string]any{"file_path": target, "intent": "Reading updated file"})
+			go func() {
+				defer readAfterWriteTicket.Release()
+				readAfterWriteDone <- sess.execNestedTool(context.Background(), context.Background(), "outer_2", "cell_2", nil, NestedToolRequest{
+					CallID:    "read_after_write",
+					Tool:      "read_file",
+					Args:      readArgs,
+					Scheduler: &sched,
+					Ticket:    readAfterWriteTicket,
+				})
+			}()
+
+			synctest.Wait()
+
+			// Write must not enter while reads are active.
+			select {
+			case <-writeEntered:
+				t.Fatal("write started while earlier reads were still active")
+			default:
+			}
+
+			// Release initial reads; write should now enter while read_after_write still waits.
+			close(releaseReads)
+			wg.Wait()
+			for i, out := range outcomes {
 				if !out.OK {
-					t.Errorf("probe_read %d failed: %+v", idx, out)
+					t.Fatalf("probe_read %d failed: %+v", i, out)
 				}
-			}(i)
-		}
-		// Both reads must enter concurrently before releaseReads is closed.
-		<-readEntered
-		<-readEntered
+			}
+			<-writeEntered
+			synctest.Wait()
 
-		// Queue a write behind the two active reads, then a read behind that write.
-		writeDone := make(chan nestedToolOutcome, 1)
-		go func() {
-			writeDone <- sess.execNestedTool(context.Background(), context.Background(), "outer_2", "cell_2", nil, NestedToolRequest{
-				CallID:    "write_1",
-				Tool:      "probe_write",
-				Args:      json.RawMessage(`{}`),
-				Scheduler: &sched,
-			})
-		}()
+			select {
+			case out := <-readAfterWriteDone:
+				t.Fatalf("read_after_write completed before write finished: %+v", out)
+			default:
+			}
 
-		// Wait until probe_write is queued in the FIFO before admitting read_file after it.
-		testwait.Until(t, "probe_write queued behind active reads", func() bool {
-			sched.mu.Lock()
-			defer sched.mu.Unlock()
-			return len(sched.queue) == 1
+			// Release write; both write and read_after_write finish, and read sees post-write content.
+			close(releaseWrite)
+			wOut := <-writeDone
+			if !wOut.OK {
+				t.Fatalf("probe_write failed: %+v", wOut)
+			}
+			rOut := <-readAfterWriteDone
+			if !rOut.OK {
+				t.Fatalf("read_after_write failed: %+v", rOut)
+			}
+			if !strings.Contains(rOut.Result.Output, "after") {
+				t.Fatalf("read_after_write output = %q, want post-write content", rOut.Result.Output)
+			}
 		})
-
-		readAfterWriteDone := make(chan nestedToolOutcome, 1)
-		readArgs, _ := json.Marshal(map[string]any{"file_path": target, "intent": "Reading updated file"})
-		go func() {
-			readAfterWriteDone <- sess.execNestedTool(context.Background(), context.Background(), "outer_2", "cell_2", nil, NestedToolRequest{
-				CallID:    "read_after_write",
-				Tool:      "read_file",
-				Args:      readArgs,
-				Scheduler: &sched,
-			})
-		}()
-
-		testwait.Until(t, "read_after_write queued behind probe_write", func() bool {
-			sched.mu.Lock()
-			defer sched.mu.Unlock()
-			return len(sched.queue) == 2
-		})
-
-		// Write must not enter while reads are active.
-		select {
-		case <-writeEntered:
-			t.Fatal("write started while earlier reads were still active")
-		default:
-		}
-
-		// Release initial reads; write should now enter while read_after_write still waits.
-		close(releaseReads)
-		wg.Wait()
-		<-writeEntered
-
-		select {
-		case out := <-readAfterWriteDone:
-			t.Fatalf("read_after_write completed before write finished: %+v", out)
-		default:
-		}
-
-		// Release write; both write and read_after_write finish, and read sees post-write content.
-		close(releaseWrite)
-		wOut := <-writeDone
-		if !wOut.OK {
-			t.Fatalf("probe_write failed: %+v", wOut)
-		}
-		rOut := <-readAfterWriteDone
-		if !rOut.OK {
-			t.Fatalf("read_after_write failed: %+v", rOut)
-		}
-		if !strings.Contains(rOut.Result.Output, "after") {
-			t.Fatalf("read_after_write output = %q, want post-write content", rOut.Result.Output)
-		}
 	})
 
 	t.Run("manage_worktree drains earlier reads and blocks concurrent agents env selection", func(t *testing.T) {
 		t.Parallel()
 		sess := newSession(t)
-		var sched nestedCallScheduler
+		synctest.Test(t, func(t *testing.T) {
+			var sched codemode.NestedCallScheduler
+			host := sess.newCodeBridgeHost(context.Background(), "outer_3", "cell_3", &sched)
 
-		readEntered := make(chan struct{})
-		releaseRead := make(chan struct{})
-		if err := sess.reg.Register(tool.RegisteredTool{
-			Definition: llm.ToolDefinition{Name: "slow_read", Description: "slow read", Parameters: map[string]any{"type": "object"}},
-			ReadOnly:   true,
-			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-				close(readEntered)
-				<-releaseRead
-				return "ok", nil
-			},
-		}); err != nil {
-			t.Fatal(err)
-		}
+			readEntered := make(chan struct{})
+			releaseRead := make(chan struct{})
+			if err := sess.reg.Register(tool.RegisteredTool{
+				Definition: llm.ToolDefinition{Name: "slow_read", Description: "slow read", Parameters: map[string]any{"type": "object"}},
+				ReadOnly:   true,
+				Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+					close(readEntered)
+					<-releaseRead
+					return "ok", nil
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
 
-		wtEntered := make(chan struct{})
-		releaseWT := make(chan struct{})
-		sess.reg.Remove("manage_worktree")
-		if err := sess.reg.Register(tool.RegisteredTool{
-			Definition: llm.ToolDefinition{Name: "manage_worktree", Description: "manage worktree", Parameters: map[string]any{"type": "object"}},
-			ReadOnly:   false,
-			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-				close(wtEntered)
-				<-releaseWT
-				return "swapped", nil
-			},
-		}); err != nil {
-			t.Fatal(err)
-		}
+			wtEntered := make(chan struct{})
+			releaseWT := make(chan struct{})
+			sess.reg.Remove("manage_worktree")
+			if err := sess.reg.Register(tool.RegisteredTool{
+				Definition: llm.ToolDefinition{Name: "manage_worktree", Description: "manage worktree", Parameters: map[string]any{"type": "object"}},
+				ReadOnly:   false,
+				Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+					close(wtEntered)
+					<-releaseWT
+					return "swapped", nil
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
 
-		readDone := make(chan nestedToolOutcome, 1)
-		go func() {
-			readDone <- sess.execNestedTool(context.Background(), context.Background(), "outer_3", "cell_3", nil, NestedToolRequest{
-				CallID:    "slow_read_1",
-				Tool:      "slow_read",
-				Args:      json.RawMessage(`{}`),
-				Scheduler: &sched,
-			})
-		}()
-		<-readEntered
+			readDone := make(chan nestedToolOutcome, 1)
+			go func() {
+				readDone <- sess.execNestedTool(context.Background(), context.Background(), "outer_3", "cell_3", nil, NestedToolRequest{
+					CallID:    "slow_read_1",
+					Tool:      "slow_read",
+					Args:      json.RawMessage(`{}`),
+					Scheduler: &sched,
+				})
+			}()
+			<-readEntered
 
-		wtDone := make(chan nestedToolOutcome, 1)
-		go func() {
-			wtDone <- sess.execNestedTool(context.Background(), context.Background(), "outer_3", "cell_3", nil, NestedToolRequest{
-				CallID:    "wt_1",
-				Tool:      "manage_worktree",
-				Args:      json.RawMessage(`{}`),
-				Scheduler: &sched,
-			})
-		}()
+			wtTicket := enqueueNestedToolTicket(t, host, "manage_worktree")
+			wtDone := make(chan nestedToolOutcome, 1)
+			go func() {
+				defer wtTicket.Release()
+				wtDone <- sess.execNestedTool(context.Background(), context.Background(), "outer_3", "cell_3", nil, NestedToolRequest{
+					CallID:    "wt_1",
+					Tool:      "manage_worktree",
+					Args:      json.RawMessage(`{}`),
+					Scheduler: &sched,
+					Ticket:    wtTicket,
+				})
+			}()
 
-		testwait.Until(t, "manage_worktree waiting on slow_read", func() bool {
-			sched.mu.Lock()
-			defer sched.mu.Unlock()
-			return len(sched.queue) == 1
+			synctest.Wait()
+			select {
+			case <-wtEntered:
+				t.Fatal("manage_worktree entered before earlier read drained")
+			default:
+			}
+
+			close(releaseRead)
+			<-readDone
+			<-wtEntered
+			close(releaseWT)
+			if out := <-wtDone; !out.OK {
+				t.Fatalf("manage_worktree failed: %+v", out)
+			}
 		})
-		select {
-		case <-wtEntered:
-			t.Fatal("manage_worktree entered before earlier read drained")
-		default:
-		}
-
-		close(releaseRead)
-		<-readDone
-		<-wtEntered
-		close(releaseWT)
-		if out := <-wtDone; !out.OK {
-			t.Fatalf("manage_worktree failed: %+v", out)
-		}
 	})
 }
 
@@ -1176,7 +1191,7 @@ func TestExecNestedTool_GoalProgressTracksSettledNestedMutations(t *testing.T) {
 func TestExecNestedTool_EscalationPausesCellTimerSerializesCardsAndCarriesOuterInnerIDs(t *testing.T) {
 	t.Parallel()
 	sess := escalatableSession(t)
-	var sched nestedCallScheduler
+	var sched codemode.NestedCallScheduler
 	var escMu sync.Mutex
 
 	// Replace read_file with a curable-denial handler that succeeds once granted.
@@ -1860,7 +1875,7 @@ func TestExecNestedTool_QueuedShellExtendsCellTimeoutAfterAdmission(t *testing.T
 	}
 	defer lease.Release()
 
-	sched := &nestedCallScheduler{}
+	sched := &codemode.NestedCallScheduler{}
 	host := sess.newCodeBridgeHost(tripwireCtx(t), "outer_qsh", "cell_qsh", sched)
 	res := codemode.ExecuteCell(tripwireCtx(t), codemode.CellRequest{
 		CellID:      "cell_qsh",

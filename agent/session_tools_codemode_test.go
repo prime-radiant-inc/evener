@@ -995,7 +995,7 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 			_ = os.WriteFile(proceedFile, []byte("go"), 0o644)
 		}()
 
-		host := fenceSess.newCodeBridgeHost(tripwireCtx(t), "outer-art-fifo", "cell-art-fifo", &nestedCallScheduler{})
+		host := fenceSess.newCodeBridgeHost(tripwireCtx(t), "outer-art-fifo", "cell-art-fifo", &codemode.NestedCallScheduler{})
 		cellRes := codemode.ExecuteCell(tripwireCtx(t), codemode.CellRequest{
 			CellID:      "cell-art-fifo",
 			OuterCallID: "outer-art-fifo",
