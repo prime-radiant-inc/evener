@@ -14,7 +14,6 @@ import (
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/filecheck"
-	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -398,43 +397,11 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 	// Counts and bounded recovery demand describe one observed revision.
 	// An invalidation after this capture belongs to the next summary response.
 	version := read.index.revision.Load()
-	unavailable := make(map[string]bool, len(result.Issues))
-	for _, issue := range result.Issues {
-		unavailable[issue.Ref] = true
-	}
-	for owner := range sourceOwners {
-		source := read.index.Jobs[owner]
-		if source != nil && source.Established && (!source.Complete || source.Version != version) && !unavailable[bucketref.RefFor("", owner)] {
-			result.RefreshPending = true
-		}
-	}
+	read.index.SummarizeJobs(&result, version, read.scope, sourceOwners, owners)
 	result.Context.Epoch = read.index.Epoch
 	if controller == nil && !read.index.DelegateComplete {
 		result.Delegates = appwire.SessionActivityCounts{}
 		result.ActiveDelegatePrefix = nil
-	}
-	// A source that is neither established nor new has no authority to count from.
-	result.Jobs.Known = true
-	for owner := range owners {
-		index := read.index.Jobs[owner]
-		if index == nil || !index.Complete || index.Version != version {
-			result.Jobs = appwire.SessionActivityCounts{}
-			break
-		}
-		for _, job := range index.Jobs {
-			if !activityquery.JobEligible(job) || !read.index.ShowsJob(read.scope, owner, job, func(id string) bool { return owners[id] }) {
-				continue
-			}
-			terminal, outcome := jobview.ActivityOutcome(job.Status)
-			result.Jobs.Total++
-			if !terminal {
-				result.Jobs.Active++
-			} else if outcome == "failure" {
-				result.Jobs.Failed++
-			} else {
-				result.Jobs.Completed++
-			}
-		}
 	}
 	// Receiver watches may be physically held by a descendant; their complete
 	// counts require the same shared-root watch index used by the collection.
