@@ -298,6 +298,6 @@ Run the affected cases using disposable roots and local Git fixtures.
   exercise aliases, missing paths, ownership, and interrupted writes.
   [Metadata tests](../../internal/plugins/metadata_migration_test.go)
   exercise pointers, journal recovery, and retry.
-- [Sandbox tests](../../agent/sandbox/managed_content_clean_test.go)
+- [Sandbox tests](../../agent/sandbox/content_roots_test.go)
   check both backend policies and the user-skills walk. Native case
   and Unicode spelling tests need a suitable filesystem.
