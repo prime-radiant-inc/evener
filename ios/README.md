@@ -8,6 +8,9 @@ show just those sessions. **All** brings back every group, including pins
 and projects. A `+` means the count can grow as more sessions load.
 Search works across sessions regardless of the filter.
 
+Tap the hub name to see it in full. A long name shortens in the middle to
+fit one line.
+
 Use **Live order** beside the hub name to put newly created sessions or
 recent activity first. The phone remembers this choice and uses it for
 **Needs you** too. Project lists have a separate order setting.
