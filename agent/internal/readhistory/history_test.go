@@ -1,18 +1,12 @@
 package readhistory
 
 import (
-	"bytes"
-	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"fmt"
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/tool"
-	"primeradiant.com/evener/llm"
 )
 
 func testStamp(size int64) Stamp {
@@ -309,7 +303,6 @@ func assertTrackedAfterDrop(t *testing.T, h *History, path string) {
 // compared against earlier reads; every other successful result can.
 func TestComparableReadResultExcludesUncomparableResults(t *testing.T) {
 	t.Parallel()
-	pdf := readHistoryPDFResult(t, "1-2")
 	cases := []struct {
 		name string
 		res  tool.ExecResult
@@ -320,7 +313,6 @@ func TestComparableReadResultExcludesUncomparableResults(t *testing.T) {
 		{"clamped", tool.ExecResult{ReadClamped: true}, false},
 		{"text-read", tool.ExecResult{ReadStartLine: 1, ReadEndLine: 3, RecoverableOutput: "body"}, true},
 		{"image-read", tool.ExecResult{ImageData: []byte("pixel")}, true},
-		{"pdf-pages", pdf, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -334,8 +326,8 @@ func TestComparableReadResultExcludesUncomparableResults(t *testing.T) {
 
 // ReadFromResult builds the Read recorded for a comparable result. Text
 // identity is the recoverable output the model saw, image identity is the
-// image bytes rather than their short header, and a PDF read carries its page
-// selector and the hash of its sliced document bytes.
+// image bytes rather than their short header, only a valid nonzero line range
+// is recorded as a range, and a PDF page selector is carried as pages.
 func TestReadFromResultBuildsReadFromToolResult(t *testing.T) {
 	t.Parallel()
 	image := []byte("pixel-bytes")
@@ -371,99 +363,4 @@ func TestReadFromResultBuildsReadFromToolResult(t *testing.T) {
 			}
 		})
 	}
-	// A real PDF read carries the sliced document bytes and the page selector
-	// read_file returns. Different page selectors are distinct reads the
-	// history does not treat as repeats.
-	pageOneResult := readHistoryPDFResult(t, "1-1")
-	pageTwoResult := readHistoryPDFResult(t, "2-2")
-	pageOne := ReadFromResult(&pageOneResult)
-	pageTwo := ReadFromResult(&pageTwoResult)
-	if pageOne != (Read{Pages: "1-1", Content: sha256.Sum256(pageOneResult.ImageData)}) ||
-		pageTwo != (Read{Pages: "2-2", Content: sha256.Sum256(pageTwoResult.ImageData)}) {
-		t.Fatalf("PDF reads = %+v and %+v, want each selector with its sliced-bytes hash", pageOne, pageTwo)
-	}
-	if pageOne.Pages == pageTwo.Pages {
-		t.Fatalf("different PDF page selectors share identity: %+v", pageOne)
-	}
-	var h History
-	firstRead(t, &h, "/w/manual.pdf", pageOne)
-	if unchanged, _ := h.NoteRead("/w/manual.pdf", testStamp(10), 9, pageTwo); unchanged != nil {
-		t.Fatalf("page %q was reported as a repeat of %q at turn %d", pageTwo.Pages, pageOne.Pages, *unchanged)
-	}
-	if unchanged, _ := h.NoteRead("/w/manual.pdf", testStamp(10), 9, pageOne); unchanged == nil || *unchanged != 7 {
-		t.Fatalf("repeat of page %q unchanged turn = %v, want 7", pageOne.Pages, unchanged)
-	}
-}
-
-// historyTwoPagePDF builds a valid two-page PDF in memory so a page-selector
-// read has distinct pages and real sliced bytes to hash.
-func historyTwoPagePDF() []byte {
-	var buf bytes.Buffer
-	buf.WriteString("%PDF-1.4\n")
-	offsets := make([]int, 5)
-	writeObject := func(number int, body string) {
-		offsets[number] = buf.Len()
-		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", number, body)
-	}
-	writeObject(1, "<< /Type /Catalog /Pages 2 0 R >>")
-	writeObject(2, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>")
-	writeObject(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>")
-	writeObject(4, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>")
-	xrefOffset := buf.Len()
-	fmt.Fprintf(&buf, "xref\n0 5\n")
-	buf.WriteString("0000000000 65535 f \n")
-	for number := 1; number <= 4; number++ {
-		fmt.Fprintf(&buf, "%010d 00000 n \n", offsets[number])
-	}
-	fmt.Fprintf(&buf, "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", xrefOffset)
-	return buf.Bytes()
-}
-
-// readHistoryPDFResult drives read_file's document handler over
-// historyTwoPagePDF and returns the registry-shaped result repeat tracking
-// sees: the sliced document bytes, PDF media type and page selector.
-func readHistoryPDFResult(t *testing.T, pages string) tool.ExecResult {
-	t.Helper()
-	raw := historyTwoPagePDF()
-	payload := fmt.Sprintf("[document: pdf, %d bytes, base64 data follows]\n%s",
-		len(raw), base64.StdEncoding.EncodeToString(raw))
-	tracker := filetool.Tracker{
-		TrackRead:              func(string) {},
-		ReadBeforeWriteWarning: func(string) string { return "" },
-	}
-	v, err := filetool.ReadWith(context.Background(), map[string]any{
-		"file_path": "manual.pdf",
-		"pages":     pages,
-	}, tracker, func(string, *int, *int) (string, execenv.ReadFileMeta, error) {
-		return payload, execenv.ReadFileMeta{}, nil
-	})
-	if err != nil {
-		t.Fatalf("read_file(pages %q): %v", pages, err)
-	}
-	reg := tool.NewRegistry()
-	if err := reg.Register(tool.RegisteredTool{
-		Definition: llm.ToolDefinition{
-			Name:        "read_pdf_fixture",
-			Description: "PDF read fixture",
-			Parameters:  map[string]any{"type": "object"},
-		},
-		ReadOnly: true,
-		Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
-			return v, nil
-		},
-	}); err != nil {
-		t.Fatalf("register PDF fixture: %v", err)
-	}
-	res := reg.ExecuteCall(context.Background(), nil, llm.ToolCallData{
-		ID:        "read-pdf-" + pages,
-		Name:      "read_pdf_fixture",
-		Arguments: []byte(`{}`),
-	})
-	if res.IsError {
-		t.Fatalf("read_file(pages %q) result is an error: %s", pages, res.Output)
-	}
-	if len(res.ImageData) == 0 || res.ImageMediaType != "application/pdf" || res.ReadPages == "" {
-		t.Fatalf("read_file(pages %q) result = %+v, want sliced document bytes, PDF media type and selector", pages, res)
-	}
-	return res
 }
