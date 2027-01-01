@@ -12,8 +12,6 @@ import (
 	"primeradiant.com/evener/agent/provenance"
 )
 
-// openMemStoreFs opens a sync-disabled store over fs at path and closes it when
-// the test finishes.
 func openMemStoreFs(t *testing.T, fs afero.Fs, path string) *Store {
 	t.Helper()
 	s, err := openFs(fs, path)
@@ -177,4 +175,27 @@ func (c countingFile) ReadAt(p []byte, off int64) (int, error) {
 	n, err := c.File.ReadAt(p, off)
 	*c.bytesRead += int64(n)
 	return n, err
+}
+
+func loadOrderedForTest(s *Store) ([]*JobRecord, error) {
+	events, err := s.LoadEvents()
+	if err != nil {
+		return nil, err
+	}
+	return FoldOrdered(events), nil
+}
+
+func writeOutputMetaFile(path string, meta outputMeta) error {
+	return writeOutputMetaFileFs(afero.NewOsFs(), path, meta)
+}
+
+func writeOutputMetaFileFs(fs afero.Fs, path string, meta outputMeta) error {
+	return writeOutputMetaFileFsSync(fs, path, meta, true)
+}
+
+// readValidOutputMeta validates final output metadata on the OS filesystem.
+// readValidOutputMetaFs carries the injectable seam; this preserves the
+// os-backed signature the package's tests already use.
+func readValidOutputMeta(path string, outputPath string, retained int64) (outputMeta, bool, error) {
+	return readValidOutputMetaFs(afero.NewOsFs(), path, outputPath, retained)
 }
