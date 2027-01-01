@@ -140,6 +140,9 @@ func TestSession_InstallationIDSurvivesRestore(t *testing.T) {
 		t.Fatalf("restored ProcessInput: %v", err)
 	}
 	restoredReqs := restoreAdapter.Requests()
+	// Close before the assertions; restoreSession already registered teardown
+	// with t.Cleanup, and Close is idempotent.
+	restored.Close()
 	if len(restoredReqs) == 0 {
 		t.Fatal("restored session sent no request")
 	}

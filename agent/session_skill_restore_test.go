@@ -253,8 +253,7 @@ func TestSkillCompactionRestore_PublishedOperationCompletesAtRestore(t *testing.
 			}},
 		},
 	}
-	restored := restoreSkillSession(t, t.TempDir(), t.TempDir(), meta)
-	t.Cleanup(func() { restored.Close() })
+	restored := restoreSkillMetaSession(t, meta)
 
 	if _, armed := restored.takeForceRequest(); armed {
 		t.Fatal("a completed delivery is never re-armed: restart must not arm a fold")
@@ -418,8 +417,7 @@ func TestSkillCompactionRestore_MissingLegacyMetadataResumesWithoutBackfill(t *t
 		Model:     "gpt-5.2",
 		// Skills nil: legacy sessions predate lifecycle metadata.
 	}
-	restored := restoreSkillSession(t, t.TempDir(), t.TempDir(), meta)
-	t.Cleanup(func() { restored.Close() })
+	restored := restoreSkillMetaSession(t, meta)
 
 	if restored.pendingSkillCompactionSnapshot() != nil {
 		t.Fatal("no compaction operation may be backfilled for a legacy session")
@@ -576,8 +574,7 @@ func TestSkillReloadReceiptLedger_RestoreAndSnapshotMutationsStayIsolated(t *tes
 		Model:     "gpt-5.2",
 		Skills:    restoredSkills,
 	}
-	restored := restoreSkillSession(t, t.TempDir(), t.TempDir(), meta)
-	t.Cleanup(func() { restored.Close() })
+	restored := restoreSkillMetaSession(t, meta)
 
 	assertRestoredReceipt := func(when string) {
 		t.Helper()
@@ -660,6 +657,16 @@ func newOpaqueSkillRestoreSession(t *testing.T, body string) (*Session, string, 
 	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+body)
 	s := newSession(t, withDir(root), withConfig(SessionConfig{StateDir: stateDir}))
 	return s, root, stateDir
+}
+
+// restoreSkillMetaSession restores a session from an in-memory metadata
+// snapshot over fresh workspace and state roots, registering Close with
+// t.Cleanup.
+func restoreSkillMetaSession(t *testing.T, meta schema.SessionMeta) *Session {
+	t.Helper()
+	restored := restoreSkillSession(t, t.TempDir(), t.TempDir(), meta)
+	t.Cleanup(restored.Close)
+	return restored
 }
 
 // A failed admission may be retried from a durable typed input record. Without
