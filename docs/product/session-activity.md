@@ -72,11 +72,11 @@ in reading order around the match.
 Find binds typed words immediately and scans, matches and builds passages off
 the main actor. A refresh for the same words keeps the current matches until
 the new scan lands, streaming rows become searchable as they arrive, and
-Next or Previous tapped while the first scan runs applies to the matches it
-publishes. While first matches are pending, the bar reports searching rather
-than a false count or no-match state. Replacing the words, closing Find,
-changing the session or rebuilding the transcript discards an older scan so
-it cannot publish stale matches.
+Next or Previous tapped while a scan runs applies to the matches it publishes,
+with bounded progress while rows stream. While first matches are pending, the
+bar reports searching rather than a false count or no-match state. Replacing
+the words, closing Find, changing the session or rebuilding the transcript
+discards an older scan so it cannot publish stale matches.
 While Find or indexed history has the reading surface, the draft editor yields
 and the current session's Stop and waiting-message controls stay available
 when there is work to interrupt or a message to manage.

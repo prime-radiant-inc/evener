@@ -771,7 +771,7 @@ extension TranscriptBlock {
 
     /// A reply's parsed row is fetched on the main actor, where its Markdown
     /// lives. Its words are read where Find scans.
-    @MainActor private var proseRowForFind: MarkdownRow? {
+    @MainActor var proseRowForFind: MarkdownRow? {
         if case .prose(let prose) = content { return prose.row }
         return nil
     }

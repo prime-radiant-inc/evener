@@ -61,8 +61,9 @@ struct TranscriptBenchmarks {
             let call = clock.measure { presentation.setFindQuery(query, near: nil) }
             let immediate = presentation.find?.results.count ?? -1
             let expected = query == "e" ? 7168 : query == "the" ? 1024 : 0
-            if immediate != expected {
-                try await settled("the \(query) search lands") { presentation.find?.results.count == expected }
+            try await settled("the \(query) search lands") {
+                presentation.find?.results.count == expected && !presentation.findPending
+                    && !presentation.findSearching
             }
             let total = start.duration(to: clock.now)
             print(

@@ -167,9 +167,7 @@ public struct TranscriptMatch: Identifiable, Hashable, Sendable {
     /// parsed row is fetched here; every block's words are read where the
     /// scan runs.
     @MainActor static func searchBlock(_ block: TranscriptBlock) -> TranscriptSearchBlock {
-        var proseRow: MarkdownRow?
-        if case .prose(let prose) = block.content { proseRow = prose.row }
-        return TranscriptSearchBlock(block: block, proseRow: proseRow)
+        TranscriptSearchBlock(block: block, proseRow: block.proseRowForFind)
     }
 
     @MainActor static func occurrences(of query: String, in block: TranscriptBlock) -> [Self] {
@@ -190,8 +188,7 @@ public struct TranscriptMatch: Identifiable, Hashable, Sendable {
                 return occurrences(of: query, in: text, block: block.id, fields: receiptFields(in: text[receipt]))
             }
             if case .notice(let notice) = row.content, let fragments = notice.notifications {
-                return noticeOccurrences(
-                    of: query, in: fragments.map(\.searchText), block: block.id, text: text)
+                return noticeOccurrences(of: query, in: fragments, block: block.id, text: text)
             }
         default: break
         }
@@ -199,12 +196,12 @@ public struct TranscriptMatch: Identifiable, Hashable, Sendable {
     }
 
     private static func noticeOccurrences(
-        of query: String, in fragments: [String], block: String, text: String
+        of query: String, in fragments: [SteeringFragment], block: String, text: String
     ) -> [Self] {
         var ranges: [(index: Int, start: Int, end: Int)] = []
         var offset = 0
         for (index, fragment) in fragments.enumerated() {
-            let length = fragment.utf16.count
+            let length = fragment.searchText.utf16.count
             ranges.append((index, offset, offset + length))
             offset += length + 1
         }

@@ -365,6 +365,149 @@ struct TranscriptPresentationTests {
         #expect(presentation.find?.selected?.id == selected)
     }
 
+    @Test func findNextQueuedBeforeHitsYieldsToALaterResultSelection() async throws {
+        let (_, hub, handle) = try await indexedSearchConversation(
+            latestTurn: Kit.turn("dense", 31, denseFindItems()), olderCursor: "")
+        defer { handle.release(); hub.shutDown() }
+        let scope = handle.scope
+        let presentation = scope.presentation
+        presentation.beginFind()
+        presentation.setFindQuery("e", near: nil)
+        presentation.findNext()
+        #expect(presentation.findPending)
+
+        let streamed = Kit.item("dense", 64) { item in
+            item.type = "userMessage"
+            item.text = "floofmark alpha e"
+        }
+        scope.thread.receive(Kit.updated([streamed], [Kit.turn("dense", 65)], length: 100))
+        try await settled("the streaming row is arranged") {
+            presentation.blocks.contains { $0.searchText.contains("floofmark alpha") }
+        }
+        try await settled("the first publication shows the old snapshot's hits") {
+            presentation.find?.results.count == 7168
+        }
+        let results = try #require(presentation.find?.results)
+        let chosen = results[500].id
+        presentation.selectMatch(chosen)
+        #expect(presentation.find?.current == 500)
+        try await settled("the refresh settles") {
+            !presentation.findSearching && !presentation.findPending
+        }
+        for _ in 0..<20 { await Task.yield() }
+        #expect(presentation.find?.selected?.id == chosen)
+    }
+
+    @Test func findNextQueuedBeforeHitsPlaysWhileStreamingAdvancesBlocks() async throws {
+        let (_, hub, handle) = try await indexedSearchConversation(
+            latestTurn: Kit.turn("dense", 31, denseFindItems()), olderCursor: "")
+        defer { handle.release(); hub.shutDown() }
+        let scope = handle.scope
+        let presentation = scope.presentation
+        presentation.beginFind()
+        presentation.setFindQuery("e", near: nil)
+        presentation.findNext()
+
+        let first = Kit.item("dense", 64) { item in
+            item.type = "userMessage"
+            item.text = "floofmark alpha e"
+        }
+        scope.thread.receive(Kit.updated([first], [Kit.turn("dense", 65)], length: 100))
+        try await settled("the first streamed row is arranged") {
+            presentation.blocks.contains { $0.searchText.contains("floofmark alpha") }
+        }
+        try await settled("the first publication shows the old snapshot's hits") {
+            presentation.find?.results.count == 7168
+        }
+        let second = Kit.item("dense", 65) { item in
+            item.type = "userMessage"
+            item.text = "floofmark sigma e"
+        }
+        scope.thread.receive(Kit.updated([second], [Kit.turn("dense", 66)], length: 100))
+        try await settled("the second streamed row is arranged") {
+            presentation.blocks.contains { $0.searchText.contains("floofmark sigma") }
+        }
+        try await settled("the second publication includes the first streamed row") {
+            presentation.find?.results.count == 7169
+        }
+        let selected = try #require(presentation.find?.selected)
+        let text = presentation.blocks.first { $0.id == selected.id.block }?.searchText ?? ""
+        #expect(text.contains("floofmark alpha"))
+        try await settled("the scan settles") {
+            !presentation.findSearching && !presentation.findPending
+        }
+    }
+
+    @Test func findPreviousDuringAPagePrependUsesTheNewOlderMatch() async throws {
+        let (wire, hub, handle) = try await indexedSearchConversation(
+            latestTurn: Kit.turn("dense", 31, denseFindItems()))
+        defer { handle.release(); hub.shutDown() }
+        let scope = handle.scope
+        let presentation = scope.presentation
+        presentation.beginFind()
+        presentation.setFindQuery("e", near: nil)
+        try await settled("the dense matches land") {
+            presentation.find?.results.count == 7168 && !presentation.findPending
+        }
+        let first = try #require(presentation.find?.results.first)
+        presentation.selectMatch(first.id)
+        #expect(presentation.find?.current == 0)
+
+        let older = Kit.turn("older", 1, [Kit.item("older", 0) { item in
+            item.type = "userMessage"
+            item.text = "floofmark alpha e"
+        }])
+        let leave = scope.thread.olderPages.activate("reader")
+        defer { leave() }
+        let request = scope.thread.olderPages.request("reader")
+        let frame = try #require(await wire.next(WireMethod.evenerThreadHistoryTurnsList.name))
+        wire.reply(frame, Kit.page([older], nextCursor: ""))
+        try await request.value
+        try await settled("the older page refresh starts") {
+            presentation.blocks.contains { $0.turnId == "older" } && presentation.findSearching
+        }
+        presentation.findPrevious()
+        try await settled("the older page refresh settles") {
+            !presentation.findSearching && !presentation.findPending
+        }
+        for _ in 0..<20 { await Task.yield() }
+        let selected = try #require(presentation.find?.selected)
+        let text = presentation.blocks.first { $0.id == selected.id.block }?.searchText ?? ""
+        #expect(text.contains("floofmark alpha"))
+    }
+
+    @Test func findNextDuringAStreamedAppendUsesTheNewMatch() async throws {
+        let (_, hub, handle) = try await indexedSearchConversation(
+            latestTurn: Kit.turn("dense", 31, denseFindItems()), olderCursor: "")
+        defer { handle.release(); hub.shutDown() }
+        let scope = handle.scope
+        let presentation = scope.presentation
+        presentation.beginFind()
+        presentation.setFindQuery("e", near: nil)
+        try await settled("the dense matches land") {
+            presentation.find?.results.count == 7168 && !presentation.findPending
+        }
+        #expect(presentation.find?.current == 7167)
+
+        let streamed = Kit.item("dense", 64) { item in
+            item.type = "userMessage"
+            item.text = "floofmark alpha e"
+        }
+        scope.thread.receive(Kit.updated([streamed], [Kit.turn("dense", 65)], length: 100))
+        try await settled("the streamed row refresh starts") {
+            presentation.blocks.contains { $0.searchText.contains("floofmark alpha") }
+                && presentation.findSearching
+        }
+        presentation.findNext()
+        try await settled("the streamed row refresh settles") {
+            !presentation.findSearching && !presentation.findPending
+        }
+        for _ in 0..<20 { await Task.yield() }
+        let selected = try #require(presentation.find?.selected)
+        let text = presentation.blocks.first { $0.id == selected.id.block }?.searchText ?? ""
+        #expect(text.contains("floofmark alpha"))
+    }
+
     @Test func findDropsItsMatchesWhenTheHistoryIncarnationChanges() async throws {
         let old = Kit.turn("old", 1, [Kit.item("old", 0) {
             $0.type = "userMessage"
@@ -1359,7 +1502,8 @@ struct TranscriptPresentationTests {
 
     private func indexedSearchConversation(
         ref: String = Kit.ref, positioned: Bool = false, turnWindows: Bool = false, saved: Bool = false,
-        latestTurn: Turn = Kit.turn("latest", 31, [Kit.item("latest", 30)])
+        latestTurn: Turn = Kit.turn("latest", 31, [Kit.item("latest", 30)]),
+        olderCursor: String = "page-0"
     ) async throws -> (BoardHarness, HubScope, SessionScopeHandle) {
         let wire = try BoardHarness()
         let storage = InMemoryPersistence()
@@ -1369,7 +1513,7 @@ struct TranscriptPresentationTests {
         let handle = hub.open(ref)
         let frame = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
         let params = try frame.params(as: ThreadReadParams.self)
-        var read = Kit.read([latestTurn], requestGeneration: params.requestGeneration, olderCursor: "page-0")
+        var read = Kit.read([latestTurn], requestGeneration: params.requestGeneration, olderCursor: olderCursor)
         read.thread.evener.ref = ref
         read.thread.evener.capabilities.pageBefore = positioned
         read.thread.evener.capabilities.windowRead = turnWindows
