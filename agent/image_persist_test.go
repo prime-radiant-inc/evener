@@ -1,23 +1,27 @@
 package agent
 
-// Tests pinning the pasted-image persistence contract: when the session
-// accepts user input carrying image attachments, each image's bytes are
-// materialized under the session scratch's uploads directory at the sanitized
-// original name, and the user message gains a <system-notification> part
-// naming that path so the model can re-read the file later (read_file routes
-// image bytes back into context). Sessions without a state directory, or whose
-// uploads directory cannot be written, keep today's behavior: the image rides
-// the message inline and no path is announced.
+// Tests pinning image persistence: when the session accepts user input
+// carrying image attachments, each image's bytes are materialized under the
+// session scratch's uploads directory at the sanitized original name, and the
+// user message gains a <system-notification> part naming that path so the
+// model can re-read the file later (read_file routes image bytes back into
+// context). Sessions without a state directory, or whose uploads directory
+// cannot be written, keep today's behavior: the image rides the message inline
+// and no path is announced. A tool result's image bytes are announced once
+// the round's tool-result turn is in the transcript, and only when a
+// transcript writer exists.
 //
 // Assertions are structural: the exact on-disk path (a machine contract:
 // stable across retries, deduplicating identical bytes), the file's bytes,
-// file modes, and the presence of the system-notification tag around the path.
-// The natural-language sentence inside the tag is prompt prose and is never
+// file modes, the presence of the system-notification tag around the path, and
+// the persisted tool-result announcement with its call IDs. The
+// natural-language sentence inside the tag is prompt prose and is never
 // pinned.
 
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"mime"
 	"os"
@@ -30,9 +34,11 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
 )
 
@@ -141,6 +147,21 @@ func collisionPathFor(t *testing.T, uploadsDir, sanitizedName string, data []byt
 	return filepath.Join(uploadsDir, stem+"-"+sha256Hex(data)[:8]+ext)
 }
 
+// newImagePersistenceSessionWithUploads stands up a state-backed session
+// whose uploads directory already exists, returning the session, the uploads
+// directory, a PNG fixture and the image attachment most planted-entry cases
+// paste.
+func newImagePersistenceSessionWithUploads(t *testing.T) (*Session, string, []byte, ImageAttachment) {
+	t.Helper()
+	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
+	uploadsDir := expectedUploadsDir(t, sess)
+	if err := os.MkdirAll(uploadsDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll uploads: %v", err)
+	}
+	png := agenttest.PNG(t)
+	return sess, uploadsDir, png, ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
+}
+
 // findSystemNotificationPart returns the first text part wrapped in the
 // <system-notification> machinery tag, if any.
 func findSystemNotificationPart(msg llm.Message) (string, bool) {
@@ -223,6 +244,21 @@ func awaitWarningNaming(t *testing.T, ch <-chan events.SessionEvent, want string
 			t.Fatalf("no warning naming %q was emitted", want)
 		}
 	}
+}
+
+// assertDegradedImageTurn pins the degradation contract shared by failed
+// uploads writes: the image still rides the turn inline, no stored path is
+// announced, and a warning names wantWarning.
+func assertDegradedImageTurn(t *testing.T, sess *Session, warnCh <-chan events.SessionEvent, wantWarning string) {
+	t.Helper()
+	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
+	if !hasImagePart(turn.Message) {
+		t.Fatalf("user turn lost its ContentImage part: %+v", turn.Message.Content)
+	}
+	if _, ok := findSystemNotificationPart(turn.Message); ok {
+		t.Errorf("turn announced a stored path despite the failed write: %+v", turn.Message.Content)
+	}
+	awaitWarningNaming(t, warnCh, wantWarning)
 }
 
 // TestProcessInput_PersistsImageAttachmentToDisk pins the core contract:
@@ -512,14 +548,7 @@ func TestProcessInput_UnwritableUploadsDir_DegradesWithoutAnnotation(t *testing.
 		t.Fatalf("ProcessInput with unwritable uploads dir: %v", err)
 	}
 
-	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
-	if !hasImagePart(turn.Message) {
-		t.Fatalf("user turn lost its ContentImage part: %+v", turn.Message.Content)
-	}
-	if _, ok := findSystemNotificationPart(turn.Message); ok {
-		t.Errorf("turn announced a stored path despite the failed write: %+v", turn.Message.Content)
-	}
-	awaitWarningNaming(t, warnCh, wantDir)
+	assertDegradedImageTurn(t, sess, warnCh, wantDir)
 }
 
 // TestProcessInput_BlockedAttachmentFile_DegradesWithoutAnnotation pins the
@@ -529,14 +558,7 @@ func TestProcessInput_UnwritableUploadsDir_DegradesWithoutAnnotation(t *testing.
 // attachment.
 func TestProcessInput_BlockedAttachmentFile_DegradesWithoutAnnotation(t *testing.T) {
 	t.Parallel()
-	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
-	png := agenttest.PNG(t)
-	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
-
-	uploadsDir := expectedUploadsDir(t, sess)
-	if err := os.MkdirAll(uploadsDir, 0o700); err != nil {
-		t.Fatalf("MkdirAll uploads: %v", err)
-	}
+	sess, uploadsDir, png, img := newImagePersistenceSessionWithUploads(t)
 	// Directories at both candidate names refuse the link without being
 	// overwritten.
 	for _, blocked := range []string{
@@ -553,14 +575,7 @@ func TestProcessInput_BlockedAttachmentFile_DegradesWithoutAnnotation(t *testing
 		t.Fatalf("ProcessInput with blocked attachment file: %v", err)
 	}
 
-	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
-	if !hasImagePart(turn.Message) {
-		t.Fatalf("user turn lost its ContentImage part: %+v", turn.Message.Content)
-	}
-	if _, ok := findSystemNotificationPart(turn.Message); ok {
-		t.Errorf("turn announced a stored path despite the failed write: %+v", turn.Message.Content)
-	}
-	awaitWarningNaming(t, warnCh, "shot.png")
+	assertDegradedImageTurn(t, sess, warnCh, "shot.png")
 }
 
 // TestEnqueueWithImages_DrainPersistsAttachment pins the queue path: an
@@ -683,119 +698,6 @@ func TestFailedClientMutationStart_PersistsAttachmentOnRecordedTurn(t *testing.T
 	}
 }
 
-// TestProcessInput_SymlinkedAttachmentPath_NotFollowed pins the write half of
-// the storage contract: a symlink planted at the sanitized attachment name must
-// not be followed or replaced — the canary it points at survives untouched,
-// and the bytes land at the SHA fallback, which the note announces.
-func TestProcessInput_SymlinkedAttachmentPath_NotFollowed(t *testing.T) {
-	t.Parallel()
-	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
-	png := agenttest.PNG(t)
-	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
-
-	uploadsDir := expectedUploadsDir(t, sess)
-	if err := os.MkdirAll(uploadsDir, 0o700); err != nil {
-		t.Fatalf("MkdirAll uploads: %v", err)
-	}
-	primary := filepath.Join(uploadsDir, "shot.png")
-	canary := filepath.Join(t.TempDir(), "canary.txt")
-	if err := os.WriteFile(canary, []byte("canary"), 0o600); err != nil {
-		t.Fatalf("write canary: %v", err)
-	}
-	if err := os.Symlink(canary, primary); err != nil {
-		t.Fatalf("plant symlink: %v", err)
-	}
-
-	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-
-	if got, err := os.ReadFile(canary); err != nil || string(got) != "canary" {
-		t.Fatalf("canary was followed or disturbed: content=%q err=%v", got, err)
-	}
-	if info, err := os.Lstat(primary); err != nil || info.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("the planted symlink at %q was replaced: err=%v", primary, err)
-	}
-	wantPath := collisionPathFor(t, uploadsDir, "shot.png", png)
-	if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, png) {
-		t.Fatalf("attachment bytes not materialized at the SHA fallback %s: %v", wantPath, err)
-	}
-	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
-	if !hasImagePart(turn.Message) {
-		t.Error("image must still ride the turn inline")
-	}
-	note, ok := findSystemNotificationPart(turn.Message)
-	if !ok || !strings.Contains(note, wantPath) {
-		t.Errorf("the SHA fallback path must be announced: note=%q want path %q", note, wantPath)
-	}
-}
-
-// TestProcessInput_PlantedAttachmentFile_NotReplaced pins the existing-entry
-// half: the sanitized name already holds DIFFERENT bytes (a planted file), so
-// the write must refuse to replace it, leave it untouched, and land at the SHA
-// fallback.
-func TestProcessInput_PlantedAttachmentFile_NotReplaced(t *testing.T) {
-	t.Parallel()
-	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
-	png := agenttest.PNG(t)
-	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
-
-	uploadsDir := expectedUploadsDir(t, sess)
-	if err := os.MkdirAll(uploadsDir, 0o700); err != nil {
-		t.Fatalf("MkdirAll uploads: %v", err)
-	}
-	primary := filepath.Join(uploadsDir, "shot.png")
-	if err := os.WriteFile(primary, []byte("planted"), 0o644); err != nil {
-		t.Fatalf("plant file: %v", err)
-	}
-
-	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-
-	if got, err := os.ReadFile(primary); err != nil || string(got) != "planted" {
-		t.Fatalf("planted file was replaced: content=%q err=%v", got, err)
-	}
-	wantPath := collisionPathFor(t, uploadsDir, "shot.png", png)
-	if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, png) {
-		t.Fatalf("attachment bytes not materialized at the SHA fallback %s: %v", wantPath, err)
-	}
-	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
-	note, ok := findSystemNotificationPart(turn.Message)
-	if !ok || !strings.Contains(note, wantPath) {
-		t.Errorf("the SHA fallback path must be announced: note=%q want path %q", note, wantPath)
-	}
-}
-
-// TestProcessInput_TightensPreexistingUploadsDirMode pins the mode half of the
-// storage contract: MkdirAll's 0700 applies only at creation, so an uploads
-// directory that already exists with a wider mode (a buggy predecessor, a
-// restore) is tightened when the session writes into it — the attachments are
-// private to the session's user.
-func TestProcessInput_TightensPreexistingUploadsDirMode(t *testing.T) {
-	t.Parallel()
-	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
-	dir := expectedUploadsDir(t, sess)
-	if err := os.MkdirAll(dir, 0o777); err != nil {
-		t.Fatalf("MkdirAll pre-existing uploads dir: %v", err)
-	}
-	if err := os.Chmod(dir, 0o777); err != nil {
-		t.Fatalf("Chmod: %v", err)
-	}
-
-	png := agenttest.PNG(t)
-	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
-	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-
-	if info, err := os.Stat(dir); err != nil {
-		t.Fatalf("stat uploads dir: %v", err)
-	} else if perm := info.Mode().Perm(); perm != 0o700 {
-		t.Errorf("pre-existing uploads dir mode = %o, want 700 after a write into it", perm)
-	}
-}
-
 // TestLiveActivitySessionLabelExcludesMachineryNote pins the label surface
 // of the announcement contract: the live-activity label derives its prompt
 // from the first user turn, which for an image paste carries the machinery
@@ -867,90 +769,210 @@ func TestExtractOriginalPromptExcludesMachineryNote(t *testing.T) {
 	}
 }
 
-// TestProcessInput_SameBytesSymlink_NotReused pins the dedupe half of the
-// refusal: a symlink at the sanitized name whose target holds the SAME bytes
-// must not satisfy the dedupe compare — the existing entry is not a regular
-// file, so the bytes land at the SHA fallback instead of announcing the
-// symlinked path as the attachment's storage.
-func TestProcessInput_SameBytesSymlink_NotReused(t *testing.T) {
-	t.Parallel()
-	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
-	png := agenttest.PNG(t)
-	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
-
-	uploadsDir := expectedUploadsDir(t, sess)
-	if err := os.MkdirAll(uploadsDir, 0o700); err != nil {
-		t.Fatalf("MkdirAll uploads: %v", err)
-	}
-	primary := filepath.Join(uploadsDir, "shot.png")
-	target := filepath.Join(t.TempDir(), "twin.png")
-	if err := os.WriteFile(target, png, 0o600); err != nil {
-		t.Fatalf("write twin: %v", err)
-	}
-	if err := os.Symlink(target, primary); err != nil {
-		t.Fatalf("plant same-bytes symlink: %v", err)
-	}
-
-	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-
-	wantPath := collisionPathFor(t, uploadsDir, "shot.png", png)
-	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
-	note, ok := findSystemNotificationPart(turn.Message)
-	if !ok || !strings.Contains(note, wantPath) {
-		t.Errorf("a same-bytes symlink must not satisfy dedupe; want the SHA fallback %q announced: note=%q", wantPath, note)
-	}
-	if strings.Contains(note, primary) {
-		t.Errorf("the symlinked path %q was announced as the attachment's storage", primary)
-	}
-	if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, png) {
-		t.Fatalf("attachment bytes not materialized at the SHA fallback %s: %v", wantPath, err)
+// registerFixtureTool adds a second tool to a session built by
+// newImageToolSession, so a test can drive a ROUND (several calls, one
+// persist) instead of a single call.
+func registerFixtureTool(t *testing.T, sess *Session, name string, exec func() (any, error)) {
+	t.Helper()
+	if err := sess.reg.Register(tool.RegisteredTool{
+		Definition: llm.ToolDefinition{
+			Name:        name,
+			Description: "fixture",
+			Parameters:  map[string]any{"type": "object"},
+		},
+		Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+			return exec()
+		},
+	}); err != nil {
+		t.Fatalf("Register %s: %v", name, err)
 	}
 }
 
-// TestProcessInput_PlantedUploadsDirSymlink_Refused pins the store's
-// directory leaf to the same no-follow guarantee the attachment files have:
-// the uploads directory itself must be a real directory, so a symlink planted
-// at that path is refused instead of having bytes written through it.
-func TestProcessInput_PlantedUploadsDirSymlink_Refused(t *testing.T) {
-	t.Parallel()
-	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
-	scratch := sessionScratchDir(t, sess)
-	wantDir := filepath.Join(scratch, "uploads")
-	outside := t.TempDir()
-	if err := os.Chmod(outside, 0o777); err != nil {
-		t.Fatalf("Chmod outside: %v", err)
-	}
-	if err := os.Symlink(outside, wantDir); err != nil {
-		t.Fatalf("plant uploads-dir symlink: %v", err)
-	}
-	warnCh := collectWarnings(sess)
+func fixtureCall(id, name string) llm.ToolCallData {
+	return llm.ToolCallData{ID: id, Name: name, Arguments: json.RawMessage(`{}`), Type: "function"}
+}
 
-	png := agenttest.PNG(t)
-	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
-	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-
-	entries, err := os.ReadDir(outside)
+// runFixtureRound runs one tool round exactly as the turn loop does
+// (session_lifecycle.go: execToolBatch, then persistToolResults).
+func runFixtureRound(t *testing.T, sess *Session, calls []llm.ToolCallData) {
+	t.Helper()
+	results, err := sess.execToolBatch(context.Background(), calls, sess.currentProfile(), "")
 	if err != nil {
-		t.Fatalf("ReadDir outside: %v", err)
+		t.Fatalf("execToolBatch: %v", err)
 	}
-	if len(entries) != 0 {
-		t.Errorf("attachment bytes were written through the planted symlink: %v", entries)
+	if err := sess.persistToolResults(context.Background(), calls, results); err != nil {
+		t.Fatalf("persistToolResults: %v", err)
 	}
-	if info, err := os.Stat(outside); err != nil {
-		t.Fatalf("Stat outside: %v", err)
-	} else if perm := info.Mode().Perm(); perm != 0o777 {
-		t.Errorf("the mode tightening reached the symlink target: mode = %o, want it untouched at 777", perm)
+}
+
+func kindIndices(collected []events.SessionEvent, kind events.EventKind) []int {
+	var out []int
+	for i, event := range collected {
+		if event.Kind == kind {
+			out = append(out, i)
+		}
 	}
-	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
-	if !hasImagePart(turn.Message) {
-		t.Error("image must still ride the turn inline")
+	return out
+}
+
+func imagesPersistedData(t *testing.T, collected []events.SessionEvent) []events.ToolResultImagesPersistedData {
+	t.Helper()
+	var out []events.ToolResultImagesPersistedData
+	for _, event := range collected {
+		if event.Kind != events.EventToolResultImagesPersisted {
+			continue
+		}
+		data, ok := event.Data.(events.ToolResultImagesPersistedData)
+		if !ok {
+			t.Fatalf("TOOL_RESULT_IMAGES_PERSISTED data is %T, want events.ToolResultImagesPersistedData", event.Data)
+		}
+		out = append(out, data)
 	}
-	if _, ok := findSystemNotificationPart(turn.Message); ok {
-		t.Errorf("a refused uploads dir must not yield an announced path: %+v", turn.Message.Content)
+	return out
+}
+
+// transcriptImageSHAs projects the session's transcript the way a reader
+// opening it later does, and returns every tool-result image sha it can serve
+// from those bytes.
+func transcriptImageSHAs(t *testing.T, sess *Session) []string {
+	t.Helper()
+	path := sess.TranscriptPath()
+	if path == "" {
+		t.Fatal("session has no transcript; the fixture did not enable state persistence")
 	}
-	awaitWarningNaming(t, warnCh, "uploads")
+	proj, err := apptranscript.ItemTurnProjectionFromFile(path, 128<<20, func(turn schema.Turn, turnID string, turnIndex int) []appwire.ThreadItem {
+		items, _ := apptranscript.ProjectTurnParts(turnID, turnIndex, turn, apptranscript.NewToolCallRegistry(), nil, apptranscript.ToolResultOutputImages)
+		return items
+	})
+	if err != nil {
+		t.Fatalf("ItemTurnProjectionFromFile: %v", err)
+	}
+	var shas []string
+	for _, turn := range proj.Turns {
+		for _, item := range turn.Items {
+			for _, img := range item.OutputImages {
+				shas = append(shas, img.SHA)
+			}
+		}
+	}
+	return shas
+}
+
+// TestToolResultImagesAreAnnouncedWhenTheRoundIsWritten pins the fix for kata
+// v3dv. A tool result's image bytes reach a reader only through the round's
+// tool-result turn, and that turn is written once the WHOLE round finishes —
+// so the sha a TOOL_CALL_END announces names nothing fetchable until then, for
+// as long as the round's remaining calls take. The round therefore says so
+// itself, once its results are in the transcript, and this test holds that
+// announcement to both halves of the claim: it comes after every call in the
+// round has ended, and the bytes it names really are in the transcript by then.
+func TestToolResultImagesAreAnnouncedWhenTheRoundIsWritten(t *testing.T) {
+	t.Parallel()
+	png := agenttest.PNG(t)
+	sess, stop := imageToolSessionWithState(t, "screenshot", func() (any, error) {
+		return tool.ImageResult{Text: "captured", Data: png, MediaType: "image/png"}, nil
+	})
+	// The hazard's own shape: an image read sharing a round with a second call
+	// that finishes later. Both results persist together, at the end.
+	registerFixtureTool(t, sess, "slow_shell", func() (any, error) {
+		return tool.TextResult{Output: "built", FullOutput: "built"}, nil
+	})
+
+	runFixtureRound(t, sess, []llm.ToolCallData{
+		fixtureCall("call_shot", "screenshot"),
+		fixtureCall("call_shell", "slow_shell"),
+	})
+	wantSHA := sha256Hex(png)
+	if got := transcriptImageSHAs(t, sess); !slices.Contains(got, wantSHA) {
+		t.Fatalf("transcript serves image shas %v, want it to contain %s", got, wantSHA)
+	}
+	collected := stop()
+
+	announced := imagesPersistedData(t, collected)
+	if len(announced) != 1 {
+		t.Fatalf("got %d TOOL_RESULT_IMAGES_PERSISTED events, want exactly one for the round", len(announced))
+	}
+	if want := []string{"call_shot"}; !slices.Equal(announced[0].CallIDs, want) {
+		t.Fatalf("announced CallIDs=%v, want %v (only the call that returned bytes)", announced[0].CallIDs, want)
+	}
+
+	ends := kindIndices(collected, events.EventToolCallEnd)
+	if len(ends) != 2 {
+		t.Fatalf("got %d TOOL_CALL_END events, want one per call", len(ends))
+	}
+	persisted := kindIndices(collected, events.EventToolResultImagesPersisted)
+	if persisted[0] < ends[len(ends)-1] {
+		t.Fatalf("TOOL_RESULT_IMAGES_PERSISTED at index %d precedes the round's last TOOL_CALL_END at %d; "+
+			"the round is not written until every call in it has ended", persisted[0], ends[len(ends)-1])
+	}
+}
+
+// TestNoToolResultImageAnnouncementWithoutATranscript keeps the announcement
+// from becoming the same lie it exists to remove: a session with no transcript
+// writer has nowhere for the bytes to land, so no reader can ever fetch them
+// and there is nothing to announce. The descriptor still rides TOOL_CALL_END —
+// that a tool returned an image is true either way.
+func TestNoToolResultImageAnnouncementWithoutATranscript(t *testing.T) {
+	t.Parallel()
+	png := agenttest.PNG(t)
+	sess, stop := imageToolSession(t, "screenshot", func() (any, error) {
+		return tool.ImageResult{Text: "captured", Data: png, MediaType: "image/png"}, nil
+	})
+	if sess.TranscriptPath() != "" {
+		t.Fatalf("fixture session has transcript %q; this test needs one with none", sess.TranscriptPath())
+	}
+
+	runFixtureRound(t, sess, []llm.ToolCallData{fixtureCall("call_shot", "screenshot")})
+	collected := stop()
+
+	if announced := imagesPersistedData(t, collected); len(announced) != 0 {
+		t.Fatalf("got %d TOOL_RESULT_IMAGES_PERSISTED events, want none: nothing can serve these bytes", len(announced))
+	}
+	if data := toolCallEndData(t, collected, "call_shot"); len(data.OutputImages) != 1 {
+		t.Fatalf("TOOL_CALL_END OutputImages=%+v, want the descriptor to survive", data.OutputImages)
+	}
+}
+
+// TestARoundWithoutImagesAnnouncesNothing keeps the busiest path in the system
+// quiet. Every tool round persists; only the rare one carrying image bytes has
+// anything to announce, so the announcement is gated on the bytes rather than
+// on the write.
+func TestARoundWithoutImagesAnnouncesNothing(t *testing.T) {
+	t.Parallel()
+	sess, stop := imageToolSessionWithState(t, "shell", func() (any, error) {
+		return tool.TextResult{Output: "no image here", FullOutput: "no image here"}, nil
+	})
+
+	runFixtureRound(t, sess, []llm.ToolCallData{fixtureCall("call_shell", "shell")})
+
+	if announced := imagesPersistedData(t, stop()); len(announced) != 0 {
+		t.Fatalf("got %d TOOL_RESULT_IMAGES_PERSISTED events, want none for a round with no image bytes", len(announced))
+	}
+}
+
+// TestADocumentResultIsNotAnnouncedAsAnImage keeps the announcement and the
+// descriptor agreeing on what counts. read_file routes a PDF through the same
+// ImageResult the vision side-channel consumes, and TOOL_CALL_END refuses to
+// describe one as an image (a fetch whose bytes no <img> can render, kata
+// 2fxm); a round carrying only a document has nothing to announce either.
+func TestADocumentResultIsNotAnnouncedAsAnImage(t *testing.T) {
+	t.Parallel()
+	pdf := []byte("%PDF-1.4 fixture")
+	// A fixture name of its own, never a core tool's: registering over
+	// "read_file" leaves the real definition's schema in place, and a fixture
+	// call with no file_path is then refused before dispatch — so the tool
+	// under test never runs and the assertion holds for the wrong reason.
+	sess, stop := imageToolSessionWithState(t, "read_document", func() (any, error) {
+		return tool.ImageResult{Text: "read", Data: pdf, MediaType: "application/pdf"}, nil
+	})
+
+	runFixtureRound(t, sess, []llm.ToolCallData{fixtureCall("call_doc", "read_document")})
+	collected := stop()
+
+	if announced := imagesPersistedData(t, collected); len(announced) != 0 {
+		t.Fatalf("got %d TOOL_RESULT_IMAGES_PERSISTED events, want none for a document", len(announced))
+	}
+	if data := toolCallEndData(t, collected, "call_doc"); len(data.OutputImages) != 0 {
+		t.Fatalf("TOOL_CALL_END OutputImages=%+v, want none for a document", data.OutputImages)
+	}
 }
