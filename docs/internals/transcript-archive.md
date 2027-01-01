@@ -64,12 +64,17 @@ without delaying work on other volumes. Unexpected inspection errors still
 trigger backoff.
 
 Each managed hub inventories surviving processes before its first conversion.
-New sessions and resumes must use the installed executable. For a surviving
-session server from another image, only histories last written strictly before
-its start can qualify. This excludes fresh sessions and clear successors. An
-explicit resume also protects any family containing the selected session ID,
-even after its locks disappear. Each wake drops exited processes and recomputes
-the cutoff. An ambiguous resume defers the pass. So does a surviving hub
+New sessions and resumes must use the installed executable. A surviving
+session server can advertise `coordinates_transcript_writes` in its rendezvous
+entry. The hub checks the PID and start time before relying on that capability
+and the normal transcript locks, regardless of build.
+
+For other session servers, the hub remembers explicit resume IDs and session
+IDs observed in registrations. Those families stay plain until the process
+exits, even if its registration and locks disappear. An unrelated history's
+age relative to the server does not matter. The hub cannot reconstruct earlier
+sessions hidden by a clear before it observed the server. A resume with an
+unresolved implicit target defers the pass. So does a surviving hub
 server from another executable: its launch environment cannot establish
 which `state_glob` it loaded, and its configuration may have changed since
 startup. `hub attach` is a client and does not block compression.

@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/selfupdate"
 	"primeradiant.com/evener/internal/testswap"
 	"primeradiant.com/evener/internal/transcriptindex"
 	"primeradiant.com/evener/llm"
@@ -133,7 +134,6 @@ func testTranscriptMixedCLI(t *testing.T, legacyBinary, awareBinary string) {
 		h.capture(t, "")
 		return h
 	}
-	idle := []*mixedHistory{seed(state, work, nil), seed(sibling, other, nil)}
 	legacy, aware := seed(state, work, nil), seed(state, work, nil)
 	oldChild, awareChild := seed(sibling, other, legacy), seed(sibling, other, aware)
 	if root != filepath.Join(home, "state", "evener") || !physicalTranscriptDir(root) {
@@ -154,6 +154,28 @@ func testTranscriptMixedCLI(t *testing.T, legacyBinary, awareBinary string) {
 	}
 	env := append(tutorialChildEnvironment(t, home), proxy.env()...)
 	env = append(env, "GOMAXPROCS=2", "PATH=/usr/bin:/bin")
+	// Start a separate pre-upgrade server before writing either idle history.
+	// Its state is outside the catalog, but it publishes in the same run dir.
+	run, err := rendezvous.DefaultDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+	defer stop()
+	server := exec.CommandContext(ctx, legacyBinary, "serve", "--addr", rendezvous.UnixListenAddr,
+		"--state-dir", t.TempDir(), "--run-dir", run, "--disable-memory", "--model", "fake/"+fakellm.ModelID)
+	server.Dir, server.Env = work, env
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exit := make(chan error, 1)
+	go func() { exit <- server.Wait(); close(exit) }()
+	t.Cleanup(func() { <-exit })
+	owner, err := waitForRendezvousOrExit(ctx, run, server.Process.Pid, exit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idle := []*mixedHistory{seed(state, work, nil), seed(sibling, other, nil)}
 	start := func(binary string, h *mixedHistory) *mixedCLI {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -238,14 +260,36 @@ func testTranscriptMixedCLI(t *testing.T, legacyBinary, awareBinary string) {
 	// are fresh on the real clock, including the root it will resume.
 	sweep(t)
 	// Session locks alone could mask a census that silently missed the CLI.
-	if len(worker.owners.legacy) != 1 {
-		t.Fatalf("census retained %d pre-upgrade runtimes", len(worker.owners.legacy))
-	}
-	for _, protected := range worker.owners.legacy {
-		if len(protected) != 2 || !protected[legacy.id] || !protected[oldChild.id] {
-			t.Fatalf("unexpected pre-upgrade family: %v", protected)
+	checkOwners := func() {
+		t.Helper()
+		if len(worker.owners.legacy) != 2 {
+			t.Fatalf("census retained %d pre-upgrade runtimes", len(worker.owners.legacy))
+		}
+		for p, protected := range worker.owners.legacy {
+			if p.PID() == owner.PID {
+				if len(protected) != 1 || !protected[owner.SessionID] {
+					t.Fatalf("unexpected server scope: %v", protected)
+				}
+			} else if len(protected) != 2 || !protected[legacy.id] || !protected[oldChild.id] {
+				t.Fatalf("unexpected pre-upgrade family: %v", protected)
+			}
 		}
 	}
+	checkOwners()
+	if err := os.Remove(rendezvous.ArtifactPath(run, owner.PID)); err != nil {
+		t.Fatal(err)
+	}
+	release, err := selfupdate.AcquireInstallLockForVerify(ctx, hubLaunchShareBinDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paused, err := worker.step(t.Context(), web)
+	release()
+	if err != nil || paused.inspected != 0 {
+		t.Fatalf("worker did not pause for install: %+v, %v", paused, err)
+	}
+	sweep(t)
+	checkOwners()
 	current := start(awareBinary, aware)
 	// Both resumes move the owner's metadata past the search cutoff. Capture
 	// both controls against the same set of searchable histories.
@@ -262,6 +306,13 @@ func testTranscriptMixedCLI(t *testing.T, legacyBinary, awareBinary string) {
 		for _, h := range idle {
 			h.compressed(t)
 		}
+		select {
+		case err := <-exit:
+			t.Fatalf("server exited before unrelated histories compressed: %v", err)
+		default:
+		}
+		stop()
+		<-exit
 		old.inspect(t, idle, true)
 		current.inspect(t, idle, false)
 		old.finish(t)
