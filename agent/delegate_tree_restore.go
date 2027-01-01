@@ -867,7 +867,7 @@ func repairPermanentlyUnreachableDelegateAttention(c *delegateTreeController) er
 	plans := make([]delegateAttentionTransferPlan, 0, len(ids))
 	for _, id := range ids {
 		aggregate := c.durable[id]
-		targetID := nearestReachableAttentionAncestorLocked(c.durable, aggregate.Descriptor.ParentDelegateID)
+		targetID := c.durable.NearestReachableAttentionAncestor(aggregate.Descriptor.ParentDelegateID)
 		targetRef := ""
 		if targetID != "" {
 			targetRef = c.durable[targetID].Descriptor.TranscriptRef
@@ -946,20 +946,6 @@ func repairPermanentlyUnreachableDelegateAttention(c *delegateTreeController) er
 		}
 	}
 	return nil
-}
-
-func nearestReachableAttentionAncestorLocked(state delegatestore.State, parentID string) string {
-	for parentID != "" {
-		parent := state[parentID]
-		if parent == nil {
-			return ""
-		}
-		if parent.Resumable && parent.Phase == delegatestore.PhaseIdle && parent.PendingStopSeq == 0 {
-			return parentID
-		}
-		parentID = parent.Descriptor.ParentDelegateID
-	}
-	return ""
 }
 
 // repairableShellEvidenceLocked removes process work that still has an exact
