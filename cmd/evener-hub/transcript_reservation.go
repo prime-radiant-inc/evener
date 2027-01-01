@@ -203,6 +203,18 @@ func transcriptClaim(entry rendezvous.Entry, ids map[string]bool) bool {
 	return len(aliases) == 0 || ids[entry.InstanceID] || slices.ContainsFunc(aliases, func(id string) bool { return ids[id] })
 }
 
+func readTranscriptRegistration(path string, pid int) (rendezvous.Entry, error) {
+	data, err := readTranscriptEvidence(path)
+	if err != nil {
+		return rendezvous.Entry{}, err
+	}
+	var entry rendezvous.Entry
+	if json.Unmarshal(data, &entry) != nil || entry.PID != pid || pid <= 0 || pid > 1<<31-1 {
+		return rendezvous.Entry{}, errTranscriptOwner
+	}
+	return entry, nil
+}
+
 // ListStrict reads arbitrary files to EOF. During publication a PID artifact
 // must never block on a FIFO, follow a link, or consume unbounded memory.
 func checkTranscriptRendezvous(ctx context.Context, dir string, ids map[string]bool) error {
@@ -231,13 +243,9 @@ func checkTranscriptRendezvous(ctx context.Context, dir string, ids map[string]b
 			if err != nil {
 				continue
 			}
-			data, err := readTranscriptEvidence(filepath.Join(dir, de.Name()))
+			entry, err := readTranscriptRegistration(filepath.Join(dir, de.Name()), pid)
 			if err != nil {
 				return err
-			}
-			var entry rendezvous.Entry
-			if json.Unmarshal(data, &entry) != nil || entry.PID != pid || pid <= 0 || pid > 1<<31-1 {
-				return errTranscriptOwner
 			}
 			if transcriptClaim(entry, ids) && !errors.Is(unix.Kill(pid, 0), unix.ESRCH) {
 				return errTranscriptOwner
