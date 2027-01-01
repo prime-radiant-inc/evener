@@ -31,7 +31,7 @@ func (a *liveModelMetadataAdapter) LiveModels(ctx context.Context) ([]registry.M
 }
 
 func newLiveModelMetadataAdapter(name string, models ...registry.Model) *liveModelMetadataAdapter {
-	return &liveModelMetadataAdapter{fakeAdapter: fakeAdapter{name: name}, models: models}
+	return &liveModelMetadataAdapter{name: name, models: models}
 }
 
 // liveModelMetadataClient registers one openai-backed metadata adapter with the
