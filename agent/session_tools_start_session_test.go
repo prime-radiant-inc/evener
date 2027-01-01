@@ -61,9 +61,9 @@ func newStartSessionTestSession(t *testing.T, change func(*SessionConfig)) *Sess
 	return newSession(t, withConfig(cfg))
 }
 
-func newStartSessionWithHub(t *testing.T, change func(*SessionConfig), hub *startSessionHubClient) *Session {
+func newStartSessionWithHub(t *testing.T, hub *startSessionHubClient) *Session {
 	t.Helper()
-	root := newStartSessionTestSession(t, change)
+	root := newStartSessionTestSession(t, nil)
 	root.SetHubClient(hub)
 	return root
 }
@@ -73,7 +73,7 @@ func TestStartSessionOffersTaskOnlyAndReturnsCanonicalLink(t *testing.T) {
 	hub := &startSessionHubClient{create: &appwire.ThreadStartResponse{Thread: appwire.Thread{Evener: appwire.EvenerThread{
 		Ref: "local:child-session", InstanceID: "child-instance",
 	}}}}
-	root := newStartSessionWithHub(t, nil, hub)
+	root := newStartSessionWithHub(t, hub)
 	if root.cfg.Manager || root.peerMessagingEnabled() {
 		t.Fatal("fixture must be a spawning-only root")
 	}
@@ -151,7 +151,7 @@ func TestStartSessionUsesOneStableKeyAcrossRetries(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				hub := &startSessionHubClient{errs: tc.errs}
-				root := newStartSessionWithHub(t, nil, hub)
+				root := newStartSessionWithHub(t, hub)
 				got, err := root.startSession(t.Context(), map[string]any{"task": "do the work"})
 				if (err == nil) != tc.wantSuccess {
 					t.Fatalf("error = %v, want success %v", err, tc.wantSuccess)
@@ -179,7 +179,7 @@ func TestStartSessionStaysUncertainWhenRetryRefuses(t *testing.T) {
 			lost,
 			appwire.InvalidRequest("archived").NotAccepted("m"),
 		}}
-		root := newStartSessionWithHub(t, nil, hub)
+		root := newStartSessionWithHub(t, hub)
 		_, err := root.startSession(t.Context(), map[string]any{"task": "work"})
 		if err == nil || definiteRefusal(err) {
 			t.Fatalf("err = %v, want an uncertain outcome", err)
@@ -196,7 +196,7 @@ func TestStartSessionSurfacesPartialSpawnWithoutRetrying(t *testing.T) {
 	partial := appwire.InvalidRequest("session started but initial turn failed").
 		WithThreadStartPartial(createdRef, "partial-instance")
 	hub := &startSessionHubClient{errs: []error{partial}}
-	root := newStartSessionWithHub(t, nil, hub)
+	root := newStartSessionWithHub(t, hub)
 	_, err := root.startSession(t.Context(), map[string]any{"task": "work"})
 	if err == nil {
 		t.Fatal("partial start returned success")
@@ -221,7 +221,7 @@ func TestStartSessionRejectsMissingResponseIdentity(t *testing.T) {
 		"empty ref": {create: &appwire.ThreadStartResponse{}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			root := newStartSessionWithHub(t, nil, hub)
+			root := newStartSessionWithHub(t, hub)
 			if _, err := root.startSession(t.Context(), map[string]any{"task": "work"}); err == nil {
 				t.Fatal("missing authoritative identity was accepted")
 			}

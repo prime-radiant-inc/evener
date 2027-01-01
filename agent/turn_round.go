@@ -92,12 +92,10 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.R
 
 	reply := &run.accepted.reply
 	protocol := run.accepted.usedProfile.Protocol()
-	google := turn.ClassifyGoogleFinish(protocol, reply.Finish)
-	if google.NonAuthorizingStatus {
-		reply.Message = turn.StripToolCallsFromMessage(reply.Message)
+	replyClass := run.rounds.ReadReply(reply, protocol)
+	if replyClass.NonAuthorizingStatus {
 		s.resetCommunicatePreviews(run.rounds.CommunicatePreviews)
 	}
-	replyClass := run.rounds.ReadReply(reply, google.TerminalSettlement)
 	content, calls := replyClass.Content, replyClass.Calls
 	text := run.rounds.LastText
 	if diagnostics := delegateRunDiagnosticsFromContext(ctx); diagnostics != nil {
@@ -155,7 +153,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.R
 		}
 		return turn.End("", abortErr)
 	}
-	if google.TerminalSettlement {
+	if replyClass.TerminalSettlement {
 		settlementErr := &googleInteractionSettlementError{
 			InteractionID: reply.ID,
 			Status:        reply.Finish.Raw,

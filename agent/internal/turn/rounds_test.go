@@ -254,9 +254,9 @@ func TestClassifyGoogleFinish(t *testing.T) {
 		{"another protocol content filter", registry.ProtocolAnthropic, llm.FinishReason{Reason: llm.FinishReasonContentFilter}, false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := ClassifyGoogleFinish(tt.protocol, tt.finish)
-			if got.NonAuthorizingStatus != tt.strip || got.TerminalSettlement != tt.terminal {
-				t.Fatalf("ClassifyGoogleFinish(%q, %+v) = %+v, want strip=%v terminal=%v", tt.protocol, tt.finish, got, tt.strip, tt.terminal)
+			nonAuthorizing, terminal := classifyGoogleFinish(tt.protocol, tt.finish)
+			if nonAuthorizing != tt.strip || terminal != tt.terminal {
+				t.Fatalf("classifyGoogleFinish(%q, %+v) = (%v, %v), want (%v, %v)", tt.protocol, tt.finish, nonAuthorizing, terminal, tt.strip, tt.terminal)
 			}
 		})
 	}
@@ -269,17 +269,21 @@ func TestStripToolCallsFromMessage(t *testing.T) {
 	tool := llm.ContentPart{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "c1", Name: "read_file"}}
 
 	plain := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{text}}
-	if got := StripToolCallsFromMessage(plain); len(got.Content) != 1 || got.Content[0].Text != "answer" {
+	if got := stripToolCallsFromMessage(plain); len(got.Content) != 1 || got.Content[0].Text != "answer" {
 		t.Fatalf("plain message changed: %+v", got.Content)
 	}
 
 	mixed := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{thinking, tool, text}}
-	got := StripToolCallsFromMessage(mixed)
+	originalTool := mixed.Content[1].ToolCall
+	got := stripToolCallsFromMessage(mixed)
 	if len(got.Content) != 2 || got.Content[0].Kind != llm.ContentThinking || got.Content[1].Text != "answer" {
 		t.Fatalf("mixed message = %+v, want thinking and text without tool calls", got.Content)
 	}
 	if len(mixed.Content) != 3 {
 		t.Fatalf("original message content changed: %+v", mixed.Content)
+	}
+	if mixed.Content[1].Kind != llm.ContentToolCall || mixed.Content[1].ToolCall != originalTool || mixed.Content[1].ToolCall.ID != "c1" {
+		t.Fatalf("original tool slot changed: %+v", mixed.Content[1])
 	}
 }
 
@@ -292,30 +296,37 @@ func TestReadReplyClassifiesReply(t *testing.T) {
 		{Kind: llm.ContentText, Text: "checking"},
 		{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "c1", Name: "read_file"}},
 	}}
+	toolOnly := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
+		{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "c1", Name: "read_file"}},
+	}}
 	for _, tt := range []struct {
-		name         string
-		reply        llm.Response
-		terminal     bool
-		content      ContentClass
-		calls        int
-		pause        bool
-		toolFreeStop bool
+		name                 string
+		reply                llm.Response
+		protocol             string
+		content              ContentClass
+		calls                int
+		pause                bool
+		toolFreeStop         bool
+		nonAuthorizingStatus bool
+		terminalSettlement   bool
 	}{
-		{"tool-free stop prose", llm.Response{Message: prose, Finish: llm.FinishReason{Reason: llm.FinishReasonStop}}, false, ContentClass{}, 0, false, true},
-		{"empty stop", llm.Response{Message: empty, Finish: llm.FinishReason{Reason: llm.FinishReasonStop}}, false, ContentClass{NoContent: true, SkipHistory: true}, 0, false, false},
-		{"non-stop prose", llm.Response{Message: prose, Finish: llm.FinishReason{Reason: llm.FinishReasonLength}}, false, ContentClass{}, 0, false, false},
-		{"prose beside tool call", llm.Response{Message: proseAndTool, Finish: llm.FinishReason{Reason: llm.FinishReasonStop}}, false, ContentClass{}, 1, false, false},
-		{"thinking without pause", llm.Response{Message: thinking, Finish: llm.FinishReason{Reason: llm.FinishReasonStop}}, false, ContentClass{NoContent: true, SkipHistory: true}, 0, false, false},
-		{"pause keeps content parts", llm.Response{Message: thinking, Finish: llm.FinishReason{Reason: llm.FinishReasonPauseTurn}}, false, ContentClass{NoContent: true, SkipHistory: false}, 0, true, false},
-		{"pause without content parts", llm.Response{Message: empty, Finish: llm.FinishReason{Reason: llm.FinishReasonPauseTurn}}, false, ContentClass{NoContent: true, SkipHistory: true}, 0, true, false},
-		{"terminal settlement keeps content parts", llm.Response{Message: thinking, Finish: llm.FinishReason{Reason: llm.FinishReasonLength, Raw: "incomplete"}}, true, ContentClass{NoContent: true, SkipHistory: false}, 0, false, false},
-		{"settlement without content parts", llm.Response{Message: empty, Finish: llm.FinishReason{Reason: llm.FinishReasonLength, Raw: "incomplete"}}, true, ContentClass{NoContent: true, SkipHistory: true}, 0, false, false},
+		{"tool-free stop prose", llm.Response{Message: prose, Finish: llm.FinishReason{Reason: llm.FinishReasonStop}}, registry.ProtocolAnthropic, ContentClass{}, 0, false, true, false, false},
+		{"empty stop", llm.Response{Message: empty, Finish: llm.FinishReason{Reason: llm.FinishReasonStop}}, registry.ProtocolAnthropic, ContentClass{NoContent: true, SkipHistory: true}, 0, false, false, false, false},
+		{"non-stop prose", llm.Response{Message: prose, Finish: llm.FinishReason{Reason: llm.FinishReasonLength}}, registry.ProtocolAnthropic, ContentClass{}, 0, false, false, false, false},
+		{"prose beside tool call", llm.Response{Message: proseAndTool, Finish: llm.FinishReason{Reason: llm.FinishReasonStop}}, registry.ProtocolAnthropic, ContentClass{}, 1, false, false, false, false},
+		{"thinking without pause", llm.Response{Message: thinking, Finish: llm.FinishReason{Reason: llm.FinishReasonStop}}, registry.ProtocolAnthropic, ContentClass{NoContent: true, SkipHistory: true}, 0, false, false, false, false},
+		{"pause keeps content parts", llm.Response{Message: thinking, Finish: llm.FinishReason{Reason: llm.FinishReasonPauseTurn}}, registry.ProtocolAnthropic, ContentClass{NoContent: true, SkipHistory: false}, 0, true, false, false, false},
+		{"pause without content parts", llm.Response{Message: empty, Finish: llm.FinishReason{Reason: llm.FinishReasonPauseTurn}}, registry.ProtocolAnthropic, ContentClass{NoContent: true, SkipHistory: true}, 0, true, false, false, false},
+		{"terminal settlement keeps content parts", llm.Response{Message: thinking, Finish: llm.FinishReason{Reason: llm.FinishReasonLength, Raw: "incomplete"}}, registry.ProtocolGoogle, ContentClass{NoContent: true, SkipHistory: false}, 0, false, false, true, true},
+		{"settlement without content parts", llm.Response{Message: empty, Finish: llm.FinishReason{Reason: llm.FinishReasonLength, Raw: "incomplete"}}, registry.ProtocolGoogle, ContentClass{NoContent: true, SkipHistory: true}, 0, false, false, true, true},
+		{"content filter strips calls without settling", llm.Response{Message: proseAndTool, Finish: llm.FinishReason{Reason: llm.FinishReasonContentFilter, Raw: "safety"}}, registry.ProtocolGoogle, ContentClass{}, 0, false, false, true, false},
+		{"content filter tool-only reply", llm.Response{Message: toolOnly, Finish: llm.FinishReason{Reason: llm.FinishReasonContentFilter, Raw: "safety"}}, registry.ProtocolGoogle, ContentClass{NoContent: true, SkipHistory: true}, 0, false, false, true, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			rounds := NewRounds(false, -1, 0)
-			got := rounds.ReadReply(&tt.reply, tt.terminal)
-			if got.Content != tt.content || len(got.Calls) != tt.calls || got.PauseTurn != tt.pause || got.ToolFreeStop != tt.toolFreeStop {
-				t.Fatalf("ReadReply = %+v, want content %+v calls %d pause %v toolFreeStop %v", got, tt.content, tt.calls, tt.pause, tt.toolFreeStop)
+			got := rounds.ReadReply(&tt.reply, tt.protocol)
+			if got.Content != tt.content || len(got.Calls) != tt.calls || got.PauseTurn != tt.pause || got.ToolFreeStop != tt.toolFreeStop || got.NonAuthorizingStatus != tt.nonAuthorizingStatus || got.TerminalSettlement != tt.terminalSettlement {
+				t.Fatalf("ReadReply = %+v, want content %+v calls %d pause %v toolFreeStop %v nonAuthorizing %v terminal %v", got, tt.content, tt.calls, tt.pause, tt.toolFreeStop, tt.nonAuthorizingStatus, tt.terminalSettlement)
 			}
 			if rounds.LastText != tt.reply.Text() {
 				t.Fatalf("LastText = %q, want %q", rounds.LastText, tt.reply.Text())

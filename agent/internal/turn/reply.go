@@ -7,20 +7,12 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
-// GoogleFinish classifies how a settled Google reply affects tool calls and
-// continuation. NonAuthorizingStatus suppresses client tool calls in the
-// reply; TerminalSettlement ends the turn instead of continuing it.
-type GoogleFinish struct {
-	NonAuthorizingStatus bool
-	TerminalSettlement   bool
-}
-
-// ClassifyGoogleFinish identifies Google's non-authorizing finishes. A
+// classifyGoogleFinish identifies Google's non-authorizing finishes. A
 // content filter suppresses tools without settling the interaction, so it
 // falls through to the ordinary no-tool-calls path.
-func ClassifyGoogleFinish(protocol string, finish llm.FinishReason) GoogleFinish {
+func classifyGoogleFinish(protocol string, finish llm.FinishReason) (nonAuthorizingStatus, terminalSettlement bool) {
 	if protocol != registry.ProtocolGoogle {
-		return GoogleFinish{}
+		return false, false
 	}
 	terminal := false
 	switch finish.Reason {
@@ -29,14 +21,13 @@ func ClassifyGoogleFinish(protocol string, finish llm.FinishReason) GoogleFinish
 	case llm.FinishReasonOther:
 		terminal = finish.Raw == "cancelled"
 	}
-	return GoogleFinish{
-		NonAuthorizingStatus: terminal || finish.Reason == llm.FinishReasonContentFilter,
-		TerminalSettlement:   terminal,
-	}
+	return terminal || finish.Reason == llm.FinishReasonContentFilter, terminal
 }
 
-// StripToolCallsFromMessage returns msg without its client tool calls.
-func StripToolCallsFromMessage(msg llm.Message) llm.Message {
+// stripToolCallsFromMessage returns msg without its client tool calls. It
+// allocates a new part slice so callers retaining the original message keep
+// its tool slots unchanged.
+func stripToolCallsFromMessage(msg llm.Message) llm.Message {
 	if !slices.ContainsFunc(msg.Content, func(p llm.ContentPart) bool { return p.Kind == llm.ContentToolCall }) {
 		return msg
 	}
