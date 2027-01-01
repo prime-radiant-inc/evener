@@ -5,12 +5,14 @@ package hub
 import (
 	"context"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/daemonprocess"
+	"primeradiant.com/evener/rendezvous"
 )
 
 // The installation boundary prevents new legacy launches. Keep every possible
@@ -18,7 +20,6 @@ import (
 // its reservation or the hub can no longer see its rendezvous.
 type transcriptOwners struct {
 	legacy map[*daemonprocess.TranscriptProcess]map[string]bool
-	oldest time.Time
 }
 
 func (o *transcriptOwners) close() {
@@ -30,8 +31,7 @@ func (o *transcriptOwners) close() {
 
 // A false result defers this entire wake. A cold delivery can outlast the
 // current journal edge, so protected sets only grow until exit.
-func (o *transcriptOwners) refresh(ctx context.Context, past *hubcore.PastIndex, families *transcriptFamilyLookup) (bool, error) {
-	o.oldest = time.Time{}
+func (o *transcriptOwners) refresh(ctx context.Context, past *hubcore.PastIndex, families *transcriptFamilyLookup, runDir string) (bool, error) {
 	if o.legacy == nil {
 		processes, err := daemonprocess.TranscriptCensus(ctx)
 		if err != nil {
@@ -55,7 +55,7 @@ func (o *transcriptOwners) refresh(ctx context.Context, past *hubcore.PastIndex,
 			_ = p.Close()
 			continue
 		}
-		handled, safe, err := o.inspectLaunch(p, protected)
+		handled, safe, err := o.inspectLaunch(p, protected, runDir)
 		if err != nil || handled && !safe {
 			return false, ctx.Err()
 		}
@@ -88,7 +88,8 @@ func (o *transcriptOwners) refresh(ctx context.Context, past *hubcore.PastIndex,
 }
 
 // Unrecognized CLI launches still require a verified session reservation.
-func (o *transcriptOwners) inspectLaunch(p *daemonprocess.TranscriptProcess, protected map[string]bool) (handled, safe bool, err error) {
+func (o *transcriptOwners) inspectLaunch(p *daemonprocess.TranscriptProcess, protected map[string]bool, runDir string) (handled, safe bool, err error) {
+	var coordinated bool
 	err = p.InspectLaunch(func(argv []string) {
 		if len(argv) == 0 {
 			return
@@ -104,14 +105,20 @@ func (o *transcriptOwners) inspectLaunch(p *daemonprocess.TranscriptProcess, pro
 		}
 		switch argv[1] {
 		case "serve":
-			start, err := p.StartTime()
-			handled, safe = true, err == nil && o.serve(argv[2:], start, protected)
+			start, _ := p.StartTime()
+			entry := transcriptServeEntry(runDir, argv[2:], p.PID(), start)
+			coordinated = entry.CoordinatesTranscriptWrites
+			handled, safe = true, coordinated || protectTranscriptServe(argv[2:], entry, protected)
 		case "launch-check", "acp-mcp-helper", "_code-worker":
 			handled, safe = true, true
 		case "hub":
 			handled, safe = true, transcriptHubIndependent(argv[2:])
 		}
 	})
+	if err == nil && coordinated {
+		delete(o.legacy, p)
+		_ = p.Close()
+	}
 	return handled, safe, err
 }
 
@@ -121,38 +128,75 @@ func transcriptHubIndependent(args []string) bool {
 	return len(args) > 0 && args[0] == "attach"
 }
 
-// A fresh serve, including its clear successors, creates only newer sessions.
-// An explicit resume also protects every candidate family containing its ID.
-func (o *transcriptOwners) serve(args []string, start time.Time, protected map[string]bool) bool {
-	if start.IsZero() {
-		return false
+func transcriptServeEntry(runDir string, args []string, pid int, start time.Time) rendezvous.Entry {
+	var override string
+	for i, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if dir, _, ok := parseHubFlagValue(args, i, "run-dir"); ok {
+			override = dir
+		}
 	}
+	if override != "" {
+		// The server's launch directory need not be the hub's.
+		if !filepath.IsAbs(override) {
+			return rendezvous.Entry{}
+		}
+		runDir = override
+	}
+	if runDir == "" {
+		return rendezvous.Entry{}
+	}
+	entry, err := readTranscriptRegistration(rendezvous.ArtifactPath(runDir, pid), pid)
+	if err != nil || entry.StartedAt.Before(start) {
+		return rendezvous.Entry{}
+	}
+	if start.IsZero() {
+		entry.CoordinatesTranscriptWrites = false
+	}
+	return entry
+}
+
+// A delayed delivery can outlive both the registration and the session locks.
+// Remember the concrete sessions we observe for this process generation.
+func protectTranscriptServe(args []string, entry rendezvous.Entry, protected map[string]bool) bool {
+	for _, id := range forceStopAliases(entry) {
+		if identifier.ValidateSessionID(id) == nil {
+			protected[id] = true
+		}
+	}
+	var resume string
+	var resumeLast bool
 	for i, arg := range args {
 		flag, value, inline := strings.Cut(arg, "=")
 		switch flag {
-		case "--resume-last", "-resume-last", "--resume-with", "-resume-with":
-			return false
+		case "--resume-last", "-resume-last":
+			enabled, err := strconv.ParseBool(value)
+			resumeLast = !inline || err != nil || enabled
+		case "--resume-with", "-resume-with":
+			return len(protected) != 0
 		case "--resume", "-resume":
-			if !inline && i+1 < len(args) {
+			if !inline {
+				if i+1 == len(args) {
+					return false
+				}
 				value = args[i+1]
 			}
-			if identifier.ValidateSessionID(value) != nil {
-				return false
-			}
-			protected[value] = true
+			resume = value
 		}
 	}
-	if o.oldest.IsZero() || start.Before(o.oldest) {
-		o.oldest = start
+	// ResolveSessionMeta gives --resume-last precedence over any explicit ID.
+	if resumeLast {
+		return len(protected) != 0
+	}
+	if resume != "" {
+		if identifier.ValidateSessionID(resume) != nil {
+			return false
+		}
+		protected[resume] = true
 	}
 	return true
-}
-
-func (o *transcriptOwners) before(idle time.Time) time.Time {
-	if !o.oldest.IsZero() && o.oldest.Before(idle) {
-		return o.oldest
-	}
-	return idle
 }
 
 func (o *transcriptOwners) protects(members []hubcore.PastEntry) bool {
