@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -498,5 +499,25 @@ func TestDelegateResultSchemaSplicePreservesSchemaOnValidTool(t *testing.T) {
 	}
 	if req := toStringSlice(communicate.Parameters["required"]); slices.Contains(req, "output") {
 		t.Fatalf("communicate parameters required = %v, want output optional", req)
+	}
+}
+
+// TestDescribeRejectsInvalidResultSchemaBeforeProfileResolution pins that
+// describe validates result_schema before reading profile, environment, or
+// provenance state from the parent.
+func TestDescribeRejectsInvalidResultSchemaBeforeProfileResolution(t *testing.T) {
+	t.Parallel()
+	root := newSession(t)
+	_, _, err := (delegateRuntime{owner: root}).describe(
+		tripwireCtx(t),
+		delegateArgs{Task: "invalid schema", ResultSchema: map[string]any{"$ref": "file:///etc/passwd"}},
+		"invalid schema",
+		"",
+		nil,
+		subagentModelSelection{},
+		nil,
+	)
+	if !errors.Is(err, llm.ErrExternalSchemaRef) {
+		t.Fatalf("describe error = %v, want errors.Is(_, llm.ErrExternalSchemaRef)", err)
 	}
 }
