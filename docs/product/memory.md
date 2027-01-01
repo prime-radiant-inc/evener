@@ -8,9 +8,11 @@ precedence.
 
 ## Ownership and storage
 
-The [session](../../agent/session_memory.go) binds scopes, schedules reads and
-records the results in history. [Native tools](../../agent/session_tools_memory.go)
-read and edit pages. The [memory view](../../agent/internal/memoryview) tracks
+The [session](../../agent/session_memory.go) delegates to the
+[memory runtime](../../agent/internal/memoryview/runtime.go), which binds
+scopes, schedules reads and records the results in history.
+[Native tools](../../agent/internal/memoryview/runtime.go) read and edit pages.
+The [memory view](../../agent/internal/memoryview/view.go) tracks
 each scope's index and read pages. It rejects stale reads and decides when to
 show a full index, report changes or stay silent.
 
