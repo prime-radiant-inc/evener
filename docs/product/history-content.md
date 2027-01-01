@@ -104,6 +104,11 @@ can compress even if they were created after that server started. Servers
 that advertise coordinated transcript writes use the usual writer locks
 across versions. The hub revisits skipped histories automatically.
 
+A family includes a conversation and all its subagents, even across
+projects. A subagent that failed before launch and left no session files
+doesn't hold up the family when the journal confirms it can never resume.
+An unexplained missing session still makes the hub wait.
+
 If the same account runs another hub from a different executable, compression
 waits for it to exit. Separate state directories can still point to the same
 projects. Running both hubs from the same installed executable avoids this wait.

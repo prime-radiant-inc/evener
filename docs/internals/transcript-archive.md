@@ -44,6 +44,15 @@ its journal, the worker follows parent and job-tree references across project
 buckets and checks every surviving delegate together. Pending deletions,
 unexplained gaps and conflicting journal claims defer compression.
 
+The root commits a delegate ID before constructing its child. A missing
+native child can be a failed launch if the initial run ended in a terminal
+error and both the failed outcome and permanent closure say `construction_failed`.
+The worker requires a unique journal claim, no descendants or catalog
+references, no deletion record and no session artifacts or tombstone in
+any known project bucket. The worker still checks owners and reserves the
+child ID. It verifies the same identities and absences before publication.
+A child with installed history goes through the usual family and writer checks.
+
 Catalog entries are hints. Before replacing a file the worker checks the
 installed executable, family membership, process ownership, reservations and
 the file itself. A busy or uncertain family stays plain. The worker verifies

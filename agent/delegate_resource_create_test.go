@@ -184,6 +184,10 @@ func TestDelegateResourceCreate_PostCommitConstructionFailureClosesResumability(
 	if aggregate.NotResumableReason != "construction_failed" {
 		t.Fatalf("not-resumable reason = %q, want construction_failed", aggregate.NotResumableReason)
 	}
+	journal, err := ReadDelegateFamilyJournal(t.Context(), root.cfg.StateDir, root.ID())
+	if err != nil || journal.Torn || len(journal.Edges) != 1 || journal.Edges[0].DelegateID != result.DelegateID || !journal.Edges[0].InitialConstructionFailed {
+		t.Fatalf("failed construction on disk: %+v, %v", journal, err)
+	}
 }
 
 func TestDelegateResourceCreate_RegisteredPostCommitFailureRetainsStableIdentityWithinMinimumLimit(t *testing.T) {
