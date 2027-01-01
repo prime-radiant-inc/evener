@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -18,7 +19,7 @@ import (
 // gets tool-result recovery first, and refusing one format says nothing
 // about other attachments in history.
 func RejectsUserImages(err error, req *llm.Request) bool {
-	if !IsUnsupportedImageRejection(err) || !slices.ContainsFunc(req.Messages, MessageHasUserImage) || hasToolResultImage(*req) {
+	if !IsUnsupportedImageRejection(err) || !slices.ContainsFunc(req.Messages, replay.MessageHasUserImage) || hasToolResultImage(*req) {
 		return false
 	}
 	text := sanitizedProviderErrorText(err)
@@ -41,12 +42,6 @@ func ImageByteRejection(err error) (used, limit int, ok bool) {
 	used, usedErr := strconv.Atoi(match[1])
 	limit, limitErr := strconv.Atoi(match[2])
 	return used, limit, usedErr == nil && limitErr == nil && used > limit && limit > 0
-}
-
-func MessageHasUserImage(m llm.Message) bool {
-	return m.Role == llm.RoleUser && slices.ContainsFunc(m.Content, func(p llm.ContentPart) bool {
-		return p.Kind == llm.ContentImage && p.Image != nil
-	})
 }
 
 // DocumentRejectionEvidence reports whether a provider rejection names the
