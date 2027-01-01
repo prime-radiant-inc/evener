@@ -243,11 +243,11 @@ func (c *delegateTreeController) ResolveWatchTarget(sessionID, delegateID, atten
 }
 
 func (c *delegateTreeController) ForgetWatchCause(attentionID string) {
-	c.attentionCauses.forget(attentionID)
+	c.attentionCauses.Forget(attentionID)
 }
 
 func (t *delegateWatchTarget) Append(content string, cause *provenance.Causal) error {
-	t.controller.attentionCauses.remember(t.attentionID, cause)
+	t.controller.attentionCauses.Remember(t.attentionID, cause)
 	_, err := t.receiver.appendDelegateNotificationDurably(t.attentionID, content)
 	return err
 }

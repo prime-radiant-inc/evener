@@ -148,3 +148,37 @@ func TestAllFailed(t *testing.T) {
 		}
 	})
 }
+
+func TestStuckEscalation_DistinctTiers(t *testing.T) {
+	t.Parallel()
+	tiers := []string{StuckEscalation(1), StuckEscalation(2), StuckEscalation(3), StuckEscalation(4)}
+	for i, message := range tiers {
+		if strings.TrimSpace(message) == "" {
+			t.Fatalf("tier %d returned empty steering", i+1)
+		}
+	}
+	if tiers[0] == tiers[1] || tiers[1] == tiers[2] || tiers[0] == tiers[2] {
+		t.Fatalf("escalation tiers not distinct: %q", tiers)
+	}
+	if tiers[3] != tiers[2] {
+		t.Fatalf("StuckEscalation(4) = %q, want the sustained tier %q", tiers[3], tiers[2])
+	}
+}
+
+func TestFailureLoopIntervention_CarriesFailureDetails(t *testing.T) {
+	t.Parallel()
+	failure := FailureLoop{
+		Window:  4321,
+		Tools:   []string{"sentinel_first", "sentinel_second"},
+		Excerpt: "sentinel_excerpt_text",
+	}
+	got := FailureLoopIntervention(failure)
+	for _, value := range []string{"4321", "sentinel_first", "sentinel_second", "sentinel_excerpt_text"} {
+		if !strings.Contains(got, value) {
+			t.Fatalf("intervention %q missing failure value %q", got, value)
+		}
+	}
+	if strings.Index(got, "sentinel_first") > strings.Index(got, "sentinel_second") {
+		t.Fatalf("intervention %q reversed tool order", got)
+	}
+}

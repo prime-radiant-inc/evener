@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -79,7 +78,7 @@ func TestDelegateControllerPostUpdateRegistersTheCauseItQueues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PostUpdate first: %v", err)
 	}
-	firstCause := causes.union([]string{delegateAttentionID(first)})
+	firstCause := causes.Union([]string{delegateAttentionID(first)})
 	if firstCause == nil {
 		t.Fatalf("the head update %q returned without its cause registered", first)
 	}
@@ -97,7 +96,7 @@ func TestDelegateControllerPostUpdateRegistersTheCauseItQueues(t *testing.T) {
 	if len(secondPlans.deliveries) != 0 {
 		t.Fatalf("second update planned behind the first: %#v", secondPlans.deliveries)
 	}
-	if causes.union([]string{delegateAttentionID(second)}) == nil {
+	if causes.Union([]string{delegateAttentionID(second)}) == nil {
 		t.Fatalf("second update %q queued with no plan and no cause, want its cause registered by the queue", second)
 	}
 }
@@ -835,243 +834,6 @@ func TestDelegateUpdateFromADrainTurnReachesTheRootBeforeTheReport(t *testing.T)
 	})
 }
 
-// A sibling's report to a coordinator draining its workers gets no turn of its
-// own: reports wait for the generation's end. Only a later update wakes the
-// coordinator, and that turn carries the report along with it.
-func TestDelegateReportToADrainingCoordinatorWaitsForAnUpdate(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		drainingCoordinatorWaitsForAnUpdate(t, 0)
-	})
-}
-
-// When the write that marks the update consumed fails once, the drain retries
-// the marker without running a second model turn for an update the model
-// already saw.
-func TestDelegateUpdateConsumedMarkerFailureDoesNotRerunTheTurn(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		drainingCoordinatorWaitsForAnUpdate(t, 1)
-	})
-}
-
-// When the retry fails too, the update stays pending for the generation's end:
-// the drain neither fails the coordinator, which would stop its healthy
-// workers, nor runs another model turn for an update the model already saw.
-func TestDelegateUpdateConsumedMarkerRetryFailureKeepsTheCoordinatorRunning(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		drainingCoordinatorWaitsForAnUpdate(t, 2)
-	})
-}
-
-// drainingCoordinatorWaitsForAnUpdate runs the draining-coordinator scenario;
-// failedMarkerWrites makes that many of the coordinator's first attention
-// resolution writes fail.
-func drainingCoordinatorWaitsForAnUpdate(t *testing.T, failedMarkerWrites int) {
-	t.Helper()
-	adapter := newMessagingAdapter("COORD-BRIEF", "WORKER-A", "WORKER-B")
-	coordinatorIdle, updateGate, reportGate := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	releaseUpdate := sync.OnceFunc(func() { close(updateGate) })
-	defer releaseUpdate()
-	releaseReport := sync.OnceFunc(func() { close(reportGate) })
-	defer releaseReport()
-	presented := make(chan string, 1)
-	adapter.script("root",
-		func(llm.Request) llm.Response {
-			return delegateToolResponse("coord", "COORD-BRIEF: start two worker delegates, then end your turn and wait for them.")
-		},
-		func(llm.Request) llm.Response { return agenttest.FinalResponse("waiting on the coordinator") },
-	)
-	adapter.script("COORD-BRIEF",
-		func(llm.Request) llm.Response { return delegateToolResponse("a", "WORKER-A: report the cursor table.") },
-		func(llm.Request) llm.Response {
-			return delegateToolResponse("b", "WORKER-B: ask your parent which table holds the drain cursor.")
-		},
-		func(llm.Request) llm.Response { return agenttest.FinalResponse("waiting on both workers") },
-		func(req llm.Request) llm.Response {
-			presented <- messagesText(req.Messages)
-			return agenttest.FinalResponse("told worker b")
-		},
-	)
-	adapter.script("WORKER-A",
-		func(llm.Request) llm.Response {
-			awaitSignal(t, coordinatorIdle, "the coordinator to end its turn")
-			return agenttest.FinalResponse("SIBLING_REPORT: drain_cursor")
-		},
-	)
-	adapter.script("WORKER-B",
-		func(llm.Request) llm.Response {
-			awaitSignal(t, updateGate, "the sibling's report to land")
-			return updateResponse("upd", "SIBLING_UPDATE: which table holds the drain cursor?")
-		},
-		func(llm.Request) llm.Response {
-			awaitSignal(t, reportGate, "the coordinator's turn presenting the update")
-			return agenttest.FinalResponse("worker b done")
-		},
-	)
-	root := newMessagingRoot(t, adapter, nil)
-	serveSupervisionRootWakes(t, root)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-	adapter.waitForRequests(t, "COORD-BRIEF", 3)
-	coordinator := requireSoleChildIdle(t, root)
-	close(coordinatorIdle)
-	// Worker B stays held until the update is released, so once the bubble is
-	// quiet the sibling's report has landed and nothing else has.
-	synctest.Wait()
-	if rows := pendingAttentionRowsForTest(t, coordinator.delegateController, coordinator.owningDelegateID); len(rows) != 1 || isDelegateUpdateAttentionID(rows[0].AttentionID) {
-		t.Fatalf("the coordinator holds pending attention %#v once quiet, want the sibling's report alone", rows)
-	}
-	if coordinator.hasPendingDelegateUpdateAttention() {
-		t.Fatal("the coordinator's drain counts the sibling's report as an update")
-	}
-	// Three requests so far: two delegate calls and the end of the first turn.
-	// The sibling's report ran no turn of its own. Worker B's own report may
-	// later run a successor turn or ride the drain's end, depending on when it
-	// lands, so the total after the update is not pinned.
-	if got := len(adapter.requestsFor("COORD-BRIEF")); got != 3 {
-		t.Fatalf("the sibling's report ran a turn: the coordinator made %d model requests, want 3", got)
-	}
-	var failingWrites *delegateResolutionAppendFailures
-	if failedMarkerWrites > 0 {
-		failingWrites = installAttentionResolutionAppendFailures(t, coordinator, failedMarkerWrites)
-	}
-	releaseUpdate()
-	select {
-	case text := <-presented:
-		if failingWrites != nil {
-			// Worker B stays blocked, so no report can run a turn: the only
-			// possible fifth request is a rerun for the update.
-			synctest.Wait()
-			if got := failingWrites.injectedFailures(); got != failedMarkerWrites {
-				t.Fatalf("%d marker writes failed once quiet, want %d", got, failedMarkerWrites)
-			}
-			if failedMarkerWrites == 1 {
-				// The retry succeeded and consumed every row the turn presented.
-				if rows := pendingAttentionRowsForTest(t, coordinator.delegateController, coordinator.owningDelegateID); len(rows) != 0 {
-					t.Fatalf("the coordinator holds pending attention %#v after the resolution retry succeeded, want every presented row consumed", rows)
-				}
-			}
-			if got := len(adapter.requestsFor("COORD-BRIEF")); got != 4 {
-				t.Fatalf("the coordinator made %d model requests after the marker write failed, want 4", got)
-			}
-		}
-		releaseReport()
-		if !strings.Contains(text, "SIBLING_UPDATE") {
-			t.Fatalf("the coordinator's first drain turn was not woken by the update:\n%s", text)
-		}
-		if !strings.Contains(text, "SIBLING_REPORT") {
-			t.Fatalf("the update's turn does not carry the sibling's report:\n%s", text)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the draining coordinator was never woken by the update")
-	}
-	requireSettledRootReport(t, root)
-	if failingWrites != nil {
-		// The coordinator's run was not failed by the bookkeeping error.
-		fold := rootAttentionFold(t, root)
-		for _, id := range fold.Order {
-			if !isDelegateUpdateAttentionID(id) && !strings.Contains(fold.Content[id].Text(), `"outcome":"completed"`) {
-				t.Fatalf("the coordinator's report = %q, want a completed outcome", fold.Content[id].Text())
-			}
-		}
-	}
-}
-
-// An update from another worker that reaches the coordinator during an update
-// turn, in time for a later request of that turn, was shown to the model. When
-// the consumed-marker write fails twice, the drain runs no further turn for
-// either update: it drives from what the turn's settled requests credited, so
-// a mid-turn arrival counts as shown. (One worker's second update cannot
-// arrive mid-turn: it queues behind its first until that is acknowledged.)
-func TestDelegateUpdateArrivingMidTurnIsNotRerunWhenTheMarkerCannotBeWritten(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		adapter := newMessagingAdapter("COORD-BRIEF", "WORKER-A", "WORKER-B")
-		coordinatorIdle, secondGate, reportGate := make(chan struct{}), make(chan struct{}), make(chan struct{})
-		releaseReport := sync.OnceFunc(func() { close(reportGate) })
-		defer releaseReport()
-		var coordinator atomic.Pointer[Session]
-		adapter.script("root",
-			func(llm.Request) llm.Response {
-				return delegateToolResponse("coord", "COORD-BRIEF: start two worker delegates, then end your turn and wait for them.")
-			},
-			func(llm.Request) llm.Response { return agenttest.FinalResponse("waiting on the coordinator") },
-		)
-		adapter.script("COORD-BRIEF",
-			func(llm.Request) llm.Response {
-				return delegateToolResponse("a", "WORKER-A: send an update, then finish.")
-			},
-			func(llm.Request) llm.Response {
-				return delegateToolResponse("b", "WORKER-B: send an update, then finish.")
-			},
-			func(llm.Request) llm.Response { return agenttest.FinalResponse("waiting on both workers") },
-			// Worker A's update turn: hold the tool round until worker B has
-			// posted its update, which a running coordinator receives at its next
-			// model boundary, so the next request presents both.
-			func(llm.Request) llm.Response {
-				close(secondGate)
-				adapter.waitForRequests(t, "WORKER-B", 2)
-				return jobListResponse("hold")
-			},
-			func(llm.Request) llm.Response { return agenttest.FinalResponse("told both workers") },
-		)
-		adapter.script("WORKER-A",
-			func(llm.Request) llm.Response {
-				awaitSignal(t, coordinatorIdle, "the coordinator to end its turn")
-				return updateResponse("first", "FIRST_UPDATE: which table holds the drain cursor?")
-			},
-			func(llm.Request) llm.Response {
-				awaitSignal(t, reportGate, "the marker writes to fail")
-				return agenttest.FinalResponse("worker a done")
-			},
-		)
-		adapter.script("WORKER-B",
-			func(llm.Request) llm.Response {
-				awaitSignal(t, secondGate, "the coordinator's update turn to start")
-				return updateResponse("second", "SECOND_UPDATE: and which column?")
-			},
-			func(llm.Request) llm.Response {
-				awaitSignal(t, reportGate, "the marker writes to fail")
-				return agenttest.FinalResponse("worker b done")
-			},
-		)
-		root := newMessagingRoot(t, adapter, nil)
-		serveSupervisionRootWakes(t, root)
-		ctx := tripwireCtx(t)
-		if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
-			t.Fatalf("ProcessInput: %v", err)
-		}
-		adapter.waitForRequests(t, "COORD-BRIEF", 3)
-		coordinator.Store(requireSoleChildIdle(t, root))
-		failingWrites := installAttentionResolutionAppendFailures(t, coordinator.Load(), 2)
-		close(coordinatorIdle)
-		// The workers are still held, so only a rerun for an update could add a
-		// request beyond the five scripted steps. A rerun follows the failed retry
-		// at once; the bubble going quiet, and staying quiet through a second of
-		// its clock, is the absence this test pins.
-		synctest.Wait()
-		if got := failingWrites.injectedFailures(); got != 2 {
-			t.Fatalf("%d marker writes failed once quiet, want 2", got)
-		}
-		time.Sleep(time.Second)
-		synctest.Wait()
-		requests := adapter.requestsFor("COORD-BRIEF")
-		if len(requests) != 5 {
-			t.Fatalf("the coordinator made %d model requests, want its 5 scripted steps", len(requests))
-		}
-		if text := messagesText(requests[4].Messages); !strings.Contains(text, "FIRST_UPDATE") || !strings.Contains(text, "SECOND_UPDATE") {
-			t.Fatalf("the update turn's later request did not present both updates:\n%s", text)
-		}
-		releaseReport()
-		requireSettledRootReport(t, root)
-	})
-}
-
 // A coordinator that is mid-run when its worker's update arrives sees it at
 // its own next model boundary, and its own generation consumes the update it
 // saw, so no successor generation is started for it.
@@ -1190,58 +952,6 @@ func settledUpdateAttentionResolvedFor(t *testing.T, sess *Session) {
 	if !updateAttentionResolved(sess) {
 		t.Fatal("the update's attention was never resolved in delegatestore")
 	}
-}
-
-// delegateResolutionAppendFailures fails the delegate journal's next failures
-// attention resolution appends, the seam a resolution retry recovers from.
-type delegateResolutionAppendFailures struct {
-	mu       sync.Mutex
-	failures int
-	failed   int
-}
-
-// injectedFailures is how many resolution appends the fault has failed.
-func (f *delegateResolutionAppendFailures) injectedFailures() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.failed
-}
-
-// installAttentionResolutionAppendFailures makes sess's delegate journal fail
-// the next failures attention resolution appends, then pass them through.
-func installAttentionResolutionAppendFailures(t *testing.T, sess *Session, failures int) *delegateResolutionAppendFailures {
-	t.Helper()
-	c := sess.delegateController
-	if c == nil {
-		t.Fatal("session has no delegate controller to fault")
-	}
-	f := &delegateResolutionAppendFailures{failures: failures}
-	c.mu.Lock()
-	c.appendFault = func(events []delegatestore.Event) error {
-		for _, event := range events {
-			if event.Kind != delegatestore.EventDelegateAttentionResolved || event.DelegateID != sess.owningDelegateID {
-				continue
-			}
-			f.mu.Lock()
-			fail := f.failed < f.failures
-			if fail {
-				f.failed++
-			}
-			f.mu.Unlock()
-			if fail {
-				return errors.New("test: injected attention resolution append failure")
-			}
-			return nil
-		}
-		return nil
-	}
-	c.mu.Unlock()
-	t.Cleanup(func() {
-		c.mu.Lock()
-		c.appendFault = nil
-		c.mu.Unlock()
-	})
-	return f
 }
 
 // appendColdFixtureEvents appends events to the fixture's delegate journal

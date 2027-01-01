@@ -1646,7 +1646,7 @@ func (s *Session) persistDeferredWatchNotice(n delivery.JobNotification) (append
 		// runaway-watch diagnostic carries the chain the breaker stopped, and the
 		// response event must descend from it or the breaker reads that response
 		// as a fresh trigger and fires again.
-		s.delegateController.attentionCauses.remember(attentionID, n.Provenance)
+		s.delegateController.attentionCauses.Remember(attentionID, n.Provenance)
 	}
 	if n.JobID == "" {
 		s.jobStatusPolls.ForgetAll()
@@ -1655,7 +1655,7 @@ func (s *Session) persistDeferredWatchNotice(n delivery.JobNotification) (append
 	}
 	if _, err := s.appendDelegateNotificationDurably(attentionID, content); err != nil {
 		if s.delegateController != nil {
-			s.delegateController.attentionCauses.forget(attentionID)
+			s.delegateController.attentionCauses.Forget(attentionID)
 		}
 		return false, err
 	}

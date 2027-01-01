@@ -819,7 +819,7 @@ func (c *delegateTreeController) Close(ctx context.Context) error {
 	if err := c.closeRuntimeTree(ctx); err != nil {
 		return err
 	}
-	c.attentionCauses.clear()
+	c.attentionCauses.Clear()
 	return c.store.Close()
 }
 

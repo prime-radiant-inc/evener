@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/turn"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm/registry"
@@ -66,7 +67,7 @@ func FuzzSessionMetadataHelpers(f *testing.F) {
 		if warning != text {
 			t.Fatalf("warning rendering mismatch: %q", warning)
 		}
-		reminder := formatCurrentTaskSteering(taskpkg.Task{ID: int(mode), Description: text, Prompt: alternate}, mode%2 == 0)
+		reminder := sysmsg.FormatCurrentTaskSteering(taskpkg.Task{ID: int(mode), Description: text, Prompt: alternate}, mode%2 == 0)
 		if !strings.HasPrefix(reminder, "<SYSTEM-REMINDER>") || !strings.HasSuffix(reminder, "</SYSTEM-REMINDER>") {
 			t.Fatalf("task reminder envelope missing: %q", reminder)
 		}

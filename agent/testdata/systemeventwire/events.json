@@ -236,7 +236,7 @@
     },
     {
       "case": "steer-loop-detected",
-      "note": "The failure-loop intervention (failureLoopIntervention).",
+      "note": "The failure-loop intervention (turn.FailureLoopIntervention).",
       "item": {
         "type": "steering",
         "id": "item_steering_1",
@@ -272,7 +272,7 @@
     },
     {
       "case": "steer-current-task",
-      "note": "The current task (formatCurrentTaskSteering).",
+      "note": "The current task (sysmsg.FormatCurrentTaskSteering).",
       "item": {
         "type": "steering",
         "id": "item_steering_1",

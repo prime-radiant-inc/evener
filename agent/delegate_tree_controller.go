@@ -143,7 +143,7 @@ type delegateTreeController struct {
 	watchDeliveries   map[uint64]*delegateWatchReceipt
 	// attentionCauses carries provenance across the delegate hop; it has its
 	// own lock.
-	attentionCauses delegateAttentionCauses
+	attentionCauses delivery.DelegateAttentionCauses
 	reclamations    map[uint64]*delegateRuntimeReclamationClaim
 	reclaiming      map[string]uint64
 	// releasing records a non-terminal runtime release that has committed (its

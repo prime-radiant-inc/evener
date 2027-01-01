@@ -111,7 +111,6 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{"primeradiant.com/evener/agent", "HeadlessClientMutationStore", "mu"}: lockUnclassified,
 	{"primeradiant.com/evener/agent", "NestedToolRequest", "EscalationMu"}: lockUnclassified,
 	{"primeradiant.com/evener/agent", "RetirementController", "mu"}:        lockUnclassified,
-	{"primeradiant.com/evener/agent", "delegateAttentionCauses", "mu"}:     lockUnclassified,
 	{"primeradiant.com/evener/agent", "delegateQuietWatchHost", "mu"}:      lockUnclassified,
 	{"primeradiant.com/evener/agent", "diskWait", "mu"}:                    lockUnclassified,
 	{"primeradiant.com/evener/agent", "driveTurn", "mu"}:                   lockUnclassified,
@@ -154,6 +153,8 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{"primeradiant.com/evener/agent/internal/contextmgr", "Manager", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/delegatestore
 	{"primeradiant.com/evener/agent/internal/delegatestore", "Store", "mu"}: lockUnclassified,
+	// primeradiant.com/evener/agent/internal/delivery
+	{"primeradiant.com/evener/agent/internal/delivery", "DelegateAttentionCauses", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/foldcache
 	{"primeradiant.com/evener/agent/internal/foldcache", "Cache", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/goal

@@ -491,9 +491,9 @@ func (s *Session) injectPostToolSteering(ctx context.Context, calls []llm.ToolCa
 
 		var warning string
 		if loop.Failure != nil {
-			warning = failureLoopIntervention(*loop.Failure)
+			warning = turn.FailureLoopIntervention(*loop.Failure)
 		} else {
-			warning = s.stuckEscalation(count)
+			warning = turn.StuckEscalation(count)
 		}
 		if abortErr := s.withResponseSideEffects(ctx, func() {
 			s.emit(events.LoopDetectionData{Message: warning})

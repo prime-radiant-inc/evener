@@ -577,7 +577,7 @@ func (s *Session) holdAcceptedTrigger(attentionID string) {
 	// none.
 	var cause *provenance.Causal
 	if s.delegateController != nil {
-		cause = s.delegateController.attentionCauses.union([]string{attentionID})
+		cause = s.delegateController.attentionCauses.Union([]string{attentionID})
 	}
 	s.attentionMu.Lock()
 	s.attentionCov.HoldAccepted(attentionID, cause)
@@ -1106,8 +1106,8 @@ func (s *Session) publishAttentionCredit(credit delivery.AttentionCredit) {
 	// at turn start, and one that arrived mid-turn or inline alike.
 	s.unionActiveProvenance(credit.AcceptedCause)
 	if s.delegateController != nil && len(credit.Fresh) > 0 {
-		s.unionActiveProvenance(s.delegateController.attentionCauses.union(credit.Fresh))
-		s.delegateController.attentionCauses.forget(credit.Spent...)
+		s.unionActiveProvenance(s.delegateController.attentionCauses.Union(credit.Fresh))
+		s.delegateController.attentionCauses.Forget(credit.Spent...)
 	}
 }
 
@@ -1681,7 +1681,7 @@ func (s *Session) resolveAttentionDurablyForGeneration(ids []string, disposition
 		}
 	}
 	if s.delegateController != nil {
-		s.delegateController.attentionCauses.forget(ids...)
+		s.delegateController.attentionCauses.Forget(ids...)
 	}
 	return nil
 }
