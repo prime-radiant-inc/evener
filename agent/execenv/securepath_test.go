@@ -72,9 +72,7 @@ func sbWorktree(t *testing.T) (home, worktree string) {
 	t.Helper()
 	home = realTempDir(t)
 	worktree = filepath.Join(home, "project")
-	if err := os.MkdirAll(worktree, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	mkdirAll(t, worktree)
 	return home, worktree
 }
 
@@ -117,9 +115,7 @@ func TestConfinedResolvesUnderRoot(t *testing.T) {
 
 	want := []byte("hello beneath the root\n")
 	target := filepath.Join(worktree, "sub", "dir", "file.txt")
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	mkdirAll(t, filepath.Dir(target))
 	if err := os.WriteFile(target, want, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -139,9 +135,7 @@ func TestOpenBeneathRefusesSymlinkComponent(t *testing.T) {
 
 	// A secret outside the worktree, reachable only by following a planted symlink.
 	outside := filepath.Join(home, "outside")
-	if err := os.MkdirAll(outside, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	mkdirAll(t, outside)
 	secret := filepath.Join(outside, "secret.txt")
 	if err := os.WriteFile(secret, []byte("TOP SECRET"), 0o600); err != nil {
 		t.Fatal(err)
@@ -198,9 +192,7 @@ func TestDenylistAllowsNonDenied(t *testing.T) {
 	// worktree but not under any masked path is readable.
 	s, home, _ := newSB(t, sandbox.ModeReadOnly)
 	elsewhere := filepath.Join(home, "notes.txt")
-	if err := os.WriteFile(elsewhere, []byte("readable"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, elsewhere, "readable")
 	got, err := s.readFile("read_file", elsewhere)
 	if err != nil {
 		t.Fatalf("read-only should allow a non-denylisted out-of-worktree read: %v", err)
@@ -289,9 +281,7 @@ func TestRemoveRenameMkdirConfined(t *testing.T) {
 
 	// Out-of-root endpoints are denied.
 	outside := filepath.Join(home, "x.txt")
-	if err := os.WriteFile(outside, []byte("o"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, outside, "o")
 	if err := s.remove("apply_patch", outside); err == nil {
 		t.Error("out-of-root remove must be denied")
 	}
@@ -309,7 +299,6 @@ func TestRemoveRenameMkdirConfined(t *testing.T) {
 // TestDenialRedactionIsSingleRule: a file-tool denial's audit-safe path comes
 // from sandbox.DeniedError.Redacted alone — a masked secret collapses to
 // "<denied>" (never the basename, id_rsa would leak which secret was probed), and
-// any other denial keeps the informative basename.
 func TestDenialRedactionIsSingleRule(t *testing.T) {
 	t.Parallel()
 	s, home, worktree := newSB(t, sandbox.ModeReadOnly)

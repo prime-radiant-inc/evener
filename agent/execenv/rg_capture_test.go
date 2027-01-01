@@ -52,16 +52,12 @@ func isStandaloneNoteLine(line string) bool {
 // TestGrepRgCaptureBoundsASingleFileSearchAndKeepsTheTail drives a single-file
 // content search whose output is far past the retention budget. The capture
 // must bound the stream by construction, disclose the omission, and still show
-// how the match stream ends — the model reads the first lines and the last
-// records, never megabytes.
 func TestGrepRgCaptureBoundsASingleFileSearchAndKeepsTheTail(t *testing.T) {
 	// Not parallel: shrinks the package-wide byte budget.
 	stubGrepRetainedBytes(t, 512)
 	root := t.TempDir()
 	file := filepath.Join(root, "big.txt")
-	if err := os.WriteFile(file, []byte("n\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, file, "n\n")
 	// A single named file's content records carry no path from ripgrep.
 	var stream bytes.Buffer
 	const records = 400
@@ -102,9 +98,7 @@ func TestGrepRgCaptureBoundsASingleFileSearchAndKeepsTheTail(t *testing.T) {
 		stubGrepRetainedBytes(t, len("1:x\n"))
 		root := t.TempDir()
 		file := filepath.Join(root, "big.txt")
-		if err := os.WriteFile(file, []byte("x\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		writeTestFile(t, file, "x\n")
 		stream := "1:x\n1:" + strings.Repeat("n", 2*rgTailWindowBytes) + "\n"
 		env := rgFakeRgEnv(t, root, rgStreamFixture(t, t.TempDir(), "rg", []byte(stream)))
 
@@ -126,8 +120,6 @@ func TestGrepRgCaptureBoundsASingleFileSearchAndKeepsTheTail(t *testing.T) {
 // TestGrepRgTruncatedSearchKeepsMaxResultsRows is the tool-contract pin: the
 // grep tool promises at most max_results rows, so neither the omission marker
 // nor the five tail records may become rows of their own — they ride in the
-// result's note, after the blank-line separator, where the clients' entry count
-// cannot see them.
 func TestGrepRgTruncatedSearchKeepsMaxResultsRows(t *testing.T) {
 	// Not parallel: shrinks the package-wide byte budget.
 	stubGrepRetainedBytes(t, 512)
@@ -248,8 +240,6 @@ func TestRgCaptureDoesNotMarkAShortStream(t *testing.T) {
 
 // TestRgCaptureNeverPresentsACutRecordFragment: the cap falls wherever the
 // stream happens to be when it trips, so the head almost always ends mid-record.
-// A fragment must be dropped, never presented as a result — neither a
-// half-written payload line nor a partial pathname, in either framing.
 func TestRgCaptureNeverPresentsACutRecordFragment(t *testing.T) {
 	t.Parallel()
 	const dir = "/base"
@@ -490,9 +480,7 @@ func TestGrepRgDisclosesWhenTheTailRecordIsCapped(t *testing.T) {
 	// Not parallel: shrinks the package-wide byte budget.
 	root := t.TempDir()
 	file := filepath.Join(root, "big.txt")
-	if err := os.WriteFile(file, []byte("x\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, file, "x\n")
 	// A single named file's records carry no path, so a record can be tiny. The
 	// cap holds two bytes of the first record; after resync the tail window holds
 	// a short record followed by five capped records, so keeping the last five
@@ -548,9 +536,7 @@ func TestGrepRgShowsTheRecordAfterACaptureEndingOnABoundary(t *testing.T) {
 	stubGrepRetainedBytes(t, len("1:a\n"))
 	root := t.TempDir()
 	file := filepath.Join(root, "big.txt")
-	if err := os.WriteFile(file, []byte("a\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, file, "a\n")
 	env := rgFakeRgEnv(t, root, rgStreamFixture(t, t.TempDir(), "rg", []byte("1:a\n2:b\n")))
 
 	res, err := env.GrepStructured(context.Background(), "a", file, "", false, 100, "content")
@@ -580,9 +566,7 @@ func TestGrepRgDisclosesACutSlotWhenNothingWasOmitted(t *testing.T) {
 	// Not parallel: shrinks the package-wide byte budget.
 	root := t.TempDir()
 	file := filepath.Join(root, "big.txt")
-	if err := os.WriteFile(file, []byte("n\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, file, "n\n")
 	short := "1:n\n"
 	huge := "1:" + strings.Repeat("n", rgTailSlotBytes) + "\n"
 	stubGrepRetainedBytes(t, len(short))

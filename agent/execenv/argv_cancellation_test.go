@@ -16,23 +16,6 @@ import (
 // TestExecArgvCancellationTerminatesEntireProcessGroupNotJustLeader is the
 // coverage a roborev review asked for after flagging that Argv previously
 // built its *exec.Cmd via exec.CommandContext. CommandContext installs its
-// own ctx-triggered kill (a single-process Process.Kill, no grace period),
-// which races execPreparedCommand's own process-group SIGTERM->SIGKILL
-// escalation for the very same ctx.Done() event: if CommandContext's
-// internal kill closes the leader's Wait() first, execPreparedCommand's
-// select picks the `done` branch instead of `ctx.Done()` and never calls
-// Terminate()/Kill() on the group at all — leaving a leader-spawned child
-// (a git hook, in production) running with nothing left to reap it. RunGit's
-// direct-exec git calls (agent/execenv/rungit.go) go through this exact
-// Argv/execPreparedCommand path, so this is the right level to pin the fix.
-//
-// The leader here is a shell script that backgrounds a heartbeat child (a
-// loop appending a byte to heartbeatPath every 20ms via a plain `&` job, so
-// it inherits the leader's process group rather than being setsid'd away)
-// and then blocks. The test cancels the context once the heartbeat is
-// confirmed running, then asserts the heartbeat child is gone — it died
-// alongside the leader because the whole group was signaled, not just the
-// leader.
 func TestExecArgvCancellationTerminatesEntireProcessGroupNotJustLeader(t *testing.T) {
 	if _, err := execLookPath("sh"); err != nil {
 		t.Skip("sh not available")
