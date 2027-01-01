@@ -457,28 +457,6 @@ func TestStopNestedOrLocalRefusesDirectChildJobMissingFromCallerJournal(t *testi
 	}
 }
 
-// An owner's record replaces a forwarded copy; a forwarded copy never replaces
-// an owner's record; between records of equal authority the one already merged
-// stays.
-func TestKeepIncomingDescendantRowDecision(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name                                   string
-		seen, existingIsOwner, incomingIsOwner bool
-		want                                   bool
-	}{
-		{name: "first_sight", want: true},
-		{name: "owner_replaces_forwarded_copy", seen: true, incomingIsOwner: true, want: true},
-		{name: "forwarded_copy_keeps_owner", seen: true, existingIsOwner: true},
-		{name: "second_owner_record_keeps_first", seen: true, existingIsOwner: true, incomingIsOwner: true},
-		{name: "second_forwarded_copy_keeps_first", seen: true},
-	} {
-		if got := keepIncomingDescendantRow(tc.seen, tc.existingIsOwner, tc.incomingIsOwner); got != tc.want {
-			t.Errorf("%s: keepIncomingDescendantRow = %v, want %v", tc.name, got, tc.want)
-		}
-	}
-}
-
 // A job whose owner is gone survives only as forwarded copies; the walk shows
 // the copy from the shallowest store once.
 func TestWalkDescendantJobsShowsAGoneOwnersJobOnceAtTheShallowestCopy(t *testing.T) {

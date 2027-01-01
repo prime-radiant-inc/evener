@@ -1,5 +1,7 @@
 package agent
 
+import "primeradiant.com/evener/agent/internal/jobview"
+
 // flushLiveJobOutput publishes the output metadata of a job this process is
 // still running. Path readers clamp to the published window, so the publish is
 // what makes bytes appended since the last barrier visible to them. The job ID
@@ -21,7 +23,7 @@ func (s *Session) flushLiveJobOutput(jobID string) error {
 // live delegate's job. An unencoded ID or an owner outside the live tree names
 // no running store.
 func (s *Session) jobOwnerSession(jobID string) *Session {
-	encoded := encodedJobOwner(jobID)
+	encoded := jobview.EncodedJobOwner(jobID)
 	if encoded == "" {
 		return nil
 	}
