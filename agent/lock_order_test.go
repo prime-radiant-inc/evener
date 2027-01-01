@@ -104,15 +104,15 @@ var lockOrderRules = []lockOrderRule{
 	{outer: "Session.mu", inner: "subagentManager.mu"},
 
 	// Note events pass through emitWithProvenance to onSessionEvent.
-	{outer: "Session.notesUpdateMu", inner: "jobManager.mu"},
+	{outer: "notesRuntime.mu", inner: "jobManager.mu"},
 	// recordTurn reaches recordTurnVia through recordTurnOn.
-	{outer: "Session.notesUpdateMu", inner: "Session.attentionMu"},
+	{outer: "notesRuntime.mu", inner: "Session.attentionMu"},
 	// appendTranscriptLocked publishes the note and advances the announcement leaf.
-	{outer: "Session.notesUpdateMu", inner: "executionAnnouncements.mu"},
-	// mutateAgentNoteSerialized takes metaSaveMu to persist the note.
-	{outer: "Session.notesUpdateMu", inner: "Session.metaSaveMu"},
-	// stageAgentNote writes under mu; withEntryModel reads currentProfile.
-	{outer: "Session.notesUpdateMu", inner: "Session.mu"},
+	{outer: "notesRuntime.mu", inner: "executionAnnouncements.mu"},
+	// MutateAgentNote takes metaSaveMu to persist the note.
+	{outer: "notesRuntime.mu", inner: "Session.metaSaveMu"},
+	// StageAgentNote writes under mu; withEntryModel reads currentProfile.
+	{outer: "notesRuntime.mu", inner: "Session.mu"},
 	// popSteering takes mu to remove the head.
 	{outer: "Session.queueEventsMu", inner: "Session.mu"},
 	// popSteering calls persistQueuesSnapshot.
@@ -135,7 +135,7 @@ var lockOrderRules = []lockOrderRule{
 	// closeTerminal writes under mu in beginClosing; emit reads activeCausalProvenance.
 	{outer: "Session.responseSideEffectsMu", inner: "Session.mu"},
 	// injectPostToolSteering calls maybeAppendNotesContext.
-	{outer: "Session.responseSideEffectsMu", inner: "Session.notesUpdateMu"},
+	{outer: "Session.responseSideEffectsMu", inner: "notesRuntime.mu"},
 	// closeTerminal drains the subagent manager through drainForClose.
 	{outer: "Session.responseSideEffectsMu", inner: "subagentManager.mu"},
 }
@@ -524,7 +524,7 @@ func requireSessionLockNames(t *testing.T, s *Session) {
 		"Session.delegateDeliveryMu":    &s.delegateDeliveryMu.Identity,
 		"Session.metaSaveMu":            &s.metaSaveMu.Identity,
 		"goalRuntime.mu":                s.goal.LockIdentity(),
-		"Session.notesUpdateMu":         &s.notesUpdateMu.Identity,
+		"notesRuntime.mu":               s.notes.LockIdentity(),
 		"Session.queueEventsMu":         &s.queueEventsMu.Identity,
 		"Session.queuePersistMu":        &s.queuePersistMu.Identity,
 		"Session.modelSwitchPublishMu":  &s.modelSwitchPublishMu.Identity,
@@ -818,7 +818,7 @@ func observeNotesGoal(t *testing.T, rec *lockRecorder) {
 		if _, err := s.SetGoal(t.Context(), "record progress"); err != nil {
 			t.Error(err)
 		}
-		if _, changed, _, _, err := s.mutateAgentNoteSerialized("complete"); err != nil || !changed {
+		if _, changed, _, _, err := s.notes.MutateAgentNote(s.notesHost(), "complete"); err != nil || !changed {
 			t.Errorf("agent note: changed=%t, err=%v", changed, err)
 		}
 		if err := s.ClearGoal(); err != nil {
@@ -830,7 +830,7 @@ func observeNotesGoal(t *testing.T, rec *lockRecorder) {
 	if _, err := s.ProcessInput(t.Context(), "go", nil); err != nil {
 		t.Fatal(err)
 	}
-	rec.requireAcquired(t, "Session.notesUpdateMu", "goalRuntime.mu", "Session.metaSaveMu", "Session.mu")
+	rec.requireAcquired(t, "notesRuntime.mu", "goalRuntime.mu", "Session.metaSaveMu", "Session.mu")
 }
 
 func observeModelSwitch(t *testing.T, rec *lockRecorder) {

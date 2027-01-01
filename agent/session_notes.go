@@ -9,11 +9,163 @@ import (
 
 	"github.com/spf13/afero"
 
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/notes"
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/llm"
 )
+
+// ApplyAgentNote normalizes note with the whiteboard rule and stores it in
+// target, reporting the stored value and whether it changed.
+func ApplyAgentNote(target *string, note string) (stored string, changed bool) {
+	return notes.ApplyAgentNote(target, note)
+}
+
+// ApplySessionURLAdd validates rawURL and label, canonicalizes the URL against
+// cwd and the session's additional served roots (its retained artifacts and
+// scratch directories), and appends the entry to urls with a fresh id, addedBy
+// "agent" and addedAt. A re-add of an existing canonical URL updates that
+// entry's label and returns it with its id, addedBy and addedAt unchanged.
+func ApplySessionURLAdd(urls *[]schema.SessionURL, rawURL, label, cwd string, extraRoots []string, addedAt int64) (schema.SessionURL, error) {
+	return notes.ApplySessionURLAdd(urls, rawURL, label, cwd, extraRoots, addedAt)
+}
+
+// ApplySessionURLRemove deletes the entry with id from urls, reporting whether
+// one was found.
+func ApplySessionURLRemove(urls *[]schema.SessionURL, id string) bool {
+	return notes.ApplySessionURLRemove(urls, id)
+}
+
+type sessionNotesHost struct{ s *Session }
+
+func (s *Session) notesHost() notes.Host { return sessionNotesHost{s: s} }
+
+func (h sessionNotesHost) Lock()           { h.s.mu.Lock() }
+func (h sessionNotesHost) Unlock()         { h.s.mu.Unlock() }
+func (h sessionNotesHost) LockMetaSave()   { h.s.metaSaveMu.Lock() }
+func (h sessionNotesHost) UnlockMetaSave() { h.s.metaSaveMu.Unlock() }
+func (h sessionNotesHost) SessionID() string {
+	return h.s.ID()
+}
+
+func (h sessionNotesHost) EnsureClientMutations() (*mutationstore.Store, error) {
+	if err := h.s.ensureClientMutationStore(); err != nil {
+		return nil, err
+	}
+	return h.s.clientMutations, nil
+}
+
+func (h sessionNotesHost) CommittedHumanNote() string {
+	if h.s.clientMutations == nil {
+		return ""
+	}
+	if canonical := h.s.clientMutations.Committed().HumanNote; canonical != nil {
+		return *canonical
+	}
+	return ""
+}
+
+func (h sessionNotesHost) NormalizeMutationError(clientMutationID string, err error) error {
+	return NormalizeClientMutationError(clientMutationID, err)
+}
+
+func (h sessionNotesHost) ApplyHumanNoteCommit(snapshot *mutationstore.Snapshot, record *mutationstore.Record, stored string, changed bool) appwire.MutationProjectionState {
+	return applyHumanNoteCommit(snapshot, record, stored, changed)
+}
+
+func (h sessionNotesHost) ReflectAndWakeSteering() {
+	h.s.reflectDurableClientSteering()
+	h.s.wakeForPendingSteering()
+}
+
+func (h sessionNotesHost) persistMeta(save func() error) error {
+	if fault := h.s.cfg.testOnly.notesAutoSaveFault; fault != nil {
+		if err := fault(); err != nil {
+			return err
+		}
+	}
+	return save()
+}
+
+func (h sessionNotesHost) PersistMeta() error       { return h.persistMeta(h.s.autoSaveMeta) }
+func (h sessionNotesHost) PersistMetaLocked() error { return h.persistMeta(h.s.autoSaveMetaLocked) }
+
+func (h sessionNotesHost) URLAddRootsLocked() (cwd string, extraRoots []string, nowUnix int64) {
+	if h.s.env != nil {
+		cwd = h.s.env.WorkingDirectory()
+		if le, ok := h.s.env.(*execenv.LocalExecutionEnvironment); ok {
+			if scratch := le.SessionScratchDir(); sandbox.SessionScratchDirOwned(scratch) {
+				extraRoots = append(extraRoots, scratch)
+			}
+		}
+	}
+	if artifactsDir, err := schema.SessionArtifactsDir(h.s.stateDir, h.s.id); err == nil {
+		extraRoots = append(extraRoots, artifactsDir)
+	}
+	return cwd, extraRoots, h.s.sclock().Now().UTC().Unix()
+}
+
+func (h sessionNotesHost) Emit(data events.EventData) { h.s.emit(data) }
+
+func (h sessionNotesHost) AppendNotesContextTurn(modelBody, rawBody llm.Message) {
+	h.s.appendTurnWithTranscriptMessage(schema.TurnNotesContext, modelBody, rawBody)
+}
+
+// SetHumanNote atomically accepts the canonical whiteboard and its notification.
+func (s *Session) SetHumanNote(clientMutationID, note string) (appwire.NotesHumanSetResponse, error) {
+	return s.notes.SetHumanNote(s.notesHost(), clientMutationID, note)
+}
+
+// RemoveSessionURL removes one URL list entry by id for the daemon's hub-side
+// urls/remove RPC, emitting EventUrlsUpdated with the same shape agent tools emit.
+func (s *Session) RemoveSessionURL(outerID, id string) (bool, error) {
+	return s.notes.RemoveSessionURL(s.notesHost(), outerID, id)
+}
+
+// AddSessionURLForTest adds one URL list entry for tests outside package agent.
+func (s *Session) AddSessionURLForTest(rawURL, label string) (schema.SessionURL, error) {
+	return s.notes.AddURL(s.notesHost(), rawURL, label)
+}
+
+// HumanNoteForTest reports the committed human note for tests outside package agent.
+func (s *Session) HumanNoteForTest() string {
+	human, _ := s.notes.SnapshotNotes(s.notesHost())
+	return human
+}
+
+// SessionURLsForTest reports a copy of the session URL list for tests outside package agent.
+func (s *Session) SessionURLsForTest() []schema.SessionURL {
+	return s.notes.StagedURLs(s.notesHost())
+}
+
+func (s *Session) seedCommittedNotes() {
+	s.notes.SeedCommitted(s.notesHost())
+}
+
+func (s *Session) notesLiveSnapshot() (human, agent string, urls []schema.SessionURL, everProjected bool) {
+	return s.notes.LiveSnapshot(s.notesHost())
+}
+
+func (s *Session) notesProjectionSnapshot() (human, agent string, urls []schema.SessionURL, everProjected bool) {
+	return s.notes.ProjectionSnapshot(s.notesHost())
+}
+
+func (s *Session) maybeAppendNotesContext() {
+	s.notes.MaybeAppendContext(s.notesHost())
+}
+
+func (s *Session) resetNotesProjectionAfterCompaction() {
+	s.notes.ResetAfterCompaction(s.notesHost())
+}
+
+func replayNotesHumanSetResponse(sessionID, clientMutationID string, lookup mutationstore.Lookup) (appwire.NotesHumanSetResponse, error) {
+	return notes.ReplayHumanNoteResponse(sessionID, clientMutationID, lookup, NormalizeClientMutationError)
+}
 
 // ReadCanonicalHumanNote reads committed human-note authority without writing
 // or recovering the journal. present distinguishes an explicit clear from a

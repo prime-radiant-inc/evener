@@ -103,10 +103,6 @@ type toolDeps struct {
 	// Background delegates and terminal delegates are intentionally excluded.
 	blockingDelegateIDs func() []string
 
-	// notesGuard exposes the shared-notes store (Task 3 methods) without
-	// leaking the concrete *Session type into the handler closures.
-	notesGuard notesGuard
-
 	// worktreeGuard admits whole manage_worktree operations on the close fence.
 	worktreeGuard worktreeGuard
 
@@ -240,29 +236,6 @@ func (g taskGuard) Store() *taskpkg.TaskStore { return g.getOrCreateTaskStore() 
 // reminder counters under s.mu).
 func (g taskGuard) MarkUsed() { g.markUsed() }
 
-// notesGuard is a thin facade over the session's shared-notes store. It uses
-// the same s.mu as the rest of the session — it does NOT introduce a second
-// mutex. Every method forwards to an existing *Session method, preserving all
-// locking; notesGuard adds no behavior of its own.
-type notesGuard struct {
-	// mutateAgentNote stores the agent note, persists it, and emits the
-	// resulting snapshot as one serialized unit under notesUpdateMu.
-	mutateAgentNote func(note string) (stored string, changed bool, human, agent string, err error)
-	// mutateAddURL appends the URL entry, persists it, and emits the
-	// resulting list as one serialized unit under notesUpdateMu.
-	mutateAddURL func(rawURL, label string) (entry schema.SessionURL, urls []schema.SessionURL, err error)
-	// mutateRemoveURL deletes the entry, persists the removal, and emits the
-	// resulting list as one serialized unit under notesUpdateMu.
-	mutateRemoveURL func(id string) (removed bool, urls []schema.SessionURL, err error)
-	// snapshotAll reads human note, agent note, and URL list under s.mu.
-	snapshotAll func() (human, agent string, urls []schema.SessionURL)
-}
-
-// SnapshotAll reads human note, agent note, and URL list together.
-func (g notesGuard) SnapshotAll() (human, agent string, urls []schema.SessionURL) {
-	return g.snapshotAll()
-}
-
 func (s *Session) transcriptSources() *transcripttool.Sources {
 	return &transcripttool.Sources{
 		StateDir:       s.stateDir,
@@ -314,12 +287,6 @@ func newToolDeps(s *Session) *toolDeps {
 				return nil
 			}
 			return s.delegateController.blockingDelegateIDs(s.delegateRootSessionID, s.owningDelegateID)
-		},
-		notesGuard: notesGuard{
-			mutateAgentNote: s.mutateAgentNoteSerialized,
-			mutateAddURL:    s.mutateSessionURLAddSerialized,
-			mutateRemoveURL: s.mutateSessionURLRemoveSerialized,
-			snapshotAll:     s.notesSnapshotAll,
 		},
 		worktreeGuard: worktreeGuard{
 			beginOp:      s.beginEnvWork,
@@ -436,7 +403,7 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 	if err := goal.RegisterTools(reg, deps.register, s.transitionGoalTerminal); err != nil {
 		return err
 	}
-	if err := registerNotesTools(reg, deps); err != nil {
+	if err := s.notes.RegisterTools(reg, deps.register, s.notesHost()); err != nil {
 		return err
 	}
 	if !s.cfg.ToolsOnly {
