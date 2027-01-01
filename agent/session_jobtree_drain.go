@@ -41,42 +41,6 @@ var DrainStallTimeout = 2 * time.Minute
 // under jm.mu more often than necessary.
 const drainRecheckInterval = 250 * time.Millisecond
 
-// drainIdleBackoffFullRatePasses bounds how many consecutive quiet drain passes
-// run the full kick before the loop throttles it. A quiet pass is one that
-// consumed its top-of-loop wake edge clear, ran no notification turn, and saw
-// no newly-appeared outstanding work; every one of those resets the streak
-// (see the loop). The ticker itself is NEVER reset or removed: it stays the
-// 250ms lost-wake backstop, every tick is still consumed, and only the
-// kickDriveTree fan-out (per-session rematerialize loads, watch-send delivery,
-// delegate flushes, subtree recursion) is skipped on throttled passes. All
-// clock-driven verdicts — abandonment windows, the stall watchdog, the
-// undisposed-background escalation — still run every pass, so their timing is
-// unchanged.
-//
-// The prefix is deliberately generous: deterministic drivers single-step the
-// loop with a handful of recheck ticks (the stall/grace drivers send at most
-// about half a dozen), and every one of those ticks must still kick, so the
-// full-rate window covers them with wide margin. Only a drain that sits quiet
-// for seconds — a long build, a wedged delegate — reaches the throttled tiers:
-// every 4th pass (~1s cadence), then every 20th (~5s). Any real work (a wake
-// edge, a turn, newly-appeared outstanding work) drops back to full rate, so a
-// completion never waits out a backoff to be noticed: wakes still wake
-// immediately through waitDrainWake.
-const drainIdleBackoffFullRatePasses = 16
-
-// drainIdleBackoffSlowEvery is the kick cadence once a drain has been quiet
-// past the full-rate prefix: every 4th 250ms pass, about 1s between kicks.
-const drainIdleBackoffSlowEvery = 4
-
-// drainIdleBackoffDeepAfter is the quiet-pass count past which the loop drops
-// to its slowest kick cadence.
-const drainIdleBackoffDeepAfter = 48
-
-// drainIdleBackoffDeepEvery is the slowest kick cadence: every 20th 250ms
-// pass, about 5s between kicks. The ticker still fires at 250ms — this only
-// spaces out the expensive fan-out while nothing is changing.
-const drainIdleBackoffDeepEvery = 20
-
 // outstandingDrainJobCount reports how many managed jobs still owe this session
 // a completion notification turn. A managed job counts while it is either still
 // in the run registry (not yet finalized) or recorded terminal with an owner
@@ -1104,12 +1068,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 	// suppression for undisposed background jobs.
 	var backgroundEscalation supervision.BackgroundEscalation
 	watchHistorySeen := s.jobManager.watchHistoryIDs()
-	progress := supervision.NewDrainProgress(
-		drainIdleBackoffFullRatePasses,
-		drainIdleBackoffSlowEvery,
-		drainIdleBackoffDeepAfter,
-		drainIdleBackoffDeepEvery,
-	)
+	var progress supervision.DrainProgress
 	// rekick runs the one unthrottled kick owed by a pass that skipped its own
 	// kick and is about to trust a verdict assembled without it. Such a verdict
 	// reads pre-flush state (pending delegate deliveries, durable pendings,

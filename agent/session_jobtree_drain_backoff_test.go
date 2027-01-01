@@ -10,6 +10,16 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
+// Production drain idle-backoff schedule. The supervisor owns the real
+// cadence; these literals keep the integration journeys pinned to it so a
+// schedule change fails here instead of moving the expectations with it.
+const (
+	drainBackoffFullRatePasses = 16
+	drainBackoffSlowEvery      = 4
+	drainBackoffDeepAfter      = 48
+	drainBackoffDeepEvery      = 20
+)
+
 // waitDrainBackoffKicks blocks until the drain's kick stub has run want times
 // (failing if the drain returns first or the deadline passes). A recheck send
 // completing proves only that waitDrainWake consumed the tick, not that the
@@ -33,9 +43,9 @@ func waitDrainBackoffKicks(t *testing.T, done <-chan struct{}, kicks *atomic.Int
 
 // TestDrainIdleBackoffKickCadence pins the adaptive kick schedule added for
 // perf(drain-dirty): a drain that stays quiet (outstanding work remains but
-// nothing moves) kicks every pass for the first drainIdleBackoffFullRatePasses
-// passes, then throttles to every drainIdleBackoffSlowEvery-th pass, then to
-// every drainIdleBackoffDeepEvery-th pass past drainIdleBackoffDeepAfter. The
+// nothing moves) kicks every pass for the first drainBackoffFullRatePasses
+// passes, then throttles to every drainBackoffSlowEvery-th pass, then to
+// every drainBackoffDeepEvery-th pass past drainBackoffDeepAfter. The
 // watchdog must stay unreachable throughout (live residue suppresses it), so a
 // missing kick shows up as a kick-count shortfall, not a verdict change.
 func TestDrainIdleBackoffKickCadence(t *testing.T) {
@@ -60,19 +70,19 @@ func TestDrainIdleBackoffKickCadence(t *testing.T) {
 		_, _ = sess.drainJobTreeWith(ctx, recheck, kick, stallProcess)
 	}()
 
-	// Drive exactly drainIdleBackoffDeepAfter+2*drainIdleBackoffDeepEvery quiet
+	// Drive exactly drainBackoffDeepAfter+2*drainBackoffDeepEvery quiet
 	// passes and count the kicks the schedule allowed.
-	const passes = drainIdleBackoffDeepAfter + 2*drainIdleBackoffDeepEvery
+	const passes = drainBackoffDeepAfter + 2*drainBackoffDeepEvery
 	// Expected kicks: full-rate prefix (one per pass) + slow tier (passes
 	// 16..47 kick when quietPasses%4==0) + deep tier (passes 48..87 kick when
 	// quietPasses%20==0). quietPasses equals the pass index (0-based) at the
 	// gate, so expected = 16 + (passes 16..47 with i%4==0) + (passes 48..87
 	// with i%20==0).
-	want := int32(drainIdleBackoffFullRatePasses)
-	for i := drainIdleBackoffFullRatePasses; i < passes; i++ {
-		every := drainIdleBackoffSlowEvery
-		if i >= drainIdleBackoffDeepAfter {
-			every = drainIdleBackoffDeepEvery
+	want := int32(drainBackoffFullRatePasses)
+	for i := drainBackoffFullRatePasses; i < passes; i++ {
+		every := drainBackoffSlowEvery
+		if i >= drainBackoffDeepAfter {
+			every = drainBackoffDeepEvery
 		}
 		if i%every == 0 {
 			want++
@@ -101,7 +111,7 @@ func TestDrainIdleBackoffKickCadence(t *testing.T) {
 	}
 
 	if got := kicks.Load(); got != want {
-		t.Fatalf("kicks over %d quiet passes = %d, want %d (full-rate %d + throttled cadence)", passes, got, want, drainIdleBackoffFullRatePasses)
+		t.Fatalf("kicks over %d quiet passes = %d, want %d (full-rate %d + throttled cadence)", passes, got, want, drainBackoffFullRatePasses)
 	}
 }
 
@@ -132,8 +142,8 @@ func TestDrainIdleBackoffWakeResetsToFullRate(t *testing.T) {
 	// count — but a completed send proves only that the tick was consumed, not
 	// that the released pass ran its kick gate. Wait for the observable count
 	// before reading it.
-	wantEntering := int32(drainIdleBackoffFullRatePasses) + 1
-	for range drainIdleBackoffFullRatePasses + 2 {
+	wantEntering := int32(drainBackoffFullRatePasses) + 1
+	for range drainBackoffFullRatePasses + 2 {
 		select {
 		case recheck <- time.Now():
 		case <-done:
@@ -249,7 +259,7 @@ func testDrainBackoffFinalKickDeliversUnreachableChildPending(t *testing.T) {
 	// kick. A completed send proves only that the tick was consumed, not
 	// that the released pass ran its kick gate — so the streak below is
 	// pinned on the observable kick count, not the send count.
-	for range drainIdleBackoffFullRatePasses + 1 {
+	for range drainBackoffFullRatePasses + 1 {
 		select {
 		case recheck <- time.Now():
 		case <-done:
@@ -259,7 +269,7 @@ func testDrainBackoffFinalKickDeliversUnreachableChildPending(t *testing.T) {
 	// The last recheck send only releases the pass. Wait until that pass has
 	// parked so it cannot inspect the fixture halfway through seeding.
 	synctest.Wait()
-	if got, want := kicks.Load(), int32(drainIdleBackoffFullRatePasses)+1; got != want {
+	if got, want := kicks.Load(), int32(drainBackoffFullRatePasses)+1; got != want {
 		t.Fatalf("full-rate prefix kicks = %d, want %d", got, want)
 	}
 	// Phase 2: while the loop is parked awaiting pass 18, seed a forwarded
@@ -339,7 +349,7 @@ func testDrainBackoffFinalKickDeliversUnreachableChildPending(t *testing.T) {
 	// fail. No exact upper bound: release ticks sent while the loop parks
 	// each run one more pass, so the confirming turn pass and any further
 	// re-kicks only add kicks past this floor.
-	if got, want := kicks.Load(), int32(drainIdleBackoffFullRatePasses)+2; got < want {
+	if got, want := kicks.Load(), int32(drainBackoffFullRatePasses)+2; got < want {
 		t.Fatalf("kicks = %d, want at least %d (full-rate prefix plus the skipped pass's re-kick)", got, want)
 	}
 }
