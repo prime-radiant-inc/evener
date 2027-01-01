@@ -376,6 +376,38 @@ func resumedHistoryCarriesAsk(turns []schema.Turn, callID string) bool {
 	return false
 }
 
+func seedAskNoteProvenance(t *testing.T, sess *Session, noteID string) {
+	t.Helper()
+	if err := sess.ensureClientMutationStore(); err != nil {
+		t.Fatalf("ensureClientMutationStore: %v", err)
+	}
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		req := testClientMutationRequest(t, mutationstore.MethodNotesHumanSet, noteID, struct{ Note string }{Note: "child note"})
+		snapshot.Journal[noteID] = mutationstore.Record{
+			ClientMutationID:  req.ClientMutationID,
+			Method:            req.Method,
+			Payload:           req.Payload,
+			PayloadHash:       req.PayloadHash,
+			OperationState:    mutationstore.OperationTerminal,
+			ExecutionState:    "incorporated",
+			ProjectionState:   appwire.MutationProjectionReflected,
+			AttemptGeneration: 1,
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed note provenance: %v", err)
+	}
+}
+
+func writeTranscriptTurns(t *testing.T, sess *Session, turns []schema.Turn) {
+	t.Helper()
+	for _, turn := range turns {
+		if err := sess.writeTranscript(turn); err != nil {
+			t.Fatalf("write transcript turn %s: %v", turn.Kind, err)
+		}
+	}
+}
+
 // TestRestoredFailureBoundaryPublishesBeforeDoorRelease pins the ordering that
 // keeps a concurrent compaction from landing between transcript restoration and
 // the live state transition. The hook runs after both state and askPending have
@@ -416,27 +448,9 @@ func TestRestoredFailureBoundaryMapsCompactedForkDivergence(t *testing.T) {
 	t.Parallel()
 	sess := newTestSessionForEnvctx(t)
 	defer sess.Close()
-	if err := sess.ensureClientMutationStore(); err != nil {
-		t.Fatalf("ensureClientMutationStore: %v", err)
-	}
 
 	const noteID = "cm-compacted-fork-note"
-	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		req := testClientMutationRequest(t, mutationstore.MethodNotesHumanSet, noteID, struct{ Note string }{Note: "child note"})
-		snapshot.Journal[noteID] = mutationstore.Record{
-			ClientMutationID:  req.ClientMutationID,
-			Method:            req.Method,
-			Payload:           req.Payload,
-			PayloadHash:       req.PayloadHash,
-			OperationState:    mutationstore.OperationTerminal,
-			ExecutionState:    "incorporated",
-			ProjectionState:   appwire.MutationProjectionReflected,
-			AttemptGeneration: 1,
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("seed note provenance: %v", err)
-	}
+	seedAskNoteProvenance(t, sess, noteID)
 
 	ask := agenttest.AskUserCall("ask-compacted", agenttest.AskUserArgsValid())
 	turns := make([]schema.Turn, 0, 15)
@@ -456,11 +470,7 @@ func TestRestoredFailureBoundaryMapsCompactedForkDivergence(t *testing.T) {
 	note.SteeringSource = events.SteeringSourceUser
 	note.ClientMutationID = noteID
 	turns = append(turns, note)
-	for _, turn := range turns {
-		if err := sess.writeTranscript(turn); err != nil {
-			t.Fatalf("write transcript turn %s: %v", turn.Kind, err)
-		}
-	}
+	writeTranscriptTurns(t, sess, turns)
 
 	// Ten inherited entries precede the marker, so the full-transcript fork
 	// boundary is 11 while the resumed history starts at entry 10.
@@ -489,27 +499,9 @@ func TestRestoredFailureBoundaryShiftsDivergencePastRepairs(t *testing.T) {
 	t.Parallel()
 	sess := newTestSessionForEnvctx(t)
 	defer sess.Close()
-	if err := sess.ensureClientMutationStore(); err != nil {
-		t.Fatalf("ensureClientMutationStore: %v", err)
-	}
 
 	const noteID = "cm-repair-shift-note"
-	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		req := testClientMutationRequest(t, mutationstore.MethodNotesHumanSet, noteID, struct{ Note string }{Note: "child note"})
-		snapshot.Journal[noteID] = mutationstore.Record{
-			ClientMutationID:  req.ClientMutationID,
-			Method:            req.Method,
-			Payload:           req.Payload,
-			PayloadHash:       req.PayloadHash,
-			OperationState:    mutationstore.OperationTerminal,
-			ExecutionState:    "incorporated",
-			ProjectionState:   appwire.MutationProjectionReflected,
-			AttemptGeneration: 1,
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("seed note provenance: %v", err)
-	}
+	seedAskNoteProvenance(t, sess, noteID)
 
 	ask := agenttest.AskUserCall("ask-child", agenttest.AskUserArgsValid())
 	orphan := llm.ToolCallData{ID: "orphan-read", Name: "read_notes", Arguments: json.RawMessage(`{}`), Type: "function"}
@@ -536,11 +528,7 @@ func TestRestoredFailureBoundaryShiftsDivergencePastRepairs(t *testing.T) {
 		}),
 		schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("ask-child", "ask_user", "ack", false)),
 	)
-	for _, turn := range turns {
-		if err := sess.writeTranscript(turn); err != nil {
-			t.Fatalf("write transcript turn %s: %v", turn.Kind, err)
-		}
-	}
+	writeTranscriptTurns(t, sess, turns)
 
 	// The first child-owned turn is the note at full-transcript index 14;
 	// repair inserts the orphan's synthetic at resumed index 3, so the raw
@@ -586,29 +574,11 @@ func TestRestoredFailureBoundaryDivergenceShiftDecidesSteerProvenance(t *testing
 	t.Parallel()
 	sess := newTestSessionForEnvctx(t)
 	defer sess.Close()
-	if err := sess.ensureClientMutationStore(); err != nil {
-		t.Fatalf("ensureClientMutationStore: %v", err)
-	}
 
 	// The child's journal carries a notes/human/set record under the same
 	// client mutation ID the inherited steer references.
 	const noteID = "cm-shared-note-id"
-	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		req := testClientMutationRequest(t, mutationstore.MethodNotesHumanSet, noteID, struct{ Note string }{Note: "child note"})
-		snapshot.Journal[noteID] = mutationstore.Record{
-			ClientMutationID:  req.ClientMutationID,
-			Method:            req.Method,
-			Payload:           req.Payload,
-			PayloadHash:       req.PayloadHash,
-			OperationState:    mutationstore.OperationTerminal,
-			ExecutionState:    "incorporated",
-			ProjectionState:   appwire.MutationProjectionReflected,
-			AttemptGeneration: 1,
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("seed note provenance: %v", err)
-	}
+	seedAskNoteProvenance(t, sess, noteID)
 
 	inheritedAsk := agenttest.AskUserCall("ask-inherited", agenttest.AskUserArgsValid())
 	childAsk := agenttest.AskUserCall("ask-child", agenttest.AskUserArgsValid())
@@ -654,11 +624,7 @@ func TestRestoredFailureBoundaryDivergenceShiftDecidesSteerProvenance(t *testing
 		}),
 		schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("ask-child", "ask_user", "ack", false)),
 	)
-	for _, turn := range turns {
-		if err := sess.writeTranscript(turn); err != nil {
-			t.Fatalf("write transcript turn %s: %v", turn.Kind, err)
-		}
-	}
+	writeTranscriptTurns(t, sess, turns)
 
 	// The first child-owned turn is the child's carrier steer at
 	// full-transcript index 18; repair inserts the orphan's synthetic at
