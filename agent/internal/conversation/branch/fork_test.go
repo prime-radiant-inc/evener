@@ -48,9 +48,9 @@ var errInjectedForkFault = errors.New("injected fork fault")
 
 // A fork that fails while writing the child (a prefix or edited-turn append,
 // the writer close, or the child meta save) returns the failure and leaves no
-// child transcript or metadata behind.
+// child transcript or metadata behind. Rollback needs an uncontended
+// process-wide metadata stripe, so this test and its cases run serially.
 func TestForkSession_ChildWriteFailureLeavesNoChild(t *testing.T) {
-	t.Parallel()
 	const divergenceTurn = 3 // two prefix turns, then the edited turn
 	cases := []struct {
 		name string
@@ -72,7 +72,6 @@ func TestForkSession_ChildWriteFailureLeavesNoChild(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			stateDir, parentID := transcripttest.BuildParentSession(t)
 			requested, _ := transcripttest.NewIDWithForkLocks(t, stateDir)
 			before := transcripttest.SessionArtifactNames(t, stateDir)
