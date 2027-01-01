@@ -36,11 +36,12 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func enqueueNestedToolTicket(t *testing.T, host *sessionCodeBridgeHost, name string) *codemode.NestedCallTicket {
+func enqueueNestedToolTicket(t *testing.T, host *sessionCodeBridgeHost, name string) *nestedCallTicket {
 	t.Helper()
-	ticket := host.EnqueueTool(name)
-	if ticket == nil {
-		t.Fatalf("EnqueueTool(%q) = nil, want non-nil *codemode.NestedCallTicket", name)
+	raw := host.EnqueueTool(name)
+	ticket, ok := raw.(*nestedCallTicket)
+	if !ok || ticket == nil {
+		t.Fatalf("EnqueueTool(%q) = %T (%v), want non-nil *nestedCallTicket", name, raw, raw)
 	}
 	return ticket
 }
@@ -56,7 +57,7 @@ func TestNestedScheduler_SerializesEditsAndOrdersReadAfterWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 		sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)))
-		var sched codemode.NestedCallScheduler
+		var sched nestedCallScheduler
 
 		args1, _ := json.Marshal(map[string]any{
 			"file_path": target,
@@ -115,7 +116,7 @@ func TestNestedScheduler_SerializesEditsAndOrdersReadAfterWrite(t *testing.T) {
 		}
 		sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)))
 		synctest.Test(t, func(t *testing.T) {
-			var sched codemode.NestedCallScheduler
+			var sched nestedCallScheduler
 			host := sess.newCodeBridgeHost(context.Background(), "outer_2", "cell_2", &sched)
 
 			// Prove consecutive reads overlap: two read-only calls rendezvous on a barrier.
@@ -244,7 +245,7 @@ func TestNestedScheduler_SerializesEditsAndOrdersReadAfterWrite(t *testing.T) {
 		t.Parallel()
 		sess := newSession(t)
 		synctest.Test(t, func(t *testing.T) {
-			var sched codemode.NestedCallScheduler
+			var sched nestedCallScheduler
 			host := sess.newCodeBridgeHost(context.Background(), "outer_3", "cell_3", &sched)
 
 			readEntered := make(chan struct{})
@@ -1190,7 +1191,7 @@ func TestExecNestedTool_GoalProgressTracksSettledNestedMutations(t *testing.T) {
 func TestExecNestedTool_EscalationPausesCellTimerSerializesCardsAndCarriesOuterInnerIDs(t *testing.T) {
 	t.Parallel()
 	sess := escalatableSession(t)
-	var sched codemode.NestedCallScheduler
+	var sched nestedCallScheduler
 	var escMu sync.Mutex
 
 	// Replace read_file with a curable-denial handler that succeeds once granted.
@@ -1874,7 +1875,7 @@ func TestExecNestedTool_QueuedShellExtendsCellTimeoutAfterAdmission(t *testing.T
 	}
 	defer lease.Release()
 
-	sched := &codemode.NestedCallScheduler{}
+	sched := &nestedCallScheduler{}
 	host := sess.newCodeBridgeHost(tripwireCtx(t), "outer_qsh", "cell_qsh", sched)
 	res := codemode.ExecuteCell(tripwireCtx(t), codemode.CellRequest{
 		CellID:      "cell_qsh",

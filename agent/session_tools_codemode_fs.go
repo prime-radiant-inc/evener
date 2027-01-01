@@ -125,7 +125,7 @@ func (s *Session) runFSPreHook(ctx context.Context, callID, class, op, pathKey, 
 // FSOp executes one confined Node fs operation from a run_code cell with
 // tool-class admission, PreToolUse/PostToolUse hooks, and read-rail parity.
 func (h *sessionCodeBridgeHost) FSOp(ctx context.Context, req codemode.BridgeFSRequest) (any, error) {
-	ticket := req.OrderTicket
+	ticket, _ := req.OrderTicket.(*nestedCallTicket)
 	payload := req.Payload
 	s := h.session
 	if s == nil {

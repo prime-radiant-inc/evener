@@ -63,7 +63,7 @@ func TestNestedGrepTimeoutExposesStructuredReasonAndArtifacts(t *testing.T) {
 				codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
 				artifactStore:  store,
 			}))
-			host := sess.newCodeBridgeHost(tripwireCtx(t), "outer-grep-timeout", "cell-grep-timeout", &codemode.NestedCallScheduler{})
+			host := sess.newCodeBridgeHost(tripwireCtx(t), "outer-grep-timeout", "cell-grep-timeout", &nestedCallScheduler{})
 			got := host.ExecTool(tripwireCtx(t), codemode.BridgeToolRequest{
 				CallID: "grep-timeout-" + tc.name,
 				Name:   "grep",
@@ -350,7 +350,7 @@ func TestCleanHybridPartitionsMCPToolsIntoRunCodeOnly(t *testing.T) {
 	if len(jobNSResults) != 1 || jobNSResults[0].Name != "job__submit" {
 		t.Fatalf("buildCodeCatalog().Search('', 2, 'job') = %+v, want only [job__submit] (not built-in job_* tools)", jobNSResults)
 	}
-	host := hybridSess.newCodeBridgeHost(tripwireCtx(t), "outer-mcp-1", "cell-mcp-1", &codemode.NestedCallScheduler{})
+	host := hybridSess.newCodeBridgeHost(tripwireCtx(t), "outer-mcp-1", "cell-mcp-1", &nestedCallScheduler{})
 	mcpRes := host.ExecTool(tripwireCtx(t), codemode.BridgeToolRequest{
 		CallID: "hc-mcp-1",
 		Name:   "mcp__demo__op_a",
@@ -532,7 +532,7 @@ func TestNestedStructuredToolResultPreservesArtifactRef(t *testing.T) {
 		t.Fatalf("Register big_structured_probe: %v", err)
 	}
 
-	host := sess.newCodeBridgeHost(tripwireCtx(t), "outer-1", "cell-1", &codemode.NestedCallScheduler{})
+	host := sess.newCodeBridgeHost(tripwireCtx(t), "outer-1", "cell-1", &nestedCallScheduler{})
 	got := host.ExecTool(tripwireCtx(t), codemode.BridgeToolRequest{
 		CallID: "hc-1",
 		Name:   "big_structured_probe",
@@ -613,7 +613,7 @@ func TestNestedShellResultOmitsDuplicateTextMirrorAtJSBoundary(t *testing.T) {
 		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
 	}))
 
-	host := sess.newCodeBridgeHost(tripwireCtx(t), "outer-sh-1", "cell-sh-1", &codemode.NestedCallScheduler{})
+	host := sess.newCodeBridgeHost(tripwireCtx(t), "outer-sh-1", "cell-sh-1", &nestedCallScheduler{})
 	args, _ := json.Marshal(map[string]any{"command": "echo dedup-probe", "intent": "Probing shell return shape"})
 	got := host.ExecTool(tripwireCtx(t), codemode.BridgeToolRequest{
 		CallID: "hc-sh-1",

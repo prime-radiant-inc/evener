@@ -1448,7 +1448,7 @@ func TestInlineDelegate_PostHookStopOnSpawnFencesCell(t *testing.T) {
 		}
 		defer lease.Release()
 
-		host := root.newCodeBridgeHost(tripwireCtx(t), "outer-post-spawn", "cell-post-spawn", &codemode.NestedCallScheduler{})
+		host := root.newCodeBridgeHost(tripwireCtx(t), "outer-post-spawn", "cell-post-spawn", &nestedCallScheduler{})
 		res := codemode.ExecuteCell(tripwireCtx(t), codemode.CellRequest{
 			CellID:    "cell-post-spawn",
 			CellGen:   1,
@@ -1564,7 +1564,7 @@ func TestInlineDelegate_PostHookStopOnSpawnFencesCell(t *testing.T) {
 		}
 		defer lease.Release()
 
-		host := root.newCodeBridgeHost(tripwireCtx(t), "outer-post-send", "cell-post-send", &codemode.NestedCallScheduler{})
+		host := root.newCodeBridgeHost(tripwireCtx(t), "outer-post-send", "cell-post-send", &nestedCallScheduler{})
 		res := codemode.ExecuteCell(tripwireCtx(t), codemode.CellRequest{
 			CellID:    "cell-post-send",
 			CellGen:   2,
@@ -1680,7 +1680,7 @@ func TestInlineDelegate_SpawnPausesCellTimerAcrossPostToolUseHook(t *testing.T) 
 	}
 	defer lease.Release()
 
-	host := root.newCodeBridgeHost(tripwireCtx(t), "outer-post-spawn-slow", "cell-post-spawn-slow", &codemode.NestedCallScheduler{})
+	host := root.newCodeBridgeHost(tripwireCtx(t), "outer-post-spawn-slow", "cell-post-spawn-slow", &nestedCallScheduler{})
 	res := codemode.ExecuteCell(tripwireCtx(t), codemode.CellRequest{
 		CellID:    "cell-post-spawn-slow",
 		CellGen:   1,

@@ -1,4 +1,4 @@
-package codemode
+package agent
 
 import (
 	"context"
@@ -13,7 +13,7 @@ func TestNestedCallSchedulerFIFOAdmission(t *testing.T) {
 	t.Run("consecutive reads overlap and write waits for every active read", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
-			var sched NestedCallScheduler
+			var sched nestedCallScheduler
 			read1 := sched.Enqueue(true)
 			read2 := sched.Enqueue(true)
 			if err := read1.Await(context.Background()); err != nil {
@@ -53,7 +53,7 @@ func TestNestedCallSchedulerFIFOAdmission(t *testing.T) {
 	t.Run("queued read waits behind earlier write", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
-			var sched NestedCallScheduler
+			var sched nestedCallScheduler
 			activeRead := sched.Enqueue(true)
 			if err := activeRead.Await(context.Background()); err != nil {
 				t.Fatalf("active read Await: %v", err)
@@ -98,7 +98,7 @@ func TestNestedCallSchedulerFIFOAdmission(t *testing.T) {
 
 	t.Run("releasing a queued ticket removes its waiter and dispatches the next read", func(t *testing.T) {
 		t.Parallel()
-		var sched NestedCallScheduler
+		var sched nestedCallScheduler
 		activeRead := sched.Enqueue(true)
 		if err := activeRead.Await(context.Background()); err != nil {
 			t.Fatalf("active read Await: %v", err)
@@ -127,7 +127,7 @@ func TestNestedCallSchedulerCancellationAndRelease(t *testing.T) {
 
 	t.Run("canceling a queued write releases its slot and unblocks a later read", func(t *testing.T) {
 		t.Parallel()
-		var sched NestedCallScheduler
+		var sched nestedCallScheduler
 		activeRead := sched.Enqueue(true)
 		if err := activeRead.Await(context.Background()); err != nil {
 			t.Fatalf("active read Await: %v", err)
@@ -149,7 +149,7 @@ func TestNestedCallSchedulerCancellationAndRelease(t *testing.T) {
 
 	t.Run("canceling a granted ticket frees the active slot", func(t *testing.T) {
 		t.Parallel()
-		var sched NestedCallScheduler
+		var sched nestedCallScheduler
 		write := sched.Enqueue(false)
 
 		ctx, cancel := context.WithCancel(context.Background())
@@ -168,7 +168,7 @@ func TestNestedCallSchedulerCancellationAndRelease(t *testing.T) {
 
 	t.Run("canceled context refuses admission without enqueuing", func(t *testing.T) {
 		t.Parallel()
-		var sched NestedCallScheduler
+		var sched nestedCallScheduler
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		release, err := sched.Admit(ctx, true)
@@ -187,13 +187,13 @@ func TestNestedCallSchedulerCancellationAndRelease(t *testing.T) {
 
 	t.Run("nil ticket and nil context are safe", func(t *testing.T) {
 		t.Parallel()
-		var ticket *NestedCallTicket
+		var ticket *nestedCallTicket
 		if err := ticket.Await(nil); err != nil {
 			t.Fatalf("nil ticket Await: %v", err)
 		}
 		ticket.Release()
 
-		var sched NestedCallScheduler
+		var sched nestedCallScheduler
 		release, err := sched.Admit(nil, false)
 		if err != nil {
 			t.Fatalf("Admit(nil): %v", err)
