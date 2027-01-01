@@ -105,6 +105,18 @@ child never see.
 | `memory/` | Personal memory. The hub does not write it; sessions do, through their memory tools ([session files](session-files.md)). |
 | `projects/*` | The session buckets matched by `state_glob`: the hub indexes them, spawns their daemons, and performs archive, deletion, compression and scratch cleanup in them; the sessions own the files ([session files](session-files.md)). |
 
+## Host files the hub consults
+
+- **Google application-default credentials**, for Vertex-backed provider
+  availability: `GOOGLE_APPLICATION_CREDENTIALS`, or
+  `~/.config/gcloud/application_default_credentials.json`
+  ([`llm/registry/instances.go`](../../llm/registry/instances.go)).
+  Sessions authenticate through the same files
+  ([session files](session-files.md)).
+- **The controller account's OpenSSH configuration and `known_hosts**, for
+  SSH-attached remote hubs: host trust and identity resolve the way the
+  operator's `ssh_config` does.
+
 ## Opt-in recorders
 
 Both recorders are off by default and sensitive. `hub-http.jsonl` lives under

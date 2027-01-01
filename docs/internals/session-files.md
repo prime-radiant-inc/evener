@@ -82,10 +82,10 @@ independently (project memory, managed worktree checkouts).
 | `<id>.meta.json` | The session snapshot: identity, config and environment, and the launch system prompt a fork saves. The hub reads it to identify and label the session in its attention view. |
 | `<id>.meta.json.lock` | Cross-process lock serializing meta writes; a hub fork holds both metadata writer locks while publishing a child. |
 | `<id>.meta.json.deleted` | Tombstone marking a deleted session; it outlives the removal to fence late writers with `schema.ErrSessionDeleted`. |
-| `<id>.api.jsonl` | Provider API log (request and response bodies), written while API logging is on (`--api-log`, hub `api_log`). Private; see [security](../security.md). |
+| `<id>.api.jsonl` | Provider API log (request and response bodies) while API logging is on (`--api-log`, hub `api_log`). With logging off the file still exists and holds the per-session ownership lock that reserves the ID before persistence. Private; see [security](../security.md). |
 | `unattributed.api.jsonl` | API calls this state directory saw with no session to attribute them to. |
 | `<id>.log.jsonl` | The session's action log: naming, plugin changes, compaction strategy actions, and close, written through the shared `sessionlog` substrate. |
-| `<id>.livelock` | A root session's process livelock. A held lock proves the owner live and a free one proves it dead; worktree sweeps judge a lane's owner by it. |
+| `<id>.livelock` | A root session's process livelock. A held lock proves the owner live; a free one is no proof of death — an idle, resumable root holds none — so worktree sweeps corroborate through the owner probe, and a dead-looking report never authorizes reclamation on its own. |
 | `<id>.boot-generation` | The boot counter, incremented and made durable once per daemon start before it serves any read, so clients holding an older generation replace rather than ignore history. |
 | `.<id>.history-lock` | Hidden transcript-admission guard. It survives the deletion sweep; byte zero coordinates admission, byte one excludes re-creation through the sweep. |
 | `.<id>.transcript.jsonl.restore-stage`, `.<id>.transcript.jsonl.idle-stage` | Private compression and restore stages. Never recovery sources. |
@@ -153,6 +153,11 @@ A session reads, and sometimes rewrites, files it does not own:
   `.evener/mcp.json` (discovery reads its bytes to check content approval;
   the layer loads once approved), `.evener/commands/`,
   `.agents/skills/` and `skills/`.
+- **Google application-default credentials**:
+  `GOOGLE_APPLICATION_CREDENTIALS`, or
+  `~/.config/gcloud/application_default_credentials.json`, which Vertex-backed
+  models authenticate through. The hub consults the same files; see
+  [hub files](hub-files.md).
 
 Every enabled sandbox mode denies the session's commands the state root's
 credential paths (`auth-token`, `browser-sessions.json`,
