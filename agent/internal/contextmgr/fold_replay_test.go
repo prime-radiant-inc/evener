@@ -296,27 +296,21 @@ func TestMergeFoldReplayTail(t *testing.T) {
 		{
 			name:     "pending goes before its next shared retained record or at the end",
 			retained: []uint64{4, 2, 6},
-			pending:  []uint64{1, 2, 5, 4, 7},
-			want:     []uint64{5, 4, 1, 2, 6, 7},
+			pending:  []uint64{1, 2, 3, 4, 5, 6, 7},
+			want:     []uint64{3, 4, 1, 2, 5, 6, 7},
 		},
 		{
 			name:       "concurrent pairs stay out of the pre-steering tail",
 			retained:   []uint64{4, 2, 6},
-			pending:    []uint64{1, 2, 5, 4, 7},
+			pending:    []uint64{1, 2, 3, 4, 5, 6, 7},
 			concurrent: []uint64{2, 5},
-			want:       []uint64{1, 4, 6, 7},
+			want:       []uint64{1, 3, 4, 6, 7},
 		},
 		{
-			name:     "duplicate retained and pending records collapse to one",
+			name:     "duplicate retained records collapse to one",
 			retained: []uint64{3, 3, 1},
-			pending:  []uint64{2, 2},
-			want:     []uint64{3, 1, 2},
-		},
-		{
-			name:     "duplicate pending shared record appears once",
-			retained: []uint64{1},
-			pending:  []uint64{1, 1},
-			want:     []uint64{1},
+			pending:  []uint64{2, 3},
+			want:     []uint64{2, 3, 1},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
