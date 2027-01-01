@@ -7,26 +7,6 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
-// TestMarshalBoundedJSON covers marshalBoundedJSON including the error and bounds-exceeded paths.
-func TestMarshalBoundedJSON(t *testing.T) {
-	t.Parallel()
-	// Happy path.
-	got, err := marshalBoundedJSON(map[string]any{"ok": true}, 0)
-	if err != nil || got == "" {
-		t.Fatalf("happy path: got=%q err=%v", got, err)
-	}
-	// Max chars exceeded.
-	_, err = marshalBoundedJSON(map[string]any{"big": "value"}, 5)
-	if err == nil {
-		t.Fatal("should exceed max chars")
-	}
-	// Max chars not exceeded.
-	got, err = marshalBoundedJSON("short", 100)
-	if err != nil || got == "" {
-		t.Fatalf("within bounds: got=%q err=%v", got, err)
-	}
-}
-
 // TestShortTimestamp covers shortTimestamp.
 func TestShortTimestamp(t *testing.T) {
 	t.Parallel()

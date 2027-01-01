@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
@@ -135,7 +136,7 @@ func TestMarshalDelegateCreateResult_KeepsArtifactsDirWithinBound(t *testing.T) 
 	if err != nil {
 		t.Fatalf("marshalDelegateCreateResult: %v", err)
 	}
-	if got := jsonCharLen([]byte(out)); got > jobToolResultMinJSONChars {
+	if got := utf8.RuneCount([]byte(out)); got > jobToolResultMinJSONChars {
 		t.Fatalf("bounded result length = %d, want <= %d", got, jobToolResultMinJSONChars)
 	}
 	var fields map[string]json.RawMessage

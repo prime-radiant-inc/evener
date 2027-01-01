@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/model"
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -528,7 +529,7 @@ func (s *Session) applyModelSwitch(target model.SwitchTarget, primedInstance str
 		contextWindowAssumed:      contextWindowAssumed,
 		assumedWindowTokens:       assumedWindowTokens,
 		droppedFallbacks:          droppedFallbacks,
-		orphanedToolResultMedia:   orphanedToolResultMediaCount(markerHistory, commitPrev, nextProfile),
+		orphanedToolResultMedia:   replay.OrphanedToolResultMediaCount(markerHistory, commitPrev, nextProfile),
 	})
 	if hook := s.cfg.testOnly.beforeModelSwitchPublish; hook != nil {
 		hook()
@@ -676,27 +677,4 @@ func buildModelSwitchMarkerText(p modelSwitchMarkerParams) string {
 		lines = append(lines, fmt.Sprintf("Warning: %s read earlier in this session cannot be seen by %s; they stay in the transcript but are omitted from requests.", sysmsg.PluralizedUnit(p.orphanedToolResultMedia, "tool-result media item"), p.nextProfile.ID()))
 	}
 	return strings.Join(lines, "\n")
-}
-
-// orphanedToolResultMediaCount counts the tool-result media payloads already in
-// history that from saw and to cannot: those are the attachments this switch
-// puts out of the model's view. The delivery predicates decide per media type,
-// so the count covers images and, on a protocol that carries one, documents.
-func orphanedToolResultMediaCount(history []schema.Turn, from, to *provider.Profile) int {
-	if from == nil || to == nil {
-		return 0
-	}
-	count := 0
-	for _, t := range history {
-		for _, p := range t.Message.Content {
-			if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 {
-				continue
-			}
-			mt := p.ToolResult.ImageMediaType
-			if llm.RowSeesToolResultMedia(from.Resolved(), mt) && !llm.RowSeesToolResultMedia(to.Resolved(), mt) {
-				count++
-			}
-		}
-	}
-	return count
 }
