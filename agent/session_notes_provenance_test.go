@@ -428,12 +428,7 @@ func TestRestoredHistoryCopyKeepsOrdinarySteerThatImitatesTheNotePrefix(t *testi
 		t.Fatal(err)
 	}
 
-	meta := schema.SessionMeta{
-		ID:        sessionID,
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-		Config:    (SessionConfig{}).toSnapshot(),
-	}
+	meta := notesRestoreMeta(sessionID)
 	transcripttest.SeedTranscript(t, stateDir, meta, schema.Turn{
 		Kind:             schema.TurnSteering,
 		ClientMutationID: "cm-steer",
@@ -519,6 +514,26 @@ func TestRebuiltSteerImitatingTheGrammarBesideAModernNoteRecordKeepsBytes(t *tes
 // Fork prefixes carry the parent's provenance; a child journal never classifies
 // an inherited turn.
 
+// notesRestoreMeta is the session meta restored notes tests seed: the default
+// profile and model with no fork provenance.
+func notesRestoreMeta(sessionID string) schema.SessionMeta {
+	return schema.SessionMeta{
+		ID:        sessionID,
+		ProfileID: "openai",
+		Model:     "gpt-5.2",
+		Config:    (SessionConfig{}).toSnapshot(),
+	}
+}
+
+// forkRestoreMeta adds the parent boundary that makes the restored session a
+// fork whose first divergenceTurn turns are inherited.
+func forkRestoreMeta(sessionID string, divergenceTurn int) schema.SessionMeta {
+	meta := notesRestoreMeta(sessionID)
+	meta.ParentSessionID = "01KPARENT0000000000000000"
+	meta.DivergenceTurn = divergenceTurn
+	return meta
+}
+
 func seedForkNoteJournal(t *testing.T, stateDir, sessionID string, notesByID map[string]string) {
 	t.Helper()
 	store, err := newClientMutationStore(stateDir, sessionID)
@@ -587,15 +602,8 @@ func TestRestoredForkEscapesItsInheritedPrefixWithoutTheChildJournal(t *testing.
 	stateDir := t.TempDir()
 
 	seedForkNoteJournal(t, stateDir, sessionID, map[string]string{inheritedID: "a note this session never wrote", ownID: "own note"})
-	meta := schema.SessionMeta{
-		ID:        sessionID,
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-		Config:    (SessionConfig{}).toSnapshot(),
-		// The child diverged after its first turn: one inherited turn precedes it.
-		ParentSessionID: "01KPARENT0000000000000000",
-		DivergenceTurn:  2,
-	}
+	// The child diverged after its first turn: one inherited turn precedes it.
+	meta := forkRestoreMeta(sessionID, 2)
 	transcripttest.SeedTranscript(t, stateDir, meta,
 		schema.Turn{Kind: schema.TurnSteering, ClientMutationID: inheritedID, Message: llm.User(inheritedText)},
 		schema.Turn{Kind: schema.TurnSteering, ClientMutationID: ownID, Message: llm.User(ownText)},
@@ -633,15 +641,8 @@ func TestRestoredCompactedForkKeepsItsOwnTurnProvenance(t *testing.T) {
 		schema.Turn{Kind: schema.TurnSteering, ClientMutationID: ownID, Message: llm.User(ownText)},
 	)
 
-	meta := schema.SessionMeta{
-		ID:        sessionID,
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-		Config:    (SessionConfig{}).toSnapshot(),
-		// Two inherited turns precede the child's own history.
-		ParentSessionID: "01KPARENT0000000000000000",
-		DivergenceTurn:  3,
-	}
+	// Two inherited turns precede the child's own history.
+	meta := forkRestoreMeta(sessionID, 3)
 	restored := restoreSeededNotesSession(t, stateDir, meta)
 
 	got := modelBoundText(restored)
@@ -678,15 +679,8 @@ func TestRestoredForkBoundaryCountsRepairInsertions(t *testing.T) {
 		schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("child own turn")},
 	)
 
-	meta := schema.SessionMeta{
-		ID:        sessionID,
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-		Config:    (SessionConfig{}).toSnapshot(),
-		// Three inherited turns precede the child's own history.
-		ParentSessionID: "01KPARENT0000000000000000",
-		DivergenceTurn:  4,
-	}
+	// Three inherited turns precede the child's own history.
+	meta := forkRestoreMeta(sessionID, 4)
 	restored := restoreSeededNotesSession(t, stateDir, meta)
 
 	got := modelBoundText(restored)

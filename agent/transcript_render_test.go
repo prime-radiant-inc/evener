@@ -403,22 +403,12 @@ func TestJobResultKnownKeysCoversLiveDelegateShapes(t *testing.T) {
 	t.Run("delegate_send result via marshalDelegateSendResult", func(t *testing.T) {
 		var res sendMessageResult
 		reflectfill.Fill(t, reflect.ValueOf(&res).Elem(), "sendMessageResult")
-		value, err := marshalDelegateSendResult(res, 0)
-		if err != nil {
-			t.Fatalf("marshalDelegateSendResult: %v", err)
-		}
-		sr, ok := value.(tool.StateResult)
-		if !ok {
-			t.Fatalf("marshalDelegateSendResult returned %T, want tool.StateResult", value)
-		}
-		// json.Marshal(State) is exactly what agent/internal/tool/registry.go
+		// delegateSendToolResult marshals via the real delegate_send marshaler
+		// and json.Marshal(State) is exactly what agent/internal/tool/registry.go
 		// persists into ToolResultData.ToolState (the wire toolResultStateOrContent
 		// hands to the transcriptview job-result formatter).
-		wire, err := json.Marshal(sr.State)
-		if err != nil {
-			t.Fatalf("marshal delegate_send state: %v", err)
-		}
-		assertKnownDelegateShapeRenders(t, "delegate_send", string(wire), "delegate_send result")
+		wire := string(delegateSendToolResult(t, "call_check", res, 0).ToolState)
+		assertKnownDelegateShapeRenders(t, "delegate_send", wire, "delegate_send result")
 	})
 }
 

@@ -90,6 +90,20 @@ func memoryRequestIndex(t *testing.T, req llm.Request, scope string) (string, st
 	return latest.State, latest.Content, latest.Truncated
 }
 
+// withMemoryRefreshSessionConfig gives a memory refresh test a fresh state
+// directory and its memory root at root.
+func withMemoryRefreshSessionConfig(t *testing.T, root string) sessionOpt {
+	t.Helper()
+	return withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root})
+}
+
+// newMemoryRefreshSession builds a session with withMemoryRefreshSessionConfig
+// and applies opts.
+func newMemoryRefreshSession(t *testing.T, root string, opts ...sessionOpt) *Session {
+	t.Helper()
+	return newSession(t, append([]sessionOpt{withMemoryRefreshSessionConfig(t, root)}, opts...)...)
+}
+
 // Another session's page write during a turn reaches no later model call of
 // that turn.
 func TestMemoryRefreshSkipsLaterRoundsOfATurn(t *testing.T) {
@@ -97,7 +111,7 @@ func TestMemoryRefreshSkipsLaterRoundsOfATurn(t *testing.T) {
 	root := t.TempDir()
 	memorySeedPage(t, root, "memory", "a.md", "opaque-round-1")
 	var first int
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
+	s := newMemoryRefreshSession(t, root, withSteps(
 		func(req llm.Request) llm.Response {
 			first = memoryContextMessages(req)
 			memorySeedPage(t, root, "memory", "b.md", "opaque-round-2")
@@ -124,7 +138,7 @@ func TestMemoryRefreshIgnoresOwnPageDescriptionEdit(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	path := memorySeedPage(t, root, "memory", "fact.md", "opaque-own-1")
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
+	s := newMemoryRefreshSession(t, root, withSteps(
 		func(llm.Request) llm.Response {
 			return memoryCallResponse("memory_read", map[string]any{"scope": "personal", "file_path": "fact.md"})
 		},
@@ -223,7 +237,7 @@ func TestMemoryRefreshNoPagesAfterCompactionThenPageDeliversFullIndex(t *testing
 	path := memorySeedPage(t, root, "memory", "fact.md", "opaque-before-fold-1")
 	s := newScriptedSummaryCompactSession(t, "memory-refresh-empty-summary", func(llm.Request) llm.Response {
 		return llm.Response{Message: llm.Assistant("## Progress\nopaque-empty-fold")}
-	}, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}))
+	}, withMemoryRefreshSessionConfig(t, root))
 	wantFull := func(wantState, marker string) func(llm.Request) llm.Response {
 		return func(req llm.Request) llm.Response {
 			state, got, _ := memoryRequestIndex(t, req, "personal")
@@ -308,7 +322,7 @@ func TestMemoryRefreshBaselineIsTheFullRenderedIndex(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	pages := memorySeedManyPages(t, root, "memory", 200)
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
+	s := newMemoryRefreshSession(t, root, withSteps(
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("observed") },
 	))
 	if _, err := s.ProcessInput(context.Background(), "go", nil); err != nil {
@@ -488,7 +502,7 @@ func TestMemoryRefreshDeliversIndexDeltaOncePerTurn(t *testing.T) {
 	memorySeedPage(t, root, "memory", "kept.md", "opaque-kept-1")
 	dropped := memorySeedPage(t, root, "memory", "dropped.md", "opaque-dropped-2")
 	var delta string
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
+	s := newMemoryRefreshSession(t, root, withSteps(
 		func(req llm.Request) llm.Response {
 			if got := memoryContextMessages(req); got != 1 {
 				t.Fatalf("first turn carries %d memory contexts, want the full index", got)
@@ -691,7 +705,7 @@ func TestMemoryRefreshPageRecordsSurviveCompaction(t *testing.T) {
 	writeMemoryPage(t, root, "opaque-kept-page.md", describedMemoryPage("opaque-kept-body-1\n"))
 	s := newScriptedSummaryCompactSession(t, "memory-page-summary", func(llm.Request) llm.Response {
 		return llm.Response{Message: llm.Assistant("## Progress\nopaque-page-fold")}
-	}, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}))
+	}, withMemoryRefreshSessionConfig(t, root))
 	var notice string
 	s.client.Register(newFakeAdapter("openai", func(llm.Request) llm.Response {
 		return memoryCallResponse("memory_read", map[string]any{"scope": "personal", "file_path": "opaque-kept-page.md"})
@@ -724,7 +738,7 @@ func TestMemoryRefreshUnreadablePageStaysUntracked(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	seedMemoryIndexBaseline(t, root)
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}))
+	s := newMemoryRefreshSession(t, root)
 	s.memoryMu.Lock()
 	s.memoryView.RecordContent("personal", "opaque-unreadable.md", nil, os.ErrPermission, true)
 	s.memoryMu.Unlock()
@@ -740,7 +754,7 @@ func TestMemoryRefreshPageNoticeNotAppendedAfterClose(t *testing.T) {
 	root := t.TempDir()
 	seedMemoryIndexBaseline(t, root)
 	writeMemoryPage(t, root, "opaque-closing-page.md", "opaque-closing-body-1\n")
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}))
+	s := newMemoryRefreshSession(t, root)
 	if res := memoryExec(t, s, "memory_read", map[string]any{"scope": "personal", "file_path": "opaque-closing-page.md"}); res.IsError {
 		t.Fatal(res.Output)
 	}
@@ -862,7 +876,7 @@ func TestMemoryProjectionReportsOnlyAPartialIndex(t *testing.T) {
 			memorySeedManyPages(t, root, "memory", tc.pages)
 			var text, state string
 			var truncated bool
-			s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(func(req llm.Request) llm.Response {
+			s := newMemoryRefreshSession(t, root, withSteps(func(req llm.Request) llm.Response {
 				text = latestMemoryContext(req, "personal")
 				state, _, truncated = memoryRequestIndex(t, req, "personal")
 				return agenttest.FinalResponse("observed")
@@ -925,7 +939,7 @@ func TestMemoryReadOnlySessionDoesNotMigrate(t *testing.T) {
 			writeMemoryPage(t, root, "MEMORY.md", legacy)
 			writeMemoryPage(t, root, "cents.md", "# Cents\n")
 			var text string
-			s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(func(req llm.Request) llm.Response {
+			s := newMemoryRefreshSession(t, root, withSteps(func(req llm.Request) llm.Response {
 				text = latestMemoryContextMessage(req)
 				return agenttest.FinalResponse("observed")
 			}))

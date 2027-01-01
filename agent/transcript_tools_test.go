@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
+	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -21,20 +22,25 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func TestReadTranscriptReadsShellJobRef(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-	jm := s.jobManager
-	rec, err := jm.createShell(createShellOpts{Command: "printf hello"})
+// startTestShellJob creates a running shell job and finalizes it at cleanup.
+func startTestShellJob(t *testing.T, jm *jobManager, command string) *jobstore.JobRecord {
+	t.Helper()
+	rec, err := jm.createShell(createShellOpts{Command: command})
 	if err != nil {
 		t.Fatalf("createShell: %v", err)
 	}
 	t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
-	run := runningJobByID(t, jm, rec.JobID)
-	if _, err := jm.appendJobOutput(rec.JobID, run.Output, []byte("hello\n")); err != nil {
+	return rec
+}
+
+// readShellJobTranscript appends output to a running shell job and reads its
+// transcript through the session's read_transcript tool.
+func readShellJobTranscript(t *testing.T, s *Session, rec *jobstore.JobRecord, output []byte) transcriptview.MarkdownEnvelope {
+	t.Helper()
+	run := runningJobByID(t, s.jobManager, rec.JobID)
+	if _, err := s.jobManager.appendJobOutput(rec.JobID, run.Output, output); err != nil {
 		t.Fatalf("appendJobOutput: %v", err)
 	}
-
 	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
 		ID:        "read",
 		Name:      "read_transcript",
@@ -47,6 +53,14 @@ func TestReadTranscriptReadsShellJobRef(t *testing.T) {
 	if err := json.Unmarshal(toolResultJSON(res), &out); err != nil {
 		t.Fatalf("unmarshal read_transcript: %v (output: %s)", err, res.Output)
 	}
+	return out
+}
+
+func TestReadTranscriptReadsShellJobRef(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	rec := startTestShellJob(t, s.jobManager, "printf hello")
+	out := readShellJobTranscript(t, s, rec, []byte("hello\n"))
 	if out.TranscriptRef != "job:"+rec.JobID {
 		t.Fatalf("transcript_ref = %q, want job:%s", out.TranscriptRef, rec.JobID)
 	}
@@ -71,12 +85,7 @@ func TestReadTranscriptReadsShellJobRef(t *testing.T) {
 // the read.
 func TestReadTranscriptReadsUnpersistedShellJobRef(t *testing.T) {
 	s := newTestSession(t)
-	jm := s.jobManager
-	rec, err := jm.createShell(createShellOpts{Command: "printf hello"})
-	if err != nil {
-		t.Fatalf("createShell: %v", err)
-	}
-	t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
+	rec := startTestShellJob(t, s.jobManager, "printf hello")
 
 	// Assert the session is unpersisted, so the test cannot silently start
 	// covering the state-dir path.
@@ -91,23 +100,7 @@ func TestReadTranscriptReadsUnpersistedShellJobRef(t *testing.T) {
 		t.Fatalf("job journal is not under the unpersisted state root: %v", statErr)
 	}
 
-	run := runningJobByID(t, jm, rec.JobID)
-	if _, err := jm.appendJobOutput(rec.JobID, run.Output, []byte("hello\n")); err != nil {
-		t.Fatalf("appendJobOutput: %v", err)
-	}
-
-	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
-		ID:        "read",
-		Name:      "read_transcript",
-		Arguments: json.RawMessage(fmt.Sprintf(`{"transcript_ref":"job:%s"}`, rec.JobID)),
-	})
-	if res.IsError {
-		t.Fatalf("read_transcript of an unpersisted job returned error: %s", res.Output)
-	}
-	var out transcriptview.MarkdownEnvelope
-	if err := json.Unmarshal(toolResultJSON(res), &out); err != nil {
-		t.Fatalf("unmarshal read_transcript: %v (output: %s)", err, res.Output)
-	}
+	out := readShellJobTranscript(t, s, rec, []byte("hello\n"))
 	if !strings.Contains(out.Content, "hello") {
 		t.Fatalf("content missing shell output: %q", out.Content)
 	}
