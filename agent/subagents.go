@@ -1353,14 +1353,12 @@ func (s *Session) prepareDelegateRun(ctx context.Context, descriptor delegatesto
 		}
 		return nil, fmt.Errorf("committed delegate profile %s/%s is unavailable from frozen selection %s", descriptor.ResolvedProfileID, descriptor.ResolvedModel, actual)
 	}
-	if len(descriptor.ResultSchema) > 0 {
-		var resultSchema map[string]any
-		if err := json.Unmarshal(descriptor.ResultSchema, &resultSchema); err != nil {
-			return nil, fmt.Errorf("decode committed delegate result schema: %w", err)
-		}
-		if len(resultSchema) > 0 {
-			ctx = context.WithValue(ctx, ctxCommunicateOutputSchema, resultSchema)
-		}
+	resultSchema, err := descriptor.RestoreResultSchema()
+	if err != nil {
+		return nil, err
+	}
+	if len(resultSchema) > 0 {
+		ctx = context.WithValue(ctx, ctxCommunicateOutputSchema, resultSchema)
 	}
 	if watchParent {
 		ctx = context.WithValue(ctx, ctxWatchParent, true)
