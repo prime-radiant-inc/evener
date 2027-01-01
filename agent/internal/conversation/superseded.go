@@ -1,4 +1,4 @@
-package agent
+package conversation
 
 import (
 	"time"
@@ -11,13 +11,13 @@ import (
 
 // Both the compaction filter and the pause scan must recognize the same
 // recorded result tool, including sessions that used a custom name.
-func communicateToolMatcher(resultToolName string) func(string) bool {
+func CommunicateToolMatcher(resultToolName string) func(string) bool {
 	return func(name string) bool {
 		return apptranscript.IsCommunicateTool(name, resultToolName)
 	}
 }
 
-// releaseSupersededEntry returns the restore scan's treatment of an entry a
+// ReleaseSupersededEntry returns the restore scan's treatment of an entry a
 // later compaction replaced. Restore reads such an entry for the facts that
 // outlive a compaction, and reads its message for these only:
 //   - Steering and user input can answer a question the session asked.
@@ -28,8 +28,8 @@ func communicateToolMatcher(resultToolName string) func(string) bool {
 // The rest of the message goes, and with the model's own turns what the response
 // cost and came from. The scan is the only reader of how each tool call ended,
 // so failures observes the entry first.
-func releaseSupersededEntry(resultToolName string, failures *transcript.FailureCounter) func(*transcript.Entry) {
-	isCommunicate := communicateToolMatcher(resultToolName)
+func ReleaseSupersededEntry(resultToolName string, failures *transcript.FailureCounter) func(*transcript.Entry) {
+	isCommunicate := CommunicateToolMatcher(resultToolName)
 	return func(entry *transcript.Entry) {
 		turn := &entry.Turn
 		failures.Observe(*turn)
