@@ -1,5 +1,14 @@
 package main
 
+func (d *acpDelegateDriver) BeginChildRun(sessionID string) (func(), error) {
+	if d.worker != nil {
+		if retirement := d.worker.retirement.Load(); retirement != nil {
+			return retirement.BeginMutation(sessionID, "delegate_drive")
+		}
+	}
+	return func() {}, nil
+}
+
 func (w *acpWorker) delegateRetirementBlocked(archived bool) bool {
 	if c := w.delegates.Load(); c != nil && c.RetirementBlocked() {
 		return true

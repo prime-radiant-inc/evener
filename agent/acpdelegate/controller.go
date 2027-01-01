@@ -76,6 +76,12 @@ type SendRequest struct {
 // the ending carries this status and the bound's reason code.
 const OutcomeCancelled OutcomeStatus = "cancelled"
 
+// childRunLeaser keeps a hosted run open to tool calls after its parent
+// turn settles. Drivers without a retirement controller need no lease.
+type childRunLeaser interface {
+	BeginChildRun(sessionID string) (func(), error)
+}
+
 // childResumer is the optional driver capability that re-establishes a
 // resident vendor session for a child whose worker restarted. A driver that
 // cannot resume simply lets Send reach its own failure classification.
@@ -350,9 +356,6 @@ func (c *Controller) Start(ctx context.Context, req StartRequest) (Receipt, erro
 			},
 		},
 	}
-	if err := c.appendLocked(events...); err != nil {
-		return Receipt{}, err
-	}
 	child := Child{
 		ChildID:              childID,
 		ChildSessionID:       childSessionID,
@@ -364,9 +367,9 @@ func (c *Controller) Start(ctx context.Context, req StartRequest) (Receipt, erro
 		WorkingDir:           c.workingDir,
 		Generation:           1,
 	}
-	c.wg.Add(1)
-	c.live[childID] = true
-	go c.runChild(child)
+	if err := c.startRunLocked(child, events); err != nil {
+		return Receipt{}, err
+	}
 	return receipt, nil
 }
 
@@ -600,13 +603,11 @@ func (c *Controller) commitSendLocked(req SendRequest, digest string, plan sendP
 			},
 		},
 	}
-	if err := c.appendLocked(events...); err != nil {
-		return Receipt{}, err
-	}
 	input := plan.input
 	input.Brief = req.Brief
-	c.wg.Add(1)
-	go c.runChild(input)
+	if err := c.startRunLocked(input, events); err != nil {
+		return Receipt{}, err
+	}
 	return receipt, nil
 }
 
@@ -790,9 +791,33 @@ func (c *Controller) Close() error {
 	return c.store.Close()
 }
 
+// Acquire before publishing the run: retirement can fence child tools as
+// soon as the admitting call returns, even before the goroutine gets to run.
+func (c *Controller) startRunLocked(child Child, events []delegatestore.Event) error {
+	release := func() {}
+	if driver, ok := c.driver.(childRunLeaser); ok {
+		var err error
+		release, err = driver.BeginChildRun(child.ChildSessionID)
+		if err != nil {
+			return err
+		}
+	}
+	if err := c.appendLocked(events...); err != nil {
+		release()
+		return err
+	}
+	c.wg.Add(1)
+	if child.Generation == 1 {
+		c.live[child.ChildID] = true
+	}
+	go c.runChild(child, release)
+	return nil
+}
+
 // runChild drives one admitted generation to its durable settlement.
-func (c *Controller) runChild(child Child) {
+func (c *Controller) runChild(child Child, release func()) {
 	defer c.wg.Done()
+	defer release()
 	c.mu.Lock()
 	rec := c.runs[runReceipt(child.ChildID, child.Generation)]
 	stoppedEarly := rec != nil && (rec.settled || rec.stopping)
