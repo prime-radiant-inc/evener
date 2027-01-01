@@ -20,12 +20,12 @@ import (
 // and leaves an uncommittable reservation blocking all future owner work.
 func TestDelegateAttentionDriveStaleSelectionPreservesNextOwnerRun(t *testing.T) {
 	t.Parallel()
-	fixture := newColdDelegateFixture(t, "")
 	var root *Session
+	var fixture coldDelegateFixture
 	bare := func(llm.Request) llm.Response {
 		return llm.Response{Message: llm.Assistant("bare without communicate")}
 	}
-	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+	fixture = newAttentionDriveFixture(t, &root,
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
 		func(llm.Request) llm.Response {
 			if err := root.subagents.get(fixture.childID).sess.Enqueue(context.Background(), "queued follow-up work"); err != nil {
@@ -36,10 +36,8 @@ func TestDelegateAttentionDriveStaleSelectionPreservesNextOwnerRun(t *testing.T)
 		bare, bare, bare, bare,
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("follow-up report") },
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("next owner report") },
-	})
-	root = restoreSupervisionRoot(t, fixture, nil)
-	sub := warmStableSupervisionDelegate(t, root, fixture)
-	waitForStableSupervisionRun(t, root, fixture.childID)
+	)
+	sub := warmAttentionDelegate(t, root, fixture)
 
 	selected, resume := make(chan struct{}), make(chan struct{})
 	var held atomic.Bool
@@ -114,16 +112,14 @@ func TestDelegateAttentionDriveStaleSelectionPreservesNextOwnerRun(t *testing.T)
 // starts no run: one would end unread at once and its end would start the next.
 func TestDelegateAttentionStartsNoRunOnceTheTreesLifetimeIsOver(t *testing.T) {
 	t.Parallel()
-	fixture := newColdDelegateFixture(t, "")
-	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+	var root *Session
+	fixture := newAttentionDriveFixture(t, &root,
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
-	})
+	)
 	lifetime, end := context.WithCancel(context.Background())
 	defer end()
-	root := restoreSupervisionRoot(t, fixture, nil)
 	root.cfg.LifetimeContext = lifetime
-	sub := warmStableSupervisionDelegate(t, root, fixture)
-	waitForStableSupervisionRun(t, root, fixture.childID)
+	sub := warmAttentionDelegate(t, root, fixture)
 
 	started := make(chan struct{}, 1)
 	updateSessionTestConfig(root, func(cfg *testConfig) {
@@ -162,26 +158,23 @@ func TestDelegateAttentionStartsNoRunOnceTheTreesLifetimeIsOver(t *testing.T) {
 // starts and drop what it reports.
 func TestColdDelegateRestoreLeavesTheChildToTheGenerationAWakeStarted(t *testing.T) {
 	t.Parallel()
-	fixture := newColdDelegateFixture(t, "")
 	var root *Session
+	var fixture coldDelegateFixture
 	restoreDone := make(chan struct{})
 	shellErr := make(chan error, 1)
-	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
-		func(llm.Request) llm.Response {
-			<-restoreDone
-			jm := root.subagents.get(fixture.childID).sess.jobManager
-			run, err := jm.newDelayedShell(shelltool.Request{Command: "true"})
-			if err == nil {
-				if run.DelegateShell == nil {
-					t.Error("cold shell started without a reservation")
-				}
-				jm.discardDelayedShell(run)
+	fixture = newAttentionDriveFixture(t, &root, func(llm.Request) llm.Response {
+		<-restoreDone
+		jm := root.subagents.get(fixture.childID).sess.jobManager
+		run, err := jm.newDelayedShell(shelltool.Request{Command: "true"})
+		if err == nil {
+			if run.DelegateShell == nil {
+				t.Error("cold shell started without a reservation")
 			}
-			shellErr <- err
-			return agenttest.FinalResponse("attention handled")
-		},
+			jm.discardDelayedShell(run)
+		}
+		shellErr <- err
+		return agenttest.FinalResponse("attention handled")
 	})
-	root = restoreSupervisionRoot(t, fixture, nil)
 	root.delegateRestoreBeforeSideEffects = func(*Session) {
 		root.driveChildIfNotStopGated(root.subagents.get(fixture.childID))
 	}
@@ -204,11 +197,10 @@ func TestColdDelegateRestoreLeavesTheChildToTheGenerationAWakeStarted(t *testing
 // its return. The generation bound here stands for that one.
 func TestDelegateRestoreLeavesAResidentChildsBinding(t *testing.T) {
 	t.Parallel()
-	fixture := newColdDelegateFixture(t, "")
-	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+	var root *Session
+	fixture := newAttentionDriveFixture(t, &root,
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
-	})
-	root := restoreSupervisionRoot(t, fixture, nil)
+	)
 	sub := warmDelegateUnservedRoot(t, root, fixture)
 	waitForStableSupervisionRun(t, root, fixture.childID)
 	started := delegateLease{delegateID: fixture.delegateID, generation: 2}
