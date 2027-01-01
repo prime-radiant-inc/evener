@@ -2,9 +2,12 @@ package agent
 
 import (
 	"context"
+	"syscall"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
@@ -101,10 +104,8 @@ func TestDelegateWatch_RunFinishEndsSilentRegistration(t *testing.T) {
 	}
 }
 
-func TestDelegateWatch_RunFinishRepairAfterRuntimeLoss(t *testing.T) {
-	t.Parallel()
-	f := newStableWatchRuntimeFixture(t, nil)
-	cfg := f.onlyWatchConfig(t)
+func (f *stableWatchRuntimeFixture) bootstrapTwice(t *testing.T) {
+	t.Helper()
 	seedBootstrapControllerJournal(t, f)
 	if err := f.root.closeAttachedTranscript(); err != nil {
 		t.Fatal(err)
@@ -121,6 +122,13 @@ func TestDelegateWatch_RunFinishRepairAfterRuntimeLoss(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+func TestDelegateWatch_RunFinishRepairAfterRuntimeLoss(t *testing.T) {
+	t.Parallel()
+	f := newStableWatchRuntimeFixture(t, nil)
+	cfg := f.onlyWatchConfig(t)
+	f.bootstrapTwice(t)
 	if err := f.controller.withDelegateWatchSource(cfg.sourceDelegateID, func(jm *jobManager) error {
 		journal, err := jm.store.LoadEvents()
 		if err != nil {
@@ -142,5 +150,126 @@ func TestDelegateWatch_RunFinishRepairAfterRuntimeLoss(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDelegateWatch_HistoricalRunsEndSilently(t *testing.T) {
+	t.Parallel()
+	f := newStableWatchRuntimeBase(t, nil)
+	lease := leaseForRun("dlg_source", 1)
+	plans, err := f.controller.FinishGeneration(lease, delegateFinish{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.root.acceptDelegateDeliveryPlan(plans.deliveries[0]); err != nil {
+		t.Fatal(err)
+	}
+	jm := f.sourceJM
+	args := requireDelegateWatchArgs(t)
+	args.Target, args.SourceDelegateID, args.SourceGeneration = watch.Caller, lease.delegateID, lease.generation
+	args.ReceiverSessionID, args.StableReceiver = f.root.ID(), true
+	var rows []jobstore.Event
+	for i := range 12 {
+		cfg, err := newWatchConfig(args, jm.now(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg := watchRegisteredEvent(jm, cfg)
+		reg.Watch.NotifyOnRunEnd = false
+		rows = append(rows, reg)
+		if i < 7 {
+			d := jm.watchSendSnapshot(cfg, watch.Caller, "match", events.SessionEvent{SessionID: jm.sessionID})
+			state := jm.snapshotWatchSendFrame(d).pendingState(reg.Watch.SendTo)
+			rows = append(rows, jobstore.Event{Kind: jobstore.EventWatchSendPending, TS: jm.now(), WatchSend: &state},
+				jobstore.Event{Kind: jobstore.EventWatchSendDelivered, TS: jm.now(), WatchSend: &state})
+		}
+	}
+	if err := jm.store.AppendBatch(rows); err != nil {
+		t.Fatal(err)
+	}
+	f.bootstrapTwice(t)
+	log := loadJobStoreEvents(t, jm)
+	registrations, sends := jobstore.FoldWatches(log), jobstore.FoldWatchSends(log)
+	var silent int
+	for _, w := range registrations {
+		unmatched, issued, _ := sends.RunEnd(w)
+		if w.Active || w.EndReason != "auto_removed_terminal" || issued {
+			t.Fatalf("historical registration = %+v, issued = %v", w, issued)
+		}
+		if unmatched {
+			silent++
+		}
+	}
+	if len(registrations) != 12 || silent != 5 || len(sends.Pending) != 0 || len(log) != len(rows)+12 {
+		t.Fatalf("watches=%d silent=%d pending=%d added=%d", len(registrations), silent, len(sends.Pending), len(log)-len(rows))
+	}
+	if entries := readAttentionTranscriptEntries(t, f.rootTranscriptPath); len(entries) != 1 || entries[0].Turn.AttentionID != delegateAttentionID(plans.deliveries[0].deliveryID) {
+		t.Fatalf("unexpected historical wake: %+v", entries)
+	}
+}
+
+func TestDelegateWatch_RetryHandoffAfterResult(t *testing.T) {
+	t.Parallel()
+	for _, cut := range []struct {
+		name      string
+		kind      jobstore.EventKind
+		committed bool
+	}{
+		{"pending refused", jobstore.EventWatchSendPending, false},
+		{"pending uncertain", jobstore.EventWatchSendPending, true},
+		{"clear refused", jobstore.EventWatchCleared, false},
+		{"clear uncertain", jobstore.EventWatchCleared, true},
+	} {
+		t.Run(cut.name, func(t *testing.T) {
+			f := newStableWatchRuntimeFixture(t, nil)
+			clk := agenttest.NewFakeClock()
+			f.root.clock = clk
+			jm, cfg := f.sourceJM, f.onlyWatchConfig(t)
+			appendOne, appendMany := jm.appendEvent, jm.appendEvents
+			jm.appendEvents = func(batch []jobstore.Event) error {
+				if batch[0].Kind != cut.kind {
+					return appendMany(batch)
+				}
+				if !cut.committed {
+					return syscall.ENOSPC
+				}
+				if err := appendMany(batch); err != nil {
+					return err
+				}
+				return syscall.EIO
+			}
+			jm.appendEvent = func(e jobstore.Event) error {
+				return jm.appendEvents([]jobstore.Event{e})
+			}
+			plans, err := f.controller.FinishGeneration(leaseForRun(cfg.sourceDelegateID, cfg.sourceGeneration), delegateFinish{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			jm.appendEvent, jm.appendEvents = appendOne, appendMany
+			f.controller.mu.Lock()
+			handingOff := f.controller.handingOffWatchesLocked(cfg.sourceDelegateID)
+			f.controller.mu.Unlock()
+			if !handingOff || f.root.watchRunWakeOwed() {
+				t.Fatal("handoff was lost or retried before backoff")
+			}
+			if _, _, err := f.root.acceptDelegateDeliveryPlan(plans.deliveries[0]); err != nil {
+				t.Fatal(err)
+			}
+			clk.Advance(backoff.InitialDelay)
+			clk.Drain()
+			for range 3 {
+				if err := f.root.drainPendingWatchSends(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			log := loadJobStoreEvents(t, jm)
+			entries := readAttentionTranscriptEntries(t, f.rootTranscriptPath)
+			if len(log) != 4 || log[1].Kind != jobstore.EventWatchSendPending || !log[1].WatchSend.EndNotice || log[2].Kind != jobstore.EventWatchCleared || !exactWatchSendEvent(log[3], jobstore.EventWatchSendDelivered, *log[1].WatchSend) {
+				t.Fatalf("handoff after %s: %+v", cut.name, log)
+			}
+			if len(entries) != 2 || entries[1].Turn.AttentionID != watch.StableAttentionID(*log[1].WatchSend) || len(f.controller.watchRunEnds) != 0 || len(stableWatchDeliveryReceiptIDs(f.controller)) != 0 {
+				t.Fatalf("attention=%d handoffs=%d", len(entries), len(f.controller.watchRunEnds))
+			}
+		})
 	}
 }
