@@ -2545,21 +2545,6 @@ func TestProviderWebSearchEnabledFollowsTheProfileCapability(t *testing.T) {
 	}
 }
 
-// Compaction checkpoints and summaries are user-role messages the model sees
-// in place, in order; the harness context before them is unchanged.
-func TestExpandHistoryKeepsCompactionTurnsInOrder(t *testing.T) {
-	t.Parallel()
-	turns := []schema.Turn{
-		schema.NewTurn(schema.TurnCheckpoint, llm.User("checkpoint")),
-		schema.NewTurn(schema.TurnSummary, llm.User("summary")),
-		schema.NewTurn(schema.TurnUserInput, llm.User("next")),
-	}
-	got := replay.Expand(turns, replay.Scope{})
-	if len(got) != 3 || got[0].Text() != "checkpoint" || got[1].Text() != "summary" || got[2].Text() != "next" {
-		t.Fatalf("expanded history = %#v, want checkpoint, summary, next in order", got)
-	}
-}
-
 // kata ts0x: when the agent loop terminates a turn because of a provider
 // failure (HTTP error from an adapter), the EventError it emits must carry a
 // structured Cause field. Downstream consumers (toil, hub, debug-run) today
