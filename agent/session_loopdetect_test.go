@@ -81,7 +81,6 @@ func loopDetectionSession(t *testing.T, cfg SessionConfig, present []string, inp
 		steps = append(steps, replyStep("done"))
 	}
 	cfg.MaxToolRoundsPerInput = 30
-	cfg.ReasoningEffort = "low"
 	sess := newSession(t, withDir(dir), withSteps(steps...), withConfig(cfg), withStateDir(t.TempDir()))
 	collect := drainEventsLossless(sess)
 	for i := range inputs {
@@ -122,10 +121,30 @@ func TestLoopDetection_MixedWindowKeepsStuckEscalation(t *testing.T) {
 	t.Parallel()
 	reads := []string{"absent.txt", "present.txt", "absent.txt", "present.txt", "absent.txt", "present.txt"}
 	messages, _ := loopDetectionSession(t, SessionConfig{LoopDetectionWindow: 6}, []string{"present.txt"}, reads, reads)
-	var formatter Session
-	want := []string{formatter.stuckEscalation(1), formatter.stuckEscalation(2)}
+	want := []string{turn.StuckEscalation(1), turn.StuckEscalation(2)}
 	if !slices.Equal(messages, want) || messages[0] == messages[1] {
 		t.Fatalf("expected escalation tiers one and two in order, got %q", messages)
+	}
+}
+
+// TestStuckEscalation_DoesNotChangeReasoningEffort: loop detection steers the
+// model, but it must not silently raise the session's reasoning effort. The
+// configured effort survives every detection tier.
+func TestStuckEscalation_DoesNotChangeReasoningEffort(t *testing.T) {
+	t.Parallel()
+	for _, effort := range []string{"", "low", "medium", "high", "max"} {
+		t.Run("effort="+effort, func(t *testing.T) {
+			t.Parallel()
+			reads := slices.Repeat([]string{"present.txt"}, 6)
+			messages, _ := loopDetectionSession(t, SessionConfig{
+				ReasoningEffort:     effort,
+				LoopDetectionWindow: 4,
+			}, []string{"present.txt"}, reads)
+			want := []string{turn.StuckEscalation(1), turn.StuckEscalation(2), turn.StuckEscalation(3)}
+			if !slices.Equal(messages, want) {
+				t.Fatalf("loop warnings = %q, want three escalation tiers in order", messages)
+			}
+		})
 	}
 }
 
@@ -138,7 +157,7 @@ func TestLoopDetection_AllFailingWindowGetsStructuralIntervention(t *testing.T) 
 		if !strings.Contains(lastReadError, window[len(window)-1]) {
 			t.Fatalf("final read error = %q, want failure for %q", lastReadError, window[len(window)-1])
 		}
-		want := failureLoopIntervention(turn.FailureLoop{
+		want := turn.FailureLoopIntervention(turn.FailureLoop{
 			Window:  len(window),
 			Tools:   []string{"read_file"},
 			Excerpt: lastReadError,
