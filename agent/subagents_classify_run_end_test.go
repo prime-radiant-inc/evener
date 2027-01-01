@@ -184,3 +184,58 @@ func TestClassifyRunEndProjectionsMatchLegacySites(t *testing.T) {
 		}
 	}
 }
+
+// TestCovDelegateSettlementModeForRun covers delegateSettlementModeForRun.
+func TestCovDelegateSettlementModeForRun(t *testing.T) {
+	t.Parallel()
+	// cancelRequested — terminal.
+	if delegateSettlementModeForRun(nil, true) != delegateSettlementTerminal {
+		t.Fatal("cancelRequested should be terminal")
+	}
+	// Budget exhaustion is terminal even when its descriptor says resumable.
+	exhausted := &budgetExhaustionError{Budget: exhaustedBudgetToolRounds, Limit: 4, Resumable: true}
+	if delegateSettlementModeForRun(exhausted, false) != delegateSettlementTerminal {
+		t.Fatal("budget exhaustion should be terminal")
+	}
+	// nil error, not cancelled — ordinary.
+	if delegateSettlementModeForRun(nil, false) != delegateSettlementOrdinary {
+		t.Fatal("nil error should be ordinary")
+	}
+	// errBareTextWithoutResultTool — ordinary.
+	if delegateSettlementModeForRun(errBareTextWithoutResultTool, false) != delegateSettlementOrdinary {
+		t.Fatal("errBareTextWithoutResultTool should be ordinary")
+	}
+	// errEmptyResponseExhausted — ordinary.
+	if delegateSettlementModeForRun(errEmptyResponseExhausted, false) != delegateSettlementOrdinary {
+		t.Fatal("errEmptyResponseExhausted should be ordinary")
+	}
+	// Generic error — terminal.
+	if delegateSettlementModeForRun(errors.New("boom"), false) != delegateSettlementTerminal {
+		t.Fatal("generic error should be terminal")
+	}
+}
+
+// TestCovDelegateFatalRun covers delegateFatalRun.
+func TestCovDelegateFatalRun2(t *testing.T) {
+	t.Parallel()
+	// nil error — not fatal.
+	if delegateFatalRun(nil) {
+		t.Fatal("nil should not be fatal")
+	}
+	// context.Canceled — not fatal.
+	if delegateFatalRun(context.Canceled) {
+		t.Fatal("context.Canceled should not be fatal")
+	}
+	// errBareTextWithoutResultTool — not fatal.
+	if delegateFatalRun(errBareTextWithoutResultTool) {
+		t.Fatal("errBareTextWithoutResultTool should not be fatal")
+	}
+	// errEmptyResponseExhausted — not fatal.
+	if delegateFatalRun(errEmptyResponseExhausted) {
+		t.Fatal("errEmptyResponseExhausted should not be fatal")
+	}
+	// Generic error — fatal.
+	if !delegateFatalRun(errors.New("boom")) {
+		t.Fatal("generic error should be fatal")
+	}
+}
