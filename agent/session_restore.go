@@ -321,11 +321,9 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		restoredClientMutationItems: restoredClientMutationItems,
 		artifactStore:               store,
 		ownsArtifactStore:           ownsArtifactStore,
-		codeWorkerPool:              workerPool,
-		ownsCodeWorkerPool:          ownsCodeWorkerPool,
 		subscriberCountFn:           cfg.spawn.subscriberCount,
 	}
-	s.codeAgents = newSessionCodeAgentHost(s)
+	s.codeMode = newCodeModeRuntime(s, workerPool, ownsCodeWorkerPool)
 	if probedHostFacts != nil {
 		s.seedSandboxHostFacts(*probedHostFacts)
 	}
@@ -1340,17 +1338,7 @@ func (s *Session) reconcileCodeWorkspaceFromTranscript(entries iter.Seq2[int, tr
 	if lastGenID == "" {
 		return
 	}
-	s.mu.Lock()
-	s.lastCodeWorkspaceGenID = lastGenID
-	s.lastCodeWorkspaceManifest = lastManifest
-	s.mu.Unlock()
-
-	ws := s.codeWorkspaceStore()
-	curGenID, _, headErr := ws.LoadHead()
-	if headErr == nil && curGenID == lastGenID {
-		return
-	}
-	if err := ws.PromoteHead(lastGenID); err != nil {
+	if err := s.codeMode.ReconcileWorkspace(lastGenID, lastManifest); err != nil {
 		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{
 			Source:  "evener",
 			Code:    "code_workspace_restore_failed",

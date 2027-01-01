@@ -154,7 +154,7 @@ func (s *Session) forwardInlineDelegateProgress(ctx context.Context, message str
 		return false
 	}
 	if owner != nil {
-		owner.emitCodeCallActivity(events.CodeCallActivityData{
+		owner.codeMode.EmitActivity(events.CodeCallActivityData{
 			OuterCallID:    outerCallID,
 			InnerCallID:    actor.lease.delegateID,
 			CellID:         cellID,
@@ -322,8 +322,8 @@ func (s *Session) runInlineDelegateWithOuterCtx(cellCtx, outerTurnCtx context.Co
 	return handle, nil
 }
 
-// sessionCodeAgentHost is the Session's canonical codeAgentHost wired into
-// Session.codeAgents for run_code cells.
+// sessionCodeAgentHost is the Session's canonical codemode.AgentHost wired
+// into Session.codeMode for run_code cells.
 type sessionCodeAgentHost struct {
 	session *Session
 	mu      sync.Mutex
@@ -579,7 +579,7 @@ func (h *sessionCodeAgentHost) emitAgentActivity(handle *InlineDelegateHandle, s
 	if h == nil || h.session == nil || handle == nil {
 		return
 	}
-	h.session.emitCodeCallActivity(events.CodeCallActivityData{
+	h.session.codeMode.EmitActivity(events.CodeCallActivityData{
 		OuterCallID:    handle.OuterCallID,
 		InnerCallID:    handle.DelegateID,
 		CellID:         handle.CellID,

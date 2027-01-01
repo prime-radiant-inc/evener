@@ -91,7 +91,6 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{agentPackagePath, "Session", "childCommittedSendMu"}:   lockExclusion, // leaf: nothing is taken under it
 	{agentPackagePath, "Session", "uploadsInitMu"}:          lockExclusion, // no staging while the sweep holds it
 	{agentPackagePath, "Session", "externalSessionStartMu"}: lockExclusion, // taken outside any worker lock
-	{agentPackagePath, "Session", "codeEscalationMu"}:       lockExclusion, // at most one pending escalation card per cell
 	{agentPackagePath, "Session", "memoryMu"}:               lockExclusion, // no host I/O under it; shared through the pre-read window
 	{agentPackagePath, "Session", "turnNameRetryMu"}:        lockExclusion, // never held across notify, which takes s.mu
 	{agentPackagePath, "Session", "releaseRetryMu"}:         lockExclusion, // never held across notify, which takes s.mu
@@ -109,7 +108,6 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	// Unclassified locks, grouped by package path and owner type.
 	// primeradiant.com/evener/agent
 	{"primeradiant.com/evener/agent", "HeadlessClientMutationStore", "mu"}: lockUnclassified,
-	{"primeradiant.com/evener/agent", "NestedToolRequest", "EscalationMu"}: lockUnclassified,
 	{"primeradiant.com/evener/agent", "RetirementController", "mu"}:        lockUnclassified,
 	{"primeradiant.com/evener/agent", "delegateQuietWatchHost", "mu"}:      lockUnclassified,
 	{"primeradiant.com/evener/agent", "diskWait", "mu"}:                    lockUnclassified,
@@ -117,7 +115,6 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{"primeradiant.com/evener/agent", "inlineDelegateState", "mu"}:         lockUnclassified,
 	{"primeradiant.com/evener/agent", "jobManager", "watchActivityMu"}:     lockUnclassified,
 	{"primeradiant.com/evener/agent", "jobManager", "watchPersistMu"}:      lockUnclassified,
-	{"primeradiant.com/evener/agent", "nestedCallScheduler", "mu"}:         lockUnclassified,
 	{"primeradiant.com/evener/agent", "owedBootstrapRestore", "mu"}:        lockUnclassified,
 	{"primeradiant.com/evener/agent", "sessionActivityIndexes", "Mutex"}:   lockUnclassified,
 	{"primeradiant.com/evener/agent", "sessionCodeAgentHost", "mu"}:        lockUnclassified,
@@ -142,7 +139,11 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	// primeradiant.com/evener/agent/internal/artifactstore
 	{"primeradiant.com/evener/agent/internal/artifactstore", "Store", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/codemode
-	{"primeradiant.com/evener/agent/internal/codemode", "WorkerLease", "mu"}:           lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "NestedCallScheduler", "mu"}:        lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "NestedToolRequest", "EscalationMu"}: lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "Runtime", "escMu"}:                 lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "Runtime", "mu"}:                    lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "WorkerLease", "mu"}:                lockUnclassified,
 	{"primeradiant.com/evener/agent/internal/codemode", "WorkerPool", "mu"}:            lockUnclassified,
 	{"primeradiant.com/evener/agent/internal/codemode", "WorkspaceStore", "mu"}:        lockUnclassified,
 	{"primeradiant.com/evener/agent/internal/codemode", "pauseableTimer", "mu"}:        lockUnclassified,

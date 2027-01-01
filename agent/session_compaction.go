@@ -1293,14 +1293,12 @@ func (s *Session) buildCompactionMeta() contextmgr.CompactionMeta {
 		}
 	}
 
+	ws, lastGen, lastManifest := s.codeMode.WorkspaceSnapshot()
 	s.mu.Lock()
-	ws := s.codeWorkspace
-	lastGen := s.lastCodeWorkspaceGenID
-	lastManifest := s.lastCodeWorkspaceManifest
 	codeEnabled := s.cfg.CodeMode
 	s.mu.Unlock()
 	if ws != nil || codeEnabled {
-		if headGen, _, err := s.codeWorkspaceStore().LoadHead(); err == nil && headGen != "" {
+		if headGen, _, err := s.codeMode.WorkspaceStore().LoadHead(); err == nil && headGen != "" {
 			lastGen = headGen
 		}
 		meta.CodeWorkspaceGenID = lastGen

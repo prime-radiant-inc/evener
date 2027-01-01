@@ -148,8 +148,8 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 			abortErr := s.delegateController.AbortStart(reservation)
 			return delegateStartFailed(errors.Join(cause, abortErr))
 		}
-		if slices.Contains(toolNameCeiling, "run_code") && s.codeWorkerPool != nil && s.codeWorkerPool.HasSpawnFn() {
-			rel, ok := s.codeWorkerPool.ReserveDescendantSlotFor(reservation.descriptor.ChildSessionID)
+		if slices.Contains(toolNameCeiling, "run_code") {
+			rel, ok := s.codeMode.ReserveDescendantSlot(reservation.descriptor.ChildSessionID)
 			if !ok {
 				return abortInlineStart(errCodeWorkerHeadroomExhausted)
 			}

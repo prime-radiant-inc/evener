@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
@@ -382,7 +383,7 @@ func (s *Session) isToolReachableViaRunCodeLocked(canonicalName, resultToolName 
 	if regTool == nil {
 		return false
 	}
-	return !isCodeForbiddenTool(canonicalName, resultToolName)
+	return !codemode.IsForbiddenTool(canonicalName, resultToolName)
 }
 
 // includeProjectDocs reports whether the system prompt renders the personal and

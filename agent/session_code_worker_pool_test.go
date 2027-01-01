@@ -142,7 +142,7 @@ func TestWorkerPool_ClosedOnBothCloseTerminalAndReleaseForRetirement(t *testing.
 			t.Fatalf("NewSession: %v", err)
 		}
 
-		lease, err := root.codeWorkerPool.AcquireWithInit(context.Background(), root.ID(), nil)
+		lease, err := root.codeMode.Pool().AcquireWithInit(context.Background(), root.ID(), nil)
 		if err != nil {
 			t.Fatalf("AcquireWithInit: %v", err)
 		}
@@ -168,13 +168,12 @@ func TestWorkerPool_ClosedOnBothCloseTerminalAndReleaseForRetirement(t *testing.
 		dir := t.TempDir()
 		pool, getWorkers := newSessionCodeWorkerPoolForTest(t)
 		root := newQueuePersistTestSession(t, dir)
-		if root.codeWorkerPool != nil {
-			root.codeWorkerPool.Close()
+		if root.codeMode.Pool() != nil {
+			root.codeMode.Pool().Close()
 		}
-		root.codeWorkerPool = pool
-		root.ownsCodeWorkerPool = true
+		root.codeMode = newCodeModeRuntime(root, pool, true)
 
-		lease, err := root.codeWorkerPool.AcquireWithInit(context.Background(), root.ID(), nil)
+		lease, err := root.codeMode.Pool().AcquireWithInit(context.Background(), root.ID(), nil)
 		if err != nil {
 			t.Fatalf("AcquireWithInit: %v", err)
 		}
@@ -241,22 +240,22 @@ func TestCodeWorkerPool_SessionInheritanceAndChildClose(t *testing.T) {
 		t.Fatal("child session not tracked")
 	}
 
-	if root.codeWorkerPool != child.sess.codeWorkerPool {
+	if root.codeMode.Pool() != child.sess.codeMode.Pool() {
 		t.Fatal("child session did not inherit root codeWorkerPool")
 	}
-	if !root.ownsCodeWorkerPool {
+	if !root.codeMode.OwnsPool() {
 		t.Fatal("root session must own its codeWorkerPool")
 	}
-	if child.sess.ownsCodeWorkerPool {
+	if child.sess.codeMode.OwnsPool() {
 		t.Fatal("child session must not own inherited codeWorkerPool")
 	}
 
-	rootLease, err := root.codeWorkerPool.AcquireWithInit(context.Background(), root.ID(), nil)
+	rootLease, err := root.codeMode.Pool().AcquireWithInit(context.Background(), root.ID(), nil)
 	if err != nil {
 		t.Fatalf("AcquireWithInit(root): %v", err)
 	}
 	rootLease.Release()
-	childLease, err := child.sess.codeWorkerPool.AcquireWithInit(context.Background(), child.sess.ID(), nil)
+	childLease, err := child.sess.codeMode.Pool().AcquireWithInit(context.Background(), child.sess.ID(), nil)
 	if err != nil {
 		t.Fatalf("AcquireWithInit(child): %v", err)
 	}

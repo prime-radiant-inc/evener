@@ -1449,7 +1449,7 @@ func (s *Session) prepareSubagentRunFromSelection(
 	subCfg.SessionSpawning = false
 	subCfg.artifactStore = s.artifactStore
 	subCfg.artifactStoreInherited = true
-	subCfg.codeWorkerPool = s.codeWorkerPool
+	subCfg.codeWorkerPool = s.codeMode.Pool()
 	subCfg.codeWorkerPoolInherited = true
 	subCfg.MCPConfigFiles = nil
 	subCfg.ProjectMCPConfigFiles = nil
