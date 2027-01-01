@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1903,7 +1904,10 @@ func cloneFoldWatches(in map[string]*WatchRecord) map[string]*WatchRecord {
 }
 
 func cloneFoldSends(in WatchSendRecord) WatchSendRecord {
-	out := WatchSendRecord{Pending: make(map[WatchSendKey]*WatchSendState, len(in.Pending))}
+	out := WatchSendRecord{
+		Pending: make(map[WatchSendKey]*WatchSendState, len(in.Pending)),
+		settled: maps.Clone(in.settled), runs: maps.Clone(in.runs),
+	}
 	for k, v := range in.Pending {
 		out.Pending[k] = cloneWatchSend(v)
 	}

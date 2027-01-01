@@ -7,6 +7,10 @@ import (
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
+func (cfg *watchConfig) boundToDelegateRun() bool {
+	return cfg != nil && cfg.stableReceiver && cfg.sourceDelegateID != "" && cfg.sourceGeneration != 0
+}
+
 func watchConfigSnapshot(cfg *watchConfig) *jobstore.WatchConfigSnapshot {
 	if cfg == nil {
 		return nil
@@ -67,6 +71,7 @@ func watchRegisteredEvent(jm *jobManager, cfg *watchConfig) jobstore.Event {
 		WatchID: cfg.watchID,
 		Watch: &jobstore.WatchEvent{
 			Generation:       cfg.generation,
+			NotifyOnRunEnd:   cfg.boundToDelegateRun(),
 			OwnerSessionID:   jm.sessionID,
 			VisibleSessionID: jm.sessionID,
 			Target:           target,

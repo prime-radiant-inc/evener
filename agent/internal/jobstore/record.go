@@ -79,6 +79,7 @@ type WatchRecord struct {
 	SourceDelegateID         string    `json:"source_delegate_id,omitempty"`
 	SourceDelegateGeneration uint64    `json:"source_delegate_generation,omitempty"`
 	StableReceiver           bool      `json:"stable_receiver,omitempty"`
+	NotifyOnRunEnd           bool      `json:"notify_on_run_end,omitempty"`
 	OneShotDeadline          time.Time `json:"-"`
 	EndedAt                  time.Time `json:"ended_at,omitzero"`
 	EndedSeq                 int       `json:"ended_seq,omitempty"`
@@ -172,6 +173,50 @@ type WatchSendState struct {
 // WatchSendRecord is the folded durable state for pending watch-send frames.
 type WatchSendRecord struct {
 	Pending map[WatchSendKey]*WatchSendState
+	settled map[WatchSendKey]uint64
+	runs    map[watchRunBinding]watchRunFacts
+}
+
+type watchRunBinding struct {
+	visible, id, generation string
+	source                  string
+	run                     uint64
+	receiver, delegate      string
+}
+
+type watchRunFacts struct {
+	delivered, issued bool
+}
+
+func (s *WatchSendState) runBinding() watchRunBinding {
+	return watchRunBinding{s.Key.VisibleSessionID, s.Key.WatchID, s.Key.WatchGeneration,
+		s.SourceDelegateID, s.SourceDelegateGeneration, s.ReceiverSessionID, s.ReceiverDelegateID}
+}
+
+// RunEnd answers for the original binding. The sequence space spans all the
+// registration's send keys, including settled drops and historical aliases.
+func (r WatchSendRecord) RunEnd(w *WatchRecord) (silent, issued bool, high uint64) {
+	if w == nil || !w.StableReceiver || w.SourceDelegateID == "" || w.SourceDelegateGeneration == 0 {
+		return false, false, 0
+	}
+	binding := watchRunBinding{w.VisibleSessionID, w.WatchID, w.Generation,
+		w.SourceDelegateID, w.SourceDelegateGeneration, w.ReceiverSessionID, w.ReceiverDelegateID}
+	facts := r.runs[binding]
+	silent = !facts.delivered
+	for key, state := range r.Pending {
+		if key.WatchID == w.WatchID && key.WatchGeneration == w.Generation {
+			high = max(high, state.UpdateSeq)
+			if state.StableReceiver && !state.EndNotice && state.runBinding() == binding {
+				silent = false
+			}
+		}
+	}
+	for key, seq := range r.settled {
+		if key.WatchID == w.WatchID && key.WatchGeneration == w.Generation {
+			high = max(high, seq)
+		}
+	}
+	return silent, facts.issued, high
 }
 
 // JobRecord is the durable storage shape reconstructed from the job event log.

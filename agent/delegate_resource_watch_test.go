@@ -86,6 +86,45 @@ func TestDelegateWatch_DelegateReceiverIsImplicit(t *testing.T) {
 	}
 }
 
+func TestDelegateWatch_RunEndRegistration(t *testing.T) {
+	t.Parallel()
+	f := newStableWatchRuntimeFixture(t, nil)
+	cfg := f.onlyWatchConfig(t)
+	if _, err := jobWatchToolWithContext(context.Background(), f.root, map[string]any{
+		"operation": "create", "source": "dlg_source", "events": []any{"communicate"},
+	}, 4096); err != nil {
+		t.Fatal(err)
+	}
+	events, err := f.sourceJM.store.LoadEvents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Kind != jobstore.EventWatchRegistered {
+		t.Fatalf("journal after equal registration: %+v", events)
+	}
+	bound := jobstore.FoldWatches(events)[cfg.watchID]
+	const persistedHash = "sha256:e58275bcfbfc7096d852d3b5cd68e66ecc3874569133c8abcd24aa44ef1e2603"
+	if bound == nil || !bound.NotifyOnRunEnd || bound.Generation != cfg.generation || bound.ConfigHash != persistedHash {
+		t.Fatalf("bound registration after equal install: %+v", bound)
+	}
+	events[0].Watch.NotifyOnRunEnd = false
+	if jobstore.FoldWatches(events)[cfg.watchID].NotifyOnRunEnd {
+		t.Fatal("replay inferred a promise from the source run")
+	}
+
+	parent, err := f.source.configureStableWatchOnSource("parent", delegateWatchSourceBinding{runtime: f.root}, requireDelegateWatchArgs(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := f.rootJM.store.LoadWatches()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := rows[parent.WatchID]; w == nil || !w.StableReceiver || w.NotifyOnRunEnd {
+		t.Fatalf("unbound parent registration: %+v", w)
+	}
+}
+
 func TestDelegateWatch_ParentRequiresLeaseEdgeAndPersistedGrant(t *testing.T) {
 	t.Parallel()
 	root, _, _ := newDelegateResourceBootstrapSession(t)

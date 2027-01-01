@@ -85,6 +85,7 @@ type Event struct {
 
 type WatchEvent struct {
 	Generation       string               `json:"generation,omitempty"`
+	NotifyOnRunEnd   bool                 `json:"notify_on_run_end,omitempty"`
 	OwnerSessionID   string               `json:"owner_session_id,omitempty"`
 	VisibleSessionID string               `json:"visible_session_id,omitempty"`
 	Target           string               `json:"target,omitempty"`
