@@ -18,6 +18,7 @@ import (
 
 	"github.com/spf13/afero"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/conversation"
@@ -957,6 +958,255 @@ func TestDelegateUpdateArrivingMidTurnIsNotRerunWhenTheMarkerCannotBeWritten(t *
 	})
 }
 
+// ---------------------------------------------------------------------------
+// Drain recovery for updates the model already saw
+// ---------------------------------------------------------------------------
+
+// drainingDelegateWithUpdate builds a delegate-owned session whose transcript
+// and durable queue hold one unresolved update from a child, the state a
+// coordinator is in when its drain starts with that update pending.
+func drainingDelegateWithUpdate(t *testing.T, configure func(*SessionConfig)) (sess *Session, c *delegateTreeController, updateID string) {
+	t.Helper()
+	stateDir := t.TempDir()
+	cfg := SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}
+	if configure != nil {
+		configure(&cfg)
+	}
+	sess = newSession(t, withDir(stateDir), withConfig(cfg))
+	c, _ = newDelegateControllerTestHarness(t, 1, 1)
+	seedDelegateControllerIdle(t, c, "dlg_coordinator", "")
+	sess.delegateController = c
+	sess.owningDelegateID = "dlg_coordinator"
+	updateID = delegateAttentionID(delegatestore.UpdateDeliveryID("dlg_worker", 1))
+	if _, err := sess.appendDelegateNotificationDurably(updateID, `<delegate-notification delegate_id="dlg_worker" kind="update">which table holds the drain cursor?</delegate-notification>`); err != nil {
+		t.Fatalf("append update attention: %v", err)
+	}
+	// The delivery's acknowledgment publishes the queue row in production; this
+	// setup writes the transcript directly, so seed the row it would have queued.
+	if !c.noteDelegateAttentionForTest("dlg_coordinator", updateID) {
+		t.Fatal("seed the update in the delegate queue")
+	}
+	return sess, c, updateID
+}
+
+// creditUpdate leaves the coverage a successful leased turn leaves when its
+// settled full-history request presented the update.
+func creditUpdate(sess *Session, updateID string) {
+	presentAttentionIDsForTest(sess, updateID)
+}
+
+func pendingUpdateCount(t *testing.T, c *delegateTreeController, delegateID string) int {
+	t.Helper()
+	return len(pendingAttentionRowsForTest(t, c, delegateID))
+}
+
+// A coordinator's last running turn showed the model an update but could not
+// resolve it in the delegate queue. Its drain turn is a responses-continuation
+// delta, which credits no attention and starts by clearing the previous turn's
+// coverage, so the drain retries the resolution before any turn and runs no
+// model turn for an update the model already saw.
+func TestDelegateUpdateShownByThePrecedingTurnIsNotRerunByTheDrain(t *testing.T) {
+	t.Parallel()
+	sess, c, updateID := drainingDelegateWithUpdate(t, nil)
+	failing := installAttentionResolutionAppendFailures(t, sess, 1)
+	creditUpdate(sess, updateID)
+	if err := sess.finishAttentionTurn(nil, nil); err != nil {
+		t.Fatalf("finishAttentionTurn on a failed resolution append: %v", err)
+	}
+	if got := failing.injectedFailures(); got != 1 {
+		t.Fatalf("test setup: %d resolution appends failed, want 1", got)
+	}
+	if got := pendingUpdateCount(t, c, sess.owningDelegateID); got != 1 {
+		t.Fatalf("%d updates pending after the failed resolution, want 1", got)
+	}
+
+	turns := 0
+	deltaTurn := func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
+		turns++
+		sess.resetAttentionCoverage()
+		if turns > 2 {
+			return "", errors.New("the drain keeps running turns for an update the model saw")
+		}
+		return "", nil
+	}
+	if _, err := sess.drainJobTreeWith(context.Background(), make(chan time.Time), func(context.Context) error { return nil }, deltaTurn); err != nil {
+		t.Fatalf("drainJobTreeWith: %v", err)
+	}
+	if turns != 0 {
+		t.Fatalf("the drain ran %d model turns for an update the preceding turn showed, want 0", turns)
+	}
+	if got := pendingUpdateCount(t, c, sess.owningDelegateID); got != 0 {
+		t.Fatalf("%d updates still pending after storage recovered, want the drain's retry to have resolved it", got)
+	}
+}
+
+// When the turn's resolution append and the drain's immediate retry both fail,
+// the turn's coverage alone says the update was shown: the drain runs no second
+// turn for it, and the next retry resolves it without a model request.
+func TestDelegateUpdateIsNotRerunWhenTheResolutionRetryAlsoFails(t *testing.T) {
+	t.Parallel()
+	sess, c, updateID := drainingDelegateWithUpdate(t, nil)
+	failing := installAttentionResolutionAppendFailures(t, sess, 2)
+
+	turns := 0
+	fullHistoryTurn := func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
+		turns++
+		sess.resetAttentionCoverage()
+		creditUpdate(sess, updateID)
+		// The turn's own resolution append; its failure is the drain's to retry.
+		_ = sess.finishAttentionTurn(nil, nil)
+		return "", nil
+	}
+	if _, err := sess.drainJobTreeWith(context.Background(), make(chan time.Time), func(context.Context) error { return nil }, fullHistoryTurn); err != nil {
+		t.Fatalf("drainJobTreeWith: %v", err)
+	}
+	if got := failing.injectedFailures(); got != 2 {
+		t.Fatalf("test setup: %d resolution appends failed, want 2", got)
+	}
+	if turns != 1 {
+		t.Fatalf("the drain ran %d model turns, want 1: the update was shown by the first", turns)
+	}
+	// Both attempts failed, so the row stays durably pending and withheld from
+	// any further turn; the fault counts no third failure, so the next retry is
+	// the one the journal recovery allows.
+	if got := pendingUpdateCount(t, c, sess.owningDelegateID); got != 1 {
+		t.Fatalf("%d updates pending after both resolution attempts failed, want 1", got)
+	}
+	if err := sess.flushAwaitingDelegateAttentionResolutions(); err != nil {
+		t.Fatalf("retry the resolution once the journal recovered: %v", err)
+	}
+	if got := pendingUpdateCount(t, c, sess.owningDelegateID); got != 0 {
+		t.Fatalf("%d updates still pending after the retry recovered, want 0", got)
+	}
+	if turns != 1 {
+		t.Fatalf("the retry ran a %dth model turn for an update the model already saw", turns)
+	}
+}
+
+// TestDelegateAttention_FinishAttentionTurnResolvesConsumedQueueRows pins the
+// delegate mid-turn path: a successful turn that consumed a child update must
+// remove exactly that row from delegatestore while the generation still runs,
+// publish the NeedsAttention drop, keep later rows queued, and leave a failed
+// queue append for reconciliation without failing the turn.
+func TestDelegateAttention_FinishAttentionTurnResolvesConsumedQueueRows(t *testing.T) {
+	const (
+		sessionID  = "child-dlg_target"
+		delegateID = "dlg_target"
+	)
+	queuedRows := func(c *delegateTreeController) []string {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		aggregate := c.durable[delegateID]
+		if aggregate == nil {
+			return nil
+		}
+		ids := make([]string, 0, len(aggregate.PendingAttention))
+		for _, row := range aggregate.PendingAttention {
+			ids = append(ids, row.AttentionID)
+		}
+		return ids
+	}
+	needsAttention := func(c *delegateTreeController) bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.durable[delegateID].NeedsAttention
+	}
+
+	t.Run("draining the last row drops NeedsAttention and publishes", func(t *testing.T) {
+		const attentionID = "attention-consumed"
+		c, runtime, _ := newDelegateAttentionAcceptanceHarness(t, sessionID, nil, attentionID)
+		runtime.owningDelegateID = delegateID
+		var published []delegateUpdatePlan
+		c.mu.Lock()
+		c.emitUpdate = func(plan delegateUpdatePlan) { published = append(published, plan) }
+		c.mu.Unlock()
+		presentAttentionIDsForTest(runtime, attentionID)
+		if err := runtime.finishAttentionTurn(nil, nil); err != nil {
+			t.Fatalf("finishAttentionTurn: %v", err)
+		}
+		if rows := queuedRows(c); len(rows) != 0 {
+			t.Fatalf("queued rows after the consumed turn = %v, want none", rows)
+		}
+		if needsAttention(c) {
+			t.Fatal("NeedsAttention stayed true after the last row was consumed")
+		}
+		if len(published) != 1 || len(published[0].rows) != 1 || published[0].rows[0].id != delegateID || published[0].rows[0].needsAttention {
+			t.Fatalf("published delegate updates = %#v, want one row with NeedsAttention false", published)
+		}
+	})
+
+	t.Run("a later row stays queued", func(t *testing.T) {
+		c, runtime, _ := newDelegateAttentionAcceptanceHarness(t, sessionID, nil, "attention-consumed", "attention-later")
+		runtime.owningDelegateID = delegateID
+		var published []delegateUpdatePlan
+		c.mu.Lock()
+		c.emitUpdate = func(plan delegateUpdatePlan) { published = append(published, plan) }
+		c.mu.Unlock()
+		presentAttentionIDsForTest(runtime, "attention-consumed")
+		if err := runtime.finishAttentionTurn(nil, nil); err != nil {
+			t.Fatalf("finishAttentionTurn: %v", err)
+		}
+		if rows := queuedRows(c); len(rows) != 1 || rows[0] != "attention-later" {
+			t.Fatalf("queued rows after the consumed turn = %v, want only attention-later", rows)
+		}
+		if !needsAttention(c) {
+			t.Fatal("NeedsAttention dropped while a later row was still queued")
+		}
+		if len(published) != 0 {
+			t.Fatalf("published delegate updates while attention is still owed = %#v, want none", published)
+		}
+	})
+
+	t.Run("a failed queue append leaves the row for reconciliation", func(t *testing.T) {
+		const attentionID = "attention-append-failure"
+		c, runtime, _ := newDelegateAttentionAcceptanceHarness(t, sessionID, nil, attentionID)
+		runtime.owningDelegateID = delegateID
+		var faulted atomic.Bool
+		var published []delegateUpdatePlan
+		c.mu.Lock()
+		c.emitUpdate = func(plan delegateUpdatePlan) { published = append(published, plan) }
+		c.appendFault = func(events []delegatestore.Event) error {
+			for _, event := range events {
+				if event.Kind == delegatestore.EventDelegateAttentionResolved && event.DelegateID == delegateID {
+					faulted.Store(true)
+					return errors.New("test: attention resolution append failure")
+				}
+			}
+			return nil
+		}
+		c.mu.Unlock()
+		presentAttentionIDsForTest(runtime, attentionID)
+		if err := runtime.finishAttentionTurn(nil, nil); err != nil {
+			t.Fatalf("finishAttentionTurn failed on a queue append error: %v", err)
+		}
+		if !faulted.Load() {
+			t.Fatal("finishAttentionTurn did not attempt to remove the consumed row")
+		}
+		if rows := queuedRows(c); len(rows) != 1 || rows[0] != attentionID {
+			t.Fatalf("queued rows after the failed append = %v, want the consumed row retained", rows)
+		}
+		if !needsAttention(c) {
+			t.Fatal("NeedsAttention dropped although the queue append failed")
+		}
+
+		c.mu.Lock()
+		c.appendFault = nil
+		c.mu.Unlock()
+		if err := c.forgetDelegateAttention(delegateID, attentionID); err != nil {
+			t.Fatalf("retry the resolved row: %v", err)
+		}
+		if rows := queuedRows(c); len(rows) != 0 {
+			t.Fatalf("queued rows after reconciliation = %v, want none", rows)
+		}
+		if needsAttention(c) {
+			t.Fatal("NeedsAttention stayed true after reconciliation")
+		}
+		if len(published) != 1 || published[0].rows[0].needsAttention {
+			t.Fatalf("published delegate updates after reconciliation = %#v, want one clear update", published)
+		}
+	})
+}
+
 // A coordinator that is mid-run when its worker's update arrives sees it at
 // its own next model boundary, and its own generation consumes the update it
 // saw, so no successor generation is started for it.
@@ -1545,5 +1795,144 @@ func TestIsDelegateUpdateAttentionIDClassifiesReopenedRows(t *testing.T) {
 		if got := isDelegateUpdateAttentionID(tc.attentionID); got != tc.want {
 			t.Errorf("isDelegateUpdateAttentionID(%q) = %t, want %t", tc.attentionID, got, tc.want)
 		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Live update routing across ancestor threads
+// ---------------------------------------------------------------------------
+
+// A subagent's open thread lists its subtree, so a change to a delegate below
+// it has to reach that thread too: the grandchild's updates are emitted on the
+// middle subagent's own stream as well as the root's, carrying the sessions
+// whose threads list the row.
+func TestDelegateUpdate_ReachesEachLiveAncestorSubagentThread(t *testing.T) {
+	t.Parallel()
+	var recorder sessionEventRecorder
+	tree := newRealDelegateTree(t, recorder.record)
+	middleID := tree.parent.ChildSessionID
+	var middleRevisions []uint64
+	for _, event := range recorder.snapshot() {
+		data, ok := event.Data.(events.DelegateUpdatedData)
+		if !ok {
+			continue
+		}
+		switch {
+		case event.SessionID == middleID && data.DelegateID == tree.grandchildID:
+			middleRevisions = append(middleRevisions, data.ProjectionRevision)
+			if data.OwnerSessionID != tree.s.ID() || !slices.Equal(data.AncestorSessionIDs, []string{middleID}) {
+				t.Fatalf("grandchild update on the middle stream = owner %q ancestors %v, want owner %q ancestors [%s]", data.OwnerSessionID, data.AncestorSessionIDs, tree.s.ID(), middleID)
+			}
+		case event.SessionID == middleID || event.SessionID == tree.grandchildSessionID:
+			t.Fatalf("an update reached a thread that does not list it: %s on %s's stream", data.DelegateID, event.SessionID)
+		}
+	}
+	if len(middleRevisions) == 0 {
+		t.Fatal("no grandchild delegate update reached the middle subagent's stream")
+	}
+	// The root's stream still carries each grandchild update exactly once, with
+	// the same ancestry, so the root thread and the middle thread see the same
+	// revisions.
+	var rootRevisions []uint64
+	for _, data := range drainRootDelegateUpdates(tree.s, tree.grandchildID) {
+		if !slices.Equal(data.AncestorSessionIDs, []string{middleID}) {
+			t.Fatalf("grandchild update on the root stream has ancestors %v, want [%s]", data.AncestorSessionIDs, middleID)
+		}
+		rootRevisions = append(rootRevisions, data.ProjectionRevision)
+	}
+	if !slices.Equal(rootRevisions, middleRevisions) {
+		t.Fatalf("grandchild revisions on the root stream %v, on the middle stream %v; want the same updates on both", rootRevisions, middleRevisions)
+	}
+}
+
+// delegateUpdateCount is how many updates for delegateID the stream of
+// sessionID carried in recorded.
+func delegateUpdateCount(recorded []events.SessionEvent, sessionID, delegateID string) int {
+	n := 0
+	for _, event := range recorded {
+		if data, ok := event.Data.(events.DelegateUpdatedData); ok && event.SessionID == sessionID && data.DelegateID == delegateID {
+			n++
+		}
+	}
+	return n
+}
+
+// drainRootDelegateUpdates empties the root's buffered stream and returns its
+// updates for delegateID.
+func drainRootDelegateUpdates(s *Session, delegateID string) []events.DelegateUpdatedData {
+	var out []events.DelegateUpdatedData
+	for _, event := range drainPendingEvents(s) {
+		if data, ok := event.Data.(events.DelegateUpdatedData); ok && data.DelegateID == delegateID {
+			out = append(out, data)
+		}
+	}
+	return out
+}
+
+// emitGrandchildRow publishes the grandchild's current row through the
+// controller's update path, after letting edit adjust the captured row, and
+// returns the descendant events it produced.
+func emitGrandchildRow(tree realDelegateTree, recorder *sessionEventRecorder, edit func(*delegateSnapshot)) []events.SessionEvent {
+	tree.c.mu.Lock()
+	plan := tree.c.capturedPlanLocked(tree.grandchildID)
+	tree.c.mu.Unlock()
+	if edit != nil {
+		edit(&plan.rows[0])
+	}
+	from := len(recorder.snapshot())
+	tree.c.emitDelegateUpdate(plan)
+	return recorder.snapshot()[from:]
+}
+
+// A released ancestor has no stream to carry the update: a settled change to
+// the grandchild after the middle subagent's runtime is released reaches the
+// root's thread only, still naming the middle subagent as an ancestor so its
+// next thread read lists the row.
+func TestDelegateUpdate_ReleasedAncestorGetsNone(t *testing.T) {
+	t.Parallel()
+	var recorder sessionEventRecorder
+	tree := newRealDelegateTree(t, recorder.record)
+	c, middleID := tree.c, tree.parent.ChildSessionID
+	tree.releaseMiddle(t)
+	drainRootDelegateUpdates(tree.s, tree.grandchildID)
+	from := len(recorder.snapshot())
+	// Only the middle subagent, holding a live lease, may close its child, and
+	// a released middle holds none; closing the middle itself leaves the
+	// settled grandchild's row unchanged. Journal the closure CloseResumability
+	// would, without that authorization, and publish it as it does.
+	c.mu.Lock()
+	plan, err := c.appendResumabilityClosureLocked(tree.grandchildID, delegatestore.Event{
+		Kind:               delegatestore.EventDelegateResumabilityClosed,
+		DelegateID:         tree.grandchildID,
+		ResumabilityClosed: &delegatestore.ResumabilityClosed{Reason: "test closed"},
+	})
+	c.mu.Unlock()
+	if err != nil {
+		t.Fatalf("close grandchild resumability: %v", err)
+	}
+	c.emitDelegateUpdate(plan)
+	if n := delegateUpdateCount(recorder.snapshot()[from:], middleID, tree.grandchildID); n != 0 {
+		t.Fatalf("released middle subagent's stream carried %d grandchild updates, want none", n)
+	}
+	root := drainRootDelegateUpdates(tree.s, tree.grandchildID)
+	if len(root) != 1 || root[0].Resumable || !slices.Equal(root[0].AncestorSessionIDs, []string{middleID}) {
+		t.Fatalf("root's grandchild updates = %+v, want one closed row with ancestors [%s]", root, middleID)
+	}
+}
+
+// Current delegates are all owned by the root, so the owner stream and an
+// ancestor stream never coincide. A row whose owner is its parent subagent's
+// session (the shape runtimeForDelegateOwnerLocked still serves) makes them
+// the same stream, which must carry the update once.
+func TestDelegateUpdate_ParentOwnedRowReachesItsOwnerOnce(t *testing.T) {
+	t.Parallel()
+	var recorder sessionEventRecorder
+	tree := newRealDelegateTree(t, recorder.record)
+	middleID := tree.parent.ChildSessionID
+	emitted := emitGrandchildRow(tree, &recorder, func(row *delegateSnapshot) {
+		row.descriptor.OwnerSessionID = middleID
+	})
+	if n := delegateUpdateCount(emitted, middleID, tree.grandchildID); n != 1 {
+		t.Fatalf("parent-owned grandchild update reached its owner's stream %d times, want once", n)
 	}
 }
