@@ -82,7 +82,9 @@ func TestResolveReasoningEffort(t *testing.T) {
 		{name: "minimal", cli: "minimal", env: "", wantSet: true, wantVal: "minimal"},
 		{name: "max distinct top tier", cli: "max", env: "", wantSet: true, wantVal: "max"},
 		{name: "off alias means off", cli: "off", env: "", wantSet: true, wantVal: "none"},
-		{name: "invalid", cli: "banana", env: "", wantErr: true},
+		// The CLI has no model in scope, so it cannot judge a ladder-vouched
+		// provider level; the session gate is the one that knows the ladder.
+		{name: "unknown level passes through for the session gate", cli: "banana", wantSet: true, wantVal: "banana"},
 	}
 
 	for _, tt := range tests {

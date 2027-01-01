@@ -403,9 +403,6 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 	}
 	agentName, rolePrompt := delegateRole(selection, args.grantsDelegation(), s)
 	reasoningEffort := llm.NormalizeReasoningEffort(args.ReasoningEffort)
-	if reasoningEffort == "" {
-		reasoningEffort = llm.NormalizeReasoningEffort(childConfig.ReasoningEffort)
-	}
 	var frozenSkillNames, frozenSkillBodies []string
 	var frozenSkillMetadata []schema.FrozenSkillPreload
 	if selection.agent != nil {
@@ -436,6 +433,17 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 	resultSchema, err := delegatestore.AcceptResultSchema(args.ResultSchema)
 	if err != nil {
 		return delegatestore.Descriptor{}, identifier.Project{}, err
+	}
+	if reasoningEffort == "" {
+		// Inherited effort is evidence about the parent's model: the child's
+		// own ladder decides what survives before the descriptor freezes, so
+		// the descriptor, its reports, and the child's configuration agree.
+		// Read after the result schema is accepted, like every other profile
+		// fact the descriptor records.
+		reasoningEffort = llm.NormalizeReasoningEffort(childConfig.ReasoningEffort)
+		if llm.ValidateReasoningEffortForLadder(reasoningEffort, selection.profile.ReasoningEffortLevels()) != nil {
+			reasoningEffort = ""
+		}
 	}
 	sandboxSnapshot := delegatebox.Snapshot(requestedSandbox)
 	if requestedSandbox == nil {

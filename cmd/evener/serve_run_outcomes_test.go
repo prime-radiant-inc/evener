@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
+	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
@@ -70,28 +71,51 @@ func TestServeLLMClientLoadAndRelease(t *testing.T) {
 	}
 }
 
-// --reasoning-effort reaches a fresh session's configuration and is applied to
-// a resumed one.
+// --reasoning-effort reaches a fresh session's configuration, for a fixed tier
+// and for a level the chosen model advertises, and is applied to a resumed one.
 func TestServeAppliesReasoningEffortToFreshAndResumedSessions(t *testing.T) {
-	t.Run("fresh", func(t *testing.T) {
-		t.Parallel()
-		deps, state, args := newClearServeDeps(t)
-		deps.serveLogOut = io.Discard
-		var configured string
-		newSession := deps.newSession
-		deps.newSession = func(c *llm.Client, p *provider.Profile, env execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
-			configured = cfg.ReasoningEffort
-			return newSession(c, p, env, cfg)
-		}
-		args = append(args, "--reasoning-effort", "low")
-		var applied string
-		if err := serveUntilShutdown(t, deps, state, args, func() { applied = state.session(0).ReasoningEffort() }); err != nil {
-			t.Fatal(err)
-		}
-		if configured != "low" || applied != "low" {
-			t.Fatalf("session configured with %q and running with %q, want low", configured, applied)
-		}
-	})
+	fresh := []struct {
+		name   string
+		effort string
+		// ladder is what the model advertises; nil leaves its catalog row.
+		ladder []string
+	}{
+		{name: "a fixed tier", effort: "low"},
+		{name: "a level the model advertises", effort: "persistent", ladder: []string{"low", "medium", "high", "persistent"}},
+	}
+	for _, tc := range fresh {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			deps, state, args := newClearServeDeps(t)
+			deps.serveLogOut = io.Discard
+			if tc.ladder != nil {
+				buildProfile := deps.buildProfile
+				deps.buildProfile = func(ctx context.Context, c *llm.Client, ref cmdutil.ModelRef, outputSchema string, launch profileLaunch) (*provider.Profile, *agent.StartupModelListing, error) {
+					profile, listing, err := buildProfile(ctx, c, ref, outputSchema, launch)
+					if err != nil {
+						return nil, nil, err
+					}
+					res := profile.Resolved()
+					res.Caps.EffortValues = tc.ladder
+					return profile.WithResolved(res), listing, nil
+				}
+			}
+			var configured string
+			newSession := deps.newSession
+			deps.newSession = func(c *llm.Client, p *provider.Profile, env execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
+				configured = cfg.ReasoningEffort
+				return newSession(c, p, env, cfg)
+			}
+			args = append(args, "--reasoning-effort", tc.effort)
+			var applied string
+			if err := serveUntilShutdown(t, deps, state, args, func() { applied = state.session(0).ReasoningEffort() }); err != nil {
+				t.Fatal(err)
+			}
+			if configured != tc.effort || applied != tc.effort {
+				t.Fatalf("session configured with %q and running with %q, want %q", configured, applied, tc.effort)
+			}
+		})
+	}
 
 	t.Run("resumed", func(t *testing.T) {
 		t.Parallel()

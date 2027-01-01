@@ -18,10 +18,12 @@ import (
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/execsupport/shellquote"
 	"primeradiant.com/evener/internal/commitprovenance"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
 )
 
 // kata wnfz: SetReasoningEffort mutates s.cfg (which is part of the persisted
@@ -53,6 +55,171 @@ func TestSession_SetReasoningEffort_FlushesMeta(t *testing.T) {
 	}
 	if meta.Config.ReasoningEffort != "high" {
 		t.Fatalf("meta.Config.ReasoningEffort: got %q want %q", meta.Config.ReasoningEffort, "high")
+	}
+}
+
+// SetReasoningEffort is the gate resume paths and the runtime hook land on
+// when NewSession never ran: the session's own ladder decides what may be
+// stored, so a CLI typo (or another provider's level) fails loudly instead
+// of persisting and silently dropping at request time.
+func TestSession_SetReasoningEffort_VouchesAgainstTheSessionLadder(t *testing.T) {
+	t.Parallel()
+
+	newWith := func(t *testing.T, profile *provider.Profile) *Session {
+		t.Helper()
+		c := llm.NewClient()
+		c.Register(&fakeAdapter{name: "openai"})
+		sess, err := NewSession(c, profile, execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+			StateDir: t.TempDir(),
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		drainEvents(sess)
+		t.Cleanup(func() { sess.Close() })
+		return sess
+	}
+
+	astra := withEffortLevels(NewOpenAIProfile("gpt-6.3-astra"), "persistent", "low", "medium", "high")
+	cases := []struct {
+		name    string
+		profile *provider.Profile
+		effort  string
+		wantErr bool
+	}{
+		{name: "typo is rejected", profile: NewOpenAIProfile("gpt-5.2"), effort: "hihg", wantErr: true},
+		{name: "ladder-advertised level is accepted on the advertising model", profile: astra, effort: "persistent"},
+		{name: "ladder-advertised level is rejected off the advertising model", profile: NewOpenAIProfile("gpt-5.2"), effort: "persistent", wantErr: true},
+		{name: "fixed tier is accepted without a ladder", profile: NewOpenAIProfile("gpt-5.2"), effort: "high"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sess := newWith(t, tc.profile)
+			err := sess.SetReasoningEffort(tc.effort)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("SetReasoningEffort(%q) accepted an unvouched effort", tc.effort)
+				}
+				if got := sess.ReasoningEffort(); got != "" {
+					t.Fatalf("stored effort = %q after a rejected set", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("SetReasoningEffort(%q): %v", tc.effort, err)
+			}
+			if got := sess.ReasoningEffort(); got != tc.effort {
+				t.Fatalf("stored effort = %q, want %q", got, tc.effort)
+			}
+		})
+	}
+}
+
+// NewSession is the loud gate for a configured effort: on top of the fixed
+// vocabulary it accepts a level the session's own model advertises (a
+// provider-only level such as gpt-6.3-astra's "persistent", which the
+// picker offers from that ladder), while a level the model does not list — a
+// typo, or another provider's level — still fails construction.
+func TestNewSession_EffortAcceptsWhatTheModelAdvertises(t *testing.T) {
+	t.Parallel()
+	astra := withEffortLevels(NewOpenAIProfile("gpt-6.3-astra"), "persistent", "low", "medium", "high")
+	newWith := func(t *testing.T, profile *provider.Profile, effort string) (*Session, error) {
+		t.Helper()
+		c := llm.NewClient()
+		c.Register(&fakeAdapter{name: "openai"})
+		sess, err := NewSession(c, profile, execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{ReasoningEffort: effort})
+		if sess != nil {
+			t.Cleanup(func() { sess.Close() })
+		}
+		return sess, err
+	}
+
+	sess, err := newWith(t, astra, "persistent")
+	if err != nil {
+		t.Fatalf("NewSession with a ladder-advertised level: %v", err)
+	}
+	if sess.cfg.ReasoningEffort != "persistent" {
+		t.Fatalf("configured effort = %q, want persistent", sess.cfg.ReasoningEffort)
+	}
+	if _, err := newWith(t, NewOpenAIProfile("gpt-5.2"), "persistent"); err == nil {
+		t.Fatal("NewSession accepted a level the model does not advertise")
+	}
+	if _, err := newWith(t, astra, "hihg"); err == nil {
+		t.Fatal("NewSession accepted a typo")
+	}
+}
+
+// A level the catalog row lacks but the model's live listing advertises (the
+// Codex roster's supported_reasoning_levels is where gpt-6.3-astra's
+// "persistent" arrives) is judged against the ladder as the launcher's
+// listing resolved it, which the session reuses instead of listing again.
+func TestNewSession_EffortAcceptsWhatTheLiveListingAdvertises(t *testing.T) {
+	t.Parallel()
+	const protocolID = "test-proto-agent-live-effort-ladder"
+	proto := stagedCodexProtocol(protocolID)
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(t.TempDir()),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(map[string]registry.Provider{
+			"codex-plan": {Base: "openai-codex", Protocol: protocolID},
+		}),
+	)
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+	client := llm.NewClient(llm.WithRegistry(r))
+	for _, inst := range r.Instances() {
+		if inst.Name != "codex-plan" {
+			client.Register(&fakeAdapter{name: inst.Name})
+		}
+	}
+	profile, err := provider.Resolve(r, "codex-plan/gpt-6-astra")
+	if err != nil {
+		t.Fatalf("profile: %v", err)
+	}
+	if slices.Contains(profile.ReasoningEffortLevels(), "persistent") {
+		t.Fatal("the fixture's catalog ladder already advertises the level the live listing adds")
+	}
+	// The launcher's listing applied a ladder the catalog row lacks.
+	r.ApplyLive("codex-plan", []registry.Model{{ID: "gpt-6-astra", Caps: registry.Caps{EffortValues: []string{"persistent", "low", "medium", "high"}}}})
+	res, err := r.Resolve("codex-plan/gpt-6-astra")
+	if err != nil {
+		t.Fatalf("resolve row: %v", err)
+	}
+	primed := &StartupModelListing{
+		Instance: "codex-plan",
+		Listing:  llm.ModelListing{Live: true, Usable: true, Models: []registry.Resolved{res}},
+	}
+	newWith := func(effort string) (*Session, error) {
+		t.Helper()
+		sess, err := NewSession(client, withTestSessionNamer(client, profile), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+			ReasoningEffort:     effort,
+			StartupModelListing: primed,
+			ResolveProfile: func(ref string) (*provider.Profile, error) {
+				return provider.Resolve(r, ref)
+			},
+			testOnly: testConfig{skipGitSnapshot: true},
+		})
+		if sess != nil {
+			t.Cleanup(sess.Close)
+		}
+		return sess, err
+	}
+
+	sess, err := newWith("persistent")
+	if err != nil {
+		t.Fatalf("NewSession with a level the live listing advertises: %v", err)
+	}
+	if got := sess.ReasoningEffort(); got != "persistent" {
+		t.Fatalf("configured effort = %q, want persistent", got)
+	}
+	if got := proto.callCount("codex-plan"); got != 0 {
+		t.Fatalf("session startup listed the instance %d times, want the launcher listing reused", got)
+	}
+	if _, err := newWith("hihg"); err == nil {
+		t.Fatal("NewSession accepted a typo")
 	}
 }
 

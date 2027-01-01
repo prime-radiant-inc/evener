@@ -1954,6 +1954,16 @@ func (s *Session) configSnapshot() SessionConfig {
 // SetReasoningEffort updates the reasoning effort used for future LLM calls.
 // Takes effect on the next request (spec).
 func (s *Session) SetReasoningEffort(effort string) error {
+	// Normalize disable-aliases (off/false/...) to the canonical "none" so a
+	// runtime off stays an explicit off through buildModelRequest, matching
+	// the CLI resolver.
+	normalized := llm.NormalizeReasoningEffort(effort)
+	// The session's own ladder decides what may be stored: resume paths and
+	// the runtime hook land here without passing NewSession, and the
+	// request-time vouch cannot report a typo back to the caller.
+	if err := llm.ValidateReasoningEffortForLadder(normalized, s.currentProfile().ReasoningEffortLevels()); err != nil {
+		return err
+	}
 	release, err := s.beginRetirementMutation("admission")
 	if err != nil {
 		return err
@@ -1964,11 +1974,7 @@ func (s *Session) SetReasoningEffort(effort string) error {
 		s.mu.Unlock()
 		return nil
 	}
-	// Normalize disable-aliases (off/false/...) to the canonical "none" so a
-	// runtime off stays an explicit off through buildModelRequest, matching
-	// the CLI resolver.
-	s.cfg.ReasoningEffort = llm.NormalizeReasoningEffort(effort)
-	normalized := s.cfg.ReasoningEffort
+	s.cfg.ReasoningEffort = normalized
 	s.mu.Unlock()
 	s.emit(events.ReasoningEffortChangedData{ReasoningEffort: normalized})
 	// Flush meta.json so a daemon crash before the next happy-path turn
