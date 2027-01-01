@@ -1,10 +1,16 @@
 package codemode
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/llm"
 )
 
 func TestResultHistoryInterleavesSuccessfulFailedAndPrivateLogCalls(t *testing.T) {
@@ -202,5 +208,179 @@ func TestResultHistoryClearDropsEntriesAndResetsInlineBudget(t *testing.T) {
 	}
 	if held > ResultHistoryInlineBytes || held+len(chunk) <= ResultHistoryInlineBytes {
 		t.Fatalf("after Clear %d entries hold %d bytes, want the full %d-byte budget again", len(entries), held, ResultHistoryInlineBytes)
+	}
+}
+
+func resultTestCall(id, name, args string) llm.ToolCallData {
+	return llm.ToolCallData{ID: id, Name: name, Type: "function", Arguments: json.RawMessage(args)}
+}
+
+func TestBuildResultEntryConstructsHistoryRecords(t *testing.T) {
+	t.Parallel()
+
+	t.Run("api-log reads tombstone private evidence", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name         string
+			call         llm.ToolCallData
+			originalArgs string
+			artifactRef  string
+			wantExcluded bool
+		}{
+			{name: "trimmed source in original args", call: resultTestCall("c-1", "read_transcript", `{}`), originalArgs: `{"source":" api_log "}`, artifactRef: "artifact:private", wantExcluded: true},
+			{name: "attempt id in call args", call: resultTestCall("c-2", "read_session_transcript", `{"attempt_id":" att-1 "}`), wantExcluded: true},
+			{name: "malformed original args", call: resultTestCall("c-3", "read_transcript", `{}`), originalArgs: `{"source":`},
+			{name: "other tool ignores api-log args", call: resultTestCall("c-4", "shell", `{"source":"api_log","attempt_id":"att-1"}`), originalArgs: `{"source":"api_log"}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				res := tool.ExecResult{FullOutput: "tool result"}
+				entry, retain, record := BuildResultEntry(tc.call, tc.call.Name, json.RawMessage(tc.originalArgs), res, tc.artifactRef)
+				if !record || retain != "" || entry.CallID != tc.call.ID || entry.Tool != tc.call.Name || entry.IsError || entry.Excluded != tc.wantExcluded || entry.Bytes != len(res.FullOutput) {
+					t.Fatalf("entry = %+v retainLen=%d record=%v, want excluded=%v", entry, len(retain), record, tc.wantExcluded)
+				}
+				if tc.wantExcluded {
+					if entry.Output != "" || entry.Ref != "" {
+						t.Fatalf("excluded entry retained output or handle: %+v", entry)
+					}
+				} else if entry.Output != res.FullOutput || entry.Ref != "" {
+					t.Fatalf("visible entry = %+v, want inline output and no handle", entry)
+				}
+			})
+		}
+	})
+
+	t.Run("raw output and handles keep retained sizes and references", func(t *testing.T) {
+		t.Parallel()
+		nonUTF8 := string([]byte{0xff, 0xfe, 'P', 'N', 'G'})
+		for _, tc := range []struct {
+			name        string
+			call        llm.ToolCallData
+			res         tool.ExecResult
+			artifactRef string
+			wantOutput  string
+			wantBytes   int
+			wantRef     string
+		}{
+			{
+				name:       "structured non-UTF8 shell bytes",
+				call:       resultTestCall("c-raw", "shell", `{}`),
+				res:        tool.ExecResult{FullOutput: "footer output [exit 0]", StructuredValue: map[string]any{"output": nonUTF8}},
+				wantOutput: nonUTF8,
+				wantBytes:  len(nonUTF8),
+			},
+			{
+				name:        "job ref beats artifact handle",
+				call:        resultTestCall("c-job", "shell", `{}`),
+				res:         tool.ExecResult{FullOutput: "dig", ToolState: json.RawMessage(`{"job_id":"job_1","total_bytes":100}`)},
+				artifactRef: "artifact:preview",
+				wantBytes:   100,
+				wantRef:     "job:job_1",
+			},
+			{
+				name:      "job lifetime bytes keep full output length",
+				call:      resultTestCall("c-job-small", "shell", `{}`),
+				res:       tool.ExecResult{FullOutput: "123456", ToolState: json.RawMessage(`{"job_id":"job_1","total_bytes":2}`)},
+				wantBytes: 6,
+				wantRef:   "job:job_1",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				entry, retain, record := BuildResultEntry(tc.call, tc.call.Name, nil, tc.res, tc.artifactRef)
+				if !record || retain != "" || entry.Output != tc.wantOutput || entry.Bytes != tc.wantBytes || entry.Ref != tc.wantRef {
+					t.Fatalf("entry ref=%q bytes=%d output=%q, want ref=%q bytes=%d output=%q (retainLen=%d record=%v)",
+						entry.Ref, entry.Bytes, entry.Output, tc.wantRef, tc.wantBytes, tc.wantOutput, len(retain), record)
+				}
+			})
+		}
+	})
+
+	t.Run("inline cap and oversized retention handoff", func(t *testing.T) {
+		t.Parallel()
+		atCap := strings.Repeat("x", ResultEntryInlineCap)
+		oversized := atCap + "x"
+		const attachedRef = "artifact:0123456789abcdef0123456789abcdef"
+		for _, tc := range []struct {
+			name        string
+			call        llm.ToolCallData
+			res         tool.ExecResult
+			artifactRef string
+			wantRecord  bool
+			wantRetain  string
+			wantOutput  string
+			wantBytes   int
+			wantRef     string
+			wantIsError bool
+		}{
+			{name: "exactly at cap stays inline", call: resultTestCall("c-cap", "shell", `{}`), res: tool.ExecResult{FullOutput: atCap}, wantRecord: true, wantOutput: atCap, wantBytes: len(atCap)},
+			{name: "small error stays inline", call: resultTestCall("c-err", "shell", `{}`), res: tool.ExecResult{FullOutput: "boom", IsError: true}, wantRecord: true, wantOutput: "boom", wantBytes: len("boom"), wantIsError: true},
+			{name: "oversized successful output handed off", call: resultTestCall("c-big", "shell", `{}`), res: tool.ExecResult{FullOutput: oversized}, wantRecord: true, wantRetain: oversized, wantBytes: len(oversized)},
+			{name: "oversized raw shell output handed off", call: resultTestCall("c-big-shell", "shell", `{}`), res: tool.ExecResult{FullOutput: oversized + "\n[exit 0]\n", StructuredValue: map[string]any{"output": oversized}}, wantRecord: true, wantRetain: oversized, wantBytes: len(oversized)},
+			{name: "oversized error dropped", call: resultTestCall("c-big-err", "shell", `{}`), res: tool.ExecResult{FullOutput: oversized, IsError: true}, wantRecord: false},
+			{name: "existing artifact handle skips retention", call: resultTestCall("c-big-handle", "shell", `{}`), res: tool.ExecResult{FullOutput: oversized}, artifactRef: "artifact:existing", wantRecord: true, wantBytes: len(oversized), wantRef: "artifact:existing"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				entry, retain, record := BuildResultEntry(tc.call, tc.call.Name, nil, tc.res, tc.artifactRef)
+				if record != tc.wantRecord || retain != tc.wantRetain {
+					t.Fatalf("record=%v retainLen=%d, want record=%v retainLen=%d", record, len(retain), tc.wantRecord, len(tc.wantRetain))
+				}
+				if !record {
+					if entry != (ResultEntry{}) {
+						t.Fatalf("dropped entry = %+v, want zero value", entry)
+					}
+					return
+				}
+				if tc.wantRetain != "" {
+					entry.SetArtifactRef(attachedRef)
+					tc.wantRef = attachedRef
+				}
+				if entry.Ref != tc.wantRef || entry.Output != tc.wantOutput || entry.Bytes != tc.wantBytes || entry.IsError != tc.wantIsError {
+					t.Fatalf("ref=%q outputLen=%d bytes=%d isError=%v, want ref=%q outputLen=%d bytes=%d isError=%v",
+						entry.Ref, len(entry.Output), entry.Bytes, entry.IsError, tc.wantRef, len(tc.wantOutput), tc.wantBytes, tc.wantIsError)
+				}
+			})
+		}
+	})
+}
+
+func TestResultEntryListAndLastValues(t *testing.T) {
+	t.Parallel()
+	binary := string([]byte{0xff, 0xfe})
+	for _, tc := range []struct {
+		name    string
+		entry   ResultEntry
+		project func(ResultEntry) map[string]any
+		want    map[string]any
+	}{
+		{
+			name:    "list inline error omits handle",
+			entry:   ResultEntry{CallID: "c-1", Tool: "shell", Bytes: 5, IsError: true, Output: "boom"},
+			project: ResultEntry.ListValue,
+			want:    map[string]any{"ref": "call:c-1", "tool": "shell", "bytes": 5, "isError": true},
+		},
+		{
+			name:    "list handle",
+			entry:   ResultEntry{CallID: "c-2", Tool: "read_file", Bytes: 9, Ref: "artifact:abc"},
+			project: ResultEntry.ListValue,
+			want:    map[string]any{"ref": "call:c-2", "tool": "read_file", "bytes": 9, "isError": false, "handle": "artifact:abc"},
+		},
+		{
+			name:    "last inline binary base64",
+			entry:   ResultEntry{CallID: "c-4", Tool: "shell", Bytes: len(binary), Output: binary},
+			project: ResultEntry.LastValue,
+			want:    map[string]any{"ref": "call:c-4", "tool": "shell", "callId": "c-4", "bytes": len(binary), "truncated": false, "data": base64.StdEncoding.EncodeToString([]byte(binary)), "encoding": "base64"},
+		},
+		{
+			name:    "last handle omits data",
+			entry:   ResultEntry{CallID: "c-6", Tool: "shell", Bytes: 300000, Ref: "job:j"},
+			project: ResultEntry.LastValue,
+			want:    map[string]any{"ref": "call:c-6", "tool": "shell", "callId": "c-6", "bytes": 300000, "truncated": false, "handle": "job:j"},
+		},
+	} {
+		if got := tc.project(tc.entry); !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("%s = %#v, want %#v", tc.name, got, tc.want)
+		}
 	}
 }

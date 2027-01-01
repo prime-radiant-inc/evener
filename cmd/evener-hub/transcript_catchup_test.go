@@ -290,6 +290,10 @@ func TestTranscriptCatchupInstalled(t *testing.T) {
 		}
 		contents[schema.SessionTranscriptPath(dir, id)] = f.idle(dir, id, meta)
 	}
+	childLog := schema.SessionAPILogPath(b, ids[3])
+	if err := os.Remove(childLog); err != nil {
+		t.Fatal(err)
+	}
 	f.journal(a, ids[0], transcriptFamilyDelegateFixture{DelegateID: "worker", ChildID: ids[3]})
 	f.longJournal(b, identifier.MustNewSessionID(), identifier.MustNewSessionID())
 	hubRoot := testfs.CanonicalTempDir(t)
@@ -365,6 +369,9 @@ func TestTranscriptCatchupInstalled(t *testing.T) {
 	admit()
 	admit = nil
 	pass(0, 1, 2, 3, 4)
+	if _, err := os.Lstat(childLog); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected delegate API log: %v", err)
+	}
 	worker.close()
 	worker = transcriptCatchup{}
 	batch, err := worker.step(t.Context(), web)

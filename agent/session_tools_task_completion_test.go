@@ -258,9 +258,7 @@ func parseTaskCompletionLLMPayload(t *testing.T, message llm.Message) taskComple
 func TestTaskTool_UpdateCompletionUsesLegacySteerFallback(t *testing.T) {
 	t.Parallel()
 	h := newTaskToolHarness(t, []taskpkg.TaskInput{{Description: "finish", Prompt: "finish"}})
-	if _, err := h.store.Update([]taskpkg.TaskUpdate{{ID: 1, Status: taskpkg.TaskInProgress}}); err != nil {
-		t.Fatalf("start task: %v", err)
-	}
+	h.seedStatus(t, 1, taskpkg.TaskInProgress)
 
 	result := h.update(t, map[string]any{"id": 1, "status": "done"})
 	if result.IsError {
