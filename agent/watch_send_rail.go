@@ -493,8 +493,7 @@ func (jm *jobManager) isCurrentPendingWatchSendLocked(cfg *watchConfig, state jo
 		return true
 	}
 	key := watchKey{VisibleSessionID: state.Key.VisibleSessionID, Target: state.Key.WatchTarget, SendTo: cfg.sendTo(), ReceiverSessionID: cfg.receiverSessionID, ReceiverDelegateID: cfg.receiverDelegateID}
-	current := jm.watches.Get(key)
-	return current == cfg
+	return jm.watches.Get(key) == cfg
 }
 
 func (cfg *watchConfig) sendTo() string {
@@ -539,8 +538,7 @@ func (jm *jobManager) isCurrentWatchSendDeliveryLocked(d watchSendDelivery) bool
 	if d.allowAfterTerminalExpiry {
 		return jm.watches.IsDetached(d.cfg)
 	}
-	current := jm.watches.Get(d.key)
-	return current == d.cfg
+	return jm.watches.Get(d.key) == d.cfg
 }
 
 func (jm *jobManager) persistPendingWatchSend(state jobstore.WatchSendState, d watchSendDelivery, terminalEvents ...[]jobstore.Event) (jobstore.WatchSendState, bool, error) {
