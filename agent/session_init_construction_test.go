@@ -21,13 +21,13 @@ import (
 
 // constructionFacts is the field state NewSession and
 // RestoreSessionFromMetaWithConfig must leave identical for the same spawn
-// carrier: delegation allowance, tree counters, activity clock and job manager
-// wiring. Live pointers are compared by identity or presence, never by value.
+// carrier: delegation allowance, drive counter, resolved turn limit, activity
+// clock and job manager wiring. Live pointers are compared by identity or
+// presence, never by value.
 type constructionFacts struct {
 	delegationAllowance int
-	treeLimit           int64
+	turnLimit           int64
 	driveLimit          int64
-	cfgMirrorsTree      bool
 	cfgMirrorsDrive     bool
 	hasActivityClock    bool
 	cfgMirrorsClock     bool
@@ -43,9 +43,8 @@ func factsOf(s *Session) constructionFacts {
 	}
 	return constructionFacts{
 		delegationAllowance: s.delegationAllowance,
-		treeLimit:           s.treeCounter.limit,
-		driveLimit:          s.driveCounter.limit,
-		cfgMirrorsTree:      s.cfg.spawn.treeCounter == s.treeCounter,
+		turnLimit:           int64(s.cfg.MaxConcurrentDelegateTurns),
+		driveLimit:          counterLimit(s.driveCounter),
 		cfgMirrorsDrive:     s.cfg.spawn.driveCounter == s.driveCounter,
 		hasActivityClock:    s.jobActivityClock != nil,
 		cfgMirrorsClock:     s.cfg.spawn.jobActivityClock == s.jobActivityClock,
@@ -64,6 +63,11 @@ func factsOf(s *Session) constructionFacts {
 			"delegateController": jm.watchTree == tree,
 		},
 	}
+}
+
+func counterLimit(c *supervision.TreeCounter) int64 {
+	_, limit := c.Occupancy()
+	return limit
 }
 
 func equalFacts(a, b constructionFacts) bool { return reflect.DeepEqual(a, b) }
@@ -122,21 +126,20 @@ func TestNewSessionAndRestoreAgreeOnSharedConstruction(t *testing.T) {
 		if !equalFacts(fresh, restored) {
 			t.Fatalf("root construction differs:\nnew      %+v\nrestored %+v", fresh, restored)
 		}
-		if !fresh.hasActivityClock || !fresh.cfgMirrorsTree || !fresh.cfgMirrorsDrive || !fresh.cfgMirrorsClock {
-			t.Fatalf("root session did not mint and mirror its counters: %+v", fresh)
+		if !fresh.hasActivityClock || !fresh.cfgMirrorsDrive || !fresh.cfgMirrorsClock || fresh.turnLimit != defaultMaxConcurrentDelegateTurns {
+			t.Fatalf("root session did not mint and mirror its counter and turn limit: %+v", fresh)
 		}
 	})
 
 	t.Run("child session inherits the carrier", func(t *testing.T) {
 		t.Parallel()
 		stateDir := t.TempDir()
-		tree, drive := newTreeCounter(3), newTreeCounter(2)
+		drive := supervision.NewTreeCounter(2)
 		clk := supervision.NewJobActivityClock("01PARENTCONSTRUCT00000001")
 		spawn := spawnConfig{
 			parentSessionID:     "01PARENTCONSTRUCT00000001",
 			parentDelegateID:    "delegate-1",
 			delegationAllowance: 2,
-			treeCounter:         tree,
 			driveCounter:        drive,
 			jobActivityClock:    clk,
 			forwardJobEvent:     func(jobstore.Event) error { return nil },
@@ -147,19 +150,19 @@ func TestNewSessionAndRestoreAgreeOnSharedConstruction(t *testing.T) {
 			t.Fatal(err)
 		}
 		newSpawn.sessionID = childID
-		fresh, err := NewSession(newClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{StateDir: stateDir, testOnly: hooks, spawn: newSpawn})
+		fresh, err := NewSession(newClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{StateDir: stateDir, MaxConcurrentDelegateTurns: 3, testOnly: hooks, spawn: newSpawn})
 		if err != nil {
 			t.Fatalf("NewSession: %v", err)
 		}
 		t.Cleanup(fresh.Close)
-		meta := schema.SessionMeta{ID: "01CHILDRESTORE00000000001", ProfileID: "openai", Model: "gpt-5.2", Config: (SessionConfig{}).toSnapshot()}
+		meta := schema.SessionMeta{ID: "01CHILDRESTORE00000000001", ProfileID: "openai", Model: "gpt-5.2", Config: (SessionConfig{MaxConcurrentDelegateTurns: 3}).toSnapshot()}
 		restored, err := RestoreSessionFromMetaWithConfig(newClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, RestoreSessionConfig{StateDir: stateDir, testOnly: hooks, spawn: spawn})
 		if err != nil {
 			t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
 		}
 		t.Cleanup(restored.Close)
 		for name, s := range map[string]*Session{"new": fresh, "restored": restored} {
-			if s.treeCounter != tree || s.driveCounter != drive || s.jobActivityClock != clk || s.delegationAllowance != 2 {
+			if s.driveCounter != drive || s.jobActivityClock != clk || s.delegationAllowance != 2 || s.cfg.MaxConcurrentDelegateTurns != 3 {
 				t.Fatalf("%s child did not inherit the carrier: allowance=%d", name, s.delegationAllowance)
 			}
 		}

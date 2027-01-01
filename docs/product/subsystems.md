@@ -593,9 +593,11 @@ is published outside the stream lock so a waiting sender can observe it.
 
 S12 binds a [shell start](../../agent/delegate_tree_work.go) to the delegate
 generation that admitted it. The [shell receipt and parent accounting](../../agent/internal/supervision/job/parent.go)
-stay with that generation even if the manager rebinds. The tree shares
-[turn capacity](../../agent/delegate_tree_controller.go) across delegates
-and counts drive turns separately. S13 checks [worktree owner liveness](../../agent/internal/worktree/owner_liveness.go)
+stay with that generation even if the manager rebinds. The [delegate controller](../../agent/delegate_tree_controller.go)
+admits delegate turns and attention drives. The [root session](../../agent/session_init.go)
+shares a separate [notification drive budget](../../agent/internal/supervision/tree_counter.go)
+with every descendant. Releasing a reservation wakes waiting drives.
+S13 checks [worktree owner liveness](../../agent/internal/worktree/owner_liveness.go)
 separately: a free lock can mean an idle, resumable root and alone grants
 no authority to unlock or collect a lane.
 [Creation](../../agent/internal/worktree/creation.go) prepares a reserved lane
@@ -782,12 +784,18 @@ counts the coalesced changes, dropped entries included. The roster has its own
 size budget: the watch drops whole JSON entries and reports how to recover them.
 
 S12 refuses wait-shaped actions at the tool boundary: a repeat `job_status` on
-an unchanged running target and a sleep-only `shell` command return a
+an unchanged running target and a [sleep-only command](../../agent/internal/shelltool/sleep.go) return a
 park-prefixed refusal, and the refusal text, tool descriptions and system prompt all
 say to end the turn so the completion wakes the agent. The session keeps no
 wait primitive. [Supervision](../../agent/internal/supervision/job_status_polls.go)
-remembers the last observation per target across turns. A terminal read clears
+compares successive observations of a job or delegate across turns. A terminal read clears
 that target's entry. See [job control](../internals/job-control.md).
+
+[Read history](../../agent/internal/readhistory/record.go) compares recoverable
+text or image bytes. A clamped read, an unnumbered tail or a read past EOF
+cannot establish a repeated range. [Tool execution](../../agent/internal/toolexec/result_json.go)
+measures encoded JSON in characters and distinguishes an oversized result
+from an encoding error.
 
 S06 requires local `hub_state_root` storage with best-effort OS classification,
 not an exhaustive filesystem allowlist. Hub startup, session construction, session

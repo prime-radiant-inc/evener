@@ -1410,7 +1410,6 @@ func subagentConfigFromFrozenDescriptor(frozenConfig schema.ConfigSnapshot, pare
 	subCfg.spawn.descendantRecorded = parentCfg.spawn.descendantRecorded
 	subCfg.spawn.descendantPublication = parentCfg.spawn.descendantPublication
 	subCfg.spawn.driveCounter = parentCfg.spawn.driveCounter
-	subCfg.spawn.treeCounter = parentCfg.spawn.treeCounter
 	subCfg.spawn.jobActivityClock = parentCfg.spawn.jobActivityClock
 	return subCfg
 }
