@@ -102,3 +102,12 @@ func TestS2Cov_AcceptContinuationInput_AppendsSteeringAndMarker(t *testing.T) {
 		t.Fatal("EventGoalContinuation was not emitted")
 	}
 }
+
+func s2cov_lastTurnKind(s *Session) schema.TurnKind {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.history) == 0 {
+		return ""
+	}
+	return s.history[len(s.history)-1].Kind
+}

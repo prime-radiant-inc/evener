@@ -798,7 +798,15 @@ model-facing copy of restored and inherited notes. The transcript retains the
 original text for display.
 
 S12 uses the same [role grant](../../agent/subagents.go) to list delegate
-tools and start a child. The [live drain](../../agent/session_jobtree_drain.go)
+tools and start a child. [Delegate capability tags](../../agent/internal/supervision/delegatebox/role.go)
+use fixed summary order, with custom tool names kept in the role ceiling's
+order and the Session mapping provider-visible names. [Role preloads](../../agent/internal/skillstate/activation.go)
+use one invocation shape and freeze only non-blank rendered content, while the
+Session mints operation identities, prepares the activations and keeps their
+order and errors. The [descriptor record](../../agent/internal/delegatestore/record.go)
+accepts and encodes a result schema before describe reads sandbox, environment,
+profile or provenance state, and restores committed result-schema bytes into
+an independent map for idle restore and prepared runs. The [live drain](../../agent/session_jobtree_drain.go)
 uses [child grace windows](../../agent/internal/supervision/children/drain.go)
 to stop waiting for a stalled run without skipping its successor. Its
 [drain progress](../../agent/internal/supervision/drain_progress.go) owns the

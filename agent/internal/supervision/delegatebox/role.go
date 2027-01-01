@@ -97,6 +97,58 @@ func ReadOnlyScope(allTools bool, allowed []string) bool {
 	return true
 }
 
+// RoleCapabilityTags returns the fixed capability tags for a delegate role's
+// canonical tool ceiling, in the summary's display order, and the custom tool
+// names outside coreToolNames in ceiling order. An empty ceiling yields no
+// tags, and an empty coreToolNames set tracks no custom names. The caller maps
+// custom names to provider-visible names and appends them after these tags.
+func RoleCapabilityTags(canonical []string, coreToolNames map[string]bool, parentReadOnly bool) (tags, custom []string) {
+	if len(canonical) == 0 {
+		return nil, nil
+	}
+	var hasDelegate, hasDoctor, hasWebFetch, hasWorktrees, hasNotes bool
+	trackCustom := len(coreToolNames) > 0
+	for _, tn := range canonical {
+		switch tn {
+		case "delegate":
+			hasDelegate = true
+		case "doctor_evener":
+			hasDoctor = true
+		case "web_fetch":
+			hasWebFetch = true
+		case "manage_worktree":
+			hasWorktrees = true
+		case "notes_agent_set", "notes_read":
+			hasNotes = true
+		}
+		if trackCustom && !coreToolNames[tn] {
+			custom = append(custom, tn)
+		}
+	}
+	tags = make([]string, 0, 6)
+	if parentReadOnly || ReadOnlyScope(false, canonical) {
+		tags = append(tags, "read-only")
+	} else {
+		tags = append(tags, "read/write")
+	}
+	if hasDelegate {
+		tags = append(tags, "delegate")
+	}
+	if hasDoctor {
+		tags = append(tags, "doctor_evener")
+	}
+	if hasWebFetch {
+		tags = append(tags, "web_fetch")
+	}
+	if hasWorktrees {
+		tags = append(tags, "worktrees")
+	}
+	if hasNotes {
+		tags = append(tags, "notes")
+	}
+	return tags, custom
+}
+
 // Requested resolves the sandbox policy a delegate create asks
 // for: a read-only tool scope derives its own, an explicit request is
 // narrowed against the parent's, and no request leaves the policy to the

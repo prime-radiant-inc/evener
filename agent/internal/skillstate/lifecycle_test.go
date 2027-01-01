@@ -35,6 +35,55 @@ func TestSkillActivation_PolicyMatrix(t *testing.T) {
 	}
 }
 
+func TestRolePreloadInvocation_Shape(t *testing.T) {
+	t.Parallel()
+	invocation := RolePreloadInvocation("opaque", "skill-op-7")
+	if invocation.Name != "opaque" || invocation.Route != "role_preload" ||
+		invocation.InvocationID != "skill-op-7" || invocation.AtomicGroupID != "skill-op-7" ||
+		invocation.ToolCallID != "" || invocation.ClientMutationID != "" || invocation.Source != nil {
+		t.Fatalf("role preload invocation = %+v", invocation)
+	}
+}
+
+func TestFrozenPreload_SelectionAndProvenance(t *testing.T) {
+	t.Parallel()
+	loaded := skill.LoadedSkill{
+		Descriptor: skill.Descriptor{
+			CatalogName: "opaque",
+			Meta: skill.SkillMeta{
+				Name:        "opaque-declared",
+				Description: "fixture description",
+				SkillFile:   "/fixture/opaque/SKILL.md",
+			},
+		},
+		Body:   "rendered-body-sentinel",
+		Digest: "file-digest",
+	}
+	rendered := skill.Render(loaded)
+	item := Prepared{
+		Invocation: Invocation{Name: "opaque", Route: "role_preload"},
+		Loaded:     loaded,
+		Rendered:   rendered,
+	}
+	name, body, metadata, ok := FrozenPreload(item)
+	if !ok {
+		t.Fatal("non-blank rendered preload was not selected")
+	}
+	if name != item.Loaded.Descriptor.CatalogName || body != item.Rendered.Content {
+		t.Fatalf("preload name/body = %q/%q, want catalog name and exact rendered bytes", name, body)
+	}
+	want := schema.FrozenSkillPreload{
+		Name:           "opaque",
+		Description:    "fixture description",
+		Source:         "/fixture/opaque/SKILL.md",
+		FileDigest:     "file-digest",
+		RenderedDigest: rendered.Digest,
+	}
+	if metadata != want {
+		t.Fatalf("preload metadata = %+v, want %+v", metadata, want)
+	}
+}
+
 // TestSkillReloadReminder_ConsumingAnEmptyPublicationRetiresNoCancellation: a
 // terminal cancellation receipt carries no publication identity. Consuming a
 // reminder whose receipt also names none must not sweep those cancellations

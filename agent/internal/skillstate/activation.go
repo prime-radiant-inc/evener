@@ -2,6 +2,7 @@ package skillstate
 
 import (
 	"fmt"
+	"strings"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
@@ -134,16 +135,32 @@ func OrdinaryActivation(item Prepared, prior *schema.OrdinarySkillActivation) sc
 	}
 }
 
-// FrozenPreload builds the typed provenance metadata for one fresh
-// role preload from its prepared activation.
-func FrozenPreload(item Prepared) schema.FrozenSkillPreload {
-	return schema.FrozenSkillPreload{
-		Name:           item.Loaded.Descriptor.CatalogName,
+// RolePreloadInvocation builds the single-operation invocation that prepares
+// one fresh role preload under its caller's minted operation identity.
+func RolePreloadInvocation(name, invocationID string) Invocation {
+	return Invocation{
+		Name:          name,
+		Route:         "role_preload",
+		InvocationID:  invocationID,
+		AtomicGroupID: invocationID,
+	}
+}
+
+// FrozenPreload returns the catalog name, rendered body and typed provenance a
+// fresh role preload freezes from its prepared activation. Blank rendered
+// content freezes nothing.
+func FrozenPreload(item Prepared) (name, body string, metadata schema.FrozenSkillPreload, ok bool) {
+	if strings.TrimSpace(item.Rendered.Content) == "" {
+		return "", "", schema.FrozenSkillPreload{}, false
+	}
+	name = item.Loaded.Descriptor.CatalogName
+	return name, item.Rendered.Content, schema.FrozenSkillPreload{
+		Name:           name,
 		Description:    item.Loaded.Descriptor.Meta.Description,
 		Source:         item.Loaded.Descriptor.Meta.SkillFile,
 		FileDigest:     item.Loaded.Digest,
 		RenderedDigest: item.Rendered.Digest,
-	}
+	}, true
 }
 
 // SeedPreloads preserves any restored role metadata independently of ordinary activations.
