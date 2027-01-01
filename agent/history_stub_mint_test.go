@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -326,7 +327,7 @@ func TestModelSwitchWarning_MediaToolResultStaysResident(t *testing.T) {
 	if part.ToolResult == nil || len(part.ToolResult.ImageData) == 0 {
 		t.Fatal("the resident media tool result lost its bytes")
 	}
-	if got := orphanedToolResultMediaCount(history, seeing, blind); got != 1 {
+	if got := replay.OrphanedToolResultMediaCount(history, seeing, blind); got != 1 {
 		t.Fatalf("orphaned media count = %d, want 1", got)
 	}
 }

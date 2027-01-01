@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -217,7 +218,7 @@ func TestDelegateResourceCreate_RegisteredPostCommitFailureRetainsStableIdentity
 		t.Fatalf("registered post-commit failure returned transport error: %s", call.Output)
 	}
 	resultJSON := toolResultJSON(call)
-	if got := jsonCharLen(resultJSON); got > jobToolResultMinJSONChars {
+	if got := utf8.RuneCount(resultJSON); got > jobToolResultMinJSONChars {
 		t.Fatalf("registered post-commit result length = %d, want <= %d", got, jobToolResultMinJSONChars)
 	}
 	var result delegateCreateResult

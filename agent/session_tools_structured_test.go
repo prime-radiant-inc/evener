@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"image"
 	"image/png"
@@ -14,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/filetool"
+	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -392,6 +394,16 @@ func TestBuiltinReadTools_PopulateStructuredValueAndImageSourcePath(t *testing.T
 		}
 		if pdfRes.ImageSourcePath != "sample.pdf" {
 			t.Fatalf("PDF ImageSourcePath = %q, want %q", pdfRes.ImageSourcePath, "sample.pdf")
+		}
+		if !readhistory.ComparableReadResult(&pdfRes) {
+			t.Fatalf("registered PDF read is not comparable: %+v", pdfRes)
+		}
+		pdfRead := readhistory.ReadFromResult(&pdfRes)
+		if pdfRead.Pages != "1-2" {
+			t.Fatalf("registered PDF ReadFromResult Pages = %q, want %q", pdfRead.Pages, "1-2")
+		}
+		if want := sha256.Sum256(pdfRes.ImageData); pdfRead.Content != want {
+			t.Fatalf("registered PDF ReadFromResult Content = %x, want sha256 of ImageData %x", pdfRead.Content, want)
 		}
 	})
 

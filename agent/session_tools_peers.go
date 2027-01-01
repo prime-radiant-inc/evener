@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -48,7 +49,7 @@ func (s *Session) listPeers(ctx context.Context, args map[string]any) (any, erro
 	if response.Peers == nil {
 		return nil, appwire.Unavailable("the hub returned no peer list")
 	}
-	return marshalBoundedJSON(struct {
+	return toolexec.MarshalBoundedJSON(struct {
 		Note string `json:"note"`
 		appwire.SessionPeersResponse
 	}{
