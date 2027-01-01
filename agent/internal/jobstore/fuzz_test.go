@@ -791,6 +791,7 @@ func FuzzFc2Reconcile(f *testing.F) {
 	})
 }
 
+// evener:fuzz rapid
 func TestJobstoreSeqFuzz(t *testing.T) {
 	if os.Getenv("EVENER_FUZZ_TESTS") != "1" {
 		t.Skip("fuzz: skipped by default; run `make test-fuzz`, or EVENER_FUZZ_TESTS=1 go test ./agent/internal/jobstore -run TestJobstoreSeqFuzz -count=1 -v")
