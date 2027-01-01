@@ -258,6 +258,35 @@ describe("resource projection semantics", () => {
       id: projectRowId("a", "old-a"),
     });
   });
+  test("labels same-named projects that also share a path with their host", () => {
+    const sources: Source[] = [
+      { id: "local", label: "this host", kind: "local", online: true },
+      { id: "devbox", label: "devbox", kind: "appwire", online: true },
+    ];
+    const here = project({
+      key: "here",
+      name: "evener",
+      working_dir: "/Users/jesse/src/evener",
+      sources: ["local"],
+    });
+    const there = project({
+      key: "there",
+      name: "evener",
+      working_dir: "/Users/jesse/src/evener",
+      sources: ["devbox"],
+    });
+    const elsewhere = project({
+      key: "elsewhere",
+      name: "evener",
+      working_dir: "/tmp/evener",
+      sources: ["local"],
+    });
+    expect(projectNodes([here, there, elsewhere], closed, sources).map((row) => row.displayName)).toEqual([
+      "evener (this host)",
+      "evener (devbox)",
+      "evener (tmp)",
+    ]);
+  });
   test("counts archived rows plus archived remainder in active and test projects", () => {
     const active = project({ sessions: [session({ tier: "archived" })], more_archived: 4 });
     expect(archivedCount([], [active])).toBe(5);

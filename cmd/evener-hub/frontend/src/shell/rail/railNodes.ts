@@ -552,14 +552,26 @@ function distinguishingSegment(p: RailProject): string {
   return segments.length >= 2 ? (segments[segments.length - 2] as string) : (segments[segments.length - 1] as string);
 }
 
+/** The host a project's label names when its path does not set it apart: the
+ * label of its first owning host, as the host-first grouping shows it, or the
+ * project's key when no source names that host. */
+function projectHostLabel(p: RailProject, sources: readonly Source[]): string {
+  return orderedHosts(ownerHostIds(p.sources, []), sources)[0]?.label ?? p.key;
+}
+
 /** The label each project in `projects` should actually render, keyed by
  * project.key: the bare name, except within a same-named group (2+ projects
- * sharing a name), where every member gets the name plus its own
- * distinguishing path segment - otherwise two different projects render as
- * identical rows. Computed over exactly the list a caller is about to
- * render (a Projects section, an archived stub list, ...), never globally,
- * so a collision in one section can't decorate an unrelated one. */
-export function projectDisplayLabels(projects: readonly RailProject[]): Map<string, string> {
+ * sharing a name), where every member gets the name plus what tells it apart
+ * from its siblings - otherwise two different projects render as identical
+ * rows. That is its distinguishing path segment, or, when siblings also share
+ * that segment (the same path on two hosts holds two different repositories),
+ * its host. Computed over exactly the list a caller is about to render (a
+ * Projects section, an archived stub list, ...), never globally, so a
+ * collision in one section can't decorate an unrelated one. */
+export function projectDisplayLabels(
+  projects: readonly RailProject[],
+  sources: readonly Source[] = [],
+): Map<string, string> {
   const byName = new Map<string, RailProject[]>();
   for (const p of projects) {
     const group = byName.get(p.name) ?? [];
@@ -568,8 +580,19 @@ export function projectDisplayLabels(projects: readonly RailProject[]): Map<stri
   }
   const labels = new Map<string, string>();
   for (const group of byName.values()) {
+    if (group.length < 2) {
+      for (const p of group) labels.set(p.key, p.name);
+      continue;
+    }
+    const siblingsPerSegment = new Map<string, number>();
     for (const p of group) {
-      labels.set(p.key, group.length > 1 ? `${p.name} (${distinguishingSegment(p)})` : p.name);
+      const segment = distinguishingSegment(p);
+      siblingsPerSegment.set(segment, (siblingsPerSegment.get(segment) ?? 0) + 1);
+    }
+    for (const p of group) {
+      const segment = distinguishingSegment(p);
+      const apart = siblingsPerSegment.get(segment) === 1 ? segment : projectHostLabel(p, sources);
+      labels.set(p.key, `${p.name} (${apart})`);
     }
   }
   return labels;
@@ -602,6 +625,7 @@ export function projectNodes(
     unreadOf,
     sources ? (p) => projectLaunchHost(p, sources) : undefined,
     sources !== undefined,
+    sources,
   );
 }
 
@@ -619,8 +643,9 @@ function projectNodesWith(
   unreadOf: RailUnreadOf,
   spawnHostFor?: (p: RailProject) => string | undefined,
   canonicalRow = false,
+  sources?: readonly Source[],
 ): ProjectRailNode[] {
-  const labels = projectDisplayLabels(projects);
+  const labels = projectDisplayLabels(projects, sources);
   return projects.map((p) => {
     const id = projectNodeExpansionKey(p.key);
     const expanded = isExpanded(id, p.default_expanded ?? false);
@@ -812,7 +837,7 @@ export function hostProjectNodes(
   isExpanded: IsExpanded,
   unreadOf: RailUnreadOf = nothingUnread,
 ): HostRailNode[] {
-  const labels = projectDisplayLabels(projects);
+  const labels = projectDisplayLabels(projects, sources);
   const projectsByHost = new Map<string, RailProject[]>();
   // The host whose copy carries the project-level overflow: the FIRST in
   // the rail order the copies render in that has loaded active rows. The
@@ -910,6 +935,7 @@ export function projectNodesWithHostBranches(
     // The project row is the project's ONE aggregate row in this mode -
     // rollup and overflow still read here, whatever rows its branches hold.
     true,
+    sources,
   );
 }
 
@@ -1168,7 +1194,7 @@ export function archivedSessionGroups(
   now: number = Date.now(),
   weekStartsOn?: number,
 ): ProjectRailNode[] {
-  const labels = projectDisplayLabels(projects);
+  const labels = projectDisplayLabels(projects, sources);
   const groups: ProjectRailNode[] = [];
   const dayKey = archiveDateDayKey(now);
   for (const p of projects) {
@@ -1266,7 +1292,7 @@ export function archivedProjectNodes(
   now: number = Date.now(),
   weekStartsOn?: number,
 ): ProjectRailNode[] {
-  const labels = projectDisplayLabels(projects);
+  const labels = projectDisplayLabels(projects, sources);
   const dayKey = archiveDateDayKey(now);
   return projects.map((p) => {
     const id = projectNodeExpansionKey(p.key);
