@@ -76,12 +76,7 @@ func TestSetVisionModelCanonicalizesOffAndSuppressesSemanticNoopEvent(t *testing
 	sess := newVisionClientSession(t, dir, SessionConfig{StateDir: dir}, NewOpenAIProfile("m"), adapter)
 
 	var changes []events.VisionModelChangedData
-	done := make(chan struct{})
-	sess.ConsumeEventsLossless(func(ev events.SessionEvent) {
-		if ev.Kind == events.EventVisionModelChanged {
-			changes = append(changes, ev.Data.(events.VisionModelChangedData))
-		}
-	}, func() { close(done) })
+	collect := drainEventsLossless(sess)
 
 	if err := sess.SetVisionModel("OFF"); err != nil {
 		t.Fatalf("SetVisionModel(OFF): %v", err)
@@ -100,7 +95,11 @@ func TestSetVisionModelCanonicalizesOffAndSuppressesSemanticNoopEvent(t *testing
 		t.Fatalf("persisted VisionModel = %q, want canonical off", persisted.VisionModel)
 	}
 	sess.Close()
-	<-done
+	for _, ev := range collect() {
+		if ev.Kind == events.EventVisionModelChanged {
+			changes = append(changes, ev.Data.(events.VisionModelChangedData))
+		}
+	}
 	if len(changes) != 1 || changes[0] != (events.VisionModelChangedData{OldVisionModel: "", NewVisionModel: "off"}) {
 		t.Fatalf("vision events = %#v, want one canonical off transition", changes)
 	}
@@ -113,12 +112,7 @@ func TestSetVisionModelCanonicalizesLegacyOffSpellingWithoutEvent(t *testing.T) 
 	sess := newVisionClientSession(t, dir, SessionConfig{StateDir: dir, VisionModel: "OFF"}, NewOpenAIProfile("m"), adapter)
 
 	var changes int
-	done := make(chan struct{})
-	sess.ConsumeEventsLossless(func(ev events.SessionEvent) {
-		if ev.Kind == events.EventVisionModelChanged {
-			changes++
-		}
-	}, func() { close(done) })
+	collect := drainEventsLossless(sess)
 
 	if err := sess.SetVisionModel("OfF"); err != nil {
 		t.Fatalf("SetVisionModel(OfF): %v", err)
@@ -134,7 +128,11 @@ func TestSetVisionModelCanonicalizesLegacyOffSpellingWithoutEvent(t *testing.T) 
 		t.Fatalf("persisted VisionModel = %q, want canonical off", persisted.VisionModel)
 	}
 	sess.Close()
-	<-done
+	for _, ev := range collect() {
+		if ev.Kind == events.EventVisionModelChanged {
+			changes++
+		}
+	}
 	if changes != 0 {
 		t.Fatalf("legacy off canonicalization emitted %d events, want none", changes)
 	}
@@ -164,15 +162,7 @@ func TestSetVisionModelStoresAndEmitsEvent(t *testing.T) {
 	sess := newVisionClientSession(t, dir, SessionConfig{StateDir: dir}, NewOpenAIProfile("m"), adapter)
 	t.Cleanup(func() { sess.Close() })
 
-	var sawEvent bool
-	done := make(chan struct{})
-	sess.ConsumeEventsLossless(func(ev events.SessionEvent) {
-		if ev.Kind == events.EventVisionModelChanged {
-			if d, ok := ev.Data.(events.VisionModelChangedData); ok && d.NewVisionModel == "off" && d.OldVisionModel == "" {
-				sawEvent = true
-			}
-		}
-	}, func() { close(done) })
+	collect := drainEventsLossless(sess)
 
 	if err := sess.SetVisionModel("off"); err != nil {
 		t.Fatalf("SetVisionModel(off): %v", err)
@@ -191,7 +181,14 @@ func TestSetVisionModelStoresAndEmitsEvent(t *testing.T) {
 		t.Fatalf("persisted VisionModel = %q, want off before Close", persisted.VisionModel)
 	}
 	sess.Close()
-	<-done
+	var sawEvent bool
+	for _, ev := range collect() {
+		if ev.Kind == events.EventVisionModelChanged {
+			if d, ok := ev.Data.(events.VisionModelChangedData); ok && d.NewVisionModel == "off" && d.OldVisionModel == "" {
+				sawEvent = true
+			}
+		}
+	}
 	if !sawEvent {
 		t.Fatal("no EventVisionModelChanged emitted")
 	}

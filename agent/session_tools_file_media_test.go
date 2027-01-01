@@ -19,7 +19,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -536,17 +535,7 @@ func newImageToolSession(t *testing.T, toolName, stateDir string, exec func() (a
 	}
 	t.Cleanup(func() { sess.Close() })
 
-	var mu sync.Mutex
-	var collected []events.SessionEvent
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for event := range sess.Events() {
-			mu.Lock()
-			collected = append(collected, event)
-			mu.Unlock()
-		}
-	}()
+	stopDrain := drainEvents(sess)
 
 	if err := sess.reg.Register(tool.RegisteredTool{
 		Definition: llm.ToolDefinition{
@@ -563,10 +552,7 @@ func newImageToolSession(t *testing.T, toolName, stateDir string, exec func() (a
 
 	return sess, func() []events.SessionEvent {
 		sess.Close()
-		<-done
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]events.SessionEvent(nil), collected...)
+		return append([]events.SessionEvent(nil), stopDrain()...)
 	}
 }
 

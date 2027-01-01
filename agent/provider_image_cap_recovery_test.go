@@ -128,33 +128,20 @@ func newImageCapSession(t *testing.T, fault func(llm.Request) error) (*Session, 
 func newImageCapGatewaySession(t *testing.T, defaultModel, fallback string, models map[string]registry.Model, fault func(llm.Request) error) (*Session, *agenttest.ScriptedAdapter) {
 	t.Helper()
 	dir := t.TempDir()
-	r, err := registry.Load(
-		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
-		registry.WithStateRoot(dir),
-		registry.WithEnv(func(string) (string, bool) { return "", false }),
-		registry.WithInstances(map[string]registry.Provider{
-			"gw": {
-				Surface: registry.SurfaceGeneric, Protocol: registry.ProtocolOpenAIChat,
-				APIKey: "k", DefaultModel: defaultModel, InheritModels: new(false),
-				Transport: registry.Transport{BaseURL: "http://gw.test.invalid/v1"},
-				Models:    models,
-			},
-		}),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
 	gwAdapter := &agenttest.ScriptedAdapter{
 		Provider:       "gw",
 		FaultResponder: fault,
 		Responder:      func(req llm.Request) llm.Response { return agenttest.FinalResponse(req.Model + " answered") },
 	}
-	client := llm.NewClient(llm.WithRegistry(r))
-	client.Register(gwAdapter)
-	prof, err := provider.Resolve(r, "gw/"+defaultModel)
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := registryClientAt(t, dir, map[string]registry.Provider{
+		"gw": {
+			Surface: registry.SurfaceGeneric, Protocol: registry.ProtocolOpenAIChat,
+			APIKey: "k", DefaultModel: defaultModel, InheritModels: new(false),
+			Transport: registry.Transport{BaseURL: "http://gw.test.invalid/v1"},
+			Models:    models,
+		},
+	}, nil, gwAdapter)
+	prof := resolveClientProfile(t, client, "gw/"+defaultModel)
 	noRetry := llm.RetryPolicy{MaxRetries: 0}
 	sess := newSession(t, withClient(client), withProfile(prof),
 		withConfig(SessionConfig{
