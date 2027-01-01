@@ -15,31 +15,6 @@
   font-size: var(--font-size-caption);
 }
 
-.queueHint {
-  display: none;
-}
-
-@media (max-width: 899px), (any-pointer: coarse) {
-  .queueHint {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: var(--space-1) var(--space-3);
-    margin-block-end: var(--space-1);
-    color: var(--ink-mid);
-    font-size: var(--font-size-caption);
-  }
-  .queueHint span {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-1);
-  }
-  .queueHint svg {
-    width: 1em;
-    height: 1em;
-  }
-}
-
 /* Positions the completion menus above the form. */
 .formAnchor {
   position: relative;

@@ -17,9 +17,11 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/filecheck"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -621,58 +623,58 @@ func TestListSessions_CorruptMetaListedAsUnreadable(t *testing.T) {
 	}
 }
 
-// TestListSessions_SymlinkedMetaListedAsUnreadable covers the other
-// present-but-unloadable metadata shape: a
-// valid-id .meta.json that is a symlink. The sweep must not follow the link
-// (the security refusal is unchanged) but must still name the session in
-// Unreadable rather than silently dropping it.
-func TestListSessions_SymlinkedMetaListedAsUnreadable(t *testing.T) {
-	base := t.TempDir()
-	bucket := stateHomeBucket(base, hash1)
-	sessDir := filepath.Join(bucket, "sessions")
-	if err := os.MkdirAll(sessDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	sid := newSessionsTestSID(t)
-	target := filepath.Join(t.TempDir(), sid+".meta.json")
-	writeFile(t, target, `{"id":"`+sid+`"}`)
-	if err := os.Symlink(target, filepath.Join(sessDir, sid+".meta.json")); err != nil {
-		t.Fatal(err)
-	}
+// Present-but-unloadable metadata shapes (symlink, directory) must appear in
+// Unreadable rather than producing readable rows or being silently dropped.
+func TestListSessions_UnloadableMetaListedAsUnreadable(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		setup     func(t *testing.T, metaPath, sid string)
+		checkPath bool
+	}{
+		{
+			name: "symlink",
+			setup: func(t *testing.T, metaPath, sid string) {
+				target := filepath.Join(t.TempDir(), sid+".meta.json")
+				writeFile(t, target, `{"id":"`+sid+`"}`)
+				if err := os.Symlink(target, metaPath); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "directory",
+			setup: func(t *testing.T, metaPath, _ string) {
+				if err := os.MkdirAll(metaPath, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			checkPath: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			sessDir := filepath.Join(stateHomeBucket(base, hash1), "sessions")
+			if err := os.MkdirAll(sessDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			sid := newSessionsTestSID(t)
+			metaPath := filepath.Join(sessDir, sid+".meta.json")
+			tc.setup(t, metaPath, sid)
 
-	res, err := ListSessions(context.Background(), base, SessionsOpts{})
-	if err != nil {
-		t.Fatalf("ListSessions: %v", err)
-	}
-	if len(res.Sessions) != 0 {
-		t.Fatalf("symlinked meta must not produce a readable row, got %+v", res.Sessions)
-	}
-	if len(res.Unreadable) != 1 || res.Unreadable[0].SessionID != sid || res.Unreadable[0].Error == "" {
-		t.Fatalf("unreadable = %+v, want one entry naming %s", res.Unreadable, sid)
-	}
-}
-
-// TestListSessions_DirectoryMetaListedAsUnreadable proves a valid-id
-// .meta.json that is a directory is reported as unreadable metadata instead
-// of being silently dropped from the forensic sweep.
-func TestListSessions_DirectoryMetaListedAsUnreadable(t *testing.T) {
-	base := t.TempDir()
-	bucket := stateHomeBucket(base, hash1)
-	sid := newSessionsTestSID(t)
-	metaPath := filepath.Join(bucket, "sessions", sid+".meta.json")
-	if err := os.MkdirAll(metaPath, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	res, err := ListSessions(context.Background(), base, SessionsOpts{})
-	if err != nil {
-		t.Fatalf("ListSessions: %v", err)
-	}
-	if len(res.Sessions) != 0 {
-		t.Fatalf("directory meta produced readable rows: %+v", res.Sessions)
-	}
-	if len(res.Unreadable) != 1 || res.Unreadable[0].SessionID != sid || !strings.Contains(res.Unreadable[0].Error, metaPath) {
-		t.Fatalf("unreadable = %+v, want one entry naming %s", res.Unreadable, sid)
+			res, err := ListSessions(context.Background(), base, SessionsOpts{})
+			if err != nil {
+				t.Fatalf("ListSessions: %v", err)
+			}
+			if len(res.Sessions) != 0 {
+				t.Fatalf("%s meta must not produce a readable row, got %+v", tc.name, res.Sessions)
+			}
+			if len(res.Unreadable) != 1 || res.Unreadable[0].SessionID != sid || res.Unreadable[0].Error == "" {
+				t.Fatalf("unreadable = %+v, want one entry naming %s", res.Unreadable, sid)
+			}
+			if tc.checkPath && !strings.Contains(res.Unreadable[0].Error, metaPath) {
+				t.Fatalf("unreadable error %q missing path %q", res.Unreadable[0].Error, metaPath)
+			}
+		})
 	}
 }
 
@@ -1258,5 +1260,188 @@ func TestOutcomeHintMultiRoundQuietWakePreservesEarlierReply(t *testing.T) {
 				t.Errorf("tail outcome = %q, want %q", got, tc.wantOutcome)
 			}
 		})
+	}
+}
+
+// sharedRootFixture builds one root session with a delegates.jsonl and N child
+// sessions whose meta.JobTreeRootSessionID all point at that root — the shape
+// ListSessions sweeps on a real state root, where one multi-megabyte delegate
+// journal is shared by many child rows.
+// sharedRootFixtureTB builds the shared-root fixture over testing.TB so both
+// the test and the benchmark can build the same shape.
+func sharedRootFixtureTB(t testing.TB, children int) (base, root string) {
+	t.Helper()
+	base = t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+	root = newSessionsTestSID(t)
+	now := time.Now()
+
+	// root session with a delegate journal (one created delegate)
+	sharedChild := newSessionsTestSID(t)
+	writeSessionsFixtureSession(t, bucket, root,
+		transcript.Header{CreatedAt: now.Add(-2 * time.Hour), Model: "anthropic/claude-a"},
+		nil,
+		schema.SessionMeta{Model: "anthropic/claude-a", TurnCount: 0},
+		nil,
+		now.Add(-1*time.Hour),
+	)
+	writeDelegateEvents(t, bucket+"/sessions/"+root+"/delegates.jsonl", []delegatestore.Event{
+		{Kind: delegatestore.EventDelegateCreated, DelegateID: "del1", Created: &delegatestore.DelegateCreated{Descriptor: delegatestore.Descriptor{
+			ChildSessionID:   sharedChild,
+			TranscriptRef:    "proj:" + hash1 + ":" + sharedChild,
+			OwnerSessionID:   root,
+			VisibleSessionID: root,
+			Task:             "shared root child",
+			AgentType:        "subagent",
+			ToolNameCeiling:  []string{"communicate"},
+			Resumable:        true,
+		}}},
+	})
+
+	for range children {
+		sid := newSessionsTestSID(t)
+		writeSessionsFixtureSession(t, bucket, sid,
+			transcript.Header{CreatedAt: now.Add(-90 * time.Minute), Model: "anthropic/claude-a", ParentSessionID: root},
+			nil,
+			schema.SessionMeta{Model: "anthropic/claude-a", TurnCount: 0, IsSubagent: true, JobTreeRootSessionID: root},
+			nil,
+			now.Add(-1*time.Hour),
+		)
+	}
+	return base, root
+}
+
+// TestListSessions_SharedRootDelegatesReadOnce proves the shared-root delegates
+// journal is read and folded once per ListSessions sweep, not once per child
+// session. On the pre-fix code every child row re-reads and re-folds the same
+// file (the measured 18x refold on a real state root), so delegateJournalReads
+// grows linearly with child count; the fix must collapse it to one read for the
+// shared root plus one per session with no root override (self).
+func TestListSessions_SharedRootDelegatesReadOnce(t *testing.T) {
+	const children = 8
+	base, _ := sharedRootFixtureTB(t, children)
+
+	reset := instrumentDelegateJournalReads(t)
+	res, err := ListSessions(context.Background(), base, SessionsOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Sessions) != children+1 {
+		t.Fatalf("sessions = %d, want %d", len(res.Sessions), children+1)
+	}
+	reads := reset()
+	// root + shared root read once = 2 distinct delegate journal reads;
+	// the pre-fix code performs one per session (children+1 = 9).
+	if reads > 2 {
+		t.Fatalf("shared-root delegates journal read %d times during one sweep, want <= 2 (root + shared root, each once)", reads)
+	}
+}
+
+// instrumentDelegateJournalReads swaps the delegate-journal read hook for a
+// counting version and returns a function reporting the count of reads that
+// occurred since the swap. Mirrors the openDoctorTranscriptFile hook
+// convention: a package-level function var, production code never assigns it.
+func instrumentDelegateJournalReads(t *testing.T) (report func() int) {
+	t.Helper()
+	orig := delegateJournalRead
+	var reads int
+	delegateJournalRead = func(path string) {
+		reads++
+		orig(path)
+	}
+	t.Cleanup(func() { delegateJournalRead = orig })
+	return func() int { return reads }
+}
+
+// BenchmarkListSessionsSharedRoot measures the sweep over one root plus 18
+// children sharing that root's delegates journal — the shape measured on a
+// real state root where the pre-cache code re-folded the 1.7MB journal 18
+// times (~10.6s for 50 sessions). The cache must collapse the shared-root
+// fold to one; this benchmark documents the per-sweep cost so a regression
+// (per-child refold) shows up as a step change in ns/op.
+func BenchmarkListSessionsSharedRoot(b *testing.B) {
+	const children = 18
+	base, _ := sharedRootFixtureTB(b, children)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := ListSessions(context.Background(), base, SessionsOpts{}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestListSessionsIdleHistory(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	root := stateHomeBucket(base, hash1)
+	id := newSessionsTestSID(t)
+	path, plain := transcripttest.SeedIdle(t, root, id)
+	if err := schema.SaveSessionMeta(root, schema.SessionMeta{ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(ctx context.Context, generation os.FileInfo) {
+		t.Helper()
+		res, err := ListSessions(ctx, base, SessionsOpts{})
+		if err != nil || len(res.Sessions) != 1 || len(res.Unreadable) != 0 {
+			t.Fatalf("sessions: %d, unreadable: %+v, err: %v", len(res.Sessions), res.Unreadable, err)
+		}
+		row := res.Sessions[0]
+		if row.SessionID != id || row.TranscriptBytes != int64(len(plain)) || !row.LastActivity.Equal(generation.ModTime()) {
+			t.Errorf("row %s: %d bytes at %v, want %s: %d bytes at %v", row.SessionID, row.TranscriptBytes, row.LastActivity, id, len(plain), generation.ModTime())
+		}
+	}
+	check(t.Context(), archive)
+	ctx := filecheck.With(t.Context(), func(name string, f *os.File) error {
+		if name != path {
+			return nil
+		}
+		if err := os.Rename(path, path+".moved"); err != nil {
+			return err
+		}
+		return os.WriteFile(path, plain, 0o600)
+	})
+	check(ctx, archive)
+	restored, err := os.Stat(path)
+	if err != nil || os.SameFile(archive, restored) {
+		t.Fatalf("restore: %v", err)
+	}
+	check(t.Context(), restored)
+}
+
+func TestIdleDoctorWindow(t *testing.T) {
+	t.Parallel()
+	path, _ := transcripttest.SeedIdle(t, t.TempDir(), "doctor", schema.NewTurn(schema.TurnAssistant, llm.Assistant("final")))
+	var checked *os.File
+	ctx := filecheck.With(t.Context(), func(name string, f *os.File) error {
+		checked = f
+		return os.Rename(name, name+".moved")
+	})
+	window, ok, err := loadTranscriptWindow(ctx, path, "last:1")
+	if err != nil || !ok || window.total != 2 || window.rendered != 1 || len(window.entries) != 1 || window.entries[0].Turn.Kind != schema.TurnAssistant {
+		t.Errorf("window: %d entries of %d, %v, %v", len(window.entries), window.total, ok, err)
+	}
+	if _, err := checked.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("descriptor after range: %v", err)
+	}
+	path += ".moved"
+	row, _, err := loadSessionRowTranscript(ctx, path, "")
+	if err != nil || row.Header.SessionID != "doctor" || len(row.Entries) != 2 {
+		t.Errorf("row after rename: %d entries, %v", len(row.Entries), err)
+	}
+	if _, err := checked.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("descriptor after row: %v", err)
+	}
+	if err := os.Truncate(path+".moved", 16); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadTranscriptWindow(ctx, path+".moved", "last:1"); !errors.Is(err, transcript.ErrArchiveRead) {
+		t.Errorf("corrupt archive: %v", err)
+	}
+	if _, err := checked.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("descriptor after error: %v", err)
 	}
 }

@@ -1590,16 +1590,6 @@ function ComposerWithSubmission({
               onSelect={commitFileCompletion}
             />
           )}
-          {!askPending && steerInline && !inlineStop && availability.canQueue && (
-            <div className={styles.queueHint}>
-              <span>
-                <SteerIcon /> Steer now
-              </span>
-              <span>
-                <SendIcon /> Queue for next turn
-              </span>
-            </div>
-          )}
           <form
             ref={formRef}
             onSubmit={handleFormSubmit}

@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/locktrace"
+	"primeradiant.com/evener/agent/internal/memoryview"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 )
 
@@ -79,9 +80,8 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		s.metaSaveMu.Lock()
 		return s.metaSaveMu.Unlock
 	}},
-	{owner: "Session", field: "memoryMu", hold: func(s *Session) func() {
-		s.memoryMu.Lock()
-		return s.memoryMu.Unlock
+	{owner: "memoryRuntime", field: "mu", hold: func(s *Session) func() {
+		return s.memory.HoldLock()
 	}},
 	{owner: "Session", field: "modelSwitchPublishMu", hold: func(s *Session) func() {
 		s.modelSwitchPublishMu.Lock()
@@ -260,6 +260,7 @@ func TestEverySamplingRelevantMutexIsClassified(t *testing.T) {
 		{"children.Drain", reflect.TypeFor[children.Drain]()},
 		{"eventStream", reflect.TypeFor[eventStream]()},
 		{"executionAnnouncements", reflect.TypeFor[conversation.ExecutionAnnouncements]()},
+		{"memoryRuntime", reflect.TypeFor[memoryview.Runtime]()},
 		{"subagent", reflect.TypeFor[subagent]()},
 	}
 
