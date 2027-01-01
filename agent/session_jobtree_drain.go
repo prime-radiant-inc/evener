@@ -1104,29 +1104,12 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 	// suppression for undisposed background jobs.
 	var backgroundEscalation supervision.BackgroundEscalation
 	watchHistorySeen := s.jobManager.watchHistoryIDs()
-	// quietPasses counts consecutive passes that changed nothing: the wake edge
-	// was clear at the top, no notification turn ran, and the outstanding scan
-	// found nothing the pass had not already seen. Once the streak passes the
-	// full-rate prefix above, the loop skips the kickDriveTree fan-out on idle
-	// ticks (the ticker and every verdict below still run every pass). Any sign
-	// of work resets the streak: a wake edge (top of loop or mid-pass), a queued
-	// turn (notification or announcement), or newly-appeared outstanding work.
-	// Abandonment and grace-window verdicts need no reset: they are computed
-	// from fresh reads every pass regardless of the kick, so throttling never
-	// delays them.
-	quietPasses := 0
-	// prevOutstanding remembers the previous pass's outstanding verdict so the
-	// loop can tell "still waiting on the same stalled set" (streak grows) from
-	// "new work appeared" (streak resets). It tracks only the boolean — a flap
-	// between two non-empty sets still shows outstanding on both passes, and
-	// re-kicking a flap is exactly the backstop behavior to keep.
-	prevOutstanding := false
-	// wakePending carries a wake edge that waitDrainWake consumed at the bottom
-	// of the previous pass into this pass's skip decision. Without it the edge
-	// would vanish inside waitDrainWake and the next pass could read woke==false
-	// and skip the kick the wake arrived to trigger. It is consumed once, at the
-	// top of the loop, so a single wake buys exactly one full-rate pass.
-	wakePending := false
+	progress := supervision.NewDrainProgress(
+		drainIdleBackoffFullRatePasses,
+		drainIdleBackoffSlowEvery,
+		drainIdleBackoffDeepAfter,
+		drainIdleBackoffDeepEvery,
+	)
 	// rekick runs the one unthrottled kick owed by a pass that skipped its own
 	// kick and is about to trust a verdict assembled without it. Such a verdict
 	// reads pre-flush state (pending delegate deliveries, durable pendings,
@@ -1136,7 +1119,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 	// pass kicks at full rate, then returns or runs a turn, so verdict timing
 	// for abandonment, grace, and stall paths is unchanged.
 	rekick := func() error {
-		quietPasses = 0
+		progress.NoteWork()
 		return kick(ctx)
 	}
 	// treeMoved takes the wake edge raised since this pass took its own. A
@@ -1149,7 +1132,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 		if !takeDrainWake(wake) {
 			return false
 		}
-		quietPasses = 0
+		progress.NoteWork()
 		return true
 	}
 	for {
@@ -1168,11 +1151,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 		// it below turns "I looked and saw nothing" into "I looked and saw nothing,
 		// and nothing moved while I looked" — the only claim that justifies letting
 		// Close() cancel the subtree.
-		woke := takeDrainWake(wake) || wakePending
-		wakePending = false
-		if woke {
-			quietPasses = 0
-		}
+		woke := progress.ObserveWake(takeDrainWake(wake))
 		// A quiet yield enters the drain unarmed because the root is waiting on
 		// managed work, not declaring it over. A later notification turn can
 		// accept a terminal communicate, and from that point the root HAS
@@ -1208,14 +1187,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 		// each re-kicks once when its pass skipped, then re-evaluates, so no
 		// return trusts a verdict assembled without this pass's kick. Skipping
 		// otherwise only delays drive-down of already-known stranded work.
-		skipKick := false
-		if !woke && quietPasses >= drainIdleBackoffFullRatePasses {
-			every := drainIdleBackoffSlowEvery
-			if quietPasses >= drainIdleBackoffDeepAfter {
-				every = drainIdleBackoffDeepEvery
-			}
-			skipKick = quietPasses%every != 0
-		}
+		skipKick := progress.SkipKick(woke)
 		if !skipKick {
 			if err := kick(ctx); err != nil {
 				return lastResult, err
@@ -1285,8 +1257,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 			// episode punctuated by deliveries.
 			stallStart = time.Time{}
 			// A turn ran: real work, back to full kick rate.
-			quietPasses = 0
-			prevOutstanding = true
+			progress.TurnRan()
 			continue
 		}
 		if hook := s.cfg.testOnly.jobTreeDrainBeforeOutstanding; hook != nil {
@@ -1297,10 +1268,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 			return lastResult, err
 		}
 		if !outstanding {
-			// This pass saw nothing outstanding: forget the previous verdict
-			// so a set that appears later reads as newly-appeared and resets
-			// the streak below instead of extending it.
-			prevOutstanding = false
+			progress.ObserveOutstanding(false)
 			// Nothing pending and nothing outstanding anywhere in the subtree — but the
 			// scan above is not a snapshot: if the tree moved while it ran, re-run the
 			// pass instead of trusting the verdict.
@@ -1327,11 +1295,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 		}
 		// Outstanding work remains but this pass queued no turn. A newly-appeared
 		// set resets the streak; the same set waiting quietly extends it.
-		if !prevOutstanding {
-			quietPasses = 0
-		}
-		prevOutstanding = true
-		quietPasses++
+		progress.ObserveOutstanding(true)
 		// Terminal disposition (issue #329): the model has explicitly ended the
 		// process-ending turn, and nothing in the subtree can still PRODUCE a
 		// deliverable — the outstanding work is residue (pending watch sends,
@@ -1444,7 +1408,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 				}
 				stallStart = time.Time{}
 				// A housekeeping turn ran: real work, back to full kick rate.
-				quietPasses = 0
+				progress.TurnRan()
 				continue
 			case supervision.BackgroundGiveUp:
 				// Told twice, declined twice. Same wake-edge protocol as every
@@ -1518,7 +1482,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 		if err != nil {
 			return lastResult, err
 		}
-		wakePending = wokeByWait
+		progress.WaitReturned(wokeByWait)
 		if wokeByWait {
 			backgroundEscalation.Wake()
 		}
