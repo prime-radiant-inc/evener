@@ -2625,9 +2625,6 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 	var res string
 	var err error
 	var restoreParentDriveNotify func()
-	var finish delegateFinish
-	var noActionClaim *delegateSettlementClaim
-	var settlementErr error
 	// reinstateAfterDrain gives notification ownership back to the parent
 	// drive and clears the finalization fence set while owned work drained.
 	// releaseClaim also releases the settlement admission latch when
@@ -2789,112 +2786,123 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 		if observer := a.sess.cfg.testOnly.subagentBeforeSettlement; observer != nil {
 			observer(a)
 		}
-		a.mu.Lock()
-		cancelRequested = a.cancelRequested
-		if stableRun && a.sess.delegateController != nil {
-			a.settlementClaimed = true
-		}
-		a.mu.Unlock()
-		if cancelRequested && err == nil {
-			err = context.Canceled
-		}
-		settlementMode = delegateSettlementModeForRun(err, cancelRequested)
-		if !stableRun || a.sess.delegateController == nil {
-			if err != nil {
-				err = a.gateFatalRunError(err)
-			}
-			finish = a.buildDelegateFinish(res, err, runDiagnostics)
-			break
-		}
-		settlementClaim, continueRun, settleErr := a.sess.delegateController.BeginRunFinalization(lease, settlementMode, err)
-		if settleErr != nil {
-			if !errors.Is(settleErr, errDelegateTargetBusy) {
-				err = errors.Join(err, settleErr)
-			}
-			if settlementMode == delegateSettlementTerminal {
-				if delegateFatalRun(err) {
-					err = a.gateFatalRunError(err)
-				}
-			} else if err != nil {
-				err = a.gateFatalRunError(err)
-			}
-			finish = a.buildDelegateFinish(res, err, runDiagnostics)
-			break
-		}
-		if continueRun {
+		finalize, continueSteering := a.settleRunBeforeFinalize(subagentFinalize{
+			result:                   res,
+			err:                      err,
+			lease:                    lease,
+			stableRun:                stableRun,
+			attentionRun:             attentionRun,
+			restoreParentDriveNotify: restoreParentDriveNotify,
+			inputProvenance:          inputProvenance,
+		}, runDiagnostics)
+		if continueSteering {
 			reinstateAfterDrain(true)
 			input = steeringContinuationPrompt
 			kind = EntryContinuation
 			continue
 		}
-		<-settlementClaim.ready
-		attentionPlans, attentionErr := a.sess.delegateController.AttentionResolutionsForFinalization(settlementClaim)
-		if executeErr := a.sess.executeDelegateMutationPlans(attentionPlans); attentionErr == nil {
-			attentionErr = executeErr
-		}
-		if attentionErr != nil {
-			err = errors.Join(err, attentionErr)
-		}
-		if settlementClaim.mode == delegateSettlementTerminal {
-			if delegateFatalRun(err) {
-				err = a.gateFatalRunError(err)
-			}
-			finish = a.buildDelegateFinish(res, err, runDiagnostics)
-			break
-		}
-		if attentionErr != nil {
-			if err != nil {
-				err = a.gateFatalRunError(err)
-			}
-			finish = a.buildDelegateFinish(res, err, runDiagnostics)
-			break
-		}
-		if err != nil {
-			err = a.gateFatalRunError(err)
-		}
-		finish = a.buildDelegateFinish(res, err, runDiagnostics)
-		decision, decisionErr := a.sess.delegateController.completionDecision(lease)
-		if decisionErr != nil {
-			err = errors.Join(err, decisionErr)
-		} else if err == nil && decision == children.FinishNoAction {
-			prepared, prepareErr := a.sess.delegateController.prepareNoAction(settlementClaim, finish)
-			if prepareErr != nil {
-				err = errors.Join(err, prepareErr)
-			} else if prepared {
-				noActionClaim = settlementClaim
-				break
-			}
-		}
-		plans, settleErr := a.sess.delegateController.CompleteSettlement(settlementClaim, finish.packet)
-		if executeErr := a.sess.executeDelegateMutationPlans(plans); settleErr == nil {
-			settleErr = executeErr
-		}
-		settlementErr = settleErr
-		// A journal that cannot take the result yet is not the run's failure:
-		// the finish keeps the run's own outcome for the retry.
-		if settleErr != nil && !a.sess.delegateController.finalizationRetryOwed(lease, settleErr) {
-			if !errors.Is(settleErr, errDelegateTargetBusy) {
-				err = errors.Join(err, settleErr)
-			}
-			if err != nil {
-				err = a.gateFatalRunError(err)
-			}
-			finish = a.buildDelegateFinish(res, err, runDiagnostics)
-		}
+		a.finalizeRun(finalize)
 		break
 	}
-	a.finalizeRun(subagentFinalize{
-		result:                   res,
-		err:                      err,
-		finish:                   finish,
-		lease:                    lease,
-		stableRun:                stableRun,
-		attentionRun:             attentionRun,
-		settlementErr:            settlementErr,
-		noActionClaim:            noActionClaim,
-		restoreParentDriveNotify: restoreParentDriveNotify,
-		inputProvenance:          inputProvenance,
-	})
+}
+
+// settleRunBeforeFinalize owns a run's post-observer settlement phase. It
+// samples cancellation, closes cancellation admission for a stable generation,
+// and drives finalization through its claim, attention resolutions, completion
+// decision, and settlement. It returns the populated finalize input when the
+// run settles, or reports continueSteering when finalization hands the run back
+// before claiming it so the caller re-enters the loop.
+func (a *subagent) settleRunBeforeFinalize(f subagentFinalize, runDiagnostics *delegateRunDiagnostics) (final subagentFinalize, continueSteering bool) {
+	a.mu.Lock()
+	cancelRequested := a.cancelRequested
+	if f.stableRun && a.sess.delegateController != nil {
+		a.settlementClaimed = true
+	}
+	a.mu.Unlock()
+	if cancelRequested && f.err == nil {
+		f.err = context.Canceled
+	}
+	settlementMode := delegateSettlementModeForRun(f.err, cancelRequested)
+	if !f.stableRun || a.sess.delegateController == nil {
+		if f.err != nil {
+			f.err = a.gateFatalRunError(f.err)
+		}
+		f.finish = a.buildDelegateFinish(f.result, f.err, runDiagnostics)
+		return f, false
+	}
+	settlementClaim, continueRun, settleErr := a.sess.delegateController.BeginRunFinalization(f.lease, settlementMode, f.err)
+	if settleErr != nil {
+		if !errors.Is(settleErr, errDelegateTargetBusy) {
+			f.err = errors.Join(f.err, settleErr)
+		}
+		if settlementMode == delegateSettlementTerminal {
+			if delegateFatalRun(f.err) {
+				f.err = a.gateFatalRunError(f.err)
+			}
+		} else if f.err != nil {
+			f.err = a.gateFatalRunError(f.err)
+		}
+		f.finish = a.buildDelegateFinish(f.result, f.err, runDiagnostics)
+		return f, false
+	}
+	if continueRun {
+		return f, true
+	}
+	<-settlementClaim.ready
+	attentionPlans, attentionErr := a.sess.delegateController.AttentionResolutionsForFinalization(settlementClaim)
+	if executeErr := a.sess.executeDelegateMutationPlans(attentionPlans); attentionErr == nil {
+		attentionErr = executeErr
+	}
+	if attentionErr != nil {
+		f.err = errors.Join(f.err, attentionErr)
+	}
+	if settlementClaim.mode == delegateSettlementTerminal {
+		if delegateFatalRun(f.err) {
+			f.err = a.gateFatalRunError(f.err)
+		}
+		f.finish = a.buildDelegateFinish(f.result, f.err, runDiagnostics)
+		return f, false
+	}
+	if attentionErr != nil {
+		if f.err != nil {
+			f.err = a.gateFatalRunError(f.err)
+		}
+		f.finish = a.buildDelegateFinish(f.result, f.err, runDiagnostics)
+		return f, false
+	}
+	if f.err != nil {
+		f.err = a.gateFatalRunError(f.err)
+	}
+	f.finish = a.buildDelegateFinish(f.result, f.err, runDiagnostics)
+	decision, decisionErr := a.sess.delegateController.completionDecision(f.lease)
+	if decisionErr != nil {
+		f.err = errors.Join(f.err, decisionErr)
+	} else if f.err == nil && decision == children.FinishNoAction {
+		prepared, prepareErr := a.sess.delegateController.prepareNoAction(settlementClaim, f.finish)
+		if prepareErr != nil {
+			f.err = errors.Join(f.err, prepareErr)
+		} else if prepared {
+			f.noActionClaim = settlementClaim
+			return f, false
+		}
+	}
+	plans, settleErr := a.sess.delegateController.CompleteSettlement(settlementClaim, f.finish.packet)
+	if executeErr := a.sess.executeDelegateMutationPlans(plans); settleErr == nil {
+		settleErr = executeErr
+	}
+	f.settlementErr = settleErr
+	// A journal that cannot take the result yet is not the run's failure:
+	// the finish keeps the run's own outcome for the retry.
+	if settleErr != nil && !a.sess.delegateController.finalizationRetryOwed(f.lease, settleErr) {
+		if !errors.Is(settleErr, errDelegateTargetBusy) {
+			f.err = errors.Join(f.err, settleErr)
+		}
+		if f.err != nil {
+			f.err = a.gateFatalRunError(f.err)
+		}
+		f.finish = a.buildDelegateFinish(f.result, f.err, runDiagnostics)
+	}
+	return f, false
 }
 
 // subagentFinalize is everything a finished child run hands to finalizeRun:
