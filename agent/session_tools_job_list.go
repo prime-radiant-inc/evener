@@ -140,7 +140,7 @@ func turnSlotOccupancyOf(s *Session) *turnSlotOccupancy {
 		total, limit = s.delegateController.admittedTurns()
 		jobs = total
 	case s.treeCounter != nil:
-		total, jobs, _, limit = s.treeCounter.occupancy()
+		total, jobs, _, limit = s.treeCounter.Occupancy()
 	default:
 		return nil
 	}
@@ -149,7 +149,7 @@ func turnSlotOccupancyOf(s *Session) *turnSlotOccupancy {
 		drives = s.delegateController.admittedDrives()
 	}
 	if s.driveCounter != nil {
-		legacyDrives, _, _, _ := s.driveCounter.occupancy()
+		legacyDrives, _, _, _ := s.driveCounter.Occupancy()
 		drives += legacyDrives
 	}
 	if total == 0 && drives == 0 {

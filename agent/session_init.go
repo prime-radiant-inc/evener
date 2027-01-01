@@ -190,14 +190,18 @@ func requireSessionDeps(client *llm.Client, profile *provider.Profile, env exece
 // counters; children inherit the spawn carrier's.
 // prepareSubagentRun threads the pointers to children via subCfg := s.cfg, so
 // the mirror is what carries the root's minted counters down the tree.
-func (cfg *SessionConfig) bindSpawnCounters() (delegationAllowance int, tc, dc *treeCounter) {
+func (cfg *SessionConfig) bindSpawnCounters() (delegationAllowance int, tc, dc *supervision.TreeCounter) {
 	delegationAllowance = cfg.spawn.delegationAllowance
 	tc = cfg.spawn.treeCounter
 	dc = cfg.spawn.driveCounter
 	if cfg.spawn.parentSessionID == "" {
 		delegationAllowance = cfg.MaxSubagentDepth
-		tc = newTreeCounter(int64(cfg.MaxConcurrentDelegateTurns))
-		dc = newTreeCounter(defaultMaxConcurrentDriveTurns)
+		turnLimit := int64(cfg.MaxConcurrentDelegateTurns)
+		if turnLimit <= 0 {
+			turnLimit = defaultMaxConcurrentDelegateTurns
+		}
+		tc = supervision.NewTreeCounter(turnLimit)
+		dc = supervision.NewTreeCounter(defaultMaxConcurrentDriveTurns)
 	}
 	cfg.spawn.treeCounter = tc
 	cfg.spawn.driveCounter = dc

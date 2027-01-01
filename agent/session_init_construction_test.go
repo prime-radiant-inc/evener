@@ -43,8 +43,8 @@ func factsOf(s *Session) constructionFacts {
 	}
 	return constructionFacts{
 		delegationAllowance: s.delegationAllowance,
-		treeLimit:           s.treeCounter.limit,
-		driveLimit:          s.driveCounter.limit,
+		treeLimit:           counterLimit(s.treeCounter),
+		driveLimit:          counterLimit(s.driveCounter),
 		cfgMirrorsTree:      s.cfg.spawn.treeCounter == s.treeCounter,
 		cfgMirrorsDrive:     s.cfg.spawn.driveCounter == s.driveCounter,
 		hasActivityClock:    s.jobActivityClock != nil,
@@ -64,6 +64,11 @@ func factsOf(s *Session) constructionFacts {
 			"delegateController": jm.watchTree == tree,
 		},
 	}
+}
+
+func counterLimit(c *supervision.TreeCounter) int64 {
+	_, _, _, limit := c.Occupancy()
+	return limit
 }
 
 func equalFacts(a, b constructionFacts) bool { return reflect.DeepEqual(a, b) }
@@ -130,7 +135,7 @@ func TestNewSessionAndRestoreAgreeOnSharedConstruction(t *testing.T) {
 	t.Run("child session inherits the carrier", func(t *testing.T) {
 		t.Parallel()
 		stateDir := t.TempDir()
-		tree, drive := newTreeCounter(3), newTreeCounter(2)
+		tree, drive := supervision.NewTreeCounter(3), supervision.NewTreeCounter(2)
 		clk := supervision.NewJobActivityClock("01PARENTCONSTRUCT00000001")
 		spawn := spawnConfig{
 			parentSessionID:     "01PARENTCONSTRUCT00000001",
