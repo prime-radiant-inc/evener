@@ -845,31 +845,8 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 			t.Fatalf("ArtifactOp(search) after context cancel = %v, want ArtifactHostError(code=%q)", opErr, codeErrCanceled)
 		}
 
-		// Also verify mid-scan cancellation aborts searchArtifactLines, countReaderLines,
-		// and readArtifactLineWindow promptly after bounded reads without scanning to EOF.
-		type cancelingChunkReader struct {
-			reads  int
-			cancel context.CancelFunc
-			chunk  []byte
-		}
-		makeCancelingReader := func(cancel context.CancelFunc) (*cancelingChunkReader, io.Reader) {
-			cr := &cancelingChunkReader{
-				cancel: cancel,
-				chunk:  bytes.Repeat([]byte("absent line payload\n"), 2048),
-			}
-			return cr, artifactTestReaderFunc(func(p []byte) (int, error) {
-				cr.reads++
-				if cr.reads == 3 {
-					cr.cancel()
-				}
-				if cr.reads > 20 {
-					return 0, errors.New("scan did not abort promptly on context cancellation")
-				}
-				n := copy(p, cr.chunk)
-				return n, nil
-			})
-		}
-
+		// Also verify mid-scan cancellation aborts retainedoutput.Search promptly
+		// after bounded reads without scanning to EOF.
 		sCtx, sCancel := context.WithCancel(tripwireCtx(t))
 		sReads := 0
 		sChunk := bytes.Repeat([]byte("absent line payload\n"), 800)
@@ -895,18 +872,6 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 		}
 		if _, err := retainedoutput.Search(sSrc, retainedoutput.SearchOptions{Ctx: sCtx, Regexp: regexp.MustCompile("ABSENT")}); !errors.Is(err, context.Canceled) {
 			t.Fatalf("retainedoutput.Search mid-scan cancel err = %v (reads=%d), want context.Canceled", err, sReads)
-		}
-
-		cCtx, cCancel := context.WithCancel(tripwireCtx(t))
-		cCR, cR := makeCancelingReader(cCancel)
-		if _, err := countReaderLines(cCtx, cR); !errors.Is(err, context.Canceled) {
-			t.Fatalf("countReaderLines mid-scan cancel err = %v (reads=%d), want context.Canceled", err, cCR.reads)
-		}
-
-		lCtx, lCancel := context.WithCancel(tripwireCtx(t))
-		lCR, lR := makeCancelingReader(lCancel)
-		if _, _, _, _, err := readArtifactLineWindow(lCtx, lR, 1, 100000); !errors.Is(err, context.Canceled) {
-			t.Fatalf("readArtifactLineWindow mid-scan cancel err = %v (reads=%d), want context.Canceled", err, lCR.reads)
 		}
 	})
 
@@ -1276,41 +1241,6 @@ func TestSearchArtifactLines_BoundsEncodedResultUnderFrameLimit(t *testing.T) {
 
 func TestReadArtifactLineWindowAndGrep_BoundEncodedResultUnderFrameLimit(t *testing.T) {
 	t.Parallel()
-
-	t.Run("readArtifactLineWindow bounds encoded JSON under MaxFrameBytes", func(t *testing.T) {
-		t.Parallel()
-		var buf strings.Builder
-		quotedLine := strings.Repeat(`"`, 300*1024)
-		for range 12 {
-			buf.WriteString(quotedLine)
-			buf.WriteByte('\n')
-		}
-		lines, total, _, eof, err := readArtifactLineWindow(tripwireCtx(t), strings.NewReader(buf.String()), 1, 12)
-		if err != nil {
-			t.Fatalf("readArtifactLineWindow: %v", err)
-		}
-		if total != 12 {
-			t.Fatalf("totalLines = %d, want 12", total)
-		}
-		if eof {
-			t.Fatalf("expected eof=false when lines are bounded by encoded size (got %d/%d lines)", len(lines), total)
-		}
-		if len(lines) == 0 {
-			t.Fatal("expected at least one line to fit")
-		}
-		raw, err := json.Marshal(map[string]any{
-			"lines":      lines,
-			"startLine":  1,
-			"totalLines": total,
-			"eof":        eof,
-		})
-		if err != nil {
-			t.Fatalf("marshal lines result: %v", err)
-		}
-		if len(raw) >= codemodewire.MaxFrameBytes {
-			t.Fatalf("encoded lines result = %d bytes, want < %d", len(raw), codemodewire.MaxFrameBytes)
-		}
-	})
 
 	t.Run("execFileGrep bounds structured matches under MaxFrameBytes with truncated=true", func(t *testing.T) {
 		t.Parallel()
@@ -1721,10 +1651,6 @@ func TestCodeCatalog_DescribePreservesPropertiesAlongsideComposition(t *testing.
 		}
 	}
 }
-
-type artifactTestReaderFunc func([]byte) (int, error)
-
-func (f artifactTestReaderFunc) Read(p []byte) (int, error) { return f(p) }
 
 type artifactTestSearchSourceFunc func(offset int64, maxBytes int) (jobstore.OutputWindowSnapshot, error)
 

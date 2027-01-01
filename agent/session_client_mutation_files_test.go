@@ -432,6 +432,30 @@ func TestClientMutationFileDrainAndPromoteCarryFiles(t *testing.T) {
 	}
 }
 
+// removeStagedMutationFile removes the staged upload a recorded file mutation
+// names, standing in for a scratch file that vanished before execution.
+func removeStagedMutationFile(t *testing.T, s *Session, clientMutationID string) {
+	t.Helper()
+	record := s.clientMutations.Snapshot().Journal[clientMutationID]
+	if err := os.Remove(record.Files[0].Path); err != nil {
+		t.Fatalf("remove scratch file: %v", err)
+	}
+}
+
+// assertMissingScratchFileTerminal pins that a vanished staged file retires
+// the mutation as failed rather than requeueing it.
+func assertMissingScratchFileTerminal(t *testing.T, s *Session, clientMutationID string) {
+	t.Helper()
+	snapshot := s.clientMutations.Snapshot()
+	record := snapshot.Journal[clientMutationID]
+	if record.OperationState != mutationstore.OperationTerminal || record.ExecutionState != "failed" {
+		t.Fatalf("missing-file %s left operation=%q execution=%q, want terminal/failed", clientMutationID, record.OperationState, record.ExecutionState)
+	}
+	if _, pending := snapshot.PendingExecutions[clientMutationID]; pending {
+		t.Fatalf("missing-file %s is still pending and would be requeued", clientMutationID)
+	}
+}
+
 // TestMissingScratchFileFailsStartTerminally pins that a start whose staged file
 // disappeared before execution records a terminal failure instead of running a
 // turn that names an unreadable path.
@@ -450,20 +474,11 @@ func TestMissingScratchFileFailsStartTerminally(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("claimClientMutationStart: ok=%v err=%v", ok, err)
 	}
-	record := s.clientMutations.Snapshot().Journal["cm-file-start-gone"]
-	if err := os.Remove(record.Files[0].Path); err != nil {
-		t.Fatalf("remove scratch file: %v", err)
-	}
+	removeStagedMutationFile(t, s, "cm-file-start-gone")
 	if err := s.acceptUserInput(withQueuedClientMutation(context.Background(), claimed), claimed.Text, claimed.Images, nil, false); err == nil {
 		t.Fatal("acceptUserInput ran a turn whose scratch file is gone")
 	}
-	record = s.clientMutations.Snapshot().Journal["cm-file-start-gone"]
-	if record.OperationState != mutationstore.OperationTerminal || record.ExecutionState != "failed" {
-		t.Fatalf("missing-file start left operation=%q execution=%q, want terminal/failed", record.OperationState, record.ExecutionState)
-	}
-	if _, pending := s.clientMutations.Snapshot().PendingExecutions["cm-file-start-gone"]; pending {
-		t.Fatal("missing-file start is still pending and would be requeued")
-	}
+	assertMissingScratchFileTerminal(t, s, "cm-file-start-gone")
 }
 
 // TestMissingScratchFileFailsQueuedTurnTerminally pins the same contract for a
@@ -483,20 +498,11 @@ func TestMissingScratchFileFailsQueuedTurnTerminally(t *testing.T) {
 	if claimed.ClientMutationID != "cm-file-queue-gone" {
 		t.Fatalf("claimed %q, want cm-file-queue-gone", claimed.ClientMutationID)
 	}
-	record := s.clientMutations.Snapshot().Journal["cm-file-queue-gone"]
-	if err := os.Remove(record.Files[0].Path); err != nil {
-		t.Fatalf("remove scratch file: %v", err)
-	}
+	removeStagedMutationFile(t, s, "cm-file-queue-gone")
 	if err := s.acceptUserInput(withQueuedClientMutation(context.Background(), claimed), claimed.Text, claimed.Images, nil, false); err == nil {
 		t.Fatal("acceptUserInput ran a queued turn whose scratch file is gone")
 	}
-	record = s.clientMutations.Snapshot().Journal["cm-file-queue-gone"]
-	if record.OperationState != mutationstore.OperationTerminal || record.ExecutionState != "failed" {
-		t.Fatalf("missing-file queue left operation=%q execution=%q, want terminal/failed", record.OperationState, record.ExecutionState)
-	}
-	if _, pending := s.clientMutations.Snapshot().PendingExecutions["cm-file-queue-gone"]; pending {
-		t.Fatal("missing-file queue mutation is still pending and would be requeued")
-	}
+	assertMissingScratchFileTerminal(t, s, "cm-file-queue-gone")
 	s.mu.Lock()
 	failures := 0
 	for _, turn := range s.history {
@@ -524,24 +530,15 @@ func TestMissingScratchFileFailsSteeringTerminally(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AcceptClientMutationSteer: %v", err)
 	}
-	record := s.clientMutations.Snapshot().Journal["cm-file-steer-gone"]
-	if err := os.Remove(record.Files[0].Path); err != nil {
-		t.Fatalf("remove scratch file: %v", err)
-	}
+	removeStagedMutationFile(t, s, "cm-file-steer-gone")
 	s.mu.Lock()
 	msg := s.inbox.SteeringSnapshot()[0]
 	s.mu.Unlock()
 	if got := s.consumeSteeringMessage(msg); got != steeringRetired {
 		t.Fatalf("consumeSteeringMessage = %v, want steeringRetired", got)
 	}
-	record = s.clientMutations.Snapshot().Journal["cm-file-steer-gone"]
-	if record.OperationState != mutationstore.OperationTerminal || record.ExecutionState != "failed" {
-		t.Fatalf("missing-file steer left operation=%q execution=%q, want terminal/failed", record.OperationState, record.ExecutionState)
-	}
+	assertMissingScratchFileTerminal(t, s, "cm-file-steer-gone")
 	snapshot := s.clientMutations.Snapshot()
-	if _, pending := snapshot.PendingExecutions["cm-file-steer-gone"]; pending {
-		t.Fatal("missing-file steer is still pending and would be requeued")
-	}
 	if slices.Contains(snapshot.SteeringOrder, "cm-file-steer-gone") {
 		t.Fatal("missing-file steer is still in the steering order")
 	}
