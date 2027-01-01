@@ -8,6 +8,11 @@ show just those sessions. **All** brings back every group, including pins
 and projects. A `+` means the count can grow as more sessions load.
 Search works across sessions regardless of the filter.
 
+Tap the hub name to see it in full. A long name shortens in the middle to
+fit one line. The time below it tells you when the saved Board last changed.
+If the hub stops answering, the Board shows **Reconnecting** here and a
+symbol in the navigation bar as you scroll.
+
 Use **Live order** beside the hub name to put newly created sessions or
 recent activity first. The phone remembers this choice and uses it for
 **Needs you** too. Project lists have a separate order setting.
@@ -729,8 +734,8 @@ carries an identifier: a dotted path, area first, in lower camel case.
 
 | Identifier | Element |
 |---|---|
-| `board`, `board.title`, `board.settings`, `board.newSession` | The Board, its heading, and its toolbar buttons |
-| `board.section.needsYou`, `.working`, `.waiting`, `.recent` | Board sections, with `.recent` identifying Idle |
+| `board`, `board.title`, `board.updated`, `board.settings`, `board.newSession` | The Board, its heading, update time, and toolbar buttons |
+| `board.section.needsYou`, `.working`, `.waiting`, `.recent`, `.conversations` | Board sections, with `.recent` identifying Idle and `.conversations` identifying saved rows outside the last Board |
 | `board.section.<name>.header` | A section's header |
 | `board.row.<ref>` | A session's row; `first("board.row.", in:)` finds one in a section |
 | `board.filter.all`, `.needsYou`, `.working`, `.waiting`, `.idle`, `.empty` | Session filters with counts, and the empty result for a loaded Live group |

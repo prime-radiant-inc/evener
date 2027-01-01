@@ -360,14 +360,26 @@ final class SettingsTests: EvenerUITestCase {
 
     func testAHubThatDoesNotAnswerLeavesTheBoardInPlace() {
         launch("-reach", "unreachable")
-        waitFor("connection.line")
-        waitFor("board.title")
+        func checkMasthead() {
+            let cue = waitFor("connection.line")
+            let title = waitFor("board.title")
+            let order = waitFor("board.liveOrder")
+            XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "connection.line").count, 1)
+            XCTAssertFalse(title.frame.intersects(order.frame))
+            XCTAssertGreaterThanOrEqual(cue.frame.minY, title.frame.maxY)
+            XCTAssertLessThan(cue.frame.minY - title.frame.maxY, title.frame.height)
+            XCTAssertTrue(title.isHittable)
+            XCTAssertTrue(order.isHittable)
+        }
+        checkMasthead()
         XCTAssertFalse(first("takeover.").exists)
         shot("connection-line")
         rotateToLandscape()
         defer { XCUIDevice.shared.orientation = .portrait }
-        waitFor("connection.line")
+        checkMasthead()
         shot("connection-line-landscape", wholeScreen: true)
+        tap("board.title")
+        waitFor("board.hubMenu.add")
     }
 
     /// Turns the device to landscape. On iPhone Duo's cover the window

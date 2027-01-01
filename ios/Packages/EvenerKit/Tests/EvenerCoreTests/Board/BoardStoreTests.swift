@@ -454,10 +454,14 @@ struct BoardStoreTests {
         await harness.answerBoot(live: [row("local:old"), known])
         await until { store.loaded && !store.reading }
         #expect(store.recentConversations(in: saved).isEmpty)
+        let lastUpdate = harness.clock.wallTime()
+        #expect(store.updatedAt == lastUpdate)
         await harness.drop()
+        harness.clock.advance(by: .seconds(90))
         let restored = BoardStore(session: harness.session, persistence: storage)
         let extras = saved.filter { $0.ref != "local:old" }
         for board in [store, restored] {
+            #expect(board.updatedAt == lastUpdate)
             #expect(board.bands.working.map(\.summary) == [known])
             #expect(board.recentConversations(in: saved) == extras)
             #expect(board.bands.needsYou.isEmpty)
@@ -468,15 +472,18 @@ struct BoardStoreTests {
         await until { store.retained }
         #expect(store.bands.idle.map(\.ref) == ["local:old"])
         #expect(store.recentConversations(in: saved) == extras)
+        #expect(store.updatedAt == lastUpdate)
         #expect(store.reading)
         harness.reply(read, NavFixture.response(liveKey, sessions: [row("local:new")]))
         await until { store.bands.idle.map(\.ref) == ["local:new"] }
+        #expect(store.updatedAt == lastUpdate)
         #expect(!store.recentConversations(in: saved).contains { $0.ref == "local:new" })
         harness.reply(await harness.read(needsYouKey), NavFixture.response(needsYouKey))
         harness.reply(await harness.read(.pinCatalog(offset: 0, limit: 100)), NavFixture.response(.pinCatalog(offset: 0, limit: 100)))
         harness.reply(await harness.read(.manifest), NavFixture.manifestResponse())
         await until { !store.retained }
         #expect(store.recentConversations(in: saved).isEmpty)
+        #expect(store.updatedAt == harness.clock.wallTime())
         store.stop()
         await harness.close()
     }

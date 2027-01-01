@@ -334,7 +334,7 @@ on screen, the phone clears that hub's saved conversations and Board. A refusal
 seen only by a background refresh clears nothing, and neither does one from a
 hub that is not in use, so pairing again before a refusal in the foreground
 keeps the history. While the app is on screen and connected it
-keeps a saved copy of every Needs-you, Working, Waiting and Recent session on the Board,
+keeps a saved copy of every Needs-you, Working, Waiting and Idle session on the Board,
 opened or not, so any of them opens painted from the phone. Up to eight live
 sessions, most recently active first, keep a background subscription through
 the same shared lease their conversation joins, and their frames are written

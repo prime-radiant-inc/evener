@@ -39,6 +39,7 @@ struct BoardView: View {
             BoardScrollContent(hub: hub, name: name, isSearching: isSearching) {
                 searchFocused = false
             }
+            .environment(masthead)
             .id(ObjectIdentifier(hub))
         }
         .swipeActionsContainer()
@@ -77,7 +78,7 @@ struct BoardView: View {
         .toolbarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .title) {
-                BoardBarTitleSlot(name: name, masthead: masthead)
+                BoardBarTitleSlot(name: name, masthead: masthead, hub: hub)
             }
             ToolbarItem(placement: .topBarLeading) {
                 Button {
@@ -118,9 +119,7 @@ struct BoardView: View {
     }
 }
 
-/// Whether the masthead has scrolled out from under the bar. A view state
-/// of its own, read only by the bar's title, so scrolling updates the title
-/// alone.
+/// Only the bar title and the status line observe this scroll threshold.
 @MainActor
 @Observable
 private final class BoardMastheadPosition {
@@ -152,17 +151,24 @@ private struct BoardScrollContent: View {
 private struct BoardBarTitleSlot: View {
     let name: String
     let masthead: BoardMastheadPosition
+    let hub: HubScope
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            BoardBarTitle(name: name)
-                .fixedSize()
-            BoardBarTitle(name: name)
-                .hidden()
+        if masthead.hasScrolledAway, hub.reach == .unreachable {
+            Label("Reconnecting", systemImage: "wifi.slash")
+                .labelStyle(.iconOnly)
+                .accessibilityIdentifier("connection.line")
+        } else {
+            ViewThatFits(in: .horizontal) {
+                BoardBarTitle(name: name)
+                    .fixedSize()
+                BoardBarTitle(name: name)
+                    .hidden()
+            }
+            .opacity(masthead.hasScrolledAway ? 1 : 0)
+            .animation(.easeOut(duration: 0.18), value: masthead.hasScrolledAway)
+            .accessibilityHidden(!masthead.hasScrolledAway)
         }
-        .opacity(masthead.hasScrolledAway ? 1 : 0)
-        .animation(.easeOut(duration: 0.18), value: masthead.hasScrolledAway)
-        .accessibilityHidden(!masthead.hasScrolledAway)
     }
 }
 
@@ -201,8 +207,11 @@ private struct BoardContent: View {
         let projectCount = max((catalogs?.projects.count ?? 0) + (catalogs?.testRuns.count ?? 0)
             + (catalogs?.archivedProjects.count ?? 0), board.projects.rows.count)
         VStack(alignment: .leading, spacing: 0) {
-            BoardMasthead(hub: hub, name: name)
-                .padding(.bottom, 8)
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                BoardMasthead(hub: hub, name: name)
+                BoardUpdateLine(hub: hub)
+            }
+            .padding(.bottom, 8)
             // Rows kept from an earlier connection show before this one's
             // first read lands; a first load shows the name and no more.
             if board.loaded || hasLive || !recent.isEmpty {
@@ -267,6 +276,42 @@ private struct BoardContent: View {
         .task(id: SavedListRead(needed: board.needsSavedConversations, revision: hub.downloadedHistoryRevision)) {
             let conversations = board.needsSavedConversations ? await hub.savedConversations() : []
             if !Task.isCancelled { saved = conversations }
+        }
+    }
+}
+
+/// The date belongs to the displayed Board, not to the latest connection
+/// attempt. At narrow widths the connection state takes precedence.
+private struct BoardUpdateLine: View {
+    let hub: HubScope
+    @Environment(BoardMastheadPosition.self) private var masthead
+
+    var body: some View {
+        let offline = hub.reach == .unreachable
+        if offline || hub.board.updatedAt != nil {
+            HStack(spacing: Space.s) {
+                if offline {
+                    Label("Reconnecting", systemImage: "wifi.slash")
+                        .layoutPriority(1)
+                }
+                if let updated = hub.board.updatedAt {
+                    let format: Date.FormatStyle = Calendar.autoupdatingCurrent.isDateInToday(updated)
+                        ? .dateTime.hour().minute()
+                        : .dateTime.month(.twoDigits).day(.twoDigits).hour().minute()
+                    ViewThatFits(in: .horizontal) {
+                        Text("Updated \(updated, format: format)").fixedSize()
+                        Text(updated, format: format).fixedSize()
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                }
+            }
+            .textStyle(.caption)
+            .foregroundStyle(Theme.inkSecondary)
+            .padding(.horizontal, Metrics.pageMargin)
+            .opacity(masthead.hasScrolledAway ? 0 : 1)
+            .accessibilityElement(children: .combine)
+            .accessibilityHidden(masthead.hasScrolledAway)
+            .accessibilityIdentifier(offline ? "connection.line" : "board.updated")
         }
     }
 }

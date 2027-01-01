@@ -58,6 +58,8 @@ public final class BoardStore {
     /// Some rows shown were read over an earlier connection and the current
     /// one has not replaced them yet.
     public private(set) var retained = false
+    /// When the last saved Board changed. Restoring it does not freshen it.
+    public var updatedAt: Date? { savedSnapshot?.updatedAt }
 
     /// A connected socket does not mean this connection's Board has arrived.
     public var needsSavedConversations: Bool {
@@ -97,7 +99,7 @@ public final class BoardStore {
     @ObservationIgnored private let snapshotKey: String
     /// The snapshot as last saved or restored, so an unchanged Board is not
     /// written again.
-    @ObservationIgnored private var savedSnapshot: BoardSnapshot?
+    private var savedSnapshot: BoardSnapshot?
     @ObservationIgnored private var readers: Readers?
     @ObservationIgnored private var kept = Kept()
     @ObservationIgnored private var paused = false
@@ -981,10 +983,12 @@ public final class BoardStore {
     /// it is.
     private func saveSnapshot(_ readers: Readers) {
         guard readers.live.state.loaded, readers.needsYou.state.loaded else { return }
-        let snapshot = BoardSnapshot(
+        var snapshot = BoardSnapshot(
             live: readers.live.state.rows, needsYou: readers.needsYou.state.rows,
-            manifest: readers.manifest.state.loaded ? readers.manifest.state.manifest : savedSnapshot?.manifest)
-        guard snapshot != savedSnapshot else { return }
+            manifest: readers.manifest.state.loaded ? readers.manifest.state.manifest : savedSnapshot?.manifest,
+            updatedAt: savedSnapshot?.updatedAt)
+        guard snapshot != savedSnapshot || snapshot.updatedAt == nil else { return }
+        snapshot.updatedAt = clock.wallTime()
         do {
             try persistence.save(snapshot, forKey: snapshotKey)
             savedSnapshot = snapshot
@@ -1311,6 +1315,7 @@ struct BoardSnapshot: Codable, Equatable {
     var live: [NavigationSessionSummary]
     var needsYou: [NavigationSessionSummary]
     var manifest: NavigationManifest?
+    var updatedAt: Date?
 }
 
 extension NavigationPageState {
