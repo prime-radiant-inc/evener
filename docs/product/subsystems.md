@@ -605,6 +605,10 @@ runner and orders the checks for each operation.
 
 S12 binds the [job manager](../../agent/jobs.go) to its session before
 publishing it. The manager captures [watch snapshots](../../agent/watch_projection.go).
+The [job registry](../../agent/internal/supervision/job/registry.go) uses the
+manager lock to let concurrent callers share one finish attempt through delivery.
+It [records the finish](../../agent/internal/supervision/job/journal.go) outside
+the lock. Delivery retries reuse the recorded terminal generation.
 [`job.Listing`](../../agent/internal/supervision/job/listing.go) snapshots
 running jobs under the manager lock and releases it before reading the
 journal. Live and stored records share the same
