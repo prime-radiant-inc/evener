@@ -109,8 +109,20 @@ func (index *Index) Job(walk *Walk, scope appwire.SessionActivityScope, owner st
 }
 
 func (walk *Walk) Watch(source *JobIndex, owner string, key Key, owners map[string]bool) (*jobstore.WatchRecord, string) {
-	record := source.Watches[key.ID]
-	if record == nil || (!record.Active && !slices.Contains(source.Ended, key.ID)) || source.creationOffsets["watch:"+key.ID] > walk.cutoffs[owner] || walk.highwater.before(key) {
+	record, receiver := watchInScope(source, key.ID, owner, owners)
+	if record == nil || source.creationOffsets["watch:"+key.ID] > walk.cutoffs[owner] || walk.highwater.before(key) {
+		return nil, ""
+	}
+	return record, receiver
+}
+
+// watchInScope returns the folded watch record and its receiver when the
+// record remains representable and lies within owners. A watch is representable
+// while active or retained in Ended; an omitted receiver names the journal's
+// owner.
+func watchInScope(source *JobIndex, id, owner string, owners map[string]bool) (*jobstore.WatchRecord, string) {
+	record := source.Watches[id]
+	if record == nil || (!record.Active && !slices.Contains(source.Ended, id)) {
 		return nil, ""
 	}
 	receiver := record.ReceiverSessionID
@@ -121,6 +133,18 @@ func (walk *Walk) Watch(source *JobIndex, owner string, key Key, owners map[stri
 		return nil, ""
 	}
 	return record, receiver
+}
+
+// SummarizeWatch reports whether the folded watch id contributes to a session
+// activity summary for owners and whether its recorded state already proves
+// completion. A selected watch whose recorded state does not prove completion
+// needs its holder's live count to prove armed or completed.
+func (source *JobIndex) SummarizeWatch(id, owner string, owners map[string]bool) (selected, completed bool) {
+	record, _ := watchInScope(source, id, owner, owners)
+	if record == nil {
+		return false, false
+	}
+	return true, !record.Active
 }
 
 // ShowsJob reports whether the scope shows the record in holder's journal. A
