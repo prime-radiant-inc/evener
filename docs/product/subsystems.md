@@ -690,6 +690,9 @@ for the input. The image-count retry allowance lasts for one model recovery
 loop. A server continuation starts a new loop at the same tool round index.
 The session dispatches requests, applies recovery and settles the round.
 [Replay](../../agent/internal/model/replay) projects history for the selected target.
+It applies the target's media limits to [user images](../../agent/internal/model/replay/user_image.go)
+and [tool results](../../agent/internal/model/replay/tool_media.go) on request
+copies, leaving recorded history intact for the next target.
 The session retains [media replay decisions](../../agent/internal/model/replay/media.go) and publishes the tool
 list, deferred schemas, byte count and generation as one
 [advertisement](../../agent/internal/toolcatalog/advertisement.go).

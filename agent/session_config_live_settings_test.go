@@ -13,7 +13,6 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
-	"primeradiant.com/evener/llm/registry"
 )
 
 // A person may change a live setting while a turn runs. Each case starts the
@@ -51,7 +50,7 @@ func TestLiveSettingsMayChangeWhileATurnReadsTheConfig(t *testing.T) {
 		"image replay": func(t *testing.T, change func(*Session)) {
 			s := newTestSession(t)
 			change(s)
-			s.toolResultMediaReplayScope(registry.Resolved{}, true)
+			s.shouldAnnotateLatchedImageDrop()
 		},
 		"continuation plan": func(t *testing.T, change func(*Session)) {
 			client := llm.NewClient()

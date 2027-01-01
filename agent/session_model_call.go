@@ -1060,36 +1060,25 @@ func (s *Session) attachFullHistoryInputEstimate(req llm.Request, profile *provi
 	return req
 }
 
-func dropsToolResultMediaForResolved(res registry.Resolved, mediaType string, dropImages bool) bool {
-	return !llm.RowSeesToolResultMedia(res, mediaType) || (dropImages && llm.IsImageMediaType(mediaType))
+func (s *Session) shouldAnnotateLatchedImageDrop() bool {
+	return !vision.Disabled(s.VisionModel())
 }
 
-func (s *Session) toolResultMediaReplayScope(res registry.Resolved, dropImages bool) replay.Scope {
-	scope := replay.Scope{
-		DropsToolResultMedia: func(mediaType string) bool {
-			return dropsToolResultMediaForResolved(res, mediaType, dropImages)
-		},
-		DropsUnencodableToolResultImage: func(data []byte, mediaType string) bool {
-			return llm.IsImageMediaType(mediaType) && !llm.ToolResultImageEncodable(res.Protocol, data, mediaType)
-		},
+// latchedImageDropAnnotation returns the outbound note for an undescribed
+// raster payload dropped for a target latched native-image-unsupported.
+func (s *Session) latchedImageDropAnnotation(tr *llm.ToolResultData) string {
+	if tr == nil || !llm.IsImageMediaType(tr.ImageMediaType) {
+		return ""
 	}
-	if dropImages && s != nil && !vision.Disabled(s.VisionModel()) {
-		scope.AnnotateLatchedImageDrop = func(tr *llm.ToolResultData) string {
-			if tr == nil || !llm.IsImageMediaType(tr.ImageMediaType) {
-				return ""
-			}
-			if tr.ToolCallID != "" {
-				s.mu.Lock()
-				described := s.mediaReplay.IsToolResultImageDescribed(tr.ToolCallID)
-				s.mu.Unlock()
-				if described {
-					return ""
-				}
-			}
-			return visionUnavailableSteering("")
+	if tr.ToolCallID != "" {
+		s.mu.Lock()
+		described := s.mediaReplay.IsToolResultImageDescribed(tr.ToolCallID)
+		s.mu.Unlock()
+		if described {
+			return ""
 		}
 	}
-	return scope
+	return visionUnavailableSteering("")
 }
 
 // projectToolResultMediaFor returns messages with tool-result media bytes the
@@ -1101,35 +1090,12 @@ func (s *Session) projectToolResultMediaFor(profile *provider.Profile, messages 
 	if profile == nil {
 		return messages
 	}
-	res := profile.Resolved()
 	dropImages := s.isNativeImageUnsupported(profile)
-	// Check without allocating closures or a copied slice: most turns carry no
-	// tool-result media that drops (#6448). An unchanged list returns as-is.
-	needsCopy := false
-	for _, m := range messages {
-		for _, p := range m.Content {
-			if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 {
-				continue
-			}
-			if dropsToolResultMediaForResolved(res, p.ToolResult.ImageMediaType, dropImages) ||
-				(llm.IsImageMediaType(p.ToolResult.ImageMediaType) && !llm.ToolResultImageEncodable(res.Protocol, p.ToolResult.ImageData, p.ToolResult.ImageMediaType)) {
-				needsCopy = true
-				break
-			}
-		}
-		if needsCopy {
-			break
-		}
+	var annotate func(*llm.ToolResultData) string
+	if dropImages && s.shouldAnnotateLatchedImageDrop() {
+		annotate = s.latchedImageDropAnnotation
 	}
-	if !needsCopy {
-		return messages
-	}
-	scope := s.toolResultMediaReplayScope(res, dropImages)
-	out := append([]llm.Message(nil), messages...)
-	for i := range out {
-		out[i] = scope.ProjectToolResultMedia(out[i])
-	}
-	return out
+	return replay.ProjectToolResultMediaForTarget(profile.Resolved(), dropImages, annotate, messages)
 }
 
 // projectUserImagesForTarget omits historical images from the outbound copy
@@ -1143,45 +1109,7 @@ func (s *Session) projectUserImagesForTarget(profile *provider.Profile, messages
 	rejected := s.mediaReplay.UserImagesRejected(replay.NativeImageUnsupportedKey{Provider: profile.ID(), Model: profile.Model()})
 	carries := s.turnInputCarriesImages
 	s.mu.Unlock()
-	if !rejected && !llm.RowRulesOutImages(profile.Resolved()) {
-		return messages
-	}
-	if !slices.ContainsFunc(messages, model.MessageHasUserImage) {
-		return messages
-	}
-	// from is the message index just past the opening prompt of the in-flight
-	// turn. scope.Boundaries.Image, unlike scope.Boundaries.InFlight, stays at
-	// the opening turn across a model switch picked during a quota wait
-	// (#7719): the opening prompt itself sits before it and is retained by
-	// keep below, while steering images after it stay at i >= from.
-	from := len(replay.Expand(turns[:min(max(scope.Boundaries.Image, 0), len(turns))], scope))
-	keep := -1
-	if carries {
-		for i := from - 1; i >= 0; i-- {
-			if model.MessageHasUserImage(messages[i]) {
-				keep = i
-				break
-			}
-		}
-	}
-	return withoutHistoricalUserImages(messages, from, keep)
-}
-
-func withoutHistoricalUserImages(messages []llm.Message, from, keep int) []llm.Message {
-	var out []llm.Message
-	for i := range messages {
-		if i >= from || i == keep || !model.MessageHasUserImage(messages[i]) {
-			continue
-		}
-		if out == nil {
-			out = slices.Clone(messages)
-		}
-		out[i] = withoutUserImageParts(messages[i])
-	}
-	if out == nil {
-		return messages
-	}
-	return out
+	return replay.ProjectUserImagesForTarget(profile, messages, turns, scope, rejected, carries)
 }
 
 func (s *Session) recoverUserImageHistory(err error, req *llm.Request, target registry.Resolved, source roundFallbackSource) bool {
@@ -1195,30 +1123,12 @@ func (s *Session) recoverUserImageHistory(err error, req *llm.Request, target re
 	s.mu.Unlock()
 	// The opening prompt and steering admitted since it started belong to
 	// this request. A retry without either would answer a different question.
-	from := min(max(source.scope.Boundaries.Image, 0), len(source.turns))
-	if carries || slices.ContainsFunc(source.turns[from:], func(t schema.Turn) bool { return model.MessageHasUserImage(t.Message) }) {
+	messages, recovered := replay.ProjectUserImagesForRetry(req.Messages, source.turns, source.scope, carries)
+	if !recovered {
 		return false
 	}
-	req.Messages = withoutHistoricalUserImages(req.Messages, len(req.Messages), -1)
+	req.Messages = messages
 	return true
-}
-
-// withoutUserImageParts copies m without its image payloads. A message that
-// held nothing else keeps one machinery note naming the omission, so the
-// outbound conversation never carries an empty user message.
-func withoutUserImageParts(m llm.Message) llm.Message {
-	kept := make([]llm.ContentPart, 0, len(m.Content))
-	for _, p := range m.Content {
-		if p.Kind == llm.ContentImage && p.Image != nil {
-			continue
-		}
-		kept = append(kept, p)
-	}
-	if len(kept) == 0 {
-		kept = append(kept, llm.MachineryText("[attachment omitted: the selected model does not accept image input]"))
-	}
-	m.Content = kept
-	return m
 }
 
 func (s *Session) responsesContinuationSupportRegistry() map[llm.ResponsesEndpointFamily]llm.ResponsesContinuationSupport {

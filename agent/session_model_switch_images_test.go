@@ -22,7 +22,6 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/contextmgr"
-	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -827,7 +826,7 @@ func TestImageBlindTargetKeepsSteeringImageAdmittedAfterTurnStart(t *testing.T) 
 	}
 	steeringAt := -1
 	for i, turn := range history {
-		if turn.Kind == schema.TurnSteering && model.MessageHasUserImage(turn.Message) {
+		if turn.Kind == schema.TurnSteering && replay.MessageHasUserImage(turn.Message) {
 			steeringAt = i
 		}
 	}
