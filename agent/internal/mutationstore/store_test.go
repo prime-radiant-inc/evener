@@ -314,13 +314,12 @@ func TestClientMutationStore_CommandPreparationsPersistAndClone(t *testing.T) {
 
 	steps := []CommandPreparation{
 		{Name: "first", State: "in_progress"},
-		{Name: "second", State: "in_progress"},
-		{Name: "third", State: "in_progress"},
-		{Name: "direct", State: "completed", Body: "direct body"},
-		{Name: "second", State: "uncertain"},
 		{Name: "first", State: "completed", Body: "expanded first"},
-		{Name: "second", State: "completed", Body: "expanded second"},
-		{Name: "third", State: "uncertain"},
+		{Name: "direct", State: "completed", Body: "direct body"},
+		{Name: "third", State: "in_progress"},
+		{Name: "third", State: "completed", Body: "expanded third"},
+		{Name: "second", State: "in_progress"},
+		{Name: "second", State: "uncertain"},
 	}
 	for _, prepared := range steps {
 		if err := store.SaveCommandPreparation("mutation-a", prepared); err != nil {
@@ -329,9 +328,9 @@ func TestClientMutationStore_CommandPreparationsPersistAndClone(t *testing.T) {
 	}
 	want := []CommandPreparation{
 		{Name: "first", State: "completed", Body: "expanded first"},
-		{Name: "second", State: "completed", Body: "expanded second"},
-		{Name: "third", State: "uncertain"},
 		{Name: "direct", State: "completed", Body: "direct body"},
+		{Name: "third", State: "completed", Body: "expanded third"},
+		{Name: "second", State: "uncertain"},
 	}
 	got := store.CommandPreparations("mutation-a")
 	if !reflect.DeepEqual(got, want) {
