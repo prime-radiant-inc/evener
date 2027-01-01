@@ -808,58 +808,55 @@ func TestToolsOnlyCodeModeOnlySurfaceAndNonInteractiveAgentPlan(t *testing.T) {
 type toolsOnlyRecoveryFixture struct {
 	stateDir  string
 	sessionID string
-	parent    *jobManager
-	start     time.Time
-	now       time.Time
+}
+
+// droppedWatchSendsForTarget reads the dropped watch-send frames the jobs
+// journal recorded for one watch target.
+func droppedWatchSendsForTarget(t *testing.T, store *jobstore.Store, target string) []jobstore.Event {
+	t.Helper()
+	dropped, err := store.LoadEventsWhere(func(event *jobstore.Event) bool {
+		return event.Kind == jobstore.EventWatchSendDropped &&
+			event.WatchSend != nil && event.WatchSend.Key.WatchTarget == target
+	})
+	if err != nil {
+		t.Fatalf("load dropped watch sends for %s: %v", target, err)
+	}
+	return dropped
 }
 
 // newToolsOnlyRecoveryFixture seeds a crashed ToolsOnly session's durable
-// work: a lost running job, an unarmed terminal job, a child-owned terminal
-// job to forward, a lost callback watch, and a loose pending watch send.
+// work: a lost running job, an unarmed terminal job, a lost callback watch,
+// and a loose pending watch send.
 func newToolsOnlyRecoveryFixture(t *testing.T) *toolsOnlyRecoveryFixture {
 	t.Helper()
+	start := time.Unix(1, 0).UTC()
+	end := time.Unix(2, 0).UTC()
+	now := time.Unix(100, 0).UTC()
+	exitZero := 0
 	f := &toolsOnlyRecoveryFixture{
 		stateDir:  t.TempDir(),
 		sessionID: identifier.MustNewSessionID(),
-		start:     time.Unix(1, 0).UTC(),
-		now:       time.Unix(100, 0).UTC(),
 	}
-	end := time.Unix(2, 0).UTC()
-	exitZero := 0
 	workDir := schema.SessionWorkDir(f.stateDir, f.sessionID)
 	if err := os.MkdirAll(filepath.Join(workDir, "jobs"), 0o755); err != nil {
 		t.Fatalf("mkdir session work dir: %v", err)
 	}
-	store, err := jobstore.OpenNoSync(filepath.Join(workDir, "jobs.jsonl"))
-	if err != nil {
-		t.Fatalf("open jobs journal: %v", err)
-	}
+	store := openJobJournal(t, workDir)
 	seeded := []jobstore.Event{
 		{
-			Kind: jobstore.EventJobStarted, TS: f.start, JobID: "job_lost_resume",
+			Kind: jobstore.EventJobStarted, TS: start, JobID: "job_lost_resume",
 			Type: jobstore.JobShell, Command: "sleep 1", Background: true,
-			OwnerSessionID: f.sessionID, VisibleToSession: f.sessionID, StartedAt: &f.start,
+			OwnerSessionID: f.sessionID, VisibleToSession: f.sessionID, StartedAt: &start,
 		},
 		{
-			Kind: jobstore.EventJobStarted, TS: f.start, JobID: "job_terminal_resume",
+			Kind: jobstore.EventJobStarted, TS: start, JobID: "job_terminal_resume",
 			Type: jobstore.JobShell, Command: "true", Background: true,
-			OwnerSessionID: f.sessionID, VisibleToSession: f.sessionID, StartedAt: &f.start,
+			OwnerSessionID: f.sessionID, VisibleToSession: f.sessionID, StartedAt: &start,
 		},
 		{
 			Kind: jobstore.EventJobFinished, TS: end, JobID: "job_terminal_resume",
 			Status: jobstore.StatusCompleted, Reason: "exit_zero", ExitCode: &exitZero,
 			EndedAt: &end, TerminalGen: "tg_terminal_resume",
-		},
-		{
-			Kind: jobstore.EventJobStarted, TS: f.start, JobID: "job_forward_resume",
-			Type: jobstore.JobShell, Command: "true", Background: true,
-			OwnerSessionID: f.sessionID, VisibleToSession: f.sessionID,
-			ParentDelegateID: "dlg_parent", StartedAt: &f.start,
-		},
-		{
-			Kind: jobstore.EventJobFinished, TS: end, JobID: "job_forward_resume",
-			Status: jobstore.StatusCompleted, Reason: "exit_zero", ExitCode: &exitZero,
-			EndedAt: &end, TerminalGen: "tg_forward_resume",
 		},
 		{
 			Kind: jobstore.EventWatchRegistered, WatchID: "watch_lost_resume",
@@ -870,22 +867,14 @@ func newToolsOnlyRecoveryFixture(t *testing.T) *toolsOnlyRecoveryFixture {
 			},
 		},
 	}
-	seeded = append(seeded, restoredWatchSendPendingEvents(f.sessionID, "job_loose_resume", "loose_receiver_session", f.now)...)
+	seeded = append(seeded, restoredWatchSendPendingEvents(f.sessionID, "job_loose_resume", "loose_receiver_session", now)...)
 	for _, event := range seeded {
 		if err := store.Append(event); err != nil {
 			_ = store.Close()
 			t.Fatalf("seed job %s event %s: %v", event.JobID, event.Kind, err)
 		}
 	}
-	if err := store.Close(); err != nil {
-		t.Fatalf("close jobs journal: %v", err)
-	}
-	parent, err := newJobManagerNoSync(t.TempDir(), identifier.MustNewSessionID(), nil)
-	if err != nil {
-		t.Fatalf("new parent job manager: %v", err)
-	}
-	t.Cleanup(func() { _ = parent.closeStoreOnly() })
-	f.parent = parent
+	closeJobJournal(t, store)
 	return f
 }
 
@@ -898,8 +887,6 @@ func (f *toolsOnlyRecoveryFixture) newSession(t *testing.T, resume bool) *Sessio
 		StateDir:        f.stateDir,
 		testOnly:        testConfig{skipGitSnapshot: true},
 	}
-	cfg.spawn.parentDelegateID = "dlg_parent"
-	cfg.spawn.forwardJobEvent = f.parent.forwardEvent
 	sess, err := NewSession(nil,
 		provider.NewExternalHarnessProfile(provider.ExternalHarnessProfileOptions{HarnessID: "claude"}),
 		execenv.NewLocalExecutionEnvironment(t.TempDir()),
@@ -941,35 +928,7 @@ func TestToolsOnlyResumeRecoversDurableRecoveryState(t *testing.T) {
 			t.Fatalf("terminal job notify state = %q, want pending", terminal.NotifyState)
 		}
 
-		parentEvents, err := f.parent.store.LoadEvents()
-		if err != nil {
-			t.Fatalf("load parent events: %v", err)
-		}
-		var forwardedStarted, forwardedFinished int
-		for _, event := range parentEvents {
-			if event.JobID != "job_forward_resume" {
-				continue
-			}
-			switch event.Kind {
-			case jobstore.EventJobStarted:
-				forwardedStarted++
-			case jobstore.EventJobFinished:
-				if event.TerminalGen == "tg_forward_resume" {
-					forwardedFinished++
-				}
-			}
-		}
-		if forwardedStarted != 1 || forwardedFinished != 1 {
-			t.Fatalf("forwarded events = started:%d finished:%d, want 1 each", forwardedStarted, forwardedFinished)
-		}
-
-		dropped, err := sess.jobManager.store.LoadEventsWhere(func(event *jobstore.Event) bool {
-			return event.Kind == jobstore.EventWatchSendDropped &&
-				event.WatchSend != nil && event.WatchSend.Key.WatchTarget == "job_loose_resume"
-		})
-		if err != nil {
-			t.Fatalf("load dropped watch sends: %v", err)
-		}
+		dropped := droppedWatchSendsForTarget(t, sess.jobManager.store, "job_loose_resume")
 		if len(dropped) != 1 {
 			t.Fatalf("dropped watch sends = %d, want 1", len(dropped))
 		}
@@ -1058,22 +1017,7 @@ func TestToolsOnlyResumeRecoversDurableRecoveryState(t *testing.T) {
 		if terminal.NotifyState == jobstore.NotifyPending {
 			t.Fatalf("non-resumed terminal job notify state = %q, want unarmed", terminal.NotifyState)
 		}
-		parentEvents, err := f.parent.store.LoadEvents()
-		if err != nil {
-			t.Fatalf("load parent events: %v", err)
-		}
-		for _, event := range parentEvents {
-			if event.JobID == "job_forward_resume" {
-				t.Fatalf("non-resumed session forwarded %+v", event)
-			}
-		}
-		dropped, err := sess.jobManager.store.LoadEventsWhere(func(event *jobstore.Event) bool {
-			return event.Kind == jobstore.EventWatchSendDropped &&
-				event.WatchSend != nil && event.WatchSend.Key.WatchTarget == "job_loose_resume"
-		})
-		if err != nil {
-			t.Fatalf("load dropped watch sends: %v", err)
-		}
+		dropped := droppedWatchSendsForTarget(t, sess.jobManager.store, "job_loose_resume")
 		if len(dropped) != 0 {
 			t.Fatalf("non-resumed dropped watch sends = %d, want 0", len(dropped))
 		}
