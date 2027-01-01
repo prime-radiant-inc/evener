@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"maps"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/internal/testperm"
 )
 
 // freshXDGCommandsDir points XDG_CONFIG_HOME at a fresh temp directory and
@@ -190,5 +192,69 @@ func checkEvenerwideWarnings(t *testing.T, warnings []events.WarningData, userDi
 	}
 	if tc.wantCompatCode && warnings[0].Code != events.WarningCodePluginCompatibility {
 		t.Errorf("warning code = %q, want %q", warnings[0].Code, events.WarningCodePluginCompatibility)
+	}
+}
+
+func TestScanEvenerwideDir_Unreadable(t *testing.T) {
+	for _, unreadableDir := range []bool{true, false} {
+		name := "unreadable_file"
+		if unreadableDir {
+			name = "unreadable_dir"
+		}
+		t.Run(name, func(t *testing.T) {
+			testperm.RequireUnreadablePathEnforced(t)
+			dir := t.TempDir()
+			scanDir := dir
+			target := filepath.Join(dir, "secret.md")
+			restoreMode := os.FileMode(0o644)
+			if unreadableDir {
+				scanDir = filepath.Join(dir, "unreadable")
+				mustMkdirAll(t, scanDir)
+				target = filepath.Join(scanDir, "x.md")
+				restoreMode = 0o755
+			}
+			if err := os.WriteFile(target, []byte("body"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			chmodPath := target
+			if unreadableDir {
+				chmodPath = scanDir
+			}
+			if err := os.Chmod(chmodPath, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(chmodPath, restoreMode) })
+
+			out := map[string]Command{}
+			var warnings []events.WarningData
+			scanEvenerwideDir(scanDir, "user", out, &warnings)
+			if len(warnings) == 0 {
+				t.Errorf("expected %s warning, got none", name)
+			}
+		})
+	}
+}
+
+func TestDiscoverEvenerWideCommands_HomeFallback(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", home)
+	loadFixtureFiles(t, filepath.Join(home, ".config", "evener", "commands"), map[string]string{
+		"home.md": "home body",
+	})
+	got, warnings := DiscoverEvenerWideCommands(nil)
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", warnings)
+	}
+	cmd, ok := got["home"]
+	if !ok || cmd.Source != "user" || cmd.Body != "home body" {
+		t.Fatalf("commands = %+v, want user command 'home' with body 'home body'", got)
+	}
+
+	orig := evenerwideUserHomeDir
+	t.Cleanup(func() { evenerwideUserHomeDir = orig })
+	evenerwideUserHomeDir = func() (string, error) { return "", os.ErrNotExist }
+	if dir := globalCommandsDir(); dir != "" {
+		t.Fatalf("globalCommandsDir() with UserHomeDir error = %q, want empty", dir)
 	}
 }

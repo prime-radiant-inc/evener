@@ -36,59 +36,37 @@ func resetLoginShellPATHCache(t *testing.T) {
 	loginShellPATHMu.Unlock()
 }
 
-// --- kata 31gh: developer PATH -------------------------------------------
-
-// TestCommandEnvironment_LoginShellPATHOverridesInherited is the kata 31gh
-// regression: a daemon/session launched from a context whose inherited PATH
-// lacks the developer's tool directories (macOS launchd/GUI/systemd skip the
-// shell rc chain that adds e.g. /opt/homebrew/bin) must still give spawned
-// commands the login shell's PATH.
-func TestCommandEnvironment_LoginShellPATHOverridesInherited(t *testing.T) {
-	env := &LocalExecutionEnvironment{
-		RootDir: t.TempDir(),
-		inheritedEnv: func() []string {
-			return []string{"PATH=/usr/bin:/bin", "HOME=/home/dev"}
-		},
-		LoginPATH: "/opt/homebrew/bin:/usr/bin:/bin",
-	}
-	got := envToMap(env.commandEnvironment(nil))
-	if got["PATH"] != "/opt/homebrew/bin:/usr/bin:/bin" {
-		t.Fatalf("PATH = %q, want the login-shell PATH", got["PATH"])
-	}
-	if got["HOME"] != "/home/dev" {
-		t.Fatalf("HOME = %q, unrelated vars must flow through untouched", got["HOME"])
-	}
-	if n := countKey(env.commandEnvironment(nil), "PATH"); n != 1 {
-		t.Fatalf("PATH must appear exactly once in the command env, got %d", n)
-	}
-}
-
-// TestCommandEnvironment_ExtraPATHWinsOverLoginShell: a caller-supplied PATH
-// in extra (e.g. injectLocalVenvPath's caller) stays authoritative over the
-// login-shell override.
-func TestCommandEnvironment_ExtraPATHWinsOverLoginShell(t *testing.T) {
-	env := &LocalExecutionEnvironment{
-		RootDir:      t.TempDir(),
-		inheritedEnv: func() []string { return []string{"PATH=/usr/bin"} },
-		LoginPATH:    "/opt/homebrew/bin:/usr/bin",
-	}
-	got := envToMap(env.commandEnvironment(map[string]string{"PATH": "/explicit/bin"}))
-	if got["PATH"] != "/explicit/bin" {
-		t.Fatalf("PATH = %q, want the caller-supplied override", got["PATH"])
-	}
-}
-
-// TestCommandEnvironment_NoLoginPATHLeavesInheritedUnchanged: an empty
-// LoginPATH (probe never ran, failed, or timed out) is byte-identical to
-// today's behavior.
-func TestCommandEnvironment_NoLoginPATHLeavesInheritedUnchanged(t *testing.T) {
-	env := &LocalExecutionEnvironment{
-		RootDir:      t.TempDir(),
-		inheritedEnv: func() []string { return []string{"PATH=/usr/bin:/bin"} },
-	}
-	got := envToMap(env.commandEnvironment(nil))
-	if got["PATH"] != "/usr/bin:/bin" {
-		t.Fatalf("PATH = %q, want the inherited PATH unchanged", got["PATH"])
+// LoginPATH overrides inherited PATH once, yields to explicit extra PATH, and
+// leaves inherited PATH untouched when unset.
+func TestCommandEnvironment_LoginPATH(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		inherited []string
+		loginPATH string
+		extra     map[string]string
+		wantPATH  string
+	}{
+		{"login overrides inherited", []string{"PATH=/usr/bin:/bin", "HOME=/home/dev"}, "/opt/homebrew/bin:/usr/bin:/bin", nil, "/opt/homebrew/bin:/usr/bin:/bin"},
+		{"extra wins over login", []string{"PATH=/usr/bin"}, "/opt/homebrew/bin:/usr/bin", map[string]string{"PATH": "/explicit/bin"}, "/explicit/bin"},
+		{"empty login keeps inherited", []string{"PATH=/usr/bin:/bin"}, "", nil, "/usr/bin:/bin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := &LocalExecutionEnvironment{
+				RootDir:      t.TempDir(),
+				inheritedEnv: func() []string { return tc.inherited },
+				LoginPATH:    tc.loginPATH,
+			}
+			got := env.commandEnvironment(tc.extra)
+			if m := envToMap(got); m["PATH"] != tc.wantPATH {
+				t.Fatalf("PATH = %q, want %q", m["PATH"], tc.wantPATH)
+			}
+			if n := countKey(got, "PATH"); n != 1 {
+				t.Fatalf("PATH appeared %d times, want 1", n)
+			}
+			if tc.name == "login overrides inherited" && envToMap(got)["HOME"] != "/home/dev" {
+				t.Fatalf("unrelated HOME dropped: %v", got)
+			}
+		})
 	}
 }
 
@@ -344,12 +322,13 @@ func TestCommandEnvironment_UnsandboxedSessionExportsScratchVars(t *testing.T) {
 	base := worldTempForTest(t)
 	home := t.TempDir()
 	worktree := filepath.Join(home, "project")
-	if err := os.MkdirAll(worktree, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	mkdirAll(t, worktree)
 	env := NewLocalExecutionEnvironment(worktree)
 	env.SetScratchIdentity("ROOT", "S1")
-	t.Cleanup(env.Cleanup)
+	t.Cleanup(func() {
+		env.Cleanup()
+		_ = env.DisposeSessionScratch()
+	})
 	got := envToMap(env.commandEnvironment(nil))
 	scratch, ok := got["EVENER_SCRATCH_DIR"]
 	if !ok || strings.TrimSpace(scratch) == "" {
@@ -589,12 +568,8 @@ func TestUnsandboxedScratchDirConcurrentProvisioning(t *testing.T) {
 func TestUnsandboxedScratchDirGitProbeDoesNotSelfDeadlock(t *testing.T) {
 	repo := filepath.Join(t.TempDir(), "repo")
 	work := filepath.Join(repo, "work")
-	if err := os.MkdirAll(work, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, ".git"), []byte("not a gitdir pointer\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	mkdirAll(t, work)
+	writeTestFile(t, filepath.Join(repo, ".git"), "not a gitdir pointer\n")
 	if _, ok := structuralWorktreeRoot(work); ok {
 		t.Fatal("layout no longer misses structuralWorktreeRoot; this test would not exercise the git fallback")
 	}
@@ -686,5 +661,525 @@ func TestWithSandboxInvocationGrant_NoGrantNeeded(t *testing.T) {
 				t.Fatalf("WithSandboxInvocationGrant(%q, %q) returned %T %p, want original env %p", tc.path, tc.target, got, got, tc.env)
 			}
 		})
+	}
+}
+
+// cacheTestEnv is an unsandboxed environment whose scratch and world-usable
+// temp directory are confined to the test's own temp dirs, so a test can
+// derive and re-derive child environments without reading or littering the
+// machine's real temp.
+func cacheTestEnv(t *testing.T) *LocalExecutionEnvironment {
+	t.Helper()
+	env := NewLocalExecutionEnvironment(t.TempDir())
+	env.sandboxTmpBase = t.TempDir()
+	worldTempForTest(t)
+	t.Cleanup(env.Cleanup)
+	return env
+}
+
+// TestCommandEnvironment_ReusesDerivedBase pins the cache: after the first
+// spawn derives this environment's base child environment, later spawns reuse
+// it and pay only for the per-call parts — the inherited-environment snapshot,
+// one output slice, and the caller's extra map. Rebuilding the filtered base
+// (a secret-name scan of every inherited variable) allocates far more.
+//
+// Not parallel: AllocsPerRun pins GOMAXPROCS to 1.
+func TestCommandEnvironment_ReusesDerivedBase(t *testing.T) {
+	env := cacheTestEnv(t)
+	extra := map[string]string{"EVENER_CALLER": "1"}
+	_ = env.commandEnvironment(extra) // first derivation fills the cache
+
+	const maxAllocs = 4
+	if allocs := testing.AllocsPerRun(20, func() { _ = env.commandEnvironment(extra) }); allocs > maxAllocs {
+		t.Fatalf("commandEnvironment allocates %.1f times per call once the base is cached, want <=%d: the filtered base is being rebuilt", allocs, maxAllocs)
+	}
+}
+
+// TestCommandEnvironment_CacheInvalidatesOnEnvPolicyChange: EnvPolicy is an
+// input to the filtered base, so changing it must reach the next spawn. A
+// cache that ignored the policy would keep handing the child the variables the
+// new policy excludes.
+func TestCommandEnvironment_CacheInvalidatesOnEnvPolicyChange(t *testing.T) {
+	t.Setenv("EVENER_CACHE_POLICY_MARKER", "present")
+	env := cacheTestEnv(t)
+	if got := envToMap(env.commandEnvironment(nil)); got["EVENER_CACHE_POLICY_MARKER"] != "present" {
+		t.Fatalf("first command environment lacks the inherited marker: %v", got)
+	}
+
+	env.EnvPolicy = EnvPolicyNone
+	got := envToMap(env.commandEnvironment(nil))
+	if _, ok := got["EVENER_CACHE_POLICY_MARKER"]; ok {
+		t.Fatalf("EnvPolicyNone still inherited EVENER_CACHE_POLICY_MARKER: the cached base ignored the policy change")
+	}
+	if _, ok := got["HOME"]; ok {
+		t.Fatalf("EnvPolicyNone still inherited HOME: the cached base ignored the policy change")
+	}
+}
+
+// TestCommandEnvironment_CacheInvalidatesOnLoginPATHChange: LoginPATH is an
+// input to the derived base, so setting it (or clearing it) must reach the
+// next spawn, and the override must still appear exactly once.
+func TestCommandEnvironment_CacheInvalidatesOnLoginPATHChange(t *testing.T) {
+	t.Setenv("PATH", "/inherited/bin")
+	env := cacheTestEnv(t)
+	if got := envToMap(env.commandEnvironment(nil))["PATH"]; got != "/inherited/bin" {
+		t.Fatalf("PATH = %q, want the inherited value before any LoginPATH override", got)
+	}
+
+	env.LoginPATH = "/login/bin:/usr/bin"
+	overridden := env.commandEnvironment(nil)
+	if got := envToMap(overridden)["PATH"]; got != env.LoginPATH {
+		t.Fatalf("PATH = %q, want the new LoginPATH %q: the cached base ignored the PATH change", got, env.LoginPATH)
+	}
+	if n := countKey(overridden, "PATH"); n != 1 {
+		t.Fatalf("PATH appears %d times, want the override to replace the inherited value", n)
+	}
+
+	env.LoginPATH = ""
+	if got := envToMap(env.commandEnvironment(nil))["PATH"]; got != "/inherited/bin" {
+		t.Fatalf("PATH = %q after clearing LoginPATH, want the inherited value back", got)
+	}
+}
+
+// TestCommandEnvironment_CacheSeesScratchReplacement: a scratch this env
+// stops owning (DisposeUnsandboxedScratch removes it) must not come back from
+// the cache; the next spawn mints a fresh one and exports that.
+func TestCommandEnvironment_CacheSeesScratchReplacement(t *testing.T) {
+	env := cacheTestEnv(t)
+	first := envToMap(env.commandEnvironment(nil))["EVENER_SCRATCH_DIR"]
+	if first == "" {
+		t.Fatal("unsandboxed command environment exported no EVENER_SCRATCH_DIR")
+	}
+	env.DisposeUnsandboxedScratch()
+	if _, err := os.Stat(first); !os.IsNotExist(err) {
+		t.Fatalf("disposed scratch %q still exists: %v", first, err)
+	}
+
+	second := envToMap(env.commandEnvironment(nil))["EVENER_SCRATCH_DIR"]
+	if second == "" || second == first {
+		t.Fatalf("EVENER_SCRATCH_DIR = %q after the scratch was disposed (was %q), want a freshly minted directory", second, first)
+	}
+	if _, err := os.Stat(second); err != nil {
+		t.Fatalf("freshly exported scratch %q does not exist: %v", second, err)
+	}
+}
+
+// TestCommandEnvironment_CacheSeesAdoptedScratch: a scratch moved onto this
+// env (AdoptSessionScratch) must be exported by the next spawn even though a
+// base was derived earlier. The env here starts with provisioning failed, so
+// its cached base has no EVENER_SCRATCH_DIR to return.
+func TestCommandEnvironment_CacheSeesAdoptedScratch(t *testing.T) {
+	source := cacheTestEnv(t)
+	source.inheritedEnv = cacheTestInherited
+	want := envToMap(source.commandEnvironment(nil))["EVENER_SCRATCH_DIR"]
+	if want == "" {
+		t.Fatal("source env exported no EVENER_SCRATCH_DIR")
+	}
+
+	target := cacheTestEnv(t)
+	target.inheritedEnv = cacheTestInherited
+	target.scratchMu.Lock()
+	target.unsandboxedScratchFailed = true
+	target.scratchMu.Unlock()
+	if got := envToMap(target.commandEnvironment(nil))["EVENER_SCRATCH_DIR"]; got != "" {
+		t.Fatalf("target exported scratch %q although its provisioning had failed", got)
+	}
+
+	target.scratchMu.Lock()
+	target.unsandboxedScratchFailed = false
+	target.scratchMu.Unlock()
+	target.AdoptSessionScratch(source)
+
+	if got := envToMap(target.commandEnvironment(nil))["EVENER_SCRATCH_DIR"]; got != want {
+		t.Fatalf("EVENER_SCRATCH_DIR = %q after adopting %q, want the adopted scratch: the cached base ignored the move", got, want)
+	}
+}
+
+// TestCommandEnvironment_CacheSeesProcessEnvChange: the process environment is
+// itself an input, so a variable added after the base was derived must reach
+// the next spawn. This is what lets the cache be invisible in behavior rather
+// than a snapshot the environment can never escape.
+func TestCommandEnvironment_CacheSeesProcessEnvChange(t *testing.T) {
+	env := cacheTestEnv(t)
+	if _, ok := envToMap(env.commandEnvironment(nil))["EVENER_CACHE_LATE_MARKER"]; ok {
+		t.Fatal("EVENER_CACHE_LATE_MARKER was inherited before it was set")
+	}
+
+	t.Setenv("EVENER_CACHE_LATE_MARKER", "late")
+	if got := envToMap(env.commandEnvironment(nil))["EVENER_CACHE_LATE_MARKER"]; got != "late" {
+		t.Fatalf("EVENER_CACHE_LATE_MARKER = %q after being set, want the new value from the next spawn", got)
+	}
+}
+
+// TestCommandEnvironment_CacheSeesInheritedSourceChange: the test seam that
+// stands in for the process environment is an input too, so a source whose
+// answer changes between spawns must invalidate the base.
+func TestCommandEnvironment_CacheSeesInheritedSourceChange(t *testing.T) {
+	inherited := []string{"PATH=/usr/bin", "EVENER_CACHE_SOURCE=first"}
+	env := NewLocalExecutionEnvironment(t.TempDir())
+	env.sandboxTmpBase = t.TempDir()
+	worldTempForTest(t)
+	env.inheritedEnv = func() []string { return inherited }
+	t.Cleanup(env.Cleanup)
+
+	if got := envToMap(env.commandEnvironment(nil))["EVENER_CACHE_SOURCE"]; got != "first" {
+		t.Fatalf("EVENER_CACHE_SOURCE = %q, want first", got)
+	}
+	inherited = []string{"PATH=/usr/bin", "EVENER_CACHE_SOURCE=second"}
+	if got := envToMap(env.commandEnvironment(nil))["EVENER_CACHE_SOURCE"]; got != "second" {
+		t.Fatalf("EVENER_CACHE_SOURCE = %q after the source changed, want second: the cached base ignored the new source", got)
+	}
+}
+
+// cacheTestInherited is a fixed inherited environment, so a test that reads
+// EVENER_SCRATCH_DIR observes only what this env exports rather than the
+// ambient session scratch the test process itself carries.
+func cacheTestInherited() []string { return []string{"PATH=/usr/bin:/bin"} }
+
+// TestCommandEnvironment_CallerExtraLayersOverCachedBase: the caller's extra
+// map stays per-call. It overrides the cached base (login PATH, scratch vars,
+// inherited vars), filters a secret-named key under the default policy, and
+// leaves the cache untouched for the next spawn.
+func TestCommandEnvironment_CallerExtraLayersOverCachedBase(t *testing.T) {
+	t.Setenv("PATH", "/inherited/bin")
+	env := cacheTestEnv(t)
+	_ = env.commandEnvironment(nil) // fill the cache
+
+	gotEnv := env.commandEnvironment(map[string]string{
+		"PATH":                 "/explicit/bin",
+		"EVENER_SCRATCH_DIR":   "/explicit/scratch",
+		"EVENER_CALLER_ONLY":   "1",
+		"EVENER_CALLER_SECRET": "secret",
+	})
+	got := envToMap(gotEnv)
+	if got["PATH"] != "/explicit/bin" {
+		t.Fatalf("PATH = %q, want the caller's override", got["PATH"])
+	}
+	paths := 0
+	for _, kv := range gotEnv {
+		if strings.HasPrefix(kv, "PATH=") {
+			paths++
+		}
+	}
+	if paths != 1 {
+		t.Fatalf("child environment carries %d PATH entries, want one: an override must replace the base entry, not shadow it", paths)
+	}
+	if got["EVENER_SCRATCH_DIR"] != "/explicit/scratch" {
+		t.Fatalf("EVENER_SCRATCH_DIR = %q, want the caller's override", got["EVENER_SCRATCH_DIR"])
+	}
+	if got["EVENER_CALLER_ONLY"] != "1" {
+		t.Fatalf("EVENER_CALLER_ONLY = %q, want the caller's value", got["EVENER_CALLER_ONLY"])
+	}
+	if _, ok := got["EVENER_CALLER_SECRET"]; ok {
+		t.Fatal("default policy passed a secret-named caller variable through")
+	}
+
+	again := envToMap(env.commandEnvironment(nil))
+	if again["PATH"] != "/inherited/bin" {
+		t.Fatalf("PATH = %q after a caller override, want the cached base unchanged", again["PATH"])
+	}
+	if _, ok := again["EVENER_CALLER_ONLY"]; ok {
+		t.Fatal("a caller-only variable leaked into the cached base")
+	}
+
+	// CoreOnly restricts inherited entries to the core set but has always
+	// passed explicitly supplied entries through, secret-named or not: the
+	// caller named the variable, so the policy does not second-guess it.
+	env.EnvPolicy = EnvPolicyCoreOnly
+	t.Setenv("EVENER_INHERITED_ONLY", "1")
+	core := envToMap(env.commandEnvironment(map[string]string{
+		"EXTRA_SECRET": "explicit-is-allowed",
+	}))
+	if core["EXTRA_SECRET"] != "explicit-is-allowed" {
+		t.Fatalf("EnvPolicyCoreOnly dropped an explicitly supplied secret-named variable: %q", core["EXTRA_SECRET"])
+	}
+	if _, ok := core["EVENER_INHERITED_ONLY"]; ok {
+		t.Fatal("EnvPolicyCoreOnly passed a non-core inherited variable through")
+	}
+}
+
+// TestEnsureSessionScratchOpensNamedScratchOnce pins the eager named-scratch
+// contract: a session-named environment opens its directory in the root
+// session's tree eagerly and reports it, a second call reuses it without
+// minting another, and the path is the one spawned commands already receive.
+func TestEnsureSessionScratchOpensNamedScratchOnce(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	canonicalBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", base, err)
+	}
+	env := NewLocalExecutionEnvironment(t.TempDir())
+	env.sandboxTmpBase = base
+	env.SetScratchIdentity("EAGERROOT", "EAGERSESS")
+	t.Cleanup(func() {
+		env.Cleanup()
+		_ = env.DisposeSessionScratch()
+	})
+
+	dir, created, err := env.EnsureSessionScratch()
+	if err != nil {
+		t.Fatalf("EnsureSessionScratch: %v", err)
+	}
+	if !created {
+		t.Fatal("first EnsureSessionScratch did not report a newly provisioned scratch")
+	}
+	want := sandbox.SessionScratchDirPath(canonicalBase, "EAGERROOT", "EAGERSESS")
+	if dir != want {
+		t.Fatalf("EnsureSessionScratch = %q, want the named scratch %q", dir, want)
+	}
+	if info, err := os.Lstat(dir); err != nil {
+		t.Fatalf("stat scratch: %v", err)
+	} else if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("scratch %q is not a real directory: %v", dir, info.Mode())
+	}
+	if got := env.SessionScratchDir(); got != dir {
+		t.Fatalf("SessionScratchDir = %q, want the provisioned %q", got, dir)
+	}
+
+	again, createdAgain, err := env.EnsureSessionScratch()
+	if err != nil {
+		t.Fatalf("second EnsureSessionScratch: %v", err)
+	}
+	if createdAgain {
+		t.Error("second EnsureSessionScratch reported a newly provisioned scratch")
+	}
+	if again != dir {
+		t.Errorf("second EnsureSessionScratch = %q, want the first %q", again, dir)
+	}
+}
+
+// TestEnsureSessionScratchTransientFailureDoesNotLatchOrFallBack pins the
+// failure contract: a contended named scratch returns the error without
+// latching the unsandboxed failure flag and without minting a disposable
+// disposable directory, so a retry once the contention clears succeeds
+// in the session's own directory.
+func TestEnsureSessionScratchTransientFailureDoesNotLatchOrFallBack(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	canonicalBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", base, err)
+	}
+	worktree := t.TempDir()
+
+	holder := NewLocalExecutionEnvironment(worktree)
+	holder.sandboxTmpBase = base
+	holder.SetScratchIdentity("CONTENDROOT", "CONTENDSESS")
+	t.Cleanup(func() {
+		holder.Cleanup()
+		_ = holder.DisposeSessionScratch()
+	})
+	held, created, err := holder.EnsureSessionScratch()
+	if err != nil || !created {
+		t.Fatalf("holder EnsureSessionScratch: dir=%q created=%v err=%v", held, created, err)
+	}
+	_ = held
+
+	env := NewLocalExecutionEnvironment(worktree)
+	env.sandboxTmpBase = base
+	env.SetScratchIdentity("CONTENDROOT", "CONTENDSESS")
+	t.Cleanup(func() {
+		env.Cleanup()
+		_ = env.DisposeSessionScratch()
+	})
+
+	dir, created, err := env.EnsureSessionScratch()
+	if err == nil {
+		t.Fatal("EnsureSessionScratch opened a scratch whose lease another owner holds")
+	}
+	if created || dir != "" {
+		t.Fatalf("contended EnsureSessionScratch = (%q, %v), want (\"\", false)", dir, created)
+	}
+	if env.unsandboxedScratchFailed {
+		t.Error("a transient named-scratch failure latched unsandboxedScratchFailed")
+	}
+	env.scratchMu.Lock()
+	provisioned := env.unsandboxedScratch
+	env.scratchMu.Unlock()
+	if provisioned != nil {
+		t.Errorf("a transient named-scratch failure left a provisioned scratch: %q", provisioned.Dir)
+	}
+	user := sandbox.UserTempDir(canonicalBase)
+	entries, err := os.ReadDir(user)
+	if err != nil {
+		t.Fatalf("ReadDir(%q): %v", user, err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "scratch" {
+		t.Fatalf("per-user directory holds %v, want only named scratch and no disposable one", entries)
+	}
+
+	// Clearing the contention lets the retry land in the same session directory.
+	holder.scratchMu.Lock()
+	holderScratch := holder.unsandboxedScratch
+	holder.scratchMu.Unlock()
+	if err := holderScratch.Retain(); err != nil {
+		t.Fatalf("release holder lease: %v", err)
+	}
+	dir, created, err = env.EnsureSessionScratch()
+	if err != nil {
+		t.Fatalf("retry after contention cleared: %v", err)
+	}
+	if !created {
+		t.Error("retry after contention cleared did not report a newly provisioned scratch")
+	}
+	want := sandbox.SessionScratchDirPath(canonicalBase, "CONTENDROOT", "CONTENDSESS")
+	if dir != want {
+		t.Errorf("retry scratch = %q, want %q", dir, want)
+	}
+}
+
+// TestEnsureSessionScratchUnnamedMintsDisposable pins the unnamed/test shape:
+// an environment with no scratch identity still provisions a disposable
+// directory eagerly, which is what stateless tests and
+// library embeddings rely on.
+func TestEnsureSessionScratchUnnamedMintsDisposable(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	canonicalBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", base, err)
+	}
+	env := NewLocalExecutionEnvironment(t.TempDir())
+	env.sandboxTmpBase = base
+	t.Cleanup(func() {
+		env.Cleanup()
+		_ = env.DisposeSessionScratch()
+	})
+
+	dir, created, err := env.EnsureSessionScratch()
+	if err != nil {
+		t.Fatalf("EnsureSessionScratch: %v", err)
+	}
+	if !created {
+		t.Fatal("unnamed EnsureSessionScratch did not report a newly provisioned scratch")
+	}
+	if filepath.Dir(dir) != filepath.Join(sandbox.UserTempDir(canonicalBase), "disposable") {
+		t.Fatalf("unnamed scratch = %q, want a disposable directory in %q", dir, canonicalBase)
+	}
+	if _, createdAgain, err := env.EnsureSessionScratch(); err != nil || createdAgain {
+		t.Fatalf("second unnamed EnsureSessionScratch: created=%v err=%v", createdAgain, err)
+	}
+}
+
+// A workspace that contains the temp dir still gets its scratch there.
+func TestScratchInsideWorkspace(t *testing.T) {
+	t.Parallel()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := NewLocalExecutionEnvironment(base)
+	env.sandboxTmpBase = base
+	t.Cleanup(func() {
+		env.Cleanup()
+		_ = env.DisposeSessionScratch()
+	})
+
+	dir, _, err := env.EnsureSessionScratch()
+	if err != nil {
+		t.Fatalf("EnsureSessionScratch: %v", err)
+	}
+	if !strings.HasPrefix(dir, base+string(filepath.Separator)) {
+		t.Fatalf("scratch = %q, want a path under the workspace's temp base %q", dir, base)
+	}
+}
+
+func TestEnsureUnderRoot(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "root")
+	sub := filepath.Join(root, "subdir")
+	sibling := filepath.Join(parent, "root-sibling")
+	for _, dir := range []string{sub, sibling} {
+		mkdirAll(t, dir)
+	}
+	outside := t.TempDir()
+
+	tests := []struct {
+		name    string
+		root    string
+		path    string
+		wantErr bool
+	}{
+		{name: "filesystem root contains itself", root: "/", path: "/"},
+		{name: "filesystem root contains direct child", root: "/", path: "/etc"},
+		{name: "filesystem root contains nested child", root: "/", path: "/etc/hosts"},
+		{name: "workspace root contains itself", root: root, path: root},
+		{name: "workspace root contains subdirectory", root: root, path: sub},
+		{name: "workspace root rejects unrelated directory", root: root, path: outside, wantErr: true},
+		{name: "workspace root rejects sibling with root prefix", root: root, path: sibling, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := NewLocalExecutionEnvironment(tc.root).EnsureUnderRoot(tc.path)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("EnsureUnderRoot(%q) under root %q error = %v, wantErr %v", tc.path, tc.root, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// A path that does not exist yet resolves through its nearest existing
+// ancestor. A path that exists but does not resolve has no known location, so
+// it is not under the root.
+func TestResolveUnderRoot(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "root")
+	outside := filepath.Join(base, "outside")
+	linkedRoot := filepath.Join(base, "linked-root")
+	for _, dir := range []string{filepath.Join(root, "docs"), outside} {
+		mkdirAll(t, dir)
+	}
+	for _, file := range []string{filepath.Join(root, "docs", "plan.md"), filepath.Join(outside, "plan.md")} {
+		writeTestFile(t, file, "plan")
+	}
+	for link, target := range map[string]string{
+		linkedRoot:                         root,
+		filepath.Join(root, "latest.md"):   filepath.Join("docs", "plan.md"),
+		filepath.Join(root, "docs-link"):   "docs",
+		filepath.Join(root, "broken"):      "missing.md",
+		filepath.Join(root, "loop"):        "loop",
+		filepath.Join(root, "elsewhere"):   outside,
+		filepath.Join(root, "broken-away"): filepath.Join(outside, "missing"),
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, spelling := range []string{root, linkedRoot} {
+		env := NewLocalExecutionEnvironment(spelling)
+		for _, tc := range []struct{ path, want string }{
+			{"", ""},
+			{"docs/plan.md", "docs/plan.md"},
+			{"latest.md", "docs/plan.md"},
+			{"new.md", "new.md"},
+			{"new/dir/file.md", "new/dir/file.md"},
+			{"docs-link/new.md", "docs/new.md"},
+		} {
+			got, err := env.ResolveUnderRoot(filepath.Join(spelling, tc.path))
+			if want := filepath.Join(root, tc.want); err != nil || got != want {
+				t.Errorf("root %q: ResolveUnderRoot(%q) = %q, %v; want %q", spelling, tc.path, got, err, want)
+			}
+		}
+		for _, path := range []string{"broken", "broken/new.md", "loop", "broken-away", "broken-away/new.md"} {
+			if got, err := env.ResolveUnderRoot(filepath.Join(spelling, path)); !errors.Is(err, ErrUnresolvedPath) {
+				t.Errorf("root %q: ResolveUnderRoot(%q) = %q, %v; want ErrUnresolvedPath", spelling, path, got, err)
+			}
+		}
+		for _, path := range []string{"elsewhere", "elsewhere/plan.md", "elsewhere/new.md", "../outside/plan.md"} {
+			if got, err := env.ResolveUnderRoot(filepath.Join(spelling, path)); err == nil || errors.Is(err, ErrUnresolvedPath) {
+				t.Errorf("root %q: ResolveUnderRoot(%q) = %q, %v; want a refusal other than ErrUnresolvedPath", spelling, path, got, err)
+			}
+		}
+	}
+
+	missingRoot := NewLocalExecutionEnvironment(filepath.Join(linkedRoot, "later"))
+	got, err := missingRoot.ResolveUnderRoot(filepath.Join(linkedRoot, "later", "new.md"))
+	if want := filepath.Join(root, "later", "new.md"); err != nil || got != want {
+		t.Errorf("root not created yet: got %q, %v; want %q", got, err, want)
 	}
 }

@@ -1,8 +1,11 @@
 package sandbox
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -600,65 +603,38 @@ func envFloorTmpDir(t *testing.T, pattern string) string {
 	return dir
 }
 
-func TestEnvFloorDropsExternalKubeconfigKeepsInternal(t *testing.T) {
-	policy := ResolvedPolicy{
-		Mode: ModeWorkspaceWrite, CacheStrategy: CacheNone,
-		Git: GitLayout{WorktreeRoot: "/work/proj"},
-	}
-	external := ApplyEnvFloor([]string{"KUBECONFIG=/fixture-home/u/.kube/config"}, policy, SessionDirs{Scratch: "/session-scratch"}, policy.SessionDir)
-	if _, ok := envValue(external, "KUBECONFIG"); ok {
-		t.Errorf("floor must drop a worktree-external KUBECONFIG: %v", external)
-	}
-	internal := ApplyEnvFloor([]string{"KUBECONFIG=/work/proj/kubeconfig"}, policy, SessionDirs{Scratch: "/session-scratch"}, policy.SessionDir)
-	if v, ok := envValue(internal, "KUBECONFIG"); !ok || v != "/work/proj/kubeconfig" {
-		t.Errorf("floor must keep an in-worktree KUBECONFIG: %v", internal)
-	}
-}
-
-// A colon-separated KUBECONFIG (kubectl merges every entry) must be dropped when
-// ANY absolute entry lands outside the granted roots: keeping the var would leave
-// the external cluster config merged into the sandboxed session's kubeconfig.
-func TestEnvFloorDropsKubeconfigListWithExternalEntry(t *testing.T) {
-	policy := ResolvedPolicy{
-		Mode: ModeWorkspaceWrite, CacheStrategy: CacheNone,
-		Git: GitLayout{WorktreeRoot: "/work/proj"},
-	}
-	// One in-worktree entry, one external entry: the external one must poison the
-	// whole var, so the floor drops it.
-	mixed := ApplyEnvFloor([]string{"KUBECONFIG=/work/proj/kc:/fixture-home/u/.kube/config"}, policy, SessionDirs{Scratch: "/session-scratch"}, policy.SessionDir)
-	if _, ok := envValue(mixed, "KUBECONFIG"); ok {
-		t.Errorf("floor must drop a KUBECONFIG list containing an external entry: %v", mixed)
-	}
-	// All entries in-worktree: the var survives.
-	internal := ApplyEnvFloor([]string{"KUBECONFIG=/work/proj/a:/work/proj/b"}, policy, SessionDirs{Scratch: "/session-scratch"}, policy.SessionDir)
-	if v, ok := envValue(internal, "KUBECONFIG"); !ok || v != "/work/proj/a:/work/proj/b" {
-		t.Errorf("floor must keep a KUBECONFIG list whose entries are all in-worktree: %v", internal)
-	}
-}
-
-// TestEnvFloorIgnoresRelativeKubeconfigEntries: a relative KUBECONFIG entry
-// resolves inside the worktree and so is no external cluster config; only an
-// absolute entry outside every granted root drops the variable.
-func TestEnvFloorIgnoresRelativeKubeconfigEntries(t *testing.T) {
+// KUBECONFIG entries are judged per entry: external absolute paths poison the
+// whole variable, while in-worktree, empty, and relative entries survive.
+func TestEnvFloorKubeconfig(t *testing.T) {
 	t.Parallel()
 	work := filepath.Join(string(filepath.Separator), "work", "proj")
-	policy := ResolvedPolicy{Mode: ModeRestricted, Git: GitLayout{WorktreeRoot: work}}
+	ext := filepath.Join(string(filepath.Separator), "fixture-home", "u", ".kube", "config")
 	sep := string(filepath.ListSeparator)
-	for name, tc := range map[string]struct {
+	for _, tc := range []struct {
+		name  string
+		mode  Mode
 		value string
 		kept  bool
 	}{
-		"relative alone":                  {"rel/kubeconfig", true},
-		"relative beside in-scope":        {"rel/kubeconfig" + sep + filepath.Join(work, "kubeconfig"), true},
-		"empty entry beside in-scope":     {sep + filepath.Join(work, "kubeconfig"), true},
-		"relative beside external":        {"rel/kubeconfig" + sep + filepath.Join(string(filepath.Separator), "elsewhere", "kc"), false},
-		"external beside relative (last)": {filepath.Join(string(filepath.Separator), "elsewhere", "kc") + sep + "rel/kubeconfig", false},
+		{"external", ModeWorkspaceWrite, ext, false},
+		{"in-worktree", ModeWorkspaceWrite, filepath.Join(work, "kubeconfig"), true},
+		{"list with external", ModeWorkspaceWrite, filepath.Join(work, "kc") + sep + ext, false},
+		{"list all in-worktree", ModeWorkspaceWrite, filepath.Join(work, "a") + sep + filepath.Join(work, "b"), true},
+		{"relative alone", ModeRestricted, "rel/kubeconfig", true},
+		{"relative beside in-scope", ModeRestricted, "rel/kubeconfig" + sep + filepath.Join(work, "kubeconfig"), true},
+		{"empty beside in-scope", ModeRestricted, sep + filepath.Join(work, "kubeconfig"), true},
+		{"relative beside external", ModeRestricted, "rel/kubeconfig" + sep + ext, false},
+		{"external beside relative", ModeRestricted, ext + sep + "rel/kubeconfig", false},
 	} {
-		out := ApplyEnvFloor([]string{"KUBECONFIG=" + tc.value}, policy, SessionDirs{}, "")
-		_, present := envValue(out, "KUBECONFIG")
-		if present != tc.kept {
-			t.Errorf("%s: KUBECONFIG kept = %v, want %v (%v)", name, present, tc.kept, out)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			policy := ResolvedPolicy{Mode: tc.mode, Git: GitLayout{WorktreeRoot: work}}
+			out := ApplyEnvFloor([]string{"KUBECONFIG=" + tc.value}, policy, SessionDirs{Scratch: "/session-scratch"}, policy.SessionDir)
+			v, present := envValue(out, "KUBECONFIG")
+			if present != tc.kept || (tc.kept && v != tc.value) {
+				t.Errorf("KUBECONFIG=%q -> (%q, %v), want kept=%v (%v)", tc.value, v, present, tc.kept, out)
+			}
+		})
 	}
 }
 
@@ -668,21 +644,12 @@ func TestEnvFloorResultDoesNotAliasItsInput(t *testing.T) {
 	t.Parallel()
 	input := []string{"KEEP=1", "SSH_AUTH_SOCK=/agent.sock", "ALSO=2"}
 	before := slices.Clone(input)
-	out := ApplyEnvFloor(input, ResolvedPolicy{Mode: ModeRestricted}, SessionDirs{}, "")
+	out := ApplyEnvFloor(input, ResolvedPolicy{Mode: ModeRestricted}, SessionDirs{Scratch: "/session-scratch"}, "")
 	for i := range out {
 		out[i] = "MUTATED=1"
 	}
 	if !slices.Equal(input, before) {
 		t.Errorf("mutating the floored environment changed the input: %v", input)
-	}
-}
-
-func TestEnvFloorReturnsFreshSlice(t *testing.T) {
-	in := []string{"PATH=/usr/bin", "SSH_AUTH_SOCK=/x"}
-	before := slices.Clone(in)
-	_ = ApplyEnvFloor(in, ResolvedPolicy{Mode: ModeRestricted}, SessionDirs{Scratch: "/session-scratch"}, "")
-	if !slices.Equal(in, before) {
-		t.Errorf("ApplyEnvFloor must not mutate its input: %v", in)
 	}
 }
 
@@ -1712,5 +1679,426 @@ func TestEnvFloorPointsAnExportedGOROOTAtTheAdmittedToolchain(t *testing.T) {
 	out = ApplyEnvFloor([]string{"GOROOT=" + link}, elsewhere, SessionDirs{}, "")
 	if v, ok := envValue(out, "GOROOT"); !ok || v != link {
 		t.Errorf("outside restricted mode an exported GOROOT must stay as given, got %q in %v", v, out)
+	}
+}
+
+// TestConfineKeepsTheCommandEnvironmentOffTheLauncher: the environment a caller
+// gives a confined command is the CONFINED child's, never the launcher's. bwrap
+// and sandbox-exec are dynamically linked and read loader variables from their
+// own environment before any namespace or Seatbelt policy exists, so the
+// launcher runs with a fixed minimal environment and every assignment rides the
+// private child-env fd to the far side of the confinement.
+func TestConfineKeepsTheCommandEnvironmentOffTheLauncher(t *testing.T) {
+	const preload = "/work/repo/evil.so"
+	childEnv := []string{
+		"LD_PRELOAD=" + preload,
+		"DYLD_INSERT_LIBRARIES=" + preload,
+		"PATH=/opt/tools/bin:/usr/bin:/bin",
+		"HOME=/Users/someone",
+	}
+	assertLauncherEnv := func(t *testing.T, cmd *exec.Cmd) {
+		t.Helper()
+		if !slices.Equal(cmd.Env, launcherEnv) {
+			t.Errorf("launcher environment = %v, want the fixed launcher environment %v", cmd.Env, launcherEnv)
+		}
+		assertNoArgvValue(t, cmd.Args, preload)
+	}
+	assertDelivered := func(t *testing.T, set map[string]string, unset []string) {
+		t.Helper()
+		for _, kv := range childEnv {
+			name, value, _ := strings.Cut(kv, "=")
+			if set[name] != value {
+				t.Errorf("confined child gets %s=%q, want %q", name, set[name], value)
+			}
+		}
+		if len(unset) != 0 {
+			t.Errorf("confined child loses %v, want nothing unset: every launcher name is reassigned", unset)
+		}
+	}
+
+	t.Run("bwrap", func(t *testing.T) {
+		for _, trusted := range []bool{false, true} {
+			rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, false)
+			w, err := NewWrapper(rp, "/usr/bin/bwrap", SessionDirs{Scratch: "/tmp/evener-session"})
+			if err != nil {
+				t.Fatalf("NewWrapper: %v", err)
+			}
+			cmd := exec.Command("/bin/bash", "-c", "echo hi") //nolint:noctx // test-only cmd, never run
+			cmd.Env = slices.Clone(childEnv)
+			confine := w.Confine
+			if trusted {
+				confine = w.ConfineTrustedInfra
+			}
+			if err := confine(cmd, cwd); err != nil {
+				t.Fatalf("confine (trusted infra %v): %v", trusted, err)
+			}
+			assertLauncherEnv(t, cmd)
+			set, unset := bwrapChildEnv(t, cmd)
+			assertDelivered(t, set, unset)
+		}
+	})
+
+	t.Run("seatbelt", func(t *testing.T) {
+		rp, cwd, _ := resolveFixture(t, ModeRestricted, true)
+		rp.Backend = BackendSeatbelt
+		sessionTmp := t.TempDir()
+		realWrap := wrapSeatbelt
+		wrapSeatbelt = func(argv []string, stubPolicy ResolvedPolicy, stubDirs SessionDirs, _ string) ([]string, error) {
+			text, params := SeatbeltPolicy(stubPolicy, stubDirs, nil)
+			return seatbeltArgs("/usr/bin/sandbox-exec", text, params, argv), nil
+		}
+		t.Cleanup(func() { wrapSeatbelt = realWrap })
+		w, err := NewWrapper(rp, "/usr/bin/sandbox-exec", SessionDirs{Scratch: sessionTmp})
+		if err != nil {
+			t.Fatalf("NewWrapper: %v", err)
+		}
+		cmd := exec.Command("/usr/bin/env") //nolint:noctx // test-only cmd, never run
+		cmd.Env = slices.Clone(childEnv)
+		if err := w.Confine(cmd, cwd); err != nil {
+			t.Fatalf("Confine: %v", err)
+		}
+		assertLauncherEnv(t, cmd)
+		set, unset := seatbeltChildEnv(t, cmd, 0)
+		assertDelivered(t, set, unset)
+	})
+}
+
+// TestConfineNilWrapperKeepsTheCommandEnvironment: an unconfined spawn has no
+// launcher, so its environment is already the child's and stays as given.
+func TestConfineNilWrapperKeepsTheCommandEnvironment(t *testing.T) {
+	var w *Wrapper
+	cmd := exec.Command("/bin/echo", "hi") //nolint:noctx // test-only cmd, never run
+	cmd.Env = []string{"KEEP=1"}
+	if err := w.Confine(cmd, "/somewhere"); err != nil {
+		t.Fatalf("Confine: %v", err)
+	}
+	if !slices.Equal(cmd.Env, []string{"KEEP=1"}) || cmd.ExtraFiles != nil {
+		t.Errorf("nil wrapper changed the command: env=%v extraFiles=%v", cmd.Env, cmd.ExtraFiles)
+	}
+}
+
+func TestIsSecretEnvName(t *testing.T) {
+	secret := []string{
+		"OPENAI_API_KEY", "openai_api_key", "ANTHROPIC_API_KEY", "OPENAI_API_KEYS", "API_KEY2",
+		"AWS_SECRET_ACCESS_KEY", "MY_SECRET", "CLIENT_SECRET", "DB_PASSWORD", "PGPASSWORD",
+		"AWS_CREDENTIAL_FILE", "GOOGLE_APPLICATION_CREDENTIALS",
+		"GITHUB_TOKEN", "GH_TOKEN2", "NGROK_AUTHTOKEN", "npm_config_//registry.npmjs.org/:_authToken",
+		"TOKENIZER_TOKEN",
+	}
+	for _, name := range secret {
+		if !IsSecretEnvName(name) {
+			t.Errorf("IsSecretEnvName(%q) = false, want true", name)
+		}
+	}
+	safe := []string{"PATH", "HOME", "TERM", "LANG", "GOCACHE", "TMPDIR", "EDITOR"}
+	for _, name := range safe {
+		if IsSecretEnvName(name) {
+			t.Errorf("IsSecretEnvName(%q) = true, want false", name)
+		}
+	}
+}
+
+// TestScrubSecretEnvKeepsWhatRealToolsNeed: a developer's ordinary shell
+// environment survives the scrub whole, including variables a project's own
+// commands read (DB_PASS, AZURE_STORAGE_KEY), TOKENIZERS_PARALLELISM, git's
+// GIT_CONFIG_COUNT/KEY_n/VALUE_n config triple (git refuses to run when a key is
+// missing), and the ssh-agent handle and askpass helpers that git needs outside
+// the sandbox.
+func TestScrubSecretEnvKeepsWhatRealToolsNeed(t *testing.T) {
+	env := []string{
+		"PATH=/opt/homebrew/bin:/usr/bin:/bin", "MANPATH=/usr/share/man", "INFOPATH=/usr/share/info",
+		"PKG_CONFIG_PATH=/usr/lib/pkgconfig", "LD_LIBRARY_PATH=/opt/lib", "DYLD_FALLBACK_LIBRARY_PATH=/opt/lib",
+		"HOME=/Users/dev", "USER=dev", "LOGNAME=dev", "SHELL=/bin/zsh", "PWD=/Users/dev/src", "OLDPWD=/Users/dev",
+		"TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=iTerm.app", "LANG=en_US.UTF-8", "LC_ALL=en_US.UTF-8",
+		"TMPDIR=/var/folders/xy/T/", "EDITOR=vim", "PAGER=less", "DISPLAY=:0", "XDG_CONFIG_HOME=/Users/dev/.config",
+		"GOPATH=/Users/dev/go", "GOROOT=/usr/local/go", "GOPRIVATE=example.com/*", "GOFLAGS=-mod=mod",
+		"GOMODCACHE=/Users/dev/go/pkg/mod", "CARGO_HOME=/Users/dev/.cargo", "RUSTUP_HOME=/Users/dev/.rustup",
+		"NVM_DIR=/Users/dev/.nvm", "PYENV_ROOT=/Users/dev/.pyenv", "VIRTUAL_ENV=/Users/dev/src/.venv",
+		"JAVA_HOME=/opt/jdk", "HOMEBREW_PREFIX=/opt/homebrew", "SSH_AUTH_SOCK=/tmp/agent.sock", "SSH_AGENT_PID=42",
+		"GPG_TTY=/dev/ttys001", "GIT_ASKPASS=/usr/libexec/git-askpass", "SSH_ASKPASS=/usr/bin/ssh-askpass",
+		"TOKENIZERS_PARALLELISM=false", "KEYCHAIN_PATH=/Users/dev/Library/Keychains", "KEYTIMEOUT=1",
+		"MONKEY=banana", "XKB_DEFAULT_KEYMAP=us",
+		"DB_PASS=dev", "DB_PASSWD=dev", "AZURE_STORAGE_KEY=dev", "SSH_PRIVATE_KEY=dev", "GITHUB_PAT=dev",
+		"AWS_ACCESS_KEY_ID=dev", "SIGNING_KEYS=dev", "WATSONX_AI_APIKEY=dev",
+		"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=*",
+		"GIT_CONFIG_KEY_1=core.quotepath", "GIT_CONFIG_VALUE_1=false", "SECURITYSESSIONID=186a6", "__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0",
+	}
+	if got := ScrubSecretEnv(env); !slices.Equal(got, env) {
+		t.Errorf("ScrubSecretEnv dropped %v from an ordinary developer environment", droppedEntries(env, got))
+	}
+}
+
+// droppedEntries lists the entries of in that out no longer carries.
+func droppedEntries(in, out []string) []string {
+	var dropped []string
+	for _, kv := range in {
+		if !slices.Contains(out, kv) {
+			dropped = append(dropped, kv)
+		}
+	}
+	return dropped
+}
+
+func TestScrubSecretEnv(t *testing.T) {
+	in := []string{
+		"PATH=/usr/bin",
+		"OPENAI_API_KEY=sk-leak",
+		"HOME=/fixture-home/u",
+		"MY_SECRET=nope",
+		"MALFORMED_NO_EQUALS",
+	}
+	got := ScrubSecretEnv(in)
+	want := []string{"PATH=/usr/bin", "HOME=/fixture-home/u", "MALFORMED_NO_EQUALS"}
+	if !slices.Equal(got, want) {
+		t.Errorf("ScrubSecretEnv(%v) = %v, want %v", in, got, want)
+	}
+	// The input slice must not be mutated.
+	if len(in) != 5 || in[1] != "OPENAI_API_KEY=sk-leak" {
+		t.Errorf("ScrubSecretEnv mutated its input: %v", in)
+	}
+}
+
+// goPathProbeSystem answers the calls goEnvValue makes: an environment, the
+// user config directory and the files under it.
+type goPathProbeSystem struct {
+	stubProbeSystem
+	configDir string
+	files     map[string]string
+}
+
+func (s goPathProbeSystem) userConfigDir() (string, error) {
+	if s.configDir == "" {
+		return "", errors.New("no config dir")
+	}
+	return s.configDir, nil
+}
+
+func (s goPathProbeSystem) readFile(path string) ([]byte, error) {
+	if data, ok := s.files[path]; ok {
+		return []byte(data), nil
+	}
+	return nil, fs.ErrNotExist
+}
+
+// A Go setting made with `go env -w` lives in the user's go env file, not the
+// environment, and the sandbox must find it the way the go command does: the
+// environment first, then the env file ($GOENV, or <user config dir>/go/env;
+// GOENV=off disables it). An unset value stays empty, leaving Go's default to
+// goPathEntries.
+func TestGoEnvValueFollowsTheGoCommandsPrecedence(t *testing.T) {
+	t.Parallel()
+	const config = "/fixture-home/u/.config"
+	defaultFile := filepath.Join(config, "go", "env")
+	for _, tc := range []struct {
+		name  string
+		env   map[string]string
+		files map[string]string
+		want  string
+	}{
+		{"environment wins", map[string]string{"GOPATH": "/from/env"}, map[string]string{defaultFile: "GOPATH=/from/file\n"}, "/from/env"},
+		{"go env -w file", nil, map[string]string{defaultFile: "GOPROXY=direct\nGOPATH=/from/file\n"}, "/from/file"},
+		{"later line wins", nil, map[string]string{defaultFile: "GOPATH=/first\nGOPATH=/second"}, "/second"},
+		{"GOENV names the file", map[string]string{"GOENV": "/elsewhere/env"}, map[string]string{"/elsewhere/env": "GOPATH=/from/goenv\n", defaultFile: "GOPATH=/from/file\n"}, "/from/goenv"},
+		{"GOENV=off", map[string]string{"GOENV": "off"}, map[string]string{defaultFile: "GOPATH=/from/file\n"}, ""},
+		{"unset", nil, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// env is promoted from stubProbeSystem; Go 1.27 (go.mod) allows a
+			// promoted field in a composite literal, and modernize's embedlit asks
+			// for this form.
+			system := goPathProbeSystem{env: tc.env, configDir: config, files: tc.files}
+			if got := goEnvValue(system, "GOPATH"); got != tc.want {
+				t.Errorf("goEnvValue(GOPATH) = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// goPathEntries holds Go's GOPATH rule in one place: the absolute entries of the
+// configured value (the go command refuses relative ones), else $HOME/go.
+func TestGoPathEntriesApplyGosDefault(t *testing.T) {
+	t.Parallel()
+	sep := string(filepath.ListSeparator)
+	for _, tc := range []struct {
+		name string
+		host HostFacts
+		want []string
+	}{
+		{"configured", HostFacts{Home: "/fixture-home/u", GoPath: "/a" + sep + "relative" + sep + "/b"}, []string{"/a", "/b"}},
+		{"default", HostFacts{Home: "/fixture-home/u"}, []string{"/fixture-home/u/go"}},
+		{"only relative", HostFacts{Home: "/fixture-home/u", GoPath: "relative"}, []string{"/fixture-home/u/go"}},
+		{"no home", HostFacts{}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := goPathEntries(tc.host); !slices.Equal(got, tc.want) {
+				t.Errorf("goPathEntries = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The probe records the go env file's own GOPATH/GOMODCACHE/GOCACHE lines apart
+// from the host process's environment, which a spawned child may not share.
+func TestProbeRecordsTheGoEnvFileSettingsApartFromTheEnvironment(t *testing.T) {
+	t.Parallel()
+	const config = "/fixture-home/u/.config"
+	system := goPathProbeSystem{
+		env:       map[string]string{"GOMODCACHE": "/from/env"},
+		configDir: config,
+		files:     map[string]string{filepath.Join(config, "go", "env"): "GOMODCACHE=/from/file\nGOPROXY=direct\n"},
+	}
+	if got := goEnvFileSettings(system); got["GOMODCACHE"] != "/from/file" || len(got) != 1 {
+		t.Errorf("goEnvFileSettings = %v, want only GOMODCACHE=/from/file", got)
+	}
+	if got := goEnvValue(system, "GOMODCACHE"); got != "/from/env" {
+		t.Errorf("goEnvValue(GOMODCACHE) = %q, want the environment's /from/env", got)
+	}
+}
+
+// The developer-toolchain bin directory on PATH is what keeps a sandboxed `git`
+// off the /usr/bin xcrun shim. The shim memoizes its tool lookup in a cache file
+// under the per-user temp directory that confstr(_CS_DARWIN_USER_TEMP_DIR)
+// reports — a shared, multi-tenant location no mode makes writable — and when
+// that write fails it re-runs `xcodebuild -find git` on EVERY invocation,
+// printing two denial lines and costing seconds. Naming the real binary's
+// directory skips the shim entirely; it grants nothing, because the directory is
+// already inside the read grant the toolchain ruling established.
+
+// developerBinHost builds darwin facts whose active toolchain is a real
+// directory tree with a usr/bin inside it, plus the granted root that contains
+// it — the shape RealProber produces on a Mac with Xcode installed.
+func developerBinHost(t *testing.T) (host HostFacts, root, binDir string) {
+	t.Helper()
+	root = filepath.Join(t.TempDir(), "Xcode.app")
+	binDir = filepath.Join(root, "Contents", "Developer", "usr", "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", binDir, err)
+	}
+	host = darwinHostWithDeveloperTools(root)
+	host.DeveloperToolBinDir = binDir
+	return host, root, binDir
+}
+
+func TestResolveNamesTheToolchainBinDir(t *testing.T) {
+	t.Parallel()
+	cwd := mainRepo(t)
+	host, _, binDir := developerBinHost(t)
+
+	for _, mode := range []Mode{ModeRestricted, ModeWorkspaceWrite, ModeReadOnly} {
+		rp, err := Resolve(SandboxPolicy{Mode: mode}, host, cwd)
+		if err != nil {
+			t.Fatalf("Resolve(%v): %v", mode, err)
+		}
+		if rp.ToolchainBinDir != binDir {
+			t.Errorf("%v: ToolchainBinDir = %q, want %q", mode, rp.ToolchainBinDir, binDir)
+		}
+	}
+
+	rp, err := Resolve(SandboxPolicy{Mode: ModeOff}, host, cwd)
+	if err != nil {
+		t.Fatalf("Resolve(off): %v", err)
+	}
+	if rp.ToolchainBinDir != "" {
+		t.Errorf("off must name no toolchain bin dir, got %q", rp.ToolchainBinDir)
+	}
+}
+
+// TestResolveRefusesAnUnreadableToolchainBinDir is the fail-closed half: putting
+// a directory on PATH that the spawned layer cannot READ would make `git` fail
+// to exec — strictly worse than the noise this removes. So the bin directory is
+// named only when it really sits inside a granted spawned read root.
+func TestResolveRefusesAnUnreadableToolchainBinDir(t *testing.T) {
+	t.Parallel()
+	cwd := mainRepo(t)
+	host, _, binDir := developerBinHost(t)
+	// A toolchain root the guard refuses (here: none granted at all) leaves the
+	// bin dir outside every spawned read root under restricted mode.
+	host.DeveloperToolRoots = nil
+
+	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if isUnderAnyRoot(binDir, rp.Spawned.ReadRoots) {
+		t.Fatalf("test setup: bin dir must not be readable for this case, roots %v", rp.Spawned.ReadRoots)
+	}
+	if rp.ToolchainBinDir != "" {
+		t.Errorf("an unreadable toolchain bin dir must not go on PATH, got %q", rp.ToolchainBinDir)
+	}
+}
+
+// TestResolveRefusesASharedToolchainBinDir keeps the untrusted-input property:
+// `xcode-select -p` honours $DEVELOPER_DIR, so a bin dir derived from it passes
+// the SAME RootGuard as the read grant. A value naming the home directory or a
+// shared temp tree is refused outright rather than prepended to PATH.
+func TestResolveRefusesASharedToolchainBinDir(t *testing.T) {
+	t.Parallel()
+	cwd := mainRepo(t)
+	home := filepath.Dir(cwd)
+	for _, shared := range []string{home, filepath.Dir(home), "/", os.TempDir(), "relative/not/abs"} {
+		host := darwinHostWithDeveloperTools("/Applications/Xcode.app")
+		host.Home = home
+		host.DeveloperToolBinDir = shared
+		rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite}, host, cwd)
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if rp.ToolchainBinDir != "" {
+			t.Errorf("shared toolchain bin dir %q must be refused, got %q", shared, rp.ToolchainBinDir)
+		}
+	}
+}
+
+// TestResolveRefusesAMaskedToolchainBinDir: a masked toolchain is unreadable in
+// every mode, so naming it on PATH would break exec rather than speed it up.
+func TestResolveRefusesAMaskedToolchainBinDir(t *testing.T) {
+	t.Parallel()
+	cwd := mainRepo(t)
+	host, root, _ := developerBinHost(t)
+
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, DenylistAdd: []string{root}}, host, cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if rp.ToolchainBinDir != "" {
+		t.Errorf("a masked toolchain bin dir must not go on PATH, got %q", rp.ToolchainBinDir)
+	}
+}
+
+func TestEnvFloorToolchainPath(t *testing.T) {
+	t.Parallel()
+	const bin = "/Applications/Xcode.app/Contents/Developer/usr/bin"
+	withBin := ResolvedPolicy{Mode: ModeRestricted, ToolchainBinDir: bin}
+	noBin := ResolvedPolicy{Mode: ModeRestricted}
+	for _, tc := range []struct {
+		name    string
+		policy  ResolvedPolicy
+		in      []string
+		want    string
+		present bool
+	}{
+		{"ahead of system dirs", withBin, []string{"PATH=/opt/homebrew/bin:/usr/bin:/bin"}, "/opt/homebrew/bin:" + bin + ":/usr/bin:/bin", true},
+		{"keeps user precedence without system dir", withBin, []string{"PATH=/fixture-home/u/bin:/opt/homebrew/bin"}, "/fixture-home/u/bin:/opt/homebrew/bin:" + bin, true},
+		{"untouched without toolchain", noBin, []string{"PATH=/usr/bin:/bin"}, "/usr/bin:/bin", true},
+		{"does not invent PATH", withBin, []string{"HOME=/fixture-home/u"}, "", false},
+		{"already present", withBin, []string{"PATH=" + bin + ":/usr/bin"}, bin + ":/usr/bin", true},
+		{"already present trailing slash", withBin, []string{"PATH=" + bin + "/:/usr/bin"}, bin + "/:/usr/bin", true},
+		{"already present after system dir", withBin, []string{"PATH=/usr/bin:" + bin}, "/usr/bin:" + bin, true},
+		{"empty PATH stays empty", withBin, []string{"PATH="}, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			before := slices.Clone(tc.in)
+			out := ApplyEnvFloor(tc.in, tc.policy, SessionDirs{Scratch: "/session-scratch"}, tc.policy.SessionDir)
+			if !slices.Equal(tc.in, before) {
+				t.Errorf("ApplyEnvFloor mutated its input: %v", tc.in)
+			}
+			got, ok := envValue(out, "PATH")
+			if ok != tc.present || got != tc.want {
+				t.Errorf("PATH = (%q, %v), want (%q, %v)", got, ok, tc.want, tc.present)
+			}
+		})
 	}
 }

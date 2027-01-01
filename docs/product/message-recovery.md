@@ -702,13 +702,20 @@ selection offsets, and unchanged versus edited replay.
 ### Persistence and reconnection
 
 The Swift client keeps a New Session draft per hub and a draft per conversation
-on the phone. Each keystroke updates the editor immediately and queues a save
-off the main thread. A newer snapshot can replace one still waiting to write.
+on the phone. Typing, adding or removing an attachment, and quoting a passage
+update the editor immediately and queue a save off the main thread. A newer
+snapshot can replace one still waiting to write.
 The app finishes pending writes before sending, starting a session, discarding
 a draft, closing its store, or entering the background. A failed save leaves
-the text in the editor and shows a warning. While using the same hub, the app
-keeps unsaved edits across an automatic reconnect or a conversation reopen.
+the text and attachments in the editor and shows a warning. On the same hub,
+unsaved edits survive an automatic reconnect or a conversation reopen.
 If the app terminates abruptly, recovery reaches only the last completed save.
+
+The conversation keeps picked files in order while it prepares them, even if
+you leave and return. Send and Steer wait for those picks. If a file finishes
+loading after you leave, the conversation stays open until the draft saves
+without blocking the Board. A deleted session or a closed hub cannot receive
+a late attachment.
 
 A typed slash command keeps its conversation editor alive until the reply.
 The reply clears the command only if the draft still matches, even when you

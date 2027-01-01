@@ -23,11 +23,11 @@ func TestWorkspaceCommit_DoorSyncedAtomicAndMultiCellBatchRecovery(t *testing.T)
 		s := newSession(t, withConfig(SessionConfig{StateDir: stateDir, ForceRealIO: true}))
 		defer s.Close()
 
-		blobHash, _, err := s.codeWorkspaceStore().PutBlobStream(bytes.NewReader([]byte("cell-1-blob")), 1<<20)
+		blobHash, _, err := s.codeMode.WorkspaceStore().PutBlobStream(bytes.NewReader([]byte("cell-1-blob")), 1<<20)
 		if err != nil {
 			t.Fatalf("PutBlobStream: %v", err)
 		}
-		g1, err := s.codeWorkspaceStore().StageGeneration([]byte(`{"val":42}`), []string{blobHash})
+		g1, err := s.codeMode.WorkspaceStore().StageGeneration([]byte(`{"val":42}`), []string{blobHash})
 		if err != nil {
 			t.Fatalf("StageGeneration: %v", err)
 		}
@@ -105,7 +105,7 @@ func TestWorkspaceCommit_DoorSyncedAtomicAndMultiCellBatchRecovery(t *testing.T)
 			t.Fatal("expected DoorSynced sync fault to trigger")
 		}
 
-		gotGen, gotSnap, err := s.codeWorkspaceStore().LoadHead()
+		gotGen, gotSnap, err := s.codeMode.WorkspaceStore().LoadHead()
 		if err != nil || gotGen != g1 || string(gotSnap) != `{"val":42}` {
 			t.Fatalf("LoadHead after DoorSynced commit = (%q, %q, %v), want (%q, val=42, nil)", gotGen, gotSnap, err, g1)
 		}
@@ -156,15 +156,15 @@ func TestWorkspaceCommit_DoorSyncedAtomicAndMultiCellBatchRecovery(t *testing.T)
 		}
 		lease.Release()
 
-		g0, err := s.codeWorkspaceStore().StageGeneration([]byte(`{"v":0}`), nil)
+		g0, err := s.codeMode.WorkspaceStore().StageGeneration([]byte(`{"v":0}`), nil)
 		if err != nil {
 			t.Fatalf("StageGeneration g0: %v", err)
 		}
-		if err := s.codeWorkspaceStore().PromoteHead(g0); err != nil {
+		if err := s.codeMode.WorkspaceStore().PromoteHead(g0); err != nil {
 			t.Fatalf("PromoteHead g0: %v", err)
 		}
 
-		g1, err := s.codeWorkspaceStore().StageGeneration([]byte(`{"v":1}`), nil)
+		g1, err := s.codeMode.WorkspaceStore().StageGeneration([]byte(`{"v":1}`), nil)
 		if err != nil {
 			t.Fatalf("StageGeneration g1: %v", err)
 		}
@@ -187,11 +187,11 @@ func TestWorkspaceCommit_DoorSyncedAtomicAndMultiCellBatchRecovery(t *testing.T)
 			t.Fatal("appendToolResults succeeded on rolled-back DoorSynced failure, want error")
 		}
 
-		durGen, _, err := s.codeWorkspaceStore().LoadHead()
+		durGen, _, err := s.codeMode.WorkspaceStore().LoadHead()
 		if err != nil || durGen != g0 {
 			t.Fatalf("LoadHead after absent failure = (%q, %v), want %q", durGen, err, g0)
 		}
-		actGen, _, err := s.codeWorkspaceStore().ActiveHead()
+		actGen, _, err := s.codeMode.WorkspaceStore().ActiveHead()
 		if err != nil || actGen != g0 {
 			t.Fatalf("ActiveHead after absent failure = (%q, %v), want %q (staged head cleared)", actGen, err, g0)
 		}
@@ -219,15 +219,15 @@ func TestWorkspaceCommit_DoorSyncedAtomicAndMultiCellBatchRecovery(t *testing.T)
 		}
 		lease.Release()
 
-		g0, err := s.codeWorkspaceStore().StageGeneration([]byte(`{"v":0}`), nil)
+		g0, err := s.codeMode.WorkspaceStore().StageGeneration([]byte(`{"v":0}`), nil)
 		if err != nil {
 			t.Fatalf("StageGeneration g0: %v", err)
 		}
-		if err := s.codeWorkspaceStore().PromoteHead(g0); err != nil {
+		if err := s.codeMode.WorkspaceStore().PromoteHead(g0); err != nil {
 			t.Fatalf("PromoteHead g0: %v", err)
 		}
 
-		g1, err := s.codeWorkspaceStore().StageGeneration([]byte(`{"v":1}`), nil)
+		g1, err := s.codeMode.WorkspaceStore().StageGeneration([]byte(`{"v":1}`), nil)
 		if err != nil {
 			t.Fatalf("StageGeneration g1: %v", err)
 		}
@@ -250,11 +250,11 @@ func TestWorkspaceCommit_DoorSyncedAtomicAndMultiCellBatchRecovery(t *testing.T)
 			t.Fatalf("appendToolResults on retained-unsynced err = %v, want nil (adopted)", err)
 		}
 
-		durGen, _, err := s.codeWorkspaceStore().LoadHead()
+		durGen, _, err := s.codeMode.WorkspaceStore().LoadHead()
 		if err != nil || durGen != g0 {
 			t.Fatalf("LoadHead on retained-unsynced = (%q, %v), want %q (not promoted yet)", durGen, err, g0)
 		}
-		actGen, _, err := s.codeWorkspaceStore().ActiveHead()
+		actGen, _, err := s.codeMode.WorkspaceStore().ActiveHead()
 		if err != nil || actGen != g1 {
 			t.Fatalf("ActiveHead on retained-unsynced = (%q, %v), want %q", actGen, err, g1)
 		}
@@ -294,7 +294,7 @@ func TestWorkspaceCommit_DoorSyncedAtomicAndMultiCellBatchRecovery(t *testing.T)
 			t.Fatal("inline handoff returned no delivery commit")
 		}
 
-		g1, err := s.codeWorkspaceStore().StageGeneration([]byte(`{"committed":true}`), nil)
+		g1, err := s.codeMode.WorkspaceStore().StageGeneration([]byte(`{"committed":true}`), nil)
 		if err != nil {
 			t.Fatalf("StageGeneration g1: %v", err)
 		}
@@ -322,7 +322,7 @@ func TestWorkspaceCommit_DoorSyncedAtomicAndMultiCellBatchRecovery(t *testing.T)
 			t.Fatal("appendToolResults succeeded after delegate store close, want post-commit delivery error")
 		}
 
-		durGen, gotSnap, err := s.codeWorkspaceStore().LoadHead()
+		durGen, gotSnap, err := s.codeMode.WorkspaceStore().LoadHead()
 		if err != nil || durGen != g1 || string(gotSnap) != `{"committed":true}` {
 			t.Fatalf("LoadHead after post-commit delivery error = (%q, %q, %v), want (%q, committed, nil)", durGen, gotSnap, err, g1)
 		}
@@ -334,25 +334,25 @@ func TestWorkspaceCommit_DoorSyncedAtomicAndMultiCellBatchRecovery(t *testing.T)
 		s := newSession(t, withConfig(SessionConfig{StateDir: stateDir, ForceRealIO: true}))
 		defer s.Close()
 
-		b1, _, err := s.codeWorkspaceStore().PutBlobStream(bytes.NewReader([]byte("from-cell-1")), 1<<20)
+		b1, _, err := s.codeMode.WorkspaceStore().PutBlobStream(bytes.NewReader([]byte("from-cell-1")), 1<<20)
 		if err != nil {
 			t.Fatalf("PutBlobStream b1: %v", err)
 		}
-		g1, err := s.codeWorkspaceStore().StageGeneration([]byte(`{"cell1":"ok"}`), []string{b1})
+		g1, err := s.codeMode.WorkspaceStore().StageGeneration([]byte(`{"cell1":"ok"}`), []string{b1})
 		if err != nil {
 			t.Fatalf("StageGeneration g1: %v", err)
 		}
 
-		rehydratedGen, rehydratedSnap, err := s.codeWorkspaceStore().ActiveHead()
+		rehydratedGen, rehydratedSnap, err := s.codeMode.WorkspaceStore().ActiveHead()
 		if err != nil || rehydratedGen != g1 || string(rehydratedSnap) != `{"cell1":"ok"}` {
 			t.Fatalf("cell 3 rehydration ActiveHead = (%q, %q, %v), want (%q, cell1 ok, nil)", rehydratedGen, rehydratedSnap, err, g1)
 		}
 
-		b3, _, err := s.codeWorkspaceStore().PutBlobStream(bytes.NewReader([]byte("from-cell-3")), 1<<20)
+		b3, _, err := s.codeMode.WorkspaceStore().PutBlobStream(bytes.NewReader([]byte("from-cell-3")), 1<<20)
 		if err != nil {
 			t.Fatalf("PutBlobStream b3: %v", err)
 		}
-		g3, err := s.codeWorkspaceStore().StageGeneration([]byte(`{"cell1":"ok","cell3":"ok"}`), []string{b1, b3})
+		g3, err := s.codeMode.WorkspaceStore().StageGeneration([]byte(`{"cell1":"ok","cell3":"ok"}`), []string{b1, b3})
 		if err != nil {
 			t.Fatalf("StageGeneration g3: %v", err)
 		}
@@ -396,7 +396,7 @@ func TestWorkspaceCommit_DoorSyncedAtomicAndMultiCellBatchRecovery(t *testing.T)
 
 		s.appendCanceledToolResults(calls, results, context.Canceled)
 
-		durGen, gotSnap, err := s.codeWorkspaceStore().LoadHead()
+		durGen, gotSnap, err := s.codeMode.WorkspaceStore().LoadHead()
 		if err != nil || durGen != g3 || string(gotSnap) != `{"cell1":"ok","cell3":"ok"}` {
 			t.Fatalf("LoadHead after canceled round = (%q, %q, %v), want (%q, cell1+cell3, nil)", durGen, gotSnap, err, g3)
 		}

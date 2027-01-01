@@ -149,9 +149,7 @@ func (s *Session) GoalStatus() (status string, iterations int, ok bool) {
 
 func (s *Session) toolResultsMadeProgress(results []tool.ExecResult) bool {
 	return goal.ToolResultsMadeProgress(results, s.resultToolName(), s.reg, func() (*codemode.WorkspaceStore, string) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.codeWorkspace, s.lastCodeWorkspaceGenID
+		return s.codeMode.GoalWorkspaceSnapshot()
 	})
 }
 

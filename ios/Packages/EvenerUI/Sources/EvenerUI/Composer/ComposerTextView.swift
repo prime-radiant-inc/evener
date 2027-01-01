@@ -19,6 +19,13 @@ struct ComposerSelection {
     }
 }
 
+func composerInsertionRange(_ selection: TextSelection?, in text: String) -> Range<String.Index> {
+    if let selection, case .selection(let range) = selection.indices,
+       range.lowerBound >= text.startIndex, range.upperBound <= text.endIndex,
+       Range(NSRange(range, in: text), in: text) != nil { return range }
+    return text.endIndex..<text.endIndex
+}
+
 /// The focused text input owns Return. A command on an ancestor can lose
 /// to UIKit's multiline editing and input-method confirmation commands.
 struct ComposerTextView: UIViewRepresentable {

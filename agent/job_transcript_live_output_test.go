@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/retainedoutput"
 	"primeradiant.com/evener/agent/internal/supervision/job"
@@ -135,7 +136,7 @@ func TestOpenJobRetainedTargetFlushesARunningJobsPendingOutput(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fixture := newLiveJobTranscriptFixture(t)
 
-		_, _, meta, err := fixture.sess.openJobRetainedTarget(fixture.sess.transcriptSources(), "job:"+fixture.jobID)
+		_, _, meta, err := codemode.OpenJobRetainedTarget(fixture.sess.transcriptSources(), "job:"+fixture.jobID)
 		if err != nil {
 			t.Fatalf("open job retained target: %v", err)
 		}

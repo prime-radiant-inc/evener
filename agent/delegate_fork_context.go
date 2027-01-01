@@ -50,13 +50,13 @@ func (s *Session) applyForkedDelegateWorkspace(child *Session, activeGenID strin
 	if child == nil || activeGenID == "" {
 		return nil
 	}
-	if child.canRunCode() && child.reg != nil && child.reg.Get("run_code") != nil {
+	if child.codeMode.CanRunCode() && child.reg != nil && child.reg.Get("run_code") != nil {
 		srcSessionDir := schema.SessionWorkDir(s.stateDir, s.id)
 		dstSessionDir := schema.SessionWorkDir(child.stateDir, child.id)
 		dstWorkspaceDir := filepath.Join(dstSessionDir, codemode.WorkspaceDirName)
 		err := codemode.CopyGeneration(srcSessionDir, dstSessionDir, activeGenID)
 		if err == nil {
-			if err := child.codeWorkspaceStore().PromoteHead(activeGenID); err != nil {
+			if err := child.codeMode.WorkspaceStore().PromoteHead(activeGenID); err != nil {
 				_ = os.RemoveAll(dstWorkspaceDir)
 				return fmt.Errorf("promote forked delegate code workspace head: %w", err)
 			}
