@@ -23,6 +23,21 @@ func visionRouteRefusal(provider string) error {
 	return llm.ErrorFromHTTPStatus(provider, 400, "The provided model identifier is invalid.", nil, nil)
 }
 
+// visionReplyAdapter answers every request with a fixed assistant reply.
+func visionReplyAdapter(name, reply string) *fakeAdapter {
+	return newFakeAdapter(name, func(llm.Request) llm.Response { return textResponse(reply) })
+}
+
+// visionRouteFailingAdapter fails every request with the route provider's error
+// or refusal constructor.
+func visionRouteFailingAdapter(name string, failure func(string) error) *fakeErrAdapter {
+	return newFakeErrAdapter(name, []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, failure(name)
+		},
+	})
+}
+
 // newVisionClientSession builds a vision session over a fresh client with
 // adapters registered in order. Callers own cleanup and event draining where
 // their lifecycle needs it.

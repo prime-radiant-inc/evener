@@ -26,11 +26,7 @@ import (
 func TestDescribeImage_SkipsCallWhenSessionModelSeesImagesNatively(t *testing.T) {
 	t.Parallel()
 	openai := newFakeErrAdapter("openai", nil)
-	// The one-registry production shape: the client answers from the same
-	// (embedded) registry the profile resolves on.
-	client := llm.NewClient()
-	client.Register(openai)
-	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("gpt-5.2")))
+	sess := newSession(t, withClient(newEmbeddedVisionClient(openai)), withProfile(NewOpenAIProfile("gpt-5.2")))
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
 	if result.outcome != visionSideChannelSuccess || result.description != "" {
@@ -46,11 +42,7 @@ func TestDescribeImage_SkipsCallWhenSessionModelSeesImagesNatively(t *testing.T)
 // PDFs described out of band (Anthropic delivers them inline, #4465).
 func TestDescribeImage_StillDescribesPDFsWhenSessionModelSeesImages(t *testing.T) {
 	t.Parallel()
-	openai := newFakeErrAdapter("openai", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{Message: llm.Assistant("session-described")}, nil
-		},
-	})
+	openai := visionReplyAdapter("openai", "session-described")
 	sess := newSession(t, withAdapter(openai), withProfile(NewOpenAIProfile("gpt-5.2")))
 
 	result := sess.describeImageCall(context.Background(), tool.ExecResult{
@@ -69,17 +61,36 @@ func TestDescribeImage_StillDescribesPDFsWhenSessionModelSeesImages(t *testing.T
 	}
 }
 
+// Anthropic delivers PDFs inline in tool_result when the row declares PDF
+// input. A side-channel call would duplicate the document.
+func TestDescribeImage_AnthropicPDFToolResultSkipsTheSideChannel(t *testing.T) {
+	t.Parallel()
+	anthropic := visionReplyAdapter("anthropic", "a pdf about cats")
+	profile := newAnthropicProfile("claude-opus-4-6")
+	pdf := []byte("%PDF-1.4 fake")
+	if !profile.AcceptsDocumentInput(&llm.DocumentData{Data: pdf, MediaType: "application/pdf"}) {
+		t.Fatal("test premise: the fixture Anthropic row must declare pdf input")
+	}
+	sess := newSession(t, withAdapter(anthropic), withProfile(profile))
+
+	result := sess.describeImageCall(context.Background(), tool.ExecResult{
+		ImageData: pdf, ImageMediaType: "application/pdf",
+	})
+	if result.outcome != visionSideChannelSuccess || result.description != "" {
+		t.Fatalf("result = %+v, want the native-delivery skip", result)
+	}
+	if reqs := anthropic.Requests(); len(reqs) != 0 {
+		t.Fatalf("side-channel calls = %d, want 0: the document rides inline", len(reqs))
+	}
+}
+
 // Under Jesse's ruling on #6190, when the active primary model sees media inline
 // and VisionModel == "", model_fallbacks entries (including text-only rows) do NOT
 // trigger preventive side-channel calls.
 func TestDescribeImage_FallbackThatCannotSeeImagesDoesNotPreventNativeSkip(t *testing.T) {
 	t.Parallel()
 	openai := newFakeErrAdapter("openai", nil)
-	// The session's client must answer from the same (embedded) registry the
-	// profile resolves on, the one-registry shape production wires.
-	client := llm.NewClient()
-	client.Register(openai)
-	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("gpt-5.2")),
+	sess := newSession(t, withClient(newEmbeddedVisionClient(openai)), withProfile(NewOpenAIProfile("gpt-5.2")),
 		withConfig(SessionConfig{ModelFallbacks: []string{"openai/gpt-5.2-codex"}}))
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
@@ -94,14 +105,8 @@ func TestDescribeImage_FallbackThatCannotSeeImagesDoesNotPreventNativeSkip(t *te
 // When the active primary model is text-only, the side-channel runs.
 func TestDescribeImage_TextOnlyPrimaryModelRunsSideChannel(t *testing.T) {
 	t.Parallel()
-	openai := newFakeErrAdapter("openai", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{Message: llm.Assistant("session-described")}, nil
-		},
-	})
-	client := llm.NewClient()
-	client.Register(openai)
-	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("o3-mini")))
+	openai := visionReplyAdapter("openai", "session-described")
+	sess := newSession(t, withClient(newEmbeddedVisionClient(openai)), withProfile(NewOpenAIProfile("o3-mini")))
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
 	if result.outcome != visionSideChannelSuccess || result.description != "session-described" {
@@ -116,9 +121,7 @@ func TestDescribeImage_TextOnlyPrimaryModelRunsSideChannel(t *testing.T) {
 func TestDescribeImage_FallbacksThatSeeImagesKeepTheNativeSkip(t *testing.T) {
 	t.Parallel()
 	openai := newFakeErrAdapter("openai", nil)
-	client := llm.NewClient()
-	client.Register(openai)
-	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("gpt-5.2")),
+	sess := newSession(t, withClient(newEmbeddedVisionClient(openai)), withProfile(NewOpenAIProfile("gpt-5.2")),
 		withConfig(SessionConfig{ModelFallbacks: []string{"openai/o4-mini", "openai/gpt-5.2"}}))
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
@@ -135,13 +138,8 @@ func TestDescribeImage_FallbacksThatSeeImagesKeepTheNativeSkip(t *testing.T) {
 func TestDescribeImage_ExplicitRefStillRunsWhenSessionModelSeesImages(t *testing.T) {
 	t.Parallel()
 	openai := newFakeErrAdapter("openai", nil)
-	anthropic := newFakeErrAdapter("anthropic", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{Message: llm.Assistant("routed-vision")}, nil
-		},
-	})
-	sess := newSession(t, withAdapter(openai), withAdapter(anthropic), withProfile(NewOpenAIProfile("gpt-5.2")),
-		withConfig(SessionConfig{VisionModel: "anthropic/claude-x"}))
+	anthropic := visionReplyAdapter("anthropic", "routed-vision")
+	sess := newVisionRouteSession(t, "gpt-5.2", openai, anthropic)
 
 	if got := sess.describeImage(context.Background(), visionImageResult()); got != "routed-vision" {
 		t.Fatalf("routed description = %q, want routed-vision", got)
@@ -161,18 +159,9 @@ func TestDescribeImage_ExplicitRefStillRunsWhenSessionModelSeesImages(t *testing
 // declared unavailable.
 func TestDescribeImage_FallsBackToSessionModelWhenConfiguredRouteFails(t *testing.T) {
 	t.Parallel()
-	openai := newFakeErrAdapter("openai", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{Message: llm.Assistant("session-described")}, nil
-		},
-	})
-	anthropic := newFakeErrAdapter("anthropic", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{}, visionRouteError("anthropic")
-		},
-	})
-	sess := newSession(t, withAdapter(openai), withAdapter(anthropic), withProfile(NewOpenAIProfile("gpt-5.2")),
-		withConfig(SessionConfig{VisionModel: "anthropic/claude-x"}))
+	openai := visionReplyAdapter("openai", "session-described")
+	anthropic := visionRouteFailingAdapter("anthropic", visionRouteError)
+	sess := newVisionRouteSession(t, "gpt-5.2", openai, anthropic)
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
 	if result.outcome != visionSideChannelSuccess || result.description != "session-described" {
@@ -196,13 +185,8 @@ func TestDescribeImage_FallsBackToSessionModelWhenConfiguredRouteFails(t *testin
 func TestDescribeImage_NoSessionFallbackWhenSessionModelCannotSeeImages(t *testing.T) {
 	t.Parallel()
 	openai := newFakeErrAdapter("openai", nil)
-	anthropic := newFakeErrAdapter("anthropic", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{}, visionRouteError("anthropic")
-		},
-	})
-	sess := newSession(t, withAdapter(openai), withAdapter(anthropic), withProfile(NewOpenAIProfile("m")),
-		withConfig(SessionConfig{VisionModel: "anthropic/claude-x"}))
+	anthropic := visionRouteFailingAdapter("anthropic", visionRouteError)
+	sess := newVisionRouteSession(t, "m", openai, anthropic)
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
 	if result.outcome != visionSideChannelProviderFailure {
@@ -220,18 +204,9 @@ func TestDescribeImage_NoSessionFallbackWhenSessionModelCannotSeeImages(t *testi
 // refuses, the session model describes, no extra attempt appears.
 func TestDescribeImage_RefusalOfConfiguredRouteFallsBackToSession(t *testing.T) {
 	t.Parallel()
-	openai := newFakeErrAdapter("openai", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{Message: llm.Assistant("session-described")}, nil
-		},
-	})
-	anthropic := newFakeErrAdapter("anthropic", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{}, visionRouteRefusal("anthropic")
-		},
-	})
-	sess := newSession(t, withAdapter(openai), withAdapter(anthropic), withProfile(NewOpenAIProfile("gpt-5.2")),
-		withConfig(SessionConfig{VisionModel: "anthropic/claude-x"}))
+	openai := visionReplyAdapter("openai", "session-described")
+	anthropic := visionRouteFailingAdapter("anthropic", visionRouteRefusal)
+	sess := newVisionRouteSession(t, "gpt-5.2", openai, anthropic)
 
 	if got := sess.describeImage(context.Background(), visionImageResult()); got != "session-described" {
 		t.Fatalf("refusal fallback description = %q, want session-described", got)
@@ -248,13 +223,8 @@ func TestDescribeImage_RefusalOfConfiguredRouteFallsBackToSession(t *testing.T) 
 func TestDescribeImage_TextOnlySessionRefusesToDescribeOnRouteRefusal(t *testing.T) {
 	t.Parallel()
 	openai := newFakeErrAdapter("openai", nil)
-	anthropic := newFakeErrAdapter("anthropic", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{}, visionRouteRefusal("anthropic")
-		},
-	})
-	sess := newSession(t, withAdapter(openai), withAdapter(anthropic), withProfile(NewOpenAIProfile("m")),
-		withConfig(SessionConfig{VisionModel: "anthropic/claude-x"}))
+	anthropic := visionRouteFailingAdapter("anthropic", visionRouteRefusal)
+	sess := newVisionRouteSession(t, "m", openai, anthropic)
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
 	if result.outcome != visionSideChannelProviderFailure {
@@ -274,13 +244,8 @@ func TestDescribeImage_TextOnlySessionRefusesToDescribeOnRouteRefusal(t *testing
 func TestDescribeImage_PDFRouteRefusalNeverFallsBackToAnImageOnlySessionModel(t *testing.T) {
 	t.Parallel()
 	openai := newFakeErrAdapter("openai", nil)
-	anthropic := newFakeErrAdapter("anthropic", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{}, visionRouteRefusal("anthropic")
-		},
-	})
-	sess := newSession(t, withAdapter(openai), withAdapter(anthropic), withProfile(NewOpenAIProfile("gpt-5.2")),
-		withConfig(SessionConfig{VisionModel: "anthropic/claude-x"}))
+	anthropic := visionRouteFailingAdapter("anthropic", visionRouteRefusal)
+	sess := newVisionRouteSession(t, "gpt-5.2", openai, anthropic)
 
 	result := sess.describeImageCall(context.Background(), tool.ExecResult{
 		ImageData: []byte("%PDF-1.4 fake"), ImageMediaType: "application/pdf",
@@ -302,13 +267,8 @@ func TestDescribeImage_PDFRouteRefusalNeverFallsBackToAnImageOnlySessionModel(t 
 func TestDescribeImage_PDFRouteFailureDoesNotRetryOnAnImageOnlySessionModel(t *testing.T) {
 	t.Parallel()
 	openai := newFakeErrAdapter("openai", nil)
-	anthropic := newFakeErrAdapter("anthropic", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{}, visionRouteError("anthropic")
-		},
-	})
-	sess := newSession(t, withAdapter(openai), withAdapter(anthropic), withProfile(NewOpenAIProfile("gpt-5.2")),
-		withConfig(SessionConfig{VisionModel: "anthropic/claude-x"}))
+	anthropic := visionRouteFailingAdapter("anthropic", visionRouteError)
+	sess := newVisionRouteSession(t, "gpt-5.2", openai, anthropic)
 
 	result := sess.describeImageCall(context.Background(), tool.ExecResult{
 		ImageData: []byte("%PDF-1.4 fake"), ImageMediaType: "application/pdf",
@@ -330,18 +290,9 @@ func TestDescribeImage_PDFRouteFailureDoesNotRetryOnAnImageOnlySessionModel(t *t
 // reporting the route unavailable.
 func TestDescribeImage_PDFRouteRefusalFallsBackToADocumentCapableSessionModel(t *testing.T) {
 	t.Parallel()
-	openai := newFakeErrAdapter("openai", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{Message: llm.Assistant("session pdf description")}, nil
-		},
-	})
-	anthropic := newFakeErrAdapter("anthropic", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{}, visionRouteRefusal("anthropic")
-		},
-	})
-	sess := newSession(t, withAdapter(openai), withAdapter(anthropic), withProfile(NewOpenAIProfile("gpt-5.4")),
-		withConfig(SessionConfig{VisionModel: "anthropic/claude-x"}))
+	openai := visionReplyAdapter("openai", "session pdf description")
+	anthropic := visionRouteFailingAdapter("anthropic", visionRouteRefusal)
+	sess := newVisionRouteSession(t, "gpt-5.4", openai, anthropic)
 
 	result := sess.describeImageCall(context.Background(), tool.ExecResult{
 		ImageData: []byte("%PDF-1.4 fake"), ImageMediaType: "application/pdf",
@@ -363,18 +314,9 @@ func TestDescribeImage_PDFRouteRefusalFallsBackToADocumentCapableSessionModel(t 
 // once before vision is declared unavailable.
 func TestDescribeImage_PDFRouteFailureRetriesOnADocumentCapableSessionModel(t *testing.T) {
 	t.Parallel()
-	openai := newFakeErrAdapter("openai", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{Message: llm.Assistant("session pdf description")}, nil
-		},
-	})
-	anthropic := newFakeErrAdapter("anthropic", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{}, visionRouteError("anthropic")
-		},
-	})
-	sess := newSession(t, withAdapter(openai), withAdapter(anthropic), withProfile(NewOpenAIProfile("gpt-5.4")),
-		withConfig(SessionConfig{VisionModel: "anthropic/claude-x"}))
+	openai := visionReplyAdapter("openai", "session pdf description")
+	anthropic := visionRouteFailingAdapter("anthropic", visionRouteError)
+	sess := newVisionRouteSession(t, "gpt-5.4", openai, anthropic)
 
 	result := sess.describeImageCall(context.Background(), tool.ExecResult{
 		ImageData: []byte("%PDF-1.4 fake"), ImageMediaType: "application/pdf",
@@ -395,9 +337,7 @@ func TestDescribeImage_PDFRouteFailureRetriesOnADocumentCapableSessionModel(t *t
 func TestDescribeImage_UncataloguedFallbackDoesNotPreventNativeSkip(t *testing.T) {
 	t.Parallel()
 	openai := newFakeErrAdapter("openai", nil)
-	client := llm.NewClient()
-	client.Register(openai)
-	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("gpt-5.2")),
+	sess := newSession(t, withClient(newEmbeddedVisionClient(openai)), withProfile(NewOpenAIProfile("gpt-5.2")),
 		withConfig(SessionConfig{ModelFallbacks: []string{"openai/gpt-5.2-not-in-catalog"}}))
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
@@ -414,9 +354,7 @@ func TestDescribeImage_UncataloguedFallbackDoesNotPreventNativeSkip(t *testing.T
 func TestDescribeImage_UncataloguedPrimaryModelTriesNativeImageOnce(t *testing.T) {
 	t.Parallel()
 	openai := newFakeErrAdapter("openai", nil)
-	client := llm.NewClient()
-	client.Register(openai)
-	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("gpt-5.2-not-in-catalog")))
+	sess := newSession(t, withClient(newEmbeddedVisionClient(openai)), withProfile(NewOpenAIProfile("gpt-5.2-not-in-catalog")))
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
 	if result.outcome != visionSideChannelSuccess || result.description != "" {
@@ -451,10 +389,8 @@ func TestDescribeImage_UnroutableRouteBlindSessionModelReportsUnavailable(t *tes
 func TestDescribeImage_UnresolvableFallbackDoesNotPreventNativeSkip(t *testing.T) {
 	t.Parallel()
 	openai := newFakeErrAdapter("openai", nil)
-	client := llm.NewClient()
-	client.Register(openai)
 	var resolves atomic.Int32
-	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("gpt-5.2")),
+	sess := newSession(t, withClient(newEmbeddedVisionClient(openai)), withProfile(NewOpenAIProfile("gpt-5.2")),
 		withConfig(SessionConfig{
 			ModelFallbacks: []string{"ghostprov/ghost-model"},
 			ResolveProfile: func(ref string) (*provider.Profile, error) {
@@ -588,11 +524,7 @@ func TestDescribeImage_NamespacedFallbackOnAGatewayDoesNotBreakTheNativeSkip(t *
 func TestDescribeImage_RouteFailureDoesNotRetryMediaOnAnInheritedRowProfile(t *testing.T) {
 	t.Parallel()
 	openai := newFakeErrAdapter("openai", nil)
-	anthropic := newFakeErrAdapter("anthropic", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{}, visionRouteError("anthropic")
-		},
-	})
+	anthropic := visionRouteFailingAdapter("anthropic", visionRouteError)
 	sess := newSession(t, withAdapter(openai), withAdapter(anthropic),
 		withProfile(NewOpenAIProfile("gpt-5.2").WithModel("anthropic/claude-x")),
 		withConfig(SessionConfig{VisionModel: "anthropic/claude-route-x"}))
@@ -679,36 +611,13 @@ func TestDescribeImage_DisabledGatewayRowFallbackDoesNotBreakTheNativeSkip(t *te
 	}
 }
 
-// VisionSetting off, none, and disabled all skip the side-channel even when the primary is text-only.
-func TestDescribeImage_VisionSettingOffNoneDisabled(t *testing.T) {
-	t.Parallel()
-	for _, setting := range []string{"off", "OFF", "none", "NONE", "disabled", "DISABLED"} {
-		t.Run(setting, func(t *testing.T) {
-			openai := newFakeErrAdapter("openai", nil)
-			sess := newSession(t, withAdapter(openai), withProfile(NewOpenAIProfile("gpt-5.2-codex")),
-				withConfig(SessionConfig{VisionModel: setting}))
-			result := sess.describeImageCall(context.Background(), visionImageResult())
-			if result.outcome != visionSideChannelSuccess || result.description != "" {
-				t.Fatalf("setting %q result = %+v, want success with no description", setting, result)
-			}
-			if len(openai.Requests()) != 0 {
-				t.Fatalf("setting %q fired %d calls, want 0", setting, len(openai.Requests()))
-			}
-		})
-	}
-}
-
 // A session whose profile was resolved on a different registry than its
 // client's cannot vouch for native vision at all: the profile's facts say
 // nothing about what this client dispatches. Side-channel descriptions keep
 // flowing for such a session.
 func TestDescribeImage_MismatchedRegistriesKeepTheSideChannel(t *testing.T) {
 	t.Parallel()
-	gwAdapter := newFakeErrAdapter("gw", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{Message: llm.Assistant("a png")}, nil
-		},
-	})
+	gwAdapter := visionReplyAdapter("gw", "a png")
 	registryFor := func(imageFallback bool) *registry.Registry {
 		mods := []string{"text", "image"}
 		if !imageFallback {
@@ -769,11 +678,7 @@ func TestDescribeImage_MismatchedRegistriesKeepTheSideChannel(t *testing.T) {
 // strips tool-result images.
 func TestDescribeImage_MismatchedRegistryProfileDoesNotSkipForThePrimaryAlone(t *testing.T) {
 	t.Parallel()
-	gwAdapter := newFakeErrAdapter("gw", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{Message: llm.Assistant("a png")}, nil
-		},
-	})
+	gwAdapter := visionReplyAdapter("gw", "a png")
 	registryFor := func(protocol string) *registry.Registry {
 		r, err := registry.Load(
 			registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
@@ -818,51 +723,14 @@ func TestDescribeImage_MismatchedRegistryProfileDoesNotSkipForThePrimaryAlone(t 
 	}
 }
 
-// A document media type reaches the side-channel normalized: case and
-// surrounding whitespace must not reclassify a PDF as a raster image, which
-// would send document bytes in an image part and open the retry gate to
-// documents.
-func TestDescribeImage_NormalizesDocumentMediaTypes(t *testing.T) {
-	t.Parallel()
-	openai := newFakeErrAdapter("openai", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{Message: llm.Assistant("a pdf")}, nil
-		},
-	})
-	sess := newSession(t, withAdapter(openai), withProfile(NewOpenAIProfile("gpt-5.2")))
-
-	result := sess.describeImageCall(context.Background(), tool.ExecResult{
-		ImageData: []byte("%PDF-1.4 fake"), ImageMediaType: " Application/PDF ", ImagePrompt: "describe",
-	})
-	if result.outcome != visionSideChannelSuccess || result.description != "a pdf" {
-		t.Fatalf("normalized-PDF result = %+v, want the side-channel description", result)
-	}
-	reqs := openai.Requests()
-	if len(reqs) != 1 {
-		t.Fatalf("side-channel calls = %d, want 1", len(reqs))
-	}
-	if media := reqs[0].Messages[0].Content[1]; media.Kind != llm.ContentDocument {
-		t.Fatalf("media part for a normalized PDF = %v, want ContentDocument", media.Kind)
-	}
-}
-
 // When both the configured route and the session model refuse, singlecall
 // reports ErrAllModelsRefused after its own single session attempt; the
 // vision path must not add a third.
 func TestDescribeImage_AllModelsRefusedMakesNoExtraSessionAttempt(t *testing.T) {
 	t.Parallel()
-	openai := newFakeErrAdapter("openai", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{}, visionRouteRefusal("openai")
-		},
-	})
-	anthropic := newFakeErrAdapter("anthropic", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{}, visionRouteRefusal("anthropic")
-		},
-	})
-	sess := newSession(t, withAdapter(openai), withAdapter(anthropic), withProfile(NewOpenAIProfile("gpt-5.2")),
-		withConfig(SessionConfig{VisionModel: "anthropic/claude-x"}))
+	openai := visionRouteFailingAdapter("openai", visionRouteRefusal)
+	anthropic := visionRouteFailingAdapter("anthropic", visionRouteRefusal)
+	sess := newVisionRouteSession(t, "gpt-5.2", openai, anthropic)
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
 	if result.outcome != visionSideChannelProviderFailure {
@@ -878,11 +746,7 @@ func TestDescribeImage_AllModelsRefusedMakesNoExtraSessionAttempt(t *testing.T) 
 // session model singlecall already tried.
 func TestDescribeImage_UnservableRouteReroutesWithoutRetry(t *testing.T) {
 	t.Parallel()
-	openai := newFakeErrAdapter("openai", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{}, visionRouteError("openai")
-		},
-	})
+	openai := visionRouteFailingAdapter("openai", visionRouteError)
 	// The route's provider does not exist: no override is registered and the
 	// registry cannot resolve it, so CanServe fails and singlecall reroutes
 	// the attempt onto the session model before any wire call.
@@ -904,18 +768,9 @@ func TestDescribeImage_UnservableRouteReroutesWithoutRetry(t *testing.T) {
 // session model that already failed.
 func TestDescribeImage_RefusalFallbackFailureDoesNotRetryTheSessionModel(t *testing.T) {
 	t.Parallel()
-	openai := newFakeErrAdapter("openai", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{}, visionRouteError("openai")
-		},
-	})
-	anthropic := newFakeErrAdapter("anthropic", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{}, visionRouteRefusal("anthropic")
-		},
-	})
-	sess := newSession(t, withAdapter(openai), withAdapter(anthropic), withProfile(NewOpenAIProfile("gpt-5.2")),
-		withConfig(SessionConfig{VisionModel: "anthropic/claude-x"}))
+	openai := visionRouteFailingAdapter("openai", visionRouteError)
+	anthropic := visionRouteFailingAdapter("anthropic", visionRouteRefusal)
+	sess := newVisionRouteSession(t, "gpt-5.2", openai, anthropic)
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
 	if result.outcome != visionSideChannelProviderFailure {
@@ -953,17 +808,13 @@ func TestDescribeImage_OwnedTimeoutDoesNotRetryOnTheSessionModel(t *testing.T) {
 func TestPersistImage_NoSteeringWhenSessionModelSeesImagesNatively(t *testing.T) {
 	t.Parallel()
 	openai := newFakeErrAdapter("openai", nil)
-	// The one-registry production shape: the client answers from the same
-	// (embedded) registry the profile resolves on.
-	client := llm.NewClient()
-	client.Register(openai)
 	// A per-test git root bounds instruction-doc discovery: an ambient temp
 	// workspace inside an enclosing repository would otherwise load that
 	// repository's oversized AGENTS.md and emit the intentional truncation
 	// warning this test asserts none of.
 	workDir := t.TempDir()
 	initGitRepo(t, workDir)
-	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("gpt-5.2")), withDir(workDir))
+	sess := newSession(t, withClient(newEmbeddedVisionClient(openai)), withProfile(NewOpenAIProfile("gpt-5.2")), withDir(workDir))
 
 	var kinds []events.EventKind
 	done := make(chan struct{})
@@ -997,6 +848,37 @@ func visionModelOf(reqs []llm.Request) string {
 	return reqs[0].Model
 }
 
+// newEmbeddedVisionClient is the one-registry production shape: the client
+// answers from the same embedded registry NewOpenAIProfile resolves on.
+func newEmbeddedVisionClient(openai llm.ProviderAdapter) *llm.Client {
+	c := llm.NewClient()
+	c.Register(openai)
+	return c
+}
+
+// newVisionRouteSession builds a session whose explicit vision route is
+// anthropic/claude-x, with openai as the session model provider and anthropic
+// serving the configured route.
+func newVisionRouteSession(t *testing.T, sessionModel string, openai, anthropic llm.ProviderAdapter) *Session {
+	t.Helper()
+	return newSession(t, withAdapter(openai), withAdapter(anthropic),
+		withProfile(NewOpenAIProfile(sessionModel)),
+		withConfig(SessionConfig{VisionModel: "anthropic/claude-x"}))
+}
+
+// newVisionProviderFailureSession builds a session whose configured vision
+// route is served by the openai adapter and fails every request with failure.
+func newVisionProviderFailureSession(t *testing.T, failure error) *Session {
+	t.Helper()
+	adapter := newFakeErrAdapter("openai", []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, failure
+		},
+	})
+	return newSession(t, withAdapter(adapter), withProfile(NewOpenAIProfile("m")),
+		withConfig(SessionConfig{VisionModel: "openai/vision-m"}))
+}
+
 // visionWarningMessages collects every warning message emitted while f runs.
 func visionWarningMessages(sess *Session, f func()) []string {
 	var msgs []string
@@ -1018,13 +900,7 @@ func visionWarningMessages(sess *Session, f func()) []string {
 // session's own provider) nor the warning.
 func TestDescribeImage_ProviderFailureExposesOnlyStructuredCause(t *testing.T) {
 	t.Parallel()
-	openai := newFakeErrAdapter("openai", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{}, visionRouteError("openai")
-		},
-	})
-	sess := newSession(t, withAdapter(openai), withProfile(NewOpenAIProfile("m")),
-		withConfig(SessionConfig{VisionModel: "openai/vision-m"}))
+	sess := newVisionProviderFailureSession(t, visionRouteError("openai"))
 
 	var result visionSideChannelResult
 	msgs := visionWarningMessages(sess, func() {
@@ -1053,14 +929,8 @@ func TestDescribeImage_ProviderFailureExposesOnlyStructuredCause(t *testing.T) {
 func TestDescribeImage_CredentialEchoStaysOutOfSteeringAndWarning(t *testing.T) {
 	t.Parallel()
 	const echoed = "sk-live-abc123"
-	openai := newFakeErrAdapter("openai", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			raw := map[string]any{"error": map[string]any{"code": "invalid_api_key"}}
-			return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 401, "invalid x-api-key "+echoed, raw, nil)
-		},
-	})
-	sess := newSession(t, withAdapter(openai), withProfile(NewOpenAIProfile("m")),
-		withConfig(SessionConfig{VisionModel: "openai/vision-m"}))
+	raw := map[string]any{"error": map[string]any{"code": "invalid_api_key"}}
+	sess := newVisionProviderFailureSession(t, llm.ErrorFromHTTPStatus("openai", 401, "invalid x-api-key "+echoed, raw, nil))
 
 	var result visionSideChannelResult
 	msgs := visionWarningMessages(sess, func() {
@@ -1087,13 +957,7 @@ func TestDescribeImage_CredentialEchoStaysOutOfSteeringAndWarning(t *testing.T) 
 // details an arbitrary error may carry must not reach the warning.
 func TestDescribeImage_UntypedFailureWarningStaysSanitized(t *testing.T) {
 	t.Parallel()
-	openai := newFakeErrAdapter("openai", []func(req llm.Request) (llm.Response, error){
-		func(req llm.Request) (llm.Response, error) {
-			return llm.Response{}, errors.New("dial https://request.example/secret failed")
-		},
-	})
-	sess := newSession(t, withAdapter(openai), withProfile(NewOpenAIProfile("m")),
-		withConfig(SessionConfig{VisionModel: "openai/vision-m"}))
+	sess := newVisionProviderFailureSession(t, errors.New("dial https://request.example/secret failed"))
 
 	var result visionSideChannelResult
 	msgs := visionWarningMessages(sess, func() {

@@ -25,16 +25,22 @@ func newProviderIdleSession(t *testing.T, adapter llm.ProviderAdapter, profile *
 	return sess
 }
 
+func providerIdleConfig(t *testing.T, value string) SessionConfig {
+	t.Helper()
+	var cfg SessionConfig
+	if err := json.Unmarshal([]byte(`{"provider_idle_timeout":"`+value+`"}`), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
 func TestProviderIdleConfigPersistsAndBuildsRequest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		value string
 		want  time.Duration
 	}{{"", 10 * time.Minute}, {"45s", 45 * time.Second}} {
-		var cfg SessionConfig
-		if err := json.Unmarshal([]byte(`{"provider_idle_timeout":"`+tc.value+`"}`), &cfg); err != nil {
-			t.Fatal(err)
-		}
+		cfg := providerIdleConfig(t, tc.value)
 		cfg.applyDefaults()
 		restored := configFromSnapshot(cfg.toSnapshot())
 		s := &Session{cfg: restored}
@@ -51,10 +57,7 @@ func TestProviderIdleConfigPersistsAndBuildsRequest(t *testing.T) {
 func TestProviderIdleConfigRejectsInvalidDuration(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"-1s", "0s", "forever", "999999999999999999999h"} {
-		var cfg SessionConfig
-		if err := json.Unmarshal([]byte(`{"provider_idle_timeout":"`+value+`"}`), &cfg); err != nil {
-			t.Fatal(err)
-		}
+		cfg := providerIdleConfig(t, value)
 		c := llm.NewClient()
 		c.Register(&fakeAdapter{name: "openai"})
 		s, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), cfg)
