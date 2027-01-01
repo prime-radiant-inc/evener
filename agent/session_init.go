@@ -668,7 +668,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		}
 		for i, entry := range inheritedContext {
 			// The inherited context is conversation only, stripped of the
-			// parent's identity (delegateConversationEntries): the fresh child
+			// parent's identity (branch.DelegateConversationEntries): the fresh child
 			// records it as its prelude.
 			rec, err := tw.Record(entry.Turn, transcript.RecordOptions{Door: transcript.DoorBuffered, Place: transcript.PlaceSession})
 			if err != nil {

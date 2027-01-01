@@ -577,6 +577,9 @@ turns and write child lineage without opening a live session. The branch owns
 [inherited displays](../../agent/internal/conversation/branch/html.go) and
 [rollback](../../agent/internal/conversation/branch/cleanup.go) under the same
 [canonical state directory](../../agent/schema/session_layout.go).
+For [forked delegates](../../agent/internal/conversation/branch/delegate_context.go),
+the branch stops before an unfinished tool round, remaps fold references and
+leaves the parent's execution receipts behind.
 
 S09's [event stream](../../agent/event_stream.go) serializes sends with close.
 A full queue can drop local events until a lossless consumer registers;
