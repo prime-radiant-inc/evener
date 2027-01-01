@@ -1132,7 +1132,7 @@ func sessionResumed(cfg hubcore.WebConfig, sources *appsource.Registry, sessionI
 // finishAbandonedResume ends the resume behind claim for a caller that left
 // before it saw the daemon. The daemon comes up without that caller, and nobody
 // else is sure to ask for it.
-func finishAbandonedResume(cfg hubcore.WebConfig, sources *appsource.Registry, sessionID string, claim *hubcore.PendingLaunch) {
+func finishAbandonedResume(cfg hubcore.WebConfig, sources *appsource.Registry, sessionID string, claim *hubcore.PendingLaunch, isACP bool) {
 	// Every launch settles its claim, at the latest when the hub shuts down.
 	entry, err := claim.Await(context.Background())
 	if err != nil {
@@ -1145,6 +1145,7 @@ func finishAbandonedResume(cfg hubcore.WebConfig, sources *appsource.Registry, s
 	if err := ownership.LockContext(ctx); err != nil {
 		return
 	}
+	restoreArchivedIdlePolicy(ctx, cfg, sources, sessionID, entry, isACP)
 	ownership.Unlock()
 	if response, err := confirmResumedThread(ctx, cfg, sources, sessionID, entry, nil); err == nil {
 		sessionResumed(cfg, sources, sessionID, response.Thread, false)
@@ -1228,7 +1229,7 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 	// restart the restore from zero and race the first daemon's reservation.
 	if cfg.ResumeLocks != nil {
 		if pending, ok := cfg.ResumeLocks.PendingLaunch(sessionID); ok {
-			return joinPendingResume(ctx, cfg, sources, sessionID, pending, modelOverride)
+			return joinPendingResume(ctx, cfg, sources, sessionID, pending, modelOverride, resumeReq.ACPHarness != "")
 		}
 	}
 
@@ -1408,7 +1409,7 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 		var created bool
 		claim, created = cfg.ResumeLocks.ClaimPendingLaunch(sessionID, resumeRendezvousTimeout)
 		if !created {
-			return joinPendingResume(ctx, cfg, sources, sessionID, claim, modelOverride)
+			return joinPendingResume(ctx, cfg, sources, sessionID, claim, modelOverride, resumeReq.ACPHarness != "")
 		}
 		resumeReq.PendingLaunch = claim
 		// A stop ends ctx, too, but not the caller; it wants no daemon.
@@ -1418,7 +1419,7 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 		}
 		defer func() {
 			if caller.Err() != nil {
-				go finishAbandonedResume(cfg, sources, sessionID, claim)
+				go finishAbandonedResume(cfg, sources, sessionID, claim, resumeReq.ACPHarness != "")
 			}
 		}()
 		// A spawner that returns without settling - one that refuses before
@@ -1455,16 +1456,7 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 		d, ok := acplaunch.DiagnosticOf(launchErr)
 		return appwire.ThreadResumeResponse{}, withWireDiagnostic(wire, d, ok)
 	}
-	// Resume preserves a session archive decision. The fresh ACP owner only
-	// knows the configured timeout and may not be in the roster yet.
-	if resumeReq.ACPHarness != "" && cfg.Archive != nil {
-		if decisions, err := cfg.Archive.Decisions(); err == nil {
-			id := hubcore.SessionDecisionID(decisions, sessionID, entry.WorkspaceRef)
-			if decisions[hubcore.ArchiveKey{Kind: "session", ID: id}] {
-				applyDaemonIdlePolicy(ctx, cfg, sources, entry, true)
-			}
-		}
-	}
+	restoreArchivedIdlePolicy(ctx, cfg, sources, sessionID, entry, resumeReq.ACPHarness != "")
 	if supersededOwner != nil && cfg.ResumeLocks != nil {
 		// The replacement reached rendezvous, but its post-launch confirmation
 		// may still fail. Keep the exact replacement and superseded identity
@@ -1479,7 +1471,7 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 // session. It never spawns: the claim's outcome is either the published daemon
 // or the launch's failure, and a caller that walks away from this wait only
 // stops waiting — the child keeps restoring for the next caller.
-func joinPendingResume(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, sessionID string, pending *hubcore.PendingLaunch, modelOverride string) (appwire.ThreadResumeResponse, error) {
+func joinPendingResume(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, sessionID string, pending *hubcore.PendingLaunch, modelOverride string, isACP bool) (appwire.ThreadResumeResponse, error) {
 	if err := modelPickNeedsStartError(modelOverride, sessionID); err != nil {
 		return appwire.ThreadResumeResponse{}, err
 	}
@@ -1492,7 +1484,25 @@ func joinPendingResume(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 		d, ok := acplaunch.DiagnosticOf(err)
 		return appwire.ThreadResumeResponse{}, withWireDiagnostic(wire, d, ok)
 	}
+	restoreArchivedIdlePolicy(ctx, cfg, sources, sessionID, entry, isACP)
 	return confirmResumedThread(ctx, cfg, sources, sessionID, entry, nil)
+}
+
+// The caller holds session ownership so an unarchive cannot overtake the
+// decision read and nudge. A fresh ACP owner knows only the configured
+// timeout and may not be in the roster yet.
+func restoreArchivedIdlePolicy(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, sessionID string, entry rendezvous.Entry, isACP bool) {
+	if !isACP || cfg.Archive == nil {
+		return
+	}
+	decisions, err := cfg.Archive.Decisions()
+	if err != nil {
+		return
+	}
+	id := hubcore.SessionDecisionID(decisions, sessionID, entry.WorkspaceRef)
+	if decisions[hubcore.ArchiveKey{Kind: "session", ID: id}] {
+		applyDaemonIdlePolicy(ctx, cfg, sources, entry, true)
+	}
 }
 
 // confirmResumedThread publishes a launched (or joined) daemon through

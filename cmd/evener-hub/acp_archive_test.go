@@ -409,6 +409,14 @@ func TestSavedACPUnindexedHistoryPaging(t *testing.T) {
 }
 
 func TestSavedACPResumeRestoresArchivedIdlePolicy(t *testing.T) {
+	for _, path := range []string{"fresh", "abandoned", "joined"} {
+		t.Run(path, func(t *testing.T) {
+			checkSavedACPResumePolicy(t, path)
+		})
+	}
+}
+
+func checkSavedACPResumePolicy(t *testing.T, path string) {
 	cfg, id, _ := savedACPThread(t)
 	cfg.Archive = newArchiveDecisionStore(t)
 	if err := cfg.Archive.Set("", "session", id, true, time.Now()); err != nil {
@@ -420,6 +428,10 @@ func TestSavedACPResumeRestoresArchivedIdlePolicy(t *testing.T) {
 	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "owner", SourceID: "local"})
 	var rec idleTimeoutRecorder
 	appserver.HandleTyped(daemon.Router(), appwire.MethodEvenerDaemonIdleTimeoutSet, func(_ context.Context, params appwire.DaemonIdleTimeoutSetParams) (appwire.DaemonIdleTimeoutSetResponse, error) {
+		if lock := cfg.ResumeLocks.For(id); lock.TryLock() {
+			lock.Unlock()
+			t.Error("archive policy delivered outside session ownership")
+		}
 		rec.record(params)
 		return appwire.DaemonIdleTimeoutSetResponse{Lifecycle: *residentLifecycleForTest()}, nil
 	})
@@ -432,12 +444,29 @@ func TestSavedACPResumeRestoresArchivedIdlePolicy(t *testing.T) {
 	cfg.Spawner = &fakeRPCSpawner{resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) {
 		return entry, nil
 	}}
-	hub := newHubRPCTestServer(t, cfg)
+	hub, web := newHubRPCTestServerWithWeb(t, cfg)
 	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
-	var response appwire.ThreadResumeResponse
-	if err := client.Request(t.Context(), appwire.MethodThreadResume, appwire.ThreadResumeParams{Ref: localAppRef(id)}, &response); err != nil {
-		t.Fatal(err)
+	if path == "fresh" {
+		client := dialHubRPCInitialized(t, hub)
+		var response appwire.ThreadResumeResponse
+		if err := client.Request(t.Context(), appwire.MethodThreadResume, appwire.ThreadResumeParams{Ref: localAppRef(id)}, &response); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		claim, _ := cfg.ResumeLocks.ClaimPendingLaunch(id, resumeRendezvousTimeout)
+		claim.HandOff()
+		claim.Settle(entry, nil)
+		if path == "abandoned" {
+			finishAbandonedResume(web.cfg, web.sources, id, claim, true)
+		} else {
+			lock := cfg.ResumeLocks.For(id)
+			lock.Lock()
+			_, err := joinPendingResume(t.Context(), web.cfg, web.sources, id, claim, "", true)
+			lock.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	if got := rec.recorded(); len(got) != 1 || !got[0].Archived || got[0].TimeoutMillis != appwire.DurationMillis(archivedSessionIdleTimeout) || got[0].Identity != daemonIdentity(entry) {
 		t.Fatalf("fresh owner received archive policy %+v", got)
