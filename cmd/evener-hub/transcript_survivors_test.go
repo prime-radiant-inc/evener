@@ -52,16 +52,19 @@ func TestTranscriptSurvivingServe(t *testing.T) {
 		t.Fatal("withdrawn registration deferred every history")
 	}
 	for _, entry := range entries {
-		if entry.Row().ID == child && !owners.protects([]hubcore.PastEntry{entry}) {
+		if entry.Row().ID == child && !owners.protects([]hubcore.PastEntry{entry}, nil) {
 			t.Fatal("resumed parent left its retained delegate unprotected")
 		}
 		members, err := families.resolve(t.Context(), entry)
-		if err != nil || owners.protects(members) != (entry.Row().ID != idle) {
+		if err != nil || owners.protects(members, nil) != (entry.Row().ID != idle) {
 			t.Fatalf("protection for %s: %v, %v", entry.Row().ID, protected, err)
+		}
+		if entry.Row().ID == idle && !owners.protects(members, map[string]bool{root: true}) {
+			t.Fatal("a surviving owner's claim on a missing member was ignored")
 		}
 	}
 	delete(owners.legacy, nil)
-	if ok, err := owners.refresh(t.Context(), past, families, web.cfg.RunDir); err != nil || !ok || owners.protects(entries) {
+	if ok, err := owners.refresh(t.Context(), past, families, web.cfg.RunDir); err != nil || !ok || owners.protects(entries, nil) {
 		t.Fatalf("refresh after exit: %t, %v", ok, err)
 	}
 }

@@ -199,8 +199,13 @@ func protectTranscriptServe(args []string, entry rendezvous.Entry, protected map
 	return true
 }
 
-func (o *transcriptOwners) protects(members []hubcore.PastEntry) bool {
+func (o *transcriptOwners) protects(members []hubcore.PastEntry, unlaunched map[string]bool) bool {
 	for _, protected := range o.legacy {
+		for id := range unlaunched {
+			if protected[id] {
+				return true
+			}
+		}
 		for _, member := range members {
 			row := member.Row()
 			if protected[row.ID] || row.IsSubagent && (protected[row.ParentSessionID] || protected[row.JobTreeRootSessionID]) {

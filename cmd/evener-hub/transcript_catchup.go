@@ -231,7 +231,7 @@ func transcriptAttemptError(err error) error {
 
 func (w *transcriptCatchup) archive(ctx context.Context, web *WebServer, entry hubcore.PastEntry, before time.Time, codec *transcript.IdleBatch) (bool, error) {
 	members, versions, err := w.families.observe(ctx, entry)
-	if err != nil || w.owners.protects(members) {
+	if err != nil || w.owners.protects(members, versions.unlaunched) {
 		return false, err
 	}
 	projects := filepath.Dir(web.cfg.Past.StateGlob())
@@ -263,7 +263,7 @@ func (w *transcriptCatchup) archive(ctx context.Context, web *WebServer, entry h
 		if publish != nil && !transcriptInstallReady(web) {
 			return nil
 		}
-		release, err := tryTranscriptReservations(ctx, web, members)
+		release, err := tryTranscriptReservations(ctx, web, members, versions.unlaunched)
 		if err != nil {
 			return err
 		}
@@ -273,7 +273,7 @@ func (w *transcriptCatchup) archive(ctx context.Context, web *WebServer, entry h
 			if err != nil {
 				return err
 			}
-			if w.owners.protects(current) ||
+			if w.owners.protects(current, versions.unlaunched) ||
 				!web.cfg.Past.TryCurrentTranscriptFamily(current) {
 				return errTranscriptOwner
 			}

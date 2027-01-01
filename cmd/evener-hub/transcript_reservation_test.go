@@ -48,7 +48,7 @@ func reservationFamily(t *testing.T, n int) (*projectDeleteFixture, []hubcore.Pa
 
 func checkReservation(t *testing.T, web *WebServer, members []hubcore.PastEntry, want bool) {
 	t.Helper()
-	release, err := tryTranscriptReservations(t.Context(), web, members)
+	release, err := tryTranscriptReservations(t.Context(), web, members, nil)
 	if release != nil {
 		release()
 	}
@@ -79,7 +79,7 @@ func TestTranscriptReservationSavedFork(t *testing.T) {
 	}
 	var codec transcript.IdleBatch
 	published, err := codec.ArchiveIdle(t.Context(), path, id, time.Now(), func(publish func() error) error {
-		release, err := tryTranscriptReservations(t.Context(), web, members)
+		release, err := tryTranscriptReservations(t.Context(), web, members, nil)
 		if err != nil {
 			return err
 		}
@@ -163,7 +163,7 @@ func TestTranscriptReservationFamily(t *testing.T) {
 	}
 	checkReservation(t, f.web, members, false)
 	claim.Settle(rendezvous.Entry{}, nil)
-	release, err := tryTranscriptReservations(t.Context(), f.web, members)
+	release, err := tryTranscriptReservations(t.Context(), f.web, members, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,10 +343,10 @@ func TestTranscriptReservationForeground(t *testing.T) {
 				id := members[0].Row().ID
 				ctx, cancel := context.WithCancel(t.Context())
 				cancel()
-				if _, err := tryTranscriptReservations(ctx, f.web, members); !errors.Is(err, context.Canceled) {
+				if _, err := tryTranscriptReservations(ctx, f.web, members, nil); !errors.Is(err, context.Canceled) {
 					t.Fatal(err)
 				}
-				release, err := tryTranscriptReservations(t.Context(), f.web, members)
+				release, err := tryTranscriptReservations(t.Context(), f.web, members, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
