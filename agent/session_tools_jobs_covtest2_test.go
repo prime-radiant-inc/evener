@@ -19,68 +19,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// TestCovMarshalBoundedJSON covers marshalBoundedJSON.
-func TestCovMarshalBoundedJSON2(t *testing.T) {
-	t.Parallel()
-	// Successful marshal within bounds.
-	got, err := marshalBoundedJSON(map[string]any{"key": "val"}, 1000)
-	if err != nil {
-		t.Fatalf("marshalBoundedJSON: %v", err)
-	}
-	if got != `{"key":"val"}` {
-		t.Fatalf("bounded JSON = %q, want compact object", got)
-	}
-
-	// Exceeds bounds — error.
-	_, err = marshalBoundedJSON(map[string]any{"key": "val"}, 5)
-	if err == nil {
-		t.Fatal("exceeding bounds should return error")
-	}
-	if !strings.Contains(err.Error(), "exceeds") {
-		t.Fatalf("error should mention exceeds: %v", err)
-	}
-
-	// maxChars=0 — no bounding.
-	got, err = marshalBoundedJSON(map[string]any{"key": "val"}, 0)
-	if err != nil || got != `{"key":"val"}` {
-		t.Fatalf("maxChars=0 should not bound: %q %v", got, err)
-	}
-
-	// Marshal error — unmarshallable type.
-	_, err = marshalBoundedJSON(make(chan int), 1000)
-	if err == nil {
-		t.Fatal("channel should cause marshal error")
-	}
-}
-
-// TestCovMarshalBoundedJSONWithFit covers marshalBoundedJSONWithFit.
-func TestCovMarshalBoundedJSONWithFit2(t *testing.T) {
-	t.Parallel()
-	// Fits within bounds.
-	got, fits, err := marshalBoundedJSONWithFit(map[string]any{"k": "v"}, 1000)
-	if err != nil || !fits || got != `{"k":"v"}` {
-		t.Fatalf("should fit: got=%q fits=%v err=%v", got, fits, err)
-	}
-
-	// Does not fit.
-	got, fits, err = marshalBoundedJSONWithFit(map[string]any{"k": "v"}, 5)
-	if err != nil || fits || got != "" {
-		t.Fatalf("should not fit: got=%q fits=%v err=%v", got, fits, err)
-	}
-
-	// maxChars<=0 — always fits.
-	got, fits, err = marshalBoundedJSONWithFit(map[string]any{"k": "v"}, -1)
-	if err != nil || !fits || got != `{"k":"v"}` {
-		t.Fatalf("negative maxChars = (%q, %v, %v), want exact JSON fit", got, fits, err)
-	}
-
-	// Marshal error.
-	_, _, err = marshalBoundedJSONWithFit(make(chan int), 1000)
-	if err == nil {
-		t.Fatal("channel should cause marshal error")
-	}
-}
-
 // TestCovSessionJobManager covers sessionJobManager.
 func TestCovSessionJobManager(t *testing.T) {
 	t.Parallel()

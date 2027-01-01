@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/provider"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -191,5 +193,73 @@ func TestProjectToolResultMediaForTargetAnnotatesAndDropsUnencodable(t *testing.
 	}
 	if text := unencodableSource[1].Content[0].ToolResult.Content; text != "bad text" {
 		t.Fatalf("projection mutated source unencodable result content: %q", text)
+	}
+}
+
+// TestExpandHistory_LegacyTurnToolDropsUnseenImage covers the old TOOL turn
+// kind older transcripts use: that branch goes through projectTurnMessage, and
+// the same target-media filter must apply there or the drop and the marker
+// disagree.
+func TestExpandHistory_LegacyTurnToolDropsUnseenImage(t *testing.T) {
+	t.Parallel()
+	turns := []schema.Turn{{Kind: schema.TurnTool, Message: toolResultMediaMessage("call_img", []byte("png-bytes"), "image/png", "[image: chart.png]")}}
+	out := Expand(turns, Scope{DropsToolResultMedia: func(string) bool { return true }})
+	if len(out) != 1 {
+		t.Fatalf("legacy TOOL turn expanded to %d messages, want 1", len(out))
+	}
+	if got := toolImagePayloads(out); len(got) != 0 {
+		t.Fatal("legacy TOOL turn sent an image the target cannot see")
+	}
+	tr := out[0].Content[0].ToolResult
+	if tr == nil {
+		t.Fatal("legacy TOOL turn dropped the tool result")
+	}
+	if text, ok := tr.Content.(string); !ok || !strings.Contains(text, "[image: chart.png]") {
+		t.Fatalf("legacy TOOL turn lost the result text: %+v", out)
+	}
+}
+
+// TestOrphanedToolResultMediaCount pins the transition arithmetic behind the
+// switch notice: only media the departing profile saw and the new one cannot is
+// a new orphan. Non-tool parts, missing bytes and unchanged visibility count
+// nothing.
+func TestOrphanedToolResultMediaCount(t *testing.T) {
+	t.Parallel()
+	history := []schema.Turn{{Kind: schema.TurnToolResults, Message: toolResultMediaMessage("call_img", []byte("png-bytes"), "image/png", "[image: chart.png]")}}
+	seeing := imageCapableTarget()
+	blind := textOnlyImageTarget()
+	if !seeing.SeesToolResultMedia("image/png") || blind.SeesToolResultMedia("image/png") {
+		t.Fatal("test premise: one fixture must see tool-result images and the other must not")
+	}
+	cases := []struct {
+		name     string
+		from, to *provider.Profile
+		want     int
+	}{
+		{"seeing to blind orphans one", seeing, blind, 1},
+		{"blind to blind orphans none", blind, blind, 0},
+		{"blind to seeing orphans none", blind, seeing, 0},
+		{"seeing to seeing orphans none", seeing, seeing, 0},
+	}
+	for _, tc := range cases {
+		if got := OrphanedToolResultMediaCount(history, tc.from, tc.to); got != tc.want {
+			t.Errorf("%s: count = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+	otherParts := []schema.Turn{
+		{Kind: schema.TurnUserInput, Message: llm.User("[image: chart.png]")},
+		schema.NewTurn(schema.TurnToolResults, toolResultMediaMessage("call_text", nil, "", "text only")),
+		schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolResult}}}),
+	}
+	if got := OrphanedToolResultMediaCount(otherParts, seeing, blind); got != 0 {
+		t.Fatalf("count = %d for non-tool parts and missing bytes, want 0", got)
+	}
+	document := []schema.Turn{{Kind: schema.TurnToolResults, Message: toolResultMediaMessage("call_pdf", []byte("%PDF-1.7"), "application/pdf", "pdf text")}}
+	pdfCapable := provider.FromResolved(resolvedMediaRow(registry.ProtocolAnthropic, "text", "image", "pdf"), nil)
+	if got := OrphanedToolResultMediaCount(document, pdfCapable, seeing); got != 1 {
+		t.Fatalf("document visibility lost count = %d, want 1", got)
+	}
+	if got := OrphanedToolResultMediaCount(document, seeing, pdfCapable); got != 0 {
+		t.Fatalf("document visibility gained count = %d, want 0", got)
 	}
 }

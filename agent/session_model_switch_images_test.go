@@ -118,53 +118,6 @@ func TestAnthropicTargetRequestKeepsSeenToolResultImages(t *testing.T) {
 	}
 }
 
-// TestExpandHistory_LegacyTurnToolDropsUnseenImage covers the old TOOL turn
-// kind older transcripts use: that branch goes through projectTurnMessage, and
-// the same target-media filter must apply there or the drop and the marker
-// disagree.
-func TestExpandHistory_LegacyTurnToolDropsUnseenImage(t *testing.T) {
-	t.Parallel()
-	turns := []schema.Turn{{Kind: schema.TurnTool, Message: imageToolResultMessage()}}
-	out := replay.Expand(turns, replay.Scope{DropsToolResultMedia: func(string) bool { return true }})
-	for _, m := range out {
-		for _, p := range m.Content {
-			if p.Kind == llm.ContentToolResult && p.ToolResult != nil && len(p.ToolResult.ImageData) > 0 {
-				t.Fatal("legacy TOOL turn sent an image the target cannot see")
-			}
-		}
-	}
-	if !strings.Contains(toolResultText(out), "[image: chart.png]") {
-		t.Fatalf("legacy TOOL turn lost the result text: %+v", out)
-	}
-}
-
-// TestOrphanedToolResultMediaCount pins the transition arithmetic behind the
-// switch notice: only media the departing profile saw and the new one cannot is
-// a new orphan.
-func TestOrphanedToolResultMediaCount(t *testing.T) {
-	t.Parallel()
-	history := []schema.Turn{{Kind: schema.TurnToolResults, Message: imageToolResultMessage()}}
-	seeing := newAnthropicProfile("claude-opus-4-6")
-	blind := newOpenAICompatProfile("glm", "glm-4.6", 0)
-	if !seeing.SeesToolResultMedia("image/png") || blind.SeesToolResultMedia("image/png") {
-		t.Fatal("test premise: one fixture must see tool-result images and the other must not")
-	}
-	cases := []struct {
-		name     string
-		from, to *provider.Profile
-		want     int
-	}{
-		{"seeing to blind orphans one", seeing, blind, 1},
-		{"blind to blind orphans none", blind, blind, 0},
-		{"blind to seeing orphans none", blind, seeing, 0},
-	}
-	for _, tc := range cases {
-		if got := orphanedToolResultMediaCount(history, tc.from, tc.to); got != tc.want {
-			t.Errorf("%s: count = %d, want %d", tc.name, got, tc.want)
-		}
-	}
-}
-
 // TestModelSwitchMarkerCarriesTheOrphanCount pins the marker plumbing without
 // pinning prose: a nonzero count changes the marker and the count appears in
 // it; a zero count leaves the bare switch line.
