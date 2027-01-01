@@ -222,7 +222,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		}
 	}()
 
-	cfg, savedModelFallbacks, err := buildRestoredSessionConfig(&meta, &restoreCfg, env)
+	cfg, savedModelFallbacks, err := buildRestoredSessionConfig(&meta, &restoreCfg, env, profile)
 	if err != nil {
 		return nil, err
 	}
@@ -531,7 +531,7 @@ func acquireRestoredSessionOwnership(client *llm.Client, env execenv.ExecutionEn
 	return current, ownershipAcquired, nil
 }
 
-func buildRestoredSessionConfig(meta *schema.SessionMeta, restoreCfg *RestoreSessionConfig, env execenv.ExecutionEnvironment) (SessionConfig, bool, error) {
+func buildRestoredSessionConfig(meta *schema.SessionMeta, restoreCfg *RestoreSessionConfig, env execenv.ExecutionEnvironment, profile *provider.Profile) (SessionConfig, bool, error) {
 	cfg := configFromSnapshot(meta.Config)
 	cfg.MemoryStateRoot = restoreCfg.MemoryStateRoot
 	cfg.DisableMemory = cfg.DisableMemory || restoreCfg.DisableMemory
@@ -550,12 +550,14 @@ func buildRestoredSessionConfig(meta *schema.SessionMeta, restoreCfg *RestoreSes
 	}
 	// A pre-normalization meta.json may carry a mixed-case level or disable
 	// alias; canonicalize so the loop detector's and request builder's
-	// comparisons hold on restored sessions too. A value outside the
-	// vocabulary (a hand-edited file, a level a future release retired)
-	// falls back to unset — resuming with the default beats bricking the
-	// session or letting garbage reach a provider.
+	// comparisons hold on restored sessions too. A level the restored model
+	// itself advertises (gpt-6.3-astra's "persistent") is none of those, so
+	// it survives; anything else — a hand-edited file, a level a future
+	// release retired, another provider's level on this model — falls back
+	// to unset: resuming with the default beats bricking the session or
+	// letting garbage reach a provider.
 	cfg.ReasoningEffort = llm.NormalizeReasoningEffort(cfg.ReasoningEffort)
-	if llm.ValidateReasoningEffort(cfg.ReasoningEffort) != nil {
+	if llm.ValidateReasoningEffortForLadder(cfg.ReasoningEffort, profile.ReasoningEffortLevels()) != nil {
 		cfg.ReasoningEffort = ""
 	}
 	cfg.LifetimeContext = restoreCfg.LifetimeContext

@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/execsupport/shellquote"
 	"primeradiant.com/evener/llm"
@@ -52,6 +53,40 @@ func TestSession_SetReasoningEffort_FlushesMeta(t *testing.T) {
 	}
 	if meta.Config.ReasoningEffort != "high" {
 		t.Fatalf("meta.Config.ReasoningEffort: got %q want %q", meta.Config.ReasoningEffort, "high")
+	}
+}
+
+// NewSession is the loud gate for a configured effort: on top of the fixed
+// vocabulary it accepts a level the session's own model advertises (a
+// provider-only level such as gpt-6.3-astra's "persistent", which the
+// picker offers from that ladder), while a level the model does not list — a
+// typo, or another provider's level — still fails construction.
+func TestNewSession_EffortAcceptsWhatTheModelAdvertises(t *testing.T) {
+	t.Parallel()
+	astra := withEffortLevels(NewOpenAIProfile("gpt-6.3-astra"), "persistent", "low", "medium", "high")
+	newWith := func(t *testing.T, profile *provider.Profile, effort string) (*Session, error) {
+		t.Helper()
+		c := llm.NewClient()
+		c.Register(&fakeAdapter{name: "openai"})
+		sess, err := NewSession(c, profile, execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{ReasoningEffort: effort})
+		if sess != nil {
+			t.Cleanup(func() { sess.Close() })
+		}
+		return sess, err
+	}
+
+	sess, err := newWith(t, astra, "persistent")
+	if err != nil {
+		t.Fatalf("NewSession with a ladder-advertised level: %v", err)
+	}
+	if sess.cfg.ReasoningEffort != "persistent" {
+		t.Fatalf("configured effort = %q, want persistent", sess.cfg.ReasoningEffort)
+	}
+	if _, err := newWith(t, NewOpenAIProfile("gpt-5.2"), "persistent"); err == nil {
+		t.Fatal("NewSession accepted a level the model does not advertise")
+	}
+	if _, err := newWith(t, astra, "hihg"); err == nil {
+		t.Fatal("NewSession accepted a typo")
 	}
 }
 

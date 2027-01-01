@@ -30,7 +30,7 @@ None of these are secrets.
 | `EVENER_PROVIDER` | Fallback provider for `llmcall` when `--provider` and `LLM_PROVIDER` are unset. |
 | `EVENER_PROVIDERS_CONFIG` | Path to `providers.toml`. |
 | `EVENER_CREDENTIALS_CONFIG` | Path to `credentials.toml`. |
-| `EVENER_REASONING_EFFORT` | Default reasoning effort: `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or `none`. |
+| `EVENER_REASONING_EFFORT` | Default reasoning effort: `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or `none`; a level the chosen model advertises is valid too. |
 | `EVENER_STATE_DIR` | Project and session folder for one invocation (`evener --state-dir`, hub-spawned sessions, `evener doctor`). |
 | `LLM_MODEL` | Model for `llmcall` when `--model` is unset. Checked before `EVENER_MODEL`. |
 | `LLM_PROVIDER` | Provider for `llmcall` when `--provider` is unset. Checked before `EVENER_PROVIDER`. |

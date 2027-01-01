@@ -1033,6 +1033,21 @@ func ValidateReasoningEffort(level string) error {
 	return fmt.Errorf("invalid reasoning_effort %q (expected one of: %s)", level, strings.Join(ReasoningEffortVocabulary(), ", "))
 }
 
+// ValidateReasoningEffortForLadder is the acceptance rule for an entry point
+// that knows the model the effort will run on: everything
+// ValidateReasoningEffort accepts, plus any level the resolved row's own
+// ladder advertises. A provider can list an effort outside the six ranked
+// tiers (gpt-6.3-astra's "persistent"), the pickers offer the ladder
+// verbatim, and a level the provider advertises is one the provider takes;
+// the request side's vouch gate still refuses it on any other row. Callers
+// normalize disable aliases first, as with ValidateReasoningEffort.
+func ValidateReasoningEffortForLadder(level string, ladder []string) error {
+	if effort.Valid(level) || effort.VouchedBy(level, ladder) {
+		return nil
+	}
+	return fmt.Errorf("invalid reasoning_effort %q (expected one of: %s)", level, strings.Join(ReasoningEffortVocabulary(), ", "))
+}
+
 // ReasoningEffortNone is the canonical configured value for "the user turned
 // thinking off". It is distinct from "" (nothing configured), which lets the
 // session apply a default effort without overriding an explicit off.
@@ -1135,12 +1150,15 @@ func VouchedEffort(requested string, levels []string) string {
 	if v == "" || v == ReasoningEffortNone {
 		return ""
 	}
-	for _, l := range levels {
-		if strings.EqualFold(strings.TrimSpace(l), v) {
-			return v
-		}
+	// The membership rule is effort.VouchedBy, shared with the entry-point
+	// validators: the request side and the acceptance gates must agree on
+	// what a ladder vouches for. Clamp passes an unranked level through
+	// verbatim, so trim the echoed spelling — the ladder vouches for the
+	// trimmed name, never for the raw padding around it.
+	if !effort.VouchedBy(v, levels) {
+		return ""
 	}
-	return ""
+	return strings.TrimSpace(v)
 }
 
 // EffortReachesWire reports whether res's protocol builder puts tier in

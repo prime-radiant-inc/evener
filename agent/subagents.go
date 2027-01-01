@@ -1566,6 +1566,19 @@ func (s *Session) prepareSubagentRunFromSelection(
 		}
 	}
 
+	// The parent's configured effort is evidence about the parent's model:
+	// a level its ladder vouches for (gpt-6.3-astra's "persistent") can be
+	// garbage on the child's. The child's own ladder decides what survives
+	// the inheritance, and a level it does not vouch drops to the default
+	// rather than failing the spawn.
+	if subCfg.ReasoningEffort != "" {
+		effort := llm.NormalizeReasoningEffort(subCfg.ReasoningEffort)
+		if llm.ValidateReasoningEffortForLadder(effort, subProfile.ReasoningEffortLevels()) != nil {
+			effort = ""
+		}
+		subCfg.ReasoningEffort = effort
+	}
+
 	// Each child gets its own client when a factory is injected (the fuzz
 	// harness's per-child adapter seam); production leaves it nil and shares the
 	// parent's client.

@@ -119,6 +119,7 @@ type serveServer interface {
 	UpdateSessionInfoFrom(sessionID string, sample func() (model, profile string))
 	SetNameFunc(func(string) error)
 	SetReasoningEffortFunc(func(string) error)
+	SetReasoningEffortLevelsFunc(func() []string)
 	SetListModelsFunc(func(context.Context) ([]appwire.ModelDescriptor, error))
 	// SetCostLookupFunc is the one place a dollar figure enters the daemon:
 	// the live session's registry resolution of an instance/model reference.

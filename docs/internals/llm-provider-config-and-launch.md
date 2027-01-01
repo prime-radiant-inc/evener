@@ -1161,7 +1161,10 @@ The curated catalog includes `openai-codex/gpt-6-astra` (`default_effort = "low"
 
 The `gpt-6*` rows use Responses Lite: the routing header is set, tools and instructions are sent as developer input items, and `reasoning.context = "all_turns"` preserves reasoning across tool turns. Images use `detail = "original"`. `parallel_tool_calls` is false on this route. These settings follow the [Codex request builder](https://github.com/openai/codex/blob/459a79eb85400af759e9220c7bafb4429ae07516/codex-rs/core/src/client.rs#L907).
 
-The selectable reasoning efforts are `low`, `medium`, `high`, `xhigh`, and `max`; reasoning cannot be disabled. Codex discovery also advertises `ultra`, but Evener omits it: it is a [Codex delegation preset](https://github.com/openai/codex/blob/459a79eb85400af759e9220c7bafb4429ae07516/codex-rs/core/src/client.rs#L186), not an API effort. These rows do not change the instance's default or cheap model.
+The curated rows list `low`, `medium`, `high`, `xhigh`, and `max` and cannot
+disable reasoning; a live roster can carry a provider-only level on top of
+those (gpt-6.3-astra's `persistent`), which the ladder rule above accepts
+verbatim. Codex discovery also advertises `ultra`, but Evener omits it: it is a [Codex delegation preset](https://github.com/openai/codex/blob/459a79eb85400af759e9220c7bafb4429ae07516/codex-rs/core/src/client.rs#L186), not an API effort. These rows do not change the instance's default or cheap model.
 
 ## GitHub Copilot subscriptions
 
@@ -1380,7 +1383,12 @@ The general-purpose `llm/` library still supports `required` for other callers.
 
 One per-session knob ordered `minimal < low < medium < high < xhigh < max` —
 distinct ascending tiers, not aliases, which the per-model clamp resolves to
-the nearest level the model advertises. The vocabulary and its helpers
+the nearest level the model advertises. A level outside that ordering can
+still be real: when the resolved row's ladder advertises a provider-only
+level (gpt-6.3-astra's `persistent`), it carries no rank and passes through
+unclamped, and every entry point that knows the model — session
+construction, restore, the runtime setter, and delegate inheritance —
+accepts exactly what that ladder vouches for. The vocabulary and its helpers
 (`ClampReasoningEffort`, `NormalizeReasoningEffort`, `ReasoningEffortRank`)
 live in `llm/types.go`; `none` and its aliases (`off`, `null`, `false`, `0`)
 are the explicit off, which is distinct from leaving the knob unset.

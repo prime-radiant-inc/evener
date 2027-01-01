@@ -121,8 +121,10 @@ func (f *StringSliceFlag) Set(val string) error {
 type ReasoningEffortResolution struct {
 	// Set indicates a CLI/env override was provided (even if it resolves to "").
 	Set bool
-	// Value is the normalized effort: minimal|low|medium|high|xhigh|max, "none"
-	// (thinking explicitly off), or "" (nothing configured).
+	// Value is the normalized effort: minimal|low|medium|high|xhigh|max, a
+	// level passed through for the session gate to judge against the chosen
+	// model's ladder, "none" (thinking explicitly off), or "" (nothing
+	// configured).
 	Value string
 }
 
@@ -138,15 +140,14 @@ func ResolveReasoningEffort(cliValue, envValue string) (ReasoningEffortResolutio
 		return ReasoningEffortResolution{}, nil
 	}
 
+	// Normalization only. A disable alias (none/null/off/false/0) stays the
+	// distinct explicit "none", and mixed-case tiers canonicalize; "xhigh"
+	// and "max" are distinct ascending tiers that the per-model clamp
+	// narrows to what the chosen model advertises. The CLI has no model in
+	// scope, so it cannot judge a level that model's ladder vouches for
+	// (gpt-6.3-astra's "persistent"); NewSession is the gate that knows the
+	// ladder and rejects what it does not list.
 	v := llm.NormalizeReasoningEffort(raw)
-	// One validator for every entry point, so a level added to the vocabulary
-	// reaches the session, the delegate tool, and this flag together. A
-	// disable alias (none/null/off/false/0) stays the distinct explicit "none";
-	// "xhigh" and "max" are distinct ascending tiers that the per-model clamp
-	// narrows to what the chosen model advertises.
-	if err := llm.ValidateReasoningEffort(v); err != nil {
-		return ReasoningEffortResolution{}, err
-	}
 	return ReasoningEffortResolution{Set: true, Value: v}, nil
 }
 

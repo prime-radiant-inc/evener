@@ -343,9 +343,12 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		return nil, fmt.Errorf("env initialize: %w", err)
 	}
 	// Normalize before validating so a mixed-case level or disable alias is
-	// stored canonically rather than reaching a provider verbatim.
+	// stored canonically rather than reaching a provider verbatim. The fixed
+	// vocabulary plus the resolved model's own ladder decides what counts:
+	// pickers offer that ladder verbatim, so a provider-only level
+	// (gpt-6.3-astra's "persistent") must survive construction.
 	cfg.ReasoningEffort = llm.NormalizeReasoningEffort(cfg.ReasoningEffort)
-	if err := llm.ValidateReasoningEffort(cfg.ReasoningEffort); err != nil {
+	if err := llm.ValidateReasoningEffortForLadder(cfg.ReasoningEffort, profile.ReasoningEffortLevels()); err != nil {
 		return nil, err
 	}
 	// A durable delegate or an explicitly named root can attribute its

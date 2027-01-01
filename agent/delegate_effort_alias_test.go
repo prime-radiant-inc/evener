@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 )
 
@@ -157,6 +158,42 @@ func TestDelegateCreate_RegisteredAcceptsEveryVocabularyLevel(t *testing.T) {
 			aggregate := delegateAggregateSnapshot(t, root.delegateController, delegateID)
 			if got := aggregate.Descriptor.Config.ReasoningEffort; got != tc.want {
 				t.Fatalf("descriptor ReasoningEffort = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A delegate inherits its parent's configured effort, but that level is
+// evidence about the PARENT's model: gpt-6.3-astra's "persistent" is garbage
+// on a model that does not advertise it. The child's own ladder decides what
+// the inheritance is worth — a level it vouches for rides along, and one it
+// does not drops to the default instead of failing the spawn.
+func TestDelegateSpawnInheritsEffortVouchedByTheChildModel(t *testing.T) {
+	t.Parallel()
+	astra := withEffortLevels(NewOpenAIProfile("gpt-6.3-astra"), "persistent", "low", "medium", "high")
+	parent := newSession(t, withProfile(astra), withStateDir(t.TempDir()), withConfig(SessionConfig{ReasoningEffort: "persistent"}))
+
+	cases := []struct {
+		name       string
+		child      *provider.Profile
+		wantEffort string
+	}{
+		{name: "child on the advertising model keeps the level", child: astra, wantEffort: "persistent"},
+		{name: "child on another model drops it", child: NewOpenAIProfile("gpt-5.2"), wantEffort: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			prepared, err := parent.prepareSubagentRunFromSelection(
+				context.Background(), "task", parent.currentEnv().WorkingDirectory(), 0, "", "", nil, nil,
+				subagentModelSelection{profile: tc.child}, nil, nil,
+			)
+			if err != nil {
+				t.Fatalf("prepare a subagent run: %v", err)
+			}
+			defer prepared.disposeUnadopted()
+			if got := prepared.sub.sess.cfg.ReasoningEffort; got != tc.wantEffort {
+				t.Fatalf("child configured effort = %q, want %q", got, tc.wantEffort)
 			}
 		})
 	}

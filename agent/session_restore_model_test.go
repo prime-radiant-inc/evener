@@ -16,13 +16,16 @@ import (
 // A restored meta.json is untrusted input: a pre-normalization file may carry
 // a mixed-case level or disable alias (canonicalized), and a corrupted or
 // retired level falls back to unset — resuming with the default beats
-// bricking the session or letting garbage reach a provider.
+// bricking the session or letting garbage reach a provider. A level the
+// restored model itself advertises is none of those: the provider takes what
+// its own ladder lists, so it survives the sanitize.
 func TestRestoreSession_SanitizesReasoningEffort(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name       string
 		persisted  string
-		wantEffort string // "" means no reasoning control reaches the request
+		levels     []string // when set, the restored model advertises exactly these levels
+		wantEffort string   // "" means no reasoning control reaches the request
 	}{
 		// A disable alias canonicalizes to the off level; a level survives
 		// its casing; garbage is dropped and the session takes the default
@@ -30,6 +33,11 @@ func TestRestoreSession_SanitizesReasoningEffort(t *testing.T) {
 		{name: "disable alias canonicalizes to the off level", persisted: "OFF", wantEffort: "none"},
 		{name: "mixed-case level canonicalizes", persisted: "High", wantEffort: "high"},
 		{name: "garbage falls back to the default", persisted: "ultra", wantEffort: "medium"},
+		// A provider-only level survives when the restored model's ladder
+		// lists it (gpt-6.3-astra's "persistent"), and still falls back on a
+		// model that does not.
+		{name: "a level the restored model advertises survives", persisted: "persistent", levels: []string{"persistent", "low", "medium", "high"}, wantEffort: "persistent"},
+		{name: "a provider-only level on a model without it falls back", persisted: "persistent", wantEffort: "medium"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -47,7 +55,11 @@ func TestRestoreSession_SanitizesReasoningEffort(t *testing.T) {
 				Model:     "gpt-5.2",
 				Config:    schema.ConfigSnapshot{ReasoningEffort: tc.persisted},
 			}
-			sess, err := RestoreSessionFromMetaWithConfig(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), meta, RestoreSessionConfig{})
+			profile := NewOpenAIProfile("gpt-5.2")
+			if tc.levels != nil {
+				profile = withEffortLevels(profile, tc.levels...)
+			}
+			sess, err := RestoreSessionFromMetaWithConfig(c, withTestSessionNamer(c, profile), execenv.NewLocalExecutionEnvironment(dir), meta, RestoreSessionConfig{})
 			if err != nil {
 				t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
 			}
@@ -64,11 +76,12 @@ func TestRestoreSession_SanitizesReasoningEffort(t *testing.T) {
 			if len(reqs) == 0 {
 				t.Fatal("no requests recorded")
 			}
-			switch {
-			case tc.wantEffort == "" && reqs[0].ReasoningEffort != nil:
-				t.Fatalf("ReasoningEffort = %q, want no reasoning control on the request", *reqs[0].ReasoningEffort)
-			case tc.wantEffort != "" && (reqs[0].ReasoningEffort == nil || *reqs[0].ReasoningEffort != tc.wantEffort):
-				t.Fatalf("ReasoningEffort = %v, want %q", reqs[0].ReasoningEffort, tc.wantEffort)
+			got := ""
+			if reqs[0].ReasoningEffort != nil {
+				got = *reqs[0].ReasoningEffort
+			}
+			if got != tc.wantEffort {
+				t.Fatalf("ReasoningEffort = %q, want %q", got, tc.wantEffort)
 			}
 		})
 	}

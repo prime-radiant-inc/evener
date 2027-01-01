@@ -54,3 +54,16 @@ func Valid(level string) bool {
 	v := strings.ToLower(strings.TrimSpace(level))
 	return v == "" || v == None || Known(v)
 }
+
+// VouchedBy reports whether ladder lists level, trimmed and
+// case-insensitive. It is the acceptance counterpart to the request side's
+// clamp: a level outside Tiers carries no rank, so the only evidence a
+// session entry point can accept it by is the resolved row advertising it.
+func VouchedBy(level string, ladder []string) bool {
+	for _, listed := range ladder {
+		if strings.EqualFold(strings.TrimSpace(listed), strings.TrimSpace(level)) {
+			return true
+		}
+	}
+	return false
+}
