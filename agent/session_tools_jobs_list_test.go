@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
@@ -228,19 +229,23 @@ func TestJobListOffsetWindowing(t *testing.T) {
 func TestJobListShowsTurnSlotOccupancy(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	s.driveCounter = newTreeCounter(defaultMaxConcurrentDriveTurns)
+	s.driveCounter = supervision.NewTreeCounter(defaultMaxConcurrentDriveTurns)
 	t.Cleanup(func() {
 		s.delegateController.mu.Lock()
 		s.delegateController.releaseCapacityLocked(delegateTurnCapacity)
 		s.delegateController.mu.Unlock()
-		s.driveCounter.releaseKind(slotKindDrive)
 	})
 	s.delegateController.mu.Lock()
 	reserved := s.delegateController.reserveCapacityLocked(delegateTurnCapacity)
 	s.delegateController.mu.Unlock()
-	if !reserved || !s.driveCounter.reserve(slotKindDrive) {
+	if !reserved {
 		t.Fatal("setup reserves failed")
 	}
+	slot, ok := s.reserveDriveSlot()
+	if !ok {
+		t.Fatal("setup reserves failed")
+	}
+	t.Cleanup(slot.Release)
 	output := callJobListText(t, s, `{}`)
 	if !strings.Contains(output, "delegate turn slots: 1/50 in use (1 jobs, 1 drive turns).") {
 		t.Fatalf("occupancy line missing: %q", output)
