@@ -3,17 +3,13 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/tool"
 	taskpkg "primeradiant.com/evener/agent/task"
-	"primeradiant.com/evener/fuzz/fault"
 	"primeradiant.com/evener/llm"
 )
 
@@ -46,9 +42,23 @@ func newTaskToolHarness(t *testing.T, inputs []taskpkg.TaskInput) *taskToolHarne
 	if _, err := store.Append(inputs); err != nil {
 		t.Fatalf("append tasks: %v", err)
 	}
-	h := &taskToolHarness{store: store, dir: dir}
-	h.register(t, nil, nil)
+	h := newTaskToolHarnessForStore(t, store, nil, nil)
+	h.dir = dir
 	return h
+}
+
+func newTaskToolHarnessForStore(t *testing.T, store *taskpkg.TaskStore, beforeView, afterFailedReload func()) *taskToolHarness {
+	t.Helper()
+	h := &taskToolHarness{store: store}
+	h.register(t, beforeView, afterFailedReload)
+	return h
+}
+
+func (h *taskToolHarness) seedStatus(t *testing.T, id int, status taskpkg.TaskStatus) {
+	t.Helper()
+	if _, err := h.store.Update([]taskpkg.TaskUpdate{{ID: id, Status: status}}); err != nil {
+		t.Fatalf("seed task %d %s: %v", id, status, err)
+	}
 }
 
 func (h *taskToolHarness) register(t *testing.T, beforeView, afterFailedReload func()) {
@@ -146,9 +156,7 @@ func TestTaskTool_UpdateClassifiesStartsFromPreState(t *testing.T) {
 	t.Parallel()
 	t.Run("notes-only reassertion is not a start", func(t *testing.T) {
 		h := newTaskToolHarness(t, []taskpkg.TaskInput{{Description: "investigate", Prompt: "inspect"}})
-		if _, err := h.store.Update([]taskpkg.TaskUpdate{{ID: 1, Status: taskpkg.TaskInProgress}}); err != nil {
-			t.Fatalf("start task: %v", err)
-		}
+		h.seedStatus(t, 1, taskpkg.TaskInProgress)
 
 		result := h.update(t, map[string]any{
 			"id": 1, "status": "in_progress", "notes": "found the root cause",
@@ -185,9 +193,7 @@ func TestTaskTool_UpdateClassifiesStartsFromPreState(t *testing.T) {
 			{Description: "finish", Prompt: "finish"},
 			{Description: "continue", Prompt: "continue"},
 		})
-		if _, err := h.store.Update([]taskpkg.TaskUpdate{{ID: 1, Status: taskpkg.TaskInProgress}}); err != nil {
-			t.Fatalf("start task: %v", err)
-		}
+		h.seedStatus(t, 1, taskpkg.TaskInProgress)
 
 		result := h.update(t,
 			map[string]any{"id": 1, "status": "done"},
@@ -213,9 +219,7 @@ func TestTaskTool_UpdateClassifiesSettlesFromPreState(t *testing.T) {
 	t.Parallel()
 	t.Run("terminal reassertion is not a settle", func(t *testing.T) {
 		h := newTaskToolHarness(t, []taskpkg.TaskInput{{Description: "wrap up", Prompt: "wrap up"}})
-		if _, err := h.store.Update([]taskpkg.TaskUpdate{{ID: 1, Status: taskpkg.TaskDone}}); err != nil {
-			t.Fatalf("complete task: %v", err)
-		}
+		h.seedStatus(t, 1, taskpkg.TaskDone)
 
 		result := h.update(t, map[string]any{
 			"id": 1, "status": "done", "notes": "still done",
@@ -243,9 +247,7 @@ func TestTaskTool_UpdateClassifiesSettlesFromPreState(t *testing.T) {
 
 	t.Run("cancelled swap of a done task is a new settle", func(t *testing.T) {
 		h := newTaskToolHarness(t, []taskpkg.TaskInput{{Description: "swap", Prompt: "swap"}})
-		if _, err := h.store.Update([]taskpkg.TaskUpdate{{ID: 1, Status: taskpkg.TaskDone}}); err != nil {
-			t.Fatalf("complete task: %v", err)
-		}
+		h.seedStatus(t, 1, taskpkg.TaskDone)
 
 		result := h.update(t, map[string]any{"id": 1, "status": "cancelled"})
 		if result.IsError {
@@ -259,9 +261,7 @@ func TestTaskTool_UpdateClassifiesSettlesFromPreState(t *testing.T) {
 
 	t.Run("round-trip batch re-settles like the store's stamp", func(t *testing.T) {
 		h := newTaskToolHarness(t, []taskpkg.TaskInput{{Description: "bounce", Prompt: "bounce"}})
-		if _, err := h.store.Update([]taskpkg.TaskUpdate{{ID: 1, Status: taskpkg.TaskDone}}); err != nil {
-			t.Fatalf("complete task: %v", err)
-		}
+		h.seedStatus(t, 1, taskpkg.TaskDone)
 
 		result := h.update(t,
 			map[string]any{"id": 1, "status": "open"},
@@ -284,9 +284,7 @@ func TestTaskTool_UpdateClassifiesSettlesFromPreState(t *testing.T) {
 			{Description: "wrapped", Prompt: "wrapped"},
 			{Description: "waiting", Prompt: "waiting"},
 		})
-		if _, err := h.store.Update([]taskpkg.TaskUpdate{{ID: 1, Status: taskpkg.TaskDone}}); err != nil {
-			t.Fatalf("complete task: %v", err)
-		}
+		h.seedStatus(t, 1, taskpkg.TaskDone)
 
 		result := h.update(t, map[string]any{"id": 1, "status": "done", "notes": "still done"})
 		if result.IsError {
@@ -360,9 +358,7 @@ func TestTaskTool_UpdateClassifiesDuplicateIDsFromFinalBatchState(t *testing.T) 
 func TestTaskTool_AutoAdvanceCanPickSameCallAdd(t *testing.T) {
 	t.Parallel()
 	h := newTaskToolHarness(t, []taskpkg.TaskInput{{Description: "first", Prompt: "p1"}})
-	if _, err := h.store.Update([]taskpkg.TaskUpdate{{ID: 1, Status: taskpkg.TaskInProgress}}); err != nil {
-		t.Fatalf("start: %v", err)
-	}
+	h.seedStatus(t, 1, taskpkg.TaskInProgress)
 	res := h.call(t, map[string]any{
 		"update": []any{map[string]any{"id": 1, "status": "done"}},
 		"add":    []any{map[string]any{"type": "implement", "description": "second", "prompt": "p2"}},
@@ -382,9 +378,7 @@ func TestTaskTool_AutoAdvanceCanPickSameCallAdd(t *testing.T) {
 func TestTaskTool_AutoAdvanceFiresOnceWithSteering(t *testing.T) {
 	t.Parallel()
 	h := newTaskToolHarness(t, []taskpkg.TaskInput{{Description: "a", Prompt: "p"}, {Description: "b", Prompt: "p"}})
-	if _, err := h.store.Update([]taskpkg.TaskUpdate{{ID: 1, Status: taskpkg.TaskInProgress}}); err != nil {
-		t.Fatal(err)
-	}
+	h.seedStatus(t, 1, taskpkg.TaskInProgress)
 	steersBefore := len(h.steers)
 	res := h.call(t, map[string]any{
 		"update": []any{map[string]any{"id": 1, "status": "done"}},
@@ -404,176 +398,6 @@ func TestTaskTool_AutoAdvanceFiresOnceWithSteering(t *testing.T) {
 	}
 }
 
-// laterSavesRefusedFs takes a task store's first save and refuses the others.
-// Every save publishes its file with one rename.
-type laterSavesRefusedFs struct {
-	afero.Fs
-	saves int
-	err   error
-}
-
-func (fs *laterSavesRefusedFs) Rename(oldname, newname string) error {
-	fs.saves++
-	if fs.saves > 1 {
-		return fs.err
-	}
-	return fs.Fs.Rename(oldname, newname)
-}
-
-func TestTaskTool_AutoAdvanceSaveFailureReportsCommittedMutation(t *testing.T) {
-	t.Parallel()
-	base := afero.NewMemMapFs()
-	store := taskpkg.NewTaskStore("/state", "task-tool").SetFs(base)
-	if _, err := store.Append([]taskpkg.TaskInput{
-		{Description: "first", Prompt: "finish first"},
-		{Description: "second", Prompt: "start second"},
-	}); err != nil {
-		t.Fatalf("seed tasks: %v", err)
-	}
-
-	// The first save is the explicit terminal update, the second its follow-up
-	// auto-advance.
-	store.SetFs(&laterSavesRefusedFs{Fs: base, err: fmt.Errorf("%s: %w", t.Name(), fault.ErrInjected)})
-
-	h := &taskToolHarness{store: store}
-	h.register(t, nil, nil)
-	result := h.update(t, map[string]any{"id": 1, "status": "done"})
-	if result.Err != nil || result.IsError {
-		t.Fatalf("auto-advance save failure result = err %v, isError=%v, output=%q; want committed mutation", result.Err, result.IsError, result.Output)
-	}
-	if !strings.Contains(result.Output, t.Name()) {
-		t.Fatalf("auto-advance save failure output = %q, want injected cause", result.Output)
-	}
-	if len(h.steers) != 0 {
-		t.Fatalf("failed auto-advance steered %d times: %q", len(h.steers), h.steers)
-	}
-	assertTaskAggregate(t, taskUpdatedEvent(t, h), 2, 1, 1, 0)
-	state := decodeTaskToolState(t, result)
-	if taskStateEntry(t, state, 1).Status != taskpkg.TaskDone || taskStateEntry(t, state, 2).Status != taskpkg.TaskOpen {
-		t.Fatalf("published state after failed auto-advance = %#v", state)
-	}
-	committed := store.View()
-	if committed[0].Status != taskpkg.TaskDone || committed[1].Status != taskpkg.TaskOpen {
-		t.Fatalf("in-memory state after failed auto-advance = %#v", committed)
-	}
-
-	reloaded := taskpkg.NewTaskStore("/state", "task-tool").SetFs(base)
-	if err := reloaded.Load(); err != nil {
-		t.Fatalf("reload committed terminal state: %v", err)
-	}
-	durable := reloaded.View()
-	if durable[0].Status != taskpkg.TaskDone || durable[1].Status != taskpkg.TaskOpen {
-		t.Fatalf("durable state after failed auto-advance = %#v", durable)
-	}
-	assertTasksPersisted(t, "durable state after failed auto-advance", committed, durable)
-}
-
-// A failed steer reports its injected cause alongside the successful mutation.
-// The tool snapshot, live store and reopened store must agree.
-func assertCommittedAfterSteerFailure(t *testing.T, h *taskToolHarness, result tool.ExecResult, want ...taskpkg.TaskStatus) {
-	t.Helper()
-	if result.Err != nil || result.IsError {
-		t.Fatalf("steer failure result = err %v, isError=%v, output=%q; want committed mutation", result.Err, result.IsError, result.Output)
-	}
-	if len(h.steers) != 1 || !strings.Contains(result.Output, t.Name()) {
-		t.Fatalf("steer failure output = %q, want injected cause", result.Output)
-	}
-	state := decodeTaskToolState(t, result)
-	committed := h.store.View()
-	if len(state) != len(want) || len(committed) != len(want) {
-		t.Fatalf("published=%+v committed=%+v, want %d tasks", state, committed, len(want))
-	}
-	for i, status := range want {
-		if state[i].ID != i+1 || state[i].Status != status || committed[i].ID != i+1 || committed[i].Status != status {
-			t.Fatalf("task %d after steer failure: published=%+v committed=%+v, want %s", i+1, state[i], committed[i], status)
-		}
-	}
-	assertTasksPersisted(t, "durable state after steer failure", committed, h.reopened(t).View())
-}
-
-func TestTaskTool_SteerFailureReportsCommittedMutation(t *testing.T) {
-	t.Parallel()
-	h := newTaskToolHarness(t, []taskpkg.TaskInput{{Description: "start me", Prompt: "begin work"}})
-	h.steerErr = errors.New(t.Name())
-	result := h.update(t, map[string]any{"id": 1, "status": "in_progress"})
-	assertCommittedAfterSteerFailure(t, h, result, taskpkg.TaskInProgress)
-	assertTaskAggregate(t, taskUpdatedEvent(t, h), 1, 0, 1, 1)
-}
-
-func TestTaskTool_AutoAdvanceSteerFailureReportsCommittedMutation(t *testing.T) {
-	t.Parallel()
-	h := newTaskToolHarness(t, []taskpkg.TaskInput{
-		{Description: "finish me", Prompt: "finish"},
-		{Description: "advance me", Prompt: "advance"},
-	})
-	h.steerErr = errors.New(t.Name())
-	result := h.update(t, map[string]any{"id": 1, "status": "done"})
-	assertCommittedAfterSteerFailure(t, h, result, taskpkg.TaskDone, taskpkg.TaskInProgress)
-	assertTaskAggregate(t, taskUpdatedEvent(t, h), 2, 1, 1, 2)
-}
-
-func TestTaskTool_TaskCompletionSteerFailureReportsCommittedMutation(t *testing.T) {
-	t.Parallel()
-	h := newTaskToolHarness(t, []taskpkg.TaskInput{{Description: "finish me", Prompt: "finish"}})
-	h.steerErr = errors.New(t.Name())
-	result := h.update(t, map[string]any{"id": 1, "status": "done"})
-	assertCommittedAfterSteerFailure(t, h, result, taskpkg.TaskDone)
-	assertTaskAggregate(t, taskUpdatedEvent(t, h), 1, 1, 0, 0)
-}
-
-func taskStatusMap(tasks []taskpkg.Task) map[int]taskpkg.TaskStatus {
-	status := make(map[int]taskpkg.TaskStatus, len(tasks))
-	for _, task := range tasks {
-		status[task.ID] = task.Status
-	}
-	return status
-}
-
-func tasksWithUTCTimestamps(tasks []taskpkg.Task) []taskpkg.Task {
-	result := append([]taskpkg.Task(nil), tasks...)
-	for i := range result {
-		if result[i].CreatedAt != nil {
-			created := result[i].CreatedAt.UTC()
-			result[i].CreatedAt = &created
-		}
-		if result[i].UpdatedAt != nil {
-			updated := result[i].UpdatedAt.UTC()
-			result[i].UpdatedAt = &updated
-		}
-		if result[i].CompletedAt != nil {
-			completed := result[i].CompletedAt.UTC()
-			result[i].CompletedAt = &completed
-		}
-	}
-	return result
-}
-
-func assertTasksPersisted(t *testing.T, checkpoint string, committed, durable []taskpkg.Task) {
-	t.Helper()
-	if !reflect.DeepEqual(tasksWithUTCTimestamps(committed), tasksWithUTCTimestamps(durable)) {
-		t.Fatalf("%s differs from committed state = %#v, want %#v", checkpoint, durable, committed)
-	}
-}
-
-func tasksWithoutUpdatedAt(tasks []taskpkg.Task) []taskpkg.Task {
-	result := tasksWithUTCTimestamps(tasks)
-	for i := range result {
-		result[i].UpdatedAt = nil
-	}
-	return result
-}
-
-func assertTaskToolMarker(t *testing.T, state []taskToolStateEntry, id int, started, settled *bool) {
-	t.Helper()
-	entry := taskStateEntry(t, state, id)
-	if started != nil && (entry.Started == nil || *entry.Started != *started) {
-		t.Fatalf("task %d started marker = %v, want %v", id, entry.Started, *started)
-	}
-	if settled != nil && (entry.Settled == nil || *entry.Settled != *settled) {
-		t.Fatalf("task %d settled marker = %v, want %v", id, entry.Settled, *settled)
-	}
-}
-
 func TestTaskTool_CompletingAnotherTaskKeepsActiveCurrentTaskAndRecovers(t *testing.T) {
 	t.Parallel()
 	wantBlockedState := map[int]taskpkg.TaskStatus{
@@ -584,9 +408,7 @@ func TestTaskTool_CompletingAnotherTaskKeepsActiveCurrentTaskAndRecovers(t *test
 		{Description: "next", Prompt: "next"},
 		{Description: "current", Prompt: "current"},
 	})
-	if _, err := h.store.Update([]taskpkg.TaskUpdate{{ID: 3, Status: taskpkg.TaskInProgress}}); err != nil {
-		t.Fatalf("start current task: %v", err)
-	}
+	h.seedStatus(t, 3, taskpkg.TaskInProgress)
 
 	result := h.update(t, map[string]any{"id": 1, "status": "done"})
 	if result.Err != nil || result.IsError {
@@ -658,9 +480,7 @@ func TestTaskTool_AutoAdvanceLeavesActiveTaskWhenCompletingAnother(t *testing.T)
 		{Description: "next", Prompt: "next"},
 		{Description: "active", Prompt: "active"},
 	})
-	if _, err := h.store.Update([]taskpkg.TaskUpdate{{ID: 3, Status: taskpkg.TaskInProgress}}); err != nil {
-		t.Fatalf("start active task: %v", err)
-	}
+	h.seedStatus(t, 3, taskpkg.TaskInProgress)
 
 	result := h.update(t, map[string]any{"id": 1, "status": "done"})
 	if result.Err != nil || result.IsError {
@@ -687,133 +507,4 @@ func TestTaskTool_AutoAdvanceLeavesActiveTaskWhenCompletingAnother(t *testing.T)
 		t.Fatalf("durable state = %#v, want %#v", got, want)
 	}
 	assertTasksPersisted(t, "state after completion", h.store.View(), durable)
-}
-
-func TestTaskTool_SteerFailureReassertionPreservesCommittedState(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name            string
-		inputs          []taskpkg.TaskInput
-		first           map[string]any
-		reassert        map[string]any
-		wantState       map[int]taskpkg.TaskStatus
-		wantTotal       int
-		wantDone        int
-		wantRemaining   int
-		wantCurrentID   int
-		firstStartedID  int
-		firstSettledID  int
-		secondStartedID int
-		secondSettledID int
-	}{
-		{
-			name:            "manual start",
-			inputs:          []taskpkg.TaskInput{{Description: "start", Prompt: "start"}},
-			first:           map[string]any{"id": 1, "status": "in_progress"},
-			reassert:        map[string]any{"id": 1, "status": "in_progress"},
-			wantState:       map[int]taskpkg.TaskStatus{1: taskpkg.TaskInProgress},
-			wantTotal:       1,
-			wantRemaining:   1,
-			wantCurrentID:   1,
-			firstStartedID:  1,
-			secondStartedID: 1,
-		},
-		{
-			name: "auto-advance",
-			inputs: []taskpkg.TaskInput{
-				{Description: "finish", Prompt: "finish"},
-				{Description: "advance", Prompt: "advance"},
-			},
-			first:           map[string]any{"id": 1, "status": "done"},
-			reassert:        map[string]any{"id": 2, "status": "in_progress"},
-			wantState:       map[int]taskpkg.TaskStatus{1: taskpkg.TaskDone, 2: taskpkg.TaskInProgress},
-			wantTotal:       2,
-			wantDone:        1,
-			wantRemaining:   1,
-			wantCurrentID:   2,
-			firstStartedID:  2,
-			firstSettledID:  1,
-			secondStartedID: 2,
-			secondSettledID: 1,
-		},
-		{
-			name:            "completion",
-			inputs:          []taskpkg.TaskInput{{Description: "finish", Prompt: "finish"}},
-			first:           map[string]any{"id": 1, "status": "done"},
-			reassert:        map[string]any{"id": 1, "status": "done"},
-			wantState:       map[int]taskpkg.TaskStatus{1: taskpkg.TaskDone},
-			wantTotal:       1,
-			wantDone:        1,
-			firstSettledID:  1,
-			secondSettledID: 1,
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newTaskToolHarness(t, tc.inputs)
-			h.steerErr = errors.New("steering unavailable")
-
-			first := h.update(t, tc.first)
-			if first.Err != nil || first.IsError {
-				t.Fatalf("first mutation: err=%v isError=%v", first.Err, first.IsError)
-			}
-			firstState := h.store.View()
-			if len(h.steers) != 1 {
-				t.Fatalf("first steering attempts = %d, want one", len(h.steers))
-			}
-			firstEvents := taskUpdatedEvents(t, h)
-			if len(firstEvents) != 1 {
-				t.Fatalf("first task events = %d, want one", len(firstEvents))
-			}
-			assertTaskAggregate(t, firstEvents[0], tc.wantTotal, tc.wantDone, tc.wantRemaining, tc.wantCurrentID)
-			firstToolState := decodeTaskToolState(t, first)
-			for id, want := range tc.wantState {
-				if got := taskStateEntry(t, firstToolState, id).Status; got != want {
-					t.Fatalf("first published task %d status = %q, want %q", id, got, want)
-				}
-			}
-			if tc.firstStartedID != 0 {
-				want := true
-				assertTaskToolMarker(t, firstToolState, tc.firstStartedID, &want, nil)
-			}
-			if tc.firstSettledID != 0 {
-				want := true
-				assertTaskToolMarker(t, firstToolState, tc.firstSettledID, nil, &want)
-			}
-
-			second := h.update(t, tc.reassert)
-			if second.Err != nil || second.IsError {
-				t.Fatalf("reassertion: err=%v isError=%v", second.Err, second.IsError)
-			}
-			secondState := h.store.View()
-			if !reflect.DeepEqual(tasksWithoutUpdatedAt(firstState), tasksWithoutUpdatedAt(secondState)) {
-				t.Fatalf("reassertion changed committed task state: first=%#v second=%#v", firstState, secondState)
-			}
-			if got := taskStatusMap(secondState); !reflect.DeepEqual(got, tc.wantState) {
-				t.Fatalf("reassertion statuses = %#v, want %#v", got, tc.wantState)
-			}
-			secondEvents := taskUpdatedEvents(t, h)
-			if len(h.steers) != 1 || len(secondEvents) != 2 {
-				t.Fatalf("reassertion effects = steers:%d events:%d", len(h.steers), len(secondEvents))
-			}
-			assertTaskAggregate(t, secondEvents[0], tc.wantTotal, tc.wantDone, tc.wantRemaining, tc.wantCurrentID)
-			assertTaskAggregate(t, secondEvents[1], tc.wantTotal, tc.wantDone, tc.wantRemaining, tc.wantCurrentID)
-			secondToolState := decodeTaskToolState(t, second)
-			for id, want := range tc.wantState {
-				if got := taskStateEntry(t, secondToolState, id).Status; got != want {
-					t.Fatalf("second published task %d status = %q, want %q", id, got, want)
-				}
-			}
-			if tc.secondStartedID != 0 {
-				want := false
-				assertTaskToolMarker(t, secondToolState, tc.secondStartedID, &want, nil)
-			}
-			if tc.secondSettledID != 0 {
-				want := false
-				assertTaskToolMarker(t, secondToolState, tc.secondSettledID, nil, &want)
-			}
-			reassertedDurable := h.reopened(t).View()
-			assertTasksPersisted(t, "reassertion durable state", secondState, reassertedDurable)
-		})
-	}
 }
