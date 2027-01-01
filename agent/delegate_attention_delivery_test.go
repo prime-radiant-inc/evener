@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,8 +16,10 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -1194,5 +1198,871 @@ func TestDelegateAttention_LiveStopSettlementDiscardsBoundAttention(t *testing.T
 	c.mu.Unlock()
 	if !resolved {
 		t.Fatalf("live stop attention %q was not resolved in the journal", attentionID)
+	}
+}
+
+// Two owner drives may select the same transcript attention before either has
+// claimed the child. The delayed drive must revalidate after taking the claim:
+// by then the other drive may have consumed and completed that attention run.
+// Reserving the consumed ID again conflicts with its generation-bound marker
+// and leaves an uncommittable reservation blocking all future owner work.
+func TestDelegateAttentionDriveStaleSelectionPreservesNextOwnerRun(t *testing.T) {
+	t.Parallel()
+	var root *Session
+	var fixture coldDelegateFixture
+	bare := func(llm.Request) llm.Response {
+		return llm.Response{Message: llm.Assistant("bare without communicate")}
+	}
+	steps := []func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
+		func(llm.Request) llm.Response {
+			if err := root.subagents.get(fixture.childID).sess.Enqueue(context.Background(), "queued follow-up work"); err != nil {
+				t.Errorf("queue attention follow-up: %v", err)
+			}
+			return quietYieldResponse("attention-no-action", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
+		},
+	}
+	for range 4 {
+		steps = append(steps, bare)
+	}
+	steps = append(steps,
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("follow-up report") },
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("next owner report") },
+	)
+	fixture, root = newAttentionDriveFixture(t, steps...)
+	sub := warmAttentionDelegate(t, root, fixture)
+
+	selected, resume := make(chan struct{}), make(chan struct{})
+	var held atomic.Bool
+	var resumeOnce sync.Once
+	release := func() { resumeOnce.Do(func() { close(resume) }) }
+	t.Cleanup(release)
+	updateSessionTestConfig(root, func(cfg *testConfig) {
+		cfg.delegateAttentionBeforeDriveClaim = func(*subagent) {
+			if held.CompareAndSwap(false, true) {
+				close(selected)
+				<-resume
+			}
+		}
+	})
+	const attentionID = "attention:stale-selection"
+	if appended, err := sub.sess.appendDelegateNotificationDurably(attentionID, "inspect before follow-up"); err != nil || !appended {
+		t.Fatalf("append attention = appended:%t err:%v", appended, err)
+	}
+	if _, err := root.delegateController.openDelegateAttention(fixture.delegateID, attentionID); err != nil {
+		t.Fatalf("open attention: %v", err)
+	}
+	// Pin the first drive after its real transcript read. The second drive
+	// then owns the attention's real generation and scripted provider turns.
+	delayedDone := make(chan struct{})
+	go func() {
+		defer close(delayedDone)
+		root.driveDelegateAttention(sub)
+	}()
+	select {
+	case <-selected:
+	case <-time.After(30 * time.Second):
+		t.Fatal("attention drive did not select the pending ID")
+	}
+	if !root.driveDelegateAttention(sub) {
+		t.Fatal("second drive did not accept the pending attention")
+	}
+	waitForStableSupervisionRun(t, root, fixture.childID)
+	finished := latestDelegateControllerRunFinished(t, root.delegateController, fixture.delegateID)
+	if finished.Generation != 2 || finished.Disposition != delegatestore.DispositionReported || finished.DeliveryID == "" {
+		t.Fatalf("attention follow-up finish = %#v, want generation 2 reported delivery", finished)
+	}
+
+	release()
+	select {
+	case <-delayedDone:
+	case <-time.After(30 * time.Second):
+		t.Fatal("delayed attention drive did not return")
+	}
+	if got := len(root.delegateController.reservations); got != 0 {
+		t.Fatalf("completed attention left %d stale reservations blocking future work", got)
+	}
+	if got := supervisionRequestCount(fixture.adapter); got != 7 {
+		t.Fatalf("provider requests = %d, want warm, attention, four follow-up attempts, and recovery report", got)
+	}
+	outcome := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "next owner work", 60_000)
+	abortUnpersistedDelegateOutcome(t, outcome)
+	if outcome.result.Err != nil {
+		t.Fatalf("next owner run after consumed attention: %v", outcome.result.Err)
+	}
+	waitForStableSupervisionRun(t, root, fixture.childID)
+	finished = latestDelegateControllerRunFinished(t, root.delegateController, fixture.delegateID)
+	if finished.Generation != 3 || finished.Disposition != delegatestore.DispositionReported {
+		t.Fatalf("next owner finish = %#v, want generation 3 reported", finished)
+	}
+	if got := supervisionRequestCount(fixture.adapter); got != 8 {
+		t.Fatalf("provider requests = %d, want one additional owner report", got)
+	}
+}
+
+// A daemon's shutdown cancels the context its whole tree lives under and marks
+// the sessions closing only afterwards. News that reaches a helper in between
+// starts no run: one would end unread at once and its end would start the next.
+func TestDelegateAttentionStartsNoRunOnceTheTreesLifetimeIsOver(t *testing.T) {
+	t.Parallel()
+	fixture, root := newAttentionDriveFixture(t,
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
+	)
+	lifetime, end := context.WithCancel(context.Background())
+	defer end()
+	root.cfg.LifetimeContext = lifetime
+	sub := warmAttentionDelegate(t, root, fixture)
+
+	started := make(chan struct{}, 1)
+	updateSessionTestConfig(root, func(cfg *testConfig) {
+		cfg.delegateAttentionStartCommitted = func(*subagent) {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+		}
+	})
+	end()
+	const attentionID = "attention:after-the-end"
+	armStableSupervisionAttention(t, sub, attentionID, "news")
+	if !root.driveDelegateAttention(sub) {
+		t.Error("the drive left the news to a notification turn")
+	}
+	select {
+	case <-started:
+		t.Error("news started a run whose context had ended")
+	default:
+	}
+	// Its failure on the ended context would count as the helper's own and stop
+	// the work below it for good.
+	if root.driveSubagentNotificationTurn(sub) {
+		t.Error("a notification turn started on a context that had ended")
+	}
+	rows := pendingAttentionRowsForTest(t, root.delegateController, fixture.delegateID)
+	if len(rows) != 1 || rows[0].AttentionID != attentionID {
+		t.Errorf("pending news = %#v, want it left for the close", rows)
+	}
+}
+
+// A wake can start a cold delegate's next generation as soon as the root's
+// restore has admitted the child. The child then belongs to that generation:
+// under the restore's idle lease the controller would refuse the shells it
+// starts and drop what it reports.
+func TestColdDelegateRestoreLeavesTheChildToTheGenerationAWakeStarted(t *testing.T) {
+	t.Parallel()
+	var root *Session
+	var fixture coldDelegateFixture
+	restoreDone := make(chan struct{})
+	shellErr := make(chan error, 1)
+	fixture, root = newAttentionDriveFixture(t, func(llm.Request) llm.Response {
+		<-restoreDone
+		jm := root.subagents.get(fixture.childID).sess.jobManager
+		run, err := jm.newDelayedShell(shelltool.Request{Command: "true"})
+		if err == nil {
+			if run.DelegateShell == nil {
+				t.Error("cold shell started without a reservation")
+			}
+			jm.discardDelayedShell(run)
+		}
+		shellErr <- err
+		return agenttest.FinalResponse("attention handled")
+	})
+	root.delegateRestoreBeforeSideEffects = func(*Session) {
+		root.driveChildIfNotStopGated(root.subagents.get(fixture.childID))
+	}
+	const attentionID = "attention:cold-restore"
+	appendColdAttentionRow(t, transcriptPath(fixture.stateDir, fixture.childID), fixture.childID, attentionID, "job finished")
+	if err := root.delegateController.armColdDelegateAttention(fixture.delegateID, attentionID); err != nil {
+		t.Fatalf("arm cold attention: %v", err)
+	}
+
+	root.drivePendingDelegateAttention()
+	close(restoreDone)
+	if err := <-shellErr; err != nil {
+		t.Fatalf("shell admission of the generation the wake started = %v, want admitted", err)
+	}
+	waitForStableSupervisionRun(t, root, fixture.childID)
+}
+
+// The root's restore can also find the child resident, with a wake's
+// generation started between the restore's check that the delegate is idle and
+// its return. The generation bound here stands for that one.
+func TestDelegateRestoreLeavesAResidentChildsBinding(t *testing.T) {
+	t.Parallel()
+	fixture, root := newAttentionDriveFixture(t,
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
+	)
+	sub := warmDelegateUnservedRoot(t, root, fixture)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+	started := delegateLease{delegateID: fixture.delegateID, generation: 2}
+	bindDelegateActivity(sub.sess, root.delegateController, started)
+
+	if _, _, err := root.restoreColdDelegateAttentionRuntime(fixture.delegateID); err != nil {
+		t.Fatalf("restore the idle delegate: %v", err)
+	}
+	// Only the generation bound before the restore can admit this shell.
+	lease := startHarnessDelegateGeneration(t, root.delegateController, rootDelegateActor(root.ID()), fixture.delegateID, sub.sess)
+	defer finishDelegateDeliveryGeneration(t, root.delegateController, lease, "complete")
+	jm := sub.sess.jobManager
+	run, err := jm.newDelayedShell(shelltool.Request{Command: "true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer jm.discardDelayedShell(run)
+	if run.DelegateShell == nil || run.Rec.ParentDelegateID != lease.delegateID {
+		t.Fatal("resident shell started without a reservation for its parent")
+	}
+}
+
+func TestCovRestoreColdDelegateOwnerRuntime_EmptyParentID(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	// Empty parentID — returns s itself.
+	got, err := s.restoreColdDelegateOwnerRuntime("")
+	if err != nil {
+		t.Fatalf("empty parentID: %v", err)
+	}
+	if got != s {
+		t.Fatal("empty parentID should return the same session")
+	}
+}
+
+func TestCovDriveDelegateAttention_NilSession(t *testing.T) {
+	t.Parallel()
+	var s *Session
+	if s.driveDelegateAttention(nil) {
+		t.Fatal("nil session should return false")
+	}
+}
+
+func TestCovDriveDelegateAttention_NilSub(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	if s.driveDelegateAttention(nil) {
+		t.Fatal("nil sub should return false")
+	}
+}
+
+func TestCovDriveDelegateAttention_NilSubSession(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	sub := &subagent{}
+	if s.driveDelegateAttention(sub) {
+		t.Fatal("nil sub.sess should return false")
+	}
+}
+
+func TestCovRestoreColdDelegateAttentionRuntime_NilSession(t *testing.T) {
+	t.Parallel()
+	var s *Session
+	_, _, err := s.restoreColdDelegateAttentionRuntime("dlg_1")
+	if err == nil {
+		t.Fatal("nil session should return error")
+	}
+}
+
+func TestCovRestoreColdDelegateAttentionRuntime_EmptyDelegateID(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	_, _, err := s.restoreColdDelegateAttentionRuntime("")
+	if err == nil {
+		t.Fatal("empty delegateID should return error")
+	}
+}
+
+// newAttentionSelectionController builds the delegate controller the head-of-line
+// selection tests share, with turn budget for several delegates to take turns.
+func newAttentionSelectionController(t *testing.T) *delegateTreeController {
+	t.Helper()
+	c, _ := newDelegateControllerTestHarness(t, 4, 2)
+	return c
+}
+
+// pickDelegateAttention runs one drive selection and releases its restore
+// hold, returning the delegate picked.
+func pickDelegateAttention(t *testing.T, c *delegateTreeController) string {
+	t.Helper()
+	id, _, pending := c.selectDelegateAttentionWake()
+	if !pending {
+		t.Fatal("no delegate selected")
+	}
+	c.releaseAttentionRestoreHold(id)
+	return id
+}
+
+// Delegates owing attention take turns: the drive picks one it has not
+// picked yet, else the one it picked longest ago, so a delegate whose
+// restore keeps failing cannot hold every sibling's attention behind it.
+func TestAFailingDelegateDoesNotStarveItsSiblings(t *testing.T) {
+	t.Parallel()
+	c := newAttentionSelectionController(t)
+	for _, id := range []string{"dlg_a", "dlg_b", "dlg_c"} {
+		seedDelegateControllerIdle(t, c, id, "")
+		if !c.noteDelegateAttention(id, "delegate:"+id) {
+			t.Fatalf("note %s attention", id)
+		}
+	}
+	var picks []string
+	for range 5 {
+		picks = append(picks, pickDelegateAttention(t, c))
+	}
+	if want := []string{"dlg_a", "dlg_b", "dlg_c", "dlg_a", "dlg_b"}; !slices.Equal(picks, want) {
+		t.Fatalf("picks = %v, want each delegate in turn %v", picks, want)
+	}
+	// A delegate that stops owing attention leaves the line; owing again, it
+	// is new and goes first.
+	c.forgetDelegateAttention("dlg_a", "delegate:dlg_a")
+	if !c.noteDelegateAttention("dlg_a", "delegate:dlg_a-again") {
+		t.Fatal("note dlg_a attention again")
+	}
+	if id, _, _ := c.nextIdleDelegateAttention(); id != "dlg_a" {
+		t.Fatalf("after dlg_a owes afresh, next = %s, want dlg_a", id)
+	}
+}
+
+// The drive's selection takes the delegate's turn, failed restore or not.
+func TestAFailedRestoreTakesTheDelegatesTurn(t *testing.T) {
+	fenced := newFencedGrandchildAttention(t)
+	root, fixture := fenced.root, fenced.fixture
+	if err := os.Remove(schema.SessionMetaPath(fixture.stateDir, fenced.grandchildSessionID)); err != nil {
+		t.Fatalf("remove grandchild session meta: %v", err)
+	}
+	root.drivePendingDelegateAttention()
+	c := root.delegateController
+	c.mu.Lock()
+	state := c.attention[fenced.grandchildDelegateID]
+	taken := state != nil && state.driveTurn != 0
+	c.mu.Unlock()
+	if !taken {
+		t.Fatal("a failed restore left the delegate at the front of the line")
+	}
+}
+
+// Fairness can't depend on how a pass ends. A delegate whose restore
+// succeeds but whose attention stays owed (its drive declined: the child was
+// busy) would, if success put it back at the front, be picked every pass
+// and starve a sibling whose restore failed, which then never reaches the
+// give-up limit either. Every selection moves the picked delegate to the back
+// of the line, so eligible delegates take turns whatever each pass did.
+func TestEverySelectionTakesItsTurnSoNoDelegateMonopolizesTheDrive(t *testing.T) {
+	t.Parallel()
+	c := newAttentionSelectionController(t)
+	for _, id := range []string{"dlg_a", "dlg_b"} {
+		seedDelegateControllerIdle(t, c, id, "")
+		if !c.noteDelegateAttention(id, "delegate:"+id) {
+			t.Fatalf("note %s attention", id)
+		}
+	}
+	var picks []string
+	for range 4 {
+		id := pickDelegateAttention(t, c)
+		if id == "dlg_b" {
+			// dlg_b restores fine but its attention stays owed.
+			c.delegateAttentionRestored(id)
+		}
+		picks = append(picks, id)
+	}
+	if want := []string{"dlg_a", "dlg_b", "dlg_a", "dlg_b"}; !slices.Equal(picks, want) {
+		t.Fatalf("picks = %v, want the two to alternate %v", picks, want)
+	}
+}
+
+// A child's cold restore first makes each non-resident ancestor resident, and
+// it can do that only for an idle one (idleDelegateRestoreCommit). A parent
+// that is running without a resident runtime (after a restart, until its
+// generation is recovered) makes every restore of the child fail target_busy.
+// So a child whose chain can't be made resident waits, neither selected nor
+// runnable but still pending, until its parent is resident or idle.
+func TestAChildWaitsWhileItsParentIsRunningWithoutARuntime(t *testing.T) {
+	t.Parallel()
+	c := newAttentionSelectionController(t)
+	seedDelegateControllerRunning(t, c, "dlg_parent", "")
+	seedDelegateControllerIdle(t, c, "dlg_child", "dlg_parent")
+	if !c.noteDelegateAttention("dlg_child", "delegate:dlg_child") {
+		t.Fatal("note child attention")
+	}
+
+	if delegateID, _, pending := c.nextIdleDelegateAttention(); pending {
+		t.Fatalf("selected %s while its parent runs with no resident runtime; its restore can only fail", delegateID)
+	}
+	if c.hasRunnableDelegateAttention() {
+		t.Fatal("attention under a non-resident running parent reads as runnable, so the drive keeps attempting it")
+	}
+	if !c.hasPendingDelegateAttention() {
+		t.Fatal("the child's attention stopped reading as pending; the retry must keep waiting for the parent")
+	}
+
+	// Once the parent's runtime is resident, the child restores under it.
+	c.mu.Lock()
+	c.live["dlg_parent"].runtime = &Session{}
+	c.mu.Unlock()
+	if delegateID, _, pending := c.nextIdleDelegateAttention(); !pending || delegateID != "dlg_child" {
+		t.Fatalf("with the parent resident: selected %q pending=%t, want dlg_child", delegateID, pending)
+	}
+}
+
+// An idle, non-resident parent is no obstacle: the child's restore restores it
+// first.
+func TestAChildUnderAnIdleColdParentIsSelected(t *testing.T) {
+	t.Parallel()
+	c := newAttentionSelectionController(t)
+	seedDelegateControllerIdle(t, c, "dlg_parent", "")
+	seedDelegateControllerIdle(t, c, "dlg_child", "dlg_parent")
+	if !c.noteDelegateAttention("dlg_child", "delegate:dlg_child") {
+		t.Fatal("note child attention")
+	}
+	if delegateID, _, pending := c.nextIdleDelegateAttention(); !pending || delegateID != "dlg_child" {
+		t.Fatalf("under an idle cold parent: selected %q pending=%t, want dlg_child", delegateID, pending)
+	}
+}
+
+// The walk continues past an idle ancestor: an idle parent can be restored,
+// but not under a grandparent that is running without a resident runtime, so
+// the grandchild waits for the grandparent the same way. Once the
+// grandparent is resident, the chain restores and the grandchild is selected.
+func TestAGrandchildWaitsWhileItsGrandparentIsRunningWithoutARuntime(t *testing.T) {
+	t.Parallel()
+	c := newAttentionSelectionController(t)
+	seedDelegateControllerRunning(t, c, "dlg_grandparent", "")
+	seedDelegateControllerIdle(t, c, "dlg_parent", "dlg_grandparent")
+	seedDelegateControllerIdle(t, c, "dlg_child", "dlg_parent")
+	if !c.noteDelegateAttention("dlg_child", "delegate:dlg_child") {
+		t.Fatal("note child attention")
+	}
+
+	if delegateID, _, pending := c.nextIdleDelegateAttention(); pending {
+		t.Fatalf("selected %s under a grandparent running with no resident runtime; its restore can only fail", delegateID)
+	}
+	if c.hasRunnableDelegateAttention() {
+		t.Fatal("attention under a non-resident running grandparent reads as runnable")
+	}
+	if !c.hasPendingDelegateAttention() {
+		t.Fatal("the child's attention stopped reading as pending; the retry must keep waiting")
+	}
+
+	c.mu.Lock()
+	c.live["dlg_grandparent"].runtime = &Session{}
+	c.mu.Unlock()
+	if delegateID, _, pending := c.nextIdleDelegateAttention(); !pending || delegateID != "dlg_child" {
+		t.Fatalf("with the grandparent resident: selected %q pending=%t, want dlg_child", delegateID, pending)
+	}
+}
+
+// #3725: attention that reaches a running delegate and is shown to its model
+// in a settled request of that same generation is consumed with it. The
+// delegate does not start another generation for it, so it never repeats
+// its handoff, and its parent's next message still resumes it.
+func TestDelegatePresentedAttentionDoesNotEarnSuccessorGeneration(t *testing.T) {
+	var root *Session
+	var fixture coldDelegateFixture
+	fixture, root = newAttentionDriveFixture(t,
+		func(llm.Request) llm.Response {
+			sub := root.subagents.get(fixture.childID)
+			armStableSupervisionAttention(t, sub, "attention:mid-run", "gate job finished: exit 0")
+			return agenttest.CommunicateResponse(false, "running gates")
+		},
+		func(req llm.Request) llm.Response {
+			if !requestContainsText(req, "gate job finished") {
+				t.Errorf("second request did not present the mid-run attention")
+			}
+			return agenttest.FinalResponse("handoff: committed, waiting for review")
+		},
+		func(req llm.Request) llm.Response {
+			if !requestContainsText(req, "FOLLOW-UP: also check the migration") {
+				t.Errorf("third request is not the parent's follow-up")
+			}
+			return agenttest.FinalResponse("migration checked")
+		},
+	)
+	sub := warmAttentionDelegate(t, root, fixture)
+	if got := supervisionRequestCount(fixture.adapter); got != 2 {
+		t.Fatalf("provider requests = %d, want 2 (a successor generation re-ran the delegate)", got)
+	}
+	if got := attentionRunStarts(t, fixture); got != 0 {
+		t.Fatalf("attention generations = %d, want 0", got)
+	}
+	if present, _ := childAttentionRow(t, sub, "attention:mid-run"); present {
+		t.Fatal("mid-run attention is still queued: the generation that presented it must consume it")
+	}
+	// The delegate does not stay marked as needing attention it consumed.
+	waitForDelegateNeedsAttentionClear(t, root.delegateController, fixture.delegateID, "the delegate's needs-attention mark to clear")
+
+	// The parent's next message still resumes the same delegate.
+	sendAndAcknowledge(t, root, fixture.delegateID, "FOLLOW-UP: also check the migration")
+	waitForStableSupervisionRun(t, root, fixture.childID)
+	if got := supervisionRequestCount(fixture.adapter); got != 3 {
+		t.Fatalf("provider requests after the follow-up = %d, want 3", got)
+	}
+	if got := attentionRunStarts(t, fixture); got != 0 {
+		t.Fatalf("attention generations after the follow-up = %d, want 0", got)
+	}
+}
+
+// Attention appended after the generation's last request was built has not
+// been shown to the model, so it still wakes the delegate: one attention
+// generation, whose request presents it.
+func TestDelegateAttentionAfterLastRequestStillWakesTheDelegate(t *testing.T) {
+	var root *Session
+	var fixture coldDelegateFixture
+	fixture, root = newAttentionDriveFixture(t,
+		func(llm.Request) llm.Response {
+			// This request is already built: the attention lands after the
+			// generation's last model boundary.
+			sub := root.subagents.get(fixture.childID)
+			armStableSupervisionAttention(t, sub, "attention:late", "late gate job finished: exit 1")
+			return agenttest.FinalResponse("handoff: committed, waiting for review")
+		},
+		func(req llm.Request) llm.Response {
+			if !requestContainsText(req, "late gate job finished") {
+				t.Errorf("the attention generation's request did not present the late attention")
+			}
+			return agenttest.FinalResponse("the late gate run failed; looking into it")
+		},
+	)
+	sub := warmAttentionDelegate(t, root, fixture)
+	if got := supervisionRequestCount(fixture.adapter); got != 2 {
+		t.Fatalf("provider requests = %d, want 2 (the late attention must start one generation)", got)
+	}
+	if got := attentionRunStarts(t, fixture); got != 1 {
+		t.Fatalf("attention generations = %d, want 1", got)
+	}
+	if present, _ := childAttentionRow(t, sub, "attention:late"); present {
+		t.Fatal("late attention is still queued: its own attention generation must consume it")
+	}
+}
+
+// Attention that lands after the round snapshots its history but before the
+// delegate's leased request takes its own snapshot is in the request the
+// model sees, so the generation consumes it like any other presented item and
+// starts no successor for it.
+func TestDelegateAttentionLandingBetweenRequestSnapshotsIsConsumed(t *testing.T) {
+	fixture, root := newAttentionDriveFixture(t,
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm") },
+		func(req llm.Request) llm.Response {
+			if !requestContainsText(req, "review finished: approved") {
+				t.Errorf("the send's request did not present the attention that landed between snapshots")
+			}
+			return agenttest.FinalResponse("merged")
+		},
+	)
+	sub := warmAttentionDelegate(t, root, fixture)
+
+	var landOnce sync.Once
+	updateSessionTestConfig(sub.sess, func(cfg *testConfig) {
+		cfg.afterModelHistorySnapshot = func() {
+			landOnce.Do(func() {
+				armStableSupervisionAttention(t, sub, "attention:between-snapshots", "review finished: approved")
+			})
+		}
+	})
+	sendAndAcknowledge(t, root, fixture.delegateID, "FOLLOW-UP: merge it")
+	waitForStableSupervisionRun(t, root, fixture.childID)
+
+	if got := supervisionRequestCount(fixture.adapter); got != 2 {
+		t.Fatalf("provider requests = %d, want 2 (an attention generation re-ran the delegate)", got)
+	}
+	if got := attentionRunStarts(t, fixture); got != 0 {
+		t.Fatalf("attention generations = %d, want 0", got)
+	}
+	if present, _ := childAttentionRow(t, sub, "attention:between-snapshots"); present {
+		t.Fatal("attention is still queued: the send generation that presented it must consume it")
+	}
+}
+
+// A generation that consumed the attention it presented lowers the
+// delegate's needs-attention mark itself when it lets go: no attention
+// reservation ran to report the consumption, and the parent may never drive
+// the child again to reconcile it. Nothing on this root drives the child.
+func TestDelegateConsumingPresentedAttentionClearsNeedsAttentionWithoutAParentDrive(t *testing.T) {
+	var root *Session
+	var fixture coldDelegateFixture
+	fixture, root = newAttentionDriveFixture(t,
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm") },
+		func(llm.Request) llm.Response {
+			armStableSupervisionAttention(t, root.subagents.get(fixture.childID), "attention:unserved", "gate job finished: exit 0")
+			return agenttest.CommunicateResponse(false, "running gates")
+		},
+		func(req llm.Request) llm.Response {
+			if !requestContainsText(req, "gate job finished") {
+				t.Errorf("second request of the turn did not present the attention")
+			}
+			return agenttest.FinalResponse("gates passed")
+		},
+	)
+	sub := warmDelegateUnservedRoot(t, root, fixture)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+	sendAndAcknowledge(t, root, fixture.delegateID, "run the gates")
+	waitForStableSupervisionRun(t, root, fixture.childID)
+
+	if got := supervisionRequestCount(fixture.adapter); got != 3 {
+		t.Fatalf("provider requests = %d, want 3", got)
+	}
+	if present, _ := childAttentionRow(t, sub, "attention:unserved"); present {
+		t.Fatal("attention is still queued, want consumed")
+	}
+	// The finalize tail clears the mark after the run reads as quiesced.
+	waitForDelegateNeedsAttentionClear(t, root.delegateController, fixture.delegateID, "the delegate's needs-attention mark to clear")
+}
+
+// A generation that consumed attention it presented while later attention is
+// still pending must not leave the consumed item among the delegate's wakes:
+// a Stop admitted before the successor generation discards every noted wake,
+// and discarding an already-consumed item is a conflicting resolution that
+// would leave the stop outstanding.
+func TestDelegateStopAfterConsumingPresentedAttentionCompletesWithLaterAttentionPending(t *testing.T) {
+	var root *Session
+	var fixture coldDelegateFixture
+	fixture, root = newAttentionDriveFixture(t,
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm") },
+		func(llm.Request) llm.Response {
+			armStableSupervisionAttention(t, root.subagents.get(fixture.childID), "attention:presented", "gate job finished: exit 0")
+			return agenttest.CommunicateResponse(false, "running gates")
+		},
+		func(req llm.Request) llm.Response {
+			if !requestContainsText(req, "gate job finished") {
+				t.Errorf("second request of the turn did not present the attention")
+			}
+			// Built after this request: still pending when the generation ends.
+			armStableSupervisionAttention(t, root.subagents.get(fixture.childID), "attention:late", "review finished: approved")
+			return agenttest.FinalResponse("gates passed")
+		},
+	)
+	sub := warmAttentionDelegate(t, root, fixture)
+
+	// Hold the successor attention drive so the Stop lands before it.
+	driveReached := make(chan struct{})
+	releaseDrive := make(chan struct{})
+	var reachOnce, releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(releaseDrive) }) })
+	updateSessionTestConfig(root, func(cfg *testConfig) {
+		cfg.delegateAttentionBeforeDriveClaim = func(child *subagent) {
+			// Earlier drives (the mid-run one for the presented item) pass.
+			if pending, err := child.sess.pendingDelegateAttentionIDs(); err != nil || !slices.Equal(pending, []string{"attention:late"}) {
+				return
+			}
+			reachOnce.Do(func() { close(driveReached) })
+			<-releaseDrive
+		}
+	})
+	sendAndAcknowledge(t, root, fixture.delegateID, "run the gates")
+	select {
+	case <-driveReached:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the successor attention drive was not reached")
+	}
+	if present, _ := childAttentionRow(t, sub, "attention:presented"); present {
+		t.Fatal("presented attention is still queued, want consumed")
+	}
+
+	controller := root.delegateController
+	result, cancelPlan, _, err := controller.StopSubtree(rootDelegateActor(root.delegateRootSessionID), fixture.delegateID)
+	if err != nil {
+		t.Fatalf("StopSubtree: %v", err)
+	}
+	executeDelegateCancelPlan(cancelPlan)
+	for range 4 {
+		plans, err := controller.Reconcile(emptyDelegateReconcileEvidence(controller))
+		if err != nil {
+			t.Fatalf("Reconcile: %v", err)
+		}
+		for _, plan := range plans.attention {
+			if err := controller.executeDelegateAttentionCleanup(plan); err != nil {
+				t.Fatalf("discard %q for the stop: %v", plan.attentionID, err)
+			}
+		}
+		if delegateStopDone(controller.stop) {
+			break
+		}
+	}
+	select {
+	case <-result.done:
+	default:
+		t.Fatal("stop did not complete")
+	}
+	if present, _ := childAttentionRow(t, sub, "attention:late"); present {
+		t.Fatal("late attention is still queued: a stop discards a row no generation accepted")
+	}
+	releaseOnce.Do(func() { close(releaseDrive) })
+}
+
+// A needs-attention clear that fails once after a generation consumed the
+// attention it presented is retried without parent activity: the delegate's
+// noted wakes stay the retry obligation until a clear lands, and the root's
+// attention drive reconciles them against the transcript.
+func TestDelegateNeedsAttentionClearRecoversFromATransientFailure(t *testing.T) {
+	var root *Session
+	var fixture coldDelegateFixture
+	fixture, root = newAttentionDriveFixture(t,
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm") },
+		func(llm.Request) llm.Response {
+			armStableSupervisionAttention(t, root.subagents.get(fixture.childID), "attention:clear-retry", "gate job finished: exit 0")
+			return agenttest.CommunicateResponse(false, "running gates")
+		},
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("gates passed") },
+	)
+	warmAttentionDelegate(t, root, fixture)
+
+	// Fail the first clear's fold read, whichever path makes it.
+	compute := attentionReader
+	var failedOnce atomic.Bool
+	attentionReader = func(history transcript.History, path, sessionID string) (attentionfold.Fold, int64, error) {
+		if failedOnce.CompareAndSwap(false, true) {
+			return attentionfold.Fold{}, 0, errors.New("transient fold read failure")
+		}
+		return compute(history, path, sessionID)
+	}
+	t.Cleanup(func() { attentionReader = compute })
+
+	sendAndAcknowledge(t, root, fixture.delegateID, "run the gates")
+	waitForStableSupervisionRun(t, root, fixture.childID)
+	waitForDelegateNeedsAttentionClear(t, root.delegateController, fixture.delegateID, "the delegate's needs-attention mark to clear after a failed clear")
+	if got := supervisionRequestCount(fixture.adapter); got != 3 {
+		t.Fatalf("provider requests = %d, want 3: the retry reconciles without another generation", got)
+	}
+}
+
+// waitForDelegateNeedsAttentionClear waits until the controller's durable
+// state for delegateID no longer raises NeedsAttention.
+func waitForDelegateNeedsAttentionClear(t *testing.T, controller *delegateTreeController, delegateID, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() bool {
+		controller.mu.Lock()
+		defer controller.mu.Unlock()
+		aggregate := controller.durable[delegateID]
+		return aggregate != nil && !aggregate.NeedsAttention
+	})
+}
+
+// childAttentionRow reports whether the child's durable queue still holds the
+// row, and whether a stop has quieted it. Slice 2 consumes a child-delegate row
+// directly in delegatestore when a settled request presents it, so absence is
+// the consumed state and the transcript no longer carries a child mirror.
+func childAttentionRow(t *testing.T, sub *subagent, attentionID string) (present, held bool) {
+	t.Helper()
+	controller := sub.sess.delegateController
+	delegateID := sub.sess.owningDelegateID
+	if controller == nil || delegateID == "" {
+		t.Fatalf("child attention: session %q has no controller identity", sub.sess.id)
+	}
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
+	aggregate := controller.durable[delegateID]
+	if aggregate == nil {
+		return false, false
+	}
+	for _, row := range aggregate.PendingAttention {
+		if row.AttentionID == attentionID {
+			return true, row.HeldThrough > 0
+		}
+	}
+	return false, false
+}
+
+// Attention already pending when a leased generation starts is consumed by
+// that generation too, once its request shows the model the item. Here the
+// item lands on the idle delegate and a delegate_send's reservation wins the
+// race against the attention drive: the item is appended without arming the
+// drive, so the send's generation is the first to run, and its first request
+// presents it.
+func TestDelegateAttentionPendingBeforeASendIsConsumedByThatSend(t *testing.T) {
+	fixture, root := newAttentionDriveFixture(t,
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm") },
+		func(req llm.Request) llm.Response {
+			if !requestContainsText(req, "review finished: approved") {
+				t.Errorf("the send's request did not present the pending attention")
+			}
+			if !requestContainsText(req, "FOLLOW-UP: merge it") {
+				t.Errorf("the send's request is not the parent's follow-up")
+			}
+			return agenttest.FinalResponse("merged")
+		},
+	)
+	sub := warmAttentionDelegate(t, root, fixture)
+
+	if appended, err := sub.sess.appendDelegateNotificationDurably("attention:before-send", "review finished: approved"); err != nil || !appended {
+		t.Fatalf("append pending attention = appended:%t err:%v", appended, err)
+	}
+	sendAndAcknowledge(t, root, fixture.delegateID, "FOLLOW-UP: merge it")
+	waitForStableSupervisionRun(t, root, fixture.childID)
+
+	if got := supervisionRequestCount(fixture.adapter); got != 2 {
+		t.Fatalf("provider requests = %d, want 2 (an attention generation re-ran the delegate)", got)
+	}
+	if got := attentionRunStarts(t, fixture); got != 0 {
+		t.Fatalf("attention generations = %d, want 0", got)
+	}
+	if present, _ := childAttentionRow(t, sub, "attention:before-send"); present {
+		t.Fatal("attention is still queued: the send generation that presented it must consume it")
+	}
+}
+
+// A delegate turn that presented attention in a settled request and then
+// failed consumes the presented item, and the delegate does not
+// take on the root's paused-updates rail (no "Background updates paused"
+// warning, which belongs to the root). A permanent provider failure gates the
+// delegate's attention drive until its parent re-engages, so recovery comes
+// from the parent's next message: that generation presents the item and
+// consumes it, and no attention generation runs.
+func TestDelegateFailedTurnLeavesPresentedAttentionPending(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "")
+	var root *Session
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm") },
+		func(llm.Request) llm.Response {
+			sub := root.subagents.get(fixture.childID)
+			armStableSupervisionAttention(t, sub, "attention:failed-turn", "gate job finished: exit 0")
+			return agenttest.CommunicateResponse(false, "running gates")
+		},
+		func(req llm.Request) llm.Response {
+			if !requestContainsText(req, "gate job finished") {
+				t.Errorf("the settled request did not present the attention")
+			}
+			return agenttest.CommunicateResponse(false, "gates look good, committing")
+		},
+		// failingRequestAdapter fails the next request with a 401 here.
+		func(req llm.Request) llm.Response {
+			if !requestContainsText(req, "gate job finished") || !requestContainsText(req, "FOLLOW-UP: try again") {
+				t.Errorf("the parent's follow-up request did not present the pending attention")
+			}
+			return agenttest.FinalResponse("gates passed; committed")
+		},
+	})
+	// Requests, zero-based: 0 warms the delegate; 1 and 2 are the gate turn's
+	// settled rounds, 2 presenting the attention; 3 is that turn's next
+	// round, which fails.
+	fixture.client.Register(&failingRequestAdapter{
+		fakeAdapter: fixture.adapter,
+		failAt:      3,
+		err:         llm.ErrorFromHTTPStatus("openai", 401, "unauthorized", nil, nil),
+	})
+	root = restoreSupervisionRoot(t, fixture, nil)
+	sub := warmStableSupervisionDelegate(t, root, fixture)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+
+	childPausedWarnings := pausedWarnings(t, sub.sess)
+
+	sendAndAcknowledge(t, root, fixture.delegateID, "run the gates and commit")
+	testwait.Until(t, "the failed generation to settle with its drive gated", func() bool {
+		sub.mu.Lock()
+		defer sub.mu.Unlock()
+		return sub.fatalRunGated && !sub.running && !sub.finalizing && !sub.driving
+	})
+	if present, held := childAttentionRow(t, sub, "attention:failed-turn"); present || held {
+		t.Fatalf("attention row after the failed turn = present:%t held:%t, want consumed by the presented-then-aborted rule", present, held)
+	}
+
+	sendAndAcknowledge(t, root, fixture.delegateID, "FOLLOW-UP: try again")
+	waitForStableSupervisionRun(t, root, fixture.childID)
+	if got := supervisionRequestCount(fixture.adapter); got != 4 {
+		t.Fatalf("scripted provider requests = %d, want 4", got)
+	}
+	if got := attentionRunStarts(t, fixture); got != 0 {
+		t.Fatalf("attention generations = %d, want 0", got)
+	}
+	if present, _ := childAttentionRow(t, sub, "attention:failed-turn"); present {
+		t.Fatal("attention is still queued after the follow-up, want consumed")
+	}
+	if warnings := childPausedWarnings(); len(warnings) != 0 {
+		t.Fatalf("child emitted paused-updates warnings %+v, want none: that rail is the root's", warnings)
 	}
 }

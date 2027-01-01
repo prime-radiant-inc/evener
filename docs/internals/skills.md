@@ -390,7 +390,7 @@ instructions for a tool it cannot call.
 [Preload tests](../../agent/session_skills_test.go)
 check typed request envelopes and inventory records, including a
 restore with no matching body in the spawn configuration. The
-[cold restore fixture](../../agent/delegate_resource_runtime_test.go)
+[cold restore fixture](../../agent/delegate_tree_helpers_test.go)
 omits the prompt in the transcript header. To check reuse, also
 exercise a restore with a saved prompt that contains the old body.
 Use a session that can save memory as the positive control. In a delegate,

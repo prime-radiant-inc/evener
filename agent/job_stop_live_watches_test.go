@@ -138,7 +138,7 @@ func TestJobStopReportsLiveWatchesSettled(t *testing.T) {
 		})
 	}()
 	// Capture the stop at admission before finishing the generation — the
-	// pattern the retention tests use (delegate_resource_retention_stop_test.go).
+	// pattern the retention tests use (delegate_resource_watch_test.go).
 	stop := awaitDelegateStopAdmission(t, f.controller)
 	if _, err := f.controller.FinishGeneration(delegateLease{delegateID: "dlg_observer", generation: 1}, delegateFinish{}); err != nil {
 		t.Fatalf("finish observer generation: %v", err)
