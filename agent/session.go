@@ -566,7 +566,7 @@ type Session struct {
 	// model request was prepared from. recordResponseUsage records the
 	// provider's input count against it, so a reply that settles after a rewrite
 	// cannot charge its count to history it never sent. Guarded by mu.
-	requestMeasurement requestMeasurement
+	requestMeasurement contextmgr.RequestMeasurement
 
 	// currentRoundRecorder is the in-flight round's salvage recorder: per retry
 	// group, every attempt's stats and the best partial that group streamed.

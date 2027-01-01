@@ -731,7 +731,7 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		return
 	}
 	state, pending, isAskRound := admission.DeriveRestoredState(recovered.Turns, divergence, origins)
-	awaitingAnswer, awaitingAnswerTurnID := admission.DeriveRestoredAwaitingAnswer(restoredEntries, communicateToolMatcher(s.resultToolName()), s.fork.divergence, origins)
+	awaitingAnswer, awaitingAnswerTurnID := admission.DeriveRestoredAwaitingAnswer(restoredEntries, conversation.CommunicateToolMatcher(s.resultToolName()), s.fork.divergence, origins)
 	if awaitingAnswer {
 		state = SessionAwaiting
 	}

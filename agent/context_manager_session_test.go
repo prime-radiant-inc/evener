@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -281,4 +282,25 @@ func TestBuildCompactionMeta_SessionID(t *testing.T) {
 			t.Fatalf("expected SessionID to be empty without stateDir, got %q", meta.SessionID)
 		}
 	})
+}
+
+// Compaction may point at the transcript, and trim a long partner message
+// because the transcript keeps it in full, only when the transcript really is
+// being written: a persistent session whose transcript could not be created
+// keeps none.
+func TestBuildCompactionMeta_KeptTranscriptFollowsTheWriter(t *testing.T) {
+	t.Parallel()
+	failed, _ := newFailClosedSession(t, func(point string) error {
+		if point == "new_transcript" {
+			return errors.New("disk full")
+		}
+		return nil
+	})
+	if meta := failed.buildCompactionMeta(); meta.TranscriptKept {
+		t.Fatal("a session whose transcript could not be created reports a kept transcript")
+	}
+	kept, _ := newFailClosedSession(t, func(string) error { return nil })
+	if meta := kept.buildCompactionMeta(); !meta.TranscriptKept {
+		t.Fatal("a persistent session writing its transcript reports none kept")
+	}
 }

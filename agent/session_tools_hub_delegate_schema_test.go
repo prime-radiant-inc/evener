@@ -13,7 +13,7 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func managerDelegateRegistration(t *testing.T, hubOnly bool) *tool.RegisteredTool {
+func managerDelegateSession(t *testing.T, hubOnly bool) (*Session, *tool.RegisteredTool) {
 	t.Helper()
 	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
 	if hubOnly {
@@ -26,6 +26,12 @@ func managerDelegateRegistration(t *testing.T, hubOnly bool) *tool.RegisteredToo
 	if registered == nil {
 		t.Fatal("Manager delegate tool not registered")
 	}
+	return root, registered
+}
+
+func managerDelegateRegistration(t *testing.T, hubOnly bool) *tool.RegisteredTool {
+	t.Helper()
+	_, registered := managerDelegateSession(t, hubOnly)
 	return registered
 }
 
@@ -95,11 +101,7 @@ func TestManagerDelegateHubCallNamesEveryRejectedArgument(t *testing.T) {
 // repair can drop the extra.
 func TestManagerDelegateHubExtraRefusedAtRegistryDispatch(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	registered := root.reg.Get("delegate")
-	if registered == nil {
-		t.Fatal("Manager delegate tool not registered")
-	}
+	root, _ := managerDelegateSession(t, false)
 	res := root.reg.ExecuteCall(context.Background(), nil, llm.ToolCallData{
 		ID:        "dispatch-hub-extra",
 		Name:      "delegate",

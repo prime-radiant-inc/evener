@@ -40,6 +40,8 @@ type Entry struct {
 	HubToken     string    `json:"hub_token,omitempty"`
 	StartedAt    time.Time `json:"started_at"`
 	SpawnedBy    string    `json:"spawned_by,omitempty"`
+	// Coordinated writers restore compressed histories under transcript admission.
+	CoordinatesTranscriptWrites bool `json:"coordinates_transcript_writes,omitempty"`
 }
 
 // DefaultDir returns the canonical rendezvous directory,
