@@ -268,7 +268,7 @@ func (o *sessionOperations) message(ctx context.Context, caller appwire.ManagerV
 func (o *sessionOperations) messageSender(caller appwire.ManagerView) appwire.SessionMessageSender {
 	sender := appwire.SessionMessageSender{Ref: caller.Ref, Name: caller.Ref}
 	if entry, ok := o.liveEntry(caller.Ref); ok {
-		peer := o.peerFromEntry(caller.Ref, entry, nil)
+		peer := o.peerFromEntry(caller.Ref, entry, treeIndex{})
 		sender.Name, sender.Project = peer.Name, peer.Project
 	}
 	return sender

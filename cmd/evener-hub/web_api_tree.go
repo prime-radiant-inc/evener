@@ -285,6 +285,31 @@ func (snapshot navigationSnapshot) sessionProjects() hubcore.SessionProjects {
 	return hubcore.SessionProjects{Local: snapshot.localProjects, ByPath: snapshot.projects, Reported: snapshot.reportedProjects}
 }
 
+// recordedSessionProjects maps each session to the project the tree files it
+// under, so a listing or a send keys the session as the rail does. An indexed
+// session is keyed by its saved home directory, which a session that entered
+// a worktree and then lost it still resolves; a session launched since the
+// last index fold is keyed by its live entry, which carries the identity the
+// snapshot assigned it.
+func (snapshot navigationSnapshot) recordedSessionProjects() map[string]identifier.Project {
+	projects := make(map[string]identifier.Project, len(snapshot.metas)+len(snapshot.live))
+	sessionProjects := snapshot.sessionProjects()
+	for _, meta := range snapshot.metas {
+		if project := sessionProjects.For(meta.ID, hubcore.EffectiveWorkingDir(meta)); project.ID != "" {
+			projects[meta.ID] = project
+		}
+	}
+	for _, entry := range snapshot.live {
+		if entry.SessionID == "" || entry.Project.ID == "" {
+			continue
+		}
+		if _, indexed := projects[entry.SessionID]; !indexed {
+			projects[entry.SessionID] = entry.Project
+		}
+	}
+	return projects
+}
+
 // navigationBuildInputsFromTreeSnapshot is the handoff from request-owned
 // snapshot assembly to the pure navigation projector. It accepts every row
 // decoration explicitly: the projector never reaches back into WebServer,
