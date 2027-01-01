@@ -1,16 +1,17 @@
 package tool
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/spf13/afero"
-
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/sandbox"
 )
@@ -1630,4 +1631,1104 @@ func TestApplyPatchConfinedRejectsPathsOutsideRoot(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestApplyPatchMismatchAfterMatchingPrefix(t *testing.T) {
+	dir := t.TempDir()
+	content := strings.Join([]string{
+		"func first() {",
+		"\tmodel := \"openai/gpt-5\"",
+		"\treturn model",
+		"}",
+		"",
+		"func second() {",
+		"\tmodel := \"openai/gpt-5\"",
+		"\tconfig := loadConfig()",
+		"\treturn config",
+		"}",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(dir, "f.go"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	patch := "*** Begin Patch\n*** Update File: f.go\n@@\n \tmodel := \"openai/gpt-5\"\n \tconfig := loadConfig()\n \tMISSING_LINE()\n+\tadded()\n*** End Patch\n"
+	_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+	if err == nil {
+		t.Fatal("expected patch mismatch")
+	}
+	assertPatchMismatch(t, err, 2, "\tMISSING_LINE()", "\treturn config", 9)
+}
+
+func TestNearestIndexesSelection(t *testing.T) {
+	cases := []struct {
+		name       string
+		indexes    []int
+		failedLine int
+		limit      int
+		want       []int
+	}{
+		{name: "passthrough len<=limit", indexes: []int{3, 1, 2}, failedLine: 0, limit: 5, want: []int{3, 1, 2}},
+		{name: "prefix when no failed line", indexes: []int{10, 20, 30, 40}, failedLine: 0, limit: 2, want: []int{10, 20}},
+		{name: "distance sort around failed line", indexes: []int{0, 5, 10}, failedLine: 7, limit: 2, want: []int{5, 10}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := nearestIndexes(tc.indexes, tc.failedLine, tc.limit)
+			if len(got) != len(tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+			for i := range tc.want {
+				if got[i] != tc.want[i] {
+					t.Fatalf("got %v, want %v", got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestSeekLineSequenceTiers(t *testing.T) {
+	cases := []struct {
+		name    string
+		lines   []string
+		pattern []string
+		start   int
+		want    int
+	}{
+		{name: "empty pattern returns start", lines: []string{"a", "b"}, pattern: nil, start: 1, want: 1},
+		{name: "pattern longer than lines", lines: []string{"a"}, pattern: []string{"a", "b"}, start: 0, want: -1},
+		{name: "start past end", lines: []string{"a", "b", "c"}, pattern: []string{"a"}, start: 5, want: -1},
+		{name: "exact match", lines: []string{"alpha", "beta", "gamma"}, pattern: []string{"beta"}, start: 0, want: 1},
+		{name: "trim-right match", lines: []string{"beta  ", "x"}, pattern: []string{"beta"}, start: 0, want: 0},
+		{name: "trim-both match", lines: []string{"  beta"}, pattern: []string{"beta"}, start: 0, want: 0},
+		{name: "unicode-normalized match", lines: []string{"say “hi”"}, pattern: []string{"say \"hi\""}, start: 0, want: 0},
+		{name: "fuzzy internal whitespace match", lines: []string{"const  value = 1"}, pattern: []string{"const value = 1"}, start: 0, want: 0},
+		{name: "no match", lines: []string{"a", "b"}, pattern: []string{"zzz"}, start: 0, want: -1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := seekLineSequence(tc.lines, tc.pattern, tc.start); got != tc.want {
+				t.Fatalf("seekLineSequence = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIndexOfLineNormalization(t *testing.T) {
+	cases := []struct {
+		name  string
+		lines []string
+		want  string
+		start int
+		exp   int
+	}{
+		{name: "exact", lines: []string{"a", "b", "c"}, want: "b", start: 0, exp: 1},
+		{name: "whitespace normalized", lines: []string{"a", "  b  c "}, want: "b c", start: 0, exp: 1},
+		{name: "unicode normalized", lines: []string{"say “hi”"}, want: "say \"hi\"", start: 0, exp: 0},
+		{name: "not found", lines: []string{"a"}, want: "zzz", start: 0, exp: -1},
+		{name: "blank want returns not found", lines: []string{"a", "b"}, want: "   ", start: 0, exp: -1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := indexOfLine(tc.lines, tc.want, tc.start); got != tc.exp {
+				t.Fatalf("indexOfLine = %d, want %d", got, tc.exp)
+			}
+		})
+	}
+}
+
+func TestParseV4APatchErrors(t *testing.T) {
+	cases := []struct {
+		name    string
+		patch   string
+		wantSub string
+	}{
+		{
+			name:    "missing begin patch",
+			patch:   "not a patch\n",
+			wantSub: "expected '*** Begin Patch'",
+		},
+		{
+			name:    "missing end patch",
+			patch:   "*** Begin Patch\n*** Add File: x.txt\n+hi",
+			wantSub: "missing '*** End Patch'",
+		},
+		{
+			name:    "add file expecting plus line",
+			patch:   "*** Begin Patch\n*** Add File: x.txt\nnot a plus\n*** End Patch\n",
+			wantSub: "expected '+' line",
+		},
+		{
+			name:    "unexpected line",
+			patch:   "*** Begin Patch\nrandom junk\n*** End Patch\n",
+			wantSub: "unexpected line",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseV4APatch(tc.patch)
+			if err == nil {
+				t.Fatalf("expected error for patch %q", tc.patch)
+			}
+			if !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("error %q missing %q", err.Error(), tc.wantSub)
+			}
+		})
+	}
+}
+
+func TestLineAtBounds(t *testing.T) {
+	lines := []string{"a", "b"}
+	if lineAt(lines, -1) != "" {
+		t.Errorf("negative idx should return empty")
+	}
+	if lineAt(lines, 2) != "" {
+		t.Errorf("out-of-range idx should return empty")
+	}
+	if lineAt(lines, 1) != "b" {
+		t.Errorf("in-range idx wrong")
+	}
+}
+
+func TestLineMatchesModeTiers(t *testing.T) {
+	cases := []struct {
+		name string
+		a    string
+		b    string
+		mode lineMatchMode
+		want bool
+	}{
+		{name: "exact equal", a: "x", b: "x", mode: matchExact, want: true},
+		{name: "trim right", a: "x  ", b: "x", mode: matchTrimRight, want: true},
+		{name: "trim both", a: "  x  ", b: "x", mode: matchTrimBoth, want: true},
+		{name: "unicode normalized", a: " x ", b: "x", mode: matchUnicodeNormalized, want: true},
+		{name: "fuzzy line", a: "x", b: "x", mode: matchFuzzyLine, want: true},
+		{name: "unknown mode", a: "x", b: "x", mode: lineMatchMode(999), want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := lineMatchesMode(tc.a, tc.b, tc.mode); got != tc.want {
+				t.Errorf("lineMatchesMode(%q, %q, %v) = %v, want %v", tc.a, tc.b, tc.mode, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHintFromHunk(t *testing.T) {
+	if got := hintFromHunk([]string{" one", "-two", "+TWO"}); got != "" {
+		t.Errorf("hintFromHunk with no @@ = %q, want empty", got)
+	}
+	if got := hintFromHunk([]string{"@@ funcSig", " one"}); got != "funcSig" {
+		t.Errorf("hintFromHunk = %q", got)
+	}
+}
+
+func TestFormatExpectedLines(t *testing.T) {
+	many := make([]string, 15)
+	for i := range many {
+		many[i] = "line"
+	}
+	out := formatExpectedLines(many)
+	if !strings.Contains(out, "3 more lines omitted") {
+		t.Errorf("expected omission note, got:\n%s", out)
+	}
+
+	short := formatExpectedLines([]string{"only"})
+	if strings.Contains(short, "omitted") {
+		t.Errorf("short list should not omit: %s", short)
+	}
+}
+
+func TestMismatchLineForMissingSequence(t *testing.T) {
+	cases := []struct {
+		name       string
+		lines      []string
+		want       string
+		searchFrom int
+		wantLine   int
+	}{
+		{name: "no match fallback", lines: []string{"a", "b", "c"}, want: "zzz", searchFrom: 1, wantLine: 2},
+		{name: "empty file", lines: nil, want: "x", searchFrom: 0, wantLine: 0},
+		{name: "match returns one-based line", lines: []string{"a", "target", "c"}, want: "target", searchFrom: 0, wantLine: 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := mismatchLineForMissingSequence(tc.lines, tc.want, tc.searchFrom); got != tc.wantLine {
+				t.Errorf("mismatchLineForMissingSequence = %d, want %d", got, tc.wantLine)
+			}
+		})
+	}
+}
+
+// ApplyPatch returns an error when an Update targets a file that does not
+// exist.
+func TestApplyPatchUpdateMissingFile(t *testing.T) {
+	dir := t.TempDir()
+	patch := "*** Begin Patch\n*** Update File: nope.txt\n@@\n one\n-two\n+TWO\n three\n*** End Patch\n"
+	if _, _, err := ApplyPatch(t.Context(), testMutator(dir), patch); err == nil {
+		t.Fatalf("expected error updating a missing file")
+	}
+}
+
+// A confined policy rejects deletion outside its root.
+func TestApplyPatchDeleteTraversalRejected(t *testing.T) {
+	dir := t.TempDir()
+	patch := "*** Begin Patch\n*** Delete File: ../escape.txt\n*** End Patch\n"
+	if _, _, err := ApplyPatch(t.Context(), confinedPatchMutator(t, dir), patch); err == nil {
+		t.Fatalf("expected traversal delete to be rejected")
+	}
+	_ = os.WriteFile(filepath.Join(dir, "gone.txt"), []byte("x\n"), 0o644)
+	if _, _, err := ApplyPatch(t.Context(), confinedPatchMutator(t, dir), "*** Begin Patch\n*** Delete File: gone.txt\n*** End Patch\n"); err != nil {
+		t.Fatalf("normal delete failed: %v", err)
+	}
+}
+
+// applyPatchSequential applies a patch by handing each parsed op to its own
+// apply, the reference this file's coalescing is measured against: each
+// operation loads its file, transforms it, and writes it back on its own
+// success.
+func applyPatchSequential(ctx context.Context, fm execenv.FileMutator, patch string) (string, error) {
+	ops, err := parseV4APatch(patch)
+	if err != nil {
+		return "", err
+	}
+	var touched []string
+	for _, op := range ops {
+		paths, err := op.apply(ctx, fm)
+		if err != nil {
+			return "", err
+		}
+		touched = append(touched, paths...)
+	}
+	if len(touched) == 0 {
+		return "no changes", nil
+	}
+	return "applied patch to:\n" + strings.Join(touched, "\n"), nil
+}
+
+func applyPatchOutput(ctx context.Context, fm execenv.FileMutator, patch string) (string, error) {
+	out, _, err := ApplyPatch(ctx, fm, patch)
+	return out, err
+}
+
+// TestApplyPatchCoalescedUpdatesMatchSequentialApply is the oracle for issue
+// #6430's coalescing: for every patch, applying it coalesced must produce the
+// same output string, the same error text, and the same file tree as applying
+// each operation on its own. Failure cases matter most, because a mismatch at a
+// later section must leave exactly what the earlier sections wrote.
+func TestApplyPatchCoalescedUpdatesMatchSequentialApply(t *testing.T) {
+	const base = "alpha\nbeta\ngamma\ndelta\nepsilon\n"
+	cases := []struct {
+		name  string
+		base  string
+		patch string
+	}{
+		{
+			name:  "two update sections one file",
+			base:  base,
+			patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n-alpha\n+ALPHA\n*** Update File: f.txt\n@@\n-epsilon\n+EPSILON\n*** End Patch\n",
+		},
+		{
+			name:  "three update sections one file",
+			base:  base,
+			patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n-beta\n+BETA\n*** Update File: f.txt\n@@\n-gamma\n+GAMMA\n*** Update File: f.txt\n@@\n-delta\n+DELTA\n*** End Patch\n",
+		},
+		{
+			name:  "later section matches an earlier section's added line",
+			base:  base,
+			patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n-beta\n+inserted\n*** Update File: f.txt\n@@\n-inserted\n+rewritten\n*** End Patch\n",
+		},
+		{
+			name:  "later section matches a line the earlier one shifted",
+			base:  base,
+			patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n alpha\n+new line\n*** Update File: f.txt\n@@\n-epsilon\n+EPSILON\n*** End Patch\n",
+		},
+		{
+			name:  "later section matches above the earlier section's edit",
+			base:  "aaa\nbbb\nccc\nddd\neee\n",
+			patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n-ddd\n+DDD\n*** Update File: f.txt\n@@\n-aaa\n+AAA\n*** End Patch\n",
+		},
+		{
+			name:  "sections in reverse file order",
+			base:  "aaa\nbbb\nccc\nddd\neee\n",
+			patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n-eee\n+EEE\n*** Update File: f.txt\n@@\n-bbb\n+BBB\n*** End Patch\n",
+		},
+		{
+			name:  "later section re-matches a line the earlier one already changed",
+			base:  "aaa\nbbb\nccc\nddd\neee\n",
+			patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n-ccc\n+CCC\n*** Update File: f.txt\n@@\n-ccc\n+ccc again\n*** End Patch\n",
+		},
+		{
+			name:  "second section mismatches",
+			base:  base,
+			patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n-alpha\n+ALPHA\n*** Update File: f.txt\n@@\n-not present\n+X\n*** End Patch\n",
+		},
+		{
+			name:  "third section mismatches",
+			base:  base,
+			patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n-alpha\n+ALPHA\n*** Update File: f.txt\n@@\n-gamma\n+GAMMA\n*** Update File: f.txt\n@@\n-not present\n+X\n*** End Patch\n",
+		},
+		{
+			name:  "first section mismatches",
+			base:  base,
+			patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n-not present\n+X\n*** Update File: f.txt\n@@\n-alpha\n+ALPHA\n*** End Patch\n",
+		},
+		{
+			name:  "run interrupted by another path",
+			base:  base,
+			patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n-alpha\n+ALPHA\n*** Update File: g.txt\n@@\n+added to g\n*** Update File: f.txt\n@@\n-epsilon\n+EPSILON\n*** End Patch\n",
+		},
+		{
+			name:  "run interrupted by an add of the same path",
+			base:  base,
+			patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n-alpha\n+ALPHA\n*** Add File: f.txt\n+replaced whole file\n*** Update File: f.txt\n@@\n-replaced whole file\n+and again\n*** End Patch\n",
+		},
+		{
+			name:  "first section carries Move to, next names the old path",
+			base:  base,
+			patch: "*** Begin Patch\n*** Update File: f.txt\n*** Move to: moved.txt\n@@\n-alpha\n+ALPHA\n*** Update File: f.txt\n@@\n-beta\n+BETA\n*** End Patch\n",
+		},
+		{
+			name:  "line ending in a stray carriage return across sections",
+			base:  "alpha\r\r\nbeta\n",
+			patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n-beta\n+BETA\n*** Update File: f.txt\n@@\n+tail\n*** End Patch\n",
+		},
+		{
+			name:  "hunk adds a line ending in a carriage return, then another section",
+			base:  "alpha\nbeta\n",
+			patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n-alpha\n+ALPHA\r\n*** Update File: f.txt\n@@\n-beta\n+BETA\n*** End Patch\n",
+		},
+		{
+			name:  "later section of a moved file",
+			base:  base,
+			patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n-alpha\n+ALPHA\n*** Update File: f.txt\n*** Move to: moved.txt\n@@\n-epsilon\n+EPSILON\n*** Update File: moved.txt\n@@\n-BETA\n+beta\n*** End Patch\n",
+		},
+		{
+			name:  "no final newline preserved across sections",
+			base:  "alpha\nbeta\ngamma",
+			patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n-alpha\n+ALPHA\n*** Update File: f.txt\n@@\n-gamma\n+GAMMA\n*** End Patch\n",
+		},
+		{
+			name:  "pure add sections",
+			base:  base,
+			patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n+prepended\n*** Update File: f.txt\n@@\n+appended tail\n*** End Patch\n",
+		},
+		{
+			name:  "CRLF file normalized once across sections",
+			base:  "alpha\r\nbeta\r\ngamma\r\n",
+			patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n-alpha\n+ALPHA\n*** Update File: f.txt\n@@\n-gamma\n+GAMMA\n*** End Patch\n",
+		},
+		{
+			name:  "section empties the file, next anchors on its blank line",
+			base:  "only\n",
+			patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n-only\n*** Update File: f.txt\n@@\n\n+after\n*** End Patch\n",
+		},
+		{
+			name:  "trailing added blank line with no final newline",
+			base:  "alpha\nbeta",
+			patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n-beta\n+\n*** Update File: f.txt\n@@\n-alpha\n+ALPHA\n*** End Patch\n",
+		},
+		{
+			name:  "trailing added blank line then an append",
+			base:  "alpha\nbeta",
+			patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n-beta\n+\n*** Update File: f.txt\n@@\n alpha\n+appended\n*** End Patch\n",
+		},
+		{
+			name:  "blank context lines across sections",
+			base:  "a\n\nb\n\nc\n",
+			patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n a\n\n+between\n*** Update File: f.txt\n@@\n b\n\n+after b\n*** End Patch\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			want := runPatchOnFixture(t, tc.base, tc.patch, applyPatchSequential)
+			got := runPatchOnFixture(t, tc.base, tc.patch, applyPatchOutput)
+			if got.outcome != want.outcome {
+				t.Errorf("outcome = %q, want %q", got.outcome, want.outcome)
+			}
+			if !apatch_treeEqual(got.tree, want.tree) {
+				t.Errorf("file tree = %v, want %v", got.tree, want.tree)
+			}
+		})
+	}
+}
+
+// FuzzApatchCoalescedMatchesSequential drives the same differential oracle as
+// TestApplyPatchCoalescedUpdatesMatchSequentialApply over arbitrary patch text
+// and base contents: every patch must coalesce to exactly what applying its
+// operations one at a time produces — the same output string, error text, and
+// file tree — and must not panic.
+func FuzzApatchCoalescedMatchesSequential(f *testing.F) {
+	for _, s := range apatch_seeds() {
+		f.Add(s.patch, s.base)
+	}
+	// The shared seeds all name file.txt, which this harness does not create, so
+	// they never reach a successful update. These name f.txt and carry
+	// consecutive sections on it, the case coalescing exists for.
+	for _, s := range []struct{ patch, base string }{
+		{"*** Begin Patch\n*** Update File: f.txt\n@@\n-alpha\n+ALPHA\n*** Update File: f.txt\n@@\n-gamma\n+GAMMA\n*** End Patch\n", "alpha\nbeta\ngamma\n"},
+		{"*** Begin Patch\n*** Update File: f.txt\n@@\n-beta\n+BETA\n*** Update File: f.txt\n@@\n-gamma\n+GAMMA\n*** Update File: f.txt\n@@\n-delta\n+DELTA\n*** End Patch\n", "alpha\nbeta\ngamma\ndelta\n"},
+		// A later section matching a line the earlier one added.
+		{"*** Begin Patch\n*** Update File: f.txt\n@@\n-beta\n+inserted\n*** Update File: f.txt\n@@\n-inserted\n+rewritten\n*** End Patch\n", "alpha\nbeta\ngamma\n"},
+		// A later section matching above the earlier one's edit.
+		{"*** Begin Patch\n*** Update File: f.txt\n@@\n-gamma\n+GAMMA\n*** Update File: f.txt\n@@\n-alpha\n+ALPHA\n*** End Patch\n", "alpha\nbeta\ngamma\n"},
+		// A later section that cannot match, so the earlier ones write back.
+		{"*** Begin Patch\n*** Update File: f.txt\n@@\n-alpha\n+ALPHA\n*** Update File: f.txt\n@@\n-not present\n+X\n*** End Patch\n", "alpha\nbeta\ngamma\n"},
+		// A run ended by a Move to, and a run ended by another path.
+		{"*** Begin Patch\n*** Update File: f.txt\n@@\n-alpha\n+ALPHA\n*** Update File: f.txt\n*** Move to: g.txt\n@@\n-g one\n+G ONE\n*** End Patch\n", "alpha\nbeta\ngamma\n"},
+		{"*** Begin Patch\n*** Update File: f.txt\n@@\n-alpha\n+ALPHA\n*** Update File: g.txt\n@@\n-g one\n+G ONE\n*** Update File: f.txt\n@@\n-gamma\n+GAMMA\n*** End Patch\n", "alpha\nbeta\ngamma\n"},
+	} {
+		f.Add(s.patch, s.base)
+	}
+	f.Fuzz(func(t *testing.T, patch, base string) {
+		want := runPatchOnFixture(t, base, patch, applyPatchSequential)
+		got := runPatchOnFixture(t, base, patch, applyPatchOutput)
+		if got.outcome != want.outcome {
+			t.Fatalf("coalesced apply diverges from sequential apply\n  coalesced:  %q\n  sequential: %q\n  patch=%q base=%q", got.outcome, want.outcome, patch, base)
+		}
+		if !apatch_treeEqual(got.tree, want.tree) {
+			t.Fatalf("coalesced apply produced a different file tree\n  coalesced:  %v\n  sequential: %v\n  patch=%q base=%q", got.tree, want.tree, patch, base)
+		}
+	})
+}
+
+// TestApplyPatchCoalescedWriteBackFailureMatchesSequential pins the error a
+// coalesced run reports when it cannot write back the sections that completed:
+// applying one section at a time wrote each before the next ran, so the write
+// failure came first and must still come first here, not the later section's
+// hunk mismatch.
+func TestApplyPatchCoalescedWriteBackFailureMatchesSequential(t *testing.T) {
+	patch := "*** Begin Patch\n*** Update File: f.txt\n@@\n-alpha\n+ALPHA\n*** Update File: f.txt\n@@\n-not present\n+X\n*** End Patch\n"
+	readOnlyMutator := func(t *testing.T) execenv.FileMutator {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("alpha\nbeta\ngamma\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return execenv.NewLocalExecutionEnvironment(dir).SetFs(afero.NewReadOnlyFs(afero.NewOsFs()))
+	}
+	_, wantErr := applyPatchSequential(context.Background(), readOnlyMutator(t), patch)
+	_, _, gotErr := ApplyPatch(context.Background(), readOnlyMutator(t), patch)
+	if wantErr == nil || gotErr == nil {
+		t.Fatalf("expected both appliers to fail, got sequential=%v coalesced=%v", wantErr, gotErr)
+	}
+	if gotErr.Error() != wantErr.Error() {
+		t.Errorf("error = %q, want %q", gotErr, wantErr)
+	}
+}
+
+// cancellingMutator cancels its caller's context as the first read returns, so
+// a run of sections sees the cancellation before its second section.
+type cancellingMutator struct {
+	execenv.FileMutator
+	cancel context.CancelFunc
+	reads  int
+}
+
+func (m *cancellingMutator) ReadFileRawCtx(ctx context.Context, path string) ([]byte, error) {
+	m.reads++
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	b, err := m.ReadFileRaw(path)
+	if m.reads == 1 {
+		m.cancel()
+	}
+	return b, err
+}
+
+// TestApplyPatchCoalescedCancelMatchesSequential pins that a cancellation
+// arriving between two sections is observed, not swallowed by the run's single
+// read: applied one at a time, the second section's read reports it, so the
+// second section's work must not reach the disk here either.
+func TestApplyPatchCoalescedCancelMatchesSequential(t *testing.T) {
+	patch := "*** Begin Patch\n*** Update File: f.txt\n@@\n-alpha\n+ALPHA\n*** Update File: f.txt\n@@\n-gamma\n+GAMMA\n*** End Patch\n"
+	run := func(apply func(context.Context, execenv.FileMutator, string) (string, error)) (patchFixtureOutcome, int, error) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("alpha\nbeta\ngamma\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		fm := &cancellingMutator{FileMutator: testMutator(dir), cancel: cancel}
+		out, err := apply(ctx, fm, patch)
+		errText := ""
+		if err != nil {
+			errText = err.Error()
+		}
+		return patchFixtureOutcome{outcome: out + "\x00" + errText, tree: apatch_snapshotTree(t, dir)}, fm.reads, err
+	}
+	want, wantReads, wantErr := run(applyPatchSequential)
+	got, gotReads, gotErr := run(applyPatchOutput)
+	if got.outcome != want.outcome {
+		t.Errorf("outcome = %q, want %q", got.outcome, want.outcome)
+	}
+	if !apatch_treeEqual(got.tree, want.tree) {
+		t.Errorf("file tree = %v, want %v", got.tree, want.tree)
+	}
+	if wantReads != 2 {
+		t.Errorf("sequential reads = %d, want 2", wantReads)
+	}
+	if !errors.Is(wantErr, context.Canceled) {
+		t.Errorf("sequential error = %v, want %v", wantErr, context.Canceled)
+	}
+	if !errors.Is(gotErr, context.Canceled) {
+		t.Errorf("coalesced error = %v, want %v", gotErr, context.Canceled)
+	}
+	if gotReads != 1 {
+		t.Errorf("coalesced reads = %d, want 1", gotReads)
+	}
+}
+
+// TestPatchFileStateRereadMatchesARead pins reread's invariant: the state a
+// coalesced run carries between sections must be the state a section that wrote
+// and re-read the file itself would have started from. Each state writes
+// itself, is read back the way loadPatchFileState reads, and must agree with
+// reread.
+func TestPatchFileStateRereadMatchesARead(t *testing.T) {
+	// Every state over these lines and both final-newline settings, so the
+	// empty-line, CR, and no-final-newline forms are all covered.
+	elements := []string{"", "a", "\r", "a\r", "\r\r"}
+	var states []patchFileState
+	for n := 0; n <= 3; n++ {
+		var build func(prefix []string)
+		build = func(prefix []string) {
+			if len(prefix) == n {
+				for _, finalNL := range []bool{false, true} {
+					states = append(states, patchFileState{lines: append([]string(nil), prefix...), finalNL: finalNL})
+				}
+				return
+			}
+			for _, element := range elements {
+				build(append(prefix, element))
+			}
+		}
+		build(nil)
+	}
+	for _, state := range states {
+		text := state.text()
+		got := state.reread()
+		path := filepath.Join(t.TempDir(), "f.txt")
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		read, err := loadPatchFileState(context.Background(), testMutator(filepath.Dir(path)), "f.txt")
+		if err != nil {
+			t.Fatalf("load after writing %q: %v", text, err)
+		}
+		if strings.Join(got.lines, "\x00") != strings.Join(read.lines, "\x00") || got.finalNL != read.finalNL {
+			t.Errorf("reread(%q) = %q finalNL=%v, but a read gives %q finalNL=%v",
+				text, got.lines, got.finalNL, read.lines, read.finalNL)
+		}
+	}
+}
+
+// patchFixtureOutcome is everything one applier's run is compared on: its
+// output string with the error text, and the resulting file tree.
+type patchFixtureOutcome struct {
+	outcome string
+	tree    map[string]string
+}
+
+// runPatchOnFixture seeds a fresh confined fixture with base, applies patch with
+// apply, and returns the outcome to compare. The mutator is confined because the
+// patch text is fuzzed, so an absolute or ".." path is refused instead of
+// touching the filesystem outside the fixture. The root is named "workspace"
+// because a sandbox denial quotes filepath.Base(root): the two runs compare
+// error text, so the basename must not be the borrowed t.TempDir() counter.
+func runPatchOnFixture(t *testing.T, base, patch string, apply func(context.Context, execenv.FileMutator, string) (string, error)) patchFixtureOutcome {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "workspace")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte(base), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "g.txt"), []byte("g one\ng two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := apply(context.Background(), confinedPatchMutator(t, dir), patch)
+	errText := ""
+	if err != nil {
+		// Each run gets its own temp dir, and a diagnostic embeds the absolute
+		// path it opened; compare the message SHAPE, as the apatch fuzz
+		// harness does, not the incidental fixture path.
+		errText = strings.ReplaceAll(err.Error(), dir, "<root>")
+	}
+	return patchFixtureOutcome{outcome: out + "\x00" + errText, tree: apatch_snapshotTree(t, dir)}
+}
+
+// The apply methods reach the filesystem through the os package directly, so
+// their MkdirAll/WriteFile/Rename error arms are exercised with real
+// filesystem shapes (a file where a directory is expected, a read-only file,
+// a rename onto a non-empty directory) inside an isolated t.TempDir.
+
+func TestApplyPatchFilesystemErrors(t *testing.T) {
+	write := func(t *testing.T, path, content string, perm os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), perm); err != nil {
+			t.Fatalf("seed %s: %v", path, err)
+		}
+	}
+	cases := []struct {
+		name  string
+		skip  func(t *testing.T)
+		setup func(t *testing.T, dir string)
+		patch string
+	}{
+		{
+			// addFileOp.apply returns the MkdirAll error when a path component is
+			// an existing regular file.
+			name: "add_file_parent_is_file",
+			setup: func(t *testing.T, dir string) {
+				write(t, filepath.Join(dir, "blocker"), "x", 0o644)
+			},
+			patch: "*** Begin Patch\n*** Add File: blocker/child.txt\n+hello\n*** End Patch\n",
+		},
+		{
+			// addFileOp.apply returns the WriteFile error when the target path is
+			// an existing directory.
+			name: "add_file_target_is_dir",
+			setup: func(t *testing.T, dir string) {
+				if err := os.Mkdir(filepath.Join(dir, "adir"), 0o755); err != nil {
+					t.Fatalf("seed dir: %v", err)
+				}
+			},
+			patch: "*** Begin Patch\n*** Add File: adir\n+hello\n*** End Patch\n",
+		},
+		{
+			// updateFileOp.apply returns the WriteFile error when the target file is
+			// readable (ReadFile succeeds) but not writable.
+			name: "update_read_only_file",
+			skip: func(t *testing.T) {
+				if os.Geteuid() == 0 {
+					t.Skip("running as root ignores file permission bits")
+				}
+			},
+			setup: func(t *testing.T, dir string) {
+				write(t, filepath.Join(dir, "ro.txt"), "apple\n", 0o444)
+			},
+			patch: "*** Begin Patch\n*** Update File: ro.txt\n@@\n-apple\n+APPLE\n*** End Patch\n",
+		},
+		{
+			// updateFileOp.apply returns the destination MkdirAll error when a Move-to
+			// path component is an existing regular file.
+			name: "move_to_parent_is_file",
+			setup: func(t *testing.T, dir string) {
+				write(t, filepath.Join(dir, "src.txt"), "apple\n", 0o644)
+				write(t, filepath.Join(dir, "blocker"), "x", 0o644)
+			},
+			patch: "*** Begin Patch\n*** Update File: src.txt\n*** Move to: blocker/dst.txt\n@@\n-apple\n+APPLE\n*** End Patch\n",
+		},
+		{
+			// updateFileOp.apply returns the Rename error when the Move-to destination is
+			// an existing non-empty directory.
+			name: "move_to_non_empty_dir",
+			setup: func(t *testing.T, dir string) {
+				write(t, filepath.Join(dir, "src.txt"), "apple\n", 0o644)
+				dstDir := filepath.Join(dir, "dst")
+				if err := os.Mkdir(dstDir, 0o755); err != nil {
+					t.Fatalf("seed dst dir: %v", err)
+				}
+				write(t, filepath.Join(dstDir, "occupied"), "y", 0o644)
+			},
+			patch: "*** Begin Patch\n*** Update File: src.txt\n*** Move to: dst\n@@\n-apple\n+APPLE\n*** End Patch\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.skip != nil {
+				tc.skip(t)
+			}
+			dir := t.TempDir()
+			tc.setup(t, dir)
+			if _, _, err := ApplyPatch(t.Context(), testMutator(dir), tc.patch); err == nil {
+				t.Fatalf("expected error for patch:\n%s", tc.patch)
+			}
+		})
+	}
+}
+
+// sandboxedApplyEnv builds a LocalExecutionEnvironment rooted at a fresh worktree
+// beneath a fake home, carrying the resolved policy for mode. apply_patch drives
+// real files through the full chain (ApplyPatch -> FileMutator -> sandboxFS); the
+// enforcement here is reached by internal construction, not the feature-gated
+// --sandbox flag.
+func sandboxedApplyEnv(t *testing.T, mode sandbox.Mode) (env *execenv.LocalExecutionEnvironment, home, worktree string) {
+	t.Helper()
+	home = t.TempDir()
+	worktree = filepath.Join(home, "project")
+	if err := os.MkdirAll(worktree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	host := sandbox.HostFacts{
+		OS: "linux", Home: home,
+		BwrapPath: "/usr/bin/bwrap", BwrapCapable: true, OverlaySupported: true,
+	}
+	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: mode}, host, worktree)
+	if err != nil {
+		t.Fatalf("Resolve(%v): %v", mode, err)
+	}
+	env = execenv.NewLocalExecutionEnvironment(worktree)
+	env.Sandbox = &rp
+	t.Cleanup(env.Cleanup)
+	return env, home, worktree
+}
+
+func applyDenied(t *testing.T, env execenv.FileMutator, patch, whatf string) {
+	t.Helper()
+	_, _, err := ApplyPatch(t.Context(), env, patch)
+	if err == nil {
+		t.Fatalf("%s: expected a denial, got nil", whatf)
+	}
+	if _, ok := errors.AsType[*sandbox.DeniedError](err); !ok {
+		t.Fatalf("%s: expected *sandbox.DeniedError, got %T: %v", whatf, err, err)
+	}
+}
+
+// Add, Update and Move succeed within the worktree under workspace-write,
+// going through the race-safe layer.
+func TestApplyPatchSandbox_InWorktreeWorks(t *testing.T) {
+	env, _, worktree := sandboxedApplyEnv(t, sandbox.ModeWorkspaceWrite)
+	if err := os.WriteFile(filepath.Join(worktree, "a.txt"), []byte("one\ntwo\nthree\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	patch := "*** Begin Patch\n" +
+		"*** Add File: sub/b.txt\n+hello\n+world\n" +
+		"*** Update File: a.txt\n@@\n one\n-two\n+TWO\n three\n" +
+		"*** Update File: sub/b.txt\n*** Move to: sub/c.txt\n@@\n hello\n world\n" +
+		"*** End Patch\n"
+	if _, _, err := ApplyPatch(t.Context(), env, patch); err != nil {
+		t.Fatalf("in-worktree apply_patch: %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(worktree, "a.txt")); string(got) != "one\nTWO\nthree\n" {
+		t.Errorf("a.txt = %q", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(worktree, "sub", "c.txt")); string(got) != "hello\nworld\n" {
+		t.Errorf("moved c.txt = %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(worktree, "sub", "b.txt")); err == nil {
+		t.Error("b.txt should have been moved away")
+	}
+}
+
+// When the worktree sits under a symlinked ancestor, sandbox.Resolve
+// canonicalizes the writable roots (via ClassifyWorkspace's EvalSymlinks — e.g.
+// macOS /var → /private/var, or here `link` → `realdir`) while the env spells the
+// write target through the symlinked ancestor. An in-worktree write succeeds
+// (containment tolerates the ancestor-spelling difference) and an
+// out-of-worktree write is denied (containment stays strict).
+func TestApplyPatchSandbox_SymlinkedAncestor(t *testing.T) {
+	base := t.TempDir()
+	realParent := filepath.Join(base, "realdir")
+	home := filepath.Join(base, "home")
+	for _, d := range []string{realParent, home} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// link → realdir, so the worktree spelled through `link` reaches the real dir
+	// through a symlinked ancestor component (the /var → /private/var analogue).
+	if err := os.Symlink(realParent, filepath.Join(base, "link")); err != nil {
+		t.Fatal(err)
+	}
+	worktree := filepath.Join(base, "link", "wt")
+	if err := os.MkdirAll(worktree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	host := sandbox.HostFacts{OS: "linux", Home: home, BwrapPath: "/usr/bin/bwrap", BwrapCapable: true, OverlaySupported: true}
+	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, host, worktree)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	// The resolver's writable root is canonical (under realdir) while the env's
+	// root is the symlinked spelling (under link).
+	if !strings.Contains(rp.FileTool.WriteRoots[0], "realdir") {
+		t.Fatalf("expected a canonicalized (realdir) write root, got %v", rp.FileTool.WriteRoots)
+	}
+	env := execenv.NewLocalExecutionEnvironment(worktree)
+	env.Sandbox = &rp
+	t.Cleanup(env.Cleanup)
+
+	// (a) An in-worktree write SUCCEEDS despite the symlinked-ancestor spelling.
+	if _, _, err := ApplyPatch(t.Context(), env, "*** Begin Patch\n*** Add File: sub/b.txt\n+hello\n+world\n*** End Patch\n"); err != nil {
+		t.Fatalf("in-worktree apply_patch under a symlinked ancestor: %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(worktree, "sub", "b.txt")); string(got) != "hello\nworld\n" {
+		t.Errorf("b.txt = %q", got)
+	}
+
+	// (b) An out-of-worktree write is still DENIED (containment stays strict).
+	applyDenied(t, env, "*** Begin Patch\n*** Add File: "+filepath.Join(home, "evil.txt")+"\n+x\n*** End Patch\n", "out-of-worktree Add under a symlinked ancestor")
+	if _, err := os.Stat(filepath.Join(home, "evil.txt")); err == nil {
+		t.Error("a denied out-of-worktree write leaked a file")
+	}
+}
+
+// Every op targeting outside the worktree — via ../, an absolute out-of-root
+// path, or a symlinked component — is denied and creates or leaks nothing
+// outside.
+func TestApplyPatchSandbox_EscapesDenied(t *testing.T) {
+	env, home, worktree := sandboxedApplyEnv(t, sandbox.ModeWorkspaceWrite)
+
+	// A symlinked component escaping the root.
+	outside := filepath.Join(home, "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(worktree, "link")); err != nil {
+		t.Fatal(err)
+	}
+	// A file to move, and one to attempt to read/patch.
+	if err := os.WriteFile(filepath.Join(worktree, "src.txt"), []byte("data\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	applyDenied(t, env, "*** Begin Patch\n*** Add File: ../evil.txt\n+x\n*** End Patch\n", "Add via ../")
+	applyDenied(t, env, "*** Begin Patch\n*** Add File: "+filepath.Join(home, "abs-evil.txt")+"\n+x\n*** End Patch\n", "Add via absolute out-of-root")
+	applyDenied(t, env, "*** Begin Patch\n*** Add File: link/planted.txt\n+x\n*** End Patch\n", "Add via symlinked component")
+	applyDenied(t, env, "*** Begin Patch\n*** Update File: src.txt\n*** Move to: ../moved.txt\n@@\n-data\n+data2\n*** End Patch\n", "Move to ../")
+
+	// Nothing landed outside the worktree.
+	for _, p := range []string{
+		filepath.Join(home, "evil.txt"),
+		filepath.Join(home, "abs-evil.txt"),
+		filepath.Join(outside, "planted.txt"),
+		filepath.Join(home, "moved.txt"),
+	} {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("a denied apply_patch op leaked a file outside the worktree: %s", p)
+		}
+	}
+	// src.txt was not moved away (the failed Move is a denial before rename).
+	if _, err := os.Stat(filepath.Join(worktree, "src.txt")); err != nil {
+		t.Errorf("src.txt should be untouched after a denied move: %v", err)
+	}
+}
+
+func TestApplyPatchSandboxDenylistRejectsUpdates(t *testing.T) {
+	cases := []struct {
+		name       string
+		viaSymlink bool
+		wantMasked bool
+	}{
+		{
+			// An Update naming a direct (non-symlink) absolute path inside a
+			// denylisted directory is refused by the masked-path check.
+			name:       "direct_absolute_path",
+			wantMasked: true,
+		},
+		{
+			// An Update that reads through a symlink into a denylisted directory is
+			// refused by the symlink-refusal path, distinct from the direct
+			// masked-path check.
+			name:       "via_symlink",
+			viaSymlink: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env, home, worktree := sandboxedApplyEnv(t, sandbox.ModeWorkspaceWrite)
+			ssh := filepath.Join(home, ".ssh")
+			if err := os.MkdirAll(ssh, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			key := filepath.Join(ssh, "id_rsa")
+			if err := os.WriteFile(key, []byte("KEY\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			target := key
+			if tc.viaSymlink {
+				if err := os.Symlink(ssh, filepath.Join(worktree, "keys")); err != nil {
+					t.Fatal(err)
+				}
+				target = "keys/id_rsa"
+			}
+			patch := "*** Begin Patch\n*** Update File: " + target + "\n@@\n-KEY\n+PWNED\n*** End Patch\n"
+			_, _, err := ApplyPatch(t.Context(), env, patch)
+			var denied *sandbox.DeniedError
+			if !errors.As(err, &denied) {
+				t.Fatalf("Update of a denylisted path: want *sandbox.DeniedError, got %T: %v", err, err)
+			}
+			if tc.wantMasked && !strings.Contains(denied.Reason, "masked") {
+				t.Errorf("want a MASKED denial (not e.g. symlink), got reason %q", denied.Reason)
+			}
+			if got, _ := os.ReadFile(key); string(got) != "KEY\n" {
+				t.Errorf("denylisted key was modified: %q", got)
+			}
+		})
+	}
+}
+
+// apply_patch cannot plant a git hook or rewrite git config — those surfaces
+// are write-protected by the resolved policy even inside the writable worktree.
+func TestApplyPatchSandbox_GitHookProtected(t *testing.T) {
+	if _, err := os.Stat("/dev/null"); err != nil {
+		t.Skip("needs a unix host")
+	}
+	home := t.TempDir()
+	worktree := t.TempDir()
+	// A real git repo so the resolved policy carries Git.ProtectedPaths.
+	initGitRepo(t, worktree)
+	host := sandbox.HostFacts{OS: "linux", Home: home, BwrapPath: "/usr/bin/bwrap", BwrapCapable: true, OverlaySupported: true}
+	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, host, worktree)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	env := execenv.NewLocalExecutionEnvironment(worktree)
+	env.Sandbox = &rp
+	t.Cleanup(env.Cleanup)
+
+	applyDenied(t, env, "*** Begin Patch\n*** Add File: .git/hooks/post-checkout\n+#!/bin/sh\n+echo pwned\n*** End Patch\n", "apply_patch plant a git hook")
+	if _, err := os.Stat(filepath.Join(worktree, ".git", "hooks", "post-checkout")); err == nil {
+		t.Error("a hook was planted despite the protected denial")
+	}
+}
+
+func initGitRepo(t *testing.T, dir string) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not available")
+	}
+	cmd := exec.Command("git", "init", "-q")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+	if cmdOut, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, cmdOut)
+	}
+}
+
+// Read-only mode denies every mutating op (Add/Update/Delete), leaving files
+// untouched.
+func TestApplyPatchSandbox_ReadOnlyDeniesMutations(t *testing.T) {
+	env, _, worktree := sandboxedApplyEnv(t, sandbox.ModeReadOnly)
+	if err := os.WriteFile(filepath.Join(worktree, "a.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(worktree, "d.txt"), []byte("bye\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	applyDenied(t, env, "*** Begin Patch\n*** Add File: new.txt\n+x\n*** End Patch\n", "read-only Add")
+	applyDenied(t, env, "*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+ONE\n*** End Patch\n", "read-only Update")
+	applyDenied(t, env, "*** Begin Patch\n*** Delete File: d.txt\n*** End Patch\n", "read-only Delete")
+
+	if got, _ := os.ReadFile(filepath.Join(worktree, "a.txt")); string(got) != "one\n" {
+		t.Errorf("read-only mode mutated a.txt: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(worktree, "d.txt")); err != nil {
+		t.Error("read-only Delete removed the file")
+	}
+	if _, err := os.Stat(filepath.Join(worktree, "new.txt")); err == nil {
+		t.Error("read-only Add created a file")
+	}
+}
+
+// benchPatchFileLines is the size of the file the patch benchmarks rewrite: a
+// generated source file large enough that one whole-file read, split, join and
+// write per update operation dominates the hunk work.
+const benchPatchFileLines = 50_000
+
+// benchPatchFile writes a generated source file of lines numbered lines and
+// returns its path and bytes.
+func benchPatchFile(b *testing.B, dir string, lines int) (string, []byte) {
+	b.Helper()
+	var sb strings.Builder
+	sb.Grow(lines * 48)
+	for i := range lines {
+		fmt.Fprintf(&sb, "line %06d: return value%06d from the generated body\n", i, i)
+	}
+	content := []byte(sb.String())
+	path := filepath.Join(dir, "large.go")
+	if err := os.WriteFile(path, content, 0o644); err != nil {
+		b.Fatalf("seed %s: %v", path, err)
+	}
+	return path, content
+}
+
+// benchHunkAt returns a one-line replacement hunk for line i of the benchmark
+// file, at the spacing the file was generated with.
+func benchHunkAt(i int) string {
+	return fmt.Sprintf("-line %06d: return value%06d from the generated body\n"+
+		"+line %06d: replaced value%06d in the generated body\n", i, i, i, i)
+}
+
+// benchManyUpdateOpsPatch builds a patch with one *** Update File: section per
+// line in at, each a single small hunk. This is the shape issue #6430 measures:
+// N operations on one file, each of which used to rebuild the whole file.
+func benchManyUpdateOpsPatch(at []int) string {
+	var sb strings.Builder
+	sb.WriteString("*** Begin Patch\n")
+	for _, i := range at {
+		sb.WriteString("*** Update File: large.go\n@@\n")
+		sb.WriteString(benchHunkAt(i))
+	}
+	sb.WriteString("*** End Patch\n")
+	return sb.String()
+}
+
+// benchManyHunksOneOpPatch builds a patch with one *** Update File: section
+// holding one hunk per line in at, which must be ascending.
+func benchManyHunksOneOpPatch(at []int) string {
+	var sb strings.Builder
+	sb.WriteString("*** Begin Patch\n*** Update File: large.go\n")
+	for _, i := range at {
+		sb.WriteString("@@\n")
+		sb.WriteString(benchHunkAt(i))
+	}
+	sb.WriteString("*** End Patch\n")
+	return sb.String()
+}
+
+// benchPatchTargets are the lines the patch benchmarks replace, spread through
+// the file so no hunk lands next to another.
+func benchPatchTargets(n int) []int {
+	at := make([]int, 0, n)
+	step := benchPatchFileLines / (n + 1)
+	for i := 1; i <= n; i++ {
+		at = append(at, i*step)
+	}
+	return at
+}
+
+// benchmarkPatchRestoringFile runs apply over a file restored before every
+// iteration. The restore is outside the timed section because no caller of
+// apply_patch pays it: it only puts the benchmark's input back.
+func benchmarkPatchRestoringFile(b *testing.B, patch string) {
+	b.Helper()
+	dir := b.TempDir()
+	path, content := benchPatchFile(b, dir, benchPatchFileLines)
+	fm := testMutator(dir)
+	ctx := b.Context()
+	b.ReportAllocs()
+	for b.Loop() {
+		b.StopTimer()
+		if err := os.WriteFile(path, content, 0o644); err != nil {
+			b.Fatalf("restore %s: %v", path, err)
+		}
+		b.StartTimer()
+		if _, _, err := ApplyPatch(ctx, fm, patch); err != nil {
+			b.Fatalf("ApplyPatch: %v", err)
+		}
+	}
+}
+
+// BenchmarkApplyPatchOneHunkLargeFile measures a single small hunk in a large
+// file: one operation's unavoidable whole-file read and write.
+func BenchmarkApplyPatchOneHunkLargeFile(b *testing.B) {
+	benchmarkPatchRestoringFile(b, benchManyUpdateOpsPatch(benchPatchTargets(1)))
+}
+
+// BenchmarkApplyPatchManyUpdateOpsLargeFile measures eight *** Update File:
+// sections on the same large file. Before issue #6430's fix each section read,
+// split, joined and wrote the whole file again.
+func BenchmarkApplyPatchManyUpdateOpsLargeFile(b *testing.B) {
+	benchmarkPatchRestoringFile(b, benchManyUpdateOpsPatch(benchPatchTargets(8)))
+}
+
+// BenchmarkApplyPatchManyHunksOneOpLargeFile measures one *** Update File:
+// section holding eight hunks, which already shared one read and one write; it
+// isolates the per-hunk search cost the fix does not change.
+func BenchmarkApplyPatchManyHunksOneOpLargeFile(b *testing.B) {
+	benchmarkPatchRestoringFile(b, benchManyHunksOneOpPatch(benchPatchTargets(8)))
 }
