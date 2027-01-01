@@ -29,6 +29,13 @@ import (
 // TestGrepPassesRipgrepArgsAsArgv pins the fix for the Windows cmd.exe quoting
 // finding: Grep must hand ripgrep a real argument vector, never a shell command
 // string. ExecCommand on Windows runs its line through cmd.exe, where POSIX
+// single quotes are ordinary text and '&' stays a command separator and '%VAR%'
+// still expands. With ExecArgv there is no shell on any platform, so no byte of
+// the pattern, directory, or glob filter can ever be active.
+//
+// The same table also pins that this portability fix did not disturb the POSIX
+// rendering callers still rely on (round two's disposition: shellquote.Literal
+// leaves non-ASCII bytes bare).
 func TestGrepPassesRipgrepArgsAsArgv(t *testing.T) {
 	t.Parallel()
 	const rgPath = "/fixture/rg"
@@ -292,6 +299,7 @@ func TestQuoteControlPath(t *testing.T) {
 // Issue #4526: only a grep result's path is ambiguous when it holds a colon,
 // so GrepPath quotes it. A glob match or directory entry keeps the ordinary
 // one-line rendering: its output is a usable path with no following field, and
+// quoting a drive letter or a colon in the search root would break it.
 func TestGrepPathQuotesOnlyGrepColonPaths(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ path, grep, oneLine string }{
@@ -337,6 +345,9 @@ func (r *neverEndingSeeker) Seek(int64, int) (int64, error) { return 0, nil }
 
 // A search cancelled while the streaming scan is mid-file must stop reading
 // between windows and report the cancellation (#4574 round 5, medium 1:
+// ordinary regular files take no read deadline, so without a check between
+// windows a cancelled scan reads the whole file — and a continuously growing
+// log scans indefinitely).
 func TestGrepStreamScanStopsWhenCanceledMidScan(t *testing.T) {
 	// Not parallel: stubGrepStreamWindowBytes swaps the package's window.
 	stubGrepStreamWindowBytes(t, 16)
@@ -403,6 +414,7 @@ func (c *cancelAfterChecksContext) Err() error {
 // The sandboxed named-file path must hand a cancellation that lands during
 // the streaming scan back as the search's error, not convert it into
 // successful empty output. With one-byte windows the scan asks once a byte, so
+// the ten-thousandth check falls inside it.
 func TestSandboxedGrepStreamSearchReturnsTheCancellationError(t *testing.T) {
 	// Not parallel: stubGrepMaxFileBytes and stubGrepStreamWindowBytes swap
 	// the package's cap and window.
@@ -432,6 +444,9 @@ func TestSandboxedGrepStreamSearchReturnsTheCancellationError(t *testing.T) {
 // The streaming scan admits an over-cap line by its length alone, never by
 // where the read windows happen to fall: a matching line of exactly the read
 // cap is searched at every window size, one a byte past it is searched at
+// none, and a preceding newline — which shifts every window boundary —
+// changes only the line's number, not whether it is searched (#4574 round 5,
+// medium 4).
 func TestGrepStreamAdmitsOverCapLinesByLengthNotAlignment(t *testing.T) {
 	// Not parallel: stubGrepMaxFileBytes and stubGrepStreamWindowBytes swap
 	// the package's cap and window.
@@ -498,6 +513,9 @@ func stubGrepStreamWindowBytes(t *testing.T, n int) {
 // A file named as the search target is a deliberate request, so one larger
 // than the read cap is searched in bounded windows rather than skipped: its
 // matches come back — from the first window to the last — while no read ever
+// holds the file whole (#4574 round 4, MEDIUM: the capped read reported
+// errGrepFileTooLarge and the named-file path swallowed it into an empty
+// result, even when the very first line matched).
 func TestGrepSearchesANamedOverCapFileInBoundedWindows(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -543,6 +561,8 @@ func TestGrepSearchesANamedOverCapFileInBoundedWindows(t *testing.T) {
 // The streaming window machinery must not change what the scan answers: a
 // file fed whole and the same file streamed in bounded windows share the
 // line rules (grepStream), so every output mode, with and without context
+// lines, with a results cap that cuts mid-file, and across window
+// boundaries that split lines, must produce identical output.
 func TestGrepStreamMatchesWholeFileFeed(t *testing.T) {
 	// Not parallel: stubGrepStreamWindowBytes swaps the package's window.
 	stubGrepStreamWindowBytes(t, 7)
@@ -598,6 +618,8 @@ func TestGrepStreamMatchesWholeFileFeed(t *testing.T) {
 // A named over-cap file whose matching line is itself longer than the read
 // cap still cannot be searched — no read may hold one line that long whole —
 // but the omission is disclosed, never silent (#4574 round 8, medium 4): the
+// result carries the incompleteness note even when nothing else matched, in
+// every output mode, while the lines around the skipped one still search.
 func TestGrepDisclosesOverlongLinesInANamedOverCapFile(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -680,6 +702,8 @@ func TestSandboxedGrepSearchesANamedOverCapFile(t *testing.T) {
 // The streaming scan stays bounded on files a text search should refuse: it
 // ends at the first window holding a NUL (a binary tail, the same rule the
 // whole-file feed applies to the whole file), and a single line longer than
+// the read cap is skipped — its number spent, the scan resuming after it —
+// rather than held whole.
 func TestGrepStreamSkipsABinaryTailAndOverlongLines(t *testing.T) {
 	// Not parallel: stubGrepMaxFileBytes and stubGrepStreamWindowBytes swap
 	// the package's cap and window.
@@ -720,6 +744,9 @@ func TestGrepStreamSkipsABinaryTailAndOverlongLines(t *testing.T) {
 // TestGrepFeedScansWithoutCopyingTheFile pins the native scan's allocation
 // floor: a non-matching file's lines are walked as byte views of the buffer
 // the reader already produced, so feeding one costs no copy of the file and no
+// per-line slice. Results a search emits, and the context lines it holds back,
+// are the only places a line's bytes are ever materialized.
+//
 // Not parallel: testing.AllocsPerRun panics while parallel tests are running.
 func TestGrepFeedScansWithoutCopyingTheFile(t *testing.T) {
 	if raceDetectorEnabled {
@@ -753,6 +780,8 @@ func stubPseudoFsRoots(t *testing.T, roots ...string) {
 // isPseudoFsPath is the decision both grep arms' walks consult: which paths
 // name pseudo-filesystem content. The kernel mount points and anything under
 // them are skipped by a walk entering from outside; everything a session
+// actually works on — home trees, relative paths, the filesystem root itself,
+// and a directory merely named like a mount point — is not.
 func TestIsPseudoFsPath(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -792,6 +821,8 @@ func TestIsPseudoFsPath(t *testing.T) {
 // grepReachesPseudoRoot decides which search roots are never handed to
 // ripgrep: the filesystem root — every absolute path's ancestor — and any
 // other proper ancestor of a pseudo-filesystem root. A root that is itself a
+// pseudo root (/proc named directly) does not reach: naming it is a deliberate
+// request, like naming a file, and its read is bounded per file instead.
 func TestGrepReachesPseudoRoot(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -846,6 +877,9 @@ func grepPseudoFsWalkResults(root string) []string {
 // A walk entering pseudo-filesystem content from outside skips it — /proc,
 // /sys and /dev hold runtime state, not files to search, and /proc/kcore
 // presents as a ~128TB regular file (#4480). A search explicitly rooted
+// inside the pseudo tree still searches it, and a file explicitly named as
+// the target is still read: the skip bounds what a walk wanders into, never
+// what the caller pointed at.
 func TestGrepWalkSkipsPseudoFsDirectories(t *testing.T) {
 	// Not parallel: stubPseudoFsRoots swaps the package's root list.
 	root := t.TempDir()
@@ -911,6 +945,8 @@ func TestSandboxedGrepWalkSkipsPseudoFsDirectories(t *testing.T) {
 // A search root that reaches a pseudo-filesystem root is never handed to
 // ripgrep: rg has no per-file read bound, so /proc/kcore streams into it and
 // its match output grows without bound (#4480). The native walk runs instead
+// and skips those roots; a root that reaches nothing pseudo still goes to
+// rg.
 func TestGrepNeverHandsAPseudoFsReachingRootToRipgrep(t *testing.T) {
 	// Not parallel: stubPseudoFsRoots swaps the package's root list.
 	root := t.TempDir()
@@ -997,6 +1033,7 @@ func (c *countingReader) Read(p []byte) (int, error) {
 // grepCappedRead ends an effectively-unbounded source at the cap: one byte
 // more than grepMaxFileBytes is read, the reader is released, and the file is
 // reported over-cap rather than searched partially. A source at or under the
+// cap comes back whole and byte-for-byte.
 func TestGrepCappedReadEndsAnUnboundedSource(t *testing.T) {
 	t.Parallel()
 	counting := &countingReader{r: neverEndingReader{b: 'x'}}
@@ -1384,6 +1421,9 @@ func writeGrepShapeTree(t *testing.T) string {
 // TestGrepEmitsOneShapeWithOrWithoutRipgrep runs the ripgrep arm and the
 // native fallback against the same tree and asks for the same text: paths
 // relative to the workspace root when searching under it (#6176 supersedes #3259), and no trailing newline; context
+// windows that overlap or touch joined into one group, and a "--" only between
+// groups apart; and files in the same order. Without ripgrep installed only
+// the fallback is checked.
 func TestGrepEmitsOneShapeWithOrWithoutRipgrep(t *testing.T) {
 	root := writeGrepShapeTree(t)
 	arms := grepShapeArms(t, root)
@@ -1735,6 +1775,7 @@ func checkGrepTruncation(t *testing.T, arm string, env *LocalExecutionEnvironmen
 // TestGrepCapDisclosure pins the note a cut search shows and how the results
 // cap counts output rows: context lines and separators included, exact-cap
 // output without a note, and count rows capped with the same note, across the
+// fallback, ripgrep and sandboxed arms.
 func TestGrepCapDisclosure(t *testing.T) {
 	type grepCapCase struct {
 		name string
@@ -1820,6 +1861,12 @@ func stubGrepRetainedBytes(t *testing.T, n int) {
 }
 
 // A search's retained output is bounded by bytes, not only by maxResults:
+// every emitted line can be as long as the read cap, so a hundred matching
+// lines of that shape would retain gigabytes before the join doubles them
+// (#4574 round 10, HIGH). The byte budget cuts the way the results cap does
+// — the line that crosses it is left out with everything after it, and a
+// note says so — while an ordinary search, whose output sits far below the
+// budget, comes back unchanged.
 func TestGrepBoundsItsRetainedOutputByBytes(t *testing.T) {
 	// Not parallel: stubGrepRetainedBytes swaps the package's byte budget.
 	stubGrepRetainedBytes(t, 240)
@@ -1866,6 +1913,7 @@ func TestGrepBoundsItsRetainedOutputByBytes(t *testing.T) {
 // The same bound holds with the real constants: a named 10 MiB file of ten
 // matching 1 MiB lines retains at most the byte budget's worth, cut at the
 // line that crosses it, while count mode — one small row — still reports
+// every match.
 func TestGrepRetainsAtMostTheByteBudgetFromALargeNamedFile(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -1905,6 +1953,7 @@ func TestGrepRetainsAtMostTheByteBudgetFromALargeNamedFile(t *testing.T) {
 // The streaming search's before-context ring is retention too: a context
 // line longer than its share of the retained budget keeps its tail — the
 // part adjacent to the match the context orients — with the cut disclosed
+// in the line itself.
 func TestGrepStreamTruncatesOversizedContextToItsByteShare(t *testing.T) {
 	// Not parallel: stubGrepRetainedBytes swaps the package's byte budget.
 	stubGrepRetainedBytes(t, 300)
@@ -1941,6 +1990,9 @@ var ctxOmissionPattern = regexp.MustCompile(`^\[\.\.\. (\d+) bytes omitted \.\.\
 // TestTruncateContextLineReportsTheBytesItRemoves pins the omission count to
 // the bytes the marker actually replaced. The marker's own length depends on
 // the digit width of the count it reports, so a count computed from a
+// one-digit placeholder while the tail is sliced with the final marker's
+// length removes one more byte than it admits: a 150-byte line trimmed to 100
+// reported 75 omitted but dropped 76.
 func TestTruncateContextLineReportsTheBytesItRemoves(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ n, keep int }{
@@ -1971,6 +2023,10 @@ func TestTruncateContextLineReportsTheBytesItRemoves(t *testing.T) {
 // TestGrepWholeFileFeedEmitsBeforeContextWhole pins the in-memory scan's
 // before-context against the streaming bound: a file read whole holds its
 // lines as views of the caller's buffer, so a long context line is emitted in
+// full, bounded only by the retained-output budget the emitted row already
+// answers to. The per-line clipping is the streaming windows' own necessity —
+// their buffer scrolls, so the context ring there must own, and bound, what
+// it holds.
 func TestGrepWholeFileFeedEmitsBeforeContextWhole(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("x", 1<<20) // past the per-line share context_lines=10 allots, well under the retained cap
@@ -2043,6 +2099,10 @@ func shellQuotePath(p string) string { return "'" + strings.ReplaceAll(p, "'", `
 // TestGrepArmsDiscloseByteTruncationTheSameWay runs the same fixture through
 // both grep arms and requires the same byte-truncation DISCLOSURE: the same note
 // after the blank-line separator. The result SETS differ by design — on an
+// overflow the rg arm parses ripgrep's own retained records so it keeps
+// ripgrep's exclusion rules, while the native arm walks with its own (#4621 M2)
+// — so equality of entries is deliberately not required. Before the round-1 fix
+// the rg arm emitted no note at all while the native arm did.
 func TestGrepArmsDiscloseByteTruncationTheSameWay(t *testing.T) {
 	// Not parallel: shrinks the package-wide grepRetainedBytes budget.
 	root := t.TempDir()

@@ -35,6 +35,9 @@ import (
 const lineHeavyBytes = 4 << 20
 
 // Not parallel: the allocation measurement must exclude sibling test activity.
+// TestNumberLinesBoundsWindowAllocationOnALineHeavyFile pins the bound the
+// reviewer's measurement demanded: numbering a line-heavy buffer near the read
+// cap must not allocate per line for every line in it.
 func TestNumberLinesBoundsWindowAllocationOnALineHeavyFile(t *testing.T) {
 	text := strings.Repeat("\n", lineHeavyBytes)
 	var before, after runtime.MemStats
@@ -107,6 +110,9 @@ func (r *signalingDeadlineReader) SetReadDeadline(t time.Time) error {
 // TestReadBoundedCancelsAnActiveRead pins the mid-read yank in armStreamDeadline
 // at readBounded, the shared bounded-read constructor both file-tool arms use: a
 // ctx cancelled while the read is genuinely parked in Read must end it with the
+// cancellation promptly. The reader signals on Read entry, so cancellation
+// cannot land on readBounded's entry check (the earlier test's weakness) — the
+// read is provably active before cancel is called.
 func TestReadBoundedCancelsAnActiveRead(t *testing.T) {
 	t.Parallel()
 	r := newSignalingDeadlineReader()
@@ -162,6 +168,9 @@ func (r *stagedReader) Read(p []byte) (int, error) {
 // TestReadBoundedStopsOnCancellationWithoutDeadlineSupport is MEDIUM 1: a read
 // that cannot take a deadline (an ordinary regular file) never fails for a
 // cancellation, and readBounded re-checked ctx only when io.ReadAll failed — so
+// a cancelled edit_file/apply_patch read could return successful data and the
+// tool would proceed to write. Cancellation must stop the read and suppress the
+// successful result.
 func TestReadBoundedStopsOnCancellationWithoutDeadlineSupport(t *testing.T) {
 	t.Parallel()
 	r := &stagedReader{first: make(chan struct{}), release: make(chan struct{})}
@@ -251,6 +260,7 @@ func (stalledAferoFS) OpenFile(string, int, os.FileMode) (afero.File, error) {
 // TestReadFileCappedBoundsAStalledRead is #4611's off-arm half: with no sandbox
 // the whole-file read is afero-backed and had no stall deadline, so a
 // directly-named size-0 poll-registered never-ready regular blocked it
+// indefinitely. The read must be bounded in time like the sandboxed arm's.
 func TestReadFileCappedBoundsAStalledRead(t *testing.T) {
 	// Not parallel: shrinks the package-wide grepReadStallTimeout.
 	orig := grepReadStallTimeout
@@ -292,6 +302,11 @@ func TestReadFileCappedCtxObservesCancellation(t *testing.T) {
 // TestOffArmReadHandleIsAConcreteOSFile pins the mechanism readFileCappedCtx's
 // stall bound depends on: the OS-backed afero handle must be a concrete
 // *os.File, so readFileCappedCtx's readDeadlineSetter assertion engages on a
+// pollable mount. A future afero layer that wrapped the handle in another type
+// would silently drop the bound — the synthetic stall test above could not see
+// it — so this fails first. A real procfs regular needs root, so the synthetic
+// stalledAferoFile is the only deterministic behavioral check; this pins the
+// type underneath it.
 func TestOffArmReadHandleIsAConcreteOSFile(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "file.txt")
@@ -1209,6 +1224,12 @@ func TestReadFileLongPathStaysUnderRegistryCap(t *testing.T) {
 // TestScanLineWindowCapsTheRenderedWindow covers the cap's blind spot: it used
 // to count only line content, so a file of empty lines added 0 per row while
 // each row still wrote a number, a tab and a newline into the output. A file of
+// empty lines with a large limit therefore never reached the cap and the window
+// grew without bound, where the whole-file read of the same file refused.
+//
+// The cap is shrunk rather than the fixture grown: at the real 128 MiB cap the
+// fixture would have to render 128 MiB to prove the same thing.
+//
 // Not parallel: MaxWholeFileReadBytes and DefaultReadMaxBytes are package-wide.
 func TestScanLineWindowCapsTheRenderedWindow(t *testing.T) {
 	orig := MaxWholeFileReadBytes
@@ -1337,6 +1358,8 @@ const readWindowByteBudget = 4 * 64 << 10
 // TestReadFileWindowReadsOnlyTheWindow is read_file's cost contract for an
 // offset/limit read of a large file: a window near the top of a multi-megabyte
 // file must cost the window's bytes, not the file's. Before the windowed read,
+// read_file loaded every byte of the file to render 20 rows, so this fixture
+// cost its own 4 MiB.
 func TestReadFileWindowReadsOnlyTheWindow(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1380,6 +1403,9 @@ func TestReadFileWindowReadsOnlyTheWindow(t *testing.T) {
 // TestReadFileWindowReadsANearEOFFWindow is the same contract at the other end
 // of the file: asking for 20 lines a few rows from the end must still cost the
 // window, not the file. It is the case a read that must number lines cannot
+// finish without scanning the file's prefix — see the remaining-cost note in
+// read_window.go — so the budget here is the whole file's bytes plus a
+// buffer: what it rules out is materializing the file, not scanning it.
 func TestReadFileWindowReadsANearEOFFWindow(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1444,6 +1470,9 @@ func sparseTextOversize(t *testing.T, path string) (prefixRows int) {
 // TestReadFileWindowAnswersAFilePastTheWholeFileCap is the 2 GiB sparse-log case
 // from the issue at a fixture-sized cost: a file past MaxWholeFileReadBytes is
 // refused by a whole-file read and answered by an offset/limit read. It is the
+// contract the windowed read exists for — the cap bounded what a read holds, not
+// what it may look at — so the two entries must differ here, and the whole-file
+// refusal must still be the typed one.
 func TestReadFileWindowAnswersAFilePastTheWholeFileCap(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1605,6 +1634,11 @@ func TestReadFileWindowGoldenRows(t *testing.T) {
 // TestReadFileWindowAgreesWithWholeFileReadOnALargeFile re-runs every golden
 // case on a body padded past readWindowScanFloor, so the same windows are
 // answered from a file big enough to scan, and compares the offset/limit entry
+// with the whole-file entry. The pad lands after the rows the case is about, so
+// every window that stops before the file's end answers exactly as it did on the
+// unpadded body — a case whose body had no trailing newline simply merges into
+// the pad, and the differential still holds because both entries read the same
+// file. The exact rows are pinned by TestReadFileWindowGoldenRows instead.
 func TestReadFileWindowAgreesWithWholeFileReadOnALargeFile(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1641,6 +1675,9 @@ func TestReadFileWindowAgreesWithWholeFileReadOnALargeFile(t *testing.T) {
 // TestReadFileWindowAgreesAcrossScanBufferEdges drives the differential over
 // bodies positioned around a scan buffer's edge, where a line, a newline or a
 // CR/LF pair straddles it. A scanner that mishandled a boundary would agree
+// with the whole-file read on short fixtures and diverge here. The sizes are
+// written against readWindowScanFloor because this file cannot name the
+// implementation's buffer.
 func TestReadFileWindowAgreesAcrossScanBufferEdges(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1703,6 +1740,7 @@ func truncateForReport(s string) string {
 // TestReadFileWindowAgreesOnAMixedFile walks a deterministic pseudo-random file
 // — CRLF, bare CR, LF and bytes that are not UTF-8 mixed together — through
 // many windows, so numbering and termination are checked at offsets nobody
+// hand-picked.
 func TestReadFileWindowAgreesOnAMixedFile(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1756,6 +1794,7 @@ func TestReadFileWindowAgreesOnAMixedFile(t *testing.T) {
 // TestReadFileWindowKeepsTheTruncationInputIdentical pins that a large multi-line
 // read stops cleanly at DefaultReadMaxBytes on a line boundary and agrees
 // byte-for-byte (and meta-for-meta) between ReadFileRichCtx and
+// ReadFileRichAndBytesCtx.
 func TestReadFileWindowKeepsTheTruncationInputIdentical(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1858,6 +1897,11 @@ func TestReadFileWindowMatchesWindowedContract(t *testing.T) {
 }
 
 // TestReadWindowReportsCancellationNotAStall is the low finding's regression:
+// armStreamDeadline ends a blocked read by yanking the handle's deadline to
+// now, so a cancelled windowed read of a pollable handle arrives at
+// readWindowErr as os.ErrDeadlineExceeded. Without a context check first, that
+// cancellation is reported as "stream read stalled" — a stall the caller never
+// hit.
 func TestReadWindowReportsCancellationNotAStall(t *testing.T) {
 	t.Parallel()
 	src := newSignalingDeadlineReader()
@@ -1894,6 +1938,8 @@ func TestReadWindowReportsCancellationNotAStall(t *testing.T) {
 // TestReadWindowStillReportsAGenuineStall pins the other half: a deadline that
 // fired with a live context is a real stall and must keep the shared stall
 // error, or the context check above would have silenced the bound it protects.
+// The reader hands back the head and then the poller's timeout, so the error
+// arrives on the scan's own read, the same place a stalled scan reports it.
 func TestReadWindowStillReportsAGenuineStall(t *testing.T) {
 	t.Parallel()
 	src := &scriptedReader{steps: []scriptedStep{
@@ -2034,6 +2080,8 @@ func countRemainingInChunks(t *testing.T, count func(context.Context, *[]byte, f
 // TestCountRemainingLinesMatchesRetiredLoop is the differential for the
 // bytes.Count rewrite: every body is counted through both loops at every chunk
 // size, with and without a line already in flight. The bodies pin the boundary
+// rules the loop must keep: a newline ends its line, a final unterminated
+// fragment is one more line, and an empty tail is no line at all.
 func TestCountRemainingLinesMatchesRetiredLoop(t *testing.T) {
 	t.Parallel()
 	bodies := []string{
@@ -2127,6 +2175,9 @@ func BenchmarkCountRemainingLines(b *testing.B) {
 }
 
 // TestScanLineWindowMatchesNumberLinesBytes is the scanner's own differential:
+// every fixture is rendered twice, once by the scanner and once by
+// renderTextReadRich over the whole fixture, and the two must agree byte for
+// byte (and meta for meta).
 func TestScanLineWindowMatchesNumberLinesBytes(t *testing.T) {
 	t.Parallel()
 	fixtures := readWindowScannerFixtures()
@@ -2198,6 +2249,9 @@ func readWindowScannerWindows() []struct{ offset, limit int } {
 // TestReadFileWindowForcesTheScanOnSmallFixtures is where readWindowWholeBelow's
 // override earns its keep. The variable is what keeps a small file on the
 // whole-file path, so setting it to 0 makes every fixture scan — the same
+// fixtures and windows as the scanner differential above, but through
+// ReadFileCtx, which no other small-fixture test reaches.
+//
 // Not parallel: readWindowWholeBelow is package-wide.
 func TestReadFileWindowForcesTheScanOnSmallFixtures(t *testing.T) {
 	orig := readWindowWholeBelow
@@ -2250,6 +2304,9 @@ func TestScanLineWindowHeadIsScannedFirst(t *testing.T) {
 }
 
 // TestScanLineWindowRefusesANULByteItScans pins where the binary refusal sits:
+// on the bytes the scan consumes. A NUL the read never reaches — one past the
+// window's last line — is not read, so it cannot refuse; a NUL inside what the
+// scan walks does.
 func TestScanLineWindowRefusesANULByteItScans(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2288,6 +2345,13 @@ const readWindowNULFloor = 128 << 10
 // TestReadFileWindowScopesTheBinaryRefusal pins the decision read_window.go's
 // readWindowWholeBelow comment states: above the whole-file threshold the NUL
 // refusal covers only the bytes the read scans, so a NUL past the window comes
+// back as text, while a NUL in or before the window still refuses. At or below
+// the threshold the read loads the whole file, so a NUL anywhere in it — even
+// one past the requested window — still refuses.
+//
+// The fixtures are text rows with a NUL tail, never a sparse file: a hole reads
+// back as NULs, which would refuse for the wrong reason and make the "returns
+// rows" case pass while proving nothing.
 func TestReadFileWindowScopesTheBinaryRefusal(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

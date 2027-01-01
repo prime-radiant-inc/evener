@@ -108,6 +108,7 @@ func TestLoginShellPATH_ResolvesAndCaches(t *testing.T) {
 // TestLoginShellPATH_FallsBackOnProbeFailure: a failing probe (non-zero exit,
 // timeout, or no $SHELL) never blocks or errors — it resolves to "", and
 // commandEnvironment then leaves PATH untouched (see
+// TestCommandEnvironment_NoLoginPATHLeavesInheritedUnchanged).
 func TestLoginShellPATH_FallsBackOnProbeFailure(t *testing.T) {
 	resetLoginShellPATHCache(t)
 	t.Setenv("SHELL", "/bin/zsh")
@@ -122,6 +123,8 @@ func TestLoginShellPATH_FallsBackOnProbeFailure(t *testing.T) {
 // TestLoginShellPATH_FailedProbeIsRetried pins #4495: a probe that times out or
 // cannot start is not a definitive answer, so it must not be cached. The next
 // caller retries, which is the retry path a loaded host needs — the alternative
+// is silently keeping the inherited launchd/GUI PATH for the process's whole
+// life.
 func TestLoginShellPATH_FailedProbeIsRetried(t *testing.T) {
 	resetLoginShellPATHCache(t)
 	t.Setenv("SHELL", "/bin/zsh")
@@ -165,6 +168,7 @@ func TestLoginShellPATHProbe_ReportsTimeoutDistinctly(t *testing.T) {
 // TestLoginShellPATHFailureTextKeepsRunesWhole covers the 120-byte failure
 // window rendered into the capability preamble: a multibyte error cut at that
 // window stays valid UTF-8 and keeps its retained prefix and marker, while an
+// exact-fit error is returned unchanged.
 func TestLoginShellPATHFailureTextKeepsRunesWhole(t *testing.T) {
 	t.Parallel()
 	prefix := strings.Repeat("a", 119)
@@ -198,6 +202,8 @@ func TestLoginShellPATH_NoShellFallsBack(t *testing.T) {
 // TestLoginShellPATH_TakesLastLineOverNoisyRCBanner: an rc file that prints a
 // banner to stdout before running (nvm/conda version notices, a MOTD-style
 // .zshrc echo) must not get prepended into the resolved PATH as a garbage
+// ":"-separated segment — the probe's own "echo $PATH" output is always the
+// LAST thing the login shell prints, so only the last non-empty line counts.
 func TestLoginShellPATH_TakesLastLineOverNoisyRCBanner(t *testing.T) {
 	resetLoginShellPATHCache(t)
 	t.Setenv("SHELL", "/bin/zsh")
@@ -212,6 +218,8 @@ func TestLoginShellPATH_TakesLastLineOverNoisyRCBanner(t *testing.T) {
 // TestLoginPATH_SurvivesReRoot: the developer-PATH fix must reach the paths
 // evener actually runs — a worktree-isolated delegate and a managed-worktree
 // switch both re-root the session env through WithWorkingDirectory, so a
+// child that dropped LoginPATH would silently revert to the launchd/GUI
+// PATH the fix exists to replace.
 func TestLoginPATH_SurvivesReRoot(t *testing.T) {
 	env := &LocalExecutionEnvironment{
 		RootDir:      t.TempDir(),
@@ -300,6 +308,15 @@ func requireSessionTmpPlatform(t *testing.T) {
 // TestCommandEnvironment_UnsandboxedSessionExportsScratchVars: docs/developing-evener/environment.md
 // documents EVENER_SCRATCH_DIR with no sandbox-only caveat, so an unsandboxed
 // session's spawned commands must see EVENER_SCRATCH_DIR and TMPDIR too, not
+// only a sandboxed one.
+//
+// The two are no longer the same directory. EVENER_SCRATCH_DIR stays the private
+// 0700 session scratch — the file tools' writable root — while TMPDIR names a
+// world-usable session temp directory in a host temp, because an unsandboxed
+// command can spawn a child that becomes another uid and no such child can write
+// a 0700 directory (#495). The amended decision record
+// (docs/superpowers/specs/2026-07-15-session-scratch-and-orchestration-posture-design.md,
+// "Environment") states the rule; this test pins its observable shape.
 func TestCommandEnvironment_UnsandboxedSessionExportsScratchVars(t *testing.T) {
 	requireSessionTmpPlatform(t)
 	base := worldTempForTest(t)
@@ -366,6 +383,10 @@ func TestCommandEnvironment_UnsandboxedSessionExportsScratchVars(t *testing.T) {
 // TestCommandEnvironment_UnsandboxedTempDirRetainedAtClose: a close RETAINS
 // the temp directory — releasing its lease, keeping the directory — exactly as it
 // retains the private scratch, and for a reason that rules out removing it: a
+// detached command leaves the session on purpose and keeps the TMPDIR it was
+// spawned with, so removing the directory at close would strand it on a path that
+// no longer exists. Retained means reclaimable, and the test proves the whole
+// path: once the temp directory is old enough, the crashed-scratch sweep collects it.
 func TestCommandEnvironment_UnsandboxedTempDirRetainedAtClose(t *testing.T) {
 	requireSessionTmpPlatform(t)
 	// Confine BOTH base sets the sweep walks — the temp dir comes from TMPDIR, the
@@ -407,6 +428,9 @@ func TestCommandEnvironment_UnsandboxedTempDirRetainedAtClose(t *testing.T) {
 // TestCommandEnvironment_TempDirFailureLeavesTmpDirInherited: a temp directory
 // that cannot be provisioned must leave TMPDIR alone — inherited from the process
 // env, which is the fail-closed direction — and never fall back to the private
+// scratch, which is exactly the value #495 removes. The failure is sticky so a
+// broken host temp is not re-probed on every spawn. Provisioning is driven here by
+// an empty base set, so the test needs no ambient host temp and no production seam.
 func TestCommandEnvironment_TempDirFailureLeavesTmpDirInherited(t *testing.T) {
 	requireSessionTmpPlatform(t)
 	t.Cleanup(sandbox.SetWorldTempBasesForTesting(nil))
@@ -436,6 +460,9 @@ func TestCommandEnvironment_TempDirFailureLeavesTmpDirInherited(t *testing.T) {
 // TestCommandEnvironment_TempDirExportedWhenScratchUnavailable: the two
 // variables answer different needs, so an env whose private scratch cannot be
 // provisioned must still hand its spawn a world-usable TMPDIR. Inheriting the
+// ambient TMPDIR instead would leave a privilege-dropping child on a temp this
+// process knows nothing about — possibly a private one — which is the failure #495
+// is about.
 func TestCommandEnvironment_TempDirExportedWhenScratchUnavailable(t *testing.T) {
 	requireSessionTmpPlatform(t)
 	base := worldTempForTest(t)
@@ -466,6 +493,9 @@ func TestCommandEnvironment_TempDirExportedWhenScratchUnavailable(t *testing.T) 
 // TestCommandEnvironment_SandboxedSessionScratchUnchanged: a sandboxed env's
 // scratch/TMPDIR vars come from sandbox.ApplyEnvFloor at the actual spawn
 // site (command_runtime.go's wrapCommandForSandbox), not from
+// commandEnvironment — this locks in that commandEnvironment itself must
+// never inject scratch vars when a kernel Wrapper is attached, so the
+// unsandboxed addition cannot regress sandboxed behavior.
 func TestCommandEnvironment_SandboxedSessionScratchUnchanged(t *testing.T) {
 	worktree := t.TempDir()
 	env := NewLocalExecutionEnvironment(worktree)
@@ -487,6 +517,7 @@ func TestCommandEnvironment_SandboxedSessionScratchUnchanged(t *testing.T) {
 // TestUnsandboxedScratchDirConcurrentProvisioning: unsandboxedScratchDir is
 // called from commandEnvironment, which concurrent ExecCommand/ExecArgv calls
 // can reach at the same time — the mutex-guarded lazy provisioning must hand
+// every caller the SAME directory, never race-allocate two. Run with -race.
 func TestUnsandboxedScratchDirConcurrentProvisioning(t *testing.T) {
 	worktree := t.TempDir()
 	env := NewLocalExecutionEnvironment(worktree)
@@ -516,6 +547,24 @@ func TestUnsandboxedScratchDirConcurrentProvisioning(t *testing.T) {
 // TestUnsandboxedScratchDirGitProbeDoesNotSelfDeadlock pins the one
 // working-directory shape that used to drive the lazy scratch mint through a
 // `git rev-parse` subprocess, and through that into itself.
+//
+// structuralWorktreeRoot stops at the FIRST ".git" entry it finds walking up
+// from cwd and reports a miss ("", false) when that entry is neither a
+// directory nor a parseable "gitdir:" pointer; hasGitEntryAncestor, walking the
+// same chain, only checks that the entry EXISTS. So a directory whose nearest
+// ".git" is a regular file that is not a gitdir pointer — a checkout left
+// half-written by an interrupted `git worktree add`/`git submodule` step, a
+// ".git" file restored from an archive, a stray file with that name — misses
+// structurally and still reaches the git-subprocess fallback. An INTACT linked
+// worktree or submodule does not qualify: its "gitdir:" pointer parses, so the
+// structural resolver answers without forking.
+//
+// Every spawn builds its environment through overlaySessionEnv, which mints the
+// scratch dir, so a mint that forks git re-enters unsandboxedScratchDir and
+// blocks forever on the non-reentrant mutex it is already holding (and, once
+// that lock is reordered away, on gitRootCache.lookup's mutex, which is held
+// across the same probe). The mint must therefore resolve its workspace anchor
+// without spawning anything at all.
 func TestUnsandboxedScratchDirGitProbeDoesNotSelfDeadlock(t *testing.T) {
 	repo := filepath.Join(t.TempDir(), "repo")
 	work := filepath.Join(repo, "work")
@@ -631,6 +680,9 @@ func cacheTestEnv(t *testing.T) *LocalExecutionEnvironment {
 // TestCommandEnvironment_ReusesDerivedBase pins the cache: after the first
 // spawn derives this environment's base child environment, later spawns reuse
 // it and pay only for the per-call parts — the inherited-environment snapshot,
+// one output slice, and the caller's extra map. Rebuilding the filtered base
+// (a secret-name scan of every inherited variable) allocates far more.
+//
 // Not parallel: AllocsPerRun pins GOMAXPROCS to 1.
 func TestCommandEnvironment_ReusesDerivedBase(t *testing.T) {
 	env := cacheTestEnv(t)
@@ -646,6 +698,7 @@ func TestCommandEnvironment_ReusesDerivedBase(t *testing.T) {
 // TestCommandEnvironment_CacheInvalidatesOnEnvPolicyChange: EnvPolicy is an
 // input to the filtered base, so changing it must reach the next spawn. A
 // cache that ignored the policy would keep handing the child the variables the
+// new policy excludes.
 func TestCommandEnvironment_CacheInvalidatesOnEnvPolicyChange(t *testing.T) {
 	t.Setenv("EVENER_CACHE_POLICY_MARKER", "present")
 	env := cacheTestEnv(t)
@@ -714,6 +767,7 @@ func TestCommandEnvironment_CacheSeesScratchReplacement(t *testing.T) {
 // TestCommandEnvironment_CacheSeesAdoptedScratch: a scratch moved onto this
 // env (AdoptSessionScratch) must be exported by the next spawn even though a
 // base was derived earlier. The env here starts with provisioning failed, so
+// its cached base has no EVENER_SCRATCH_DIR to return.
 func TestCommandEnvironment_CacheSeesAdoptedScratch(t *testing.T) {
 	source := cacheTestEnv(t)
 	source.inheritedEnv = cacheTestInherited
@@ -744,6 +798,7 @@ func TestCommandEnvironment_CacheSeesAdoptedScratch(t *testing.T) {
 // TestCommandEnvironment_CacheSeesProcessEnvChange: the process environment is
 // itself an input, so a variable added after the base was derived must reach
 // the next spawn. This is what lets the cache be invisible in behavior rather
+// than a snapshot the environment can never escape.
 func TestCommandEnvironment_CacheSeesProcessEnvChange(t *testing.T) {
 	env := cacheTestEnv(t)
 	if _, ok := envToMap(env.commandEnvironment(nil))["EVENER_CACHE_LATE_MARKER"]; ok {
@@ -784,6 +839,7 @@ func cacheTestInherited() []string { return []string{"PATH=/usr/bin:/bin"} }
 // TestCommandEnvironment_CallerExtraLayersOverCachedBase: the caller's extra
 // map stays per-call. It overrides the cached base (login PATH, scratch vars,
 // inherited vars), filters a secret-named key under the default policy, and
+// leaves the cache untouched for the next spawn.
 func TestCommandEnvironment_CallerExtraLayersOverCachedBase(t *testing.T) {
 	t.Setenv("PATH", "/inherited/bin")
 	env := cacheTestEnv(t)
@@ -845,6 +901,7 @@ func TestCommandEnvironment_CallerExtraLayersOverCachedBase(t *testing.T) {
 // TestEnsureSessionScratchOpensNamedScratchOnce pins the eager named-scratch
 // contract: a session-named environment opens its directory in the root
 // session's tree eagerly and reports it, a second call reuses it without
+// minting another, and the path is the one spawned commands already receive.
 func TestEnsureSessionScratchOpensNamedScratchOnce(t *testing.T) {
 	t.Parallel()
 	base := t.TempDir()
@@ -895,6 +952,8 @@ func TestEnsureSessionScratchOpensNamedScratchOnce(t *testing.T) {
 // TestEnsureSessionScratchTransientFailureDoesNotLatchOrFallBack pins the
 // failure contract: a contended named scratch returns the error without
 // latching the unsandboxed failure flag and without minting a disposable
+// disposable directory, so a retry once the contention clears succeeds
+// in the session's own directory.
 func TestEnsureSessionScratchTransientFailureDoesNotLatchOrFallBack(t *testing.T) {
 	t.Parallel()
 	base := t.TempDir()
@@ -971,6 +1030,9 @@ func TestEnsureSessionScratchTransientFailureDoesNotLatchOrFallBack(t *testing.T
 }
 
 // TestEnsureSessionScratchUnnamedMintsDisposable pins the unnamed/test shape:
+// an environment with no scratch identity still provisions a disposable
+// directory eagerly, which is what stateless tests and
+// library embeddings rely on.
 func TestEnsureSessionScratchUnnamedMintsDisposable(t *testing.T) {
 	t.Parallel()
 	base := t.TempDir()

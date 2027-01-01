@@ -18,6 +18,12 @@ import (
 // BenchmarkGitStatusShellWrapper and BenchmarkGitStatusDirectExec run the
 // identical git command ("status --porcelain") against the identical real repo
 // through the same execPreparedCommand plumbing. The pair was added to measure
+// RunGit's direct-exec path (Argv(), one fork, no shell in between) against the
+// platform shell every git invocation used to go through. ExecCommand now takes
+// the same argv route for a metacharacter-free word list (#6447), so the first
+// benchmark now measures the production entry point on its fast path; the
+// forced-wrapper comparison lives in git_exec_bench_test.go's
+// BenchmarkArgvFastPath pair.
 func BenchmarkGitStatusShellWrapper(b *testing.B) {
 	dir := b.TempDir()
 	gitInitBench(b, dir)
@@ -58,6 +64,14 @@ func gitInitBench(b *testing.B, dir string) {
 // BenchmarkArgvFastPathShellWrapper and BenchmarkArgvFastPathDirectExec measure
 // the fork #6447 removes from every shell tool call whose command is a bare word
 // list. Both run the same simple command against the same real repository
+// through the same execPreparedCommand plumbing; the wrapper arm forces the
+// `bash -o pipefail -c` runtime the exec path used to build unconditionally,
+// and the direct arm hands the identical words to the same runtime type as argv.
+// That isolates the shell fork: the production choice between them is
+// commandRuntimeForCommand's, pinned by TestExecCommandChoosesTheRuntimeByCommandString.
+// The direct arm pays one extra PATH resolution (launchExecutable resolves a bare
+// name, where the wrapper arm's /bin/bash needs none), so it is measured against
+// a handicap, not a favour.
 func BenchmarkArgvFastPathShellWrapper(b *testing.B) {
 	env, dir := newArgvBenchEnv(b)
 	ctx := context.Background()
@@ -92,6 +106,9 @@ func newArgvBenchEnv(b *testing.B) (*LocalExecutionEnvironment, string) {
 // BenchmarkArgvFastPathTrivialShellWrapper and its DirectExec twin isolate the
 // fork itself. Nothing in the command's own work competes with it: /bin/true
 // costs one exec, so the difference between the pair is the extra
+// `bash -o pipefail -c` fork and exit the fast path removes. This pair stays
+// readable on a loaded host, where a command with real work (git status) buries
+// the delta in scheduler noise.
 func BenchmarkArgvFastPathTrivialShellWrapper(b *testing.B) {
 	benchTrivial(b, true)
 }
@@ -133,6 +150,7 @@ func benchTrivial(b *testing.B, shell bool) {
 // TestGrepEmitLineAllocs pins the per-row rendering cost: a search that emits
 // many rows must not pay a format parse for each one. The accumulator is
 // warmed and reset per run so only the row's own allocations count.
+//
 // Not parallel: AllocsPerRun pins GOMAXPROCS to 1.
 func TestGrepEmitLineAllocs(t *testing.T) {
 	acc, err := newGrepAccum("needle", false, 1<<30, "content", 0)
@@ -211,6 +229,7 @@ func walkFixtureFiles(tb testing.TB, n int) string {
 // BenchmarkNativeGrepWalkManyFiles prices the native walk over many files with
 // no sandbox mask. Off the sandbox every file used to pay a filepath.Join for
 // an absolute path no check consumed; allocs/op is the pin, since the walk
+// charges exactly one such allocation per entry when the join is eager.
 func BenchmarkNativeGrepWalkManyFiles(b *testing.B) {
 	root := walkFixtureFiles(b, 200)
 	env := NewLocalExecutionEnvironment(root)
@@ -225,6 +244,8 @@ func BenchmarkNativeGrepWalkManyFiles(b *testing.B) {
 
 // TestNativeGrepWalkUnmaskedFilesAlloc pins the lazy-join saving: an
 // unsandboxed walk over 200 files must not allocate one joined path per file.
+// The threshold sits between the eager and lazy counts measured on this tree.
+//
 // Not parallel: AllocsPerRun pins GOMAXPROCS to 1.
 func TestNativeGrepWalkUnmaskedFilesAlloc(t *testing.T) {
 	const files = 200
@@ -405,6 +426,7 @@ func benchConfineScratch(b *testing.B, env *LocalExecutionEnvironment) {
 // BenchmarkLaunchEnv prices the whole environment a spawn hands its child: the
 // snapshot of the process environment, the filtered base, the caller's overlay,
 // and the virtualenv PATH injection. Compare with BenchmarkExecArgvSpawn, which
+// pays this cost.
 func BenchmarkLaunchEnv(b *testing.B) {
 	env, _ := benchSpawnEnv(b)
 	root := env.RootDir
@@ -416,6 +438,9 @@ func BenchmarkLaunchEnv(b *testing.B) {
 
 // BenchmarkCommandEnvironment prices the filtered environment alone, without
 // the virtualenv PATH injection launchEnv adds. The snapshot IS included:
+// commandEnvironment calls os.Environ itself, so subtracting this from
+// BenchmarkLaunchEnv isolates the injection rather than the snapshot.
+// BenchmarkOsEnviron prices the snapshot on its own.
 func BenchmarkCommandEnvironment(b *testing.B) {
 	env, _ := benchSpawnEnv(b)
 	b.ReportAllocs()
@@ -427,6 +452,7 @@ func BenchmarkCommandEnvironment(b *testing.B) {
 // BenchmarkOsEnviron prices the ambient environment snapshot alone, at the fixed
 // benchEnvWidth: the read commandEnvironment performs before filtering. It is
 // the part of BenchmarkLaunchEnv that a cache of the derived base would also
+// avoid, so it sets the floor under any saving.
 func BenchmarkOsEnviron(b *testing.B) {
 	_, pathValue := benchPathDirs(b)
 	benchFixProcessEnv(b, pathValue)
@@ -439,6 +465,8 @@ func BenchmarkOsEnviron(b *testing.B) {
 // BenchmarkFindExecutable prices ripgrep's PATH resolution on both branches: a
 // hit on the first PATH directory, and a miss that stats every directory — the
 // shapes a search hits depending on whether ripgrep is installed. These divide
+// into BenchmarkRipgrepSearch, a search that spawns, and
+// BenchmarkNativeWalkSearch, a search that does not.
 func BenchmarkFindExecutable(b *testing.B) {
 	b.Run("present", func(b *testing.B) {
 		env, pathDirs := benchSpawnEnv(b)
@@ -506,6 +534,11 @@ func benchSearchTree(b *testing.B) string {
 // BenchmarkRipgrepSearch prices the ripgrep path end to end: a grep that
 // resolves ripgrep and then spawns it twice (the search and the oversize
 // listing). Resolution happens inside the timed call, so this is the number that
+// sets how much of a real ripgrep search derivation is.
+//
+// The benchmark skips when ripgrep is absent: Grep falls back to the native Go
+// walk in that case, and reporting that duration as a two-spawn search would
+// price the wrong code path.
 func BenchmarkRipgrepSearch(b *testing.B) {
 	if runtime.GOOS == "windows" {
 		b.Skip("the fixture is a POSIX tree searched by ripgrep")
@@ -538,6 +571,12 @@ func BenchmarkRipgrepSearch(b *testing.B) {
 // BenchmarkNativeWalkSearch prices the one shape where findExecutable's PATH
 // miss is not dwarfed by a spawn: an rg-absent host falls back to the native Go
 // walk, so the whole call is the failed lookup plus an in-process scan. It is
+// the strongest case for caching a resolved path, so the comparison against
+// BenchmarkExecArgvSpawn is made here rather than assumed.
+//
+// The miss is a REAL one: PATH names empty directories this benchmark owns and no
+// lookup seam is set, so Grep runs the production resolver and pays its stat over
+// every directory inside the timed call.
 func BenchmarkNativeWalkSearch(b *testing.B) {
 	root := benchSearchTree(b)
 	_, pathValue := benchPathDirs(b)
@@ -556,6 +595,10 @@ func BenchmarkNativeWalkSearch(b *testing.B) {
 // BenchmarkLaunchEnvCacheFloor is the absolute lower bound a per-environment
 // cache could reach: clone the already-derived environment and append one
 // caller entry, with no snapshot, no filtering, no caller-override pass, and no
+// virtualenv scan at all. No real cache can beat this shape, because the
+// caller's overrides and the virtualenv additions change per invocation and must
+// stay per call, so it prices the whole prize; comparing it with
+// BenchmarkLaunchEnv prices the ceiling on what a cache could save.
 func BenchmarkLaunchEnvCacheFloor(b *testing.B) {
 	env, _ := benchSpawnEnv(b)
 	base := env.commandEnvironment(nil)
@@ -572,6 +615,7 @@ func BenchmarkLaunchEnvCacheFloor(b *testing.B) {
 // BenchmarkReadFileSmallWindowLargeFile measures read_file asking for 20 lines
 // from a large text file, both near the top and near EOF. It exists to size the
 // cost the issue describes: the whole file is read and normalized before the
+// window is extracted.
 func BenchmarkReadFileSmallWindowLargeFile(b *testing.B) {
 	dir := b.TempDir()
 	env := NewLocalExecutionEnvironment(dir)
@@ -625,6 +669,7 @@ func BenchmarkNumberLinesSmallWindowLargeText(b *testing.B) {
 // BenchmarkRgCaptureOversizedStream measures the capture's per-byte cost
 // floor: an oversized stream fills the head and then scrolls the rolling
 // window, and both paths run the framing tracker over every byte they see.
+// The tracker, not the copying, is the per-byte work this benchmark watches.
 func BenchmarkRgCaptureOversizedStream(b *testing.B) {
 	b.Run("content", func(b *testing.B) { benchmarkRgCaptureStream(b, false) })
 	b.Run("files-only", func(b *testing.B) { benchmarkRgCaptureStream(b, true) })
@@ -657,6 +702,9 @@ func benchmarkRgCaptureStream(b *testing.B, filesOnly bool) {
 // BenchmarkGrepRipgrepLargeMatchStream measures a real ripgrep directory
 // search whose total match stream is past grepRetainedBytes while every file
 // stays below grepMaxFileBytes, so it takes the rg/rgCapture arm and stops rg
+// once the retained cap and tail window have arrived. Run with:
+//
+//	go test ./agent/execenv -run '^$' -bench '^BenchmarkGrepRipgrepLargeMatchStream$' -benchtime=3x
 func BenchmarkGrepRipgrepLargeMatchStream(b *testing.B) {
 	rg, err := exec.LookPath("rg")
 	if err != nil {

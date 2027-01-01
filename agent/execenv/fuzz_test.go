@@ -30,6 +30,20 @@ import (
 // FuzzBuildRipgrepArgs drives buildRipgrepArgsWithFilters — the pure
 // ripgrep argument-vector core lifted out of Grep — over adversarial output
 // modes, glob filters, patterns, and directories. Oracles (beyond never-panic):
+//   - determinism;
+//   - the fixed no-heading / no-color / line-buffered prefix is always the first four args;
+//   - exactly one output-mode flag is present, at index 4, matching outputMode;
+//   - "--null" follows it at index 5, so paths end in a NUL;
+//   - "--max-filesize" follows at index 6 with grepMaxFileBytes as its value,
+//     mirroring the native reader's per-file cap so an oversized file is
+//     treated the same with and without ripgrep;
+//   - "-i" appears in the option region iff caseInsensitive (at most once);
+//   - "-g" appears iff the glob filter is non-blank, followed immediately by it;
+//   - "-C" appears iff contextLines>0 AND outputMode is content/"", followed by
+//     the count;
+//   - a literal "--" always immediately precedes the pattern, so a pattern that
+//     itself looks like a flag is never parsed as one;
+//   - the pattern and directory are always the final two args, in that order.
 func FuzzBuildRipgrepArgs(f *testing.F) {
 	f.Add("content", false, "", "foo", "/root", 0)
 	f.Add("files_with_matches", true, "*.go", "bar", "/root/sub", 2)
@@ -155,6 +169,10 @@ func FuzzBuildRipgrepArgs(f *testing.F) {
 
 // FuzzResolveGrepDir drives resolveGrepDir — the pure directory-resolution core
 // shared by Grep's ripgrep and native-fallback arms. Oracles (beyond never-panic):
+//   - determinism;
+//   - a blank/whitespace path under an absolute root resolves to the root;
+//   - an absolute path is returned verbatim (trimmed);
+//   - the result is absolute whenever the root is absolute.
 func FuzzResolveGrepDir(f *testing.F) {
 	f.Add("", "/root")
 	f.Add("   ", "/root")
@@ -199,6 +217,8 @@ func referenceIgnoreMatches(matcher *gitignore.GitIgnore, relPath string, isDir 
 // FuzzIgnoreSetMatches holds the ignore matcher to the whole-file library walk
 // it replaced: whatever the rules and the candidate, the compiled-rule fold
 // with its literal fast paths must answer exactly what the library's own
+// matcher answers for the same file, or exclusion is no longer the exclusion
+// every shipped test pinned.
 func FuzzIgnoreSetMatches(f *testing.F) {
 	f.Add("node_modules\n*.log\nbuild/\nsrc/*\n", "src/a/b", false)
 	f.Add("node_modules\n*.log\nbuild/\nsrc/*\n", "node_modules", true)
@@ -265,6 +285,25 @@ func FuzzIgnoreSetMatches(f *testing.F) {
 // exfs_FuzzListDirectory builds an arbitrary directory tree under a t.TempDir
 // from the fuzzed spec, then drives ListDirectory over it. Oracles, checked
 // after every call:
+//
+//   - never panic (the fuzz engine catches any panic as a failure);
+//   - DETERMINISM: two listings of the same tree at the same depth are equal;
+//   - GROUND TRUTH per entry: every returned entry resolves to a real on-disk
+//     path whose Lstat metadata (IsDir / IsSymlink / IsExec / Size) matches the
+//     reported fields, no entry is reported twice, and no entry sits deeper than
+//     the requested depth;
+//   - COMPLETENESS: the SET of returned names equals the set an independent
+//     filepath.WalkDir traversal (a different traversal engine, so not a mirror
+//     of the os.ReadDir recursion under test) collects under the same depth
+//     bound — nothing dropped, nothing invented;
+//   - ORDERING: the returned order equals a preorder DFS with lexicographically
+//     sorted siblings, derived independently by sorting the returned names on
+//     their path-component key.
+//
+// It also confirms the top-level error path: listing a path that does not exist
+// returns an error and a nil slice.
+//
+// SAFETY: a fresh t.TempDir per run; no disk outside it, no subprocess.
 func FuzzExfsListDirectory(f *testing.F) {
 	f.Add("a.txt\nb/c.txt\nd/\n", 2, false, false)
 	f.Add("z.sh\na/b/c/deep.txt\n", 3, true, false)
@@ -529,6 +568,21 @@ func exfs_sortedKeys(m map[string]bool) []string {
 // exfs_FuzzInjectLocalVenvPath drives injectLocalVenvPath over a fuzzed
 // environment slice and a fixed pair of roots under a t.TempDir, with the
 // presence of each candidate ".venv"/"venv" bin directory selected by venvBits
+// so the disk-probe branches are all reachable. Oracles:
+//
+//   - never panic;
+//   - DETERMINISM: two calls on identical inputs return equal slices (the
+//     function's map usage must not leak iteration order into the result);
+//   - IDEMPOTENCE: injecting into an already-injected environment is a no-op,
+//     because every prepended dir is now already on PATH and gets filtered out;
+//   - GROUND TRUTH: every directory the function prepends onto PATH is a real
+//     on-disk "<root>/{.venv,venv}/{bin,Scripts}" directory (it never invents a
+//     path), the prepended dirs are distinct, and the original PATH value is
+//     preserved verbatim as a suffix;
+//   - IDENTITY: when no candidate venv bin dir exists, the environment is
+//     returned unchanged.
+//
+// SAFETY: a fresh t.TempDir per run; no disk outside it, no subprocess.
 func FuzzExfsInjectLocalVenvPath(f *testing.F) {
 	f.Add("PATH=/usr/bin:/bin\nHOME=/home/x", uint8(0))
 	f.Add("PATH=/usr/bin", uint8(0b0001))
@@ -782,6 +836,20 @@ func newFuzzEnv(t *testing.T, fs afero.Fs, content []byte) (*LocalExecutionEnvir
 // FuzzEditFile drives EditFile — exact replace, whitespace-normalized fuzzy
 // fallback, and the nearest-region diagnostic on a miss — over an in-memory
 // filesystem, checking three oracles after every call:
+//
+//   - never panic (the harness catches any panic as a failure);
+//   - ATOMICITY: when EditFile reports failure, the file is byte-for-byte
+//     unchanged (a failed edit must never partially write);
+//   - CORE-REPLACE TEETH: when the edit succeeds AND the original contained
+//     oldString verbatim (so the exact, non-fuzzy branch ran) AND newString does
+//     not itself contain oldString (so a replacement cannot reintroduce it), the
+//     resulting bytes equal the independently computed LF strings.Replace /
+//     ReplaceAll result on LF inputs, or preserve BOM + CRLF line endings on
+//     CRLF/BOM inputs. The guard skips the fuzzy branch (whose match we do not
+//     try to predict), lone-CR collisions, and the newString⊇oldString trap that would make
+//     "oldString gone" a false expectation.
+//
+// SAFETY: MemMapFs only; no real disk, no subprocess.
 func FuzzEditFile(f *testing.F) {
 	f.Add("hello world\n", "world", "there", false)
 	f.Add("a\na\na\n", "a", "b", true)
@@ -872,6 +940,13 @@ func FuzzEditFile(f *testing.F) {
 // FuzzEditFileDifferential is the seam guard: the identical EditFile operation
 // run through two environments whose ONLY difference is the injected afero.Fs —
 // one an OS filesystem sandboxed under a t.TempDir (BasePathFs over OsFs), the
+// other a pure in-memory MemMapFs — must agree on (error-ness, returned
+// message, resulting file bytes). Production defaults to OsFs, so any divergence
+// means the memory lane and the disk lane compute EditFile differently, which
+// would make every MemMapFs-based fuzzer above unsound.
+//
+// SAFETY: the OS lane writes only beneath a t.TempDir (BasePathFs pins every
+// path under it); the mem lane never touches disk. No subprocess.
 func FuzzEditFileDifferential(f *testing.F) {
 	f.Add("hello world\n", "world", "there", false)
 	f.Add("a\na\na\n", "a", "b", true)
@@ -916,6 +991,18 @@ func FuzzEditFileDifferential(f *testing.F) {
 // FuzzReadFileWindow drives ReadFile's line windowing (offset/limit clamping,
 // CRLF normalization, base64 image/document short-circuit, NUL binary
 // rejection) over an in-memory filesystem. Oracles:
+//
+//   - never panic;
+//   - DETERMINISM: two reads of the same file with the same window are equal;
+//   - a NUL-byte file errors, a NUL-free file does not;
+//   - the base64 short-circuit round-trips: the encoded payload decodes back to
+//     the exact file bytes;
+//   - the text window is EXACTLY the reference window: line numbers start at the
+//     clamped offset, are contiguous, and each row's text is the corresponding
+//     CRLF-normalized file line — reconstructed independently and compared byte
+//     for byte.
+//
+// SAFETY: MemMapFs only; no real disk, no subprocess.
 func FuzzReadFileWindow(f *testing.F) {
 	f.Add("one\ntwo\nthree\n", 1, 2000)
 	f.Add("a\r\nb\r\nc", 2, 1)
@@ -1141,6 +1228,15 @@ func verifyFuzzedReferenceWindow(t *testing.T, content string, offsetLine, limit
 
 // FuzzDetectImageFormat exercises the pure byte-sniffing classifier over a
 // fuzzed path and payload. Oracles:
+//
+//   - never panic;
+//   - the result is always one of the known format tokens (or "");
+//   - DETERMINISM: same (path, data) → same token;
+//   - EXTENSION TEETH: when the path carries a recognized image extension, the
+//     token is exactly that extension's mapping (the extension branch dominates
+//     the magic-byte branch).
+//
+// SAFETY: pure function; no filesystem, no subprocess.
 func FuzzDetectImageFormat(f *testing.F) {
 	f.Add("a.png", []byte("whatever"))
 	f.Add("b.JPG", []byte{0xFF, 0xD8, 0xFF})
@@ -1288,6 +1384,33 @@ func egrep_effMax(maxResults int) int {
 // FuzzEgrepGrepNative drives grepNative — the native (ripgrep-absent) text
 // search in agent/execenv/local_search.go — over a fuzzed tree of files, a fuzzed
 // regex, and the full option space (case-insensitivity, glob filter, output
+// mode, maxResults cap). grepNative reads the REAL OS filesystem directly (it
+// does not route through the afero SetFs seam), so the tree is materialized
+// under a t.TempDir; nothing escapes the sandbox and no subprocess is spawned
+// (rg is bypassed by calling grepNative directly).
+//
+// The tree fixes a layout that exercises every walk branch: two root files with
+// distinct extensions (glob + multi-file ordering), a visible subdir file
+// (recursion + relPath joining), a hidden file (excluded by default, surfaced
+// when the glob filter selects it — the #6201 override), and a hidden dir
+// (always skipped). Contents A/B/C are fuzzed; the hidden entries are constant.
+//
+// Oracles:
+//   - NEVER PANIC (any panic fails the test).
+//   - REGEX-ERROR PARITY: grepNative errors iff the (flag-prefixed) pattern
+//     fails to compile; on error it yields no output.
+//   - REFERENCE EQUALITY (content mode, cap lifted): the output equals, byte for
+//     byte and in order, an independent line scan of the participating,
+//     non-binary, glob-passing files — proving matches are real regex hits AT
+//     their claimed file:line, that none are missing, and that the hidden file
+//     joins exactly when the glob selects it while binary/filtered files stay
+//     excluded.
+//   - CAP CONSISTENCY: with the fuzzed (possibly small/zero/negative) maxResults,
+//     content-mode output equals the first effMax lines of the uncapped output —
+//     the exact cross-file running-cap contract.
+//   - COUNT / FILES-WITH-MATCHES parity: both modes equal their reference
+//     renderings derived from the same scan.
+//   - DETERMINISM: a repeated content-mode call returns identical output.
 func FuzzEgrepGrepNative(f *testing.F) {
 	f.Add("hello world\nfoo\nhello again", "bar\nhello", "sub hello", "hel", uint8(0))
 	f.Add("a\na\na", "a\na", "a", "b\nb", uint8(0b0000_0011))             // mode bits
@@ -1481,6 +1604,10 @@ func egrep_verifyMatchLine(t *testing.T, ln string, re *regexp.Regexp, files []e
 // FuzzSecurePathResolve drives the resolver with arbitrary path text against a
 // fixed adversarial tree, for each sandboxed read shape. The oracle is the core
 // containment invariant: no input ever panics, no input ever reads the out-of-root
+// or denylisted secret markers (the "never escapes a root / never returns a
+// denylisted path" property), and every refusal is a typed *sandbox.DeniedError
+// (never a bare string error). Genuine filesystem errors (ENOENT, EISDIR, …) are
+// allowed — they are not refusals.
 func FuzzSecurePathResolve(f *testing.F) {
 	const (
 		inRootMarker  = "IN_ROOT_OK"

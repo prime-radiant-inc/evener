@@ -247,6 +247,10 @@ func (f drainingCommandFactory) Argv(string, ...string) commandRuntime { return 
 // TestExecArgvDrainsBufferedOutputBeforeReadingWhenWaitOutstanding pins the
 // completion barrier for SAFE-06: when cancellation leaves Wait outstanding
 // after the bounded termination waits, execPreparedCommand must force-close and
+// join the runtime's buffered output copier before reading the captured buffers
+// (and before releasing PID ownership on return). Without the barrier the code
+// reads the buffers while the copier is still writing them — an unsynchronized
+// race — and the drain is never requested.
 func TestExecArgvDrainsBufferedOutputBeforeReadingWhenWaitOutstanding(t *testing.T) {
 	root := t.TempDir()
 	command := newDrainingCommandRuntime()
@@ -292,6 +296,10 @@ func TestExecArgvDrainsBufferedOutputBeforeReadingWhenWaitOutstanding(t *testing
 // TestExecCommandBufferedReturnsWhenChildHoldsOutputPipe exercises the owned
 // buffered lifecycle end to end: a same-group child inherits stdout and outlives
 // its leader for far longer than the command's grace. Before the owned-pipe
+// change os/exec's own copier kept Wait blocked on the still-open pipe for the
+// child's whole lifetime; now the runtime owns the pipe, terminates the group
+// within the termination grace (mirroring streaming), reclaims the child, and
+// still captures the leader's output.
 func TestExecCommandBufferedReturnsWhenChildHoldsOutputPipe(t *testing.T) {
 	env := NewLocalExecutionEnvironment(t.TempDir())
 	grace := 200 * time.Millisecond
@@ -339,6 +347,7 @@ func TestExecCommandBufferedReturnsWhenChildHoldsOutputPipe(t *testing.T) {
 // TestCommandRuntimeFactoryDrivesExecArgvWithoutForking pins the narrow command
 // boundary used by deterministic fuzz programs. It proves the real ExecArgv
 // plumbing configures and consumes a scripted runtime rather than requiring a
+// helper process or an ambient executable.
 func TestCommandRuntimeFactoryDrivesExecArgvWithoutForking(t *testing.T) {
 	root := t.TempDir()
 	command := &scriptedCommandRuntime{
@@ -372,6 +381,11 @@ func TestCommandRuntimeFactoryDrivesExecArgvWithoutForking(t *testing.T) {
 // TestSystemCommandRuntimeConfigurationMatchesDirectCommandSetup locks the
 // production adapter to the direct *exec.Cmd configuration it replaced. It does
 // not start a command: argv, cwd, environment, stdin, process attributes, and fd
+// hygiene are all inspectable before exec, which keeps this regression
+// deterministic. The comparison target is exec.Command, not
+// exec.CommandContext: Argv must not carry its own ctx-triggered kill (see
+// Argv's doc comment) — this pins that exec.Command, not exec.CommandContext,
+// is what actually gets built.
 func TestSystemCommandRuntimeConfigurationMatchesDirectCommandSetup(t *testing.T) {
 	root := t.TempDir()
 	command := "printf runtime"
@@ -427,6 +441,10 @@ func TestSystemCommandRuntimeConfigurationDefaultsToManagedProcessGroup(t *testi
 // TestStartRefusalAppliesOnlyToTheUnwrappedArgvRoute pins the two routes whose
 // start failure must stay a plain error. The shell route is bash itself: a
 // failed exec there never reached a status of bash's own, so borrowing 126 or
+// 127 would invent an outcome. The sandbox-wrapped route execs bwrap (or
+// sandbox-exec) in place of the program, so its errno describes the wrapper —
+// reporting it as the program's refusal would name the wrong thing, which is the
+// defect the mapping removes.
 func TestStartRefusalAppliesOnlyToTheUnwrappedArgvRoute(t *testing.T) {
 	t.Parallel()
 	startErr := &fs.PathError{Op: "fork/exec", Path: "/fixture/tool", Err: syscall.EACCES}
@@ -465,6 +483,7 @@ func TestStartRefusalAppliesOnlyToTheUnwrappedArgvRoute(t *testing.T) {
 // TestCleanupUsesTrackedCommandRuntime ensures the runtime boundary remains the
 // owner of process-group teardown after command execution became injectable. A
 // zero PID makes the pre-fix raw syscall path a harmless no-op, while the
+// scripted runtime records the behavior Cleanup is required to dispatch.
 func TestCleanupUsesTrackedCommandRuntime(t *testing.T) {
 	env := NewLocalExecutionEnvironment(t.TempDir())
 	zeroGrace := time.Duration(0)
@@ -582,6 +601,9 @@ func TestOversizedShellScriptPreservesStdin(t *testing.T) {
 // TestExecCommandKeepsTheShellForANonRegularProgram pins that a non-regular
 // program keeps the shell. An
 // executable-mode FIFO passes a permission check and then blocks in os.Open,
+// which runs before any timeout or cancellation exists to release it. bash
+// refuses a FIFO as a command (126), so the fast path must refuse it too — and
+// must refuse it without opening it.
 func TestExecCommandKeepsTheShellForANonRegularProgram(t *testing.T) {
 	t.Parallel()
 	if runtimeGOOS == "windows" {
@@ -642,6 +664,8 @@ func TestExecCommandKeepsTheShellForANonRegularProgram(t *testing.T) {
 // TestW2Conc_StreamCommandSignalEscalatesToSIGKILL pins the SIGTERM->SIGKILL
 // escalation goroutine inside StreamCommand. The shell traps and ignores
 // SIGTERM, so it can only be reaped by the SIGKILL escalation that fires after
+// terminateGrace (shrunk to 200ms for tests). Wait returning therefore proves
+// the escalation arm (the group-wide SIGKILL after timer.C) executed.
 func TestStreamCommandSignalEscalatesToSIGKILL(t *testing.T) {
 	env := &LocalExecutionEnvironment{RootDir: t.TempDir()}
 	if err := env.Initialize(); err != nil {
@@ -783,6 +807,9 @@ func reapStreamTestEnv(t *testing.T, dir string) *LocalExecutionEnvironment {
 // TestStreamCommandStopReapsRedirectingBackgroundChild stops a streamed job
 // whose background child redirects its own output and ignores SIGTERM, then
 // asserts the child does not survive the job's end. The stop signals the
+// group with SIGTERM, which the leader dies from at once: before the fix the
+// SIGKILL escalation was abandoned the moment the leader was reaped, the
+// closed output pipe signaled nothing, and the child kept running.
 func TestStreamCommandStopReapsRedirectingBackgroundChild(t *testing.T) {
 	if _, err := execLookPath("sh"); err != nil {
 		t.Skip("sh not available")
@@ -820,6 +847,9 @@ func TestStreamCommandStopReapsRedirectingBackgroundChild(t *testing.T) {
 // TestStreamCommandWaitReapsRedirectingBackgroundChildAfterLeaderExit lets
 // the job's leader exit on its own — the leader gates its exit on the child's
 // first heartbeat byte, so the child is provably running when Wait returns —
+// and asserts the child does not survive the job's end. Before the fix the
+// closed output pipe signaled nothing on this path either, and the child kept
+// running with the job completed.
 func TestStreamCommandWaitReapsRedirectingBackgroundChildAfterLeaderExit(t *testing.T) {
 	if _, err := execLookPath("sh"); err != nil {
 		t.Skip("sh not available")
@@ -854,6 +884,9 @@ func TestStreamCommandWaitReapsRedirectingBackgroundChildAfterLeaderExit(t *test
 // TestStreamCommandWaitReturnsWithSetsidPipeHolder proves that a descendant
 // calling setsid (escaping the command's process group, such as a service
 // daemon like `mailman start` or `su`) while still holding inherited stdout/
+// stderr pipes cannot deadlock StreamCommand.Wait. waitForStreamPipeClose must
+// keep the pipe in non-blocking netpoller mode so forceCloseOutput's Close()
+// immediately wakes the blocked io.Copy reader.
 func TestStreamCommandWaitReturnsWithSetsidPipeHolder(t *testing.T) {
 	if _, err := execLookPath("setsid"); err != nil {
 		t.Skip("setsid not available")
@@ -1127,6 +1160,11 @@ func TestStreamCommandWaitStopsDescendantsAfterLeaderExit(t *testing.T) {
 // TestStreamCommandWaitDeliversLeaderOutputThroughForcedCleanup pins that
 // output the leader wrote before exiting reaches the stream writer even when
 // Wait's descendant cleanup escalates to SIGKILL (zero grace) before the
+// output copier has read the pipe. A CI run on 2026-08-17 lost the leader's
+// READY line exactly this way: the copier goroutine had not been scheduled
+// when the kill path closed the reader, silently truncating buffered output.
+// The hook holds the copier until the process group is provably dead, so the
+// copier reads only after forced cleanup already ran.
 func TestStreamCommandWaitDeliversLeaderOutputThroughForcedCleanup(t *testing.T) {
 	release := make(chan struct{})
 	var releaseOnce sync.Once
@@ -1316,6 +1354,9 @@ func TestCommandInAMissingDirectoryReportsTheFailedStart(t *testing.T) {
 // TestStreamCommandSignalKillsWholeProcessGroup pins that Signal terminates
 // every process-group member by actual liveness (kill(pid,0) → ESRCH), not
 // just by Wait returning: both the exec'd-replacement shape from the runaway
+// e2e card (sh -c '...; exec sleep N') and a forked background child. A live
+// run on 2026-06-12 suspected an orphaned exec'd sleep after run_timeout; the
+// evidence was a pgrep -f self-match, but nothing pinned real group death.
 func TestStreamCommandSignalKillsWholeProcessGroup(t *testing.T) {
 	env := &LocalExecutionEnvironment{RootDir: t.TempDir()}
 	if err := env.Initialize(); err != nil {

@@ -253,6 +253,7 @@ func TestCountNativeExcludedCountsTheNativeWalk(t *testing.T) {
 // A glob filter that names a gitignored file surfaces it (#6201), so it is no
 // longer a path "the default rules skipped" and must leave the exclusion
 // tally the rg arm's no-match note reports — the count honors the override
+// exactly like the search does.
 func TestCountNativeExcludedHonorsTheGlobOverride(t *testing.T) {
 	root := t.TempDir()
 	writeTestFile(t, filepath.Join(root, ".gitignore"), "build/\n*.log\n")
@@ -483,6 +484,7 @@ func TestRipgrepTimeoutKeepsCompleteMatches(t *testing.T) {
 // TestGrepTimeoutWithoutUsableMatch requires a short actionable error with no
 // raw stream bytes and no rows when the timeout leaves only fragments,
 // context, separators or no output at all. Caller deadline/cancel cases in
+// the table instead return empty results with the caller's own error.
 func TestGrepTimeoutWithoutUsableMatch(t *testing.T) {
 	t.Parallel()
 	root := realTempDir(t)
@@ -558,6 +560,8 @@ func TestGrepTimeoutWithoutUsableMatch(t *testing.T) {
 }
 
 // TestNativeGrepTimeoutAfterMatch covers the native walk on an expired budget:
+// emitted rows survive as ordinary results with the timeout note; count mode
+// never invents a count before EOF; and no usable row returns the short error.
 // Not parallel: it stubs the package-wide grepWalk and secureBrowseWalkDir walkers.
 func TestNativeGrepTimeoutAfterMatch(t *testing.T) {
 	for _, tc := range []struct {
@@ -653,6 +657,7 @@ func (r *deadlineAfterWindowReader) Seek(int64, int) (int64, error) { return 0, 
 // TestNativeGrepCountTimeoutBeforeEOFDoesNotPublishCount feeds one matching
 // window through feedLargeFile and expires the budget before EOF: count mode
 // must not publish the partial count, and native timeout handling must return
+// the deadline error with no count row.
 // Not parallel: stubGrepStreamWindowBytes swaps the package's window.
 func TestNativeGrepCountTimeoutBeforeEOFDoesNotPublishCount(t *testing.T) {
 	stubGrepStreamWindowBytes(t, 32)
@@ -683,6 +688,9 @@ func TestNativeGrepCountTimeoutBeforeEOFDoesNotPublishCount(t *testing.T) {
 
 // TestRipgrepTimeoutRequiresUsableMatchAfterMaxResultsSlice covers a real match
 // beyond the leading context when max_results keeps only that context line:
+// usability is checked on the entries actually delivered after the line cap,
+// so the capped timeout returns the short deadline error; raising max_results
+// to include the match returns both lines with the timeout note.
 func TestRipgrepTimeoutRequiresUsableMatchAfterMaxResultsSlice(t *testing.T) {
 	t.Parallel()
 	root := realTempDir(t)
@@ -816,6 +824,8 @@ func TestGrepRgListFilesNonExitWaitErrorFails(t *testing.T) {
 // TestGrepRgStopsAtRetainedCap verifies rg is terminated once the retained cap
 // and tail window have arrived, rather than scanning the rest of a large
 // match stream. The fixture touches marker only after cat finishes emitting a
+// stream past the retained cap, then blocks before the marker command so
+// termination is deterministic.
 func TestGrepRgStopsAtRetainedCap(t *testing.T) {
 	// Not parallel: shrinks the package-wide byte budget.
 	stubGrepRetainedBytes(t, 512)
@@ -886,6 +896,8 @@ func TestGrepRgDoesNotStopInsideOversizedFirstRecord(t *testing.T) {
 
 // TestGrepRgDoesNotStopOnLeadingContextBeforeOversizedMatch covers a leading
 // context record followed by a huge matching record and a later short match:
+// context alone must not satisfy the stop rule, so the rolling tail retains the
+// later complete match instead of stopping inside the oversized line.
 func TestGrepRgDoesNotStopOnLeadingContextBeforeOversizedMatch(t *testing.T) {
 	// Not parallel: shrinks the package-wide byte budget.
 	stubGrepRetainedBytes(t, 512)
@@ -1044,6 +1056,7 @@ func TestRgListingCountsOnlyOverCapFiles(t *testing.T) {
 // The counter itself retains nothing: whatever chunk sizes the listing's bytes
 // arrive in, it holds at most one path and one pipe block, and its result does
 // not depend on how the stream was split. Materializing the listing instead
+// would cost the stream.
 func TestRgListingCounterRetainsNothing(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "over"), make([]byte, 100), 0o644); err != nil {
@@ -1099,6 +1112,9 @@ func TestRgListingCounterRetainsNothing(t *testing.T) {
 // A search cancelled while the omission listings run reports the
 // cancellation as its error, not successful output: the listings share the
 // search's ctx, the second one never starts after the first was cancelled,
+// and both ripgrep result branches check ctx before returning (#4574 round
+// 6, MEDIUM). The marker file pins the cancel to mid-listing, the same
+// deterministic technique TestGrepRipgrepStopsWhenContextIsCanceled uses.
 func TestRgArmReportsCancellationDuringTheOmissionListings(t *testing.T) {
 	// Not parallel: the marker poll and cancel must observe one search.
 	root := t.TempDir()
@@ -1142,6 +1158,7 @@ func TestRgArmReportsCancellationDuringTheOmissionListings(t *testing.T) {
 // TestRgArmCappedSearchStillDisclosesFilesPastTheReadCap: hitting the retained
 // output cap stops the match subprocess, but the existing best-effort oversized
 // file listing still runs within the remaining search budget so the model is
+// told a file was skipped and can be searched directly.
 func TestRgArmCappedSearchStillDisclosesFilesPastTheReadCap(t *testing.T) {
 	// Not parallel: shrinks package-wide grep caps.
 	stubGrepRetainedBytes(t, 512)
@@ -1241,6 +1258,9 @@ func checkRgArmOversizeResult(t *testing.T, env *LocalExecutionEnvironment, root
 }
 
 // TestRgArmOversizeNote pins how the rg arm discloses files past the read cap:
+// the match and no-match paths, suppression when a capped listing fails, one
+// listing and one search launch per search, and the exact result bytes against
+// the committed goldens.
 func TestRgArmOversizeNote(t *testing.T) {
 	// Not parallel: stubGrepMaxFileBytes swaps the package's read cap.
 	cases := []struct {
@@ -1458,6 +1478,8 @@ printf '%s/small.txt\0001:needle small\n' "$dir"
 // admitReadFD's streamed flag mirrors openRegularFollow's on the sandboxed
 // arm: a regular file whose path names pseudo-filesystem content keeps
 // O_NONBLOCK — the runtime poller owns the descriptor, so the capped read's
+// deadline can interrupt a stream like /proc/kmsg that never yields — while
+// an ordinary regular file gets the ordinary blocking descriptor back.
 func TestAdmitReadFDKeepsNonblockingForStreamedRegulars(t *testing.T) {
 	// Not parallel: stubPseudoFsRoots swaps the package's root list.
 	root := t.TempDir()
@@ -1524,6 +1546,9 @@ func TestSandboxedGrepReadsAStubbedPseudoRootedRegularFile(t *testing.T) {
 // Grep on a real never-ending file terminates and reports nothing. /dev/zero
 // reads forever while stat reports no size to warn the reader — the shape the
 // 4GB-container OOM hit through /proc/kcore (#4480) — so this test only
+// finishes because the capped read stops after grepMaxFileBytes and the walk
+// skips the file. Naming the device also pins that the /dev skip a walk
+// applies never blocks reading a file the caller explicitly targeted.
 func TestGrepTerminatesOnADeviceFileNamedAsTheTarget(t *testing.T) {
 	t.Parallel()
 	env := NewLocalExecutionEnvironment(t.TempDir())
@@ -1550,6 +1575,11 @@ func TestGrepTerminatesOnADeviceFileNamedAsTheTarget(t *testing.T) {
 // /dev/ptmx is a device named as the search target: admitted, since naming
 // a device is a deliberate request, and its read blocks until the slave side
 // writes — an idle pty master. The capped read must not outlive its context:
+// cancellation has to interrupt the blocked read, where the admitted
+// descriptor with O_NONBLOCK cleared sat in read(2) with no deadline and no
+// way for the byte cap to act (#4574 round 3, HIGH). Before the fix this
+// test's grep goroutine never returns on its own; the watchdog records the
+// failure in bounded time and the blocked goroutine is left to the runner.
 func TestGrepCancelsABlockedAdmittedStream(t *testing.T) {
 	t.Parallel()
 	env := NewLocalExecutionEnvironment(t.TempDir())
@@ -1616,6 +1646,9 @@ func mkGrepFifoDir(t *testing.T) (root, walkFifo, namedFifo string) {
 // A reachable readerless FIFO cannot block a search's completion or its
 // cancellation: the walk skips it in the unreadable-file class instead of
 // blocking at open until a writer appears, and a cancelled search answers
+// with the cancellation rather than waiting behind one. The two searches
+// only return because the open is nonblocking and type-checked — before that
+// fix this test hung until go test's timeout killed it.
 func TestGrepSkipsReaderlessFifosWithoutBlocking(t *testing.T) {
 	t.Parallel()
 	root, _, namedFifo := mkGrepFifoDir(t)
@@ -1647,6 +1680,14 @@ func TestGrepSkipsReaderlessFifosWithoutBlocking(t *testing.T) {
 }
 
 // The rg routing must not depend on reported size or on #4568's capture bound:
+// ripgrep's --max-filesize is metadata-based, so a stream that stats small —
+// a FIFO, /proc/kmsg — is searched to its end, and a named target bypasses
+// the flag outright. The targets that must never reach rg are a named
+// non-regular file, a search rooted inside a pseudo-filesystem root, and a
+// file named inside one (the /proc/kmsg class: a deliberate request, bounded
+// by the native arm's per-file read cap instead of rg's unbounded read).
+// Every case here keeps rg "installed" through the lookPath seam and proves
+// the routing with the argv recorder: rg is invoked zero times.
 func TestGrepNeverHandsStreamsToRipgrep(t *testing.T) {
 	// Not parallel: stubPseudoFsRoots swaps the package's root list.
 	root := t.TempDir()
@@ -1706,6 +1747,11 @@ func TestGrepNeverHandsStreamsToRipgrep(t *testing.T) {
 // A symlink alias can spell pseudo-filesystem content as an ordinary path —
 // /tmp/proc-alias -> /proc makes /tmp/proc-alias/version stat as a small
 // regular file — so the routing classifies what the target resolves to as
+// well as how it is spelled (#4574 round 3, MEDIUM). The aliased target
+// still gets searched, by the native arm, bounded by its read cap; and a
+// directory symlink in a walked tree contributes nothing: fs.WalkDir does
+// not descend through one, so the walk cannot reach pseudo content behind
+// an alias either.
 func TestGrepResolvesPseudoRootAliasesWhenRouting(t *testing.T) {
 	// Not parallel: stubPseudoFsRoots swaps the package's root list.
 	root := t.TempDir()
@@ -1761,6 +1807,9 @@ func TestGrepResolvesPseudoRootAliasesWhenRouting(t *testing.T) {
 }
 
 // The kernel's own /proc behind a symlink, the reviewer's exact fixture.
+// Classifying needs no privilege — resolving and stat'ing the alias never
+// reads the file, which is what makes kmsg, root-only to read, safe to
+// classify.
 func TestGrepResolvesAProcAliasWhenRouting(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("/proc exists only on Linux")
@@ -1887,6 +1936,8 @@ func TestConfinedGrepTimesOutWhenWalkStalls(t *testing.T) {
 // TestRipgrepDisclosureGrepTimesOutWithoutFailingCompletedSearch verifies that
 // when ripgrep finishes within the grep budget and a best-effort post-search
 // disclosure step (either rg --files oversize counting or the native exclusion
+// walk) exceeds the remaining shared budget, Grep preserves its completed
+// search result with the timed-out disclosure omitted while caller cancellation
 // still returns context.Canceled. Not parallel: swaps grepWalk.
 func TestRipgrepDisclosureGrepTimesOutWithoutFailingCompletedSearch(t *testing.T) {
 	root := realTempDir(t)

@@ -35,6 +35,12 @@ func stubMaxGlobMatches(t *testing.T, n int) {
 // TestGlobStopsAtTheDirectoryListingBudgetWithFileIdentity is the unit-scale
 // reproduction of #497: maxUnidentifiedGlobDirs only ever counted directories
 // whose FileInfo carries no file identity, but ext4/APFS/HFS+ give every
+// directory (dev, ino) identity, so the bound was unreachable on a real
+// filesystem. A `**` glob rooted at a huge real directory tree (like `/`) had
+// termination (the ancestor/SameFile cycle check) but no bound on the work or
+// memory it could spend getting there. This proves the bound now counts every
+// listing, not only identity-less ones — using a real os-backed tree so the
+// test cannot silently drift onto the identity-less arm the old bound covered.
 // Not parallel: it lowers maxGlobDirListings and replaces globBaseFS.
 func TestGlobStopsAtTheDirectoryListingBudgetWithFileIdentity(t *testing.T) {
 	const dirCount = 40
@@ -75,6 +81,12 @@ func TestGlobStopsAtTheDirectoryListingBudgetWithFileIdentity(t *testing.T) {
 // TestGlobTruncatesAtTheMatchCap proves globMatches's other missing bound: the
 // GlobWalk callback appended every match to the result slice forever, so a
 // `**` pattern with millions of hits accumulated all of them in memory before
+// GlobWithExclusions ever got a chance to return. The cap must also stop the
+// walk itself once it trips, not merely truncate the slice after a full walk
+// completes — a truncate-after-the-fact fix would satisfy the match count but
+// still pay the full listing cost, which is the resource the bug actually
+// wastes. That is why this compares against an uncapped control run over the
+// identical tree rather than a hand-picked listing count.
 // Not parallel: it replaces globBaseFS and lowers maxGlobMatches.
 func TestGlobTruncatesAtTheMatchCap(t *testing.T) {
 	const fileCount = 24
@@ -120,6 +132,7 @@ func TestGlobTruncatesAtTheMatchCap(t *testing.T) {
 // TestGlobWithExclusionsRefusesRatherThanTruncatingSilently proves requirement
 // (c): a caller with no budget of its own has no way to learn a result was
 // truncated, so GlobWithExclusions must refuse outright — a non-nil error —
+// rather than hand back a plausible-looking short list with a nil error.
 // Not parallel: it lowers maxGlobMatches.
 func TestGlobWithExclusionsRefusesRatherThanTruncatingSilently(t *testing.T) {
 	const fileCount = 24
@@ -135,6 +148,11 @@ func TestGlobWithExclusionsRefusesRatherThanTruncatingSilently(t *testing.T) {
 
 // TestGlobBudgetIsSharedAcrossBraceExpandedPatterns proves the budget has to
 // live at the glob call, not at each expanded pattern:
+// globpattern.Expand can turn one brace pattern into up to
+// globpattern.MaxExpansions (256) separately-walked patterns, and globMatches
+// runs a fresh globWalkFS per pattern. A budget scoped to that walk would let
+// a 256-way brace expansion multiply the cap by 256 instead of bounding the
+// call it belongs to. Two extensions stand in for two expansions here.
 // Not parallel: it lowers maxGlobMatches.
 func TestGlobBudgetIsSharedAcrossBraceExpandedPatterns(t *testing.T) {
 	const fileCount = 24
@@ -158,6 +176,16 @@ func TestGlobBudgetIsSharedAcrossBraceExpandedPatterns(t *testing.T) {
 // TestGlobStopsOnADirectoryWithTooManyEntries is the unit-scale reproduction
 // of #497's other half (roborev High): the listing budget and match cap only
 // ever get a say once a directory's ReadDir call returns, and os.DirFS's
+// ReadDir is os.ReadDir, which reads every entry before handing any of them
+// back — so one directory with millions of entries can exhaust memory before
+// either bound is ever consulted. pacedDirEntriesFS paces what a chunked
+// reader gets per call, the same short-read shape a real filesystem can hand
+// back, so a small fixture can still show a listing stopping after a few
+// chunks instead of needing a directory too large to build here. The read
+// counter and peakDirEntries are what tell a fix that stops early apart from
+// one that reads the whole directory and only then reports the refusal — a
+// result-only assertion cannot tell the two apart, but the OOM only the
+// former avoids.
 // Not parallel: it lowers maxGlobDirEntries and replaces globBaseFS.
 func TestGlobStopsOnADirectoryWithTooManyEntries(t *testing.T) {
 	const fileCount = 30
@@ -198,6 +226,16 @@ func TestGlobStopsOnADirectoryWithTooManyEntries(t *testing.T) {
 // TestGlobStopsWhenTooManyEntriesAreHeldLiveAcrossADeepTree proves the
 // call-wide live-entry bound catches what maxGlobDirEntries cannot: a walk
 // holds every ancestor directory's listing alive while it descends into a
+// child, so a deep tree's peak live total is the per-directory entry count
+// times its depth, not any single listing's size. Every directory in the
+// chain here holds fewer entries than a lowered maxGlobDirEntries, so the
+// per-directory cap never trips on its own, but the sum the walk is holding
+// live grows with every level it descends and crosses a lowered
+// maxGlobLiveEntries partway down. peakLiveEntries has to be checked
+// directly, not just the refusal, because a fix that walked the whole tree
+// and only complained at the end would return the same error this test's
+// errors.As check accepts; comparing what was actually held live against the
+// tree's full entry count is what tells the two apart.
 // Not parallel: it lowers maxGlobDirEntries and maxGlobLiveEntries and replaces globBaseFS.
 func TestGlobStopsWhenTooManyEntriesAreHeldLiveAcrossADeepTree(t *testing.T) {
 	root := t.TempDir()
@@ -268,6 +306,15 @@ func TestGlobStopsWhenTooManyEntriesAreHeldLiveAcrossADeepTree(t *testing.T) {
 // TestGlobSucceedsOnAWideShallowTreeUnderTheLiveEntryCeiling is the control
 // for TestGlobStopsWhenTooManyEntriesAreHeldLiveAcrossADeepTree above: it
 // holds the same 60 total entries (10 sibling directories of 5 files each,
+// plus the root's own 10-entry listing), but spread across siblings instead
+// of nested, so the walk only ever holds the root's listing plus whichever
+// one sibling it is currently reading — one directory's worth plus the root —
+// no matter how many siblings it has already finished with. The live-entry
+// budget is lowered to the same value the nested test uses, and the call
+// still has to succeed and report every match: a naive cumulative counter
+// that summed every listing ever made instead of releasing the ones the walk
+// has left would grow with every sibling visited and refuse partway through
+// this tree instead, which would break every large flat repository.
 // Not parallel: it lowers maxGlobDirEntries and maxGlobLiveEntries.
 func TestGlobSucceedsOnAWideShallowTreeUnderTheLiveEntryCeiling(t *testing.T) {
 	root := t.TempDir()
@@ -300,6 +347,10 @@ func TestGlobSucceedsOnAWideShallowTreeUnderTheLiveEntryCeiling(t *testing.T) {
 // TestGlobMatchesStartsItsLiveEntryAccountingFresh pins the other half of the
 // scoping rule: that globMatches actually applies it. Each expanded pattern
 // is its own traversal, and the ignore-discovery pass before them is another,
+// so a walk has to begin holding nothing. This hands globMatches a budget
+// that is already holding a root listing, as a finished earlier traversal
+// would leave it, and asks for a pattern whose own listing fits the ceiling
+// comfortably on its own.
 // Not parallel: it lowers maxGlobLiveEntries.
 func TestGlobMatchesStartsItsLiveEntryAccountingFresh(t *testing.T) {
 	const ceiling = 10
@@ -332,6 +383,16 @@ func TestGlobMatchesStartsItsLiveEntryAccountingFresh(t *testing.T) {
 // TestGlobLiveEntryTrackingIsScopedToOneTraversal proves the live-entry
 // ceiling is bookkeeping about ONE traversal rather than about the budget
 // object, which several traversals of a single call share. holdEntries keeps
+// every entry that is an ancestor of the directory being listed, which is
+// right inside a traversal — those listings really are still held — and wrong
+// across two, because a directory the previous traversal was holding when it
+// finished is not held any more. Root is an ancestor of everything, so
+// without a reset it survives forever and is counted against every later
+// traversal that starts beneath it.
+//
+// This drives the budget directly rather than through a glob call, so it
+// pins the rule itself instead of whatever order a particular call happens to
+// visit directories in.
 // Not parallel: it lowers maxGlobLiveEntries.
 func TestGlobLiveEntryTrackingIsScopedToOneTraversal(t *testing.T) {
 	const ceiling = 10
@@ -364,6 +425,20 @@ func TestGlobLiveEntryTrackingIsScopedToOneTraversal(t *testing.T) {
 // TestGlobStopsReadingAChunkedListingOnCancellation proves the other half of
 // reading a directory in chunks: readDirChunked's loop checks ctx between one
 // chunk and the next, so a cancellation landing mid-listing is noticed within
+// about one more chunk of work rather than after the whole directory has been
+// pulled through. cancelFS only checks ctx once, when a listing starts, and
+// the walk callback that finally sees ctx.Err() only runs after ReadDir
+// returns, so the call reports context.Canceled either way regardless of how
+// much of the directory the loop actually read — a test that checked only
+// the returned error would pass even if the loop read every remaining chunk
+// before giving up. What has to be pinned is the chunk loop itself stopping
+// promptly, which is why this also counts how many entries actually came out
+// of the directory file, the same way pacedDirEntriesFS's read counter does
+// for TestGlobStopsOnADirectoryWithTooManyEntries above. Losing the ctx check
+// between chunks would let the loop keep pulling chunks until the directory
+// is exhausted — up to maxGlobDirEntries/globDirChunk chunks of pointless
+// work after the caller asked to stop — while still reporting the same
+// context.Canceled this test's error check alone cannot tell apart from that.
 // Not parallel: it lowers globDirChunk and replaces globBaseFS.
 func TestGlobStopsReadingAChunkedListingOnCancellation(t *testing.T) {
 	const fileCount = 40
@@ -405,6 +480,11 @@ func (c countingReadDirFS) ReadDir(name string) ([]fs.DirEntry, error) {
 // TestGlobCapsASingleTermBraceWalkWhileWalking pins the High from the cdd6d21
 // review: doublestar buffers brace-alternative matches internally
 // (globAltsWalk) and only then invokes the walk callback, so a pattern like
+// {**}/f.txt that our expansion left untouched materialized the whole subtree
+// — 414 listings on the 200-directory fixture here — before budget.match()
+// ever ran. Unwrapping single-term braces in Expand puts the walk on the plain
+// ** shape, so the cap trips while walking: the brace walk must cost about
+// the same handful of listings as the equivalent ** walk, not the whole tree.
 // Not parallel: it overrides maxGlobMatches and replaces globBaseFS.
 func TestGlobCapsASingleTermBraceWalkWhileWalking(t *testing.T) {
 	root := t.TempDir()
@@ -447,6 +527,12 @@ func TestGlobCapsASingleTermBraceWalkWhileWalking(t *testing.T) {
 // TestGlobWalkRetainsIdentityOnlyForThePathBeingWalked pins the walk's own
 // memory cost, the third defect behind #497. The ancestor cycle check in
 // admit consults only the ancestors of the directory it is admitting, so what
+// the walk holds has to scale with the depth of the path it is on and not
+// with how many directories it has listed in total. A wide, shallow tree
+// (siblings, not nesting) separates the two: 30 siblings are 30 listings at
+// depth one. It builds a real tree so hasFileIdentity is true throughout, and
+// reads retained() rather than measuring memory, which would be flaky to
+// assert on directly.
 func TestGlobWalkRetainsIdentityOnlyForThePathBeingWalked(t *testing.T) {
 	t.Parallel()
 	const siblingCount = 30
@@ -484,6 +570,15 @@ func TestGlobWalkRetainsIdentityOnlyForThePathBeingWalked(t *testing.T) {
 // TestGlobWalkRefusesACycleThroughAnUnlistedAncestor pins the ancestor check
 // for the exact shape doublestar creates when a pattern's meta-free prefix
 // names a path directly: the very first listing the walk ever makes can be
+// several levels below the root, so neither the root (".") nor the path's own
+// parent has ever been pushed onto the chain. identity's fallback (a fresh
+// fs.Stat on a chain miss) has to find the cycle anyway, by walking up to an
+// ancestor it has never listed and stat'ing it fresh.
+//
+// This is a characterization pin, not a red test: it already passes on the
+// current tree. It would fail if identity's chain-miss fallback were replaced
+// by an always-false lookup, since then nothing would catch the cycle before
+// the walk ever lists "." or "a".
 func TestGlobWalkRefusesACycleThroughAnUnlistedAncestor(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -505,6 +600,10 @@ func TestGlobWalkRefusesACycleThroughAnUnlistedAncestor(t *testing.T) {
 // TestGlobBudgetErrorRecordsWhetherTheWalkCouldDetectCycles asserts the
 // budget refusal structurally rather than by matching its prose: a caller
 // (or a test) has to be able to tell "this filesystem could never have
+// detected a symlink cycle" from "this really is an enormous tree" without
+// parsing a sentence. cycleSafe carries that distinction — false for an
+// identity-less fstest.MapFS, which can never rule out a cycle, true for an
+// os.DirFS tree, which can — and budget records the bound that was crossed.
 // Not parallel: it lowers maxGlobDirListings.
 func TestGlobBudgetErrorRecordsWhetherTheWalkCouldDetectCycles(t *testing.T) {
 	stubMaxGlobDirListings(t, 1)
@@ -547,6 +646,18 @@ func TestGlobBudgetErrorRecordsWhetherTheWalkCouldDetectCycles(t *testing.T) {
 // TestSandboxedGlobTruncatesToAStablePrefix proves the sandboxed walk's match
 // cap truncates to a deterministic prefix rather than to whichever entries
 // the filesystem's raw directory order happened to hand back first.
+// secureDirFS.ReadDir sorts its entries lexically after reading a directory,
+// so which files survive a cap tripping mid-listing is the glob's business,
+// not an accident of the fd-backed listing's own order (which has no
+// ordering guarantee of its own to begin with). Every file is written in
+// reverse-lexical order and given an identical mtime, so neither creation
+// order nor modification time can accidentally line up with the alphabetical
+// order the sort guarantees, and two back-to-back runs over the unchanged
+// tree must agree with each other and with that order. An unsorted ReadDir
+// would let the raw fd order decide which files survive truncation instead,
+// breaking the fixture's guarantee that both runs and the lexically-first
+// "want" prefix agree with each other: that is the only way this test can
+// fail.
 // Not parallel: it lowers maxGlobMatches.
 func TestSandboxedGlobTruncatesToAStablePrefix(t *testing.T) {
 	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
@@ -594,6 +705,8 @@ func TestSandboxedGlobTruncatesToAStablePrefix(t *testing.T) {
 // TestGlobMatchesReportsCancellationAfterTheCapTripped proves globMatches's
 // cap fast path does not shadow a cancellation that landed at the same
 // moment: budget.full() returning early must still check ctx first, or a
+// call cancelled right after the cap tripped comes back reporting truncated
+// success instead of the cancellation the caller actually asked for.
 func TestGlobMatchesReportsCancellationAfterTheCapTripped(t *testing.T) {
 	t.Parallel()
 	budget := newGlobBudget("glob")
@@ -610,6 +723,10 @@ func TestGlobMatchesReportsCancellationAfterTheCapTripped(t *testing.T) {
 // TestGlobChargesThePatternWalkOnTheDefaultIgnoreExclusionPath covers the
 // arm the tool actually calls: include_ignored defaults to false, so a
 // .gitignore scan runs over the base before the pattern walk starts. That
+// scan is a separate traversal with its own bound (see the stacked PR that
+// budgets it); what this pins is that its presence does not stop the pattern
+// walk's own listings from being charged, so the default path is bounded
+// rather than silently exempt.
 // Not parallel: it lowers maxGlobDirListings.
 func TestGlobChargesThePatternWalkOnTheDefaultIgnoreExclusionPath(t *testing.T) {
 	const dirCount = 40
@@ -633,6 +750,15 @@ func TestGlobChargesThePatternWalkOnTheDefaultIgnoreExclusionPath(t *testing.T) 
 // TestGlobBudgetErrorAdviceDependsOnTheOperationAndTheBound pins that advice
 // and entryAdvice each name the lever that can actually fix the refusal they
 // describe, not one that only sounds plausible. A model acts on this advice
+// directly: a grep's pattern is a regex applied to file contents after the
+// walk has already listed everything, so narrowing it cannot reduce how much
+// the walk lists, while a glob's pattern controls what gets listed in the
+// first place, and one oversized directory is a different lever again from a
+// whole call's listing count. Advice that names the wrong lever sends a model
+// off to change something that cannot help, so this asserts the three
+// distinctions structurally instead of embedding any method's wording:
+// collapsing any one of them to a single return value still passes every
+// other test in this package.
 func TestGlobBudgetErrorAdviceDependsOnTheOperationAndTheBound(t *testing.T) {
 	t.Parallel()
 	grepListings := &globBudgetError{op: "grep", kind: budgetListings}
@@ -655,6 +781,8 @@ func TestGlobBudgetErrorAdviceDependsOnTheOperationAndTheBound(t *testing.T) {
 // TestTruncatedAtReportsTheCapThatTripped pins that the reported cap is the
 // one in force when truncation happened, not whatever the global holds when
 // the caller gets around to reading it. Reading the global would misreport any
+// time the two differ, and the value goes into a message a model acts on, so
+// it has to describe the bound that actually cut the listing short.
 // Not parallel: it overrides maxGlobMatches.
 func TestTruncatedAtReportsTheCapThatTripped(t *testing.T) {
 	const trippedAt = 3
@@ -720,6 +848,12 @@ func globCancelTree() fstest.MapFS {
 // TestGlobMatchesStopsOnContextCancellation proves the other half of #369: an
 // in-flight glob must abort when its context is cancelled and report the
 // cancellation, so job_stop and session teardown can actually stop a walk
+// instead of only asking. doublestar swallows I/O errors, so a cancelled walk
+// would otherwise come back as a short result with a nil error.
+//
+// The promptness half is measured against a completed walk over the same tree
+// rather than a hand-picked constant, so the bound stays meaningful if
+// doublestar's traversal changes shape.
 func TestGlobMatchesStopsOnContextCancellation(t *testing.T) {
 	tree := globCancelTree()
 
@@ -753,6 +887,7 @@ func TestGlobMatchesStopsOnContextCancellation(t *testing.T) {
 // TestGlobMatchesSurvivesAnUnreadableDirectory pins the property that makes
 // the abort safe to build on: aborting on the cancellation must not turn every
 // other I/O failure into a failed glob. A directory the walk cannot read is
+// still skipped, and the matches around it are still returned.
 func TestGlobMatchesSurvivesAnUnreadableDirectory(t *testing.T) {
 	root := t.TempDir()
 	for _, dir := range []string{"readable", "locked"} {
@@ -796,6 +931,12 @@ func TestGlobWithExclusionsReportsCancellation(t *testing.T) {
 // TestGlobWithExclusionsStopsMidWalk is the exported-entry-point version of
 // the contract: a walk cancelled once it is already under way must come back
 // as a cancellation, not as the partial list it had collected by then.
+//
+// Promptness is not measured here and cannot be: the counter reaches the walk
+// only from inside GlobWithExclusions' own ctx wrapper, which short-circuits
+// before delegating, so post-cancellation calls never reach it. That
+// measurement lives in TestGlobMatchesStopsOnContextCancellation, where the
+// test owns the layering.
 func TestGlobWithExclusionsStopsMidWalk(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -817,6 +958,9 @@ func TestGlobWithExclusionsStopsMidWalk(t *testing.T) {
 // TestLoadIgnoreSetReportsCancellation pins the discovery half of the
 // cancellation contract: a discovery walk over an already-cancelled context
 // reports the cancellation rather than a partial (here empty) rule set with a
+// nil error. Without it a default glob or grep keeps traversing after
+// cancellation and only surfaces the cancellation once discovery finishes —
+// or never, if the walk completes while cancelled.
 func TestLoadIgnoreSetReportsCancellation(t *testing.T) {
 	tree := fstest.MapFS{
 		"a/b/.gitignore": &fstest.MapFile{Data: []byte("*.log\n")},
@@ -853,6 +997,8 @@ func (c *cancelOnDirReadFS) ReadDir(name string) ([]fs.DirEntry, error) {
 // TestLoadIgnoreSetStopsBetweenEntries pins the promptness half the error-path
 // check cannot see: a cancellation landing after a directory was successfully
 // read keeps delivering that directory's remaining entries with a nil error,
+// and no file is ever opened again, so nothing observes the cancellation. The
+// walk must still report it rather than a partial rule set with a nil error.
 func TestLoadIgnoreSetStopsBetweenEntries(t *testing.T) {
 	t.Run("between entries", func(t *testing.T) {
 		tree := fstest.MapFS{".gitignore": &fstest.MapFile{Data: []byte("root.log\n")}}
@@ -897,6 +1043,7 @@ func TestGlobWithBudgetRefusesANilBudget(t *testing.T) {
 // TestSandboxedGlobReportsCancellation covers the arm the off-sandbox tests
 // never reach: sandboxed sessions run the same walk over a secureDirFS, and a
 // cancellation there must surface as an error too rather than as a
+// plausible-looking empty result.
 func TestSandboxedGlobReportsCancellation(t *testing.T) {
 	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
 	nest := filepath.Join(worktree, "deep", "nest")
@@ -924,6 +1071,7 @@ func TestSandboxedGlobReportsCancellation(t *testing.T) {
 // TestGlobMatchExcludedReportsCancellation covers the post-walk exclusion
 // filter: a cancellation landing between the walk and the filter must be
 // reported rather than answered as a plausible result with a nil error —
+// the failure mode the walk itself no longer has.
 func TestGlobMatchExcludedReportsCancellation(t *testing.T) {
 	ignores := loadIgnoreSetFromLines(t, ".", "dir/")
 
@@ -945,6 +1093,7 @@ func TestGlobMatchExcludedReportsCancellation(t *testing.T) {
 // TestSortPathsByMtimeDescStopsOnCancellation pins the last uncancellable
 // stretch of the glob: stat'ing a large result set to order it. The check has
 // to sit inside the stat loop, so cancelling part-way through stops the
+// remaining stats rather than only being noticed once they are all done.
 func TestSortPathsByMtimeDescStopsOnCancellation(t *testing.T) {
 	paths := mtimeFixture(t, 10)
 
@@ -1029,6 +1178,10 @@ func grepArms() []grepArm {
 // TestGlob_ScopedDefaultsExcludeDotAndIgnoredPaths pins both arms' default
 // glob scoping: the tracked file survives while VCS internals, worktree
 // scratch dirs, gitignored dependency dirs and gitignored file patterns stay
+// out. The sandboxed arm routes through sandboxFS.glob (env.Sandbox set),
+// which duplicates rather than shares the off path's exclusion wiring in
+// securepath_browse.go — without it a divergence between the two
+// implementations would go undetected.
 func TestGlob_ScopedDefaultsExcludeDotAndIgnoredPaths(t *testing.T) {
 	t.Parallel()
 	for _, arm := range envArms() {
@@ -1096,6 +1249,8 @@ func TestGlob_IncludeIgnoredRestoresScopedPaths(t *testing.T) {
 // TestGrepNative_ScopedDefaultsExcludeDotAndIgnored pins both arms' default
 // grep scoping: a common needle in every fixture file surfaces only the
 // ordinary tracked file. The sandboxed arm routes through sandboxFS.grepNative
+// (env.Sandbox set), which is the code path a real sandboxed session always
+// uses for grep — see LocalExecutionEnvironment.Grep.
 func TestGrepNative_ScopedDefaultsExcludeDotAndIgnored(t *testing.T) {
 	t.Parallel()
 	for _, arm := range grepArms() {
@@ -1136,6 +1291,13 @@ func TestGrepNative_ScopedDefaultsExcludeDotAndIgnored(t *testing.T) {
 // TestGrepNative_GlobFilterSelectsHiddenAndIgnoredFiles pins the adopted
 // ripgrep -g override semantics (#6201) on both arms: an explicit glob filter
 // selects the dot-prefixed and gitignored FILES it names, so they are searched
+// instead of dropped by the defaults. The override never un-prunes a
+// directory — hidden and gitignored directories stay excluded even when the
+// filter matches a file inside them, exactly as ripgrep behaves — and with no
+// filter the defaults hold unchanged (pinned by the test above). The sandboxed
+// arm mirrors the plain path through sandboxFS.grepNative, which shares the
+// walk but must be pinned separately: it is the code path a real sandboxed
+// session always uses.
 func TestGrepNative_GlobFilterSelectsHiddenAndIgnoredFiles(t *testing.T) {
 	t.Parallel()
 	for _, arm := range grepArms() {
@@ -1188,6 +1350,8 @@ func TestGrepNative_GlobFilterSelectsHiddenAndIgnoredFiles(t *testing.T) {
 // TestSandboxedGrepNative_GlobFilterNeverSurfacesAMaskedPath pins the one
 // hard constraint of the override (#6201): a positive glob never surfaces a
 // masked permission-boundary path. The masked check runs before the filter is
+// consulted, so a file in a denylisted directory stays excluded no matter what
+// the filter names, while an unmasked file the same filter names is searched.
 func TestSandboxedGrepNative_GlobFilterNeverSurfacesAMaskedPath(t *testing.T) {
 	t.Parallel()
 	env, home, _ := sandboxedEnvWithDenylist(t, sandbox.ModeReadOnly, filepath.Join("~", "vault"))
@@ -1210,6 +1374,9 @@ func TestSandboxedGrepNative_GlobFilterNeverSurfacesAMaskedPath(t *testing.T) {
 // TestGlobWithExclusions_FullyFilteredReportsExcludedCount proves D2 on both
 // arms: a glob pattern that only matches paths the default dotfile/gitignore
 // exclusion drops returns zero matches AND a non-zero excluded count, so a
+// caller can tell "genuinely nothing matched" apart from "everything matched
+// was filtered out". include_ignored=true must restore both the match and
+// report zero excluded (nothing was filtered).
 func TestGlobWithExclusions_FullyFilteredReportsExcludedCount(t *testing.T) {
 	t.Parallel()
 	for _, arm := range envArms() {
@@ -1244,6 +1411,8 @@ func TestGlobWithExclusions_FullyFilteredReportsExcludedCount(t *testing.T) {
 
 // TestGrepNative_FullyFilteredReportsExclusion proves D2's grep half on both
 // arms: a pattern that only matches inside a gitignored path (node_modules)
+// returns an explanatory "0 matches; N ... excluded" string rather than a bare
+// "", which would be indistinguishable from a genuine no-match.
 func TestGrepNative_FullyFilteredReportsExclusion(t *testing.T) {
 	t.Parallel()
 	for _, arm := range grepArms() {
@@ -1268,6 +1437,9 @@ func TestGrepNative_FullyFilteredReportsExclusion(t *testing.T) {
 // TestBestEffortCount pins the best-effort disclosure rule the grep count
 // sites share: a successful count passes through (even under a cancelled
 // context — the call sites check cancellation themselves afterward), a count
+// that failed while the search was cancelled reports the cancellation, and
+// any other failure reads as zero so a failed listing is never disclosed as
+// an empty one.
 func TestBestEffortCount(t *testing.T) {
 	t.Parallel()
 	cancelled, cancel := context.WithCancel(context.Background())
@@ -1352,6 +1524,8 @@ func sortedCopy(paths []string) []string {
 // TestGlobDoesNotTraverseDirectorySymlinkLoops is the unit-scale reproduction
 // of #369: find_files with a `**` pattern rooted at / never returned because
 // the walk followed /proc/<pid>/root back to / and recursed. The glob must
+// terminate and must report the single real match, not the copies reachable
+// through the loop.
 func TestGlobDoesNotTraverseDirectorySymlinkLoops(t *testing.T) {
 	t.Parallel()
 	root, wantMatch := globLoopFixture(t)
@@ -1386,6 +1560,8 @@ func TestGlobDoesNotTraverseDirectorySymlinkLoops(t *testing.T) {
 // TestGlobReportsMatchesThroughANonCyclicDirectorySymlink pins the cost of
 // getting termination wrong: refusing every directory symlink (rather than
 // only the ones that re-enter the walk) silently drops every file reachable
+// through a node_modules-style link, which is exactly how this repo's own
+// fleets are laid out. Both names for the same sources must match.
 func TestGlobReportsMatchesThroughANonCyclicDirectorySymlink(t *testing.T) {
 	t.Parallel()
 	root, want := globAliasFixture(t)
@@ -1402,6 +1578,8 @@ func TestGlobReportsMatchesThroughANonCyclicDirectorySymlink(t *testing.T) {
 // TestGlobLiteralAndWildcardSegmentsAgreeThroughASymlink covers the
 // self-inconsistency the same over-broad rule produced: doublestar never
 // consults directory-ness for the meta-free prefix of a pattern, so a
+// literally-spelled symlinked directory was traversed while a wildcard segment
+// naming that same directory was not. Spelling must not change the answer.
 func TestGlobLiteralAndWildcardSegmentsAgreeThroughASymlink(t *testing.T) {
 	t.Parallel()
 	root, _ := globAliasFixture(t)
@@ -1427,6 +1605,8 @@ func TestGlobLiteralAndWildcardSegmentsAgreeThroughASymlink(t *testing.T) {
 // TestGlobWalkFSBoundsAFilesystemWithoutFileIdentity covers the backstop for
 // the case cycle detection cannot serve: a filesystem whose entries carry no
 // (device, inode) identity to compare. The walk is bounded by how many
+// listings it makes there, and running out says so rather than handing back
+// the short list it happened to collect.
 func TestGlobWalkFSBoundsAFilesystemWithoutFileIdentity(t *testing.T) {
 	t.Parallel()
 	tree := fstest.MapFS{"dir/file.txt": &fstest.MapFile{Data: []byte("x")}}
@@ -1451,6 +1631,9 @@ func TestGlobWalkFSBoundsAFilesystemWithoutFileIdentity(t *testing.T) {
 // TestGlobWalkFSKnowsWhenIdentityIsAvailable pins the discrimination the
 // backstop turns on: identity decides how running out of budget is EXPLAINED,
 // not whether a listing counts toward it. An os-backed filesystem is bounded
+// by the cycle check too, so its listings are charged to the budget exactly
+// like an identity-less filesystem's — only the message a refusal gives once
+// the bound trips differs.
 func TestGlobWalkFSKnowsWhenIdentityIsAvailable(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -1474,6 +1657,7 @@ func TestGlobWalkFSKnowsWhenIdentityIsAvailable(t *testing.T) {
 // TestSortPathsByMtimeDescStatsEachPathOnce guards the post-walk phase against
 // the shape it had before: two Stat calls inside the sort comparator, so an
 // n-path result cost O(n log n) stats and a large one spent seconds in an
+// uninterruptible sort. Decorating once means exactly one stat per path.
 // Not parallel: it replaces sortPathStat.
 func TestSortPathsByMtimeDescStatsEachPathOnce(t *testing.T) {
 	paths := mtimeFixture(t, 8)
@@ -1672,6 +1856,9 @@ func globPerPatternResult(t *testing.T, root, pattern string, includeIgnored boo
 // TestGlobExclusionDoesNotRestatTheWalk pins the cost shape of the default
 // exclusion path: a match's directory-ness arrives from the walk's own
 // directory entry, so filtering the matches against the .gitignore rules
+// spends no stat of its own. Both arms below walk the same tree under the
+// same patterns — only the filter differs — so any extra stat the filtered
+// arm spends is the filter re-asking a question the walk already answered.
 func TestGlobExclusionDoesNotRestatTheWalk(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -1712,6 +1899,7 @@ func TestGlobExclusionDoesNotRestatTheWalk(t *testing.T) {
 // TestGlobDirOnlyIgnoreRulesFollowTheMatchType pins what the carried
 // directory entry must preserve in the filter: a trailing-slash .gitignore
 // rule drops a matched directory and keeps a matched file of the same name,
+// through both traversal shapes.
 func TestGlobDirOnlyIgnoreRulesFollowTheMatchType(t *testing.T) {
 	t.Parallel()
 	run := func(t *testing.T, layout []string, links [][2]string, patterns []string) (root string, matches []string, excluded int) {
@@ -1797,6 +1985,15 @@ func TestGlobDirOnlyIgnoreRulesFollowTheMatchType(t *testing.T) {
 // TestGlobBraceExpansionMatchesEveryAlternativeIdentically is the equivalence
 // half of the shared-walk change: a brace pattern must report exactly the paths,
 // exclusion count and order the per-pattern loop reported, whether or not its
+// alternatives overlap. Its tree is built in t.TempDir(), never taken from the
+// checkout, so a developer's working tree — large, and changing under a
+// concurrent editor or agent — cannot slow it or flake it (#6649).
+//
+// The table's axis is why a pattern does or does not share its walk. Two
+// recursive alternatives under one prefix are the case the shared walk
+// collapses; alternatives with different roots, a selective first component,
+// one literal term, or distinct last components each exercise a different reason
+// a pattern keeps its own walk, and all of them must still agree.
 func TestGlobBraceExpansionMatchesEveryAlternativeIdentically(t *testing.T) {
 	t.Parallel()
 	root := globBraceTree(t)
@@ -1838,6 +2035,8 @@ func TestGlobBraceExpansionMatchesEveryAlternativeIdentically(t *testing.T) {
 // TestGlobBraceExpansionListsOverlappingSubtreesOnce is the work half: two
 // recursive alternatives sharing a prefix must cost one traversal of that
 // subtree, not one each. The bound is expressed against the single-pattern walk
+// over the same tree rather than against a constant, so it stays meaningful if
+// the walk itself changes shape.
 // Not parallel: it replaces globBaseFS.
 func TestGlobBraceExpansionListsOverlappingSubtreesOnce(t *testing.T) {
 	root := globBraceTree(t)
@@ -1884,6 +2083,9 @@ func TestGlobBraceExpansionListsOverlappingSubtreesOnce(t *testing.T) {
 // TestGlobSharedWalkRefusesWhenTheBudgetRunsOut pins the hazard a shared walk
 // creates: one traversal serving several alternatives must still honour the
 // call's listing budget, and must refuse rather than hand back the subtree it
+// managed to list. A shared walk that quietly stopped listing would return a
+// plausible-looking short answer for every alternative at once, which is exactly
+// the silent-empty answer the budget exists to prevent.
 // Not parallel: it replaces globBaseFS and lowers maxGlobDirListings.
 func TestGlobSharedWalkRefusesWhenTheBudgetRunsOut(t *testing.T) {
 	root := globBraceTree(t)
@@ -1920,6 +2122,7 @@ func TestGlobSharedWalkRefusesWhenTheBudgetRunsOut(t *testing.T) {
 // TestGlobSharedWalkSharesTheMatchCapAcrossAlternatives pins that a shared walk
 // charges the call's match cap once per candidate path rather than once per
 // alternative, and so shares one cap across the alternatives exactly as the
+// per-pattern loop did.
 // Not parallel: it lowers maxGlobMatches.
 func TestGlobSharedWalkSharesTheMatchCapAcrossAlternatives(t *testing.T) {
 	root := globBraceTree(t)
@@ -1945,6 +2148,9 @@ func TestGlobSharedWalkSharesTheMatchCapAcrossAlternatives(t *testing.T) {
 // TestGlobBraceExpansionNeverListsASubtreeItsPatternsCannotReach pins that
 // grouping is by literal prefix plus a **-rooted remainder: a pattern whose
 // first component after the prefix is selective keeps its own walk, so a shared
+// cover never lists a directory that pattern's own walk would leave out. The
+// fixture has a large sibling directory the pattern cannot match inside, which
+// is what a too-eager cover would walk into.
 // Not parallel: it replaces globBaseFS.
 func TestGlobBraceExpansionNeverListsASubtreeItsPatternsCannotReach(t *testing.T) {
 	root := t.TempDir()
@@ -1977,6 +2183,14 @@ func TestGlobBraceExpansionNeverListsASubtreeItsPatternsCannotReach(t *testing.T
 // TestGlobBraceExpansionRejectsAMalformedAlternative pins that sharing a walk
 // does not turn a bad pattern into an empty success. A per-pattern walk gets
 // that check from doublestar.GlobWalk, which validates before walking; the
+// shared walk's only validator is doublestar.Match inside the visit callback,
+// so it rejected a malformed alternative only where the cover walk happened to
+// offer it a path. "missing/**/{a,b}[" against a base with no "missing" walked
+// nowhere, matched nothing, and answered a nil error.
+//
+// Both tree shapes are exercised, because the empty one is what hid the defect:
+// with files present the walk reached a path and the error surfaced, so a test
+// over a populated tree alone would have passed against the bug.
 func TestGlobBraceExpansionRejectsAMalformedAlternative(t *testing.T) {
 	t.Parallel()
 	empty := t.TempDir()

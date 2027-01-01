@@ -251,6 +251,7 @@ func TestConfinedEmptyDirectoryDelete(t *testing.T) {
 // A write that opened a page's directory before memory_delete pruned it
 // fails instead of landing in the detached directory: the kernel refuses to
 // create an entry in a removed directory (ENOENT; Linux checks IS_DEADDIR),
+// so the page is never silently lost and the writer can retry.
 func TestConfinedWriteIntoAPrunedDirectoryFails(t *testing.T) {
 	t.Parallel()
 	env, err := NewConfinedFileEnvironment(t.TempDir(), "memory/personal")
@@ -690,6 +691,7 @@ func checkRootAbsent(t *testing.T, root string) {
 // TestSandboxMutations_RefuseUnderDeadRoot pins the named recovery for relative
 // mutations under a dead sandbox root across the symlink layouts that anchor
 // the session: the call must return ErrWorkingDirectoryUnavailable, never an
+// outside-root denial or a silent success.
 func TestSandboxMutations_RefuseUnderDeadRoot(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -982,6 +984,7 @@ func TestSandboxMutations_RefuseUnderDeadRootAndLeaveRecreatedRootEmpty(t *testi
 // T2: the discriminator. A root renamed aside leaves the logical path missing
 // while its captured descriptor is live. That must NOT be refused — the write
 // stays anchored to the captured directory, exactly as the confined-file
+// recovery root requires. This pins "unlinked", not "path missing".
 func TestSandboxMutations_RenamedRootIsNotRefused(t *testing.T) {
 	t.Parallel()
 	env, _, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
@@ -1051,6 +1054,11 @@ func TestSandboxMutations_LiveRootRelativeStillWorks(t *testing.T) {
 // F2 (roborev 42975, finding 2): two writable roots that canonicalize to the
 // same directory must share one cached descriptor, so the liveness answer comes
 // from the descriptor the subsequent operation will use. With /real/wt and
+// /alias -> /real/wt, a prior write caches only /real/wt. After deletion and
+// recreation of /real/wt, selecting the uncached alias opens the replacement
+// and reports a live root while the removal uses the stale primary descriptor,
+// which reports success instead of the named recovery. The guard selects the
+// cached primary root, whose descriptor is the unlinked directory.
 func TestSandboxMutations_EquivalentRootsShareTheLivenessAnswer(t *testing.T) {
 	t.Parallel()
 	base := realTempDir(t)
@@ -1728,6 +1736,11 @@ func TestFileToolEnforceableRequiresSecureOpen(t *testing.T) {
 // TestRemoveEmptyDirSurvivesUnlinkPermission pins the directory-removal fallback
 // against the Darwin/Linux errno difference: unlink(dir) returns EPERM on macOS
 // and EISDIR on Linux, so the fallback cannot key on EISDIR. Injecting EPERM for
+// the plain unlink and delegating the directory removal to the real syscall proves
+// an empty in-root directory is still removed (not reported as EPERM).
+//
+// Unix-only because it swaps the secureUnlinkat seam, which exists only where the
+// fd-anchored enforcement layer compiles (securepath_fdops_unix.go).
 // Not parallel: swaps a package-level seam.
 func TestRemoveEmptyDirSurvivesUnlinkPermission(t *testing.T) {
 	env, _, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
@@ -1822,6 +1835,11 @@ func TestRemoveRegularFileUnlinkErrors(t *testing.T) {
 // TestLoadIgnoreSetSkipsMaskedSubtree: loadIgnoreSet, driven with the same
 // secureDirFS and masking skip predicate sandboxFS.glob/grepNative wire it
 // with, never descends into (and so never reads a .gitignore from) a masked
+// subtree — proving I3: prior to this fix, loadIgnoreSet had no way to skip
+// masked paths at all, so a sandboxed session's glob/grep would read
+// .gitignore files inside a policy-masked directory (e.g. ~/.ssh, an AWS
+// credentials dir). A non-masked .gitignore elsewhere under the same base
+// must still be picked up, so this also proves the fix doesn't over-skip.
 func TestLoadIgnoreSetSkipsMaskedSubtree(t *testing.T) {
 	t.Parallel()
 	env, home, _ := sandboxedEnvWithDenylist(t, sandbox.ModeReadOnly, filepath.Join("~", "vault"))
@@ -1875,6 +1893,9 @@ func TestLoadIgnoreSetSkipsMaskedSubtree(t *testing.T) {
 // TestSandboxedGlobReusesIgnoreMatchersAcrossCalls is the sandboxed half of the
 // entry-point proof: the sandboxed glob walks a different filesystem (a
 // secureDirFS over a held fd) and reaches the shared cache through globCached,
+// so the cache must be asserted through env.Glob rather than through the
+// helper, which is handed a cache directly and therefore stayed green while no
+// call site passed one.
 func TestSandboxedGlobReusesIgnoreMatchersAcrossCalls(t *testing.T) {
 	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
 	writeTestFile(t, filepath.Join(worktree, ".gitignore"), "*.log\n!keep.log\n")
@@ -1915,6 +1936,8 @@ func TestSandboxedGlobReusesIgnoreMatchersAcrossCalls(t *testing.T) {
 // TestNilEnvironmentReadsIgnoreRulesUncached pins the fallback the cache has to
 // keep: only a nil environment answers a nil cache, so its searches must still
 // read and compile rules instead of panicking or matching nothing. A
+// struct-literal environment takes the other path — ignoreMatcherCacheFor fills
+// its cache in on first use — which the second half of this test asserts.
 func TestNilEnvironmentReadsIgnoreRulesUncached(t *testing.T) {
 	t.Parallel()
 	if cache := (*LocalExecutionEnvironment)(nil).ignoreMatcherCacheFor(); cache != nil {

@@ -340,20 +340,10 @@ type Session struct {
 	// until the next consuming assistant turn settles. Guarded by mu.
 	pendingToolPreviews map[string]string
 
-	// Memory environments are independent of workspace policy and cwd.
-	memoryMu         sync.Mutex
-	memoryEnvs       map[string]*execenv.LocalExecutionEnvironment
-	memoryRoots      map[string]*execenv.ConfinedFileRoot
-	memoryEnvUsers   map[*execenv.LocalExecutionEnvironment]int
-	memoryEnvFlights map[string]*memoryEnvironmentFlight
-	memoryClosed     bool
-	// memoryView is what the session already knows of its memory, per scope:
-	// the index baselines, the read pages, the last projections and the
-	// freshness of the index reads in flight.
-	memoryView memoryview.View
-	// The sole automatic reader per scope owns cleanup until it returns.
-	// Admission and retirement share memoryMu, including the pre-read window.
-	memoryIndexReaders map[string]*execenv.LocalExecutionEnvironment
+	// memory owns confined scope environments, roots, leases, setup flights,
+	// automatic index readers, close state, and the session's projection View.
+	// Independent of workspace policy and cwd.
+	memory memoryview.Runtime
 
 	// --- Synchronization / lock discipline ---
 	//

@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
+	"primeradiant.com/evener/llm"
 )
 
 // marshalFind runs the search and returns the JSON-marshaled wire bytes (the
@@ -404,6 +406,217 @@ func TestFind_ChildrenOf_BareIDResolvesCrossBucket(t *testing.T) {
 	if title, _ := matches[0]["title"].(string); title != "legacy child" {
 		t.Errorf("child title = %q, want %q", title, "legacy child")
 	}
+}
+
+func TestFormatSessionFindings_Details(t *testing.T) {
+	t.Parallel()
+
+	t.Run("full record with parent, project, snippets, scan-truncated", func(t *testing.T) {
+		t.Parallel()
+		scanned := 3
+		truncated := true
+		env := Envelope{
+			ScopeApplied:  scopeAllProjects,
+			Scanned:       &scanned,
+			ScanTruncated: &truncated,
+			Matches: []SessionRecord{{
+				TranscriptRef: "local:abc",
+				Kind:          KindSubagent,
+				Title:         "A task",
+				UpdatedAt:     time.Unix(1000, 0).UTC(),
+				ApproxTurns:   7,
+				ParentRef:     "local:parent",
+				Project:       "proj",
+				IsCurrent:     true,
+				Snippets:      []Snippet{{Seq: 4, Role: "assistant", Snippet: "hello needle"}},
+			}},
+		}
+		got := FormatFindings(env)
+		for _, want := range []string{
+			"1. local:abc — A task",
+			"project proj",
+			"· current",
+			"parent: local:parent",
+			"seq 4 (assistant): hello needle",
+			"1 match ",
+			"scanned 3",
+			"scan truncated",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("findings missing %q:\n%s", want, got)
+			}
+		}
+	})
+
+	t.Run("plural footer", func(t *testing.T) {
+		t.Parallel()
+		env := Envelope{
+			ScopeApplied: scopeCurrentProject,
+			Matches: []SessionRecord{
+				{TranscriptRef: "a", Kind: KindRoot, UpdatedAt: time.Unix(0, 0).UTC()},
+				{TranscriptRef: "b", Kind: KindRoot, UpdatedAt: time.Unix(0, 0).UTC()},
+			},
+		}
+		if got := FormatFindings(env); !strings.Contains(got, "2 matches") {
+			t.Fatalf("expected plural footer, got %q", got)
+		}
+	})
+}
+
+func TestFindBuckets(t *testing.T) {
+	t.Parallel()
+
+	t.Run("non-all scope is current project", func(t *testing.T) {
+		t.Parallel()
+		buckets, scope, _ := findBuckets("/state/dir", scopeCurrentProject)
+		if scope != scopeCurrentProject || len(buckets) != 1 || buckets[0] != "/state/dir" {
+			t.Fatalf("got buckets=%v scope=%q", buckets, scope)
+		}
+	})
+
+	t.Run("all-projects under flat dir degrades to current", func(t *testing.T) {
+		t.Parallel()
+		buckets, scope, _ := findBuckets(t.TempDir(), scopeAllProjects)
+		if scope != scopeCurrentProject || len(buckets) != 1 {
+			t.Fatalf("got buckets=%v scope=%q", buckets, scope)
+		}
+	})
+
+	t.Run("all-projects returns sibling project buckets", func(t *testing.T) {
+		t.Parallel()
+		projects := filepath.Join(t.TempDir(), "evener", "projects")
+		current := filepath.Join(projects, "project-a-0123456789")
+		sibling := filepath.Join(projects, "project-b-0123456789")
+		for _, d := range []string{current, sibling} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		buckets, scope, _ := findBuckets(current, scopeAllProjects)
+		if scope != scopeAllProjects || len(buckets) != 2 {
+			t.Fatalf("got buckets=%v scope=%q, want 2 buckets and all_projects", buckets, scope)
+		}
+	})
+}
+
+func TestClampFindLimit(t *testing.T) {
+	t.Parallel()
+	if got := clampFindLimit(0); got != findLimitDefault {
+		t.Fatalf("zero => %d, want %d", got, findLimitDefault)
+	}
+	if got := clampFindLimit(findLimitMax + 100); got != findLimitMax {
+		t.Fatalf("over => %d, want max", got)
+	}
+	if got := clampFindLimit(7); got != 7 {
+		t.Fatalf("mid => %d, want 7", got)
+	}
+}
+
+func TestSessionKind(t *testing.T) {
+	t.Parallel()
+	if got := sessionKind(schema.SessionMeta{IsSubagent: true}); got != KindSubagent {
+		t.Fatalf("subagent => %q", got)
+	}
+	if got := sessionKind(schema.SessionMeta{ParentSessionID: "p"}); got != KindFork {
+		t.Fatalf("fork(parent) => %q", got)
+	}
+	if got := sessionKind(schema.SessionMeta{DivergenceTurn: 3}); got != KindFork {
+		t.Fatalf("fork(divergence) => %q", got)
+	}
+	if got := sessionKind(schema.SessionMeta{}); got != KindRoot {
+		t.Fatalf("root => %q", got)
+	}
+}
+
+func TestProjectName(t *testing.T) {
+	t.Parallel()
+	m := schema.SessionMeta{}
+	m.EnvInfo.GitOriginURL = "git@github.com:owner/evener.git"
+	if got := projectName(m); got != "evener" {
+		t.Fatalf("origin => %q", got)
+	}
+	mSlash := schema.SessionMeta{}
+	mSlash.EnvInfo.GitOriginURL = "https://github.com/owner/repo/"
+	if got := projectName(mSlash); got != "repo" {
+		t.Fatalf("trailing-slash origin => %q", got)
+	}
+	m2 := schema.SessionMeta{}
+	m2.EnvInfo.WorkingDir = "/home/jesse/git/thing"
+	if got := projectName(m2); got != "thing" {
+		t.Fatalf("workdir => %q", got)
+	}
+	if got := projectName(schema.SessionMeta{}); got != "" {
+		t.Fatalf("empty => %q", got)
+	}
+}
+
+func TestTurnRoleLabel(t *testing.T) {
+	t.Parallel()
+	cases := map[schema.TurnKind]string{
+		schema.TurnUserInput:   "user",
+		schema.TurnAssistant:   "assistant",
+		schema.TurnToolResults: "tool_result",
+		schema.TurnTool:        "tool_result",
+		schema.TurnSteering:    "steering",
+		schema.TurnSummary:     "summary",
+		schema.TurnCheckpoint:  "checkpoint",
+		schema.TurnSystem:      "system",
+		schema.TurnKind("XyZ"): "xyz",
+	}
+	for kind, want := range cases {
+		if got := turnRoleLabel(kind); got != want {
+			t.Errorf("turnRoleLabel(%q) = %q, want %q", kind, got, want)
+		}
+	}
+}
+
+func TestRawEntryText(t *testing.T) {
+	t.Parallel()
+	msg := llm.Assistant("assistant says")
+	msg.Content = append(msg.Content,
+		llm.ContentPart{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "thinks"}},
+		llm.ContentPart{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{Name: "grep", Arguments: json.RawMessage(`{"pattern":"needle"}`)}},
+		llm.ContentPart{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{Content: "result body"}},
+	)
+	turn := schema.NewTurn(schema.TurnAssistant, msg)
+	got := rawEntryText(turn)
+	for _, want := range []string{"assistant says", "thinks", "grep", "needle", "result body"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("rawEntryText missing %q in %q", want, got)
+		}
+	}
+}
+
+func TestMakeSnippet(t *testing.T) {
+	t.Parallel()
+
+	t.Run("centers on match with ellipses", func(t *testing.T) {
+		t.Parallel()
+		text := strings.Repeat("a ", 100) + "NEEDLE " + strings.Repeat("b ", 100)
+		got := makeSnippet(text, "needle", 40)
+		if !strings.Contains(strings.ToLower(got), "needle") {
+			t.Fatalf("snippet missing needle: %q", got)
+		}
+		if !strings.HasPrefix(got, "…") || !strings.HasSuffix(got, "…") {
+			t.Fatalf("expected clipping ellipses on both ends: %q", got)
+		}
+	})
+
+	t.Run("query not found returns leading width", func(t *testing.T) {
+		t.Parallel()
+		got := makeSnippet("hello world here", "absent", 5)
+		if !strings.HasPrefix(got, "hello") {
+			t.Fatalf("got %q, want leading %q", got, "hello")
+		}
+	})
+
+	t.Run("match near start no leading ellipsis", func(t *testing.T) {
+		t.Parallel()
+		got := makeSnippet("NEEDLE at the very start of text", "needle", 40)
+		if strings.HasPrefix(got, "…") {
+			t.Fatalf("did not expect leading ellipsis: %q", got)
+		}
+	})
 }
 
 // TestFind_ProjectName_ManagedLaneNeedsParentNamingItsProject pins the

@@ -40,6 +40,8 @@ func fixtureBin(t *testing.T) string {
 // TestSplitShellWords pins the word splitter's whole contract: the exact words
 // it produces for a bare word list, and its refusal for every construct a POSIX
 // shell would act on. A wrong guess here changes what a command means — a
+// naive strings.Fields split turns `grep "foo bar" x` into four arguments — so
+// every ambiguous input must come back ok=false and fall back to the shell.
 func TestSplitShellWords(t *testing.T) {
 	t.Parallel()
 
@@ -223,7 +225,9 @@ func TestArgvFromCommandString(t *testing.T) {
 // TestArgvFromCommandStringRefusesWindows pins that the classifier is a POSIX
 // statement only. cmd.exe splits and expands a command line by its own rules,
 // so on Windows every command string keeps going through the shell.
+//
 // Not parallel: it swaps the package-wide runtimeGOOS seam, as the shellCommand
+// tests next to it do.
 func TestArgvFromCommandStringRefusesWindows(t *testing.T) {
 	original := runtimeGOOS
 	t.Cleanup(func() { runtimeGOOS = original })
@@ -237,6 +241,7 @@ func TestArgvFromCommandStringRefusesWindows(t *testing.T) {
 // TestExecCommandChoosesTheRuntimeByCommandString pins which runtime a command
 // string reaches, through the environment's existing command-factory seam: a
 // bare word list must arrive as argv, and every construct the classifier
+// refuses must arrive as the original command string.
 func TestExecCommandChoosesTheRuntimeByCommandString(t *testing.T) {
 	t.Parallel()
 
@@ -291,6 +296,17 @@ func TestExecCommandChoosesTheRuntimeByCommandString(t *testing.T) {
 }
 
 // TestExecCommandFastPathMatchesTheShell pins the claim the fast path rests on:
+// for a command string it accepts, the program sees exactly what `bash -c` would
+// have shown it. bash is the oracle here, not the splitter: a fixture prints its
+// own arguments one per line, and each case runs the same command string twice
+// through execPreparedCommand — once forced through the shell and once through
+// ExecCommand's choice — so a mis-split quote, a lost empty argument, a
+// mishandled escape, or a program resolved differently shows up as a differing
+// result. The unexecutable paths in the table are the cases the classifier must
+// refuse (TestExecCommandKeepsTheShellForAPathThatIsNotExecutable pins that);
+// here they prove the refusal costs nothing, since both runs are the shell. Which
+// runtime ExecCommand picks for each case is pinned separately, by
+// TestExecCommandChoosesTheRuntimeByCommandString and the two KeepsTheShell tests.
 func TestExecCommandFastPathMatchesTheShell(t *testing.T) {
 	t.Parallel()
 	if runtimeGOOS == "windows" {
@@ -380,6 +396,9 @@ func TestExecCommandFastPathMatchesTheShell(t *testing.T) {
 // TestExecCommandKeepsTheShellWhenBashEnvIsSet pins the last shell feature that
 // can intervene before the program runs. A non-interactive bash sources
 // $BASH_ENV, and a function defined there shadows the PATH program of the same
+// name, so an argv runtime would run the binary where the shell runs the
+// function. The fast path must keep the shell whenever the child environment
+// would give bash that file.
 func TestExecCommandKeepsTheShellWhenBashEnvIsSet(t *testing.T) {
 	t.Parallel()
 	if runtimeGOOS == "windows" {
@@ -445,6 +464,10 @@ func recordingCommandEnv(t *testing.T, inherited ...string) (*LocalExecutionEnvi
 // TestExecCommandKeepsTheShellForAProgramTheChildPathCannotResolve pins the one
 // divergence the fast path could introduce. bash resolves a bare program name
 // against the CHILD environment's PATH; os/exec falls back to this process's own
+// PATH when the child's does not name it. An argv runtime could therefore run a
+// binary the shell would have refused to find, so a bare name the child PATH
+// cannot resolve stays on the shell — while a path-shaped program, which the
+// shell also execs as named, may still take the fast path.
 func TestExecCommandKeepsTheShellForAProgramTheChildPathCannotResolve(t *testing.T) {
 	t.Parallel()
 	if _, err := execLookPath("git"); err != nil {
@@ -480,6 +503,9 @@ func TestExecCommandKeepsTheShellForAProgramTheChildPathCannotResolve(t *testing
 // TestExecCommandKeepsTheShellForAPathThatIsNotExecutable pins the other two
 // resolution differences between bash and a direct exec. bash reports a
 // non-executable file or a directory as 126 where a failed Start reaches the
+// caller as 127, and it runs a shebang-less text file as a script where execve
+// returns ENOEXEC. Every such path must keep the shell; a `#!` file and a binary
+// (its NUL header) may still take the fast path.
 func TestExecCommandKeepsTheShellForAPathThatIsNotExecutable(t *testing.T) {
 	t.Parallel()
 	if runtimeGOOS == "windows" {
@@ -534,6 +560,9 @@ func TestExecCommandKeepsTheShellForAPathThatIsNotExecutable(t *testing.T) {
 // TestStreamCommandChoosesTheSameRuntimeAsExecCommand pins that both entry points
 // choose one runtime: the shell tool does not call ExecCommand, it calls
 // StreamCommand (registerShellTools → runShell), so a selection made only in
+// ExecCommand left ordinary shell tool calls paying the `bash -o pipefail -c`
+// wrapper this change removes. Both entry points must hand the same command to
+// the same runtime.
 func TestStreamCommandChoosesTheSameRuntimeAsExecCommand(t *testing.T) {
 	t.Parallel()
 
@@ -587,6 +616,10 @@ func TestStreamCommandChoosesTheSameRuntimeAsExecCommand(t *testing.T) {
 // TestArgvStartFailureReportsTheShellStatus pins ExecArgv's outcome for a
 // program the kernel refuses to run, which used to be a bare start error
 // carrying 127 whatever the reason. bash separates the two: a file it finds but
+// cannot execute is 126, a name with no file behind it is 127. A caller acts on
+// that difference — retrying with an interpreter for 126, correcting the name
+// for 127 — so the argv path reports the same status, and a caller can still
+// tell a refusal from a launch failure that has no shell analogue.
 func TestArgvStartFailureReportsTheShellStatus(t *testing.T) {
 	t.Parallel()
 	if runtimeGOOS == "windows" {
@@ -662,6 +695,9 @@ func TestArgvStartFailureReportsTheShellStatus(t *testing.T) {
 // TestExecCommandReportsAStartRefusalAsTheShellStatus pins the same contract
 // through ExecCommand's own route choice, on the case the file check cannot rule
 // out: a `#!` script the kernel accepts in principle and refuses in fact. bash
+// answers 126 for an interpreter it cannot execute and 127 for one it cannot
+// find, and the stream path the shell tool actually uses must answer the same
+// way — a status from Wait, not a start error.
 func TestExecCommandReportsAStartRefusalAsTheShellStatus(t *testing.T) {
 	t.Parallel()
 	if runtimeGOOS == "windows" {
@@ -730,6 +766,8 @@ func TestExecCommandReportsAStartRefusalAsTheShellStatus(t *testing.T) {
 // TestStreamCommandMatchesTheShell pins that the shell tool's route change did
 // not change what the caller sees: for each command string, the streamed output
 // and exit status are the ones the forced shell run produces. bash is the oracle,
+// and the commands exercise the shell constructs StreamCommand must still route
+// to the shell as well as the bare word lists it now runs as argv.
 func TestStreamCommandMatchesTheShell(t *testing.T) {
 	t.Parallel()
 	if runtimeGOOS == "windows" {
@@ -863,6 +901,11 @@ func runBothWays(t *testing.T, root string, inherited []string, command, working
 // TestExecCommandKeepsTheShellForABareNameTheKernelCannotLoad pins that a bare
 // name resolving to a file the kernel cannot load keeps the shell. A bare name
 // resolves through the child PATH, and the file it resolves to need not be a
+// format execve runs: an executable, shebang-less script (a venv's
+// console script, for instance) is run by bash as a shell script, where an argv
+// runtime fails with ENOEXEC and the caller sees 127 instead of the script's own
+// exit status. The resolved PATH target must pass the same kernelLoadsProgram
+// check the path-shaped branch applies.
 func TestExecCommandKeepsTheShellForABareNameTheKernelCannotLoad(t *testing.T) {
 	t.Parallel()
 	if runtimeGOOS == "windows" {
@@ -904,6 +947,11 @@ func TestExecCommandKeepsTheShellForABareNameTheKernelCannotLoad(t *testing.T) {
 // TestExecCommandKeepsTheShellForARelativePathEntry pins that a relative PATH
 // entry keeps the shell. bash
 // resolves a relative PATH component against the directory the command runs in;
+// a lookup done by this process would resolve it against Evener's own directory
+// and could fall through to a later absolute entry, running a different program
+// entirely. With PATH=bin:<system>, a project-local bin/pwtool and a system
+// pwtool, bash runs the project's tool where a process-relative lookup finds the
+// system one.
 func TestExecCommandKeepsTheShellForARelativePathEntry(t *testing.T) {
 	t.Parallel()
 	if runtimeGOOS == "windows" {
@@ -939,6 +987,9 @@ func TestExecCommandKeepsTheShellForARelativePathEntry(t *testing.T) {
 // TestExecCommandKeepsTheShellForAnExportedFunction pins that an exported shell
 // function keeps the shell. $BASH_ENV
 // is not the only way a shell function arrives: bash imports an exported
+// function definition from a BASH_FUNC_<name>%% environment entry, and the
+// default environment filter passes such an entry through. With BASH_ENV unset,
+// an argv runtime would run the binary and silently skip the user's wrapper.
 func TestExecCommandKeepsTheShellForAnExportedFunction(t *testing.T) {
 	t.Parallel()
 	if runtimeGOOS == "windows" {
@@ -981,6 +1032,8 @@ func TestExecCommandKeepsTheShellForAnExportedFunction(t *testing.T) {
 // TestExecCommandFastPathMatchesTheShellOnPWD pins that the fast path reports the
 // same PWD the shell would. A command runs in the prepared working directory, but
 // the argv child inherits this process's own $PWD; bash reconciles PWD with the
+// directory it actually runs in. A tool that reads PWD as its project root would
+// otherwise see the wrong one.
 func TestExecCommandFastPathMatchesTheShellOnPWD(t *testing.T) {
 	t.Parallel()
 	if runtimeGOOS == "windows" {
@@ -1016,6 +1069,7 @@ func TestExecCommandFastPathMatchesTheShellOnPWD(t *testing.T) {
 // TestReconcilePWDEnv pins the reconciliation itself: it keeps an inherited PWD
 // that still names the run directory (preserving a logical spelling reached
 // through a symlink, as bash does), replaces one that does not, adds PWD when the
+// environment has none, and never leaves two.
 func TestReconcilePWDEnv(t *testing.T) {
 	t.Parallel()
 
@@ -1070,6 +1124,9 @@ func TestReconcilePWDEnv(t *testing.T) {
 // TestShellEscapeArgsIsPOSIXShellOnly pins the scope the ShellEscapeArgs doc
 // states: the rendered line is quoted for a POSIX shell, and Windows callers
 // must not use it to build an ExecCommand string, because cmd.exe treats a
+// single quote as ordinary text. The quoting itself is deliberately unchanged;
+// this test freezes the bytes that scope statement describes and proves the
+// POSIX half of the contract against a real sh.
 func TestShellEscapeArgsIsPOSIXShellOnly(t *testing.T) {
 	// '&' is a POSIX metacharacter, so the whole token is single-quoted and a
 	// POSIX shell passes it through as one literal argument. On cmd.exe the same

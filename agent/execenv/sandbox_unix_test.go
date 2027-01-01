@@ -59,6 +59,7 @@ func confinedWriteEnv(t *testing.T, writable bool) (env *LocalExecutionEnvironme
 // TestSandboxExclusiveWriteRefusesExistingLeafAndEscapes pins the confined Node
 // write surface: exclusive create refuses existing leaves with os.ErrExist,
 // missing parents fail with os.ErrNotExist instead of auto-creating, and
+// out-of-root or symlinked targets never receive bytes.
 func TestSandboxExclusiveWriteRefusesExistingLeafAndEscapes(t *testing.T) {
 	t.Parallel()
 	env, home, worktree := confinedWriteEnv(t, true)
@@ -117,6 +118,7 @@ func TestSandboxExclusiveWriteRefusesExistingLeafAndEscapes(t *testing.T) {
 // TestSandboxAppendFileIsRealOAppend pins the confined append surface: a real
 // O_APPEND open that never reads the target, preserves an existing file's
 // permissions, refuses missing parents, refuses hard-links, refuses FIFOs
+// without blocking, and refuses symlinks.
 func TestSandboxAppendFileIsRealOAppend(t *testing.T) {
 	t.Parallel()
 	env, home, worktree := confinedWriteEnv(t, true)
@@ -414,6 +416,7 @@ func TestPlainArmExclusiveWriteAndAppend(t *testing.T) {
 // TestSandboxEnsureDirsPreservesDefaultPermUnderZeroUmask pins that
 // write_file creating missing parent directories preserves its 0755 default
 // mode even under umask 000, while recursive MkdirNode with default 0777
+// creates with 0777 (masked only by umask).
 func TestSandboxEnsureDirsPreservesDefaultPermUnderZeroUmask(t *testing.T) {
 	oldUmask := syscall.Umask(0)
 	defer syscall.Umask(oldUmask)
@@ -869,6 +872,7 @@ func TestDetachedCommandHasNoScratchDirVar(t *testing.T) {
 // A session that swaps onto a clone keeps the TMPDIR its commands already use,
 // so what they cached there stays warm and one directory serves the session. The
 // clone owns it from then on: ending the original leaves it, ending the clone
+// removes it.
 func TestAdoptSessionScratchMovesTheTempDir(t *testing.T) {
 	original := NewLocalExecutionEnvironment(t.TempDir())
 	t.Cleanup(func() { _ = original.DisposeSessionScratch() })
@@ -901,6 +905,7 @@ func TestAdoptSessionScratchMovesTheTempDir(t *testing.T) {
 // A child sharing the launch environment mints a temp directory there while the
 // session is away on a clone. Coming back must not change the child's TMPDIR or
 // remove the one the session's own running commands use, repeated trips must not
+// accumulate directories, and the environment's end removes both.
 func TestAdoptSessionScratchKeepsBothTempDirsInUse(t *testing.T) {
 	launch := NewLocalExecutionEnvironment(t.TempDir())
 	t.Cleanup(func() { _ = launch.DisposeSessionScratch() })
@@ -1058,6 +1063,13 @@ func TestSearchFindsFilesInSessionDirsInACheckout(t *testing.T) {
 // TestCleanupReleasesUnsandboxedScratchLease is the leak regression from the
 // task-1 review: off/unsandboxed is the DEFAULT sandbox mode, and
 // session_lifecycle.go calls Cleanup() on every session close, so if Cleanup
+// never released the unsandboxedScratch lease, a long-running `evener serve`
+// daemon would hold one open file descriptor (the lease flock) per session
+// for the rest of the process's life — sweepCrashedSessionScratch can only
+// reclaim a lease that is currently acquirable. Verified at the OS level: a
+// fresh flock attempt on the SAME lease file must succeed immediately after
+// Cleanup(), proving the held lock was actually released, not merely that no
+// error was returned.
 func TestCleanupReleasesUnsandboxedScratchLease(t *testing.T) {
 	worktree := t.TempDir()
 	env := NewLocalExecutionEnvironment(worktree)
@@ -1097,6 +1109,9 @@ func scratchLeaseHeld(t *testing.T, dir string) bool {
 // A session's teardown hands its scratch to the human: the leases go, the
 // directories stay. An env can hold two — the one EnableSandbox provisioned and
 // the one an unsandboxed spawn minted — and a teardown that runs neither
+// Cleanup (a child whose process table belongs to its parent) nor a disposal
+// has to release both together, or the one it misses is held for the rest of
+// the daemon's uptime.
 func TestRetainSessionScratchReleasesBothLeasesAndKeepsBothDirs(t *testing.T) {
 	env := NewLocalExecutionEnvironment(t.TempDir())
 	t.Cleanup(func() { env.Cleanup(); env.DisposeSessionScratch() })
@@ -1135,6 +1150,11 @@ func TestRetainSessionScratchReleasesBothLeasesAndKeepsBothDirs(t *testing.T) {
 // A session that swaps its environment for a re-rooted clone (a worktree
 // re-entry on resume) keeps working in the scratch its original environment
 // provisioned: the clone's re-rooted kernel wrapper carries the same session
+// tmp, and an unsandboxed clone exports whatever it is handed. Ownership has to
+// follow the swap — exactly one environment owns each scratch, and it must be
+// the one the session's teardown reaches — or the original's leases are held
+// for the rest of the daemon's uptime while the clone's teardown releases
+// nothing.
 func TestAdoptSessionScratchMovesBothKindsToTheClone(t *testing.T) {
 	original := NewLocalExecutionEnvironment(t.TempDir())
 	t.Cleanup(func() { original.Cleanup(); original.DisposeSessionScratch() })
@@ -1185,6 +1205,8 @@ func TestAdoptSessionScratchMovesBothKindsToTheClone(t *testing.T) {
 // An environment that already owns a scratch of a kind keeps it: live commands
 // on that environment may be using it (a child sharing the environment minted
 // it while the session was away on a clone), so the target's path stays stable
+// and the incoming one is retained instead — lease released, directory kept
+// for the handoff. Both kinds follow the rule.
 func TestAdoptSessionScratchKeepsWhatTheTargetOwnsAndRetainsTheIncoming(t *testing.T) {
 	original := NewLocalExecutionEnvironment(t.TempDir())
 	t.Cleanup(func() { original.Cleanup(); original.DisposeSessionScratch() })
@@ -1664,6 +1686,8 @@ func TestStaleCarveOutFdStaysOpenWhileHeldAndClosesOnFinalRelease(t *testing.T) 
 // Every launcher puts the working directory's and the root's virtualenv bin
 // directory on the command's PATH, and the argv launchers also resolve their
 // executable through it. A tool that exists only in the project's .venv/bin
+// must therefore run by bare name from each of ExecCommand, ExecArgv,
+// StreamCommand and DetachCommand.
 func TestLaunchersResolveBareNamesThroughTheProjectVenv(t *testing.T) {
 	newEnv := func(t *testing.T) (env *LocalExecutionEnvironment, marker string) {
 		root := realTempDir(t)
@@ -1810,6 +1834,8 @@ func awaitFixtureStarted(t *testing.T, h *orphanpipetest.Holder, done chan probe
 // The login-shell probe's only bound is loginShellPATHTimeout, and it runs the
 // user's rc chain, which may background anything (an agent, a daemon, a
 // `something &` line). That job inherits the probe's stdout, and killing the
+// shell when the timeout ends does not kill it, so without a WaitDelay the
+// probe blocks session launch for as long as the job lives.
 func TestLoginShellPATHProbeDeadlineDoesNotWaitForAnOrphanedPipeHolder(t *testing.T) {
 	h := orphanpipetest.New(t)
 	shell := h.WriteScript(t, "fake-shell", h.Spawn()+"\nwait\n")
@@ -1840,6 +1866,8 @@ func TestLoginShellPATHProbeDeadlineDoesNotWaitForAnOrphanedPipeHolder(t *testin
 // TestLoginShellPATHProbePreservesAnswerWhenDeadlineFiresDuringDrain covers the
 // successful side of the same bound: the shell prints PATH and exits 0 while a
 // background job still holds stdout, so Wait spends WaitDelay draining the
+// pipe. The timer fires in that window, but the process already answered; the
+// probe must return the PATH rather than classify the drain as a timeout.
 func TestLoginShellPATHProbePreservesAnswerWhenDeadlineFiresDuringDrain(t *testing.T) {
 	h := orphanpipetest.New(t)
 	pidFile := filepath.Join(t.TempDir(), "shell.pid")
@@ -1891,6 +1919,7 @@ func TestLoginShellPATHProbeFixtureStartupFailureEndsTheWait(t *testing.T) {
 // TestWaitForProbeFixturePreservesAProbeThatFinishesAsTheFixtureStarts pins the
 // both-ready race: the probe's sole result and the fixture's readiness can be
 // ready at the same instant. Observing the result must not consume it, because
+// the caller still awaits that result and would otherwise block forever.
 func TestWaitForProbeFixturePreservesAProbeThatFinishesAsTheFixtureStarts(t *testing.T) {
 	// Each round presents a pre-closed readiness channel and a pre-filled
 	// result, so both select cases are ready. Select may take either branch;
@@ -1956,6 +1985,11 @@ func waitForProcessExit(t *testing.T, pid int) {
 // The other side of the bound, and the everyday case: an rc file that starts a
 // background job still lets the shell print PATH and exit 0, and that PATH is
 // the probe's answer, not a failure.
+//
+// The probe's deadline is armed after the login shell exists (#4495), so
+// process creation under load cannot kill it before it starts the grandchild
+// this test's premise needs. The 30s bound leaves the grandchild time to
+// announce itself; the bound this test proves is the probe's own WaitDelay.
 func TestLoginShellPATHSurvivesAnOrphanedPipeHolder(t *testing.T) {
 	t.Parallel()
 	h := orphanpipetest.New(t)

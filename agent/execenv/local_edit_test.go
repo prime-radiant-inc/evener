@@ -56,6 +56,7 @@ type editBatchCase struct {
 // TestEditFileBatch_ApplyOrRefuse pins the batch-edit contract: disjoint and
 // touching spans apply in file order; a missing, empty, ambiguous, overlapping,
 // or no-op batch refuses without writing; line endings, a BOM, and blank-line
+// tolerance round-trip; and the finish hook runs exactly on success.
 func TestEditFileBatch_ApplyOrRefuse(t *testing.T) {
 	t.Parallel()
 
@@ -1325,6 +1326,7 @@ func findFuzzyMatch(content, oldString string) string {
 // TestFindFuzzyMatchSpans pins every accepted span as an exact byte range of
 // the file content (the returned offsets slice the file's own whitespace
 // variant of the needle, not a normalized copy), the ambiguous candidate line
+// numbers, the span budget, and the blank-line-tolerant unique fallback.
 func TestFindFuzzyMatchSpans(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -2151,6 +2153,9 @@ func TestFindFuzzyMatchBoundsAllocationOnALineHeavyFile(t *testing.T) {
 }
 
 // Not parallel: the allocation measurement must exclude sibling test activity.
+// TestFindFuzzyMatchBlankLineFallbackBoundsAllocationOnALineHeavyFile pins the
+// streaming bound when a multi-line needle misses the fixed-window pass and
+// enters the blank-line-tolerant fallback over a newline-heavy buffer.
 func TestFindFuzzyMatchBlankLineFallbackBoundsAllocationOnALineHeavyFile(t *testing.T) {
 	content := strings.Repeat("\n", lineHeavyBytes)
 	var before, after runtime.MemStats

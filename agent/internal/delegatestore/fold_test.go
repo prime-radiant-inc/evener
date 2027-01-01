@@ -1601,3 +1601,285 @@ func TestFoldRejectsSequenceMismatch(t *testing.T) {
 		})
 	}
 }
+
+func makePendingDelivery(id string, generation uint64, owner string, kind PacketKind, marker string) PendingDelivery {
+	valid := kind == PacketReported
+	return PendingDelivery{
+		DeliveryID:      id,
+		Generation:      generation,
+		OwnerDelegateID: owner,
+		Packet: TerminalPacket{
+			Kind:                   kind,
+			Message:                json.RawMessage(`{"content":"` + marker + `"}`),
+			StructuredResult:       json.RawMessage(`{"result":"` + marker + `"}`),
+			StructuredResultValid:  &valid,
+			StructuredResultReason: "reason-" + marker,
+			Warnings:               []string{"warning-" + marker, "second-warning-" + marker},
+			Metadata:               json.RawMessage(`{"metadata":"` + marker + `"}`),
+		},
+	}
+}
+
+func TestApplyDeliveryAcknowledged(t *testing.T) {
+	state := State{}
+
+	err := applyDeliveryAcknowledged(state, Event{
+		DelegateID:           "dlg_1",
+		DeliveryAcknowledged: &DeliveryAcknowledged{DeliveryID: "del_1"},
+	})
+	if !errors.Is(err, ErrDelegateNotFound) {
+		t.Fatalf("missing aggregate error = %v", err)
+	}
+
+	state["dlg_1"] = &Aggregate{DelegateID: "dlg_1"}
+	err = applyDeliveryAcknowledged(state, Event{
+		DelegateID:           "dlg_1",
+		DeliveryAcknowledged: &DeliveryAcknowledged{DeliveryID: ""},
+	})
+	if err == nil || !strings.Contains(err.Error(), "delivery acknowledgement id is empty") {
+		t.Fatalf("expected empty delivery id error, got %v", err)
+	}
+
+	err = applyDeliveryAcknowledged(state, Event{
+		DelegateID:           "dlg_1",
+		DeliveryAcknowledged: &DeliveryAcknowledged{DeliveryID: "del_1"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "not the pending head") {
+		t.Fatalf("expected not-pending-head error, got %v", err)
+	}
+
+	state["dlg_1"].PendingDeliveries = []PendingDelivery{
+		makePendingDelivery("del_other", 11, "dlg_owner_head", PacketReported, "rejected-head"),
+		makePendingDelivery("del_tail", 22, "dlg_owner_tail", PacketTerminalError, "rejected-tail"),
+	}
+	wantRejected := []PendingDelivery{
+		makePendingDelivery("del_other", 11, "dlg_owner_head", PacketReported, "rejected-head"),
+		makePendingDelivery("del_tail", 22, "dlg_owner_tail", PacketTerminalError, "rejected-tail"),
+	}
+	err = applyDeliveryAcknowledged(state, Event{
+		DelegateID:           "dlg_1",
+		DeliveryAcknowledged: &DeliveryAcknowledged{DeliveryID: "del_1"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "not the pending head") {
+		t.Fatalf("expected not-pending-head error, got %v", err)
+	}
+	if !reflect.DeepEqual(state["dlg_1"].PendingDeliveries, wantRejected) {
+		t.Fatalf("mismatched acknowledgement mutated pending deliveries: got %+v, want %+v", state["dlg_1"].PendingDeliveries, wantRejected)
+	}
+
+	state["dlg_1"].PendingDeliveries = []PendingDelivery{
+		makePendingDelivery("del_1", 31, "dlg_success_head", PacketReported, "success-head"),
+		makePendingDelivery("del_2", 42, "dlg_success_tail", PacketTerminalError, "success-tail"),
+	}
+	wantTail := makePendingDelivery("del_2", 42, "dlg_success_tail", PacketTerminalError, "success-tail")
+	err = applyDeliveryAcknowledged(state, Event{
+		DelegateID:           "dlg_1",
+		DeliveryAcknowledged: &DeliveryAcknowledged{DeliveryID: "del_1"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []PendingDelivery{wantTail}
+	if !reflect.DeepEqual(state["dlg_1"].PendingDeliveries, want) {
+		t.Fatalf("after acknowledgement: pending = %+v, want %+v", state["dlg_1"].PendingDeliveries, want)
+	}
+}
+
+func TestApplyAttentionChanged(t *testing.T) {
+	state := State{}
+
+	err := applyAttentionChanged(state, Event{
+		DelegateID:       "dlg_1",
+		AttentionChanged: &DelegateAttentionChanged{NeedsAttention: true},
+	})
+	if !errors.Is(err, ErrDelegateNotFound) {
+		t.Fatalf("missing aggregate error = %v", err)
+	}
+
+	state["dlg_1"] = &Aggregate{DelegateID: "dlg_1", NeedsAttention: false}
+	if err := applyAttentionChanged(state, Event{
+		DelegateID:       "dlg_1",
+		AttentionChanged: &DelegateAttentionChanged{NeedsAttention: true},
+	}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !state["dlg_1"].NeedsAttention {
+		t.Fatal("NeedsAttention should be true")
+	}
+
+	if err := applyAttentionChanged(state, Event{
+		DelegateID:       "dlg_1",
+		AttentionChanged: &DelegateAttentionChanged{NeedsAttention: false},
+	}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if state["dlg_1"].NeedsAttention {
+		t.Fatal("NeedsAttention should be false")
+	}
+}
+
+func TestFinishPacketValidation(t *testing.T) {
+	t.Parallel()
+	agg := &Aggregate{DelegateID: "dlg_1", Trigger: TriggerAttention}
+	prepared := &Aggregate{DelegateID: "dlg_1", Trigger: TriggerAttention, PreparedTerminal: &TerminalPacket{Kind: PacketReported, Message: json.RawMessage(`"ok"`)}}
+	reported := &TerminalPacket{Kind: PacketReported, Message: json.RawMessage(`"ok"`)}
+	terminalError := &TerminalPacket{Kind: PacketTerminalError, Message: json.RawMessage(`"err"`)}
+	tests := []struct {
+		name string
+		agg  *Aggregate
+		fin  *RunFinished
+		pkt  *TerminalPacket
+		ok   bool
+		want string
+	}{
+		{name: "completed_no_action with non-attention trigger", agg: &Aggregate{DelegateID: "dlg_1", Trigger: TriggerInitial}, fin: &RunFinished{Disposition: DispositionCompletedNoAction, Outcome: Outcome{Status: OutcomeCompleted}}},
+		{name: "completed_no_action with non-completed outcome", agg: agg, fin: &RunFinished{Disposition: DispositionCompletedNoAction, Outcome: Outcome{Status: OutcomeFailed}}},
+		{name: "completed_no_action with delivery ID", agg: agg, fin: &RunFinished{Disposition: DispositionCompletedNoAction, Outcome: Outcome{Status: OutcomeCompleted}, DeliveryID: "del_1"}},
+		{name: "completed_no_action valid", agg: agg, fin: &RunFinished{Disposition: DispositionCompletedNoAction, Outcome: Outcome{Status: OutcomeCompleted}}, ok: true},
+		{name: "reported with nil packet", agg: agg, fin: &RunFinished{Disposition: DispositionReported}},
+		{name: "reported with terminal-error packet", agg: agg, fin: &RunFinished{Disposition: DispositionReported, DeliveryID: "del"}, pkt: terminalError},
+		{name: "terminal-error with reported packet", agg: agg, fin: &RunFinished{Disposition: DispositionTerminalError, DeliveryID: "del"}, pkt: reported},
+		{name: "reported with empty delivery ID", agg: agg, fin: &RunFinished{Disposition: DispositionReported, DeliveryID: ""}, pkt: reported},
+		{name: "reported valid", agg: agg, fin: &RunFinished{Disposition: DispositionReported, DeliveryID: "del_1"}, pkt: reported, ok: true},
+		{name: "bad packet nil", agg: &Aggregate{DelegateID: "dlg_a", Trigger: TriggerInitial}, fin: &RunFinished{Disposition: DispositionReported, DeliveryID: "x"}, want: "no terminal packet"},
+		{name: "bad packet invalid kind", agg: &Aggregate{DelegateID: "dlg_a", Trigger: TriggerInitial}, fin: &RunFinished{Disposition: DispositionReported, DeliveryID: "x"}, pkt: &TerminalPacket{Kind: "bad", Message: json.RawMessage(`"x"`)}, want: "finish packet"},
+		{name: "observer callback valid", agg: prepared, fin: &RunFinished{Disposition: DispositionReported, ObserverCallbackDelivered: true}, pkt: reported, ok: true},
+		{name: "observer callback wrong trigger", agg: &Aggregate{DelegateID: "dlg_1", Trigger: TriggerInitial, PreparedTerminal: &TerminalPacket{}}, fin: &RunFinished{Disposition: DispositionReported, ObserverCallbackDelivered: true}, pkt: reported},
+		{name: "observer callback without prepared terminal", agg: &Aggregate{DelegateID: "dlg_1", Trigger: TriggerAttention}, fin: &RunFinished{Disposition: DispositionReported, ObserverCallbackDelivered: true}, pkt: reported},
+		{name: "observer callback with delivery ID", agg: prepared, fin: &RunFinished{Disposition: DispositionReported, ObserverCallbackDelivered: true, DeliveryID: "del_1"}, pkt: reported},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateFinishPacket(tc.agg, tc.fin, tc.pkt)
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("validateFinishPacket: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("validateFinishPacket accepted an invalid finish")
+			}
+			if tc.want != "" && !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("validateFinishPacket error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestAppendDeliveryValidation(t *testing.T) {
+	t.Parallel()
+	reported := &TerminalPacket{Kind: PacketReported, Message: json.RawMessage(`"ok"`)}
+	wantID := "dlg_1/delivery/1"
+	tests := []struct {
+		name               string
+		deliveryID         string
+		packet             *TerminalPacket
+		validThenDuplicate bool
+	}{
+		{name: "empty delivery ID", deliveryID: "", packet: reported},
+		{name: "nil packet", deliveryID: "del_1"},
+		{name: "wrong delivery ID format", deliveryID: "wrong_id", packet: reported},
+		{name: "valid delivery queues and its duplicate is rejected", deliveryID: wantID, packet: reported, validThenDuplicate: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			aggregate := &Aggregate{DelegateID: "dlg_1", Generation: 1}
+			err := appendDelivery(aggregate, tc.deliveryID, 1, tc.packet)
+			if !tc.validThenDuplicate {
+				if err == nil {
+					t.Fatal("appendDelivery accepted an invalid delivery")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("appendDelivery: %v", err)
+			}
+			if len(aggregate.PendingDeliveries) != 1 || aggregate.PendingDeliveries[0].DeliveryID != wantID {
+				t.Fatalf("pending deliveries = %+v", aggregate.PendingDeliveries)
+			}
+			if err := appendDelivery(aggregate, tc.deliveryID, 1, tc.packet); err == nil {
+				t.Fatal("appendDelivery accepted a duplicate delivery")
+			}
+		})
+	}
+}
+
+func TestIsDelegateOrDescendantNilAggregate(t *testing.T) {
+	state := State{"dlg_a": nil}
+	if isDelegateOrDescendant(state, "dlg_a", "dlg_b") {
+		t.Fatal("expected false for nil aggregate in state")
+	}
+}
+
+func TestApplyRejectsInvalidEvents(t *testing.T) {
+	resumable := true
+	reported := reportedPacket("ok")
+	stopped := stoppedPacket()
+	parentMissing := createdEvent("dlg_child", "dlg_nobody")
+	parentMissing.Seq = 1
+	pendingStop := stopRequestedEvent("dlg_b")
+	pendingStop.Seq = 4
+	closed := Event{
+		Kind:               EventDelegateResumabilityClosed,
+		DelegateID:         "dlg_a",
+		ResumabilityClosed: &ResumabilityClosed{Reason: "done"},
+	}
+	createdWithRunStarted := createdEvent("dlg_alpha", "")
+	createdWithRunStarted.RunStarted = &RunStarted{Generation: 1, Trigger: TriggerOwnerInput}
+	createdSetup := []Event{createdEvent("dlg_a", "")}
+	startedSetup := []Event{createdEvent("dlg_a", ""), startedEvent("dlg_a", 1, TriggerInitial)}
+	tests := []struct {
+		name           string
+		state          State
+		setup          []Event
+		event          Event
+		want           string
+		wantIs         error
+		wantEmptyState bool
+	}{
+		{name: "nil state", event: Event{Kind: EventDelegateCreated, DelegateID: "x", Seq: 1}, want: "nil"},
+		{name: "unknown event kind", state: State{}, event: Event{Kind: "unknown_kind", DelegateID: "x", Seq: 1}, want: "unknown delegate event kind"},
+		{name: "created delegate already exists", setup: createdSetup, event: createdEvent("dlg_a", ""), wantIs: ErrDelegateExists},
+		{name: "created delegate parent missing", state: State{}, event: parentMissing, wantIs: ErrDelegateNotFound},
+		{name: "run started delegate missing", state: State{}, event: startedEvent("dlg_nobody", 1, TriggerInitial), wantIs: ErrDelegateNotFound},
+		{name: "run started wrong generation", setup: createdSetup, event: startedEvent("dlg_a", 99, TriggerInitial), want: "generation"},
+		{name: "run started invalid trigger", setup: createdSetup, event: startedEvent("dlg_a", 1, "bogus_trigger"), want: "invalid run trigger"},
+		{name: "run started zero started at", setup: createdSetup, event: Event{Kind: EventDelegateRunStarted, DelegateID: "dlg_a", RunStarted: &RunStarted{Generation: 1, Trigger: TriggerInitial}}, want: "zero"},
+		{name: "run started while not idle", setup: startedSetup, event: startedEvent("dlg_a", 2, TriggerInitial), want: "cannot start"},
+		{name: "terminal prepared while not running", setup: []Event{createdEvent("dlg_a", ""), startedEvent("dlg_a", 1, TriggerInitial), preparedEvent("dlg_a", 1, reportedPacket("ok"))}, event: preparedEvent("dlg_a", 1, reportedPacket("ok")), want: "cannot prepare terminal"},
+		{name: "terminal prepared bad packet", setup: startedSetup, event: preparedEvent("dlg_a", 1, TerminalPacket{Kind: "bad", Message: json.RawMessage(`"x"`)}), want: "terminal packet"},
+		{name: "run finished invalid outcome", setup: startedSetup, event: finishedEvent("dlg_a", 1, "bogus", DispositionReported, "dlg_a/delivery/1", &reported), want: "invalid outcome"},
+		{name: "run finished zero ended at", setup: startedSetup, event: Event{Kind: EventDelegateRunFinished, DelegateID: "dlg_a", RunFinished: &RunFinished{Generation: 1, Outcome: Outcome{Status: OutcomeCompleted}, Disposition: DispositionReported, DeliveryID: "dlg_a/delivery/1", Packet: &reported}}, want: "zero"},
+		{name: "run finished invalid disposition", setup: startedSetup, event: finishedEvent("dlg_a", 1, OutcomeCompleted, "bogus_disposition", "dlg_a/delivery/1", &reported), want: "invalid disposition"},
+		{name: "run finished non-exhausted carries exhaustion metadata", setup: startedSetup, event: Event{Kind: EventDelegateRunFinished, DelegateID: "dlg_a", RunFinished: &RunFinished{Generation: 1, Outcome: Outcome{Status: OutcomeCompleted, EndedAt: time.Now(), ExhaustionBudget: "tool_rounds", Resumable: &resumable}, Disposition: DispositionReported, DeliveryID: "dlg_a/delivery/1", Packet: &reported}}, want: "exhaustion metadata"},
+		{name: "run finished exhausted bad reason", setup: startedSetup, event: Event{Kind: EventDelegateRunFinished, DelegateID: "dlg_a", RunFinished: &RunFinished{Generation: 1, Outcome: Outcome{Status: OutcomeExhausted, EndedAt: time.Now(), ExhaustionBudget: ExhaustionBudgetToolRounds, ExhaustionLimit: 5, Resumable: &resumable, Reason: "wrong"}, Disposition: DispositionTerminalError, DeliveryID: "dlg_a/delivery/1", Packet: &reported}}, want: "tool-round exhaustion reason"},
+		{name: "run finished exhausted invalid budget", setup: startedSetup, event: Event{Kind: EventDelegateRunFinished, DelegateID: "dlg_a", RunFinished: &RunFinished{Generation: 1, Outcome: Outcome{Status: OutcomeExhausted, EndedAt: time.Now(), ExhaustionBudget: "bogus_budget", ExhaustionLimit: 5, Resumable: &resumable, Reason: "tool_round_budget_exhausted"}, Disposition: DispositionTerminalError, DeliveryID: "dlg_a/delivery/1", Packet: &reported}}, want: "invalid exhaustion budget"},
+		{name: "run finished stopping observer callback", setup: []Event{createdEvent("dlg_a", ""), startedEvent("dlg_a", 1, TriggerInitial), stopRequestedEvent("dlg_a")}, event: Event{Kind: EventDelegateRunFinished, DelegateID: "dlg_a", RunFinished: &RunFinished{Generation: 1, Outcome: Outcome{Status: OutcomeStopped, EndedAt: time.Now(), Reason: "stopped_by_parent"}, Disposition: DispositionTerminalError, ObserverCallbackDelivered: true, Packet: stopped}}, want: "observer callback"},
+		{name: "resumability closed empty reason", setup: createdSetup, event: Event{Kind: EventDelegateResumabilityClosed, DelegateID: "dlg_a", ResumabilityClosed: &ResumabilityClosed{Reason: ""}}, want: "reason is empty"},
+		{name: "resumability closed already closed", setup: []Event{createdEvent("dlg_a", ""), closed}, event: closed, want: "already closed"},
+		{name: "subtree stop requested already pending", setup: []Event{createdEvent("dlg_a", ""), createdEvent("dlg_b", "dlg_a"), stopRequestedEvent("dlg_a")}, event: pendingStop, want: "already exists"},
+		{name: "subtree stop completed pending sequence mismatch", setup: createdSetup, event: Event{Kind: EventDelegateSubtreeStopCompleted, DelegateID: "dlg_a", SubtreeStopCompleted: &SubtreeStopCompleted{RequestSeq: 99}}, want: "pending stop sequence"},
+		{name: "subtree stop completed run still open", setup: []Event{createdEvent("dlg_a", ""), startedEvent("dlg_a", 1, TriggerInitial), stopRequestedEvent("dlg_a")}, event: Event{Kind: EventDelegateSubtreeStopCompleted, DelegateID: "dlg_a", SubtreeStopCompleted: &SubtreeStopCompleted{RequestSeq: 3}}, want: "still open"},
+		{name: "created event carrying run_started payload", state: State{}, event: createdWithRunStarted, want: "payload", wantEmptyState: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			state := tc.state
+			if tc.setup != nil {
+				state = applyEvents(t, tc.setup...)
+			}
+			err := Apply(state, tc.event)
+			if tc.wantIs != nil {
+				if !errors.Is(err, tc.wantIs) {
+					t.Fatalf("Apply error = %v, want %v", err, tc.wantIs)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Apply error = %v, want %q", err, tc.want)
+			}
+			if tc.wantEmptyState && len(state) != 0 {
+				t.Fatalf("state mutated after rejected payload: %#v", state)
+			}
+		})
+	}
+}

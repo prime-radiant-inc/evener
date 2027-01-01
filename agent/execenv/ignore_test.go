@@ -39,6 +39,9 @@ func writeRootGitignore(t *testing.T, root, content string) {
 // TestIgnoreScopeTreatsASingleTermBraceStarStarAsRecursive pins the Medium
 // from the cdd6d21 review: {**} and {foo/**} reach Expand unchanged but match
 // recursively in doublestar, so ignore discovery computed a bounded scope and
+// skipped nested .gitignore files while the walk honored them. Expand now
+// unwraps single-term braces, so the scope depth check sees the same **
+// doublestar walks and the scope is unbounded.
 func TestIgnoreScopeTreatsASingleTermBraceStarStarAsRecursive(t *testing.T) {
 	for _, pattern := range []string{"{**}/*.txt", "{foo/**}/*.txt", "prefix/{**}/sfx/*.txt"} {
 		expanded, err := expandSearchPattern(pattern)
@@ -56,6 +59,12 @@ func TestIgnoreScopeTreatsASingleTermBraceStarStarAsRecursive(t *testing.T) {
 // TestGlobIgnoreDiscoveryRefusesRatherThanUnderExcluding pins the same
 // contract for the whole-call listing budget, and names the consequence that
 // makes it matter: the rules discovery did not reach are rules that stop
+// excluding, so swallowing the refusal turns a bound into a wrong answer. A
+// caller asked for paths to be left out and gets them back.
+//
+// Driven directly for the reason the entries test above gives: discovery and
+// the pattern walk now cover the same ground, so only the unit boundary can
+// say which of them reported the refusal.
 func TestGlobIgnoreDiscoveryRefusesRatherThanUnderExcluding(t *testing.T) {
 	const dirCount = 30
 	const listingBudget = 5
@@ -70,6 +79,15 @@ func TestGlobIgnoreDiscoveryRefusesRatherThanUnderExcluding(t *testing.T) {
 // TestBoundedReadRefusesMidListingOnTheLiveEntryCeiling pins that the
 // live-entry ceiling is consulted while a directory is being read, not once
 // the read is done. The total it bounds already includes every ancestor
+// listing the walk is holding, so a directory whose own entries sit well
+// under the per-directory cap can still cross the ceiling partway through its
+// own read. Charging only at the end would let the peak reach the ceiling
+// plus a whole directory cap before anything refused, which is a ceiling only
+// in retrospect.
+//
+// The assertion is on entries actually held at the moment of refusal, because
+// the returned error is identical either way: what distinguishes the two is
+// how much memory was committed before it arrived.
 func TestBoundedReadRefusesMidListingOnTheLiveEntryCeiling(t *testing.T) {
 	const ancestorHeld = 15
 	const ceiling = 20
@@ -111,6 +129,12 @@ func TestBoundedReadRefusesMidListingOnTheLiveEntryCeiling(t *testing.T) {
 // TestGlobIgnoreDiscoveryIsChargedToTheBudget proves loadIgnoreSet's own walk
 // spends the same budget the pattern walk does, rather than making a pass over
 // the tree that no bound accounts for.
+//
+// Discovery's reach now matches the pattern's, so a pattern that lists nothing
+// no longer isolates it. What still does is the include_ignored control: with
+// it set, discovery is skipped entirely and only the pattern walk's listings
+// are charged, so a budget that fits one pass but not two separates them. The
+// recursive pattern is what makes discovery descend at all.
 func TestGlobIgnoreDiscoveryIsChargedToTheBudget(t *testing.T) {
 	const dirCount = 40
 	// One pass over this tree is the base plus its directories; two passes
@@ -145,6 +169,14 @@ func TestGlobIgnoreDiscoveryIsChargedToTheBudget(t *testing.T) {
 // TestGlobIgnoreDiscoveryStopsOnADirectoryWithTooManyEntries pins that a
 // per-directory entry refusal raised while discovery is collecting rules
 // reaches the caller instead of being skipped like an unreadable entry. An
+// ignoreSet that gave up partway still reports itself complete, so every rule
+// it never reached silently stops excluding and the call returns paths it was
+// asked to leave out.
+//
+// It drives loadIgnoreSet directly. Discovery's reach is deliberately the same
+// as the pattern's now, so through a glob call the pattern's own walk refuses
+// on the same directory whether or not discovery propagated, and the outcomes
+// are indistinguishable. What is being pinned is which pass reports it.
 func TestGlobIgnoreDiscoveryStopsOnADirectoryWithTooManyEntries(t *testing.T) {
 	const fileCount = 30
 	const entryCap = 10
@@ -159,6 +191,9 @@ func TestGlobIgnoreDiscoveryStopsOnADirectoryWithTooManyEntries(t *testing.T) {
 // TestGrepWalkIsChargedToTheBudget proves grepNative's directory walk
 // charges every directory it descends into to the shared budget — the walk
 // and rule discovery share one pass — so a huge tree still refuses instead
+// of costing unbounded work. The tree below has no dot or gitignored
+// directories, so the single walk lists the base plus all 30 directories:
+// 31 listings, and a budget of 25 cannot cover them.
 func TestGrepWalkIsChargedToTheBudget(t *testing.T) {
 	const dirCount = 30
 	const budget = 25
@@ -175,6 +210,18 @@ func TestGrepWalkIsChargedToTheBudget(t *testing.T) {
 // TestGrepWalkDoesNotChargeSkippedDirectories proves grep's walk charges the
 // listing budget only for directories it actually descends into. The charge
 // runs after the dot-directory and gitignore skip checks pass, so a directory
+// the walk immediately skips costs nothing. The tree here mixes both kinds of
+// exclusion the walk applies — dot-prefixed directories and directories a
+// root .gitignore matches — and its excluded directories alone outnumber the
+// lowered listing budget, while only a handful of directories are ever
+// actually listed: the base plus the 3 real directories = 4 listings,
+// comfortably under the budget of 25 and comfortably below what charging the
+// exclusions would spend, so headroom cannot hide a regression here. Moving
+// the charge above the skip checks would instead start charging the 20 dot
+// and 10 gitignored directories the walk was about to skip anyway, which on
+// their own are more than enough to cross the budget of 25 partway through
+// (the walk gives up as soon as the running total does, well short of a
+// legitimate 4): that is the only way this test can fail.
 func TestGrepWalkDoesNotChargeSkippedDirectories(t *testing.T) {
 	root := t.TempDir()
 
@@ -216,6 +263,8 @@ func TestGrepWalkDoesNotChargeSkippedDirectories(t *testing.T) {
 // TestGrepWalkStopsOnADirectoryWithTooManyEntries pins that grep's walk
 // surfaces the per-directory entries refusal instead of swallowing it as an
 // unreadable entry. root itself is the one oversized directory here (30 files,
+// no subdirectories), so the walk's first listing crosses the lowered entry
+// bound and grepNative must fail with the refusal.
 func TestGrepWalkStopsOnADirectoryWithTooManyEntries(t *testing.T) {
 	const fileCount = 30
 	const budget = 10
@@ -230,6 +279,15 @@ func TestGrepWalkStopsOnADirectoryWithTooManyEntries(t *testing.T) {
 // TestGlobIgnoreDiscoveryPropagatesTheLiveEntryRefusal pins that discovery
 // reports the live-entry ceiling rather than absorbing it into its
 // best-effort arm. Its walk starts at the scope's prefix and holds the whole
+// chain below it live, so reaching the ceiling there means the process is
+// already carrying the memory the ceiling exists to prevent; continuing and
+// leaving a later walk to refuse would spend it first, and would hand back an
+// ignoreSet that stopped partway while reporting itself complete.
+//
+// This drives loadIgnoreSet directly. Through a glob call the two passes now
+// have the same reach by design, so a recursive pattern's own walk refuses on
+// the same tree whether or not discovery propagated, and the outcomes are
+// indistinguishable. What is being pinned is which pass reports it.
 func TestGlobIgnoreDiscoveryPropagatesTheLiveEntryRefusal(t *testing.T) {
 	const perDir = 8
 	const depth = 6
@@ -272,6 +330,9 @@ func patternScopeFixture(t *testing.T, hugeCount int) (root string) {
 // TestGlobIgnoreDiscoverySkipsDirectoriesThePatternCannotReach proves ignore
 // discovery's scope matches a literal pattern prefix's reach. huge/'s file
 // count trips a lowered per-directory entry cap, but "sub/*.txt"'s own
+// pattern walk never visits huge/ at all, so ignore discovery must not visit
+// it either: a sibling directory the pattern walk would never touch cannot be
+// allowed to fail a glob that has nothing to do with it.
 func TestGlobIgnoreDiscoverySkipsDirectoriesThePatternCannotReach(t *testing.T) {
 	const hugeCount = 20
 	root := patternScopeFixture(t, hugeCount)
@@ -298,6 +359,9 @@ func TestGlobIgnoreDiscoverySkipsDirectoriesThePatternCannotReach(t *testing.T) 
 // TestGlobIgnoreDiscoveryStillCoversEverythingForAWildcardPattern guards
 // against TestGlobIgnoreDiscoverySkipsDirectoriesThePatternCannotReach's fix
 // collapsing into "ignore discovery is never budgeted": doublestar.SplitPattern
+// gives "." for a pattern starting with a metacharacter, so "**/*.txt"'s own
+// pattern walk covers the whole base too, and huge/ tripping the entry cap
+// must still refuse the call.
 func TestGlobIgnoreDiscoveryStillCoversEverythingForAWildcardPattern(t *testing.T) {
 	const hugeCount = 20
 	root := patternScopeFixture(t, hugeCount)
@@ -310,6 +374,8 @@ func TestGlobIgnoreDiscoveryStillCoversEverythingForAWildcardPattern(t *testing.
 // TestGlobIgnoreDiscoveryAppliesAnAncestorGitignoreAboveThePrefix proves the
 // ancestors-plus-prefix split in loadIgnoreSet loses no rules: a .gitignore
 // at the base excluding a path under sub/ must still exclude it from a
+// "sub/*.txt" glob, even though discovery no longer walks the base itself to
+// find that .gitignore.
 func TestGlobIgnoreDiscoveryAppliesAnAncestorGitignoreAboveThePrefix(t *testing.T) {
 	root := t.TempDir()
 	sub := filepath.Join(root, "sub")
@@ -331,6 +397,11 @@ func TestGlobIgnoreDiscoveryAppliesAnAncestorGitignoreAboveThePrefix(t *testing.
 // TestGlobIgnoreDiscoveryStillPrunesADotDirectoryNamedAsThePrefix pins that
 // the subtree walk applies its dot-directory prune to the prefix directory
 // itself, not only to directories below it. Discovery starts its walk AT the
+// prefix, so a check written against the prefix rather than against the
+// walk's own root would exempt exactly the one directory the caller named,
+// and discovery would descend into a dot-directory the walk is supposed to
+// prune. Here that would cost the entry cap on ".config/huge", which the
+// pattern's own listing of ".config" never touches.
 func TestGlobIgnoreDiscoveryStillPrunesADotDirectoryNamedAsThePrefix(t *testing.T) {
 	const hugeFiles = 20
 	const entryCap = 10
@@ -357,6 +428,18 @@ func TestGlobIgnoreDiscoveryStillPrunesADotDirectoryNamedAsThePrefix(t *testing.
 // TestLoadIgnoreSetConsultsSkipForTheScopePrefixItself pins the masking half
 // of the same rule the dot-directory test above pins: the subtree walk's skip
 // check is written against the walk's own root, so it covers the prefix
+// directory as well as everything below it. Discovery starts its walk AT the
+// prefix, and a check written against the prefix instead would exempt exactly
+// the directory the caller named — letting a pattern whose literal prefix is
+// a masked directory have discovery list it and read the rules inside it.
+// secureDirFS enforces symlink refusal and root confinement but not masking;
+// this skip is the only thing that supplies it.
+//
+// This drives loadIgnoreSet directly because the effect is not visible in a
+// glob's results: the bypass reads a masked directory's .gitignore, whose
+// rules only ever apply to paths under that same masked directory, and those
+// are dropped from the answer anyway. What is wrong is the reading, so that
+// is what this observes.
 func TestLoadIgnoreSetConsultsSkipForTheScopePrefixItself(t *testing.T) {
 	fsys := fstest.MapFS{
 		"vault/.gitignore": &fstest.MapFile{Data: []byte("*.log\n")},
@@ -386,6 +469,16 @@ func TestLoadIgnoreSetConsultsSkipForTheScopePrefixItself(t *testing.T) {
 // TestLoadIgnoreSetSkipsAMaskedAncestorGitignoreFile pins the file-level half
 // of the masking check on the ancestor read. Masking is per path: a directory
 // that is not masked can still hold a masked .gitignore, and the base itself
+// is never masked while a .gitignore directly inside it can be. secureDirFS
+// enforces symlink refusal and root confinement but not masking, so if the
+// ancestor read checks only the directory it reads a file the policy hides —
+// the same class as naming a masked directory as a pattern's prefix, one
+// level finer.
+//
+// Like that test this drives loadIgnoreSet directly, because the effect is in
+// what gets read rather than in the answer: rules from a masked ancestor
+// would apply to paths the caller can see, so reading them is both a leak and
+// a wrong exclusion.
 func TestLoadIgnoreSetSkipsAMaskedAncestorGitignoreFile(t *testing.T) {
 	fsys := fstest.MapFS{
 		"sub/.gitignore":      &fstest.MapFile{Data: []byte("*.log\n")},
@@ -433,6 +526,10 @@ func nonRecursiveScopeFixture(t *testing.T, hugeFiles int) string {
 // TestGlobIgnoreDiscoveryStopsAtANonRecursivePatternsDepth pins that a pattern
 // with no ** confines discovery to its own reach. Only ** matches across a
 // separator, so "*.go" can only ever match files directly in the base: the
+// rules that can touch one of its candidates live in the base and nowhere
+// below it. Walking the whole subtree anyway inspects directories the
+// pattern's own walk never lists, and one oversized directory down there then
+// fails a glob that could never have looked inside it.
 func TestGlobIgnoreDiscoveryStopsAtANonRecursivePatternsDepth(t *testing.T) {
 	const hugeFiles = 20
 	const entryCap = 10
@@ -451,6 +548,13 @@ func TestGlobIgnoreDiscoveryStopsAtANonRecursivePatternsDepth(t *testing.T) {
 // TestGlobIgnoreDiscoveryStillWalksTheSubtreeForARecursivePattern is the
 // other half of scoping by depth: ** reaches every descendant, so discovery
 // has to descend too or it never loads the nested .gitignore files whose
+// rules cover what the pattern matches down there. Without this, scoping
+// could quietly collapse into "discovery never descends", which would
+// silently under-exclude every nested rule.
+//
+// It asserts on exclusion rather than on a refusal: a budget refusal for a
+// recursive pattern comes from the pattern's own walk over the same subtree,
+// so it holds whatever discovery does and would pin nothing.
 func TestGlobIgnoreDiscoveryStillWalksTheSubtreeForARecursivePattern(t *testing.T) {
 	root := t.TempDir()
 	sub := filepath.Join(root, "sub")
@@ -477,6 +581,14 @@ func TestGlobIgnoreDiscoveryStillWalksTheSubtreeForARecursivePattern(t *testing.
 // TestLoadIgnoreSetStartsEachScopeWalkWithACleanLiveSet pins that every
 // prefix in a multi-prefix scope is its own traversal. holdEntries releases
 // what is not an ancestor of the directory being listed, which already
+// separates sibling prefixes, but it cannot separate nested ones: a scope
+// rooted at the base finishes still holding the base's listing, and the base
+// is an ancestor of everything, so the next scope's walk inherits it and
+// refuses on memory nothing occupies any more.
+//
+// The base and the subdirectory each fit the ceiling on their own and do not
+// together, so this call succeeds only if the first walk's holdings are
+// released before the second begins.
 func TestLoadIgnoreSetStartsEachScopeWalkWithACleanLiveSet(t *testing.T) {
 	const rootFiles = 12
 	const subFiles = 12
@@ -502,6 +614,14 @@ func TestLoadIgnoreSetStartsEachScopeWalkWithACleanLiveSet(t *testing.T) {
 }
 
 // TestLoadIgnoreSetRefusesAnOversizedRulesFile pins the per-file byte bound.
+// Directory entries are capped, but a .gitignore is bytes rather than
+// records, so one enormous rules file walks straight past every entry bound
+// and is read whole into memory.
+//
+// The assertion is on how much was actually read: refusing only after
+// materializing the file would spend exactly the memory the bound exists to
+// prevent, so the count must stop at the cap rather than reach the file's
+// real size.
 func TestLoadIgnoreSetRefusesAnOversizedRulesFile(t *testing.T) {
 	const fileCap = 512
 	const fileBytes = 64 * 1024
@@ -520,6 +640,18 @@ func TestLoadIgnoreSetRefusesAnOversizedRulesFile(t *testing.T) {
 }
 
 // TestLoadIgnoreSetRefusesTooManyRetainedRules is the reproduction of #1018.
+// The aggregate budget used to charge each .gitignore's SOURCE bytes, but
+// go-gitignore compiles one regexp per rule line and a compiled regexp costs
+// far more than the line that produced it, so a call could read a few hundred
+// bytes of source and still retain far more matcher memory than the budget
+// allowed. Every file here is tiny — its whole source is a small fraction of
+// one compiled rule — so the fixture's combined source stays far under the
+// budget while the matchers it compiles to blow straight past it. A budget
+// that still charged source bytes lets this call through entirely.
+//
+// The assertion is on what was retained rather than on the returned set, since
+// a refusal that arrived only after every file had been compiled would already
+// be holding what the bound is meant to keep out.
 func TestLoadIgnoreSetRefusesTooManyRetainedRules(t *testing.T) {
 	const dirs = 40
 	const rulesPerFile = 8
@@ -558,6 +690,14 @@ func TestLoadIgnoreSetRefusesTooManyRetainedRules(t *testing.T) {
 }
 
 // TestLoadIgnoreSetChargesALongRulesSource is the second half of #1018's fix.
+// A rule's matcher grows with the expression it was parsed from, not only with
+// the count of rules, so a single line near the per-file cap compiles to a
+// regexp far larger than the flat per-rule charge records. This one file holds
+// about 256 KiB of source in a single rule — nowhere near the per-file cap —
+// yet its matcher is far larger than a budget of a few dozen KiB. Charging only
+// globIgnoreRuleBytes would let it through with the budget barely touched,
+// which is the same undercount this issue exists to remove, just moved from
+// short rules to long ones.
 func TestLoadIgnoreSetChargesALongRulesSource(t *testing.T) {
 	const lineBytes = 256 * 1024
 	const total = 64 * 1024
@@ -577,6 +717,15 @@ func TestLoadIgnoreSetChargesALongRulesSource(t *testing.T) {
 // TestLoadIgnoreSetDoesNotRetainZeroRuleMatchers pins both halves of how a
 // .gitignore that compiles no rule is handled. It contributes no matcher: such
 // a matcher would match nothing, so retaining it changes no answer while
+// pinning an ignoreDir and a compiled matcher per rules file — up to the
+// listing budget's million for a tree with an empty .gitignore in every
+// directory. But reading it is still work the call spends and still source it
+// reads, so it is charged for its bytes even though nothing is kept; dropping
+// that charge would let a tree of large comment-only files read without bound
+// and defeat the aggregate limit.
+//
+// The returned set is unchanged whether or not the matcher is kept, since a
+// matcher with no patterns never excludes anything.
 func TestLoadIgnoreSetDoesNotRetainZeroRuleMatchers(t *testing.T) {
 	const dirs = 30
 
@@ -613,6 +762,10 @@ func TestLoadIgnoreSetDoesNotRetainZeroRuleMatchers(t *testing.T) {
 // TestLoadIgnoreSetChargesRuleFreeFilesAgainstTheReadBudget pins the aggregate
 // bound on source read. Rule-free files keep no matcher, but the call still
 // reads them, so their bytes have to count: otherwise a tree of large
+// comment-only .gitignore files is read in full with ruleBytes at zero, and the
+// call is bounded only by the listing budget. Every file here is under the
+// per-file cap and compiles no rule, so only the call-wide charge can refuse
+// the call.
 func TestLoadIgnoreSetChargesRuleFreeFilesAgainstTheReadBudget(t *testing.T) {
 	const dirs = 20
 	const perFile = 8 * 1024
@@ -641,6 +794,10 @@ func TestLoadIgnoreSetChargesRuleFreeFilesAgainstTheReadBudget(t *testing.T) {
 // TestLoadIgnoreSetReadsZeroRulePathsOnceAcrossScopes pins that a rule-free
 // .gitignore is read once for the whole call, not once per scope. It is
 // remembered in the call's dedupe map like any other file — charged its path
+// overhead and the source it read — so overlapping scopes neither re-read it
+// nor re-charge it, and a large comment-only rules file cannot exhaust the
+// aggregate budget through accumulated reads. It still contributes no matcher,
+// since a matcher with no patterns matches nothing.
 func TestLoadIgnoreSetReadsZeroRulePathsOnceAcrossScopes(t *testing.T) {
 	fsys := &openCountingFS{FS: fstest.MapFS{
 		".gitignore":   &fstest.MapFile{Data: []byte("# no rules here\n")},
@@ -696,6 +853,11 @@ func (o *openCountingFS) Open(name string) (fs.File, error) {
 
 // TestLoadIgnoreSetMaterializesLinesOnlyAfterTheBudget pins that a file's rule
 // lines are collected only once the aggregate budget has accepted the file.
+// Materializing a line per line allocates far more memory than the source
+// itself, so a file that compiles no rule must never have its lines built, and
+// one that would be refused must be refused first. The collection is observed
+// through a seam, so the assertion is on the behavior rather than on ambient
+// heap allocation.
 func TestLoadIgnoreSetMaterializesLinesOnlyAfterTheBudget(t *testing.T) {
 	orig := ignoreRuleLines
 	t.Cleanup(func() { ignoreRuleLines = orig })
@@ -755,6 +917,8 @@ func TestLoadIgnoreSetMaterializesLinesOnlyAfterTheBudget(t *testing.T) {
 // TestLoadIgnoreSetDoesNotCacheUnreadablePaths pins that a path discovery could
 // not read is not remembered. Remembering it would grow the call's dedupe map
 // for a file that contributed nothing, and the map is meant to be bounded by
+// the charge each remembered path carries. A missing rules file is instead
+// retried by a later scope, which costs one failed open and no charge.
 func TestLoadIgnoreSetDoesNotCacheUnreadablePaths(t *testing.T) {
 	fsys := &openCountingFS{FS: fstest.MapFS{
 		"a/keep.txt": &fstest.MapFile{Data: []byte("x")},
@@ -780,6 +944,7 @@ func TestLoadIgnoreSetDoesNotCacheUnreadablePaths(t *testing.T) {
 // TestLoadIgnoreSetAcceptsRepetitionHeavyRulesUnderTheDefaultCap pins that a
 // rules file is charged for what it is, not for an estimate of what its rules
 // compile into: a few hundred counted-repetition rules, each a legitimate
+// pattern, load and exclude their matches instead of refusing the search.
 func TestLoadIgnoreSetAcceptsRepetitionHeavyRulesUnderTheDefaultCap(t *testing.T) {
 	const rules = 600
 	root := t.TempDir()
@@ -850,6 +1015,15 @@ func nestedHugeScopeFixture(t *testing.T, hugeFiles int) string {
 // TestGlobIgnoreDiscoveryTreatsOnlyAStandaloneDoubleStarAsRecursive pins that
 // the scope's recursion test matches doublestar's own rule rather than
 // looking for the two characters anywhere in the pattern. Only a ** that is a
+// whole path component crosses a separator; a ** embedded in a longer
+// component behaves like a single star, and an escaped one or one inside a
+// character class is not a wildcard at all. Treating any of those as
+// recursive sends discovery through a subtree the glob can never reach, and
+// one oversized directory down there then fails a call that could not have
+// looked inside it.
+//
+// Each shape is asserted against the same fixture, so a failure names the
+// pattern whose scope widened.
 func TestGlobIgnoreDiscoveryTreatsOnlyAStandaloneDoubleStarAsRecursive(t *testing.T) {
 	const hugeFiles = 20
 	const entryCap = 10
@@ -877,6 +1051,8 @@ func TestGlobIgnoreDiscoveryTreatsOnlyAStandaloneDoubleStarAsRecursive(t *testin
 // TestNarrowIgnoreScopesSubsumesANestedScopeWithinReach pins that a bounded
 // ancestor scope absorbs a nested one it already covers. Discovery walks each
 // surviving scope in turn against one shared budget, so keeping a nested
+// scope an ancestor's own reach already includes lists those directories
+// twice and compiles their rules twice, for nothing.
 func TestNarrowIgnoreScopesSubsumesANestedScopeWithinReach(t *testing.T) {
 	// "." reaching two levels already covers "a" reaching one.
 	got := narrowIgnoreScopes([]ignoreScope{{prefix: ".", depth: 2, walk: true}, {prefix: "a", depth: 1, walk: true}})
@@ -894,6 +1070,13 @@ func TestNarrowIgnoreScopesSubsumesANestedScopeWithinReach(t *testing.T) {
 // TestGlobIgnoreDiscoveryDoesNotListALiteralDirectoryPattern pins that a
 // pattern with no glob metacharacter costs discovery no listing. Such a
 // pattern names one exact path, which the glob resolves by stat'ing it — it
+// never lists the directory holding it. Discovery listing that directory
+// anyway is work the pattern's own walk would not do, so a large literal
+// directory fails a call that could not have listed it.
+//
+// The rules that reach a literal candidate live in its ancestors, and the
+// second assertion keeps that half honest: the ancestor .gitignore must still
+// exclude, so this cannot be satisfied by loading no rules at all.
 func TestGlobIgnoreDiscoveryDoesNotListALiteralDirectoryPattern(t *testing.T) {
 	const hugeFiles = 20
 	const entryCap = 10
@@ -934,6 +1117,12 @@ func TestGlobIgnoreDiscoveryDoesNotListALiteralDirectoryPattern(t *testing.T) {
 // TestLoadIgnoreSetReadsEachRulesFileOnce pins that partially overlapping
 // scopes do not read the same .gitignore twice. narrowIgnoreScopes drops a
 // scope another fully covers, but two scopes can overlap without either
+// covering the other, and a duplicate read compiles a second matcher, retains
+// it, and charges its bytes again — enough to trip the rules budget on a brace
+// pattern that is otherwise unremarkable.
+//
+// The base reaching one level and a nested prefix reaching one more overlap on
+// "a" exactly, so a duplicate shows up as a doubled rule count.
 func TestLoadIgnoreSetReadsEachRulesFileOnce(t *testing.T) {
 	root := t.TempDir()
 	deep := filepath.Join(root, "a", "b")
@@ -967,6 +1156,7 @@ func TestLoadIgnoreSetReadsEachRulesFileOnce(t *testing.T) {
 // TestRetainIgnoreFileChargesEachCost pins what one .gitignore read is billed
 // for: a fixed charge plus the path's length for the dedupe map entry, a fixed
 // charge per rule line, and the source it read. A file that compiles no rule is
+// still charged for its path and source and nothing per rule.
 func TestRetainIgnoreFileChargesEachCost(t *testing.T) {
 	const total = 64 * 1024
 	stubMaxGlobIgnoreTotalBytes(t, total)
@@ -1002,6 +1192,14 @@ func TestRetainIgnoreFileChargesEachCost(t *testing.T) {
 // TestCompiledIgnoreRulesMatchesGoGitignoreSkips pins the rule count the budget
 // charges for a .gitignore's bytes. go-gitignore drops a line only when it is a
 // comment in column zero or, after trimming spaces from both ends, is empty;
+// every other line it tries to compile. The count is an UPPER BOUND on the
+// retained patterns, not an exact match: a line whose generated regexp fails to
+// compile (an unterminated character class, say) is still counted. Over-counting
+// is the safe direction: it can refuse a call early but never under-charge one.
+//
+// The trailing check ties the bound to observable behavior rather than the
+// library's internals: an ordinary rule excludes its path, while an
+// uncompilable line still counts as the upper bound and excludes nothing.
 func TestCompiledIgnoreRulesMatchesGoGitignoreSkips(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -1037,6 +1235,12 @@ func TestCompiledIgnoreRulesMatchesGoGitignoreSkips(t *testing.T) {
 // TestLoadIgnoreSetSkipsADotDirectoryAncestor pins that the ancestor read
 // applies the dot-directory exclusion the subtree walk applies. IsDotPath
 // drops every candidate underneath a dot-directory before a rule from one
+// could apply, so reading such a rules file cannot change an answer — it only
+// spends the rules budget, and it is the one asymmetry between the two halves
+// of discovery that had no reason behind it.
+//
+// This is a separate concern from masking: masking is per path and set by
+// policy, while this is the same dotfile convention the match filter uses.
 func TestLoadIgnoreSetSkipsADotDirectoryAncestor(t *testing.T) {
 	fsys := fstest.MapFS{
 		".config/.gitignore":   &fstest.MapFile{Data: []byte("*.log\n")},
@@ -1058,6 +1262,11 @@ func TestLoadIgnoreSetSkipsADotDirectoryAncestor(t *testing.T) {
 // TestLoadIgnoreSetSkipsAScopeBeneathADotDirectory pins the mid-path half of
 // the dot-directory exclusion: a scope like a/.config/sub sits beneath a
 // dot-directory without naming one itself, so neither the basename ancestor
+// check nor the walk's own d.Name() check fires. IsDotPath still drops every
+// candidate beneath .config before a rule from inside could apply, so walking
+// the scope and retaining its rules only spends the listing and rules budget
+// for nothing — and a large enough subtree under it can refuse a glob whose
+// answer is fixed (empty under the default exclusion) before it starts.
 func TestLoadIgnoreSetSkipsAScopeBeneathADotDirectory(t *testing.T) {
 	fsys := fstest.MapFS{
 		"a/.config/sub/.gitignore": &fstest.MapFile{Data: []byte("*.log\n")},
@@ -1084,6 +1293,9 @@ func TestLoadIgnoreSetSkipsAScopeBeneathADotDirectory(t *testing.T) {
 // TestGlobAppliesRulesInsideAnEscapedMetacharacterDirectory pins the exclusion
 // path for a pattern whose literal prefix contains an escaped metacharacter,
 // so the directory it names is really called "*". The prefix has to reach that
+// directory, or discovery reads rules only through its parent, misses the
+// rules file inside it, and returns a path the caller asked to have excluded —
+// a wrong answer rather than a refusal.
 func TestGlobAppliesRulesInsideAnEscapedMetacharacterDirectory(t *testing.T) {
 	root := t.TempDir()
 	starred := filepath.Join(root, "a", "*")
@@ -1119,6 +1331,9 @@ func TestGlobAppliesRulesInsideAnEscapedMetacharacterDirectory(t *testing.T) {
 // TestGrepWalkListsEachDirectoryOnce proves the native grep pays one listing
 // per searched directory: rule discovery rides the search walk, so a tree of
 // N directories plus the base fits a listing budget of exactly N+1. The nested
+// .gitignore proves the single walk still loads rules where they apply: the
+// excluded file under dir03 is dropped while the same-named file in dir04
+// stays findable, all inside the same exact budget.
 func TestGrepWalkListsEachDirectoryOnce(t *testing.T) {
 	root := t.TempDir()
 	for i := range 6 {
@@ -1321,6 +1536,7 @@ func loadIgnoreSetFromLines(t *testing.T, dir string, lines ...string) *ignoreSe
 // TestIgnoreMatcherCacheReusesACompiledMatcher covers the lifetime change the
 // cache exists for: an operation over a tree another operation already read
 // compiles no rules file again, and the reused matchers answer exactly as the
+// freshly compiled ones did.
 func TestIgnoreMatcherCacheReusesACompiledMatcher(t *testing.T) {
 	fsys := fstest.MapFS{
 		".gitignore":     {Data: []byte("*.log\n!keep.log\n")},
@@ -1435,6 +1651,7 @@ func TestIgnoreMatcherCacheRecompilesOnAChangedRulesFile(t *testing.T) {
 // TestIgnoreMatcherCacheKeepsIgnoreSemanticsIdentical compares a cached pass
 // with an uncached one over the shapes that make ignore handling subtle: a
 // nested rules file that overrides its parent, a negation inside one file, a
+// directory-only rule, and a path outside every rules file's reach.
 func TestIgnoreMatcherCacheKeepsIgnoreSemanticsIdentical(t *testing.T) {
 	fsys := fstest.MapFS{
 		".gitignore":        {Data: []byte("*.log\n!important.log\nbuild/\n")},
@@ -1517,6 +1734,7 @@ func TestIgnoreMatcherCacheChargesAHitWhatTheReadPaid(t *testing.T) {
 // TestIgnoreMatcherCacheStillRefusesAHitWhenTheBudgetIsSpent pins the other
 // half of that interaction: a hit whose charge would cross the call-wide rules
 // budget is refused, not served. Without it a session could re-read a huge
+// rules file any number of times for free.
 func TestIgnoreMatcherCacheStillRefusesAHitWhenTheBudgetIsSpent(t *testing.T) {
 	fsys := fstest.MapFS{
 		".gitignore": {Data: []byte("*.log\n")},
@@ -1610,7 +1828,11 @@ func writeEntryPointIgnoreTree(t *testing.T) (root string) {
 // TestGlobReusesIgnoreMatchersAcrossCalls is the test the review asked for: two
 // identical env.Glob calls on one environment, the second of which must compile
 // nothing. It goes through the exported entry point rather than the helper,
+// because the helper is handed a cache directly and therefore passed while no
+// production call site passed one.
+//
 // It is not parallel: it counts compiles by swapping the package-level
+// compileIgnoreLines seam, and a swap is only sound in the sequential phase.
 func TestGlobReusesIgnoreMatchersAcrossCalls(t *testing.T) {
 	root := writeEntryPointIgnoreTree(t)
 	env := NewLocalExecutionEnvironment(root)
@@ -1646,6 +1868,7 @@ func TestGlobReusesIgnoreMatchersAcrossCalls(t *testing.T) {
 // TestGrepReusesIgnoreMatchersAcrossCalls is the same assertion for grep, through
 // the exported env.Grep. grep hands the search to ripgrep when ripgrep is
 // installed, and that subprocess does its own ignore handling, so the test makes
+// rg "absent" through the execLookPath seam to force the native walk — the arm
 // that reads rules through grepTreeWalk. It is not parallel for that reason.
 func TestGrepReusesIgnoreMatchersAcrossCalls(t *testing.T) {
 	root := writeEntryPointIgnoreTree(t)
@@ -1710,6 +1933,10 @@ func TestGrepExclusionCountReusesIgnoreMatchers(t *testing.T) {
 }
 
 // TestIgnoreMatcherCacheSeparatesTwoBasesWithIdenticalTimestamps pins the key:
+// one environment, two bases, each with a .gitignore of the SAME size and the
+// same modification time but different rules. Each call must get its own
+// directory's rules. A cache keyed on the base-relative path serves the first
+// directory's matcher to the second call and silently hides the wrong files.
 func TestIgnoreMatcherCacheSeparatesTwoBasesWithIdenticalTimestamps(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -1775,6 +2002,9 @@ func timeStamp(t *testing.T) (stamp time.Time) {
 // TestIgnoreMatcherCacheDropsEverythingAtTheRetentionBound pins the ceiling the
 // cache has to have: it accumulates every rules file an environment has ever
 // searched, including files since deleted, so its retained total must not grow
+// without limit. It is not enough to stop caching, either — the entries already
+// held have to go, or a session that passed the bound once would sit just under
+// it forever.
 func TestIgnoreMatcherCacheDropsEverythingAtTheRetentionBound(t *testing.T) {
 	// One entry's real charge, measured rather than assumed, so the stub bound
 	// below means "exactly two rules files' worth" whatever the accounting is.
@@ -1959,6 +2189,9 @@ func globBenchTree(b *testing.B) (root string) {
 // BenchmarkGlobBraceExpansion measures one brace-expanded glob that expands
 // to two recursive patterns under one prefix, which is the shape the shared
 // walk collapses into a single traversal. It reports the directory listings the
+// call charged its budget, next to the wall time, because the listing count is
+// what sharing the walk moves and, unlike the wall time, it does not move with
+// host load.
 func BenchmarkGlobBraceExpansion(b *testing.B) {
 	root := globBenchTree(b)
 	env := NewLocalExecutionEnvironment(root)
@@ -2035,6 +2268,18 @@ func BenchmarkGlobBraceExpansion(b *testing.B) {
 // BenchmarkIgnoreMatcherReuse measures what the matcher cache buys, through the
 // ENTRY POINT a tool call actually uses: env.GlobWithBudget. That distinction is
 // load-bearing — an earlier version of this benchmark called
+// loadIgnoreSetCached with a cache handed to it, which measured the helper and
+// stayed green while no production call site passed a cache at all. It reports
+// two per-call metrics, both load-independent: the matcher compiles, one per
+// rules file on a cold call and none on a repeat over an unchanged tree, and
+// the directory listings the call charged its budget, which the cache does not
+// change. The listings rise if ignore discovery descends into the tree's
+// dot-directory.
+//
+// The two arms differ only in whether the environment keeps its cache: the
+// "unwarmed" arm gets a fresh environment each iteration, which is what a
+// session that has not searched this tree yet looks like, and the "reused" arm
+// keeps one environment, so only its first call compiles.
 func BenchmarkIgnoreMatcherReuse(b *testing.B) {
 	root := globBenchTree(b)
 	const pattern = "**/*.{go,md}"
@@ -2082,6 +2327,8 @@ func BenchmarkIgnoreMatcherReuse(b *testing.B) {
 // BenchmarkIgnoreSetMatches measures the exclusion check itself: one
 // ignoreSet built from the tree's .gitignore files, one pass of matches() over
 // every path in it, files and directories both. The rule fold answers a
+// file of literal rules with string scans and runs the regex only for a file
+// carrying other syntax, so this is the cost the fast paths leave.
 func BenchmarkIgnoreSetMatches(b *testing.B) {
 	root := globBenchTree(b)
 	fsys := os.DirFS(root)

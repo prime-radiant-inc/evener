@@ -299,6 +299,7 @@ func TestRemoveRenameMkdirConfined(t *testing.T) {
 // TestDenialRedactionIsSingleRule: a file-tool denial's audit-safe path comes
 // from sandbox.DeniedError.Redacted alone — a masked secret collapses to
 // "<denied>" (never the basename, id_rsa would leak which secret was probed), and
+// any other denial keeps the informative basename.
 func TestDenialRedactionIsSingleRule(t *testing.T) {
 	t.Parallel()
 	s, home, worktree := newSB(t, sandbox.ModeReadOnly)

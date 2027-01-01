@@ -24,6 +24,9 @@ const processTripwire = 30 * time.Second
 // TestEnableSandboxProvisionsSeatbeltBackend: EnableSandbox provisions the kernel
 // wrapper for whichever backend resolved — bubblewrap on Linux, sandbox-exec
 // (Seatbelt) on macOS — so a darwin-resolved Seatbelt policy attaches a real
+// (non-nil) wrapper rather than failing closed. The darwin-resolved policy is
+// built purely (no Mac needed) so the wiring is exercised on the Linux test host;
+// the wrapper's actual sandbox-exec enforcement is validated live on paradise-park.
 func TestEnableSandboxProvisionsSeatbeltBackend(t *testing.T) {
 	home := t.TempDir()
 	worktree := filepath.Join(home, "project")
@@ -49,6 +52,12 @@ func TestEnableSandboxProvisionsSeatbeltBackend(t *testing.T) {
 // TestEnableSandboxFileToolsReachOwnScratch is the kata g8q6 regression: the
 // model's own file tools (write_file, read_file, …) must be able to use the SAME
 // per-session scratch directory a spawned shell command reaches via
+// $TMPDIR/$EVENER_SCRATCH_DIR, in every enforced mode. Before this fix,
+// EnableSandbox provisioned the scratch dir for the kernel-wrapped
+// spawned-process layer only (env_floor.go, bwrap.go, seatbelt.go all thread it
+// through separately) — the in-process file-tool layer's ResolvedPolicy.FileTool
+// never carried it, so a model that wrote there (rather than guessing a literal,
+// always-denied "/tmp/...") was denied too.
 func TestEnableSandboxFileToolsReachOwnScratch(t *testing.T) {
 	for _, mode := range []sandbox.Mode{sandbox.ModeReadOnly, sandbox.ModeWorkspaceWrite, sandbox.ModeRestricted} {
 		t.Run(mode.String(), func(t *testing.T) {
@@ -81,6 +90,9 @@ func TestEnableSandboxFileToolsReachOwnScratch(t *testing.T) {
 // TestWithWorkingDirectoryReRootDivergentFailureNilsBoth: when the Sandbox re-root
 // succeeds but the Wrapper re-root fails (or vice versa), the child must NOT be
 // left half-confined — BOTH Sandbox and Wrapper are nil'd and the sticky error is
+// recorded. Uses a valid Resolve-produced Sandbox (re-roots fine) alongside a
+// wrapper built from an inputs-less literal (cannot re-root), so the two re-roots
+// diverge instead of failing identically.
 func TestWithWorkingDirectoryReRootDivergentFailureNilsBoth(t *testing.T) {
 	laneA, laneB, home := twoLanes(t)
 	env := NewLocalExecutionEnvironment(laneA)
@@ -108,6 +120,7 @@ func TestWithWorkingDirectoryReRootDivergentFailureNilsBoth(t *testing.T) {
 // TestEnableSandboxErrorLeavesUnsandboxed: when wrapper construction fails,
 // EnableSandbox must leave the env unsandboxed (nil Sandbox/Wrapper) rather than
 // keeping a prior policy, while retaining the tmp a prior call owned for manual
+// cleanup.
 func TestEnableSandboxErrorLeavesUnsandboxed(t *testing.T) {
 	laneA, _, home := twoLanes(t)
 	env := NewLocalExecutionEnvironment(laneA)
@@ -146,6 +159,7 @@ func TestEnableSandboxErrorLeavesUnsandboxed(t *testing.T) {
 // TestPolicyReplaceRebuildsSandboxFS: replacing the sandbox policy (EnableSandbox
 // or UseControlPolicy) must invalidate the lazily-built, fd-anchored file-tool
 // layer so the next file tool rebuilds it against the NEW policy — a stale sbfs
+// would keep enforcing the OLD roots.
 func TestPolicyReplaceRebuildsSandboxFS(t *testing.T) {
 	t.Run("EnableSandbox", func(t *testing.T) {
 		laneA, laneB, home := twoLanes(t)
@@ -236,6 +250,8 @@ func TestUseControlPolicyReportsAWrapperItCannotBuild(t *testing.T) {
 // TestCleanupRetainsOwnedTmpAfterChildGrace: a tracked child's TMPDIR/caches point
 // into the owned session tmp (via ApplyEnvFloor), so Cleanup must retain that tmp
 // until AFTER the SIGTERM + grace + SIGKILL sequence — not remove it while the
+// child is shutting down. The child records, on SIGTERM, whether the watched dir
+// still exists; the sentinel proves the tmp was alive when the child was signaled.
 func TestCleanupRetainsOwnedTmpAfterChildGrace(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash required")
@@ -359,6 +375,11 @@ func (r *awaitedTerminationRuntime) Terminate() {
 // TestEnableSandboxWriteBlockedOffConfinesFileTools is the enforcement half of
 // the degraded read-only delegate: on a host with no sandbox backend, a
 // write-blocked OFF policy still builds the in-process file-tool layer, so a
+// write the delegate attempts through write_file/edit_file is REFUSED with a
+// typed denial and never reaches the disk. Reads stay open and the delegate's own
+// session scratch stays writable — the whole point of degrading rather than
+// refusing the spawn. No kernel wrapper is built (there is no backend), which is
+// the residual gap the delegate and its parent are told about.
 func TestEnableSandboxWriteBlockedOffConfinesFileTools(t *testing.T) {
 	home := realTempDir(t)
 	worktree := filepath.Join(home, "project")
@@ -421,6 +442,8 @@ func TestEnableSandboxWriteBlockedOffConfinesFileTools(t *testing.T) {
 // TestWriteBlockedOffMasksCredentialPaths: the degraded box's reads are "anywhere
 // MINUS the denylist", the same set every confining mode masks. Without the
 // denylist a read-only delegate — the one shape that runs with no shell at all,
+// so the file tools are its whole surface — would read ~/.ssh and evener's own
+// environment out of /proc.
 func TestWriteBlockedOffMasksCredentialPaths(t *testing.T) {
 	home := realTempDir(t)
 	worktree := filepath.Join(home, "project")
@@ -451,6 +474,12 @@ func TestWriteBlockedOffMasksCredentialPaths(t *testing.T) {
 // TestReadsThroughSymlinkedWorkspaceRoot: a workspace reached through a symlinked
 // ancestor (a bind-mounted link, a symlinked checkout, macOS /tmp) must stay
 // readable. The file-tool layer anchors an in-worktree read at the worktree's own
+// fd, which tolerates that ancestor while still refusing a symlink component
+// INSIDE the worktree. Both shapes with no write root are covered: the degraded
+// box, and the enforced read-only box that has always had the same gap.
+//
+// The root is deliberately NOT canonicalized here — resolving it in the test is
+// what hid this in the first place.
 func TestReadsThroughSymlinkedWorkspaceRoot(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -531,6 +560,10 @@ func writeBlockedOffEnv(t *testing.T, home, worktree string) *LocalExecutionEnvi
 // An unsandboxed environment mints its session scratch lazily, on the first
 // command environment it builds, and a sandboxed one owns the scratch
 // EnableSandbox provisioned; only a session's Cleanup ever releases either. So
+// a launch that provisioned an environment and then failed before any session
+// adopted it has to drop both, lease and directory together, and has to be
+// able to say so more than once — several failure paths can run on the way
+// out.
 func TestDisposeUnadoptedScratchDropsBothVariantsAndRepeats(t *testing.T) {
 	env := NewLocalExecutionEnvironment(t.TempDir())
 	t.Cleanup(func() { env.Cleanup(); env.DisposeSessionScratch() })
@@ -566,6 +599,7 @@ func TestDisposeUnadoptedScratchDropsBothVariantsAndRepeats(t *testing.T) {
 // A session swapping environments moves the scratch between two environment
 // objects while a child sharing one of them renders its scratch path (the
 // session prompt's SessionScratchDir). The sandboxed kind's field has to be
+// guarded like the unsandboxed one, or the swap and the render race.
 func TestAdoptSessionScratchDoesNotRaceAReaderOfTheSharedEnvironment(t *testing.T) {
 	env := NewLocalExecutionEnvironment(t.TempDir())
 	t.Cleanup(func() { env.Cleanup(); env.DisposeSessionScratch() })
@@ -664,6 +698,11 @@ func assertFileToolsShareTheShellScratch(t *testing.T, env *LocalExecutionEnviro
 // The file-tool enforcement layer folds the session scratch into its grants
 // when it is built. A session's environment swap moves the scratch between
 // environment objects after that: the clone the session lands on gains one it
+// had none of, and the environment it left mints a fresh one for whoever
+// still shares it. A layer built before the move keeps granting the old path
+// (or none), so the file tools and the shell would name different scratch
+// directories; the layer has to follow the effective path like the
+// unsandboxed scratch layer already does.
 func TestFileToolLayerFollowsTheScratchAcrossAdoption(t *testing.T) {
 	t.Run("environment that adopts", func(t *testing.T) {
 		from := readConfinedEnvAt(t, t.TempDir())
@@ -744,6 +783,10 @@ func retiredLayerFootprint(e *LocalExecutionEnvironment) (layers, fds int) {
 // A session that enters and exits worktrees repeatedly moves its scratch on
 // every swap, and a file tool in between rebuilds the layer each time. A
 // replaced layer stays open only while an operation still holds it; once every
+// operation on it has completed it is reclaimed at the next rebuild, so the
+// retired set is bounded by the operations in flight, not by the number of
+// swaps — and an operation that is in flight across a rebuild still completes
+// against the root it started with.
 func TestRetiredFileToolLayersAreReclaimedOnceDrained(t *testing.T) {
 	from := readConfinedEnvAt(t, t.TempDir())
 	to := readConfinedEnvAt(t, t.TempDir())
@@ -814,6 +857,8 @@ func openRootFdsOf(e *LocalExecutionEnvironment) int {
 // A worktree exit discards the clone the session entered on, and nothing
 // touches that clone again. The layers its file tools built around the
 // scratch it was holding have to go with the scratch when ownership moves
+// back, through the same drain (closed once no operation holds them), or
+// every enter/exit cycle leaks the clone's root descriptors.
 func TestAdoptSessionScratchRetiresTheSourcesFileToolLayers(t *testing.T) {
 	if runtimeGOOS != "linux" && runtimeGOOS != "darwin" {
 		t.Skip("the unsandboxed scratch layer is linux/darwin only")
@@ -872,6 +917,7 @@ func TestAdoptSessionScratchRetiresTheSourcesFileToolLayers(t *testing.T) {
 // scratchSandboxFor reads the effective scratch root before it takes sbMu. A
 // scratch move landing in between retires the layer for that root and takes
 // the root away; the call must not then install a fresh layer for the stale
+// root, which nothing would retire and whose descriptors would stay open.
 func TestScratchSandboxForDoesNotInstallALayerForARootMovedAway(t *testing.T) {
 	if runtimeGOOS != "linux" && runtimeGOOS != "darwin" {
 		t.Skip("the unsandboxed scratch layer is linux/darwin only")
@@ -909,6 +955,7 @@ func TestScratchSandboxForDoesNotInstallALayerForARootMovedAway(t *testing.T) {
 // Session close runs the environment's Cleanup while a file tool may still be
 // mid-operation (the tool join comes later), so teardown has to honor the
 // layer's in-use count: a held layer stays open until its operation completes
+// and is closed then; a drained one is closed at once.
 func TestCleanupLeavesAHeldFileToolLayerOpenUntilItsOperationCompletes(t *testing.T) {
 	env := readConfinedEnvAt(t, t.TempDir())
 	scratch := env.SessionScratchDir()
@@ -938,6 +985,7 @@ func TestCleanupLeavesAHeldFileToolLayerOpenUntilItsOperationCompletes(t *testin
 // A worktree exit's swap rollback and the session's close can both retain the
 // same environment's scratch (the parked restore environment is the swap's
 // target). Releasing a lease mutates it, so the retain has to run under the
+// scratch lock, or the two releases race on the lease file.
 func TestRetainSessionScratchIsSafeToRunConcurrently(t *testing.T) {
 	env := readConfinedEnvAt(t, t.TempDir())
 	if env.SessionScratchDir() == "" {
@@ -953,6 +1001,10 @@ func TestRetainSessionScratchIsSafeToRunConcurrently(t *testing.T) {
 // RetainSessionScratch is what a session's close runs on an environment it must
 // not Cleanup — a shared child's, the environment a worktree enter parked, and
 // the ones a later enter abandoned. Releasing the lease is only half of what
+// those environments hold: each also caches fd-anchored file-tool layers, and a
+// retain that left them open would keep a root descriptor per abandoned
+// environment for the rest of the process. The retain retires them through the
+// same drain a teardown uses.
 func TestRetainSessionScratchRetiresTheFileToolLayers(t *testing.T) {
 	env := readConfinedEnvAt(t, t.TempDir())
 	scratch := env.SessionScratchDir()
@@ -1038,6 +1090,7 @@ func TestSymlinkComponentDeniedAsSymlink(t *testing.T) {
 // TestSymlinkUnderSymlinkedAncestorDeniedAsSymlink: a granted root may sit
 // under a symlinked ancestor that the confined resolver tolerates (see
 // TestReadToleratesSymlinkedAncestor below), while a symlink component inside
+// the root still denies the read as a symlink denial.
 func TestSymlinkUnderSymlinkedAncestorDeniedAsSymlink(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []sandbox.Mode{sandbox.ModeWorkspaceWrite, sandbox.ModeRestricted} {
@@ -1119,6 +1172,11 @@ func TestSymlinkUnderSymlinkedAncestorDeniedAsSymlink(t *testing.T) {
 // TestReadToleratesSymlinkedAncestor: when a granted root sits under a SYMLINKED
 // ancestor (macOS /var → /private/var, a symlinked $HOME or project parent), an
 // in-root file must be BOTH readable and writable. Reads anchor at the cached root
+// fd the same way writes do — tolerating a symlinked ANCESTOR of the root while
+// still refusing a symlink COMPONENT inside the root (the escape vector). This
+// guards the read/write asymmetry where the from-"/" no-symlink walk refused any
+// symlinked ancestor of a read target, leaving in-root files writable but not
+// readable.
 func TestReadToleratesSymlinkedAncestor(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []sandbox.Mode{sandbox.ModeWorkspaceWrite, sandbox.ModeRestricted} {
@@ -1180,6 +1238,11 @@ func TestReadToleratesSymlinkedAncestor(t *testing.T) {
 // TestResolvedPolicyToleratesSymlinkedAncestor guards the macOS write-denial fix
 // at the layer it lives: unlike TestReadToleratesSymlinkedAncestor (which hand-
 // builds a policy whose roots retain the symlinked spelling), this resolves the
+// policy through sandbox.Resolve, so ClassifyWorkspace CANONICALIZES the writable
+// root (link → realdir, the /var → /private/var analogue) while the env still
+// spells targets through the symlinked ancestor. In-root reads and writes must
+// succeed, an out-of-worktree write must be denied, and an in-root symlink
+// component must still be refused.
 func TestResolvedPolicyToleratesSymlinkedAncestor(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []sandbox.Mode{sandbox.ModeWorkspaceWrite, sandbox.ModeRestricted} {
@@ -1304,6 +1367,7 @@ func TestFileExistsDenylistedFalse(t *testing.T) {
 // TestReadFileOffModeIdentical: a nil-policy env reproduces today's afero read
 // (byte-identical, including the line-numbered formatting and image handling),
 // and a sandboxed in-worktree read returns the SAME formatted output — the
+// sandbox read path preserves the output contract.
 func TestReadFileOffModeIdentical(t *testing.T) {
 	t.Parallel()
 	worktree := t.TempDir()
@@ -1393,6 +1457,12 @@ func TestWriteConfinedToWritableRoots(t *testing.T) {
 // TestWriteFileReachesSessionScratch: the per-session scratch directory
 // (sandbox.SessionScratch, provisioned by EnableSandbox and exported to spawned
 // processes as $TMPDIR/$EVENER_SCRATCH_DIR) must also be writable AND readable back
+// through the file tools in every enforced mode — docs/internals/sandbox-internals.md documents
+// "temp only" (read-only) and "worktree + temp" (workspace-write/restricted) as
+// part of the file-tool grant, not just the kernel-wrapped spawned-process layer.
+// Regression coverage for kata g8q6: a model's write_file into its own session
+// scratch dir was denied because ResolvedPolicy.FileTool never carried the
+// concrete scratch path (Resolve runs before NewSessionScratch creates it).
 func TestWriteFileReachesSessionScratch(t *testing.T) {
 	t.Parallel()
 	for _, mode := range sandboxedModes {
@@ -1459,6 +1529,7 @@ func TestWriteOffModeIdentical(t *testing.T) {
 // TestRemoveMissingParentIsNoop: a sandboxed apply_patch delete of a target whose
 // PARENT directory does not exist is a no-op success, matching off-mode's
 // best-effort delete — a raw ENOENT/ENOTDIR must not fail the whole apply_patch.
+// A genuine policy denial (outside the writable root) is still surfaced.
 func TestRemoveMissingParentIsNoop(t *testing.T) {
 	t.Parallel()
 	env, home, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
@@ -1487,6 +1558,8 @@ func TestRemoveMissingParentIsNoop(t *testing.T) {
 // TestRemoveNonEmptyDirSurfacesFailure pins issue #2376 on the sandboxed path: a
 // delete of a NONEMPTY directory is a real filesystem failure (unlinkat EISDIR,
 // then AT_REMOVEDIR ENOTEMPTY), not absence. It must surface as an error and leave
+// the directory on disk rather than reporting the path as applied. An empty
+// directory still removes (TestRemoveEmptyDirSurvivesUnlinkPermission covers that).
 func TestRemoveNonEmptyDirSurfacesFailure(t *testing.T) {
 	t.Parallel()
 	env, _, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
@@ -1648,6 +1721,8 @@ func TestFileExistsGrantedRoot(t *testing.T) {
 // TestGrepSandboxedUsesNativeWalkWhateverRipgrepState: a sandboxed grep never
 // surfaces a match from a denylisted descendant under an allowed base, whether
 // ripgrep is absent or present with output that would leak it. The rg
+// subprocess is unconfined, so a sandboxed session always uses the
+// denylist-aware native walk.
 func TestGrepSandboxedUsesNativeWalkWhateverRipgrepState(t *testing.T) {
 	t.Parallel()
 	const pat = "NEEDLE_TOKEN"
@@ -1729,6 +1804,7 @@ func TestGlobGrepOffIdentical(t *testing.T) {
 // TestSandboxGrepSearchesOneNamedFile: a sandboxed grep whose path names a
 // file searches that file the way the unsandboxed walk does (#4137): no
 // filename prefix on content or count lines, its workspace-relative path for files-with-matches (#6176), and
+// the same dotfile, glob-filter, and skip rules. A masked file stays refused.
 func TestSandboxGrepSearchesOneNamedFile(t *testing.T) {
 	t.Parallel()
 	for _, mode := range sandboxedModes {

@@ -131,6 +131,9 @@ func TestLocalExecutionEnvironment_ReadWriteEditFile(t *testing.T) {
 // TestEditFile_NoMatch_ShowsNearestText pins the near-miss diagnostic: when an
 // old_string fails to match (here a partial first line that drops a leading
 // "entry exists. "), the error must echo the nearest actual line verbatim so the
+// model sees the dropped content and can self-correct — rather than re-submitting
+// the same wrong string against a bare "not found", as a live kimi run did three
+// times in a row.
 func TestEditFile_NoMatch_ShowsNearestText(t *testing.T) {
 	dir := t.TempDir()
 	env := NewLocalExecutionEnvironment(dir)
@@ -283,6 +286,7 @@ func TestReadFile_BinaryAndMedia(t *testing.T) {
 // TestReadFile_MissingFile_SuggestsSiblingInParentDir pins case (a) of the
 // ENOENT "did you mean" algorithm: when the requested path's parent directory
 // exists but the file itself does not, the error names an existing sibling
+// whose basename is a close fuzzy match.
 func TestReadFile_MissingFile_SuggestsSiblingInParentDir(t *testing.T) {
 	dir := t.TempDir()
 	env := NewLocalExecutionEnvironment(dir)
@@ -324,6 +328,9 @@ func TestReadFile_MissingFile_NoSuggestionWhenNothingClose(t *testing.T) {
 // TestReadFile_DoubledPathSegment_WalksUpToNearestExistingAncestor pins case
 // (b): a path that duplicates a directory segment (e.g. an agent mistakenly
 // repeating ".../worktrees/x/worktrees/x/file.go") doesn't exist anywhere
+// along its full length, but walking up to the nearest existing ancestor and
+// fuzzy-matching the requested basename against ITS listing finds the real
+// file, collapsed back to its actual location.
 func TestReadFile_DoubledPathSegment_WalksUpToNearestExistingAncestor(t *testing.T) {
 	dir := t.TempDir()
 	env := NewLocalExecutionEnvironment(dir)
@@ -688,6 +695,7 @@ func TestGrepRejectsInvalidPattern(t *testing.T) {
 // TestBuildRipgrepArgs_DashPatternGetsLiteralSeparator: a pattern that itself
 // looks like a flag (e.g. "--font-size-body") must not be parsed by rg as an
 // option. buildRipgrepArgsWithFilters must emit a literal "--" immediately
+// before the pattern so everything after it is positional.
 func TestBuildRipgrepArgs_DashPatternGetsLiteralSeparator(t *testing.T) {
 	args := buildRipgrepArgsWithFilters("content", false, nil, "--font-size-body", "/root", 0)
 	dashIdx := -1
@@ -920,6 +928,8 @@ func TestLocalExecutionEnvironment_OSVersion_ReturnsActualVersion(t *testing.T) 
 
 // TestResolveOSVersionFallsBackWhenProbeFails forces the uname/ver probe command
 // to fail and asserts resolveOSVersion returns the GOOS/GOARCH fallback string.
+// This drives the previously-uncovered probe-error path + fallback return
+// through the execCommandContext seam, without depending on the host's uname.
 func TestResolveOSVersionFallsBackWhenProbeFails(t *testing.T) {
 	orig := execCommandContext
 	t.Cleanup(func() { execCommandContext = orig })
@@ -1592,6 +1602,9 @@ func writeListDirChain(t *testing.T, root string, n int) {
 
 // TestListDirBudgetCompletesASmallDirectoryExactlyLikeTheLegacyWalk pins the
 // acceptance case that a normal small directory behaves exactly as today:
+// with a budget generous enough to let the walk finish, the budgeted listing
+// is entry-for-entry the legacy ListDirectory's — same names, sizes, mod
+// times, type flags — and no truncation is reported.
 func TestListDirBudgetCompletesASmallDirectoryExactlyLikeTheLegacyWalk(t *testing.T) {
 	t.Parallel()
 	root := listDirTreeFixture(t)
@@ -1617,6 +1630,10 @@ func TestListDirBudgetCompletesASmallDirectoryExactlyLikeTheLegacyWalk(t *testin
 // TestListDirBudgetWalkStopsOnceThePageIsFull is the issue's limit=1
 // regression proof for both arms: the walk must stop once it has collected
 // enough entries to answer the page — one page entry plus the one that proves
+// more exist — rather than enumerating the whole subtree. The budget reports
+// directory listings: a completed walk over this fixture lists all 7
+// directories, a limit=1 page must stop after 2 (the root and the first
+// subdirectory) holding the exact legacy prefix.
 func TestListDirBudgetWalkStopsOnceThePageIsFull(t *testing.T) {
 	t.Parallel()
 	for _, arm := range envArms() {
@@ -1665,6 +1682,11 @@ func TestListDirBudgetWalkStopsOnceThePageIsFull(t *testing.T) {
 }
 
 // TestListDirBudgetPagesCoherentlyAcrossCalls pins the partial-total contract:
+// every page is a prefix of the one canonical listing — the exhaustive walk
+// an unbounded list_dir would have produced — extended only as far as that
+// page's need, so consecutive pages hand the model consecutive slices without
+// gaps or repeats. The final page completes the walk and reports no
+// truncation.
 func TestListDirBudgetPagesCoherentlyAcrossCalls(t *testing.T) {
 	t.Parallel()
 	root := listDirTreeFixture(t)
@@ -1701,6 +1723,10 @@ func TestListDirBudgetPagesCoherentlyAcrossCalls(t *testing.T) {
 // TestListDirBudgetWalkStopsOnMidWalkCancellation is the issue's cancellation
 // regression proof for both arms: cancelling the context mid-walk must abort
 // the traversal and surface the cancellation, not let the walk run to
+// completion. The budget's onListing hook cancels on the second listing,
+// after the walk has already collected the root's entries. The budget's
+// attempt count must stay at two: a walker that only notices cancellation when
+// the reader refuses would still charge a third attempt before that refusal.
 func TestListDirBudgetWalkStopsOnMidWalkCancellation(t *testing.T) {
 	t.Parallel()
 	for _, arm := range envArms() {
@@ -1728,6 +1754,10 @@ func TestListDirBudgetWalkStopsOnMidWalkCancellation(t *testing.T) {
 }
 
 // TestListDirBudgetWalkClampsRequestedDepth pins the depth bound on both arms:
+// depth is model-supplied and previously unbounded, so the budgeted walk clamps
+// it to MaxListDirDepth — a depth of 1000 over a 24-level chain returns exactly
+// the depth-16 listing, and depth <= 0 still means 1 as the legacy walk treats
+// it.
 func TestListDirBudgetWalkClampsRequestedDepth(t *testing.T) {
 	t.Parallel()
 	for _, arm := range envArms() {
@@ -1772,6 +1802,7 @@ func TestListDirBudgetWalkClampsRequestedDepth(t *testing.T) {
 // TestListDirBudgetStopsAtTheWalkEntriesCap pins the walk's own ceiling: a
 // caller asking for an enormous page must not get an unbounded walk — the
 // page need is clamped to the walk's entry-visit cap, which reports through
+// TruncatedAt exactly like a page-sized need does.
 func TestListDirBudgetStopsAtTheWalkEntriesCap(t *testing.T) {
 	stubMaxListDirWalkEntries(t, 6)
 	root := listDirTreeFixture(t)
@@ -1818,6 +1849,8 @@ func TestListDirBudgetStopsAtTheWalkEntriesCap(t *testing.T) {
 // TestListDirBudgetConstructorClampsOffsetAndLimit pins the arithmetic that
 // turns a page request into the walk's skip and window: the offset is
 // charged-and-discarded prefix however deep it is, the retained window is
+// limit+1 clamped to the walk's cap, and no model-supplied extreme overflows
+// either.
 func TestListDirBudgetConstructorClampsOffsetAndLimit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1865,6 +1898,7 @@ func TestListDirBudgetRefusesOversizedDirectory(t *testing.T) {
 // TestListDirBudgetRefusalAdviceNamesTheListDirLever pins the refusal's
 // model-facing advice: a list_dir call has no pattern to tighten and no
 // .gitignore to read, so its lever must be the path or the depth, not the
+// glob "pattern" advice that would otherwise leak into list_dir's errors.
 func TestListDirBudgetRefusalAdviceNamesTheListDirLever(t *testing.T) {
 	t.Parallel()
 	entries := &globBudgetError{op: "list_dir", kind: budgetEntries}
@@ -1880,6 +1914,11 @@ func TestListDirBudgetRefusalAdviceNamesTheListDirLever(t *testing.T) {
 // TestListDirListingNameIsTheSlashKeyTheAncestorLogicRecognizes pins the
 // budget-key half of the walk's accounting: the name a listing is charged
 // under must be the slash-separated form isGlobWalkAncestor matches on, with
+// the walk's root charging as "." — the ancestor of everything. The
+// Windows-native half of the contract (a relPrefix like "a\b" crossing
+// through filepath.ToSlash into "a/b" for the key alone) is the windows
+// crossbuild's to compile and a Windows runner's to execute; a non-Windows
+// runner never produces a backslashed prefix to feed it.
 func TestListDirListingNameIsTheSlashKeyTheAncestorLogicRecognizes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ relPrefix, want string }{
@@ -1902,6 +1941,8 @@ func TestListDirListingNameIsTheSlashKeyTheAncestorLogicRecognizes(t *testing.T)
 // TestSandboxedListDirBudgetMatchesTheLegacyWalkExactly pins the confined
 // arm's parity: with a budget generous enough to finish, the fd-anchored
 // budgeted walk preserves the legacy walk's semantics exactly — masked
+// subtrees skipped, symlinks reported but never descended, sizes and mod
+// times resolved beneath the directory fd.
 func TestSandboxedListDirBudgetMatchesTheLegacyWalkExactly(t *testing.T) {
 	t.Parallel()
 	env, home, worktree := sandboxedEnvWithDenylist(t, sandbox.ModeReadOnly, filepath.Join("~", "vault"))
@@ -1942,6 +1983,12 @@ func TestSandboxedListDirBudgetMatchesTheLegacyWalkExactly(t *testing.T) {
 // TestListDirBudgetMissingRootErrorNamesPath pins the fix-round finding for
 // #2375 on both arms: a root-listing failure must name the requested path. The
 // first budgeted walk was fs-rooted and reported "open .: no such file or
+// directory", which told the model nothing about which of its paths was wrong;
+// the walk now reads absolute OS paths, whose listing errors name the path
+// exactly the legacy walk's raw paths did. The confined arm wraps the
+// resolver's bare errno with the requested path, matching the unconfined arm's
+// message shape. The underlying error (here fs.ErrNotExist) must stay
+// preserved for errors.Is.
 func TestListDirBudgetMissingRootErrorNamesPath(t *testing.T) {
 	t.Parallel()
 	for _, arm := range envArms() {
@@ -1968,6 +2015,9 @@ func TestListDirBudgetMissingRootErrorNamesPath(t *testing.T) {
 // TestListDirBudgetRootErrorMatchesTheLegacyWalk pins the unconfined arm's
 // exact error-text parity with the legacy walk on a missing root: the budgeted
 // walk reads the same raw OS paths, so its root error is the legacy walk's
+// error text. The confined arm's legacy walk returns the resolver's bare
+// errno, which the budgeted walk wraps with the requested path, so only the
+// unconfined arm has a legacy error text to match.
 func TestListDirBudgetRootErrorMatchesTheLegacyWalk(t *testing.T) {
 	t.Parallel()
 	const missing = "/definitely-not-here-xyz"
@@ -1986,6 +2036,9 @@ func TestListDirBudgetRootErrorMatchesTheLegacyWalk(t *testing.T) {
 // TestListDirBudgetServesPagePastTheWalkEntriesCap pins the deep-offset half
 // of the window contract for both arms: the walk's entry cap bounds what is
 // RETAINED — the page window — not what is visited, so the offset prefix is
+// charged and discarded instead of clamping the walk short of the page. A flat
+// directory bigger than a shrunk cap must still answer a page from beyond the
+// cap.
 func TestListDirBudgetServesPagePastTheWalkEntriesCap(t *testing.T) {
 	for _, arm := range envArms() {
 		t.Run(arm.name, func(t *testing.T) {
@@ -2034,6 +2087,8 @@ func listDirCharWindowFixture(t *testing.T, root string, bigCount int) {
 // TestListDirBudgetStopsAtRenderedCharacterBudget pins the character half of
 // the window contract on both arms: the walk must stop once the page's
 // rendered size is full plus one lookahead, exactly where the rendered page
+// will cut — so an oversized directory beyond the rendered page is never
+// opened and cannot fail a call whose page is already complete.
 func TestListDirBudgetStopsAtRenderedCharacterBudget(t *testing.T) {
 	for _, arm := range envArms() {
 		t.Run(arm.name, func(t *testing.T) {
@@ -2093,6 +2148,9 @@ func writeListDirBadName(t *testing.T, root string) {
 // TestListDirBudgetListsNonUTF8DirectoryNames pins both arms: a recursive
 // listing must traverse a directory whose name io/fs path validation rejects,
 // exactly as the legacy walk's raw OS paths did, instead of failing the whole
+// page on it. The confined arm reads through descriptors and openat with raw
+// names and never consults io/fs path validation, so a non-UTF-8 name must
+// list identically on both walks.
 func TestListDirBudgetListsNonUTF8DirectoryNames(t *testing.T) {
 	t.Parallel()
 	for _, arm := range envArms() {
@@ -2138,6 +2196,7 @@ func listDirLookaheadFixture(t *testing.T, root string) {
 // TestListDirBudgetKeepsPageWhenLookaheadDirectoryIsOversized pins the
 // no-fail-closed half of the budget contract on both arms: once the page need
 // is met, a subdirectory that would never be shown must not be opened either —
+// an oversized one must not turn a valid page into a globBudgetError.
 func TestListDirBudgetKeepsPageWhenLookaheadDirectoryIsOversized(t *testing.T) {
 	for _, arm := range envArms() {
 		t.Run(arm.name, func(t *testing.T) {
@@ -2170,6 +2229,7 @@ func TestListDirBudgetKeepsPageWhenLookaheadDirectoryIsOversized(t *testing.T) {
 // TestFileStaterStatLstatRealpath pins the confined stat/lstat/realpath
 // surface the run_code fs module rides on: facts follow read-class admission
 // (relative paths resolve against the root), lstat reports symlinks while
+// stat follows them, and realpath resolves to the cleaned absolute path.
 func TestFileStaterStatLstatRealpath(t *testing.T) {
 	t.Parallel()
 	worktree := realTempDir(t)
@@ -2255,6 +2315,9 @@ func symlinkedAncestorEnv(t *testing.T, rootDirViaLink bool) (*LocalExecutionEnv
 // TestFileStaterRecognizesGrantedRootBehindSymlinkedAncestor pins that the
 // root itself answers stat/lstat/exists/realpath when the environment's
 // RootDir and the policy roots spell the same directory through different
+// ancestors: containment is judged with the same ancestor tolerance the read
+// and write paths already use, so the root is not mistaken for an out-of-root
+// target whose parent cannot be admitted.
 func TestFileStaterRecognizesGrantedRootBehindSymlinkedAncestor(t *testing.T) {
 	for _, viaLink := range []bool{false, true} {
 		env, wtReal, wtViaLink := symlinkedAncestorEnv(t, viaLink)
@@ -2306,6 +2369,8 @@ func TestFileStaterRecognizesGrantedRootBehindSymlinkedAncestor(t *testing.T) {
 // TestFileStaterRealpathSandboxArmReturnsCleanedPath pins that a sandboxed
 // realpath answers a cleaned path: the sandbox arm admits through root fds
 // and never re-resolves the spelled text, so an absolute spelling carrying
+// ".." or "." segments must be cleaned before admission and returned without
+// them.
 func TestFileStaterRealpathSandboxArmReturnsCleanedPath(t *testing.T) {
 	env, wtReal, _ := symlinkedAncestorEnv(t, false)
 
@@ -2321,6 +2386,8 @@ func TestFileStaterRealpathSandboxArmReturnsCleanedPath(t *testing.T) {
 
 // TestFileStaterRealpathPlainArmFailureIsNotANoentReport pins that a
 // plain-arm realpath failure that is NOT a missing target (a symlink loop)
+// never reports the target as absent: a loop means the entry exists, so a
+// missing-target answer would misdirect the caller.
 func TestFileStaterRealpathPlainArmFailureIsNotANoentReport(t *testing.T) {
 	t.Parallel()
 	worktree := t.TempDir()

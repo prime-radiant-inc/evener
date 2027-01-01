@@ -17,6 +17,9 @@ import (
 // canonicalPathOfFd hands the kernel the address of a buffer to write the fd's
 // path into. If that buffer lives on the goroutine stack and the stack grows
 // (and moves) during the call, the kernel writes into the old stack and the
+// path reads back empty, so every masked-path recheck on macOS fails closed
+// (#3744). Calling it from a fresh goroutine at every stack depth across a
+// range makes some call land on a growth boundary inside the fcntl chain.
 func TestCanonicalPathOfFdSurvivesStackGrowth(t *testing.T) {
 	dir := testfs.CanonicalTempDir(t)
 	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
@@ -85,6 +88,10 @@ func TestFileToolsRefuseAFileWhoseRealPathCannotBeRead(t *testing.T) {
 // TestFdUnlinkedInconclusiveOnUnsearchableAncestor covers the discrimination the
 // macOS dead-root check must make: only ABSENCE means the descriptor's directory
 // is gone. When an ancestor loses search permission, stat on the descriptor's
+// reported path fails with EACCES — not ENOENT — and that must be read as
+// INCONCLUSIVE, not as deletion, because the captured directory is still
+// perfectly usable. Reporting it dead would refuse every relative mutation on a
+// live root (issue #4680's recovery must not fire on a permission blip).
 func TestFdUnlinkedInconclusiveOnUnsearchableAncestor(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root bypasses directory search permission, so EACCES cannot be produced")
@@ -131,6 +138,15 @@ func TestFdUnlinkedInconclusiveOnUnsearchableAncestor(t *testing.T) {
 // TestFdUnlinkedInconclusiveOnRenameInWindow forces the concurrent-rename window
 // the reviewers flagged: fdUnlinked asks for the descriptor's path, then stats
 // that path, and a rename BETWEEN the two makes the previously reported path no
+// longer resolve — a negative observation for a descriptor that still names a
+// perfectly usable directory. That must read as inconclusive, not as deletion,
+// or a renamed-but-live root refuses every relative mutation and asks for a
+// re-anchor it does not need.
+//
+// Deterministic via the fdUnlinkedPath seam: the first call reports the captured
+// path, the test renames the directory on disk, and the second call (the
+// re-validation) reports the NEW path, so the check sees the path moved. Without
+// the re-validation the check would return the first call's absence.
 func TestFdUnlinkedInconclusiveOnRenameInWindow(t *testing.T) {
 	base := t.TempDir()
 	original := filepath.Join(base, "original")

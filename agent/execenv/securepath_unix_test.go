@@ -22,6 +22,11 @@ import (
 // TestBrowseJudgesDescendantsAgainstTheOpenedDirectorysSpelling pins the mask
 // judgement for everything reached through a browse base. A caller can name a
 // directory in another letter case than the filesystem stores (a
+// case-insensitive APFS or Linux volume), and descendants built from the
+// caller's spelling would match none of a mask listed in the stored spelling.
+// The base is opened through the policy, so the kernel's own path for that fd
+// is the spelling every descendant must be judged in. The test skips on a
+// case-sensitive volume, where no spelling can differ.
 func TestBrowseJudgesDescendantsAgainstTheOpenedDirectorysSpelling(t *testing.T) {
 	t.Parallel()
 	parent := realTempDir(t)
@@ -79,6 +84,7 @@ func TestBrowseJudgesDescendantsAgainstTheOpenedDirectorysSpelling(t *testing.T)
 // TestBrowseBasePathUsesTheOpenedDirectorysKernelPath pins the spelling seam
 // itself on every platform: the path handed to the walk is the directory the
 // descriptor refers to, not the spelled path used to open it. It runs on a
+// case-sensitive volume too, where the difference is a symlinked ancestor.
 func TestBrowseBasePathUsesTheOpenedDirectorysKernelPath(t *testing.T) {
 	t.Parallel()
 	base := realTempDir(t)
@@ -103,6 +109,9 @@ func TestBrowseBasePathUsesTheOpenedDirectorysKernelPath(t *testing.T) {
 // TestListDirEntryMetadataResolvesBeneathFd: a confined ListDirectory must fill
 // each entry's Size/IsExec from the entry beneath the listing directory fd, never
 // from a same-named path at the host root. readDirEntries wraps a dup of the
+// directory fd as os.NewFile(fd, ""), whose DirEntry.Info() lstat's "/"+name, so
+// before the fix an entry named after a host root path inherited that path's
+// size/mode and any other name silently lost its size.
 func TestListDirEntryMetadataResolvesBeneathFd(t *testing.T) {
 	t.Parallel()
 	s, _, worktree := newSB(t, sandbox.ModeRestricted)
@@ -460,6 +469,7 @@ func TestGrant_RefusesWhenSymlinkRetargetedAfterApproval(t *testing.T) {
 // A containment denial the grant could not complete at the resolved location
 // carries no grant target, so no approval card is offered for it. The model
 // sees the same plain containment denial either way: nothing it learns from the
+// denial describes the filesystem outside the roots.
 func TestDenial_UngrantableOutsideRootsHasNoGrantTarget(t *testing.T) {
 	t.Parallel()
 	outDir := realTempDir(t)
@@ -544,6 +554,9 @@ func sbRead(s *sandboxFS, abs string) error {
 // TestDenial_ApprovalCardMatchesFdCanonicalRefusal covers #6115: a spelling
 // that passes the textual masked/protected checks but whose kernel canonical
 // path names a protected or masked surface must not offer an approval card,
+// because the grant refuses it after Allow. The alternate-spelling volumes
+// (case-insensitive APFS, macOS's /System/Volumes/Data firmlink) are not
+// reproducible on every test host, so the canonical seam itself is varied.
 func TestDenial_ApprovalCardMatchesFdCanonicalRefusal(t *testing.T) {
 	outDir := realTempDir(t)
 	worktree := filepath.Join(outDir, "wt")
@@ -610,6 +623,7 @@ func TestDenial_ApprovalCardMatchesFdCanonicalRefusal(t *testing.T) {
 // TestDenial_OutsideRootFIFONotOpenedForApproval covers #6226: building a
 // restricted-mode read denial must not open an outside-root FIFO. A nonblocking
 // reader open connects the FIFO and releases a producer blocked in open(2),
+// losing its output; the Lstat preflight refuses the card before that open.
 func TestDenial_OutsideRootFIFONotOpenedForApproval(t *testing.T) {
 	outDir := realTempDir(t)
 	worktree := filepath.Join(outDir, "wt")
@@ -1005,6 +1019,7 @@ func TestGlobFindsNothingOutsideTheWorkspace(t *testing.T) {
 // The path the system reports for an opened file settles where it is. A file
 // reported in a protected place is refused, and so is one with no reported path
 // where the platform requires one, whether the path was in the workspace, readable
+// outside it, or approved.
 func TestFileToolsJudgeTheReportedPath(t *testing.T) {
 	// Not parallel: it swaps the package's canonicalPathForFd.
 	base := realTempDir(t)
@@ -1175,6 +1190,8 @@ func readFileOrFailFast(t *testing.T, s *sandboxFS, tool, abs string) ([]byte, e
 // TestSandboxReadFileRefusesNonRegularWithoutBlocking pins SAFE-01's admission
 // contract: an allowed path that is not a regular file (here a fixture-owned
 // FIFO) is refused before any read, and the refusal does not block at open. The
+// confined read shares the same descriptor for the admission check and the
+// bytes, so the type cannot be swapped between them.
 func TestSandboxReadFileRefusesNonRegularWithoutBlocking(t *testing.T) {
 	t.Parallel()
 	s, _, worktree := newSB(t, sandbox.ModeRestricted)
@@ -1196,6 +1213,7 @@ func TestSandboxReadFileRefusesNonRegularWithoutBlocking(t *testing.T) {
 // TestSandboxGrepSkipsNonRegularWithoutBlocking pins the same admission contract
 // on the confined browse surface: secureDirFS.Open backs grep's per-file read
 // (and its .gitignore reads), so a FIFO entry in an allowed directory must be
+// refused at open rather than blocking the whole walk until a writer appears.
 func TestSandboxGrepSkipsNonRegularWithoutBlocking(t *testing.T) {
 	t.Parallel()
 	s, _, worktree := newSB(t, sandbox.ModeRestricted)
@@ -1278,6 +1296,7 @@ func TestSandboxBrowseOpenAdmitsDirectories(t *testing.T) {
 // TestSandboxGlobSkipsNonRegularWithoutBlocking pins the admission contract on
 // the glob path: glob stats every candidate through secureDirFS.Stat, so a FIFO
 // entry must not block that stat. The walk must still return the real file's
+// match.
 func TestSandboxGlobSkipsNonRegularWithoutBlocking(t *testing.T) {
 	t.Parallel()
 	s, _, worktree := newSB(t, sandbox.ModeRestricted)

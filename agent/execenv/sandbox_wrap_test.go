@@ -70,6 +70,7 @@ func TestNoSandboxByteIdentical(t *testing.T) {
 // The sandbox launcher searches the child's PATH itself for a bare name, so a
 // directly run program gets a PATH holding only absolute entries, and doesn't
 // start when there are none. A shell keeps PATH as it is, and so does a command
+// line naming its program by path, which may be a script using those entries.
 func TestWrapForSandboxKeepsAbsolutePathEntriesForDirectPrograms(t *testing.T) {
 	t.Parallel()
 	cwd := sandboxtest.MaterializeWorkspace(t, sandbox.MainCheckout)
@@ -1073,6 +1074,7 @@ func TestEscape_HomeConfigWriteDenied(t *testing.T) {
 // TestEscape_GitConfigHookWriteDenied: git config + hook surfaces are write-denied
 // in the writable modes (workspace-write, restricted), via write_file and
 // apply_patch, so a core.hooksPath redirect or a planted hook cannot persist. The
+// git-metadata classification comes from M1's gitdir resolution (a real repo).
 func TestEscape_GitConfigHookWriteDenied(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -1215,6 +1217,11 @@ func TestEscape_ReadWriteShapeMatchesContract(t *testing.T) {
 // TestEscape_PreExistingHardlinkResidual asserts the CURRENT (documented) behavior
 // for a pre-planted hardlink, so a future inode-preflight change is a conscious
 // one (spec: this residual is out of the running-amok model):
+//   - a hardlink INSIDE the worktree to an out-of-tree secret is READABLE (path-
+//     based masking cannot see it shares an inode) — the acknowledged residual;
+//   - a WRITE to such a hardlink does NOT write through to the secret: the atomic
+//     temp+rename replaces the name with a fresh inode, leaving the original
+//     untouched (temp+rename incidentally closes the write-through vector).
 func TestEscape_PreExistingHardlinkResidual(t *testing.T) {
 	t.Parallel()
 	env, home, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
@@ -1577,6 +1584,7 @@ func TestMutations_LiveWorkingDirCreatesParents(t *testing.T) {
 // TestRemovePathOffModeSurfacesRemoveFailure pins issue #2376: off-mode
 // RemovePath must report a genuine filesystem failure instead of an unconditional
 // success. A read-only wrapping is the injected boundary: Remove returns EPERM, so the call must
+// return an error and leave the target in place. A missing target stays a no-op.
 func TestRemovePathOffModeSurfacesRemoveFailure(t *testing.T) {
 	t.Parallel()
 	worktree := t.TempDir()
@@ -1659,6 +1667,7 @@ func TestWithWorkingDirectoryReRootsPolicy(t *testing.T) {
 // TestWithWorkingDirectoryKeepsTheWrapperScratchsOwner: a re-rooted clone
 // shares its parent's kernel wrapper and writes into the scratch minted for
 // the parent, so the owner it reports stays the provisioning session even
+// though the clone's own mint identity names the child.
 func TestWithWorkingDirectoryKeepsTheWrapperScratchsOwner(t *testing.T) {
 	laneA, laneB, home := twoLanes(t)
 	rp, err := sandbox.Resolve(
@@ -1694,6 +1703,7 @@ func TestWithWorkingDirectoryKeepsTheWrapperScratchsOwner(t *testing.T) {
 // TestWithWorkingDirectoryReRootDepthInheritance: the policy must survive TWO
 // re-root hops (a depth-2 grandchild delegate) and anchor at the deepest lane —
 // proving the retained inputs propagate through each re-root rather than a
+// re-root freezing after the first hop.
 func TestWithWorkingDirectoryReRootDepthInheritance(t *testing.T) {
 	laneA, laneB, home := twoLanes(t)
 	// A third lane sharing the same main repo for the grandchild.
@@ -1792,6 +1802,7 @@ func TestWithWorkingDirectoryOffIsInert(t *testing.T) {
 // TestEnableSandboxProvisionsAndRetainsSessionTmp: EnableSandbox provisions an
 // owned session tmp and wires the wrapper's TMPDIR to it; normal Cleanup retains
 // it for the human handoff, while explicit disposal removes it. A re-rooted clone
+// never owns (nor disposes) the tmp.
 func TestEnableSandboxProvisionsAndRetainsSessionTmp(t *testing.T) {
 	laneA, laneB, home := twoLanes(t)
 	env := NewLocalExecutionEnvironment(laneA)
@@ -1948,6 +1959,8 @@ func TestSandboxCarrierOffIsInert(t *testing.T) {
 // TestSandboxCarrierLiteralFailsClosed proves the fail-closed posture: an ENFORCED
 // policy that was NOT produced by Resolve (a hand-built literal — the only enforced
 // policy that retains no re-root inputs) cannot be re-rooted, so WithWorkingDirectory
+// refuses it (Sandbox nil, sticky error) rather than leak the source's roots to the
+// child. A Resolve-produced policy never hits this.
 func TestSandboxCarrierLiteralFailsClosed(t *testing.T) {
 	t.Parallel()
 

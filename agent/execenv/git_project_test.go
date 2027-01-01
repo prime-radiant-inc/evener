@@ -269,6 +269,9 @@ func gitCountingShim(t *testing.T, toplevel string) (string, func() int) {
 }
 
 // Cache: for one cwd inside a linked worktree, GitRootOrEmpty (worktree root)
+// and ResolveMainRepoRoot (main root) return different answers and each caches
+// in its own slot. Both local roots resolve structurally, so the counting shim
+// should not be invoked.
 func TestResolveMainRepoRoot_SeparateCacheSlots(t *testing.T) {
 	main, wt := gittest.NewLinkedWorktree(t)
 	wantMain := evalSym(t, main)
@@ -375,6 +378,7 @@ func TestResolveMainRepoRoot_NonLocalEnv(t *testing.T) {
 // TestGitRootOrEmpty_CappedStreamsNeedNotDiscardAWholeRoot is the class sweep
 // for the stdout-only gates (round 16): the toplevel parser reads stdout, so a
 // capped STDERR must not make a whole answer report itself unknown — while a
+// capped STDOUT still must.
 func TestGitRootOrEmpty_CappedStreamsNeedNotDiscardAWholeRoot(t *testing.T) {
 	repo := t.TempDir()
 	stderrCapped := &fakeExecEnv{
@@ -431,6 +435,9 @@ func TestExecGitOutput_CappedStreamsNeedNotDiscardAWholePath(t *testing.T) {
 // TestResolveMainRepoRoot_PrimaryGitBinaryCandidateSucceeds covers
 // gitBinaryMainRoot's primary success arm (candidate resolves without
 // falling to the --show-toplevel submodule recovery): a real ".git"
+// directory at <candidate>/.git, reported as the common dir by a scripted
+// --git-common-dir. The generic environment has no structural local walk, so
+// the fixture still exercises the Git fallback while preserving containment.
 func TestResolveMainRepoRoot_PrimaryGitBinaryCandidateSucceeds(t *testing.T) {
 	candidate := t.TempDir()
 	mkdirAll(t, filepath.Join(candidate, ".git"))
@@ -610,6 +617,7 @@ func gitInit(t *testing.T, dir string) {
 // TestGitRootOrEmptyMemoizedPerEnv proves the per-environment cache: a second
 // lookup returns the first result without re-resolving (so it survives the .git
 // dir being removed under it), while a fresh environment re-resolves and sees
+// the repo is gone.
 func TestGitRootOrEmptyMemoizedPerEnv(t *testing.T) {
 	dir := t.TempDir()
 	gitInit(t, dir)
@@ -751,6 +759,9 @@ func gitRootFallbackEnv(t *testing.T) (env *LocalExecutionEnvironment, root stri
 
 // A git-root resolution that never got an answer — its context was cancelled,
 // git could not be run, the fork timed out — says nothing about the directory.
+// Memoizing it makes the environment believe that directory is not a git
+// repository for the rest of its life, and the environment outlives the request
+// whose cancellation caused it. Only a definitive answer may be cached.
 func TestGitRootOrEmptyContext_TransientFailureIsNotMemoized(t *testing.T) {
 	env, root, forks := gitRootFallbackEnv(t)
 
@@ -810,6 +821,8 @@ func realExitError(t *testing.T) error {
 // Git's own "not a repository" is a verdict about the directory, and a stable
 // one — but the runner reports it as the process's non-zero exit, which is an
 // error VALUE. A resolver that reads "error" as "no answer" therefore re-forks
+// git on every resolution of a directory whose answer can never change. The
+// classification has to be by error type, not by error presence.
 func TestGitRootOrEmptyContext_GitsOwnVerdictIsMemoized(t *testing.T) {
 	env, root, forks := gitRootFallbackEnv(t)
 	env.commandFactory = gitRootProbeFactory{waitErr: realExitError(t), forks: forks}
@@ -1391,6 +1404,7 @@ func TestLocalStructuralMainRoot_ReadGitFileError(t *testing.T) {
 // TestRunGitUsesArgvExecutorDirectly proves RunGit prefers the ArgvExecutor
 // capability when env supports it: the scripted env records the exact argv,
 // name, timeout, cwd, and env it received, with no shell command line built
+// anywhere in the path.
 func TestRunGitUsesArgvExecutorDirectly(t *testing.T) {
 	fake := &argvOnlyEnv{result: ExecResult{Stdout: "ok", ExitCode: 0}}
 	res, err := RunGit(context.Background(), fake, "/work/dir", 1234, "status", "--porcelain")
@@ -1420,6 +1434,8 @@ func TestRunGitUsesArgvExecutorDirectly(t *testing.T) {
 // TestRunGitFallsBackToShellWithoutArgvExecutor proves environments that
 // don't implement ArgvExecutor (test fakes, non-local environments) still
 // work: RunGit falls back to ExecCommand with the args shell-escaped into a
+// single command line, exactly as every git call site did before RunGit
+// existed.
 func TestRunGitFallsBackToShellWithoutArgvExecutor(t *testing.T) {
 	fake := &shellOnlyEnv{result: ExecResult{Stdout: "ok", ExitCode: 0}}
 	res, err := RunGit(context.Background(), fake, "/work/dir", 1234, "commit", "-m", "a message with spaces")
@@ -1440,6 +1456,13 @@ func TestRunGitFallsBackToShellWithoutArgvExecutor(t *testing.T) {
 
 // TestRunGitRefusesShellFallbackOnWindows proves RunGit's fallback fails closed
 // on a platform whose shell cannot honor ShellEscapeArgs' POSIX quoting:
+// cmd.exe treats a single quote as an ordinary character and still expands
+// %VAR%, so rendering "a & calc &" as "'a & calc &'" is not quoting there (see
+// execsupport/shellquote's "POSIX shells only" contract). An environment that
+// reports Windows and lacks ArgvExecutor must get an error instead of a command
+// line — never ExecCommand("git " + ShellEscapeArgs(args...)). The refusal
+// returns the zero ExecResult with the error: a caller that checks ExitCode
+// before err must not read a synthetic git exit status into it.
 func TestRunGitRefusesShellFallbackOnWindows(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -1472,6 +1495,11 @@ func TestRunGitRefusesShellFallbackOnWindows(t *testing.T) {
 // TestRunGitRefusalResultCannotBeMistakenForGitExit pins the refusal's result
 // shape against the ExitCode-first caller idiom this package's callers use
 // (worktree.NewGitRunner reads res.ExitCode before err and
+// reports "git <args>: exit N" for any nonzero code). A synthetic 127 on the
+// refusal would discard the actionable errRunGitShellUnsupported message and
+// tell the user git ran and failed. The refusal must therefore return the zero
+// ExecResult — an error means git did not run, so there is no exit status — and
+// this test fails if the refusal ever carries a nonzero code again.
 func TestRunGitRefusalResultCannotBeMistakenForGitExit(t *testing.T) {
 	fake := &shellOnlyEnv{platform: "windows", result: ExecResult{Stdout: "must not run"}}
 	res, err := RunGit(context.Background(), fake, "/work/dir", 1234, "worktree", "add", "wt")
@@ -1496,6 +1524,7 @@ func TestRunGitRefusalResultCannotBeMistakenForGitExit(t *testing.T) {
 // TestRunGitShellFallbackStaysAvailableOnPOSIXPlatforms proves the Windows
 // refusal does not regress any other platform: when the environment's shell
 // does honor POSIX quoting — including fakes that report no real platform —
+// RunGit still hands ExecCommand the escaped command line.
 func TestRunGitShellFallbackStaysAvailableOnPOSIXPlatforms(t *testing.T) {
 	for _, platform := range []string{"test", "linux", "darwin"} {
 		t.Run(platform, func(t *testing.T) {
@@ -1518,6 +1547,8 @@ func TestRunGitShellFallbackStaysAvailableOnPOSIXPlatforms(t *testing.T) {
 // TestRunGitAgainstRealGit exercises RunGit against a real LocalExecutionEnvironment
 // (which implements ArgvExecutor) to prove the direct-exec path returns the
 // same result shape a real git invocation is expected to: stdout trimmed of
+// nothing extra, exit code 0, no error, for a real `git rev-parse
+// --is-inside-work-tree` in a real repo.
 func TestRunGitAgainstRealGit(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")

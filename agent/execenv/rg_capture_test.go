@@ -52,6 +52,8 @@ func isStandaloneNoteLine(line string) bool {
 // TestGrepRgCaptureBoundsASingleFileSearchAndKeepsTheTail drives a single-file
 // content search whose output is far past the retention budget. The capture
 // must bound the stream by construction, disclose the omission, and still show
+// how the match stream ends — the model reads the first lines and the last
+// records, never megabytes.
 func TestGrepRgCaptureBoundsASingleFileSearchAndKeepsTheTail(t *testing.T) {
 	// Not parallel: shrinks the package-wide byte budget.
 	stubGrepRetainedBytes(t, 512)
@@ -120,6 +122,8 @@ func TestGrepRgCaptureBoundsASingleFileSearchAndKeepsTheTail(t *testing.T) {
 // TestGrepRgTruncatedSearchKeepsMaxResultsRows is the tool-contract pin: the
 // grep tool promises at most max_results rows, so neither the omission marker
 // nor the five tail records may become rows of their own — they ride in the
+// result's note, after the blank-line separator, where the clients' entry count
+// cannot see them.
 func TestGrepRgTruncatedSearchKeepsMaxResultsRows(t *testing.T) {
 	// Not parallel: shrinks the package-wide byte budget.
 	stubGrepRetainedBytes(t, 512)
@@ -240,6 +244,8 @@ func TestRgCaptureDoesNotMarkAShortStream(t *testing.T) {
 
 // TestRgCaptureNeverPresentsACutRecordFragment: the cap falls wherever the
 // stream happens to be when it trips, so the head almost always ends mid-record.
+// A fragment must be dropped, never presented as a result — neither a
+// half-written payload line nor a partial pathname, in either framing.
 func TestRgCaptureNeverPresentsACutRecordFragment(t *testing.T) {
 	t.Parallel()
 	const dir = "/base"

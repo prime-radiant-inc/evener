@@ -22,6 +22,9 @@ import (
 // FuzzSandboxLifecycleProgram drives environment sandbox provisioning, re-root,
 // control-policy replacement, disposal, cleanup, and wrapper configuration using
 // only synthetic policies and fixture directories. It never starts the constructed
+// exec.Cmd: wrapper assertions inspect its argv/environment before execution. All
+// session scratch uses an instance-local fixture base, and the oracle rejects any
+// path escaping that base or either synthetic worktree.
 func FuzzSandboxLifecycleProgram(f *testing.F) {
 	for _, seed := range [][]byte{
 		nil,
@@ -416,6 +419,16 @@ func sandboxLifecycleAnyEscaped(base string, values []string) bool {
 // FuzzSecureFilesystemOperationProgram exercises the enforced file-tool and
 // FileMutator surface against a small, real temp-tree model. The fixture is a
 // structural main checkout only: sandbox.Resolve reads its .git layout directly,
+// and no Git command, shell command, provider, network request, or host process
+// path participates. The fake host facts only select the policy shape; this test
+// never provisions or invokes a kernel wrapper.
+//
+// Every accepted mutation is reflected in pfsModel and checked against disk after
+// the operation. The protected, outside, and masked sentinel files are deliberately
+// outside that mutable model and must retain their exact bytes. Browse results are
+// constrained to the permitted worktree surface, while masked content and paths
+// must never be returned. A short-lived invocation grant has its own exact-leaf
+// oracle so it cannot silently widen to its outside sibling.
 func FuzzSecureFilesystemOperationProgram(f *testing.F) {
 	for mode := range pfsModes {
 		f.Add(pfsSeed(byte(mode)))

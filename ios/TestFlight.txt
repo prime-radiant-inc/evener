@@ -2,12 +2,14 @@ In New session, type a few lines quickly. Tap in the middle of a sentence and ke
 
 Try the same edits in a conversation while a reply streams in. Send a message and immediately start typing the next one. Switch conversations and come back. The new draft should still be there.
 
+Attach a large file in a conversation, quote a passage and keep typing. Reopen the conversation and check the file and quote. In New session, attach two files, remove one and keep the draft. Only the remaining file should come back.
+
 On the Board, filter to Working, then search for a session outside that filter. Clear the search to return to Working. Try sorting live sessions by Recent activity and by Newest created.
 
 If another hub sends a message and you can't open the sender here, look for the hub's name beside the sender when the message includes it.
 
 With VoiceOver, check the context ring in a session with a custom compaction threshold. If the model's full context window is unknown, VoiceOver should say so.
 
-Known issues: Find can pause when a search has many matches. Adding a large attachment or quoting text with one attached can also pause the editor. Inside a diagram, Find still shows the matching line under the diagram. At the accessibility text sizes on an iPhone, the buttons on the second line of Find do nothing; leave the conversation to close Find. A code block inside a list or a quote can still fold as you step through its matches.
+Known issues: Find can pause when a search has many matches. Inside a diagram, Find still shows the matching line under the diagram. At the accessibility text sizes on an iPhone, the buttons on the second line of Find do nothing; leave the conversation to close Find. A code block inside a list or a quote can still fold as you step through its matches.
 
 Evener requires iOS 27.1 or later.

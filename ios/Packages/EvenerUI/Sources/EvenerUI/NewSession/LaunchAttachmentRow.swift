@@ -46,22 +46,20 @@ struct LaunchAttachmentRow: View {
     private func stage(_ sources: [AttachmentSource]) {
         error = nil
         let reads = sources.map { source in
-            (source, launch.prepareAttachment(insertingAt: { text in launchPromptRange(selection, in: text) },
-                                               didStage: moveCaret) {
-                let item = try await source.prepared()
-                return ComposerAttachment(marker: 0, kind: item.kind, mediaType: item.mediaType, data: item.data, name: item.name)
-            })
+            (source.kindIfRefused, launch.prepareAttachment(insertingAt: { text in
+                composerInsertionRange(selection, in: text)
+            }, didStage: moveCaret) { try await source.prepared() })
         }
         Task {
-            for (source, read) in reads {
+            for (kind, read) in reads {
                 do { try await read.value }
                 catch is CancellationError { continue }
                 catch ComposerSubmitError.attachments(let rejection) {
-                    error = String(localized: ComposerWords.problem(.attachment(rejection, source.kindIfRefused)))
+                    error = String(localized: ComposerWords.problem(.attachment(rejection, kind)))
                 } catch AttachmentPreparationError.tooLarge {
-                    error = String(localized: ComposerWords.problem(.attachment(.tooLarge, source.kindIfRefused)))
+                    error = String(localized: ComposerWords.problem(.attachment(.tooLarge, kind)))
                 } catch {
-                    self.error = String(localized: ComposerWords.problem(.unreadable(source.kindIfRefused)))
+                    self.error = String(localized: ComposerWords.problem(.unreadable(kind)))
                 }
             }
         }

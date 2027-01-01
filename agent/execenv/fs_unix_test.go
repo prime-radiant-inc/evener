@@ -27,6 +27,7 @@ import (
 // An ancestor this process cannot stat says nothing about whether a .git is
 // there. Reading the stat error as "no .git anywhere" and memoizing it makes
 // the environment call the directory non-git for the rest of its life. Only
+// ErrNotExist is an absence.
 func TestUnreadableAncestorIsNotMemoized(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -88,6 +89,15 @@ const gitPointerStallTripwire = 10 * time.Second
 
 // TestFreshGitRootDoesNotBlockOnAFIFOPointer pins that the FRESH structural
 // lookup cannot hang on a .git entry that is not a regular file.
+//
+// Child construction asks for the root uncached, deliberately: a session
+// launched before `git init` must still find the repository a child would see.
+// That freshness is what makes the read unsafe — the parent's probe is bounded
+// and can give up, but the child's lookup is synchronous and runs before any
+// subprocess timeout, so a FIFO at ".git" holds delegate creation open past
+// Stop. The capped reader opens non-blocking and admits only a regular file, so
+// the pointer answers "unreadable", which the caller records as unresolved
+// rather than as the absence of a repository.
 func TestFreshGitRootDoesNotBlockOnAFIFOPointer(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -127,6 +137,13 @@ func TestFreshGitRootDoesNotBlockOnAFIFOPointer(t *testing.T) {
 // TestGlobMatchesAStatableUnreadableFile proves boundedDirFS does not hide the
 // fs.StatFS fast path os.DirFS provides underneath it. boundedDirFS embeds
 // fs.FS as a bare interface value, which exposes only Open, so fs.Stat on a
+// boundedDirFS can never find a Stat method and falls back to Open plus
+// File.Stat instead of reaching os.DirFS's own Stat the way it would if
+// boundedDirFS forwarded it. A file that can be stat'ed but not opened (mode
+// 0000) fails that fallback, so it is missed where it used to be found —
+// globWalkFS.Stat and cancelFS.Stat both reach the walk's underlying
+// filesystem through fs.Stat, so the loss shows up in an ordinary literal-name
+// glob. File permissions are meaningless outside Unix, hence the build tag.
 func TestGlobMatchesAStatableUnreadableFile(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -300,6 +317,8 @@ func TestGrepNativeArmsAgreeOnOneTree(t *testing.T) {
 // The arms differ on purpose in three places, all because the sandboxed walk
 // opens beneath a policy-checked root without following links: a symlink
 // named as the target is refused rather than followed, a symlinked file inside
+// a searched directory is left out of the walk, and a missing target is an
+// error rather than an empty result.
 func TestGrepNativeArmsDifferOnSymlinksAndMissingTargets(t *testing.T) {
 	// Not parallel: stubGrepMaxFileBytes swaps the package's read cap, which
 	// both arms read.
@@ -352,6 +371,13 @@ func TestGrepNativeArmsDifferOnSymlinksAndMissingTargets(t *testing.T) {
 // A regular file under a pseudo root is the kmsg shape: it reports itself
 // regular, its stat means nothing, and without O_NONBLOCK its read can block
 // in read(2) where neither cancellation nor a deadline can reach it (#4574
+// round 4, HIGH). The admitting open keeps the flag for a regular file whose
+// resolved path sits inside a pseudo root — one reached through a walk root
+// inside the pseudo tree, or through a leaf symlink that aliases into it —
+// so the runtime poller owns the descriptor and the capped read's deadline
+// can interrupt the stream. An ordinary regular file still gets the ordinary
+// blocking descriptor, and keeping the flag on a real disk file must not
+// change what a search of it finds.
 func TestGrepAdmitKeepsPseudoRootedRegularsNonblocking(t *testing.T) {
 	// Not parallel: stubPseudoFsRoots swaps the package's root list.
 	root := t.TempDir()
@@ -462,6 +488,9 @@ func mkListDirFIFO(t *testing.T, dir string) string {
 // TestListDirBudgetDoesNotBlockOnAReaderlessFIFO is round 4's medium: opening
 // a FIFO for reading blocks at the open until a writer appears, and the walk's
 // root open had no fence in front of it — the cancellation-aware chunked
+// reader behind the open was never reached, so a list_dir on a FIFO target
+// hung past any context's help. The open must fail a FIFO promptly in the
+// not-a-directory class, naming the requested path.
 func TestListDirBudgetDoesNotBlockOnAReaderlessFIFO(t *testing.T) {
 	dir := t.TempDir()
 	env := NewLocalExecutionEnvironment(dir)
@@ -496,6 +525,10 @@ func TestListDirBudgetDoesNotBlockOnAReaderlessFIFO(t *testing.T) {
 // TestListDirBudgetAnswersACancelledContextBeforeTheOpen pins the context
 // half of the medium: cancellation must be checked before the root open, not
 // only between the chunks of a listing that already started — with a FIFO at
+// the requested path there is no such listing to cancel, so a walk that only
+// checked ctx inside the reader would still block at the open. An
+// already-cancelled call must answer context.Canceled promptly without
+// opening anything.
 func TestListDirBudgetAnswersACancelledContextBeforeTheOpen(t *testing.T) {
 	dir := t.TempDir()
 	env := NewLocalExecutionEnvironment(dir)
@@ -520,6 +553,13 @@ func TestListDirBudgetAnswersACancelledContextBeforeTheOpen(t *testing.T) {
 
 // TestSandboxedListDirBudgetAnswersACancelledContextBeforeTheOpen is the
 // confined twin of TestListDirBudgetAnswersACancelledContextBeforeTheOpen:
+// the root open resolves the requested path component by component and is
+// the arm's one filesystem touch before the walk's own checks — a resolution
+// over an unavailable mount is exactly the unbounded wait the budget exists
+// to prevent — so an already-cancelled call must answer before it. The
+// missing target proves the point: a walk that opened would answer the
+// filesystem's ENOENT, and only a walk that never touched the filesystem
+// answers the cancellation.
 func TestSandboxedListDirBudgetAnswersACancelledContextBeforeTheOpen(t *testing.T) {
 	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
 	missing := filepath.Join(worktree, "definitely-not-here-xyz")
@@ -535,6 +575,15 @@ func TestSandboxedListDirBudgetAnswersACancelledContextBeforeTheOpen(t *testing.
 // TestSandboxedListDirBudgetKeepsSandboxDenialsUnwrapped pins the round-5
 // redaction finding: a typed sandbox denial is its own disclosure contract —
 // Error() reduces the requested path to a basename, and a sensitive denial
+// omits the path entirely — so the root-open wrap must return it unchanged:
+// the fs.PathError shell prints the FULL requested path around whatever the
+// denial chose to disclose, which for the sensitive denials darwin's
+// canonical-path recheck can produce is exactly the leak the masking policy
+// exists to prevent. The Linux-reachable denial here is the symlink
+// component refusal, whose own diagnostic deliberately names the offending
+// component and its target — disclosure chosen by the denial, not by the
+// wrap — so the pinned property is the shell's absence, which holds for
+// every typed denial on both arms.
 func TestSandboxedListDirBudgetKeepsSandboxDenialsUnwrapped(t *testing.T) {
 	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
 	link := filepath.Join(worktree, "link")
@@ -552,6 +601,9 @@ func TestSandboxedListDirBudgetKeepsSandboxDenialsUnwrapped(t *testing.T) {
 }
 
 // TestListDirBudgetListsThroughASymlinkToADirectory pins the fence's edge:
+// O_DIRECTORY constrains the target's type after the link resolves, so a
+// symlink pointing at a directory must keep traversing exactly as the legacy
+// walk's followed open did — same entries, same names.
 func TestListDirBudgetListsThroughASymlinkToADirectory(t *testing.T) {
 	root := t.TempDir()
 	target := filepath.Join(root, "target")
@@ -579,6 +631,12 @@ func TestListDirBudgetListsThroughASymlinkToADirectory(t *testing.T) {
 // TestSandboxedListDirBudgetRejectsAFIFOTargetPromptly pins the confined
 // arm's side of the round-4 medium: its root open is an openat with
 // O_DIRECTORY, so a FIFO target has always failed promptly there. Prompt
+// completion is the contract and holds on every platform; the CLASS of the
+// refusal is the resolver's to choose — Linux's openat2 surfaces the raw
+// ENOTDIR, while darwin's component walk classifies a non-directory final
+// component as a traversal refusal (sandbox.ErrSymlinkComponent), which mapOpenErr
+// answers with the typed symlink denial, a refusal that does not preserve
+// ENOTDIR. Both are prompt, structured refusals of the same target.
 func TestSandboxedListDirBudgetRejectsAFIFOTargetPromptly(t *testing.T) {
 	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
 	fifo := mkListDirFIFO(t, worktree)
@@ -608,6 +666,7 @@ func TestSandboxedListDirBudgetRejectsAFIFOTargetPromptly(t *testing.T) {
 // The off-sandbox walks (legacy and budgeted) and the sandboxed walks (legacy
 // and budgeted) each assemble a DirEntry. They must agree field for field on
 // every kind of entry, since the list_dir tool renders the same row from any of
+// them.
 func TestListDirectoryEntriesAgreeAcrossWalks(t *testing.T) {
 	sandboxed, _, root := sandboxedEnv(t, sandbox.ModeReadOnly)
 	for rel, mode := range map[string]os.FileMode{"plain.txt": 0o644, "run.sh": 0o755, "sub/inner.txt": 0o600, "sub/deeper/leaf": 0o755} {
@@ -676,6 +735,14 @@ func TestListDirectoryEntriesAgreeAcrossWalks(t *testing.T) {
 // TestOpenRegularBeneathRoot_RefusesSymlinkedIntermediateDir (FU3 round 13, M2)
 // asserts OpenRegularBeneathRoot refuses a symlink at an intermediate directory
 // component, not just at the leaf. OpenRegularNoFollow only protects the final
+// component with O_NOFOLLOW; intermediate dirs are protected only by the
+// filecheck.SymlinkErrorDeep pre-walk (Lstat before open), which leaves a TOCTOU window.
+// OpenRegularBeneathRoot walks every component via openat(O_NOFOLLOW), so a
+// symlinked intermediate is refused atomically (ELOOP) without following it.
+//
+// This test calls OpenRegularBeneathRoot directly with a symlinked parent
+// component, bypassing any pre-walk — proving the descriptor-relative walk
+// itself catches the symlink, not the pre-walk.
 func TestOpenRegularBeneathRoot_RefusesSymlinkedIntermediateDir(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -708,6 +775,10 @@ func TestOpenRegularBeneathRoot_RefusesSymlinkedIntermediateDir(t *testing.T) {
 // TestOpenRegularBeneathRoot_RefusesSymlinkedRoot asserts the walk's anchor
 // itself is no-followed: the root open carries O_NOFOLLOW, so a root whose own
 // final component is a symlink is refused (ELOOP) rather than followed. This is
+// what lets a caller anchor at an intermediate directory such as projects/
+// without reopening the intermediate-component TOCTOU window. Ancestors above
+// the root stay followable by design; only the root's final component is
+// guarded.
 func TestOpenRegularBeneathRoot_RefusesSymlinkedRoot(t *testing.T) {
 	t.Parallel()
 	realRoot := t.TempDir()
@@ -734,6 +805,8 @@ func TestOpenRegularBeneathRoot_RefusesSymlinkedRoot(t *testing.T) {
 // TestOpenRegularBeneathRoot_AllowsDotDotPrefixedComponent asserts the escape
 // guard is component-aware: a path whose first component merely begins with
 // ".." (a legitimate bucket name such as "..hidden") is still beneath root and
+// must open, not be rejected as an escape. The local job sweep deliberately
+// admits legacy- and foreign-named buckets, so such a name must stay readable.
 func TestOpenRegularBeneathRoot_AllowsDotDotPrefixedComponent(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -852,6 +925,14 @@ func openBeneathRootOrFailFast(t *testing.T, path, root string) (*os.File, error
 // TestOpenRegularBeneathRoot_RefusesFIFOIntermediate (FU3 round 14, M-FIFO)
 // asserts the descriptor walk opens every intermediate component with
 // O_NONBLOCK so a FIFO planted at an intermediate directory component fails
+// fast instead of hanging the read. openat(O_RDONLY) on a FIFO blocks
+// indefinitely waiting for a writer, so without O_NONBLOCK the fstat "is it a
+// directory?" check never runs and the whole read hangs — a regression of the
+// pre-fix full-path open, which rejected a FIFO intermediate immediately
+// (ENOTDIR during path resolution). Post-fix the FIFO opens nonblocking and
+// fstat rejects it as "not a directory" promptly. The goroutine +
+// select-timeout makes a regression fail as a visible timeout instead of
+// hanging the suite.
 func TestOpenRegularBeneathRoot_RefusesFIFOIntermediate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -980,6 +1061,11 @@ func TestOpenRegularNoFollowOpensRegularFile(t *testing.T) {
 // openRegularFollow's streamed flag is the /proc/kmsg guard: a regular file
 // whose path names pseudo-filesystem content is a stream — it reports itself
 // regular, its stat means nothing, and its read can block in read(2) where
+// neither cancellation nor a read deadline can reach it (#4574 round 4,
+// HIGH). Such a file keeps O_NONBLOCK so the runtime poller owns the
+// descriptor and the deadline can interrupt it; an ordinary regular file
+// still gets the ordinary blocking descriptor back, since a disk read never
+// blocks past its data.
 func TestOpenRegularFollowKeepsNonblockingForStreamedRegulars(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1059,6 +1145,7 @@ func TestReadFileOffArmRefusesNonRegular(t *testing.T) {
 // TestReadFileOffArmCapsWholeFileRead pins the off arm's byte cap: a regular
 // file past MaxWholeFileReadBytes fails with the limit refusal instead of
 // loading whole — the OOM of issue #4556. The fixture is sparse, so reaching
+// the refusal costs no I/O.
 func TestReadFileOffArmCapsWholeFileRead(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1122,6 +1209,11 @@ func TestReadFileRawOffArmRefusesFIFOWithoutBlocking(t *testing.T) {
 }
 
 // Not parallel: the allocation measurement must exclude sibling test activity.
+// TestReadFileOffArmRefusesOversizeBeforeReadingIt pins the off arm's refusal
+// BEFORE any ingest: the fixture is dense NUL-free bytes past the cap, so a
+// regression that reads first would both stream content past the cap and
+// allocate for it, where the sparse fixtures cannot tell refusal-before-read
+// from read-then-refuse (issue #4556).
 func TestReadFileOffArmRefusesOversizeBeforeReadingIt(t *testing.T) {
 	env := NewLocalExecutionEnvironment(t.TempDir())
 	path := filepath.Join(env.WorkingDirectory(), "oversize-dense.log")
@@ -1216,6 +1308,9 @@ func TestReadFileOffArmRefusesAFIFOThroughAWrappedFilesystem(t *testing.T) {
 }
 
 // Not parallel: the allocation measurement must exclude sibling test activity.
+// TestReadFileOffArmRefusesOversizeThroughAWrappedFilesystemBeforeReadingIt
+// pins the stat-size refusal through a wrapped handle: an oversized regular
+// file fails before a byte is read, not by reading to the cap first.
 func TestReadFileOffArmRefusesOversizeThroughAWrappedFilesystemBeforeReadingIt(t *testing.T) {
 	env, dir := newWrappedEnv(t)
 	path := filepath.Join(dir, "oversize.log")

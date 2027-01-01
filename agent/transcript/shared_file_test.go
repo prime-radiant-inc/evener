@@ -1,15 +1,22 @@
 package transcript
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/spf13/afero"
+	"primeradiant.com/evener/agent/transcript/internal/archivefixture"
 )
 
 // Several writers can be open on one transcript file in one process: a
@@ -334,4 +341,409 @@ func requireSharedWriterKeepsOneSequence(t *testing.T, syncInterval time.Duratio
 		t.Fatalf("Close: %v", err)
 	}
 	requireOneSequenceInFileOrder(t, path, texts)
+}
+
+// afterFirstWriteFs is the real filesystem with a callback after the first
+// write through each file it creates: for a new transcript, that write is the
+// header. It lets a test put another writer's step exactly between creating
+// a transcript's header and the creating writer becoming usable.
+type afterFirstWriteFs struct {
+	afero.Fs
+	afterFirstWrite func()
+}
+
+func (fs afterFirstWriteFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	f, err := fs.Fs.OpenFile(name, flag, perm)
+	if err != nil {
+		return nil, err
+	}
+	return &afterFirstWriteFile{File: f, afterFirstWrite: fs.afterFirstWrite}, nil
+}
+
+type afterFirstWriteFile struct {
+	afero.File
+	afterFirstWrite func()
+}
+
+func (f *afterFirstWriteFile) Write(p []byte) (int, error) {
+	n, err := f.File.Write(p)
+	if hook := f.afterFirstWrite; hook != nil {
+		f.afterFirstWrite = nil
+		hook()
+	}
+	return n, err
+}
+
+// A writer that opens a transcript while it is being created — after its
+// header is on disk — shares the creating writer's tail, so the creator's
+// first append lands after the opener's record instead of over it.
+func TestOpeningATranscriptWhileItIsCreatedSharesItsTail(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	var opener *Writer
+	fs := afterFirstWriteFs{Fs: afero.NewOsFs(), afterFirstWrite: func() {
+		var err error
+		opener, _, err = OpenWriterForSession(path, sharedFileHeader.SessionID)
+		if err != nil {
+			t.Fatalf("open transcript while it is created: %v", err)
+		}
+		if _, err := opener.Record(steeringTurn("opener"), RecordOptions{Door: DoorDurable}); err != nil {
+			t.Fatalf("opener Record(DoorDurable): %v", err)
+		}
+	}}
+	creator, err := newWriterFS(fs, path, sharedFileHeader, false)
+	if err != nil {
+		t.Fatalf("create transcript: %v", err)
+	}
+	defer creator.Close() //nolint:errcheck // assertion fixture
+	defer opener.Close()  //nolint:errcheck // assertion fixture
+	if _, err := creator.Record(steeringTurn("creator"), RecordOptions{Door: DoorBuffered}); err != nil {
+		t.Fatalf("creator Record: %v", err)
+	}
+	requireOneSequenceInFileOrder(t, path, []string{"opener", "creator"})
+}
+
+// Two creates of one transcript racing each other: the one that loses is
+// refused without touching the file the winner is writing.
+func TestConcurrentCreatesOfOneTranscriptLetOneWin(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	fs := afterFirstWriteFs{Fs: afero.NewOsFs(), afterFirstWrite: func() {
+		if second, err := NewWriterNoSync(path, sharedFileHeader); err == nil {
+			_ = second.Close()
+			t.Error("a second create of a transcript being created succeeded")
+		}
+	}}
+	first, err := newWriterFS(fs, path, sharedFileHeader, false)
+	if err != nil {
+		t.Fatalf("first create: %v", err)
+	}
+	defer first.Close() //nolint:errcheck // assertion fixture
+	if _, err := first.Record(steeringTurn("first"), RecordOptions{Door: DoorBuffered}); err != nil {
+		t.Fatalf("first Record: %v", err)
+	}
+	requireOneSequenceInFileOrder(t, path, []string{"first"})
+}
+
+// syncFailsFile is a real transcript file whose fsync fails, so a durable
+// append through it rolls back.
+type syncFailsFile struct{ afero.File }
+
+var errInjectedSync = errors.New("injected fsync failure")
+
+func (syncFailsFile) Sync() error { return errInjectedSync }
+
+// One writer's durable append fails and rolls back while another writer is
+// open on the file: the rolled-back record is gone, its sequence number stays
+// spent (a reader in another process may have seen the line), and both
+// writers keep appending at the file's end.
+func TestRollbackThenAnotherWriterAppendsKeepsOneSequence(t *testing.T) {
+	path := newSharedFileTranscript(t)
+	failing := openSharedFileWriter(t, path)
+	defer failing.Close() //nolint:errcheck // assertion fixture
+	other := openSharedFileWriter(t, path)
+	defer other.Close() //nolint:errcheck // assertion fixture
+
+	if _, err := failing.Record(steeringTurn("failing before"), RecordOptions{Door: DoorBuffered}); err != nil {
+		t.Fatalf("failing Record: %v", err)
+	}
+	if _, err := other.Record(steeringTurn("other before"), RecordOptions{Door: DoorBuffered}); err != nil {
+		t.Fatalf("other Record: %v", err)
+	}
+	realFile := failing.file
+	failing.file = syncFailsFile{realFile}
+	if _, err := failing.Record(steeringTurn("rolled back"), RecordOptions{Door: DoorDurable}); !errors.Is(err, errInjectedSync) {
+		t.Fatalf("Record(DoorDurable) with failing fsync = %v, want the injected failure", err)
+	}
+	failing.file = realFile
+	if _, err := other.Record(steeringTurn("other after"), RecordOptions{Door: DoorBuffered}); err != nil {
+		t.Fatalf("other Record after rollback: %v", err)
+	}
+	if _, err := failing.Record(steeringTurn("failing after"), RecordOptions{Door: DoorBuffered}); err != nil {
+		t.Fatalf("failing Record after rollback: %v", err)
+	}
+	var got []string
+	for _, entry := range readSharedFileEntries(t, path) {
+		got = append(got, fmt.Sprintf("%d:%s", entry.Seq, entry.Turn.Message.Text()))
+	}
+	if want := []string{"0:before resume", "1:failing before", "2:other before", "4:other after", "5:failing after"}; !slices.Equal(got, want) {
+		t.Fatalf("entries = %v, want %v", got, want)
+	}
+}
+
+// afterOpenFs is the real filesystem with a callback after each OpenFile: for
+// a resume, that is the moment between opening the transcript and registering
+// its tail.
+type afterOpenFs struct {
+	afero.Fs
+	afterOpen func()
+}
+
+func (fs afterOpenFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	f, err := fs.Fs.OpenFile(name, flag, perm)
+	if err == nil && fs.afterOpen != nil {
+		fs.afterOpen()
+	}
+	return f, err
+}
+
+// A create of a transcript that a resume has opened but not yet registered
+// must not truncate it: the resume and the create are serialized, so the
+// resume reads every record and a create after it is refused. The callback
+// runs a create only when one could run at that moment — the create lock is
+// free — exactly as a racing goroutine could; if the lock is held, a racing
+// create would wait, which is the guarantee under test.
+func TestCreateCannotTruncateATranscriptBeingResumed(t *testing.T) {
+	path := newSharedFileTranscript(t)
+	fs := afterOpenFs{Fs: afero.NewOsFs(), afterOpen: func() {
+		if !attachMu.TryLock() {
+			return
+		}
+		attachMu.Unlock()
+		if created, err := NewWriterNoSync(path, sharedFileHeader); err == nil {
+			_ = created.Close()
+		}
+	}}
+	resumed, entries, err := OpenWriterForSessionWithFS(fs, path, sharedFileHeader.SessionID)
+	if err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	defer resumed.Close() //nolint:errcheck // assertion fixture
+	if len(entries) != 1 {
+		t.Fatalf("resume read %d entries, want the 1 record written before it", len(entries))
+	}
+	if created, err := NewWriterNoSync(path, sharedFileHeader); err == nil {
+		_ = created.Close()
+		t.Fatal("a create of a resumed transcript succeeded")
+	}
+	requireOneSequenceInFileOrder(t, path, []string{"before resume"})
+}
+
+// A writer whose append leaves part of a line at the end of the file poisons
+// the file's tail, not only itself: another writer on the same tail refuses to
+// append rather than run its record onto the broken bytes, which would make
+// the whole transcript unreadable. A resume truncates the broken bytes and
+// clears the poison for writers that did not leave them.
+func TestPartialLineFromOneWriterPoisonsEveryWriterOnTheFile(t *testing.T) {
+	path := newSharedFileTranscript(t)
+	broken := openSharedFileWriter(t, path)
+	defer broken.Close() //nolint:errcheck // assertion fixture
+	other := openSharedFileWriter(t, path)
+	defer other.Close() //nolint:errcheck // assertion fixture
+
+	realFile := broken.file
+	broken.file = &partialWriteFile{File: realFile, transferBeforeFailure: 10, writeFailure: errors.New("injected short write")}
+	if _, err := broken.Record(steeringTurn("partial"), RecordOptions{Door: DoorBuffered}); err == nil {
+		t.Fatal("Record with a short write succeeded")
+	}
+	broken.file = realFile
+	if _, err := other.Record(steeringTurn("after the broken bytes"), RecordOptions{Door: DoorBuffered}); !errors.Is(err, ErrWriterPoisoned) {
+		t.Fatalf("other writer's Record after a partial line = %v, want ErrWriterPoisoned", err)
+	}
+	if !other.Poisoned() {
+		t.Fatal("other writer does not report the file's poison")
+	}
+
+	resumed := openSharedFileWriter(t, path)
+	defer resumed.Close() //nolint:errcheck // assertion fixture
+	if _, err := other.Record(steeringTurn("after resume"), RecordOptions{Door: DoorBuffered}); err != nil {
+		t.Fatalf("other writer's Record after a resume truncated the broken bytes: %v", err)
+	}
+	if _, err := broken.Record(steeringTurn("never"), RecordOptions{Door: DoorBuffered}); !errors.Is(err, ErrWriterPoisoned) {
+		t.Fatalf("the writer that left the broken bytes = %v, want it to stay poisoned", err)
+	}
+	// The partial append consumed seq 1 though it recorded nothing, so the
+	// record after the resume takes seq 2 and the next entry ordinal.
+	var got []string
+	for _, entry := range readSharedFileEntries(t, path) {
+		got = append(got, fmt.Sprintf("%d:%s", entry.Seq, entry.Turn.Message.Text()))
+	}
+	if want := []string{"0:before resume", "2:after resume"}; !slices.Equal(got, want) {
+		t.Fatalf("entries = %v, want %v", got, want)
+	}
+}
+
+func TestHistoryGeneration(t *testing.T) {
+	w, path := newRecordWriter(t)
+	if _, err := w.Record(steeringTurn(strings.Repeat("a", 4<<20)), RecordOptions{Door: DoorSynced}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := OpenHistory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plain.Close()
+	original, err := plain.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage, err := os.CreateTemp(filepath.Dir(path), "stage-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stage.Write(archivefixture.Encode(t, raw)); err != nil {
+		t.Fatal(err)
+	}
+	if err := stage.Close(); err != nil {
+		t.Fatal(err)
+	}
+	replace := func(src string) {
+		t.Helper()
+		if err := os.Chtimes(src, original.ModTime(), original.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(src, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replace(stage.Name())
+	archived, err := OpenHistoryFile(os.Open(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := StatHistory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disk.Size() >= original.Size() || info.Size() != original.Size() || !info.ModTime().Equal(original.ModTime()) {
+		t.Fatalf("logical size=%d physical=%d original=%d mtime=%v", info.Size(), disk.Size(), original.Size(), info.ModTime())
+	}
+	if disk.Sys() == nil || !reflect.DeepEqual(info.Sys(), disk.Sys()) || os.SameFile(original, disk) {
+		t.Fatal("stat lost the archive's physical identity")
+	}
+	updated := bytes.Replace(raw, bytes.Repeat([]byte{'a'}, 32), bytes.Repeat([]byte{'b'}, 32), 1)
+	if bytes.Equal(raw, updated) {
+		t.Fatal("replacement must change the content")
+	}
+	if err := os.WriteFile(stage.Name(), updated, 0600); err != nil {
+		t.Fatal(err)
+	}
+	replace(stage.Name())
+	current, err := OpenHistory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer current.Close()
+	for _, check := range []struct {
+		h    History
+		data []byte
+	}{{plain, raw}, {archived, raw}, {current, updated}} {
+		const off = 4<<20 - 8
+		var sample [32]byte
+		if n, err := check.h.ReadAt(sample[:], off); err != nil || n != len(sample) || !bytes.Equal(sample[:], check.data[off:off+len(sample)]) {
+			t.Fatalf("boundary read: %d, %v", n, err)
+		}
+		if got, err := io.ReadAll(check.h); err != nil || !bytes.Equal(got, check.data) {
+			t.Fatalf("read generation: %d bytes, %v", len(got), err)
+		}
+		end := int64(len(check.data))
+		if pos, err := check.h.Seek(-1, io.SeekEnd); pos != end-1 || err != nil {
+			t.Fatalf("end seek: %d, %v", pos, err)
+		}
+		if n, err := check.h.ReadAt(sample[:], end-1); n != 1 || sample[0] != '\n' || !errors.Is(err, io.EOF) {
+			t.Fatalf("short read: %d, %v", n, err)
+		}
+	}
+	if err := archived.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := archived.ReadAt(make([]byte, 1), original.Size()-1); n != 0 || err == nil {
+		t.Fatalf("closed reader returned cached history: %d, %v", n, err)
+	}
+}
+
+func TestHistoryChecksArchiveSessionOnPinnedDescriptor(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.transcript.jsonl")
+	other := []byte("{\"kind\":\"header\",\"format_version\":2,\"session_id\":\"b\"}\n")
+	if err := os.WriteFile(path, archivefixture.Encode(t, other), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := StatHistory(path); err != nil || info.Size() != int64(len(other)) {
+		t.Fatalf("stat misplaced archive: %v, %v", info, err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	// A path re-open would see the correct replacement and admit the wrong bytes.
+	if err := os.Rename(path, path+".probe"); err != nil {
+		t.Fatal(err)
+	}
+	current := []byte("{\"kind\":\"header\",\"format_version\":2,\"session_id\":\"a\"}\n")
+	if err := os.WriteFile(path, archivefixture.Encode(t, current), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := OpenHistoryFile(f, nil)
+	mismatch, ok := errors.AsType[*SessionIDMismatchError](err)
+	if h != nil || !ok || mismatch.HeaderSessionID != "b" || mismatch.RequestedSessionID != "a" || !errors.Is(err, ErrArchiveRead) {
+		t.Fatalf("open pinned archive: %T, %v", h, err)
+	}
+	if _, err := f.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("rejected descriptor still open: %v", err)
+	}
+	h, err = OpenHistory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if data, err := io.ReadAll(h); err != nil || !bytes.Equal(data, current) {
+		t.Fatalf("replacement read: %q, %v", data, err)
+	}
+}
+
+func TestHistoryIdentification(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history")
+	for _, tc := range []struct {
+		data string
+		want error
+	}{
+		{"", ErrUnsupportedFormat}, {"not a transcript\n", ErrUnsupportedFormat},
+		{"P*", ErrArchiveRead}, {"P*M\x18", ErrArchiveRead}, {"{*M\x18\x00", ErrArchiveRead},
+		{" \t{\"kind\":\"header\",\"format_version\":1}\n", nil},
+	} {
+		if err := os.WriteFile(path, []byte(tc.data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		info, err := StatHistory(path)
+		if errors.Is(tc.want, ErrArchiveRead) {
+			if !errors.Is(err, ErrArchiveRead) {
+				t.Errorf("stat damaged archive %q: %v", tc.data, err)
+			}
+		} else if err != nil || info.Size() != int64(len(tc.data)) {
+			t.Errorf("stat plain history %q: %v, %v", tc.data, info, err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := OpenHistoryFile(f, nil)
+		if !errors.Is(err, tc.want) {
+			t.Fatalf("open %q: %v, want %v", tc.data, err, tc.want)
+		}
+		if errors.Is(err, ErrMissingHeader) != (tc.data == "") {
+			t.Fatalf("missing header classification for %q: %v", tc.data, err)
+		}
+		if err != nil {
+			if _, err := f.Stat(); !errors.Is(err, os.ErrClosed) {
+				t.Fatalf("descriptor still open: %v", err)
+			}
+			continue
+		}
+		if got, err := io.ReadAll(h); err != nil || string(got) != tc.data {
+			t.Fatalf("plain read: %q, %v", got, err)
+		}
+		if err := h.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

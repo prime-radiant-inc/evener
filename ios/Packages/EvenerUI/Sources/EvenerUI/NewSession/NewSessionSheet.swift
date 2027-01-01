@@ -217,19 +217,12 @@ private struct PromptSection: View {
 
     private func insert(_ text: String) {
         let prompt = launch.prompt
-        let range = launchPromptRange(selection.current, in: prompt)
+        let range = composerInsertionRange(selection.current, in: prompt)
         let offset = prompt.distance(from: prompt.startIndex, to: range.lowerBound) + text.count
         let next = prompt.replacingCharacters(in: range, with: text)
         launch.setPrompt(next, replacing: NSRange(range, in: prompt))
         selection.target = TextSelection(insertionPoint: next.index(next.startIndex, offsetBy: offset))
     }
-}
-
-func launchPromptRange(_ selection: TextSelection?, in text: String) -> Range<String.Index> {
-    if let selection, case .selection(let range) = selection.indices,
-       range.lowerBound >= text.startIndex, range.upperBound <= text.endIndex,
-       Range(NSRange(range, in: text), in: text) != nil { return range }
-    return text.endIndex..<text.endIndex
 }
 
 // MARK: Status

@@ -170,6 +170,8 @@ func TestAContextThatEndsDuringConfirmationIsReportedAsSuch(t *testing.T) {
 // A browse base anchored through a symlink the open policy tolerated leaves
 // the base fd on a pseudo mount while every spelled path under it looks
 // non-pseudo. Open must classify the descriptor it opened — not the anchor's
+// spelling — or a regular procfs file loses O_NONBLOCK at admission and a
+// blocked read on it sits past both the deadline and cancellation.
 func TestSecureDirFSOpenKeepsNonblockingForAPseudoRootReachedThroughAnAlias(t *testing.T) {
 	t.Parallel()
 	alias := filepath.Join(t.TempDir(), "proc-alias")
@@ -271,6 +273,11 @@ func TestGrepNamedFileStillSearchesAnAliasedReadablePseudoFile(t *testing.T) {
 // TestOpenRegularFollowClassifiesTheDescriptorNotTheSpelling is finding 2's
 // regression: the off arm decided O_NONBLOCK from the caller's pre-open
 // pathname classification, so a procfs regular reached under an ordinary
+// spelling — a bind mount under /tmp, or a leaf swapped between classify and
+// open — lost the flag and its read could block in read(2) past both the
+// deadline and cancellation. The opened descriptor's own mount must decide:
+// /proc/self/status is a readable procfs regular even when the caller's
+// spelled hint says it is not a stream.
 func TestOpenRegularFollowClassifiesTheDescriptorNotTheSpelling(t *testing.T) {
 	t.Parallel()
 	if _, err := os.Stat("/proc/self/status"); err != nil {
@@ -294,6 +301,8 @@ func TestOpenRegularFollowClassifiesTheDescriptorNotTheSpelling(t *testing.T) {
 // TestDenialReasonKindMapping pins the reason-string → typed-kind mapping so a
 // renamed reason (or a broken switch arm) fails HERE rather than silently mapping to
 // DenialUnspecified — which would fail-closed but stop escalation firing for that
+// class with no failing test. It also cross-checks that exactly the containment
+// reasons are Curable(), tying the mapping to M7's escalation eligibility.
 func TestDenialReasonKindMapping(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -540,6 +549,8 @@ func swapper(t *testing.T, dirFd int, name, spare string, stop *atomic.Bool, wg 
 // TestResolveVsSymlinkSwap drives the read path against a concurrent component
 // swap. "data" alternates atomically between a real in-root directory (holding an
 // in-root file) and a symlink to an out-of-root secret. Every read must be either
+// a success reading the IN-ROOT bytes or a typed *DeniedError (the symlink was
+// refused, not followed). The out-of-root secret must NEVER be returned.
 func TestResolveVsSymlinkSwap(t *testing.T) {
 	s, home, worktree := newSB(t, sandbox.ModeRestricted)
 
@@ -638,6 +649,9 @@ func TestResolveVsSymlinkSwap(t *testing.T) {
 // TestWriteVsSymlinkSwap drives the WRITE path (the one apply_patch uses) against
 // a concurrent component swap. "d" alternates atomically between a real in-root
 // directory and a symlink to an out-of-root directory while writeFile("d/f.txt")
+// loops. Every write must either succeed (landing in the real in-root dir) or be a
+// typed denial (the symlink was refused). A write must NEVER land outside the
+// writable root — asserted by proving nothing ever appears in the out-of-root dir.
 func TestWriteVsSymlinkSwap(t *testing.T) {
 	s, home, worktree := newSB(t, sandbox.ModeWorkspaceWrite)
 
@@ -691,6 +705,8 @@ func TestWriteVsSymlinkSwap(t *testing.T) {
 // TestRenameVsSymlinkSwap drives the RENAME path (apply_patch's Move) against a
 // concurrent swap of the DESTINATION parent. "d" alternates atomically between a
 // real in-root directory and a symlink to an out-of-root directory while
+// rename(src -> d/moved.txt) loops. Every rename must either succeed (landing in
+// the real in-root dir) or be a typed denial; nothing may ever land outside.
 func TestRenameVsSymlinkSwap(t *testing.T) {
 	s, home, worktree := newSB(t, sandbox.ModeWorkspaceWrite)
 
@@ -746,6 +762,7 @@ func TestRenameVsSymlinkSwap(t *testing.T) {
 // TestSandboxStatResolvesEntryInfoThroughTheSeam pins that a confined stat
 // resolves a non-root entry's metadata through the package's entry-info seam,
 // the same indirection the directory walk uses, so a test can observe (or a
+// platform can replace) how stat reads metadata beneath the opened parent fd.
 func TestSandboxStatResolvesEntryInfoThroughTheSeam(t *testing.T) {
 	s, _, worktree := newSB(t, sandbox.ModeRestricted)
 	writeTestFile(t, filepath.Join(worktree, "f.txt"), "hello")
@@ -769,6 +786,11 @@ func TestSandboxStatResolvesEntryInfoThroughTheSeam(t *testing.T) {
 // TestSandboxStatRechecksMaskedLeafAgainstCanonicalPath pins the
 // case/normalization-insensitive masking bypass stat must close: a leaf whose
 // REQUESTED spelling is not textually masked (the request arrives through a
+// symlinked ancestor while the denylist entry is spelled canonically) must not
+// leak existence or stat metadata. The kernel's canonical path for the opened
+// leaf is the spelling the denylist holds, so a canonical recheck denies it.
+// The recheck requirement is darwin's; it is flipped on here so the divergence
+// is exercised on this case-sensitive volume too.
 func TestSandboxStatRechecksMaskedLeafAgainstCanonicalPath(t *testing.T) {
 	base := realTempDir(t)
 	realParent := filepath.Join(base, "real")
@@ -816,6 +838,7 @@ func TestSandboxStatRechecksMaskedLeafAgainstCanonicalPath(t *testing.T) {
 // TestSandboxStatExistsRealpathDenyMaskedLeafViaSymlinkedAncestorOnLinux pins
 // that on Linux (canonicalRecheckRequired == false), a masked leaf under a
 // symlinked workspace ancestor is still denied by stat/exists/realpath via the
+// admitted parent descriptor's canonical path, without needing an extra leaf open.
 func TestSandboxStatExistsRealpathDenyMaskedLeafViaSymlinkedAncestorOnLinux(t *testing.T) {
 	base := realTempDir(t)
 	realParent := filepath.Join(base, "real")
@@ -863,6 +886,7 @@ func TestSandboxStatExistsRealpathDenyMaskedLeafViaSymlinkedAncestorOnLinux(t *t
 // TestSandboxStatAndRealpathRecheckNonBlockAndSingleLeafOpen pins that the
 // canonical-recheck leaf open passes O_NONBLOCK (so a FIFO leaf never blocks
 // openat) and that realpath reuses the rechecked leaf's canonical path without
+// opening or canonicalizing the leaf a second time.
 func TestSandboxStatAndRealpathRecheckNonBlockAndSingleLeafOpen(t *testing.T) {
 	s, _, worktree := newSB(t, sandbox.ModeRestricted)
 	fifoPath := filepath.Join(worktree, "pipe")
