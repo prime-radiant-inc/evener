@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -94,13 +95,13 @@ func TestResolveInitialProfileUsesSharedListingBudget(t *testing.T) {
 // the catalog already vouches for costs no fetch.
 func TestResolveInitialProfileConsultsTheListingForAnUnvouchedEffort(t *testing.T) {
 	modelsTestEnv(t)
-	listRequests := 0
+	var listRequests atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/models" {
 			http.Error(w, "unexpected path", http.StatusInternalServerError)
 			return
 		}
-		listRequests++
+		listRequests.Add(1)
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{
 			"id": "gpt-test", "supported_reasoning_levels": []string{"low", "medium", "high", "persistent"},
 		}}})
@@ -127,18 +128,18 @@ func TestResolveInitialProfileConsultsTheListingForAnUnvouchedEffort(t *testing.
 		t.Fatalf("resolveInitialProfile: %v", err)
 	}
 	if !slices.Contains(profile.ReasoningEffortLevels(), "persistent") {
-		t.Fatalf("ladder = %v, want the level the listing advertises (listing requests = %d, startup listing = %+v)", profile.ReasoningEffortLevels(), listRequests, listing)
+		t.Fatalf("ladder = %v, want the level the listing advertises (listing requests = %d, startup listing = %+v)", profile.ReasoningEffortLevels(), listRequests.Load(), listing)
 	}
 	if listing == nil || !listing.Listing.Usable {
 		t.Fatalf("startup listing = %+v, want the live listing handed to the session", listing)
 	}
-	if listRequests != 1 {
-		t.Fatalf("listing requests = %d, want 1", listRequests)
+	if got := listRequests.Load(); got != 1 {
+		t.Fatalf("listing requests = %d, want 1", got)
 	}
 
 	if _, listing, err := resolveInitialProfile(context.Background(), load(t), ref, profileLaunch{reasoningEffort: "high"}); err != nil {
 		t.Fatalf("resolveInitialProfile: %v", err)
-	} else if listing != nil || listRequests != 1 {
-		t.Fatalf("a catalog-vouched level fetched the listing: listing=%+v requests=%d", listing, listRequests)
+	} else if listing != nil || listRequests.Load() != 1 {
+		t.Fatalf("a catalog-vouched level fetched the listing: listing=%+v requests=%d", listing, listRequests.Load())
 	}
 }

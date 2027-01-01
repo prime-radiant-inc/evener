@@ -1566,16 +1566,6 @@ func (s *Session) prepareSubagentRunFromSelection(
 		}
 	}
 
-	// A fresh descriptor's effort was vouched against the child's ladder when
-	// it froze; a restored one predates the ladder the child resolves now, so
-	// it is re-judged here and a level the ladder no longer vouches for drops
-	// to the default rather than failing the restore.
-	effort := llm.NormalizeReasoningEffort(subCfg.ReasoningEffort)
-	if llm.ValidateReasoningEffortForLadder(effort, subProfile.ReasoningEffortLevels()) != nil {
-		effort = ""
-	}
-	subCfg.ReasoningEffort = effort
-
 	// Each child gets its own client when a factory is injected (the fuzz
 	// harness's per-child adapter seam); production leaves it nil and shares the
 	// parent's client.
