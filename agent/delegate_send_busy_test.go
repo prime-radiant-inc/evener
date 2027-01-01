@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -501,11 +502,12 @@ func TestDelegateSendFailurePublishesRestoredRuntimeAfterAdoption(t *testing.T) 
 		defer root.Close()
 		wantErr := errors.New("injected cold restore failure")
 		entered := make(chan struct{})
-		release := make(chan struct{})
+		releaseCtx, release := context.WithCancel(context.Background())
+		defer release()
 		root.cfg.testOnly.sessionInitFault = func(point string) error {
 			if point == "builtin_agents" {
 				close(entered)
-				<-release
+				<-releaseCtx.Done()
 				return wantErr
 			}
 			return nil
@@ -514,10 +516,18 @@ func TestDelegateSendFailurePublishesRestoredRuntimeAfterAdoption(t *testing.T) 
 		go func() {
 			sendDone <- (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "unadopted failure", 0)
 		}()
-		<-entered
+		select {
+		case <-entered:
+		case outcome := <-sendDone:
+			release()
+			t.Fatalf("send returned before reaching the restore failure hook: %+v", outcome.result)
+		case <-time.After(testwait.Budget(t)):
+			release()
+			t.Fatal("send neither reached the restore failure hook nor returned")
+		}
 		_, pending, leader, err := root.subagents.beginReconstruction(fixture.childID)
 		if err != nil || leader || pending == nil {
-			close(release)
+			release()
 			t.Fatalf("join pending reconstruction = pending:%v leader:%v err:%v, want waiter", pending, leader, err)
 		}
 		waitDone := make(chan restored, 1)
@@ -525,9 +535,9 @@ func TestDelegateSendFailurePublishesRestoredRuntimeAfterAdoption(t *testing.T) 
 			sub, waitErr := pending.Wait()
 			waitDone <- restored{sub: sub, err: waitErr}
 		}()
-		close(release)
-		outcome := <-sendDone
-		got := <-waitDone
+		release()
+		outcome := testwait.Receive(t, "send failure outcome", sendDone)
+		got := testwait.Receive(t, "restore failure publication", waitDone)
 		if outcome.result.Err == nil || !errors.Is(outcome.result.Err, wantErr) {
 			t.Fatalf("send outcome error = %v, want restore failure", outcome.result.Err)
 		}
@@ -543,10 +553,11 @@ func TestDelegateSendFailurePublishesRestoredRuntimeAfterAdoption(t *testing.T) 
 		}
 		defer root.Close()
 		entered := make(chan struct{})
-		release := make(chan struct{})
+		releaseCtx, release := context.WithCancel(context.Background())
+		defer release()
 		root.delegateRestoreBeforeSideEffects = func(*Session) {
 			close(entered)
-			<-release
+			<-releaseCtx.Done()
 		}
 		updateSessionTestConfig(root, func(cfg *testConfig) {
 			cfg.delegateSendChildResolved = func(sub *subagent) {
@@ -559,10 +570,18 @@ func TestDelegateSendFailurePublishesRestoredRuntimeAfterAdoption(t *testing.T) 
 		go func() {
 			sendDone <- (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "adopted failure", 0)
 		}()
-		<-entered
+		select {
+		case <-entered:
+		case outcome := <-sendDone:
+			release()
+			t.Fatalf("send returned before reaching the adopted failure hook: %+v", outcome.result)
+		case <-time.After(testwait.Budget(t)):
+			release()
+			t.Fatal("send neither reached the adopted failure hook nor returned")
+		}
 		adopted := root.subagents.get(fixture.childID)
 		if adopted == nil || adopted.sess == nil {
-			close(release)
+			release()
 			t.Fatal("restored runtime was not admitted before the failure")
 		}
 		defer func() {
@@ -572,7 +591,7 @@ func TestDelegateSendFailurePublishesRestoredRuntimeAfterAdoption(t *testing.T) 
 		}()
 		_, pending, leader, err := root.subagents.beginReconstruction(fixture.childID)
 		if err != nil || leader || pending == nil {
-			close(release)
+			release()
 			t.Fatalf("join pending reconstruction = pending:%v leader:%v err:%v, want waiter", pending, leader, err)
 		}
 		waitDone := make(chan restored, 1)
@@ -580,9 +599,9 @@ func TestDelegateSendFailurePublishesRestoredRuntimeAfterAdoption(t *testing.T) 
 			sub, waitErr := pending.Wait()
 			waitDone <- restored{sub: sub, err: waitErr}
 		}()
-		close(release)
-		outcome := <-sendDone
-		got := <-waitDone
+		release()
+		outcome := testwait.Receive(t, "adopted failure send outcome", sendDone)
+		got := testwait.Receive(t, "adopted runtime publication", waitDone)
 		if outcome.result.Err == nil {
 			t.Fatal("adopted failure send reported no error")
 		}
