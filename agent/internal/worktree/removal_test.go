@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -309,10 +310,8 @@ func TestRequireNothingToLose(t *testing.T) {
 		_, lane, baseRun, entry := newLosingLane(t)
 		sentinel := errors.New("scripted ls-files failure")
 		run := func(args ...string) (string, error) {
-			for _, arg := range args {
-				if arg == "ls-files" {
-					return "", sentinel
-				}
+			if slices.Contains(args, "ls-files") {
+				return "", sentinel
 			}
 			return baseRun(args...)
 		}
