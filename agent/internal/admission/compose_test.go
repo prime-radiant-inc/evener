@@ -1,8 +1,10 @@
 package admission
 
 import (
+	"math"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 	"unicode/utf16"
 
@@ -244,6 +246,37 @@ func TestCombineClientMutationInputsRenumbersCollidingAttachmentMarkers(t *testi
 			t.Errorf("mention offset = %d, want %d", m.Offset, want)
 		}
 	})
+}
+
+func TestCombineClientMutationInputsMaxIntMarkerCollision(t *testing.T) {
+	t.Parallel()
+	maxInt := int(math.MaxInt)
+	marker := strconv.Itoa(maxInt)
+	overflowed := strconv.Itoa(maxInt + 1)
+	entries := []mutationstore.QueueEntry{
+		{Input: []appwire.InputItem{
+			{Type: "text", Text: "first"},
+			{Type: "image", MediaType: "image/png", Data: []byte("first"), Name: "a.png", Metadata: map[string]string{"marker": marker}},
+		}},
+		{Input: []appwire.InputItem{
+			{Type: "text", Text: "second (attached image " + marker + ": b.png)"},
+			{Type: "image", MediaType: "image/png", Data: []byte("second"), Name: "b.png", Metadata: map[string]string{"marker": marker}},
+		}},
+	}
+	result, _ := combineClientMutationInputsWithFiles(entries, nil, nil)
+	if len(result) != 3 {
+		t.Fatalf("result = %+v, want one text item and two images", result)
+	}
+	if got := result[1].Metadata["marker"]; got != marker {
+		t.Fatalf("first image marker = %q, want %q", got, marker)
+	}
+	if got, ok := result[2].Metadata["marker"]; ok {
+		t.Fatalf("second image marker metadata = %q, want none for a non-positive allocated marker", got)
+	}
+	wantText := "first\n\nsecond (attached image " + overflowed + ": b.png)"
+	if result[0].Text != wantText {
+		t.Fatalf("combined text = %q, want %q", result[0].Text, wantText)
+	}
 }
 
 func TestCombineClientMutationInputsPreservesSelectionsAndMentions(t *testing.T) {

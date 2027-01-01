@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
-	"unicode/utf16"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/admission"
@@ -722,59 +720,35 @@ func (s *Session) reflectDurableInputQueue(consumedClientMutationIDs ...string) 
 }
 
 func queuedInputFromClientMutation(entry mutationstore.QueueEntry) queuedInput {
-	queued := queuedInput{Files: cloneAttachedFiles(entry.Files)}
-	queued.ID = entry.ID
-	for _, item := range entry.Input {
-		switch item.Type {
-		case "text":
-			queued.VoicePresentation = appwire.CloneVoicePresentation(item.VoicePresentation)
-			if len(item.Mentions) > 0 {
-				offset := len(utf16.Encode([]rune(queued.Text)))
-				for _, mention := range item.Mentions {
-					mention.Offset += offset
-					queued.Mentions = append(queued.Mentions, mention)
-				}
-			}
-			queued.Text += item.Text
-		case "image":
-			queued.Images = append(queued.Images, ImageAttachment{MediaType: item.MediaType, Data: append([]byte(nil), item.Data...), Name: item.Name, Marker: admission.AttachmentMarker(item.Metadata)})
-		case "skill":
-			// Canonical identities only: bodies load from the recorded sources
-			// at actual consumption, never from the input wire.
-			queued.SkillNames = append(queued.SkillNames, item.Name)
-		case "command":
-			queued.CommandNames = append(queued.CommandNames, item.Name)
-		}
+	content := admission.HydrateInput(entry.Input)
+	var images []ImageAttachment
+	for _, image := range content.Images {
+		images = append(images, ImageAttachment{MediaType: image.MediaType, Data: image.Data, Name: image.Name, Marker: image.Marker})
 	}
-	return queued
+	return queuedInput{
+		VoicePresentation: content.VoicePresentation,
+		ID:                entry.ID,
+		Text:              content.Text,
+		Images:            images,
+		SkillNames:        content.SkillNames,
+		CommandNames:      content.CommandNames,
+		Mentions:          content.Mentions,
+		Files:             cloneAttachedFiles(entry.Files),
+	}
 }
 
 func clientMutationInputWithMentions(text string, images []ImageAttachment, skillNames []string, mentions []appwire.InputMention, commandNames ...[]string) []appwire.InputItem {
-	input := make([]appwire.InputItem, 0, 1+len(images)+len(skillNames))
-	if text != "" {
-		input = append(input, appwire.InputItem{Type: "text", Text: text, Mentions: slices.Clone(mentions)})
+	contentImages := make([]admission.InputImage, len(images))
+	for i, image := range images {
+		contentImages[i] = admission.InputImage{MediaType: image.MediaType, Data: image.Data, Name: image.Name, Marker: image.Marker}
 	}
-	for _, image := range images {
-		item := appwire.InputItem{
-			Type:      "image",
-			MediaType: image.MediaType,
-			Data:      append([]byte(nil), image.Data...),
-			Name:      image.Name,
-		}
-		if image.Marker > 0 {
-			item.Metadata = map[string]string{"marker": strconv.Itoa(image.Marker)}
-		}
-		input = append(input, item)
-	}
-	for _, name := range skillNames {
-		input = append(input, appwire.InputItem{Type: "skill", Name: name})
-	}
-	for _, names := range commandNames {
-		for _, name := range names {
-			input = append(input, appwire.InputItem{Type: "command", Name: name})
-		}
-	}
-	return input
+	return admission.BuildInput(admission.Input[admission.InputImage]{
+		Text:         text,
+		Mentions:     slices.Clone(mentions),
+		Images:       contentImages,
+		SkillNames:   skillNames,
+		CommandNames: slices.Concat(commandNames...),
+	})
 }
 
 // AcceptClientMutationSteer durably accepts or replays one client-authored

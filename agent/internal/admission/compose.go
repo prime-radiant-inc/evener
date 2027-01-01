@@ -14,36 +14,73 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
-type composedSegment struct {
-	text         string
-	mentions     []appwire.InputMention
-	images       []appwire.InputItem
-	skillNames   []string
-	commandNames []string
+// InputImage is an input image as folded queue and composition content carries
+// it: the wire fields and the parsed inline marker.
+type InputImage struct {
+	MediaType string
+	Data      []byte
+	Name      string
+	Marker    int
 }
 
-func composedSegmentFromItems(items []appwire.InputItem) composedSegment {
-	var segment composedSegment
+// HydrateInput decodes stored wire items into one folded input entry. Text
+// items concatenate and shift their mentions by the UTF-16 length before them;
+// images keep their parsed marker, and selections keep their names in input
+// order.
+func HydrateInput(items []appwire.InputItem) Input[InputImage] {
+	var content Input[InputImage]
 	for _, item := range items {
 		switch item.Type {
 		case "text":
+			content.VoicePresentation = appwire.CloneVoicePresentation(item.VoicePresentation)
 			if len(item.Mentions) > 0 {
-				offset := len(utf16.Encode([]rune(segment.text)))
+				offset := len(utf16.Encode([]rune(content.Text)))
 				for _, mention := range item.Mentions {
 					mention.Offset += offset
-					segment.mentions = append(segment.mentions, mention)
+					content.Mentions = append(content.Mentions, mention)
 				}
 			}
-			segment.text += item.Text
+			content.Text += item.Text
 		case "image":
-			segment.images = append(segment.images, item)
+			content.Images = append(content.Images, InputImage{MediaType: item.MediaType, Data: append([]byte(nil), item.Data...), Name: item.Name, Marker: AttachmentMarker(item.Metadata)})
 		case "skill":
-			segment.skillNames = append(segment.skillNames, item.Name)
+			// Canonical identities only: bodies load from the recorded sources
+			// at actual consumption, never from the input wire.
+			content.SkillNames = append(content.SkillNames, item.Name)
 		case "command":
-			segment.commandNames = append(segment.commandNames, item.Name)
+			content.CommandNames = append(content.CommandNames, item.Name)
 		}
 	}
-	return segment
+	return content
+}
+
+// BuildInput encodes folded content as canonical wire items: text, then images,
+// skills, and commands. It takes ownership of content.Mentions; VoicePresentation
+// and Files ride outside the encoded items.
+func BuildInput(content Input[InputImage]) []appwire.InputItem {
+	input := make([]appwire.InputItem, 0, 1+len(content.Images)+len(content.SkillNames))
+	if content.Text != "" {
+		input = append(input, appwire.InputItem{Type: "text", Text: content.Text, Mentions: content.Mentions})
+	}
+	for _, image := range content.Images {
+		item := appwire.InputItem{
+			Type:      "image",
+			MediaType: image.MediaType,
+			Data:      append([]byte(nil), image.Data...),
+			Name:      image.Name,
+		}
+		if image.Marker > 0 {
+			item.Metadata = map[string]string{"marker": strconv.Itoa(image.Marker)}
+		}
+		input = append(input, item)
+	}
+	for _, name := range content.SkillNames {
+		input = append(input, appwire.InputItem{Type: "skill", Name: name})
+	}
+	for _, name := range content.CommandNames {
+		input = append(input, appwire.InputItem{Type: "command", Name: name})
+	}
+	return input
 }
 
 // combineClientMutationInputsWithFiles folds FIFO-ordered queued entries and an
@@ -54,7 +91,7 @@ func composedSegmentFromItems(items []appwire.InputItem) composedSegment {
 // descriptors while preserving UTF-16 mention offsets.
 func combineClientMutationInputsWithFiles(entries []mutationstore.QueueEntry, extra []appwire.InputItem, extraFiles []schema.AttachedFile) ([]appwire.InputItem, []schema.AttachedFile) {
 	texts := make([]string, 0, len(entries)+1)
-	var images []appwire.InputItem
+	var images []InputImage
 	var skillNames []string
 	var commandNames []string
 	var mentions []appwire.InputMention
@@ -84,27 +121,19 @@ func combineClientMutationInputsWithFiles(entries []mutationstore.QueueEntry, ex
 		return next
 	}
 
-	appendSegment := func(segment composedSegment, segmentFiles []schema.AttachedFile, segmentFileItems []appwire.InputItem) {
+	appendSegment := func(content Input[InputImage], segmentFiles []schema.AttachedFile, segmentFileItems []appwire.InputItem) {
 		remap := make(map[markerKey]int)
 
 		// Assign distinct markers to this segment's images first.
-		segmentImages := make([]appwire.InputItem, len(segment.images))
-		for i, image := range segment.images {
-			marker := AttachmentMarker(image.Metadata)
-			item := appwire.InputItem{
-				Type:      "image",
-				MediaType: image.MediaType,
-				Data:      append([]byte(nil), image.Data...),
-				Name:      image.Name,
-			}
-			if marker > 0 {
-				newM := allocMarker(marker)
-				if newM != marker {
-					remap[markerKey{kind: "image", marker: marker}] = newM
+		for i := range content.Images {
+			oldM := content.Images[i].Marker
+			if oldM > 0 {
+				newM := allocMarker(oldM)
+				if newM != oldM {
+					remap[markerKey{kind: "image", marker: oldM}] = newM
+					content.Images[i].Marker = newM
 				}
-				item.Metadata = map[string]string{"marker": strconv.Itoa(newM)}
 			}
-			segmentImages[i] = item
 		}
 
 		// Assign distinct markers to this segment's files, keeping durable
@@ -141,45 +170,41 @@ func combineClientMutationInputsWithFiles(entries []mutationstore.QueueEntry, ex
 			}
 		}
 
-		if len(remap) > 0 && segment.text != "" {
-			segment.text, segment.mentions = rewriteAttachedMarkersInText(segment.text, segment.mentions, remap)
+		if len(remap) > 0 && content.Text != "" {
+			content.Text, content.Mentions = rewriteAttachedMarkersInText(content.Text, content.Mentions, remap)
 		}
 
-		if strings.TrimSpace(segment.text) != "" {
+		if strings.TrimSpace(content.Text) != "" {
 			if len(texts) > 0 {
 				textOffset += 2 // The retained text entries are joined by "\n\n".
 			}
-			for _, mention := range segment.mentions {
+			for _, mention := range content.Mentions {
 				mention.Offset += textOffset
 				mentions = append(mentions, mention)
 			}
-			texts = append(texts, segment.text)
-			textOffset += len(utf16.Encode([]rune(segment.text)))
+			texts = append(texts, content.Text)
+			textOffset += len(utf16.Encode([]rune(content.Text)))
 		}
-		images = append(images, segmentImages...)
-		skillNames = append(skillNames, segment.skillNames...)
-		commandNames = append(commandNames, segment.commandNames...)
+		images = append(images, content.Images...)
+		skillNames = append(skillNames, content.SkillNames...)
+		commandNames = append(commandNames, content.CommandNames...)
 		combinedFiles = append(combinedFiles, filesOut...)
 		fileItems = append(fileItems, itemsOut...)
 	}
 
 	for _, entry := range entries {
-		appendSegment(composedSegmentFromItems(entry.Input), entry.Files, ClientMutationFileInputItems(entry.Files))
+		appendSegment(HydrateInput(entry.Input), entry.Files, ClientMutationFileInputItems(entry.Files))
 	}
 	if len(extra) > 0 {
-		appendSegment(composedSegmentFromItems(extra), extraFiles, sanitizedFileInputItems(extra))
+		appendSegment(HydrateInput(extra), extraFiles, sanitizedFileInputItems(extra))
 	}
-	input := make([]appwire.InputItem, 0, 1+len(images)+len(skillNames))
-	if text := strings.Join(texts, "\n\n"); text != "" {
-		input = append(input, appwire.InputItem{Type: "text", Text: text, Mentions: slices.Clone(mentions)})
-	}
-	input = append(input, images...)
-	for _, name := range skillNames {
-		input = append(input, appwire.InputItem{Type: "skill", Name: name})
-	}
-	for _, name := range commandNames {
-		input = append(input, appwire.InputItem{Type: "command", Name: name})
-	}
+	input := BuildInput(Input[InputImage]{
+		Text:         strings.Join(texts, "\n\n"),
+		Mentions:     mentions,
+		Images:       images,
+		SkillNames:   skillNames,
+		CommandNames: commandNames,
+	})
 	return append(input, fileItems...), combinedFiles
 }
 
