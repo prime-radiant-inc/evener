@@ -413,6 +413,11 @@ func run(ctx context.Context, cfg runConfig) error {
 	if err != nil {
 		return err
 	}
+	// The model's ladder is known only once its profile exists; an effort it
+	// does not offer is refused here, before anything is built for the session.
+	if err := llm.ValidateReasoningEffortForLadder(effort.Value, profile.ReasoningEffortLevels()); err != nil {
+		return err
+	}
 	profile, err = cmdutil.ApplyFastCheapModel(profile, cfg.fastCheapModel, client)
 	if err != nil {
 		return err

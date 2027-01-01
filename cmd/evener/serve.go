@@ -691,6 +691,11 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	if err != nil {
 		return err
 	}
+	// The model's ladder is known only once its profile exists; an effort it
+	// does not offer is refused here, before any session is built for it.
+	if err := llm.ValidateReasoningEffortForLadder(effort.Value, profile.ReasoningEffortLevels()); err != nil {
+		return err
+	}
 	profile, err = deps.applyCheap(profile, *lf.fastCheapModel, client)
 	if err != nil {
 		return err

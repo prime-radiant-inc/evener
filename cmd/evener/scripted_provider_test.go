@@ -30,6 +30,9 @@ func requireLiveOpenAI(t *testing.T) {
 
 type scriptedProvider struct {
 	name string
+	// ladder is the effort ladder the instance's gpt-test row advertises,
+	// for launches that must accept a level outside the fixed tiers.
+	ladder []string
 	// listing is the live model roster this adapter answers with, for the
 	// paths that enumerate an instance's models.
 	listing []registry.Model
@@ -127,7 +130,11 @@ func scriptedRegistryClient(t *testing.T, adapters ...*scriptedProvider) *llm.Cl
 	t.Helper()
 	instances := map[string]registry.Provider{}
 	for _, a := range adapters {
-		instances[a.Name()] = scriptedInstance(a.Name())
+		instance := scriptedInstance(a.Name())
+		if len(a.ladder) > 0 {
+			instance.Models = map[string]registry.Model{"gpt-test": {ID: "gpt-test", Caps: registry.Caps{EffortValues: a.ladder}}}
+		}
+		instances[a.Name()] = instance
 	}
 	r, err := registry.Load(
 		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
