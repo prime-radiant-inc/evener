@@ -748,8 +748,10 @@ func newSettledRetirementRoot(t *testing.T) (*Session, *RetirementController, ti
 // settleRetirement records the controller's settled instant the way Run's
 // evaluate does, and returns it.
 func settleRetirement(c *RetirementController) time.Time {
-	settled := c.ClockForTest().Now()
-	c.SetEligibleSinceForTest(settled)
+	settled := c.clock.Now()
+	c.mu.Lock()
+	c.eligibleSince = settled
+	c.mu.Unlock()
 	return settled
 }
 

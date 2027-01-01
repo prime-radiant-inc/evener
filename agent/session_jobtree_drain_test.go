@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -1266,11 +1267,17 @@ func TestDrainStopGatedChildIsNeitherKickedNorOutstanding(t *testing.T) {
 func TestDrainKickReturnsRetirementRefusalWithoutDriving(t *testing.T) {
 	t.Parallel()
 	root := newSession(t)
-	retirement := newCommittedRetirementController(t)
+	retirement, err := NewRetirementController(0, clock.Real())
+	if err != nil {
+		t.Fatal(err)
+	}
+	retirement.mu.Lock()
+	retirement.phase = "retiring"
+	retirement.mu.Unlock()
 	root.retirementController.Store(retirement)
 
 	driven := false
-	err := root.kickDriveTreeWith(context.Background(), func(*Session, context.Context) error {
+	err = root.kickDriveTreeWith(context.Background(), func(*Session, context.Context) error {
 		driven = true
 		return nil
 	})

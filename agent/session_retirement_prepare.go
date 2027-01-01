@@ -58,12 +58,18 @@ func (jm *jobManager) checkRetirementReady() error {
 	return store.CheckRetirementReady()
 }
 
-// prepareRetirement validates that the exact preparing claim's whole runtime
-// tree is durably reconstructible before any release is attempted. It never
-// closes a session, cancels work, releases a lease, runs a hook, sweeps
-// scratch or allocates a lane. On any failure the claim is left intact for
-// Abort.
-func prepareRetirement(ctx context.Context, claim *RetirementClaim, root *Session, generation uint64, tree *delegateTreeController, recheck func() bool) (*RetirementPreparation, error) {
+// Prepare validates that the exact preparing claim's whole runtime tree is
+// durably reconstructible before any release is attempted. It never closes a
+// session, cancels work, releases a lease, runs a hook, sweeps scratch or
+// allocates a lane. On any failure the claim is left intact for Abort.
+func (c *RetirementController) Prepare(ctx context.Context, claim *RetirementClaim) (*RetirementPreparation, error) {
+	c.mu.Lock()
+	if !c.validClaimLocked(claim) {
+		c.mu.Unlock()
+		return nil, ErrRetirementUnavailable
+	}
+	root, generation, tree := claim.root, claim.generation, claim.tree
+	c.mu.Unlock()
 
 	var (
 		blockers []RetirementBlocker
@@ -124,9 +130,12 @@ func prepareRetirement(ctx context.Context, claim *RetirementClaim, root *Sessio
 	// Recheck the controller claim and current root generation, then the exact
 	// tree version/pointers, so a transition that landed during validation is
 	// never laundered into a successful preparation.
-	if !recheck() {
+	c.mu.Lock()
+	if !c.validClaimLocked(claim) || c.root != root || c.generation != generation {
+		c.mu.Unlock()
 		return nil, ErrRetirementUnavailable
 	}
+	c.mu.Unlock()
 	if tree != nil {
 		var reblockers []RetirementBlocker
 		reblockers, _, err = tree.retirementEvidence()

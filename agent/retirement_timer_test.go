@@ -155,7 +155,9 @@ func startRetirementRun(t *testing.T, ctrl *RetirementController, consume func(c
 	// Run evaluates once as it starts. A root attached before that evaluation
 	// arms the timer in it and again for the attach, so wait until it has
 	// cleared the mark below.
-	ctrl.SetEligibleSinceForTest(ctrl.ClockForTest().Now())
+	ctrl.mu.Lock()
+	ctrl.eligibleSince = ctrl.clock.Now()
+	ctrl.mu.Unlock()
 	go func() {
 		h.done <- ctrl.Run(ctx, func(runCtx context.Context, claim *RetirementClaim) error {
 			h.calls <- claim
@@ -240,8 +242,8 @@ func TestRetirementTimerFirstSettledStateArmsFullInterval(t *testing.T) {
 	clk.Advance(30 * time.Minute)
 	clk.fire(t)
 	claim := h.awaitCall(t)
-	if claim.Root() != root {
-		t.Fatalf("claim root = %p, want the attached root %p", claim.Root(), root)
+	if claim.root != root {
+		t.Fatalf("claim root = %p, want the attached root %p", claim.root, root)
 	}
 	h.awaitPhase(t, "retiring")
 }
@@ -295,7 +297,7 @@ func TestRetirementTimerIdleReleaseCheckFencesWithoutRenewal(t *testing.T) {
 				t.Fatal(err)
 			}
 			clk.awaitArm(t)
-			check, err := ctrl.BeginIdleReleaseCheck(root.ID(), "delegate")
+			check, err := ctrl.beginLease(root.ID(), "delegate", retirementIdleReleaseCheck)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -440,8 +442,8 @@ func TestRetirementTimerAttachRootRestartsInterval(t *testing.T) {
 	clk.Advance(30 * time.Minute)
 	clk.fire(t)
 	claim := h.awaitCall(t)
-	if claim.Root() != root2 {
-		t.Fatalf("claim root = %p, want the replacement root %p", claim.Root(), root2)
+	if claim.root != root2 {
+		t.Fatalf("claim root = %p, want the replacement root %p", claim.root, root2)
 	}
 	h.awaitPhase(t, "retiring")
 }

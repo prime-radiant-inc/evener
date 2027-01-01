@@ -973,21 +973,26 @@ func TestRetirementDelegateIdleInstallationOwnerBoundary(t *testing.T) {
 	}
 	defer installation.release()
 	install := func(selected *subagent) error { return installation.attach(selected.sess) }
-	for len(c.ChangedChanForTest()) != 0 {
-		<-c.ChangedChanForTest()
+	for len(c.changed) != 0 {
+		<-c.changed
 	}
-	before := c.NextLeaseForTest()
+	c.mu.Lock()
+	before := c.nextLease
+	c.mu.Unlock()
 	tracked, inserted, err := root.subagents.admitReconstructed(candidate, func(selected *subagent) error {
 		if root.subagents.mu.TryLock() {
 			root.subagents.mu.Unlock()
 			t.Error("bind lost atomic manager ownership")
 		}
 		err := install(selected)
-		if before != c.NextLeaseForTest() {
+		c.mu.Lock()
+		after := c.nextLease
+		c.mu.Unlock()
+		if before != after {
 			t.Error("idle installation acquired retirement admission under manager lock")
 		}
 		select {
-		case <-c.ChangedChanForTest():
+		case <-c.changed:
 			t.Error("idle installation notified retirement under manager lock")
 		default:
 		}
