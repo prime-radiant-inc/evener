@@ -50,6 +50,19 @@ func sbxBwrapFacts(home string) sandbox.HostFacts {
 	return sandbox.HostFacts{OS: "linux", Home: home, BwrapPath: "/usr/bin/bwrap", BwrapCapable: true}
 }
 
+// sbxNoBackendFacts describes the host the read-only delegate regression was
+// measured on: an ordinary unprivileged Linux container where bubblewrap cannot
+// namespace, so no backend can enforce any sandboxed mode.
+func sbxNoBackendFacts(home string) sandbox.HostFacts {
+	return sandbox.HostFacts{OS: "linux", Home: home}
+}
+
+// sbxOverlayBwrapFacts is the Linux bubblewrap host with overlay support used
+// by prompt tests that EnableSandbox a real wrapper and scratch directory.
+func sbxOverlayBwrapFacts(home string) sandbox.HostFacts {
+	return sandbox.HostFacts{OS: "linux", Home: home, BwrapPath: "/usr/bin/bwrap", BwrapCapable: true, OverlaySupported: true}
+}
+
 func sbxResolve(t *testing.T, facts sandbox.HostFacts, cwd string, mode sandbox.Mode, add ...string) *sandbox.ResolvedPolicy {
 	t.Helper()
 	net := true
@@ -154,23 +167,40 @@ func hasDotDotPrefix(rel string) bool {
 
 func sbxDelegateSession(t *testing.T, facts sandbox.HostFacts) *Session {
 	t.Helper()
-	return sbxDelegateSessionWithProber(t, sandboxtest.FakeProber{Facts: facts})
+	return sbxDelegateSessionAt(t, facts, nil, "", "sbx-delegate-*", nil)
 }
 
-func sbxDelegateSessionWithProber(t *testing.T, prober sandbox.Prober) *Session {
+// sbxDelegateSessionAt builds the standard sandbox-delegate test session rooted
+// at dir, scripted by client (a bare scripted openai adapter when nil), with
+// the given state-dir prefix and optional child client factory. Close is
+// registered by newSession.
+func sbxDelegateSessionAt(t *testing.T, facts sandbox.HostFacts, client *llm.Client, dir, statePrefix string, childClientFactory func() *llm.Client) *Session {
 	t.Helper()
-	client := llm.NewClient()
-	client.Register(&fakeAdapter{name: "openai"})
+	if client == nil {
+		client = llm.NewClient()
+		client.Register(&fakeAdapter{name: "openai"})
+	}
 	return newSession(t, withClient(client), withConfig(SessionConfig{
-		StateDir:         packageFixtureTempDir(t, "sbx-delegate-*"),
+		StateDir:         packageFixtureTempDir(t, statePrefix),
 		MaxSubagentDepth: 1,
 		testOnly: testConfig{
 			skipGitSnapshot:     true,
 			minimalSystemPrompt: true,
 			noSyncJobStore:      true,
-			sandboxProber:       prober,
+			sandboxProber:       sandboxtest.FakeProber{Facts: facts},
+			childClientFactory:  childClientFactory,
 		},
-	}))
+	}), withDir(dir))
+}
+
+// sbxIsolatedTmpDir points TMPDIR at a fresh temp dir so tests that observe
+// the sandbox scratch base see only their own scratch, returning that base.
+// The test must not run in parallel.
+func sbxIsolatedTmpDir(t *testing.T) string {
+	t.Helper()
+	base := t.TempDir()
+	t.Setenv(envvars.TmpDir.Name, base)
+	return base
 }
 
 // saveColdRestorableChild writes a committed child's session meta and an
