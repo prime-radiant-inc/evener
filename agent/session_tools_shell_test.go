@@ -162,7 +162,7 @@ func TestShellDetachedBypassesJobManager(t *testing.T) {
 	if env.calls != 1 || env.command != "serve" || env.workingDir != workDir {
 		t.Fatalf("DetachCommand calls = %d command = %q cwd = %q, want 1, serve, %q", env.calls, env.command, env.workingDir, workDir)
 	}
-	if jobs := s.jobManager.list(jobview.Filter{}); len(jobs) != 0 {
+	if jobs := s.jobManager.listing().List(jobview.Filter{}); len(jobs) != 0 {
 		t.Fatalf("detached shell created jobs: %+v", jobs)
 	}
 	events, err := s.jobManager.store.LoadEvents()
@@ -254,7 +254,7 @@ func TestShellToolIntentLandsOnJobRecord(t *testing.T) {
 		waitForShellDone(t, s.jobManager, out.JobID)
 	})
 
-	jobs := s.jobManager.list(jobview.Filter{})
+	jobs := s.jobManager.listing().List(jobview.Filter{})
 	if len(jobs) != 1 {
 		t.Fatalf("jobs = %d, want 1", len(jobs))
 	}
@@ -304,7 +304,7 @@ func TestShellToolBackgroundReturnsJobID(t *testing.T) {
 		waitForShellDone(t, s.jobManager, out.JobID)
 	})
 
-	jobs := s.jobManager.list(jobview.Filter{})
+	jobs := s.jobManager.listing().List(jobview.Filter{})
 	if len(jobs) != 1 || jobs[0].JobID != out.JobID || jobs[0].Status != jobstore.StatusRunning {
 		t.Fatalf("jobs = %+v, want one running shell job %q", jobs, out.JobID)
 	}

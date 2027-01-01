@@ -38,8 +38,8 @@ func (jm *jobManager) startProgressTimer(key watchKey, cfg *watchConfig, stop <-
 // runOutputBytesLocked reports a running job's lifetime output length — the same
 // offset space the output matcher scans in — or 0 for a nil run. It is the
 // cursor a progress tick compares against, not a new one: jobstore.OutputStore
-// already owns the count, and liveJobRecords reports the same value as a running
-// job's OutputBytes. The store's mutex is independent of jm.mu and takes no
+// already owns the count, and job.Listing.Live reports the same value as a
+// running job's OutputBytes. The store's mutex is independent of jm.mu and takes no
 // callback into the manager, so reading it under jm.mu cannot invert a lock
 // order. The caller must hold jm.mu.
 func runOutputBytesLocked(run *job.Run) int64 {

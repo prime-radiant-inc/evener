@@ -269,7 +269,7 @@ func TestSessionActivityRealForegroundProducersStayDiagnosticOnly(t *testing.T) 
 			if err != nil || !summary.Jobs.Known || summary.Jobs.Total != 0 {
 				t.Errorf("actual foreground leaked into counts: %+v, error %v", summary.Jobs, err)
 			}
-			if records := jm.list(jobview.Filter{}); len(records) != 1 || records[0].JobID != result.JobID {
+			if records := jm.listing().List(jobview.Filter{}); len(records) != 1 || records[0].JobID != result.JobID {
 				t.Fatalf("diagnostics lost foreground handle: %+v", records)
 			}
 			tail, found, err := s.JobOutputPage(result.JobID, nil, 1024)

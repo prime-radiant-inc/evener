@@ -769,7 +769,7 @@ func checkLifecycleOracles(sess *Session, m *lifecycleModel, op opRecord, art li
 	// jobs are checked, so eviction is not a violation; a reappearing-changed
 	// record is.
 	if jm := sess.jobManager; jm != nil {
-		for _, rec := range jm.list(jobview.Filter{}) {
+		for _, rec := range jm.listing().List(jobview.Filter{}) {
 			if prev, seen := m.terminalJobs[rec.JobID]; seen {
 				if !rec.Status.IsTerminal() {
 					return lifecycleFailure(promoter.Invariant, art, step,
@@ -820,7 +820,7 @@ func checkJobsQuiesced(sess *Session, art lifecycleArtifact, step int) *promoter
 	if running := jm.runningJobIDs(); len(running) != 0 {
 		return lifecycleFailure(promoter.Invariant, art, step, fmt.Sprintf("background-job-not-quiesced:%d-running", len(running)))
 	}
-	for _, rec := range jm.list(jobview.Filter{}) {
+	for _, rec := range jm.listing().List(jobview.Filter{}) {
 		if !rec.Status.IsTerminal() {
 			return lifecycleFailure(promoter.Invariant, art, step, "job-nonterminal-after-quiesce:"+string(rec.Status))
 		}

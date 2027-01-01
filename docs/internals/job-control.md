@@ -1670,6 +1670,12 @@ before filtering. If the live record no longer matches, its stored copy stays
 hidden. The tool applies the offset and limit once, after combining and
 sorting shell and delegate rows.
 
+[`job.Listing`](../../agent/internal/supervision/job/listing.go) snapshots
+live jobs before selecting journal rows. If a running job started after
+that snapshot, the listing refreshes its live fields after releasing the
+store lock. A page read reports a journal error to its caller. Detailed
+status can still show live jobs when the journal is unreadable.
+
 Target shape:
 
 ```json

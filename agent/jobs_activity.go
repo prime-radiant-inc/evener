@@ -734,7 +734,7 @@ func (jm *jobManager) liveActivityJobs(ctx context.Context, scan jobview.Scan) (
 	// other way, a job committing between the two calls is live but absent
 	// from the fold, and the overlay drops the row instead of overlaying
 	// one.
-	live := jm.liveJobRecords()
+	live := jm.listing().Live()
 	committed, err := jm.store.CommittedJournal(ctx)
 	if err != nil {
 		return nil, 0, err

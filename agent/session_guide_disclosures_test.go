@@ -616,7 +616,7 @@ func TestGuideDisclosures_BackgroundShellFiresOnceAndPreservesSystemPrefix(t *te
 		}
 		requireSkillInventoryOrdinary(t, oneShot, skill.RunningJobsSkillName, "auto_disclosure")
 
-		jobs := oneShot.jobManager.list(jobview.Filter{})
+		jobs := oneShot.jobManager.listing().List(jobview.Filter{})
 		if len(jobs) == 0 {
 			t.Fatal("expected running background shell job in one-shot session")
 		}

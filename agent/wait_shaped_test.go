@@ -161,7 +161,7 @@ func TestSleepOnlyShellCommandIsRefused(t *testing.T) {
 			if !isWaitRefused(res) {
 				t.Fatalf("%q was not refused: %+v", cmd, res)
 			}
-			jobs, _, err := s.jobManager.listWithError(jobview.Filter{IncludeNested: true})
+			jobs, _, err := s.jobManager.listing().ListPage(jobview.Filter{IncludeNested: true})
 			if err != nil || len(jobs) != 0 {
 				t.Fatalf("refused command started a job: jobs=%d err=%v", len(jobs), err)
 			}

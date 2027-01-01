@@ -780,77 +780,8 @@ func (jm *jobManager) beginRetirementMutation(category string) (func(), error) {
 	return func() {}, nil
 }
 
-func (jm *jobManager) list(filter jobview.Filter) []*jobstore.JobRecord {
-	jobs, _, err := jm.listWithError(filter)
-	if err != nil {
-		return nil
-	}
-	return jobs
-}
-
-// liveJobRecords snapshots the in-memory record of every durably-started
-// running job, keyed by job id. It is the live overlay EVERY listing of this
-// session's jobs lays over the durable fold: fields no event carries live
-// only here (Background, Phase, LastActivity), so a folded record reads them
-// empty however the job was launched. A run enters the snapshot only once its
-// job_started event is appended, so every job here is in the durable log too.
-func (jm *jobManager) liveJobRecords() map[string]*jobstore.JobRecord {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	live := make(map[string]*jobstore.JobRecord)
-	for id, run := range jm.runs.All() {
-		if !run.DurableStarted {
-			continue
-		}
-		rec := run.Rec.Clone()
-		// OutputBytes on the live record is only stamped at terminal; a running
-		// job's listing reports the live lifetime output count instead of 0.
-		if rec.Status == jobstore.StatusRunning && run.Output != nil {
-			rec.OutputBytes = run.Output.Len()
-		}
-		live[id] = rec
-	}
-	return live
-}
-
-func (jm *jobManager) listWithError(filter jobview.Filter) ([]*jobstore.JobRecord, int, error) {
-	total := 0
-	jobs, err := jm.selectListedJobs(filter, func(jobs []*jobstore.JobRecord) []*jobstore.JobRecord {
-		jobs, total = filter.Page(jobs)
-		return jobs
-	})
-	if err != nil {
-		return nil, 0, err
-	}
-	return jobs, total, nil
-}
-
-// selectListedJobs returns copies of the rows choose keeps out of every row filter
-// accepts, newest first. choose sees the store's own records, so it only reads
-// them; copying after the choice keeps a short list cheap in a long history.
-func (jm *jobManager) selectListedJobs(filter jobview.Filter, choose func([]*jobstore.JobRecord) []*jobstore.JobRecord) ([]*jobstore.JobRecord, error) {
-	live := jm.liveJobRecords()
-	selected, err := jm.store.SelectJobs(func(stored map[string]*jobstore.JobRecord) []*jobstore.JobRecord {
-		return choose(filter.Records(stored, live, jm.sessionID))
-	})
-	if err != nil {
-		return nil, err
-	}
-	// A running row outside the snapshot may be a job that started since it was
-	// taken. The snapshot cannot be taken inside the selection: jm.mu is held
-	// around store calls, never the reverse.
-	startedSince := func(rec *jobstore.JobRecord) bool {
-		return rec.Status == jobstore.StatusRunning && live[rec.JobID] == nil
-	}
-	if slices.ContainsFunc(selected, startedSince) {
-		now := jm.liveJobRecords()
-		for i, rec := range selected {
-			if started := now[rec.JobID]; started != nil && startedSince(rec) {
-				selected[i] = started
-			}
-		}
-	}
-	return selected, nil
+func (jm *jobManager) listing() *job.Listing {
+	return job.NewListing(jm.store, jm.sessionID, &jm.runs, &jm.mu)
 }
 
 func (jm *jobManager) emitJobStarted(e jobstore.Event, run *job.Run) {
@@ -1052,7 +983,7 @@ func (jm *jobManager) findJobRecord(jobID string) (*jobstore.JobRecord, error) {
 	}
 	// Read after the store: a live job's start is already durable, so a job the
 	// store knows cannot be missed for having started in between.
-	if live := jm.liveJobRecords()[jobID]; live != nil {
+	if live := jm.listing().Live()[jobID]; live != nil {
 		return live, nil
 	}
 	if rec == nil {

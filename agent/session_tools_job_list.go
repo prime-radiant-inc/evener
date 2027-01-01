@@ -92,7 +92,7 @@ func stableJobListCandidates(s *Session, jm *jobManager, filter jobview.Filter, 
 			shellItems = append(shellItems, row)
 		}
 	} else {
-		records, _, err := jm.listWithError(shellFilter)
+		records, _, err := jm.listing().ListPage(shellFilter)
 		if err != nil {
 			return nil, err
 		}
