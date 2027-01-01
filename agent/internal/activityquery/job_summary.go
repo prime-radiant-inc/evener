@@ -8,7 +8,10 @@ import (
 
 // JobSourceReady reports whether owner's job source is complete at version.
 func (index *Index) JobSourceReady(owner string, version uint64) bool {
-	source := index.Jobs[owner]
+	return jobSourceReady(index.Jobs[owner], version)
+}
+
+func jobSourceReady(source *JobIndex, version uint64) bool {
 	return source != nil && source.Complete && source.Version == version
 }
 
@@ -21,7 +24,7 @@ func (index *Index) JobSourceNeedsRefresh(owner string, version uint64, newSourc
 		_, isNew := newSources[owner]
 		return isNew
 	}
-	return !index.JobSourceReady(owner, version)
+	return !jobSourceReady(source, version)
 }
 
 // SummarizeJobs counts scoped shell jobs from complete sources at version and

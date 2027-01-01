@@ -97,22 +97,6 @@ func ProjectJobStatus(now time.Time, rec *jobstore.JobRecord) JobStatus {
 	return out
 }
 
-// LastActivityProjection renders a record's last_activity timestamp. A running
-// job carries a live LastActivity stamp. A terminal record reloaded from the
-// store has no stamp (LastActivity is in-memory only, never folded), so it
-// falls back to the most recent activity it can attest: EndedAt, then
-// StartedAt.
-func LastActivityProjection(rec *jobstore.JobRecord) *string {
-	if rec.LastActivity != nil {
-		return OptionalTime(rec.LastActivity)
-	}
-	if rec.EndedAt != nil {
-		return OptionalTime(rec.EndedAt)
-	}
-	started := rec.StartedAt
-	return OptionalTime(&started)
-}
-
 // OptionalString returns value's pointer, or nil when value is empty.
 func OptionalString(value string) *string {
 	if value == "" {

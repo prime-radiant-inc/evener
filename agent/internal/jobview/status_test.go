@@ -153,6 +153,7 @@ func TestLastActivityProjectionPrefersLiveActivityThenEndedThenStarted(t *testin
 	started := time.Date(2026, 1, 15, 10, 30, 0, 123456789, time.UTC)
 	ended := started.Add(time.Second)
 	live := started.Add(2 * time.Second)
+	now := started.Add(3 * time.Second)
 	for _, tc := range []struct {
 		name string
 		rec  *jobstore.JobRecord
@@ -176,9 +177,9 @@ func TestLastActivityProjectionPrefersLiveActivityThenEndedThenStarted(t *testin
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := LastActivityProjection(tc.rec)
+			got := ProjectJobStatus(now, tc.rec).LastEventAt
 			if got == nil || *got != tc.want {
-				t.Fatalf("LastActivityProjection = %v, want %q", got, tc.want)
+				t.Fatalf("ProjectJobStatus LastEventAt = %v, want %q", got, tc.want)
 			}
 		})
 	}
