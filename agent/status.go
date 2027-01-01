@@ -394,7 +394,7 @@ func (s *Session) DetailedStatus() DetailedStatus {
 
 	// Jobs.
 	if s.jobManager != nil {
-		ds.Jobs = projectJobStatusInfos(s.jobManager.statusJobs())
+		ds.Jobs = projectJobStatusInfos(s.jobManager.listing().StatusJobs())
 		// This manager's own rows only. Aggregating descendants here would reach
 		// into other sessions' job-manager locks from inside the envelope-sampling
 		// surface, which the sampling contract forbids (session_envelope_sampling.go:
@@ -699,20 +699,6 @@ func (jm *jobManager) observeRunningJob(jobID, ownerRef string) (appwire.JobActi
 		row.HasOutput = row.OutputBytes > 0 || row.HasOutput
 	}
 	return row, true
-}
-
-// statusJobs returns the job rows a status snapshot shows, preserving live
-// running jobs from memory when the store cannot be read.
-func (jm *jobManager) statusJobs() []*jobstore.JobRecord {
-	jobs, err := jm.selectListedJobs(jobview.Filter{}, jobview.DetailedStatus)
-	if err == nil {
-		return jobs
-	}
-	liveMap := jm.liveJobRecords()
-	if len(liveMap) == 0 {
-		return nil
-	}
-	return jobview.DetailedStatus(jobview.Filter{}.Records(nil, liveMap, jm.sessionID))
 }
 
 func projectJobStatusInfos(records []*jobstore.JobRecord) []JobStatusInfo {

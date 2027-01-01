@@ -155,7 +155,7 @@ func assertJobManagerCreateFailures(t *testing.T, p jobManagerErrorProgram) {
 		if rec, err := jm.createShell(createShellOpts{Command: p.command}); rec != nil || !errors.Is(err, want) {
 			t.Fatalf("create with output failure = (%+v, %v)", rec, err)
 		}
-		if jm.hasLiveRuns() || len(jm.list(jobview.Filter{})) != 0 {
+		if jm.hasLiveRuns() || len(jm.listing().List(jobview.Filter{})) != 0 {
 			t.Fatal("output-open failure left a job behind")
 		}
 	})
@@ -186,7 +186,7 @@ func assertJobManagerCreateFailures(t *testing.T, p jobManagerErrorProgram) {
 		if rec, err := jm.createShell(createShellOpts{Command: p.command}); rec != nil || !errors.Is(err, want) {
 			t.Fatalf("create with append failure = (%+v, %v)", rec, err)
 		}
-		if jm.hasLiveRuns() || len(jm.list(jobview.Filter{})) != 0 {
+		if jm.hasLiveRuns() || len(jm.listing().List(jobview.Filter{})) != 0 {
 			t.Fatal("start-append failure left a durable or running job")
 		}
 	})

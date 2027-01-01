@@ -393,7 +393,7 @@ func TestJobListFiltersWithoutReDecodingUnchangedHistoricalJobs(t *testing.T) {
 	seedStableToolRunningDelegate(t, s, "dlg_running", "", dlgStarted)
 	seedStableToolDelegate(t, s, "dlg_completed", "", dlgStarted, dlgStarted.Add(time.Second))
 
-	if _, _, err := s.jobManager.listWithError(jobview.Filter{}); err != nil {
+	if _, _, err := s.jobManager.listing().ListPage(jobview.Filter{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -444,7 +444,7 @@ func TestJobListFiltersWithoutReDecodingUnchangedHistoricalJobs(t *testing.T) {
 	// allocations with nonmatching historical rows.
 	jobstore.DecodeJournalEvent = oldDecode
 	appendCompletedShellBatch(smallHistory, largeHistory)
-	if _, _, err := s.jobManager.listWithError(jobview.Filter{}); err != nil {
+	if _, _, err := s.jobManager.listing().ListPage(jobview.Filter{}); err != nil {
 		t.Fatal(err)
 	}
 	decoded.Store(0)

@@ -203,7 +203,7 @@ func TestRunShellForegroundEphemeral(t *testing.T) {
 	if res.Status != string(jobstore.StatusCompleted) || res.RunningInBackground {
 		t.Errorf("res = %+v, want completed/foreground", res)
 	}
-	if len(jm.list(jobview.Filter{})) != 0 {
+	if len(jm.listing().List(jobview.Filter{})) != 0 {
 		t.Errorf("ephemeral job must not appear in job_list")
 	}
 	assertNoShellJobArtifacts(t, jm)
@@ -225,7 +225,7 @@ func TestRunShellForegroundEphemeralReturnsFullOutput(t *testing.T) {
 	if res.Truncated {
 		t.Fatalf("truncated = true, want false for full foreground output")
 	}
-	if len(jm.list(jobview.Filter{})) != 0 {
+	if len(jm.listing().List(jobview.Filter{})) != 0 {
 		t.Errorf("ephemeral job must not appear in job_list")
 	}
 }
@@ -665,7 +665,7 @@ func TestRunShellPromotesOnTimeout(t *testing.T) {
 	if res.Reason != "foreground_timeout" || !res.RunningInBackground || !res.TimedOut {
 		t.Errorf("res = %+v, want foreground_timeout/background/timed_out", res)
 	}
-	if len(jm.list(jobview.Filter{})) != 1 {
+	if len(jm.listing().List(jobview.Filter{})) != 1 {
 		t.Errorf("promoted job must appear in job_list")
 	}
 	_, _ = jm.stop(res.JobID)
@@ -706,7 +706,7 @@ func TestRunShellForegroundMaxRuntimeCreatesDurableStoppedJob(t *testing.T) {
 		t.Errorf("res = %+v, want stopped/run_timeout/not_timed_out/foreground", res)
 	}
 
-	jobs := jm.list(jobview.Filter{})
+	jobs := jm.listing().List(jobview.Filter{})
 	if len(jobs) != 1 {
 		t.Fatalf("max runtime job must appear in job_list, got %+v", jobs)
 	}
@@ -947,7 +947,7 @@ func TestRunShellForegroundCancelsBeforePromotion(t *testing.T) {
 	if se.signals.Load() == 0 {
 		t.Fatal("foreground cancellation did not signal the shell")
 	}
-	if jobs := jm.list(jobview.Filter{}); len(jobs) != 0 {
+	if jobs := jm.listing().List(jobview.Filter{}); len(jobs) != 0 {
 		t.Fatalf("cancelled foreground job must not be durable, got %+v", jobs)
 	}
 	assertNoShellJobArtifacts(t, jm)

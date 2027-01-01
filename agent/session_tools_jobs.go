@@ -414,7 +414,7 @@ func sessionRunningJobIDs(s *Session) []string {
 	if err != nil {
 		return nil
 	}
-	recs := jm.list(jobview.Filter{Status: jobstore.StatusRunning})
+	recs := jm.listing().List(jobview.Filter{Status: jobstore.StatusRunning})
 	if len(recs) == 0 {
 		return nil
 	}

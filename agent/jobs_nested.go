@@ -82,9 +82,9 @@ func (s *Session) ownerJobManagerFor(jobID string) (*jobManager, *jobstore.JobRe
 // owner_session_id and the depth of the store it was surfaced from.
 //
 // Leaf-lock discipline: each store is read independently under its own lock (via
-// listWithError, which loads + locks that one jobManager); no jobManager lock is
-// held across the recursion. Children are enumerated through s.subagents and
-// only LIVE (non-closed) children are recursed into — a dead descendant's
+// the job listing read, which loads + locks that one jobManager); no jobManager
+// lock is held across the recursion. Children are enumerated through s.subagents
+// and only LIVE (non-closed) children are recursed into — a dead descendant's
 // terminal record survives only as the forwarded copy in an ancestor store.
 //
 // Dedupe rule: the owner session's record (OwnerSessionID == that store's
@@ -170,7 +170,7 @@ func (s *Session) collectDescendantJobs(node *Session, depth int, filter jobview
 	storeFilter.IncludeDescendants = false
 	storeFilter.Limit = 0
 	storeFilter.Offset = 0
-	recs, _, err := jm.listWithError(storeFilter)
+	recs, _, err := jm.listing().ListPage(storeFilter)
 	if err != nil {
 		if depth == 0 {
 			return err
