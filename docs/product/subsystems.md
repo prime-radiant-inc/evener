@@ -694,6 +694,8 @@ documents or compacting history.
 [External turns](../../agent/tools_only.go) share tools without a native run.
 S18's [skill reload receipts](../../agent/internal/skillstate/handoffs.go) keep
 handoffs in delivery order across compaction, failed saves and restore.
+[Reload selection](../../agent/internal/skillstate/selection.go) checks requested
+skills against the inventory and preserves the caller's order.
 The [skill document reader](../../agent/internal/skillstate/documents.go) resolves
 companion paths and separates document text from read notices. The session
 runs the authorized read.
