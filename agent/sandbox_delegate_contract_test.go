@@ -377,8 +377,7 @@ func TestDelegateSchemaHonorsParentConfinementAndNetwork(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			lane, home := sbxLane(t)
-			facts := sbxBwrapFacts(home)
+			lane, facts := sbxBwrapDelegateLane(t)
 			s := sbxDelegateSessionUnderParent(t, facts, lane, tc.parentMode, tc.parentNetwork, tc.parentWriteBlocked)
 			params, props := delegateDefinitionShape(t, s)
 			if len(tc.wantSandboxEnum) == 0 {
@@ -416,8 +415,7 @@ func TestDelegateSchemaHonorsParentConfinementAndNetwork(t *testing.T) {
 
 func TestExecTool_WriteBlockedParentSchemaAndRuntimeContract(t *testing.T) {
 	t.Parallel()
-	lane, home := sbxLane(t)
-	facts := sbxBwrapFacts(home)
+	lane, facts := sbxBwrapDelegateLane(t)
 	s := sbxDelegateSessionUnderParent(t, facts, lane, sandbox.ModeRestricted, true, true)
 	if err := registerDelegateTool(s.reg, s); err != nil {
 		t.Fatalf("refresh delegate tool schema: %v", err)
@@ -894,8 +892,7 @@ func TestCreateDelegate_WriteBlockedParentCannotBeRelaxed(t *testing.T) {
 		{name: "net-only preserves write block", network: new(false)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			lane, home := sbxLane(t)
-			facts := sbxBwrapFacts(home)
+			lane, facts := sbxBwrapDelegateLane(t)
 			parent, _ := newReadOnlyRoleFloorSession(t, lane, facts)
 			setWriteBlockedRestrictedParent(t, parent, facts, lane)
 			parent.pluginAgents["test:mutating"] = plugin.Agent{

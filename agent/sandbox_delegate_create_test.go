@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/agent/schema"
@@ -31,8 +32,7 @@ import (
 // at its lane.
 func TestDelegate_PerDelegateSandboxEnforced(t *testing.T) {
 	t.Parallel()
-	lane, home := sbxLane(t)
-	facts := sbxBwrapFacts(home)
+	lane, facts := sbxBwrapDelegateLane(t)
 	s := sbxDelegateSession(t, facts) // parent env is off
 
 	prepared := prepareWithDelegateSandbox(t, s, lane, &sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted, Network: new(true)})
@@ -68,8 +68,7 @@ func TestDelegate_PerDelegateSandboxEnforced(t *testing.T) {
 // same absolute path the sandboxed child actually has as $EVENER_SCRATCH_DIR.
 func TestDelegate_TerminalFinishCapturesScratchPath(t *testing.T) {
 	t.Parallel()
-	lane, home := sbxLane(t)
-	facts := sbxBwrapFacts(home)
+	lane, facts := sbxBwrapDelegateLane(t)
 	s := sbxDelegateSession(t, facts)
 
 	prepared := prepareWithDelegateSandbox(t, s, lane, &sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted, Network: new(true)})
@@ -96,8 +95,7 @@ func TestDelegate_TerminalFinishCapturesScratchPath(t *testing.T) {
 // of ITS OWN policy.
 func TestDelegate_PerDelegateSandboxOverridesSandboxedParent(t *testing.T) {
 	t.Parallel()
-	lane, home := sbxLane(t)
-	facts := sbxBwrapFacts(home)
+	lane, facts := sbxBwrapDelegateLane(t)
 	s := sbxDelegateSession(t, facts)
 	parentExtra := sbxSandboxedParent(t, s, facts, lane) // parent is workspace-write + extra root
 
@@ -120,8 +118,7 @@ func TestDelegate_PerDelegateSandboxOverridesSandboxedParent(t *testing.T) {
 // happens BEFORE minting any IDs (no delegate id is returned).
 func TestCreateDelegate_SandboxFloorRefusedEarly(t *testing.T) {
 	t.Parallel()
-	lane, home := sbxLane(t)
-	facts := sbxBwrapFacts(home)
+	lane, facts := sbxBwrapDelegateLane(t)
 	s := sbxDelegateSession(t, facts)
 	sbxSetParentMode(t, s, facts, lane, sandbox.ModeRestricted) // parent restricted
 
@@ -148,8 +145,7 @@ func TestSandboxPromptLine(t *testing.T) {
 		t.Errorf("an unsandboxed env must have no sandbox line, got %q", line)
 	}
 
-	lane, home := sbxLane(t)
-	facts := sbxBwrapFacts(home)
+	lane, facts := sbxBwrapDelegateLane(t)
 	s := sbxDelegateSession(t, facts)
 	sbxSetParentMode(t, s, facts, lane, sandbox.ModeRestricted) // net on
 	if got, want := sandboxPromptLine(s.currentEnv()), "restricted (network on) — fixed for this session"; got != want {
@@ -340,8 +336,7 @@ func TestReadOnlyDelegateDumbModelWritesOnlyToPromptNamedScratch(t *testing.T) {
 // actual confinement; an unsandboxed delegate omits the key.
 func TestCreateDelegate_ResultEchoesSandboxBox(t *testing.T) {
 	t.Parallel()
-	lane, home := sbxLane(t)
-	facts := sbxBwrapFacts(home)
+	lane, facts := sbxBwrapDelegateLane(t)
 	c := delegateTestClient(func(req llm.Request) llm.Response { return communicateWithDefaultOutput("done") })
 	s := sbxDelegateSessionAt(t, facts, c, lane, "sbx-echo-*", nil)
 
@@ -400,8 +395,7 @@ func TestCreateDelegate_ResultEchoesSandboxBox(t *testing.T) {
 // the child gets the requested box AND the parent env is untouched.
 func TestDelegate_PerDelegateSandboxWithoutIsolationDoesNotMutateParent(t *testing.T) {
 	t.Parallel()
-	lane, home := sbxLane(t)
-	facts := sbxBwrapFacts(home)
+	lane, facts := sbxBwrapDelegateLane(t)
 	// Root the OFF parent session at a real worktree so the child's restricted box
 	// (resolved at the shared working dir, since workingDir=="") anchors there.
 	s := sbxDelegateSessionAt(t, facts, nil, lane, "sbx-noiso-*", nil)
@@ -445,8 +439,7 @@ func TestDelegate_PerDelegateSandboxWithoutIsolationDoesNotMutateParent(t *testi
 // dropped), before any IDs are minted.
 func TestCreateDelegate_SandboxNetWithoutModeRefusedEarly(t *testing.T) {
 	t.Parallel()
-	_, home := sbxLane(t)
-	facts := sbxBwrapFacts(home)
+	_, facts := sbxBwrapDelegateLane(t)
 	s := sbxDelegateSession(t, facts) // parent env is off
 
 	res := s.createDelegate(context.Background(), delegateArgs{Task: "do work", SandboxNet: new(false)})
@@ -542,9 +535,8 @@ func TestPrepareSubagentEnvironment_WorkingDirSuccess(t *testing.T) {
 // another repository is refused, including one inside the parent's workspace that
 // is now a link.
 func TestDelegateRefusesAWorkingDirectoryInAnotherRepository(t *testing.T) {
-	lane, home := sbxLane(t)
+	lane, facts := sbxBwrapDelegateLane(t)
 	otherLane, _ := sbxLane(t)
-	facts := sbxBwrapFacts(home)
 	parent := sbxDelegateSession(t, facts)
 	sbxSandboxedParent(t, parent, facts, lane)
 
@@ -607,9 +599,8 @@ func TestDelegateRefusesAChangedGitLink(t *testing.T) {
 // A cold delegate restore whose saved working directory is now a link into
 // another repository is refused, and nothing is written there.
 func TestDelegateRestoreRefusesAWorkingDirectoryThatIsNowALink(t *testing.T) {
-	lane, home := sbxLane(t)
+	lane, facts := sbxBwrapDelegateLane(t)
 	otherLane, _ := sbxLane(t)
-	facts := sbxBwrapFacts(home)
 	parent := sbxDelegateSession(t, facts)
 	sbxSandboxedParent(t, parent, facts, lane)
 
@@ -618,22 +609,7 @@ func TestDelegateRestoreRefusesAWorkingDirectoryThatIsNowALink(t *testing.T) {
 		t.Fatal(err)
 	}
 	childID := identifier.MustNewSessionID()
-	descriptor := delegatestore.Descriptor{
-		ChildSessionID:    childID,
-		TranscriptRef:     bucketref.RefFor("", childID),
-		OwnerSessionID:    parent.id,
-		VisibleSessionID:  parent.id,
-		Task:              "work in the delegate directory",
-		AgentType:         "default",
-		ResolvedProfileID: "openai",
-		ResolvedModel:     "gpt-5.2",
-		FrozenRolePrompt:  defaultSubagentInstructions,
-		ToolNameCeiling:   []string{"communicate", "write_file"},
-		WorkingDir:        workdir,
-		LocalEnvPolicy:    "default",
-		Resumable:         true,
-	}
-	descriptor.Config.AgentName = "subagent"
+	descriptor := sbxColdRestoreDescriptor(childID, parent.id, parent.id, "work in the delegate directory", workdir, schema.ConfigSnapshot{AgentName: "subagent"})
 	saveColdRestorableChild(t, parent.stateDir, schema.SessionMeta{}, childID, parent.id, descriptor.Task, workdir, 1)
 
 	if err := os.Remove(workdir); err != nil {
@@ -755,6 +731,41 @@ func sbxMintScratchEnv(t *testing.T, raw execenv.ExecutionEnvironment) (*execenv
 	return env, env.SessionScratchDir()
 }
 
+// sbxChildSession builds the minimal child session the disposal tests create
+// on their environment, without registering cleanup: the caller owns disposal.
+func sbxChildSession(t *testing.T, client *llm.Client, profile *provider.Profile, env execenv.ExecutionEnvironment, what string) *Session {
+	t.Helper()
+	sess, err := NewSession(client, profile, env, SessionConfig{
+		MaxSubagentDepth: 1,
+		testOnly:         testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession %s: %v", what, err)
+	}
+	return sess
+}
+
+// sbxColdRestoreDescriptor builds the committed descriptor a cold delegate
+// restore reads.
+func sbxColdRestoreDescriptor(childID, ownerID, visibleID, task, workdir string, config schema.ConfigSnapshot) delegatestore.Descriptor {
+	return delegatestore.Descriptor{
+		ChildSessionID:    childID,
+		TranscriptRef:     bucketref.RefFor("", childID),
+		OwnerSessionID:    ownerID,
+		VisibleSessionID:  visibleID,
+		Task:              task,
+		AgentType:         "default",
+		ResolvedProfileID: "openai",
+		ResolvedModel:     "gpt-5.2",
+		FrozenRolePrompt:  defaultSubagentInstructions,
+		ToolNameCeiling:   []string{"communicate", "write_file"},
+		WorkingDir:        workdir,
+		LocalEnvPolicy:    "default",
+		Config:            config,
+		Resumable:         true,
+	}
+}
+
 // A candidate does not always OWN what it holds: prepareSubagentEnvironment
 // hands back the parent's environment untouched when the delegate needs neither
 // a working-dir re-root nor a box of its own. close() already guards its scratch
@@ -773,13 +784,7 @@ func TestDiscardRestoredCandidateLeavesASharedEnvironmentAlone(t *testing.T) {
 
 	// A candidate on the parent's own environment, exactly as a delegate with no
 	// working dir and no per-delegate box gets one.
-	candidate, err := NewSession(client, parent.currentProfile(), shared, SessionConfig{
-		MaxSubagentDepth: 1,
-		testOnly:         testConfig{skipGitSnapshot: true},
-	})
-	if err != nil {
-		t.Fatalf("NewSession on the parent's environment: %v", err)
-	}
+	candidate := sbxChildSession(t, client, parent.currentProfile(), shared, "on the parent's environment")
 
 	candidate.discardRestoredCandidate()
 
@@ -820,22 +825,7 @@ func TestRestoreIdleFailureOnASharedEnvKeepsTheParentTempContainer(t *testing.T)
 	childWorkspace := t.TempDir()
 	childConfig := meta.Config.Clone()
 	childConfig.AgentName = "subagent"
-	childDescriptor := delegatestore.Descriptor{
-		ChildSessionID:    childID,
-		TranscriptRef:     bucketref.RefFor("", childID),
-		OwnerSessionID:    meta.ID,
-		VisibleSessionID:  meta.ID,
-		Task:              "own the grandchild's restore",
-		AgentType:         "default",
-		ResolvedProfileID: "openai",
-		ResolvedModel:     "gpt-5.2",
-		FrozenRolePrompt:  defaultSubagentInstructions,
-		ToolNameCeiling:   []string{"communicate", "write_file"},
-		WorkingDir:        childWorkspace,
-		LocalEnvPolicy:    "default",
-		Config:            childConfig,
-		Resumable:         true,
-	}
+	childDescriptor := sbxColdRestoreDescriptor(childID, meta.ID, meta.ID, "own the grandchild's restore", childWorkspace, childConfig)
 	saveColdRestorableChild(t, stateDir, meta, childID, meta.ID, childDescriptor.Task, childWorkspace, 1)
 	childSub, _, err := (delegateRuntime{owner: root}).restoreIdle(delegateStartCommit{
 		lease:      delegateLease{delegateID: identifier.MustNewDelegateID()},
@@ -880,22 +870,7 @@ func TestRestoreIdleFailureOnASharedEnvKeepsTheParentTempContainer(t *testing.T)
 	grandchildID := identifier.MustNewSessionID()
 	grandchildConfig := meta.Config.Clone()
 	grandchildConfig.AgentName = "subagent"
-	grandchildDescriptor := delegatestore.Descriptor{
-		ChildSessionID:    grandchildID,
-		TranscriptRef:     bucketref.RefFor("", grandchildID),
-		OwnerSessionID:    childID,
-		VisibleSessionID:  childID,
-		Task:              "fail construction on the shared environment",
-		AgentType:         "default",
-		ResolvedProfileID: "openai",
-		ResolvedModel:     "gpt-5.2",
-		FrozenRolePrompt:  defaultSubagentInstructions,
-		ToolNameCeiling:   []string{"communicate", "write_file"},
-		WorkingDir:        childWorkspace,
-		LocalEnvPolicy:    "default",
-		Config:            grandchildConfig,
-		Resumable:         true,
-	}
+	grandchildDescriptor := sbxColdRestoreDescriptor(grandchildID, childID, childID, "fail construction on the shared environment", childWorkspace, grandchildConfig)
 	saveColdRestorableChild(t, stateDir, meta, grandchildID, childID, grandchildDescriptor.Task, childWorkspace, 2)
 	// The snapshot only runs commands in a repo, and running commands is what
 	// mints the shared environment's scratch.
@@ -968,13 +943,7 @@ func TestDisposeUnadoptedSubagentSessionDisposesEveryScratchItOwns(t *testing.T)
 	// releases the environment's live scratch leases and signals the processes it
 	// tracks, and on a shared environment both belong to the live parent.
 	counted := &cleanupCountingEnv{ExecutionEnvironment: shared}
-	sharing, err := NewSession(client, parent.currentProfile(), counted, SessionConfig{
-		MaxSubagentDepth: 1,
-		testOnly:         testConfig{skipGitSnapshot: true},
-	})
-	if err != nil {
-		t.Fatalf("NewSession on the parent's environment: %v", err)
-	}
+	sharing := sbxChildSession(t, client, parent.currentProfile(), counted, "on the parent's environment")
 
 	disposeUnadoptedSubagentSession(sharing)
 
@@ -1076,13 +1045,7 @@ func TestDisposeUnadoptedSubagentSessionLeavesTheParentsProcessesAlone(t *testin
 
 	client := llm.NewClient()
 	client.Register(&fakeAdapter{name: "openai"})
-	child, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), parentEnv.WithWorkingDirectory(t.TempDir()), SessionConfig{
-		MaxSubagentDepth: 1,
-		testOnly:         testConfig{skipGitSnapshot: true},
-	})
-	if err != nil {
-		t.Fatalf("NewSession on a fresh clone: %v", err)
-	}
+	child := sbxChildSession(t, client, NewOpenAIProfile("gpt-5.2"), parentEnv.WithWorkingDirectory(t.TempDir()), "on a fresh clone")
 
 	child.ownsEnv = true
 	disposeUnadoptedSubagentSession(child)
@@ -1146,8 +1109,7 @@ func TestDegradedDelegateSpawnFailureReleasesItsScratchLease(t *testing.T) {
 func TestDelegate_PerDelegateSandboxCleansScratchOnSpawnFailure(t *testing.T) {
 	isolated := sbxIsolatedTmpDir(t)
 
-	lane, home := sbxLane(t)
-	facts := sbxBwrapFacts(home)
+	lane, facts := sbxBwrapDelegateLane(t)
 	s := sbxDelegateSessionAt(t, facts, nil, lane, "sbx-leak-*", func() *llm.Client { return nil })
 
 	if before := sandboxScratchDirs(t, isolated); len(before) != 0 {
@@ -1178,8 +1140,7 @@ func TestDelegate_PerDelegateSandboxCleansScratchOnSpawnFailure(t *testing.T) {
 func TestParentCloseKeepsPerDelegateSandboxScratch(t *testing.T) {
 	isolated := sbxIsolatedTmpDir(t)
 
-	lane, home := sbxLane(t)
-	facts := sbxBwrapFacts(home)
+	lane, facts := sbxBwrapDelegateLane(t)
 	c := delegateTestClient(func(req llm.Request) llm.Response { return communicateWithDefaultOutput("done") })
 	s := sbxDelegateSessionAt(t, facts, c, lane, "sbx-close-*", nil)
 

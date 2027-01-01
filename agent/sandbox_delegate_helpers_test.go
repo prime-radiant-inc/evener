@@ -50,6 +50,14 @@ func sbxBwrapFacts(home string) sandbox.HostFacts {
 	return sandbox.HostFacts{OS: "linux", Home: home, BwrapPath: "/usr/bin/bwrap", BwrapCapable: true}
 }
 
+// sbxBwrapDelegateLane creates a real git lane and the bubblewrap-capable host
+// facts a delegate test runs under.
+func sbxBwrapDelegateLane(t *testing.T) (lane string, facts sandbox.HostFacts) {
+	t.Helper()
+	lane, home := sbxLane(t)
+	return lane, sbxBwrapFacts(home)
+}
+
 // sbxNoBackendFacts describes the host the read-only delegate regression was
 // measured on: an ordinary unprivileged Linux container where bubblewrap cannot
 // namespace, so no backend can enforce any sandboxed mode.
