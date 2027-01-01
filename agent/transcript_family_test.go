@@ -62,6 +62,61 @@ func appendDelegateFamilyTestEvents(t *testing.T, path string, state delegatesto
 	return next
 }
 
+func TestDelegateFamilyJournalGrowth(t *testing.T) {
+	for _, change := range []string{"append", "rewrite and grow", "invalid sequence"} {
+		t.Run(change, func(t *testing.T) {
+			dir := t.TempDir()
+			root, child := identifier.MustNewSessionID(), identifier.MustNewSessionID()
+			path := schema.SessionDelegateJournalPath(dir, root)
+			state := appendDelegateFamilyTestEvents(t, path, make(delegatestore.State),
+				delegateFamilyTestCreated("first", child, root, "fixture"))
+			appendDelegateFamilyTestEvents(t, path, state, delegateFamilyTestAdmission(strings.Repeat("x", 4<<20)))
+			pauses := 0
+			got, err := ScanDelegateFamilyJournal(t.Context(), dir, root, func() {
+				pauses++
+				if pauses > 4 {
+					t.Fatal("scanner chased the writer")
+				}
+				if change == "rewrite and grow" && pauses == 1 {
+					// Replace a claim the reader has already folded, preserving
+					// line boundaries, sequence numbers and the inode.
+					data, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					data = bytes.ReplaceAll(data, []byte(child), []byte(identifier.MustNewSessionID()))
+					if err := os.WriteFile(path, data, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				event := delegateFamilyTestAdmission("more")
+				event.Seq = uint64(pauses + 2)
+				if change == "invalid sequence" {
+					event.Seq++
+				}
+				f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = json.NewEncoder(f).Encode(map[string]any{"events": []delegatestore.Event{event}})
+				if err := errors.Join(err, f.Close()); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if pauses == 0 {
+				t.Fatal("journal did not grow during the scan")
+			}
+			if change == "append" {
+				if err != nil || got.Torn || len(got.Edges) != 1 || got.Edges[0].ChildSessionID != child {
+					t.Fatalf("growing journal: %+v, %v", got, err)
+				}
+			} else if err == nil || len(got.Edges) != 0 {
+				t.Fatalf("unreliable evidence: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
 func TestReadDelegateFamilyJournal(t *testing.T) {
 	t.Parallel()
 	t.Run("missing journal", func(t *testing.T) {

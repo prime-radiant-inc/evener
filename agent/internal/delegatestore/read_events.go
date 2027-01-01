@@ -4,11 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"math"
 	"os"
@@ -119,10 +121,12 @@ func ScanEvents(ctx context.Context, path string, limits ScanLimits) ([]Event, R
 	return events, diagnostics, err
 }
 
+var errFamilyJournalChanged = errors.New("delegatestore: journal changed during family scan")
+
 // FoldFamilyFile folds a freshly opened journal without reopening its path.
 // The result is for relationship discovery only, not attention or UI revisions.
-// Only relationship fields survive in each descriptor. A torn tail returns
-// the committed prefix; errors discard the entire result. The caller closes f.
+// A stable torn tail returns the committed prefix; errors discard the entire
+// result. Only paced discovery can accept growth. The caller closes f.
 func FoldFamilyFile(ctx context.Context, f *os.File, pause func()) (State, ReadDiagnostics, error) {
 	if err := filecheck.Check(ctx, f.Name(), f); err != nil {
 		return nil, ReadDiagnostics{}, err
@@ -136,20 +140,53 @@ func FoldFamilyFile(ctx context.Context, f *os.File, pause func()) (State, ReadD
 		children: make(map[string][]string), stops: make(map[uint64][]string),
 		pending: make(map[string][]string),
 	}
-	// Never chase a growing writer. The EOF check rejects a changed snapshot.
-	reader := bufio.NewReaderSize(io.LimitReader(f, info.Size()), 64*1024)
-	var start, end, lastPause int64
+	if pause != nil {
+		fold.digest = sha256.New()
+	}
+	torn, err := fold.readBatches(ctx, f, 0, info.Size(), pause)
+	if err != nil {
+		return nil, ReadDiagnostics{}, err
+	}
+	after, err := f.Stat()
+	if err != nil {
+		return nil, ReadDiagnostics{}, err
+	}
+	if filecheck.SameJournalContent(info, after) {
+		return fold.state, ReadDiagnostics{TornTail: torn}, nil
+	}
+	if pause == nil || torn || !os.SameFile(info, after) || after.Size() <= info.Size() {
+		return nil, ReadDiagnostics{}, errFamilyJournalChanged
+	}
+
+	// Include creations that arrived during the scan. Fix this boundary once:
+	// a busy writer can keep appending throughout verification.
+	torn, err = fold.readBatches(ctx, f, info.Size(), after.Size(), pause)
+	if err != nil {
+		return nil, ReadDiagnostics{}, err
+	}
+	if torn {
+		return nil, ReadDiagnostics{}, errFamilyJournalChanged
+	}
+	if err := fold.verifySnapshot(ctx, f, after.Size(), pause); err != nil {
+		return nil, ReadDiagnostics{}, err
+	}
+	return fold.state, ReadDiagnostics{}, nil
+}
+
+func (fold *journalFold) readBatches(ctx context.Context, f *os.File, start, limit int64, pause func()) (torn bool, err error) {
+	reader := bufio.NewReaderSize(io.LimitReader(f, limit-start), 64*1024)
+	end, lastPause := start, start
 	for {
 		if err := ctx.Err(); err != nil {
-			return nil, ReadDiagnostics{}, err
+			return false, err
 		}
 		fragment, err := reader.ReadSlice('\n')
 		end += int64(len(fragment))
-		if pause != nil && end-lastPause >= 4<<20 && end < info.Size() {
+		if pause != nil && end-lastPause >= 4<<20 && end < limit {
 			pause()
 			lastPause = end
 			if err := ctx.Err(); err != nil {
-				return nil, ReadDiagnostics{}, err
+				return false, err
 			}
 		}
 		switch {
@@ -157,24 +194,44 @@ func FoldFamilyFile(ctx context.Context, f *os.File, pause func()) (State, ReadD
 			continue
 		case errors.Is(err, io.EOF):
 			if start == 0 {
-				return nil, ReadDiagnostics{}, errors.New("delegatestore: missing committed version header")
+				return false, errors.New("delegatestore: missing committed version header")
 			}
-			after, err := f.Stat()
-			if err != nil {
-				return nil, ReadDiagnostics{}, err
+			if end != limit {
+				return false, errFamilyJournalChanged
 			}
-			if !filecheck.JournalUnchangedAtEOF(info, after, end) {
-				return nil, ReadDiagnostics{}, errors.New("delegatestore: journal changed during family scan")
-			}
-			return fold.state, ReadDiagnostics{TornTail: end != start}, nil
+			return end != start, nil
 		case err != nil:
-			return nil, ReadDiagnostics{}, err
+			return false, err
 		}
 		if err := fold.committedLine(ctx, f, start, end, fragment); err != nil {
-			return nil, ReadDiagnostics{}, err
+			return false, err
 		}
 		start = end
 	}
+}
+
+// A failed sync can retract a whole newline-terminated batch. Growth alone
+// cannot prove that the bytes we folded still describe the same children.
+func (fold *journalFold) verifySnapshot(ctx context.Context, f *os.File, size int64, pause func()) error {
+	h := sha256.New()
+	reader := io.NewSectionReader(f, 0, size)
+	for remaining := size; remaining > 0; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, err := io.CopyN(h, reader, min(remaining, 4<<20))
+		if err != nil {
+			return err
+		}
+		remaining -= n
+		if remaining > 0 {
+			pause()
+		}
+	}
+	if !bytes.Equal(h.Sum(nil), fold.digest.Sum(nil)) {
+		return errFamilyJournalChanged
+	}
+	return ctx.Err()
 }
 
 // Reread a wide line from the same descriptor at its exact size. jsontext
@@ -197,6 +254,12 @@ func (fold *journalFold) committedLine(ctx context.Context, f *os.File, start, e
 			}
 			off += n
 		}
+		if bytes.IndexByte(line, '\n') != len(line)-1 {
+			return errFamilyJournalChanged
+		}
+	}
+	if fold.digest != nil {
+		_, _ = fold.digest.Write(line)
 	}
 	decoder := jsontext.NewDecoder(bytes.NewBuffer(line), familyDecodeOptions)
 	if start == 0 {
@@ -332,6 +395,7 @@ func decodeFamilyRaw(d *jsontext.Decoder, dst *json.RawMessage) error {
 
 type journalFold struct {
 	state    State
+	digest   hash.Hash
 	count    int
 	children map[string][]string
 	stops    map[uint64][]string

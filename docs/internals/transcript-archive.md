@@ -30,9 +30,12 @@ Family discovery reads the entire journal snapshot, including wide records.
 It keeps relationship and outstanding delivery state and releases acknowledged
 or discarded deliveries. It checks ancestry iteratively and reuses verified
 chains. Every 4 MiB, discovery rests for 100 ms on the same open file, even
-within a record. A change
-during the scan discards the result for retry. Final ownership checks run
-without these pauses.
+within a record. If the journal grows, discovery takes one more end offset,
+folds the intervening batches and verifies the bytes through that offset against
+the digest of the records it decoded. It never chases later appends. A short
+read, a rewrite or an incomplete batch at either boundary discards the growing
+snapshot for retry. Before publication the worker rereads the target family's
+journal without pauses and requires it to stay unchanged.
 
 A completed local deletion explains a missing family member only when no
 live metadata conflicts with it. A surviving root still supplies the journal,

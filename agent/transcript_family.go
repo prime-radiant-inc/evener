@@ -60,6 +60,8 @@ func ReadDelegateFamilyJournal(ctx context.Context, stateDir, rootID string) (De
 
 // ScanDelegateFamilyJournal lets background discovery pause even within a wide
 // batch while keeping the same journal descriptor and private fold state.
+// With a non-nil pause it can return a verified prefix of a growing journal.
+// Use ReadDelegateFamilyJournal for the final ownership check.
 func ScanDelegateFamilyJournal(ctx context.Context, stateDir, rootID string, pause func()) (DelegateFamilyJournal, error) {
 	if err := schema.ValidateSessionID(rootID); err != nil {
 		return DelegateFamilyJournal{}, err
