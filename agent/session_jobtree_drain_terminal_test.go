@@ -130,6 +130,22 @@ func TestTerminalDrainKeepsFinalizingDelegateLive(t *testing.T) {
 	}
 }
 
+// A drain waits out a delegate whose finished generation hasn't announced
+// its result yet: the child has stopped finalizing locally, but its result
+// still has to reach the parent, so the tree is not quiet.
+func TestDrainCountsADelegateWhoseResultIsUnannouncedAsOutstanding(t *testing.T) {
+	t.Parallel()
+	held := holdDelegateTail(t, holdBeforeAnnouncement)
+	defer held.release()
+	outstanding, err := held.s.treeHasOutstandingWork()
+	if err != nil {
+		t.Fatalf("treeHasOutstandingWork: %v", err)
+	}
+	if !outstanding {
+		t.Fatal("the tree read quiet while a finished generation's result was still unannounced")
+	}
+}
+
 // TestPostTerminalNotificationTurnEmptyResponseFinishesIdle is the other half
 // of the #329 sanitize-git-repo regression. A notification turn that
 // legitimately runs after the terminal communicate (a live job finished during

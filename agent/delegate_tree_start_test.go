@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -644,5 +645,186 @@ func TestOwedLegacyCommitDoesNotRequeueAPendingRow(t *testing.T) {
 	}
 	if rows := pendingAttentionRowsForTest(t, c, "dlg_owed"); len(rows) != 1 || rows[0].AttentionID != "att_legacy" {
 		t.Fatalf("pending rows after the owed commit = %#v, want the single existing row", rows)
+	}
+}
+
+// The controller refuses a start from the moment FinishGeneration makes the
+// delegate idle until the finished generation's runtime reports quiescence.
+func TestDelegateControllerRefusesAStartUntilTheFinishedRuntimeQuiesces(t *testing.T) {
+	c, lease, runtime := finishedDelegateStillFinalizing(t)
+	assertStartRefused(t, c, "dlg_target", "while the finished runtime finalizes")
+	reportFinalizeTailDone(t, c, lease, runtime)
+	assertStartAdmitted(t, c, "dlg_target", "once the finished runtime has quiesced")
+}
+
+// A report for an earlier generation can't release a later generation that
+// is still finalizing on the same runtime.
+func TestDelegateControllerIgnoresAnEarlierGenerationsQuiescence(t *testing.T) {
+	c, first, runtime := finishedDelegateStillFinalizing(t)
+	reportFinalizeTailDone(t, c, first, runtime)
+	reservation, err := c.ReserveStart(rootDelegateActor("root-session"), "dlg_target")
+	if err != nil {
+		t.Fatalf("ReserveStart second: %v", err)
+	}
+	second, err := c.CommitStart(reservation)
+	if err != nil {
+		t.Fatalf("CommitStart second: %v", err)
+	}
+	if err := c.AttachRuntime(second.lease, runtime); err != nil {
+		t.Fatalf("AttachRuntime second: %v", err)
+	}
+	if _, err := c.AdmitStartInput(second.lease, func() error { return nil }); err != nil {
+		t.Fatalf("AdmitStartInput second: %v", err)
+	}
+	if _, err := c.FinishGeneration(second.lease, delegateFinish{outcome: delegatestore.OutcomeCompleted, reason: "completed"}); err != nil {
+		t.Fatalf("FinishGeneration second: %v", err)
+	}
+	reportFinalizeTailDone(t, c, first, runtime)
+	assertStartRefused(t, c, "dlg_target", "after only the earlier generation's report")
+	reportFinalizeTailDone(t, c, second.lease, runtime)
+	assertStartAdmitted(t, c, "dlg_target", "once the later generation has quiesced")
+}
+
+// A finished runtime that is no longer the resident one (a restore replaced
+// it) no longer holds the delegate: the gate is about that runtime.
+func TestDelegateControllerAdmitsAStartOnceTheFinishedRuntimeIsReplaced(t *testing.T) {
+	c, _, _ := finishedDelegateStillFinalizing(t)
+	assertStartRefused(t, c, "dlg_target", "while the finished runtime is resident")
+	c.mu.Lock()
+	c.setResidentRuntimeLocked(c.live["dlg_target"], &Session{})
+	c.mu.Unlock()
+	assertStartAdmitted(t, c, "dlg_target", "once another runtime is resident")
+}
+
+// A generation whose input was admitted but whose run never launched has no
+// finalize tail: the durable repair finishes it directly, handing back the
+// generation's announcements for the caller to execute, and its release lets
+// the delegate take its next start.
+func TestDelegateControllerAUnlaunchedGenerationLeavesTheDelegateStartable(t *testing.T) {
+	c, _ := newDelegateControllerTestHarness(t, 2, 2)
+	seedDelegateControllerIdle(t, c, "dlg_target", "")
+	started, runtime := commitAttachedDelegateControllerStart(t, c, "dlg_target")
+	if _, err := c.AdmitStartInput(started.lease, func() error { return nil }); err != nil {
+		t.Fatalf("AdmitStartInput: %v", err)
+	}
+	plans, err := c.FinishGeneration(started.lease, delegatePermanentStartFailure(errors.New("plans failed"), "launch_failed"))
+	if err != nil {
+		t.Fatalf("FinishGeneration: %v", err)
+	}
+	if len(plans.updates) == 0 {
+		t.Fatal("the unlaunched generation's plans carry no idle snapshot to announce")
+	}
+	assertStartRefused(t, c, "dlg_target", "before the unlaunched generation is released")
+	reportFinalizeTailDone(t, c, started.lease, runtime)
+	if got := delegateAggregateSnapshot(t, c, "dlg_target"); got.LatestOutcome == nil || got.LatestOutcome.Reason != "launch_failed" {
+		t.Fatalf("latest outcome = %+v, want launch_failed", got.LatestOutcome)
+	}
+	assertStartAdmitted(t, c, "dlg_target", "after an unlaunched generation failed")
+}
+
+// A finalize tail whose announcement fails still releases the delegate: the
+// release doesn't depend on the result reaching anyone.
+func TestDelegateTailReleasesADelegateWhoseAnnouncementFails(t *testing.T) {
+	c, _ := newDelegateControllerTestHarness(t, 2, 2)
+	seedDelegateControllerIdle(t, c, "dlg_target", "")
+	runtime := sessionOnHarness(t, c)
+	lease := finishGenerationOn(t, c, runtime)
+	assertStartRefused(t, c, "dlg_target", "before the tail announces")
+	// A delivery with no controller fails outright (stale lease).
+	failing := delegateMutationPlans{deliveries: []delegateDeliveryPlan{{receiver: committedCallerDeliveryReceiver{}, deliveryID: "dlg_target/delivery/1"}}}
+	if err := runtime.executeDelegateMutationPlans(failing); err == nil {
+		t.Fatal("the failing announcement didn't fail")
+	}
+	(&subagent{sess: runtime}).announceFinishedGeneration(lease, failing)
+	assertStartAdmitted(t, c, "dlg_target", "after the tail released, though announcing failed")
+}
+
+// A finalizing runtime that stops being the delegate's resident runtime no
+// longer holds it, and a send already waiting on its release is let go at
+// once rather than at the wait's ceiling.
+func TestDelegateControllerReleasesAFinalizationWhoseRuntimeIsReplaced(t *testing.T) {
+	c, _, _ := finishedDelegateStillFinalizing(t)
+	_, err := c.ReserveStart(rootDelegateActor(c.rootSessionID), "dlg_target")
+	finalizing, ok := errors.AsType[delegateFinalizingError](err)
+	if !ok {
+		t.Fatalf("ReserveStart while finalizing = %v, want a finalizing refusal", err)
+	}
+	c.mu.Lock()
+	c.setResidentRuntimeLocked(c.live["dlg_target"], &Session{})
+	c.mu.Unlock()
+	select {
+	case <-finalizing.released:
+	default:
+		t.Fatal("the replaced runtime's finalization was not released")
+	}
+	assertStartAdmitted(t, c, "dlg_target", "once the finalizing runtime was replaced")
+}
+
+// sessionOnHarness is a session whose delegate controller is the harness's,
+// for driving the send's reservation directly. Its own controller goes back
+// before it closes (cleanups run last-registered first), or closing would
+// tear down the harness tree.
+func sessionOnHarness(t *testing.T, c *delegateTreeController) *Session {
+	t.Helper()
+	s := newSession(t)
+	own := s.delegateController
+	s.delegateController = c
+	t.Cleanup(func() { s.delegateController = own })
+	return s
+}
+
+// A send that waited out one finalization and finds the delegate finalizing
+// again (another generation finished in the gap) waits again rather than
+// refusing, within the same ceiling.
+func TestDelegateSendWaitsOutAFinalizationThatFollowsTheOneItWaitedFor(t *testing.T) {
+	c, first, runtime := finishedDelegateStillFinalizing(t)
+	s := sessionOnHarness(t, c)
+	var second delegateLease
+	waits := 0
+	updateSessionTestConfig(s, func(cfg *testConfig) {
+		cfg.delegateSendAwaitingFinalization = func() {
+			waits++
+			switch waits {
+			case 1:
+				// Release the first generation, and let another run and
+				// finish before the send reserves again.
+				reportFinalizeTailDone(t, c, first, runtime)
+				second = finishGenerationOn(t, c, runtime)
+			case 2:
+				reportFinalizeTailDone(t, c, second, runtime)
+			}
+		}
+	})
+	reservation, err := s.reserveStartAfterFinalization(context.Background(), rootDelegateActor(c.rootSessionID), "dlg_target")
+	if err != nil {
+		t.Fatalf("reserve after two finalizations: %v (waited %d times)", err, waits)
+	}
+	if err := c.AbortStart(reservation); err != nil {
+		t.Fatalf("AbortStart: %v", err)
+	}
+	if waits != 2 {
+		t.Fatalf("the send waited %d times, want once for each finalization", waits)
+	}
+}
+
+// A release that is ready wins over a cancellation (or ceiling) that is
+// ready at the same moment: the delegate is sendable, so the send reserves.
+func TestDelegateSendTakesAReleaseReadyAlongsideItsCancellation(t *testing.T) {
+	c, lease, runtime := finishedDelegateStillFinalizing(t)
+	s := sessionOnHarness(t, c)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	updateSessionTestConfig(s, func(cfg *testConfig) {
+		cfg.delegateSendAwaitingFinalization = func() {
+			cancel()
+			reportFinalizeTailDone(t, c, lease, runtime)
+		}
+	})
+	reservation, err := s.reserveStartAfterFinalization(ctx, rootDelegateActor(c.rootSessionID), "dlg_target")
+	if err != nil {
+		t.Fatalf("reserve with the release and the cancellation both ready = %v, want the release taken", err)
+	}
+	if err := c.AbortStart(reservation); err != nil {
+		t.Fatalf("AbortStart: %v", err)
 	}
 }

@@ -1,17 +1,25 @@
 package agent
 
 import (
+	"context"
 	"sync"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 )
 
-// Accepting a control mutation is only half of landing it. Control is
-// session-scoped now, so queue, drain and promote are accepted against an idle
-// session -- and an idle session is parked awaiting input, so nothing runs what
-// they just accepted. The receipt says Applied and the message sits there
-// (kata r6sk).
+// Control is session-scoped: steer, queue and stop apply to whatever the
+// session is running, not to a turn the client names. By the time a user's
+// intent reaches the daemon the session may well be on a later turn, and that
+// is fine -- the intent should apply as soon as possible rather than bounce.
+// Each scope test here seeds a running turn the client never saw and issues
+// control that does not name it.
+//
+// Accepting a control mutation is only half of landing it. Queue, drain and
+// promote are accepted against an idle session, and an idle session is parked
+// awaiting input, so nothing runs what they just accepted. The receipt says
+// Applied and the message sits there.
 //
 // Every one of these wakes is unconditional on turn state rather than gated on
 // "is a turn running", because that gate loses a race it cannot win: a turn can
@@ -20,6 +28,24 @@ import (
 // the same reason -- a retry of something accepted but never delivered has to
 // provoke delivery, because replay is idempotent in the store and useless to the
 // user without it.
+
+// seedRunningTurn gives s a durable running turn the client never named.
+func seedRunningTurn(t *testing.T, s *Session) string {
+	t.Helper()
+	if err := s.ensureClientMutationStore(); err != nil {
+		t.Fatalf("ensureClientMutationStore: %v", err)
+	}
+	var running string
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.NextTurnSequence++
+		snapshot.ActiveTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
+		running = snapshot.ActiveTurnID
+		return nil
+	}); err != nil {
+		t.Fatalf("seed a running turn: %v", err)
+	}
+	return running
+}
 
 // countingWake installs a notify func and returns a reader for its count.
 func countingWake(t *testing.T, s *Session) func() int {
@@ -35,6 +61,66 @@ func countingWake(t *testing.T, s *Session) func() int {
 		mu.Lock()
 		defer mu.Unlock()
 		return notifies
+	}
+}
+
+func TestSteerLandsIntoWhateverTurnIsRunning(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForEnvctx(t)
+	serveSession(t, s)
+	seedRunningTurn(t, s)
+
+	if _, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{
+		ClientMutationID: "cm-steer-session-scoped",
+		Input:            []appwire.InputItem{{Type: "text", Text: "apply this now"}},
+	}); err != nil {
+		t.Fatalf("steer against the running turn: %v", err)
+	}
+
+	snapshot := s.clientMutations.Snapshot()
+	if len(snapshot.SteeringOrder) != 1 || snapshot.SteeringOrder[0] != "cm-steer-session-scoped" {
+		t.Fatalf("steering order = %v, want the steer queued for delivery", snapshot.SteeringOrder)
+	}
+}
+
+func TestQueueLandsWhateverTurnIsRunning(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForEnvctx(t)
+	serveSession(t, s)
+	seedRunningTurn(t, s)
+
+	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
+		ClientMutationID: "cm-queue-session-scoped",
+		Input:            []appwire.InputItem{{Type: "text", Text: "after this one"}},
+	}); err != nil {
+		t.Fatalf("queue against the running turn: %v", err)
+	}
+
+	snapshot := s.clientMutations.Snapshot()
+	if len(snapshot.InputQueue) != 1 {
+		t.Fatalf("input queue = %v, want the message queued", snapshot.InputQueue)
+	}
+}
+
+func TestInterruptStopsWhateverTurnIsRunning(t *testing.T) {
+	t.Parallel()
+	s := newQueuePersistTestSession(t, t.TempDir())
+	defer s.Close()
+
+	running := runningStartTurn(t, s, "start-session-scoped-stop", "work on this")
+
+	cancels := 0
+	response, err := s.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
+		ClientMutationID: "cm-interrupt-session-scoped",
+	}, func() { cancels++ })
+	if err != nil {
+		t.Fatalf("interrupt the running turn: %v", err)
+	}
+	if cancels != 1 {
+		t.Fatalf("cancelled %d times, want 1", cancels)
+	}
+	if response.Receipt.TurnID != running {
+		t.Fatalf("receipt turn = %q, want the running turn %q", response.Receipt.TurnID, running)
 	}
 }
 
@@ -71,12 +157,7 @@ func TestDrainWakesAnIdleSessionToDeliverIt(t *testing.T) {
 	t.Parallel()
 	s := newTestSessionForEnvctx(t)
 	serveSessionWithMutationStore(t, s)
-	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
-		ClientMutationID: "cm-queued-for-drain",
-		Input:            []appwire.InputItem{{Type: "text", Text: "drain me"}},
-	}); err != nil {
-		t.Fatalf("AcceptClientMutationQueue: %v", err)
-	}
+	queueOneMutation(t, s, "cm-queued-for-drain", "drain me")
 
 	notifies := countingWake(t, s)
 	// Registering the callback wakes on its own when input is already queued,
@@ -111,12 +192,7 @@ func TestPromoteWakesAnIdleSessionToDeliverIt(t *testing.T) {
 	t.Parallel()
 	s := newTestSessionForEnvctx(t)
 	serveSessionWithMutationStore(t, s)
-	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
-		ClientMutationID: "cm-queued-for-promote",
-		Input:            []appwire.InputItem{{Type: "text", Text: "promote me"}},
-	}); err != nil {
-		t.Fatalf("AcceptClientMutationQueue: %v", err)
-	}
+	queueOneMutation(t, s, "cm-queued-for-promote", "promote me")
 	entryID := s.clientMutations.Snapshot().InputQueue[0].ID
 
 	notifies := countingWake(t, s)
@@ -143,12 +219,7 @@ func TestRestoredQueuedInputWakesWhenTheDaemonAttaches(t *testing.T) {
 	t.Parallel()
 	s := newTestSessionForEnvctx(t)
 	serveSessionWithMutationStore(t, s)
-	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
-		ClientMutationID: "cm-queued-before-crash",
-		Input:            []appwire.InputItem{{Type: "text", Text: "queued before the crash"}},
-	}); err != nil {
-		t.Fatalf("AcceptClientMutationQueue: %v", err)
-	}
+	queueOneMutation(t, s, "cm-queued-before-crash", "queued before the crash")
 	if s.queueDepth() == 0 {
 		t.Fatal("the queue is empty; this test is not in the state it means to be")
 	}
