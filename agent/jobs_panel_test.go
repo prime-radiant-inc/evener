@@ -368,7 +368,7 @@ func TestRecordForReadSnapshotsTheLiveRecord(t *testing.T) {
 // another package's type: callers depend on its public type identity.
 func TestOwnerDeletionFenceKeepsAgentTypeIdentity(t *testing.T) {
 	t.Parallel()
-	typ := reflect.TypeOf(OwnerDeletionFence(nil))
+	typ := reflect.TypeFor[OwnerDeletionFence]()
 	if got := typ.PkgPath() + "." + typ.Name(); got != "primeradiant.com/evener/agent.OwnerDeletionFence" {
 		t.Fatalf("OwnerDeletionFence type = %s, want primeradiant.com/evener/agent.OwnerDeletionFence", got)
 	}
