@@ -1221,9 +1221,9 @@ The log uses byte offsets. The two inventories have separate cursors.
   on `data.root` and on nested sessions. Send each token back as
   `continuation` with the original root ref. If the revision changes
   or the server rejects a stale token, start again at the root.
-  The [historical job cache](../../agent/internal/jobview/fold.go) folds new
+  The [historical job cache](../../agent/internal/jobstore/historical_fold.go) folds new
   records onto the last snapshot when the journal grows. The job manager's
-  [live reader](../../agent/internal/jobview/live.go) stops at the last committed
+  [live reader](../../agent/internal/jobstore/live.go) stops at the last committed
   byte. It rebuilds the snapshot if the journal generation changes and cancels
   a shared read only when its last waiter leaves.
 

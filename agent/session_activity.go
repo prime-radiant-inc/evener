@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 
@@ -413,24 +412,21 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 		}
 		source := read.index.Jobs[owner]
 		for id, record := range source.Watches {
-			receiver := record.ReceiverSessionID
-			if receiver == "" {
-				receiver = owner
-			}
-			if !owners[receiver] || (!record.Active && !slices.Contains(source.Ended, id)) {
+			selected, completed := source.SummarizeWatch(id, record, owner, owners)
+			if !selected {
 				continue
 			}
 			result.Watches.Total++
-			if !record.Active {
+			if completed {
 				result.Watches.Completed++
 				continue
 			}
 			proven := false
 			if runtime := read.runtime(owner); runtime != nil && runtime.jobManager != nil {
-				var completed bool
-				proven, completed = runtime.jobManager.observeWatchCount(id)
+				var liveCompleted bool
+				proven, liveCompleted = runtime.jobManager.observeWatchCount(id)
 				if proven {
-					if completed {
+					if liveCompleted {
 						result.Watches.Completed++
 					} else {
 						result.Watches.Active++

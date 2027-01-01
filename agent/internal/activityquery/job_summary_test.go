@@ -1,7 +1,9 @@
 package activityquery
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -330,6 +332,156 @@ func TestSessionActivityJobSummarySourceReadiness(t *testing.T) {
 			}
 			if got := index.JobSourceNeedsRefresh(tc.owner, tc.version, tc.newSources); got != tc.want {
 				t.Fatalf("JobSourceNeedsRefresh = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSessionActivityWatchSummarySelection(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 1, 15, 10, 30, 0, 0, time.UTC)
+	// The summary caller retains 16 cleared watch IDs.
+	const retainedEnded = 16
+	register := func(id, receiver string, ts time.Time) jobstore.Event {
+		return jobstore.Event{
+			Kind:    jobstore.EventWatchRegistered,
+			TS:      ts,
+			WatchID: id,
+			Watch: &jobstore.WatchEvent{
+				Generation:       "wg_1",
+				OwnerSessionID:   "root",
+				VisibleSessionID: "root",
+				Target:           "job_1",
+				ConfigHash:       "hash",
+				Config:           &jobstore.WatchConfigSnapshot{ReceiverSessionID: receiver},
+			},
+		}
+	}
+	clearWatch := func(id string, ts time.Time) jobstore.Event {
+		return jobstore.Event{
+			Kind:    jobstore.EventWatchCleared,
+			TS:      ts,
+			WatchID: id,
+			Watch:   &jobstore.WatchEvent{Generation: "wg_1", EndReason: "cleared"},
+		}
+	}
+	active := func(receiver string) []jobstore.Event {
+		return []jobstore.Event{register("watch", receiver, at)}
+	}
+	ended := func(receiver string) []jobstore.Event {
+		return []jobstore.Event{register("watch", receiver, at), clearWatch("watch", at.Add(time.Second))}
+	}
+	evictedEnded := func() []jobstore.Event {
+		events := ended("")
+		for i := range retainedEnded {
+			id := fmt.Sprintf("watch_%02d", i)
+			ts := at.Add(time.Duration(i+2) * time.Second)
+			events = append(events, register(id, "", ts), clearWatch(id, ts.Add(500*time.Millisecond)))
+		}
+		return events
+	}
+	for _, tc := range []struct {
+		name          string
+		events        []jobstore.Event
+		owners        []string
+		wantSelected  bool
+		wantCompleted bool
+		wantReceiver  string
+	}{
+		{
+			name:         "active watch falls back to owner receiver",
+			events:       active(""),
+			owners:       []string{"root"},
+			wantSelected: true,
+			wantReceiver: "root",
+		},
+		{
+			name:         "active watch with explicit scoped receiver",
+			events:       active("child"),
+			owners:       []string{"root", "child"},
+			wantSelected: true,
+			wantReceiver: "child",
+		},
+		{
+			name:         "active watch outside receiver scope",
+			events:       active("other"),
+			owners:       []string{"root"},
+			wantReceiver: "",
+		},
+		{
+			name:         "active watch outside owner scope",
+			events:       active(""),
+			owners:       []string{"child"},
+			wantReceiver: "",
+		},
+		{
+			name:         "active watch remains active despite retained ended entry",
+			events:       []jobstore.Event{register("watch", "", at), clearWatch("watch", at.Add(time.Second)), register("watch", "", at.Add(2*time.Second))},
+			owners:       []string{"root"},
+			wantSelected: true,
+			wantReceiver: "root",
+		},
+		{
+			name:          "recorded ended watch counts completed",
+			events:        ended(""),
+			owners:        []string{"root"},
+			wantSelected:  true,
+			wantCompleted: true,
+			wantReceiver:  "root",
+		},
+		{
+			name:          "recorded ended watch with scoped receiver counts completed",
+			events:        ended("child"),
+			owners:        []string{"root", "child"},
+			wantSelected:  true,
+			wantCompleted: true,
+			wantReceiver:  "child",
+		},
+		{
+			name:         "recorded ended watch outside receiver scope",
+			events:       ended("other"),
+			owners:       []string{"root"},
+			wantReceiver: "",
+		},
+		{
+			name:         "inactive watch missing from retained ended history",
+			events:       evictedEnded(),
+			owners:       []string{"root"},
+			wantReceiver: "",
+		},
+		{
+			name:         "missing watch record",
+			owners:       []string{"root"},
+			wantReceiver: "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			index := summaryJobIndex(1, "root")
+			source := index.Jobs["root"]
+			source.Pending = append([]jobstore.Event(nil), tc.events...)
+			source.pendingEnds = make([]int64, len(tc.events))
+			for i := range source.pendingEnds {
+				source.pendingEnds[i] = int64(i + 1)
+			}
+			source.pendingComplete = true
+			budget := len(tc.events)
+			if _, err := source.Fold(t.Context(), "root", 1, &budget, true, retainedEnded); err != nil {
+				t.Fatal(err)
+			}
+			owners := summaryOwners(tc.owners...)
+
+			selected, completed := source.SummarizeWatch("watch", source.Watches["watch"], "root", owners)
+			if selected != tc.wantSelected || completed != tc.wantCompleted {
+				t.Fatalf("SummarizeWatch = (%t, %t), want (%t, %t)", selected, completed, tc.wantSelected, tc.wantCompleted)
+			}
+			walk := &Walk{cutoffs: map[string]int64{"root": int64(len(tc.events) + 1)}, Owners: []string{"root"}}
+			index.StartRows(walk, true)
+			key := CreationKey(at, "watch")
+			key.SourceSessionID = "root"
+			record, receiver := walk.Watch(source, "root", key, owners)
+			if (record != nil) != tc.wantSelected || receiver != tc.wantReceiver {
+				t.Fatalf("Walk.Watch = (%v, %q), want selected %t receiver %q", record, receiver, tc.wantSelected, tc.wantReceiver)
 			}
 		})
 	}
