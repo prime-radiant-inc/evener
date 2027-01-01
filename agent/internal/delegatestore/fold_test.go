@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/activitybound"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/task"
@@ -778,6 +779,60 @@ func TestDescriptorNameRoundTripAndLegacyTolerance(t *testing.T) {
 	}
 	if strings.Contains(string(encoded), "\"name\"") {
 		t.Fatalf("zero name serialized as present: %s", encoded)
+	}
+}
+
+func TestStateTranscriptAuthor(t *testing.T) {
+	t.Parallel()
+	unknown := schema.TranscriptAuthor{Kind: schema.TranscriptAuthorUnknown}
+	var empty State
+	if got := empty.TranscriptAuthor("dlg_missing", "root-logical"); got != unknown {
+		t.Fatalf("missing delegate author = %+v, want unknown", got)
+	}
+	if got := (State{"dlg_nil": nil}).TranscriptAuthor("dlg_nil", "root-logical"); got != unknown {
+		t.Fatalf("nil aggregate author = %+v, want unknown", got)
+	}
+
+	longName := strings.Repeat("界", activitybound.MaxLabelRunes+1)
+	parent := createdEvent("dlg_parent", "")
+	parent.Created.Descriptor.Name = "Parent Label"
+	child := createdEvent("dlg_child", "dlg_parent")
+	child.Created.Descriptor.Name = longName
+	state := applyEvents(t, parent, child)
+	wantParent := schema.TranscriptAuthor{
+		Kind:           schema.TranscriptAuthorAgent,
+		SessionID:      "session_dlg_parent",
+		OwnerSessionID: "root-logical",
+		DelegateID:     "dlg_parent",
+		DelegateName:   "Parent Label",
+	}
+	if got := state.TranscriptAuthor("dlg_parent", "root-logical"); got != wantParent {
+		t.Fatalf("root delegate author = %+v, want %+v", got, wantParent)
+	}
+	wantChild := schema.TranscriptAuthor{
+		Kind:           schema.TranscriptAuthorAgent,
+		SessionID:      "session_dlg_child",
+		OwnerSessionID: "session_dlg_parent",
+		DelegateID:     "dlg_child",
+		DelegateName:   strings.Repeat("界", activitybound.MaxLabelRunes-1) + "…",
+	}
+	if got := state.TranscriptAuthor("dlg_child", "root-logical"); got != wantChild {
+		t.Fatalf("child delegate author = %+v, want %+v", got, wantChild)
+	}
+
+	broken := State{
+		"dlg_orphan": &Aggregate{Descriptor: Descriptor{
+			ChildSessionID: "session_dlg_orphan", ParentDelegateID: "dlg_missing", Name: "Orphan",
+		}},
+		"dlg_nil_parent": &Aggregate{Descriptor: Descriptor{
+			ChildSessionID: "session_dlg_nil_parent", ParentDelegateID: "dlg_parent_nil",
+		}},
+		"dlg_parent_nil": nil,
+	}
+	for _, id := range []string{"dlg_orphan", "dlg_nil_parent"} {
+		if got := broken.TranscriptAuthor(id, "root-logical"); got != unknown {
+			t.Fatalf("%s author = %+v, want unknown", id, got)
+		}
 	}
 }
 

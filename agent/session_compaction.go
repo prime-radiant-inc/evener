@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -338,7 +339,7 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	}
 	s.mu.Lock()
 	previousEnvironmentIDs := environmentTurnIDs(s.history)
-	voiceBefore := latestVoicePresentationTurn(s.history)
+	voiceBefore := conversation.LatestVoicePresentationTurn(s.history)
 	conversationBefore := s.conversation.InputsForTurns(s.history[:min(snapLen, len(s.history))], nil)
 	published, publishedOK := s.publishFoldedHistory(snapLen, snapRevision, folded)
 	if !publishedOK {
@@ -974,10 +975,10 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 		}
 		last := len(pendingCompactionTurns) - 1
 		marker := &pendingCompactionTurns[last]
-		copyVoicePresentationAssociation(marker, latest)
+		conversation.CopyVoicePresentationAssociation(marker, latest)
 		for i := len(published) - 1; i >= 0; i-- {
 			if published[i].Kind == marker.Kind && published[i].Message.Text() == marker.Message.Text() {
-				copyVoicePresentationAssociation(&published[i], latest)
+				conversation.CopyVoicePresentationAssociation(&published[i], latest)
 				break
 			}
 		}
