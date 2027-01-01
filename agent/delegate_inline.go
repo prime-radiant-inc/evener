@@ -451,7 +451,7 @@ func (h *sessionCodeAgentHost) Send(cellCtx, outerTurnCtx context.Context, outer
 				childSessionID = child.ID()
 			}
 			var artifactsDir string
-			if dir, dirErr := delegateArtifactsDir(s.stateDir, childSessionID); dirErr == nil {
+			if dir, dirErr := delegatestore.ArtifactsDir(s.stateDir, childSessionID); dirErr == nil {
 				artifactsDir = advertiseArtifactsDir(dir)
 			}
 			handle := &InlineDelegateHandle{

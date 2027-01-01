@@ -722,6 +722,9 @@ to stop waiting for a stalled run without skipping its successor.
 S12 [captures a child's structured result](../../agent/internal/supervision/children/structured_result.go)
 before validating it. A result within the size limit stays on the terminal
 packet even when validation fails. An explicit JSON `null` counts as a result.
+The [delegate store](../../agent/internal/delegatestore/artifacts.go) resolves,
+creates and removes the child's artifact directory. The session decides when
+to create it and when to clean it up.
 
 S12 coalesces pending [roster frames](../../agent/internal/supervision/watch/roster.go)
 by session reference. Each delta updates the entry in its original position.

@@ -3,6 +3,7 @@ package agent
 import (
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/execsupport/fsatomic/fsatomictest"
 )
@@ -24,7 +25,7 @@ func TestStateSubdirectoryNamesAreSyncedByTheirCreator(t *testing.T) {
 			return jm.closeStoreOnly()
 		},
 		"delegate artifacts": func(dir string) error {
-			_, err := ensureDelegateArtifactsDir(dir, sessionID)
+			_, err := delegatestore.EnsureArtifactsDir(dir, sessionID)
 			return err
 		},
 	} {
