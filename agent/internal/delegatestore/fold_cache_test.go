@@ -60,7 +60,7 @@ func TestFoldCacheExtendsAppendedEvents(t *testing.T) {
 		t.Fatalf("first Load scans=%d offsets=%v, want one scan from byte 0", scans, offsets)
 	}
 
-	if _, state, err = store.AppendBatch(state, []Event{startedEvent("dlg_a", 1, TriggerInitial)}); err != nil {
+	if _, _, err := store.AppendBatch(state, []Event{startedEvent("dlg_a", 1, TriggerInitial)}); err != nil {
 		t.Fatalf("AppendBatch start: %v", err)
 	}
 	second, err := cache.Load(context.Background(), path, scan)
@@ -105,7 +105,7 @@ func TestFoldCacheKeepsPriorSnapshotIndependent(t *testing.T) {
 		t.Fatalf("first snapshot state = %+v, want parent, child and other delegates", first.State)
 	}
 
-	if _, state, err = store.AppendBatch(state, []Event{
+	if _, _, err := store.AppendBatch(state, []Event{
 		createdEvent("dlg_new", "dlg_parent"),
 		{Kind: EventDelegateAttentionChanged, DelegateID: "dlg_child", AttentionChanged: &DelegateAttentionChanged{NeedsAttention: true}},
 	}); err != nil {
