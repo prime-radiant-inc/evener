@@ -10,8 +10,8 @@ Search works across sessions regardless of the filter.
 
 Tap the hub name to see it in full. A long name shortens in the middle to
 fit one line. The time below it tells you when the saved Board last changed.
-If the hub stops answering, the Board shows **Reconnecting** here and a
-symbol in the navigation bar as you scroll.
+If the hub stops answering, the Board shows **Reconnecting** here or above
+your search results. As you scroll, a symbol in the navigation bar takes its place.
 
 Use **Live order** beside the hub name to put newly created sessions or
 recent activity first. The phone remembers this choice and uses it for

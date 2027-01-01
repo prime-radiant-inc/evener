@@ -379,7 +379,11 @@ final class SettingsTests: EvenerUITestCase {
         checkMasthead()
         shot("connection-line-landscape", wholeScreen: true)
         tap("board.title")
-        waitFor("board.hubMenu.add")
+        // UIKit drops menu action identifiers. This hub is the only saved one.
+        let menu = waitFor(app.collectionViews.firstMatch)
+        XCTAssertEqual(menu.cells.buttons.count, 1)
+        menu.cells.buttons.firstMatch.tap()
+        waitFor("pairing.sheet.cancel")
     }
 
     /// Turns the device to landscape. On iPhone Duo's cover the window

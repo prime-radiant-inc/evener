@@ -282,7 +282,7 @@ private struct BoardContent: View {
 
 /// The date belongs to the displayed Board, not to the latest connection
 /// attempt. At narrow widths the connection state takes precedence.
-private struct BoardUpdateLine: View {
+struct BoardUpdateLine: View {
     let hub: HubScope
     @Environment(BoardMastheadPosition.self) private var masthead
 
