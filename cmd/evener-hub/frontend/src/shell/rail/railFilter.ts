@@ -72,9 +72,11 @@ export function filterRailNodes(nodes: readonly RailNode[], ctx: RailFilterConte
       continue;
     }
     const projectName = node.kind === "project" ? (node.displayName ?? node.project.name) : undefined;
+    // A label may name a host in place of the project's path, so the path is
+    // matched on its own.
     const projectMatches =
       node.kind === "project" &&
-      (hasMatch(ctx.query, projectName) ||
+      (hasMatch(ctx.query, projectName, node.project.working_dir) ||
         node.project.members?.some((member) => hasMatch(ctx.query, member.working_dir)) === true);
     const nextCtx =
       projectName !== undefined

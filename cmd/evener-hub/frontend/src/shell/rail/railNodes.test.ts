@@ -307,6 +307,27 @@ describe("resource projection semantics", () => {
       "frontend (app-b on devbox)",
     ]);
   });
+  test("the rail filter still finds a host-labelled project by its path", () => {
+    const sources: Source[] = [
+      { id: "local", label: "this host", kind: "local", online: true },
+      { id: "devbox", label: "devbox", kind: "appwire", online: true },
+    ];
+    const here = project({
+      key: "here",
+      name: "evener",
+      working_dir: "/Users/jesse/src/evener",
+      sources: ["local"],
+    });
+    const there = project({
+      key: "there",
+      name: "evener",
+      working_dir: "/Users/jesse/src/evener",
+      sources: ["devbox"],
+    });
+    const nodes = projectNodes([here, there], closed, sources);
+    const filtered = filterRailNodes(nodes, createRailFilterContext("src", sources, new Map())!);
+    expect(filtered.map((row) => row.id)).toEqual(nodes.map((row) => row.id));
+  });
   test("counts archived rows plus archived remainder in active and test projects", () => {
     const active = project({ sessions: [session({ tier: "archived" })], more_archived: 4 });
     expect(archivedCount([], [active])).toBe(5);
