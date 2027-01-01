@@ -20,12 +20,9 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
-	"primeradiant.com/evener/buildinfo"
-	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/selfupdate"
-	"primeradiant.com/evener/internal/testswap"
 	"primeradiant.com/evener/internal/transcriptindex"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
@@ -392,39 +389,6 @@ func testTranscriptMixedCLI(t *testing.T, legacyBinary, awareBinary, coordinated
 			t.Fatalf("rollback changed unrelated archive %s", sibling.ref)
 		}
 	}
-}
-
-func mixedInstalledHub(t *testing.T, root, glob string) *WebServer {
-	t.Helper()
-	if err := os.Symlink("../share/evener/bin/evener", "bin/evener"); err != nil {
-		t.Fatal(err)
-	}
-	if err := runMain([]string{"--help"}, io.Discard, defaultMainDeps()); err != nil {
-		t.Fatal(err)
-	}
-	testswap.Swap(t, &buildinfo.Channel, "release")
-	testswap.Swap(t, &buildinfo.GitSHA, "abc1234")
-	testswap.Swap(t, &buildinfo.GitDirty, "false")
-	runDir, err := rendezvous.DefaultDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := rendezvous.EnsureDir(runDir); err != nil {
-		t.Fatal(err)
-	}
-	locks, err := hubcore.NewPersistentResumeLocks(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	deletions, err := hubcore.NewDeletionStore(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &WebServer{cfg: hubcore.WebConfig{
-		HubStateRoot: root, RunDir: runDir, Past: newRebuiltPastIndex(t, glob),
-		Roster: hubcore.NewRoster(runDir, &hubcore.StatusProber{}), ResumeLocks: locks, DeletionStore: deletions,
-		Spawner: &HubSpawner{EvenerBinary: resolveEvenerBinaryPath("", currentExecutable(), exec.LookPath), RunDir: runDir},
-	}}
 }
 
 type mixedHistory struct {

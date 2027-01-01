@@ -1373,17 +1373,12 @@ func (jm *jobManager) finalizeKeptSync(run *job.Run, status jobstore.Status, rea
 	jm.mu.Lock()
 	terminal := run.Terminal
 	jm.mu.Unlock()
-	if terminal == nil {
-		var err error
-		terminal, err = jm.writeFinishJob(run, status, reason, exitCode)
-		if err != nil {
-			return err
-		}
-	}
-	if err := jm.forwardFinishedJob(run, terminal); err != nil {
+	terminal, err := jm.finishJob(run, terminal, func(*job.Run) (jobstore.Status, string, *int, error) {
+		return status, reason, exitCode, nil
+	})
+	if err != nil {
 		return err
 	}
-	jm.emitFinishedJob(run, terminal)
 
 	jm.mu.Lock()
 	if jm.runs.Get(run.Rec.JobID) != run || run.Terminal != terminal {
@@ -1419,92 +1414,23 @@ func (jm *jobManager) finalizeKeptSync(run *job.Run, status jobstore.Status, rea
 	return nil
 }
 
-func (jm *jobManager) finalizeWithRun(jobID string, prepare func(*job.Run) (jobstore.Status, string, *int, error)) error {
-	jm.mu.Lock()
-	run := jm.runs.Get(jobID)
-	if run == nil {
-		jm.mu.Unlock()
-		return nil
-	}
-	if run.Finalize != nil {
-		attempt := run.Finalize
-		jm.mu.Unlock()
-		<-attempt.Done
-		return attempt.Err
-	}
-	attempt := &job.FinalizeAttempt{Done: make(chan struct{})}
-	run.Finalize = attempt
-	terminal := run.Terminal
-	jm.mu.Unlock()
-
-	var err error
-	if terminal == nil {
-		status, reason, exitCode, prepareErr := prepare(run)
-		if prepareErr != nil {
-			err = prepareErr
-		} else {
-			err = jm.finishJob(run, status, reason, exitCode)
+func (jm *jobManager) finalizeWithRun(jobID string, prepare job.PrepareFinish) error {
+	return jm.runs.Finalize(&jm.mu, jobID, func(run *job.Run, terminal *job.TerminalJob) error {
+		terminal, err := jm.finishJob(run, terminal, prepare)
+		if err != nil {
+			return err
 		}
-	} else {
-		err = jm.forwardFinishedJob(run, terminal)
-		if err == nil {
-			jm.emitFinishedJob(run, terminal)
-			err = jm.armFinalizedJob(run, terminal)
-		}
-	}
-
-	attempt.Err = err
-	close(attempt.Done)
-
-	jm.mu.Lock()
-	if jm.runs.Get(jobID) == run && run.Finalize == attempt {
-		run.Finalize = nil
-	}
-	jm.mu.Unlock()
-
-	return err
+		return jm.armFinalizedJob(run, terminal)
+	})
 }
 
-func (jm *jobManager) finishJob(run *job.Run, status jobstore.Status, reason string, exitCode *int) error {
-	terminal, err := jm.writeFinishJob(run, status, reason, exitCode)
-	if err != nil {
-		return err
-	}
-	return jm.armFinalizedJob(run, terminal)
-}
-
-// writeFinishJob writes EventJobFinished and updates the in-memory record but
-// does not arm owner notification. It is split out so finalizeKeptSync can
-// finalize without notification-arming (spec §6.4d).
-func (jm *jobManager) writeFinishJob(run *job.Run, status jobstore.Status, reason string, exitCode *int) (*job.TerminalJob, error) {
-	finished, err := job.WriteFinish(run.Rec, run.Output, status, reason, exitCode, jm.now, jm.appendEvent)
+// Both kept and notified jobs forward and emit the durable finish before
+// settling watches. Only notified jobs then arm an owner notification.
+func (jm *jobManager) finishJob(run *job.Run, terminal *job.TerminalJob, prepare job.PrepareFinish) (*job.TerminalJob, error) {
+	terminal, err := jm.runs.FinishOrReplay(&jm.mu, run, terminal, prepare, jm.now, jm.appendEvent)
 	if err != nil {
 		return nil, err
 	}
-	terminal := &job.TerminalJob{
-		Status:      finished.Status,
-		Reason:      finished.Reason,
-		ExitCode:    finished.ExitCode,
-		EndedAt:     finished.TS,
-		OutputBytes: finished.OutputBytes,
-		Generation:  finished.TerminalGen,
-		Finished:    finished,
-	}
-
-	jm.mu.Lock()
-	if jm.runs.Get(run.Rec.JobID) == run {
-		run.Terminal = terminal
-		run.Rec.Status = terminal.Status
-		run.Rec.Reason = terminal.Reason
-		run.Rec.ExhaustionBudget = terminal.ExhaustionBudget
-		run.Rec.ExhaustionLimit = terminal.ExhaustionLimit
-		run.Rec.ExitCode = terminal.ExitCode
-		run.Rec.EndedAt = &terminal.EndedAt
-		run.Rec.OutputBytes = terminal.OutputBytes
-		run.Rec.TerminalGen = terminal.Generation
-	}
-	jm.mu.Unlock()
-
 	if err := jm.forwardFinishedJob(run, terminal); err != nil {
 		return nil, err
 	}
@@ -1635,7 +1561,7 @@ func (jm *jobManager) armFinalizedJob(run *job.Run, terminal *job.TerminalJob) e
 	if !pendingAppended {
 		pending := jobstore.Event{
 			Kind:        jobstore.EventJobNotificationPending,
-			TS:          terminal.EndedAt,
+			TS:          terminal.Finished.TS,
 			JobID:       run.Rec.JobID,
 			TerminalGen: terminal.Generation,
 			Provenance:  provenance.Clone(run.Rec.Provenance),
@@ -1687,18 +1613,7 @@ func (jm *jobManager) armFinalizedJob(run *job.Run, terminal *job.TerminalJob) e
 		// an empty queue and the delivery slips a boundary. The watch settlements
 		// collected above ride the same enqueue, in the documented order — watch
 		// notices first, then the terminal.
-		// The terminal struct's facts are fresher than the start-time
-		// record; every other field projects from the record through the
-		// shared constructor.
-		ownNotice := delivery.FromRecord(run.Rec)
-		ownNotice.TerminalGen = terminal.Generation
-		ownNotice.Status = string(terminal.Status)
-		ownNotice.Reason = terminal.Reason
-		ownNotice.ExhaustionBudget = terminal.ExhaustionBudget
-		ownNotice.ExhaustionLimit = terminal.ExhaustionLimit
-		ownNotice.OutputBytes = terminal.OutputBytes
-		ownNotice.ExitCode = terminal.ExitCode
-		ownNotices = append(ownNotices, ownNotice)
+		ownNotices = append(ownNotices, delivery.FromRecord(run.Rec))
 	}
 	flushNotices()
 	if run.DelegateShell != nil {
