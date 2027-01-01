@@ -695,15 +695,30 @@ See [job control](../internals/job-control.md).
 S09's [session loop](../../agent/session_lifecycle.go) admits inputs and
 checks that an execution is still current before accepting its results.
 The [attachment store](../../agent/internal/attachments/uploads.go) stages and
-publishes input files. The [session](../../agent/session_client_mutation.go)
-ties publication to the journal decision and discards unused staged files.
+publishes input files, and [formats their model manifest and summaries](../../agent/internal/attachments/presentation.go).
+The [session](../../agent/session_client_mutation.go) ties publication to the
+journal decision and discards unused staged files while retaining its locks,
+persistence boundary and live publication. The
+[mutation journal](../../agent/internal/mutationstore) owns durable input
+records, pending-turn settlement, persisted recovery outcomes and selected
+command preparation evidence.
 S11 builds [two views](../../agent/internal/admission/projection.go) from one
 snapshot: the queue in arrival order and pending input in mutation ID order.
 After each turn, S11 [chooses the next action](../../agent/internal/admission/drain.go).
 Claimed input takes priority over notifications and goal continuations.
+[Admission](../../agent/internal/admission/carrier.go) owns steering carrier
+priority, the open rail and whether waiting steering precedes a start or queued
+message. [Recovered steering](../../agent/internal/admission/stop.go) and
+[pending-turn settlement](../../agent/internal/mutationstore/transitions.go)
+apply the same admission and journal owners after a restart.
 When queued messages become one steering input, [admission](../../agent/internal/admission/compose.go)
 combines them in order, adjusts mention offsets and renumbers colliding
 attachment markers in both the text and the attachments.
+Command selection resolves catalog keys and expands bodies in
+[session command selection](../../agent/session_command_selection.go), records
+preparation evidence in [mutationstore](../../agent/internal/mutationstore/store.go),
+and [admission](../../agent/internal/admission/commands.go) appends the selected
+bodies beside the original input.
 The loop owns queue claims and evaluates the goal when admission allows it.
 One [native run](../../agent/turn_run.go) lasts for one input. Its
 [round driver](../../agent/internal/turn/rounds.go) tracks tool progress and

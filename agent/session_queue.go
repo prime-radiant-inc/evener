@@ -604,7 +604,7 @@ func queueHeadClaimable(snapshot *mutationstore.Snapshot, steering steeringSampl
 	turnID := snapshot.Journal[head.ClientMutationID].StableTurnID
 	return !mutationstore.QueueEntryReserved(snapshot, head.ID) &&
 		(steering.noStartRunner || !startWaitsAheadOf(snapshot, turnID)) &&
-		!steeringWaitsAheadOf(snapshot, steering, turnID)
+		!admission.SteeringWaitsAheadOf(snapshot, steering.inFlight, steering.parked, turnID)
 }
 
 // startWaitsAheadOf reports whether a turn/start waiting to be claimed goes
@@ -616,7 +616,7 @@ func queueHeadClaimable(snapshot *mutationstore.Snapshot, steering steeringSampl
 func startWaitsAheadOf(snapshot *mutationstore.Snapshot, queuedTurnID string) bool {
 	queued, queuedOrdered := admission.StartSequence(queuedTurnID)
 	for _, pending := range snapshot.PendingExecutions {
-		if !isClaimableStartPending(pending) {
+		if !admission.IsClaimableStartPending(pending) {
 			continue
 		}
 		start, startOrdered := admission.StartSequence(pending.TurnID)
@@ -625,33 +625,6 @@ func startWaitsAheadOf(snapshot *mutationstore.Snapshot, queuedTurnID string) bo
 		}
 	}
 	return false
-}
-
-// steeringWaitsAheadOf reports whether steering a person sent goes before the
-// start or queued message that reserved turnID: no turn took it, it was
-// accepted first, and a carrier can run it now. Everything else on the steering
-// rail -- a note, another session's message, the daemon's own reminders --
-// rides in whichever turn runs next. So does a steer a failed attempt parked:
-// the messages behind it do not wait for the wake it needs. An id that carries
-// no place in the order of acceptance, from a daemon that reserved none, waits
-// for no steer.
-func steeringWaitsAheadOf(snapshot *mutationstore.Snapshot, steering steeringSample, turnID string) bool {
-	place, ordered := admission.StartSequence(turnID)
-	if !ordered || steering.parked || !steeringCarrierRailOpen(snapshot) {
-		return false
-	}
-	return slices.ContainsFunc(snapshot.SteeringOrder, func(id string) bool {
-		pending := snapshot.PendingExecutions[id]
-		steer, ordered := admission.StartSequence(pending.TurnID)
-		_, inFlight := steering.inFlight[id]
-		return ordered && steer < place && !inFlight && pending.ExecutionState == "accepted" && admission.IsSentSteering(pending.Method)
-	})
-}
-
-// steeringWaitsAheadOfStart is steeringWaitsAheadOf for a waiting start. One
-// the transcript already holds is a turn to finish and goes first.
-func steeringWaitsAheadOfStart(snapshot *mutationstore.Snapshot, steering steeringSample, start appwire.PendingMutation) bool {
-	return start.ExecutionState != "incorporated" && steeringWaitsAheadOf(snapshot, steering, start.TurnID)
 }
 
 func (s *Session) pushQueueHead(entry queuedInput) error {
@@ -1057,7 +1030,7 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 	msg.Images = s.persistInputImages(msg.Images)
 	t := schema.NewTurn(schema.TurnSteering, s.steeringMessageToLLM(msg))
 	t.CommandInput = commandInput
-	t.Message = appendSelectedCommands(t.Message, commandInput, commandBodies)
+	t.Message = admission.AppendSelectedCommands(t.Message, commandInput, commandBodies)
 	t.SteeringSource = msg.Source
 	if msg.Source == events.SteeringSourceUser {
 		t.Authorship = conversation.HumanTranscriptAuthorship()

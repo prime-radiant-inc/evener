@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/schema"
 )
 
 func sha256Hex(data []byte) string {
@@ -494,6 +496,92 @@ func TestInlineImageStoredName(t *testing.T) {
 			t.Parallel()
 			if got := inlineImageStoredName(tc.origName, tc.mediaType, tc.data); got != tc.want {
 				t.Errorf("inlineImageStoredName(%q, %q) = %q, want %q", tc.origName, tc.mediaType, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestManifestLine pins the model manifest line contract: a marked line pairs
+// the kind and marker before the attachment's name, and the line carries the
+// recorded media type, exact byte size, and path only when the session can
+// promise a read of that path. Wording is copy and is not pinned.
+func TestManifestLine(t *testing.T) {
+	t.Parallel()
+	const path = "/scratch/uploads/report.csv"
+	cases := []struct {
+		label     string
+		kind      string
+		marker    int
+		name      string
+		mediaType string
+		size      int64
+		path      string
+	}{
+		{label: "marked file with media type and path", kind: "file", marker: 2, name: "report.csv", mediaType: "text/csv", size: 9, path: path},
+		{label: "unmarked file", kind: "file", marker: 0, name: "report.csv", mediaType: "text/csv", size: 9, path: path},
+		{label: "marked file without media type", kind: "file", marker: 1, name: "notes.bin", mediaType: "", size: 7, path: path},
+		{label: "marked image without path", kind: "image", marker: 3, name: "shot.png", mediaType: "image/png", size: 1234, path: ""},
+		{label: "unmarked file with no media type or path", kind: "file", marker: 0, name: "plain.txt", mediaType: "", size: 0, path: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			t.Parallel()
+			line := ManifestLine(tc.kind, tc.marker, tc.name, tc.mediaType, tc.size, tc.path)
+			at := strings.Index(line, tc.name)
+			if at < 0 {
+				t.Fatalf("ManifestLine() = %q, want the attachment name %q", line, tc.name)
+			}
+			label, tail := line[:at], line[at+len(tc.name):]
+			if tc.marker > 0 {
+				tokens := strings.Fields(label)
+				if len(tokens) < 2 || !strings.Contains(label, tc.kind) || strings.TrimSuffix(tokens[len(tokens)-1], ":") != strconv.Itoa(tc.marker) {
+					t.Errorf("ManifestLine() = %q, want the %s name paired with marker %d before %q", line, tc.kind, tc.marker, tc.name)
+				}
+			} else if strings.TrimSpace(label) != "" {
+				t.Errorf("ManifestLine() = %q, want no marker label before an unmarked attachment", line)
+			}
+			size := strconv.FormatInt(tc.size, 10)
+			if !strings.Contains(tail, size) {
+				t.Errorf("ManifestLine() = %q, want the exact byte size %s after the name", line, size)
+			}
+			if tc.mediaType != "" {
+				if !strings.Contains(tail, tc.mediaType) {
+					t.Errorf("ManifestLine() = %q, want the media type %q after the name", line, tc.mediaType)
+				}
+			} else if strings.Contains(tail, ",") {
+				t.Errorf("ManifestLine() = %q, want no media-type separator when the media type is blank", line)
+			}
+			if tc.path != "" {
+				if !strings.HasSuffix(line, tc.path) || !strings.Contains(tail, tc.path) {
+					t.Errorf("ManifestLine() = %q, want the path %q at the end", line, tc.path)
+				}
+			} else if !strings.HasSuffix(strings.TrimSpace(tail), ")") {
+				t.Errorf("ManifestLine() = %q, want the details to end the line when the path is blank", line)
+			}
+		})
+	}
+}
+
+// TestAttachedFileSummary pins the one-line attachment identity used when a
+// turn has no prose: trimmed non-empty names keep their input order and blank
+// names are omitted.
+func TestAttachedFileSummary(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		label string
+		files []schema.AttachedFile
+		want  string
+	}{
+		{label: "no files", files: nil, want: ""},
+		{label: "single name", files: []schema.AttachedFile{{Name: "report.csv"}}, want: "report.csv"},
+		{label: "multiple names keep order", files: []schema.AttachedFile{{Name: "report.csv"}, {Name: "notes.txt"}}, want: "report.csv, notes.txt"},
+		{label: "names are trimmed and blanks skipped", files: []schema.AttachedFile{{Name: "   "}, {Name: " report.csv "}, {Name: ""}, {Name: "\tnotes.txt\n"}}, want: "report.csv, notes.txt"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			t.Parallel()
+			if got := AttachedFileSummary(tc.files); got != tc.want {
+				t.Errorf("AttachedFileSummary(%+v) = %q, want %q", tc.files, got, tc.want)
 			}
 		})
 	}

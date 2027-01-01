@@ -14,15 +14,20 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
-func newMemHeadlessStoreForTest(t *testing.T) (*HeadlessClientMutationStore, afero.Fs, string) {
+func openMemHeadlessStoreForTest(t *testing.T, fs afero.Fs, stateDir string) *HeadlessClientMutationStore {
 	t.Helper()
-	fs := afero.NewMemMapFs()
-	stateDir := "/state"
 	store, err := mutationstore.New(fs, stateDir, headlessSessionID, mutationstore.Faults{})
 	if err != nil {
 		t.Fatalf("mutationstore.New: %v", err)
 	}
-	return &HeadlessClientMutationStore{store: store}, fs, stateDir
+	return &HeadlessClientMutationStore{store: store}
+}
+
+func newMemHeadlessStoreForTest(t *testing.T) (*HeadlessClientMutationStore, afero.Fs, string) {
+	t.Helper()
+	fs := afero.NewMemMapFs()
+	stateDir := "/state"
+	return openMemHeadlessStoreForTest(t, fs, stateDir), fs, stateDir
 }
 
 // seedSettledForTest settles one real save, then copies its saved record under
@@ -52,11 +57,8 @@ func seedSettledForTest(t *testing.T, store *HeadlessClientMutationStore, count 
 // a daemon restarted later finds them.
 func rewriteJournalForTest(t *testing.T, fs afero.Fs, stateDir string, edit func(*mutationstore.Record)) *HeadlessClientMutationStore {
 	t.Helper()
-	store, err := mutationstore.New(fs, stateDir, headlessSessionID, mutationstore.Faults{})
-	if err != nil {
-		t.Fatalf("reopen store: %v", err)
-	}
-	if err := store.Mutate(func(snapshot *mutationstore.Snapshot) error {
+	store := openMemHeadlessStoreForTest(t, fs, stateDir)
+	if err := store.store.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		for id, record := range snapshot.Journal {
 			edit(&record)
 			snapshot.Journal[id] = record
@@ -65,11 +67,16 @@ func rewriteJournalForTest(t *testing.T, fs afero.Fs, stateDir string, edit func
 	}); err != nil {
 		t.Fatalf("rewrite snapshot: %v", err)
 	}
-	reopened, err := mutationstore.New(fs, stateDir, headlessSessionID, mutationstore.Faults{})
+	return openMemHeadlessStoreForTest(t, fs, stateDir)
+}
+
+func readJournalForTest(t *testing.T, fs afero.Fs, path string) []byte {
+	t.Helper()
+	raw, err := afero.ReadFile(fs, path)
 	if err != nil {
-		t.Fatalf("reopen store: %v", err)
+		t.Fatalf("read journal: %v", err)
 	}
-	return &HeadlessClientMutationStore{store: reopened}
+	return raw
 }
 
 func countRetained(store *HeadlessClientMutationStore, ids []string) int {
@@ -95,10 +102,7 @@ func TestClientMutationJournalKeepsAllSettledReceiptsWithoutWritingSettledAt(t *
 	if got := countRetained(store, ids); got != len(ids) {
 		t.Fatalf("%d of %d settled records retained, want all", got, len(ids))
 	}
-	raw, err := afero.ReadFile(fs, mutationstore.FilePath(stateDir, headlessSessionID))
-	if err != nil {
-		t.Fatalf("read raw journal: %v", err)
-	}
+	raw := readJournalForTest(t, fs, mutationstore.FilePath(stateDir, headlessSessionID))
 	if bytes.Contains(raw, []byte(`"settled_at"`)) {
 		t.Fatal("persisted journal wrote settled_at, breaking older DisallowUnknownFields readers")
 	}
@@ -122,10 +126,7 @@ func TestClientMutationSnapshotReadsSettledAtAndStillRejectsUnknownFields(t *tes
 	}
 
 	path := mutationstore.FilePath(stateDir, headlessSessionID)
-	raw, err := afero.ReadFile(fs, path)
-	if err != nil {
-		t.Fatalf("read journal: %v", err)
-	}
+	raw := readJournalForTest(t, fs, path)
 	var doc map[string]any
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatalf("unmarshal raw journal: %v", err)
@@ -141,18 +142,11 @@ func TestClientMutationSnapshotReadsSettledAtAndStillRejectsUnknownFields(t *tes
 		t.Fatalf("write mutated journal: %v", err)
 	}
 
-	reopened, err := mutationstore.New(fs, stateDir, headlessSessionID, mutationstore.Faults{})
-	if err != nil {
-		t.Fatalf("reopen store with settled_at failed: %v", err)
-	}
-	reopenedHeadless := &HeadlessClientMutationStore{store: reopened}
+	reopenedHeadless := openMemHeadlessStoreForTest(t, fs, stateDir)
 	if _, err := reopenedHeadless.SetHumanNote("next", "updated"); err != nil {
 		t.Fatalf("fresh SetHumanNote after reopening journal with settled_at: %v", err)
 	}
-	rewritten, err := afero.ReadFile(fs, path)
-	if err != nil {
-		t.Fatalf("read rewritten journal: %v", err)
-	}
+	rewritten := readJournalForTest(t, fs, path)
 	if bytes.Contains(rewritten, []byte(`"settled_at"`)) {
 		t.Fatal("rewritten journal still contains settled_at after committing a fresh mutation")
 	}

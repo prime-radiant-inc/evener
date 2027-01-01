@@ -106,6 +106,71 @@ func TestReconcileClientSteeringTable(t *testing.T) {
 	}
 }
 
+func TestReconcileRecoveredSteering(t *testing.T) {
+	t.Parallel()
+	snapshot := mutationstore.NewEmptySnapshot("s1")
+	snapshot.SteeringHeld = true
+	snapshot.SteeringOrder = []string{"steer-incorporated", "steer-failed", "steer-remnant", "steer-waiting"}
+	for _, item := range []struct{ id, turn string }{
+		{"steer-incorporated", "turn_incorporated"},
+		{"steer-failed", "turn_failed"},
+		{"steer-waiting", "turn_waiting"},
+	} {
+		snapshot.PendingExecutions[item.id] = appwire.PendingMutation{
+			ClientMutationID: item.id,
+			Method:           mutationstore.MethodSteer,
+			TurnID:           item.turn,
+			ExecutionState:   "accepted",
+			ProjectionState:  appwire.MutationProjectionPending,
+		}
+		snapshot.Journal[item.id] = mutationstore.Record{
+			ClientMutationID: item.id,
+			Method:           mutationstore.MethodSteer,
+			StableTurnID:     item.turn,
+			OperationState:   mutationstore.OperationApplied,
+			ExecutionState:   "accepted",
+			ProjectionState:  appwire.MutationProjectionPending,
+			Payload:          []byte(`{}`),
+		}
+	}
+	snapshot.DaemonSteering = []mutationstore.DaemonSteering{
+		{ID: "daemon-recorded", TurnID: "turn_daemon_recorded", Text: "recorded"},
+		{ID: "daemon-waiting", TurnID: "turn_daemon_waiting", Text: "waiting"},
+	}
+
+	recorded := map[string]string{
+		"steer-incorporated": "incorporated",
+		"steer-failed":       "failed",
+		"daemon-recorded":    "incorporated",
+	}
+	ReconcileRecoveredSteering(&snapshot, func(id string) string { return recorded[id] })
+
+	if !snapshot.SteeringHeld {
+		t.Fatal("recovered steering reconciliation changed the hold")
+	}
+	if !slices.Equal(snapshot.SteeringOrder, []string{"steer-waiting"}) {
+		t.Fatalf("steering order = %v, want only the waiting steer", snapshot.SteeringOrder)
+	}
+	if _, ok := snapshot.PendingExecutions["steer-waiting"]; !ok || len(snapshot.PendingExecutions) != 1 {
+		t.Fatalf("pending executions = %+v, want only the waiting steer", snapshot.PendingExecutions)
+	}
+	for id, state := range map[string]string{"steer-incorporated": "incorporated", "steer-failed": "failed"} {
+		record := snapshot.Journal[id]
+		if record.OperationState != mutationstore.OperationTerminal || record.ExecutionState != state ||
+			record.ProjectionState != appwire.MutationProjectionReflected || record.Payload != nil {
+			t.Fatalf("record %s = %+v, want terminal/%s reflected without payload", id, record, state)
+		}
+	}
+	if record := snapshot.Journal["steer-waiting"]; record.ExecutionState != "accepted" || record.Payload == nil {
+		t.Fatalf("waiting steer record = %+v, want untouched", record)
+	}
+	if !slices.Equal(snapshot.DaemonSteering, []mutationstore.DaemonSteering{
+		{ID: "daemon-waiting", TurnID: "turn_daemon_waiting", Text: "waiting"},
+	}) {
+		t.Fatalf("daemon steering = %+v, want only the unrecorded entry", snapshot.DaemonSteering)
+	}
+}
+
 func TestRemoveClientMutationSteeringOrder(t *testing.T) {
 	t.Parallel()
 	t.Run("found and removed", func(t *testing.T) {
