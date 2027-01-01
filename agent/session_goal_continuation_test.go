@@ -154,6 +154,29 @@ func TestArmGoalContinuationNoIterationCap(t *testing.T) {
 	}
 }
 
+// TestGoalTerminalReportEmittedOnce pins the fix for the re-emit defect: a
+// terminated goal lingers in the store (only /goal clear removes it) and the gate
+// runs at every turn tail, so the gate must emit EventGoalEnded exactly once, not
+// on every subsequent turn. Simulates update_goal("complete") followed by three
+// further turn tails.
+func TestGoalTerminalReportEmittedOnce(t *testing.T) {
+	t.Parallel()
+	sess, stop := newGateSession(t)
+	store := sess.getOrCreateGoalStore()
+	store.Set("obj", time.Now())
+	store.SetTerminal(goal.StatusComplete, "", time.Now()) // as update_goal("complete") would
+
+	for i := range 3 {
+		if _, ok := sess.armGoalContinuation(false, true); ok {
+			t.Fatalf("turn %d: a terminal goal must not continue", i)
+		}
+	}
+	evs := stop()
+	if n := countGoalEnded(evs); n != 1 {
+		t.Fatalf("EventGoalEnded emitted %d times across 3 post-completion turns, want exactly 1", n)
+	}
+}
+
 // A user interrupt cancels the marked turn while leaving its root alive.
 func goalInterruptedTurn() context.Context {
 	root := context.Background()
@@ -254,39 +277,11 @@ func TestTerminateGoalOnErrorDoesNotAnnounceATurn(t *testing.T) {
 	}
 }
 
-// TestGoalTerminalReportEmittedOnce pins the fix for the re-emit defect: a
-// terminated goal lingers in the store (only /goal clear removes it) and the gate
-// runs at every turn tail, so the gate must emit EventGoalEnded exactly once, not
-// on every subsequent turn. Simulates update_goal("complete") followed by three
-// further turn tails.
-func TestGoalTerminalReportEmittedOnce(t *testing.T) {
-	t.Parallel()
-	sess, stop := newGateSession(t)
-	store := sess.getOrCreateGoalStore()
-	store.Set("obj", time.Now())
-	store.SetTerminal(goal.StatusComplete, "", time.Now()) // as update_goal("complete") would
-
-	for i := range 3 {
-		if _, ok := sess.armGoalContinuation(false, true); ok {
-			t.Fatalf("turn %d: a terminal goal must not continue", i)
-		}
-	}
-	evs := stop()
-	if n := countGoalEnded(evs); n != 1 {
-		t.Fatalf("EventGoalEnded emitted %d times across 3 post-completion turns, want exactly 1", n)
-	}
-}
-
 // A blocking error records the stop once as user-role steering so it survives
 // reload. A user interrupt or root shutdown leaves the goal active and silent.
 func TestGoalErrorSystemTurnAppendedOnce(t *testing.T) {
 	t.Parallel()
 
-	rootShutdownCtx := func() context.Context {
-		rootCtx, cancel := context.WithCancel(context.Background())
-		cancel()
-		return WithQueuedInputDrainOnInterrupt(context.Background(), rootCtx)
-	}
 	const sentinel = "sentinel-provider-error-589"
 	tests := []struct {
 		name       string
@@ -298,7 +293,7 @@ func TestGoalErrorSystemTurnAppendedOnce(t *testing.T) {
 		{"provider error blocks", context.Background(), errors.New(sentinel), 1, sentinel},
 		{"deadline exceeded blocks", context.Background(), context.DeadlineExceeded, 1, ""},
 		{"user interrupt leaves active", goalInterruptedTurn(), context.Canceled, 0, ""},
-		{"root shutdown leaves active", rootShutdownCtx(), context.Canceled, 0, ""},
+		{"root shutdown leaves active", goalRootShutdownTurn(), context.Canceled, 0, ""},
 	}
 
 	for _, tc := range tests {

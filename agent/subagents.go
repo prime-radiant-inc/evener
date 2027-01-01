@@ -34,7 +34,6 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
-	"primeradiant.com/evener/llm"
 )
 
 const delegateSalvagedDraftNote = "partial draft salvaged in the child transcript — resume it with delegate_send rather than re-dispatching"
@@ -2600,8 +2599,7 @@ func (a *subagent) supervisionBoundary(lease delegateLease, mode delegateSettlem
 }
 
 func (a *subagent) run(ctx context.Context, input string, inputProvenance *provenance.Causal) {
-	runDiagnostics := &delegateRunDiagnostics{}
-	ctx = context.WithValue(ctx, delegateRunDiagnosticsKey{}, runDiagnostics)
+	ctx, runDiagnostics := children.WithRunDiagnostics(ctx)
 	kind := EntryUserInput
 	_, attentionRun := ctx.Value(delegateAttentionRunContextKey{}).(struct{})
 	if attentionRun {
@@ -2709,7 +2707,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 		}
 		if shouldNudge {
 			nudgeAvailable = false
-			runDiagnostics.markReminderDelivered(err)
+			runDiagnostics.MarkReminderDelivered(errors.Is(err, errEmptyResponseExhausted))
 			res, err = a.deliverCommunicateNudge(ctx, inputProvenance)
 			_, budgetExhausted = budgetExhaustionFromError(err)
 		}
@@ -2743,7 +2741,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 				err = errors.Join(err, decisionErr)
 			} else if decision == children.NeedsNudge {
 				nudgeAvailable = false
-				runDiagnostics.markReminderDelivered(err)
+				runDiagnostics.MarkReminderDelivered(errors.Is(err, errEmptyResponseExhausted))
 				reinstateAfterDrain(false)
 				res, err = a.deliverCommunicateNudge(ctx, inputProvenance)
 				_, budgetExhausted = budgetExhaustionFromError(err)
@@ -2812,7 +2810,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 // decision, and settlement. It returns the populated finalize input when the
 // run settles, or reports continueSteering when finalization hands the run back
 // before claiming it so the caller re-enters the loop.
-func (a *subagent) settleRunBeforeFinalize(f subagentFinalize, runDiagnostics *delegateRunDiagnostics) (final subagentFinalize, continueSteering bool) {
+func (a *subagent) settleRunBeforeFinalize(f subagentFinalize, runDiagnostics *children.RunDiagnostics) (final subagentFinalize, continueSteering bool) {
 	a.mu.Lock()
 	cancelRequested := a.cancelRequested
 	if f.stableRun && a.sess.delegateController != nil {
@@ -3289,7 +3287,7 @@ func buildDelegateFinish(sess *Session, result string, runErr error) delegateFin
 // the run's per-run evidence: a silent finish reports its final attempt and
 // reminder facts, while a reported, exhausted or errored finish keeps the
 // existing packet.
-func (a *subagent) buildDelegateFinish(result string, runErr error, runDiagnostics *delegateRunDiagnostics) delegateFinish {
+func (a *subagent) buildDelegateFinish(result string, runErr error, runDiagnostics *children.RunDiagnostics) delegateFinish {
 	if a == nil || a.sess == nil {
 		return buildDelegateFinish(nil, result, runErr)
 	}
@@ -3452,7 +3450,7 @@ type delegateTerminalRunInputs struct {
 	stoppedByUser bool
 	// silentFailure is the run's evidence for an ended_without_report
 	// terminal record; delegateFinishFromRun attaches it only to that outcome.
-	silentFailure *delegateRunDiagnostics
+	silentFailure *children.RunDiagnostics
 }
 
 // captureCommunicateReport keeps the accepted human report and structured value
@@ -3503,16 +3501,7 @@ type delegateTerminalPacketMetadata struct {
 	ExhaustionBudget    delegatestore.ExhaustionBudget `json:"exhaustion_budget,omitempty"`
 	ExhaustionLimit     int                            `json:"exhaustion_limit,omitempty"`
 	ExhaustionResumable *bool                          `json:"resumable,omitempty"`
-	SilentFailure       *delegateRunDiagnostics        `json:"silent_failure,omitempty"`
-}
-
-// delegateLastModelAttempt is the last provider response the run accepted:
-// its normalized finish reason, whether it had no text and no tool calls, and
-// that attempt's own lossy token snapshot (not the run's cumulative usage).
-type delegateLastModelAttempt struct {
-	FinishReason string                 `json:"finish_reason,omitempty"`
-	EmptyContent bool                   `json:"empty_content"`
-	AttemptUsage schema.CumulativeUsage `json:"attempt_usage,omitzero"`
+	SilentFailure       *children.RunDiagnostics       `json:"silent_failure,omitempty"`
 }
 
 type delegateTerminalWorktreeReport struct {
@@ -3630,45 +3619,6 @@ func delegateTerminalMetadataFromRun(inputs delegateTerminalRunInputs) delegateT
 	}
 	metadata.ScratchPath = inputs.scratchPath
 	return metadata
-}
-
-type delegateRunDiagnosticsKey struct{}
-
-// delegateRunDiagnostics is the evidence one delegate run collects for a
-// silent ended_without_report finish. It travels in the run's context: the
-// round response owner records each final provider attempt and subagent.run
-// records the runtime reminder, so no later generation can inherit it. Older
-// packets and every other outcome omit it.
-type delegateRunDiagnostics struct {
-	LastModelAttempt            *delegateLastModelAttempt `json:"last_model_attempt,omitempty"`
-	ReminderDelivered           bool                      `json:"reminder_delivered"`
-	PriorTurnHitEmptyRetryLimit bool                      `json:"prior_turn_hit_empty_retry_limit"`
-}
-
-func delegateRunDiagnosticsFromContext(ctx context.Context) *delegateRunDiagnostics {
-	diagnostics, _ := ctx.Value(delegateRunDiagnosticsKey{}).(*delegateRunDiagnostics)
-	return diagnostics
-}
-
-// recordAttempt replaces the run's final provider attempt with the response
-// the round owner just accepted.
-func (d *delegateRunDiagnostics) recordAttempt(finishReason string, emptyContent bool, usage llm.Usage) {
-	if d.LastModelAttempt == nil {
-		d.LastModelAttempt = &delegateLastModelAttempt{}
-	}
-	d.LastModelAttempt.FinishReason = finishReason
-	d.LastModelAttempt.EmptyContent = emptyContent
-	d.LastModelAttempt.AttemptUsage = cumulativeUsageSnapshot(usage)
-}
-
-// markReminderDelivered records the runtime's one missing-report reminder and
-// whether the turn it replied to had already hit the in-turn empty-response
-// retry limit (an error the reminder's recovery turn masks).
-func (d *delegateRunDiagnostics) markReminderDelivered(priorErr error) {
-	d.ReminderDelivered = true
-	if errors.Is(priorErr, errEmptyResponseExhausted) {
-		d.PriorTurnHitEmptyRetryLimit = true
-	}
 }
 
 // stopHookOwed reports whether this generation reached a stop the SubagentStop

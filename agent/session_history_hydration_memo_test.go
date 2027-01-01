@@ -386,17 +386,28 @@ func TestPreparationKeepsTheInputMeasurement(t *testing.T) {
 
 	s.mu.Lock()
 	measurement := s.requestMeasurement
+	capturedLen := len(s.history)
+	revision := s.historyRevision
 	s.mu.Unlock()
-	if !measurement.ok {
-		t.Fatal("preparation left no request measurement to settle against")
-	}
 	prepareRequestHistoryRound(t, s)
 
 	s.mu.Lock()
-	holds := measurement.holds(s.history, s.historyRevision)
+	resident := append([]schema.Turn{}, s.history...)
+	currentRevision := s.historyRevision
+	currentSystemPrompt := s.cachedSystemPrompt
+	currentToolDefsGen := s.toolAdvert.Generation
 	s.mu.Unlock()
-	if !holds {
-		t.Fatalf("a second preparation of the same history invalidated the first request's input measurement: revision %d, historyRevision %d", measurement.revision, historyRevisionForTest(t, s))
+	stale := measurement
+	if _, _, ok := stale.Settle(resident, currentRevision+1, currentSystemPrompt, currentToolDefsGen); ok {
+		t.Fatal("settlement accepted a stale revision: preparation left no request measurement to settle against")
+	}
+	resident = append(resident, schema.NewTurn(schema.TurnUserInput, llm.User("turn appended after preparation")))
+	length, _, ok := measurement.Settle(resident, currentRevision, currentSystemPrompt, currentToolDefsGen)
+	if !ok {
+		t.Fatalf("a second preparation of the same history invalidated the first request's input measurement: revision %d, historyRevision %d", revision, currentRevision)
+	}
+	if length != capturedLen {
+		t.Fatalf("settlement returned prefix %d, want the captured %d-turn prefix: the first measurement no longer covers the resident prefix", length, capturedLen)
 	}
 }
 

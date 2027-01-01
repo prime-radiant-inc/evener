@@ -18,8 +18,7 @@ import (
 // empty selection intact.
 func TestSkillCompaction_AcceptanceSurvivesMetadataRoundTrip(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
+	s, stateDir := newStateDirSkillSession(t)
 	generation, err := s.requestSkillCompaction(context.Background(), "", "",
 		schema.SkillReloadSelection{State: "valid", Names: []string{}})
 	if err != nil {
@@ -44,8 +43,7 @@ func TestSkillCompaction_AcceptanceSurvivesMetadataRoundTrip(t *testing.T) {
 // no fold runs as part of acceptance.
 func TestSkillCompaction_AcceptanceAutomaticSelectionOnlyBeforePublication(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
+	s, stateDir := newStateDirSkillSession(t)
 	_, capturedNoteGen := s.pinnedNoteSnapshot()
 	accepted, err := s.acceptAutomaticSkillCompaction(context.Background(), capturedNoteGen, "",
 		schema.SkillReloadSelection{State: "valid", Names: []string{}})
@@ -201,8 +199,7 @@ func TestSkillCompaction_StaleAcceptanceRejectedWhileOperationPending(t *testing
 // requesting a compaction or minting an operation generation.
 func TestSkillCompaction_ClearNoteCancelsAutomaticOperation(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
+	s, stateDir := newStateDirSkillSession(t)
 	id := s.Meta().ID
 	_, capturedNoteGen := s.pinnedNoteSnapshot()
 	accepted, err := s.acceptAutomaticSkillCompaction(context.Background(), capturedNoteGen, "automatic-note",
@@ -283,8 +280,7 @@ func TestSkillCompaction_ClearNoteLeavesForcedOperation(t *testing.T) {
 // it must be persisted, or the stale note reappears after a restart.
 func TestSkillCompaction_ClearNotePersistsWithoutPendingOperation(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
+	s, stateDir := newStateDirSkillSession(t)
 	gen, err := s.requestSkillCompaction(context.Background(), "keep", "opaque-instructions",
 		schema.SkillReloadSelection{State: "absent"})
 	if err != nil {
@@ -322,8 +318,7 @@ func TestSkillCompaction_ClearNotePersistsWithoutPendingOperation(t *testing.T) 
 // one per cancel for the session's lifetime. The request scan must retire them.
 func TestSkillCompaction_CancellationReceiptsAreRetired(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
+	s, stateDir := newStateDirSkillSession(t)
 	for i := range 3 {
 		generation, err := s.requestSkillCompaction(context.Background(), "keep", "opaque-instructions",
 			schema.SkillReloadSelection{State: "valid", Names: []string{}})
@@ -358,8 +353,7 @@ func TestSkillCompaction_CancellationReceiptsAreRetired(t *testing.T) {
 // the request retryable.
 func TestSkillCompaction_SaveFailedRequestIsTypedAndRetryable(t *testing.T) {
 	t.Run("forced", func(t *testing.T) {
-		stateDir := t.TempDir()
-		s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
+		s, _ := newStateDirSkillSession(t)
 		repair := breakSessionMetaPath(t, s)
 
 		generation, err := s.requestSkillCompaction(context.Background(), "keep", "opaque-instructions",
@@ -394,8 +388,7 @@ func TestSkillCompaction_SaveFailedRequestIsTypedAndRetryable(t *testing.T) {
 		}
 	})
 	t.Run("automatic", func(t *testing.T) {
-		stateDir := t.TempDir()
-		s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
+		s, _ := newStateDirSkillSession(t)
 		repair := breakSessionMetaPath(t, s)
 		_, capturedNoteGen := s.pinnedNoteSnapshot()
 

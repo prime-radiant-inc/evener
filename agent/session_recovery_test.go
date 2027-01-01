@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
 
@@ -388,4 +390,394 @@ func TestRestoreSessionRejectedUserInputKeepsPendingResumeHooks(t *testing.T) {
 	if got := closeAndCountSessionStartHooks(t, sess, collect); got != 1 {
 		t.Fatalf("SessionStart hook starts after rejected enqueue plus accepted input = %d, want 1", got)
 	}
+}
+
+func TestRestoreSessionRejectsCorruptTranscriptWithoutMutation(t *testing.T) {
+	t.Parallel()
+	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
+	stateDir := t.TempDir()
+	meta := resumeSessionMeta(sessionID)
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatalf("SaveSessionMeta: %v", err)
+	}
+	path := schema.SessionTranscriptPath(stateDir, sessionID)
+	body := `{"kind":"header","format_version":2,"session_id":"` + sessionID + `"}` + "\n{malformed}\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("WriteFile transcript: %v", err)
+	}
+	before := snapshotResumeIntegrityTree(t, stateDir)
+
+	sess, err := restoreIntegritySession(stateDir, meta)
+	if sess != nil {
+		sess.Close()
+	}
+	if err == nil {
+		t.Fatal("RestoreSessionFromMeta accepted a corrupt complete transcript line")
+	}
+	if after := snapshotResumeIntegrityTree(t, stateDir); after != before {
+		t.Fatalf("failed resume mutated artifacts:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+func TestRestoreSessionRejectsTranscriptSessionMismatchWithoutMutation(t *testing.T) {
+	t.Parallel()
+	const requestedID = "02wMz5Txv1C3Hut0M8GCeB"
+	stateDir := t.TempDir()
+	meta := resumeSessionMeta(requestedID)
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatalf("SaveSessionMeta: %v", err)
+	}
+	path := schema.SessionTranscriptPath(stateDir, requestedID)
+	body := `{"kind":"header","format_version":2,"session_id":"02wMz5Txv2enqVTitaig6F"}` + "\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("WriteFile transcript: %v", err)
+	}
+	before := snapshotResumeIntegrityTree(t, stateDir)
+
+	sess, err := restoreIntegritySession(stateDir, meta)
+	if sess != nil {
+		sess.Close()
+	}
+	if err == nil {
+		t.Fatal("RestoreSessionFromMeta accepted another session's transcript")
+	}
+	if after := snapshotResumeIntegrityTree(t, stateDir); after != before {
+		t.Fatalf("failed resume mutated artifacts:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+func TestRestoreSessionRejectsSymlinkTranscriptWithoutMutation(t *testing.T) {
+	t.Parallel()
+	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
+	stateDir := t.TempDir()
+	meta := resumeSessionMeta(sessionID)
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatalf("SaveSessionMeta: %v", err)
+	}
+	target := filepath.Join(t.TempDir(), "target.jsonl")
+	body := `{"kind":"header","format_version":2,"session_id":"` + sessionID + `"}` + "\npartial-tail"
+	if err := os.WriteFile(target, []byte(body), 0o600); err != nil {
+		t.Fatalf("WriteFile target: %v", err)
+	}
+	path := schema.SessionTranscriptPath(stateDir, sessionID)
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	before := snapshotResumeIntegrityTree(t, stateDir)
+
+	sess, err := restoreIntegritySession(stateDir, meta)
+	if sess != nil {
+		sess.Close()
+	}
+	if err == nil {
+		t.Fatal("RestoreSessionFromMeta followed a transcript symlink")
+	}
+	if after := snapshotResumeIntegrityTree(t, stateDir); after != before {
+		t.Fatalf("failed resume mutated artifacts:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+	got, readErr := os.ReadFile(target)
+	if readErr != nil {
+		t.Fatalf("ReadFile target: %v", readErr)
+	}
+	if string(got) != body {
+		t.Fatalf("symlink target changed: got %q want %q", got, body)
+	}
+}
+
+func resumeSessionMeta(sessionID string) schema.SessionMeta {
+	return schema.SessionMeta{
+		ID:        sessionID,
+		ProfileID: "openai",
+		Model:     "gpt-5.2",
+		Config:    (SessionConfig{}).toSnapshot(),
+	}
+}
+
+func restoreIntegritySession(stateDir string, meta schema.SessionMeta) (*Session, error) {
+	client := llm.NewClient()
+	client.Register(&fakeAdapter{name: "openai"})
+	return RestoreSessionFromMetaWithConfig(
+		client,
+		NewOpenAIProfile(meta.Model),
+		execenv.NewLocalExecutionEnvironment(stateDir),
+		meta,
+		RestoreSessionConfig{StateDir: stateDir, testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true}},
+	)
+}
+
+func snapshotResumeIntegrityTree(t *testing.T, root string) string {
+	t.Helper()
+	var snapshot strings.Builder
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		snapshot.WriteString(rel)
+		snapshot.WriteByte(' ')
+		snapshot.WriteString(info.Mode().String())
+		switch {
+		case info.Mode()&os.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			snapshot.WriteString(" -> ")
+			snapshot.WriteString(target)
+		case info.Mode().IsRegular():
+			contents, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			snapshot.WriteString(" = ")
+			snapshot.Write(contents)
+		}
+		snapshot.WriteByte('\n')
+		return nil
+	})
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("snapshot artifacts: %v", err)
+	}
+	return snapshot.String()
+}
+
+// TestRestoreSessionStartCarriesTranscriptEntryCount (kata eptj) verifies that
+// RestoreSessionFromMeta stamps SessionStartData.TranscriptEntries with the
+// exact number of entries transcript.OpenWriterForSession validated on this
+// resume — the same count internal/apptranscript's reload path would reach
+// scanning the identical file (it numbers turn ids by entry index). A live
+// event consumer (internal/appprojector) seeds its own turn-id counter from
+// this field so a resumed session's first live turn never mints an id the
+// reload path already assigned to a persisted entry.
+//
+// s.modelResponses (the SessionStartData.Turns field) is deliberately NOT
+// this count: it tracks LLM round-trips only, and undercounts whenever a
+// non-model-response entry (e.g. a durable steering reminder,
+// session_lifecycle.go's appendSteeringTurnDurablyForOwner) was appended to the transcript.
+// This test's transcript has exactly 2 entries, both ordinary turns, so a
+// regression that quietly swapped the field back to s.modelResponses would
+// still pass here — TestRestoreSessionStartTranscriptEntryCountExceedsTurns
+// below is the one that forces the distinction.
+func TestRestoreSessionStartCarriesTranscriptEntryCount(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	id := "01RESUMETURNSEED0000001"
+
+	meta := resumeSessionMeta(id)
+	transcripttest.SeedTranscript(t, dir, meta,
+		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("hi")),
+	)
+	restored, err := RestoreSessionFromMeta(newAskRestoreClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), meta, dir)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMeta: %v", err)
+	}
+
+	data, ok := resumeTurnSeedFindSessionStart(t, restored)
+	restored.Close()
+	if !ok {
+		t.Fatal("no SESSION_START event found on the restored session's stream")
+	}
+	if data.TranscriptEntries != 2 {
+		t.Fatalf("SessionStartData.TranscriptEntries = %d, want 2 (the transcript's two persisted entries)", data.TranscriptEntries)
+	}
+}
+
+// TestRestoreSessionStartTranscriptEntryCountExceedsTurns (kata eptj) proves
+// SessionStartData.TranscriptEntries is not just an alias for the pre-existing
+// Turns field (s.modelResponses). The transcript here has 2 persisted entries,
+// but the persisted meta claims only 1 model round-trip (TurnCount: 1) — the
+// gap a real session leaves whenever it durably appends a non-model-response
+// entry, e.g. session_lifecycle.go's reconnect steering reminder
+// (appendSteeringTurnDurablyForOwner(...)). If a future edit collapsed
+// TranscriptEntries back to reading s.modelResponses, this test would still
+// see 1, not the 2 the reload path's entry-index numbering would actually
+// reach for this same file.
+func TestRestoreSessionStartTranscriptEntryCountExceedsTurns(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	id := "01RESUMETURNSEED0000002"
+
+	meta := resumeSessionMeta(id)
+	meta.TurnCount = 1 // fewer than the transcript's 2 persisted entries
+	transcripttest.SeedTranscript(t, dir, meta,
+		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
+		// A durable non-model-response entry (schema.TurnSteering), mirroring what
+		// session_lifecycle.go's reconnect steering reminder persists via
+		// appendSteeringTurnDurablyForOwner — a second transcript entry that never increments
+		// s.modelResponses.
+		schema.NewTurn(schema.TurnSteering, llm.User("reminder: ...")),
+	)
+	restored, err := RestoreSessionFromMeta(newAskRestoreClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), meta, dir)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMeta: %v", err)
+	}
+
+	data, ok := resumeTurnSeedFindSessionStart(t, restored)
+	restored.Close()
+	if !ok {
+		t.Fatal("no SESSION_START event found on the restored session's stream")
+	}
+	if data.Turns != 1 {
+		t.Fatalf("test setup: SessionStartData.Turns = %d, want 1 (meta.TurnCount passthrough)", data.Turns)
+	}
+	if data.TranscriptEntries != 2 {
+		t.Fatalf("SessionStartData.TranscriptEntries = %d, want 2 — must count persisted entries, not s.modelResponses (Turns=%d)", data.TranscriptEntries, data.Turns)
+	}
+}
+
+// resumeTurnSeedFindSessionStart drains sess.Events() non-destructively up to
+// the first SESSION_START (every event up to and including it was already
+// queued synchronously during construction, so this never blocks).
+func resumeTurnSeedFindSessionStart(t *testing.T, sess *Session) (events.SessionStartData, bool) {
+	t.Helper()
+	for {
+		select {
+		case ev := <-sess.Events():
+			if ev.Kind == events.EventSessionStart {
+				data, ok := ev.Data.(events.SessionStartData)
+				return data, ok
+			}
+		default:
+			return events.SessionStartData{}, false
+		}
+	}
+}
+
+// resumeForMessage restores the session a dead daemon left in dir, as a message
+// that wakes it does. The model runs first on its first request.
+func resumeForMessage(t *testing.T, dir, id string, first func(sess *Session)) *Session {
+	t.Helper()
+	meta, err := schema.LoadSessionMeta(dir, id)
+	if err != nil {
+		t.Fatalf("load the session: %v", err)
+	}
+	var restored *Session
+	client := llm.NewClient()
+	client.Register(newFakeAdapter("openai", answers(func(llm.Request) llm.Response {
+		first(restored)
+		return agenttest.FinalResponse("done")
+	})...))
+	restored, err = RestoreSessionFromMetaWithConfig(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), meta,
+		RestoreSessionConfig{StateDir: dir, testOnly: sharingHostProbe(testConfig{})})
+	if err != nil {
+		t.Fatalf("restore the session: %v", err)
+	}
+	t.Cleanup(restored.Close)
+	return restored
+}
+
+// The person who wakes a session sends a message to a session at rest. The
+// daemon may first take what the last one left, and the message waits for that
+// instead of coming back to the person.
+func TestTheMessageThatWakesASessionRunsBehindTheWorkItLeft(t *testing.T) {
+	t.Parallel()
+
+	t.Run("messages that waited in the queue", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		crashed := newOrderTestSession(t, dir, nil)
+		queueOneMutation(t, crashed, "cm-waiting", "waiting")
+		queueOneMutation(t, crashed, "cm-next", "next")
+		crashed.Close()
+
+		restored := resumeForMessage(t, dir, crashed.ID(), func(sess *Session) {
+			startMutation(t, sess, "woke")
+			// Its answer was lost, so the client sends it again.
+			startMutation(t, sess, "woke")
+		})
+		runServeProbes(t, restored)
+		assertRanInOrder(t, restored, "waiting", "next", "woke")
+	})
+
+	t.Run("a queued message the last daemon was running, with one more behind it", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		crashed := newOrderTestSession(t, dir, nil)
+		queueOneMutation(t, crashed, "cm-running", "running")
+		claimed := crashed.popQueueHead()
+		if claimed.ClientMutationID != "cm-running" {
+			t.Fatalf("claimed %q, want the queued message", claimed.ClientMutationID)
+		}
+		crashed.beginExecution(claimed.StableTurnID)
+		if err := crashed.acceptUserInput(withQueuedClientMutation(tripwireCtx(t), claimed), claimed.Text, nil, nil, true); err != nil {
+			t.Fatalf("leave the turn running: %v", err)
+		}
+		queueOneMutation(t, crashed, "cm-behind", "behind")
+		crashed.Close()
+
+		restored := resumeForMessage(t, dir, crashed.ID(), func(sess *Session) { startMutation(t, sess, "woke") })
+		runServeProbes(t, restored)
+		assertRanInOrder(t, restored, "running", "behind", "woke")
+	})
+
+	t.Run("a queued message the last daemon had only taken", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		crashed := newOrderTestSession(t, dir, nil)
+		queueOneMutation(t, crashed, "cm-taken", "taken")
+		if claimed := crashed.popQueueHead(); claimed.ClientMutationID != "cm-taken" {
+			t.Fatalf("claimed %q, want the queued message", claimed.ClientMutationID)
+		}
+		crashed.Close()
+
+		restored := resumeForMessage(t, dir, crashed.ID(), func(sess *Session) { startMutation(t, sess, "woke") })
+		runServeProbes(t, restored)
+		assertRanInOrder(t, restored, "taken", "woke")
+	})
+
+	t.Run("another client's message sent meanwhile", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		crashed := newOrderTestSession(t, dir, nil)
+		queueOneMutation(t, crashed, "cm-waiting", "waiting")
+		crashed.Close()
+
+		restored := resumeForMessage(t, dir, crashed.ID(), func(sess *Session) {
+			startMutation(t, sess, "other")
+			startMutation(t, sess, "woke")
+		})
+		runServeProbes(t, restored)
+		assertRanInOrder(t, restored, "waiting", "other", "woke")
+	})
+
+	t.Run("a start this daemon has not taken yet", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		crashed := newOrderTestSession(t, dir, nil)
+		startMutation(t, crashed, "waiting")
+		crashed.Close()
+
+		restored := resumeForMessage(t, dir, crashed.ID(), func(*Session) {})
+		startMutation(t, restored, "woke")
+		runServeProbes(t, restored)
+		assertRanInOrder(t, restored, "waiting", "woke")
+	})
+
+	t.Run("a Stop of the work it found", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		crashed := newOrderTestSession(t, dir, nil)
+		startMutation(t, crashed, "stopped")
+		crashed.Close()
+
+		restored := resumeForMessage(t, dir, crashed.ID(), func(*Session) {})
+		startMutation(t, restored, "woke")
+		stopped, err := restored.InterruptClientMutation(tripwireCtx(t), appwire.TurnInterruptParams{ClientMutationID: "stop"}, func() {})
+		if err != nil {
+			t.Fatalf("stop: %v", err)
+		}
+		if got := restored.clientMutations.Snapshot().Journal["cm-stopped"].StableTurnID; stopped.Receipt.TurnID != got {
+			t.Fatalf("Stop ended turn %q, want the message that was waiting first, %q", stopped.Receipt.TurnID, got)
+		}
+		runServeProbes(t, restored)
+		assertRanInOrder(t, restored, "woke")
+	})
 }

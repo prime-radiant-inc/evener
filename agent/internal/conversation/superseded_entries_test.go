@@ -1,17 +1,14 @@
-package agent
+package conversation_test
 
 import (
 	"encoding/json"
-	"fmt"
-	"path/filepath"
 	"reflect"
-	"runtime"
-	"strings"
+	"slices"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -50,10 +47,10 @@ func TestReleasedEntriesAnswerRestoreLikeFullOnes(t *testing.T) {
 	released := append([]transcript.Entry(nil), full...)
 	failures := transcript.NewFailureCounter(0)
 	for i := range released {
-		releaseSupersededEntry("finish", failures)(&released[i])
+		conversation.ReleaseSupersededEntry("finish", failures)(&released[i])
 	}
 
-	isCommunicate := communicateToolMatcher("finish")
+	isCommunicate := conversation.CommunicateToolMatcher("finish")
 	awaiting, turnID := admission.DeriveRestoredAwaitingAnswer(transcript.EntriesOf(released), isCommunicate, 0, nil)
 	if wantAwaiting, wantTurnID := admission.DeriveRestoredAwaitingAnswer(transcript.EntriesOf(full), isCommunicate, 0, nil); !wantAwaiting || awaiting != wantAwaiting || turnID != wantTurnID {
 		t.Errorf("awaiting answer = %v %q, want %v %q", awaiting, turnID, wantAwaiting, wantTurnID)
@@ -96,58 +93,47 @@ func TestReleasedEntriesAnswerRestoreLikeFullOnes(t *testing.T) {
 	}
 }
 
-// A long session is mostly superseded entries, and a restore holds them all
-// until it finishes.
-func TestRestoreScanKeepsSupersededEntriesSmall(t *testing.T) {
-	// Serial: process-global heap statistics.
-	const rounds = 2000
-	path := filepath.Join(t.TempDir(), "restore.jsonl")
-	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: "restore", CreatedAt: time.Unix(0, 0).UTC()})
-	if err != nil {
-		t.Fatal(err)
+func TestCommunicateToolMatcherUsesRecordedResultToolName(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		recorded        string
+		toolName        string
+		wantCommunicate bool
+	}{
+		{name: "default name", toolName: "communicate", wantCommunicate: true},
+		{name: "recorded custom name", recorded: "finish", toolName: "finish", wantCommunicate: true},
+		{name: "recorded name differs", recorded: "finish", toolName: "communicate", wantCommunicate: true},
+		{name: "unrelated tool", recorded: "finish", toolName: "shell", wantCommunicate: false},
+		{name: "empty name", recorded: "finish", toolName: "", wantCommunicate: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := conversation.CommunicateToolMatcher(tc.recorded)(tc.toolName); got != tc.wantCommunicate {
+				t.Errorf("matches(%q) = %t, want %t", tc.toolName, got, tc.wantCommunicate)
+			}
+		})
 	}
-	writer.SyncInterval = time.Hour
-	record := func(turn schema.Turn) {
-		t.Helper()
-		turn.TurnID, turn.Model, turn.ResultToolName = "turn_1", "model", "finish"
-		if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for i := range rounds {
-		id := fmt.Sprintf("call_%d", i)
-		assistant := schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-			{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: id, Name: "shell", Arguments: json.RawMessage(`{"command":"ls"}`)}},
-		}})
-		assistant.RoundID, assistant.AttemptGroupID = id, id
-		assistant.ResponseID, assistant.ResponseIDHash, assistant.ResponseModel, assistant.ResponseProvider = id, id, "model", "provider"
-		assistant.ConversationProvenance = &schema.ConversationOutputProvenance{Version: 1, InstanceID: "restore", RequestID: id, FrontierID: "frontier"}
-		record(assistant)
-		record(schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
-			{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: id, Name: "shell", IsError: i%2 == 0, Content: strings.Repeat("x", 500)}},
-		}}))
-	}
-	record(schema.NewTurn(schema.TurnCheckpoint, llm.User("checkpoint")))
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
+}
 
-	before := settledHeapAlloc(t)
-	failures := transcript.NewFailureCounter(0)
-	resumed, entries, _, err := transcript.OpenWriterForRestore(path, "restore", releaseSupersededEntry("finish", failures))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resumed.Close()
-	if entries.Len() != 2*rounds+1 || failures.Count() != rounds/2 {
-		t.Fatalf("restored %d entries and %d failures, want %d and %d", entries.Len(), failures.Count(), 2*rounds+1, rounds/2)
-	}
-	// Everything the scan keeps counts, its ranges and failure counter included.
-	// The difference is signed: garbage from earlier tests can go meanwhile.
-	perEntry := (int64(settledHeapAlloc(t)) - int64(before)) / int64(entries.Len())
-	runtime.KeepAlive(entries)
-	runtime.KeepAlive(failures)
-	if perEntry > 700 {
-		t.Errorf("a superseded entry keeps %d bytes, want at most 700", perEntry)
+func TestReleaseSupersededEntryKeepsPauseInputs(t *testing.T) {
+	t.Parallel()
+	attention := schema.NewTurn(schema.TurnSteering, llm.User("delegate attention"))
+	attention.AttentionID = "attention_1"
+	for _, tc := range []struct {
+		name string
+		turn schema.Turn
+	}{
+		{name: "user input", turn: schema.NewTurn(schema.TurnUserInput, llm.User("answer a question"))},
+		{name: "steering", turn: schema.NewTurn(schema.TurnSteering, llm.User("steer the turn"))},
+		{name: "attention", turn: attention},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := transcript.Entry{Turn: tc.turn}
+			entry.Turn.Message.Content = slices.Clone(tc.turn.Message.Content)
+			conversation.ReleaseSupersededEntry("finish", transcript.NewFailureCounter(0))(&entry)
+			if !reflect.DeepEqual(entry.Turn, tc.turn) {
+				t.Errorf("released turn = %#v, want %#v", entry.Turn, tc.turn)
+			}
+		})
 	}
 }

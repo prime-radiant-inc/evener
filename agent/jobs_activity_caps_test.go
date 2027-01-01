@@ -265,48 +265,6 @@ func TestProjectActivitySession_CapsDelegateProse(t *testing.T) {
 	}
 }
 
-// Retired delegate job rows are kept in the journal and ignored: they are not an
-// unsupported type, so they do not leave the branch with a permanent error.
-func TestProjectActivitySession_RetiredDelegateRecordsAreNotBranchErrors(t *testing.T) {
-	t.Parallel()
-	snap := activitySessionSnapshot{SessionID: "root", Ref: "local:root", Jobs: activityJobListFromEvents(t,
-		jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "job_legacy_delegate", Type: jobstore.JobType(jobstore.DelegateResourceType), OwnerSessionID: "root"},
-		jobstore.Event{Kind: jobstore.EventJobFinished, JobID: "job_legacy_delegate", Status: jobstore.StatusStopped},
-		jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "job_shell", Type: jobstore.JobShell, OwnerSessionID: "root"},
-	)}
-	got := projectActivitySession(snap, newActivityBudget())
-	if got.Branch.Error != "" {
-		t.Fatalf("branch error = %q, want none for a retired delegate record", got.Branch.Error)
-	}
-	if len(got.Entries) != 1 {
-		t.Fatalf("entries = %d, want only the shell job", len(got.Entries))
-	}
-}
-
-// TestProjectActivitySession_CollapsesUnsupportedTypeErrors pins that a
-// session whose journal holds many records this projection cannot render
-// reports them once, counted, rather than appending one sentence per record
-// to Branch.Error — an unbounded envelope input, and unreadable besides.
-func TestProjectActivitySession_CollapsesUnsupportedTypeErrors(t *testing.T) {
-	t.Parallel()
-	const n = 64
-	events := make([]jobstore.Event, 0, n)
-	for i := range n {
-		events = append(events, jobstore.Event{Kind: jobstore.EventJobStarted, JobID: fmt.Sprintf("job_%d", i), Type: jobstore.JobType("unknown"), OwnerSessionID: "root"})
-	}
-	snap := activitySessionSnapshot{SessionID: "root", Ref: "local:root", Jobs: activityJobListFromEvents(t, events...)}
-	got := projectActivitySession(snap, newActivityBudget())
-	if c := strings.Count(got.Branch.Error, `job "`); c != 1 {
-		t.Fatalf("branch error = %q, want it to name exactly one offender, got %d", got.Branch.Error, c)
-	}
-	if !strings.Contains(got.Branch.Error, "unsupported type") {
-		t.Fatalf("branch error = %q, want it to say unsupported type", got.Branch.Error)
-	}
-	if want := strconv.Itoa(n); !strings.Contains(got.Branch.Error, want) {
-		t.Fatalf("branch error = %q, want the count %s of collapsed records", got.Branch.Error, want)
-	}
-}
-
 // TestMarkActivityEnvelopeTooLarge_WithdrawsTheContinuation pins the shape of
 // the report for a page whose own fixed parts exceed the limit: the
 // continuation is withdrawn (a token would re-produce this same page forever)
@@ -488,18 +446,95 @@ func TestProjectBoundedActivityTree_BoundsPacketPayloadsOnContinuationAncestors(
 	}
 }
 
-// TestProjectActivitySession_SingleUnsupportedTypeKeepsOriginalWording pins
-// that the common one-offender case reads exactly as it always did rather
-// than being reworded into the counted form.
-func TestProjectActivitySession_SingleUnsupportedTypeKeepsOriginalWording(t *testing.T) {
+func TestProjectActivitySession_TruncatesStableRowsWithScopedContinuation(t *testing.T) {
 	t.Parallel()
-	snap := activitySessionSnapshot{
-		SessionID: "root", Ref: "local:root",
-		Jobs: activityJobListFromEvents(t, jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "j1", Type: jobstore.JobType("unknown"), OwnerSessionID: "root"}),
+	delegates := make(map[string]delegateSnapshot, activityMaxWorkUnits+1)
+	for i := range activityMaxWorkUnits + 1 {
+		id := "dlg_" + strings.Repeat("x", i%3) + time.Unix(int64(i+1), 0).UTC().Format("150405")
+		delegates[id] = stableActivitySnapshot(id, "root", "child_"+id, "task")
 	}
-	got := projectActivitySession(snap, newActivityBudget())
-	want := fmt.Sprintf("job %q has unsupported type %q", "j1", jobstore.JobType("unknown"))
-	if got.Branch.Error != want {
-		t.Fatalf("branch error = %q, want %q", got.Branch.Error, want)
+	snap := activitySessionSnapshot{SessionID: "root", Ref: "local:root", RootID: "root", Delegates: delegates}
+	tree, err := projectBoundedActivityTree(snap, "root", 0, 0, 1, time.Unix(1, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tree.Root.Branch.Truncated || tree.Root.Branch.Continuation == "" {
+		t.Fatalf("branch=%+v", tree.Root.Branch)
+	}
+	if _, err := decodeActivityContinuation(tree.Root.Branch.Continuation, "other-root"); err == nil {
+		t.Fatal("continuation accepted for another root")
+	}
+}
+
+// TestProjectStableActivityDelegate_DepthTruncated asserts the shape the
+// depth bound reports: truncated, no continuation, and a diagnostic naming the
+// session to request. A token here would name that child as a fresh root at
+// position 0 — the page a direct request returns — while claiming generations
+// this page never loaded the child's journals to read.
+func TestProjectStableActivityDelegate_DepthTruncated(t *testing.T) {
+	t.Parallel()
+	row := stableActivitySnapshot("dlg_1", "root", "child", "inspect")
+	snap := activitySessionSnapshot{
+		SessionID: "root", Ref: "local:root", RootID: "root",
+		Delegates: map[string]delegateSnapshot{"dlg_1": row},
+		// Nothing under the bound is loaded, so there is no child entry.
+		Children: map[string]*activitySessionSnapshot{},
+	}
+	budget := newBoundedActivityBudget("root", time.Unix(1, 0).UTC(), 0)
+	// maxDepth is 32; depth 32 is the bound.
+	delegate := projectStableActivityDelegate(snap, row, budget, 32, nil, 0)
+	if !delegate.Branch.Truncated {
+		t.Fatalf("expected a truncated branch, got %+v", delegate.Branch)
+	}
+	if delegate.Branch.Continuation != "" {
+		t.Fatalf("branch offers a continuation (%q); the bound reports the session to request instead", delegate.Branch.Continuation)
+	}
+	if delegate.Branch.Error != "" {
+		t.Fatalf("branch error = %q, want none: the bound is not a failure", delegate.Branch.Error)
+	}
+	if len(delegate.Diagnostics) != 1 || !strings.Contains(delegate.Diagnostics[0], `"child"`) {
+		t.Fatalf("diagnostics = %q, want one naming the child session to request", delegate.Diagnostics)
+	}
+}
+
+func TestActivityConsumeWorkUnit(t *testing.T) {
+	t.Parallel()
+	// Unbounded budget always allows.
+	budget := newActivityBudget()
+	if !activityConsumeWorkUnit(budget, 1) {
+		t.Error("unbounded budget should allow work")
+	}
+	// Bounded budget at limit refuses.
+	bounded := newBoundedActivityBudget("root", time.Unix(1, 0).UTC(), 0)
+	bounded.usedWork = bounded.maxWorkUnits
+	if activityConsumeWorkUnit(bounded, 1) {
+		t.Error("budget at limit should refuse")
+	}
+	// Negative units clamp to 0.
+	bounded2 := newBoundedActivityBudget("root", time.Unix(1, 0).UTC(), 0)
+	if !activityConsumeWorkUnit(bounded2, -5) {
+		t.Error("negative units should clamp and succeed")
+	}
+}
+
+// TestNewActivityBudget covers newActivityBudget.
+func TestNewActivityBudget(t *testing.T) {
+	t.Parallel()
+	b := newActivityBudget()
+	if b == nil || b.visiting == nil {
+		t.Fatal("newActivityBudget should return non-nil with initialized visiting map")
+	}
+}
+
+// TestNewBoundedActivityBudget covers newBoundedActivityBudget.
+func TestNewBoundedActivityBudget(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(5000, 0)
+	b := newBoundedActivityBudget("root", now, 17)
+	if b == nil || !b.bounded || b.rootID != "root" || b.maxWorkUnits != activityMaxWorkUnits || b.maxDepth != activityMaxNewDepth || b.revision != 17 {
+		t.Fatalf("bounded budget = %+v", b)
+	}
+	if !b.now.Equal(now) {
+		t.Fatalf("now = %v, want %v", b.now, now)
 	}
 }

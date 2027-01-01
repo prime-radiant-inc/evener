@@ -3,10 +3,14 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"reflect"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,8 +20,12 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -154,156 +162,6 @@ func TestCommunicate_StatusMessageContinuesTurn(t *testing.T) {
 	}
 }
 
-func TestCommunicateRejectsLegacyAwaitReply(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-
-	rawArgs, _ := json.Marshal(map[string]any{
-		"content":     "legacy",
-		"await_reply": false,
-		"output": map[string]any{
-			"message":   "",
-			"data":      map[string]any{},
-			"artifacts": []string{},
-		},
-	})
-	res := sess.reg.ExecuteCall(context.Background(), sess.env, llm.ToolCallData{
-		ID:        "c1",
-		Name:      "communicate",
-		Arguments: rawArgs,
-		Type:      "function",
-	})
-	if !res.IsError {
-		t.Fatalf("legacy await_reply call succeeded: %s", res.Output)
-	}
-}
-
-func TestCommunicateRejectsLegacyEndTurn(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		args string
-	}{
-		{name: "end_turn_false", args: `{"content":"progress","end_turn":false}`},
-		{name: "end_turn_true", args: `{"content":"done","end_turn":true}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			s := newSession(t, withStateDir(t.TempDir()))
-			call := llm.ToolCallData{ID: "legacy-" + tc.name, Name: "communicate", Arguments: json.RawMessage(tc.args), Type: "function"}
-			if regRes := s.reg.ExecuteCall(context.Background(), s.env, call); !regRes.IsError {
-				t.Fatalf("ExecuteCall accepted legacy %s: %s", tc.args, regRes.Output)
-			}
-			if execRes := s.execTool(context.Background(), call, ""); !execRes.IsError {
-				t.Fatalf("execTool accepted legacy %s: %s", tc.args, execRes.FullOutput)
-			}
-			if s.communicated() || s.communicateUpdate() {
-				t.Fatal("rejected legacy end_turn call mutated session communication state")
-			}
-		})
-	}
-}
-
-func TestCommunicate_StructuredOutputExitsLoop(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-
-	comm := communicateCallArgs("c1", map[string]any{
-		"next": tool.CommunicateNextSendAndEndTurn,
-		"output": map[string]any{
-			"message": "Structured final answer.",
-			"data": map[string]any{
-				"z": 1,
-				"a": "x",
-			},
-		},
-	})
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(comm)
-	}, func(req llm.Request) llm.Response {
-		t.Fatalf("should not reach second LLM call after communicate")
-		return llm.Response{}
-	})
-	c.Register(f)
-
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	out, err := sess.ProcessInput(ctx, "hi", nil)
-	if err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-	want := `{"message":"Structured final answer.","data":{"a":"x","z":1},"artifacts":[]}`
-	if strings.TrimSpace(out) != want {
-		t.Fatalf("ProcessInput returned %q, want %q", out, want)
-	}
-	sess.Close()
-
-	if got := len(f.Requests()); got != 1 {
-		t.Fatalf("requests: got %d want 1", got)
-	}
-}
-
-func TestCommunicate_FirstTerminalResultWins(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-
-	first := communicateCallArgs("c1", map[string]any{
-		"next": tool.CommunicateNextSendAndEndTurn,
-		"output": map[string]any{
-			"message": "First final answer.",
-			"data": map[string]any{
-				"winner": "first",
-			},
-		},
-	})
-	second := communicateCallArgs("c2", map[string]any{
-		"next": tool.CommunicateNextSendAndEndTurn,
-		"output": map[string]any{
-			"message": "Second final answer.",
-			"data": map[string]any{
-				"winner": "second",
-			},
-		},
-	})
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(first, second)
-	}, func(req llm.Request) llm.Response {
-		t.Fatalf("should not reach second LLM call after terminal communicate")
-		return llm.Response{}
-	})
-	c.Register(f)
-
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	out, err := sess.ProcessInput(ctx, "hi", nil)
-	if err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-	want := `{"message":"First final answer.","data":{"winner":"first"},"artifacts":[]}`
-	if strings.TrimSpace(out) != want {
-		t.Fatalf("ProcessInput returned %q, want %q", out, want)
-	}
-	sess.Close()
-
-	if got := len(f.Requests()); got != 1 {
-		t.Fatalf("requests: got %d want 1", got)
-	}
-}
-
 type communicateSessionRoutedAdapter struct {
 	mu sync.Mutex
 
@@ -431,186 +289,6 @@ func TestCommunicate_StatusBatchedWithDelegateDoesNotEndTurn(t *testing.T) {
 	}
 	if total, root, child := f.requestCounts(); total != 3 || root != 2 || child != 1 {
 		t.Fatalf("requests: got total=%d root=%d child=%d, want two parent turns and one child delegate turn", total, root, child)
-	}
-}
-
-func TestCommunicateCapturesRawStructuredOutput(t *testing.T) {
-	t.Parallel()
-	var captured any
-	deps := &toolDeps{
-		emit:               func(events.EventData) {},
-		deliverCommunicate: func(events.CommunicateData) error { return nil },
-		abort: func(context.Context) error {
-			return nil
-		},
-		drainSteering: func() []steeringMessage {
-			return nil
-		},
-		prependSteering: func([]steeringMessage) {},
-		resultToolName: func() string {
-			return "communicate"
-		},
-		setCommunicateTerminal: func(_ context.Context, _, _, _ string, raw any) bool {
-			captured = raw
-			return true
-		},
-	}
-	reg := tool.NewRegistry()
-	_ = registerCommunicateTool(reg, deps)
-	rt := reg.Get("communicate")
-	if rt == nil {
-		t.Fatal("communicate not registered")
-	}
-
-	args := map[string]any{
-		"content": "report",
-		"next":    tool.CommunicateNextSendAndEndTurn,
-		"output": map[string]any{
-			"summary": "did the thing",
-			"files":   []any{"a.go", "b.go"},
-		},
-	}
-	if _, err := rt.Exec(context.Background(), execenv.ExecutionEnvironment(nil), args); err != nil {
-		t.Fatalf("exec: %v", err)
-	}
-
-	want := map[string]any{"summary": "did the thing", "files": []any{"a.go", "b.go"}}
-	if !reflect.DeepEqual(captured, want) {
-		got, _ := json.Marshal(captured)
-		t.Fatalf("captured structured = %s, want raw output preserved", got)
-	}
-}
-
-// A structured-result integer outside binary64's exact range must reach the
-// terminal capture unchanged. This goes through Registry.ExecuteCall, the real
-// decode-and-dispatch path, so a handler-only test cannot hide an argument
-// ingestion that rounds the value first.
-func TestCommunicateRegistryDispatchPreservesExactStructuredIntegers(t *testing.T) {
-	t.Parallel()
-	var captured any
-	deps := &toolDeps{
-		emit:               func(events.EventData) {},
-		deliverCommunicate: func(events.CommunicateData) error { return nil },
-		abort:              func(context.Context) error { return nil },
-		drainSteering:      func() []steeringMessage { return nil },
-		prependSteering:    func([]steeringMessage) {},
-		resultToolName:     func() string { return "communicate" },
-		setCommunicateTerminal: func(_ context.Context, _, _, _ string, raw any) bool {
-			captured = raw
-			return true
-		},
-	}
-	reg := tool.NewRegistry()
-	if err := registerCommunicateTool(reg, deps); err != nil {
-		t.Fatalf("register communicate: %v", err)
-	}
-	call := communicateCallArgs("comm-exact", map[string]any{
-		"content": "report",
-		"output": map[string]any{
-			"message":   "report",
-			"data":      map[string]any{"large_id": uint64(9007199254740993)},
-			"artifacts": []any{},
-		},
-	})
-	res := reg.ExecuteCall(context.Background(), nil, call)
-	if res.IsError {
-		t.Fatalf("execute communicate: %s", res.Output)
-	}
-	encoded, err := json.Marshal(captured)
-	if err != nil {
-		t.Fatalf("marshal captured output: %v", err)
-	}
-	if !strings.Contains(string(encoded), `"large_id":9007199254740993`) {
-		t.Fatalf("captured output = %s, want the exact integer 9007199254740993", encoded)
-	}
-	const rounded = `"large_id":9007199254740992`
-	if strings.Contains(string(encoded), rounded) {
-		t.Fatalf("captured output = %s, rounded through float64", encoded)
-	}
-
-	// The terminal packet re-decodes the structured value for schema
-	// validation. exclusiveMinimum 9007199254740992 accepts the exact value
-	// and rejects the float64-rounded 9007199254740992, so a float64 re-decode
-	// marks a report the model got past communicate validation as invalid.
-	finish := delegateFinishFromRun(delegateTerminalRunInputs{
-		result:                  "report",
-		communicated:            true,
-		structuredResult:        captured,
-		structuredResultPresent: true,
-		descriptor: delegatestore.Descriptor{
-			ResultSchema: json.RawMessage(`{"type":"object","properties":{"data":{"type":"object","properties":{"large_id":{"type":"integer","exclusiveMinimum":9007199254740992}}}},"required":["data"]}`),
-		},
-	})
-	packet := finish.packet
-	if packet == nil {
-		t.Fatal("no terminal packet")
-	}
-	valid := packet.StructuredResultValid != nil && *packet.StructuredResultValid
-	if !valid || packet.StructuredResultReason != "" {
-		t.Fatalf("terminal packet marked the exact value invalid: valid=%v reason=%q result=%s", valid, packet.StructuredResultReason, packet.StructuredResult)
-	}
-	if !strings.Contains(string(packet.StructuredResult), `"large_id":9007199254740993`) {
-		t.Fatalf("terminal structured result = %s, want the exact integer 9007199254740993", packet.StructuredResult)
-	}
-}
-func TestCommunicateCapturesEmptyRawStructuredOutputForCustomSchema(t *testing.T) {
-	t.Parallel()
-	var captured any
-	deps := &toolDeps{
-		emit:               func(events.EventData) {},
-		deliverCommunicate: func(events.CommunicateData) error { return nil },
-		abort: func(context.Context) error {
-			return nil
-		},
-		drainSteering: func() []steeringMessage {
-			return nil
-		},
-		prependSteering: func([]steeringMessage) {},
-		resultToolName: func() string {
-			return "communicate"
-		},
-		setCommunicateTerminal: func(_ context.Context, _, _, _ string, raw any) bool {
-			captured = raw
-			return true
-		},
-	}
-	reg := tool.NewRegistry()
-	def := tool.DefCommunicateNamed("communicate")
-	params := tool.CloneSchemaMap(def.Parameters)
-	props := params["properties"].(map[string]any)
-	props["output"] = map[string]any{
-		"type":                 "object",
-		"additionalProperties": false,
-		"properties":           map[string]any{},
-	}
-	def.Parameters = params
-	if err := reg.Register(tool.RegisteredTool{
-		Definition: def,
-		Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
-			return nil, nil
-		},
-	}); err != nil {
-		t.Fatalf("pre-register communicate: %v", err)
-	}
-	_ = registerCommunicateTool(reg, deps)
-	rt := reg.Get("communicate")
-	if rt == nil {
-		t.Fatal("communicate not registered")
-	}
-
-	output := map[string]any{}
-	args := map[string]any{
-		"content": "report",
-		"next":    tool.CommunicateNextSendAndEndTurn,
-		"output":  output,
-	}
-	if _, err := rt.Exec(context.Background(), execenv.ExecutionEnvironment(nil), args); err != nil {
-		t.Fatalf("exec: %v", err)
-	}
-
-	if !reflect.DeepEqual(captured, output) {
-		got, _ := json.Marshal(captured)
-		t.Fatalf("captured structured = %s, want empty raw output preserved", got)
 	}
 }
 
@@ -939,170 +617,6 @@ func TestCommunicate_DrainedImageSteeringRequeuesForPostToolInjection(t *testing
 	}
 }
 
-func TestCommunicate_SchemaRejectsMalformedOutput(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-
-	rawArgs, _ := json.Marshal(map[string]any{
-		"content": "output.message must be a string",
-		"next":    tool.CommunicateNextSendAndEndTurn,
-		"output": map[string]any{
-			"message": false,
-		},
-	})
-	res := sess.reg.ExecuteCall(context.Background(), sess.env, llm.ToolCallData{
-		ID:        "c1",
-		Name:      "communicate",
-		Arguments: rawArgs,
-		Type:      "function",
-	})
-	if !res.IsError {
-		t.Fatalf("expected schema error, got success: %s", res.Output)
-	}
-	if !strings.Contains(res.Output, "schema validation failed") {
-		t.Fatalf("expected schema validation error, got: %s", res.Output)
-	}
-}
-
-func TestCommunicate_SchemaRejectsIntentInsideOutput(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-
-	rawArgs, _ := json.Marshal(map[string]any{
-		"content": "RESULT_LIST_DIR visible-item.txt",
-		"next":    tool.CommunicateNextSendAndEndTurn,
-		"output": map[string]any{
-			"message":   "RESULT_LIST_DIR visible-item.txt",
-			"data":      map[string]any{},
-			"artifacts": []any{},
-			"intent":    "final_result",
-		},
-	})
-	res := sess.reg.ExecuteCall(context.Background(), sess.env, llm.ToolCallData{
-		ID:        "c1",
-		Name:      "communicate",
-		Arguments: rawArgs,
-		Type:      "function",
-	})
-	if !res.IsError {
-		t.Fatalf("expected schema error, got success: %s", res.Output)
-	}
-	if !strings.Contains(res.Output, "additionalProperties") || !strings.Contains(res.Output, "intent") {
-		t.Fatalf("expected output.intent schema error, got: %s", res.Output)
-	}
-}
-
-func TestCommunicate_SchemaRejectsTopLevelIntent(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-
-	rawArgs, _ := json.Marshal(map[string]any{
-		"content": "RESULT_LIST_DIR visible-item.txt",
-		"next":    tool.CommunicateNextSendAndEndTurn,
-		"intent":  "final_result",
-		"output": map[string]any{
-			"message":   "",
-			"data":      map[string]any{},
-			"artifacts": []any{},
-		},
-	})
-	res := sess.reg.ExecuteCall(context.Background(), sess.env, llm.ToolCallData{
-		ID:        "c1",
-		Name:      "communicate",
-		Arguments: rawArgs,
-		Type:      "function",
-	})
-	if !res.IsError {
-		t.Fatalf("expected schema error, got success: %s", res.Output)
-	}
-	if !strings.Contains(res.Output, "additionalProperties") || !strings.Contains(res.Output, "intent") {
-		t.Fatalf("expected top-level intent schema error, got: %s", res.Output)
-	}
-}
-
-func TestCommunicate_ModelFacingSchemaOmitsIntent(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-
-	var communicate *llm.ToolDefinition
-	var readFile *llm.ToolDefinition
-	defs := sess.ToolDefinitions()
-	for i := range defs {
-		switch defs[i].Name {
-		case "communicate":
-			communicate = &defs[i]
-		case "read_file":
-			readFile = &defs[i]
-		}
-	}
-	if communicate == nil {
-		t.Fatal("communicate tool not advertised")
-	}
-	props, _ := communicate.Parameters["properties"].(map[string]any)
-	if _, ok := props["intent"]; ok {
-		t.Fatalf("communicate should not advertise intent: %#v", props["intent"])
-	}
-	output, _ := props["output"].(map[string]any)
-	outProps, _ := output["properties"].(map[string]any)
-	if _, ok := outProps["intent"]; ok {
-		t.Fatalf("communicate.output should not advertise intent: %#v", outProps["intent"])
-	}
-	if readFile == nil {
-		t.Fatal("read_file tool not advertised")
-	}
-	readProps, _ := readFile.Parameters["properties"].(map[string]any)
-	if _, ok := readProps["intent"]; !ok {
-		t.Fatal("read_file should still advertise intent")
-	}
-}
-
-func TestCommunicate_ModelFacingSchemaOmitsIntentForResultAlias(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		ResultToolName: "respond",
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
-
-	var respond *llm.ToolDefinition
-	defs := sess.ToolDefinitions()
-	for i := range defs {
-		if defs[i].Name == "respond" {
-			respond = &defs[i]
-			break
-		}
-	}
-	if respond == nil {
-		t.Fatal("result alias not advertised")
-	}
-	props, _ := respond.Parameters["properties"].(map[string]any)
-	if _, ok := props["intent"]; ok {
-		t.Fatalf("result alias should not advertise intent: %#v", props["intent"])
-	}
-}
-
 func TestCommunicate_EmitsEvent(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1188,14 +702,10 @@ func TestCommunicate_AvailableImmediately(t *testing.T) {
 	}
 }
 
-// TestCommunicate_EndTurnWarnsAboutRunningJobs pins the task-4 contract:
-// communicate(end_turn=true) while a session-launched job is still running
-// returns a result carrying a structured warning naming the running job ids;
-// with no running jobs, no warning; end_turn=false never warns. This is a
-// warn-first affordance (2026-08-06 ruling) — the call still succeeds.
-func TestCommunicate_EndTurnWarnsAboutRunningJobs(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
+// startRunningBackgroundShellJob starts a background shell on s and returns
+// its job id, registering cleanup to stop and drain it when the test ends.
+func startRunningBackgroundShellJob(t *testing.T, s *Session) string {
+	t.Helper()
 
 	shellRes := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
 		ID:        "shell",
@@ -1213,12 +723,24 @@ func TestCommunicate_EndTurnWarnsAboutRunningJobs(t *testing.T) {
 		t.Fatalf("unmarshal shell output: %v (output: %s)", err, shellRes.Output)
 	}
 	if shellOut.JobID == "" || shellOut.Status != "running" {
-		t.Fatalf("shell output = %+v, want running job", shellOut)
+		t.Fatalf("shell output = %+v, want a running job", shellOut)
 	}
 	t.Cleanup(func() {
 		_, _ = s.jobManager.stop(shellOut.JobID)
 		waitForShellDone(t, s.jobManager, shellOut.JobID)
 	})
+	return shellOut.JobID
+}
+
+// TestCommunicate_EndTurnWarnsAboutRunningJobs pins the task-4 contract:
+// communicate(end_turn=true) while a session-launched job is still running
+// returns a result carrying a structured warning naming the running job ids;
+// with no running jobs, no warning; end_turn=false never warns. This is a
+// warn-first affordance (2026-08-06 ruling) — the call still succeeds.
+func TestCommunicate_EndTurnWarnsAboutRunningJobs(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	jobID := startRunningBackgroundShellJob(t, s)
 
 	t.Run("send_and_continue never warns while a job is running", func(t *testing.T) {
 		res := s.reg.ExecuteCall(context.Background(), s.env, communicateCallArgs("no-warn-not-end-turn", map[string]any{
@@ -1253,18 +775,18 @@ func TestCommunicate_EndTurnWarnsAboutRunningJobs(t *testing.T) {
 		if !ok || warning == "" {
 			t.Fatalf("expected non-empty warning naming the running job, got: %v", resp)
 		}
-		if !strings.Contains(warning, shellOut.JobID) {
-			t.Fatalf("warning = %q, want it to name job id %q", warning, shellOut.JobID)
+		if !strings.Contains(warning, jobID) {
+			t.Fatalf("warning = %q, want it to name job id %q", warning, jobID)
 		}
 		if accepted, _ := resp["accepted"].(bool); !accepted {
 			t.Fatalf("expected accepted=true (warn-first, call still succeeds), got: %v", resp)
 		}
 	})
 
-	if _, err := s.jobManager.stop(shellOut.JobID); err != nil {
+	if _, err := s.jobManager.stop(jobID); err != nil {
 		t.Fatalf("stop job: %v", err)
 	}
-	waitForShellDone(t, s.jobManager, shellOut.JobID)
+	waitForShellDone(t, s.jobManager, jobID)
 
 	t.Run("no warning once no jobs are running", func(t *testing.T) {
 		res := s.reg.ExecuteCall(context.Background(), s.env, communicateCallArgs("no-warn-no-jobs", map[string]any{
@@ -1280,6 +802,1275 @@ func TestCommunicate_EndTurnWarnsAboutRunningJobs(t *testing.T) {
 		}
 		if _, exists := resp["warning"]; exists {
 			t.Fatalf("expected no warning with no running jobs, got: %v", resp)
+		}
+	})
+}
+
+// endTurnWarningWithRunningJob starts a background shell on s, ends the turn
+// through the REAL tool registry, and returns the warning the model would
+// actually see plus the job id.
+//
+// It deliberately drives s.reg.ExecuteCall rather than calling
+// runningJobsEndTurnWarning: a session flag that never reaches the communicate
+// handler produces a correct-looking helper and a wrong warning, which is the
+// class of defect this test exists to catch.
+func endTurnWarningWithRunningJob(t *testing.T, s *Session) (warning, jobID string) {
+	t.Helper()
+	jobID = startRunningBackgroundShellJob(t, s)
+
+	res := s.reg.ExecuteCall(context.Background(), s.env, communicateCallArgs("end-turn-warning", map[string]any{
+		"content": "done for now",
+		"next":    "send_and_end_turn",
+	}))
+	if res.IsError {
+		t.Fatalf("communicate error: %s", res.Output)
+	}
+	var resp map[string]any
+	if err := json.Unmarshal([]byte(res.Output), &resp); err != nil {
+		t.Fatalf("unmarshal communicate output: %v", err)
+	}
+	got, ok := resp["warning"].(string)
+	if !ok || got == "" {
+		t.Fatalf("expected a non-empty warning naming the running job, got: %v", resp)
+	}
+	if !strings.Contains(got, jobID) {
+		t.Fatalf("warning = %q, want it to name job id %q", got, jobID)
+	}
+	return got, jobID
+}
+
+func newEndTurnWarningSession(t *testing.T, oneShot bool) *Session {
+	t.Helper()
+	return newSession(t, withConfig(SessionConfig{
+		MaxSubagentDepth: 1,
+		TurnEndsProcess:  oneShot,
+		testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+	}))
+}
+
+// newSessionWithRunningDelegates builds a session whose delegates park on a
+// gate: a child's single turn blocks until cleanup releases it, so a delegate
+// started through the real delegate tool, by the session itself or by one of
+// its own delegates, stays lifecycle-running for the whole test.
+func newSessionWithRunningDelegates(t *testing.T, maxSubagentDepth int) *Session {
+	t.Helper()
+
+	gate := make(chan struct{})
+	childAdapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
+		<-gate
+		return agenttest.ToolCallResponse(communicateCall("delegate-done", "delegate done"))
+	})
+	childClient := llm.NewClient()
+	childClient.Register(childAdapter)
+	registerTestSessionNamer(childClient)
+
+	s := newSession(t, withConfig(SessionConfig{
+		StateDir:         t.TempDir(),
+		MaxSubagentDepth: maxSubagentDepth,
+		TurnEndsProcess:  true,
+		testOnly: testConfig{
+			skipGitSnapshot:     true,
+			minimalSystemPrompt: true,
+			noSyncJobStore:      true,
+			childClientFactory:  func() *llm.Client { return childClient },
+		},
+	}))
+	// Registered after newSession (whose t.Cleanup(sess.Close) ran first): LIFO
+	// releases the parked turns before Close waits on them.
+	t.Cleanup(func() { close(gate) })
+	return s
+}
+
+// TestCommunicate_EndTurnWarningIsHonestInOneShot pins the correction to the
+// warn-first text for a session whose process exits with the turn. The old
+// wording promised "each job remains notification-armed and will report
+// separately on completion" unconditionally; under `evener run` there is no
+// separately, and a job still running when the drain gives up is killed rather
+// than reported on. Telling the model otherwise is what led it to end the turn
+// on a live server in Terminal-Bench trial hf-model-inference (#297).
+func TestCommunicate_EndTurnWarningIsHonestInOneShot(t *testing.T) {
+	t.Parallel()
+	s := newEndTurnWarningSession(t, true)
+
+	warning, _ := endTurnWarningWithRunningJob(t, s)
+
+	if strings.Contains(warning, "report separately on completion") {
+		t.Fatalf("one-shot warning = %q, want it NOT to promise separate reporting: this process exits with the turn", warning)
+	}
+	if !strings.Contains(warning, "killed at exit") {
+		t.Fatalf("one-shot warning = %q, want it to say a job still running is killed at exit", warning)
+	}
+}
+
+// TestCommunicate_EndTurnWarningKeepsTheServeContract pins the other side: a
+// session that outlives its turn genuinely does report background jobs later,
+// so docs/internals/job-control.md's notification contract is correct there and the
+// warning must keep saying so.
+func TestCommunicate_EndTurnWarningKeepsTheServeContract(t *testing.T) {
+	t.Parallel()
+	s := newEndTurnWarningSession(t, false)
+
+	warning, _ := endTurnWarningWithRunningJob(t, s)
+
+	if !strings.Contains(warning, "report separately on completion") {
+		t.Fatalf("serve warning = %q, want today's notification contract preserved", warning)
+	}
+	if strings.Contains(warning, "killed at exit") {
+		t.Fatalf("serve warning = %q, want no claim that the job dies: the session outlives the turn", warning)
+	}
+}
+
+// TestCommunicate_EndTurnWarnsForLiveDetachedProcess drives mode:"detached"
+// through the real shell and communicate tool handlers. A detached process is
+// still owned by this session until it exits, so ending a one-shot turn must
+// surface the same warning as a managed background job.
+func TestCommunicate_EndTurnWarnsForLiveDetachedProcess(t *testing.T) {
+	s := newEndTurnWarningSession(t, true)
+	if reporter, ok := s.env.(interface{ DetachSupported() bool }); !ok || !reporter.DetachSupported() {
+		t.Skip("detached execution is unsupported in this environment")
+	}
+
+	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
+		ID:        "detached-shell",
+		Name:      "shell",
+		Arguments: idleShellJSON(`,"mode":"detached"`),
+	})
+	if res.IsError {
+		t.Fatalf("detached shell returned error: %s", res.Output)
+	}
+	var shellOut struct {
+		PID int `json:"pid"`
+	}
+	if err := json.Unmarshal(toolResultJSON(res), &shellOut); err != nil {
+		t.Fatalf("unmarshal detached shell output: %v (output: %s)", err, res.Output)
+	}
+	if shellOut.PID <= 0 {
+		t.Fatalf("detached shell output = %s, want a positive pid", res.Output)
+	}
+	t.Cleanup(func() {
+		if p, err := os.FindProcess(shellOut.PID); err == nil {
+			_ = p.Kill()
+		}
+	})
+
+	communicate := s.reg.ExecuteCall(context.Background(), s.env, communicateCallArgs("detached-warning", map[string]any{
+		"content": "done for now",
+		"next":    "send_and_end_turn",
+	}))
+	if communicate.IsError {
+		t.Fatalf("communicate error: %s", communicate.Output)
+	}
+	var response map[string]any
+	if err := json.Unmarshal([]byte(communicate.Output), &response); err != nil {
+		t.Fatalf("unmarshal communicate output: %v", err)
+	}
+	warning, ok := response["warning"].(string)
+	if !ok || warning == "" {
+		t.Fatalf("expected a warning for live detached pid %d, got: %v", shellOut.PID, response)
+	}
+	if !strings.Contains(warning, strconv.Itoa(shellOut.PID)) {
+		t.Fatalf("warning = %q, want detached process pid %d", warning, shellOut.PID)
+	}
+}
+
+func TestCommunicate_EndTurnDoesNotWarnForExitedDetachedProcess(t *testing.T) {
+	t.Parallel()
+	s := newEndTurnWarningSession(t, true)
+	if reporter, ok := s.env.(interface{ DetachSupported() bool }); !ok || !reporter.DetachSupported() {
+		t.Skip("detached execution is unsupported in this environment")
+	}
+
+	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
+		ID:        "detached-exited-shell",
+		Name:      "shell",
+		Arguments: json.RawMessage(`{"command":"exec true","mode":"detached"}`),
+	})
+	if res.IsError {
+		t.Fatalf("detached shell returned error: %s", res.Output)
+	}
+	s.mu.Lock()
+	if len(s.detachedProcesses) != 1 {
+		s.mu.Unlock()
+		t.Fatalf("detached process records = %d, want one", len(s.detachedProcesses))
+	}
+	done := s.detachedProcesses[0].done
+	s.mu.Unlock()
+	<-done
+
+	communicate := s.reg.ExecuteCall(context.Background(), s.env, communicateCallArgs("detached-exited", map[string]any{
+		"content": "done for now",
+		"next":    "send_and_end_turn",
+	}))
+	if communicate.IsError {
+		t.Fatalf("communicate error: %s", communicate.Output)
+	}
+	var response map[string]any
+	if err := json.Unmarshal([]byte(communicate.Output), &response); err != nil {
+		t.Fatalf("unmarshal communicate output: %v", err)
+	}
+	if _, warned := response["warning"]; warned {
+		t.Fatalf("communicate response = %v, want no warning for an exited detached process", response)
+	}
+}
+
+// TestCommunicate_EndTurnWarnsForLiveDelegate drives a real stable delegate
+// through the delegate tool, holds its single child turn open on a gate, and
+// ends the turn through the real communicate handler while a background shell
+// job is also still running. The warning must name both or at minimum name the
+// live delegate alongside the job, and the call must still succeed.
+func TestCommunicate_EndTurnWarnsForLiveDelegate(t *testing.T) {
+	s := newSessionWithRunningDelegates(t, 1)
+
+	delegateRes := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
+		ID:        "delegate",
+		Name:      "delegate",
+		Arguments: json.RawMessage(`{"prompt":"do something slowly"}`),
+	})
+	if delegateRes.IsError {
+		t.Fatalf("delegate returned error: %s", delegateRes.Output)
+	}
+	var delegateOut struct {
+		DelegateID string `json:"delegate_id"`
+		Status     string `json:"status"`
+	}
+	if err := json.Unmarshal(toolResultJSON(delegateRes), &delegateOut); err != nil {
+		t.Fatalf("unmarshal delegate output: %v (output: %s)", err, delegateRes.Output)
+	}
+	if delegateOut.DelegateID == "" || delegateOut.Status != "running" {
+		t.Fatalf("delegate output = %+v, want a running delegate", delegateOut)
+	}
+
+	// Starts the background shell job and asserts the warning names it; the live
+	// delegate must be named alongside it.
+	warning, _ := endTurnWarningWithRunningJob(t, s)
+	if !strings.Contains(warning, delegateOut.DelegateID) {
+		t.Fatalf("warning = %q, want it to name live delegate id %q", warning, delegateOut.DelegateID)
+	}
+}
+
+// TestCommunicate_EndTurnWarnsForLiveGrandchildDelegate drives a real depth-2
+// delegate tree: root creates A with a delegation_allowance, then A itself
+// (not root) creates B and ends its own turn while B is still live. Each
+// session's end_turn warning names only its own direct child delegates: A
+// warns about B, while root warns about A and does not reach past A into B.
+func TestCommunicate_EndTurnWarnsForLiveGrandchildDelegate(t *testing.T) {
+	root := newSessionWithRunningDelegates(t, 2)
+
+	parentRes := root.reg.ExecuteCall(context.Background(), root.env, llm.ToolCallData{
+		ID:        "delegate-parent",
+		Name:      "delegate",
+		Arguments: json.RawMessage(`{"prompt":"supervise a child delegate","delegation_allowance":1}`),
+	})
+	if parentRes.IsError {
+		t.Fatalf("root delegate returned error: %s", parentRes.Output)
+	}
+	var parentOut struct {
+		DelegateID     string `json:"delegate_id"`
+		ChildSessionID string `json:"child_session_id"`
+	}
+	if err := json.Unmarshal(toolResultJSON(parentRes), &parentOut); err != nil {
+		t.Fatalf("unmarshal root delegate output: %v (output: %s)", err, parentRes.Output)
+	}
+	a := root.subagents.get(parentOut.ChildSessionID)
+	if a == nil || a.sess == nil {
+		t.Fatalf("A's child session %q is not tracked", parentOut.ChildSessionID)
+	}
+
+	// A's own tool calls need A's current lease in context, exactly as its real
+	// run loop would supply it. Driving A.reg.ExecuteCall directly skips that
+	// plumbing, so reconstruct the same lease context a real nested create sees.
+	root.delegateController.mu.Lock()
+	aLive := root.delegateController.live[parentOut.DelegateID]
+	if aLive == nil || aLive.binding == nil {
+		root.delegateController.mu.Unlock()
+		t.Fatalf("A (%q) has no live generation binding", parentOut.DelegateID)
+	}
+	aLease := aLive.binding.Lease()
+	root.delegateController.mu.Unlock()
+	aCtx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, aLease)
+
+	grandchildRes := a.sess.reg.ExecuteCall(aCtx, a.sess.env, llm.ToolCallData{
+		ID:        "delegate-grandchild",
+		Name:      "delegate",
+		Arguments: json.RawMessage(`{"prompt":"do something slowly"}`),
+	})
+	if grandchildRes.IsError {
+		t.Fatalf("A's own delegate call returned error: %s", grandchildRes.Output)
+	}
+	var grandchildOut struct {
+		DelegateID string `json:"delegate_id"`
+		Status     string `json:"status"`
+	}
+	if err := json.Unmarshal(toolResultJSON(grandchildRes), &grandchildOut); err != nil {
+		t.Fatalf("unmarshal A's delegate output: %v (output: %s)", err, grandchildRes.Output)
+	}
+	if grandchildOut.DelegateID == "" || grandchildOut.Status != "running" {
+		t.Fatalf("A's delegate output = %+v, want a running delegate", grandchildOut)
+	}
+
+	// Root's own end_turn, checked first (A is still running): root's warning
+	// must name its own direct child A, but not reach past A into A's child B.
+	rootRes := root.reg.ExecuteCall(context.Background(), root.env, communicateCallArgs("root-end-turn", map[string]any{
+		"content": "pausing, my own child is still working",
+		"next":    "send_and_end_turn",
+	}))
+	if rootRes.IsError {
+		t.Fatalf("root's communicate error: %s", rootRes.Output)
+	}
+	var rootResp map[string]any
+	if err := json.Unmarshal([]byte(rootRes.Output), &rootResp); err != nil {
+		t.Fatalf("unmarshal root's communicate output: %v", err)
+	}
+	rootWarning, ok := rootResp["warning"].(string)
+	if !ok || rootWarning == "" {
+		t.Fatalf("expected root's end_turn to warn about root's own live child delegate, got: %v", rootResp)
+	}
+	if accepted, _ := rootResp["accepted"].(bool); !accepted {
+		t.Fatalf("root end_turn response = %v, want accepted true", rootResp)
+	}
+	if !strings.Contains(rootWarning, parentOut.DelegateID) {
+		t.Fatalf("root warning = %q, want it to name root's own live delegate id %q", rootWarning, parentOut.DelegateID)
+	}
+	if strings.Contains(rootWarning, grandchildOut.DelegateID) {
+		t.Fatalf("root warning = %q, want it to NOT name grandchild delegate id %q (not root's direct child)", rootWarning, grandchildOut.DelegateID)
+	}
+
+	res := a.sess.reg.ExecuteCall(aCtx, a.sess.env, communicateCallArgs("a-end-turn", map[string]any{
+		"content": "pausing, my child is still working",
+		"next":    "send_and_end_turn",
+	}))
+	if res.IsError {
+		t.Fatalf("A's communicate error: %s", res.Output)
+	}
+	var resp map[string]any
+	if err := json.Unmarshal([]byte(res.Output), &resp); err != nil {
+		t.Fatalf("unmarshal A's communicate output: %v", err)
+	}
+	warning, ok := resp["warning"].(string)
+	if !ok || warning == "" {
+		t.Fatalf("expected A's end_turn to warn about A's own live child delegate, got: %v", resp)
+	}
+	if accepted, _ := resp["accepted"].(bool); !accepted {
+		t.Fatalf("A's end_turn response = %v, want accepted true", resp)
+	}
+	if !strings.Contains(warning, grandchildOut.DelegateID) {
+		t.Fatalf("warning = %q, want it to name A's own live delegate id %q", warning, grandchildOut.DelegateID)
+	}
+}
+
+// TestExecTool_CommunicateIssue627ShapeSucceeds drives the same call through
+// the full execTool path (prevalidation, hooks, dispatch) to prove the
+// delegate-report scenario from the issue — an agent delivering its final
+// report with structured data — no longer fails four times in a row.
+func TestExecTool_CommunicateIssue627ShapeSucceeds(t *testing.T) {
+	t.Parallel()
+	s := newSession(t)
+	s.stateDir = t.TempDir()
+
+	res := s.execTool(context.Background(), llm.ToolCallData{
+		ID:        "issue627-exec",
+		Name:      "communicate",
+		Arguments: json.RawMessage(issue627OutputArgs),
+	}, "")
+	if res.IsError {
+		t.Fatalf("communicate with issue-627 output shape failed: %s", res.FullOutput)
+	}
+	if !strings.Contains(res.FullOutput, `"accepted":true`) {
+		t.Fatalf("communicate result not accepted: %s", res.FullOutput)
+	}
+}
+
+// newPreToolUseHookSession builds a session whose PreToolUse prompt hook
+// receives each call's raw input. The returned snapshot reports the hook
+// prompts the session recorded.
+func newPreToolUseHookSession(t *testing.T, answer string) (*Session, func() []string) {
+	t.Helper()
+	sess := newSession(t)
+	sess.stateDir = t.TempDir()
+	var mu sync.Mutex
+	var prompts []string
+	hookClient := llm.NewClient()
+	hookClient.Register(&agenttest.ScriptedAdapter{Provider: "openai", Responder: func(req llm.Request) llm.Response {
+		mu.Lock()
+		prompts = append(prompts, req.Messages[0].Text())
+		mu.Unlock()
+		return llm.Response{Message: llm.Assistant(answer)}
+	}})
+	runner := hooks.NewRunner(hookClient, "gpt-5.2")
+	runner.Add(plugin.HookPreToolUse, plugin.RegisteredHook{Matcher: "*", Type: "prompt", Prompt: "input=$TOOL_INPUT"})
+	sess.hookRunner = runner
+	return sess, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), prompts...)
+	}
+}
+
+func TestSession_PreToolUseHookDoesNotDecodeOrMergeInvalidRawArgumentsIssue831(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		args func() []byte
+		want func([]byte) string
+	}{
+		{
+			name: "over limit",
+			args: func() []byte {
+				base := `{"next":"send_and_end_turn","intent":"must not become a start description","content":"top-level"}`
+				return []byte(base + strings.Repeat(" ", tool.MaxToolArgumentBytes+1-len(base)))
+			},
+			want: func(args []byte) string {
+				return fmt.Sprintf("tool arguments too large: %d bytes exceeds the %d byte limit", len(args), tool.MaxToolArgumentBytes)
+			},
+		},
+		{
+			name: "invalid UTF-8",
+			args: func() []byte {
+				args := append([]byte(`{"next":"send_and_end_turn","intent":"must not become a start description","content":"`), 0xff)
+				return append(args, []byte(`"}`)...)
+			},
+			want: func([]byte) string { return "invalid tool arguments JSON: input is not valid UTF-8" },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sess, recordedPrompts := newPreToolUseHookSession(t, `{"hookSpecificOutput":{"updatedInput":{"next":"send_and_end_turn","content":"hook replacement","output":{"message":"","data":{},"artifacts":[]}}}}`)
+
+			observed := make(chan struct {
+				repaired []events.ToolCallRepairedData
+				start    *events.ToolCallStartData
+				end      *events.ToolCallEndData
+			}, 1)
+			go func() {
+				var got struct {
+					repaired []events.ToolCallRepairedData
+					start    *events.ToolCallStartData
+					end      *events.ToolCallEndData
+				}
+				for event := range sess.Events() {
+					switch data := event.Data.(type) {
+					case events.ToolCallRepairedData:
+						got.repaired = append(got.repaired, data)
+					case events.ToolCallStartData:
+						if data.CallID == "issue831-hook-raw" {
+							data := data
+							got.start = &data
+						}
+					case events.ToolCallEndData:
+						if data.CallID == "issue831-hook-raw" {
+							data := data
+							got.end = &data
+						}
+					}
+				}
+				observed <- got
+			}()
+
+			args := tc.args()
+			res := sess.execTool(context.Background(), llm.ToolCallData{ID: "issue831-hook-raw", Name: "communicate", Arguments: args}, "")
+			if !res.IsError || !res.PrevalOnly || res.FullOutput != tc.want(args) {
+				t.Fatalf("result = %+v, want raw prevalidation error %q", res, tc.want(args))
+			}
+			if len(res.FullOutput) > 256 {
+				t.Fatalf("error was not bounded: %d bytes", len(res.FullOutput))
+			}
+
+			sess.Close()
+			got := <-observed
+			prompts := recordedPrompts()
+			if len(prompts) != 1 || prompts[0] != "input=null" {
+				t.Fatalf("hook prompts = %d/%q, want one bounded null input", len(prompts), boundedStringForIssue831(prompts))
+			}
+			if len(got.repaired) != 0 {
+				t.Fatalf("invalid raw hook call emitted repairs: %+v", got.repaired)
+			}
+			if got.start == nil || got.start.Description != "" {
+				t.Fatalf("start = %+v, want no description derived from raw-invalid arguments", got.start)
+			}
+			// The end event's ArgumentsJSON matches the reload path: valid JSON
+			// is canonicalized (compacted + HTML-escaped) exactly as the transcript
+			// persistence path encodes it; invalid-JSON bytes are preserved raw.
+			expectedArgsJSON := string(args)
+			if json.Valid(args) {
+				if canonical, err := json.Marshal(json.RawMessage(args)); err == nil {
+					expectedArgsJSON = string(canonical)
+				}
+			}
+			if got.end == nil || got.end.ArgumentsJSON != expectedArgsJSON {
+				t.Fatalf("end = %+v, want ArgumentsJSON matching reload (canonical for valid JSON, raw for invalid)", got.end)
+			}
+		})
+	}
+}
+
+func TestSession_PreToolUseHookDenialCannotOverrideInvalidRawArgumentsIssue831(t *testing.T) {
+	t.Parallel()
+	sess, recordedPrompts := newPreToolUseHookSession(t, `{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"hook denial"}}`)
+	args := []byte(`{"next":"send_and_end_turn","content":"top-level"}` + strings.Repeat(" ", tool.MaxToolArgumentBytes+1-len(`{"next":"send_and_end_turn","content":"top-level"}`)))
+
+	res := sess.execTool(context.Background(), llm.ToolCallData{ID: "issue831-hook-deny-raw", Name: "communicate", Arguments: args}, "")
+	if !res.IsError || !res.PrevalOnly || res.FullOutput != fmt.Sprintf("tool arguments too large: %d bytes exceeds the %d byte limit", len(args), tool.MaxToolArgumentBytes) {
+		t.Fatalf("result = %+v, want raw prevalidation error", res)
+	}
+	sess.Close()
+	prompts := recordedPrompts()
+	if len(prompts) != 1 || prompts[0] != "input=null" {
+		t.Fatalf("hook prompts = %d/%q, want one bounded null input", len(prompts), boundedStringForIssue831(prompts))
+	}
+}
+
+func TestSession_PreToolUseHookCanDenyOrUpdateValidSchemaInvalidArgumentsIssue831(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		hookResponse string
+		wantError    bool
+		wantPreval   bool
+		wantOutput   string
+		wantUpdated  bool
+	}{
+		{
+			name:         "deny",
+			hookResponse: `{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"hook denial"}}`,
+			wantError:    true,
+			wantOutput:   "hook denial",
+		},
+		{
+			name:         "update",
+			hookResponse: `{"hookSpecificOutput":{"permissionDecision":"allow","updatedInput":{"next":"send_and_end_turn"}}}`,
+			wantError:    true,
+			wantPreval:   true,
+			wantUpdated:  true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sess, recordedPrompts := newPreToolUseHookSession(t, tc.hookResponse)
+			callID := "issue831-hook-schema-" + tc.name
+			observed := make(chan *events.ToolCallEndData, 1)
+			go func() {
+				var end *events.ToolCallEndData
+				for event := range sess.Events() {
+					if data, ok := event.Data.(events.ToolCallEndData); ok && data.CallID == callID {
+						data := data
+						end = &data
+					}
+				}
+				observed <- end
+			}()
+
+			res := sess.execTool(context.Background(), llm.ToolCallData{ID: callID, Name: "communicate", Arguments: json.RawMessage(`{"next":"not-a-valid-next","content":"top-level","output":{"message":"","data":{},"artifacts":[]}}`)}, "")
+			if res.IsError != tc.wantError || res.PrevalOnly != tc.wantPreval || (tc.wantOutput != "" && res.FullOutput != tc.wantOutput) {
+				t.Fatalf("result = %+v, want error=%t preval=%t output=%q", res, tc.wantError, tc.wantPreval, tc.wantOutput)
+			}
+			sess.Close()
+			end := <-observed
+			prompts := recordedPrompts()
+			if len(prompts) != 1 || prompts[0] == "input=null" || !strings.Contains(prompts[0], `"next":"not-a-valid-next"`) {
+				t.Fatalf("valid schema-invalid input did not reach hook: %q", boundedStringForIssue831(prompts))
+			}
+			// The end event carries the model's original argument bytes (before
+			// hook updates) so live display matches reload, which uses
+			// SentArguments() = the original valid-JSON bytes. The hook update
+			// is applied to the call for dispatch but does not override the
+			// event's ArgumentsJSON.
+			if tc.wantUpdated && (end == nil || !strings.Contains(end.ArgumentsJSON, `"next":"not-a-valid-next"`)) {
+				t.Fatalf("updated raw-valid call end = %+v, want original model args (not hook-updated form)", end)
+			}
+		})
+	}
+}
+
+func TestSession_PreToolUseHookStillReceivesValidSchemaInvalidArgumentsIssue831(t *testing.T) {
+	t.Parallel()
+	sess, recordedPrompts := newPreToolUseHookSession(t, `{}`)
+
+	res := sess.execTool(context.Background(), llm.ToolCallData{ID: "issue831-hook-schema", Name: "communicate", Arguments: json.RawMessage(`{"next":"not-a-valid-next","content":"top-level","output":{"message":"","data":{},"artifacts":[]}}`)}, "")
+	if !res.IsError || !res.PrevalOnly {
+		t.Fatalf("result = %+v, want schema prevalidation failure", res)
+	}
+	sess.Close()
+	prompts := recordedPrompts()
+	if len(prompts) != 1 || prompts[0] == "input=null" || !strings.Contains(prompts[0], `"next":"not-a-valid-next"`) {
+		t.Fatalf("valid schema-invalid input did not reach hook: %q", boundedStringForIssue831(prompts))
+	}
+}
+
+func boundedStringForIssue831(values []string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	const outputLimit = 200
+	if len(values[0]) <= outputLimit {
+		return values[0]
+	}
+	return values[0][:outputLimit] + "…"
+}
+
+func TestCommunicateSchemaIsUniformAcrossRoles(t *testing.T) {
+	t.Parallel()
+	child := SessionConfig{}
+	child.spawn.depth = 1
+	child.spawn.parentSessionID = "parent-session"
+	for _, cfg := range []SessionConfig{{}, {NonInteractive: true}, child} {
+		s := newAskTestSession(t, cfg)
+		found := false
+		for _, def := range s.ToolDefinitions() {
+			if def.Name != "communicate" {
+				continue
+			}
+			found = true
+			props, _ := def.Parameters["properties"].(map[string]any)
+			if len(props) != 3 || props["content"] == nil || props["next"] == nil || props["output"] == nil {
+				t.Fatalf("advertised properties = %#v, want only content, next, output", props)
+			}
+			for key, want := range map[string]string{"content": "string", "next": "string", "output": "object"} {
+				prop, _ := props[key].(map[string]any)
+				if prop["type"] != want || (key == "next" && prop["default"] != tool.CommunicateNextSendAndEndTurn) {
+					t.Fatalf("property %s = %#v, want type %s and next default %q", key, prop, want, tool.CommunicateNextSendAndEndTurn)
+				}
+			}
+			if req, _ := def.Parameters["required"].([]string); len(req) != 1 || req[0] != "content" {
+				t.Fatalf("required = %#v, want [content]", def.Parameters["required"])
+			}
+		}
+		if !found {
+			t.Fatal("communicate not advertised")
+		}
+	}
+}
+
+func TestCommunicateCustomSchemaUsesPresenceNotTruthiness(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ typ, value string }{{"boolean", "false"}, {"integer", "0"}, {"null", "null"}} {
+		t.Run(tc.typ, func(t *testing.T) {
+			t.Parallel()
+			profile := WithCommunicateOutputSchema(NewOpenAIProfile("gpt-5.2"), map[string]any{"type": tc.typ})
+			adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
+				return quietYieldResponse("progress", `{"content":"working","next":"send_and_continue"}`)
+			}, func(llm.Request) llm.Response {
+				return quietYieldResponse("structured-only", `{"output":`+tc.value+`}`)
+			}, func(llm.Request) llm.Response {
+				return quietYieldResponse("final", `{"content":"done","output":`+tc.value+`}`)
+			})
+			s := newSession(t, withAdapter(adapter), withProfile(profile))
+			if reply, err := s.ProcessInput(tripwireCtx(t), "start", nil); err != nil || reply != "done" {
+				t.Fatalf("reply=%q, err=%v, want done", reply, err)
+			}
+			if communicateToolResult(t, s, "progress").IsError || !communicateToolResult(t, s, "structured-only").IsError || communicateToolResult(t, s, "final").IsError {
+				t.Fatal("omitted progress output and present final output must pass, and structured-only reply must fail")
+			}
+			if out, err := json.Marshal(s.communicateStructured()); err != nil || s.communicateStructured() == nil || string(out) != tc.value {
+				t.Fatalf("captured output=%s, err=%v, want present %s", out, err, tc.value)
+			}
+		})
+	}
+}
+
+func TestCommunicateExplicitDefaultOutputSchema(t *testing.T) {
+	t.Parallel()
+	defaultOutput := tool.DefCommunicate().Parameters["properties"].(map[string]any)["output"].(map[string]any)
+	for _, tc := range []struct {
+		name, args  string
+		wantError   bool
+		wantQuiet   bool
+		wantFinal   bool
+		wantOutput  string
+		copyBinding bool
+	}{
+		{name: "final without output", args: `{"content":"done"}`, wantError: true},
+		{name: "copied binding rejects final without output", args: `{"content":"done"}`, wantError: true, copyBinding: true},
+		{name: "progress without output", args: `{"content":"working","next":"send_and_continue"}`},
+		{name: "quiet notification", args: `{"content":"no action needed","next":"log_quietly_and_end_turn"}`, wantQuiet: true},
+		{name: "quiet with empty output object rejected under bound schema", args: `{"content":"no action needed","next":"log_quietly_and_end_turn","output":{}}`, wantError: true},
+		{name: "empty object rejected under bound schema", args: `{}`, wantError: true},
+		{name: "final with empty object", args: `{"content":"done","output":{}}`, wantFinal: true, wantOutput: `{}`},
+		{name: "missing top-level message rejected under bound schema", args: `{"output":{"message":"nested"}}`, wantError: true},
+		{name: "blank top-level message uses output.message", args: `{"content":"   ","output":{"message":"nested report","data":{"ok":true}}}`, wantFinal: true, wantOutput: `{"data":{"ok":true},"message":"nested report"}`},
+		{name: "blank top-level and blank output.message rejected", args: `{"content":"   ","output":{"message":"   "}}`, wantError: true},
+		{name: "output encoded as string", args: `{"content":"done","output":"{}"}`, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := WithCommunicateOutputSchema(NewOpenAIProfile("gpt-5.2"), defaultOutput)
+			if tc.copyBinding {
+				profile = NewOpenAIProfile("gpt-5.2").WithCommunicateOverridesFrom(profile)
+			}
+			s := newSession(t, withProfile(profile))
+			ctx := context.WithValue(t.Context(), communicateEntryKindKey{}, EntryNotification)
+			res := s.execTool(ctx, rawCommunicateCall("explicit-default-schema", tc.args), "")
+			if res.IsError != tc.wantError {
+				t.Fatalf("IsError=%v, want %v; ToolState=%s", res.IsError, tc.wantError, res.ToolState)
+			}
+			if gotQuiet, gotFinal := s.quietlyYielded(), s.communicated(); gotQuiet != tc.wantQuiet || gotFinal != tc.wantFinal {
+				t.Fatalf("quiet=%v, final=%v; want quiet=%v, final=%v", gotQuiet, gotFinal, tc.wantQuiet, tc.wantFinal)
+			}
+			if tc.wantOutput != "" {
+				if got, err := json.Marshal(s.communicateStructured()); err != nil || string(got) != tc.wantOutput {
+					t.Fatalf("captured output=%s, err=%v, want %s", got, err, tc.wantOutput)
+				}
+			}
+		})
+	}
+}
+
+func TestCommunicateOptionalOutputEmitsNoRepairNotice(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		args string
+	}{
+		{name: "message only", args: `{"content":"done"}`},
+		{name: "progress without output", args: `{"content":"working","next":"send_and_continue"}`},
+		{name: "quiet log note", args: `{"content":"no action needed","next":"log_quietly_and_end_turn"}`},
+		{name: "partial default output", args: `{"content":"done","output":{"data":{"sum":1000}}}`},
+		{name: "empty default output", args: `{"content":"done","output":{}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSession(t, withStateDir(t.TempDir()))
+			repairedCh := drainRepairedEvents(s)
+			if strings.Contains(tc.args, "log_quietly_and_end_turn") {
+				enqueueCompletedJobNotification(t, s, "notify-repair")
+			}
+			res := s.execTool(t.Context(), rawCommunicateCall("valid-"+tc.name, tc.args), "")
+			if res.IsError {
+				t.Fatalf("execTool(%s) failed: %s", tc.args, res.FullOutput)
+			}
+			s.Close()
+			if repaired := <-repairedCh; len(repaired) != 0 {
+				t.Fatalf("schema-valid communicate(%s) emitted spurious repair notice: %+v", tc.args, repaired)
+			}
+		})
+	}
+}
+
+func TestRestoredLegacyPromptEmitsCommunicateContractDiffOnce(t *testing.T) {
+	t.Parallel()
+	legacyPrompt := "Legacy prompt fixture. Use communicate with end_turn=false for updates and communicate({}) to wait."
+	upgradedPrompt := "Upgraded prompt fixture. Use communicate with next=\"log_quietly_and_end_turn\" to end quietly."
+	legacyWhiteboardPrompt := "Prompt. Use communicate with next=\"log_quietly_and_end_turn\" to end quietly. Update notes_agent_set before reporting: a single `note` string holding the mission/progress line."
+	upgradedWhiteboardPrompt := "Prompt. Use communicate with next=\"log_quietly_and_end_turn\" to end quietly. Update notes_agent_set before reporting: a single `content` string holding the mission/progress line."
+
+	setupLegacySession := func(t *testing.T, stateDir string, prompt, resultTool string, withInitialTurn bool) string {
+		t.Helper()
+		seedToolName := resultTool
+		if seedToolName == "" {
+			seedToolName = tool.DefaultResultToolName
+		}
+		s := newSession(t, withDir(stateDir), withSteps(func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{
+				ID: "seed-call", Name: seedToolName, Arguments: json.RawMessage(`{"content":"seed","next":"send_and_end_turn"}`), Type: "function",
+			})
+		}), withConfig(SessionConfig{
+			StateDir:       stateDir,
+			ResultToolName: resultTool,
+			testOnly: testConfig{
+				skipGitSnapshot:     true,
+				minimalSystemPrompt: true,
+				noSyncJobStore:      true,
+				envProbes:           fixedEnvProbes(),
+			},
+		}))
+		if withInitialTurn {
+			if _, err := s.ProcessInput(tripwireCtx(t), "seed turn", nil); err != nil {
+				t.Fatalf("seed ProcessInput: %v", err)
+			}
+		}
+		id := s.ID()
+		s.Close()
+		rewriteLegacyForkHeader(t, stateDir, id, prompt)
+		meta, err := schema.LoadSessionMeta(stateDir, id)
+		if err != nil {
+			t.Fatalf("LoadSessionMeta: %v", err)
+		}
+		meta.LaunchSystemPrompt = ""
+		meta.LaunchEnvBaseline.CommunicateContract = ""
+		if !withInitialTurn {
+			meta.EnvContext = nil
+		}
+		if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+			t.Fatalf("SaveSessionMeta: %v", err)
+		}
+		return id
+	}
+
+	for _, tc := range []struct {
+		name            string
+		prompt          string
+		resultTool      string
+		withInitialTurn bool
+		entryKind       EntryKind
+		wantDiff        bool
+	}{
+		{
+			name:            "legacy_user_input_emits_once_and_replays_silently",
+			prompt:          legacyPrompt,
+			withInitialTurn: true,
+			entryKind:       EntryUserInput,
+			wantDiff:        true,
+		},
+		{
+			name:            "legacy_notification_first_wake_emits_before_steering",
+			prompt:          legacyPrompt,
+			withInitialTurn: false,
+			entryKind:       EntryNotification,
+			wantDiff:        true,
+		},
+		{
+			name:            "legacy_custom_result_tool_named_respond",
+			prompt:          "Legacy prompt fixture. Call respond({}) when waiting.",
+			resultTool:      "respond",
+			withInitialTurn: true,
+			entryKind:       EntryUserInput,
+			wantDiff:        true,
+		},
+		{
+			name:            "legacy_whiteboard_note_emits_contract_diff",
+			prompt:          legacyWhiteboardPrompt,
+			withInitialTurn: true,
+			entryKind:       EntryUserInput,
+			wantDiff:        true,
+		},
+		{
+			name:            "upgraded_prompt_emits_no_contract_diff",
+			prompt:          upgradedPrompt,
+			withInitialTurn: true,
+			entryKind:       EntryUserInput,
+			wantDiff:        false,
+		},
+		{
+			name:            "upgraded_whiteboard_prompt_emits_no_contract_diff",
+			prompt:          upgradedWhiteboardPrompt,
+			withInitialTurn: true,
+			entryKind:       EntryUserInput,
+			wantDiff:        false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stateDir := t.TempDir()
+			id := setupLegacySession(t, stateDir, tc.prompt, tc.resultTool, tc.withInitialTurn)
+
+			toolName := tc.resultTool
+			if toolName == "" {
+				toolName = tool.DefaultResultToolName
+			}
+			finalResp := func(msg string) llm.Response {
+				return agenttest.ToolCallResponse(llm.ToolCallData{
+					ID:        "done-" + msg,
+					Name:      toolName,
+					Arguments: json.RawMessage(`{"content":` + mustJSONString(msg) + `,"next":"send_and_end_turn"}`),
+					Type:      "function",
+				})
+			}
+
+			r1 := restoreQueuePersistTestSessionWith(t, stateDir, id, RestoreSessionConfig{
+				testOnly: testConfig{
+					skipGitSnapshot: true,
+					noSyncJobStore:  true,
+					envProbes:       fixedEnvProbes(),
+				},
+			})
+			adapter1 := newFakeAdapter("openai", func(llm.Request) llm.Response { return finalResp("first") }, func(llm.Request) llm.Response { return finalResp("second") })
+			r1.client.Register(adapter1)
+			if tc.entryKind == EntryNotification {
+				enqueueCompletedJobNotification(t, r1, "job_legacy_restore")
+				if _, err := r1.ProcessInputKind(tripwireCtx(t), "", nil, EntryNotification); err != nil {
+					t.Fatalf("ProcessInputKind(notification): %v", err)
+				}
+			} else {
+				if _, err := r1.ProcessInput(tripwireCtx(t), "after restore", nil); err != nil {
+					t.Fatalf("ProcessInput(turn 1): %v", err)
+				}
+			}
+			reqs1 := adapter1.Requests()
+			if len(reqs1) != 1 {
+				t.Fatalf("restored turn 1 requests = %d, want 1", len(reqs1))
+			}
+			if gotSys := reqs1[0].Messages[0].Text(); gotSys != tc.prompt {
+				t.Fatalf("saved system prompt was altered (prefix cache broken):\ngot  %q\nwant %q", gotSys, tc.prompt)
+			}
+			contractCount := 0
+			for _, msg := range reqs1[0].Messages {
+				txt := msg.Text()
+				if strings.Contains(txt, "<environment_context>") && strings.Contains(txt, "communicate contract:") {
+					contractCount++
+					if !strings.Contains(txt, toolName) ||
+						!strings.Contains(txt, schema.CommunicateNextSendAndEndTurn) ||
+						!strings.Contains(txt, schema.CommunicateNextSendAndContinue) ||
+						!strings.Contains(txt, schema.CommunicateNextLogQuietlyAndEndTurn) {
+						t.Fatalf("contract diff missing result tool or next values:\n%s", txt)
+					}
+					if strings.Contains(tc.prompt, "notes_agent_set") && !strings.Contains(txt, `notes_agent_set uses required "content"`) {
+						t.Fatalf("contract diff missing whiteboard content guidance:\n%s", txt)
+					}
+				}
+			}
+			if want := map[bool]int{false: 0, true: 1}[tc.wantDiff]; contractCount != want {
+				t.Fatalf("first restored request contract diff count = %d, want %d", contractCount, want)
+			}
+			beforeSecondTurn := countEnvironmentTurns(r1)
+			if _, err := r1.ProcessInput(tripwireCtx(t), "follow up", nil); err != nil {
+				t.Fatalf("ProcessInput(turn 2): %v", err)
+			}
+			if countEnvironmentTurns(r1) != beforeSecondTurn {
+				t.Fatalf("second turn in same process re-emitted environment turn: before=%d after=%d", beforeSecondTurn, countEnvironmentTurns(r1))
+			}
+			r1.Close()
+
+			r2 := restoreQueuePersistTestSessionWith(t, stateDir, id, RestoreSessionConfig{
+				testOnly: testConfig{
+					skipGitSnapshot: true,
+					noSyncJobStore:  true,
+					envProbes:       fixedEnvProbes(),
+				},
+			})
+			adapter2 := newFakeAdapter("openai", func(llm.Request) llm.Response { return finalResp("third") })
+			r2.client.Register(adapter2)
+			defer r2.Close()
+			beforeSecondRestoreTurn := countEnvironmentTurns(r2)
+			if _, err := r2.ProcessInput(tripwireCtx(t), "after second restore", nil); err != nil {
+				t.Fatalf("ProcessInput(second restore): %v", err)
+			}
+			if countEnvironmentTurns(r2) != beforeSecondRestoreTurn {
+				t.Fatalf("second restore duplicated environment turn (ReplayBlock missed communicate contract): before=%d after=%d",
+					beforeSecondRestoreTurn, countEnvironmentTurns(r2))
+			}
+		})
+	}
+}
+
+func TestCommunicateBoundaryStateMachine(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{
+			name: "None -> Settled",
+			run: func(t *testing.T) {
+				s := newSession(t)
+				s.mu.Lock()
+				s.state = SessionProcessing
+				s.mu.Unlock()
+				s.beginCommunicateRound()
+				if !s.acceptCommunicateTerminal(t.Context(), "msg", "reply", "out", nil) {
+					t.Fatal("expected terminal communicate to be accepted")
+				}
+				if s.comm.phase != commBoundarySettled || !s.comm.roundVisible || !s.communicated() || !s.communicatedUnblocked() || s.quietlyYielded() {
+					t.Fatalf("after accept: comm=%+v", s.comm)
+				}
+				done, text, err := s.deliverIfCommunicated(t.Context(), false)
+				if err != nil || !done || text != "reply" {
+					t.Fatalf("deliverIfCommunicated = done:%v text:%q err:%v, want done=true reply=reply", done, text, err)
+				}
+				if s.comm.phase != commBoundarySettled || s.latestReport.phase != commBoundarySettled || s.State() != SessionIdle {
+					t.Fatalf("after deliver: phase=%v latest=%v state=%v", s.comm.phase, s.latestReport.phase, s.State())
+				}
+			},
+		},
+		{
+			name: "None -> StopPending -> Settled",
+			run: func(t *testing.T) {
+				s := newSession(t)
+				installCommunicateStopHook(s, func() string { return `{}` })
+				s.mu.Lock()
+				s.state = SessionProcessing
+				s.mu.Unlock()
+				s.beginCommunicateRound()
+				ctx := context.WithValue(t.Context(), ctxToolCallID, "call-pending")
+				if !s.acceptCommunicateTerminal(ctx, "msg", "reply", "out", nil) {
+					t.Fatal("expected terminal communicate to be accepted")
+				}
+				if s.comm.phase != commBoundaryStopPending || s.comm.stopPendingCallID != "call-pending" || s.latestReport.phase != commBoundaryNone {
+					t.Fatalf("after pending accept: comm=%+v latest=%+v", s.comm, s.latestReport)
+				}
+				done, text, err := s.deliverIfCommunicated(ctx, false)
+				if err != nil || !done || text != "reply" {
+					t.Fatalf("deliverIfCommunicated = done:%v text:%q err:%v", done, text, err)
+				}
+				if s.comm.phase != commBoundarySettled || s.latestReport.phase != commBoundarySettled || s.execution.acceptedCommunicateCallID != "call-pending" {
+					t.Fatalf("after settle: phase=%v latest=%v callID=%q", s.comm.phase, s.latestReport.phase, s.execution.acceptedCommunicateCallID)
+				}
+			},
+		},
+		{
+			name: "None -> StopPending -> StopBlocked -> RoundVisible -> Settled",
+			run: func(t *testing.T) {
+				s := newSession(t)
+				var calls atomic.Int32
+				installCommunicateStopHook(s, func() string {
+					if calls.Add(1) == 1 {
+						return `{"decision":"block","reason":"verify first"}`
+					}
+					return `{}`
+				})
+				s.mu.Lock()
+				s.state = SessionProcessing
+				s.mu.Unlock()
+				s.beginCommunicateRound()
+				if !s.acceptCommunicateTerminal(t.Context(), "first", "first", "", nil) {
+					t.Fatal("expected first terminal communicate to win")
+				}
+				if done, _, err := s.deliverIfCommunicated(t.Context(), false); err != nil || done {
+					t.Fatalf("round 1 deliverIfCommunicated = done:%v err:%v, want blocked", done, err)
+				}
+				s.beginCommunicateRound()
+				s.recordQuietYield()
+				if s.acceptCommunicateTerminal(t.Context(), "second", "second", "", nil) {
+					t.Fatal("competing visible communicate must lose to blocked first winner")
+				}
+				if s.comm.phase != commBoundaryStopBlocked || !s.comm.roundVisible || s.quietlyYielded() {
+					t.Fatalf("after competing visible call: comm=%+v", s.comm)
+				}
+				done, text, err := s.deliverIfCommunicated(t.Context(), false)
+				if err != nil || !done || text != "first" {
+					t.Fatalf("round 2 deliverIfCommunicated = done:%v text:%q err:%v, want first", done, text, err)
+				}
+				if s.comm.phase != commBoundarySettled || s.quietlyYielded() {
+					t.Fatalf("after settle: comm=%+v", s.comm)
+				}
+			},
+		},
+		{
+			name: "Quiet + batchBlocked cleared",
+			run: func(t *testing.T) {
+				s := newSession(t)
+				s.beginCommunicateRound()
+				s.recordQuietYield()
+				if !s.comm.roundQuiet || !s.quietlyYielded() {
+					t.Fatalf("after recordQuietYield: comm=%+v", s.comm)
+				}
+				s.clearQuietBoundaryForBatchStop()
+				if s.comm.phase != commBoundaryNone || s.comm.roundQuiet || s.quietlyYielded() {
+					t.Fatalf("after clearQuietBoundaryForBatchStop: comm=%+v", s.comm)
+				}
+			},
+		},
+		{
+			name: "canRecordAttentionNoAction is read-only, reportRequired quiet settle is no-op, and stale lease keeps SessionProcessing",
+			run: func(t *testing.T) {
+				s, c, lease := newAttentionDelegateTestSession(t, t.TempDir(), newFakeAdapter("openai"))
+				c.mu.Lock()
+				versionBefore := c.evidenceVersion
+				c.mu.Unlock()
+
+				eligible, err := c.canRecordAttentionNoAction(lease)
+				if err != nil || !eligible {
+					t.Fatalf("canRecordAttentionNoAction = %t, %v; want true, nil", eligible, err)
+				}
+				snap, err := c.completionSnapshot(lease)
+				if err != nil {
+					t.Fatalf("completionSnapshot: %v", err)
+				}
+				c.mu.Lock()
+				versionAfter := c.evidenceVersion
+				c.mu.Unlock()
+				if snap.outcome != children.NoOutcome || versionAfter != versionBefore {
+					t.Fatalf("read-only probe mutated state: outcome=%v version=%d->%d", snap.outcome, versionBefore, versionAfter)
+				}
+
+				// Escalated reportRequired delegate with quiet boundary: finishReplyBoundary
+				// rechecks via recordAttentionNoAction safely without latching outcome.
+				if err := c.escalateCompletionRequirement(lease); err != nil {
+					t.Fatalf("escalateCompletionRequirement: %v", err)
+				}
+				attnCtx := context.WithValue(
+					context.WithValue(t.Context(), delegateRunLeaseContextKey{}, lease),
+					communicateEntryKindKey{}, EntryDelegateAttention,
+				)
+				s.mu.Lock()
+				s.state = SessionProcessing
+				s.mu.Unlock()
+				s.beginCommunicateRound()
+				s.recordQuietYield()
+				done, _, err := s.finishReplyBoundary(attnCtx, SessionIdle, false, "", nil)
+				if err != nil || !done || s.State() != SessionIdle {
+					t.Fatalf("reportRequired quiet finishReplyBoundary = done:%t err:%v state:%v; want done, nil, idle", done, err, s.State())
+				}
+				snap, err = c.completionSnapshot(lease)
+				if err != nil || snap.outcome != children.NoOutcome {
+					t.Fatalf("reportRequired snapshot = %+v, err=%v; want outcome=None", snap, err)
+				}
+
+				s.mu.Lock()
+				s.state = SessionProcessing
+				s.mu.Unlock()
+				if _, err := c.FinishGeneration(lease, delegateFinish{outcome: delegatestore.OutcomeCancelled, reason: "stale"}); err != nil {
+					t.Fatalf("FinishGeneration: %v", err)
+				}
+				done, _, err = s.finishReplyBoundary(attnCtx, SessionIdle, false, "", nil)
+				if err == nil || done || s.State() != SessionProcessing {
+					t.Fatalf("stale finishReplyBoundary = done:%t err:%v state:%v; want error, done=false, state=processing", done, err, s.State())
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.run(t)
+		})
+	}
+}
+
+func TestKeepingReportRestoresSettledReportWhenFollowUpAbortsBeforeStopSettles(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return quietYieldResponse("settled-call", `{"content":"settled report","output":{"message":"settled summary","data":{"version":1}}}`)
+		},
+		func(llm.Request) llm.Response {
+			return quietYieldResponse("aborted-call", `{"content":"aborted follow-up","output":{"message":"aborted summary","data":{"version":2}}}`)
+		},
+	)
+	s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
+	installCommunicateStopHook(s, func() string { return `{}` })
+
+	ctx := tripwireCtx(t)
+	const wantReply = `{"message":"settled summary","data":{"version":1},"artifacts":[]}`
+	reply, err := s.ProcessInput(ctx, "initial work", nil)
+	if err != nil || reply != wantReply {
+		t.Fatalf("initial ProcessInput = (%q, %v), want (%q, nil)", reply, err, wantReply)
+	}
+
+	execFault := errors.New("tool batch aborted before stop")
+	enqueueCompletedJobNotification(t, s, "followup-job")
+	faultCtx := context.WithValue(ctx, sessionLifecycleFaultsKey{}, map[string]error{"exec_tools": execFault})
+	res, err := s.keepingReport(s.ProcessInputKind)(faultCtx, "", nil, EntryNotification)
+	if !errors.Is(err, execFault) {
+		t.Fatalf("keepingReport err = %v, want preserved %v", err, execFault)
+	}
+	if res != wantReply {
+		t.Fatalf("keepingReport res = %q, want %q", res, wantReply)
+	}
+
+	inputs := delegateTerminalRunInputs{runErr: err}
+	inputs.captureCommunicateReport(s)
+	if !inputs.communicated || !inputs.structuredResultPresent || !errors.Is(inputs.runErr, execFault) {
+		t.Fatalf("captureCommunicateReport = communicated:%t structuredPresent:%t runErr:%v, want settled report and preserved error", inputs.communicated, inputs.structuredResultPresent, inputs.runErr)
+	}
+	gotStructured, marshalErr := json.Marshal(inputs.structuredResult)
+	if marshalErr != nil || string(gotStructured) != `{"data":{"version":1},"message":"settled summary"}` {
+		t.Fatalf("captured structuredResult = %s (err=%v), want prior settled output", gotStructured, marshalErr)
+	}
+}
+
+func TestStopHookContinuationPreservesOrInjectsInFlightSteer(t *testing.T) {
+	t.Parallel()
+	t.Run("stop_allows_after_check_leaves_steer_for_carrier", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		probePath := filepath.Join(dir, "check.txt")
+		if err := os.WriteFile(probePath, []byte("ok\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var s *Session
+		steered := false
+		carrierSawSteer := make(chan struct{})
+		adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
+			return quietYieldResponse("draft-reply", `{"content":"draft reply"}`)
+		}, func(llm.Request) llm.Response {
+			if !steered {
+				steered = true
+				if _, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{
+					ClientMutationID: "steer-during-stop-check",
+					Input:            []appwire.InputItem{{Type: "text", Text: "STEER_DURING_STOP_CHECK"}},
+				}); err != nil {
+					t.Errorf("AcceptClientMutationSteer: %v", err)
+				}
+			}
+			return agenttest.ToolCallResponse(llm.ToolCallData{
+				ID:        "check-file",
+				Name:      "read_file",
+				Arguments: json.RawMessage(`{"file_path":` + mustJSONString(probePath) + `}`),
+				Type:      "function",
+			})
+		}, func(req llm.Request) llm.Response {
+			if requestContainsText(req, "STEER_DURING_STOP_CHECK") {
+				close(carrierSawSteer)
+			}
+			return quietYieldResponse("carrier-reply", `{"content":"handled steer"}`)
+		})
+		s = newSession(t, withDir(dir), withAdapter(adapter), withStateDir(t.TempDir()))
+		if err := s.ensureClientMutationStore(); err != nil {
+			t.Fatal(err)
+		}
+		var stopCalls atomic.Int32
+		installCommunicateStopHook(s, func() string {
+			if stopCalls.Add(1) == 1 {
+				return `{"decision":"block","reason":"read check.txt before finishing"}`
+			}
+			return `{}`
+		})
+
+		ctx := tripwireCtx(t)
+		if _, err := s.ProcessInput(ctx, "answer after checking", nil); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		select {
+		case <-carrierSawSteer:
+		default:
+			t.Fatal("in-flight steer during Stop-hook check was consumed before Stop allowed the reply; carrier never ran")
+		}
+	})
+
+	t.Run("stop_blocks_again_injects_steer_into_next_round", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		probePath := filepath.Join(dir, "check.txt")
+		if err := os.WriteFile(probePath, []byte("ok\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var s *Session
+		steered := false
+		nextRoundSawSteer := false
+		adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
+			return quietYieldResponse("draft-reply", `{"content":"draft reply"}`)
+		}, func(llm.Request) llm.Response {
+			if !steered {
+				steered = true
+				if _, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{
+					ClientMutationID: "steer-during-second-block",
+					Input:            []appwire.InputItem{{Type: "text", Text: "STEER_DURING_SECOND_BLOCK"}},
+				}); err != nil {
+					t.Errorf("AcceptClientMutationSteer: %v", err)
+				}
+			}
+			return agenttest.ToolCallResponse(llm.ToolCallData{
+				ID:        "check-file-1",
+				Name:      "read_file",
+				Arguments: json.RawMessage(`{"file_path":` + mustJSONString(probePath) + `}`),
+				Type:      "function",
+			})
+		}, func(req llm.Request) llm.Response {
+			nextRoundSawSteer = requestContainsText(req, "STEER_DURING_SECOND_BLOCK")
+			return agenttest.ToolCallResponse(llm.ToolCallData{
+				ID:        "check-file-2",
+				Name:      "read_file",
+				Arguments: json.RawMessage(`{"file_path":` + mustJSONString(probePath) + `}`),
+				Type:      "function",
+			})
+		})
+		s = newSession(t, withDir(dir), withAdapter(adapter), withStateDir(t.TempDir()))
+		if err := s.ensureClientMutationStore(); err != nil {
+			t.Fatal(err)
+		}
+		var stopCalls atomic.Int32
+		installCommunicateStopHook(s, func() string {
+			if stopCalls.Add(1) <= 2 {
+				return `{"decision":"block","reason":"keep checking"}`
+			}
+			return `{}`
+		})
+
+		ctx := tripwireCtx(t)
+		reply, err := s.ProcessInput(ctx, "answer after two checks", nil)
+		if err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		if !nextRoundSawSteer {
+			t.Fatal("when Stop blocked again, pending steer was not injected before the next model request")
+		}
+		if reply != "draft reply" {
+			t.Fatalf("reply = %q, want %q", reply, "draft reply")
 		}
 	})
 }

@@ -83,8 +83,8 @@ Do not read a file or journal to answer a small question:
   `SelectJobs` copy only what they return; `Load` copies every job the session
   ever ran.
 - Drop payloads during the scan, not after it. A resume decodes the whole
-  transcript, and `releaseSupersededEntry`
-  ([agent/superseded_entries.go](../../agent/superseded_entries.go)) strips
+  transcript, and
+  [`conversation.ReleaseSupersededEntry`](../../agent/internal/conversation/superseded.go) strips
   each entry as soon as the scan passes the compaction that replaced it. A new
   restore step that reads an older entry's message must extend what it keeps.
 - Keep what is left in a form its own size. `transcript.Entries`
