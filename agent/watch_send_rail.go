@@ -40,29 +40,6 @@ func (jm *jobManager) snapshotWatchSendFrame(d watchSendDelivery) watchSendDeliv
 	return d
 }
 
-// supersededFireStillCountsLocked reports whether a frame superseded by a
-// coalescing successor can still count toward the runaway fuse. A frame the
-// receiver already took, or one whose delivery is in flight or awaiting a
-// settlement retry, may yet be marked delivered; only a frame with no such
-// hold is certain never to count. An enqueue receipt is deliberately not a
-// hold: every stable frame holds one from the moment it is enqueued, before
-// anything delivers it, so treating it as evidence would keep every coalesced
-// frame's fire entry and let dead ids evict the delivered ancestors the fuse
-// counts (#6068). The caller must hold jm.mu.
-//
-// A transcribed caller frame is the same evidence on the caller rail: its
-// content is already in the receiver's transcript, so only its delivered
-// record is outstanding, and the settle's last retry records it delivered
-// (completeWatchSendSettle) whatever happened to its fire entry. It lives in
-// its own map because the receiver-visible half of the settle is done, which
-// is exactly why it must hold its fire.
-func (jm *jobManager) supersededFireStillCountsLocked(deliveryID string) bool {
-	if deliveryID == "" {
-		return true
-	}
-	return jm.watchSendDeliveredLocked(deliveryID) || jm.watchSends.Transcribed(deliveryID) || jm.watchSends.Held(deliveryID)
-}
-
 // recordWatchSend persists a fired send as pending and returns its state.
 // ok=false means the send was superseded or unresolvable (already handled).
 // A persist failure after a durable prefix landed (persisted=true) still
@@ -552,14 +529,14 @@ func (jm *jobManager) persistPendingWatchSend(state jobstore.WatchSendState, d w
 	// commits the replacement first, and every error return leaves the frame
 	// where it was.
 	defer jm.releaseWatchSendReservation(record)
-	if len(record.pendingEvents) == 0 {
+	if record.cfg == nil {
 		return state, false, nil
 	}
 	var teardownEvents []jobstore.Event
 	if len(terminalEvents) != 0 {
 		teardownEvents = terminalEvents[0]
 	}
-	enqueueReceipt, err := jm.beginStableWatchEnqueue(record.persisted)
+	enqueueReceipt, err := jm.beginStableWatchEnqueue(record.State)
 	if err != nil {
 		return state, false, err
 	}
@@ -574,14 +551,7 @@ func (jm *jobManager) persistPendingWatchSend(state jobstore.WatchSendState, d w
 	// as one group: AppendBatch writes them with a single fsync and rolls the
 	// whole group back on failure (all-or-nothing). A lone pending event stays
 	// on the appendEvent seam inside appendWatchSendEvents.
-	group := append([]jobstore.Event(nil), record.pendingEvents...)
-	group = append(group, teardownEvents...)
-	var evictionSnapshots []watchSendTerminalSnapshot
-	for _, eviction := range record.evictions {
-		evictionSnapshots = append(evictionSnapshots, eviction.terminal)
-		group = append(group, eviction.terminal.events...)
-	}
-	if err := jm.appendWatchSendEvents(group); err != nil {
+	if err := jm.appendWatchSendEvents(record.Events(teardownEvents)); err != nil {
 		jm.enqueueWatchNotifications([]delivery.JobNotification{
 			watchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, "watch send pending state failed: "+delivery.LimitWatchText(err.Error(), watchReadErrorMaxChars)),
 		})
@@ -591,21 +561,23 @@ func (jm *jobManager) persistPendingWatchSend(state jobstore.WatchSendState, d w
 	// evicted keys from the runtime map (releasing their receipts) first, so
 	// no drain woken during verification finds a frame that is no longer
 	// durably pending.
+	var evictionSnapshots []watchSendTerminalSnapshot
+	if len(record.Evictions) != 0 {
+		evictionSnapshots = []watchSendTerminalSnapshot{{cfg: record.cfg, events: record.Evictions}}
+	}
 	jm.removeWatchSendTerminalSnapshots(evictionSnapshots)
 	// Promote the receipt and check the refold before the runtime map
 	// publishes the frame to drains: a drain that delivers it at once then
 	// reuses that receipt, and its Delivered marker can't fail the refold.
-	completed, verr := jm.verifyStableWatchEnqueue(enqueueReceipt, record.persisted)
+	completed, verr := jm.verifyStableWatchEnqueue(enqueueReceipt, record.State)
 	enqueueCompleted = completed
 	jm.commitWatchSendPendingRecord(record, d.allowAfterTerminalExpiry)
-	var evictionDiagnostics []delivery.JobNotification
-	for _, eviction := range record.evictions {
-		evictionDiagnostics = append(evictionDiagnostics, eviction.diagnostic)
-	}
-	for _, diagnostic := range evictionDiagnostics {
+	for _, event := range record.Evictions {
+		evicted := event.WatchSend
+		diagnostic := watchSendDiagnosticNotification(evicted.Key.WatchID, evicted.Key.ResolvedWatchedIdentity, "watch send evicted: "+evicted.TriggerIdentity)
 		jm.enqueueWatchNotifications([]delivery.JobNotification{diagnostic})
 	}
-	return record.persisted, true, verr
+	return record.State, true, verr
 }
 
 // verifyStableWatchEnqueue completes an admitted stable enqueue and checks the
@@ -678,24 +650,8 @@ func (jm *jobManager) beginStableWatchEnqueue(state jobstore.WatchSendState) (wa
 }
 
 type watchSendPendingRecord struct {
-	pendingEvents []jobstore.Event
-	evictions     []watchSendEviction
-	cfg           *watchConfig
-	key           jobstore.WatchSendKey
-	previous      *jobstore.WatchSendState
-	// reservedDelivery is the delivery id of the frame whose fire the plan
-	// pruned, under a delivery claim the plan took so no drain can deliver it
-	// before this frame is published. persistPendingWatchSend releases it
-	// exactly once, on every exit.
-	reservedDelivery string
-	// persisted is the exact state written to the pending map and event log
-	// (post-coalescing: unioned provenance, recomputed self-influence depth).
-	persisted jobstore.WatchSendState
-}
-
-type watchSendEviction struct {
-	terminal   watchSendTerminalSnapshot
-	diagnostic delivery.JobNotification
+	cfg *watchConfig
+	watch.PendingPlan
 }
 
 func (jm *jobManager) planWatchSendPending(state jobstore.WatchSendState, d watchSendDelivery) watchSendPendingRecord {
@@ -707,97 +663,21 @@ func (jm *jobManager) planWatchSendPending(state jobstore.WatchSendState, d watc
 		return watchSendPendingRecord{}
 	}
 	cfg := d.cfg
-	if settled, ok := cfg.settledUpdateSeq[state.Key]; ok && state.UpdateSeq <= settled {
+	var rosterRevision *uint64
+	if d.watchTarget == hubRosterWatchKey {
+		rosterRevision = &d.rosterRevision
+	}
+	plan, ok := jm.watchSends.PlanPending(watch.PendingQueue{
+		WatchID: cfg.watchID,
+		Frames:  cfg.pending,
+		Order:   cfg.pendingOrder,
+		Settled: cfg.settledUpdateSeq,
+		Limit:   defaultWatchSendPendingCap,
+	}, state, rosterRevision, now)
+	if !ok {
 		return watchSendPendingRecord{}
 	}
-	// The pending map is created only after the pending event is durable.
-	record := watchSendPendingRecord{
-		cfg: cfg,
-		key: state.Key,
-	}
-	if existing := cfg.pending[state.Key]; existing != nil {
-		if state.UpdateSeq < existing.UpdateSeq {
-			return watchSendPendingRecord{}
-		}
-		previous := *existing
-		record.previous = &previous
-		if d.watchTarget == hubRosterWatchKey {
-			state.Frame, state.TriggerReason = watch.MergeRosterFrames(existing.Frame, state.Frame, d.rosterRevision)
-		}
-		state.CoalescedCount = existing.CoalescedCount + 1
-		state.CreatedAt = existing.CreatedAt
-		// A superseded frame the receiver never took can never count toward
-		// the runaway fuse. Its fire entry is spend from the record's bounded
-		// ancestry, and enough of them evict the delivered ancestors the fuse
-		// does count. Drop it here, where supersession is known, and only for
-		// a frame no receipt, claim or delivered marker holds.
-		if !jm.supersededFireStillCountsLocked(existing.DeliveryID) {
-			// Pruning is a decision about a frame that is still the pending
-			// frame in this map until the replacement commits, an fsync and a
-			// store refold later. Hold the frame's delivery claim across that
-			// window, so a drain cannot deliver it after its fire is gone —
-			// the fuse would then count one fewer delivered ancestor than
-			// reality. The claim is released once the replacement is
-			// published, or when the persist fails.
-			if jm.watchSends.Claim(existing.DeliveryID) {
-				record.reservedDelivery = existing.DeliveryID
-				// Prune a private copy: existing is the published pending frame,
-				// and a replacement that never reaches the store must leave it
-				// deliverable with its own fire still counted.
-				pruned := *existing
-				pruned.Provenance = provenance.Clone(existing.Provenance)
-				provenance.DropSupersededDelivery(pruned.Provenance, existing.DeliveryID)
-				existing = &pruned
-			}
-		}
-		// The coalesced frame stands in for both the superseded delivery and this
-		// one, so it must carry both causes so either's downstream echo is
-		// recognized — and the breaker must judge the UNION: two below-threshold
-		// branches with disjoint delivered priors can cross the runaway
-		// threshold only together.
-		state.Provenance = provenance.Union(existing.Provenance, state.Provenance)
-		if ud := jm.fuseDepthLocked(cfg, state.Provenance); ud > state.SelfInfluenceDepth {
-			state.SelfInfluenceDepth = ud
-		}
-	}
-	if state.CreatedAt.IsZero() {
-		state.CreatedAt = now
-	}
-	state.UpdatedAt = now
-	pendingState := state
-	record.persisted = pendingState
-
-	record.pendingEvents = []jobstore.Event{{
-		Kind:      jobstore.EventWatchSendPending,
-		TS:        now,
-		WatchSend: &pendingState,
-	}}
-	projectedPending := len(cfg.pending)
-	if cfg.pending[state.Key] == nil {
-		projectedPending++
-	}
-	overflow := projectedPending - defaultWatchSendPendingCap
-	for _, evictedKey := range cfg.pendingOrder {
-		if overflow <= 0 {
-			break
-		}
-		evicted := cfg.pending[evictedKey]
-		if evicted == nil {
-			continue
-		}
-		evictedState := *evicted
-		evictedState.DiagnosticReason = "pending cap exceeded"
-		record.evictions = append(record.evictions, watchSendEviction{
-			terminal: watchSendTerminalSnapshot{cfg: cfg, events: []jobstore.Event{{
-				Kind:      jobstore.EventWatchSendEvicted,
-				TS:        now,
-				WatchSend: &evictedState,
-			}}},
-			diagnostic: watchSendDiagnosticNotification(evictedState.Key.WatchID, evictedState.Key.ResolvedWatchedIdentity, "watch send evicted: "+evictedState.TriggerIdentity),
-		})
-		overflow--
-	}
-	return record
+	return watchSendPendingRecord{cfg: cfg, PendingPlan: plan}
 }
 
 // commitWatchSendPendingRecord installs record's frame as its key's pending
@@ -821,33 +701,15 @@ func (jm *jobManager) commitWatchSendPendingRecord(record watchSendPendingRecord
 // still settle only while a hold exists. With the claim gone, the marker goes
 // with it unless some other hold still owes the frame a settle.
 func (jm *jobManager) releaseWatchSendReservation(record watchSendPendingRecord) {
-	if record.reservedDelivery == "" {
+	if record.ReservedDelivery == "" {
 		return
 	}
-	jm.releaseWatchSendDeliveryClaim(record.reservedDelivery)
+	jm.releaseWatchSendDeliveryClaim(record.ReservedDelivery)
 	jm.mu.Lock()
-	if !jm.conditionFrameCanSettleLocked(record.cfg, record.reservedDelivery) {
-		record.cfg.accounting.DiscardFrame(record.reservedDelivery)
+	if !jm.conditionFrameCanSettleLocked(record.cfg, record.ReservedDelivery) {
+		record.cfg.accounting.DiscardFrame(record.ReservedDelivery)
 	}
 	jm.mu.Unlock()
-}
-
-// settleReplacedTranscribedFrameLocked records a caller frame the model already
-// has as delivered after a newer frame replaced its pending state. Its delivery
-// token is stale from then on, so nothing else can retry the record; without
-// this the transcript entry stays behind, never counts as a delivered fire, and
-// a loop that delivers every frame stays under the runaway depth. The pending
-// map is left alone: the replacement installs its own state for the key. The
-// caller holds jm.mu.
-func (jm *jobManager) settleReplacedTranscribedFrameLocked(cfg *watchConfig, replaced *jobstore.WatchSendState) {
-	if replaced == nil || replaced.DeliveryID == "" {
-		return
-	}
-	if !jm.watchSends.MarkReplacedTranscribed(replaced.DeliveryID) {
-		return
-	}
-	jm.countWatchDeliveryLocked(cfg)
-	jm.settleConditionFrameLocked(cfg, replaced.DeliveryID)
 }
 
 // storeWatchSendPendingRecord installs record's frame as its key's pending
@@ -863,34 +725,31 @@ func (jm *jobManager) settleReplacedTranscribedFrameLocked(cfg *watchConfig, rep
 func (jm *jobManager) storeWatchSendPendingRecord(record watchSendPendingRecord, detached bool) (release string) {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	if record.cfg == nil || len(record.pendingEvents) == 0 {
+	if record.cfg == nil {
 		return ""
 	}
 	cfg := record.cfg
 	if cfg.pending == nil {
 		cfg.pending = make(map[jobstore.WatchSendKey]*jobstore.WatchSendState)
 	}
-	current := cfg.pending[record.key]
-	if current != nil && current.UpdateSeq > record.persisted.UpdateSeq {
+	persisted := record.State
+	current := cfg.pending[persisted.Key]
+	if current != nil && current.UpdateSeq > persisted.UpdateSeq {
 		return ""
 	}
 	if current == nil {
-		cfg.pendingOrder = append(cfg.pendingOrder, record.key)
-	} else if replaced := current.DeliveryID; replaced != "" && replaced != record.persisted.DeliveryID {
-		if jm.watchSends.Claimed(replaced) {
-			jm.watchSends.MarkSuperseded(replaced)
-		} else if !jm.watchSends.HandUnsettledToRetry(replaced) {
-			// A caller frame already in the receiver's transcript has no token
-			// left to retry it once this frame replaces its pending state, so
-			// the replacement settles its in-memory accounting here. Its
-			// content stays in the transcript; only the delivered record is
-			// dropped, which is what the settle's retry bound would have done.
-			jm.settleReplacedTranscribedFrameLocked(cfg, current)
+		cfg.pendingOrder = append(cfg.pendingOrder, persisted.Key)
+	} else if replaced := current.DeliveryID; replaced != "" && replaced != persisted.DeliveryID {
+		count, releaseReceipt := jm.watchSends.ReplacePending(replaced)
+		if count {
+			jm.countWatchDeliveryLocked(cfg)
+			jm.settleConditionFrameLocked(cfg, replaced)
+		}
+		if releaseReceipt {
 			release = replaced
 		}
 	}
-	persisted := record.persisted
-	cfg.pending[record.key] = &persisted
+	cfg.pending[persisted.Key] = &persisted
 	// The frame this one replaced can no longer settle as itself, so its
 	// condition marker goes unless a delivery claim or the settlement retry
 	// still owes it a settle.

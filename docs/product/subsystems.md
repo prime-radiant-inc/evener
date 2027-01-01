@@ -617,7 +617,10 @@ frames them for the model.
 
 S12 builds [watch lists](../../agent/internal/supervision/watch/projection.go)
 and [trigger schedules](../../agent/internal/supervision/watch/status.go) from
-snapshots. A [watch receipt](../../agent/internal/supervision/watch/tree.go)
+snapshots. The [watch ledger](../../agent/internal/supervision/watch/pending.go)
+rejects stale sends and plans replacements under the manager lock. The previous
+frame stays published until the manager records the replacement in the journal.
+A [watch receipt](../../agent/internal/supervision/watch/tree.go)
 fences delivery on the issuing tree. [Settlement](../../agent/watch_send_token.go)
 checks the frame's update sequence and acknowledges the original registration
 even if another watch replaces it. On restart the controller snapshots receiver identities and source
