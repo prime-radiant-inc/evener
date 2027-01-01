@@ -3,18 +3,22 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	tool "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -36,28 +40,10 @@ type unsettledDelegate struct {
 func newUnsettledDelegate(t *testing.T, kinds ...delegatestore.EventKind) *unsettledDelegate {
 	t.Helper()
 	u := &unsettledDelegate{clock: agenttest.NewFakeClock()}
-	client := llm.NewClient()
-	client.Register(&agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response {
-		return agenttest.FinalResponse("done")
-	}})
-	workspace := realTempDirForTest(t)
 	ended := make(chan *subagent, 1)
-	s, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(workspace), SessionConfig{
-		StateDir:         realTempDirForTest(t),
-		MaxSubagentDepth: 2,
-		ForceRealIO:      true,
-		clock:            u.clock,
-		testOnly: testConfig{
-			skipGitSnapshot:                true,
-			minimalSystemPrompt:            true,
-			sandboxProber:                  bwrapCapableProber(workspace),
-			subagentAfterFinalStatePublish: func(a *subagent) { ended <- a },
-		},
+	s := newRealDelegateRoot(t, u.clock, func(cfg *SessionConfig) {
+		cfg.testOnly.subagentAfterFinalStatePublish = func(a *subagent) { ended <- a }
 	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	t.Cleanup(s.Close)
 	u.s = s
 	u.full.Store(true)
 	s.delegateController.mu.Lock()
@@ -69,11 +55,7 @@ func newUnsettledDelegate(t *testing.T, kinds ...delegatestore.EventKind) *unset
 		return nil
 	}
 	s.delegateController.mu.Unlock()
-	create := executeDelegateTool(context.Background(), s, "call_create", "delegate", map[string]any{"prompt": "Find the race.", "name": "unsettled"})
-	var receipt delegateCreateResult
-	if err := json.Unmarshal([]byte(create.Output), &receipt); err != nil || receipt.DelegateID == "" {
-		t.Fatalf("delegate receipt %q names no delegate: %v", create.Output, err)
-	}
+	receipt := createRealDelegate(t, s, "Find the race.", "unsettled")
 	u.delegateID = receipt.DelegateID
 	child := <-ended
 	u.child = child.sess
@@ -82,6 +64,51 @@ func newUnsettledDelegate(t *testing.T, kinds ...delegatestore.EventKind) *unset
 	child.mu.Unlock()
 	<-done
 	return u
+}
+
+// newRealDelegateRoot starts a root session against a real state directory and
+// workspace, with its provider answering every request with a final response.
+func newRealDelegateRoot(t *testing.T, clock *agenttest.FakeClock, configure func(*SessionConfig)) *Session {
+	t.Helper()
+	client := llm.NewClient()
+	client.Register(&agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response {
+		return agenttest.FinalResponse("done")
+	}})
+	workspace := realTempDirForTest(t)
+	cfg := SessionConfig{
+		StateDir:         realTempDirForTest(t),
+		MaxSubagentDepth: 2,
+		ForceRealIO:      true,
+		testOnly: testConfig{
+			skipGitSnapshot:     true,
+			minimalSystemPrompt: true,
+			sandboxProber:       bwrapCapableProber(workspace),
+		},
+	}
+	if clock != nil {
+		cfg.clock = clock
+	}
+	if configure != nil {
+		configure(&cfg)
+	}
+	s, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(workspace), cfg)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(s.Close)
+	return s
+}
+
+// createRealDelegate starts the first delegate through the root's tool and
+// returns its create receipt.
+func createRealDelegate(t *testing.T, s *Session, prompt, name string) delegateCreateResult {
+	t.Helper()
+	create := executeDelegateTool(context.Background(), s, "call_create", "delegate", map[string]any{"prompt": prompt, "name": name})
+	var receipt delegateCreateResult
+	if err := json.Unmarshal([]byte(create.Output), &receipt); err != nil || receipt.DelegateID == "" {
+		t.Fatalf("delegate receipt %q names no delegate: %v", create.Output, err)
+	}
+	return receipt
 }
 
 // retry lets one longest retry delay pass and waits for what it started.
@@ -297,5 +324,198 @@ func TestDelegateFinalizationRetryKeepsAPrivateCompletionPrivate(t *testing.T) {
 	if after.CurrentRunOpen || after.Generation != before.Generation || len(after.PendingAttention) != 0 ||
 		finished.Disposition != delegatestore.DispositionCompletedNoAction || finished.DeliveryID != "" {
 		t.Fatalf("finished = %#v aggregate = %#v, want the private completion", finished, after)
+	}
+}
+
+// finalizingDelegate is a stable delegate whose first generation is held
+// part-way through its finalize tail: its result is being handed to its
+// parent and the controller has not yet released the delegate for a start.
+// release lets it finish.
+type finalizingDelegate struct {
+	s          *Session
+	delegateID string
+	child      *subagent
+	release    func()
+}
+
+// holdDelegateFinalizing starts a delegate and holds its first generation in
+// that window: the parent's delivery hook runs while the tail announces the
+// generation, before it releases the finalization, so holding it there pins
+// the window with no timing.
+func holdDelegateFinalizing(t *testing.T) finalizingDelegate {
+	t.Helper()
+	return holdDelegateTail(t, holdAtResultDelivery)
+}
+
+// tailHoldPoint is where holdDelegateTail pins a delegate's finalize tail.
+type tailHoldPoint int
+
+const (
+	// holdAtResultDelivery pins the tail while it hands the result to the
+	// parent.
+	holdAtResultDelivery tailHoldPoint = iota
+	// holdBeforeAnnouncement pins the tail after the child stopped
+	// finalizing locally, before it announces anything.
+	holdBeforeAnnouncement
+)
+
+// holdDelegateTail starts a delegate and holds its first generation's
+// finalize tail at the given point, with no timing.
+func holdDelegateTail(t *testing.T, at tailHoldPoint) finalizingDelegate {
+	t.Helper()
+	held, hold := make(chan struct{}), make(chan struct{})
+	var holdOnce, releaseOnce sync.Once
+	var childMu sync.Mutex
+	var child *subagent
+	pin := func() {
+		holdOnce.Do(func() {
+			close(held)
+			<-hold
+		})
+	}
+	s := newRealDelegateRoot(t, nil, func(cfg *SessionConfig) {
+		cfg.testOnly.subagentAfterFinalStatePublish = func(a *subagent) {
+			childMu.Lock()
+			child = a
+			childMu.Unlock()
+		}
+		switch at {
+		case holdAtResultDelivery:
+			cfg.testOnly.delegateDeliveryClassified = func(*Session, bool) { pin() }
+		case holdBeforeAnnouncement:
+			cfg.testOnly.subagentBeforeGenerationAnnounced = func(*subagent) { pin() }
+		}
+	})
+	release := func() { releaseOnce.Do(func() { close(hold) }) }
+	// Cleanups run last-registered first: the held finalize path is let go
+	// before the session closes.
+	t.Cleanup(release)
+	receipt := createRealDelegate(t, s, "Find the race.", "settle-race")
+	select {
+	case <-held:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the delegate never reached its finalize path")
+	}
+	childMu.Lock()
+	defer childMu.Unlock()
+	return finalizingDelegate{s: s, delegateID: receipt.DelegateID, child: child, release: release}
+}
+
+// A send issued the moment the parent is handed a finished generation's
+// result, while the child's finalize tail is still announcing it, waits out
+// the tail's release and is taken. Before, it was refused (target_busy), or
+// earlier still recorded as a failed start, though the parent had just been
+// told the delegate was done.
+func TestDelegateSendAtTheResultIsTaken(t *testing.T) {
+	t.Parallel()
+	for _, wait := range []int{0, 60_000} {
+		held := holdDelegateFinalizing(t)
+		before := delegateAggregateSnapshot(t, held.s.delegateController, held.delegateID)
+		waiting := make(chan struct{})
+		var waitingOnce sync.Once
+		updateSessionTestConfig(held.s, func(cfg *testConfig) {
+			cfg.delegateSendAwaitingFinalization = func() { waitingOnce.Do(func() { close(waiting) }) }
+		})
+		args := map[string]any{"to": held.delegateID, "content": "Is drain ordering fine?"}
+		if wait > 0 {
+			args["max_wait_ms"] = wait
+		}
+		result := make(chan tool.ExecResult, 1)
+		go func() {
+			result <- executeDelegateTool(context.Background(), held.s, "call_send", "delegate_send", args)
+		}()
+		select {
+		case <-waiting:
+			held.release()
+		case res := <-result:
+			t.Fatalf("max_wait_ms %d: the send returned %q (error %v) without waiting for the release", wait, res.Output, res.IsError)
+		case <-time.After(30 * time.Second):
+			t.Fatal("the send never reached its wait")
+		}
+		var res tool.ExecResult
+		select {
+		case res = <-result:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the send never finished after the release")
+		}
+		if !sendTaken(res) {
+			t.Fatalf("max_wait_ms %d: the send at the result = %q (error %v), want it taken", wait, res.Output, res.IsError)
+		}
+		if got := delegateAggregateSnapshot(t, held.s.delegateController, held.delegateID).Generation; got != before.Generation+1 {
+			t.Fatalf("max_wait_ms %d: generation after the taken send = %d, want %d", wait, got, before.Generation+1)
+		}
+	}
+}
+
+// A tail that never releases can't hang a send: past the wait ceiling the
+// send is refused cleanly, committing nothing and leaving the delegate's
+// latest outcome as its run reported it.
+func TestDelegateSendThatOutwaitsTheReleaseIsARefusal(t *testing.T) {
+	t.Parallel()
+	for _, wait := range []int{0, 60_000} {
+		held := holdDelegateFinalizing(t)
+		ceiling := 50 * time.Millisecond
+		updateSessionTestConfig(held.s, func(cfg *testConfig) { cfg.delegateFinalizationWaitCeiling = &ceiling })
+		before := delegateAggregateSnapshot(t, held.s.delegateController, held.delegateID)
+		args := map[string]any{"to": held.delegateID, "content": "Is drain ordering fine?"}
+		if wait > 0 {
+			args["max_wait_ms"] = wait
+		}
+		res := executeDelegateTool(context.Background(), held.s, "call_send", "delegate_send", args)
+		if !res.IsError || !strings.Contains(res.Output, "target_busy") {
+			t.Fatalf("max_wait_ms %d: a send past the ceiling = %q (error %v), want a target_busy refusal", wait, res.Output, res.IsError)
+		}
+		assertDelegateUnchanged(t, held.s.delegateController, held.delegateID, before, fmt.Sprintf("max_wait_ms %d: the refused send", wait))
+		held.release()
+	}
+}
+
+// A send waiting for the release gives up when its caller does, with the
+// caller's own error, and commits nothing.
+func TestDelegateSendWaitingForTheReleaseStopsWithItsContext(t *testing.T) {
+	t.Parallel()
+	held := holdDelegateFinalizing(t)
+	defer held.release()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	updateSessionTestConfig(held.s, func(cfg *testConfig) { cfg.delegateSendAwaitingFinalization = cancel })
+	before := delegateAggregateSnapshot(t, held.s.delegateController, held.delegateID)
+	res := executeDelegateTool(ctx, held.s, "call_send", "delegate_send", map[string]any{"to": held.delegateID, "content": "Is drain ordering fine?"})
+	if !res.IsError || !strings.Contains(res.Output, context.Canceled.Error()) {
+		t.Fatalf("a cancelled waiting send = %q (error %v), want the cancellation", res.Output, res.IsError)
+	}
+	assertDelegateUnchanged(t, held.s.delegateController, held.delegateID, before, "the cancelled send")
+}
+
+// A client that sends as soon as it sees the delegate go idle
+// (DELEGATE_UPDATED, from the real finalize tail) is taken: the idle snapshot
+// goes out as the tail announces the generation, and the send waits out the
+// release that follows.
+func TestDelegateSendOnTheIdleEventIsTaken(t *testing.T) {
+	t.Parallel()
+	held := holdDelegateFinalizing(t)
+	before := delegateAggregateSnapshot(t, held.s.delegateController, held.delegateID)
+	result := make(chan tool.ExecResult, 1)
+	stream := held.s.Events()
+	go func() {
+		for ev := range stream {
+			if data, ok := ev.Data.(events.DelegateUpdatedData); ok && data.DelegateID == held.delegateID && data.Lifecycle == string(delegateLifecycleIdle) {
+				result <- executeDelegateTool(context.Background(), held.s, "call_send", "delegate_send", map[string]any{"to": held.delegateID, "content": "Is drain ordering fine?"})
+				return
+			}
+		}
+	}()
+	held.release()
+	var res tool.ExecResult
+	select {
+	case res = <-result:
+	case <-time.After(30 * time.Second):
+		t.Fatal("no send followed the idle event")
+	}
+	if !sendTaken(res) {
+		t.Fatalf("the send on the idle event = %q (error %v), want it taken", res.Output, res.IsError)
+	}
+	if got := delegateAggregateSnapshot(t, held.s.delegateController, held.delegateID).Generation; got != before.Generation+1 {
+		t.Fatalf("generation after the send = %d, want %d", got, before.Generation+1)
 	}
 }

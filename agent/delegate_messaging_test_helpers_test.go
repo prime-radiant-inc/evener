@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attentionfold"
+	tool "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -271,4 +273,40 @@ func settleSendDelivery(t *testing.T, root *Session, outcome delegateSendOutcome
 			t.Fatalf("execute the send's acknowledgement: %v", err)
 		}
 	}
+}
+
+var deferredHeadDelegateID = regexp.MustCompile(`dlg_[A-Za-z0-9_-]+`)
+
+func deferredHeadToolResults(messages []llm.Message) string {
+	var b strings.Builder
+	for _, m := range messages {
+		for _, p := range m.Content {
+			if p.ToolResult != nil {
+				fmt.Fprintln(&b, p.ToolResult.Content)
+			}
+		}
+	}
+	return b.String()
+}
+
+func lastToolResultText(messages []llm.Message) string {
+	for _, message := range slices.Backward(messages) {
+		for _, p := range message.Content {
+			if p.ToolResult != nil {
+				return fmt.Sprint(p.ToolResult.Content)
+			}
+		}
+	}
+	return ""
+}
+
+// executeDelegateTool runs one tool call as a session's tool round does, with
+// the call's id added to ctx. It never fails the test itself, so a test may
+// call it off its own goroutine.
+func executeDelegateTool(ctx context.Context, s *Session, id, name string, args map[string]any) tool.ExecResult {
+	// The arguments are plain maps of strings and numbers, which always
+	// marshal.
+	raw, _ := json.Marshal(args)
+	ctx = context.WithValue(ctx, ctxToolCallID, id)
+	return s.reg.ExecuteCall(ctx, s.currentEnv(), llm.ToolCallData{ID: id, Name: name, Arguments: raw})
 }
