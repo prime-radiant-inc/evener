@@ -689,6 +689,9 @@ that attempt, so a quota retry can switch models within the same turn.
 The [prepared call](../../agent/prepared_model_call.go) carries that attempt's
 priced request and original inputs for fallback. The [model round](../../agent/internal/model/round.go)
 keeps retry evidence across routes and selects the best partial reply.
+[Preview replay](../../agent/internal/model/replay/tool_previews.go) overlays
+pending tool results on request copies. [Output folding](../../agent/internal/contextmgr/tool_output_fold.go)
+selects consumed transcript searches for replacement with shorter results.
 Each [streamed tool call](../../agent/internal/model/preview.go) tracks its own
 preview. If the stream fails, [salvage](../../agent/internal/model/salvage.go)
 recovers text and unfinished arguments without executing the call.

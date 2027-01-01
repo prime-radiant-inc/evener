@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/model"
@@ -17,10 +18,7 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
-const (
-	oneTurnPreviewBatchMaxBytes = 48 << 10
-	oneTurnGrepFoldMinBytes     = 6 * 1024
-)
+const oneTurnPreviewBatchMaxBytes = 48 << 10
 
 func hasExplicitToolOutputLimitInMap(limits map[string]schema.ToolOutputLimit, toolName string) bool {
 	if len(limits) == 0 {
@@ -54,7 +52,7 @@ func (s *Session) stageToolOutputFold(call llm.ToolCallData, res *tool.ExecResul
 		if raw == "" {
 			raw = res.Output
 		}
-		if len(raw) > oneTurnGrepFoldMinBytes {
+		if len(raw) > contextmgr.OneTurnGrepFoldMinBytes {
 			navRef := outputRef
 			if navRef == "" {
 				if minted, err := s.putArtifact(raw); err == nil {
@@ -181,75 +179,6 @@ func previewStarvesThinkingBudget(profile *provider.Profile, req llm.Request, bu
 	return (shape == "budget" || shape == "budget+effort") && llm.ReasoningBudget(*req.ReasoningEffort) > 0
 }
 
-// overlayPendingToolPreviewsMessages returns a cloned message slice with
-// unconsumed pending tool-output previews applied and the resulting uncached
-// tail count (0 when nothing is overlaid).
-func overlayPendingToolPreviewsMessages(messages []llm.Message, turns []schema.Turn, previews map[string]string) ([]llm.Message, int) {
-	if len(messages) == 0 || len(turns) == 0 || len(previews) == 0 {
-		return messages, 0
-	}
-	lastConsuming := lastConsumingTurnIndex(turns)
-	eligible := make(map[string]string, len(previews))
-	for i := lastConsuming + 1; i < len(turns); i++ {
-		t := turns[i]
-		if t.Kind != schema.TurnToolResults {
-			continue
-		}
-		for _, p := range t.Message.Content {
-			if p.Kind != llm.ContentToolResult || p.ToolResult == nil || p.ToolResult.IsError || len(p.ToolResult.ImageData) > 0 || p.ToolResult.Name == "web_search" {
-				continue
-			}
-			if preview, ok := previews[p.ToolResult.ToolCallID]; ok && preview != "" {
-				eligible[p.ToolResult.ToolCallID] = preview
-			}
-		}
-	}
-	if len(eligible) == 0 {
-		return messages, 0
-	}
-
-	type partLoc struct{ msgIdx, partIdx int }
-	targets := make(map[string]partLoc, len(eligible))
-	for mi := range messages {
-		if messages[mi].Role != llm.RoleTool {
-			continue
-		}
-		for pi, p := range messages[mi].Content {
-			if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) > 0 {
-				continue
-			}
-			if s, ok := p.ToolResult.Content.(string); ok && s == replay.OmittedWebSearchToolOutputText {
-				continue
-			}
-			if _, ok := eligible[p.ToolResult.ToolCallID]; ok {
-				targets[p.ToolResult.ToolCallID] = partLoc{msgIdx: mi, partIdx: pi}
-			}
-		}
-	}
-	if len(targets) == 0 {
-		return messages, 0
-	}
-
-	out := slices.Clone(messages)
-	clonedMsg := make(map[int]bool, len(targets))
-	firstUncachedIdx := len(out)
-	for callID, loc := range targets {
-		if !clonedMsg[loc.msgIdx] {
-			m := out[loc.msgIdx]
-			m.Content = slices.Clone(m.Content)
-			out[loc.msgIdx] = m
-			clonedMsg[loc.msgIdx] = true
-		}
-		tr := *out[loc.msgIdx].Content[loc.partIdx].ToolResult
-		tr.Content = eligible[callID]
-		out[loc.msgIdx].Content[loc.partIdx].ToolResult = &tr
-		if loc.msgIdx < firstUncachedIdx {
-			firstUncachedIdx = loc.msgIdx
-		}
-	}
-	return out, len(out) - firstUncachedIdx
-}
-
 // tryOverlayPendingToolPreviews attempts to overlay unconsumed one-turn tool
 // previews onto a built digest request, billing the preview's incremental cost
 // on top of the digest request's full-history estimate so a provider-measured
@@ -258,7 +187,7 @@ func overlayPendingToolPreviewsMessages(messages []llm.Message, turns []schema.T
 // budget thinking, it declines without clearing pendingToolPreviews so a larger
 // fallback route can still evaluate the preview.
 func (s *Session) tryOverlayPendingToolPreviews(profile *provider.Profile, route model.Route, baseReq llm.Request, turns []schema.Turn, previews map[string]string) (llm.Request, llm.TokenBudget, bool) {
-	overlaidMsgs, uncachedTail := overlayPendingToolPreviewsMessages(baseReq.Messages, turns, previews)
+	overlaidMsgs, uncachedTail := replay.OverlayPendingToolPreviewsMessages(baseReq.Messages, turns, previews)
 	if uncachedTail <= 0 {
 		return llm.Request{}, llm.TokenBudget{}, false
 	}
@@ -314,10 +243,8 @@ func extractLiveArtifactRef(raw string, store artifactStore) (body, ref string, 
 	return raw[:idx], candidate, size, true
 }
 
-// foldTranscriptGrepResults projects consumed >6 KiB grep results in history
-// rebuilt from persisted transcript entries onto compact digests, preserving
-// live artifact:<id> references when still readable (e.g. fork_context) and
-// otherwise using read_transcript(transcript_ref="current", expand_turn=N).
+// foldTranscriptGrepResults resolves retained artifacts and renders digests
+// for the contextmgr transcript grep fold of restored or inherited history.
 func foldTranscriptGrepResults(
 	recovered conversation.Recovery,
 	foldAll bool,
@@ -330,102 +257,20 @@ func foldTranscriptGrepResults(
 	}
 	lastConsuming := len(turns)
 	if !foldAll {
-		lastConsuming = lastConsumingTurnIndex(turns)
+		lastConsuming = contextmgr.LastConsumingTurnIndex(turns)
 		if lastConsuming <= 0 {
 			return turns
 		}
 	}
-	turnPubSeq := recovered.PublicOrdinals()
-	if len(turnPubSeq) != len(turns) {
-		return turns
-	}
-	var out []schema.Turn
-	firstColdDigestRewrite := -1
-	for i := range lastConsuming {
-		if turns[i].Kind != schema.TurnToolResults {
-			continue
-		}
-		pubSeq := turnPubSeq[i]
-		if pubSeq < 0 {
-			continue
-		}
-		var clonedParts []llm.ContentPart
-		for j, p := range turns[i].Message.Content {
-			if p.Kind != llm.ContentToolResult || p.ToolResult == nil || p.ToolResult.IsError || p.ToolResult.Name != "grep" || len(p.ToolResult.ImageData) > 0 {
-				continue
-			}
-			raw, ok := p.ToolResult.Content.(string)
-			if !ok || len(raw) <= oneTurnGrepFoldMinBytes {
-				continue
-			}
-			var digest string
+	return contextmgr.FoldTranscriptGrepResults(
+		turns,
+		recovered.PublicOrdinals(),
+		lastConsuming,
+		func(raw string, publicOrdinal int) (string, bool) {
 			if cleanBody, artRef, artSize, live := extractLiveArtifactRef(raw, store); live {
-				digest = jobview.InlineDigest(cleanBody, artSize, 0, 0, shelltool.DefaultMaxChars, artRef) + "\n" + artifactTranscriptFooter(artRef)
-			} else {
-				digest = jobview.TranscriptTurnDigest(raw, pubSeq, shelltool.DefaultMaxChars)
-				if firstColdDigestRewrite < 0 {
-					firstColdDigestRewrite = i
-				}
+				return jobview.InlineDigest(cleanBody, artSize, 0, 0, shelltool.DefaultMaxChars, artRef) + "\n" + artifactTranscriptFooter(artRef), false
 			}
-			if out == nil {
-				out = slices.Clone(turns)
-			}
-			if clonedParts == nil {
-				clonedParts = slices.Clone(out[i].Message.Content)
-			}
-			tr := *p.ToolResult
-			tr.Content = digest
-			clonedParts[j].ToolResult = &tr
-		}
-		if clonedParts != nil {
-			out[i].Message.Content = clonedParts
-			// The folded digest is not the line the seed wrote, so the
-			// range (if any) cannot restore this turn.
-			out[i].Stored = nil
-		}
-	}
-	if firstColdDigestRewrite >= 0 {
-		// A stored Responses anchor predating this rewrite would continue the
-		// provider's prefix, which still holds the prior process's expired
-		// artifact link; drop anchors after it so the first request replays
-		// full history once with the expand_turn digest.
-		for i := firstColdDigestRewrite + 1; i < len(out); i++ {
-			if out[i].Kind != schema.TurnAssistant {
-				continue
-			}
-			t := out[i]
-			t.ResponseID = ""
-			t.ResponseIDHash = ""
-			out[i] = t
-		}
-	}
-	if out != nil {
-		return out
-	}
-	return turns
-}
-
-// isConsumingHistoryTurn reports whether t settled a model turn that consumed
-// any preceding one-turn tool-output previews (excluding pause_turn and
-// unaccepted/interrupted bare-text drafts).
-func isConsumingHistoryTurn(t schema.Turn) bool {
-	if t.Kind == schema.TurnCommunicate {
-		return true
-	}
-	if t.Kind != schema.TurnAssistant {
-		return false
-	}
-	if t.AcceptedReply || t.QuietYield {
-		return true
-	}
-	return len(conversation.AssistantToolCalls(t.Message)) > 0
-}
-
-func lastConsumingTurnIndex(turns []schema.Turn) int {
-	for i, t := range slices.Backward(turns) {
-		if isConsumingHistoryTurn(t) {
-			return i
-		}
-	}
-	return -1
+			return jobview.TranscriptTurnDigest(raw, publicOrdinal, shelltool.DefaultMaxChars), true
+		},
+	)
 }
