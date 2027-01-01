@@ -78,6 +78,15 @@ func newAttentionLivelockSession(t *testing.T, streamErr error) (*Session, *agen
 func newAttentionLivelockSessionIn(t *testing.T, dir string, streamErr error) (*Session, *agenttest.FakeClock, *atomic.Int64, *streamingAdapter) {
 	t.Helper()
 	adapter := &streamingAdapter{name: "openai", streamErr: streamErr}
+	sess, clk, notifies := newAttentionSessionWithAdapter(t, dir, adapter)
+	return sess, clk, notifies, adapter
+}
+
+// newAttentionSessionWithAdapter is the livelock session environment around a
+// caller-supplied scripted provider: fake clock, transport retries disabled,
+// and a counted notify func. No serve loop is started.
+func newAttentionSessionWithAdapter(t *testing.T, dir string, adapter llm.ProviderAdapter) (*Session, *agenttest.FakeClock, *atomic.Int64) {
+	t.Helper()
 	c := llm.NewClient()
 	c.Register(adapter)
 	// MaxRetries 0 keeps the transport's own retry out of the picture: what
@@ -92,7 +101,7 @@ func newAttentionLivelockSessionIn(t *testing.T, dir string, streamErr error) (*
 	}))
 	var notifies atomic.Int64
 	sess.SetNotifyFunc(func() { notifies.Add(1) })
-	return sess, clk, &notifies, adapter
+	return sess, clk, &notifies
 }
 
 // armOneRootAttention appends a real durable delegate notification and arms
@@ -118,6 +127,18 @@ func stopAttentionSession(t *testing.T, s *Session, clientMutationID, failure st
 	}
 }
 
+// queueAttentionBehindStop prepares an unserved attention session for a Stop.
+// Without a serve loop its turns run unnamed and nothing claims the parked
+// queue behind the test's back; the events channel still needs a consumer, so
+// drain by hand. The queued message is what makes an idle-but-pending session
+// report processing, so the Stop is accepted (the shape pinned by
+// TestStopIsHonestAboutAQueuedMessage).
+func queueAttentionBehindStop(t *testing.T, s *Session) {
+	t.Helper()
+	drainSessionEvents(s)
+	queueOneMutation(t, s, "queue-behind-stop", "please still run me")
+}
+
 // reEngageAttentionSession starts a turn that releases a parked attention rail.
 func reEngageAttentionSession(t *testing.T, s *Session, clientMutationID, failure string) {
 	t.Helper()
@@ -137,12 +158,32 @@ func attentionRailState(s *Session) (wake, retryActive bool, pending int) {
 	return s.rootAttentionWake, s.rootAttentionRetry.Active(), len(s.rootAttentionWakeIDs)
 }
 
+// transientAttentionFailure is the provider failure the livelock retry cases
+// recover from.
+func transientAttentionFailure() error {
+	return llm.ErrorFromHTTPStatus("openai", 503, "upstream unavailable", nil, nil)
+}
+
+// unauthorizedAttentionFailure is the permanent provider failure that must
+// stop the paced retry.
+func unauthorizedAttentionFailure() error {
+	return llm.ErrorFromHTTPStatus("openai", 401, "unauthorized", nil, nil)
+}
+
+// stopParkedRootAttention queues a message, arms attention, and accepts a Stop.
+func stopParkedRootAttention(t *testing.T, s *Session, delegateID, stopID, failure string) {
+	t.Helper()
+	queueAttentionBehindStop(t, s)
+	armOneRootAttention(t, s, delegateID, "delegate:"+delegateID+"/delivery/1")
+	stopAttentionSession(t, s, stopID, failure)
+}
+
 // A permanent provider failure must not re-arm the paced retry. A 401 cannot
 // be retried into success; every firing runs another doomed turn that
 // steals focus and burns quota, and nothing ever gives up. The pending IDs
 // stay cached for the next genuine wake.
 func TestRootAttentionPermanentFailureDoesNotReArmThePacedRetry(t *testing.T) {
-	s, clk, notifies, _ := newAttentionLivelockSession(t, llm.ErrorFromHTTPStatus("openai", 401, "unauthorized", nil, nil))
+	s, clk, notifies, _ := newAttentionLivelockSession(t, unauthorizedAttentionFailure())
 	serveSession(t, s)
 
 	armOneRootAttention(t, s, "dlg_401", "delegate:dlg_401/delivery/1")
@@ -188,7 +229,7 @@ func TestRootAttentionPermanentFailureDoesNotReArmThePacedRetry(t *testing.T) {
 // delivery guarantee for attention — the item stays pending and the rail asks
 // for another wake. This pins the blast radius of the permanent-failure rule.
 func TestRootAttentionTransientFailureKeepsThePacedRetry(t *testing.T) {
-	s, clk, notifies, _ := newAttentionLivelockSession(t, llm.ErrorFromHTTPStatus("openai", 503, "upstream unavailable", nil, nil))
+	s, clk, notifies, _ := newAttentionLivelockSession(t, transientAttentionFailure())
 	serveSession(t, s)
 
 	armOneRootAttention(t, s, "dlg_503", "delegate:dlg_503/delivery/1")
@@ -229,28 +270,17 @@ func TestRootAttentionTransientFailureKeepsThePacedRetry(t *testing.T) {
 // That retry moves the session without the user, so the session must read
 // Working during the backoff, then deliver when the provider recovers.
 func TestRootAttentionTransientRetryAfterAPauseReadsWorking(t *testing.T) {
-	dir := t.TempDir()
 	adapter := newFakeErrAdapter("openai", []func(llm.Request) (llm.Response, error){
 		func(llm.Request) (llm.Response, error) {
-			return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 401, "unauthorized", nil, nil)
+			return llm.Response{}, unauthorizedAttentionFailure()
 		},
 		func(llm.Request) (llm.Response, error) {
-			return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 503, "upstream unavailable", nil, nil)
+			return llm.Response{}, transientAttentionFailure()
 		},
 		func(llm.Request) (llm.Response, error) { return agenttest.FinalResponse("delivered"), nil },
 	})
-	c := llm.NewClient()
-	c.Register(adapter)
-	policy := llm.RetryPolicy{MaxRetries: 0}
-	clk := agenttest.NewFakeClock()
-	s := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{
-		StateDir:       dir,
-		LLMRetryPolicy: &policy,
-		clock:          clk,
-	}))
+	s, clk, notifies := newAttentionSessionWithAdapter(t, t.TempDir(), adapter)
 	defer s.Close()
-	var notifies atomic.Int64
-	s.SetNotifyFunc(func() { notifies.Add(1) })
 
 	armOneRootAttention(t, s, "dlg_pause", "delegate:dlg_pause/delivery/1")
 	if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err == nil {
@@ -301,16 +331,8 @@ func TestRootAttentionTransientRetryAfterAPauseReadsWorking(t *testing.T) {
 // notification caches its ID without waking the session, and the deferred
 // IDs re-arm only when the user re-engages.
 func TestStopParksRootDelegateAttentionUntilReEngagement(t *testing.T) {
-	s, clk, notifies, adapter := newAttentionLivelockSession(t, llm.ErrorFromHTTPStatus("openai", 503, "upstream unavailable", nil, nil))
-	// Not serveSession: this test keeps the session unserved so its turns
-	// run unnamed and nothing claims the parked queue behind the test's
-	// back; the events channel still needs a consumer, so drain by hand.
-	drainSessionEvents(s)
-
-	// A queued message is what makes an idle-but-pending session report
-	// processing, so the Stop is accepted (the shape pinned by
-	// TestStopIsHonestAboutAQueuedMessage).
-	queueOneMutation(t, s, "queue-behind-stop", "please still run me")
+	s, clk, notifies, adapter := newAttentionLivelockSession(t, transientAttentionFailure())
+	queueAttentionBehindStop(t, s)
 
 	// The livelock's own state: pending attention plus a transient failure
 	// that left the paced retry armed.
@@ -429,14 +451,8 @@ func TestRootAttentionAbortedTurnKeepsThePacedRetry(t *testing.T) {
 // mirrors is already released, and the deferred attention the re-engagement
 // just re-armed stays armed.
 func TestStopReplayAfterReEngagementDoesNotReparkAttention(t *testing.T) {
-	s, _, notifies, _ := newAttentionLivelockSession(t, llm.ErrorFromHTTPStatus("openai", 503, "upstream unavailable", nil, nil))
-	// Not serveSession, for the same reason as the park test above.
-	drainSessionEvents(s)
-
-	queueOneMutation(t, s, "queue-behind-stop", "please still run me")
-	armOneRootAttention(t, s, "dlg_replay", "delegate:dlg_replay/delivery/1")
-
-	stopAttentionSession(t, s, "stop-replayed-late", "stop")
+	s, _, notifies, _ := newAttentionLivelockSession(t, transientAttentionFailure())
+	stopParkedRootAttention(t, s, "dlg_replay", "stop-replayed-late", "stop")
 
 	// Re-engage: turn/start unparks and re-arms the deferred attention.
 	reEngageAttentionSession(t, s, "start-after-stop", "turn/start after the stop")
@@ -471,7 +487,7 @@ func TestStopReplayAfterReEngagementDoesNotReparkAttention(t *testing.T) {
 // release (lifecycle ruling 2026-11-09, issue #191).
 func TestSteerReEngagesParkedRootAttention(t *testing.T) {
 	t.Parallel()
-	s, _, notifies, _ := newAttentionLivelockSession(t, llm.ErrorFromHTTPStatus("openai", 503, "upstream unavailable", nil, nil))
+	s, _, notifies, _ := newAttentionLivelockSession(t, transientAttentionFailure())
 	drainSessionEvents(s)
 
 	armOneRootAttention(t, s, "dlg_steer", "delegate:dlg_steer/delivery/1")
@@ -501,13 +517,8 @@ func TestSteerReEngagesParkedRootAttention(t *testing.T) {
 // original application must keep the session silent. A client retrying a
 // turn/queue whose response was lost wakes nothing.
 func TestReplayedAcceptAfterStopDoesNotWakeTheSession(t *testing.T) {
-	s, _, _, _ := newAttentionLivelockSession(t, llm.ErrorFromHTTPStatus("openai", 503, "upstream unavailable", nil, nil))
-	drainSessionEvents(s)
-
-	queueOneMutation(t, s, "queue-behind-stop", "please still run me")
-	armOneRootAttention(t, s, "dlg_replay_accept", "delegate:dlg_replay_accept/delivery/1")
-
-	stopAttentionSession(t, s, "stop-before-replayed-accept", "first stop")
+	s, _, _, _ := newAttentionLivelockSession(t, transientAttentionFailure())
+	stopParkedRootAttention(t, s, "dlg_replay_accept", "stop-before-replayed-accept", "first stop")
 
 	// Fresh re-engagement: the queue accept unparks and re-arms.
 	queueOneMutation(t, s, "q-retry-me", "the user re-engages")
@@ -558,13 +569,8 @@ func TestReplayedAcceptAfterStopDoesNotWakeTheSession(t *testing.T) {
 // both precisely so a future asymmetric release cannot leave a stopped rail
 // live.
 func TestReplayedStopParksWhileASteeringHoldStands(t *testing.T) {
-	s, _, notifies, _ := newAttentionLivelockSession(t, llm.ErrorFromHTTPStatus("openai", 503, "upstream unavailable", nil, nil))
-	drainSessionEvents(s)
-
-	queueOneMutation(t, s, "queue-behind-stop", "please still run me")
-	armOneRootAttention(t, s, "dlg_steer_hold", "delegate:dlg_steer_hold/delivery/1")
-
-	stopAttentionSession(t, s, "stop-with-a-steer-hold", "stop")
+	s, _, notifies, _ := newAttentionLivelockSession(t, transientAttentionFailure())
+	stopParkedRootAttention(t, s, "dlg_steer_hold", "stop-with-a-steer-hold", "stop")
 
 	// Fresh re-engagement releases both holds and unparks.
 	reEngageAttentionSession(t, s, "start-after-stop", "turn/start after the stop")
@@ -605,13 +611,8 @@ func TestReplayedStopParksWhileASteeringHoldStands(t *testing.T) {
 // not phantom-open the gate and run a model turn the user stopped; the
 // in-turn stand-down catches what the raw-depth carve-out let through.
 func TestStaleWatchTickDoesNotPhantomOpenTheParkedGate(t *testing.T) {
-	s, _, _, adapter := newAttentionLivelockSession(t, llm.ErrorFromHTTPStatus("openai", 503, "upstream unavailable", nil, nil))
-	drainSessionEvents(s)
-
-	queueOneMutation(t, s, "queue-behind-stop", "please still run me")
-	armOneRootAttention(t, s, "dlg_stale_tick", "delegate:dlg_stale_tick/delivery/1")
-
-	stopAttentionSession(t, s, "stop-before-stale-tick", "stop")
+	s, _, _, adapter := newAttentionLivelockSession(t, transientAttentionFailure())
+	stopParkedRootAttention(t, s, "dlg_stale_tick", "stop-before-stale-tick", "stop")
 
 	// A watch tick whose timer does not exist: queued raw, dropped by the
 	// deliverability filter.
@@ -645,19 +646,8 @@ func TestStaleWatchTickDoesNotPhantomOpenTheParkedGate(t *testing.T) {
 // stays parked; only re-engagement unparks.
 func TestParkedRailRunsAJobCarryingWakeAndDeliversItsAttention(t *testing.T) {
 	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(newFakeAdapter("openai", repeatFinalResponse(4, "ok")...))
-	clk := agenttest.NewFakeClock()
-	s := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{
-		StateDir:       dir,
-		clock:          clk,
-		LLMRetryPolicy: &llm.RetryPolicy{MaxRetries: 0},
-	}))
-	var notifies atomic.Int64
-	s.SetNotifyFunc(func() { notifies.Add(1) })
-	drainSessionEvents(s)
-
-	queueOneMutation(t, s, "queue-behind-stop", "please still run me")
+	s, _, notifies := newAttentionSessionWithAdapter(t, dir, newFakeAdapter("openai", repeatFinalResponse(4, "ok")...))
+	queueAttentionBehindStop(t, s)
 	armOneRootAttention(t, s, "dlg_job", "delegate:dlg_job/delivery/1")
 
 	stopAttentionSession(t, s, "stop-before-job", "stop")
@@ -703,10 +693,8 @@ func TestParkedRailRunsAJobCarryingWakeAndDeliversItsAttention(t *testing.T) {
 // A Stop's parked attention is not live work for a drain: it is deferred to
 // re-engagement and must not hold the drain open or keep its rung spinning.
 func TestParkedRootAttentionIsNotDrainLive(t *testing.T) {
-	s, _, _, _ := newAttentionLivelockSession(t, llm.ErrorFromHTTPStatus("openai", 503, "upstream unavailable", nil, nil))
-	drainSessionEvents(s)
-
-	queueOneMutation(t, s, "queue-behind-stop", "please still run me")
+	s, _, _, _ := newAttentionLivelockSession(t, transientAttentionFailure())
+	queueAttentionBehindStop(t, s)
 	armOneRootAttention(t, s, "dlg_drain_live", "delegate:dlg_drain_live/delivery/1")
 
 	live, err := s.subtreeHasLiveComponent()
@@ -738,15 +726,14 @@ func TestParkedRootAttentionIsNotDrainLive(t *testing.T) {
 // from them covers that path too.
 func TestRestartSeedsTheAttentionParkFromTheDurableHolds(t *testing.T) {
 	dir := t.TempDir()
-	transient := llm.ErrorFromHTTPStatus("openai", 503, "upstream unavailable", nil, nil)
+	transient := transientAttentionFailure()
 
 	// Session one: pending durable attention plus an accepted Stop.
 	s, clk, _, _ := newAttentionLivelockSessionIn(t, dir, transient)
 	policy := llm.RetryPolicy{MaxRetries: 0}
-	drainSessionEvents(s)
+	queueAttentionBehindStop(t, s)
 	id := s.Meta().ID
 
-	queueOneMutation(t, s, "queue-behind-stop", "please still run me")
 	armOneRootAttention(t, s, "dlg_restart", "delegate:dlg_restart/delivery/1")
 	stopAttentionSession(t, s, "stop-before-restart", "stop")
 	if !s.rootAttentionRailParked() {
@@ -830,7 +817,7 @@ func TestRestartSeedsTheAttentionParkFromTheDurableHolds(t *testing.T) {
 // moments a Stop and a re-engagement race, and the stale copy is what could
 // re-open the livelock over a queue the user parked.
 func TestAttentionRailParkedIsAProjectionOfTheDurableHolds(t *testing.T) {
-	s, _, _, _ := newAttentionLivelockSession(t, llm.ErrorFromHTTPStatus("openai", 503, "upstream unavailable", nil, nil))
+	s, _, _, _ := newAttentionLivelockSession(t, transientAttentionFailure())
 	drainSessionEvents(s)
 
 	if s.rootAttentionRailParked() {
@@ -862,10 +849,8 @@ func TestAttentionRailParkedIsAProjectionOfTheDurableHolds(t *testing.T) {
 // idle after the Stop — exactly as a parked queue reads zero for
 // pendingQueueDepth — and the busy projection returns with re-engagement.
 func TestParkedRootAttentionIsNotAutonomousWork(t *testing.T) {
-	s, _, _, _ := newAttentionLivelockSession(t, llm.ErrorFromHTTPStatus("openai", 503, "upstream unavailable", nil, nil))
-	drainSessionEvents(s)
-
-	queueOneMutation(t, s, "queue-behind-stop", "please still run me")
+	s, _, _, _ := newAttentionLivelockSession(t, transientAttentionFailure())
+	queueAttentionBehindStop(t, s)
 	armOneRootAttention(t, s, "dlg_busy", "delegate:dlg_busy/delivery/1")
 
 	if got := s.WireState(); got != string(SessionProcessing) {
@@ -910,7 +895,7 @@ func pausedWarnings(t *testing.T, s *Session) func() []events.WarningData {
 // provider and how to resume. A second failure in the same episode says
 // nothing new.
 func TestPermanentFailureDeferringAttentionWarnsOnceWithHowToResume(t *testing.T) {
-	s, _, _, _ := newAttentionLivelockSession(t, llm.ErrorFromHTTPStatus("openai", 401, "unauthorized", nil, nil))
+	s, _, _, _ := newAttentionLivelockSession(t, unauthorizedAttentionFailure())
 	warnings := pausedWarnings(t, s)
 
 	armOneRootAttention(t, s, "dlg_401", "delegate:dlg_401/delivery/1")
@@ -934,7 +919,7 @@ func TestPermanentFailureDeferringAttentionWarnsOnceWithHowToResume(t *testing.T
 // The episode ends when a root attention turn delivers: a later permanent
 // failure is a new pause, worth saying again.
 func TestAttentionPauseWarnsAgainAfterADelivery(t *testing.T) {
-	s, _, _, _ := newAttentionLivelockSession(t, llm.ErrorFromHTTPStatus("openai", 401, "unauthorized", nil, nil))
+	s, _, _, _ := newAttentionLivelockSession(t, unauthorizedAttentionFailure())
 	warnings := pausedWarnings(t, s)
 
 	armOneRootAttention(t, s, "dlg_a", "delegate:dlg_a/delivery/1")
@@ -955,7 +940,7 @@ func TestAttentionPauseWarnsAgainAfterADelivery(t *testing.T) {
 // A model switch is a change that can make the deferred attention
 // deliverable, so it re-arms the wake the permanent failure stood down.
 func TestModelSwitchResumesAttentionAPermanentFailureDeferred(t *testing.T) {
-	s, _, notifies, _ := newAttentionLivelockSession(t, llm.ErrorFromHTTPStatus("openai", 401, "unauthorized", nil, nil))
+	s, _, notifies, _ := newAttentionLivelockSession(t, unauthorizedAttentionFailure())
 	serveSession(t, s)
 
 	armOneRootAttention(t, s, "dlg_sw", "delegate:dlg_sw/delivery/1")
@@ -1117,11 +1102,8 @@ func TestModelSwitchLeavesATransientBackoffAlone(t *testing.T) {
 // A Stop's park wins over a model switch: the deferred attention waits for
 // the user's re-engagement, not for a switch.
 func TestModelSwitchDoesNotReopenAStopParkedRail(t *testing.T) {
-	s, _, _, _ := newAttentionLivelockSession(t, llm.ErrorFromHTTPStatus("openai", 401, "unauthorized", nil, nil))
-	// Unserved, as TestStopParksRootDelegateAttentionUntilReEngagement keeps
-	// it, so nothing claims the parked queue behind the test's back.
-	drainSessionEvents(s)
-	queueOneMutation(t, s, "queue-behind-stop", "please still run me")
+	s, _, _, _ := newAttentionLivelockSession(t, unauthorizedAttentionFailure())
+	queueAttentionBehindStop(t, s)
 	armOneRootAttention(t, s, "dlg_stop", "delegate:dlg_stop/delivery/1")
 	_, _ = s.ProcessInputKind(context.Background(), "", nil, EntryNotification)
 	stopAttentionSession(t, s, "stop-before-model-switch", "stop")
