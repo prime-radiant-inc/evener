@@ -81,10 +81,15 @@ func (e *ResultEntry) SetArtifactRef(ref string) {
 	e.Ref = ref
 }
 
+// callRef returns the selector that names this entry's outer call.
+func (e ResultEntry) callRef() string {
+	return "call:" + e.CallID
+}
+
 // ListValue projects the entry into the item artifacts.list exposes to
 // code-mode cells.
 func (e ResultEntry) ListValue() map[string]any {
-	out := map[string]any{"ref": "call:" + e.CallID, "tool": e.Tool, "bytes": e.Bytes, "isError": e.IsError}
+	out := map[string]any{"ref": e.callRef(), "tool": e.Tool, "bytes": e.Bytes, "isError": e.IsError}
 	if e.Ref != "" {
 		out["handle"] = e.Ref
 	}
@@ -94,7 +99,7 @@ func (e ResultEntry) ListValue() map[string]any {
 // LastValue projects the entry into the result artifacts.last exposes to
 // code-mode cells.
 func (e ResultEntry) LastValue() map[string]any {
-	out := map[string]any{"ref": "call:" + e.CallID, "tool": e.Tool, "callId": e.CallID, "bytes": e.Bytes, "truncated": false}
+	out := map[string]any{"ref": e.callRef(), "tool": e.Tool, "callId": e.CallID, "bytes": e.Bytes, "truncated": false}
 	if e.Ref != "" {
 		out["handle"] = e.Ref
 	} else {

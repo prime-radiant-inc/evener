@@ -366,7 +366,7 @@ func (r BridgeArtifactRequest) ReadTranscriptHookInput(preResolved *ResultEntry,
 		if backingRef != "" {
 			initialHookRef = backingRef
 		} else {
-			initialHookRef = "call:" + preResolved.CallID
+			initialHookRef = preResolved.callRef()
 		}
 		hookArgs["transcript_ref"] = initialHookRef
 	case r.Op == "last":
