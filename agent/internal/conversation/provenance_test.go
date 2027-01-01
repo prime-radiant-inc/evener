@@ -240,3 +240,90 @@ func TestTranscriptAuthorshipFromInputActor(t *testing.T) {
 		})
 	}
 }
+
+func TestConversationProvenance_VoicePresentationAttachClonesOwnership(t *testing.T) {
+	t.Parallel()
+	existing := &appwire.VoicePresentationContext{DeliveryID: "existing"}
+	turn := schema.Turn{VoicePresentation: existing, VoicePresentationInputID: "client:existing"}
+	AttachVoicePresentation(&turn, nil, "ignored")
+	if turn.VoicePresentation != existing || turn.VoicePresentationInputID != "client:existing" {
+		t.Fatalf("nil presentation changed the turn: %+v", turn)
+	}
+	evidence := &appwire.VoicePresentationContext{
+		Version:             1,
+		DeliveryID:          "delivery",
+		InstanceID:          "instance",
+		GeneratedTranscript: "opaque-voice-transcript",
+		Items:               []appwire.VoicePresentationItem{{ResponseID: "response", ItemID: "item", GeneratedSamples: 24000, QueuedSamples: 12000, PlayedSamples: 6000}},
+	}
+	want := appwire.CloneVoicePresentation(evidence)
+	AttachVoicePresentation(&turn, evidence, "mutation-719")
+	if turn.VoicePresentationInputID != "client:mutation-719" {
+		t.Fatalf("association input id = %q", turn.VoicePresentationInputID)
+	}
+	if turn.VoicePresentation == evidence || !reflect.DeepEqual(turn.VoicePresentation, want) {
+		t.Fatalf("attached presentation = %+v", turn.VoicePresentation)
+	}
+	evidence.Items[0].PlayedSamples = 0
+	evidence.GeneratedTranscript = "changed"
+	if !reflect.DeepEqual(turn.VoicePresentation, want) {
+		t.Fatal("turn aliased caller presentation evidence")
+	}
+	turn.VoicePresentation.Items[0].QueuedSamples = 1
+	if evidence.Items[0].QueuedSamples == 1 {
+		t.Fatal("caller evidence aliased the turn's presentation")
+	}
+}
+
+func TestConversationProvenance_VoicePresentationLatestScansBackwards(t *testing.T) {
+	t.Parallel()
+	if got := LatestVoicePresentationTurn(nil); got.Kind != "" || got.VoicePresentation != nil || got.VoicePresentationInputID != "" {
+		t.Fatalf("empty history returned %+v", got)
+	}
+	older := &appwire.VoicePresentationContext{DeliveryID: "older"}
+	newer := &appwire.VoicePresentationContext{DeliveryID: "newer"}
+	history := []schema.Turn{
+		{Kind: schema.TurnUserInput, VoicePresentation: older, VoicePresentationInputID: "client:older"},
+		{Kind: schema.TurnAssistant},
+		{Kind: schema.TurnSummary, VoicePresentation: newer, VoicePresentationInputID: "client:newer"},
+		{Kind: schema.TurnSteering},
+		{Kind: schema.TurnCheckpoint},
+	}
+	got := LatestVoicePresentationTurn(history)
+	if got.Kind != schema.TurnSummary || got.VoicePresentation != newer || got.VoicePresentationInputID != "client:newer" {
+		t.Fatalf("latest association = %+v", got)
+	}
+	history[2] = schema.Turn{Kind: schema.TurnSummary, VoicePresentationInputID: "client:newer"}
+	got = LatestVoicePresentationTurn(history)
+	if got.Kind != schema.TurnUserInput || got.VoicePresentation != older || got.VoicePresentationInputID != "client:older" {
+		t.Fatalf("backward association = %+v", got)
+	}
+}
+
+func TestConversationProvenance_VoicePresentationCopyClonesAssociation(t *testing.T) {
+	t.Parallel()
+	sourceEvidence := &appwire.VoicePresentationContext{
+		DeliveryID: "source",
+		Items:      []appwire.VoicePresentationItem{{ResponseID: "response", ItemID: "item"}},
+	}
+	source := schema.Turn{VoicePresentation: sourceEvidence, VoicePresentationInputID: "client:source"}
+	destination := schema.Turn{
+		VoicePresentation:        &appwire.VoicePresentationContext{DeliveryID: "old"},
+		VoicePresentationInputID: "client:old",
+	}
+	CopyVoicePresentationAssociation(&destination, source)
+	if destination.VoicePresentationInputID != "client:source" || !reflect.DeepEqual(destination.VoicePresentation, sourceEvidence) {
+		t.Fatalf("copied association = %+v", destination)
+	}
+	if destination.VoicePresentation == sourceEvidence {
+		t.Fatal("copied presentation aliased the source")
+	}
+	sourceEvidence.Items[0].ResponseID = "changed"
+	if destination.VoicePresentation.Items[0].ResponseID == "changed" {
+		t.Fatal("destination aliased source presentation items")
+	}
+	CopyVoicePresentationAssociation(&destination, schema.Turn{})
+	if destination.VoicePresentation != nil || destination.VoicePresentationInputID != "" {
+		t.Fatalf("empty source did not clear association: %+v", destination)
+	}
+}

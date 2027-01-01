@@ -1840,7 +1840,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 			turn.Message = appendSelectedCommands(turn.Message, selected.CommandInput, selected.CommandBodies)
 		}
 		turn.ClientMutationID = queuedIdentity.ClientMutationID
-		attachVoicePresentation(&turn, queuedIdentity.VoicePresentation, queuedIdentity.ClientMutationID)
+		conversation.AttachVoicePresentation(&turn, queuedIdentity.VoicePresentation, queuedIdentity.ClientMutationID)
 		turn.StableTurnID = queuedIdentity.StableTurnID
 		conversation.SetInputAuthor(&turn, s.clientMutationActor(queuedIdentity.ClientMutationID))
 		if conversation.IsAgentAuthoredInput(turn) {
