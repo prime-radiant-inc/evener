@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -121,7 +122,7 @@ func FuzzJobtoolsContractProgram(f *testing.F) {
 			t.Fatalf("delegate result is non-deterministic: (%q, %v) != (%q, %v)", first, firstErr, second, secondErr)
 		}
 		if firstErr == nil {
-			if !json.Valid([]byte(first)) || jsonCharLen([]byte(first)) > maxChars {
+			if !json.Valid([]byte(first)) || utf8.RuneCount([]byte(first)) > maxChars {
 				t.Fatalf("delegate result violates JSON budget %d: %q", maxChars, first)
 			}
 		}
