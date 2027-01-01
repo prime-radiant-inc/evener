@@ -524,7 +524,7 @@ func TestWorktreeRemove_RetainedIdleSharedDelegate_ArmedWatchRefusesRetirement(t
 		stableReceiver:     true,
 	}
 	r.s.jobManager.mu.Lock()
-	r.s.jobManager.watches[key] = cfg
+	r.s.jobManager.watches.Put(key, cfg)
 	r.s.jobManager.mu.Unlock()
 
 	if _, err := r.removeOp(t, map[string]any{"name": "lane", "force": true}); err == nil {
@@ -542,7 +542,7 @@ func TestWorktreeRemove_RetainedIdleSharedDelegate_ArmedWatchRefusesRetirement(t
 	}
 
 	r.s.jobManager.mu.Lock()
-	delete(r.s.jobManager.watches, key)
+	r.s.jobManager.watches.Remove(key)
 	r.s.jobManager.mu.Unlock()
 	if _, err := r.removeOp(t, map[string]any{"name": "lane", "force": true}); err != nil {
 		t.Fatalf("remove after clearing the watch: %v", err)

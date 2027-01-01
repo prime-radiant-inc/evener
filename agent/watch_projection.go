@@ -100,7 +100,7 @@ func (jm *jobManager) observeWatchCount(watchID string) (proven, completed bool)
 // receivers.
 func (jm *jobManager) claimReleasedWatchReceivers() map[string]struct{} {
 	jm.mu.Lock()
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		if cfg != nil {
 			jm.noteWatchActivity(cfg.receiverSessionID)
 		}
@@ -133,18 +133,18 @@ func watchHistorySnapshotsLocked(history []watchHistoryEntry, visible func(watch
 }
 
 // watchInspectSnapshots gathers, under jm.mu, value copies of every config the
-// visibility predicate accepts -- the live jm.watches entries, then the
-// terminalFlush (detached) entries whose id an active watch does not already
-// carry -- plus the visible history-ring entries, latest first. Both the map and
-// ring walks and their predicates run inside the lock; the formatting and
-// ordering that consume the copies run outside it. The walk order is preserved,
-// so the list projections append the same rows in the same order as before.
+// visibility predicate accepts -- the live registry entries, then the detached
+// entries whose id an active watch does not already carry -- plus the visible
+// history-ring entries, latest first. Both the registry and ring walks and
+// their predicates run inside the lock; the formatting and ordering that
+// consume the copies run outside it. The walk order is preserved, so the list
+// projections append the same rows in the same order as before.
 func (jm *jobManager) watchInspectSnapshots(visible func(watch.Receiver) bool) ([]watch.Snapshot, []watch.History) {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	pending := make([]watch.Snapshot, 0, len(jm.watches))
-	activeWatchIDs := make(map[string]bool, len(jm.watches))
-	for _, cfg := range jm.watches {
+	pending := make([]watch.Snapshot, 0, jm.watches.Len())
+	activeWatchIDs := make(map[string]bool, jm.watches.Len())
+	for cfg := range jm.watches.Values() {
 		if cfg == nil || !visible(cfg.receiver()) {
 			continue
 		}
@@ -153,7 +153,7 @@ func (jm *jobManager) watchInspectSnapshots(visible func(watch.Receiver) bool) (
 			activeWatchIDs[cfg.watchID] = true
 		}
 	}
-	for cfg := range jm.terminalFlush {
+	for cfg := range jm.watches.Detached() {
 		if cfg == nil || cfg.watchID == "" || activeWatchIDs[cfg.watchID] {
 			continue
 		}
@@ -192,17 +192,17 @@ func (jm *jobManager) watchListToolResultForReceiverShapes(receiverSessionID, re
 // findWatchInspectSnapshot locates the first watch matching watchID and the
 // supplied predicates, copies it under jm.mu, and reports which kind it was so
 // the caller can format it after the lock is released. Precedence is the inspect
-// path's long-standing order -- live watches, then the detached terminalFlush
-// set, then the history ring (latest first).
+// path's long-standing order -- live watches, then the detached set, then the
+// history ring (latest first).
 func (jm *jobManager) findWatchInspectSnapshot(watchID string, visible func(watch.Receiver) bool) (watch.Match, bool) {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		if cfg != nil && cfg.watchID == watchID && visible(cfg.receiver()) {
 			return watch.Match{Snapshot: snapshotWatchConfigForProjection(cfg)}, true
 		}
 	}
-	for cfg := range jm.terminalFlush {
+	for cfg := range jm.watches.Detached() {
 		if cfg != nil && cfg.watchID == watchID && visible(cfg.receiver()) {
 			snapshot := snapshotWatchConfigForProjection(cfg)
 			snapshot.Detached = true
@@ -257,12 +257,13 @@ func (jm *jobManager) liveWatchSummaries() []watch.Summary {
 // formatWatchStatuses projects the supplied configs into structured status rows,
 // ordered by (source, id).
 //
-// The rows are ordered before returning. The walk above reads a map, so without
-// this the order varies between two snapshots of unchanged state -- unstable
-// wire output, and row churn for a consumer that rebuilds its rows from it. The
-// order lives here, next to the projection, rather than at each call site: four
-// callers sorted the result afterward, and the fifth published an unordered
-// projection that no test could distinguish from a changed one.
+// The rows are ordered before returning. The walk above reads a registry
+// snapshot, so without this the order varies between two snapshots of unchanged
+// state -- unstable wire output, and row churn for a consumer that rebuilds its
+// rows from it. The order lives here, next to the projection, rather than at
+// each call site: four callers sorted the result afterward, and the fifth
+// published an unordered projection that no test could distinguish from a
+// changed one.
 //
 // It reads only config fields, so it takes no lock: the per-instant RFC3339Nano
 // formatting and the sort run entirely outside the walk's lock.
@@ -276,14 +277,14 @@ func formatWatchStatuses(cfgs []watch.Snapshot) []WatchStatusInfo {
 }
 
 // watchConfigSnapshotsWhere gathers value copies of this manager's live configs
-// that satisfy keep. Both the map walk and the predicate run inside jm.mu;
+// that satisfy keep. Both the registry walk and the predicate run inside jm.mu;
 // everything a projection derives from the copies runs outside it. The walk
 // order is preserved, so a projection that sorts stably sees the same input.
 func (jm *jobManager) watchConfigSnapshotsWhere(keep func(watch.Receiver) bool) []watch.Snapshot {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	cfgs := make([]watch.Snapshot, 0, len(jm.watches))
-	for _, cfg := range jm.watches {
+	cfgs := make([]watch.Snapshot, 0, jm.watches.Len())
+	for cfg := range jm.watches.Values() {
 		if cfg == nil || !keep(cfg.receiver()) {
 			continue
 		}
@@ -416,15 +417,15 @@ type watchRow struct {
 // keyless watch belongs to the session that owns the manager, which is what
 // keeps a child's watch off its ancestors' rows.
 //
-// The map walk and its row keying run under jm.mu; the returned copies are
+// The registry walk and its row keying run under jm.mu; the returned copies are
 // projected and appended to their rows after the lock is released, in the walk
 // order preserved here, so the hub's thread-list read does not hold the lock the
 // delivery path needs for work that reads no shared state.
 func (jm *jobManager) watchStatusSnapshots() []watchRow {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	pending := make([]watchRow, 0, len(jm.watches))
-	for _, cfg := range jm.watches {
+	pending := make([]watchRow, 0, jm.watches.Len())
+	for cfg := range jm.watches.Values() {
 		if cfg == nil {
 			continue
 		}

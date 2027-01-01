@@ -23,17 +23,14 @@ func seedWatchProjectionState(jm *jobManager) {
 		createdAt: agenttest.ClockStart(), accounting: watchAccounting(1, agenttest.ClockStart()),
 	}
 	jm.mu.Lock()
-	if jm.terminalFlush == nil {
-		jm.terminalFlush = make(map[*watchConfig]bool)
-	}
-	jm.watches[watchKey{Target: "job_one"}] = live
-	jm.watches[watchKey{Target: "job_recv", ReceiverSessionID: "RS", ReceiverDelegateID: "RD"}] = &watchConfig{
+	jm.watches.Put(watchKey{Target: "job_one"}, live)
+	jm.watches.Put(watchKey{Target: "job_recv", ReceiverSessionID: "RS", ReceiverDelegateID: "RD"}, &watchConfig{
 		watchID: "watch-recv", sourcePublic: "self", target: "job_recv",
 		receiverSessionID: "RS", receiverDelegateID: "RD", createdAt: agenttest.ClockStart(),
-	}
-	jm.terminalFlush[detached] = true
+	})
+	jm.watches.MarkDetached(detached)
 	// A live watch takes precedence over a detached copy with the same ID.
-	jm.terminalFlush[&watchConfig{watchID: live.watchID}] = true
+	jm.watches.MarkDetached(&watchConfig{watchID: live.watchID})
 	jm.watchHistory = append(jm.watchHistory, watchHistoryEntry{
 		id: "watch-old", source: "self", target: "self",
 		condition: "after_seconds: 600", deliveries: 1,

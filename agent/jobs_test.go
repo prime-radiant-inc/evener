@@ -702,7 +702,7 @@ func TestJobManagerCloseContinuesAfterWatchSendCleanupFailure(t *testing.T) {
 	}
 	jm.mu.Lock()
 	var cfg *watchConfig
-	for _, candidate := range jm.watches {
+	for candidate := range jm.watches.Values() {
 		cfg = candidate
 	}
 	if cfg == nil {

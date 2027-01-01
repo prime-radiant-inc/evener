@@ -108,7 +108,7 @@ func TestConfigureWatchReturnsTheWatchInstalledWhileItToreDownResidue(t *testing
 	}
 	res, err := jm.configureWatchWithHooks(args, watchConfigureHooks{afterDetachedTeardown: func(key watchKey) {
 		jm.mu.Lock()
-		jm.watches[key] = winner
+		jm.watches.Put(key, winner)
 		jm.mu.Unlock()
 	}})
 	if err != nil {
@@ -118,7 +118,7 @@ func TestConfigureWatchReturnsTheWatchInstalledWhileItToreDownResidue(t *testing
 		t.Fatalf("returned watch %q, want the one installed meanwhile %q", res.WatchID, winner.watchID)
 	}
 	jm.mu.Lock()
-	live := jm.watches[key]
+	live := jm.watches.Get(key)
 	jm.mu.Unlock()
 	if live != winner {
 		t.Fatalf("watch at the key = %v, want the winner left in place", live)

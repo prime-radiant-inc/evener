@@ -325,7 +325,7 @@ func TestAcceptNotificationInputAdoptsRestoredCallerWatchSendProvenance(t *testi
 		},
 		pendingOrder: []jobstore.WatchSendKey{key},
 	}
-	s.jobManager.terminalFlush = map[*watchConfig]bool{cfg: true}
+	s.jobManager.watches.MarkDetached(cfg)
 
 	if proceed := s.acceptNotificationInput(context.Background(), ""); !proceed {
 		t.Fatal("notification input should proceed for restored caller watch send")

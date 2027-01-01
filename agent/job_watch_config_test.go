@@ -872,7 +872,7 @@ func TestWatchIdempotentReconfigureWithDetachedPendingDoesNotRegisterNewWatch(t 
 
 	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: watch.Caller}
 	jm.mu.Lock()
-	existing := jm.watches[key]
+	existing := jm.watches.Get(key)
 	if existing == nil {
 		jm.mu.Unlock()
 		t.Fatal("installed watch not found")
@@ -899,10 +899,7 @@ func TestWatchIdempotentReconfigureWithDetachedPendingDoesNotRegisterNewWatch(t 
 		},
 		pendingOrder: []jobstore.WatchSendKey{pendingKey},
 	}
-	if jm.terminalFlush == nil {
-		jm.terminalFlush = make(map[*watchConfig]bool)
-	}
-	jm.terminalFlush[detached] = true
+	jm.watches.MarkDetached(detached)
 	jm.mu.Unlock()
 
 	again, err := jm.configureWatch(args)
@@ -964,7 +961,7 @@ func TestTerminalWatchAutoRemovalAppendFailureKeepsWatchReachable(t *testing.T) 
 	}
 	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID}
 	jm.mu.Lock()
-	cfg := jm.watches[key]
+	cfg := jm.watches.Get(key)
 	jm.mu.Unlock()
 	if cfg == nil {
 		t.Fatal("watch config missing before terminal finalize")
@@ -994,8 +991,9 @@ func TestTerminalWatchAutoRemovalAppendFailureKeepsWatchReachable(t *testing.T) 
 		t.Fatalf("finalize error = %v, want append failure", err)
 	}
 	jm.mu.Lock()
-	stillReachable := jm.watches[key] == cfg
+	currentCfg := jm.watches.Get(key)
 	jm.mu.Unlock()
+	stillReachable := currentCfg == cfg
 	if !stillReachable {
 		t.Fatal("watch config was detached before clear event became durable")
 	}
@@ -1033,7 +1031,7 @@ func TestKeptSyncTerminalWatchAppendFailureKeepsRetryState(t *testing.T) {
 	jm.mu.Lock()
 	run := jm.runs.Get(rec.JobID)
 	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID}
-	cfg := jm.watches[key]
+	cfg := jm.watches.Get(key)
 	jm.mu.Unlock()
 	if run == nil || cfg == nil {
 		t.Fatalf("setup run=%v cfg=%v, want both present", run != nil, cfg != nil)
@@ -1073,7 +1071,8 @@ func TestKeptSyncTerminalWatchAppendFailureKeepsRetryState(t *testing.T) {
 	jm.mu.Lock()
 	cur := jm.runs.Get(rec.JobID)
 	stillRunning := cur == run
-	stillWatching := jm.watches[key] == cfg
+	currentCfg := jm.watches.Get(key)
+	stillWatching := currentCfg == cfg
 	jm.mu.Unlock()
 	if !stillRunning {
 		t.Fatal("kept-sync run was removed before watch clear became durable")

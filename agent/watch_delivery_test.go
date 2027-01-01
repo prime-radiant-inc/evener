@@ -232,7 +232,7 @@ func noSendCommunicateWatch(t *testing.T, jm *jobManager) (*watchConfig, *[]deli
 	installWatchBelowValidation(t, jm, watch.Request{Target: watch.Caller, Events: []string{"communicate"}})
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		return cfg, queued
 	}
 	t.Fatal("watch not installed")

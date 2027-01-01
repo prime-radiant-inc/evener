@@ -987,10 +987,10 @@ func TestSessionActivityDurableWatchClearInvalidatesReceiver(t *testing.T) {
 			}
 			requireSessionActivityInvalidation(t, fixture.source.Events(), target, target, appwire.SessionActivityResourceWatches)
 			fixture.sourceJM.mu.Lock()
-			for key, cfg := range fixture.sourceJM.watches {
+			for key, cfg := range fixture.sourceJM.watches.All() {
 				if cfg.watchID == result.WatchID {
 					closeWatchConfig(cfg)
-					delete(fixture.sourceJM.watches, key)
+					fixture.sourceJM.watches.Remove(key)
 				}
 			}
 			fixture.sourceJM.mu.Unlock()

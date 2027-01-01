@@ -45,14 +45,15 @@ func addTeardownFailurePending(cfg *watchConfig, wsKey jobstore.WatchSendKey, se
 
 func installTeardownFailureConfig(jm *jobManager, key watchKey, cfg *watchConfig) {
 	jm.mu.Lock()
-	jm.watches[key] = cfg
+	jm.watches.Put(key, cfg)
 	jm.mu.Unlock()
 }
 
 func watchLiveAndAcceptingDelivery(jm *jobManager, key watchKey, cfg *watchConfig) (live, rejecting bool) {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	return jm.watches[key] == cfg, cfg.rejectingDelivery
+	current := jm.watches.Get(key)
+	return current == cfg, cfg.rejectingDelivery
 }
 
 func failWatchClearedAppends(jm *jobManager, fail error) (restore func()) {

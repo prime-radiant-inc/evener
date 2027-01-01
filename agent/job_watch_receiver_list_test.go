@@ -10,7 +10,7 @@ import (
 func seedLiveWatchRowsLocked(jm *jobManager, configs ...*watchConfig) {
 	for _, cfg := range configs {
 		key := watchKey{Target: cfg.target, ReceiverSessionID: cfg.receiverSessionID, ReceiverDelegateID: cfg.receiverDelegateID}
-		jm.watches[key] = cfg
+		jm.watches.Put(key, cfg)
 	}
 }
 
@@ -51,7 +51,9 @@ func TestS1Cov_watchListToolResultForReceiverShapes(t *testing.T) {
 	flushMatch := &watchConfig{watchID: "wf", sourcePublic: "zzz", target: "job_f", receiverSessionID: rsID, receiverDelegateID: rdID}
 	flushDup := &watchConfig{watchID: "wa", sourcePublic: "aaa", target: "job_a", receiverSessionID: rsID, receiverDelegateID: rdID}
 	flushOther := &watchConfig{watchID: "wx", sourcePublic: "yyy", target: "job_x", receiverSessionID: "OTHER", receiverDelegateID: rdID}
-	jm.terminalFlush = map[*watchConfig]bool{flushMatch: true, flushDup: true, flushOther: true}
+	jm.watches.MarkDetached(flushMatch)
+	jm.watches.MarkDetached(flushDup)
+	jm.watches.MarkDetached(flushOther)
 
 	// watchHistory: one matching, one not.
 	jm.watchHistory = []watchHistoryEntry{
@@ -96,7 +98,10 @@ func TestW2Watch_watchListToolResultVisibleToSession(t *testing.T) {
 	flushDup := &watchConfig{watchID: "wa", sourcePublic: "same", target: "job_a"}
 	flushBlank := &watchConfig{watchID: "", sourcePublic: "blank", target: "job_x"}
 	flushHidden := &watchConfig{watchID: "wy", sourcePublic: "yyy", target: "job_y", receiverSessionID: "OTHER"}
-	jm.terminalFlush = map[*watchConfig]bool{flushFresh: true, flushDup: true, flushBlank: true, flushHidden: true}
+	jm.watches.MarkDetached(flushFresh)
+	jm.watches.MarkDetached(flushDup)
+	jm.watches.MarkDetached(flushBlank)
+	jm.watches.MarkDetached(flushHidden)
 
 	jm.watchHistory = []watchHistoryEntry{
 		{id: "hv", source: "hist", target: "job_hv", endReason: "cleared", endedAt: time.Unix(2000, 0)},

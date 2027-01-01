@@ -91,7 +91,7 @@ func TestCovRecordWatchSendPending(t *testing.T) {
 		Target:           watch.Caller,
 		SendTo:           watch.Caller,
 	}
-	cfg := jm.watches[key]
+	cfg := jm.watches.Get(key)
 	if cfg == nil {
 		t.Fatal("watch config not installed")
 	}
@@ -146,7 +146,7 @@ func TestCovRemoveRuntimePendingWatchSend(t *testing.T) {
 		Target:           watch.Caller,
 		SendTo:           watch.Caller,
 	}
-	cfg := jm.watches[key]
+	cfg := jm.watches.Get(key)
 	if cfg == nil || len(cfg.pendingOrder) == 0 {
 		t.Fatal("watch with pending not set up")
 	}
@@ -299,14 +299,14 @@ func TestCovLiveWatchSummaries(t *testing.T) {
 	createdA := time.Date(2026, 8, 24, 10, 0, 0, 0, time.UTC)
 	createdB := createdA.Add(time.Second)
 	jm.mu.Lock()
-	jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: "job_b"}] = &watchConfig{
+	jm.watches.Put(watchKey{VisibleSessionID: jm.sessionID, Target: "job_b"}, &watchConfig{
 		watchID: "watch_b", target: "job_b", sourcePublic: "job_b", progressIntervalMS: 5000,
 		accounting: watchAccounting(2), createdAt: createdB,
-	}
-	jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: "job_a"}] = &watchConfig{
+	})
+	jm.watches.Put(watchKey{VisibleSessionID: jm.sessionID, Target: "job_a"}, &watchConfig{
 		watchID: "watch_a", target: "job_a", sourcePublic: "job_a", outputMatch: "READY",
 		accounting: watchAccounting(1), createdAt: createdA,
-	}
+	})
 	jm.mu.Unlock()
 	entries = jm.liveWatchSummaries()
 	want := []watch.Summary{
@@ -330,7 +330,7 @@ func TestCovLiveWatchSummaries(t *testing.T) {
 		receiverSessionID: "other_session",
 	}
 	jm.mu.Lock()
-	jm.watches[recvKey] = recvCfg
+	jm.watches.Put(recvKey, recvCfg)
 	jm.mu.Unlock()
 
 	entries = jm.liveWatchSummaries()
@@ -447,6 +447,36 @@ func TestCovHasPendingWatchSends(t *testing.T) {
 	onSessionEventKD(jm, events.EventCommunicate, nil)
 	if !jm.hasPendingWatchSends() {
 		t.Fatal("watch with pending should return true")
+	}
+}
+
+// TestZeroManagerWatchReads covers watch reads on a zero job manager: with no
+// watches installed they report empty state instead of requiring construction.
+func TestZeroManagerWatchReads(t *testing.T) {
+	t.Parallel()
+	jm := &jobManager{}
+	if jm.hasArmedWatch() {
+		t.Fatal("zero manager reports an armed watch")
+	}
+	if jm.hasLiveUnfiredWatchOnTarget("job_1") {
+		t.Fatal("zero manager reports a live unfired watch on a target")
+	}
+	if jm.hasPendingWatchSends() {
+		t.Fatal("zero manager reports pending watch sends")
+	}
+	if jm.watchesTargeting("dlg_1", "") {
+		t.Fatal("zero manager reports a watch targeting a delegate")
+	}
+	if got := jm.watchStatusSnapshots(); len(got) != 0 {
+		t.Fatalf("zero manager watch snapshots = %v, want empty", got)
+	}
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	if key, cfg, ok := jm.watchConfigByIDLocked("watch_1"); ok || cfg != nil || key != (watchKey{}) {
+		t.Fatalf("zero manager watchConfigByIDLocked = (%v, %v, %t), want absent", key, cfg, ok)
+	}
+	if got := jm.watchConfigForKeyLocked(jobstore.WatchSendKey{}); got != nil {
+		t.Fatalf("zero manager watchConfigForKeyLocked = %v, want nil", got)
 	}
 }
 

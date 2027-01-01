@@ -1451,7 +1451,7 @@ func seedBootstrapControllerJournal(t *testing.T, fixture *stableWatchRuntimeFix
 
 func (f *stableWatchRuntimeFixture) onlyWatchConfig(t *testing.T) *watchConfig {
 	t.Helper()
-	for _, cfg := range f.sourceJM.watches {
+	for cfg := range f.sourceJM.watches.Values() {
 		return cfg
 	}
 	t.Fatal("stable watch config missing")

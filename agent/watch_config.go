@@ -145,11 +145,11 @@ func (jm *jobManager) installWatch(a watch.Request, key watchKey, cfg *watchConf
 		jm.mu.Unlock()
 		return watch.Result{}, fmt.Errorf("invalid_request: too many timers (%d live); clear one first", maxLiveTimers)
 	}
-	existing := jm.watches[key]
+	existing := jm.watches.Get(key)
 	// Only a fresh key grows the set: re-registering or replacing one the
 	// manager already holds is refused by neither this guard nor the cap's
 	// intent. See maxLiveWatches.
-	if existing == nil && len(jm.watches) >= maxLiveWatches {
+	if existing == nil && jm.watches.Len() >= maxLiveWatches {
 		jm.mu.Unlock()
 		return watch.Result{}, fmt.Errorf("invalid_request: too many watches (%d live); clear one first", maxLiveWatches)
 	}
@@ -171,7 +171,7 @@ func (jm *jobManager) installWatch(a watch.Request, key watchKey, cfg *watchConf
 			hooks.afterDetachedTeardown(key)
 		}
 		jm.mu.Lock()
-		if current := jm.watches[key]; current != nil {
+		if current := jm.watches.Get(key); current != nil {
 			jm.mu.Unlock()
 			jm.removeWatchSendTerminalSnapshots(applied)
 			jm.forgetDetachedWatchSendConfigsIfEmpty(detachedCfgs)
@@ -187,7 +187,7 @@ func (jm *jobManager) installWatch(a watch.Request, key watchKey, cfg *watchConf
 		return watch.Result{}, err
 	}
 	stop := cfg.initProgressStop()
-	jm.watches[key] = cfg
+	jm.watches.Put(key, cfg)
 	jm.holdRuntimeForTimerLocked(cfg)
 	result := watchResultFromConfig(cfg, false)
 	run = jm.runs.Get(key.Target)
@@ -217,7 +217,7 @@ func (jm *jobManager) replaceWatch(key watchKey, existing, cfg *watchConfig) (wa
 	jm.recordWatchEndedLocked(key, existing, "replaced")
 	closeWatchConfig(existing)
 	stop := cfg.initProgressStop()
-	jm.watches[key] = cfg
+	jm.watches.Put(key, cfg)
 	result := watchResultFromConfig(cfg, true)
 	run := jm.runs.Get(key.Target)
 	scanData, scan, prepErr := jm.prepareAttachScanLocked(cfg, run)
@@ -234,7 +234,7 @@ func (jm *jobManager) replaceWatch(key watchKey, existing, cfg *watchConfig) (wa
 // success, and removes returned dropped sends after unlocking. Ordinary timer
 // and attach-scan hooks stay with their caller.
 func (jm *jobManager) persistWatchReplacementLocked(key watchKey, cfg *watchConfig) (equal bool, detachedCfgs []*watchConfig, dropped []watchSendTerminalSnapshot, err error) {
-	existing := jm.watches[key]
+	existing := jm.watches.Get(key)
 	detachedCfgs, detached := jm.detachedWatchSendTerminalSnapshotsLocked(key, jobstore.EventWatchSendDropped, "watch replaced", jm.now())
 	equal = existing != nil && existing.configHash == cfg.configHash
 	if equal && len(detachedCfgs) == 0 {

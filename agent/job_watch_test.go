@@ -72,7 +72,7 @@ func installWatchBelowValidation(t *testing.T, jm *jobManager, a watch.Request) 
 	key := watchKey{VisibleSessionID: jm.sessionID, Target: a.Target, SendTo: sendTo}
 	jm.mu.Lock()
 	stop := cfg.initProgressStop()
-	jm.watches[key] = cfg
+	jm.watches.Put(key, cfg)
 	jm.mu.Unlock()
 	jm.startProgressTimer(key, cfg, stop)
 }
@@ -225,7 +225,7 @@ func installCallerSendWatchWithPending(t *testing.T, jm *jobManager) *watchConfi
 		Target:           watch.Caller,
 		SendTo:           watch.Caller,
 	}
-	cfg := jm.watches[key]
+	cfg := jm.watches.Get(key)
 	if cfg == nil {
 		t.Fatal("installCallerSendWatchWithPending: watch config not found")
 	}
@@ -303,10 +303,10 @@ func onlyWatchConfigForTest(t *testing.T, jm *jobManager) *watchConfig {
 	t.Helper()
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	if len(jm.watches) != 1 {
-		t.Fatalf("watch count = %d, want 1", len(jm.watches))
+	if jm.watches.Len() != 1 {
+		t.Fatalf("watch count = %d, want 1", jm.watches.Len())
 	}
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		return cfg
 	}
 	panic("unreachable")

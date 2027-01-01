@@ -66,7 +66,7 @@ func (jm *jobManager) fireProgressTick(key watchKey, cfg *watchConfig) bool {
 	run := jm.runs.Get(cfg.target)
 	snap := watch.Tick{
 		Closing:             jm.closing,
-		StillRegistered:     jm.watches[key] == cfg,
+		StillRegistered:     jm.watches.Get(key) == cfg,
 		SessionTarget:       watch.IsSessionTarget(cfg.target),
 		TargetRunning:       run != nil,
 		HasSend:             cfg.send != nil,
@@ -227,7 +227,7 @@ func (jm *jobManager) endOwnTimerWatches() bool {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	ended := false
-	for key, cfg := range jm.watches {
+	for key, cfg := range jm.watches.All() {
 		if !cfg.timer {
 			continue
 		}

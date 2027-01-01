@@ -18,10 +18,10 @@ func TestClearWatchByIDClearsDurableActiveWatchWithoutLiveConfig(t *testing.T) {
 		t.Fatalf("configure: %v", err)
 	}
 	jm.mu.Lock()
-	for key, cfg := range jm.watches {
+	for key, cfg := range jm.watches.All() {
 		if cfg.watchID == res.WatchID {
 			closeWatchConfig(cfg)
-			delete(jm.watches, key)
+			jm.watches.Remove(key)
 		}
 	}
 	jm.mu.Unlock()

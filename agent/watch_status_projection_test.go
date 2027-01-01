@@ -325,7 +325,7 @@ func fullWatchTimeline() watch.Accounting {
 func checkFrozenWatchTimeline(t *testing.T, jm *jobManager, snapshot *watch.Snapshot) {
 	t.Helper()
 	jm.mu.Lock()
-	live := jm.watches[watchKey{Target: "job_one"}]
+	live := jm.watches.Get(watchKey{Target: "job_one"})
 	jm.countWatchDeliveryLocked(live)
 	jm.mu.Unlock()
 	liveSnapshot, _ := jm.observeWatchByID(snapshot.ID)
@@ -602,14 +602,14 @@ func TestAppendWatchStatusesByRowKeepsRowKeysAndFormatterOutput(t *testing.T) {
 	registerDescendantSession(t, root, receiver)
 	jm := root.jobManager
 	jm.mu.Lock()
-	jm.watches[watchKey{Target: "job_own"}] = &watchConfig{
+	jm.watches.Put(watchKey{Target: "job_own"}, &watchConfig{
 		watchID: "watch-own", sourcePublic: "self", target: "job_own",
 		createdAt: agenttest.ClockStart(),
-	}
-	jm.watches[watchKey{Target: "job_receiver", ReceiverSessionID: receiver.ID()}] = &watchConfig{
+	})
+	jm.watches.Put(watchKey{Target: "job_receiver", ReceiverSessionID: receiver.ID()}, &watchConfig{
 		watchID: "watch-receiver", sourcePublic: "self", target: "job_receiver",
 		receiverSessionID: receiver.ID(), createdAt: agenttest.ClockStart(),
-	}
+	})
 	jm.mu.Unlock()
 
 	rows := root.LiveWatchRowsForSessions([]string{root.ID(), receiver.ID()})
@@ -639,10 +639,10 @@ func TestWatchProjectionCollectsUnderTheLockAndFormatsWithoutIt(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	jm.mu.Lock()
-	jm.watches[watchKey{Target: "job_one"}] = &watchConfig{
+	jm.watches.Put(watchKey{Target: "job_one"}, &watchConfig{
 		watchID: "watch-one", sourcePublic: "self", target: "job_one",
 		createdAt: agenttest.ClockStart(), accounting: fullWatchTimeline(),
-	}
+	})
 	jm.mu.Unlock()
 
 	cfgs := jm.visibleWatchConfigSnapshots(jm.sessionID)

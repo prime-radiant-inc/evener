@@ -1568,7 +1568,7 @@ func TestSession_TerminalBoundaryReachesNoJobWatch(t *testing.T) {
 	}
 	jm.mu.Lock()
 	var watched *watchConfig
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		watched = cfg
 	}
 	firesBefore := 0

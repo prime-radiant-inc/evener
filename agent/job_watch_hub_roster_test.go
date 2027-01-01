@@ -697,11 +697,11 @@ func TestHubRosterWatchRuntimeSubscription(t *testing.T) {
 		}
 	})
 	root.jobManager.mu.Lock()
-	if len(root.jobManager.watches) != 1 {
+	if root.jobManager.watches.Len() != 1 {
 		root.jobManager.mu.Unlock()
-		t.Fatalf("runtime registered watches=%d, want one", len(root.jobManager.watches))
+		t.Fatalf("runtime registered watches=%d, want one", root.jobManager.watches.Len())
 	}
-	for _, cfg := range root.jobManager.watches {
+	for cfg := range root.jobManager.watches.Values() {
 		if cfg.hubRef != hubRosterWatchKey || cfg.rosterRevision != 1 || cfg.rosterBaseline["local:a"].Ref != "local:a" {
 			root.jobManager.mu.Unlock()
 			t.Fatalf("runtime roster watch=%+v", cfg)
@@ -1004,7 +1004,7 @@ func testHubRosterConcurrentReplacement(t *testing.T, failFirst bool) {
 		}
 		synctest.Wait()
 		jm.mu.Lock()
-		cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: hubRosterWatchKey, SendTo: watch.Caller}]
+		cfg := jm.watches.Get(watchKey{VisibleSessionID: jm.sessionID, Target: hubRosterWatchKey, SendTo: watch.Caller})
 		live := cfg != nil
 		fresh := live && cfg.rosterBound && cfg.rosterRevision == 1 && len(cfg.rosterBaseline) == 1 && cfg.rosterBaseline["local:fresh"].Ref == "local:fresh"
 		jm.mu.Unlock()
@@ -1074,7 +1074,7 @@ func TestHubRosterWatchFailedReplacementEndsWatch(t *testing.T) {
 	root.jobManager.mu.Lock()
 	var id string
 	var oldDone <-chan struct{}
-	for _, cfg := range root.jobManager.watches {
+	for cfg := range root.jobManager.watches.Values() {
 		id, oldDone = cfg.watchID, cfg.rosterConsumerDone
 	}
 	root.jobManager.mu.Unlock()
@@ -1131,7 +1131,7 @@ func TestHubRosterWatchReplacementAcceptsLowerRevision(t *testing.T) {
 	awaitWithin(t, 10*time.Second, "lower-revision delta", func() { <-notified })
 	root.jobManager.mu.Lock()
 	var fresh bool
-	for _, cfg := range root.jobManager.watches {
+	for cfg := range root.jobManager.watches.Values() {
 		fresh = cfg.rosterBound && cfg.rosterRevision == 2 && !cfg.rosterNeedsResync && len(cfg.rosterBaseline) == 2 && cfg.rosterBaseline["local:fresh"].Ref == "local:fresh" && cfg.rosterBaseline["local:later"].Ref == "local:later"
 	}
 	root.jobManager.mu.Unlock()
@@ -1163,7 +1163,7 @@ func TestHubRosterWatchReregisterRecoversLiveSubscription(t *testing.T) {
 	})
 	root.jobManager.mu.Lock()
 	var id string
-	for _, cfg := range root.jobManager.watches {
+	for cfg := range root.jobManager.watches.Values() {
 		id = cfg.watchID
 	}
 	root.jobManager.mu.Unlock()
@@ -1201,7 +1201,7 @@ func TestHubRosterWatchRecoveryJoinsOldConsumerBeforeSnapshot(t *testing.T) {
 	root.jobManager.mu.Lock()
 	var id string
 	var oldDone <-chan struct{}
-	for _, cfg := range root.jobManager.watches {
+	for cfg := range root.jobManager.watches.Values() {
 		id, oldDone = cfg.watchID, cfg.rosterConsumerDone
 	}
 	root.jobManager.mu.Unlock()
@@ -1254,7 +1254,7 @@ func TestHubRosterWatchLateResyncJoinsBeforeReplacementWatch(t *testing.T) {
 	root.jobManager.mu.Lock()
 	var id string
 	var oldDone <-chan struct{}
-	for _, cfg := range root.jobManager.watches {
+	for cfg := range root.jobManager.watches.Values() {
 		id, oldDone = cfg.watchID, cfg.rosterConsumerDone
 	}
 	root.jobManager.mu.Unlock()

@@ -481,7 +481,7 @@ func (jm *jobManager) isCurrentPendingWatchSend(cfg *watchConfig, state jobstore
 }
 
 func (jm *jobManager) isCurrentPendingWatchSendLocked(cfg *watchConfig, state jobstore.WatchSendState) bool {
-	terminalFlush := cfg != nil && jm.terminalFlush != nil && jm.terminalFlush[cfg]
+	terminalFlush := cfg != nil && jm.watches.IsDetached(cfg)
 	if cfg == nil || jm.closing || (cfg.rejectingDelivery && !terminalFlush) {
 		return false
 	}
@@ -493,7 +493,7 @@ func (jm *jobManager) isCurrentPendingWatchSendLocked(cfg *watchConfig, state jo
 		return true
 	}
 	key := watchKey{VisibleSessionID: state.Key.VisibleSessionID, Target: state.Key.WatchTarget, SendTo: cfg.sendTo(), ReceiverSessionID: cfg.receiverSessionID, ReceiverDelegateID: cfg.receiverDelegateID}
-	return jm.watches[key] == cfg
+	return jm.watches.Get(key) == cfg
 }
 
 func (cfg *watchConfig) sendTo() string {
@@ -536,9 +536,9 @@ func (jm *jobManager) isCurrentWatchSendDeliveryLocked(d watchSendDelivery) bool
 		return false
 	}
 	if d.allowAfterTerminalExpiry {
-		return jm.terminalFlush != nil && jm.terminalFlush[d.cfg]
+		return jm.watches.IsDetached(d.cfg)
 	}
-	return jm.watches[d.key] == d.cfg
+	return jm.watches.Get(d.key) == d.cfg
 }
 
 func (jm *jobManager) persistPendingWatchSend(state jobstore.WatchSendState, d watchSendDelivery, terminalEvents ...[]jobstore.Event) (jobstore.WatchSendState, bool, error) {
@@ -970,20 +970,17 @@ func settleWatchSendLocked(cfg *watchConfig, key jobstore.WatchSendKey, updateSe
 }
 
 func (jm *jobManager) forgetTerminalFlushIfEmptyLocked(cfg *watchConfig) {
-	if cfg == nil || cfg.terminalDeliveryPending || len(cfg.pending) != 0 || jm.terminalFlush == nil {
+	if cfg == nil || cfg.terminalDeliveryPending || len(cfg.pending) != 0 {
 		return
 	}
-	delete(jm.terminalFlush, cfg)
+	jm.watches.UnmarkDetached(cfg)
 }
 
 func (jm *jobManager) rememberDetachedPendingLocked(cfg *watchConfig) {
 	if cfg == nil {
 		return
 	}
-	if jm.terminalFlush == nil {
-		jm.terminalFlush = make(map[*watchConfig]bool)
-	}
-	jm.terminalFlush[cfg] = true
+	jm.watches.MarkDetached(cfg)
 }
 
 type watchSendTerminalSnapshot struct {
@@ -1026,7 +1023,7 @@ func (jm *jobManager) rollbackWatchConfigSnapshotsRejecting(targets []watchConfi
 
 func rollbackWatchConfigSnapshotsRejectingLocked(jm *jobManager, targets []watchConfigTerminalSnapshot) {
 	for _, target := range targets {
-		if target.cfg != nil && jm.watches[target.key] == target.cfg {
+		if target.cfg != nil && jm.watches.Get(target.key) == target.cfg {
 			target.cfg.rejectingDelivery = false
 		}
 	}
@@ -1082,14 +1079,14 @@ func (jm *jobManager) detachWatchConfigSnapshots(targets []watchConfigTerminalSn
 // no longer held that config — a concurrent teardown already took it, and owns
 // whatever happens to it next. The caller must hold jm.mu.
 func (jm *jobManager) detachWatchConfigSnapshotLocked(target watchConfigTerminalSnapshot) bool {
-	if target.cfg == nil || jm.watches[target.key] != target.cfg {
+	if target.cfg == nil || jm.watches.Get(target.key) != target.cfg {
 		return false
 	}
 	if target.endReason != "" {
 		jm.recordWatchEndedLocked(target.key, target.cfg, target.endReason)
 	}
 	closeWatchConfig(target.cfg)
-	delete(jm.watches, target.key)
+	jm.watches.Remove(target.key)
 	jm.endTimerHoldLocked(target.cfg)
 	return true
 }
@@ -1119,7 +1116,7 @@ func watchSendTerminalSnapshotsLocked(cfg *watchConfig, kind jobstore.EventKind,
 func (jm *jobManager) detachedWatchSendTerminalSnapshotsLocked(key watchKey, kind jobstore.EventKind, reason string, now time.Time) ([]*watchConfig, []watchSendTerminalSnapshot) {
 	var cfgs []*watchConfig
 	var snapshots []watchSendTerminalSnapshot
-	for cfg := range jm.terminalFlush {
+	for cfg := range jm.watches.Detached() {
 		if !watchConfigMatchesWatchKey(cfg, key) {
 			continue
 		}
@@ -1143,7 +1140,7 @@ func (jm *jobManager) detachedWatchSendTerminalSnapshotsByWatchIDLocked(watchID 
 	var cfgs []*watchConfig
 	var snapshots []watchSendTerminalSnapshot
 	hidden := false
-	for cfg := range jm.terminalFlush {
+	for cfg := range jm.watches.Detached() {
 		if cfg == nil || cfg.watchID != watchID {
 			continue
 		}
@@ -1257,7 +1254,7 @@ func (jm *jobManager) rollbackWatchConfigsRejecting(cfgs []*watchConfig) {
 
 func rollbackWatchConfigsRejectingLocked(jm *jobManager, cfgs []*watchConfig) {
 	for _, cfg := range cfgs {
-		if cfg != nil && jm.terminalFlush != nil && jm.terminalFlush[cfg] {
+		if cfg != nil && jm.watches.IsDetached(cfg) {
 			cfg.rejectingDelivery = false
 		}
 	}
@@ -1409,10 +1406,10 @@ func (jm *jobManager) pendingWatchSendDeliveries() []pendingWatchSendDelivery {
 			all = append(all, pendingWatchSendDelivery{cfg: cfg, state: copied})
 		}
 	}
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		collect(cfg)
 	}
-	for cfg := range jm.terminalFlush {
+	for cfg := range jm.watches.Detached() {
 		collect(cfg)
 	}
 	jm.mu.Unlock()
@@ -1438,7 +1435,7 @@ func (jm *jobManager) kick() {
 func (jm *jobManager) hasLiveUnfiredWatchOnTarget(jobID string) bool {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	for key, cfg := range jm.watches {
+	for key, cfg := range jm.watches.All() {
 		if key.Target == jobID && cfg.accounting.Matches() == 0 {
 			return true
 		}
@@ -1455,12 +1452,12 @@ func (jm *jobManager) hasPendingWatchSends() bool {
 	if jm.watchSends.HasPendingRetries() {
 		return true
 	}
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		if len(cfg.pendingOrder) > 0 {
 			return true
 		}
 	}
-	for cfg := range jm.terminalFlush {
+	for cfg := range jm.watches.Detached() {
 		if len(cfg.pendingOrder) > 0 {
 			return true
 		}

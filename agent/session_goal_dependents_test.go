@@ -231,7 +231,7 @@ func seedProgressWatchState(t *testing.T, sess *Session, jobID string, tickFired
 	if tickFired {
 		cfg.clock.RecordTick(watch.TickDecision{Fire: true}, time.Time{}, lastTickOutputBytes)
 	}
-	jm.watches[watchKey{VisibleSessionID: sess.ID(), Target: jobID}] = cfg
+	jm.watches.Put(watchKey{VisibleSessionID: sess.ID(), Target: jobID}, cfg)
 }
 
 // seedJobOutputBytes gives a seeded running job an output stream holding n

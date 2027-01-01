@@ -48,7 +48,7 @@ func (jm *jobManager) onSessionEventContext(ctx context.Context, ev events.Sessi
 // satisfy the behaviour and fail the specification.
 func (jm *jobManager) evaluateWatchesLocked(ev events.SessionEvent) (notifications []delivery.JobNotification, deliveries []watchSendDelivery, emitting bool) {
 	kind := ev.Kind
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		// A watch never wakes its receiver with the receiver's own event.
 		if cfg.receiverSessionID != "" && ev.SessionID == cfg.receiverSessionID {
 			continue
@@ -330,7 +330,7 @@ func (jm *jobManager) feedJobOutputWithProvenance(jobID string, chunk []byte, en
 		run.LastFedOffset = endOffset
 	}
 	jm.stampLastActivityLocked(jobID)
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		if cfg.target != jobID || cfg.outputMatcher == nil {
 			continue
 		}
@@ -471,7 +471,7 @@ func (jm *jobManager) fireAttachScan(cfg *watchConfig, jobID string, data []byte
 //
 // A matched catch-up with a send has no home in the live pending machinery (no
 // watch is installed), so it mints a one-shot DETACHED config registered in
-// terminalFlush via rememberDetachedPendingLocked — exactly how
+// the detached set via rememberDetachedPendingLocked — exactly how
 // expireJobWatchesLocked parks a terminal output_match send — so drains, restore,
 // and pendingWatchSendDeliveries can see and settle it.
 func (jm *jobManager) runTerminalCatchup(a watch.Request, key watchKey, status jobstore.Status, terminalReason string) (watch.Result, error) {

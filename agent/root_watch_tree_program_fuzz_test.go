@@ -500,8 +500,8 @@ func rwlpAssertRestoreRetryLedger(t *testing.T, jm *jobManager, callerID, droppe
 	}
 
 	jm.mu.Lock()
-	flushCount := len(jm.terminalFlush)
-	liveCount := len(jm.watches)
+	flushCount := jm.watches.LenDetached()
+	liveCount := jm.watches.Len()
 	jm.mu.Unlock()
 	if settled && (flushCount != 0 || liveCount != 0) {
 		t.Fatalf("terminal watch cleanup left live=%d flush=%d", liveCount, flushCount)
@@ -521,7 +521,7 @@ func rwlpWatchConfig(t *testing.T, jm *jobManager, watchID string) *watchConfig 
 	t.Helper()
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		if cfg != nil && cfg.watchID == watchID {
 			return cfg
 		}
@@ -534,7 +534,7 @@ func rwlpWatchKey(t *testing.T, jm *jobManager, want *watchConfig) watchKey {
 	t.Helper()
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	for key, cfg := range jm.watches {
+	for key, cfg := range jm.watches.All() {
 		if cfg == want {
 			return key
 		}
