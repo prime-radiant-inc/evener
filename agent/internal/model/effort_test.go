@@ -44,7 +44,9 @@ func TestResolveRequestEffort(t *testing.T) {
 		{"a provider-only level the model lists is carried", "persistent", true, []string{"persistent", "low", "high"}, "", str("persistent")},
 		{"a provider-only level kept from another model runs at the stated default", "persistent", true, levels, "high", str("high")},
 		{"a provider-only level kept from another model runs at medium by default", "persistent", true, levels, "", str("medium")},
-		{"a budget-shaped row with no ladder still sizes from the requested level", "persistent", true, nil, "", str("persistent")},
+		{"a provider-only level kept from another model runs at the stated default on a row with no ladder", "persistent", true, nil, "high", str("high")},
+		{"a provider-only level kept from another model runs at medium by default on a row with no ladder", "persistent", true, nil, "", str("medium")},
+		{"a fixed tier on a row with no ladder still sizes from the requested level", "high", true, nil, "", str("high")},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
