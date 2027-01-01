@@ -71,7 +71,8 @@ func TestSessionJobGetNilManager(t *testing.T) {
 // past-session fallback and projects the record's untruncated command.
 func TestLoadSessionJobGetReturnsUntruncatedCommand(t *testing.T) {
 	t.Parallel()
-	dir, sessionID, _, st := newPageJobSession(t)
+	dir, sessionID := t.TempDir(), identifier.MustNewSessionID()
+	st := openJobJournal(t, jobsDir(dir, sessionID))
 	now := time.Now()
 	if err := st.Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: now, JobID: "job_x",
@@ -100,7 +101,8 @@ func TestLoadSessionJobGetReturnsUntruncatedCommand(t *testing.T) {
 
 func TestLoadSessionJobGetNotFound(t *testing.T) {
 	t.Parallel()
-	dir, sessionID, _, st := newPageJobSession(t)
+	dir, sessionID := t.TempDir(), identifier.MustNewSessionID()
+	st := openJobJournal(t, jobsDir(dir, sessionID))
 	now := time.Now()
 	if err := st.Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: now, JobID: "job_other",
