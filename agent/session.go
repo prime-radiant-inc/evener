@@ -988,7 +988,7 @@ type Session struct {
 	pendingJobNotifsMu locktrace.Mutex
 	jobNotifs          delivery.Inbox[watchSendSettlement]
 	// jobStatusPolls backs the refusal of repeated job_status calls that carry no news.
-	jobStatusPolls jobStatusPolls
+	jobStatusPolls supervision.JobStatusPolls
 	// notifyWakeHolds counts in-flight holdJobNotificationWake holds, and
 	// notifyWakeDeferred records that a wake was suppressed while held. Guarded
 	// by pendingJobNotifsMu.
@@ -1418,10 +1418,10 @@ func (s *Session) forgetJobStatusPolls(n delivery.JobNotification) {
 	if n.JobID == "" {
 		// A self timer is about no one job: the recheck it schedules is news
 		// for every running target.
-		s.jobStatusPolls.forgetAll()
+		s.jobStatusPolls.ForgetAll()
 		return
 	}
-	s.jobStatusPolls.forget(n.JobID)
+	s.jobStatusPolls.Forget(n.JobID)
 }
 
 func (s *Session) enqueueJobNotificationAndNotify(n delivery.JobNotification) {
@@ -1649,9 +1649,9 @@ func (s *Session) persistDeferredWatchNotice(n delivery.JobNotification) (append
 		s.delegateController.attentionCauses.remember(attentionID, n.Provenance)
 	}
 	if n.JobID == "" {
-		s.jobStatusPolls.forgetAll()
+		s.jobStatusPolls.ForgetAll()
 	} else {
-		s.jobStatusPolls.forget(n.JobID)
+		s.jobStatusPolls.Forget(n.JobID)
 	}
 	if _, err := s.appendDelegateNotificationDurably(attentionID, content); err != nil {
 		if s.delegateController != nil {

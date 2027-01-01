@@ -4,7 +4,6 @@ import (
 	"errors"
 	"regexp"
 	"strings"
-	"sync"
 
 	"primeradiant.com/evener/agent/internal/tool"
 )
@@ -23,55 +22,6 @@ func (e waitRefusalError) Is(target error) bool { return target == errWaitRefuse
 
 func (s *Session) waitRefusal(what string) error {
 	return waitRefusalError{what + " " + tool.EndTurnToWait(s.resultToolName())}
-}
-
-// jobStatusPolls remembers, per target, the state a job_status call last
-// reported. A repeat call on a running target that reports the same state
-// carries no news, so it is a wait in disguise.
-type jobStatusPolls struct {
-	mu   sync.Mutex
-	last map[string]string
-}
-
-// repeatsWithoutNews records state as target's latest reported state and
-// reports whether it equals the previous one.
-func (p *jobStatusPolls) repeatsWithoutNews(target, state string) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.last == nil {
-		p.last = map[string]string{}
-	}
-	prev, seen := p.last[target]
-	p.last[target] = state
-	return seen && prev == state
-}
-
-// forgetDelegates drops every delegate's remembered state, for an attention
-// report about a delegate.
-func (p *jobStatusPolls) forgetDelegates() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for target := range p.last {
-		if strings.HasPrefix(target, "dlg_") {
-			delete(p.last, target)
-		}
-	}
-}
-
-// forgetAll drops every remembered state.
-func (p *jobStatusPolls) forgetAll() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	clear(p.last)
-}
-
-// forget drops target's remembered state; the next job_status call on it is
-// treated as a first call. A notification about the target is news, so it
-// resets the memory.
-func (p *jobStatusPolls) forget(target string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	delete(p.last, target)
 }
 
 // jobStatusPollState is the state a running target's job_status result reports
@@ -106,10 +56,10 @@ func (s *Session) refuseRepeatedJobStatus(target string, value any, err error) (
 	}
 	state := jobStatusPollState(sr.State)
 	if state == "" {
-		s.jobStatusPolls.forget(target)
+		s.jobStatusPolls.Forget(target)
 		return value, nil
 	}
-	if s.jobStatusPolls.repeatsWithoutNews(target, state) {
+	if s.jobStatusPolls.RepeatsWithoutNews(target, state) {
 		return "", s.waitRefusal(target + " is still running and its status and phase have not changed since your last job_status call.")
 	}
 	return value, nil

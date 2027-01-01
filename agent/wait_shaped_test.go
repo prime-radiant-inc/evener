@@ -63,6 +63,49 @@ func TestRepeatedJobStatusOnUnchangedRunningJobIsRefused(t *testing.T) {
 	}
 }
 
+func TestJobStatusTerminalReadResetsPollState(t *testing.T) {
+	t.Parallel()
+	runningMS := int64(1000)
+	for _, tc := range []struct {
+		name     string
+		target   string
+		running  any
+		terminal any
+	}{
+		{
+			name:     "shell job",
+			target:   "job-terminal",
+			running:  jobStatusResult{Status: "running", Phase: "working", RunningForMS: &runningMS},
+			terminal: jobStatusResult{Status: "completed"},
+		},
+		{
+			name:     "delegate",
+			target:   "dlg_terminal",
+			running:  delegateStatusResult{pollState: "running/tool_running/false/1", RunningForMS: &runningMS},
+			terminal: delegateStatusResult{pollState: "idle/idle/false/1"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSession(t)
+			running := tool.StateResult{Output: "status", State: tc.running}
+			if _, err := s.refuseRepeatedJobStatus(tc.target, running, nil); err != nil {
+				t.Fatalf("first running read was refused: %v", err)
+			}
+			if _, err := s.refuseRepeatedJobStatus(tc.target, running, nil); !errors.Is(err, errWaitRefused) {
+				t.Fatalf("repeated running read error = %v, want a wait refusal", err)
+			}
+			terminal := tool.StateResult{Output: "status", State: tc.terminal}
+			if _, err := s.refuseRepeatedJobStatus(tc.target, terminal, nil); err != nil {
+				t.Fatalf("terminal read was refused: %v", err)
+			}
+			if _, err := s.refuseRepeatedJobStatus(tc.target, running, nil); err != nil {
+				t.Fatalf("running read after terminal read was refused: %v", err)
+			}
+		})
+	}
+}
+
 func TestJobStatusAfterNotificationIsAllowed(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
