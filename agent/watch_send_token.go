@@ -7,6 +7,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -292,13 +293,13 @@ func (jm *jobManager) restoreWatchSendPending() error {
 	if len(rec.Pending) == 0 {
 		return nil
 	}
-	retired, err := jm.retiredDelegateJobIDs()
+	retired, err := job.RetiredDelegateJobIDs(jm.store)
 	if err != nil {
 		return err
 	}
 	states := make([]*jobstore.WatchSendState, 0, len(rec.Pending))
 	for _, state := range rec.Pending {
-		if state == nil || addressedThroughRetiredDelegate(state.Key, retired) {
+		if state == nil || job.AddressedThroughRetiredDelegate(state.Key, retired) {
 			continue
 		}
 		copied := *state

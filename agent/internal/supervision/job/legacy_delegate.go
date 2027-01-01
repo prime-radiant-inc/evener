@@ -1,24 +1,22 @@
-package agent
+package job
 
 import (
 	"fmt"
-	"path/filepath"
 	"slices"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
-// legacyDelegateStateWarning reports retired delegate state in the root
+// LegacyDelegateStateWarning reports retired delegate state in the root
 // session's job journal. The state is left in place and ignored: stable
 // delegates have their own store, and the retired rows have no live control
 // path, so the session starts and the warning tells the user the old delegate
 // work is not resumed. The second result is false when there is nothing to
 // report or the journal could not be scanned (the job manager reports an
 // unreadable journal itself).
-func legacyDelegateStateWarning(stateDir, rootSessionID string) (events.WarningData, bool) {
-	path := filepath.Join(jobsDir(stateDir, rootSessionID), "jobs.jsonl")
-	jobEvents, _, err := jobstore.ReadEventsWhere(path, func(event *jobstore.Event) bool {
+func LegacyDelegateStateWarning(journalPath string) (events.WarningData, bool) {
+	jobEvents, _, err := jobstore.ReadEventsWhere(journalPath, func(event *jobstore.Event) bool {
 		return event.Watch != nil || event.WatchSend != nil || isLegacyDelegateLifecycle(event)
 	})
 	if err != nil {
@@ -51,9 +49,9 @@ func isLegacyDelegateLifecycle(event *jobstore.Event) bool {
 	return event.Kind == jobstore.EventJobStarted && string(event.Type) == "delegate"
 }
 
-func legacyDelegateJobIDs(events []jobstore.Event) map[string]struct{} {
+func legacyDelegateJobIDs(jobEvents []jobstore.Event) map[string]struct{} {
 	ids := make(map[string]struct{})
-	for _, event := range events {
+	for _, event := range jobEvents {
 		if event.Kind == jobstore.EventJobStarted && string(event.Type) == "delegate" && event.JobID != "" {
 			ids[event.JobID] = struct{}{}
 		}
@@ -61,13 +59,13 @@ func legacyDelegateJobIDs(events []jobstore.Event) map[string]struct{} {
 	return ids
 }
 
-func containsLegacyDelegateLifecycle(events []jobstore.Event) bool {
-	return slices.ContainsFunc(events, func(event jobstore.Event) bool { return isLegacyDelegateLifecycle(&event) })
+func containsLegacyDelegateLifecycle(jobEvents []jobstore.Event) bool {
+	return slices.ContainsFunc(jobEvents, func(event jobstore.Event) bool { return isLegacyDelegateLifecycle(&event) })
 }
 
-func firstLegacyDelegateWatch(events []jobstore.Event, delegateJobIDs map[string]struct{}) (string, bool) {
+func firstLegacyDelegateWatch(jobEvents []jobstore.Event, delegateJobIDs map[string]struct{}) (string, bool) {
 	watchIDs := make([]string, 0)
-	for _, event := range events {
+	for _, event := range jobEvents {
 		legacy := false
 		if event.Watch != nil {
 			_, targetLegacy := delegateJobIDs[event.Watch.Target]
@@ -95,11 +93,11 @@ func firstLegacyDelegateWatch(events []jobstore.Event, delegateJobIDs map[string
 	return watchIDs[0], true
 }
 
-// retiredDelegateJobIDs returns the ids of retired delegate job records in the
+// RetiredDelegateJobIDs returns the ids of retired delegate job records in the
 // job journal. Their rows stay in the journal and are never restored as live
 // work.
-func (jm *jobManager) retiredDelegateJobIDs() (map[string]struct{}, error) {
-	records, err := jm.store.LoadJobsWhere(func(record *jobstore.JobRecord) bool {
+func RetiredDelegateJobIDs(store *jobstore.Store) (map[string]struct{}, error) {
+	records, err := store.LoadJobsWhere(func(record *jobstore.JobRecord) bool {
 		return string(record.Type) == jobstore.DelegateResourceType
 	})
 	if err != nil {
@@ -112,9 +110,9 @@ func (jm *jobManager) retiredDelegateJobIDs() (map[string]struct{}, error) {
 	return ids, nil
 }
 
-// addressedThroughRetiredDelegate reports whether a watch-send frame names a
+// AddressedThroughRetiredDelegate reports whether a watch-send frame names a
 // retired delegate job as its target, watched identity or receiver.
-func addressedThroughRetiredDelegate(key jobstore.WatchSendKey, retired map[string]struct{}) bool {
+func AddressedThroughRetiredDelegate(key jobstore.WatchSendKey, retired map[string]struct{}) bool {
 	for _, id := range []string{key.WatchTarget, key.ResolvedWatchedIdentity, key.ResolvedSendTo} {
 		if _, ok := retired[id]; ok {
 			return true
