@@ -113,27 +113,6 @@ func TestReadTranscriptReadsUnpersistedShellJobRef(t *testing.T) {
 	}
 }
 
-func readBoundTranscript(t *testing.T, sources *transcripttool.Sources, args map[string]any, dest any) {
-	t.Helper()
-	reg := tool.NewRegistry()
-	for _, registered := range transcripttool.Tools(sources) {
-		if err := reg.Register(registered); err != nil {
-			t.Fatal(err)
-		}
-	}
-	raw, err := json.Marshal(args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res := callRegisteredTool(t, reg, nil, "read_transcript", string(raw))
-	if res.IsError || res.Truncated {
-		t.Fatalf("read_transcript: %+v", res)
-	}
-	if err := json.Unmarshal([]byte(res.Output), dest); err != nil {
-		t.Fatalf("decode read_transcript: %v (output: %s)", err, res.Output)
-	}
-}
-
 func TestReadTranscriptSearchEnvelopeStaysBelowRegistryBackstop(t *testing.T) {
 	t.Parallel()
 	const maxPatternChars = 65_536
