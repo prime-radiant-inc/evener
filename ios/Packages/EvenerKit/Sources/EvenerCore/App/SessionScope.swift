@@ -73,6 +73,8 @@ public final class SessionScope {
     /// The draft and the verbs: send, queue, steer, stop.
     public let composer: ComposerStore
     public internal(set) var runningComposerCommand = false
+    public private(set) var preparingAttachments = 0
+    @ObservationIgnored private var preparation: Task<Void, any Error>?
     @ObservationIgnored var modelCatalogNeedsRefresh = false
     /// The last successful model catalog read for this session, so views can
     /// name the session's model without another read.
@@ -153,6 +155,34 @@ public final class SessionScope {
     }
 
     public var queueReadIssue: SavedWorkReadIssue? { context.mutations.store.readIssue }
+
+    /// A pick holds the draft through navigation. A returning editor sees the
+    /// same pending picks and waits for them before offering Send.
+    public func prepareAttachment(
+        insertingAt selection: (@MainActor (String) -> Range<String.Index>)? = nil,
+        didStage: (@MainActor (ComposerAttachment) -> Void)? = nil,
+        _ read: @escaping @Sendable () async throws -> ComposerAttachment
+    ) -> Task<Void, any Error> {
+        guard !closed, !deleted, let handle = context.open(ref) else { return Task { throw CancellationError() } }
+        let previous = preparation
+        preparingAttachments += 1
+        let task = Task {
+            defer {
+                preparingAttachments -= 1
+                if preparingAttachments == 0 { preparation = nil }
+                handle.release()
+            }
+            _ = await previous?.result
+            guard !closed, !deleted else { throw CancellationError() }
+            let pick = try await read()
+            guard !closed, !deleted else { throw CancellationError() }
+            let item = try composer.addAttachment(kind: pick.kind, mediaType: pick.mediaType,
+                                                   data: pick.data, name: pick.name, insertingAt: selection?(composer.draft.text))
+            didStage?(item)
+        }
+        preparation = task
+        return task
+    }
 
     /// Whether the hub connection is ready now.
     public var hubConnected: Bool { context.session.isConnectionReady }
