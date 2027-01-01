@@ -1055,14 +1055,14 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 		entries, visible := s.listOuterToolResults(req.Limit)
 		out := make([]map[string]any, 0, len(entries))
 		for _, e := range entries {
-			out = append(out, outerToolResultListValue(e))
+			out = append(out, e.ListValue())
 		}
 		return map[string]any{"entries": out, "truncated": visible > len(out)}, nil
 	case "last":
 		if preResolved == nil {
 			return nil, &codemode.ArtifactHostError{Code: codeErrToolError, Message: fmt.Sprintf("invalid_request: no captured non-error outer tool result matches %q", lastRefLabel(ref))}
 		}
-		out := outerToolResultLastValue(*preResolved)
+		out := preResolved.LastValue()
 		if effectiveRef != "" || req.OffsetSet || req.OffsetBytes > 0 {
 			page, totalBytes, err := s.readResolvedArtifactPage(ctx, deps, preResolved, effectiveRef, req, codemode.ResultEntryInlineCap)
 			if err != nil {
