@@ -199,9 +199,9 @@ func TestDelegateSilentSecondStopRecordsProviderEvidence(t *testing.T) {
 		if silent["reminder_delivered"] != true {
 			t.Fatalf("silent_failure reminder_delivered = %v, want true", silent["reminder_delivered"])
 		}
-		prior, ok := silent["prior_turn_empty_retries_exhausted"]
+		prior, ok := silent["prior_turn_hit_empty_retry_limit"]
 		if !ok || prior != false {
-			t.Fatalf("silent_failure prior_turn_empty_retries_exhausted = %v (present=%t), want false", prior, ok)
+			t.Fatalf("silent_failure prior_turn_hit_empty_retry_limit = %v (present=%t), want false", prior, ok)
 		}
 	})
 
@@ -234,8 +234,8 @@ func TestDelegateSilentSecondStopRecordsProviderEvidence(t *testing.T) {
 		if got := attempt["attempt_usage"].(map[string]any)["input_tokens"]; got != float64(29) {
 			t.Fatalf("last_model_attempt input tokens = %v, want 29 from the final recovery response", got)
 		}
-		if silent["prior_turn_empty_retries_exhausted"] != true {
-			t.Fatalf("prior_turn_empty_retries_exhausted = %v, want true for the masked pre-reminder exhaustion", silent["prior_turn_empty_retries_exhausted"])
+		if silent["prior_turn_hit_empty_retry_limit"] != true {
+			t.Fatalf("prior_turn_hit_empty_retry_limit = %v, want true for the masked pre-reminder retry limit", silent["prior_turn_hit_empty_retry_limit"])
 		}
 		if silent["reminder_delivered"] != true {
 			t.Fatalf("reminder_delivered = %v, want true", silent["reminder_delivered"])

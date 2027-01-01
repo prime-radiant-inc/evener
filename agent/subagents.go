@@ -3661,9 +3661,9 @@ type delegateRunDiagnosticsKey struct{}
 // records the runtime reminder, so no later generation can inherit it. Older
 // packets and every other outcome omit it.
 type delegateRunDiagnostics struct {
-	LastModelAttempt               *delegateLastModelAttempt `json:"last_model_attempt,omitempty"`
-	ReminderDelivered              bool                      `json:"reminder_delivered"`
-	PriorTurnEmptyRetriesExhausted bool                      `json:"prior_turn_empty_retries_exhausted"`
+	LastModelAttempt            *delegateLastModelAttempt `json:"last_model_attempt,omitempty"`
+	ReminderDelivered           bool                      `json:"reminder_delivered"`
+	PriorTurnHitEmptyRetryLimit bool                      `json:"prior_turn_hit_empty_retry_limit"`
 }
 
 func delegateRunDiagnosticsFromContext(ctx context.Context) *delegateRunDiagnostics {
@@ -3683,12 +3683,12 @@ func (d *delegateRunDiagnostics) recordAttempt(finishReason string, emptyContent
 }
 
 // markReminderDelivered records the runtime's one missing-report reminder and
-// whether the turn it replied to had already exhausted the in-turn
-// empty-response retry budget (an error the reminder's recovery turn masks).
+// whether the turn it replied to had already hit the in-turn empty-response
+// retry limit (an error the reminder's recovery turn masks).
 func (d *delegateRunDiagnostics) markReminderDelivered(priorErr error) {
 	d.ReminderDelivered = true
 	if errors.Is(priorErr, errEmptyResponseExhausted) {
-		d.PriorTurnEmptyRetriesExhausted = true
+		d.PriorTurnHitEmptyRetryLimit = true
 	}
 }
 
