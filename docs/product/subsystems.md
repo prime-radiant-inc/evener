@@ -308,7 +308,9 @@ inspected session, including when opened from the Board. Returning to the Board 
 wide stays on the Board; if the Board is selected when the window widens from
 compact, the most recent session reopens. Session input and drafts persist per
 hub on the device. New Session and the conversation composer share an editor
-for inline catalog commands, skills and attachment markers. The [native launch
+for inline catalog commands, skills and attachment markers. UIKit owns the
+caret while typing. Quotes, completions and attachments can request a move;
+delayed selection updates leave newer typing in place. The [native launch
 form](../../ios/Packages/EvenerUI/Sources/EvenerUI/NewSession/NewSessionSheet.swift)
 returns to the draft after model selection and offers effort separately when
 the model supports it. While the
