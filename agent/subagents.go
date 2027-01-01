@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/worktree"
@@ -1990,7 +1991,7 @@ func (s *Session) seedChildTasks(subSess *Session, agent *plugin.Agent, frozen *
 				return err
 			}
 		} else if current, ok := subStore.CurrentInProgress(); ok {
-			if err := subSess.steerKind(formatCurrentTaskSteering(current, subSess.canInstructTool("task_list")), events.SteeringKindCurrentTask); err != nil {
+			if err := subSess.steerKind(sysmsg.FormatCurrentTaskSteering(current, subSess.canInstructTool("task_list")), events.SteeringKindCurrentTask); err != nil {
 				return err
 			}
 		}

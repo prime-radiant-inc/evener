@@ -26,6 +26,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/model"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
@@ -193,7 +194,7 @@ func TestSystemEventWireFixtures(t *testing.T) {
 		{
 			Case: "steer-current-task",
 			Note: "The current task (formatCurrentTaskSteering).",
-			Item: steer(t, "steer-current-task", events.SteeringKindCurrentTask, formatCurrentTaskSteering(taskpkg.Task{ID: 3, Description: "Fix race"}, true)),
+			Item: steer(t, "steer-current-task", events.SteeringKindCurrentTask, sysmsg.FormatCurrentTaskSteering(taskpkg.Task{ID: 3, Description: "Fix race"}, true)),
 		},
 		{
 			Case: "steer-task-list",
