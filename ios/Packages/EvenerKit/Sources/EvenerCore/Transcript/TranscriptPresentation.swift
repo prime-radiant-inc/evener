@@ -94,7 +94,7 @@ public final class TranscriptPresentation {
     public private(set) var searchingEarlier = false
     /// A Find scan is running or waiting to publish.
     var findSearching: Bool { findSearch != nil }
-    /// New words are bound and their first matches have not been published.
+    /// Find is waiting for results and has no current matches to show.
     public private(set) var findPending = false
     private var hasUndownloadedHistory: Bool { thread.model?.olderCursor != nil || !unreadBodyPositions.isEmpty }
     public var canSearchEarlier: Bool { !showingLocatedHistory && thread.isConnectionReady && hasUndownloadedHistory }
@@ -782,10 +782,11 @@ public final class TranscriptPresentation {
     /// cancelling it, so streaming rows cannot starve Find.
     private func scheduleFindSearch(query: String, words: String, selection: FindSelection) {
         cancelFindSearch()
-        guard !words.isEmpty, find != nil else {
+        guard !words.isEmpty, let find else {
             pendingFindSelection = nil
             return
         }
+        if find.results.isEmpty { findPending = true }
         let blocks = blocks.map(TranscriptMatch.searchBlock)
         let version = blocksVersion
         let identity = transcript.displayInstance

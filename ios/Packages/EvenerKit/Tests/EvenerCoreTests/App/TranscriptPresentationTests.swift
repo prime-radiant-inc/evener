@@ -551,6 +551,32 @@ struct TranscriptPresentationTests {
         #expect(after.searchText == "alpha needle")
     }
 
+    @Test func findKeepsAnEmptyResultPendingWhileSearchingNewRows() async throws {
+        let thought = Kit.item("reply", 0) { $0.type = "reasoning"; $0.text = "alpha" }
+        let (_, hub, handle) = try await indexedSearchConversation(
+            latestTurn: Kit.turn("reply", 1, [thought]), olderCursor: "")
+        defer { handle.release(); hub.shutDown() }
+        let scope = handle.scope
+        let presentation = scope.presentation
+        presentation.beginFind()
+        presentation.setFindQuery("needle", near: nil)
+        try await settled("the first scan completes") { !presentation.findSearching && !presentation.findPending }
+        try #require(presentation.find?.results.isEmpty == true)
+        let disclosure = try #require(presentation.blocks.first { $0.position == thought.position })
+
+        let message = Kit.item("reply", 1) { $0.type = "userMessage"; $0.text = "needle" }
+        scope.thread.receive(Kit.updated([message], [Kit.turn("reply", 2)], length: 100))
+        // Opening the thought arranges the new row in this turn, before the scan can publish.
+        scope.transcript.project()
+        presentation.toggle(disclosure.id)
+        try #require(presentation.blocks.contains { $0.searchText.contains("needle") })
+        try #require(presentation.findSearching)
+        #expect(presentation.findPending)
+        try await settled("the matching message lands") { !presentation.findSearching }
+        #expect(!presentation.findPending)
+        #expect(presentation.find?.results.count == 1)
+    }
+
     @Test func findFindsNeedleStreamingIntoTheSameAssistantParagraph() async throws {
         let message = Kit.item("paragraph", 0) {
             $0.type = "agentMessage"
