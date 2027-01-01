@@ -3,6 +3,7 @@ package agent
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/delivery"
@@ -340,5 +341,138 @@ func TestStopJobReportsUnknownJobAndClosedStore(t *testing.T) {
 	}
 	if _, err := f.jm.stop("job_missing"); !errors.Is(err, jobstore.ErrStoreClosed) {
 		t.Fatalf("stop on a closed store = %v, want ErrStoreClosed", err)
+	}
+}
+
+// TestCovFinalizeKeptSync covers finalizeKeptSync: the finalize path a within-bound
+// kept shell takes, which writes the terminal event without arming an owner
+// notification.
+func TestCovFinalizeKeptSync(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	var notifications []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notifications = append(notifications, n) }
+	rec, err := jm.createShell(createShellOpts{Command: "x"})
+	if err != nil {
+		t.Fatalf("createShell: %v", err)
+	}
+	jobID := rec.JobID
+	code := 0
+	if err := jm.finalizeKeptSync(runningJobByID(t, jm, jobID), jobstore.StatusCompleted, "exit_zero", &code); err != nil {
+		t.Fatalf("finalizeKeptSync: %v", err)
+	}
+	// The job should be finalized and removed from running.
+	if _, stillRunning := jm.jobDone(jobID); stillRunning {
+		t.Fatal("job should be removed from running after a kept finalize")
+	}
+	_, got, err := jm.recordForRead(jobID)
+	if err != nil {
+		t.Fatalf("load finalized job: %v", err)
+	}
+	if got == nil || got.Status != jobstore.StatusCompleted || got.Reason != "exit_zero" || got.ExitCode == nil || *got.ExitCode != 0 {
+		t.Fatalf("finalized record = %+v, want completed exit_zero with exit code 0", got)
+	}
+	if got.NotifyState != jobstore.NotifyNotArmed || len(notifications) != 0 {
+		t.Fatalf("kept finalize produced notify state %q and %d enqueues", got.NotifyState, len(notifications))
+	}
+}
+
+// TestCovJobStopReceiptWait covers jobStopReceipt.wait:
+// nil run and non-durable completion.
+func TestCovJobStopReceiptWait_NilRun(t *testing.T) {
+	t.Parallel()
+	r := jobStopReceipt{manager: newTestJM(t), jobID: "job_nil"}
+	err := r.wait()
+	if err == nil {
+		t.Fatal("nil run should return error from wait")
+	}
+	if !strings.Contains(err.Error(), "no completion receipt") {
+		t.Fatalf("error = %v, want completion receipt error", err)
+	}
+}
+
+// TestCovJobStopReceiptWait_Durable covers a successful durable wait.
+func TestCovJobStopReceiptWait_Durable(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	rec, err := jm.createShell(createShellOpts{Command: "x"})
+	if err != nil {
+		t.Fatalf("createShell: %v", err)
+	}
+	run := runningJobByID(t, jm, rec.JobID)
+	r := jobStopReceipt{manager: jm, jobID: rec.JobID, run: run}
+	// Close done as durable immediately (deterministic, no sleep).
+	run.CloseDoneDurable()
+	if err := r.wait(); err != nil {
+		t.Fatalf("durable wait: %v", err)
+	}
+}
+
+// TestCovJobStopReceiptWait_Abandoned covers a non-durable (abandoned) completion.
+func TestCovJobStopReceiptWait_Abandoned(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	rec, err := jm.createShell(createShellOpts{Command: "x"})
+	if err != nil {
+		t.Fatalf("createShell: %v", err)
+	}
+	run := runningJobByID(t, jm, rec.JobID)
+	r := jobStopReceipt{manager: jm, jobID: rec.JobID, run: run}
+	run.CloseDoneAbandoned()
+	err = r.wait()
+	if err == nil {
+		t.Fatal("abandoned completion should return error")
+	}
+	if !strings.Contains(err.Error(), "without durable completion") {
+		t.Fatalf("error = %v, want durable completion error", err)
+	}
+}
+
+// stopRunningWithReceipts captures only durably-started runs, signals them
+// after releasing the manager lock, and runs the after-capture hook after the
+// signals and outside the lock.
+func TestManagerStopRunningWithReceiptsSignalsThenRunsAfterCaptureHook(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	var order []string
+	var signals, hooks int
+	var signalUnlocked, hookUnlocked bool
+	runDurable := job.NewRun(&jobstore.JobRecord{JobID: "job_durable", Type: jobstore.JobShell, Status: jobstore.StatusRunning}, nil, func() {
+		signalUnlocked = jm.mu.TryLock()
+		if signalUnlocked {
+			jm.mu.Unlock()
+		}
+		signals++
+		order = append(order, "signal")
+	})
+	runDurable.DurableStarted = true
+	jm.runs.Put(runDurable)
+	runNotDurable := job.NewRun(&jobstore.JobRecord{JobID: "job_not_durable", Type: jobstore.JobShell, Status: jobstore.StatusRunning}, nil, func() { t.Error("non-durable run was signalled") })
+	runNotDurable.DurableStarted = false
+	jm.runs.Put(runNotDurable)
+	jm.stopReceiptsAfterCapture = func() {
+		hookUnlocked = jm.mu.TryLock()
+		if hookUnlocked {
+			jm.mu.Unlock()
+		}
+		hooks++
+		order = append(order, "hook")
+	}
+
+	stopped, receipts, err := jm.stopRunningWithReceipts()
+	if err != nil {
+		t.Fatalf("stopRunningWithReceipts: %v", err)
+	}
+	if len(stopped) != 1 || stopped[0].JobID != "job_durable" || stopped[0].Status != jobstore.StatusCancelled || stopped[0].Reason != "stopped_by_parent" {
+		t.Fatalf("stopped = %+v, want only the durable run parent-cancelled", stopped)
+	}
+	if len(receipts) != 1 || receipts[0].jobID != "job_durable" || receipts[0].run == nil {
+		t.Fatalf("receipts = %+v, want one receipt for the durable run", receipts)
+	}
+	if signals != 1 || hooks != 1 || !signalUnlocked || !hookUnlocked || !slices.Equal(order, []string{"signal", "hook"}) {
+		t.Fatalf("signals = %d hooks = %d signalUnlocked = %t hookUnlocked = %t order = %v, want 1 signal then 1 unlocked hook", signals, hooks, signalUnlocked, hookUnlocked, order)
+	}
+	if _, live := jm.jobDone("job_not_durable"); !live {
+		t.Fatal("non-durable run was removed from running")
 	}
 }

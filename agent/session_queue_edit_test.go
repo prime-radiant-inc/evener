@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
@@ -312,4 +313,55 @@ func TestSession_CancelQueued_MatchingExpectedIDSucceeds(t *testing.T) {
 	if preview := sess.QueuePreview(); len(preview) != 1 || preview[0] != "alpha" {
 		t.Fatalf("QueuePreview after cancel: got %#v, want [alpha]", preview)
 	}
+}
+
+// TestCovPopSteeringHead_Empty covers popSteeringHead on empty queue.
+func TestCovPopSteeringHead_Empty(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	message, ok := s.popSteeringHead()
+	if ok || !reflect.DeepEqual(message, steeringMessage{}) {
+		t.Fatalf("empty pop = (%+v, %v), want zero message and false", message, ok)
+	}
+}
+
+// TestCovTrySteerEnqueue_EmptyMsg covers empty message + no images.
+func TestCovTrySteerEnqueue_EmptyMsg(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	if ok, err := s.trySteerEnqueue("", nil, nil, "", ""); err != nil || ok {
+		t.Fatal("empty msg + no images should return false")
+	}
+	if ok, err := s.trySteerEnqueue("  ", nil, nil, "", ""); err != nil || ok {
+		t.Fatal("whitespace msg should return false")
+	}
+}
+
+// TestCovPushQueueHead_Empty covers pushQueueHead: empty text + no images — no-op.
+func TestCovPushQueueHead_Empty(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	if err := s.pushQueueHead(queuedInput{}); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	if s.inbox.InputDepth() != 0 {
+		t.Fatal("empty entry should be no-op")
+	}
+	s.mu.Unlock()
+}
+
+// TestCovPushQueueHead_NoClientMutation covers pushQueueHead without
+// a client mutation ID — the direct-input-queue path.
+func TestCovPushQueueHead_NoClientMutation(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	if err := s.pushQueueHead(queuedInput{ID: "q1", Text: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	if data := s.inbox.QueueChangedData(); data.Depth != 1 || data.Texts[0] != "hello" {
+		t.Fatalf("input queue: %+v", data)
+	}
+	s.mu.Unlock()
 }

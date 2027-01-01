@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/tool"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 )
 
@@ -149,5 +150,17 @@ func TestJobStatusDescriptionFallbackToTask(t *testing.T) {
 	}
 	if decoded.Description != "status_task" {
 		t.Fatalf("description = %q, want status_task", decoded.Description)
+	}
+}
+
+func TestS3Cov_JobToolResultMaxChars(t *testing.T) {
+	t.Parallel()
+	if got := jobToolResultMaxChars(nil, "job_status"); got != jobToolResultDefaultMaxChar {
+		t.Fatalf("nil reg => %d", got)
+	}
+	reg := tool.NewRegistry()
+	// Unregistered tool → default.
+	if got := jobToolResultMaxChars(reg, "nope"); got != jobToolResultDefaultMaxChar {
+		t.Fatalf("unregistered => %d", got)
 	}
 }

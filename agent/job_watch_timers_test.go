@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -13,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
+	clockpkg "primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
@@ -599,5 +601,81 @@ func TestWatchConfigSnapshot_CarriesTimerModeAndNote(t *testing.T) {
 			t.Errorf("%s: snapshot after_seconds=%d repeat_seconds=%d note=%q, want %d/%d/%q",
 				tc.name, snapshot.AfterSeconds, snapshot.RepeatSeconds, snapshot.Note, tc.afterSeconds, tc.repeatSeconds, tc.note)
 		}
+	}
+}
+
+type waitStartedClock struct {
+	clockpkg.Clock
+	started chan<- struct{}
+}
+
+func (c waitStartedClock) NewTimer(d time.Duration) clockpkg.Timer {
+	c.started <- struct{}{}
+	return c.Clock.NewTimer(d)
+}
+
+// TestCovWaitForJobDone covers waitForJobDone.
+// It synchronizes on timer creation to prove the wait begins before completion.
+func TestCovWaitForJobDone(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+
+	// Job not in running — returns true immediately (already done).
+	if !jm.waitForJobDone(context.Background(), "job_nonexistent", time.Second) {
+		t.Fatal("non-existent job should return true (already done)")
+	}
+
+	// Create a running job and start the wait while it is still running.
+	rec, err := jm.createShell(createShellOpts{Command: "x"})
+	if err != nil {
+		t.Fatalf("createShell: %v", err)
+	}
+	jobID := rec.JobID
+	started := make(chan struct{}, 1)
+	jm.clock = waitStartedClock{Clock: jm.clock, started: started}
+	result := make(chan bool, 1)
+	go func() {
+		result <- jm.waitForJobDone(context.Background(), jobID, 5*time.Second)
+	}()
+	<-started
+	select {
+	case got := <-result:
+		t.Fatalf("wait returned %v before job completion", got)
+	default:
+	}
+
+	code := 0
+	if err := jm.finalize(jobID, jobstore.StatusCompleted, "done", &code); err != nil {
+		t.Fatalf("finalize: %v", err)
+	}
+	if got := <-result; !got {
+		t.Fatal("wait should return true when the running job completes")
+	}
+}
+
+// TestCovWaitForJobDone_ContextCancel covers the context cancellation path.
+func TestCovWaitForJobDone_ContextCancel(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	// Create a running job that never finalizes.
+	rec, err := jm.createShell(createShellOpts{Command: "x"})
+	if err != nil {
+		t.Fatalf("createShell: %v", err)
+	}
+	t.Cleanup(func() {
+		// Clean up the job so it doesn't hang test teardown.
+		code := 0
+		jm.finalize(rec.JobID, jobstore.StatusCompleted, "cleanup", &code)
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // cancel immediately
+	// With a canceled context, waitForJobDone should return false (context done).
+	if jm.waitForJobDone(ctx, rec.JobID, 5*time.Second) {
+		// The done channel may or may not have closed depending on timing,
+		// but with a canceled context it should return false.
+		// If the job finalized first, true is also acceptable — but it shouldn't.
+		// The job is still running, so this should be false.
+		t.Fatal("running job with canceled context should return false")
 	}
 }

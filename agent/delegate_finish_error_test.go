@@ -365,3 +365,78 @@ func silentFailureEvidenceFor(t *testing.T, aggregate delegatestore.Aggregate) s
 	}
 	return silentFailureEvidence{metadata: metadata, silent: silent, usage: usage}
 }
+
+// TestCovToolBatchPanicError_Error covers toolBatchPanicError with an error value.
+func TestCovToolBatchPanicError_Error(t *testing.T) {
+	t.Parallel()
+	err := context.DeadlineExceeded
+	got := toolBatchPanicError(err)
+	if !errors.Is(got, err) {
+		t.Fatalf("expected same error, got %v", got)
+	}
+}
+
+// TestCovToolBatchPanicError_NonError covers toolBatchPanicError with a non-error
+// value — it should re-panic.
+func TestCovToolBatchPanicError_NonError(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		r := recover()
+		if r == nil {
+			t.Fatal("expected panic for non-error value")
+		}
+		if s, ok := r.(string); !ok || s != "boom" {
+			t.Fatalf("expected 'boom' panic, got %v", r)
+		}
+	}()
+	toolBatchPanicError("boom")
+}
+
+// TestCovDelegateFinish_NilSession covers buildDelegateFinish with nil session.
+func TestCovDelegateFinish_NilSession(t *testing.T) {
+	t.Parallel()
+	finish := buildDelegateFinish(nil, "result", nil)
+	if finish.outcome != delegatestore.OutcomeFailed || finish.disposition != delegatestore.DispositionTerminalError || finish.reason != "ended_without_report" {
+		t.Fatalf("unreported finish = outcome:%q disposition:%q reason:%q", finish.outcome, finish.disposition, finish.reason)
+	}
+	if finish.packet == nil || finish.packet.Kind != delegatestore.PacketTerminalError {
+		t.Fatalf("unreported packet = %+v, want terminal error", finish.packet)
+	}
+	var message string
+	if err := json.Unmarshal(finish.packet.Message, &message); err != nil || message != "result" {
+		t.Fatalf("unreported packet message = %q, err=%v, want result", message, err)
+	}
+
+	const report = "accepted human report"
+	const reply = "generic reported result"
+	sess := &Session{}
+	if !sess.acceptCommunicateTerminal(context.Background(), report, reply, "", nil) {
+		t.Fatal("terminal report was not accepted")
+	}
+	reported := buildDelegateFinish(sess, reply, nil)
+	if reported.outcome != delegatestore.OutcomeCompleted || reported.disposition != delegatestore.DispositionReported || reported.reason != "" {
+		t.Fatalf("reported finish = outcome:%q disposition:%q reason:%q", reported.outcome, reported.disposition, reported.reason)
+	}
+	if reported.packet == nil || reported.packet.Kind != delegatestore.PacketReported {
+		t.Fatalf("reported packet = %+v, want reported", reported.packet)
+	}
+	if err := json.Unmarshal(reported.packet.Message, &message); err != nil || message != report {
+		t.Fatalf("reported packet message = %q, err=%v, want %q", message, err, report)
+	}
+}
+
+// TestCovDelegateFinish_WithError covers buildDelegateFinish with error
+func TestCovDelegateFinish_WithError(t *testing.T) {
+	t.Parallel()
+	finish := buildDelegateFinish(&Session{comm: communicateResult{phase: commBoundarySettled}}, "", context.DeadlineExceeded)
+	if finish.outcome != delegatestore.OutcomeFailed || finish.disposition != delegatestore.DispositionTerminalError || finish.reason != "run_error" {
+		t.Fatalf("error finish = outcome:%q disposition:%q reason:%q", finish.outcome, finish.disposition, finish.reason)
+	}
+	if finish.packet == nil || finish.packet.Kind != delegatestore.PacketTerminalError {
+		t.Fatalf("error packet = %+v, want terminal error", finish.packet)
+	}
+	var message string
+	if err := json.Unmarshal(finish.packet.Message, &message); err != nil || message != context.DeadlineExceeded.Error() {
+		t.Fatalf("error packet message = %q, err=%v, want %q", message, err, context.DeadlineExceeded)
+	}
+}
