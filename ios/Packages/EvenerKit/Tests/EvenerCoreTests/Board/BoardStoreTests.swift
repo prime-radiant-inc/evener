@@ -557,23 +557,42 @@ struct BoardStoreTests {
         let (harness, store) = try await started()
         store.showProjects()
         let catalog = NavigationResourceKey.catalog(.projects, offset: 0, limit: BoardStore.projectCatalogLimit)
-        harness.reply(await harness.read(catalog), NavFixture.response(catalog, projects: [NavFixture.project("evener")]))
+        var project = NavFixture.project("evener")
+        project.sources = ["local", "peer"]
+        harness.reply(await harness.read(catalog), NavFixture.response(catalog, projects: [project]))
         await until { store.projects.rows.map(\.key) == ["evener"] }
         store.expand(projectKey: "evener")
         let current = NavigationResourceKey.projectPage(projectKey: "evener", tier: .current, offset: 0, limit: 20, catalog: .projects)
         let recent = NavigationResourceKey.projectPage(projectKey: "evener", tier: .recent, offset: 0, limit: 20, catalog: .projects)
         harness.reply(await harness.read(current), NavFixture.response(current, sessions: [row("local:today")]))
-        harness.reply(
-            await harness.read(recent), NavFixture.response(recent, sessions: [row("local:today"), row("local:older")]))
+        let older = NavFixture.session("peer:older") { $0.hostId = "peer" }
+        harness.reply(await harness.read(recent), NavFixture.response(recent, sessions: [row("local:today"), older]))
         await until { store.projectGroups.first?.recent.loaded == true }
         let group = try #require(store.projectGroups.first)
         #expect(group.expanded)
-        #expect(group.sessions.map(\.ref) == ["local:today", "local:older"])
+        #expect(group.sessions.map(\.ref) == ["local:today", "peer:older"])
         let saved = group.sessions.map { SavedConversation(ref: $0.ref, title: $0.summary.title) }
         let deck = NeedsYouDeck()
         #expect(!store.loaded)
         #expect(store.showsPinsAndProjects)
         #expect(store.recentConversations(in: saved, deck: deck).isEmpty)
+
+        await harness.drop()
+        try await harness.connect()
+        project.sources = ["local"]
+        var other = NavFixture.project("other")
+        other.sources = ["third"]
+        harness.reply(await harness.read(catalog), NavFixture.response(catalog, projects: [project, other]))
+        await until { store.projects.rows.count == 2 }
+        await harness.drop()
+        let retained = try #require(store.projectGroups.first)
+        #expect(retained.expanded)
+        let visibleByHost = retained.sessions.filter { retained.project.boardHosts.contains($0.hostId) }
+        #expect(visibleByHost.map(\.ref) == ["local:today"])
+        #expect(retained.sessions.map(\.ref) == ["local:today", "peer:older"])
+        #expect(store.recentConversations(in: saved, deck: deck).isEmpty)
+        #expect(store.recentConversations(in: saved, deck: deck, groupedByHost: true).map(\.ref) == ["peer:older"])
+
         store.collapse(projectKey: "evener")
         #expect(store.projectGroups.first?.expanded == false)
         #expect(store.recentConversations(in: saved, deck: deck) == saved)

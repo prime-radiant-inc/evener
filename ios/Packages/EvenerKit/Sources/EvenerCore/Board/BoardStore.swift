@@ -72,7 +72,9 @@ public final class BoardStore {
 
     /// Saved titles can open history, but say nothing about attention, current
     /// state or project membership. Give the Board's own rows precedence.
-    public func recentConversations(in saved: [SavedConversation], deck: NeedsYouDeck) -> [SavedConversation] {
+    public func recentConversations(
+        in saved: [SavedConversation], deck: NeedsYouDeck, groupedByHost: Bool = false
+    ) -> [SavedConversation] {
         guard needsSavedConversations, !saved.isEmpty else { return [] }
         // A successful retry can clear the card before navigation drops the failure.
         var listed = Set(deck.cards.map(\.ref))
@@ -82,7 +84,11 @@ public final class BoardStore {
         if showsPinsAndProjects {
             for section in pinSections { listed.formUnion(section.page.rows.map(\.ref)) }
             for group in projectGroups where group.expanded {
-                listed.formUnion(group.sessions.map(\.ref))
+                // The catalog can drop a host before its retained rows refresh.
+                let hosts = group.project.boardHosts
+                for row in group.sessions where !groupedByHost || hosts.contains(row.hostId) {
+                    listed.insert(row.ref)
+                }
             }
         }
         return saved.filter { listed.insert($0.ref).inserted }
@@ -358,7 +364,7 @@ public final class BoardStore {
             : project.members.contains { !$0.workingDir.isEmpty }
         guard !project.isArchived, wireProjectKey(project.key) != "no-project", hasDirectory
         else { return nil }
-        let owners = project.sources.isEmpty ? [LaunchHost.local] : project.sources
+        let owners = project.boardHosts
         let sources = manifest?.sources ?? []
         if let host {
             guard owners.contains(host),
@@ -1208,6 +1214,10 @@ public struct BoardPinSection: Identifiable, Hashable, Sendable {
     public let descriptor: NavigationPinSectionDescriptor
     public let page: NavigationPageState<BoardRow>
     public var id: String { descriptor.id }
+}
+
+extension NavigationProjectSummary {
+    public var boardHosts: [String] { sources.isEmpty ? [LaunchHost.local] : sources }
 }
 
 /// A catalog project and the sessions read for it.

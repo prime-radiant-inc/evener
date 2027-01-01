@@ -195,12 +195,15 @@ private struct BoardContent: View {
     let name: String
     @Binding var filter: BoardBand?
     @Environment(AppModel.self) private var app
+    @AppStorage("board.groupProjectsByHost") private var hostFirst = false
     @State private var saved: [SavedConversation] = []
 
     var body: some View {
         let board = hub.board
         let bands = board.bands
-        let recent = board.recentConversations(in: saved, deck: hub.deck)
+        let hosts = Set(board.projects.rows.flatMap(\.boardHosts))
+        let multipleHosts = hosts.count > 1 || (board.manifest?.sources.count ?? 0) > 1
+        let recent = board.recentConversations(in: saved, deck: hub.deck, groupedByHost: hostFirst && multipleHosts)
         let hasLive = bands != BoardBands()
         let catalogs = board.manifest?.catalogs
         let projectCount = max((catalogs?.projects.count ?? 0) + (catalogs?.testRuns.count ?? 0)
@@ -254,7 +257,7 @@ private struct BoardContent: View {
                 if filter == nil, board.showsPinsAndProjects {
                     BoardPinnedSections(hub: hub)
                     if projectCount > 0 {
-                        BoardProjectsSection(hub: hub)
+                        BoardProjectsSection(hub: hub, hosts: hosts, multipleHosts: multipleHosts, hostFirst: $hostFirst)
                             .padding(.top, BoardMetrics.sectionGap)
                     }
                 }
