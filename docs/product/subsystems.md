@@ -712,6 +712,10 @@ cuts off any turn the model invented after a forged turn boundary.
 The [prepared call](../../agent/prepared_model_call.go) carries that attempt's
 priced request and original inputs for fallback. The [model round](../../agent/internal/model/round.go)
 keeps retry evidence across routes and selects the best partial reply.
+Each [stream attempt](../../agent/internal/model/attempt.go) owns the
+content-event window, failure phase and salvage snapshot; the
+[session stream consumer](../../agent/session_stream.go) wires stream events,
+partial snapshots, previews and reset effects.
 [Preview replay](../../agent/internal/model/replay/tool_previews.go) overlays
 pending tool results on request copies. [Output folding](../../agent/internal/contextmgr/tool_output_fold.go)
 selects consumed transcript searches for replacement with shorter results.
@@ -726,21 +730,28 @@ to select a retry. Document, content-filter and context recovery claims last
 for the input. The image-count retry allowance lasts for one model recovery
 loop. A server continuation starts a new loop at the same tool round index.
 The session dispatches requests, applies recovery and settles the round.
+[Quota-wait delivery](../../agent/internal/delivery/quota_wait.go) owns the
+wait's failure summary and its paired start and wake retry payloads; the
+session owns the wait lifecycle, model switch, steering and emission.
 [Replay](../../agent/internal/model/replay) projects history for the selected target.
 It applies the target's media limits to [user images](../../agent/internal/model/replay/user_image.go)
 and [tool results](../../agent/internal/model/replay/tool_media.go) on request
 copies, leaving recorded history intact for the next target.
-The session retains [media replay decisions](../../agent/internal/model/replay/media.go) and publishes the tool
+Replay owns [media replay decisions](../../agent/internal/model/replay/media.go)
+across calls, including model-specific native-image rejection and omitted or
+described tool images; the session retains that state and publishes the tool
 list, deferred schemas, byte count and generation as one
 [advertisement](../../agent/internal/toolcatalog/advertisement.go).
 The [catalog](../../agent/internal/toolcatalog/disclosure.go) compares the live
 schema with the latest pending or delivered revision for that tool. The session
 queues missing schemas.
-An [explicit aggregate image rejection](../../agent/provider_image_budget.go) permits up to three smaller requests
-in the same round. Replay applies the learned [image byte budget](../../agent/internal/model/replay/image_budget.go)
-before token admission for that provider and model. Only request copies lose
-older tool images. Exhaustion returns the provider error without stripping
-documents or compacting history.
+A tool-image [byte retry](../../agent/internal/model/replay/image_budget.go)
+owns up to three smaller requests in the same round, their cumulative omissions
+and successful cutoff; the session reprices each request, resets and sends it,
+and emits the omission [warning](../../agent/provider_image_budget.go). Replay
+applies the learned image byte budget before token admission for that provider
+and model. Only request copies lose older tool images. Exhaustion returns the
+provider error without stripping documents or compacting history.
 [External turns](../../agent/tools_only.go) share tools without a native run.
 S18's [skill reload receipts](../../agent/internal/skillstate/handoffs.go) keep
 handoffs in delivery order across compaction, failed saves and restore.
