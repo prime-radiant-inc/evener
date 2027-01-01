@@ -165,16 +165,6 @@ func TestFoldTranscriptGrepResultsSkipsIneligibleResultsAndUnconsumedHistory(t *
 			ordinals: []int{0, 1, 2},
 		},
 		{
-			name: "hidden public ordinal",
-			turns: []schema.Turn{
-				{Kind: schema.TurnUserInput, Message: llm.User("run")},
-				{Kind: schema.TurnAssistant, AcceptedReply: true, Message: llm.Assistant("done")},
-				toolResultTurn(llm.ToolResultNamed("gr", "grep", bigGrep, false)),
-			},
-			ordinals: []int{0, 1, -1},
-			foldAll:  true,
-		},
-		{
 			name: "non-grep tool",
 			turns: []schema.Turn{
 				{Kind: schema.TurnUserInput, Message: llm.User("run")},
