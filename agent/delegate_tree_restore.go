@@ -202,16 +202,6 @@ func (c *delegateTreeController) owedAttentionStartsFromTranscripts() ([]delegat
 	return owed, nil
 }
 
-func delegateRunStartIndex(events []delegatestore.Event) map[delegateLease]delegatestore.RunTrigger {
-	index := make(map[delegateLease]delegatestore.RunTrigger)
-	for _, event := range events {
-		if event.RunStarted != nil {
-			index[delegateLease{delegateID: event.DelegateID, generation: event.RunStarted.Generation}] = event.RunStarted.Trigger
-		}
-	}
-	return index
-}
-
 func (c *delegateTreeController) ReconcileRequirements() delegateReconcileRequirements {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1241,21 +1231,6 @@ func (c *delegateTreeController) reconcileRuntimeLostFromEvidenceLocked() (deleg
 	return plans, nil
 }
 
-func delegateOpenRunOrder(events []delegatestore.Event, state delegatestore.State) []delegateLease {
-	order := make([]delegateLease, 0)
-	for _, event := range events {
-		if event.RunStarted == nil {
-			continue
-		}
-		aggregate := state[event.DelegateID]
-		if aggregate == nil || !aggregate.CurrentRunOpen || aggregate.Generation != event.RunStarted.Generation {
-			continue
-		}
-		order = append(order, delegateLease{delegateID: event.DelegateID, generation: event.RunStarted.Generation})
-	}
-	return order
-}
-
 func (c *delegateTreeController) restorePendingStop(events []delegatestore.Event) error {
 	var requestSeq uint64
 	for _, aggregate := range c.durable {
@@ -1270,21 +1245,9 @@ func (c *delegateTreeController) restorePendingStop(events []delegatestore.Event
 	if requestSeq == 0 {
 		return nil
 	}
-	targetID := ""
-	requestIndex := -1
-	for i, event := range events {
-		if event.Seq == requestSeq && event.Kind == delegatestore.EventDelegateSubtreeStopRequested && event.SubtreeStopRequested != nil {
-			targetID = event.SubtreeStopRequested.TargetDelegateID
-			requestIndex = i
-			break
-		}
-	}
-	if targetID == "" {
-		return fmt.Errorf("restore delegate stop %d without request event", requestSeq)
-	}
-	stateAtAdmission, err := delegatestore.Fold(events[:requestIndex])
+	targetID, stateAtAdmission, err := delegatestore.StopAdmission(events, requestSeq)
 	if err != nil {
-		return fmt.Errorf("restore delegate stop %d admission: %w", requestSeq, err)
+		return err
 	}
 	members := make(map[string]struct{})
 	for id, aggregate := range c.durable {
