@@ -396,7 +396,7 @@ func TestRestoreSessionRejectsCorruptTranscriptWithoutMutation(t *testing.T) {
 	t.Parallel()
 	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
 	stateDir := t.TempDir()
-	meta := resumeIntegrityMeta(sessionID)
+	meta := resumeSessionMeta(sessionID)
 	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
 		t.Fatalf("SaveSessionMeta: %v", err)
 	}
@@ -423,7 +423,7 @@ func TestRestoreSessionRejectsTranscriptSessionMismatchWithoutMutation(t *testin
 	t.Parallel()
 	const requestedID = "02wMz5Txv1C3Hut0M8GCeB"
 	stateDir := t.TempDir()
-	meta := resumeIntegrityMeta(requestedID)
+	meta := resumeSessionMeta(requestedID)
 	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
 		t.Fatalf("SaveSessionMeta: %v", err)
 	}
@@ -450,7 +450,7 @@ func TestRestoreSessionRejectsSymlinkTranscriptWithoutMutation(t *testing.T) {
 	t.Parallel()
 	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
 	stateDir := t.TempDir()
-	meta := resumeIntegrityMeta(sessionID)
+	meta := resumeSessionMeta(sessionID)
 	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
 		t.Fatalf("SaveSessionMeta: %v", err)
 	}
@@ -484,7 +484,7 @@ func TestRestoreSessionRejectsSymlinkTranscriptWithoutMutation(t *testing.T) {
 	}
 }
 
-func resumeIntegrityMeta(sessionID string) schema.SessionMeta {
+func resumeSessionMeta(sessionID string) schema.SessionMeta {
 	return schema.SessionMeta{
 		ID:        sessionID,
 		ProfileID: "openai",
@@ -570,12 +570,7 @@ func TestRestoreSessionStartCarriesTranscriptEntryCount(t *testing.T) {
 	dir := t.TempDir()
 	id := "01RESUMETURNSEED0000001"
 
-	meta := schema.SessionMeta{
-		ID:        id,
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-		Config:    (SessionConfig{}).toSnapshot(),
-	}
+	meta := resumeSessionMeta(id)
 	transcripttest.SeedTranscript(t, dir, meta,
 		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant("hi")),
@@ -610,13 +605,8 @@ func TestRestoreSessionStartTranscriptEntryCountExceedsTurns(t *testing.T) {
 	dir := t.TempDir()
 	id := "01RESUMETURNSEED0000002"
 
-	meta := schema.SessionMeta{
-		ID:        id,
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-		TurnCount: 1, // fewer than the transcript's 2 persisted entries
-		Config:    (SessionConfig{}).toSnapshot(),
-	}
+	meta := resumeSessionMeta(id)
+	meta.TurnCount = 1 // fewer than the transcript's 2 persisted entries
 	transcripttest.SeedTranscript(t, dir, meta,
 		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
 		// A durable non-model-response entry (schema.TurnSteering), mirroring what
