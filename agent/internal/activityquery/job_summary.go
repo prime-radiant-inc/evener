@@ -6,6 +6,24 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
+// JobSourceReady reports whether owner's job source is complete at version.
+func (index *Index) JobSourceReady(owner string, version uint64) bool {
+	source := index.Jobs[owner]
+	return source != nil && source.Complete && source.Version == version
+}
+
+// JobSourceNeedsRefresh reports whether owner's job source needs folding at
+// version. An established source is due when incomplete or folded elsewhere; a
+// cold source only when newSources admits it. A nil newSources admits none.
+func (index *Index) JobSourceNeedsRefresh(owner string, version uint64, newSources map[string]uint64) bool {
+	source := index.Jobs[owner]
+	if source == nil || !source.Established {
+		_, isNew := newSources[owner]
+		return isNew
+	}
+	return !index.JobSourceReady(owner, version)
+}
+
 // SummarizeJobs counts scoped shell jobs from complete sources at version and
 // records bounded recovery demand for established sources that are not
 // current or are unavailable.
@@ -15,19 +33,18 @@ func (index *Index) SummarizeJobs(result *appwire.SessionActivitySummary, versio
 		unavailable[issue.Ref] = true
 	}
 	for owner := range sourceOwners {
-		source := index.Jobs[owner]
-		if source != nil && source.Established && (!source.Complete || source.Version != version) && !unavailable[bucketref.RefFor("", owner)] {
+		if index.JobSourceNeedsRefresh(owner, version, nil) && !unavailable[bucketref.RefFor("", owner)] {
 			result.RefreshPending = true
 		}
 	}
 	// A source that is neither established nor new has no authority to count from.
 	result.Jobs.Known = true
 	for owner := range owners {
-		source := index.Jobs[owner]
-		if source == nil || !source.Complete || source.Version != version {
+		if !index.JobSourceReady(owner, version) {
 			result.Jobs = appwire.SessionActivityCounts{}
 			return
 		}
+		source := index.Jobs[owner]
 		for _, job := range source.Jobs {
 			if !JobEligible(job) || !index.ShowsJob(scope, owner, job, func(id string) bool { return owners[id] }) {
 				continue

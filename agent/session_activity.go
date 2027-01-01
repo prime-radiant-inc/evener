@@ -407,11 +407,11 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 	// counts require the same shared-root watch index used by the collection.
 	result.Watches = appwire.SessionActivityCounts{Known: true}
 	for owner := range sourceOwners {
-		source := read.index.Jobs[owner]
-		if source == nil || !source.Complete || source.Version != version {
+		if !read.index.JobSourceReady(owner, version) {
 			result.Watches = appwire.SessionActivityCounts{}
 			break
 		}
+		source := read.index.Jobs[owner]
 		for id, record := range source.Watches {
 			receiver := record.ReceiverSessionID
 			if receiver == "" {

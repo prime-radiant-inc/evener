@@ -246,3 +246,91 @@ func TestSessionActivityJobSummaryRefreshDemandMatchesObservedRevision(t *testin
 		})
 	}
 }
+
+func TestSessionActivityJobSummarySourceReadiness(t *testing.T) {
+	t.Parallel()
+	const version = uint64(5)
+	index := summaryJobIndex(version, "root")
+	if !index.JobSourceReady("root", version) {
+		t.Fatal("complete current source is not ready")
+	}
+	if index.JobSourceReady("root", version-1) {
+		t.Fatal("source ready at another version")
+	}
+	if index.JobSourceReady("missing", version) {
+		t.Fatal("missing source is ready")
+	}
+	zero := summaryJobIndex(0, "root")
+	if !zero.JobSourceReady("root", 0) || zero.JobSourceReady("root", 1) {
+		t.Fatal("zero version readiness did not distinguish exact version")
+	}
+
+	for _, tc := range []struct {
+		name       string
+		sources    []string
+		mutate     func(*Index)
+		version    uint64
+		owner      string
+		newSources map[string]uint64
+		want       bool
+	}{
+		{name: "ready established source", sources: []string{"root"}, version: version, owner: "root"},
+		{
+			name:    "stale established source",
+			sources: []string{"root"},
+			mutate:  func(index *Index) { index.Jobs["root"].Version = version - 1 },
+			version: version,
+			owner:   "root",
+			want:    true,
+		},
+		{
+			name:    "incomplete established source",
+			sources: []string{"root"},
+			mutate:  func(index *Index) { index.Jobs["root"].Complete = false },
+			version: version,
+			owner:   "root",
+			want:    true,
+		},
+		{name: "missing cold source", version: version, owner: "cold"},
+		{
+			name:       "new missing cold source",
+			version:    version,
+			owner:      "cold",
+			newSources: map[string]uint64{"cold": 1},
+			want:       true,
+		},
+		{
+			name:    "unestablished cold source",
+			mutate:  func(index *Index) { index.JobSource("cold", 2) },
+			version: version,
+			owner:   "cold",
+		},
+		{
+			name:       "new unestablished cold source",
+			mutate:     func(index *Index) { index.JobSource("cold", 2) },
+			version:    version,
+			owner:      "cold",
+			newSources: map[string]uint64{"cold": 2},
+			want:       true,
+		},
+		{name: "ready zero version source", sources: []string{"root"}, version: 0, owner: "root"},
+		{
+			name:       "new zero version cold source",
+			version:    0,
+			owner:      "cold",
+			newSources: map[string]uint64{"cold": 1},
+			want:       true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			index := summaryJobIndex(tc.version, tc.sources...)
+			if tc.mutate != nil {
+				tc.mutate(index)
+			}
+			if got := index.JobSourceNeedsRefresh(tc.owner, tc.version, tc.newSources); got != tc.want {
+				t.Fatalf("JobSourceNeedsRefresh = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
