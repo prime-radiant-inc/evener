@@ -33,9 +33,9 @@ live at those selected paths, not under the hub state root.
 
 | Path | What it is |
 | --- | --- |
-| `hub.toml` | The hub's configuration ([`Config`](../../cmd/evener-hub/config.go)): listener, public URL, state knobs, daemon and scheduling policy, `[[hosts]]` entries; read from the config root, or the path the `--config` flag names. The host-management surface rewrites it in place (adding and editing hosts, pruning tombstones past `host_tombstone_retention`); a rewrite is validated by the same decoder that reads it. |
+| `hub.toml` | The hub's configuration ([`Config`](../../cmd/evener-hub/config.go)): listener, public URL, state knobs, daemon and scheduling policy, `[[hosts]]` entries; read from the config root, or the path the `--config` flag names. The host-management surface rewrites it in place when hosts are added or edited; a rewrite is validated by the same decoder that reads it. |
 | `hub.toml.pre-records` | The one-time copy of `hub.toml` kept when machine records moved out of its reserved sections into the host-operations store, so a bad import or a downgrade is recoverable by hand. |
-| `hub.toml.stash.<16 hex>` | Per-commit stashes the host-management path leaves. Only one whose name encodes the commit it came from is this hub's to read back. |
+| `hub.toml.stash.<16 hex>` | Recovery stashes of `hub.toml` that an older build's host-management writes left beside it, the suffix a digest of the receipt key. A host-operations compensation record names its stash, and only one beside the selected config path with a valid suffix is this hub's to restore. |
 | `providers.toml` | Provider configuration, shared with sessions and the CLI — or the path `EVENER_PROVIDERS_CONFIG` names (present but empty means no user layer at all). When one stops loading, the hub leaves it in place and gives each spawned child a private copy of the last good content, under the same file name in a `retained-providers-*` directory beside it. |
 | `credentials.toml` | Provider secrets, the sibling of `providers.toml` (or the path `EVENER_CREDENTIALS_CONFIG` names). |
 | `launch.toml` | User-wide launch layer, forwarded to spawned sessions. The legacy per-project `<config root>/projects/<id>/launch.toml` applies only while no trusted `launch.local.toml` exists. |
@@ -71,7 +71,7 @@ live at those selected paths, not under the hub state root.
 | `attached-hosts/state.json` | State for SSH-attached remote hubs (reconnection bookkeeping). |
 | `keybindings/state.json` | Saved keybindings and their revision. |
 | `transcript-display/state.json` | Saved transcript display preferences and their revision. |
-| `hostops/operations.json` | The host-operations journal, with companions: `operations.json.custody-*.json`, `operations.json.quarantined-*` payloads, `operations.json.quarantine-epoch.json`, and a `operations.json.quarantine-intent.json` that must settle before a relocation copies anything. See [operations](evener-hub-operations.md). |
+| `hostops/operations.json` | The host-operations journal: the machine host records, and their tombstone pruning past `host_tombstone_retention`. With companions: `operations.json.custody-*.json`, `operations.json.quarantined-*` payloads, `operations.json.quarantine-epoch.json`, and a `operations.json.quarantine-intent.json` that must settle before a relocation copies anything. See [operations](evener-hub-operations.md). |
 | `speech.json` | The persisted speech selection (provider and model for voice input). |
 | `voice/journal.db` | The voice journal: voice-session bindings and speech delivery records, in a SQLite database the hub creates under `voice/`. |
 | `schedules/*.toml` | One scheduled job per file (the filename minus `.toml` is the job ID), with a `state.json` beside them for run state. See the [schedules reference](../../internal/bundled/skills/operating-evener/references/schedules.md). |
@@ -97,7 +97,7 @@ child never see.
 | Path | What it is |
 | --- | --- |
 | `auth/` | Provider OAuth records (`<instance>.json`, `github-copilot/`), read through the hub's registry for provider availability. Written by `evener login` and sessions ([session files](session-files.md)). |
-| `mcp-oauth/` | The MCP OAuth credential store ([`mcpauth.DefaultStoreRoot`](../../agent/mcpauth/store.go)). The hub resolves the root, pins it outside the launch environment overlay, and passes it to sessions as `EVENER_MCP_OAUTH_STORE_ROOT`. |
+| `mcp-oauth/` | The MCP OAuth credential store ([`mcpauth.DefaultStoreRoot`](../../agent/mcpauth/store.go)); an absolute `EVENER_MCP_OAUTH_STORE_ROOT` in the hub's own environment overrides it. The hub resolves the root, pins it outside the launch environment overlay, and passes it to sessions as `EVENER_MCP_OAUTH_STORE_ROOT`. |
 | `catalog/` | The model catalog cache (`models.dev.json`, `models.dev.meta.json`), written by whichever process loads the provider registry, this hub included. |
 | `acp-harnesses.toml`, `acp-harnesses-managed.toml` | The ACP harness registry and the manager's list of enabled harnesses, read and rewritten through the hub's harness admin surface. |
 | `harnesses/`, `harness-options/`, `harness-diagnostics/` | Managed harness installations (`harnesses/<id>/`), the cached advertised options of harnesses (`harness-options/`), and their diagnostics (`harness-diagnostics/<id>.json`). |

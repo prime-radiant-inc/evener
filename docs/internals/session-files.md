@@ -49,7 +49,7 @@ independently (project memory, managed worktree checkouts).
 ├── queues/<session>.json      steering-queue snapshot
 ├── tasks/<session>.json       task-list store
 ├── worktrees/<project-id>/
-│   └── .meta/<name>.json      one record per managed worktree
+│   └── .meta/<encoded-name>.json  one record per managed worktree
 └── sessions/
     ├── <id>.transcript.jsonl            the session body
     ├── <id>.transcript.jsonl.attention  delegate-attention checkpoint
@@ -119,7 +119,7 @@ independently (project memory, managed worktree checkouts).
 | `mutations/<session>.json` | The durable client-mutation journal: queued input, steering, receipts and their outcomes. |
 | `queues/<session>.json` | The steering-queue snapshot, removed when the queue is empty so "nothing pending" is absence, not noise. |
 | `tasks/<session>.json` | The task-list store. |
-| `worktrees/<project-id>/.meta/<name>.json` | One record per managed worktree; records decide ownership. The checkout directories default to `<state root>/worktrees/<project-id>/` for a state directory inside a state root, else `<state dir>/worktrees/<project-id>/`. See [worktrees](../worktrees.md). |
+| `worktrees/<project-id>/.meta/<encoded-name>.json` | One record per managed worktree; the sidecar name escapes `/` as `%2F` (a flat namespace, so legal branch names cannot collide with a directory). Records decide ownership. The checkout directories default to `<state root>/worktrees/<project-id>/` for a state directory inside a state root, else `<state dir>/worktrees/<project-id>/`. See [worktrees](../worktrees.md). |
 
 ## Outside the state directory
 
@@ -142,12 +142,16 @@ A session reads, and sometimes rewrites, files it does not own:
   in [hub files](hub-files.md).
 - **State root**: `auth/<instance>.json` OAuth records (refreshed by the
   session's provider stack), `mcp-oauth/` (MCP server credentials, written
-  through MCP tools), `catalog/models.dev.json` and `models.dev.meta.json`
-  (model catalog cache, refreshed by whichever process loads the registry).
+  through MCP tools — the hub-carried root for a hub-spawned session, the
+  default state root otherwise, and `<state-dir>/mcp-oauth/` for a
+  standalone `--state-dir` run), `catalog/models.dev.json` and
+  `models.dev.meta.json` (model catalog cache, refreshed by whichever
+  process loads the registry).
 - **Workspace**: `AGENTS.md` (and the per-profile alternates such as
   `CLAUDE.md`, `GEMINI.md`, `.codex/instructions.md`), the trusted
   `.evener/launch.toml` and `.evener/launch.local.toml` layers,
-  `.evener/mcp.json` (read only once approved), `.evener/commands/`,
+  `.evener/mcp.json` (discovery reads its bytes to check content approval;
+  the layer loads once approved), `.evener/commands/`,
   `.agents/skills/` and `skills/`.
 
 Every enabled sandbox mode denies the session's commands the state root's
