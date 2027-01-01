@@ -678,6 +678,68 @@ func TestDelegateIdleRelease_RetriesAfterPregateRefusal(t *testing.T) {
 	})
 }
 
+func TestDelegateIdleRelease_RetriesPreserveRetirementDeadline(t *testing.T) {
+	t.Parallel()
+	root, fake := newIdleReleaseSession(t, nil)
+	res := retirementIdleDelegate(t, root)
+	tree := root.delegateController
+	tree.mu.Lock()
+	tree.holdAttentionRestoreLocked(res.DelegateID)
+	child := tree.live[res.DelegateID].runtime
+	token := tree.nextToken
+	arm := tree.idleReleaseTimers[res.DelegateID].arm
+	tree.mu.Unlock()
+
+	// Drive grace callbacks before the coincident retirement tick.
+	clk := newRetirementAckClock()
+	clk.FakeClock = fake
+	ctrl, err := NewRetirementController(time.Minute, clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startRetirementRun(t, ctrl, commitClaim(ctrl))
+	if err := ctrl.AttachRoot(root); err != nil {
+		t.Fatal(err)
+	}
+	clk.awaitArm(t)
+	deadline := fake.Now().Add(time.Minute)
+	advanceGrace := func(wantClaim bool) {
+		t.Helper()
+		fake.Advance(delegateIdleReleaseDelayDefault)
+		fake.Drain()
+		tree.mu.Lock()
+		next := tree.idleReleaseTimers[res.DelegateID].arm
+		claimed := tree.nextToken != token
+		tree.mu.Unlock()
+		if claimed != wantClaim {
+			t.Fatalf("grace callback at %v claimed subtree: %v", fake.Now(), claimed)
+		}
+		if next <= arm {
+			t.Fatalf("grace timer did not rearm: %d -> %d", arm, next)
+		}
+		arm = next
+		if got := ctrl.Snapshot().Deadline; !got.Equal(deadline) {
+			t.Errorf("after grace callback at %v, deadline = %v, want %v", fake.Now(), got, deadline)
+		}
+	}
+	advanceGrace(false) // Attention restore refuses before claiming.
+	tree.releaseAttentionRestoreHold(res.DelegateID)
+	// A detached watch's terminal flush reserves the local runtime even
+	// when it has no pending sends. Leave it in place through TryClaim.
+	jm := child.jobManager
+	jm.mu.Lock()
+	jm.rememberDetachedPendingLocked(&watchConfig{})
+	jm.mu.Unlock()
+	advanceGrace(true) // The local pre-gate aborts the provisional claim.
+	claim, snapshot, err := ctrl.TryClaim(false)
+	if err != nil || claim == nil {
+		t.Fatalf("automatic claim at original deadline: %+v, %v", snapshot, err)
+	}
+	if err := ctrl.Abort(claim, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestDelegateIdleRelease_RefusalsKeepSingleGraceTimer: every transient
 // refusal re-arms the grace window through the same funnel the finalize tail
 // armed, and the re-arm must REPLACE the outstanding timer, never stack a

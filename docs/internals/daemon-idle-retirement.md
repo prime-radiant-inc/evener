@@ -78,6 +78,14 @@ calls, subscriptions and polling a mounted Settings → Hub section never extend
 residency. A long-lived subscription receives closure when retirement commits;
 it does not pin the daemon.
 
+Automatic checks for idle delegate runtimes block retirement while they inspect
+the subtree. A refused check, including one that aborts a provisional claim,
+keeps the original idle deadline. For example, an ended watch can reserve a
+delegate runtime for a terminal flush without having any sends pending.
+Retirement still checks the whole tree for work, including pending watch sends,
+at expiry. Releasing a runtime or accepting other work starts a fresh interval
+once work settles.
+
 Delegate attention a Stop parked does not count. A Stop parks the root's
 delegate attention until you send your next message; nothing in the process
 can deliver it before then, and both the attention and the park are saved, so

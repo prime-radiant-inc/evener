@@ -157,6 +157,14 @@ func (c *RetirementController) AttachRoot(root *Session) error {
 	return nil
 }
 
+type retirementLeaseKind uint8
+
+const (
+	retirementMutation retirementLeaseKind = iota
+	retirementNaming
+	retirementIdleReleaseCheck
+)
+
 // BeginMutation admits one operation without retaining a mutex across its work.
 // Nested operations get independent leases; cancellation may release each once.
 //
@@ -166,17 +174,17 @@ func (c *RetirementController) AttachRoot(root *Session) error {
 // actually passes must therefore be listed here, or its blocker reports as
 // unknown work.
 func (c *RetirementController) BeginMutation(sessionID, category string) (func(), error) {
-	return c.beginMutation(sessionID, category, false)
+	return c.beginLease(sessionID, category, retirementMutation)
 }
 
 // BeginNamingMutation admits a session namer's naming of its session. It
 // blocks retirement as autonomous work, like any other lease, but a manual
 // retire waits for it to settle rather than being refused (TryManualClaim).
 func (c *RetirementController) BeginNamingMutation(sessionID string) (func(), error) {
-	return c.beginMutation(sessionID, "autonomous", true)
+	return c.beginLease(sessionID, "autonomous", retirementNaming)
 }
 
-func (c *RetirementController) beginMutation(sessionID, category string, naming bool) (func(), error) {
+func (c *RetirementController) beginLease(sessionID, category string, kind retirementLeaseKind) (func(), error) {
 	switch category {
 	case "turn", "input", "autonomous", "question", "job", "watch", "delegate",
 		"environment", "persistence", "admission", "notification",
@@ -193,10 +201,12 @@ func (c *RetirementController) beginMutation(sessionID, category string, naming 
 	c.nextLease++
 	lease := c.nextLease
 	c.active[lease] = RetirementBlocker{Category: category, SessionID: sessionID}
-	if naming {
+	if kind == retirementNaming {
 		c.namingHeld++
 	}
-	c.eligibleSince = time.Time{}
+	if kind != retirementIdleReleaseCheck {
+		c.eligibleSince = time.Time{}
+	}
 	c.mu.Unlock()
 	c.Changed()
 	var once sync.Once
@@ -205,7 +215,7 @@ func (c *RetirementController) beginMutation(sessionID, category string, naming 
 			c.mu.Lock()
 			c.wakeNamingWaitersLocked()
 			delete(c.active, lease)
-			if naming {
+			if kind == retirementNaming {
 				c.namingHeld--
 			}
 			c.mu.Unlock()
@@ -701,9 +711,8 @@ func RealRetirementClock() RetirementClock { return clock.Real() }
 // eligibility through TryClaim rather than trusting that the tick is fresh,
 // so a tick already in flight when a lease disarms its timer retires nothing.
 //
-// Eligibility never accrues across blocked time: evaluate clears
-// eligibleSince whenever the process is unsettled, so the interval that
-// ultimately fires started at the most recent settled instant. A preparation
+// Mutation admission clears eligibility. An idle release check only disarms
+// the timer while it holds the fence: a refusal is not activity. A preparation
 // failure is survivable — the consumer aborts the claim, evaluate observes
 // the settled process again and arms a fresh full interval, and Run lives on.
 // Run returns nil when ctx is done; the consumer owns Abort/Commit.
@@ -734,9 +743,11 @@ func (c *RetirementController) Run(ctx context.Context, retire func(context.Cont
 		// The injected clock is a callback boundary; never call it under mu.
 		now := c.clock.Now()
 		c.mu.Lock()
-		settled := c.root != nil && c.phase == "resident" && len(c.active) == 0
-		if !settled {
+		resident := c.root != nil && c.phase == "resident"
+		if !resident {
 			c.eligibleSince = time.Time{}
+		}
+		if !resident || len(c.active) != 0 {
 			c.mu.Unlock()
 			disarm()
 			return
