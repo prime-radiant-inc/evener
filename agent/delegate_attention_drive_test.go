@@ -25,7 +25,7 @@ func TestDelegateAttentionDriveStaleSelectionPreservesNextOwnerRun(t *testing.T)
 	bare := func(llm.Request) llm.Response {
 		return llm.Response{Message: llm.Assistant("bare without communicate")}
 	}
-	fixture, root = newAttentionDriveFixture(t,
+	steps := []func(llm.Request) llm.Response{
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
 		func(llm.Request) llm.Response {
 			if err := root.subagents.get(fixture.childID).sess.Enqueue(context.Background(), "queued follow-up work"); err != nil {
@@ -33,10 +33,15 @@ func TestDelegateAttentionDriveStaleSelectionPreservesNextOwnerRun(t *testing.T)
 			}
 			return quietYieldResponse("attention-no-action", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 		},
-		bare, bare, bare, bare,
+	}
+	for range 4 {
+		steps = append(steps, bare)
+	}
+	steps = append(steps,
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("follow-up report") },
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("next owner report") },
 	)
+	fixture, root = newAttentionDriveFixture(t, steps...)
 	sub := warmAttentionDelegate(t, root, fixture)
 
 	selected, resume := make(chan struct{}), make(chan struct{})

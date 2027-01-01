@@ -728,7 +728,8 @@ func sbxMintScratchEnv(t *testing.T, raw execenv.ExecutionEnvironment) (*execenv
 	if _, err := env.ExecCommand(context.Background(), "true", 5000, "", nil); err != nil {
 		t.Fatalf("ExecCommand: %v", err)
 	}
-	return env, env.SessionScratchDir()
+	scratch := env.SessionScratchDir()
+	return env, scratch
 }
 
 // sbxChildSession builds the minimal child session the disposal tests create
