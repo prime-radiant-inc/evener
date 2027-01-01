@@ -66,8 +66,11 @@ trigger backoff.
 Each managed hub inventories surviving processes before its first conversion.
 New sessions and resumes must use the installed executable. A surviving
 session server can advertise `coordinates_transcript_writes` in its rendezvous
-entry. The hub checks the PID and start time before relying on that capability
-and the normal transcript locks, regardless of build.
+entry. The hub looks in the server's explicit absolute `--run-dir` when set,
+otherwise in its own run directory. It cannot resolve a relative override
+from another process's launch directory. It checks the PID and start time
+before relying on that capability and the normal transcript locks, regardless
+of build.
 
 For other session servers, the hub remembers explicit resume IDs and session
 IDs observed in registrations. Those families stay plain until the process

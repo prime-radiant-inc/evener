@@ -106,7 +106,7 @@ func (o *transcriptOwners) inspectLaunch(p *daemonprocess.TranscriptProcess, pro
 		switch argv[1] {
 		case "serve":
 			start, _ := p.StartTime()
-			entry := transcriptServeEntry(runDir, p.PID(), start)
+			entry := transcriptServeEntry(runDir, argv[2:], p.PID(), start)
 			coordinated = entry.CoordinatesTranscriptWrites
 			handled, safe = true, coordinated || protectTranscriptServe(argv[2:], entry, protected)
 		case "launch-check", "acp-mcp-helper", "_code-worker":
@@ -128,7 +128,23 @@ func transcriptHubIndependent(args []string) bool {
 	return len(args) > 0 && args[0] == "attach"
 }
 
-func transcriptServeEntry(runDir string, pid int, start time.Time) rendezvous.Entry {
+func transcriptServeEntry(runDir string, args []string, pid int, start time.Time) rendezvous.Entry {
+	var override string
+	for i, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if dir, _, ok := parseHubFlagValue(args, i, "run-dir"); ok {
+			override = dir
+		}
+	}
+	if override != "" {
+		// The server's launch directory need not be the hub's.
+		if !filepath.IsAbs(override) {
+			return rendezvous.Entry{}
+		}
+		runDir = override
+	}
 	if runDir == "" {
 		return rendezvous.Entry{}
 	}

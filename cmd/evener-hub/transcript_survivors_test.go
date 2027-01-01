@@ -42,13 +42,13 @@ func TestTranscriptSurvivingServe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !protectTranscriptServe(args, transcriptServeEntry(web.cfg.RunDir, pid, start), protected) {
+	if !protectTranscriptServe(args, transcriptServeEntry(web.cfg.RunDir, args, pid, start), protected) {
 		t.Fatal("registered launch deferred every history")
 	}
 	if err := os.Remove(registration); err != nil {
 		t.Fatal(err)
 	}
-	if !protectTranscriptServe(args, transcriptServeEntry(web.cfg.RunDir, pid, start), protected) {
+	if !protectTranscriptServe(args, transcriptServeEntry(web.cfg.RunDir, args, pid, start), protected) {
 		t.Fatal("withdrawn registration deferred every history")
 	}
 	for _, entry := range entries {
@@ -73,10 +73,14 @@ func TestTranscriptServeCapabilityBelongsToCurrentProcess(t *testing.T) {
 	if _, err := rendezvous.Write(dir, entry); err != nil {
 		t.Fatal(err)
 	}
-	if !transcriptServeEntry(dir, pid, start).CoordinatesTranscriptWrites || transcriptServeEntry(dir, pid, time.Now()).CoordinatesTranscriptWrites {
+	args := []string{"--run-dir", t.TempDir(), "-run-dir=" + dir}
+	if !transcriptServeEntry("", args, pid, start).CoordinatesTranscriptWrites || transcriptServeEntry("", args, pid, time.Now()).CoordinatesTranscriptWrites {
 		t.Fatal("writer capability did not follow the registered generation")
 	}
-	if unknown := transcriptServeEntry(dir, pid, time.Time{}); unknown.CoordinatesTranscriptWrites || unknown.SessionID != entry.SessionID {
+	if relative := transcriptServeEntry(dir, []string{"--run-dir=relative"}, pid, start); relative.SessionID != "" {
+		t.Fatal("relative server directory selected the hub's registration")
+	}
+	if unknown := transcriptServeEntry(dir, nil, pid, time.Time{}); unknown.CoordinatesTranscriptWrites || unknown.SessionID != entry.SessionID {
 		t.Fatal("unverified generation must retain the session claim without trusting the capability")
 	}
 }
