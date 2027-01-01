@@ -519,6 +519,11 @@ func TestProjectName(t *testing.T) {
 	if got := projectName(m); got != "evener" {
 		t.Fatalf("origin => %q", got)
 	}
+	mSlash := schema.SessionMeta{}
+	mSlash.EnvInfo.GitOriginURL = "https://github.com/owner/repo/"
+	if got := projectName(mSlash); got != "repo" {
+		t.Fatalf("trailing-slash origin => %q", got)
+	}
 	m2 := schema.SessionMeta{}
 	m2.EnvInfo.WorkingDir = "/home/jesse/git/thing"
 	if got := projectName(m2); got != "thing" {

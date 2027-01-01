@@ -1910,6 +1910,47 @@ func TestObserveOutputSnapshotFromFileDetectsAppend(t *testing.T) {
 	}
 }
 
+func TestObserveOutputSnapshotFromFileDetectsMetadataChanges(t *testing.T) {
+	path, f := newOutputSnapshotFile(t, 1024, "seed\n")
+	fs := afero.NewOsFs()
+	metaPath := outputMetaPath(path)
+	pendingPath := outputPendingMetaPath(metaPath)
+
+	before, err := observeOutputSnapshotFromFile(fs, path, f)
+	if err != nil {
+		t.Fatalf("observe baseline: %v", err)
+	}
+	same, err := observeOutputSnapshotFromFile(fs, path, f)
+	if err != nil {
+		t.Fatalf("observe unchanged: %v", err)
+	}
+	if same.changedFrom(before) {
+		t.Fatalf("unchanged snapshot reported stale: before=%+v after=%+v", before, same)
+	}
+
+	if err := writeSnapshotMetadataFile(fs, pendingPath, []byte("seed\n"), 5, 0); err != nil {
+		t.Fatalf("write pending metadata: %v", err)
+	}
+	afterPending, err := observeOutputSnapshotFromFile(fs, path, f)
+	if err != nil {
+		t.Fatalf("observe after pending metadata: %v", err)
+	}
+	if !afterPending.changedFrom(before) {
+		t.Fatalf("pending metadata publication was not detected: before=%+v after=%+v", before, afterPending)
+	}
+
+	if err := writeSnapshotMetadataFile(fs, metaPath, []byte("other"), 5, 0); err != nil {
+		t.Fatalf("replace final metadata: %v", err)
+	}
+	afterFinal, err := observeOutputSnapshotFromFile(fs, path, f)
+	if err != nil {
+		t.Fatalf("observe after final metadata change: %v", err)
+	}
+	if !afterFinal.changedFrom(afterPending) {
+		t.Fatalf("final metadata replacement was not detected: before=%+v after=%+v", afterPending, afterFinal)
+	}
+}
+
 func TestReadOutputWindowSnapshotFromFileConcurrentAppend(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "job.log")
 	o, err := CreateOutputNoSync(path, 1<<20)
