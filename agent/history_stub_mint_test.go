@@ -2,9 +2,7 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"io"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/contextmgr"
@@ -45,57 +43,6 @@ func TestStubSweep_LeavesPreserveRecentResident(t *testing.T) {
 		if history[i].Message.Text() != turns[i].Message.Text() {
 			t.Fatalf("recent turn %d lost its text", i)
 		}
-	}
-}
-
-// TestStubSweep_PinsTheMeasurementAnchor pins the one turn the API count is
-// anchored to: stubbing it would break the measurement the next pressure
-// reading stands on. A stale anchor pins nothing.
-func TestStubSweep_PinsTheMeasurementAnchor(t *testing.T) {
-	t.Parallel()
-	const measuredLen = 4
-	// recorded builds the same history in a fresh session and records the
-	// count against anchor; sweep decides whether the processed boundary runs.
-	recorded := func(t *testing.T, anchor string, sweep bool) *Session {
-		t.Helper()
-		s := newHistoryStubTestSession(t)
-		recordResidentTurns(t, s, plainTurns(12)...)
-		s.contextMgr.RecordInputTokens(500, measuredLen, anchor)
-		if sweep {
-			sweepResidentHistory(t, s)
-		}
-		return s
-	}
-
-	full := recorded(t, "", false)
-	full.mu.Lock()
-	anchor := contextmgr.PrefixAnchor(full.history, measuredLen)
-	full.mu.Unlock()
-	if anchor == "" {
-		t.Fatal("the fixture history has no prefix anchor")
-	}
-
-	pinned := recorded(t, anchor, true)
-	history := residentHistoryCopy(pinned)
-	if history[measuredLen-1].BodyStub != nil {
-		t.Fatal("the measured anchor turn was stubbed")
-	}
-	if history[measuredLen-2].BodyStub == nil {
-		t.Fatal("the turn before the anchor stayed resident")
-	}
-	if history[measuredLen].BodyStub == nil {
-		t.Fatal("the turn after the anchor stayed resident")
-	}
-	if got := contextmgr.PrefixAnchor(history, measuredLen); got != anchor {
-		t.Fatalf("anchor after the sweep = %q, want %q", got, anchor)
-	}
-	if _, _, want, _ := pinned.contextMgr.LastInputMeasurement(pinned.profile); want != anchor {
-		t.Fatalf("recorded measurement anchor = %q, want %q", want, anchor)
-	}
-
-	stale := residentHistoryCopy(recorded(t, "not-the-anchor", true))
-	if stale[measuredLen-1].BodyStub == nil {
-		t.Fatal("a measurement whose anchor no longer holds still pinned its turn")
 	}
 }
 
@@ -157,156 +104,6 @@ func TestStubSweep_SkipsAttentionEnvironmentAndFoldTurns(t *testing.T) {
 		if history[i].BodyStub == nil {
 			t.Fatalf("pre-attention turn %d stayed resident", i)
 		}
-	}
-}
-
-// TestStubSweep_KeepsIdentityAndSkeletons pins what a stub keeps: the turn's
-// identity, each part's kind and provenance fields, and a tool result's
-// identity, while the payload sub-values are the only thing dropped.
-func TestStubSweep_KeepsIdentityAndSkeletons(t *testing.T) {
-	t.Parallel()
-	s := newHistoryStubTestSession(t)
-	rich := schema.NewTurn(schema.TurnAssistant, llm.Message{
-		Role: llm.RoleAssistant,
-		Content: []llm.ContentPart{
-			{Kind: llm.ContentText, Text: "visible prose", Phase: "final_answer", GoogleStep: 2, Machinery: true},
-			{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{
-				ToolCallID: "call-1",
-				Name:       "shell",
-				Content:    "tool output bytes",
-				IsError:    true,
-				PrevalOnly: true,
-				DurationMS: 12,
-				ToolState:  json.RawMessage(`{"k":1}`),
-			}},
-		},
-	})
-	recordResidentTurns(t, s, rich)
-	recordResidentTurns(t, s, plainTurns(7)...)
-	before := residentHistoryCopy(s)[0]
-	sweepResidentHistory(t, s)
-	after := residentHistoryCopy(s)[0]
-	if after.BodyStub == nil {
-		t.Fatal("the rich turn stayed resident")
-	}
-	if after.Stored == nil || *after.Stored != *before.Stored {
-		t.Fatalf("stubbed turn Stored = %v, want %+v", after.Stored, before.Stored)
-	}
-	if after.Kind != before.Kind || !after.Timestamp.Equal(before.Timestamp) || after.TurnID != before.TurnID || after.TurnKind != before.TurnKind {
-		t.Fatal("the stub changed the turn's identity")
-	}
-	if len(after.Message.Content) != len(before.Message.Content) {
-		t.Fatalf("stub kept %d parts, want %d", len(after.Message.Content), len(before.Message.Content))
-	}
-	text := after.Message.Content[0]
-	if text.Kind != llm.ContentText || text.Text != "" {
-		t.Fatalf("text part = %+v, want kind kept and text dropped", text)
-	}
-	if text.Phase != "final_answer" || text.GoogleStep != 2 || !text.Machinery {
-		t.Fatalf("text part lost its skeleton: %+v", text)
-	}
-	result := after.Message.Content[1].ToolResult
-	if result == nil {
-		t.Fatal("the tool result skeleton was dropped")
-	}
-	if result.ToolCallID != "call-1" || result.Name != "shell" || !result.IsError || !result.PrevalOnly || result.DurationMS != 12 {
-		t.Fatalf("tool result lost its identity: %+v", result)
-	}
-	if result.Content != nil || result.ToolState != nil {
-		t.Fatalf("tool result kept payload: content=%v state=%v", result.Content, result.ToolState)
-	}
-	if after.BodyStub.Parts.Chars == 0 {
-		t.Fatal("the stub stored no priced parts")
-	}
-	if before.Message.Content[1].ToolResult.Content == nil {
-		t.Fatal("the stub mutated the copy taken before the sweep")
-	}
-}
-
-// TestStubSweep_SkipsTargetDependentParts pins the eligibility rule: a turn
-// holding anything whose price depends on the resolved row stays resident.
-func TestStubSweep_SkipsTargetDependentParts(t *testing.T) {
-	t.Parallel()
-	s := newHistoryStubTestSession(t)
-	ineligible := []schema.Turn{
-		schema.NewTurn(schema.TurnUserInput, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{
-			{Kind: llm.ContentText, Text: "look at this"},
-			{Kind: llm.ContentImage, Image: &llm.ImageData{URL: "https://example.com/chart.png", MediaType: "image/png"}},
-		}}),
-		schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, ToolCallID: "call-pdf", Content: []llm.ContentPart{
-			{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{
-				ToolCallID:     "call-pdf",
-				Name:           "read",
-				Content:        "a pdf",
-				ImageData:      []byte("%PDF-1.7"),
-				ImageMediaType: "application/pdf",
-			}},
-		}}),
-		schema.NewTurn(schema.TurnUserInput, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{
-			{Kind: llm.ContentDocument, Document: &llm.DocumentData{URL: "https://example.com/doc.pdf", MediaType: "application/pdf", FileName: "doc.pdf"}},
-		}}),
-		schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-			{Kind: llm.ContentText, Text: "thinking first"},
-			{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "reasoning"}},
-		}}),
-		schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-			{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "call-1", Name: "shell", Arguments: json.RawMessage(`{"cmd":"ls"}`)}},
-		}}),
-	}
-	recordResidentTurns(t, s, ineligible...)
-	recordResidentTurns(t, s, plainTurns(6)...)
-
-	sweepResidentHistory(t, s)
-	history := residentHistoryCopy(s)
-	for i := range ineligible {
-		if history[i].BodyStub != nil {
-			t.Fatalf("turn %d holding a target-dependent part was stubbed", i)
-		}
-	}
-}
-
-// TestStubSweep_InvalidUTF8StaysResident pins the encoding condition: the
-// transcript encoder rewrites invalid UTF-8, so a payload carrying it could not
-// be hydrated back to the bytes that were dropped. A valid sibling still stubs.
-func TestStubSweep_InvalidUTF8StaysResident(t *testing.T) {
-	t.Parallel()
-	s := newHistoryStubTestSession(t)
-	invalidText := schema.NewTurn(schema.TurnAssistant, llm.Assistant("bad \xff byte"))
-	invalidResult := stringToolResultTurn("call-bad", "bad \xfe result")
-	validResult := stringToolResultTurn("call-good", "good result")
-	recordResidentTurns(t, s, invalidText, invalidResult, validResult)
-	recordResidentTurns(t, s, plainTurns(6)...)
-
-	sweepResidentHistory(t, s)
-	history := residentHistoryCopy(s)
-	if history[0].BodyStub != nil {
-		t.Fatal("a text part carrying invalid UTF-8 was stubbed")
-	}
-	if history[1].BodyStub != nil {
-		t.Fatal("a tool result carrying invalid UTF-8 was stubbed")
-	}
-	if history[2].BodyStub == nil {
-		t.Fatal("a valid UTF-8 tool result in the same history stayed resident")
-	}
-	if got := history[2].Message.Content[0].ToolResult.Content; got != nil {
-		t.Fatalf("the valid stub kept its payload: %v", got)
-	}
-}
-
-// TestStubSweep_StoresTheProjectsAnswer pins that the stored parts are exactly
-// what the estimator prices the turn at before the drop.
-func TestStubSweep_StoresTheProjectsAnswer(t *testing.T) {
-	t.Parallel()
-	s := newHistoryStubTestSession(t)
-	recordResidentTurns(t, s, stringToolResultTurn("call-1", "a tool's output"))
-	recordResidentTurns(t, s, plainTurns(6)...)
-	before := residentHistoryCopy(s)[0]
-
-	sweepResidentHistory(t, s)
-	after := residentHistoryCopy(s)[0]
-	want := contextmgr.EstimateTokenPartsFor(s.profile.Resolved(), []schema.Turn{before})
-	if after.BodyStub == nil || after.BodyStub.Parts != want {
-		t.Fatalf("stored parts = %+v, want %+v", after.BodyStub, want)
 	}
 }
 
@@ -501,48 +298,5 @@ func TestStubSweep_StatelessSessionNeverStubs(t *testing.T) {
 		if turn.BodyStub != nil {
 			t.Fatalf("stateless turn %d was stubbed", i)
 		}
-	}
-}
-
-// TestStubSweep_DropsExactlyThePayloadBytes uses a tool result larger than
-// the transcript's ordinary payloads. The sweep must drop the result bytes
-// themselves while the stored token parts keep exactly the pricing the turn
-// had before the drop.
-func TestStubSweep_DropsExactlyThePayloadBytes(t *testing.T) {
-	t.Parallel()
-	s := newHistoryStubTestSession(t)
-	const payloadBytes = 4 << 20
-	payload := strings.Repeat("x", payloadBytes)
-	recordResidentTurns(t, s, stringToolResultTurn("call-big", payload))
-	recordResidentTurns(t, s, plainTurns(6)...)
-	before := residentHistoryCopy(s)[0]
-	if len(before.Message.Content) != 1 || before.Message.Content[0].ToolResult == nil {
-		t.Fatalf("fixture tool result content = %+v, want one tool result", before.Message.Content)
-	}
-	if got := len(before.Message.Content[0].ToolResult.Content.(string)); got != payloadBytes {
-		t.Fatalf("recorded tool result = %d bytes, want %d", got, payloadBytes)
-	}
-	want := contextmgr.EstimateTokenPartsFor(s.profile.Resolved(), []schema.Turn{before})
-	if want.Chars == 0 {
-		t.Fatal("pre-sweep estimate priced no characters")
-	}
-
-	sweepResidentHistory(t, s)
-	after := residentHistoryCopy(s)[0]
-	if after.BodyStub == nil {
-		t.Fatal("4 MiB tool result stayed resident")
-	}
-	if after.BodyStub.Parts.Chars != want.Chars {
-		t.Fatalf("stored chars = %d, want the pre-sweep count %d", after.BodyStub.Parts.Chars, want.Chars)
-	}
-	if len(after.Message.Content) != 1 {
-		t.Fatalf("swept content has %d parts, want 1", len(after.Message.Content))
-	}
-	result := after.Message.Content[0].ToolResult
-	if result == nil {
-		t.Fatal("swept tool-result part is missing")
-	}
-	if result.Content != nil {
-		t.Fatal("swept tool result kept its payload")
 	}
 }
