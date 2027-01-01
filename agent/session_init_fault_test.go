@@ -2,13 +2,14 @@ package agent
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/llm"
 )
 
 // restoreSideEffectFaultPoints are the steps that settle a resumed session's
@@ -40,8 +41,7 @@ func restoreWithInitFault(t *testing.T, deferSideEffects bool, fault func(string
 
 func restoreWithInitFaultState(t *testing.T, stateDir string, deferSideEffects bool, fault func(string) error) (*Session, error) {
 	t.Helper()
-	client := llm.NewClient()
-	client.Register(&fakeAdapter{name: "openai"})
+	client := w3init_restoreClient()
 	meta := schema.SessionMeta{
 		ID:        jobtest.OwnerSessionID,
 		ProfileID: "openai",
@@ -68,8 +68,7 @@ func TestNewSession_StartStepFailureIsReturned(t *testing.T) {
 		t.Run(point, func(t *testing.T) {
 			t.Parallel()
 			injected := errors.New("injected " + point)
-			client := llm.NewClient()
-			client.Register(&fakeAdapter{name: "openai"})
+			client := w3init_restoreClient()
 			sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
 				MaxSubagentDepth: 1,
 				testOnly: testConfig{
@@ -85,6 +84,57 @@ func TestNewSession_StartStepFailureIsReturned(t *testing.T) {
 				t.Fatalf("NewSession = (%p, %v), want no session and the injected fault", sess, err)
 			}
 		})
+	}
+}
+
+// TestTranscriptCreateFailedWarningRidesAfterSessionStart (kata et0x) asserts
+// that a transcript-create failure during NewSession no longer jumps the
+// SESSION_START envelope. Before the fix this warning was emitted via a bare
+// s.emit call at the point of failure — strictly before
+// s.emitSessionStartEnvelope ran later in the same function — making it the
+// one construction-time diagnostic a client could see before being told the
+// session had started at all. It is now buffered into
+// pendingTranscriptWarnings and flushed by emitSessionStartEnvelope, same as
+// the pre-existing plugin/hook/MCP buffers.
+//
+// Mirrors mcp_integration_test.go's TestMCPWarningFlush_NewSession
+// (same fault-injection-then-drain-then-assert-order shape), forcing the
+// transcript.NewWriter failure via the sessionInitFault("new_transcript")
+// test seam, and asserts the WARNING's position on the stream.
+func TestTranscriptCreateFailedWarningRidesAfterSessionStart(t *testing.T) {
+	t.Parallel()
+	cfg := SessionConfig{}
+	cfg.StateDir = t.TempDir()
+	cfg.testOnly.sessionInitFault = failInitAt("new_transcript", errors.New("injected transcript create fault"))
+
+	sess, err := NewSession(w3init_restoreClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), cfg)
+	if err != nil {
+		t.Fatalf("NewSession must survive a transcript-create failure (fail-open), got: %v", err)
+	}
+
+	evs := transcriptWarningOrderingDrainAll(t, sess)
+	sessionStartIdx := -1
+	warningIdx := -1
+	for i, ev := range evs {
+		switch ev.Kind {
+		case events.EventSessionStart:
+			if sessionStartIdx == -1 {
+				sessionStartIdx = i
+			}
+		case events.EventWarning:
+			if w, ok := ev.Data.(events.WarningData); ok && strings.Contains(w.Message, "transcript create failed") && warningIdx == -1 {
+				warningIdx = i
+			}
+		}
+	}
+	if sessionStartIdx == -1 {
+		t.Fatalf("no SESSION_START event found; got %d events", len(evs))
+	}
+	if warningIdx == -1 {
+		t.Fatalf(`no "transcript create failed" WARNING event found; got %+v`, evs)
+	}
+	if warningIdx <= sessionStartIdx {
+		t.Fatalf("transcript-create-failed WARNING event (index %d) did not arrive after SESSION_START (index %d)", warningIdx, sessionStartIdx)
 	}
 }
 

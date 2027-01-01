@@ -162,6 +162,20 @@ func transcriptEntries(t *testing.T, s *Session) []transcript.Entry {
 	return entries
 }
 
+// transcriptTurnKinds returns the kind of every entry in a transcript file.
+func transcriptTurnKinds(t *testing.T, path string) []schema.TurnKind {
+	t.Helper()
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), path, "")
+	if err != nil {
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
+	}
+	kinds := make([]schema.TurnKind, 0, len(data.Entries))
+	for _, e := range data.Entries {
+		kinds = append(kinds, e.Turn.Kind)
+	}
+	return kinds
+}
+
 // withoutRecordedIdentity is turn as a session appended it, before the writer
 // stamped the identity and model it records every entry with.
 func withoutRecordedIdentity(turn schema.Turn) schema.Turn {
