@@ -308,7 +308,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// when the reply settles: a fold or repair that publishes while the reply
 	// streams rewrites history, and a turn accepted after this point was never
 	// sent. recordResponseUsage validates and records against this capture.
-	s.requestMeasurement.capture(historyTurns, s.historyRevision, sys, toolDefsGen)
+	s.requestMeasurement.Capture(historyTurns, s.historyRevision, sys, toolDefsGen)
 	// A request's coverage belongs to its history snapshot. A later fold may
 	// replace a retracted frontier before this request stages its inputs.
 	historyCoverage := s.conversation.SnapshotCoverage(historyTurns)
@@ -425,7 +425,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		// prefix; a rewrite in between refuses the move, and settlement then
 		// drops the pre-rewrite count.
 		s.mu.Lock()
-		s.requestMeasurement.advance(s.history, s.historyRevision, presentedBoundary)
+		s.requestMeasurement.Advance(s.history, s.historyRevision, presentedBoundary)
 		s.mu.Unlock()
 		// A test can land a steer between the completed claim and the rebuild (#7205).
 		s.mu.Lock()
@@ -562,7 +562,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 			// request: left on the pre-rebuild prefix, the reader prices them a
 			// second time as a delta. A rewrite since the capture refuses the
 			// move, and settlement drops the count instead.
-			s.requestMeasurement.advance(s.history, s.historyRevision, presentedBoundary)
+			s.requestMeasurement.Advance(s.history, s.historyRevision, presentedBoundary)
 		}
 		historyTurns = append([]schema.Turn{}, s.history...)
 		s.mu.Unlock()
@@ -1371,7 +1371,7 @@ func (s *Session) recordResponseUsage(resp llm.Response, req llm.Request, answer
 	}
 	s.contextMgr.AddUsage(resp.Usage)
 
-	tokens, record := effectiveRecordedInputTokens(
+	tokens, record := contextmgr.EffectiveRecordedInputTokens(
 		resp.Usage,
 		req.FullHistoryInputTokensEstimate,
 		replay.ResponseHasServerWebSearch(resp.Message.Content) || req.UncachedTailMessages > 0,
@@ -1384,7 +1384,7 @@ func (s *Session) recordResponseUsage(resp llm.Response, req llm.Request, answer
 		// clear.
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		hLen, anchor, ok := s.requestMeasurement.settle(s.history, s.historyRevision, s.cachedSystemPrompt, s.toolAdvert.Generation)
+		hLen, anchor, ok := s.requestMeasurement.Settle(s.history, s.historyRevision, s.cachedSystemPrompt, s.toolAdvert.Generation)
 		if !ok {
 			return
 		}
@@ -1395,108 +1395,6 @@ func (s *Session) recordResponseUsage(resp llm.Response, req llm.Request, answer
 			s.mediaReplay.RecordMeasuredImages(sent)
 		}
 	}
-}
-
-// requestMeasurement is the history and request shape a model request was built
-// from. length and anchor name the resident prefix the provider's input count
-// covers, revision is the historyRevision at that snapshot (an ordinary append
-// never bumps it), and systemPrompt/toolDefsGen name the non-history overhead
-// the builder sent.
-type requestMeasurement struct {
-	ok           bool
-	length       int
-	anchor       string
-	revision     int
-	systemPrompt string
-	toolDefsGen  int
-}
-
-// capture records the history and request shape a model request is built from.
-// Callers hold s.mu across the snapshot so the capture and its history
-// snapshot cannot diverge.
-func (m *requestMeasurement) capture(history []schema.Turn, revision int, systemPrompt string, toolDefsGen int) {
-	length := len(history)
-	*m = requestMeasurement{
-		ok:           true,
-		length:       length,
-		anchor:       contextmgr.PrefixAnchor(history, length),
-		revision:     revision,
-		systemPrompt: systemPrompt,
-		toolDefsGen:  toolDefsGen,
-	}
-}
-
-// advance moves the pending capture forward to a later resident prefix the
-// request now presents, whose turns the provider's count
-// will cover. It refuses unless the captured history is still the one it
-// captured — the revision is unchanged and the captured prefix still holds at
-// its length — leaving the stale capture for settlement to drop. Callers hold
-// s.mu.
-func (m *requestMeasurement) advance(history []schema.Turn, revision, to int) {
-	if !m.ok || to < m.length || to > len(history) || !m.holds(history, revision) {
-		return
-	}
-	m.length = to
-	m.anchor = contextmgr.PrefixAnchor(history, to)
-}
-
-// holds reports whether the captured history is still the one
-// the capture describes: no rewrite since it was taken (same revision) and the
-// captured prefix still holds at its length. Callers hold s.mu.
-func (m requestMeasurement) holds(history []schema.Turn, revision int) bool {
-	if m.revision != revision || len(history) < m.length {
-		return false
-	}
-	return m.length == 0 || contextmgr.PrefixAnchor(history, m.length) == m.anchor
-}
-
-// settle returns the prefix a response's input count may be recorded against
-// and clears the pending capture. A rewrite while the reply streamed (the
-// revision changed, history shrank below the captured prefix, or the prefix
-// itself was rewritten) or a request shape that changed under it (system
-// prompt, tool list) means the count describes a request this session no
-// longer sends, so it is dropped instead of being paired with the new shape.
-// History that only grew keeps the captured prefix, and the reader prices the
-// appended turns as a delta. A session with no capture — a caller outside the
-// round loop — measures what is resident now. The caller holds s.mu across this
-// check and the recording, so a publication cannot interleave between them.
-func (m *requestMeasurement) settle(history []schema.Turn, revision int, systemPrompt string, toolDefsGen int) (length int, anchor string, ok bool) {
-	captured := *m
-	*m = requestMeasurement{}
-	if !captured.ok {
-		length = len(history)
-		return length, contextmgr.PrefixAnchor(history, length), true
-	}
-	if !captured.holds(history, revision) {
-		return 0, "", false
-	}
-	if captured.systemPrompt != systemPrompt || captured.toolDefsGen != toolDefsGen {
-		return 0, "", false
-	}
-	return captured.length, captured.anchor, true
-}
-
-// effectiveRecordedInputTokens is the pure decision core lifted out of
-// recordResponseUsage: it computes the input token count to record for pressure
-// (real input + cache reads/writes, floored by the full-history shadow estimate for
-// continuation delta requests) and whether to record it at all. A response carrying
-// server-side web search is never recorded (its inflated baseline would corrupt the
-// previous value), and a non-positive count is not recorded.
-func effectiveRecordedInputTokens(usage llm.Usage, fullHistoryEstimate int, hasServerWebSearch bool) (tokens int, record bool) {
-	if hasServerWebSearch {
-		return 0, false
-	}
-	totalInput := usage.InputTokens
-	if usage.CacheReadTokens != nil {
-		totalInput += *usage.CacheReadTokens
-	}
-	if usage.CacheWriteTokens != nil {
-		totalInput += *usage.CacheWriteTokens
-	}
-	if fullHistoryEstimate > totalInput {
-		totalInput = fullHistoryEstimate
-	}
-	return totalInput, totalInput > 0
 }
 
 // emitAssistantResponse emits the assistant text lifecycle events for a round (start

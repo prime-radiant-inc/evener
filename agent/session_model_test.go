@@ -2522,35 +2522,6 @@ func TestSingleAttemptRequestMetadataDefaultsToFullHistory(t *testing.T) {
 	}
 }
 
-// The recorded input count adds cache reads and writes to the plain input,
-// never falls below the full-history estimate, and is withheld when the
-// response ran a server-side web search or the count is not positive.
-func TestEffectiveRecordedInputTokens(t *testing.T) {
-	t.Parallel()
-	read, write, zero := 7, 5, 0
-	for _, tc := range []struct {
-		name       string
-		usage      llm.Usage
-		estimate   int
-		webSearch  bool
-		wantTokens int
-		wantRecord bool
-	}{
-		{name: "plain input", usage: llm.Usage{InputTokens: 10}, wantTokens: 10, wantRecord: true},
-		{name: "cache reads and writes add to input", usage: llm.Usage{InputTokens: 10, CacheReadTokens: &read, CacheWriteTokens: &write}, wantTokens: 22, wantRecord: true},
-		{name: "estimate raises a smaller count", usage: llm.Usage{InputTokens: 1}, estimate: 100, wantTokens: 100, wantRecord: true},
-		{name: "estimate never lowers a larger count", usage: llm.Usage{InputTokens: 500}, estimate: 100, wantTokens: 500, wantRecord: true},
-		{name: "empty usage records nothing", usage: llm.Usage{}},
-		{name: "zero cache counts record nothing", usage: llm.Usage{CacheReadTokens: &zero, CacheWriteTokens: &zero}},
-		{name: "web search records nothing", usage: llm.Usage{InputTokens: 10}, estimate: 100, webSearch: true},
-	} {
-		tokens, record := effectiveRecordedInputTokens(tc.usage, tc.estimate, tc.webSearch)
-		if tokens != tc.wantTokens || record != tc.wantRecord {
-			t.Errorf("%s: effectiveRecordedInputTokens = (%d, %v), want (%d, %v)", tc.name, tokens, record, tc.wantTokens, tc.wantRecord)
-		}
-	}
-}
-
 func TestResponseHasServerWebSearch(t *testing.T) {
 	t.Parallel()
 	if replay.ResponseHasServerWebSearch([]llm.ContentPart{{Kind: llm.ContentText, Text: "answer"}}) {
