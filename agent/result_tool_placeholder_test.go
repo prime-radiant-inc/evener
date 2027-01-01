@@ -155,3 +155,37 @@ func TestInvalidResultToolNameRefusesSession(t *testing.T) {
 		t.Fatalf("NewSession error is %T, want a *llm.ConfigurationError for the invalid tool name", err)
 	}
 }
+
+// assertResultToolName checks the result tool name selected by a real session.
+func assertResultToolName(t *testing.T, cfg SessionConfig, want string) {
+	t.Helper()
+	sess, err := newResultToolSession(t, NewOpenAIProfile("gpt-5.2"), cfg)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(func() { sess.Close() })
+	if got := sess.resultToolName(); got != want {
+		t.Fatalf("resultToolName = %q, want %q", got, want)
+	}
+}
+
+func TestResultToolName_Default(t *testing.T) {
+	t.Parallel()
+	assertResultToolName(t, SessionConfig{}, "communicate")
+}
+
+func TestResultToolName_Custom(t *testing.T) {
+	t.Parallel()
+	assertResultToolName(t, SessionConfig{ResultToolName: "custom_result"}, "custom_result")
+}
+
+// TestResultToolName covers the resultToolName helper.
+func TestResultToolName(t *testing.T) {
+	t.Parallel()
+	t.Run("default", func(t *testing.T) {
+		assertResultToolName(t, SessionConfig{}, "communicate")
+	})
+	t.Run("custom", func(t *testing.T) {
+		assertResultToolName(t, SessionConfig{ResultToolName: "custom_tool"}, "custom_tool")
+	})
+}
