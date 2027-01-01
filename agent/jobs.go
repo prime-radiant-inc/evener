@@ -780,9 +780,6 @@ func (jm *jobManager) beginRetirementMutation(category string) (func(), error) {
 	return func() {}, nil
 }
 
-// listing binds the manager's current store, session, live runs and lock for
-// one job listing read. The binding is ephemeral and owns no state or lock of
-// its own.
 func (jm *jobManager) listing() *job.Listing {
 	return job.NewListing(jm.store, jm.sessionID, &jm.runs, &jm.mu)
 }

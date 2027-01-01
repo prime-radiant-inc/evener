@@ -595,9 +595,10 @@ separately: a free lock can mean an idle, resumable root and alone grants
 no authority to unlock or collect a lane.
 
 S12 binds the [job manager](../../agent/jobs.go) to its session before
-publishing it. The manager reads its live journal and captures
-[watch snapshots](../../agent/watch_projection.go) and running job rows
-under its own locks. Live and stored records share the same
+publishing it. The manager captures [watch snapshots](../../agent/watch_projection.go).
+[`job.Listing`](../../agent/internal/supervision/job/listing.go) snapshots
+running jobs under the manager lock and releases it before reading the
+journal. Live and stored records share the same
 [activity projection](../../agent/internal/jobview/activity.go).
 The session routes notices and the [system message formatter](../../agent/internal/sysmsg/sysmsg.go)
 frames them for the model.
