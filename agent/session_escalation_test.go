@@ -83,7 +83,7 @@ func noRerun(t *testing.T) func(context.Context) tool.ExecResult {
 
 // startEscalation launches escalateOnSandboxDenial on s in its own goroutine
 // and returns the buffered channel its final result lands in.
-func startEscalation(s *Session, ctx context.Context, callName string, res tool.ExecResult, rerun func(context.Context) tool.ExecResult) <-chan tool.ExecResult {
+func startEscalation(ctx context.Context, s *Session, callName string, res tool.ExecResult, rerun func(context.Context) tool.ExecResult) <-chan tool.ExecResult {
 	done := make(chan tool.ExecResult, 1)
 	go func() { done <- s.escalateOnSandboxDenial(ctx, callName, res, rerun) }()
 	return done
@@ -189,7 +189,7 @@ func TestEscalation_OnlyCurableContainmentDenialsEscalate(t *testing.T) {
 		s := escalatableSession(t)
 		d := &sandbox.DeniedError{Tool: "read_file", Path: "/etc/x", ReasonKind: rk, GrantTarget: "/etc/x"}
 		res := tool.ExecResult{ToolName: "read_file", CallID: "c", IsError: true, Err: d, FullOutput: d.Error()}
-		done := startEscalation(s, context.Background(), "read_file", res, rerunSucceeds)
+		done := startEscalation(context.Background(), s, "read_file", res, rerunSucceeds)
 		ids := awaitPending(t, s, 1)
 		if err := s.ResolveSandboxEscalation(ids[0], false); err != nil {
 			t.Fatalf("resolve: %v", err)
@@ -218,7 +218,7 @@ func TestEscalation_HasAndListPending(t *testing.T) {
 		t.Fatal("no escalation should be pending initially")
 	}
 	res, _ := deniedResult("/etc/hosts")
-	done := startEscalation(s, context.Background(), "read_file", res, rerunSucceeds)
+	done := startEscalation(context.Background(), s, "read_file", res, rerunSucceeds)
 	ids := awaitPending(t, s, 1)
 	if !s.hasPendingEscalations() {
 		t.Fatal("HasPendingEscalations must be true while blocked (drives the cross-session attention flag)")
@@ -246,7 +246,7 @@ func TestEscalation_SnapshotIsInStableRaiseOrder(t *testing.T) {
 	dones := make([]<-chan tool.ExecResult, len(paths))
 	for i, p := range paths {
 		res, _ := deniedResult(p)
-		dones[i] = startEscalation(s, context.Background(), "read_file", res, rerunSucceeds)
+		dones[i] = startEscalation(context.Background(), s, "read_file", res, rerunSucceeds)
 		awaitPending(t, s, i+1) // ensure this one registered before raising the next
 	}
 
@@ -292,7 +292,7 @@ func TestEscalation_ApproveThreadsInvocationGrant(t *testing.T) {
 		return succeededResult()
 	}
 
-	done := startEscalation(s, context.Background(), "write_file", res, rerun)
+	done := startEscalation(context.Background(), s, "write_file", res, rerun)
 
 	ids := awaitPending(t, s, 1)
 	if err := s.ResolveSandboxEscalation(ids[0], true); err != nil {
@@ -326,7 +326,7 @@ func TestEscalation_ApprovalTargetsResolvedLocation(t *testing.T) {
 		grants <- grant
 		return succeededResult()
 	}
-	done := startEscalation(s, context.Background(), "write_file", res, rerun)
+	done := startEscalation(context.Background(), s, "write_file", res, rerun)
 
 	ids := awaitPending(t, s, 1)
 	card := s.PendingEscalations()[0]
@@ -347,7 +347,7 @@ func TestEscalation_DenyReturnsTypedError(t *testing.T) {
 	s := escalatableSession(t)
 	res, denied := deniedResult("/etc/hosts")
 
-	done := startEscalation(s, context.Background(), "write_file", res, noRerun(t))
+	done := startEscalation(context.Background(), s, "write_file", res, noRerun(t))
 
 	ids := awaitPending(t, s, 1)
 	if err := s.ResolveSandboxEscalation(ids[0], false); err != nil {
@@ -365,7 +365,7 @@ func TestEscalation_ContextCancelDenies(t *testing.T) {
 	res, _ := deniedResult("/etc/hosts")
 	ctx, cancel := context.WithCancel(context.Background())
 
-	done := startEscalation(s, ctx, "write_file", res, noRerun(t))
+	done := startEscalation(ctx, s, "write_file", res, noRerun(t))
 
 	awaitPending(t, s, 1)
 	cancel() // turn interrupt
@@ -383,7 +383,7 @@ func TestEscalation_CloseCancels(t *testing.T) {
 	s := escalatableSession(t)
 	res, _ := deniedResult("/etc/hosts")
 
-	done := startEscalation(s, context.Background(), "write_file", res, noRerun(t))
+	done := startEscalation(context.Background(), s, "write_file", res, noRerun(t))
 
 	awaitPending(t, s, 1)
 	s.Close()
@@ -409,7 +409,7 @@ func TestEscalation_DoubleResolveSecondIsError(t *testing.T) {
 	t.Parallel()
 	s := escalatableSession(t)
 	res, _ := deniedResult("/etc/hosts")
-	done := startEscalation(s, context.Background(), "write_file", res, rerunSucceeds)
+	done := startEscalation(context.Background(), s, "write_file", res, rerunSucceeds)
 	ids := awaitPending(t, s, 1)
 	if err := s.ResolveSandboxEscalation(ids[0], true); err != nil {
 		t.Fatalf("first resolve: %v", err)
@@ -426,10 +426,10 @@ func TestEscalation_ConcurrentDenialsDistinctWaiters(t *testing.T) {
 	resA, _ := deniedResult("/etc/hosts")
 	resB, _ := deniedResult("/etc/passwd")
 
-	outA := startEscalation(s, context.Background(), "write_file", resA, func(context.Context) tool.ExecResult {
+	outA := startEscalation(context.Background(), s, "write_file", resA, func(context.Context) tool.ExecResult {
 		return tool.ExecResult{FullOutput: "approved"}
 	})
-	outB := startEscalation(s, context.Background(), "write_file", resB, func(context.Context) tool.ExecResult {
+	outB := startEscalation(context.Background(), s, "write_file", resB, func(context.Context) tool.ExecResult {
 		return tool.ExecResult{FullOutput: "approved"}
 	})
 
@@ -466,7 +466,7 @@ func TestEscalation_EmitsRedactedRequestedEvent(t *testing.T) {
 
 	// A non-sensitive denial carries the full literal path for informed consent.
 	res, _ := deniedResult("/etc/hosts")
-	done := startEscalation(s, context.Background(), "write_file", res, rerunSucceeds)
+	done := startEscalation(context.Background(), s, "write_file", res, rerunSucceeds)
 	ids := awaitPending(t, s, 1)
 	_ = s.ResolveSandboxEscalation(ids[0], true)
 	<-done
@@ -495,7 +495,7 @@ func TestEscalation_NeverAppendsHistory(t *testing.T) {
 	s := escalatableSession(t)
 	before := len(s.history)
 	res, _ := deniedResult("/etc/hosts")
-	done := startEscalation(s, context.Background(), "write_file", res, rerunSucceeds)
+	done := startEscalation(context.Background(), s, "write_file", res, rerunSucceeds)
 	ids := awaitPending(t, s, 1)
 	_ = s.ResolveSandboxEscalation(ids[0], true)
 	<-done
@@ -549,7 +549,7 @@ func TestEscalation_EmitsResolvedEventOnExplicitResolve(t *testing.T) {
 	drained := startEventDrain(s, &mu, &evs)
 
 	res, _ := deniedResult("/etc/hosts")
-	done := startEscalation(s, context.Background(), "write_file", res, noRerun(t))
+	done := startEscalation(context.Background(), s, "write_file", res, noRerun(t))
 	ids := awaitPending(t, s, 1)
 	if err := s.ResolveSandboxEscalation(ids[0], false); err != nil {
 		t.Fatalf("resolve: %v", err)
@@ -574,7 +574,7 @@ func TestEscalation_EmitsResolvedEventOnTurnInterrupt(t *testing.T) {
 
 	res, _ := deniedResult("/etc/hosts")
 	ctx, cancel := context.WithCancel(context.Background())
-	done := startEscalation(s, ctx, "write_file", res, noRerun(t))
+	done := startEscalation(ctx, s, "write_file", res, noRerun(t))
 	ids := awaitPending(t, s, 1)
 	cancel() // turn interrupt
 	<-done
@@ -605,7 +605,7 @@ func TestEscalation_CloseEmitsAtMostOneResolvedEvent(t *testing.T) {
 	drained := startEventDrain(s, &mu, &evs)
 
 	res, _ := deniedResult("/etc/hosts")
-	done := startEscalation(s, context.Background(), "write_file", res, noRerun(t))
+	done := startEscalation(context.Background(), s, "write_file", res, noRerun(t))
 	ids := awaitPending(t, s, 1)
 	s.Close()
 	// done receives only after escalateOnSandboxDenial has fully returned —

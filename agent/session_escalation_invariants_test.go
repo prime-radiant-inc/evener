@@ -100,7 +100,7 @@ func TestEscalationWall_SnapshotIsHumanOnlyNotInHistory(t *testing.T) {
 	t.Parallel()
 	s := escalatableSession(t)
 	res, _ := deniedResult("/secret/path/xyz")
-	done := startEscalation(s, context.Background(), "read_file", res, rerunSucceeds)
+	done := startEscalation(context.Background(), s, "read_file", res, rerunSucceeds)
 	awaitPending(t, s, 1)
 
 	snap := s.PendingEscalations()
@@ -124,7 +124,7 @@ func TestEscalationWall_NotReplayable_CloseYieldsErrorPlaceholder(t *testing.T) 
 	t.Parallel()
 	s := escalatableSession(t)
 	res, _ := deniedResult("/etc/hosts")
-	done := startEscalation(s, context.Background(), "read_file", res, noRerun(t))
+	done := startEscalation(context.Background(), s, "read_file", res, noRerun(t))
 	awaitPending(t, s, 1)
 	s.Close() // interrupt mid-wait
 	got := <-done

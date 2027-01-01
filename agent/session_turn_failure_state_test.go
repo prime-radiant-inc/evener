@@ -70,7 +70,7 @@ func failingThenRecoveringSession(t *testing.T, dir string) *Session {
 
 // runFailingFirstTurn drives sess's first turn into the scripted provider
 // failure failingThenRecoveringSession arranges.
-func runFailingFirstTurn(t *testing.T, ctx context.Context, sess *Session) {
+func runFailingFirstTurn(ctx context.Context, t *testing.T, sess *Session) {
 	t.Helper()
 	if _, err := sess.ProcessInput(ctx, "first", nil); err == nil {
 		t.Fatal("first turn succeeded, want the scripted provider failure")
@@ -115,7 +115,7 @@ func TestWireState_FailedTurnReadsFailedUntilTheNextTurn(t *testing.T) {
 	sess := failingThenRecoveringSession(t, t.TempDir())
 	defer sess.Close()
 	ctx := tripwireCtx(t)
-	runFailingFirstTurn(t, ctx, sess)
+	runFailingFirstTurn(ctx, t, sess)
 	if got := sess.State(); got != SessionIdle {
 		t.Fatalf("State after a failed turn = %q, want idle: the session still takes input", got)
 	}
@@ -177,7 +177,7 @@ func TestRestore_FailedTurnResumesFailed(t *testing.T) {
 	dir := t.TempDir()
 	sess := failingThenRecoveringSession(t, dir)
 	ctx := tripwireCtx(t)
-	runFailingFirstTurn(t, ctx, sess)
+	runFailingFirstTurn(ctx, t, sess)
 	restored, startState := restoreClosedSession(t, sess, dir, "test-model")
 	if got := restored.State(); got != SessionIdle {
 		t.Fatalf("restored State = %q, want idle", got)
@@ -199,7 +199,7 @@ func TestRestore_FailedTurnWithQueuedInputResumesActive(t *testing.T) {
 	dir := t.TempDir()
 	sess := failingThenRecoveringSession(t, dir)
 	ctx := tripwireCtx(t)
-	runFailingFirstTurn(t, ctx, sess)
+	runFailingFirstTurn(ctx, t, sess)
 	if err := sess.Enqueue(ctx, "queued after the failure"); err != nil {
 		t.Fatalf("Enqueue: %v", err)
 	}
