@@ -2161,9 +2161,10 @@ never carries a credential and such remotes never merge projects. A
 directory's repository is decided among the sessions of that directory on one
 host, so sessions that record different repositories leave it without one,
 and the same path on two hosts is two projects unless both record the same
-repository. No hub probes a session for an origin it did not record. A
-session whose working directory was deleted keeps the project its hub
-recorded for it.
+repository. Project identity reads only the origins a session records; no hub
+probes a session for a missing one, although the About view still reads a local
+checkout's Git details for display. A session whose working directory was
+deleted keeps the project its hub recorded for it.
 
 Navigation carries own-session running-job and watch counts plus bounded running
 command text for rail status lines. It carries no job or watch detail arrays and no
