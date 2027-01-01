@@ -292,7 +292,7 @@ Run the affected cases using disposable roots and local Git fixtures.
   exercise saved, unsaved, and delegate selections across upgrade and
   GC. Verify the actual skill, hook, and companion file from A after
   B becomes current. Repeat across automatic migration and restart.
-- [Source tests](../../agent/session_skill_source_refresh_test.go)
+- [Source tests](../../agent/session_skill_restore_test.go)
   cover new paths, authorization, invalid files, and unavailable skills.
 - [Migration tests](../../internal/plugins/migration_preservation_test.go)
   exercise aliases, missing paths, ownership, and interrupted writes.
