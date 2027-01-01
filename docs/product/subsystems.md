@@ -672,6 +672,8 @@ counts it as delivered when that request goes to the provider. A turn that ends
 before dispatch leaves it owed to one more wake without writing it twice.
 Watch frames settle when written, before the call. [Delegate attention](../../agent/internal/delivery/attention.go)
 requires a successful round and credits only the messages its successful request carried.
+The [attention cause store](../../agent/internal/delivery/attention_causes.go)
+carries causal provenance across the delegate hop.
 On restore, the [attention fold](../../agent/internal/attentionfold) reconstructs
 what the delegate still owes from its saved transcript.
 A completion that arrives while a question is open waits for the reply's turn to
@@ -709,11 +711,16 @@ One [native run](../../agent/turn_run.go) lasts for one input. Its
 [round driver](../../agent/internal/turn/rounds.go) tracks tool progress and
 pending previews across rounds. It times each round, passes tool calls from
 the filtered reply to execution and decides when to repeat, advance or finish. The
-[session](../../agent/session_lifecycle.go) makes the model call, handles the
+[session](../../agent/session_lifecycle.go) makes the model call,
+[applies reply classification and tool-call stripping](../../agent/internal/turn/reply.go),
+handles the
 [response](../../agent/turn_round.go) and [executes tools](../../agent/turn_tools.go).
 The driver checks for [repeated tool calls](../../agent/internal/turn/tool_loops.go)
 across rounds of that input. It counts tool rounds, server continuations and
-empty or bare-text retries separately. A
+empty or bare-text retries separately. The
+[turn-budget warning](../../agent/internal/turn/budget.go) checks remaining
+lifetime turns and persisted steering, while [task steering](../../agent/internal/sysmsg/task_steering.go)
+renders current-task and task-list reminders. A
 [provider attempt](../../agent/turn_attempt.go) uses the model selected for
 that attempt, so a quota retry can switch models within the same turn.
 Primary and fallback requests use the same [effort rule](../../agent/internal/model/effort.go)
@@ -895,8 +902,9 @@ their parent. A running daemon keeps the tools it started with. The hub checks i
 request, so turning messaging off blocks calls even if the tools remain
 visible.
 
-`job_list` with `peers` lists other running sessions on the caller's hub and
-on [connected hubs](remote-sessions.md#messages-between-hosts): ref, name,
+The [peer listing tool](../../agent/session_tools_peers.go) serves `job_list`
+with `peers` for other running sessions on the caller's hub and on
+[connected hubs](remote-sessions.md#messages-between-hosts): ref, name,
 project, project key, repository, instance, directory, branch, status, task
 progress and whiteboard, beside a `scope` that names the caller's own project.
 S05 authenticates the caller by its daemon binding, and S06 answers from its
