@@ -1,10 +1,16 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"log/slog"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attentionfold"
@@ -64,7 +70,13 @@ import (
 // started: turns are driven by hand, so nothing runs behind the test's back.
 func newAttentionLivelockSession(t *testing.T, streamErr error) (*Session, *agenttest.FakeClock, *atomic.Int64, *streamingAdapter) {
 	t.Helper()
-	dir := t.TempDir()
+	return newAttentionLivelockSessionIn(t, t.TempDir(), streamErr)
+}
+
+// newAttentionLivelockSessionIn is newAttentionLivelockSession on a
+// caller-owned state directory, for a test that restarts from the same state.
+func newAttentionLivelockSessionIn(t *testing.T, dir string, streamErr error) (*Session, *agenttest.FakeClock, *atomic.Int64, *streamingAdapter) {
+	t.Helper()
 	adapter := &streamingAdapter{name: "openai", streamErr: streamErr}
 	c := llm.NewClient()
 	c.Register(adapter)
@@ -93,6 +105,27 @@ func armOneRootAttention(t *testing.T, s *Session, delegateID, attentionID strin
 	}
 	if err := s.armDelegateAttention(attentionID); err != nil {
 		t.Fatalf("arm attention %s: %v", attentionID, err)
+	}
+}
+
+// stopAttentionSession submits a Stop client mutation to s.
+func stopAttentionSession(t *testing.T, s *Session, clientMutationID, failure string) {
+	t.Helper()
+	if _, err := s.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
+		ClientMutationID: clientMutationID,
+	}, func() {}); err != nil {
+		t.Fatalf("%s: %v", failure, err)
+	}
+}
+
+// reEngageAttentionSession starts a turn that releases a parked attention rail.
+func reEngageAttentionSession(t *testing.T, s *Session, clientMutationID, failure string) {
+	t.Helper()
+	if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: clientMutationID,
+		Input:            []appwire.InputItem{{Type: "text", Text: "the user re-engages"}},
+	}); err != nil {
+		t.Fatalf("%s: %v", failure, err)
 	}
 }
 
@@ -291,11 +324,7 @@ func TestStopParksRootDelegateAttentionUntilReEngagement(t *testing.T) {
 	}
 
 	// Stop.
-	if _, err := s.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-while-attention-pending",
-	}, func() {}); err != nil {
-		t.Fatalf("stop: %v", err)
-	}
+	stopAttentionSession(t, s, "stop-while-attention-pending", "stop")
 
 	wake, retryActive, pending := attentionRailState(s)
 	if retryActive {
@@ -353,12 +382,7 @@ func TestStopParksRootDelegateAttentionUntilReEngagement(t *testing.T) {
 	// Re-engagement unparks: turn/start releases the rail the same moment
 	// it releases QueueHeld, and the deferred attention re-arms.
 	beforeReEngage := notifies.Load()
-	if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
-		ClientMutationID: "start-after-stop",
-		Input:            []appwire.InputItem{{Type: "text", Text: "the user re-engages"}},
-	}); err != nil {
-		t.Fatalf("turn/start after the stop: %v", err)
-	}
+	reEngageAttentionSession(t, s, "start-after-stop", "turn/start after the stop")
 	wake, _, pending = attentionRailState(s)
 	if !wake {
 		t.Fatal("re-engagement did not re-arm the deferred attention wake; the pending deliveries are stranded")
@@ -412,19 +436,10 @@ func TestStopReplayAfterReEngagementDoesNotReparkAttention(t *testing.T) {
 	queueOneMutation(t, s, "queue-behind-stop", "please still run me")
 	armOneRootAttention(t, s, "dlg_replay", "delegate:dlg_replay/delivery/1")
 
-	if _, err := s.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-replayed-late",
-	}, func() {}); err != nil {
-		t.Fatalf("stop: %v", err)
-	}
+	stopAttentionSession(t, s, "stop-replayed-late", "stop")
 
 	// Re-engage: turn/start unparks and re-arms the deferred attention.
-	if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
-		ClientMutationID: "start-after-stop",
-		Input:            []appwire.InputItem{{Type: "text", Text: "the user re-engages"}},
-	}); err != nil {
-		t.Fatalf("turn/start after the stop: %v", err)
-	}
+	reEngageAttentionSession(t, s, "start-after-stop", "turn/start after the stop")
 	wake, retryActive, pending := attentionRailState(s)
 	if !wake || retryActive || pending != 1 {
 		t.Fatalf("re-engagement left wake=%t retry=%t pending=%d; this test is not in the state it means to be", wake, retryActive, pending)
@@ -433,11 +448,7 @@ func TestStopReplayAfterReEngagementDoesNotReparkAttention(t *testing.T) {
 
 	// The Stop's client retries it after its response was lost: the store
 	// replays the terminal mutation.
-	if _, err := s.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-replayed-late",
-	}, func() {}); err != nil {
-		t.Fatalf("replayed stop: %v", err)
-	}
+	stopAttentionSession(t, s, "stop-replayed-late", "replayed stop")
 
 	wake, retryActive, pending = attentionRailState(s)
 	if !wake {
@@ -464,11 +475,7 @@ func TestSteerReEngagesParkedRootAttention(t *testing.T) {
 	drainSessionEvents(s)
 
 	armOneRootAttention(t, s, "dlg_steer", "delegate:dlg_steer/delivery/1")
-	if _, err := s.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-over-attention",
-	}, func() {}); err != nil {
-		t.Fatalf("stop: %v", err)
-	}
+	stopAttentionSession(t, s, "stop-over-attention", "stop")
 	if !s.rootAttentionRailParked() {
 		t.Fatal("precondition: the Stop did not park the attention rail")
 	}
@@ -500,11 +507,7 @@ func TestReplayedAcceptAfterStopDoesNotWakeTheSession(t *testing.T) {
 	queueOneMutation(t, s, "queue-behind-stop", "please still run me")
 	armOneRootAttention(t, s, "dlg_replay_accept", "delegate:dlg_replay_accept/delivery/1")
 
-	if _, err := s.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-before-replayed-accept",
-	}, func() {}); err != nil {
-		t.Fatalf("first stop: %v", err)
-	}
+	stopAttentionSession(t, s, "stop-before-replayed-accept", "first stop")
 
 	// Fresh re-engagement: the queue accept unparks and re-arms.
 	queueOneMutation(t, s, "q-retry-me", "the user re-engages")
@@ -514,11 +517,7 @@ func TestReplayedAcceptAfterStopDoesNotWakeTheSession(t *testing.T) {
 	}
 
 	// A second Stop parks again, now over the re-armed wake.
-	if _, err := s.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-after-re-engagement",
-	}, func() {}); err != nil {
-		t.Fatalf("second stop: %v", err)
-	}
+	stopAttentionSession(t, s, "stop-after-re-engagement", "second stop")
 	wake, _, _ = attentionRailState(s)
 	if wake {
 		t.Fatal("the second stop did not park the re-armed rail; this test is not in the state it means to be")
@@ -565,19 +564,10 @@ func TestReplayedStopParksWhileASteeringHoldStands(t *testing.T) {
 	queueOneMutation(t, s, "queue-behind-stop", "please still run me")
 	armOneRootAttention(t, s, "dlg_steer_hold", "delegate:dlg_steer_hold/delivery/1")
 
-	if _, err := s.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-with-a-steer-hold",
-	}, func() {}); err != nil {
-		t.Fatalf("stop: %v", err)
-	}
+	stopAttentionSession(t, s, "stop-with-a-steer-hold", "stop")
 
 	// Fresh re-engagement releases both holds and unparks.
-	if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
-		ClientMutationID: "start-after-stop",
-		Input:            []appwire.InputItem{{Type: "text", Text: "the user re-engages"}},
-	}); err != nil {
-		t.Fatalf("turn/start after the stop: %v", err)
-	}
+	reEngageAttentionSession(t, s, "start-after-stop", "turn/start after the stop")
 	wake, _, _ := attentionRailState(s)
 	if !wake {
 		t.Fatal("re-engagement did not re-arm; this test is not in the state it means to be")
@@ -595,11 +585,7 @@ func TestReplayedStopParksWhileASteeringHoldStands(t *testing.T) {
 
 	// The Stop's client retries it: the replay must park against the standing
 	// steering hold.
-	if _, err := s.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-with-a-steer-hold",
-	}, func() {}); err != nil {
-		t.Fatalf("replayed stop: %v", err)
-	}
+	stopAttentionSession(t, s, "stop-with-a-steer-hold", "replayed stop")
 
 	wake, _, pending := attentionRailState(s)
 	if wake {
@@ -625,11 +611,7 @@ func TestStaleWatchTickDoesNotPhantomOpenTheParkedGate(t *testing.T) {
 	queueOneMutation(t, s, "queue-behind-stop", "please still run me")
 	armOneRootAttention(t, s, "dlg_stale_tick", "delegate:dlg_stale_tick/delivery/1")
 
-	if _, err := s.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-before-stale-tick",
-	}, func() {}); err != nil {
-		t.Fatalf("stop: %v", err)
-	}
+	stopAttentionSession(t, s, "stop-before-stale-tick", "stop")
 
 	// A watch tick whose timer does not exist: queued raw, dropped by the
 	// deliverability filter.
@@ -678,11 +660,7 @@ func TestParkedRailRunsAJobCarryingWakeAndDeliversItsAttention(t *testing.T) {
 	queueOneMutation(t, s, "queue-behind-stop", "please still run me")
 	armOneRootAttention(t, s, "dlg_job", "delegate:dlg_job/delivery/1")
 
-	if _, err := s.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-before-job",
-	}, func() {}); err != nil {
-		t.Fatalf("stop: %v", err)
-	}
+	stopAttentionSession(t, s, "stop-before-job", "stop")
 
 	// A watch frame with no timer identity is deliverable by construction:
 	// the deliverability filter only demands timer liveness for named ticks.
@@ -739,11 +717,7 @@ func TestParkedRootAttentionIsNotDrainLive(t *testing.T) {
 		t.Fatal("this test is not in the state it means to be: pending attention should read live before the Stop")
 	}
 
-	if _, err := s.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-before-drain",
-	}, func() {}); err != nil {
-		t.Fatalf("stop: %v", err)
-	}
+	stopAttentionSession(t, s, "stop-before-drain", "stop")
 
 	live, err = s.subtreeHasLiveComponent()
 	if err != nil {
@@ -764,30 +738,17 @@ func TestParkedRootAttentionIsNotDrainLive(t *testing.T) {
 // from them covers that path too.
 func TestRestartSeedsTheAttentionParkFromTheDurableHolds(t *testing.T) {
 	dir := t.TempDir()
-	clk := agenttest.NewFakeClock()
 	transient := llm.ErrorFromHTTPStatus("openai", 503, "upstream unavailable", nil, nil)
-	policy := llm.RetryPolicy{MaxRetries: 0}
 
 	// Session one: pending durable attention plus an accepted Stop.
-	c := llm.NewClient()
-	c.Register(&streamingAdapter{name: "openai", streamErr: transient})
-	s := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{
-		StateDir:       dir,
-		LLMRetryPolicy: &policy,
-		clock:          clk,
-	}))
-	var notifies atomic.Int64
-	s.SetNotifyFunc(func() { notifies.Add(1) })
+	s, clk, _, _ := newAttentionLivelockSessionIn(t, dir, transient)
+	policy := llm.RetryPolicy{MaxRetries: 0}
 	drainSessionEvents(s)
 	id := s.Meta().ID
 
 	queueOneMutation(t, s, "queue-behind-stop", "please still run me")
 	armOneRootAttention(t, s, "dlg_restart", "delegate:dlg_restart/delivery/1")
-	if _, err := s.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-before-restart",
-	}, func() {}); err != nil {
-		t.Fatalf("stop: %v", err)
-	}
+	stopAttentionSession(t, s, "stop-before-restart", "stop")
 	if !s.rootAttentionRailParked() {
 		t.Fatal("this test is not in the state it means to be: the accepted Stop left the live rail unparked")
 	}
@@ -848,12 +809,7 @@ func TestRestartSeedsTheAttentionParkFromTheDurableHolds(t *testing.T) {
 	// Re-engagement unparks and re-arms the deferred attention, so the
 	// restart deferred the delivery rather than dropping it.
 	beforeReEngage := restoredNotifies.Load()
-	if _, err := restored.AcceptClientMutationStart(appwire.TurnStartParams{
-		ClientMutationID: "start-after-restart",
-		Input:            []appwire.InputItem{{Type: "text", Text: "the user re-engages"}},
-	}); err != nil {
-		t.Fatalf("turn/start after the restart: %v", err)
-	}
+	reEngageAttentionSession(t, restored, "start-after-restart", "turn/start after the restart")
 	wake, _, pending = attentionRailState(restored)
 	if !wake {
 		t.Fatal("re-engagement did not re-arm the deferred attention wake after the restart; the pending deliveries are stranded")
@@ -915,24 +871,323 @@ func TestParkedRootAttentionIsNotAutonomousWork(t *testing.T) {
 	if got := s.WireState(); got != string(SessionProcessing) {
 		t.Fatalf("this test is not in the state it means to be: pending attention plus a queued message must read busy before the Stop, got %q", got)
 	}
-	if _, err := s.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "stop-before-busy-read",
-	}, func() {}); err != nil {
-		t.Fatalf("stop: %v", err)
-	}
+	stopAttentionSession(t, s, "stop-before-busy-read", "stop")
 	if got := s.WireState(); got != string(SessionIdle) {
 		t.Fatalf("a Stop-parked session projects %q; parked attention is deferred to re-engagement and must not read as autonomous work", got)
 	}
 
 	// Re-engagement restores the busy projection: the still-pending
 	// attention counts as work again once the rail is released.
-	if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
-		ClientMutationID: "start-after-stop",
-		Input:            []appwire.InputItem{{Type: "text", Text: "the user re-engages"}},
-	}); err != nil {
-		t.Fatalf("turn/start after the stop: %v", err)
-	}
+	reEngageAttentionSession(t, s, "start-after-stop", "turn/start after the stop")
 	if got := s.WireState(); got != string(SessionProcessing) {
 		t.Fatalf("re-engagement must restore the busy projection, got %q", got)
+	}
+}
+
+// pausedWarnings serves s, collecting the attention-paused warnings it emits.
+// The returned func closes s and waits for its event drain to finish, so the
+// warnings it returns are every one the session emitted.
+func pausedWarnings(t *testing.T, s *Session) func() []events.WarningData {
+	t.Helper()
+	var warnings []events.WarningData
+	drained := make(chan struct{})
+	s.ConsumeEventsLossless(func(ev events.SessionEvent) {
+		if warning, ok := ev.Data.(events.WarningData); ok && warning.Code == events.WarningCodeAttentionPaused {
+			warnings = append(warnings, warning)
+		}
+	}, func() { close(drained) })
+	return func() []events.WarningData {
+		s.Close()
+		<-drained
+		return warnings
+	}
+}
+
+// When a permanent provider failure defers the root's pending delegate
+// attention (#2329: the paced retry stands down so a dead credential isn't
+// hit every 5s), nothing said so: the updates just stopped arriving. The
+// session now warns once per deferral, visible at every level, naming the
+// provider and how to resume. A second failure in the same episode says
+// nothing new.
+func TestPermanentFailureDeferringAttentionWarnsOnceWithHowToResume(t *testing.T) {
+	s, _, _, _ := newAttentionLivelockSession(t, llm.ErrorFromHTTPStatus("openai", 401, "unauthorized", nil, nil))
+	warnings := pausedWarnings(t, s)
+
+	armOneRootAttention(t, s, "dlg_401", "delegate:dlg_401/delivery/1")
+	if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err == nil {
+		t.Fatal("the 401 notification turn unexpectedly succeeded")
+	}
+	armOneRootAttention(t, s, "dlg_401b", "delegate:dlg_401b/delivery/1")
+	if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err == nil {
+		t.Fatal("the second 401 notification turn unexpectedly succeeded")
+	}
+
+	got := warnings()
+	if len(got) != 1 {
+		t.Fatalf("paused warnings = %+v, want exactly one for the episode", got)
+	}
+	if !strings.Contains(got[0].Message, "Sign in to openai, then send a message to continue") {
+		t.Fatalf("paused warning = %q, want it to say how to resume", got[0].Message)
+	}
+}
+
+// The episode ends when a root attention turn delivers: a later permanent
+// failure is a new pause, worth saying again.
+func TestAttentionPauseWarnsAgainAfterADelivery(t *testing.T) {
+	s, _, _, _ := newAttentionLivelockSession(t, llm.ErrorFromHTTPStatus("openai", 401, "unauthorized", nil, nil))
+	warnings := pausedWarnings(t, s)
+
+	armOneRootAttention(t, s, "dlg_a", "delegate:dlg_a/delivery/1")
+	_, _ = s.ProcessInputKind(context.Background(), "", nil, EntryNotification)
+	// The deferred attention rides a later turn that succeeds (a user's
+	// message, say) and resolves.
+	if err := s.finishRootDelegateAttentionTurn([]string{"delegate:dlg_a/delivery/1"}, nil); err != nil {
+		t.Fatalf("resolve the deferred attention: %v", err)
+	}
+	armOneRootAttention(t, s, "dlg_b", "delegate:dlg_b/delivery/1")
+	_, _ = s.ProcessInputKind(context.Background(), "", nil, EntryNotification)
+
+	if got := warnings(); len(got) != 2 {
+		t.Fatalf("paused warnings = %d, want one per deferral episode (2)", len(got))
+	}
+}
+
+// A model switch is a change that can make the deferred attention
+// deliverable, so it re-arms the wake the permanent failure stood down.
+func TestModelSwitchResumesAttentionAPermanentFailureDeferred(t *testing.T) {
+	s, _, notifies, _ := newAttentionLivelockSession(t, llm.ErrorFromHTTPStatus("openai", 401, "unauthorized", nil, nil))
+	serveSession(t, s)
+
+	armOneRootAttention(t, s, "dlg_sw", "delegate:dlg_sw/delivery/1")
+	_, _ = s.ProcessInputKind(context.Background(), "", nil, EntryNotification)
+	if wake, _, pending := attentionRailState(s); wake || pending != 1 {
+		t.Fatalf("after the 401: wake=%t pending=%d, want deferred (false, 1)", wake, pending)
+	}
+	baseline := notifies.Load()
+
+	if err := s.SetModel("", "gpt-5.4"); err != nil {
+		t.Fatalf("SetModel: %v", err)
+	}
+	if wake, _, pending := attentionRailState(s); !wake || pending != 1 {
+		t.Fatalf("after a model switch: wake=%t pending=%d, want the deferred attention re-armed (true, 1)", wake, pending)
+	}
+	if notifies.Load() == baseline {
+		t.Fatal("a model switch re-armed the wake without notifying the serve loop")
+	}
+}
+
+// The pause says what would resume delivery, by the failure's kind.
+func TestAttentionPausedMessageSaysHowToResume(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{llm.ErrorFromHTTPStatus("work", 401, "unauthorized", nil, nil), "work rejected the credential. Sign in to work, then send a message to continue."},
+		{llm.ErrorFromHTTPStatus("work", 403, "forbidden", nil, nil), "work refused access. Check your access to work, then send a message to continue."},
+		{llm.ErrorFromHTTPStatus("work", 404, "no such model", nil, nil), "work refused the request. Switch models or send a message to continue."},
+	}
+	for _, tc := range cases {
+		if got := rootAttentionPausedMessage(tc.err); !strings.HasSuffix(got, tc.want) {
+			t.Errorf("paused message for %v = %q, want it to end %q", tc.err, got, tc.want)
+		}
+	}
+}
+
+// The pause warning names the provider instance (Evener's own configuration)
+// and nothing a provider said: its hint is the failure's kind and status. A
+// provider's error body can carry anything, so none of it reaches the
+// transcript or this line in the daemon log. Not parallel: it swaps the
+// default slog handler.
+func TestAttentionPausedWarningCarriesNoProviderText(t *testing.T) {
+	var logged bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	const canary = "PROVIDER-BODY-CANARY sk-live-secret"
+	s, _, _, _ := newAttentionLivelockSession(t, llm.ErrorFromHTTPStatus("openai", 401, canary, map[string]any{"error": map[string]any{"message": canary}}, nil))
+	warnings := pausedWarnings(t, s)
+
+	armOneRootAttention(t, s, "dlg_canary", "delegate:dlg_canary/delivery/1")
+	_, _ = s.ProcessInputKind(context.Background(), "", nil, EntryNotification)
+
+	got := warnings()
+	if len(got) != 1 {
+		t.Fatalf("paused warnings = %+v, want one", got)
+	}
+	encoded, err := json.Marshal(got[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "CANARY") || strings.Contains(string(encoded), "sk-live") {
+		t.Fatalf("paused warning carries provider text: %s", encoded)
+	}
+	if got[0].Hint != "HTTP 401 (authentication)" {
+		t.Fatalf("paused warning hint = %q, want the kind and status only", got[0].Hint)
+	}
+	if strings.Contains(logged.String(), "CANARY") || !strings.Contains(logged.String(), "background updates paused") {
+		t.Fatalf("daemon log = %q, want the pause logged without provider text", logged.String())
+	}
+}
+
+// A spent quota says when it resets, in UTC, since the daemon may run in
+// another zone than the person reading.
+func TestAttentionPausedMessageNamesTheQuotaResetInUTC(t *testing.T) {
+	t.Parallel()
+	body := map[string]any{"error": map[string]any{"type": "usage_limit_reached", "message": "The usage limit has been reached", "resets_at": json.Number("1785258150")}}
+	err := llm.ErrorFromHTTPStatus("work", 429, "responses.create(stream) failed", body, nil)
+	if llm.Kind(err) != llm.KindQuotaExceeded {
+		t.Fatalf("fixture kind = %v, want quota exceeded", llm.Kind(err))
+	}
+	want := "work's usage limit is reached until " + time.Unix(1785258150, 0).UTC().Format("Jan 2 15:04 UTC") + "."
+	if got := rootAttentionPausedMessage(err); !strings.Contains(got, want) {
+		t.Fatalf("quota message = %q, want it to contain %q", got, want)
+	}
+}
+
+// Paused root attention must read Failed, not Working, until a fresh wake.
+func TestPausedRootAttentionIsNotAutonomousWork(t *testing.T) {
+	s, _, _, _ := newAttentionLivelockSession(t, llm.ErrorFromHTTPStatus("openai", 429, "responses.create(stream) failed",
+		map[string]any{"error": map[string]any{"code": "insufficient_quota", "message": "You exceeded your current quota"}}, nil))
+	evs, mu, done := collectEvents(s)
+
+	armOneRootAttention(t, s, "dlg_quota", "delegate:dlg_quota/delivery/1")
+	if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err == nil {
+		t.Fatal("the exhausted-quota notification turn unexpectedly succeeded")
+	}
+	if wake, retryActive, pending := attentionRailState(s); wake || retryActive || pending != 1 {
+		t.Fatalf("after the permanent failure: wake=%t retry=%t pending=%d, want deferred attention (false, false, 1)", wake, retryActive, pending)
+	}
+	if got := s.restingWireState(); got != appwire.ThreadStatusSystemError {
+		t.Fatalf("RestingWireState after the paused attention turn = %q, want %q", got, appwire.ThreadStatusSystemError)
+	}
+	if got := s.WireState(); got != appwire.ThreadStatusSystemError {
+		t.Fatalf("WireState after the paused attention turn = %q, want %q: paused attention cannot move the session without the user", got, appwire.ThreadStatusSystemError)
+	}
+
+	// A fresh delegate event is a new genuine wake, not the paused retry: it
+	// re-arms delivery and the session reads busy again until that attempt
+	// settles.
+	armOneRootAttention(t, s, "dlg_fresh", "delegate:dlg_fresh/delivery/1")
+	if wake, _, pending := attentionRailState(s); !wake || pending != 2 {
+		t.Fatalf("after a fresh delegate event: wake=%t pending=%d, want the wake re-armed with both IDs (true, 2)", wake, pending)
+	}
+	if got := s.WireState(); got != string(SessionProcessing) {
+		t.Fatalf("WireState after a fresh delegate event = %q, want %q: the fresh wake can deliver without the user", got, SessionProcessing)
+	}
+
+	s.Close()
+	waitForTestSignal(t, done, "event collector drain")
+	mu.Lock()
+	defer mu.Unlock()
+	var failedEnd *events.SessionEndData
+	for _, ev := range *evs {
+		if d, ok := ev.Data.(events.SessionEndData); ok && ev.Kind == events.EventSessionEnd && d.Reason == "turn_failed" {
+			failedEnd = &d
+		}
+	}
+	if failedEnd == nil {
+		t.Fatal("the paused attention turn emitted no turn_failed SESSION_END")
+	}
+	if failedEnd.State != appwire.ThreadStatusSystemError {
+		t.Fatalf("turn_failed SESSION_END State = %q, want %q: the client must see the failure, not Working", failedEnd.State, appwire.ThreadStatusSystemError)
+	}
+}
+
+// A model switch re-arms attention only when a permanent failure deferred
+// it. Attention waiting out a transient failure keeps its backoff: a switch
+// must not skip it.
+func TestModelSwitchLeavesATransientBackoffAlone(t *testing.T) {
+	s, _, _, _ := newAttentionLivelockSession(t, llm.ErrorFromHTTPStatus("openai", 503, "unavailable", nil, nil))
+	serveSession(t, s)
+
+	armOneRootAttention(t, s, "dlg_503", "delegate:dlg_503/delivery/1")
+	_, _ = s.ProcessInputKind(context.Background(), "", nil, EntryNotification)
+	if wake, retryActive, _ := attentionRailState(s); wake || !retryActive {
+		t.Fatalf("after a 503: wake=%t retry=%t, want the paced retry armed", wake, retryActive)
+	}
+	if err := s.SetModel("", "gpt-5.4"); err != nil {
+		t.Fatalf("SetModel: %v", err)
+	}
+	if wake, retryActive, _ := attentionRailState(s); wake || !retryActive {
+		t.Fatalf("after a model switch: wake=%t retry=%t, want the backoff left alone", wake, retryActive)
+	}
+}
+
+// A Stop's park wins over a model switch: the deferred attention waits for
+// the user's re-engagement, not for a switch.
+func TestModelSwitchDoesNotReopenAStopParkedRail(t *testing.T) {
+	s, _, _, _ := newAttentionLivelockSession(t, llm.ErrorFromHTTPStatus("openai", 401, "unauthorized", nil, nil))
+	// Unserved, as TestStopParksRootDelegateAttentionUntilReEngagement keeps
+	// it, so nothing claims the parked queue behind the test's back.
+	drainSessionEvents(s)
+	queueOneMutation(t, s, "queue-behind-stop", "please still run me")
+	armOneRootAttention(t, s, "dlg_stop", "delegate:dlg_stop/delivery/1")
+	_, _ = s.ProcessInputKind(context.Background(), "", nil, EntryNotification)
+	stopAttentionSession(t, s, "stop-before-model-switch", "stop")
+	if !s.rootAttentionRailParked() {
+		t.Fatal("this test is not in the state it means to be: the Stop did not park the rail")
+	}
+	if err := s.SetModel("", "gpt-5.4"); err != nil {
+		t.Fatalf("SetModel: %v", err)
+	}
+	if wake, _, pending := attentionRailState(s); wake || pending != 1 {
+		t.Fatalf("after a model switch on a Stop-parked rail: wake=%t pending=%d, want it still parked (false, 1)", wake, pending)
+	}
+}
+
+// TestHasPendingRootDelegateAttentionNilGuard covers the nil-session guard.
+func TestHasPendingRootDelegateAttentionNilGuard(t *testing.T) {
+	t.Parallel()
+	var s *Session
+	if s.hasPendingRootDelegateAttention() {
+		t.Fatal("nil session should return false")
+	}
+}
+
+// TestIsRootDelegateAttentionReceiverNilGuard covers the nil-session and
+// nil-controller guards.
+func TestIsRootDelegateAttentionReceiverNilGuard(t *testing.T) {
+	t.Parallel()
+	var s *Session
+	if s.isRootDelegateAttentionReceiver() {
+		t.Fatal("nil session should return false")
+	}
+	// Session without delegate controller returns false — create a bare
+	// session that never initialized a delegate controller.
+	s2 := &Session{}
+	if s2.isRootDelegateAttentionReceiver() {
+		t.Fatal("session without controller should return false")
+	}
+}
+
+// TestHasPendingDelegateAttentionArmRetryNilGuard covers the nil-session guard.
+func TestHasPendingDelegateAttentionArmRetryNilGuard(t *testing.T) {
+	t.Parallel()
+	var s *Session
+	if s.hasPendingDelegateAttentionArmRetry() {
+		t.Fatal("nil session should return false")
+	}
+}
+
+// TestPendingDelegateAttentionIDsNilGuard covers the nil-session guard.
+func TestPendingDelegateAttentionIDsNilGuard(t *testing.T) {
+	t.Parallel()
+	var s *Session
+	ids, err := s.pendingDelegateAttentionIDs()
+	if err != nil || ids != nil {
+		t.Fatalf("nil session: ids=%v err=%v", ids, err)
+	}
+}
+
+// TestFinishRootDelegateAttentionTurnEmptyIDs covers the empty-ids early-return.
+func TestFinishRootDelegateAttentionTurnEmptyIDs(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	if err := s.finishRootDelegateAttentionTurn(nil, nil); err != nil {
+		t.Fatalf("empty ids: %v", err)
+	}
+	if err := s.finishRootDelegateAttentionTurn([]string{}, nil); err != nil {
+		t.Fatalf("empty slice: %v", err)
 	}
 }

@@ -3,20 +3,26 @@ package agent
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/memoryview"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/memorypages"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
 )
@@ -38,6 +44,66 @@ func memoryContextMessages(req llm.Request) int {
 	return n
 }
 
+// memoryScopeSections decodes a memory-context message and returns its
+// sections for scope; ok is false when text is not a memory-context message.
+func memoryScopeSections(text, scope string) (sections []apptranscript.MemoryContextSection, ok bool) {
+	all, ok := apptranscript.ParseMemoryContext(text)
+	for _, section := range all {
+		if section.Scope == scope {
+			sections = append(sections, section)
+		}
+	}
+	return sections, ok
+}
+
+// memoryIndexSectionOf returns scope's index observation in a memory-context
+// message, if it has one.
+func memoryIndexSectionOf(text, scope string) (apptranscript.MemoryContextDisplay, bool) {
+	sections, _ := memoryScopeSections(text, scope)
+	for _, section := range sections {
+		if section.Index != nil {
+			return *section.Index, true
+		}
+	}
+	return apptranscript.MemoryContextDisplay{}, false
+}
+
+// Decode only core framing and quoted opaque data, never use steering prose as
+// an oracle. Change and page sections are skipped: this returns the latest
+// full index observation of scope.
+func memoryRequestIndex(t *testing.T, req llm.Request, scope string) (string, string, bool) {
+	t.Helper()
+	var latest *apptranscript.MemoryContextDisplay
+	for _, msg := range req.Messages {
+		section, ok := memoryIndexSectionOf(msg.Text(), scope)
+		if !ok {
+			continue
+		}
+		if msg.Role != llm.RoleUser {
+			t.Fatalf("scope %s role=%s", scope, msg.Role)
+		}
+		latest = &section
+	}
+	if latest == nil {
+		return "", "", false
+	}
+	return latest.State, latest.Content, latest.Truncated
+}
+
+// withMemoryRefreshSessionConfig gives a memory refresh test a fresh state
+// directory and its memory root at root.
+func withMemoryRefreshSessionConfig(t *testing.T, root string) sessionOpt {
+	t.Helper()
+	return withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root})
+}
+
+// newMemoryRefreshSession builds a session with withMemoryRefreshSessionConfig
+// and applies opts.
+func newMemoryRefreshSession(t *testing.T, root string, opts ...sessionOpt) *Session {
+	t.Helper()
+	return newSession(t, append([]sessionOpt{withMemoryRefreshSessionConfig(t, root)}, opts...)...)
+}
+
 // Another session's page write during a turn reaches no later model call of
 // that turn.
 func TestMemoryRefreshSkipsLaterRoundsOfATurn(t *testing.T) {
@@ -45,7 +111,7 @@ func TestMemoryRefreshSkipsLaterRoundsOfATurn(t *testing.T) {
 	root := t.TempDir()
 	memorySeedPage(t, root, "memory", "a.md", "opaque-round-1")
 	var first int
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
+	s := newMemoryRefreshSession(t, root, withSteps(
 		func(req llm.Request) llm.Response {
 			first = memoryContextMessages(req)
 			memorySeedPage(t, root, "memory", "b.md", "opaque-round-2")
@@ -72,7 +138,7 @@ func TestMemoryRefreshIgnoresOwnPageDescriptionEdit(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	path := memorySeedPage(t, root, "memory", "fact.md", "opaque-own-1")
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
+	s := newMemoryRefreshSession(t, root, withSteps(
 		func(llm.Request) llm.Response {
 			return memoryCallResponse("memory_read", map[string]any{"scope": "personal", "file_path": "fact.md"})
 		},
@@ -136,9 +202,7 @@ func TestMemoryRefreshFullIndexAfterCompactionAndResume(t *testing.T) {
 	}
 	turn(s, 1)
 	memorySeedPage(t, root, "memory", "fact.md", "opaque-full-2")
-	for range 12 {
-		s.appendTurnWithTranscriptMessage(schema.TurnUserInput, llm.User("opaque-old"), llm.User("opaque-old"))
-	}
+	appendMemoryCompactionTurns(s, "opaque-old")
 	if err := s.Compact(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +237,7 @@ func TestMemoryRefreshNoPagesAfterCompactionThenPageDeliversFullIndex(t *testing
 	path := memorySeedPage(t, root, "memory", "fact.md", "opaque-before-fold-1")
 	s := newScriptedSummaryCompactSession(t, "memory-refresh-empty-summary", func(llm.Request) llm.Response {
 		return llm.Response{Message: llm.Assistant("## Progress\nopaque-empty-fold")}
-	}, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}))
+	}, withMemoryRefreshSessionConfig(t, root))
 	wantFull := func(wantState, marker string) func(llm.Request) llm.Response {
 		return func(req llm.Request) llm.Response {
 			state, got, _ := memoryRequestIndex(t, req, "personal")
@@ -198,9 +262,7 @@ func TestMemoryRefreshNoPagesAfterCompactionThenPageDeliversFullIndex(t *testing
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	for range 12 {
-		s.appendTurnWithTranscriptMessage(schema.TurnUserInput, llm.User("opaque-old"), llm.User("opaque-old"))
-	}
+	appendMemoryCompactionTurns(s, "opaque-old")
 	if err := s.Compact(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -220,13 +282,47 @@ func memorySeedManyPages(t *testing.T, root, dir string, count int) []memorypage
 	return memoryListedPages(t, root, dir)
 }
 
+// memoryExpectedIndex is the rendered index of the scope directory dir,
+// relative to the state root, as the session would project it, read straight
+// from disk.
+func memoryExpectedIndex(t *testing.T, root, dir string) string {
+	t.Helper()
+	content, _, _ := memorypages.ProjectIndex(memoryListedPages(t, root, dir), memorypages.ProjectionCap)
+	return content
+}
+
+// memoryListedPages lists the pages of the scope directory dir, relative to
+// the state root, straight from disk.
+func memoryListedPages(t *testing.T, root, dir string) []memorypages.Page {
+	t.Helper()
+	env, err := execenv.NewConfinedFileEnvironment(root, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer env.Cleanup()
+	pages, err := memorypages.ListPagesCtx(context.Background(), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pages
+}
+
+// memorySeedScopedFacts seeds a fact page in both personal and project memory
+// for fixture-project and returns the personal page path and both indexes.
+func memorySeedScopedFacts(t *testing.T, root, personalDescription, projectDescription string) (personalPath, personalIndex, projectIndex string) {
+	t.Helper()
+	personalPath = memorySeedPage(t, root, "memory", "fact.md", personalDescription)
+	memorySeedPage(t, root, "projects/fixture-project/memory", "fact.md", projectDescription)
+	return personalPath, memoryExpectedIndex(t, root, "memory"), memoryExpectedIndex(t, root, "projects/fixture-project/memory")
+}
+
 // The baseline holds the whole rendered index, past the projection budget, so
 // a page moving past the budget is never a change.
 func TestMemoryRefreshBaselineIsTheFullRenderedIndex(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	pages := memorySeedManyPages(t, root, "memory", 200)
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
+	s := newMemoryRefreshSession(t, root, withSteps(
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("observed") },
 	))
 	if _, err := s.ProcessInput(context.Background(), "go", nil); err != nil {
@@ -406,7 +502,7 @@ func TestMemoryRefreshDeliversIndexDeltaOncePerTurn(t *testing.T) {
 	memorySeedPage(t, root, "memory", "kept.md", "opaque-kept-1")
 	dropped := memorySeedPage(t, root, "memory", "dropped.md", "opaque-dropped-2")
 	var delta string
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
+	s := newMemoryRefreshSession(t, root, withSteps(
 		func(req llm.Request) llm.Response {
 			if got := memoryContextMessages(req); got != 1 {
 				t.Fatalf("first turn carries %d memory contexts, want the full index", got)
@@ -482,90 +578,12 @@ func describedMemoryPage(body string) string {
 	return "---\ndescription: opaque-described-page\n---\n" + body
 }
 
-func writeMemoryPage(t *testing.T, root, name, body string) string {
-	t.Helper()
-	path := filepath.Join(root, "memory", name)
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-// Two sessions share a memory root. After B changes the first line of a
-// two-line target, A's stale edit still shows the actual lines and their first
-// difference, and A can merge them without another read.
-func TestMemoryEditShowsInterveningText(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	memorySeedPage(t, root, "memory", "fact.md", "opaque-index-1")
-	page := writeMemoryPage(t, root, "opaque-stale-page.md",
-		"---\ndescription: stale-edit-page\nupdated: 2026-10-01\n---\nowner: old\nship Friday\nbody line\n")
-	a := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}))
-	b := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}))
-
-	if res := memoryExec(t, a, "memory_read", map[string]any{"scope": "personal", "file_path": "opaque-stale-page.md"}); res.IsError {
-		t.Fatalf("A memory_read: %s", res.Output)
-	}
-	if res := memoryExec(t, b, "memory_edit", map[string]any{
-		"scope": "personal", "file_path": "opaque-stale-page.md",
-		"edits": []any{map[string]any{"old_string": "owner: old", "new_string": "owner: new"}},
-	}); res.IsError {
-		t.Fatalf("B memory_edit: %s", res.Output)
-	}
-	postB, err := os.ReadFile(page)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if body := string(postB); !strings.Contains(body, "owner: new\nship Friday\nbody line\n") || !strings.Contains(body, memoryOwnStamps(b)) {
-		t.Fatalf("B's edit did not leave its body and stamp:\n%s", body)
-	}
-	before, _, ok := bytes.Cut(postB, []byte("owner: new"))
-	if !ok {
-		t.Fatal("B's edit did not write owner: new")
-	}
-	ownerLine := 1 + bytes.Count(before, []byte("\n"))
-
-	res := memoryExec(t, a, "memory_edit", map[string]any{
-		"scope": "personal", "file_path": "opaque-stale-page.md",
-		"edits": []any{map[string]any{"old_string": "owner: old\nship Friday", "new_string": "owner: old\nship Saturday"}},
-	})
-	if !res.IsError {
-		t.Fatal("expected A's stale memory_edit to fail")
-	}
-	wantDetail := fmt.Sprintf("first difference at L%d, column 8: wanted 'o', got 'n'", ownerLine)
-	wantRegion := fmt.Sprintf("L%d:\nowner: new\nship Friday", ownerLine)
-	prompt := "nearest text in the file (check the target and preserve intervening edits):\n" + wantRegion
-	if !strings.Contains(res.Output, wantDetail) || !strings.Contains(res.Output, prompt) {
-		t.Fatalf("A's stale edit output missing detail %q or region %q:\n%s", wantDetail, prompt, res.Output)
-	}
-	afterMiss, err := os.ReadFile(page)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(afterMiss, postB) {
-		t.Fatalf("failed edit changed the page: got %q, want %q", afterMiss, postB)
-	}
-	if res := memoryExec(t, a, "memory_edit", map[string]any{
-		"scope": "personal", "file_path": "opaque-stale-page.md",
-		"edits": []any{map[string]any{"old_string": "owner: new\nship Friday", "new_string": "owner: new\nship Saturday"}},
-	}); res.IsError {
-		t.Fatalf("A merged memory_edit: %s", res.Output)
-	}
-	final, err := os.ReadFile(page)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if body := string(final); !strings.Contains(body, "owner: new\nship Saturday\nbody line\n") || !strings.Contains(body, memoryOwnStamps(a)) {
-		t.Fatalf("A's merge did not preserve the intervening edit:\n%s", body)
-	}
-}
-
 // A stalled read delivers no page notice; the next completed read notices a
 // changed page the session read, once.
 func TestMemoryRefreshStalledReadDefersPageNotice(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	memorySeedPage(t, root, "memory", "fact.md", "opaque-index-1")
+	seedMemoryIndexBaseline(t, root)
 	writeMemoryPage(t, root, "opaque-deferred-page.md", describedMemoryPage("opaque-page-body-1\n"))
 	r := newStalledMemoryRefresh(t, root)
 	r.boundary()
@@ -605,7 +623,7 @@ func lastMemoryContextText(s *Session) string {
 func TestMemoryRefreshPublishesALateReadAtTheNextBoundary(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	memorySeedPage(t, root, "memory", "fact.md", "opaque-index-1")
+	seedMemoryIndexBaseline(t, root)
 	writeMemoryPage(t, root, "opaque-late-page.md", describedMemoryPage("opaque-late-body-1\n"))
 	r := newStalledMemoryRefresh(t, root)
 	r.boundary()
@@ -654,7 +672,7 @@ func TestMemoryRefreshDiscardsAStaleReadEvenWhenComplete(t *testing.T) {
 func TestMemoryRefreshTracksAtMostTheMostRecentlyReadPages(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	memorySeedPage(t, root, "memory", "fact.md", "opaque-index-1")
+	seedMemoryIndexBaseline(t, root)
 	r := newStalledMemoryRefresh(t, root)
 	r.boundary()
 	pages := memoryview.ReadPageLimit + 1
@@ -683,11 +701,11 @@ func TestMemoryRefreshTracksAtMostTheMostRecentlyReadPages(t *testing.T) {
 func TestMemoryRefreshPageRecordsSurviveCompaction(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	memorySeedPage(t, root, "memory", "fact.md", "opaque-index-1")
+	seedMemoryIndexBaseline(t, root)
 	writeMemoryPage(t, root, "opaque-kept-page.md", describedMemoryPage("opaque-kept-body-1\n"))
 	s := newScriptedSummaryCompactSession(t, "memory-page-summary", func(llm.Request) llm.Response {
 		return llm.Response{Message: llm.Assistant("## Progress\nopaque-page-fold")}
-	}, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}))
+	}, withMemoryRefreshSessionConfig(t, root))
 	var notice string
 	s.client.Register(newFakeAdapter("openai", func(llm.Request) llm.Response {
 		return memoryCallResponse("memory_read", map[string]any{"scope": "personal", "file_path": "opaque-kept-page.md"})
@@ -702,9 +720,7 @@ func TestMemoryRefreshPageRecordsSurviveCompaction(t *testing.T) {
 		}
 	}
 	turn()
-	for range 12 {
-		s.appendTurnWithTranscriptMessage(schema.TurnUserInput, llm.User("opaque-old"), llm.User("opaque-old"))
-	}
+	appendMemoryCompactionTurns(s, "opaque-old")
 	if err := s.Compact(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -721,8 +737,8 @@ func TestMemoryRefreshPageRecordsSurviveCompaction(t *testing.T) {
 func TestMemoryRefreshUnreadablePageStaysUntracked(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	memorySeedPage(t, root, "memory", "fact.md", "opaque-index-1")
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}))
+	seedMemoryIndexBaseline(t, root)
+	s := newMemoryRefreshSession(t, root)
 	s.memoryMu.Lock()
 	s.memoryView.RecordContent("personal", "opaque-unreadable.md", nil, os.ErrPermission, true)
 	s.memoryMu.Unlock()
@@ -736,9 +752,9 @@ func TestMemoryRefreshUnreadablePageStaysUntracked(t *testing.T) {
 func TestMemoryRefreshPageNoticeNotAppendedAfterClose(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	memorySeedPage(t, root, "memory", "fact.md", "opaque-index-1")
+	seedMemoryIndexBaseline(t, root)
 	writeMemoryPage(t, root, "opaque-closing-page.md", "opaque-closing-body-1\n")
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}))
+	s := newMemoryRefreshSession(t, root)
 	if res := memoryExec(t, s, "memory_read", map[string]any{"scope": "personal", "file_path": "opaque-closing-page.md"}); res.IsError {
 		t.Fatal(res.Output)
 	}
@@ -756,7 +772,7 @@ func TestMemoryRefreshPageNoticeNotAppendedAfterClose(t *testing.T) {
 func TestMemoryRefreshRecordsWhatMemoryReadSaw(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	memorySeedPage(t, root, "memory", "fact.md", "opaque-index-1")
+	seedMemoryIndexBaseline(t, root)
 	page := writeMemoryPage(t, root, "opaque-raced-page.md", describedMemoryPage("opaque-raced-body-1\n"))
 	var changed atomic.Bool
 	change := func() {
@@ -860,7 +876,7 @@ func TestMemoryProjectionReportsOnlyAPartialIndex(t *testing.T) {
 			memorySeedManyPages(t, root, "memory", tc.pages)
 			var text, state string
 			var truncated bool
-			s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(func(req llm.Request) llm.Response {
+			s := newMemoryRefreshSession(t, root, withSteps(func(req llm.Request) llm.Response {
 				text = latestMemoryContext(req, "personal")
 				state, _, truncated = memoryRequestIndex(t, req, "personal")
 				return agenttest.FinalResponse("observed")
@@ -876,64 +892,6 @@ func TestMemoryProjectionReportsOnlyAPartialIndex(t *testing.T) {
 			}
 			if strings.Contains(text, "gardening-memory") {
 				t.Fatalf("projection points at gardening-memory: %q", text[:min(len(text), 400)])
-			}
-		})
-	}
-}
-
-// The size note never reports a long page as no bigger than the limit: sizes
-// round up to the next KB.
-func TestMemoryPageSizeNoteRoundsUp(t *testing.T) {
-	t.Parallel()
-	for size, want := range map[int]string{memoryPageSizeLimit + 1: "(5 KB)", 5 * 1024: "(5 KB)", 5*1024 + 1: "(6 KB)"} {
-		for _, withSkill := range []bool{true, false} {
-			if note := memoryPageSizeNote(size, withSkill); !strings.Contains(note, want) {
-				t.Errorf("memoryPageSizeNote(%d, %t) = %q, want %s", size, withSkill, note, want)
-			}
-		}
-	}
-}
-
-// memory_read of a page longer than 4096 bytes ends with the size note the
-// session builds for it; a shorter page and the index never get one. The note
-// points at the gardening-memory skill only while the session can use it.
-func TestMemoryReadNotesALongPage(t *testing.T) {
-	t.Parallel()
-	long := strings.Repeat("opaque-long-page-line\n", 230) // 5060 bytes
-	for _, tc := range []struct {
-		name      string
-		file      string
-		body      string
-		withSkill bool
-		noted     bool
-	}{
-		{"long-page", "opaque-long.md", long, true, true},
-		{"long-page-without-skills", "opaque-long.md", long, false, true},
-		{"short-page", "opaque-short.md", "opaque-short-page\n", true, false},
-		// The index never gets a page's size note. memory_read does not
-		// render the index yet, so this reads a raw root MEMORY.md.
-		{"long-index", "MEMORY.md", long, true, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			memorySeedPage(t, root, "memory", "fact.md", "opaque-index-1")
-			writeMemoryPage(t, root, tc.file, tc.body)
-			s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}))
-			if !tc.withSkill {
-				s.reg.Remove("use_skill")
-			}
-			res := memoryExec(t, s, "memory_read", map[string]any{"scope": "personal", "file_path": tc.file})
-			if res.IsError {
-				t.Fatal(res.Output)
-			}
-			out := res.Output
-			note := memoryPageSizeNote(len(tc.body), tc.withSkill)
-			if strings.HasSuffix(out, note) != tc.noted {
-				t.Fatalf("result ends with the size note=%t, want %t: %.300s", !tc.noted, tc.noted, out[max(0, len(out)-300):])
-			}
-			if tc.noted && strings.Contains(note, "gardening-memory") != tc.withSkill {
-				t.Fatalf("note names gardening-memory=%t, want %t: %q", !tc.withSkill, tc.withSkill, note)
 			}
 		})
 	}
@@ -981,7 +939,7 @@ func TestMemoryReadOnlySessionDoesNotMigrate(t *testing.T) {
 			writeMemoryPage(t, root, "MEMORY.md", legacy)
 			writeMemoryPage(t, root, "cents.md", "# Cents\n")
 			var text string
-			s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(func(req llm.Request) llm.Response {
+			s := newMemoryRefreshSession(t, root, withSteps(func(req llm.Request) llm.Response {
 				text = latestMemoryContextMessage(req)
 				return agenttest.FinalResponse("observed")
 			}))
@@ -1100,5 +1058,1038 @@ func TestMemoryContextContinuationRequest(t *testing.T) {
 				t.Fatal("request lost current input")
 			}
 		})
+	}
+}
+
+func TestMemoryContextProjection(t *testing.T) {
+	t.Parallel()
+	root, history := t.TempDir(), t.TempDir()
+	const opaque = "opaque-projection-76"
+	memorySeedPage(t, root, "memory", "fact.md", opaque)
+	s := newSession(t, withConfig(SessionConfig{StateDir: history, MemoryStateRoot: root}), withSteps(func(llm.Request) llm.Response { return agenttest.FinalResponse("complete") }))
+	if _, err := s.ProcessInput(context.Background(), "opaque-input-77", nil); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	w, entries, err := transcript.OpenWriterForSession(transcriptPath(s.stateDir, s.id), s.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	seen := false
+	for i, entry := range entries {
+		if entry.Turn.Kind != schema.TurnMemoryContext {
+			continue
+		}
+		seen = true
+		if entry.Turn.Message.Role != llm.RoleUser || !entry.Turn.Message.Content[0].Machinery {
+			t.Fatalf("source=%+v", entry.Turn.Message)
+		}
+		items, _ := apptranscript.ProjectTurnParts("memory-turn", i, entry.Turn, apptranscript.NewToolCallRegistry(), nil, nil)
+		t.Run("app", func(t *testing.T) {
+			if len(items) != 1 || items[0].Type != "systemMessage" || items[0].ID != fmt.Sprintf("item_memory_context_%d", i) || !strings.Contains(items[0].Text, opaque) {
+				t.Fatalf("projection=%+v", items)
+			}
+		})
+		t.Run("CLI", func(t *testing.T) {
+			cli := renderEntriesPageMarkdown(t, entries, transcriptview.MarkdownOptions{})
+			if !strings.Contains(cli, fmt.Sprintf("## Turn %d — Memory context", i)) {
+				t.Fatal("CLI lost memory context display identity")
+			}
+			full := i
+			exact := renderEntriesPageMarkdown(t, entries, transcriptview.MarkdownOptions{ExpandTurn: &full})
+			if !strings.Contains(exact, opaque) {
+				t.Fatal("CLI exact expansion lost persisted memory data")
+			}
+		})
+	}
+	if !seen {
+		t.Fatal("no persisted memory context")
+	}
+}
+
+func TestMemoryScopeRootRecovery(t *testing.T) {
+	t.Parallel()
+	for _, scope := range []string{"personal", "project"} {
+		t.Run(scope, func(t *testing.T) {
+			root := t.TempDir()
+			dirs := map[string]string{"personal": "memory", "project": "projects/fixture-project/memory"}
+			paths := map[string]string{
+				"personal": memorySeedPage(t, root, dirs["personal"], "fact.md", "opaque-personal-before-701"),
+				"project":  memorySeedPage(t, root, dirs["project"], "fact.md", "opaque-project-before-702"),
+			}
+			other := "personal"
+			if scope == other {
+				other = "project"
+			}
+			wantState, wantBody := "current", memoryExpectedIndex(t, root, dirs[scope])
+			wantRead := "opaque-" + scope + "-before-701"
+			if scope == "project" {
+				wantRead = "opaque-project-before-702"
+			}
+			healthy := memoryExpectedIndex(t, root, dirs[other])
+			step := func(req llm.Request) llm.Response {
+				state, body, _ := memoryRequestIndex(t, req, scope)
+				t.Logf("%s state=%s body=%q want=%s %q", scope, state, body, wantState, wantBody)
+				if state != wantState || body != wantBody {
+					t.Fatalf("restored scope not visible: state=%s body=%q want=%s %q", state, body, wantState, wantBody)
+				}
+				state, body, _ = memoryRequestIndex(t, req, other)
+				if state != "current" || body != healthy {
+					t.Fatalf("healthy scope=%s %q", state, body)
+				}
+				return agenttest.FinalResponse("ordinary work completed")
+			}
+			s := newSession(t, withConfig(SessionConfig{MemoryStateRoot: root, MemoryProjectID: "fixture-project"}), withSteps(append(slices.Repeat([]func(llm.Request) llm.Response{step}, 4), func(req llm.Request) llm.Response {
+				step(req)
+				return memoryCallResponse("memory_read", map[string]any{"scope": scope, "file_path": "fact.md"})
+			}, func(req llm.Request) llm.Response {
+				memoryRequireResult(t, req, "memory_read", wantRead)
+				return agenttest.FinalResponse("restored native read completed")
+			})...))
+			run := func() {
+				t.Helper()
+				if _, err := s.ProcessInput(context.Background(), "opaque-recovery-input-703", nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run()
+			path := paths[scope]
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Dir(path)); err != nil {
+				t.Fatal(err)
+			}
+			wantState, wantBody = "missing", ""
+			run()
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			wantRead = "opaque-recovered-704"
+			if err := os.WriteFile(path, []byte(wantRead), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			wantState, wantBody = "current", memoryExpectedIndex(t, root, dirs[scope])
+			run()
+			result, err := s.execMemoryRead(context.Background(), s.env, map[string]any{"scope": scope, "file_path": "fact.md"})
+			if err != nil || !strings.Contains(fmt.Sprint(result), wantRead) {
+				t.Fatalf("native recovered read=%v err=%v", result, err)
+			}
+			outside := t.TempDir()
+			outsidePage := filepath.Join(outside, "fact.md")
+			if err := os.WriteFile(outsidePage, []byte("opaque-outside-705"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, remove := range []string{path, filepath.Dir(path)} {
+				if err := os.Remove(remove); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(outside, filepath.Dir(path)); err != nil {
+				t.Fatal(err)
+			}
+			wantState, wantBody = "unavailable", ""
+			run()
+			for _, name := range []string{"memory_read", "memory_write", "memory_delete"} {
+				args := map[string]any{"scope": scope, "file_path": "fact.md"}
+				if name == "memory_write" {
+					args["when"], args["content"] = "w", "bad"
+				}
+				if res := memoryExec(t, s, name, args); !res.IsError {
+					t.Fatalf("symlink replacement accepted %s", name)
+				}
+			}
+			if got, err := os.ReadFile(outsidePage); err != nil || string(got) != "opaque-outside-705" {
+				t.Fatalf("outside bytes=%q err=%v", got, err)
+			}
+			if err := os.Remove(filepath.Dir(path)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			wantRead = "opaque-after-symlink-706"
+			if err := os.WriteFile(path, []byte(wantRead), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			wantState, wantBody = "current", memoryExpectedIndex(t, root, dirs[scope])
+			run()
+		})
+	}
+}
+
+func TestMemoryScopeRootRecoveryDeleteLease(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	path := memorySeedPage(t, root, "memory", "fact.md", "opaque-delete-713")
+	s := newSession(t, withConfig(SessionConfig{MemoryStateRoot: root}))
+	env, err := s.openMemoryEnvironment("personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := memoryExec(t, s, "memory_delete", map[string]any{"scope": "personal", "file_path": "fact.md"}); result.IsError {
+		t.Fatal(result.Output)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("deleted file remains: %v", err)
+	}
+	s.Close()
+	if !reflect.ValueOf(env).Elem().FieldByName("sbfs").IsNil() {
+		t.Fatal("native delete did not drain its environment lease")
+	}
+	s.memoryMu.Lock()
+	remaining := len(s.memoryEnvUsers)
+	s.memoryMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("native delete left lease entries=%d", remaining)
+	}
+}
+
+func TestMemoryScopeRootRecoveryRetirement(t *testing.T) {
+	t.Parallel()
+	for _, operation := range []string{"read", "index_read"} {
+		t.Run(operation, func(t *testing.T) {
+			root := t.TempDir()
+			path := memorySeedPage(t, root, "memory", "fact.md", "opaque-admitted-old-711")
+			started, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			unblock := func() { once.Do(func() { close(release) }) }
+			defer unblock()
+			var armed atomic.Bool
+			s := newSession(t, withConfig(SessionConfig{MemoryStateRoot: root, testOnly: testConfig{memoryBeforeIO: func(scope, op string) error {
+				if scope == "personal" && op == operation && armed.CompareAndSwap(true, false) {
+					close(started)
+					<-release
+				}
+				return nil
+			}}}))
+			old, err := s.openMemoryEnvironment("personal")
+			if err != nil {
+				t.Fatal(err)
+			}
+			armed.Store(true)
+			type observation struct {
+				body string
+				err  error
+			}
+			done := make(chan observation, 1)
+			go func() {
+				if operation == "index_read" {
+					p := s.readMemoryIndex("personal")
+					if p.Status != "current" {
+						done <- observation{err: fmt.Errorf("index status=%s", p.Status)}
+						return
+					}
+					done <- observation{body: p.Content}
+					return
+				}
+				result, err := s.execMemoryRead(context.Background(), s.env, map[string]any{"scope": "personal", "file_path": "fact.md"})
+				done <- observation{body: fmt.Sprint(result), err: err}
+			}()
+			<-started
+			if err := os.Rename(filepath.Dir(path), filepath.Dir(path)+"-old"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("opaque-replacement-712"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			result, err := s.execMemoryRead(context.Background(), s.env, map[string]any{"scope": "personal", "file_path": "fact.md"})
+			if err != nil || !strings.Contains(fmt.Sprint(result), "opaque-replacement-712") {
+				t.Fatalf("replacement read=%v err=%v", result, err)
+			}
+			closed := make(chan struct{})
+			go func() { s.Close(); close(closed) }()
+			select {
+			case <-closed:
+			case <-time.After(3 * time.Second):
+				unblock()
+				<-closed
+				t.Fatal("Close waited for admitted memory operation")
+			}
+			unblock()
+			observed := <-done
+			if observed.err != nil || !strings.Contains(observed.body, "opaque-admitted-old-711") || strings.Contains(observed.body, "opaque-replacement-712") {
+				t.Fatalf("admitted operation lost original authority: %+v", observed)
+			}
+			if !reflect.ValueOf(old).Elem().FieldByName("sbfs").IsNil() {
+				t.Fatal("replaced environment was not retired after its last admitted operation")
+			}
+			s.memoryMu.Lock()
+			remaining := len(s.memoryEnvUsers) + len(s.memoryRoots) + len(s.memoryEnvs) + len(s.memoryIndexReaders)
+			s.memoryMu.Unlock()
+			if remaining != 0 {
+				t.Fatalf("memory lifetime entries after drain=%d", remaining)
+			}
+		})
+	}
+}
+
+func TestMemoryContextTransitions(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	path, wantBody, wantProjectBody := memorySeedScopedFacts(t, root, "opaque-first-18", "opaque-project-19")
+	var fault atomic.Bool
+	wantState, wantProjectState := "current", "current"
+	step := func(req llm.Request) llm.Response {
+		state, body, _ := memoryRequestIndex(t, req, "personal")
+		if state != wantState || body != wantBody {
+			t.Fatalf("personal state=%s body=%q want=%s %q", state, body, wantState, wantBody)
+		}
+		state, body, _ = memoryRequestIndex(t, req, "project")
+		if state != wantProjectState || body != wantProjectBody {
+			t.Fatalf("project state=%s body=%q want=%s %q", state, body, wantProjectState, wantProjectBody)
+		}
+		return agenttest.FinalResponse("ordinary result")
+	}
+	steps := make([]func(llm.Request) llm.Response, 9)
+	for i := range steps {
+		steps[i] = step
+	}
+	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root, MemoryProjectID: "fixture-project", testOnly: testConfig{memoryBeforeIO: func(scope, op string) error {
+		if scope == "personal" && op == "index_read" && fault.Load() {
+			return os.ErrPermission
+		}
+		return nil
+	}}}), withSteps(steps...))
+	run := func(want int) {
+		t.Helper()
+		if _, err := s.ProcessInput(context.Background(), "opaque-input", nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := memoryContextCount(s); got != want {
+			t.Fatalf("memory turns=%d want=%d", got, want)
+		}
+	}
+	run(1)
+	run(1)
+	// Both scopes' indexes arrive in one message. Another session's page
+	// changes, an emptied page included, arrive as change sections; the
+	// latest full index observation stays the first one.
+	if err := os.WriteFile(path, []byte("opaque-second-28"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(2)
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(3)
+	wantState, wantBody = "missing", ""
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	run(4)
+	wantState = "unavailable"
+	fault.Store(true)
+	run(5)
+	fault.Store(false)
+	if err := os.WriteFile(path, []byte("opaque-recovered-38"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantState, wantBody = "current", memoryExpectedIndex(t, root, "memory")
+	run(6)
+	// Revocation happens on the owner loop between requests, never in a worker.
+	s.cfg.MemoryProjectID = ""
+	// Not asserted here: keeps the prompt consistent with the revoked binding.
+	refreshModelFacingCaches(s)
+	wantProjectState, wantProjectBody = "revoked", ""
+	run(7)
+	s.reg.Remove("memory_read")
+	// Not asserted here: keeps tool definitions and prompt consistent with the revoked tool.
+	refreshModelFacingCaches(s)
+	wantState, wantBody = "revoked", ""
+	run(8)
+	s.Close()
+	writer, entries, err := transcript.OpenWriterForSession(transcriptPath(s.stateDir, s.id), s.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	contexts, original := 0, false
+	for _, entry := range entries {
+		if entry.Turn.Kind == schema.TurnMemoryContext {
+			contexts++
+			original = original || strings.Contains(entry.Turn.Message.Text(), "opaque-first-18")
+		}
+	}
+	if contexts != 8 || !original {
+		t.Fatalf("durable contexts=%d original preserved=%t", contexts, original)
+	}
+}
+
+func TestMemoryContextLifecycle(t *testing.T) {
+	t.Parallel()
+	root, history, workspace := t.TempDir(), t.TempDir(), t.TempDir()
+	path := memorySeedPage(t, root, "memory", "fact.md", "opaque-before-fold-48")
+	memorySeedPage(t, root, "projects/fixture-project/memory", "fact.md", "opaque-project-fold-49")
+	// Topic/log are real fixture files whose opaque bytes must not be preloaded:
+	// the index carries their names and log.md's description, never their bodies.
+	pages := map[string]string{"topic": "opaque-not-preloaded-406", "log.md": "---\ndescription: opaque-log-description\n---\nopaque-not-preloaded-406"}
+	for name, body := range pages {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(path), name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantPersonal, wantProject := memoryExpectedIndex(t, root, "memory"), memoryExpectedIndex(t, root, "projects/fixture-project/memory")
+	s := newScriptedSummaryCompactSession(t, "memory-summary", func(llm.Request) llm.Response {
+		return llm.Response{Message: llm.Assistant("## Progress\nopaque-fold-58")}
+	}, withDir(workspace), withConfig(SessionConfig{StateDir: history, MemoryStateRoot: root, MemoryProjectID: "fixture-project"}))
+	assertIndexes := func(req llm.Request) llm.Response {
+		for _, msg := range req.Messages {
+			if strings.Contains(msg.Text(), "opaque-not-preloaded-406") {
+				t.Fatal("topic/log preloaded")
+			}
+		}
+		state, body, _ := memoryRequestIndex(t, req, "personal")
+		if state != "current" || body != wantPersonal {
+			t.Fatalf("root index=%s %q", state, body)
+		}
+		state, body, _ = memoryRequestIndex(t, req, "project")
+		if state != "current" || body != wantProject {
+			t.Fatalf("root project index=%s %q", state, body)
+		}
+		return agenttest.FinalResponse("root observed indexes")
+	}
+	s.client.Register(newFakeAdapter("openai", agenttest.RepeatSteps(assertIndexes, 2)...))
+	if _, err := s.ProcessInput(context.Background(), "startup", nil); err != nil {
+		t.Fatal(err)
+	}
+	appendMemoryCompactionTurns(s, "opaque-old-68")
+	if err := s.Compact(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.history) >= 14 {
+		t.Fatal("history did not fold")
+	}
+	if _, err := s.ProcessInput(context.Background(), "after fold", nil); err != nil {
+		t.Fatal(err)
+	}
+	if memoryContextCount(s) != 1 {
+		t.Fatalf("post-fold contexts=%d, want both indexes in one", memoryContextCount(s))
+	}
+	s.Close()
+	if err := os.WriteFile(path, []byte("opaque-restored-78"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantRestored := memoryExpectedIndex(t, root, "memory")
+	meta, err := schema.LoadSessionMeta(history, s.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := RestoreSessionFromMetaWithConfig(s.client, s.profile, execenv.NewLocalExecutionEnvironment(workspace), meta, RestoreSessionConfig{StateDir: history, MemoryStateRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	r.client.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
+		state, body, _ := memoryRequestIndex(t, req, "personal")
+		if state != "current" || body != wantRestored {
+			t.Fatalf("restored state=%s body=%q", state, body)
+		}
+		return agenttest.FinalResponse("restored result")
+	}))
+	if _, err := r.ProcessInput(context.Background(), "resume", nil); err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	meta, err = schema.LoadSessionMeta(history, r.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"fact.md", "topic", "log.md"} {
+		if err := os.Remove(filepath.Join(filepath.Dir(path), name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r2, err := RestoreSessionFromMetaWithConfig(r.client, r.profile, execenv.NewLocalExecutionEnvironment(workspace), meta, RestoreSessionConfig{StateDir: history, MemoryStateRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r2.Close()
+	r2.client.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
+		state, body, _ := memoryRequestIndex(t, req, "personal")
+		if state != "missing" || body != "" {
+			t.Fatalf("restore after deletion state=%s body=%q", state, body)
+		}
+		return agenttest.FinalResponse("missing index observed")
+	}))
+	if _, err := r2.ProcessInput(context.Background(), "resume missing", nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMemoryContextLifecycleDelegate(t *testing.T) {
+	t.Parallel()
+	workspace, project := memoryGitFixture(t)
+	root, history := t.TempDir(), t.TempDir()
+	path := memorySeedPage(t, root, "memory", "fact.md", "opaque-child-start-401")
+	memorySeedPage(t, root, filepath.Join("projects", project.ID, "memory"), "fact.md", "opaque-child-project-402")
+	want, wantProject := memoryExpectedIndex(t, root, "memory"), memoryExpectedIndex(t, root, filepath.Join("projects", project.ID, "memory"))
+	step := func(req llm.Request) llm.Response {
+		state, body, _ := memoryRequestIndex(t, req, "personal")
+		if state != "current" || body != want {
+			t.Fatalf("child personal=%s %q want=%q", state, body, want)
+		}
+		state, body, _ = memoryRequestIndex(t, req, "project")
+		if state != "current" || body != wantProject {
+			t.Fatalf("child project=%s %q", state, body)
+		}
+		return agenttest.FinalResponse("child observed indexes")
+	}
+	s := newScriptedSummaryCompactSession(t, "memory-child-summary", func(llm.Request) llm.Response {
+		return llm.Response{Message: llm.Assistant("## Progress\nopaque-child-summary-403")}
+	}, withDir(workspace), withConfig(SessionConfig{StateDir: history, MemoryStateRoot: root, MemoryProjectID: project.ID, Project: project, MaxSubagentDepth: 2, AcquireSessionOwnership: func(string) error { return nil }, testOnly: testConfig{disableDelegateIdleRelease: true}}))
+	s.client.Register(newFakeAdapter("openai", agenttest.RepeatSteps(step, 2)...))
+	res := s.createDelegate(context.Background(), delegateArgs{Task: "fixture enabled child", AgentType: "explorer", DelegationAllowance: new(0)})
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	child := memoryWaitChild(t, s, res.ChildSessionID)
+	appendMemoryCompactionTurns(child.sess, "opaque-child-old-404")
+	if err := child.sess.Compact(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(child.sess.history) >= 14 {
+		t.Fatal("child history did not fold")
+	}
+	if _, err := child.sess.ProcessInput(context.Background(), "after child fold", nil); err != nil {
+		t.Fatal(err)
+	}
+	if memoryContextCount(child.sess) != 1 {
+		t.Fatalf("child post-fold contexts=%d, want both indexes in one", memoryContextCount(child.sess))
+	}
+	if !child.sess.releaseIdleRuntimeAfterFinalize() {
+		t.Fatal("child did not retire")
+	}
+	oldSession := child.sess
+	if err := os.WriteFile(path, []byte("opaque-child-cold-405"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want = memoryExpectedIndex(t, root, "memory")
+	s.client.Register(newFakeAdapter("openai", step))
+	sent := (delegateRuntime{owner: s}).send(context.Background(), res.DelegateID, "cold child recall", 0).result
+	if sent.Err != nil {
+		t.Fatal(sent.Err)
+	}
+	cold := memoryWaitChild(t, s, res.ChildSessionID)
+	if cold.sess == oldSession {
+		t.Fatal("child reused retired runtime")
+	}
+}
+
+func TestMemoryContextForkInvalidation(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"missing", "changed", "read-revoked"} {
+		t.Run(mode, func(t *testing.T) {
+			workspace, project := memoryGitFixture(t)
+			root, history := t.TempDir(), t.TempDir()
+			dirs := map[string]string{"personal": "memory", "project": filepath.Join("projects", project.ID, "memory")}
+			paths := []string{
+				memorySeedPage(t, root, dirs["personal"], "fact.md", "opaque-parent-personal-601"),
+				memorySeedPage(t, root, dirs["project"], "fact.md", "opaque-parent-project-602"),
+			}
+			requests := make(chan llm.Request, 2)
+			step := func(req llm.Request) llm.Response {
+				requests <- req
+				return agenttest.FinalResponse("fixture completed")
+			}
+			var indexReads atomic.Int32
+			s := newSession(t, withDir(workspace), withConfig(SessionConfig{
+				StateDir: history, MemoryStateRoot: root, MemoryProjectID: project.ID, Project: project,
+				MaxSubagentDepth: 2, AcquireSessionOwnership: func(string) error { return nil },
+				testOnly: testConfig{disableDelegateIdleRelease: true, memoryBeforeIO: func(_, op string) error {
+					if op == "index_read" {
+						indexReads.Add(1)
+					}
+					return nil
+				}},
+			}), withSteps(slices.Repeat([]func(llm.Request) llm.Response{step}, 2)...))
+			if _, err := s.ProcessInput(context.Background(), "parent observes indexes", nil); err != nil {
+				t.Fatal(err)
+			}
+			parentReq := <-requests
+			var original string
+			for _, msg := range parentReq.Messages {
+				_, personal := memoryIndexSectionOf(msg.Text(), "personal")
+				_, project := memoryIndexSectionOf(msg.Text(), "project")
+				if personal && project {
+					original = msg.Text()
+				}
+			}
+			if original == "" {
+				t.Fatal("parent did not observe both indexes in one message")
+			}
+			parentBefore, err := os.ReadFile(transcriptPath(s.stateDir, s.id))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantState, wantBody := "missing", map[string]string{}
+			switch mode {
+			case "missing":
+				for _, path := range paths {
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "changed":
+				wantState = "current"
+				for _, path := range paths {
+					if err := os.WriteFile(path, []byte("opaque-forked-change-603"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for scope, dir := range dirs {
+					wantBody[scope] = memoryExpectedIndex(t, root, dir)
+				}
+			case "read-revoked":
+				wantState = "revoked"
+				s.reg.Remove("memory_read")
+			}
+			readsBeforeFork := indexReads.Load()
+			res := s.createDelegate(context.Background(), delegateArgs{Task: "forked memory fixture", AgentType: "explorer", ForkContext: true, DelegationAllowance: new(0)})
+			if res.Err != nil {
+				t.Fatal(res.Err)
+			}
+			child := memoryWaitChild(t, s, res.ChildSessionID)
+			var childReq llm.Request
+			select {
+			case childReq = <-requests:
+			default:
+				t.Fatal("forked child did not reach the model request")
+			}
+			data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(child.sess.stateDir, child.sess.id), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var observations []string
+			for _, msg := range childReq.Messages {
+				if _, ok := apptranscript.ParseMemoryContext(msg.Text()); ok {
+					observations = append(observations, msg.Text())
+				}
+			}
+			if len(observations) != 2 || observations[0] != original {
+				t.Fatalf("forked child carries %d memory contexts, want the inherited one unchanged and one current", len(observations))
+			}
+			for _, scope := range []string{"personal", "project"} {
+				state, body, _ := memoryRequestIndex(t, childReq, scope)
+				if state != wantState || body != wantBody[scope] {
+					t.Errorf("forked %s latest=%s %q want=%s %q", scope, state, body, wantState, wantBody[scope])
+				}
+			}
+			var recorded []string
+			for _, entry := range data.Entries {
+				if entry.Turn.Kind == schema.TurnMemoryContext {
+					recorded = append(recorded, entry.Turn.Message.Text())
+				}
+			}
+			if !slices.Equal(recorded, observations) {
+				t.Error("child transcript did not preserve the inherited observation and append its current state")
+			}
+			if mode == "read-revoked" && (child.sess.reg.Get("memory_read") != nil || indexReads.Load() != readsBeforeFork) {
+				t.Error("forked child regained revoked memory_read or performed index I/O")
+			}
+			parentAfter, err := os.ReadFile(transcriptPath(s.stateDir, s.id))
+			if err != nil || !bytes.HasPrefix(parentAfter, parentBefore) {
+				t.Fatalf("parent transcript prefix changed: %v", err)
+			}
+		})
+	}
+}
+
+func TestMemoryStorageWaitAndRecovery(t *testing.T) {
+	t.Parallel()
+	for _, operation := range []string{"setup", "index_read"} {
+		t.Run(operation, func(t *testing.T) {
+			root := t.TempDir()
+			_, wantStalled, wantHealthy := memorySeedScopedFacts(t, root, "opaque-stalled-98", "opaque-healthy-99")
+			clk := agenttest.NewFakeClock()
+			started, release := make(chan struct{}), make(chan struct{})
+			healthyStarted := make(chan struct{}, 1)
+			var once sync.Once
+			unblock := func() { once.Do(func() { close(release) }) }
+			defer unblock()
+			var reads atomic.Int32
+			var indexReads atomic.Int32
+			cfg := SessionConfig{MemoryStateRoot: root, MemoryProjectID: "fixture-project", clock: clk, testOnly: testConfig{memoryRealBudget: true, memoryBeforeIO: func(scope, op string) error {
+				if scope == "project" && op == "index_read" {
+					healthyStarted <- struct{}{}
+				}
+				if scope == "personal" && op == "index_read" {
+					indexReads.Add(1)
+				}
+				if scope == "personal" && op == operation && reads.Add(1) == 1 {
+					close(started)
+					<-release
+				}
+				return nil
+			}}}
+			want := "unavailable"
+			step := func(req llm.Request) llm.Response {
+				state, body, _ := memoryRequestIndex(t, req, "personal")
+				if state != want || (want == "unavailable" && body != "") || (want == "current" && body != wantStalled) {
+					t.Errorf("personal state=%s body=%q want=%s", state, body, want)
+				}
+				_, healthy, _ := memoryRequestIndex(t, req, "project")
+				if healthy != wantHealthy {
+					t.Errorf("healthy=%q", healthy)
+				}
+				return agenttest.FinalResponse("ordinary work finished")
+			}
+			s := newSession(t, withConfig(cfg), withSteps(slices.Repeat([]func(llm.Request) llm.Response{step}, 4)...))
+			for i := range 3 {
+				done := make(chan error, 1)
+				go func() { _, err := s.ProcessInput(context.Background(), "continue", nil); done <- err }()
+				if i == 0 {
+					<-started
+				}
+				<-healthyStarted
+				s.memoryMu.Lock()
+				healthyFlight := s.memoryFlightOf("project")
+				s.memoryMu.Unlock()
+				<-healthyFlight.Done
+				armed := make(chan struct{})
+				go func() { clk.BlockUntil(1); close(armed) }()
+				select {
+				case <-armed:
+				case <-time.After(3 * time.Second):
+					unblock()
+					<-done
+					t.Fatal("refresh never armed finite wait")
+				}
+				clk.Advance(250 * time.Millisecond)
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-time.After(3 * time.Second):
+					unblock()
+					<-done
+					t.Fatal("ordinary request froze")
+				}
+				if reads.Load() != 1 {
+					t.Fatalf("overlapping %s reads=%d", operation, reads.Load())
+				}
+			}
+			// The completion barrier is the actual flight, not the pre-read hook.
+			s.memoryMu.Lock()
+			flight := s.memoryFlightOf("personal")
+			s.memoryMu.Unlock()
+			unblock()
+			<-flight.Done
+			// The late read completed, so recovery publishes it rather than
+			// reading again.
+			want = "current"
+			if _, err := s.ProcessInput(context.Background(), "recover", nil); err != nil {
+				t.Fatal(err)
+			}
+			if indexReads.Load() != 1 {
+				t.Fatalf("recovery index reads=%d, want the late read published without another", indexReads.Load())
+			}
+		})
+	}
+}
+
+func TestMemoryStorageSharedWaitAndClose(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"shared-deadline", "cancel", "close-setup", "close-index_read"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			_, wantPersonal, wantProject := memorySeedScopedFacts(t, root, "opaque-held-personal-501", "opaque-held-project-502")
+			clk := agenttest.NewFakeClock()
+			started := make(chan string, 2)
+			release := make(chan struct{})
+			var once sync.Once
+			unblock := func() { once.Do(func() { close(release) }) }
+			defer unblock()
+			operation := "index_read"
+			if mode == "close-setup" {
+				operation = "setup"
+			}
+			s := newSession(t, withConfig(SessionConfig{MemoryStateRoot: root, MemoryProjectID: "fixture-project", clock: clk, testOnly: testConfig{memoryRealBudget: true, memoryBeforeIO: func(scope, op string) error {
+				if op == operation {
+					started <- scope
+					<-release
+				}
+				return nil
+			}}}))
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan struct{})
+			go func() { s.maybeAppendMemoryContext(ctx, true); close(done) }()
+			<-started
+			<-started
+			s.memoryMu.Lock()
+			personal, project := s.memoryFlightOf("personal"), s.memoryFlightOf("project")
+			var heldEnvs []*execenv.LocalExecutionEnvironment
+			if mode == "close-index_read" {
+				for _, env := range s.memoryEnvs {
+					heldEnvs = append(heldEnvs, env)
+					t.Cleanup(env.Cleanup)
+				}
+			}
+			s.memoryMu.Unlock()
+			switch mode {
+			case "shared-deadline":
+				clk.Advance(250 * time.Millisecond)
+			case "cancel":
+				cancel()
+			default:
+				closed := make(chan struct{})
+				go func() { s.Close(); close(closed) }()
+				select {
+				case <-closed:
+				case <-time.After(3 * time.Second):
+					unblock()
+					<-closed
+					t.Fatal("Close waited for filesystem read")
+				}
+			}
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				unblock()
+				<-done
+				t.Fatal("boundary exceeded shared budget")
+			}
+			want := 1
+			if strings.HasPrefix(mode, "close-") {
+				want = 0
+			}
+			if got := memoryContextCount(s); got != want {
+				t.Fatalf("contexts=%d want=%d", got, want)
+			}
+			unblock()
+			<-personal.Done
+			<-project.Done
+			if got := memoryContextCount(s); got != want {
+				t.Fatalf("worker appended late context=%d", got)
+			}
+			if strings.HasPrefix(mode, "close-") {
+				s.memoryMu.Lock()
+				remaining := len(s.memoryEnvs) + len(s.memoryEnvFlights) + len(s.memoryIndexReaders)
+				s.memoryMu.Unlock()
+				if remaining != 0 {
+					t.Fatalf("late environment leaked=%d", remaining)
+				}
+			}
+			if mode == "close-index_read" {
+				if personal.Projection.Status != "current" || personal.Projection.Content != wantPersonal || project.Projection.Status != "current" || project.Projection.Content != wantProject {
+					t.Fatal("Close interrupted an admitted read instead of leaving it responsible for retirement")
+				}
+				if len(heldEnvs) != 2 {
+					t.Fatalf("paused reader environments=%d want=2", len(heldEnvs))
+				}
+				for _, env := range heldEnvs {
+					// After Close and both completion barriers, no operation can
+					// mutate this layer. Inspect the real cache without adding an
+					// execenv API or mistaking an empty session map for retirement.
+					if !reflect.ValueOf(env).Elem().FieldByName("sbfs").IsNil() {
+						t.Errorf("late reader left a confined layer cached for %s", env.WorkingDirectory())
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestMemoryIndexProjection(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	wiki := filepath.Join(root, "memory")
+	if err := os.MkdirAll(wiki, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The shown page sorts first; the long page's line does not fit the
+	// projection, so none of its bytes may appear, even cut.
+	shown := memorySeedPage(t, root, "memory", "a.md", "opaque-shown-48")
+	long := memorySeedPage(t, root, "memory", "b.md", strings.Repeat("x", 8184)+"opaque-"+"三"+"opaque-cut-49")
+	s := newSession(t, withConfig(SessionConfig{MemoryStateRoot: root}), withSteps(func(req llm.Request) llm.Response {
+		found := 0
+		for _, msg := range req.Messages {
+			if _, ok := memoryIndexSectionOf(msg.Text(), "personal"); ok {
+				found++
+				if msg.Role != llm.RoleUser || !utf8.ValidString(msg.Text()) {
+					t.Fatalf("invalid projection=%+v", msg)
+				}
+				if !strings.Contains(msg.Text(), "opaque-shown-48") || strings.Contains(msg.Text(), "opaque-cut-49") || strings.Contains(msg.Text(), "三") {
+					t.Fatal("index byte boundary not honored")
+				}
+			}
+		}
+		if found != 1 {
+			t.Fatalf("personal contexts=%d", found)
+		}
+		return agenttest.FinalResponse("seen")
+	}))
+	if _, err := s.ProcessInput(context.Background(), "continue", nil); err != nil {
+		t.Fatal(err)
+	}
+	s.maybeAppendMemoryContext(context.Background(), true)
+	count := func() int {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		n := 0
+		for _, turn := range s.history {
+			if turn.Kind == schema.TurnMemoryContext {
+				n++
+			}
+		}
+		return n
+	}
+	if n := count(); n != 1 {
+		t.Fatalf("unchanged contexts=%d", n)
+	}
+	// Emptying a known page is a content change, delivered as a change
+	// block; a scope with no pages is still projected as missing.
+	if err := os.WriteFile(shown, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.maybeAppendMemoryContext(context.Background(), true)
+	if n := count(); n != 2 {
+		t.Fatalf("empty transition contexts=%d", n)
+	}
+	for _, path := range []string{shown, long} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.maybeAppendMemoryContext(context.Background(), true)
+	if n := count(); n != 3 {
+		t.Fatalf("missing transition contexts=%d", n)
+	}
+}
+
+// Catches classifying setup/pre-read ENOENT as an absent index and hiding recovery.
+func TestMemoryAutomaticSetupRecovery(t *testing.T) {
+	t.Parallel()
+	for _, failingScope := range []string{"personal", "project"} {
+		for _, operation := range []string{"setup", "index_read", "missing_index"} {
+			t.Run(failingScope+"/"+operation, func(t *testing.T) {
+				root := t.TempDir()
+				dirs := map[string]string{"personal": "memory", "project": "projects/fixture-project/memory"}
+				descriptions := map[string]string{"personal": "opaque-personal-retry-47", "project": "opaque-project-retry-93"}
+				bodies := map[string]string{}
+				for scope, dir := range dirs {
+					if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if scope != failingScope || operation != "missing_index" {
+						memorySeedPage(t, root, dir, "fact.md", descriptions[scope])
+						bodies[scope] = memoryExpectedIndex(t, root, dir)
+					}
+				}
+				fault := true
+				cfg := SessionConfig{MemoryStateRoot: root, MemoryProjectID: "fixture-project"}
+				cfg.testOnly.memoryBeforeIO = func(scope, op string) error {
+					if fault && scope == failingScope && op == operation {
+						return fmt.Errorf("fixture %s fault: %w", op, os.ErrNotExist)
+					}
+					return nil
+				}
+				assertRequest := func(req llm.Request, wantState string) llm.Response {
+					t.Helper()
+					for _, scope := range []string{"personal", "project"} {
+						gotState, got, _ := memoryRequestIndex(t, req, scope)
+						state, body := "current", bodies[scope]
+						if scope == failingScope {
+							state = wantState
+							if state != "current" {
+								body = ""
+							}
+						}
+						if gotState != state || got != body {
+							t.Fatalf("%s latest index=(%q, %q), want (%q, %q)", scope, gotState, got, state, body)
+						}
+					}
+					return agenttest.FinalResponse("seen")
+				}
+				initialState := "unavailable"
+				if operation == "missing_index" {
+					initialState = ""
+				}
+				steps := []func(llm.Request) llm.Response{
+					func(req llm.Request) llm.Response { return assertRequest(req, initialState) },
+					func(req llm.Request) llm.Response { return assertRequest(req, "current") },
+				}
+				if operation == "index_read" {
+					// Historical current data must not remain the latest claim during a new fault.
+					steps = append(steps,
+						func(req llm.Request) llm.Response { return assertRequest(req, "unavailable") },
+						func(req llm.Request) llm.Response { return assertRequest(req, "current") },
+					)
+				}
+				s := newSession(t, withConfig(cfg), withSteps(steps...))
+				if _, err := s.ProcessInput(context.Background(), "read indexes", nil); err != nil {
+					t.Fatal(err)
+				}
+				if operation == "missing_index" {
+					if _, err := os.Stat(filepath.Join(root, dirs[failingScope], "MEMORY.md")); !os.IsNotExist(err) {
+						t.Fatalf("automatic index creation: %v", err)
+					}
+					memorySeedPage(t, root, dirs[failingScope], "fact.md", descriptions[failingScope])
+					bodies[failingScope] = memoryExpectedIndex(t, root, dirs[failingScope])
+				}
+				fault = false
+				if _, err := s.ProcessInput(context.Background(), "retry indexes", nil); err != nil {
+					t.Fatal(err)
+				}
+				if operation == "index_read" {
+					fault = true
+					if _, err := s.ProcessInput(context.Background(), "read during new fault", nil); err != nil {
+						t.Fatal(err)
+					}
+					fault = false
+					if _, err := s.ProcessInput(context.Background(), "retry again", nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestMemorySetupRecoveryAndScopeIsolation(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	fail := true
+	cfg := SessionConfig{MemoryStateRoot: root, MemoryProjectID: "fixture-project"}
+	cfg.testOnly.memoryBeforeIO = func(scope, operation string) error {
+		if fail && scope == "project" && operation == "setup" {
+			return errors.New("fixture fault")
+		}
+		return nil
+	}
+	s := newSession(t, withConfig(cfg))
+	if res := memoryExec(t, s, "memory_write", map[string]any{"scope": "project", "file_path": "data", "when": "w", "content": "opaque-project-89"}); !res.IsError {
+		t.Fatal("fault not surfaced")
+	}
+	if res := memoryExec(t, s, "memory_write", map[string]any{"scope": "personal", "file_path": "data", "when": "w", "content": "opaque-personal-23"}); res.IsError {
+		t.Fatal(res.Output)
+	}
+	fail = false
+	if res := memoryExec(t, s, "memory_write", map[string]any{"scope": "project", "file_path": "data", "when": "w", "content": "opaque-project-89"}); res.IsError {
+		t.Fatal(res.Output)
+	}
+	other := newSession(t, withConfig(SessionConfig{MemoryStateRoot: root, MemoryProjectID: "other-project"}))
+	if res := memoryExec(t, other, "memory_read", map[string]any{"scope": "project", "file_path": "data"}); !res.IsError {
+		t.Fatal("project binding crossed")
+	}
+	if res := memoryExec(t, other, "memory_read", map[string]any{"scope": "personal", "file_path": "data"}); res.IsError || !strings.Contains(res.Output, "opaque-personal-23") {
+		t.Fatalf("personal=%+v", res)
+	}
+	personalOnly := newSession(t, withConfig(SessionConfig{MemoryStateRoot: root}))
+	if res := memoryExec(t, personalOnly, "memory_read", map[string]any{"scope": "personal", "file_path": "data"}); res.IsError {
+		t.Fatal(res.Output)
+	}
+	if res := memoryExec(t, personalOnly, "memory_read", map[string]any{"scope": "project", "file_path": "data"}); !res.IsError {
+		t.Fatal("unbound project accepted")
 	}
 }

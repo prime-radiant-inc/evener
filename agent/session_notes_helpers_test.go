@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
@@ -71,6 +73,43 @@ func notesToolExec(ctx context.Context, t *testing.T, s *Session, id, name strin
 		t.Fatalf("%s: unexpected error: %s", name, res.Output)
 	}
 	return res.Output
+}
+
+// modelBoundText joins the messages replay.Expand would send to a provider for
+// the session's current history, so a test can assert on exactly what the model
+// would receive.
+func modelBoundText(s *Session) string {
+	turns := residentHistoryCopy(s)
+	var b strings.Builder
+	for _, m := range replay.Expand(turns, replay.Scope{}) {
+		b.WriteString(m.Text())
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+func userRoleTextMessages(msgs []llm.Message) []string {
+	var out []string
+	for _, m := range msgs {
+		if m.Role != llm.RoleUser {
+			continue
+		}
+		if text := m.Text(); text != "" {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
+func hasToolResultNamed(msgs []llm.Message, name string) bool {
+	for _, m := range msgs {
+		for _, p := range m.Content {
+			if p.Kind == llm.ContentToolResult && p.ToolResult != nil && p.ToolResult.Name == name {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // agentNoteForTest reads the stored agent note under the session lock.

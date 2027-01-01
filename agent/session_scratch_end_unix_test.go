@@ -74,7 +74,7 @@ func TestOneShotRootCloseKeepsItsScratch(t *testing.T) {
 
 // sessionEndProbePluginDir writes a plugin whose SessionEnd hook touches marker
 // only if the directory named in pathFile still exists when the hook runs.
-// Modeled on newResumeHookPluginDir (session_resume_hooks_test.go).
+// Modeled on newResumeHookPluginDir (session_recovery_test.go).
 func sessionEndProbePluginDir(t *testing.T, pathFile, marker string) string {
 	t.Helper()
 	pluginDir := filepath.Join(t.TempDir(), "session-end-probe")
