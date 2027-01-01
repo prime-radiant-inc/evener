@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/activitybound"
+	"primeradiant.com/evener/agent/internal/attachments"
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
@@ -786,7 +787,7 @@ func liveActivitySessionLabel(s *Session) string {
 	if turn, ok := s.hydrateResidentTurn(false, func(t schema.Turn) bool { return t.Kind == schema.TurnUserInput }); ok {
 		prompt = apptranscript.UserFacingTextForTurn(turn.Message, len(turn.Files) > 0)
 		if prompt == "" && len(turn.Files) > 0 {
-			prompt = attachedFileSummary(turn.Files)
+			prompt = attachments.AttachedFileSummary(turn.Files)
 		}
 	}
 	return activitySessionLabel(schema.SessionMeta{ID: id, Name: name, OriginalPrompt: prompt})

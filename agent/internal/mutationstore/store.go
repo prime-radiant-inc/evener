@@ -661,3 +661,36 @@ func (s *Store) ConversationInputIDs(mutationID string) []string {
 	defer s.stateMu.RUnlock()
 	return slices.Clone(s.state.Journal[mutationID].ConversationInputIDs)
 }
+
+// CommandPreparations returns a caller-owned copy of the selected command
+// preparation rows stored for one mutation.
+func (s *Store) CommandPreparations(clientMutationID string) []CommandPreparation {
+	var preparations []CommandPreparation
+	s.Read(func(snapshot *Snapshot) {
+		preparations = slices.Clone(snapshot.Journal[clientMutationID].CommandPreparations)
+	})
+	return preparations
+}
+
+// SaveCommandPreparation records or advances one selected command's durable
+// preparation row. Preparation evidence is keyed by command name: a running
+// row cannot be recorded again and completed evidence cannot change.
+func (s *Store) SaveCommandPreparation(clientMutationID string, prepared CommandPreparation) error {
+	return s.Mutate(func(snapshot *Snapshot) error {
+		record, ok := snapshot.Journal[clientMutationID]
+		if !ok {
+			return fmt.Errorf("selected command input %q has no durable owner", clientMutationID)
+		}
+		index := slices.IndexFunc(record.CommandPreparations, func(row CommandPreparation) bool { return row.Name == prepared.Name })
+		if index < 0 {
+			record.CommandPreparations = append(record.CommandPreparations, prepared)
+		} else {
+			if prepared.State == "in_progress" || record.CommandPreparations[index].State == "completed" {
+				return fmt.Errorf("selected command %q already has preparation evidence", prepared.Name)
+			}
+			record.CommandPreparations[index] = prepared
+		}
+		snapshot.Journal[clientMutationID] = record
+		return nil
+	})
+}

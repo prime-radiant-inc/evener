@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/attachments"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
@@ -2404,7 +2405,7 @@ func (s *Session) extractOriginalPrompt() string {
 	// and is identified by its attachment names instead.
 	text := apptranscript.UserFacingTextForTurn(turn.Message, len(turn.Files) > 0)
 	if text == "" && len(turn.Files) > 0 {
-		return attachedFileSummary(turn.Files)
+		return attachments.AttachedFileSummary(turn.Files)
 	}
 	return text
 }

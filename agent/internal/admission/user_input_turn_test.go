@@ -92,39 +92,19 @@ func TestBuildUserInputTurnSelectionPreservesOrderAndRecordIdentity(t *testing.T
 		}
 		requireOrder(t, turn.Message.Text(), skillInput.Names...)
 	})
-	t.Run("prose with command bodies", func(t *testing.T) {
+	t.Run("prose with command selection", func(t *testing.T) {
 		t.Parallel()
-		commandInput := &schema.CommandInputRecord{
-			OriginalText: "ORIGINAL_COMMAND_PROSE_719",
-			Names:        []string{"pkg:first", "pkg:second"},
-		}
-		bodies := []string{"BODY_FIRST_719", "   ", "BODY_SECOND_719"}
-		turn := BuildUserInputTurn(commandInput.OriginalText, nil, nil, nil, commandInput, bodies)
+		commandInput := &schema.CommandInputRecord{OriginalText: "PROSE_COMMAND_719", Names: []string{"pkg:first"}}
+		turn := BuildUserInputTurn(commandInput.OriginalText, nil, nil, nil, commandInput, nil)
 		if turn.CommandInput != commandInput {
 			t.Fatalf("command input = %+v, want the exact selection record", turn.CommandInput)
 		}
 		if turn.SkillState != nil {
 			t.Fatalf("skill state = %+v, want none", turn.SkillState)
 		}
-		if len(turn.Message.Content) != 3 {
-			t.Fatalf("content parts = %+v, want the original prose and two nonblank bodies", turn.Message.Content)
+		if len(turn.Message.Content) != 1 || turn.Message.Content[0].Text != commandInput.OriginalText {
+			t.Fatalf("content = %+v, want the unchanged prose", turn.Message.Content)
 		}
-		if turn.Message.Content[0].Text != commandInput.OriginalText {
-			t.Fatalf("first part = %q, want the original prose", turn.Message.Content[0].Text)
-		}
-		requireOrder(t, turn.Message.Text(), commandInput.OriginalText, "BODY_FIRST_719", "BODY_SECOND_719")
-	})
-	t.Run("command selection only", func(t *testing.T) {
-		t.Parallel()
-		commandInput := &schema.CommandInputRecord{Names: []string{"pkg:gamma", "pkg:alpha"}}
-		turn := BuildUserInputTurn("", nil, nil, nil, commandInput, []string{"  "})
-		if turn.CommandInput != commandInput {
-			t.Fatalf("command input = %+v, want the exact selection record", turn.CommandInput)
-		}
-		if strings.TrimSpace(turn.Message.Text()) == "" {
-			t.Fatalf("content parts = %+v, want a non-empty selection marker", turn.Message.Content)
-		}
-		requireOrder(t, turn.Message.Text(), commandInput.Names...)
 	})
 	t.Run("skill marker precedes command bodies", func(t *testing.T) {
 		t.Parallel()

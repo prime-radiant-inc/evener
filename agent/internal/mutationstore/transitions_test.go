@@ -3,8 +3,10 @@ package mutationstore
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -254,6 +256,218 @@ func TestRejectClientMutationWithInvalidParams(t *testing.T) {
 	// InvalidParams has a specific code
 	if record.Rejection.Code != appwire.CodeInvalidParams {
 		t.Fatalf("code = %d, want %d", record.Rejection.Code, appwire.CodeInvalidParams)
+	}
+}
+
+func TestSettlePendingTurnRecord(t *testing.T) {
+	t.Parallel()
+	t.Run("clears the active turn it settles", func(t *testing.T) {
+		t.Parallel()
+		const id, turnID = "cm_settle", "turn_settle"
+		snapshot := Snapshot{
+			Journal: map[string]Record{
+				id: {
+					ClientMutationID: id,
+					Method:           MethodStart,
+					StableTurnID:     turnID,
+					OperationState:   OperationInFlight,
+					ExecutionState:   "accepted",
+					ProjectionState:  appwire.MutationProjectionPending,
+					Payload:          json.RawMessage(`{"input":"kept"}`),
+					Result:           json.RawMessage(`{"result":"kept"}`),
+				},
+				"cm_other": {
+					ClientMutationID: "cm_other",
+					Method:           MethodQueue,
+					OperationState:   OperationInFlight,
+					ExecutionState:   "accepted",
+					ProjectionState:  appwire.MutationProjectionPending,
+				},
+			},
+			PendingExecutions: PendingExecutions{
+				id:         {TurnID: turnID, Method: MethodStart, ExecutionState: "incorporated"},
+				"cm_other": {TurnID: "turn_other", Method: MethodQueue, ExecutionState: "accepted"},
+			},
+			BudgetReservations: map[string]BudgetReservation{
+				id:         {TurnID: turnID, Slots: 1},
+				"cm_other": {TurnID: "turn_other", Slots: 1},
+			},
+			ActiveTurnID: turnID,
+		}
+		SettlePendingTurnRecord(&snapshot, id, snapshot.PendingExecutions[id], "terminal")
+		record := snapshot.Journal[id]
+		if record.OperationState != OperationTerminal || record.ExecutionState != "terminal" ||
+			record.ProjectionState != appwire.MutationProjectionReflected || record.Payload != nil {
+			t.Fatalf("settled record = %+v, want terminal reflected record without payload", record)
+		}
+		if record.StableTurnID != turnID || string(record.Result) != `{"result":"kept"}` {
+			t.Fatalf("settled record lost unrelated fields: %+v", record)
+		}
+		if _, ok := snapshot.PendingExecutions[id]; ok {
+			t.Fatal("settled execution stayed pending")
+		}
+		if _, ok := snapshot.BudgetReservations[id]; ok {
+			t.Fatal("settled execution kept its budget reservation")
+		}
+		if snapshot.ActiveTurnID != "" {
+			t.Fatalf("active turn = %q, want cleared", snapshot.ActiveTurnID)
+		}
+		if _, ok := snapshot.PendingExecutions["cm_other"]; !ok {
+			t.Fatal("another pending execution was removed")
+		}
+		if _, ok := snapshot.BudgetReservations["cm_other"]; !ok {
+			t.Fatal("another budget reservation was removed")
+		}
+		if snapshot.Journal["cm_other"].OperationState != OperationInFlight {
+			t.Fatal("another journal record was changed")
+		}
+	})
+	t.Run("keeps an active turn it does not settle", func(t *testing.T) {
+		t.Parallel()
+		const id, turnID = "cm_settle", "turn_settle"
+		snapshot := Snapshot{
+			Journal: map[string]Record{
+				id: {ClientMutationID: id, Method: MethodQueue, StableTurnID: turnID},
+			},
+			PendingExecutions: PendingExecutions{
+				id: {TurnID: turnID, Method: MethodQueue, ExecutionState: "incorporated"},
+			},
+			BudgetReservations: map[string]BudgetReservation{},
+			ActiveTurnID:       "turn_active",
+		}
+		SettlePendingTurnRecord(&snapshot, id, snapshot.PendingExecutions[id], "interrupted")
+		if snapshot.ActiveTurnID != "turn_active" {
+			t.Fatalf("active turn = %q, want the unrelated active turn kept", snapshot.ActiveTurnID)
+		}
+		if snapshot.Journal[id].ExecutionState != "interrupted" {
+			t.Fatalf("execution state = %q, want interrupted", snapshot.Journal[id].ExecutionState)
+		}
+	})
+	t.Run("settles a missing journal entry through the owner", func(t *testing.T) {
+		t.Parallel()
+		const id, turnID = "cm_missing", "turn_missing"
+		snapshot := Snapshot{
+			Journal: map[string]Record{},
+			PendingExecutions: PendingExecutions{
+				id: {TurnID: turnID, Method: MethodStart, ExecutionState: "incorporated"},
+			},
+			BudgetReservations: map[string]BudgetReservation{
+				id: {TurnID: turnID, Slots: 1},
+			},
+			ActiveTurnID: turnID,
+		}
+		SettlePendingTurnRecord(&snapshot, id, snapshot.PendingExecutions[id], "uncertain")
+		record := snapshot.Journal[id]
+		if record.OperationState != OperationTerminal || record.ExecutionState != "uncertain" ||
+			record.ProjectionState != appwire.MutationProjectionReflected || record.Payload != nil {
+			t.Fatalf("settled missing record = %+v, want terminal uncertain reflected record", record)
+		}
+		if len(snapshot.PendingExecutions) != 0 || len(snapshot.BudgetReservations) != 0 || snapshot.ActiveTurnID != "" {
+			t.Fatalf("settled missing entry left pending=%+v budget=%+v active=%q",
+				snapshot.PendingExecutions, snapshot.BudgetReservations, snapshot.ActiveTurnID)
+		}
+	})
+}
+
+func TestSettlePendingTurnFromCompletion(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		status    schema.TurnCompletionStatus
+		uncertain bool
+		want      string
+	}{
+		{"completed", schema.TurnCompleted, false, "terminal"},
+		{"completed uncertain", schema.TurnCompleted, true, "terminal"},
+		{"failed", schema.TurnFailed, false, "failed"},
+		{"failed uncertain", schema.TurnFailed, true, "failed"},
+		{"interrupted", schema.TurnInterrupted, false, "interrupted"},
+		{"interrupted uncertain", schema.TurnInterrupted, true, "uncertain"},
+		{"unknown status", schema.TurnCompletionStatus("other"), false, "uncertain"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const id, turnID = "cm_completion", "turn_completion"
+			snapshot := Snapshot{
+				Journal: map[string]Record{
+					id: {
+						ClientMutationID: id,
+						Method:           MethodStart,
+						StableTurnID:     turnID,
+						OperationState:   OperationInFlight,
+						ExecutionState:   "accepted",
+						ProjectionState:  appwire.MutationProjectionPending,
+						Payload:          json.RawMessage(`{"input":"cleared"}`),
+					},
+				},
+				PendingExecutions: PendingExecutions{
+					id: {TurnID: turnID, Method: MethodStart, ExecutionState: "incorporated"},
+				},
+				BudgetReservations: map[string]BudgetReservation{
+					id: {TurnID: turnID, Slots: 1},
+				},
+				ActiveTurnID: turnID,
+			}
+			SettlePendingTurnFromCompletion(&snapshot, id, snapshot.PendingExecutions[id], tc.status, tc.uncertain)
+			record := snapshot.Journal[id]
+			if record.OperationState != OperationTerminal || record.ExecutionState != tc.want ||
+				record.ProjectionState != appwire.MutationProjectionReflected || record.Payload != nil {
+				t.Fatalf("settled record = %+v, want state %q reflected without payload", record, tc.want)
+			}
+			if _, ok := snapshot.PendingExecutions[id]; ok {
+				t.Fatal("settled execution stayed pending")
+			}
+			if _, ok := snapshot.BudgetReservations[id]; ok {
+				t.Fatal("settled execution kept its budget reservation")
+			}
+			if snapshot.ActiveTurnID != "" {
+				t.Fatalf("active turn = %q, want cleared", snapshot.ActiveTurnID)
+			}
+		})
+	}
+}
+
+func TestAcknowledgeRecoveryOutcome(t *testing.T) {
+	t.Parallel()
+	const turnID, mutationID = "turn_ack", "cm_ack"
+	snapshot := Snapshot{
+		QueueRevision: 9,
+		Journal: map[string]Record{
+			"cm_kept": {ClientMutationID: "cm_kept", OperationState: OperationApplied},
+		},
+		RecoveryOutcomes: []RecoveredOutcome{
+			{TurnID: turnID, ClientMutationID: mutationID, Status: "uncertain", Reason: "first", WriteUserText: "text"},
+			{TurnID: turnID, ClientMutationID: "cm_other", Status: "interrupted"},
+			{TurnID: "turn_other", ClientMutationID: mutationID, Status: "failed"},
+			{TurnID: turnID, ClientMutationID: mutationID, Status: "interrupted"},
+		},
+	}
+	AcknowledgeRecoveryOutcome(&snapshot, RecoveredOutcome{TurnID: turnID, ClientMutationID: mutationID})
+	want := []RecoveredOutcome{
+		{TurnID: turnID, ClientMutationID: "cm_other", Status: "interrupted"},
+		{TurnID: "turn_other", ClientMutationID: mutationID, Status: "failed"},
+	}
+	if !slices.Equal(snapshot.RecoveryOutcomes, want) {
+		t.Fatalf("recovery outcomes = %+v, want %+v", snapshot.RecoveryOutcomes, want)
+	}
+	if snapshot.QueueRevision != 9 || snapshot.Journal["cm_kept"].OperationState != OperationApplied {
+		t.Fatal("acknowledging an outcome changed unrelated snapshot state")
+	}
+	// A retried acknowledgement finds nothing more to drop and leaves the
+	// remaining outcomes in place.
+	AcknowledgeRecoveryOutcome(&snapshot, RecoveredOutcome{TurnID: turnID, ClientMutationID: mutationID})
+	if !slices.Equal(snapshot.RecoveryOutcomes, want) {
+		t.Fatalf("retried acknowledgement changed outcomes to %+v", snapshot.RecoveryOutcomes)
+	}
+	AcknowledgeRecoveryOutcome(&snapshot, RecoveredOutcome{TurnID: "turn_missing", ClientMutationID: "cm_missing"})
+	if !slices.Equal(snapshot.RecoveryOutcomes, want) {
+		t.Fatalf("unknown acknowledgement changed outcomes to %+v", snapshot.RecoveryOutcomes)
+	}
+	AcknowledgeRecoveryOutcome(&snapshot, want[0])
+	AcknowledgeRecoveryOutcome(&snapshot, want[1])
+	if len(snapshot.RecoveryOutcomes) != 0 {
+		t.Fatalf("acknowledged every outcome, still have %+v", snapshot.RecoveryOutcomes)
 	}
 }
 

@@ -24,11 +24,33 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
+// acceptAndClaimStart accepts a durable start and claims it as its runner does.
+func acceptAndClaimStart(t *testing.T, sess *Session, params appwire.TurnStartParams) (appwire.TurnStartResponse, queuedInput) {
+	t.Helper()
+	started, err := sess.AcceptClientMutationStart(params)
+	if err != nil {
+		t.Fatalf("AcceptClientMutationStart: %v", err)
+	}
+	claimed, ok, err := sess.claimClientMutationStart()
+	if err != nil || !ok {
+		t.Fatalf("claimClientMutationStart: claimed=%#v ok=%v err=%v", claimed, ok, err)
+	}
+	return started, claimed
+}
+
+// closeAndRestorePersistedSession closes sess and restores it from dir as a
+// later daemon process does. The caller closes the restored session.
+func closeAndRestorePersistedSession(t *testing.T, sess *Session, dir string) *Session {
+	t.Helper()
+	id := sess.ID()
+	sess.Close()
+	return restoreQueuePersistTestSession(t, dir, id)
+}
+
 func TestClientMutation_StartAcceptedRecordRestoresAsRunnableStart(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	sess := newQueuePersistTestSession(t, dir)
-	id := sess.ID()
 	params := appwire.TurnStartParams{
 		ClientMutationID: "start-accepted-recovery",
 		Input: []appwire.InputItem{
@@ -66,9 +88,7 @@ func TestClientMutation_StartAcceptedRecordRestoresAsRunnableStart(t *testing.T)
 	}); err != nil {
 		t.Fatalf("seed accepted start: %v", err)
 	}
-	sess.Close()
-
-	restored := restoreQueuePersistTestSession(t, dir, id)
+	restored := closeAndRestorePersistedSession(t, sess, dir)
 	defer restored.Close()
 
 	wakes := 0
@@ -253,7 +273,6 @@ func TestClientMutation_StartCrashAfterReservationRecoversCompleteIntent(t *test
 	t.Parallel()
 	dir := t.TempDir()
 	sess := newQueuePersistTestSession(t, dir)
-	id := sess.ID()
 	params := appwire.TurnStartParams{
 		ClientMutationID: "start-reservation-crash",
 		Input: []appwire.InputItem{
@@ -285,9 +304,7 @@ func TestClientMutation_StartCrashAfterReservationRecoversCompleteIntent(t *test
 	if !reflect.DeepEqual(payload.Input, params.Input) {
 		t.Fatalf("reserved start input = %#v, want %#v", payload.Input, params.Input)
 	}
-	sess.Close()
-
-	restored := restoreQueuePersistTestSession(t, dir, id)
+	restored := closeAndRestorePersistedSession(t, sess, dir)
 	defer restored.Close()
 	response, err := restored.AcceptClientMutationStart(params)
 	if err != nil {
@@ -307,22 +324,12 @@ func TestClientMutation_StartClaimedWithoutTranscriptRestoresRunnableSameTurn(t 
 	t.Parallel()
 	dir := t.TempDir()
 	sess := newQueuePersistTestSession(t, dir)
-	id := sess.ID()
 	params := appwire.TurnStartParams{
 		ClientMutationID: "start-claimed-recovery",
 		Input:            []appwire.InputItem{{Type: "text", Text: "resume claimed start"}},
 	}
-	started, err := sess.AcceptClientMutationStart(params)
-	if err != nil {
-		t.Fatalf("AcceptClientMutationStart: %v", err)
-	}
-	claimed, ok, err := sess.claimClientMutationStart()
-	if err != nil || !ok {
-		t.Fatalf("claimClientMutationStart: claimed=%#v ok=%v err=%v", claimed, ok, err)
-	}
-	sess.Close()
-
-	restored := restoreQueuePersistTestSession(t, dir, id)
+	started, _ := acceptAndClaimStart(t, sess, params)
+	restored := closeAndRestorePersistedSession(t, sess, dir)
 	defer restored.Close()
 	snapshot := restored.clientMutations.Snapshot()
 	pending := snapshot.PendingExecutions[params.ClientMutationID]
@@ -366,12 +373,9 @@ func TestClientMutation_StartReplayStaysPendingWhileClaimed(t *testing.T) {
 		ClientMutationID: "start-claimed-reflection",
 		Input:            []appwire.InputItem{{Type: "text", Text: "run me"}},
 	}
-	if _, err := sess.AcceptClientMutationStart(params); err != nil {
-		t.Fatalf("AcceptClientMutationStart: %v", err)
-	}
-	claimed, ok, err := sess.claimClientMutationStart()
-	if err != nil || !ok || claimed.ClientMutationID != params.ClientMutationID {
-		t.Fatalf("claimClientMutationStart: claimed=%#v ok=%v err=%v", claimed, ok, err)
+	_, claimed := acceptAndClaimStart(t, sess, params)
+	if claimed.ClientMutationID != params.ClientMutationID {
+		t.Fatalf("claimClientMutationStart claimed = %#v, want %q", claimed, params.ClientMutationID)
 	}
 
 	replayed, err := sess.AcceptClientMutationStart(params)
@@ -392,19 +396,11 @@ func TestClientMutation_StartClaimedWithTranscriptRestoresRunnableWithoutDuplica
 	t.Parallel()
 	dir := t.TempDir()
 	sess := newQueuePersistTestSession(t, dir)
-	id := sess.ID()
 	params := appwire.TurnStartParams{
 		ClientMutationID: "start-incorporated-recovery",
 		Input:            []appwire.InputItem{{Type: "text", Text: "resume after append"}},
 	}
-	started, err := sess.AcceptClientMutationStart(params)
-	if err != nil {
-		t.Fatalf("AcceptClientMutationStart: %v", err)
-	}
-	claimed, ok, err := sess.claimClientMutationStart()
-	if err != nil || !ok {
-		t.Fatalf("claimClientMutationStart: claimed=%#v ok=%v err=%v", claimed, ok, err)
-	}
+	started, claimed := acceptAndClaimStart(t, sess, params)
 	turn := schema.NewTurn(schema.TurnUserInput, admission.BuildUserInputMessage(claimed.Text, admissionImages(claimed.Images), nil))
 	turn.ClientMutationID = claimed.ClientMutationID
 	turn.StableTurnID = claimed.StableTurnID
@@ -418,9 +414,7 @@ func TestClientMutation_StartClaimedWithTranscriptRestoresRunnableWithoutDuplica
 	if err := sess.markClaimedUserTranscriptIncorporated(claimed.ClientMutationID); err != nil {
 		t.Fatalf("mark claimed start incorporated: %v", err)
 	}
-	sess.Close()
-
-	restored := restoreQueuePersistTestSession(t, dir, id)
+	restored := closeAndRestorePersistedSession(t, sess, dir)
 	defer restored.Close()
 	snapshot := restored.clientMutations.Snapshot()
 	pending, ok := snapshot.PendingExecutions[params.ClientMutationID]
@@ -478,23 +472,15 @@ func TestClientMutation_IncorporationFailureWritesOneFailedIdentityBearingUserIt
 	t.Parallel()
 	dir := t.TempDir()
 	sess := newQueuePersistTestSession(t, dir)
-	id := sess.ID()
 	params := appwire.TurnStartParams{
 		ClientMutationID: "start-incorporation-failure",
 		Input:            []appwire.InputItem{{Type: "text", Text: "preserve failed start"}},
 	}
-	started, err := sess.AcceptClientMutationStart(params)
-	if err != nil {
-		t.Fatalf("AcceptClientMutationStart: %v", err)
-	}
-	claimed, ok, err := sess.claimClientMutationStart()
-	if err != nil || !ok {
-		t.Fatalf("claimClientMutationStart: claimed=%#v ok=%v err=%v", claimed, ok, err)
-	}
+	started, claimed := acceptAndClaimStart(t, sess, params)
 	injected := errors.New("deterministic pre-append failure")
 	sess.clientMutationPreAppendFailure = func(schema.Turn) error { return injected }
 
-	err = sess.acceptUserInput(
+	err := sess.acceptUserInput(
 		withQueuedClientMutation(context.Background(), claimed),
 		claimed.Text,
 		claimed.Images,
@@ -539,9 +525,7 @@ func TestClientMutation_IncorporationFailureWritesOneFailedIdentityBearingUserIt
 		}
 	}
 eventsDrained:
-	sess.Close()
-
-	restored := restoreQueuePersistTestSession(t, dir, id)
+	restored := closeAndRestorePersistedSession(t, sess, dir)
 	defer restored.Close()
 	var userTurns, failureTurns int
 	for _, turn := range restored.history {
@@ -582,17 +566,10 @@ func TestClientMutation_StartTranscriptIOFailureRemainsRunnable(t *testing.T) {
 		ClientMutationID: "start-transcript-io-failure",
 		Input:            []appwire.InputItem{{Type: "text", Text: "retry durable append"}},
 	}
-	started, err := sess.AcceptClientMutationStart(params)
-	if err != nil {
-		t.Fatalf("AcceptClientMutationStart: %v", err)
-	}
-	claimed, ok, err := sess.claimClientMutationStart()
-	if err != nil || !ok {
-		t.Fatalf("claimClientMutationStart: claimed=%#v ok=%v err=%v", claimed, ok, err)
-	}
+	started, claimed := acceptAndClaimStart(t, sess, params)
 	injected := errors.New("transcript storage unavailable")
 	sess.clientMutationTranscriptAppend = func(schema.Turn) error { return injected }
-	err = sess.acceptUserInput(
+	err := sess.acceptUserInput(
 		withQueuedClientMutation(context.Background(), claimed),
 		claimed.Text,
 		claimed.Images,
@@ -633,14 +610,7 @@ func TestClientMutation_StartTranscriptIOFailureProcessPathRemainsRunnable(t *te
 		ClientMutationID: "start-process-transcript-io-failure",
 		Input:            []appwire.InputItem{{Type: "text", Text: "retry whole process path"}},
 	}
-	started, err := sess.AcceptClientMutationStart(params)
-	if err != nil {
-		t.Fatalf("AcceptClientMutationStart: %v", err)
-	}
-	claimed, ok, err := sess.claimClientMutationStart()
-	if err != nil || !ok {
-		t.Fatalf("claimClientMutationStart: claimed=%#v ok=%v err=%v", claimed, ok, err)
-	}
+	started, claimed := acceptAndClaimStart(t, sess, params)
 	injected := errors.New("transcript storage unavailable")
 	sess.clientMutationTranscriptAppend = func(schema.Turn) error { return injected }
 	_, err = sess.processInputKindWithProvenance(
@@ -682,14 +652,7 @@ func TestClientMutation_StartLifecycleTerminalizesAfterRunnerCompletion(t *testi
 		ClientMutationID: "start-runner-terminal",
 		Input:            []appwire.InputItem{{Type: "text", Text: "finish this start"}},
 	}
-	started, err := sess.AcceptClientMutationStart(params)
-	if err != nil {
-		t.Fatalf("AcceptClientMutationStart: %v", err)
-	}
-	claimed, ok, err := sess.claimClientMutationStart()
-	if err != nil || !ok {
-		t.Fatalf("claimClientMutationStart: claimed=%#v ok=%v err=%v", claimed, ok, err)
-	}
+	started, claimed := acceptAndClaimStart(t, sess, params)
 	ctx := withQueuedClientMutation(context.Background(), claimed)
 	if _, err := sess.processInputKindWithProvenance(
 		ctx,
@@ -734,14 +697,7 @@ func crashStartIncorporationAtBoundary(t *testing.T, boundary, mutationID, text 
 		ClientMutationID: mutationID,
 		Input:            []appwire.InputItem{{Type: "text", Text: text}},
 	}
-	started, err := sess.AcceptClientMutationStart(params)
-	if err != nil {
-		t.Fatalf("AcceptClientMutationStart: %v", err)
-	}
-	claimed, ok, err := sess.claimClientMutationStart()
-	if err != nil || !ok {
-		t.Fatalf("claimClientMutationStart: claimed=%#v ok=%v err=%v", claimed, ok, err)
-	}
+	started, claimed := acceptAndClaimStart(t, sess, params)
 	failure := errors.New("deterministic pre-append failure")
 	crash := errors.New("simulated crash at " + boundary)
 	sess.clientMutationPreAppendFailure = func(schema.Turn) error { return failure }
@@ -751,7 +707,7 @@ func crashStartIncorporationAtBoundary(t *testing.T, boundary, mutationID, text 
 		}
 		return nil
 	}
-	err = sess.acceptUserInput(
+	err := sess.acceptUserInput(
 		withQueuedClientMutation(context.Background(), claimed),
 		claimed.Text,
 		claimed.Images,
@@ -768,15 +724,13 @@ func TestClientMutation_IncorporationFailureCrashBoundariesRecoverWithoutDuplica
 	t.Parallel()
 	for _, boundary := range []string{"after_user", "after_failure"} {
 		t.Run(boundary, func(t *testing.T) {
-			dir, id, params, started, sess := crashStartIncorporationAtBoundary(
+			dir, _, params, started, sess := crashStartIncorporationAtBoundary(
 				t, boundary, "start-failure-crash-"+boundary, "recover failed start")
 			record := sess.clientMutations.Snapshot().Journal[params.ClientMutationID]
 			if record.ExecutionState != "failureRecording" || record.Failure == nil {
 				t.Fatalf("crash did not retain failure intent: %#v", record)
 			}
-			sess.Close()
-
-			restored := restoreQueuePersistTestSession(t, dir, id)
+			restored := closeAndRestorePersistedSession(t, sess, dir)
 			defer restored.Close()
 			var userTurns, failureTurns int
 			for _, turn := range restored.history {

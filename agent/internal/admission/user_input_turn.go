@@ -1,9 +1,9 @@
 package admission
 
 import (
-	"fmt"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/attachments"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -80,34 +80,15 @@ func persistedAttachmentNote(images []InputImage, files []schema.AttachedFile) s
 		if img.Path == "" && img.Marker == 0 {
 			continue
 		}
-		lines = append(lines, attachmentManifestLine("image", img.Marker, img.Name, img.MediaType, int64(len(img.Data)), img.Path))
+		lines = append(lines, attachments.ManifestLine("image", img.Marker, img.Name, img.MediaType, int64(len(img.Data)), img.Path))
 	}
 	for _, file := range files {
-		lines = append(lines, attachmentManifestLine("file", file.Marker, file.Name, file.MediaType, file.Size, file.Path))
+		lines = append(lines, attachments.ManifestLine("file", file.Marker, file.Name, file.MediaType, file.Size, file.Path))
 	}
 	if len(lines) == 0 {
 		return ""
 	}
 	return sysmsg.Notification("The attachments to this message were saved to disk and can be read again later with the read_file tool:\n" + strings.Join(lines, "\n"))
-}
-
-// attachmentManifestLine renders one attachment for the model: its marker
-// label when the client paired it with the prose, its recorded name, media
-// type and exact byte size, and its path only when the session may promise
-// a read of that path.
-func attachmentManifestLine(kind string, marker int, name, mediaType string, size int64, path string) string {
-	prefix := ""
-	if marker > 0 {
-		prefix = fmt.Sprintf("attached %s %d: ", kind, marker)
-	}
-	details := fmt.Sprintf("(%d bytes)", size)
-	if mediaType != "" {
-		details = fmt.Sprintf("(%s, %d bytes)", mediaType, size)
-	}
-	if path != "" {
-		return fmt.Sprintf("%s%s %s at %s", prefix, name, details, path)
-	}
-	return fmt.Sprintf("%s%s %s", prefix, name, details)
 }
 
 // skillSelectionMarker is the text part a selection-only input carries on its
@@ -125,21 +106,4 @@ func skillInputNames(input *schema.SkillInputRecord) []string {
 		return nil
 	}
 	return input.Names
-}
-
-// AppendSelectedCommands keeps original input in its own content part. Bodies
-// are recorded on the same turn, so restore delivers data, not new invocations.
-func AppendSelectedCommands(message llm.Message, input *schema.CommandInputRecord, bodies []string) llm.Message {
-	if input == nil {
-		return message
-	}
-	for _, body := range bodies {
-		if strings.TrimSpace(body) != "" {
-			message.Content = append(message.Content, llm.ContentPart{Kind: llm.ContentText, Text: "\n\n" + body})
-		}
-	}
-	if strings.TrimSpace(message.Text()) == "" {
-		message.Content = append(message.Content, llm.ContentPart{Kind: llm.ContentText, Text: "[command selection: " + strings.Join(input.Names, ", ") + "]"})
-	}
-	return message
 }

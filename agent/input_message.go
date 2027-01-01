@@ -1,8 +1,6 @@
 package agent
 
 import (
-	"strings"
-
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/schema"
@@ -81,17 +79,4 @@ func (s *Session) modelFacingFiles(files []schema.AttachedFile) []schema.Attache
 		}
 	}
 	return out
-}
-
-// attachedFileSummary names a turn's attachments for a surface that needs a
-// one-line identity (a title, a search string, an activity label) when the
-// turn carries no prose of its own.
-func attachedFileSummary(files []schema.AttachedFile) string {
-	names := make([]string, 0, len(files))
-	for _, file := range files {
-		if name := strings.TrimSpace(file.Name); name != "" {
-			names = append(names, name)
-		}
-	}
-	return strings.Join(names, ", ")
 }

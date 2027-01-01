@@ -16,6 +16,32 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
+// acceptTextSteer submits a text steer through the durable client mutation
+// path and returns its params and acceptance response.
+func acceptTextSteer(t *testing.T, sess *Session, id, text string) (appwire.TurnSteerParams, appwire.TurnSteerResponse) {
+	t.Helper()
+	params := appwire.TurnSteerParams{
+		ClientMutationID: id,
+		Input:            []appwire.InputItem{{Type: "text", Text: text}},
+	}
+	response, err := sess.AcceptClientMutationSteer(params)
+	if err != nil {
+		t.Fatalf("AcceptClientMutationSteer: %v", err)
+	}
+	return params, response
+}
+
+// claimSteeringHead claims the next steering message and fails when none is
+// queued.
+func claimSteeringHead(t *testing.T, sess *Session) steeringMessage {
+	t.Helper()
+	msg, ok := sess.popSteeringHead()
+	if !ok {
+		t.Fatal("popSteeringHead returned empty")
+	}
+	return msg
+}
+
 func TestClientMutation_SteerPublicPathUsesDurableAuthority(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
@@ -41,21 +67,11 @@ func TestClientMutation_SteerPublicPathUsesDurableAuthority(t *testing.T) {
 func TestClientMutation_SteerStaysAcceptedUntilDurableAppend(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
-	params := appwire.TurnSteerParams{
-		ClientMutationID: "steer-claim",
-		Input:            []appwire.InputItem{{Type: "text", Text: "look here"}},
-	}
-	response, err := sess.AcceptClientMutationSteer(params)
-	if err != nil {
-		t.Fatalf("AcceptClientMutationSteer: %v", err)
-	}
+	params, response := acceptTextSteer(t, sess, "steer-claim", "look here")
 	if pending, ok := projectedClientMutation(sess, params.ClientMutationID); !ok || pending.ExecutionState != "accepted" {
 		t.Fatalf("accepted steering projection = %#v, ok=%v", pending, ok)
 	}
-	msg, ok := sess.popSteeringHead()
-	if !ok {
-		t.Fatal("popSteeringHead returned empty")
-	}
+	msg := claimSteeringHead(t, sess)
 	popped := sess.clientMutations.Snapshot()
 	if popped.PendingExecutions[params.ClientMutationID].ExecutionState != "accepted" {
 		t.Fatalf("a popped steer is not accepted in the store: %#v", popped.PendingExecutions[params.ClientMutationID])
@@ -88,18 +104,8 @@ func TestClientMutation_SteerStaysAcceptedUntilDurableAppend(t *testing.T) {
 func TestClientMutation_SteerAppendFailureReturnsSameIdentityRunnable(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
-	params := appwire.TurnSteerParams{
-		ClientMutationID: "steer-append-failure",
-		Input:            []appwire.InputItem{{Type: "text", Text: "retry steer"}},
-	}
-	response, err := sess.AcceptClientMutationSteer(params)
-	if err != nil {
-		t.Fatalf("AcceptClientMutationSteer: %v", err)
-	}
-	msg, ok := sess.popSteeringHead()
-	if !ok {
-		t.Fatal("popSteeringHead returned empty")
-	}
+	params, response := acceptTextSteer(t, sess, "steer-append-failure", "retry steer")
+	msg := claimSteeringHead(t, sess)
 	sess.reflectDurableClientSteering()
 	if got := sess.SteeringQueueSnapshot(); len(got) != 0 {
 		t.Fatalf("claimed steering was reprojected before append outcome: %#v", got)
@@ -123,16 +129,8 @@ func TestClientMutation_SteerAppendFailureReturnsSameIdentityRunnable(t *testing
 func TestClientMutation_SteeringClaimRestoreDoesNotConsumeTurnBudget(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
-	params := appwire.TurnSteerParams{
-		ClientMutationID: "steer-claimed-budget-restore",
-		Input:            []appwire.InputItem{{Type: "text", Text: "restore steering"}},
-	}
-	if _, err := sess.AcceptClientMutationSteer(params); err != nil {
-		t.Fatalf("AcceptClientMutationSteer: %v", err)
-	}
-	if _, ok := sess.popSteeringHead(); !ok {
-		t.Fatal("popSteeringHead returned empty")
-	}
+	params, _ := acceptTextSteer(t, sess, "steer-claimed-budget-restore", "restore steering")
+	claimSteeringHead(t, sess)
 	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.AcceptedTurns = 3
 		return nil
@@ -240,13 +238,7 @@ func TestClientMutation_SteeringProducerReplayStaysReflectedAfterTranscriptIncor
 
 			switch operation {
 			case "steer":
-				params := appwire.TurnSteerParams{
-					ClientMutationID: mutationID,
-					Input:            []appwire.InputItem{{Type: "text", Text: "steer text"}},
-				}
-				if _, err := sess.AcceptClientMutationSteer(params); err != nil {
-					t.Fatalf("AcceptClientMutationSteer: %v", err)
-				}
+				params, _ := acceptTextSteer(t, sess, mutationID, "steer text")
 				replay = func() (appwire.MutationReceipt, error) {
 					response, err := sess.AcceptClientMutationSteer(params)
 					return response.Receipt, err
@@ -291,9 +283,9 @@ func TestClientMutation_SteeringProducerReplayStaysReflectedAfterTranscriptIncor
 				}
 			}
 
-			msg, ok := sess.popSteeringHead()
-			if !ok || msg.ClientMutationID != mutationID {
-				t.Fatalf("claimed steering = %#v, ok=%v", msg, ok)
+			msg := claimSteeringHead(t, sess)
+			if msg.ClientMutationID != mutationID {
+				t.Fatalf("claimed steering = %#v, want %q", msg, mutationID)
 			}
 			if sess.consumeSteeringMessage(msg) == steeringAppendFailed {
 				t.Fatal("consumeSteeringMessage did not durably incorporate steering")
@@ -425,12 +417,7 @@ func TestClientMutationSteerCarriesThroughTheJournalRecordNotTheQueueEntry(t *te
 	disarmTestInterruptFence(t, sess)
 
 	// A steer writes a journal record without adding a queue entry.
-	if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
-		ClientMutationID: "mutation-steer-carry",
-		Input:            []appwire.InputItem{{Type: "text", Text: "steered note"}},
-	}); err != nil {
-		t.Fatalf("accept steer: %v", err)
-	}
+	acceptTextSteer(t, sess, "mutation-steer-carry", "steered note")
 	snapshot := sess.clientMutations.Snapshot()
 	steerRecord, ok := snapshot.Journal["mutation-steer-carry"]
 	if !ok || steerRecord.Method != mutationstore.MethodSteer {

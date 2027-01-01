@@ -532,11 +532,6 @@ func activeIncorporatedQueueMutation(snapshot *mutationstore.Snapshot) (string, 
 	return "", appwire.PendingMutation{}, false
 }
 
-func isClaimableStartPending(pending appwire.PendingMutation) bool {
-	return pending.Method == mutationstore.MethodStart &&
-		(pending.ExecutionState == "accepted" || pending.ExecutionState == "incorporated")
-}
-
 // claimableClientMutationStartIDs returns the mutation ids of the starts the
 // claim path may claim, in the order the user spoke them: the inherited
 // recovered turn first, then each follow-up in reserved turn sequence order.
@@ -561,7 +556,7 @@ func (s *Session) claimableClientMutationStartIDs(snapshot *mutationstore.Snapsh
 	}
 	startIDs := make([]string, 0, len(snapshot.PendingExecutions))
 	for id, pending := range snapshot.PendingExecutions {
-		if !isClaimableStartPending(pending) || admission.StartParked(snapshot, pending) {
+		if !admission.IsClaimableStartPending(pending) || admission.StartParked(snapshot, pending) {
 			continue
 		}
 		startIDs = append(startIDs, id)
@@ -621,7 +616,7 @@ func (s *Session) claimableClientMutationStartIDs(snapshot *mutationstore.Snapsh
 		// their own, so the mutation id decides rather than the map.
 		return strings.Compare(a, b)
 	})
-	if len(startIDs) > 0 && steeringWaitsAheadOfStart(snapshot, steering, snapshot.PendingExecutions[startIDs[0]]) {
+	if len(startIDs) > 0 && admission.SteeringWaitsAheadOfStart(snapshot, steering.inFlight, steering.parked, snapshot.PendingExecutions[startIDs[0]]) {
 		return nil
 	}
 	return startIDs
@@ -1257,7 +1252,7 @@ func (s *Session) hasWakeableClientMutationStart() bool {
 			return
 		}
 		for _, pending := range snapshot.PendingExecutions {
-			if !isClaimableStartPending(pending) || pending.TurnID == "" || admission.StartParked(snapshot, pending) {
+			if !admission.IsClaimableStartPending(pending) || pending.TurnID == "" || admission.StartParked(snapshot, pending) {
 				continue
 			}
 			if pending.ExecutionState == "incorporated" && snapshot.ActiveTurnID == pending.TurnID {
@@ -1289,7 +1284,7 @@ func (s *Session) hasWakeableClientMutationStart() bool {
 // make every idle-interval refusal the next wake sender and retry a failing
 // steer once per interval -- the paced retry the queue path declines. A steer
 // parked by a Stop is the durable SteeringHeld flag instead, which the
-// hasPendingUserInputToRun gate and steeringCarrierRailOpen already honour.
+// hasPendingUserInputToRun gate and admission.SteeringCarrierRailOpen already honour.
 func (s *Session) wakeRunnableInputAfterResidency() {
 	// A pending start is admitted through the same lease, and its own wake
 	// (sent once at acceptance) has already been consumed by the refused

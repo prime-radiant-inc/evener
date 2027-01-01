@@ -78,14 +78,35 @@ continue opening cleanly.
 ## Queue, steering and Stop holds
 
 The [live inbox](../../agent/internal/admission/inbox.go) tracks queued messages and steering,
-including steers a turn has taken but has yet to record. The session decides
-when a turn can take that work. Native and headless sessions use the same
+including steers a turn has taken but has yet to record. The session keeps its
+locks and live publication and decides when a turn can take that work. Native
+and headless sessions use the same
 [queue and steering commands](../../agent/internal/admission/commands.go)
-and [claims](../../agent/internal/admission/claims.go). The mutation journal
-keeps accepted client input recoverable across restarts.
+and [claims](../../agent/internal/admission/claims.go).
+[Admission](../../agent/internal/admission/carrier.go) owns the open steering
+rail, carrier priority and whether waiting steering precedes a start or queued
+message. The [mutation journal](../../agent/internal/mutationstore/store.go)
+owns accepted input records, pending-turn settlement, persisted recovery
+outcomes and selected command preparation evidence across restarts.
 Recovery matches both the mutation ID and the reserved turn ID before treating
-claimed input as delivered. A stopped session shows the same waiting input
-without writing the recovery result to disk.
+claimed input as delivered. [Admission](../../agent/internal/admission/stop.go)
+applies recovered steering evidence, while
+[mutationstore](../../agent/internal/mutationstore/transitions.go) settles
+pending turns and acknowledges recovery outcomes. A stopped session shows the
+same waiting input without writing the recovery result to disk.
+Command selection resolves catalog keys and expands bodies in
+[session command selection](../../agent/session_command_selection.go), records
+preparation evidence in [mutationstore](../../agent/internal/mutationstore/store.go),
+and [admission](../../agent/internal/admission/commands.go) appends selected
+bodies beside the original input. The
+[attachment store](../../agent/internal/attachments/uploads.go) stages and
+publishes input files, and [formats their model manifest and summaries](../../agent/internal/attachments/presentation.go);
+Session keeps locks, persistence order and live publication.
+[Admission](../../agent/internal/admission/user_input_turn.go) builds the
+recorded user-input turn from prose, images, materialized files and typed skill
+or command selections, and
+[validates staged attachment paths](../../agent/internal/admission/input.go)
+before the session appends the turn.
 
 A steer that reaches a session whose daemon has died wakes it, as a sent or
 queued message does: a client may still show a turn whose daemon has just died,
