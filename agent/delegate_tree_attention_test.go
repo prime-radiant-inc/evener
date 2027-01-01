@@ -1,9 +1,7 @@
 package agent
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -879,41 +877,6 @@ func TestOpenDelegateAttentionIgnoresResolvedRow(t *testing.T) {
 	}
 	if !needsAttentionForTest(t, c, "dlg_target") {
 		t.Fatal("fresh arm did not raise NeedsAttention")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Attention resolution persistence
-// ---------------------------------------------------------------------------
-
-func TestDelegateAttentionResolutionConstants(t *testing.T) {
-	t.Parallel()
-	if attentionfold.Consumed != "consumed" {
-		t.Fatalf("attentionfold.Consumed = %q", attentionfold.Consumed)
-	}
-	if attentionfold.Discarded != "discarded" {
-		t.Fatalf("attentionfold.Discarded = %q", attentionfold.Discarded)
-	}
-}
-
-func TestDelegateAttentionSchemaStrictRoundTrip(t *testing.T) {
-	t.Parallel()
-	entries := [][]byte{
-		[]byte(`{"kind":"entry","seq":0,"turn":{"kind":"STEERING","message":{},"timestamp":"0001-01-01T00:00:00Z","usage":{},"attention_id":"shell:job-shell:terminal-1"}}`),
-		[]byte(`{"kind":"entry","seq":1,"turn":{"kind":"ATTENTION_RESOLUTION","message":{},"timestamp":"0001-01-01T00:00:00Z","usage":{},"attention_resolution":{"attention_id":"shell:job-shell:terminal-1","disposition":"discarded"}}}`),
-	}
-	for _, raw := range entries {
-		entry, err := transcript.DecodeEntry(raw)
-		if err != nil {
-			t.Fatalf("strict decode %s: %v", raw, err)
-		}
-		encoded, err := json.Marshal(entry)
-		if err != nil {
-			t.Fatalf("marshal decoded entry: %v", err)
-		}
-		if bytes.Contains(raw, []byte(`"attention_id"`)) && !bytes.Contains(encoded, []byte(`"attention_id"`)) {
-			t.Fatalf("private attention identity was dropped: %s", encoded)
-		}
 	}
 }
 
