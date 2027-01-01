@@ -352,3 +352,49 @@ func TestMaybeAutoSave_FailureEmitsWarning(t *testing.T) {
 		t.Fatal("failed autosave emitted no warning")
 	}
 }
+
+// TestContextPressure_NilContextMgr covers the nil contextMgr path (line
+// 200-201).
+func TestContextPressure_NilContextMgr(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	if got := s.contextPressure(); got != 0 {
+		t.Fatalf("expected 0, got %f", got)
+	}
+}
+
+// TestClosingOrClosedLocked covers the closing/closed check.
+func TestClosingOrClosedLocked(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	if s.closingOrClosedLocked() {
+		t.Fatal("expected false for non-closing, non-closed session")
+	}
+	s.closing = true
+	if !s.closingOrClosedLocked() {
+		t.Fatal("expected true for closing session")
+	}
+	s.closing = false
+	s.state = SessionClosed
+	if !s.closingOrClosedLocked() {
+		t.Fatal("expected true for closed session")
+	}
+}
+
+// TestSetStateIfOpenLocked covers the setStateIfOpenLocked function (lines
+// 213-218).
+func TestSetStateIfOpenLocked(t *testing.T) {
+	t.Parallel()
+	s := &Session{state: SessionIdle}
+	s.setStateIfOpenLocked(SessionProcessing)
+	if s.state != SessionProcessing {
+		t.Fatalf("state = %v, want SessionProcessing", s.state)
+	}
+
+	// Should be a no-op when closing.
+	s.closing = true
+	s.setStateIfOpenLocked(SessionIdle)
+	if s.state != SessionProcessing {
+		t.Fatalf("state changed while closing: %v", s.state)
+	}
+}

@@ -666,7 +666,7 @@ func openRestoredTranscript(cfg *SessionConfig, meta *schema.SessionMeta, client
 	if cfg.StateDir != "" {
 		tpath := schema.SessionTranscriptPath(cfg.StateDir, meta.ID)
 		var openErr error
-		resumeTranscript, transcriptEntries, resumeStored, openErr = transcript.OpenWriterForRestore(tpath, meta.ID, releaseSupersededEntry(cfg.ResultToolName, failures))
+		resumeTranscript, transcriptEntries, resumeStored, openErr = transcript.OpenWriterForRestore(tpath, meta.ID, conversation.ReleaseSupersededEntry(cfg.ResultToolName, failures))
 		if openErr != nil && !errors.Is(openErr, os.ErrNotExist) {
 			return nil, nil, nil, nil, fmt.Errorf("open transcript for resume: %w", openErr)
 		}
@@ -1235,7 +1235,7 @@ func (s *Session) restoreDerivedSessionState(meta *schema.SessionMeta, divergenc
 	// restores the answer pause; it shares SessionAwaiting with an ask round.
 	// Read from the full durable transcript so compaction can reclaim later
 	// quiet wakes without losing the paused turn identity.
-	awaitingAnswer, awaitingAnswerTurnID := admission.DeriveRestoredAwaitingAnswer(transcriptEntries, communicateToolMatcher(s.resultToolName()), meta.DivergenceTurn, steeringProvenance)
+	awaitingAnswer, awaitingAnswerTurnID := admission.DeriveRestoredAwaitingAnswer(transcriptEntries, conversation.CommunicateToolMatcher(s.resultToolName()), meta.DivergenceTurn, steeringProvenance)
 	if awaitingAnswer {
 		restoredState = SessionAwaiting
 	}
