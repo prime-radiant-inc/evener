@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -169,6 +170,52 @@ func SettleWithoutTurn(record *Record, executionState string, response any) erro
 	return nil
 }
 
+// SettlePendingTurnFromCompletion settles a pending execution from the
+// transcript's recorded completion for its turn. Only an interrupted
+// completion may be uncertain; any other completion state is final.
+func SettlePendingTurnFromCompletion(
+	snapshot *Snapshot,
+	id string,
+	pending appwire.PendingMutation,
+	status schema.TurnCompletionStatus,
+	uncertain bool,
+) {
+	executionState := "uncertain"
+	switch status {
+	case schema.TurnCompleted:
+		executionState = "terminal"
+	case schema.TurnFailed:
+		executionState = "failed"
+	case schema.TurnInterrupted:
+		if !uncertain {
+			executionState = "interrupted"
+		}
+	}
+	SettlePendingTurnRecord(snapshot, id, pending, snapshot.Journal[id], executionState)
+}
+
+// SettlePendingTurnRecord retires a pending execution's journal record,
+// releases its budget reservation, and clears the active slot when this turn
+// owns it.
+func SettlePendingTurnRecord(
+	snapshot *Snapshot,
+	id string,
+	pending appwire.PendingMutation,
+	record Record,
+	executionState string,
+) {
+	record.OperationState = OperationTerminal
+	record.ExecutionState = executionState
+	record.ProjectionState = appwire.MutationProjectionReflected
+	record.Payload = nil
+	snapshot.Journal[id] = record
+	delete(snapshot.PendingExecutions, id)
+	delete(snapshot.BudgetReservations, id)
+	if snapshot.ActiveTurnID == pending.TurnID {
+		snapshot.ActiveTurnID = ""
+	}
+}
+
 // RemoveQueueSource releases a queued message's reservations and retires its
 // source record because the message left the queue without running a turn.
 func RemoveQueueSource(snapshot *Snapshot, entry QueueEntry, executionState string) {
@@ -208,6 +255,16 @@ func QueueEntryReserved(snapshot *Snapshot, entryID string) bool {
 		}
 	}
 	return false
+}
+
+// AcknowledgeRecoveryOutcome drops a durable recovery outcome once the owner
+// wrote the transcript rows it calls for. Outcomes remain until this
+// acknowledgement, so a crash or write fault replays them instead of losing
+// the rows.
+func AcknowledgeRecoveryOutcome(snapshot *Snapshot, outcome RecoveredOutcome) {
+	snapshot.RecoveryOutcomes = slices.DeleteFunc(snapshot.RecoveryOutcomes, func(existing RecoveredOutcome) bool {
+		return existing.TurnID == outcome.TurnID && existing.ClientMutationID == outcome.ClientMutationID
+	})
 }
 
 // retakeQueueReservation gives a retried record its queue entries back. A drain

@@ -7,7 +7,6 @@ import (
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/appwire"
 )
 
 // HeadlessTranscriptTurn is the transcript's mark for one client mutation:
@@ -112,7 +111,7 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 				mark, hasMark := index.Turns[id]
 				recordedUser := hasMark && mark.User && (mark.StableTurnID == "" || mark.StableTurnID == pending.TurnID)
 				if completion, ok := index.Completions[pending.TurnID]; ok {
-					settlePendingTurnFromCompletion(snapshot, id, pending, completion)
+					mutationstore.SettlePendingTurnFromCompletion(snapshot, id, pending, completion.Status, completion.Uncertain)
 					continue
 				}
 				if pending.Method == mutationstore.MethodQueue && pending.ExecutionState == "claimed" && !recordedUser {
@@ -120,17 +119,7 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 					// entry to the queue rather than retiring it.
 					continue
 				}
-				record := snapshot.Journal[id]
-				record.OperationState = mutationstore.OperationTerminal
-				record.ExecutionState = "interrupted"
-				record.ProjectionState = appwire.MutationProjectionReflected
-				record.Payload = nil
-				snapshot.Journal[id] = record
-				delete(snapshot.PendingExecutions, id)
-				delete(snapshot.BudgetReservations, id)
-				if snapshot.ActiveTurnID == pending.TurnID {
-					snapshot.ActiveTurnID = ""
-				}
+				mutationstore.SettlePendingTurnRecord(snapshot, id, pending, snapshot.Journal[id], "interrupted")
 				outcome := HeadlessRecoveredOutcome{
 					TurnID:           pending.TurnID,
 					ClientMutationID: id,
@@ -193,11 +182,11 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 			}
 			dispatchedTurns[pending.TurnID] = true
 			if completion, ok := index.Completions[pending.TurnID]; ok {
-				settlePendingTurnFromCompletion(snapshot, id, pending, completion)
+				mutationstore.SettlePendingTurnFromCompletion(snapshot, id, pending, completion.Status, completion.Uncertain)
 				continue
 			}
 			record := snapshot.Journal[id]
-			settlePendingTurnRecord(snapshot, id, pending, record, "uncertain")
+			mutationstore.SettlePendingTurnRecord(snapshot, id, pending, record, "uncertain")
 			outcome := HeadlessRecoveredOutcome{
 				TurnID:           pending.TurnID,
 				ClientMutationID: id,
@@ -286,42 +275,12 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 	return recovery, nil
 }
 
-func settlePendingTurnFromCompletion(snapshot *mutationstore.Snapshot, id string, pending appwire.PendingMutation, completion HeadlessCompletion) {
-	executionState := "uncertain"
-	switch completion.Status {
-	case schema.TurnCompleted:
-		executionState = "terminal"
-	case schema.TurnFailed:
-		executionState = "failed"
-	case schema.TurnInterrupted:
-		if !completion.Uncertain {
-			executionState = "interrupted"
-		}
-	}
-	settlePendingTurnRecord(snapshot, id, pending, snapshot.Journal[id], executionState)
-}
-
-func settlePendingTurnRecord(snapshot *mutationstore.Snapshot, id string, pending appwire.PendingMutation, record mutationstore.Record, executionState string) {
-	record.OperationState = mutationstore.OperationTerminal
-	record.ExecutionState = executionState
-	record.ProjectionState = appwire.MutationProjectionReflected
-	record.Payload = nil
-	snapshot.Journal[id] = record
-	delete(snapshot.PendingExecutions, id)
-	delete(snapshot.BudgetReservations, id)
-	if snapshot.ActiveTurnID == pending.TurnID {
-		snapshot.ActiveTurnID = ""
-	}
-}
-
 // AcknowledgeRecoveryOutcome drops one durable recovery outcome after the
 // owner wrote its transcript rows. A crash or write fault before the ack
 // replays the outcome on the next recovery instead of losing the rows.
 func (s *HeadlessClientMutationStore) AcknowledgeRecoveryOutcome(outcome HeadlessRecoveredOutcome) error {
 	return s.store.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		snapshot.RecoveryOutcomes = slices.DeleteFunc(snapshot.RecoveryOutcomes, func(existing mutationstore.RecoveredOutcome) bool {
-			return existing.TurnID == outcome.TurnID && existing.ClientMutationID == outcome.ClientMutationID
-		})
+		mutationstore.AcknowledgeRecoveryOutcome(snapshot, mutationstore.RecoveredOutcome(outcome))
 		return nil
 	})
 }
