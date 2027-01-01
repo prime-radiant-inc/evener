@@ -22,7 +22,7 @@ import (
 func TestDelegatePresentedAttentionDoesNotEarnSuccessorGeneration(t *testing.T) {
 	var root *Session
 	var fixture coldDelegateFixture
-	fixture = newAttentionDriveFixture(t, &root,
+	fixture, root = newAttentionDriveFixture(t,
 		func(llm.Request) llm.Response {
 			sub := root.subagents.get(fixture.childID)
 			armStableSupervisionAttention(t, sub, "attention:mid-run", "gate job finished: exit 0")
@@ -71,7 +71,7 @@ func TestDelegatePresentedAttentionDoesNotEarnSuccessorGeneration(t *testing.T) 
 func TestDelegateAttentionAfterLastRequestStillWakesTheDelegate(t *testing.T) {
 	var root *Session
 	var fixture coldDelegateFixture
-	fixture = newAttentionDriveFixture(t, &root,
+	fixture, root = newAttentionDriveFixture(t,
 		func(llm.Request) llm.Response {
 			// This request is already built: the attention lands after the
 			// generation's last model boundary.
@@ -103,8 +103,7 @@ func TestDelegateAttentionAfterLastRequestStillWakesTheDelegate(t *testing.T) {
 // model sees, so the generation consumes it like any other presented item and
 // starts no successor for it.
 func TestDelegateAttentionLandingBetweenRequestSnapshotsIsConsumed(t *testing.T) {
-	var root *Session
-	fixture := newAttentionDriveFixture(t, &root,
+	fixture, root := newAttentionDriveFixture(t,
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm") },
 		func(req llm.Request) llm.Response {
 			if !requestContainsText(req, "review finished: approved") {
@@ -144,7 +143,7 @@ func TestDelegateAttentionLandingBetweenRequestSnapshotsIsConsumed(t *testing.T)
 func TestDelegateConsumingPresentedAttentionClearsNeedsAttentionWithoutAParentDrive(t *testing.T) {
 	var root *Session
 	var fixture coldDelegateFixture
-	fixture = newAttentionDriveFixture(t, &root,
+	fixture, root = newAttentionDriveFixture(t,
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm") },
 		func(llm.Request) llm.Response {
 			armStableSupervisionAttention(t, root.subagents.get(fixture.childID), "attention:unserved", "gate job finished: exit 0")
@@ -180,7 +179,7 @@ func TestDelegateConsumingPresentedAttentionClearsNeedsAttentionWithoutAParentDr
 func TestDelegateStopAfterConsumingPresentedAttentionCompletesWithLaterAttentionPending(t *testing.T) {
 	var root *Session
 	var fixture coldDelegateFixture
-	fixture = newAttentionDriveFixture(t, &root,
+	fixture, root = newAttentionDriveFixture(t,
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm") },
 		func(llm.Request) llm.Response {
 			armStableSupervisionAttention(t, root.subagents.get(fixture.childID), "attention:presented", "gate job finished: exit 0")
@@ -260,7 +259,7 @@ func TestDelegateStopAfterConsumingPresentedAttentionCompletesWithLaterAttention
 func TestDelegateNeedsAttentionClearRecoversFromATransientFailure(t *testing.T) {
 	var root *Session
 	var fixture coldDelegateFixture
-	fixture = newAttentionDriveFixture(t, &root,
+	fixture, root = newAttentionDriveFixture(t,
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm") },
 		func(llm.Request) llm.Response {
 			armStableSupervisionAttention(t, root.subagents.get(fixture.childID), "attention:clear-retry", "gate job finished: exit 0")
@@ -333,8 +332,7 @@ func childAttentionRow(t *testing.T, sub *subagent, attentionID string) (present
 // drive, so the send's generation is the first to run, and its first request
 // presents it.
 func TestDelegateAttentionPendingBeforeASendIsConsumedByThatSend(t *testing.T) {
-	var root *Session
-	fixture := newAttentionDriveFixture(t, &root,
+	fixture, root := newAttentionDriveFixture(t,
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm") },
 		func(req llm.Request) llm.Response {
 			if !requestContainsText(req, "review finished: approved") {

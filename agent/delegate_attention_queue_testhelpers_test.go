@@ -15,15 +15,14 @@ import (
 // deleted wake maps reading and writing the same durable rows.
 
 // newAttentionDriveFixture builds the cold delegate fixture, scripts its
-// provider with steps, and restores the supervision root into *root. The
-// caller's root variable is set before any scripted step runs, so a step can
-// reach the restored session.
-func newAttentionDriveFixture(t *testing.T, root **Session, steps ...func(llm.Request) llm.Response) coldDelegateFixture {
+// provider with steps, and restores the supervision root. Callers whose steps
+// reach the fixture or root predeclare both and assign the results; no step
+// runs during construction.
+func newAttentionDriveFixture(t *testing.T, steps ...func(llm.Request) llm.Response) (coldDelegateFixture, *Session) {
 	t.Helper()
 	fixture := newColdDelegateFixture(t, "")
 	fixture.adapter.setSteps(steps)
-	*root = restoreSupervisionRoot(t, fixture, nil)
-	return fixture
+	return fixture, restoreSupervisionRoot(t, fixture, nil)
 }
 
 // warmAttentionDelegate starts the fixture child's warm run through the served

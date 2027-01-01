@@ -25,7 +25,7 @@ func TestDelegateAttentionDriveStaleSelectionPreservesNextOwnerRun(t *testing.T)
 	bare := func(llm.Request) llm.Response {
 		return llm.Response{Message: llm.Assistant("bare without communicate")}
 	}
-	fixture = newAttentionDriveFixture(t, &root,
+	fixture, root = newAttentionDriveFixture(t,
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
 		func(llm.Request) llm.Response {
 			if err := root.subagents.get(fixture.childID).sess.Enqueue(context.Background(), "queued follow-up work"); err != nil {
@@ -112,8 +112,7 @@ func TestDelegateAttentionDriveStaleSelectionPreservesNextOwnerRun(t *testing.T)
 // starts no run: one would end unread at once and its end would start the next.
 func TestDelegateAttentionStartsNoRunOnceTheTreesLifetimeIsOver(t *testing.T) {
 	t.Parallel()
-	var root *Session
-	fixture := newAttentionDriveFixture(t, &root,
+	fixture, root := newAttentionDriveFixture(t,
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
 	)
 	lifetime, end := context.WithCancel(context.Background())
@@ -162,7 +161,7 @@ func TestColdDelegateRestoreLeavesTheChildToTheGenerationAWakeStarted(t *testing
 	var fixture coldDelegateFixture
 	restoreDone := make(chan struct{})
 	shellErr := make(chan error, 1)
-	fixture = newAttentionDriveFixture(t, &root, func(llm.Request) llm.Response {
+	fixture, root = newAttentionDriveFixture(t, func(llm.Request) llm.Response {
 		<-restoreDone
 		jm := root.subagents.get(fixture.childID).sess.jobManager
 		run, err := jm.newDelayedShell(shelltool.Request{Command: "true"})
@@ -197,8 +196,7 @@ func TestColdDelegateRestoreLeavesTheChildToTheGenerationAWakeStarted(t *testing
 // its return. The generation bound here stands for that one.
 func TestDelegateRestoreLeavesAResidentChildsBinding(t *testing.T) {
 	t.Parallel()
-	var root *Session
-	fixture := newAttentionDriveFixture(t, &root,
+	fixture, root := newAttentionDriveFixture(t,
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
 	)
 	sub := warmDelegateUnservedRoot(t, root, fixture)

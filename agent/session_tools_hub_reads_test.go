@@ -34,14 +34,9 @@ func (c *managerReadCapture) Invoke(_ context.Context, request appwire.SessionOp
 }
 
 // newManagerHubRoot starts a Manager session and binds client as its hub peer.
-func newManagerHubRoot(t *testing.T, adapter *messagingAdapter, client appwire.SessionHubClient, configure ...func(*SessionConfig)) *Session {
+func newManagerHubRoot(t *testing.T, adapter *messagingAdapter, client appwire.SessionHubClient) *Session {
 	t.Helper()
-	root := newMessagingRoot(t, adapter, func(cfg *SessionConfig) {
-		cfg.Manager = true
-		for _, apply := range configure {
-			apply(cfg)
-		}
-	})
+	root := newMessagingRoot(t, adapter, func(cfg *SessionConfig) { cfg.Manager = true })
 	if client != nil {
 		root.SetHubClient(client)
 	}
@@ -558,9 +553,11 @@ type managerQuestionClient struct {
 func newManagerQuestionSession(t *testing.T, pluginDirs ...string) (*Session, *managerQuestionClient) {
 	t.Helper()
 	client := &managerQuestionClient{}
-	root := newManagerHubRoot(t, newMessagingAdapter(), client, func(cfg *SessionConfig) {
+	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) {
+		cfg.Manager = true
 		cfg.PluginDirs = pluginDirs
 	})
+	root.SetHubClient(client)
 	return root, client
 }
 
