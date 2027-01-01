@@ -232,7 +232,7 @@ round on. Read the session ref off the resulting `/s/local:<SID>` path.
    growth shape as the existing per-round steering appends. It must grow at
    most linearly in rounds, and an empty store must append nothing
    (`notesContextBlock` returns `""`, pinned by
-   `agent/session_notes_context_test.go:TestNotesContextBlockContainsNotesAndURLs`).
+   `agent/session_notes_model_projection_test.go:TestNotesContextBlockContainsNotesAndURLs`).
    Falsify: the count exceeds
    the round count (a call site appending more than once per round), or
    `NOTES_CONTEXT` turns appear from before the note existed (empty state
