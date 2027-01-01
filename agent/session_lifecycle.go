@@ -1820,7 +1820,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 			}
 			if selected := durableSkillSelectionFromContext(ctx); selected != nil {
 				turn.CommandInput = selected.CommandInput
-				turn.Message = appendSelectedCommands(turn.Message, selected.CommandInput, selected.CommandBodies)
+				turn.Message = admission.AppendSelectedCommands(turn.Message, selected.CommandInput, selected.CommandBodies)
 			}
 			if skillInput != nil {
 				turn.SkillState = &schema.SkillTurnState{Input: skillInput}
@@ -1837,7 +1837,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		turn.ConversationInputIDs = s.conversationInputIDs(queuedIdentity.ClientMutationID)
 		if selected := durableSkillSelectionFromContext(ctx); selected != nil {
 			turn.CommandInput = selected.CommandInput
-			turn.Message = appendSelectedCommands(turn.Message, selected.CommandInput, selected.CommandBodies)
+			turn.Message = admission.AppendSelectedCommands(turn.Message, selected.CommandInput, selected.CommandBodies)
 		}
 		turn.ClientMutationID = queuedIdentity.ClientMutationID
 		attachVoicePresentation(&turn, queuedIdentity.VoicePresentation, queuedIdentity.ClientMutationID)

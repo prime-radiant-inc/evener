@@ -1057,7 +1057,7 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 	msg.Images = s.persistInputImages(msg.Images)
 	t := schema.NewTurn(schema.TurnSteering, s.steeringMessageToLLM(msg))
 	t.CommandInput = commandInput
-	t.Message = appendSelectedCommands(t.Message, commandInput, commandBodies)
+	t.Message = admission.AppendSelectedCommands(t.Message, commandInput, commandBodies)
 	t.SteeringSource = msg.Source
 	if msg.Source == events.SteeringSourceUser {
 		t.Authorship = conversation.HumanTranscriptAuthorship()
