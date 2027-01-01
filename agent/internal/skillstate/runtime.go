@@ -145,16 +145,9 @@ func (r *Runtime) SetDiscovery(catalog skill.Catalog, collisions map[string][]sk
 // the host lock when accessing it concurrently.
 func (r *Runtime) Lifecycle() *schema.SkillLifecycleSnapshot { return &r.lifecycle }
 
-// SetLifecycle replaces the live durable skill lifecycle snapshot.
-func (r *Runtime) SetLifecycle(lifecycle schema.SkillLifecycleSnapshot) { r.lifecycle = lifecycle }
-
 // PendingAdmissions returns the queued prepared batches whose admission has
 // not yet reached durable obligations. Callers hold the host lock.
 func (r *Runtime) PendingAdmissions() []*Batch { return r.pendingAdmissions }
-
-// ClearPendingAdmissions clears the in-process retry queue. Callers hold the
-// host lock.
-func (r *Runtime) ClearPendingAdmissions() { r.pendingAdmissions = nil }
 
 // RestoreLifecycle hydrates the runtime's durable lifecycle from metadata,
 // dropping any obligations matched by dropObligation.

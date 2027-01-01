@@ -23,7 +23,6 @@ import (
 type (
 	skillActivationError     = skillstate.ActivationError
 	skillCompactionSaveError = skillstate.CompactionSaveError
-	skillDocError            = skillstate.DocError
 	skillToolState           = skillstate.ToolState
 )
 
@@ -218,10 +217,6 @@ func (s *Session) prepareSkillActivations(ctx context.Context, invocations []ski
 	return s.skills.PrepareActivations(ctx, s.skillHost(), invocations)
 }
 
-func (s *Session) prepareSkillInvocation(ctx context.Context, invocation skillstate.Invocation) (skill.LoadedSkill, error) {
-	return s.skills.PrepareInvocation(ctx, s.skillHost(), invocation)
-}
-
 func (s *Session) mintSkillOperationID() (string, error) {
 	return s.skills.MintOperationID(s.skillHost())
 }
@@ -246,10 +241,6 @@ func (s *Session) dropUnavailableSkillPreloads() {
 		s.cfg.spawn.activatedSkillBodies = bodies
 		s.cfg.spawn.frozenSkillMetadata = frozen
 	}
-}
-
-func (s *Session) skillPreloadAvailableToSession(name, recordedSource string) bool {
-	return s.skills.PreloadAvailable(s.skillHost(), name, recordedSource)
 }
 
 func (s *Session) skillToolActivate(ctx context.Context, skillName, toolCallID string) (any, error) {
@@ -337,14 +328,6 @@ func (s *Session) skillTurnStateForToolRound(calls []llm.ToolCallData, results [
 
 func (s *Session) persistSkillToolObligations(state *schema.SkillTurnState) error {
 	return s.skills.PersistToolObligations(s.skillHost(), state)
-}
-
-func (s *Session) recordSkillCarrierDurably(live, persisted schema.Turn) error {
-	return s.skills.RecordCarrierDurably(s.skillHost(), live, persisted)
-}
-
-func (s *Session) recordSkillDeliveryNotification(message llm.Message, outcome schema.SkillActivationOutcome, obligation schema.SkillDeliveryObligation) error {
-	return s.skills.RecordDeliveryNotification(s.skillHost(), message, outcome, obligation)
 }
 
 func skillDeliveryMessage(note, body string) llm.Message {
