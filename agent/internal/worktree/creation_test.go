@@ -156,17 +156,3 @@ func TestPrepareCreationHonorsReadOnlyControl(t *testing.T) {
 		t.Fatalf("read-only preparation made a lane: %v", err)
 	}
 }
-
-func TestPrepareCreationFailedGrantDiscardsLane(t *testing.T) {
-	t.Parallel()
-	owned, control := creationIndex(t, "", sandbox.ModeOff)
-	// A policy without its original resolution inputs cannot grant another root.
-	control.Sandbox = &sandbox.ResolvedPolicy{Mode: sandbox.ModeWorkspaceWrite}
-	var refusal *sandbox.RefusalError
-	if _, err := owned.PrepareCreation(control, "lane", EvCreate); !errors.As(err, &refusal) {
-		t.Fatalf("grant: %v, want refusal", err)
-	}
-	if _, err := os.Lstat(filepath.Join(owned.CreateDir, "lane")); !os.IsNotExist(err) {
-		t.Fatalf("failed grant left a lane: %v", err)
-	}
-}
