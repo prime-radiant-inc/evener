@@ -1180,6 +1180,32 @@ func TestExecTool_CommunicateIssue627ShapeSucceeds(t *testing.T) {
 	}
 }
 
+// newPreToolUseHookSession builds a session whose PreToolUse prompt hook
+// receives each call's raw input. The returned snapshot reports the hook
+// prompts the session recorded.
+func newPreToolUseHookSession(t *testing.T, answer string) (*Session, func() []string) {
+	t.Helper()
+	sess := newSession(t)
+	sess.stateDir = t.TempDir()
+	var mu sync.Mutex
+	var prompts []string
+	hookClient := llm.NewClient()
+	hookClient.Register(&agenttest.ScriptedAdapter{Provider: "openai", Responder: func(req llm.Request) llm.Response {
+		mu.Lock()
+		prompts = append(prompts, req.Messages[0].Text())
+		mu.Unlock()
+		return llm.Response{Message: llm.Assistant(answer)}
+	}})
+	runner := hooks.NewRunner(hookClient, "gpt-5.2")
+	runner.Add(plugin.HookPreToolUse, plugin.RegisteredHook{Matcher: "*", Type: "prompt", Prompt: "input=$TOOL_INPUT"})
+	sess.hookRunner = runner
+	return sess, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), prompts...)
+	}
+}
+
 func TestSession_PreToolUseHookDoesNotDecodeOrMergeInvalidRawArgumentsIssue831(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1207,20 +1233,7 @@ func TestSession_PreToolUseHookDoesNotDecodeOrMergeInvalidRawArgumentsIssue831(t
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sess := newSession(t)
-			sess.stateDir = t.TempDir()
-			var mu sync.Mutex
-			var prompts []string
-			hookClient := llm.NewClient()
-			hookClient.Register(&agenttest.ScriptedAdapter{Provider: "openai", Responder: func(req llm.Request) llm.Response {
-				mu.Lock()
-				prompts = append(prompts, req.Messages[0].Text())
-				mu.Unlock()
-				return llm.Response{Message: llm.Assistant(`{"hookSpecificOutput":{"updatedInput":{"next":"send_and_end_turn","content":"hook replacement","output":{"message":"","data":{},"artifacts":[]}}}}`)}
-			}})
-			runner := hooks.NewRunner(hookClient, "gpt-5.2")
-			runner.Add(plugin.HookPreToolUse, plugin.RegisteredHook{Matcher: "*", Type: "prompt", Prompt: "input=$TOOL_INPUT"})
-			sess.hookRunner = runner
+			sess, recordedPrompts := newPreToolUseHookSession(t, `{"hookSpecificOutput":{"updatedInput":{"next":"send_and_end_turn","content":"hook replacement","output":{"message":"","data":{},"artifacts":[]}}}}`)
 
 			observed := make(chan struct {
 				repaired []events.ToolCallRepairedData
@@ -1263,8 +1276,7 @@ func TestSession_PreToolUseHookDoesNotDecodeOrMergeInvalidRawArgumentsIssue831(t
 
 			sess.Close()
 			got := <-observed
-			mu.Lock()
-			defer mu.Unlock()
+			prompts := recordedPrompts()
 			if len(prompts) != 1 || prompts[0] != "input=null" {
 				t.Fatalf("hook prompts = %d/%q, want one bounded null input", len(prompts), boundedStringForIssue831(prompts))
 			}
@@ -1292,20 +1304,7 @@ func TestSession_PreToolUseHookDoesNotDecodeOrMergeInvalidRawArgumentsIssue831(t
 
 func TestSession_PreToolUseHookDenialCannotOverrideInvalidRawArgumentsIssue831(t *testing.T) {
 	t.Parallel()
-	sess := newSession(t)
-	sess.stateDir = t.TempDir()
-	var mu sync.Mutex
-	var prompts []string
-	hookClient := llm.NewClient()
-	hookClient.Register(&agenttest.ScriptedAdapter{Provider: "openai", Responder: func(req llm.Request) llm.Response {
-		mu.Lock()
-		prompts = append(prompts, req.Messages[0].Text())
-		mu.Unlock()
-		return llm.Response{Message: llm.Assistant(`{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"hook denial"}}`)}
-	}})
-	runner := hooks.NewRunner(hookClient, "gpt-5.2")
-	runner.Add(plugin.HookPreToolUse, plugin.RegisteredHook{Matcher: "*", Type: "prompt", Prompt: "input=$TOOL_INPUT"})
-	sess.hookRunner = runner
+	sess, recordedPrompts := newPreToolUseHookSession(t, `{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"hook denial"}}`)
 	args := []byte(`{"next":"send_and_end_turn","content":"top-level"}` + strings.Repeat(" ", tool.MaxToolArgumentBytes+1-len(`{"next":"send_and_end_turn","content":"top-level"}`)))
 
 	res := sess.execTool(context.Background(), llm.ToolCallData{ID: "issue831-hook-deny-raw", Name: "communicate", Arguments: args}, "")
@@ -1313,8 +1312,7 @@ func TestSession_PreToolUseHookDenialCannotOverrideInvalidRawArgumentsIssue831(t
 		t.Fatalf("result = %+v, want raw prevalidation error", res)
 	}
 	sess.Close()
-	mu.Lock()
-	defer mu.Unlock()
+	prompts := recordedPrompts()
 	if len(prompts) != 1 || prompts[0] != "input=null" {
 		t.Fatalf("hook prompts = %d/%q, want one bounded null input", len(prompts), boundedStringForIssue831(prompts))
 	}
@@ -1345,20 +1343,7 @@ func TestSession_PreToolUseHookCanDenyOrUpdateValidSchemaInvalidArgumentsIssue83
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sess := newSession(t)
-			sess.stateDir = t.TempDir()
-			var mu sync.Mutex
-			var prompts []string
-			hookClient := llm.NewClient()
-			hookClient.Register(&agenttest.ScriptedAdapter{Provider: "openai", Responder: func(req llm.Request) llm.Response {
-				mu.Lock()
-				prompts = append(prompts, req.Messages[0].Text())
-				mu.Unlock()
-				return llm.Response{Message: llm.Assistant(tc.hookResponse)}
-			}})
-			runner := hooks.NewRunner(hookClient, "gpt-5.2")
-			runner.Add(plugin.HookPreToolUse, plugin.RegisteredHook{Matcher: "*", Type: "prompt", Prompt: "input=$TOOL_INPUT"})
-			sess.hookRunner = runner
+			sess, recordedPrompts := newPreToolUseHookSession(t, tc.hookResponse)
 			callID := "issue831-hook-schema-" + tc.name
 			observed := make(chan *events.ToolCallEndData, 1)
 			go func() {
@@ -1378,8 +1363,7 @@ func TestSession_PreToolUseHookCanDenyOrUpdateValidSchemaInvalidArgumentsIssue83
 			}
 			sess.Close()
 			end := <-observed
-			mu.Lock()
-			defer mu.Unlock()
+			prompts := recordedPrompts()
 			if len(prompts) != 1 || prompts[0] == "input=null" || !strings.Contains(prompts[0], `"next":"not-a-valid-next"`) {
 				t.Fatalf("valid schema-invalid input did not reach hook: %q", boundedStringForIssue831(prompts))
 			}
@@ -1397,28 +1381,14 @@ func TestSession_PreToolUseHookCanDenyOrUpdateValidSchemaInvalidArgumentsIssue83
 
 func TestSession_PreToolUseHookStillReceivesValidSchemaInvalidArgumentsIssue831(t *testing.T) {
 	t.Parallel()
-	sess := newSession(t)
-	sess.stateDir = t.TempDir()
-	var mu sync.Mutex
-	var prompts []string
-	hookClient := llm.NewClient()
-	hookClient.Register(&agenttest.ScriptedAdapter{Provider: "openai", Responder: func(req llm.Request) llm.Response {
-		mu.Lock()
-		prompts = append(prompts, req.Messages[0].Text())
-		mu.Unlock()
-		return llm.Response{Message: llm.Assistant(`{}`)}
-	}})
-	runner := hooks.NewRunner(hookClient, "gpt-5.2")
-	runner.Add(plugin.HookPreToolUse, plugin.RegisteredHook{Matcher: "*", Type: "prompt", Prompt: "input=$TOOL_INPUT"})
-	sess.hookRunner = runner
+	sess, recordedPrompts := newPreToolUseHookSession(t, `{}`)
 
 	res := sess.execTool(context.Background(), llm.ToolCallData{ID: "issue831-hook-schema", Name: "communicate", Arguments: json.RawMessage(`{"next":"not-a-valid-next","content":"top-level","output":{"message":"","data":{},"artifacts":[]}}`)}, "")
 	if !res.IsError || !res.PrevalOnly {
 		t.Fatalf("result = %+v, want schema prevalidation failure", res)
 	}
 	sess.Close()
-	mu.Lock()
-	defer mu.Unlock()
+	prompts := recordedPrompts()
 	if len(prompts) != 1 || prompts[0] == "input=null" || !strings.Contains(prompts[0], `"next":"not-a-valid-next"`) {
 		t.Fatalf("valid schema-invalid input did not reach hook: %q", boundedStringForIssue831(prompts))
 	}

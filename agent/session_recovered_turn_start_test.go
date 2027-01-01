@@ -20,30 +20,11 @@ import (
 // prompt was accepted under.
 func recoveredTurnSession(t *testing.T) (restored *Session, inheritedTurnID, deadMutationID string) {
 	t.Helper()
-	dir := t.TempDir()
-	crashed := newQueuePersistTestSession(t, dir)
-	id := crashed.ID()
-	deadMutationID = "cm-dead-turn"
-	started, err := crashed.AcceptClientMutationStart(appwire.TurnStartParams{
-		ClientMutationID: deadMutationID,
-		Input:            []appwire.InputItem{{Type: "text", Text: "the prompt that died mid-turn"}},
-	})
-	if err != nil {
-		t.Fatalf("AcceptClientMutationStart (dead turn): %v", err)
+	restored, inheritedTurnID, deadMutationID = crashedAcceptedTurnSession(t, false)
+	if got := restored.clientMutations.Snapshot().ActiveTurnID; got != inheritedTurnID {
+		t.Fatalf("restored ActiveTurnID = %q, want the inherited turn %q", got, inheritedTurnID)
 	}
-	// The process dies here: the turn/start is durably accepted and names the
-	// active turn, but nothing ever ran it.
-	crashed.Close()
-
-	restored = restoreQueuePersistTestSession(t, dir, id)
-	t.Cleanup(restored.Close)
-	if got := restored.recoveredTurnID; got != started.Turn.ID {
-		t.Fatalf("recoveredTurnID = %q, want the inherited turn %q", got, started.Turn.ID)
-	}
-	if got := restored.clientMutations.Snapshot().ActiveTurnID; got != started.Turn.ID {
-		t.Fatalf("restored ActiveTurnID = %q, want the inherited turn %q", got, started.Turn.ID)
-	}
-	return restored, started.Turn.ID, deadMutationID
+	return restored, inheritedTurnID, deadMutationID
 }
 
 // recoveredIncorporatedTurnSession builds the durable state the live mid-turn
@@ -56,6 +37,13 @@ func recoveredTurnSession(t *testing.T) (restored *Session, inheritedTurnID, dea
 // found it.
 func recoveredIncorporatedTurnSession(t *testing.T) (restored *Session, inheritedTurnID, deadMutationID string) {
 	t.Helper()
+	return crashedAcceptedTurnSession(t, true)
+}
+
+// crashedAcceptedTurnSession builds a restored session whose dead process had
+// accepted a turn/start, incorporating its user transcript entry when asked.
+func crashedAcceptedTurnSession(t *testing.T, incorporated bool) (restored *Session, inheritedTurnID, deadMutationID string) {
+	t.Helper()
 	dir := t.TempDir()
 	crashed := newQueuePersistTestSession(t, dir)
 	id := crashed.ID()
@@ -67,19 +55,23 @@ func recoveredIncorporatedTurnSession(t *testing.T) (restored *Session, inherite
 	if err != nil {
 		t.Fatalf("AcceptClientMutationStart (dead turn): %v", err)
 	}
-	claimed, ok, err := crashed.claimClientMutationStart()
-	if err != nil || !ok {
-		t.Fatalf("claim the dead turn: claimed=%#v ok=%v err=%v", claimed, ok, err)
+	if incorporated {
+		claimed, ok, err := crashed.claimClientMutationStart()
+		if err != nil || !ok {
+			t.Fatalf("claim the dead turn: claimed=%#v ok=%v err=%v", claimed, ok, err)
+		}
+		if claimed.StableTurnID != started.Turn.ID {
+			t.Fatalf("claim = %q, want the dead turn %q", claimed.StableTurnID, started.Turn.ID)
+		}
+		// The user input turn is written to the transcript and its store mark set
+		// before the model round, so a kill during the round leaves the execution
+		// incorporated.
+		if err := crashed.markClaimedUserTranscriptIncorporated(deadMutationID); err != nil {
+			t.Fatalf("mark the dead turn incorporated: %v", err)
+		}
 	}
-	if claimed.StableTurnID != started.Turn.ID {
-		t.Fatalf("claim = %q, want the dead turn %q", claimed.StableTurnID, started.Turn.ID)
-	}
-	// The user input turn is written to the transcript and its store mark set
-	// before the model round, so a kill during the round leaves the execution
-	// incorporated.
-	if err := crashed.markClaimedUserTranscriptIncorporated(deadMutationID); err != nil {
-		t.Fatalf("mark the dead turn incorporated: %v", err)
-	}
+	// The process dies here: the turn/start is durably accepted and names the
+	// active turn, but nothing ever ran it.
 	crashed.Close()
 
 	restored = restoreQueuePersistTestSession(t, dir, id)
