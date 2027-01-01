@@ -293,3 +293,187 @@ func TestClientMutationOwnership_AfterReservationFaultReleasesOwner(t *testing.T
 	}
 	takeover.Lease.Release()
 }
+
+func TestClientMutationStore_CommandPreparationsPersistAndClone(t *testing.T) {
+	t.Parallel()
+	fs := afero.NewMemMapFs()
+	store, err := New(fs, "/state", "session-1", Faults{})
+	if err != nil {
+		t.Fatalf("new mutation store: %v", err)
+	}
+	for _, id := range []string{"mutation-a", "mutation-b"} {
+		reserved, err := store.Reserve(testClientMutationRequest(t, MethodQueue, id, appwire.TurnQueueParams{ClientMutationID: id}))
+		if err != nil {
+			t.Fatalf("reserve %s: %v", id, err)
+		}
+		reserved.Lease.Release()
+	}
+	if got := store.CommandPreparations("mutation-a"); got != nil {
+		t.Fatalf("initial preparations = %#v, want nil", got)
+	}
+	if got := store.CommandPreparations("missing"); got != nil {
+		t.Fatalf("missing owner preparations = %#v, want nil", got)
+	}
+
+	steps := []CommandPreparation{
+		{Name: "first", State: "in_progress"},
+		{Name: "second", State: "in_progress"},
+		{Name: "third", State: "in_progress"},
+		{Name: "direct", State: "completed", Body: "direct body"},
+		{Name: "second", State: "uncertain"},
+		{Name: "first", State: "completed", Body: "expanded first"},
+		{Name: "second", State: "completed", Body: "expanded second"},
+		{Name: "third", State: "uncertain"},
+	}
+	for _, prepared := range steps {
+		if err := store.SaveCommandPreparation("mutation-a", prepared); err != nil {
+			t.Fatalf("save %s/%s: %v", prepared.Name, prepared.State, err)
+		}
+	}
+	want := []CommandPreparation{
+		{Name: "first", State: "completed", Body: "expanded first"},
+		{Name: "second", State: "completed", Body: "expanded second"},
+		{Name: "third", State: "uncertain"},
+		{Name: "direct", State: "completed", Body: "direct body"},
+	}
+	got := store.CommandPreparations("mutation-a")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("preparations = %#v, want %#v", got, want)
+	}
+	if other := store.CommandPreparations("mutation-b"); other != nil {
+		t.Fatalf("other mutation preparations = %#v, want nil", other)
+	}
+	got[0].Name = "changed"
+	got[0].State = "in_progress"
+	got[0].Body = "changed"
+	if again := store.CommandPreparations("mutation-a"); !reflect.DeepEqual(again, want) {
+		t.Fatalf("caller mutation changed stored preparations: %#v, want %#v", again, want)
+	}
+
+	reloaded, err := New(fs, "/state", "session-1", Faults{})
+	if err != nil {
+		t.Fatalf("reload mutation store: %v", err)
+	}
+	if durable := reloaded.CommandPreparations("mutation-a"); !reflect.DeepEqual(durable, want) {
+		t.Fatalf("durable preparations = %#v, want %#v", durable, want)
+	}
+	if durable := reloaded.CommandPreparations("mutation-b"); durable != nil {
+		t.Fatalf("durable other mutation preparations = %#v, want nil", durable)
+	}
+}
+
+func TestClientMutationStore_CommandPreparationRefusals(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		mutationID string
+		reserve    bool
+		seed       []CommandPreparation
+		attempt    CommandPreparation
+		want       []CommandPreparation
+	}{
+		{
+			name:       "missing durable owner",
+			mutationID: "missing",
+			attempt:    CommandPreparation{Name: "build", State: "in_progress"},
+		},
+		{
+			name:       "in_progress row cannot be saved in progress again",
+			mutationID: "mutation-a",
+			reserve:    true,
+			seed:       []CommandPreparation{{Name: "build", State: "in_progress"}},
+			attempt:    CommandPreparation{Name: "build", State: "in_progress"},
+			want:       []CommandPreparation{{Name: "build", State: "in_progress"}},
+		},
+		{
+			name:       "completed row cannot be replaced",
+			mutationID: "mutation-a",
+			reserve:    true,
+			seed: []CommandPreparation{
+				{Name: "build", State: "in_progress"},
+				{Name: "build", State: "completed", Body: "original"},
+			},
+			attempt: CommandPreparation{Name: "build", State: "completed", Body: "replacement"},
+			want:    []CommandPreparation{{Name: "build", State: "completed", Body: "original"}},
+		},
+		{
+			name:       "completed row cannot be reopened",
+			mutationID: "mutation-a",
+			reserve:    true,
+			seed: []CommandPreparation{
+				{Name: "build", State: "in_progress"},
+				{Name: "build", State: "completed", Body: "original"},
+			},
+			attempt: CommandPreparation{Name: "build", State: "in_progress"},
+			want:    []CommandPreparation{{Name: "build", State: "completed", Body: "original"}},
+		},
+		{
+			name:       "uncertain row cannot be reopened",
+			mutationID: "mutation-a",
+			reserve:    true,
+			seed: []CommandPreparation{
+				{Name: "build", State: "in_progress"},
+				{Name: "build", State: "uncertain"},
+			},
+			attempt: CommandPreparation{Name: "build", State: "in_progress"},
+			want:    []CommandPreparation{{Name: "build", State: "uncertain"}},
+		},
+		{
+			name:       "completed row cannot become uncertain",
+			mutationID: "mutation-a",
+			reserve:    true,
+			seed: []CommandPreparation{
+				{Name: "build", State: "in_progress"},
+				{Name: "build", State: "completed", Body: "original"},
+			},
+			attempt: CommandPreparation{Name: "build", State: "uncertain"},
+			want:    []CommandPreparation{{Name: "build", State: "completed", Body: "original"}},
+		},
+		{
+			name:       "invalid new row leaves committed rows unchanged",
+			mutationID: "mutation-a",
+			reserve:    true,
+			seed:       []CommandPreparation{{Name: "build", State: "in_progress"}},
+			attempt:    CommandPreparation{Name: "other", State: "bogus"},
+			want:       []CommandPreparation{{Name: "build", State: "in_progress"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			fs := afero.NewMemMapFs()
+			store, err := New(fs, "/state", "session-1", Faults{})
+			if err != nil {
+				t.Fatalf("new mutation store: %v", err)
+			}
+			if tt.reserve {
+				reserved, err := store.Reserve(testClientMutationRequest(t, MethodQueue, tt.mutationID, appwire.TurnQueueParams{ClientMutationID: tt.mutationID}))
+				if err != nil {
+					t.Fatalf("reserve %s: %v", tt.mutationID, err)
+				}
+				reserved.Lease.Release()
+			}
+			for _, prepared := range tt.seed {
+				if err := store.SaveCommandPreparation(tt.mutationID, prepared); err != nil {
+					t.Fatalf("seed %s/%s: %v", prepared.Name, prepared.State, err)
+				}
+			}
+			if err := store.SaveCommandPreparation(tt.mutationID, tt.attempt); err == nil {
+				t.Fatal("conflicting preparation saved")
+			}
+			if got := store.CommandPreparations(tt.mutationID); !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("preparations after refusal = %#v, want %#v", got, tt.want)
+			}
+			if _, ok := store.Snapshot().Journal[tt.mutationID]; ok != tt.reserve {
+				t.Fatalf("journal entry presence = %v for %s, want %v", ok, tt.mutationID, tt.reserve)
+			}
+			reloaded, err := New(fs, "/state", "session-1", Faults{})
+			if err != nil {
+				t.Fatalf("reload mutation store: %v", err)
+			}
+			if got := reloaded.CommandPreparations(tt.mutationID); !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("durable preparations after refusal = %#v, want %#v", got, tt.want)
+			}
+		})
+	}
+}
