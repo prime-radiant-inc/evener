@@ -61,16 +61,22 @@ func newStartSessionTestSession(t *testing.T, change func(*SessionConfig)) *Sess
 	return newSession(t, withConfig(cfg))
 }
 
+func newStartSessionWithHub(t *testing.T, change func(*SessionConfig), hub *startSessionHubClient) *Session {
+	t.Helper()
+	root := newStartSessionTestSession(t, change)
+	root.SetHubClient(hub)
+	return root
+}
+
 func TestStartSessionOffersTaskOnlyAndReturnsCanonicalLink(t *testing.T) {
 	t.Parallel()
-	root := newStartSessionTestSession(t, nil)
-	if root.cfg.Manager || root.peerMessagingEnabled() {
-		t.Fatal("fixture must be a spawning-only root")
-	}
 	hub := &startSessionHubClient{create: &appwire.ThreadStartResponse{Thread: appwire.Thread{Evener: appwire.EvenerThread{
 		Ref: "local:child-session", InstanceID: "child-instance",
 	}}}}
-	root.SetHubClient(hub)
+	root := newStartSessionWithHub(t, nil, hub)
+	if root.cfg.Manager || root.peerMessagingEnabled() {
+		t.Fatal("fixture must be a spawning-only root")
+	}
 
 	def, ok := findToolDef(root.ToolDefinitions(), startSessionToolName)
 	if !ok {
@@ -144,9 +150,8 @@ func TestStartSessionUsesOneStableKeyAcrossRetries(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				root := newStartSessionTestSession(t, nil)
 				hub := &startSessionHubClient{errs: tc.errs}
-				root.SetHubClient(hub)
+				root := newStartSessionWithHub(t, nil, hub)
 				got, err := root.startSession(t.Context(), map[string]any{"task": "do the work"})
 				if (err == nil) != tc.wantSuccess {
 					t.Fatalf("error = %v, want success %v", err, tc.wantSuccess)
@@ -174,8 +179,7 @@ func TestStartSessionStaysUncertainWhenRetryRefuses(t *testing.T) {
 			lost,
 			appwire.InvalidRequest("archived").NotAccepted("m"),
 		}}
-		root := newStartSessionTestSession(t, nil)
-		root.SetHubClient(hub)
+		root := newStartSessionWithHub(t, nil, hub)
 		_, err := root.startSession(t.Context(), map[string]any{"task": "work"})
 		if err == nil || definiteRefusal(err) {
 			t.Fatalf("err = %v, want an uncertain outcome", err)
@@ -192,8 +196,7 @@ func TestStartSessionSurfacesPartialSpawnWithoutRetrying(t *testing.T) {
 	partial := appwire.InvalidRequest("session started but initial turn failed").
 		WithThreadStartPartial(createdRef, "partial-instance")
 	hub := &startSessionHubClient{errs: []error{partial}}
-	root := newStartSessionTestSession(t, nil)
-	root.SetHubClient(hub)
+	root := newStartSessionWithHub(t, nil, hub)
 	_, err := root.startSession(t.Context(), map[string]any{"task": "work"})
 	if err == nil {
 		t.Fatal("partial start returned success")
@@ -218,8 +221,7 @@ func TestStartSessionRejectsMissingResponseIdentity(t *testing.T) {
 		"empty ref": {create: &appwire.ThreadStartResponse{}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			root := newStartSessionTestSession(t, nil)
-			root.SetHubClient(hub)
+			root := newStartSessionWithHub(t, nil, hub)
 			if _, err := root.startSession(t.Context(), map[string]any{"task": "work"}); err == nil {
 				t.Fatal("missing authoritative identity was accepted")
 			}
@@ -228,6 +230,27 @@ func TestStartSessionRejectsMissingResponseIdentity(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStartSessionWaitsForFirstTurnHubBinding(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		root := newStartSessionTestSession(t, nil)
+		hub := &startSessionHubClient{}
+		done := make(chan tool.ExecResult, 1)
+		go func() {
+			done <- root.reg.ExecuteCall(t.Context(), root.env, llm.ToolCallData{
+				ID: "start", Name: startSessionToolName, Arguments: json.RawMessage(`{"task":"wait for binding"}`),
+			})
+		}()
+		synctest.Wait()
+		root.SetHubClient(hub)
+		if call := <-done; call.IsError {
+			t.Fatalf("start_session before binding: %s", call.Output)
+		}
+		if len(hub.spawns) != 1 {
+			t.Fatalf("spawn calls = %d, want 1", len(hub.spawns))
+		}
+	})
 }
 
 func requireStartSessionAccess(t *testing.T, root *Session, task string, want bool) {
@@ -285,27 +308,6 @@ func TestStartSessionDoesNotDependOnDelegationManagerOrPeers(t *testing.T) {
 			requireStartSessionAccess(t, root, "independent", true)
 		})
 	}
-}
-
-func TestStartSessionWaitsForFirstTurnHubBinding(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		root := newStartSessionTestSession(t, nil)
-		hub := &startSessionHubClient{}
-		done := make(chan tool.ExecResult, 1)
-		go func() {
-			done <- root.reg.ExecuteCall(t.Context(), root.env, llm.ToolCallData{
-				ID: "start", Name: startSessionToolName, Arguments: json.RawMessage(`{"task":"wait for binding"}`),
-			})
-		}()
-		synctest.Wait()
-		root.SetHubClient(hub)
-		if call := <-done; call.IsError {
-			t.Fatalf("start_session before binding: %s", call.Output)
-		}
-		if len(hub.spawns) != 1 {
-			t.Fatalf("spawn calls = %d, want 1", len(hub.spawns))
-		}
-	})
 }
 
 func TestStartSessionPromptSectionGatedByRootGrant(t *testing.T) {
