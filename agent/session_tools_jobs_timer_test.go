@@ -12,6 +12,23 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
+func watchToolResult(t *testing.T, cfg *watchConfig) watch.ToolResult {
+	t.Helper()
+	value, err := watch.MarshalResult(watchResultFromConfig(cfg, false), 0)
+	if err != nil {
+		t.Fatalf("watch.MarshalResult: %v", err)
+	}
+	state, ok := value.(tool.StateResult)
+	if !ok {
+		t.Fatalf("value = %T, want tool.StateResult", value)
+	}
+	out, ok := state.State.(watch.ToolResult)
+	if !ok {
+		t.Fatalf("state = %T, want watch.ToolResult", state.State)
+	}
+	return out
+}
+
 // TestMarshalWatchResult_TimerFieldsSurviveConfigToToolResult crosses both hops a
 // timer takes on its way to the model: watchResultFromConfig reads the config's
 // seconds and drops the derived progressIntervalMS, and marshalWatchResult routes
@@ -45,18 +62,7 @@ func TestMarshalWatchResult_TimerFieldsSurviveConfigToToolResult(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			value, err := watch.MarshalResult(watchResultFromConfig(tc.cfg, false), 0)
-			if err != nil {
-				t.Fatalf("watch.MarshalResult: %v", err)
-			}
-			state, ok := value.(tool.StateResult)
-			if !ok {
-				t.Fatalf("value = %T, want tool.StateResult", value)
-			}
-			out, ok := state.State.(watch.ToolResult)
-			if !ok {
-				t.Fatalf("state = %T, want watch.ToolResult", state.State)
-			}
+			out := watchToolResult(t, tc.cfg)
 			if out.AfterSeconds != tc.afterSeconds {
 				t.Errorf("after_seconds = %d, want %d", out.AfterSeconds, tc.afterSeconds)
 			}
@@ -81,14 +87,7 @@ func TestMarshalWatchResult_EventEverySurvivesConfigToToolResult(t *testing.T) {
 		events:       []string{"communicate"},
 		triggerEvery: 2,
 	}
-	value, err := watch.MarshalResult(watchResultFromConfig(cfg, false), 0)
-	if err != nil {
-		t.Fatalf("watch.MarshalResult: %v", err)
-	}
-	out, ok := value.(tool.StateResult).State.(watch.ToolResult)
-	if !ok {
-		t.Fatalf("state = %T, want watch.ToolResult", value)
-	}
+	out := watchToolResult(t, cfg)
 	if out.Every != 2 {
 		t.Fatalf("every = %d, want 2", out.Every)
 	}
@@ -108,9 +107,7 @@ func TestJobWatchTool_TimerRefusedWhenTurnEndsProcess(t *testing.T) {
 		{"after_seconds", `{"operation":"create","after_seconds":300}`},
 		{"repeat_seconds", `{"operation":"create","repeat_seconds":300}`},
 	} {
-		res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
-			ID: "refused-" + tc.name, Name: "job_watch", Arguments: json.RawMessage(tc.args),
-		})
+		res := callJobWatchTool(t, s, "refused-"+tc.name, tc.args)
 		if !res.IsError {
 			t.Fatalf("%s run-mode timer create succeeded: %+v", tc.name, res)
 		}
@@ -129,9 +126,7 @@ func TestJobWatchTool_TimerRefusedWhenTurnEndsProcess(t *testing.T) {
 		{"repeat_seconds", `{"operation":"create","repeat_seconds":300,"note":"x"}`, 0, 300},
 	} {
 		served := newTestSession(t)
-		ok := served.reg.ExecuteCall(context.Background(), served.env, llm.ToolCallData{
-			ID: "served-" + tc.name, Name: "job_watch", Arguments: json.RawMessage(tc.args),
-		})
+		ok := callJobWatchTool(t, served, "served-"+tc.name, tc.args)
 		if ok.IsError {
 			t.Fatalf("served %s timer create: %+v", tc.name, ok)
 		}
@@ -151,10 +146,7 @@ func TestJobWatchTool_OneShotDelegateTimerRefused(t *testing.T) {
 	if !s.reportsToParent() {
 		t.Fatal("fixture is not a delegate session")
 	}
-	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
-		ID: "delegate-timer", Name: "job_watch",
-		Arguments: json.RawMessage(`{"operation":"create","repeat_seconds":300}`),
-	})
+	res := callJobWatchTool(t, s, "delegate-timer", `{"operation":"create","repeat_seconds":300}`)
 	if !res.IsError {
 		t.Fatalf("one-shot delegate timer create succeeded: %+v", res)
 	}
@@ -215,10 +207,7 @@ func TestJobWatchTool_OneShotAcceptsProgressWatch(t *testing.T) {
 	s := newSession(t, withEnv(env), withStateDir(t.TempDir()), withConfig(SessionConfig{TurnEndsProcess: true}))
 	t.Cleanup(env.releaseJob)
 	jobID := startBackgroundShellJob(t, s, idleShellCommand)
-	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
-		ID: "one-shot-progress", Name: "job_watch",
-		Arguments: json.RawMessage(`{"operation":"create","source":"` + jobID + `","progress_interval_ms":180000}`),
-	})
+	res := callJobWatchTool(t, s, "one-shot-progress", `{"operation":"create","source":"`+jobID+`","progress_interval_ms":180000}`)
 	if res.IsError {
 		t.Fatalf("one-shot progress source watch failed: %+v", res)
 	}
@@ -240,6 +229,13 @@ func decodeJobWatchToolState(t *testing.T, res tool.ExecResult) watch.ToolResult
 	return state
 }
 
+func callJobWatchTool(t *testing.T, s *Session, id, args string) tool.ExecResult {
+	t.Helper()
+	return s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
+		ID: id, Name: "job_watch", Arguments: json.RawMessage(args),
+	})
+}
+
 // TestJobWatchTool_NegativeTimerReportsTheBoundsError pins which error a
 // negative time field earns. A present nonzero value is a timer create however
 // far out of range it is, so the source defaults to self and the request reaches
@@ -256,9 +252,7 @@ func TestJobWatchTool_NegativeTimerReportsTheBoundsError(t *testing.T) {
 		{"after_seconds", `{"operation":"create","after_seconds":-5}`, "after_seconds must be between 60 and 86400"},
 		{"repeat_seconds", `{"operation":"create","repeat_seconds":-1}`, "repeat_seconds must be between 60 and 3600"},
 	} {
-		res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
-			ID: "c_" + tc.name, Name: "job_watch", Arguments: json.RawMessage(tc.args),
-		})
+		res := callJobWatchTool(t, s, "c_"+tc.name, tc.args)
 		if !res.IsError || !strings.Contains(res.Output, tc.want) {
 			t.Errorf("%s: result = %+v, want the error %q", tc.name, res, tc.want)
 		}
