@@ -781,6 +781,64 @@ func TestDescriptorNameRoundTripAndLegacyTolerance(t *testing.T) {
 	}
 }
 
+func TestDescriptorRestoresResultSchema(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		raw     json.RawMessage
+		want    map[string]any
+		invalid bool
+	}{
+		{name: "absent", raw: nil, want: nil},
+		{name: "empty object", raw: json.RawMessage(`{}`), want: map[string]any{}},
+		{name: "object", raw: json.RawMessage(`{"type":"object","required":["answer"]}`), want: map[string]any{
+			"type":     "object",
+			"required": []any{"answer"},
+		}},
+		{name: "null", raw: json.RawMessage(`null`), want: nil},
+		{name: "malformed JSON", raw: json.RawMessage(`{`), invalid: true},
+		{name: "non-object JSON", raw: json.RawMessage(`[]`), invalid: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			descriptor := Descriptor{ResultSchema: tc.raw}
+			got, err := descriptor.RestoreResultSchema()
+			if tc.invalid {
+				if err == nil {
+					t.Fatal("RestoreResultSchema accepted an invalid committed result schema")
+				}
+				if got != nil {
+					t.Fatalf("RestoreResultSchema returned %#v alongside %v", got, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("RestoreResultSchema: %v", err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("RestoreResultSchema = %#v, want %#v", got, tc.want)
+			}
+		})
+	}
+	t.Run("each restored schema is independent", func(t *testing.T) {
+		t.Parallel()
+		descriptor := Descriptor{ResultSchema: json.RawMessage(`{"type":"object"}`)}
+		first, err := descriptor.RestoreResultSchema()
+		if err != nil {
+			t.Fatalf("RestoreResultSchema: %v", err)
+		}
+		first["type"] = "changed"
+		second, err := descriptor.RestoreResultSchema()
+		if err != nil {
+			t.Fatalf("RestoreResultSchema second call: %v", err)
+		}
+		if second["type"] != "object" {
+			t.Fatalf("second RestoreResultSchema = %#v, want the committed schema", second)
+		}
+	})
+}
+
 func createdEventWithReferenceDescriptor(id string) Event {
 	network := true
 	loopDetection := false

@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -53,18 +52,16 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 	if err != nil {
 		return nil, false, fmt.Errorf("resolve committed delegate profile: %w", err)
 	}
-	resultSchema := make(map[string]any)
-	if len(descriptor.ResultSchema) != 0 {
-		if err := json.Unmarshal(descriptor.ResultSchema, &resultSchema); err != nil {
-			return nil, false, fmt.Errorf("decode committed delegate result schema: %w", err)
+	resultSchema, err := descriptor.RestoreResultSchema()
+	if err != nil {
+		return nil, false, err
+	}
+	if len(resultSchema) != 0 {
+		bound, err := provider.WithCommunicateOutputSchema(profile, resultSchema)
+		if err != nil {
+			return nil, false, fmt.Errorf("bind committed delegate result schema: %w", err)
 		}
-		if len(resultSchema) != 0 {
-			bound, err := provider.WithCommunicateOutputSchema(profile, resultSchema)
-			if err != nil {
-				return nil, false, fmt.Errorf("bind committed delegate result schema: %w", err)
-			}
-			profile = bound
-		}
+		profile = bound
 	}
 	childEnv, wantDir, ownsFresh, err := s.restoreDelegateEnvironmentFor(descriptor, meta, policy)
 	if err != nil {
