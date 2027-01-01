@@ -268,6 +268,13 @@ same vocabulary without `running`.
 `completed` rolls up as success; `failed` and `exhausted` as failure;
 `cancelled` and `stopped` as neutral.
 
+A failed run that ends without reporting (`ended_without_report`) carries
+`silent_failure` evidence in its terminal packet metadata: the final accepted
+provider attempt's normalized finish reason, whether its content was empty,
+that attempt's own token usage, whether the runtime delivered its missing-report
+reminder, and whether an earlier turn exhausted empty-response retries before
+the reminder masked that error. Other outcomes and older packets omit the field.
+
 A start is recorded before the delegate is built, so one that then fails ends its
 run `failed`. The owner gets that failure as the run's report, once; the error in
 the call that started the delegate describes the start and does not replace the

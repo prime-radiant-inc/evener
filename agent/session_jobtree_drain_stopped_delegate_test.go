@@ -154,7 +154,7 @@ func TestRetryActivityRemainsParentVisible(t *testing.T) {
 	descriptor := stableToolDescriptor(f.root, f.delegateID, "")
 	descriptor.ChildSessionID = f.child.ID()
 	sub := &subagent{sess: f.child, startedAt: retryAt.Add(-time.Minute), stableDescriptor: &descriptor}
-	metadata := decodeDelegatePacketMetadata(t, *sub.buildDelegateFinish("", errors.New("failed")).packet)
+	metadata := decodeDelegatePacketMetadata(t, *sub.buildDelegateFinish("", errors.New("failed"), nil).packet)
 	if got := metadata["latest_activity_at"]; got != retryAt.Format(time.RFC3339Nano) {
 		t.Fatalf("terminal latest_activity_at = %#v, want %q", got, retryAt.Format(time.RFC3339Nano))
 	}

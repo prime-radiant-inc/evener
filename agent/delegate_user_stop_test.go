@@ -125,7 +125,7 @@ func TestDelegateFinish_OnlyADirectUserStopReadsStoppedByTheUser(t *testing.T) {
 	if _, err := notUserStop.requestRunCancel(false); err != nil {
 		t.Fatalf("requestRunCancel(false) = %v", err)
 	}
-	if got := readPacketMessage(t, notUserStop.buildDelegateFinish("", context.Canceled)); got != context.Canceled.Error() {
+	if got := readPacketMessage(t, notUserStop.buildDelegateFinish("", context.Canceled, nil)); got != context.Canceled.Error() {
 		t.Fatalf("cancelled without a direct user stop = %q, want the run error's own text %q", got, context.Canceled.Error())
 	}
 
@@ -133,7 +133,7 @@ func TestDelegateFinish_OnlyADirectUserStopReadsStoppedByTheUser(t *testing.T) {
 	if _, err := userStop.requestRunCancel(true); err != nil {
 		t.Fatalf("requestRunCancel(true) = %v", err)
 	}
-	if got := readPacketMessage(t, userStop.buildDelegateFinish("", context.Canceled)); got != delegateUserStopMessage {
+	if got := readPacketMessage(t, userStop.buildDelegateFinish("", context.Canceled, nil)); got != delegateUserStopMessage {
 		t.Fatalf("cancelled with a direct user stop = %q, want %q", got, delegateUserStopMessage)
 	}
 }

@@ -82,7 +82,7 @@ func TestDelegate_TerminalFinishCapturesScratchPath(t *testing.T) {
 		t.Fatal("sandboxed child env reports no scratch dir")
 	}
 
-	metadata := decodeDelegatePacketMetadata(t, *prepared.sub.buildDelegateFinish("", context.Canceled).packet)
+	metadata := decodeDelegatePacketMetadata(t, *prepared.sub.buildDelegateFinish("", context.Canceled, nil).packet)
 	if got := metadata["scratch_path"]; got != wantScratch {
 		t.Fatalf("terminal metadata[scratch_path] = %#v, want %q", got, wantScratch)
 	}

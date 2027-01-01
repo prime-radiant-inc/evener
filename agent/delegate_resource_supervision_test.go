@@ -2777,7 +2777,7 @@ func TestDelegateResourceSupervision_FinalRoundFailedSalvageAddsResumeHint(t *te
 		t.Fatalf("persist final salvage: %v", err)
 	}
 	sub := &subagent{sess: child}
-	packet := sub.buildDelegateFinish("", errors.New("provider failed after partial stream")).packet
+	packet := sub.buildDelegateFinish("", errors.New("provider failed after partial stream"), nil).packet
 	if packet == nil || !containsDelegateSalvageWarning(packet.Warnings) {
 		t.Fatalf("failed final-round warnings = %#v", packetWarnings(packet))
 	}
@@ -2812,7 +2812,7 @@ func TestDelegateResourceSupervision_SuccessExhaustionCancellationStopAndStaleSa
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			packet := tc.sub.buildDelegateFinish("done", tc.err).packet
+			packet := tc.sub.buildDelegateFinish("done", tc.err, nil).packet
 			if packet != nil && containsDelegateSalvageWarning(packet.Warnings) {
 				t.Fatalf("unexpected salvage hint for %s: %#v", tc.name, packet.Warnings)
 			}

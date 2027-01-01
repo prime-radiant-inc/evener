@@ -77,6 +77,18 @@ storage limits, and preview bounds still apply. This contract neither changes
 notification timing nor reconstructs detailed reports absent from historical
 packets.
 
+A failed generation with reason `ended_without_report` carries a
+`silent_failure` object in its terminal packet metadata
+(`delegateRunDiagnostics`, `agent/subagents.go`). It records the final accepted
+provider attempt's normalized finish reason, whether that response had no text
+and no tool calls, that attempt's own token usage snapshot (distinct from the
+run's cumulative usage), whether the runtime delivered its one missing-report
+reminder, and whether an earlier turn exhausted the in-turn empty-response
+retry budget before the reminder masked that error. Reporting, exhausted,
+cancelled, and `run_error` finishes, and packets written before the field
+existed, omit it. Completed provider responses expose no HTTP status at this
+layer, so the record carries none.
+
 ## Effective capability policy
 
 The roster and delegate creation use the same
