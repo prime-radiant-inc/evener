@@ -121,8 +121,9 @@ func TestTranscriptReservationSavedFork(t *testing.T) {
 	if err != nil || !applied {
 		t.Fatalf("native livelock: %v", err)
 	}
-	unlock()
 	checkReservation(t, web, members, false)
+	unlock()
+	checkReservation(t, web, members, true)
 }
 
 func TestTranscriptReservationFamily(t *testing.T) {
@@ -206,10 +207,8 @@ func TestTranscriptReservationOwnershipProtocols(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	meta := schema.SessionMeta{ID: id, ParentSessionID: members[0].Row().ID}
-	members[1] = hubcore.NewPastEntryFromMeta(meta, f.stateDir)
-	checkReservation(t, f.web, members, false)
-	meta.ACPHarness = "acp"
+	checkReservation(t, f.web, members, true)
+	meta := schema.SessionMeta{ID: id, ACPHarness: "acp"}
 	members[1] = hubcore.NewPastEntryFromMeta(meta, f.stateDir)
 	checkReservation(t, f.web, members, false)
 	unlock, applied, err := schema.AcquireSessionLivelock(f.stateDir, id)

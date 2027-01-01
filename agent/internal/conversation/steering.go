@@ -31,6 +31,37 @@ func SteeringOriginFromJournal(journal map[string]mutationstore.Record, id strin
 	return SteeringOrigin{Kind: record.SteeringKind, Method: record.Method}
 }
 
+// ClientMutationSteeringOrigins reports the persisted steering provenance of
+// every journal record that keeps one, keyed by client mutation id. A steering
+// turn's own provenance is its kind, but a turn written before kinds were
+// stamped kept none, and only the record of the mutation that wrote it can
+// still say whether it was a notes update or an ordinary steer. The reader
+// takes only stateMu and does not clone the journal: history escaping runs once
+// per restore over every restored steering turn, and the journal can outgrow
+// the rest of the snapshot. A record that kept neither field cannot decide
+// anything and is left out, so the caller falls back to the turn's own kind and
+// then the write-path text shape. Only the record stored under the client
+// mutation id decides, and the id's spelling is not evidence of anything.
+func ClientMutationSteeringOrigins(store *mutationstore.Store) map[string]SteeringOrigin {
+	if store == nil {
+		return nil
+	}
+	var origins map[string]SteeringOrigin
+	store.Read(func(snapshot *mutationstore.Snapshot) {
+		for id := range snapshot.Journal {
+			origin := SteeringOriginFromJournal(snapshot.Journal, id)
+			if origin.Kind == "" && origin.Method == "" {
+				continue
+			}
+			if origins == nil {
+				origins = make(map[string]SteeringOrigin, len(snapshot.Journal))
+			}
+			origins[id] = origin
+		}
+	})
+	return origins
+}
+
 // Source names who a journaled steering entry speaks for. Another session's
 // message is journaled beside the user's steering but never speaks for them.
 func (o SteeringOrigin) Source() string {

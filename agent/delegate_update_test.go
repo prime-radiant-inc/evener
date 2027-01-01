@@ -368,6 +368,121 @@ func TestDelegateUpdateReachesARunningRootAtItsNextModelBoundary(t *testing.T) {
 	}
 }
 
+// A delegate's earlier generation can finish while its parent is mid-turn,
+// after the parent's last delivery flush: the parent holds that result for its
+// next round. When the parent's very next tool call is a delegate_send with a
+// positive wait to the same delegate, the new generation's result queues behind
+// the held one, which waits on the parent's tool round, which waits on the new
+// generation's result (#3906). The send answers as soon as the new generation
+// finishes, with both results in order, and the held result is consumed by
+// that reply rather than delivered again as a notification.
+func TestDelegateSendWaitAnswersWhileAnEarlierResultIsDeferred(t *testing.T) {
+	t.Parallel()
+	adapter := newMessagingAdapter("Do the first part.")
+	releaseFirstGeneration, firstDeferred := make(chan struct{}), make(chan struct{})
+	var releaseOnce, deferredOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseFirstGeneration) }) }
+	type deferredHeadEvidence struct {
+		sendResult  string
+		nextRequest string
+	}
+	evidence := make(chan deferredHeadEvidence, 1)
+	var (
+		mu         sync.Mutex
+		delegateID string
+		root       *Session
+	)
+	adapter.script("root",
+		func(llm.Request) llm.Response { return delegateToolResponse("create", "Do the first part.") },
+		func(req llm.Request) llm.Response {
+			id := deferredHeadDelegateID.FindString(deferredHeadToolResults(req.Messages))
+			if id == "" {
+				t.Error("delegate creation result named no delegate")
+				return agenttest.FinalResponse("missing delegate")
+			}
+			mu.Lock()
+			delegateID = id
+			mu.Unlock()
+			return delegateSendResponse("send", id, "Do the second part.", 60_000)
+		},
+		func(req llm.Request) llm.Response {
+			evidence <- deferredHeadEvidence{
+				sendResult:  lastToolResultText(req.Messages),
+				nextRequest: deferredHeadToolResults(req.Messages) + messagesText(req.Messages),
+			}
+			return agenttest.FinalResponse("Root done.")
+		},
+	)
+	adapter.script("Do the first part.",
+		func(llm.Request) llm.Response {
+			awaitSignal(t, releaseFirstGeneration, "the first generation's release")
+			return agenttest.ToolCallResponse(communicateCall("child_first", "FIRST_GENERATION_DONE"))
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("child_second", "SECOND_GENERATION_DONE"))
+		},
+	)
+	root = newMessagingRoot(t, adapter, func(cfg *SessionConfig) {
+		cfg.testOnly.delegateDeliveryClassified = func(s *Session, deferred bool) {
+			if s == root && deferred {
+				deferredOnce.Do(func() { close(firstDeferred) })
+			}
+		}
+		// The send is past the parent's last flush here: finish the first
+		// generation now and let the send go on only once the parent has deferred
+		// that result, which is the interleaving CI hit by chance (#3906).
+		cfg.testOnly.delegateSendBeforePositiveWaitAdmission = func() {
+			release()
+			select {
+			case <-firstDeferred:
+			case <-time.After(30 * time.Second):
+			}
+		}
+	})
+	// Cleanups run last-registered first: the blocked first generation is
+	// let go before the session closes.
+	t.Cleanup(release)
+	ctx := tripwireCtx(t)
+	if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	select {
+	case <-firstDeferred:
+	default:
+		t.Fatal("the first generation's result was not deferred behind the parent's turn; the test did not force the interleaving")
+	}
+	var observed deferredHeadEvidence
+	select {
+	case observed = <-evidence:
+	default:
+		t.Fatal("the parent made no final response carrying the delegate_send reply")
+	}
+	sendResult := observed.sendResult
+	first, second := strings.Index(sendResult, "FIRST_GENERATION_DONE"), strings.Index(sendResult, "SECOND_GENERATION_DONE")
+	if first < 0 || second < first {
+		t.Fatalf("delegate_send result = %q, want the held first result and then the second, in order", sendResult)
+	}
+	next := observed.nextRequest
+	if n := strings.Count(next, "FIRST_GENERATION_DONE"); n != 1 {
+		t.Fatalf("the parent's next request carries the first result %d times, want once (in the send's reply, never again as a notification):\n%s", n, next)
+	}
+	mu.Lock()
+	id := delegateID
+	mu.Unlock()
+	if pending := delegateAggregateSnapshot(t, root.delegateController, id).PendingDeliveries; len(pending) != 0 {
+		t.Fatalf("pending deliveries after the reply = %+v, want both acknowledged", pending)
+	}
+	// The reply's turn commits both deliveries to its one call, and the
+	// transcript still folds, as restore needs it to.
+	fold, err := attentionfold.Read(transcriptPath(root.delegateController.stateDir, root.ID()), root.ID())
+	if err != nil {
+		t.Fatalf("fold the root transcript: %v", err)
+	}
+	if fold.DeliveryCommits[delegateDeliveryID(id, 1)] != "send" || fold.DeliveryCommits[delegateDeliveryID(id, 2)] != "send" {
+		t.Fatalf("delivery commits = %v, want both on the send call", fold.DeliveryCommits)
+	}
+}
+
 // An update posted while the parent waits in delegate_send on that delegate
 // rides the wait's reply, after the earlier result the parent was holding and
 // before the new report, labelled as an update, and never arrives again as a

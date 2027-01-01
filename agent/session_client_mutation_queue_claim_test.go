@@ -13,23 +13,28 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/internal/appprojector"
 	"primeradiant.com/evener/llm"
 )
 
-func TestClientMutation_QueueClaimAndTranscriptIncorporationRetainsRunnableIdentity(t *testing.T) {
-	t.Parallel()
-	sess := newTestSession(t)
+// acceptAndPopQueuedMutation queues one text mutation and claims it from the
+// queue head, returning the request for replay checks and the claim.
+func acceptAndPopQueuedMutation(t *testing.T, sess *Session, id, text string) (appwire.TurnQueueParams, appwire.TurnQueueResponse, queuedInput) {
+	t.Helper()
 	params := appwire.TurnQueueParams{
-		ClientMutationID: "queue-claim",
-		Input:            []appwire.InputItem{{Type: "text", Text: "run me"}},
+		ClientMutationID: id,
+		Input:            []appwire.InputItem{{Type: "text", Text: text}},
 	}
 	response, err := sess.AcceptClientMutationQueue(params)
 	if err != nil {
 		t.Fatalf("AcceptClientMutationQueue: %v", err)
 	}
+	return params, response, sess.popQueueHead()
+}
 
-	queued := sess.popQueueHead()
+func TestClientMutation_QueueClaimAndTranscriptIncorporationRetainsRunnableIdentity(t *testing.T) {
+	t.Parallel()
+	sess := newTestSession(t)
+	params, response, queued := acceptAndPopQueuedMutation(t, sess, "queue-claim", "run me")
 	if queued.ClientMutationID != params.ClientMutationID || queued.StableTurnID == "" {
 		t.Fatalf("claimed identity = (%q,%q)", queued.ClientMutationID, queued.StableTurnID)
 	}
@@ -59,36 +64,6 @@ func TestClientMutation_QueueClaimAndTranscriptIncorporationRetainsRunnableIdent
 		t.Fatalf("transcript identity = (%q,%q)", last.ClientMutationID, last.StableTurnID)
 	}
 	assertUserInputEventIdentity(t, sess, params.ClientMutationID, queued.StableTurnID)
-}
-
-func TestClientMutation_QueuePushAndReadNameEachSender(t *testing.T) {
-	t.Parallel()
-	sess := newTestSession(t)
-	if err := sess.Enqueue(context.Background(), "human input"); err != nil {
-		t.Fatal(err)
-	}
-	manager := schema.SessionActor{Kind: "manager", ManagerRef: "local:manager"}
-	evs, stop := captureEvents(sess)
-	_, err := sess.AcceptClientMutationQueueAs(appwire.TurnQueueParams{
-		ClientMutationID: "manager-input",
-		Input:            []appwire.InputItem{{Type: "text", Text: "manager input"}},
-	}, manager)
-	stop()
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []appwire.SessionActor{{Kind: "human"}, admission.WireActor(manager)}
-	projector := appprojector.NewAppEventProjector(sess.ID(), "local:"+sess.ID())
-	var pushed appwire.QueueState
-	for _, ev := range *evs {
-		if ev.Kind == events.EventQueueChanged {
-			pushed = projector.Project(ev)[0].Params.(appwire.ThreadQueueChangedParams).Queue
-		}
-	}
-	queue, _ := sess.ClientMutationProjection()
-	if !slices.Equal(pushed.Actors, want) || !slices.Equal(queue.Actors, want) {
-		t.Fatalf("queue actors: push=%v read=%v, want %v", pushed.Actors, queue.Actors, want)
-	}
 }
 
 // TestClientMutation_QueueReplayStaysPendingWhileClaimed pins the contract for
@@ -138,14 +113,7 @@ func TestClientMutation_QueueReplayStaysPendingWhileClaimed(t *testing.T) {
 func TestClientMutation_CompletedQueueReplayStaysReflectedByTranscript(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
-	params := appwire.TurnQueueParams{
-		ClientMutationID: "queue-terminal-reflection",
-		Input:            []appwire.InputItem{{Type: "text", Text: "complete me"}},
-	}
-	if _, err := sess.AcceptClientMutationQueue(params); err != nil {
-		t.Fatalf("AcceptClientMutationQueue: %v", err)
-	}
-	queued := sess.popQueueHead()
+	params, _, queued := acceptAndPopQueuedMutation(t, sess, "queue-terminal-reflection", "complete me")
 	if err := sess.acceptUserInput(withQueuedClientMutation(context.Background(), queued), queued.Text, nil, nil, false); err != nil {
 		t.Fatalf("acceptUserInput: %v", err)
 	}
@@ -177,14 +145,7 @@ func TestClientMutation_CompletedQueueReplayStaysReflectedByTranscript(t *testin
 func TestClientMutation_QueueAppendFailureReturnsSameIdentityRunnable(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
-	params := appwire.TurnQueueParams{
-		ClientMutationID: "queue-append-failure",
-		Input:            []appwire.InputItem{{Type: "text", Text: "retry me"}},
-	}
-	if _, err := sess.AcceptClientMutationQueue(params); err != nil {
-		t.Fatalf("AcceptClientMutationQueue: %v", err)
-	}
-	queued := sess.popQueueHead()
+	_, _, queued := acceptAndPopQueuedMutation(t, sess, "queue-append-failure", "retry me")
 	sess.clientMutationTranscriptAppend = func(schema.Turn) error {
 		return errors.New("injected transcript append failure")
 	}
@@ -215,14 +176,7 @@ func TestClientMutation_QueueAppendFailureReturnsSameIdentityRunnable(t *testing
 func TestClientMutation_QueueRecoveryUsesFullTranscriptIdentityAfterCompaction(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
-	params := appwire.TurnQueueParams{
-		ClientMutationID: "queue-compacted-identity",
-		Input:            []appwire.InputItem{{Type: "text", Text: "already appended"}},
-	}
-	if _, err := sess.AcceptClientMutationQueue(params); err != nil {
-		t.Fatalf("AcceptClientMutationQueue: %v", err)
-	}
-	queued := sess.popQueueHead()
+	_, _, queued := acceptAndPopQueuedMutation(t, sess, "queue-compacted-identity", "already appended")
 	sess.history = []schema.Turn{schema.NewTurn(schema.TurnSummary, llm.Assistant("compacted context"))}
 	sess.restoredClientMutationTurns = map[string]string{
 		queued.ClientMutationID: queued.StableTurnID,
@@ -243,15 +197,7 @@ func TestClientMutation_QueueRestoreKeepsIncorporatedTurnWithoutDuplicateInput(t
 	t.Parallel()
 	dir := t.TempDir()
 	sess := newQueuePersistTestSession(t, dir)
-	id := sess.ID()
-	params := appwire.TurnQueueParams{
-		ClientMutationID: "queue-incorporated-restore",
-		Input:            []appwire.InputItem{{Type: "text", Text: "resume work"}},
-	}
-	if _, err := sess.AcceptClientMutationQueue(params); err != nil {
-		t.Fatalf("AcceptClientMutationQueue: %v", err)
-	}
-	queued := sess.popQueueHead()
+	params, _, queued := acceptAndPopQueuedMutation(t, sess, "queue-incorporated-restore", "resume work")
 	if err := sess.acceptUserInput(withQueuedClientMutation(context.Background(), queued), queued.Text, nil, nil, false); err != nil {
 		t.Fatalf("acceptUserInput: %v", err)
 	}
@@ -260,9 +206,7 @@ func TestClientMutation_QueueRestoreKeepsIncorporatedTurnWithoutDuplicateInput(t
 	if got := beforeRestart.PendingExecutions[params.ClientMutationID].ProjectionState; got != appwire.MutationProjectionReflected {
 		t.Fatalf("incorporated projection before restart = %q, want reflected", got)
 	}
-	sess.Close()
-
-	restored := restoreQueuePersistTestSession(t, dir, id)
+	restored := closeAndRestorePersistedSession(t, sess, dir)
 	defer restored.Close()
 	snapshot := restored.clientMutations.Snapshot()
 	pending, ok := snapshot.PendingExecutions[params.ClientMutationID]
@@ -334,21 +278,11 @@ func TestClientMutation_QueueClaimedWithoutTranscriptRestoresPendingOnRequeue(t 
 	t.Parallel()
 	dir := t.TempDir()
 	sess := newQueuePersistTestSession(t, dir)
-	id := sess.ID()
-	params := appwire.TurnQueueParams{
-		ClientMutationID: "queue-claimed-recovery",
-		Input:            []appwire.InputItem{{Type: "text", Text: "resume claimed queue"}},
-	}
-	if _, err := sess.AcceptClientMutationQueue(params); err != nil {
-		t.Fatalf("AcceptClientMutationQueue: %v", err)
-	}
-	claimed := sess.popQueueHead()
+	params, _, claimed := acceptAndPopQueuedMutation(t, sess, "queue-claimed-recovery", "resume claimed queue")
 	if claimed.ClientMutationID != params.ClientMutationID {
 		t.Fatalf("popQueueHead claimed = %#v, want %q", claimed, params.ClientMutationID)
 	}
-	sess.Close()
-
-	restored := restoreQueuePersistTestSession(t, dir, id)
+	restored := closeAndRestorePersistedSession(t, sess, dir)
 	defer restored.Close()
 	snapshot := restored.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 1 ||
@@ -374,14 +308,7 @@ func TestClientMutation_QueueClaimedWithoutTranscriptRestoresPendingOnRequeue(t 
 func TestClientMutation_QueueHeadReclaimAfterReturnStaysPending(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
-	params := appwire.TurnQueueParams{
-		ClientMutationID: "queue-head-reclaim",
-		Input:            []appwire.InputItem{{Type: "text", Text: "run me"}},
-	}
-	if _, err := sess.AcceptClientMutationQueue(params); err != nil {
-		t.Fatalf("AcceptClientMutationQueue: %v", err)
-	}
-	claimed := sess.popQueueHead()
+	params, _, claimed := acceptAndPopQueuedMutation(t, sess, "queue-head-reclaim", "run me")
 	if claimed.ClientMutationID != params.ClientMutationID {
 		t.Fatalf("popQueueHead claimed = %#v, want %q", claimed, params.ClientMutationID)
 	}

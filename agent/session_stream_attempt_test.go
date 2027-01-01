@@ -254,7 +254,7 @@ func TestConsumeModelStream_Observation_ContentWindowExcludesPrefixGap(t *testin
 	st := llm.NewChanStream(nil)
 
 	type outcome struct {
-		obs attemptObservation
+		obs model.AttemptObservation
 		err error
 	}
 	done := make(chan outcome, 1)

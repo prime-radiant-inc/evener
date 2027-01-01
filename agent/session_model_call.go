@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -1661,29 +1660,23 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 		if !rejected {
 			return resp, err
 		}
-		batch := replay.MeasureImages(route.Resolved().Protocol, request.Messages)
-		omitted := prepared.omitted
-		dropped := 0
-		for range 3 {
-			next := batch.DropCount(dropped, used-limit)
-			if next == dropped || callCtx.Err() != nil {
+		retry := replay.NewImageByteRetry(route.Resolved().Protocol, request.Messages, prepared.omitted)
+		primary := request.Provider == prepared.request.Provider && request.Model == prepared.request.Model
+		for {
+			omitted, smaller := retry.Next(callCtx, request, used, limit, primary)
+			if !smaller {
 				break
 			}
-			var newlyOmitted replay.OmittedToolImages
-			request.Messages, newlyOmitted = replay.OmitOldestToolImages(request.Messages, next-dropped)
-			dropped = next
 			// Tool images require full history. Reprice the smaller request,
 			// including the primary's measured prefix and only its visible tail.
 			*request = route.WithFullHistoryInputEstimate(*request)
-			if request.Provider == prepared.request.Provider && request.Model == prepared.request.Model {
-				maps.Copy(newlyOmitted, omitted)
-				omitted = newlyOmitted
+			if primary {
 				*request = s.attachFullHistoryInputEstimate(*request, profile, fallbackSource.turns, omitted, len(prepared.systemPrompt))
 			}
 			resetGroup()
 			resp, err = send()
 			if err == nil {
-				s.rememberImageBudget(route.Resolved(), batch, dropped, used, limit)
+				s.rememberImageBudget(route.Resolved(), retry, used, limit)
 				break
 			}
 			if used, limit, rejected = model.ImageByteRejection(err); !rejected {

@@ -241,6 +241,14 @@ func idleStartParams(id string) appwire.TurnStartParams {
 	}
 }
 
+// requireIdleStartRefusal submits one RequireIdle start and requires the busy
+// refusal a blocked session reports.
+func requireIdleStartRefusal(t *testing.T, s *Session, id string) appwire.ErrorData {
+	t.Helper()
+	_, err := s.AcceptClientMutationStart(idleStartParams(id))
+	return requireIdleStartBusy(t, err)
+}
+
 func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 	t.Parallel()
 
@@ -263,16 +271,14 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 			t.Fatalf("replay turn ID = %q, want %q", replay.Turn.ID, first.Turn.ID)
 		}
 		// A distinct RequireIdle mutation while active must reject with ErrorTargetBusy.
-		_, err = s.AcceptClientMutationStart(idleStartParams("mut-idle-2"))
-		requireIdleStartBusy(t, err)
+		requireIdleStartRefusal(t, s, "mut-idle-2")
 	})
 
 	t.Run("rejects when interrupt fence is pending", func(t *testing.T) {
 		t.Parallel()
 		s := newIdleStartSession(t)
 		armTestInterruptFence(t, s, "stop-1")
-		_, err := s.AcceptClientMutationStart(idleStartParams("mut-fence"))
-		requireIdleStartBusy(t, err)
+		requireIdleStartRefusal(t, s, "mut-fence")
 	})
 
 	t.Run("accepts empty-queue post-Stop session and preserves QueueHeld", func(t *testing.T) {
@@ -310,8 +316,7 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 		s.questions.Replace([]admission.AskQuestion{{Header: "q", Question: "Proceed?"}})
 		s.syncIdleBlockedLocked()
 		s.mu.Unlock()
-		_, err := s.AcceptClientMutationStart(idleStartParams("mut-ask"))
-		requireIdleStartBusy(t, err)
+		requireIdleStartRefusal(t, s, "mut-ask")
 	})
 
 	t.Run("rejects awaitingAnswer", func(t *testing.T) {
@@ -321,15 +326,13 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 		s.questions.SetAwaitingAnswer(true, "turn-await")
 		s.syncIdleBlockedLocked()
 		s.mu.Unlock()
-		_, err := s.AcceptClientMutationStart(idleStartParams("mut-await"))
-		requireIdleStartBusy(t, err)
+		requireIdleStartRefusal(t, s, "mut-await")
 	})
 
 	t.Run("rejects pending escalation", func(t *testing.T) {
 		t.Parallel()
 		s := newIdleStartSessionWithEscalation(t)
-		_, err := s.AcceptClientMutationStart(idleStartParams("mut-esc"))
-		requireIdleStartBusy(t, err)
+		requireIdleStartRefusal(t, s, "mut-esc")
 	})
 
 	t.Run("rejects resting queue and preserves QueueHeld", func(t *testing.T) {
@@ -342,8 +345,7 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("mutate: %v", err)
 		}
-		_, err := s.AcceptClientMutationStart(idleStartParams("mut-queue"))
-		requireIdleStartBusy(t, err)
+		requireIdleStartRefusal(t, s, "mut-queue")
 		var held bool
 		s.clientMutations.Read(func(snap *mutationstore.Snapshot) {
 			held = snap.QueueHeld
@@ -380,8 +382,7 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 				}); err != nil {
 					t.Fatalf("mutate: %v", err)
 				}
-				_, err := s.AcceptClientMutationStart(idleStartParams("mut-" + tc.name))
-				requireIdleStartBusy(t, err)
+				requireIdleStartRefusal(t, s, "mut-"+tc.name)
 				var held bool
 				s.clientMutations.Read(func(snap *mutationstore.Snapshot) {
 					held = snap.SteeringHeld
@@ -423,8 +424,7 @@ func TestAcceptClientMutationStart_RequireIdleRefusalsAreNotJournaled(t *testing
 
 	assertBusyAndNotJournaled := func(t *testing.T, s *Session, id string) {
 		t.Helper()
-		_, err := s.AcceptClientMutationStart(idleStartParams(id))
-		data := requireIdleStartBusy(t, err)
+		data := requireIdleStartRefusal(t, s, id)
 		if data.Cause == appwire.JournaledRejectionCause {
 			t.Fatalf("transient RequireIdle refusal carried journaled rejection cause: %+v", data)
 		}

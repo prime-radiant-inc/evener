@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -564,11 +565,7 @@ func TestHeadlessRecoveryLeavesAnUnrecordedStartWaiting(t *testing.T) {
 	}
 	run := func(t *testing.T, store *HeadlessClientMutationStore) string {
 		t.Helper()
-		turnID := start(t, store, "running")
-		if err := store.IncorporateClaim(claim(t, store)); err != nil {
-			t.Fatal(err)
-		}
-		return turnID
+		return startHeadlessClaimedTurn(t, store, "running", "running").TurnID
 	}
 	for name, tc := range map[string]struct {
 		// leave brings the store to where its owner died and names the turns the
@@ -962,5 +959,110 @@ func TestHeadlessInterruptKeepsTheFenceWhenDurabilityRefuses(t *testing.T) {
 	}
 	if snapshot.Journal["start-unsynced"].Payload == nil {
 		t.Fatal("the refusal dropped the recovery payload")
+	}
+}
+
+func TestHeadlessRecoverySteeringOutcomePass(t *testing.T) {
+	t.Parallel()
+	t.Run("sorts mutations and keeps first per turn", func(t *testing.T) {
+		t.Parallel()
+		index := HeadlessTranscriptIndex{
+			Turns: map[string]HeadlessTranscriptTurn{
+				"cm-z":    {TurnID: "turn_1", Steering: true},
+				"cm-b":    {TurnID: "turn_1", Steering: true},
+				"cm-a":    {TurnID: "turn_2", Steering: true},
+				"cm-user": {TurnID: "turn_3", User: true},
+			},
+			Completions: map[string]HeadlessCompletion{},
+		}
+		var recovery HeadlessRecovery
+		recovery.appendSteeringOutcomes(index, nil, "")
+		if len(recovery.Outcomes) != 2 {
+			t.Fatalf("outcomes = %+v, want two", recovery.Outcomes)
+		}
+		for i, want := range []HeadlessRecoveredOutcome{
+			{TurnID: "turn_2", ClientMutationID: "cm-a", Status: "uncertain"},
+			{TurnID: "turn_1", ClientMutationID: "cm-b", Status: "uncertain"},
+		} {
+			got := recovery.Outcomes[i]
+			if got.TurnID != want.TurnID || got.ClientMutationID != want.ClientMutationID || got.Status != want.Status {
+				t.Fatalf("outcome[%d] = %+v, want %+v", i, got, want)
+			}
+		}
+	})
+	t.Run("skips completed dispatched seen and unnamed turns", func(t *testing.T) {
+		t.Parallel()
+		index := HeadlessTranscriptIndex{
+			Turns: map[string]HeadlessTranscriptTurn{
+				"steer-dispatched": {TurnID: "turn_dispatched", Steering: true},
+				"steer-completed":  {TurnID: "turn_completed", Steering: true},
+				"steer-seen":       {TurnID: "turn_seen", Steering: true},
+				"steer-untracked":  {TurnID: "", Steering: true},
+				"steer-fenced":     {TurnID: "turn_fenced", Steering: true},
+				"steer-other":      {TurnID: "turn_other", Steering: true},
+			},
+			Completions: map[string]HeadlessCompletion{
+				"turn_completed": {Status: schema.TurnCompleted},
+			},
+		}
+		recovery := HeadlessRecovery{Outcomes: []HeadlessRecoveredOutcome{
+			{TurnID: "turn_seen", ClientMutationID: "earlier", Status: "uncertain"},
+		}}
+		recovery.appendSteeringOutcomes(index, map[string]bool{"turn_dispatched": true}, "turn_fenced")
+		if len(recovery.Outcomes) != 3 {
+			t.Fatalf("outcomes = %+v, want existing plus two steering outcomes", recovery.Outcomes)
+		}
+		if got := recovery.Outcomes[0]; got.TurnID != "turn_seen" || got.ClientMutationID != "earlier" {
+			t.Fatalf("existing outcome = %+v, want it preserved", got)
+		}
+		for i, want := range []HeadlessRecoveredOutcome{
+			{TurnID: "turn_fenced", ClientMutationID: "steer-fenced", Status: "interrupted"},
+			{TurnID: "turn_other", ClientMutationID: "steer-other", Status: "uncertain"},
+		} {
+			got := recovery.Outcomes[i+1]
+			if got.TurnID != want.TurnID || got.ClientMutationID != want.ClientMutationID || got.Status != want.Status {
+				t.Fatalf("outcome[%d] = %+v, want %+v", i+1, got, want)
+			}
+		}
+	})
+	t.Run("looks up steering evidence lazily with failure first", func(t *testing.T) {
+		t.Parallel()
+		index := HeadlessTranscriptIndex{Turns: map[string]HeadlessTranscriptTurn{
+			"failed":   {Failure: true, Steering: true},
+			"steering": {Steering: true},
+			"user":     {User: true},
+		}}
+		for id, want := range map[string]string{
+			"failed":   "failed",
+			"steering": "incorporated",
+			"user":     "",
+			"missing":  "",
+		} {
+			if got := index.recordedSteering(id); got != want {
+				t.Fatalf("recordedSteering(%q) = %q, want %q", id, got, want)
+			}
+		}
+	})
+}
+
+func BenchmarkHeadlessRecoveryLargeTranscriptIndex(b *testing.B) {
+	store, err := NewHeadlessClientMutationStore(b.TempDir(), headlessSessionID, HeadlessClientMutationConfig{})
+	if err != nil {
+		b.Fatalf("NewHeadlessClientMutationStore: %v", err)
+	}
+	index := HeadlessTranscriptIndex{
+		Turns:       make(map[string]HeadlessTranscriptTurn, 4096),
+		Completions: map[string]HeadlessCompletion{},
+	}
+	for i := range 4096 {
+		id := fmt.Sprintf("turn_%05d", i)
+		index.Turns[id] = HeadlessTranscriptTurn{TurnID: id, User: true}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := store.RecoverTranscribed(index); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

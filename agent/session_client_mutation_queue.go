@@ -170,7 +170,7 @@ func (s *Session) hasPendingUserInputToRun() bool {
 		if !steeringRunnable {
 			return
 		}
-		_, turnID := claimableSteeringCarrier(snapshot, steering, askPending)
+		_, turnID := admission.ClaimableSteeringCarrier(snapshot, steering.inFlight, steering.parked, steering.noStartRunner, askPending)
 		runnable = turnID != ""
 	})
 	return runnable
@@ -371,7 +371,7 @@ func (s *Session) claimSteeringCarrierInput() (queuedInput, error) {
 	askPending := s.HasPendingAsk()
 	var carrier queuedInput
 	err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		if id, turnID := claimableSteeringCarrier(snapshot, steering, askPending); turnID != "" {
+		if id, turnID := admission.ClaimableSteeringCarrier(snapshot, steering.inFlight, steering.parked, steering.noStartRunner, askPending); turnID != "" {
 			// The refusal is part of the claim decision, on the generation this
 			// claim commits against. Returning it from the mutation is what
 			// keeps the refusal from committing anything -- a nil return would
@@ -411,65 +411,6 @@ func (s *Session) claimSteeringCarrierInput() (queuedInput, error) {
 		return queuedInput{}, nil
 	}
 	return carrier, nil
-}
-
-// steeringCarrierRailOpen reports whether the steering rail is open to a claim
-// at all, before asking whether any steer is ready to use it.
-//
-// A Stop parks pending user steering until the user asks for something to run,
-// the same way QueueHeld parks the input queue. Claiming the steering carrier
-// while it is parked would hand the steer to a turn the Stop just ended, so it
-// is refused -- mirroring popQueueHead's QueueHeld gate (issue #174). The steer
-// stays in PendingExecutions/SteeringOrder; nothing moves, so its causal
-// provenance is never at risk (issue #146, Option C).
-func steeringCarrierRailOpen(snapshot *mutationstore.Snapshot) bool {
-	return snapshot.InterruptFence == nil && !snapshot.SteeringHeld && admission.ActiveSlotFree(snapshot)
-}
-
-// claimableSteeringCarrier names the first eligible pending steer and the
-// reserved turn it already owns, or "" when no steer is ready to carry one: the
-// rail is closed, or a waiting start goes first and carries the steering in its
-// own turn. The claim above walks the order once through this; nothing else
-// decides carrier eligibility, so a caller cannot ask a different question of
-// the same order.
-//
-// steering.inFlight holds the steers a turn popped and is appending, and those
-// whose append landed and whose incorporation write the store refused: accepted
-// in the store and absent from the queue. A carrier claimed for one would drain
-// nothing of its own, so it is not eligible.
-//
-// A carrier enters as user input, which a pending ask_user question accepts.
-// While askPending, another session's message is therefore not eligible: it
-// waits for the turn that carries the user's answer.
-func claimableSteeringCarrier(snapshot *mutationstore.Snapshot, steering steeringSample, askPending bool) (clientMutationID, turnID string) {
-	if !steeringCarrierRailOpen(snapshot) {
-		return "", ""
-	}
-	for _, pending := range snapshot.PendingExecutions {
-		if !steering.noStartRunner && isClaimableStartPending(pending) && !admission.StartParked(snapshot, pending) && !steeringWaitsAheadOfStart(snapshot, steering, pending) {
-			return "", ""
-		}
-	}
-	for _, id := range snapshot.SteeringOrder {
-		pending, exists := snapshot.PendingExecutions[id]
-		if !exists || pending.ExecutionState != "accepted" || pending.TurnID == "" {
-			continue
-		}
-		if _, ok := steering.inFlight[id]; ok {
-			continue
-		}
-		if askPending && pending.Method == mutationstore.MethodSessionMessage {
-			continue
-		}
-		return id, pending.TurnID
-	}
-	if len(snapshot.DaemonSteering) > 0 {
-		entry := snapshot.DaemonSteering[0]
-		if entry.TurnID != "" {
-			return entry.ID, entry.TurnID
-		}
-	}
-	return "", ""
 }
 
 // carrierSteerOutcome is the carrier's own question after it drained: what
@@ -1200,8 +1141,8 @@ func (s *Session) recordClientMutationFailure(
 		turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(queued.Text, queued.Images, s.modelFacingFiles(queued.Files), queued.SkillNames))
 		turn.CommandInput = commandInputRecordFromQueued(queued)
 		turn.ClientMutationID = clientMutationID
-		attachVoicePresentation(&turn, queued.VoicePresentation, clientMutationID)
-		setInputAuthor(&turn, s.clientMutationActor(clientMutationID))
+		conversation.AttachVoicePresentation(&turn, queued.VoicePresentation, clientMutationID)
+		conversation.SetInputAuthor(&turn, s.clientMutationActor(clientMutationID))
 		turn.StableTurnID = pending.TurnID
 		turn.Files = cloneAttachedFiles(queued.Files)
 		s.setClientMutationAskEvidence(&turn, clientMutationID, "")

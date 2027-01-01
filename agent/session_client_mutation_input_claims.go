@@ -100,7 +100,7 @@ func HeadlessUserInputTurn(clientMutationID, stableTurnID, text string, actor sc
 	turn := schema.NewTurn(schema.TurnUserInput, llm.User(text))
 	turn.ClientMutationID = clientMutationID
 	turn.StableTurnID = stableTurnID
-	setInputAuthor(&turn, actor)
+	conversation.SetInputAuthor(&turn, actor)
 	if clientMutationID != "" {
 		turn.ConversationInputIDs = []string{"client:" + clientMutationID}
 	}
@@ -116,7 +116,7 @@ func HeadlessSteeringTurn(steer HeadlessSteeringInput, owningTurnID string) sche
 	turn.ClientMutationID = steer.ClientMutationID
 	turn.StableTurnID = steer.StableTurnID
 	turn.OwningTurnID = owningTurnID
-	turn.Actor = turnActor(steer.Actor)
+	turn.Actor = conversation.TurnActor(steer.Actor)
 	if steer.Source == events.SteeringSourceUser {
 		ids := slices.Clone(steer.ConversationInputIDs)
 		if len(ids) == 0 && steer.ClientMutationID != "" {
@@ -282,7 +282,7 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn(askPending bool) (HeadlessIn
 		// Steering reaches a headless session only between turns, so the store
 		// holds all there is to know about it.
 		queueFirst := queueHeadClaimable(snapshot, steeringSample{})
-		if len(startIDs) > 0 && !queueFirst && !steeringWaitsAheadOfStart(snapshot, steeringSample{}, snapshot.PendingExecutions[startIDs[0]]) {
+		if len(startIDs) > 0 && !queueFirst && !admission.SteeringWaitsAheadOfStart(snapshot, nil, false, snapshot.PendingExecutions[startIDs[0]]) {
 			id := startIDs[0]
 			pending := snapshot.PendingExecutions[id]
 			admission.ClaimStart(snapshot, id, pending, snapshot.Journal[id])
@@ -323,7 +323,7 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn(askPending bool) (HeadlessIn
 			return nil
 		}
 		// 3. Pending user steering carrier.
-		if id, turnID := claimableSteeringCarrier(snapshot, steeringSample{}, askPending); id != "" && turnID != "" {
+		if id, turnID := admission.ClaimableSteeringCarrier(snapshot, nil, false, false, askPending); id != "" && turnID != "" {
 			steering := headlessSteeringInputs(snapshot, askPending)
 			if len(steering) > 0 {
 				snapshot.ActiveTurnID = turnID

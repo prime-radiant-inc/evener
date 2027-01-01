@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"time"
 
 	"primeradiant.com/evener/llm"
@@ -14,6 +15,77 @@ type Attempt struct {
 	Duration      time.Duration
 	ContentWindow time.Duration
 	SalvagedBytes int
+}
+
+// AttemptObservation carries one stream attempt's phase/stats back to the
+// retry loop, feeding llm.RetryStream's early-stop rules. It is populated on
+// every return path, including errors, so a mid-stream failure is classified
+// from what the stream actually did.
+type AttemptObservation struct {
+	// Partial is the accumulator's best-effort snapshot at the point of
+	// return — nil only when nothing was accumulated.
+	Partial *llm.Response
+	// Phase classifies the failure per llm.AttemptPhase; meaningful only when
+	// the attempt returned a non-nil error.
+	Phase llm.AttemptPhase
+	// ContentWindow is first-content-event to last-content-event, zero if no
+	// content event was ever seen. Content events are text deltas, reasoning
+	// deltas, and tool-call argument bytes (delta OR end — some adapters,
+	// e.g. google, emit a tool call's complete arguments on end alone, with
+	// no preceding delta) — not wall-clock attempt duration, since SSE
+	// keep-alive comments reset the read timer and let a stalled attempt run
+	// minutes with zero output.
+	ContentWindow time.Duration
+	// SalvagedBytes counts text + tool-arg bytes only; reasoning is never
+	// salvaged even though it moves ContentWindow.
+	SalvagedBytes int
+}
+
+// AttemptObserver tracks one stream attempt's content-event window and
+// classifies its failure phase from the stream's actual events, independent of
+// the response accumulator and the Session.
+type AttemptObserver struct {
+	firstContent time.Time
+	lastContent  time.Time
+	contentSeen  bool
+}
+
+// NoteContent records a content event at the content clock's timestamp. The
+// first event sets both ends of the window so a single content event reports
+// a zero window; contentSeen is tracked separately so an event stamped with
+// the zero time still counts as content.
+func (o *AttemptObserver) NoteContent(at time.Time) {
+	if !o.contentSeen {
+		o.firstContent = at
+		o.contentSeen = true
+	}
+	o.lastContent = at
+}
+
+// Observe builds the attempt's observation from the accumulator's partial
+// snapshot, the terminal error, and the wall-clock start of stream consumption.
+// Phase is classified only when err is non-nil; the wall elapsed read is
+// skipped whenever content was seen or the failure is a read/idle timeout.
+func (o *AttemptObserver) Observe(partial *llm.Response, err error, started time.Time) AttemptObservation {
+	obs := AttemptObservation{
+		Partial:       partial,
+		SalvagedBytes: SalvagedContentBytes(partial),
+	}
+	if o.contentSeen {
+		obs.ContentWindow = o.lastContent.Sub(o.firstContent)
+	}
+	if err == nil {
+		return obs
+	}
+	switch {
+	case o.contentSeen:
+		obs.Phase = llm.PhaseConsume
+	case errors.Is(err, llm.ErrSSEReadTimeout) || errors.Is(err, llm.ErrResponseIdleTimeout) || time.Since(started) >= 30*time.Second:
+		obs.Phase = llm.PhaseSilentStall
+	default:
+		obs.Phase = llm.PhaseFastReject
+	}
+	return obs
 }
 
 // Group is one retry group — a single callModel invocation against one model —

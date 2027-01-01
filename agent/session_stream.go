@@ -52,30 +52,6 @@ func (s *Session) resetCommunicatePreviews(calls map[string]struct{}) {
 	}
 }
 
-// attemptObservation carries one consumeModelStream attempt's phase/stats back
-// to callModel's retry closure, feeding llm.RetryStream's early-stop rules.
-// Populated on every return path, including errors, so a mid-stream failure
-// is classified from what the stream actually did.
-type attemptObservation struct {
-	// Partial is the accumulator's best-effort snapshot at the point of
-	// return — nil only when nothing was accumulated.
-	Partial *llm.Response
-	// Phase classifies the failure per llm.AttemptPhase; meaningful only when
-	// the attempt returned a non-nil error.
-	Phase llm.AttemptPhase
-	// ContentWindow is first-content-event to last-content-event, zero if no
-	// content event was ever seen. Content events are text deltas, reasoning
-	// deltas, and tool-call argument bytes (delta OR end — some adapters,
-	// e.g. google, emit a tool call's complete arguments on end alone, with
-	// no preceding delta) — not wall-clock attempt duration, since SSE
-	// keep-alive comments reset the read timer and let a stalled attempt run
-	// minutes with zero output.
-	ContentWindow time.Duration
-	// SalvagedBytes counts text + tool-arg bytes only; reasoning is never
-	// salvaged even though it moves ContentWindow.
-	SalvagedBytes int
-}
-
 // modelRetryFailFastAfter is the fail-fast budget callModel gives
 // llm.RetryStream: the number of consecutive consume-phase failures that ends
 // a retry group early (llm/stream_retry.go's streak rule). Named here because
@@ -227,7 +203,7 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route m
 			group.Observe(model.Attempt{Phase: llm.PhaseOpen, Err: err, Duration: time.Since(attemptStart)}, nil)
 			return llm.AttemptReport{Phase: llm.PhaseOpen}, err
 		}
-		var obs attemptObservation
+		var obs model.AttemptObservation
 		var consumeErr error
 		result, obs, consumeErr = s.consumeModelStream(ctx, req, st)
 		result.conversation = frozen
@@ -311,9 +287,9 @@ func streamUnavailable(err error) bool {
 }
 
 // consumeModelStream drains one model stream. It returns the assembled
-// response, an attemptObservation classifying the attempt's phase/stats (on
-// every return path, including errors), and the terminal error if any.
-func (s *Session) consumeModelStream(ctx context.Context, req llm.Request, st llm.Stream) (sessionModelResponse, attemptObservation, error) {
+// response, a model.AttemptObservation classifying the attempt's phase/stats
+// (on every return path, including errors), and the terminal error if any.
+func (s *Session) consumeModelStream(ctx context.Context, req llm.Request, st llm.Stream) (sessionModelResponse, model.AttemptObservation, error) {
 	defer st.Close() //nolint:errcheck
 
 	attemptStart := time.Now()
@@ -335,53 +311,27 @@ func (s *Session) consumeModelStream(ctx context.Context, req llm.Request, st ll
 		}
 	}()
 
-	// firstContent/lastContent bound the content-event window — text, tool-arg
-	// (delta or end), and reasoning content only, never wall-clock attempt
-	// duration (spec: SSE keep-alives reset the read timer, so a stalled
-	// attempt can run minutes with zero output; content-event span is what
-	// actually discriminates a cap-shaped cutoff from a stall).
-	var firstContent, lastContent time.Time
-	contentSeen := false
+	// Content events move the attempt's content-clock window — text, tool-arg
+	// (delta or end), and reasoning only; the observation owner measures the
+	// window and classifies the failure phase without reading wall-clock
+	// attempt duration as content time.
+	var attempt model.AttemptObserver
 	contentClock := s.cfg.testOnly.contentWindowClock
 	if contentClock == nil {
 		contentClock = time.Now
 	}
 	noteContent := func() {
-		now := contentClock()
-		if !contentSeen {
-			firstContent = now
-			contentSeen = true
-		}
-		lastContent = now
+		attempt.NoteContent(contentClock())
 	}
 
-	// observe builds this attempt's observation as of the current accumulator
-	// state. Phase is only classified when err is non-nil — RetryStream never
-	// inspects it on success.
-	observe := func(err error) attemptObservation {
-		partial := acc.PartialResponse()
-		obs := attemptObservation{
-			Partial:       partial,
-			SalvagedBytes: model.SalvagedContentBytes(partial),
-		}
-		if contentSeen {
-			obs.ContentWindow = lastContent.Sub(firstContent)
-		}
-		if err == nil {
-			return obs
-		}
-		switch {
-		case contentSeen:
-			obs.Phase = llm.PhaseConsume
-		case errors.Is(err, llm.ErrSSEReadTimeout) || errors.Is(err, llm.ErrResponseIdleTimeout) || time.Since(attemptStart) >= 30*time.Second:
-			obs.Phase = llm.PhaseSilentStall
-		default:
-			obs.Phase = llm.PhaseFastReject
-		}
-		return obs
+	// observe snapshots the accumulator's partial before building the attempt's
+	// observation. Phase is only classified when err is non-nil — RetryStream
+	// never inspects it on success.
+	observe := func(err error) model.AttemptObservation {
+		return attempt.Observe(acc.PartialResponse(), err, attemptStart)
 	}
 
-	abortOverToolCallLimit := func() (sessionModelResponse, attemptObservation, error) {
+	abortOverToolCallLimit := func() (sessionModelResponse, model.AttemptObservation, error) {
 		err := &model.ResponseToolCallLimitError{
 			Cause: llm.NewPermanentStreamError(req.Provider, "assistant response exceeded "+strconv.Itoa(model.MaxToolCallsPerResponse)+" tool calls", nil),
 		}
