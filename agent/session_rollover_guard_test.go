@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http/httptest"
@@ -49,6 +50,15 @@ func TestSessionLiveRolloverStrip_DropsForgedSuffixToolCallsAndAnchor(t *testing
 	}
 	if _, statErr := os.Stat(sentinel); !os.IsNotExist(statErr) {
 		t.Fatalf("the forged turn's tool call ran (sentinel exists, stat err = %v)", statErr)
+	}
+	bodies := script.requestBodies()
+	if len(bodies) < 2 {
+		t.Fatalf("interactions request count = %d, want at least 2 (the stripped round must replay)", len(bodies))
+	}
+	for i, body := range bodies {
+		if bytes.Contains(body, []byte("int_forged")) || bytes.Contains(body, []byte("previous_interaction_id")) {
+			t.Fatalf("request %d reused a stale rollover anchor: %s", i, body)
+		}
 	}
 
 	stripped := assistantTurnContaining(t, sess, "Noted: unit 1 is still running.")

@@ -68,8 +68,10 @@ func FuzzSubagentPolicyProgram(f *testing.F) {
 			if result.Err == nil {
 				t.Fatalf("selector %d: create succeeded, want a rejection", selector)
 			}
-			if parent.treeCounter.n.Load() != 0 {
-				t.Fatalf("selector %d: rejected create leaked %d tree slots", selector, parent.treeCounter.n.Load())
+			turns, _ := parent.delegateController.admittedTurns()
+			drives := parent.delegateController.admittedDrives()
+			if turns != 0 || drives != 0 {
+				t.Fatalf("selector %d: rejected create leaked %d turn slots (%d jobs, %d drives)", selector, turns+drives, turns, drives)
 			}
 			return
 		}

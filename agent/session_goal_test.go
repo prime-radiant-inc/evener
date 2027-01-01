@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
@@ -320,17 +319,11 @@ func TestConcurrentGoalMutationsEmitInCommittedOrder(t *testing.T) {
 	}
 }
 
-// testGoalSession builds a minimal Session with a registered fakeAdapter, suitable
-// for invoking tools through sess.reg.ExecuteCall.
+// testGoalSession builds a minimal Session with the scripted "openai" adapter,
+// suitable for invoking tools through sess.reg.ExecuteCall.
 func testGoalSession(t *testing.T) *Session {
 	t.Helper()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess := newGoalTestSession(t, SessionConfig{})
 	t.Cleanup(sess.Close)
 	return sess
 }
