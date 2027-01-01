@@ -2,6 +2,7 @@ package conversation
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -168,5 +169,74 @@ func TestConversationProvenance_IndependentStagingKeepsFirstAttemptCoverage(t *t
 	}
 	if got := state.resolveFrontier(firstNode.ID); !slices.Equal(got, []string{"first-input", "seed-input"}) {
 		t.Fatalf("first attempt frontier changed after independent staging: %v", got)
+	}
+}
+
+func TestTranscriptAuthorshipFromInputActor(t *testing.T) {
+	t.Parallel()
+	zero := schema.SessionActor{}
+	if got := TurnActor(zero); got != nil {
+		t.Fatalf("zero actor pointer = %+v, want nil", got)
+	}
+	actor := schema.SessionActor{Kind: "agent", ManagerRef: "manager", AgentRef: "parent", AgentSessionID: "parent-session"}
+	pointer := TurnActor(actor)
+	if pointer == nil || *pointer != actor {
+		t.Fatalf("turn actor = %+v, want %+v", pointer, actor)
+	}
+	pointer.AgentSessionID = "changed"
+	if actor.AgentSessionID != "parent-session" {
+		t.Fatal("turn actor pointer aliases the input actor")
+	}
+
+	tests := []struct {
+		name           string
+		actor          schema.SessionActor
+		wantActor      *schema.SessionActor
+		wantAuthorKind schema.TranscriptAuthorKind
+		wantSessionID  string
+	}{
+		{
+			name:           "zero actor",
+			actor:          schema.SessionActor{},
+			wantActor:      nil,
+			wantAuthorKind: schema.TranscriptAuthorHuman,
+		},
+		{
+			name:           "human actor",
+			actor:          schema.SessionActor{Kind: "human"},
+			wantActor:      &schema.SessionActor{Kind: "human"},
+			wantAuthorKind: schema.TranscriptAuthorHuman,
+		},
+		{
+			name:           "manager actor",
+			actor:          schema.SessionActor{Kind: "manager", ManagerRef: "local:manager"},
+			wantActor:      &schema.SessionActor{Kind: "manager", ManagerRef: "local:manager"},
+			wantAuthorKind: schema.TranscriptAuthorHuman,
+		},
+		{
+			name:           "agent actor",
+			actor:          schema.SessionActor{Kind: "agent", AgentRef: "local:parent", AgentSessionID: "parent-session"},
+			wantActor:      &schema.SessionActor{Kind: "agent", AgentRef: "local:parent", AgentSessionID: "parent-session"},
+			wantAuthorKind: schema.TranscriptAuthorAgent,
+			wantSessionID:  "parent-session",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			turn := schema.Turn{
+				Actor:      &schema.SessionActor{Kind: "stale"},
+				Authorship: &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorUnknown}, Inherited: true},
+			}
+			SetInputAuthor(&turn, tt.actor)
+			if !reflect.DeepEqual(turn.Actor, tt.wantActor) {
+				t.Fatalf("turn actor = %+v, want %+v", turn.Actor, tt.wantActor)
+			}
+			if turn.Authorship == nil {
+				t.Fatal("turn authorship is nil")
+			}
+			if turn.Authorship.Author.Kind != tt.wantAuthorKind || turn.Authorship.Author.SessionID != tt.wantSessionID || turn.Authorship.Inherited || turn.Authorship.Author.OwnerSessionID != "" || turn.Authorship.Author.DelegateID != "" || turn.Authorship.Author.DelegateName != "" {
+				t.Fatalf("turn authorship = %+v", turn.Authorship)
+			}
+		})
 	}
 }

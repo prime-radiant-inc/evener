@@ -1201,7 +1201,7 @@ func (s *Session) recordClientMutationFailure(
 		turn.CommandInput = commandInputRecordFromQueued(queued)
 		turn.ClientMutationID = clientMutationID
 		attachVoicePresentation(&turn, queued.VoicePresentation, clientMutationID)
-		setInputAuthor(&turn, s.clientMutationActor(clientMutationID))
+		conversation.SetInputAuthor(&turn, s.clientMutationActor(clientMutationID))
 		turn.StableTurnID = pending.TurnID
 		turn.Files = cloneAttachedFiles(queued.Files)
 		s.setClientMutationAskEvidence(&turn, clientMutationID, "")
