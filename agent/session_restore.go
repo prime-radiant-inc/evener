@@ -26,6 +26,7 @@ import (
 	"primeradiant.com/evener/agent/internal/notes"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
@@ -301,7 +302,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		history:                  resumeHistory,
 		announcements:            conversation.NewExecutionAnnouncements(),
 		turns:                    meta.AcceptedInputTurns,
-		turnBudgetWarningEmitted: meta.TurnBudgetWarningEmitted || turnBudgetWarningInHistory(resumeHistory),
+		turnBudgetWarningEmitted: meta.TurnBudgetWarningEmitted || turn.TurnBudgetWarningInHistory(resumeHistory),
 		modelResponses:           meta.TurnCount,
 		createdAt:                meta.CreatedAt,
 		workMillis:               meta.WorkMillis,

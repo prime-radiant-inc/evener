@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -91,6 +92,15 @@ func countBudgetSteering(history []schema.Turn, text string) int {
 		}
 	}
 	return count
+}
+
+func expectedBudgetWarning(t *testing.T, maxTurns, turns int, child bool) string {
+	t.Helper()
+	text, ok := turn.TurnBudgetWarning(maxTurns, turns, child)
+	if !ok {
+		t.Fatalf("TurnBudgetWarning(%d, %d, %t) expected a warning", maxTurns, turns, child)
+	}
+	return text
 }
 
 func requestHasExactUserMessage(req llm.Request, text string) bool {
@@ -180,10 +190,11 @@ func TestSession_TurnBudgetWarningAtFiveRemainingOnceAndDoesNotConsumeTurn(t *te
 	if len(requests) != 3 {
 		t.Fatalf("model requests = %d, want 3", len(requests))
 	}
-	if !requestHasExactUserMessage(requests[2], rootTurnBudgetWarning) {
+	rootWarning := expectedBudgetWarning(t, 7, acceptedBefore, false)
+	if !requestHasExactUserMessage(requests[2], rootWarning) {
 		t.Fatalf("threshold request missing root warning user message: %+v", requests[2].Messages)
 	}
-	if got := countBudgetSteering(budgetHistory(sess), rootTurnBudgetWarning); got != 1 {
+	if got := countBudgetSteering(budgetHistory(sess), rootWarning); got != 1 {
 		t.Fatalf("root warning count = %d, want 1", got)
 	}
 	sess.mu.Lock()
@@ -213,10 +224,11 @@ func TestSession_TurnBudgetWarningAfterThresholdOnNextAcceptedTurn(t *testing.T)
 	if len(requests) != 1 {
 		t.Fatalf("model requests = %d, want 1", len(requests))
 	}
-	if !requestHasExactUserMessage(requests[0], rootTurnBudgetWarning) {
+	rootWarning := expectedBudgetWarning(t, 7, 4, false)
+	if !requestHasExactUserMessage(requests[0], rootWarning) {
 		t.Fatalf("post-threshold request missing root warning user message: %+v", requests[0].Messages)
 	}
-	if got := countBudgetSteering(budgetHistory(sess), rootTurnBudgetWarning); got != 1 {
+	if got := countBudgetSteering(budgetHistory(sess), rootWarning); got != 1 {
 		t.Fatalf("root warning count = %d, want 1", got)
 	}
 	sess.mu.Lock()
@@ -236,7 +248,8 @@ func TestSession_TurnBudgetWarningRestoresWithoutDuplication(t *testing.T) {
 			t.Fatalf("ProcessInput(%q): %v", input, err)
 		}
 	}
-	if got := countBudgetSteering(budgetHistory(sess), rootTurnBudgetWarning); got != 1 {
+	rootWarning := expectedBudgetWarning(t, 7, 2, false)
+	if got := countBudgetSteering(budgetHistory(sess), rootWarning); got != 1 {
 		t.Fatalf("pre-restore root warning count = %d, want 1", got)
 	}
 	meta := sess.Meta()
@@ -250,7 +263,7 @@ func TestSession_TurnBudgetWarningRestoresWithoutDuplication(t *testing.T) {
 	if _, err := restored.ProcessInput(context.Background(), "after restore", nil); err != nil {
 		t.Fatalf("restored ProcessInput: %v", err)
 	}
-	if got := countBudgetSteering(budgetHistory(restored), rootTurnBudgetWarning); got != 1 {
+	if got := countBudgetSteering(budgetHistory(restored), rootWarning); got != 1 {
 		t.Fatalf("restored root warning count = %d, want 1", got)
 	}
 	restored.mu.Lock()
@@ -267,20 +280,24 @@ func TestSession_TurnBudgetWarningRestoresWithoutDuplication(t *testing.T) {
 func TestSession_TurnBudgetWarningRootAndChildWording(t *testing.T) {
 	t.Parallel()
 	t.Run("root", func(t *testing.T) {
+		rootWarning := expectedBudgetWarning(t, 5, 0, false)
+		childWarning := expectedBudgetWarning(t, 5, 0, true)
 		sess, _, _ := newBudgetSession(t, SessionConfig{MaxTurns: 5}, nil)
 		if _, err := sess.ProcessInput(context.Background(), "root input", nil); err != nil {
 			t.Fatalf("ProcessInput: %v", err)
 		}
 		history := budgetHistory(sess)
-		if got := countBudgetSteering(history, rootTurnBudgetWarning); got != 1 {
+		if got := countBudgetSteering(history, rootWarning); got != 1 {
 			t.Fatalf("root warning count = %d, want 1", got)
 		}
-		if got := countBudgetSteering(history, childTurnBudgetWarning); got != 0 {
+		if got := countBudgetSteering(history, childWarning); got != 0 {
 			t.Fatalf("child warning count in root = %d, want 0", got)
 		}
 	})
 
 	t.Run("spawned child", func(t *testing.T) {
+		rootWarning := expectedBudgetWarning(t, 5, 0, false)
+		childWarning := expectedBudgetWarning(t, 5, 0, true)
 		cfg := SessionConfig{MaxTurns: 5}
 		cfg.spawn.parentSessionID = "parent-session"
 		sess, _, _ := newBudgetSession(t, cfg, nil)
@@ -288,15 +305,17 @@ func TestSession_TurnBudgetWarningRootAndChildWording(t *testing.T) {
 			t.Fatalf("ProcessInput: %v", err)
 		}
 		history := budgetHistory(sess)
-		if got := countBudgetSteering(history, childTurnBudgetWarning); got != 1 {
+		if got := countBudgetSteering(history, childWarning); got != 1 {
 			t.Fatalf("child warning count = %d, want 1", got)
 		}
-		if got := countBudgetSteering(history, rootTurnBudgetWarning); got != 0 {
+		if got := countBudgetSteering(history, rootWarning); got != 0 {
 			t.Fatalf("root warning count in child = %d, want 0", got)
 		}
 	})
 
 	t.Run("restored child", func(t *testing.T) {
+		rootWarning := expectedBudgetWarning(t, 5, 0, false)
+		childWarning := expectedBudgetWarning(t, 5, 0, true)
 		_, _, client := newBudgetSession(t, SessionConfig{}, nil)
 		meta := schema.SessionMeta{
 			ID:         "01KBUDGETRESTOREDCHILD00",
@@ -310,10 +329,10 @@ func TestSession_TurnBudgetWarningRootAndChildWording(t *testing.T) {
 			t.Fatalf("ProcessInput: %v", err)
 		}
 		history := budgetHistory(sess)
-		if got := countBudgetSteering(history, childTurnBudgetWarning); got != 1 {
+		if got := countBudgetSteering(history, childWarning); got != 1 {
 			t.Fatalf("restored child warning count = %d, want 1", got)
 		}
-		if got := countBudgetSteering(history, rootTurnBudgetWarning); got != 0 {
+		if got := countBudgetSteering(history, rootWarning); got != 0 {
 			t.Fatalf("root warning count in restored child = %d, want 0", got)
 		}
 	})
@@ -328,11 +347,10 @@ func TestSession_UnlimitedNeverWarns(t *testing.T) {
 		}
 	}
 	history := budgetHistory(sess)
-	if got := countBudgetSteering(history, rootTurnBudgetWarning); got != 0 {
-		t.Fatalf("root warning count = %d, want 0", got)
-	}
-	if got := countBudgetSteering(history, childTurnBudgetWarning); got != 0 {
-		t.Fatalf("child warning count = %d, want 0", got)
+	for _, turn := range history {
+		if turn.Kind == schema.TurnSteering {
+			t.Fatalf("unlimited session recorded steering: %+v", turn)
+		}
 	}
 	sess.mu.Lock()
 	accepted := sess.turns
