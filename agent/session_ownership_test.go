@@ -75,7 +75,7 @@ var sessionFieldOwners = map[string]string{
 	"capabilities": "prompts", "envCollector": "environment", "envTracker": "environment", "envContextState": "environment",
 	"launchEnvBaseline": "environment", "notes": "notes", "pendingToolPreviews": "tools",
 	"memory": "memory", "mu": "conversation", "retirementController": "lifecycle", "parentReports": "delegation",
-	"metaSaveMu": "metadata", "jobTreeShapeUnsaved": "jobs", "goal": "goals", "notesUpdateMu": "notes",
+	"metaSaveMu": "metadata", "jobTreeShapeUnsaved": "jobs", "goal": "goals",
 	"worktreeRestoreEnv": "worktree", "worktreeCurrentPath": "worktree", "worktreeCurrentManaged": "worktree", "worktreeGitVersionOK": "worktree",
 	"worktreeLiveWorkStub": "worktree", "worktreeDisposeBeforeRemove": "worktree", "worktreeBeforeStrandedMarkerRelease": "worktree", "worktreeRendezvousDir": "worktree",
 	"livelockRelease": "lifecycle", "responseSideEffectsMu": "execution", "delegateDrain": "lifecycle", "laneEvidenceMu": "jobs",

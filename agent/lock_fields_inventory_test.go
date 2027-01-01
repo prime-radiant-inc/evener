@@ -64,25 +64,25 @@ const (
 // removed.
 var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	// Order rules.
-	{agentPackagePath, "Session", "mu"}:                    lockOrder, // under session serializers, jm.watchNotifyMu and sub.mu; before readFilesMu, executionAnnouncements.mu and subagentManager.mu
-	{agentPackagePath, "Session", "responseSideEffectsMu"}: lockOrder, // before mu, attentionMu, delegateDeliveryMu, notesUpdateMu, metaSaveMu, executionAnnouncements.mu, controller.mu, jm.mu and subagentManager.mu
-	{agentPackagePath, "Session", "delegateDeliveryMu"}:    lockOrder, // delegateDeliveryMu > mu, attentionMu and controller.mu
-	{agentPackagePath, "Session", "metaSaveMu"}:            lockOrder, // under responseSideEffectsMu, notesUpdateMu and modelSwitchPublishMu; before mu
-	{agentPackagePath + "/internal/goal", "Runtime", "mu"}: lockOrder, // goalRuntime.mu > mu and jm.mu
-	{agentPackagePath, "Session", "notesUpdateMu"}:         lockOrder, // notesUpdateMu > mu, attentionMu, metaSaveMu, executionAnnouncements.mu and jm.mu
-	{agentPackagePath, "Session", "queueEventsMu"}:         lockOrder, // queueEventsMu > queuePersistMu and mu
-	{agentPackagePath, "Session", "queuePersistMu"}:        lockOrder, // queuePersistMu then briefly mu; never the reverse
-	{agentPackagePath, "Session", "modelSwitchPublishMu"}:  lockOrder, // before mu, attentionMu, executionAnnouncements.mu, metaSaveMu and jm.mu; never under mu
-	{agentPackagePath, "jobManager", "mu"}:                 lockOrder, // watchNotifyMu > jm.mu; controller.mu > jm.mu; never under sub.mu
-	{agentPackagePath, "jobManager", "watchNotifyMu"}:      lockOrder, // watchNotifyMu > jm.mu and > the receiving session's pendingJobNotifsMu (forwarded watches)
-	{agentPackagePath, "delegateTreeController", "mu"}:     lockOrder, // subagentManager.mu > controller.mu > jm.mu
-	{agentPackagePath, "Session", "pendingJobNotifsMu"}:    lockOrder, // jm.watchNotifyMu > pendingJobNotifsMu for forwarded watches; never under sub.mu
-	{agentPackagePath, "Session", "readFilesMu"}:           lockOrder, // fold takes this leaf for writing under attentionMu and mu
-	{agentPackagePath, "Session", "attentionMu"}:           lockOrder, // before s.mu, controller.mu and jm.mu; descendant before root on retry; non-blocking readers use TryLock
-	{agentPackagePath, "subagentManager", "mu"}:            lockOrder, // under responseSideEffectsMu and s.mu on close; before controller.mu on reconstruction
-	{agentPackagePath, "subagent", "mu"}:                   lockOrder, // sub.mu > s.mu on notification drive; retirement releases the manager mutex before taking sub.mu
+	{agentPackagePath, "Session", "mu"}:                     lockOrder, // under session serializers, jm.watchNotifyMu and sub.mu; before readFilesMu, executionAnnouncements.mu and subagentManager.mu
+	{agentPackagePath, "Session", "responseSideEffectsMu"}:  lockOrder, // before mu, attentionMu, delegateDeliveryMu, notesRuntime.mu, metaSaveMu, executionAnnouncements.mu, controller.mu, jm.mu and subagentManager.mu
+	{agentPackagePath, "Session", "delegateDeliveryMu"}:     lockOrder, // delegateDeliveryMu > mu, attentionMu and controller.mu
+	{agentPackagePath, "Session", "metaSaveMu"}:             lockOrder, // under responseSideEffectsMu, notesRuntime.mu and modelSwitchPublishMu; before mu
+	{agentPackagePath + "/internal/goal", "Runtime", "mu"}:  lockOrder, // goalRuntime.mu > mu and jm.mu
+	{agentPackagePath + "/internal/notes", "Runtime", "mu"}: lockOrder, // notesRuntime.mu > mu, attentionMu, metaSaveMu, executionAnnouncements.mu and jm.mu
+	{agentPackagePath, "Session", "queueEventsMu"}:          lockOrder, // queueEventsMu > queuePersistMu and mu
+	{agentPackagePath, "Session", "queuePersistMu"}:         lockOrder, // queuePersistMu then briefly mu; never the reverse
+	{agentPackagePath, "Session", "modelSwitchPublishMu"}:   lockOrder, // before mu, attentionMu, executionAnnouncements.mu, metaSaveMu and jm.mu; never under mu
+	{agentPackagePath, "jobManager", "mu"}:                  lockOrder, // watchNotifyMu > jm.mu; controller.mu > jm.mu; never under sub.mu
+	{agentPackagePath, "jobManager", "watchNotifyMu"}:       lockOrder, // watchNotifyMu > jm.mu and > the receiving session's pendingJobNotifsMu (forwarded watches)
+	{agentPackagePath, "delegateTreeController", "mu"}:      lockOrder, // subagentManager.mu > controller.mu > jm.mu
+	{agentPackagePath, "Session", "pendingJobNotifsMu"}:     lockOrder, // jm.watchNotifyMu > pendingJobNotifsMu for forwarded watches; never under sub.mu
+	{agentPackagePath, "Session", "readFilesMu"}:            lockOrder, // fold takes this leaf for writing under attentionMu and mu
+	{agentPackagePath, "Session", "attentionMu"}:            lockOrder, // before s.mu, controller.mu and jm.mu; descendant before root on retry; non-blocking readers use TryLock
+	{agentPackagePath, "subagentManager", "mu"}:             lockOrder, // under responseSideEffectsMu and s.mu on close; before controller.mu on reconstruction
+	{agentPackagePath, "subagent", "mu"}:                    lockOrder, // sub.mu > s.mu on notification drive; retirement releases the manager mutex before taking sub.mu
 
-	{agentPackagePath + "/internal/conversation", "ExecutionAnnouncements", "mu"}: lockOrder, // leaf under mu for sampling; under attentionMu, modelSwitchPublishMu, notesUpdateMu and responseSideEffectsMu for publication
+	{agentPackagePath + "/internal/conversation", "ExecutionAnnouncements", "mu"}: lockOrder, // leaf under mu for sampling; under attentionMu, modelSwitchPublishMu, notesRuntime.mu and responseSideEffectsMu for publication
 
 	// Exclusion rules.
 	{agentPackagePath, "Session", "delegateExclusionsMu"}:        lockExclusion, // nothing takes s.mu while held

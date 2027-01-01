@@ -808,7 +808,7 @@ companion paths and separates document text from read notices. The session
 runs the authorized read.
 The [notes store](../../agent/internal/notes/state.go) publishes saved notes and links
 together. The [mutation journal](../../agent/internal/mutationstore) remains
-the source of the human note. [Session projection](../../agent/session_notes_projection.go)
+the source of the human note. [Notes runtime](../../agent/internal/notes/runtime.go)
 serializes a render with edits and appends it to history when it changes.
 [Note replay](../../agent/internal/model/replay/notes_history.go) escapes the
 model-facing copy of restored and inherited notes. The transcript retains the

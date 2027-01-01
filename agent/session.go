@@ -309,15 +309,11 @@ type Session struct {
 	envContextState *envctx.State
 
 	launchEnvBaseline envctx.Snapshot // the runtime facts the launch prompt printed
-	// notes owns the shared-notes store: the staged agent note and URL list
-	// (mutators write them before their metadata save and roll them back
-	// when it fails), the committed cut every reader observes, and the
-	// last-projected NOTES_CONTEXT record. The staged fields and the record
-	// are guarded by mu; the committed cut is an atomic load. Session keeps
-	// notesUpdateMu, the metadata save and event publication, and the
-	// mutation store stays the authority for the committed human note. See
-	// internal/notes/state.go.
-	notes notes.State
+	// notes owns the shared-notes store and the serialization mutex
+	// (notesRuntime.mu > metaSaveMu > mu and jm.mu) that orders every
+	// published mutation, projection, and event emission. See
+	// internal/notes/runtime.go.
+	notes notes.Runtime
 	// pendingToolPreviews holds bounded one-turn previews keyed by ToolCallID
 	// until the next consuming assistant turn settles. Guarded by mu.
 	pendingToolPreviews map[string]string
@@ -344,7 +340,7 @@ type Session struct {
 	//   responseSideEffectsMu > mu          (Close takes both)
 	//   delegateDeliveryMu > mu
 	//   metaSaveMu > mu                     (maybeAutoSave)
-	//   goal.mu > mu, notesUpdateMu > mu (emit runs after mu is released)
+	//   goal.mu > mu, notes.mu > mu (emit runs after mu is released)
 	// delegateDrain and childCommittedSendMu are leaves: nothing is taken
 	// under them.
 	//
@@ -401,11 +397,6 @@ type Session struct {
 	// goal owns the goal store, serialization mutex (goal.mu > mu and jm.mu),
 	// in-turn/hold flags, continuation identity, and drain-local handoff state.
 	goal goal.Runtime
-	// notesUpdateMu serializes each shared-notes mutation through emission
-	// so concurrent saves publish in store order. The writer releases mu
-	// before emit, which reads session provenance and takes jobManager.mu
-	// through the event sink while notesUpdateMu remains held.
-	notesUpdateMu locktrace.Mutex
 
 	// --- native worktree occupancy (spec §7) ---
 	//
@@ -1282,7 +1273,7 @@ func (s *Session) nameLocks() {
 	s.delegateDeliveryMu.Name("Session.delegateDeliveryMu", s.lockTracer)
 	s.metaSaveMu.Name("Session.metaSaveMu", s.lockTracer)
 	s.goal.NameLock("goalRuntime.mu", s.lockTracer)
-	s.notesUpdateMu.Name("Session.notesUpdateMu", s.lockTracer)
+	s.notes.NameLock("notesRuntime.mu", s.lockTracer)
 	s.queueEventsMu.Name("Session.queueEventsMu", s.lockTracer)
 	s.queuePersistMu.Name("Session.queuePersistMu", s.lockTracer)
 	s.modelSwitchPublishMu.Name("Session.modelSwitchPublishMu", s.lockTracer)
