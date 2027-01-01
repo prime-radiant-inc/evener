@@ -170,7 +170,7 @@ func RecordNotificationProvenance(rec *jobstore.JobRecord) *provenance.Causal {
 // renders on the web card's head line beside the title, where the command
 // would headline a failed job with its invocation instead of its purpose.
 // Identification-by-command stays with the jobs listing
-// (jobview.DisplayLabel).
+// (jobstore.DisplayLabel).
 func jobRecordNotificationLabel(rec *jobstore.JobRecord) string {
 	return envvars.FirstNonEmpty(rec.Description, rec.Task)
 }

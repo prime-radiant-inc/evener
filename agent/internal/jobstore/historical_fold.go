@@ -1,4 +1,4 @@
-package jobview
+package jobstore
 
 import (
 	"context"
@@ -6,13 +6,12 @@ import (
 	"sync"
 
 	"primeradiant.com/evener/agent/internal/foldcache"
-	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
 // Scan reads a job journal's events from fromOffset, bounded by limits.
-// Production passes jobstore.ScanEventsFrom; a fold takes it as a parameter so
+// Production passes ScanEventsFrom; a fold takes it as a parameter so
 // its caller can observe which bytes a read consumed.
-type Scan func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error)
+type Scan func(ctx context.Context, path string, fromOffset int64, limits ScanLimits) ([]Event, int64, error)
 
 // Cache holds one durable fold per distinct journal its owner reads, so a
 // repeated read of a growing journal costs the bytes appended since the last
@@ -55,7 +54,7 @@ type durableFold struct {
 	// positions indexes jobs by job ID for the next extension. Readers never
 	// see it; see jobIndex for why an extension can trust it.
 	positions *jobIndex
-	// lastSeq is the highest seq folded. jobstore.FoldOrdered applies events
+	// lastSeq is the highest seq folded. FoldOrdered applies events
 	// in seq order, so a delta extends the fold only when none of its events
 	// is older than lastSeq.
 	lastSeq int64
@@ -127,7 +126,7 @@ func foldOrderHash(h uint64, jobID string) uint64 {
 // every index after it. A fingerprint of the job IDs alone reads that as no
 // change, leaves the epoch alone, and lets a continuation resume at an index
 // that now names a different job, skipping one it never rendered.
-func pagingContribution(rec *jobstore.JobRecord) uint64 {
+func pagingContribution(rec *JobRecord) uint64 {
 	h := foldOrderHash(0, rec.JobID)
 	h ^= uint64(classify(rec)) + 1
 	h *= fnvPrime
@@ -147,7 +146,7 @@ func storeOrder(path string, fold durableFold) {
 // stripUnusedForActivityView drops fields that job activity projections and
 // list filtering never read so cached folds do not retain causal lineages or
 // structured result payloads.
-func stripUnusedForActivityView(rec *jobstore.JobRecord) {
+func stripUnusedForActivityView(rec *JobRecord) {
 	rec.Provenance = nil
 	rec.NotificationProvenance = nil
 	rec.StructuredResult = nil
@@ -192,17 +191,17 @@ func zeroOffsetReordered(path string, next durableFold) (restarted bool) {
 // belongs earlier in a full fold, so that delta refolds the journal from
 // byte zero instead.
 func extendFold(ctx context.Context, path string, fromOffset int64, prior durableFold, scan Scan) (durableFold, int64, bool, error) {
-	return extendFoldAt(ctx, path, fromOffset, prior, jobstore.ScanLimits{}, scan)
+	return extendFoldAt(ctx, path, fromOffset, prior, ScanLimits{}, scan)
 }
 
 // extendFoldAt is extendFold for a caller that knows the last byte it may
 // fold. limits.EndOffset is a committed boundary — see
-// jobstore.Store.CommittedJournal — and limits.Bounded makes an empty committed
+// Store.CommittedJournal — and limits.Bounded makes an empty committed
 // prefix EOF rather than an unbounded read. A journal being appended to is
 // folded through that boundary so an append still in flight, and one whose
 // fsync then rolls it back, cannot enter the fold or move a position a page
 // counted.
-func extendFoldAt(ctx context.Context, path string, fromOffset int64, prior durableFold, limits jobstore.ScanLimits, scan Scan) (durableFold, int64, bool, error) {
+func extendFoldAt(ctx context.Context, path string, fromOffset int64, prior durableFold, limits ScanLimits, scan Scan) (durableFold, int64, bool, error) {
 	delta, toOffset, err := scan(ctx, path, fromOffset, limits)
 	if err != nil {
 		return durableFold{}, 0, false, err
@@ -252,7 +251,7 @@ func extendFoldAt(ctx context.Context, path string, fromOffset int64, prior dura
 
 // eventsOrdered reports whether events are already in ascending seq order,
 // which is the order every journal scan produces.
-func eventsOrdered(events []jobstore.Event) bool {
+func eventsOrdered(events []Event) bool {
 	for i := 1; i < len(events); i++ {
 		if events[i].Seq < events[i-1].Seq {
 			return false
@@ -265,21 +264,21 @@ func eventsOrdered(events []jobstore.Event) bool {
 // ordering so an abandoned request does not pay for a sort it will discard. A
 // delta already in seq order — what a journal scan produces — is left alone
 // rather than permuted and reallocated for nothing.
-func sortBySeq(ctx context.Context, events []jobstore.Event) error {
+func sortBySeq(ctx context.Context, events []Event) error {
 	if eventsOrdered(events) {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	slices.SortStableFunc(events, jobstore.EventSeqCompare)
+	slices.SortStableFunc(events, EventSeqCompare)
 	return ctx.Err()
 }
 
 // extend folds events, in seq order and none older than f.lastSeq, into a
 // new fold that shares every chunk of f.jobs the events leave alone. A
 // record already in f.jobs is cloned before its first change, since f may
-// still be serving it. The list matches jobstore.FoldOrdered over the whole
+// still be serving it. The list matches FoldOrdered over the whole
 // history, less records without a job ID, which no page shows, and with
 // unused Provenance, NotificationProvenance, StructuredResult,
 // StructuredResultValid, and StructuredResultReason cleared.
@@ -292,7 +291,7 @@ func sortBySeq(ctx context.Context, events []jobstore.Event) error {
 // returns, and the next extension rebuilds it from the fold it actually has.
 // Leaving it attached is the durable damage — a later extension trusts it and
 // replaces a slot that does not exist in the published list.
-func (f durableFold) extend(ctx context.Context, events []jobstore.Event) (durableFold, error) {
+func (f durableFold) extend(ctx context.Context, events []Event) (durableFold, error) {
 	positions := f.positions
 	orderCount, orderHash, pagingSum := f.orderCount, f.orderHash, f.pagingSum
 	if positions == nil || positions.list != f.jobs {
@@ -318,12 +317,12 @@ func (f durableFold) extend(ctx context.Context, events []jobstore.Event) (durab
 			}
 		}
 		lastSeq = max(lastSeq, event.Seq)
-		if event.JobID == "" || !jobstore.IsJobRecordEvent(event.Kind) {
+		if event.JobID == "" || !IsJobRecordEvent(event.Kind) {
 			continue
 		}
 		at, known := positions.of[event.JobID]
 		if !known {
-			rec := jobstore.ApplyJob(nil, event)
+			rec := ApplyJob(nil, event)
 			stripUnusedForActivityView(rec)
 			b.push(rec)
 			created[event.JobID] = true
@@ -332,7 +331,7 @@ func (f durableFold) extend(ctx context.Context, events []jobstore.Event) (durab
 			pagingSum += pagingContribution(rec)
 			continue
 		}
-		b.replace(at, func(rec *jobstore.JobRecord) *jobstore.JobRecord {
+		b.replace(at, func(rec *JobRecord) *JobRecord {
 			if !created[event.JobID] {
 				rec = rec.Clone()
 				created[event.JobID] = true
@@ -349,7 +348,7 @@ func (f durableFold) extend(ctx context.Context, events []jobstore.Event) (durab
 			// describing the row it used to be. A continuation minted from that
 			// sum then lands a page off.
 			before := pagingContribution(rec)
-			next := jobstore.ApplyJob(rec, event)
+			next := ApplyJob(rec, event)
 			stripUnusedForActivityView(next)
 			pagingSum += pagingContribution(next) - before
 			return next

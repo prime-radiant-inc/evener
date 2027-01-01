@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/execsupport/procgroup"
@@ -286,7 +287,7 @@ func (jm *jobManager) newDelayedShell(args shelltool.Request) (*job.Run, error) 
 		ParentJobID:      parentJobID,
 		ParentDelegateID: parentDelegateID,
 		StartedAt:        startedAt,
-		Phase:            job.PhaseProcessRunning,
+		Phase:            jobview.PhaseProcessRunning,
 		LastActivity:     &startedAt,
 		OutputPath:       outputPath,
 		Provenance:       jm.currentCausalProvenance(),

@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/jobview"
 )
 
 func s1cov_writeJobLog(t *testing.T, stateDir, sessID string, events ...jobstore.Event) string {
@@ -49,7 +48,7 @@ func s1cov_corruptJobLog(t *testing.T, path string) {
 // activityJobListFromEvents folds a journal of events through the cached fold
 // a page reads, so a projection test hands projection the list shape
 // production builds instead of a hand-made one.
-func activityJobListFromEvents(t *testing.T, events ...jobstore.Event) *jobview.List {
+func activityJobListFromEvents(t *testing.T, events ...jobstore.Event) *jobstore.List {
 	t.Helper()
 	jobsPath := s1cov_writeJobLog(t, t.TempDir(), "list-fixture", events...)
 	list, _, _, err := historicalJobFoldCache.Load(context.Background(), jobsPath, scanJobJournal)
@@ -61,7 +60,7 @@ func activityJobListFromEvents(t *testing.T, events ...jobstore.Event) *jobview.
 
 // activityJobListLen returns how many records a list projects across every
 // session, shell and unsupported alike.
-func activityJobListLen(list *jobview.List) int {
+func activityJobListLen(list *jobstore.List) int {
 	counts := list.Counts("")
 	return counts.Shell + counts.Unsupported
 }

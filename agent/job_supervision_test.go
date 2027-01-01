@@ -107,6 +107,21 @@ func TestJobStatusRunningShellProjectsSupervisionFields(t *testing.T) {
 	if out.NotificationStatus != "" {
 		t.Fatalf("notification_status leaked into normal status: %+v", out)
 	}
+
+	run := runningJobByID(t, jm, rec.JobID)
+	jm.mu.Lock()
+	run.Rec.Phase = "live_phase"
+	jm.mu.Unlock()
+	if live := readJobStatus(t, s, rec.JobID); live.Phase != "live_phase" {
+		t.Fatalf("explicit live phase = %q, want live_phase", live.Phase)
+	}
+
+	jm.mu.Lock()
+	run.Rec.Phase = ""
+	jm.mu.Unlock()
+	if fallback := readJobStatus(t, s, rec.JobID); fallback.Phase != "process_running" {
+		t.Fatalf("default shell phase = %q, want process_running", fallback.Phase)
+	}
 }
 
 func TestJobListRowsIncludeStatusSupervisionFields(t *testing.T) {

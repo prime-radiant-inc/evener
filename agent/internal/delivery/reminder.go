@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -77,7 +76,7 @@ func LongRunningJobLastOutput(rec *jobstore.JobRecord) time.Time {
 // attention identities, while a retry of the SAME notice keeps the ID it was
 // built with and deduplicates against its own row.
 func LongRunningJobsNotification(jobs []*jobstore.JobRecord, finalJobIDs []string, goalHoldJobIDs map[string]bool, now time.Time, deliveryID string) JobNotification {
-	slices.SortFunc(jobs, jobview.CompareOldestFirst)
+	slices.SortFunc(jobs, jobstore.CompareOldestFirst)
 	var b strings.Builder
 	if len(goalHoldJobIDs) > 0 {
 		fmt.Fprintf(&b, "%d shell job(s) are still running while an active goal is waiting. If one is stuck or unexpected, stop it with job_stop.", len(jobs))

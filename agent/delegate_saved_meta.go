@@ -36,11 +36,11 @@ func SavedDelegateMeta(ctx context.Context, stateDir, childSessionID string) (sc
 		return schema.SessionMeta{}, err
 	}
 	path := schema.SessionDelegateJournalPath(stateDir, rootID)
-	journal, err := historicalDelegateFoldCache.Get(ctx, path, extendHistoricalDelegateFold)
+	journal, err := historicalDelegateFoldCache.Load(ctx, path, scanDelegateJournal)
 	if err != nil {
 		return schema.SessionMeta{}, err
 	}
-	descriptor, parentID, ok := journaledDelegate(journal.Value.state, rootID, childSessionID)
+	descriptor, parentID, ok := journaledDelegate(journal.State, rootID, childSessionID)
 	if !ok {
 		return schema.SessionMeta{}, errSavedDelegateUnproven
 	}

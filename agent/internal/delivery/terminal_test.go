@@ -354,7 +354,7 @@ func TestJobNotificationFromRecordFallsBackToJobProvenance(t *testing.T) {
 // fallback that used to live here put the raw command on the web card's
 // head line, where a failed job announced its invocation instead of its
 // purpose; identification-by-command stays with the jobs listing
-// (jobview.DisplayLabel). Intent — the caller's stated rationale — rides its
+// (jobstore.DisplayLabel). Intent — the caller's stated rationale — rides its
 // own field.
 func TestJobNotificationFromRecordLabelFields(t *testing.T) {
 	t.Parallel()
