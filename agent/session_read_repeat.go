@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"os"
 
@@ -42,10 +41,7 @@ func statReadStamp(path string) (readhistory.Stamp, bool) {
 // the next compare instead of being hidden by it. A covered read always keeps
 // its full content.
 func (s *Session) noteReadFileRepeat(path string, before readhistory.Stamp, res *tool.ExecResult) {
-	// A past-EOF notice and an unnumbered tail read report no absolute line
-	// range, and a clamped read withheld parts of long lines that a follow-up
-	// limit=1 read must be free to fetch without a false repeat hint.
-	if res.ReadPastEOF || res.ReadUnnumberedTail || res.ReadClamped {
+	if !readhistory.ComparableReadResult(res) {
 		s.readFilesMu.Lock()
 		s.readHistory.SetStamp(path, before)
 		s.readFilesMu.Unlock()
@@ -55,18 +51,7 @@ func (s *Session) noteReadFileRepeat(path string, before readhistory.Stamp, res 
 	turn := s.totalRounds
 	s.mu.Unlock()
 
-	read := readhistory.Read{
-		Pages:   res.ReadPages,
-		Content: sha256.Sum256([]byte(res.RecoverableOutput)),
-	}
-	if len(res.ImageData) > 0 {
-		// The recoverable output of an image read is only its short header;
-		// the image bytes are what an unchanged re-read must match.
-		read.Content = sha256.Sum256(res.ImageData)
-	}
-	if res.ReadStartLine > 0 && res.ReadEndLine >= res.ReadStartLine {
-		read.StartLine, read.EndLine = res.ReadStartLine, res.ReadEndLine
-	}
+	read := readhistory.ReadFromResult(res)
 
 	s.readFilesMu.Lock()
 	unchanged, note := s.readHistory.NoteRead(path, before, turn, read)

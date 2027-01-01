@@ -558,7 +558,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	}()
 	s.wireJobManager(jm)
 	if s.cfg.ToolsOnly && s.cfg.ToolsOnlyResume {
-		if err := s.resumeToolsOnly(jm); err != nil {
+		if err := s.resumeToolsOnly(); err != nil {
 			return nil, err
 		}
 	}

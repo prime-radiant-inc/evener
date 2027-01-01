@@ -11,10 +11,12 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
+	"primeradiant.com/evener/agent/internal/toolexec"
 )
 
 func jobStatusTool(s *Session, args map[string]any, maxChars int) (any, error) {
@@ -39,7 +41,7 @@ func jobStatusTool(s *Session, args map[string]any, maxChars int) (any, error) {
 		rec = live
 	}
 	out := projectJobStatus(jm.now(), rec)
-	rendered, err := marshalBoundedJSON(out, maxChars)
+	rendered, err := toolexec.MarshalBoundedJSON(out, maxChars)
 	if err != nil {
 		return "", err
 	}
@@ -63,7 +65,7 @@ func delegateStatusTool(s *Session, delegateID string, maxChars int) (any, error
 	}
 	now := s.sclock().Now()
 	out := projectDelegateStatus(now, row.snapshot, s.currentToolNameMap())
-	rendered, err := marshalBoundedJSON(out, maxChars)
+	rendered, err := toolexec.MarshalBoundedJSON(out, maxChars)
 	if err != nil {
 		return "", err
 	}
@@ -320,10 +322,17 @@ type jobStatusResult struct {
 	ExitCode         *int    `json:"exit_code,omitempty"`
 }
 
+// jobStatusPollState reports the shell job state a repeated status check
+// compares.
+func (st jobStatusResult) jobStatusPollState() string {
+	return supervision.JobStatusPollState(st.Status, st.Phase, st.RunningForMS)
+}
+
 type delegateStatusResult struct {
-	// pollState is the lifecycle, phase, attention flag and activity-report
-	// count a repeated status check compares (never the elapsed clocks); it is not part of the wire result.
-	pollState          string                 `json:"-"`
+	// activityReports is the delegate's activity-report count, part of the
+	// stable poll state a repeated status check compares (never the elapsed
+	// clocks); it is not part of the wire result.
+	activityReports    uint64                 `json:"-"`
 	ID                 string                 `json:"id"`
 	Type               string                 `json:"type"`
 	Status             string                 `json:"status"`
@@ -351,6 +360,12 @@ type delegateStatusResult struct {
 	LastOutcome        *delegatestore.Outcome `json:"last_outcome,omitempty"`
 }
 
+// jobStatusPollState reports the delegate state a repeated status check
+// compares.
+func (st delegateStatusResult) jobStatusPollState() string {
+	return supervision.DelegateStatusPollState(st.Status, st.Phase, st.NeedsAttention, st.activityReports, st.RunningForMS)
+}
+
 func projectDelegateStatus(now time.Time, snapshot delegateSnapshot, nameMap ...map[string]string) delegateStatusResult {
 	descriptor := snapshot.descriptor
 	tools := append([]string(nil), descriptor.ToolNameCeiling...)
@@ -376,7 +391,7 @@ func projectDelegateStatus(now time.Time, snapshot delegateSnapshot, nameMap ...
 		LastOutcome:        snapshot.lastOutcome,
 		Cwd:                descriptor.WorkingDir,
 		Isolation:          descriptor.Isolation,
-		pollState:          fmt.Sprintf("%s/%s/%t/%d", snapshot.lifecycle, snapshot.phase, snapshot.needsAttention, snapshot.activityReports),
+		activityReports:    snapshot.activityReports,
 	}
 	if descriptor.Sandbox != nil {
 		out.SandboxMode = descriptor.Sandbox.Mode

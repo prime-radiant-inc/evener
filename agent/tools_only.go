@@ -349,25 +349,25 @@ func ReconcileLostJobs(stateDir, sessionID string) error {
 // reloads before watch recovery, and lost jobs reconcile before watch end
 // notices name their target's outcome. A queue reload failure warns without
 // stopping recovery; every job or watch recovery failure stops construction.
-func (s *Session) resumeToolsOnly(jm *jobManager) error {
+func (s *Session) resumeToolsOnly() error {
 	if steering, err := loadQueues(s.stateDir, s.id); err != nil {
 		s.emit(events.WarningData{Message: fmt.Sprintf("restore: queue reload failed: %v", err)})
 	} else {
 		s.inbox.ReplaceSteering(admission.DaemonSourced[ImageAttachment](steering))
 	}
-	if err := jm.reconcileLostJobs(); err != nil {
+	if err := s.jobManager.reconcileLostJobs(); err != nil {
 		return fmt.Errorf("job reconcile: %w", err)
 	}
-	if err := jm.recoverForwardedTerminalEvents(); err != nil {
+	if err := s.jobManager.recoverForwardedTerminalEvents(); err != nil {
 		return fmt.Errorf("nested job recovery: %w", err)
 	}
-	if err := jm.noticeUnrestoredWatchEnds(); err != nil {
+	if err := s.jobManager.noticeUnrestoredWatchEnds(); err != nil {
 		return fmt.Errorf("watch end notices: %w", err)
 	}
-	if err := jm.retryRestoredPendingWatchSends(); err != nil {
+	if err := s.jobManager.retryRestoredPendingWatchSends(); err != nil {
 		return fmt.Errorf("watch send retry: %w", err)
 	}
-	if err := jm.armPendingTerminalNotifications(); err != nil {
+	if err := s.jobManager.armPendingTerminalNotifications(); err != nil {
 		return fmt.Errorf("job notifications: %w", err)
 	}
 	return nil
