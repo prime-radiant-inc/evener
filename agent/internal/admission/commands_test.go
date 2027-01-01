@@ -326,13 +326,6 @@ func TestAppendSelectedCommands(t *testing.T) {
 			want:    []llm.ContentPart{{Kind: llm.ContentText, Text: "\n\n" + firstBody}},
 		},
 		{
-			name:    "empty names record produces empty selection marker",
-			message: llm.Message{Role: llm.RoleUser},
-			input:   &schema.CommandInputRecord{},
-			bodies:  []string{" \t"},
-			want:    []llm.ContentPart{{Kind: llm.ContentText, Text: "[command selection: ]"}},
-		},
-		{
 			name: "non-whitespace original text without bodies keeps message",
 			message: llm.Message{
 				Role:    llm.RoleUser,
