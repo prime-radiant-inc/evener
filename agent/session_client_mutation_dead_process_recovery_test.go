@@ -960,3 +960,68 @@ func TestHeadlessInterruptKeepsTheFenceWhenDurabilityRefuses(t *testing.T) {
 		t.Fatal("the refusal dropped the recovery payload")
 	}
 }
+
+func TestHeadlessRecoverySteeringOutcomePass(t *testing.T) {
+	t.Parallel()
+	t.Run("sorts mutations and keeps first per turn", func(t *testing.T) {
+		t.Parallel()
+		index := HeadlessTranscriptIndex{
+			Turns: map[string]HeadlessTranscriptTurn{
+				"cm-z":    {TurnID: "turn_1", Steering: true},
+				"cm-b":    {TurnID: "turn_1", Steering: true},
+				"cm-a":    {TurnID: "turn_2", Steering: true},
+				"cm-user": {TurnID: "turn_3", User: true},
+			},
+			Completions: map[string]HeadlessCompletion{},
+		}
+		var recovery HeadlessRecovery
+		recovery.appendSteeringOutcomes(index, nil, "")
+		if len(recovery.Outcomes) != 2 {
+			t.Fatalf("outcomes = %+v, want two", recovery.Outcomes)
+		}
+		for i, want := range []HeadlessRecoveredOutcome{
+			{TurnID: "turn_2", ClientMutationID: "cm-a", Status: "uncertain"},
+			{TurnID: "turn_1", ClientMutationID: "cm-b", Status: "uncertain"},
+		} {
+			got := recovery.Outcomes[i]
+			if got.TurnID != want.TurnID || got.ClientMutationID != want.ClientMutationID || got.Status != want.Status {
+				t.Fatalf("outcome[%d] = %+v, want %+v", i, got, want)
+			}
+		}
+	})
+	t.Run("skips completed dispatched seen and unnamed turns", func(t *testing.T) {
+		t.Parallel()
+		index := HeadlessTranscriptIndex{
+			Turns: map[string]HeadlessTranscriptTurn{
+				"steer-dispatched": {TurnID: "turn_dispatched", Steering: true},
+				"steer-completed":  {TurnID: "turn_completed", Steering: true},
+				"steer-seen":       {TurnID: "turn_seen", Steering: true},
+				"steer-untracked":  {TurnID: "", Steering: true},
+				"steer-fenced":     {TurnID: "turn_fenced", Steering: true},
+				"steer-other":      {TurnID: "turn_other", Steering: true},
+			},
+			Completions: map[string]HeadlessCompletion{
+				"turn_completed": {Status: schema.TurnCompleted},
+			},
+		}
+		recovery := HeadlessRecovery{Outcomes: []HeadlessRecoveredOutcome{
+			{TurnID: "turn_seen", ClientMutationID: "earlier", Status: "uncertain"},
+		}}
+		recovery.appendSteeringOutcomes(index, map[string]bool{"turn_dispatched": true}, "turn_fenced")
+		if len(recovery.Outcomes) != 3 {
+			t.Fatalf("outcomes = %+v, want existing plus two steering outcomes", recovery.Outcomes)
+		}
+		if got := recovery.Outcomes[0]; got.TurnID != "turn_seen" || got.ClientMutationID != "earlier" {
+			t.Fatalf("existing outcome = %+v, want it preserved", got)
+		}
+		for i, want := range []HeadlessRecoveredOutcome{
+			{TurnID: "turn_fenced", ClientMutationID: "steer-fenced", Status: "interrupted"},
+			{TurnID: "turn_other", ClientMutationID: "steer-other", Status: "uncertain"},
+		} {
+			got := recovery.Outcomes[i+1]
+			if got.TurnID != want.TurnID || got.ClientMutationID != want.ClientMutationID || got.Status != want.Status {
+				t.Fatalf("outcome[%d] = %+v, want %+v", i+1, got, want)
+			}
+		}
+	})
+}

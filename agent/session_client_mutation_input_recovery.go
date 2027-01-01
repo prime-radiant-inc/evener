@@ -52,6 +52,43 @@ type HeadlessRecovery struct {
 	Outcomes []HeadlessRecoveredOutcome
 }
 
+// appendSteeringOutcomes adds one outcome for each steering transcript row
+// that no existing outcome, dispatched turn or recorded completion accounts
+// for. Mutations are visited in id order, and once a turn has an outcome or
+// a dispatched pending turn, later steering rows for it are skipped. A steering
+// row named by a Stop fence is interrupted instead of uncertain.
+func (recovery *HeadlessRecovery) appendSteeringOutcomes(index HeadlessTranscriptIndex, dispatchedTurns map[string]bool, fenceTurnID string) {
+	steerIDs := make([]string, 0, len(index.Turns))
+	for id := range index.Turns {
+		steerIDs = append(steerIDs, id)
+	}
+	slices.Sort(steerIDs)
+	seenTurns := map[string]bool{}
+	for _, outcome := range recovery.Outcomes {
+		seenTurns[outcome.TurnID] = true
+	}
+	for _, id := range steerIDs {
+		mark := index.Turns[id]
+		if !mark.Steering || mark.TurnID == "" || dispatchedTurns[mark.TurnID] || seenTurns[mark.TurnID] {
+			continue
+		}
+		if _, done := index.Completions[mark.TurnID]; done {
+			continue
+		}
+		seenTurns[mark.TurnID] = true
+		status, reason := "uncertain", "owner stopped after dispatch became possible"
+		if fenceTurnID != "" && mark.TurnID == fenceTurnID {
+			status, reason = "interrupted", "owner stopped before completion"
+		}
+		recovery.Outcomes = append(recovery.Outcomes, HeadlessRecoveredOutcome{
+			TurnID:           mark.TurnID,
+			ClientMutationID: id,
+			Status:           status,
+			Reason:           reason,
+		})
+	}
+}
+
 // RecoverTranscribed reconciles pending client-mutation input after a crash:
 // recorded steering is finalized, claims that never reached the transcript wait
 // again, and recorded-but-uncompleted turns settle uncertain. Holds, parked input
@@ -180,37 +217,7 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 			recovery.Outcomes = append(recovery.Outcomes, outcome)
 		}
 
-		// A recorded steering row for a turn with no completion and no pending
-		// user turn (a carrier) may have dispatched too.
-		steerIDs := make([]string, 0, len(index.Turns))
-		for id := range index.Turns {
-			steerIDs = append(steerIDs, id)
-		}
-		slices.Sort(steerIDs)
-		seenTurns := map[string]bool{}
-		for _, outcome := range recovery.Outcomes {
-			seenTurns[outcome.TurnID] = true
-		}
-		for _, id := range steerIDs {
-			mark := index.Turns[id]
-			if !mark.Steering || mark.TurnID == "" || dispatchedTurns[mark.TurnID] || seenTurns[mark.TurnID] {
-				continue
-			}
-			if _, done := index.Completions[mark.TurnID]; done {
-				continue
-			}
-			seenTurns[mark.TurnID] = true
-			status, reason := "uncertain", "owner stopped after dispatch became possible"
-			if fenceTurnID != "" && mark.TurnID == fenceTurnID {
-				status, reason = "interrupted", "owner stopped before completion"
-			}
-			recovery.Outcomes = append(recovery.Outcomes, HeadlessRecoveredOutcome{
-				TurnID:           mark.TurnID,
-				ClientMutationID: id,
-				Status:           status,
-				Reason:           reason,
-			})
-		}
+		recovery.appendSteeringOutcomes(index, dispatchedTurns, fenceTurnID)
 		seenOutcomes := make(map[string]bool, len(recovery.Outcomes))
 		uniqueOutcomes := recovery.Outcomes[:0]
 		for _, outcome := range recovery.Outcomes {
