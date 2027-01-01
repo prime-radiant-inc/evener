@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/rendezvous"
 )
 
 func registerArchiveHandler(server *appserver.Server, cfg hubcore.WebConfig, sources *appsource.Registry, navigation func() *NavigationService) {
@@ -174,12 +175,18 @@ func nudgeResidentDaemonIdleTimeout(ctx context.Context, cfg hubcore.WebConfig, 
 	if cfg.Roster == nil || sources == nil || sessionID == "" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, archivedDaemonNudgeTimeout)
-	defer cancel()
 	entry, ok := archiveDecisionDaemon(cfg, sessionID)
-	if !ok || entry.Protocol != appwire.ProtocolVersion || entry.Endpoint == "" {
+	if ok {
+		applyDaemonIdlePolicy(ctx, cfg, sources, entry.Entry, archived)
+	}
+}
+
+func applyDaemonIdlePolicy(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, entry rendezvous.Entry, archived bool) {
+	if entry.Protocol != appwire.ProtocolVersion || entry.Endpoint == "" {
 		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, archivedDaemonNudgeTimeout)
+	defer cancel()
 	local, err := spawnedLocalDaemonSource(sources)
 	if err != nil {
 		return
@@ -196,8 +203,8 @@ func nudgeResidentDaemonIdleTimeout(ctx context.Context, cfg hubcore.WebConfig, 
 			timeout = cfg.DaemonIdleTimeout
 		}
 	}
-	_, _ = local.SetDaemonIdleTimeoutAtEntry(ctx, entry.Entry, appwire.DaemonIdleTimeoutSetParams{
-		Identity:      daemonIdentity(entry.Entry),
+	_, _ = local.SetDaemonIdleTimeoutAtEntry(ctx, entry, appwire.DaemonIdleTimeoutSetParams{
+		Identity:      daemonIdentity(entry),
 		TimeoutMillis: appwire.DurationMillis(timeout),
 		Archived:      archived,
 	})

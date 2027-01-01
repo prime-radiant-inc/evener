@@ -408,6 +408,42 @@ func TestSavedACPUnindexedHistoryPaging(t *testing.T) {
 	}
 }
 
+func TestSavedACPResumeRestoresArchivedIdlePolicy(t *testing.T) {
+	cfg, id, _ := savedACPThread(t)
+	cfg.Archive = newArchiveDecisionStore(t)
+	if err := cfg.Archive.Set("", "session", id, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	entry := residentEntryForTest(t, os.Getpid())
+	entry.SessionID, entry.ThreadID, entry.WorkspaceRef = id, id, localAppRef(id)
+	thread := appwire.Thread{ID: id, SessionID: id, Source: "local", Evener: appwire.EvenerThread{Ref: localAppRef(id), Harness: "fixture"}}
+	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "owner", SourceID: "local"})
+	var rec idleTimeoutRecorder
+	appserver.HandleTyped(daemon.Router(), appwire.MethodEvenerDaemonIdleTimeoutSet, func(_ context.Context, params appwire.DaemonIdleTimeoutSetParams) (appwire.DaemonIdleTimeoutSetResponse, error) {
+		rec.record(params)
+		return appwire.DaemonIdleTimeoutSetResponse{Lifecycle: *residentLifecycleForTest()}, nil
+	})
+	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		return appwire.ThreadReadResponse{Thread: thread}, nil
+	})
+	owner := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
+	defer owner.Close()
+	entry.Endpoint = "ws" + strings.TrimPrefix(owner.URL, "http")
+	cfg.Spawner = &fakeRPCSpawner{resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) {
+		return entry, nil
+	}}
+	hub := newHubRPCTestServer(t, cfg)
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+	var response appwire.ThreadResumeResponse
+	if err := client.Request(t.Context(), appwire.MethodThreadResume, appwire.ThreadResumeParams{Ref: localAppRef(id)}, &response); err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.recorded(); len(got) != 1 || !got[0].Archived || got[0].TimeoutMillis != appwire.DurationMillis(archivedSessionIdleTimeout) || got[0].Identity != daemonIdentity(entry) {
+		t.Fatalf("fresh owner received archive policy %+v", got)
+	}
+}
+
 func TestSavedACPReattachLiveOwner(t *testing.T) {
 	cfg, id, cwd := savedACPThread(t)
 	setSavedACPLaunchLayers(t, &cfg, cwd, launchconfig.Layer{Sandbox: "restricted"}, launchconfig.Layer{})
