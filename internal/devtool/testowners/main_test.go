@@ -20,18 +20,34 @@ func fixture(t *testing.T) string {
 	for name, source := range map[string]string{
 		"go.mod": "module example.org/unit\n\ngo 1.27.0\n",
 		"api.go": `package unit
+			const privateBase = 10
 			type Unit struct { n int }
 			func Public() Unit { return Unit{} }`,
 		"method.go": `package unit
+			type privateLevel int
 			func (Unit) secret() {}`,
 		"other.go": `package unit
+			const otherBase = 20
 			type Other struct{}
 			func (Other) secret() {}`,
 		"peer/peer.go": `package peer
 			func Public() {}`,
 		"bridge_test.go": `package unit
+			const (
+				firstValue = privateBase + iota
+				secondValue
+				low privateLevel = otherBase + iota
+				medium
+				high
+			)
 			func Bridge() { second() }
 			func unrelated() { Other{}.secret() }`,
+		"const_test.go": `package unit
+			import "testing"
+			func TestValue(t *testing.T) { _ = secondValue }`,
+		"level_test.go": `package unit
+			import "testing"
+			func TestLevel(t *testing.T) { _ = high }`,
 		"cycle_test.go": `package unit
 			func second() {
 				x := Public()
@@ -74,6 +90,16 @@ func TestInventoryDependencies(t *testing.T) {
 	for _, r := range records {
 		files = append(files, r.File+":"+r.Kind)
 		switch r.File {
+		case "const_test.go":
+			if len(r.Direct) != 0 || !maps.Equal(r.ViaHelpers, map[string]string{"api.go": "private"}) ||
+				r.Scope != "single-file-candidate" {
+				t.Errorf("inherited constant value: %+v", r)
+			}
+		case "level_test.go":
+			if len(r.Direct) != 0 || !maps.Equal(r.ViaHelpers, map[string]string{"method.go": "private", "other.go": "private"}) ||
+				r.Scope != "multiple-files" {
+				t.Errorf("inherited constant type and value: %+v", r)
+			}
 		case "inside_test.go":
 			if !maps.Equal(r.Direct, map[string]string{"api.go": "private"}) ||
 				!maps.Equal(r.ViaHelpers, map[string]string{"api.go": "private", "method.go": "private"}) ||
@@ -92,7 +118,7 @@ func TestInventoryDependencies(t *testing.T) {
 			}
 		}
 	}
-	want := []string{"api.go:production", "bridge_test.go:helper", "cycle_test.go:helper", "inside_test.go:test",
+	want := []string{"api.go:production", "bridge_test.go:helper", "const_test.go:test", "cycle_test.go:helper", "inside_test.go:test", "level_test.go:test",
 		"method.go:production", "other.go:production", "outside_test.go:test", "peer_test.go:test", "tagged_test.go:excluded"}
 	if !slices.Equal(files, want) {
 		t.Errorf("files = %v, want %v", files, want)
@@ -106,7 +132,7 @@ func TestInventoryBuildConstraints(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(records) != 9 {
+		if len(records) != 11 {
 			t.Fatalf("tags %q: got %d files", tags, len(records))
 		}
 		r := records[len(records)-1]

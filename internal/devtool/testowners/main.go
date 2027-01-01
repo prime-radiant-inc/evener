@@ -142,13 +142,13 @@ func inventory(dir, tags string) ([]record, error) {
 			continue
 		}
 		src, active := files[name]
-		if active {
-			roots[name] = src.declarations(name, index)
-		} else {
+		if !active {
 			src.file, err = parser.ParseFile(token.NewFileSet(), filepath.Join(dir, name), nil, parser.ImportsOnly|parser.ParseComments)
 			if err != nil {
 				return nil, err
 			}
+		} else if decls := src.declarations(name, index); len(decls) > 0 {
+			roots[name] = decls
 		}
 		r := record{File: name, Package: src.file.Name.Name, Kind: src.kind(name, runners), External: src.external}
 		for _, group := range src.file.Comments {
@@ -186,12 +186,11 @@ type declaration struct {
 }
 
 // Index by declaration position so selectors on instantiated generic types
-// resolve to their source too. Each spec in a grouped declaration stands alone.
+// resolve to their source too.
 func (s source) declarations(name string, index map[token.Pos]*declaration) []*declaration {
-	var decls []*declaration
-	add := func(node ast.Node) {
+	testFile := strings.HasSuffix(name, "_test.go")
+	add := func(node ast.Node) *declaration {
 		d := &declaration{file: name}
-		decls = append(decls, d)
 		for n := range ast.Preorder(node) {
 			id, ok := n.(*ast.Ident)
 			if !ok {
@@ -200,18 +199,36 @@ func (s source) declarations(name string, index map[token.Pos]*declaration) []*d
 			if obj := s.info.Defs[id]; obj != nil {
 				index[obj.Pos()] = d
 			}
+			if !testFile {
+				continue
+			}
 			if obj := s.info.Uses[id]; obj != nil {
 				d.uses = append(d.uses, obj)
 			}
 		}
+		return d
 	}
+	if !testFile {
+		// Traversal stops at the production file, so all its definitions share one leaf.
+		add(s.file)
+		return nil
+	}
+	var decls []*declaration
 	for _, decl := range s.file.Decls {
-		if group, ok := decl.(*ast.GenDecl); ok {
-			for _, spec := range group.Specs {
-				add(spec)
+		group, ok := decl.(*ast.GenDecl)
+		if !ok {
+			decls = append(decls, add(decl))
+			continue
+		}
+		var previous []types.Object
+		for _, spec := range group.Specs {
+			d := add(spec)
+			// An omitted const initializer repeats both the expression list and its type.
+			if group.Tok == token.CONST && len(spec.(*ast.ValueSpec).Values) == 0 {
+				d.uses = previous
 			}
-		} else {
-			add(decl)
+			previous = d.uses
+			decls = append(decls, d)
 		}
 	}
 	return decls
