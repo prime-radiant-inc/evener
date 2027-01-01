@@ -25,9 +25,17 @@ type managerCreationClient struct {
 func newManagerCreation(t *testing.T, adapter *messagingAdapter) (*Session, *managerCreationClient) {
 	t.Helper()
 	client := &managerCreationClient{worker: newTestSession(t)}
-	root := newMessagingRoot(t, adapter, func(cfg *SessionConfig) { cfg.Manager = true })
-	root.SetHubClient(client)
-	return root, client
+	return newManagerHubRoot(t, adapter, client), client
+}
+
+func managerHubCreateRequest(t *testing.T, watch map[string]any) map[string]any {
+	t.Helper()
+	return map[string]any{
+		"prompt": "worker task",
+		"hub": map[string]any{
+			"cwd": t.TempDir(), "model": "openai/gpt-5.2", "watch": watch,
+		},
+	}
 }
 
 func (*managerCreationClient) State(context.Context) (appwire.ManagerView, error) {
@@ -76,12 +84,7 @@ func TestManagerCreateRejectsInvalidWatchSelectorsBeforeCreate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, client := newManagerCreation(t, newMessagingAdapter())
-			_, err := root.createHubDelegate(t.Context(), map[string]any{
-				"prompt": "worker task",
-				"hub": map[string]any{
-					"cwd": t.TempDir(), "model": "openai/gpt-5.2", "watch": tc.watch,
-				},
-			})
+			_, err := root.createHubDelegate(t.Context(), managerHubCreateRequest(t, tc.watch))
 			if len(client.createReqs) != 0 {
 				t.Fatalf("Create calls=%d, want zero before selector rejection", len(client.createReqs))
 			}
@@ -94,13 +97,7 @@ func TestManagerCreateRejectsInvalidWatchSelectorsBeforeCreate(t *testing.T) {
 
 func TestManagerCreateAcceptsCompletionOnlyWatch(t *testing.T) {
 	root, client := newManagerCreation(t, newMessagingAdapter())
-	value, err := root.createHubDelegate(t.Context(), map[string]any{
-		"prompt": "worker task",
-		"hub": map[string]any{
-			"cwd": t.TempDir(), "model": "openai/gpt-5.2",
-			"watch": map[string]any{"events": []string{}, "completion": true},
-		},
-	})
+	value, err := root.createHubDelegate(t.Context(), managerHubCreateRequest(t, map[string]any{"events": []string{}, "completion": true}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,14 +220,11 @@ func TestManagerCreatePassesTheNamedHost(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, client := newManagerCreation(t, newMessagingAdapter())
-			hub := map[string]any{
-				"cwd": t.TempDir(), "model": "openai/gpt-5.2",
-				"watch": map[string]any{"events": []string{}, "completion": true},
-			}
+			args := managerHubCreateRequest(t, map[string]any{"events": []string{}, "completion": true})
 			if tc.host != "" {
-				hub["host"] = tc.host
+				args["hub"].(map[string]any)["host"] = tc.host
 			}
-			value, err := root.createHubDelegate(t.Context(), map[string]any{"prompt": "worker task", "hub": hub})
+			value, err := root.createHubDelegate(t.Context(), args)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -252,13 +246,9 @@ func TestManagerCreateSurfacesTheHubHostRefusal(t *testing.T) {
 	t.Parallel()
 	root, client := newManagerCreation(t, newMessagingAdapter())
 	client.createHeldErr = appwire.Unavailable("spawn source is not available: ghost")
-	value, err := root.createHubDelegate(t.Context(), map[string]any{
-		"prompt": "worker task",
-		"hub": map[string]any{
-			"host": "ghost", "cwd": t.TempDir(), "model": "openai/gpt-5.2",
-			"watch": map[string]any{"events": []string{}, "completion": true},
-		},
-	})
+	args := managerHubCreateRequest(t, map[string]any{"events": []string{}, "completion": true})
+	args["hub"].(map[string]any)["host"] = "ghost"
+	value, err := root.createHubDelegate(t.Context(), args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,11 +271,9 @@ func TestManagerCreateSurfacesTheHubHostRefusal(t *testing.T) {
 func TestManagerDelegateHubCreatePassesReasoningEffortToTheSpawn(t *testing.T) {
 	t.Parallel()
 	root, client := newManagerCreation(t, newMessagingAdapter())
-	out, err := root.createHubDelegate(t.Context(), map[string]any{
-		"prompt":           "worker task",
-		"reasoning_effort": "high",
-		"hub":              map[string]any{"cwd": t.TempDir(), "model": "openai/gpt-5.2", "watch": map[string]any{"events": []string{}, "completion": true}},
-	})
+	args := managerHubCreateRequest(t, map[string]any{"events": []string{}, "completion": true})
+	args["reasoning_effort"] = "high"
+	out, err := root.createHubDelegate(t.Context(), args)
 	if err != nil {
 		t.Fatal(err)
 	}
