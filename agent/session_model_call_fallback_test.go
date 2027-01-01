@@ -116,15 +116,7 @@ func streamThenFail(text string, err error) func(*llm.ChanStream) {
 func unhealthyPrimarySession(t *testing.T, a *scriptedStreamAdapter, fallbacks ...string) *Session {
 	t.Helper()
 	policy := llm.RetryPolicy{MaxRetries: 10, BaseDelay: time.Millisecond, MaxDelay: time.Millisecond}
-	return newSession(t,
-		withAdapter(a),
-		withProfile(NewOpenAIProfile("primary")),
-		withConfig(SessionConfig{
-			LLMRetryPolicy: &policy,
-			LLMSleep:       func(context.Context, time.Duration) error { return nil },
-			ModelFallbacks: fallbacks,
-		}),
-	)
+	return newProviderStreamSession(t, a, "primary", policy, fallbacks)
 }
 
 // unhealthyChainSession builds a session whose fallback chain is
