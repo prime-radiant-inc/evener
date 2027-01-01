@@ -22,13 +22,15 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/selfupdate"
 	"primeradiant.com/evener/internal/transcriptindex"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/rendezvous"
 	"primeradiant.com/evener/test/e2e/fakellm"
 )
 
-// Build the test and both CLIs with CGO_ENABLED=0 for the empty chroot.
-// Run with -test.run=^TestTranscriptMixedCLI$ -- transcript-mixed-cli /absolute/legacy /absolute/aware.
+// Build the test and CLIs with CGO_ENABLED=0 for the empty chroot.
+// Run with -test.run=^TestTranscriptMixedCLI$ -- transcript-mixed-cli /absolute/legacy /absolute/aware /absolute/coordinated.
 // Only the installed child runs the census, inside its own PID namespace and procfs.
 func TestTranscriptMixedCLI(t *testing.T) {
 	switch flag.Arg(0) {
@@ -36,14 +38,14 @@ func TestTranscriptMixedCLI(t *testing.T) {
 		if pid, err := os.Readlink("/proc/self"); os.Getpid() != 1 || err != nil || pid != "1" {
 			t.Fatal("private PID namespace and procfs required")
 		}
-		testTranscriptMixedCLI(t, "/legacy/evener", "/aware/evener")
+		testTranscriptMixedCLI(t, "/legacy/evener", "/aware/evener", "/coordinated/evener")
 		return
 	case "transcript-mixed-cli":
 		if runtime.GOOS != "linux" {
 			t.Skip("requires a private PID namespace")
 		}
-		if !filepath.IsAbs(flag.Arg(1)) || !filepath.IsAbs(flag.Arg(2)) || flag.Arg(1) == flag.Arg(2) {
-			t.Fatal("supply distinct absolute paths to both native CLIs")
+		if !filepath.IsAbs(flag.Arg(1)) || !filepath.IsAbs(flag.Arg(2)) || !filepath.IsAbs(flag.Arg(3)) || flag.Arg(1) == flag.Arg(2) {
+			t.Fatal("supply absolute paths to the legacy, archive-aware and coordinated CLIs")
 		}
 	default:
 		t.Skip("opt-in mixed CLI release test")
@@ -52,7 +54,7 @@ func TestTranscriptMixedCLI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, dir := range []string{"proc", "tmp", "dev", "bin", "legacy", "aware", "share/evener/bin"} {
+	for _, dir := range []string{"proc", "tmp", "dev", "bin", "legacy", "aware", "coordinated", "share/evener/bin"} {
 		if err := os.MkdirAll(filepath.Join(home, dir), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -60,7 +62,7 @@ func TestTranscriptMixedCLI(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "dev", "null"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for dir, binary := range map[string]string{"share/evener/bin": currentExecutable(), "legacy": flag.Arg(1), "aware": flag.Arg(2)} {
+	for dir, binary := range map[string]string{"share/evener/bin": currentExecutable(), "legacy": flag.Arg(1), "aware": flag.Arg(2), "coordinated": flag.Arg(3)} {
 		if err := os.WriteFile(filepath.Join(home, dir, "evener"), fileBytes(t, binary), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -80,7 +82,7 @@ func TestTranscriptMixedCLI(t *testing.T) {
 	t.Logf("%s", out)
 }
 
-func testTranscriptMixedCLI(t *testing.T, legacyBinary, awareBinary string) {
+func testTranscriptMixedCLI(t *testing.T, legacyBinary, awareBinary, coordinatedBinary string) {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -129,9 +131,7 @@ func testTranscriptMixedCLI(t *testing.T, legacyBinary, awareBinary string) {
 		h.capture(t, "")
 		return h
 	}
-	idle := []*mixedHistory{seed(state, work, nil), seed(sibling, other, nil)}
-	legacy, aware := seed(state, work, nil), seed(state, work, nil)
-	oldChild, awareChild := seed(sibling, other, legacy), seed(sibling, other, aware)
+	prior, coordinated := seed(state, work, nil), seed(sibling, other, nil)
 	if root != filepath.Join(home, "state", "evener") || !physicalTranscriptDir(root) {
 		t.Fatalf("unexpected state root: %s", root)
 	}
@@ -150,6 +150,44 @@ func testTranscriptMixedCLI(t *testing.T, legacyBinary, awareBinary string) {
 	}
 	env := append(tutorialChildEnvironment(t, home), proxy.env()...)
 	env = append(env, "GOMAXPROCS=2", "PATH=/usr/bin:/bin")
+	// Each serve resolves its project's only history before the CLI families
+	// and idle neighbors exist. The legacy server overrides the run dir and
+	// passes an explicit ID that --resume-last must supersede.
+	ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+	defer stop()
+	serve := func(binary, cwd, dir, run string, h *mixedHistory) (rendezvous.Entry, <-chan error) {
+		t.Helper()
+		server := exec.CommandContext(ctx, binary, "serve", "--addr", rendezvous.UnixListenAddr,
+			"--state-dir", dir, "--resume-last", "--disable-memory", "--model", "fake/"+fakellm.ModelID)
+		if run != "" {
+			server.Args = append(server.Args, "--run-dir", run, "--resume", coordinated.id)
+		} else {
+			var err error
+			run, err = rendezvous.DefaultDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		server.Dir, server.Env = cwd, env
+		if err := server.Start(); err != nil {
+			t.Fatal(err)
+		}
+		exit := make(chan error, 1)
+		go func() { exit <- server.Wait(); close(exit) }()
+		t.Cleanup(func() { <-exit })
+		entry, err := waitForRendezvousOrExit(ctx, run, server.Process.Pid, exit)
+		if err != nil || entry.SessionID != h.id || entry.CoordinatesTranscriptWrites != (h == coordinated) {
+			t.Fatalf("unexpected server registration for %s: %v", h.ref, err)
+		}
+		h.capture(t, "")
+		return entry, exit
+	}
+	run := t.TempDir()
+	owner, exit := serve(legacyBinary, work, state, run, prior)
+	_, coordinatedExit := serve(coordinatedBinary, other, sibling, "", coordinated)
+	legacy, aware := seed(state, work, nil), seed(state, work, nil)
+	oldChild, awareChild := seed(sibling, other, legacy), seed(sibling, other, aware)
+	idle := []*mixedHistory{seed(state, work, nil), seed(sibling, other, nil)}
 	start := func(binary string, h *mixedHistory) *mixedCLI {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -199,10 +237,10 @@ func testTranscriptMixedCLI(t *testing.T, legacyBinary, awareBinary string) {
 		t.Fatal("managed install not ready")
 	}
 	entries, generation := web.cfg.Past.Installed()
-	if len(entries) != 6 {
+	if len(entries) != 8 {
 		t.Fatalf("unexpected catalog: %d entries", len(entries))
 	}
-	for _, h := range append(idle, legacy, oldChild, aware, awareChild) {
+	for _, h := range append(idle, legacy, oldChild, aware, awareChild, prior, coordinated) {
 		entry, ok := web.cfg.Past.Lookup(h.id)
 		if !ok || pastTranscriptPath(entry) != h.path || entry.Row().IsSubagent != (h == oldChild || h == awareChild) {
 			t.Fatalf("wrong catalog entry for %s", h.ref)
@@ -230,18 +268,40 @@ func testTranscriptMixedCLI(t *testing.T, legacyBinary, awareBinary string) {
 		}
 		t.Logf("inspected %d entries, attempted %d", inspected, attempted)
 	}
-	// Take the upgrade census before the aware process exists. All six files
-	// are fresh on the real clock, including the root it will resume.
+	// Take the upgrade census with both servers but before the aware CLI
+	// starts. All files are fresh on the real clock.
 	sweep(t)
 	// Session locks alone could mask a census that silently missed the CLI.
-	if len(worker.owners.legacy) != 1 {
-		t.Fatalf("census retained %d pre-upgrade runtimes", len(worker.owners.legacy))
-	}
-	for _, protected := range worker.owners.legacy {
-		if len(protected) != 2 || !protected[legacy.id] || !protected[oldChild.id] {
-			t.Fatalf("unexpected pre-upgrade family: %v", protected)
+	checkOwners := func() {
+		t.Helper()
+		if len(worker.owners.legacy) != 2 {
+			t.Fatalf("census retained %d pre-upgrade runtimes", len(worker.owners.legacy))
+		}
+		for p, protected := range worker.owners.legacy {
+			if p.PID() == owner.PID {
+				if len(protected) != 1 || !protected[owner.SessionID] {
+					t.Fatalf("unexpected server scope: %v", protected)
+				}
+			} else if len(protected) != 2 || !protected[legacy.id] || !protected[oldChild.id] {
+				t.Fatalf("unexpected pre-upgrade family: %v", protected)
+			}
 		}
 	}
+	checkOwners()
+	if err := os.Remove(rendezvous.ArtifactPath(run, owner.PID)); err != nil {
+		t.Fatal(err)
+	}
+	release, err := selfupdate.AcquireInstallLockForVerify(ctx, hubLaunchShareBinDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paused, err := worker.step(t.Context(), web)
+	release()
+	if err != nil || paused.inspected != 0 {
+		t.Fatalf("worker did not pause for install: %+v, %v", paused, err)
+	}
+	sweep(t)
+	checkOwners()
 	current := start(awareBinary, aware)
 	// Both resumes move the owner's metadata past the search cutoff. Capture
 	// both controls against the same set of searchable histories.
@@ -258,6 +318,25 @@ func testTranscriptMixedCLI(t *testing.T, legacyBinary, awareBinary string) {
 		for _, h := range idle {
 			h.compressed(t)
 		}
+		for _, h := range []*mixedHistory{prior, coordinated} {
+			info, err := os.Stat(h.path)
+			if err != nil || !os.SameFile(h.info, info) || !bytes.Equal(fileBytes(t, h.path), h.plain) {
+				t.Fatalf("live server history changed: %s", h.ref)
+			}
+		}
+		if held, _, err := schema.SessionLivelockHeld(sibling, coordinated.id); err != nil || !held {
+			t.Fatalf("coordinated server lost ownership: %v", err)
+		}
+		select {
+		case err := <-exit:
+			t.Fatalf("legacy server exited before unrelated histories compressed: %v", err)
+		case err := <-coordinatedExit:
+			t.Fatalf("coordinated server exited before unrelated histories compressed: %v", err)
+		default:
+		}
+		stop()
+		<-exit
+		<-coordinatedExit
 		old.inspect(t, idle, true)
 		current.inspect(t, idle, false)
 		old.finish(t)
@@ -266,6 +345,8 @@ func testTranscriptMixedCLI(t *testing.T, legacyBinary, awareBinary string) {
 			t.Fatal("census retained an exited owner")
 		}
 		current.busy(t, awareChild)
+		prior.compressed(t)
+		coordinated.compressed(t)
 		legacy.compressed(t)
 		oldChild.compressed(t)
 		current.finish(t)
@@ -304,7 +385,7 @@ func testTranscriptMixedCLI(t *testing.T, legacyBinary, awareBinary string) {
 	if data, err := io.ReadAll(pin); err != nil || string(data) != h.journal.hash {
 		t.Fatalf("rollback changed the pinned archive: %v", err)
 	}
-	for _, sibling := range []*mixedHistory{idle[1], legacy, oldChild, aware, awareChild} {
+	for _, sibling := range []*mixedHistory{idle[1], legacy, oldChild, aware, awareChild, prior, coordinated} {
 		if snapshotHubTree(t, sibling.path)["."] != sibling.journal {
 			t.Fatalf("rollback changed unrelated archive %s", sibling.ref)
 		}

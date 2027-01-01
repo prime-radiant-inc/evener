@@ -193,6 +193,10 @@ type delegateLease struct {
 	generation uint64
 }
 
+func leaseForRun(id string, generation uint64) delegateLease {
+	return delegateLease{delegateID: id, generation: generation}
+}
+
 func (l delegateLease) DelegateRun() (string, uint64) { return l.delegateID, l.generation }
 
 type delegateRuntimeBinding struct {
@@ -473,7 +477,7 @@ func openDelegateTreeController(cfg delegateTreeControllerConfig) (*delegateTree
 	if err != nil {
 		return nil, err
 	}
-	runStarts := delegateRunStartIndex(events)
+	runStarts, reconcileOrder := delegatestore.RecoverRuns(events, durable, leaseForRun)
 	c := &delegateTreeController{
 		store:               cfg.store,
 		durable:             durable,
@@ -506,7 +510,7 @@ func openDelegateTreeController(cfg delegateTreeControllerConfig) (*delegateTree
 		reclamations:        make(map[uint64]*delegateRuntimeReclamationClaim),
 		reclaiming:          make(map[string]uint64),
 		releasing:           make(map[string]*Session),
-		reconcileOrder:      delegateOpenRunOrder(events, durable),
+		reconcileOrder:      reconcileOrder,
 		runStarts:           runStarts,
 		owedAdmission:       true,
 	}
@@ -544,7 +548,7 @@ func (c *delegateTreeController) appendLocked(events ...delegatestore.Event) ([]
 	c.durable = next
 	for _, event := range appended {
 		if event.RunStarted != nil {
-			c.runStarts[delegateLease{delegateID: event.DelegateID, generation: event.RunStarted.Generation}] = event.RunStarted.Trigger
+			c.runStarts[leaseForRun(event.DelegateID, event.RunStarted.Generation)] = event.RunStarted.Trigger
 		}
 		if event.Created != nil {
 			c.noteActivityAdmissionLocked(event)
