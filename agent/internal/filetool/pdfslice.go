@@ -1,8 +1,4 @@
-// Package pdfslice counts PDF pages and extracts a page range entirely in
-// memory with the pure-Go github.com/pdfcpu/pdfcpu library, so read_file can
-// hand a bounded PDF to a model without external binaries and without writing
-// anything to disk.
-package pdfslice
+package filetool
 
 import (
 	"bytes"

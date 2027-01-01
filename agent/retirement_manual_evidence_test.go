@@ -337,9 +337,7 @@ func TestRetirementWaitPreCheckDiscardsSupersededRoot(t *testing.T) {
 	})
 	root.pendingJobNotifsMu.Unlock()
 
-	c.mu.Lock()
-	capturedRoot, capturedGeneration := c.root, c.generation
-	c.mu.Unlock()
+	capturedRoot, capturedGeneration := c.IdentityForTest()
 
 	// A swap after the capture supersedes that pair; the evidence read above
 	// returns a real obligation on capturedRoot, which must not count.
@@ -347,7 +345,7 @@ func TestRetirementWaitPreCheckDiscardsSupersededRoot(t *testing.T) {
 	if err := c.AttachRoot(replacement); err != nil {
 		t.Fatal(err)
 	}
-	if c.namingExcludedEvidence(capturedRoot, capturedGeneration) {
+	if c.NamingExcludedEvidence(capturedRoot, capturedGeneration) {
 		t.Fatal("wait pre-check kept a superseded root's evidence as a reason to skip the wait")
 	}
 }
@@ -396,11 +394,11 @@ func TestManualRetireDiscardsASupersededReadWhenItWaits(t *testing.T) {
 	root.pendingJobNotifsMu.Unlock()
 
 	replacement := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir()}))
-	c.evidenceGate = func() {
+	c.SetEvidenceGateForTest(func() {
 		if err := c.AttachRoot(replacement); err != nil {
 			t.Errorf("attach during the pre-check read: %v", err)
 		}
-	}
+	})
 	done := startManualClaim(c)
 	awaitManualClaimWaiting(t, clk, done)
 	release()

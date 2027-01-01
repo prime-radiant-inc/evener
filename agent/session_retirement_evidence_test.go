@@ -1687,7 +1687,7 @@ func joinRetirementTreeEmitters(s *Session) {
 
 func assertRetirementEvidenceEligible(t *testing.T, c *RetirementController) {
 	t.Helper()
-	claim, state, err := retirementClaimAfterFirstTurn(c.root, c)
+	claim, state, err := retirementClaimAfterFirstTurn(c.Root(), c)
 	if err != nil || claim == nil {
 		t.Fatalf("settled owner not eligible: %+v, %v", state, err)
 	}
@@ -2348,9 +2348,7 @@ func retirementNotificationRetryWake(t *testing.T, attachBefore bool) {
 	root.requeueJobNotifications(original)
 	clk.BlockUntil(1)
 	if attachBefore {
-		c.mu.Lock()
-		c.eligibleSince = clk.Now()
-		c.mu.Unlock()
+		c.SetEligibleSinceForTest(clk.Now())
 	}
 	wakesBefore := wakes.Load()
 	armed.Store(true)
@@ -2916,10 +2914,8 @@ func TestRetirementSafetyDurableShellNotification(t *testing.T) {
 	defer root.SetNotifyFunc(nil)
 	wakesBefore := wakes.Load()
 	eligibleSince := clk.Now()
-	c.mu.Lock()
-	c.eligibleSince = eligibleSince
-	leaseBefore := c.nextLease
-	c.mu.Unlock()
+	c.SetEligibleSinceForTest(eligibleSince)
+	leaseBefore := c.NextLeaseForTest()
 	// Only the notification retry is due here, not the 10m lane sweep.
 	armedBefore := clk.PendingCallbacks()
 	clk.Advance(backoff.InitialDelay)
@@ -2927,9 +2923,7 @@ func TestRetirementSafetyDurableShellNotification(t *testing.T) {
 	if armedAfter := clk.PendingCallbacks(); armedAfter >= armedBefore {
 		t.Fatalf("the fixture's armed notification retry did not fire: armed before=%d after=%d", armedBefore, armedAfter)
 	}
-	c.mu.Lock()
-	leaseAfter := c.nextLease
-	c.mu.Unlock()
+	leaseAfter := c.NextLeaseForTest()
 	state = c.Snapshot()
 	if leaseAfter != leaseBefore || len(state.Blockers) != 0 {
 		t.Errorf("superseded retry took retirement admission: leases before=%d after=%d blockers=%+v", leaseBefore, leaseAfter, state.Blockers)

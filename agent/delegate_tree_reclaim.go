@@ -594,7 +594,7 @@ func (c *delegateTreeController) ClaimIdleRuntimeRelease(delegateID string) (*de
 	// periodic check as activity. Admission precedes every owner lock.
 	if root := c.rootRuntime; root != nil {
 		if outer := root.retirementController.Load(); outer != nil {
-			release, err := outer.beginLease(root.id, "delegate", retirementIdleReleaseCheck)
+			release, err := outer.BeginIdleReleaseCheck(root.id, "delegate")
 			if err != nil {
 				return nil, false, err
 			}

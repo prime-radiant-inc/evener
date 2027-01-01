@@ -1,4 +1,4 @@
-package pdfslice
+package filetool
 
 import (
 	"fmt"

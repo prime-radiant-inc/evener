@@ -1,4 +1,4 @@
-package liveeval
+package contextmgr
 
 import (
 	"os"
@@ -8,7 +8,7 @@ import (
 	"primeradiant.com/evener/envvars"
 )
 
-func TestEnabledRequiresExplicitOptIn(t *testing.T) {
+func TestLiveEvalEnabledRequiresExplicitOptIn(t *testing.T) {
 	for _, tc := range []struct {
 		value string
 		want  bool
@@ -18,52 +18,52 @@ func TestEnabledRequiresExplicitOptIn(t *testing.T) {
 		{value: "true", want: false},
 		{value: "1", want: true},
 	} {
-		if got := Enabled(tc.value); got != tc.want {
-			t.Errorf("Enabled(%q) = %v, want %v", tc.value, got, tc.want)
+		if got := LiveEvalEnabled(tc.value); got != tc.want {
+			t.Errorf("LiveEvalEnabled(%q) = %v, want %v", tc.value, got, tc.want)
 		}
 	}
 }
 
-func TestPathsUseConfiguredStateAndHomeRoots(t *testing.T) {
+func TestLiveEvalPathsUseConfiguredStateAndHomeRoots(t *testing.T) {
 	clearProviderPathEnv(t)
 	stateHome := filepath.Join(t.TempDir(), "state")
 	userHome := filepath.Join(t.TempDir(), "home")
 
-	gotStateHome, gotProviders, noUserLayer := Paths(stateHome, userHome)
+	gotStateHome, gotProviders, noUserLayer := LiveEvalPaths(stateHome, userHome)
 	if gotStateHome != stateHome {
-		t.Fatalf("Paths configured state home = %q, want %q", gotStateHome, stateHome)
+		t.Fatalf("LiveEvalPaths configured state home = %q, want %q", gotStateHome, stateHome)
 	}
 	if want := filepath.Join(userHome, ".config", "evener", "providers.toml"); gotProviders != want {
-		t.Fatalf("Paths configured providers file = %q, want %q", gotProviders, want)
+		t.Fatalf("LiveEvalPaths configured providers file = %q, want %q", gotProviders, want)
 	}
 	if noUserLayer {
 		t.Fatal("an unset EVENER_PROVIDERS_CONFIG is the default path, not \"no user layer\"")
 	}
 }
 
-func TestPathsDefaultStateHomeFollowsUserHome(t *testing.T) {
+func TestLiveEvalPathsDefaultStateHomeFollowsUserHome(t *testing.T) {
 	clearProviderPathEnv(t)
 	userHome := filepath.Join(t.TempDir(), "home")
 
-	gotStateHome, gotProviders, _ := Paths("", userHome)
+	gotStateHome, gotProviders, _ := LiveEvalPaths("", userHome)
 	if want := filepath.Join(userHome, ".local", "state"); gotStateHome != want {
-		t.Fatalf("Paths default state home = %q, want %q", gotStateHome, want)
+		t.Fatalf("LiveEvalPaths default state home = %q, want %q", gotStateHome, want)
 	}
 	if want := filepath.Join(userHome, ".config", "evener", "providers.toml"); gotProviders != want {
-		t.Fatalf("Paths default providers file = %q, want %q", gotProviders, want)
+		t.Fatalf("LiveEvalPaths default providers file = %q, want %q", gotProviders, want)
 	}
 }
 
-func TestPathsProviderConfigEnvOverridesConfigHomeAndHome(t *testing.T) {
+func TestLiveEvalPathsProviderConfigEnvOverridesConfigHomeAndHome(t *testing.T) {
 	configHome := filepath.Join(t.TempDir(), "config")
 	userHome := filepath.Join(t.TempDir(), "home")
 	explicit := filepath.Join(t.TempDir(), "explicit.toml")
 	t.Setenv(envvars.EVENERProvidersConfig.Name, explicit)
 	t.Setenv(envvars.XDGConfigHome.Name, configHome)
 
-	_, got, noUserLayer := Paths("", userHome)
+	_, got, noUserLayer := LiveEvalPaths("", userHome)
 	if got != explicit {
-		t.Fatalf("Paths explicit provider config = %q, want %q", got, explicit)
+		t.Fatalf("LiveEvalPaths explicit provider config = %q, want %q", got, explicit)
 	}
 	if noUserLayer {
 		t.Fatalf("a named EVENER_PROVIDERS_CONFIG is a user layer")
@@ -72,12 +72,12 @@ func TestPathsProviderConfigEnvOverridesConfigHomeAndHome(t *testing.T) {
 
 // The tri-state's third state (spec §10, §14.1): present and empty means "no
 // user layer at all", which is not the default path.
-func TestPathsEmptyProviderConfigMeansNoUserLayer(t *testing.T) {
+func TestLiveEvalPathsEmptyProviderConfigMeansNoUserLayer(t *testing.T) {
 	userHome := filepath.Join(t.TempDir(), "home")
 	t.Setenv(envvars.EVENERProvidersConfig.Name, "")
 	t.Setenv(envvars.XDGConfigHome.Name, filepath.Join(t.TempDir(), "config"))
 
-	stateHome, got, noUserLayer := Paths("", userHome)
+	stateHome, got, noUserLayer := LiveEvalPaths("", userHome)
 	if !noUserLayer {
 		t.Fatalf("an empty EVENER_PROVIDERS_CONFIG must report no user layer; got path %q", got)
 	}
@@ -89,16 +89,16 @@ func TestPathsEmptyProviderConfigMeansNoUserLayer(t *testing.T) {
 	}
 }
 
-func TestPathsProviderConfigUsesXDGConfigHomeBeforeHome(t *testing.T) {
+func TestLiveEvalPathsProviderConfigUsesXDGConfigHomeBeforeHome(t *testing.T) {
 	configHome := filepath.Join(t.TempDir(), "config")
 	userHome := filepath.Join(t.TempDir(), "home")
 	clearProviderPathEnv(t)
 	t.Setenv(envvars.XDGConfigHome.Name, configHome)
 
-	_, got, _ := Paths("", userHome)
+	_, got, _ := LiveEvalPaths("", userHome)
 	want := filepath.Join(configHome, "evener", "providers.toml")
 	if got != want {
-		t.Fatalf("Paths XDG_CONFIG_HOME provider config = %q, want %q", got, want)
+		t.Fatalf("LiveEvalPaths XDG_CONFIG_HOME provider config = %q, want %q", got, want)
 	}
 }
 

@@ -110,7 +110,6 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	// Unclassified locks, grouped by package path and owner type.
 	// primeradiant.com/evener/agent
 	{"primeradiant.com/evener/agent", "HeadlessClientMutationStore", "mu"}: lockUnclassified,
-	{"primeradiant.com/evener/agent", "RetirementController", "mu"}:        lockUnclassified,
 	{"primeradiant.com/evener/agent", "delegateQuietWatchHost", "mu"}:      lockUnclassified,
 	{"primeradiant.com/evener/agent", "diskWait", "mu"}:                    lockUnclassified,
 	{"primeradiant.com/evener/agent", "driveTurn", "mu"}:                   lockUnclassified,
@@ -172,6 +171,8 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	// primeradiant.com/evener/agent/internal/mutationstore
 	{"primeradiant.com/evener/agent/internal/mutationstore", "Store", "mu"}:      lockUnclassified,
 	{"primeradiant.com/evener/agent/internal/mutationstore", "Store", "stateMu"}: lockUnclassified,
+	// primeradiant.com/evener/agent/internal/retirement
+	{"primeradiant.com/evener/agent/internal/retirement", "Controller", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/sessionlog
 	{"primeradiant.com/evener/agent/internal/sessionlog", "SessionLog", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/singlecall

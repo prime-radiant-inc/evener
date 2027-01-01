@@ -99,13 +99,13 @@ func (s *Session) ReleaseForRetirement(ctx context.Context, prepared *Retirement
 		return err
 	}
 	if err := ctx.Err(); err != nil {
-		c.setReleaseFailure()
+		c.SetReleaseFailure()
 		return err
 	}
 	// Re-check with no lock held: a Close racing validation must not let a
 	// refused release consume the preparation or touch any child.
 	if s.retirementTeardownSpent() {
-		c.setReleaseFailure()
+		c.SetReleaseFailure()
 		return errRetirementTeardownSpent
 	}
 	// The preparation is one-use: claim it with an atomic compare-and-swap so a
@@ -116,29 +116,29 @@ func (s *Session) ReleaseForRetirement(ctx context.Context, prepared *Retirement
 	}
 
 	if err := retirementReleaseFailure("before_release"); err != nil {
-		c.setReleaseFailure()
+		c.SetReleaseFailure()
 		return err
 	}
 	if s.retirementTeardownSpent() {
-		c.setReleaseFailure()
+		c.SetReleaseFailure()
 		return errRetirementTeardownSpent
 	}
 
 	if err := s.releaseRetirementTeardown(ctx, prepared); err != nil {
-		c.setReleaseFailure()
+		c.SetReleaseFailure()
 		return err
 	}
 	// Only exact process pointers change. No durable stop, disposal or outcome
 	// rewrite happens here.
-	if claim := prepared.claim; claim != nil && claim.tree != nil {
+	if claim := prepared.claim; claim != nil && claim.Tree() != nil {
 		exact := make(map[string]*Session, len(prepared.sessions))
 		for _, child := range prepared.sessions {
 			if child != nil && child.owningDelegateID != "" {
 				exact[child.owningDelegateID] = child
 			}
 		}
-		if err := claim.tree.releaseRetiredRuntimes(exact); err != nil {
-			c.setReleaseFailure()
+		if err := claim.Tree().releaseRetiredRuntimes(exact); err != nil {
+			c.SetReleaseFailure()
 			return err
 		}
 	}
@@ -206,31 +206,14 @@ func (s *Session) validateRetirementRelease(prepared *RetirementPreparation) (*R
 	if s.retirementTeardownSpent() {
 		return nil, errRetirementTeardownSpent
 	}
-	c := prepared.claim.controller
+	c := s.retirementController.Load()
 	if c == nil {
 		return nil, errors.New("retirement release: preparation has no controller")
 	}
-	c.mu.Lock()
-	valid := c.phase == "retiring" && c.claim == prepared.claim &&
-		prepared.claim.controller == c && prepared.claim.root == c.root &&
-		prepared.claim.generation == c.generation && prepared.claim.committed &&
-		!prepared.claim.finished
-	c.mu.Unlock()
-	if !valid {
+	if !c.ValidRetiringClaim(prepared.claim) {
 		return nil, ErrRetirementUnavailable
 	}
 	return c, nil
-}
-
-// setReleaseFailure records the bounded release diagnostic without reopening
-// admission or reopening the claim.
-func (c *RetirementController) setReleaseFailure() {
-	c.mu.Lock()
-	if c.phase == "retiring" {
-		c.failure = "release_failed"
-	}
-	c.mu.Unlock()
-	c.Changed()
 }
 
 // releaseChildRuntimeForRetirement performs a non-terminal release of one

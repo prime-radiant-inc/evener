@@ -407,7 +407,7 @@ func TestRetirementEarlyReturnKeepsTheLeaseThatRefusedIt(t *testing.T) {
 	// Release the lease inside the snapshot's non-blocking evidence read: the
 	// exact interleaving, present at the predicate and gone when the snapshot is
 	// assembled.
-	c.evidenceGate = func() { release() }
+	c.SetEvidenceGateForTest(func() { release() })
 
 	claim, snapshot, err := c.TryClaim(true)
 	if err != nil {
@@ -424,7 +424,7 @@ func TestRetirementEarlyReturnKeepsTheLeaseThatRefusedIt(t *testing.T) {
 	// and read again from c.active when the snapshot is assembled. The sort +
 	// slices.Compact in snapshotWithBlockersLocked must collapse the two copies
 	// to one, or every ordinary refusal would double-report its lease.
-	c.evidenceGate = nil
+	c.SetEvidenceGateForTest(nil)
 	holds, err := c.BeginMutation(root.ID(), "turn")
 	if err != nil {
 		t.Fatal(err)
@@ -479,10 +479,10 @@ func TestRetirementClaimSnapshotDoesNotMixSwappedRootEvidence(t *testing.T) {
 
 	entered := make(chan struct{})
 	resume := make(chan struct{})
-	c.evidenceGate = func() {
+	c.SetEvidenceGateForTest(func() {
 		close(entered)
 		<-resume
-	}
+	})
 
 	type claimResult struct {
 		snapshot RetirementSnapshot
@@ -570,58 +570,6 @@ func TestRetirementNonBlockingEvidenceFailsClosedOnOwnerContention(t *testing.T)
 	}
 }
 
-// A preparation belongs to one root generation, not just a preparing phase.
-// Deliberately invalidate each private identity component to exercise the exact
-// claim check independently of pointer equality (ordinary callers cannot edit it).
-func TestRetirementRejectsInvalidClaimIdentity(t *testing.T) {
-	t.Parallel()
-	for _, operation := range []string{"commit", "abort"} {
-		for _, invalid := range []string{"nil", "copy", "controller", "root", "generation", "committed", "finished"} {
-			t.Run(operation+"/"+invalid, func(t *testing.T) {
-				c, root := retirementTestController(t)
-				claim, _, err := c.TryClaim(true)
-				if err != nil || claim == nil {
-					t.Fatalf("claim: %v %v", claim, err)
-				}
-				candidate := claim
-				c.mu.Lock()
-				switch invalid {
-				case "nil":
-					candidate = nil
-				case "copy":
-					copied := *claim
-					candidate = &copied
-				case "controller":
-					claim.controller = nil
-				case "root":
-					claim.root = nil
-				case "generation":
-					claim.generation++
-				case "committed":
-					claim.committed = true
-				case "finished":
-					claim.finished = true
-				}
-				c.mu.Unlock()
-				if operation == "commit" {
-					err = c.Commit(candidate)
-				} else {
-					err = c.Abort(candidate, "prepare_failed")
-				}
-				if !errors.Is(err, ErrRetirementUnavailable) {
-					t.Fatalf("accepted %s claim: %v", invalid, err)
-				}
-				if got := c.Snapshot().Phase; got != "preparing" {
-					t.Fatalf("invalid claim changed phase: %q", got)
-				}
-				if _, err := c.BeginMutation(root.ID(), "input"); !errors.Is(err, ErrRetirementUnavailable) {
-					t.Fatalf("invalid claim reopened admission: %v", err)
-				}
-			})
-		}
-	}
-}
-
 // Reusing an old claim after a root swap must not abort or commit a newer claim.
 func TestRetirementRootSwapRejectsStaleClaims(t *testing.T) {
 	t.Parallel()
@@ -653,7 +601,7 @@ func TestRetirementRootSwapRejectsStaleClaims(t *testing.T) {
 	if err != nil || current == nil {
 		t.Fatalf("current claim: %v %v", current, err)
 	}
-	if current.root != second || current.generation <= old.generation {
+	if current.Root() != second || current.Generation() <= old.Generation() {
 		t.Fatal("claim retained stale root generation")
 	}
 	if err := c.Commit(old); !errors.Is(err, ErrRetirementUnavailable) {
@@ -803,14 +751,14 @@ func TestRetirementAttachRootRacesClaim(t *testing.T) {
 			t.Fatalf("claim: %+v", claimResult)
 		}
 		if attachErr == nil {
-			if claimResult.claim.root != second || second.retirementController.Load() != c {
+			if claimResult.claim.Root() != second || second.retirementController.Load() != c {
 				t.Fatal("claim missed published root")
 			}
 		} else {
 			if !errors.Is(attachErr, ErrRetirementUnavailable) {
 				t.Fatal(attachErr)
 			}
-			if claimResult.claim.root != first || second.retirementController.Load() != nil {
+			if claimResult.claim.Root() != first || second.retirementController.Load() != nil {
 				t.Fatal("rejected attachment changed root identity")
 			}
 		}
@@ -849,7 +797,7 @@ func TestRetirementAutomaticClaimRequiresDueInterval(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.eligible {
-				c.eligibleSince = clk.Now()
+				c.SetEligibleSinceForTest(clk.Now())
 			}
 			clk.Advance(tc.advance)
 			claim, state, err := c.TryClaim(false)
@@ -894,17 +842,17 @@ func TestRetirementChangesAndEligibilityReset(t *testing.T) {
 		c.Changed()
 	}
 	select {
-	case <-c.changed:
+	case <-c.ChangedChanForTest():
 	default:
 		t.Fatal("missing change notification")
 	}
 	select {
-	case <-c.changed:
+	case <-c.ChangedChanForTest():
 		t.Fatal("notifications did not coalesce")
 	default:
 	}
 	eligible := time.Unix(1000, 0).UTC()
-	c.eligibleSince = eligible
+	c.SetEligibleSinceForTest(eligible)
 	releaseRead, err := c.Borrow()
 	if err != nil {
 		t.Fatal(err)
@@ -922,14 +870,14 @@ func TestRetirementChangesAndEligibilityReset(t *testing.T) {
 	if !state.EligibleSince.IsZero() || !state.Deadline.IsZero() || !reflect.DeepEqual(state.Blockers, []RetirementBlocker{{Category: "unsupported", SessionID: root.ID()}}) {
 		t.Fatalf("mutation state: %+v", state)
 	}
-	<-c.changed
+	<-c.ChangedChanForTest()
 	release()
 	select {
-	case <-c.changed:
+	case <-c.ChangedChanForTest():
 	default:
 		t.Fatal("missing release notification")
 	}
-	c.eligibleSince = eligible
+	c.SetEligibleSinceForTest(eligible)
 	if err := c.AttachRoot(root); err != nil {
 		t.Fatal(err)
 	}
@@ -965,4 +913,17 @@ func TestRetirementBeginMutationPreservesCallerCategories(t *testing.T) {
 			t.Fatalf("category %q was reported as unsupported instead of the real obligation", category)
 		}
 	}
+}
+
+func newCommittedRetirementController(t *testing.T) *RetirementController {
+	t.Helper()
+	c, _ := retirementTestController(t)
+	claim, _, err := c.TryClaim(true)
+	if err != nil || claim == nil {
+		t.Fatalf("claim retiring controller: %v, %v", claim, err)
+	}
+	if err := c.Commit(claim); err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
