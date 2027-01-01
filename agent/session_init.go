@@ -658,32 +658,10 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 			s.recorder.CreateFailed(hdr)
 		}
 	}
+	if err := branch.RecordDelegateContext(tw, s.stateDir, s.fork.parentID, s.id, inheritedContext); err != nil {
+		return nil, err
+	}
 	if inheritedContext != nil {
-		if tw == nil {
-			return nil, errors.New("fork delegate context requires a writable child transcript")
-		}
-		for i, entry := range inheritedContext {
-			// The inherited context is conversation only, stripped of the
-			// parent's identity (branch.DelegateConversationEntries): the fresh child
-			// records it as its prelude.
-			rec, err := tw.Record(entry.Turn, transcript.RecordOptions{Door: transcript.DoorBuffered, Place: transcript.PlaceSession})
-			if err != nil {
-				_ = tw.Close()
-				return nil, fmt.Errorf("persist inherited delegate context: %w", err)
-			}
-			if rec.Recorded {
-				// Stored is not serialized, so the seed line carries no
-				// provenance; attach the write's range to the entry itself
-				// and the conversion below copies it onto the turn.
-				inheritedContext[i].Turn.Stored = &schema.TurnStored{Offset: rec.Offset, Length: rec.Length}
-			}
-		}
-		// The recorded displays must stay readable as this child's: pin them
-		// without seeding drafts, which only eligible authoring roots get.
-		if err := branch.InheritHTMLDisplays(s.stateDir, s.fork.parentID, s.id, inheritedContext, false); err != nil {
-			_ = tw.Close()
-			return nil, fmt.Errorf("pin inherited HTML displays: %w", err)
-		}
 		// Build the model-facing inherited prefix once, from the entries the
 		// seed writes recorded, then append the synthetic boundary. The
 		// boundary carries no range, so the sweep leaves it resident.

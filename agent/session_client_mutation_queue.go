@@ -1200,8 +1200,8 @@ func (s *Session) recordClientMutationFailure(
 		turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(queued.Text, queued.Images, s.modelFacingFiles(queued.Files), queued.SkillNames))
 		turn.CommandInput = commandInputRecordFromQueued(queued)
 		turn.ClientMutationID = clientMutationID
-		attachVoicePresentation(&turn, queued.VoicePresentation, clientMutationID)
-		setInputAuthor(&turn, s.clientMutationActor(clientMutationID))
+		conversation.AttachVoicePresentation(&turn, queued.VoicePresentation, clientMutationID)
+		conversation.SetInputAuthor(&turn, s.clientMutationActor(clientMutationID))
 		turn.StableTurnID = pending.TurnID
 		turn.Files = cloneAttachedFiles(queued.Files)
 		s.setClientMutationAskEvidence(&turn, clientMutationID, "")

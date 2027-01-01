@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -16,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -338,7 +338,7 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	}
 	s.mu.Lock()
 	previousEnvironmentIDs := environmentTurnIDs(s.history)
-	voiceBefore := latestVoicePresentationTurn(s.history)
+	voiceBefore := conversation.LatestVoicePresentationTurn(s.history)
 	conversationBefore := s.conversation.InputsForTurns(s.history[:min(snapLen, len(s.history))], nil)
 	published, publishedOK := s.publishFoldedHistory(snapLen, snapRevision, folded)
 	if !publishedOK {
@@ -838,14 +838,11 @@ type foldInjection = replay.Boundaries
 func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.Turn, trigger compactionTrigger, instructions string) (context.Context, func(events.EventKind, events.EventData), *foldCommit, func() (foldInjection, bool)) {
 	preCompactRan := false
 	artifactProduced := false
-	var existingArtifacts []schema.Turn
+	var historySnapshot []schema.Turn
 	if history != nil {
-		for _, turn := range *history {
-			if turn.Kind.IsCompaction() {
-				existingArtifacts = append(existingArtifacts, turn)
-			}
-		}
+		historySnapshot = *history
 	}
+	markers := contextmgr.NewFoldMarkers(historySnapshot)
 	var pendingSteering []steeringTurnRecord
 	strategyInjected := foldInjection{}
 	strategyReported := false
@@ -872,18 +869,15 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	var noteClaim pinnedNoteClaim
 	ctx = withNoteClaimRegistrar(ctx, func(claim pinnedNoteClaim) { noteClaim = claim })
 
-	// pendingCompactionTurns records checkpoint/summary turns the fold
-	// produced; handleCompactionTurn's own side effects (transcript write,
-	// EventCompactionTurn, session-naming launch, task-list steering) are
-	// deferred into flush() below rather than run here, mid-fold. A losing
-	// fold attempt must not have already written a transcript entry or
-	// renamed the session for a compaction that gets discarded on conflict;
-	// artifactProduced tracking itself is pure (compares against a snapshot,
-	// no side effect) and stays inline.
-	var pendingCompactionTurns []schema.Turn
+	// Markers the fold reports are staged on markers; handleCompactionTurn's
+	// own side effects (transcript write, EventCompactionTurn, session-naming
+	// launch, task-list steering) are deferred into flush() below rather than
+	// run here, mid-fold. A losing fold attempt must not have already written
+	// a transcript entry or renamed the session for a compaction that gets
+	// discarded on conflict; artifactProduced tracking itself is pure
+	// (compares against a snapshot, no side effect).
 	ctx = contextmgr.WithCompactionTurnCallback(ctx, func(turn schema.Turn) {
-		pendingCompactionTurns = append(pendingCompactionTurns, turn)
-		if turn.Kind.IsCompaction() && !consumeMatchingCompactionArtifact(&existingArtifacts, turn) {
+		if markers.Observe(turn) {
 			artifactProduced = true
 		}
 	})
@@ -963,68 +957,32 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	// carries the typed record a restart reconciles from.
 	commit := &foldCommit{}
 	var compactSummary string
-	commit.prepareVoicePresentationLocked = func(latest schema.Turn, published []schema.Turn) {
-		if len(pendingCompactionTurns) == 0 || latest.VoicePresentation == nil {
-			return
-		}
-		for _, turn := range published {
-			if turn.VoicePresentation != nil && turn.VoicePresentationInputID == latest.VoicePresentationInputID {
-				return // The owning input or an earlier marker survived the fold.
-			}
-		}
-		last := len(pendingCompactionTurns) - 1
-		marker := &pendingCompactionTurns[last]
-		copyVoicePresentationAssociation(marker, latest)
-		for i := len(published) - 1; i >= 0; i-- {
-			if published[i].Kind == marker.Kind && published[i].Message.Text() == marker.Message.Text() {
-				copyVoicePresentationAssociation(&published[i], latest)
-				break
-			}
-		}
-	}
+	var stagedCompactionTurns []schema.Turn
+	commit.prepareVoicePresentationLocked = markers.PrepareVoicePresentation
 	commit.prepareConversationLocked = func(before []string, published []schema.Turn) {
-		if len(pendingCompactionTurns) == 0 {
+		if !markers.HasPending() {
 			return
 		}
 		conversationNode, conversationRef := s.conversation.FoldTransition(before, published)
 		if conversationNode != nil {
 			commit.frontier = conversationNode
 		}
-		last := len(pendingCompactionTurns) - 1
-		pendingCompactionTurns[last].ConversationFrontier = conversationNode
-		pendingCompactionTurns[last].ConversationCoverageRef = conversationRef
-		marker := pendingCompactionTurns[last]
-		for i := range published {
-			if published[i].Kind == marker.Kind && published[i].Message.Text() == marker.Message.Text() {
-				published[i].ConversationCoverageRef = conversationRef
-			}
-		}
+		markers.PrepareCoverage(conversationNode, conversationRef, published)
 	}
 	commit.stageTranscriptLocked = func() (artifacts, steering []schema.Turn) {
 		// The text PostCompact reports as compact_summary: the fold's last
 		// summary turn, else its last checkpoint, else empty. Read here, at the
 		// transcript commit, because every layer has reported by now; flush only
 		// ever reads the stored value.
-		compactSummary = lastCompactionTurnText(pendingCompactionTurns)
-		if commit.receipt != nil {
-			for i := range pendingCompactionTurns {
-				state := pendingCompactionTurns[i].SkillState.Clone()
-				if state == nil {
-					state = &schema.SkillTurnState{}
-				}
-				receipt := *commit.receipt
-				receipt.Operation.Selection.Names = slices.Clone(commit.receipt.Operation.Selection.Names)
-				state.Compaction = &receipt
-				pendingCompactionTurns[i].SkillState = state
-			}
-		}
+		artifacts, compactSummary = markers.AssembleTranscript(commit.receipt)
+		stagedCompactionTurns = artifacts
 		for _, record := range pendingSteering {
 			steering = append(steering, record.turn)
 		}
-		return pendingCompactionTurns, steering
+		return artifacts, steering
 	}
 	commit.resetEnvContextTrackerLocked = func(removed bool) {
-		if removed && len(pendingCompactionTurns) > 0 {
+		if removed && markers.HasPending() {
 			s.resetEnvContextTrackerLocked()
 		}
 	}
@@ -1049,7 +1007,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 		for _, ccd := range pendingCompactionEvents {
 			s.emit(ccd)
 		}
-		for _, turn := range pendingCompactionTurns {
+		for _, turn := range stagedCompactionTurns {
 			// A withheld marker announces nothing — no event, no session
 			// naming — but the fold-dependent effects still run inside
 			// handleCompactionTurnEffects: the in-memory fold stands.
@@ -1165,32 +1123,6 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	}
 	commit.flush = flush
 	return ctx, emitFn, commit, foldInjected
-}
-
-func consumeMatchingCompactionArtifact(existing *[]schema.Turn, turn schema.Turn) bool {
-	for i, candidate := range *existing {
-		if reflect.DeepEqual(candidate, turn) {
-			*existing = append((*existing)[:i], (*existing)[i+1:]...)
-			return true
-		}
-	}
-	return false
-}
-
-// lastCompactionTurnText is the compact_summary PostCompact reports: the text of
-// the fold's last summary turn, else its last checkpoint turn, else empty. Kind
-// outranks position: any summary wins over any checkpoint, even one that
-// arrives later, because the summarize layer runs after the checkpoint layer
-// and a fold that reports both still reports the summary as its result.
-func lastCompactionTurnText(turns []schema.Turn) string {
-	for _, want := range []schema.TurnKind{schema.TurnSummary, schema.TurnCheckpoint} {
-		for _, turn := range slices.Backward(turns) {
-			if turn.Kind == want {
-				return turn.Message.Text()
-			}
-		}
-	}
-	return ""
 }
 
 // foldHookContext is the base context for a fold's hooks. base is the fold's own
