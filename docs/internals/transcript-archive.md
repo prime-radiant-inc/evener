@@ -44,7 +44,7 @@ unexplained gaps and conflicting journal claims defer compression.
 Catalog entries are hints. Before replacing a file the worker checks the
 installed executable, family membership, process ownership, reservations and
 the file itself. A busy or uncertain family stays plain. The worker verifies
-the staged archive against the original and keeps it only if it occupies fewer
+the staged archive against the original and keeps it only if it occupies no more
 blocks after sync. A reader that already holds the old inode can finish its read.
 
 A saved native fork can compress before its first send, when neither owner file

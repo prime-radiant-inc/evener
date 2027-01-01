@@ -73,37 +73,38 @@ func TestTranscriptCatchupSmallAllocation(t *testing.T) {
 	_, gen := web.cfg.Past.Installed()
 	var worker transcriptCatchup
 	defer worker.close()
-	wake := func(want int) {
+	wake := func(inspected, want int, wrapped bool) {
 		t.Helper()
 		b, err := worker.step(t.Context(), web)
 		t.Logf("wake: %+v", b)
-		if err != nil || !b.wrapped || b.inspected != 3 || b.attempted != want || b.archived != want {
-			t.Fatalf("wanted %d attempts and publications in one pass: %+v %v", want, b, err)
+		if err != nil || b.wrapped != wrapped || b.inspected != inspected || b.attempted != want || b.archived != want {
+			t.Fatalf("wanted %d inspections, %d attempts and publications, wrapped=%t: %+v %v", inspected, want, wrapped, b, err)
 		}
 		if _, now := web.cfg.Past.Installed(); now != gen {
 			t.Fatalf("generation %d changed to %d", gen, now)
 		}
 	}
-	wake(1)
-	wake(0)
-	for i := range 2 {
-		if got, err := os.ReadFile(path(i)); err != nil || !bytes.Equal(got, plain[i]) {
-			t.Fatalf("small row %d changed: %v", i, err)
+	wake(2, 2, false)
+	wake(1, 1, true)
+	wake(3, 0, true)
+	checkHistories := func() {
+		t.Helper()
+		for i, want := range plain {
+			h, err := transcript.OpenHistory(path(i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(h)
+			if err := errors.Join(err, h.Close()); err != nil || !bytes.Equal(data, want) {
+				t.Fatalf("row %d changed: %v", i, err)
+			}
 		}
 	}
+	checkHistories()
 	appendTurn(1, 5000)
-	wake(0)
+	wake(3, 0, true)
 	age(1, 8192)
-	wake(1)
-	wake(0)
-	for i, want := range plain {
-		h, err := transcript.OpenHistory(path(i))
-		if err != nil {
-			t.Fatal(err)
-		}
-		data, err := io.ReadAll(h)
-		if err := errors.Join(err, h.Close()); err != nil || !bytes.Equal(data, want) {
-			t.Fatalf("row %d changed: %v", i, err)
-		}
-	}
+	wake(3, 1, true)
+	wake(3, 0, true)
+	checkHistories()
 }

@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"os"
 	"slices"
 	"strings"
@@ -223,8 +224,35 @@ func TestIdleCandidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	ageIdleFile(t, path)
-	allocated := idleStat(t, path).Sys().(*syscall.Stat_t).Blocks * 512
-	check(cutoff, allocated > 4096)
+	check(cutoff, true)
+	before := idleAllocated(t, path)
+	requireIdleConversion(t, path, true)
+	check(cutoff, false)
+	if idleAllocated(t, path) > before || !bytes.Equal(idleLogicalBytes(t, path), plain[:len(header)+1]) {
+		t.Fatal("archiving grew the allocation or changed the header-only history")
+	}
+}
+
+func TestIdleRejectsLargerAllocation(t *testing.T) {
+	// Exercise replacement directly: an incompressible block plus the archive
+	// table needs another block, unlike ordinary JSON histories.
+	path, _ := idleProcessFixture(t)
+	plain := make([]byte, 16<<10)
+	_, _ = rand.NewChaCha8([32]byte{}).Read(plain)
+	if err := os.WriteFile(path, plain, 0600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := openTranscriptAppendFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	before := idleStat(t, path)
+	digest := sha256.Sum256(plain)
+	changed, err := replaceIdle(t.Context(), f, before, nil, digest[:], publishIdle, newArchiveScratch(before.Size()))
+	if err != nil || changed || !os.SameFile(before, idleStat(t, path)) || !bytes.Equal(idleBytes(t, path), plain) {
+		t.Fatalf("larger archive: published=%t err=%v", changed, err)
+	}
 }
 
 func TestIdleStageVerification(t *testing.T) {
@@ -411,16 +439,12 @@ func TestIdleEligibility(t *testing.T) {
 		want   error
 	}{
 		{"recent", nil, nil},
-		{"tiny", nil, nil},
 		{"torn", bytes.Repeat([]byte{'x'}, 128<<10), nil},
 		{"malformed", []byte("x\n"), ErrInvalidRecordBoundary},
 		{"large malformed", append(bytes.Repeat([]byte{'x'}, 8<<20+1), '\n'), ErrInvalidRecordBoundary},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := slices.Concat(plain, tc.suffix)
-			if tc.name == "tiny" {
-				data = data[:bytes.IndexByte(data, '\n')+1]
-			}
 			if err := os.WriteFile(path, data, 0600); err != nil {
 				t.Fatal(err)
 			}
