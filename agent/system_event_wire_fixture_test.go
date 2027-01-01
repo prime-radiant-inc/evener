@@ -178,7 +178,7 @@ func TestSystemEventWireFixtures(t *testing.T) {
 		},
 		{
 			Case: "steer-loop-detected",
-			Note: "The failure-loop intervention (failureLoopIntervention).",
+			Note: "The failure-loop intervention (turn.FailureLoopIntervention).",
 			Item: steer(t, "steer-loop-detected", events.SteeringKindLoopDetected, turn.FailureLoopIntervention(turn.FailureLoop{Window: 3, Tools: []string{"shell"}, Excerpt: "exit status 1"})),
 		},
 		{
@@ -193,7 +193,7 @@ func TestSystemEventWireFixtures(t *testing.T) {
 		},
 		{
 			Case: "steer-current-task",
-			Note: "The current task (formatCurrentTaskSteering).",
+			Note: "The current task (sysmsg.FormatCurrentTaskSteering).",
 			Item: steer(t, "steer-current-task", events.SteeringKindCurrentTask, sysmsg.FormatCurrentTaskSteering(taskpkg.Task{ID: 3, Description: "Fix race"}, true)),
 		},
 		{
