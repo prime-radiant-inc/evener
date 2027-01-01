@@ -1,10 +1,53 @@
 package branch
 
 import (
+	"errors"
+	"fmt"
+
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 )
+
+// RecordDelegateContext records a forked delegate's inherited conversation as
+// the prelude of its fresh child transcript and pins the HTML displays it
+// carries. A nil context is a no-op. Otherwise each entry is written in order
+// through the buffered session door, and every recorded entry gets the range
+// of the seed line that carries it so the model-facing copy built afterwards
+// can recover it. The recorded displays are pinned for the child without
+// seeding drafts, which only eligible authoring roots get. Any failure closes
+// the writer and returns the wrapped cause.
+func RecordDelegateContext(tw *transcript.Writer, stateDir, parent, child string, entries []transcript.Entry) error {
+	if entries == nil {
+		return nil
+	}
+	if tw == nil {
+		return errors.New("fork delegate context requires a writable child transcript")
+	}
+	for i, entry := range entries {
+		// The inherited context is conversation only, stripped of the
+		// parent's identity (DelegateConversationEntries): the fresh child
+		// records it as its prelude.
+		rec, err := tw.Record(entry.Turn, transcript.RecordOptions{Door: transcript.DoorBuffered, Place: transcript.PlaceSession})
+		if err != nil {
+			_ = tw.Close()
+			return fmt.Errorf("persist inherited delegate context: %w", err)
+		}
+		if rec.Recorded {
+			// Stored is not serialized, so the seed line carries no
+			// provenance; attach the write's range to the entry itself
+			// and the model-facing conversion copies it onto the turn.
+			entries[i].Turn.Stored = &schema.TurnStored{Offset: rec.Offset, Length: rec.Length}
+		}
+	}
+	// The recorded displays must stay readable as this child's: pin them
+	// without seeding drafts, which only eligible authoring roots get.
+	if err := InheritHTMLDisplays(stateDir, parent, child, entries, false); err != nil {
+		_ = tw.Close()
+		return fmt.Errorf("pin inherited HTML displays: %w", err)
+	}
+	return nil
+}
 
 // DelegateConversationEntries copies the parent entries a forked delegate
 // inherits as its conversation. Non-conversation records are dropped, fold

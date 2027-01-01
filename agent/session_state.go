@@ -718,7 +718,7 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		// entries and repair insertions) before consulting journal provenance.
 		divergence = recovered.Divergence(divergence)
 	}
-	origins := clientMutationSteeringOrigins(s.clientMutations)
+	origins := conversation.ClientMutationSteeringOrigins(s.clientMutations)
 	if recovered.Turns == nil {
 		// Without a readable transcript there is no confirmed replacement for
 		// the live history. Preserve the existing pending-aware failure rule.

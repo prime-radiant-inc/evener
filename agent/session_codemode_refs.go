@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/codemode"
-	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -27,33 +26,22 @@ func (s *Session) noteOuterToolResult(call llm.ToolCallData, originalArgs json.R
 	if s == nil || call.ID == "" || s.reg == nil || s.reg.Get("run_code") == nil {
 		return
 	}
-	entry := codemode.ResultEntry{
-		CallID:  call.ID,
-		Tool:    toolcatalog.CanonicalName(call.Name, s.currentToolNameMap()),
-		IsError: res.IsError,
-		Bytes:   len(res.FullOutput),
+	entry, retainOutput, record := codemode.BuildResultEntry(
+		call,
+		toolcatalog.CanonicalName(call.Name, s.currentToolNameMap()),
+		originalArgs,
+		res,
+		artifactRef,
+	)
+	if !record {
+		return
 	}
-	if isAPILogToolCall(entry.Tool, originalArgs) || isAPILogToolCall(entry.Tool, call.Arguments) {
-		entry.Excluded = true
-	} else {
-		raw := shellFamilyRawOutput(entry.Tool, res, res.FullOutput)
-		if jobID, totalBytes := shellResultJobInfo(entry.Tool, res); jobID != "" {
-			entry.Ref, entry.Bytes = "job:"+jobID, max(entry.Bytes, int(totalBytes))
-		} else if artifactRef != "" {
-			entry.Ref = artifactRef
-		} else if len(raw) <= codemode.ResultEntryInlineCap {
-			entry.Output = raw
-			entry.Bytes = len(raw)
-		} else if !entry.IsError {
-			ref, err := s.putArtifact(raw)
-			if err != nil || ref == "" {
-				return
-			}
-			entry.Ref = ref
-			entry.Bytes = len(raw)
-		} else {
+	if retainOutput != "" {
+		ref, err := s.putArtifact(retainOutput)
+		if err != nil || ref == "" {
 			return
 		}
+		entry.SetArtifactRef(ref)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -61,50 +49,6 @@ func (s *Session) noteOuterToolResult(call llm.ToolCallData, originalArgs json.R
 		return
 	}
 	s.outerToolResultHistory.Record(entry)
-}
-
-func isAPILogToolCall(canonicalTool string, rawArgs json.RawMessage) bool {
-	if (canonicalTool != "read_transcript" && canonicalTool != "read_session_transcript") || len(rawArgs) == 0 {
-		return false
-	}
-	var probe struct {
-		Source    string `json:"source"`
-		AttemptID string `json:"attempt_id"`
-	}
-	return json.Unmarshal(rawArgs, &probe) == nil &&
-		(strings.TrimSpace(probe.Source) == conversation.APILogSource || strings.TrimSpace(probe.AttemptID) != "")
-}
-
-func shellResultJobInfo(canonicalTool string, res tool.ExecResult) (string, int64) {
-	if canonicalTool != "shell" {
-		return "", 0
-	}
-	var probe struct {
-		JobID      string `json:"job_id"`
-		TotalBytes int64  `json:"total_bytes"`
-	}
-	_ = json.Unmarshal(res.ToolState, &probe)
-	return probe.JobID, probe.TotalBytes
-}
-
-// shellFamilyRawOutput extracts raw command output from shell StructuredValue
-// (preserving raw non-UTF-8 bytes) before falling back to ToolState JSON.
-func shellFamilyRawOutput(toolName string, res tool.ExecResult, fallback string) string {
-	if toolName != "shell" && toolName != "run_shell_command" && toolName != "exec_command" && toolName != "exec" {
-		return fallback
-	}
-	if m, ok := res.StructuredValue.(map[string]any); ok {
-		if raw, ok := m["output"].(string); ok {
-			return raw
-		}
-	}
-	var probe struct {
-		Output *string `json:"output"`
-	}
-	if json.Unmarshal(res.ToolState, &probe) != nil || probe.Output == nil {
-		return fallback
-	}
-	return *probe.Output
 }
 
 // lastOuterToolResult resolves the newest non-error, non-excluded outer result.
@@ -122,59 +66,11 @@ func (s *Session) listOuterToolResults(limit int) ([]codemode.ResultEntry, int) 
 	return s.outerToolResultHistory.List(limit)
 }
 
-func outerToolResultListValue(e codemode.ResultEntry) map[string]any {
-	out := map[string]any{"ref": "call:" + e.CallID, "tool": e.Tool, "bytes": e.Bytes, "isError": e.IsError}
-	if e.Ref != "" {
-		out["handle"] = e.Ref
-	}
-	return out
-}
-
-func outerToolResultLastValue(e codemode.ResultEntry) map[string]any {
-	out := map[string]any{"ref": "call:" + e.CallID, "tool": e.Tool, "callId": e.CallID, "bytes": e.Bytes, "truncated": false}
-	if e.Ref != "" {
-		out["handle"] = e.Ref
-	} else {
-		encoding, data := jobview.EncodeRawOutputBytes([]byte(e.Output))
-		out["data"] = data
-		if encoding == "base64" {
-			out["encoding"] = encoding
-		}
-	}
-	return out
-}
-
 func lastRefLabel(filter string) string {
 	if filter == "" {
 		return "last"
 	}
 	return "last:" + filter
-}
-
-func normalizeArtifactsRef(ref string) string {
-	ref = strings.TrimSpace(ref)
-	if strings.HasPrefix(ref, "job_") {
-		return "job:" + ref
-	}
-	return ref
-}
-
-func isCanonicalJobRef(ref string) bool {
-	rest, ok := strings.CutPrefix(ref, "job:")
-	return ok && strings.TrimSpace(rest) != ""
-}
-
-func isConcreteArtifactsRef(ref string) bool {
-	return transcripttool.ValidArtifactRef(ref) || isCanonicalJobRef(ref)
-}
-
-func isCallResultRef(ref string) bool {
-	rest, ok := strings.CutPrefix(ref, "call:")
-	return ok && strings.TrimSpace(rest) != ""
-}
-
-func isSelectorArtifactsRef(ref string) bool {
-	return ref == "last" || strings.HasPrefix(ref, "last:") || isCallResultRef(ref)
 }
 
 func (s *Session) resolveSelectorForArtifactOp(op, ref string) (*codemode.ResultEntry, string, error) {
@@ -187,13 +83,13 @@ func (s *Session) resolveSelectorForArtifactOp(op, ref string) (*codemode.Result
 				Message: fmt.Sprintf("invalid_request: no captured non-error outer tool result matches %q", lastRefLabel(ref)),
 			}
 		}
-		return &entry, normalizeArtifactsRef(entry.Ref), nil
-	case op != "list" && isSelectorArtifactsRef(ref):
+		return &entry, codemode.NormalizeArtifactsRef(entry.Ref), nil
+	case op != "list" && codemode.IsSelectorArtifactsRef(ref):
 		entry, err := s.resolveOuterToolResultRef(ref)
 		if err != nil {
 			return nil, "", err
 		}
-		return &entry, normalizeArtifactsRef(entry.Ref), nil
+		return &entry, codemode.NormalizeArtifactsRef(entry.Ref), nil
 	}
 	return nil, "", nil
 }
@@ -245,7 +141,7 @@ func (s *Session) openArtifactsReader(deps *transcripttool.Sources, ref string) 
 		}
 		return reader, total, nil
 	}
-	if norm := normalizeArtifactsRef(ref); isCanonicalJobRef(norm) {
+	if norm := codemode.NormalizeArtifactsRef(ref); codemode.IsCanonicalJobRef(norm) {
 		rAt, window, err := s.openJobRetainedReader(deps, norm)
 		if err != nil {
 			return nil, 0, err
@@ -289,7 +185,7 @@ func (s *Session) openJobRetainedTarget(deps *transcripttool.Sources, ref string
 	if deps == nil {
 		return "", jobview.RetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrToolError, Message: "job transcript unavailable: session state is not readable"}
 	}
-	jobID, err := transcripttool.ParseJobID(normalizeArtifactsRef(ref))
+	jobID, err := transcripttool.ParseJobID(codemode.NormalizeArtifactsRef(ref))
 	if err != nil {
 		return "", jobview.RetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrValidation, Message: err.Error()}
 	}

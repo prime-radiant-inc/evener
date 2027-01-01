@@ -247,8 +247,3 @@ func TestSetAskPendingLockedAlwaysClearsCallArgs(t *testing.T) {
 		t.Fatalf("askPendingCount after setAskPendingLocked = %d, want 1 (the rebuilt question)", got)
 	}
 }
-
-// abortError is a simple error type used by tests that need a named non-nil error.
-type abortError string
-
-func (e abortError) Error() string { return string(e) }

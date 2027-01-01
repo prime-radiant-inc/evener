@@ -1065,11 +1065,11 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 	t.SteeringKind = msg.Kind
 	t.ClientMutationID = msg.ClientMutationID
 	t.Files = cloneAttachedFiles(msg.Files)
-	attachVoicePresentation(&t, msg.VoicePresentation, msg.ClientMutationID)
+	conversation.AttachVoicePresentation(&t, msg.VoicePresentation, msg.ClientMutationID)
 	if msg.Source == events.SteeringSourceUser || (msg.ClientMutationID != "" && msg.Source != events.SteeringSourcePeer) {
 		t.ConversationInputIDs = s.conversationInputIDs(msg.ClientMutationID)
 	}
-	t.Actor = turnActor(msg.Actor)
+	t.Actor = conversation.TurnActor(msg.Actor)
 	t.StableTurnID = msg.StableTurnID
 	if admission.SteeringAnswersAsk(msg.Source, conversation.SteeringOrigin{Kind: msg.Kind}, "") {
 		t.AskResolution = s.clientMutationAskResolution(msg.ClientMutationID)
