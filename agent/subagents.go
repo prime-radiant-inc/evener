@@ -2552,6 +2552,10 @@ func communicateUpdateNudge(toolName string) string {
 // boundary, shared by both strings the delegate sees in the recovery turn.
 const delegateContinueAuthorized = "Continue the work you were already authorized to do"
 
+// steeringContinuationPrompt is the neutral input for the turn that delivers
+// steering accepted while the run was settling.
+const steeringContinuationPrompt = "Continue with the newly received steering before settling."
+
 // delegateNudgeText selects the reminder for a delegate that ended its turn
 // without a terminal result: the update-aware one when it already sent its
 // parent a send_and_continue update, else the one for a delegate that never
@@ -2584,6 +2588,18 @@ func (a *subagent) deliverCommunicateNudge(ctx context.Context, inputProvenance 
 	return a.sess.processRuntimeInput(ctx, a.followUpProvenance(inputProvenance))
 }
 
+// supervisionBoundary resolves the controller's pending-steer and stop
+// precedence at one supervision point. Every boundary failure except the busy
+// latch ordinary settlement retries joins the run error, and it reports
+// whether pending steering continues the run or supervision is suppressed.
+func (a *subagent) supervisionBoundary(lease delegateLease, mode delegateSettlementMode, runErr error) (continueSteering, suppress bool, joinedErr error) {
+	boundary, boundaryErr := a.sess.delegateController.SupervisionBoundary(lease, mode)
+	if boundaryErr != nil && !errors.Is(boundaryErr, errDelegateTargetBusy) {
+		runErr = errors.Join(runErr, boundaryErr)
+	}
+	return boundary == delegateSupervisionContinue, boundary == delegateSupervisionSuppress, runErr
+}
+
 func (a *subagent) run(ctx context.Context, input string, inputProvenance *provenance.Causal) {
 	runDiagnostics := &delegateRunDiagnostics{}
 	ctx = context.WithValue(ctx, delegateRunDiagnosticsKey{}, runDiagnostics)
@@ -2613,6 +2629,22 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 	var finish delegateFinish
 	var noActionClaim *delegateSettlementClaim
 	var settlementErr error
+	// reinstateAfterDrain gives notification ownership back to the parent
+	// drive and clears the finalization fence set while owned work drained.
+	// releaseClaim also releases the settlement admission latch when
+	// finalization handed the run back before claiming it.
+	reinstateAfterDrain := func(releaseClaim bool) {
+		if restoreParentDriveNotify != nil {
+			a.sess.SetNotifyFunc(restoreParentDriveNotify)
+			restoreParentDriveNotify = nil
+		}
+		a.mu.Lock()
+		a.finalizing = false
+		if releaseClaim {
+			a.settlementClaimed = false
+		}
+		a.mu.Unlock()
+	}
 	iteration := 0
 	for {
 		iteration++
@@ -2633,17 +2665,15 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 		a.mu.Unlock()
 		settlementMode := delegateSettlementModeForRun(err, cancelRequested)
 		if stableRun && a.sess.delegateController != nil {
-			boundary, boundaryErr := a.sess.delegateController.SupervisionBoundary(lease, settlementMode)
-			if boundaryErr != nil && !errors.Is(boundaryErr, errDelegateTargetBusy) {
-				err = errors.Join(err, boundaryErr)
+			continueSteering, suppress, joinedErr := a.supervisionBoundary(lease, settlementMode, err)
+			err = joinedErr
+			if suppress {
+				cancelRequested = true
 			}
-			switch boundary {
-			case delegateSupervisionContinue:
-				input = "Continue with the newly received steering before settling."
+			if continueSteering {
+				input = steeringContinuationPrompt
 				kind = EntryContinuation
 				continue
-			case delegateSupervisionSuppress:
-				cancelRequested = true
 			}
 		}
 		var needsNudge bool
@@ -2715,30 +2745,22 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 			} else if decision == children.NeedsNudge {
 				nudgeAvailable = false
 				runDiagnostics.markReminderDelivered(err)
-				if restoreParentDriveNotify != nil {
-					a.sess.SetNotifyFunc(restoreParentDriveNotify)
-					restoreParentDriveNotify = nil
-				}
-				a.mu.Lock()
-				a.finalizing = false
-				a.mu.Unlock()
+				reinstateAfterDrain(false)
 				res, err = a.deliverCommunicateNudge(ctx, inputProvenance)
 				_, budgetExhausted = budgetExhaustionFromError(err)
 				a.mu.Lock()
 				cancelRequested = cancelRequested || a.cancelRequested
 				a.mu.Unlock()
 				settlementMode = delegateSettlementModeForRun(err, cancelRequested)
-				boundary, boundaryErr := a.sess.delegateController.SupervisionBoundary(lease, settlementMode)
-				if boundaryErr != nil && !errors.Is(boundaryErr, errDelegateTargetBusy) {
-					err = errors.Join(err, boundaryErr)
+				continueSteering, suppress, joinedErr := a.supervisionBoundary(lease, settlementMode, err)
+				err = joinedErr
+				if suppress {
+					cancelRequested = true
 				}
-				switch boundary {
-				case delegateSupervisionContinue:
-					input = "Continue with the newly received steering before settling."
+				if continueSteering {
+					input = steeringContinuationPrompt
 					kind = EntryContinuation
 					continue
-				case delegateSupervisionSuppress:
-					cancelRequested = true
 				}
 				if err == nil && !a.hookStoppedRun() && !a.sess.stopHookReplacedReplyNow() && !a.sess.hookStoppedTheInput() {
 					res, restoreParentDriveNotify, err = a.drainForFinalization(ctx, res)
@@ -2751,35 +2773,21 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 			a.mu.Unlock()
 			if stableRun && a.sess.delegateController != nil {
 				settlementMode = delegateSettlementModeForRun(err, cancelRequested)
-				boundary, boundaryErr := a.sess.delegateController.SupervisionBoundary(lease, settlementMode)
-				if boundaryErr != nil && !errors.Is(boundaryErr, errDelegateTargetBusy) {
-					err = errors.Join(err, boundaryErr)
+				continueSteering, suppress, joinedErr := a.supervisionBoundary(lease, settlementMode, err)
+				err = joinedErr
+				if suppress {
+					cancelRequested = true
 				}
-				switch boundary {
-				case delegateSupervisionContinue:
-					if restoreParentDriveNotify != nil {
-						a.sess.SetNotifyFunc(restoreParentDriveNotify)
-						restoreParentDriveNotify = nil
-					}
-					a.mu.Lock()
-					a.finalizing = false
-					a.mu.Unlock()
-					input = "Continue with the newly received steering before settling."
+				if continueSteering {
+					reinstateAfterDrain(false)
+					input = steeringContinuationPrompt
 					kind = EntryContinuation
 					continue
-				case delegateSupervisionSuppress:
-					cancelRequested = true
 				}
 			}
 			if !cancelRequested && !budgetExhausted && a.stopHookOwed(ctx, attentionRow, reportBefore, err) {
 				hookAvailable = false
-				if restoreParentDriveNotify != nil {
-					a.sess.SetNotifyFunc(restoreParentDriveNotify)
-					restoreParentDriveNotify = nil
-				}
-				a.mu.Lock()
-				a.finalizing = false
-				a.mu.Unlock()
+				reinstateAfterDrain(false)
 				res, err = a.runSubagentStopHook(ctx, res, err, a.followUpProvenance(inputProvenance))
 				if err == nil && !a.hookStoppedRun() && !a.sess.stopHookReplacedReplyNow() && !a.sess.hookStoppedTheInput() {
 					res, restoreParentDriveNotify, err = a.drainForFinalization(ctx, res)
@@ -2822,14 +2830,8 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 			break
 		}
 		if continueRun {
-			if restoreParentDriveNotify != nil {
-				a.sess.SetNotifyFunc(restoreParentDriveNotify)
-			}
-			a.mu.Lock()
-			a.finalizing = false
-			a.settlementClaimed = false
-			a.mu.Unlock()
-			input = "Continue with the newly received steering before settling."
+			reinstateAfterDrain(true)
+			input = steeringContinuationPrompt
 			kind = EntryContinuation
 			continue
 		}

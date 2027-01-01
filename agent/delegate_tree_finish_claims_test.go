@@ -52,6 +52,57 @@ func TestSupervisionBoundary_NotRunning(t *testing.T) {
 	}
 }
 
+// TestSubagentSupervisionBoundaryAppliesControllerPrecedence pins the run's
+// boundary transition: pending steering continues an ordinary run but not a
+// terminal settlement, suppression cancels, and every failure except the busy
+// latch joins the run error.
+func TestSubagentSupervisionBoundaryAppliesControllerPrecedence(t *testing.T) {
+	t.Parallel()
+	runErr := errors.New("run failure")
+	lease := delegateLease{delegateID: "dlg_target", generation: 1}
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+	sub := &subagent{sess: &Session{delegateController: c}}
+
+	continueSteering, suppress, joinedErr := sub.supervisionBoundary(lease, delegateSettlementOrdinary, nil)
+	if continueSteering || suppress || joinedErr != nil {
+		t.Fatalf("running boundary = continue:%t suppress:%t err:%v, want proceed", continueSteering, suppress, joinedErr)
+	}
+	c.mu.Lock()
+	c.live["dlg_target"].pendingSteers = []delegateSteeringAdmission{{entryID: "steer"}}
+	c.mu.Unlock()
+	continueSteering, suppress, joinedErr = sub.supervisionBoundary(lease, delegateSettlementOrdinary, nil)
+	if !continueSteering || suppress || joinedErr != nil {
+		t.Fatalf("ordinary pending steer = continue:%t suppress:%t err:%v, want continue", continueSteering, suppress, joinedErr)
+	}
+	continueSteering, suppress, joinedErr = sub.supervisionBoundary(lease, delegateSettlementTerminal, nil)
+	if continueSteering || suppress || joinedErr != nil {
+		t.Fatalf("terminal pending steer = continue:%t suppress:%t err:%v, want proceed", continueSteering, suppress, joinedErr)
+	}
+
+	closingLease := delegateLease{delegateID: "dlg_closing", generation: 1}
+	closing, _ := newControllerWithRunningDelegate(t, "dlg_closing")
+	closing.mu.Lock()
+	closing.closing = true
+	closing.mu.Unlock()
+	continueSteering, suppress, joinedErr = (&subagent{sess: &Session{delegateController: closing}}).supervisionBoundary(closingLease, delegateSettlementOrdinary, nil)
+	if continueSteering || !suppress || joinedErr != nil {
+		t.Fatalf("closing boundary = continue:%t suppress:%t err:%v, want suppress", continueSteering, suppress, joinedErr)
+	}
+
+	busyLease := delegateLease{delegateID: "dlg_busy", generation: 1}
+	busy, _ := newControllerWithRunningDelegate(t, "dlg_busy")
+	setDelegatePhase(busy, "dlg_busy", delegatestore.PhaseSettling)
+	continueSteering, suppress, joinedErr = (&subagent{sess: &Session{delegateController: busy}}).supervisionBoundary(busyLease, delegateSettlementOrdinary, runErr)
+	if continueSteering || !suppress || joinedErr != runErr {
+		t.Fatalf("busy boundary = continue:%t suppress:%t err:%v, want original run error with suppression", continueSteering, suppress, joinedErr)
+	}
+
+	continueSteering, suppress, joinedErr = sub.supervisionBoundary(delegateLease{delegateID: "dlg_missing", generation: 1}, delegateSettlementOrdinary, runErr)
+	if continueSteering || !suppress || !errors.Is(joinedErr, errDelegateStaleLease) || !errors.Is(joinedErr, runErr) {
+		t.Fatalf("stale boundary = continue:%t suppress:%t err:%v, want suppression and joined stale failure", continueSteering, suppress, joinedErr)
+	}
+}
+
 // TestBeginFinalization_InvalidMode covers the default switch case
 // (lines 109-110).
 func TestBeginFinalization_InvalidMode(t *testing.T) {
