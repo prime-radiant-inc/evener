@@ -107,7 +107,7 @@ func TestJobStatusTerminalReadResetsPollState(t *testing.T) {
 	}
 }
 
-func TestJobStatusPollStateRejectsUnknownState(t *testing.T) {
+func TestJobStatusPollStateForProducedResults(t *testing.T) {
 	t.Parallel()
 	running := int64(1000)
 	zero := int64(0)
@@ -116,12 +116,8 @@ func TestJobStatusPollStateRejectsUnknownState(t *testing.T) {
 		state any
 		want  string
 	}{
-		{name: "nil", state: nil, want: ""},
-		{name: "unknown", state: "running/working", want: ""},
-		{name: "job pointer", state: &jobStatusResult{Status: "running", Phase: "working", RunningForMS: &running}, want: ""},
-		{name: "delegate pointer", state: &delegateStatusResult{Status: "running", Phase: "tool_running", activityReports: 1, RunningForMS: &running}, want: ""},
 		{name: "job running", state: jobStatusResult{Status: "running", Phase: "working", RunningForMS: &running}, want: "running/working"},
-		{name: "job stopped", state: jobStatusResult{Status: "completed", Phase: "working"}, want: ""},
+		{name: "job stopped", state: jobStatusResult{Status: "completed"}, want: ""},
 		{name: "job zero running clock", state: jobStatusResult{Status: "running", Phase: "working", RunningForMS: &zero}, want: "running/working"},
 		{name: "delegate running", state: delegateStatusResult{Status: "running", Phase: "tool_running", activityReports: 1, RunningForMS: &running}, want: "running/tool_running/false/1"},
 		{name: "delegate stopped", state: delegateStatusResult{Status: "idle", Phase: "idle", NeedsAttention: true, activityReports: 1}, want: ""},

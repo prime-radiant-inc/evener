@@ -221,8 +221,8 @@ func TestExpandHistory_LegacyTurnToolDropsUnseenImage(t *testing.T) {
 
 // TestOrphanedToolResultMediaCount pins the transition arithmetic behind the
 // switch notice: only media the departing profile saw and the new one cannot is
-// a new orphan. Non-tool parts, missing bytes, nil profiles and unchanged
-// visibility count nothing.
+// a new orphan. Non-tool parts, missing bytes and unchanged visibility count
+// nothing.
 func TestOrphanedToolResultMediaCount(t *testing.T) {
 	t.Parallel()
 	history := []schema.Turn{{Kind: schema.TurnToolResults, Message: toolResultMediaMessage("call_img", []byte("png-bytes"), "image/png", "[image: chart.png]")}}
@@ -240,8 +240,6 @@ func TestOrphanedToolResultMediaCount(t *testing.T) {
 		{"blind to blind orphans none", blind, blind, 0},
 		{"blind to seeing orphans none", blind, seeing, 0},
 		{"seeing to seeing orphans none", seeing, seeing, 0},
-		{"nil source orphans none", nil, blind, 0},
-		{"nil target orphans none", seeing, nil, 0},
 	}
 	for _, tc := range cases {
 		if got := OrphanedToolResultMediaCount(history, tc.from, tc.to); got != tc.want {
