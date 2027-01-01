@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,21 +18,11 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
-	"primeradiant.com/evener/llm/providers/anthropic"
-	"primeradiant.com/evener/llm/providers/chatcompletions"
-	"primeradiant.com/evener/llm/providers/google"
-	"primeradiant.com/evener/llm/providers/responses"
-	"primeradiant.com/evener/llm/registry"
 )
 
 func TestEditFile_MultiEditSessionEndToEnd(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	target := filepath.Join(dir, "sample.txt")
 	initial := "alpha\nbeta\ngamma\ndelta\n"
-	if err := os.WriteFile(target, []byte(initial), 0o644); err != nil {
-		t.Fatal(err)
-	}
 
 	t.Run("disjoint edits apply atomically via Session", func(t *testing.T) {
 		t.Parallel()
@@ -120,6 +111,11 @@ func TestEditFile_MultiEditSessionEndToEnd(t *testing.T) {
 
 	t.Run("read-before-write warning emitted once per call", func(t *testing.T) {
 		t.Parallel()
+		dir := t.TempDir()
+		target := filepath.Join(dir, "sample.txt")
+		if err := os.WriteFile(target, []byte(initial), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		warnCalls := 0
 		deps := &toolDeps{
 			readGuard: filetool.Tracker{
@@ -225,144 +221,6 @@ func TestEditFile_RejectsMixedFormAndCompetingAliasesBeforeDispatch(t *testing.T
 			}
 		})
 	}
-}
-
-func TestEditFile_AndApplyPatch_NeverBothAdvertisedInSession(t *testing.T) {
-	t.Parallel()
-	hasTool := func(defs []llm.ToolDefinition, name string) bool {
-		for _, td := range defs {
-			if td.Name == name {
-				return true
-			}
-		}
-		return false
-	}
-
-	t.Run("per-surface initial ToolDefinitions", func(t *testing.T) {
-		t.Parallel()
-		cases := []struct {
-			name           string
-			adapter        string
-			profile        *provider.Profile
-			wantApplyPatch bool
-			wantEditFile   bool
-		}{
-			{"openai", "openai", NewOpenAIProfile("gpt-5.4"), true, false},
-			{"anthropic", "anthropic", newAnthropicProfile("claude-test"), false, true},
-			{"google", "google", newGeminiProfile("gemini-2.5-pro"), false, true},
-			{"generic-glm", "glm", newOpenAICompatProfile("glm", "glm-5", 0), false, true},
-			{"generic-kimi", "kimi", newOpenAICompatProfile("kimi", "kimi-k2.5", 0), false, true},
-			{"generic-ollama", "ollama", newOpenAICompatProfile("ollama", "llama3", 0), false, true},
-			{"generic-deepseek", "deepseek", newOpenAICompatProfile("deepseek", "deepseek-chat", 0), false, true},
-			{"generic-qwen", "qwen", newOpenAICompatProfile("qwen", "qwen3-coder", 0), false, true},
-		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				sess := newSession(t,
-					withProfile(tc.profile),
-					withAdapter(&fakeAdapter{name: tc.adapter}),
-					withConfig(SessionConfig{testOnly: testConfig{skipGitSnapshot: true}}),
-				)
-				defs := sess.ToolDefinitions()
-				if got := hasTool(defs, "apply_patch"); got != tc.wantApplyPatch {
-					t.Fatalf("%s: apply_patch advertised = %v, want %v", tc.name, got, tc.wantApplyPatch)
-				}
-				if got := hasTool(defs, "edit_file"); got != tc.wantEditFile {
-					t.Fatalf("%s: edit_file advertised = %v, want %v", tc.name, got, tc.wantEditFile)
-				}
-				sess.mu.Lock()
-				data, _ := sess.buildPromptData(sess.env)
-				prompt, warning, _ := sess.renderSystemPrompt(sess.env)
-				sess.mu.Unlock()
-				if warning != "" {
-					t.Fatalf("%s: renderSystemPrompt warning: %s", tc.name, warning)
-				}
-				if got := data.HasTool("apply_patch"); got != tc.wantApplyPatch {
-					t.Fatalf("%s: prompt HasTool(apply_patch) = %v, want %v", tc.name, got, tc.wantApplyPatch)
-				}
-				if got := data.HasTool("edit_file"); got != tc.wantEditFile {
-					t.Fatalf("%s: prompt HasTool(edit_file) = %v, want %v", tc.name, got, tc.wantEditFile)
-				}
-				body := operationalPromptBody(t, prompt)
-				if strings.Contains(body, "`edit_file`") {
-					t.Fatalf("%s: frozen operational prompt must not hardcode edit_file guidance\n%s", tc.name, body)
-				}
-				if tc.adapter == "openai" && !strings.Contains(body, "`apply_patch`") {
-					t.Fatalf("%s: operational prompt should mention apply_patch\n%s", tc.name, body)
-				}
-			})
-		}
-	})
-
-	t.Run("switching model flips apply_patch and edit_file without exposing both", func(t *testing.T) {
-		t.Parallel()
-		sess := newSession(t,
-			withProfile(NewOpenAIProfile("gpt-5.4")),
-			withAdapter(&fakeAdapter{name: "openai"}),
-			withAdapter(&fakeAdapter{name: "google"}),
-			withAdapter(&fakeAdapter{name: "glm"}),
-			withConfig(SessionConfig{
-				ResolveProfile: testResolver,
-				testOnly:       testConfig{skipGitSnapshot: true},
-			}),
-		)
-
-		assertExclusive := func(wantApplyPatch, wantEditFile bool, phase string) {
-			t.Helper()
-			defs := sess.ToolDefinitions()
-			gotAP := hasTool(defs, "apply_patch")
-			gotEF := hasTool(defs, "edit_file")
-			if gotAP && gotEF {
-				t.Fatalf("%s: both apply_patch and edit_file advertised simultaneously", phase)
-			}
-			if gotAP != wantApplyPatch || gotEF != wantEditFile {
-				t.Fatalf("%s: apply_patch=%v edit_file=%v, want apply_patch=%v edit_file=%v",
-					phase, gotAP, gotEF, wantApplyPatch, wantEditFile)
-			}
-		}
-
-		assertExclusive(true, false, "initial openai")
-		if err := sess.SetModel("", "google/gemini-2.5-pro"); err != nil {
-			t.Fatalf("SetModel(google): %v", err)
-		}
-		assertExclusive(false, true, "after switch to google")
-		if err := sess.SetModel("", "glm/glm-5"); err != nil {
-			t.Fatalf("SetModel(glm): %v", err)
-		}
-		assertExclusive(false, true, "after switch to generic glm")
-		if err := sess.SetModel("", "openai/gpt-5.4"); err != nil {
-			t.Fatalf("SetModel(openai): %v", err)
-		}
-		assertExclusive(true, false, "after switch back to openai")
-	})
-
-	t.Run("switching anthropic to openai leaves no stale edit_file guidance in frozen prompt", func(t *testing.T) {
-		t.Parallel()
-		sess := newSession(t,
-			withProfile(newAnthropicProfile("claude-test")),
-			withAdapter(&fakeAdapter{name: "anthropic"}),
-			withAdapter(&fakeAdapter{name: "openai"}),
-			withConfig(SessionConfig{
-				ResolveProfile: testResolver,
-				testOnly:       testConfig{skipGitSnapshot: true},
-			}),
-		)
-		if err := sess.SetModel("", "openai/gpt-5.4"); err != nil {
-			t.Fatalf("SetModel(openai): %v", err)
-		}
-		defs := sess.ToolDefinitions()
-		if !hasTool(defs, "apply_patch") || hasTool(defs, "edit_file") {
-			t.Fatalf("after switch to openai: apply_patch=%v edit_file=%v, want true/false", hasTool(defs, "apply_patch"), hasTool(defs, "edit_file"))
-		}
-		sess.mu.Lock()
-		frozenPrompt := sess.cachedSystemPrompt
-		sess.mu.Unlock()
-		body := operationalPromptBody(t, frozenPrompt)
-		if strings.Contains(body, "`edit_file`") {
-			t.Fatalf("frozen launch prompt still recommends edit_file after switching to openai:\n%s", body)
-		}
-	})
 }
 
 func TestEditFile_RepairedStringifiedEditsExecutesAndRendersLiveAndReopened(t *testing.T) {
@@ -621,6 +479,212 @@ func TestMemoryEdit_MultiEditAndAtomicity(t *testing.T) {
 		afterIdx := s.readMemoryIndex("personal")
 		if afterIdx.Content != beforeIdx.Content {
 			t.Fatalf("index changed on failed edit:\nbefore: %s\nafter:  %s", beforeIdx.Content, afterIdx.Content)
+		}
+	})
+}
+
+// The minimal worktree registry carries exactly the file, worktree and
+// result tools a worktree-managing delegate needs, and none of the listing,
+// search or shell tools; the full registry carries all of them. A listing
+// tool leaking into the minimal surface would advertise a tool the delegate
+// has no environment to run.
+func TestMinimalWorktreeSurfaceExcludesListingAndShellTools(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t, withProfile(newGeminiProfile("gemini-2.5-pro")))
+	minimal := tool.NewRegistry()
+	if err := registerMinimalWorktreeTools(minimal, sess); err != nil {
+		t.Fatalf("registerMinimalWorktreeTools: %v", err)
+	}
+	full := tool.NewRegistry()
+	if err := registerFileTools(full, newToolDeps(sess)); err != nil {
+		t.Fatalf("registerFileTools: %v", err)
+	}
+	if err := registerShellTools(full, sess, newToolDeps(sess)); err != nil {
+		t.Fatalf("registerShellTools: %v", err)
+	}
+	if err := registerListingTools(full, sess, newToolDeps(sess)); err != nil {
+		t.Fatalf("registerListingTools: %v", err)
+	}
+
+	for _, name := range []string{"read_file", "write_file", "edit_file", "manage_worktree", tool.DefaultResultToolName} {
+		if minimal.Get(name) == nil {
+			t.Errorf("minimal surface lacks %s", name)
+		}
+	}
+	for _, name := range []string{"list_dir", "grep", "glob", "apply_patch", "shell"} {
+		if minimal.Get(name) != nil {
+			t.Errorf("minimal surface must not carry %s", name)
+		}
+		if full.Get(name) == nil {
+			t.Errorf("full surface lacks %s", name)
+		}
+	}
+}
+
+// A registration rejected for a listing tool fails session construction, so a
+// session is never built silently without list_dir, grep, glob or apply_patch.
+func TestListingToolRegistrationFailuresReachSessionConstruction(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"list_dir", "grep", "glob", "apply_patch"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg := minimalTestSessionConfig(t)
+			seen := false
+			cfg.testOnly.registerTool = func(reg *tool.Registry, rt tool.RegisteredTool) error {
+				if rt.Definition.Name == name {
+					seen = true
+					rt.Definition.Name = "invalid tool name"
+				}
+				return reg.Register(rt)
+			}
+			sess, err := newResultToolSession(t, NewOpenAIProfile("gpt-5.2"), cfg)
+			if sess != nil {
+				sess.Close()
+			}
+			if !seen {
+				t.Fatalf("registration of %q did not reach the session's registration seam", name)
+			}
+			if _, ok := errors.AsType[*llm.ConfigurationError](err); !ok {
+				t.Fatalf("NewSession error for rejected %q = %v, want *llm.ConfigurationError", name, err)
+			}
+		})
+	}
+}
+
+func TestEditFile_AndApplyPatch_NeverBothAdvertisedInSession(t *testing.T) {
+	t.Parallel()
+	hasTool := func(defs []llm.ToolDefinition, name string) bool {
+		for _, td := range defs {
+			if td.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("per-surface initial ToolDefinitions", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name           string
+			adapter        string
+			profile        *provider.Profile
+			wantApplyPatch bool
+			wantEditFile   bool
+		}{
+			{"openai", "openai", NewOpenAIProfile("gpt-5.4"), true, false},
+			{"anthropic", "anthropic", newAnthropicProfile("claude-test"), false, true},
+			{"google", "google", newGeminiProfile("gemini-2.5-pro"), false, true},
+			{"generic-glm", "glm", newOpenAICompatProfile("glm", "glm-5", 0), false, true},
+			{"generic-kimi", "kimi", newOpenAICompatProfile("kimi", "kimi-k2.5", 0), false, true},
+			{"generic-ollama", "ollama", newOpenAICompatProfile("ollama", "llama3", 0), false, true},
+			{"generic-deepseek", "deepseek", newOpenAICompatProfile("deepseek", "deepseek-chat", 0), false, true},
+			{"generic-qwen", "qwen", newOpenAICompatProfile("qwen", "qwen3-coder", 0), false, true},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				sess := newSession(t,
+					withProfile(tc.profile),
+					withAdapter(&fakeAdapter{name: tc.adapter}),
+					withConfig(SessionConfig{testOnly: testConfig{skipGitSnapshot: true}}),
+				)
+				defs := sess.ToolDefinitions()
+				if got := hasTool(defs, "apply_patch"); got != tc.wantApplyPatch {
+					t.Fatalf("%s: apply_patch advertised = %v, want %v", tc.name, got, tc.wantApplyPatch)
+				}
+				if got := hasTool(defs, "edit_file"); got != tc.wantEditFile {
+					t.Fatalf("%s: edit_file advertised = %v, want %v", tc.name, got, tc.wantEditFile)
+				}
+				sess.mu.Lock()
+				data, _ := sess.buildPromptData(sess.env)
+				prompt, warning, _ := sess.renderSystemPrompt(sess.env)
+				sess.mu.Unlock()
+				if warning != "" {
+					t.Fatalf("%s: renderSystemPrompt warning: %s", tc.name, warning)
+				}
+				if got := data.HasTool("apply_patch"); got != tc.wantApplyPatch {
+					t.Fatalf("%s: prompt HasTool(apply_patch) = %v, want %v", tc.name, got, tc.wantApplyPatch)
+				}
+				if got := data.HasTool("edit_file"); got != tc.wantEditFile {
+					t.Fatalf("%s: prompt HasTool(edit_file) = %v, want %v", tc.name, got, tc.wantEditFile)
+				}
+				body := operationalPromptBody(t, prompt)
+				if strings.Contains(body, "`edit_file`") {
+					t.Fatalf("%s: frozen operational prompt must not hardcode edit_file guidance\n%s", tc.name, body)
+				}
+				if tc.adapter == "openai" && !strings.Contains(body, "`apply_patch`") {
+					t.Fatalf("%s: operational prompt should mention apply_patch\n%s", tc.name, body)
+				}
+			})
+		}
+	})
+
+	t.Run("switching model flips apply_patch and edit_file without exposing both", func(t *testing.T) {
+		t.Parallel()
+		sess := newSession(t,
+			withProfile(NewOpenAIProfile("gpt-5.4")),
+			withAdapter(&fakeAdapter{name: "openai"}),
+			withAdapter(&fakeAdapter{name: "google"}),
+			withAdapter(&fakeAdapter{name: "glm"}),
+			withConfig(SessionConfig{
+				ResolveProfile: testResolver,
+				testOnly:       testConfig{skipGitSnapshot: true},
+			}),
+		)
+
+		assertExclusive := func(wantApplyPatch, wantEditFile bool, phase string) {
+			t.Helper()
+			defs := sess.ToolDefinitions()
+			gotAP := hasTool(defs, "apply_patch")
+			gotEF := hasTool(defs, "edit_file")
+			if gotAP && gotEF {
+				t.Fatalf("%s: both apply_patch and edit_file advertised simultaneously", phase)
+			}
+			if gotAP != wantApplyPatch || gotEF != wantEditFile {
+				t.Fatalf("%s: apply_patch=%v edit_file=%v, want apply_patch=%v edit_file=%v",
+					phase, gotAP, gotEF, wantApplyPatch, wantEditFile)
+			}
+		}
+
+		assertExclusive(true, false, "initial openai")
+		if err := sess.SetModel("", "google/gemini-2.5-pro"); err != nil {
+			t.Fatalf("SetModel(google): %v", err)
+		}
+		assertExclusive(false, true, "after switch to google")
+		if err := sess.SetModel("", "glm/glm-5"); err != nil {
+			t.Fatalf("SetModel(glm): %v", err)
+		}
+		assertExclusive(false, true, "after switch to generic glm")
+		if err := sess.SetModel("", "openai/gpt-5.4"); err != nil {
+			t.Fatalf("SetModel(openai): %v", err)
+		}
+		assertExclusive(true, false, "after switch back to openai")
+	})
+
+	t.Run("switching anthropic to openai leaves no stale edit_file guidance in frozen prompt", func(t *testing.T) {
+		t.Parallel()
+		sess := newSession(t,
+			withProfile(newAnthropicProfile("claude-test")),
+			withAdapter(&fakeAdapter{name: "anthropic"}),
+			withAdapter(&fakeAdapter{name: "openai"}),
+			withConfig(SessionConfig{
+				ResolveProfile: testResolver,
+				testOnly:       testConfig{skipGitSnapshot: true},
+			}),
+		)
+		if err := sess.SetModel("", "openai/gpt-5.4"); err != nil {
+			t.Fatalf("SetModel(openai): %v", err)
+		}
+		defs := sess.ToolDefinitions()
+		if !hasTool(defs, "apply_patch") || hasTool(defs, "edit_file") {
+			t.Fatalf("after switch to openai: apply_patch=%v edit_file=%v, want true/false", hasTool(defs, "apply_patch"), hasTool(defs, "edit_file"))
+		}
+		sess.mu.Lock()
+		frozenPrompt := sess.cachedSystemPrompt
+		sess.mu.Unlock()
+		body := operationalPromptBody(t, frozenPrompt)
+		if strings.Contains(body, "`edit_file`") {
+			t.Fatalf("frozen launch prompt still recommends edit_file after switching to openai:\n%s", body)
 		}
 	})
 }
