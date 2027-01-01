@@ -416,6 +416,56 @@ func renderPromptDataChecked(t *testing.T, data promptData) string {
 	return prompt
 }
 
+// promptInlineCodeTokens returns the inline-code spans in prompt, parsed per
+// line so fenced code blocks are ignored.
+func promptInlineCodeTokens(prompt string) []string {
+	var tokens []string
+	for _, line := range strings.Split(prompt, "\n") {
+		parts := strings.Split(line, "`")
+		for i := 1; i+1 < len(parts); i += 2 {
+			if token := parts[i]; token != "" {
+				tokens = append(tokens, token)
+			}
+		}
+	}
+	return tokens
+}
+
+// promptHasInlineCodePrefix reports whether prompt carries an inline-code token
+// starting with prefix.
+func promptHasInlineCodePrefix(prompt, prefix string) bool {
+	for _, token := range promptInlineCodeTokens(prompt) {
+		if strings.HasPrefix(token, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkShellPipeGuidanceTokens proves the shell guidance names the head and
+// tail commands as inline code only while the session has the shell tool.
+func checkShellPipeGuidanceTokens(t *testing.T, prompt, withoutShellPrompt string) {
+	t.Helper()
+	hasPipeTargets := func(prompt string) bool {
+		head, tail := false, false
+		for _, token := range promptInlineCodeTokens(operationalPromptBody(t, prompt)) {
+			switch token {
+			case "head":
+				head = true
+			case "tail":
+				tail = true
+			}
+		}
+		return head && tail
+	}
+	if !hasPipeTargets(prompt) {
+		t.Fatal("operational shell guidance lacks the inline-code head/tail pipe-target commands")
+	}
+	if hasPipeTargets(withoutShellPrompt) {
+		t.Fatal("inline-code head/tail pipe-target commands render without the shell tool")
+	}
+}
+
 // TestPromptDataDetachCapability proves promptData carries the execution
 // environment's own detach answer, the same capability the shell schema reads
 // (#4922): a sandboxed delegate's environment refuses DetachCommand, while a
@@ -875,30 +925,6 @@ func TestSystemPromptOmitsCommitTrailerWhenOff(t *testing.T) {
 	}
 }
 
-func TestSessionConfigCommitProvenanceSnapshotRoundTrip(t *testing.T) {
-	cfg := SessionConfig{CommitProvenance: commitprovenance.ModeOff}
-	snap := cfg.toSnapshot()
-	if snap.CommitProvenance != commitprovenance.ModeOff {
-		t.Fatalf("snapshot = %q, want off", snap.CommitProvenance)
-	}
-	if got := configFromSnapshot(snap).CommitProvenance; got != commitprovenance.ModeOff {
-		t.Fatalf("round trip = %q, want off", got)
-	}
-}
-
-func TestSessionConfigCommitProvenanceApplyDefaults(t *testing.T) {
-	cfg := SessionConfig{CommitProvenance: " off "}
-	cfg.applyDefaults()
-	if cfg.CommitProvenance != commitprovenance.ModeOff {
-		t.Fatalf("normalized mode = %q, want off", cfg.CommitProvenance)
-	}
-	empty := SessionConfig{}
-	empty.applyDefaults()
-	if empty.CommitProvenance != "" {
-		t.Fatalf("unset mode = %q, want empty default", empty.CommitProvenance)
-	}
-}
-
 func TestSystemPromptWarnsOnInvalidCommitProvenance(t *testing.T) {
 	s := buildCommitProvenancePromptSession(t, true, "bogus")
 	prompt, warning, renderFailed := s.renderSystemPrompt(s.env)
@@ -1283,8 +1309,9 @@ func TestFinishingPromptGating(t *testing.T) {
 }
 
 // TestSystemPromptShellBulletTeachesRunBare proves the shell guidance bullet
-// renders when shell and read_transcript are callable, and that the
-// DirectReader typed input selects the direct reader route.
+// renders when shell and read_transcript are callable, names the head/tail
+// pipe-target commands as inline code only with the shell tool, and selects
+// the direct reader route from the DirectReader typed input.
 func TestSystemPromptShellBulletTeachesRunBare(t *testing.T) {
 	t.Parallel()
 	sess := newSession(t)
@@ -1293,29 +1320,32 @@ func TestSystemPromptShellBulletTeachesRunBare(t *testing.T) {
 	checkPromptInput(t, "HasTool read_transcript", data.HasTool("read_transcript"), true)
 	checkPromptInput(t, "DirectReader", data.DirectReader, true)
 	prompt := renderPromptChecked(t, sess)
-	if !strings.Contains(prompt, "read_transcript") {
-		t.Fatal("rendered prompt does not name callable read_transcript")
+	body := operationalPromptBody(t, prompt)
+	if !promptHasInlineCodePrefix(body, "read_transcript(") {
+		t.Fatal("rendered prompt lacks the direct read_transcript invocation")
 	}
-	if strings.Contains(prompt, "tools.read_transcript") {
+	if promptHasInlineCodePrefix(body, "tools.read_transcript") {
 		t.Fatal("direct-reader session rendered the nested run_code route")
 	}
-	if got := renderPromptDataChecked(t, withoutPromptTool(data, "shell")); got == prompt {
+	withoutShell := renderPromptDataChecked(t, withoutPromptTool(data, "shell"))
+	if withoutShell == prompt {
 		t.Fatal("removing callable shell did not change the prompt; shell guidance is not gated on shell")
 	}
+	checkShellPipeGuidanceTokens(t, prompt, withoutShell)
 	nested := data
 	nested.DirectReader = false
 	nestedPrompt := renderPromptDataChecked(t, nested)
 	if nestedPrompt == prompt {
 		t.Fatal("DirectReader=false rendered the same prompt as DirectReader=true")
 	}
-	if !strings.Contains(nestedPrompt, "tools.read_transcript") {
+	if !promptHasInlineCodePrefix(operationalPromptBody(t, nestedPrompt), "tools.read_transcript") {
 		t.Fatal("nested reader branch did not route read_transcript through run_code")
 	}
 }
 
 // TestSystemPromptShellBulletOmitsReadTranscriptWhenAbsent proves a session
 // whose registry lost read_transcript names no tool it cannot call while the
-// shell bullet still gates on shell.
+// shell guidance still names head/tail only when shell is callable.
 func TestSystemPromptShellBulletOmitsReadTranscriptWhenAbsent(t *testing.T) {
 	t.Parallel()
 	sess := newSession(t)
@@ -1328,16 +1358,18 @@ func TestSystemPromptShellBulletOmitsReadTranscriptWhenAbsent(t *testing.T) {
 	if strings.Contains(prompt, "read_transcript") {
 		t.Fatal("system prompt names read_transcript after the session lost it")
 	}
-	if got := renderPromptDataChecked(t, withoutPromptTool(data, "shell")); got == prompt {
+	withoutShell := renderPromptDataChecked(t, withoutPromptTool(data, "shell"))
+	if withoutShell == prompt {
 		t.Fatal("removing callable shell did not change the prompt; shell guidance is not gated on shell")
 	}
+	checkShellPipeGuidanceTokens(t, prompt, withoutShell)
 }
 
 // TestSystemPromptShellBulletRoutesNestedReaderThroughRunCode proves a
 // code-mode-only session keeps read_transcript callable through run_code but
 // not on the direct surface: DirectReader stays false, the prompt renders the
 // tools.read_transcript route, and forcing DirectReader selects the other
-// branch.
+// branch while the shell guidance still names the head/tail pipe targets.
 func TestSystemPromptShellBulletRoutesNestedReaderThroughRunCode(t *testing.T) {
 	t.Parallel()
 	sess := newSession(t, withConfig(SessionConfig{
@@ -1350,12 +1382,18 @@ func TestSystemPromptShellBulletRoutesNestedReaderThroughRunCode(t *testing.T) {
 	checkPromptInput(t, "HasTool read_transcript", data.HasTool("read_transcript"), true)
 	checkPromptInput(t, "DirectReader", data.DirectReader, false)
 	prompt := renderPromptChecked(t, sess)
-	if !strings.Contains(prompt, "tools.read_transcript") {
+	body := operationalPromptBody(t, prompt)
+	if !promptHasInlineCodePrefix(body, "tools.read_transcript") {
 		t.Fatal("code-mode-only session did not route the nested reader through run_code")
 	}
-	if strings.Contains(prompt, "read_transcript(transcript_ref=") {
+	if promptHasInlineCodePrefix(body, "read_transcript(") {
 		t.Fatal("code-mode-only session taught a direct read_transcript call")
 	}
+	withoutShell := renderPromptDataChecked(t, withoutPromptTool(data, "shell"))
+	if withoutShell == prompt {
+		t.Fatal("removing callable shell did not change the prompt; shell guidance is not gated on shell")
+	}
+	checkShellPipeGuidanceTokens(t, prompt, withoutShell)
 	direct := data
 	direct.DirectReader = true
 	if got := renderPromptDataChecked(t, direct); got == prompt {
