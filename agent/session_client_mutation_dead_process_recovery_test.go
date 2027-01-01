@@ -564,11 +564,7 @@ func TestHeadlessRecoveryLeavesAnUnrecordedStartWaiting(t *testing.T) {
 	}
 	run := func(t *testing.T, store *HeadlessClientMutationStore) string {
 		t.Helper()
-		turnID := start(t, store, "running")
-		if err := store.IncorporateClaim(claim(t, store)); err != nil {
-			t.Fatal(err)
-		}
-		return turnID
+		return startHeadlessClaimedTurn(t, store, "running", "running").TurnID
 	}
 	for name, tc := range map[string]struct {
 		// leave brings the store to where its owner died and names the turns the

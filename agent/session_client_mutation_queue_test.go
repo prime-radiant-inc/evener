@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/appprojector"
 )
 
 func TestClientMutation_QueuePublicPathUsesDurableAuthority(t *testing.T) {
@@ -58,6 +59,36 @@ func TestClientMutation_QueuePublicationRejectsOlderRevision(t *testing.T) {
 	sess.reflectDurableInputQueue()
 	if got := sess.QueueTexts(); len(got) != 1 || got[0] != "newer projection" {
 		t.Fatalf("older revision clobbered newer projection: %#v", got)
+	}
+}
+
+func TestClientMutation_QueuePushAndReadNameEachSender(t *testing.T) {
+	t.Parallel()
+	sess := newTestSession(t)
+	if err := sess.Enqueue(context.Background(), "human input"); err != nil {
+		t.Fatal(err)
+	}
+	manager := schema.SessionActor{Kind: "manager", ManagerRef: "local:manager"}
+	evs, stop := captureEvents(sess)
+	_, err := sess.AcceptClientMutationQueueAs(appwire.TurnQueueParams{
+		ClientMutationID: "manager-input",
+		Input:            []appwire.InputItem{{Type: "text", Text: "manager input"}},
+	}, manager)
+	stop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []appwire.SessionActor{{Kind: "human"}, admission.WireActor(manager)}
+	projector := appprojector.NewAppEventProjector(sess.ID(), "local:"+sess.ID())
+	var pushed appwire.QueueState
+	for _, ev := range *evs {
+		if ev.Kind == events.EventQueueChanged {
+			pushed = projector.Project(ev)[0].Params.(appwire.ThreadQueueChangedParams).Queue
+		}
+	}
+	queue, _ := sess.ClientMutationProjection()
+	if !slices.Equal(pushed.Actors, want) || !slices.Equal(queue.Actors, want) {
+		t.Fatalf("queue actors: push=%v read=%v, want %v", pushed.Actors, queue.Actors, want)
 	}
 }
 
@@ -116,13 +147,7 @@ func TestClientMutation_DrainPreservesMessageBoundaries(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
 	setTestClientMutationActiveTurn(t, sess, "turn-1")
-	if err := sess.Enqueue(context.Background(), "alpha"); err != nil {
-		t.Fatalf("Enqueue alpha: %v", err)
-	}
-	if err := sess.Enqueue(context.Background(), "bravo"); err != nil {
-		t.Fatalf("Enqueue bravo: %v", err)
-	}
-	revision := sess.clientMutations.Snapshot().QueueRevision
+	_, revision := enqueueAlphaAndBravo(t, sess)
 
 	_, err := sess.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
 		ClientMutationID:      "drain-boundaries",
@@ -139,9 +164,9 @@ func TestClientMutation_DrainPreservesMessageBoundaries(t *testing.T) {
 	}
 }
 
-// enqueueConsumedDrainMessages queues alpha and bravo behind an active turn and
-// returns their client mutation IDs and resulting queue revision.
-func enqueueConsumedDrainMessages(t *testing.T, sess *Session) ([]string, uint64) {
+// enqueueAlphaAndBravo queues alpha and bravo behind an active turn and returns
+// their client mutation IDs and resulting queue revision.
+func enqueueAlphaAndBravo(t *testing.T, sess *Session) ([]string, uint64) {
 	t.Helper()
 	if err := sess.Enqueue(context.Background(), "alpha"); err != nil {
 		t.Fatalf("Enqueue alpha: %v", err)
@@ -157,6 +182,24 @@ func enqueueConsumedDrainMessages(t *testing.T, sess *Session) ([]string, uint64
 	return wantConsumed, snapshot.QueueRevision
 }
 
+// latestQueueChangedData returns the last QueueChanged payload one operation
+// published, failing when it published none.
+func latestQueueChangedData(t *testing.T, captured []events.SessionEvent, operation string) events.QueueChangedData {
+	t.Helper()
+	var latest *events.QueueChangedData
+	for _, ev := range captured {
+		if ev.Kind != events.EventQueueChanged {
+			continue
+		}
+		data := ev.Data.(events.QueueChangedData)
+		latest = &data
+	}
+	if latest == nil {
+		t.Fatalf("no QueueChanged event observed for the %s", operation)
+	}
+	return *latest
+}
+
 // TestClientMutation_DrainEmitsConsumedClientMutationIDs (issue #1704) verifies
 // the drain's own QueueChanged push names the client mutation ids it consumed,
 // so a client can settle those optimistic records by positive evidence instead
@@ -165,7 +208,7 @@ func TestClientMutation_DrainEmitsConsumedClientMutationIDs(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
 	setTestClientMutationActiveTurn(t, sess, "turn-1")
-	wantConsumed, revision := enqueueConsumedDrainMessages(t, sess)
+	wantConsumed, revision := enqueueAlphaAndBravo(t, sess)
 
 	evs, stop := captureEvents(sess)
 	_, err := sess.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
@@ -177,17 +220,7 @@ func TestClientMutation_DrainEmitsConsumedClientMutationIDs(t *testing.T) {
 		t.Fatalf("AcceptClientMutationDrainAsSteer: %v", err)
 	}
 
-	var latest *events.QueueChangedData
-	for _, ev := range *evs {
-		if ev.Kind != events.EventQueueChanged {
-			continue
-		}
-		data := ev.Data.(events.QueueChangedData)
-		latest = &data
-	}
-	if latest == nil {
-		t.Fatal("no QueueChanged event observed for the drain")
-	}
+	latest := latestQueueChangedData(t, *evs, "drain")
 	if !slices.Equal(latest.ConsumedClientMutationIDs, wantConsumed) {
 		t.Fatalf("ConsumedClientMutationIDs = %v, want %v", latest.ConsumedClientMutationIDs, wantConsumed)
 	}
@@ -202,7 +235,7 @@ func TestClientMutation_DrainReplayCarriesConsumedClientMutationIDs(t *testing.T
 	t.Parallel()
 	sess := newTestSession(t)
 	setTestClientMutationActiveTurn(t, sess, "turn-1")
-	wantConsumed, revision := enqueueConsumedDrainMessages(t, sess)
+	wantConsumed, revision := enqueueAlphaAndBravo(t, sess)
 	params := appwire.TurnDrainAsSteerParams{
 		ClientMutationID:      "drain-replay-consumed",
 		ExpectedQueueRevision: revision,
@@ -250,17 +283,7 @@ func TestClientMutation_CancelEmitsConsumedClientMutationID(t *testing.T) {
 	if want := []string{entry.ClientMutationID}; !slices.Equal(first.Receipt.ConsumedClientMutationIDs, want) {
 		t.Fatalf("receipt ConsumedClientMutationIDs = %v, want %v", first.Receipt.ConsumedClientMutationIDs, want)
 	}
-	var latest *events.QueueChangedData
-	for _, ev := range *evs {
-		if ev.Kind != events.EventQueueChanged {
-			continue
-		}
-		data := ev.Data.(events.QueueChangedData)
-		latest = &data
-	}
-	if latest == nil {
-		t.Fatal("no QueueChanged event observed for the cancellation")
-	}
+	latest := latestQueueChangedData(t, *evs, "cancellation")
 	if want := []string{entry.ClientMutationID}; !slices.Equal(latest.ConsumedClientMutationIDs, want) {
 		t.Fatalf("push ConsumedClientMutationIDs = %v, want %v", latest.ConsumedClientMutationIDs, want)
 	}
@@ -299,17 +322,7 @@ func TestClientMutation_PromoteEmitsConsumedClientMutationID(t *testing.T) {
 	if want := []string{entry.ClientMutationID}; !slices.Equal(first.Receipt.ConsumedClientMutationIDs, want) {
 		t.Fatalf("receipt ConsumedClientMutationIDs = %v, want %v", first.Receipt.ConsumedClientMutationIDs, want)
 	}
-	var latest *events.QueueChangedData
-	for _, ev := range *evs {
-		if ev.Kind != events.EventQueueChanged {
-			continue
-		}
-		data := ev.Data.(events.QueueChangedData)
-		latest = &data
-	}
-	if latest == nil {
-		t.Fatal("no QueueChanged event observed for the promotion")
-	}
+	latest := latestQueueChangedData(t, *evs, "promotion")
 	if want := []string{entry.ClientMutationID}; !slices.Equal(latest.ConsumedClientMutationIDs, want) {
 		t.Fatalf("push ConsumedClientMutationIDs = %v, want %v", latest.ConsumedClientMutationIDs, want)
 	}
@@ -319,12 +332,7 @@ func TestClientMutation_PromoteRejectsShiftedEntryDurably(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
 	setTestClientMutationActiveTurn(t, sess, "turn-1")
-	if err := sess.Enqueue(context.Background(), "alpha"); err != nil {
-		t.Fatalf("Enqueue alpha: %v", err)
-	}
-	if err := sess.Enqueue(context.Background(), "bravo"); err != nil {
-		t.Fatalf("Enqueue bravo: %v", err)
-	}
+	enqueueAlphaAndBravo(t, sess)
 	staleID := sess.QueueIDs()[0]
 	if _, _, err := sess.CancelQueued(context.Background(), 0, staleID); err != nil {
 		t.Fatalf("CancelQueued: %v", err)
@@ -439,12 +447,7 @@ func TestClientMutation_PromoteSerializerSpansValidationAndEffect(t *testing.T) 
 	sess := newQueuePersistTestSession(t, t.TempDir())
 	defer sess.Close()
 	setTestClientMutationActiveTurn(t, sess, "turn-1")
-	if err := sess.Enqueue(context.Background(), "alpha"); err != nil {
-		t.Fatalf("Enqueue alpha: %v", err)
-	}
-	if err := sess.Enqueue(context.Background(), "bravo"); err != nil {
-		t.Fatalf("Enqueue bravo: %v", err)
-	}
+	enqueueAlphaAndBravo(t, sess)
 	firstID := sess.QueueIDs()[0]
 
 	checkedSerializer := false
@@ -714,14 +717,11 @@ func TestClientMutation_QueueRestoreFencesPreRestartRevision(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	sess := newQueuePersistTestSession(t, dir)
-	id := sess.ID()
 	if err := sess.Enqueue(context.Background(), "accepted"); err != nil {
 		t.Fatalf("Enqueue: %v", err)
 	}
 	preRestartRevision := sess.clientMutations.Snapshot().QueueRevision
-	sess.Close()
-
-	restored := restoreQueuePersistTestSession(t, dir, id)
+	restored := closeAndRestorePersistedSession(t, sess, dir)
 	defer restored.Close()
 	snapshot := restored.clientMutations.Snapshot()
 	if snapshot.QueueRevision != preRestartRevision+1 {
@@ -742,11 +742,8 @@ func TestClientMutation_EmptyQueueRestoreStillFencesRevision(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	sess := newQueuePersistTestSession(t, dir)
-	id := sess.ID()
 	before := sess.clientMutations.Snapshot().QueueRevision
-	sess.Close()
-
-	restored := restoreQueuePersistTestSession(t, dir, id)
+	restored := closeAndRestorePersistedSession(t, sess, dir)
 	defer restored.Close()
 	if got := restored.clientMutations.Snapshot().QueueRevision; got != before+1 {
 		t.Fatalf("empty restore revision = %d, want %d", got, before+1)
