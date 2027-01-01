@@ -178,7 +178,7 @@ func TestNestedCallSchedulerCancellationAndRelease(t *testing.T) {
 		if release != nil {
 			t.Fatal("Admit returned a release for a canceled admission")
 		}
-		next, err := sched.Admit(nil, false)
+		next, err := sched.Admit(t.Context(), false)
 		if err != nil {
 			t.Fatalf("write Admit after canceled admission: %v", err)
 		}
@@ -188,13 +188,13 @@ func TestNestedCallSchedulerCancellationAndRelease(t *testing.T) {
 	t.Run("nil ticket and nil context are safe", func(t *testing.T) {
 		t.Parallel()
 		var ticket *nestedCallTicket
-		if err := ticket.Await(nil); err != nil {
+		if err := ticket.Await(t.Context()); err != nil {
 			t.Fatalf("nil ticket Await: %v", err)
 		}
 		ticket.Release()
 
 		var sched nestedCallScheduler
-		release, err := sched.Admit(nil, false)
+		release, err := sched.Admit(nil, false) //nolint:staticcheck // Exercise Admit's explicit nil-context fallback.
 		if err != nil {
 			t.Fatalf("Admit(nil): %v", err)
 		}

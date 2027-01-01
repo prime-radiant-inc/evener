@@ -133,14 +133,14 @@ func TestAgentWaitHandsOffErrorIdentityAndClearsItOnBegin(t *testing.T) {
 	close(wake)
 
 	err := testwait.Receive(t, "follower error handoff", follower)
-	if err != sentinel {
+	if err != sentinel { //nolint:errorlint // Followers must receive the very same error, without wrapping.
 		t.Fatalf("follower error = %v, want exact sentinel %v", err, sentinel)
 	}
 
 	mu.Lock()
 	res, ok, outcomeErr := wait.Outcome()
 	mu.Unlock()
-	if ok || !reflect.DeepEqual(res, BridgeAgentResult{}) || outcomeErr != sentinel {
+	if ok || !reflect.DeepEqual(res, BridgeAgentResult{}) || outcomeErr != sentinel { //nolint:errorlint // The stored error must also retain its identity.
 		t.Fatalf("error Outcome = %v, ok=%t, err=%v; want exact sentinel %v", res, ok, outcomeErr, sentinel)
 	}
 
