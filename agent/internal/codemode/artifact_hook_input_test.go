@@ -238,3 +238,103 @@ func TestBridgeArtifactRequestApplyHookUpdatedInput(t *testing.T) {
 		}
 	})
 }
+
+func TestBridgeArtifactRequestReadTranscriptHookInput(t *testing.T) {
+	t.Parallel()
+	const artifactRef = "artifact:0123456789abcdef0123456789abcdef"
+	for _, tc := range []struct {
+		name        string
+		req         BridgeArtifactRequest
+		entry       *ResultEntry
+		backingRef  string
+		wantArgs    map[string]any
+		wantInitial string
+	}{
+		{
+			name:       "list omits transcript_ref and ignores offsets and pattern",
+			req:        BridgeArtifactRequest{Op: "list", Ref: "ignored", OffsetBytes: 4, OffsetSet: true, Pattern: "pat", ContextLines: 2},
+			entry:      &ResultEntry{CallID: "c-list"},
+			backingRef: "job:job_1",
+			wantArgs:   map[string]any{},
+		},
+		{
+			name:        "resolved selector prefers concrete backing ref",
+			req:         BridgeArtifactRequest{Op: "read", Ref: "last:shell"},
+			entry:       &ResultEntry{CallID: "call-1", Ref: "job:job_1"},
+			backingRef:  "job:job_1",
+			wantArgs:    map[string]any{"transcript_ref": "job:job_1"},
+			wantInitial: "job:job_1",
+		},
+		{
+			name:        "resolved selector without backing uses call result ref",
+			req:         BridgeArtifactRequest{Op: "read", Ref: "last:shell"},
+			entry:       &ResultEntry{CallID: "call-1"},
+			wantArgs:    map[string]any{"transcript_ref": "call:call-1"},
+			wantInitial: "call:call-1",
+		},
+		{
+			name:        "resolved last op uses resolved result ref",
+			req:         BridgeArtifactRequest{Op: "last", Ref: "shell"},
+			entry:       &ResultEntry{CallID: "call-2"},
+			wantArgs:    map[string]any{"transcript_ref": "call:call-2"},
+			wantInitial: "call:call-2",
+		},
+		{
+			name:     "unresolved last op passes tool filter",
+			req:      BridgeArtifactRequest{Op: "last", Ref: "shell", OffsetBytes: 4, OffsetSet: true},
+			wantArgs: map[string]any{"tool": "shell"},
+		},
+		{
+			name:     "unresolved last op omits empty tool filter",
+			req:      BridgeArtifactRequest{Op: "last"},
+			wantArgs: map[string]any{},
+		},
+		{
+			name:        "read includes explicit zero offset",
+			req:         BridgeArtifactRequest{Op: "read", Ref: artifactRef, OffsetBytes: 0, OffsetSet: true},
+			wantArgs:    map[string]any{"transcript_ref": artifactRef, "offset_bytes": int64(0)},
+			wantInitial: artifactRef,
+		},
+		{
+			name:        "search includes offset pattern and positive context",
+			req:         BridgeArtifactRequest{Op: "search", Ref: artifactRef, OffsetBytes: 5, Pattern: "hit", ContextLines: 2},
+			wantArgs:    map[string]any{"transcript_ref": artifactRef, "offset_bytes": int64(5), "output_match": "hit", "context_lines": 2},
+			wantInitial: artifactRef,
+		},
+		{
+			name:        "search includes empty pattern and omits zero context",
+			req:         BridgeArtifactRequest{Op: "search", Ref: artifactRef},
+			wantArgs:    map[string]any{"transcript_ref": artifactRef, "output_match": ""},
+			wantInitial: artifactRef,
+		},
+		{
+			name:        "read omits unset offset and context",
+			req:         BridgeArtifactRequest{Op: "read", Ref: artifactRef, ContextLines: 3},
+			wantArgs:    map[string]any{"transcript_ref": artifactRef},
+			wantInitial: artifactRef,
+		},
+		{
+			name:        "lines omits offset",
+			req:         BridgeArtifactRequest{Op: "lines", Ref: artifactRef, OffsetBytes: 2, OffsetSet: true},
+			wantArgs:    map[string]any{"transcript_ref": artifactRef},
+			wantInitial: artifactRef,
+		},
+		{
+			name:        "stat uses transcript_ref",
+			req:         BridgeArtifactRequest{Op: "stat", Ref: artifactRef},
+			wantArgs:    map[string]any{"transcript_ref": artifactRef},
+			wantInitial: artifactRef,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gotArgs, gotInitial := tc.req.ReadTranscriptHookInput(tc.entry, tc.backingRef)
+			if !reflect.DeepEqual(gotArgs, tc.wantArgs) {
+				t.Fatalf("ReadTranscriptHookInput(%s) args = %#v, want %#v", tc.req.Op, gotArgs, tc.wantArgs)
+			}
+			if gotInitial != tc.wantInitial {
+				t.Fatalf("ReadTranscriptHookInput(%s) initial ref = %q, want %q", tc.req.Op, gotInitial, tc.wantInitial)
+			}
+		})
+	}
+}

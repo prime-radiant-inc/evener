@@ -354,6 +354,41 @@ func (r *BridgeArtifactRequest) ApplyHookUpdatedInput(backingRef *string, initia
 	return nil
 }
 
+// ReadTranscriptHookInput returns the canonical read_transcript tool input
+// presented to hooks for this artifact request and its initial ref for
+// PreToolUse updatedInput validation.
+func (r BridgeArtifactRequest) ReadTranscriptHookInput(preResolved *ResultEntry, backingRef string) (map[string]any, string) {
+	hookArgs := map[string]any{}
+	initialHookRef := ""
+	switch {
+	case r.Op == "list":
+	case preResolved != nil:
+		if backingRef != "" {
+			initialHookRef = backingRef
+		} else {
+			initialHookRef = "call:" + preResolved.CallID
+		}
+		hookArgs["transcript_ref"] = initialHookRef
+	case r.Op == "last":
+		if r.Ref != "" {
+			hookArgs["tool"] = r.Ref
+		}
+	default:
+		initialHookRef = r.Ref
+		hookArgs["transcript_ref"] = r.Ref
+	}
+	if (r.Op == "read" || r.Op == "search") && (r.OffsetSet || r.OffsetBytes > 0) {
+		hookArgs["offset_bytes"] = r.OffsetBytes
+	}
+	if r.Op == "search" {
+		hookArgs["output_match"] = r.Pattern
+		if r.ContextLines > 0 {
+			hookArgs["context_lines"] = r.ContextLines
+		}
+	}
+	return hookArgs, initialHookRef
+}
+
 // NormalizeArtifactsRef trims a ref and expands a bare job id to its job: form.
 func NormalizeArtifactsRef(ref string) string {
 	ref = strings.TrimSpace(ref)

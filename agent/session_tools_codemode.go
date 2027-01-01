@@ -621,34 +621,7 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 		preResolved, backingRef, resolveErr = s.resolveSelectorForArtifactOp(req.Op, req.Ref)
 	}
 
-	hookArgs := map[string]any{}
-	initialHookRef := ""
-	switch {
-	case req.Op == "list":
-	case preResolved != nil:
-		if backingRef != "" {
-			initialHookRef = backingRef
-		} else {
-			initialHookRef = "call:" + preResolved.CallID
-		}
-		hookArgs["transcript_ref"] = initialHookRef
-	case req.Op == "last":
-		if req.Ref != "" {
-			hookArgs["tool"] = req.Ref
-		}
-	default:
-		initialHookRef = req.Ref
-		hookArgs["transcript_ref"] = req.Ref
-	}
-	if (req.Op == "read" || req.Op == "search") && (req.OffsetSet || req.OffsetBytes > 0) {
-		hookArgs["offset_bytes"] = req.OffsetBytes
-	}
-	if req.Op == "search" {
-		hookArgs["output_match"] = req.Pattern
-		if req.ContextLines > 0 {
-			hookArgs["context_lines"] = req.ContextLines
-		}
-	}
+	hookArgs, initialHookRef := req.ReadTranscriptHookInput(preResolved, backingRef)
 	rawArgs, _ := json.Marshal(hookArgs)
 	call := llm.ToolCallData{ID: innerCallID, Name: "read_transcript", Type: "function", Arguments: rawArgs}
 	if early, changed := s.runPreToolHooks(dispatchCtx, &call, toolexec.PrepareResult{Call: call}); early != nil {
