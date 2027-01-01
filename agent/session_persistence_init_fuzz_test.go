@@ -73,7 +73,7 @@ func FuzzPersistentSessionInitRestoreProgram(f *testing.F) {
 		pifAssertStartEvents(t, freshEvents, false, true)
 
 		fresh.Close()
-		pifAssertInitialTranscript(t, fresh.TranscriptPath(), fresh.ID(), workspace)
+		pifAssertInitialTranscript(t, fresh.TranscriptPath(), fresh.ID(), workspace, program.startup())
 
 		restoreClock := agenttest.NewFakeClock()
 		restoreClient, restoreAdapter := pifClient(t)
@@ -293,7 +293,7 @@ func pifAssertFreshSession(
 		t.Fatal("persistent session has an empty transcript path")
 	}
 	pifAssertPromptAndTools(t, s, program, workspace, promptFile, appendFile)
-	pifAssertHookDelivery(t, s, adapter, true)
+	pifAssertHookDelivery(t, s, adapter, 1, !program.startup())
 }
 
 func pifAssertRestoredSession(
@@ -318,7 +318,7 @@ func pifAssertRestoredSession(
 	// Resume hooks are always deferred until an accepted user turn. The broader
 	// restore-side-effects flag changes job/watch recovery timing, but does not
 	// make a resume hook run during construction.
-	pifAssertHookDelivery(t, s, adapter, false)
+	pifAssertHookDelivery(t, s, adapter, 0, false)
 	if s.pendingSessionStartKind == nil || *s.pendingSessionStartKind != plugin.SessionStartKindResume {
 		t.Fatalf("restored session has pending SessionStart kind %#v, want resume", s.pendingSessionStartKind)
 	}
@@ -356,31 +356,22 @@ func pifAssertPromptAndTools(t *testing.T, s *Session, program pifProgram, works
 	}
 }
 
-func pifAssertHookDelivery(t *testing.T, s *Session, adapter *agenttest.ScriptedAdapter, wantDelivered bool) {
+func (p pifProgram) startup() bool {
+	return p.startKind == "" || p.startKind == plugin.SessionStartKindStartup
+}
+
+func pifAssertHookDelivery(t *testing.T, s *Session, adapter *agenttest.ScriptedAdapter, wantRequests int, wantQueued bool) {
 	t.Helper()
-	requests := adapter.Requests()
-	if wantDelivered {
-		if len(requests) != 1 {
-			t.Fatalf("prompt hook requests = %d, want 1", len(requests))
-		}
-		found := false
-		for _, entry := range s.SteeringQueueSnapshot() {
-			if strings.Contains(entry.Text, "PIF_HOOK_CONTEXT") {
-				found = true
-			}
-		}
-		if !found {
-			t.Fatalf("prompt-hook model context was not queued: %+v", s.SteeringQueueSnapshot())
-		}
-		return
+	if got := len(adapter.Requests()); got != wantRequests {
+		t.Fatalf("prompt hook requests = %d, want %d", got, wantRequests)
 	}
-	if len(requests) != 0 {
-		t.Fatalf("deferred resume executed %d prompt hooks", len(requests))
-	}
-	for _, entry := range s.SteeringQueueSnapshot() {
-		if strings.Contains(entry.Text, "PIF_HOOK_CONTEXT") {
-			t.Fatalf("deferred resume queued prompt-hook context: %+v", s.SteeringQueueSnapshot())
+	queue := s.SteeringQueueSnapshot()
+	if wantQueued {
+		if len(queue) != 1 || !strings.Contains(queue[0].Text, "PIF_HOOK_CONTEXT") {
+			t.Fatalf("expected one prompt-hook reminder: %+v", queue)
 		}
+	} else if len(queue) != 0 {
+		t.Fatalf("unexpected queued context: %+v", queue)
 	}
 }
 
@@ -421,7 +412,7 @@ func pifAssertPersistedMeta(
 	}
 }
 
-func pifAssertInitialTranscript(t *testing.T, path, id, workspace string) {
+func pifAssertInitialTranscript(t *testing.T, path, id, workspace string, startup bool) {
 	t.Helper()
 	header, entries, skipped, err := transcriptview.ReadTranscript(context.Background(), path, "")
 	if err != nil {
@@ -436,12 +427,18 @@ func pifAssertInitialTranscript(t *testing.T, path, id, workspace string) {
 	if !strings.Contains(header.SystemPrompt, "PIF_BASE_PROMPT") || !strings.Contains(header.SystemPrompt, "PIF_APPEND_PROMPT") {
 		t.Fatalf("transcript header lost composed prompt: %q", header.SystemPrompt)
 	}
-	// The fixture's SessionStart hook (pifMaterializeFixture) always fires on a
-	// fresh session, and qm9y made a completed hook's exit unconditionally
-	// persist as a TurnHookCompleted entry — so "clean" means exactly that one
-	// entry now, not zero.
-	if len(entries) != 1 || skipped != 0 {
-		t.Fatalf("initial transcript entries=%d skipped=%d, want exactly one hook-completed entry", len(entries), skipped)
+	want := 1 // Every start kind records the hook completion.
+	if startup {
+		want++
+	}
+	if len(entries) != want || skipped != 0 {
+		t.Fatalf("initial transcript entries=%d skipped=%d, want %d entries", len(entries), skipped, want)
+	}
+	if startup {
+		turn := entries[1].Turn
+		if turn.Kind != schema.TurnSteering || turn.SteeringKind != events.SteeringKindHookContext || !strings.Contains(turn.Message.Text(), "PIF_HOOK_CONTEXT") {
+			t.Fatalf("unexpected startup reminder: %+v", turn)
+		}
 	}
 	if entries[0].Turn.Kind != schema.TurnHookCompleted {
 		t.Fatalf("initial transcript entry kind = %q, want %q", entries[0].Turn.Kind, schema.TurnHookCompleted)

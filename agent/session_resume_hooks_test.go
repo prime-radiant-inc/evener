@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -15,6 +16,119 @@ import (
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
+
+func TestUnstartedSessionRetiresAndRestoresStartupContext(t *testing.T) {
+	for _, mode := range []string{"resident", "restart"} {
+		t.Run(mode, func(t *testing.T) {
+			pluginDir, stateDir, workDir := makePluginDir(t, "bootstrap"), t.TempDir(), t.TempDir()
+			writeFile(t, pluginDir, ".claude-plugin/plugin.json", `{
+				"name":"bootstrap",
+				"hooks":{"SessionStart":[{"matcher":"startup|clear|compact","hooks":[
+					{"type":"command","command":"echo BOOT_A"},
+					{"type":"command","command":"echo BOOT_B"}
+				]},{"matcher":"startup|resume","hooks":[{"type":"command","command":"echo BOTH_EVENTS"}]}]}
+			}`)
+			client := llm.NewClient()
+			adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
+				return agenttest.FinalResponse("done")
+			})
+			client.Register(adapter)
+			profile := withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2"))
+			s, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{StateDir: stateDir, PluginDirs: []string{pluginDir}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(s.Close)
+			collect := drainEvents(s)
+			if s.State() != SessionIdle || s.queueDepth() != 0 || adapter.cursor() != 0 {
+				t.Fatal("startup context started work before a prompt")
+			}
+			clk := agenttest.NewFakeClockAt(time.Unix(12345, 0))
+			c, err := NewRetirementController(time.Hour, clk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.AttachRoot(s); err != nil {
+				t.Fatal(err)
+			}
+			settleRetirement(c)
+			clk.Advance(2 * time.Hour)
+			claim, snap, err := c.TryClaim(false)
+			if err != nil || claim == nil {
+				t.Errorf("idle retirement: %v %+v", err, snap)
+			} else if err := c.Abort(claim, ""); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"BOOT_A", "BOOT_B", "BOTH_EVENTS"}
+			bothCount := 1
+			if mode == "restart" {
+				if n := closeAndCountSessionStartHooks(t, s, collect); n != 3 {
+					t.Fatalf("startup hooks=%d", n)
+				}
+				meta, err := schema.LoadSessionMeta(stateDir, s.ID())
+				if err != nil || meta.TurnCount != 0 {
+					t.Fatalf("zero-turn metadata: turns=%d err=%v", meta.TurnCount, err)
+				}
+				s, err = RestoreSessionFromMetaWithConfig(client, profile, execenv.NewLocalExecutionEnvironment(workDir), meta, RestoreSessionConfig{StateDir: stateDir})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(s.Close)
+				collect = drainEvents(s)
+				want = append(want, "BOTH_EVENTS")
+				bothCount++
+			}
+			if turns, responses := s.conversationSignals(); turns != 0 || responses != 0 || s.Meta().TurnCount != 0 || len(adapter.Requests()) != 0 {
+				t.Fatalf("before first prompt: history=%d responses=%d metadata=%d requests=%d", turns, responses, s.Meta().TurnCount, len(adapter.Requests()))
+			}
+			if _, err := s.ProcessInput(t.Context(), "FIRST_PROMPT", nil); err != nil {
+				t.Fatal(err)
+			}
+			requests := adapter.Requests()
+			if len(requests) != 1 {
+				t.Fatalf("model requests=%d", len(requests))
+			}
+			text := requestText(requests[0])
+			for marker, count := range map[string]int{"BOOT_A": 1, "BOOT_B": 1, "BOTH_EVENTS": bothCount} {
+				if n := strings.Count(text, marker); n != count {
+					t.Fatalf("first request has %d copies of %s", n, marker)
+				}
+			}
+			requireRequestContainsInOrder(t, requests[0], append(want, "FIRST_PROMPT")...)
+			if mode == "restart" && closeAndCountSessionStartHooks(t, s, collect) != 1 {
+				t.Fatal("expected one resume hook dispatch")
+			}
+		})
+	}
+}
+
+func TestStartupContextWaitsForInputWithoutWritableTranscript(t *testing.T) {
+	pluginDir := writePluginHooks(t, "startup-context", `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo BOOT_MARKER"}]}]}}`)
+	s := newSession(t, withConfig(SessionConfig{PluginDirs: []string{pluginDir}}))
+	drainEvents(s)
+	if queued := s.SteeringQueueSnapshot(); len(queued) != 1 || !strings.Contains(queued[0].Text, "BOOT_MARKER") {
+		t.Fatalf("startup without writer: %+v", queued)
+	}
+	if err := s.Steer("REAL_INPUT"); err != nil {
+		t.Fatal(err)
+	}
+	failSessionTranscript(t, s)
+	s.persistStartupHookContext()
+	if len(s.pendingTranscriptWarnings) == 0 {
+		t.Fatal("missing startup write failure diagnostic")
+	}
+	if queued := s.SteeringQueueSnapshot(); len(queued) != 2 || !strings.Contains(queued[0].Text, "BOOT_MARKER") || queued[1].Text != "REAL_INPUT" {
+		t.Fatalf("queued after failed write: %+v", queued)
+	}
+	for _, turn := range s.delegateModelHistorySnapshot() {
+		if turn.SteeringKind == events.SteeringKindHookContext {
+			t.Fatal("unrecorded startup context entered model history")
+		}
+	}
+	if blockers := s.retirementInputBlockers(); len(blockers) != 1 || blockers[0].Category != "input" {
+		t.Fatalf("failed write blockers = %+v", blockers)
+	}
+}
 
 func newResumeHookPluginDir(t *testing.T) string {
 	t.Helper()

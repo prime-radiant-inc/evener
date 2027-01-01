@@ -697,6 +697,10 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		s.restoreMemoryProjection(s.history)
 	}
 	s.attachTranscript(tw, nil)
+	if tw != nil && !s.isSubagentSession() && inheritedContext == nil &&
+		(cfg.SessionStartKind == "" || cfg.SessionStartKind == plugin.SessionStartKindStartup) {
+		s.persistStartupHookContext()
+	}
 	if !s.cfg.ToolsOnly {
 		if err := s.flushPendingDelegateDeliveries(); err != nil {
 			return nil, fmt.Errorf("replay delegate deliveries: %w", err)
@@ -1291,6 +1295,9 @@ func (s *Session) conversationSignals() (historyTurns, modelResponses int) {
 	defer s.mu.Unlock()
 	for _, t := range s.history {
 		if t.Kind == schema.TurnHookCompleted || t.Kind.HarnessContext() {
+			continue
+		}
+		if t.Kind == schema.TurnSteering && t.SteeringKind == events.SteeringKindHookContext {
 			continue
 		}
 		if t.Kind.TranscriptOnly() {
