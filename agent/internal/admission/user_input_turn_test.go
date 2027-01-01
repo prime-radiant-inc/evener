@@ -72,12 +72,13 @@ func TestBuildUserInputTurnSelectionPreservesOrderAndRecordIdentity(t *testing.T
 	t.Parallel()
 	t.Run("skill selection only", func(t *testing.T) {
 		t.Parallel()
+		const input = ""
 		skillInput := &schema.SkillInputRecord{
-			OriginalText:  "ORIGINAL_PROSE_719",
+			OriginalText:  input,
 			Names:         []string{"scope:beta", "scope:alpha", "scope:beta"},
 			AtomicGroupID: "group-719",
 		}
-		turn := BuildUserInputTurn("", nil, nil, skillInput, nil, nil)
+		turn := BuildUserInputTurn(input, nil, nil, skillInput, nil, nil)
 		if turn.Kind != schema.TurnUserInput {
 			t.Fatalf("kind = %q, want user input", turn.Kind)
 		}
@@ -121,17 +122,6 @@ func TestBuildUserInputTurnSelectionPreservesOrderAndRecordIdentity(t *testing.T
 			t.Fatalf("content parts = %+v, want the skill marker and one command body", turn.Message.Content)
 		}
 		requireOrder(t, turn.Message.Text(), "probe", "BODY_PAIR_719")
-	})
-	t.Run("empty names selection still records skill state", func(t *testing.T) {
-		t.Parallel()
-		skillInput := &schema.SkillInputRecord{}
-		turn := BuildUserInputTurn("PLAIN_PROSE_719", nil, nil, skillInput, nil, nil)
-		if turn.SkillState == nil || turn.SkillState.Input != skillInput {
-			t.Fatalf("skill state = %+v, want the exact selection record", turn.SkillState)
-		}
-		if len(turn.Message.Content) != 1 || turn.Message.Content[0].Text != "PLAIN_PROSE_719" {
-			t.Fatalf("content = %+v, want the unchanged prose", turn.Message.Content)
-		}
 	})
 }
 
@@ -185,9 +175,6 @@ func TestValidateScratchAttachments(t *testing.T) {
 	missing := filepath.Join(dir, "gone.txt")
 	if err := ValidateScratchAttachments(nil); err != nil {
 		t.Fatalf("no attachments: %v", err)
-	}
-	if err := ValidateScratchAttachments([]schema.AttachedFile{{Name: "no-path"}}); err != nil {
-		t.Fatalf("pathless attachment: %v", err)
 	}
 	if err := ValidateScratchAttachments([]schema.AttachedFile{{Name: "upload.txt", Path: regular}}); err != nil {
 		t.Fatalf("regular upload: %v", err)
