@@ -10,19 +10,6 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 )
 
-// retirementIdleDelegateWithTranscriptAttention appends one attention item to
-// a live idle delegate's transcript without opening it, so the transcript owes
-// the item while the controller holds no wake for it.
-func retirementIdleDelegateWithTranscriptAttention(t *testing.T, root *Session, attentionID string) delegateResult {
-	t.Helper()
-	d := retirementIdleDelegate(t, root)
-	sub := root.subagents.get(d.ChildSessionID)
-	if _, err := sub.sess.appendDelegateNotificationDurably(attentionID, attentionID+"-content"); err != nil {
-		t.Fatal(err)
-	}
-	return d
-}
-
 // closedRetirementDelegateWithAttention appends and opens one attention item
 // on an idle delegate, resolves it first when resolve is set, and closes the
 // delegate's resumability. It returns the tree, the retirement controller and
@@ -31,7 +18,7 @@ func closedRetirementDelegateWithAttention(t *testing.T, attentionID string, res
 	t.Helper()
 	root, tree, c := newRetirementDelegateController(t)
 	t.Cleanup(func() { root.Close() })
-	d := retirementIdleDelegateWithTranscriptAttention(t, root, attentionID)
+	d := retirementIdleDelegateWithTranscriptAttention(t, root, attentionID, attentionID+"-content")
 	sub := root.subagents.get(d.ChildSessionID)
 	if _, err := tree.openDelegateAttention(d.DelegateID, attentionID); err != nil {
 		t.Fatal(err)
@@ -57,7 +44,7 @@ func closedRetirementDelegateWithAttention(t *testing.T, attentionID string, res
 func retirementDelegateWithPendingTranscriptAttention(t *testing.T, attentionID string) (*Session, *delegateTreeController, *RetirementController, delegateResult) {
 	t.Helper()
 	root, tree, c := newRetirementDelegateController(t)
-	d := retirementIdleDelegateWithTranscriptAttention(t, root, attentionID)
+	d := retirementIdleDelegateWithTranscriptAttention(t, root, attentionID, attentionID+"-content")
 	return root, tree, c, d
 }
 
@@ -180,12 +167,9 @@ func TestRetirementDelegateAttentionPendingBlocks(t *testing.T) {
 	t.Parallel()
 	root, tree, c := newRetirementDelegateController(t)
 	defer root.Close()
-	d := retirementIdleDelegate(t, root)
-	sub := root.subagents.get(d.ChildSessionID)
 	const attentionID = "attention-pending-sentinel"
-	if _, err := sub.sess.appendDelegateNotificationDurably(attentionID, "attention-pending-content"); err != nil {
-		t.Fatal(err)
-	}
+	d := retirementIdleDelegateWithTranscriptAttention(t, root, attentionID, "attention-pending-content")
+	sub := root.subagents.get(d.ChildSessionID)
 	if _, err := tree.openDelegateAttention(d.DelegateID, attentionID); err != nil {
 		t.Fatal(err)
 	}

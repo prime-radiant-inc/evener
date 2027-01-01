@@ -171,13 +171,8 @@ func TestRetirementDelegateStopDriverHandoff(t *testing.T) {
 			root, tree, c := newRetirementDelegateController(t)
 			defer root.Close()
 			d := retirementIdleDelegate(t, root)
-			adapter := &retirementModelBarrier{name: "openai", sessionID: d.ChildSessionID, entered: make(chan struct{}), resume: make(chan struct{})}
-			var release sync.Once
-			defer release.Do(func() { close(adapter.resume) })
-			root.client.Register(adapter)
-			if result := (delegateRuntime{owner: root}).send(context.Background(), d.DelegateID, "stop-handoff-sentinel", 0).result; result.Err != nil {
-				t.Fatal(result.Err)
-			}
+			adapter, release := retirementStartBlockedDelegateSend(t, root, d, "stop-handoff-sentinel")
+			defer release()
 			retirementAwait(t, adapter.entered)
 			tree.mu.Lock()
 			lease := tree.live[d.DelegateID].binding.Lease()
@@ -223,7 +218,7 @@ func TestRetirementDelegateStopDriverHandoff(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(before, after) {
 				t.Fatalf("retirement changed original stop records: %v", err)
 			}
-			release.Do(func() { close(adapter.resume) })
+			release()
 			if err := tree.AbortShellWork(work); err != nil {
 				t.Fatal(err)
 			}
@@ -645,14 +640,8 @@ func TestRetirementDelegateDescendantSendAdmittedFirst(t *testing.T) {
 	tree.mu.Lock()
 	generation := tree.durable[d.DelegateID].Generation
 	tree.mu.Unlock()
-	adapter := &retirementModelBarrier{name: "openai", sessionID: d.ChildSessionID, entered: make(chan struct{}), resume: make(chan struct{})}
-	var release sync.Once
-	defer release.Do(func() { close(adapter.resume) })
-	root.client.Register(adapter)
-	result := (delegateRuntime{owner: root}).send(context.Background(), d.DelegateID, "descendant-send-sentinel", 0).result
-	if result.Err != nil {
-		t.Fatal(result.Err)
-	}
+	adapter, release := retirementStartBlockedDelegateSend(t, root, d, "descendant-send-sentinel")
+	defer release()
 	retirementAwait(t, adapter.entered)
 	transcriptPath := schema.SessionTranscriptPath(root.stateDir, d.ChildSessionID)
 	originalInput, err := os.ReadFile(transcriptPath)
@@ -688,7 +677,7 @@ func TestRetirementDelegateDescendantSendAdmittedFirst(t *testing.T) {
 	if err := tree.AbortShellWork(work); err != nil {
 		t.Fatal(err)
 	}
-	release.Do(func() { close(adapter.resume) })
+	release()
 	retirementSettleDelegate(t, root, d)
 	claim, state, err = c.TryClaim(true)
 	if err != nil || claim == nil {
@@ -789,12 +778,9 @@ func TestRetirementDelegateAttentionSourceRefusal(t *testing.T) {
 	root, tree, c := newRetirementDelegateController(t)
 	defer root.Close()
 	cold := retirementColdIdleDelegate(t, root, tree)
-	d := retirementIdleDelegate(t, root)
-	sub := root.subagents.get(d.ChildSessionID)
 	const attentionID = "attention-original-sentinel"
-	if _, err := sub.sess.appendDelegateNotificationDurably(attentionID, "attention-content-sentinel"); err != nil {
-		t.Fatal(err)
-	}
+	d := retirementIdleDelegateWithTranscriptAttention(t, root, attentionID, "attention-content-sentinel")
+	sub := root.subagents.get(d.ChildSessionID)
 	if _, err := tree.openDelegateAttention(d.DelegateID, attentionID); err != nil {
 		t.Fatal(err)
 	}

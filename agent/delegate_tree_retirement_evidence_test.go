@@ -2,12 +2,10 @@ package agent
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"os"
 	"reflect"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -187,13 +185,8 @@ func TestRetirementDelegateQuietSourceAndBoundRuntime(t *testing.T) {
 	root, tree, c := newRetirementDelegateController(t)
 	defer root.Close()
 	d := retirementIdleDelegate(t, root)
-	adapter := &retirementModelBarrier{name: "openai", sessionID: d.ChildSessionID, entered: make(chan struct{}), resume: make(chan struct{})}
-	var release sync.Once
-	defer release.Do(func() { close(adapter.resume) })
-	root.client.Register(adapter)
-	if result := (delegateRuntime{owner: root}).send(context.Background(), d.DelegateID, "quiet-source-sentinel", 0).result; result.Err != nil {
-		t.Fatal(result.Err)
-	}
+	adapter, release := retirementStartBlockedDelegateSend(t, root, d, "quiet-source-sentinel")
+	defer release()
 	retirementAwait(t, adapter.entered)
 	tree.mu.Lock()
 	live := tree.live[d.DelegateID]
@@ -258,7 +251,7 @@ func TestRetirementDelegateQuietSourceAndBoundRuntime(t *testing.T) {
 	if err != nil || !slices.Contains(fold.PendingIDs(), quiet.attentionID) || fold.Content[quiet.attentionID].Text() != quiet.content {
 		t.Fatalf("original quiet identity/content not durably published: %v", err)
 	}
-	release.Do(func() { close(adapter.resume) })
+	release()
 	retirementSettleDelegate(t, root, d)
 	claim, state, err = c.TryClaim(true)
 	if err != nil || claim == nil {

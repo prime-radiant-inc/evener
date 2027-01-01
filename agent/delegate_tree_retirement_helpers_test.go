@@ -54,6 +54,19 @@ func retirementIdleDelegate(t *testing.T, root *Session) delegateResult {
 	return result
 }
 
+// retirementIdleDelegateWithTranscriptAttention appends one attention item to
+// a live idle delegate's transcript without opening it, so the transcript owes
+// the item while the controller holds no wake for it.
+func retirementIdleDelegateWithTranscriptAttention(t *testing.T, root *Session, attentionID, content string) delegateResult {
+	t.Helper()
+	d := retirementIdleDelegate(t, root)
+	sub := root.subagents.get(d.ChildSessionID)
+	if _, err := sub.sess.appendDelegateNotificationDurably(attentionID, content); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
 // retirementColdIdleDelegate creates a settled idle delegate, then reclaims
 // its runtime through production capacity reclamation including actual child
 // teardown, leaving a durable-only member.
@@ -125,6 +138,21 @@ func (a *retirementModelBarrier) Complete(ctx context.Context, req llm.Request) 
 	}
 	a.once.Do(func() { close(a.entered); <-a.resume })
 	return a.retirementDelegateAdapter.Complete(ctx, req)
+}
+
+// retirementStartBlockedDelegateSend registers a model barrier for the
+// delegate's next turn and sends sentinel into it, leaving the turn parked
+// until the returned release runs.
+func retirementStartBlockedDelegateSend(t *testing.T, root *Session, d delegateResult, sentinel string) (*retirementModelBarrier, func()) {
+	t.Helper()
+	adapter := &retirementModelBarrier{name: "openai", sessionID: d.ChildSessionID, entered: make(chan struct{}), resume: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(adapter.resume) })
+	root.client.Register(adapter)
+	if result := (delegateRuntime{owner: root}).send(context.Background(), d.DelegateID, sentinel, 0).result; result.Err != nil {
+		release()
+		t.Fatal(result.Err)
+	}
+	return adapter, release
 }
 
 func retirementAwait(t *testing.T, ready <-chan struct{}) {

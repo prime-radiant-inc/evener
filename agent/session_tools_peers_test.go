@@ -230,9 +230,7 @@ func TestDelegateSendReachesPeerFromEveryTopLevelSession(t *testing.T) {
 // an explicit Manager input keeps its route; a subagent has none of these.
 func TestTopLevelManagerHasPeerSendWhenPeerMessagingOn(t *testing.T) {
 	t.Parallel()
-	s := peerMessagingSession(t, func(c *SessionConfig) { c.Manager = true })
-	hub := &peersHubClient{}
-	s.SetHubClient(hub)
+	s, hub := peerMessagingHub(t, func(c *SessionConfig) { c.Manager = true })
 
 	first := callDelegateSend(s, `{"to":"local:other","content":"hello"}`)
 	if first.IsError {
