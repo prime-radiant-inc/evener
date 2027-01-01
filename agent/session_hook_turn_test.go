@@ -267,13 +267,7 @@ func validateSingleSuccessfulToolResult(messages []llm.Message, callID string) e
 func intg_hookSession(t *testing.T, hooksJSON string) (*Session, *atomic.Int32) {
 	t.Helper()
 	dir := writePluginHooks(t, "intg-hook-plugin", hooksJSON)
-
-	client := llm.NewClient()
-	cfg := SessionConfig{PluginDirs: []string{dir}}
-	sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), cfg)
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess := newPluginHookSession(t, t.TempDir(), dir)
 
 	var ran atomic.Int32
 	sess.registerTool("intg_probe", "records that it ran and echoes its path arg",

@@ -714,15 +714,9 @@ func skillDirectoryLinksSession(t *testing.T, project string) *Session {
 	t.Helper()
 	// No adapter or ProcessInput: startup, prompt/status reads and preparation
 	// exercise production plumbing without issuing any provider request.
-	sess, err := NewSession(llm.NewClient(), newAnthropicProfile("claude-test"), execenv.NewLocalExecutionEnvironment(project), SessionConfig{
+	return newSkillDiscoverySession(t, project, SessionConfig{
 		AgentsDocPath: filepath.Join(project, "absent-personal-AGENTS.md"),
-		testOnly:      testConfig{skipGitSnapshot: true},
 	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	t.Cleanup(sess.Close)
-	return sess
 }
 
 func skillDirectoryLinksWrite(t *testing.T, path string, data []byte) {
