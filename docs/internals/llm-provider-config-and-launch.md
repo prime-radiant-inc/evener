@@ -1414,7 +1414,7 @@ the rule for the primary request and every fallback:
 |---|---|---|
 | anything | `reasoning = false` | nothing |
 | an explicit off | any reasoning model | `none`, never replaced by a default and never clamped into a tier; the builder sends it on a model whose ladder lists an off level and omits the control otherwise |
-| a level | any reasoning model | that level, clamped to the model's ladder |
+| a level | any reasoning model | that level, clamped to the model's ladder; a provider-only level the model's ladder does not list runs at the model's default instead, whether the row states a ladder or not |
 | nothing | a model that states a `default_effort` | that default, clamped |
 | nothing | any other reasoning model | `medium`, clamped |
 
