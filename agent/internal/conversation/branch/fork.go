@@ -177,6 +177,14 @@ type transcriptWriter interface {
 	Close() error
 }
 
+// recordSeedTurn appends one seed turn through the buffered door. Placement
+// chooses whether the entry keeps its inherited identity or joins the child's
+// session turn; callers use the record range to account written bytes or stamp
+// a recorded entry.
+func recordSeedTurn(tw transcriptWriter, turn schema.Turn, place transcript.Placement) (transcript.Record, error) {
+	return tw.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered, Place: place})
+}
+
 // forkDeps names the child transcript writer and meta save a branch uses.
 type forkDeps struct {
 	newWriter    func(afero.Fs, string, transcript.Header) (transcriptWriter, error)
@@ -668,7 +676,7 @@ func writeForkContents(tw transcriptWriter, output *forkOutput, stateDir string,
 	// Count our own receipts, never a file size that may include a joined
 	// writer's synced turn, even before the first replayed record.
 	record := func(turn schema.Turn, place transcript.Placement) error {
-		r, err := tw.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered, Place: place})
+		r, err := recordSeedTurn(tw, turn, place)
 		if r.Recorded && output != nil {
 			output.entryBytes += r.Length
 		}
