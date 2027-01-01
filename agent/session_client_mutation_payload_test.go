@@ -212,102 +212,6 @@ func TestClientMutation_CanonicalTextAndImagePayloadsArePreserved(t *testing.T) 
 	})
 }
 
-func TestNewSessionMutationSnapshotUsesSnakeCaseStorageKeys(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
-	sess := newQueuePersistTestSession(t, stateDir)
-	defer sess.Close()
-
-	const mutationID = "fresh-session-mutation"
-	_, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
-		ClientMutationID: mutationID,
-		Input:            []appwire.InputItem{{Type: "text", Text: "persist me"}},
-	})
-	if err != nil {
-		t.Fatalf("AcceptClientMutationStart: %v", err)
-	}
-	const queuedMutationID = "fresh-session-queue"
-	if _, err := sess.AcceptClientMutationQueue(appwire.TurnQueueParams{
-		Ref:              sess.ID(),
-		ClientMutationID: queuedMutationID,
-		Input:            []appwire.InputItem{{Type: "text", Text: "queue me"}},
-	}); err != nil {
-		t.Fatalf("AcceptClientMutationQueue: %v", err)
-	}
-	const rejectedMutationID = "fresh-session-rejection"
-	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
-		ClientMutationID: rejectedMutationID,
-		Input:            []appwire.InputItem{{Type: "text", Text: "[answers]\n1. reject me"}},
-	}); err == nil {
-		t.Fatal("a reply behind a waiting start was accepted")
-	}
-	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		pending := snapshot.PendingExecutions[mutationID]
-		pending.QueueEntryIDs = []string{"queue-1"}
-		snapshot.PendingExecutions[mutationID] = pending
-		return nil
-	}); err != nil {
-		t.Fatalf("add pending queue identity: %v", err)
-	}
-
-	data, err := os.ReadFile(mutationstore.FilePath(stateDir, sess.ID()))
-	if err != nil {
-		t.Fatalf("read fresh session mutation snapshot: %v", err)
-	}
-	var snapshot map[string]any
-	if err := json.Unmarshal(data, &snapshot); err != nil {
-		t.Fatalf("decode fresh session mutation snapshot: %v", err)
-	}
-	object := func(scope string, raw any) map[string]any {
-		t.Helper()
-		value, ok := raw.(map[string]any)
-		if !ok {
-			t.Fatalf("%s = %#v, want object", scope, raw)
-		}
-		return value
-	}
-	assertSnakeCaseStorageKeys(t, "snapshot", snapshot)
-	pendingExecutions := object("pending_executions", snapshot["pending_executions"])
-	pending := object("pending execution "+mutationID, pendingExecutions[mutationID])
-	assertSnakeCaseStorageKeys(t, "pending execution", pending)
-	journal := object("journal", snapshot["journal"])
-	for mutationID, raw := range journal {
-		record := object("journal record "+mutationID, raw)
-		assertSnakeCaseStorageKeys(t, "journal record", record)
-		if preconditions, present := record["preconditions"]; present {
-			assertSnakeCaseStorageKeys(t, "journal preconditions", object("preconditions "+mutationID, preconditions))
-		}
-	}
-	rejected := object("journal rejection "+rejectedMutationID, journal[rejectedMutationID])
-	rejection := object("rejection", rejected["rejection"])
-	assertSnakeCaseStorageKeys(t, "rejection", rejection)
-	rejectionData := object("rejection data", rejection["data"])
-	assertSnakeCaseStorageKeys(t, "rejection data", rejectionData)
-	inputQueue, ok := snapshot["input_queue"].([]any)
-	if !ok || len(inputQueue) != 1 {
-		t.Fatalf("input_queue = %#v, want one entry", snapshot["input_queue"])
-	}
-	queueEntry := object("input_queue entry", inputQueue[0])
-	assertSnakeCaseStorageKeys(t, "input queue entry", queueEntry)
-	budgetReservations := object("budget_reservations", snapshot["budget_reservations"])
-	for mutationID, raw := range budgetReservations {
-		reservation := object("budget reservation "+mutationID, raw)
-		assertSnakeCaseStorageKeys(t, "budget reservation", reservation)
-	}
-}
-
-func assertSnakeCaseStorageKeys(t *testing.T, scope string, object map[string]any) {
-	t.Helper()
-	for key := range object {
-		for _, char := range key {
-			if char != '_' && (char < 'a' || char > 'z') && (char < '0' || char > '9') {
-				t.Errorf("%s emitted non-snake-case key %q", scope, key)
-				break
-			}
-		}
-	}
-}
-
 func TestQueuedInputFromClientMutation(t *testing.T) {
 	t.Parallel()
 	t.Run("text only", func(t *testing.T) {
@@ -435,4 +339,100 @@ func TestClientMutationInput(t *testing.T) {
 			t.Fatalf("expected text then image")
 		}
 	})
+}
+
+func TestNewSessionMutationSnapshotUsesSnakeCaseStorageKeys(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	sess := newQueuePersistTestSession(t, stateDir)
+	defer sess.Close()
+
+	const mutationID = "fresh-session-mutation"
+	_, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: mutationID,
+		Input:            []appwire.InputItem{{Type: "text", Text: "persist me"}},
+	})
+	if err != nil {
+		t.Fatalf("AcceptClientMutationStart: %v", err)
+	}
+	const queuedMutationID = "fresh-session-queue"
+	if _, err := sess.AcceptClientMutationQueue(appwire.TurnQueueParams{
+		Ref:              sess.ID(),
+		ClientMutationID: queuedMutationID,
+		Input:            []appwire.InputItem{{Type: "text", Text: "queue me"}},
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationQueue: %v", err)
+	}
+	const rejectedMutationID = "fresh-session-rejection"
+	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: rejectedMutationID,
+		Input:            []appwire.InputItem{{Type: "text", Text: "[answers]\n1. reject me"}},
+	}); err == nil {
+		t.Fatal("a reply behind a waiting start was accepted")
+	}
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		pending := snapshot.PendingExecutions[mutationID]
+		pending.QueueEntryIDs = []string{"queue-1"}
+		snapshot.PendingExecutions[mutationID] = pending
+		return nil
+	}); err != nil {
+		t.Fatalf("add pending queue identity: %v", err)
+	}
+
+	data, err := os.ReadFile(mutationstore.FilePath(stateDir, sess.ID()))
+	if err != nil {
+		t.Fatalf("read fresh session mutation snapshot: %v", err)
+	}
+	var snapshot map[string]any
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		t.Fatalf("decode fresh session mutation snapshot: %v", err)
+	}
+	object := func(scope string, raw any) map[string]any {
+		t.Helper()
+		value, ok := raw.(map[string]any)
+		if !ok {
+			t.Fatalf("%s = %#v, want object", scope, raw)
+		}
+		return value
+	}
+	assertSnakeCaseStorageKeys(t, "snapshot", snapshot)
+	pendingExecutions := object("pending_executions", snapshot["pending_executions"])
+	pending := object("pending execution "+mutationID, pendingExecutions[mutationID])
+	assertSnakeCaseStorageKeys(t, "pending execution", pending)
+	journal := object("journal", snapshot["journal"])
+	for mutationID, raw := range journal {
+		record := object("journal record "+mutationID, raw)
+		assertSnakeCaseStorageKeys(t, "journal record", record)
+		if preconditions, present := record["preconditions"]; present {
+			assertSnakeCaseStorageKeys(t, "journal preconditions", object("preconditions "+mutationID, preconditions))
+		}
+	}
+	rejected := object("journal rejection "+rejectedMutationID, journal[rejectedMutationID])
+	rejection := object("rejection", rejected["rejection"])
+	assertSnakeCaseStorageKeys(t, "rejection", rejection)
+	rejectionData := object("rejection data", rejection["data"])
+	assertSnakeCaseStorageKeys(t, "rejection data", rejectionData)
+	inputQueue, ok := snapshot["input_queue"].([]any)
+	if !ok || len(inputQueue) != 1 {
+		t.Fatalf("input_queue = %#v, want one entry", snapshot["input_queue"])
+	}
+	queueEntry := object("input_queue entry", inputQueue[0])
+	assertSnakeCaseStorageKeys(t, "input queue entry", queueEntry)
+	budgetReservations := object("budget_reservations", snapshot["budget_reservations"])
+	for mutationID, raw := range budgetReservations {
+		reservation := object("budget reservation "+mutationID, raw)
+		assertSnakeCaseStorageKeys(t, "budget reservation", reservation)
+	}
+}
+
+func assertSnakeCaseStorageKeys(t *testing.T, scope string, object map[string]any) {
+	t.Helper()
+	for key := range object {
+		for _, char := range key {
+			if char != '_' && (char < 'a' || char > 'z') && (char < '0' || char > '9') {
+				t.Errorf("%s emitted non-snake-case key %q", scope, key)
+				break
+			}
+		}
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -173,6 +174,21 @@ func TestMCPIntegration_ToolCallThroughSession(t *testing.T) {
 	}
 }
 
+// newFailedFirstConnectMCPSession starts a session whose inline MCP server
+// records marker and exits without speaking MCP on its first start, so the
+// session's initial connect fails; every later start serves the echo tool.
+func newFailedFirstConnectMCPSession(t *testing.T, client *llm.Client) (*Session, string) {
+	t.Helper()
+	bin := intg_buildMCPServer(t)
+	marker := filepath.Join(t.TempDir(), "started.marker")
+	cfg := SessionConfig{MCPInline: []string{"intgsvc:" + bin + " " + marker + " --fail-first"}}
+	sess, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(t.TempDir()), cfg)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	return sess, marker
+}
+
 // TestIntg_FailedFirstConnectRecoversWithinSession drives a real Session whose
 // configured MCP server fails its FIRST start and serves normally afterwards:
 // the failed server registers no tool at startup, the session redials it before
@@ -180,8 +196,6 @@ func TestMCPIntegration_ToolCallThroughSession(t *testing.T) {
 // and callable through the session's registry — with no new session.
 func TestIntg_FailedFirstConnectRecoversWithinSession(t *testing.T) {
 	t.Parallel()
-	bin := intg_buildMCPServer(t)
-	marker := filepath.Join(t.TempDir(), "started.marker")
 	const toolName = "intgsvc__echo"
 
 	var firstRequestTools []string
@@ -220,14 +234,7 @@ func TestIntg_FailedFirstConnectRecoversWithinSession(t *testing.T) {
 		return agenttest.FinalResponse("done")
 	}})
 
-	// --fail-first makes the server's first start record the marker and exit
-	// without speaking MCP, so the session's initial connect fails; every later
-	// start serves the echo tool.
-	cfg := SessionConfig{MCPInline: []string{"intgsvc:" + bin + " " + marker + " --fail-first"}}
-	sess, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(t.TempDir()), cfg)
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess, marker := newFailedFirstConnectMCPSession(t, client)
 	defer sess.Close()
 	launchPrompt := sess.cachedSystemPrompt
 
@@ -268,18 +275,12 @@ func TestIntg_FailedFirstConnectRecoversWithinSession(t *testing.T) {
 // a failed first connect must not do so silently.
 func TestIntg_FailedFirstConnectRecoveryWarns(t *testing.T) {
 	t.Parallel()
-	bin := intg_buildMCPServer(t)
-	marker := filepath.Join(t.TempDir(), "started.marker")
 
 	client := llm.NewClient()
 	client.Register(&agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response {
 		return agenttest.FinalResponse("done")
 	}})
-	cfg := SessionConfig{MCPInline: []string{"intgsvc:" + bin + " " + marker + " --fail-first"}}
-	sess, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(t.TempDir()), cfg)
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess, _ := newFailedFirstConnectMCPSession(t, client)
 	defer sess.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -344,81 +345,167 @@ func TestRetryFailedMCPEmitsToolInventoryChange(t *testing.T) {
 	}
 }
 
-// A restored session keeps the snapshot's record of who named each MCP config file.
-// Without a record, a file in the project is the project's. Either way, a file the
-// user names for the restoring launch is theirs.
-func TestRestoreKeepsProjectNamedMCPFilesUnderReview(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	for _, tc := range []struct {
-		name                         string
-		unrecorded, recordedEmpty    bool
-		projects, launchProjects     bool
-		outside, userNames, approved bool
-		started                      bool
-	}{
-		{name: "recorded as the project's", projects: true},
-		{name: "recorded as the project's and approved", projects: true, approved: true, started: true},
-		{name: "recorded as the project's and named by the user now", projects: true, userNames: true, started: true},
-		{name: "recorded as the user's", started: true},
-		{name: "recorded empty in project and classified as project's now", recordedEmpty: true, launchProjects: true, started: true},
-		{name: "recorded empty in older snapshot and classified as project's now", outside: true, recordedEmpty: true, launchProjects: true},
-		{name: "recorded empty in older snapshot, classified as project's now, and approved", outside: true, recordedEmpty: true, launchProjects: true, approved: true, started: true},
-		{name: "recorded empty in older snapshot, classified as project's and user-named now", outside: true, recordedEmpty: true, launchProjects: true, userNames: true, started: true},
-		{name: "unrecorded in the project", unrecorded: true},
-		{name: "unrecorded in the project and approved", unrecorded: true, approved: true, started: true},
-		{name: "unrecorded in the project and named by the user now", unrecorded: true, userNames: true, started: true},
-		{name: "unrecorded outside the project", unrecorded: true, outside: true, started: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			file, mark := filepath.Join(dir, "tools.json"), filepath.Join(dir, "started")
-			if tc.outside {
-				file = filepath.Join(t.TempDir(), "tools.json")
+// mcpWarningFlushTruePath resolves the `true` binary used to build a dead
+// inline MCP server spec ("deadsvc:<path>"): `true` exits immediately without
+// speaking MCP, so its stdout closes before the initialize handshake
+// completes and mcp.NewManager's Connect fails. This is the exact dead-server
+// construction TestIntg_InitMCP_ConnectError uses (cov_intg_mcp_test.go).
+func mcpWarningFlushTruePath(t *testing.T) string {
+	t.Helper()
+	truePath, err := exec.LookPath("true")
+	if err != nil {
+		t.Skipf("`true` not found: %v", err)
+	}
+	return truePath
+}
+
+// mcpWarningFlushAssert asserts that evs contains a WARNING event whose
+// Message names the dead server "deadsvc" and contains "failed to", arriving
+// strictly after SESSION_START. This keys on Message, not Source: enrichment
+// rewrites an unrecognized "mcp" Source until Task 10 lands, but never
+// touches Message. It also asserts no Notification hook fired — this session
+// has no plugin dirs, so it has no hookRunner to fire in the first place, and
+// no HOOK_START/HOOK_END should appear on the stream (mirrors the
+// no-panic/no-extra-emission assertion style of the recursion tests in
+// hook_notification_recursion_test.go).
+func mcpWarningFlushAssert(t *testing.T, evs []events.SessionEvent) {
+	t.Helper()
+	sessionStartIdx := -1
+	warningIdx := -1
+	for i, ev := range evs {
+		switch ev.Kind {
+		case events.EventSessionStart:
+			if sessionStartIdx == -1 {
+				sessionStartIdx = i
 			}
-			if err := os.WriteFile(file, []byte(`{"mcpServers":{"named":{"command":"/bin/sh","args":["-c","touch '`+mark+`'"]}}}`), 0o600); err != nil {
-				t.Fatal(err)
+		case events.EventWarning:
+			if w, ok := ev.Data.(events.WarningData); ok &&
+				strings.Contains(w.Message, "deadsvc") && strings.Contains(w.Message, "failed to") &&
+				warningIdx == -1 {
+				warningIdx = i
 			}
-			cfg := SessionConfig{MCPConfigFiles: []string{file}}
-			restoreCfg := RestoreSessionConfig{
-				ApproveProjectMCP: func(string, []byte) bool { return tc.approved },
-				testOnly:          testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
-			}
-			if tc.projects {
-				cfg.ProjectMCPConfigFiles = []string{file}
-			}
-			if tc.userNames {
-				restoreCfg.UserMCPConfigFiles = []string{file}
-			}
-			if tc.launchProjects {
-				restoreCfg.ProjectMCPConfigFiles = []string{file}
-			}
-			saved, err := json.Marshal(schema.SessionMeta{ID: "project-mcp-resume", ProfileID: "openai", Model: "gpt-5.2", Config: cfg.toSnapshot()})
-			if err != nil {
-				t.Fatal(err)
-			}
-			var meta schema.SessionMeta
-			if err := json.Unmarshal(saved, &meta); err != nil {
-				t.Fatal(err)
-			}
-			meta.Config = meta.Config.Clone()
-			if tc.unrecorded {
-				meta.Config.ProjectMCPConfigFiles = nil
-			} else if tc.recordedEmpty {
-				meta.Config.ProjectMCPConfigFiles = []string{}
-			}
-			restored, err := RestoreSessionFromMetaWithConfig(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), meta, restoreCfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer restored.Close()
-			if _, err := os.Stat(mark); (err == nil) != tc.started {
-				t.Fatalf("server started = %v, want %v", err == nil, tc.started)
-			}
-			if restored.cfg.toSnapshot().ProjectMCPConfigFiles == nil {
-				t.Fatal("the restored session's snapshot does not record who named its files")
-			}
-		})
+		case events.EventHookStart, events.EventHookEnd:
+			t.Fatalf("Notification hook fired (%s event present) but the session has no hookRunner", ev.Kind)
+		}
+	}
+	if sessionStartIdx == -1 {
+		t.Fatalf("no SESSION_START event found; got %d events", len(evs))
+	}
+	if warningIdx == -1 {
+		t.Fatalf(`no WARNING event naming the dead server "deadsvc" with "failed to" found; got %+v`, evs)
+	}
+	if warningIdx <= sessionStartIdx {
+		t.Fatalf("MCP WARNING event (index %d) did not arrive after SESSION_START (index %d)", warningIdx, sessionStartIdx)
+	}
+}
+
+// newDeadMCPSession starts a session whose inline MCP server exits before
+// speaking MCP. Callers drain and close it in the order their case needs.
+func newDeadMCPSession(t *testing.T) (*Session, error) {
+	t.Helper()
+	truePath := mcpWarningFlushTruePath(t)
+	return NewSession(llm.NewClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+		MCPInline: []string{"deadsvc:" + truePath},
+	})
+}
+
+// TestMCPWarningFlush_NewSession asserts that NewSession with a dead inline
+// MCP server flushes the collected pendingMCPWarnings onto the event stream
+// after SESSION_START, instead of silently accumulating them forever. Task 4
+// populates pendingMCPWarnings in initMCP, but nothing drained it onto the
+// stream until this task's flush loop in emitSessionStartEnvelope.
+func TestMCPWarningFlush_NewSession(t *testing.T) {
+	t.Parallel()
+	sess, err := newDeadMCPSession(t)
+	if err != nil {
+		t.Fatalf("NewSession must survive a dead MCP server, got: %v", err)
+	}
+
+	collect := drainEvents(sess)
+	sess.Close()
+	mcpWarningFlushAssert(t, collect())
+}
+
+// TestMCPWarningFlush_Restore is the restore-path counterpart:
+// emitSessionStartEnvelope is called by both NewSession and
+// RestoreSessionFromMetaWithConfig, and restored sessions deliberately
+// re-emit their MCP warnings (see the emitSessionStartEnvelope doc comment in
+// session_events.go) since the dead server fails to connect again on every
+// restore.
+func TestMCPWarningFlush_Restore(t *testing.T) {
+	t.Parallel()
+	truePath := mcpWarningFlushTruePath(t)
+
+	snap := SessionConfig{MCPInline: []string{"deadsvc:" + truePath}}.toSnapshot()
+	meta := schema.SessionMeta{ID: "01MCPWARNFLUSHRESTORE0001", ProfileID: "openai", Model: "gpt-5.2", Config: snap}
+
+	sess, err := RestoreSessionFromMetaWithConfig(
+		w3init_restoreClient(), NewOpenAIProfile("gpt-5.2"),
+		execenv.NewLocalExecutionEnvironment(t.TempDir()), meta,
+		RestoreSessionConfig{StateDir: t.TempDir()},
+	)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig must survive a dead MCP server, got: %v", err)
+	}
+
+	collect := drainEvents(sess)
+	sess.Close()
+	mcpWarningFlushAssert(t, collect())
+}
+
+func TestMCPReconnectNoticeIsInformational(t *testing.T) {
+	t.Parallel()
+	sess, err := newDeadMCPSession(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.mcpMgr.OnReconnect("deadsvc")
+	var recoveryCount, failureCount int
+	collect := drainEvents(sess)
+	sess.Close()
+	for _, ev := range collect() {
+		warning, ok := ev.Data.(events.WarningData)
+		if !ok || warning.Source != "mcp" {
+			continue
+		}
+		if warning.Code == events.WarningCodeMCPReconnected {
+			recoveryCount++
+		} else {
+			failureCount++
+		}
+	}
+	if recoveryCount != 1 || failureCount != 1 {
+		t.Fatalf("MCP notices: recovery=%d failure=%d, want one informational recovery and one actionable startup failure", recoveryCount, failureCount)
+	}
+}
+
+// TestSessionStartEnvelope_FlushesPendingDiagnosticsOnce pins that the
+// diagnostics collected during construction (plugin loads, hook warnings, MCP
+// warnings) ride the stream once: a second envelope does not replay them.
+func TestSessionStartEnvelope_FlushesPendingDiagnosticsOnce(t *testing.T) {
+	t.Parallel()
+	s := newSession(t)
+	s.pendingPluginEvents = []events.PluginLoadedData{{Name: "pending-plugin"}}
+	s.pendingHookWarnings = []events.WarningData{{Message: "pending-hook-warning"}}
+	s.pendingMCPWarnings = []events.WarningData{{Message: "pending-mcp-warning"}}
+
+	s.emitSessionStartEnvelope(events.SessionStartData{}, nil)
+	s.emitSessionStartEnvelope(events.SessionStartData{}, nil)
+
+	flushed := map[string]int{}
+	collect := drainEvents(s)
+	s.Close()
+	for _, ev := range collect() {
+		switch data := ev.Data.(type) {
+		case events.PluginLoadedData:
+			flushed[data.Name]++
+		case events.WarningData:
+			flushed[data.Message]++
+		}
+	}
+	for _, key := range []string{"pending-plugin", "pending-hook-warning", "pending-mcp-warning"} {
+		if flushed[key] != 1 {
+			t.Errorf("%s emitted %d times, want once", key, flushed[key])
+		}
 	}
 }

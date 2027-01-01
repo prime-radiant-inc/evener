@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -842,7 +843,10 @@ func TestWaitingDriveGivesBackItsDriveSlot(t *testing.T) {
 	adapter := &limitedForAdapter{streamingAdapter: base, marker: "job_on_limited_account", limit: usageLimitError(t, "openai", quotaResetAt)}
 	adapter.limited.Store(true)
 	root, clk := newQuotaDelegateRoot(t, adapter)
-	root.driveCounter.limit = 1
+	root.driveCounter = supervision.NewTreeCounter(1)
+	root.mu.Lock()
+	root.cfg.spawn.driveCounter = root.driveCounter
+	root.mu.Unlock()
 	limited, _ := startQuotaDelegate(t, root)
 	healthy, _ := startQuotaDelegate(t, root)
 	testwait.Until(t, "both delegates finish their first runs", func() bool { return subagentDone(limited) && subagentDone(healthy) })

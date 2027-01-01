@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,31 +18,6 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 )
-
-// readTranscriptLines reads all non-empty lines from a JSONL transcript file.
-func readTranscriptLines(t *testing.T, path string) []string {
-	t.Helper()
-	f, err := os.Open(path)
-	if err != nil {
-		t.Fatalf("open transcript file: %v", err)
-	}
-	defer f.Close()
-
-	var lines []string
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			t.Fatal("unexpected blank line in transcript")
-		}
-		lines = append(lines, line)
-	}
-	if err := scanner.Err(); err != nil {
-		t.Fatalf("scan transcript file: %v", err)
-	}
-	return lines
-}
 
 func TestTranscriptWriter_LargeEntry(t *testing.T) {
 	t.Parallel()
