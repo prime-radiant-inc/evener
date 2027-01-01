@@ -197,7 +197,7 @@ func toolWireWorkspace(t *testing.T) (string, *Session) {
 		})
 	}
 	skillDir := filepath.Join(dir, "skills", "systematic-debugging")
-	s.skills.Entries["systematic-debugging"] = skill.Descriptor{
+	s.skills.Catalog().Entries["systematic-debugging"] = skill.Descriptor{
 		CatalogName: "systematic-debugging",
 		Controls:    skill.InvocationControls{UserInvocable: true},
 		Meta: skill.SkillMeta{

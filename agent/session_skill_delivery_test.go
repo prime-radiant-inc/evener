@@ -817,7 +817,7 @@ func TestSkillDelivery_RestoreRechecksAvailability(t *testing.T) {
 			t.Fatalf("capable resume plan status=%q, want already_present", status)
 		}
 		restored.mu.Lock()
-		revisionBefore := restored.skillLifecycle.Revision
+		revisionBefore := restored.skills.Lifecycle().Revision
 		restored.mu.Unlock()
 		evs, stop := captureEvents(restored)
 		before := len(adapter.Requests())
@@ -850,7 +850,7 @@ func TestSkillDelivery_RestoreRechecksAvailability(t *testing.T) {
 			}
 		}
 		restored.mu.Lock()
-		revisionAfter := restored.skillLifecycle.Revision
+		revisionAfter := restored.skills.Lifecycle().Revision
 		restored.mu.Unlock()
 		if revisionAfter == revisionBefore {
 			t.Fatal("capable resume did not commit the retained delivery")
@@ -1609,11 +1609,11 @@ func TestSkillDelivery_CommitSaveFailureKeepsObligationsPending(t *testing.T) {
 		Route:        "model_tool",
 	}
 	s.mu.Lock()
-	s.skillLifecycle.Obligations = append(s.skillLifecycle.Obligations, obligation)
-	entry := s.skillLifecycle.Inventory[identity.Name]
-	s.skillLifecycle.Inventory[identity.Name] = entry
-	s.skillLifecycle.Revision++
-	revision := s.skillLifecycle.Revision
+	s.skills.Lifecycle().Obligations = append(s.skills.Lifecycle().Obligations, obligation)
+	entry := s.skills.Lifecycle().Inventory[identity.Name]
+	s.skills.Lifecycle().Inventory[identity.Name] = entry
+	s.skills.Lifecycle().Revision++
+	revision := s.skills.Lifecycle().Revision
 	s.mu.Unlock()
 	if err := s.saveMeta(); err != nil {
 		t.Fatalf("seed the pending obligation: %v", err)
@@ -1632,8 +1632,8 @@ func TestSkillDelivery_CommitSaveFailureKeepsObligationsPending(t *testing.T) {
 		t.Fatalf("obligations after the failed save = %+v, want the pending obligation restored", got)
 	}
 	s.mu.Lock()
-	delivered := s.skillLifecycle.Inventory[identity.Name].Ordinary
-	after := s.skillLifecycle.Revision
+	delivered := s.skills.Lifecycle().Inventory[identity.Name].Ordinary
+	after := s.skills.Lifecycle().Revision
 	s.mu.Unlock()
 	if delivered != nil {
 		t.Fatalf("inventory kept an unpersisted delivery: %+v", delivered)
@@ -1724,12 +1724,12 @@ func TestSkillDelivery_SaveFailureNotificationReconciledAtRestore(t *testing.T) 
 		}, reloadSummaryResponder("SUMMARY_reconcile", nil))
 		old := plantOrdinaryRecord(t, s, root, "opaque", false)
 		s.mu.Lock()
-		s.skillLifecycle.Obligations = append(s.skillLifecycle.Obligations, schema.SkillDeliveryObligation{
+		s.skills.Lifecycle().Obligations = append(s.skills.Lifecycle().Obligations, schema.SkillDeliveryObligation{
 			InvocationID: "inv-reconcile",
 			Identity:     old,
 			Route:        "model_tool",
 		})
-		s.skillLifecycle.Revision++
+		s.skills.Lifecycle().Revision++
 		s.mu.Unlock()
 		if err := s.saveMeta(); err != nil {
 			t.Fatalf("persist the seeded pending obligation: %v", err)

@@ -142,7 +142,7 @@ func (s *Session) classifyToolRoundDisclosures(calls []llm.ToolCallData, results
 // stub drops.
 func (s *Session) skillAlreadyDisclosedInLiveHistory(name string) bool {
 	s.mu.Lock()
-	entry := s.skillLifecycle.Inventory[name]
+	entry := s.skills.Lifecycle().Inventory[name]
 	if entry.Preload != nil {
 		s.mu.Unlock()
 		return true
@@ -153,7 +153,7 @@ func (s *Session) skillAlreadyDisclosedInLiveHistory(name string) bool {
 		ordinary = &identity
 	}
 	obligated := false
-	for _, obligation := range s.skillLifecycle.Obligations {
+	for _, obligation := range s.skills.Lifecycle().Obligations {
 		if obligation.Identity.Name == name {
 			obligated = true
 			break
@@ -245,7 +245,7 @@ func (s *Session) maybeDiscloseGuidesForToolRound(ctx context.Context, calls []l
 }
 
 func (s *Session) isAutoDisclosedGuideLocked(name string) bool {
-	d, ok := s.skills.Entries[name]
+	d, ok := s.skills.Catalog().Entries[name]
 	if !ok || d.Unavailable || d.Controls.DisableModelInvocation {
 		return false
 	}

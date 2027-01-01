@@ -2635,7 +2635,7 @@ func TestToolRoundDisclosuresShareClassificationAcrossGuidesAndSchemas(t *testin
 		}
 		// Guide activation and deferred schema disclosure must both fire from the same round classification.
 		sess.mu.Lock()
-		hasRunningJobsGuide := slices.ContainsFunc(sess.skillLifecycle.Obligations, func(o schema.SkillDeliveryObligation) bool {
+		hasRunningJobsGuide := slices.ContainsFunc(sess.skills.Lifecycle().Obligations, func(o schema.SkillDeliveryObligation) bool {
 			return o.Identity.Name == "running-jobs"
 		})
 		sess.mu.Unlock()
@@ -2680,7 +2680,7 @@ func TestToolRoundDisclosuresShareClassificationAcrossGuidesAndSchemas(t *testin
 			t.Fatalf("maybeDiscloseGuidesForToolRound: %v", err)
 		}
 		sess.mu.Lock()
-		obligations := len(sess.skillLifecycle.Obligations)
+		obligations := len(sess.skills.Lifecycle().Obligations)
 		sess.mu.Unlock()
 		defs, _ := sess.automaticDeferredSchemaDisclosures([]string{"job_watch"}, map[string]bool{})
 		if obligations != 0 || len(defs) != 1 {
@@ -2732,9 +2732,9 @@ func TestToolRoundDisclosuresShareClassificationAcrossGuidesAndSchemas(t *testin
 		defer sess.Close()
 		// Disable all bundled guides while leaving deferred tool schemas active.
 		sess.mu.Lock()
-		for name, entry := range sess.skills.Entries {
+		for name, entry := range sess.skills.Catalog().Entries {
 			entry.Controls.DisableModelInvocation = true
-			sess.skills.Entries[name] = entry
+			sess.skills.Catalog().Entries[name] = entry
 		}
 		sess.mu.Unlock()
 		sess.registerTool("huge_probe", "test huge output", map[string]any{"type": "object", "properties": map[string]any{}}, func(context.Context, any) (any, error) {

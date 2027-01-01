@@ -1,19 +1,18 @@
-package agent
+package skillstate
 
 import (
 	"errors"
 	"io/fs"
 	"path/filepath"
 
-	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/internal/plugins"
 )
 
-// loadSkillInvocationSource recovers fresh invocations whose selected plugin
+// LoadInvocationSource recovers fresh invocations whose selected plugin
 // revision has been collected. Durable continuations retain their exact source.
-func loadSkillInvocationSource(invocation skillstate.Invocation, descriptor skill.Descriptor) (skill.LoadedSkill, []skill.Diagnostic, error) {
+func LoadInvocationSource(invocation Invocation, descriptor skill.Descriptor) (skill.LoadedSkill, []skill.Diagnostic, error) {
 	loaded, diagnostics, err := skill.Load(descriptor)
 	if invocation.Source != nil || !errors.Is(err, fs.ErrNotExist) || descriptor.CatalogName == descriptor.Meta.Name {
 		return loaded, diagnostics, err
