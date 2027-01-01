@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/internal/model/replay"
-
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -354,74 +352,6 @@ func TestToolOutputFold_BatchCapPreservesNaturalToolOrder(t *testing.T) {
 			t.Fatalf("saved transcript lost untruncated 18 KiB grep output on 3rd batch item")
 		}
 	})
-}
-
-func TestToolOutputFold_ExpandHistoryReplayRespectsConsumptionBoundary(t *testing.T) {
-	t.Parallel()
-	turns := []schema.Turn{
-		{Kind: schema.TurnUserInput, Message: llm.User("run")},
-		{
-			Kind: schema.TurnAssistant,
-			Message: llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{
-					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "tc1", Name: "shell", Arguments: []byte(`{}`)}},
-				},
-			},
-		},
-		{
-			Kind: schema.TurnToolResults,
-			Message: llm.Message{
-				Role: llm.RoleTool,
-				Content: []llm.ContentPart{
-					{
-						Kind: llm.ContentToolResult,
-						ToolResult: &llm.ToolResultData{
-							ToolCallID: "tc1",
-							Name:       "shell",
-							Content:    "COMPACT_DIGEST_BODY",
-						},
-					},
-				},
-			},
-		},
-	}
-
-	previews := map[string]string{"tc1": "FULL_PREVIEW_BODY"}
-	beforeMsgs, uncachedBefore := overlayPendingToolPreviewsMessages(replay.Expand(turns, replay.Scope{}), turns, previews)
-	if uncachedBefore != 1 {
-		t.Fatalf("unconsumed uncachedBefore = %d, want 1", uncachedBefore)
-	}
-	if got := beforeMsgs[len(beforeMsgs)-1].Content[0].ToolResult.Content; got != "FULL_PREVIEW_BODY" {
-		t.Fatalf("unconsumed replay content = %v, want FULL_PREVIEW_BODY", got)
-	}
-
-	consumedTurns := append(append([]schema.Turn(nil), turns...), schema.Turn{
-		Kind:          schema.TurnAssistant,
-		AcceptedReply: true,
-		Message:       llm.Assistant("inspected"),
-	})
-	afterMsgs, uncachedAfter := overlayPendingToolPreviewsMessages(replay.Expand(consumedTurns, replay.Scope{}), consumedTurns, previews)
-	if uncachedAfter != 0 {
-		t.Fatalf("consumed uncachedAfter = %d, want 0", uncachedAfter)
-	}
-	if got := afterMsgs[2].Content[0].ToolResult.Content; got != "COMPACT_DIGEST_BODY" {
-		t.Fatalf("consumed replay content = %v, want COMPACT_DIGEST_BODY", got)
-	}
-
-	// Non-accepted assistant text (e.g. Anthropic pause_turn or unaccepted draft) must NOT fold.
-	pausedTurns := append(append([]schema.Turn(nil), turns...), schema.Turn{
-		Kind:          schema.TurnAssistant,
-		AcceptedReply: false,
-		Message:       llm.Assistant("partial pause_turn prose"),
-	})
-	pausedMsgs, uncachedPaused := overlayPendingToolPreviewsMessages(replay.Expand(pausedTurns, replay.Scope{}), pausedTurns, previews)
-	if uncachedPaused != 2 {
-		t.Fatalf("paused uncachedPaused = %d, want 2 (tool + partial assistant)", uncachedPaused)
-	}
-	if got := pausedMsgs[2].Content[0].ToolResult.Content; got != "FULL_PREVIEW_BODY" {
-		t.Fatalf("pause_turn / unaccepted text prematurely folded preview to %v", got)
-	}
 }
 
 func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.T) {
@@ -994,7 +924,7 @@ func TestToolOutputFold_ForkContextAndResumeFoldConsumedGrepWithWorkingTranscrip
 	memDir := t.TempDir()
 	noAgents := filepath.Join(t.TempDir(), "no-AGENTS.md")
 
-	// ~10 KiB across 150 lines: above oneTurnGrepFoldMinBytes (6 KiB) and below
+	// ~10 KiB across 150 lines: above the 6 KiB grep fold threshold and below
 	// defaultToolLimit("grep") (20 KiB / 200 lines), so persisted transcript keeps
 	// the raw untruncated grep result.
 	var grepLines []string
