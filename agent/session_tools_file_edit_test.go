@@ -328,13 +328,10 @@ func TestMemoryEdit_MultiEditAndAtomicity(t *testing.T) {
 
 	t.Run("LF and CRLF+BOM multi-edit stamps LF and refreshes index", func(t *testing.T) {
 		t.Parallel()
-		root := t.TempDir()
-		s := newSession(t, withConfig(SessionConfig{
-			StateDir:        t.TempDir(),
-			MemoryStateRoot: root,
+		s, root := newMemoryFileSession(t, SessionConfig{
 			MemoryProjectID: "proj-1",
 			clock:           agenttest.NewFakeClock(),
-		}))
+		})
 		scopeDir := filepath.Join(root, "projects", "proj-1", "memory")
 		if err := os.MkdirAll(scopeDir, 0o700); err != nil {
 			t.Fatal(err)
@@ -418,12 +415,7 @@ func TestMemoryEdit_MultiEditAndAtomicity(t *testing.T) {
 
 	t.Run("mid-write failure leaves stored page and index unchanged", func(t *testing.T) {
 		t.Parallel()
-		root := t.TempDir()
-		s := newSession(t, withConfig(SessionConfig{
-			StateDir:        t.TempDir(),
-			MemoryStateRoot: root,
-			clock:           agenttest.NewFakeClock(),
-		}))
+		s, root := newMemoryFileSession(t, SessionConfig{clock: agenttest.NewFakeClock()})
 		scopeDir := filepath.Join(root, "memory")
 		subDir := filepath.Join(scopeDir, "ro")
 		if err := os.MkdirAll(subDir, 0o700); err != nil {
@@ -689,6 +681,16 @@ func newFileToolSession(t *testing.T) (*Session, string) {
 	t.Helper()
 	dir := t.TempDir()
 	return newSession(t, withDir(dir)), dir
+}
+
+// newMemoryFileSession starts a session with fresh state and memory roots,
+// filling those into cfg and returning the memory root.
+func newMemoryFileSession(t *testing.T, cfg SessionConfig) (*Session, string) {
+	t.Helper()
+	root := t.TempDir()
+	cfg.StateDir = t.TempDir()
+	cfg.MemoryStateRoot = root
+	return newSession(t, withConfig(cfg)), root
 }
 
 // requirePatchMismatch asserts res is a patch mismatch error and returns the
@@ -1236,12 +1238,7 @@ func TestMemoryWriteAndEditTrackReadState(t *testing.T) {
 
 	t.Run("memory_write suppresses warning on subsequent memory_edit with scope isolation", func(t *testing.T) {
 		t.Parallel()
-		root := t.TempDir()
-		s := newSession(t, withConfig(SessionConfig{
-			StateDir:        t.TempDir(),
-			MemoryStateRoot: root,
-			MemoryProjectID: "proj-iso",
-		}))
+		s, _ := newMemoryFileSession(t, SessionConfig{MemoryProjectID: "proj-iso"})
 
 		// Pre-create an unread page with the same relative name in project scope.
 		projEnv, err := s.openMemoryEnvironment("project")
@@ -1290,12 +1287,7 @@ func TestMemoryWriteAndEditTrackReadState(t *testing.T) {
 
 	t.Run("failed memory write and edit do not track path and delete clears stamp", func(t *testing.T) {
 		t.Parallel()
-		root := t.TempDir()
-		s := newSession(t, withConfig(SessionConfig{
-			StateDir:        t.TempDir(),
-			MemoryStateRoot: root,
-			MemoryProjectID: "proj-fail",
-		}))
+		s, _ := newMemoryFileSession(t, SessionConfig{MemoryProjectID: "proj-fail"})
 		env, err := s.openMemoryEnvironment("personal")
 		if err != nil {
 			t.Fatal(err)

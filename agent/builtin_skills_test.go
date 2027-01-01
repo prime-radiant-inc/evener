@@ -16,6 +16,26 @@ import (
 
 const embeddedDoctoringSkill = "doctoring-evener"
 
+// newUseSkillClient returns an anthropic client whose adapter makes one
+// use_skill call for skillName and then communicates, handing that call's tool
+// result to onResult when the second request carries it.
+func newUseSkillClient(t *testing.T, callID, skillName, commID string, onResult func(*llm.ToolResultData)) *llm.Client {
+	t.Helper()
+	call := useSkillCall(callID, skillName)
+	comm := communicateCall(commID, "done")
+	c := llm.NewClient()
+	c.Register(newFakeAdapter("anthropic",
+		func(llm.Request) llm.Response { return agenttest.ToolCallResponse(call) },
+		func(req llm.Request) llm.Response {
+			if tr := findToolResult(req, callID); tr != nil && onResult != nil {
+				onResult(tr)
+			}
+			return agenttest.ToolCallResponse(comm)
+		},
+	))
+	return c
+}
+
 func TestBundledSkills_HasSkillDirectories(t *testing.T) {
 	t.Parallel()
 	entries, err := fs.ReadDir(bundled.Skills(), ".")
@@ -122,21 +142,12 @@ func TestEmbeddedSkills_UseSkillWithProjectSkill(t *testing.T) {
 	writeSkillMD(t, root, "my-skill",
 		"---\nname: my-skill\ndescription: \"Test skill\"\n---\nSkill body content.\n")
 
-	c := llm.NewClient()
-
-	skill := useSkillCall("s1", "my-skill")
-	comm := communicateCall("c1", "done")
-
 	var skillResultContent string
-	f := newFakeAdapter("anthropic", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(skill) }, func(req llm.Request) llm.Response {
-		if tr := findToolResult(req, "s1"); tr != nil {
-			if content, ok := tr.Content.(string); ok && strings.Contains(content, "Skill body content") {
-				skillResultContent = content
-			}
+	c := newUseSkillClient(t, "s1", "my-skill", "c1", func(tr *llm.ToolResultData) {
+		if content, ok := tr.Content.(string); ok && strings.Contains(content, "Skill body content") {
+			skillResultContent = content
 		}
-		return agenttest.ToolCallResponse(comm)
 	})
-	c.Register(f)
 
 	sess := newSession(t, withClient(c), withProfile(newAnthropicProfile("claude-test")), withDir(root), withConfig(SessionConfig{}))
 	ctx := tripwireCtx(t)
@@ -156,20 +167,11 @@ func TestEmbeddedSkills_UseSkillUnknownReturnsError(t *testing.T) {
 	root := t.TempDir()
 	markGitRoot(t, root)
 
-	c := llm.NewClient()
-
 	// Calling use_skill with a skill that doesn't exist should return an error.
-	skill := useSkillCall("s1", "nonexistent-skill")
-	comm := communicateCall("c1", "done")
-
 	var skillResultIsError bool
-	f := newFakeAdapter("anthropic", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(skill) }, func(req llm.Request) llm.Response {
-		if tr := findToolResult(req, "s1"); tr != nil {
-			skillResultIsError = tr.IsError
-		}
-		return agenttest.ToolCallResponse(comm)
+	c := newUseSkillClient(t, "s1", "nonexistent-skill", "c1", func(tr *llm.ToolResultData) {
+		skillResultIsError = tr.IsError
 	})
-	c.Register(f)
 
 	sess := newSession(t, withClient(c), withProfile(newAnthropicProfile("claude-test")), withDir(root), withConfig(SessionConfig{}))
 	ctx := tripwireCtx(t)
@@ -262,23 +264,14 @@ func TestBundledGuideSkills_CapabilityGatedInPromptAndUseSkill(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			markGitRoot(t, root)
-			capableClient := llm.NewClient()
-			capableCall := useSkillCall("cap-s1", tc.skillName)
-			capableComm := communicateCall("cap-c1", "done")
 			var capableSawError bool
 			var capableBody string
-			capableClient.Register(newFakeAdapter("anthropic",
-				func(llm.Request) llm.Response { return agenttest.ToolCallResponse(capableCall) },
-				func(req llm.Request) llm.Response {
-					if tr := findToolResult(req, "cap-s1"); tr != nil {
-						capableSawError = tr.IsError
-						if s, ok := tr.Content.(string); ok {
-							capableBody = s
-						}
-					}
-					return agenttest.ToolCallResponse(capableComm)
-				},
-			))
+			capableClient := newUseSkillClient(t, "cap-s1", tc.skillName, "cap-c1", func(tr *llm.ToolResultData) {
+				capableSawError = tr.IsError
+				if s, ok := tr.Content.(string); ok {
+					capableBody = s
+				}
+			})
 			capableSess := newSession(t, withClient(capableClient), withProfile(newAnthropicProfile("claude-test")), withDir(root), withConfig(SessionConfig{
 				MaxSubagentDepth: 1,
 				StateDir:         t.TempDir(),
@@ -293,20 +286,10 @@ func TestBundledGuideSkills_CapabilityGatedInPromptAndUseSkill(t *testing.T) {
 				t.Fatalf("capable use_skill(%q) err=%v body=%q, want marker %q", tc.skillName, capableSawError, capableBody, tc.wantBodyMarker)
 			}
 
-			c := llm.NewClient()
-			call := useSkillCall("s1", tc.skillName)
-			comm := communicateCall("c1", "done")
 			var sawError bool
-			f := newFakeAdapter("anthropic",
-				func(llm.Request) llm.Response { return agenttest.ToolCallResponse(call) },
-				func(req llm.Request) llm.Response {
-					if tr := findToolResult(req, "s1"); tr != nil {
-						sawError = tr.IsError
-					}
-					return agenttest.ToolCallResponse(comm)
-				},
-			)
-			c.Register(f)
+			c := newUseSkillClient(t, "s1", tc.skillName, "c1", func(tr *llm.ToolResultData) {
+				sawError = tr.IsError
+			})
 			sess := newSession(t, withClient(c), withProfile(newAnthropicProfile("claude-test")), withDir(root), withConfig(SessionConfig{
 				MaxSubagentDepth: 1,
 				StateDir:         t.TempDir(),
@@ -428,20 +411,10 @@ func TestBundledGuideSkills_DisposeOnlyWorktreeExcludesUsingWorktrees(t *testing
 	t.Parallel()
 	root := t.TempDir()
 	markGitRoot(t, root)
-	c := llm.NewClient()
-	call := useSkillCall("s1", skill.UsingWorktreesSkillName)
-	comm := communicateCall("c1", "done")
 	var sawError bool
-	f := newFakeAdapter("anthropic",
-		func(llm.Request) llm.Response { return agenttest.ToolCallResponse(call) },
-		func(req llm.Request) llm.Response {
-			if tr := findToolResult(req, "s1"); tr != nil {
-				sawError = tr.IsError
-			}
-			return agenttest.ToolCallResponse(comm)
-		},
-	)
-	c.Register(f)
+	c := newUseSkillClient(t, "s1", skill.UsingWorktreesSkillName, "c1", func(tr *llm.ToolResultData) {
+		sawError = tr.IsError
+	})
 	sess := newSession(t, withClient(c), withProfile(newAnthropicProfile("claude-test")), withDir(root), withConfig(SessionConfig{
 		MaxSubagentDepth: 3,
 		StateDir:         t.TempDir(),
