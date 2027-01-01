@@ -165,7 +165,8 @@ func TestForkSession_RestorePreservesAcceptedInputBudget(t *testing.T) {
 	if acceptedAtRestore != 2 {
 		t.Fatalf("restored accepted input turns = %d, want 2", acceptedAtRestore)
 	}
-	if got := countBudgetSteering(budgetHistory(restored), rootTurnBudgetWarning); got != 0 {
+	rootWarning := expectedBudgetWarning(t, 7, acceptedAtRestore, false)
+	if got := countBudgetSteering(budgetHistory(restored), rootWarning); got != 0 {
 		t.Fatalf("warning count before first restored input = %d, want 0", got)
 	}
 
@@ -175,12 +176,12 @@ func TestForkSession_RestorePreservesAcceptedInputBudget(t *testing.T) {
 		}
 		if i == 0 {
 			requests := adapter.Requests()
-			if len(requests) != 1 || !requestHasExactUserMessage(requests[0], rootTurnBudgetWarning) {
+			if len(requests) != 1 || !requestHasExactUserMessage(requests[0], rootWarning) {
 				t.Fatalf("first restored request missing five-turn warning: %+v", requests)
 			}
 		}
 	}
-	if got := countBudgetSteering(budgetHistory(restored), rootTurnBudgetWarning); got != 1 {
+	if got := countBudgetSteering(budgetHistory(restored), rootWarning); got != 1 {
 		t.Fatalf("warning count after budget use = %d, want 1", got)
 	}
 	restored.mu.Lock()

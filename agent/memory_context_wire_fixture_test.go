@@ -80,7 +80,7 @@ func TestMemoryContextWireFixtures(t *testing.T) {
 		return items[0]
 	}
 	project := func(p memoryview.Projection) memoryContextSection {
-		return s.memoryIndexSection(memoryview.Baseline{}, p)
+		return s.memory.IndexSection(memoryview.Baseline{}, p)
 	}
 
 	// Session start: both scopes' full indexes arrive in one message.
@@ -122,18 +122,16 @@ func TestMemoryContextWireFixtures(t *testing.T) {
 	// session read, and removed another: one message carries both scopes'
 	// added lines and the page notice, which names only the changed page and
 	// carries no contents. The removals are not reported.
-	s.memoryMu.Lock()
-	s.memoryView.RecordContent("project", "opaque-notice-changed.md", []byte("opaque-notice-before"), nil, true)
-	s.memoryView.RecordContent("project", "opaque-notice-removed.md", []byte("opaque-notice-gone"), nil, true)
-	s.memoryMu.Unlock()
+	s.memory.RecordContent("project", "opaque-notice-changed.md", []byte("opaque-notice-before"), nil, true)
+	s.memory.RecordContent("project", "opaque-notice-removed.md", []byte("opaque-notice-gone"), nil, true)
 	personalChanged := "- [a note](a-note.md) — opaque-personal-index\n- [added](added.md) — opaque-personal-added\n"
 	projectBaseline := memoryview.Baseline{Status: "current", Index: "- opaque-change-kept\n- opaque-change-removed\n"}
 	projectChanged := "- opaque-change-kept\n- opaque-change-added\n"
 	changedTurn, changedItems := capture("changed",
-		s.memoryIndexSection(memoryview.Baseline{Status: "current", Index: "- [a note](a-note.md) — opaque-personal-index\n"},
+		s.memory.IndexSection(memoryview.Baseline{Status: "current", Index: "- [a note](a-note.md) — opaque-personal-index\n"},
 			memoryview.Projection{Scope: "personal", Status: "current", Content: personalChanged, Index: personalChanged}),
-		s.memoryIndexSection(projectBaseline, memoryview.Projection{Scope: "project", Status: "current", Content: projectChanged, Index: projectChanged}),
-		s.memoryPageChangesSection("project", map[string]memoryview.PageRecord{
+		s.memory.IndexSection(projectBaseline, memoryview.Projection{Scope: "project", Status: "current", Content: projectChanged, Index: projectChanged}),
+		s.memory.PageChangesSection("project", map[string]memoryview.PageRecord{
 			"opaque-notice-changed.md": {Sum: sha256.Sum256([]byte("opaque-notice-after"))},
 			"opaque-notice-removed.md": {Absent: true},
 		}))

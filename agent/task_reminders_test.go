@@ -8,68 +8,11 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/tool"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm"
 )
-
-func TestFormatCurrentTaskSteering(t *testing.T) {
-	t.Parallel()
-	task := taskpkg.Task{
-		ID:              3,
-		Description:     "Note what must be preserved",
-		Prompt:          "Before you do anything else, identify what determines\nwhether the work is correct.",
-		ReasoningEffort: "low",
-	}
-	msg := formatCurrentTaskSteering(task, true)
-
-	wants := []string{
-		"<SYSTEM-REMINDER>",
-		`<CURRENT-TASK id="3">`,
-		"<TITLE>Note what must be preserved</TITLE>",
-		"<INSTRUCTIONS>",
-		"Before you do anything else",
-		"whether the work is correct.",
-		"</INSTRUCTIONS>",
-		"</CURRENT-TASK>",
-		"</SYSTEM-REMINDER>",
-	}
-	for _, w := range wants {
-		if !strings.Contains(msg, w) {
-			t.Errorf("steering message missing %q. Got:\n%s", w, msg)
-		}
-	}
-
-	// Effort level MUST NOT appear in the message — it is applied to the
-	// session internally via SetReasoningEffort, not rendered for the model.
-	// Nor does a per-step instruction to update the task list: agents close their tasks without it, and
-	// it pulled them into extra bookkeeping.
-	unwants := []string{"REASONING-EFFORT", task.ReasoningEffort, "reasoning_effort", "task_list"}
-	for _, u := range unwants {
-		if strings.Contains(msg, u) {
-			t.Errorf("steering message should not contain %q. Got:\n%s", u, msg)
-		}
-	}
-}
-
-func TestFormatCurrentTaskSteering_NoPrompt(t *testing.T) {
-	t.Parallel()
-	task := taskpkg.Task{
-		ID:          1,
-		Description: "Bare task",
-	}
-	msg := formatCurrentTaskSteering(task, true)
-
-	if strings.Contains(msg, "<INSTRUCTIONS>") {
-		t.Errorf("no-prompt task should omit INSTRUCTIONS block: %s", msg)
-	}
-	if !strings.Contains(msg, "<TITLE>Bare task</TITLE>") {
-		t.Errorf("expected TITLE to be present: %s", msg)
-	}
-	if strings.Contains(msg, "task_list") {
-		t.Errorf("steering should not instruct a task_list update: %s", msg)
-	}
-}
 
 func TestTaskReminderFull(t *testing.T) {
 	t.Parallel()
@@ -131,15 +74,15 @@ func TestTaskReminderForInactivity_InProgressReFiresCurrentTaskSteering(t *testi
 	if msg == "" {
 		t.Fatal("expected non-empty reminder when a task is in_progress")
 	}
-	// The inactivity reminder must be the same content as formatCurrentTaskSteering
+	// The inactivity reminder must be the same content as sysmsg.FormatCurrentTaskSteering
 	// for the currently in_progress task, so nothing new gets fabricated.
 	current, ok := store.CurrentInProgress()
 	if !ok {
 		t.Fatal("expected an in_progress task in the fixture")
 	}
-	want := formatCurrentTaskSteering(current, true)
+	want := sysmsg.FormatCurrentTaskSteering(current, true)
 	if msg != want {
-		t.Fatalf("inactivity reminder should equal formatCurrentTaskSteering(current, true)\nwant:\n%s\ngot:\n%s", want, msg)
+		t.Fatalf("inactivity reminder should equal sysmsg.FormatCurrentTaskSteering(current, true)\nwant:\n%s\ngot:\n%s", want, msg)
 	}
 }
 

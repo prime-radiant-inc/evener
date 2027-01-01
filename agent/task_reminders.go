@@ -17,46 +17,17 @@ const (
 	taskCompletionMachineBlockEnd   = "</evener-task-completion>"
 )
 
-// formatCurrentTaskSteering wraps a Task into a SYSTEM-REMINDER block that
-// becomes the agent's next steering message. Variant: v09
-//
-// canUseTaskList is the caller's answer to "does this session serve task_list".
-// A session with task_list gets no closing instruction: agents close their tasks
-// unprompted, and a per-step "mark it done" line pulled them into extra
-// bookkeeping. A session without it is told to say when the step is complete.
-func formatCurrentTaskSteering(task taskpkg.Task, canUseTaskList bool) string {
-	var b strings.Builder
-	writeCurrentTaskBlock(&b, task)
-	if !canUseTaskList {
-		fmt.Fprintf(&b, "Work task %d now, and say so when this step is complete.\n", task.ID)
-	}
-	return sysmsg.ReminderBlock(b.String())
-}
-
-// TaskCurrentSteering is formatCurrentTaskSteering for callers outside this
-// package (the ACP worker's MCP task surface).
+// TaskCurrentSteering is the public entry to sysmsg.FormatCurrentTaskSteering
+// for callers outside this package (the ACP worker's MCP task surface).
 func TaskCurrentSteering(task taskpkg.Task, canUseTaskList bool) string {
-	return formatCurrentTaskSteering(task, canUseTaskList)
-}
-
-// writeCurrentTaskBlock renders one task as the CURRENT-TASK element that both
-// the standalone reminder and the combined startup plan carry.
-func writeCurrentTaskBlock(b *strings.Builder, task taskpkg.Task) {
-	fmt.Fprintf(b, "<CURRENT-TASK id=\"%d\">\n", task.ID)
-	fmt.Fprintf(b, "<TITLE>%s</TITLE>\n", task.Description)
-	if task.Prompt != "" {
-		b.WriteString("<INSTRUCTIONS>\n")
-		b.WriteString(strings.TrimSpace(task.Prompt))
-		b.WriteString("\n</INSTRUCTIONS>\n")
-	}
-	b.WriteString("</CURRENT-TASK>\n")
+	return sysmsg.FormatCurrentTaskSteering(task, canUseTaskList)
 }
 
 // taskReminderFull generates the full task list for post-compaction injection,
 // wrapped as a SYSTEM-REMINDER so the model treats it as steering rather than
 // conversational content.
 func taskReminderFull(store *taskpkg.TaskStore) string {
-	return renderTaskListReminder(store.View(), false)
+	return sysmsg.RenderTaskListReminder(store.View(), false)
 }
 
 // taskReminderFullWithPrompts is the plan a delegate receives at spawn: every
@@ -70,54 +41,7 @@ func taskReminderFull(store *taskpkg.TaskStore) string {
 // exact, two-sided p=0.005), using 12% fewer tokens. One model, one fixture —
 // enough to choose this default, not a general claim about task planning.
 func taskReminderFullWithPrompts(tasks []taskpkg.Task) string {
-	return renderTaskListReminder(tasks, true)
-}
-
-// The startup plan includes each prompt once. The current prompt goes in
-// CURRENT-TASK instead of under its list entry. Compaction omits all prompts.
-func renderTaskListReminder(tasks []taskpkg.Task, withPrompts bool) string {
-	if len(tasks) == 0 {
-		return ""
-	}
-	var current *taskpkg.Task
-	var skipPromptID int
-	if withPrompts {
-		for i := range tasks {
-			if tasks[i].Status == taskpkg.TaskInProgress {
-				current = &tasks[i]
-				skipPromptID = current.ID
-				break
-			}
-		}
-	}
-
-	var b strings.Builder
-	b.WriteString("Task list:\n")
-	for _, t := range tasks {
-		fmt.Fprintf(&b, "  [%s] #%d: %s", t.Status, t.ID, t.Description)
-		if t.ReasoningEffort != "" {
-			fmt.Fprintf(&b, " [%s]", t.ReasoningEffort)
-		}
-		if len(t.DependsOn) > 0 {
-			fmt.Fprintf(&b, " (depends_on: %v)", t.DependsOn)
-		}
-		b.WriteString("\n")
-		if withPrompts && t.ID != skipPromptID {
-			if prompt := strings.TrimSpace(t.Prompt); prompt != "" {
-				for line := range strings.SplitSeq(prompt, "\n") {
-					fmt.Fprintf(&b, "    prompt: %s\n", line)
-				}
-			}
-		}
-		for _, n := range t.Notes {
-			fmt.Fprintf(&b, "    note: %s\n", n)
-		}
-	}
-	if current != nil {
-		b.WriteString("\n")
-		writeCurrentTaskBlock(&b, *current)
-	}
-	return sysmsg.ReminderBlock(b.String())
+	return sysmsg.RenderTaskListReminder(tasks, true)
 }
 
 // taskReminderForInactivity re-emits the current task's steering message when
@@ -128,7 +52,7 @@ func taskReminderForInactivity(store *taskpkg.TaskStore, canUseTaskList bool) st
 	if !ok {
 		return ""
 	}
-	return formatCurrentTaskSteering(current, canUseTaskList)
+	return sysmsg.FormatCurrentTaskSteering(current, canUseTaskList)
 }
 
 // steerDelegatePlan announces a delegate's seeded plan, and the step it should

@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/bucketref"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
@@ -275,7 +276,7 @@ func (s *Session) availableToolNamesLocked() map[string]bool {
 	}
 	resultTool := s.resultToolName()
 	for name := range s.reg.RegisteredNames() {
-		if !isCodeForbiddenTool(name, resultTool) {
+		if !codemode.IsForbiddenTool(name, resultTool) {
 			available[name] = true
 		}
 	}

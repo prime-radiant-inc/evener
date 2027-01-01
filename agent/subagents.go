@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/worktree"
@@ -703,7 +704,7 @@ func (s *Session) removeChildUnreachableTools(names []string, isolationName stri
 func (s *Session) childExclusionSets() (managerOnly, cliMCP map[string]bool) {
 	s.delegateExclusionsMu.RLock()
 	defer s.delegateExclusionsMu.RUnlock()
-	managerOnly = s.managerOnlyTools
+	managerOnly = s.hub.ManagerOnlyTools()
 	cliMCP = s.cliMCPToolNames
 	return managerOnly, cliMCP
 }
@@ -937,7 +938,7 @@ func (s *Session) releaseEvidenceProbe(key string) {
 func (s *Session) setManagerOnlyTools(names map[string]bool) {
 	s.delegateExclusionsMu.Lock()
 	defer s.delegateExclusionsMu.Unlock()
-	s.managerOnlyTools = names
+	s.hub.SetManagerOnlyTools(names)
 }
 
 func (s *Session) setCLIMCPToolNames(names map[string]bool) {
@@ -1448,7 +1449,7 @@ func (s *Session) prepareSubagentRunFromSelection(
 	subCfg.SessionSpawning = false
 	subCfg.artifactStore = s.artifactStore
 	subCfg.artifactStoreInherited = true
-	subCfg.codeWorkerPool = s.codeWorkerPool
+	subCfg.codeWorkerPool = s.codeMode.Pool()
 	subCfg.codeWorkerPoolInherited = true
 	subCfg.MCPConfigFiles = nil
 	subCfg.ProjectMCPConfigFiles = nil
@@ -1984,7 +1985,7 @@ func (s *Session) seedChildTasks(subSess *Session, agent *plugin.Agent, frozen *
 				return err
 			}
 		} else if current, ok := subStore.CurrentInProgress(); ok {
-			if err := subSess.steerKind(formatCurrentTaskSteering(current, subSess.canInstructTool("task_list")), events.SteeringKindCurrentTask); err != nil {
+			if err := subSess.steerKind(sysmsg.FormatCurrentTaskSteering(current, subSess.canInstructTool("task_list")), events.SteeringKindCurrentTask); err != nil {
 				return err
 			}
 		}

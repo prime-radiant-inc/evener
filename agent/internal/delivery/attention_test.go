@@ -297,3 +297,134 @@ func TestAttentionCoverageWithholdsPresentedRowsUntilTheirResolutionLands(t *tes
 		t.Fatalf("selectable after the retry landed = %v, want both rows", got)
 	}
 }
+
+// DelegateAttentionCauses keeps, per attention id, the cloned lineage that
+// caused it, unions causes in id order, and releases them individually or all
+// at once. The zero value is empty and a fresh instance starts empty again.
+func TestDelegateAttentionCausesKeepCausalProvenanceAcrossAttentionLifecycle(t *testing.T) {
+	t.Parallel()
+	const (
+		firstID  = "delegate:dlg_causes/update/1"
+		secondID = "delegate:dlg_causes/update/2"
+		thirdID  = "delegate:dlg_causes/update/3"
+	)
+	message := func(sessionID, deliveryID string) *provenance.Causal {
+		return provenance.WithMessage(nil, sessionID, deliveryID)
+	}
+	entryIDs := func(cause *provenance.Causal) []string {
+		if cause == nil {
+			return nil
+		}
+		ids := make([]string, 0, len(cause.Chain))
+		for _, entry := range cause.Chain {
+			ids = append(ids, entry.DeliveryID)
+		}
+		return ids
+	}
+
+	t.Run("zero value and nil inputs hold nothing", func(t *testing.T) {
+		var causes DelegateAttentionCauses
+		if got := causes.Union(nil); got != nil {
+			t.Fatalf("zero-value union of no ids = %v, want nil", got)
+		}
+		if got := causes.Union([]string{firstID}); got != nil {
+			t.Fatalf("zero-value union = %v, want nil", got)
+		}
+		causes.Remember("", message("child-session", firstID))
+		causes.Remember(firstID, nil)
+		if got := causes.Union([]string{firstID}); got != nil {
+			t.Fatalf("remembering a blank id or nil cause held %v, want nothing", got)
+		}
+		if len(causes.causes) != 0 {
+			t.Fatalf("zero-value store holds %d causes, want none", len(causes.causes))
+		}
+		causes.Forget(firstID)
+		causes.Clear()
+	})
+
+	t.Run("remember clones the cause it stores", func(t *testing.T) {
+		var causes DelegateAttentionCauses
+		cause := message("child-session", firstID)
+		causes.Remember(firstID, cause)
+		if len(causes.causes) != 1 {
+			t.Fatalf("stored causes = %d, want the remembered one", len(causes.causes))
+		}
+		cause.Chain[0].SessionID = "tampered-session"
+		cause.Chain = append(cause.Chain, provenance.Entry{Kind: provenance.EntryKindMessage, SessionID: "child-session", DeliveryID: "tampered-delivery"})
+		stored := causes.Union([]string{firstID})
+		if got := provenance.MessagesFrom(stored, "child-session"); got != 1 {
+			t.Fatalf("stored cause holds %d child messages, want the remembered one", got)
+		}
+		if got := entryIDs(stored); !slices.Equal(got, []string{firstID}) {
+			t.Fatalf("stored chain entries = %v, want only the remembered delivery", got)
+		}
+		stored.Chain[0].DeliveryID = "mutated-result"
+		if got := entryIDs(causes.Union([]string{firstID})); !slices.Equal(got, []string{firstID}) {
+			t.Fatalf("mutating a union result changed the stored cause: %v", got)
+		}
+	})
+
+	t.Run("union preserves cause order across ids", func(t *testing.T) {
+		var causes DelegateAttentionCauses
+		causes.Remember(firstID, message("session-a", firstID))
+		causes.Remember(secondID, message("session-b", secondID))
+		causes.Remember(thirdID, message("session-c", thirdID))
+		if got := entryIDs(causes.Union([]string{firstID, secondID})); !slices.Equal(got, []string{firstID, secondID}) {
+			t.Fatalf("forward union = %v, want the ids' causes in order", got)
+		}
+		if got := entryIDs(causes.Union([]string{secondID, firstID})); !slices.Equal(got, []string{secondID, firstID}) {
+			t.Fatalf("reverse union = %v, want the ids' causes in request order", got)
+		}
+		if got := entryIDs(causes.Union([]string{"missing", secondID, thirdID})); !slices.Equal(got, []string{secondID, thirdID}) {
+			t.Fatalf("union with a missing id = %v, want only held causes in order", got)
+		}
+	})
+
+	t.Run("partial and complete resolution forget only resolved ids", func(t *testing.T) {
+		var causes DelegateAttentionCauses
+		causes.Remember(firstID, message("session-a", firstID))
+		causes.Remember(secondID, message("session-b", secondID))
+		causes.Remember(thirdID, message("session-c", thirdID))
+		if len(causes.causes) != 3 {
+			t.Fatalf("stored causes = %d, want three", len(causes.causes))
+		}
+		causes.Forget(firstID)
+		if len(causes.causes) != 2 {
+			t.Fatalf("stored causes after partial resolution = %d, want two", len(causes.causes))
+		}
+		if got := causes.Union([]string{firstID}); got != nil {
+			t.Fatalf("forgotten cause = %v, want nil", got)
+		}
+		if got := entryIDs(causes.Union([]string{firstID, secondID, thirdID})); !slices.Equal(got, []string{secondID, thirdID}) {
+			t.Fatalf("union after partial resolution = %v, want remaining causes", got)
+		}
+		causes.Forget(secondID, thirdID)
+		if len(causes.causes) != 0 {
+			t.Fatalf("stored causes after complete resolution = %d, want none", len(causes.causes))
+		}
+		if got := causes.Union([]string{firstID, secondID, thirdID}); got != nil {
+			t.Fatalf("union after complete resolution = %v, want nil", got)
+		}
+	})
+
+	t.Run("clear drops every cause and a restarted store starts empty", func(t *testing.T) {
+		var causes DelegateAttentionCauses
+		causes.Remember(firstID, message("session-a", firstID))
+		causes.Remember(secondID, message("session-b", secondID))
+		causes.Clear()
+		if len(causes.causes) != 0 {
+			t.Fatalf("stored causes after clear = %d, want none", len(causes.causes))
+		}
+		if got := causes.Union([]string{firstID, secondID}); got != nil {
+			t.Fatalf("union after clear = %v, want nil", got)
+		}
+		causes.Remember(firstID, message("session-a", firstID))
+		if got := causes.Union([]string{firstID}); got == nil {
+			t.Fatal("a store could not remember after clear")
+		}
+		restarted := &DelegateAttentionCauses{}
+		if got := restarted.Union([]string{firstID, secondID}); got != nil {
+			t.Fatalf("restarted store union = %v, want empty", got)
+		}
+	})
+}

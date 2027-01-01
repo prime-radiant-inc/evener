@@ -211,7 +211,7 @@ extension WireMethod where Params == ThreadNameSetParams, Result == EmptyRespons
 }
 
 extension WireMethod where Params == ThreadReasoningEffortSetParams, Result == EmptyResponse {
-    /// Sets reasoning effort, normalizing and validating the value.
+    /// Sets reasoning effort, normalizing the value; validation accepts the tier vocabulary plus any level the session's model advertises.
     public static var threadReasoningEffortSet: WireMethod<ThreadReasoningEffortSetParams, EmptyResponse> { WireMethod<ThreadReasoningEffortSetParams, EmptyResponse>("thread/reasoning-effort/set") }
 }
 

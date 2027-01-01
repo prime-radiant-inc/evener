@@ -21,7 +21,7 @@ func TestScheduleToolManagerOnly(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = tc.manager })
-			root.SetHubClient(&refusingStateClient{})
+			root.SetHubClient(&managerStateForUnit{err: errors.New("no state read may gate Manager tools")})
 			if got := root.reg.Get("schedule") != nil; got != tc.want {
 				t.Fatalf("schedule registered = %v, want %v", got, tc.want)
 			}

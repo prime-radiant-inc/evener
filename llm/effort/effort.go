@@ -7,7 +7,10 @@
 // import llm back, and each side used to restate the ladder.
 package effort
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // None is the configured value meaning "the user turned thinking off". It is
 // distinct from "" (nothing configured), which lets a session apply a default
@@ -53,4 +56,18 @@ func Known(level string) bool {
 func Valid(level string) bool {
 	v := strings.ToLower(strings.TrimSpace(level))
 	return v == "" || v == None || Known(v)
+}
+
+// VouchedBy reports whether ladder lists level, trimmed and
+// case-insensitive. It is the acceptance counterpart to the request side's
+// clamp: a level outside Tiers carries no rank, so the only evidence a
+// session entry point can accept it by is the resolved row advertising it.
+func VouchedBy(level string, ladder []string) bool {
+	level = strings.TrimSpace(level)
+	if level == "" {
+		return false
+	}
+	return slices.ContainsFunc(ladder, func(listed string) bool {
+		return strings.EqualFold(strings.TrimSpace(listed), level)
+	})
 }

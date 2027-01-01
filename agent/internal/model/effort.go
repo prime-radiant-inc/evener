@@ -53,6 +53,18 @@ func ResolveRequestEffort(configured string, supportsReasoning bool, levels []st
 		// "nothing configured" and switching thinking back on.
 		return &effort
 	}
+	if llm.ReasoningEffortRank(effort) == 0 && llm.VouchedEffort(effort, levels) == "" {
+		// A provider-only level is this model's only when its ladder lists it:
+		// one kept from another model runs at this model's default instead of
+		// reaching a provider that never advertised it, with or without a
+		// ladder on the row. A row with no ladder keeps its fixed tiers, which
+		// a budget-shaped provider can still size; an unranked level names no
+		// tier to size one from, and OpenRouter rejects it outright.
+		effort = llm.NormalizeReasoningEffort(modelDefault)
+		if effort == "" {
+			effort = defaultReasoningEffort
+		}
+	}
 	v := llm.ClampReasoningEffort(effort, levels)
 	return &v
 }

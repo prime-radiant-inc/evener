@@ -42,9 +42,8 @@ import (
 func TestRestoredSteeringWakesWhenTheDaemonAttaches(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	crashed := newQueuePersistTestSession(t, dir)
+	crashed := newServedQueuePersistSession(t, dir)
 	id := crashed.ID()
-	serveSession(t, crashed)
 	// The user's own steer, through the path a client takes. The kind matters:
 	// only user steering is work the session owes someone, so only it wakes on
 	// attach. Daemon-authored steering is context for the next turn and must
@@ -98,8 +97,7 @@ func TestRestoredSteeringWakesWhenTheDaemonAttaches(t *testing.T) {
 // proceeds on pending steering alone, with no job notifications involved.
 func TestSteerLandsWhenItsTurnAlreadyEnded(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
-	serveSessionWithMutationStore(t, s)
+	s := newServedMutationSession(t)
 
 	// No turn is running: the one the client aimed at has ended.
 	if _, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{
@@ -120,8 +118,7 @@ func TestSteerLandsWhenItsTurnAlreadyEnded(t *testing.T) {
 // have been. The daemon must provoke a turn of its own.
 func TestSteerWakesAnIdleSessionToDeliverItself(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
-	serveSessionWithMutationStore(t, s)
+	s := newServedMutationSession(t)
 
 	notifies := countSessionNotifies(s)
 
@@ -148,8 +145,7 @@ func TestSteerWakesAnIdleSessionToDeliverItself(t *testing.T) {
 // loses what the user typed.
 func TestSteerWakesEvenWhileATurnIsRunning(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
-	serveSessionWithMutationStore(t, s)
+	s := newServedMutationSession(t)
 	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.NextTurnSequence++
 		snapshot.ActiveTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
@@ -180,8 +176,7 @@ func TestSteerWakesEvenWhileATurnIsRunning(t *testing.T) {
 // what makes it idempotent in effect.
 func TestSteerRetryStillProvokesDelivery(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
-	serveSessionWithMutationStore(t, s)
+	s := newServedMutationSession(t)
 
 	params := appwire.TurnSteerParams{
 		ClientMutationID: "cm-steer-retry",
@@ -222,9 +217,8 @@ func TestReattachedSteerAppendsOneEntryPerAcceptedMutation(t *testing.T) {
 		startText = "a different message that follows"
 	)
 	dir := t.TempDir()
-	crashed := newQueuePersistTestSession(t, dir)
+	crashed := newServedQueuePersistSession(t, dir)
 	id := crashed.ID()
-	serveSession(t, crashed)
 	if err := crashed.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
@@ -315,8 +309,7 @@ func TestSteerDrainedIntoARunningStartAppendsOneEntryPerMutation(t *testing.T) {
 		steerID = "cm-same-text-steer"
 		startID = "cm-same-text-start"
 	)
-	s := newTestSessionForEnvctx(t)
-	serveSessionWithMutationStore(t, s)
+	s := newServedMutationSession(t)
 	if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID: startID,
 		Input:            []appwire.InputItem{{Type: "text", Text: shared}},
@@ -434,6 +427,28 @@ func parkMidRoundSteer(t *testing.T, sess *Session, stopID string) {
 	stopWithPendingSteer(t, sess, turnID, stopID)
 }
 
+// newServedQueuePersistSession returns a persisted queue session in dir with a
+// running consumer, the starting state of the durable steering cases. Close is
+// registered before the consumer starts so a failing caller setup still tears
+// the session down; callers keep their defer Close for the established
+// teardown order, and Close is idempotent.
+func newServedQueuePersistSession(t *testing.T, dir string) *Session {
+	t.Helper()
+	sess := newQueuePersistTestSession(t, dir)
+	t.Cleanup(sess.Close)
+	serveSession(t, sess)
+	return sess
+}
+
+// newParkedSteerSession returns a served persisted session whose mid-round
+// steer was parked by a Stop.
+func newParkedSteerSession(t *testing.T, stopID string) *Session {
+	t.Helper()
+	sess := newServedQueuePersistSession(t, t.TempDir())
+	parkMidRoundSteer(t, sess, stopID)
+	return sess
+}
+
 func countPendingInputWakes(sess *Session) func() int32 {
 	var wakes atomic.Int32
 	sess.SetPendingUserInputWakeFunc(func() { wakes.Add(1) })
@@ -451,10 +466,8 @@ func countSessionNotifies(s *Session) func() int32 {
 // It must not restart the session until the user asks for something to run.
 func TestStopParksPendingUserSteering(t *testing.T) {
 	t.Parallel()
-	sess := newQueuePersistTestSession(t, t.TempDir())
+	sess := newParkedSteerSession(t, "stop-over-pending-steering")
 	defer sess.Close()
-	serveSession(t, sess)
-	parkMidRoundSteer(t, sess, "stop-over-pending-steering")
 
 	// The pending-user-input wake is what would restart the session to deliver
 	// the steer. Install it AFTER the Stop so the count reflects only post-Stop
@@ -498,11 +511,8 @@ func TestStopParksPendingUserSteering(t *testing.T) {
 // at its boundary and delivers it to the model.
 func TestTurnStartReleasesTheParkedSteer(t *testing.T) {
 	t.Parallel()
-	sess := newQueuePersistTestSession(t, t.TempDir())
+	sess := newParkedSteerSession(t, "stop-over-pending-steering")
 	defer sess.Close()
-	serveSession(t, sess)
-
-	parkMidRoundSteer(t, sess, "stop-over-pending-steering")
 
 	// The user speaks again. turn/start is the user asking for something to
 	// run, so the wait the Stop started is over -- for the queue AND the steer.
@@ -536,11 +546,8 @@ func TestTurnStartReleasesTheParkedSteer(t *testing.T) {
 // guard turns a test red.
 func TestStopParksPendingUserSteering_GuardMutation(t *testing.T) {
 	t.Parallel()
-	sess := newQueuePersistTestSession(t, t.TempDir())
+	sess := newParkedSteerSession(t, "stop-over-pending-steering")
 	defer sess.Close()
-	serveSession(t, sess)
-
-	parkMidRoundSteer(t, sess, "stop-over-pending-steering")
 	wakeCount := countPendingInputWakes(sess)
 
 	// This is the call site the guard protects: the interrupt's tail calls it
@@ -563,11 +570,8 @@ func TestStopParksPendingUserSteering_GuardMutation(t *testing.T) {
 // red.
 func TestTurnStartClearMutation(t *testing.T) {
 	t.Parallel()
-	sess := newQueuePersistTestSession(t, t.TempDir())
+	sess := newParkedSteerSession(t, "stop-over-pending-steering")
 	defer sess.Close()
-	serveSession(t, sess)
-
-	parkMidRoundSteer(t, sess, "stop-over-pending-steering")
 
 	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID: "start-after-stop",
@@ -590,9 +594,8 @@ func TestTurnStartClearMutation(t *testing.T) {
 // both holds and the wake delivers the steering they asked to send.
 func TestASecondSteerReleasesThePark(t *testing.T) {
 	t.Parallel()
-	sess := newQueuePersistTestSession(t, t.TempDir())
+	sess := newServedQueuePersistSession(t, t.TempDir())
 	defer sess.Close()
-	serveSession(t, sess)
 
 	turnID := runningStartTurn(t, sess, "running-turn", "do the thing")
 	if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
@@ -637,9 +640,8 @@ func TestASecondSteerReleasesThePark(t *testing.T) {
 // turn/queue's.
 func TestDrainAsSteerReleasesTheParkedSteer(t *testing.T) {
 	t.Parallel()
-	sess := newQueuePersistTestSession(t, t.TempDir())
+	sess := newServedQueuePersistSession(t, t.TempDir())
 	defer sess.Close()
-	serveSession(t, sess)
 
 	turnID := runningStartTurn(t, sess, "running-turn", "do the thing")
 	queueOneMutation(t, sess, "queued-behind", "and then this")
@@ -666,9 +668,8 @@ func TestDrainAsSteerReleasesTheParkedSteer(t *testing.T) {
 // half of the same clear-trigger list.
 func TestPromoteQueuedAsSteerReleasesTheParkedSteer(t *testing.T) {
 	t.Parallel()
-	sess := newQueuePersistTestSession(t, t.TempDir())
+	sess := newServedQueuePersistSession(t, t.TempDir())
 	defer sess.Close()
-	serveSession(t, sess)
 
 	turnID := runningStartTurn(t, sess, "running-turn", "do the thing")
 	queueOneMutation(t, sess, "queued-behind", "and then this")
@@ -699,9 +700,8 @@ func TestPromoteQueuedAsSteerReleasesTheParkedSteer(t *testing.T) {
 func TestAHeldSteerSurvivesRestart(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	sess := newQueuePersistTestSession(t, dir)
+	sess := newServedQueuePersistSession(t, dir)
 	id := sess.ID()
-	serveSession(t, sess)
 
 	parkMidRoundSteer(t, sess, "stop-over-steering")
 	sess.Close()
@@ -728,11 +728,8 @@ func TestAHeldSteerSurvivesRestart(t *testing.T) {
 // keeps rendering it.
 func TestParkedSteerStillProjectsAsAccepted(t *testing.T) {
 	t.Parallel()
-	sess := newQueuePersistTestSession(t, t.TempDir())
+	sess := newParkedSteerSession(t, "stop-over-steering")
 	defer sess.Close()
-	serveSession(t, sess)
-
-	parkMidRoundSteer(t, sess, "stop-over-steering")
 
 	_, pending := sess.ClientMutationProjection()
 	var found *appwire.PendingMutation
@@ -756,11 +753,8 @@ func TestParkedSteerStillProjectsAsAccepted(t *testing.T) {
 // nothing outstanding and return.
 func TestDrainJobTreeDoesNotHangWithAHeldSteer(t *testing.T) {
 	t.Parallel()
-	sess := newQueuePersistTestSession(t, t.TempDir())
+	sess := newParkedSteerSession(t, "stop-over-steering")
 	defer sess.Close()
-	serveSession(t, sess)
-
-	parkMidRoundSteer(t, sess, "stop-over-steering")
 
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Budget(t))
 	defer cancel()
@@ -795,9 +789,8 @@ func TestDrainJobTreeDoesNotHangWithAHeldSteer(t *testing.T) {
 // catch one the Stop never saw.
 func TestStopWithNothingToParkLeavesTheSteeringRailOpen(t *testing.T) {
 	t.Parallel()
-	sess := newQueuePersistTestSession(t, t.TempDir())
+	sess := newServedQueuePersistSession(t, t.TempDir())
 	defer sess.Close()
-	serveSession(t, sess)
 
 	runningStartTurn(t, sess, "running-turn", "do the thing")
 	if sess.hasPendingUserSteering() {
@@ -839,9 +832,8 @@ func TestStopWithNothingToParkLeavesTheSteeringRailOpen(t *testing.T) {
 func TestARestoredHoldOverAnEmptyRailIsReleased(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	sess := newQueuePersistTestSession(t, dir)
+	sess := newServedQueuePersistSession(t, dir)
 	id := sess.ID()
-	serveSession(t, sess)
 
 	// Exactly what the old `snapshot.SteeringHeld = true` left on disk after a
 	// Stop with an empty steering rail.
@@ -887,9 +879,8 @@ func TestARestoredHoldOverAnEmptyRailIsReleased(t *testing.T) {
 func TestStopParksSteeringPoppedButNotYetIncorporated(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	sess := newQueuePersistTestSession(t, dir)
+	sess := newServedQueuePersistSession(t, dir)
 	id := sess.ID()
-	serveSession(t, sess)
 
 	runningStartTurn(t, sess, "running-turn", "do the thing")
 	acceptMidRoundSteer(t, sess)
@@ -936,9 +927,8 @@ func TestStopParksSteeringPoppedButNotYetIncorporated(t *testing.T) {
 // it -- and the hold it arms names that steer, not nothing (#710).
 func TestStopOnACarrierParksItsUnrecordedSteerAndTheHoldNamesIt(t *testing.T) {
 	t.Parallel()
-	sess := newQueuePersistTestSession(t, t.TempDir())
+	sess := newServedQueuePersistSession(t, t.TempDir())
 	defer sess.Close()
-	serveSession(t, sess)
 
 	if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
 		ClientMutationID: "steer-with-no-turn",
@@ -980,6 +970,16 @@ func TestStopOnACarrierParksItsUnrecordedSteerAndTheHoldNamesIt(t *testing.T) {
 	}
 }
 
+// newNoticeSteerSession returns an adapter-backed served session with a steer
+// parked by a Stop, ready for a notice turn.
+func newNoticeSteerSession(t *testing.T, adapter llm.ProviderAdapter, queued ...string) *Session {
+	t.Helper()
+	s := newTestSessionForEnvctx(t, withAdapter(adapter))
+	serveSessionWithMutationStore(t, s)
+	steerThenStop(t, s, queued...)
+	return s
+}
+
 // runNoticeTurn ends a background job and runs the wake its notice sends.
 func runNoticeTurn(t *testing.T, s *Session) {
 	t.Helper()
@@ -999,9 +999,7 @@ func TestNoticeTurnLeavesTheParkedSteer(t *testing.T) {
 		},
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("read the notice") },
 	)
-	s := newTestSessionForEnvctx(t, withAdapter(adapter))
-	serveSessionWithMutationStore(t, s)
-	steerThenStop(t, s)
+	s := newNoticeSteerSession(t, adapter)
 
 	runNoticeTurn(t, s)
 	if n := len(adapter.Requests()); n != 2 {
@@ -1023,9 +1021,7 @@ func TestNoticeTurnLeavesTheParkedSteer(t *testing.T) {
 func TestNoticeBesideAParkedSteerCostsOneRequest(t *testing.T) {
 	t.Parallel()
 	adapter := newFakeAdapter("openai", repeatFinalResponse(4, "read the notice")...)
-	s := newTestSessionForEnvctx(t, withAdapter(adapter))
-	serveSessionWithMutationStore(t, s)
-	steerThenStop(t, s)
+	s := newNoticeSteerSession(t, adapter)
 
 	runNoticeTurn(t, s)
 	for range 3 {
@@ -1076,9 +1072,7 @@ func TestWritingDuringANoticeTurnReleasesTheParkedSteer(t *testing.T) {
 					return agenttest.ToolCallResponse(agenttest.CommunicateCallArgs("report", map[string]any{"content": "so far", "next": "send_and_continue"}))
 				},
 			}, repeatFinalResponse(4, "done")...)...)
-			s = newTestSessionForEnvctx(t, withAdapter(adapter))
-			serveSessionWithMutationStore(t, s)
-			steerThenStop(t, s, "queued-before-stop")
+			s = newNoticeSteerSession(t, adapter, "queued-before-stop")
 
 			runNoticeTurn(t, s)
 			if wrote != nil {
@@ -1149,9 +1143,7 @@ func TestAParkedSteerSurvivesACrashDuringANoticeTurn(t *testing.T) {
 		copyCrashImage(t, s.stateDir, crashed)
 		return agenttest.FinalResponse("read the notice")
 	})
-	s = newTestSessionForEnvctx(t, withAdapter(adapter))
-	serveSessionWithMutationStore(t, s)
-	steerThenStop(t, s)
+	s = newNoticeSteerSession(t, adapter)
 	runNoticeTurn(t, s)
 
 	restored := restoreWithScriptedModel(t, crashed, s.ID())

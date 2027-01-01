@@ -76,6 +76,8 @@ func TestResolveTranscriptSelectors(t *testing.T) {
 		{"proj:" + selectorOtherProject + ":" + l.remote, schema.SessionTranscriptPath(l.other, l.remote), bucketref.RefFor(selectorOtherProject, l.remote), false},
 		{"local:" + l.absent, "", "", true},
 		{"proj:" + selectorOtherProject + ":" + l.absent, "", "", true},
+		{"proj:legacyproject:" + l.remote, "", "", true},
+		{"proj:../bad:" + l.remote, "", "", true},
 		{l.local, schema.SessionTranscriptPath(l.current, l.local), bucketref.RefFor("", l.local), false},
 		{l.remote, schema.SessionTranscriptPath(l.other, l.remote), bucketref.RefFor(selectorOtherProject, l.remote), false},
 		{l.shared, "", "", true},
@@ -125,6 +127,7 @@ func TestParentBucketAndIDSelectors(t *testing.T) {
 		{"", false, l.current, l.currentSession, scopeCurrentProject, false},
 		{"current", false, l.current, l.currentSession, scopeCurrentProject, false},
 		{"local:" + l.local, false, l.current, l.local, scopeCurrentProject, false},
+		{"local:" + l.local, true, flat, l.local, scopeCurrentProject, false},
 		{"proj:" + selectorOtherProject + ":" + l.local, false, l.other, l.local, scopeAllProjects, false},
 		{l.local, false, l.current, l.local, scopeCurrentProject, false},
 		{l.absent, false, l.current, l.absent, scopeCurrentProject, false},
@@ -133,6 +136,7 @@ func TestParentBucketAndIDSelectors(t *testing.T) {
 		{"bad token", false, "", "", "", true},
 		{"local:", false, "", "", "", true},
 		{"local:not-a-session-id", false, "", "", "", true},
+		{"proj:legacyproject:" + l.local, false, "", "", "", true},
 		{"proj:" + selectorOtherProject + ":" + l.local, true, "", "", "", true},
 	} {
 		dir := l.current
@@ -171,9 +175,12 @@ func TestBucketLayoutHelpers(t *testing.T) {
 			t.Errorf("userdirs.StateHomeForBucketDir(%q) = %q, want none", malformed, got)
 		}
 	}
+	if err := os.WriteFile(filepath.Join(l.root, "evener", "projects", "notadir"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	buckets, err := enumerateBuckets(l.root)
 	if err != nil || len(buckets) != 2 {
-		t.Errorf("enumerateBuckets = %v, %v, want the two project buckets", buckets, err)
+		t.Errorf("enumerateBuckets = %v, %v, want only the two project directories", buckets, err)
 	}
 	if _, err := enumerateBuckets("["); err == nil {
 		t.Error("enumerateBuckets accepted a malformed glob root")

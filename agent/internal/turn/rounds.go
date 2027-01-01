@@ -101,12 +101,47 @@ func (r *Rounds) TrackPreviews(callIDs []string) {
 	}
 }
 
-// ReadReply keeps the last text for budget exhaustion. Tool calls belong to
-// the filtered reply alone.
-func (r *Rounds) ReadReply(reply *llm.Response) (ContentClass, []llm.ToolCallData) {
+// ReplyClass classifies a settled reply for the round's next decision: the
+// content history and retry class, the filtered tool calls, whether the
+// provider paused for continuation, whether the reply is tool-free stop prose
+// that the Session may deliver as a bare reply, whether Google supplied a
+// non-authorizing finish that suppresses client tool calls, and whether that
+// finish settles the interaction.
+type ReplyClass struct {
+	Content              ContentClass
+	Calls                []llm.ToolCallData
+	PauseTurn            bool
+	ToolFreeStop         bool
+	NonAuthorizingStatus bool
+	TerminalSettlement   bool
+}
+
+// ReadReply keeps the last text for budget exhaustion and classifies the
+// reply for protocol. Non-authorizing Google finishes strip client tool calls
+// from the reply; tool calls belong to the filtered reply alone. A pause_turn
+// or a non-authorizing Google terminal settlement keeps partial provider
+// state, such as a server-side web search, in history even when it has no
+// text or client tool calls.
+func (r *Rounds) ReadReply(reply *llm.Response, protocol string) ReplyClass {
+	nonAuthorizingStatus, terminalSettlement := classifyGoogleFinish(protocol, reply.Finish)
+	if nonAuthorizingStatus {
+		reply.Message = stripToolCallsFromMessage(reply.Message)
+	}
 	r.LastText = reply.Text()
 	calls := reply.ToolCalls()
-	return ClassifyContent(r.LastText, len(calls), reply.Message.Content), calls
+	content := ClassifyContent(r.LastText, len(calls), reply.Message.Content)
+	pauseTurn := reply.Finish.Reason == llm.FinishReasonPauseTurn
+	if (pauseTurn || terminalSettlement) && len(reply.Message.Content) > 0 {
+		content.SkipHistory = false
+	}
+	return ReplyClass{
+		Content:              content,
+		Calls:                calls,
+		PauseTurn:            pauseTurn,
+		ToolFreeStop:         len(calls) == 0 && reply.Finish.Reason == llm.FinishReasonStop && !content.NoContent,
+		NonAuthorizingStatus: nonAuthorizingStatus,
+		TerminalSettlement:   terminalSettlement,
+	}
 }
 
 func (r *Rounds) RecordToolExecution(elapsed time.Duration, progressed bool) {

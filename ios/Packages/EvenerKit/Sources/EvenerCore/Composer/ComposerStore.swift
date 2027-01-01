@@ -283,7 +283,7 @@ public final class ComposerStore {
 
     /// Native typing updates the visible draft without waiting for storage.
     public func setText(_ text: String, replacing edit: NSRange? = nil, typing: Bool = false) throws {
-        try save(typing: typing) { $0.replaceText(text, replacing: edit) }
+        try save(background: typing) { $0.replaceText(text, replacing: edit) }
     }
 
     public func insertSelection(_ selection: CatalogSelection, replacing range: Range<String.Index>, with replacement: String) throws {
@@ -294,7 +294,7 @@ public final class ComposerStore {
     /// and the whitespace inside the selection, including indented code.
     public func appendQuote(_ passage: String) throws {
         guard !passage.isEmpty else { return }
-        try save { draft in
+        try save(background: true) { draft in
             if !draft.text.isEmpty && !draft.text.hasSuffix("\n\n") {
                 draft.text += draft.text.hasSuffix("\n") ? "\n" : "\n\n"
             }
@@ -341,7 +341,7 @@ public final class ComposerStore {
             throw ComposerSubmitError.attachments(rejection)
         }
         let attachment = ComposerAttachment(marker: draft.nextMarker, kind: kind, mediaType: mediaType, data: data, name: name)
-        try save {
+        try save(background: true) {
             $0.attachments.append(attachment)
             $0.nextMarker += 1
             if let selection { $0.insertAttachmentAnchor(attachment, at: selection) }
@@ -352,10 +352,10 @@ public final class ComposerStore {
     /// Unstages an attachment and removes its anchors from the text.
     public func removeAttachment(marker: Int) throws {
         guard let attachment = draft.attachments.first(where: { $0.marker == marker }) else { return }
-        try save { $0.removeAttachment(attachment) }
+        try save(background: true) { $0.removeAttachment(attachment) }
     }
 
-    private func save(typing: Bool = false, _ change: (inout ComposerDraft) -> Void) throws {
+    private func save(background: Bool = false, _ change: (inout ComposerDraft) -> Void) throws {
         try requireLoadedDraft()
         var next = draft
         change(&next)
@@ -367,7 +367,7 @@ public final class ComposerStore {
             next.earlierCopy = nil
         }
         next.receivedShares = next.receivedShares ?? draft.receivedShares
-        if typing {
+        if background {
             draftWrites.enqueue { [self, next] in
                 try writeDraft(next)
             } completion: { [weak self] saved in
@@ -381,6 +381,10 @@ public final class ComposerStore {
 
     func flushDraft() {
         draftWrites.flush()
+    }
+
+    func afterDraftSave(_ action: @escaping () -> Void) {
+        draftWrites.whenIdle(action)
     }
 
     /// A failed final edit is newer than the copy on disk.

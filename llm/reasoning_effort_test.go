@@ -113,11 +113,49 @@ func TestVouchedEffort(t *testing.T) {
 		{"unrankable vocabulary is dropped", "turbo", []string{"low", "high"}, ""},
 		{"case-insensitive match", "HIGH", []string{"low", "high"}, "high"},
 		{"the off sentinel is not an effort name", "none", []string{"low", "high"}, ""},
+		{"a padded advertised level resolves to its listed spelling", " persistent ", []string{"persistent", "low"}, "persistent"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := VouchedEffort(tc.requested, tc.levels); got != tc.want {
 				t.Errorf("VouchedEffort(%q, %v) = %q, want %q", tc.requested, tc.levels, got, tc.want)
+			}
+		})
+	}
+}
+
+// ValidateReasoningEffortForLadder widens ValidateReasoningEffort with the
+// levels the resolved row itself advertises: a provider can list an effort
+// the fixed six-tier vocabulary does not know (gpt-6.3-astra's "persistent"),
+// and an entry point that knows the session's model must accept what that
+// model's ladder vouches for — the pickers offer the ladder verbatim, and a
+// level the provider advertises is one the provider takes. Everything else
+// keeps the strict typo guard.
+func TestValidateReasoningEffortForLadder(t *testing.T) {
+	t.Parallel()
+	fullLadder := []string{"persistent", "low", "medium", "high", "xhigh", "max"}
+	cases := []struct {
+		name    string
+		effort  string
+		ladder  []string
+		wantErr bool
+	}{
+		{"unset needs no ladder", "", fullLadder, false},
+		{"off needs no ladder", "none", fullLadder, false},
+		{"vocabulary level with no ladder", "high", nil, false},
+		{"vocabulary level the ladder omits stays valid", "minimal", []string{"low", "high"}, false},
+		{"a level the ladder advertises is accepted", "persistent", fullLadder, false},
+		{"ladder acceptance is case-insensitive", "PERSISTENT", fullLadder, false},
+		{"a ladder-only level without its ladder is rejected", "persistent", []string{"low", "medium", "high"}, true},
+		{"garbage is rejected with a vouching ladder", "banana", []string{"low", "banana-adjacent"}, true},
+		{"garbage is rejected with no ladder", "banana", nil, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := ValidateReasoningEffortForLadder(tc.effort, tc.ladder)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ValidateReasoningEffortForLadder(%q, %v) = %v, wantErr %v", tc.effort, tc.ladder, err, tc.wantErr)
 			}
 		})
 	}

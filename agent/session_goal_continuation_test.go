@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -11,8 +13,11 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -46,6 +51,11 @@ func TestArmGoalContinuation(t *testing.T) {
 	prompt, ok = sess.armGoalContinuation(false, true)
 	if ok || prompt != "" {
 		t.Fatalf("armGoalContinuation after complete = (%q, %v), want (\"\", false)", prompt, ok)
+	}
+	for i := range 3 {
+		if _, ok := sess.armGoalContinuation(false, true); ok {
+			t.Fatalf("turn %d: a terminal goal must not continue", i)
+		}
 	}
 
 	evs := stop()
@@ -154,91 +164,6 @@ func TestArmGoalContinuationNoIterationCap(t *testing.T) {
 	}
 }
 
-// TestGoalTerminalReportEmittedOnce pins the fix for the re-emit defect: a
-// terminated goal lingers in the store (only /goal clear removes it) and the gate
-// runs at every turn tail, so the gate must emit EventGoalEnded exactly once, not
-// on every subsequent turn. Simulates update_goal("complete") followed by three
-// further turn tails.
-func TestGoalTerminalReportEmittedOnce(t *testing.T) {
-	t.Parallel()
-	sess, stop := newGateSession(t)
-	store := sess.getOrCreateGoalStore()
-	store.Set("obj", time.Now())
-	store.SetTerminal(goal.StatusComplete, "", time.Now()) // as update_goal("complete") would
-
-	for i := range 3 {
-		if _, ok := sess.armGoalContinuation(false, true); ok {
-			t.Fatalf("turn %d: a terminal goal must not continue", i)
-		}
-	}
-	evs := stop()
-	if n := countGoalEnded(evs); n != 1 {
-		t.Fatalf("EventGoalEnded emitted %d times across 3 post-completion turns, want exactly 1", n)
-	}
-}
-
-// A user interrupt cancels the marked turn while leaving its root alive.
-func goalInterruptedTurn() context.Context {
-	root := context.Background()
-	turnCtx, cancel := context.WithCancel(root)
-	marked := WithQueuedInputDrainOnInterrupt(turnCtx, root)
-	cancel()
-	return marked
-}
-
-func TestTerminateGoalOnErrorClassification(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name        string
-		ctx         context.Context
-		err         error
-		wantBlocked bool
-	}{
-		{"plain error", context.Background(), errors.New("boom"), true},
-		{"deadline exceeded", context.Background(), context.DeadlineExceeded, true},
-		{"user interrupt stays active", goalInterruptedTurn(), context.Canceled, false},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			sess, stop := newGateSession(t)
-
-			store := sess.getOrCreateGoalStore()
-			store.Set("some objective", time.Now())
-
-			sess.terminateGoalOnError(tc.ctx, tc.err)
-
-			snap, ok := store.Snapshot()
-			if !ok {
-				t.Fatal("goal snapshot missing")
-			}
-			evs := stop()
-
-			if tc.wantBlocked {
-				if snap.Status != goal.StatusBlocked {
-					t.Fatalf("status = %q, want blocked", snap.Status)
-				}
-				if snap.StopReason != tc.err.Error() {
-					t.Fatalf("StopReason = %q, want %q", snap.StopReason, tc.err.Error())
-				}
-				if got := countGoalEnded(evs); got != 1 {
-					t.Fatalf("EventGoalEnded count = %d, want 1", got)
-				}
-				if d := lastGoalEnded(t, evs); d.Status != "blocked" {
-					t.Fatalf("EventGoalEnded.Status = %q, want blocked", d.Status)
-				}
-			} else {
-				if snap.Status != goal.StatusActive {
-					t.Fatalf("status = %q, want active (user interrupt must not block)", snap.Status)
-				}
-				if got := countGoalEnded(evs); got != 0 {
-					t.Fatalf("EventGoalEnded count = %d, want 0 (no report on user interrupt)", got)
-				}
-			}
-		})
-	}
-}
-
 // TestTerminateGoalOnErrorDoesNotAnnounceATurn pins the difference between
 // asking whether an interrupt is a user interrupt and acting on the answer.
 //
@@ -277,6 +202,15 @@ func TestTerminateGoalOnErrorDoesNotAnnounceATurn(t *testing.T) {
 	}
 }
 
+// A user interrupt cancels the marked turn while leaving its root alive.
+func goalInterruptedTurn() context.Context {
+	root := context.Background()
+	turnCtx, cancel := context.WithCancel(root)
+	marked := WithQueuedInputDrainOnInterrupt(turnCtx, root)
+	cancel()
+	return marked
+}
+
 // A blocking error records the stop once as user-role steering so it survives
 // reload. A user interrupt or root shutdown leaves the goal active and silent.
 func TestGoalErrorSystemTurnAppendedOnce(t *testing.T) {
@@ -300,11 +234,15 @@ func TestGoalErrorSystemTurnAppendedOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			sess, stop := newGateSession(t)
-			defer stop()
 
-			sess.getOrCreateGoalStore().Set("some objective", time.Now())
+			store := sess.getOrCreateGoalStore()
+			store.Set("some objective", time.Now())
 			sess.terminateGoalOnError(tc.ctx, tc.err)
 
+			snap, ok := store.Snapshot()
+			if !ok {
+				t.Fatal("goal snapshot missing")
+			}
 			sess.mu.Lock()
 			var notes []schema.Turn
 			for _, turn := range sess.history {
@@ -313,12 +251,22 @@ func TestGoalErrorSystemTurnAppendedOnce(t *testing.T) {
 				}
 			}
 			sess.mu.Unlock()
+			evs := stop()
 
 			if len(notes) != tc.wantNotes {
 				t.Fatalf("steering turns in history = %d, want %d", len(notes), tc.wantNotes)
 			}
 			if tc.wantNotes == 0 {
+				if snap.Status != goal.StatusActive || countGoalEnded(evs) != 0 {
+					t.Fatalf("non-blocking error changed goal: snap=%+v ended=%d", snap, countGoalEnded(evs))
+				}
 				return
+			}
+			if snap.Status != goal.StatusBlocked || snap.StopReason != tc.err.Error() {
+				t.Fatalf("blocked goal = %+v, want blocked(%q)", snap, tc.err.Error())
+			}
+			if got := countGoalEnded(evs); got != 1 || lastGoalEnded(t, evs).Status != "blocked" {
+				t.Fatalf("EventGoalEnded count=%d, want 1 blocked", got)
 			}
 			if notes[0].Message.Role != llm.RoleUser {
 				t.Fatalf("steering note role = %q, want %q (appwire projection carries user steering)", notes[0].Message.Role, llm.RoleUser)
@@ -633,5 +581,287 @@ func TestGoalContinuationPersistsDisplayAndModelInput(t *testing.T) {
 	}
 	if persisted.GoalContinuation == nil || persisted.GoalContinuation.Text != notice.Text || persisted.StableTurnID != notice.StableTurnID {
 		t.Fatal("persisted continuation lost the live display notice or turn identity")
+	}
+}
+
+type launchFailingEnv struct {
+	*execenv.LocalExecutionEnvironment
+}
+
+func (*launchFailingEnv) StreamCommand(context.Context, string, string, map[string]string, io.Writer) (*execenv.StreamHandle, error) {
+	return nil, errors.New("executor refused to launch")
+}
+
+type waitFailingEnv struct {
+	*execenv.LocalExecutionEnvironment
+}
+
+func (*waitFailingEnv) StreamCommand(context.Context, string, string, map[string]string, io.Writer) (*execenv.StreamHandle, error) {
+	return &execenv.StreamHandle{
+		Wait:   func() (int, error) { return 1, errors.New("stream wait failed") },
+		Signal: func() {},
+	}, nil
+}
+
+func TestToolResultsMadeProgressEligibility(t *testing.T) {
+	t.Parallel()
+	sess, _, _ := newBudgetSession(t, SessionConfig{}, nil)
+	res := func(name string) tool.ExecResult { return tool.ExecResult{ToolName: name} }
+	tests := []struct {
+		name    string
+		results []tool.ExecResult
+		want    bool
+	}{
+		{"successful mutation", []tool.ExecResult{res("write_file")}, true},
+		{"read-only", []tool.ExecResult{res("read_file")}, false},
+		{"failed mutation", []tool.ExecResult{{ToolName: "write_file", IsError: true}}, false},
+		{"prevalidation-only rejection", []tool.ExecResult{{ToolName: "write_file", IsError: true, PrevalOnly: true}}, false},
+		{"unknown tool", []tool.ExecResult{res("no_such_tool")}, false},
+		{"result tool", []tool.ExecResult{res(sess.resultToolName())}, false},
+		{"task list", []tool.ExecResult{res("task_list")}, false},
+		{"one success among failures", []tool.ExecResult{{ToolName: "write_file", IsError: true}, res("write_file")}, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sess.toolResultsMadeProgress(tc.results); got != tc.want {
+				t.Fatalf("toolResultsMadeProgress(%v) = %t, want %t", tc.results, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGoalNoProgressBreakerIgnoresFailedAndUnknownMutations(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		setup func(t *testing.T) (*Session, func() bool)
+	}{
+		{
+			name: "unknown tool names",
+			setup: func(t *testing.T) (*Session, func() bool) {
+				turn := 0
+				sess, _, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: 5}, func(llm.Request) llm.Response {
+					turn++
+					if turn%2 == 1 {
+						return agenttest.ToolCallResponse(llm.ToolCallData{ID: fmt.Sprintf("call-%d", turn), Name: fmt.Sprintf("no_such_tool_%d", (turn+1)/2), Arguments: []byte(`{}`)})
+					}
+					return agenttest.CommunicateResponse(true, "done")
+				})
+				return sess, nil
+			},
+		},
+		{
+			name: "invalid arguments",
+			setup: func(t *testing.T) (*Session, func() bool) {
+				turn := 0
+				sess, _, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: 5}, func(llm.Request) llm.Response {
+					turn++
+					if turn%2 == 1 {
+						return agenttest.ToolCallResponse(llm.ToolCallData{ID: fmt.Sprintf("call-%d", turn), Name: "write_file", Arguments: []byte(`{}`)})
+					}
+					return agenttest.CommunicateResponse(true, "done")
+				})
+				return sess, nil
+			},
+		},
+		{
+			name: "failed writes",
+			setup: func(t *testing.T) (*Session, func() bool) {
+				dir := t.TempDir()
+				missing := filepath.Join(dir, "does-not-exist.txt")
+				turn := 0
+				sess, _, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: 5}, func(llm.Request) llm.Response {
+					turn++
+					if turn%2 == 1 {
+						return agenttest.ToolCallResponse(llm.ToolCallData{ID: fmt.Sprintf("call-%d", turn), Name: "edit_file", Arguments: []byte(fmt.Sprintf(`{"file_path":%q,"edits":[{"old_string":"a","new_string":"b"}]}`, missing))})
+					}
+					return agenttest.CommunicateResponse(true, "done")
+				})
+				return sess, nil
+			},
+		},
+		{
+			name: "shell launch failure",
+			setup: func(t *testing.T) (*Session, func() bool) {
+				return newFailedShellGoalSession(t, &launchFailingEnv{execenv.NewLocalExecutionEnvironment(t.TempDir())}), nil
+			},
+		},
+		{
+			name: "shell wait failure",
+			setup: func(t *testing.T) (*Session, func() bool) {
+				return newFailedShellGoalSession(t, &waitFailingEnv{execenv.NewLocalExecutionEnvironment(t.TempDir())}), nil
+			},
+		},
+		{
+			name: "delegate_send construction failure",
+			setup: func(t *testing.T) (*Session, func() bool) {
+				calls, stubCalls := 0, 0
+				sess, _, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: 5}, func(llm.Request) llm.Response {
+					calls++
+					if calls%2 == 1 {
+						return agenttest.ToolCallResponse(llm.ToolCallData{ID: fmt.Sprintf("call-%d", calls), Name: "delegate_send", Arguments: []byte(`{"to":"dlg_stub","content":"continue"}`)})
+					}
+					return agenttest.CommunicateResponse(true, "done")
+				})
+				if err := sess.reg.Register(tool.RegisteredTool{
+					Definition: llm.ToolDefinition{
+						Name:        "delegate_send",
+						Description: "stub cold-restore failure",
+						Parameters:  map[string]any{"type": "object", "properties": map[string]any{"to": map[string]any{"type": "string"}, "content": map[string]any{"type": "string"}}, "required": []any{"to", "content"}},
+					},
+					Exec: func(_ context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+						stubCalls++
+						if got, _ := args["content"].(string); got != "continue" {
+							return nil, fmt.Errorf("delegate_send stub got content %q, want %q", got, "continue")
+						}
+						return marshalDelegateSendResult(sendMessageResult{Target: "dlg_stub", DelegateID: "dlg_stub", Type: jobstore.DelegateResourceType, Status: jobstore.StatusFailed, Reason: "construction_failed"}, 0)
+					},
+				}); err != nil {
+					t.Fatalf("register delegate_send stub: %v", err)
+				}
+				return sess, func() bool { return stubCalls > 0 }
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sess, check := tc.setup(t)
+			wireGoalClassifier(sess,
+				goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "failed attempt", NextStep: "change approach", ImpedimentKey: "failed_mutation"},
+				goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "persistent failure", ImpedimentKey: "failed_mutation"},
+			)
+			store := sess.getOrCreateGoalStore()
+			store.Set("ship it", sess.sclock().Now())
+
+			for turn := 0; ; turn++ {
+				_, progressed, err := sess.processOneInput(context.Background(), "continue", nil, EntryContinuation, nil)
+				if err != nil {
+					t.Fatalf("continuation turn %d: %v", turn, err)
+				}
+				if progressed {
+					t.Fatalf("continuation turn %d credited progress for %s", turn, tc.name)
+				}
+				if _, continued := sess.armGoalContinuation(progressed, true); !continued {
+					break
+				}
+				if turn > goal.ProgressCheckNonMutatingTurns+2 {
+					t.Fatal("goal did not reach the stall block")
+				}
+			}
+			if check != nil && !check() {
+				t.Fatal("expected failure stub to execute")
+			}
+			if snap, ok := store.Snapshot(); !ok || snap.Status != goal.StatusBlocked {
+				t.Fatalf("goal after failed turns = %+v ok=%t, want blocked", snap, ok)
+			}
+		})
+	}
+}
+
+func newFailedShellGoalSession(t *testing.T, env execenv.ExecutionEnvironment) *Session {
+	t.Helper()
+	calls := 0
+	adapter := &agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response {
+		calls++
+		if calls%2 == 1 {
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: fmt.Sprintf("call-%d", calls), Name: "shell", Arguments: []byte(`{"command":"echo hi"}`)})
+		}
+		return agenttest.CommunicateResponse(true, "done")
+	}}
+	client := llm.NewClient()
+	client.Register(adapter)
+	sess, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), env, SessionConfig{
+		MaxToolRoundsPerInput: 5,
+		clock:                 agenttest.NewFakeClock(),
+		testOnly:              testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(sess.Close)
+	return sess
+}
+
+func TestGoalProgressCreditsAnExecutedSuccessfulMutation(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	turn := 0
+	sess, _, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: 5}, func(llm.Request) llm.Response {
+		turn++
+		if turn == 1 {
+			return agenttest.ToolCallResponse(writeFileCall("write-1", filepath.Join(dir, "out.txt"), "sentinel"))
+		}
+		return agenttest.CommunicateResponse(true, "done")
+	})
+	store := sess.getOrCreateGoalStore()
+	store.Set("ship it", sess.sclock().Now())
+
+	_, progressed, err := sess.processOneInput(context.Background(), "continue", nil, EntryContinuation, nil)
+	if err != nil {
+		t.Fatalf("continuation turn: %v", err)
+	}
+	if !progressed {
+		t.Fatal("an executed successful write_file did not count as goal progress")
+	}
+	if _, continued := sess.armGoalContinuation(progressed, true); !continued {
+		t.Fatal("a progressing goal should continue")
+	}
+	if snap, _ := store.Snapshot(); snap.NoProgressStreak != 0 {
+		t.Fatalf("NoProgressStreak after a successful mutation = %d, want 0", snap.NoProgressStreak)
+	}
+}
+
+func TestGoalReadOnlyInvestigationSurvivesWhileStallBlocks(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	readPath := filepath.Join(dir, "readme.txt")
+	if err := os.WriteFile(readPath, []byte("read-only fixture"), 0o644); err != nil {
+		t.Fatalf("write read fixture: %v", err)
+	}
+	writePath := filepath.Join(dir, "out.txt")
+	calls := 0
+	sess, _, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: 5}, func(llm.Request) llm.Response {
+		calls++
+		turn := (calls - 1) / 2
+		if calls%2 == 1 {
+			if turn == 4 {
+				return agenttest.ToolCallResponse(writeFileCall(fmt.Sprintf("call-%d", calls), writePath, "done"))
+			}
+			return agenttest.ToolCallResponse(goalReadFileCall(fmt.Sprintf("call-%d", calls), readPath))
+		}
+		return agenttest.CommunicateResponse(true, "done")
+	})
+	wireGoalClassifier(sess,
+		goal.ProgressVerdict{Status: goal.ProgressProgressing, Evidence: "legitimate read-only investigation"},
+		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "stalled after edit", NextStep: "pivot", ImpedimentKey: "post_edit_stall"},
+		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "persistent post-edit stall", ImpedimentKey: "post_edit_stall"},
+	)
+	store := sess.getOrCreateGoalStore()
+	store.Set("ship it", sess.sclock().Now())
+
+	for i := range 10 {
+		_, progressed, err := sess.processOneInput(context.Background(), "continue", nil, EntryContinuation, nil)
+		if err != nil {
+			t.Fatalf("continuation turn %d: %v", i, err)
+		}
+		_, continued := sess.armGoalContinuation(progressed, true)
+		switch i {
+		case 3:
+			if snap, _ := store.Snapshot(); progressed || snap.Status != goal.StatusActive || snap.NoProgressStreak != 1 {
+				t.Fatalf("after 4 read-only turns: progressed=%t snapshot=%+v, want active streak 1", progressed, snap)
+			}
+		case 4:
+			if snap, _ := store.Snapshot(); !progressed || snap.NoProgressStreak != 0 {
+				t.Fatalf("successful mutation: progressed=%t streak=%d, want progress and streak reset", progressed, snap.NoProgressStreak)
+			}
+		case 9:
+			if continued {
+				t.Fatal("goal continued past persistent second stall")
+			}
+		}
+	}
+	if snap, _ := store.Snapshot(); snap.Status != goal.StatusBlocked || snap.StopReason != "persistent post-edit stall" {
+		t.Fatalf("goal after persistent stall = %+v, want blocked with concrete impediment", snap)
 	}
 }

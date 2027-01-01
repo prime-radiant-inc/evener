@@ -250,8 +250,9 @@ func TestServeStartupFailureStopsAtTheFailedStep(t *testing.T) {
 
 // Flag values that serve rejects have no step of their own to fail, so the
 // rows check what the run did before refusing: the launch flags are read before
-// any step runs, the model and effort before the client exists, and the
-// sandbox mode after the profile is built.
+// any step runs, the model before the client exists, the reasoning effort once
+// the profile states the model's ladder, and the sandbox mode after the cheap
+// model is chosen.
 func TestServeRefusesBadLaunchFlagsAtTheirStep(t *testing.T) {
 	tests := []struct {
 		name string
@@ -263,7 +264,7 @@ func TestServeRefusesBadLaunchFlagsAtTheirStep(t *testing.T) {
 	}{
 		{name: "unknown flag", args: []string{"--no-such-flag"}},
 		{name: "help", args: []string{"-h"}, wantErr: flag.ErrHelp},
-		{name: "reasoning effort", args: []string{"--reasoning-effort", "no-such-level"}, ran: []string{"config", "pprof", "seed"}},
+		{name: "reasoning effort", args: []string{"--reasoning-effort", "no-such-level"}, ran: []string{"config", "pprof", "seed", "client", "attach", "profile"}},
 		{name: "sandbox mode", args: []string{"--sandbox", "no-such-mode"}, ran: []string{"config", "pprof", "seed", "client", "attach", "profile", "cheap"}},
 	}
 	for _, tc := range tests {

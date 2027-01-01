@@ -241,29 +241,45 @@ func TestRunRejectsUnusableInputBeforeBuildingASession(t *testing.T) {
 	}
 }
 
-// --reasoning-effort reaches a fresh session's configuration and is applied to
-// a resumed one.
+// --reasoning-effort reaches a fresh session's configuration, for a fixed tier
+// and for a level the chosen model advertises, and is applied to a resumed one.
 func TestRunAppliesReasoningEffortToFreshAndResumedSessions(t *testing.T) {
-	t.Run("fresh", func(t *testing.T) {
-		armRunSteps(t, "")
-		var got string
-		inner := runNewSession
-		runNewSession = func(c *llm.Client, p *provider.Profile, env execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
-			got = cfg.ReasoningEffort
-			return inner(c, p, env, cfg)
-		}
-		dir := t.TempDir()
-		err := run(context.Background(), runConfig{
-			prompt: "ping", model: "openai/gpt-test", workDir: dir, stateDir: dir, reasoningEffort: "low",
-			noDefaultMarketplaces: true, stdout: io.Discard, stderr: io.Discard,
+	fresh := []struct {
+		name   string
+		effort string
+		// ladder is what the model advertises; nil leaves its catalog row.
+		ladder []string
+	}{
+		{name: "a fixed tier", effort: "low"},
+		{name: "a level the model advertises", effort: "persistent", ladder: []string{"low", "medium", "high", "persistent"}},
+	}
+	for _, tc := range fresh {
+		t.Run(tc.name, func(t *testing.T) {
+			armRunSteps(t, "")
+			if tc.ladder != nil {
+				installRunScriptedProvider(t, &scriptedProvider{name: "openai", ladder: tc.ladder, steps: []func(llm.Request) llm.Response{
+					func(llm.Request) llm.Response { return scriptedCommunicate("done") },
+				}})
+			}
+			var got string
+			inner := runNewSession
+			runNewSession = func(c *llm.Client, p *provider.Profile, env execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
+				got = cfg.ReasoningEffort
+				return inner(c, p, env, cfg)
+			}
+			dir := t.TempDir()
+			err := run(context.Background(), runConfig{
+				prompt: "ping", model: "openai/gpt-test", workDir: dir, stateDir: dir, reasoningEffort: tc.effort,
+				noDefaultMarketplaces: true, stdout: io.Discard, stderr: io.Discard,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.effort {
+				t.Fatalf("session configured with reasoning effort %q, want %q", got, tc.effort)
+			}
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got != "low" {
-			t.Fatalf("session configured with reasoning effort %q, want low", got)
-		}
-	})
+	}
 
 	t.Run("resumed", func(t *testing.T) {
 		armRunSteps(t, "")

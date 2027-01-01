@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/gittest"
@@ -23,4 +24,10 @@ func TestMain(m *testing.M) {
 	code := sandboxtest.Run(m, "evener-execenv-test-")
 	removeGitConfig()
 	os.Exit(code)
+}
+
+// Shrink the SIGTERM->SIGKILL grace for the whole test binary so tests that
+// exercise process termination do not pay the production 2s dead-wait.
+func init() {
+	terminateGrace = 200 * time.Millisecond
 }

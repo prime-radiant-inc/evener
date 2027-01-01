@@ -20,12 +20,14 @@ import (
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/conversation/branch"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/internal/notes"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
@@ -289,7 +291,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		depth:                    cfg.spawn.depth,
 		delegationAllowance:      delegationAllowance,
 		jobActivityClock:         cfg.spawn.jobActivityClock,
-		hubWatchSignal:           make(chan struct{}),
+		hub:                      hubtool.NewRuntime(false),
 		driveCounter:             cfg.spawn.driveCounter,
 		env:                      env,
 		clock:                    cfg.clock,
@@ -300,7 +302,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		history:                  resumeHistory,
 		announcements:            conversation.NewExecutionAnnouncements(),
 		turns:                    meta.AcceptedInputTurns,
-		turnBudgetWarningEmitted: meta.TurnBudgetWarningEmitted || turnBudgetWarningInHistory(resumeHistory),
+		turnBudgetWarningEmitted: meta.TurnBudgetWarningEmitted || turn.TurnBudgetWarningInHistory(resumeHistory),
 		modelResponses:           meta.TurnCount,
 		createdAt:                meta.CreatedAt,
 		workMillis:               meta.WorkMillis,
@@ -320,11 +322,9 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		restoredClientMutationItems: restoredClientMutationItems,
 		artifactStore:               store,
 		ownsArtifactStore:           ownsArtifactStore,
-		codeWorkerPool:              workerPool,
-		ownsCodeWorkerPool:          ownsCodeWorkerPool,
 		subscriberCountFn:           cfg.spawn.subscriberCount,
 	}
-	s.codeAgents = newSessionCodeAgentHost(s)
+	s.codeMode = newCodeModeRuntime(s, workerPool, ownsCodeWorkerPool)
 	if probedHostFacts != nil {
 		s.seedSandboxHostFacts(*probedHostFacts)
 	}
@@ -359,9 +359,23 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// have dropped it — and the hub's launch preflight cannot run that
 	// judgment without executing a command-backed credential. An ordinary
 	// resume that supplies no model keeps the fail-open restore behavior.
-	profile, modelChanged, err := s.resolveRestoredModel(client, profile, &meta, &restoreCfg)
+	profile, modelChanged, selectedModels, err := s.resolveRestoredModel(client, profile, &meta, &restoreCfg)
 	if err != nil {
 		return nil, err
+	}
+	// The saved effort is judged against the restored model's ladder as the
+	// startup resolution settled it: a level the ladder does not vouch for
+	// (a hand-edited file, a level a future release retired) falls back to
+	// unset, while one only the live listing advertises survives. Only a
+	// ladder the provider could state may rule the level out: a failed
+	// lookup leaves the catalog row standing in, and the saved choice is kept
+	// for the next healthy start (requests run at the model's default
+	// meanwhile) instead of being cleared and persisted for good. A model
+	// whose listing is unsupported has no other ladder, so its catalog row
+	// decides.
+	lookupFailed := selectedModels.err != nil && !errors.Is(selectedModels.err, llm.ErrModelListingUnsupported)
+	if !lookupFailed && llm.ValidateReasoningEffortForLadder(s.cfg.ReasoningEffort, profile.ReasoningEffortLevels()) != nil {
+		s.cfg.ReasoningEffort = ""
 	}
 	jm, err := s.createRestoredJobManager()
 	if err != nil {
@@ -550,14 +564,9 @@ func buildRestoredSessionConfig(meta *schema.SessionMeta, restoreCfg *RestoreSes
 	}
 	// A pre-normalization meta.json may carry a mixed-case level or disable
 	// alias; canonicalize so the loop detector's and request builder's
-	// comparisons hold on restored sessions too. A value outside the
-	// vocabulary (a hand-edited file, a level a future release retired)
-	// falls back to unset — resuming with the default beats bricking the
-	// session or letting garbage reach a provider.
+	// comparisons hold on restored sessions too. Whether the level is one the
+	// restored model offers is decided after restore resolves that model.
 	cfg.ReasoningEffort = llm.NormalizeReasoningEffort(cfg.ReasoningEffort)
-	if llm.ValidateReasoningEffort(cfg.ReasoningEffort) != nil {
-		cfg.ReasoningEffort = ""
-	}
 	cfg.LifetimeContext = restoreCfg.LifetimeContext
 	cfg.StateDir = schema.CanonicalStateDir(restoreCfg.StateDir)
 	cfg.MCPOAuthStoreRoot = mcpauth.CleanStoreRoot(restoreCfg.MCPOAuthStoreRoot)
@@ -852,20 +861,20 @@ func (s *Session) restoreEnvironmentContext(meta *schema.SessionMeta, restoreCfg
 	return restoredPrompt, persistFallbackPrompt
 }
 
-func (s *Session) resolveRestoredModel(client *llm.Client, profile *provider.Profile, meta *schema.SessionMeta, restoreCfg *RestoreSessionConfig) (*provider.Profile, bool, error) {
+func (s *Session) resolveRestoredModel(client *llm.Client, profile *provider.Profile, meta *schema.SessionMeta, restoreCfg *RestoreSessionConfig) (*provider.Profile, bool, liveModelEnumeration, error) {
 	modelChanged := meta.ProfileID != profile.ID() || meta.Model != profile.Model()
 	var selectedModels liveModelEnumeration
 	if restoreCfg.SelectedModel || modelChanged {
 		var resolveErr error
 		profile, selectedModels, resolveErr = resolveStartupModelProfile(client, profile, s.id, *s.providerAdapterTimeout(), restoreCfg.StartupModelListing)
 		if resolveErr != nil {
-			return nil, false, resolveErr
+			return nil, false, selectedModels, resolveErr
 		}
 	} else {
 		profile, selectedModels = resolveStartupModelProfileWithReuse(client, profile, s.id, *s.providerAdapterTimeout(), restoreCfg.StartupModelListing)
 	}
 	if err := validateVertexInteractionsModel(client, profile); err != nil {
-		return nil, false, err
+		return nil, false, selectedModels, err
 	}
 	s.profile = profile
 	// Restore the cheap/fast model routing from the persisted meta, pruning any
@@ -894,7 +903,7 @@ func (s *Session) resolveRestoredModel(client *llm.Client, profile *provider.Pro
 		s.cfg.ModelFallbacks = kept
 	}
 	s.captureModelAvailability(selectedModels)
-	return profile, modelChanged, nil
+	return profile, modelChanged, selectedModels, nil
 }
 
 func (s *Session) createRestoredJobManager() (*jobManager, error) {
@@ -1330,17 +1339,7 @@ func (s *Session) reconcileCodeWorkspaceFromTranscript(entries iter.Seq2[int, tr
 	if lastGenID == "" {
 		return
 	}
-	s.mu.Lock()
-	s.lastCodeWorkspaceGenID = lastGenID
-	s.lastCodeWorkspaceManifest = lastManifest
-	s.mu.Unlock()
-
-	ws := s.codeWorkspaceStore()
-	curGenID, _, headErr := ws.LoadHead()
-	if headErr == nil && curGenID == lastGenID {
-		return
-	}
-	if err := ws.PromoteHead(lastGenID); err != nil {
+	if err := s.codeMode.ReconcileWorkspace(lastGenID, lastManifest); err != nil {
 		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{
 			Source:  "evener",
 			Code:    "code_workspace_restore_failed",

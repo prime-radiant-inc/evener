@@ -470,7 +470,7 @@ zero model turns; model-bound transcript attention always runs the owner turn.
 **Session lock contract.** `Session.mu` guards the session's mutable state; the full
 list and the ordered lock pairs live in the `Session` struct comment
 (`agent/session.go`). Ordered pairs, outermost first: `responseSideEffectsMu > mu`,
-`delegateDeliveryMu > mu`, `metaSaveMu > mu`, `goalUpdateMu > mu`,
+`delegateDeliveryMu > mu`, `metaSaveMu > mu`, `goal.Runtime.mu > mu`,
 `notesUpdateMu > mu`. `delegateDrain` and `childCommittedSendMu` are leaves.
 
 **The forbidden re-entry.** `responseSideEffectsMu` is held across event emits

@@ -290,8 +290,8 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 		}
 	}()
 	if sendSpec != nil {
-		if slices.Contains(reservation.descriptor.ToolNameCeiling, "run_code") && s.codeWorkerPool != nil && s.codeWorkerPool.HasSpawnFn() {
-			rel, ok := s.codeWorkerPool.ReserveDescendantSlotFor(reservation.descriptor.ChildSessionID)
+		if slices.Contains(reservation.descriptor.ToolNameCeiling, "run_code") {
+			rel, ok := s.codeMode.ReserveDescendantSlot(reservation.descriptor.ChildSessionID)
 			if !ok {
 				return abortStart(errCodeWorkerHeadroomExhausted)
 			}

@@ -287,7 +287,7 @@ func (c *delegateTreeController) registerDeliveryCauseLocked(lease delegateLease
 // delivery is known to descend from the message that produced it.
 func (c *delegateTreeController) rememberDeliveryCause(deliveryID string, cause delegateCause) {
 	attentionID := delegateAttentionID(deliveryID)
-	c.attentionCauses.remember(attentionID, provenance.WithMessage(cause.lineage, cause.sessionID, attentionID))
+	c.attentionCauses.Remember(attentionID, provenance.WithMessage(cause.lineage, cause.sessionID, attentionID))
 }
 
 // stopTracksFinalizationLocked reports whether a covering subtree stop is

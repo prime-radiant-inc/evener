@@ -600,35 +600,6 @@ func TestSpawnAgent_ReasoningEffortApplied(t *testing.T) {
 	}
 }
 
-// --- stuck escalation ---
-
-// TestStuckEscalation_DoesNotChangeReasoningEffort: loop detection steers the
-// model, but it must not silently raise the session's reasoning effort. The
-// configured effort survives every detection tier.
-func TestStuckEscalation_DoesNotChangeReasoningEffort(t *testing.T) {
-	t.Parallel()
-	for _, effort := range []string{"", "low", "medium", "high", "max"} {
-		t.Run("effort="+effort, func(t *testing.T) {
-			t.Parallel()
-			dir := t.TempDir()
-			c := llm.NewClient()
-			c.Register(&fakeAdapter{name: "openai"})
-
-			sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{ReasoningEffort: effort}))
-			defer sess.Close()
-
-			for count := 1; count <= 3; count++ {
-				if msg := sess.stuckEscalation(count); msg == "" {
-					t.Fatalf("stuckEscalation(%d) returned no steering", count)
-				}
-				if got := sess.cfg.ReasoningEffort; got != effort {
-					t.Errorf("stuckEscalation(%d) changed ReasoningEffort from %q to %q", count, effort, got)
-				}
-			}
-		})
-	}
-}
-
 // --- reviewer agent is read-only ---
 
 func TestWorkflowPlugin_ReviewerIsReadOnly(t *testing.T) {

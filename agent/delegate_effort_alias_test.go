@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 )
 
@@ -156,6 +157,44 @@ func TestDelegateCreate_RegisteredAcceptsEveryVocabularyLevel(t *testing.T) {
 			}
 			aggregate := delegateAggregateSnapshot(t, root.delegateController, delegateID)
 			if got := aggregate.Descriptor.Config.ReasoningEffort; got != tc.want {
+				t.Fatalf("descriptor ReasoningEffort = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The committed descriptor carries the effort the child will really run
+// with: an inherited level is vouched against the child's ladder before the
+// descriptor freezes, so the journal, the reports, and the child's own
+// configuration agree.
+func TestDelegateDescriptorCarriesTheEffortTheChildVouchesFor(t *testing.T) {
+	t.Parallel()
+	astra := withEffortLevels(NewOpenAIProfile("gpt-6.3-astra"), "persistent", "low", "medium", "high")
+	cases := []struct {
+		name string
+		// parent is the effort the parent runs at; child is the model the
+		// delegate is spawned on.
+		parent string
+		child  *provider.Profile
+		want   string
+	}{
+		{name: "a child model without the level", parent: "persistent", child: NewOpenAIProfile("gpt-5.2"), want: ""},
+		{name: "the advertising model", parent: "persistent", child: astra, want: "persistent"},
+		{name: "a fixed tier survives a child ladder that omits it", parent: "high", child: withEffortLevels(NewOpenAIProfile("gpt-5.2"), "low", "medium"), want: "high"},
+		{name: "an explicit none survives inheritance", parent: "none", child: NewOpenAIProfile("gpt-5.2"), want: "none"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			parent := newSession(t, withProfile(astra), withStateDir(t.TempDir()), withConfig(SessionConfig{ReasoningEffort: tc.parent}))
+			descriptor, _, err := (delegateRuntime{owner: parent}).describe(
+				context.Background(), delegateArgs{Task: "task"}, "brief", "", nil,
+				subagentModelSelection{profile: tc.child}, nil,
+			)
+			if err != nil {
+				t.Fatalf("describe: %v", err)
+			}
+			if got := descriptor.Config.ReasoningEffort; got != tc.want {
 				t.Fatalf("descriptor ReasoningEffort = %q, want %q", got, tc.want)
 			}
 		})

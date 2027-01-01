@@ -126,6 +126,26 @@ struct LaunchFormGuardTests {
 
     // MARK: Attachment storage
 
+    @Test func pickingAndRemovingFilesSavesTheRemainingFileOffTheMainThread() async throws {
+        let hub = try LaunchHub()
+        let storage = FlakyPersistence { $0 is SavedLaunchAttachments && Thread.isMainThread }
+        let store = makeStore(hub, persistence: storage)
+        for byte in [UInt8(1), 2] {
+            try await store.prepareAttachment(insertingAt: { $0.endIndex..<$0.endIndex }) {
+                ComposerAttachment(marker: 0, kind: .file, mediaType: "text/plain", data: Data([byte]), name: "\(byte).txt")
+            }.value
+        }
+        store.flushDraft()
+        #expect(store.storageProblem == nil)
+        store.removeAttachment(marker: 1)
+        store.retire()
+        #expect(store.storageProblem == nil)
+        let reopened = makeStore(hub, persistence: storage)
+        #expect(reopened.stagedAttachments.map(\.data) == [Data([2])])
+        #expect(reopened.promptAttachmentAnchors.map(\.marker) == [2])
+        await hub.shutDown()
+    }
+
     @Test func typingNeverRewritesTheAttachments() async throws {
         let hub = try LaunchHub()
         let persistence = CountingPersistence()

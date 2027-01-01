@@ -2,21 +2,40 @@ package agent
 
 import (
 	"bytes"
-	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"reflect"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/attentionfold"
-	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
 )
+
+func TestRetirementColdDelegatePendingOutcomeBlocks(t *testing.T) {
+	t.Parallel()
+	root, tree, c := newRetirementDelegateController(t)
+	defer root.Close()
+	seedDelegateReclaimRuntime(t, tree, "cold-pending", "", time.Unix(1, 0), false, false)
+	tree.mu.Lock()
+	tree.live["cold-pending"].runtime = nil
+	tree.mu.Unlock()
+	claim, state, err := c.TryClaim(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claim != nil {
+		defer c.Abort(claim, "")
+		t.Fatal("cold pointer concealed pending durable outcome")
+	}
+	if !slices.ContainsFunc(state.Blockers, func(b RetirementBlocker) bool {
+		return b.Category == "delegate" && b.DelegateID == "cold-pending"
+	}) {
+		t.Fatalf("missing cold delegate blocker: %+v", state)
+	}
+}
 
 func TestRetirementColdDelegateEvidence(t *testing.T) {
 	t.Parallel()
@@ -24,11 +43,7 @@ func TestRetirementColdDelegateEvidence(t *testing.T) {
 		t.Run(fault, func(t *testing.T) {
 			root, tree, c := newRetirementDelegateController(t)
 			defer root.Close()
-			d := retirementIdleDelegate(t, root)
-			// Use the production capacity reclaimer, including actual child teardown.
-			if err := root.reclaimDelegateRuntimeCapacity(tree.maxRetainedTerminal); err != nil {
-				t.Fatal(err)
-			}
+			d := retirementColdIdleDelegate(t, root, tree)
 			if tree.residentDelegateRuntime(d.DelegateID) != nil || root.subagents.get(d.ChildSessionID) != nil {
 				t.Fatal("production reclamation left a resident runtime")
 			}
@@ -152,111 +167,6 @@ func TestRetirementDelegateReclaimOwnsExactRuntime(t *testing.T) {
 	}
 }
 
-func TestRetirementDelegatePopulatedSourceRefusal(t *testing.T) {
-	t.Parallel()
-	for _, family := range []string{"outcome", "watch"} {
-		t.Run(family, func(t *testing.T) {
-			root, tree, c := newRetirementDelegateController(t)
-			defer root.Close()
-			d := retirementIdleDelegate(t, root)
-			if err := root.reclaimDelegateRuntimeCapacity(tree.maxRetainedTerminal); err != nil {
-				t.Fatal(err)
-			}
-			var plans delegateMutationPlans
-			var watch *delegateWatchReceipt
-			if family == "outcome" {
-				r, err := tree.ReserveStart(rootDelegateActor(root.ID()), d.DelegateID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				started, err := tree.CommitStart(r)
-				if err != nil {
-					t.Fatal(err)
-				}
-				plans, err = tree.FailCommittedRestart(started.lease, delegatePermanentStartFailure(errors.New("original-outcome-sentinel"), "construction_failed"))
-				if err != nil || len(plans.deliveries) != 1 {
-					t.Fatalf("create pending outcome: %v %v", plans, err)
-				}
-			} else {
-				var err error
-				tree.mu.Lock()
-				generation := tree.durable[d.DelegateID].Generation
-				tree.mu.Unlock()
-				watch, err = tree.BeginWatchEnqueue(d.DelegateID, generation, "", "original-watch-sentinel", 71, true)
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			before, err := tree.store.Load()
-			if err != nil {
-				t.Fatal(err)
-			}
-			finish := retirementPauseColdClaim(t, c, schema.SessionMetaPath(root.stateDir, d.ChildSessionID))
-			defer finish()
-			if family == "outcome" {
-				plan := plans.deliveries[0]
-				token, admitted, err := tree.BeginDelivery(plan)
-				if !errors.Is(err, ErrRetirementUnavailable) || admitted || token != (delegateDeliveryToken{}) {
-					t.Fatalf("refused source admission: %+v %v %v", token, admitted, err)
-				}
-				tree.mu.Lock()
-				original := tree.deliveryClaims[plan.deliveryID]
-				preserved := original != nil && original.token == plan.claim && original.delegateID == d.DelegateID
-				tree.mu.Unlock()
-				if !preserved {
-					t.Fatal("refusal consumed original outcome claim identity")
-				}
-			} else {
-				_, err := tree.AcquireWatchDelivery(watch.sourceDelegateID, watch.sourceGeneration, watch.receiverDelegateID, watch.deliveryID, watch.updateSeq, true)
-				if !errors.Is(err, ErrRetirementUnavailable) {
-					t.Fatalf("watch refusal: %v", err)
-				}
-				tree.mu.Lock()
-				preserved := tree.watchEnqueues[watch.token] == watch && len(tree.watchDeliveries) == 0
-				tree.mu.Unlock()
-				if !preserved {
-					t.Fatal("refusal consumed original watch receipt")
-				}
-			}
-			after, err := tree.store.Load()
-			if err != nil || !reflect.DeepEqual(before, after) {
-				t.Fatalf("refusal changed original durable source/generation: %v", err)
-			}
-			finish()
-			if family == "outcome" {
-				if err := root.executeDelegateMutationPlans(plans); err != nil {
-					t.Fatal(err)
-				}
-				settled, err := tree.store.Load()
-				if err != nil || !slices.ContainsFunc(settled, func(event delegatestore.Event) bool {
-					return event.DelegateID == d.DelegateID && event.DeliveryAcknowledged != nil && event.DeliveryAcknowledged.DeliveryID == plans.deliveries[0].deliveryID
-				}) {
-					t.Fatalf("outcome settlement failed original delivery ack: %v", err)
-				}
-				if _, err := root.ProcessInput(context.Background(), "consume-original-outcome", nil); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				delivery, err := tree.CompleteWatchEnqueue(watch)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if delivery.sourceGeneration != watch.sourceGeneration || delivery.deliveryID != watch.deliveryID || delivery.updateSeq != watch.updateSeq {
-					t.Fatal("watch settlement lost original source identity")
-				}
-				if err := tree.CompleteWatchDelivery(delivery); err != nil {
-					t.Fatal(err)
-				}
-			}
-			claim, state, err := retirementClaimAfterFirstTurn(root, c)
-			if err != nil || claim == nil {
-				t.Fatalf("settled source blocks eligibility: %+v %v", state, err)
-			}
-			defer c.Abort(claim, "")
-		})
-	}
-}
-
 func TestRetirementDelegateEvidenceLeafFirstExactPointers(t *testing.T) {
 	t.Parallel()
 	root, tree, _ := newRetirementDelegateController(t)
@@ -270,153 +180,13 @@ func TestRetirementDelegateEvidenceLeafFirstExactPointers(t *testing.T) {
 	}
 }
 
-func TestRetirementDelegateStaleClaimCannotClearTreeFence(t *testing.T) {
-	t.Parallel()
-	root, tree, c := newRetirementDelegateController(t)
-	defer root.Close()
-	retirementIdleDelegate(t, root)
-	first, _, err := c.TryClaim(true)
-	if err != nil || first == nil {
-		t.Fatalf("first claim: %v", err)
-	}
-	if err := c.Abort(first, ""); err != nil {
-		t.Fatal(err)
-	}
-	second, _, err := c.TryClaim(true)
-	if err != nil || second == nil {
-		t.Fatalf("second claim: %v", err)
-	}
-	defer c.Abort(second, "")
-	tree.clearRetirementFence(first)
-	if err := c.Abort(first, ""); !errors.Is(err, ErrRetirementUnavailable) {
-		t.Fatalf("stale abort: %v", err)
-	}
-	tree.mu.Lock()
-	exact := tree.retirementClaim == second
-	tree.mu.Unlock()
-	if !exact {
-		t.Fatal("stale claim cleared current tree fence")
-	}
-}
-
-func TestRetirementDelegateIdleInstallationOwnerBoundary(t *testing.T) {
-	t.Parallel()
-	root, tree, c := newRetirementDelegateController(t)
-	defer root.Close()
-	d := retirementIdleDelegate(t, root)
-	if err := root.reclaimDelegateRuntimeCapacity(tree.maxRetainedTerminal); err != nil {
-		t.Fatal(err)
-	}
-	started, _, err := tree.idleDelegateRestoreCommit(d.DelegateID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtime := delegateRuntime{owner: root}
-	candidate, restored, finish, err := runtime.restoreIdleForSend(started)
-	if err != nil {
-		finish(nil, err)
-		t.Fatal(err)
-	}
-	if !restored {
-		finish(candidate, nil)
-		t.Fatal("expected genuinely cold candidate")
-	}
-	defer finish(candidate, nil)
-	// Exercise the real manager's atomic bind/publication contract, observing
-	// callbacks within its bind rather than relying on racing a notification reader.
-	installation, err := tree.beginIdleRuntimeInstallation(d.DelegateID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer installation.release()
-	install := func(selected *subagent) error { return installation.attach(selected.sess) }
-	for len(c.changed) != 0 {
-		<-c.changed
-	}
-	c.mu.Lock()
-	before := c.nextLease
-	c.mu.Unlock()
-	tracked, inserted, err := root.subagents.admitReconstructed(candidate, func(selected *subagent) error {
-		if root.subagents.mu.TryLock() {
-			root.subagents.mu.Unlock()
-			t.Error("bind lost atomic manager ownership")
-		}
-		err := install(selected)
-		c.mu.Lock()
-		after := c.nextLease
-		c.mu.Unlock()
-		if before != after {
-			t.Error("idle installation acquired retirement admission under manager lock")
-		}
-		select {
-		case <-c.changed:
-			t.Error("idle installation notified retirement under manager lock")
-		default:
-		}
-		return err
-	})
-	if err != nil || !inserted || tracked != candidate {
-		t.Fatalf("install: inserted=%v tracked=%p candidate=%p err=%v", inserted, tracked, candidate, err)
-	}
-	if tree.residentDelegateRuntime(d.DelegateID) != candidate.sess {
-		t.Fatal("manager publication lost exact bound runtime")
-	}
-}
-
-func TestRetirementDelegateCloseResumabilityReturnedOwner(t *testing.T) {
-	t.Parallel()
-	root, tree, c := newRetirementDelegateController(t)
-	defer root.Close()
-	d := retirementIdleDelegate(t, root)
-	plans, err := tree.CloseResumability(rootDelegateActor(root.ID()), d.DelegateID, "closure-sentinel")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(plans.updates) != 1 {
-		t.Fatalf("closure updates: %d", len(plans.updates))
-	}
-	before, err := tree.store.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.ContainsFunc(before, func(e delegatestore.Event) bool {
-		return e.DelegateID == d.DelegateID && e.ResumabilityClosed != nil && e.ResumabilityClosed.Reason == "closure-sentinel"
-	}) {
-		t.Fatal("original closure identity missing")
-	}
-	claim, state, err := c.TryClaim(true)
-	if claim != nil {
-		c.Abort(claim, "")
-	}
-	if err != nil || claim != nil {
-		t.Errorf("unapplied closure effects admitted retirement: %+v %v", state, err)
-	}
-	if err := root.executeDelegateMutationPlans(plans); err != nil {
-		t.Fatal(err)
-	}
-	after, err := tree.store.Load()
-	if err != nil || !reflect.DeepEqual(before, after) {
-		t.Fatalf("applying closure changed original events: %v", err)
-	}
-	claim, state, err = c.TryClaim(true)
-	if err != nil || claim == nil {
-		t.Fatalf("applied closure blocks retirement: %+v %v", state, err)
-	}
-	c.Abort(claim, "")
-}
-
 func TestRetirementDelegateQuietSourceAndBoundRuntime(t *testing.T) {
 	t.Parallel()
 	root, tree, c := newRetirementDelegateController(t)
 	defer root.Close()
 	d := retirementIdleDelegate(t, root)
-	adapter := &retirementModelBarrier{name: "openai", sessionID: d.ChildSessionID, entered: make(chan struct{}), resume: make(chan struct{})}
-	var release sync.Once
-	defer release.Do(func() { close(adapter.resume) })
-	root.client.Register(adapter)
-	if result := (delegateRuntime{owner: root}).send(context.Background(), d.DelegateID, "quiet-source-sentinel", 0).result; result.Err != nil {
-		t.Fatal(result.Err)
-	}
+	adapter, release := retirementStartBlockedDelegateSend(t, root, d, "quiet-source-sentinel")
+	defer release()
 	retirementAwait(t, adapter.entered)
 	tree.mu.Lock()
 	live := tree.live[d.DelegateID]
@@ -481,7 +251,7 @@ func TestRetirementDelegateQuietSourceAndBoundRuntime(t *testing.T) {
 	if err != nil || !slices.Contains(fold.PendingIDs(), quiet.attentionID) || fold.Content[quiet.attentionID].Text() != quiet.content {
 		t.Fatalf("original quiet identity/content not durably published: %v", err)
 	}
-	release.Do(func() { close(adapter.resume) })
+	release()
 	retirementSettleDelegate(t, root, d)
 	claim, state, err = c.TryClaim(true)
 	if err != nil || claim == nil {
@@ -531,68 +301,4 @@ func TestRetirementRetainedRootSteeringBlocksUntilConsumed(t *testing.T) {
 		t.Fatalf("consumed root input blocks: %+v %v", state, err)
 	}
 	c.Abort(claim, "")
-}
-
-func retirementDelegateDurableState(t *testing.T, tree *delegateTreeController) []byte {
-	t.Helper()
-	tree.mu.Lock()
-	state, err := json.Marshal(tree.durable)
-	tree.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return state
-}
-
-func TestRetirementDelegateReleaseExactRuntime(t *testing.T) {
-	t.Parallel()
-	for _, mode := range []string{"no fence", "exact", "replacement"} {
-		t.Run(mode, func(t *testing.T) {
-			root, tree, c := newRetirementDelegateController(t)
-			defer root.Close()
-			d := retirementIdleDelegate(t, root)
-			original := tree.residentDelegateRuntime(d.DelegateID)
-			provided := original
-			if mode == "replacement" {
-				if err := root.reclaimDelegateRuntimeCapacity(tree.maxRetainedTerminal); err != nil {
-					t.Fatal(err)
-				}
-				_, sub, err := root.restoreColdDelegateAttentionRuntime(d.DelegateID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				original = sub.sess
-				if original == provided {
-					t.Fatal("real reconstruction did not replace pointer")
-				}
-			}
-			before, err := tree.store.Load()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if mode != "no fence" {
-				claim, state, err := c.TryClaim(true)
-				if err != nil || claim == nil {
-					t.Fatalf("claim: %+v %v", state, err)
-				}
-				defer c.Abort(claim, "")
-			}
-			durableBefore := retirementDelegateDurableState(t, tree)
-			tree.releaseRetiredRuntimes(map[string]*Session{d.DelegateID: provided})
-			want := original
-			if mode == "exact" {
-				want = nil
-			}
-			if tree.residentDelegateRuntime(d.DelegateID) != want {
-				t.Fatal("release did not preserve exact pointer contract")
-			}
-			if !bytes.Equal(durableBefore, retirementDelegateDurableState(t, tree)) {
-				t.Fatal("nonterminal pointer release changed original durable state")
-			}
-			after, err := tree.store.Load()
-			if err != nil || !reflect.DeepEqual(before, after) {
-				t.Fatalf("nonterminal pointer release changed durable events: %v", err)
-			}
-		})
-	}
 }

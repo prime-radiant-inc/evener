@@ -10,31 +10,30 @@ struct BoardMasthead: View {
     let hub: HubScope
     let name: String
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
     var body: some View {
         HStack(spacing: Space.s) {
             title
             Spacer(minLength: 0)
-            liveOrder
+            liveOrder.fixedSize()
         }
         .padding(.horizontal, Metrics.pageMargin)
     }
 
     private var title: some View {
         Menu {
-            BoardHubMenu(hub: hub)
+            BoardHubMenu(hub: hub, name: name)
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(verbatim: name)
                     .textStyle(.largeTitle)
                     .foregroundStyle(Theme.ink)
-                    .multilineTextAlignment(.leading)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                     .minimumScaleFactor(0.75)
                 Image(systemName: "chevron.down")
                     .font(.system(.title3, design: .default, weight: .semibold))
                     .foregroundStyle(Theme.inkTertiary)
+                    .fixedSize()
                     .accessibilityHidden(true)
             }
             .frame(minHeight: Metrics.minimumTarget)
@@ -72,6 +71,7 @@ struct BoardMasthead: View {
 /// pairing another.
 private struct BoardHubMenu: View {
     let hub: HubScope
+    let name: String
 
     @Environment(AppModel.self) private var app
 
@@ -113,7 +113,7 @@ private struct BoardHubMenu: View {
                 .accessibilityIdentifier("board.hubMenu.leaveDemo")
             }
         } header: {
-            details
+            Text("\(name)\n\(details)", comment: "The full hub name, followed by its address and version or demo details.")
         }
     }
 

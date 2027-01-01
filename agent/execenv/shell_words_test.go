@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -32,9 +33,7 @@ func fixturePathEnv(dirs ...string) []string {
 func fixtureBin(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "fixtures")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	mkdirAll(t, dir)
 	return dir
 }
 
@@ -316,9 +315,7 @@ func TestExecCommandFastPathMatchesTheShell(t *testing.T) {
 
 	root := t.TempDir()
 	bin := filepath.Join(root, ".venv", "bin")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	mkdirAll(t, bin)
 	tool := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done\n"
 	argPath := filepath.Join(bin, "argvdump")
 	nonExecutable := filepath.Join(root, "noexec")
@@ -333,9 +330,7 @@ func TestExecCommandFastPathMatchesTheShell(t *testing.T) {
 	writeExecFixture(t, plainText, "exit 0\n")
 	writeExecFixture(t, strayNUL, "exit 3\x00junk\n")
 	writeExecFixture(t, emptyFile, "")
-	if err := os.WriteFile(nonExecutable, []byte("#!/bin/sh\nexit 0\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, nonExecutable, "#!/bin/sh\nexit 0\n")
 	// fastPath marks the commands that must run as argv; the rest are the
 	// classifier's refusals and must reach the shell unchanged.
 	cases := []struct {
@@ -419,9 +414,7 @@ func TestExecCommandKeepsTheShellWhenBashEnvIsSet(t *testing.T) {
 
 	root := t.TempDir()
 	bashEnv := filepath.Join(root, "bashenv")
-	if err := os.WriteFile(bashEnv, []byte("git() { echo shadowed; }\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, bashEnv, "git() { echo shadowed; }\n")
 
 	// Through the shell, the sourced function wins over the git binary.
 	shellEnv := NewLocalExecutionEnvironment(root)
@@ -535,9 +528,7 @@ func TestExecCommandKeepsTheShellForAPathThatIsNotExecutable(t *testing.T) {
 	strayNUL := writeExec("nultext", "exit 3\x00junk\n")
 	emptyFile := writeExec("empty", "")
 	notExecutable := filepath.Join(root, "noexec")
-	if err := os.WriteFile(notExecutable, []byte("#!/bin/sh\nexit 0\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, notExecutable, "#!/bin/sh\nexit 0\n")
 	dir := filepath.Join(root, "adir")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -639,9 +630,7 @@ func TestArgvStartFailureReportsTheShellStatus(t *testing.T) {
 	// A file that exists, with the shebang the classifier accepts, and no
 	// execute bit: bash reports 126.
 	notExecutable := filepath.Join(root, "noexec")
-	if err := os.WriteFile(notExecutable, []byte("#!/bin/sh\nexit 0\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, notExecutable, "#!/bin/sh\nexit 0\n")
 	// A name no file answers to: bash reports 127.
 	missing := filepath.Join(root, "missing")
 
@@ -717,9 +706,7 @@ func TestExecCommandReportsAStartRefusalAsTheShellStatus(t *testing.T) {
 
 	root := t.TempDir()
 	notExecutableInterp := filepath.Join(root, "interp-noexec")
-	if err := os.WriteFile(notExecutableInterp, []byte("not a program\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, notExecutableInterp, "not a program\n")
 	badInterp := filepath.Join(root, "bad-interp")
 	writeExecFixture(t, badInterp, "#!"+notExecutableInterp+"\n")
 	missingInterp := filepath.Join(root, "missing-interp")
@@ -869,4 +856,335 @@ func (f *recordingCommandFactory) Argv(name string, args ...string) commandRunti
 		return f.delegate.Argv(name, args...)
 	}
 	return inertCommandRuntime{}
+}
+
+// The guards in this file answer one question each: where would bash and a
+// direct exec of the same words disagree? Every case is proven against bash,
+// the oracle, by running the command string both ways — forced through the
+// shell and through ExecCommand's choice — and comparing what the program sees.
+// A command's own non-zero exit is a result here, not a test failure.
+
+// guardEnv returns an environment rooted at root whose child inherits inherited,
+// and whose factory records the runtime choice while delegating to the real one,
+// so the recorded run also produces real output and a real exit status.
+func guardEnv(t *testing.T, root string, inherited []string) (*LocalExecutionEnvironment, *recordingCommandFactory) {
+	t.Helper()
+	env := NewLocalExecutionEnvironment(root)
+	factory := &recordingCommandFactory{delegate: systemCommandRuntimeFactory{}}
+	env.commandFactory = factory
+	env.inheritedEnv = func() []string { return inherited }
+	t.Cleanup(env.Cleanup)
+	return env, factory
+}
+
+// runBothWays runs command through the forced shell and through ExecCommand's
+// choice, both rooted at root and in workingDir. It returns the shell result,
+// the fast-path result, and the factory that recorded the fast-path route.
+//
+// The oracle arm goes through execPreparedCommand with env.commands().Shell, the
+// way TestExecCommandFastPathMatchesTheShell does. Calling ExecCommand there
+// instead would take the fast path too, and comparing the fast path with itself
+// proves nothing.
+func runBothWays(t *testing.T, root string, inherited []string, command, workingDir string) (shell ExecResult, fast ExecResult, factory *recordingCommandFactory) {
+	t.Helper()
+	shellEnv, _ := guardEnv(t, root, inherited)
+	shell, shellErr := shellEnv.execPreparedCommand(context.Background(), shellEnv.commands().Shell(command), 5000, workingDir, nil)
+
+	env, factory := guardEnv(t, root, inherited)
+	fast, fastErr := env.ExecCommand(context.Background(), command, 5000, workingDir, nil)
+	if (fastErr == nil) != (shellErr == nil) {
+		t.Fatalf("%q: ExecCommand error %v, the shell error %v", command, fastErr, shellErr)
+	}
+	return shell, fast, factory
+}
+
+// TestExecCommandKeepsTheShellForABareNameTheKernelCannotLoad pins that a bare
+// name resolving to a file the kernel cannot load keeps the shell. A bare name
+// resolves through the child PATH, and the file it resolves to need not be a
+// format execve runs: an executable, shebang-less script (a venv's
+// console script, for instance) is run by bash as a shell script, where an argv
+// runtime fails with ENOEXEC and the caller sees 127 instead of the script's own
+// exit status. The resolved PATH target must pass the same kernelLoadsProgram
+// check the path-shaped branch applies.
+func TestExecCommandKeepsTheShellForABareNameTheKernelCannotLoad(t *testing.T) {
+	t.Parallel()
+	if runtimeGOOS == "windows" {
+		t.Skip("POSIX exec semantics do not apply on windows")
+	}
+
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	mkdirAll(t, bin)
+	// Exits 7 with no shebang: bash runs the contents and reports 7, execve
+	// reports ENOEXEC.
+	writeExecFixture(t, filepath.Join(bin, "plainscript"), "exit 7\n")
+	writeExecFixture(t, filepath.Join(bin, "shebangscript"), "#!/bin/sh\nexit 7\n")
+	inherited := fixturePathEnv(bin, "/usr/local/bin", "/usr/bin", "/bin")
+
+	shell, fast, factory := runBothWays(t, root, inherited, "plainscript", "")
+	if shell.ExitCode != 7 {
+		t.Fatalf("bash did not run the shebang-less script's contents: exit %d stderr %q", shell.ExitCode, shell.Stderr)
+	}
+	if fast.ExitCode != shell.ExitCode || fast.Stdout != shell.Stdout || fast.Stderr != shell.Stderr {
+		t.Fatalf("ExecCommand gave %q/%q exit %d, the shell gave %q/%q exit %d",
+			fast.Stdout, fast.Stderr, fast.ExitCode, shell.Stdout, shell.Stderr, shell.ExitCode)
+	}
+	if len(factory.argv) != 0 {
+		t.Fatalf("a bare name resolving to a file the kernel cannot load ran as argv %q, want the shell", factory.argv)
+	}
+
+	// The same lookup for a shebang script may still take the fast path, so the
+	// guard is the format check and not "a bare name that came from PATH".
+	_, fast, factory = runBothWays(t, root, inherited, "shebangscript", "")
+	if fast.ExitCode != 7 {
+		t.Fatalf("shebang script exit = %d, want 7", fast.ExitCode)
+	}
+	if len(factory.argv) != 1 || !slices.Equal(factory.argv[0], []string{"shebangscript"}) {
+		t.Fatalf("argv = %q, want the shebang script on the fast path", factory.argv)
+	}
+}
+
+// TestExecCommandKeepsTheShellForARelativePathEntry pins that a relative PATH
+// entry keeps the shell. bash
+// resolves a relative PATH component against the directory the command runs in;
+// a lookup done by this process would resolve it against Evener's own directory
+// and could fall through to a later absolute entry, running a different program
+// entirely. With PATH=bin:<system>, a project-local bin/pwtool and a system
+// pwtool, bash runs the project's tool where a process-relative lookup finds the
+// system one.
+func TestExecCommandKeepsTheShellForARelativePathEntry(t *testing.T) {
+	t.Parallel()
+	if runtimeGOOS == "windows" {
+		t.Skip("POSIX PATH contract does not apply on windows")
+	}
+
+	root := t.TempDir()
+	projectBin := filepath.Join(root, "bin")
+	mkdirAll(t, projectBin)
+	systemBin := filepath.Join(t.TempDir(), "systembin")
+	mkdirAll(t, systemBin)
+	// Same program name in both places, distinguished by output.
+	writeExecFixture(t, filepath.Join(projectBin, "pwtool"), "#!/bin/sh\necho project\n")
+	writeExecFixture(t, filepath.Join(systemBin, "pwtool"), "#!/bin/sh\necho system\n")
+
+	// A relative first component and an absolute second one: the shape bash
+	// resolves against the command's own directory.
+	relativePath := envvars.Path.Name + "=" + strings.Join([]string{"bin", systemBin, "/usr/bin", "/bin"}, string(os.PathListSeparator))
+	inherited := []string{relativePath, "HOME=/nonexistent-test-home"}
+
+	shell, fast, factory := runBothWays(t, root, inherited, "pwtool", "")
+	if strings.TrimSpace(shell.Stdout) != "project" {
+		t.Fatalf("bash did not run the project-local tool: stdout=%q stderr=%q", shell.Stdout, shell.Stderr)
+	}
+	if fast.Stdout != shell.Stdout || fast.ExitCode != shell.ExitCode {
+		t.Fatalf("ExecCommand gave %q exit %d, the shell gave %q exit %d", fast.Stdout, fast.ExitCode, shell.Stdout, shell.ExitCode)
+	}
+	if len(factory.argv) != 0 {
+		t.Fatalf("a command whose PATH holds a relative component ran as argv %q, want the shell", factory.argv)
+	}
+}
+
+// TestExecCommandKeepsTheShellForAnExportedFunction pins that an exported shell
+// function keeps the shell. $BASH_ENV
+// is not the only way a shell function arrives: bash imports an exported
+// function definition from a BASH_FUNC_<name>%% environment entry, and the
+// default environment filter passes such an entry through. With BASH_ENV unset,
+// an argv runtime would run the binary and silently skip the user's wrapper.
+func TestExecCommandKeepsTheShellForAnExportedFunction(t *testing.T) {
+	t.Parallel()
+	if runtimeGOOS == "windows" {
+		t.Skip("POSIX shell contract does not apply on windows")
+	}
+
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	mkdirAll(t, bin)
+	writeExecFixture(t, filepath.Join(bin, "shadowtool"), "#!/bin/sh\necho binary\n")
+
+	// The entry bash reads as `shadowtool() { echo shadowed; }`, exactly as an
+	// exporting parent shell leaves it. No BASH_ENV is set.
+	exported := "BASH_FUNC_shadowtool%%=() {  echo shadowed\n}"
+	inherited := append(fixturePathEnv(bin, "/usr/local/bin", "/usr/bin", "/bin"), exported)
+
+	shell, fast, factory := runBothWays(t, root, inherited, "shadowtool", "")
+	if strings.TrimSpace(shell.Stdout) != "shadowed" {
+		t.Fatalf("bash did not import the exported function: stdout=%q stderr=%q", shell.Stdout, shell.Stderr)
+	}
+	if fast.Stdout != shell.Stdout || fast.ExitCode != shell.ExitCode {
+		t.Fatalf("ExecCommand gave %q exit %d, the shell gave %q exit %d", fast.Stdout, fast.ExitCode, shell.Stdout, shell.ExitCode)
+	}
+	if len(factory.argv) != 0 {
+		t.Fatalf("a command shadowed by an exported function ran as argv %q, want the shell", factory.argv)
+	}
+
+	// A function for a different name does not shadow this program, so the fast
+	// path stays available.
+	other := append(fixturePathEnv(bin, "/usr/local/bin", "/usr/bin", "/bin"), "BASH_FUNC_unrelated%%=() {  echo x\n}")
+	env, otherFactory := guardEnv(t, root, other)
+	if _, err := env.ExecCommand(context.Background(), "shadowtool", 5000, "", nil); err != nil {
+		t.Fatalf("ExecCommand: %v", err)
+	}
+	if len(otherFactory.argv) != 1 || !slices.Equal(otherFactory.argv[0], []string{"shadowtool"}) {
+		t.Fatalf("argv = %q, want the fast path for a name no function shadows", otherFactory.argv)
+	}
+}
+
+// TestExecCommandFastPathMatchesTheShellOnPWD pins that the fast path reports the
+// same PWD the shell would. A command runs in the prepared working directory, but
+// the argv child inherits this process's own $PWD; bash reconciles PWD with the
+// directory it actually runs in. A tool that reads PWD as its project root would
+// otherwise see the wrong one.
+func TestExecCommandFastPathMatchesTheShellOnPWD(t *testing.T) {
+	t.Parallel()
+	if runtimeGOOS == "windows" {
+		t.Skip("POSIX shell contract does not apply on windows")
+	}
+	if _, err := execLookPath("printenv"); err != nil {
+		t.Skip("printenv not available")
+	}
+
+	root := t.TempDir()
+	sub := filepath.Join(root, "project")
+	mkdirAll(t, sub)
+	// TMPDIR is a symlink on macOS, so the run directory the process chdirs to
+	// and the spelling bash reports must be compared through the resolved path.
+	want, err := filepath.EvalSymlinks(sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inherited := fixturePathEnv("/usr/local/bin", "/usr/bin", "/bin")
+
+	shell, fast, factory := runBothWays(t, root, inherited, "printenv PWD", sub)
+	if len(factory.argv) != 1 {
+		t.Fatalf("route = argv %q shell %q, want the fast path", factory.argv, factory.shell)
+	}
+	if fast.Stdout != shell.Stdout {
+		t.Fatalf("fast-path PWD = %q, the shell's PWD = %q", fast.Stdout, shell.Stdout)
+	}
+	if got := strings.TrimSpace(fast.Stdout); got != want {
+		t.Fatalf("PWD = %q, want the working directory %q", got, want)
+	}
+}
+
+// TestReconcilePWDEnv pins the reconciliation itself: it keeps an inherited PWD
+// that still names the run directory (preserving a logical spelling reached
+// through a symlink, as bash does), replaces one that does not, adds PWD when the
+// environment has none, and never leaves two.
+func TestReconcilePWDEnv(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real")
+	mkdirAll(t, realDir)
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(realDir, link); err != nil {
+		t.Fatal(err)
+	}
+	physical, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		env  []string
+		dir  string
+		want string
+	}{
+		{"foreign PWD is replaced", []string{"PWD=/elsewhere", "KEEP=1"}, link, physical},
+		{"missing PWD is added", []string{"KEEP=1"}, link, physical},
+		{"PWD naming the same directory is kept", []string{"PWD=" + link, "KEEP=1"}, link, link},
+		{"PWD naming the physical path is kept", []string{"PWD=" + physical, "KEEP=1"}, link, physical},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := reconcilePWDEnv(slices.Clone(tc.env), tc.dir)
+			var pwds []string
+			for _, kv := range got {
+				if value, ok := strings.CutPrefix(kv, pwdEnvPrefix); ok {
+					pwds = append(pwds, value)
+				}
+			}
+			if len(pwds) != 1 || pwds[0] != tc.want {
+				t.Fatalf("PWD entries = %q, want exactly %q", pwds, tc.want)
+			}
+			for _, kv := range tc.env {
+				if strings.HasPrefix(kv, pwdEnvPrefix) {
+					continue
+				}
+				if !slices.Contains(got, kv) {
+					t.Fatalf("reconcilePWDEnv dropped %q from %q", kv, got)
+				}
+			}
+		})
+	}
+}
+
+// TestShellEscapeArgsIsPOSIXShellOnly pins the scope the ShellEscapeArgs doc
+// states: the rendered line is quoted for a POSIX shell, and Windows callers
+// must not use it to build an ExecCommand string, because cmd.exe treats a
+// single quote as ordinary text. The quoting itself is deliberately unchanged;
+// this test freezes the bytes that scope statement describes and proves the
+// POSIX half of the contract against a real sh.
+func TestShellEscapeArgsIsPOSIXShellOnly(t *testing.T) {
+	// '&' is a POSIX metacharacter, so the whole token is single-quoted and a
+	// POSIX shell passes it through as one literal argument. On cmd.exe the same
+	// token is not quoted at all — the apostrophes are data and '&' still
+	// separates commands (see the doc comment).
+	in := "a & calc &"
+	if got, want := ShellEscapeArgs(in), "'a & calc &'"; got != want {
+		t.Fatalf("ShellEscapeArgs(%q) = %q, want %q", in, got, want)
+	}
+	if got, want := ShellEscapeArgs("echo", in), "echo 'a & calc &'"; got != want {
+		t.Fatalf("ShellEscapeArgs(echo, %q) = %q, want %q", in, got, want)
+	}
+	// '%' is not a POSIX metacharacter, so it stays bare by allow-list design.
+	// cmd.exe would expand this token as %VAR%, which is exactly why a Windows
+	// caller must exec from an argument vector (ExecArgv) instead.
+	if got, want := ShellEscapeArgs("%VAR%"), "%VAR%"; got != want {
+		t.Fatalf("ShellEscapeArgs(%%VAR%%) = %q, want the bare %q", got, want)
+	}
+
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skipf("no POSIX sh on PATH: %v", err)
+	}
+	out, err := exec.Command(sh, "-c", "printf '%s' "+ShellEscapeArgs(in)).Output()
+	if err != nil {
+		t.Fatalf("sh rejected ShellEscapeArgs(%q): %v", in, err)
+	}
+	if string(out) != in {
+		t.Fatalf("ShellEscapeArgs(%q) round-tripped through sh to %q", in, out)
+	}
+}
+
+func TestShellEscapeArgs(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "simple", args: []string{"echo", "hello"}, want: "echo hello"},
+		{name: "empty argument", args: []string{""}, want: "''"},
+		{name: "space", args: []string{"echo", "hello world"}, want: "echo 'hello world'"},
+		{name: "single quote", args: []string{"it's"}, want: `'it'\''s'`},
+		{name: "shell syntax", args: []string{"$(rm -rf /)"}, want: "'$(rm -rf /)'"},
+		{name: "no arguments", args: nil, want: ""},
+		{name: "multiple arguments", args: []string{"git", "commit", "-m", "fix: issue #42"}, want: "git commit -m 'fix: issue #42'"},
+		{name: "plain word", args: []string{"plainword"}, want: "plainword"},
+		{name: "single spaced argument", args: []string{"a b"}, want: "'a b'"},
+		{name: "question mark glob", args: []string{"file?name"}, want: "'file?name'"},
+		{name: "bracket glob", args: []string{"file[name]"}, want: "'file[name]'"},
+		{name: "brace expansion", args: []string{"file{one,two}"}, want: "'file{one,two}'"},
+		{name: "tilde expansion", args: []string{"~user"}, want: "'~user'"},
+		{name: "comment prefix", args: []string{"#comment"}, want: "'#comment'"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ShellEscapeArgs(tc.args...); got != tc.want {
+				t.Fatalf("ShellEscapeArgs(%q) = %q, want %q", tc.args, got, tc.want)
+			}
+		})
+	}
 }

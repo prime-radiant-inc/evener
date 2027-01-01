@@ -663,8 +663,8 @@ func sefAwaitRequestedEvent(t *testing.T, sess *Session) events.SandboxEscalatio
 
 // FuzzSessionLoopRecoveryProgram keeps the loop-warning portion of the turn
 // boundary deterministic and independent of providers. It verifies repeated
-// signature detection, short-window rejection, and that no stuck warning
-// mutates the session's reasoning effort.
+// signature detection, short-window rejection, and that every escalation tier
+// produces a recovery message.
 func FuzzSessionLoopRecoveryProgram(f *testing.F) {
 	for _, seed := range [][]byte{{0, 0, 0, 0}, {1, 1, 1, 1}, {2, 2, 2, 2}, {3, 0, 3, 3}, {3, 3, 3, 3}, {4, 0, 4, 4}, {4, 4, 4, 4}, {255, 255, 255, 255}, {}} {
 		f.Add(seed)
@@ -672,15 +672,13 @@ func FuzzSessionLoopRecoveryProgram(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		r := &tfpReader{data: data}
 		efforts := []string{"", "low", "medium", "high", "xhigh", "max"}
-		before := efforts[r.intn(len(efforts))]
-		sess := &Session{cfg: SessionConfig{ReasoningEffort: before}}
+		// The corpus reserves its first stepped byte for the effort selector;
+		// consume it so later fields keep their original byte positions.
+		_ = efforts[r.intn(len(efforts))]
 		count := r.intn(5) + 1
-		message := sess.stuckEscalation(count)
+		message := turn.StuckEscalation(count)
 		if strings.TrimSpace(message) == "" {
 			t.Fatal("stuck escalation returned an empty recovery message")
-		}
-		if got := sess.cfg.ReasoningEffort; got != before {
-			t.Fatalf("stuck escalation %d changed effort from %q to %q", count, before, got)
 		}
 
 		detectLoop := func(names []string, window int) bool {

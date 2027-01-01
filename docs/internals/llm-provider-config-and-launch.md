@@ -1161,7 +1161,10 @@ The curated catalog includes `openai-codex/gpt-6-astra` (`default_effort = "low"
 
 The `gpt-6*` rows use Responses Lite: the routing header is set, tools and instructions are sent as developer input items, and `reasoning.context = "all_turns"` preserves reasoning across tool turns. Images use `detail = "original"`. `parallel_tool_calls` is false on this route. These settings follow the [Codex request builder](https://github.com/openai/codex/blob/459a79eb85400af759e9220c7bafb4429ae07516/codex-rs/core/src/client.rs#L907).
 
-The selectable reasoning efforts are `low`, `medium`, `high`, `xhigh`, and `max`; reasoning cannot be disabled. Codex discovery also advertises `ultra`, but Evener omits it: it is a [Codex delegation preset](https://github.com/openai/codex/blob/459a79eb85400af759e9220c7bafb4429ae07516/codex-rs/core/src/client.rs#L186), not an API effort. These rows do not change the instance's default or cheap model.
+The curated rows list `low`, `medium`, `high`, `xhigh`, and `max` and cannot
+disable reasoning; a live roster can carry a provider-only level on top of
+those (gpt-6.3-astra's `persistent`), which the ladder rule above accepts
+verbatim. Codex discovery also advertises `ultra`, but Evener omits it: it is a [Codex delegation preset](https://github.com/openai/codex/blob/459a79eb85400af759e9220c7bafb4429ae07516/codex-rs/core/src/client.rs#L186), not an API effort. These rows do not change the instance's default or cheap model.
 
 ## GitHub Copilot subscriptions
 
@@ -1380,7 +1383,25 @@ The general-purpose `llm/` library still supports `required` for other callers.
 
 One per-session knob ordered `minimal < low < medium < high < xhigh < max` —
 distinct ascending tiers, not aliases, which the per-model clamp resolves to
-the nearest level the model advertises. The vocabulary and its helpers
+the nearest level the model advertises. A level outside that ordering can
+still be real: when the resolved row's ladder advertises a provider-only
+level (gpt-6.3-astra's `persistent`), it carries no rank and passes through
+unclamped, and every entry point that knows the model — the `run` and
+`serve` launch checks, which refuse an unvouched level before any session
+exists; session construction; restore; the runtime setter; delegate
+inheritance, which decides before the descriptor freezes; and the code-mode
+`llm.query` path — accepts exactly what that ladder vouches for. The ladder is
+the one the startup model resolution settles, because a provider-only level
+usually arrives through the live layer (the Codex roster's
+`supported_reasoning_levels`) rather than the catalog: `run` and `serve`
+consult the instance's live listing once when the catalog row does not vouch
+the explicit level, session construction and restore judge after the live
+listing has applied, and a restored level the ladder does not vouch for falls
+back to unset. Restore clears a saved level only when a ladder the provider
+could state rules it out: a failed listing lookup leaves the catalog row
+standing in, and the saved choice survives for the next healthy start. A
+provider-only level the request's model does not list never reaches the wire;
+the request runs at that model's default. The vocabulary and its helpers
 (`ClampReasoningEffort`, `NormalizeReasoningEffort`, `ReasoningEffortRank`)
 live in `llm/types.go`; `none` and its aliases (`off`, `null`, `false`, `0`)
 are the explicit off, which is distinct from leaving the knob unset.
@@ -1393,7 +1414,7 @@ the rule for the primary request and every fallback:
 |---|---|---|
 | anything | `reasoning = false` | nothing |
 | an explicit off | any reasoning model | `none`, never replaced by a default and never clamped into a tier; the builder sends it on a model whose ladder lists an off level and omits the control otherwise |
-| a level | any reasoning model | that level, clamped to the model's ladder |
+| a level | any reasoning model | that level, clamped to the model's ladder; a provider-only level the model's ladder does not list runs at the model's default instead, whether the row states a ladder or not |
 | nothing | a model that states a `default_effort` | that default, clamped |
 | nothing | any other reasoning model | `medium`, clamped |
 

@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/conversation/branch"
+	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/installid"
 	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/model/replay"
@@ -340,11 +341,9 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		return nil, fmt.Errorf("env initialize: %w", err)
 	}
 	// Normalize before validating so a mixed-case level or disable alias is
-	// stored canonically rather than reaching a provider verbatim.
+	// stored canonically rather than reaching a provider verbatim; the ladder
+	// check follows the startup model resolution below.
 	cfg.ReasoningEffort = llm.NormalizeReasoningEffort(cfg.ReasoningEffort)
-	if err := llm.ValidateReasoningEffort(cfg.ReasoningEffort); err != nil {
-		return nil, err
-	}
 	// A durable delegate or an explicitly named root can attribute its
 	// startup listing to an existing ID. Fresh listings stay unattributed.
 	sessionID := strings.TrimSpace(cfg.spawn.sessionID)
@@ -386,6 +385,13 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		}
 		profile = resolvedProfile
 		selectedModels = listed
+	}
+	// The fixed vocabulary plus the model's ladder as the startup resolution
+	// settled it decides what is valid: a level only the live listing
+	// advertises (the Codex roster's supported_reasoning_levels) is accepted
+	// here, while a typo or another provider's level fails construction.
+	if err := llm.ValidateReasoningEffortForLadder(cfg.ReasoningEffort, profile.ReasoningEffortLevels()); err != nil {
+		return nil, err
 	}
 	cfg.applyDefaults()
 	if cfg.ToolsOnly && strings.TrimSpace(cfg.VisionModel) == "" {
@@ -469,7 +475,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		installID:           resolveInstallationID(cfg, cfg.StateDir),
 		state:               SessionIdle,
 		jobActivityClock:    jobClock,
-		hubWatchSignal:      make(chan struct{}),
+		hub:                 hubtool.NewRuntime(false),
 		stream:              newEventStream(256),
 		history:             []schema.Turn{},
 		announcements:       conversation.NewExecutionAnnouncements(),
@@ -478,11 +484,9 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		clientMutations:     clientMutations,
 		artifactStore:       store,
 		ownsArtifactStore:   ownsArtifactStore,
-		codeWorkerPool:      workerPool,
-		ownsCodeWorkerPool:  ownsCodeWorkerPool,
 		subscriberCountFn:   cfg.spawn.subscriberCount,
 	}
-	s.codeAgents = newSessionCodeAgentHost(s)
+	s.codeMode = newCodeModeRuntime(s, workerPool, ownsCodeWorkerPool)
 	if probedHostFacts != nil {
 		s.seedSandboxHostFacts(*probedHostFacts)
 	}
@@ -1014,7 +1018,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 	// later hub state read can add or remove them. hubClient may still be nil
 	// at this point; it is transport, not authority.
 	s.mu.Lock()
-	s.hubEnabled = s.cfg.Manager
+	s.hub.SetEnabled(s.cfg.Manager)
 	s.mu.Unlock()
 
 	// Cache tool definitions and the rendered prompt. A render failure here is a

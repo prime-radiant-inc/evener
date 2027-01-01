@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm"
 )
@@ -62,11 +63,11 @@ func TestCurrentTaskSteeringFallsBackWhenToolMissing(t *testing.T) {
 	t.Parallel()
 	task := taskpkg.Task{ID: 3, Description: "ship it"}
 
-	withTool := formatCurrentTaskSteering(task, true)
+	withTool := sysmsg.FormatCurrentTaskSteering(task, true)
 	if strings.Contains(withTool, "task_list") || !strings.Contains(withTool, "ship it") {
 		t.Fatalf("steering with the tool present = %q, want the task without a task_list instruction", withTool)
 	}
-	withoutTool := formatCurrentTaskSteering(task, false)
+	withoutTool := sysmsg.FormatCurrentTaskSteering(task, false)
 	if strings.Contains(withoutTool, "task_list") {
 		t.Fatalf("steering names a tool this session cannot call: %q", withoutTool)
 	}
@@ -182,7 +183,7 @@ func TestJobNotificationReminderGatesAtTheCallSite(t *testing.T) {
 }
 
 // TestTaskInactivityReminderGatesAtTheCallSite drives maybeInjectTaskReminder's
-// inactivity trigger, the production caller of formatCurrentTaskSteering that
+// inactivity trigger, the production caller of sysmsg.FormatCurrentTaskSteering that
 // does not sit inside the task_list handler.
 func TestTaskInactivityReminderGatesAtTheCallSite(t *testing.T) {
 	t.Parallel()

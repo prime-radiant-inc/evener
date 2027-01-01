@@ -209,3 +209,34 @@ func TestSandboxedHookKeepsOnlyAbsolutePathEntries(t *testing.T) {
 		t.Fatalf("confined hook cmd.Err with relative-only PATH = %v, want exec.ErrNotFound", startErr)
 	}
 }
+
+type recordingSandboxWrapperRuntime struct {
+	invocations []commandHookInvocation
+}
+
+func (r *recordingSandboxWrapperRuntime) Environ() []string { return nil }
+
+func (r *recordingSandboxWrapperRuntime) Run(_ context.Context, invocation commandHookInvocation) (hookResult, error) {
+	r.invocations = append(r.invocations, invocation)
+	return hookResult{}, nil
+}
+
+func TestSetSandboxWrapperControlsCommandHookInvocation(t *testing.T) {
+	runner := NewRunner(nil, "gpt-5")
+	runtime := &recordingSandboxWrapperRuntime{}
+	runner.commandHookRuntime = runtime
+	hook := plugin.RegisteredHook{Type: "command", Command: "echo hook", Timeout: 1}
+	wrapper := &sandbox.Wrapper{}
+
+	runner.SetSandboxWrapper(wrapper)
+	runner.runHook(context.Background(), hook, plugin.HookNotification, Input{})
+	if len(runtime.invocations) != 1 || runtime.invocations[0].SandboxWrapper != wrapper {
+		t.Fatalf("sandboxed invocations = %+v, want 1 with wrapper %p", runtime.invocations, wrapper)
+	}
+
+	runner.SetSandboxWrapper(nil)
+	runner.runHook(context.Background(), hook, plugin.HookNotification, Input{})
+	if len(runtime.invocations) != 2 || runtime.invocations[1].SandboxWrapper != nil {
+		t.Fatalf("unconfined invocations = %+v, want 2 with nil wrapper", runtime.invocations)
+	}
+}

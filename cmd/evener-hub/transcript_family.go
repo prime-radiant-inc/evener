@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -119,17 +120,18 @@ type transcriptFamilyPreparation struct {
 // installation. refresh (or a new lookup) starts a new pass and closes any
 // open scan handle.
 type transcriptFamilyLookup struct {
-	deletions    *hubcore.DeletionStore
-	entries      []transcriptFamilyBinding
-	byID         map[string]int // index in entries, or -1 for ambiguous or derived rows
-	subagentRefs map[string][]transcriptFamilyKey
-	buckets      []string
-	locations    map[string]transcriptFamilyLocationResult
-	metas        map[transcriptFamilyKey]transcriptFamilyMetaResult
-	journals     map[transcriptFamilyKey]transcriptFamilyJournalResult
-	evidence     *transcriptFamilyPreparedEvidence
-	prep         *transcriptFamilyPreparation
-	initErr      error
+	deletions     *hubcore.DeletionStore
+	entries       []transcriptFamilyBinding
+	byID          map[string]int // index in entries, or -1 for ambiguous or derived rows
+	subagentRefs  map[string][]transcriptFamilyKey
+	buckets       []string
+	locations     map[string]transcriptFamilyLocationResult
+	metas         map[transcriptFamilyKey]transcriptFamilyMetaResult
+	journals      map[transcriptFamilyKey]transcriptFamilyJournalResult
+	unlaunchedIDs map[string]bool
+	evidence      *transcriptFamilyPreparedEvidence
+	prep          *transcriptFamilyPreparation
+	initErr       error
 }
 
 func newTranscriptFamilyLookup(entries []hubcore.PastEntry) *transcriptFamilyLookup {
@@ -595,6 +597,11 @@ type transcriptMemberVersion struct {
 	updatedAt time.Time
 }
 
+type transcriptFamilyVersion struct {
+	members    []transcriptMemberVersion
+	unlaunched map[string]bool
+}
+
 func (l *transcriptFamilyLookup) resolve(ctx context.Context, target hubcore.PastEntry) ([]hubcore.PastEntry, error) {
 	members, _, err := l.observe(ctx, target)
 	return members, err
@@ -603,7 +610,7 @@ func (l *transcriptFamilyLookup) resolve(ctx context.Context, target hubcore.Pas
 // An independent CLI can update metadata without an index event. Compare the
 // family bindings with the catalog, but take the version for this attempt from
 // disk. Only these small stamps survive the fresh metadata and journal reads.
-func (l *transcriptFamilyLookup) observe(ctx context.Context, target hubcore.PastEntry) ([]hubcore.PastEntry, []transcriptMemberVersion, error) {
+func (l *transcriptFamilyLookup) observe(ctx context.Context, target hubcore.PastEntry) ([]hubcore.PastEntry, *transcriptFamilyVersion, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
@@ -624,16 +631,16 @@ func (l *transcriptFamilyLookup) observe(ctx context.Context, target hubcore.Pas
 		}
 		versions[i] = transcriptMemberVersion{key, result.meta.Revision, result.meta.UpdatedAt.UTC()}
 	}
-	return members, versions, nil
+	return members, &transcriptFamilyVersion{members: versions, unlaunched: fresh.unlaunchedIDs}, nil
 }
 
 // Under sorted family claims, reread the members without rescanning the store.
-func (l *transcriptFamilyLookup) revalidate(ctx context.Context, target hubcore.PastEntry, before []transcriptMemberVersion) ([]hubcore.PastEntry, error) {
+func (l *transcriptFamilyLookup) revalidate(ctx context.Context, target hubcore.PastEntry, before *transcriptFamilyVersion) ([]hubcore.PastEntry, error) {
 	members, now, err := l.observe(ctx, target)
 	if err != nil {
 		return nil, err
 	}
-	if !slices.Equal(before, now) {
+	if !slices.Equal(before.members, now.members) || !maps.Equal(before.unlaunched, now.unlaunched) {
 		return nil, uncertainTranscriptFamily("family changed during admission")
 	}
 	return members, nil
@@ -749,6 +756,32 @@ func (l *transcriptFamilyLookup) retired(ctx context.Context, id string) bool {
 		return false
 	}
 	return l.deletions.TryDeleted(id) && l.verifyUniqueLocation(ctx, id, "") == nil
+}
+
+// Creation commits before the child is built. Only a permanently closed
+// initial failure with no child state can explain a missing catalog entry.
+func (l *transcriptFamilyLookup) unlaunched(ctx context.Context, edge agent.DelegateFamilyEdge) bool {
+	if !edge.InitialConstructionFailed {
+		return false
+	}
+	id := edge.ChildSessionID
+	if _, installed := l.byID[id]; installed || len(l.subagentRefs[id]) != 0 {
+		return false
+	}
+	// An empty suffix checks the session work directory, including its journal.
+	suffixes := append(slices.Clone(schema.SessionArtifactSuffixes), schema.SessionMetaTombstoneSuffix, "")
+	for _, bucket := range l.buckets {
+		if ctx.Err() != nil {
+			return false
+		}
+		for _, suffix := range suffixes {
+			path := filepath.Join(schema.SessionsDir(bucket), id+suffix)
+			if present, err := transcriptFamilyRegularPresent(bucket, path); err != nil || present {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // verifyUniqueLocation proves that the installed row's bucket is the only
@@ -1121,9 +1154,16 @@ func (l *transcriptFamilyLookup) resolveFromRoot(ctx context.Context, rootEntry 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if l.retired(ctx, edge.ChildSessionID) {
+		retired := l.retired(ctx, edge.ChildSessionID)
+		if retired || l.unlaunched(ctx, edge) {
 			if !l.evidence.claims[edge.ChildSessionID].ownsExactly(rootKey) {
-				return nil, uncertainTranscriptFamily("deleted delegate %s has conflicting journal ownership", edge.ChildSessionID)
+				return nil, uncertainTranscriptFamily("absent delegate %s has conflicting journal ownership", edge.ChildSessionID)
+			}
+			if !retired {
+				if l.unlaunchedIDs == nil {
+					l.unlaunchedIDs = make(map[string]bool)
+				}
+				l.unlaunchedIDs[edge.ChildSessionID] = true
 			}
 			continue
 		}
@@ -1153,6 +1193,16 @@ func (l *transcriptFamilyLookup) resolveFromRoot(ctx context.Context, rootEntry 
 		}
 		memberKeys[key] = true
 		members = append(members, childEntry)
+	}
+	if len(l.unlaunchedIDs) != 0 {
+		if l.deletions == nil || !l.deletions.TryUndeleted(l.unlaunchedIDs) {
+			return nil, uncertainTranscriptFamily("cannot exclude deletion of an unlaunched delegate")
+		}
+		for _, parentID := range expectedParent {
+			if l.unlaunchedIDs[parentID] {
+				return nil, uncertainTranscriptFamily("unlaunched delegate %s has children", parentID)
+			}
+		}
 	}
 
 	byChild[rootID] = struct{}{}

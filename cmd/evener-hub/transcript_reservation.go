@@ -27,7 +27,7 @@ var errTranscriptOwner = errors.New("cannot exclude a transcript owner")
 
 // The resolver supplies a complete family in state directory and ID order.
 // Take every admission before trying a resume token or an owner reservation.
-func tryTranscriptReservations(ctx context.Context, web *WebServer, members []hubcore.PastEntry) (release func(), err error) {
+func tryTranscriptReservations(ctx context.Context, web *WebServer, members []hubcore.PastEntry, unlaunched map[string]bool) (release func(), err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -35,7 +35,9 @@ func tryTranscriptReservations(ctx context.Context, web *WebServer, members []hu
 		web.cfg.ResumeLocks == nil || web.cfg.DeletionStore == nil || web.cfg.Roster == nil {
 		return nil, errTranscriptOwner
 	}
-	ids := make(map[string]bool, len(members))
+	// A failed child has an identity to reserve but no file to lock.
+	ids := make(map[string]bool, len(members)+len(unlaunched))
+	maps.Copy(ids, unlaunched)
 	for _, member := range members {
 		row := member.Row()
 		ids[row.ID] = true

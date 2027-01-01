@@ -65,7 +65,7 @@ func (s *Session) sendToPeer(ctx context.Context, args map[string]any) (any, err
 		return nil, appwire.Unavailable("the hub is not connected to this session")
 	}
 	s.mu.Lock()
-	rebound := s.hubWatchSignal
+	rebound := s.hub.WatchSignal()
 	s.mu.Unlock()
 	response, err := client.Invoke(ctx, request)
 	if err != nil && ctx.Err() == nil && !messageRefused(err) && retryableSessionMutation(err) {

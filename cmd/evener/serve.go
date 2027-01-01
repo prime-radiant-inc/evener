@@ -119,6 +119,7 @@ type serveServer interface {
 	UpdateSessionInfoFrom(sessionID string, sample func() (model, profile string))
 	SetNameFunc(func(string) error)
 	SetReasoningEffortFunc(func(string) error)
+	SetReasoningEffortLevelsFunc(func() []string)
 	SetListModelsFunc(func(context.Context) ([]appwire.ModelDescriptor, error))
 	// SetCostLookupFunc is the one place a dollar figure enters the daemon:
 	// the live session's registry resolution of an instance/model reference.
@@ -682,12 +683,18 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		profileCtx = llm.WithAPILogContext(ctx, resumedMeta.ID)
 	}
 	profile, startupListing, err := deps.buildProfile(profileCtx, client, modelRef, *lf.outputSchema, profileLaunch{
-		resuming:       resuming,
-		selectedModel:  strings.TrimSpace(*lf.model) != "",
-		resumeProvider: resumedMeta.ProfileID,
-		resumeModel:    resumedMeta.Model,
+		resuming:        resuming,
+		selectedModel:   strings.TrimSpace(*lf.model) != "",
+		resumeProvider:  resumedMeta.ProfileID,
+		resumeModel:     resumedMeta.Model,
+		reasoningEffort: effort.Value,
 	})
 	if err != nil {
+		return err
+	}
+	// The model's ladder is known only once its profile exists; an effort it
+	// does not offer is refused here, before any session is built for it.
+	if err := llm.ValidateReasoningEffortForLadder(effort.Value, profile.ReasoningEffortLevels()); err != nil {
 		return err
 	}
 	profile, err = deps.applyCheap(profile, *lf.fastCheapModel, client)
@@ -1393,6 +1400,11 @@ type profileLaunch struct {
 	// an explicit selection is refused.
 	resumeProvider string
 	resumeModel    string
+	// reasoningEffort is the launch's explicit effort, normalized. A level the
+	// catalog row does not vouch for may be one the instance's live listing
+	// advertises, so the resolver consults that listing before the launch
+	// judges the level.
+	reasoningEffort string
 }
 
 // strictRoster reports whether the fetched roster gates this launch. A fresh
@@ -1522,6 +1534,23 @@ func resolveInitialProfile(ctx context.Context, client *llm.Client, modelRef cmd
 	}
 	raw, err := cmdutil.ResolveProfile(client, modelRef.Qualified())
 	if err == nil || !errors.Is(err, registry.ErrCodexModelNotListed) {
+		if err == nil && client != nil && launch.reasoningEffort != "" &&
+			llm.ValidateReasoningEffortForLadder(launch.reasoningEffort, raw.ReasoningEffortLevels()) != nil {
+			// The catalog row predates what the provider serves now: a level it
+			// does not vouch for may be one the live listing advertises (the
+			// Codex roster's supported_reasoning_levels). Consult the listing
+			// once and resolve again, so the launch judges the level against the
+			// ladder the provider reports; an unreadable listing leaves the
+			// catalog row to answer.
+			listCtx, cancel := context.WithTimeout(ctx, llm.LiveModelListTimeout)
+			listing, listErr := client.Models(listCtx, modelRef.Provider)
+			cancel()
+			if listErr == nil && listing.Usable {
+				if live, resolveErr := cmdutil.ResolveProfile(client, modelRef.Qualified()); resolveErr == nil {
+					return live, &agent.StartupModelListing{Instance: modelRef.Provider, Listing: listing}, nil
+				}
+			}
+		}
 		return raw, nil, err
 	}
 	listCtx, cancel := context.WithTimeout(ctx, llm.LiveModelListTimeout)

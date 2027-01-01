@@ -196,8 +196,9 @@ needs no ask paging or fence. `needsResponse` can describe a legacy or remote
 `awaiting` frame without either pending fact; it does not make the row
 actionable.
 
-With [peer tools](session-input.md#messages-from-other-sessions), `job_list`
-with `peers` lists other running top-level sessions. Local sessions come first,
+With [peer tools](session-input.md#messages-from-other-sessions), the
+[peer listing tool](../../agent/session_tools_peers.go) serves `job_list` with
+`peers` and lists other running top-level sessions. Local sessions come first,
 then directly connected hubs by host name or controller hub ID. Within each hub,
 sessions sort by process start time, newest first, with ties broken by session
 ref. Search matches the text the rows show, including a row's repository. A page
@@ -742,6 +743,8 @@ to `reportPreview`. Each reaches its owner's transcript as its own
 `<delegate-notification kind="update">` row, which the browser renders as a
 "Delegate update" card and the phone as "<name> sent an update", with the
 delegate's message beneath.
+The [attention cause store](../../agent/internal/delivery/attention_causes.go)
+carries causal provenance across that hop.
 
 A running delegate's row carries `latestIntent`, the intent line of its newest
 in-flight tool call: the child session states the line when it launches the
@@ -1325,7 +1328,7 @@ clients. Older running daemons keep their work and require an explicit restart
 for current live reads. There is no tail-parser compatibility path.
 
 Test [explicit zero on the wire](../../appwire/job_output_page_test.go),
-[store boundaries](../../agent/internal/jobstore/output_page_test.go),
+[store boundaries](../../agent/internal/jobstore/output_faults_test.go),
 [saved reads](../../agent/jobs_panel_page_test.go), and
 [hub routing](../../cmd/evener-hub/app_jobs_page_test.go).
 Use literal producer bytes, including a split character. For

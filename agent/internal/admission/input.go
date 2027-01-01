@@ -2,6 +2,7 @@ package admission
 
 import (
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -49,6 +50,26 @@ func hasContent[Image any](text string, images []Image, files []schema.AttachedF
 // HasContent counts attachments and selections even when the input has no text.
 func (entry Input[Image]) HasContent() bool {
 	return hasContent(entry.Text, entry.Images, entry.Files, entry.SkillNames, entry.CommandNames)
+}
+
+// ValidateScratchAttachments reports the first recorded attachment whose
+// materialized file is gone or is no longer a regular file. A path is the
+// authority: the display name is the sanitized original and need not match the
+// on-disk entry after a name collision.
+func ValidateScratchAttachments(files []schema.AttachedFile) error {
+	for _, file := range files {
+		if file.Path == "" {
+			continue
+		}
+		info, err := os.Stat(file.Path)
+		if err != nil {
+			return fmt.Errorf("attachment %q is no longer available: %w", file.Name, err)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("attachment %q is no longer a regular file", file.Name)
+		}
+	}
+	return nil
 }
 
 // Runnable includes the empty carrier that opens a turn for pending steering.

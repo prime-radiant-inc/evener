@@ -16,16 +16,17 @@ import (
 )
 
 // DelegateFamilyEdge is one committed delegate descriptor from a root session's
-// delegates journal. It carries membership and lineage facts; run state is not
-// part of family membership.
+// delegates journal. A failed initial construction can explain an absent
+// child, but never removes its descriptor or ownership claim.
 type DelegateFamilyEdge struct {
-	DelegateID       string
-	OwnerSessionID   string
-	ChildSessionID   string
-	ParentDelegateID string
-	VisibleSessionID string
-	TranscriptRef    string
-	ACPHarness       string
+	DelegateID                string
+	OwnerSessionID            string
+	ChildSessionID            string
+	ParentDelegateID          string
+	VisibleSessionID          string
+	TranscriptRef             string
+	ACPHarness                string
+	InitialConstructionFailed bool
 }
 
 // DelegateFamilyJournal is the committed portion of one root's delegates
@@ -60,6 +61,8 @@ func ReadDelegateFamilyJournal(ctx context.Context, stateDir, rootID string) (De
 
 // ScanDelegateFamilyJournal lets background discovery pause even within a wide
 // batch while keeping the same journal descriptor and private fold state.
+// With a non-nil pause it can return a verified prefix of a growing journal.
+// Use ReadDelegateFamilyJournal for the final ownership check.
 func ScanDelegateFamilyJournal(ctx context.Context, stateDir, rootID string, pause func()) (DelegateFamilyJournal, error) {
 	if err := schema.ValidateSessionID(rootID); err != nil {
 		return DelegateFamilyJournal{}, err
@@ -92,6 +95,8 @@ func ScanDelegateFamilyJournal(ctx context.Context, stateDir, rootID string, pau
 			return DelegateFamilyJournal{}, fmt.Errorf("delegate family journal %s has an empty delegate aggregate", path)
 		}
 		descriptor := aggregate.Descriptor
+		outcome := aggregate.LatestOutcome
+		packet := aggregate.LatestPacket
 		edges = append(edges, DelegateFamilyEdge{
 			DelegateID:       delegateID,
 			OwnerSessionID:   descriptor.OwnerSessionID,
@@ -100,6 +105,10 @@ func ScanDelegateFamilyJournal(ctx context.Context, stateDir, rootID string, pau
 			VisibleSessionID: descriptor.VisibleSessionID,
 			TranscriptRef:    descriptor.TranscriptRef,
 			ACPHarness:       descriptor.ACPHarness,
+			InitialConstructionFailed: descriptor.ACPHarness == "" && aggregate.Generation == 1 &&
+				aggregate.Trigger == delegatestore.TriggerInitial && aggregate.Phase == delegatestore.PhaseClosed &&
+				aggregate.NotResumableReason == "construction_failed" && packet != nil && packet.Kind == delegatestore.PacketTerminalError &&
+				outcome != nil && outcome.Status == delegatestore.OutcomeFailed && outcome.Reason == "construction_failed",
 		})
 	}
 	slices.SortFunc(edges, func(a, b DelegateFamilyEdge) int {

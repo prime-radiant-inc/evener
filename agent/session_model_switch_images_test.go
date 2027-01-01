@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/internal/model/replay"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -344,7 +345,7 @@ func toolResultText(messages []llm.Message) string {
 // userImageMessage is one user input carrying an image the session accepted
 // while a vision-capable model was selected.
 func userImageMessage(text string) llm.Message {
-	return buildUserInputMessage(text, []ImageAttachment{{
+	return admission.BuildUserInputMessage(text, []admission.InputImage{{
 		MediaType: "image/png",
 		Data:      []byte("png-bytes"),
 	}}, nil)
@@ -1057,7 +1058,7 @@ func TestImageBlindSkillRebuildKeepsSteeringImageAdmittedMidTurn(t *testing.T) {
 		withStateDir(t.TempDir()),
 	)
 	sess.appendTurn(schema.TurnUserInput, userImageMessage("what was in the old image?"))
-	sess.appendTurn(schema.TurnUserInput, buildUserInputMessage("start", nil, nil))
+	sess.appendTurn(schema.TurnUserInput, admission.BuildUserInputMessage("start", nil, nil))
 	steeringImage := []byte("steering-png")
 	if got := sess.consumeSteeringMessage(steeringMessage{
 		Text:   "look at the new one",
@@ -1180,7 +1181,7 @@ func runQuotaWaitImageSwitch(t *testing.T, withOODA bool) quotaWaitImageSwitchRe
 		withStateDir(dir),
 		withConfig(cfg),
 	)
-	sess.appendTurn(schema.TurnUserInput, buildUserInputMessage("what was in the old image?", []ImageAttachment{{
+	sess.appendTurn(schema.TurnUserInput, admission.BuildUserInputMessage("what was in the old image?", []admission.InputImage{{
 		MediaType: "image/png", Data: oldImage,
 	}}, nil))
 	if withOODA {

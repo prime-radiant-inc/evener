@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
@@ -121,7 +122,7 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 		ForceRealIO:               s.cfg.ForceRealIO,
 		artifactStore:             s.artifactStore,
 		artifactStoreInherited:    true,
-		codeWorkerPool:            s.codeWorkerPool,
+		codeWorkerPool:            s.codeMode.Pool(),
 		codeWorkerPoolInherited:   true,
 		deferRestoreSideEffects:   true,
 		sandboxProvisioned:        true,
@@ -217,7 +218,7 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 		// never announced. Keep the single current-task reminder for it.
 		if descriptor.SharedTaskStoreOwnerSessionID != "" {
 			if current, ok := childStore.CurrentInProgress(); ok {
-				if err := child.steerKind(formatCurrentTaskSteering(current, child.canInstructTool("task_list")), events.SteeringKindCurrentTask); err != nil {
+				if err := child.steerKind(sysmsg.FormatCurrentTaskSteering(current, child.canInstructTool("task_list")), events.SteeringKindCurrentTask); err != nil {
 					child.discardRestoredCandidate()
 					return nil, false, err
 				}

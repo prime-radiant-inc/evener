@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -146,6 +147,28 @@ func transcriptFamilyCreations(rootID string, delegates ...transcriptFamilyDeleg
 			"created":     map[string]any{"descriptor": descriptor},
 		})
 	}
+	return events
+}
+
+// The last creation commits before construction. No child files are required
+// for the controller to commit the terminal packet, outcome and closure.
+func transcriptFamilyFailedStart(events []map[string]any) []map[string]any {
+	id := events[len(events)-1]["delegate_id"].(string)
+	add := func(kind string, payload map[string]any) {
+		events = append(events, map[string]any{
+			"seq": len(events) + 1, "delegate_id": id, "kind": "delegate_" + kind, kind: payload,
+		})
+	}
+	at := time.Unix(1700000000, 0).UTC()
+	add("run_started", map[string]any{"generation": 1, "trigger": "initial", "started_at": at})
+	add("terminal_prepared", map[string]any{
+		"generation": 1, "packet": map[string]any{"kind": "terminal_error", "message": "failed"},
+	})
+	add("run_finished", map[string]any{
+		"generation": 1, "disposition": "terminal_error", "delivery_id": id + "/delivery/1",
+		"outcome": map[string]any{"status": "failed", "reason": "construction_failed", "ended_at": at},
+	})
+	add("resumability_closed", map[string]any{"reason": "construction_failed"})
 	return events
 }
 
@@ -370,13 +393,90 @@ func requireTranscriptFamilyTreeUnchanged(t *testing.T, before []transcriptFamil
 	}
 }
 
-func observeTranscriptVersions(t *testing.T, lookup *transcriptFamilyLookup, target hubcore.PastEntry) []transcriptMemberVersion {
+func observeTranscriptVersions(t *testing.T, lookup *transcriptFamilyLookup, target hubcore.PastEntry) *transcriptFamilyVersion {
 	t.Helper()
 	_, versions, err := lookup.observe(t.Context(), target)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return versions
+}
+
+func TestTranscriptFamilyDuringAppend(t *testing.T) {
+	checkTranscriptFamilyDuringAppend(t, false)
+}
+
+func checkTranscriptFamilyDuringAppend(t *testing.T, installed bool) {
+	f := newTranscriptCatchupStore(t)
+	a, b := f.bucket(transcriptFamilyProjectA), f.bucket(transcriptFamilyProjectB)
+	ids := sortedTranscriptIDs(t, 4)
+	root, first, late, neighbor := ids[0], ids[1], ids[2], ids[3]
+	f.idle(a, root, schema.SessionMeta{})
+	meta := schema.SessionMeta{IsSubagent: true, ParentSessionID: root, JobTreeRootSessionID: root}
+	f.idle(a, first, meta)
+	childBytes := f.idle(b, late, meta)
+	plain := f.idle(b, neighbor, schema.SessionMeta{})
+	events := transcriptFamilyCreations(root,
+		transcriptFamilyDelegateFixture{DelegateID: "first", ChildID: first, Task: strings.Repeat("x", 4<<20)},
+		transcriptFamilyDelegateFixture{DelegateID: "late", ChildID: late})
+	path := f.journalEvents(a, root, events[:1])
+	web := f.web()
+	entries, _ := web.cfg.Past.Installed()
+	worker := transcriptCatchup{families: newTranscriptFamilyLookup(entries)}
+	defer worker.close()
+	synctest.Test(t, func(t *testing.T) {
+		done := make(chan struct{})
+		var ready bool
+		var prepErr error
+		go func() {
+			ready, prepErr = worker.families.prepare(t.Context(), 128)
+			close(done)
+		}()
+		synctest.Wait() // The scan is resting inside the first batch.
+		out, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = json.NewEncoder(out).Encode(map[string]any{"events": events[1:]})
+		if err := errors.Join(err, out.Sync(), out.Close()); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		if prepErr != nil || !ready {
+			t.Fatalf("prepare ready=%v: %v", ready, prepErr)
+		}
+	})
+	idle := transcriptFamilyEntry(t, entries, b, neighbor)
+	child := transcriptFamilyEntry(t, entries, b, late)
+	members, err := worker.families.resolve(t.Context(), idle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireTranscriptFamily(t, members, transcriptFamilyMember{b, neighbor})
+	members, err = worker.families.resolve(t.Context(), child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireTranscriptFamily(t, members, transcriptFamilyMember{a, root}, transcriptFamilyMember{a, first}, transcriptFamilyMember{b, late})
+	if !installed {
+		return
+	}
+	drop, _, err := schema.AdmitTranscript(t.Context(), a, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drop()
+	var codec transcript.IdleBatch
+	if published, err := worker.archive(t.Context(), web, idle, time.Now(), &codec); err != nil || !published {
+		t.Fatalf("neighbor published=%v: %v", published, err)
+	}
+	assertLogicalHistory(t, pastTranscriptPath(idle), plain)
+	if published, err := worker.archive(t.Context(), web, child, time.Now(), &codec); published || !errors.Is(err, schema.ErrTranscriptBusy) {
+		t.Fatalf("child published=%v: %v", published, err)
+	}
+	if !bytes.Equal(fileBytes(t, pastTranscriptPath(child)), childBytes) {
+		t.Fatal("child changed while root was busy")
+	}
 }
 
 func TestTranscriptFamilyAfterDeletion(t *testing.T) {
@@ -484,6 +584,89 @@ func checkTranscriptFamilyAfterDeletion(t *testing.T, installed bool) {
 			}
 		})
 	}
+}
+
+func TestTranscriptFamilyFailedStart(t *testing.T) {
+	f := newTranscriptFamilyFixture(t)
+	dir, other := f.bucket(transcriptFamilyProjectA), f.bucket(transcriptFamilyProjectB)
+	root, missing := identifier.MustNewSessionID(), identifier.MustNewSessionID()
+	f.session(dir, root, schema.SessionMeta{})
+	f.session(other, identifier.MustNewSessionID(), schema.SessionMeta{})
+	failed := transcriptFamilyDelegateFixture{DelegateID: "failed", ChildID: missing}
+	events := transcriptFamilyFailedStart(transcriptFamilyCreations(root, failed))
+	f.journalEvents(dir, root, events)
+	entries := f.installedEntries()
+	target := transcriptFamilyEntry(t, entries, dir, root)
+	lookup := newTranscriptFamilyLookup(entries)
+	defer lookup.close()
+	store, err := hubcore.NewDeletionStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup.deletions = store
+	prepareTranscriptFamilyLookup(t, lookup, 100)
+	members, versions, err := lookup.observe(t.Context(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireTranscriptFamily(t, members, transcriptFamilyMember{dir, root})
+	refuse := func() {
+		t.Helper()
+		members, err := lookup.revalidate(t.Context(), target, versions)
+		requireTranscriptFamilyRefused(t, members, err)
+	}
+	for _, path := range []string{
+		schema.SessionMetaPath(other, missing), schema.SessionTranscriptPath(other, missing),
+		schema.SessionAPILogPath(other, missing), schema.SessionLivelockPath(other, missing),
+		filepath.Join(schema.SessionsDir(other), missing+schema.SessionMetaTombstoneSuffix),
+		schema.SessionDelegateJournalPath(other, missing),
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		refuse()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	workDir := schema.SessionWorkDir(other, missing)
+	if err := os.Remove(workDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(other, "absent"), workDir); err != nil {
+		t.Fatal(err)
+	}
+	refuse()
+	if err := os.Remove(workDir); err != nil {
+		t.Fatal(err)
+	}
+	f.journal(dir, root)
+	refuse()
+	f.journalEvents(dir, root, events[:len(events)-1])
+	refuse()
+	otherFailure := transcriptFamilyFailedStart(transcriptFamilyCreations(root, failed))
+	otherFailure[len(otherFailure)-1]["resumability_closed"] = map[string]any{"reason": "working_dir_missing"}
+	f.journalEvents(dir, root, otherFailure)
+	refuse()
+	reported := transcriptFamilyFailedStart(transcriptFamilyCreations(root, failed))
+	reported[2]["terminal_prepared"].(map[string]any)["packet"].(map[string]any)["kind"] = "reported"
+	reported[3]["run_finished"].(map[string]any)["disposition"] = "reported"
+	f.journalEvents(dir, root, reported)
+	refuse()
+	failed.ACPHarness = "fixture"
+	f.journalEvents(dir, root, transcriptFamilyFailedStart(transcriptFamilyCreations(root, failed)))
+	refuse()
+	f.journalEvents(dir, root, events)
+	if _, err := lookup.revalidate(t.Context(), target, versions); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.BeginSession(transcriptFamilyProjectA, hubcore.DeletionTarget{ThreadID: missing}); err != nil {
+		t.Fatal(err)
+	}
+	refuse()
 }
 
 func TestResolveTranscriptFamily(t *testing.T) {
@@ -1513,7 +1696,7 @@ func TestResolveTranscriptFamily(t *testing.T) {
 }
 
 func TestResolveTranscriptFamilyBoundedReads(t *testing.T) {
-	validFamily := func(t *testing.T) (*transcriptFamilyFixture, string, string, string, []transcriptMemberVersion, *transcriptFamilyLookup, hubcore.PastEntry) {
+	validFamily := func(t *testing.T) (*transcriptFamilyFixture, string, string, string, *transcriptFamilyVersion, *transcriptFamilyLookup, hubcore.PastEntry) {
 		t.Helper()
 		f := newTranscriptFamilyFixture(t)
 		dir := f.bucket(transcriptFamilyProjectA)

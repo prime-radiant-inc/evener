@@ -401,11 +401,18 @@ func TestSession_LoopDetect_DoesNotEscalateTaskEffort(t *testing.T) {
 		return taskEffortToolCall("c1", `{"add":[{"type":"implement","description":"cheap step","prompt":"do cheap thing","reasoning_effort":"low"}]}`)
 	}, func(req llm.Request) llm.Response {
 		return taskEffortToolCall("c2", `{"update":[{"id":1,"status":"in_progress"}]}`)
+	}, func(req llm.Request) llm.Response {
+		return taskEffortToolCall("c3", `{"update":[{"id":1,"status":"in_progress"}]}`)
+	}, func(req llm.Request) llm.Response {
+		return taskEffortToolCall("c4", `{"update":[{"id":1,"status":"in_progress"}]}`)
+	}, func(req llm.Request) llm.Response {
+		return taskEffortToolCall("c5", `{"update":[{"id":1,"status":"in_progress"}]}`)
 	}, func(req llm.Request) llm.Response { return agenttest.FinalResponse("still working") }, func(req llm.Request) llm.Response { return agenttest.FinalResponse("done") })
 	c.Register(f)
 
 	sess, err := NewSession(c, withTestSessionNamer(c, fullLadderProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		ReasoningEffort: "medium",
+		ReasoningEffort:     "medium",
+		LoopDetectionWindow: 4,
 	})
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
@@ -418,10 +425,16 @@ func TestSession_LoopDetect_DoesNotEscalateTaskEffort(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The loop detector fires. It steers, and leaves the configured effort alone.
-	_ = sess.stuckEscalation(1)
-	if got := sess.cfg.ReasoningEffort; got != "medium" {
-		t.Fatalf("ReasoningEffort after loop detection = %q, want %q (no hidden escalation)", got, "medium")
+	// Repeating the same update fires loop detection. It steers, and leaves the
+	// configured effort alone.
+	sess.mu.Lock()
+	detections, effort := sess.loopDetectionCount, sess.cfg.ReasoningEffort
+	sess.mu.Unlock()
+	if detections != 1 {
+		t.Fatalf("loopDetectionCount after repeated update = %d, want 1", detections)
+	}
+	if effort != "medium" {
+		t.Fatalf("ReasoningEffort after loop detection = %q, want %q (no hidden escalation)", effort, "medium")
 	}
 
 	if _, err := sess.ProcessInput(ctx, "keep going", nil); err != nil {
@@ -429,15 +442,24 @@ func TestSession_LoopDetect_DoesNotEscalateTaskEffort(t *testing.T) {
 	}
 
 	reqs := f.Requests()
-	if len(reqs) != 4 {
-		t.Fatalf("expected 4 requests, got %d (efforts=%v)", len(reqs), requestEfforts(t, reqs))
+	if len(reqs) != 7 {
+		t.Fatalf("expected 7 requests, got %d (efforts=%v)", len(reqs), requestEfforts(t, reqs))
 	}
 	got := requestEfforts(t, reqs)
 	if got[2] != "low" {
-		t.Fatalf("request efforts = %v, want request 2 at task override %q (no escalation active yet)", got, "low")
+		t.Fatalf("request efforts = %v, want request 2 at task override %q", got, "low")
 	}
 	if got[3] != "low" {
 		t.Fatalf("request efforts = %v, want request 3 at task override %q (loop detection must not escalate effort)", got, "low")
+	}
+	if got[4] != "low" {
+		t.Fatalf("request efforts = %v, want request 4 at task override %q (loop detection must not escalate effort)", got, "low")
+	}
+	if got[5] != "low" {
+		t.Fatalf("request efforts = %v, want request 5 at task override %q (loop detection must not escalate effort)", got, "low")
+	}
+	if got[6] != "low" {
+		t.Fatalf("request efforts = %v, want request 6 at task override %q (loop detection must not escalate effort)", got, "low")
 	}
 }
 
@@ -571,11 +593,20 @@ func TestSession_LoopDetect_NoEscalationSurvivesResume(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	c := llm.NewClient()
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.FinalResponse("before escalation") }, func(req llm.Request) llm.Response { return agenttest.FinalResponse("after resume") })
+	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
+		return taskEffortToolCall("c1", `{}`)
+	}, func(req llm.Request) llm.Response {
+		return taskEffortToolCall("c2", `{}`)
+	}, func(req llm.Request) llm.Response {
+		return taskEffortToolCall("c3", `{}`)
+	}, func(req llm.Request) llm.Response {
+		return taskEffortToolCall("c4", `{}`)
+	}, func(req llm.Request) llm.Response { return agenttest.FinalResponse("before escalation") }, func(req llm.Request) llm.Response { return agenttest.FinalResponse("after resume") })
 	c.Register(f)
 	sess, err := NewSession(c, withTestSessionNamer(c, fullLadderProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(stateDir), SessionConfig{
-		ReasoningEffort: "medium",
-		StateDir:        stateDir,
+		ReasoningEffort:     "medium",
+		LoopDetectionWindow: 4,
+		StateDir:            stateDir,
 	})
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
@@ -596,9 +627,14 @@ func TestSession_LoopDetect_NoEscalationSurvivesResume(t *testing.T) {
 	if _, err := sess.ProcessInput(ctx, "work before escalation", nil); err != nil {
 		t.Fatal(err)
 	}
-	_ = sess.stuckEscalation(1)
-	if got := sess.cfg.ReasoningEffort; got != "medium" {
-		t.Fatalf("ReasoningEffort after loop detection = %q, want %q (no hidden escalation)", got, "medium")
+	sess.mu.Lock()
+	detections, effort := sess.loopDetectionCount, sess.cfg.ReasoningEffort
+	sess.mu.Unlock()
+	if detections != 1 {
+		t.Fatalf("loopDetectionCount after repeated task view = %d, want 1", detections)
+	}
+	if effort != "medium" {
+		t.Fatalf("ReasoningEffort after loop detection = %q, want %q (no hidden escalation)", effort, "medium")
 	}
 	sess.maybeAutoSave()
 	sessionID := sess.id
@@ -620,11 +656,15 @@ func TestSession_LoopDetect_NoEscalationSurvivesResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	reqs := f.Requests()
-	if len(reqs) != 2 {
-		t.Fatalf("expected two requests across escalation resume, got %d (efforts=%v)", len(reqs), requestEfforts(t, reqs))
+	if len(reqs) != 6 {
+		t.Fatalf("expected six requests across escalation resume, got %d (efforts=%v)", len(reqs), requestEfforts(t, reqs))
 	}
-	if got := requestEfforts(t, reqs)[1]; got != "low" {
-		t.Fatalf("resumed request effort = %q, want the task override %q (loop detection must not escalate effort)", got, "low")
+	efforts := requestEfforts(t, reqs)
+	if efforts[4] != "low" {
+		t.Fatalf("request efforts = %v, want request 4 at task override %q (loop detection must not escalate effort)", efforts, "low")
+	}
+	if efforts[5] != "low" {
+		t.Fatalf("resumed request effort = %q, want the task override %q (loop detection must not escalate effort)", efforts[5], "low")
 	}
 }
 

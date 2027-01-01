@@ -128,15 +128,23 @@ func (s *Server) handleAppThreadReasoningEffortSet(_ context.Context, params app
 	}
 	s.mu.RLock()
 	fn := s.reasoningEffortFunc
+	levelsFn := s.reasoningEffortLevelsFunc
 	s.mu.RUnlock()
 	if fn == nil {
 		return appwire.EmptyResponse{}, appwire.Unavailable("reasoning effort change not available")
 	}
-	// Normalize disable-aliases to "none" and reject unknown vocabulary, so a
-	// typo or direct API call can't persist a provider-rejected effort that
-	// breaks later requests.
+	// Normalize disable-aliases to "none" and validate against the fixed
+	// tier vocabulary plus the levels the session's own model advertises —
+	// the pickers offer that ladder verbatim, so a level it lists (gpt-6.3-astra's
+	// "persistent") is one the provider takes. Without a levels hook the
+	// strict vocabulary applies, so a typo or direct API call can't persist a
+	// provider-rejected effort that breaks later requests.
 	effort := llm.NormalizeReasoningEffort(params.ReasoningEffort)
-	if err := llm.ValidateReasoningEffort(effort); err != nil {
+	var levels []string
+	if levelsFn != nil {
+		levels = levelsFn()
+	}
+	if err := llm.ValidateReasoningEffortForLadder(effort, levels); err != nil {
 		return appwire.EmptyResponse{}, appwire.InvalidParams("invalid reasoning effort: " + params.ReasoningEffort)
 	}
 	return appwire.EmptyResponse{}, fn(effort)
