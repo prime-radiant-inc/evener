@@ -7,12 +7,15 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/worktree"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/identifier"
 )
 
 // sweepOp drives the sweep operation through the registered tool surface.
@@ -217,6 +220,132 @@ func TestWorktreeSweep_ListErrorPropagatesWhenGitUnavailable(t *testing.T) {
 	}
 }
 
+// requireLaneIntact fails unless the scripted lane is still registered, its
+// branch still exists, and its sidecar still reads back.
+func (h *scriptedWorktreeSession) requireLaneIntact(t *testing.T, path, name string) {
+	t.Helper()
+	if h.git.entry(path) == nil {
+		t.Fatalf("lane %q is no longer registered at %q", name, path)
+	}
+	if _, ok := h.git.branches[name]; !ok {
+		t.Fatalf("branch %q no longer exists", name)
+	}
+	if _, err := worktree.ReadSidecar(h.metaDir(), name); err != nil {
+		t.Fatalf("sidecar for %q no longer reads back: %v", name, err)
+	}
+}
+
+// scriptedLanesAtRoot creates each lane in turn, returning to the root checkout
+// after each create, and maps each lane name to its path.
+func scriptedLanesAtRoot(t *testing.T, h *scriptedWorktreeSession, names ...string) map[string]string {
+	t.Helper()
+	paths := make(map[string]string, len(names))
+	for _, name := range names {
+		paths[name] = h.createExitedLane(t, name)
+	}
+	return paths
+}
+
+// requireLanesSwept fails unless each named lane is in the sweep's removed list
+// and is no longer registered.
+func (h *scriptedWorktreeSession) requireLanesSwept(t *testing.T, out map[string]any, lanes map[string]string) {
+	t.Helper()
+	removed := worktreeFaultEntries(t, out, "removed")
+	for name, path := range lanes {
+		if !worktreeFaultEntryHas(removed, name, "") {
+			t.Fatalf("sweep did not remove %q: %#v", name, out["removed"])
+		}
+		if h.git.entry(path) != nil {
+			t.Fatalf("lane %q is still registered at %q", name, path)
+		}
+	}
+}
+
+// A sweep that carries a lane name is refused before any lane is touched:
+// the operation covers every managed worktree in the project, so passing
+// `name` means the caller wanted one lane and must be sent to `remove`.
+func TestWorktreeSweep_NamedLaneIsRefusedBeforeAnySweep(t *testing.T) {
+	t.Parallel()
+	h, _ := newWorktreeFaultSession(t)
+	lanes := scriptedLanesAtRoot(t, h, "merged-lane", "neighbor-lane")
+	for name, path := range lanes {
+		h.requireLaneIntact(t, path, name)
+	}
+
+	if _, err := h.exec(map[string]any{"operation": "sweep", "name": "merged-lane"}); err == nil {
+		t.Fatal("sweep with a name was accepted")
+	}
+	for name, path := range lanes {
+		h.requireLaneIntact(t, path, name)
+	}
+
+	// Control: both lanes are disposable, so an unnamed sweep removes them.
+	out, err := h.exec(map[string]any{"operation": "sweep"})
+	if err != nil {
+		t.Fatalf("bare sweep: %v", err)
+	}
+	h.requireLanesSwept(t, out, lanes)
+}
+
+// A blank name names no lane, so a sweep that carries one still sweeps.
+func TestWorktreeSweep_LaneSelectorIsRefusedBeforeAnySweep(t *testing.T) {
+	t.Parallel()
+	h, _ := newWorktreeFaultSession(t)
+	lanes := scriptedLanesAtRoot(t, h, "merged-lane", "neighbor-lane")
+
+	// A delegate id or a path names one lane just as a name does.
+	for _, selector := range []struct{ field, value string }{
+		{"id", "dlg_0123456789abcdef0123"},
+		{"path", lanes["merged-lane"]},
+	} {
+		if _, err := h.exec(map[string]any{"operation": "sweep", selector.field: selector.value}); err == nil {
+			t.Errorf("sweep with %s was accepted", selector.field)
+			continue
+		}
+		for name, path := range lanes {
+			h.requireLaneIntact(t, path, name)
+		}
+	}
+}
+
+func TestWorktreeSweep_BlankNameSweepsEveryLane(t *testing.T) {
+	t.Parallel()
+	h, _ := newWorktreeFaultSession(t)
+	lanes := scriptedLanesAtRoot(t, h, "merged-lane", "neighbor-lane")
+
+	out, err := h.exec(map[string]any{"operation": "sweep", "name": "  "})
+	if err != nil {
+		t.Fatalf("sweep with a blank name: %v", err)
+	}
+	h.requireLanesSwept(t, out, lanes)
+}
+
+// `prune` is retired: git's prune reads as lane-scoped, and a call that uses
+// the old name is refused without touching any lane.
+func TestWorktreeSweep_RetiredPruneNameIsRefused(t *testing.T) {
+	t.Parallel()
+	h, _ := newWorktreeFaultSession(t)
+	lanes := scriptedLanesAtRoot(t, h, "merged-lane", "neighbor-lane")
+
+	if _, err := h.exec(map[string]any{"operation": "prune"}); err == nil {
+		t.Fatal("retired prune operation was accepted")
+	}
+	for name, path := range lanes {
+		h.requireLaneIntact(t, path, name)
+	}
+}
+
+func TestSweepPolicy(t *testing.T) {
+	t.Parallel()
+	policy := sweepPolicy()
+	if !policy.abortOnError {
+		t.Fatalf("expected abortOnError=true for sweep")
+	}
+	if policy.collection != worktree.Explicit {
+		t.Fatalf("sweep uses collection mode %v", policy.collection)
+	}
+}
+
 // ============================================================
 // prune — sweep 1 (registered managed worktrees)
 // ============================================================
@@ -254,6 +383,40 @@ func TestWorktreeSweep_Sweep1_RevParseHeadFails(t *testing.T) {
 	}
 }
 
+// A registered lane whose state cannot be judged is skipped with its lane,
+// branch and sidecar intact.
+func TestWorktreeSweep_UnjudgeableLaneIsSkippedIntact(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		inject func(f *worktreeFaults, path string)
+	}{
+		{"status check fails", func(f *worktreeFaults, path string) { f.statusErr[path] = errors.New("scripted status failure") }},
+		{"head lookup fails", func(f *worktreeFaults, path string) { f.headErr[path] = errors.New("scripted head failure") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, faults := newWorktreeFaultSession(t)
+			const name = "unjudgeable"
+			path := h.createExitedLane(t, name)
+			tc.inject(faults, path)
+
+			out, err := h.exec(map[string]any{"operation": "sweep"})
+			if err != nil {
+				t.Fatalf("sweep: %v", err)
+			}
+			if !worktreeFaultEntryHas(worktreeFaultEntries(t, out, "skipped"), name, "") {
+				t.Fatalf("sweep did not report %q as skipped: %#v", name, out["skipped"])
+			}
+			if worktreeFaultEntryHas(worktreeFaultEntries(t, out, "removed"), name, "") {
+				t.Fatalf("sweep reported %q as removed", name)
+			}
+			h.requireLaneIntact(t, path, name)
+		})
+	}
+}
+
 // TestWorktreeSweep_Sweep1_MergeCheckFails covers sweep 1's own
 // disposableReason error branch: the candidate has commits beyond base (not
 // unchanged), so disposableReason must call worktree.Merged, and the
@@ -280,6 +443,27 @@ func TestWorktreeSweep_Sweep1_MergeCheckFails(t *testing.T) {
 	}
 }
 
+// A lane whose branch cannot be judged merged is kept: when the merge check
+// itself fails, sweep never treats the lane as disposable.
+func TestWorktreeSweep_MergeCheckFailureKeepsLane(t *testing.T) {
+	t.Parallel()
+	h, faults := newWorktreeFaultSession(t)
+	const name = "merge-error"
+	path := h.createExitedLane(t, name)
+	h.git.entry(path).head = "tip-sweep-merge"
+	h.git.branches[name] = "tip-sweep-merge"
+	faults.mergeMode = worktreeFaultMergeError
+
+	out, err := h.exec(map[string]any{"operation": "sweep"})
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if !worktreeFaultEntryHas(worktreeFaultEntries(t, out, "skipped"), name, "") {
+		t.Fatalf("merge check failure missing from skipped entries: %#v", out["skipped"])
+	}
+	h.requireLaneIntact(t, path, name)
+}
+
 // TestWorktreeSweep_Sweep1_BranchDeleteFailsDuringCollect covers sweep 1's
 // own `git branch -D` failure during collection: the worktree itself
 // removes cleanly, but deleting its now-orphaned branch fails. The lane is
@@ -300,6 +484,72 @@ func TestWorktreeSweep_Sweep1_BranchDeleteFailsDuringCollect(t *testing.T) {
 	}
 	if _, err := worktree.ReadSidecar(r.metaDir(t, r.canonicalMain(t)), "lane"); err != nil {
 		t.Errorf("the record of a branch that is still there: %v", err)
+	}
+}
+
+// A lane that cannot be collected is reported skipped and keeps whatever the
+// failed step had not yet taken: the sidecar always survives, and the branch
+// survives its own failed deletion.
+func TestWorktreeSweep_CollectFailureKeepsRemainingEvidence(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		inject     func(h *scriptedWorktreeSession, f *worktreeFaults, name, path string)
+		wantLane   bool
+		wantBranch bool
+	}{
+		{
+			name: "worktree remove fails",
+			inject: func(_ *scriptedWorktreeSession, f *worktreeFaults, _, path string) {
+				f.removeErr[path] = errors.New("scripted sweep remove failure")
+			},
+			wantLane:   true,
+			wantBranch: true,
+		},
+		{
+			name: "branch delete fails after the worktree is gone",
+			inject: func(_ *scriptedWorktreeSession, f *worktreeFaults, name, _ string) {
+				f.deleteErr[name] = errors.New("scripted sweep branch failure")
+			},
+			wantLane:   false,
+			wantBranch: true,
+		},
+		{
+			name: "record delete fails after everything else is gone",
+			inject: func(h *scriptedWorktreeSession, _ *worktreeFaults, _, _ string) {
+				installWorktreeSeams(h.t, h.s, worktreeTestSeams{deleteSidecar: func(string, string) error {
+					return errors.New("scripted sidecar delete failure")
+				}})
+			},
+			wantLane:   false,
+			wantBranch: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, faults := newWorktreeFaultSession(t)
+			const name = "collect"
+			path := h.createExitedLane(t, name)
+			tc.inject(h, faults, name, path)
+
+			out, err := h.exec(map[string]any{"operation": "sweep"})
+			if err != nil {
+				t.Fatalf("sweep: %v", err)
+			}
+			if !worktreeFaultEntryHas(worktreeFaultEntries(t, out, "skipped"), name, "") {
+				t.Fatalf("sweep did not report %q as skipped: %#v", name, out["skipped"])
+			}
+			if got := h.git.entry(path) != nil; got != tc.wantLane {
+				t.Fatalf("lane registered = %v, want %v", got, tc.wantLane)
+			}
+			if _, got := h.git.branches[name]; got != tc.wantBranch {
+				t.Fatalf("branch present = %v, want %v", got, tc.wantBranch)
+			}
+			if _, err := worktree.ReadSidecar(h.metaDir(), name); err != nil {
+				t.Fatalf("failed collection lost the sidecar: %v", err)
+			}
+		})
 	}
 }
 
@@ -493,72 +743,6 @@ func TestP3CollectLane_BranchProbeFailureIsNotAbsence(t *testing.T) {
 	}
 	if _, scErr := worktree.ReadSidecar(metaDir, id); scErr != nil {
 		t.Errorf("sidecar deleted off a failed branch probe: %v", scErr)
-	}
-}
-
-// TestWorktreeSweep_Sweep2_NoMetaDirReturnsCleanly covers reconcileOrphanSidecars's
-// own os.IsNotExist tolerance for ListSidecars: a repo with no managed
-// worktree EVER created has no .meta directory at all, and prune must not
-// treat that as an error.
-func TestWorktreeSweep_Sweep2_NoMetaDirReturnsCleanly(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	out, err := r.sweepOp(t)
-	if err != nil {
-		t.Fatalf("prune with no .meta dir ever created: %v", err)
-	}
-	if len(sweepEntries(t, out, "removed")) != 0 || len(sweepEntries(t, out, "skipped")) != 0 {
-		t.Errorf("prune with nothing managed = %+v, want empty removed/skipped", out)
-	}
-}
-
-// TestWorktreeSweep_Sweep2_RevParseVerifyFails covers sweep 2's own
-// `git rev-parse --verify refs/heads/<name>` error branch: the sidecar's
-// branch genuinely exists (branchExists passed) per the fixture, but the
-// verify call itself fails.
-func TestWorktreeSweep_Sweep2_RevParseVerifyFails(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	path := r.addManagedWorktreeFixture(t, "lane")
-	// Remove the worktree WITHOUT going through manage_worktree, leaving a
-	// sidecar with no matching registered worktree (sweep 2's own target
-	// shape) while the branch itself still exists.
-	wtGit(t, r.mainRoot, "worktree", "remove", "--", path)
-	ageSidecar(t, r.metaDir(t, r.canonicalMain(t)), "lane", worktree.ReconcileGrace+time.Minute)
-
-	gitFailOnArgsRepoShim(t, r.mainRoot, "rev-parse", "--verify", "refs/heads/lane")
-
-	out, err := r.sweepOp(t)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	e := findSweepEntry(t, sweepEntries(t, out, "skipped"), "lane")
-	if e == nil {
-		t.Fatal("lane not reported skipped")
-	}
-	reason, _ := e["reason"].(string)
-	if !strings.Contains(reason, "rev-parse failed") {
-		t.Errorf("reason = %q, want it to explain the rev-parse failure", reason)
-	}
-}
-
-// TestWorktreeSweep_Sweep2_DeleteStaleSidecarFailsOnPermissionDenied covers
-// sweep 2's own DeleteSidecar failure branch for the "stale sidecar, no
-// worktree, no branch" arm: the metadata directory is read-only, so
-// removing the sidecar file fails with a genuine permission error.
-func TestWorktreeSweep_Sweep2_DeleteStaleSidecarFailsOnPermissionDenied(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	path := r.addManagedWorktreeFixture(t, "lane")
-	wtGit(t, r.mainRoot, "worktree", "remove", "--", path)
-	wtGit(t, r.mainRoot, "branch", "-D", "lane")
-	metaDir := r.metaDir(t, r.canonicalMain(t))
-	ageSidecar(t, metaDir, "lane", worktree.ReconcileGrace+time.Minute)
-	chmodReadOnly(t, metaDir)
-
-	_, err := r.sweepOp(t)
-	if err == nil || !strings.Contains(err.Error(), "deleting stale sidecar") {
-		t.Fatalf("prune with a read-only metaDir: err = %v, want the deleting-stale-sidecar error", err)
 	}
 }
 
@@ -767,6 +951,225 @@ func TestWorktreeSweep_Sweep1_SkipsProtectedMatrix(t *testing.T) {
 	}
 }
 
+// REAL git (see docs/developing-evener/testing.md): the reporting contract of
+// issue #5471's fallback. A managed lane locked by a delegate marker whose
+// owner session tree is NOT this session is still never collected by `sweep`
+// — but its skip entry now carries the owner-liveness verdict, so a session
+// facing a pile of locked delegate lanes can tell the dead-looking owners
+// (the issue's 58 trees, ~6.7 GB) from live ones before applying the
+// documented manual unlock recipe. Nothing here may change collection: every
+// lane below stays skipped, locked and on disk whatever the verdict says.
+
+// lockLaneWithDelegateMarker creates a managed lane and locks it with a
+// foreign delegate marker (evener:dlg:<dlg>:<owner>), the lock shape a
+// delegate's isolation lane carries.
+func lockLaneWithDelegateMarker(t *testing.T, r *wtRepo, lane, dlgID, ownerSID string) string {
+	t.Helper()
+	path := r.addManagedWorktreeFixture(t, lane)
+	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", worktree.FormatDelegateMarker(dlgID, ownerSID), path)
+	return path
+}
+
+// hermeticRendezvous points the session's rendezvous seam at an empty temp
+// directory, so the owner-liveness probe reads no platform state.
+func hermeticRendezvous(t *testing.T, r *wtRepo) string {
+	t.Helper()
+	dir := t.TempDir()
+	r.s.mu.Lock()
+	r.s.worktreeRendezvousDir = dir
+	r.s.mu.Unlock()
+	return dir
+}
+
+// seedOwnerRootSession writes the owner tree's root session meta: the walk
+// from a delegate marker's session id stops at a non-subagent meta.
+func seedOwnerRootSession(t *testing.T, stateDir, sid string) {
+	t.Helper()
+	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: sid}); err != nil {
+		t.Fatalf("seed owner root meta: %v", err)
+	}
+}
+
+// requireSessionLivelock skips where the lock is not applied, and fails where
+// it is: linux and darwin are session_livelock_unix.go's arm, so the verdicts
+// below read livelock evidence there and a failed acquisition or inspection is
+// a regression, not a reason to skip.
+func requireSessionLivelock(t *testing.T) {
+	t.Helper()
+	switch runtime.GOOS {
+	case "linux", "darwin":
+	default:
+		t.Skip("session livelock is unavailable on this platform")
+	}
+	dir := t.TempDir()
+	release, applied, err := schema.AcquireSessionLivelock(dir, "probe")
+	if err != nil || !applied {
+		t.Fatalf("acquire a livelock on %s: applied=%v err=%v", runtime.GOOS, applied, err)
+	}
+	defer release()
+	if held, exists, err := schema.SessionLivelockHeld(dir, "probe"); err != nil || !held || !exists {
+		t.Fatalf("a livelock this test just acquired reads held=%v exists=%v err=%v", held, exists, err)
+	}
+}
+
+// requireLaneReportedSkippedAndKept asserts the reporting contract's
+// invariant: the lane is in prune's skipped list with exactly the want reason,
+// absent from removed, and its worktree is still on disk.
+func requireLaneReportedSkippedAndKept(t *testing.T, r *wtRepo, lane, path, wantReason string) {
+	t.Helper()
+	out, err := r.sweepOp(t)
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	skipped := sweepEntries(t, out, "skipped")
+	e := findSweepEntry(t, skipped, lane)
+	if e == nil {
+		t.Fatalf("%s not in skipped: %+v", lane, skipped)
+	}
+	if e["reason"] != wantReason {
+		t.Errorf("%s reason = %v, want %q", lane, e["reason"], wantReason)
+	}
+	if collected := findSweepEntry(t, sweepEntries(t, out, "removed"), lane); collected != nil {
+		t.Errorf("%s collected by prune on an owner verdict: %+v", lane, collected)
+	}
+	if _, statErr := os.Stat(filepath.Join(path, ".git")); statErr != nil {
+		t.Errorf("%s worktree removed by prune: %v", lane, statErr)
+	}
+}
+
+func newSweepOwner(t *testing.T) (*wtRepo, string) {
+	t.Helper()
+	requireSessionLivelock(t)
+	r := newWorktreeRepo(t)
+	hermeticRendezvous(t, r)
+	owner := identifier.MustNewSessionID()
+	seedOwnerRootSession(t, r.stateDir, owner)
+	return r, owner
+}
+
+// TestWorktreeSweepReportsDeadLookingDelegateLaneOwner: the issue's shape —
+// an owner root whose process is long gone. Its livelock file exists but the
+// flock is free (the OS released it at process death), and no rendezvous
+// entry names a live pid, so the skip reason carries owner-dead-looking
+// instead of a bare locked marker the model cannot act on. The lane is NOT
+// collected: the verdict is reporting, and acting on it is the documented
+// manual recipe's job.
+func TestWorktreeSweepReportsDeadLookingDelegateLaneOwner(t *testing.T) {
+	t.Parallel()
+	r, owner := newSweepOwner(t)
+	// Present-but-free: the file without the flock.
+	if err := os.MkdirAll(schema.SessionsDir(r.stateDir), 0o755); err != nil {
+		t.Fatalf("mkdir sessions dir: %v", err)
+	}
+	if err := os.WriteFile(schema.SessionLivelockPath(r.stateDir, owner), nil, 0o600); err != nil {
+		t.Fatalf("seed free livelock: %v", err)
+	}
+
+	marker := worktree.FormatDelegateMarker("dlg_reportdead01", owner)
+	path := lockLaneWithDelegateMarker(t, r, "dead-owner-lane", "dlg_reportdead01", owner)
+	requireLaneReportedSkippedAndKept(t, r, "dead-owner-lane", path, "locked ("+marker+"); owner-dead-looking")
+}
+
+// TestWorktreeSweepReportsLiveDelegateLaneOwner: the preservation side — a
+// held livelock is a live owner process, and the verdict says so. The lane is
+// still not collected.
+func TestWorktreeSweepReportsLiveDelegateLaneOwner(t *testing.T) {
+	t.Parallel()
+	r, owner := newSweepOwner(t)
+	release, applied, err := schema.AcquireSessionLivelock(r.stateDir, owner)
+	if err != nil || !applied || release == nil {
+		t.Fatalf("hold owner livelock: applied=%t err=%v", applied, err)
+	}
+	defer release()
+
+	marker := worktree.FormatDelegateMarker("dlg_reportlive01", owner)
+	path := lockLaneWithDelegateMarker(t, r, "live-owner-lane", "dlg_reportlive01", owner)
+	requireLaneReportedSkippedAndKept(t, r, "live-owner-lane", path, "locked ("+marker+"); owner-live")
+}
+
+// TestWorktreeSweepReportsUnverifiableDelegateLaneOwner: a marker whose owner
+// session has no resolvable meta (a tree this state directory never knew, or
+// a record already gone) answers owner-unverifiable — doubt is reported as
+// doubt, never as death. The lane is still not collected.
+func TestWorktreeSweepReportsUnverifiableDelegateLaneOwner(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	hermeticRendezvous(t, r)
+	missingOwner := identifier.MustNewSessionID() // no meta, no livelock
+
+	marker := worktree.FormatDelegateMarker("dlg_reportunver01", missingOwner)
+	path := lockLaneWithDelegateMarker(t, r, "unverifiable-owner-lane", "dlg_reportunver01", missingOwner)
+	requireLaneReportedSkippedAndKept(t, r, "unverifiable-owner-lane", path, "locked ("+marker+"); owner-unverifiable")
+}
+
+// TestLaneResidueSweepSkipsOwnerLivenessProbes: the automatic residue sweeps
+// (startup and close, runLaneResidueSweep) discard every skip reason they
+// build, so the owner-liveness verdict annotation there is pure cost — a
+// rendezvous scan plus a session-meta walk per locked delegate lane, on every
+// sweep, including during budgeted close. The verdict is the model-facing
+// prune's reporting contract (issue #5471), so the gate is the policy: the
+// residue policy leaves reclaimStrandedOwnMarker (the model-facing-only
+// field) unset. Under the residue policy the built skip reason must stay the
+// bare locked marker — no probe — while the model-facing sweep on the very
+// same lane still reports the verdict. The lane is collected by neither.
+func TestLaneResidueSweepSkipsOwnerLivenessProbes(t *testing.T) {
+	t.Parallel()
+	r, owner := newSweepOwner(t)
+	// Present-but-free livelock: dead-looking evidence a probe would report.
+	if err := os.MkdirAll(schema.SessionsDir(r.stateDir), 0o755); err != nil {
+		t.Fatalf("mkdir sessions dir: %v", err)
+	}
+	if err := os.WriteFile(schema.SessionLivelockPath(r.stateDir, owner), nil, 0o600); err != nil {
+		t.Fatalf("seed free livelock: %v", err)
+	}
+
+	marker := worktree.FormatDelegateMarker("dlg_sweepskip01", owner)
+	path := lockLaneWithDelegateMarker(t, r, "sweep-skipped-lane", "dlg_sweepskip01", owner)
+
+	// The residue sweep's own call: the same snapshot, runner, listing, metaDir
+	// and policy runLaneResidueSweep passes collectRegisteredLanes.
+	st := r.s.worktreeStateSnapshot()
+	if st.env == nil || st.mainRepoRoot == "" || st.recordsRoot == "" {
+		t.Fatalf("worktree state snapshot unusable: %+v", st)
+	}
+	run, control, done, err := r.s.worktreeControlRun(t.Context(), st.mainRepoRoot)
+	if err != nil {
+		t.Fatalf("control run: %v", err)
+	}
+	defer done()
+	owned := worktree.ReadIndex(run, st.recordsRoot, st.project, r.s.cfg.WorktreeDir)
+	out, err := run("worktree", "list", "--porcelain")
+	if err != nil {
+		t.Fatalf("list worktrees: %v", err)
+	}
+	managed := owned.Entries(worktree.ParsePorcelain(out))
+	removed, skipped, _ := r.s.collectRegisteredLanes(t.Context(), run, control, managed, owned.MetaDir, r.s.residueSweepPolicy())
+
+	var entry *WorktreeSweepEntry
+	for i := range skipped {
+		if skipped[i].Name == "sweep-skipped-lane" {
+			entry = &skipped[i]
+		}
+	}
+	if entry == nil {
+		t.Fatalf("sweep-skipped-lane not skipped by the residue policy: %+v", skipped)
+	}
+	if entry.Reason != "locked ("+marker+")" {
+		t.Errorf("residue sweep reason = %q, want the bare %q: the owner-liveness probe must not run under the residue policy", entry.Reason, "locked ("+marker+")")
+	}
+	for _, e := range removed {
+		if e.Name == "sweep-skipped-lane" {
+			t.Errorf("residue sweep collected a locked lane: %+v", e)
+		}
+	}
+	if _, statErr := os.Stat(filepath.Join(path, ".git")); statErr != nil {
+		t.Errorf("sweep-skipped-lane worktree removed: %v", statErr)
+	}
+
+	// The model-facing sweep on the same lane still reports the verdict.
+	requireLaneReportedSkippedAndKept(t, r, "sweep-skipped-lane", path, "locked ("+marker+"); owner-dead-looking")
+}
+
 func TestWorktreeSweep_Sweep1_SkipsMergeTargetUnknown(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
@@ -803,6 +1206,166 @@ func TestWorktreeSweep_Sweep1_SkipsMergeTargetUnknown(t *testing.T) {
 // ============================================================
 // prune — sweep 2 (sidecar reconciliation)
 // ============================================================
+
+// TestWorktreeSweep_Sweep2_NoMetaDirReturnsCleanly covers reconcileOrphanSidecars's
+// own os.IsNotExist tolerance for ListSidecars: a repo with no managed
+// worktree EVER created has no .meta directory at all, and prune must not
+// treat that as an error.
+func TestWorktreeSweep_Sweep2_NoMetaDirReturnsCleanly(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	out, err := r.sweepOp(t)
+	if err != nil {
+		t.Fatalf("prune with no .meta dir ever created: %v", err)
+	}
+	if len(sweepEntries(t, out, "removed")) != 0 || len(sweepEntries(t, out, "skipped")) != 0 {
+		t.Errorf("prune with nothing managed = %+v, want empty removed/skipped", out)
+	}
+}
+
+// Metadata that cannot be read is an error, not an empty store.
+func TestWorktreeSweep_UnreadableMetadataDirectoryIsAnError(t *testing.T) {
+	t.Parallel()
+	h, _ := newWorktreeFaultSession(t)
+	metaDir := h.metaDir()
+	if err := os.MkdirAll(filepath.Dir(metaDir), 0o755); err != nil {
+		t.Fatalf("mkdir metadata parent: %v", err)
+	}
+	if err := os.WriteFile(metaDir, []byte("not a directory"), 0o644); err != nil {
+		t.Fatalf("create metadata file fixture: %v", err)
+	}
+
+	if _, err := h.exec(map[string]any{"operation": "sweep"}); err == nil {
+		t.Fatal("sweep accepted an unreadable metadata directory")
+	}
+}
+
+// TestWorktreeSweep_Sweep2_RevParseVerifyFails covers sweep 2's own
+// `git rev-parse --verify refs/heads/<name>` error branch: the sidecar's
+// branch genuinely exists (branchExists passed) per the fixture, but the
+// verify call itself fails.
+func TestWorktreeSweep_Sweep2_RevParseVerifyFails(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	path := r.addManagedWorktreeFixture(t, "lane")
+	// Remove the worktree WITHOUT going through manage_worktree, leaving a
+	// sidecar with no matching registered worktree (sweep 2's own target
+	// shape) while the branch itself still exists.
+	wtGit(t, r.mainRoot, "worktree", "remove", "--", path)
+	ageSidecar(t, r.metaDir(t, r.canonicalMain(t)), "lane", worktree.ReconcileGrace+time.Minute)
+
+	gitFailOnArgsRepoShim(t, r.mainRoot, "rev-parse", "--verify", "refs/heads/lane")
+
+	out, err := r.sweepOp(t)
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	e := findSweepEntry(t, sweepEntries(t, out, "skipped"), "lane")
+	if e == nil {
+		t.Fatal("lane not reported skipped")
+	}
+	reason, _ := e["reason"].(string)
+	if !strings.Contains(reason, "rev-parse failed") {
+		t.Errorf("reason = %q, want it to explain the rev-parse failure", reason)
+	}
+}
+
+// TestWorktreeSweep_Sweep2_DeleteStaleSidecarFailsOnPermissionDenied covers
+// sweep 2's own DeleteSidecar failure branch for the "stale sidecar, no
+// worktree, no branch" arm: the metadata directory is read-only, so
+// removing the sidecar file fails with a genuine permission error.
+func TestWorktreeSweep_Sweep2_DeleteStaleSidecarFailsOnPermissionDenied(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	path := r.addManagedWorktreeFixture(t, "lane")
+	wtGit(t, r.mainRoot, "worktree", "remove", "--", path)
+	wtGit(t, r.mainRoot, "branch", "-D", "lane")
+	metaDir := r.metaDir(t, r.canonicalMain(t))
+	ageSidecar(t, metaDir, "lane", worktree.ReconcileGrace+time.Minute)
+	chmodReadOnly(t, metaDir)
+
+	_, err := r.sweepOp(t)
+	if err == nil || !strings.Contains(err.Error(), "deleting stale sidecar") {
+		t.Fatalf("prune with a read-only metaDir: err = %v, want the deleting-stale-sidecar error", err)
+	}
+}
+
+// When the sidecar store cannot delete, sweep reports the failure for every kind
+// of record without a worktree instead of claiming it collected.
+func TestWorktreeSweep_SidecarDeleteFailureIsAnError(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		setup func(h *scriptedWorktreeSession, name string)
+	}{
+		{"stale sidecar", func(h *scriptedWorktreeSession, name string) {
+			worktreeFaultWriteSidecar(h.t, h, name, "base-sha", false, "", true)
+		}},
+		{"adopted branch", func(h *scriptedWorktreeSession, name string) {
+			h.git.branches[name] = "new-tip"
+			worktreeFaultWriteSidecar(h.t, h, name, "base-sha", true, "removed-tip", true)
+		}},
+		{"disposable branch", func(h *scriptedWorktreeSession, name string) {
+			h.git.branches[name] = "base-sha"
+			worktreeFaultWriteSidecar(h.t, h, name, "base-sha", false, "", true)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, _ := newWorktreeFaultSession(t)
+			tc.setup(h, "sidecar-delete")
+			installWorktreeSeams(t, h.s, worktreeTestSeams{deleteSidecar: func(string, string) error {
+				return errors.New("scripted sidecar delete failure")
+			}})
+
+			if _, err := h.s.worktreeSweep(context.Background(), 0); err == nil {
+				t.Fatal("sweep accepted a failed sidecar delete")
+			}
+		})
+	}
+}
+
+// A sidecar with no lane whose branch cannot be reconciled is reported skipped
+// and keeps its sidecar.
+func TestWorktreeSweep_UnreconcilableSidecarIsSkippedIntact(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		branch string
+		inject func(f *worktreeFaults, name string)
+	}{
+		{"branch lookup fails", "base-sha", func(f *worktreeFaults, name string) { f.refErr[name] = errors.New("scripted reconcile ref failure") }},
+		{"merge check fails", "tip-reconcile-merge", func(f *worktreeFaults, _ string) { f.mergeMode = worktreeFaultMergeError }},
+		{"branch checked out elsewhere", "base-sha", func(f *worktreeFaults, name string) {
+			f.deleteErr[name] = errors.New("scripted checked-out branch refusal")
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, faults := newWorktreeFaultSession(t)
+			const name = "reconcile"
+			h.git.branches[name] = tc.branch
+			worktreeFaultWriteSidecar(t, h, name, "base-sha", false, "", true)
+			tc.inject(faults, name)
+
+			out, err := h.exec(map[string]any{"operation": "sweep"})
+			if err != nil {
+				t.Fatalf("sweep: %v", err)
+			}
+			if !worktreeFaultEntryHas(worktreeFaultEntries(t, out, "skipped"), name, "") {
+				t.Fatalf("sweep did not report %q as skipped: %#v", name, out["skipped"])
+			}
+			if _, ok := h.git.branches[name]; !ok {
+				t.Fatal("sweep deleted a branch it could not reconcile")
+			}
+			if _, err := worktree.ReadSidecar(h.metaDir(), name); err != nil {
+				t.Fatalf("sweep lost the sidecar it could not reconcile: %v", err)
+			}
+		})
+	}
+}
 
 func TestWorktreeSweep_Sweep2_StaleSidecarDeletedPostGrace(t *testing.T) {
 	t.Parallel()
@@ -1048,6 +1611,41 @@ func TestWorktreeSweep_Sweep2_UnmergedResidueKept(t *testing.T) {
 // ============================================================
 // prune — sweep 3 (git registry hygiene)
 // ============================================================
+
+// The registry record is the only trace of a detached HEAD once the lane folder
+// is deleted, so `git worktree prune` must not drop it while it holds commits.
+func TestSweep_RegistrySweepKeepsOnlyRecordOfDetachedCommits(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		commit bool
+	}{
+		{name: "unreferenced commits", commit: true},
+		{name: "nothing to lose"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWorktreeRepo(t)
+			lanePath := r.createExitedLane(t)
+			wtGit(t, lanePath, "checkout", "--detach")
+			if tc.commit {
+				commitStableLaneChange(t, lanePath)
+			}
+			if err := os.RemoveAll(lanePath); err != nil {
+				t.Fatal(err)
+			}
+
+			out, err := r.sweepOp(t)
+			if err != nil {
+				t.Fatalf("sweep: %v", err)
+			}
+
+			if got := out["registry_pruned"]; got != !tc.commit {
+				t.Errorf("registry_pruned = %v, want %t", got, !tc.commit)
+			}
+		})
+	}
+}
 
 func TestWorktreeSweep_Sweep3_GitWorktreeSweepCommandFails(t *testing.T) {
 	t.Parallel()
