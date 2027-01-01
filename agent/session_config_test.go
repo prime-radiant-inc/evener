@@ -56,6 +56,64 @@ func TestSession_SetReasoningEffort_FlushesMeta(t *testing.T) {
 	}
 }
 
+// SetReasoningEffort is the gate resume paths and the runtime hook land on
+// when NewSession never ran: the session's own ladder decides what may be
+// stored, so a CLI typo (or another provider's level) fails loudly instead
+// of persisting and silently dropping at request time.
+func TestSession_SetReasoningEffort_VouchesAgainstTheSessionLadder(t *testing.T) {
+	t.Parallel()
+
+	newWith := func(t *testing.T, profile *provider.Profile) *Session {
+		t.Helper()
+		c := llm.NewClient()
+		c.Register(&fakeAdapter{name: "openai"})
+		sess, err := NewSession(c, profile, execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+			StateDir: t.TempDir(),
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		drainEvents(sess)
+		t.Cleanup(func() { sess.Close() })
+		return sess
+	}
+
+	astra := withEffortLevels(NewOpenAIProfile("gpt-6.3-astra"), "persistent", "low", "medium", "high")
+	cases := []struct {
+		name    string
+		profile *provider.Profile
+		effort  string
+		wantErr bool
+	}{
+		{name: "typo is rejected", profile: NewOpenAIProfile("gpt-5.2"), effort: "hihg", wantErr: true},
+		{name: "ladder-advertised level is accepted on the advertising model", profile: astra, effort: "persistent"},
+		{name: "ladder-advertised level is rejected off the advertising model", profile: NewOpenAIProfile("gpt-5.2"), effort: "persistent", wantErr: true},
+		{name: "fixed tier is accepted without a ladder", profile: NewOpenAIProfile("gpt-5.2"), effort: "high"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sess := newWith(t, tc.profile)
+			err := sess.SetReasoningEffort(tc.effort)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("SetReasoningEffort(%q) accepted an unvouched effort", tc.effort)
+				}
+				if got := sess.ReasoningEffort(); got != "" {
+					t.Fatalf("stored effort = %q after a rejected set", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("SetReasoningEffort(%q): %v", tc.effort, err)
+			}
+			if got := sess.ReasoningEffort(); got != tc.effort {
+				t.Fatalf("stored effort = %q, want %q", got, tc.effort)
+			}
+		})
+	}
+}
+
 // NewSession is the loud gate for a configured effort: on top of the fixed
 // vocabulary it accepts a level the session's own model advertises (a
 // provider-only level such as gpt-6.3-astra's "persistent", which the

@@ -171,19 +171,22 @@ func TestDelegateCreate_RegisteredAcceptsEveryVocabularyLevel(t *testing.T) {
 func TestDelegateSpawnInheritsEffortVouchedByTheChildModel(t *testing.T) {
 	t.Parallel()
 	astra := withEffortLevels(NewOpenAIProfile("gpt-6.3-astra"), "persistent", "low", "medium", "high")
-	parent := newSession(t, withProfile(astra), withStateDir(t.TempDir()), withConfig(SessionConfig{ReasoningEffort: "persistent"}))
 
 	cases := []struct {
-		name       string
-		child      *provider.Profile
-		wantEffort string
+		name         string
+		parentEffort string
+		child        *provider.Profile
+		wantEffort   string
 	}{
-		{name: "child on the advertising model keeps the level", child: astra, wantEffort: "persistent"},
-		{name: "child on another model drops it", child: NewOpenAIProfile("gpt-5.2"), wantEffort: ""},
+		{name: "child on the advertising model keeps the level", parentEffort: "persistent", child: astra, wantEffort: "persistent"},
+		{name: "child on another model drops it", parentEffort: "persistent", child: NewOpenAIProfile("gpt-5.2"), wantEffort: ""},
+		{name: "fixed tier survives a child ladder that omits it", parentEffort: "high", child: withEffortLevels(NewOpenAIProfile("gpt-5.2"), "low", "medium"), wantEffort: "high"},
+		{name: "explicit none survives inheritance", parentEffort: "none", child: NewOpenAIProfile("gpt-5.2"), wantEffort: "none"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			parent := newSession(t, withProfile(astra), withStateDir(t.TempDir()), withConfig(SessionConfig{ReasoningEffort: tc.parentEffort}))
 			prepared, err := parent.prepareSubagentRunFromSelection(
 				context.Background(), "task", parent.currentEnv().WorkingDirectory(), 0, "", "", nil, nil,
 				subagentModelSelection{profile: tc.child}, nil, nil,

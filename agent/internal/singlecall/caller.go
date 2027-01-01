@@ -188,11 +188,6 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 	}
 
 	normalizedEffort := llm.NormalizeReasoningEffort(req.ReasoningEffort)
-	if normalizedEffort != "" {
-		if err := llm.ValidateReasoningEffort(normalizedEffort); err != nil {
-			return Result{Err: err}
-		}
-	}
 
 	compiledSchema, wireSchema, err := compileSchema(req.Schema)
 	if err != nil {
@@ -207,6 +202,13 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 	target, err := c.resolveTarget(ctx, base, effectiveModel)
 	if err != nil {
 		return Result{RequestedRoute: effectiveModel, Err: err}
+	}
+	if normalizedEffort != "" {
+		// The resolved route owns the ladder, so a provider-only level it
+		// advertises (gpt-6.3-astra's "persistent") is as valid as a tier.
+		if err := llm.ValidateReasoningEffortForLadder(normalizedEffort, target.effortLevels); err != nil {
+			return Result{Err: err}
+		}
 	}
 	requestedRoute := target.provider + "/" + target.model
 	llmReq := c.buildAllowlistRequest(req, target, normalizedEffort, wireSchema)

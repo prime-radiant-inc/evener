@@ -1387,8 +1387,8 @@ the nearest level the model advertises. A level outside that ordering can
 still be real: when the resolved row's ladder advertises a provider-only
 level (gpt-6.3-astra's `persistent`), it carries no rank and passes through
 unclamped, and every entry point that knows the model — session
-construction, restore, the runtime setter, and delegate inheritance —
-accepts exactly what that ladder vouches for. The vocabulary and its helpers
+construction, restore, the runtime setter, delegate inheritance, and the
+code-mode `llm.query` path — accepts exactly what that ladder vouches for. The vocabulary and its helpers
 (`ClampReasoningEffort`, `NormalizeReasoningEffort`, `ReasoningEffortRank`)
 live in `llm/types.go`; `none` and its aliases (`off`, `null`, `false`, `0`)
 are the explicit off, which is distinct from leaving the knob unset.
