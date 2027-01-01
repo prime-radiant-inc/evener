@@ -684,15 +684,30 @@ See [job control](../internals/job-control.md).
 S09's [session loop](../../agent/session_lifecycle.go) admits inputs and
 checks that an execution is still current before accepting its results.
 The [attachment store](../../agent/internal/attachments/uploads.go) stages and
-publishes input files. The [session](../../agent/session_client_mutation.go)
-ties publication to the journal decision and discards unused staged files.
+publishes input files, and [formats their model manifest and summaries](../../agent/internal/attachments/presentation.go).
+The [session](../../agent/session_client_mutation.go) ties publication to the
+journal decision and discards unused staged files while retaining its locks,
+persistence boundary and live publication. The
+[mutation journal](../../agent/internal/mutationstore) owns durable input
+records, pending-turn settlement, persisted recovery outcomes and selected
+command preparation evidence.
 S11 builds [two views](../../agent/internal/admission/projection.go) from one
 snapshot: the queue in arrival order and pending input in mutation ID order.
 After each turn, S11 [chooses the next action](../../agent/internal/admission/drain.go).
 Claimed input takes priority over notifications and goal continuations.
+[Admission](../../agent/internal/admission/carrier.go) owns steering carrier
+priority, the open rail and whether waiting steering precedes a start or queued
+message. [Recovered steering](../../agent/internal/admission/stop.go) and
+[pending-turn settlement](../../agent/internal/mutationstore/transitions.go)
+apply the same admission and journal owners after a restart.
 When queued messages become one steering input, [admission](../../agent/internal/admission/compose.go)
 combines them in order, adjusts mention offsets and renumbers colliding
 attachment markers in both the text and the attachments.
+Command selection resolves catalog keys and expands bodies in
+[session command selection](../../agent/session_command_selection.go), records
+preparation evidence in [mutationstore](../../agent/internal/mutationstore/store.go),
+and [admission](../../agent/internal/admission/commands.go) appends the selected
+bodies beside the original input.
 The loop owns queue claims and evaluates the goal when admission allows it.
 One [native run](../../agent/turn_run.go) lasts for one input. Its
 [round driver](../../agent/internal/turn/rounds.go) tracks tool progress and
@@ -784,12 +799,18 @@ counts the coalesced changes, dropped entries included. The roster has its own
 size budget: the watch drops whole JSON entries and reports how to recover them.
 
 S12 refuses wait-shaped actions at the tool boundary: a repeat `job_status` on
-an unchanged running target and a sleep-only `shell` command return a
+an unchanged running target and a [sleep-only command](../../agent/internal/shelltool/sleep.go) return a
 park-prefixed refusal, and the refusal text, tool descriptions and system prompt all
 say to end the turn so the completion wakes the agent. The session keeps no
 wait primitive. [Supervision](../../agent/internal/supervision/job_status_polls.go)
-remembers the last observation per target across turns. A terminal read clears
+compares successive observations of a job or delegate across turns. A terminal read clears
 that target's entry. See [job control](../internals/job-control.md).
+
+[Read history](../../agent/internal/readhistory/record.go) compares recoverable
+text or image bytes. A clamped read, an unnumbered tail or a read past EOF
+cannot establish a repeated range. [Tool execution](../../agent/internal/toolexec/result_json.go)
+measures encoded JSON in characters and distinguishes an oversized result
+from an encoding error.
 
 S06 requires local `hub_state_root` storage with best-effort OS classification,
 not an exhaustive filesystem allowlist. Hub startup, session construction, session

@@ -15,7 +15,7 @@ import (
 
 func managerDelegateSession(t *testing.T, hubOnly bool) (*Session, *tool.RegisteredTool) {
 	t.Helper()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
+	root := newManagerHubRoot(t, newMessagingAdapter(), nil)
 	if hubOnly {
 		root.mu.Lock()
 		root.profile = &provider.Profile{}
@@ -199,7 +199,7 @@ func TestManagerDelegateHubOnlyEmptyEnumPlaceholderIsNotRefused(t *testing.T) {
 // invariant actually says.
 func TestHubDelegateSchemaCarriesTheCurrentRoster(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
+	root := newManagerHubRoot(t, newMessagingAdapter(), nil)
 
 	// A role whose default tools include a tool the session registers, so its
 	// roster entry is neither empty nor trivially stable.
@@ -277,7 +277,7 @@ func TestHubDelegateSchemaCarriesTheCurrentRoster(t *testing.T) {
 // Manager composition put there, untouched.
 func TestHubRosterWriteLeavesThePublishedSchemaAlone(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
+	root := newManagerHubRoot(t, newMessagingAdapter(), nil)
 	root.mu.Lock()
 	root.pluginAgents["schema-probe"] = plugin.Agent{
 		Name:       "schema-probe",
@@ -378,7 +378,7 @@ func TestManagerAndOrdinaryDelegateSchemasAgreeOnTheRoster(t *testing.T) {
 	// every rebuild, so a decoration that appended to the PREVIOUS composed
 	// description instead of composing from the base would grow the text without
 	// bound — and the roster is a sentence a model reads, not a set it dedupes.
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
+	root := newManagerHubRoot(t, newMessagingAdapter(), nil)
 	root.mu.Lock()
 	defer root.mu.Unlock()
 	root.pluginAgents["schema-probe"] = plugin.Agent{Name: "schema-probe", Tools: []string{"read_file"}, PluginName: "test"}

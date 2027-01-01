@@ -3,6 +3,8 @@ package replay
 import (
 	"slices"
 
+	"primeradiant.com/evener/agent/provider"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -44,4 +46,27 @@ func ProjectToolResultMediaForTarget(res registry.Resolved, dropImages bool, ann
 		out[i] = scope.ProjectToolResultMedia(out[i])
 	}
 	return out
+}
+
+// OrphanedToolResultMediaCount counts the tool-result media payloads already in
+// history that from saw and to cannot: those are the attachments a switch puts
+// out of the model's view. The delivery predicates decide per media type, so
+// the count covers images and, on a protocol that carries one, documents.
+func OrphanedToolResultMediaCount(history []schema.Turn, from, to *provider.Profile) int {
+	if from == nil || to == nil {
+		return 0
+	}
+	count := 0
+	for _, t := range history {
+		for _, p := range t.Message.Content {
+			if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 {
+				continue
+			}
+			mt := p.ToolResult.ImageMediaType
+			if llm.RowSeesToolResultMedia(from.Resolved(), mt) && !llm.RowSeesToolResultMedia(to.Resolved(), mt) {
+				count++
+			}
+		}
+	}
+	return count
 }
