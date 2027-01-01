@@ -38,6 +38,14 @@ const (
 	ObsoleteReason = "restart notice superseded by a later delegate run"
 )
 
+func receiverTranscriptPath(stateDir, ref, sessionID string) (string, error) {
+	path, id, err := delivery.DelegateTranscriptPathFromRef(stateDir, ref)
+	if err == nil && id != sessionID {
+		return "", fmt.Errorf("stable watch receiver transcript session %q does not match %q", id, sessionID)
+	}
+	return path, err
+}
+
 // AdvancedNotice resolves only notices from an earlier run. A later install
 // can hide the original clear in the current watch fold. The receiver may
 // already have accepted that attention before its source acknowledgement.
@@ -49,14 +57,11 @@ func AdvancedNotice(store *jobstore.Store, state jobstore.WatchSendState, stateD
 	if err != nil || len(clears) == 0 {
 		return Publish, err
 	}
-	path, id, err := delivery.DelegateTranscriptPathFromRef(stateDir, ref)
+	path, err := receiverTranscriptPath(stateDir, ref, state.ReceiverSessionID)
 	if err != nil {
 		return Defer, err
 	}
-	if id != state.ReceiverSessionID {
-		return Defer, fmt.Errorf("stable watch receiver transcript session %q does not match %q", id, state.ReceiverSessionID)
-	}
-	fold, err := attentionfold.Read(path, id)
+	fold, err := attentionfold.Read(path, state.ReceiverSessionID)
 	if err != nil {
 		return Defer, err
 	}
@@ -171,14 +176,11 @@ func (snapshot BootstrapSnapshot) repairPending(store *jobstore.Store, eventsLog
 		if !ok || receiver.SessionID == "" || receiver.TranscriptRef == "" || receiver.SessionID != state.ReceiverSessionID {
 			continue
 		}
-		path, sessionID, err := delivery.DelegateTranscriptPathFromRef(snapshot.StateDir, receiver.TranscriptRef)
+		path, err := receiverTranscriptPath(snapshot.StateDir, receiver.TranscriptRef, receiver.SessionID)
 		if err != nil {
 			return err
 		}
-		if sessionID != receiver.SessionID {
-			return fmt.Errorf("stable watch receiver transcript session %q does not match %q", sessionID, receiver.SessionID)
-		}
-		fold, err := attentionfold.Read(path, sessionID)
+		fold, err := attentionfold.Read(path, receiver.SessionID)
 		if err != nil {
 			return err
 		}
@@ -228,19 +230,16 @@ func (snapshot BootstrapSnapshot) repairPending(store *jobstore.Store, eventsLog
 		if !ok || receiver.SessionID == "" || receiver.TranscriptRef == "" || receiver.SessionID != state.ReceiverSessionID {
 			return fmt.Errorf("stable watch receiver %q is unavailable", state.ReceiverDelegateID)
 		}
-		path, sessionID, err := delivery.DelegateTranscriptPathFromRef(snapshot.StateDir, receiver.TranscriptRef)
+		path, err := receiverTranscriptPath(snapshot.StateDir, receiver.TranscriptRef, receiver.SessionID)
 		if err != nil {
 			return err
-		}
-		if sessionID != receiver.SessionID {
-			return fmt.Errorf("stable watch receiver transcript session %q does not match %q", sessionID, receiver.SessionID)
 		}
 		now := time.Now().UTC()
 		if snapshot.Now != nil {
 			now = snapshot.Now()
 		}
 		open := snapshot.AttentionOpen.OrDefault()
-		if _, err := delivery.AppendColdNotification(path, sessionID, StableAttentionID(state), NotificationContent(state.Frame), now, open); err != nil {
+		if _, err := delivery.AppendColdNotification(path, receiver.SessionID, StableAttentionID(state), NotificationContent(state.Frame), now, open); err != nil {
 			return err
 		}
 		if err := store.Append(jobstore.Event{

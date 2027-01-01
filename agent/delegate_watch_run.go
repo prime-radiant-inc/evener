@@ -118,12 +118,15 @@ func (c *delegateTreeController) endRunWatches(jm *jobManager, lease delegateLea
 	}
 	for _, clear := range clears {
 		w := watches[clear.WatchID]
-		if w.NotifyOnRunEnd {
-			if silent, issued, high := sends.RunEnd(w); silent && !issued {
-				if err := c.enqueueWatchRunEnd(jm, w, high); err != nil {
-					return err
-				}
-			}
+		if !w.NotifyOnRunEnd {
+			continue
+		}
+		silent, issued, high := sends.RunEnd(w)
+		if !silent || issued {
+			continue
+		}
+		if err := c.enqueueWatchRunEnd(jm, w, high); err != nil {
+			return err
 		}
 	}
 	if err := jm.appendWatchRegistryEvents(clears); err != nil {

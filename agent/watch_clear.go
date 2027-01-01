@@ -60,11 +60,12 @@ func (jm *jobManager) clearWatchByIDMatchingWithReason(watchID string, allow fun
 				jm.rollbackWatchConfigsRejecting(detachedCfgs)
 				return watch.Result{}, err
 			}
-			if record != nil && admission == nil && record.StableReceiver && record.SourceDelegateID != "" && record.SourceDelegateGeneration != 0 {
-				admission, err = jm.admitWatchClear(&watchConfig{
-					stableReceiver: record.StableReceiver, sourceDelegateID: record.SourceDelegateID,
-					sourceGeneration: record.SourceDelegateGeneration, receiverDelegateID: record.ReceiverDelegateID,
-				})
+			var candidate *watchConfig
+			if record != nil && admission == nil {
+				candidate = detachedWatchConfig(record)
+			}
+			if candidate.boundToDelegateRun() {
+				admission, err = jm.admitWatchClear(candidate)
 				if admission == nil {
 					jm.rollbackWatchConfigsRejecting(detachedCfgs)
 					return watch.Result{WatchID: watchID, Watching: false}, err
