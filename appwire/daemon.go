@@ -74,7 +74,8 @@ type DaemonRetireResponse struct {
 
 type DaemonIdleTimeoutSetParams struct {
 	Identity      DaemonIdentity `json:"identity"`
-	TimeoutMillis int64          `json:"timeoutMillis"` // 0 disables automatic retirement
+	TimeoutMillis int64          `json:"timeoutMillis"`      // 0 disables automatic retirement
+	Archived      bool           `json:"archived,omitempty"` // explicit Hub session archive decision
 }
 
 type DaemonIdleTimeoutSetResponse struct {

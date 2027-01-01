@@ -1455,6 +1455,16 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 		d, ok := acplaunch.DiagnosticOf(launchErr)
 		return appwire.ThreadResumeResponse{}, withWireDiagnostic(wire, d, ok)
 	}
+	// Resume preserves a session archive decision. The fresh ACP owner only
+	// knows the configured timeout and may not be in the roster yet.
+	if resumeReq.ACPHarness != "" && cfg.Archive != nil {
+		if decisions, err := cfg.Archive.Decisions(); err == nil {
+			id := hubcore.SessionDecisionID(decisions, sessionID, entry.WorkspaceRef)
+			if decisions[hubcore.ArchiveKey{Kind: "session", ID: id}] {
+				applyDaemonIdlePolicy(ctx, cfg, sources, entry, true)
+			}
+		}
+	}
 	if supersededOwner != nil && cfg.ResumeLocks != nil {
 		// The replacement reached rendezvous, but its post-launch confirmation
 		// may still fail. Keep the exact replacement and superseded identity

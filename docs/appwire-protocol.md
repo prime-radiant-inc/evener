@@ -961,6 +961,7 @@ Underlying Go kind: `string` (no struct fields).
 |-------|---------|-----------|----------|
 | `identity` | [appwire.DaemonIdentity](#daemonidentity) |  |  |
 | `timeoutMillis` | int64 |  |  |
+| `archived` | bool | yes |  |
 
 
 ### `DaemonIdleTimeoutSetResponse`
