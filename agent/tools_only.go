@@ -269,13 +269,7 @@ func (s *Session) SyncExternalNotes(humanNote, agentNote string, urls []schema.S
 	if s == nil || !s.cfg.ToolsOnly {
 		return
 	}
-	s.notesUpdateMu.Lock()
-	defer s.notesUpdateMu.Unlock()
-	s.mu.Lock()
-	s.notes.RestoreAgentNote(agentNote)
-	s.notes.RestoreURLs(urls)
-	s.mu.Unlock()
-	s.commitNotesLocked(&humanNote)
+	s.notes.SyncExternal(s.notesHost(), humanNote, agentNote, urls)
 }
 
 // SyncExternalSkills restores persisted skill activation inventory onto a
@@ -287,10 +281,7 @@ func (s *Session) SyncExternalSkills(skills *schema.SkillLifecycleSnapshot) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.skillLifecycle = skills.Clone()
-	if s.skillLifecycle.Inventory == nil {
-		s.skillLifecycle.Inventory = map[string]schema.SkillInventoryEntry{}
-	}
+	s.skills.SetExternalLifecycle(skills)
 }
 
 // SyncExternalHumanNote updates only the committed human whiteboard on a
@@ -299,27 +290,17 @@ func (s *Session) SyncExternalHumanNote(humanNote string) {
 	if s == nil || !s.cfg.ToolsOnly {
 		return
 	}
-	s.notesUpdateMu.Lock()
-	defer s.notesUpdateMu.Unlock()
-	s.commitNotesLocked(&humanNote)
+	s.notes.SyncExternalHumanNote(s.notesHost(), humanNote)
 }
 
 // RunExternalURLRemove serializes an external AppWire URL removal against
-// ToolsOnly MCP notes/URL mutations under notesUpdateMu so neither side can
+// ToolsOnly MCP notes/URL mutations under notesRuntime.mu so neither side can
 // resurrect a deleted URL or clobber a concurrent agent update.
 func (s *Session) RunExternalURLRemove(id string, persist func() (bool, error)) (bool, error) {
 	if s == nil || !s.cfg.ToolsOnly {
 		return persist()
 	}
-	s.notesUpdateMu.Lock()
-	defer s.notesUpdateMu.Unlock()
-	removed, err := persist()
-	if err != nil || !removed {
-		return removed, err
-	}
-	s.stageSessionURLRemove(id)
-	s.publishCommittedNotesLocked()
-	return true, nil
+	return s.notes.RunExternalURLRemove(s.notesHost(), id, persist)
 }
 
 // ReconcileLostJobs reaps orphaned background shell process groups and settles

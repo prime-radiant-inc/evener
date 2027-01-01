@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -21,9 +20,6 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/codemode"
-	"primeradiant.com/evener/agent/internal/hubtool"
-	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/retainedoutput"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/sandbox"
@@ -508,14 +504,14 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 			t.Fatalf("expected direct read_transcript to be denied, got output=%q", directRes.Output)
 		}
 
-		host := sess.newCodeBridgeHost(context.Background(), "outer-art", "cell-art", nil)
+		host := sess.codeMode.NewBridgeHost(context.Background(), "outer-art", "cell-art", nil)
 		_, readErr := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{
 			Op:  "read",
 			Ref: ref,
 		})
 		var readArtErr *codemode.ArtifactHostError
-		if !errors.As(readErr, &readArtErr) || readArtErr.Code != codeErrRejected {
-			t.Fatalf("artifacts.read err = %v, want ArtifactHostError(code=%q)", readErr, codeErrRejected)
+		if !errors.As(readErr, &readArtErr) || readArtErr.Code != codemode.CodeErrRejected {
+			t.Fatalf("artifacts.read err = %v, want ArtifactHostError(code=%q)", readErr, codemode.CodeErrRejected)
 		}
 
 		_, searchErr := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{
@@ -524,8 +520,8 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 			Pattern: "beta",
 		})
 		var searchArtErr *codemode.ArtifactHostError
-		if !errors.As(searchErr, &searchArtErr) || searchArtErr.Code != codeErrRejected {
-			t.Fatalf("artifacts.search err = %v, want ArtifactHostError(code=%q)", searchErr, codeErrRejected)
+		if !errors.As(searchErr, &searchArtErr) || searchArtErr.Code != codemode.CodeErrRejected {
+			t.Fatalf("artifacts.search err = %v, want ArtifactHostError(code=%q)", searchErr, codemode.CodeErrRejected)
 		}
 	})
 
@@ -541,7 +537,7 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 			t.Fatalf("Put ref2: %v", err)
 		}
 
-		host := sess.newCodeBridgeHost(context.Background(), "outer-art-ok", "cell-art-ok", nil)
+		host := sess.codeMode.NewBridgeHost(context.Background(), "outer-art-ok", "cell-art-ok", nil)
 
 		statRaw, err := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "stat", Ref: ref1})
 		if err != nil {
@@ -599,7 +595,7 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 		hookSess.artifactStore = sess.artifactStore
 		t.Cleanup(func() { hookSess.artifactStore = origStore })
 
-		hookHost := hookSess.newCodeBridgeHost(context.Background(), "outer-art-rw", "cell-art-rw", nil)
+		hookHost := hookSess.codeMode.NewBridgeHost(context.Background(), "outer-art-rw", "cell-art-rw", nil)
 		readRaw, err := hookHost.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "read", Ref: ref1})
 		if err != nil {
 			t.Fatalf("rewritten read: %v", err)
@@ -614,20 +610,7 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 		t.Parallel()
 		hookLogPath := filepath.Join(t.TempDir(), "art-hook-ids.log")
 		hookCmd := fmt.Sprintf(`python3 -c 'import json,sys; d=json.load(sys.stdin); open(%q,"a").write(d.get("hook_event_name","")+"="+d.get("tool_use_id","")+"\n")'`, hookLogPath)
-		cfgJSON, err := json.Marshal(map[string]any{
-			"hooks": map[string]any{
-				"PreToolUse": []any{
-					map[string]any{"matcher": "read_transcript", "hooks": []any{map[string]any{"type": "command", "command": hookCmd}}},
-				},
-				"PostToolUse": []any{
-					map[string]any{"matcher": "read_transcript", "hooks": []any{map[string]any{"type": "command", "command": hookCmd}}},
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		corrSess, _ := intg_hookSession(t, string(cfgJSON))
+		corrSess := codemodeHookSession(t, hookSpec{event: "PreToolUse", matcher: "read_transcript", command: hookCmd}, hookSpec{event: "PostToolUse", matcher: "read_transcript", command: hookCmd})
 		corrRef, err := corrSess.artifactStore.Put([]byte("artifact correlation payload"))
 		if err != nil {
 			t.Fatalf("Put corrRef: %v", err)
@@ -653,7 +636,7 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 		}
 		defer lease.Release()
 
-		corrHost := corrSess.newCodeBridgeHost(tripwireCtx(t), "outer-art-corr", "cell-art-corr", nil)
+		corrHost := corrSess.codeMode.NewBridgeHost(tripwireCtx(t), "outer-art-corr", "cell-art-corr", nil)
 		cellRes := codemode.ExecuteCell(tripwireCtx(t), codemode.CellRequest{
 			CellID:      "cell-art-corr",
 			OuterCallID: "outer-art-corr",
@@ -661,7 +644,7 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 			Code:        "return 1",
 			Lease:       lease,
 			Host:        corrHost,
-			Catalog:     corrSess.buildCodeCatalog(),
+			Catalog:     corrSess.codeMode.BuildCatalog(),
 		})
 		if !cellRes.OK {
 			t.Fatalf("ExecuteCell failed: %s", cellRes.Output)
@@ -708,30 +691,12 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 		full := preamble + body
 		skipOffset := len(preamble)
 
-		cfgJSON, err := json.Marshal(map[string]any{
-			"hooks": map[string]any{
-				"PreToolUse": []any{
-					map[string]any{
-						"matcher": "read_transcript",
-						"hooks": []any{
-							map[string]any{
-								"type":    "command",
-								"command": fmt.Sprintf(`echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"offset_bytes":%d}}}'`, skipOffset),
-							},
-						},
-					},
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		hookSess, _ := intg_hookSession(t, string(cfgJSON))
+		hookSess := codemodeHookSession(t, hookSpec{event: "PreToolUse", matcher: "read_transcript", command: fmt.Sprintf(`echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"offset_bytes":%d}}}'`, skipOffset)})
 		artRef, err := hookSess.artifactStore.Put([]byte(full))
 		if err != nil {
 			t.Fatalf("Put artifact: %v", err)
 		}
-		hookHost := hookSess.newCodeBridgeHost(tripwireCtx(t), "outer-art-off", "cell-art-off", nil)
+		hookHost := hookSess.codeMode.NewBridgeHost(tripwireCtx(t), "outer-art-off", "cell-art-off", nil)
 
 		searchRaw, err := hookHost.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
 			Op:           "search",
@@ -744,7 +709,7 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 		}
 		b, _ := json.Marshal(searchRaw)
 		var decoded struct {
-			Matches []artifactSearchMatch `json:"matches"`
+			Matches []codemode.ArtifactSearchMatch `json:"matches"`
 		}
 		if err := json.Unmarshal(b, &decoded); err != nil {
 			t.Fatalf("unmarshal search result: %v", err)
@@ -765,8 +730,8 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 			Count:     5,
 		})
 		var artErr *codemode.ArtifactHostError
-		if !errors.As(linesErr, &artErr) || artErr.Code != codeErrValidation {
-			t.Fatalf("artifacts.lines with hook offset_bytes err = %v, want ArtifactHostError(code=%q)", linesErr, codeErrValidation)
+		if !errors.As(linesErr, &artErr) || artErr.Code != codemode.CodeErrValidation {
+			t.Fatalf("artifacts.lines with hook offset_bytes err = %v, want ArtifactHostError(code=%q)", linesErr, codemode.CodeErrValidation)
 		}
 
 		// Searches without an offset still start at byte zero and see both matches.
@@ -775,7 +740,7 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 		if err != nil {
 			t.Fatalf("Put plain artifact: %v", err)
 		}
-		plainHost := plainSess.newCodeBridgeHost(tripwireCtx(t), "outer-art-plain", "cell-art-plain", nil)
+		plainHost := plainSess.codeMode.NewBridgeHost(tripwireCtx(t), "outer-art-plain", "cell-art-plain", nil)
 		plainRaw, err := plainHost.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
 			Op:      "search",
 			Ref:     plainRef,
@@ -786,7 +751,7 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 		}
 		pb, _ := json.Marshal(plainRaw)
 		var plainDecoded struct {
-			Matches []artifactSearchMatch `json:"matches"`
+			Matches []codemode.ArtifactSearchMatch `json:"matches"`
 		}
 		if err := json.Unmarshal(pb, &plainDecoded); err != nil {
 			t.Fatalf("unmarshal plain search: %v", err)
@@ -803,26 +768,13 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 		goFile := filepath.Join(sigDir, "hook-go")
 		// PreToolUse hook signals readyFile, waits for the test to cancel ctx and write goFile, then allows the call.
 		hookCmd := fmt.Sprintf(`python3 -c 'import os,time; open(%q,"w").close(); [time.sleep(0.005) for _ in iter(lambda: not os.path.exists(%q), False)]'`, readyFile, goFile)
-		cfgJSON, err := json.Marshal(map[string]any{
-			"hooks": map[string]any{
-				"PreToolUse": []any{
-					map[string]any{
-						"matcher": "read_transcript",
-						"hooks":   []any{map[string]any{"type": "command", "command": hookCmd}},
-					},
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		cancelSess, _ := intg_hookSession(t, string(cfgJSON))
+		cancelSess := codemodeHookSession(t, hookSpec{event: "PreToolUse", matcher: "read_transcript", command: hookCmd})
 		bigArt := strings.Repeat("no match on this line\n", 10000)
 		artRef, err := cancelSess.artifactStore.Put([]byte(bigArt))
 		if err != nil {
 			t.Fatalf("Put artifact: %v", err)
 		}
-		cancelHost := cancelSess.newCodeBridgeHost(tripwireCtx(t), "outer-art-cancel", "cell-art-cancel", nil)
+		cancelHost := cancelSess.codeMode.NewBridgeHost(tripwireCtx(t), "outer-art-cancel", "cell-art-cancel", nil)
 
 		callCtx, cancelCall := context.WithCancel(tripwireCtx(t))
 		defer cancelCall()
@@ -841,37 +793,8 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 			Pattern: "ABSENT_PATTERN",
 		})
 		var artErr *codemode.ArtifactHostError
-		if !errors.As(opErr, &artErr) || artErr.Code != codeErrCanceled {
-			t.Fatalf("ArtifactOp(search) after context cancel = %v, want ArtifactHostError(code=%q)", opErr, codeErrCanceled)
-		}
-
-		// Also verify mid-scan cancellation aborts retainedoutput.Search promptly
-		// after bounded reads without scanning to EOF.
-		sCtx, sCancel := context.WithCancel(tripwireCtx(t))
-		sReads := 0
-		sChunk := bytes.Repeat([]byte("absent line payload\n"), 800)
-		sSrc := ctxSearchSource{
-			ctx: sCtx,
-			src: artifactTestSearchSourceFunc(func(offset int64, maxBytes int) (jobstore.OutputWindowSnapshot, error) {
-				sReads++
-				if sReads == 3 {
-					sCancel()
-				}
-				if sReads > 20 {
-					return jobstore.OutputWindowSnapshot{}, errors.New("search did not abort promptly on context cancellation")
-				}
-				take := min(maxBytes, len(sChunk))
-				return jobstore.OutputWindowSnapshot{
-					Start:      offset,
-					End:        offset + int64(take),
-					TotalBytes: 1 << 30,
-					Content:    sChunk[:take],
-					Truncated:  true,
-				}, nil
-			}),
-		}
-		if _, err := retainedoutput.Search(sSrc, retainedoutput.SearchOptions{Ctx: sCtx, Regexp: regexp.MustCompile("ABSENT")}); !errors.Is(err, context.Canceled) {
-			t.Fatalf("retainedoutput.Search mid-scan cancel err = %v (reads=%d), want context.Canceled", err, sReads)
+		if !errors.As(opErr, &artErr) || artErr.Code != codemode.CodeErrCanceled {
+			t.Fatalf("ArtifactOp(search) after context cancel = %v, want ArtifactHostError(code=%q)", opErr, codemode.CodeErrCanceled)
 		}
 	})
 
@@ -884,20 +807,7 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 		targetFile := filepath.Join(workDir, "fenced-write.txt")
 
 		hookCmd := fmt.Sprintf(`python3 -c 'import json,os,time; open(%q,"w").close(); [time.sleep(0.005) for _ in iter(lambda: not os.path.exists(%q), False)]; print(json.dumps({"continue":False,"stopReason":"stop before queued write"}))'`, readyFile, proceedFile)
-		cfgJSON, err := json.Marshal(map[string]any{
-			"hooks": map[string]any{
-				"PostToolUse": []any{
-					map[string]any{
-						"matcher": "read_transcript",
-						"hooks":   []any{map[string]any{"type": "command", "command": hookCmd}},
-					},
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		fenceSess, _ := intg_hookSession(t, string(cfgJSON))
+		fenceSess := codemodeHookSession(t, hookSpec{event: "PostToolUse", matcher: "read_transcript", command: hookCmd})
 		fenceSess.env = execenv.NewLocalExecutionEnvironment(workDir)
 		artRef, err := fenceSess.artifactStore.Put([]byte("artifact content to inspect"))
 		if err != nil {
@@ -960,7 +870,7 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 			_ = os.WriteFile(proceedFile, []byte("go"), 0o644)
 		}()
 
-		host := fenceSess.newCodeBridgeHost(tripwireCtx(t), "outer-art-fifo", "cell-art-fifo", &nestedCallScheduler{})
+		host := fenceSess.codeMode.NewBridgeHost(tripwireCtx(t), "outer-art-fifo", "cell-art-fifo", &codemode.NestedCallScheduler{})
 		cellRes := codemode.ExecuteCell(tripwireCtx(t), codemode.CellRequest{
 			CellID:      "cell-art-fifo",
 			OuterCallID: "outer-art-fifo",
@@ -968,7 +878,7 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 			Code:        "await Promise.all([artifacts.read(...), tools.write_file(...)])",
 			Lease:       lease,
 			Host:        host,
-			Catalog:     fenceSess.buildCodeCatalog(),
+			Catalog:     fenceSess.codeMode.BuildCatalog(),
 		})
 		if cellRes.OK || !cellRes.HookStopped {
 			t.Fatalf("ExecuteCell = {OK:%v HookStopped:%v ErrorCode:%q}, want OK=false HookStopped=true", cellRes.OK, cellRes.HookStopped, cellRes.ErrorCode)
@@ -982,25 +892,12 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 		t.Parallel()
 		seenPath := filepath.Join(t.TempDir(), "seen-pattern.txt")
 		hookCmd := fmt.Sprintf(`python3 -c 'import json,sys; d=json.load(sys.stdin); open(%q,"w").write(str(d.get("tool_input",{}).get("output_match",""))); print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"output_match":"^ERROR"}}}))'`, seenPath)
-		cfgJSON, err := json.Marshal(map[string]any{
-			"hooks": map[string]any{
-				"PreToolUse": []any{
-					map[string]any{
-						"matcher": "read_transcript",
-						"hooks":   []any{map[string]any{"type": "command", "command": hookCmd}},
-					},
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		hookSess, _ := intg_hookSession(t, string(cfgJSON))
+		hookSess := codemodeHookSession(t, hookSpec{event: "PreToolUse", matcher: "read_transcript", command: hookCmd})
 		artRef, err := hookSess.artifactStore.Put([]byte("ERROR upper\nerror lower\n"))
 		if err != nil {
 			t.Fatalf("Put artifact: %v", err)
 		}
-		hookHost := hookSess.newCodeBridgeHost(tripwireCtx(t), "outer-art-ic", "cell-art-ic", nil)
+		hookHost := hookSess.codeMode.NewBridgeHost(tripwireCtx(t), "outer-art-ic", "cell-art-ic", nil)
 
 		raw, err := hookHost.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
 			Op:         "search",
@@ -1020,7 +917,7 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 		}
 		b, _ := json.Marshal(raw)
 		var decoded struct {
-			Matches []artifactSearchMatch `json:"matches"`
+			Matches []codemode.ArtifactSearchMatch `json:"matches"`
 		}
 		if err := json.Unmarshal(b, &decoded); err != nil {
 			t.Fatalf("unmarshal search result: %v", err)
@@ -1032,25 +929,12 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 
 	t.Run("artifact argument validation errors skip PostToolUseFailure while admitted read errors fire it", func(t *testing.T) {
 		t.Parallel()
-		cfgJSON, err := json.Marshal(map[string]any{
-			"hooks": map[string]any{
-				"PostToolUseFailure": []any{
-					map[string]any{
-						"matcher": "read_transcript",
-						"hooks":   []any{map[string]any{"type": "command", "command": `echo '{"continue":false,"stopReason":"stop-on-read-failure"}'`}},
-					},
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		hookSess, _ := intg_hookSession(t, string(cfgJSON))
+		hookSess := codemodeHookSession(t, hookSpec{event: "PostToolUseFailure", matcher: "read_transcript", command: `echo '{"continue":false,"stopReason":"stop-on-read-failure"}'`})
 		artRef, err := hookSess.artifactStore.Put([]byte("hello world\n"))
 		if err != nil {
 			t.Fatalf("Put artifact: %v", err)
 		}
-		hookHost := hookSess.newCodeBridgeHost(tripwireCtx(t), "outer-art-val", "cell-art-val", nil)
+		hookHost := hookSess.codeMode.NewBridgeHost(tripwireCtx(t), "outer-art-val", "cell-art-val", nil)
 
 		hookStopped := false
 		for _, req := range []codemode.BridgeArtifactRequest{
@@ -1060,8 +944,8 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 			req.OnHookStop = func(string) { hookStopped = true }
 			_, opErr := hookHost.ArtifactOp(tripwireCtx(t), req)
 			var hostErr *codemode.ArtifactHostError
-			if !errors.As(opErr, &hostErr) || hostErr.Code != codeErrValidation {
-				t.Fatalf("ArtifactOp(%s) err = %v, want ArtifactHostError(code=%q)", req.Op, opErr, codeErrValidation)
+			if !errors.As(opErr, &hostErr) || hostErr.Code != codemode.CodeErrValidation {
+				t.Fatalf("ArtifactOp(%s) err = %v, want ArtifactHostError(code=%q)", req.Op, opErr, codemode.CodeErrValidation)
 			}
 			if hookStopped || hookSess.isToolHookStopped() {
 				t.Fatalf("ArtifactOp(%s) validation error unexpectedly fired PostToolUseFailure hook", req.Op)
@@ -1076,8 +960,8 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 			OnHookStop: func(string) { missingStopped = true },
 		})
 		var missHostErr *codemode.ArtifactHostError
-		if !errors.As(missErr, &missHostErr) || missHostErr.Code != codeErrToolError {
-			t.Fatalf("ArtifactOp(missing) err = %v, want ArtifactHostError(code=%q)", missErr, codeErrToolError)
+		if !errors.As(missErr, &missHostErr) || missHostErr.Code != codemode.CodeErrToolError {
+			t.Fatalf("ArtifactOp(missing) err = %v, want ArtifactHostError(code=%q)", missErr, codemode.CodeErrToolError)
 		}
 		if !missingStopped || !hookSess.isToolHookStopped() {
 			t.Fatal("admitted read error failed to fire PostToolUseFailure hook")
@@ -1089,7 +973,7 @@ func TestSearchArtifactLines_BoundsEncodedResultUnderFrameLimit(t *testing.T) {
 	t.Parallel()
 
 	sess := newSession(t)
-	host := sess.newCodeBridgeHost(tripwireCtx(t), "outer-art-search-bound", "cell-art-search-bound", nil)
+	host := sess.codeMode.NewBridgeHost(tripwireCtx(t), "outer-art-search-bound", "cell-art-search-bound", nil)
 	var logBuf strings.Builder
 	pad := strings.Repeat("x", 4000)
 	for i := range 150 {
@@ -1114,8 +998,8 @@ func TestSearchArtifactLines_BoundsEncodedResultUnderFrameLimit(t *testing.T) {
 		t.Fatalf("marshal search result: %v", err)
 	}
 	var decoded struct {
-		Matches   []artifactSearchMatch `json:"matches"`
-		Truncated bool                  `json:"truncated"`
+		Matches   []codemode.ArtifactSearchMatch `json:"matches"`
+		Truncated bool                           `json:"truncated"`
 	}
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatalf("unmarshal search result: %v", err)
@@ -1144,7 +1028,7 @@ func TestSearchArtifactLines_BoundsEncodedResultUnderFrameLimit(t *testing.T) {
 	t.Run("artifacts.search returns continuation on size cutoff and skippedOversized on oversized lines", func(t *testing.T) {
 		t.Parallel()
 		sess := newSession(t)
-		host := sess.newCodeBridgeHost(tripwireCtx(t), "outer-art-cont", "cell-art-cont", nil)
+		host := sess.codeMode.NewBridgeHost(tripwireCtx(t), "outer-art-cont", "cell-art-cont", nil)
 
 		// 1. Serialized-size cutoff returns continuation.offsetBytes so caller can page through all matches.
 		var many strings.Builder
@@ -1172,8 +1056,8 @@ func TestSearchArtifactLines_BoundsEncodedResultUnderFrameLimit(t *testing.T) {
 			}
 			b, _ := json.Marshal(raw)
 			var page struct {
-				Matches      []artifactSearchMatch `json:"matches"`
-				Truncated    bool                  `json:"truncated"`
+				Matches      []codemode.ArtifactSearchMatch `json:"matches"`
+				Truncated    bool                           `json:"truncated"`
 				Continuation *struct {
 					OffsetBytes int64 `json:"offsetBytes"` //nolint:tagliatelle // JS artifacts.search contract is camelCase
 				} `json:"continuation"`
@@ -1220,8 +1104,8 @@ func TestSearchArtifactLines_BoundsEncodedResultUnderFrameLimit(t *testing.T) {
 		}
 		ob, _ := json.Marshal(overRaw)
 		var overPage struct {
-			Matches          []artifactSearchMatch `json:"matches"`
-			Truncated        bool                  `json:"truncated"`
+			Matches          []codemode.ArtifactSearchMatch `json:"matches"`
+			Truncated        bool                           `json:"truncated"`
 			SkippedOversized []struct {
 				StartByte int64 `json:"startByte"` //nolint:tagliatelle // JS artifacts.search contract is camelCase
 				EndByte   int64 `json:"endByte"`   //nolint:tagliatelle // JS artifacts.search contract is camelCase
@@ -1256,7 +1140,7 @@ func TestReadArtifactLineWindowAndGrep_BoundEncodedResultUnderFrameLimit(t *test
 		}
 		env := execenv.NewLocalExecutionEnvironment(dir)
 		sess := newSession(t, withEnv(env))
-		out := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-grep-big", "cell-grep-big", nil, NestedToolRequest{
+		out := sess.codeMode.ExecNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-grep-big", "cell-grep-big", nil, codemode.NestedToolRequest{
 			CallID: "inner-grep-big",
 			Tool:   "grep",
 			Args:   json.RawMessage(`{"pattern":"HIT_","max_results":250,"intent":"Grepping large log"}`),
@@ -1274,7 +1158,7 @@ func TestReadArtifactLineWindowAndGrep_BoundEncodedResultUnderFrameLimit(t *test
 		if out.ArtifactRef == "" {
 			t.Fatalf("expected non-empty ArtifactRef when grep output is truncated")
 		}
-		raw, err := json.Marshal(attachArtifactRefToStructuredValue(sv, out.ArtifactRef))
+		raw, err := json.Marshal(codemode.AttachArtifactRefToStructuredValue(sv, out.ArtifactRef))
 		if err != nil {
 			t.Fatalf("marshal grep result: %v", err)
 		}
@@ -1295,7 +1179,7 @@ func TestReadArtifactLineWindowAndGrep_BoundEncodedResultUnderFrameLimit(t *test
 		if err != nil {
 			t.Fatalf("Put two-line bundle: %v", err)
 		}
-		host := sess.newCodeBridgeHost(tripwireCtx(t), "outer-lines-clip", "cell-lines-clip", nil)
+		host := sess.codeMode.NewBridgeHost(tripwireCtx(t), "outer-lines-clip", "cell-lines-clip", nil)
 
 		// Single-line 600 KiB bundle: eof=true for line pagination, but explicitly flagged as clipped.
 		rawSingle, err := host.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
@@ -1371,7 +1255,7 @@ func TestArtifactsRead_PreservesMultibyteUTF8AcrossPageBoundaries(t *testing.T) 
 	if err != nil {
 		t.Fatalf("Put artifact: %v", err)
 	}
-	host := sess.newCodeBridgeHost(tripwireCtx(t), "outer-utf8", "cell-utf8", nil)
+	host := sess.codeMode.NewBridgeHost(tripwireCtx(t), "outer-utf8", "cell-utf8", nil)
 
 	for _, pageSize := range []int{7, 2} {
 		t.Run(fmt.Sprintf("maxBytes=%d", pageSize), func(t *testing.T) {
@@ -1415,13 +1299,13 @@ func TestArtifactsRead_PreservesMultibyteUTF8AcrossPageBoundaries(t *testing.T) 
 		// raw slice of "<tag>🚀</tag>" would exceed the 4 MiB bridge frame limit unless
 		// artifacts.read fits the page to its encoded JSON budget.
 		unit := "<tag>🚀</tag>"
-		reps := (maxArtifactReadBytes + 128*1024) / len(unit)
+		reps := (codemode.MaxArtifactReadBytes + 128*1024) / len(unit)
 		wantBig := strings.Repeat(unit, reps)
 		bigRef, err := sess.artifactStore.Put([]byte(wantBig))
 		if err != nil {
 			t.Fatalf("Put big tag artifact: %v", err)
 		}
-		subHost := sess.newCodeBridgeHost(tripwireCtx(t), "outer-tag-read", "cell-tag-read", nil)
+		subHost := sess.codeMode.NewBridgeHost(tripwireCtx(t), "outer-tag-read", "cell-tag-read", nil)
 		var rebuilt strings.Builder
 		var offset int64
 		pages := 0
@@ -1430,7 +1314,7 @@ func TestArtifactsRead_PreservesMultibyteUTF8AcrossPageBoundaries(t *testing.T) 
 				Op:          "read",
 				Ref:         bigRef,
 				OffsetBytes: offset,
-				MaxBytes:    maxArtifactReadBytes,
+				MaxBytes:    codemode.MaxArtifactReadBytes,
 			})
 			if err != nil {
 				t.Fatalf("ArtifactOp(read offset=%d): %v", offset, err)
@@ -1479,7 +1363,7 @@ func TestArtifactsRead_PreservesMultibyteUTF8AcrossPageBoundaries(t *testing.T) 
 
 	t.Run("mid-rune starting offset exposes lossless base64 encoding within frame budget while valid UTF-8 stays utf8", func(t *testing.T) {
 		t.Parallel()
-		subHost := sess.newCodeBridgeHost(tripwireCtx(t), "outer-midrune", "cell-midrune", nil)
+		subHost := sess.codeMode.NewBridgeHost(tripwireCtx(t), "outer-midrune", "cell-midrune", nil)
 
 		// 1. Valid UTF-8 prefix returns encoding="utf8".
 		rawValid, err := subHost.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
@@ -1521,7 +1405,7 @@ func TestArtifactsRead_PreservesMultibyteUTF8AcrossPageBoundaries(t *testing.T) 
 		}
 
 		// 3. Large >2 MiB non-UTF8 page starting mid-rune fits base64 response inside encoded frame budget and pages losslessly to EOF.
-		largeRaw := append([]byte{0x80}, bytes.Repeat([]byte("A"), maxArtifactReadBytes+64*1024)...)
+		largeRaw := append([]byte{0x80}, bytes.Repeat([]byte("A"), codemode.MaxArtifactReadBytes+64*1024)...)
 		largeRef, err := sess.artifactStore.Put(largeRaw)
 		if err != nil {
 			t.Fatalf("Put large mid-rune artifact: %v", err)
@@ -1534,7 +1418,7 @@ func TestArtifactsRead_PreservesMultibyteUTF8AcrossPageBoundaries(t *testing.T) 
 				Op:          "read",
 				Ref:         largeRef,
 				OffsetBytes: off,
-				MaxBytes:    maxArtifactReadBytes,
+				MaxBytes:    codemode.MaxArtifactReadBytes,
 			})
 			if err != nil {
 				t.Fatalf("ArtifactOp(large mid-rune off=%d): %v", off, err)
@@ -1585,77 +1469,6 @@ func TestArtifactsRead_PreservesMultibyteUTF8AcrossPageBoundaries(t *testing.T) 
 			t.Fatalf("rebuilt large mid-rune bytes len=%d, want exact len=%d", len(rebuilt), len(largeRaw))
 		}
 	})
-}
-
-func TestRunCode_DescriptionsAdvertiseQualifiedShadowableHelpers(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		desc string
-	}{
-		{name: "hybrid", desc: defRunCodeForMode(false).Description},
-		{name: "code_mode_only", desc: defRunCodeForMode(true).Description},
-	} {
-		if !strings.Contains(tc.desc, "globalThis.image") || !strings.Contains(tc.desc, "globalThis.chunks") {
-			t.Fatalf("%s run_code description must advertise globalThis.image and globalThis.chunks:\n%s", tc.name, tc.desc)
-		}
-	}
-}
-
-func TestCodeCatalog_DescribePreservesPropertiesAlongsideComposition(t *testing.T) {
-	t.Parallel()
-	mgrSend := hubtool.SendDefinition(tool.DefDelegateSendNamed("communicate"), true, false)
-	mgrWatch := hubtool.WatchDefinition(tool.DefJobWatchNamed(nil, "communicate"))
-	mgrWatchHub := mgrWatch.Parameters["properties"].(map[string]any)["hub"]
-	cat := codemode.NewCatalog([]codemode.CatalogEntry{
-		{
-			CanonicalName:  "delegate_send",
-			WireName:       "delegate_send",
-			NormalizedName: "delegate_send",
-			Summary:        mgrSend.Description,
-			Parameters:     mgrSend.Parameters,
-		},
-		{
-			CanonicalName:  "job_watch",
-			WireName:       "job_watch",
-			NormalizedName: "job_watch",
-			Summary:        "Watch a Manager target",
-			Parameters: map[string]any{
-				"type":       "object",
-				"required":   []string{"hub"},
-				"properties": map[string]any{"hub": mgrWatchHub},
-			},
-		},
-	})
-
-	sendDTS, err := cat.Describe("delegate_send")
-	if err != nil {
-		t.Fatalf("Describe(delegate_send): %v", err)
-	}
-	for _, want := range []string{"to: string", "input_mode", "client_mutation_id", "expected_instance_id", "message"} {
-		if !strings.Contains(sendDTS, want) {
-			t.Fatalf("Describe(delegate_send) missing %q:\n%s", want, sendDTS)
-		}
-	}
-	if len(sendDTS) > codemode.MaxDescribeBytes {
-		t.Fatalf("Describe(delegate_send) exceeded MaxDescribeBytes: %d", len(sendDTS))
-	}
-
-	watchDTS, err := cat.Describe("job_watch")
-	if err != nil {
-		t.Fatalf("Describe(job_watch): %v", err)
-	}
-	for _, want := range []string{"hub:", "ref: string", "events", "completion"} {
-		if !strings.Contains(watchDTS, want) {
-			t.Fatalf("Describe(job_watch) missing %q:\n%s", want, watchDTS)
-		}
-	}
-}
-
-type artifactTestSearchSourceFunc func(offset int64, maxBytes int) (jobstore.OutputWindowSnapshot, error)
-
-func (f artifactTestSearchSourceFunc) ReadWindow(offset int64, maxBytes int) (jobstore.OutputWindowSnapshot, error) {
-	return f(offset, maxBytes)
 }
 
 type codeModeCallbackAdapter struct {
@@ -1743,7 +1556,7 @@ func TestRunCode_LLMQueryRunsFreshAutoFastAndOneShotRepair(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 	t.Cleanup(sess.Close)
-	host := &sessionCodeBridgeHost{session: sess, outerTurnCtx: tripwireCtx(t), outerCallID: "outer-llm", cellID: "cell-llm"}
+	host := sess.codeMode.NewBridgeHost(tripwireCtx(t), "outer-llm", "cell-llm", nil)
 
 	simpleEnum := map[string]any{
 		"type":                 "object",
@@ -1874,7 +1687,7 @@ func TestRunCode_LLMQueryOutputTruncationBillsUsageAndRetriesFresh(t *testing.T)
 		t.Fatalf("NewSession: %v", err)
 	}
 	t.Cleanup(sess.Close)
-	host := &sessionCodeBridgeHost{session: sess, outerTurnCtx: tripwireCtx(t), outerCallID: "outer-trunc", cellID: "cell-trunc"}
+	host := sess.codeMode.NewBridgeHost(tripwireCtx(t), "outer-trunc", "cell-trunc", nil)
 
 	first := host.LLMQuery(tripwireCtx(t), codemode.BridgeLLMRequest{QueryID: "q-trunc-1", Prompt: "TRUNCATION_PROMPT"})
 	if !errors.Is(first.Err, singlecall.ErrOutputTruncated) {
@@ -1944,7 +1757,7 @@ func TestCodeMode_ResolveCodeWorkerPoolReusesEnforcedSandboxFacts(t *testing.T) 
 
 	assertWrappedBackend := func(t *testing.T, cfg SessionConfig, env *execenv.LocalExecutionEnvironment, wantBin string) {
 		t.Helper()
-		facts, _ := resolveCodeWorkerHostFacts(cfg, env, nil)
+		facts, _ := codemode.ResolveWorkerHostFacts(codeWorkerPoolInputs(cfg, env, nil))
 		wrapper, err := sandbox.NewCodeWorkerWrapper(facts, exePath)
 		if err != nil || wrapper == nil {
 			t.Fatalf("NewCodeWorkerWrapper(%+v) = (wrapper=%v err=%v), want non-nil wrapper", facts, wrapper, err)
@@ -2160,7 +1973,7 @@ func TestCodeModeSandboxProbeReuse(t *testing.T) {
 			t.Fatalf("NewSession: %v", err)
 		}
 		t.Cleanup(sess.Close)
-		if !sess.canRunCode() {
+		if !sess.codeMode.CanRunCode() {
 			t.Fatal("expected run_code to be enabled")
 		}
 		if sess.reg.Get("delegate") == nil {
@@ -2317,7 +2130,7 @@ func TestCodeModeSandboxProbeReuse(t *testing.T) {
 		if env.Sandbox == nil || !env.Sandbox.Enforced() {
 			t.Fatal("expected resumed sandbox to be enforced")
 		}
-		if !sess.canRunCode() {
+		if !sess.codeMode.CanRunCode() {
 			t.Fatal("expected run_code to be enabled on resume")
 		}
 		if sess.reg.Get("delegate") == nil {
@@ -2365,7 +2178,7 @@ func TestCodeModeSandboxProbeReuse(t *testing.T) {
 			t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
 		}
 		t.Cleanup(sess.Close)
-		if !sess.canRunCode() {
+		if !sess.codeMode.CanRunCode() {
 			t.Fatal("expected run_code to be enabled on resume")
 		}
 		if probes != 1 {

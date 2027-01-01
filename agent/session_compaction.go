@@ -1109,7 +1109,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	}
 	commit.stagedCompactionCount = func() int { return len(pendingCompactionEvents) }
 	commit.claimCompactionLocked = func() {
-		commit.receipt = skillstate.Claim(&s.skillLifecycle, s.id, commit.captured, commit.actualCompaction)
+		commit.receipt = skillstate.Claim(s.skills.Lifecycle(), s.id, commit.captured, commit.actualCompaction)
 	}
 	commit.claimNoteLocked = func() {
 		if noteClaim.claim != nil {
@@ -1293,14 +1293,12 @@ func (s *Session) buildCompactionMeta() contextmgr.CompactionMeta {
 		}
 	}
 
+	ws, lastGen, lastManifest := s.codeMode.WorkspaceSnapshot()
 	s.mu.Lock()
-	ws := s.codeWorkspace
-	lastGen := s.lastCodeWorkspaceGenID
-	lastManifest := s.lastCodeWorkspaceManifest
 	codeEnabled := s.cfg.CodeMode
 	s.mu.Unlock()
 	if ws != nil || codeEnabled {
-		if headGen, _, err := s.codeWorkspaceStore().LoadHead(); err == nil && headGen != "" {
+		if headGen, _, err := s.codeMode.WorkspaceStore().LoadHead(); err == nil && headGen != "" {
 			lastGen = headGen
 		}
 		meta.CodeWorkspaceGenID = lastGen

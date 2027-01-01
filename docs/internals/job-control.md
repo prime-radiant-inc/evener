@@ -740,7 +740,7 @@ mode if the environment has no capability reporter.
   [environment swap](../../agent/session_env_swap.go). Read `s.env`
   directly while holding `s.mu`. A delegate uses its own environment.
 - [Prompt data](../../agent/session_prompts.go), the [code mode
-  summary](../../agent/session_tools_codemode.go), and drain guidance
+  summary](../../agent/internal/codemode/runtime.go), and drain guidance
   use that capability too. The system template omits the instruction
   when unavailable. `tools.describe("shell")` can still list `detached`
   because the nested parameters come from the full registry schema.

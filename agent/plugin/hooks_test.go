@@ -112,6 +112,9 @@ func TestEventRegistry_NewEventsAreFired(t *testing.T) {
 			t.Errorf("%s tier = %q, want claude-compatible-subset", e, got)
 		}
 	}
+	if got := EventTier(HookEvent("NotARealEvent")); got != "" {
+		t.Errorf("unknown event tier = %q, want empty", got)
+	}
 }
 
 func TestEventRegistry_NewlyRecognizedClaudeEventsAreReserved(t *testing.T) {

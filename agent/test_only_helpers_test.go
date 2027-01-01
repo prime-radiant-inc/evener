@@ -6,7 +6,6 @@ package agent
 
 import (
 	"context"
-	"strings"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/memoryview"
@@ -33,23 +32,6 @@ func (jm *jobManager) recordWatchSendPending(state jobstore.WatchSendState, d wa
 	record := jm.planWatchSendPending(state, d)
 	jm.commitWatchSendPendingRecord(record, d.allowAfterTerminalExpiry)
 	return record
-}
-
-func (jm *jobManager) noteJobActivity(jobID, phase string) {
-	if jm == nil || strings.TrimSpace(jobID) == "" {
-		return
-	}
-	now := jm.now()
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	run := jm.runs.Get(jobID)
-	if run == nil || run.Rec == nil || run.Rec.Status.IsTerminal() {
-		return
-	}
-	run.Rec.LastActivity = &now
-	if phase != "" {
-		run.Rec.Phase = phase
-	}
 }
 
 // LiveWatchesForDescendant returns the live watch rows visible to the descendant
@@ -143,21 +125,18 @@ func (s *Session) nameSessionFromCompactionTurn(ctx context.Context, turn schema
 }
 
 func (s *Session) readMemoryIndex(scope string) memoryview.Projection {
-	p, _ := s.readMemoryScope(context.Background(), scope, nil)
+	p, _ := s.memory.ReadScope(context.Background(), s.memoryHost(), scope, nil)
 	return p
 }
 
 // memoryBaselineFor returns the index the session already knows for scope.
 func (s *Session) memoryBaselineFor(scope string) (memoryview.Baseline, bool) {
-	s.memoryMu.Lock()
-	defer s.memoryMu.Unlock()
-	return s.memoryView.Baseline(scope)
+	return s.memory.Baseline(scope)
 }
 
-// memoryFlightOf returns the scope's index read in flight, or nil. Callers
-// hold memoryMu.
+// memoryFlightOf returns the scope's index read in flight, or nil.
 func (s *Session) memoryFlightOf(scope string) *memoryview.IndexFlight {
-	flight, _ := s.memoryView.Flight(scope)
+	flight, _ := s.memory.Flight(scope)
 	return flight
 }
 

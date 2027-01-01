@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"iter"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/conversation/branch"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/naming"
@@ -279,7 +279,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	s := &Session{
 		id:                       meta.ID,
 		lockTracer:               &locktrace.Tracer{},
-		skillLifecycle:           schema.SkillLifecycleSnapshot{Inventory: make(map[string]schema.SkillInventoryEntry)},
+		skills:                   skillstate.NewRuntime(),
 		cfg:                      cfg,
 		descendantEvent:          cfg.spawn.descendantEvent,
 		transcriptRecorded:       descendantRecordedHook(cfg.spawn.descendantRecorded, meta.ID),
@@ -290,7 +290,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		depth:                    cfg.spawn.depth,
 		delegationAllowance:      delegationAllowance,
 		jobActivityClock:         cfg.spawn.jobActivityClock,
-		hubWatchSignal:           make(chan struct{}),
+		hub:                      hubtool.NewRuntime(false),
 		driveCounter:             cfg.spawn.driveCounter,
 		env:                      env,
 		clock:                    cfg.clock,
@@ -321,11 +321,9 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		restoredClientMutationItems: restoredClientMutationItems,
 		artifactStore:               store,
 		ownsArtifactStore:           ownsArtifactStore,
-		codeWorkerPool:              workerPool,
-		ownsCodeWorkerPool:          ownsCodeWorkerPool,
 		subscriberCountFn:           cfg.spawn.subscriberCount,
 	}
-	s.codeAgents = newSessionCodeAgentHost(s)
+	s.codeMode = newCodeModeRuntime(s, workerPool, ownsCodeWorkerPool)
 	if probedHostFacts != nil {
 		s.seedSandboxHostFacts(*probedHostFacts)
 	}
@@ -1011,14 +1009,15 @@ func (s *Session) restoreSessionNotes(meta *schema.SessionMeta, restoredNotesBlo
 
 func (s *Session) restoreSessionSkills(meta *schema.SessionMeta, env execenv.ExecutionEnvironment) error {
 	if meta.Skills != nil {
-		s.skillLifecycle = meta.Skills.Clone()
-		s.pinnedNoteGen = meta.Skills.PinnedNoteGen
+		var drop func(schema.SkillDeliveryObligation) bool
 		if le, ok := env.(*execenv.LocalExecutionEnvironment); !ok || le.AppsDir() == "" {
 			// Retrying a pending delivery would announce the unavailable guide.
-			s.skillLifecycle.Obligations = slices.DeleteFunc(s.skillLifecycle.Obligations, func(obligation schema.SkillDeliveryObligation) bool {
+			drop = func(obligation schema.SkillDeliveryObligation) bool {
 				return obligation.Identity.Name == conversation.AppsSkillName
-			})
+			}
 		}
+		s.skills.RestoreLifecycle(meta.Skills, drop)
+		s.pinnedNoteGen = meta.Skills.PinnedNoteGen
 	}
 	// Resume a persisted compaction operation: an unpublished forced operation
 	// re-arms its round-tail trigger; automatic state restores its elicitation
@@ -1340,17 +1339,7 @@ func (s *Session) reconcileCodeWorkspaceFromTranscript(entries iter.Seq2[int, tr
 	if lastGenID == "" {
 		return
 	}
-	s.mu.Lock()
-	s.lastCodeWorkspaceGenID = lastGenID
-	s.lastCodeWorkspaceManifest = lastManifest
-	s.mu.Unlock()
-
-	ws := s.codeWorkspaceStore()
-	curGenID, _, headErr := ws.LoadHead()
-	if headErr == nil && curGenID == lastGenID {
-		return
-	}
-	if err := ws.PromoteHead(lastGenID); err != nil {
+	if err := s.codeMode.ReconcileWorkspace(lastGenID, lastManifest); err != nil {
 		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{
 			Source:  "evener",
 			Code:    "code_workspace_restore_failed",

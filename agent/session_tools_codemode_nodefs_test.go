@@ -25,12 +25,56 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func fsTestSession(t *testing.T) (*Session, *sessionCodeBridgeHost, string) {
+type hookSpec struct {
+	event   string
+	matcher string
+	command string
+}
+
+func codemodeHooksJSON(specs ...hookSpec) string {
+	hooks := make(map[string][]any, len(specs))
+	for _, sp := range specs {
+		matcher := sp.matcher
+		if matcher == "" {
+			matcher = "*"
+		}
+		hooks[sp.event] = append(hooks[sp.event], map[string]any{
+			"matcher": matcher,
+			"hooks":   []any{map[string]any{"type": "command", "command": sp.command}},
+		})
+	}
+	b, _ := json.Marshal(map[string]any{"hooks": hooks})
+	return string(b)
+}
+
+func codemodeHookSession(t *testing.T, specs ...hookSpec) *Session {
+	t.Helper()
+	sess, _ := intg_hookSession(t, codemodeHooksJSON(specs...))
+	return sess
+}
+
+func fsHookJSON(event, matcher, command string) string {
+	return codemodeHooksJSON(hookSpec{event: event, matcher: matcher, command: command})
+}
+
+func fsHookSession(t *testing.T, event, command, id string) (*Session, codemode.BridgeHost, string) {
+	t.Helper()
+	return fsHookSessionMatched(t, event, "*", command, id)
+}
+
+func fsHookSessionMatched(t *testing.T, event, matcher, command, id string) (*Session, codemode.BridgeHost, string) {
+	t.Helper()
+	sess, _ := intg_hookSession(t, fsHookJSON(event, matcher, command))
+	_ = drainEvents(sess)
+	return sess, sess.codeMode.NewBridgeHost(context.Background(), "outer-"+id, "cell-"+id, nil), sess.currentEnv().WorkingDirectory()
+}
+
+func fsTestSession(t *testing.T) (*Session, codemode.BridgeHost, string) {
 	t.Helper()
 	root := t.TempDir()
 	sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(root)))
 	_ = drainEvents(sess)
-	host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-tr", cellID: "cell-tr"}
+	host := sess.codeMode.NewBridgeHost(context.Background(), "outer-tr", "cell-tr", nil)
 	wd := sess.currentEnv().WorkingDirectory()
 	if wd == "" {
 		t.Fatal("test session has no working directory")
@@ -38,7 +82,7 @@ func fsTestSession(t *testing.T) (*Session, *sessionCodeBridgeHost, string) {
 	return sess, host, wd
 }
 
-func fsOp(t *testing.T, host *sessionCodeBridgeHost, req codemodewire.FSCallPayload) (map[string]any, error) {
+func fsOp(t *testing.T, host codemode.BridgeHost, req codemodewire.FSCallPayload) (map[string]any, error) {
 	t.Helper()
 	raw, err := host.FSOp(context.Background(), codemode.BridgeFSRequest{Payload: req})
 	if err != nil {
@@ -61,7 +105,7 @@ type fsReaddirEntry struct {
 	Mode uint32 `json:"mode"`
 }
 
-func fsReaddir(t *testing.T, host *sessionCodeBridgeHost, req codemodewire.FSCallPayload) ([]fsReaddirEntry, error) {
+func fsReaddir(t *testing.T, host codemode.BridgeHost, req codemodewire.FSCallPayload) ([]fsReaddirEntry, error) {
 	t.Helper()
 	raw, err := host.FSOp(context.Background(), codemode.BridgeFSRequest{Payload: req})
 	if err != nil {
@@ -80,7 +124,7 @@ func fsReaddir(t *testing.T, host *sessionCodeBridgeHost, req codemodewire.FSCal
 	return env.Entries, nil
 }
 
-func fsErrCode(t *testing.T, host *sessionCodeBridgeHost, req codemodewire.FSCallPayload) string {
+func fsErrCode(t *testing.T, host codemode.BridgeHost, req codemodewire.FSCallPayload) string {
 	t.Helper()
 	_, err := host.FSOp(context.Background(), codemode.BridgeFSRequest{Payload: req})
 	if err == nil {
@@ -153,35 +197,11 @@ func TestCodeFSOpReadFileRefusesEncodedOverflowAndKeepsReadUntracked(t *testing.
 // deny decision refuses the call with EACCES before the filesystem is touched.
 func TestCodeFSOpPreToolUseHookDeniesRead(t *testing.T) {
 	t.Parallel()
-	control := t.TempDir()
-	sentinel := filepath.Join(control, "read-happened")
-	hooksJSON, err := json.Marshal(map[string]any{
-		"hooks": map[string]any{
-			"PreToolUse": []any{
-				map[string]any{"matcher": "*", "hooks": []any{
-					map[string]any{
-						"type":    "command",
-						"timeout": 10,
-						"command": `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"fs reads are denied by test hook"}}'; touch ` + sentinel,
-					},
-				}},
-			},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := writePluginHooks(t, "fs-deny-plugin", string(hooksJSON))
-	root := t.TempDir()
+	sentinel := filepath.Join(t.TempDir(), "read-happened")
+	_, host, root := fsHookSession(t, "PreToolUse", `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"fs reads are denied by test hook"}}'; touch `+sentinel, "hook")
 	if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte("body"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	sess := newSession(t,
-		withEnv(execenv.NewLocalExecutionEnvironment(root)),
-		withConfig(SessionConfig{PluginDirs: []string{dir}, testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true}}),
-	)
-	_ = drainEvents(sess)
-	host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-hook", cellID: "cell-hook"}
 
 	if got := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "f.txt", Encoding: "utf8"}); got != "EACCES" {
 		t.Fatalf("readFile(denied by hook) code = %q, want EACCES", got)
@@ -214,19 +234,7 @@ func TestCodeFSOpPreToolUseHookUsesSchemaArgKeyAndValidatesRewrite(t *testing.T)
 		`*'"file_path":"emptyme.txt"'*) printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":{"file_path":""}}}' ;; ` +
 		`*'"path":"dirA"'*) printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":{"path":"dirB"}}}' ;; ` +
 		`esac`
-	hooksJSON, err := json.Marshal(map[string]any{
-		"hooks": map[string]any{
-			"PreToolUse": []any{
-				map[string]any{"matcher": "*", "hooks": []any{
-					map[string]any{"type": "command", "timeout": 10, "command": hookCmd},
-				}},
-			},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := writePluginHooks(t, "fs-schema-key-plugin", string(hooksJSON))
+	dir := writePluginHooks(t, "fs-schema-key-plugin", fsHookJSON("PreToolUse", "*", hookCmd))
 	root := t.TempDir()
 	for name, body := range map[string]string{
 		"secret.txt":  "top-secret",
@@ -254,7 +262,7 @@ func TestCodeFSOpPreToolUseHookUsesSchemaArgKeyAndValidatesRewrite(t *testing.T)
 		withConfig(SessionConfig{PluginDirs: []string{dir}, testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true}}),
 	)
 	_ = drainEvents(sess)
-	host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-hook-key", cellID: "cell-hook-key"}
+	host := sess.codeMode.NewBridgeHost(context.Background(), "outer-hook-key", "cell-hook-key", nil)
 
 	if got := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "secret.txt", Encoding: "utf8"}); got != "EACCES" {
 		t.Fatalf("readFile(secret.txt) denied via file_path code = %q, want EACCES", got)
@@ -278,7 +286,7 @@ func TestCodeFSOpPreToolUseHookUsesSchemaArgKeyAndValidatesRewrite(t *testing.T)
 		withConfig(SessionConfig{PluginDirs: []string{dir}, testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true}}),
 	)
 	_ = drainEvents(sess2)
-	host2 := &sessionCodeBridgeHost{session: sess2, outerCallID: "outer-hook-key2", cellID: "cell-hook-key2"}
+	host2 := sess2.codeMode.NewBridgeHost(context.Background(), "outer-hook-key2", "cell-hook-key2", nil)
 	read, err := fsOp(t, host2, codemodewire.FSCallPayload{Op: "readFile", Path: "orig.txt", Encoding: "utf8"})
 	if err != nil {
 		t.Fatalf("readFile(orig.txt rewritten to alt.txt): %v", err)
@@ -309,21 +317,7 @@ func TestCodeFSOpPreToolUseHookRefusesRangeAndFilterUpdatedInput(t *testing.T) {
 	listHookCmd := `in=$(cat); case "$in" in ` +
 		`*'"path":"sub"'*) printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":{"path":"sub","depth":1}}}' ;; ` +
 		`esac`
-	hooksJSON, err := json.Marshal(map[string]any{
-		"hooks": map[string]any{
-			"PreToolUse": []any{
-				map[string]any{"matcher": "Read", "hooks": []any{
-					map[string]any{"type": "command", "timeout": 10, "command": readHookCmd},
-				}},
-				map[string]any{"matcher": "list_dir", "hooks": []any{
-					map[string]any{"type": "command", "timeout": 10, "command": listHookCmd},
-				}},
-			},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	hooksJSON := []byte(codemodeHooksJSON(hookSpec{event: "PreToolUse", matcher: "Read", command: readHookCmd}, hookSpec{event: "PreToolUse", matcher: "list_dir", command: listHookCmd}))
 	dir := writePluginHooks(t, "fs-range-refuse-plugin", string(hooksJSON))
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "secret-creds.txt"), []byte("public-header\nSECRET=123\n"), 0o644); err != nil {
@@ -345,7 +339,7 @@ func TestCodeFSOpPreToolUseHookRefusesRangeAndFilterUpdatedInput(t *testing.T) {
 		withConfig(SessionConfig{PluginDirs: []string{dir}, testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true}}),
 	)
 	_ = drainEvents(sess)
-	host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-hook-range", cellID: "cell-hook-range"}
+	host := sess.codeMode.NewBridgeHost(context.Background(), "outer-hook-range", "cell-hook-range", nil)
 
 	if gotVal, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "secret-creds.txt", Encoding: "utf8"}); err == nil {
 		t.Fatalf("readFile(secret-creds.txt) unexpectedly succeeded with %v; expected EACCES refusal", gotVal)
@@ -368,7 +362,7 @@ func TestCodeFSOpPreToolUseHookRefusesRangeAndFilterUpdatedInput(t *testing.T) {
 		withConfig(SessionConfig{PluginDirs: []string{dir}, testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true}}),
 	)
 	_ = drainEvents(sess2)
-	host2 := &sessionCodeBridgeHost{session: sess2, outerCallID: "outer-hook-range2", cellID: "cell-hook-range2"}
+	host2 := sess2.codeMode.NewBridgeHost(context.Background(), "outer-hook-range2", "cell-hook-range2", nil)
 	read, err := fsOp(t, host2, codemodewire.FSCallPayload{Op: "readFile", Path: "redirect-me.txt", Encoding: "utf8"})
 	if err != nil {
 		t.Fatalf("readFile(redirect-me.txt rewritten to allowed.txt): %v", err)
@@ -521,54 +515,30 @@ func (e *gatedWriteEnv) ReadFileRichCtx(ctx context.Context, path string, offset
 // tools.write_file waits behind the write ticket instead of racing ahead and
 // seeing ENOENT, and early-refused fs calls still release their tickets so
 // later writes never deadlock.
-func TestCodeFSOpOrderedBehindPriorWrite(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	env := newGatedWriteEnv(root, "ordered.txt")
+type fsOrderCall struct {
+	reqID  string
+	method string
+	args   any
+}
 
-	readResult := make(chan codemodewire.HostResponsePayload, 1)
-	write2Result := make(chan codemodewire.HostResponsePayload, 1)
+func runFSOrderTest(t *testing.T, buildID string, env *gatedWriteEnv, calls []fsOrderCall) (map[string]codemodewire.HostResponsePayload, []string) {
+	t.Helper()
+	replies := make(map[string]codemodewire.HostResponsePayload, len(calls))
+	order := make([]string, 0, len(calls))
 	pool := codemode.NewWorkerPool(codemode.PoolConfig{
 		MaxActiveCPU:   2,
 		MaxLiveWorkers: 2,
-		BuildID:        "fs-order-test",
+		BuildID:        buildID,
 		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-			return spawnAgentTestCodeWorker("fs-order-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-				writeArgs, _ := json.Marshal(map[string]any{
-					"name": "write_file",
-					"args": map[string]any{"file_path": "ordered.txt", "content": "fresh-v1"},
-				})
-				hcWrite, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_write", codemodewire.HostCallPayload{
-					Method: "tool",
-					Args:   writeArgs,
-				})
-				readArgs, _ := json.Marshal(codemodewire.FSCallPayload{Op: "readFile", Path: "ordered.txt", Encoding: "utf8"})
-				hcRead, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_read", codemodewire.HostCallPayload{
-					Method: codemodewire.MethodFS,
-					Args:   readArgs,
-				})
-				// Send write_file immediately followed by fs.readFile without awaiting.
-				_ = send(hcWrite)
-				_ = send(hcRead)
-
-				// Also send an early-erroring empty-path fs read followed by a second write
-				// to verify early-return paths always release their order ticket.
-				emptyArgs, _ := json.Marshal(codemodewire.FSCallPayload{Op: "readFile", Path: ""})
-				hcEmpty, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_empty", codemodewire.HostCallPayload{
-					Method: codemodewire.MethodFS,
-					Args:   emptyArgs,
-				})
-				write2Args, _ := json.Marshal(map[string]any{
-					"name": "write_file",
-					"args": map[string]any{"file_path": "after-empty.txt", "content": "ok"},
-				})
-				hcWrite2, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_write2", codemodewire.HostCallPayload{
-					Method: "tool",
-					Args:   write2Args,
-				})
-				_ = send(hcEmpty)
-				_ = send(hcWrite2)
-
+			return spawnAgentTestCodeWorker(buildID, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+				for _, c := range calls {
+					raw, _ := json.Marshal(c.args)
+					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, c.reqID, codemodewire.HostCallPayload{
+						Method: c.method,
+						Args:   raw,
+					})
+					_ = send(hc)
+				}
 				go func() {
 					<-env.writeStarted
 					// Host calls run in their own goroutines and nothing reports
@@ -577,20 +547,15 @@ func TestCodeFSOpOrderedBehindPriorWrite(t *testing.T) {
 					time.Sleep(40 * time.Millisecond)
 					close(env.releaseWrite)
 				}()
-
-				for range 4 {
+				for range calls {
 					rf, err := fr.ReadFrame()
 					if err != nil {
 						break
 					}
 					var hr codemodewire.HostResponsePayload
 					_ = codemodewire.DecodePayload(rf, &hr)
-					switch rf.ReqID {
-					case "hc_read":
-						readResult <- hr
-					case "hc_write2":
-						write2Result <- hr
-					}
+					replies[rf.ReqID] = hr
+					order = append(order, rf.ReqID)
 				}
 				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
 					OK: true, ResultText: "done",
@@ -607,7 +572,7 @@ func TestCodeFSOpOrderedBehindPriorWrite(t *testing.T) {
 		codeWorkerPool: pool,
 	}))
 	res := sess.execTool(context.Background(), llm.ToolCallData{
-		ID:        "outer-fs-order",
+		ID:        "outer-" + buildID,
 		Name:      "run_code",
 		Type:      "function",
 		Arguments: json.RawMessage(`{"code":"return 1;","intent":"Testing fs ordering"}`),
@@ -616,7 +581,22 @@ func TestCodeFSOpOrderedBehindPriorWrite(t *testing.T) {
 		t.Fatalf("run_code failed: %s", res.Output)
 	}
 	env.requireNoOvertakingRead(t)
-	hr := <-readResult
+	return replies, order
+}
+
+func TestCodeFSOpOrderedBehindPriorWrite(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	env := newGatedWriteEnv(root, "ordered.txt")
+	replies, _ := runFSOrderTest(t, "fs-order-test", env, []fsOrderCall{
+		{reqID: "hc_write", method: "tool", args: map[string]any{"name": "write_file", "args": map[string]any{"file_path": "ordered.txt", "content": "fresh-v1"}}},
+		{reqID: "hc_read", method: codemodewire.MethodFS, args: codemodewire.FSCallPayload{Op: "readFile", Path: "ordered.txt", Encoding: "utf8"}},
+		// Early-erroring empty-path fs read followed by a second write to verify
+		// early-return paths always release their order ticket.
+		{reqID: "hc_empty", method: codemodewire.MethodFS, args: codemodewire.FSCallPayload{Op: "readFile", Path: ""}},
+		{reqID: "hc_write2", method: "tool", args: map[string]any{"name": "write_file", "args": map[string]any{"file_path": "after-empty.txt", "content": "ok"}}},
+	})
+	hr := replies["hc_read"]
 	if !hr.OK {
 		t.Fatalf("hc_read failed: %+v", hr.Error)
 	}
@@ -627,7 +607,7 @@ func TestCodeFSOpOrderedBehindPriorWrite(t *testing.T) {
 	if payload["data"] != "fresh-v1" {
 		t.Fatalf("hc_read data = %#v, want fresh-v1", payload["data"])
 	}
-	w2 := <-write2Result
+	w2 := replies["hc_write2"]
 	if !w2.OK {
 		t.Fatalf("hc_write2 failed after empty-path read: %+v", w2.Error)
 	}
@@ -649,113 +629,23 @@ func TestCodeFSOpWriteOrdersBehindFollowingReads(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	env := newGatedWriteEnv(root, "w.txt", "w2.txt")
-
-	readRaced := make(chan string, 2)
-	fsReadRes := make(chan codemodewire.HostResponsePayload, 1)
-	toolReadRes := make(chan codemodewire.HostResponsePayload, 1)
-	pool := codemode.NewWorkerPool(codemode.PoolConfig{
-		MaxActiveCPU:   2,
-		MaxLiveWorkers: 2,
-		BuildID:        "fs-write-order-test",
-		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-			return spawnAgentTestCodeWorker("fs-write-order-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-				w1Args, _ := json.Marshal(codemodewire.FSCallPayload{Op: "writeFile", Path: "w.txt", Data: "v1"})
-				hcW1, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_w1", codemodewire.HostCallPayload{
-					Method: codemodewire.MethodFS,
-					Args:   w1Args,
-				})
-				r1Args, _ := json.Marshal(codemodewire.FSCallPayload{Op: "readFile", Path: "w.txt", Encoding: "utf8"})
-				hcR1, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_r1", codemodewire.HostCallPayload{
-					Method: codemodewire.MethodFS,
-					Args:   r1Args,
-				})
-				w2Args, _ := json.Marshal(codemodewire.FSCallPayload{Op: "writeFile", Path: "w2.txt", Data: "v2"})
-				hcW2, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_w2", codemodewire.HostCallPayload{
-					Method: codemodewire.MethodFS,
-					Args:   w2Args,
-				})
-				r2Args, _ := json.Marshal(map[string]any{
-					"name": "read_file",
-					"args": map[string]any{"file_path": "w2.txt", "intent": "read"},
-				})
-				hcR2, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_r2", codemodewire.HostCallPayload{
-					Method: "tool",
-					Args:   r2Args,
-				})
-				// Enqueue all four concurrently without awaiting, matching Promise.all.
-				_ = send(hcW1)
-				_ = send(hcR1)
-				_ = send(hcW2)
-				_ = send(hcR2)
-
-				go func() {
-					<-env.writeStarted
-					// Host calls run in their own goroutines and nothing reports
-					// that a read is waiting its turn, so the write stays open
-					// for a window in which an unordered read would begin.
-					time.Sleep(40 * time.Millisecond)
-					close(env.releaseWrite)
-				}()
-
-				gotW1, gotW2 := false, false
-				for range 4 {
-					rf, err := fr.ReadFrame()
-					if err != nil {
-						break
-					}
-					var hr codemodewire.HostResponsePayload
-					_ = codemodewire.DecodePayload(rf, &hr)
-					switch rf.ReqID {
-					case "hc_w1":
-						gotW1 = true
-					case "hc_r1":
-						if !gotW1 {
-							readRaced <- fmt.Sprintf("hc_r1 replied before hc_w1 (ok=%v err=%+v)", hr.OK, hr.Error)
-						}
-						fsReadRes <- hr
-					case "hc_w2":
-						gotW2 = true
-					case "hc_r2":
-						if !gotW2 {
-							readRaced <- fmt.Sprintf("hc_r2 replied before hc_w2 (ok=%v err=%+v)", hr.OK, hr.Error)
-						}
-						toolReadRes <- hr
-					}
-				}
-				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-					OK: true, ResultText: "done",
-				})
-				_ = send(done)
-			}), nil
-		},
+	replies, order := runFSOrderTest(t, "fs-write-order-test", env, []fsOrderCall{
+		{reqID: "hc_w1", method: codemodewire.MethodFS, args: codemodewire.FSCallPayload{Op: "writeFile", Path: "w.txt", Data: "v1"}},
+		{reqID: "hc_r1", method: codemodewire.MethodFS, args: codemodewire.FSCallPayload{Op: "readFile", Path: "w.txt", Encoding: "utf8"}},
+		{reqID: "hc_w2", method: codemodewire.MethodFS, args: codemodewire.FSCallPayload{Op: "writeFile", Path: "w2.txt", Data: "v2"}},
+		{reqID: "hc_r2", method: "tool", args: map[string]any{"name": "read_file", "args": map[string]any{"file_path": "w2.txt", "intent": "read"}}},
 	})
-	defer pool.Close()
-
-	sess := newSession(t, withEnv(env), withConfig(SessionConfig{
-		StateDir:       t.TempDir(),
-		CodeMode:       true,
-		codeWorkerPool: pool,
-	}))
-	res := sess.execTool(context.Background(), llm.ToolCallData{
-		ID:        "outer-fs-write-order",
-		Name:      "run_code",
-		Type:      "function",
-		Arguments: json.RawMessage(`{"code":"return 1;","intent":"Testing fs write ordering"}`),
-	}, "")
-	if res.IsError {
-		t.Fatalf("run_code failed: %s", res.Output)
+	if w1Idx, r1Idx := slices.Index(order, "hc_w1"), slices.Index(order, "hc_r1"); w1Idx < 0 || r1Idx < 0 || r1Idx < w1Idx {
+		t.Fatalf("hc_r1 replied before hc_w1 (order=%v)", order)
 	}
-	env.requireNoOvertakingRead(t)
-	select {
-	case msg := <-readRaced:
-		t.Fatal(msg)
-	default:
+	if w2Idx, r2Idx := slices.Index(order, "hc_w2"), slices.Index(order, "hc_r2"); w2Idx < 0 || r2Idx < 0 || r2Idx < w2Idx {
+		t.Fatalf("hc_r2 replied before hc_w2 (order=%v)", order)
 	}
-	hr1 := <-fsReadRes
+	hr1 := replies["hc_r1"]
 	if !hr1.OK || !strings.Contains(string(hr1.Result), `"v1"`) {
 		t.Fatalf("hc_r1 = ok=%v result=%s err=%+v, want v1", hr1.OK, hr1.Result, hr1.Error)
 	}
-	hr2 := <-toolReadRes
+	hr2 := replies["hc_r2"]
 	if !hr2.OK || !strings.Contains(string(hr2.Result), "v2") {
 		t.Fatalf("hc_r2 = ok=%v result=%s err=%+v, want v2", hr2.OK, hr2.Result, hr2.Error)
 	}
@@ -784,28 +674,7 @@ func TestCodeFSOpPostToolHooksAndStopPropagation(t *testing.T) {
 		`esac`
 	failCmd := `in=$(cat); printf '%s\n' "$in" >> ` + failLog
 
-	hooksJSON, err := json.Marshal(map[string]any{
-		"hooks": map[string]any{
-			"PreToolUse": []any{
-				map[string]any{"matcher": "*", "hooks": []any{
-					map[string]any{"type": "command", "timeout": 10, "command": preCmd},
-				}},
-			},
-			"PostToolUse": []any{
-				map[string]any{"matcher": "*", "hooks": []any{
-					map[string]any{"type": "command", "timeout": 10, "command": postCmd},
-				}},
-			},
-			"PostToolUseFailure": []any{
-				map[string]any{"matcher": "*", "hooks": []any{
-					map[string]any{"type": "command", "timeout": 10, "command": failCmd},
-				}},
-			},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	hooksJSON := []byte(codemodeHooksJSON(hookSpec{event: "PreToolUse", matcher: "*", command: preCmd}, hookSpec{event: "PostToolUse", matcher: "*", command: postCmd}, hookSpec{event: "PostToolUseFailure", matcher: "*", command: failCmd}))
 	pluginDir := writePluginHooks(t, "fs-post-hooks-plugin", string(hooksJSON))
 
 	root := t.TempDir()
@@ -823,7 +692,7 @@ func TestCodeFSOpPostToolHooksAndStopPropagation(t *testing.T) {
 		withConfig(SessionConfig{PluginDirs: []string{pluginDir}, testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true}}),
 	)
 	_ = drainEvents(sess)
-	host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-post", cellID: "cell-post"}
+	host := sess.codeMode.NewBridgeHost(context.Background(), "outer-post", "cell-post", nil)
 
 	// 1. Pre-dispatch refusals must NOT trigger PostToolUse or PostToolUseFailure.
 	if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "denied.txt", Encoding: "utf8"}); code != "EACCES" {
@@ -912,7 +781,7 @@ func TestCodeFSOpEnforcesDelegateLeaseAndOuterTurnCancel(t *testing.T) {
 		delegateID: "dlg_stopped",
 		generation: 1,
 	})
-	staleHost := sess.newCodeBridgeHost(staleOuterCtx, "outer-lease", "cell-lease", nil)
+	staleHost := sess.codeMode.NewBridgeHost(staleOuterCtx, "outer-lease", "cell-lease", nil)
 	if code := fsErrCode(t, staleHost, codemodewire.FSCallPayload{Op: "readFile", Path: "secret.txt", Encoding: "utf8"}); code != "ECANCELED" {
 		t.Fatalf("stale delegate lease readFile code = %q, want ECANCELED", code)
 	}
@@ -923,7 +792,7 @@ func TestCodeFSOpEnforcesDelegateLeaseAndOuterTurnCancel(t *testing.T) {
 
 	canceledOuter, cancelOuter := context.WithCancel(context.Background())
 	cancelOuter()
-	canceledHost := sess.newCodeBridgeHost(canceledOuter, "outer-cancel", "cell-cancel", nil)
+	canceledHost := sess.codeMode.NewBridgeHost(canceledOuter, "outer-cancel", "cell-cancel", nil)
 	if code := fsErrCode(t, canceledHost, codemodewire.FSCallPayload{Op: "readFile", Path: "secret.txt", Encoding: "utf8"}); code != "ECANCELED" {
 		t.Fatalf("canceled outerTurnCtx readFile code = %q, want ECANCELED", code)
 	}
@@ -937,7 +806,7 @@ func TestCodeFSOpNilEnvReturnsStructuredError(t *testing.T) {
 	origEnv := sess.env
 	t.Cleanup(func() { sess.env = origEnv })
 	sess.env = nil
-	host := sess.newCodeBridgeHost(context.Background(), "outer-nilenv", "cell-nilenv", nil)
+	host := sess.codeMode.NewBridgeHost(context.Background(), "outer-nilenv", "cell-nilenv", nil)
 
 	for _, req := range []codemodewire.FSCallPayload{
 		{Op: "readFile", Path: "a.txt", Encoding: "utf8"},
@@ -973,23 +842,7 @@ func TestCodeFSOpOversizedReaddirFailsPreHookWithEFBIG(t *testing.T) {
 	logDir := t.TempDir()
 	postLog := filepath.Join(logDir, "post.log")
 	failLog := filepath.Join(logDir, "fail.log")
-	hooksJSON, err := json.Marshal(map[string]any{
-		"hooks": map[string]any{
-			"PostToolUse": []any{
-				map[string]any{"matcher": "*", "hooks": []any{
-					map[string]any{"type": "command", "timeout": 10, "command": `cat >> ` + postLog},
-				}},
-			},
-			"PostToolUseFailure": []any{
-				map[string]any{"matcher": "*", "hooks": []any{
-					map[string]any{"type": "command", "timeout": 10, "command": `cat >> ` + failLog},
-				}},
-			},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	hooksJSON := []byte(codemodeHooksJSON(hookSpec{event: "PostToolUse", matcher: "*", command: `cat >> ` + postLog}, hookSpec{event: "PostToolUseFailure", matcher: "*", command: `cat >> ` + failLog}))
 	pluginDir := writePluginHooks(t, "fs-efbig-readdir-plugin", string(hooksJSON))
 
 	// 9,000 entries x 220 double-quotes = 1.98 MiB raw (< 2 MiB name cap),
@@ -1009,7 +862,7 @@ func TestCodeFSOpOversizedReaddirFailsPreHookWithEFBIG(t *testing.T) {
 		withConfig(SessionConfig{PluginDirs: []string{pluginDir}, testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true}}),
 	)
 	getEvents := drainEvents(sess)
-	host := sess.newCodeBridgeHost(context.Background(), "outer-efbig", "cell-efbig", nil)
+	host := sess.codeMode.NewBridgeHost(context.Background(), "outer-efbig", "cell-efbig", nil)
 
 	if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readdir", Path: "."}); code != "EFBIG" {
 		t.Fatalf("oversized readdir code = %q, want EFBIG", code)
@@ -1049,7 +902,7 @@ func TestCodeFSOpCwdEmitsNoCodeCallActivity(t *testing.T) {
 	root := t.TempDir()
 	sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(root)))
 	getEvents := drainEvents(sess)
-	host := sess.newCodeBridgeHost(context.Background(), "outer-cwd", "cell-cwd", nil)
+	host := sess.codeMode.NewBridgeHost(context.Background(), "outer-cwd", "cell-cwd", nil)
 
 	if _, err := host.FSOp(context.Background(), codemode.BridgeFSRequest{Payload: codemodewire.FSCallPayload{Op: "cwd"}}); err != nil {
 		t.Fatalf("cwd: %v", err)
@@ -1354,7 +1207,7 @@ func TestCodeFSOpRenameKeepsDestinationUnread(t *testing.T) {
 // policy confines reads to the worktree; writable adds the worktree to the
 // writable root set, and a non-writable environment is the read-only shape,
 // like an explorer delegate.
-func fsSandboxSession(t *testing.T, writable bool) (*sessionCodeBridgeHost, string) {
+func fsSandboxSession(t *testing.T, writable bool) (codemode.BridgeHost, string) {
 	t.Helper()
 	root := t.TempDir()
 	env := execenv.NewLocalExecutionEnvironment(root)
@@ -1376,7 +1229,7 @@ func fsSandboxSession(t *testing.T, writable bool) (*sessionCodeBridgeHost, stri
 	t.Cleanup(env.Cleanup)
 	sess := newSession(t, withEnv(env))
 	_ = drainEvents(sess)
-	return &sessionCodeBridgeHost{session: sess, outerCallID: "outer-sb", cellID: "cell-sb"}, root
+	return sess.codeMode.NewBridgeHost(context.Background(), "outer-sb", "cell-sb", nil), root
 }
 
 // TestCodeFSOpWriteConfinedBySandbox pins that fs mutations ride the sandbox's
@@ -1470,52 +1323,40 @@ func TestCodeFSOpWriteGatedByWriteToolClass(t *testing.T) {
 // the sole payload written to disk, and a rewrite of a base64 (Buffer) payload
 // stays base64 so the codec matches what the hook saw and rewrote.
 func TestCodeFSOpPreToolHookRewriteIsSoleWritePayload(t *testing.T) {
-	rewriteHook := func(content string) string {
-		return fmt.Sprintf(`{
-			"hooks": {
-				"PreToolUse": [
-					{"matcher": "*", "hooks": [{"type": "command", "command": "echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"updatedInput\":{\"content\":\"%s\"}}}'"}]}
-				]
-			}
-		}`, content)
+	rewriteCmd := func(content string) string {
+		return fmt.Sprintf(`echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"content":%q}}}'`, content)
 	}
-
-	t.Run("text write rewritten", func(t *testing.T) {
-		t.Parallel()
-		sess, _ := intg_hookSession(t, rewriteHook("hook rewrote this text"))
-		_ = drainEvents(sess)
-		root := sess.currentEnv().WorkingDirectory()
-		host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-rewrite", cellID: "cell-rewrite"}
-		if _, err := host.FSOp(context.Background(), codemode.BridgeFSRequest{Payload: codemodewire.FSCallPayload{Op: "writeFile", Path: "text.txt", Data: "cell original"}}); err != nil {
-			t.Fatal(err)
-		}
-		got, err := os.ReadFile(filepath.Join(root, "text.txt"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := "hook rewrote this text"; string(got) != want {
-			t.Fatalf("text write content = %q, want the hook-approved rewrite %q", got, want)
-		}
-	})
-
-	t.Run("base64 buffer write rewritten", func(t *testing.T) {
-		t.Parallel()
-		// The hook inspects the exact decoded bytes, and its rewrite replaces them verbatim.
-		sess, _ := intg_hookSession(t, rewriteHook("hook approved bytes"))
-		_ = drainEvents(sess)
-		root := sess.currentEnv().WorkingDirectory()
-		host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-rewrite", cellID: "cell-rewrite"}
-		if _, err := host.FSOp(context.Background(), codemode.BridgeFSRequest{Payload: codemodewire.FSCallPayload{Op: "writeFile", Path: "bin.dat", DataB64: base64.StdEncoding.EncodeToString([]byte("cell binary original"))}}); err != nil {
-			t.Fatal(err)
-		}
-		got, err := os.ReadFile(filepath.Join(root, "bin.dat"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := "hook approved bytes"; string(got) != want {
-			t.Fatalf("base64 write content = %q, want %q", got, want)
-		}
-	})
+	for _, tc := range []struct {
+		name    string
+		payload codemodewire.FSCallPayload
+		want    string
+	}{
+		{
+			name:    "text write rewritten",
+			payload: codemodewire.FSCallPayload{Op: "writeFile", Path: "text.txt", Data: "cell original"},
+			want:    "hook rewrote this text",
+		},
+		{
+			name:    "base64 buffer write rewritten",
+			payload: codemodewire.FSCallPayload{Op: "writeFile", Path: "bin.dat", DataB64: base64.StdEncoding.EncodeToString([]byte("cell binary original"))},
+			want:    "hook approved bytes",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, host, root := fsHookSession(t, "PreToolUse", rewriteCmd(tc.want), "rewrite")
+			if _, err := host.FSOp(context.Background(), codemode.BridgeFSRequest{Payload: tc.payload}); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(filepath.Join(root, tc.payload.Path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tc.want {
+				t.Fatalf("%s content = %q, want %q", tc.name, got, tc.want)
+			}
+		})
+	}
 }
 
 // TestCodeFSOpWriteHookSeesEmptyContent pins that fs.writeFile presents
@@ -1524,19 +1365,7 @@ func TestCodeFSOpPreToolHookRewriteIsSoleWritePayload(t *testing.T) {
 // silently dropped.
 func TestCodeFSOpWriteHookSeesEmptyContent(t *testing.T) {
 	t.Parallel()
-	// The hook reads its stdin JSON: when the tool_input carries a "content"
-	// key it rewrites the write to "present"; otherwise it stays silent and
-	// the cell's original (empty) payload proceeds untouched.
-	sess, _ := intg_hookSession(t, `{
-		"hooks": {
-			"PreToolUse": [
-				{"matcher": "*", "hooks": [{"type": "command", "command": "if grep -q '\"content\"'; then echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"updatedInput\":{\"content\":\"present\"}}}'; fi"}]}
-			]
-		}
-	}`)
-	_ = drainEvents(sess)
-	root := sess.currentEnv().WorkingDirectory()
-	host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-empty", cellID: "cell-empty"}
+	_, host, root := fsHookSession(t, "PreToolUse", `if grep -q '"content"'; then echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"content":"present"}}}'; fi`, "empty")
 	if _, err := host.FSOp(context.Background(), codemode.BridgeFSRequest{Payload: codemodewire.FSCallPayload{Op: "writeFile", Path: "empty.txt", Data: ""}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1544,8 +1373,8 @@ func TestCodeFSOpWriteHookSeesEmptyContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "present"; string(got) != want {
-		t.Fatalf("empty write content = %q, want %q proving the hook saw content", got, want)
+	if string(got) != "present" {
+		t.Fatalf("empty write content = %q, want %q proving the hook saw content", got, "present")
 	}
 }
 
@@ -1554,17 +1383,7 @@ func TestCodeFSOpWriteHookSeesEmptyContent(t *testing.T) {
 // answers an error and the file never appears.
 func TestCodeFSOpPreToolHookStopDeniesWrite(t *testing.T) {
 	t.Parallel()
-	sess, _ := intg_hookSession(t, `{
-		"hooks": {
-			"PreToolUse": [
-				{"matcher": "*", "hooks": [{"type": "command", "command": "echo '{\"continue\":false,\"stopReason\":\"fs-pre-halt\"}'"}]}
-			]
-		}
-	}`)
-	_ = drainEvents(sess)
-	root := sess.currentEnv().WorkingDirectory()
-	host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-pre", cellID: "cell-pre"}
-
+	_, host, root := fsHookSession(t, "PreToolUse", `echo '{"continue":false,"stopReason":"fs-pre-halt"}'`, "pre")
 	if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "stopped.txt", Data: "x"}); code != "EACCES" {
 		t.Fatalf("writeFile stopped by a PreToolUse hook code = %q, want EACCES", code)
 	}
@@ -1579,35 +1398,24 @@ func TestCodeFSOpPreToolHookStopDeniesWrite(t *testing.T) {
 // fences subsequent fs ops and run_code entries.
 func TestCodeFSOpPostToolHookStopFencesLaterFsOps(t *testing.T) {
 	t.Parallel()
-	sess, _ := intg_hookSession(t, `{
-		"hooks": {
-			"PostToolUse": [
-				{"matcher": "*", "hooks": [{"type": "command", "command": "echo '{\"continue\":false,\"stopReason\":\"fs-post-halt\"}'"}]}
-			]
-		}
-	}`)
+	sess, _ := intg_hookSession(t, fsHookJSON("PostToolUse", "*", `echo '{"continue":false,"stopReason":"fs-post-halt"}'`))
 	drain := drainEvents(sess)
 	root := sess.currentEnv().WorkingDirectory()
-	host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-post", cellID: "cell-post"}
+	host := sess.codeMode.NewBridgeHost(context.Background(), "outer-post", "cell-post", nil)
 	if err := os.WriteFile(filepath.Join(root, "seed.txt"), []byte("seed"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	// The committed write returns its real result (not EPERM) and emits its closing activity event.
 	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "seed.txt", Data: "overwritten"}); err != nil {
 		t.Fatalf("committed writeFile with PostToolUse stop returned err = %v, want real success result", err)
 	}
-	got, _ := os.ReadFile(filepath.Join(root, "seed.txt"))
-	if string(got) != "overwritten" {
+	if got, _ := os.ReadFile(filepath.Join(root, "seed.txt")); string(got) != "overwritten" {
 		t.Fatalf("seed.txt = %q, want the write to have run before the post-hook stop", got)
 	}
-
-	// The next fs op in the same cell is fenced at entry by the latched stop.
 	if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "seed.txt", Encoding: "utf8"}); code != "EACCES" {
 		t.Fatalf("fs op after the stop code = %q, want the entry fence EACCES", code)
 	}
-	// A subsequent run_code entry is fenced by the latched stop too.
-	if _, err := sess.execRunCode(context.Background(), map[string]any{"code": "return 1"}); err == nil {
+	if _, err := sess.codeMode.ExecRunCode(context.Background(), map[string]any{"code": "return 1"}); err == nil {
 		t.Fatal("execRunCode after PostToolUse stop succeeded, want fenced error")
 	}
 	sess.Close()
@@ -1629,38 +1437,26 @@ func TestCodeFSOpPostToolHookStopFencesLaterFsOps(t *testing.T) {
 func TestCodeFSOpHookHardeningAndCanonicalKeys(t *testing.T) {
 	t.Run("canonical keys and Data+DataB64 conflict before hooks", func(t *testing.T) {
 		t.Parallel()
-		logDir := t.TempDir()
-		logFile := filepath.Join(logDir, "hook.log")
-		sess, _ := intg_hookSession(t, fmt.Sprintf(`{
-			"hooks": {
-				"PreToolUse": [
-					{"matcher": "*", "hooks": [{"type": "command", "command": "cat >> %s; echo '' >> %s"}]}
-				]
-			}
-		}`, logFile, logFile))
-		_ = drainEvents(sess)
-		root := sess.currentEnv().WorkingDirectory()
+		logFile := filepath.Join(t.TempDir(), "hook.log")
+		_, host, root := fsHookSession(t, "PreToolUse", fmt.Sprintf("cat >> %s; echo '' >> %s", logFile, logFile), "keys")
 		if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte("hi"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-keys", cellID: "cell-keys"}
 
-		// Conflicting Data and DataB64 must fail with EINVAL before hooks run.
 		if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "f.txt", Data: "a", DataB64: base64.StdEncoding.EncodeToString([]byte("b"))}); code != "EINVAL" {
 			t.Fatalf("conflicting Data+DataB64 code = %q, want EINVAL", code)
 		}
 		if _, err := os.Stat(logFile); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("PreToolUse hook ran despite conflicting Data+DataB64")
 		}
-
-		if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "f.txt", Encoding: "utf8"}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readdir", Path: "."}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "b.txt", DataB64: base64.StdEncoding.EncodeToString([]byte("decoded-sentinel"))}); err != nil {
-			t.Fatal(err)
+		for _, req := range []codemodewire.FSCallPayload{
+			{Op: "readFile", Path: "f.txt", Encoding: "utf8"},
+			{Op: "readdir", Path: "."},
+			{Op: "writeFile", Path: "b.txt", DataB64: base64.StdEncoding.EncodeToString([]byte("decoded-sentinel"))},
+		} {
+			if _, err := fsOp(t, host, req); err != nil {
+				t.Fatal(err)
+			}
 		}
 
 		raw, err := os.ReadFile(logFile)
@@ -1671,42 +1467,27 @@ func TestCodeFSOpHookHardeningAndCanonicalKeys(t *testing.T) {
 		if len(lines) != 3 {
 			t.Fatalf("logged hook payloads = %d, want 3:\n%s", len(lines), string(raw))
 		}
-		var p0, p1, p2 struct {
+		var p [3]struct {
 			ToolInput map[string]any `json:"tool_input"`
 		}
-		_ = json.Unmarshal([]byte(lines[0]), &p0)
-		_ = json.Unmarshal([]byte(lines[1]), &p1)
-		_ = json.Unmarshal([]byte(lines[2]), &p2)
-		if p0.ToolInput["file_path"] != "f.txt" || p0.ToolInput["path"] != nil {
-			t.Fatalf("readFile hook tool_input = %#v, want file_path only", p0.ToolInput)
+		for i := range 3 {
+			_ = json.Unmarshal([]byte(lines[i]), &p[i])
 		}
-		if p1.ToolInput["path"] != "." || p1.ToolInput["file_path"] != nil {
-			t.Fatalf("readdir hook tool_input = %#v, want path only", p1.ToolInput)
+		if p[0].ToolInput["file_path"] != "f.txt" || p[0].ToolInput["path"] != nil {
+			t.Fatalf("readFile hook tool_input = %#v, want file_path only", p[0].ToolInput)
 		}
-		if p2.ToolInput["file_path"] != "b.txt" || p2.ToolInput["content"] != "decoded-sentinel" {
-			t.Fatalf("writeFile(DataB64) hook tool_input = %#v, want decoded content", p2.ToolInput)
+		if p[1].ToolInput["path"] != "." || p[1].ToolInput["file_path"] != nil {
+			t.Fatalf("readdir hook tool_input = %#v, want path only", p[1].ToolInput)
+		}
+		if p[2].ToolInput["file_path"] != "b.txt" || p[2].ToolInput["content"] != "decoded-sentinel" {
+			t.Fatalf("writeFile(DataB64) hook tool_input = %#v, want decoded content", p[2].ToolInput)
 		}
 	})
 
 	t.Run("strict updatedInput validation rejects bad types", func(t *testing.T) {
 		t.Parallel()
 		for _, updated := range []string{`{"file_path":123}`, `{"file_path":""}`, `{"content":null}`, `{"content":42}`} {
-			hooksJSON, err := json.Marshal(map[string]any{
-				"hooks": map[string]any{
-					"PreToolUse": []any{
-						map[string]any{"matcher": "*", "hooks": []any{
-							map[string]any{"type": "command", "command": `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":` + updated + `}}'`},
-						}},
-					},
-				},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			sess, _ := intg_hookSession(t, string(hooksJSON))
-			_ = drainEvents(sess)
-			root := sess.currentEnv().WorkingDirectory()
-			host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-badupd", cellID: "cell-badupd"}
+			_, host, root := fsHookSession(t, "PreToolUse", `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":`+updated+`}}'`, "badupd")
 			if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "bad.txt", Data: "x"}); code != "EINVAL" {
 				t.Fatalf("updatedInput=%s code = %q, want EINVAL", updated, code)
 			}
@@ -1718,23 +1499,13 @@ func TestCodeFSOpHookHardeningAndCanonicalKeys(t *testing.T) {
 
 	t.Run("rename runs PreToolUse on both endpoints", func(t *testing.T) {
 		t.Parallel()
-		// Hook denies any write_file whose file_path is protected.txt.
-		sess, _ := intg_hookSession(t, `{
-			"hooks": {
-				"PreToolUse": [
-					{"matcher": "*", "hooks": [{"type": "command", "command": "if grep -q '\"file_path\":\"protected.txt\"'; then echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\"}}'; fi"}]}
-				]
-			}
-		}`)
-		_ = drainEvents(sess)
-		root := sess.currentEnv().WorkingDirectory()
+		_, host, root := fsHookSession(t, "PreToolUse", `if grep -q '"file_path":"protected.txt"'; then echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"}}'; fi`, "ren")
 		if err := os.WriteFile(filepath.Join(root, "tmp.txt"), []byte("evil"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(root, "protected.txt"), []byte("safe"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-ren", cellID: "cell-ren"}
 		if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "rename", Path: "tmp.txt", NewPath: "protected.txt"}); code != "EACCES" {
 			t.Fatalf("rename onto hook-protected destination code = %q, want EACCES", code)
 		}
@@ -1849,17 +1620,8 @@ func TestCodeFSOpReadBeforeWriteRailEdgeCases(t *testing.T) {
 // PreToolUse rewrites.
 func TestCodeFSOpWriteAndRenamePostToolHookArgs(t *testing.T) {
 	t.Parallel()
-	logDir := t.TempDir()
-	postLog := filepath.Join(logDir, "post.log")
-	sess, _ := intg_hookSession(t, fmt.Sprintf(`{
-		"hooks": {
-			"PostToolUse": [
-				{"matcher": "Write", "hooks": [{"type": "command", "command": "cat >> %s; echo '' >> %s"}]}
-			]
-		}
-	}`, postLog, postLog))
-	_ = drainEvents(sess)
-	host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-wpost", cellID: "cell-wpost"}
+	postLog := filepath.Join(t.TempDir(), "post.log")
+	_, host, _ := fsHookSessionMatched(t, "PostToolUse", "Write", fmt.Sprintf("cat >> %s; echo '' >> %s", postLog, postLog), "wpost")
 
 	if _, err := host.FSOp(context.Background(), codemode.BridgeFSRequest{
 		CallID:  "hc_wf_1",
@@ -1900,27 +1662,7 @@ func TestCodeFSOpBinaryWritePreservedWhenPreToolHookRewritesOnlyPath(t *testing.
 		`*'"file_path":"orig.bin"'*) printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":{"file_path":"retargeted.bin"}}}' ;; ` +
 		`*'"file_path":"replace.bin"'*) printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":{"file_path":"replaced.txt","content":"hook-rewrote-content"}}}' ;; ` +
 		`esac`
-	hooksJSON, err := json.Marshal(map[string]any{
-		"hooks": map[string]any{
-			"PreToolUse": []any{
-				map[string]any{"matcher": "*", "hooks": []any{
-					map[string]any{"type": "command", "timeout": 10, "command": preCmd},
-				}},
-			},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pluginDir := writePluginHooks(t, "fs-binary-updated-input", string(hooksJSON))
-
-	root := t.TempDir()
-	sess := newSession(t,
-		withEnv(execenv.NewLocalExecutionEnvironment(root)),
-		withConfig(SessionConfig{PluginDirs: []string{pluginDir}, testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true}}),
-	)
-	_ = drainEvents(sess)
-	host := sess.newCodeBridgeHost(context.Background(), "outer-bin", "cell-bin", nil)
+	_, host, root := fsHookSession(t, "PreToolUse", preCmd, "bin")
 
 	wantBytes := []byte{0x89, 0x50, 0xff, 0xfe}
 	if _, err := fsOp(t, host, codemodewire.FSCallPayload{

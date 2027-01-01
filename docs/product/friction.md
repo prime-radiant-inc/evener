@@ -603,7 +603,7 @@ attempts can therefore end authorized continuation. Later ordinary messages do
 not reactivate the goal; a new goal action is required.
 
 **Evidence.** [Model-call retry exhaustion](../../agent/session_model_call.go#L820)
-feeds [goal failure handling](../../agent/session_goal.go#L696); continuation
+feeds [goal failure handling](../../agent/internal/goal/runtime.go#L560); continuation
 requires active status. User interrupt and root shutdown already have distinct
 handling and should retain their meaning.
 
@@ -644,7 +644,7 @@ already pin against ordinary idle retirement, so this concerns runtime
 replacement/crash restoration rather than every idle transition.
 
 **Evidence.** [Goal restoration](../../agent/session_restore.go),
-[continuation callback wiring](../../agent/session_goal.go#L18), and daemon
+[continuation callback wiring](../../agent/session_goal.go#L158), and daemon
 [wiring](../../cmd/evener/serve_bridge.go#L174) load and wire without a restore wake.
 Existing goal/ask tests distinguish persisted state from pending-question holds.
 
@@ -1444,7 +1444,7 @@ These are useful patterns and preservation checks, rather than new fix requests.
   repeated successful tool calls are never parked. [Plugin loading](../../agent/plugin)
   isolates broken instances; [plugin storage](../../internal/plugins) recovers
   interrupted marketplace rename state and isolates auto-upgrade failures.
-  Fresh skill invocations can [recover collected source revisions](../../agent/session_skill_source.go).
+  Fresh skill invocations can [recover collected source revisions](../../agent/internal/skillstate/source.go).
 - MCP connection recovery carries the structured `mcp_reconnected` code.
   [Shared warning classification](../../appwire-client/typescript/warnings.ts)
   keeps direct warnings and overlay notices quiet at Full and hides them at

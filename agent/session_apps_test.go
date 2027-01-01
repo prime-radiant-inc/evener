@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/htmlapps"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -359,7 +360,7 @@ func TestSessionAppsCodeMode(t *testing.T) {
 			if !direct["run_code"] {
 				t.Fatal("missing run_code")
 			}
-			catalog := s.buildCodeCatalog()
+			catalog := s.codeMode.BuildCatalog()
 			if !direct["display_html"] {
 				t.Fatal("missing direct display_html")
 			}
@@ -369,8 +370,8 @@ func TestSessionAppsCodeMode(t *testing.T) {
 			if _, nested := catalog.Resolve("display_html"); nested {
 				t.Error("nested display_html in catalog")
 			}
-			out := s.execNestedTool(t.Context(), t.Context(), "outer", "cell", nil, NestedToolRequest{Tool: "display_html", Args: []byte("{}")})
-			if out.OK || out.ErrorCode != codeErrRejected {
+			out := s.codeMode.ExecNestedTool(t.Context(), t.Context(), "outer", "cell", nil, codemode.NestedToolRequest{Tool: "display_html", Args: []byte("{}")})
+			if out.OK || out.ErrorCode != codemode.CodeErrRejected {
 				t.Errorf("nested display_html result = %+v", out)
 			}
 			dir := s.currentEnv().(*execenv.LocalExecutionEnvironment).AppsDir()
@@ -408,7 +409,7 @@ func TestSessionAppsRestore(t *testing.T) {
 		}
 	}
 	e := s.currentEnv().(*execenv.LocalExecutionEnvironment)
-	guide, err := s.skills.Resolve("building-html-apps")
+	guide, err := s.skills.Catalog().Resolve("building-html-apps")
 	if err != nil || !guide.Bundled {
 		t.Fatalf("bundled guide discovery: %v", err)
 	}

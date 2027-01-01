@@ -8,7 +8,10 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/locktrace"
+	"primeradiant.com/evener/agent/internal/memoryview"
+	"primeradiant.com/evener/agent/internal/notes"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 )
 
@@ -67,21 +70,18 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		s.stream.mu.RLock()
 		return s.stream.mu.RUnlock
 	}},
-	{owner: "Session", field: "goalUpdateMu", hold: func(s *Session) func() {
-		s.goalUpdateMu.Lock()
-		return s.goalUpdateMu.Unlock
+	{owner: "goalRuntime", field: "mu", hold: func(s *Session) func() {
+		return s.goal.HoldLock()
 	}},
-	{owner: "Session", field: "notesUpdateMu", hold: func(s *Session) func() {
-		s.notesUpdateMu.Lock()
-		return s.notesUpdateMu.Unlock
+	{owner: "notesRuntime", field: "mu", hold: func(s *Session) func() {
+		return s.notes.HoldLock()
 	}},
 	{owner: "Session", field: "metaSaveMu", hold: func(s *Session) func() {
 		s.metaSaveMu.Lock()
 		return s.metaSaveMu.Unlock
 	}},
-	{owner: "Session", field: "memoryMu", hold: func(s *Session) func() {
-		s.memoryMu.Lock()
-		return s.memoryMu.Unlock
+	{owner: "memoryRuntime", field: "mu", hold: func(s *Session) func() {
+		return s.memory.HoldLock()
 	}},
 	{owner: "Session", field: "modelSwitchPublishMu", hold: func(s *Session) func() {
 		s.modelSwitchPublishMu.Lock()
@@ -150,10 +150,6 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 	{owner: "Session", field: "laneEvidenceMu", hold: func(s *Session) func() {
 		s.laneEvidenceMu.Lock()
 		return s.laneEvidenceMu.Unlock
-	}},
-	{owner: "Session", field: "codeEscalationMu", hold: func(s *Session) func() {
-		s.codeEscalationMu.Lock()
-		return s.codeEscalationMu.Unlock
 	}},
 	{owner: "subagent", field: "mu", hold: func(s *Session) func() {
 		sub := &subagent{id: "envelope-sampling-probe", done: make(chan struct{})}
@@ -264,6 +260,9 @@ func TestEverySamplingRelevantMutexIsClassified(t *testing.T) {
 		{"children.Drain", reflect.TypeFor[children.Drain]()},
 		{"eventStream", reflect.TypeFor[eventStream]()},
 		{"executionAnnouncements", reflect.TypeFor[conversation.ExecutionAnnouncements]()},
+		{"goalRuntime", reflect.TypeFor[goal.Runtime]()},
+		{"memoryRuntime", reflect.TypeFor[memoryview.Runtime]()},
+		{"notesRuntime", reflect.TypeFor[notes.Runtime]()},
 		{"subagent", reflect.TypeFor[subagent]()},
 	}
 

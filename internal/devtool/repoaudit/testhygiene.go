@@ -485,7 +485,7 @@ func testHygieneRatchets(a *audit) {
 // call the count cannot follow, so a real wait in it is counted like any other.
 var realSleepRatchet = testHygieneRule{
 	what:   "waits on the wall clock in tests outside a synctest bubble",
-	pinned: 220,
+	pinned: 219,
 	advice: "Run the wait on testing/synctest's virtual clock, in a synctest.Test body, or wait on the event the code under test produces.",
 	count:  func(c testHygieneCounts) int { return c.realSleep },
 }
@@ -516,7 +516,7 @@ var fuzzHomeRatchet = testHygieneRule{
 // testing.md, "Copy Is Not a Test Oracle"; #6550).
 var errorTextRatchet = testHygieneRule{
 	what:   "hardcoded-string matches over error text or captured output in tests",
-	pinned: 930,
+	pinned: 911,
 	advice: "Assert a structured identity instead: errors.Is or errors.As against the sentinel or typed error, or the status code or field the message carries.",
 	count:  func(c testHygieneCounts) int { return c.errorText },
 }

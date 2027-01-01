@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/model/vision"
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -341,8 +342,8 @@ func (s *Session) preloadRulesLocked() toolcatalog.PreloadRules {
 		ConfiguredPreloads: s.cfg.PreloadTools,
 		InteractiveRoot:    s.isInteractiveRoot(),
 		NativeMemoryTools:  nativeMemoryTools,
-		JobToolsPreloaded:  s.hubEnabled || s.cfg.spawn.parentWatchGranted,
-		PeerToolsPreloaded: s.hubEnabled,
+		JobToolsPreloaded:  s.hub.Enabled() || s.cfg.spawn.parentWatchGranted,
+		PeerToolsPreloaded: s.hub.Enabled(),
 	}
 }
 
@@ -389,7 +390,7 @@ func (s *Session) rebuildToolDefsCache() {
 // current profile, MCP tools, and registry state without installing it.
 // Caller holds s.mu.
 func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[string]llm.ToolDefinition) {
-	s.composeHubRegistry()
+	s.hub.Compose(sessionHubHost{s: s})
 	registered := s.reg.RegisteredNames()
 
 	// Profile tool definitions are canonical (e.g. "shell"); the registry is also
@@ -411,11 +412,11 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 			// Composition writes the capability roster too, on every rebuild, so
 			// there is one writer of this schema and nothing left to re-decorate
 			// here.
-			if _, composed := s.hubOrdinary[td.Name]; s.hubEnabled && composed {
+			if s.hub.Enabled() && s.hub.HasOrdinary(td.Name) {
 				td = s.reg.Get(td.Name).Definition
 			}
 			if td.Name == "delegate" {
-				if !s.hubEnabled {
+				if !s.hub.Enabled() {
 					td = s.delegateToolDefinition()
 				}
 				// When no legal grant lets the child delegate, delegation_allowance has
@@ -429,7 +430,7 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 				if !canGrantDelegation(s.delegationAllowance) {
 					td = withoutDelegateAllowance(td)
 				}
-				if !s.hubEnabled && s.delegationAllowance > 0 && s.reg != nil && s.reg.Get("delegate") != nil {
+				if !s.hub.Enabled() && s.delegationAllowance > 0 && s.reg != nil && s.reg.Get("delegate") != nil {
 					regTool := s.reg.Get("delegate")
 					regTool.Definition = td
 					// The registry executor validates calls against regTool.Schema.
@@ -514,9 +515,9 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 		case "memory_read":
 			td = tool.MemoryDefinition(s.sessionReadFileDefinition(), "memory_read")
 		case "run_code":
-			td = defRunCodeForMode(s.isCodeModeOnlySurfaceLocked())
+			td = codemode.DefRunCodeForMode(s.isCodeModeOnlySurfaceLocked())
 		}
-		if s.hubEnabled && (td.Name == "job_list" || td.Name == "job_status") {
+		if s.hub.Enabled() && (td.Name == "job_list" || td.Name == "job_status") {
 			if mapped, ok := nameMap[td.Name]; ok {
 				td.Name = mapped
 			}
@@ -590,13 +591,12 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 // supplying the session's own facts to the rule. Caller holds s.mu or runs at
 // single-threaded init.
 func (s *Session) partitionsMCPIntoRunCodeForDefs(defs []llm.ToolDefinition, nameMap map[string]string) bool {
-	return toolcatalog.PartitionsMCPIntoRunCode(defs, nameMap, s.canRunCode(), s.effectiveToolMode(), s.mcpTools)
+	return toolcatalog.PartitionsMCPIntoRunCode(defs, nameMap, s.codeMode.CanRunCode(), s.effectiveToolMode(), s.mcpTools)
 }
 
 func (s *Session) hasGoalConfigured() bool {
 	if s == nil {
 		return false
 	}
-	_, ok := s.getOrCreateGoalStore().Snapshot()
-	return ok
+	return s.goal.HasConfigured()
 }

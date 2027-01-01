@@ -2,12 +2,16 @@ package agent
 
 import (
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/agent/provenance"
 )
 
 // TestLiveWatchStatuses_StructuredFields pins the structured projection for
@@ -677,5 +681,194 @@ func TestWatchProjectionCollectsUnderTheLockAndFormatsWithoutIt(t *testing.T) {
 	row := watchStatusInfo(&pending[0].cfg)
 	if row.ID != "watch-one" || row.Deliveries != watchDeliveryTimeCap || len(row.DeliveryTimes) != watchDeliveryTimeCap {
 		t.Fatalf("watchStatusInfo(watchStatusSnapshots copy) = %+v, want the watch's row", row)
+	}
+}
+
+// TestCovFormatQuietDuration covers formatQuietDuration.
+func TestCovFormatQuietDuration(t *testing.T) {
+	t.Parallel()
+	if got := formatQuietDuration(10 * time.Minute); got != "10m" {
+		t.Fatalf("10m = %q", got)
+	}
+	if got := formatQuietDuration(10*time.Minute + 29*time.Second); got != "10m" {
+		t.Fatalf("floored = %q", got)
+	}
+	if got := formatQuietDuration(63 * time.Minute); got != "1h3m" {
+		t.Fatalf("1h3m = %q", got)
+	}
+	if got := formatQuietDuration(time.Hour); got != "1h" {
+		t.Fatalf("1h = %q", got)
+	}
+	if got := formatQuietDuration(3*time.Hour + 5*time.Minute); got != "3h5m" {
+		t.Fatalf("3h5m = %q", got)
+	}
+	if got := formatQuietDuration(2 * time.Hour); got != "2h" {
+		t.Fatalf("2h = %q", got)
+	}
+	if got := formatQuietDuration(50 * time.Millisecond); got != "50ms" {
+		t.Fatalf("50ms = %q", got)
+	}
+}
+
+// TestCovWatchSendKeyMatchesWatchKey covers watchSendKeyMatchesWatchKey.
+func TestCovWatchSendKeyMatchesWatchKey(t *testing.T) {
+	t.Parallel()
+	pending := jobstore.WatchSendKey{
+		VisibleSessionID:        "sess1",
+		WatchTarget:             "job_1",
+		ResolvedSendTo:          "caller",
+		ResolvedWatchedIdentity: "watched",
+	}
+	key := watchKey{
+		VisibleSessionID: "sess1",
+		Target:           "job_1",
+		SendTo:           "caller",
+	}
+
+	// Exact match.
+	if !watchSendKeyMatchesWatchKey(pending, key) {
+		t.Fatal("exact match should be true")
+	}
+
+	// Mismatched session.
+	key.VisibleSessionID = "sess2"
+	if watchSendKeyMatchesWatchKey(pending, key) {
+		t.Fatal("session mismatch should be false")
+	}
+	key.VisibleSessionID = "sess1"
+
+	// Mismatched target.
+	key.Target = "job_2"
+	if watchSendKeyMatchesWatchKey(pending, key) {
+		t.Fatal("target mismatch should be false")
+	}
+	key.Target = "job_1"
+
+	// Empty SendTo → matches.
+	key.SendTo = ""
+	if !watchSendKeyMatchesWatchKey(pending, key) {
+		t.Fatal("empty SendTo should match")
+	}
+
+	// runtimeMessageAliasWatched → matches via ResolvedWatchedIdentity.
+	pending.ResolvedSendTo = pending.ResolvedWatchedIdentity
+	key.SendTo = watch.Watched
+	if !watchSendKeyMatchesWatchKey(pending, key) {
+		t.Fatal("watched alias should match")
+	}
+
+	// Mismatched SendTo.
+	key.SendTo = "other"
+	if watchSendKeyMatchesWatchKey(pending, key) {
+		t.Fatal("send mismatch should be false")
+	}
+}
+
+// TestCovWatchConfigReceiverMatchesWatchKey covers watchConfigReceiverMatchesWatchKey.
+func TestCovWatchConfigReceiverMatchesWatchKey(t *testing.T) {
+	t.Parallel()
+	// Nil → false.
+	if watchConfigReceiverMatchesWatchKey(nil, watchKey{}) {
+		t.Fatal("nil should be false")
+	}
+
+	// Empty key receiver → matches.
+	cfg := &watchConfig{}
+	if !watchConfigReceiverMatchesWatchKey(cfg, watchKey{}) {
+		t.Fatal("empty key receiver should match")
+	}
+
+	// Matching receiver.
+	cfg = &watchConfig{receiverSessionID: "sess1", receiverDelegateID: "dlg_1"}
+	key := watchKey{ReceiverSessionID: "sess1", ReceiverDelegateID: "dlg_1"}
+	if !watchConfigReceiverMatchesWatchKey(cfg, key) {
+		t.Fatal("matching receiver should be true")
+	}
+
+	// Mismatched receiver.
+	key.ReceiverSessionID = "sess2"
+	if watchConfigReceiverMatchesWatchKey(cfg, key) {
+		t.Fatal("mismatched receiver should be false")
+	}
+}
+
+// TestCovAvailableEventKindNames covers availableEventKindNames.
+func TestCovAvailableEventKindNames(t *testing.T) {
+	t.Parallel()
+	names := availableEventKindNames()
+	want := []string{"assistant.tool", "communicate", "job.notification"}
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("event names = %v, want literal vocabulary %v", names, want)
+	}
+	// Verify it returns a copy.
+	names[0] = "modified"
+	names2 := availableEventKindNames()
+	if names2[0] == "modified" {
+		t.Fatal("availableEventKindNames should return a copy")
+	}
+}
+
+// TestCovLimitWatchText covers delivery.LimitWatchText.
+func TestCovLimitWatchText(t *testing.T) {
+	t.Parallel()
+	// No limit → unchanged.
+	if got := delivery.LimitWatchText("hello", 0); got != "hello" {
+		t.Fatalf("no limit = %q", got)
+	}
+
+	// Within limit → unchanged.
+	if got := delivery.LimitWatchText("hello", 10); got != "hello" {
+		t.Fatalf("within limit = %q", got)
+	}
+
+	// Exceeds limit → truncated with indicator.
+	long := strings.Repeat("x", 100)
+	got := delivery.LimitWatchText(long, 20)
+	if got != "xxxxxxxx\n[truncated]" || len([]rune(got)) != 20 {
+		t.Fatalf("20-rune truncation = %q (%d runes), want exact retained prefix and indicator", got, len([]rune(got)))
+	}
+
+	// Limit smaller than indicator → hard truncation.
+	got = delivery.LimitWatchText(long, 3)
+	if got != "xxx" || len([]rune(got)) != 3 {
+		t.Fatalf("hard truncation = %q (%d runes), want xxx", got, len([]rune(got)))
+	}
+
+	// Multibyte input retains whole runes before the same indicator.
+	got = delivery.LimitWatchText("αβγδεζηθικλμνξοπρστυφχψω", 15)
+	if got != "αβγ\n[truncated]" || len([]rune(got)) != 15 {
+		t.Fatalf("multibyte truncation = %q (%d runes)", got, len([]rune(got)))
+	}
+}
+
+// TestCovCurrentCausalProvenance covers currentCausalProvenance.
+func TestCovCurrentCausalProvenance(t *testing.T) {
+	t.Parallel()
+	// Nil manager.
+	var jm *jobManager
+	if got := jm.currentCausalProvenance(); got != nil {
+		t.Fatal("nil manager should return nil")
+	}
+
+	// Manager with nil provenance source.
+	jm = &jobManager{}
+	if got := jm.currentCausalProvenance(); got != nil {
+		t.Fatal("nil provenance source should return nil")
+	}
+
+	source := &provenance.Causal{
+		WatchKeys:      []provenance.WatchKey{{WatchID: "watch_1", WatchGeneration: "gen_1"}},
+		Chain:          []provenance.Entry{{Kind: "watch", DeliveryID: "delivery_1"}},
+		ChainTruncated: true,
+	}
+	jm.currentProvenance = func() *provenance.Causal { return source }
+	got := jm.currentCausalProvenance()
+	if !reflect.DeepEqual(got, source) || got == source {
+		t.Fatalf("provenance snapshot = %#v, want independent %#v", got, source)
+	}
+	got.WatchKeys[0].WatchID = "changed"
+	got.Chain[0].DeliveryID = "changed"
+	if source.WatchKeys[0].WatchID != "watch_1" || source.Chain[0].DeliveryID != "delivery_1" {
+		t.Fatalf("mutating snapshot changed source: %#v", source)
 	}
 }

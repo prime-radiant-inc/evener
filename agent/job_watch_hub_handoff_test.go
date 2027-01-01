@@ -374,7 +374,7 @@ func TestHubWatchReplacementSubscriptionLifetime(t *testing.T) {
 			}
 			root.cancelHubWatch(old.WatchID) // delayed old consumer cleanup
 			root.mu.Lock()
-			one := len(root.hubWatchCancels) == 1 && root.hubWatchCancels[replacement.WatchID] != nil
+			one := root.hub.WatchCancelCount() == 1 && root.hub.HasWatchCancel(replacement.WatchID)
 			root.mu.Unlock()
 			if !one || nextCtx.Err() != nil {
 				t.Fatal("old cleanup removed replacement")
@@ -776,8 +776,8 @@ func TestManagerWatchSetupCancellationAfterSnapshotPreventsRegistration(t *testi
 	managerLocked = false
 	root.mu.Lock()
 	defer root.mu.Unlock()
-	if len(root.hubWatchCancels) != 0 {
-		t.Fatalf("cancelled setup retained %d transport subscriptions", len(root.hubWatchCancels))
+	if root.hub.WatchCancelCount() != 0 {
+		t.Fatalf("cancelled setup retained %d transport subscriptions", root.hub.WatchCancelCount())
 	}
 }
 
@@ -844,8 +844,8 @@ func TestManagerWatchSetupCancellationAfterRegistrationDurablyEndsWatch(t *testi
 	}
 	root.mu.Lock()
 	defer root.mu.Unlock()
-	if len(root.hubWatchCancels) != 0 {
-		t.Fatalf("canceled setup installed %d transport subscriptions", len(root.hubWatchCancels))
+	if root.hub.WatchCancelCount() != 0 {
+		t.Fatalf("canceled setup installed %d transport subscriptions", root.hub.WatchCancelCount())
 	}
 }
 

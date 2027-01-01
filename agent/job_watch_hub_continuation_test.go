@@ -874,7 +874,7 @@ func (f *continuationRecoveryFixture) start(t *testing.T) {
 	}
 	t.Cleanup(func() { cancel(); <-f.done })
 	f.root.mu.Lock()
-	boundSignal := f.root.hubWatchSignal
+	boundSignal := f.root.hub.WatchSignal()
 	f.root.mu.Unlock()
 	go func() {
 		defer close(f.done)

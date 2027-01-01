@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/sysmsg"
@@ -254,5 +255,57 @@ func TestMaybeInjectTaskReminder_NoNudgeIfEverUsed(t *testing.T) {
 	// No tasks exist, tool was used before — no nudge, no inactivity reminder.
 	if msg, _ := sess.maybeInjectTaskReminder(); msg != "" {
 		t.Fatalf("expected no reminder when tool was used but no tasks: %s", msg)
+	}
+}
+
+func TestS5Cov_TaskReminderFull(t *testing.T) {
+	t.Parallel()
+	store := taskpkg.NewTaskStore(t.TempDir(), "s")
+	// Empty store yields no reminder.
+	if got := taskReminderFull(store); got != "" {
+		t.Errorf("empty store should yield no reminder, got %q", got)
+	}
+	added, err := store.Append([]taskpkg.TaskInput{
+		{Description: "first", Prompt: "do first", ReasoningEffort: "high"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Append([]taskpkg.TaskInput{
+		{Description: "second", Prompt: "do second", DependsOn: []int{added[0].ID}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Add a progress note to the first task.
+	if _, err := store.Update([]taskpkg.TaskUpdate{{ID: added[0].ID, Status: taskpkg.TaskOpen, Notes: "started it"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	out := taskReminderFull(store)
+	for _, want := range []string{"Task list:", "first", "[high]", "depends_on", "note: started it"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("reminder missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestS5Cov_FormatCurrentTaskSteering(t *testing.T) {
+	t.Parallel()
+	out := sysmsg.FormatCurrentTaskSteering(taskpkg.Task{ID: 7, Description: "title", Prompt: "  instructions  "}, true)
+	for _, want := range []string{`id="7"`, "<TITLE>title</TITLE>", "<INSTRUCTIONS>", "instructions"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("steering missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "task_list") {
+		t.Errorf("steering should not instruct a task_list update:\n%s", out)
+	}
+}
+
+func TestSummarizeTaskPromptKeepsRunesWhole(t *testing.T) {
+	t.Parallel()
+	got := summarizeTaskPrompt("a" + strings.Repeat("世", 100))
+	if !utf8.ValidString(got) {
+		t.Fatalf("summarizeTaskPrompt split a rune: %q", got)
 	}
 }

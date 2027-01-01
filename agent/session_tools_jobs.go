@@ -66,7 +66,7 @@ func registerJobToolsWith(reg *tool.Registry, register func(tool.RegisteredTool)
 		Limit: schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			if _, hub := args["hub"]; hub {
-				return s.invokeHubRead(ctx, "job_status", args)
+				return s.hub.InvokeRead(ctx, sessionHubHost{s: s}, "job_status", args)
 			}
 			_ = env
 			value, err := jobStatusTool(s, args, jobToolResultMaxChars(reg, "job_status"))
@@ -85,7 +85,7 @@ func registerJobToolsWith(reg *tool.Registry, register func(tool.RegisteredTool)
 		Limit:       schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			if _, hub := args["hub"]; hub {
-				return s.invokeHubRead(ctx, "job_list", args)
+				return s.hub.InvokeRead(ctx, sessionHubHost{s: s}, "job_list", args)
 			}
 			if _, peers := args["peers"]; peers {
 				return s.listPeers(ctx, args)

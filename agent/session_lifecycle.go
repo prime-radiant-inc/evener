@@ -13,7 +13,6 @@ import (
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delivery"
-	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/turn"
@@ -384,11 +383,11 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 	// (spec §7): while it is set, an idle kick is suppressed (the gate backs the
 	// goal); it is cleared as the last act of this call (the deferred clear below),
 	// mutually exclusive on s.mu with "set goal + read flag" and "clear goal".
-	s.goalInTurn = true
+	s.goal.SetInTurnLocked(true)
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
-		s.goalInTurn = false
+		s.goal.SetInTurnLocked(false)
 		s.mu.Unlock()
 		// The last act before going idle: a switch queued while this input ran
 		// whose moment already passed (the pick landed after the final turn
@@ -1237,7 +1236,7 @@ func (s *Session) beginInputProcessing(ctx context.Context, run *turnRun) error 
 	preserveUpdate := run.kind != EntryUserInput && run.kind != EntryDelegateAttention
 	updated := s.comm.updated
 	s.comm = communicateResult{}
-	s.contGoalIdentity = goal.Identity{}
+	s.goal.ClearContIdentityLocked()
 	s.contStoodDown = false
 	s.contLoopBefore = s.loopDetectionCount
 	s.contLoopTracked = run.kind.isContinuation()
@@ -1951,24 +1950,24 @@ func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID
 
 	// Serialize the snapshot and this admission against SetGoal/ClearGoal so
 	// the typed delivery commits against the rendered generation.
-	s.goalUpdateMu.Lock()
+	s.goal.Lock()
 	eval, active := s.getOrCreateGoalStore().EvaluationSnapshot()
 	handoff := s.takeGoalHandoff()
 	input, silent, proceed := handoff.Resolve(eval, active, input)
 	if !proceed {
-		s.goalUpdateMu.Unlock()
+		s.goal.Unlock()
 		return false
 	}
 	if active {
 		id := eval.Identity()
 		s.mu.Lock()
-		s.contGoalIdentity = id
+		s.goal.SetContIdentityLocked(id)
 		s.mu.Unlock()
 	}
 	if silent {
 		// The delivered goal resumes at the cut: its full prompt is already in
 		// history, so no record or marker. Announce the real turn id.
-		s.goalUpdateMu.Unlock()
+		s.goal.Unlock()
 		s.emit(events.TurnStartedData{TurnID: stableTurnID, GoalResume: true})
 	} else {
 		// Surface a compact marker to the UI, not the full prompt (the appwire
@@ -1982,10 +1981,10 @@ func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID
 		if active {
 			persisted := s.attachedTranscript() != nil
 			s.mu.Lock()
-			s.goalHandoff.RecordDelivery(handoff, eval, input, rec.Recorded || !persisted)
+			s.goal.RecordDeliveryLocked(handoff, eval, input, rec.Recorded || !persisted)
 			s.mu.Unlock()
 		}
-		s.goalUpdateMu.Unlock()
+		s.goal.Unlock()
 		s.emit(events.GoalContinuationData{Text: marker, StableTurnID: stableTurnID})
 	}
 

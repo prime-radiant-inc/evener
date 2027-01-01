@@ -1,12 +1,22 @@
 package watch
 
 import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"testing"
 	"time"
 
-	"testing"
-
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
+	"primeradiant.com/evener/llm"
 )
 
 type ledgerConfig struct{ watchID string }
@@ -415,5 +425,269 @@ func TestLedgerHeldCoversEveryHoldThatCanStillSettle(t *testing.T) {
 	}
 	if l.Held("wd_free") || l.Held("") {
 		t.Fatal("a delivery with no claim, unsettled note or retry must not read as held")
+	}
+}
+
+func TestSendWatchConditionMarkersNameDeliveriesThatCanStillSettle(t *testing.T) {
+	t.Parallel()
+	var a Accounting
+	// A busy receiver keeps one held frame and coalesces each new match
+	// over the pending frame. Neither has settled yet.
+	held := func(id string) bool { return id == "held" }
+	a.TrackFrame("held", held)
+	for i := range 10 {
+		a.TrackFrame(strconv.Itoa(i), held)
+	}
+	if len(a.conditionFrames) != 2 {
+		t.Fatalf("condition markers = %v, want held and latest", a.conditionFrames)
+	}
+	a.DiscardFrame("9")
+	if _, ok := a.conditionFrames["held"]; !ok || len(a.conditionFrames) != 1 {
+		t.Fatalf("after discard: %v", a.conditionFrames)
+	}
+}
+
+func TestWatchBackstopReservedUntilSettlement(t *testing.T) {
+	t.Parallel()
+	var a Accounting
+	now := time.Unix(10000, 0)
+	noPending := func(string) bool { return false }
+	at := func() time.Time { return now }
+	for i := range 60 {
+		id := strconv.Itoa(i)
+		a.TrackFrame(id, noPending)
+		if got := a.FrameNotice(id, at); got != 0 {
+			t.Fatalf("early notice: %d", got)
+		}
+		a.SettleFrame(id, at, noPending)
+	}
+	pending := func(string) bool { return true }
+	a.TrackFrame("first", pending)
+	a.TrackFrame("second", pending)
+	reads := 0
+	clock := func() time.Time {
+		reads++
+		return now.Add(time.Duration(reads))
+	}
+	if got := a.FrameNotice("first", clock); got != 61 {
+		t.Fatalf("first notice = %d", got)
+	}
+	if a.FrameNotice("second", clock) != 0 || a.FrameNotice("first", clock) != 61 || reads != 1 {
+		t.Fatalf("reservation changed during retry, reads = %d", reads)
+	}
+	a.DiscardFrame("first")
+	if got := a.FrameNotice("second", clock); got != 61 {
+		t.Fatalf("replacement notice = %d", got)
+	}
+	a.SettleFrame("second", clock, noPending)
+	if len(a.recentDeliveries) != 61 || reads != 4 || !a.lastBackstopNotice.Equal(now.Add(4)) {
+		t.Fatalf("settled deliveries = %d, reads = %d, notice = %v", len(a.recentDeliveries), reads, a.lastBackstopNotice)
+	}
+}
+
+func TestBootstrapSnapshotRepairDelayedReceipt(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "jobs.jsonl")
+	const sessionID = "receiver"
+	old := jobstore.WatchSendState{
+		Key: jobstore.WatchSendKey{WatchID: "w"}, DeliveryID: "send", UpdateSeq: 1,
+		StableReceiver: true, ReceiverSessionID: sessionID, Frame: "first",
+	}
+	current := old
+	const body = "second"
+	current.UpdateSeq, current.Frame = 2, body+"\n delivery_id: send"
+	store, err := jobstore.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = store.AppendBatch([]jobstore.Event{
+		{Kind: jobstore.EventWatchSendPending, WatchSend: &old},
+		{Kind: jobstore.EventWatchSendPending, WatchSend: &current},
+	})
+	if err := errors.Join(err, store.Close()); err != nil {
+		t.Fatal(err)
+	}
+	assertDelivered := func(want ...uint64) {
+		t.Helper()
+		events, err := jobstore.ReadEvents(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []uint64
+		for _, event := range events {
+			if event.Kind == jobstore.EventWatchSendDelivered {
+				if event.WatchSend.DeliveryID != old.DeliveryID {
+					t.Fatalf("unexpected identity: %+v", event.WatchSend)
+				}
+				got = append(got, event.WatchSend.UpdateSeq)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("delivered updates = %v, want %v", got, want)
+		}
+	}
+	snapshot := BootstrapSnapshot{StateDir: dir, StorePaths: []string{path}}
+	if err := snapshot.Repair(); err == nil {
+		t.Fatal("missing receiver accepted")
+	}
+	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: "other"})
+	snapshot.ReceiverByID = map[string]ReceiverSnapshot{"": {SessionID: sessionID, TranscriptRef: "local:other"}}
+	if err := snapshot.Repair(); err == nil {
+		t.Fatal("mismatched transcript accepted")
+	}
+	assertDelivered()
+
+	// The old frame must not be resent just because its source lacks an ack.
+	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: sessionID})
+	snapshot.ReceiverByID[""] = ReceiverSnapshot{SessionID: sessionID, TranscriptRef: "local:" + sessionID}
+	if err := snapshot.Repair(); err != nil {
+		t.Fatal(err)
+	}
+	assertDelivered(2)
+	// The older receipt becomes visible after the newer cursor settled.
+	transcriptPath := schema.SessionTranscriptPath(dir, sessionID)
+	writer, _, err := transcript.OpenWriterForSession(transcriptPath, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := schema.NewTurn(schema.TurnSteering, llm.User(old.Frame))
+	receipt.AttentionID = "watch:send:1"
+	transcripttest.RecordTurns(t, writer, []schema.Turn{receipt})
+	// Force the actual source append to fail while encoding the timestamp.
+	snapshot.Now = func() time.Time { return time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC) }
+	var marshalErr *json.MarshalerError
+	if err := snapshot.Repair(); !errors.As(err, &marshalErr) {
+		t.Fatalf("acknowledgement error = %v", err)
+	}
+	assertDelivered(2)
+	snapshot.Now = nil
+	for range 2 {
+		if err := snapshot.Repair(); err != nil {
+			t.Fatal(err)
+		}
+		assertDelivered(2, 1)
+		fold, err := attentionfold.Read(transcriptPath, sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(fold.PendingIDs(), []string{"watch:send:2", "watch:send:1"}) || fold.Content["watch:send:2"].Text() != body {
+			t.Fatalf("repaired notices = %+v", fold.Content)
+		}
+	}
+}
+
+func TestRepairStableWatchDeliveriesForBootstrap(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		setup   func(t *testing.T) string
+		wantErr bool
+	}{
+		{
+			name:  "no store file",
+			setup: func(t *testing.T) string { return filepath.Join(t.TempDir(), "jobs.jsonl") },
+		},
+		{
+			name:    "directory store file",
+			setup:   func(t *testing.T) string { return t.TempDir() },
+			wantErr: true,
+		},
+		{
+			name: "valid store file",
+			setup: func(t *testing.T) string {
+				path := filepath.Join(t.TempDir(), "jobs.jsonl")
+				if err := os.WriteFile(path, nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return path
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			snapshot := BootstrapSnapshot{StorePaths: []string{tc.setup(t)}}
+			err := snapshot.Repair()
+			if tc.wantErr && err == nil {
+				t.Fatal("expected error")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestExactUnacknowledgedStableWatchSends(t *testing.T) {
+	t.Parallel()
+	ws := func(id string, stable bool) *jobstore.WatchSendState {
+		return &jobstore.WatchSendState{DeliveryID: id, UpdateSeq: 1, StableReceiver: stable}
+	}
+	tests := []struct {
+		name   string
+		events []jobstore.Event
+		want   []string
+	}{
+		{name: "empty"},
+		{
+			name:   "no stable receiver",
+			events: []jobstore.Event{{Kind: jobstore.EventWatchSendPending, WatchSend: ws("del_1", false)}},
+		},
+		{
+			name:   "pending only",
+			events: []jobstore.Event{{Kind: jobstore.EventWatchSendPending, WatchSend: ws("del_1", true)}},
+			want:   []string{"del_1"},
+		},
+		{
+			name: "delivered",
+			events: []jobstore.Event{
+				{Kind: jobstore.EventWatchSendPending, WatchSend: ws("del_1", true)},
+				{Kind: jobstore.EventWatchSendDelivered, WatchSend: ws("del_1", true)},
+			},
+		},
+		{
+			name: "dropped",
+			events: []jobstore.Event{
+				{Kind: jobstore.EventWatchSendPending, WatchSend: ws("del_1", true)},
+				{Kind: jobstore.EventWatchSendDropped, WatchSend: ws("del_1", false)},
+			},
+		},
+		{
+			name: "evicted",
+			events: []jobstore.Event{
+				{Kind: jobstore.EventWatchSendPending, WatchSend: ws("del_1", true)},
+				{Kind: jobstore.EventWatchSendEvicted, WatchSend: ws("del_1", false)},
+			},
+		},
+		{
+			name: "multiple pending sorted by deliveryID",
+			events: []jobstore.Event{
+				{Kind: jobstore.EventWatchSendPending, WatchSend: ws("del_2", true)},
+				{Kind: jobstore.EventWatchSendPending, WatchSend: ws("del_1", true)},
+			},
+			want: []string{"del_1", "del_2"},
+		},
+		{
+			name:   "skip empty delivery ID",
+			events: []jobstore.Event{{Kind: jobstore.EventWatchSendPending, WatchSend: ws("", true)}},
+		},
+		{
+			name:   "nil watch send",
+			events: []jobstore.Event{{Kind: jobstore.EventWatchSendPending, WatchSend: nil}},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result := exactUnacknowledgedStableWatchSends(tc.events)
+			got := make([]string, len(result))
+			for i, r := range result {
+				got[i] = r.DeliveryID
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("deliveryIDs = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

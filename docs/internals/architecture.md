@@ -26,7 +26,7 @@ clients. [go.work](../../go.work) is the workspace module inventory; each module
 Module separation does not by itself imply application independence. Production
 `agent` code imports both AppWire and root `internal` packages, for example
 [client mutations](../../agent/session_client_mutation.go) and
-[skill source recovery](../../agent/session_skill_source.go). `llm` uses `auth`,
+[skill source recovery](../../agent/internal/skillstate/source.go). `llm` uses `auth`,
 `envvars`, `execsupport`, `identifier`, and `invariant`; `auth` uses `envvars`
 and `execsupport`. Consult imports and `go.mod` when moving a responsibility
 rather than assuming that a module name is an enforced architectural boundary.
@@ -470,8 +470,8 @@ zero model turns; model-bound transcript attention always runs the owner turn.
 **Session lock contract.** `Session.mu` guards the session's mutable state; the full
 list and the ordered lock pairs live in the `Session` struct comment
 (`agent/session.go`). Ordered pairs, outermost first: `responseSideEffectsMu > mu`,
-`delegateDeliveryMu > mu`, `metaSaveMu > mu`, `goalUpdateMu > mu`,
-`notesUpdateMu > mu`. `delegateDrain` and `childCommittedSendMu` are leaves.
+`delegateDeliveryMu > mu`, `metaSaveMu > mu`, `goal.Runtime.mu > mu`,
+`notes.Runtime.mu > mu`. `delegateDrain` and `childCommittedSendMu` are leaves.
 
 **The forbidden re-entry.** `responseSideEffectsMu` is held across event emits
 (`emitAssistantResponse`, the tool-call-end emit). Observation paths and the `jobManager`'s

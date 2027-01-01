@@ -43,9 +43,9 @@ func mustSessionMetaForTest(t *testing.T, stateDir, sessionID string) schema.Ses
 func TestDetailedStatusUsesNamespacedSkillCatalogKey(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	s.skills = skill.Catalog{Entries: map[string]skill.Descriptor{
+	s.skills.SetDiscovery(skill.Catalog{Entries: map[string]skill.Descriptor{
 		"plugin:simplify": {CatalogName: "plugin:simplify", Controls: skill.InvocationControls{UserInvocable: true}, Meta: skill.SkillMeta{Name: "simplify", Description: "rewrite", SkillFile: writeSkillBodyFile(t, "body")}},
-	}}
+	}}, nil)
 	got := s.DetailedStatus()
 	if len(got.Skills) != 1 || got.Skills[0].Name != "plugin:simplify" {
 		t.Fatalf("skills = %+v", got.Skills)

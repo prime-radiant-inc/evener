@@ -367,7 +367,7 @@ func TestSessionNeedsAuthToolsStayInHybridPartition(t *testing.T) {
 	if !direct["run_code"] {
 		t.Fatal("Hybrid session definitions missing run_code")
 	}
-	if _, ok := sess.buildCodeCatalog().Resolve("needs__echo"); !ok {
+	if _, ok := sess.codeMode.BuildCatalog().Resolve("needs__echo"); !ok {
 		t.Fatal("needs__echo is missing from the Hybrid run_code catalog")
 	}
 }

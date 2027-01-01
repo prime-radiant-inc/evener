@@ -381,11 +381,11 @@ func TestRequestMeasurementFollowsASkillRebuild(t *testing.T) {
 	// An obligation whose identity the session cannot follow appends a typed
 	// failure notification and rebuilds the request around it.
 	sess.mu.Lock()
-	sess.skillLifecycle.Obligations = append(sess.skillLifecycle.Obligations, schema.SkillDeliveryObligation{
+	sess.skills.Lifecycle().Obligations = append(sess.skills.Lifecycle().Obligations, schema.SkillDeliveryObligation{
 		InvocationID: "inv-measurement-rebuild",
 		Route:        "model_tool",
 	})
-	sess.skillLifecycle.Revision++
+	sess.skills.Lifecycle().Revision++
 	sess.mu.Unlock()
 
 	var timings events.RoundTimings

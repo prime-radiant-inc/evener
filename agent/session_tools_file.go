@@ -27,7 +27,7 @@ func (s *Session) readAdvertisedBundledFile(source string) ([]byte, bool) {
 	if !ok || embeddedPath == "" {
 		return nil, false
 	}
-	for _, descriptor := range s.skills.ModelEntries() {
+	for _, descriptor := range s.skills.Catalog().ModelEntries() {
 		if !descriptor.Bundled {
 			continue
 		}

@@ -419,3 +419,104 @@ func (fs installationIDPhaseFailFS) Rename(oldname, newname string) error {
 	}
 	return fs.Fs.Rename(oldname, newname)
 }
+
+type failingLockOpFile struct {
+	afero.File
+	failSync  bool
+	failClose bool
+}
+
+func (f *failingLockOpFile) Sync() error {
+	if f.failSync {
+		return errors.New("injected sync failure")
+	}
+	return nil
+}
+
+func (f *failingLockOpFile) Close() error {
+	if f.failClose {
+		return errors.New("injected close failure")
+	}
+	return f.File.Close()
+}
+
+type failingLockOpFs struct {
+	afero.Fs
+	failSync  bool
+	failClose bool
+}
+
+func (fs *failingLockOpFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	f, err := fs.Fs.OpenFile(name, flag, perm)
+	if err != nil {
+		return nil, err
+	}
+	return &failingLockOpFile{File: f, failSync: fs.failSync, failClose: fs.failClose}, nil
+}
+
+func TestAcquireInstallationIDSentinelLock_FileErrors(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		failSync  bool
+		failClose bool
+	}{
+		{name: "sync error", failSync: true},
+		{name: "close error", failClose: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			lockPath := filepath.Join(dir, "installation_id.lock")
+			fs := &failingLockOpFs{Fs: afero.NewMemMapFs(), failSync: tc.failSync, failClose: tc.failClose}
+			if err := fs.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := acquireInstallationIDSentinelLock(fs, lockPath); err == nil {
+				t.Fatalf("expected %s", tc.name)
+			}
+			if _, err := fs.Stat(lockPath); err == nil {
+				t.Fatalf("lock file should have been removed after %s", tc.name)
+			}
+		})
+	}
+}
+
+type erroringStatFs struct{ afero.Fs }
+
+func (fs *erroringStatFs) Stat(string) (os.FileInfo, error) {
+	return nil, errors.New("injected stat failure")
+}
+
+func TestCreateInstallationIDWhileLocked_StatError(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "installation_id")
+	got := createInstallationIDWhileLocked(&erroringStatFs{Fs: afero.NewMemMapFs()}, path, func(afero.Fs, string, string, bool) error {
+		return nil
+	})
+	if got != "" {
+		t.Fatalf("expected empty result for stat error, got %q", got)
+	}
+}
+
+type failingReleaseLock struct{}
+
+func (l *failingReleaseLock) Release() error { return errors.New("injected release failure") }
+
+func TestLoadOrCreateInstallationID_LockReleaseError(t *testing.T) {
+	t.Parallel()
+	fs := afero.NewMemMapFs()
+	got := loadOrCreateInstallationID(
+		fs,
+		t.TempDir(),
+		func(string) (installationIDLock, bool, error) {
+			return &failingReleaseLock{}, false, nil
+		},
+		func(fs afero.Fs, tempPath, destinationPath string, _ bool) error {
+			return fs.Rename(tempPath, destinationPath)
+		},
+	)
+	if got != "" {
+		t.Fatalf("expected empty result for lock release error, got %q", got)
+	}
+}

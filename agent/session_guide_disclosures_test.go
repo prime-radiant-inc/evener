@@ -203,7 +203,7 @@ func TestGuideDisclosures_RunCodeInlineAgentDisclosesWorkflowGuide(t *testing.T)
 		AgentsDocPath:  filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 	}))
 	defer sess.Close()
-	sess.codeAgents = stubCodeAgentHost{}
+	sess.codeMode.SetAgentHost(stubCodeAgentHost{})
 
 	if _, err := sess.ProcessInput(tripwireCtx(t), "run an inline agent", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -263,7 +263,7 @@ func TestCodeModeSkills_ProjectOverrideAndFrozenPreloadStayAvailableWithoutCodeM
 		AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 	}))
 	defer child.Close()
-	bundledEntry := child.skills.Entries[skill.WritingCodeWorkflowsSkillName]
+	bundledEntry := child.skills.Catalog().Entries[skill.WritingCodeWorkflowsSkillName]
 	child.cfg.spawn.activatedSkillNames = []string{skill.UsingCodeModeSkillName, skill.WritingCodeWorkflowsSkillName}
 	child.cfg.spawn.activatedSkillBodies = []string{"PROJECT_OVERRIDE", "BUNDLED_BODY"}
 	child.cfg.spawn.frozenSkillMetadata = []schema.FrozenSkillPreload{
@@ -325,8 +325,8 @@ func countSkillContextEnvelopes(t *testing.T, req llm.Request, skillName string)
 func requireSkillInventoryOrdinary(t *testing.T, s *Session, skillName, wantRoute string) schema.OrdinarySkillActivation {
 	t.Helper()
 	s.mu.Lock()
-	entry := s.skillLifecycle.Inventory[skillName]
-	obligations := append([]schema.SkillDeliveryObligation(nil), s.skillLifecycle.Obligations...)
+	entry := s.skills.Lifecycle().Inventory[skillName]
+	obligations := append([]schema.SkillDeliveryObligation(nil), s.skills.Lifecycle().Obligations...)
 	s.mu.Unlock()
 	if entry.Ordinary == nil {
 		t.Fatalf("skillLifecycle.Inventory[%q].Ordinary = nil, want active record (obligations=%+v)", skillName, obligations)
@@ -378,11 +378,11 @@ func TestAutoDisclosedGuideSkills_OmittedFromTurn1Catalog(t *testing.T) {
 	// must be omitted cleanly rather than rendered empty.
 	onlyGuides := skill.Catalog{Entries: map[string]skill.Descriptor{}}
 	for _, name := range []string{skill.RunningJobsSkillName, skill.ReadingTranscriptsSkillName, skill.UsingWorktreesSkillName} {
-		if d, ok := sess.skills.Entries[name]; ok {
+		if d, ok := sess.skills.Catalog().Entries[name]; ok {
 			onlyGuides.Entries[name] = d
 		}
 	}
-	sess.skills = onlyGuides
+	sess.skills.SetDiscovery(onlyGuides, nil)
 	emptyData, _ := sess.buildPromptData(sess.currentEnv())
 	if len(emptyData.Skills) != 0 {
 		t.Fatalf("expected 0 prompt skills when only auto-disclosed guides exist, got %d", len(emptyData.Skills))
@@ -547,7 +547,7 @@ func TestGuideDisclosures_BackgroundShellFiresOnceAndPreservesSystemPrefix(t *te
 	}
 	requireSkillInventoryOrdinary(t, sess, skill.RunningJobsSkillName, "auto_disclosure")
 	sess.mu.Lock()
-	remainingObligations := len(sess.skillLifecycle.Obligations)
+	remainingObligations := len(sess.skills.Lifecycle().Obligations)
 	sess.mu.Unlock()
 	if remainingObligations != 0 {
 		t.Fatalf("pending obligations after delivery = %d, want 0", remainingObligations)

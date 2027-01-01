@@ -146,7 +146,7 @@ func TestUseSkillDoc_BundledUsingCodeModeUnderOneShotRestricted(t *testing.T) {
 	cfg := codeModeDocConfig(t)
 	cfg.NonInteractive = true
 	s := newSkillDocSession(t, cfg, withEnv(restrictedSkillDocEnv(t, root)))
-	if d, ok := s.skills.Entries[skill.UsingCodeModeSkillName]; !ok || !d.Bundled {
+	if d, ok := s.skills.Catalog().Entries[skill.UsingCodeModeSkillName]; !ok || !d.Bundled {
 		t.Fatalf("using-code-mode descriptor = %+v present=%v, want bundled", d, ok)
 	}
 
@@ -160,7 +160,7 @@ func TestUseSkillDoc_BundledDoctoringEvenerUnderOneShotRestricted(t *testing.T) 
 	root := skillFixtureRoot(t)
 	cfg := SessionConfig{NonInteractive: true}
 	s := newSkillDocSession(t, cfg, withEnv(restrictedSkillDocEnv(t, root)))
-	if d, ok := s.skills.Entries["doctoring-evener"]; !ok || !d.Bundled {
+	if d, ok := s.skills.Catalog().Entries["doctoring-evener"]; !ok || !d.Bundled {
 		t.Fatalf("doctoring-evener descriptor = %+v present=%v, want bundled", d, ok)
 	}
 
@@ -264,7 +264,7 @@ func TestUseSkillDoc_ProjectOverrideUsesReadFilePipeline(t *testing.T) {
 	writeDocFile(t, filepath.Join(root, "skills", skill.UsingCodeModeSkillName, "references", "api-reference.md"), marker+"\n")
 
 	s := newSkillDocSession(t, codeModeDocConfig(t), withDir(root))
-	if d := s.skills.Entries[skill.UsingCodeModeSkillName]; d.Bundled {
+	if d := s.skills.Catalog().Entries[skill.UsingCodeModeSkillName]; d.Bundled {
 		t.Fatalf("project override marked bundled: %+v", d)
 	}
 	hookMarker := filepath.Join(t.TempDir(), "read-hook-ran")
@@ -694,7 +694,7 @@ func TestUseSkillDoc_DisableModelInvocationNeedsUserAuthorization(t *testing.T) 
 	}
 
 	s.mu.Lock()
-	s.skillLifecycle.Inventory["alpha"] = schema.SkillInventoryEntry{Ordinary: &schema.OrdinarySkillActivation{
+	s.skills.Lifecycle().Inventory["alpha"] = schema.SkillInventoryEntry{Ordinary: &schema.OrdinarySkillActivation{
 		Identity:       schema.SkillContentIdentity{Name: "alpha", DeclaredName: "alpha", Source: skillFile},
 		Route:          "user_slash",
 		InvocationID:   "user-invocation",
@@ -757,7 +757,7 @@ func TestUseSkillDoc_RestrictedOutsideRootsNoExistenceOracle(t *testing.T) {
 
 	s := newSkillDocSession(t, SessionConfig{NonInteractive: true, SkillsDirs: []string{skillsDir}},
 		withDir(root), withEnv(restrictedSkillDocEnv(t, root)))
-	if d, ok := s.skills.Entries["ext-skill"]; !ok || d.Bundled {
+	if d, ok := s.skills.Catalog().Entries["ext-skill"]; !ok || d.Bundled {
 		t.Fatalf("ext-skill descriptor = %+v present=%v, want a discovered filesystem skill", d, ok)
 	}
 

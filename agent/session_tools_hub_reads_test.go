@@ -43,66 +43,6 @@ func newManagerHubRoot(t *testing.T, adapter *messagingAdapter, client appwire.S
 	return root
 }
 
-func TestManagerReadProjectionRejectsLocalOnlyArguments(t *testing.T) {
-	client := &managerReadCapture{}
-	root := newManagerHubRoot(t, newMessagingAdapter(), client)
-	cases := []struct{ name, args string }{
-		{"read_transcript", `{"hub":{"ref":"local:worker","format":"jsonl"}}`},
-		{"read_transcript", `{"hub":{"ref":"local:worker","expand_turn":4}}`},
-		{"read_transcript", `{"hub":{"ref":"local:worker","range":"1-20"}}`},
-		{"read_transcript", `{"hub":{"ref":"local:worker"},"format":"jsonl"}`},
-		{"job_status", `{"hub":{"ref":"local:worker","target":"job_123"}}`},
-		{"job_list", `{"hub":{"mode":"discovery"},"include_nested":true}`},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name+"/"+tc.args, func(t *testing.T) {
-			result := root.reg.ExecuteCall(t.Context(), root.currentEnv(), llm.ToolCallData{ID: "invalid-hub-read", Name: tc.name, Arguments: json.RawMessage(tc.args)})
-			if !result.IsError || len(client.requests) != 0 {
-				t.Fatalf("local-only argument reached projected hub reader: result=%+v requests=%+v", result, client.requests)
-			}
-		})
-	}
-}
-
-func TestManagerReadProjectionUsesExistingTools(t *testing.T) {
-	client := &managerReadCapture{}
-	root := newManagerHubRoot(t, newMessagingAdapter(), client)
-	for _, tc := range []struct {
-		name, args string
-		assert     func(appwire.SessionOperationRequest) bool
-	}{
-		{"job_list", `{"hub":{"mode":"discovery","limit":2}}`, func(r appwire.SessionOperationRequest) bool { return r.Discover != nil && r.Discover.Limit == 2 }},
-		{"job_status", `{"hub":{"ref":"local:worker"}}`, func(r appwire.SessionOperationRequest) bool { return r.Read != nil && r.Read.Ref == "local:worker" }},
-		{"read_transcript", `{"hub":{"ref":"local:worker","cursor":"older","itemLimit":2}}`, func(r appwire.SessionOperationRequest) bool {
-			return r.Turns != nil && r.Turns.Cursor == "older" && r.Turns.ItemLimit == 2
-		}},
-		{"job_list", `{"hub":{"mode":"tasks","ref":"local:worker","offset":2,"limit":2,"snapshot":"hash"}}`, func(r appwire.SessionOperationRequest) bool {
-			return r.Tasks != nil && r.Tasks.Ref == "local:worker" && r.Tasks.Offset == 2 && r.Tasks.Limit == 2 && r.Tasks.Snapshot == "hash"
-		}},
-		{"job_list", `{"hub":{"mode":"activity","ref":"local:worker","resource":"delegates"}}`, func(r appwire.SessionOperationRequest) bool {
-			return r.Activity != nil && r.Activity.Resource == appwire.SessionActivityResourceDelegates
-		}},
-		{"job_list", `{"hub":{"mode":"activity","ref":"local:worker","resource":"jobs","scope":"subtree","cursor":"older","limit":1}}`, func(r appwire.SessionOperationRequest) bool {
-			return r.Activity != nil && r.Activity.Ref == "local:worker" && r.Activity.Resource == appwire.SessionActivityResourceJobs && r.Activity.Scope == appwire.SessionActivityScopeSubtree && r.Activity.Cursor == "older" && r.Activity.Limit == 1
-		}},
-		{"job_status", `{"hub":{"ref":"local:worker","jobId":"job-1"}}`, func(r appwire.SessionOperationRequest) bool { return r.Job != nil && r.Job.JobID == "job-1" }},
-		{"read_transcript", `{"hub":{"ref":"local:worker","jobId":"job-1","maxBytes":64}}`, func(r appwire.SessionOperationRequest) bool {
-			return r.JobOutput != nil && r.JobOutput.JobID == "job-1" && r.JobOutput.MaxBytes == 64
-		}},
-		{"model_list", `{"hub":{"host":"remote","refresh":true}}`, func(r appwire.SessionOperationRequest) bool {
-			return r.Models != nil && r.Models.Harness == "remote" && r.Models.Refresh
-		}},
-	} {
-		t.Run(tc.name+"/"+tc.args, func(t *testing.T) {
-			before := len(client.requests)
-			result := root.reg.ExecuteCall(t.Context(), root.currentEnv(), llm.ToolCallData{ID: "hub-read", Name: tc.name, Arguments: json.RawMessage(tc.args)})
-			if result.IsError || len(client.requests) != before+1 || !tc.assert(client.requests[before]) {
-				t.Fatalf("existing tool failed typed hub read: %+v requests=%+v", result, client.requests[before:])
-			}
-		})
-	}
-}
-
 // The capture is the external hub peer, not a replacement for the agent's
 // registry, read handler, provider shaping or AppWire runtime connection.
 type managerReadContractPeer struct {
@@ -273,6 +213,12 @@ func TestManagerReadContract(t *testing.T) {
 		{"fetch_with_window", "read_transcript", `{"hub":{"ref":"local:worker","fetchCursor":"fetch-next","turnWindow":{"latest":1}}}`, false, appwire.SessionOperationRequest{}},
 		{"output_cursor", "read_transcript", `{"hub":{"ref":"local:worker","jobId":"job-1","cursor":"next"}}`, false, appwire.SessionOperationRequest{}},
 		{"output_item_limit", "read_transcript", `{"hub":{"ref":"local:worker","jobId":"job-1","itemLimit":2}}`, false, appwire.SessionOperationRequest{}},
+		{"local_only_format", "read_transcript", `{"hub":{"ref":"local:worker","format":"jsonl"}}`, false, appwire.SessionOperationRequest{}},
+		{"local_only_expand_turn", "read_transcript", `{"hub":{"ref":"local:worker","expand_turn":4}}`, false, appwire.SessionOperationRequest{}},
+		{"local_only_range", "read_transcript", `{"hub":{"ref":"local:worker","range":"1-20"}}`, false, appwire.SessionOperationRequest{}},
+		{"local_only_top_format", "read_transcript", `{"hub":{"ref":"local:worker"},"format":"jsonl"}`, false, appwire.SessionOperationRequest{}},
+		{"local_only_top_target", "job_status", `{"hub":{"ref":"local:worker","target":"job_123"}}`, false, appwire.SessionOperationRequest{}},
+		{"local_only_top_include_nested", "job_list", `{"hub":{"mode":"discovery"},"include_nested":true}`, false, appwire.SessionOperationRequest{}},
 	}
 	for _, resource := range []appwire.SessionActivityResource{appwire.SessionActivityResourceDelegates, appwire.SessionActivityResourceWatches} {
 		cases = append(cases, readCase{"activity_" + string(resource), "job_list", `{"hub":{"mode":"activity","ref":"local:worker","resource":"` + string(resource) + `"}}`, true, appwire.SessionOperationRequest{Activity: &appwire.SessionActivityRequest{Ref: "local:worker", Resource: resource}}})
@@ -289,7 +235,7 @@ func TestManagerReadContract(t *testing.T) {
 					t.Errorf("%s schema valid=%v, want %v: %v", name, err == nil, tc.valid, err)
 				}
 			}
-			_, err := root.invokeHubRead(t.Context(), tc.tool, args)
+			_, err := root.hub.InvokeRead(t.Context(), sessionHubHost{s: root}, tc.tool, args)
 			if (err == nil) != tc.valid {
 				t.Errorf("read handler valid=%v, want %v: %v", err == nil, tc.valid, err)
 			}
@@ -353,9 +299,8 @@ func TestManagerReadContract(t *testing.T) {
 	}
 }
 
-// A Manager hub argument the schema rejects must come back naming the
-// property and showing a call the schema accepts. The generic
-// `argument "hub" has the wrong type or value. Example: {}` names neither.
+// A Manager hub argument rejection names the offending property and provides a
+// valid example call.
 func TestManagerJobListHubArgumentRefusalNamesProperty(t *testing.T) {
 	t.Parallel()
 	root, _ := managerProviderSchemas(t)
@@ -399,9 +344,7 @@ func TestManagerJobListHubArgumentRefusalNamesProperty(t *testing.T) {
 			if err := registered.Schema.Validate(example); err != nil {
 				t.Fatalf("refusal example is not a valid call: %v (%v)", err, example)
 			}
-			// An example a Manager could resend keeps the qualified ref it
-			// already supplied; rewriting it to a placeholder passes the
-			// schema and then fails ref parsing before dispatch.
+			// Keep any supplied qualified ref in the refusal example.
 			if tc.wantExampleResource != "" {
 				if got, _ := exampleHub["resource"].(string); got != tc.wantExampleResource {
 					t.Errorf("refusal example resource = %q, want %q", got, tc.wantExampleResource)
@@ -576,8 +519,8 @@ func managerCallAndRevisionUpdate(t *testing.T, name string, revision any) (llm.
 	return call, args
 }
 
-// Check the registered schema and its actual executor separately: direct Exec
-// must refuse malformed arguments even when schema validation is bypassed.
+// Check the registered schema and executor separately so malformed arguments
+// are refused even when schema validation is bypassed.
 func checkManagerQuestionCall(t *testing.T, root *Session, client *managerQuestionClient, name string, args map[string]any, valid bool, want appwire.SessionOperationRequest) {
 	t.Helper()
 	registered := root.reg.Get(name)
@@ -606,14 +549,8 @@ func checkManagerQuestionCall(t *testing.T, root *Session, client *managerQuesti
 				t.Errorf("invalid call reached hub: %+v", got)
 			}
 		} else if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
-			gotJSON, err := json.Marshal(got)
-			if err != nil {
-				t.Fatal(err)
-			}
-			wantJSON, err := json.Marshal(want)
-			if err != nil {
-				t.Fatal(err)
-			}
+			gotJSON, _ := json.Marshal(got)
+			wantJSON, _ := json.Marshal(want)
 			t.Errorf("hub requests=%s, want %s", gotJSON, wantJSON)
 		}
 	}
@@ -969,8 +906,8 @@ func TestManagerQuestionPrevalidationComposition(t *testing.T) {
 	}
 	for round := range 3 {
 		root.mu.Lock()
-		root.hubEnabled = true
-		root.composeHubRegistry()
+		root.hub.SetEnabled(true)
+		root.hub.Compose(sessionHubHost{s: root})
 		root.mu.Unlock()
 		for _, name := range []string{"delegate_send", "job_status"} {
 			t.Run(name+"/"+strconv.Itoa(round), func(t *testing.T) {
@@ -1008,8 +945,8 @@ func TestManagerQuestionPrevalidationComposition(t *testing.T) {
 		}
 	}
 	root.mu.Lock()
-	root.hubEnabled = false
-	root.composeHubRegistry()
+	root.hub.SetEnabled(false)
+	root.hub.Compose(sessionHubHost{s: root})
 	root.mu.Unlock()
 	for _, name := range []string{"delegate_send", "job_status"} {
 		registered := root.reg.Get(name)

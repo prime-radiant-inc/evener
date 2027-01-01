@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/mcp"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/sandbox"
@@ -1080,5 +1081,20 @@ func TestSessionStartEnvelope_FlushesPendingDiagnosticsOnce(t *testing.T) {
 		if flushed[key] != 1 {
 			t.Errorf("%s emitted %d times, want once", key, flushed[key])
 		}
+	}
+}
+
+func TestReconnectRecoveryWarningKeepsRecoveryHint(t *testing.T) {
+	t.Parallel()
+	in := reconnectRecoveryWarning("linear")
+	out := delivery.EnrichDiagnosticData(in).(events.WarningData)
+	if strings.Contains(strings.ToLower(out.Hint), "failed to connect") {
+		t.Fatalf("recovery warning inherited the MCP-failure hint: %q", out.Hint)
+	}
+	if strings.TrimSpace(out.Hint) == "" {
+		t.Fatalf("recovery warning must carry its own non-empty hint")
+	}
+	if !strings.Contains(out.Message, "linear") {
+		t.Fatalf("recovery message should name the server: %q", out.Message)
 	}
 }

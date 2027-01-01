@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/bucketref"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
@@ -275,7 +276,7 @@ func (s *Session) availableToolNamesLocked() map[string]bool {
 	}
 	resultTool := s.resultToolName()
 	for name := range s.reg.RegisteredNames() {
-		if !isCodeForbiddenTool(name, resultTool) {
+		if !codemode.IsForbiddenTool(name, resultTool) {
 			available[name] = true
 		}
 	}
@@ -339,7 +340,7 @@ func (s *Session) DetailedStatus() DetailedStatus {
 	// Inspection retains every winner; completion uses only the user view, and
 	// only for skills this session can actually load (a session without the
 	// memory save tools does not offer the gardening-memory completion).
-	ds.SkillCatalog = s.skills.InspectionEntries()
+	ds.SkillCatalog = s.skills.Catalog().InspectionEntries()
 	for _, descriptor := range ds.SkillCatalog {
 		if descriptor.Unavailable || !descriptor.Controls.UserInvocable || !s.skillAvailableToSession(descriptor.CatalogName) {
 			continue
@@ -348,7 +349,7 @@ func (s *Session) DetailedStatus() DetailedStatus {
 		meta.Name, meta.Dir, meta.SkillFile = descriptor.CatalogName, "", ""
 		ds.Skills = append(ds.Skills, meta)
 	}
-	ds.SkillDiagnostics = append([]skill.Diagnostic(nil), s.skills.Diagnostics...)
+	ds.SkillDiagnostics = append([]skill.Diagnostic(nil), s.skills.Catalog().Diagnostics...)
 
 	// Plugins.
 	for _, p := range s.plugins {
