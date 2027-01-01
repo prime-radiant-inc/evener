@@ -671,6 +671,10 @@ func FuzzSessionLoopRecoveryProgram(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		r := &tfpReader{data: data}
+		efforts := []string{"", "low", "medium", "high", "xhigh", "max"}
+		// The corpus reserves its first stepped byte for the effort selector;
+		// consume it so later fields keep their original byte positions.
+		_ = efforts[r.intn(len(efforts))]
 		count := r.intn(5) + 1
 		message := turn.StuckEscalation(count)
 		if strings.TrimSpace(message) == "" {

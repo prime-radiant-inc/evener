@@ -63,8 +63,10 @@ func TestSession_LoopDetection_CatchesIntentAndDescriptionJitter(t *testing.T) {
 	t.Fatal("missing loop-detected steering turn")
 }
 
-// Each input reads one file per round. Only the files in present exist.
-func loopDetectionSession(t *testing.T, cfg SessionConfig, present []string, inputs ...[]string) (messages []string, lastReadError string) {
+// Each input reads one file per round. Only the files in present exist. When
+// afterInput is set, it observes the configured effort and detection count
+// after each input.
+func loopDetectionSession(t *testing.T, cfg SessionConfig, present []string, afterInput func(input int, effort string, detections int), inputs ...[]string) (messages []string, lastReadError string) {
 	t.Helper()
 	dir := t.TempDir()
 	for _, name := range present {
@@ -86,6 +88,12 @@ func loopDetectionSession(t *testing.T, cfg SessionConfig, present []string, inp
 	for i := range inputs {
 		if _, err := sess.ProcessInput(tripwireCtx(t), "read", nil); err != nil {
 			t.Fatalf("ProcessInput %d: %v", i, err)
+		}
+		if afterInput != nil {
+			sess.mu.Lock()
+			effort, detections := sess.cfg.ReasoningEffort, sess.loopDetectionCount
+			sess.mu.Unlock()
+			afterInput(i, effort, detections)
 		}
 	}
 	sess.mu.Lock()
@@ -120,7 +128,7 @@ func loopDetectionSession(t *testing.T, cfg SessionConfig, present []string, inp
 func TestLoopDetection_MixedWindowKeepsStuckEscalation(t *testing.T) {
 	t.Parallel()
 	reads := []string{"absent.txt", "present.txt", "absent.txt", "present.txt", "absent.txt", "present.txt"}
-	messages, _ := loopDetectionSession(t, SessionConfig{ReasoningEffort: "low", LoopDetectionWindow: 6}, []string{"present.txt"}, reads, reads)
+	messages, _ := loopDetectionSession(t, SessionConfig{ReasoningEffort: "low", LoopDetectionWindow: 6}, []string{"present.txt"}, nil, reads, reads)
 	want := []string{turn.StuckEscalation(1), turn.StuckEscalation(2)}
 	if !slices.Equal(messages, want) || messages[0] == messages[1] {
 		t.Fatalf("expected escalation tiers one and two in order, got %q", messages)
@@ -132,17 +140,29 @@ func TestLoopDetection_MixedWindowKeepsStuckEscalation(t *testing.T) {
 // configured effort survives every detection tier.
 func TestStuckEscalation_DoesNotChangeReasoningEffort(t *testing.T) {
 	t.Parallel()
-	for _, effort := range []string{"", "low", "medium", "high", "max"} {
+	for _, effort := range []string{"", "low", "medium", "high", "xhigh", "max"} {
 		t.Run("effort="+effort, func(t *testing.T) {
 			t.Parallel()
-			reads := slices.Repeat([]string{"present.txt"}, 6)
+			reads := slices.Repeat([]string{"present.txt"}, 4)
 			messages, _ := loopDetectionSession(t, SessionConfig{
 				ReasoningEffort:     effort,
 				LoopDetectionWindow: 4,
-			}, []string{"present.txt"}, reads)
+			}, []string{"present.txt"}, func(input int, gotEffort string, detections int) {
+				if detections != input+1 {
+					t.Fatalf("after detection tier %d: loopDetectionCount = %d, want %d", input+1, detections, input+1)
+				}
+				if gotEffort != effort {
+					t.Fatalf("after detection tier %d: ReasoningEffort = %q, want %q (no hidden escalation)", input+1, gotEffort, effort)
+				}
+			}, reads, reads, reads)
 			want := []string{turn.StuckEscalation(1), turn.StuckEscalation(2), turn.StuckEscalation(3)}
 			if !slices.Equal(messages, want) {
 				t.Fatalf("loop warnings = %q, want three escalation tiers in order", messages)
+			}
+			for i, message := range messages {
+				if strings.TrimSpace(message) == "" {
+					t.Fatalf("detection tier %d returned no steering", i+1)
+				}
 			}
 		})
 	}
@@ -152,7 +172,7 @@ func TestLoopDetection_AllFailingWindowGetsStructuralIntervention(t *testing.T) 
 	t.Parallel()
 	checkIntervention := func(t *testing.T, cfg SessionConfig, inputs ...[]string) {
 		t.Helper()
-		messages, lastReadError := loopDetectionSession(t, cfg, nil, inputs...)
+		messages, lastReadError := loopDetectionSession(t, cfg, nil, nil, inputs...)
 		window := inputs[len(inputs)-1]
 		if !strings.Contains(lastReadError, window[len(window)-1]) {
 			t.Fatalf("final read error = %q, want failure for %q", lastReadError, window[len(window)-1])
@@ -173,7 +193,7 @@ func TestLoopDetection_AllFailingWindowGetsStructuralIntervention(t *testing.T) 
 	})
 	t.Run("disabled", func(t *testing.T) {
 		enabled := false
-		if got, _ := loopDetectionSession(t, SessionConfig{ReasoningEffort: "low", EnableLoopDetection: &enabled}, nil, reads); len(got) != 0 {
+		if got, _ := loopDetectionSession(t, SessionConfig{ReasoningEffort: "low", EnableLoopDetection: &enabled}, nil, nil, reads); len(got) != 0 {
 			t.Fatalf("disabled loop warnings = %q", got)
 		}
 	})
