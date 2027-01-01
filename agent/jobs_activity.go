@@ -146,11 +146,11 @@ func capActivityDelegateWarnings(warnings []string) []string {
 // foldcache.Result.Epoch for a historical session (see
 // historicalJobFoldCache/historicalDelegateFoldCache in
 // jobs_activity_past.go), the live fold's own rebuild epoch for a live root
-// (jobview.LiveFold). loadActivitySnapshotForParams rejects a resume whose epochs
+// (jobstore.LiveFold). loadActivitySnapshotForParams rejects a resume whose epochs
 // no longer match what those folds currently report for the same paths,
 // rather than silently applying ResumeIndex to a journal that was rewritten
 // or shrunk out from under it. An ordinary append never bumps epoch (see
-// foldcache.Result.Epoch's own doc comment, and jobview.LiveFold's for the live
+// foldcache.Result.Epoch's own doc comment, and jobstore.LiveFold's for the live
 // case) — append-only growth is exactly the case a resume must tolerate, not
 // treat as staleness.
 type activityContinuation struct {
@@ -211,7 +211,7 @@ type activitySessionSnapshot struct {
 	Label       string
 	RootID      string
 	Revision    uint64
-	Jobs        *jobview.List
+	Jobs        *jobstore.List
 	Delegates   map[string]delegateSnapshot
 	Usage       *appwire.EvenerUsage // cumulative self-only tokens; nil = unknown
 	Diagnostics []string
@@ -224,7 +224,7 @@ type activitySessionSnapshot struct {
 	// jobs.jsonl, and of the delegates.jsonl it folds, respectively. A
 	// historical session reports historicalJobFoldCache's and
 	// historicalDelegateFoldCache's counters. A live session reports its
-	// jobview.LiveFold's own: jobs.jsonl's epoch advances whenever a rebuild
+	// jobstore.LiveFold's own: jobs.jsonl's epoch advances whenever a rebuild
 	// replaces a fold the page may have counted positions in — an ordinary
 	// append does not — and delegates.jsonl is not read through that fold, so
 	// its generation stays 0. Carried into any continuation that names THIS
@@ -484,7 +484,7 @@ func loadActivitySnapshotForParams(ctx context.Context, root activitySessionLoca
 	}
 
 	// The epoch check above speaks for a live target's own job list — a
-	// rebuild of it advances jobview.LiveFold's epoch — but it cannot speak for a
+	// rebuild of it advances jobstore.LiveFold's epoch — but it cannot speak for a
 	// delegate appended under this root, which changes no fold and renumbers
 	// nothing this live session reports: 0 == 0 passes across that mutation.
 	// Revision closes that gap the same way a generation closes it for a
@@ -711,7 +711,7 @@ func loadLiveActivityBase(ctx context.Context, s *Session) (activityLoadedBase, 
 
 // liveActivityJobs reads the manager's own job list from its journal.
 //
-// The list is folded incrementally through this manager's jobview.LiveFold, so
+// The list is folded incrementally through this manager's jobstore.LiveFold, so
 // serving a page costs the events appended since the previous read rather than
 // the whole journal: a live session folds its complete history once and extends
 // that fold by each later append, at any history length. It never calls
@@ -723,7 +723,7 @@ func loadLiveActivityBase(ctx context.Context, s *Session) (activityLoadedBase, 
 // or the positions that page counted. ctx is the request's: a canceled request
 // stops waiting, and the scan itself stops once its last waiter is gone, so
 // abandoning a cold read does not still pay for it.
-func (jm *jobManager) liveActivityJobs(ctx context.Context, scan jobview.Scan) (*jobview.List, uint64, error) {
+func (jm *jobManager) liveActivityJobs(ctx context.Context, scan jobstore.Scan) (*jobstore.List, uint64, error) {
 	if jm == nil || jm.store == nil {
 		return nil, 0, nil
 	}
@@ -1074,7 +1074,7 @@ func projectActivitySessionAt(snapshot activitySessionSnapshot, budget *activity
 	// is computed before the entries so an early truncation return cannot make
 	// a page's error depend on how far it got.
 	if owned.Unsupported > 0 {
-		for first := range snapshot.Jobs.Records(snapshot.SessionID, jobview.Unsupported, 0) {
+		for first := range snapshot.Jobs.Records(snapshot.SessionID, jobstore.Unsupported, 0) {
 			appendActivityBranchError(&projected.Branch, unsupportedActivityJobTypesError(owned.Unsupported, first))
 			break
 		}
@@ -1083,7 +1083,7 @@ func projectActivitySessionAt(snapshot activitySessionSnapshot, budget *activity
 	// skips the shell jobs earlier pages rendered by position, without
 	// visiting them.
 	entryIndex := min(effectiveResumeIndex, owned.Shell)
-	for rec := range snapshot.Jobs.Records(snapshot.SessionID, jobview.Shell, entryIndex) {
+	for rec := range snapshot.Jobs.Records(snapshot.SessionID, jobstore.Shell, entryIndex) {
 		if !activityConsumeWorkUnit(budget, 1) {
 			markActivitySessionTruncated(&projected, budget, snapshot.SessionID, path, entryIndex, snapshot.epochs())
 			projected.Counts, projected.Aggregate = aggregateActivity(projected.Entries, projected.Branch)
@@ -1375,7 +1375,7 @@ func appendActivityBranchError(branch *appwire.JobActivityBranchState, message s
 // unreadable besides — while the count and the first offender are what a
 // reader needs. A single offender keeps the original per-record wording so
 // the common case reads as a sentence about that one record. Which records
-// count is jobview's classification.
+// count is jobstore's classification.
 func unsupportedActivityJobTypesError(count int, first *jobstore.JobRecord) string {
 	if count == 1 {
 		return fmt.Sprintf("job %q has unsupported type %q", offenderID(first.JobID), offenderType(first.Type))

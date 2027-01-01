@@ -10,7 +10,6 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -553,7 +552,7 @@ func projectJobStatus(now time.Time, rec *jobstore.JobRecord) jobStatusResult {
 		Type:             string(rec.Type),
 		Kind:             publicJobKind(rec.Type),
 		Status:           string(rec.Status),
-		Description:      jobview.DisplayLabel(rec),
+		Description:      jobstore.DisplayLabel(rec),
 		Phase:            defaultJobPhase(rec),
 		Reason:           stringPtrOrNil(rec.Reason),
 		ExhaustionBudget: rec.ExhaustionBudget,

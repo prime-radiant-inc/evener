@@ -9,7 +9,6 @@ import (
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -130,7 +129,7 @@ func (walk *Walk) Watch(source *JobIndex, owner string, key Key, owners map[stri
 // job itself. readable reports whether the scope read a session's journal.
 func (index *Index) ShowsJob(scope appwire.SessionActivityScope, holder string, record *jobstore.JobRecord, readable func(owner string) bool) bool {
 	owner := record.OwnerSessionID
-	if jobview.OwnedBy(holder, owner) {
+	if jobstore.OwnedBy(holder, owner) {
 		return true
 	}
 	if scope == appwire.SessionActivityScopeSession {
@@ -141,7 +140,7 @@ func (index *Index) ShowsJob(scope appwire.SessionActivityScope, holder string, 
 		return true
 	}
 	stated := source.Jobs[record.JobID]
-	return stated == nil || !jobview.OwnedBy(owner, stated.OwnerSessionID)
+	return stated == nil || !jobstore.OwnedBy(owner, stated.OwnerSessionID)
 }
 
 func (walk *Walk) BindDelegateSource(rootID, path string) error {

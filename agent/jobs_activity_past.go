@@ -15,7 +15,6 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -74,7 +73,7 @@ const (
 // historicalJobFoldCache retains each session's folded job list by journal
 // path, so an activity-tree fetch folds only the events appended since the
 // last visit.
-var historicalJobFoldCache = jobview.NewCache(historicalJobFoldCacheEntries)
+var historicalJobFoldCache = jobstore.NewCache(historicalJobFoldCacheEntries)
 
 // historicalDelegateFoldCache retains each delegate root's folded state by
 // journal path, shared across every visited session under that root and

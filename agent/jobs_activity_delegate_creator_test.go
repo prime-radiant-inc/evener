@@ -17,7 +17,6 @@ import (
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -316,7 +315,7 @@ func TestLiveActivityTreeKeepsNestedDelegatesWhenFirstHistoricalChildMetaMissing
 		t.Fatal("nested leaf session did not load under the degraded child")
 	}
 	found := false
-	for record := range leafChild.Jobs.Records(leafID, jobview.Shell, 0) {
+	for record := range leafChild.Jobs.Records(leafID, jobstore.Shell, 0) {
 		if record != nil && record.JobID == "job_live_leaf" {
 			found = true
 		}

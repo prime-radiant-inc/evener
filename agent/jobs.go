@@ -43,8 +43,8 @@ type jobManager struct {
 	// path. It lives here, not in the process-wide fold cache, so the activity
 	// read has a committed boundary (this manager's store), a lifetime tied to
 	// its waiters, and retention a descendant-heavy tree cannot evict. See
-	// jobview.LiveFold.
-	liveActivityFold       jobview.LiveFold
+	// jobstore.LiveFold.
+	liveActivityFold       jobstore.LiveFold
 	watchActivityMu        sync.Mutex
 	watchActivityReceivers map[string]struct{}
 	watchNotifyMu          locktrace.Mutex

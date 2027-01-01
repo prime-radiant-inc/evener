@@ -16,7 +16,6 @@ import (
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -407,7 +406,7 @@ func TestLoadSessionJobActivityTree_OutOfOrderAppendWithUnchangedMTimeRefusesCon
 // alongside the epoch state.
 func TestLoadSessionJobActivityTree_OutOfOrderAppendAfterEvictionRefusesContinuation(t *testing.T) {
 	originalCache := historicalJobFoldCache
-	historicalJobFoldCache = jobview.NewCache(1)
+	historicalJobFoldCache = jobstore.NewCache(1)
 	t.Cleanup(func() { historicalJobFoldCache = originalCache })
 
 	stateDir, rootID, jobsPath, continuation := outOfOrderJobsFixture(t)
